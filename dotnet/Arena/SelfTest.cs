@@ -130,6 +130,7 @@ internal static class SelfTest
         Directory.CreateDirectory(tests);
         try
         {
+            CheckGameDir(tests);
             var plan = MatchPlan.Create(new(), new() { ["one"] = "a.lua", ["two"] = "b.lua" },
                                         tests, null, requireFile: false);
             Require(plan.Rounds[0].Seed == plan.Rounds[1].Seed &&
@@ -238,7 +239,76 @@ internal static class SelfTest
         {
             Directory.Delete(tests, recursive: true);
         }
-        Console.WriteLine("Self-test passed: native state/visibility, seat assets, upstream validation, scheduling, results, Lua worker and timeout.");
+        Console.WriteLine("Self-test passed: native state/visibility, game directory, seat assets, upstream validation, scheduling, results, Lua worker and timeout.");
+    }
+
+    private static void CheckGameDir(string tests)
+    {
+        const string arenaEnv = "RA_ARENA_GAME_DIR";
+        const string veraEnv = "RA2_DIR";
+        string? oldArena = Environment.GetEnvironmentVariable(arenaEnv);
+        string? oldVera = Environment.GetEnvironmentVariable(veraEnv);
+        string config = Path.Combine(tests, "arena.local.json");
+
+        string CreateGame(string name)
+        {
+            string directory = Directory.CreateDirectory(Path.Combine(tests, name)).FullName;
+            File.WriteAllText(Path.Combine(directory, "gamemd.exe"), "fake game");
+            File.WriteAllText(Path.Combine(directory, "ra2md.mix"), "fake archive");
+            return directory;
+        }
+
+        void RejectDirectory(string? cli, params string[] fragments)
+        {
+            try { GameDir.Resolve(cli, tests); }
+            catch (ArgumentException ex)
+            {
+                Require(fragments.All(f => ex.Message.Contains(f, StringComparison.Ordinal)),
+                        "game directory error explains the problem");
+                return;
+            }
+            throw new InvalidOperationException("Self-test accepted a missing or invalid game directory");
+        }
+
+        try
+        {
+            Environment.SetEnvironmentVariable(arenaEnv, null);
+            Environment.SetEnvironmentVariable(veraEnv, null);
+            RejectDirectory(null, "--game DIR", arenaEnv, veraEnv, "arena.local.json");
+
+            string fileGame = CreateGame("file-game");
+            string veraGame = CreateGame("vera-game");
+            string arenaGame = CreateGame("arena-game");
+            string cliGame = CreateGame("cli-game");
+            File.WriteAllText(config, """{"gameDir":"file-game"}""");
+            Require(GameDir.Resolve(null, tests) == fileGame, "local game config resolves to a full path");
+            Environment.SetEnvironmentVariable(veraEnv, veraGame);
+            Require(GameDir.Resolve(null, tests) == veraGame, "RA2_DIR overrides local game config");
+            Environment.SetEnvironmentVariable(arenaEnv, arenaGame);
+            Require(GameDir.Resolve(null, tests) == arenaGame, "RA_ARENA_GAME_DIR overrides RA2_DIR");
+            Require(GameDir.Resolve("cli-game", tests) == cliGame, "--game overrides both environment variables");
+            RejectDirectory("missing-game", "does not exist", "missing-game");
+            string incomplete = CreateGame("incomplete-game");
+            File.Delete(Path.Combine(incomplete, "ra2md.mix"));
+            RejectDirectory(incomplete, "must contain gamemd.exe and ra2md.mix");
+
+            Environment.SetEnvironmentVariable(arenaEnv, null);
+            Environment.SetEnvironmentVariable(veraEnv, null);
+            File.WriteAllText(config, """{"gameDir":"file-game","extra":true}""");
+            try { GameDir.Resolve(null, tests); }
+            catch (JsonException ex)
+            {
+                Require(ex.Message.Contains("arena.local.json", StringComparison.Ordinal),
+                        "invalid config error identifies the file");
+                return;
+            }
+            throw new InvalidOperationException("Self-test accepted an unknown game config member");
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(arenaEnv, oldArena);
+            Environment.SetEnvironmentVariable(veraEnv, oldVera);
+        }
     }
 
     private static async Task CheckIronAsync()

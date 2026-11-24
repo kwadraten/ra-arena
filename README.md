@@ -21,6 +21,8 @@ dotnet run --project dotnet/Arena -c Release -- run --config examples/lua-brutal
 
 `examples/lua-full.json` 开启基地，默认从基地车开局，启用生产、建造和当前可辨认敌军查询。`examples/lua-arena.json` 保留快速战术对局。本机已准备原生桥和地图；换机器查看 [部署和 Lua SDK](docs/lua.md)，原生桥构建见 [native/README.md](native/README.md)。
 
+换机器部署时，先指定正版《尤里的复仇》的安装目录，例如在 PowerShell 中执行 `$env:RA_ARENA_GAME_DIR = 'D:\Games\YR'`，或将 [`arena.local.example.json`](arena.local.example.json) 复制为项目根目录下的 `arena.local.json` 并修改 `gameDir`。`stage` 按 `--game DIR`、`RA_ARENA_GAME_DIR`、`RA2_DIR`、`arena.local.json` 的顺序查找，不内置默认路径。
+
 比赛允许原生强制攻击、间谍渗透和工程师占领；自偷、自冷冻、假卖和越界卡位受 [比赛规则](docs/lua.md#比赛反漏洞规则) 限制。
 SDK v4 也允许本方单位搭乘和卸载原版运输载具，以及用载有工程师的 IFV 维修本方车辆。
 

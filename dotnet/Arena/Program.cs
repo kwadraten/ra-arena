@@ -80,11 +80,11 @@ internal static class Program
                 }
                 case "stage":
                 {
-                    string game = opts.PathOr("game", @"C:\Ra2Game412");
+                    string? game = opts.Optional("game");
                     string upstream = opts.PathOr("upstream", Path.Combine("runtime", "upstream"));
                     string target = Path.GetFullPath(opts.Required("out"));
                     opts.CheckUnused();
-                    Assets.Stage(game, upstream, target);
+                    Assets.Stage(GameDir.Resolve(game), upstream, target);
                     Console.WriteLine(Assets.RuntimeHash(target));
                     return 0;
                 }
@@ -127,6 +127,8 @@ internal static class Program
           duel-map --out FILE [--source FILE] [--p1 X,Y] [--p2 X,Y]
           self-test
         Run these commands from the ra-arena project root.
+        Retail YR game directory precedence: --game DIR, RA_ARENA_GAME_DIR, RA2_DIR,
+        then gameDir in arena.local.json at the project root.
         """);
 }
 

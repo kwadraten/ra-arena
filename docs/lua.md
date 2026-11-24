@@ -55,11 +55,14 @@ IFV 实机验证已通过，见 `runs/lua-transport-live/results.jsonl` 和该�
 
 换机器时，准备有授权的 YR 1.001 游戏。`upstream` 从官方 GitHub Releases 下载 [CnCNet Spawner v0.0.0.17](https://github.com/CnCNet/yrpp-spawner/releases/tag/v0.0.0.17)（非加固）、[SyringeEx v0.1.0.4](https://github.com/Phobos-developers/SyringeEx/releases/tag/v0.1.0.4) 和 [cnc-ddraw v7.1.0.0](https://github.com/FunkyFr3sh/cnc-ddraw/releases/tag/v7.1.0.0)，校验 SHA-256 后仅提取所需的三个文件。已有原始压缩包时，可加 `--archives DIR` 离线校验和解包，文件名为 `spawner.zip`、`syringe.zip`、`ddraw.zip`。`upstream` 和 `stage` 的输出都必须是新目录。
 
+在项目根目录运行以下命令，把示例路径改为实际安装目录。`stage` 按 `--game DIR`、环境变量 `RA_ARENA_GAME_DIR`、环境变量 `RA2_DIR`、项目根目录下 `arena.local.json` 的 `gameDir` 字段依次查找。若希望保存本机配置，可将 [`arena.local.example.json`](../arena.local.example.json) 复制为 `arena.local.json` 后修改 `gameDir`。`duel-map` 默认从前一步复制的 `runtime/reference-map.dat` 生成对战地图。
+
 ```powershell
+$env:RA_ARENA_GAME_DIR = 'D:\Games\YR'
 dotnet run --project dotnet/Arena -c Release -- upstream --out runtime/upstream
-dotnet run --project dotnet/Arena -c Release -- stage --game C:\Ra2Game412 --out runtime/yr
-[IO.File]::Copy('C:\Ra2Game412\mp.dat', "$PWD\runtime\reference-map.dat", $false)
-dotnet run --project dotnet/Arena -c Release -- duel-map --source C:\Ra2Game412\mp.dat --out runtime/native-duel.dat
+dotnet run --project dotnet/Arena -c Release -- stage --out runtime/yr
+[IO.File]::Copy((Join-Path $env:RA_ARENA_GAME_DIR 'mp.dat'), "$PWD\runtime\reference-map.dat", $false)
+dotnet run --project dotnet/Arena -c Release -- duel-map --out runtime/native-duel.dat
 cmd /d /c native\build.cmd
 ```
 

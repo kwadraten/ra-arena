@@ -13,14 +13,16 @@ internal static class Assets
 {
     private const string Marker = ".ra-arena-runtime.json";
     internal const string LegacyMarker = ".ht-arena-runtime.json";
+    internal const string GameExecutable = "gamemd.exe";
+    internal const string GameArchive = "ra2md.mix";
     private const string EngineSha256 = "7b8a068535d6af06845edf95ae829b113d00c02909330e16f197426cd7db94b6";
     private static readonly string[] Required = [
-        "gamemd.exe", "ra2.mix", "ra2md.mix", "language.mix", "langmd.mix",
+        GameExecutable, "ra2.mix", GameArchive, "language.mix", "langmd.mix",
         "syringe.exe", "cncnet-spawner.dll", "ddraw.dll",
     ];
     private static readonly HashSet<string> GameFiles = new(StringComparer.OrdinalIgnoreCase)
     {
-        "gamemd.exe", "game.fnt", "binkw32.dll", "blowfish.dll", "ra2.mix", "ra2md.mix",
+        GameExecutable, "game.fnt", "binkw32.dll", "blowfish.dll", "ra2.mix", GameArchive,
         "language.mix", "langmd.mix", "multi.mix", "multimd.mix", "maps01.mix", "maps02.mix",
         "mapsmd03.mix", "movies01.mix", "movmd03.mix", "expandmd01.mix",
     };
@@ -88,7 +90,7 @@ internal static class Assets
             throw new ArgumentException("Stage a private YR runtime first; refusing an original installation");
         var names = RuntimeFiles(root).Select(f => f.Name.ToLowerInvariant()).ToHashSet();
         if (Required.Any(name => !names.Contains(name)) ||
-            FileHash(Path.Combine(root, "gamemd.exe")) != EngineSha256)
+            FileHash(Path.Combine(root, GameExecutable)) != EngineSha256)
             throw new ArgumentException("Runtime requires the supported YR 1.001 executable and required files");
         if (Directory.EnumerateFiles(root).Any(f =>
                 Path.GetFileName(f).StartsWith("htesport", StringComparison.OrdinalIgnoreCase)))
@@ -110,7 +112,7 @@ internal static class Assets
             .Concat(new DirectoryInfo(upstream).EnumerateFiles()
                 .Where(f => f.Length > 0 && UpstreamFile(f.Name.ToLowerInvariant()))).ToArray();
         if (!Required.All(n => assets.Any(f => f.Name.Equals(n, StringComparison.OrdinalIgnoreCase))) ||
-            FileHash(assets.Single(f => f.Name.Equals("gamemd.exe", StringComparison.OrdinalIgnoreCase)).FullName)
+            FileHash(assets.Single(f => f.Name.Equals(GameExecutable, StringComparison.OrdinalIgnoreCase)).FullName)
                 != EngineSha256)
             throw new ArgumentException("Missing expected YR 1.001 or public runtime files");
         Directory.CreateDirectory(output);
