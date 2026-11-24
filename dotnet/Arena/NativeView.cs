@@ -1,0 +1,451 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Text;
+
+namespace RaArena;
+
+internal enum Phase { NotReady, Playing, Win, Loss, Draw }
+
+internal sealed record NativeUnit(int Id, int X, int Y, string? Category = null,
+                                  string? Code = null, int? Hp = null, int? MaxHp = null, string? Mode = null);
+internal sealed record Economy(int Credits, int PowerOutput, int PowerDrain);
+internal sealed record SkirmishProof(int Opponents, int Hard);
+internal sealed record TerrainCell(int X, int Y, int Kind);
+internal sealed record Production(string Category, string Type, int Progress, string State, int Queued);
+internal sealed record NativeEnemy(int Id, int X, int Y, string Category, string Type, int Health);
+internal sealed record NativeOrder(string Kind, int Subject, int Arg1, int Arg2,
+                                  string? Type = null, string? Category = null);
+internal sealed record BotUnit(string Id, int X, int Y, string? Category,
+                               string? Type, int? Health, string? Mode = null);
+internal sealed record BotAction(string Id, string Kind, string? Unit = null, int? X = null, int? Y = null,
+                                 string? Type = null, string? Category = null, string? Target = null);
+internal sealed record BotView(int Tick, int Frame, int[] Rally, BotUnit[] Units, Economy? Economy,
+                               BotUnit[] Buildings, TerrainCell[] Terrain, BotUnit[] Enemies,
+                               BotAction[] Actions, Production[] Production, BotUnit[] NeutralBuildings);
+
+// A newly visible object gets a fresh alias after it disappears. Bot memory
+// may keep its last public observation but cannot track anything in the fog.
+internal sealed class EnemyAliases
+{
+    private readonly Dictionary<int, string> _live = new();
+    private int _next, _nextNeutral;
+
+    internal void Refresh(NativeEnemy[] enemies, NativeEnemy[] neutral)
+    {
+        var visibleIds = enemies.Concat(neutral).Select(e => e.Id).ToHashSet();
+        foreach (int id in _live.Keys.Where(id => !visibleIds.Contains(id)).ToArray())
+            _live.Remove(id);
+        foreach (var enemy in enemies)
+        {
+            if (!_live.TryGetValue(enemy.Id, out string? id) || id[0] != 'e')
+                _live[enemy.Id] = $"e{++_next}";
+        }
+        foreach (var building in neutral)
+        {
+            if (!_live.TryGetValue(building.Id, out string? id) || id[0] != 'n')
+                _live[building.Id] = $"n{++_nextNeutral}";
+        }
+    }
+
+    public string this[int id] => _live[id];
+}
+
+internal sealed record NativeView(int Frame, Phase Phase, int Ack,
+                                  NativeUnit[] Units, Economy? Economy, TerrainCell[] Terrain,
+                                  NativeOrder[] Orders, NativeEnemy[] Enemies,
+                                   Production[] Production, int SdkVersion, NativeEnemy[] NeutralBuildings,
+                                   SkirmishProof? Skirmish)
+{
+    private const int FileCap = 500_000;
+
+    public static NativeView? Read(string work)
+    {
+        try
+        {
+            byte[] bytes;
+            using (var input = new FileStream(Path.Combine(work, "arena-view.txt"), FileMode.Open,
+                       FileAccess.Read, FileShare.ReadWrite | FileShare.Delete))
+            {
+                long size = input.Length;
+                if (size is < 1 or > FileCap)
+                    throw new InvalidDataException("Invalid native snapshot length");
+                bytes = new byte[(int)size];
+                input.ReadExactly(bytes);
+            }
+            return Parse(bytes);
+        }
+        catch (FileNotFoundException) { return null; }
+        catch (IOException ex) when (ex.HResult == unchecked((int)0x80070020)) { return null; }
+    }
+
+    public static NativeView Parse(byte[] bytes)
+    {
+        if (bytes.Length is < 1 or > FileCap || bytes[^1] != '\n' ||
+            bytes.Any(b => b < 32 && b is not (9 or 10 or 13) || b > 126))
+            throw new InvalidDataException("Native snapshot must be a bounded ASCII TSV file");
+        string[] rows = Encoding.ASCII.GetString(bytes).Split('\n');
+        string[] head = Fields(rows[0]);
+        if (head is not ["YR1", var frameRaw, var phaseRaw, var ackRaw])
+            throw new InvalidDataException("Unsupported native bridge header");
+        Phase phase = phaseRaw switch
+        {
+            "not_ready" => Phase.NotReady,
+            "playing" => Phase.Playing,
+            "win" => Phase.Win,
+            "loss" => Phase.Loss,
+            "draw" => Phase.Draw,
+            _ => throw new InvalidDataException("Unknown native phase"),
+        };
+        var controllable = new Dictionary<int, NativeUnit>();
+        var detailed = new Dictionary<int, NativeUnit>();
+        var land = new Dictionary<(int, int), TerrainCell>();
+        var enemy = new Dictionary<int, NativeEnemy>();
+        var neutral = new Dictionary<int, NativeEnemy>();
+        var production = new List<Production>();
+        var productionKeys = new HashSet<(string Category, string Type)>();
+        var orders = new List<NativeOrder>();
+        var uniqueOrders = new HashSet<NativeOrder>();
+        Economy? economy = null;
+        SkirmishProof? skirmish = null;
+        int sdk = 0;
+        foreach (string row in rows[1..^1])
+        {
+            if (phase != Phase.Playing)
+                throw new InvalidDataException("Non-playing snapshots cannot carry player state");
+            var fields = Fields(row);
+            switch (fields)
+            {
+                case ["u", var id, var x, var y]:
+                {
+                    var unit = new NativeUnit(Natural(id), Natural(x, 511), Natural(y, 511));
+                    if (!controllable.TryAdd(unit.Id, unit))
+                        throw new InvalidDataException("Duplicate controllable unit");
+                    break;
+                }
+                case ["o", var id, var x, var y, var category, var code, var hp, var maxHp, .. var tail]:
+                {
+                    if (!ObjectCategory(category) || !TypeToken(code) ||
+                        tail.Length > 0 && (tail is not ["repair"] || category != "vehicle" || code != "FV"))
+                        throw new InvalidDataException("Unknown friendly object category or type");
+                    var unit = new NativeUnit(Natural(id), Natural(x, 511), Natural(y, 511),
+                        category, code, Natural(hp), Natural(maxHp), tail.Length > 0 ? tail[0] : null);
+                    if (unit.Hp <= 0 || unit.MaxHp <= 0 || !detailed.TryAdd(unit.Id, unit))
+                        throw new InvalidDataException("Invalid or duplicate friendly object");
+                    break;
+                }
+                case ["p", var credits, var output, var drain] when economy is null:
+                    economy = new(Integer(credits), Integer(output), Integer(drain));
+                    break;
+                case ["t", var x, var y, var kind]:
+                {
+                    var cell = new TerrainCell(Natural(x, 511), Natural(y, 511), Natural(kind, 11));
+                    if (!land.TryAdd((cell.X, cell.Y), cell))
+                        throw new InvalidDataException("Duplicate terrain cell");
+                    break;
+                }
+                case ["v", "2" or "3" or "4"] when sdk == 0:
+                    sdk = fields[1][0] - '0';
+                    break;
+                case ["s", var opponents, var hard] when skirmish is null:
+                    skirmish = new(Natural(opponents, 7), Natural(hard, 7));
+                    if (skirmish.Hard > skirmish.Opponents)
+                        throw new InvalidDataException("Invalid native skirmish participants");
+                    break;
+                case ["q", var category, var code, var progress, var state, var queued]:
+                {
+                    if (!ProductionCategory(category) || !TypeToken(code)
+                        || state is not ("building" or "paused" or "ready" or "queued"))
+                        throw new InvalidDataException("Invalid production queue record");
+                    int pct = Natural(progress, 100), count = Natural(queued, 8192);
+                    if (!productionKeys.Add((category, code)) ||
+                        (state == "ready" && pct != 100) || (state == "queued" && (pct != 0 || count == 0)))
+                        throw new InvalidDataException("Invalid queue state or duplicate production record");
+                    production.Add(new(category, code, pct, state, count));
+                    break;
+                }
+                case ["e" or "n", var id, var x, var y, var category, var code, var health]:
+                {
+                    bool isNeutral = fields[0] == "n";
+                    if (!ObjectCategory(category) || !TypeToken(code) || isNeutral && category != "building")
+                        throw new InvalidDataException("Invalid visible contact record");
+                    var obj = new NativeEnemy(Natural(id), Natural(x, 511), Natural(y, 511),
+                                              category, code, Natural(health, 100));
+                    if (obj.Health % 5 != 0 || !(isNeutral ? neutral : enemy).TryAdd(obj.Id, obj))
+                        throw new InvalidDataException("Invalid or duplicate visible contact");
+                    break;
+                }
+                case ["a", ..]:
+                {
+                    var order = ParseOrder(fields);
+                    if (uniqueOrders.Add(order)) orders.Add(order);
+                    break;
+                }
+                default:
+                    // Unknown bridge fields are never forwarded, even accidentally.
+                    throw new InvalidDataException("Unknown or malformed native snapshot field");
+            }
+        }
+        if (controllable.Count > 1024 || detailed.Count > 1024 || orders.Count > 4096 || land.Count > 4096
+            || enemy.Count + neutral.Count > 512 || production.Count > 1024)
+            throw new InvalidDataException("Native observation exceeds bounds");
+        if (sdk == 0 && (production.Count > 0 || enemy.Count > 0 ||
+                        orders.Any(o => o.Kind is not ("move" or "attack_move"))))
+            throw new InvalidDataException("Extended native state without an SDK version");
+        if (sdk < 3 && (skirmish is not null || neutral.Count > 0 || orders.Any(o => o.Kind is
+            "force_attack" or "force_attack_target" or "capture" or "engineer_repair" or "disguise" or "infiltrate")))
+            throw new InvalidDataException("Special action without native policy v3");
+        if (sdk < 4 && (detailed.Values.Any(u => u.Mode is not null) ||
+                        orders.Any(o => o.Kind is "board" or "unload" or "repair_vehicle")))
+            throw new InvalidDataException("Transport record without native SDK v4");
+        foreach (var unit in controllable.Values)
+        {
+            if (detailed.TryGetValue(unit.Id, out var meta) &&
+                (meta.Category == "building" || meta.X != unit.X || meta.Y != unit.Y))
+                throw new InvalidDataException("Inconsistent controllable object metadata");
+            detailed.TryAdd(unit.Id, unit);
+        }
+        if (enemy.Keys.Any(id => detailed.ContainsKey(id) || neutral.ContainsKey(id)) ||
+            neutral.Keys.Any(detailed.ContainsKey))
+            throw new InvalidDataException("Conflicting object ownership in exported view");
+        // The trusted DLL applies object-level visibility (including cloak and
+        // disguise). Check its cell also occurs in the visible terrain projection.
+        var proved = enemy.Values.Where(e => land.ContainsKey((e.X, e.Y))).ToArray();
+        var provedNeutral = neutral.Values.Where(e => land.ContainsKey((e.X, e.Y))).ToArray();
+        var provedIds = proved.Concat(provedNeutral).Select(e => e.Id).ToHashSet();
+        bool OwnBuilding(int id) => detailed.TryGetValue(id, out var b) && b.Category == "building";
+        bool EnemyBuilding(int id) => enemy.TryGetValue(id, out var b) && b.Category == "building";
+        foreach (var order in orders)
+        {
+            int actor = order.Subject, target = order.Arg1;
+            bool infantry = controllable.ContainsKey(actor) && detailed[actor].Category == "infantry";
+            bool allowed = order.Kind switch
+            {
+                "move" or "attack_move" or "harvest" or "deploy" =>
+                    controllable.ContainsKey(actor),
+                "attack" => controllable.ContainsKey(actor) && enemy.ContainsKey(target),
+                "force_attack" => controllable.ContainsKey(actor) && land.ContainsKey((order.Arg1, order.Arg2)),
+                "force_attack_target" => controllable.ContainsKey(actor) && actor != target &&
+                    (enemy.ContainsKey(target) || neutral.ContainsKey(target) || OwnBuilding(target)
+                     || controllable.ContainsKey(target)),
+                "capture" => infantry && (EnemyBuilding(target) || neutral.ContainsKey(target)),
+                "engineer_repair" => infantry && OwnBuilding(target),
+                "board" => actor != target && controllable.ContainsKey(actor) && controllable.ContainsKey(target)
+                    && detailed[target].Category is "vehicle" or "naval" or "aircraft",
+                "unload" => controllable.ContainsKey(actor) && detailed[actor].Category is "vehicle" or "naval" or "aircraft",
+                "repair_vehicle" => actor != target && controllable.ContainsKey(actor)
+                    && detailed[actor].Mode == "repair" && detailed.TryGetValue(target, out var damaged)
+                    && damaged.Category is "vehicle" or "naval" && damaged.Hp < damaged.MaxHp,
+                "infiltrate" => infantry && EnemyBuilding(target),
+                "disguise" => infantry && enemy.TryGetValue(target, out var inf) && inf.Category == "infantry",
+                "repair" or "sell" => OwnBuilding(actor),
+                "place" => production.Any(q => q.State == "ready" && q.Type == order.Type &&
+                                                q.Category == order.Category),
+                "produce" or "hold" or "resume" or "cancel" => true,
+                _ => false,
+            };
+            if (!allowed) throw new InvalidDataException("Unauthorized native action reference");
+        }
+        orders.RemoveAll(o => IsObjectAction(o.Kind) && !detailed.ContainsKey(o.Arg1) && !provedIds.Contains(o.Arg1));
+        return new(Natural(frameRaw), phase, Natural(ackRaw), detailed.Values.ToArray(), economy,
+                    land.Values.ToArray(), orders.ToArray(), proved, production.ToArray(), sdk, provedNeutral, skirmish);
+    }
+
+    private static string[] Fields(string row) => row.TrimEnd('\r').Split('\t');
+
+    private static bool ObjectCategory(string value) => value is "infantry" or "vehicle" or "building" or "aircraft" or "naval";
+    private static bool ProductionCategory(string value) =>
+        value is "building" or "defense" or "infantry" or "vehicle" or "aircraft" or "naval";
+    private static bool TypeToken(string value) => value.Length is >= 1 and <= 23 &&
+        value.All(c => c is >= '!' and <= '~');
+    private static bool IsObjectAction(string kind) => kind is
+        "attack" or "force_attack_target" or "capture" or "engineer_repair" or "infiltrate" or "disguise"
+        or "board" or "repair_vehicle";
+
+    private static NativeOrder ParseOrder(string[] fields)
+    {
+        if (fields.Length is < 5 or > 7)
+            throw new InvalidDataException("Invalid native action length");
+        string kind = fields[1];
+        string? type = fields.Length >= 6 ? fields[5] : null;
+        string? category = fields.Length == 7 ? fields[6] : null;
+        int subject = Natural(fields[2]), a = Natural(fields[3]), b = Natural(fields[4]);
+        if (type is not null && !TypeToken(type) ||
+            category is not null && !ProductionCategory(category))
+            throw new InvalidDataException("Invalid native action metadata");
+        if (kind is "produce" or "hold" or "resume" or "cancel")
+        {
+            string inferred = subject switch
+            {
+                3 => "aircraft", 7 => "building", 16 => "infantry",
+                40 => b != 0 ? "naval" : "vehicle",
+                _ => throw new InvalidDataException("Unknown native factory type"),
+            };
+            if (a > 8192 || b > 1 || (subject != 40 && b != 0) || type is null
+                || (category is not null && category != inferred && !(subject == 7 && category == "defense")))
+                throw new InvalidDataException("Invalid native factory action");
+            return new(kind, subject, a, b, type, category ?? inferred);
+        }
+        if (kind is "move" or "attack_move" or "harvest" or "place" or "force_attack")
+        {
+            if (a > 511 || b > 511 || kind == "force_attack" && fields.Length != 5 ||
+                kind == "place" && (type is null || subject > 8192
+                || category is not (null or "building" or "defense")))
+                throw new InvalidDataException("Invalid native cell action");
+            return new(kind, subject, a, b, type, category ?? (kind == "place" ? "building" : null));
+        }
+        if ((IsObjectAction(kind) && a > 0 && b == 0 && fields.Length == 5) ||
+            (kind is "deploy" or "unload" or "repair" or "sell") && a == 0 && b == 0)
+            return new(kind, subject, a, b, type, category);
+        throw new InvalidDataException("Unknown or malformed native action");
+    }
+
+    private static int Integer(string value)
+    {
+        if (value.Length is < 1 or > 11 ||
+            !int.TryParse(value, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out int result))
+            throw new InvalidDataException("Invalid native integer");
+        return result;
+    }
+
+    private static int Natural(string value, int max = int.MaxValue)
+    {
+        int number = Integer(value);
+        if (number < 0 || number > max)
+            throw new InvalidDataException("Native value outside permitted range");
+        return number;
+    }
+
+    public BotView Filter(int tick, int[] rally, Dictionary<int, string> seatAliases, EnemyAliases? enemyAliases = null)
+    {
+        if (Phase != Phase.Playing)
+            throw new InvalidOperationException("Cannot export a non-playing view to a bot");
+        var unitViews = new List<BotUnit>();
+        var buildingViews = new List<BotUnit>();
+        var ownById = new Dictionary<int, BotUnit>();
+        foreach (var unit in Units)
+        {
+            if (!seatAliases.TryGetValue(unit.Id, out string? alias))
+                seatAliases[unit.Id] = alias = $"u{seatAliases.Count + 1}";
+            // The stock client gives a health bar, not the exact hit-point counter.
+            int? health = unit.Hp is { } hp && unit.MaxHp is { } max
+                ? (int)Math.Clamp(((long)hp * 20 + max / 2) / max, 0, 20) * 5
+                : null;
+            var obj = new BotUnit(alias, unit.X, unit.Y, unit.Category, unit.Code, health, unit.Mode);
+            ownById.Add(unit.Id, obj);
+            (unit.Category == "building" ? buildingViews : unitViews).Add(obj);
+        }
+        enemyAliases ??= new();
+        enemyAliases.Refresh(Enemies, NeutralBuildings);
+        BotUnit ProjectContact(NativeEnemy e) => new(enemyAliases[e.Id], e.X, e.Y, e.Category, e.Type, e.Health);
+        var visible = Enemies.Select(ProjectContact).ToArray();
+        var neutral = NeutralBuildings.Select(ProjectContact).ToArray();
+        var contacts = Enemies.Concat(NeutralBuildings).ToDictionary(e => e.Id, ProjectContact);
+        BotAction[] actions = [new("wait", "wait"), .. Orders.Select(Project)];
+        return new(tick, Frame, rally, unitViews.ToArray(), Economy, buildingViews.ToArray(),
+                    Terrain, visible, actions, Production, neutral);
+
+        BotAction Project(NativeOrder o, int i)
+        {
+            string id = $"a{tick}_{i}";
+            return o.Kind switch
+            {
+                "produce" or "hold" or "resume" or "cancel" => new(id, o.Kind, Type: o.Type, Category: o.Category),
+                "place" => new(id, o.Kind, X: o.Arg1, Y: o.Arg2, Type: o.Type, Category: o.Category),
+                _ when IsObjectAction(o.Kind) => TargetAction(id, o),
+                "deploy" or "unload" or "repair" or "sell" =>
+                    new(id, o.Kind, seatAliases[o.Subject], Type: o.Type, Category: o.Category),
+                _ => new(id, o.Kind, seatAliases[o.Subject], o.Arg1, o.Arg2),
+            };
+        }
+        BotAction TargetAction(string id, NativeOrder order)
+        {
+            var target = ownById.GetValueOrDefault(order.Arg1) ?? contacts[order.Arg1];
+            return new(id, order.Kind == "force_attack_target" ? "force_attack" : order.Kind,
+                seatAliases[order.Subject], target.X, target.Y, Target: target.Id);
+        }
+    }
+
+    public static void WriteOrder(string root, int seq, NativeOrder order)
+    {
+        string inbox = Path.Combine(root, "arena-command.txt");
+        string temp = Path.Combine(root, $".arena-command-{seq}.tmp");
+        try
+        {
+            using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
+            {
+                string data = FormattableString.Invariant(
+                    $"{seq}\t{order.Kind}\t{order.Subject}\t{order.Arg1}\t{order.Arg2}\n");
+                file.Write(Encoding.ASCII.GetBytes(data));
+            }
+            File.Move(temp, inbox, overwrite: false);
+        }
+        finally
+        {
+            if (File.Exists(temp)) File.Delete(temp);
+        }
+    }
+}
+
+internal static class NativeStats
+{
+    public static Phase? Read(string root, int seat)
+    {
+        string path = Path.Combine(root, "stats.dmp");
+        try
+        {
+            using var input = new FileStream(path, FileMode.Open, FileAccess.Read,
+                                              FileShare.ReadWrite | FileShare.Delete);
+            if (input.Length is < 4 or > 1_000_000)
+                return null;
+            var data = new byte[(int)input.Length];
+            input.ReadExactly(data);
+            return ReadResult(data, seat);
+        }
+        catch (IOException) { return null; }
+    }
+
+    internal static Phase? ReadResult(byte[] data, int seat)
+    {
+        var fields = new Dictionary<string, (int Kind, byte[] Value)>();
+        for (int p = 4; p < data.Length;)
+        {
+            if (p + 8 > data.Length)
+                return null;
+            string key = Encoding.ASCII.GetString(data, p, 4);
+            int kind = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(p + 4));
+            int length = BinaryPrimitives.ReadUInt16BigEndian(data.AsSpan(p + 6));
+            int start = p + 8;
+            p = start + ((length + 3) & ~3);
+            if (p > data.Length)
+                return null;
+            if ((key is "MYID" or "OOSY" ||
+                (key.StartsWith("CMP", StringComparison.Ordinal) || key.StartsWith("NAM", StringComparison.Ordinal)))
+                && !fields.TryAdd(key, (kind, data[start..(start + length)])))
+                return null;
+        }
+        ulong? slot = Number("MYID");
+        if (slot is null or > 7 || Number("OOSY").GetValueOrDefault() != 0
+            || !fields.TryGetValue($"NAM{slot}", out var name))
+            return null;
+        string expected = $"Arena{seat + 1}";
+        if (!new[] { Encoding.ASCII, Encoding.Unicode, Encoding.BigEndianUnicode }.Any(enc =>
+                enc.GetString(name.Value).TrimEnd('\0') == expected))
+            return null;
+        ulong? bits = Number($"CMP{slot}");
+        if (bits is null || (bits.Value & 0x1a) != 0)
+            return null;
+        return (bits.Value & 0x300) switch { 0x100 => Phase.Win, 0x200 => Phase.Loss, _ => null };
+
+        ulong? Number(string tag)
+        {
+            if (!fields.TryGetValue(tag, out var entry)) return null;
+            return (entry.Kind, entry.Value.Length) switch
+            {
+                (1 or 2, 1) => entry.Value[0],
+                (3 or 4, 2) => BinaryPrimitives.ReadUInt16BigEndian(entry.Value),
+                (5 or 6, 4) => BinaryPrimitives.ReadUInt32BigEndian(entry.Value),
+                _ => null,
+            };
+        }
+    }
+}

@@ -1,0 +1,403 @@
+using System.Text;
+using System.Text.Json;
+
+namespace RaArena;
+
+internal static class SelfTest
+{
+    private static NativeView Snapshot() => Parse("""
+        YR1	45	playing	0
+        u	1054293	10	12
+        a	attack_move	1054293	11	12
+        p	9800	50	30
+        o	1054293	10	12	vehicle	MTNK	94	100
+        o	1054299	6	8	building	GAPOWR	900	900
+        t	10	12	0
+        """ + "\n");
+
+    public static async Task RunAsync()
+    {
+        var view = Snapshot();
+        var bot = view.Filter(8, [20, 23], new());
+        Require(bot.Units.Single().Id == "u1" && bot.Units[0].Type == "MTNK" &&
+                bot.Units[0].Health == 95, "friendly unit projection and health bar quantization");
+        Require(bot.Buildings.Single().Type == "GAPOWR", "friendly building projection");
+        Require(bot.Economy?.Credits == 9800 && bot.Terrain.Length == 1 && bot.Enemies.Length == 0,
+                "economy, visible terrain and no unproven enemy data");
+        Require(bot.Actions.Length == 2 && bot.Actions[1] == new BotAction("a8_0", "attack_move", "u1", 11, 12),
+                "owned native order projection");
+        Require(!JsonSerializer.Serialize(bot, Program.Json).Contains("1054293", StringComparison.Ordinal),
+                "raw object ID must not reach Lua");
+        Reject("YR1\t4\tplaying\t0\na\tmove\t2\t1\t2\n");
+        Reject("YR1\t4\tplaying\t0\nenemy\t2\t1\t2\n");
+        Reject("YR1\t4\tplaying\t0\nt\t1\t2\t12\n");
+        Reject("YR1\t4\twin\t0\nu\t1\t1\t1\n");
+        Reject("YR1\t4\tplaying\t0\nu\t1\t1\t1\nu\t1\t2\t1\n");
+        Reject("YR1\t4\tplaying\t0\np\t1\t1\t1\np\t1\t1\t1\n");
+        Reject("YR1\t4\tplaying\t0\nv\t2\nu\t1\t1\t1\na\tattack\t1\t700\t0\n");
+        Reject("YR1\t4\tplaying\t0\nv\t2\na\tplace\t42\t1\t2\tGAPOWR\tbuilding\n");
+        Reject("YR1\t4\tplaying\t0\nv\t2\na\tproduce\t7\t8\t1\tGAPOWR\n");
+        Reject("YR1\t4\tplaying\t0\nv\t2\nq\tdefense\tGAPILL\t99\tready\t0\n");
+        Reject("YR1\t4\tplaying\t0\nv\t2\nq\tnaval\tDLPH\t0\tqueued\t0\n");
+        var other = Parse("YR1\t45\tplaying\t0\nu\t905\t2\t4\n").Filter(8, [20, 23], new());
+        Require(other.Units.Single().Id == "u1" && other.Economy is null &&
+            other.Buildings.Length == 0 && other.Terrain.Length == 0, "seat aliases and projection isolation");
+        Require(Tournament.Consensus(Phase.Win, Phase.Loss)?.Winner == "p1", "two matching native results");
+        Require(Tournament.Consensus(Phase.Win, null) is null, "no one-sided result");
+        Require(Tournament.Consensus(Phase.Win, Phase.Win)?.Status == "invalid", "conflicting results");
+        Require(Tournament.BotForfeit(["test", null])?.Winner == "p2", "one-sided forfeits");
+
+        const string sdkHeader = "YR1\t46\tplaying\t0\nv\t2\nu\t1\t10\t10\n";
+        const string sharing =
+            "e\t700\t13\t12\tvehicle\tMTNK\t80\na\tattack\t1\t700\t0\n";
+        const string macro =
+            "q\tbuilding\tGAPOWR\t100\tready\t0\na\tplace\t42\t9\t9\tGAPOWR\tbuilding\n" +
+            "a\tproduce\t40\t4\t1\tDLPH\tnaval\na\tproduce\t3\t2\t0\tBEAG\taircraft\n" +
+            "a\tproduce\t16\t0\t0\tE1\tinfantry\na\tdeploy\t1\t0\t0\tAMCV\n" +
+            "q\tdefense\tGAPILL\t100\tready\t0\na\tplace\t66\t4\t5\tGAPILL\tdefense\n" +
+            "q\tvehicle\tMTNK\t10\tpaused\t2\na\tresume\t40\t9\t0\tMTNK\tvehicle\n" +
+            "q\tnaval\tDLPH\t0\tqueued\t1\na\tcancel\t40\t4\t1\tDLPH\tnaval\n";
+        var aliases = new EnemyAliases();
+        var sdk = Parse(sdkHeader + sharing + macro + "t\t13\t12\t0\n").Filter(9, [20, 23], new(), aliases);
+        Require(sdk.Enemies.Single().Id == "e1" &&
+                sdk.Actions.First(a => a.Kind == "attack").Target == "e1" &&
+                sdk.Production.Count(q => q.State == "ready") == 2 &&
+                sdk.Actions.Any(a => a.Kind == "place" && a.Type == "GAPOWR" && a.X == 9) &&
+                sdk.Actions.Any(a => a.Category == "naval"), "complete SDK projection of macro options and visible targets");
+        var fog = Parse(sdkHeader + sharing).Filter(10, [20, 23], new(), aliases);
+        Require(fog.Enemies.Length == 0 && fog.Actions.All(a => a.Kind != "attack"), "hidden enemy and attack order removed");
+        Require(Parse(sdkHeader + sharing + "t\t13\t12\t0\n").Filter(11, [20, 23], new(), aliases)
+            .Enemies.Single().Id == "e2", "revealed enemy receives a new alias");
+
+        const string policy = "YR1\t60\tplaying\t0\nv\t3\n" +
+            "u\t11\t9\t9\nu\t12\t8\t8\nu\t13\t9\t8\n" +
+            "o\t11\t9\t9\tinfantry\tSPY\t100\t100\n" +
+            "o\t12\t8\t8\tinfantry\tENGINEER\t100\t100\n" +
+            "o\t13\t9\t8\tvehicle\tMTNK\t100\t100\n" +
+            "o\t20\t8\t9\tbuilding\tGAPOWR\t60\t100\n" +
+            "e\t700\t13\t12\tbuilding\tGAPILE\t80\nt\t13\t12\t0\n" +
+            "e\t701\t14\t12\tinfantry\tE1\t100\nt\t14\t12\t0\n" +
+            "n\t800\t11\t12\tbuilding\tCAOILD\t100\nt\t11\t12\t0\n";
+        const string permitted = "a\tinfiltrate\t11\t700\t0\na\tdisguise\t11\t701\t0\n" +
+            "a\tcapture\t12\t800\t0\na\tcapture\t12\t700\t0\na\tengineer_repair\t12\t20\t0\n" +
+            "a\tforce_attack\t13\t13\t12\na\tforce_attack_target\t13\t20\t0\n";
+        var special = Parse(policy + permitted).Filter(12, [20, 23], new());
+        Require(special.NeutralBuildings.Single().Id == "n1" && special.Enemies.Length == 2 &&
+                special.Actions.Count(a => a.Kind == "force_attack") == 2 &&
+                special.Actions.Single(a => a.Kind == "infiltrate").Target == "e1",
+                "nested SDK policy: neutral capture, visible hostile infiltration, and scoped force fire");
+        Reject(policy + "a\tinfiltrate\t11\t20\t0\n"); // self-spy
+        Reject(policy + "a\tinfiltrate\t11\t800\t0\n"); // neutral is not a rival seat
+        Reject(policy + "a\tcapture\t12\t20\t0\n"); // use explicit own repair
+        Reject(policy + "a\tforce_attack\t13\t13\t11\n"); // no sight proof
+        Reject(policy + "a\tforce_attack\t13\t512\t12\n");
+        Reject(policy + "a\tforce_attack_target\t13\t13\t0\n");
+        Reject(policy.Replace("v\t3", "v\t2") + permitted);
+        Require(Parse((policy + permitted).Replace("t\t11\t12\t0\n", ""))
+            .Filter(13, [20, 23], new()).Actions.Count(a => a.Kind == "capture") == 1,
+            "unproved neutral contact and its capture order cannot reach Lua");
+        var skirmish = Parse("YR1\t12\tplaying\t0\nv\t3\ns\t1\t1\n");
+        Require(skirmish.Skirmish is { Opponents: 1, Hard: 1 } &&
+                !JsonSerializer.Serialize(skirmish.Filter(0, [10, 10], new()), Program.Json)
+                    .Contains("skirmish", StringComparison.Ordinal),
+                "native difficulty is referee-only evidence");
+        Reject("YR1\t12\tplaying\t0\nv\t3\ns\t1\t2\n");
+        Require(Tournament.SkirmishOutcome(Phase.Win, false) is { Status: "invalid", Winner: null } &&
+                Tournament.SkirmishOutcome(Phase.Win, true) is { Status: "finished", Winner: "p1" } &&
+                Tournament.SkirmishOutcome(Phase.Loss, true) is { Status: "finished", Winner: "p2" } &&
+                Tournament.SkirmishOutcome(null, true) is null && Tournament.Consensus(Phase.Win, null) is null,
+                "a single result suffices only for a verified native skirmish");
+        string transport = "YR1\t12\tplaying\t0\nv\t4\n"
+            + "o\t10\t12\t13\tinfantry\tENGINEER\t75\t75\nu\t10\t12\t13\n"
+            + "o\t11\t13\t13\tvehicle\tFV\t200\t200\nu\t11\t13\t13\n"
+            + "o\t12\t14\t12\tnaval\tLCRF\t100\t100\nu\t12\t14\t12\n"
+            + "o\t13\t15\t13\taircraft\tTRANS\t100\t100\nu\t13\t15\t13\n"
+            + "o\t14\t16\t14\tvehicle\tFV\t200\t200\trepair\nu\t14\t16\t14\n"
+            + "o\t15\t15\t14\tvehicle\tMTNK\t130\t300\nu\t15\t15\t14\n"
+            + "a\tboard\t10\t11\t0\na\tboard\t10\t12\t0\na\tboard\t10\t13\t0\n"
+            + "a\tunload\t14\t0\t0\tFV\tvehicle\na\trepair_vehicle\t14\t15\t0\n";
+        var projectedTransport = Parse(transport).Filter(1, [15, 14], new());
+        Require(projectedTransport.Actions.Count(a => a.Kind == "board" && a.Unit == "u1") == 3 &&
+                projectedTransport.Units.Single(u => u.Id == "u5").Mode == "repair" &&
+                projectedTransport.Actions.Any(a => a.Kind == "repair_vehicle" && a.Target == "u6"),
+                "v4 transport uses only owned aliases and exposes the native IFV repair mode");
+        Reject(transport.Replace("v\t4", "v\t3"));
+        Reject(transport.Replace("a\tboard\t10\t11", "a\tboard\t10\t10"));
+        Reject(transport.Replace("a\trepair_vehicle\t14\t15", "a\trepair_vehicle\t11\t15"));
+        Reject(transport.Replace("130\t300", "300\t300"));
+
+        string tests = Path.Combine(Path.GetTempPath(), "opencode", "raarena-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(tests);
+        try
+        {
+            var plan = MatchPlan.Create(new(), new() { ["one"] = "a.lua", ["two"] = "b.lua" },
+                                        tests, null, requireFile: false);
+            Require(plan.Rounds[0].Seed == plan.Rounds[1].Seed &&
+                    plan.Rounds[0].Bots[0] == plan.Rounds[1].Bots[1], "mirrored tournament schedule");
+            string ini = Assets.SpawnText(plan.Settings, plan.Rounds[0], [31000, 31001], 0);
+            Require(ini.Contains("Ip=127.0.0.1\r\nPort=31001", StringComparison.Ordinal) &&
+                    ini.Contains("FogOfWar=Yes", StringComparison.Ordinal) &&
+                    ini.Contains("IsSpectator=No", StringComparison.Ordinal), "native loopback config");
+            string full = Assets.SpawnText(new ArenaConfig { Rules = "full" },
+                plan.Rounds[0], [31000, 31001], 0);
+            Require(full.Contains("Bases=Yes\r\nShortGame=Yes", StringComparison.Ordinal) &&
+                    full.Contains("UnitCount=0", StringComparison.Ordinal) &&
+                    full.Contains("MCVRedeploy=No", StringComparison.Ordinal),
+                    "full YR economy starts with native bases but cannot pack a yard up during a sale");
+            var challenge = MatchPlan.Create(new ArenaConfig { Rules = "full", NativeAiSide = 8, Side = 6, Repeats = 2 },
+                new() { ["iron"] = "iron.lua" }, tests, null, requireFile: false);
+            string vsAi = Assets.SpawnText(challenge.Settings, challenge.Rounds[1], [31000, 31001], 0);
+            Require(challenge.Paths.Count == 1 && challenge.Rounds[0].Bots is ["iron", "native-brutal"] &&
+                    vsAi.Contains("PlayerCount=1\r\nAIPlayers=1", StringComparison.Ordinal) &&
+                    vsAi.Contains("Side=6", StringComparison.Ordinal) &&
+                    vsAi.Contains("[HouseCountries]\r\nMulti2=8", StringComparison.Ordinal) &&
+                    vsAi.Contains("[HouseHandicaps]\r\nMulti2=0", StringComparison.Ordinal) &&
+                    vsAi.Contains("[SpawnLocations]\r\nMulti1=1\r\nMulti2=0", StringComparison.Ordinal) &&
+                    !vsAi.Contains("[Other1]", StringComparison.Ordinal), "real native Brutal skirmish setup");
+            var map = Path.Combine(tests, "source.map");
+            var duel = Path.Combine(tests, "duel.map");
+            string original = "[Map]\r\nSize=0,0,80,80\r\n[Waypoints]\r\n0=3001\r\n1=4002\r\n[Other]\r\n1=0000\r\n";
+            File.WriteAllText(map, original, Encoding.Latin1);
+            MapInput.Derive(map, duel, (5, 6), (7, 8));
+            Require(File.ReadAllText(map, Encoding.Latin1) == original &&
+                    File.ReadAllText(duel, Encoding.Latin1) ==
+                    original.Replace("0=3001", "0=6005").Replace("1=4002", "1=8007"),
+                    "duel map does not alter source or other map sections");
+            CheckSeatAssets(tests, MapInput.Read(duel, [0, 1]), plan);
+            await CheckUpstreamRejectsBadArchive(tests);
+            NativeView.WriteOrder(tests, 1, view.Orders[0]);
+            Require(File.ReadAllText(Path.Combine(tests, "arena-command.txt")) ==
+                "1\tattack_move\t1054293\t11\t12\n", "native order mailbox");
+
+            string safe = Path.Combine(tests, "safe.lua");
+            File.WriteAllText(safe, """
+                return function(api)
+                  if io ~= nil or os ~= nil or debug ~= nil or package ~= nil or require ~= nil
+                      or dofile ~= nil or loadfile ~= nil or load ~= nil or clr ~= nil then return 'bad' end
+                  if api.tick() ~= 8 or api.frame() ~= 45 or api.economy().credits ~= 9800
+                      or api.buildings()[1].type ~= 'GAPOWR' or #api.enemies() ~= 0
+                      or api.units()[1].id ~= 'u1' or api.units()[1].category ~= 'vehicle'
+                      or api.units()[1].health ~= 95 or api.units()[1].hp ~= nil
+                      or api.terrain()[1].kind ~= 0 then return 'bad' end
+                  return api.actions()[2].id
+                end
+                """);
+            using (var worker = await BotSession.StartAsync(safe, 256, CancellationToken.None))
+                Require(await worker.DecideAsync(bot, 1000, CancellationToken.None) == "a8_0",
+                        "Lua-CSharp worker retrieves only documented state");
+            string economy = Path.Combine(tests, "economy.lua");
+            File.WriteAllText(economy, """
+                return function(api)
+                  local q = api.production()
+                  local e = api.enemies()
+                  local a = api.actions("place")
+                  assert(q[1].type == "GAPOWR" and q[1].state == "ready" and q[1].progress == 100)
+                  assert(q[3].state == "paused" and q[3].queued == 2)
+                  assert(q[4].category == "naval" and q[4].state == "queued")
+                  assert(#e == 1 and e[1].id == "e1" and e[1].health == 80)
+                  assert(#a == 2 and a[1].x == 9 and a[1].type == "GAPOWR")
+                  assert(a[2].category == "defense")
+                  assert(api.enemy("unknown") == nil and api.enemy("e1").type == "MTNK")
+                  assert(api.actions("attack")[1].target == "e1")
+                  assert(api.actions("resume")[1].type == "MTNK")
+                  assert(api.actions("cancel")[1].type == "DLPH")
+                  return a[1].id
+                end
+                """);
+            using (var worker = await BotSession.StartAsync(economy, 256, CancellationToken.None))
+                Require(await worker.DecideAsync(sdk, 1000, CancellationToken.None) == "a9_1",
+                        "Lua production, building and visibility query API");
+            string interactions = Path.Combine(tests, "special.lua");
+            File.WriteAllText(interactions, """
+                return function(api)
+                  local n = api.neutral_buildings()[1]
+                  assert(n.type == "CAOILD" and api.enemy(n.id) == nil)
+                  for _, a in ipairs(api.actions("capture")) do
+                    if a.target == n.id then return a.id end
+                  end
+                end
+                """);
+            using (var worker = await BotSession.StartAsync(interactions, 256, CancellationToken.None))
+                Require(await worker.DecideAsync(special, 1000, CancellationToken.None) == "a12_2",
+                        "Lua can select a neutral capture without mistaking it for an enemy");
+            await CheckIronAsync();
+            string unoffered = Path.Combine(tests, "unoffered.lua");
+            File.WriteAllText(unoffered, "return function(api) return 'hidden-target' end");
+            using (var worker = await BotSession.StartAsync(unoffered, 256, CancellationToken.None))
+                await RejectBot(worker, bot, 250, "unoffered Lua order");
+            string stale = Path.Combine(tests, "stale.lua");
+            File.WriteAllText(stale, "return function(api) return 'a7_0' end");
+            using (var worker = await BotSession.StartAsync(stale, 256, CancellationToken.None))
+                await RejectBot(worker, bot, 250, "stale Lua order");
+            string loop = Path.Combine(tests, "loop.lua");
+            File.WriteAllText(loop, "return function(api) while true do end end");
+            using (var worker = await BotSession.StartAsync(loop, 256, CancellationToken.None))
+                await RejectBot(worker, bot, 250, "unbounded Lua decision");
+        }
+        finally
+        {
+            Directory.Delete(tests, recursive: true);
+        }
+        Console.WriteLine("Self-test passed: native state/visibility, seat assets, upstream validation, scheduling, results, Lua worker and timeout.");
+    }
+
+    private static async Task CheckIronAsync()
+    {
+        using var iron = await BotSession.StartAsync(Path.GetFullPath("bots/iron.lua"), 256, CancellationToken.None);
+        var opening = new BotView(0, 0, [69, 68], [new("u1", 56, 81, "vehicle", "SMCV", 100)],
+            new(10000, 0, 0), [], [], [], [new("wait", "wait"), new("a0_0", "deploy", "u1")], [], []);
+        Require(await iron.DecideAsync(opening, 1000, CancellationToken.None) == "a0_0",
+                "Iron starts by deploying the MCV");
+
+        // A forward factory shortens the route for every reinforcement.
+        var placement = opening with
+        {
+            Tick = 1, Frame = 60, Units = [], Buildings = [new("u2", 55, 80, "building", "NACNST", 100)],
+            Production = [new("building", "NAWEAP", 100, "ready", 0)],
+            Actions = [new("wait", "wait"), new("a1_0", "place", X: 54, Y: 84, Type: "NAWEAP", Category: "building"),
+                       new("a1_1", "place", X: 59, Y: 76, Type: "NAWEAP", Category: "building")],
+        };
+        Require(await iron.DecideAsync(placement, 1000, CancellationToken.None) == "a1_1",
+                "Iron places the war factory towards the attack");
+
+        var tank = new BotUnit("u3", 61, 74, "vehicle", "HTNK", 100);
+        var second = new BotUnit("u4", 61, 76, "vehicle", "HTNK", 100);
+        var dog = new BotUnit("u5", 62, 74, "infantry", "DOG", 100);
+        var fight = placement with
+        {
+            Tick = 2, Frame = 120, Units = [tank, second, dog], Production = [],
+            Enemies = [new("e1", 65, 74, "vehicle", "MTNK", 40)],
+            Actions = [new("wait", "wait"), new("a2_0", "attack", tank.Id, Target: "e1")],
+        };
+        Require(await iron.DecideAsync(fight, 1000, CancellationToken.None) == "a2_0",
+                "the Rhino uses its weapon against a local armored target");
+
+        // Both flank cells are compatible with the dog's orbit; the close cell is a head-on charge.
+        var screen = fight with
+        {
+            Tick = 3, Frame = 144,
+            Actions = [new("wait", "wait"), new("a3_0", "move", dog.Id, X: 64, Y: 74),
+                       new("a3_1", "move", dog.Id, X: 62, Y: 71), new("a3_2", "move", dog.Id, X: 62, Y: 77)],
+        };
+        Require(await iron.DecideAsync(screen, 1000, CancellationToken.None) is "a3_1" or "a3_2",
+                "the dog screens the tanks by moving laterally rather than charging armor");
+
+        var retreat = fight with
+        {
+            Tick = 4, Frame = 156, Units = [tank with { Health = 30 }, second, dog],
+            Actions = [new("wait", "wait"), new("a4_0", "move", tank.Id, X: 64, Y: 75),
+                       new("a4_1", "move", tank.Id, X: 57, Y: 74)],
+        };
+        Require(await iron.DecideAsync(retreat, 1000, CancellationToken.None) == "a4_1",
+                "a Rhino that took heavy damage can back out independently");
+
+        using var france = await BotSession.StartAsync(Path.GetFullPath("bots/iron.lua"), 256, CancellationToken.None);
+        var engineer = new BotUnit("u7", 59, 78, "infantry", "ENGINEER", 100);
+        var ifv = new BotUnit("u8", 60, 76, "vehicle", "FV", 100);
+        var mixed = fight with
+        {
+            Buildings = [new("u2", 55, 80, "building", "GACNST", 100)],
+            Units = [tank with { Type = "MTNK", Health = 40 }, second with { Type = "MTNK" }, ifv, engineer],
+            Enemies = [],
+            Actions = [new("wait", "wait"), new("a2_0", "board", engineer.Id, Target: ifv.Id)],
+        };
+        Require(await france.DecideAsync(mixed, 1000, CancellationToken.None) == "a2_0",
+                "French engineer picks an offered IFV boarding action");
+        var repair = mixed with
+        {
+            Tick = 3, Frame = 155, Units = [mixed.Units[0], mixed.Units[1], ifv with { Mode = "repair" }],
+            Actions = [new("wait", "wait"), new("a3_0", "repair_vehicle", ifv.Id, Target: tank.Id)],
+        };
+        Require(await france.DecideAsync(repair, 1000, CancellationToken.None) == "a3_0",
+                "the loaded IFV treats a nearby damaged tank rather than attacking");
+    }
+
+    private static async Task CheckUpstreamRejectsBadArchive(string tests)
+    {
+        string archives = Path.Combine(tests, "archives");
+        string output = Path.Combine(tests, "upstream");
+        Directory.CreateDirectory(archives);
+        File.WriteAllText(Path.Combine(archives, "spawner.zip"), "not the pinned release");
+        try
+        {
+            await Upstream.ProvisionAsync(output, archives);
+        }
+        catch (InvalidDataException)
+        {
+            Require(!Directory.Exists(output), "unverified upstream files must not be published");
+            return;
+        }
+        throw new InvalidOperationException("Self-test accepted an unverified upstream archive");
+    }
+
+    private static void CheckSeatAssets(string tests, MapInput map, MatchPlan plan)
+    {
+        const string marker = ".ra-arena-runtime.json";
+        string source = Path.Combine(tests, "runtime");
+        Directory.CreateDirectory(source);
+        Require(!Assets.HasRuntimeMarker(source), "unmarked runtime is not staged");
+        File.WriteAllText(Path.Combine(source, Assets.LegacyMarker), "{\"format\":1}\n");
+        Require(Assets.HasRuntimeMarker(source), "runtime with only the legacy marker is recognized");
+        string archive = Path.Combine(source, "ra2.mix");
+        string rules = Path.Combine(source, "rulesmd.ini");
+        string bridge = Path.Combine(tests, "ArenaBridge.dll");
+        File.WriteAllText(archive, "fake archive");
+        File.WriteAllText(rules, "fake rules");
+        File.WriteAllText(bridge, "fake bridge");
+        File.WriteAllText(Path.Combine(source, "spawn.ini"), "do not copy");
+        string[] seats = [Path.Combine(tests, "p1"), Path.Combine(tests, "p2")];
+        Assets.ProvisionSeats(source, bridge, seats);
+        foreach (var seat in seats)
+        {
+            Require(Assets.HasRuntimeMarker(seat) && File.Exists(Path.Combine(seat, marker)) &&
+                    !File.Exists(Path.Combine(seat, Assets.LegacyMarker)), "seat uses only the new runtime marker");
+            Require(File.ReadAllText(Path.Combine(seat, "ra2.mix")) == "fake archive", "seat sees archive");
+            Require(!File.Exists(Path.Combine(seat, "spawn.ini")), "stale spawn config is not copied");
+        }
+        File.WriteAllText(bridge, "rebuilt");
+        File.WriteAllText(rules, "updated");
+        foreach (var seat in seats)
+        {
+            Require(File.ReadAllText(Path.Combine(seat, "arenabridge.dll")) == "fake bridge", "run pins bridge");
+            Require(File.ReadAllText(Path.Combine(seat, "rulesmd.ini")) == "fake rules", "run pins rules");
+        }
+        if (Assets.TryHardLink(archive, Path.Combine(tests, "link-probe")))
+        {
+            File.WriteAllText(archive, "hard-link test");
+            Require(seats.All(s => File.ReadAllText(Path.Combine(s, "ra2.mix")) == "hard-link test"),
+                    "both seats hard-link the staged archive");
+            File.WriteAllText(Path.Combine(seats[0], "arenabridge.dll"), "shared bridge snapshot");
+            Require(File.ReadAllText(Path.Combine(seats[1], "arenabridge.dll")) == "shared bridge snapshot",
+                    "seats share one bridge snapshot");
+        }
+        for (int i = 0; i < seats.Length; i++)
+            Assets.PrepareSeat(seats[i], map, plan.Settings, plan.Rounds[0], [31000, 31001], i);
+        File.WriteAllText(Path.Combine(seats[0], "ra2md.ini"), "p1 only");
+        Require(File.ReadAllText(Path.Combine(seats[1], "ra2md.ini")) != "p1 only" &&
+                File.ReadAllText(Path.Combine(seats[0], "spawn.ini")).Contains("\r\nPort=31000\r\n", StringComparison.Ordinal) &&
+                File.ReadAllText(Path.Combine(seats[1], "spawn.ini")).Contains("\r\nPort=31001\r\n", StringComparison.Ordinal) &&
+                File.ReadAllText(Path.Combine(source, "spawn.ini")) == "do not copy",
+                "seat settings and spawn files remain private");
+    }
+
+    private static async Task RejectBot(BotSession worker, BotView bot, int time, string message)
+    {
+        try { await worker.DecideAsync(bot, time, CancellationToken.None); }
+        catch (BotFault) { return; }
+        throw new InvalidOperationException($"Self-test did not reject: {message}");
+    }
+
+    private static NativeView Parse(string value) => NativeView.Parse(Encoding.ASCII.GetBytes(value));
+
+    private static void Reject(string raw)
+    {
+        try { Parse(raw); }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("Self-test did not reject a malformed or unsafe native field");
+    }
+
+    private static void Require(bool ok, string message)
+    {
+        if (!ok) throw new InvalidOperationException($"Self-test failed: {message}");
+    }
+}

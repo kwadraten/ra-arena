@@ -1,0 +1,10 @@
+{
+  "bots": {
+    "contact": "live-contact.lua",
+    "rush": "../bots/rush.lua"
+  },
+  "rules": "tactical",
+  "waypoints": [0, 1],
+  "rally": [93, 106],
+  "scenarioSeed": 498121141
+}

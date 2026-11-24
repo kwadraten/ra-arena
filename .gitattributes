@@ -1,0 +1,9 @@
+* text=auto eol=lf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+*.ps1 text eol=crlf
+*.dll binary
+*.exe binary
+*.mix binary
+*.map binary
+*.dat binary

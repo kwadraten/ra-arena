@@ -1,0 +1,14 @@
+{
+  "bots": {
+    "probe": "live-special.lua",
+    "target": "live-special-target.lua"
+  },
+  "rules": "full",
+  "unitCount": 0,
+  "startingCredits": 18000,
+  "scenarioSeed": 498121141,
+  "intervalFrames": 12,
+  "botMs": 500,
+  "maxFrames": 5000,
+  "matchSeconds": 90
+}

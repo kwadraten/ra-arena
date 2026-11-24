@@ -1,0 +1,1207 @@
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+using Lua;
+using Lua.IO;
+using Lua.Platforms;
+using Lua.Runtime;
+using Lua.Standard;
+
+namespace RaArena;
+
+/// <summary>
+/// One-shot Lua bot worker. Loads a UTF-8 Lua script that returns a
+/// <c>decide(api)</c> function, greets the coordinator with a
+/// <c>{"type":"ready"}</c> line on stdout, then answers one JSON observation
+/// line per stdin line with <c>{"type":"act","tick":...,"actionId":...}</c>.
+/// Any failure is reported as a single <c>{"type":"error","message":...}</c>
+/// line (bounded length, no stack traces, no filesystem paths) and the
+/// process exits non-zero.
+///
+/// Sandboxing contract for the embedded Lua-CSharp (Lua 5.2) state:
+/// <list type="bullet">
+///   <item>No file system: the platform file system rejects every open,
+///   and <c>load</c>/<c>dofile</c>/<c>loadfile</c>/<c>require</c>/<c>package</c>
+///   are not installed, so no dynamic code or module loading is possible.</item>
+///   <item>No <c>io</c>, <c>os</c>, or <c>debug</c> libraries; <c>print</c> is
+///   reimplemented to write to stderr (a discarded side channel) and
+///   <c>collectgarbage</c> is removed.</item>
+///   <item>Safe surface: assert/error/ipairs/next/pairs/pcall/rawequal/rawget/
+///   rawlen/rawset/select/setmetatable/getmetatable/tonumber/tostring/type/
+///   xpcall/_G/_VERSION plus the full string, table, math, bit32 and
+///   coroutine libraries. <c>string.dump</c> exists upstream but throws
+///   NotSupportedException in 0.5.8, so it is removed as well.</item>
+///   <item>The <c>api</c> object is the only host surface visible. It is an
+///   empty proxy table whose metatable serves reads from a hidden dispatch
+///   table (__index), rejects every assignment (__newindex fires on the
+///   empty table), and blocks setmetatable (__metatable). rawset can shadow
+///   keys on the proxy itself, which only breaks the script's own view.</item>
+///   <item>Every <c>api.*()</c> returns new Lua tables that contain only the
+///   whitelisted fields of the current frozen observation; no CLR object is
+///   ever exposed as (light) userdata and nothing writable crosses into Lua.</item>
+///   <item>A host count hook enforces a per-decision Lua instruction budget
+///   plus a whole-match cap and a call-depth cap. The hook raises
+///   <see cref="LuaRuntimeException"/>, which a script can technically pcall;
+///   that is accepted because budget use is cumulative, so retrying only
+///   spends more of the budget. The host also applies a wall-clock decision
+///   deadline and a per-line / total byte cap as outer guards.</item>
+/// </list>
+/// </summary>
+internal static class LuaWorker
+{
+    const int MaxScriptBytes = 256 * 1024;
+    const int MaxObservationLineBytes = 1024 * 1024;
+    const int MaxErrorMessageChars = 480;
+    const int MaxDecisions = 200_000;
+    const int MaxCallDepth = 200;
+    const int HookIntervalInstructions = 100;
+    const int MaxHookRethrowsPerDecision = 8;
+    const long InstructionsPerDecision = 400_000;
+    const long InstructionsForLoad = 2_000_000;
+    const long TotalInstructionBudget = 200_000_000;
+    static readonly TimeSpan DecisionDeadline = TimeSpan.FromSeconds(2);
+
+    static readonly JsonSerializerOptions JsonOptions = new()
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+    };
+
+    /// <summary>
+    /// Runs one match for the Lua script at <paramref name="scriptPath"/>.
+    /// Returns the process exit code: 0 on clean EOF, 1 on startup failures
+    /// and 2 on per-decision or protocol failures.
+    /// </summary>
+    public static async Task<int> RunAsync(
+        string scriptPath,
+        CancellationToken cancellationToken = default)
+    {
+        Console.InputEncoding = new UTF8Encoding(false);
+        Console.OutputEncoding = new UTF8Encoding(false);
+        using var stdin = new StreamReader(
+            Console.OpenStandardInput(), new UTF8Encoding(false),
+            detectEncodingFromByteOrderMarks: true, bufferSize: 64 * 1024,
+            leaveOpen: true);
+        await using var stdout = new StreamWriter(
+            Console.OpenStandardOutput(), new UTF8Encoding(false), 64 * 1024)
+        { AutoFlush = true };
+        stdout.NewLine = "\n";
+
+        try
+        {
+            if (string.IsNullOrWhiteSpace(scriptPath))
+            {
+                await WriteErrorAsync(stdout, "no script path provided", cancellationToken);
+                return 1;
+            }
+
+            string script;
+            try
+            {
+                script = await LoadScriptAsync(scriptPath, cancellationToken);
+            }
+            catch (Exception ex)
+            {
+                await WriteErrorAsync(stdout, SafeMessage(ex), cancellationToken);
+                return 1;
+            }
+
+            var budget = new InstructionBudget();
+            var frame = new FrameCache();
+            using var state = CreateSandboxedState(budget, frame);
+            using var stepCts = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken);
+
+            LuaValue decideValue;
+            try
+            {
+                budget.Arm(InstructionsForLoad);
+                var results = await state.DoStringAsync(
+                    script, "arena-bot", stepCts.Token);
+                decideValue = results.Length > 0 ? results[0] : LuaValue.Nil;
+            }
+            catch (Exception ex)
+            {
+                await WriteErrorAsync(stdout, SafeMessage(ex), cancellationToken);
+                return 1;
+            }
+
+            if (!decideValue.TryRead<LuaFunction>(out var decide))
+            {
+                await WriteErrorAsync(
+                    stdout, "script must return a decide(api) function",
+                    cancellationToken);
+                return 1;
+            }
+
+            await WriteJsonLineAsync(stdout, new { type = "ready" }, cancellationToken);
+
+            var lines = new BoundedLineReader(stdin, MaxObservationLineBytes);
+            for (long steps = 0; steps < MaxDecisions; steps++)
+            {
+                string? line;
+                try
+                {
+                    line = await lines.ReadLineAsync(cancellationToken);
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception ex)
+                {
+                    await WriteErrorAsync(
+                        stdout, $"cannot read observation: {SafeMessage(ex)}",
+                        cancellationToken);
+                    return 2;
+                }
+
+                if (line is null)
+                {
+                    return 0; // coordinator closed the pipe: match over
+                }
+
+                if (line.Length == 0)
+                {
+                    continue;
+                }
+
+                ObservationDto? observation;
+                try
+                {
+                    observation = JsonSerializer.Deserialize<ObservationDto>(
+                        line, JsonOptions);
+                }
+                catch (JsonException ex)
+                {
+                    await WriteErrorAsync(
+                        stdout, $"invalid observation: {SafeMessage(ex)}",
+                        cancellationToken);
+                    return 2;
+                }
+
+                if (observation is null)
+                {
+                    await WriteErrorAsync(
+                        stdout, "invalid observation: not a JSON object",
+                        cancellationToken);
+                    return 2;
+                }
+
+                string? actionId;
+                try
+                {
+                    actionId = await DecideAsync(
+                        state, decide, frame, observation, budget,
+                        stepCts, DecisionDeadline);
+                }
+                catch (OperationCanceledException) when (
+                    stepCts.IsCancellationRequested
+                    && !cancellationToken.IsCancellationRequested)
+                {
+                    await WriteErrorAsync(
+                        stdout, "decision timed out", cancellationToken);
+                    return 2;
+                }
+                catch (Exception ex)
+                {
+                    await WriteErrorAsync(stdout, SafeMessage(ex), cancellationToken);
+                    return 2;
+                }
+
+                await WriteJsonLineAsync(
+                    stdout,
+                    new { type = "act", tick = observation.Tick, actionId },
+                    cancellationToken);
+            }
+
+            await WriteErrorAsync(stdout, "decision limit reached", cancellationToken);
+            return 2;
+        }
+        catch (OperationCanceledException)
+        {
+            return 2; // host cancelled the worker; nothing more to say
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                await WriteErrorAsync(stdout, SafeMessage(ex), CancellationToken.None);
+            }
+            catch
+            {
+                // stdout itself failed; give up silently
+            }
+
+            return 2;
+        }
+    }
+
+    // ---------------------------------------------------------------- script
+
+    static async Task<string> LoadScriptAsync(
+        string path, CancellationToken cancellationToken)
+    {
+        FileInfo info;
+        try
+        {
+            info = new FileInfo(path);
+        }
+        catch (Exception ex)
+        {
+            throw new WorkerException("invalid script path", ex);
+        }
+
+        if (!info.Exists)
+        {
+            throw new WorkerException("script file not found");
+        }
+
+        if (info.Length == 0)
+        {
+            throw new WorkerException("script file is empty");
+        }
+
+        if (info.Length > MaxScriptBytes)
+        {
+            throw new WorkerException("script exceeds 256 KB limit");
+        }
+
+        try
+        {
+            await using var stream = new FileStream(
+                path, FileMode.Open, FileAccess.Read, FileShare.Read,
+                MaxScriptBytes + 1, FileOptions.Asynchronous);
+            var buffer = new byte[MaxScriptBytes + 1];
+            var total = 0;
+            int read;
+            while (total <= MaxScriptBytes
+                   && (read = await stream.ReadAsync(
+                           buffer.AsMemory(total), cancellationToken)) > 0)
+            {
+                total += read;
+            }
+
+            if (total > MaxScriptBytes)
+            {
+                throw new WorkerException("script exceeds 256 KB limit");
+            }
+
+            string text;
+            try
+            {
+                text = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(buffer.AsSpan(0, total));
+            }
+            catch (Exception ex)
+            {
+                throw new WorkerException("script is not valid UTF-8", ex);
+            }
+
+            if (text.Length > 0 && text[0] == '﻿')
+            {
+                text = text[1..];
+            }
+
+            return text;
+        }
+        catch (WorkerException)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new WorkerException("cannot read script file", ex);
+        }
+    }
+
+    // ------------------------------------------------------------- sandboxing
+
+    static LuaState CreateSandboxedState(InstructionBudget budget, FrameCache frame)
+    {
+        var platform = new LuaPlatform(
+            FileSystem: new DeniedFileSystem(),
+            OsEnvironment: new DeniedOsEnvironment(),
+            StandardIO: new QuietStandardIO(),
+            TimeProvider: TimeProvider.System);
+
+        var state = LuaState.Create(platform);
+        state.MaxCallDepth = MaxCallDepth;
+        var env = state.Environment;
+
+        state.OpenBasicLibrary();
+        state.OpenStringLibrary();
+        state.OpenTableLibrary();
+        state.OpenMathLibrary();
+        state.OpenBitwiseLibrary();
+        state.OpenCoroutineLibrary();
+
+        // Remove everything that could load code, reach the outside world or
+        // interfere with the host: dynamic code loading, file access, GC churn.
+        foreach (var name in new[]
+        {
+            "dofile", "load", "loadfile", "collectgarbage", "print", "require",
+            "module", "setfenv", "getfenv", "newproxy",
+        })
+        {
+            env[name] = LuaValue.Nil;
+        }
+
+        env["package"] = LuaValue.Nil;
+        env["io"] = LuaValue.Nil;
+        env["os"] = LuaValue.Nil;
+        env["debug"] = LuaValue.Nil;
+        env["string"] = StripDump(env["string"]);
+
+        // print() is a debugging convenience; send it to stderr, never stdout.
+        env["print"] = new LuaFunction("print", PrintToStderrAsync);
+
+        env["api"] = frame.ApiTable;
+
+        state.SetHook(
+            new LuaFunction("ht-budget", budget.Hook),
+            mask: "",
+            count: HookIntervalInstructions);
+        budget.Arm(InstructionsForLoad);
+        return state;
+    }
+
+    static LuaValue StripDump(LuaValue stringLibrary)
+    {
+        if (stringLibrary.TryRead<LuaTable>(out var table))
+        {
+            table["dump"] = LuaValue.Nil;
+        }
+
+        return stringLibrary;
+    }
+
+    static ValueTask<int> PrintToStderrAsync(
+        LuaFunctionExecutionContext context, CancellationToken cancellationToken)
+    {
+        var writer = Console.Error;
+        var args = context.Arguments;
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (i > 0)
+            {
+                writer.Write('\t');
+            }
+
+            var text = SanitizeErrorText(args[i].ToString(), MaxErrorMessageChars);
+            writer.Write(text);
+        }
+
+        writer.Write('\n');
+        writer.Flush();
+        return new(context.Return());
+    }
+
+    // ------------------------------------------------------------------- api
+
+    static LuaTable BuildApiTable(FrameCache frame)
+    {
+        var api = new LuaTable(0, 14);
+        api["tick"] = new LuaFunction("api.tick",
+            (ctx, ct) => new(ctx.Return(frame.Require().Tick)));
+        api["frame"] = new LuaFunction("api.frame",
+            (ctx, ct) => new(ctx.Return(frame.Require().Frame)));
+        api["rally"] = new LuaFunction("api.rally",
+            (ctx, ct) => new(ctx.Return(frame.Rally())));
+        api["units"] = new LuaFunction("api.units",
+            (ctx, ct) => new(ctx.Return(frame.Units())));
+        api["economy"] = new LuaFunction("api.economy",
+            (ctx, ct) => new(ctx.Return(frame.Economy())));
+        api["buildings"] = new LuaFunction("api.buildings",
+            (ctx, ct) => new(ctx.Return(frame.Buildings())));
+        api["terrain"] = new LuaFunction("api.terrain",
+            (ctx, ct) => new(ctx.Return(frame.Terrain())));
+        api["production"] = new LuaFunction("api.production",
+            (ctx, ct) => new(ctx.Return(frame.Production())));
+        api["enemies"] = new LuaFunction("api.enemies",
+            (ctx, ct) => new(ctx.Return(frame.Enemies())));
+        api["neutral_buildings"] = new LuaFunction("api.neutral_buildings",
+            (ctx, ct) => new(ctx.Return(frame.NeutralBuildings())));
+        api["actions"] = new LuaFunction("api.actions", (ctx, ct) =>
+        {
+            // Optional exact kind filter: api.actions("produce").
+            string? filter = null;
+            if (ctx.Arguments.Length > 0)
+            {
+                var arg = ctx.Arguments[0];
+                if (arg.Type is not LuaValueType.String
+                    || !arg.TryRead<string>(out filter))
+                {
+                    throw new LuaRuntimeException(
+                        ctx.State, "api.actions expects a kind string or nothing");
+                }
+            }
+
+            return new(ctx.Return(frame.Actions(filter)));
+        });
+        api["unit"] = new LuaFunction("api.unit", (ctx, ct)
+            => new(ctx.Return(frame.Unit(Alias(ctx)))));
+        api["enemy"] = new LuaFunction("api.enemy", (ctx, ct)
+            => new(ctx.Return(frame.Enemy(Alias(ctx)))));
+        return api;
+
+        static string? Alias(LuaFunctionExecutionContext ctx)
+        {
+            // Convenience lookups; a missing or non-string alias finds nothing.
+            if (ctx.Arguments.Length == 0
+                || ctx.Arguments[0].Type is not LuaValueType.String)
+            {
+                return null;
+            }
+
+            return ctx.Arguments[0].Read<string>();
+        }
+    }
+
+    /// <summary>
+    /// The api object visible to scripts: an empty table whose metatable
+    /// resolves reads against the real api map and rejects every write.
+    /// A plain table cannot be made read-only because __newindex only fires
+    /// for absent keys; the proxy keeps zero keys so every assignment is
+    /// intercepted. rawset can still stash shadow entries, which only breaks
+    /// the script's own view — the dispatch functions are never exposed.
+    /// </summary>
+    static LuaTable BuildApiProxy(LuaTable api)
+    {
+        var proxy = new LuaTable();
+        var meta = new LuaTable(0, 3)
+        {
+            [Metamethods.Metatable] = "sandboxed api",
+            [Metamethods.Index] = api,
+            [Metamethods.NewIndex] = new LuaFunction("api.blocked", static (ctx, ct)
+                => throw new LuaRuntimeException(ctx.State, "api is read-only")),
+            [Metamethods.Pairs] = new LuaFunction("api.pairs", static (ctx, ct)
+                => throw new LuaRuntimeException(ctx.State, "api is not enumerable")),
+        };
+        proxy.Metatable = meta;
+        return proxy;
+    }
+
+    // --------------------------------------------------------------- decide()
+
+    static async Task<string> DecideAsync(
+        LuaState state,
+        LuaFunction decide,
+        FrameCache frame,
+        ObservationDto observation,
+        InstructionBudget budget,
+        CancellationTokenSource stepCts,
+        TimeSpan deadline)
+    {
+        stepCts.CancelAfter(deadline);
+        try
+        {
+            budget.Arm(InstructionsPerDecision);
+            frame.Current = observation;
+            var results = await state.CallAsync(
+                decide, [frame.ApiTable], stepCts.Token);
+
+            if (results.Length == 0 || !results[0].ToBoolean())
+            {
+                return "wait"; // nil or false means "no order this tick"
+            }
+
+            if (results[0].Type is not LuaValueType.String
+                || !results[0].TryRead<string>(out var actionId))
+            {
+                throw new WorkerException(
+                    $"decide() must return an action id string, got {results[0].TypeToString()}");
+            }
+
+            actionId = actionId.Trim();
+            if (actionId.Length == 0 || actionId.Length > 64)
+            {
+                throw new WorkerException("decide() returned an invalid action id");
+            }
+
+            if (!frame.AllowedIds.Contains(actionId))
+            {
+                throw new WorkerException("decide() returned an action not offered this tick");
+            }
+
+            return actionId;
+        }
+        catch (OperationCanceledException ex) when (budget.Terminated)
+        {
+            // The budget hook escalated past catchable Lua errors; report the
+            // real reason rather than a bare cancellation.
+            throw new WorkerException(
+                ex.InnerException?.Message ?? "decision instruction budget exhausted");
+        }
+        finally
+        {
+            stepCts.CancelAfter(Timeout.InfiniteTimeSpan);
+        }
+    }
+
+    // -------------------------------------------------------------- io + dto
+
+    /// <summary>
+    /// Line reader that keeps everything it pulled from stdin in its own
+    /// buffer, so a ReadAsync that spans several protocol lines never drops
+    /// the tail of the last one.
+    /// </summary>
+    sealed class BoundedLineReader(StreamReader reader, int maxBytes)
+    {
+        readonly char[] chunk = new char[4096];
+        int start;
+        int length;
+        readonly StringBuilder line = new(4096);
+        int bytes;
+
+        public async Task<string?> ReadLineAsync(CancellationToken cancellationToken)
+        {
+            line.Clear();
+            bytes = 0;
+            while (true)
+            {
+                if (start >= length)
+                {
+                    length = await reader.ReadAsync(
+                        chunk.AsMemory(), cancellationToken);
+                    start = 0;
+                    if (length == 0)
+                    {
+                        return line.Length == 0 ? null : line.ToString();
+                    }
+                }
+
+                var consumed = start;
+                while (start < length && chunk[start] != '\n')
+                {
+                    start++;
+                }
+
+                var take = start - consumed;
+                if (take > 0)
+                {
+                    line.Append(chunk, consumed, take);
+                    bytes += Encoding.UTF8.GetByteCount(chunk, consumed, take);
+                    if (bytes > maxBytes)
+                    {
+                        throw new WorkerException("observation line exceeds 1 MB limit");
+                    }
+                }
+
+                if (start < length)
+                {
+                    start++; // consume '\n'
+                    return line.ToString().TrimEnd('\r');
+                }
+            }
+        }
+    }
+
+    static async Task WriteJsonLineAsync<T>(
+        StreamWriter stdout, T value, CancellationToken cancellationToken)
+    {
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions);
+        await stdout.WriteLineAsync(
+            Encoding.UTF8.GetString(bytes).AsMemory(), cancellationToken);
+    }
+
+    static Task WriteErrorAsync(
+        StreamWriter stdout, string message, CancellationToken cancellationToken)
+    {
+        message = SanitizeErrorText(message, MaxErrorMessageChars);
+        return WriteJsonLineAsync(
+            stdout, new { type = "error", message }, cancellationToken);
+    }
+
+    // ------------------------------------------------------------ error text
+
+    static string SafeMessage(Exception exception)
+    {
+        string text = exception switch
+        {
+            LuaRuntimeException lua when lua.ErrorObject.Type is LuaValueType.String
+                => lua.ErrorObject.Read<string>(),
+            LuaRuntimeException lua => lua.Message,
+            LuaStackOverflowException => "stack overflow",
+            OperationCanceledException => "operation cancelled",
+            _ => exception.Message,
+        };
+        return SanitizeErrorText(text, MaxErrorMessageChars);
+    }
+
+    static string SanitizeErrorText(string? text, int maxChars)
+    {
+        if (string.IsNullOrEmpty(text))
+        {
+            return "error";
+        }
+
+        var builder = new StringBuilder(text.Length);
+        var lastSpace = false;
+        foreach (var c in text)
+        {
+            if (char.IsControl(c))
+            {
+                if (!lastSpace)
+                {
+                    builder.Append(' ');
+                    lastSpace = true;
+                }
+
+                continue;
+            }
+
+            builder.Append(c);
+            lastSpace = c == ' ';
+        }
+
+        var cleaned = builder.ToString().Trim();
+        if (cleaned.Length == 0)
+        {
+            return "error";
+        }
+
+        // Replace whitespace-delimited tokens that look like filesystem paths
+        // so host directory layout cannot leak through exception messages.
+        var index = 0;
+        builder.Clear();
+        while (index < cleaned.Length)
+        {
+            var space = cleaned.IndexOf(' ', index);
+            var word = space < 0 ? cleaned[index..] : cleaned[index..space];
+            builder.Append(LooksLikePath(word) ? "[path]" : word);
+            if (space < 0)
+            {
+                break;
+            }
+
+            builder.Append(' ');
+            index = space + 1;
+            while (index < cleaned.Length && cleaned[index] == ' ')
+            {
+                index++;
+            }
+        }
+
+        var result = builder.ToString();
+        return result.Length <= maxChars ? result : result[..maxChars];
+    }
+
+    static bool LooksLikePath(string word)
+    {
+        // Windows drive prefix ("C:\..." or "C:/..."), a rooted path, or a
+        // token embedding directory separators next to a filename.
+        if (word.Length >= 3
+            && char.IsAsciiLetter(word[0])
+            && word[1] == ':'
+            && (word[2] == '\\' || word[2] == '/'))
+        {
+            return true;
+        }
+
+        if (word.StartsWith('/') || word.StartsWith("\\\\", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        return (word.Contains('\\') || word.Contains('/'))
+            && word.IndexOf('.') >= 0;
+    }
+
+    // -------------------------------------------------------------- dto data
+
+    sealed class WorkerException(string message, Exception? inner = null)
+        : Exception(message, inner);
+
+    sealed class ObservationDto
+    {
+        [JsonPropertyName("tick")] public int Tick { get; set; }
+        [JsonPropertyName("frame")] public int Frame { get; set; }
+        [JsonPropertyName("rally")] public int[]? Rally { get; set; }
+        [JsonPropertyName("units")] public List<EntityDto>? Units { get; set; }
+        [JsonPropertyName("economy")] public EconomyDto? Economy { get; set; }
+        [JsonPropertyName("buildings")] public List<EntityDto>? Buildings { get; set; }
+        [JsonPropertyName("terrain")] public List<TerrainDto>? Terrain { get; set; }
+        [JsonPropertyName("production")] public List<ProductionDto>? Production { get; set; }
+        [JsonPropertyName("enemies")] public List<EntityDto>? Enemies { get; set; }
+        [JsonPropertyName("neutralBuildings")] public List<EntityDto>? NeutralBuildings { get; set; }
+        [JsonPropertyName("actions")] public List<ActionDto>? Actions { get; set; }
+    }
+
+    sealed class EntityDto
+    {
+        [JsonPropertyName("id")] public string? Id { get; set; }
+        [JsonPropertyName("x")] public int X { get; set; }
+        [JsonPropertyName("y")] public int Y { get; set; }
+        [JsonPropertyName("category")] public string? Category { get; set; }
+        [JsonPropertyName("type")] public string? Type { get; set; }
+        [JsonPropertyName("health")] public int? Health { get; set; }
+        [JsonPropertyName("mode")] public string? Mode { get; set; }
+    }
+
+    sealed class EconomyDto
+    {
+        [JsonPropertyName("credits")] public int Credits { get; set; }
+        [JsonPropertyName("powerOutput")] public int PowerOutput { get; set; }
+        [JsonPropertyName("powerDrain")] public int PowerDrain { get; set; }
+    }
+
+    sealed class TerrainDto
+    {
+        [JsonPropertyName("x")] public int X { get; set; }
+        [JsonPropertyName("y")] public int Y { get; set; }
+        [JsonPropertyName("kind")] public int Kind { get; set; }
+    }
+
+    sealed class ProductionDto
+    {
+        [JsonPropertyName("category")] public string? Category { get; set; }
+        [JsonPropertyName("type")] public string? Type { get; set; }
+        [JsonPropertyName("progress")] public int Progress { get; set; }
+        [JsonPropertyName("state")] public string? State { get; set; }
+        [JsonPropertyName("queued")] public int Queued { get; set; }
+    }
+
+    sealed class ActionDto
+    {
+        [JsonPropertyName("id")] public string? Id { get; set; }
+        [JsonPropertyName("kind")] public string? Kind { get; set; }
+        [JsonPropertyName("unit")] public string? Unit { get; set; }
+        [JsonPropertyName("x")] public int? X { get; set; }
+        [JsonPropertyName("y")] public int? Y { get; set; }
+        [JsonPropertyName("type")] public string? Type { get; set; }
+        [JsonPropertyName("category")] public string? Category { get; set; }
+        [JsonPropertyName("target")] public string? Target { get; set; }
+    }
+
+    // ------------------------------------------------------------ lua bridge
+
+    /// <summary>
+    /// Frozen per-decision view. Each api.* getter builds fresh Lua tables
+    /// once per frame and caches them, so repeated api.units() calls within
+    /// one decide() return the same snapshot and nothing crosses frames.
+    /// </summary>
+    sealed class FrameCache
+    {
+        ObservationDto? current;
+        LuaTable? api;
+        LuaTable? rally;
+        LuaTable? units;
+        LuaTable? buildings;
+        LuaTable? enemies;
+        LuaTable? neutralBuildings;
+        LuaTable? production;
+        LuaTable? economy;
+        LuaTable? terrain;
+        LuaTable? actions;
+        Dictionary<string, EntityDto>? ownById;
+        Dictionary<string, EntityDto>? enemyById;
+        ILookup<string, ActionDto>? actionsByKind;
+        bool economyBuilt;
+        readonly HashSet<string> allowed = new(StringComparer.Ordinal);
+
+        public ObservationDto Current
+        {
+            get => current ?? throw new WorkerException(
+                "api is only available while decide() runs");
+            set
+            {
+                current = value;
+                rally = units = buildings = enemies = neutralBuildings = production = economy
+                    = terrain = actions = null;
+                ownById = enemyById = null;
+                actionsByKind = null;
+                economyBuilt = false;
+                allowed.Clear();
+                if (value.Actions is { } list)
+                {
+                    foreach (var action in list)
+                    {
+                        if (action.Id is { Length: > 0 } id)
+                        {
+                            allowed.Add(id);
+                        }
+                    }
+                }
+            }
+        }
+
+        public LuaTable ApiTable => api ??= BuildApiProxy(BuildApiTable(this));
+        public HashSet<string> AllowedIds => allowed;
+
+        public ObservationDto Require() => Current;
+
+        public LuaValue Rally()
+        {
+            if (rally is { } cached)
+            {
+                return cached;
+            }
+
+            if (Current.Rally is not { Length: >= 2 } r)
+            {
+                return LuaValue.Nil;
+            }
+
+            var table = new LuaTable(0, 2) { ["x"] = r[0], ["y"] = r[1] };
+            rally = table;
+            return table;
+        }
+
+        public LuaTable Units() => units ??= EntitiesToLua(Current.Units);
+        public LuaTable Buildings() => buildings ??= EntitiesToLua(Current.Buildings);
+
+        // Only fields the referee already filtered reach Lua; there is no
+        // separate engine query behind these snapshots.
+        public LuaTable Enemies() => enemies ??= EntitiesToLua(Current.Enemies);
+        public LuaTable NeutralBuildings() => neutralBuildings ??= EntitiesToLua(Current.NeutralBuildings);
+        public LuaTable Production() => production ??= ProductionToLua(Current.Production);
+
+        public LuaValue Unit(string? alias)
+        {
+            if (alias is null) return LuaValue.Nil;
+            ownById ??= Index(Current.Units, Current.Buildings);
+            return ownById.TryGetValue(alias, out var value) ? EntityToLua(value) : LuaValue.Nil;
+        }
+
+        /// <summary>api.enemy(alias): the already-filtered enemy snapshot.</summary>
+        public LuaValue Enemy(string? alias)
+        {
+            if (alias is null) return LuaValue.Nil;
+            enemyById ??= Index(Current.Enemies);
+            return enemyById.TryGetValue(alias, out var value) ? EntityToLua(value) : LuaValue.Nil;
+        }
+
+        static Dictionary<string, EntityDto> Index(params List<EntityDto>?[] groups)
+        {
+            var index = new Dictionary<string, EntityDto>(StringComparer.Ordinal);
+            foreach (var list in groups)
+            {
+                if (list is null) continue;
+                foreach (var entity in list)
+                {
+                    if (entity.Id is { } id) index.TryAdd(id, entity);
+                }
+            }
+            return index;
+        }
+
+        public LuaValue Economy()
+        {
+            if (economyBuilt)
+            {
+                return economy is null ? LuaValue.Nil : economy;
+            }
+
+            economyBuilt = true;
+            var e = Current.Economy;
+            if (e is null)
+            {
+                return LuaValue.Nil;
+            }
+
+            economy = new LuaTable(0, 3)
+            {
+                ["credits"] = e.Credits,
+                ["powerOutput"] = e.PowerOutput,
+                ["powerDrain"] = e.PowerDrain,
+            };
+            return economy;
+        }
+
+        public LuaTable Terrain()
+        {
+            if (terrain is { } cached)
+            {
+                return cached;
+            }
+
+            var list = Current.Terrain;
+            var table = new LuaTable(list?.Count ?? 0, 0);
+            if (list is { } items)
+            {
+                var i = 0;
+                foreach (var t in items)
+                {
+                    var cell = new LuaTable(0, 3)
+                    {
+                        ["x"] = t.X, ["y"] = t.Y, ["kind"] = t.Kind,
+                    };
+                    table[++i] = cell;
+                }
+            }
+
+            return terrain = table;
+        }
+
+        /// <summary>
+        /// api.actions() exposes the unfiltered offer list once per frame;
+        /// api.actions("kind") returns a fresh table with only that kind.
+        /// Both still come from the same frozen observation.
+        /// </summary>
+        public LuaTable Actions(string? kind = null)
+        {
+            if (kind is null && actions is { } cached)
+            {
+                return cached;
+            }
+
+            var list = Current.Actions;
+            if (kind is not null)
+            {
+                actionsByKind ??= (list ?? []).ToLookup(a => a.Kind ?? "", StringComparer.Ordinal);
+                var matches = actionsByKind[kind];
+                return ConvertActions(matches, matches.Count());
+            }
+            return actions = ConvertActions(list ?? [], list?.Count ?? 0);
+
+            static LuaTable ConvertActions(IEnumerable<ActionDto> offers, int count)
+            {
+                var table = new LuaTable(count, 0);
+                int i = 0;
+                foreach (var offer in offers) table[++i] = ActionToLua(offer);
+                return table;
+            }
+        }
+
+        static LuaTable ActionToLua(ActionDto a)
+        {
+            var entry = new LuaTable(0, 8);
+            entry["id"] = a.Id ?? "";
+            entry["kind"] = a.Kind ?? "";
+            if (a.Unit is { } u)
+            {
+                entry["unit"] = u;
+            }
+
+            // wait carries no target; x/y may be omitted or null.
+            if (a.X is { } ax)
+            {
+                entry["x"] = ax;
+            }
+
+            if (a.Y is { } ay)
+            {
+                entry["y"] = ay;
+            }
+
+            if (a.Type is { } type)
+            {
+                entry["type"] = type;
+            }
+
+            if (a.Category is { } category)
+            {
+                entry["category"] = category;
+            }
+
+            if (a.Target is { } target)
+            {
+                entry["target"] = target;
+            }
+
+            return entry;
+        }
+
+        static LuaTable ProductionToLua(List<ProductionDto>? items)
+        {
+            var table = new LuaTable(items?.Count ?? 0, 0);
+            if (items is null)
+            {
+                return table;
+            }
+
+            var i = 0;
+            foreach (var p in items)
+            {
+                table[++i] = new LuaTable(0, 5)
+                {
+                    ["category"] = p.Category ?? "",
+                    ["type"] = p.Type ?? "",
+                    ["progress"] = p.Progress,
+                    ["state"] = p.State ?? "",
+                    ["queued"] = p.Queued,
+                };
+            }
+
+            return table;
+        }
+
+        static LuaTable EntitiesToLua(List<EntityDto>? entities)
+        {
+            var table = new LuaTable(entities?.Count ?? 0, 0);
+            if (entities is null)
+            {
+                return table;
+            }
+
+            var i = 0;
+            foreach (var e in entities)
+            {
+                table[++i] = EntityToLua(e);
+            }
+
+            return table;
+        }
+
+        static LuaTable EntityToLua(EntityDto e)
+        {
+            var entry = new LuaTable(0, 6)
+            {
+                ["id"] = e.Id ?? "",
+                ["x"] = e.X,
+                ["y"] = e.Y,
+            };
+            if (e.Category is { } category)
+            {
+                entry["category"] = category;
+            }
+            if (e.Type is { } type)
+            {
+                entry["type"] = type;
+            }
+
+            if (e.Health is { } health)
+            {
+                entry["health"] = health;
+            }
+            if (e.Mode is { } mode)
+            {
+                entry["mode"] = mode;
+            }
+
+            return entry;
+        }
+
+    }
+
+    /// <summary>
+    /// Per-decision and match-wide Lua instruction accounting enforced by the
+    /// host count hook. The hook runs inside the Lua VM; throwing a
+    /// LuaRuntimeException unwinds the running chunk like any Lua error.
+    /// </summary>
+    sealed class InstructionBudget
+    {
+        long remaining;
+        long remainingTotal = TotalInstructionBudget;
+        int rethrows;
+        public bool Terminated { get; private set; }
+
+        public void Arm(long instructions)
+        {
+            remaining = instructions;
+            rethrows = 0;
+            Terminated = false;
+        }
+
+        public ValueTask<int> Hook(
+            LuaFunctionExecutionContext context, CancellationToken cancellationToken)
+        {
+            // OCE is not catchable by pcall, so a cancelled decision unwinds
+            // immediately instead of looping on swallowed Lua errors.
+            cancellationToken.ThrowIfCancellationRequested();
+
+            remaining -= HookIntervalInstructions;
+            remainingTotal -= HookIntervalInstructions;
+            if (remaining <= 0)
+            {
+                Fail("decision instruction budget exhausted");
+            }
+
+            if (remainingTotal <= 0)
+            {
+                Fail("match instruction budget exhausted");
+            }
+
+            return new(context.Return());
+
+            void Fail(string reason)
+            {
+                // A pcall inside the script may swallow the error and retry;
+                // only allow a few hook re-entries before escalating. Plain
+                // OperationCanceledException unwinds through pcall.
+                if (++rethrows > MaxHookRethrowsPerDecision)
+                {
+                    Terminated = true;
+                    throw new OperationCanceledException(reason);
+                }
+
+                throw new LuaRuntimeException(context.State, reason);
+            }
+        }
+    }
+
+    // --------------------------------------------------------- lua platform
+
+    sealed class DeniedFileSystem : ILuaFileSystem
+    {
+        public bool IsReadable(string path) => false;
+
+        public ValueTask<ILuaStream> Open(
+            string path, LuaFileOpenMode mode, CancellationToken cancellationToken)
+            => throw new IOException("file access is not available");
+
+        public ValueTask Rename(
+            string oldName, string newName, CancellationToken cancellationToken)
+            => throw new IOException("file access is not available");
+
+        public ValueTask Remove(string path, CancellationToken cancellationToken)
+            => throw new IOException("file access is not available");
+
+        public string GetTempFileName()
+            => throw new IOException("file access is not available");
+
+        public ValueTask<ILuaStream> OpenTempFileStream(
+            CancellationToken cancellationToken)
+            => throw new IOException("file access is not available");
+    }
+
+    sealed class DeniedOsEnvironment : ILuaOsEnvironment
+    {
+        public string? GetEnvironmentVariable(string name) => null;
+
+        public ValueTask Exit(int exitCode, CancellationToken cancellationToken)
+            => throw new IOException("os.exit is not available");
+
+        public double GetTotalProcessorTime() => 0;
+    }
+
+    sealed class QuietStandardIO : ILuaStandardIO
+    {
+        public ILuaStream Input { get; } = new EmptyStream();
+        public ILuaStream Output { get; } = new DiscardStream();
+        public ILuaStream Error { get; } = new DiscardStream();
+    }
+
+    sealed class EmptyStream : ILuaStream
+    {
+        public bool IsOpen => true;
+        public LuaFileOpenMode Mode => LuaFileOpenMode.Read;
+        public void Dispose() { }
+
+        public ValueTask<string> ReadAllAsync(CancellationToken cancellationToken)
+            => new("");
+
+        public ValueTask<string?> ReadLineAsync(
+            bool keepEol, CancellationToken cancellationToken)
+            => new((string?)null);
+
+        public ValueTask<string?> ReadAsync(int count, CancellationToken cancellationToken)
+            => new((string?)null);
+
+        public ValueTask<double?> ReadNumberAsync(CancellationToken cancellationToken)
+            => new((double?)null);
+    }
+
+    sealed class DiscardStream : ILuaStream
+    {
+        public bool IsOpen => true;
+        public LuaFileOpenMode Mode => LuaFileOpenMode.Write;
+        public void Dispose() { }
+
+        public ValueTask WriteAsync(
+            ReadOnlyMemory<char> content, CancellationToken cancellationToken)
+            => default;
+
+        public ValueTask FlushAsync(CancellationToken cancellationToken)
+            => default;
+    }
+}

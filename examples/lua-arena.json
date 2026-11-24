@@ -1,0 +1,20 @@
+{
+  "bots": {
+    "rush": "../bots/rush.lua",
+    "cohesion": "../bots/cohesion.lua"
+  },
+  "seed": 61077,
+  "scenarioSeed": 498121141,
+  "repeats": 1,
+  "waypoints": [0, 1],
+  "rally": [93, 106],
+  "side": 0,
+  "unitCount": 4,
+  "gameSpeed": 3,
+  "botMs": 400,
+  "workerMemoryMb": 256,
+  "intervalFrames": 16,
+  "loadSeconds": 45,
+  "matchSeconds": 90,
+  "maxFrames": 4500
+}

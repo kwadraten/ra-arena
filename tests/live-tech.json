@@ -1,0 +1,14 @@
+{
+  "bots": {
+    "probe": "live-tech.lua",
+    "standstill": "live-idle.lua"
+  },
+  "rules": "full",
+  "waypoints": [0, 1],
+  "rally": [77, 94],
+  "scenarioSeed": 498121141,
+  "unitCount": 0,
+  "startingCredits": 30000,
+  "matchSeconds": 170,
+  "maxFrames": 11500
+}

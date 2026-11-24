@@ -1,0 +1,167 @@
+# C# 平台与 Lua Bot
+
+.NET 8 平台在同机启动原生 YR 1.001：Lua 对战由两个实例在 `127.0.0.1` 上锁步，内置 AI 遭遇战则只启动一个实例。Lua-CSharp 0.5.8 在**每 bot、每场独立的 C# 工作进程**里解释脚本，不进入游戏地址空间。YR 仍计算移动、战斗和胜负。`spectate` 显示原生 P1 窗口，`headless` 在隐藏桌面运行。
+
+## 使用
+
+从项目根目录运行。在本机，`runtime/yr`、`runtime/native-duel.dat` 和 `runtime/native/ArenaBridge.dll` 已准备完：
+
+```powershell
+dotnet restore dotnet/Arena --locked-mode
+dotnet build dotnet/Arena -c Release --no-restore
+dotnet run --project dotnet/Arena -c Release --no-build -- self-test
+dotnet run --project dotnet/Arena -c Release --no-build -- run --mode spectate --config examples/lua-full.json --round 1 --out runs/lua-full-watch
+dotnet run --project dotnet/Arena -c Release --no-build -- run --mode headless --config examples/lua-arena.json --out runs/lua-score
+```
+
+`--round N` 只执行指定轮次；省略则运行整个赛程。Lua 对战两两循环，同一种子换边。`--out` 必须是新目录。关闭或停止用终端 `Ctrl+C`。出分文件为 `results.jsonl` 和 `standings.json`，胜/和/负为 3/1/0 分，超时或引擎无法确认不判胜。Lua 不合法的回复、异常或超时判该 bot 弃权。`manifest.json` 记下地图、引擎、桥和参赛脚本指纹。
+
+`engine/p1` 和 `engine/p2` 仍有独立的对局配置、命令、观测和日志，但静态游戏资源通过硬链接复用 `runtime/yr`，无需再为两席各存约 0.66 GiB。桥和可选的 `rulesmd.ini` 每次运行保留一份快照，两席共享。如果 `--out` 在另一卷，两席优先共享目标卷上的一份副本；不支持硬链接时才按席复制。硬链接下各路径显示的文件大小仍相同，不代表实际存了多份。不要就地修改 `runtime/yr` 或席位目录中的共享文件；升级游戏素材时请 `stage` 到新目录。
+
+`rules: "full"` 开基地，示例配置 `examples/lua-full.json` 的 `unitCount: 0` 表示不附加起始部队，适合从基地车运营。默认地图是 `runtime/reference-map.dat`。`rules: "tactical"` 仍使用近距离演练图和起始小队，生产动作不会凭空出现。两种模式要求 SDK v3 或更新版 `ArenaBridge.dll`；运输和维修车需要 v4。
+
+### 对抗原版冷酷 AI
+
+使用 [Iron](../bots/iron.lua) 和 [冷酷遭遇战配置](../examples/lua-brutal.json)。这是单实例原生遭遇战，不启动 Lua 模拟对手。设置 `nativeAiSide` 时，`bots` 填一个 Lua bot；`side` 为该 bot 的国家索引，`nativeAiSide` 为原生冷酷 AI 的国家索引，双方仍使用普通开局资金和原版生产规则。`repeats` 大于 1 时交替换出生点。
+
+Iron 使用法国开局快攻：单矿、电厂、兵营、战车工厂，不等高科技。首批灰熊和军犬先出击，然后视资金和电力补一至两门前沿巨炮。宏观只安排生产、集结点和进攻方向；每辆坦克分别选目标、攻击移动或脱离集火，每条狗在坦克前方走侧翼、掩护装甲，并择机扑步兵。普通 IFV 在坦克后方优先防空和反步兵；工程师能搭乘 IFV 后，维修车留在后方修受损坦克，避免拆掉仅有的防空火力。
+
+战术调度每次读到新快照时给各单位的动作建议打分，最多发一条原生命令。`intervalFrames: 1` 不跳过新快照；原生桥仍约每 100 ms 发布一次，Lua 无法每个引擎帧同时操纵所有单位。短冷却和执行状态记忆用于减少打断进行中的射击、移动。
+
+示例搭配《Little Piece of Dune》，即本机授权素材 `multimd.mix` 内未经修改的 `PcOfDune.map`，本地副本为 `runtime/little-piece-of-dune.map`。换机器时可从自己的游戏素材提取该文件，或用 `--map` 指向提取件。此配置为法国对德国、10,000 开局资金、零额外起始部队的 1 对 1 短遭遇战，不开超级武器、箱子或基地车回收。
+
+旧法国巨炮方案保存在 [`iron-cannon.lua`](../bots/iron-cannon.lua)，不作为快攻版的成绩。带维修车的快攻已有原生登车和维修记录（`runs/iron-france-combined`），但该场超时，尚无冷酷胜局。
+
+```powershell
+cmd /d /c native\build.cmd
+dotnet run --project dotnet/Arena -c Release -- run --mode headless --config examples/lua-brutal.json --map runtime/little-piece-of-dune.map --round 1 --out runs/iron-vs-brutal
+```
+
+换用 `--mode spectate` 可观看真正的遭遇战窗口。`results.jsonl` 中 `nativeBrutalVerified: true` 表示引擎确认本局确有一名冷酷 AI；只有同时出现 `status: "finished"` 和 `winner: "p1"` 才算 Lua 胜利。超时不计胜。只有至少一场原生胜利，遭遇战命令才返回 `0`。此模式只向 Lua 传本席合法视野，不会把裁判核对的对手信息交给 bot。对照原版结果时，用未覆盖 `rulesmd.ini` 的游戏素材及未改科技、经济和生产数值的地图。
+
+### 运输实机验证
+
+```powershell
+dotnet run --project dotnet/Arena -c Release -- run --config tests/live-transport.json --map runtime/little-piece-of-dune.map --round 1 --out runs/transport-check
+& ./tests/New-SdkTechMap.ps1 -Out runtime/sdk-transport-coast.dat
+dotnet run --project dotnet/Arena -c Release -- run --config tests/live-transport-modes.json --map runtime/sdk-transport-coast.dat --round 1 --out runs/transport-modes-check
+```
+
+前者在真实引擎检验工程师登上 IFV、修复受损坦克和下车；后者用海岸测试图检验夜鹰直升机和两栖运输。两个脚本只在观察到所需效果后才卖掉基地结束对局，因此测试对手 `idle` 的原生胜利是夹具结束信号，不是冷酷 AI 成绩。
+
+IFV 实机验证已通过，见 `runs/lua-transport-live/results.jsonl` 和该轮 `engine/p1/arena-native.log`。
+
+### 换机器部署
+
+换机器时，准备有授权的 YR 1.001 游戏。`upstream` 从官方 GitHub Releases 下载 [CnCNet Spawner v0.0.0.17](https://github.com/CnCNet/yrpp-spawner/releases/tag/v0.0.0.17)（非加固）、[SyringeEx v0.1.0.4](https://github.com/Phobos-developers/SyringeEx/releases/tag/v0.1.0.4) 和 [cnc-ddraw v7.1.0.0](https://github.com/FunkyFr3sh/cnc-ddraw/releases/tag/v7.1.0.0)，校验 SHA-256 后仅提取所需的三个文件。已有原始压缩包时，可加 `--archives DIR` 离线校验和解包，文件名为 `spawner.zip`、`syringe.zip`、`ddraw.zip`。`upstream` 和 `stage` 的输出都必须是新目录。
+
+```powershell
+dotnet run --project dotnet/Arena -c Release -- upstream --out runtime/upstream
+dotnet run --project dotnet/Arena -c Release -- stage --game C:\Ra2Game412 --out runtime/yr
+[IO.File]::Copy('C:\Ra2Game412\mp.dat', "$PWD\runtime\reference-map.dat", $false)
+dotnet run --project dotnet/Arena -c Release -- duel-map --source C:\Ra2Game412\mp.dat --out runtime/native-duel.dat
+cmd /d /c native\build.cmd
+```
+
+引擎桥是原生 YR 适配器，不是 bot SDK；编写 Lua bot 不需要 Visual Studio C++ 工具，也无需自己重建游戏桥。
+
+## Bot 查询 API
+
+脚本返回一个 `function(api)`。每次从冻结的本方状态按需查询，返回 `api.actions()` 给出的一条 `id` 字符串。每席每个决策步至多下一条命令，由 `intervalFrames` 控制决策间隔。Lua 不需要处理任何传输协议。
+
+| 调用 | 返回 |
+| --- | --- |
+| `api.tick()` / `api.frame()` | 决策编号 / 本席引擎帧号 |
+| `api.rally()` | 赛前公开集结点，`{x, y}` |
+| `api.units()` / `api.buildings()` | 本方对象数组；字段 `id`、`x`、`y`，此外可带 `category`、`type`、`health`。`health` 是以 5% 为单位的血条比例，不是精确 HP。SDK v4 中已载入本方工程师的 IFV 另有 `mode = "repair"` |
+| `api.economy()` | 本方 `{credits, powerOutput, powerDrain}`；没有扩展桥数据时为 `nil` |
+| `api.terrain()` | 本席当前可见格子的 `{x, y, kind}` 数组，受输出上限约束，不是整张地图 |
+| `api.enemies()` / `api.enemy(id)` | 本席当前可辨认的敌方对象。字段 `id`、`x`、`y`、`category`、`type`、`health`；类别为 `building`、`infantry`、`vehicle`、`aircraft`、`naval`，查不到返回 `nil` |
+| `api.neutral_buildings()` | 当前可见且可占领的中立建筑，字段同 `api.enemies()`，别名以 `n` 开头，不进入敌军列表 |
+| `api.unit(id)` | 找本方当前快照中可查到的单位或建筑；未知对象返回 `nil` |
+| `api.production()` | 本方队列记录 `{category, type, progress, state, queued}`。类别为 `building`、`defense`、`infantry`、`vehicle`、`aircraft`、`naval`；`progress` 是 0–100 的整数。`state` 为 `building`（在制）、`paused`、`ready` 或 `queued`；`queued` 是该型号额外排队的件数，不含在制品 |
+| `api.actions()` / `api.actions(kind)` | 本步可提交的候选，不带参数则都返回。字段 `{id, kind, unit?, x?, y?, type?, category?, target?}` |
+
+动作主流程：
+
+| 动作 | 意义 |
+| --- | --- |
+| `deploy` | 部署符合原生条件的本方基地车或单位，以实际提供的候选为准 |
+| `produce` / `hold` / `resume` / `cancel` | 开始或追加生产、暂停、恢复、取消；`type` 是规则 ID（如 `GAPOWR`），`category` 是生产类别。开工先看 `api.actions("produce")` 给出的当前可生产型号 |
+| `place` | 放置已造好的建筑。`type`、`x`、`y` 来自引擎验证过的候选，不保证穷举所有格子 |
+| `repair` / `sell` | 开始修理受损且未在维修的本方建筑 / 出售符合条件的本方建筑 |
+| `harvest` | 向满足原生采矿动作条件的可见格下令 |
+| `move` / `attack_move` / `attack` | 移动、攻击移动、对当前可见敌方别名攻击 |
+| `force_attack` | 原生 Ctrl 强制攻击。`target` 存在时是对象别名，可包括本方对象；否则是可见地格 `x,y`。只枚举单位附近的候选；常规敌方攻击仍选 `attack`，不重复列出 |
+| `disguise` / `infiltrate` | 间谍伪装成当前可选敌方步兵 / 渗透当前可见、由对手拥有且原生允许渗透的建筑 |
+| `capture` / `engineer_repair` | 工程师占领合法敌方或中立建筑 / 进入受损的本方建筑进行维修；后者不同于建筑扳手 `repair` |
+| `board` / `unload` | 进入本方运输载具 / 原地执行原版卸载。地面、水上、空中运输不按型号做白名单，乘员限制、容量和卸载条件由原版光标及引擎判断 |
+| `repair_vehicle` | 维修 IFV 修理可见的本方受损载具；`unit` 是维修 IFV，`target` 是本方载具的别名 |
+| `wait` | 本步不下令 |
+
+动作 `id` 只在当前决策步有效，不要缓存后复用。动作候选不是执行回执：游戏继续运行，位置、队列或目标可能先变更，请从之后的观测确认效果。超武施放、通用路径点等未列出的操作不在当前 SDK 范围内。
+
+### 比赛反漏洞规则
+
+| 禁止行为 | Arena 执行规则 |
+| --- | --- |
+| 自偷 | 间谍渗透只允许敌方建筑；命令提交时检查一次，间谍抵达、引擎发放收益前再检查当前归属。中立、本方和盟友建筑都不会发放渗透收益 |
+| 假卖基地 | 关闭建造厂回收成基地车（`MCVRedeploy=No`），不提供撤销出售，并阻止对出售中的本方建筑提交维修或对象强攻；正常出售不禁用 |
+| 自冷冻 | 不对本方或盟友应用时空冷冻；原生生效点再次判定双方归属。避免绕过对象检查，对地强制攻击不开放时空武器；对敌冷冻保留 |
+| 基地车卡出地图、卡空气墙 | 目标格和建筑地基须通过原生可玩区域检查，基地车移动目的地额外留一格边缘缓冲；同时封住假卖产生幽灵建筑的入口。超时不作为有积分的平局 |
+
+这些限制用于 Arena 的受信地图及 Lua 接口，不宣称修复原版引擎或任意自定义地图里的所有卡位问题。
+
+```lua
+return function(api)
+  local deploy = api.actions("deploy")
+  if deploy[1] then return deploy[1].id end
+  for _, action in ipairs(api.actions("place")) do
+    if action.type == "GAPOWR" then return action.id end
+  end
+  local money = api.economy()
+  local has_power = false
+  for _, b in ipairs(api.buildings()) do
+    if b.type == "GAPOWR" then has_power = true end
+  end
+  if not has_power and money and money.credits >= 800 then
+    local building = false
+    for _, item in ipairs(api.production()) do
+      if item.type == "GAPOWR" then building = true end
+    end
+    if not building then
+      for _, action in ipairs(api.actions("produce")) do
+        if action.type == "GAPOWR" then return action.id end
+      end
+    end
+  end
+  local attacks = api.actions("attack")
+  if attacks[1] then return attacks[1].id end
+  return "wait"
+end
+```
+
+Bot 可以在自己的 Lua 闭包里保存上一帧观测。黑幕、迷雾、隐形（包括仅显示探测提示）、伪装、中立对象不进入敌军列表；再次出现的敌军可能得到新别名，不能按过去的别名追踪雾中单位。不能直接按引擎指针、原始对象 ID 或任意坐标查询。原生桥会重新校验队列、放置、所有权和目标可见性；不把失败的内部原因返回给 bot。
+
+参赛名单通过 `--config` 的 `bots` 字典填写，脚本路径相对于配置文件。`scenarioSeed` 可选，用于固定引擎初始种子；不填则由赛事种子派生，同一组换边赛仍共用一枚种子。参见 [完整对局配置](../examples/lua-full.json)、[经济 bot](../bots/economy.lua)、[压制 bot](../bots/pressure.lua)。
+
+## 实机验收
+
+```powershell
+dotnet run --project dotnet/Arena -c Release --no-build -- run --mode headless --config tests/live-contact.json --round 1 --out runs/check-contact
+& ./tests/New-SdkTechMap.ps1 -Out runtime/sdk-tech-map.dat
+dotnet run --project dotnet/Arena -c Release --no-build -- run --mode headless --config tests/live-tech.json --map runtime/sdk-tech-map.dat --round 1 --out runs/check-production
+& ./tests/New-SdkSpecialMap.ps1 -Out runtime/sdk-special-test.dat
+dotnet run --project dotnet/Arena -c Release --no-build -- run --mode headless --config tests/live-special.json --map runtime/sdk-special-test.dat --round 1 --out runs/check-special
+```
+
+- 近距对局验证了敌军别名查询与直接攻击；`contact` 通过原生 YR 获胜。没有视野证明的敌军及其攻击候选会被裁掉，别名刷新与拒绝旧动作由 `self-test` 覆盖。
+- 生产探针在复制的沿海测试图验证六条队列：部署 `AMCV`，落地电厂、矿场、兵营、战车工厂、机场、船厂和机枪碉堡，实际生成 `E1`、`MTNK`、`ORCA`、`DEST`。测试图只为缩短验收调了建设时间、基地视野和船厂落点，正常对局不加载这些调整。
+- 已在另一次原生对局验证暂停、恢复、取消及 P1 的只读原生观战窗口。生产探针对战空闲脚本，未产生胜负时退出码为 2；看 `results.jsonl` 的 `seenBuildingTypes`、`seenUnitTypes` 确认实际产物，`ordersByKind` 只统计已提交命令。
+- 特殊动作探针确认 `force_attack` 对地通过原生点击、工程师成功占领中立油井、间谍伪装指令通过原生点击，以及间谍抵达敌方建筑并走原生渗透。反漏洞规则的独立单测可用 `cmd /d /c native\tests\run.cmd` 运行。
+
+## 隔离与计时
+
+- Lua 只能访问宿主允许的库和查询函数，没有文件、进程、网络、模块加载、调试或通用 CLR/反射接口。Lua 中的表来自本席已过滤的观测，不是 CLR 上的引擎对象。工作进程间不共享 Lua 环境。
+- 平台在分配 Windows Job 内存与进程数上限后才允许工作进程执行脚本，并从外部限制每步的答复时间（`botMs` 25–2000，默认 400ms）。解释器另有指令预算。响应超时、进程退出或返回未提供的动作都不会下发引擎命令。
+- 将来如需重计算，可以添加明确命名的 C# 函数，参数只接受受限 Lua 值和已过滤的状态；不开放任意 C# 调用。此版本没有 C++ bot 接入层。

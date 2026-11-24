@@ -1,0 +1,8 @@
+runs/
+runtime/
+*.local.json
+dotnet/**/bin/
+dotnet/**/obj/
+target/
+/config.toml
+/ini/

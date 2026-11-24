@@ -1,0 +1,157 @@
+using System.Globalization;
+using System.Text;
+using System.Text.Json;
+using System.Text.Json.Serialization;
+
+namespace RaArena;
+
+internal static class Program
+{
+    internal static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web)
+    {
+        PropertyNameCaseInsensitive = false,
+        UnmappedMemberHandling = JsonUnmappedMemberHandling.Disallow,
+    };
+
+    public static async Task<int> Main(string[] args)
+    {
+        Console.InputEncoding = new UTF8Encoding(false, true);
+        Console.OutputEncoding = new UTF8Encoding(false);
+        CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
+        if (args is ["--worker", var source])
+        {
+            // No Lua code runs before the parent installs process limits.
+            if (await Console.In.ReadLineAsync() != "BOOT")
+                return 2;
+            return await LuaWorker.RunAsync(source);
+        }
+        try
+        {
+            if (args.Length == 0 || args[0] is "--help" or "help")
+            {
+                PrintHelp();
+                return 0;
+            }
+            if (args is ["self-test"])
+            {
+                await SelfTest.RunAsync();
+                return 0;
+            }
+            var opts = new Options(args[1..]);
+            switch (args[0])
+            {
+                case "run":
+                {
+                    string mode = opts.Optional("mode") ?? "headless";
+                    if (mode is not ("headless" or "spectate"))
+                        throw new ArgumentException("--mode must be headless or spectate");
+                    var plan = MatchPlan.Load(opts.Optional("config"), opts.Optional("round"));
+                    string runtime = opts.PathOr("runtime", Path.Combine("runtime", "yr"));
+                    string bridge = opts.PathOr("bridge", Path.Combine("runtime", "native", "ArenaBridge.dll"));
+                    string map = opts.PathOr("map", Path.Combine("runtime",
+                        plan.Settings.FullGame ? "reference-map.dat" : "native-duel.dat"));
+                    string output = Path.GetFullPath(opts.Required("out"));
+                    opts.CheckUnused();
+                    using var cancel = new CancellationTokenSource();
+                    ConsoleCancelEventHandler onCancel = (_, ev) =>
+                    {
+                        ev.Cancel = true;
+                        cancel.Cancel();
+                    };
+                    Console.CancelKeyPress += onCancel;
+                    try
+                    {
+                        return await Tournament.RunAsync(plan, mode, runtime, bridge, map, output,
+                                                         cancel.Token);
+                    }
+                    finally
+                    {
+                        Console.CancelKeyPress -= onCancel;
+                    }
+                }
+                case "upstream":
+                {
+                    string target = Path.GetFullPath(opts.Required("out"));
+                    string? archives = opts.Optional("archives");
+                    opts.CheckUnused();
+                    await Upstream.ProvisionAsync(target, archives);
+                    Console.WriteLine(target);
+                    return 0;
+                }
+                case "stage":
+                {
+                    string game = opts.PathOr("game", @"C:\Ra2Game412");
+                    string upstream = opts.PathOr("upstream", Path.Combine("runtime", "upstream"));
+                    string target = Path.GetFullPath(opts.Required("out"));
+                    opts.CheckUnused();
+                    Assets.Stage(game, upstream, target);
+                    Console.WriteLine(Assets.RuntimeHash(target));
+                    return 0;
+                }
+                case "duel-map":
+                {
+                    string sourceMap = opts.PathOr("source", Path.Combine("runtime", "reference-map.dat"));
+                    string target = Path.GetFullPath(opts.Required("out"));
+                    var start = MapInput.Point(opts.Optional("p1") ?? "95,105");
+                    var other = MapInput.Point(opts.Optional("p2") ?? "91,108");
+                    opts.CheckUnused();
+                    MapInput.Derive(sourceMap, target, start, other);
+                    Console.WriteLine(target);
+                    return 0;
+                }
+                default:
+                    throw new ArgumentException($"Unknown command: {args[0]}");
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            Console.Error.WriteLine("Arena stopped.");
+            return 130;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
+                                   ArgumentException or InvalidOperationException or JsonException or
+                                   InvalidDataException or System.ComponentModel.Win32Exception or
+                                   PlatformNotSupportedException or BotFault)
+        {
+            Console.Error.WriteLine($"Arena: {ex.Message}");
+            return 1;
+        }
+    }
+
+    private static void PrintHelp() => Console.WriteLine("""
+        RA Arena (.NET / Lua-CSharp)
+          run --out DIR [--mode headless|spectate] [--round N] [--config FILE]
+                        [--runtime DIR] [--bridge FILE] [--map FILE]
+          upstream --out DIR [--archives DIR]
+          stage --out DIR [--game DIR] [--upstream DIR]
+          duel-map --out FILE [--source FILE] [--p1 X,Y] [--p2 X,Y]
+          self-test
+        Run these commands from the ra-arena project root.
+        """);
+}
+
+internal sealed class Options
+{
+    private readonly Dictionary<string, string> _values = new(StringComparer.Ordinal);
+
+    public Options(string[] args)
+    {
+        for (int i = 0; i < args.Length; i += 2)
+        {
+            if (i + 1 >= args.Length || !args[i].StartsWith("--", StringComparison.Ordinal) ||
+                args[i + 1].StartsWith("--", StringComparison.Ordinal) ||
+                !_values.TryAdd(args[i][2..], args[i + 1]))
+                throw new ArgumentException($"Invalid or repeated option: {args[i]}");
+        }
+    }
+
+    public string? Optional(string key) => _values.Remove(key, out var value) ? value : null;
+    public string Required(string key) =>
+        Optional(key) ?? throw new ArgumentException($"--{key} is required");
+    public string PathOr(string key, string fallback) => Path.GetFullPath(Optional(key) ?? fallback);
+    public void CheckUnused()
+    {
+        if (_values.Count > 0)
+            throw new ArgumentException($"Unknown option: --{_values.Keys.First()}");
+    }
+}

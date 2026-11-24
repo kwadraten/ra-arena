@@ -1,0 +1,19 @@
+{
+  "rules": "full",
+  "bots": { "iron": "../bots/iron.lua" },
+  "side": 2,
+  "nativeAiSide": 3,
+  "unitCount": 0,
+  "startingCredits": 10000,
+  "waypoints": [0, 1],
+  "rally": [69, 68],
+  "seed": 61077,
+  "scenarioSeed": 498121141,
+  "repeats": 2,
+  "gameSpeed": 1,
+  "intervalFrames": 1,
+  "botMs": 600,
+  "loadSeconds": 55,
+  "matchSeconds": 340,
+  "maxFrames": 19000
+}

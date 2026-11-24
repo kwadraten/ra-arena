@@ -1,0 +1,15 @@
+{
+  "rules": "full",
+  "bots": { "fixture": "live-transport-modes.lua", "idle": "live-idle.lua" },
+  "side": 2,
+  "unitCount": 0,
+  "startingCredits": 15000,
+  "waypoints": [0, 1],
+  "rally": [77, 94],
+  "scenarioSeed": 498121141,
+  "gameSpeed": 1,
+  "intervalFrames": 4,
+  "botMs": 600,
+  "matchSeconds": 200,
+  "maxFrames": 11000
+}
