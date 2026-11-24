@@ -1034,7 +1034,9 @@ impl App {
                 // Resizes may have arrived while startup owned the renderer.
                 Self::follow_window_size(&mut state);
                 if let Some(request) = self.replay_request.take() {
-                    let loading = request.replay.standalone_startup().and_then(|startup| {
+                    let arena_capture = request.arena && request.capture_output.is_some();
+                    // ARENA-PATCH(3): the ordinary replay loader can bind an unsealed startup.
+                    let loading = request.startup().and_then(|startup| {
                         crate::app::loading::pump::LoadingRequest::replay(
                             startup,
                             request.map_beside.as_deref(),
@@ -1042,14 +1044,31 @@ impl App {
                     });
                     match loading {
                         Ok(loading) => {
+                            // ARENA-PATCH(4): a hidden replay diagnostic never acquires focus.
+                            if arena_capture {
+                                state.platform.pause_on_focus_loss = false;
+                            }
                             state.match_state.match_diagnostics.begin_playback(
                                 request.replay,
                                 request.capture_output,
                                 request.replay_sha256,
                             );
+                            state
+                                .match_state
+                                .match_diagnostics
+                                .configure_arena(request.arena, request.live);
                             crate::app::loading::pump::begin_loading(&mut state, loading);
                         }
-                        Err(error) => log::error!("The diagnostic replay cannot start: {error:#}"),
+                        Err(error) => {
+                            let message = format!("The diagnostic replay cannot start: {error:#}");
+                            log::error!("{message}");
+                            // ARENA-PATCH(4): never return success or fall into the menu on capture startup failure.
+                            if arena_capture {
+                                self.startup_failure = Some(message);
+                                event_loop.exit();
+                                return;
+                            }
+                        }
                     }
                 }
                 #[cfg(all(feature = "wasm", target_arch = "wasm32", target_os = "unknown"))]
@@ -1201,10 +1220,15 @@ impl ApplicationHandler for App {
             return;
         }
         log::info!("Application resumed — creating window and GPU context");
+        // ARENA-PATCH(4): one-shot replay readback renders to the existing hidden GPU target.
+        let arena_capture = self
+            .replay_request
+            .as_ref()
+            .is_some_and(|request| request.arena && request.capture_output.is_some());
         let capture_dimensions = match (self.shell_capture.as_ref(), self.hidden_run.as_ref()) {
             (Some(session), None) => Some((session.request().width(), session.request().height())),
             (None, Some(session)) => Some(session.size()),
-            (None, None) => None,
+            (None, None) => arena_capture.then_some((1280, 960)),
             (Some(_), Some(_)) => {
                 log::error!("Shell capture and hidden runs are mutually exclusive");
                 event_loop.exit();
@@ -1411,9 +1435,16 @@ impl ApplicationHandler for App {
         // the next player, Escape leaves the match and its mouse moves the
         // view.
         let replay = state.match_state.match_diagnostics.is_replay_playback();
-        let watching = !replay
-            && state.frontend.screen == GameScreen::InGame
-            && crate::app::match_runtime::watching::active(state);
+        // ARENA-PATCH(4): input from the desktop cannot interrupt a hidden readback.
+        if state.match_state.match_diagnostics.arena_capture_pending()
+            && matches!(event, WindowEvent::KeyboardInput { .. })
+        {
+            return;
+        }
+        // ARENA-PATCH(4): Arena replay may use the watcher's presentation-only controls.
+        let watching = state.frontend.screen == GameScreen::InGame
+            && (crate::app::match_runtime::watching::active(state)
+                || state.match_state.match_diagnostics.arena());
         if replay || watching {
             match &event {
                 WindowEvent::CloseRequested if replay => {
@@ -2164,7 +2195,23 @@ impl ApplicationHandler for App {
             if Self::next_online_render_frame(state).is_none() {
                 state.platform.frame_pacer.clear_render_continuation();
             }
-            if Self::invisible_spawn_window(state) {
+            // ARENA-PATCH(4): no OS redraw is guaranteed for a hidden window.
+            if state.match_state.match_diagnostics.arena_capture_pending() {
+                let result = match &state.frontend.screen {
+                    GameScreen::MissionResult { detail, .. } => Err(anyhow::anyhow!("{detail}")),
+                    _ => Self::render_frame(state, event_loop, None, None, FramePass::Draw),
+                };
+                match result {
+                    Ok(_) => event_loop.set_control_flow(ControlFlow::WaitUntil(
+                        Self::match_service_wake(state, Instant::now()),
+                    )),
+                    Err(error) => {
+                        state.frontend.external_launch_error =
+                            Some(format!("Arena replay capture failed: {error:#}"));
+                        event_loop.exit();
+                    }
+                }
+            } else if Self::invisible_spawn_window(state) {
                 // An invisible window receives no RedrawRequested; drive the
                 // same frame directly, as the hidden capture drivers do. It
                 // stands for a visible window, so a still picture is probed.

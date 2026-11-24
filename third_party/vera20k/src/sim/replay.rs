@@ -778,7 +778,8 @@ pub struct ReplayLog {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct ReplayEnding {
+// ARENA-PATCH(3): share the exact endpoint schema with the live transport.
+pub struct ReplayEnding {
     state_hash: u64,
     terminal_score_snapshot: Option<crate::sim::score::TerminalScoreSnapshot>,
 }
@@ -996,15 +997,26 @@ impl ReplayLog {
     /// Validate the immutable startup before a CLI or rendered loader opens
     /// assets. Diagnostic-only segments cannot silently become new matches.
     pub fn standalone_startup(&self) -> Result<&ReplayStartup> {
+        let startup = self.startup_projection()?;
+        self.ending
+            .as_ref()
+            .context("diagnostic replay has no completed endpoint")?;
+        Ok(startup)
+    }
+
+    // ARENA-PATCH(3): a live replay can validate startup before it has an endpoint.
+    pub fn startup_projection(&self) -> Result<&ReplayStartup> {
         let startup = self
             .startup
             .as_deref()
             .context("diagnostic log has no standalone startup; record a fresh authored match")?;
         startup.validate_header(&self.header)?;
-        self.ending
-            .as_ref()
-            .context("diagnostic replay has no completed endpoint")?;
         Ok(startup)
+    }
+
+    // ARENA-PATCH(3): transport the same endpoint written to the complete file.
+    pub fn ending(&self) -> Option<&ReplayEnding> {
+        self.ending.as_ref()
     }
 
     pub fn new(header: ReplayHeader) -> Self {
@@ -1026,21 +1038,30 @@ impl ReplayLog {
     }
 
     fn validate_ending(&self, sim: &Simulation) -> Result<()> {
-        if let Some(ending) = &self.ending {
-            let state_hash = sim.state_hash();
-            anyhow::ensure!(
-                state_hash == ending.state_hash,
-                "replay final state hash mismatch: recorded {:#018x}, replayed {state_hash:#018x}",
-                ending.state_hash
-            );
-            anyhow::ensure!(
-                sim.terminal_score_snapshot() == ending.terminal_score_snapshot.as_ref(),
-                "replay terminal score snapshot differs"
-            );
-        }
+        self.ending
+            .as_ref()
+            .map_or(Ok(()), |ending| ending.validate(sim))
+    }
+}
+
+// ARENA-PATCH(3): check a live seal with the same endpoint validation as file playback.
+impl ReplayEnding {
+    fn validate(&self, sim: &Simulation) -> Result<()> {
+        let state_hash = sim.state_hash();
+        anyhow::ensure!(
+            state_hash == self.state_hash,
+            "replay final state hash mismatch: recorded {:#018x}, replayed {state_hash:#018x}",
+            self.state_hash
+        );
+        anyhow::ensure!(
+            sim.terminal_score_snapshot() == self.terminal_score_snapshot.as_ref(),
+            "replay terminal score snapshot differs"
+        );
         Ok(())
     }
+}
 
+impl ReplayLog {
     pub fn record_tick(
         &mut self,
         tick: u64,
@@ -1197,6 +1218,27 @@ pub struct ReplayPlayback {
     network: ReplayNetworkBoundary,
     initial_effects: Vec<crate::sim::trigger_runtime::TriggerEffect>,
     failure: Option<String>,
+    // ARENA-PATCH(3): hold at most one live record ahead of the cursor.
+    live: Option<LiveReplay>,
+}
+
+// ARENA-PATCH(3): live input distinguishes a temporary gap from end and failure.
+pub enum LiveReplayEvent {
+    Frame(ReplayTick),
+    Seal(ReplayEnding),
+    Failure(String),
+}
+
+struct LiveReplay {
+    input: Option<std::sync::mpsc::Receiver<LiveReplayEvent>>,
+    state: LiveReplayState,
+}
+
+enum LiveReplayState {
+    WaitingForFrames,
+    Ready(ReplayTick),
+    Sealed(ReplayEnding),
+    Failed,
 }
 
 impl ReplayPlayback {
@@ -1208,7 +1250,36 @@ impl ReplayPlayback {
         source: &crate::map::source::LoadedMapSource,
         map_hash: u64,
     ) -> Result<Self> {
-        let startup = replay.standalone_startup()?;
+        Self::prepare_source(runtime, replay, source, map_hash, None)
+    }
+
+    // ARENA-PATCH(3): live and file playback reconstruct and verify through the same path.
+    pub fn prepare_live(
+        runtime: &mut crate::sim::runtime::SimRuntime,
+        replay: std::sync::Arc<ReplayLog>,
+        source: &crate::map::source::LoadedMapSource,
+        map_hash: u64,
+        input: std::sync::mpsc::Receiver<LiveReplayEvent>,
+    ) -> Result<Self> {
+        Self::prepare_source(runtime, replay, source, map_hash, Some(input))
+    }
+
+    fn prepare_source(
+        runtime: &mut crate::sim::runtime::SimRuntime,
+        replay: std::sync::Arc<ReplayLog>,
+        source: &crate::map::source::LoadedMapSource,
+        map_hash: u64,
+        live: Option<std::sync::mpsc::Receiver<LiveReplayEvent>>,
+    ) -> Result<Self> {
+        let startup = if live.is_some() {
+            anyhow::ensure!(
+                replay.ticks.is_empty() && replay.ending.is_none(),
+                "live startup contains frames or an endpoint"
+            );
+            replay.startup_projection()?
+        } else {
+            replay.standalone_startup()?
+        };
         anyhow::ensure!(
             source.physical_identity()
                 == Some((startup.map_payload_len, startup.map_sha256.as_str())),
@@ -1254,7 +1325,12 @@ impl ReplayPlayback {
         )
         .map_err(anyhow::Error::msg)?;
         let tick_ms = startup.tick_ms;
-        Self::from_runtime(runtime, replay, tick_ms)
+        let mut playback = Self::from_runtime(runtime, replay, tick_ms)?;
+        playback.live = live.map(|input| LiveReplay {
+            input: Some(input),
+            state: LiveReplayState::WaitingForFrames,
+        });
+        Ok(playback)
     }
 
     fn from_runtime(
@@ -1320,6 +1396,7 @@ impl ReplayPlayback {
             tick_ms,
             initial_effects,
             failure: None,
+            live: None, // ARENA-PATCH(3): ordinary file playback stays sealed.
             network: ReplayNetworkBoundary {
                 checksum: crate::sim::command_queue::FrameChecksumState::new(),
                 every_frame_network,
@@ -1328,13 +1405,64 @@ impl ReplayPlayback {
     }
 
     pub fn is_finished(&self) -> bool {
+        // ARENA-PATCH(3): exhaustion only ends a live replay after an explicit validated seal.
+        if let Some(live) = &self.live {
+            return matches!(live.state, LiveReplayState::Sealed(_));
+        }
         self.index == self.replay.ticks.len()
     }
     pub fn failure(&self) -> Option<&str> {
         self.failure.as_deref()
     }
     pub fn can_advance(&self) -> bool {
+        // ARENA-PATCH(3): wait without stepping an empty source.
+        if let Some(live) = &self.live {
+            return self.failure.is_none() && matches!(live.state, LiveReplayState::Ready(_));
+        }
         !self.is_finished() && self.failure.is_none()
+    }
+
+    // ARENA-PATCH(3): poll on the playback thread; never block UI or advance simulation here.
+    pub fn poll_live(&mut self, sim: &Simulation) {
+        use std::sync::mpsc::TryRecvError;
+        let Some(live) = &mut self.live else { return };
+        if self.failure.is_some() || !matches!(live.state, LiveReplayState::WaitingForFrames) {
+            return;
+        }
+        let Some(input) = &live.input else { return };
+        let error = match input.try_recv() {
+            Err(TryRecvError::Empty) => return,
+            Err(TryRecvError::Disconnected) => "live replay disconnected before seal".into(),
+            Ok(LiveReplayEvent::Failure(error)) => error,
+            Ok(LiveReplayEvent::Frame(frame)) if frame.state_hash.is_some() => {
+                live.state = LiveReplayState::Ready(frame);
+                return;
+            }
+            Ok(LiveReplayEvent::Frame(_)) => "live replay frame has no state hash".into(),
+            Ok(LiveReplayEvent::Seal(ending)) => match ending.validate(sim) {
+                Ok(()) => {
+                    live.state = LiveReplayState::Sealed(ending);
+                    live.input = None;
+                    return;
+                }
+                Err(error) => format!("{error:#}"),
+            },
+        };
+        live.state = LiveReplayState::Failed;
+        live.input = None;
+        self.failure = Some(error);
+    }
+
+    pub fn waiting_for_frames(&self) -> bool {
+        self.failure.is_none()
+            && self
+                .live
+                .as_ref()
+                .is_some_and(|live| matches!(live.state, LiveReplayState::WaitingForFrames))
+    }
+
+    pub fn tick_hz(&self) -> u32 {
+        self.replay.header.tick_hz
     }
 
     /// Return frame-zero presentation effects to the caller installing playback.
@@ -1344,6 +1472,12 @@ impl ReplayPlayback {
     }
 
     pub fn recorded_final_hash(&self) -> Option<u64> {
+        // ARENA-PATCH(3): the live endpoint is read only once the source seals.
+        if let Some(live) = &self.live
+            && let LiveReplayState::Sealed(ending) = &live.state
+        {
+            return Some(ending.state_hash);
+        }
         self.replay
             .ending
             .as_ref()
@@ -1358,12 +1492,24 @@ impl ReplayPlayback {
         runtime: &mut crate::sim::runtime::SimRuntime,
         effects: &mut crate::sim::world::FrameEffects<'_>,
     ) -> Result<Option<crate::sim::world::SimFrameOutput>> {
+        // ARENA-PATCH(3): process live status even when no frame is available.
+        self.poll_live(&runtime.simulation);
         if !self.can_advance() {
             return Ok(None);
         }
         let result = self.advance_inner(runtime, effects);
         if let Err(error) = &result {
             self.failure = Some(format!("{error:#}"));
+        }
+        // ARENA-PATCH(3): consume in stream order, including repeated terminal tick numbers.
+        if let Some(live) = &mut self.live {
+            live.state = if result.is_ok() {
+                LiveReplayState::WaitingForFrames
+            } else {
+                // A decoder blocked on the bounded channel must stop after a mismatch.
+                live.input = None;
+                LiveReplayState::Failed
+            };
         }
         result.map(Some)
     }
@@ -1373,7 +1519,14 @@ impl ReplayPlayback {
         runtime: &mut crate::sim::runtime::SimRuntime,
         effects: &mut crate::sim::world::FrameEffects<'_>,
     ) -> Result<crate::sim::world::SimFrameOutput> {
-        let entry = &self.replay.ticks[self.index];
+        // ARENA-PATCH(3): reuse all frame checks with the selected source.
+        let entry = match &self.live {
+            Some(LiveReplay {
+                state: LiveReplayState::Ready(entry),
+                ..
+            }) => entry,
+            _ => &self.replay.ticks[self.index],
+        };
         // A JSON replay carries raw interned ids, and `StringInterner::resolve`
         // panics on an unknown one. A recorded id was interned before its
         // command was issued and playback rebuilds the same interner, so a
@@ -1401,7 +1554,7 @@ impl ReplayPlayback {
         )?;
         if output.network_failure.is_some() {
             anyhow::ensure!(
-                self.index + 1 == self.replay.ticks.len(),
+                self.live.is_none() && self.index + 1 == self.replay.ticks.len(),
                 "diagnostic log continues after a fatal FRAMEINFO mismatch"
             );
             output = runtime
@@ -1454,14 +1607,18 @@ impl ReplayPlayback {
             self.is_finished() && self.failure.is_none(),
             "replay did not finish successfully"
         );
-        let checked_hashes = self
-            .replay
-            .ticks
-            .iter()
-            .filter(|tick| tick.state_hash.is_some())
-            .count();
+        // ARENA-PATCH(3): live frames are required to carry a hash before admission.
+        let checked_hashes = if self.live.is_some() {
+            self.index
+        } else {
+            self.replay
+                .ticks
+                .iter()
+                .filter(|tick| tick.state_hash.is_some())
+                .count()
+        };
         anyhow::ensure!(
-            checked_hashes > 0 || self.replay.ending.is_some(),
+            checked_hashes > 0 || self.replay.ending.is_some() || self.live.is_some(),
             "replay contains no recorded state hashes"
         );
         self.replay.validate_ending(&runtime.simulation)?;

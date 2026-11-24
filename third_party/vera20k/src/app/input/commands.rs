@@ -799,7 +799,8 @@ pub(crate) fn preferred_local_owner_name(state: &AppState) -> Option<String> {
 /// issued and presentation draws no local-owner state. Selection, structure
 /// counts and roster order never stand in for it.
 pub(crate) fn preferred_local_owner(state: &AppState) -> Option<String> {
-    state.match_state.local_player_owner().map(str::to_owned)
+    // ARENA-PATCH(4): reused by visual queries; command authority stays in preferred_command_owner.
+    state.match_state.presentation_owner().map(str::to_owned)
 }
 
 /// The issuer's primary House can differ from the represented view House.

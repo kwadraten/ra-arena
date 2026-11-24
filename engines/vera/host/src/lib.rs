@@ -14,7 +14,7 @@ use std::{
     collections::HashSet,
     io::{BufRead, Write},
     path::Path,
-    time::Instant,
+    time::{Duration, Instant},
 };
 
 use anyhow::{Result, ensure};
@@ -49,6 +49,59 @@ pub fn run(
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> Result<MatchResult> {
+    run_live(cfg, retail, replay_out, modes, input, output, None, false)
+}
+
+pub fn run_live(
+    cfg: &MatchConfig,
+    retail: &Path,
+    replay_out: &Path,
+    modes: [Mode; 2],
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    live_out: Option<&Path>,
+    realtime: bool,
+) -> Result<MatchResult> {
+    ensure!(
+        !realtime || live_out.is_some(),
+        "--live-pace requires --live-out"
+    );
+    ensure!(
+        live_out != Some(replay_out),
+        "live and completed replay outputs must differ"
+    );
+    let mut live = live_out
+        .map(ra_arena_live_replay::Writer::open)
+        .transpose()?;
+    let result = run_match(
+        cfg,
+        retail,
+        replay_out,
+        modes,
+        input,
+        output,
+        live.as_mut(),
+        realtime,
+    );
+    if let Err(error) = &result
+        && let Some(live) = live.as_mut()
+        && let Err(report_error) = live.failure(&format!("{error:#}"))
+    {
+        eprintln!("could not report live replay failure: {report_error:#}");
+    }
+    result
+}
+
+fn run_match(
+    cfg: &MatchConfig,
+    retail: &Path,
+    replay_out: &Path,
+    modes: [Mode; 2],
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    mut live: Option<&mut ra_arena_live_replay::Writer>,
+    realtime: bool,
+) -> Result<MatchResult> {
     let started = Instant::now();
     ensure!(
         !replay_out.exists(),
@@ -57,6 +110,9 @@ pub fn run(
     );
     let mut game = launch::launch(retail, cfg)?;
     let mut log = replay::start(&mut game, cfg)?;
+    if let Some(live) = live.as_mut() {
+        live.startup(&log)?;
+    }
     let mut controllers = modes.map(Controller::new);
     let mut orders_sent = [0; 2];
     let mut ack = [0; 2];
@@ -67,6 +123,8 @@ pub fn run(
     let mut commands = Vec::with_capacity(10);
     let mut deliveries = Vec::with_capacity(8);
     let sim_started = Instant::now();
+    let period = Duration::from_secs_f64(1.0 / f64::from(log.header.tick_hz));
+    let mut deadline = sim_started + period;
     let ended = loop {
         let sim = game.scene.sim();
         let frame = sim.session().tick();
@@ -170,6 +228,15 @@ pub fn run(
                 }
             }
             log.record_tick(next.tick.tick, accepted, hash);
+            if realtime {
+                let now = Instant::now();
+                std::thread::sleep(deadline.saturating_duration_since(now));
+                // Do not burst to repay time spent waiting on a controller.
+                deadline = deadline.max(now) + period;
+            }
+            if let Some(live) = live.as_mut() {
+                live.frame(log.ticks.last().expect("just recorded a replay tick"))?;
+            }
         }
         if next.tick.terminal_score_finalized || !next.tick.frame_committed {
             break true;
@@ -193,7 +260,8 @@ pub fn run(
         ("timeout", None, "maxFrames reached")
     };
     let state_hash = format!("{:016x}", sim.state_hash());
-    replay::write(log, sim, replay_out)?;
+    log.finish(sim);
+    replay::write(&log, replay_out)?;
     for (seat, mode) in modes.into_iter().enumerate() {
         if mode == Mode::Stdio {
             let phase = match winner {
@@ -203,6 +271,9 @@ pub fn run(
             };
             write_view(output, seat, &view::terminal(frames, phase, ack[seat]))?;
         }
+    }
+    if let Some(live) = live {
+        live.seal(log.ending().expect("completed replay has an ending"))?;
     }
     eprintln!(
         "admitted={admitted:?} mobileDelivered={delivered:?} peakEnemyContacts={peak_contacts:?} \

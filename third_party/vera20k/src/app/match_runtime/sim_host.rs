@@ -115,6 +115,8 @@ pub(crate) struct SimHost {
     /// Every object type the local sidebar has asked of this scenario's
     /// frames ([`Self::ask_sidebar_types`]), which each frame answers.
     sidebar_types: SidebarTypes,
+    // ARENA-PATCH(4): outer None is native view; Some(None) is Arena observer.
+    replay_view: Option<Option<crate::sim::intern::InternedId>>,
     /// Whether frames capture VERA's Convenience Help status rows
     /// ([`Self::show_status_rows`]); off, the capture skips them.
     status_rows: bool,
@@ -385,7 +387,10 @@ impl SimHost {
             && self.presentation.is_none()
             && let (Some(frame), Some(runtime)) = (self.frame.get(), self.runtime.as_mut())
         {
-            let viewer = runtime.simulation.session().current_house();
+            // ARENA-PATCH(4): a debug render copy must keep the followed house's fog.
+            let viewer = self
+                .replay_view
+                .unwrap_or_else(|| runtime.simulation.session().current_house());
             let reuse = self.spare.take();
             let started = Instant::now();
             // Box selection (AddSelectable 0x006D9EF0) can ask for the order
@@ -409,17 +414,34 @@ impl SimHost {
         let runtime = self.runtime.as_ref()?;
         Some(self.frame.get_or_init(|| {
             let started = Instant::now();
-            let frame = Box::new(PresentationFrame::capture(
-                runtime,
-                &self.sidebar_types,
-                self.status_rows,
-            ));
+            // ARENA-PATCH(4): change capture inputs without ever writing the runtime.
+            let frame = Box::new(if let Some(view) = self.replay_view {
+                PresentationFrame::capture_for_replay(
+                    runtime,
+                    &self.sidebar_types,
+                    self.status_rows,
+                    Some(view),
+                )
+            } else {
+                PresentationFrame::capture(runtime, &self.sidebar_types, self.status_rows)
+            });
             let mut costs = self.snapshot_costs.get();
             costs.capture += started.elapsed();
             costs.captures += 1;
             self.snapshot_costs.set(costs);
             frame
         }))
+    }
+
+    // ARENA-PATCH(4): only invalidate presentation caches on a view change.
+    pub(crate) fn set_replay_view(&mut self, view: Option<crate::sim::intern::InternedId>) {
+        self.replay_view = Some(view);
+        self.forget_frame();
+        self.sidebar_types = SidebarTypes::default();
+    }
+
+    pub(crate) fn replay_view(&self) -> Option<Option<crate::sim::intern::InternedId>> {
+        self.replay_view
     }
 
     /// Have every frame of this scenario answer the local sidebar's `types`
@@ -503,6 +525,7 @@ impl SimHost {
         self.runtime = runtime;
         self.forget_frame();
         self.sidebar_types = SidebarTypes::default();
+        self.replay_view = None; // ARENA-PATCH(4): view belongs to the outgoing scenario.
         self.spare = None;
         // The first copy of the world is a whole one, tens of milliseconds
         // at 20,000 objects. Taken while the scenario loads, the first lent
@@ -523,6 +546,7 @@ impl SimHost {
         self.lend_cost = None;
         self.forget_frame();
         self.sidebar_types = SidebarTypes::default();
+        self.replay_view = None; // ARENA-PATCH(4): view belongs to the outgoing scenario.
         self.spare = None;
         self.runtime.take()
     }

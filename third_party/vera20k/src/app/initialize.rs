@@ -490,7 +490,8 @@ impl App {
             .then(|| super::display_target::fullscreen_for(&displays, &options_profile.display));
         // A hidden run's window has a title of its own, so a second launch's
         // single-instance search (`util::single_instance`) finds the player's.
-        let title = if capture {
+        // ARENA-PATCH(4): hidden Arena capture must not use the upstream product name.
+        let title = if capture && !cfg!(feature = "arena") {
             concat!("VERA20K hidden run ", env!("CARGO_PKG_VERSION"))
         } else {
             super::WINDOW_TITLE
@@ -535,7 +536,8 @@ impl App {
                 .with_theme(Some(winit::window::Theme::Dark));
         }
         // Capture windows stay hidden, so only a visible session shows the icon.
-        let window_icon = window_visible
+        // ARENA-PATCH(4): the modified product must not use the upstream icon.
+        let window_icon = (window_visible && !cfg!(feature = "arena"))
             .then(|| {
                 super::window_icon::WindowIcon::chosen(
                     options_profile.vera_icon,
@@ -575,7 +577,10 @@ impl App {
         }
         #[cfg(target_os = "macos")]
         {
-            super::mac_title_bar::style(&window);
+            // ARENA-PATCH(4): keep the Arena text title instead of the upstream logo.
+            if !cfg!(feature = "arena") {
+                super::mac_title_bar::style(&window);
+            }
             if let Some(icon) = &window_icon {
                 icon.set_dock_icon();
             }

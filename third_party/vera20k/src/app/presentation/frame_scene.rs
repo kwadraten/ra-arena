@@ -74,14 +74,11 @@ impl SceneFrame {
             spotlights: spotlights(at),
             psi_warnings_detected: psi_warnings_detected(at),
             control_groups: at.sim.projected_control_groups(),
-            planning: at
-                .sim
-                .session()
-                .current_house()
-                .map(|viewer| PlanningGraph {
-                    viewer,
-                    graph: at.sim.planning_draw_graph(viewer, None, None),
-                }),
+            // ARENA-PATCH(4): planning art belongs to the visual house, not PlayerPtr.
+            planning: at.observer_id.map(|viewer| PlanningGraph {
+                viewer,
+                graph: at.sim.planning_draw_graph(viewer, None, None),
+            }),
         }
     }
 }

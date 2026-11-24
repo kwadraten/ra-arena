@@ -20,6 +20,10 @@ fn main() {
         // Only the game needs the larger startup stack. Leave resource tools,
         // tests, libraries and non-Windows targets at their existing defaults.
         println!("cargo::rustc-link-arg-bin=vera20k={argument}");
+        // ARENA-PATCH(4): the viewer runs the same client startup on Windows.
+        if std::env::var_os("CARGO_FEATURE_ARENA").is_some() {
+            println!("cargo::rustc-link-arg-bin=ra-arena-viewer={argument}");
+        }
     }
     if target_os == "windows" {
         embed_windows_resources();

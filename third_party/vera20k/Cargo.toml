@@ -22,6 +22,12 @@ default-members = [".", "src"]
 name = "vera20k"
 path = "src/main.rs"
 
+# ARENA-PATCH(4): package the modified spectator as a separately named tool.
+[[bin]]
+name = "ra-arena-viewer"
+path = "../../engines/vera/viewer/main.rs"
+required-features = ["arena"]
+
 # Headless, JSON-emitting asset browser for automated callers.
 [[bin]]
 name = "asset"
@@ -60,6 +66,8 @@ root = ["i18n", "web", "entry", "architecture_guards", "browser_"]
 ui = ["ui"]
 
 [features]
+# ARENA-PATCH(4): opt in to the Arena spectator entry and transport.
+arena = ["dep:ra-arena-live-replay"]
 # Browser host support; target selection still controls every platform implementation.
 wasm = ["vera20k-core/wasm", "dep:wasm-bindgen", "dep:wasm-bindgen-futures", "dep:js-sys", "dep:web-sys", "dep:console_log", "dep:console_error_panic_hook", "getrandom/wasm_js", "sys-locale/js"]
 # Optional browser networking; desktop targets keep their native transport.
@@ -200,6 +208,8 @@ image = { version = "0.25", default-features = false, features = ["png", "ico"] 
 rodio = { version = "0.22", default-features = false, features = ["playback"] }
 
 [target.'cfg(not(all(target_arch = "wasm32", target_os = "unknown")))'.dependencies]
+# ARENA-PATCH(3): share the host's live replay wire format.
+ra-arena-live-replay = { path = "../../engines/vera/live-replay", optional = true }
 # Identify a selected save even through a hard link or symlink.
 same-file = "1.0.6"
 # platform-verifier: the updater trusts the system's certificates first

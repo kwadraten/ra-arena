@@ -35,6 +35,8 @@ pub(crate) struct Capture<'a> {
     /// The local player drawing reads the frame for, by name and id.
     pub(crate) observer: Option<&'a str>,
     pub(crate) observer_id: Option<InternedId>,
+    // ARENA-PATCH(4): distinguish true spectator capture from stock PlayerPtr.
+    pub(crate) replay_view: Option<Option<InternedId>>,
     /// The object types the local sidebar asks
     /// ([`crate::app::sidebar_projection::SidebarTypes`]).
     pub(crate) sidebar_types: &'a crate::app::sidebar_projection::SidebarTypes,
@@ -572,7 +574,11 @@ impl Seen {
         let visual_character = entity.visual_character(
             observer.cloaking_stages,
             observer.invisible,
-            entity.seldom.discovery.owned_by_current_house(),
+            // ARENA-PATCH(4): the discovery flag refers to the recorded PlayerPtr.
+            at.replay_view.map_or_else(
+                || entity.seldom.discovery.owned_by_current_house(),
+                |viewer| viewer == Some(entity.owner()),
+            ),
             crate::sim::cloak_disguise::VisualCharacterQuery::screen(
                 true,
                 observer.observer_present,
@@ -1265,8 +1271,18 @@ impl PresentationFrame {
         sidebar_types: &crate::app::sidebar_projection::SidebarTypes,
         status_rows: bool,
     ) -> Self {
+        Self::capture_for_replay(runtime, sidebar_types, status_rows, None)
+    }
+
+    // ARENA-PATCH(4): the immutable render capture can depict a different house.
+    pub(crate) fn capture_for_replay(
+        runtime: &SimRuntime,
+        sidebar_types: &crate::app::sidebar_projection::SidebarTypes,
+        status_rows: bool,
+        replay_view: Option<Option<InternedId>>,
+    ) -> Self {
         let sim = &runtime.simulation;
-        let observer_id = sim.session().current_house();
+        let observer_id = replay_view.unwrap_or_else(|| sim.session().current_house());
         let observer = observer_id.map(|id| sim.interner().resolve(id));
         let at = Capture {
             runtime,
@@ -1274,12 +1290,13 @@ impl PresentationFrame {
             binary_frame: sim.session().binary_frame(),
             observer,
             observer_id,
+            replay_view,
             sidebar_types,
             status_rows,
             cells: sim
                 .resolved_terrain()
                 .map(crate::map::resolved_terrain::NativeCellQuery::isolated),
-            psychic: sim.session().current_house().and_then(|viewer| {
+            psychic: observer_id.and_then(|viewer| {
                 let sites: Vec<_> = sim
                     .psychic_detection_sites(viewer, &runtime.resources.rules)
                     .collect();

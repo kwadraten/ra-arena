@@ -10,17 +10,36 @@ cargo run --release --locked -p ra-arena-vera -- run --config examples/vera-matc
 cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 ```
 
-常规单测不需要零售素材：`cargo test --locked -p ra-arena-vera`。有素材时用 `cargo test --release --locked -p ra-arena-vera --test retail -- --ignored --nocapture --test-threads=1` 额外验证两席隔离、回放和终局；当前 vendored core 的 debug-only 指针过期一致性断言可能在长局战斗触发，实机长局验收使用 release。
+常规测试不需要零售素材：`cargo test --release --locked -p ra-arena-vera -p ra-arena-live-replay`。设置 `RA2_DIR` 后，用 `cargo test --release --locked -p ra-arena-vera --test retail -- --ignored --nocapture --test-threads=1` 验证两席隔离、回放和终局。当前 vendored core 的 debug-only 指针过期一致性断言可能在长局战斗触发，实机长局验收使用 release。
 
 `--ra2-dir` 优先，其次是 `RA_ARENA_GAME_DIR`、`RA2_DIR`、工作目录 `arena.local.json` 的 `gameDir`。使用自备零售 YR 资源；不分发 EA 数据。回放输出必须是一个新文件。
 
 - `map` 为零售地图名或文件路径。相对文件路径以配置文件所在目录为准；零售地图可从游戏素材内查找。
 - `seed` 是无符号 32 位种子。`seats` 固定为两项；每项有 `name`、`country`（或 `side`，原版国家索引 0–9）、`color`（0–7）、`startWaypoint`（0–7）。颜色、起点和房屋身份须各自不同。
 - `rules` 为 `full`（默认，开基地、默认 `unitCount: 0`）或 `tactical`（不开基地、默认 `unitCount: 4`）；可用布尔 `bases` 表达同一选择。`shortGame` 默认与基地开关相同，只在开基地时可启用。`startingCredits` 默认 10000，`superweapons` 默认 false。强制关闭 `mcvRedeploy`、`crates`，强制开启 `fogOfWar` 和黑幕。`gameSpeed` 不影响步进。
-- `tickMs` 默认 22（整数 `1000 / 45`），必须能用回放的整数 Hz 表达；`intervalFrames` 默认 16，`maxFrames` 必填。帧锁定不等待墙钟，只在决策帧等待控制器。
+- `tickMs` 默认 22（整数 `1000 / 45`），必须能用回放的整数 Hz 表达；`intervalFrames` 默认 16，`maxFrames` 必填。帧锁定默认不等待墙钟，但会等待 stdio 控制器的回复；观战时可另选 `--live-pace realtime`。
 - 默认 `--controller stdio`。`idle` 不下单；`scripted` 只部署基地车；`builtin:rush` 和 `builtin:economy` 做简单建造、出兵和战斗。一个参数用于两席；指定两次（或逗号分隔）则依次为两席。
 
 回放为 v6 JSON，包含帧 0 开局信息、每个提交帧的引擎接纳命令和状态哈希、独立末态。终局尾步若有哈希也要记录，即使它未增加帧号。`verify` 使用相同零售素材重跑并核对全部帧哈希。无头自动交付移动单位也进入回放；拒绝的 bot 命令不进入回放。
+
+### 实时回放流（P2a）
+
+`run --live-out PATH` 另外写一份 UTF-8 JSON Lines 流。`PATH` 为一个新文件，或已创建的 Unix FIFO / Windows 字节模式命名管道端点（`\\.\pipe\NAME`；Windows 需另外提供管道服务端）。不能和 `--replay-out` 共用路径。文件模式主机不等待 viewer；管道的打开或写入可因没有读者或缓冲区已满而阻塞。stdout 的 VR1 不变。
+
+每条记录以 LF 结束，主机逐条 flush；观战器每行最多读取 32 MiB。字段直接使用 `ReplayLog`（v6）的 serde 表示，以下 `…` 为占位：
+
+```text
+{"record":"startup","header":…,"startup":…,"initial_scenario_services":[]}
+{"record":"frame","frame":…}
+{"record":"seal","ending":…}
+```
+
+1. `startup` 恰好一条，表示已载入并记录帧 0。拼装普通回放时直接使用这三个字段，空的 `initial_scenario_services` 可省略。
+2. `frame` 的内容为一个 `ReplayTick`，含接纳命令和必有的 `state_hash`。按到达顺序追加到 `ticks`，不可按帧号合并，尤其是帧号重复的终局尾步。哈希在流中沿用 v6 回放的 64 位 JSON 整数，不是 `RESULT.stateHash` 的十六进制字符串；重组回放时须无损保留整数。
+3. `seal` 恰好一条，含 `ReplayLog.ending`（独立末态哈希与终局分数快照），在完整回放成功落盘且终局视图已输出后发出。接收端只在消耗全部先前帧并验证 `ending` 后才判定结束。
+4. 已打开流后，主机遇到可报告的错误会尽力发 `{"record":"failure","message":"…"}` 代替 `seal`，也可能早于 `startup`。如果主机被强制终止或流本身不可写，不能保证错误记录。管道在无封口时断开等同失败；普通文件的临时 EOF（即使在半行）只表示等帧，不判断写入进程是否还活着。
+
+默认为不节流；`--live-pace realtime`（要求 `--live-out`）按记录的 `tick_hz`，默认 45 Hz，限制主机发布帧的速度。它不改变模拟的 `tick_ms`、命令接纳或得分，也不需要观众反馈。两种模式都保留独立的 `--replay-out`。
 
 ## 消息及确认
 
@@ -98,4 +117,4 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 | `repair` / `sell` | 建筑维修/出售规则和出售任务闸门 |
 | `hold` / `resume` | v5 预留 `0 0 0 type category`；待公开手动暂停原因后开放 |
 
-增长回放、viewer、Lua、墙钟限额和赛事计分不属于 P1。
+Lua、bot 墙钟限额和赛事计分尚未接入本协议。

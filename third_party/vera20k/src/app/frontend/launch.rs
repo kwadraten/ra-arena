@@ -310,6 +310,21 @@ pub struct ReplayLaunchRequest {
     /// The recorded map beside the replay file or one folder up: a -SPAWN
     /// game's map exists in no game folder. A file with other bytes is ignored.
     pub(crate) map_beside: Option<String>,
+    // ARENA-PATCH(3): carry the live transport alongside the immutable startup.
+    pub(crate) live: Option<std::sync::mpsc::Receiver<crate::sim::replay::LiveReplayEvent>>,
+    // ARENA-PATCH(4): only the Arena entry activates free spectating.
+    pub(crate) arena: bool,
+}
+
+// ARENA-PATCH(3): load both request kinds through the existing scenario loader.
+impl ReplayLaunchRequest {
+    pub(crate) fn startup(&self) -> Result<&crate::sim::replay::ReplayStartup> {
+        if self.live.is_some() {
+            self.replay.startup_projection()
+        } else {
+            self.replay.standalone_startup()
+        }
+    }
 }
 
 /// The replay's own folder, then the one above it. A `-SPAWN` launch keeps
@@ -336,8 +351,16 @@ fn map_beside_replay(replay: &Path, map_name: &str, map_sha256: &str) -> Result<
 
 fn parse_replay_args(args: Vec<OsString>) -> Result<AppLaunchMode> {
     let mut args = args.into_iter();
+    // ARENA-PATCH(4): reuse the replay CLI preparation for both Arena modes.
+    let flag = args.next();
+    let arena = cfg!(all(feature = "arena", not(target_arch = "wasm32")))
+        && matches!(
+            flag.as_deref().and_then(OsStr::to_str),
+            Some("--arena-replay" | "--arena-follow")
+        );
+    let follow = arena && flag.as_deref() == Some(OsStr::new("--arena-follow"));
     ensure!(
-        args.next().as_deref() == Some(OsStr::new("--replay")),
+        arena || flag.as_deref() == Some(OsStr::new("--replay")),
         "--replay must be first"
     );
     let path = PathBuf::from(args.next().context("--replay needs a replay file")?);
@@ -381,16 +404,40 @@ fn parse_replay_args(args: Vec<OsString>) -> Result<AppLaunchMode> {
         }
     };
     ensure!(args.next().is_none(), "unexpected replay argument");
-    let (replay, replay_sha256) = crate::sim::replay::ReplayLog::load_bound(&path)?;
-    let map_sha256 = replay.standalone_startup()?.map_sha256();
-    let map_beside = map_beside_replay(&path, &replay.header.map_name, map_sha256)?;
-    Ok(AppLaunchMode::Replay(ReplayLaunchRequest {
-        map_beside,
-        replay: std::sync::Arc::new(replay),
+    // ARENA-PATCH(3): following reads the startup once and streams future records off-thread.
+    let (replay, replay_sha256, live) = if follow {
+        #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+        {
+            ensure!(
+                capture_output.is_none(),
+                "--replay-capture needs a completed replay"
+            );
+            let (replay, live) = ra_arena_live_replay::follow(&path)?;
+            (replay, String::new(), Some(live))
+        }
+        #[cfg(not(all(feature = "arena", not(target_arch = "wasm32"))))]
+        bail!("live replays require a native Arena build");
+    } else {
+        let (replay, replay_sha256) = crate::sim::replay::ReplayLog::load_bound(&path)?;
+        (std::sync::Arc::new(replay), replay_sha256, None)
+    };
+    let mut request = ReplayLaunchRequest {
+        map_beside: None,
+        replay,
         retail_dir,
         capture_output,
         replay_sha256,
-    }))
+        live,
+        arena,
+    };
+    if !follow || path.is_file() {
+        request.map_beside = map_beside_replay(
+            &path,
+            &request.replay.header.map_name,
+            request.startup()?.map_sha256(),
+        )?;
+    }
+    Ok(AppLaunchMode::Replay(request))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -526,6 +573,14 @@ where
     I: IntoIterator<Item = OsString>,
 {
     let args: Vec<OsString> = args.into_iter().collect();
+    // ARENA-PATCH(4): reserve Arena options before the retail switch parser.
+    #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+    if matches!(
+        args.first().and_then(|arg| arg.to_str()),
+        Some("--arena-follow" | "--arena-replay")
+    ) {
+        return parse_replay_args(args);
+    }
     // The menus start this run with a map name that must reach it untouched.
     if crate::app::map_picture::is_invocation(args.iter().cloned()) {
         return crate::app::map_picture::parse_args(args).map(AppLaunchMode::MapPicture);

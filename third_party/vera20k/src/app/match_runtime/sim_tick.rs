@@ -1360,6 +1360,8 @@ fn advance_in_game_runtime_mode(
         decision.admitted_by_pacer = matches!(mode, RuntimeAdvanceMode::WallClock { .. });
     }
     if replaying {
+        // ARENA-PATCH(3): read the next live record even if the playback cursor is waiting.
+        poll_live_replay(state);
         let can_advance = state.match_state.match_diagnostics.playback_can_advance();
         decision.run_sim &= can_advance;
         decision.frames_running &= can_advance;
@@ -1780,6 +1782,10 @@ fn play_hash_interval(network: bool) -> std::num::NonZeroU64 {
 /// Game speed and network FPS for the local frame timer.
 /// Relay-sequenced play uses the online pacer.
 pub(crate) fn local_pacing_inputs(state: &AppState) -> (u8, Option<u16>) {
+    // ARENA-PATCH(4): use the recording's rate, not the user's game speed.
+    if let Some(hz) = state.match_state.match_diagnostics.arena_tick_hz() {
+        return (super::frame_pacer::RECORDED_REPLAY_SPEED, Some(hz));
+    }
     let game_speed = state
         .match_state
         .sim_runtime
@@ -1800,6 +1806,19 @@ pub(crate) fn local_pacing_inputs(state: &AppState) -> (u8, Option<u16>) {
             },
         );
     (game_speed, super::network_match::frame_budget(state))
+}
+
+// ARENA-PATCH(3): surface transport or seal failure through the existing replay error UI.
+fn poll_live_replay(state: &mut AppState) {
+    if let Some(rt) = state.match_state.sim_runtime.runtime()
+        && let Some(message) = state
+            .match_state
+            .match_diagnostics
+            .poll_live_replay(&rt.simulation)
+    {
+        log::error!("{message}");
+        state.frontend.external_launch_error = Some(message);
+    }
 }
 
 /// The online pacer's inputs for canonical `frame`: the relay's timing and
@@ -2029,6 +2048,8 @@ fn advance_one_simulation_frame(
     let local_owner_for_fog = preferred_local_owner_name(state);
     // Cache local owner name before mutable sim borrow (avoids borrow conflict).
     let local_owner_name = crate::app::input::commands::preferred_local_owner_name(state);
+    // ARENA-PATCH(4): sim-driven native radar notices are for the recorded PlayerPtr.
+    let arena = state.match_state.match_diagnostics.arena();
     let sound_listener = crate::app::presentation::building_anim::sound_listener(state);
     let session_mode = state.match_state.session_mode();
     let other_local_pause = state.match_state.local_paused();
@@ -2141,11 +2162,18 @@ fn advance_one_simulation_frame(
     if !threaded {
         crate::app::cncnet::SpawnSlowPc::spend(slow_tick);
     }
-    let production_visits = state
-        .match_state
-        .match_presentation
-        .sidebar_projection
-        .model.production_factory_visits(&rt.simulation);
+    // ARENA-PATCH(4): the headless host recorded its own deliveries; never
+    // run sidebar factory visits from a spectator's presentation strip.
+    let production_visits = if arena {
+        Vec::new()
+    } else {
+        state
+            .match_state
+            .match_presentation
+            .sidebar_projection
+            .model
+            .production_factory_visits(&rt.simulation)
+    };
     let mut finish = FrameFinish {
         native_frame,
         local_owner_for_fog,
@@ -2277,6 +2305,9 @@ fn advance_one_simulation_frame(
             |available: bool,
              sfx: Option<&mut crate::audio::sfx::SfxPlayer>,
              rules: &crate::rules::ruleset::RuleSet| {
+                if arena {
+                    return None;
+                }
                 crate::app::presentation::building_anim::set_tactical_radar(
                     has_radar,
                     radar_anim.as_mut(),
@@ -2331,7 +2362,17 @@ fn advance_one_simulation_frame(
         };
         if let Some(playback) = replay_playback {
             match playback.advance(rt, &mut effects) {
-                Ok(Some(output)) => output,
+                Ok(Some(output)) => {
+                    // ARENA-PATCH(4): report completed-file verification for spectator runs.
+                    if arena && playback.is_finished() {
+                        log::info!(
+                            "Arena replay ended at tick {} (hash {:016x})",
+                            output.tick.tick,
+                            rt.simulation.state_hash()
+                        );
+                    }
+                    output
+                }
                 Ok(None) => return false,
                 Err(error) => {
                     let message = format!("Replay failed: {error:#}");
@@ -2365,6 +2406,13 @@ fn advance_one_simulation_frame(
         &mut output,
     );
     let committed = finish_simulation_frame(state, finish, output, tick_cost, mouse_scroll);
+    // ARENA-PATCH(4): reconcile the selected visual house's radar after playback advanced.
+    if arena {
+        let radar = crate::app::presentation::building_anim::local_has_radar(state);
+        crate::app::presentation::building_anim::set_local_tactical_radar(state, radar);
+        // ARENA-PATCH(3): prefetch for the status overlay; only show waiting if the queue is empty.
+        poll_live_replay(state);
+    }
     threaded_finished.unwrap_or(false) | committed
 }
 

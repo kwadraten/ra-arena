@@ -20,6 +20,10 @@ pub(crate) fn active(state: &AppState) -> bool {
 /// Whether this game watches and sees the whole map: on the observer's
 /// sidebar. On a player's view it sees what that player sees.
 pub(crate) fn whole_map(state: &AppState) -> bool {
+    // ARENA-PATCH(4): observer is a presentation view, not a simulation watcher.
+    if let Some(view) = state.match_state.sim_runtime.replay_view() {
+        return view.is_none();
+    }
     active(state)
         && state
             .match_state
@@ -52,6 +56,33 @@ pub(crate) fn catching_up(state: &AppState, now_ms: u32) -> bool {
 /// diagnostic's key adapter: Escape leaves the match, Tab moves to the next
 /// view ([`next_view`]). False for any other key.
 pub(crate) fn key(state: &mut AppState, code: KeyCode, pressed: bool, repeat: bool) -> bool {
+    // ARENA-PATCH(4): direct seat selection, including seats that have lost.
+    #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+    if state.match_state.match_diagnostics.arena() {
+        let index = match code {
+            KeyCode::Digit0 | KeyCode::Numpad0 => Some(0),
+            KeyCode::Digit1 | KeyCode::Numpad1 => Some(1),
+            KeyCode::Digit2 | KeyCode::Numpad2 => Some(2),
+            _ => None,
+        };
+        if let Some(index) = index {
+            if pressed && !repeat {
+                let next = if index == 0 {
+                    Some(View::Observer)
+                } else {
+                    state.match_state.sim_runtime.runtime().and_then(|rt| {
+                        ra_arena_live_replay::view::players(&rt.simulation)
+                            .nth(index - 1)
+                            .map(View::Player)
+                    })
+                };
+                if let Some(next) = next {
+                    switch_view(state, next);
+                }
+            }
+            return true;
+        }
+    }
     match code {
         KeyCode::Escape => {
             if pressed && let Some(live) = state.match_state.live_network.as_mut() {
@@ -128,6 +159,15 @@ enum View {
 /// Tab: show the next view, its sidebar from scratch and its sight
 /// ([`show_sight`]).
 fn follow_next(state: &mut AppState) {
+    // ARENA-PATCH(4): cycle from presentation state; never query follow_house state for replays.
+    #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+    if let Some(current) = state.match_state.sim_runtime.replay_view()
+        && let Some(rt) = state.match_state.sim_runtime.runtime()
+    {
+        let next = ra_arena_live_replay::view::next(&rt.simulation, current);
+        switch_view(state, next.map_or(View::Observer, View::Player));
+        return;
+    }
     let Some(next) = state
         .match_state
         .sim_runtime
@@ -151,15 +191,30 @@ pub(crate) fn begin_on_observers_view(state: &mut AppState) {
 }
 
 fn switch_view(state: &mut AppState, next: View) {
-    let Some(runtime) = state
-        .match_state
-        .sim_runtime
-        .write_sim(SimWrite::Presentation)
-    else {
-        return;
-    };
-    if !show(&mut runtime.simulation, next) {
-        return;
+    // ARENA-PATCH(4): unlike network watching, never change PlayerPtr or discovery on replay.
+    if state.match_state.match_diagnostics.arena() {
+        let owner = match next {
+            View::Observer => None,
+            View::Player(owner) => Some(owner),
+        };
+        state.match_state.sim_runtime.set_replay_view(owner);
+        let tick = state
+            .match_state
+            .sim_runtime
+            .runtime()
+            .map(|rt| rt.simulation.session().tick());
+        log::info!("Arena view: {next:?} at tick {}", tick.unwrap_or_default());
+    } else {
+        let Some(runtime) = state
+            .match_state
+            .sim_runtime
+            .write_sim(SimWrite::Presentation)
+        else {
+            return;
+        };
+        if !show(&mut runtime.simulation, next) {
+            return;
+        }
     }
     // The strips are the new view's from scratch, as at a match's start; a
     // player's credits counter starts at their balance.
@@ -174,6 +229,10 @@ fn switch_view(state: &mut AppState, next: View) {
     // housing opens or closes to that House's as a change there would.
     let available = crate::app::presentation::building_anim::local_has_radar(state);
     crate::app::presentation::building_anim::set_local_tactical_radar(state, available);
+    // ARENA-PATCH(4): rebuild even when paused at a gap or seal.
+    if state.match_state.match_diagnostics.arena() {
+        crate::app::presentation::sidebar_render::refresh_sidebar_projection(state);
+    }
     state.platform.window.request_redraw();
 }
 

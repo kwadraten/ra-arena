@@ -1069,6 +1069,8 @@ enum PacingTimer {
     /// VERA's extra preset uses alternating 11/12 ms deadlines. A fixed
     /// 11 ms interval would run at 90.9 ticks/s instead of the requested 90.
     NinetyHz,
+    // ARENA-PATCH(4): schedule fractional milliseconds at the recorded rate.
+    ReplayHz(u16),
 }
 
 impl PacingTimer {
@@ -1088,6 +1090,11 @@ impl PacingTimer {
             Self::NinetyHz => {
                 let phase = u64::from(start) * 90 % 1000;
                 (1000 - phase).div_ceil(90) as u32
+            }
+            Self::ReplayHz(hz) => {
+                let hz = u64::from(hz);
+                let phase = u64::from(start) * hz % 1000;
+                (1000 - phase).div_ceil(hz) as u32
             }
         }
     }
@@ -1115,13 +1122,19 @@ impl PacingTimer {
             Self::Buckets(length) => (length << FRAME_BUCKET_SHIFT) as f32,
             Self::Milliseconds(length) => length as f32,
             Self::NinetyHz => 1000.0 / 90.0,
+            Self::ReplayHz(hz) => 1000.0 / f32::from(hz),
         }
     }
 }
 
+// ARENA-PATCH(4): an out-of-range speed selects the replay timer, not native network timing.
+pub(crate) const RECORDED_REPLAY_SPEED: u8 = u8::MAX;
+
 fn pacing_timer(game_speed: u8, network_fps: Option<u16>) -> Option<PacingTimer> {
     if let Some(fps) = network_fps {
-        return Some(if fps == 90 {
+        return Some(if game_speed == RECORDED_REPLAY_SPEED && fps != 0 {
+            PacingTimer::ReplayHz(fps)
+        } else if fps == 90 {
             PacingTimer::NinetyHz
         } else {
             PacingTimer::Milliseconds(network_interval_ms(fps))

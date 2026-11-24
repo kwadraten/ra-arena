@@ -948,6 +948,16 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
             // Main_Game 0x0048CE7E: State_Machine's admission latch.
             state.match_state.match_presentation.modal_latch = true;
             state.frontend.screen = GameScreen::InGame;
+            // ARENA-PATCH(4): start a successful Arena replay on the full-map view.
+            if state.match_state.match_diagnostics.arena()
+                && state
+                    .match_state
+                    .match_diagnostics
+                    .arena_tick_hz()
+                    .is_some()
+            {
+                crate::app::match_runtime::watching::begin_on_observers_view(state);
+            }
             // The skirmish shell's chrome atlas draws nothing in a match until
             // the in-game menu or a network dialog opens: the menu's opening
             // (`App::enter_in_game_menu_state`) and the frame loop build it

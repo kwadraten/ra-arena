@@ -6,11 +6,8 @@ use std::{
 };
 
 use anyhow::{Result, anyhow, ensure};
-use vera20k_core::sim::{
-    replay::{
-        REPLAY_VERSION, ReplayHeader, ReplayLaunchInput, ReplayLog, ReplayRunner, ReplayStartup,
-    },
-    world::Simulation,
+use vera20k_core::sim::replay::{
+    REPLAY_VERSION, ReplayHeader, ReplayLaunchInput, ReplayLog, ReplayRunner, ReplayStartup,
 };
 
 use crate::{config::MatchConfig, launch::Match};
@@ -42,8 +39,7 @@ pub fn start(game: &mut Match, cfg: &MatchConfig) -> Result<ReplayLog> {
     Ok(log)
 }
 
-pub fn write(mut log: ReplayLog, sim: &Simulation, path: &Path) -> Result<()> {
-    log.finish(sim);
+pub fn write(log: &ReplayLog, path: &Path) -> Result<()> {
     log.standalone_startup()?;
     let mut writer = BufWriter::new(File::create_new(path)?);
     log.write_json(&mut writer)?;

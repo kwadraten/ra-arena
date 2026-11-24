@@ -37,6 +37,10 @@ pub(crate) struct MatchDiagnosticsState {
     replay_playback: Option<ReplayPlaybackState>,
     replay_capture_output: Option<PathBuf>,
     replay_artifact_sha256: Option<String>,
+    // ARENA-PATCH(3): pending live input until the authored world is installed.
+    live_replay: Option<std::sync::mpsc::Receiver<crate::sim::replay::LiveReplayEvent>>,
+    // ARENA-PATCH(4): use recorded pacing and spectator controls for Arena launches.
+    arena: bool,
     /// The startup refusal the active segment already logged.
     replay_startup_refusal: Option<String>,
 }
@@ -327,7 +331,13 @@ impl MatchDiagnosticsState {
                 anyhow::bail!("replay loader lost its immutable startup");
             }
         };
-        match crate::sim::replay::ReplayPlayback::prepare(runtime, replay, source, map_hash) {
+        // ARENA-PATCH(3): select a live cursor without changing the scenario loader.
+        use crate::sim::replay::ReplayPlayback;
+        let prepared = match self.live_replay.take() {
+            Some(live) => ReplayPlayback::prepare_live(runtime, replay, source, map_hash, live),
+            None => ReplayPlayback::prepare(runtime, replay, source, map_hash),
+        };
+        match prepared {
             Ok(mut playback) => {
                 let effects = playback.take_initial_effects();
                 self.replay_playback = Some(ReplayPlaybackState::Playing(playback));
@@ -340,6 +350,53 @@ impl MatchDiagnosticsState {
         }
     }
 
+    // ARENA-PATCH(3): nonblocking status polling lets the UI show gaps and validates the seal.
+    pub(crate) fn poll_live_replay(
+        &mut self,
+        sim: &crate::sim::world::Simulation,
+    ) -> Option<String> {
+        let Some(ReplayPlaybackState::Playing(playback)) = &mut self.replay_playback else {
+            return None;
+        };
+        let finished = playback.is_finished();
+        let failed = playback.failure().is_some();
+        playback.poll_live(sim);
+        if !finished && playback.is_finished() {
+            log::info!(
+                "Arena live replay sealed at tick {} (hash {:016x})",
+                sim.session().tick(),
+                sim.state_hash()
+            );
+        }
+        if !failed && let Some(error) = playback.failure() {
+            return Some(format!("Replay failed: {error}"));
+        }
+        None
+    }
+
+    // ARENA-PATCH(4): only explicit Arena launches enable spectator UI and pacing.
+    pub(crate) fn configure_arena(
+        &mut self,
+        arena: bool,
+        live: Option<std::sync::mpsc::Receiver<crate::sim::replay::LiveReplayEvent>>,
+    ) {
+        self.arena = arena;
+        self.live_replay = live;
+    }
+
+    pub(crate) fn arena(&self) -> bool {
+        self.arena
+    }
+
+    pub(crate) fn arena_tick_hz(&self) -> Option<u16> {
+        match &self.replay_playback {
+            Some(ReplayPlaybackState::Playing(playback)) if self.arena => {
+                u16::try_from(playback.tick_hz()).ok()
+            }
+            _ => None,
+        }
+    }
+
     pub(crate) fn playback_can_advance(&self) -> bool {
         matches!(&self.replay_playback, Some(ReplayPlaybackState::Playing(playback)) if playback.can_advance())
     }
@@ -349,7 +406,7 @@ impl MatchDiagnosticsState {
         matches!(
             &self.replay_playback,
             Some(ReplayPlaybackState::Playing(playback))
-                if !playback.is_finished() && playback.failure().is_none()
+                if !playback.is_finished() && playback.failure().is_none() && !playback.waiting_for_frames()
         )
     }
 
@@ -362,6 +419,8 @@ impl MatchDiagnosticsState {
             ReplayPlaybackState::Playing(playback) => match playback.failure() {
                 Some(error) => crate::i18n::tr_fill("VERA:ReplayFailed", &[("error", &error)]),
                 None if playback.is_finished() => crate::i18n::tr("VERA:ReplayEnded"),
+                // ARENA-PATCH(3): a gap is not an ending.
+                None if playback.waiting_for_frames() => "Waiting for host…".into(),
                 None => crate::i18n::tr("VERA:ReplayPlaying"),
             },
         })
@@ -391,13 +450,21 @@ impl MatchDiagnosticsState {
         self.replay_capture_output.is_some()
             && match &self.replay_playback {
                 Some(ReplayPlaybackState::Failed(_)) => true,
-                Some(ReplayPlaybackState::Playing(playback)) => !playback.can_advance(),
+                // ARENA-PATCH(3): never capture a frame just because the host is late.
+                Some(ReplayPlaybackState::Playing(playback)) => {
+                    playback.is_finished() || playback.failure().is_some()
+                }
                 _ => false,
             }
     }
 
     pub(crate) fn playback_capture_requested(&self) -> bool {
         self.replay_capture_output.is_some()
+    }
+
+    // ARENA-PATCH(4): drive an explicit final capture independently of the visible window.
+    pub(crate) fn arena_capture_pending(&self) -> bool {
+        self.arena && self.playback_capture_requested()
     }
 
     /// The explicit automation flag captures the same final visible frame.

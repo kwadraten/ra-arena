@@ -150,6 +150,10 @@ pub(crate) mod worker;
 /// Main window title. The single-instance gate finds a running copy's window by
 /// this exact title, so `main` hands the same constant to
 /// `util::single_instance::acquire`.
+// ARENA-PATCH(4): the modified viewer has its own visible identity and instance gate.
+#[cfg(feature = "arena")]
+pub const WINDOW_TITLE: &str = "ra-arena-viewer — Modified build, based on VERA20K";
+#[cfg(not(feature = "arena"))]
 pub const WINDOW_TITLE: &str = match (
     crate::rules::PHOBOS_ENABLED,
     crate::rules::NPATCH_ENABLED,
@@ -406,6 +410,17 @@ impl App {
         }) {
             anyhow::bail!("{error}");
         }
+        // ARENA-PATCH(4): closing during startup/playback is not a successful capture.
+        anyhow::ensure!(
+            !self
+                .replay_request
+                .as_ref()
+                .is_some_and(|request| request.arena && request.capture_output.is_some())
+                && !self.state.as_ref().is_some_and(|state| {
+                    state.match_state.match_diagnostics.arena_capture_pending()
+                }),
+            "Arena replay capture ended before writing its PNG and receipt"
+        );
         match (self.shell_capture.as_mut(), self.hidden_run.as_mut()) {
             (Some(session), None) => session.take_outcome(),
             (None, Some(session)) => session.take_outcome(),

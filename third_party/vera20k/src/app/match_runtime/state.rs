@@ -202,13 +202,24 @@ impl MatchState {
             .and_then(|runtime| scenario_local_owner(&runtime.simulation))
     }
 
+    // ARENA-PATCH(4): the sidebar and fog read a presentation house, not PlayerPtr.
+    pub(crate) fn presentation_owner(&self) -> Option<&str> {
+        if let Some(Some(owner)) = self.sim_runtime.replay_view() {
+            let sim = &self.sim_runtime.runtime()?.simulation;
+            return Some(sim.interner().resolve(owner));
+        }
+        self.local_player_owner()
+    }
+
     /// Bring VERA's relation colours up to date with the world, as the local
     /// house sees it.
     pub(crate) fn refresh_relation_colors(&mut self) {
+        // ARENA-PATCH(4): relation colours follow the visual house.
+        let owner = self.presentation_owner().map(str::to_owned);
         if let Some(runtime) = self.sim_runtime.runtime() {
             let sim = &runtime.simulation;
             self.match_presentation
-                .rebuild_relation_color_map(sim, scenario_local_owner(sim));
+                .rebuild_relation_color_map(sim, owner.as_deref());
         }
     }
 }

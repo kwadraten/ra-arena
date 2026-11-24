@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["engines/vera/host", "engines/vera/spike"]
+members = ["engines/vera/host", "engines/vera/spike", "engines/vera/live-replay"]
 exclude = ["third_party/vera20k", "third_party/vera20k/src", "third_party/vera20k/services/relay-protocol"]
 
 [workspace.dependencies]

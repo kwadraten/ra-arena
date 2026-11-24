@@ -8,11 +8,12 @@ use anyhow::{Context, Result, bail, ensure};
 use ra_arena_vera::{
     config::{MatchConfig, game_dir},
     controllers::Mode,
-    replay, run,
+    replay, run_live,
 };
 
 const HELP: &str = "\
 ra-arena-vera run --config FILE --replay-out FILE [--ra2-dir DIR] [--controller MODE [--controller MODE]]
+    [--live-out FILE_OR_PIPE [--live-pace realtime]]
 ra-arena-vera verify --replay FILE [--ra2-dir DIR]
 MODE: stdio (default), idle, scripted, builtin:rush, builtin:economy";
 
@@ -26,6 +27,8 @@ fn main() -> Result<()> {
     let mut config = None;
     let mut out = None;
     let mut replay_path = None;
+    let mut live_out = None;
+    let mut realtime = false;
     let mut retail = None;
     let mut controllers = Vec::new();
     while let Some(flag) = args.next() {
@@ -35,6 +38,15 @@ fn main() -> Result<()> {
         let slot = match flag.to_str() {
             Some("--config") if verb == "run" => &mut config,
             Some("--replay-out") if verb == "run" => &mut out,
+            Some("--live-out") if verb == "run" => &mut live_out,
+            Some("--live-pace") if verb == "run" => {
+                ensure!(
+                    !realtime && value == "realtime",
+                    "--live-pace accepts realtime once"
+                );
+                realtime = true;
+                continue;
+            }
             Some("--replay") if verb == "verify" => &mut replay_path,
             Some("--ra2-dir") => &mut retail,
             Some("--controller") if verb == "run" => {
@@ -66,13 +78,15 @@ fn main() -> Result<()> {
         let cfg = MatchConfig::load(&config.context("--config is required")?)?;
         let retail = game_dir(retail)?;
         let mut stdout = io::stdout().lock();
-        let result = run(
+        let result = run_live(
             &cfg,
             &retail,
             &out.context("--replay-out is required")?,
             modes,
             &mut io::stdin().lock(),
             &mut stdout,
+            live_out.as_deref(),
+            realtime,
         )?;
         writeln!(stdout, "RESULT {}", serde_json::to_string(&result)?)?;
     } else if verb == "verify" {

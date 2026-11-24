@@ -78,9 +78,12 @@ pub(crate) fn advance_sidebar_credits(state: &mut AppState, visits: u64) {
     else {
         return;
     };
-    if sim.interner().get(&owner_name).is_some_and(|owner| {
-        crate::app::presentation::observer_strip::shows_observer_sidebar(sim, owner)
-    }) {
+    // ARENA-PATCH(4): the Arena observer uses the observer clock, not the anchor house's cash.
+    if state.match_state.sim_runtime.replay_view() == Some(None)
+        || sim.interner().get(&owner_name).is_some_and(|owner| {
+            crate::app::presentation::observer_strip::shows_observer_sidebar(sim, owner)
+        })
+    {
         // The observer's counter shows the time the match has run
         // (`0x004A2614..0x004A2678`): Scenario +0x61C plus the running span
         // since +0x614, over 60, set at once and silent.
@@ -1624,13 +1627,26 @@ impl UiFrame {
     pub(crate) fn capture(at: &crate::app::presentation::frame::Capture<'_>) -> Self {
         use crate::map::entities::EntityCategory::{Aircraft, Infantry, Unit};
         let (sim, rules) = (at.sim, at.rules());
-        let sidebar = at.observer.map(|owner| {
-            std::sync::Arc::new(crate::app::sidebar_projection::SidebarSimInputs::derive(
+        // ARENA-PATCH(4): the full-map spectator has a roster sidebar, anchored to the native chrome.
+        let arena_observer = at.replay_view == Some(None);
+        let owner = at.observer.or_else(|| {
+            arena_observer
+                .then(|| crate::app::match_runtime::state::scenario_local_owner(sim))
+                .flatten()
+        });
+        let sidebar = owner.map(|owner| {
+            let mut inputs = crate::app::sidebar_projection::SidebarSimInputs::derive(
                 sim,
                 rules,
                 owner,
                 at.sidebar_types,
-            ))
+            );
+            if arena_observer {
+                inputs.observers = Some(
+                    crate::app::presentation::observer_strip::list_human_houses(sim),
+                );
+            }
+            std::sync::Arc::new(inputs)
         });
         let cameo_draw = match (&sidebar, at.observer_id) {
             (Some(inputs), Some(owner)) => inputs

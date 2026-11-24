@@ -449,6 +449,10 @@ fn radar_availability_sound(
 
 /// Whether the local player's House has the tactical radar.
 pub(crate) fn local_has_radar(state: &AppState) -> bool {
+    // ARENA-PATCH(4): the observer always has the full-map radar.
+    if state.match_state.sim_runtime.replay_view() == Some(None) {
+        return true;
+    }
     match (
         state
             .match_state

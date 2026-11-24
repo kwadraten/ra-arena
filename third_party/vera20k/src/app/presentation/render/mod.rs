@@ -485,10 +485,10 @@ pub(crate) fn render_game(
             .map(crate::map::resolved_terrain::NativeCellQuery::isolated);
         let fog_options = crate::render::shroud_buffer::FogDrawOptions {
             fog_of_war: view.session().game_options().fog_of_war,
+            // ARENA-PATCH(4): fog derives from this view's house.
             current_house_defeated: view
-                .session()
-                .current_house()
-                .and_then(|house| view.houses().get(&house))
+                .houses()
+                .get(&owner_id)
                 .is_some_and(|house| house.is_defeated()),
         };
         let rules = &rt.resources.rules;

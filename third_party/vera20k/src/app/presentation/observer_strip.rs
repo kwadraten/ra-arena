@@ -64,28 +64,33 @@ pub(crate) fn observer_houses(sim: &Simulation, local: InternedId) -> Option<Vec
     ) {
         return Some(Vec::new());
     }
-    Some(
-        sim.houses()
-            .order()
-            .iter()
-            .filter_map(|&id| {
-                let house = sim.houses().get(&id)?;
-                (house.is_human() && !house.multiplay_passive() && !session.is_observer_house(id))
-                    .then(|| ObserverHouse {
-                        house: id,
-                        kills: house.stats().kills() as i32,
-                        units: house.tracking().observer_units(),
-                        credits: crate::sim::production::credits_for_owner(
-                            sim,
-                            sim.interner().resolve(id),
-                        )
-                        .max(0),
-                        defeated: house.is_defeated(),
-                    })
-            })
-            .take(OBSERVER_HOUSES)
-            .collect(),
-    )
+    Some(list_human_houses(sim))
+}
+
+// ARENA-PATCH(4): Arena's offline observer uses the same roster drawing as network watching.
+pub(crate) fn list_human_houses(sim: &Simulation) -> Vec<ObserverHouse> {
+    let session = sim.session();
+    sim.houses()
+        .order()
+        .iter()
+        .filter_map(|&id| {
+            let house = sim.houses().get(&id)?;
+            (house.is_human() && !house.multiplay_passive() && !session.is_observer_house(id)).then(
+                || ObserverHouse {
+                    house: id,
+                    kills: house.stats().kills() as i32,
+                    units: house.tracking().observer_units(),
+                    credits: crate::sim::production::credits_for_owner(
+                        sim,
+                        sim.interner().resolve(id),
+                    )
+                    .max(0),
+                    defeated: house.is_defeated(),
+                },
+            )
+        })
+        .take(OBSERVER_HOUSES)
+        .collect()
 }
 
 /// The strip's texts for `houses`: the House's UI name in its colour
