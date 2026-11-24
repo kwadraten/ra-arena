@@ -1,0 +1,185 @@
+use std::{
+    env, fs,
+    path::{Path, PathBuf},
+};
+
+use anyhow::{Context, Result, bail, ensure};
+use serde::Deserialize;
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SeatConfig {
+    pub name: String,
+    #[serde(alias = "side")]
+    pub country: usize,
+    pub color: u8,
+    #[serde(alias = "start", alias = "waypoint")]
+    pub start_waypoint: u8,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct MatchConfig {
+    pub map: String,
+    pub seed: u32,
+    pub seats: [SeatConfig; 2],
+    #[serde(default = "credits")]
+    pub starting_credits: i32,
+    pub unit_count: Option<i32>,
+    pub bases: Option<bool>,
+    pub rules: Option<Rules>,
+    pub short_game: Option<bool>,
+    #[serde(default)]
+    pub superweapons: bool,
+    #[serde(default = "tick_ms")]
+    pub tick_ms: u32,
+    #[serde(default = "interval_frames")]
+    pub interval_frames: u64,
+    pub max_frames: u64,
+    pub game_speed: Option<i32>,
+    pub mcv_redeploy: Option<bool>,
+    pub fog_of_war: Option<bool>,
+    pub crates: Option<bool>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Rules {
+    Full,
+    Tactical,
+}
+
+fn credits() -> i32 {
+    10_000
+}
+fn tick_ms() -> u32 {
+    22
+}
+fn interval_frames() -> u64 {
+    16
+}
+
+impl MatchConfig {
+    pub fn load(path: &Path) -> Result<Self> {
+        let mut cfg: Self = serde_json::from_slice(&fs::read(path)?)
+            .with_context(|| format!("invalid match config {}", path.display()))?;
+        let map = Path::new(&cfg.map);
+        let relative = path.parent().unwrap_or(Path::new(".")).join(map);
+        if map.is_absolute() || relative.is_file() || map.components().count() > 1 {
+            cfg.map = relative
+                .canonicalize()?
+                .to_str()
+                .context("map path must be UTF-8")?
+                .into();
+        }
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    pub fn full(&self) -> bool {
+        self.bases.unwrap_or(self.rules != Some(Rules::Tactical))
+    }
+
+    pub fn units(&self) -> i32 {
+        self.unit_count.unwrap_or(if self.full() { 0 } else { 4 })
+    }
+
+    pub fn hz(&self) -> Option<u32> {
+        let hz = 1000u32.checked_div(self.tick_ms)?;
+        (1000u32.checked_div(hz)? == self.tick_ms).then_some(hz)
+    }
+
+    pub fn validate(&self) -> Result<()> {
+        ensure!(!self.map.trim().is_empty(), "map is required");
+        ensure!(
+            self.hz().is_some(),
+            "tickMs cannot be represented by an integer replay tick rate"
+        );
+        ensure!(
+            (1..=i32::MAX as u64).contains(&self.max_frames),
+            "maxFrames out of range"
+        );
+        ensure!(
+            (1..=i32::MAX as u64).contains(&self.interval_frames),
+            "intervalFrames out of range"
+        );
+        ensure!(
+            (0..=100_000).contains(&self.starting_credits),
+            "startingCredits out of range"
+        );
+        ensure!(
+            ((if self.full() { 0 } else { 1 })..=10).contains(&self.units()),
+            "unitCount out of range"
+        );
+        ensure!(
+            self.full() || self.short_game != Some(true),
+            "shortGame requires bases"
+        );
+        if let (Some(rules), Some(bases)) = (self.rules, self.bases) {
+            ensure!((rules == Rules::Full) == bases, "rules and bases disagree");
+        }
+        for seat in &self.seats {
+            ensure!(
+                !seat.name.trim().is_empty()
+                    && seat.name.len() <= 32
+                    && !seat.name.chars().any(char::is_control),
+                "invalid seat name"
+            );
+            ensure!(
+                seat.country < 10 && seat.start_waypoint < 8 && seat.color < 8,
+                "country, color or waypoint out of range"
+            );
+        }
+        let [a, b] = &self.seats;
+        ensure!(
+            a.start_waypoint != b.start_waypoint && a.color != b.color,
+            "seats need distinct waypoints and colors"
+        );
+        Ok(())
+    }
+}
+
+pub fn game_dir(cli: Option<PathBuf>) -> Result<PathBuf> {
+    let dir = match cli
+        .or_else(|| env::var_os("RA_ARENA_GAME_DIR").map(PathBuf::from))
+        .or_else(|| env::var_os("RA2_DIR").map(PathBuf::from))
+    {
+        Some(path) => path,
+        None => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Local {
+                game_dir: PathBuf,
+            }
+            let bytes = match fs::read("arena.local.json") {
+                Ok(bytes) => bytes,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    bail!(
+                        "set --ra2-dir, RA_ARENA_GAME_DIR, RA2_DIR, or gameDir in arena.local.json"
+                    )
+                }
+                Err(e) => return Err(e.into()),
+            };
+            serde_json::from_slice::<Local>(&bytes)
+                .context("invalid arena.local.json")?
+                .game_dir
+        }
+    };
+    ensure!(
+        !dir.as_os_str().to_string_lossy().trim().is_empty(),
+        "empty retail game path"
+    );
+    let dir = std::path::absolute(dir)?;
+    let names: Vec<_> = fs::read_dir(&dir)
+        .with_context(|| format!("cannot read {}", dir.display()))?
+        .map(|entry| entry.map(|e| e.file_name()))
+        .collect::<std::io::Result<_>>()?;
+    for required in ["gamemd.exe", "ra2md.mix"] {
+        ensure!(
+            names.iter().any(|n| n.eq_ignore_ascii_case(required)),
+            "{} must contain {required}",
+            dir.display()
+        );
+    }
+    Ok(dir)
+}

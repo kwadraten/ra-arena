@@ -35,9 +35,13 @@ spike 以 22 ms 和 66 ms 各跑一次：`ReplayRunner::verify` 均核对通过 
 
 `ReplayLog` v6。帧 0 的 `ReplayStartup::capture` 要求已开始、路径/目标扫描 batching 与效果动画；校验端还启用 idle sleep，host 应匹配四项（`src/sim/replay.rs:753–786,874–895,1480–1541`）。每帧记录 `take_admitted_commands()` 与该帧 `state_hash`，最后 `finish` 保存独立末态；不要记录未经引擎接纳的 bot 请求（客户端实例见 `src/app/match_runtime/sim_tick.rs:1843–1861`）。
 
+**P1 修正：** 不可把「每帧」解释成只记录 `frame_committed`。真实胜负可在未递增帧号的尾步产生哈希和终局分数；此时须按客户端一样记录这条尾步（日志末两条可同帧号），否则逐帧哈希都能通过但末态校验会失败。
+
 客户端普通 Skirmish 步进 **22 ms**（45 Hz，`src/app/types.rs:26–28`、`src/app/match_runtime/sim_tick.rs:1911`）；headless 工具默认 **66 ms**（15 Hz，`src/headless_scenario.rs:147–151`）。`ReplayPlayback` 用记录的 `startup.tick_ms` 驱动 sim，而不是写死 22；头部必须满足整数 `1000 / tick_hz == tick_ms`（`src/sim/replay.rs:950–963,1256–1257,1394–1403`）。不要把回放的模拟步长、客户端墙钟播放速度和原版 INI 的逻辑帧换算混为一谈。
 
 ## 4. 光标动作 — VERIFIED（完整查询不在 core）
+
+**P1 修正：** `cell_move_action` 虽可从无头 core 调用，但离线 Skirmish 中它把发令权限定为本地 `PlayerPtr`。即使传入第二席的 `viewer`，第二席单位仍一律得到 `None`；不能原样拿它做双席移动裁决。P1 对非本地席改用公开的迷雾和移动区/地形基础检查，不切换引擎的本地房屋。完整双席光标裁决仍由补丁 #8 解决。
 
 等价入口是客户端 `ActionQuery::selection_action` → `best_object_action`，空格走 `empty_cell` / `what_action_on_cell`，物体走 `capability_cursor_for_hover`，相关鼠标发令在 `context_order::queue::try_queue_context_order`（`src/app/input/cursor.rs:401–421,521,557,711,919,970,1822`；`src/app/input/context_order/queue.rs:234–252`）。它结合选中对象优先级、房屋关系、迷雾、修饰键和对象/格子反馈；这些入口不是外部 crate 可调用 API。core 可无 GPU 调用 `Simulation::cell_move_action`、`foot_cell_shroud_action`、`entry_click_action`、`unit_repair_action`、`engineer_building_action`、`infiltrator_building_action`（`src/sim/world/move_cell_input.rs:127,716`、`src/sim/world/world_orders.rs:575,1032,1655,1784`）。#8 下沉可测试的动作裁决，不搬屏幕拾取、鼠标状态、光标图形；不把 `Command` 能入队当成光标允许。
 

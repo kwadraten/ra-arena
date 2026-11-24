@@ -1,0 +1,488 @@
+use std::{
+    collections::{BTreeMap, HashSet},
+    fmt::{self, Write},
+};
+
+use vera20k_core::sim::production::{self, ProductionCategory};
+
+use crate::{
+    actions::{Checks, Kind, LANES, Order, factory, is_building, lane_name},
+    contacts::{category, health5, in_world, visible_contact},
+    launch::Cell,
+    policy::{Relation, in_wire_bounds},
+};
+
+pub const BYTE_CAP: usize = 500_000;
+pub const WIRE_MAX: u64 = i32::MAX as u64;
+
+#[derive(Clone, Copy)]
+#[repr(usize)]
+enum Budget {
+    Own,
+    Terrain,
+    Contact,
+    Production,
+    Order,
+    Target,
+    #[allow(dead_code, reason = "reserved for P5 transport and repair offers")]
+    Transport,
+    Place,
+}
+
+const CAPS: [usize; 8] = [1024, 4096, 512, 1024, 1800, 384, 64, 128];
+
+struct Writer {
+    bytes: String,
+    row: String,
+    counts: [usize; CAPS.len()],
+}
+
+impl Writer {
+    fn new(frame: u64, phase: &str, ack: u64) -> Self {
+        Self {
+            bytes: format!("VR1\t{frame}\t{phase}\t{ack}\nv\t5\n"),
+            row: String::with_capacity(96),
+            counts: [0; CAPS.len()],
+        }
+    }
+
+    fn full(&self, budget: Budget) -> bool {
+        self.counts[budget as usize] >= CAPS[budget as usize]
+    }
+
+    fn append(&mut self, budgets: &[Budget], row: fmt::Arguments<'_>) -> bool {
+        if budgets.iter().any(|b| self.full(*b)) {
+            return false;
+        }
+        self.row.clear();
+        self.row.write_fmt(row).expect("format to String");
+        if !self.row.ends_with('\n')
+            || self.bytes.len().saturating_add(self.row.len()) > BYTE_CAP
+            || !self
+                .row
+                .bytes()
+                .all(|b| matches!(b, b'\t' | b'\n' | b' '..=b'~'))
+        {
+            return false;
+        }
+        self.bytes.push_str(&self.row);
+        for &b in budgets {
+            self.counts[b as usize] += 1;
+        }
+        true
+    }
+}
+
+pub fn type_token(code: &str) -> bool {
+    (1..=23).contains(&code.len()) && code.bytes().all(|b| (b'!'..=b'~').contains(&b))
+}
+
+#[derive(Debug)]
+pub struct Object<'a> {
+    pub id: u64,
+    pub cell: Cell,
+    pub code: &'a str,
+    pub category: &'static str,
+    pub orderable: bool,
+}
+
+pub struct View<'a> {
+    pub tsv: String,
+    pub orders: Vec<Order>,
+    pub own: Vec<Object<'a>>,
+    pub enemies: Vec<Object<'a>>,
+    pub contacts: HashSet<u64>,
+    pub credits: i32,
+    pub busy: HashSet<ProductionCategory>,
+}
+
+struct Projection<'a> {
+    checks: &'a Checks<'a>,
+    writer: Writer,
+    view: View<'a>,
+    terrain: HashSet<Cell>,
+}
+
+impl<'a> Projection<'a> {
+    fn terrain(&mut self, cell @ (x, y): Cell) -> bool {
+        if self.terrain.contains(&cell) {
+            return true;
+        }
+        if self.writer.full(Budget::Terrain) || !self.checks.visible_cell(cell) {
+            return false;
+        }
+        let Some(ground) = self
+            .checks
+            .sim
+            .resolved_terrain()
+            .and_then(|g| g.cell(x, y))
+        else {
+            return false;
+        };
+        let land = ground.land_type;
+        if land > 11
+            || !self
+                .writer
+                .append(&[Budget::Terrain], format_args!("t\t{x}\t{y}\t{land}\n"))
+        {
+            return false;
+        }
+        self.terrain.insert(cell);
+        true
+    }
+
+    fn offer(&mut self, order: Order) -> bool {
+        let (kind, id, a, b) = (order.kind.name(), order.subject, order.arg1, order.arg2);
+        let budgets: &[Budget] = match order.kind {
+            Kind::Attack => &[Budget::Order, Budget::Target],
+            Kind::Place => &[Budget::Order, Budget::Place],
+            _ => &[Budget::Order],
+        };
+        let ok = if let Some((ty, lane)) = &order.product {
+            let category = lane_name(*lane);
+            type_token(ty)
+                && self.writer.append(
+                    budgets,
+                    format_args!("a\t{kind}\t{id}\t{a}\t{b}\t{ty}\t{category}\n"),
+                )
+        } else {
+            self.writer
+                .append(budgets, format_args!("a\t{kind}\t{id}\t{a}\t{b}\n"))
+        };
+        if ok {
+            self.view.orders.push(order);
+        }
+        ok
+    }
+
+    fn objects(&mut self) {
+        let checks = self.checks;
+        for (id, e) in checks.sim.entities().iter_sorted() {
+            if id == 0 || id > WIRE_MAX {
+                continue;
+            }
+            let Some(ty) = checks.sim.entity_object_type(e, checks.rules) else {
+                continue;
+            };
+            let code = ty.id.as_str();
+            let (x, y) = (e.position.rx(), e.position.ry());
+            let hp = e.health.current();
+            let max = ty.strength;
+            if !type_token(code) || hp <= 0 || max <= 0 || !in_wire_bounds(x.into(), y.into()) {
+                continue;
+            }
+            if e.owner() == checks.owner {
+                if !in_world(e) || ty.invisible_in_game {
+                    continue;
+                }
+                let category = category(e, ty);
+                let orderable = checks.actor(id).is_some();
+                let ok = if orderable {
+                    self.writer.append(&[Budget::Own], format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}\nu\t{id}\t{x}\t{y}\n"))
+                } else {
+                    self.writer.append(
+                        &[Budget::Own],
+                        format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}\n"),
+                    )
+                };
+                if ok {
+                    self.view.own.push(Object {
+                        id,
+                        cell: (x, y),
+                        code,
+                        category,
+                        orderable,
+                    });
+                }
+            } else if !self.writer.full(Budget::Contact)
+                && let Some((category, relation)) =
+                    visible_contact(checks.sim, checks.rules, checks.owner, id)
+                && self.terrain((x, y))
+            {
+                let row = if relation == Relation::Enemy {
+                    'e'
+                } else {
+                    'n'
+                };
+                let health = health5(hp, max);
+                if self.writer.append(
+                    &[Budget::Contact],
+                    format_args!("{row}\t{id}\t{x}\t{y}\t{category}\t{code}\t{health}\n"),
+                ) {
+                    debug_assert!(checks.sim.fog().is_cell_visible(checks.owner, x, y));
+                    self.view.contacts.insert(id);
+                    if relation == Relation::Enemy {
+                        self.view.enemies.push(Object {
+                            id,
+                            cell: (x, y),
+                            code,
+                            category,
+                            orderable: false,
+                        });
+                    }
+                }
+            }
+        }
+    }
+
+    fn production(&mut self) {
+        let checks = self.checks;
+        let (sim, rules, owner) = (checks.sim, checks.rules, checks.owner);
+        for lane in LANES {
+            let Some(f) = factory(sim, owner, lane) else {
+                continue;
+            };
+            let mut items = BTreeMap::new();
+            for entry in f.queue {
+                *items.entry(entry.type_id).or_insert(0usize) += 1;
+            }
+            let mut ready = None;
+            if let Some(head) = f.object {
+                self.view.busy.insert(lane);
+                let complete = f.complete_object().is_some();
+                let state = if complete {
+                    "ready"
+                } else if f.on_hold || f.suspended {
+                    "paused"
+                } else {
+                    "building"
+                };
+                let progress = if complete {
+                    100
+                } else {
+                    u32::from(f.progress.min(54)) * 100 / 54
+                };
+                let queued = items.remove(&head.type_id).unwrap_or(0);
+                let code = sim.resolve(head.type_id);
+                if self.queue_row(lane, code, progress, state, queued)
+                    && complete
+                    && is_building(lane)
+                {
+                    ready = Some(code);
+                }
+            }
+            for (id, count) in items {
+                if self.writer.full(Budget::Production) {
+                    break;
+                }
+                self.queue_row(lane, sim.resolve(id), 0, "queued", count);
+            }
+            if let Some(code) = ready {
+                self.placement(lane, code);
+            }
+        }
+        for option in production::all_build_options_for_owner(sim, rules, sim.resolve(owner)) {
+            if self.writer.full(Budget::Order) {
+                break;
+            }
+            if option.enabled {
+                let order = Order::product(
+                    Kind::Produce,
+                    sim.resolve(option.type_id),
+                    option.queue_category,
+                    (0, 0),
+                );
+                self.offer_checked(order);
+            }
+        }
+    }
+
+    fn queue_row(
+        &mut self,
+        lane: ProductionCategory,
+        code: &str,
+        progress: u32,
+        state: &str,
+        queued: usize,
+    ) -> bool {
+        let count = queued.min(8192);
+        let name = lane_name(lane);
+        if !type_token(code)
+            || !self.writer.append(
+                &[Budget::Production],
+                format_args!("q\t{name}\t{code}\t{progress}\t{state}\t{count}\n"),
+            )
+        {
+            return false;
+        }
+        self.offer_checked(Order::product(Kind::Cancel, code, lane, (0, 0)));
+        true
+    }
+
+    fn placement(&mut self, lane: ProductionCategory, code: &str) {
+        let Some(ty) = self.checks.rules.object(code) else {
+            return;
+        };
+        let reach = ty.adjacent.saturating_add(6).clamp(4, 16);
+        let mut seen = HashSet::new();
+        let mut tested = 0;
+        let bases: Vec<_> = self
+            .view
+            .own
+            .iter()
+            .filter(|o| o.category == "building")
+            .map(|o| o.cell)
+            .collect();
+        let candidates: Box<dyn Iterator<Item = (i32, i32)> + '_> = if ty.place_anywhere {
+            let Some(grid) = self.checks.sim.resolved_terrain() else {
+                return;
+            };
+            Box::new(grid.iter().map(|c| (c.rx.into(), c.ry.into())))
+        } else {
+            let offset = (self.checks.sim.session().tick() / 48) as usize % bases.len().max(1);
+            Box::new(
+                bases
+                    .iter()
+                    .cycle()
+                    .skip(offset)
+                    .take(bases.len())
+                    .flat_map(|&(x, y)| {
+                        (-reach..=reach).flat_map(move |dy| {
+                            (-reach..=reach).map(move |dx| (i32::from(x) + dx, i32::from(y) + dy))
+                        })
+                    }),
+            )
+        };
+        for (x, y) in candidates {
+            if self.writer.full(Budget::Place) || self.writer.full(Budget::Order) || tested >= 8192
+            {
+                break;
+            }
+            if !in_wire_bounds(x, y) {
+                continue;
+            }
+            let cell = (x as u16, y as u16);
+            if seen.insert(cell) && self.checks.visible_cell(cell) {
+                tested += 1;
+                self.offer_checked(Order::product(Kind::Place, code, lane, cell));
+            }
+        }
+    }
+
+    fn offer_checked(&mut self, order: Order) {
+        if self.checks.validate(&order).is_some() {
+            self.offer(order);
+        }
+    }
+
+    fn unit_actions(&mut self) {
+        let actors: Vec<_> = self
+            .view
+            .own
+            .iter()
+            .filter(|o| o.orderable)
+            .map(|o| o.id)
+            .collect();
+        let enemies: Vec<_> = self.view.enemies.iter().map(|o| o.id).collect();
+        let offset = (self.checks.sim.session().tick() / 48) as usize % actors.len().max(1);
+        let ids = || {
+            actors
+                .iter()
+                .copied()
+                .cycle()
+                .skip(offset)
+                .take(actors.len())
+        };
+        for id in ids() {
+            self.offer_checked(Order::actor(Kind::Deploy, id, 0, 0));
+        }
+        'attacks: for id in ids() {
+            for &enemy in &enemies {
+                if self.writer.full(Budget::Target) || self.writer.full(Budget::Order) {
+                    break 'attacks;
+                }
+                self.offer_checked(Order::actor(Kind::Attack, id, enemy, 0));
+            }
+        }
+        'moves: for id in ids() {
+            let attack_move = self.checks.can_attack_move(id);
+            for (x, y) in self.checks.move_cells(id) {
+                if self.writer.full(Budget::Order) {
+                    break 'moves;
+                }
+                self.offer(Order::actor(Kind::Move, id, x.into(), y.into()));
+                if attack_move {
+                    self.offer(Order::actor(Kind::AttackMove, id, x.into(), y.into()));
+                }
+            }
+        }
+    }
+}
+
+pub fn observe<'a>(checks: &'a Checks<'a>, ack: u64) -> View<'a> {
+    let (sim, rules) = (checks.sim, checks.rules);
+    let owner = sim.resolve(checks.owner);
+    let credits = production::credits_for_owner(sim, owner);
+    let (output, drain) = production::power_balance_for_owner(sim, rules, owner);
+    let mut p = Projection {
+        checks,
+        writer: Writer::new(sim.session().tick(), "playing", ack),
+        view: View {
+            tsv: String::new(),
+            orders: Vec::new(),
+            own: Vec::new(),
+            enemies: Vec::new(),
+            contacts: HashSet::new(),
+            credits,
+            busy: HashSet::new(),
+        },
+        terrain: HashSet::new(),
+    };
+    p.writer
+        .append(&[], format_args!("p\t{credits}\t{output}\t{drain}\n"));
+    p.objects();
+    p.production();
+    p.unit_actions();
+    if let Some(grid) = sim.resolved_terrain() {
+        for c in grid.iter() {
+            if p.writer.full(Budget::Terrain) {
+                break;
+            }
+            p.terrain((c.rx, c.ry));
+        }
+    }
+    p.view.tsv = p.writer.bytes;
+    p.view
+}
+
+pub fn terminal(frame: u64, phase: &str, ack: u64) -> String {
+    Writer::new(frame, phase, ack).bytes
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_cap_rejects_without_partial_output() {
+        for (budget, cap) in [
+            (Budget::Own, 1024),
+            (Budget::Terrain, 4096),
+            (Budget::Contact, 512),
+            (Budget::Production, 1024),
+            (Budget::Order, 1800),
+            (Budget::Target, 384),
+            (Budget::Transport, 64),
+            (Budget::Place, 128),
+        ] {
+            let mut w = Writer::new(0, "playing", 0);
+            for _ in 0..cap {
+                assert!(w.append(&[budget], format_args!("a\n")));
+            }
+            let before = w.bytes.len();
+            assert!(!w.append(&[budget], format_args!("b\n")));
+            assert_eq!(w.bytes.len(), before);
+        }
+    }
+
+    #[test]
+    fn byte_cap_is_atomic() {
+        let mut w = Writer::new(0, "playing", 0);
+        let part = "o".repeat(BYTE_CAP - w.bytes.len() - 1);
+        assert!(!w.append(&[Budget::Own], format_args!("{part}\nu\n")));
+        assert_eq!(w.counts[Budget::Own as usize], 0);
+        assert!(w.append(&[Budget::Own], format_args!("{part}\n")));
+        assert_eq!(w.bytes.len(), BYTE_CAP);
+        assert!(!w.append(&[], format_args!("\n")));
+    }
+}

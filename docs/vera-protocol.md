@@ -1,0 +1,101 @@
+# VERA 无头主机协议（P1 / VR1 v5）
+
+`ra-arena-vera` 是链接 vendored VERA20K core 的无头裁判。它在一个进程里推进两个独立的人类席位，不运行原生 AI，也不启动 Lua。该协议只用于**受信编排器**与主机之间，不是 Lua 接口；不要把两席共享的 stdio 或原始对象 ID 直接交给 bot。
+
+## 启动及回放
+
+```powershell
+cargo build --release --locked -p ra-arena-vera
+cargo run --release --locked -p ra-arena-vera -- run --config examples/vera-match.json --replay-out match.json --controller builtin:rush --controller builtin:economy
+cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
+```
+
+常规单测不需要零售素材：`cargo test --locked -p ra-arena-vera`。有素材时用 `cargo test --release --locked -p ra-arena-vera --test retail -- --ignored --nocapture --test-threads=1` 额外验证两席隔离、回放和终局；当前 vendored core 的 debug-only 指针过期一致性断言可能在长局战斗触发，实机长局验收使用 release。
+
+`--ra2-dir` 优先，其次是 `RA_ARENA_GAME_DIR`、`RA2_DIR`、工作目录 `arena.local.json` 的 `gameDir`。使用自备零售 YR 资源；不分发 EA 数据。回放输出必须是一个新文件。
+
+- `map` 为零售地图名或文件路径。相对文件路径以配置文件所在目录为准；零售地图可从游戏素材内查找。
+- `seed` 是无符号 32 位种子。`seats` 固定为两项；每项有 `name`、`country`（或 `side`，原版国家索引 0–9）、`color`（0–7）、`startWaypoint`（0–7）。颜色、起点和房屋身份须各自不同。
+- `rules` 为 `full`（默认，开基地、默认 `unitCount: 0`）或 `tactical`（不开基地、默认 `unitCount: 4`）；可用布尔 `bases` 表达同一选择。`shortGame` 默认与基地开关相同，只在开基地时可启用。`startingCredits` 默认 10000，`superweapons` 默认 false。强制关闭 `mcvRedeploy`、`crates`，强制开启 `fogOfWar` 和黑幕。`gameSpeed` 不影响步进。
+- `tickMs` 默认 22（整数 `1000 / 45`），必须能用回放的整数 Hz 表达；`intervalFrames` 默认 16，`maxFrames` 必填。帧锁定不等待墙钟，只在决策帧等待控制器。
+- 默认 `--controller stdio`。`idle` 不下单；`scripted` 只部署基地车；`builtin:rush` 和 `builtin:economy` 做简单建造、出兵和战斗。一个参数用于两席；指定两次（或逗号分隔）则依次为两席。
+
+回放为 v6 JSON，包含帧 0 开局信息、每个提交帧的引擎接纳命令和状态哈希、独立末态。终局尾步若有哈希也要记录，即使它未增加帧号。`verify` 使用相同零售素材重跑并核对全部帧哈希。无头自动交付移动单位也进入回放；拒绝的 bot 命令不进入回放。
+
+## 消息及确认
+
+stdout 只用于协议，诊断和用时在 stderr。主机从帧 0 开始，在帧号为 `intervalFrames` 倍数时按本局配置中的席位顺序同步交互。席位号是 `0` 或 `1`，与最终成绩里的 `p1` 或 `p2` 对应。每个 `playing` 视图之后控制器必须回复恰好一行；主机收到该行才继续。双方视图基于同一未推进的帧。
+
+```text
+VIEW 0
+VR1	0	playing	0
+v	5
+...
+END
+```
+
+控制器回复 `WAIT <seat>` 或 `ORDER <seat> <seq>\t<kind>\t<subject>\t<arg1>\t<arg2>[\t<type>\t<category>]`。后一种格式以一个空格分隔头部三项，后续使用制表符分隔，参数须与该视图内单条 `a` 行逐字段匹配。例如：
+
+```text
+ORDER 0 1	produce	0	0	0	GAPOWR	building
+WAIT 1
+```
+
+视图使用 ASCII TSV 和 LF；回复接受 LF 或 CRLF，整行不超过 512 字节。`seq` 为本席单调递增的正整数，`ack` 初始为 0，最后确认的序号出现在本席的下一视图。合法头部上的新序号即使动作无效、未广播或重查失败也会确认；过期序号不执行，且不会回退确认值。不匹配的席位、非法头部或管道 EOF 是协议错误。确认只表示读到请求，不表示引擎接纳或完成。
+
+对局结束时每个 stdio 席位再收到一个无玩家状态的 `win`、`loss` 或 `draw` 视图，不需要回复。超时的两个末视图为 `draw`，但须以随后 `RESULT` 判定为**超时**而非计分平局。`not_ready` 是保留表头阶段，当前不主动发送。
+
+```text
+RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":20000,"ordersSent":[0,0],"stateHash":"0123456789abcdef"}
+```
+
+`finished` 的 `winner` 为 `"p1"`、`"p2"` 或 `null`（平局）。`ordersSent` 按席统计已读的新序号或内置控制器的提交，不含 `WAIT` 和自动出厂；`stateHash` 是 16 个十六进制字符。对局完成或达到帧上限均以退出码 0 返回；加载、管道、回放错误不输出正常 `RESULT`。
+
+## v5 视图行
+
+下表的空格表示制表符。`id` 是稳定引擎实体 ID，直接传输，**正 int32**；不截断也不回绕，不可表示的对象不广播亦不提供动作。帧、`ack` 和非坐标数字参数均限非负 int32；`x`、`y` 限 0–511；`type` 是 1–23 个可打印非空格 ASCII 字符，大小写必须与广播一致。
+
+| 行 | 字段与约束 |
+| --- | --- |
+| `VR1 frame phase ack` | `phase` 为 `playing`、`win`、`loss`、`draw`、`not_ready` |
+| `v 5` | 唯一版本行；非 `playing` 表头之后只带此行 |
+| `u id x y` | 可接单的本方移动对象；同一 ID 一定有相应 `o` |
+| `o id x y category type hp maxHp` | 本方对象，精确正整数 HP 和满 HP；P1 无可选 `repair` 后缀 |
+| `p credits powerOutput powerDrain` | 三个有符号 int32；本席资金、发电及用电 |
+| `t x y kind` | 本席当前可见且处于可玩区域的地格，`kind` 为引擎地形枚举 0–11 |
+| `q category type progress state queued` | 生产队列，每类别/型号一行；`state` 为 `building`、`paused`、`ready`、`queued`。进度 0–54 按比例截断为 0–100，`ready` 为 100，队尾为 0；`queued` 为额外件数，最多报告 8192 |
+| `e id x y category type health` | 敌方可辨认对象，`health` 以 5% 向下取整；锚格必有 `t` 证明 |
+| `n id x y building type health` | 当前可见的中立可占领建筑（不含修桥小屋），血量与锚格同 `e` |
+| `a kind subject arg1 arg2 [type category]` | 每条动作仅引用本席输出的对象；详见下表 |
+
+对象 `category`：`building` / `infantry` / `vehicle` / `aircraft` / `naval`。生产类别另有 `defense`。无旧桥 `s` 行；无数字 RTTI 或类型下标。P3 需让 `NativeView.Parse` 接受 `VR1`/`v 5`、非游戏阶段的 `v` 行，以及新的生产参数约束；v4 解析器不能直接接收 v5。Lua 的敌我别名和本方血条四舍五入仍由 .NET 投影。
+
+每席每视图最多：1024 本方对象、4096 地格、512 敌方及中立联系人、1024 生产记录、1800 动作（含最多 384 个对象目标动作、128 个放置候选；预留登乘/维修合计上限 64）。TSV 最多 500,000 字节，不写半行。联系人优先占用地格预算。活着、在场、当前可见只是必要条件；隐藏、地道、运输、地下、gap、冻结雾像皆被排除，完全隐形与活动伪装分别需要本席侦测。
+
+## 动作与限制
+
+| 动作 | `subject arg1 arg2 [type category]` | core 映射 |
+| --- | --- | --- |
+| `move` | `actor x y` | `Move` |
+| `attack_move` | `actor x y` | `AttackMove`，传目的格 |
+| `attack` | `actor enemy 0` | `Attack`，仅当前可辨认敌人 |
+| `deploy` | `actor 0 0` | `DeployMcv` 或 `ToggleInfantryDeploy` |
+| `produce` | `0 0 0 type category` | `QueueProduction` |
+| `cancel` | `0 0 0 type category` | `CancelProductionByType`（取消一件） |
+| `place` | `0 x y type category` | `PlaceReadyBuilding`，类型必须等于已完成的类别队列头 |
+| 自动出厂 | 无协议行 | `PlaceProducedMobile`（主机每帧尝试交付两席完成的移动单位） |
+
+每个提交重新检查本方归属、目标、视野和合法性。主机按席保留最近两代已广播联系人，但记忆不会使旧动作或消失的目标可用。移动只提供单位周围半径 5/3/1 的八方向格，最大切比雪夫距离 5；有建筑部署形态的车辆额外检查 3×3 边界。摆放不是全量枚举，队列头、邻接、当前视野、地基及地形必须同时通过。P1 使用 core 的公开基础检查，不保证与客户端完整光标裁决完全相同。地图与规则由受信编排者提供。
+
+离线 core 的完整移动光标检查仅接受本地房屋。非本地席使用只读的迷雾、移动区和地形检查，不切换引擎视角；其候选不保证能穿过所有瞬时占用，实际移动仍由引擎判定。
+
+| P1 不开放的动作 | 后续工作 |
+| --- | --- |
+| `harvest` | 复用采矿光标裁决 |
+| `force_attack` / `force_attack_target` | 对格子/对象的强制攻击检查，含时空生效闸门 |
+| `capture` / `infiltrate` / `disguise` / `engineer_repair` | 接入对象点击裁决和抵达时重查 |
+| `board` / `unload` / `repair_vehicle` | 核对运输能力、乘员、武器和光标 |
+| `repair` / `sell` | 建筑维修/出售规则和出售任务闸门 |
+| `hold` / `resume` | v5 预留 `0 0 0 type category`；待公开手动暂停原因后开放 |
+
+增长回放、viewer、Lua、墙钟限额和赛事计分不属于 P1。

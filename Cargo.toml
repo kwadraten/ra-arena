@@ -1,0 +1,19 @@
+[workspace]
+resolver = "3"
+members = ["engines/vera/host", "engines/vera/spike"]
+exclude = ["third_party/vera20k", "third_party/vera20k/src", "third_party/vera20k/services/relay-protocol"]
+
+[workspace.dependencies]
+anyhow = "1.0.104"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+vera20k-core = { path = "third_party/vera20k/src" }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package.vera20k-core]
+opt-level = 1
+
+[profile.release]
+opt-level = 3

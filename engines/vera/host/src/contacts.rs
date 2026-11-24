@@ -1,0 +1,131 @@
+use vera20k_core::{
+    map::entities::EntityCategory,
+    rules::{object_type::ObjectType, ruleset::RuleSet},
+    sim::{
+        cloak_disguise::VisualCharacterQuery, game_entity::GameEntity, intern::InternedId,
+        movement::locomotor::MovementLayer, world::Simulation,
+    },
+};
+
+use crate::policy::{Relation, in_wire_bounds};
+
+pub fn relation(sim: &Simulation, viewer: InternedId, owner: InternedId) -> Relation {
+    let Some(house) = sim.houses().get(&owner) else {
+        return Relation::Unknown;
+    };
+    if viewer == owner {
+        Relation::Own
+    } else if sim
+        .house_alliances()
+        .is_allied(sim.interner(), viewer, owner)
+    {
+        Relation::Ally
+    } else if house.multiplay_passive() {
+        Relation::Neutral
+    } else {
+        Relation::Enemy
+    }
+}
+
+pub fn in_world(e: &GameEntity) -> bool {
+    e.is_active()
+        && e.is_alive()
+        && !e.in_limbo()
+        && e.lifecycle.cell_marked()
+        && !e.passenger_role().is_inside_transport()
+        && e.active_tube().is_none()
+        && e.movement_layer_or_ground() != MovementLayer::Underground
+}
+
+pub fn category(e: &GameEntity, ty: &ObjectType) -> &'static str {
+    match e.category() {
+        EntityCategory::Structure => "building",
+        EntityCategory::Aircraft => "aircraft",
+        EntityCategory::Infantry => "infantry",
+        EntityCategory::Unit if ty.naval => "naval",
+        EntityCategory::Unit => "vehicle",
+    }
+}
+
+pub fn visible_contact(
+    sim: &Simulation,
+    rules: &RuleSet,
+    viewer: InternedId,
+    id: u64,
+) -> Option<(&'static str, Relation)> {
+    let e = sim.entities().get(id)?;
+    let ty = sim.entity_object_type(e, rules)?;
+    if !in_world(e) || ty.invisible || ty.invisible_in_game {
+        return None;
+    }
+    let relation = relation(sim, viewer, e.owner());
+    let neutral_tech =
+        e.category() == EntityCategory::Structure && ty.capturable && !ty.bridge_repair_hut;
+    if !matches!(relation, Relation::Enemy) && !(relation == Relation::Neutral && neutral_tech) {
+        return None;
+    }
+    let (x, y) = (e.position.rx(), e.position.ry());
+    let fog = sim.fog();
+    if !in_wire_bounds(x.into(), y.into())
+        || !fog.is_cell_visible(viewer, x, y)
+        || fog.is_cell_gap_covered(viewer, x, y)
+        || fog.is_object_fogged(viewer, id)
+    {
+        return None;
+    }
+    let sensed = fog.senses_object_for_house(viewer, e);
+    let disguised = e.seldom.disguise.as_ref().is_some_and(|d| d.is_disguised());
+    let visible = e.visual_character(
+        ty.cloaking_stages(rules.general.cloaking_stages),
+        ty.invisible,
+        false,
+        VisualCharacterQuery::screen(true, true, sensed, false, false, false),
+    );
+    visibility_gate(
+        e.cloak.as_ref().is_some_and(|c| c.is_fully_cloaked()),
+        sensed,
+        disguised,
+        fog.detects_disguise_for_house(viewer, x, y),
+        visible,
+    )
+    .then(|| (category(e, ty), relation))
+}
+
+fn visibility_gate(
+    cloaked: bool,
+    sensed: bool,
+    disguised: bool,
+    detected: bool,
+    visual: u8,
+) -> bool {
+    (!cloaked || sensed) && (!disguised || detected) && visual < 5
+}
+
+pub fn health5(hp: i32, max: i32) -> i32 {
+    if max <= 0 {
+        return 0;
+    }
+    ((i64::from(hp) * 20 / i64::from(max)).clamp(0, 20) * 5) as i32
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloak_and_disguise_require_independent_detection() {
+        assert!(visibility_gate(false, false, false, false, 0));
+        assert!(!visibility_gate(true, false, false, true, 0));
+        assert!(!visibility_gate(true, true, true, false, 0));
+        assert!(visibility_gate(true, true, true, true, 0));
+        assert!(!visibility_gate(false, true, false, true, 5));
+    }
+
+    #[test]
+    fn enemy_health_never_rounds_up() {
+        assert_eq!(health5(59, 100), 55);
+        assert_eq!(health5(99, 100), 95);
+        assert_eq!(health5(1, 100), 0);
+        assert_eq!(health5(i32::MAX, i32::MAX), 100);
+    }
+}
