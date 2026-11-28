@@ -28,7 +28,7 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
     private readonly Dictionary<int, string>[] _aliases = [new(), new()];
     private readonly EnemyAliases[] _visible = [new(), new()];
 
-    public async Task<Outcome?> BootAsync(Round round, Dictionary<string, string> scripts,
+    public async Task<Outcome?> BootAsync(Round round, Dictionary<string, PreparedBot> scripts,
         CancellationToken ct)
     {
         return Tournament.BotForfeit(await Task.WhenAll(Enumerable.Range(0, count).Select(async seat =>
@@ -107,7 +107,7 @@ internal static class Tournament
         for (int i = 0; i < faults.Length; i++)
             if (faults[i] is { } error) bad[Seat(i)] = error;
         return bad.Count > 0
-            ? new("forfeit", bad.Count == 2 ? null : faults[0] is null ? "p1" : "p2", "Lua bot failed", bad)
+            ? new("forfeit", bad.Count == 2 ? null : faults[0] is null ? "p1" : "p2", "Bot failed", bad)
             : null;
     }
 
@@ -120,16 +120,16 @@ internal static class Tournament
         var manifest = new Dictionary<string, object?>
         {
             ["product"] = "ra-arena", ["engine"] = backend.Engine, ["runner"] = "dotnet-lua", ["lua"] = "LuaCSharp-0.5.8",
+            ["botProtocolVersion"] = BotProtocol.Version,
             ["mode"] = options.Mode, ["settings"] = plan.Settings, ["rounds"] = plan.Rounds,
             ["timing"] = timing, ["timingMode"] = timingMode, ["ranked"] = timing.Ranked,
         };
         await backend.PrepareAsync(plan.Settings, output, manifest, ct);
         Directory.CreateDirectory(output);
-        var scripts = CopyScripts(plan, output);
-        manifest["bots"] = scripts.ToDictionary(p => p.Key, p => Assets.FileHash(p.Value));
+        var scripts = await PrepareBotsAsync(plan, output, ct);
         var hashes = new Dictionary<int, object>();
         string manifestPath = Path.Combine(output, "manifest.json");
-        Assets.WriteJson(manifestPath, manifest);
+        UpdateManifest(first: true);
         var scores = scripts.Keys.ToDictionary(name => name, name => new Score { Bot = name });
         if (plan.Settings.Skirmish)
             scores.Add("native-brutal", new Score { Bot = "native-brutal" });
@@ -154,15 +154,13 @@ internal static class Tournament
             if (observed.RulesHash is not null || observed.MapHash is not null)
             {
                 hashes[round.Id] = new { observed.RulesHash, observed.MapHash };
-                manifest["roundHashes"] = hashes;
-                string next = manifestPath + ".tmp";
-                Assets.WriteJson(next, manifest);
-                File.Move(next, manifestPath, overwrite: true);
             }
+            UpdateManifest(first: false);
             scores[round.Bots[0]].Add(outcome, 0);
             scores[round.Bots[1]].Add(outcome, 1);
             string winner = outcome.Winner == "p1" ? round.Bots[0] : outcome.Winner == "p2" ? round.Bots[1] : "-";
-            Console.WriteLine($"{round.Id}: {round.Bots[0]} vs {round.Bots[1]} -> {outcome.Status} ({winner}) - {outcome.Reason}");
+            string faults = outcome.Faults is null ? "" : " (" + string.Join(", ", outcome.Faults.Select(p => $"{p.Key}: {p.Value}")) + ")";
+            Console.WriteLine($"{round.Id}: {round.Bots[0]} vs {round.Bots[1]} -> {outcome.Status} ({winner}) - {outcome.Reason}{faults}");
         }
         var ranking = scores.Values.OrderByDescending(s => s.Points).ThenByDescending(s => s.Wins)
             .ThenBy(s => s.Forfeits).ThenBy(s => s.Bot, StringComparer.Ordinal).ToArray();
@@ -176,10 +174,26 @@ internal static class Tournament
                               $"invalid={score.Invalid}, timeout={score.Timeout})");
         if (plan.Settings.Skirmish) return scores["native-brutal"].Losses > 0 ? 0 : 2;
         return ranking.All(s => s.Invalid + s.Timeout == s.Matches) ? 2 : 0;
+
+        void UpdateManifest(bool first)
+        {
+            manifest["bots"] = scripts.ToDictionary(p => p.Key, p =>
+            {
+                var bot = p.Value;
+                var item = new Dictionary<string, string> { ["name"] = bot.DisplayName ?? p.Key, ["kind"] = bot.Spec.Kind };
+                if (bot.Version is { } version) item["version"] = version;
+                if (bot.Sha256 is { } sha256) item["sha256"] = sha256;
+                return item;
+            });
+            if (hashes.Count != 0) manifest["roundHashes"] = hashes;
+            string next = first ? manifestPath : manifestPath + ".tmp";
+            Assets.WriteJson(next, manifest);
+            if (!first) File.Move(next, manifestPath, overwrite: true);
+        }
     }
 
     internal static async Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, Round round,
-        Dictionary<string, string> scripts, IEngineBackend backend, TimingSettings timing, string output, CancellationToken ct)
+        Dictionary<string, PreparedBot> scripts, IEngineBackend backend, TimingSettings timing, string output, CancellationToken ct)
     {
         using var bots = new RoundBots(cfg, timing, backend.BotSeats(cfg));
         try
@@ -195,24 +209,30 @@ internal static class Tournament
 
     private static RoundObservation Empty(Outcome result) => new RoundMetrics().Wrap(result, 0);
 
-    private static Dictionary<string, string> CopyScripts(MatchPlan plan, string root)
+    internal static async Task<Dictionary<string, PreparedBot>> PrepareBotsAsync(MatchPlan plan, string root, CancellationToken ct)
     {
-        const int maxScript = 128 * 1024;
         string bots = Path.Combine(root, "bots");
-        Directory.CreateDirectory(bots);
-        var paths = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var (name, source) in plan.Paths)
+        var prepared = new Dictionary<string, PreparedBot>(StringComparer.Ordinal);
+        foreach (var (name, source) in plan.Bots)
         {
-            var target = Path.Combine(bots, name + ".lua");
-            using var input = File.OpenRead(source);
-            if (input.Length is < 1 or > maxScript)
-                throw new ArgumentException($"The Lua script for {name} must be 1..{maxScript} bytes");
-            var bytes = new byte[(int)input.Length];
-            input.ReadExactly(bytes);
+            var bot = await PreparedBot.LoadAsync(source, ct);
+            prepared.Add(name, bot);
+            if (bot.PublicSources is not { } payload) continue;
+            if (!payload.DirectoryBot) Copy(Path.Combine(bots, name + ".lua"), payload.Sources[payload.Entry]);
+            else
+            {
+                string folder = Path.Combine(bots, name);
+                foreach (var (relative, bytes) in payload.Sources) Copy(Path.Combine(folder, relative), bytes);
+                Assets.WriteJson(Path.Combine(folder, "bot.json"), payload.Metadata with { Entry = payload.Entry });
+            }
+        }
+        return prepared;
+
+        static void Copy(string target, byte[] bytes)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
             using var copy = new FileStream(target, FileMode.CreateNew, FileAccess.Write);
             copy.Write(bytes);
-            paths[name] = target;
         }
-        return paths;
     }
 }

@@ -10,19 +10,19 @@ using Lua.Standard;
 namespace RaArena;
 
 /// <summary>
-/// One-shot Lua bot worker. Loads a UTF-8 Lua script that returns a
+/// One-shot Lua bot worker. Loads a bounded in-memory Lua payload that returns a
 /// <c>decide(api)</c> function, greets the coordinator with a
-/// <c>{"type":"ready"}</c> line on stdout, then answers one JSON observation
+/// versioned ready line on stdout, then answers one JSON observation
 /// line per stdin line with <c>{"type":"act","tick":...,"actionId":...}</c>.
 /// Any failure is reported as a single <c>{"type":"error","message":...}</c>
-/// line (bounded length, no stack traces, no filesystem paths) and the
+/// line (bounded diagnostics or category only for hidden bots) and the
 /// process exits non-zero.
 ///
 /// Sandboxing contract for the embedded Lua-CSharp (Lua 5.2) state:
 /// <list type="bullet">
 ///   <item>No file system: the platform file system rejects every open,
-///   and <c>load</c>/<c>dofile</c>/<c>loadfile</c>/<c>require</c>/<c>package</c>
-///   are not installed, so no dynamic code or module loading is possible.</item>
+///   and <c>load</c>/<c>dofile</c>/<c>loadfile</c>/<c>package</c> are not installed.
+///   Directory bots can require modules only from their immutable payload.</item>
 ///   <item>No <c>io</c>, <c>os</c>, or <c>debug</c> libraries; <c>print</c> is
 ///   reimplemented to write to stderr (a discarded side channel) and
 ///   <c>collectgarbage</c> is removed.</item>
@@ -31,7 +31,7 @@ namespace RaArena;
 ///   xpcall/_G/_VERSION plus the full string, table, math, bit32 and
 ///   coroutine libraries. <c>string.dump</c> exists upstream but throws
 ///   NotSupportedException in 0.5.8, so it is removed as well.</item>
-///   <item>The <c>api</c> object is the only host surface visible. It is an
+///   <item>The <c>api</c> object is the only game query surface. It is an
 ///   empty proxy table whose metatable serves reads from a hidden dispatch
 ///   table (__index), rejects every assignment (__newindex fires on the
 ///   empty table), and blocks setmetatable (__metatable). rawset can shadow
@@ -47,10 +47,8 @@ namespace RaArena;
 ///   deadline and a per-line / total byte cap as outer guards.</item>
 /// </list>
 /// </summary>
-internal static class LuaWorker
+internal static partial class LuaWorker
 {
-    const int MaxScriptBytes = 256 * 1024;
-    const int MaxObservationLineBytes = 1024 * 1024;
     const int MaxErrorMessageChars = 480;
     const int MaxDecisions = 200_000;
     const int MaxCallDepth = 200;
@@ -61,87 +59,70 @@ internal static class LuaWorker
     const long TotalInstructionBudget = 200_000_000;
     static readonly TimeSpan DecisionDeadline = TimeSpan.FromSeconds(2);
 
-    static readonly JsonSerializerOptions JsonOptions = new()
+    // With no embedded payload, the host sends a bounded binary frame after BOOT.
+    public static async Task<int> RunAsync(Func<BotPayload>? embedded = null, CancellationToken cancellationToken = default)
     {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-    };
-
-    /// <summary>
-    /// Runs one match for the Lua script at <paramref name="scriptPath"/>.
-    /// Returns the process exit code: 0 on clean EOF, 1 on startup failures
-    /// and 2 on per-decision or protocol failures.
-    /// </summary>
-    public static async Task<int> RunAsync(
-        string scriptPath,
-        CancellationToken cancellationToken = default)
-    {
-        Console.InputEncoding = new UTF8Encoding(false);
-        Console.OutputEncoding = new UTF8Encoding(false);
-        using var stdin = new StreamReader(
-            Console.OpenStandardInput(), new UTF8Encoding(false),
-            detectEncodingFromByteOrderMarks: true, bufferSize: 64 * 1024,
-            leaveOpen: true);
+        using var stdin = Console.OpenStandardInput();
+        var lines = new BotPipe(stdin);
         await using var stdout = new StreamWriter(
             Console.OpenStandardOutput(), new UTF8Encoding(false), 64 * 1024)
-        { AutoFlush = true };
-        stdout.NewLine = "\n";
+        { AutoFlush = true, NewLine = "\n" };
 
+        bool redact = true;
+        bool ready = false;
+        var budget = new InstructionBudget();
         try
         {
-            if (string.IsNullOrWhiteSpace(scriptPath))
+            if (await lines.LineAsync(16, cancellationToken) != "BOOT")
             {
-                await WriteErrorAsync(stdout, "no script path provided", cancellationToken);
+                await ErrorAsync("protocol_error", "Missing BOOT");
                 return 1;
             }
 
-            string script;
-            try
+            BotPayload payload;
+            if (embedded is not null) payload = embedded();
+            else
             {
-                script = await LoadScriptAsync(scriptPath, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                await WriteErrorAsync(stdout, SafeMessage(ex), cancellationToken);
-                return 1;
+                string[]? header = (await lines.LineAsync(48, cancellationToken))?.Split(' ');
+                if (header is not ["PAYLOAD", var mode, var sizeText] || mode is not ("lua" or "hidden") ||
+                    !int.TryParse(sizeText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int size) ||
+                    size is < 1 or > BotPayload.MaxBytes)
+                {
+                    await ErrorAsync("protocol_error", "Invalid payload header");
+                    return 1;
+                }
+                byte[] bytes = await lines.BytesAsync(size, cancellationToken);
+                redact = mode != "lua";
+                payload = BotPayload.Decode(bytes);
             }
 
-            var budget = new InstructionBudget();
             var frame = new FrameCache();
-            using var state = CreateSandboxedState(budget, frame);
+            using var state = CreateSandboxedState(budget, frame, redact);
             using var stepCts = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken);
 
-            LuaValue decideValue;
-            try
-            {
-                budget.Arm(InstructionsForLoad);
-                var results = await state.DoStringAsync(
-                    script, "arena-bot", stepCts.Token);
-                decideValue = results.Length > 0 ? results[0] : LuaValue.Nil;
-            }
-            catch (Exception ex)
-            {
-                await WriteErrorAsync(stdout, SafeMessage(ex), cancellationToken);
-                return 1;
-            }
+            budget.Arm(InstructionsForLoad);
+            var modules = new ModuleLoader(payload);
+            if (payload.DirectoryBot) state.Environment["require"] = new LuaFunction("require", modules.RequireAsync);
+            LuaValue decideValue = await modules.LoadAsync(state, payload.Entry, "arena-bot", stepCts.Token);
 
             if (!decideValue.TryRead<LuaFunction>(out var decide))
             {
-                await WriteErrorAsync(
-                    stdout, "script must return a decide(api) function",
-                    cancellationToken);
+                await ErrorAsync("runtime_error", "script must return a decide(api) function");
                 return 1;
             }
+            if (budget.Exhausted) throw new WorkerException("startup instruction budget exhausted");
 
-            await WriteJsonLineAsync(stdout, new { type = "ready" }, cancellationToken);
+            await ReplyAsync(new("ready", ProtocolVersion: BotProtocol.Version, Name: payload.Metadata.Name,
+                Version: payload.Metadata.Version));
+            ready = true;
 
-            var lines = new BoundedLineReader(stdin, MaxObservationLineBytes);
             for (long steps = 0; steps < MaxDecisions; steps++)
             {
                 string? line;
                 try
                 {
-                    line = await lines.ReadLineAsync(cancellationToken);
+                    line = await lines.LineAsync(BotProtocol.ObservationBytes, cancellationToken);
                 }
                 catch (OperationCanceledException)
                 {
@@ -149,9 +130,7 @@ internal static class LuaWorker
                 }
                 catch (Exception ex)
                 {
-                    await WriteErrorAsync(
-                        stdout, $"cannot read observation: {SafeMessage(ex)}",
-                        cancellationToken);
+                    await ErrorAsync("protocol_error", $"cannot read observation: {SafeMessage(ex)}");
                     return 2;
                 }
 
@@ -168,22 +147,17 @@ internal static class LuaWorker
                 ObservationDto? observation;
                 try
                 {
-                    observation = JsonSerializer.Deserialize<ObservationDto>(
-                        line, JsonOptions);
+                    observation = JsonSerializer.Deserialize(line, WireJson.Default.ObservationDto);
                 }
                 catch (JsonException ex)
                 {
-                    await WriteErrorAsync(
-                        stdout, $"invalid observation: {SafeMessage(ex)}",
-                        cancellationToken);
+                    await ErrorAsync("protocol_error", $"invalid observation: {SafeMessage(ex)}");
                     return 2;
                 }
 
                 if (observation is null)
                 {
-                    await WriteErrorAsync(
-                        stdout, "invalid observation: not a JSON object",
-                        cancellationToken);
+                    await ErrorAsync("protocol_error", "invalid observation: not a JSON object");
                     return 2;
                 }
 
@@ -195,29 +169,25 @@ internal static class LuaWorker
                         stepCts, DecisionDeadline);
                 }
                 catch (OperationCanceledException) when (
-                    stepCts.IsCancellationRequested
+                    stepCts.IsCancellationRequested && !budget.Exhausted
                     && !cancellationToken.IsCancellationRequested)
                 {
-                    await WriteErrorAsync(
-                        stdout, "decision timed out", cancellationToken);
+                    await ErrorAsync("timeout", "decision timed out");
                     return 2;
                 }
                 catch (Exception ex)
                 {
-                    await WriteErrorAsync(stdout, SafeMessage(ex), cancellationToken);
+                    await ErrorAsync(Category(ex), SafeMessage(ex));
                     return 2;
                 }
 
-                await WriteJsonLineAsync(
-                    stdout,
-                    new { type = "act", tick = observation.Tick, actionId },
-                    cancellationToken);
+                await ReplyAsync(new("act", Tick: observation.Tick, ActionId: actionId));
             }
 
-            await WriteErrorAsync(stdout, "decision limit reached", cancellationToken);
+            await ErrorAsync("cpu_limit", "decision limit reached");
             return 2;
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             return 2; // host cancelled the worker; nothing more to say
         }
@@ -225,97 +195,28 @@ internal static class LuaWorker
         {
             try
             {
-                await WriteErrorAsync(stdout, SafeMessage(ex), CancellationToken.None);
+                await ErrorAsync(Category(ex), SafeMessage(ex));
             }
             catch
             {
                 // stdout itself failed; give up silently
             }
 
-            return 2;
-        }
-    }
-
-    // ---------------------------------------------------------------- script
-
-    static async Task<string> LoadScriptAsync(
-        string path, CancellationToken cancellationToken)
-    {
-        FileInfo info;
-        try
-        {
-            info = new FileInfo(path);
-        }
-        catch (Exception ex)
-        {
-            throw new WorkerException("invalid script path", ex);
+            return ready ? 2 : 1;
         }
 
-        if (!info.Exists)
-        {
-            throw new WorkerException("script file not found");
-        }
-
-        if (info.Length == 0)
-        {
-            throw new WorkerException("script file is empty");
-        }
-
-        if (info.Length > MaxScriptBytes)
-        {
-            throw new WorkerException("script exceeds 256 KB limit");
-        }
-
-        try
-        {
-            await using var stream = new FileStream(
-                path, FileMode.Open, FileAccess.Read, FileShare.Read,
-                MaxScriptBytes + 1, FileOptions.Asynchronous);
-            var buffer = new byte[MaxScriptBytes + 1];
-            var total = 0;
-            int read;
-            while (total <= MaxScriptBytes
-                   && (read = await stream.ReadAsync(
-                           buffer.AsMemory(total), cancellationToken)) > 0)
-            {
-                total += read;
-            }
-
-            if (total > MaxScriptBytes)
-            {
-                throw new WorkerException("script exceeds 256 KB limit");
-            }
-
-            string text;
-            try
-            {
-                text = new UTF8Encoding(false, throwOnInvalidBytes: true).GetString(buffer.AsSpan(0, total));
-            }
-            catch (Exception ex)
-            {
-                throw new WorkerException("script is not valid UTF-8", ex);
-            }
-
-            if (text.Length > 0 && text[0] == '﻿')
-            {
-                text = text[1..];
-            }
-
-            return text;
-        }
-        catch (WorkerException)
-        {
-            throw;
-        }
-        catch (Exception ex)
-        {
-            throw new WorkerException("cannot read script file", ex);
-        }
+        Task ReplyAsync(WorkerReply reply) => stdout.WriteLineAsync(
+            JsonSerializer.Serialize(reply, WireJson.Default.WorkerReply).AsMemory(), cancellationToken);
+        Task ErrorAsync(string category, string message) => ReplyAsync(new("error", Category: category,
+            Message: redact ? null : SanitizeErrorText(message, MaxErrorMessageChars)));
+        string Category(Exception e) => e is InvalidActionException ? "invalid_action" :
+            budget.Exhausted ? "cpu_limit" : e is InvalidDataException or EndOfStreamException or DecoderFallbackException
+                or System.Security.Cryptography.CryptographicException ? "protocol_error" : "runtime_error";
     }
 
     // ------------------------------------------------------------- sandboxing
 
-    static LuaState CreateSandboxedState(InstructionBudget budget, FrameCache frame)
+    static LuaState CreateSandboxedState(InstructionBudget budget, FrameCache frame, bool redact)
     {
         var platform = new LuaPlatform(
             FileSystem: new DeniedFileSystem(),
@@ -351,8 +252,8 @@ internal static class LuaWorker
         env["debug"] = LuaValue.Nil;
         env["string"] = StripDump(env["string"]);
 
-        // print() is a debugging convenience; send it to stderr, never stdout.
-        env["print"] = new LuaFunction("print", PrintToStderrAsync);
+        // A process launched directly must not disclose a hidden bot's print output either.
+        env["print"] = new LuaFunction("print", redact ? static (ctx, ct) => new(ctx.Return()) : PrintToStderrAsync);
 
         env["api"] = frame.ApiTable;
 
@@ -372,6 +273,55 @@ internal static class LuaWorker
         }
 
         return stringLibrary;
+    }
+
+    sealed class ModuleLoader(BotPayload payload)
+    {
+        private readonly Dictionary<string, LuaValue> _cache = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _loading = new(StringComparer.Ordinal);
+        private readonly HashSet<string> _failed = new(StringComparer.Ordinal);
+
+        public async ValueTask<int> RequireAsync(LuaFunctionExecutionContext ctx, CancellationToken ct)
+        {
+            if (!ctx.HasArgument(0) || ctx.Arguments[0].Type != LuaValueType.String ||
+                !ctx.Arguments[0].TryRead<string>(out var name) || name.Length > BotPayload.PathBytes ||
+                !name.Split('.').All(BotMetadata.ValidSegment))
+                throw new LuaRuntimeException(ctx.State, "invalid module name");
+
+            string stem = name.Replace('.', '/');
+            string path = stem + ".lua";
+            if (!payload.Sources.ContainsKey(path)) path = stem + "/init.lua";
+            if (!payload.Sources.ContainsKey(path)) throw new LuaRuntimeException(ctx.State, "module not found");
+            if (_loading.Contains(path)) throw new LuaRuntimeException(ctx.State, "cyclic module dependency");
+            if (_failed.Contains(path)) throw new LuaRuntimeException(ctx.State, "module previously failed");
+            if (!_cache.TryGetValue(path, out var value))
+            {
+                try { value = await LoadAsync(ctx.State, path, "arena-module", ct); }
+                catch (OperationCanceledException) { throw; }
+                catch (LuaRuntimeException) { throw; }
+                catch (Exception e) { throw new LuaRuntimeException(ctx.State, SafeMessage(e)); }
+            }
+            return ctx.Return(value);
+        }
+
+        public async ValueTask<LuaValue> LoadAsync(LuaState state, string path, string chunk, CancellationToken ct)
+        {
+            _loading.Add(path);
+            try
+            {
+                var closure = state.Load(payload.Text(path), chunk);
+                var values = await state.CallAsync(closure, [], ct);
+                LuaValue value = values.Length == 0 ? LuaValue.Nil : values[0];
+                _cache.Add(path, value.Type == LuaValueType.Nil ? (LuaValue)true : value);
+                return _cache[path];
+            }
+            catch
+            {
+                _failed.Add(path);
+                throw;
+            }
+            finally { _loading.Remove(path); }
+        }
     }
 
     static ValueTask<int> PrintToStderrAsync(
@@ -499,6 +449,8 @@ internal static class LuaWorker
             var results = await state.CallAsync(
                 decide, [frame.ApiTable], stepCts.Token);
 
+            if (budget.Exhausted) throw new WorkerException("decision instruction budget exhausted");
+
             if (results.Length == 0 || !results[0].ToBoolean())
             {
                 return "wait"; // nil or false means "no order this tick"
@@ -507,19 +459,19 @@ internal static class LuaWorker
             if (results[0].Type is not LuaValueType.String
                 || !results[0].TryRead<string>(out var actionId))
             {
-                throw new WorkerException(
+                throw new InvalidActionException(
                     $"decide() must return an action id string, got {results[0].TypeToString()}");
             }
 
             actionId = actionId.Trim();
             if (actionId.Length == 0 || actionId.Length > 64)
             {
-                throw new WorkerException("decide() returned an invalid action id");
+                throw new InvalidActionException("decide() returned an invalid action id");
             }
 
             if (!frame.AllowedIds.Contains(actionId))
             {
-                throw new WorkerException("decide() returned an action not offered this tick");
+                throw new InvalidActionException("decide() returned an action not offered this tick");
             }
 
             return actionId;
@@ -535,80 +487,6 @@ internal static class LuaWorker
         {
             stepCts.CancelAfter(Timeout.InfiniteTimeSpan);
         }
-    }
-
-    // -------------------------------------------------------------- io + dto
-
-    /// <summary>
-    /// Line reader that keeps everything it pulled from stdin in its own
-    /// buffer, so a ReadAsync that spans several protocol lines never drops
-    /// the tail of the last one.
-    /// </summary>
-    sealed class BoundedLineReader(StreamReader reader, int maxBytes)
-    {
-        readonly char[] chunk = new char[4096];
-        int start;
-        int length;
-        readonly StringBuilder line = new(4096);
-        int bytes;
-
-        public async Task<string?> ReadLineAsync(CancellationToken cancellationToken)
-        {
-            line.Clear();
-            bytes = 0;
-            while (true)
-            {
-                if (start >= length)
-                {
-                    length = await reader.ReadAsync(
-                        chunk.AsMemory(), cancellationToken);
-                    start = 0;
-                    if (length == 0)
-                    {
-                        return line.Length == 0 ? null : line.ToString();
-                    }
-                }
-
-                var consumed = start;
-                while (start < length && chunk[start] != '\n')
-                {
-                    start++;
-                }
-
-                var take = start - consumed;
-                if (take > 0)
-                {
-                    line.Append(chunk, consumed, take);
-                    bytes += Encoding.UTF8.GetByteCount(chunk, consumed, take);
-                    if (bytes > maxBytes)
-                    {
-                        throw new WorkerException("observation line exceeds 1 MB limit");
-                    }
-                }
-
-                if (start < length)
-                {
-                    start++; // consume '\n'
-                    return line.ToString().TrimEnd('\r');
-                }
-            }
-        }
-    }
-
-    static async Task WriteJsonLineAsync<T>(
-        StreamWriter stdout, T value, CancellationToken cancellationToken)
-    {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions);
-        await stdout.WriteLineAsync(
-            Encoding.UTF8.GetString(bytes).AsMemory(), cancellationToken);
-    }
-
-    static Task WriteErrorAsync(
-        StreamWriter stdout, string message, CancellationToken cancellationToken)
-    {
-        message = SanitizeErrorText(message, MaxErrorMessageChars);
-        return WriteJsonLineAsync(
-            stdout, new { type = "error", message }, cancellationToken);
     }
 
     // ------------------------------------------------------------ error text
@@ -710,8 +588,19 @@ internal static class LuaWorker
 
     sealed class WorkerException(string message, Exception? inner = null)
         : Exception(message, inner);
+    sealed class InvalidActionException(string message) : Exception(message);
 
-    sealed class ObservationDto
+    internal sealed record WorkerReply(string Type, int? ProtocolVersion = null, int? Tick = null,
+        string? ActionId = null, string? Category = null, string? Message = null,
+        string? Name = null, string? Version = null);
+
+    [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
+    [JsonSerializable(typeof(WorkerReply))]
+    [JsonSerializable(typeof(ObservationDto))]
+    internal sealed partial class WireJson : JsonSerializerContext;
+
+    internal sealed class ObservationDto
     {
         [JsonPropertyName("tick")] public int Tick { get; set; }
         [JsonPropertyName("frame")] public int Frame { get; set; }
@@ -726,7 +615,7 @@ internal static class LuaWorker
         [JsonPropertyName("actions")] public List<ActionDto>? Actions { get; set; }
     }
 
-    sealed class EntityDto
+    internal sealed class EntityDto
     {
         [JsonPropertyName("id")] public string? Id { get; set; }
         [JsonPropertyName("x")] public int X { get; set; }
@@ -737,21 +626,21 @@ internal static class LuaWorker
         [JsonPropertyName("mode")] public string? Mode { get; set; }
     }
 
-    sealed class EconomyDto
+    internal sealed class EconomyDto
     {
         [JsonPropertyName("credits")] public int Credits { get; set; }
         [JsonPropertyName("powerOutput")] public int PowerOutput { get; set; }
         [JsonPropertyName("powerDrain")] public int PowerDrain { get; set; }
     }
 
-    sealed class TerrainDto
+    internal sealed class TerrainDto
     {
         [JsonPropertyName("x")] public int X { get; set; }
         [JsonPropertyName("y")] public int Y { get; set; }
         [JsonPropertyName("kind")] public int Kind { get; set; }
     }
 
-    sealed class ProductionDto
+    internal sealed class ProductionDto
     {
         [JsonPropertyName("category")] public string? Category { get; set; }
         [JsonPropertyName("type")] public string? Type { get; set; }
@@ -760,7 +649,7 @@ internal static class LuaWorker
         [JsonPropertyName("queued")] public int Queued { get; set; }
     }
 
-    sealed class ActionDto
+    internal sealed class ActionDto
     {
         [JsonPropertyName("id")] public string? Id { get; set; }
         [JsonPropertyName("kind")] public string? Kind { get; set; }
@@ -1084,6 +973,7 @@ internal static class LuaWorker
         long remainingTotal = TotalInstructionBudget;
         int rethrows;
         public bool Terminated { get; private set; }
+        public bool Exhausted => rethrows > 0;
 
         public void Arm(long instructions)
         {

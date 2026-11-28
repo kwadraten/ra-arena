@@ -134,7 +134,7 @@ internal static class SelfTest
         {
             CheckGameDir(tests);
             var plan = MatchPlan.Create(new(), new() { ["one"] = "a.lua", ["two"] = "b.lua" },
-                                        tests, null, requireFile: false);
+                                        tests, null);
             Require(plan.Rounds[0].Seed == plan.Rounds[1].Seed &&
                     plan.Rounds[0].Bots[0] == plan.Rounds[1].Bots[1], "mirrored tournament schedule");
             string ini = Assets.SpawnText(plan.Settings, plan.Rounds[0], [31000, 31001], 0);
@@ -148,9 +148,9 @@ internal static class SelfTest
                     full.Contains("MCVRedeploy=No", StringComparison.Ordinal),
                     "full YR economy starts with native bases but cannot pack a yard up during a sale");
             var challenge = MatchPlan.Create(new ArenaConfig { Rules = "full", NativeAiSide = 8, Side = 6, Repeats = 2 },
-                new() { ["iron"] = "iron.lua" }, tests, null, requireFile: false);
+                new() { ["iron"] = "iron.lua" }, tests, null);
             string vsAi = Assets.SpawnText(challenge.Settings, challenge.Rounds[1], [31000, 31001], 0);
-            Require(challenge.Paths.Count == 1 && challenge.Rounds[0].Bots is ["iron", "native-brutal"] &&
+            Require(challenge.Bots.Count == 1 && challenge.Rounds[0].Bots is ["iron", "native-brutal"] &&
                     vsAi.Contains("PlayerCount=1\r\nAIPlayers=1", StringComparison.Ordinal) &&
                     vsAi.Contains("Side=6", StringComparison.Ordinal) &&
                     vsAi.Contains("[HouseCountries]\r\nMulti2=8", StringComparison.Ordinal) &&
@@ -223,7 +223,8 @@ internal static class SelfTest
             using (var worker = await BotSession.StartAsync(interactions, 256, CancellationToken.None))
                 Require(await worker.DecideAsync(special, 1000, CancellationToken.None) == "a12_2",
                         "Lua can select a neutral capture without mistaking it for an enemy");
-            await CheckIronAsync();
+            var opening = await CheckIronAsync();
+            await BotPackagingTest.RunAsync(tests, [.. opening, bot, sdk, special], Require);
             await CheckVeraProtocolAsync(tests);
             string unoffered = Path.Combine(tests, "unoffered.lua");
             File.WriteAllText(unoffered, "return function(api) return 'hidden-target' end");
@@ -361,7 +362,10 @@ internal static class SelfTest
                 info.ArgumentList.Add(fixture);
                 return info;
             });
-            return await Tournament.RunRoundAsync(cfg, round, scripts, vera, timing, Path.Combine(tests, fixture), CancellationToken.None);
+            var prepared = new Dictionary<string, PreparedBot>();
+            foreach (var (name, path) in scripts)
+                prepared[name] = await PreparedBot.LoadAsync(new("lua", path), CancellationToken.None);
+            return await Tournament.RunRoundAsync(cfg, round, prepared, vera, timing, Path.Combine(tests, fixture), CancellationToken.None);
         }
     }
 
@@ -454,7 +458,7 @@ internal static class SelfTest
         }
     }
 
-    private static async Task CheckIronAsync()
+    private static async Task<BotView[]> CheckIronAsync()
     {
         using var iron = await BotSession.StartAsync(Path.GetFullPath("bots/iron.lua"), 256, CancellationToken.None);
         var opening = new BotView(0, 0, [69, 68], [new("u1", 56, 81, "vehicle", "SMCV", 100)],
@@ -523,6 +527,7 @@ internal static class SelfTest
         };
         Require(await france.DecideAsync(repair, 1000, CancellationToken.None) == "a3_0",
                 "the loaded IFV treats a nearby damaged tank rather than attacking");
+        return [opening, placement, fight, screen, retreat];
     }
 
     private static async Task CheckUpstreamRejectsBadArchive(string tests)
