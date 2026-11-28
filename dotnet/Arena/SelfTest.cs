@@ -1,5 +1,6 @@
 using System.Text;
 using System.Text.Json;
+using static RaArena.CncnetBackend;
 
 namespace RaArena;
 
@@ -42,9 +43,9 @@ internal static class SelfTest
         var other = Parse("YR1\t45\tplaying\t0\nu\t905\t2\t4\n").Filter(8, [20, 23], new());
         Require(other.Units.Single().Id == "u1" && other.Economy is null &&
             other.Buildings.Length == 0 && other.Terrain.Length == 0, "seat aliases and projection isolation");
-        Require(Tournament.Consensus(Phase.Win, Phase.Loss)?.Winner == "p1", "two matching native results");
-        Require(Tournament.Consensus(Phase.Win, null) is null, "no one-sided result");
-        Require(Tournament.Consensus(Phase.Win, Phase.Win)?.Status == "invalid", "conflicting results");
+        Require(Consensus(Phase.Win, Phase.Loss)?.Winner == "p1", "two matching native results");
+        Require(Consensus(Phase.Win, null) is null, "no one-sided result");
+        Require(Consensus(Phase.Win, Phase.Win)?.Status == "invalid", "conflicting results");
         Require(Tournament.BotForfeit(["test", null])?.Winner == "p2", "one-sided forfeits");
 
         const string sdkHeader = "YR1\t46\tplaying\t0\nv\t2\nu\t1\t10\t10\n";
@@ -102,10 +103,10 @@ internal static class SelfTest
                     .Contains("skirmish", StringComparison.Ordinal),
                 "native difficulty is referee-only evidence");
         Reject("YR1\t12\tplaying\t0\nv\t3\ns\t1\t2\n");
-        Require(Tournament.SkirmishOutcome(Phase.Win, false) is { Status: "invalid", Winner: null } &&
-                Tournament.SkirmishOutcome(Phase.Win, true) is { Status: "finished", Winner: "p1" } &&
-                Tournament.SkirmishOutcome(Phase.Loss, true) is { Status: "finished", Winner: "p2" } &&
-                Tournament.SkirmishOutcome(null, true) is null && Tournament.Consensus(Phase.Win, null) is null,
+        Require(SkirmishOutcome(Phase.Win, false) is { Status: "invalid", Winner: null } &&
+                SkirmishOutcome(Phase.Win, true) is { Status: "finished", Winner: "p1" } &&
+                SkirmishOutcome(Phase.Loss, true) is { Status: "finished", Winner: "p2" } &&
+                SkirmishOutcome(null, true) is null && Consensus(Phase.Win, null) is null,
                 "a single result suffices only for a verified native skirmish");
         string transport = "YR1\t12\tplaying\t0\nv\t4\n"
             + "o\t10\t12\t13\tinfantry\tENGINEER\t75\t75\nu\t10\t12\t13\n"
@@ -125,6 +126,7 @@ internal static class SelfTest
         Reject(transport.Replace("a\tboard\t10\t11", "a\tboard\t10\t10"));
         Reject(transport.Replace("a\trepair_vehicle\t14\t15", "a\trepair_vehicle\t11\t15"));
         Reject(transport.Replace("130\t300", "300\t300"));
+        CheckVeraViewAndOptions();
 
         string tests = Path.Combine(Path.GetTempPath(), "opencode", "raarena-" + Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(tests);
@@ -222,6 +224,7 @@ internal static class SelfTest
                 Require(await worker.DecideAsync(special, 1000, CancellationToken.None) == "a12_2",
                         "Lua can select a neutral capture without mistaking it for an enemy");
             await CheckIronAsync();
+            await CheckVeraProtocolAsync(tests);
             string unoffered = Path.Combine(tests, "unoffered.lua");
             File.WriteAllText(unoffered, "return function(api) return 'hidden-target' end");
             using (var worker = await BotSession.StartAsync(unoffered, 256, CancellationToken.None))
@@ -239,7 +242,147 @@ internal static class SelfTest
         {
             Directory.Delete(tests, recursive: true);
         }
-        Console.WriteLine("Self-test passed: native state/visibility, game directory, seat assets, upstream validation, scheduling, results, Lua worker and timeout.");
+        Console.WriteLine("Self-test passed: YR1 and VR1 views/visibility, CLI, timing, game directory, seats, scheduling, results, Lua workers and fake VERA host.");
+    }
+
+    private static void CheckVeraViewAndOptions()
+    {
+        const string header = "VR1\t0\tplaying\t0\nv\t5\n";
+        const string own = "o\t1\t10\t10\tvehicle\tMTNK\t99\t100\nu\t1\t10\t10\n";
+        const string macro = "q\tbuilding\tGAPOWR\t100\tready\t0\n" +
+            "a\tproduce\t0\t0\t0\tE1\tinfantry\na\tplace\t0\t10\t11\tGAPOWR\tbuilding\n" +
+            "a\tcancel\t0\t0\t0\tGAPOWR\tbuilding\na\thold\t0\t0\t0\tGAPOWR\tbuilding\n" +
+            "a\tresume\t0\t0\t0\tGAPOWR\tbuilding\n";
+        var view = Parse(header + own + macro + "e\t23\t11\t10\tvehicle\tMTNK\t75\nt\t11\t10\t0\na\tattack\t1\t23\t0\n")
+            .Filter(0, [10, 10], new());
+        Require(view.Actions.Single(a => a.Kind == "produce").Type == "E1" &&
+                view.Actions.Single(a => a.Kind == "attack").Target == "e1" && view.Units[0].Health == 100 &&
+                view.Actions.Single(a => a.Kind == "place").X == 10, "VR1 v5 projects the same Lua SDK");
+        Require(Parse("VR1\t4\tdraw\t0\nv\t5\n") is { Phase: Phase.Draw, SdkVersion: 5 }, "VERA terminal version");
+        Reject("ZR1\t0\tplaying\t0\nv\t5\n");
+        Reject("YR1\t0\tplaying\t0\nv\t5\n");
+        Reject(header.Replace("v\t5", "v\t4"));
+        Reject(header + "v\t5\n");
+        Reject(header.Replace("playing", "win") + own);
+        Reject(header + "s\t1\t1\n");
+        Reject(header + "u\t1\t10\t10\n");
+        Reject(header + own.Replace("\t1\t", "\t0\t"));
+        Reject(header + macro.Replace("produce\t0\t0\t0", "produce\t16\t0\t0"));
+        Reject(header + macro.Replace("place\t0\t10\t11", "place\t42\t10\t11"));
+        Reject(header + macro.Replace("cancel\t0\t0\t0\tGAPOWR", "cancel\t0\t0\t0\tGAPILE"));
+        Reject(header + own + "a\tmove\t9\t3\t4\n");
+        Reject(header + own + "a\tattack\t1\t9\t0\n");
+        Reject(header + own + "e\t23\t11\t10\tvehicle\tMTNK\t75\n");
+
+        var defaults = OptionsFor(new());
+        Require(defaults is { Engine: "vera", Timing: { Mode: "lockstep", Ranked: true, BotCpuMs: 400, BotWallMs: 400 } },
+            "default engine and timing");
+        var compat = OptionsFor(new(), "--engine", "cncnet", "--runtime", "x", "--bridge", "y");
+        using var backend = compat.CreateBackend(new(), ".", null);
+        Require(backend is CncnetBackend && backend.EffectiveTiming("lockstep") == "realtime", "compat engine selection");
+        var times = OptionsFor(new(), "--timing", "realtime", "--bot-cpu-ms", "5", "--bot-wall-ms", "20", "--bot-cpu-bank", "1.25");
+        Require(times.Timing is { Mode: "realtime", BotCpuMs: 5, BotWallMs: 20, BotCpuBankSeconds: 1.25 }, "timing flags");
+        Require(!OptionsFor(new(), "--no-cpu-limit").Timing.Ranked, "unlimited matches are unranked");
+        RejectOptions(new(), "--engine", "other");
+        RejectOptions(new(), "--runtime", "x");
+        RejectOptions(new(), "--bridge", "x");
+        RejectOptions(new(), "--engine", "cncnet", "--vera-host", "x");
+        RejectOptions(new() { NativeAiSide = 1 }, "--engine", "vera");
+        RejectOptions(new(), "--timing", "other");
+        RejectOptions(new(), "--bot-cpu-ms", "0");
+        RejectOptions(new(), "--bot-wall-ms", "no");
+        RejectOptions(new(), "--bot-cpu-bank", "NaN");
+        RejectOptions(new(), "--no-cpu-limit", "--bot-cpu-ms", "1");
+        RejectOptions(new(), "--no-cpu-limit", "--no-cpu-limit");
+
+        var budget = new CpuBudget(Ms(5), Ms(10));
+        Require(!budget.Exceeded(Ms(5)) && budget.Charge(Ms(3)) == budget, "no bank charges below cap");
+        Require(!budget.Exceeded(Ms(9)), "bank allows overage");
+        budget = budget.Charge(Ms(9));
+        Require(budget.Remaining == Ms(6) && budget.Exceeded(Ms(11)) && !budget.Exceeded(Ms(10)), "bank exhaustion");
+        Require(new CpuBudget(Ms(5), null).Exceeded(Ms(6)), "limit without a bank");
+
+        static TimeSpan Ms(int n) => TimeSpan.FromMilliseconds(n);
+        static RunOptions OptionsFor(ArenaConfig cfg, params string[] args) => RunOptions.Parse(new(["--out", "unused", .. args]), cfg);
+        static void RejectOptions(ArenaConfig cfg, params string[] args)
+        {
+            try { OptionsFor(cfg, args); }
+            catch (ArgumentException) { return; }
+            throw new InvalidOperationException("Self-test accepted invalid run options");
+        }
+    }
+
+    private static async Task CheckVeraProtocolAsync(string tests)
+    {
+        var cfg = new ArenaConfig { IntervalFrames = 1, MaxFrames = 30 };
+        var round = new Round(1, 7, 9, ["first", "second"]);
+        string first = Path.Combine(tests, "order.lua"), second = Path.Combine(tests, "wait.lua");
+        File.WriteAllText(first, "return function(api) assert(api.units()[1].id == 'u1'); return api.actions('move')[1].id end");
+        File.WriteAllText(second, "return function(api) return 'wait' end");
+        var scripts = new Dictionary<string, string> { ["first"] = first, ["second"] = second };
+        var good = await Run("finish", new("lockstep", 400, null, 1000, false));
+        Require(good.Result is { Status: "finished", Winner: "p1" } && good.Frames.SequenceEqual([2, 2]) &&
+                good.OrdersByKind[0].GetValueOrDefault("move") == 1 && good.SeenUnitTypes[0] is ["MTNK"] &&
+                good.RulesHash == "1111111111111111", "fake VERA host: order, WAIT, terminal views and RESULT");
+        var bad = await Run("invalid", new("lockstep", 400, null, 1000, false));
+        Require(bad.Result is { Status: "invalid" } && bad.Result.Reason.Contains("RESULT"), "reject inconsistent RESULT");
+
+        scripts["first"] = Path.GetFullPath("tests/live-slow.lua");
+        var over = await Run("slow", new("lockstep", 1, null, 1000, false));
+        Require(over.Result is { Status: "forfeit" } && over.Result.Faults!["p1"].Contains("CPU budget"),
+                "fake VERA host: real Lua worker CPU overrun forfeits");
+        // Force the deadline to expire while a deliberately slow strategy is selecting a legal move.
+        string slowOrder = Path.Combine(tests, "slow-order.lua");
+        File.WriteAllText(slowOrder, """
+            return function(api)
+              for i = 1, 12 do
+                local chunk = string.rep("x", 12000)
+                for j = 1, 35 do string.gsub(chunk, "x", "y") end
+              end
+              return api.actions('move')[1].id
+            end
+            """);
+        scripts["first"] = slowOrder;
+        var realtime = await Run("realtime", new("realtime", 400, null, 2000, true));
+        Require(realtime.Result is { Status: "finished", Winner: "p1" } && realtime.OrdersSent is [0, 0],
+                $"fake VERA host: deadline skips a late valid action, without a forfeit ({realtime.Result.Status}: " +
+                $"{realtime.Result.Reason}; {JsonSerializer.Serialize(realtime.Result.Faults)}; " +
+                File.ReadAllText(Path.Combine(tests, "realtime", "engine", "round-1.stderr.log")) + ")");
+
+        async Task<RoundObservation> Run(string fixture, TimingSettings timing)
+        {
+            string host = Environment.ProcessPath!;
+            using var vera = new VeraBackend("unused.map", tests, host, null, "headless", timing.Mode, () =>
+            {
+                var info = VeraBackend.StartInfo(host);
+                if (Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+                    info.ArgumentList.Add(typeof(Program).Assembly.Location);
+                info.ArgumentList.Add("--self-test-vera-host");
+                info.ArgumentList.Add(fixture);
+                return info;
+            });
+            return await Tournament.RunRoundAsync(cfg, round, scripts, vera, timing, Path.Combine(tests, fixture), CancellationToken.None);
+        }
+    }
+
+    internal static async Task<int> FakeVeraHostAsync(string fixture)
+    {
+        if (fixture is not ("finish" or "invalid" or "slow" or "realtime")) return 2;
+        int ack = fixture == "realtime" ? 0 : 1;
+        Console.Write("VIEW 0\nVR1\t0\tplaying\t0\nv\t5\no\t9\t10\t10\tvehicle\tMTNK\t100\t100\nu\t9\t10\t10\na\tmove\t9\t10\t11\nEND\n");
+        string? first = await Console.In.ReadLineAsync();
+        if (first != (fixture is "slow" or "realtime" ? "WAIT 0" : "ORDER 0 1\tmove\t9\t10\t11"))
+        {
+            Console.Error.WriteLine($"Unexpected first reply: {first}");
+            return 2;
+        }
+        Console.Write("VIEW 1\nVR1\t0\tplaying\t0\nv\t5\nEND\n");
+        if (await Console.In.ReadLineAsync() != "WAIT 1" || fixture == "slow") return 2;
+        Console.Write($"VIEW 0\nVR1\t2\twin\t{ack}\nv\t5\nEND\nVIEW 1\nVR1\t2\tloss\t0\nv\t5\nEND\n");
+        string winner = fixture == "invalid" ? "p2" : "p1";
+        Console.Write("RESULT {\"status\":\"finished\",\"winner\":\"" + winner + "\",\"reason\":\"VERA victory\",\"frames\":2," +
+                      "\"ordersSent\":[" + ack + ",0],\"stateHash\":\"0123456789abcdef\",\"rulesHash\":\"1111111111111111\"}\n");
+        return 0;
     }
 
     private static void CheckGameDir(string tests)

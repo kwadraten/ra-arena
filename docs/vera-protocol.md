@@ -20,7 +20,7 @@ cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 - `tickMs` 默认 22（整数 `1000 / 45`），必须能用回放的整数 Hz 表达；`intervalFrames` 默认 16，`maxFrames` 必填。帧锁定默认不等待墙钟，但会等待 stdio 控制器的回复；观战时可另选 `--live-pace realtime`。
 - 默认 `--controller stdio`。`idle` 不下单；`scripted` 只部署基地车；`builtin:rush` 和 `builtin:economy` 做简单建造、出兵和战斗。一个参数用于两席；指定两次（或逗号分隔）则依次为两席。
 
-回放为 v6 JSON，包含帧 0 开局信息、每个提交帧的引擎接纳命令和状态哈希、独立末态。终局尾步若有哈希也要记录，即使它未增加帧号。`verify` 使用相同零售素材重跑并核对全部帧哈希。无头自动交付移动单位也进入回放；拒绝的 bot 命令不进入回放。
+回放为 v6 JSON，包含帧 0 开局信息、每个提交帧的引擎接纳命令和状态哈希、独立末态。终局尾步若有哈希也要记录，即使它未增加帧号。`verify` 使用相同零售素材重跑并核对全部帧哈希。文件地图需保留在回放旁（亦查找上一级目录并比对原始 SHA-256），或从游戏目录取得。无头自动交付移动单位也进入回放；拒绝的 bot 命令不进入回放。
 
 ### 实时回放流（P2a）
 
@@ -39,7 +39,7 @@ cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 3. `seal` 恰好一条，含 `ReplayLog.ending`（独立末态哈希与终局分数快照），在完整回放成功落盘且终局视图已输出后发出。接收端只在消耗全部先前帧并验证 `ending` 后才判定结束。
 4. 已打开流后，主机遇到可报告的错误会尽力发 `{"record":"failure","message":"…"}` 代替 `seal`，也可能早于 `startup`。如果主机被强制终止或流本身不可写，不能保证错误记录。管道在无封口时断开等同失败；普通文件的临时 EOF（即使在半行）只表示等帧，不判断写入进程是否还活着。
 
-默认为不节流；`--live-pace realtime`（要求 `--live-out`）按记录的 `tick_hz`，默认 45 Hz，限制主机发布帧的速度。它不改变模拟的 `tick_ms`、命令接纳或得分，也不需要观众反馈。两种模式都保留独立的 `--replay-out`。
+默认为不节流；`--live-pace realtime` 按记录的 `tick_hz`，默认 45 Hz，限制主机推进帧的速度，不要求 `--live-out`。它不改变模拟的 `tick_ms`、命令接纳或得分，也不需要观众反馈。两种模式都保留独立的 `--replay-out`。
 
 ## 消息及确认
 
@@ -68,7 +68,7 @@ WAIT 1
 RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":20000,"ordersSent":[0,0],"stateHash":"0123456789abcdef"}
 ```
 
-`finished` 的 `winner` 为 `"p1"`、`"p2"` 或 `null`（平局）。`ordersSent` 按席统计已读的新序号或内置控制器的提交，不含 `WAIT` 和自动出厂；`stateHash` 是 16 个十六进制字符。对局完成或达到帧上限均以退出码 0 返回；加载、管道、回放错误不输出正常 `RESULT`。
+`finished` 的 `winner` 为 `"p1"`、`"p2"` 或 `null`（平局）。`ordersSent` 按席统计已读的新序号或内置控制器的提交，不含 `WAIT` 和自动出厂；`stateHash` 是 16 个十六进制字符。P3 主机另提供同样格式的 `rulesHash`（模拟规则）与 `mapHash`（解析后地图），编排器将其记入 manifest。对局完成或达到帧上限均以退出码 0 返回；加载、管道、回放错误不输出正常 `RESULT`。
 
 ## v5 视图行
 
@@ -87,7 +87,7 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 | `n id x y building type health` | 当前可见的中立可占领建筑（不含修桥小屋），血量与锚格同 `e` |
 | `a kind subject arg1 arg2 [type category]` | 每条动作仅引用本席输出的对象；详见下表 |
 
-对象 `category`：`building` / `infantry` / `vehicle` / `aircraft` / `naval`。生产类别另有 `defense`。无旧桥 `s` 行；无数字 RTTI 或类型下标。P3 需让 `NativeView.Parse` 接受 `VR1`/`v 5`、非游戏阶段的 `v` 行，以及新的生产参数约束；v4 解析器不能直接接收 v5。Lua 的敌我别名和本方血条四舍五入仍由 .NET 投影。
+对象 `category`：`building` / `infantry` / `vehicle` / `aircraft` / `naval`。生产类别另有 `defense`。无旧桥 `s` 行；无数字 RTTI 或类型下标。.NET 区分 `VR1`/`v 5` 和兼容后端的 `YR1`，只向 Lua 传投影后的敌我别名和量化本方血条。
 
 每席每视图最多：1024 本方对象、4096 地格、512 敌方及中立联系人、1024 生产记录、1800 动作（含最多 384 个对象目标动作、128 个放置候选；预留登乘/维修合计上限 64）。TSV 最多 500,000 字节，不写半行。联系人优先占用地格预算。活着、在场、当前可见只是必要条件；隐藏、地道、运输、地下、gap、冻结雾像皆被排除，完全隐形与活动伪装分别需要本席侦测。
 
@@ -117,4 +117,4 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 | `repair` / `sell` | 建筑维修/出售规则和出售任务闸门 |
 | `hold` / `resume` | v5 预留 `0 0 0 type category`；待公开手动暂停原因后开放 |
 
-Lua、bot 墙钟限额和赛事计分尚未接入本协议。
+Lua、bot 预算和赛事计分由 [.NET 编排器](lua.md) 负责，不在 host 内执行。若 Lua 弃权，编排器提前停止主机，不会收到正常 `RESULT` 或完整回放。

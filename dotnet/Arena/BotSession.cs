@@ -15,6 +15,8 @@ internal sealed class BotSession : IDisposable
     };
     private readonly Process _worker;
     private readonly IDisposable? _limit;
+    private Task<string>? _pending;
+    private CpuBudget? _budget;
 
     private BotSession(Process worker, IDisposable? limit)
     {
@@ -80,6 +82,84 @@ internal sealed class BotSession : IDisposable
         return id;
     }
 
+    public async Task<string> DecideAsync(BotView view, TimingSettings timing, TimeSpan? deadline, CancellationToken ct)
+    {
+        if (_pending is { } late)
+        {
+            if (!late.IsCompleted) return "wait";
+            await DrainAsync(ct); // surface faults, never use a late action
+        }
+        if (!timing.NoCpuLimit)
+            _budget ??= new(TimeSpan.FromMilliseconds(timing.BotCpuMs),
+                timing.BotCpuBankSeconds is { } seconds ? TimeSpan.FromSeconds(seconds) : null);
+
+        var clock = Stopwatch.StartNew();
+        var decision = MeasuredDecisionAsync(view, timing.BotWallMs, ct);
+        _pending = decision;
+        if (deadline is { } limit)
+        {
+            TimeSpan remaining = limit - clock.Elapsed;
+            if (remaining <= TimeSpan.Zero && !decision.IsFaulted) return "wait";
+            if (remaining > TimeSpan.Zero)
+            {
+                try { await decision.WaitAsync(remaining, ct); }
+                catch (TimeoutException) { return "wait"; }
+            }
+        }
+        _pending = null;
+        return await decision;
+    }
+
+    public async Task DrainAsync(CancellationToken ct)
+    {
+        if (_pending is not { } pending) return;
+        _pending = null;
+        await pending.WaitAsync(ct);
+    }
+
+    private async Task<string> MeasuredDecisionAsync(BotView view, int wallMs, CancellationToken ct)
+    {
+        if (_budget is not { } budget) return await DecideAsync(view, wallMs, ct);
+        TimeSpan before = CpuTime();
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task<string> reply = DecideAsync(view, wallMs, stop.Token);
+        try
+        {
+            TimeSpan elapsed;
+            while (!reply.IsCompleted)
+            {
+                await Task.WhenAny(reply, Task.Delay(5, ct));
+                ct.ThrowIfCancellationRequested();
+                elapsed = CpuTime() - before;
+                if (budget.Exceeded(elapsed)) throw CpuFault(elapsed);
+            }
+            try { elapsed = CpuTime() - before; }
+            catch (BotFault) when (reply.IsFaulted) { return await reply; }
+            if (budget.Exceeded(elapsed)) throw CpuFault(elapsed);
+            _budget = budget.Charge(elapsed);
+            return await reply;
+        }
+        finally
+        {
+            stop.Cancel();
+            try { await reply; }
+            catch (Exception e) when (e is BotFault or OperationCanceledException) { }
+        }
+
+        BotFault CpuFault(TimeSpan elapsed) => new(FormattableString.Invariant(
+            $"Lua bot exceeded its CPU budget ({elapsed.TotalMilliseconds:F1} ms used, {budget.PerStep.TotalMilliseconds:F1} ms per decision") +
+            (budget.Remaining is null ? ")" : "; CPU bank exhausted)"));
+    }
+
+    private TimeSpan CpuTime()
+    {
+        try { return _worker.TotalProcessorTime; }
+        catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
+        {
+            throw new BotFault("Lua worker CPU time could not be read (worker exited or accounting unavailable)");
+        }
+    }
+
     private async Task<Reply> ExchangeAsync(string line, TimeSpan duration, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
@@ -130,6 +210,9 @@ internal sealed class BotSession : IDisposable
 
     public void Dispose()
     {
+        if (_pending is { } pending)
+            _ = pending.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted |
+                TaskContinuationOptions.ExecuteSynchronously);
         _limit?.Dispose();
         Stop(_worker);
         _worker.Dispose();

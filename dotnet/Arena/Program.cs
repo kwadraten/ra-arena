@@ -37,21 +37,17 @@ internal static class Program
                 await SelfTest.RunAsync();
                 return 0;
             }
+            if (args is ["--self-test-vera-host", var fixture])
+                return await SelfTest.FakeVeraHostAsync(fixture);
             var opts = new Options(args[1..]);
             switch (args[0])
             {
                 case "run":
                 {
-                    string mode = opts.Optional("mode") ?? "headless";
-                    if (mode is not ("headless" or "spectate"))
-                        throw new ArgumentException("--mode must be headless or spectate");
-                    var plan = MatchPlan.Load(opts.Optional("config"), opts.Optional("round"));
-                    string runtime = opts.PathOr("runtime", Path.Combine("runtime", "yr"));
-                    string bridge = opts.PathOr("bridge", Path.Combine("runtime", "native", "ArenaBridge.dll"));
-                    string map = opts.PathOr("map", Path.Combine("runtime",
-                        plan.Settings.FullGame ? "reference-map.dat" : "native-duel.dat"));
-                    string output = Path.GetFullPath(opts.Required("out"));
-                    opts.CheckUnused();
+                    string? config = opts.Optional("config");
+                    var plan = MatchPlan.Load(config, opts.Optional("round"));
+                    var run = RunOptions.Parse(opts, plan.Settings);
+                    using var backend = run.CreateBackend(plan.Settings, RunOptions.ProjectRoot(), config);
                     using var cancel = new CancellationTokenSource();
                     ConsoleCancelEventHandler onCancel = (_, ev) =>
                     {
@@ -61,8 +57,7 @@ internal static class Program
                     Console.CancelKeyPress += onCancel;
                     try
                     {
-                        return await Tournament.RunAsync(plan, mode, runtime, bridge, map, output,
-                                                         cancel.Token);
+                        return await Tournament.RunAsync(plan, run, backend, cancel.Token);
                     }
                     finally
                     {
@@ -120,8 +115,11 @@ internal static class Program
 
     private static void PrintHelp() => Console.WriteLine("""
         RA Arena (.NET / Lua-CSharp)
-          run --out DIR [--mode headless|spectate] [--round N] [--config FILE]
-                        [--runtime DIR] [--bridge FILE] [--map FILE]
+          run --out DIR [--engine vera|cncnet] [--mode headless|spectate] [--round N] [--config FILE]
+                        [--map NAME_OR_FILE] [--timing lockstep|realtime]
+                        [--bot-cpu-ms N] [--bot-cpu-bank SECONDS] [--bot-wall-ms N] [--no-cpu-limit]
+              vera (default): [--game DIR] [--vera-host FILE] [--vera-viewer FILE]
+              cncnet (Windows): [--runtime DIR] [--bridge FILE]
           upstream --out DIR [--archives DIR]
           stage --out DIR [--game DIR] [--upstream DIR]
           duel-map --out FILE [--source FILE] [--p1 X,Y] [--p2 X,Y]
@@ -135,19 +133,28 @@ internal static class Program
 internal sealed class Options
 {
     private readonly Dictionary<string, string> _values = new(StringComparer.Ordinal);
+    private readonly HashSet<string> _flags = new(StringComparer.Ordinal);
 
     public Options(string[] args)
     {
-        for (int i = 0; i < args.Length; i += 2)
+        for (int i = 0; i < args.Length;)
         {
+            if (args[i] == "--no-cpu-limit")
+            {
+                if (!_flags.Add("no-cpu-limit")) throw new ArgumentException("Repeated option: --no-cpu-limit");
+                i++;
+                continue;
+            }
             if (i + 1 >= args.Length || !args[i].StartsWith("--", StringComparison.Ordinal) ||
                 args[i + 1].StartsWith("--", StringComparison.Ordinal) ||
                 !_values.TryAdd(args[i][2..], args[i + 1]))
                 throw new ArgumentException($"Invalid or repeated option: {args[i]}");
+            i += 2;
         }
     }
 
     public string? Optional(string key) => _values.Remove(key, out var value) ? value : null;
+    public bool Flag(string key) => _flags.Remove(key);
     public string Required(string key) =>
         Optional(key) ?? throw new ArgumentException($"--{key} is required");
     public string PathOr(string key, string fallback) => Path.GetFullPath(Optional(key) ?? fallback);
@@ -155,5 +162,7 @@ internal sealed class Options
     {
         if (_values.Count > 0)
             throw new ArgumentException($"Unknown option: --{_values.Keys.First()}");
+        if (_flags.Count > 0)
+            throw new ArgumentException($"Unknown option: --{_flags.First()}");
     }
 }

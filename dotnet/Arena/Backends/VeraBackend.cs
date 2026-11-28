@@ -1,0 +1,340 @@
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Text;
+using System.Text.Json;
+
+namespace RaArena;
+
+internal sealed class VeraBackend(string map, string game, string host, string? viewer, string mode, string timing,
+    Func<ProcessStartInfo>? testHost = null) : IEngineBackend
+{
+    internal const int TickMs = 22;
+    private string? _mapSnapshot;
+    public string Engine => "vera20k";
+    public string EffectiveTiming(string requested) => requested;
+    public int BotSeats(ArenaConfig cfg) => 2;
+
+    public static VeraBackend Create(RunOptions options, ArenaConfig cfg, string root, string? configPath)
+    {
+        string host = Executable(options.VeraHost, root, "release", "ra-arena-vera");
+        if (!File.Exists(host))
+            throw new ArgumentException($"VERA host not found: {host}. Run cargo build --release --locked -p ra-arena-vera, or pass --vera-host FILE.");
+        string? viewer = options.Mode == "spectate"
+            ? Executable(options.VeraViewer, root, "fast", "ra-arena-viewer") : null;
+        string basePath = options.Map is null && configPath is not null
+            ? Path.GetDirectoryName(Path.GetFullPath(configPath))! : Directory.GetCurrentDirectory();
+        string map = options.Map ?? cfg.VeraMap;
+        if (string.IsNullOrWhiteSpace(map)) throw new ArgumentException("Specify a VERA map name or file");
+        string candidate = Path.GetFullPath(map, basePath);
+        if (Path.IsPathRooted(map) || map.Contains('/') || map.Contains('\\') || File.Exists(candidate))
+        {
+            if (!File.Exists(candidate)) throw new ArgumentException($"VERA map file not found: {candidate}");
+            map = candidate;
+        }
+        return new(map, GameDir.Resolve(options.Game, root), host, viewer, options.Mode, options.Timing.Mode);
+    }
+
+    private static string Executable(string? path, string root, string profile, string name) => path is not null
+        ? Path.GetFullPath(path)
+        : Path.Combine(root, "target", profile, name + (OperatingSystem.IsWindows() ? ".exe" : ""));
+
+    public async Task PrepareAsync(ArenaConfig cfg, string output, Dictionary<string, object?> manifest, CancellationToken ct)
+    {
+        if (Assets.IsWithin(game, output)) throw new ArgumentException("--out must be outside the retail game directory");
+        manifest["veraSubtreeCommit"] = "e9570f84";
+        manifest["hostVersion"] = await VersionAsync(host, ct);
+        manifest["viewerVersion"] = viewer is not null ? await VersionAsync(viewer, ct) : null;
+        manifest["map"] = map;
+        if (Path.IsPathRooted(map))
+        {
+            // Both the verifier and follower can resolve loose maps one directory above the replay.
+            string name = Path.GetFileName(map);
+            if (new[] { "manifest.json", "standings.json", "results.jsonl", "engine", "replays", "live", "bots", "logs" }
+                .Contains(name, StringComparer.OrdinalIgnoreCase))
+                throw new ArgumentException("VERA map filename conflicts with an output artifact; rename it first");
+            Directory.CreateDirectory(output);
+            _mapSnapshot = Path.Combine(output, name);
+            File.Copy(map, _mapSnapshot);
+            manifest["mapSha256"] = Assets.FileHash(_mapSnapshot);
+        }
+        manifest["tickMs"] = TickMs;
+        manifest["hostPace"] = mode == "spectate" || timing == "realtime" ? "realtime" : "unpaced";
+        manifest["decisionDeadlineMs"] = timing == "realtime" ? cfg.IntervalFrames * TickMs : null;
+    }
+
+    public async Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, Round round, RoundBots bots, string output,
+        CancellationToken ct)
+    {
+        string name = $"round-{round.Id}";
+        string config = InDirectory("engine", ".json"), replay = InDirectory("replays", ".json");
+        string? live = mode == "spectate" ? InDirectory("live", ".jsonl") : null;
+        Assets.WriteJson(config, new
+        {
+            map = _mapSnapshot ?? map, round.Seed, cfg.Rules, bases = cfg.FullGame, shortGame = cfg.FullGame, cfg.UnitCount,
+            cfg.StartingCredits, superweapons = cfg.FullGame && cfg.Superweapons, tickMs = TickMs,
+            cfg.IntervalFrames, cfg.MaxFrames,
+            seats = round.Bots.Select((bot, i) => new { name = bot, side = cfg.Side, color = i, startWaypoint = round.Waypoint(cfg, i) }),
+        });
+        ProcessStartInfo info = StartInfo(host, "run", "--config", config, "--ra2-dir", game,
+            "--replay-out", replay, "--controller", "stdio");
+        if (live is not null) { info.ArgumentList.Add("--live-out"); info.ArgumentList.Add(live); }
+        if (live is not null || timing == "realtime")
+        {
+            info.ArgumentList.Add("--live-pace");
+            info.ArgumentList.Add("realtime");
+        }
+        if (testHost is not null) info = testHost();
+        info.RedirectStandardInput = true;
+        info.RedirectStandardError = true;
+        info.StandardInputEncoding = new UTF8Encoding(false);
+        using Process process = Process.Start(info) ?? throw new InvalidOperationException("VERA host did not start");
+        Process? spectator = null;
+        bool replayComplete = false;
+        try
+        {
+            using var log = new StreamWriter(InDirectory("engine", ".stderr.log"), append: false);
+            var diagnostics = CopyDiagnosticsAsync(process.StandardError, log);
+            try
+            {
+                var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, bots, timing, () =>
+                {
+                    if (live is not null) spectator = LaunchViewer(live, output);
+                }, ct);
+                if (result.Result.Status == "forfeit" && result.StateHash is null) return result;
+                await process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+                if (process.ExitCode != 0 || (testHost is null && !File.Exists(replay)))
+                    return result with { Result = new("invalid", null, "VERA host did not complete; see engine stderr log") };
+                replayComplete = true;
+                return result;
+            }
+            catch (Exception e) when (e is InvalidDataException or IOException or TimeoutException or JsonException)
+            {
+                return new RoundMetrics().Wrap(new("invalid", null, $"{e.Message}; see engine/{name}.stderr.log"), 0);
+            }
+            finally
+            {
+                Stop(process);
+                await diagnostics;
+            }
+        }
+        finally
+        {
+            // The spectator never votes on a result or gates host progress.
+            if (spectator is not null)
+            {
+                if (!replayComplete) Stop(spectator);
+                spectator.Dispose(); // leave the finished match on screen, or until the user closes it
+            }
+            Stop(process);
+        }
+
+        string InDirectory(string directory, string extension) =>
+            Path.Combine(Directory.CreateDirectory(Path.Combine(output, directory)).FullName, name + extension);
+    }
+
+    private Process? LaunchViewer(string live, string output)
+    {
+        try
+        {
+            if (viewer is null || !File.Exists(viewer))
+            {
+                Console.Error.WriteLine("VERA viewer not found; scoring continues. See docs/vera-viewer.md for build instructions.");
+                return null;
+            }
+            var info = StartInfo(viewer, "--arena-follow", live, "--ra2-dir", game);
+            info.RedirectStandardOutput = false;
+            info.CreateNoWindow = false;
+            info.WorkingDirectory = output;
+            var process = Process.Start(info);
+            if (process is not null) Console.WriteLine($"VERA viewer PID {process.Id}: {live}");
+            return process;
+        }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException or IOException)
+        {
+            Console.Error.WriteLine($"VERA viewer could not launch; scoring continues: {e.Message}");
+            return null;
+        }
+    }
+
+    private static async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg,
+        RoundBots bots, string timing, Action ready, CancellationToken ct)
+    {
+        var lines = new WireReader(stdout);
+        var metrics = new RoundMetrics();
+        var end = new Phase?[2];
+        var errors = new string?[2];
+        int seat = 0, tick = 0;
+        bool first = true;
+        while (true)
+        {
+            using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            readTimeout.CancelAfter(TimeSpan.FromSeconds(first ? cfg.LoadSeconds : 60));
+            NativeView view;
+            try
+            {
+                string header = await lines.LineAsync(4096, readTimeout.Token);
+                if (header.StartsWith("RESULT ", StringComparison.Ordinal))
+                {
+                    var result = ParseResult(header[7..], end, metrics, cfg.MaxFrames, seat);
+                    if (await bots.DrainAsync(ct) is { } lateFault) result = lateFault;
+                    return metrics.Wrap(result, tick);
+                }
+                if (header != $"VIEW {seat}" || end[seat] is not null)
+                    throw new InvalidDataException("Unexpected VERA seat or message");
+                using var bytes = new MemoryStream();
+                while (true)
+                {
+                    string row = await lines.LineAsync(500_000 - (int)bytes.Length + 3, readTimeout.Token);
+                    if (row == "END") break;
+                    if (bytes.Length + row.Length + 1 > 500_000 || row.Any(c => c > 127))
+                        throw new InvalidDataException("Oversized or non-ASCII VERA view");
+                    bytes.Write(Encoding.ASCII.GetBytes(row));
+                    bytes.WriteByte((byte)'\n');
+                }
+                view = NativeView.Parse(bytes.ToArray(), requireVera: true);
+            }
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+            {
+                throw new TimeoutException("VERA host stopped responding");
+            }
+            if (view.Ack != metrics.Sent[seat] || view.Frame > cfg.MaxFrames || view.Frame < metrics.Frames[seat] ||
+                seat == 1 && view.Frame != metrics.Frames[0])
+                throw new InvalidDataException("VERA frame or acknowledgment mismatch");
+            metrics.Frames[seat] = view.Frame;
+            if (first) { first = false; ready(); }
+            if (view.Phase == Phase.Playing)
+            {
+                if (end[0] is not null || view.Frame != tick * cfg.IntervalFrames || view.Frame >= cfg.MaxFrames)
+                    throw new InvalidDataException("Unexpected VERA playing frame");
+                metrics.Observe(seat, view);
+                var decision = await bots.DecideAsync(seat, view, tick, ct, timing == "realtime"
+                    ? TimeSpan.FromMilliseconds(cfg.IntervalFrames * TickMs) : null);
+                errors[seat] = decision.Error;
+                if (seat == 1 && Tournament.BotForfeit(errors) is { } fault) return metrics.Wrap(fault, tick + 1);
+                string reply = $"WAIT {seat}";
+                if (decision.Order is { } order)
+                {
+                    metrics.Record(seat, order);
+                    reply = FormattableString.Invariant($"ORDER {seat} {metrics.Sent[seat]}\t{order.Kind}\t{order.Subject}\t{order.Arg1}\t{order.Arg2}");
+                    if (order.Type is not null) reply += $"\t{order.Type}\t{order.Category}";
+                }
+                await stdin.WriteLineAsync(reply.AsMemory(), ct);
+                await stdin.FlushAsync(ct);
+                if (seat == 1) tick++;
+            }
+            else
+            {
+                if (view.Phase == Phase.NotReady || seat == 1 && end[0] is null)
+                    throw new InvalidDataException("Unexpected VERA terminal phase");
+                end[seat] = view.Phase;
+            }
+            seat = 1 - seat;
+        }
+    }
+
+    private sealed record HostResult(string? Status, string? Winner, string? Reason, int Frames, int[]? OrdersSent,
+        string? StateHash, string? RulesHash, string? MapHash);
+
+    private static Outcome ParseResult(string json, Phase?[] end, RoundMetrics metrics, int maxFrames, int seat)
+    {
+        var result = JsonSerializer.Deserialize<HostResult>(json, Program.Json);
+        Phase?[] expected = result?.Winner switch
+        {
+            "p1" => [Phase.Win, Phase.Loss], "p2" => [Phase.Loss, Phase.Win], null => [Phase.Draw, Phase.Draw], _ => [],
+        };
+        if (result is null || seat != 0 || !end.SequenceEqual(expected) ||
+            result.Status is not ("finished" or "timeout") || string.IsNullOrWhiteSpace(result.Reason) ||
+            result.Status == "timeout" && (result.Winner is not null || result.Frames != maxFrames) ||
+            !metrics.Frames.All(frame => frame == result.Frames) || result.OrdersSent is null ||
+            !result.OrdersSent.SequenceEqual(metrics.Sent) || !ValidHash(result.StateHash) ||
+            (result.RulesHash is not null && !ValidHash(result.RulesHash)) || (result.MapHash is not null && !ValidHash(result.MapHash)))
+            throw new InvalidDataException("Invalid VERA RESULT or inconsistent terminal views");
+        metrics.StateHash = result.StateHash;
+        metrics.MapHash = result.MapHash;
+        metrics.RulesHash = result.RulesHash;
+        return new(result.Status, result.Winner, result.Reason);
+
+        static bool ValidHash(string? hash) => hash is { Length: 16 } && hash.All(char.IsAsciiHexDigit);
+    }
+
+    private sealed class WireReader(StreamReader input)
+    {
+        private readonly char[] _chunk = new char[4096];
+        private int _start, _end;
+
+        public async Task<string> LineAsync(int max, CancellationToken ct)
+        {
+            var line = new StringBuilder();
+            while (true)
+            {
+                if (_start == _end)
+                {
+                    _start = 0;
+                    _end = await input.ReadAsync(_chunk.AsMemory(), ct);
+                    if (_end == 0) throw new InvalidDataException("VERA host closed stdout before RESULT");
+                }
+                int lf = Array.IndexOf(_chunk, '\n', _start, _end - _start);
+                int count = (lf < 0 ? _end : lf) - _start;
+                if (line.Length + count > max) throw new InvalidDataException("Oversized VERA protocol line");
+                line.Append(_chunk, _start, count);
+                _start += count;
+                if (lf >= 0) { _start++; return line.ToString(); }
+            }
+        }
+    }
+
+    internal static ProcessStartInfo StartInfo(string executable, params string[] args)
+    {
+        var info = new ProcessStartInfo(executable)
+        {
+            UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true,
+        };
+        foreach (string arg in args) info.ArgumentList.Add(arg);
+        return info;
+    }
+
+    private static async Task<string?> VersionAsync(string executable, CancellationToken ct)
+    {
+        if (!File.Exists(executable)) return null;
+        try
+        {
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            timeout.CancelAfter(TimeSpan.FromSeconds(2));
+            using var process = Process.Start(StartInfo(executable, "--version"));
+            if (process is null) return null;
+            try
+            {
+                string line = await new WireReader(process.StandardOutput).LineAsync(512, timeout.Token);
+                await process.WaitForExitAsync(timeout.Token);
+                return process.ExitCode == 0 ? line.Trim() : null;
+            }
+            finally { Stop(process); }
+        }
+        catch (Exception e) when (e is Win32Exception or IOException or InvalidDataException ||
+                                  e is OperationCanceledException && !ct.IsCancellationRequested) { return null; }
+    }
+
+    private static async Task CopyDiagnosticsAsync(StreamReader input, StreamWriter output)
+    {
+        try
+        {
+            char[] chunk = new char[4096];
+            int remaining = 1_000_000;
+            while (await input.ReadAsync(chunk.AsMemory()) is int n && n > 0)
+            {
+                int keep = Math.Min(remaining, n);
+                if (keep > 0) await output.WriteAsync(chunk.AsMemory(0, keep));
+                remaining -= keep;
+            }
+        }
+        catch (IOException) { }
+    }
+
+    private static void Stop(Process process)
+    {
+        try { if (!process.HasExited) process.Kill(entireProcessTree: true); process.WaitForExit(2000); }
+        catch (Exception e) when (e is Win32Exception or InvalidOperationException) { }
+    }
+
+    public void Dispose() { }
+}

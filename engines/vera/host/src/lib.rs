@@ -39,6 +39,8 @@ pub struct MatchResult {
     pub frames: u64,
     pub orders_sent: [u64; 2],
     pub state_hash: String,
+    pub rules_hash: String,
+    pub map_hash: String,
 }
 
 pub fn run(
@@ -62,10 +64,6 @@ pub fn run_live(
     live_out: Option<&Path>,
     realtime: bool,
 ) -> Result<MatchResult> {
-    ensure!(
-        !realtime || live_out.is_some(),
-        "--live-pace requires --live-out"
-    );
     ensure!(
         live_out != Some(replay_out),
         "live and completed replay outputs must differ"
@@ -288,6 +286,8 @@ fn run_match(
         frames,
         orders_sent,
         state_hash,
+        rules_hash: format!("{:016x}", log.header.rules_hash),
+        map_hash: format!("{:016x}", game.scene.map.ini.content_hash()),
     })
 }
 

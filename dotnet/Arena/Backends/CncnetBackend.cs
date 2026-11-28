@@ -1,0 +1,220 @@
+using System.Diagnostics;
+using System.Runtime.Versioning;
+using static RaArena.Tournament;
+
+namespace RaArena;
+
+internal sealed class CncnetBackend(string mode, string runtime, string bridge, string mapPath) : IEngineBackend
+{
+    private IDisposable? _desktop;
+    private string? _hidden, _visible;
+    private string[] _seats = [];
+    private MapInput? _map;
+    public string Engine => "YR-1.001";
+    public string EffectiveTiming(string requested) => "realtime";
+    public int BotSeats(ArenaConfig cfg) => cfg.Skirmish ? 1 : 2;
+
+    public Task PrepareAsync(ArenaConfig cfg, string output, Dictionary<string, object?> manifest, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows())
+            throw new PlatformNotSupportedException("Running the native YR engine requires Windows");
+        if (Assets.IsWithin(runtime, output) || Directory.Exists(output))
+            throw new ArgumentException("--out must be a new directory outside the staged game runtime");
+        if (!File.Exists(bridge) || !Path.GetFileName(bridge).Equals("ArenaBridge.dll", StringComparison.OrdinalIgnoreCase))
+            throw new ArgumentException("Build ArenaBridge.dll first (native/build.cmd)");
+        _map = MapInput.Read(mapPath, cfg.Waypoints);
+        manifest["runtimeSha256"] = Assets.RuntimeHash(runtime);
+        manifest["bridgeSha256"] = Assets.FileHash(bridge);
+        manifest["mapSha256"] = _map.Hash;
+        ct.ThrowIfCancellationRequested();
+        var hidden = WindowsRuntime.OpenDesktop();
+        _desktop = hidden;
+        _hidden = hidden.Name;
+        _visible = mode == "spectate" ? WindowsRuntime.CurrentDesktop() : null;
+        if (_visible is not null && string.IsNullOrWhiteSpace(_visible))
+            throw new InvalidOperationException("Spectate requires an interactive Windows desktop");
+        manifest["visibleSeat"] = _visible is null ? null : "p1";
+        _seats = Enumerable.Range(0, BotSeats(cfg))
+            .Select(i => Path.Combine(output, "engine", Seat(i))).ToArray();
+        Assets.ProvisionSeats(runtime, bridge, _seats);
+        return Task.CompletedTask;
+    }
+
+    public void Dispose() => _desktop?.Dispose();
+
+    public async Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, Round round,
+        RoundBots bots, string output, CancellationToken ct)
+    {
+        if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
+        var roots = _seats;
+        GameProcess?[] players = new GameProcess?[roots.Length];
+        try
+        {
+            int[] ports = Assets.ReserveLoopbackPorts();
+            for (int i = 0; i < roots.Length; i++)
+                Assets.PrepareSeat(roots[i], _map!, cfg, round, ports, i);
+            for (int i = 0; i < roots.Length; i++)
+                players[i] = WindowsRuntime.Start(Path.Combine(roots[i], "syringe.exe"), roots[i],
+                    [Path.Combine(roots[i], "gamemd.exe"), "--args=-SPAWN",
+                     "-i=CnCNet-Spawner.dll", "-i=ArenaBridge.dll"], i == 0 ? _visible ?? _hidden! : _hidden!);
+            return await FightAsync(cfg, roots, players.Select(p => p!).ToArray(),
+                                    bots, _visible is not null, round.Bots[0], ct);
+        }
+        finally
+        {
+            foreach (var player in players) player?.Dispose();
+        }
+    }
+
+    internal static Outcome? Consensus(Phase? first, Phase? second) => (first, second) switch
+    {
+        (Phase.Win, Phase.Loss) => new("finished", "p1", "native YR victory"),
+        (Phase.Loss, Phase.Win) => new("finished", "p2", "native YR victory"),
+        (Phase.Draw, Phase.Draw) => new("finished", null, "native YR draw"),
+        (not null, not null) => new("invalid", null, "native clients disagree on the result"),
+        _ => null,
+    };
+
+    internal static Outcome? SkirmishOutcome(Phase? phase, bool verified) => (phase, verified) switch
+    {
+        (Phase.Win or Phase.Loss or Phase.Draw, false) => new("invalid", null, "no in-match proof of native Brutal AI"),
+        (Phase.Win, true) => new("finished", "p1", "native YR skirmish result"),
+        (Phase.Loss, true) => new("finished", "p2", "native YR skirmish result"),
+        (Phase.Draw, true) => new("finished", null, "native YR skirmish result"),
+        _ => null,
+    };
+
+    [SupportedOSPlatform("windows")]
+    private static async Task<RoundObservation> FightAsync(ArenaConfig cfg, string[] roots,
+        GameProcess[] players, RoundBots bots, bool show, string botName, CancellationToken ct)
+    {
+        var clock = Stopwatch.StartNew();
+        TimeSpan? started = null, terminal = null, stopped = null;
+        var metrics = new RoundMetrics();
+        int[] frames = metrics.Frames, sent = metrics.Sent;
+        var lastSeen = new TimeSpan[2];
+        var lastSent = new TimeSpan[2];
+        var finish = new Phase?[2];
+        EnemyAliases[] visibleAliases = [new(), new()];
+        int lastDecision = -cfg.IntervalFrames, played = 0, first = 0;
+        bool sawOrders = false, announced = false, brutal = false;
+        while (true)
+        {
+            ct.ThrowIfCancellationRequested();
+            var now = clock.Elapsed;
+            var snapshots = roots.Select(NativeView.Read).ToArray();
+            for (int i = 0; i < roots.Length; i++)
+            {
+                if (Directory.EnumerateFiles(roots[i]).Any(p =>
+                    Path.GetFileName(p).StartsWith("SYNC", StringComparison.OrdinalIgnoreCase) &&
+                    Path.GetExtension(p).Equals(".TXT", StringComparison.OrdinalIgnoreCase)))
+                    return Done("invalid", $"{Seat(i)} native desync");
+                if (snapshots[i] is not { } view) continue;
+                if (view.Frame < frames[i]) return Done("invalid", $"{Seat(i)} engine frame went backward");
+                if (view.Frame != frames[i])
+                {
+                    frames[i] = view.Frame;
+                    lastSeen[i] = now;
+                }
+                if (view.Phase is Phase.Win or Phase.Loss or Phase.Draw)
+                {
+                    finish[i] = view.Phase;
+                    terminal ??= now;
+                }
+                if (view.Phase != Phase.Playing) continue;
+                if (cfg.Skirmish)
+                {
+                    if (view.Skirmish is null)
+                        return Done("invalid", "missing native skirmish proof; rebuild ArenaBridge.dll");
+                    if (view.Skirmish is not { Opponents: 1, Hard: 1 })
+                        return Done("invalid", $"native skirmish did not confirm exactly one Brutal AI ({view.Skirmish})");
+                    if (!brutal)
+                        Console.WriteLine("Native YR confirmed one Brutal AI in skirmish.");
+                    brutal = true;
+                }
+                visibleAliases[i].Refresh(view.Enemies, view.NeutralBuildings);
+                metrics.Observe(i, view);
+            }
+            int exited = Array.FindIndex(players, p => p.HasExited);
+            if (exited != -1 || terminal is not null)
+                for (int i = 0; i < roots.Length; i++)
+                    if (finish[i] is null && NativeStats.Read(roots[i], i) is { } phase)
+                    {
+                        finish[i] = phase;
+                        terminal ??= now;
+                    }
+            var result = cfg.Skirmish ? SkirmishOutcome(finish[0], brutal) : Consensus(finish[0], finish[1]);
+            if (result is not null)
+                return Wrap(result);
+            if (exited != -1)
+            {
+                stopped ??= now;
+                if (terminal is null && now - stopped.Value > TimeSpan.FromSeconds(2))
+                    return Done("invalid", $"{Seat(exited)} game exited before a result");
+            }
+            if (terminal is not null)
+            {
+                if (now - terminal.Value > TimeSpan.FromSeconds(5))
+                    return Done("invalid", "only one client confirmed the result");
+            }
+            else if (exited == -1)
+            {
+                bool viewed = !show || players[0].TryShowReadOnlyWindow();
+                if (show && viewed && !announced)
+                {
+                    announced = true;
+                    Console.WriteLine($"Native YR window: P1 ({botName}), game PID {players[0].GamePid}; input disabled.");
+                }
+                if (viewed && snapshots.All(s => s is { Phase: Phase.Playing }))
+                {
+                    if (snapshots.Any(s => s!.SdkVersion < 3))
+                        return Done("invalid", "competition rules require native SDK v3 or later; rebuild ArenaBridge.dll");
+                    int frame = snapshots.Min(s => s!.Frame);
+                    if (started is null)
+                    {
+                        started = now;
+                        first = frame;
+                        lastSeen[0] = lastSeen[1] = now;
+                    }
+                    for (int i = 0; i < roots.Length; i++)
+                    {
+                        if (now - lastSeen[i] > TimeSpan.FromSeconds(12))
+                            return Done("invalid", "native simulation stalled");
+                        int ack = snapshots[i]!.Ack;
+                        if (ack > sent[i] || ack < sent[i] && now - lastSent[i] > TimeSpan.FromSeconds(4))
+                            return Done("invalid", "native mailbox acknowledgment failed");
+                    }
+                    sawOrders |= snapshots.Any(s => s!.Orders.Length > 0);
+                    if (frame - first < cfg.MaxFrames && frame >= lastDecision + cfg.IntervalFrames
+                        && snapshots.Select((s, i) => s!.Ack == sent[i]).All(acknowledged => acknowledged))
+                    {
+                        var orders = await Task.WhenAll(snapshots.Select((s, i) => bots.DecideAsync(i, s!, played, ct,
+                            visibleAliases: visibleAliases[i])));
+                        if (BotForfeit(orders.Select(o => o.Error).ToArray()) is { } fault)
+                            return Wrap(fault);
+                        for (int i = 0; i < roots.Length; i++)
+                        {
+                            if (orders[i].Order is not { } order) continue;
+                            NativeView.WriteOrder(roots[i], sent[i] + 1, order);
+                            metrics.Record(i, order);
+                            lastSent[i] = clock.Elapsed;
+                        }
+                        played++;
+                        lastDecision = frame;
+                    }
+                }
+                if (started is null && now > TimeSpan.FromSeconds(cfg.LoadSeconds))
+                    return Done("invalid", viewed ? "engine seats never became ready"
+                        : "native YR window was not visible or could not be protected from input");
+                if (started is { } began && (now - began > TimeSpan.FromSeconds(cfg.MatchSeconds)
+                                              || frames.Take(roots.Length).Min() - first >= cfg.MaxFrames))
+                    return sawOrders ? Done("timeout", "no native winner")
+                        : Done("invalid", "no native legal orders exposed");
+            }
+            await Task.Delay(40, ct);
+        }
+
+        RoundObservation Done(string status, string reason) => Wrap(new(status, null, reason));
+        RoundObservation Wrap(Outcome result) => metrics.Wrap(result, played, brutal);
+    }
+}

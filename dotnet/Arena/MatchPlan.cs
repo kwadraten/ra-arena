@@ -14,6 +14,7 @@ internal sealed class ArenaConfig
     public int[] Waypoints { get; init; } = [0, 1];
     public int[] Rally { get; init; } = [93, 106];
     public string Rules { get; init; } = "tactical";
+    public string VeraMap { get; init; } = "XMP02T2.MAP";
     public int Side { get; init; }
     public int? NativeAiSide { get; init; }
     public int UnitCount { get => _unitCount ?? (FullGame ? 0 : 4); init => _unitCount = value; }

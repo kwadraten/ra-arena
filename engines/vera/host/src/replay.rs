@@ -49,8 +49,27 @@ pub fn write(log: &ReplayLog, path: &Path) -> Result<()> {
 
 pub fn verify(retail: &Path, path: &Path) -> Result<()> {
     let log = ReplayLog::load(path)?;
-    log.standalone_startup()?;
-    let result = ReplayRunner::verify(retail, &log, None).map_err(|e| anyhow!("{e}"))?;
+    let startup = log.standalone_startup()?;
+    let map_name = &log.header.map_name;
+    // As in the viewer, a loose map beside the replay (or one directory up)
+    // is eligible only when it matches the original source bytes.
+    let map_beside = if map_name.contains(['/', '\\']) || map_name == "." || map_name == ".." {
+        None
+    } else {
+        path.canonicalize()?
+            .ancestors()
+            .skip(1)
+            .take(2)
+            .map(|dir| dir.join(map_name))
+            .find(|map| {
+                std::fs::read(map).is_ok_and(|bytes| {
+                    vera20k_core::util::sha256::sha256_hex(&bytes) == startup.map_sha256()
+                })
+            })
+            .and_then(|map| map.to_str().map(str::to_owned))
+    };
+    let result =
+        ReplayRunner::verify(retail, &log, map_beside.as_deref()).map_err(|e| anyhow!("{e}"))?;
     ensure!(
         result.checked_hashes == log.ticks.len(),
         "missing frame hashes"

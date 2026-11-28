@@ -1,12 +1,15 @@
 # C# 平台与 Lua Bot
 
-.NET 8 平台在同机启动原生 YR 1.001：Lua 对战由两个实例在 `127.0.0.1` 上锁步，内置 AI 遭遇战则只启动一个实例。Lua-CSharp 0.5.8 在**每 bot、每场独立的 C# 工作进程**里解释脚本，不进入游戏地址空间。YR 仍计算移动、战斗和胜负。`spectate` 显示原生 P1 窗口，`headless` 在隐藏桌面运行。
+.NET 8 编排器默认启动 `ra-arena-vera`，由一个无头 VERA 进程模拟两席并判定胜负。`--engine cncnet` 切换到 Windows 上的原版 YR 1.001。两者共用 Lua SDK：Lua-CSharp 0.5.8 在**每 bot、每场独立的工作进程**里解释脚本，不进入游戏地址空间。
 
 ## 使用
 
-从项目根目录运行。在本机，`runtime/yr`、`runtime/native-duel.dat` 和 `runtime/native/ArenaBridge.dll` 已准备完：
+从项目根目录运行。正版游戏目录按 `--game DIR` > `RA_ARENA_GAME_DIR` > `RA2_DIR` > 项目根目录 `arena.local.json` 的 `gameDir` 查找。先用 Rust 1.98.0 构建主机；仅观战需要构建 viewer：
 
 ```powershell
+$env:CARGO_TARGET_DIR = Join-Path (Get-Location) 'target'
+cargo build --release --locked -p ra-arena-vera
+cargo +1.98.0 build --manifest-path third_party/vera20k/Cargo.toml --locked --profile fast -p vera20k --features arena --bin ra-arena-viewer
 dotnet restore dotnet/Arena --locked-mode
 dotnet build dotnet/Arena -c Release --no-restore
 dotnet run --project dotnet/Arena -c Release --no-build -- self-test
@@ -14,11 +17,17 @@ dotnet run --project dotnet/Arena -c Release --no-build -- run --mode spectate -
 dotnet run --project dotnet/Arena -c Release --no-build -- run --mode headless --config examples/lua-arena.json --out runs/lua-score
 ```
 
-`--round N` 只执行指定轮次；省略则运行整个赛程。Lua 对战两两循环，同一种子换边。`--out` 必须是新目录。关闭或停止用终端 `Ctrl+C`。出分文件为 `results.jsonl` 和 `standings.json`，胜/和/负为 3/1/0 分，超时或引擎无法确认不判胜。Lua 不合法的回复、异常或超时判该 bot 弃权。`manifest.json` 记下地图、引擎、桥和参赛脚本指纹。
+`--round N` 只执行指定轮次；省略则运行整个赛程。Lua 对战两两循环，同一种子换边。`--out` 必须是新目录。停止赛事用终端 `Ctrl+C`。出分文件为 `results.jsonl` 和 `standings.json`，胜/和/负为 3/1/0 分，超时或引擎无法确认不判胜。非法 Lua 回复、异常或用尽预算判弃权。`manifest.json` 记录后端、计时、版本及可用的指纹。
+
+VERA 的 `headless` 只启动主机；`spectate` 以实时速度生成 `live/round-N.jsonl` 并启动独立 viewer。观战器可切换全图或本方迷雾，不可下令，启动失败或退出不影响计分。默认查找项目根目录的 `target/release/ra-arena-vera` 和 `target/fast/ra-arena-viewer`（Windows 加 `.exe`），也可显式指定 `--vera-host FILE`、`--vera-viewer FILE`。正常结束（含帧上限）生成 `replays/round-N.json`，可用 `ra-arena-vera verify --replay FILE` 校验；如果对局因 Lua 弃权提前终止，则没有完整回放。观战器操作见[观战器指南](vera-viewer.md)。
+
+`rules: "full"` 开基地；`unitCount: 0` 表示没有额外起始部队。`rules: "tactical"` 不开基地，默认四个起始单位。VERA 默认使用 `XMP02T2.MAP`；`veraMap` 可填零售图名或配置文件相对路径，`--map` 可填零售图名或当前目录相对路径，优先于 `veraMap`。文件地图会快照到输出根目录供复验/观战使用；换图时可一并调整 `waypoints`、`rally`。VERA 以 `maxFrames` 为对局上限，不使用 CnCNet 的 `gameSpeed` 和 `matchSeconds`。
+
+### CnCNet 兼容后端（Windows）
 
 `engine/p1` 和 `engine/p2` 仍有独立的对局配置、命令、观测和日志，但静态游戏资源通过硬链接复用 `runtime/yr`，无需再为两席各存约 0.66 GiB。桥和可选的 `rulesmd.ini` 每次运行保留一份快照，两席共享。如果 `--out` 在另一卷，两席优先共享目标卷上的一份副本；不支持硬链接时才按席复制。硬链接下各路径显示的文件大小仍相同，不代表实际存了多份。不要就地修改 `runtime/yr` 或席位目录中的共享文件；升级游戏素材时请 `stage` 到新目录。
 
-`rules: "full"` 开基地，示例配置 `examples/lua-full.json` 的 `unitCount: 0` 表示不附加起始部队，适合从基地车运营。默认地图是 `runtime/reference-map.dat`。`rules: "tactical"` 仍使用近距离演练图和起始小队，生产动作不会凭空出现。两种模式要求 SDK v3 或更新版 `ArenaBridge.dll`；运输和维修车需要 v4。
+用 `--engine cncnet` 选择。两席原版 YR 在 `127.0.0.1` 上对战；`headless` 用隐藏桌面，`spectate` 显示只读原版 P1 窗口。完整模式默认 `runtime/reference-map.dat`，战术模式默认 `runtime/native-duel.dat`。需要 SDK v3 或更新的 `ArenaBridge.dll`；运输和维修车需要 v4。`--runtime`、`--bridge` 只用于 CnCNet。
 
 ### 对抗原版冷酷 AI
 
@@ -34,7 +43,7 @@ Iron 使用法国开局快攻：单矿、电厂、兵营、战车工厂，不等
 
 ```powershell
 cmd /d /c native\build.cmd
-dotnet run --project dotnet/Arena -c Release -- run --mode headless --config examples/lua-brutal.json --map runtime/little-piece-of-dune.map --round 1 --out runs/iron-vs-brutal
+dotnet run --project dotnet/Arena -c Release -- run --engine cncnet --mode headless --config examples/lua-brutal.json --map runtime/little-piece-of-dune.map --round 1 --out runs/iron-vs-brutal
 ```
 
 换用 `--mode spectate` 可观看真正的遭遇战窗口。`results.jsonl` 中 `nativeBrutalVerified: true` 表示引擎确认本局确有一名冷酷 AI；只有同时出现 `status: "finished"` 和 `winner: "p1"` 才算 Lua 胜利。超时不计胜。只有至少一场原生胜利，遭遇战命令才返回 `0`。此模式只向 Lua 传本席合法视野，不会把裁判核对的对手信息交给 bot。对照原版结果时，用未覆盖 `rulesmd.ini` 的游戏素材及未改科技、经济和生产数值的地图。
@@ -42,9 +51,9 @@ dotnet run --project dotnet/Arena -c Release -- run --mode headless --config exa
 ### 运输实机验证
 
 ```powershell
-dotnet run --project dotnet/Arena -c Release -- run --config tests/live-transport.json --map runtime/little-piece-of-dune.map --round 1 --out runs/transport-check
+dotnet run --project dotnet/Arena -c Release -- run --engine cncnet --config tests/live-transport.json --map runtime/little-piece-of-dune.map --round 1 --out runs/transport-check
 & ./tests/New-SdkTechMap.ps1 -Out runtime/sdk-transport-coast.dat
-dotnet run --project dotnet/Arena -c Release -- run --config tests/live-transport-modes.json --map runtime/sdk-transport-coast.dat --round 1 --out runs/transport-modes-check
+dotnet run --project dotnet/Arena -c Release -- run --engine cncnet --config tests/live-transport-modes.json --map runtime/sdk-transport-coast.dat --round 1 --out runs/transport-modes-check
 ```
 
 前者在真实引擎检验工程师登上 IFV、修复受损坦克和下车；后者用海岸测试图检验夜鹰直升机和两栖运输。两个脚本只在观察到所需效果后才卖掉基地结束对局，因此测试对手 `idle` 的原生胜利是夹具结束信号，不是冷酷 AI 成绩。
@@ -104,6 +113,8 @@ cmd /d /c native\build.cmd
 
 动作 `id` 只在当前决策步有效，不要缓存后复用。动作候选不是执行回执：游戏继续运行，位置、队列或目标可能先变更，请从之后的观测确认效果。超武施放、通用路径点等未列出的操作不在当前 SDK 范围内。
 
+上表是两个后端的 SDK 总表。VERA 目前提供移动、攻击移动、攻击、部署、生产、取消和放置，移动单位自动出厂；采矿指令、占领、登乘、强攻、暂停/恢复等[尚未开放](vera-protocol.md#动作与限制)。脚本应以本步的 `api.actions(kind)` 为准；空数组不算错误。
+
 ### 比赛反漏洞规则
 
 | 禁止行为 | Arena 执行规则 |
@@ -148,14 +159,14 @@ Bot 可以在自己的 Lua 闭包里保存上一帧观测。黑幕、迷雾、�
 
 参赛名单通过 `--config` 的 `bots` 字典填写，脚本路径相对于配置文件。`scenarioSeed` 可选，用于固定引擎初始种子；不填则由赛事种子派生，同一组换边赛仍共用一枚种子。参见 [完整对局配置](../examples/lua-full.json)、[经济 bot](../bots/economy.lua)、[压制 bot](../bots/pressure.lua)。
 
-## 实机验收
+## CnCNet 实机验收
 
 ```powershell
-dotnet run --project dotnet/Arena -c Release --no-build -- run --mode headless --config tests/live-contact.json --round 1 --out runs/check-contact
+dotnet run --project dotnet/Arena -c Release --no-build -- run --engine cncnet --mode headless --config tests/live-contact.json --round 1 --out runs/check-contact
 & ./tests/New-SdkTechMap.ps1 -Out runtime/sdk-tech-map.dat
-dotnet run --project dotnet/Arena -c Release --no-build -- run --mode headless --config tests/live-tech.json --map runtime/sdk-tech-map.dat --round 1 --out runs/check-production
+dotnet run --project dotnet/Arena -c Release --no-build -- run --engine cncnet --mode headless --config tests/live-tech.json --map runtime/sdk-tech-map.dat --round 1 --out runs/check-production
 & ./tests/New-SdkSpecialMap.ps1 -Out runtime/sdk-special-test.dat
-dotnet run --project dotnet/Arena -c Release --no-build -- run --mode headless --config tests/live-special.json --map runtime/sdk-special-test.dat --round 1 --out runs/check-special
+dotnet run --project dotnet/Arena -c Release --no-build -- run --engine cncnet --mode headless --config tests/live-special.json --map runtime/sdk-special-test.dat --round 1 --out runs/check-special
 ```
 
 - 近距对局验证了敌军别名查询与直接攻击；`contact` 通过原生 YR 获胜。没有视野证明的敌军及其攻击候选会被裁掉，别名刷新与拒绝旧动作由 `self-test` 覆盖。
@@ -166,5 +177,8 @@ dotnet run --project dotnet/Arena -c Release --no-build -- run --mode headless -
 ## 隔离与计时
 
 - Lua 只能访问宿主允许的库和查询函数，没有文件、进程、网络、模块加载、调试或通用 CLR/反射接口。Lua 中的表来自本席已过滤的观测，不是 CLR 上的引擎对象。工作进程间不共享 Lua 环境。
-- 平台在分配 Windows Job 内存与进程数上限后才允许工作进程执行脚本，并从外部限制每步的答复时间（`botMs` 25–2000，默认 400ms）。解释器另有指令预算。响应超时、进程退出或返回未提供的动作都不会下发引擎命令。
+- Windows 在放行脚本前设置 Job 的进程数与内存上限。Linux/macOS 不使用 Job，也没有等效的系统级进程数/内存配额；仍有 .NET GC 堆上限、解释器指令预算、CPU 计量与墙钟保护。VERA 无头和 Lua 工作进程不依赖 Windows 桌面 API。
+- `--timing lockstep` 为 VERA 默认：每步等待 Lua 回复或触及预算。`--timing realtime` 将主机节流至约 45 Hz；每席收到观测后有约 `intervalFrames × 22 ms` 回复，逾期发 `WAIT`、丢弃晚到动作。工作进程忙时不排队发送新观测；CPU 和墙钟保护仍然生效。主机按席同步握手，繁忙时可能慢于目标帧率。VERA 的 `spectate` 即使采用锁步决策也会节流，以方便观看。CnCNet 本身始终实时运行，不使用 VERA 决策期限，仍以 Lua CPU/墙钟保护判弃权。
+- `--bot-cpu-ms N` 限制每步 Lua 工作进程的 CPU 时间（`Process.TotalProcessorTime` 差值，含本步反序列化、JIT、GC 等）。`--bot-cpu-bank SECONDS` 为每 bot 每局分配可选的超额储备；只扣超过单步 CPU 上限的部分，耗尽即弃权。小于系统 CPU 计量粒度的预算可能误伤首步，平台之间也不宜直接比较极低预算成绩。
+- `--bot-wall-ms N` 为每步墙钟兜底，超出即弃权；默认与 CPU 上限同样使用配置的 `botMs`（默认 400 ms）。`--no-cpu-limit` 关闭 CPU 计量/限制，仍保留墙钟和指令保护，不能同时指定 CPU 上限或银行。结果、榜单与 manifest 会标记 `ranked: false`；榜单条目同时标记实际 `timingMode`，不要混排不同模式。
 - 将来如需重计算，可以添加明确命名的 C# 函数，参数只接受受限 Lua 值和已过滤的状态；不开放任意 C# 调用。此版本没有 C++ bot 接入层。

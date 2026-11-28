@@ -1,0 +1,10 @@
+{
+  "bots": {
+    "idle": "live-idle.lua",
+    "slow": "live-slow.lua"
+  },
+  "rules": "tactical",
+  "scenarioSeed": 498121141,
+  "intervalFrames": 1,
+  "maxFrames": 90
+}

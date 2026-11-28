@@ -13,13 +13,17 @@ use ra_arena_vera::{
 
 const HELP: &str = "\
 ra-arena-vera run --config FILE --replay-out FILE [--ra2-dir DIR] [--controller MODE [--controller MODE]]
-    [--live-out FILE_OR_PIPE [--live-pace realtime]]
+    [--live-out FILE_OR_PIPE] [--live-pace realtime]
 ra-arena-vera verify --replay FILE [--ra2-dir DIR]
 MODE: stdio (default), idle, scripted, builtin:rush, builtin:economy";
 
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let verb = args.next().context(HELP)?;
+    if verb == "--version" {
+        println!("ra-arena-vera {} (VR1 v5)", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
     if verb == "--help" || verb == "-h" {
         println!("{HELP}");
         return Ok(());
