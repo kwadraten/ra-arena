@@ -159,13 +159,14 @@ fn run_match(
     let mut history: [[HashSet<u64>; 2]; 2] = Default::default();
     let mut commands = Vec::with_capacity(10);
     let mut deliveries = Vec::with_capacity(8);
+    let max_frames = cfg.frame_cap()?;
     let sim_started = Instant::now();
     let period = Duration::from_secs_f64(1.0 / f64::from(log.header.tick_hz));
     let mut deadline = sim_started + period;
     let ended = loop {
         let sim = game.scene.sim();
         let frame = sim.session().tick();
-        if frame >= cfg.max_frames {
+        if frame >= max_frames {
             break false;
         }
         commands.clear();

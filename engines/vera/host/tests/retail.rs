@@ -2038,7 +2038,7 @@ fn building_contact_requires_anchor_not_just_a_visible_foundation_edge() {
 fn seat_visibility_and_stdio_ack() {
     let retail = game_dir(None).unwrap();
     let mut cfg = fixture();
-    cfg.max_frames = 2;
+    cfg.max_frames = Some(2);
     cfg.interval_frames = 1;
     let game = launch(&retail, &cfg).unwrap();
     let sim = game.scene.sim();
@@ -2102,7 +2102,7 @@ fn native_hard_grant_and_single_seat_protocol() {
     assert_eq!(human.economy().available_money(), 10_000);
     assert_eq!(ai.economy().available_money(), 50_000);
     assert!(ra_arena_vera::launch::prove_native_ai(sim, [game.owners[1], game.owners[0]]).is_err());
-    cfg.max_frames = 2;
+    cfg.max_frames = Some(2);
     cfg.interval_frames = 1;
     let file = ReplayFile::new();
     let mut output = Vec::new();
@@ -2147,7 +2147,7 @@ fn completed_victory_records_the_final_uncommitted_tail() {
     cfg.seats[1].country = 8;
     cfg.native_ai_side = Some(8);
     cfg.unit_count = Some(10);
-    cfg.max_frames = 4_000;
+    cfg.max_frames = Some(4_000);
     let file = ReplayFile::new();
     let live = ReplayFile::new();
     let result = run_live(

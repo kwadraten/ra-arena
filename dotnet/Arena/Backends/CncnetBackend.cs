@@ -11,6 +11,16 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
     private string[] _seats = [];
     private MapInput? _map;
     public string Engine => "YR-1.001";
+    public MatchLimits Limits(ArenaConfig cfg) => MatchLimits.Resolve(cfg, LogicFps(cfg.GameSpeed, cfg.Skirmish), cfg.GameSpeed);
+
+    // Retail multiplayer PreCalcFrameRate table: VERA's src/net/lockstep.rs,
+    // speed_frame_budget; Phobos Hooks.Timers.cpp also documents the skirmish differences.
+    // Skirmish speed 0 is uncapped: normalize game time to the fastest fixed rate.
+    internal static int LogicFps(int speed, bool skirmish) => speed switch
+    {
+        0 => 60, 1 => skirmish ? 60 : 45, 2 => 30, 3 => 20, 4 => 15, 5 => 12, 6 => 10,
+        _ => throw new ArgumentOutOfRangeException(nameof(speed)),
+    };
     public string TraceMap => Path.GetFileName(mapPath);
     public string EffectiveTiming(string requested) => "realtime";
     public int BotSeats(ArenaConfig cfg) => cfg.Skirmish ? 1 : 2;
@@ -48,7 +58,7 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
 
     public void Dispose() => _desktop?.Dispose();
 
-    public async Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, Round round,
+    public async Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, MatchLimits limits, Round round,
         RoundBots bots, string output, CancellationToken ct)
     {
         if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException();
@@ -68,7 +78,7 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
                 players[i] = WindowsRuntime.Start(Path.Combine(roots[i], "syringe.exe"), roots[i],
                     [Path.Combine(roots[i], "gamemd.exe"), "--args=-SPAWN",
                      "-i=CnCNet-Spawner.dll", "-i=ArenaBridge.dll"], i == 0 ? _visible ?? _hidden! : _hidden!);
-            return await FightAsync(cfg, roots, players.Select(p => p!).ToArray(),
+            return await FightAsync(cfg, limits, roots, players.Select(p => p!).ToArray(),
                                     bots, _visible is not null, round.Bots[0], ct);
         }
         finally
@@ -96,7 +106,7 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
     };
 
     [SupportedOSPlatform("windows")]
-    private static async Task<RoundObservation> FightAsync(ArenaConfig cfg, string[] roots,
+    private static async Task<RoundObservation> FightAsync(ArenaConfig cfg, MatchLimits limits, string[] roots,
         GameProcess[] players, RoundBots bots, bool show, string botName, CancellationToken ct)
     {
         var clock = Stopwatch.StartNew();
@@ -207,7 +217,7 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
                     }
                     sawOrders |= snapshots.Any(s => s!.Orders.Length > 0 || s.Capabilities is { Count: > 0 } ||
                         s.Superweapons is { Length: > 0 });
-                    if (frame - first < cfg.MaxFrames && frame >= lastDecision + cfg.IntervalFrames
+                    if (frame - first < limits.MaxFrames && frame >= lastDecision + cfg.IntervalFrames
                         && snapshots.Select((s, i) => s!.Ack == sent[i]).All(acknowledged => acknowledged))
                     {
                         var orders = await Task.WhenAll(snapshots.Select((s, i) => bots.DecideAsync(i, s!, played, ct,
@@ -232,8 +242,8 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
                 if (started is null && now > TimeSpan.FromSeconds(cfg.LoadSeconds))
                     return Done("invalid", viewed ? "engine seats never became ready"
                         : "native YR window was not visible or could not be protected from input");
-                if (started is { } began && (now - began > TimeSpan.FromSeconds(cfg.MatchSeconds)
-                                              || frames.Take(roots.Length).Min() - first >= cfg.MaxFrames))
+                if (started is { } began && (now - began > TimeSpan.FromSeconds(limits.MatchSeconds)
+                                               || frames.Take(roots.Length).Min() - first >= limits.MaxFrames))
                     return sawOrders ? Done("timeout", "no native winner")
                         : Done("invalid", "no native legal orders exposed");
             }
@@ -241,7 +251,10 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
         }
 
         RoundObservation Done(string status, string reason) => Wrap(new(status, null, reason));
-        RoundObservation Wrap(Outcome result) => metrics.Wrap(result, played, brutal);
+        RoundObservation Wrap(Outcome result) => metrics.Wrap(result, played, brutal) with
+        {
+            GameTimeFrames = started is null ? 0 : frames.Take(roots.Length).Min() - first,
+        };
     }
 
     internal static bool ValidAck(int previous, int sent, int observed) =>

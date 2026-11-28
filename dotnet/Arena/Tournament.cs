@@ -12,18 +12,20 @@ internal sealed record RoundObservation(Outcome Result, int Decisions, int[] Fra
     bool[] MovementSeen, bool[] EconomySeen, int[] TerrainCells, Dictionary<string, int>[] OrdersByKind,
     string[][] SeenBuildingTypes, string[][] SeenUnitTypes, int[] ProductionSlots, int[] VisibleEnemies,
     bool NativeBrutalVerified = false, string? StateHash = null, string? RulesHash = null, string? MapHash = null,
-    NativeAiProof? NativeAiProof = null, Dictionary<int, int>[]? OrdersPerStep = null, string[]? TraceFiles = null);
+    NativeAiProof? NativeAiProof = null, Dictionary<int, int>[]? OrdersPerStep = null, string[]? TraceFiles = null,
+    int GameTimeFrames = 0);
 
 internal sealed record NativeAiProof(int NonPassiveHouses, bool? Human, string? Difficulty, bool? CommandDriven);
 
 internal interface IEngineBackend : IDisposable
 {
     string Engine { get; }
+    MatchLimits Limits(ArenaConfig cfg);
     string EffectiveTiming(string requested);
     int BotSeats(ArenaConfig cfg);
     string TraceMap { get; }
     Task PrepareAsync(ArenaConfig cfg, string output, Dictionary<string, object?> manifest, CancellationToken ct);
-    Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, Round round, RoundBots bots, string output, CancellationToken ct);
+    Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, MatchLimits limits, Round round, RoundBots bots, string output, CancellationToken ct);
 }
 
 internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int count, BotTrace? trace = null) : IDisposable
@@ -155,11 +157,14 @@ internal static class Tournament
         if (options.TraceBot is { } name && !plan.Bots.ContainsKey(name)) throw new ArgumentException("--trace-bot must name a configured bot");
         var timing = options.Timing;
         string timingMode = backend.EffectiveTiming(timing.Mode);
+        var limits = backend.Limits(plan.Settings);
         var manifest = new Dictionary<string, object?>
         {
             ["product"] = "ra-arena", ["engine"] = backend.Engine, ["runner"] = "dotnet-lua", ["lua"] = "LuaCSharp-0.5.8",
             ["botProtocolVersion"] = BotProtocol.Version,
-            ["mode"] = options.Mode, ["settings"] = plan.Settings, ["rounds"] = plan.Rounds,
+            ["mode"] = options.Mode, ["settings"] = plan.Settings with
+            { MaxFrames = limits.MaxFrames, MatchSeconds = limits.MatchSeconds, MaxGameMinutes = limits.MaxGameMinutes },
+            ["matchLimits"] = limits, ["rounds"] = plan.Rounds,
             ["timing"] = timing, ["timingMode"] = timingMode, ["ranked"] = timing.Ranked,
             ["trace"] = options.Trace, ["traceBot"] = options.TraceBot,
         };
@@ -179,7 +184,7 @@ internal static class Tournament
         foreach (var round in plan.Rounds)
         {
             ct.ThrowIfCancellationRequested();
-            RoundObservation observed = await RunRoundAsync(plan.Settings, round, scripts, backend, timing, output, ct,
+            RoundObservation observed = await RunRoundAsync(plan.Settings, limits, round, scripts, backend, timing, output, ct,
                 options.Trace, options.TraceBot);
             Outcome outcome = observed.Result;
             report.WriteLine(JsonSerializer.Serialize(new
@@ -189,6 +194,7 @@ internal static class Tournament
                 outcome.Status, outcome.Winner, outcome.Reason, outcome.Faults,
                 timing.Ranked, timingMode, observed.StateHash,
                 observed.Decisions, observed.Frames, observed.OrdersSent, observed.MovementSeen,
+                observed.GameTimeFrames, gameTimeSeconds = (double)observed.GameTimeFrames / limits.EngineFps,
                 observed.EconomySeen, observed.TerrainCells, observed.OrdersByKind, observed.SeenBuildingTypes,
                 observed.SeenUnitTypes, observed.ProductionSlots, observed.VisibleEnemies, observed.NativeBrutalVerified,
                 observed.NativeAiProof, observed.OrdersPerStep, traceFiles = observed.TraceFiles ?? [],
@@ -235,7 +241,7 @@ internal static class Tournament
         }
     }
 
-    internal static async Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, Round round,
+    internal static async Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, MatchLimits limits, Round round,
         Dictionary<string, PreparedBot> scripts, IEngineBackend backend, TimingSettings timing, string output, CancellationToken ct,
         string? traceMode = null, string? traceBot = null)
     {
@@ -247,10 +253,10 @@ internal static class Tournament
         {
             var fault = await bots.BootAsync(round, scripts, ct);
             if (trace is not null)
-                trace.Header(round, scripts[round.Bots[trace.Seat]], bots.ProtocolVersion(trace.Seat), cfg, timing,
+                trace.Header(round, scripts[round.Bots[trace.Seat]], bots.ProtocolVersion(trace.Seat), cfg, limits, timing,
                     backend.Engine, backend.EffectiveTiming(timing.Mode), backend.TraceMap,
                     backend is CncnetBackend ? 1 : cfg.MaxOrdersPerStep, backend is VeraBackend ? VeraBackend.TickMs : null);
-            observed = fault is null ? await backend.RunRoundAsync(cfg, round, bots, output, ct) : Empty(fault);
+            observed = fault is null ? await backend.RunRoundAsync(cfg, limits, round, bots, output, ct) : Empty(fault);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or Win32Exception)
         {

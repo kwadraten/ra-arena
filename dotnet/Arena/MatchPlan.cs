@@ -32,12 +32,29 @@ internal sealed record ArenaConfig
     public int IntervalFrames { get; init; } = 16;
     public int MaxOrdersPerStep { get; init; } = 128;
     public int LoadSeconds { get; init; } = 45;
-    public int MatchSeconds { get; init; } = 90;
-    public int MaxFrames { get; init; } = 4500;
+    public int? MatchSeconds { get; init; }
+    public int? MaxFrames { get; init; }
+    public int? MaxGameMinutes { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool FullGame => Rules == "full";
     [System.Text.Json.Serialization.JsonIgnore]
     public bool Skirmish => NativeAiSide is not null;
+}
+
+internal sealed record MatchLimits(int? MaxGameMinutes, int MaxFrames, int MatchSeconds, int EngineFps, int? GameSpeed)
+{
+    internal static MatchLimits Resolve(ArenaConfig cfg, int fps, int? gameSpeed)
+    {
+        int? minutes = cfg.MaxGameMinutes ?? (cfg.FullGame ? 10 : (int?)null);
+        int frames = cfg.MaxFrames ?? (minutes is { } m ? m * 60 * fps : 4500);
+        double seconds = (double)frames / fps;
+        // Native YR runs in real time. Dividing by the selected rate already accounts
+        // for its speed factor. VERA can run faster or slower than real time.
+        int wall = cfg.MatchSeconds ?? (gameSpeed is not null
+            ? (int)Math.Ceiling(seconds * 1.5) + cfg.LoadSeconds
+            : Math.Max(1800, (int)Math.Ceiling(seconds * 3) + cfg.LoadSeconds));
+        return new(minutes, frames, wall, fps, gameSpeed);
+    }
 }
 
 internal sealed record Round(int Id, int Seed, int GameId, string[] Bots)
@@ -112,14 +129,15 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         if (cfg.TraceBot is { } own && !paths.ContainsKey(own)) throw new ArgumentException("traceBot must name a configured bot");
         Check(cfg.UnitCount, cfg.FullGame ? 0 : 1, 10, "unitCount");
         Check(cfg.StartingCredits, 1000, 100_000, "startingCredits");
-        Check(cfg.GameSpeed, 1, 6, "gameSpeed");
+        Check(cfg.GameSpeed, 0, 6, "gameSpeed");
         Check(cfg.BotMs, 25, 2_000, "botMs");
         Check(cfg.WorkerMemoryMb, 96, 512, "workerMemoryMb");
         Check(cfg.IntervalFrames, 1, 120, "intervalFrames");
         Check(cfg.MaxOrdersPerStep, 1, 128, "maxOrdersPerStep");
         Check(cfg.LoadSeconds, 3, 300, "loadSeconds");
-        Check(cfg.MatchSeconds, 5, 3600, "matchSeconds");
-        Check(cfg.MaxFrames, 30, 160_000, "maxFrames");
+        if (cfg.MatchSeconds is { } matchSeconds) Check(matchSeconds, 5, 28_800, "matchSeconds");
+        if (cfg.MaxFrames is { } maxFrames) Check(maxFrames, 30, 216_000, "maxFrames");
+        if (cfg.MaxGameMinutes is { } minutes) Check(minutes, 1, 60, "maxGameMinutes");
         var rounds = new List<Round>();
         string[] names = paths.Keys.Order(StringComparer.Ordinal).ToArray();
         var rng = new Random(cfg.Seed);

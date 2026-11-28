@@ -26,6 +26,8 @@ dotnet run --project dotnet/Arena -c Release -- run --mode spectate --config exa
 
 `examples/lua-full.json` 从基地车开始运营；`examples/lua-arena.json` 从起始小队开始。VERA 默认地图 `XMP02T2.MAP`，可用配置的 `veraMap` 或 `--map NAME_OR_FILE` 覆盖。两后端使用同一 [Lua SDK](docs/lua.md)；见 [VERA 动作与限制](docs/vera-protocol.md#动作与限制)。
 
+完整模式默认一局最多约 10 分钟游戏时间，可用 `maxGameMinutes` 调整；旧配置的 `maxFrames` 优先。VERA 为 45 逻辑帧/秒；原版 YR 随速度档变化，详见[对局时长与帧率表](docs/lua.md#对局配置与时长)。
+
 `--timing realtime` 会节流并把错过决策期限的动作当作等待。两后端均支持 `--bot-cpu-ms N`、`--bot-cpu-bank SECONDS`、`--bot-wall-ms N`；`--no-cpu-limit` 不计正式排名。详见[隔离与计时](docs/lua.md#隔离与计时)。
 
 ## 多文件 bot 与封装陪练

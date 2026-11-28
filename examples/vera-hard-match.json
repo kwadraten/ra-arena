@@ -9,6 +9,5 @@
   "rules": "full",
   "startingCredits": 10000,
   "unitCount": 0,
-  "superweapons": false,
-  "maxFrames": 20000
+  "superweapons": false
 }

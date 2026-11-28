@@ -13,7 +13,5 @@
   "gameSpeed": 1,
   "intervalFrames": 1,
   "botMs": 600,
-  "loadSeconds": 55,
-  "matchSeconds": 340,
-  "maxFrames": 19000
+  "loadSeconds": 55
 }

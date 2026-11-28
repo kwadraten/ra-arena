@@ -18,6 +18,7 @@ internal static class SelfTest
 
     public static async Task RunAsync()
     {
+        CheckMatchLimits();
         var view = Snapshot();
         var bot = view.Filter(8, [20, 23], new());
         Require(bot.Units.Single().Id == "u1" && bot.Units[0].Type == "MTNK" &&
@@ -447,6 +448,12 @@ internal static class SelfTest
             !Directory.Exists(Path.Combine(tests, "hidden-finish", "trace")), "hidden own Lua creates no trace and does not expose opponent");
         var bad = await Run("invalid", new("lockstep", 400, null, 1000, false));
         Require(bad.Result is { Status: "invalid" } && bad.Result.Reason.Contains("RESULT"), "reject inconsistent RESULT");
+        var wall = await Run("wall", new("lockstep", 400, null, 1000, false));
+        Require(wall.Result is { Status: "timeout", Winner: null, Reason: "VERA matchSeconds reached" } && wall.Decisions == 1,
+            $"VERA wall cap stops an otherwise responsive round without awarding a draw: {wall.Result}");
+        var score = new Score { Bot = "first" };
+        score.Add(wall.Result, 0);
+        Require(score.Timeout == 1 && score.Draws == 0 && score.Points == 0, "wall timeout is not scored");
 
         foreach (string fixture in new[] { "ai-win", "ai-loss", "ai-timeout", "ai-no-proof", "ai-normal", "ai-human",
                      "ai-command-driven", "ai-incomplete", "ai-extra-house", "ai-extra-view", "ai-extra-orders", "ai-bad-phase" })
@@ -504,7 +511,8 @@ internal static class SelfTest
             var prepared = new Dictionary<string, PreparedBot>();
             foreach (string name in pairing.Bots.Take(vera.BotSeats(settings)))
                 prepared[name] = await PreparedBot.LoadAsync(new("lua", scripts[name], Hidden: hideOwn && name == "first"), CancellationToken.None);
-            return await Tournament.RunRoundAsync(settings, pairing, prepared, vera, timing,
+            var limits = vera.Limits(fixture == "wall" ? settings with { MatchSeconds = 5 } : settings);
+            return await Tournament.RunRoundAsync(settings, limits, pairing, prepared, vera, timing,
                 Path.Combine(tests, hideOwn ? "hidden-finish" : fixture), CancellationToken.None);
         }
     }
@@ -512,7 +520,7 @@ internal static class SelfTest
     internal static async Task<int> FakeVeraHostAsync(string fixture)
     {
         bool ai = fixture.StartsWith("ai-", StringComparison.Ordinal);
-        if (!ai && fixture is not ("finish" or "hidden-finish" or "invalid" or "slow" or "realtime" or "rejected")) return 2;
+        if (!ai && fixture is not ("finish" or "hidden-finish" or "invalid" or "slow" or "realtime" or "rejected" or "wall")) return 2;
         int ack = fixture == "realtime" ? 0 : 1;
         string sdk = fixture is "finish" or "rejected" ? "6" : "5";
         Console.Write($"VIEW 0\nVR1\t0\tplaying\t0\nv\t{sdk}\no\t9\t10\t10\tvehicle\tMTNK\t100\t100\nu\t9\t10\t10\na\tmove\t9\t10\t11\nEND\n");
@@ -548,12 +556,53 @@ internal static class SelfTest
         if (fixture == "rejected") { Console.Write("REJECT 0 1\n"); return 0; }
         Console.Write("VIEW 1\nVR1\t0\tplaying\t0\nv\t5\no\t7\t9\t9\tbuilding\tGAPOWR\t100\t100\nEND\n");
         if (await Console.In.ReadLineAsync() != "WAIT 1" || fixture == "slow") return 2;
+        if (fixture == "wall") { await Console.In.ReadLineAsync(); return 2; }
         if (fixture == "finish") Console.Write("RECEIPT 0 1 1\n");
         Console.Write($"VIEW 0\nVR1\t2\twin\t{ack}\nv\t5\nEND\nVIEW 1\nVR1\t2\tloss\t0\nv\t5\nEND\n");
         string winner = fixture == "invalid" ? "p2" : "p1";
         Console.Write("RESULT {\"status\":\"finished\",\"winner\":\"" + winner + "\",\"reason\":\"VERA victory\",\"frames\":2," +
                       "\"ordersSent\":[" + ack + ",0],\"stateHash\":\"0123456789abcdef\",\"rulesHash\":\"1111111111111111\"}\n");
         return 0;
+    }
+
+    private static void CheckMatchLimits()
+    {
+        var full = new ArenaConfig { Rules = "full" };
+        using var vera = new VeraBackend("", "", "", null, "headless", "lockstep");
+        using var yr = new CncnetBackend("headless", "", "", "");
+        Require(vera.Limits(full with { GameSpeed = 0 }) == new MatchLimits(10, 27000, 1845, 45, null),
+            "VERA full default uses the host replay clock, not gameSpeed");
+        Require(vera.Limits(new()).MaxFrames == 4500 && yr.Limits(new()).MaxFrames == 4500,
+            "tactical frame cap stays short");
+
+        int[] network = [60, 45, 30, 20, 15, 12, 10], skirmish = [60, 60, 30, 20, 15, 12, 10];
+        for (int speed = 0; speed < network.Length; speed++)
+        {
+            Require(yr.Limits(full with { GameSpeed = speed }) == new MatchLimits(10, 600 * network[speed], 945, network[speed], speed),
+                $"native multiplayer speed {speed}");
+            Require(yr.Limits(full with { GameSpeed = speed, NativeAiSide = 3, MaxGameMinutes = 12 }) ==
+                new MatchLimits(12, 720 * skirmish[speed], 1125, skirmish[speed], speed), $"native skirmish speed {speed}");
+        }
+
+        var both = JsonSerializer.Deserialize<ArenaConfig>("""{"rules":"full","maxGameMinutes":25,"maxFrames":900}""", Program.Json)!;
+        Require(vera.Limits(both) is { MaxFrames: 900, MaxGameMinutes: 25 } && yr.Limits(both).MatchSeconds == 113 &&
+            yr.Limits(both with { MatchSeconds = 90 }).MatchSeconds == 90, "explicit caps override defaults and minutes");
+        var paths = new Dictionary<string, string> { ["alpha"] = "alpha.lua", ["beta"] = "beta.lua" };
+        var longPlan = MatchPlan.Create(full with { MaxGameMinutes = 60, GameSpeed = 0 }, paths, Directory.GetCurrentDirectory(), null);
+        Require(yr.Limits(longPlan.Settings).MaxFrames == 216000 && vera.Limits(longPlan.Settings).MatchSeconds > 3600,
+            "long configuration exceeds the previous bounds");
+        RejectLimits(full with { MaxGameMinutes = 0 }, "maxGameMinutes");
+        RejectLimits(full with { MaxGameMinutes = 61, MaxFrames = 900 }, "maxGameMinutes");
+        RejectLimits(full with { MaxFrames = 216001 }, "maxFrames");
+        RejectLimits(full with { MatchSeconds = 28801 }, "matchSeconds");
+        RejectLimits(full with { GameSpeed = 7 }, "gameSpeed");
+
+        void RejectLimits(ArenaConfig cfg, string field)
+        {
+            try { _ = MatchPlan.Create(cfg, paths, Directory.GetCurrentDirectory(), null); }
+            catch (ArgumentException ex) when (ex.Message.StartsWith(field + " ", StringComparison.Ordinal)) { return; }
+            throw new InvalidOperationException("Self-test accepted out-of-range " + field);
+        }
     }
 
     private static void CheckGameDir(string tests)

@@ -4,6 +4,7 @@ internal sealed class RoundMetrics
 {
     public int[] Frames { get; } = [0, 0];
     public int[] Sent { get; } = [0, 0];
+    public int Decisions { get; set; }
     public string? StateHash { get; set; }
     public string? RulesHash { get; set; }
     public string? MapHash { get; set; }
@@ -41,10 +42,10 @@ internal sealed class RoundMetrics
         _steps.Select((counts, seat) => histogram[seat] is { } observed && counts.Count == observed.Count &&
             counts.All(entry => observed.GetValueOrDefault(entry.Key) == entry.Value)).All(match => match);
 
-    public RoundObservation Wrap(Outcome result, int decisions, bool nativeBrutal = false) =>
+    public RoundObservation Wrap(Outcome result, int decisions, bool nativeBrutal = false, int gameTimeFrames = 0) =>
         new(result, decisions, Frames, Sent, _moved, _economy, _terrain, _orders,
             _buildings.Select(Sorted).ToArray(), _units.Select(Sorted).ToArray(), _production, _enemies,
-            nativeBrutal, StateHash, RulesHash, MapHash, OrdersPerStep: _steps);
+            nativeBrutal, StateHash, RulesHash, MapHash, OrdersPerStep: _steps, GameTimeFrames: gameTimeFrames);
 
     private static string[] Sorted(HashSet<string> values) => values.Order(StringComparer.Ordinal).ToArray();
 }

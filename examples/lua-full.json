@@ -14,7 +14,5 @@
   "repeats": 1,
   "botMs": 500,
   "intervalFrames": 16,
-  "loadSeconds": 60,
-  "matchSeconds": 600,
-  "maxFrames": 22000
+  "loadSeconds": 60
 }

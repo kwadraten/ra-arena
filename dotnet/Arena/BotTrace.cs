@@ -72,7 +72,7 @@ internal sealed class BotTrace : IDisposable
         file = new(path, FileMode.CreateNew, FileAccess.Write, FileShare.Read, 64 * 1024);
     }
 
-    internal void Header(Round round, PreparedBot bot, int? protocol, ArenaConfig cfg, TimingSettings timing,
+    internal void Header(Round round, PreparedBot bot, int? protocol, ArenaConfig cfg, MatchLimits limits, TimingSettings timing,
         string engine, string effectiveTiming, string map, int maxOrders, int? tickMs) => header = sdk => Write(w =>
         JsonSerializer.Serialize(w, new
         {
@@ -80,7 +80,7 @@ internal sealed class BotTrace : IDisposable
             bot = new { name = round.Bots[Seat], bot.DisplayName, bot.Spec.Kind, bot.Sha256, bot.Version },
             botProtocolVersion = protocol, arenaBotProtocolVersion = BotProtocol.Version, engineProtocolVersion = sdk,
             timing, timingMode = effectiveTiming,
-            cfg.IntervalFrames, cfg.MaxFrames, cfg.MatchSeconds, cfg.GameSpeed, tickMs, cfg.WorkerMemoryMb,
+            cfg.IntervalFrames, limits.MaxFrames, limits.MatchSeconds, cfg.GameSpeed, tickMs, cfg.WorkerMemoryMb,
             maxOrdersPerStep = protocol == 1 || sdk is < 6 ? 1 : maxOrders,
             replay = engine == "vera20k" ? $"replays/round-{round.Id}.json" : null,
         }, Json));

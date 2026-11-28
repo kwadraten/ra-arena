@@ -21,7 +21,23 @@ dotnet run --project dotnet/Arena -c Release --no-build -- run --mode headless -
 
 VERA 的 `headless` 只启动主机；`spectate` 以实时速度生成 `live/round-N.jsonl` 并启动独立 viewer。观战器可切换全图或本方迷雾，不可下令，启动失败或退出不影响计分。默认查找项目根目录的 `target/release/ra-arena-vera` 和 `target/fast/ra-arena-viewer`（Windows 加 `.exe`），也可显式指定 `--vera-host FILE`、`--vera-viewer FILE`。正常结束（含帧上限）生成 `replays/round-N.json`，可用 `ra-arena-vera verify --replay FILE` 校验；如果对局因 Lua 弃权提前终止，则没有完整回放。观战器操作见[观战器指南](vera-viewer.md)。
 
-`rules: "full"` 开基地；`unitCount: 0` 表示没有额外起始部队。`rules: "tactical"` 不开基地，默认四个起始单位。VERA 默认使用 `XMP02T2.MAP`；`veraMap` 可填零售图名或配置文件相对路径，`--map` 可填零售图名或当前目录相对路径，优先于 `veraMap`。文件地图会快照到输出根目录供复验/观战使用；换图时可一并调整 `waypoints`、`rally`。VERA 以 `maxFrames` 为对局上限，不使用 CnCNet 的 `gameSpeed` 和 `matchSeconds`。
+### 对局配置与时长
+
+`rules: "full"` 开基地；`unitCount: 0` 表示没有额外起始部队。`rules: "tactical"` 不开基地，默认四个起始单位。VERA 默认使用 `XMP02T2.MAP`；`veraMap` 可填零售图名或配置文件相对路径，`--map` 可填零售图名或当前目录相对路径，优先于 `veraMap`。文件地图会快照到输出根目录供复验/观战使用；换图时可一并调整 `waypoints`、`rally`。
+
+完整模式默认一局最多约 10 分钟游戏时间：`maxGameMinutes`（整数 1–60）乘以 60 再乘逻辑帧率。战术模式缺省保留 4500 帧；也可显式设置分钟数。旧配置的 `maxFrames`（30–216000）仍有效，两者都填时以 `maxFrames` 为准，两个值仍须各自合法。
+
+| 引擎 / 模式 | `gameSpeed: 0` | 1 | 2 | 3（默认） | 4 | 5 | 6 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| VERA（不使用 `gameSpeed`） | 45 | 45 | 45 | 45 | 45 | 45 | 45 |
+| YR 1.001 双 bot（LAN） | 60 | 45 | 30 | 20 | 15 | 12 | 10 |
+| YR 1.001 对内置 AI（遭遇战） | 不限速（按 60 换算） | 60 | 30 | 20 | 15 | 12 | 10 |
+
+表中单位为逻辑帧/游戏秒。VERA 用主机的整数回放时钟（`tickMs: 22` → 45 Hz，见 [P0 §3](vera-p0.md#3-回放和步长--verified)及 `engines/vera/host/src/config.rs` 的 `hz()`）。[CnCNet Spawner](https://github.com/CnCNet/yrpp-spawner/blob/v0.0.0.17/src/Spawner/Spawner.cpp#L232) 使用 `spawn.ini` 的速度档，并根据人类席位数选择 LAN 或遭遇战。YR 多人档位见 [VERA 对原版 `PreCalcFrameRate` 的移植](../third_party/vera20k/src/net/lockstep.rs)；遭遇战档位见 [Phobos 的原版计时换算](https://github.com/Phobos-developers/Phobos/blob/develop/src/Misc/Hooks.Timers.cpp)。遭遇战速度 0 没有固定帧率，Arena 以最快固定档的 60 fps 作为换算基准，不代表实测速度。
+
+`matchSeconds`（5–28800）是独立的墙钟保护，不是游戏秒。省略时，YR 按有效帧上限 ÷ 当前帧率 × 1.5（向上取整），再加 `loadSeconds` 作为余量；等候就绪仍受单独的 `loadSeconds` 约束。VERA 从启动主机开始计时，默认取 30 分钟与「有效游戏秒 × 3（向上取整）+ `loadSeconds`」中的较大者；帧锁定模式不必按实时跑，bot 的每步 CPU/墙钟预算仍单独执行。超时不是和局，不计分；VERA 墙钟超时没有完整回放。
+
+`manifest.json` 的 `matchLimits` 记录分钟设置、有效帧上限、有效墙钟上限、帧率和速度档（VERA 的档位为 `null`）。`results.jsonl` 保留各席的 `frames`，另记 `gameTimeFrames` 和 `gameTimeSeconds`。YR 从首次同时读到参赛席的进行中快照起，以较慢一席的已观察帧计时；VERA 从帧 0 计时。
 
 ### CnCNet 兼容后端（Windows）
 

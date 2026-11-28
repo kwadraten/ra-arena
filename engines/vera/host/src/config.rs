@@ -48,7 +48,8 @@ pub struct MatchConfig {
     pub tick_ms: u32,
     #[serde(default = "interval_frames")]
     pub interval_frames: u64,
-    pub max_frames: u64,
+    pub max_frames: Option<u64>,
+    pub max_game_minutes: Option<u64>,
     #[serde(default = "max_orders_per_step")]
     pub max_orders_per_step: usize,
     pub game_speed: Option<i32>,
@@ -108,20 +109,33 @@ impl MatchConfig {
         (1000u32.checked_div(hz)? == self.tick_ms).then_some(hz)
     }
 
+    pub fn frame_cap(&self) -> Result<u64> {
+        let hz = self
+            .hz()
+            .context("tickMs cannot be represented by an integer replay tick rate")?;
+        if let Some(minutes) = self.max_game_minutes {
+            ensure!((1..=60).contains(&minutes), "maxGameMinutes out of range");
+        }
+        let cap = match (self.max_frames, self.max_game_minutes) {
+            (Some(frames), _) => frames,
+            (None, Some(minutes)) => minutes * 60 * u64::from(hz),
+            (None, None) if self.full() => 10 * 60 * u64::from(hz),
+            (None, None) => 4500,
+        };
+        ensure!(
+            (1..=i32::MAX as u64).contains(&cap),
+            "maxFrames out of range"
+        );
+        Ok(cap)
+    }
+
     pub fn validate(&self) -> Result<()> {
         ensure!(
             (1..=MAX_ORDERS_PER_STEP).contains(&self.max_orders_per_step),
             "maxOrdersPerStep out of range"
         );
         ensure!(!self.map.trim().is_empty(), "map is required");
-        ensure!(
-            self.hz().is_some(),
-            "tickMs cannot be represented by an integer replay tick rate"
-        );
-        ensure!(
-            (1..=i32::MAX as u64).contains(&self.max_frames),
-            "maxFrames out of range"
-        );
+        self.frame_cap()?;
         ensure!(
             (1..=i32::MAX as u64).contains(&self.interval_frames),
             "intervalFrames out of range"
@@ -162,6 +176,30 @@ impl MatchConfig {
             a.start_waypoint != b.start_waypoint && a.color != b.color,
             "seats need distinct waypoints and colors"
         );
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn frame_cap_uses_replay_hz_unless_overridden() -> Result<()> {
+        let mut cfg: MatchConfig =
+            serde_json::from_str(include_str!("../../../../examples/vera-match.json"))?;
+        assert_eq!(cfg.frame_cap()?, 27_000);
+        cfg.tick_ms = 66;
+        cfg.max_game_minutes = Some(12);
+        assert_eq!(cfg.frame_cap()?, 10_800);
+        cfg.max_frames = Some(900);
+        assert_eq!(cfg.frame_cap()?, 900);
+        cfg.max_game_minutes = Some(61);
+        assert!(cfg.frame_cap().is_err());
+        cfg.max_game_minutes = None;
+        cfg.max_frames = None;
+        cfg.rules = Some(Rules::Tactical);
+        assert_eq!(cfg.frame_cap()?, 4500);
         Ok(())
     }
 }

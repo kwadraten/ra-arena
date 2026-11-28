@@ -44,7 +44,8 @@ internal static class TraceSelfTest
         var timing = new TimingSettings("lockstep", 1000, null, 2000, false);
         using var trace = new BotTrace(root, 0, round);
         using var bot = await BotSession.StartAsync(prepared, cfg.WorkerMemoryMb, CancellationToken.None, diagnostics: true);
-        trace.Header(round, prepared, bot.ProtocolVersion, cfg, timing, "vera20k", "lockstep", "TEST.MAP", 1, 22);
+        trace.Header(round, prepared, bot.ProtocolVersion, cfg, MatchLimits.Resolve(cfg, VeraBackend.LogicFps, null),
+            timing, "vera20k", "lockstep", "TEST.MAP", 1, VeraBackend.TickMs);
         string path = Path.Combine(root, trace.RelativePath);
         byte[]? firstObservation = null;
         for (int n = 0; n < 2; n++)

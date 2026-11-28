@@ -9,9 +9,11 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     Func<ProcessStartInfo>? testHost = null) : IEngineBackend
 {
     internal const int TickMs = 22;
+    internal const int LogicFps = 1000 / TickMs; // Host MatchConfig::hz(): the integer replay clock.
     private string? _mapSnapshot;
     private bool _orderReceipts;
     public string Engine => "vera20k";
+    public MatchLimits Limits(ArenaConfig cfg) => MatchLimits.Resolve(cfg, LogicFps, null);
     public string TraceMap => Path.GetFileName(map);
     public string EffectiveTiming(string requested) => requested;
     public int BotSeats(ArenaConfig cfg) => cfg.Skirmish ? 1 : 2;
@@ -67,7 +69,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         manifest["decisionDeadlineMs"] = timing == "realtime" ? cfg.IntervalFrames * TickMs : null;
     }
 
-    public async Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, Round round, RoundBots bots, string output,
+    public async Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, MatchLimits limits, Round round, RoundBots bots, string output,
         CancellationToken ct)
     {
         string name = $"round-{round.Id}";
@@ -91,7 +93,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             ["tickMs"] = TickMs,
             ["intervalFrames"] = cfg.IntervalFrames,
             ["maxOrdersPerStep"] = cfg.MaxOrdersPerStep,
-            ["maxFrames"] = cfg.MaxFrames,
+            ["maxFrames"] = limits.MaxFrames,
             ["seats"] = round.Bots.Select((bot, i) => new { name = bot, side = (i == 1 ? cfg.NativeAiSide : null) ?? cfg.Side,
                 color = i, startWaypoint = round.Waypoint(cfg, i) }).ToArray(),
         };
@@ -119,12 +121,16 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         {
             using var log = new StreamWriter(InDirectory("engine", ".stderr.log"), append: false);
             var diagnostics = CopyDiagnosticsAsync(process.StandardError, log);
+            using var wall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            wall.CancelAfter(TimeSpan.FromSeconds(limits.MatchSeconds));
+            var metrics = new RoundMetrics();
             try
             {
-                var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, BotSeats(cfg), bots, timing, receipts, () =>
+                var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, limits.MaxFrames,
+                    BotSeats(cfg), bots, metrics, timing, receipts, () =>
                 {
                     if (live is not null) spectator = LaunchViewer(live, output);
-                }, ct);
+                }, wall.Token);
                 if (result.Result.Status == "forfeit" && result.StateHash is null) return result;
                 await process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
                 if (process.ExitCode != 0 || (testHost is null && !File.Exists(replay)))
@@ -133,9 +139,15 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 replayComplete = true;
                 return result;
             }
+            catch (OperationCanceledException) when (wall.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                return metrics.Wrap(new("timeout", null, "VERA matchSeconds reached"),
+                    metrics.Decisions, gameTimeFrames: metrics.Frames.Max());
+            }
             catch (Exception e) when (e is InvalidDataException or IOException or TimeoutException or JsonException)
             {
-                return new RoundMetrics().Wrap(new("invalid", null, $"{e.Message}; see engine/{name}.stderr.log"), 0);
+                return metrics.Wrap(new("invalid", null, $"{e.Message}; see engine/{name}.stderr.log"),
+                    metrics.Decisions, gameTimeFrames: metrics.Frames.Max());
             }
             finally
             {
@@ -182,18 +194,18 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         }
     }
 
-    private static async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg, int seats,
-        RoundBots bots, string timing, bool receipts, Action ready, CancellationToken ct)
+    private static async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg,
+        int maxFrames, int seats, RoundBots bots, RoundMetrics metrics, string timing, bool receipts, Action ready, CancellationToken ct)
     {
         var lines = new WireReader(stdout);
-        var metrics = new RoundMetrics();
         var end = new Phase?[seats];
         var errors = new string?[seats];
-        int seat = 0, tick = 0;
+        int seat = 0;
         int? previousBatchSeat = null;
         bool first = true;
         while (true)
         {
+            int tick = metrics.Decisions;
             using var readTimeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
             readTimeout.CancelAfter(TimeSpan.FromSeconds(first ? cfg.LoadSeconds : 60));
             NativeView view;
@@ -216,14 +228,14 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 {
                     bots.TraceAt(rejected)?.Resolve("rejected", "engine_validation");
                     errors[rejected] = "invalid_action";
-                    return metrics.Wrap(Tournament.BotForfeit(errors)!, tick + (seat == 0 ? 0 : 1));
+                    return Wrap(Tournament.BotForfeit(errors)!, tick + (seat == 0 ? 0 : 1));
                 }
                 previousBatchSeat = null;
-                 if (header.StartsWith("RESULT ", StringComparison.Ordinal))
+                if (header.StartsWith("RESULT ", StringComparison.Ordinal))
                 {
-                    var (result, proof) = ParseResult(header[7..], end, metrics, cfg, seat);
+                    var (result, proof) = ParseResult(header[7..], end, metrics, maxFrames, cfg.Skirmish, seat);
                     if (await bots.DrainAsync(ct) is { } lateFault) result = lateFault;
-                    return metrics.Wrap(result, tick, nativeBrutal: proof is not null) with { NativeAiProof = proof };
+                    return Wrap(result, tick, proof);
                 }
                 if (header != $"VIEW {seat}" || end[seat] is not null)
                     throw new InvalidDataException("Unexpected VERA seat or message");
@@ -243,7 +255,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             {
                 throw new TimeoutException("VERA host stopped responding");
             }
-            if (view.Ack != metrics.Sent[seat] || view.Frame > cfg.MaxFrames || view.Frame < metrics.Frames[seat] ||
+            if (view.Ack != metrics.Sent[seat] || view.Frame > maxFrames || view.Frame < metrics.Frames[seat] ||
                 seat == 1 && view.Frame != metrics.Frames[0])
                 throw new InvalidDataException("VERA frame or acknowledgment mismatch");
             metrics.Frames[seat] = view.Frame;
@@ -252,13 +264,13 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             if (first) { first = false; ready(); }
             if (view.Phase == Phase.Playing)
             {
-                if (end[0] is not null || view.Frame != tick * cfg.IntervalFrames || view.Frame >= cfg.MaxFrames)
+                if (end[0] is not null || view.Frame != tick * cfg.IntervalFrames || view.Frame >= maxFrames)
                     throw new InvalidDataException("Unexpected VERA playing frame");
                 metrics.Observe(seat, view);
                 var decision = await bots.DecideAsync(seat, view, tick, ct, timing == "realtime"
                     ? TimeSpan.FromMilliseconds(cfg.IntervalFrames * TickMs) : null);
                 errors[seat] = decision.Error;
-                if (seat == seats - 1 && Tournament.BotForfeit(errors) is { } fault) return metrics.Wrap(fault, tick + 1);
+                if (seat == seats - 1 && Tournament.BotForfeit(errors) is { } fault) return Wrap(fault, tick + 1);
                 string reply = $"WAIT {seat}";
                 metrics.RecordStep(seat, decision.Orders.Length);
                 if (decision.Orders.Length != 0)
@@ -275,10 +287,10 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     reply = FormattableString.Invariant($"{(view.SdkVersion == 6 ? "BATCH" : "ORDER")} {seat} {metrics.Sent[seat]}\t") +
                         string.Join("\t\t", fields);
                 }
-                await stdin.WriteLineAsync(reply.AsMemory(), ct);
-                await stdin.FlushAsync(ct);
+                await stdin.WriteLineAsync(reply.AsMemory(), ct).WaitAsync(ct);
+                await stdin.FlushAsync(ct).WaitAsync(ct);
                 if (decision.Orders.Length != 0 && bots.TraceAt(seat) is { } submitted) submitted.Submitted = true;
-                if (seat == seats - 1) tick++;
+                if (seat == seats - 1) metrics.Decisions++;
             }
             else
             {
@@ -288,13 +300,17 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             }
             seat = (seat + 1) % seats;
         }
+
+        RoundObservation Wrap(Outcome result, int decisions, NativeAiProof? proof = null) =>
+            metrics.Wrap(result, decisions, proof is not null, metrics.Frames.Max()) with { NativeAiProof = proof };
     }
 
     private sealed record HostResult(string? Status, string? Winner, string? Reason, int Frames, int[]? OrdersSent,
         string? StateHash, string? RulesHash, string? MapHash, NativeAiProof? NativeAiProof,
         Dictionary<int, int>[]? OrdersPerStep);
 
-    private static (Outcome, NativeAiProof?) ParseResult(string json, Phase?[] end, RoundMetrics metrics, ArenaConfig cfg, int seat)
+    private static (Outcome, NativeAiProof?) ParseResult(string json, Phase?[] end, RoundMetrics metrics,
+        int maxFrames, bool skirmish, int seat)
     {
         var result = JsonSerializer.Deserialize<HostResult>(json, Program.Json);
         Phase?[] expected = result?.Winner switch
@@ -303,12 +319,12 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         };
         if (result is null || seat != 0 || expected.Length == 0 || !end.SequenceEqual(expected.Take(end.Length)) ||
             result.Status is not ("finished" or "timeout") || string.IsNullOrWhiteSpace(result.Reason) ||
-            result.Status == "timeout" && (result.Winner is not null || result.Frames != cfg.MaxFrames) ||
+            result.Status == "timeout" && (result.Winner is not null || result.Frames != maxFrames) ||
             !metrics.Frames.Take(end.Length).All(frame => frame == result.Frames) || result.OrdersSent is null ||
             !result.OrdersSent.SequenceEqual(metrics.Sent) || !ValidHash(result.StateHash) ||
             (result.RulesHash is not null && !ValidHash(result.RulesHash)) || (result.MapHash is not null && !ValidHash(result.MapHash)))
             throw new InvalidDataException("Invalid VERA RESULT or inconsistent terminal views");
-        if (cfg.Skirmish ? result.NativeAiProof is not { NonPassiveHouses: 2, Human: false, Difficulty: "hard", CommandDriven: false }
+        if (skirmish ? result.NativeAiProof is not { NonPassiveHouses: 2, Human: false, Difficulty: "hard", CommandDriven: false }
                          : result.NativeAiProof is not null)
             throw new InvalidDataException("Invalid VERA RESULT native Brutal AI proof");
         if (result.OrdersPerStep is { } histogram && !metrics.MatchesHistogram(histogram))
@@ -334,7 +350,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 if (_start == _end)
                 {
                     _start = 0;
-                    _end = await input.ReadAsync(_chunk.AsMemory(), ct);
+                    _end = await input.ReadAsync(_chunk.AsMemory(), ct).AsTask().WaitAsync(ct);
                     if (_end == 0) throw new InvalidDataException("VERA host closed stdout before RESULT");
                 }
                 int lf = Array.IndexOf(_chunk, '\n', _start, _end - _start);

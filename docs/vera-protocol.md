@@ -17,7 +17,7 @@ cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 - `map` 为零售地图名或文件路径。相对文件路径以配置文件所在目录为准；零售地图可从游戏素材内查找。
 - `seed` 是无符号 32 位种子。`seats` 固定为两项；每项有 `name`、`country`（或 `side`，原版国家索引 0–9）、`color`（0–7）、`startWaypoint`（0–7）。颜色、起点和房屋身份须各自不同。
 - `rules` 为 `full`（默认，开基地、默认 `unitCount: 0`）或 `tactical`（不开基地、默认 `unitCount: 4`）；可用布尔 `bases` 表达同一选择。`shortGame` 默认与基地开关相同，只在开基地时可启用。`startingCredits` 默认 10000，`superweapons` 默认 false。强制关闭 `mcvRedeploy`、`crates`，强制开启 `fogOfWar` 和黑幕。`gameSpeed` 不影响步进。
-- `tickMs` 默认 22（整数 `1000 / 45`），必须能用回放的整数 Hz 表达；`intervalFrames` 默认 16，`maxFrames` 必填。帧锁定默认不等待墙钟，但会等待 stdio 控制器的回复；观战时可另选 `--live-pace realtime`。
+- `tickMs` 默认 22（整数 `1000 / 45`），必须能用回放的整数 Hz 表达；`intervalFrames` 默认 16。`maxGameMinutes`（1–60）按回放 Hz 换算为帧上限，完整模式默认 10 分钟，战术模式默认 4500 帧；显式 `maxFrames` 优先。帧锁定默认不等待墙钟，但会等待 stdio 控制器的回复；观战时可另选 `--live-pace realtime`。直接运行主机不设 Arena 编排器的 `matchSeconds` 墙钟上限。
 - 默认 `--controller stdio`。`idle` 不下单；`scripted` 只部署基地车。双人类席时，一个参数用于两席；指定两次（或逗号分隔）则依次为两席。
 - `nativeAiSide` 可选，仅用于开基地的遭遇战。其国家索引须与第二项 `seats` 的 `country` 一致。第一项仍为人类规则席，第二项是引擎 Hard AI，使用第二项的颜色和出生点，不接受外部控制器。最多指定一个 `--controller`。
 
