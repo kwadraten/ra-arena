@@ -10,11 +10,16 @@ use ra_arena_vera::{
     controllers::Mode,
     replay, run_live_with_receipts,
 };
+use vera20k_core::{
+    assets::asset_manager::{AssetManager, MediaArchiveMode},
+    map::source::{self, LoadedMapSource, TransferMapSource},
+};
 
 const HELP: &str = "\
 ra-arena-vera run --config FILE --replay-out FILE [--ra2-dir DIR] [--controller MODE [--controller MODE]]
     [--live-out FILE_OR_PIPE] [--live-pace realtime] [--order-receipts 0|1]
 ra-arena-vera verify --replay FILE [--ra2-dir DIR]
+ra-arena-vera retail-map --name NAME [--out FILE] [--ra2-dir DIR]
 MODE: stdio (default), idle, scripted. Native AI skirmish accepts only one controller.";
 
 fn main() -> Result<()> {
@@ -38,6 +43,7 @@ fn main() -> Result<()> {
     let mut realtime = false;
     let mut receipt_seat = None;
     let mut retail = None;
+    let mut map_name = None;
     let mut controllers = Vec::new();
     while let Some(flag) = args.next() {
         let value = args
@@ -65,6 +71,8 @@ fn main() -> Result<()> {
                 continue;
             }
             Some("--replay") if verb == "verify" => &mut replay_path,
+            Some("--name") if verb == "retail-map" => &mut map_name,
+            Some("--out") if verb == "retail-map" => &mut out,
             Some("--ra2-dir") => &mut retail,
             Some("--controller") if verb == "run" => {
                 for mode in value
@@ -116,6 +124,29 @@ fn main() -> Result<()> {
             &game_dir(retail)?,
             &replay_path.context("--replay is required")?,
         )?;
+    } else if verb == "retail-map" {
+        let name = map_name.context("--name is required")?;
+        let name = name.to_str().context("map name must be UTF-8")?;
+        ensure!(
+            source::is_logical_name(name) && !name.contains(['/', '\\']),
+            "expected a retail map filename"
+        );
+        let retail = game_dir(retail)?;
+        let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL)?;
+        let map = source::map_source_identity(&retail, name, &assets)?;
+        ensure!(
+            matches!(&map, LoadedMapSource::Mix { .. }),
+            "{name} must come from the retail MIX, not a loose override"
+        );
+        if let Some(path) = out {
+            let TransferMapSource::Memory(bytes) =
+                source::prepare_transfer_map_source(&map, &assets)?
+            else {
+                bail!("{name} did not resolve to a MIX entry");
+            };
+            std::fs::File::create_new(path)?.write_all(&bytes)?;
+        }
+        println!("{}", serde_json::to_string(&map)?);
     } else {
         bail!("{HELP}");
     }

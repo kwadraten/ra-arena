@@ -85,8 +85,8 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
     options.starting_credits = cfg.starting_credits;
     options.short_game = cfg.short_game.unwrap_or(cfg.full());
     options.super_weapons = cfg.superweapons;
-    options.mcv_redeploy = false;
-    options.fog_of_war = true;
+    options.mcv_redeploy = cfg.full() && cfg.mcv_redeploy.unwrap_or(false);
+    options.fog_of_war = cfg.fog_of_war.unwrap_or(true);
     options.shroud = true;
     options.crates = false;
     options.ally_change_allowed = false;

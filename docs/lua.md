@@ -23,7 +23,34 @@ VERA 的 `headless` 只启动主机；`spectate` 以实时速度生成 `live/rou
 
 ### 对局配置与时长
 
-`rules: "full"` 开基地；`unitCount: 0` 表示没有额外起始部队。`rules: "tactical"` 不开基地，默认四个起始单位。VERA 默认使用 `XMP02T2.MAP`；`veraMap` 可填零售图名或配置文件相对路径，`--map` 可填零售图名或当前目录相对路径，优先于 `veraMap`。文件地图会快照到输出根目录供复验/观战使用；换图时可一并调整 `waypoints`、`rally`。
+`rules: "full"` 开基地；`unitCount: 0` 表示没有额外起始部队。`rules: "tactical"` 不开基地，默认四个起始单位。VERA 未选图时仍用 `XMP02T2.MAP`。
+
+### 内置地图别名
+
+两个后端都支持 `--map ice|b2|plot` 或配置中的 `"map": "ice"` 等写法，不区分大小写。优先级为 `--map` > `map` > `veraMap`；`veraMap` 在 CnCNet 上仅接受下表的别名。也可直接指定地图文件（命令行相对于当前目录，配置项相对于配置文件）；VERA 另外接受零售图文件名。显式设置的 `waypoints`、`rally` 优先于地图默认值。出生点编号从 0 开始，坐标为 YR 逻辑格 `(X,Y)`。
+
+| 别名 | 地图 / 文件 | `[Map] Size`（可玩 `LocalSize`） | 默认 1v1 出生点 | 默认集结点 |
+| --- | --- | --- | --- | --- |
+| `ice` | 冰天雪地 / Heck Freezes Over, `XMP32S8.MAP` | 90×110（84×90） | 0 `(39,82)` 对 6 `(146,76)`（原图 8 个点） | `(100,100)` |
+| `b2` | 正式锦标赛地图 B / Official Tournament Map B, `XTN04T2.MAP` | 85×92（81×80） | 0 `(89,124)` 对 1 `(93,58)` | `(88,88)` |
+| `plot` | 每人一小块地（`YiKuaiDi.yrm` 版本） | 50×54（42×48） | 0 `(32,54)` 对 4 `(68,47)`（原图 8 个点） | `(52,52)` |
+
+`ice`、`b2` 无需另找地图：VERA 直接从授权素材加载；CnCNet 用同一个 `ra-arena-vera` 程序从已 staging 的 `multimd.mix` 读取并将原字节写入每席 `spawnmap.ini`（可用 `--vera-host FILE` 指定解包程序）。两个后端均记录 SHA-256。若想手动导出，例如审核地图，可执行 `target/release/ra-arena-vera retail-map --name XTN04T2.MAP --out runtime/b2.map`。本机 `langmd.mix/MISSIONSMD.PKT` 中 `[XMP32S8]` 的 `DESC:MP32S8` 在 `RA2MD.CSF` 中为「冰天雪地（2-8）」；标准战 `[XTN04T2]` 的 `NAME:TOURNEY5` 为「正式錦標賽地圖 B（2）」，[社区攻略](https://www.uc129.com/zhanshu/1.006/21180.html)称它为 B2，不是 Lake Blitzen 或巨富模式的 `XTN04MW`。
+
+`plot` 不是零售图，地图字节不随仓库分发。请从[玩慈利网的「红警一小块地地图.zip」](https://www.wancili.com/thread-78990-1-1.html)解出 `YiKuaiDi.yrm` 保存为 `runtime/maps/YiKuaiDi.yrm`；目录可自行建立。别名校验 SHA-256 `e5b375fd96078566ca689e3327f6419cbe2968637447531ee3089320803f4821`，不认同帖的「有矿」版及其他同名改图。想测试其他版本请直接指定文件并自行配置规则。
+
+此版没有触发器。`[GACNST]`、`[NACNST]`、`[YACNST]` 设 `SpySat=yes`、`Radar=yes`；基地车初始为收起状态，只有本地视野，展开为建造厂后本席揭开地图，最后一个有效卫星来源消失时重置本席黑幕。原图的 `[SpecialFlags] FogOfWar=no` 不是全图开关；`plot` 别名在双方启动配置也默认关闭灰雾（黑幕仍启用）。请在 `rules: "full"` 下体验此机制；战术模式没有初始基地车，完整模式默认启用 `mcvRedeploy`。Lua 的 `sell` 是出售，不是收基地车的命令。无灰雾时，可见的远处目标正常出现在 API 里；仍然禁止隔着黑幕、敌方裂缝发生器或隐形机制取目标。
+
+在此版地图的 0 / 4 号点实测，VERA 和原版 YR 的两席均从 121 个可见逻辑格变为 3,735 个；展开后双方可见远处敌方建造厂。VERA 回归测试通过原生模拟的收基地车事件验证本席失去敌方目标且无法继续下令攻击，另一席仍为 3,735 格；原版 CnCNet 桥实测用出售移除建造厂（跌至约 205 格），没有把出售当成收车。冰天雪地的原始出生点在两个后端都可启动；VERA 可能需要先移动基地车再展开，不能保证开局原地可部署。
+
+对局示例：[冰天雪地](../examples/maps/ice-iron-vs-brutal.json)、[B2](../examples/maps/b2-iron-vs-brutal.json)、[每人一小块地](../examples/maps/plot-iron-vs-brutal.json)。例如：
+
+```powershell
+dotnet run --project dotnet/Arena -c Release -- run --config examples/maps/b2-iron-vs-brutal.json --out runs/b2-vera
+dotnet run --project dotnet/Arena -c Release -- run --engine cncnet --config examples/maps/b2-iron-vs-brutal.json --out runs/b2-yr
+```
+
+配置好零售路径后可运行 `cargo test --release -p ra-arena-vera --test retail catalog_retail_maps -- --ignored`；放入上述社区图后再运行 `cargo test --release -p ra-arena-vera --test retail plot_spy_sat -- --ignored`。
 
 完整模式默认一局最多约 10 分钟游戏时间：`maxGameMinutes`（整数 1–60）乘以 60 再乘逻辑帧率。战术模式缺省保留 4500 帧；也可显式设置分钟数。旧配置的 `maxFrames`（30–216000）仍有效，两者都填时以 `maxFrames` 为准，两个值仍须各自合法。
 

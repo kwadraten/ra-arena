@@ -19,6 +19,7 @@ internal static class SelfTest
     public static async Task RunAsync()
     {
         CheckMatchLimits();
+        CheckMapCatalog();
         var view = Snapshot();
         var bot = view.Filter(8, [20, 23], new());
         Require(bot.Units.Single().Id == "u1" && bot.Units[0].Type == "MTNK" &&
@@ -563,6 +564,27 @@ internal static class SelfTest
         Console.Write("RESULT {\"status\":\"finished\",\"winner\":\"" + winner + "\",\"reason\":\"VERA victory\",\"frames\":2," +
                       "\"ordersSent\":[" + ack + ",0],\"stateHash\":\"0123456789abcdef\",\"rulesHash\":\"1111111111111111\"}\n");
         return 0;
+    }
+
+    private static void CheckMapCatalog()
+    {
+        var options = new RunOptions("cncnet", "headless", null, null, null, null, null, null, ".",
+            new("lockstep", 400, null, 400, false));
+        var plot = options.MapDefaults(new() { VeraMap = "pLoT", Rules = "full" });
+        Require(plot.Waypoints.SequenceEqual(new[] { 0, 4 }) && plot.Rally.SequenceEqual(new[] { 52, 52 }) &&
+                plot.McvRedeploy == true && plot.FogOfWar == false, "legacy map key selects catalog alias on CnCNet");
+        var ice = (options with { Engine = "vera", Map = "ICE" }).MapDefaults(new()
+            { Map = "plot", Waypoints = [1, 5], Rally = [62, 78], McvRedeploy = false });
+        Require(ice.Waypoints.SequenceEqual(new[] { 1, 5 }) && ice.Rally.SequenceEqual(new[] { 62, 78 }) &&
+                ice.McvRedeploy == false && ice.FogOfWar is null, "CLI alias overrides config and preserves explicit coordinates");
+        Require(MapCatalog.Find("B2")?.Filename == "XTN04T2.MAP" && MapCatalog.Find("./b2") is null &&
+                MapCatalog.Find("unknown") is null, "exact, case-insensitive alias lookup");
+        var fromConfig = options.MapDefaults(new() { Map = "ice", VeraMap = "plot" });
+        Require(fromConfig.Waypoints.SequenceEqual(new[] { 0, 6 }) && fromConfig.Rally.SequenceEqual(new[] { 100, 100 }),
+            "portable map key precedes legacy VERA key");
+        var spawn = Assets.SpawnText(plot, new(1, 1, 1, ["one", "two"]), [1, 2], 0);
+        Require(spawn.Contains("FogOfWar=No") && spawn.Contains("MCVRedeploy=Yes") && spawn.Contains("Multi2=4"),
+            "plot defaults reach the original engine launch settings");
     }
 
     private static void CheckMatchLimits()

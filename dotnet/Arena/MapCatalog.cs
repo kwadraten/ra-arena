@@ -1,0 +1,73 @@
+using System.Diagnostics;
+using System.Text.Json;
+
+namespace RaArena;
+
+internal sealed record MapCatalog(string Alias, string Filename, int[] Starts, int[] Rally,
+    string? CommunitySha256 = null)
+{
+    private static readonly MapCatalog[] Maps = [
+        new("ice", "XMP32S8.MAP", [0, 6], [100, 100]),
+        new("b2", "XTN04T2.MAP", [0, 1], [88, 88]),
+        new("plot", "YiKuaiDi.yrm", [0, 4], [52, 52],
+            "e5b375fd96078566ca689e3327f6419cbe2968637447531ee3089320803f4821"),
+    ];
+
+    public bool IsRetail => CommunitySha256 is null;
+
+    public static MapCatalog? Find(string? name) => Maps.FirstOrDefault(map =>
+        map.Alias.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    public string CommunityPath(string root)
+    {
+        string path = Path.Combine(root, "runtime", "maps", Filename);
+        if (!File.Exists(path))
+            throw new ArgumentException($"Map '{Alias}' needs {path}. See docs/lua.md for the exact community map.");
+        if (!Assets.FileHash(path).Equals(CommunitySha256, StringComparison.Ordinal))
+            throw new ArgumentException($"Map '{Alias}' expected SHA-256 {CommunitySha256}: {path}. Use --map FILE for another variant.");
+        return path;
+    }
+
+    public ArenaConfig Defaults(ArenaConfig config) => config with
+    {
+        Waypoints = config.ExplicitWaypoints ?? (int[])Starts.Clone(),
+        Rally = config.ExplicitRally ?? (int[])Rally.Clone(),
+        McvRedeploy = config.McvRedeploy ?? (IsRetail ? null : true),
+        FogOfWar = config.FogOfWar ?? (IsRetail ? null : false),
+    };
+}
+
+// Use the VERA core's MIX implementation (including encrypted indexes), not a
+// separate decoder that can drift from the loader's choice of archive entry.
+internal static class RetailMap
+{
+    public static async Task<string> ResolveAsync(string host, string game, string name, string? output,
+        CancellationToken ct)
+    {
+        var info = VeraBackend.StartInfo(host, "retail-map", "--name", name, "--ra2-dir", game);
+        info.RedirectStandardError = true;
+        if (output is not null)
+        {
+            info.ArgumentList.Add("--out");
+            info.ArgumentList.Add(output);
+        }
+        using var process = Process.Start(info) ?? throw new InvalidOperationException("VERA map reader did not start");
+        var stdout = process.StandardOutput.ReadToEndAsync(ct);
+        var stderr = process.StandardError.ReadToEndAsync(ct);
+        try
+        {
+            await process.WaitForExitAsync(ct);
+            if (process.ExitCode != 0)
+                throw new ArgumentException($"Could not read retail map {name}: {(await stderr).Trim()}");
+            using var json = JsonDocument.Parse(await stdout);
+            string? hash = json.RootElement.GetProperty("source_sha256").GetString();
+            if (hash is null || hash.Length != 64 || !hash.All(char.IsAsciiHexDigit))
+                throw new InvalidDataException("Invalid retail map SHA-256 from VERA map reader");
+            return hash;
+        }
+        finally
+        {
+            VeraBackend.Stop(process);
+        }
+    }
+}

@@ -29,6 +29,8 @@
 | 10 | `src/sim/production/{mod,factory}.rs`: `FactoryView::pause_reason` | 只读返回手动、自动、缺钱或完成 | 可：通用暂停原因 |
 | 11 | `src/sim/world/world_commands.rs`、`src/sim/world/world_commands/wall_sale.rs` | Arena 批量执行时重查普通指令执行者、对象警戒、集结点、主工厂、断电、存档目标、碉堡、围墙和炸弹的当前归属 | 否：比赛规则 |
 
+地图 `plot` 不需要新增 vendored 补丁：`src/rules/object_type/reader.rs` 已读取 `SpySat`，`src/sim/world/sim_frame_upkeep.rs` 的 `assess_house_spy_sat` 已处理卫星启停、揭图和重置本席黑幕。Arena 只在自己的 host 投影（`engines/vera/host/src/contacts.rs`、`actions.rs`、`view.rs`）按会话 `FogOfWar` 选择当前视线或已揭开格；敌方裂缝、隐形与无效对象过滤保持有效，不改模拟状态。
+
 ## 完整文件清单
 
 上游 squash `70cff94f5` 的根树与导入提交的 `31bb6841c:third_party/vera20k` 完全相同。用 `git diff --name-only 31bb6841c -- third_party/vera20k` 核对从导入到当前工作树的补丁，再用 `git ls-files --others --exclude-standard -- third_party/vera20k` 检查未跟踪文件。直接用 `70cff94f5` 加路径过滤会把整棵子树误算为新增。下列路径均相对于 `third_party/vera20k`：

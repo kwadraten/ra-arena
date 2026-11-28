@@ -6,7 +6,7 @@ using System.Text.Json;
 namespace RaArena;
 
 internal sealed class VeraBackend(string map, string game, string host, string? viewer, string mode, string timing,
-    Func<ProcessStartInfo>? testHost = null) : IEngineBackend
+    Func<ProcessStartInfo>? testHost = null, MapCatalog? catalog = null) : IEngineBackend
 {
     internal const int TickMs = 22;
     internal const int LogicFps = 1000 / TickMs; // Host MatchConfig::hz(): the integer replay clock.
@@ -18,24 +18,32 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     public string EffectiveTiming(string requested) => requested;
     public int BotSeats(ArenaConfig cfg) => cfg.Skirmish ? 1 : 2;
 
-    public static VeraBackend Create(RunOptions options, ArenaConfig cfg, string root, string? configPath)
+    internal static string RequireHost(string? overridePath, string root)
     {
-        string host = Executable(options.VeraHost, root, "release", "ra-arena-vera");
+        string host = Executable(overridePath, root, "release", "ra-arena-vera");
         if (!File.Exists(host))
             throw new ArgumentException($"VERA host not found: {host}. Run cargo build --release --locked -p ra-arena-vera, or pass --vera-host FILE.");
+        return host;
+    }
+
+    public static VeraBackend Create(RunOptions options, string root, string map, string basePath, MapCatalog? catalog)
+    {
+        string host = RequireHost(options.VeraHost, root);
         string? viewer = options.Mode == "spectate"
             ? Executable(options.VeraViewer, root, "fast", "ra-arena-viewer") : null;
-        string basePath = options.Map is null && configPath is not null
-            ? Path.GetDirectoryName(Path.GetFullPath(configPath))! : Directory.GetCurrentDirectory();
-        string map = options.Map ?? cfg.VeraMap;
         if (string.IsNullOrWhiteSpace(map)) throw new ArgumentException("Specify a VERA map name or file");
-        string candidate = Path.GetFullPath(map, basePath);
-        if (Path.IsPathRooted(map) || map.Contains('/') || map.Contains('\\') || File.Exists(candidate))
+        if (catalog is not null)
+            map = catalog.IsRetail ? catalog.Filename : catalog.CommunityPath(root);
+        else
         {
-            if (!File.Exists(candidate)) throw new ArgumentException($"VERA map file not found: {candidate}");
-            map = candidate;
+            string candidate = Path.GetFullPath(map, basePath);
+            if (Path.IsPathRooted(map) || map.Contains('/') || map.Contains('\\') || File.Exists(candidate))
+            {
+                if (!File.Exists(candidate)) throw new ArgumentException($"VERA map file not found: {candidate}");
+                map = candidate;
+            }
         }
-        return new(map, GameDir.Resolve(options.Game, root), host, viewer, options.Mode, options.Timing.Mode);
+        return new(map, GameDir.Resolve(options.Game, root), host, viewer, options.Mode, options.Timing.Mode, catalog: catalog);
     }
 
     private static string Executable(string? path, string root, string profile, string name) => path is not null
@@ -51,6 +59,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         _orderReceipts = hostVersion?.Contains("order-receipts", StringComparison.Ordinal) == true;
         manifest["viewerVersion"] = viewer is not null ? await VersionAsync(viewer, ct) : null;
         manifest["map"] = map;
+        if (catalog is not null) manifest["mapAlias"] = catalog.Alias;
+        if (catalog is { IsRetail: true })
+            manifest["mapSha256"] = await RetailMap.ResolveAsync(host, game, map, null, ct);
         if (Path.IsPathRooted(map))
         {
             // Both the verifier and follower can resolve loose maps one directory above the replay.
@@ -62,6 +73,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             _mapSnapshot = Path.Combine(output, name);
             File.Copy(map, _mapSnapshot);
             manifest["mapSha256"] = Assets.FileHash(_mapSnapshot);
+            if (catalog is not null && !Equals(manifest["mapSha256"], catalog.CommunitySha256))
+                throw new InvalidDataException("Community map changed while preparing the match");
         }
         manifest["tickMs"] = TickMs;
         manifest["maxOrdersPerStep"] = cfg.MaxOrdersPerStep;
@@ -99,6 +112,10 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         };
         if (cfg.NativeAiSide is { } nativeAiSide)
             doc["nativeAiSide"] = nativeAiSide;
+        if (cfg.McvRedeploy is { } redeploy)
+            doc["mcvRedeploy"] = redeploy;
+        if (cfg.FogOfWar is { } fog)
+            doc["fogOfWar"] = fog;
         Assets.WriteJson(config, doc);
         ProcessStartInfo info = StartInfo(host, "run", "--config", config, "--ra2-dir", game,
             "--replay-out", replay, "--controller", "stdio");
@@ -410,7 +427,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         catch (IOException) { }
     }
 
-    private static void Stop(Process process)
+    internal static void Stop(Process process)
     {
         try { if (!process.HasExited) process.Kill(entireProcessTree: true); process.WaitForExit(2000); }
         catch (Exception e) when (e is Win32Exception or InvalidOperationException) { }

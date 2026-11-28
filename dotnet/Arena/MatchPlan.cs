@@ -5,6 +5,7 @@ namespace RaArena;
 internal sealed record ArenaConfig
 {
     private int? _unitCount;
+    private int[]? _waypoints, _rally;
 
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, JsonElement>? Bots { get; init; }
@@ -14,10 +15,15 @@ internal sealed record ArenaConfig
     public int Seed { get; init; } = 61077;
     public int? ScenarioSeed { get; init; }
     public int Repeats { get; init; } = 1;
-    public int[] Waypoints { get; init; } = [0, 1];
-    public int[] Rally { get; init; } = [93, 106];
+    public int[] Waypoints { get => _waypoints ?? [0, 1]; init => _waypoints = value ?? throw new ArgumentException("waypoints must not be null"); }
+    public int[] Rally { get => _rally ?? [93, 106]; init => _rally = value ?? throw new ArgumentException("rally must not be null"); }
+    internal int[]? ExplicitWaypoints => _waypoints;
+    internal int[]? ExplicitRally => _rally;
     public string Rules { get; init; } = "tactical";
+    public string? Map { get; init; }
     public string VeraMap { get; init; } = "XMP02T2.MAP";
+    public bool? McvRedeploy { get; init; }
+    public bool? FogOfWar { get; init; }
     public int Side { get; init; }
     public int? NativeAiSide { get; init; }
     public int UnitCount { get => _unitCount ?? (FullGame ? 0 : 4); init => _unitCount = value; }

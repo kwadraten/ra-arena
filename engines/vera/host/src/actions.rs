@@ -406,8 +406,7 @@ impl<'a> Checks<'a> {
     }
 
     pub fn visible_cell(&self, (x, y): Cell) -> bool {
-        self.sim.fog().is_cell_visible(self.owner, x, y)
-            && !self.sim.fog().arena_cell_has_hostile_gap(self.owner, x, y)
+        crate::contacts::visible_ground(self.sim, self.owner, x, y)
             && self.playfield(x.into(), y.into())
     }
 

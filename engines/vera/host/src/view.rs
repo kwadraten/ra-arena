@@ -235,7 +235,7 @@ impl<'a> Projection<'a> {
                     &[Budget::Contact],
                     format_args!("{row}\t{id}\t{x}\t{y}\t{category}\t{code}\t{health}\n"),
                 ) {
-                    debug_assert!(checks.sim.fog().is_cell_visible(checks.owner, x, y));
+                    debug_assert!(checks.visible_cell((x, y)));
                     self.view.contacts.insert(id);
                     if relation == Relation::Enemy {
                         self.view.enemies.push(Object {

@@ -218,7 +218,7 @@ internal static class Assets
         UnitCount={cfg.UnitCount}
         Bases={(cfg.FullGame ? "Yes" : "No")}
         ShortGame={(cfg.FullGame ? "Yes" : "No")}
-        FogOfWar=Yes
+        FogOfWar={(cfg.FogOfWar != false ? "Yes" : "No")}
         DefeatedBecomesObserver=No
         CoachMode=No
         DisableChat=Yes
@@ -226,7 +226,7 @@ internal static class Assets
         AlliesAllowed=No
         Crates=No
         Superweapons={(cfg.FullGame && cfg.Superweapons ? "Yes" : "No")}
-        MCVRedeploy=No
+        MCVRedeploy={(cfg.FullGame && cfg.McvRedeploy == true ? "Yes" : "No")}
         Protocol=2
         FrameSendRate=4
         WriteStatistics=Yes

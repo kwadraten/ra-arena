@@ -56,8 +56,9 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
         string? host = opts.Optional("vera-host"), viewer = opts.Optional("vera-viewer"), map = opts.Optional("map");
         if (engine == "vera" && (runtime is not null || bridge is not null))
             throw new ArgumentException("--runtime and --bridge require --engine cncnet");
-        if (engine == "cncnet" && (host is not null || viewer is not null || game is not null))
-            throw new ArgumentException("--vera-host, --vera-viewer and run --game require --engine vera");
+        if (engine == "cncnet" && (viewer is not null || game is not null ||
+            host is not null && MapCatalog.Find(map ?? cfg.Map ?? cfg.VeraMap) is not { IsRetail: true }))
+            throw new ArgumentException("--vera-viewer and run --game require VERA; CnCNet uses --vera-host only for retail map aliases");
         string trace = opts.Optional("trace") ?? cfg.Trace;
         if (trace is not ("own" or "none")) throw new ArgumentException("--trace must be own or none");
         var result = new RunOptions(engine, mode, runtime, bridge, map, game, host, viewer,
@@ -67,11 +68,26 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
         return result;
     }
 
-    public IEngineBackend CreateBackend(ArenaConfig cfg, string root, string? configPath) => Engine == "cncnet"
-        ? new CncnetBackend(Mode, Path.GetFullPath(Runtime ?? "runtime/yr"),
-            Path.GetFullPath(Bridge ?? "runtime/native/ArenaBridge.dll"),
-            Path.GetFullPath(Map ?? (cfg.FullGame ? "runtime/reference-map.dat" : "runtime/native-duel.dat")))
-        : VeraBackend.Create(this, cfg, root, configPath);
+    private string? MapChoice(ArenaConfig cfg) => Map ?? cfg.Map ??
+        (Engine == "vera" || MapCatalog.Find(cfg.VeraMap) is not null ? cfg.VeraMap : null);
+
+    internal ArenaConfig MapDefaults(ArenaConfig cfg) => MapCatalog.Find(MapChoice(cfg))?.Defaults(cfg) ?? cfg;
+
+    public IEngineBackend CreateBackend(ArenaConfig cfg, string root, string? configPath)
+    {
+        string? name = MapChoice(cfg);
+        var entry = MapCatalog.Find(name);
+        string basePath = Map is null && configPath is not null
+            ? Path.GetDirectoryName(Path.GetFullPath(configPath))! : Directory.GetCurrentDirectory();
+        if (Engine == "vera")
+            return VeraBackend.Create(this, root, name!, basePath, entry);
+        string runtime = Path.GetFullPath(Runtime ?? "runtime/yr");
+        string path = entry is { IsRetail: true } ? entry.Filename
+            : entry?.CommunityPath(root) ?? (name is not null ? Path.GetFullPath(name, basePath)
+                : Path.GetFullPath(cfg.FullGame ? "runtime/reference-map.dat" : "runtime/native-duel.dat"));
+        return new CncnetBackend(Mode, runtime, Path.GetFullPath(Bridge ?? "runtime/native/ArenaBridge.dll"), path,
+            entry is { IsRetail: true } ? VeraBackend.RequireHost(VeraHost, root) : null, entry);
+    }
 
     public static string ProjectRoot()
     {

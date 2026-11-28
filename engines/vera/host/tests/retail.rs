@@ -34,6 +34,28 @@ fn skirmish() -> MatchConfig {
     .unwrap()
 }
 
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn catalog_retail_maps_load_from_multimd_with_default_starts() {
+    use vera20k_core::map::source::LoadedMapSource;
+    let dir = game_dir(None).unwrap();
+    for (file, right, starts) in [
+        ("XMP32S8.MAP", 6, [(39, 82), (146, 76)]),
+        ("XTN04T2.MAP", 1, [(89, 124), (93, 58)]),
+    ] {
+        let mut cfg = skirmish();
+        cfg.map = file.to_owned();
+        cfg.seats[1].start_waypoint = right;
+        let game = launch(&dir, &cfg).unwrap();
+        assert_eq!(game.starts, starts);
+        assert!(
+            matches!(&game.scene.source, LoadedMapSource::Mix { logical_name, source_archive, .. }
+            if logical_name.eq_ignore_ascii_case(file) && source_archive.eq_ignore_ascii_case("multimd.mix"))
+        );
+        ra_arena_vera::launch::prove_native_ai(game.scene.sim(), game.owners).unwrap();
+    }
+}
+
 // P5b retail fixtures: stock assets and effects; setup objects are placed
 // directly. No test-only rules unless explicitly supplied through fixture_map.
 mod extended {
@@ -128,6 +150,157 @@ mod extended {
         let result = launch(&dir, cfg);
         fs::remove_file(path).unwrap();
         result.unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets and runtime/maps/YiKuaiDi.yrm (see docs/lua.md)"]
+    fn plot_spy_sat_controls_each_seats_terrain_contacts_and_target_orders() {
+        let mut cfg = skirmish();
+        cfg.map = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../runtime/maps/YiKuaiDi.yrm")
+            .canonicalize()
+            .expect("install the documented plot map")
+            .to_str()
+            .unwrap()
+            .to_owned();
+        cfg.native_ai_side = None;
+        cfg.seats[1].start_waypoint = 4;
+        cfg.fog_of_war = Some(false);
+        cfg.mcv_redeploy = Some(true);
+        cfg.short_game = Some(false);
+        let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+        let [left, right] = game.owners;
+        assert_eq!(game.starts, [(32, 54), (68, 47)]);
+        assert_eq!(
+            game.scene.source.physical_identity().unwrap().1,
+            "e5b375fd96078566ca689e3327f6419cbe2968637447531ee3089320803f4821"
+        );
+        let rt = &mut game.scene.runtime;
+        let counts = |rt: &SimRuntime, owner| {
+            let checks = Checks {
+                sim: &rt.simulation,
+                rules: &rt.resources.rules,
+                owner,
+            };
+            let view = observe(&checks, 0);
+            (
+                view.tsv.lines().filter(|r| r.starts_with("t\t")).count(),
+                view.enemies.len(),
+            )
+        };
+        assert_eq!(counts(rt, left), (121, 0));
+        assert_eq!(counts(rt, right), (121, 0));
+        for owner in [left, right] {
+            let mcv = observe(
+                &Checks {
+                    sim: &rt.simulation,
+                    rules: &rt.resources.rules,
+                    owner,
+                },
+                0,
+            )
+            .own
+            .iter()
+            .find(|e| e.code == "AMCV")
+            .unwrap()
+            .id;
+            issue(
+                rt,
+                &cfg,
+                owner,
+                Order::actor(Kind::Deploy, mcv, 0, 0),
+                Extensions::default(),
+            );
+        }
+        wait(
+            rt,
+            &cfg,
+            120,
+            "both construction yards activate SpySat",
+            |sim| {
+                [left, right]
+                    .into_iter()
+                    .all(|owner| sim.houses()[&owner].spy_sat_active())
+            },
+        );
+        let open = 3735; // YR bridge count on this exact map, including both half-cells per tile.
+        assert_eq!(counts(rt, left), (open, 1));
+        assert_eq!(counts(rt, right), (open, 1));
+        let yards: Vec<_> = [left, right]
+            .into_iter()
+            .map(|owner| {
+                observe(
+                    &Checks {
+                        sim: &rt.simulation,
+                        rules: &rt.resources.rules,
+                        owner,
+                    },
+                    0,
+                )
+                .own
+                .iter()
+                .find(|e| e.code == "GACNST")
+                .unwrap()
+                .id
+            })
+            .collect();
+        let infantry = rt
+            .simulation
+            .spawn_object_with_map_overlays("E1", left, 30, 55, 0, &rt.resources.rules)
+            .unwrap();
+        let attack = Order::actor(Kind::Attack, infantry, yards[1], 0);
+        let order_visible = |rt: &SimRuntime| {
+            let checks = Checks {
+                sim: &rt.simulation,
+                rules: &rt.resources.rules,
+                owner: left,
+            };
+            observe(&checks, 0).contacts.contains(&yards[1]) && checks.validate(&attack).is_some()
+        };
+        assert!(
+            order_visible(rt),
+            "revealed enemy yard should accept a legal distant attack"
+        );
+        for _ in 0..90 {
+            advance(rt, &cfg, &[]);
+        }
+        // Use the same engine undeploy receiver as a human with MCVRedeploy;
+        // the public Arena `sell` order deliberately doesn't mean repack.
+        let tick = rt.simulation.session().tick() + 1;
+        let envelope = CommandEnvelope::new(
+            left,
+            tick,
+            Command::UndeployBuilding {
+                entity_id: yards[0],
+            },
+        );
+        assert!(advance(rt, &cfg, &[envelope]).tick.executed_commands > 0);
+        wait(
+            rt,
+            &cfg,
+            120,
+            "packing last SpySat yard resets only its owner's shroud",
+            |sim| !sim.houses()[&left].spy_sat_active(),
+        );
+        assert!(counts(rt, left).0 < 500);
+        assert_eq!(counts(rt, left).1, 0);
+        assert!(!order_visible(rt));
+        assert!(
+            Checks {
+                sim: &rt.simulation,
+                rules: &rt.resources.rules,
+                owner: left
+            }
+            .validate(&attack)
+            .is_none()
+        );
+        assert_eq!(counts(rt, right).0, open);
+        wait(rt, &cfg, 120, "repacked MCV enters play", |sim| {
+            sim.entities()
+                .values()
+                .any(|e| e.owner() == left && sim.resolve(e.type_ref()) == "AMCV")
+        });
+        assert!(counts(rt, left).0 < 500);
     }
 
     #[test]

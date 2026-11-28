@@ -48,6 +48,27 @@ pub fn category(e: &GameEntity, ty: &ObjectType) -> &'static str {
     }
 }
 
+pub(crate) fn visible_ground(sim: &Simulation, viewer: InternedId, x: u16, y: u16) -> bool {
+    // The engine can reveal a defeated house's map for post-defeat viewing.
+    // Arena never grants that observer view to a bot during the outcome delay.
+    if sim
+        .houses()
+        .get(&viewer)
+        .is_none_or(|h| h.is_defeated() || h.has_lost())
+    {
+        return false;
+    }
+    let fog = sim.fog();
+    // With legacy fog disabled, YR shows explored cells; shroud and hostile
+    // gaps still hide them. Full-map reveal (e.g. SpySat) is not current sight.
+    let lit = if sim.session().game_options().fog_of_war {
+        fog.is_cell_visible(viewer, x, y)
+    } else {
+        fog.is_cell_revealed(viewer, x, y)
+    };
+    lit && !fog.arena_cell_has_hostile_gap(viewer, x, y)
+}
+
 pub fn visible_contact(
     sim: &Simulation,
     rules: &RuleSet,
@@ -69,8 +90,7 @@ pub fn visible_contact(
     let (x, y) = (e.position.rx(), e.position.ry());
     let fog = sim.fog();
     if !in_wire_bounds(x.into(), y.into())
-        || !fog.is_cell_visible(viewer, x, y)
-        || fog.arena_cell_has_hostile_gap(viewer, x, y)
+        || !visible_ground(sim, viewer, x, y)
         || fog.is_object_fogged(viewer, id)
         || !sim.effective_shared_cell_dummy().detached(|| {
             cell_is_in_playfield_height_aware(

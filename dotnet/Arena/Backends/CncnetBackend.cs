@@ -4,7 +4,8 @@ using static RaArena.Tournament;
 
 namespace RaArena;
 
-internal sealed class CncnetBackend(string mode, string runtime, string bridge, string mapPath) : IEngineBackend
+internal sealed class CncnetBackend(string mode, string runtime, string bridge, string mapPath,
+    string? mapReader = null, MapCatalog? catalog = null) : IEngineBackend
 {
     private IDisposable? _desktop;
     private string? _hidden, _visible;
@@ -25,7 +26,7 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
     public string EffectiveTiming(string requested) => "realtime";
     public int BotSeats(ArenaConfig cfg) => cfg.Skirmish ? 1 : 2;
 
-    public Task PrepareAsync(ArenaConfig cfg, string output, Dictionary<string, object?> manifest, CancellationToken ct)
+    public async Task PrepareAsync(ArenaConfig cfg, string output, Dictionary<string, object?> manifest, CancellationToken ct)
     {
         if (!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("Running the native YR engine requires Windows");
@@ -33,8 +34,31 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
             throw new ArgumentException("--out must be a new directory outside the staged game runtime");
         if (!File.Exists(bridge) || !Path.GetFileName(bridge).Equals("ArenaBridge.dll", StringComparison.OrdinalIgnoreCase))
             throw new ArgumentException("Build ArenaBridge.dll first (native/build.cmd)");
-        _map = MapInput.Read(mapPath, cfg.Waypoints);
         manifest["runtimeSha256"] = Assets.RuntimeHash(runtime);
+        if (mapReader is null)
+        {
+            _map = MapInput.Read(mapPath, cfg.Waypoints);
+            if (catalog is not null && _map.Hash != catalog.CommunitySha256)
+                throw new InvalidDataException("Community map changed while preparing the match");
+        }
+        else
+        {
+            var scratch = Directory.CreateTempSubdirectory("ra-arena-map-");
+            string extracted = Path.Combine(scratch.FullName, mapPath);
+            try
+            {
+                string hash = await RetailMap.ResolveAsync(mapReader, runtime, mapPath, extracted, ct);
+                _map = MapInput.Read(extracted, cfg.Waypoints);
+                if (_map.Hash != hash) throw new InvalidDataException("Retail map extraction hash mismatch");
+            }
+            finally
+            {
+                File.Delete(extracted);
+                scratch.Delete();
+            }
+        }
+        manifest["map"] = mapPath;
+        if (catalog is not null) manifest["mapAlias"] = catalog.Alias;
         manifest["maxOrdersPerStep"] = cfg.MaxOrdersPerStep;
         if (cfg.MaxOrdersPerStep > 16 && cfg.IntervalFrames < 24)
             Console.Error.WriteLine("Native YR: intervalFrames >= 24 (preferably 32) is recommended for large order batches.");
@@ -53,7 +77,6 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
         _seats = Enumerable.Range(0, BotSeats(cfg))
             .Select(i => Path.Combine(output, "engine", Seat(i))).ToArray();
         Assets.ProvisionSeats(runtime, bridge, _seats);
-        return Task.CompletedTask;
     }
 
     public void Dispose() => _desktop?.Dispose();

@@ -51,6 +51,7 @@ internal static class Program
                     string? config = opts.Optional("config");
                     var plan = MatchPlan.Load(config, opts.Optional("round"), opts.Flag("allow-exe-bots"));
                     var run = RunOptions.Parse(opts, plan.Settings);
+                    plan = plan with { Settings = run.MapDefaults(plan.Settings) };
                     using var backend = run.CreateBackend(plan.Settings, RunOptions.ProjectRoot(), config);
                     using var cancel = new CancellationTokenSource();
                     ConsoleCancelEventHandler onCancel = (_, ev) =>
@@ -124,11 +125,11 @@ internal static class Program
     private static void PrintHelp() => Console.WriteLine("""
         RA Arena (.NET / Lua-CSharp)
           run --out DIR [--engine vera|cncnet] [--mode headless|spectate] [--round N] [--config FILE]
-                        [--map NAME_OR_FILE] [--timing lockstep|realtime] [--allow-exe-bots]
+                        [--map ice|b2|plot|NAME_OR_FILE] [--timing lockstep|realtime] [--allow-exe-bots]
                         [--bot-cpu-ms N] [--bot-cpu-bank SECONDS] [--bot-wall-ms N] [--no-cpu-limit]
                         [--trace own|none] [--trace-bot NAME]
               vera (default): [--game DIR] [--vera-host FILE] [--vera-viewer FILE]
-              cncnet (Windows): [--runtime DIR] [--bridge FILE]
+              cncnet (Windows): [--runtime DIR] [--bridge FILE] [--vera-host FILE for retail map aliases]
           upstream --out DIR [--archives DIR]
           stage --out DIR [--game DIR] [--upstream DIR]
           duel-map --out FILE [--source FILE] [--p1 X,Y] [--p2 X,Y]
