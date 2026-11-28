@@ -1,13 +1,14 @@
 using System.Text.Json;
-using System.Text.RegularExpressions;
 
 namespace RaArena;
 
-internal sealed class ArenaConfig
+internal sealed record ArenaConfig
 {
     private int? _unitCount;
 
-    public Dictionary<string, string>? Bots { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public Dictionary<string, JsonElement>? Bots { get; init; }
+    public bool TrustedBots { get; init; }
     public int Seed { get; init; } = 61077;
     public int? ScenarioSeed { get; init; }
     public int Repeats { get; init; } = 1;
@@ -39,11 +40,9 @@ internal sealed record Round(int Id, int Seed, int GameId, string[] Bots)
         cfg.Waypoints[cfg.Skirmish ? (Id - 1 + seat) % 2 : seat];
 }
 
-internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, string> Paths, Round[] Rounds)
+internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpec> Bots, Round[] Rounds)
 {
-    private static readonly Regex Name = new(@"^[A-Za-z0-9_-]{1,32}$", RegexOptions.CultureInvariant);
-
-    public static MatchPlan Load(string? path, string? onlyRound)
+    public static MatchPlan Load(string? path, string? onlyRound, bool allowExe = false)
     {
         ArenaConfig cfg = path is null ? new() :
             JsonSerializer.Deserialize<ArenaConfig>(File.ReadAllText(path), Program.Json)
@@ -51,26 +50,41 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, string
         string basePath = path is null ? Directory.GetCurrentDirectory() :
             Path.GetDirectoryName(Path.GetFullPath(path))!;
         string[] defaults = cfg.Skirmish ? ["iron"] : cfg.FullGame ? ["economy", "pressure"] : ["rush", "cohesion"];
-        var bots = cfg.Bots ?? defaults.ToDictionary(name => name,
-            name => Path.GetFullPath(Path.Combine("bots", name + ".lua")), StringComparer.Ordinal);
-        return Create(cfg, bots, basePath, onlyRound, requireFile: true);
+        var bots = cfg.Bots?.ToDictionary(pair => pair.Key, pair =>
+        {
+            var bot = BotSpec.Parse(pair.Value);
+            if (pair.Value.ValueKind == JsonValueKind.String && !Path.GetExtension(bot.Path).Equals(".lua", StringComparison.OrdinalIgnoreCase))
+                throw new ArgumentException("String bot entries must specify a .lua file");
+            return bot;
+        }, StringComparer.Ordinal) ?? defaults.ToDictionary(name => name,
+            name => new BotSpec("lua", Path.GetFullPath(Path.Combine("bots", name + ".lua"))), StringComparer.Ordinal);
+        return Create(cfg with { Bots = null }, bots, basePath, onlyRound, allowExe);
     }
 
-    internal static MatchPlan Create(ArenaConfig cfg, Dictionary<string, string> bots,
-                                     string basePath, string? onlyRound, bool requireFile)
+    internal static MatchPlan Create(ArenaConfig cfg, Dictionary<string, string> paths,
+                                     string basePath, string? onlyRound) => Create(cfg,
+        paths.ToDictionary(p => p.Key, p => new BotSpec("lua", p.Value)), basePath, onlyRound, false);
+
+    private static MatchPlan Create(ArenaConfig cfg, Dictionary<string, BotSpec> bots,
+                                    string basePath, string? onlyRound, bool allowExe)
     {
         if (cfg.Skirmish ? bots.Count != 1 : bots.Count is < 2 or > 32)
-            throw new ArgumentException(cfg.Skirmish ? "Skirmish requires exactly one Lua bot" : "Specify 2–32 Lua bots");
-        var paths = new Dictionary<string, string>(StringComparer.Ordinal);
+            throw new ArgumentException(cfg.Skirmish ? "Skirmish requires exactly one bot" : "Specify 2–32 bots");
+        var paths = new Dictionary<string, BotSpec>(StringComparer.Ordinal);
         foreach (var (key, value) in bots)
         {
-            if (!Name.IsMatch(key) || (cfg.Skirmish && key == "native-brutal") || string.IsNullOrWhiteSpace(value))
+            if (!BotMetadata.ValidName(key) || (cfg.Skirmish && key == "native-brutal") || string.IsNullOrWhiteSpace(value.Path))
                 throw new ArgumentException("Invalid bot name or path");
-            var script = Path.GetFullPath(value, basePath);
-            if (!Path.GetExtension(script).Equals(".lua", StringComparison.OrdinalIgnoreCase)
-                || requireFile && !File.Exists(script))
-                throw new ArgumentException($"Invalid Lua script for bot {key}: {script}");
-            paths[key] = script;
+            if (value.Kind is not ("lua" or "exe") || value.Entry is not null && value.Kind != "lua" ||
+                value.Args is not null && (value.Kind != "exe" || value.Args.Length > 64 || value.Args.Any(a => a is null || a.Length > 2048 || a.Contains('\0'))) ||
+                value.Sha256 is not null && (!value.External || value.Sha256.Length != 64 || !value.Sha256.All(char.IsAsciiHexDigit)) ||
+                !BotMetadata.ValidVersion(value.Version))
+                throw new ArgumentException($"Invalid bot configuration: {key}");
+            if (value.External && !cfg.TrustedBots && !allowExe)
+                throw new ArgumentException($"Bot {key} requires trustedBots: true or --allow-exe-bots");
+            try { paths[key] = value with { Path = Path.GetFullPath(value.Path, basePath) }; }
+            catch (Exception e) when (value.Redact && e is ArgumentException or NotSupportedException)
+            { throw new ArgumentException($"Invalid bot path: {key}"); }
         }
         if (cfg.Waypoints is not [var p1, var p2] || p1 == p2 || p1 is < 0 or > 7 || p2 is < 0 or > 7)
             throw new ArgumentException("waypoints must be two distinct indices 0..7");

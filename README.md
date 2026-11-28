@@ -4,7 +4,9 @@ RA Arena 默认使用基于 VERA20K 的无头裁判，另有原版 YR 1.001 + Cn
 
 ## 快速开始：VERA 无头评测与观战
 
-当前入口是 .NET 8 平台，内嵌 [Lua-CSharp](https://github.com/nuskey8/Lua-CSharp)（NuGet `LuaCSharp` 0.5.8）。每个外置 bot 在独立 .NET 工作进程运行，只按需查询本席的冻结观测。基准阵容是外置规则 bot [Iron](bots/iron.lua)（无经济作弊）对引擎内置冷酷（Hard）AI（有原生经济补贴）；见[遭遇战配置](examples/iron-vs-brutal.json)和 [Lua 文档](docs/lua.md#对抗内置冷酷-ai)。原有双外置 bot 示例仍可运行。
+当前入口是 .NET 8 平台，内嵌 [Lua-CSharp](https://github.com/nuskey8/Lua-CSharp)（NuGet `LuaCSharp` 0.5.8）。Lua bot 在独立工作进程中运行，按需查询本席的冻结观测；`bots/rush.lua` 和 `bots/cohesion.lua` 无需编译，也不用解析 JSON。外置可执行 bot 则通过进程协议接收同样受视野限制的观测。
+
+基准阵容是外置规则 bot [Iron](bots/iron.lua)（无经济作弊）对引擎内置冷酷（Hard）AI（有原生经济补贴）；见[遭遇战配置](examples/iron-vs-brutal.json)和 [Lua 文档](docs/lua.md#对抗内置冷酷-ai)。原有双外置 bot 示例仍可运行。
 
 准备自备的正版《尤里的复仇》素材、.NET 8 和仓库锁定的 Rust 1.98.0。VERA 使用一个无头进程模拟两席，不需要局域网、窗口或 GPU。游戏目录按 `--game DIR` > `RA_ARENA_GAME_DIR` > `RA2_DIR` > `arena.local.json` 的 `gameDir` 查找；参见 [`arena.local.example.json`](arena.local.example.json)。项目不分发零售素材。
 
@@ -23,6 +25,12 @@ dotnet run --project dotnet/Arena -c Release -- run --mode spectate --config exa
 `examples/lua-full.json` 从基地车开始运营；`examples/lua-arena.json` 从起始小队开始。VERA 默认地图 `XMP02T2.MAP`，可用配置的 `veraMap` 或 `--map NAME_OR_FILE` 覆盖。两后端使用同一 [Lua SDK](docs/lua.md)；见 [VERA 动作与限制](docs/vera-protocol.md#动作与限制)。
 
 `--timing realtime` 会节流并把错过决策期限的动作当作等待。两后端均支持 `--bot-cpu-ms N`、`--bot-cpu-bank SECONDS`、`--bot-wall-ms N`；`--no-cpu-limit` 不计正式排名。详见[隔离与计时](docs/lua.md#隔离与计时)。
+
+## 多文件 bot 与封装陪练
+
+`bots` 配置可写单个 `.lua` 路径，或 `{ "kind": "lua", "path": "bots/team" }`。目录默认入口为 `main.lua`，使用受限 `require` 从内存加载模块；详见[多文件规范](docs/multifile-bot.md)。`RaArena pack --bot DIR --out FILE.lua` 为旧版生成明文单文件。
+
+`RaArena seal --bot FILE_OR_DIR --out FILE` 可用预构建 stub 封装 Lua 陪练。封装程序与其他实现 [Bot 进程协议](docs/bot-protocol.md) 的可执行程序一样，配置为 `kind: "exe"`。**只执行可信程序**：必须设置 `trustedBots: true` 或传 `--allow-exe-bots`，Arena 不提供原生沙箱。可执行 bot 和 `hidden: true` 的 Lua bot 不复制源码到输出，错误只报告类别。构建、封装与 Linux 执行权限见[陪练部署指南](docs/sparring-deployment.md)。
 
 ## CnCNet 兼容后端（Windows）
 

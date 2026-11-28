@@ -31,7 +31,7 @@ VERA 的 `headless` 只启动主机；`spectate` 以实时速度生成 `live/rou
 
 ### 对抗内置冷酷 AI
 
-使用 [Iron](../bots/iron.lua) 和 [VERA 冷酷遭遇战配置](../examples/iron-vs-brutal.json)；原版 YR 用 [CnCNet 配置](../examples/lua-brutal.json)。设置 `nativeAiSide` 时，`rules` 必须为 `full`，`bots` 只填一个 Lua bot；`side` 为该 bot 的国家索引，`nativeAiSide` 为引擎内置冷酷 AI 的国家索引。`repeats` 大于 1 时交替换出生点。Iron 始终是 P1，内置 AI 始终是 P2（记分名 `native-brutal`）。只有至少一场经验证的 P1 胜利，遭遇战命令才返回 `0`，否则返回 `2`。
+使用 [Iron](../bots/iron.lua) 和 [VERA 冷酷遭遇战配置](../examples/iron-vs-brutal.json)；原版 YR 用 [CnCNet 配置](../examples/lua-brutal.json)。设置 `nativeAiSide` 时，`rules` 必须为 `full`，`bots` 只填一个外置参赛 bot：单文件 Lua、多文件 Lua 或可信的可执行 bot（包括封装 bot）均可，见[参赛配置](#参赛配置多文件与封装)。`side` 为该 bot 的国家索引，`nativeAiSide` 为引擎内置冷酷 AI 的国家索引。`repeats` 大于 1 时交替换出生点。外置 bot 始终是 P1，内置 AI 始终是 P2（记分名 `native-brutal`），不为 P2 启动 bot 进程。只有至少一场经验证的 P1 胜利，遭遇战命令才返回 `0`，否则返回 `2`。
 
 ```powershell
 dotnet run --project dotnet/Arena -c Release -- run --engine vera --config examples/iron-vs-brutal.json --out runs/iron-vs-vera-brutal
@@ -57,7 +57,7 @@ cmd /d /c native\build.cmd
 dotnet run --project dotnet/Arena -c Release -- run --engine cncnet --mode headless --config examples/lua-brutal.json --map runtime/little-piece-of-dune.map --round 1 --out runs/iron-vs-brutal
 ```
 
-换用 `--mode spectate` 可观看原版遭遇战窗口。两个后端都在 `results.jsonl` 中以 `nativeBrutalVerified: true` 表示裁判确认本局确有一名冷酷 AI；只有同时出现 `status: "finished"` 和 `winner: "p1"` 才算 Lua 胜利。超时不计胜。两端都只向 Lua 传本席合法视野，不会把裁判核对的对手信息交给 bot。对照原版结果时，用未覆盖 `rulesmd.ini` 的游戏素材及未改科技、经济和生产数值的地图。
+换用 `--mode spectate` 可观看原版遭遇战窗口。两个后端都在 `results.jsonl` 中以 `nativeBrutalVerified: true` 表示裁判确认本局确有一名冷酷 AI；只有同时出现 `status: "finished"` 和 `winner: "p1"` 才算外置 bot 胜利。超时不计胜。凭证状态也写入 `manifest.json` 的 `skirmishProofs`，VERA 还提供 `nativeAiProof` 详情。两端都只向 bot 传本席合法视野，不会把裁判核对的对手信息交给 bot。对照原版结果时，用未覆盖 `rulesmd.ini` 的游戏素材及未改科技、经济和生产数值的地图。
 
 ### 运输实机验证
 
@@ -168,7 +168,26 @@ end
 
 Bot 可以在自己的 Lua 闭包里保存上一帧观测。黑幕、迷雾、隐形（包括仅显示探测提示）、伪装、中立对象不进入敌军列表；再次出现的敌军可能得到新别名，不能按过去的别名追踪雾中单位。不能直接按引擎指针、原始对象 ID 或任意坐标查询。原生桥会重新校验队列、放置、所有权和目标可见性；不把失败的内部原因返回给 bot。
 
-参赛名单通过 `--config` 的 `bots` 字典填写，脚本路径相对于配置文件。`scenarioSeed` 可选，用于固定引擎初始种子；不填则由赛事种子派生，同一组换边赛仍共用一枚种子。参见 [完整对局配置](../examples/lua-full.json)、[经济 bot](../bots/economy.lua)、[压制 bot](../bots/pressure.lua)。
+## 参赛配置、多文件与封装
+
+参赛名单通过 `--config` 的 `bots` 字典填写，路径相对于配置文件：
+
+```json
+{
+  "bots": {
+    "rush": "bots/rush.lua",
+    "team": { "kind": "lua", "path": "bots/team", "entry": "main.lua" },
+    "sparring": { "kind": "exe", "path": "sparring/iron.exe" }
+  },
+  "trustedBots": true
+}
+```
+
+- 字符串仍表示单个 `.lua`。目录 bot 可以用 `require("lib.util")` 加载启动时读入内存的同目录模块，也可以提供 `bot.json`。完整规则及旧版单文件 `pack` 工具见[多文件 Lua bot 规范](multifile-bot.md)。
+- `kind: "exe"` 包括独立实现 [Bot 进程协议](bot-protocol.md) 的程序，及 `RaArena seal --bot FILE_OR_DIR --out FILE` 封装的 Lua bot。Arena 不为原生程序提供 Lua 沙箱，**只执行可信二进制**。需要可信配置的 `trustedBots: true` 或 `run --allow-exe-bots`。构建 stub、封装与权限配置见[陪练部署指南](sparring-deployment.md)。
+- 默认保存公开 Lua 的源码快照到输出的 `bots/`。对象写法的 `"hidden": true` 禁止复制源码并将弃权诊断简化为类别；`exe` 默认如此，不能关闭。manifest 不记录 bot 路径或参数，只记录名字、类型、版本（若提供）及内容哈希。Worker 的 Lua 快照通过 stdin 传递，不在工作进程命令行中。隐藏不改变原始源码的读取权限。
+
+`scenarioSeed` 可选，用于固定引擎初始种子；不填则由赛事种子派生，同一组换边赛仍共用一枚种子。参见[完整对局配置](../examples/lua-full.json)、[经济 bot](../bots/economy.lua)、[压制 bot](../bots/pressure.lua)。
 
 ## CnCNet 实机验收
 
@@ -203,9 +222,9 @@ P5 验收中，近距 `contact` 击败 `rush`；生产探针建造六类生产�
 
 ## 隔离与计时
 
-- Lua 只能访问宿主允许的库和查询函数，没有文件、进程、网络、模块加载、调试或通用 CLR/反射接口。Lua 中的表来自本席已过滤的观测，不是 CLR 上的引擎对象。工作进程间不共享 Lua 环境。
+- Lua 只能访问宿主允许的库和查询函数，没有文件、进程、网络、通用模块加载、调试或通用 CLR/反射接口。目录 bot 的受限 `require` 只能访问自己的内存快照。Lua 中的表来自本席已过滤的观测，不是 CLR 上的引擎对象。工作进程间不共享 Lua 环境。
 - Windows 在放行脚本前设置 Job 的进程数与内存上限。Linux/macOS 不使用 Job，也没有等效的系统级进程数/内存配额；仍有 .NET GC 堆上限、解释器指令预算、CPU 计量与墙钟保护。VERA 无头和 Lua 工作进程不依赖 Windows 桌面 API。
 - `--timing lockstep` 为 VERA 默认：每步等待 Lua 回复或触及预算。`--timing realtime` 将主机节流至约 45 Hz；每席收到观测后有约 `intervalFrames × 22 ms` 回复，逾期发 `WAIT`、丢弃晚到动作。工作进程忙时不排队发送新观测；CPU 和墙钟保护仍然生效。主机按席同步握手，繁忙时可能慢于目标帧率。VERA 的 `spectate` 即使采用锁步决策也会节流，以方便观看。CnCNet 本身始终实时运行，不使用 VERA 决策期限，仍以 Lua CPU/墙钟保护判弃权。
-- `--bot-cpu-ms N` 限制每步 Lua 工作进程的 CPU 时间（`Process.TotalProcessorTime` 差值，含本步反序列化、JIT、GC 等）。`--bot-cpu-bank SECONDS` 为每 bot 每局分配可选的超额储备；只扣超过单步 CPU 上限的部分，耗尽即弃权。Windows 上实测 CPU 计量粒度约为 15.6 ms；单步预算宜高于该粒度，平台之间也不宜直接比较极低预算成绩。
+- `--bot-cpu-ms N` 限制每步 bot 进程的 CPU 时间（`Process.TotalProcessorTime` 差值，含本步反序列化、JIT、GC 等）。`--bot-cpu-bank SECONDS` 为每 bot 每局分配可选的超额储备；只扣超过单步 CPU 上限的部分，耗尽即弃权。小于系统 CPU 计量粒度的预算可能误伤首步（Windows 上实测粒度约 15.6 ms）；平台之间不宜直接比较极低预算成绩。
 - `--bot-wall-ms N` 为每步墙钟兜底，超出即弃权；默认与 CPU 上限同样使用配置的 `botMs`（默认 400 ms）。`--no-cpu-limit` 关闭 CPU 计量/限制，仍保留墙钟和指令保护，不能同时指定 CPU 上限或银行。结果、榜单与 manifest 会标记 `ranked: false`；榜单条目同时标记实际 `timingMode`，不要混排不同模式。
-- 将来如需重计算，可以添加明确命名的 C# 函数，参数只接受受限 Lua 值和已过滤的状态；不开放任意 C# 调用。此版本没有 C++ bot 接入层。
+- 不开放任意 C# 调用。可信原生 bot 可实现[进程协议](bot-protocol.md)，无需链接 Arena 库。

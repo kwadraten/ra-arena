@@ -1,6 +1,4 @@
-# 多文件 Lua bot 规范（草案 v1）
-
-状态：草案，2026-11-28 定稿前可微调。由 P7 实现；在 P7 合入之前，平台仍只接受单个 `.lua` 文件（见文末「过渡期写法」）。
+# 多文件 Lua bot 规范（v1）
 
 本规范只约定 **bot 作者能看到的部分**：目录结构、入口、`require`、沙箱和资源限制、`api` 查询与返回值。平台内部如何加载、封装和加密不影响 bot 代码。
 
@@ -19,7 +17,7 @@ my-bot/
 ```
 
 - 只收录 `.lua` 文件，其他文件忽略，不可读取。需要数据就写成返回表的 Lua 模块。
-- 文件名和目录名只能用 `A–Z a–z 0–9 _ -`，区分大小写；平台在 Windows 上也按大小写严格匹配。
+- Lua 文件的主文件名和目录名只能用 `A–Z a–z 0–9 _ -`（不含 `.lua` 后缀）。相对路径最多 240 个 ASCII 字节，以 `/` 分隔，区分大小写；平台在 Windows 上也按大小写严格匹配。
 - 不允许符号链接，以及指向目录外的路径。
 
 ### bot.json（可选）
@@ -36,11 +34,11 @@ my-bot/
 | 字段 | 说明 |
 | --- | --- |
 | `name` | 显示名，`[A-Za-z0-9_-]{1,32}`；缺省用配置里的 bot 名 |
-| `version` | 任意短字符串，写入 manifest |
-| `entry` | 入口文件相对路径，缺省 `main.lua` |
-| `sdk` | bot 依赖的最低 SDK 版本，平台低于此版本时拒绝加载 |
+| `version` | 1–64 个 UTF-16 代码单元的无控制字符字符串，写入 manifest |
+| `entry` | 入口文件相对路径，以 `/` 分隔，缺省 `main.lua` |
+| `sdk` | bot 依赖的最低平台 SDK 版本，平台低于此版本时拒绝加载（当前为 5；动作仍以引擎实际给出的候选为准） |
 
-配置里的 `entry` 字段优先于 `bot.json`。
+配置里的 `entry` 字段优先于 `bot.json`。`bot.json` 是 UTF-8 文件，上限 4 KiB，不属于 Lua 模块。
 
 ## 2. 入口
 
@@ -58,7 +56,7 @@ return function(api)
 end
 ```
 
-入口和模块的顶层代码在**开局时执行一次**，计入加载预算。之后平台每个决策步调用一次返回的函数。
+入口和开局时 `require` 的模块，其顶层代码**执行一次**，计入加载预算；未被请求的模块不执行。之后平台每个决策步调用一次返回的函数。
 
 ## 3. require
 
@@ -71,7 +69,7 @@ local m = require("lib.util")
 | 名称 | 点分隔：`a.b.c` 依次查找 `a/b/c.lua`、`a/b/c/init.lua`，找到第一个即用 |
 | 合法名称 | 每段 `[A-Za-z0-9_-]+`；空段、`..`、`/`、`\`、绝对路径一律报错 |
 | 来源 | 只从开局时读入内存的模块表加载，**不访问文件系统** |
-| 缓存 | 每个模块只执行一次，结果缓存；之后 `require` 同名模块返回同一个值 |
+| 缓存 | 每个模块文件只执行一次；多个名称解析到同一文件（如 `tactics` 和 `tactics.init`）时也共享同一个缓存值。执行失败的模块不重试 |
 | 返回值 | 模块返回 `nil` 或无返回值时，`require` 返回 `true`（与标准 Lua 一致） |
 | 循环依赖 | 报错（加载阶段报错即判 bot 加载失败） |
 | 运行期调用 | 允许在决策函数里调用 `require`，但只能取已存在的模块；首次执行耗时计入当步预算。建议都在顶层 `require` |
@@ -81,7 +79,7 @@ local m = require("lib.util")
 
 ## 4. 沙箱
 
-可用：`string`（无 `string.dump`）、`table`、`math`、`utf8`（若可用）、位运算、`coroutine`，以及基础函数 `assert error ipairs next pairs pcall rawequal rawget rawlen rawset select setmetatable getmetatable tonumber tostring type xpcall`，`print`（输出到标准错误，平台丢弃）。
+可用：`string`（无 `string.dump`）、`table`、`math`、位运算（`bit32`）、`coroutine`，以及基础函数 `assert error ipairs next pairs pcall rawequal rawget rawlen rawset select setmetatable getmetatable tonumber tostring type xpcall`，`print`（普通 bot 输出到标准错误，平台丢弃；隐藏和封装 bot 不输出）。Lua-CSharp 0.5.8 不提供 `utf8` 库。
 
 不可用：`io` `os` `debug` `package` `load` `loadfile` `dofile` `collectgarbage` `module` `setfenv` `getfenv`，以及任何文件、网络、进程、时间（wall clock）接口。`require` 为本规范定义的受限版本。
 
@@ -104,6 +102,7 @@ local m = require("lib.util")
 | 调用深度 | 与现单文件相同 |
 | 内存 | 由配置 `workerMemoryMb` 决定（默认 256 MiB） |
 | 墙钟和 CPU 时间 | 由比赛的计时选项决定（`botMs`、`--bot-cpu-ms`、`--bot-cpu-bank`、`--bot-wall-ms`） |
+| 读取、传输和启动 | 合计 10 秒（不占用每步 CPU 银行） |
 
 超出任何一项都判该 bot 弃权。
 
@@ -144,7 +143,7 @@ return { "a12_3", "a12_7", "a12_9" }   -- 一步多条指令
 - bot 之间不共享任何状态；每场比赛每个 bot 都是新进程。
 - 隐藏或封装的陪练出错时，对手只能看到错误类别，看不到报错内容。
 
-## 9. 配置写法（P7 实现后）
+## 9. 配置写法
 
 ```json
 {
@@ -158,35 +157,16 @@ return { "a12_3", "a12_7", "a12_9" }   -- 一步多条指令
 ```
 
 - 字符串写法即单文件 bot，与现在完全兼容。
-- `kind: "lua"` 指向目录（或单个文件）。
-- `kind: "exe"` 只用于受信任的陪练，需要显式允许，见 `docs/bot-protocol.md`（P7）。用 `seal` 把 Lua bot 封装成的可执行文件也按 `exe` 配置。
+- `kind: "lua"` 指向目录（或单个文件，文件写法不填 `entry`）。相对路径以配置文件所在目录为基准。
+- `kind: "exe"` 只用于受信任的可执行 bot（包括 `seal` 生成的 bot），需要 `trustedBots: true` 或 `--allow-exe-bots`，见[进程协议](bot-protocol.md)。
+- `hidden: true` 让 Lua bot 不被复制到比赛输出，且仅报告错误类别。`exe` 始终按隐藏处理。
 
-## 过渡期写法（P7 合入之前）
+## 打包给仅支持单文件的平台
 
-平台暂时只认单个 `.lua` 文件。按本规范组织目录开发，用一个简单的打包脚本合并成单文件即可，平台支持多文件后直接改为指向目录：
+按本规范组织目录开发。对于旧版 Arena 或仅接受单个 `.lua` 的平台，可将目录合并成单文件：
 
-```lua
--- 打包结果示意：把每个模块包成函数，放进 __modules 表
-local __modules, __cache = {}, {}
-local function require(name)
-  local v = __cache[name]
-  if v ~= nil then return v end
-  local f = __modules[name] or error("module not found: " .. name)
-  __cache[name] = true          -- 防止循环依赖时无限递归
-  v = f()
-  if v == nil then v = true end
-  __cache[name] = v
-  return v
-end
-
-__modules["lib.util"] = function()
-  -- lib/util.lua 原文
-end
-__modules["tactics.micro"] = function()
-  -- tactics/micro.lua 原文
-end
-
--- main.lua 原文（最后的 return function(api) ... end 保持不变）
+```powershell
+dotnet run --project dotnet/Arena -c Release -- pack --bot my-bot --out my-bot.lua
 ```
 
-这个 `require` 与本规范的行为一致（点分隔名、缓存、`nil` 返回 `true`）。区别是循环依赖不会报错，而会拿到 `true`，开发时请自行避免循环依赖。打包脚本自己实现即可：按「点分隔名 → 路径」的规则遍历目录。注意打包后的单文件仍受 128 KiB 上限约束。
+可选 `--entry` 覆盖入口。打包把每个模块包成函数，并提供与本规范相同的内存解析、缓存和循环检查。打包后仍受单文件 **128 KiB** 上限约束；`require` 包装器本身会用掉少量 Lua 指令，所有模块的语法也会在单文件编译时检查。`pack` 输出明文源码，不是保密工具。

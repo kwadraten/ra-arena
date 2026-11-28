@@ -18,13 +18,7 @@ internal static class Program
         Console.InputEncoding = new UTF8Encoding(false, true);
         Console.OutputEncoding = new UTF8Encoding(false);
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-        if (args is ["--worker", var source])
-        {
-            // No Lua code runs before the parent installs process limits.
-            if (await Console.In.ReadLineAsync() != "BOOT")
-                return 2;
-            return await LuaWorker.RunAsync(source);
-        }
+        if (args is ["--worker"]) return await LuaWorker.RunAsync();
         try
         {
             if (args.Length == 0 || args[0] is "--help" or "help")
@@ -39,13 +33,15 @@ internal static class Program
             }
             if (args is ["--self-test-vera-host", var fixture])
                 return await SelfTest.FakeVeraHostAsync(fixture);
+            if (args is ["--self-test-bot", var scenario])
+                return await BotPackagingTest.RunFixtureAsync(scenario);
             var opts = new Options(args[1..]);
             switch (args[0])
             {
                 case "run":
                 {
                     string? config = opts.Optional("config");
-                    var plan = MatchPlan.Load(config, opts.Optional("round"));
+                    var plan = MatchPlan.Load(config, opts.Optional("round"), opts.Flag("allow-exe-bots"));
                     var run = RunOptions.Parse(opts, plan.Settings);
                     using var backend = run.CreateBackend(plan.Settings, RunOptions.ProjectRoot(), config);
                     using var cancel = new CancellationTokenSource();
@@ -64,6 +60,10 @@ internal static class Program
                         Console.CancelKeyPress -= onCancel;
                     }
                 }
+                case "seal":
+                case "pack":
+                    SealCommand.Run(opts, pack: args[0] == "pack");
+                    return 0;
                 case "upstream":
                 {
                     string target = Path.GetFullPath(opts.Required("out"));
@@ -116,13 +116,15 @@ internal static class Program
     private static void PrintHelp() => Console.WriteLine("""
         RA Arena (.NET / Lua-CSharp)
           run --out DIR [--engine vera|cncnet] [--mode headless|spectate] [--round N] [--config FILE]
-                        [--map NAME_OR_FILE] [--timing lockstep|realtime]
+                        [--map NAME_OR_FILE] [--timing lockstep|realtime] [--allow-exe-bots]
                         [--bot-cpu-ms N] [--bot-cpu-bank SECONDS] [--bot-wall-ms N] [--no-cpu-limit]
               vera (default): [--game DIR] [--vera-host FILE] [--vera-viewer FILE]
               cncnet (Windows): [--runtime DIR] [--bridge FILE]
           upstream --out DIR [--archives DIR]
           stage --out DIR [--game DIR] [--upstream DIR]
           duel-map --out FILE [--source FILE] [--p1 X,Y] [--p2 X,Y]
+          seal --bot FILE_OR_DIR --out FILE [--entry main.lua] [--name N] [--version V] [--stub FILE]
+          pack --bot DIR --out FILE.lua [--entry main.lua]
           self-test
         Run these commands from the ra-arena project root.
         Retail YR game directory precedence: --game DIR, RA_ARENA_GAME_DIR, RA2_DIR,
@@ -139,9 +141,9 @@ internal sealed class Options
     {
         for (int i = 0; i < args.Length;)
         {
-            if (args[i] == "--no-cpu-limit")
+            if (args[i] is "--no-cpu-limit" or "--allow-exe-bots")
             {
-                if (!_flags.Add("no-cpu-limit")) throw new ArgumentException("Repeated option: --no-cpu-limit");
+                if (!_flags.Add(args[i][2..])) throw new ArgumentException($"Repeated option: {args[i]}");
                 i++;
                 continue;
             }
