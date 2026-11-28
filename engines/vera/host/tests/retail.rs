@@ -34,6 +34,800 @@ fn skirmish() -> MatchConfig {
     .unwrap()
 }
 
+// P5b retail fixtures: stock assets and effects; setup objects are placed
+// directly. No test-only rules unless explicitly supplied through fixture_map.
+mod extended {
+    use super::*;
+    use ra_arena_vera::{actions::Extensions, launch::Match, view::observe_with};
+    use vera20k_core::sim::{
+        intern::InternedId,
+        runtime::SimRuntime,
+        world::{SimFrameOutput, Simulation},
+    };
+
+    fn advance(
+        rt: &mut SimRuntime,
+        cfg: &MatchConfig,
+        commands: &[CommandEnvelope],
+    ) -> SimFrameOutput {
+        rt.advance_frame(
+            commands,
+            cfg.tick_ms,
+            TickLane::Ordinary,
+            &mut FrameEffects::empty(),
+        )
+        .unwrap()
+    }
+
+    fn issue(
+        rt: &mut SimRuntime,
+        cfg: &MatchConfig,
+        owner: InternedId,
+        order: Order,
+        ext: Extensions,
+    ) -> Command {
+        let checks = Checks {
+            sim: &rt.simulation,
+            rules: &rt.resources.rules,
+            owner,
+        };
+        assert!(
+            observe_with(&checks, 0, ext).offers(&order),
+            "not offered: {order:?}"
+        );
+        let payload = checks
+            .validate_with(&order, ext)
+            .unwrap_or_else(|| panic!("validation refused {order:?}"));
+        let tick = rt.simulation.session().tick() + 1;
+        let frame = advance(
+            rt,
+            cfg,
+            &[CommandEnvelope::new(owner, tick, payload.clone())],
+        );
+        assert!(
+            frame.tick.executed_commands > 0,
+            "engine did not execute {order:?}"
+        );
+        payload
+    }
+
+    fn wait(
+        rt: &mut SimRuntime,
+        cfg: &MatchConfig,
+        max: usize,
+        effect: &str,
+        mut done: impl FnMut(&Simulation) -> bool,
+    ) {
+        for _ in 0..max {
+            if done(&rt.simulation) {
+                println!("{effect}: frame {}", rt.simulation.session().tick());
+                return;
+            }
+            advance(rt, cfg, &[]);
+        }
+        assert!(done(&rt.simulation), "timed out waiting for {effect}");
+    }
+
+    fn fixture_map(cfg: &mut MatchConfig, extra: &str) -> Match {
+        use vera20k_core::assets::asset_manager::{AssetManager, MediaArchiveMode};
+        let dir = game_dir(None).unwrap();
+        let assets = AssetManager::new(&dir, MediaArchiveMode::STOCK_DIGITAL).unwrap();
+        let path = std::env::temp_dir().join(format!(
+            "arena-p5b-effect-{}-{}.map",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        let mut map = assets.resolve_ref(&cfg.map).unwrap().bytes.to_vec();
+        map.extend(b"\r\n");
+        map.extend(extra.bytes());
+        fs::write(&path, map).unwrap();
+        cfg.map = path.to_str().unwrap().to_owned();
+        let result = launch(&dir, cfg);
+        fs::remove_file(path).unwrap();
+        result.unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn object_movement_and_aircraft_rearm() {
+        let cfg = fixture();
+        let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+        let [owner, foe] = game.owners;
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        let rules = &rt.resources.rules;
+        let sim = &mut rt.simulation;
+        let spawn = |sim: &mut Simulation, ty: &str, house, dx, dy| {
+            sim.spawn_object_with_map_overlays(
+                ty,
+                house,
+                x.checked_add_signed(dx).unwrap(),
+                y.checked_add_signed(dy).unwrap(),
+                0,
+                rules,
+            )
+            .unwrap_or_else(|| panic!("spawn {ty}"))
+        };
+        let pad = spawn(sim, "AMRADR", owner, -6, 2);
+        let plane = spawn(sim, "ORCA", owner, -3, -2);
+        let mover = spawn(sim, "MTNK", owner, 2, 1);
+        let marker = spawn(sim, "MTNK", owner, 3, 4);
+        let enemy = spawn(sim, "NAPOWR", foe, 6, 0);
+        let target = spawn(sim, "NAPOWR", foe, -2, 1);
+        let start = (x + 2, y + 1);
+        let ammo = |s: &Simulation| s.entities().get(plane).unwrap().ammo().unwrap().current();
+        let full = ammo(sim);
+        let enemy_hp = sim.entities().get(enemy).unwrap().health.current();
+        let ext = Extensions::default();
+        let payload = issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::MoveTarget, mover, marker, 0),
+            ext,
+        );
+        assert!(
+            matches!(payload, Command::MoveToObject { target_id, .. } if target_id == marker)
+                || matches!(payload, Command::Move { .. })
+        );
+        assert!(
+            rt.simulation
+                .entities()
+                .get(mover)
+                .unwrap()
+                .navigation
+                .nav_com()
+                .is_some()
+        );
+        wait(rt, &cfg, 150, "object move changed position", |s| {
+            let p = &s.entities().get(mover).unwrap().position;
+            (p.rx(), p.ry()) != start
+        });
+        let payload = issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::AttackMoveTarget, mover, enemy, 0),
+            ext,
+        );
+        assert!(
+            matches!(payload, Command::AttackMove { target: Some(TargetKind::Entity(id)), .. } if id == enemy)
+        );
+        wait(rt, &cfg, 200, "object attack-move damaged target", |s| {
+            s.entities()
+                .get(enemy)
+                .is_none_or(|e| e.health.current() < enemy_hp)
+        });
+        issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::Attack, plane, target, 0),
+            ext,
+        );
+        wait(rt, &cfg, 450, "aircraft expended ammo", |s| ammo(s) < full);
+        issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::Enter, plane, pad, 0),
+            ext,
+        );
+        wait(rt, &cfg, 700, "aircraft docked and rearmed", |s| {
+            let a = s.entities().get(plane).unwrap();
+            ammo(s) == full && a.seldom.radio_contacts.contains(pad)
+        });
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn guard_object_and_cell_write_posts() {
+        let cfg = fixture();
+        let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+        let [owner, foe] = game.owners;
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        let rules = &rt.resources.rules;
+        let sim = &mut rt.simulation;
+        let actor = sim
+            .spawn_object_with_map_overlays("E1", owner, x + 2, y + 1, 0, rules)
+            .unwrap();
+        let friendly = sim
+            .spawn_object_with_map_overlays("GAPOWR", owner, x + 2, y + 4, 0, rules)
+            .unwrap();
+        let hostile = sim
+            .spawn_object_with_map_overlays("NAPOWR", foe, x + 4, y + 1, 0, rules)
+            .unwrap();
+        let ext = Extensions::default();
+        let checks = Checks { sim, rules, owner };
+        assert!(
+            checks
+                .validate(&Order::actor(Kind::GuardTarget, actor, hostile, 0))
+                .is_none()
+        );
+        assert!(
+            matches!(issue(rt, &cfg, owner, Order::actor(Kind::GuardTarget, actor, friendly, 0), ext),
+            Command::Guard { target: Some(TargetKind::Entity(id)), .. } if id == friendly)
+        );
+        let post = |s: &Simulation| s.entities().get(actor).unwrap().archive_target();
+        assert_eq!(post(&rt.simulation), Some(TargetKind::Entity(friendly)));
+        assert!(matches!(
+            issue(
+                rt,
+                &cfg,
+                owner,
+                Order::actor(Kind::GuardCell, actor, (x + 1).into(), (y + 2).into()),
+                ext
+            ),
+            Command::Guard {
+                target: Some(TargetKind::Cell(..)),
+                ..
+            }
+        ));
+        assert_eq!(post(&rt.simulation), Some(TargetKind::Cell(x + 1, y + 2)));
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn manual_ivan_and_archive_flags() {
+        let mut cfg = fixture();
+        // The stock rules explicitly disallow manually detonating timed bombs.
+        let mut game = fixture_map(&mut cfg, "[CombatDamage]\r\nCanDetonateTimeBomb=yes\r\n");
+        let [owner, foe] = game.owners;
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        let sim = &mut rt.simulation;
+        let rules = &rt.resources.rules;
+        let ivan = sim
+            .spawn_object_with_map_overlays("IVAN", owner, x + 2, y + 1, 0, rules)
+            .unwrap();
+        let tank = sim
+            .spawn_object_with_map_overlays("MTNK", owner, x + 4, y + 1, 0, rules)
+            .unwrap();
+        let building = sim
+            .spawn_object_with_map_overlays("GAPOWR", owner, x + 3, y + 4, 0, rules)
+            .unwrap();
+        let ext = Extensions::default();
+        let archive = Order::actor(Kind::SetArchive, building, tank, 0);
+        let hp = sim.entities().get(tank).unwrap().health.current();
+        let checks = Checks { sim, rules, owner };
+        assert!(!observe(&checks, 0).offers(&archive));
+        assert!(!observe(&checks, 0).offers(&Order::actor(Kind::PowerToggle, building, 0, 0)));
+        assert!(checks.validate(&archive).is_none());
+        issue(
+            rt,
+            &cfg,
+            owner,
+            archive,
+            Extensions {
+                set_archive: true,
+                ..ext
+            },
+        );
+        assert_eq!(
+            rt.simulation
+                .entities()
+                .get(building)
+                .unwrap()
+                .archive_target(),
+            Some(TargetKind::Entity(tank))
+        );
+        // Bomb planting uses the engine's shared attack event, not a state injection.
+        let tick = rt.simulation.session().tick() + 1;
+        advance(
+            rt,
+            &cfg,
+            &[CommandEnvelope::new(
+                owner,
+                tick,
+                Command::Attack {
+                    attacker_id: ivan,
+                    target_id: tank,
+                },
+            )],
+        );
+        wait(rt, &cfg, 120, "Ivan planted timed bomb", |s| {
+            s.entities().get(tank).unwrap().bomb.is_some()
+        });
+        let detonate = Order::actor(Kind::Detonate, 0, tank, 0);
+        assert!(
+            Checks {
+                sim: &rt.simulation,
+                rules: &rt.resources.rules,
+                owner: foe
+            }
+            .validate(&detonate)
+            .is_none()
+        );
+        assert!(matches!(
+            issue(rt, &cfg, owner, detonate, ext),
+            Command::SynchronizedRecord { .. }
+        ));
+        assert!(
+            rt.simulation
+                .entities()
+                .get(tank)
+                .is_none_or(|e| e.bomb.is_none() && e.health.current() < hp)
+        );
+        println!("Ivan manual detonation damaged carrier; archive flag was required");
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn stock_rules_do_not_activate_ares_orders() {
+        use vera20k_core::sim::production::credits_for_owner;
+        let mut cfg = fixture();
+        cfg.superweapons = true;
+        let mut game = fixture_map(
+            &mut cfg,
+            "[General]\r\nTogglePowerAllowed=yes\r\n[GAWEAP]\r\nTogglePower=yes\r\n[AMRADR]\r\nPower=0\r\nSuperWeapon=SpyPlaneSpecial\r\n[SpyPlaneSpecial]\r\nRechargeTime=0.01\r\nMoney.Amount=-500\r\n",
+        );
+        let owner = game.owners[0];
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        let rules = &rt.resources.rules;
+        assert!(
+            !rules.ares_form(),
+            "standard Arena launch loads stock rules"
+        );
+        assert_eq!(
+            rules.super_weapon("SpyPlaneSpecial").unwrap().money_amount,
+            0
+        );
+        let sim = &mut rt.simulation;
+        let factory = sim
+            .spawn_object_with_map_overlays("GAWEAP", owner, x - 5, y + 2, 0, rules)
+            .unwrap();
+        sim.spawn_object_with_map_overlays("AMRADR", owner, x + 2, y + 2, 0, rules)
+            .unwrap();
+        sim.spawn_object_with_map_overlays("GAPOWR", owner, x + 4, y - 2, 0, rules)
+            .unwrap();
+        for _ in 0..150 {
+            advance(rt, &cfg, &[]);
+        }
+        let off = Extensions {
+            superweapons: true,
+            ..Extensions::default()
+        };
+        let on = Extensions {
+            power_toggle: true,
+            paid_superweapons: true,
+            ..off
+        };
+        let power = Order::actor(Kind::PowerToggle, factory, 0, 0);
+        let mut paid = Order::actor(Kind::SuperWeapon, 0, x.into(), y.into());
+        paid.superweapon = Some("SpyPlaneSpecial".into());
+        let checks = Checks {
+            sim: &rt.simulation,
+            rules: &rt.resources.rules,
+            owner,
+        };
+        let disabled = observe_with(&checks, 0, off);
+        assert!(!disabled.offers(&power));
+        assert!(!observe_with(&checks, 0, on).offers(&power));
+        assert!(
+            checks.validate_with(&power, off).is_none()
+                && checks.validate_with(&power, on).is_none()
+        );
+        assert!(
+            rt.simulation
+                .entities()
+                .get(factory)
+                .unwrap()
+                .building_online()
+        );
+        let credits = |s: &Simulation| credits_for_owner(s, s.resolve(owner));
+        let before = credits(&rt.simulation);
+        issue(rt, &cfg, owner, paid, on);
+        assert_eq!(credits(&rt.simulation), before);
+        assert!(
+            rt.simulation
+                .entities()
+                .values()
+                .any(|e| e.owner() == owner && rt.simulation.resolve(e.type_ref()) == "SPYP")
+        );
+        println!("stock launch: power remains unavailable and Ares Money.Amount is ignored");
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn authored_no_target_storm_launches_without_a_cell() {
+        use vera20k_core::sim::superweapon::lightning_storm;
+        let mut cfg = fixture();
+        cfg.superweapons = true;
+        // LightningStorm treats the empty cell as a request to choose a cell.
+        // Change only the fixture's charging and sidebar click shape.
+        let mut game = fixture_map(
+            &mut cfg,
+            "[GAWEAT]\r\nPower=0\r\n[LightningStormSpecial]\r\nRechargeTime=0.01\r\nAction=None\r\n",
+        );
+        let owner = game.owners[0];
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        rt.simulation
+            .spawn_object_with_map_overlays("GAWEAT", owner, x - 4, y + 2, 0, &rt.resources.rules)
+            .unwrap();
+        for _ in 0..150 {
+            advance(rt, &cfg, &[]);
+        }
+        let ext = Extensions {
+            superweapons: true,
+            ..Extensions::default()
+        };
+        let checks = Checks {
+            sim: &rt.simulation,
+            rules: &rt.resources.rules,
+            owner,
+        };
+        assert!(
+            checks
+                .superweapon_options(ext)
+                .contains(&("LightningStormSpecial", true))
+        );
+        let mut order = Order::actor(Kind::SuperWeapon, 0, x.into(), y.into());
+        order.superweapon = Some("LightningStormSpecial".into());
+        assert!(checks.visible_cell((x, y)));
+        assert!(checks.validate_with(&order, ext).is_none());
+        order.arg1 = 0;
+        order.arg2 = 0;
+        assert!(matches!(
+            issue(rt, &cfg, owner, order, ext),
+            Command::LaunchSuperWeapon {
+                target_rx: 0,
+                target_ry: 0,
+                ..
+            }
+        ));
+        wait(
+            rt,
+            &cfg,
+            500,
+            "no-target weather storm",
+            lightning_storm::raging,
+        );
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn primary_factory_exit_and_rally_destination() {
+        use ra_arena_vera::actions::factory;
+        use vera20k_core::sim::production::ProductionCategory::Vehicle;
+        let cfg = fixture();
+        let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+        let [owner, _] = game.owners;
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        let rules = &rt.resources.rules;
+        let sim = &mut rt.simulation;
+        let a = sim
+            .spawn_object_with_map_overlays("GAWEAP", owner, x - 6, y + 1, 0, rules)
+            .unwrap();
+        let b = sim
+            .spawn_object_with_map_overlays("GAWEAP", owner, x + 3, y + 3, 0, rules)
+            .unwrap();
+        sim.spawn_object_with_map_overlays("GAREFN", owner, x - 4, y - 4, 0, rules)
+            .unwrap();
+        sim.spawn_object_with_map_overlays("GAPOWR", owner, x + 1, y - 4, 0, rules)
+            .unwrap();
+        let ext = Extensions::default();
+        let primary = [b, a]
+            .into_iter()
+            .find(|&id| vera20k_core::sim::production::can_select_factory_primary(sim, rules, id))
+            .unwrap();
+        let alternative = if primary == a { b } else { a };
+        let origin = |s: &Simulation, id| {
+            let p = &s.entities().get(id).unwrap().position;
+            (p.rx(), p.ry())
+        };
+        let pos = origin(sim, primary);
+        issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::PrimaryFactory, primary, 0, 0),
+            ext,
+        );
+        let desired = (pos.0, pos.1 - 3);
+        let payload = issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::SetRally, primary, desired.0.into(), desired.1.into()),
+            ext,
+        );
+        let Command::SetRally { rx, ry, .. } = payload else {
+            panic!("expected rally command")
+        };
+        issue(
+            rt,
+            &cfg,
+            owner,
+            Order::product(Kind::Produce, "MTNK", Vehicle, (0, 0)),
+            ext,
+        );
+        wait(rt, &cfg, 2000, "tank built", |s| {
+            factory(s, owner, Vehicle)
+                .and_then(|f| f.complete_object())
+                .is_some()
+        });
+        let id = factory(&rt.simulation, owner, Vehicle)
+            .unwrap()
+            .complete_object()
+            .unwrap()
+            .entity_id
+            .unwrap();
+        let tick = rt.simulation.session().tick() + 1;
+        advance(
+            rt,
+            &cfg,
+            &[CommandEnvelope::new(
+                owner,
+                tick,
+                Command::PlaceProducedMobile { category: Vehicle },
+            )],
+        );
+        let exit = origin(&rt.simulation, id);
+        let dist = |a: (u16, u16), b: (u16, u16)| a.0.abs_diff(b.0) + a.1.abs_diff(b.1);
+        assert!(
+            dist(exit, pos) < dist(exit, origin(&rt.simulation, alternative)),
+            "vehicle exited at {exit:?}; chosen factory {pos:?}"
+        );
+        wait(rt, &cfg, 500, "produced tank reached rally cell", |s| {
+            origin(s, id) == (rx, ry)
+        });
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn stock_superweapon_effects() {
+        use vera20k_core::sim::superweapon::{invulnerability::is_invulnerable, lightning_storm};
+        for (code, producer) in [
+            ("NukeSpecial", "NAMISL"),
+            ("LightningStormSpecial", "GAWEAT"),
+            ("IronCurtainSpecial", "NAIRON"),
+            ("ForceShieldSpecial", "GATECH"),
+            ("PsychicDominatorSpecial", "YAPPET"),
+            ("GeneticConverterSpecial", "YAGNTC"),
+            ("ParaDropSpecial", "AMRADR"),
+            ("AmericanParaDropSpecial", "AMRADR"),
+            ("SpyPlaneSpecial", "NARADR"),
+            ("PsychicRevealSpecial", "NAPSIS"),
+        ] {
+            let mut cfg = fixture();
+            cfg.superweapons = true;
+            // Test-only: pin the desired existing grant to the authentic
+            // producer (including its silo/airstrip), remove drain, and
+            // accelerate charging. Launch/target properties stay stock.
+            let mut game = fixture_map(
+                &mut cfg,
+                &format!(
+                    "[{producer}]\r\nPower=0\r\nSuperWeapon={code}\r\n[{code}]\r\nRechargeTime=0.01\r\n"
+                ),
+            );
+            let [owner, foe] = game.owners;
+            let (x, y) = game.starts[0];
+            let rt = &mut game.scene.runtime;
+            let rules = &rt.resources.rules;
+            let sim = &mut rt.simulation;
+            sim.spawn_object_with_map_overlays(producer, owner, x - 4, y + 2, 0, rules)
+                .unwrap_or_else(|| panic!("spawn superweapon producer {producer}"));
+            let shield = sim
+                .spawn_object_with_map_overlays("GAPOWR", owner, x + 3, y + 2, 0, rules)
+                .unwrap();
+            let tank = sim
+                .spawn_object_with_map_overlays("MTNK", owner, x + 3, y, 0, rules)
+                .unwrap();
+            let victim = sim
+                .spawn_object_with_map_overlays("E1", foe, x + 6, y + 2, 0, rules)
+                .unwrap();
+            let ext = Extensions {
+                superweapons: true,
+                ..Extensions::default()
+            };
+            for _ in 0..150 {
+                advance(rt, &cfg, &[]);
+            }
+            let checks = Checks {
+                sim: &rt.simulation,
+                rules: &rt.resources.rules,
+                owner,
+            };
+            let hp = checks
+                .sim
+                .entities()
+                .get(victim)
+                .expect("victim survived charge warmup")
+                .health
+                .current();
+            let existing: std::collections::HashSet<_> =
+                checks.sim.entities().keys_sorted().into_iter().collect();
+            let options = checks.superweapon_options(ext);
+            let no_target = options
+                .iter()
+                .find(|(name, _)| *name == code)
+                .unwrap_or_else(|| panic!("missing {code}; {options:?}"))
+                .1;
+            let make = |(x, y): (u16, u16)| {
+                let mut order = Order::actor(Kind::SuperWeapon, 0, x.into(), y.into());
+                order.superweapon = Some(code.to_owned());
+                order
+            };
+            let pick = match code {
+                "IronCurtainSpecial" => (x + 3, y),
+                "ForceShieldSpecial" => (x + 3, y + 2),
+                "PsychicRevealSpecial" => (x + 7, y + 2),
+                _ => (x + 6, y + 2),
+            };
+            let blind = (x + 11..x + 17)
+                .flat_map(|xx| (y - 3..y + 7).map(move |yy| (xx, yy)))
+                .find(|&(xx, yy)| {
+                    checks.playfield(xx.into(), yy.into())
+                        && !checks.sim.fog().is_cell_revealed(owner, xx, yy)
+                        && xx.abs_diff(pick.0).max(yy.abs_diff(pick.1)) <= 8
+                });
+            assert!(
+                !observe(&checks, 0).offers(&make(pick)),
+                "disabled SW offered: {code}"
+            );
+            assert!(checks.validate_with(&make((511, 511)), ext).is_none());
+            if code == "ForceShieldSpecial" {
+                assert!(checks.validate_with(&make((x + 6, y + 2)), ext).is_none());
+            }
+            if let Some(cell) = blind {
+                assert!(checks.validate_with(&make(cell), ext).is_none());
+            }
+            let order = make(if no_target { (0, 0) } else { pick });
+            assert!(matches!(
+                issue(rt, &cfg, owner, order, ext),
+                Command::LaunchSuperWeapon { .. }
+            ));
+            let protected = |s: &Simulation, id| {
+                s.entities().get(id).is_some_and(|e| {
+                    is_invulnerable(e.invulnerability.as_ref(), s.session().binary_frame())
+                })
+            };
+            let changed = |s: &Simulation| {
+                s.entities()
+                    .get(victim)
+                    .is_none_or(|e| e.health.current() < hp)
+            };
+            let friendly_type = |s: &Simulation, ty| {
+                s.entities()
+                    .values()
+                    .any(|e| e.owner() == owner && s.resolve(e.type_ref()) == ty)
+            };
+            match code {
+                "IronCurtainSpecial" => wait(rt, &cfg, 3, code, |s| protected(s, tank)),
+                "ForceShieldSpecial" => wait(rt, &cfg, 3, code, |s| protected(s, shield)),
+                "LightningStormSpecial" => wait(rt, &cfg, 500, code, lightning_storm::raging),
+                "GeneticConverterSpecial" => wait(rt, &cfg, 350, code, |s| {
+                    s.entities()
+                        .values()
+                        .any(|e| s.resolve(e.type_ref()) == "BRUTE")
+                }),
+                "PsychicDominatorSpecial" => wait(rt, &cfg, 700, code, |s| {
+                    s.entities().get(victim).is_some_and(|e| e.owner() == owner)
+                }),
+                "NukeSpecial" => wait(rt, &cfg, 1800, code, changed),
+                "SpyPlaneSpecial" => wait(rt, &cfg, 50, code, |s| friendly_type(s, "SPYP")),
+                "PsychicRevealSpecial" => {
+                    let (xx, yy) = blind.expect("fixture needs an adjacent shrouded tile");
+                    wait(rt, &cfg, 20, code, |s| {
+                        s.fog().is_cell_revealed(owner, xx, yy)
+                    });
+                }
+                _ => wait(rt, &cfg, 900, code, |s| {
+                    s.entities().values().any(|e| {
+                        !existing.contains(&e.stable_id())
+                            && e.owner() == owner
+                            && matches!(s.resolve(e.type_ref()), "E1" | "E2" | "INIT")
+                            && ra_arena_vera::contacts::in_world(e)
+                    })
+                }),
+            }
+        }
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn depot_reactor_grinder_and_slave_miner() {
+        use vera20k_core::sim::production::credits_for_owner;
+        let mut cfg = fixture();
+        // Test-only: a clear repair target and convenient powered service buildings.
+        let mut game = fixture_map(&mut cfg, "[GADEPT]\r\nPower=0\r\n[YAGRND]\r\nPower=0\r\n");
+        let [owner, _] = game.owners;
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        let rules = &rt.resources.rules;
+        let sim = &mut rt.simulation;
+        let spawn = |sim: &mut Simulation, ty, dx, dy| {
+            sim.spawn_object_with_map_overlays(
+                ty,
+                owner,
+                x.checked_add_signed(dx).unwrap(),
+                y.checked_add_signed(dy).unwrap(),
+                0,
+                rules,
+            )
+            .unwrap_or_else(|| panic!("spawn {ty}"))
+        };
+        let depot = spawn(sim, "GADEPT", -6, 0);
+        let tank = spawn(sim, "MTNK", -3, 1);
+        let gun = spawn(sim, "MTNK", -2, 2);
+        let reactor = spawn(sim, "YAPOWR", 2, 3);
+        let gi = spawn(sim, "E1", 2, 2);
+        let grinder = spawn(sim, "YAGRND", 4, 0);
+        let fodder = spawn(sim, "E1", 3, 0);
+        let miner = spawn(sim, "SMIN", -2, -4);
+        let hp = |s: &Simulation| s.entities().get(tank).unwrap().health.current();
+        let full = hp(sim);
+        let ext = Extensions::default();
+        issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::ForceTarget, gun, tank, 0),
+            ext,
+        );
+        wait(rt, &cfg, 100, "tank damaged", |s| hp(s) < full);
+        issue(rt, &cfg, owner, Order::actor(Kind::Stop, gun, 0, 0), ext);
+        issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::Enter, tank, depot, 0),
+            ext,
+        );
+        wait(rt, &cfg, 600, "depot repaired tank", |s| hp(s) == full);
+        issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::Enter, gi, reactor, 0),
+            ext,
+        );
+        wait(rt, &cfg, 250, "bio reactor absorbed infantry", |s| {
+            s.entities()
+                .get(reactor)
+                .unwrap()
+                .passenger_role()
+                .cargo()
+                .is_some_and(|c| c.passengers().contains(&gi))
+        });
+        let money = |s: &Simulation| credits_for_owner(s, s.resolve(owner));
+        let before = money(&rt.simulation);
+        issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::Recycle, fodder, grinder, 0),
+            ext,
+        );
+        wait(
+            rt,
+            &cfg,
+            250,
+            "grinder recycled infantry and paid refund",
+            |s| s.entities().get(fodder).is_none() && money(s) > before,
+        );
+        issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::Deploy, miner, 0, 0),
+            ext,
+        );
+        wait(rt, &cfg, 250, "slave miner deployed into refinery", |s| {
+            s.entities()
+                .values()
+                .any(|e| e.owner() == owner && s.resolve(e.type_ref()) == "YAREFN")
+        });
+    }
+}
+
 #[test]
 #[ignore = "requires retail YR assets (RA2_DIR)"]
 fn extended_movement_offers_and_batch_effects() {
@@ -579,15 +1373,24 @@ fn extended_stock_chronosphere_transaction() {
             .arena_confirmed_chrono_source(owner, source_id),
         Some(source)
     );
-    issue(
-        rt,
-        "ChronoWarpSpecial",
-        (x + 3, y + 2),
-        Extensions {
-            chrono: Some((source_id, source)),
-            ..ext
-        },
-    );
+    let pending = Extensions {
+        chrono: Some((source_id, source)),
+        ..ext
+    };
+    let checks = Checks {
+        sim: &rt.simulation,
+        rules: &rt.resources.rules,
+        owner,
+    };
+    let mut retry = Order::actor(Kind::SuperWeapon, 0, source.0.into(), source.1.into());
+    retry.superweapon = Some("ChronoSphereSpecial".into());
+    assert!(!observe_with(&checks, 0, pending).offers(&retry));
+    assert!(checks.validate_with(&retry, pending).is_none());
+    let dest = (x + 3, y + 2);
+    let mut warp = Order::actor(Kind::SuperWeapon, 0, dest.0.into(), dest.1.into());
+    warp.superweapon = Some("ChronoWarpSpecial".into());
+    assert!(checks.validate_with(&warp, ext).is_none());
+    issue(rt, "ChronoWarpSpecial", dest, pending);
     assert_eq!(
         rt.simulation
             .arena_confirmed_chrono_source(owner, source_id),
@@ -597,10 +1400,13 @@ fn extended_stock_chronosphere_transaction() {
         step(rt, &[]);
     }
     let p = &rt.simulation.entities().get(tank).unwrap().position;
-    assert_ne!(
-        (p.rx(), p.ry()),
-        source,
-        "stock Chronosphere moved its source tank"
+    let landed = (p.rx(), p.ry());
+    // The clicked cell is occupied by GAPOWR; the teleport locomotor
+    // resolves the landing onto a neighboring cell, not inside the building.
+    assert_ne!(landed, source);
+    assert!(
+        landed.0.abs_diff(dest.0).max(landed.1.abs_diff(dest.1)) <= 1,
+        "stock Chronosphere landed at {landed:?}, away from destination {dest:?}"
     );
 }
 

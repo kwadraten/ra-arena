@@ -131,14 +131,14 @@ cmd /d /c native\build.cmd
 
 | 操作 | VERA（VR1 v6） | 原版 YR（P5c 前） |
 | --- | --- | --- |
-| `stop`、`scatter`、`guard` | 参数化；警戒可用自身、可见格、友方对象 | 不提供 |
-| `move`、`attack_move` | 泛用坐标请求及对象请求；原有采样候选仍在 | 仅旧采样候选 |
+| `stop`、`scatter`、`guard` | 参数化；警戒可用自身、可见格、本方对象 | 不提供 |
+| `move`、`attack_move` | 支持可见格和对象，保留原有采样候选；对象攻击移动须为合法敌方目标 | 仅旧采样候选 |
 | `set_rally`、`primary_factory` | 参数化，限本方工厂 | 不提供 |
 | `enter`、`garrison`、`plant_c4`、`recycle` | 参数化，仅合法建筑；`enter` 不等于 `board` | 不提供 |
 | `sell_wall`、`detonate` | 枚举候选；限本方墙、附着的本方炸弹 | 不提供 |
 | `unload`、`deploy` | 沿用候选，增加碉堡弹出和额外部署单位 | 原有候选，不变 |
-| `superweapon` | 可用类型见 `api.superweapons()`；目标格须可见 | 不提供 |
-| `power_toggle`、`set_archive`、付费超武 | 默认关闭；显式规则开关，断电和付费另需 Ares | 不提供 |
+| `superweapon` | 对局须启用超武且武器已就绪；见 `api.superweapons()`。`cell` 目标须可见，`none` 不传格；stock 超时空须在不同决策步选源、选目的格 | 不提供 |
+| `power_toggle`、`set_archive`、付费超武 | 默认关闭；`set_archive` 可显式启用，断电和付费另需实际加载 Ares 规则；stock 启动不因此切到 Ares | 不提供 |
 | 计划模式／任意路径点 | 不提供 | 不提供 |
 
 `unit.capabilities`（建筑同样适用）列出本步可构造的请求形式：`move_target` 对应 `api.order("move", id, targetId)`，`guard_cell` 对应 `api.order("guard", id, {x=…,y=…})`，`guard_target` 和 `attack_move_target` 同理。坐标不受采样半径限制，但只能指向当前可见可玩的地格；建议从 `api.terrain()` 或候选选择。能力只授权执行者和形状，主机仍会检查具体目标及游戏状态。对象只能使用本步别名。

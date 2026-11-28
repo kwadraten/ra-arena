@@ -665,6 +665,57 @@ pub fn terminal(frame: u64, phase: &str, ack: u64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use vera20k_core::{
+        rules::{ini_parser::IniFile, ruleset::RuleSet},
+        sim::world::Simulation,
+    };
+
+    #[test]
+    fn each_order_requires_a_live_projected_actor_or_world_offer() {
+        let mut sim = Simulation::with_seed(1);
+        let owner = sim.intern("Americans");
+        let rules = RuleSet::from_ini(&IniFile::empty()).unwrap();
+        let checks = Checks {
+            sim: &sim,
+            rules: &rules,
+            owner,
+        };
+        let ext = Extensions {
+            superweapons: true,
+            paid_superweapons: true,
+            power_toggle: true,
+            set_archive: true,
+            chrono: None,
+        };
+        let view = observe_with(&checks, 0, ext);
+        let mut orders: Vec<_> = Kind::PARAMETERIZED
+            .iter()
+            .copied()
+            .chain([Kind::Deploy, Kind::Unload])
+            .map(|kind| {
+                let (a, b) = match kind.scope() {
+                    Scope::Target => (2, 0),
+                    Scope::Cell => (10, 11),
+                    _ => (0, 0),
+                };
+                Order::actor(kind, 1, a, b)
+            })
+            .collect();
+        let mut launch = Order::actor(Kind::SuperWeapon, 0, 10, 11);
+        launch.superweapon = Some("NukeSpecial".into());
+        orders.extend([
+            launch,
+            Order::actor(Kind::SellWall, 0, 10, 11),
+            Order::actor(Kind::Detonate, 0, 2, 0),
+        ]);
+        for order in orders {
+            assert!(!view.offers(&order), "offered {order:?} in an empty world");
+            assert!(
+                checks.validate_with(&order, ext).is_none(),
+                "accepted {order:?} in an empty world"
+            );
+        }
+    }
 
     #[test]
     fn every_cap_rejects_without_partial_output() {
