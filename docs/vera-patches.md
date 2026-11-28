@@ -28,6 +28,7 @@
 | 8 | `src/sim/world/world_orders.rs`、`src/app/input/commands.rs` | P5b：公开按席查询、机场无线电接纳、炸弹记录、超时空源确认；共用力场对象判定 | 部分：通用只读动作查询 |
 | 10 | `src/sim/production/{mod,factory}.rs`: `FactoryView::pause_reason` | 只读返回手动、自动、缺钱或完成 | 可：通用暂停原因 |
 | 11 | `src/sim/world/world_commands.rs`、`src/sim/world/world_commands/wall_sale.rs` | Arena 批量执行时重查普通指令执行者、对象警戒、集结点、主工厂、断电、存档目标、碉堡、围墙和炸弹的当前归属 | 否：比赛规则 |
+| 13 | `src/sim/replay.rs`: `ReplayEnding::terminal_score` | 只读访问已存终局成绩供视频标题使用，不改回放格式或模拟 | 可：通用回放元数据 |
 
 ## 完整文件清单
 

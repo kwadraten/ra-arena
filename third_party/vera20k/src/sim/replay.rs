@@ -789,6 +789,11 @@ impl ReplayEnding {
     pub fn state_hash(&self) -> u64 {
         self.state_hash
     }
+
+    // ARENA-PATCH(13): post-production may label a recorded terminal result without seeking.
+    pub fn terminal_score(&self) -> Option<&crate::sim::score::TerminalScoreSnapshot> {
+        self.terminal_score_snapshot.as_ref()
+    }
 }
 
 pub const REPLAY_VERSION: u32 = 6;

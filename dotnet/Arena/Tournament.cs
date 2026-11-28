@@ -155,6 +155,8 @@ internal static class Tournament
         string output = options.Output;
         if (Directory.Exists(output) || File.Exists(output)) throw new ArgumentException("--out must be a new directory");
         if (options.TraceBot is { } name && !plan.Bots.ContainsKey(name)) throw new ArgumentException("--trace-bot must name a configured bot");
+        if (options.Video?.Bot is { } videoBot && !plan.Bots.ContainsKey(videoBot))
+            throw new ArgumentException("--video-bot must name a configured bot");
         var timing = options.Timing;
         string timingMode = backend.EffectiveTiming(timing.Mode);
         var limits = backend.Limits(plan.Settings);
@@ -167,10 +169,15 @@ internal static class Tournament
             ["matchLimits"] = limits, ["rounds"] = plan.Rounds,
             ["timing"] = timing, ["timingMode"] = timingMode, ["ranked"] = timing.Ranked,
             ["trace"] = options.Trace, ["traceBot"] = options.TraceBot,
+            ["video"] = options.Video is null ? "none" : options.Video.Mode == "auto" ? "auto" : "director",
+            ["videoView"] = options.Video?.View,
         };
         await backend.PrepareAsync(plan.Settings, output, manifest, ct);
         Directory.CreateDirectory(output);
         var scripts = await PrepareBotsAsync(plan, output, ct);
+        string? videoBotName = options.Video is { View: "own" } ownVideo
+            ? RoundVideo.ResolveBot(ownVideo.Bot ?? options.TraceBot, scripts) : null;
+        manifest["videoBot"] = videoBotName;
         var hashes = new Dictionary<int, object>();
         var skirmishProofs = new Dictionary<int, object>();
         string manifestPath = Path.Combine(output, "manifest.json");
@@ -187,6 +194,12 @@ internal static class Tournament
             RoundObservation observed = await RunRoundAsync(plan.Settings, limits, round, scripts, backend, timing, output, ct,
                 options.Trace, options.TraceBot);
             Outcome outcome = observed.Result;
+            scores[round.Bots[0]].Add(outcome, 0);
+            scores[round.Bots[1]].Add(outcome, 1);
+            string winner = outcome.Winner == "p1" ? round.Bots[0] : outcome.Winner == "p2" ? round.Bots[1] : "-";
+            string faults = outcome.Faults is null ? "" : " (" + string.Join(", ", outcome.Faults.Select(p => $"{p.Key}: {p.Value}")) + ")";
+            Console.WriteLine($"{round.Id}: {round.Bots[0]} vs {round.Bots[1]} -> {outcome.Status} ({winner}) - {outcome.Reason}{faults}");
+            string? video = options.Video is { } settings ? await MakeVideoAsync(round, outcome, settings) : null;
             report.WriteLine(JsonSerializer.Serialize(new
             {
                 round.Id, round.Seed, round.GameId, bots = new { p1 = round.Bots[0], p2 = round.Bots[1] },
@@ -198,17 +211,13 @@ internal static class Tournament
                 observed.EconomySeen, observed.TerrainCells, observed.OrdersByKind, observed.SeenBuildingTypes,
                 observed.SeenUnitTypes, observed.ProductionSlots, observed.VisibleEnemies, observed.NativeBrutalVerified,
                 observed.NativeAiProof, observed.OrdersPerStep, traceFiles = observed.TraceFiles ?? [],
+                video,
             }, Program.Json));
             if (observed.RulesHash is not null || observed.MapHash is not null)
                 hashes[round.Id] = new { observed.RulesHash, observed.MapHash };
             if (plan.Settings.Skirmish)
                 skirmishProofs[round.Id] = new { observed.NativeBrutalVerified, observed.NativeAiProof };
             UpdateManifest(first: false);
-            scores[round.Bots[0]].Add(outcome, 0);
-            scores[round.Bots[1]].Add(outcome, 1);
-            string winner = outcome.Winner == "p1" ? round.Bots[0] : outcome.Winner == "p2" ? round.Bots[1] : "-";
-            string faults = outcome.Faults is null ? "" : " (" + string.Join(", ", outcome.Faults.Select(p => $"{p.Key}: {p.Value}")) + ")";
-            Console.WriteLine($"{round.Id}: {round.Bots[0]} vs {round.Bots[1]} -> {outcome.Status} ({winner}) - {outcome.Reason}{faults}");
         }
         var ranking = scores.Values.OrderByDescending(s => s.Points).ThenByDescending(s => s.Wins)
             .ThenBy(s => s.Forfeits).ThenBy(s => s.Bot, StringComparer.Ordinal).ToArray();
@@ -222,6 +231,39 @@ internal static class Tournament
                               $"invalid={score.Invalid}, timeout={score.Timeout})");
         if (plan.Settings.Skirmish) return scores["native-brutal"].Losses > 0 ? 0 : 2;
         return ranking.All(s => s.Invalid + s.Timeout == s.Matches) ? 2 : 0;
+
+        async Task<string?> MakeVideoAsync(Round round, Outcome outcome, RoundVideo settings)
+        {
+            string name = $"round-{round.Id}";
+            try
+            {
+                string replay = Path.Combine(output, "replays", name + ".json");
+                if (backend is not VeraBackend || !File.Exists(replay))
+                    throw new IOException("no completed VERA replay");
+                int? seat = null;
+                if (settings.View == "own")
+                {
+                    int? own = videoBotName is null ? null : BotTrace.OwnSeat("own", videoBotName, round, backend.BotSeats(plan.Settings), scripts);
+                    if (own is null) throw new ArgumentException("no unambiguous public Lua owner in this round; set --video-bot NAME");
+                    seat = own + 1;
+                }
+                string relative = $"videos/{name}.mp4";
+                await VideoCommand.RenderAsync(replay, settings.Mode == "auto" ? null : settings.Mode,
+                    Path.Combine(output, relative), settings.Encoding, options.Game, seat, outcome, ct);
+                return relative;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                // Persist the scored round even if Ctrl+C interrupted its optional render.
+                Console.Error.WriteLine($"Video for {name} cancelled; round result kept.");
+                return null;
+            }
+            catch (Exception e)
+            {
+                Console.Error.WriteLine($"Video for {name} skipped; scoring continues: {e.Message}");
+                return null;
+            }
+        }
 
         void UpdateManifest(bool first)
         {
