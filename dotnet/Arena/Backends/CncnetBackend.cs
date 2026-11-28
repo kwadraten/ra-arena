@@ -245,6 +245,7 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
                     {
                         var orders = await Task.WhenAll(snapshots.Select((s, i) => bots.DecideAsync(i, s!, played, ct,
                             visibleAliases: visibleAliases[i])));
+                        if (bots.HardStallOutcome is { } stall) return Wrap(stall);
                         if (BotForfeit(orders.Select(o => o.Error).ToArray()) is { } fault)
                             return Wrap(fault);
                         for (int i = 0; i < roots.Length; i++)

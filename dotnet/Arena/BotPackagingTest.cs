@@ -10,6 +10,8 @@ internal static class BotPackagingTest
     {
         var stub = SealCommand.HostStub;
         bool hasStub = File.Exists(stub);
+        bool hasAotWorker = BotSession.AotWorkerPath() is not null;
+        if (!hasAotWorker) Console.WriteLine("Self-test: skipping stdin Native AOT equivalence (publish dotnet/LuaBotWorker; see docs/lua.md).");
         if (!hasStub) Console.WriteLine("Self-test: skipping sealed executable equivalence (publish dotnet/SealedBot; see docs/sparring-deployment.md).");
         string suffix = OperatingSystem.IsWindows() ? ".exe" : "";
         foreach (string source in new[] { "bots/iron.lua", "bots/rush.lua", "bots/economy.lua", "tests/bots/multifile" })
@@ -30,11 +32,18 @@ internal static class BotPackagingTest
                 BotSource.Pack(payload, packed);
                 variants.Add(new("lua", packed));
             }
-            string[] expected = await TraceAsync(variants[0], observations);
+            string[] expected = await TraceAsync(variants[0], observations, worker: "jit");
             require(expected.Any(id => id != "wait"), $"nontrivial decision trace for {name}");
+            if (hasAotWorker)
+            {
+                require((await TraceAsync(variants[0], observations, worker: "aot")).SequenceEqual(expected),
+                    $"stdin AOT decision equivalence for {name}");
+                require((await TraceAsync(variants[0] with { Hidden = true }, observations, worker: "aot")).SequenceEqual(expected),
+                    $"hidden stdin AOT decision equivalence for {name}");
+            }
             foreach (var variant in variants.Skip(1))
                 require((await TraceAsync(variant, observations)).SequenceEqual(expected), $"decision equivalence for {name} / {variant.Path}");
-            Console.WriteLine($"Self-test: {name} Lua{(hasStub ? "/exe" : "")}{(payload.DirectoryBot ? "/pack" : "")}: {string.Join(' ', expected)}");
+            Console.WriteLine($"Self-test: {name} JIT{(hasAotWorker ? "/AOT/hidden-AOT" : "")}{(hasStub ? "/sealed" : "")}{(payload.DirectoryBot ? "/pack" : "")}: {string.Join(' ', expected)}");
         }
 
         string hidden = Path.Combine(temp, "sparring-source-private.lua");
@@ -121,6 +130,33 @@ internal static class BotPackagingTest
         await ExpectFaultAsync(Fixture("exit"), "crashed", observations[0], require);
         await ExpectFaultAsync(Fixture("error"), "runtime_error", observations[0], require);
         await ExpectFaultAsync(Fixture("timeout"), "timeout", observations[0], require);
+
+        var soft = new TimingSettings("lockstep", 400, null, 600, false, 600, 2500);
+        using (var delayed = await BotSession.StartAsync(await PreparedBot.LoadAsync(Fixture("stall"), Ct), 256, Ct))
+        {
+            require((await delayed.DecideAsync(observations[0], soft, null, Ct)).Length == 0 &&
+                delayed.PlatformStalls == 1 && !delayed.HardPlatformStall, "CPU-compliant reply survives a 600 ms wall stall");
+            await delayed.DecideAsync(observations[1], soft, null, Ct);
+            require(delayed.PlatformStalls == 2, "next decision uses the same worker after a soft stall");
+        }
+        var hard = soft with { BotWallMs = 50, BotFirstWallMs = 75, BotHardWallMs = 250 };
+        using (var blocked = await BotSession.StartAsync(await PreparedBot.LoadAsync(Fixture("timeout"), Ct), 256, Ct))
+        {
+            BotFault? fault = null;
+            try { await blocked.DecideAsync(observations[0], hard, null, Ct); }
+            catch (BotFault e) { fault = e; }
+            require(fault?.Category == "platform_stall" && blocked.PlatformStalls == 1 && blocked.HardPlatformStall,
+                "hard wall releases a blocked worker as a platform stall");
+        }
+        using (var blocked = await BotSession.StartAsync(await PreparedBot.LoadAsync(Fixture("timeout"), Ct), 256, Ct))
+        {
+            var deadline = TimeSpan.FromMilliseconds(10);
+            require((await blocked.DecideAsync(observations[0], hard with { Mode = "realtime" }, deadline, Ct)).Length == 0,
+                "realtime miss returns WAIT");
+            await blocked.DrainAsync(Ct);
+            require((await blocked.DecideAsync(observations[1], hard, deadline, Ct)).Length == 0 && blocked.PlatformStalls == 0,
+                "late hard timeout leaves subsequent realtime decisions as WAIT");
+        }
     }
 
     private static BotSpec Fixture(string scenario)
@@ -145,6 +181,10 @@ internal static class BotPackagingTest
             {
                 case "exit": return 11;
                 case "timeout": await Task.Delay(Timeout.Infinite); break;
+                case "stall":
+                    await Task.Delay(680);
+                    Console.WriteLine(JsonSerializer.Serialize(new { type = "act", tick, actionId = "wait" }));
+                    break;
                 case "size": Console.Write(new string('x', 8192)); Console.Out.Flush(); await Task.Delay(Timeout.Infinite); break;
                 case "future": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionIds":["wait"]}"""); break;
                 case "v2-empty": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionIds":[]}"""); break;
@@ -163,9 +203,9 @@ internal static class BotPackagingTest
         return 0;
     }
 
-    private static async Task<string[]> TraceAsync(BotSpec spec, BotView[] observations)
+    private static async Task<string[]> TraceAsync(BotSpec spec, BotView[] observations, string worker = "auto")
     {
-        using var session = await BotSession.StartAsync(await PreparedBot.LoadAsync(spec, Ct), 256, Ct);
+        using var session = await BotSession.StartAsync(await PreparedBot.LoadAsync(spec, Ct), 256, Ct, worker: worker);
         var trace = new List<string>();
         foreach (var view in observations) trace.Add(await session.DecideAsync(view, 1500, Ct));
         return trace.ToArray();

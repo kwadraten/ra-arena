@@ -29,9 +29,9 @@ v2 `act` 可附带 `"log":["message","another line"]`（字符串数组，含在
 
 v2 还接受 `r:<tick>:<kind>:<actor>[:<x>:<y>|:<target>]`，其中 actor／target 为本步别名，kind 必须在本方对象 `capabilities` 中，坐标是 0–511 的十进制整数。如 `r:12:guard:u7`、`r:12:move:u7:30:31`、`r:12:move_target:u7:e2`。超武以公开规则 ID 代替 actor，形如 `r:12:superweapon:NukeSpecial:30:31`；目标模式来自 `superweapons` 的 `{type,target}`（`cell` 或 `none`）。引擎检查当前视野、所有权和具体合法性，旧版只能使用枚举 id。
 
-普通 Lua 启动有一个内部扩展：Arena 启动自身的 `--worker`（无源码路径参数），在 `BOOT\n` 后发送 `PAYLOAD lua <字节数>\n` 或 `PAYLOAD hidden <字节数>\n`，接实际长度的二进制 Lua 文件快照（上限 1280 KiB），不额外换行。随后同样等待 `ready`。普通 `exe` 及 `seal` 生成的程序都不接收这个帧。
+普通 Lua 启动有一个内部扩展：Arena 启动 Native AOT LuaBotWorker 或自身的 JIT worker（均无源码路径参数），在 `BOOT\n` 后发送 `PAYLOAD lua <字节数>\n` 或 `PAYLOAD hidden <字节数>\n`，接实际长度的二进制 Lua 文件快照（上限 1280 KiB），不额外换行。随后同样等待 `ready`。普通 `exe` 及 `seal` 生成的程序都不接收这个帧。
 
-只对被选中记录 trace 的普通 Lua，内部载荷模式改为 `lua-trace`；此时 `act` 或决策期 `error` 可带 `log`、`logTruncated` 和 `instructions`，内部回复上限 48 KiB（不改变公开进程协议）。
+只对被选中记录 trace 的普通 Lua，内部载荷模式改为 `lua-trace`；此时 `act` 或决策期 `error` 可带 `log`、`logTruncated`、`instructions` 和内部 `performance` 计数，内部回复上限 48 KiB（不改变公开进程协议）。
 
 ## 观测 `BotView`
 
@@ -59,15 +59,18 @@ v2 还接受 `r:<tick>:<kind>:<actor>[:<x>:<y>|:<target>]`，其中 actor／targ
 
 ## 计时、限制和弃权
 
-- **启动**：读入 Lua 文件快照（每场复用本次赛事的同一快照）、读取可执行文件指纹、创建进程、传输及等 `ready` 使用合计 10 秒墙钟预算；初始化不扣每步 CPU 银行。每步观测写入、刷新和应答共用 `--bot-wall-ms`（默认 `botMs`，默认 400 ms）。
-- **CPU**：Arena 采样本 bot 进程 `TotalProcessorTime` 的差值（约每 5 ms 及应答时采样），包含该步 JIT、反序列化和 GC 等，不含子进程或步之间的空闲间隙。`--bot-cpu-ms` 限制每步，默认也是 `botMs`；如设 `--bot-cpu-bank SECONDS`，只扣超出每步额度的部分，耗尽判弃权。Windows 计量粒度约 15.6 ms；不建议用极低预算比较平台。`--no-cpu-limit` 仅关闭 CPU 计量，赛事不计正式排名。
-- **即时决策期限**：VERA 锁步等待回复；即时模式的目标为 `intervalFrames × 22 ms`。错过该期限先记作 `wait`，丢弃迟来的有效动作，忙时不给进程积压观测；CPU 和墙钟预算仍生效。CnCNet 不应用 VERA 即时决策期限。
+- **启动**使用独立的 10 秒墙钟预算，覆盖读入源码快照或可执行文件指纹、创建进程、预热、载荷传输和等待 `ready`。初始化不扣每步 CPU 银行。
+- **CPU** 在发出观测前、应答时及等待期间采样 bot 进程 CPU 时间，并限制单步或可选的超额储备。Windows 的进程周期数只用于诊断。预算包括 worker 的解析、Lua 表构建、策略、日志和 GC。`--no-cpu-limit` 关闭 CPU 裁定并使比赛不计排名。
+- **锁步墙钟** 默认软墙钟 2000 ms、首步 4000 ms、硬墙钟 10000 ms（CPU 限额或软墙钟提高时随之增长）。合法回复 CPU 合规但超过软墙钟时仍提交，裁判记录 `platform_stall`。超出整轮停顿容许次数或触及硬墙钟的 CPU 合规轮次判无效，独立于 bot 故障。详见 [Lua 计时](lua.md#隔离与计时)。
+- **即时期限** 为 VERA 的 `intervalFrames × 22 ms`。逾期为 `WAIT`，丢弃晚到回复或故障，忙时不给进程积压观测。CnCNet 不应用 VERA 即时决策期限。
 - **进程**：Windows 在 `BOOT` 前尽力装入 Job，限制 1 个活跃进程，默认每进程 256 MiB 提交内存（`workerMemoryMb` 可配），并在结束时清理；任意原生程序可以在启动握手前执行，Job 不隔离文件/网络。Linux/macOS 不设等效 Job 或 OS 内存/进程配额。Arena 为照此设置工作的 .NET 程序传入 `DOTNET_GCHeapHardLimit`（配置内存的一半），不是原生进程内存上限；Lua 另有[指令、调用深度等限制](multifile-bot.md#5-资源限制)。
+
+用旧版 stub 生成的 sealed 程序可能自行报告 2 秒 `timeout`。正式评测使用 P9 源码重新发布 stub 并重新封装，统一由裁判执行墙钟兜底。
 
 | 类别 | 典型原因 |
 | --- | --- |
 | `runtime_error` | 策略运行或初始化错误 |
-| `timeout` | 启动或决策墙钟超时 |
+| `timeout` | 启动超时，或可执行 bot 报告自己的超时 |
 | `cpu_limit` | CPU 银行／单步额度、Lua 指令或决策次数上限 |
 | `invalid_action` | 不属于本步的动作、过期 `tick`、Lua 返回无效动作 |
 | `protocol_error` | 无效启动载荷、版本、JSON、长度或回复字段 |

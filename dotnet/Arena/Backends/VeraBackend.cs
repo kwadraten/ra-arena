@@ -148,7 +148,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 {
                     if (live is not null) spectator = LaunchViewer(live, output);
                 }, wall.Token);
-                if (result.Result.Status == "forfeit" && result.StateHash is null) return result;
+                if (result.Result.Status is "forfeit" or "invalid" && result.StateHash is null) return result;
                 await process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
                 if (process.ExitCode != 0 || (testHost is null && !File.Exists(replay)))
                     return result with { Result = new("invalid", null, "VERA host did not complete; see engine stderr log"),
@@ -286,6 +286,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 metrics.Observe(seat, view);
                 var decision = await bots.DecideAsync(seat, view, tick, ct, timing == "realtime"
                     ? TimeSpan.FromMilliseconds(cfg.IntervalFrames * TickMs) : null);
+                if (bots.HardStallOutcome is { } stall) return Wrap(stall, tick + 1);
                 errors[seat] = decision.Error;
                 if (seat == seats - 1 && Tournament.BotForfeit(errors) is { } fault) return Wrap(fault, tick + 1);
                 string reply = $"WAIT {seat}";

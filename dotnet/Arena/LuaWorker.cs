@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
@@ -57,10 +58,9 @@ internal static partial class LuaWorker
     const long InstructionsPerDecision = 400_000;
     const long InstructionsForLoad = 2_000_000;
     const long TotalInstructionBudget = 200_000_000;
-    static readonly TimeSpan DecisionDeadline = TimeSpan.FromSeconds(2);
-
     // With no embedded payload, the host sends a bounded binary frame after BOOT.
-    public static async Task<int> RunAsync(Func<BotPayload>? embedded = null, CancellationToken cancellationToken = default)
+    public static async Task<int> RunAsync(Func<BotPayload>? embedded = null, CancellationToken cancellationToken = default,
+        bool warmup = false)
     {
         using var stdin = Console.OpenStandardInput();
         var lines = new BotPipe(stdin);
@@ -98,15 +98,14 @@ internal static partial class LuaWorker
                 payload = BotPayload.Decode(bytes);
             }
 
+            if (warmup) await WarmupAsync(cancellationToken);
             var frame = new FrameCache(log);
             using var state = CreateSandboxedState(budget, frame);
-            using var stepCts = CancellationTokenSource.CreateLinkedTokenSource(
-                cancellationToken);
 
             budget.Arm(InstructionsForLoad);
             var modules = new ModuleLoader(payload);
             if (payload.DirectoryBot) state.Environment["require"] = new LuaFunction("require", modules.RequireAsync);
-            LuaValue decideValue = await modules.LoadAsync(state, payload.Entry, "arena-bot", stepCts.Token);
+            LuaValue decideValue = await modules.LoadAsync(state, payload.Entry, "arena-bot", cancellationToken);
 
             if (!decideValue.TryRead<LuaFunction>(out var decide))
             {
@@ -121,10 +120,10 @@ internal static partial class LuaWorker
 
             for (long steps = 0; steps < MaxDecisions; steps++)
             {
-                string? line;
+                ReadOnlyMemory<byte>? input;
                 try
                 {
-                    line = await lines.LineAsync(BotProtocol.ObservationBytes, cancellationToken);
+                    input = await lines.LineBytesAsync(BotProtocol.ObservationBytes, cancellationToken);
                 }
                 catch (OperationCanceledException)
                 {
@@ -136,7 +135,7 @@ internal static partial class LuaWorker
                     return 2;
                 }
 
-                if (line is null)
+                if (input is not { } line)
                 {
                     return 0; // coordinator closed the pipe: match over
                 }
@@ -146,12 +145,15 @@ internal static partial class LuaWorker
                     continue;
                 }
 
+                long received = Stopwatch.GetTimestamp();
+                var counters = log is null ? default : RuntimeCounters.Read();
                 ObservationDto? observation;
                 try
                 {
-                    observation = JsonSerializer.Deserialize(line, WireJson.Default.ObservationDto);
+                    _ = BotProtocol.Utf8.GetCharCount(line.Span);
+                    observation = JsonSerializer.Deserialize(line.Span, WireJson.Default.ObservationDto);
                 }
-                catch (JsonException ex)
+                catch (Exception ex) when (ex is JsonException or DecoderFallbackException)
                 {
                     await ErrorAsync("protocol_error", $"invalid observation: {SafeMessage(ex)}");
                     return 2;
@@ -163,20 +165,15 @@ internal static partial class LuaWorker
                     return 2;
                 }
 
+                double jsonMs = log is null ? 0 : Stopwatch.GetElapsedTime(received).TotalMilliseconds;
                 log?.Begin();
+                frame.MaterializeTicks = 0;
+                long decisionStarted = Stopwatch.GetTimestamp();
                 string[] actions;
                 try
                 {
                     actions = await DecideAsync(
-                        state, decide, frame, observation, budget,
-                        stepCts, DecisionDeadline);
-                }
-                catch (OperationCanceledException) when (
-                    stepCts.IsCancellationRequested && !budget.Exhausted
-                    && !cancellationToken.IsCancellationRequested)
-                {
-                    await ErrorAsync("timeout", "decision timed out");
-                    return 2;
+                        state, decide, frame, observation, budget, cancellationToken);
                 }
                 catch (Exception ex)
                 {
@@ -184,8 +181,14 @@ internal static partial class LuaWorker
                     return 2;
                 }
 
-                await ReplyAsync(WithDiagnostics(actions is [var actionId] ? new("act", Tick: observation.Tick, ActionId: actionId) :
-                    new("act", Tick: observation.Tick, ActionIds: actions)));
+                double luaMs = log is null ? 0 : Stopwatch.GetElapsedTime(decisionStarted).TotalMilliseconds;
+                double materializeMs = frame.MaterializeTicks * 1000.0 / Stopwatch.Frequency;
+                var reply = WithDiagnostics(actions is [var actionId] ? new("act", Tick: observation.Tick, ActionId: actionId) :
+                    new("act", Tick: observation.Tick, ActionIds: actions));
+                if (log is not null)
+                    reply = reply with { Performance = RuntimeCounters.Read().Since(counters, received, jsonMs,
+                        materializeMs, Math.Max(0, luaMs - materializeMs)) };
+                await ReplyAsync(reply);
             }
 
             await ErrorAsync("cpu_limit", "decision limit reached");
@@ -220,6 +223,32 @@ internal static partial class LuaWorker
         string Category(Exception e) => e is InvalidActionException ? "invalid_action" :
             budget.Exhausted ? "cpu_limit" : e is InvalidDataException or EndOfStreamException or DecoderFallbackException
                 or System.Security.Cryptography.CryptographicException ? "protocol_error" : "runtime_error";
+    }
+
+    // Run only trusted code, in a fresh VM. The bot's module cache, instruction
+    // budget and globals start after this fixture has been discarded.
+    private static async Task WarmupAsync(CancellationToken ct)
+    {
+        var budget = new InstructionBudget();
+        var frame = new FrameCache(null);
+        using var state = CreateSandboxedState(budget, frame);
+        var decide = state.Load("""
+            local a = api.actions()
+            for _, cell in ipairs(api.terrain()) do assert(cell.x == 1) end
+            for _, obj in ipairs(api.units()) do assert(api.unit(obj.id).x == 1) end
+            api.buildings(); api.enemies(); api.neutral_buildings()
+            api.production(); api.economy(); api.rally(); api.actions("wait")
+            return a[1].id
+            """, "arena-warmup");
+        var sample = JsonSerializer.Deserialize("""
+            {"tick":0,"frame":0,"rally":[1,1],"terrain":[{"x":1,"y":1,"kind":0}],
+             "units":[{"id":"u1","x":1,"y":1}],"buildings":[],"enemies":[],"neutralBuildings":[],
+             "production":[],"economy":{"credits":0},"actions":[{"id":"wait","kind":"wait"}]}
+            """u8, WireJson.Default.ObservationDto)!;
+        for (int i = 0; i < 4; i++)
+            _ = await DecideAsync(state, decide, frame, sample, budget, ct);
+        _ = JsonSerializer.Serialize(new WorkerReply("act", Tick: 0, ActionId: "wait"), WireJson.Default.WorkerReply);
+        _ = RuntimeCounters.Read();
     }
 
     // ------------------------------------------------------------- sandboxing
@@ -438,21 +467,21 @@ internal static partial class LuaWorker
             return new(ctx.Return(table));
         });
         api["rally"] = new LuaFunction("api.rally",
-            (ctx, ct) => new(ctx.Return(frame.Rally())));
+            (ctx, ct) => new(ctx.Return(frame.TrackMaterialization(frame.StartMaterialization(), frame.Rally()))));
         api["units"] = new LuaFunction("api.units",
-            (ctx, ct) => new(ctx.Return(frame.Units())));
+            (ctx, ct) => new(ctx.Return(frame.TrackMaterialization(frame.StartMaterialization(), frame.Units()))));
         api["economy"] = new LuaFunction("api.economy",
-            (ctx, ct) => new(ctx.Return(frame.Economy())));
+            (ctx, ct) => new(ctx.Return(frame.TrackMaterialization(frame.StartMaterialization(), frame.Economy()))));
         api["buildings"] = new LuaFunction("api.buildings",
-            (ctx, ct) => new(ctx.Return(frame.Buildings())));
+            (ctx, ct) => new(ctx.Return(frame.TrackMaterialization(frame.StartMaterialization(), frame.Buildings()))));
         api["terrain"] = new LuaFunction("api.terrain",
-            (ctx, ct) => new(ctx.Return(frame.Terrain())));
+            (ctx, ct) => new(ctx.Return(frame.TrackMaterialization(frame.StartMaterialization(), frame.Terrain()))));
         api["production"] = new LuaFunction("api.production",
-            (ctx, ct) => new(ctx.Return(frame.Production())));
+            (ctx, ct) => new(ctx.Return(frame.TrackMaterialization(frame.StartMaterialization(), frame.Production()))));
         api["enemies"] = new LuaFunction("api.enemies",
-            (ctx, ct) => new(ctx.Return(frame.Enemies())));
+            (ctx, ct) => new(ctx.Return(frame.TrackMaterialization(frame.StartMaterialization(), frame.Enemies()))));
         api["neutral_buildings"] = new LuaFunction("api.neutral_buildings",
-            (ctx, ct) => new(ctx.Return(frame.NeutralBuildings())));
+            (ctx, ct) => new(ctx.Return(frame.TrackMaterialization(frame.StartMaterialization(), frame.NeutralBuildings()))));
         api["actions"] = new LuaFunction("api.actions", (ctx, ct) =>
         {
             // Optional exact kind filter: api.actions("produce").
@@ -468,12 +497,18 @@ internal static partial class LuaWorker
                 }
             }
 
-            return new(ctx.Return(frame.Actions(filter)));
+            return new(ctx.Return(frame.TrackMaterialization(frame.StartMaterialization(), frame.Actions(filter))));
         });
-        api["unit"] = new LuaFunction("api.unit", (ctx, ct)
-            => new(ctx.Return(frame.Unit(Alias(ctx)))));
-        api["enemy"] = new LuaFunction("api.enemy", (ctx, ct)
-            => new(ctx.Return(frame.Enemy(Alias(ctx)))));
+        api["unit"] = new LuaFunction("api.unit", (ctx, ct) =>
+        {
+            string? alias = Alias(ctx);
+            return new(ctx.Return(frame.TrackMaterialization(frame.StartMaterialization(), frame.Unit(alias))));
+        });
+        api["enemy"] = new LuaFunction("api.enemy", (ctx, ct) =>
+        {
+            string? alias = Alias(ctx);
+            return new(ctx.Return(frame.TrackMaterialization(frame.StartMaterialization(), frame.Enemy(alias))));
+        });
         return api;
 
         static string? Alias(LuaFunctionExecutionContext ctx)
@@ -521,16 +556,14 @@ internal static partial class LuaWorker
         FrameCache frame,
         ObservationDto observation,
         InstructionBudget budget,
-        CancellationTokenSource stepCts,
-        TimeSpan deadline)
+        CancellationToken ct)
     {
-        stepCts.CancelAfter(deadline);
         try
         {
             budget.Arm(InstructionsPerDecision);
-            frame.Current = observation;
+            frame.TrackMaterialization(frame.StartMaterialization(), frame.Current = observation);
             var results = await state.CallAsync(
-                decide, [frame.ApiTable], stepCts.Token);
+                decide, [frame.ApiTable], ct);
 
             if (budget.Exhausted) throw new WorkerException("decision instruction budget exhausted");
 
@@ -576,10 +609,6 @@ internal static partial class LuaWorker
             // real reason rather than a bare cancellation.
             throw new WorkerException(
                 ex.InnerException?.Message ?? "decision instruction budget exhausted");
-        }
-        finally
-        {
-            stepCts.CancelAfter(Timeout.InfiniteTimeSpan);
         }
     }
 
@@ -687,7 +716,7 @@ internal static partial class LuaWorker
     internal sealed record WorkerReply(string Type, int? ProtocolVersion = null, int? Tick = null,
         string? ActionId = null, string? Category = null, string? Message = null,
         string? Name = null, string? Version = null, string[]? ActionIds = null,
-        string[]? Log = null, bool? LogTruncated = null, long? Instructions = null);
+        string[]? Log = null, bool? LogTruncated = null, long? Instructions = null, WorkerPerformance? Performance = null);
 
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
@@ -768,6 +797,16 @@ internal static partial class LuaWorker
     /// </summary>
     sealed class FrameCache(StepLog? log)
     {
+        internal long MaterializeTicks;
+
+        internal long StartMaterialization() => log is null ? 0 : Stopwatch.GetTimestamp();
+
+        internal T TrackMaterialization<T>(long started, T result)
+        {
+            if (started != 0) MaterializeTicks += Stopwatch.GetTimestamp() - started;
+            return result;
+        }
+
         ObservationDto? current;
         LuaTable? api;
         LuaTable? rally;

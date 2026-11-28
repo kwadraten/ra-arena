@@ -47,7 +47,7 @@ internal static class TraceSelfTest
         trace.Header(round, prepared, bot.ProtocolVersion, cfg, MatchLimits.Resolve(cfg, VeraBackend.LogicFps, null),
             timing, "vera20k", "lockstep", "TEST.MAP", 1, VeraBackend.TickMs);
         string path = Path.Combine(root, trace.RelativePath);
-        byte[]? firstObservation = null;
+        ReadOnlyMemory<byte>? firstObservation = null;
         for (int n = 0; n < 2; n++)
         {
             var view = new BotView(n, n * 16, [5, 5], [], new(1000 + n * 100, 50, 30), [], [], [],
@@ -64,10 +64,18 @@ internal static class TraceSelfTest
         using (var row = JsonDocument.Parse(lines[1]))
         {
             var step = row.RootElement;
-            Require(firstObservation is { } sent && sent[^1] == '\n' && sent.AsSpan(0, sent.Length - 1)
+            Require(firstObservation is { } sent && sent.Span[^1] == '\n' && sent.Span[..^1]
                 .SequenceEqual(BotProtocol.Utf8.GetBytes(step.GetProperty("observation").GetRawText())), "trace preserves the exact observation bytes");
             Require(step.GetProperty("instructions").GetInt64() >= 0 && step.GetProperty("cpuMs").GetDouble() >= 0 &&
                 step.GetProperty("log").EnumerateArray().Select(l => l.GetString()).SequenceEqual(["ERROR example", "visible"]), "worker diagnostics");
+            foreach (string field in new[] { "wallMs", "serializeMs", "transferMs", "jsonMs", "materializeMs", "luaMs",
+                         "replyMs", "gcPauseMs", "gen0", "gen1", "gen2", "jitMs", "jitMethods", "jitIlBytes", "allocatedBytes", "heapBytes" })
+                Require(step.GetProperty(field).GetDouble() >= 0, $"nonnegative trace timing {field}");
+            Require(step.GetProperty("observationBytes").GetInt32() == firstObservation!.Value.Length - 1 &&
+                step.GetProperty("actions").GetInt32() == 2 && step.GetProperty("terrainCells").GetInt32() == 0,
+                "trace observation counts");
+            if (OperatingSystem.IsWindows()) Require(step.GetProperty("cpuCycles").GetUInt64() > 0, "Windows cycle sample");
+            if (bot.WorkerKind == "aot") Require(step.GetProperty("jitMethods").GetInt64() == 0, "AOT compiles no methods on decision path");
         }
         var summary = await Run("summary", root, "--json");
         using (var doc = JsonDocument.Parse(summary.Text))

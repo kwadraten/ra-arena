@@ -7,7 +7,7 @@ internal sealed class TraceStep(int step, int frame)
 {
     internal int Step { get; } = step;
     internal int Frame { get; } = frame;
-    internal byte[]? Observation;
+    internal ReadOnlyMemory<byte>? Observation;
     internal JsonElement? Reply;
     internal string[] Chosen = [];
     internal string? Fault;
@@ -16,6 +16,10 @@ internal sealed class TraceStep(int step, int frame)
     internal volatile bool Completed;
     internal long? Instructions;
     internal double? WallMs, CpuMs;
+    internal double? SerializeMs, TransferMs, ReplyMs, StartupMs;
+    internal WorkerPerformance? Performance;
+    internal ulong? CpuCycles;
+    internal string? TimingEvent;
     internal TraceOrder[] Orders = [];
     internal BotView? View;
     internal bool Submitted, Resolved;
@@ -73,13 +77,13 @@ internal sealed class BotTrace : IDisposable
     }
 
     internal void Header(Round round, PreparedBot bot, int? protocol, ArenaConfig cfg, MatchLimits limits, TimingSettings timing,
-        string engine, string effectiveTiming, string map, int maxOrders, int? tickMs) => header = sdk => Write(w =>
+        string engine, string effectiveTiming, string map, int maxOrders, int? tickMs, string? luaWorker = null) => header = sdk => Write(w =>
         JsonSerializer.Serialize(w, new
         {
             type = "header", traceVersion = Version, round = round.Id, seat = Tournament.Seat(Seat), engine, map, round.Seed,
             bot = new { name = round.Bots[Seat], bot.DisplayName, bot.Spec.Kind, bot.Sha256, bot.Version },
             botProtocolVersion = protocol, arenaBotProtocolVersion = BotProtocol.Version, engineProtocolVersion = sdk,
-            timing, timingMode = effectiveTiming,
+            timing, timingMode = effectiveTiming, luaWorker,
             cfg.IntervalFrames, limits.MaxFrames, limits.MatchSeconds, cfg.GameSpeed, tickMs, cfg.WorkerMemoryMb,
             maxOrdersPerStep = protocol == 1 || sdk is < 6 ? 1 : maxOrders,
             replay = engine == "vera20k" ? $"replays/round-{round.Id}.json" : null,
@@ -125,7 +129,16 @@ internal sealed class BotTrace : IDisposable
             w.WriteNumber("frame", row.Frame);
             w.WritePropertyName("observation");
             // Embed the actual bot wire bytes, excluding only the JSONL delimiter.
-            w.WriteRawValue(observation.AsSpan(0, observation.Length - 1), skipInputValidation: true);
+            w.WriteRawValue(observation.Span[..^1], skipInputValidation: true);
+            w.WriteNumber("observationBytes", observation.Length - 1);
+            if (row.View is { } view)
+            {
+                w.WriteNumber("units", view.Units.Length);
+                w.WriteNumber("buildings", view.Buildings.Length);
+                w.WriteNumber("contacts", view.Enemies.Length);
+                w.WriteNumber("terrainCells", view.Terrain.Length);
+                w.WriteNumber("actions", view.Actions.Length);
+            }
             w.WritePropertyName("reply");
             if (complete && row.Reply is { } reply) reply.WriteTo(w); else w.WriteNullValue();
             w.WritePropertyName("outcomes");
@@ -137,6 +150,27 @@ internal sealed class BotTrace : IDisposable
                 if (row.Fault is { } fault) w.WriteString("fault", fault);
                 if (row.WallMs is { } wall) w.WriteNumber("wallMs", wall);
                 if (row.CpuMs is { } cpu) w.WriteNumber("cpuMs", cpu);
+                if (row.CpuCycles is { } cycles) w.WriteNumber("cpuCycles", cycles);
+                if (row.TimingEvent is { } timingEvent) w.WriteString("timingEvent", timingEvent);
+                if (row.SerializeMs is { } serialize) w.WriteNumber("serializeMs", serialize);
+                if (row.TransferMs is { } transfer) w.WriteNumber("transferMs", transfer);
+                if (row.ReplyMs is { } replyMs) w.WriteNumber("replyMs", replyMs);
+                if (row.StartupMs is { } startup) w.WriteNumber("startupMs", startup);
+                if (row.Performance is { } perf)
+                {
+                    w.WriteNumber("jsonMs", perf.JsonMs);
+                    w.WriteNumber("materializeMs", perf.MaterializeMs);
+                    w.WriteNumber("luaMs", perf.LuaMs);
+                    w.WriteNumber("gcPauseMs", perf.GcPauseMs);
+                    w.WriteNumber("gen0", perf.Gen0);
+                    w.WriteNumber("gen1", perf.Gen1);
+                    w.WriteNumber("gen2", perf.Gen2);
+                    w.WriteNumber("jitMs", perf.JitMs);
+                    w.WriteNumber("jitMethods", perf.JitMethods);
+                    w.WriteNumber("jitIlBytes", perf.JitIlBytes);
+                    w.WriteNumber("allocatedBytes", perf.AllocatedBytes);
+                    w.WriteNumber("heapBytes", perf.HeapBytes);
+                }
                 if (row.Instructions is { } instructions) w.WriteNumber("instructions", instructions);
             }
             w.WritePropertyName("log");
@@ -156,6 +190,7 @@ internal sealed class BotTrace : IDisposable
             outcome = observed.Result.Winner is { } winner ? (winner == Tournament.Seat(Seat) ? "win" : "loss") :
                 observed.Result.Status == "finished" ? "draw" : observed.Result.Status,
             frame = observed.Frames[Seat], observed.Decisions,
+            platformStalls = observed.PlatformStalls?[Seat], observed.TimingFault,
         }, Json));
         try { file.Flush(); }
         catch (IOException) { Disable(); }

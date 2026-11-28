@@ -9,7 +9,7 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="LuaCSharp" Version="[0.5.8]" />
-    <Compile Include="../Arena/LuaWorker.cs;../Arena/BotProtocol.cs;../Arena/BotPayload.cs;../Arena/SealedSlot.cs" />
+    <Compile Include="../Arena/LuaWorker.cs;../Arena/BotProtocol.cs;../Arena/BotPayload.cs;../Arena/SealedSlot.cs;../Arena/WorkerPerformance.cs" />
   </ItemGroup>
   <UsingTask TaskName="MakeSealedSlot" TaskFactory="RoslynCodeTaskFactory" AssemblyFile="$(MSBuildToolsPath)/Microsoft.Build.Tasks.Core.dll">
     <ParameterGroup>

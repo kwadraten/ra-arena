@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Text;
 
 namespace RaArena;
@@ -30,34 +31,38 @@ internal static class BotProtocol
 internal sealed class BotPipe(Stream stream)
 {
     private readonly byte[] _buffer = new byte[8192];
+    private readonly ArrayBufferWriter<byte> _line = new();
     private int _start, _end;
 
     public async Task<string?> LineAsync(int maxBytes, CancellationToken ct)
     {
-        using var line = new MemoryStream();
+        return await LineBytesAsync(maxBytes, ct) is { } line ? BotProtocol.Utf8.GetString(line.Span) : null;
+    }
+
+    // The returned memory is valid until the next line read.
+    public async ValueTask<ReadOnlyMemory<byte>?> LineBytesAsync(int maxBytes, CancellationToken ct)
+    {
+        _line.ResetWrittenCount();
         while (await FillAsync(ct))
         {
             int nl = Array.IndexOf(_buffer, (byte)'\n', _start, _end - _start);
             int next = nl < 0 ? _end : nl;
             int count = next - _start;
-            if (line.Length + count > maxBytes) throw new InvalidDataException("Bot protocol line too long");
-            if (nl >= 0 && line.Length == 0)
+            if (_line.WrittenCount + count > maxBytes) throw new InvalidDataException("Bot protocol line too long");
+            if (nl >= 0 && _line.WrittenCount == 0)
             {
                 if (count > 0 && _buffer[next - 1] == '\r') count--;
-                string text = BotProtocol.Utf8.GetString(_buffer, _start, count);
+                var bytes = _buffer.AsMemory(_start, count);
                 _start = next + 1;
-                return text;
+                return bytes;
             }
-            line.Write(_buffer, _start, count);
+            _line.Write(_buffer.AsSpan(_start, count));
             _start = next;
             if (nl < 0) continue;
             _start++;
-            int length = (int)line.Length;
-            byte[] bytes = line.GetBuffer();
-            if (length > 0 && bytes[length - 1] == '\r') length--;
-            return BotProtocol.Utf8.GetString(bytes, 0, length);
+            return _line.WrittenSpan[^1] == '\r' ? _line.WrittenMemory[..^1] : _line.WrittenMemory;
         }
-        if (line.Length != 0) throw new InvalidDataException("Unterminated bot protocol line");
+        if (_line.WrittenCount != 0) throw new InvalidDataException("Unterminated bot protocol line");
         return null;
     }
 

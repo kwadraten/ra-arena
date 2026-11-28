@@ -108,6 +108,7 @@ internal static class TraceCommand
     {
         string source = opts.Required("bot");
         bool diff = opts.Flag("diff"), allowExe = opts.Flag("allow-exe-bots");
+        string luaWorker = BotSession.ParseWorker(opts);
         opts.CheckUnused();
         BotSpec spec;
         if (source.TrimStart().StartsWith('{'))
@@ -128,11 +129,13 @@ internal static class TraceCommand
         var header = Header(path);
         var timing = header.GetProperty("timing").Deserialize<TimingSettings>(Program.Json) ?? throw new InvalidDataException("Missing trace timing");
         int memory = Int(header, "workerMemoryMb");
-        if (memory is < 96 or > 512 || timing.BotWallMs is < 1 or > 2000 || timing.BotCpuMs is < 1 or > 2000 ||
+        if (memory is < 96 or > 512 || timing.BotWallMs is < 1 or > 30000 || timing.BotCpuMs is < 1 or > 2000 ||
+            timing.BotFirstWallMs < 0 || timing.FirstWallMs < timing.BotWallMs || timing.FirstWallMs > 60000 ||
+            timing.BotHardWallMs < 0 || timing.HardWallMs <= timing.FirstWallMs || timing.HardWallMs > 120000 ||
             timing.BotCpuBankSeconds is <= 0 or > 3600)
             throw new InvalidDataException("Invalid trace timing or worker memory settings");
         var bot = await PreparedBot.LoadAsync(spec, ct);
-        using var worker = await BotSession.StartAsync(bot, memory, ct);
+        using var worker = await BotSession.StartAsync(bot, memory, ct, worker: luaWorker);
         if (Optional(header, "botProtocolVersion") is { } version && version.GetInt32() != worker.ProtocolVersion)
             throw new ArgumentException("Rerun requires the same bot protocol version to preserve observation bytes");
         int compared = 0, divergence = 0, untested = 0;

@@ -13,7 +13,7 @@ internal sealed record RoundObservation(Outcome Result, int Decisions, int[] Fra
     string[][] SeenBuildingTypes, string[][] SeenUnitTypes, int[] ProductionSlots, int[] VisibleEnemies,
     bool NativeBrutalVerified = false, string? StateHash = null, string? RulesHash = null, string? MapHash = null,
     NativeAiProof? NativeAiProof = null, Dictionary<int, int>[]? OrdersPerStep = null, string[]? TraceFiles = null,
-    int GameTimeFrames = 0);
+    int GameTimeFrames = 0, int[]? PlatformStalls = null, string? TimingFault = null, string[]? LuaWorkers = null);
 
 internal sealed record NativeAiProof(int NonPassiveHouses, bool? Human, string? Difficulty, bool? CommandDriven);
 
@@ -28,13 +28,19 @@ internal interface IEngineBackend : IDisposable
     Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, MatchLimits limits, Round round, RoundBots bots, string output, CancellationToken ct);
 }
 
-internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int count, BotTrace? trace = null) : IDisposable
+internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int count, BotTrace? trace = null,
+    string luaWorker = "auto") : IDisposable
 {
     private readonly BotSession?[] _sessions = new BotSession?[count];
     private readonly Dictionary<int, string>[] _aliases = [new(), new()];
     private readonly EnemyAliases[] _visible = [new(), new()];
     internal int? TraceSeat => trace?.Seat;
     internal int? ProtocolVersion(int seat) => _sessions[seat]?.ProtocolVersion;
+    internal string? WorkerKind(int seat) => _sessions[seat]?.WorkerKind;
+    internal string[] WorkerKinds => _sessions.Select(session => session?.WorkerKind ?? "unavailable").ToArray();
+    internal int[] PlatformStalls => _sessions.Select(session => session?.PlatformStalls ?? 0).ToArray();
+    internal bool HardPlatformStall => _sessions.Any(session => session?.HardPlatformStall == true);
+    internal Outcome? HardStallOutcome => HardPlatformStall ? new("invalid", null, "Worker hard wall limit reached") : null;
     internal TraceStep? TraceAt(int seat) => trace?.Seat == seat ? trace.Current : null;
 
     public async Task<Outcome?> BootAsync(Round round, Dictionary<string, PreparedBot> scripts,
@@ -44,7 +50,8 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
         {
             try
             {
-                _sessions[seat] = await BotSession.StartAsync(scripts[round.Bots[seat]], cfg.WorkerMemoryMb, ct, trace?.Seat == seat);
+                _sessions[seat] = await BotSession.StartAsync(scripts[round.Bots[seat]], cfg.WorkerMemoryMb, ct,
+                    trace?.Seat == seat, luaWorker);
                 return null;
             }
             catch (BotFault fault) { return fault.Message; }
@@ -78,6 +85,7 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
         }
         catch (BotFault fault)
         {
+            if (fault.Category == "platform_stall") return ([], null);
             if (step is { Completed: true, Reply: { } reply, Late: false } && botView is not null)
             {
                 step.Describe(TraceCommand.DecisionIds(reply));
@@ -90,7 +98,11 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
         TraceStep? Begin()
         {
             step = trace!.Begin(tick, view.Frame, view.SdkVersion);
-            if (step is not null) step.View = botView;
+            if (step is not null)
+            {
+                step.View = botView;
+                if (tick == 0) step.StartupMs = _sessions[seat]!.StartupMs;
+            }
             return step;
         }
     }
@@ -156,6 +168,8 @@ internal static class Tournament
         if (Directory.Exists(output) || File.Exists(output)) throw new ArgumentException("--out must be a new directory");
         if (options.TraceBot is { } name && !plan.Bots.ContainsKey(name)) throw new ArgumentException("--trace-bot must name a configured bot");
         var timing = options.Timing;
+        if (options.LuaWorker == "aot" && plan.Bots.Values.Any(bot => !bot.External) && BotSession.AotWorkerPath() is null)
+            throw new ArgumentException("LuaBotWorker is missing. Publish the Native AOT worker or select --lua-worker jit.");
         string timingMode = backend.EffectiveTiming(timing.Mode);
         var limits = backend.Limits(plan.Settings);
         var manifest = new Dictionary<string, object?>
@@ -167,6 +181,7 @@ internal static class Tournament
             ["matchLimits"] = limits, ["rounds"] = plan.Rounds,
             ["timing"] = timing, ["timingMode"] = timingMode, ["ranked"] = timing.Ranked,
             ["trace"] = options.Trace, ["traceBot"] = options.TraceBot,
+            ["luaWorker"] = options.LuaWorker,
         };
         await backend.PrepareAsync(plan.Settings, output, manifest, ct);
         Directory.CreateDirectory(output);
@@ -185,14 +200,15 @@ internal static class Tournament
         {
             ct.ThrowIfCancellationRequested();
             RoundObservation observed = await RunRoundAsync(plan.Settings, limits, round, scripts, backend, timing, output, ct,
-                options.Trace, options.TraceBot);
+                options.Trace, options.TraceBot, options.LuaWorker);
             Outcome outcome = observed.Result;
             report.WriteLine(JsonSerializer.Serialize(new
             {
                 round.Id, round.Seed, round.GameId, bots = new { p1 = round.Bots[0], p2 = round.Bots[1] },
                 waypoints = new { p1 = round.Waypoint(plan.Settings, 0), p2 = round.Waypoint(plan.Settings, 1) },
                 outcome.Status, outcome.Winner, outcome.Reason, outcome.Faults,
-                timing.Ranked, timingMode, observed.StateHash,
+                ranked = timing.Ranked && observed.TimingFault is null, timingMode, observed.StateHash,
+                observed.PlatformStalls, observed.TimingFault, observed.LuaWorkers,
                 observed.Decisions, observed.Frames, observed.OrdersSent, observed.MovementSeen,
                 observed.GameTimeFrames, gameTimeSeconds = (double)observed.GameTimeFrames / limits.EngineFps,
                 observed.EconomySeen, observed.TerrainCells, observed.OrdersByKind, observed.SeenBuildingTypes,
@@ -243,11 +259,11 @@ internal static class Tournament
 
     internal static async Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, MatchLimits limits, Round round,
         Dictionary<string, PreparedBot> scripts, IEngineBackend backend, TimingSettings timing, string output, CancellationToken ct,
-        string? traceMode = null, string? traceBot = null)
+        string? traceMode = null, string? traceBot = null, string luaWorker = "auto")
     {
         int seats = backend.BotSeats(cfg);
         using var trace = OpenTrace();
-        using var bots = new RoundBots(cfg, timing, seats, trace);
+        using var bots = new RoundBots(cfg, timing, seats, trace, luaWorker);
         RoundObservation observed;
         try
         {
@@ -255,13 +271,24 @@ internal static class Tournament
             if (trace is not null)
                 trace.Header(round, scripts[round.Bots[trace.Seat]], bots.ProtocolVersion(trace.Seat), cfg, limits, timing,
                     backend.Engine, backend.EffectiveTiming(timing.Mode), backend.TraceMap,
-                    backend is CncnetBackend ? 1 : cfg.MaxOrdersPerStep, backend is VeraBackend ? VeraBackend.TickMs : null);
+                    backend is CncnetBackend ? 1 : cfg.MaxOrdersPerStep, backend is VeraBackend ? VeraBackend.TickMs : null,
+                    bots.WorkerKind(trace.Seat));
             observed = fault is null ? await backend.RunRoundAsync(cfg, limits, round, bots, output, ct) : Empty(fault);
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException or InvalidDataException or Win32Exception)
         {
             observed = Empty(new("invalid", null, e.Message));
         }
+        int[] stalls = bots.PlatformStalls;
+        observed = observed with { PlatformStalls = stalls, LuaWorkers = bots.WorkerKinds };
+        if (bots.HardStallOutcome is { } hard)
+            observed = observed with { Result = hard, TimingFault = "hard_platform_stall" };
+        else if (stalls.Sum() > timing.MaxPlatformStalls)
+            observed = observed with
+            {
+                Result = new("invalid", null, "Exceeded the round's platform stall allowance"),
+                TimingFault = "platform_stall",
+            };
         return trace?.Finish(observed) == true ? observed with { TraceFiles = [trace.RelativePath] } : observed;
 
         BotTrace? OpenTrace()

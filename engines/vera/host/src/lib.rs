@@ -161,6 +161,8 @@ fn run_match(
     let mut deliveries = Vec::with_capacity(8);
     let max_frames = cfg.frame_cap()?;
     let sim_started = Instant::now();
+    let frames_per_minute = u64::from(log.header.tick_hz) * 60;
+    let mut frame_times: Vec<Vec<f64>> = Vec::new();
     let period = Duration::from_secs_f64(1.0 / f64::from(log.header.tick_hz));
     let mut deadline = sim_started + period;
     let ended = loop {
@@ -267,6 +269,7 @@ fn run_match(
                 }
             }
         }
+        let advance_started = Instant::now();
         let mut next = game
             .scene
             .runtime
@@ -278,6 +281,13 @@ fn run_match(
             )
             .map_err(|e| anyhow::anyhow!("{e:?}"))?;
         let hash = next.tick.state_hash;
+        if next.tick.frame_committed {
+            let minute = (frame / frames_per_minute) as usize;
+            if minute == frame_times.len() {
+                frame_times.push(Vec::with_capacity(frames_per_minute as usize));
+            }
+            frame_times[minute].push(advance_started.elapsed().as_secs_f64() * 1000.0);
+        }
         ensure!(
             !next.tick.frame_committed || hash.is_some(),
             "missing committed frame hash"
@@ -410,6 +420,20 @@ fn run_match(
         sim_ms / frames.max(1) as f64,
         started.elapsed().as_secs_f64() * 1000.0
     );
+    for (minute, times) in frame_times.iter_mut().enumerate() {
+        times.sort_unstable_by(f64::total_cmp);
+        let percentile = |p: usize| times[(times.len() * p).div_ceil(100) - 1];
+        eprintln!(
+            "veraFrameMs minute={} n={} mean={:.3} p50={:.3} p95={:.3} p99={:.3} max={:.3}",
+            minute + 1,
+            times.len(),
+            times.iter().sum::<f64>() / times.len() as f64,
+            percentile(50),
+            percentile(95),
+            percentile(99),
+            percentile(100),
+        );
+    }
     Ok(MatchResult {
         status,
         winner,

@@ -4,5 +4,6 @@ runtime/
 dotnet/**/bin/
 dotnet/**/obj/
 target/
+/target-p9/
 /config.toml
 /ini/

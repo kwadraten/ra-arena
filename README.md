@@ -28,7 +28,7 @@ dotnet run --project dotnet/Arena -c Release -- run --mode spectate --config exa
 
 完整模式默认一局最多约 10 分钟游戏时间，可用 `maxGameMinutes` 调整；旧配置的 `maxFrames` 优先。VERA 为 45 逻辑帧/秒；原版 YR 随速度档变化，详见[对局时长与帧率表](docs/lua.md#对局配置与时长)。
 
-`--timing realtime` 会节流并把错过决策期限的动作当作等待。两后端均支持 `--bot-cpu-ms N`、`--bot-cpu-bank SECONDS`、`--bot-wall-ms N`；`--no-cpu-limit` 不计正式排名。详见[隔离与计时](docs/lua.md#隔离与计时)。
+`--timing realtime` 会节流并把错过决策期限的动作当作等待。锁步用 `--bot-cpu-ms N` 和可选 `--bot-cpu-bank SECONDS` 裁定，墙钟停顿单独记录。Lua 优先使用 Native AOT worker，`--no-cpu-limit` 的比赛不计正式排名。详见[隔离与计时](docs/lua.md#隔离与计时)。
 
 ## 多文件 bot 与封装陪练
 

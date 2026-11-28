@@ -1,4 +1,4 @@
-// Windows runtime primitives for the native YR engine.
+// Windows runtime primitives for the native YR engine and bot workers.
 //
 // Only Win32 kernel/user APIs are used; the game process contents are never
 // inspected. Off-Windows hosts throw PlatformNotSupportedException.
@@ -173,6 +173,15 @@ public sealed class GameProcess : IDisposable
 [SupportedOSPlatform("windows")]
 internal static class WindowsRuntime
 {
+    internal static bool TryProcessCycles(Process process, out ulong cycles)
+    {
+        try { return Native.QueryProcessCycleTime(process.SafeHandle, out cycles); }
+        catch (Exception e) when (e is InvalidOperationException or Win32Exception)
+        {
+            cycles = 0;
+            return false;
+        }
+    }
     private const uint ERROR_NO_MORE_FILES = 18;
 
     private static void EnsureWindows()
@@ -431,6 +440,10 @@ internal static class WindowsRuntime
 /// <summary>Win32 P/Invoke surface used by WindowsRuntime/GameDesktop/GameProcess.</summary>
 internal static class Native
 {
+    [DllImport("kernel32.dll", SetLastError = true)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    internal static extern bool QueryProcessCycleTime(Microsoft.Win32.SafeHandles.SafeProcessHandle process, out ulong cycles);
+
     internal const uint WAIT_TIMEOUT = 0x102;
     internal const uint CREATE_SUSPENDED = 0x00000004;
     internal const uint CREATE_NO_WINDOW = 0x08000000;

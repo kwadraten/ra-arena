@@ -291,7 +291,33 @@ P5 验收中，近距 `contact` 击败 `rush`；生产探针建造六类生产�
 
 - Lua 只能访问宿主允许的库和查询函数，没有文件、进程、网络、通用模块加载、调试或通用 CLR/反射接口。目录 bot 的受限 `require` 只能访问自己的内存快照。Lua 中的表来自本席已过滤的观测，不是 CLR 上的引擎对象。工作进程间不共享 Lua 环境。
 - Windows 在放行脚本前设置 Job 的进程数与内存上限。Linux/macOS 不使用 Job，也没有等效的系统级进程数/内存配额；仍有 .NET GC 堆上限、解释器指令预算、CPU 计量与墙钟保护。VERA 无头和 Lua 工作进程不依赖 Windows 桌面 API。
-- `--timing lockstep` 为 VERA 默认：每步等待 Lua 回复或触及预算。`--timing realtime` 将主机节流至约 45 Hz；每席收到观测后有约 `intervalFrames × 22 ms` 回复，逾期发 `WAIT`、丢弃晚到动作。工作进程忙时不排队发送新观测；CPU 和墙钟保护仍然生效。主机按席同步握手，繁忙时可能慢于目标帧率。VERA 的 `spectate` 即使采用锁步决策也会节流，以方便观看。CnCNet 本身始终实时运行，不使用 VERA 决策期限，仍以 Lua CPU/墙钟保护判弃权。
-- `--bot-cpu-ms N` 限制每步 bot 进程的 CPU 时间（`Process.TotalProcessorTime` 差值，含本步反序列化、JIT、GC 等）。`--bot-cpu-bank SECONDS` 为每 bot 每局分配可选的超额储备；只扣超过单步 CPU 上限的部分，耗尽即弃权。小于系统 CPU 计量粒度的预算可能误伤首步（Windows 上实测粒度约 15.6 ms）；平台之间不宜直接比较极低预算成绩。
-- `--bot-wall-ms N` 为每步墙钟兜底，超出即弃权；默认与 CPU 上限同样使用配置的 `botMs`（默认 400 ms）。`--no-cpu-limit` 关闭 CPU 计量/限制，仍保留墙钟和指令保护，不能同时指定 CPU 上限或银行。结果、榜单与 manifest 会标记 `ranked: false`；榜单条目同时标记实际 `timingMode`，不要混排不同模式。
-- 不开放任意 C# 调用。可信原生 bot 可实现[进程协议](bot-protocol.md)，无需链接 Arena 库。
+- VERA 默认为 `--timing lockstep`。每步以 bot 进程的 CPU 时间裁定。`--bot-cpu-ms N` 默认继承 `botMs`（400 ms），包括反序列化、Lua 表构建、解释器、日志和 GC。可选 `--bot-cpu-bank SECONDS` 只扣超出单步额度的部分，储备耗尽判弃权。Windows 同时记录进程周期数用于诊断，判定使用以时间为单位的进程 CPU 采样，实测粒度约 15.625 ms。
+- `--bot-wall-ms N` 是软墙钟线，默认取 2000 ms 与 CPU 限额四倍中的较大值。`--bot-first-wall-ms N` 给首步更多余量，默认取 4000 ms 与软墙钟两倍中的较大值。`--bot-hard-wall-ms N` 默认取 10000 ms 与首步软墙钟两倍中的较大值。CPU 合规的超软墙钟回复记为 `platform_stall`，锁步照常提交指令。整轮超过 `--max-platform-stalls N`（默认 3）或触发一次硬墙钟即判无效，退出正式排名。有效 CPU 超限仍判 bot 弃权。
+- VERA 的 `--timing realtime` 将主机节流至约 45 Hz，每席目标期限为 `intervalFrames × 22 ms`。错过期限即 `WAIT`，晚到的回复或故障不改判为弃权。进程忙时不积压观测，硬墙钟会清理阻塞的 worker。主机按席同步握手，繁忙时可能慢于目标帧率。VERA 的 `spectate` 即使采用锁步决策也会节流。CnCNet 始终按原版引擎时钟运行，使用同步桥接与 CPU／墙钟保护。
+- `--lua-worker auto` 默认选用已发布的 Native AOT worker。找不到它时使用 .NET JIT，在 `ready` 前用单独的 Lua 状态运行内置预热样例。预热读取固定的合成观测，参赛脚本首次收到的仍是真实首步观测。带 RID 的 Arena 发布默认启用 ReadyToRun，JIT worker 关闭分层编译和动态 PGO 以减少异步重编译。可用 `--lua-worker aot` 要求安装 AOT，或 `--lua-worker jit` 做对照。
+
+Windows x64 发布示例。Native AOT 构建需要 .NET 10 SDK 和 Visual Studio C++ 构建工具。
+
+```powershell
+dotnet publish dotnet/LuaBotWorker -c Release -r win-x64 -o runtime/lua-workers/win-x64
+dotnet publish dotnet/Arena -c Release -r win-x64 --self-contained false
+```
+
+Arena 优先查找与自身同目录的 `LuaBotWorker.exe`，然后查找项目下的 `runtime/lua-workers/<RID>/`。其他平台使用该平台的 RID 与可执行文件名。
+
+日常调试可开 `--trace own`。剖析重负载时可用 `--no-cpu-limit`，它保留指令预算与墙钟保护，结果不计正式排名。正式评测使用同一机器级别、同一 worker 构建、锁步与 `--trace none`，固定 CPU 和墙钟限额。当前完整对局默认值为 CPU 400 ms、普通墙钟 2000 ms、首步 4000 ms、硬墙钟 10000 ms。实测依据见 [P9 性能报告](perf-report.md)。
+
+`api.log(...)` 和 `print(...)` 在 bot worker 内执行，调用、参数构造和启用 trace 时的格式化都计入 CPU。在 `decide(api)` 内调用下面的 `log_units(api)`，开启调试时每 160 帧最多输出一次逐单位日志。
+
+```lua
+local debug_enabled = false
+local last_log_frame = -160
+local function log_units(api)
+    local frame = api.frame()
+    if not debug_enabled or frame - last_log_frame < 160 then return end
+    last_log_frame = frame
+    for _, unit in ipairs(api.units()) do
+        api.log(unit.id, unit.x, unit.y)
+    end
+end
+```

@@ -18,7 +18,7 @@ internal static class Program
         Console.InputEncoding = new UTF8Encoding(false, true);
         Console.OutputEncoding = new UTF8Encoding(false);
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-        if (args is ["--worker"]) return await LuaWorker.RunAsync();
+        if (args is ["--worker"]) return await LuaWorker.RunAsync(warmup: true);
         try
         {
             if (args.Length == 0 || args[0] is "--help" or "help")
@@ -127,6 +127,8 @@ internal static class Program
           run --out DIR [--engine vera|cncnet] [--mode headless|spectate] [--round N] [--config FILE]
                         [--map ice|b2|plot|NAME_OR_FILE] [--timing lockstep|realtime] [--allow-exe-bots]
                         [--bot-cpu-ms N] [--bot-cpu-bank SECONDS] [--bot-wall-ms N] [--no-cpu-limit]
+                        [--bot-first-wall-ms N] [--bot-hard-wall-ms N] [--max-platform-stalls N]
+                        [--lua-worker auto|aot|jit]
                         [--trace own|none] [--trace-bot NAME]
               vera (default): [--game DIR] [--vera-host FILE] [--vera-viewer FILE]
               cncnet (Windows): [--runtime DIR] [--bridge FILE] [--vera-host FILE for retail map aliases]
@@ -138,7 +140,7 @@ internal static class Program
           trace summary FILE_OR_DIR [--json]
           trace show FILE --step N [--context K] [--full]
           trace query FILE [--kind K] [--type T] [--from N] [--to N] [--offered|--chosen|--rejected]
-          trace rerun FILE --bot PATH_OR_SPEC [--diff] [--allow-exe-bots]
+          trace rerun FILE --bot PATH_OR_SPEC [--diff] [--allow-exe-bots] [--lua-worker auto|aot|jit]
           trace frame FILE --step N
           self-test
         Run these commands from the ra-arena project root.

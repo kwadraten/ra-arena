@@ -385,7 +385,7 @@ internal static class SelfTest
         Reject(fixture.Replace("vehicle\tFV", "vehicle\tMTNK"));
 
         var defaults = OptionsFor(new());
-        Require(defaults is { Engine: "vera", Timing: { Mode: "lockstep", Ranked: true, BotCpuMs: 400, BotWallMs: 400 } },
+        Require(defaults is { Engine: "vera", Timing: { Mode: "lockstep", Ranked: true, BotCpuMs: 400, BotWallMs: 2000 } },
             "default engine and timing");
         var compat = OptionsFor(new(), "--engine", "cncnet", "--runtime", "x", "--bridge", "y");
         using var backend = compat.CreateBackend(new(), ".", null);
@@ -402,6 +402,10 @@ internal static class SelfTest
         RejectOptions(new(), "--timing", "other");
         RejectOptions(new(), "--bot-cpu-ms", "0");
         RejectOptions(new(), "--bot-wall-ms", "no");
+        RejectOptions(new(), "--bot-first-wall-ms", "100");
+        RejectOptions(new(), "--bot-hard-wall-ms", "2000");
+        RejectOptions(new(), "--max-platform-stalls", "-1");
+        RejectOptions(new(), "--lua-worker", "custom");
         RejectOptions(new(), "--bot-cpu-bank", "NaN");
         RejectOptions(new(), "--no-cpu-limit", "--bot-cpu-ms", "1");
         RejectOptions(new(), "--no-cpu-limit", "--no-cpu-limit");
@@ -412,6 +416,15 @@ internal static class SelfTest
         budget = budget.Charge(Ms(9));
         Require(budget.Remaining == Ms(6) && budget.Exceeded(Ms(11)) && !budget.Exceeded(Ms(10)), "bank exhaustion");
         Require(new CpuBudget(Ms(5), null).Exceeded(Ms(6)), "limit without a bank");
+        var timingDefaults = OptionsFor(new()).Timing;
+        Require(timingDefaults is { BotCpuMs: 400, BotWallMs: 2000, BotFirstWallMs: 4000, BotHardWallMs: 10000, MaxPlatformStalls: 3 },
+            "lockstep budget defaults");
+        Require(DecisionLimits.Classify(budget, Ms(5), Ms(600), 600, false) == DecisionBudget.WithinBudget &&
+            DecisionLimits.Classify(budget, Ms(10), Ms(601), 600, false) == DecisionBudget.PlatformStall &&
+            DecisionLimits.Classify(budget, Ms(11), Ms(601), 600, true) == DecisionBudget.CpuLimit &&
+            DecisionLimits.Classify(budget, Ms(5), Ms(10000), 600, true) == DecisionBudget.HardPlatformStall &&
+            DecisionLimits.Classify(null, null, Ms(10000), 600, true) == DecisionBudget.HardPlatformStall,
+            "CPU bank takes precedence and stalls are distinct from bot faults");
 
         static TimeSpan Ms(int n) => TimeSpan.FromMilliseconds(n);
         static RunOptions OptionsFor(ArenaConfig cfg, params string[] args) => RunOptions.Parse(new(["--out", "unused", .. args]), cfg);
@@ -494,6 +507,13 @@ internal static class SelfTest
         Require(lateTrace.Contains("\"late\":true") && lateTrace.Contains("\"reason\":\"decision_deadline\""),
             "late valid order is traced but not executed");
 
+        var stall = await Run("platform-stall", new("lockstep", 2000, null, 1, false, 10, 10000, 0));
+        Require(stall.Result is { Status: "invalid", Faults: null } && stall.TimingFault == "platform_stall" &&
+            stall.PlatformStalls?[0] > 0 && stall.StateHash is not null && stall.OrdersSent is [1, 0],
+            "excess stalls invalidate the round after preserving the action and terminal state");
+        Require(File.ReadAllText(Path.Combine(tests, "platform-stall", stall.TraceFiles!.Single()))
+            .Contains("\"timingEvent\":\"platform_stall\""), "soft stall is recorded on the affected trace step");
+
         async Task<RoundObservation> Run(string fixture, TimingSettings timing, bool hideOwn = false)
         {
             string host = Environment.ProcessPath!;
@@ -503,7 +523,7 @@ internal static class SelfTest
                 if (Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
                     info.ArgumentList.Add(typeof(Program).Assembly.Location);
                 info.ArgumentList.Add("--self-test-vera-host");
-                info.ArgumentList.Add(hideOwn ? "hidden-finish" : fixture);
+                info.ArgumentList.Add(hideOwn ? "hidden-finish" : fixture == "platform-stall" ? "finish" : fixture);
                 return info;
             });
             bool ai = fixture.StartsWith("ai-", StringComparison.Ordinal);

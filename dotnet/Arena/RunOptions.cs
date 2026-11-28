@@ -2,11 +2,14 @@ using System.Globalization;
 
 namespace RaArena;
 
-internal sealed record TimingSettings(string Mode, int BotCpuMs, double? BotCpuBankSeconds, int BotWallMs, bool NoCpuLimit)
+internal sealed record TimingSettings(string Mode, int BotCpuMs, double? BotCpuBankSeconds, int BotWallMs,
+    bool NoCpuLimit, int BotFirstWallMs = 0, int BotHardWallMs = 0, int MaxPlatformStalls = 3)
 {
     public bool Ranked => !NoCpuLimit;
+    internal int FirstWallMs => BotFirstWallMs > 0 ? BotFirstWallMs : Math.Max(4000, 2 * BotWallMs);
+    internal int HardWallMs => BotHardWallMs > 0 ? BotHardWallMs : Math.Max(10000, 2 * FirstWallMs);
 
-    public static TimingSettings Parse(Options opts, int defaultWallMs)
+    public static TimingSettings Parse(Options opts, int botMs)
     {
         string mode = opts.Optional("timing") ?? "lockstep";
         if (mode is not ("lockstep" or "realtime"))
@@ -23,13 +26,28 @@ internal sealed record TimingSettings(string Mode, int BotCpuMs, double? BotCpuB
                 throw new ArgumentException("--bot-cpu-bank must be positive and at most 3600 seconds");
             seconds = value;
         }
-        return new(mode, Milliseconds(cpu, "bot-cpu-ms", defaultWallMs), seconds,
-                   Milliseconds(opts.Optional("bot-wall-ms"), "bot-wall-ms", defaultWallMs), unlimited);
+        int cpuMs = Integer(cpu, "bot-cpu-ms", botMs, 1, 2000);
+        int wall = Integer(opts.Optional("bot-wall-ms"), "bot-wall-ms", Math.Max(2000, 4 * cpuMs), 1, 30000);
+        int first = Integer(opts.Optional("bot-first-wall-ms"), "bot-first-wall-ms", Math.Max(4000, 2 * wall), wall, 60000);
+        int hard = Integer(opts.Optional("bot-hard-wall-ms"), "bot-hard-wall-ms", Math.Max(10000, 2 * first), first + 1, 120000);
+        int stalls = Integer(opts.Optional("max-platform-stalls"), "max-platform-stalls", 3, 0, 10000);
+        return new(mode, cpuMs, seconds, wall, unlimited, first, hard, stalls);
     }
 
-    private static int Milliseconds(string? raw, string option, int fallback) => raw is null ? fallback :
-        int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n is >= 1 and <= 2000
-            ? n : throw new ArgumentException($"--{option} must be 1..2000 milliseconds");
+    private static int Integer(string? raw, string option, int fallback, int min, int max) => raw is null ? fallback :
+        int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n >= min && n <= max
+            ? n : throw new ArgumentException($"--{option} must be {min}..{max}");
+}
+
+internal enum DecisionBudget { WithinBudget, CpuLimit, PlatformStall, HardPlatformStall }
+
+internal static class DecisionLimits
+{
+    internal static DecisionBudget Classify(CpuBudget? budget, TimeSpan? cpu, TimeSpan wall, int softWallMs,
+        bool hardTimeout) =>
+        cpu is { } used && budget?.Exceeded(used) == true ? DecisionBudget.CpuLimit :
+        hardTimeout ? DecisionBudget.HardPlatformStall :
+        wall.TotalMilliseconds > softWallMs ? DecisionBudget.PlatformStall : DecisionBudget.WithinBudget;
 }
 
 // A bank is one finite reserve for the whole match, not a fresh allowance each step.
@@ -44,7 +62,7 @@ internal readonly record struct CpuBudget(TimeSpan PerStep, TimeSpan? Remaining)
 
 internal sealed record RunOptions(string Engine, string Mode, string? Runtime, string? Bridge, string? Map,
     string? Game, string? VeraHost, string? VeraViewer, string Output, TimingSettings Timing,
-    string Trace = "own", string? TraceBot = null)
+    string Trace = "own", string? TraceBot = null, string LuaWorker = "auto")
 {
     public static RunOptions Parse(Options opts, ArenaConfig cfg)
     {
@@ -61,9 +79,10 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
             throw new ArgumentException("--vera-viewer and run --game require VERA; CnCNet uses --vera-host only for retail map aliases");
         string trace = opts.Optional("trace") ?? cfg.Trace;
         if (trace is not ("own" or "none")) throw new ArgumentException("--trace must be own or none");
+        string worker = BotSession.ParseWorker(opts);
         var result = new RunOptions(engine, mode, runtime, bridge, map, game, host, viewer,
             Path.GetFullPath(opts.Required("out")), TimingSettings.Parse(opts, cfg.BotMs), trace,
-            opts.Optional("trace-bot") ?? cfg.TraceBot);
+            opts.Optional("trace-bot") ?? cfg.TraceBot, worker);
         opts.CheckUnused();
         return result;
     }
