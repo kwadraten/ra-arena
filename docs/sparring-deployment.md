@@ -4,7 +4,7 @@
 
 ## 构建与封装
 
-在可信机器上预先构建每个平台的 Native AOT stub（与 Arena 使用同一份 LuaWorker、Lua-CSharp 0.5.8、同样的查询沙箱及指令预算）：
+在可信机器上预先构建每个平台的 Native AOT stub（与 Arena 使用同一份 LuaWorker、Lua-CSharp 0.5.8、同样的查询沙箱及指令预算）。stub 与 `dotnet/LuaBotWorker` 都以 .NET 10（运行时 10.0.15）编译，需要 .NET 10 SDK；Arena 编排本身仍是 .NET 8。升级 AOT 运行时版本后需要重新 publish 这两个程序：
 
 ```powershell
 # Windows x64：在已安装 MSVC C++ 工具和 Windows SDK 的开发人员终端中运行。
