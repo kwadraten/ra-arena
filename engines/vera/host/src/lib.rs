@@ -127,6 +127,14 @@ fn run_match(
     receipt_seat: Option<usize>,
 ) -> Result<MatchResult> {
     let started = Instant::now();
+    let profile = std::env::var_os("RA_ARENA_PROFILE").is_some_and(|v| v == "1");
+    let mut view_time = Duration::ZERO;
+    let mut view_write_time = Duration::ZERO;
+    let mut reply_wait_time = Duration::ZERO;
+    let mut advance_time = Duration::ZERO;
+    let mut record_time = Duration::ZERO;
+    let mut live_time = Duration::ZERO;
+    let mut views = 0;
     ensure!(
         !replay_out.exists(),
         "replay output already exists: {}",
@@ -176,6 +184,7 @@ fn run_match(
         let mut receipt = None;
         if frame.is_multiple_of(cfg.interval_frames) {
             for (seat, &owner) in controlled.iter().enumerate() {
+                let view_started = profile.then(Instant::now);
                 if chrono[seat].is_some_and(|(id, cell)| {
                     sim.arena_confirmed_chrono_source(owner, id) != Some(cell)
                 }) {
@@ -194,11 +203,24 @@ fn run_match(
                 peak_contacts[seat] = peak_contacts[seat].max(view.enemies.len());
                 history[seat].rotate_right(1);
                 history[seat][0].clone_from(&view.contacts);
+                if let Some(start) = view_started {
+                    views += 1;
+                    view_time += start.elapsed();
+                }
                 let mut strict = None;
                 let sent_before = orders_sent[seat];
                 let orders = if modes[seat] == Mode::Stdio {
+                    let write_started = profile.then(Instant::now);
                     write_view(output, seat, &view.tsv)?;
-                    match read_reply(input, seat)? {
+                    if let Some(start) = write_started {
+                        view_write_time += start.elapsed();
+                    }
+                    let reply_started = profile.then(Instant::now);
+                    let reply = read_reply(input, seat)?;
+                    if let Some(start) = reply_started {
+                        reply_wait_time += start.elapsed();
+                    }
+                    match reply {
                         Reply::Order { seq, order } if seq > ack[seat] => {
                             ack[seat] = seq;
                             orders_sent[seat] += 1;
@@ -280,13 +302,15 @@ fn run_match(
                 &mut FrameEffects::empty(),
             )
             .map_err(|e| anyhow::anyhow!("{e:?}"))?;
+        let elapsed = advance_started.elapsed();
+        advance_time += elapsed;
         let hash = next.tick.state_hash;
         if next.tick.frame_committed {
             let minute = (frame / frames_per_minute) as usize;
             if minute == frame_times.len() {
                 frame_times.push(Vec::with_capacity(frames_per_minute as usize));
             }
-            frame_times[minute].push(advance_started.elapsed().as_secs_f64() * 1000.0);
+            frame_times[minute].push(elapsed.as_secs_f64() * 1000.0);
         }
         ensure!(
             !next.tick.frame_committed || hash.is_some(),
@@ -363,7 +387,11 @@ fn run_match(
                     delivered[seat] += 1;
                 }
             }
+            let record_started = profile.then(Instant::now);
             log.record_tick(next.tick.tick, accepted, hash);
+            if let Some(start) = record_started {
+                record_time += start.elapsed();
+            }
             if realtime {
                 let now = Instant::now();
                 std::thread::sleep(deadline.saturating_duration_since(now));
@@ -371,7 +399,11 @@ fn run_match(
                 deadline = deadline.max(now) + period;
             }
             if let Some(live) = live.as_mut() {
+                let live_started = profile.then(Instant::now);
                 live.frame(log.ticks.last().expect("just recorded a replay tick"))?;
+                if let Some(start) = live_started {
+                    live_time += start.elapsed();
+                }
             }
         }
         if next.tick.terminal_score_finalized || !next.tick.frame_committed {
@@ -399,8 +431,10 @@ fn run_match(
         ("timeout", None, "maxFrames reached")
     };
     let state_hash = format!("{:016x}", sim.state_hash());
+    let replay_started = profile.then(Instant::now);
     log.finish(sim);
     replay::write(&log, replay_out)?;
+    let replay_time = replay_started.map_or(Duration::ZERO, |s| s.elapsed());
     for (seat, mode) in modes.into_iter().take(controlled.len()).enumerate() {
         if mode == Mode::Stdio {
             let phase = match winner {
@@ -413,6 +447,23 @@ fn run_match(
     }
     if let Some(live) = live {
         live.seal(log.ending().expect("completed replay has an ending"))?;
+    }
+    if profile {
+        let ms = |span: Duration| span.as_secs_f64() * 1000.0;
+        eprintln!(
+            "veraPipeline frames={frames} views={views} wallMs={:.3} setupMs={:.3} \
+            loopMs={sim_ms:.3} advanceMs={:.3} viewMs={:.3} viewWriteMs={:.3} replyWaitMs={:.3} \
+            replayRecordMs={:.3} replayWriteMs={:.3} liveFrameMs={:.3}",
+            ms(started.elapsed()),
+            ms(sim_started.duration_since(started)),
+            ms(advance_time),
+            ms(view_time),
+            ms(view_write_time),
+            ms(reply_wait_time),
+            ms(record_time),
+            ms(replay_time),
+            ms(live_time)
+        );
     }
     eprintln!(
         "admitted={admitted:?} mobileDelivered={delivered:?} peakEnemyContacts={peak_contacts:?} \

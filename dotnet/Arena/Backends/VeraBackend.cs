@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.ComponentModel;
 using System.Diagnostics;
 using System.Text;
@@ -96,7 +97,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             ["seed"] = round.Seed,
             ["rules"] = cfg.Rules,
             ["bases"] = cfg.FullGame,
-            ["shortGame"] = cfg.FullGame,
+            ["shortGame"] = cfg.ShortGame ?? cfg.FullGame,
             ["unitCount"] = cfg.UnitCount,
             ["startingCredits"] = cfg.StartingCredits,
             ["superweapons"] = cfg.FullGame && cfg.Superweapons,
@@ -215,6 +216,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         int maxFrames, int seats, RoundBots bots, RoundMetrics metrics, string timing, bool receipts, Action ready, CancellationToken ct)
     {
         var lines = new WireReader(stdout);
+        var profile = bots.Profile;
         var end = new Phase?[seats];
         var errors = new string?[seats];
         int seat = 0;
@@ -256,17 +258,15 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 }
                 if (header != $"VIEW {seat}" || end[seat] is not null)
                     throw new InvalidDataException("Unexpected VERA seat or message");
-                using var bytes = new MemoryStream();
-                while (true)
+                var snapshot = await lines.ViewAsync(readTimeout.Token);
+                long parseStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
+                view = NativeView.ParseVera(snapshot.Span);
+                if (profile is not null)
                 {
-                    string row = await lines.LineAsync(500_000 - (int)bytes.Length + 3, readTimeout.Token);
-                    if (row == "END") break;
-                    if (bytes.Length + row.Length + 1 > 500_000 || row.Any(c => c > 127))
-                        throw new InvalidDataException("Oversized or non-ASCII VERA view");
-                    bytes.Write(Encoding.ASCII.GetBytes(row));
-                    bytes.WriteByte((byte)'\n');
+                    profile.ParseMs += PipelineProfile.Elapsed(parseStarted);
+                    profile.ParsedViews++;
+                    profile.ViewBytes += snapshot.Length;
                 }
-                view = NativeView.Parse(bytes.ToArray(), requireVera: true);
             }
             catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
@@ -284,11 +284,14 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 if (end[0] is not null || view.Frame != tick * cfg.IntervalFrames || view.Frame >= maxFrames)
                     throw new InvalidDataException("Unexpected VERA playing frame");
                 metrics.Observe(seat, view);
+                long decideStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
                 var decision = await bots.DecideAsync(seat, view, tick, ct, timing == "realtime"
                     ? TimeSpan.FromMilliseconds(cfg.IntervalFrames * TickMs) : null);
+                if (profile is not null) profile.DecideMs += PipelineProfile.Elapsed(decideStarted);
                 if (bots.HardStallOutcome is { } stall) return Wrap(stall, tick + 1);
                 errors[seat] = decision.Error;
                 if (seat == seats - 1 && Tournament.BotForfeit(errors) is { } fault) return Wrap(fault, tick + 1);
+                long replyStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
                 string reply = $"WAIT {seat}";
                 metrics.RecordStep(seat, decision.Orders.Length);
                 if (decision.Orders.Length != 0)
@@ -307,6 +310,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 }
                 await stdin.WriteLineAsync(reply.AsMemory(), ct).WaitAsync(ct);
                 await stdin.FlushAsync(ct).WaitAsync(ct);
+                if (profile is not null) profile.HostReplyMs += PipelineProfile.Elapsed(replyStarted);
                 if (decision.Orders.Length != 0 && bots.TraceAt(seat) is { } submitted) submitted.Submitted = true;
                 if (seat == seats - 1) metrics.Decisions++;
             }
@@ -357,6 +361,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
 
     private sealed class WireReader(StreamReader input)
     {
+        private readonly ArrayBufferWriter<char> _view = new(4096);
         private readonly char[] _chunk = new char[4096];
         private int _start, _end;
 
@@ -365,12 +370,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             var line = new StringBuilder();
             while (true)
             {
-                if (_start == _end)
-                {
-                    _start = 0;
-                    _end = await input.ReadAsync(_chunk.AsMemory(), ct).AsTask().WaitAsync(ct);
-                    if (_end == 0) throw new InvalidDataException("VERA host closed stdout before RESULT");
-                }
+                if (_start == _end) await FillAsync(ct);
                 int lf = Array.IndexOf(_chunk, '\n', _start, _end - _start);
                 int count = (lf < 0 ? _end : lf) - _start;
                 if (line.Length + count > max) throw new InvalidDataException("Oversized VERA protocol line");
@@ -378,6 +378,35 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 _start += count;
                 if (lf >= 0) { _start++; return line.ToString(); }
             }
+        }
+
+        // The returned view is only valid until the next ViewAsync call.
+        public async Task<ReadOnlyMemory<char>> ViewAsync(CancellationToken ct)
+        {
+            const string end = "END\n";
+            _view.ResetWrittenCount();
+            int rowStart = 0;
+            while (true)
+            {
+                if (_start == _end) await FillAsync(ct);
+                int lf = Array.IndexOf(_chunk, '\n', _start, _end - _start);
+                int count = (lf < 0 ? _end : lf + 1) - _start;
+                if (_view.WrittenCount + count > NativeView.FileCap + end.Length)
+                    throw new InvalidDataException("Oversized VERA view");
+                _view.Write(_chunk.AsSpan(_start, count));
+                _start += count;
+                if (lf < 0) continue;
+                if (_view.WrittenSpan[rowStart..].SequenceEqual(end)) return _view.WrittenMemory[..rowStart];
+                rowStart = _view.WrittenCount;
+                if (rowStart > NativeView.FileCap) throw new InvalidDataException("Oversized VERA view");
+            }
+        }
+
+        private async Task FillAsync(CancellationToken ct)
+        {
+            _start = 0;
+            _end = await input.ReadAsync(_chunk.AsMemory(), ct).AsTask().WaitAsync(ct);
+            if (_end == 0) throw new InvalidDataException("VERA host closed stdout before RESULT");
         }
     }
 

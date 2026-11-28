@@ -217,7 +217,7 @@ internal static class Assets
         Credits={cfg.StartingCredits}
         UnitCount={cfg.UnitCount}
         Bases={(cfg.FullGame ? "Yes" : "No")}
-        ShortGame={(cfg.FullGame ? "Yes" : "No")}
+        ShortGame={((cfg.ShortGame ?? cfg.FullGame) ? "Yes" : "No")}
         FogOfWar={(cfg.FogOfWar != false ? "Yes" : "No")}
         DefeatedBecomesObserver=No
         CoachMode=No

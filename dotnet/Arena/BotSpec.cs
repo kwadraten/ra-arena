@@ -24,6 +24,23 @@ internal sealed record BotSpec(string Kind, string Path, string? Entry = null, s
     {
         IgnoreReadOnlyProperties = true,
     };
+
+    internal static BotSpec FromArgument(string source)
+    {
+        if (source.TrimStart().StartsWith('{'))
+        {
+            using var doc = JsonDocument.Parse(source);
+            return Parse(doc.RootElement);
+        }
+        if (System.IO.Path.GetExtension(source).Equals(".json", StringComparison.OrdinalIgnoreCase))
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllBytes(source));
+            BotSpec spec = Parse(doc.RootElement);
+            string directory = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(source))!;
+            return spec with { Path = System.IO.Path.GetFullPath(spec.Path, directory) };
+        }
+        return new("lua", source);
+    }
 }
 
 internal sealed class PreparedBot(BotSpec spec)

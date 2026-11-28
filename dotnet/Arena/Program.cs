@@ -52,6 +52,15 @@ internal static class Program
             var opts = new Options(args[1..]);
             switch (args[0])
             {
+                case "online":
+                {
+                    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Online mode requires Windows");
+                    using var cancel = new CancellationTokenSource();
+                    ConsoleCancelEventHandler onCancel = (_, ev) => { ev.Cancel = true; cancel.Cancel(); };
+                    Console.CancelKeyPress += onCancel;
+                    try { return await OnlineCommand.RunAsync(opts, cancel.Token); }
+                    finally { Console.CancelKeyPress -= onCancel; }
+                }
                 case "video":
                 {
                     using var cancel = new CancellationTokenSource();
@@ -148,6 +157,10 @@ internal static class Program
               vera (default): [--game DIR] [--vera-host FILE] [--vera-viewer FILE]
               cncnet (Windows): [--runtime DIR] [--bridge FILE] [--vera-host FILE for retail map aliases]
           upstream --out DIR [--archives DIR]
+          online --game-dir DIR (--install [--bridge FILE] | --restore)
+          online --game-dir DIR --bot SPEC --out DIR [--allow-online] [--launch]
+                 [--trace own|none] [--lua-worker auto|aot|jit] [--interval-frames N]
+                 [--wait-seconds N] [--session-seconds N]
           stage --out DIR [--game DIR] [--upstream DIR]
           duel-map --out FILE [--source FILE] [--p1 X,Y] [--p2 X,Y]
           seal --bot FILE_OR_DIR --out FILE [--entry main.lua] [--name N] [--version V] [--stub FILE]
@@ -177,7 +190,8 @@ internal sealed class Options
         for (int i = 0; i < args.Length;)
         {
             if (args[i] is "--no-cpu-limit" or "--allow-exe-bots" or "--json" or "--full" or
-                "--offered" or "--chosen" or "--rejected" or "--diff" or "--auto" or "--raw-hash")
+                "--offered" or "--chosen" or "--rejected" or "--diff" or "--auto" or "--raw-hash" or
+                "--allow-online" or "--install" or "--restore" or "--launch")
             {
                 if (!_flags.Add(args[i][2..])) throw new ArgumentException($"Repeated option: {args[i]}");
                 i++;

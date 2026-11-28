@@ -85,7 +85,7 @@ static Policy::Relation ArenaRelation(const HouseClass* self, const HouseClass* 
 
 DEFINE_HOOK(0x51A002, Infantry_Arrival_ArenaNoSelfSpy, 0x6)
 {
-	if (!SdkRecordsEnabled())
+	if (ArenaOnline::Enabled() || !SdkRecordsEnabled())
 		return 0;
 	auto const spy = R->ESI<InfantryClass*>();
 	auto const building = R->EDI<BuildingClass*>();
@@ -102,7 +102,7 @@ DEFINE_HOOK(0x51A002, Infantry_Arrival_ArenaNoSelfSpy, 0x6)
 
 DEFINE_HOOK(0x71AF20, Temporal_Fire_ArenaNoFriendlyFreeze, 0x5)
 {
-	if (!SdkRecordsEnabled())
+	if (ArenaOnline::Enabled() || !SdkRecordsEnabled())
 		return 0;
 	auto const temporal = R->ECX<TemporalClass*>();
 	auto const target = R->Stack<TechnoClass*>(4);

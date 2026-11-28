@@ -110,19 +110,7 @@ internal static class TraceCommand
         bool diff = opts.Flag("diff"), allowExe = opts.Flag("allow-exe-bots");
         string luaWorker = BotSession.ParseWorker(opts);
         opts.CheckUnused();
-        BotSpec spec;
-        if (source.TrimStart().StartsWith('{'))
-        {
-            using var doc = JsonDocument.Parse(source);
-            spec = BotSpec.Parse(doc.RootElement);
-        }
-        else if (Path.GetExtension(source).Equals(".json", StringComparison.OrdinalIgnoreCase))
-        {
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(source));
-            spec = BotSpec.Parse(doc.RootElement);
-            spec = spec with { Path = Path.GetFullPath(spec.Path, Path.GetDirectoryName(Path.GetFullPath(source))!) };
-        }
-        else spec = new("lua", source);
+        var spec = BotSpec.FromArgument(source);
         if (spec.Kind is not ("lua" or "exe") || string.IsNullOrWhiteSpace(spec.Path)) throw new ArgumentException("Invalid rerun bot specification");
         if (spec.External && !allowExe) throw new ArgumentException("Rerun of a trusted executable requires --allow-exe-bots");
         spec = spec with { Path = Path.GetFullPath(spec.Path) };

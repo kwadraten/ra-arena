@@ -23,7 +23,7 @@ VERA 的 `headless` 只启动主机；`spectate` 以实时速度生成 `live/rou
 
 ### 对局配置与时长
 
-`rules: "full"` 开基地；`unitCount: 0` 表示没有额外起始部队。`rules: "tactical"` 不开基地，默认四个起始单位。VERA 未选图时仍用 `XMP02T2.MAP`。
+`rules: "full"` 开基地，`unitCount: 0` 表示没有额外起始部队。完整模式默认启用 Short Game，可设置 `shortGame: false` 关闭。`rules: "tactical"` 不开基地，默认四个起始单位。VERA 未选图时仍用 `XMP02T2.MAP`。
 
 ### 内置地图别名
 

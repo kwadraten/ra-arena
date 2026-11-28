@@ -29,6 +29,7 @@
 #include <MapClass.h>
 #include "arena_policy.h"
 #include "arena_mailbox.h"
+#include "arena_online.h"
 
 namespace Policy = arena::policy;
 
@@ -84,6 +85,7 @@ static bool g_wasPlaying = false;
 
 static bool SdkRecordsEnabled()
 {
+	if (ArenaOnline::Enabled()) return true;
 	const DWORD attrs = GetFileAttributesA(kSdkFlag);
 	return attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 }
@@ -777,6 +779,11 @@ DEFINE_HOOK(0x55D360, MainLoop_FrameStep_ArenaBridge, 0x5)
 	HouseClass* pHouse = nullptr;
 	OwnHouseReady(&pHouse);
 	const char* status = MatchStatus(pHouse);
+	if (ArenaOnline::Enabled())
+	{
+		if (std::strcmp(status, "playing") == 0) ArenaOnline::Announce(pHouse);
+		if (!ArenaOnline::Armed(pHouse)) return 0;
+	}
 
 	if (std::strcmp(status, "playing") == 0)
 		ReadCommands(pHouse);
@@ -800,6 +807,7 @@ DEFINE_HOOK(0x72DFB0, ExitGameLoop_ArenaBridge, 0x6)
 {
 	HouseClass* house = nullptr;
 	OwnHouseReady(&house);
+	if (ArenaOnline::Enabled() && !ArenaOnline::Armed(house)) return 0;
 	const char* status = MatchStatus(house);
 	if (std::strcmp(status, "win") == 0 || std::strcmp(status, "loss") == 0)
 		for (int tries = 0; tries < 4 && !WriteView(house, status); ++tries)

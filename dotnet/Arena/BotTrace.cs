@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 
@@ -53,6 +54,7 @@ internal sealed class BotTrace : IDisposable
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
     private readonly FileStream file;
+    private readonly PipelineProfile? profile;
     private TraceStep? current;
     private bool failed;
     private Action<int?>? header;
@@ -67,9 +69,10 @@ internal sealed class BotTrace : IDisposable
         return seat >= 0 && seat < botSeats && !scripts[round.Bots[seat]].Spec.Redact ? seat : null;
     }
 
-    internal BotTrace(string output, int seat, Round round)
+    internal BotTrace(string output, int seat, Round round, PipelineProfile? profile = null)
     {
         Seat = seat;
+        this.profile = profile;
         RelativePath = $"trace/round-{round.Id}/{Tournament.Seat(seat)}-{round.Bots[seat]}.jsonl";
         string path = Path.Combine(output, RelativePath);
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
@@ -192,8 +195,10 @@ internal sealed class BotTrace : IDisposable
             frame = observed.Frames[Seat], observed.Decisions,
             platformStalls = observed.PlatformStalls?[Seat], observed.TimingFault,
         }, Json));
+        long started = profile is null ? 0 : Stopwatch.GetTimestamp();
         try { file.Flush(); }
         catch (IOException) { Disable(); }
+        finally { if (profile is not null) profile.TraceMs += PipelineProfile.Elapsed(started); }
         Dispose();
         return !failed;
     }
@@ -207,6 +212,7 @@ internal sealed class BotTrace : IDisposable
     private void Write(Action<Utf8JsonWriter> write)
     {
         if (failed) return;
+        long started = profile is null ? 0 : Stopwatch.GetTimestamp();
         try
         {
             using var writer = new Utf8JsonWriter(file);
@@ -215,6 +221,7 @@ internal sealed class BotTrace : IDisposable
             file.WriteByte((byte)'\n');
         }
         catch (IOException) { Disable(); }
+        finally { if (profile is not null) profile.TraceMs += PipelineProfile.Elapsed(started); }
     }
 
     private void Disable()

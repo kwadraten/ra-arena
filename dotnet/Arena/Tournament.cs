@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using System.Text.Json;
@@ -29,12 +30,13 @@ internal interface IEngineBackend : IDisposable
 }
 
 internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int count, BotTrace? trace = null,
-    string luaWorker = "auto") : IDisposable
+    string luaWorker = "auto", PipelineProfile? profile = null) : IDisposable
 {
     private readonly BotSession?[] _sessions = new BotSession?[count];
     private readonly Dictionary<int, string>[] _aliases = [new(), new()];
     private readonly EnemyAliases[] _visible = [new(), new()];
     internal int? TraceSeat => trace?.Seat;
+    internal PipelineProfile? Profile => profile;
     internal int? ProtocolVersion(int seat) => _sessions[seat]?.ProtocolVersion;
     internal string? WorkerKind(int seat) => _sessions[seat]?.WorkerKind;
     internal string[] WorkerKinds => _sessions.Select(session => session?.WorkerKind ?? "unavailable").ToArray();
@@ -66,7 +68,9 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
         try
         {
             var contacts = visibleAliases ?? _visible[seat];
+            long filterStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
             botView = view.Filter(tick, cfg.Rally, _aliases[seat], contacts, cfg.MaxOrdersPerStep);
+            if (profile is not null) profile.FilterMs += PipelineProfile.Elapsed(filterStarted);
             string[] ids = await _sessions[seat]!.DecideAsync(botView, timing, deadline, ct,
                 trace?.Seat == seat ? Begin : null);
             if (step is { Completed: true, Late: false }) step.Describe(ids);
@@ -304,8 +308,9 @@ internal static class Tournament
         string? traceMode = null, string? traceBot = null, string luaWorker = "auto")
     {
         int seats = backend.BotSeats(cfg);
+        var profile = backend is VeraBackend ? PipelineProfile.Start() : null;
         using var trace = OpenTrace();
-        using var bots = new RoundBots(cfg, timing, seats, trace, luaWorker);
+        using var bots = new RoundBots(cfg, timing, seats, trace, luaWorker, profile);
         RoundObservation observed;
         try
         {
@@ -331,12 +336,14 @@ internal static class Tournament
                 Result = new("invalid", null, "Exceeded the round's platform stall allowance"),
                 TimingFault = "platform_stall",
             };
-        return trace?.Finish(observed) == true ? observed with { TraceFiles = [trace.RelativePath] } : observed;
+        if (trace?.Finish(observed) == true) observed = observed with { TraceFiles = [trace.RelativePath] };
+        profile?.Write(output, round.Id, observed.Decisions);
+        return observed;
 
         BotTrace? OpenTrace()
         {
             if (BotTrace.OwnSeat(traceMode ?? cfg.Trace, traceBot ?? cfg.TraceBot, round, seats, scripts) is not { } seat) return null;
-            try { return new(output, seat, round); }
+            try { return new(output, seat, round, profile); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 Console.Error.WriteLine($"Could not open round-{round.Id} bot trace; scoring continues.");

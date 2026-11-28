@@ -41,3 +41,5 @@ dotnet run --project dotnet/Arena -c Release -- run --mode spectate --config exa
 ## CnCNet 兼容后端（Windows）
 
 使用 `--engine cncnet`。Lua 对战通过本机 `127.0.0.1` 运行两席；也支持原版冷酷 AI 遭遇战。`spectate` 显示只读 P1 窗口，`headless` 使用隐藏桌面。`--runtime`、`--bridge` 仅适用于这个后端。安装说明见 [Lua 文档](docs/lua.md#cncnet-兼容后端windows)与[原生桥构建](native/README.md)。该后端使用公开 Spawner，不运行鸿图客户端或连接对战服务。相关历史见[联机调查](docs/hongtu.md)。
+
+在独立的 CnCNet 客户端副本或 staged runtime 中，`RaArena online` 可把 Lua bot 接到本地单座位，用于遭遇战和经同意的私人实验。部署、恢复、拒绝规则及实测见 [CnCNet 单座位模式](docs/cncnet-online.md)。

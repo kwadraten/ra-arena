@@ -58,7 +58,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                                     SkirmishProof? Skirmish, Dictionary<int, string[]>? Capabilities = null,
                                     BotSuperWeapon[]? Superweapons = null)
 {
-    private const int FileCap = 500_000;
+    internal const int FileCap = 500_000;
 
     public static NativeView? Read(string work)
     {
@@ -85,18 +85,33 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         if (bytes.Length is < 1 or > FileCap || bytes[^1] != '\n' ||
             bytes.Any(b => b < 32 && b is not (9 or 10 or 13) || b > 126))
             throw new InvalidDataException("Native snapshot must be a bounded ASCII TSV file");
-        string[] rows = Encoding.ASCII.GetString(bytes).Split('\n');
+        return ParseText(Encoding.ASCII.GetString(bytes), requireVera);
+    }
+
+    internal static NativeView ParseVera(ReadOnlySpan<char> text)
+    {
+        if (text.Length is < 1 or > FileCap || text[^1] != '\n')
+            throw new InvalidDataException("Native snapshot must be a bounded ASCII TSV file");
+        foreach (char c in text)
+            if (c < ' ' && c is not ('\t' or '\n') || c > '~')
+                throw new InvalidDataException("VERA snapshots require ASCII and LF");
+        return ParseText(text.ToString(), requireVera: true);
+    }
+
+    private static NativeView ParseText(string text, bool? requireVera)
+    {
+        string[] rows = text.Split('\n');
         string[] head = Fields(rows[0]);
         if (head is not ["YR1" or "VR1", var frameRaw, var phaseRaw, var ackRaw])
             throw new InvalidDataException("Unsupported native bridge header");
         bool vera = head[0] == "VR1";
         if (requireVera is { } required && required != vera)
             throw new InvalidDataException("Snapshot header does not match the engine backend");
-        if (vera && (bytes.Contains((byte)'\r') || rows.Length < 3 || rows[1] is not ("v\t5" or "v\t6")))
+        if (vera && (text.Contains('\r') || rows.Length < 3 || rows[1] is not ("v\t5" or "v\t6")))
             throw new InvalidDataException("VERA snapshots require LF and a supported version line");
         int sdk = vera ? rows[1][2] - '0' : 0;
         bool yr6 = !vera && rows.Length >= 3 && rows[1] == "v\t6";
-        if (yr6 && bytes.Contains((byte)'\r'))
+        if (yr6 && text.Contains('\r'))
             throw new InvalidDataException("YR1 v6 snapshots require LF");
         if (yr6) sdk = 6;
         bool strict = vera || yr6;

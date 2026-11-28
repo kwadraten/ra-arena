@@ -20,6 +20,7 @@ internal static class SelfTest
     {
         CheckMatchLimits();
         CheckMapCatalog();
+        CheckOnlineSpawn();
         var view = Snapshot();
         var bot = view.Filter(8, [20, 23], new());
         Require(bot.Units.Single().Id == "u1" && bot.Units[0].Type == "MTNK" &&
@@ -42,6 +43,17 @@ internal static class SelfTest
         Reject("YR1\t4\tplaying\t0\nv\t2\na\tproduce\t7\t8\t1\tGAPOWR\n");
         Reject("YR1\t4\tplaying\t0\nv\t2\nq\tdefense\tGAPILL\t99\tready\t0\n");
         Reject("YR1\t4\tplaying\t0\nv\t2\nq\tnaval\tDLPH\t0\tqueued\t0\n");
+        const string vera = "VR1\t45\tplaying\t0\nv\t6\nu\t1\t10\t12\no\t1\t10\t12\tvehicle\tMTNK\t94\t100\n";
+        Require(JsonSerializer.Serialize(Parse(vera).Filter(0, [10, 10], new()), Program.Json) ==
+                JsonSerializer.Serialize(NativeView.ParseVera(vera).Filter(0, [10, 10], new()), Program.Json),
+                "streamed VR1 and byte snapshots project identically");
+        foreach (string malformed in new[] { vera.TrimEnd('\n'), vera.Replace("\n", "\r\n"), vera + "é\n", vera + "\0\n",
+                     vera + new string('\t', NativeView.FileCap) + "\n" })
+        {
+            try { NativeView.ParseVera(malformed); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException("Streamed VR1 accepted an invalid snapshot");
+        }
         var other = Parse("YR1\t45\tplaying\t0\nu\t905\t2\t4\n").Filter(8, [20, 23], new());
         Require(other.Units.Single().Id == "u1" && other.Economy is null &&
             other.Buildings.Length == 0 && other.Terrain.Length == 0, "seat aliases and projection isolation");
@@ -434,6 +446,43 @@ internal static class SelfTest
             try { OptionsFor(cfg, args); }
             catch (ArgumentException) { return; }
             throw new InvalidOperationException("Self-test accepted invalid run options");
+        }
+    }
+
+    private static void CheckOnlineSpawn()
+    {
+        const string solo = "[Settings]\r\nName=Local\r\nPlayerCount=1\r\nAIPlayers=1\r\nScenario=spawnmap.ini\r\n";
+        const string lan = "[Settings]\nName=Local\nPlayerCount=2\nSourceIndex=1\nScenario=spawnmap.ini\n" +
+            "[Other1]\nName=Peer\nSourceIndex=0\nIp=127.0.0.1\nPort=35001\n";
+        var skirmish = OnlineSpawn.Parse(solo);
+        skirmish.Authorize(false);
+        Require(skirmish is { Name: "Local", SourceIndex: null, Skirmish: true }, "spawn.ini local skirmish house");
+        var loopback = OnlineSpawn.Parse(lan);
+        loopback.Authorize(false);
+        RejectOnline(() => loopback.Authorize(false, engineInternet: true));
+        Require(loopback is { Name: "Local", SourceIndex: 1, LoopbackLan: true }, "spawn.ini non-host local seat");
+        var online = OnlineSpawn.Parse(lan + "[Tunnel]\nIp=203.0.113.1\nPort=5555\n");
+        RejectOnline(() => online.Authorize(false));
+        online.Authorize(true);
+        RejectOnline(() => OnlineSpawn.Parse(lan.Replace("127.0.0.1", "203.0.113.2")).Authorize(false));
+        foreach (string flag in new[] { "Tournament=1", "QuickMatch=Yes", "UIGameMode=YR Ladder", "Ranked=true" })
+            RejectOnline(() => OnlineSpawn.Parse(solo + flag + "\n").Authorize(true));
+        OnlineSpawn.Parse(solo + "UIGameMode=Unranked\nTournament=0\n").Authorize(false);
+        RejectOnline(() => OnlineSpawn.Parse(solo + "IsSpectator=yes\n"));
+        RejectOnline(() => OnlineSpawn.Parse(solo + "Name=Duplicate\n"));
+        RejectOnline(() => OnlineSpawn.Parse(lan.Replace("SourceIndex=0", "SourceIndex=1")));
+        RejectOnline(() => OnlineSpawn.Parse(lan.Replace("Name=Peer", "Name=local")));
+        const string defs = "\uFEFF[Settings]\r\nGameExecutableNames=Syringe.exe\r\n" +
+            "ExtraCommandLineParams=-i=CnCNet-Spawner.dll gamemd-spawn.exe --args=\"-SPAWN\"\r\n[Other]\r\nPreserve=true\r\n";
+        string installed = OnlineProfile.PatchDefinitions(defs);
+        Require(installed.Replace("-i=ArenaBridge.dll ", "", StringComparison.Ordinal) == defs, "client launch config preserves bytes");
+        RejectOnline(() => OnlineProfile.PatchDefinitions(installed));
+
+        static void RejectOnline(Action action)
+        {
+            try { action(); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidOperationException("Online self-test accepted invalid or unauthorized launch settings");
         }
     }
 
