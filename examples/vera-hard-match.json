@@ -1,0 +1,14 @@
+{
+  "map": "PCOFDUNE.MAP",
+  "seed": 12648430,
+  "seats": [
+    { "name": "P1", "country": 2, "color": 0, "startWaypoint": 0 },
+    { "name": "native-brutal", "country": 3, "color": 1, "startWaypoint": 1 }
+  ],
+  "nativeAiSide": 3,
+  "rules": "full",
+  "startingCredits": 10000,
+  "unitCount": 0,
+  "superweapons": false,
+  "maxFrames": 20000
+}

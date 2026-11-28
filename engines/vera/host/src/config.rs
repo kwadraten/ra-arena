@@ -23,6 +23,7 @@ pub struct MatchConfig {
     pub map: String,
     pub seed: u32,
     pub seats: [SeatConfig; 2],
+    pub native_ai_side: Option<usize>,
     #[serde(default = "credits")]
     pub starting_credits: i32,
     pub unit_count: Option<i32>,
@@ -84,6 +85,10 @@ impl MatchConfig {
         self.unit_count.unwrap_or(if self.full() { 0 } else { 4 })
     }
 
+    pub fn controlled_seats(&self) -> usize {
+        if self.native_ai_side.is_some() { 1 } else { 2 }
+    }
+
     pub fn hz(&self) -> Option<u32> {
         let hz = 1000u32.checked_div(self.tick_ms)?;
         (1000u32.checked_div(hz)? == self.tick_ms).then_some(hz)
@@ -131,6 +136,10 @@ impl MatchConfig {
             );
         }
         let [a, b] = &self.seats;
+        if let Some(side) = self.native_ai_side {
+            ensure!(self.full(), "native skirmish requires bases");
+            ensure!(side == b.country, "nativeAiSide must match seat 2 country");
+        }
         ensure!(
             a.start_waypoint != b.start_waypoint && a.color != b.color,
             "seats need distinct waypoints and colors"

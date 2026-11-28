@@ -15,7 +15,7 @@ const HELP: &str = "\
 ra-arena-vera run --config FILE --replay-out FILE [--ra2-dir DIR] [--controller MODE [--controller MODE]]
     [--live-out FILE_OR_PIPE] [--live-pace realtime]
 ra-arena-vera verify --replay FILE [--ra2-dir DIR]
-MODE: stdio (default), idle, scripted, builtin:rush, builtin:economy";
+MODE: stdio (default), idle, scripted. Native AI skirmish accepts only one controller.";
 
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
@@ -73,13 +73,17 @@ fn main() -> Result<()> {
         );
     }
     if verb == "run" {
+        let cfg = MatchConfig::load(&config.context("--config is required")?)?;
+        ensure!(
+            controllers.len() <= cfg.controlled_seats(),
+            "too many controllers for this match"
+        );
         let modes = match controllers[..] {
             [] => [Mode::Stdio; 2],
             [mode] => [mode; 2],
             [a, b] => [a, b],
             _ => unreachable!(),
         };
-        let cfg = MatchConfig::load(&config.context("--config is required")?)?;
         let retail = game_dir(retail)?;
         let mut stdout = io::stdout().lock();
         let result = run_live(

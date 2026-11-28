@@ -15,7 +15,7 @@ cargo +1.98.0 build --manifest-path third_party/vera20k/Cargo.toml --locked --pr
 先在一个终端启动主机，输出文件须不存在：
 
 ```powershell
-.\target\release\ra-arena-vera run --config examples/vera-match.json --replay-out match.json --controller builtin:rush --controller builtin:economy --live-out match.jsonl --live-pace realtime
+.\target\release\ra-arena-vera run --config examples/vera-hard-match.json --replay-out match.json --controller scripted --live-out match.jsonl --live-pace realtime
 ```
 
 等 `match.jsonl` 创建后，在另一个终端启动：

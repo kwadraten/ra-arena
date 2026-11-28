@@ -27,7 +27,8 @@ use vera20k_core::sim::{
 
 use actions::{Checks, MOBILE_LANES, factory};
 use config::MatchConfig;
-use controllers::{Controller, Mode};
+use controllers::Mode;
+use launch::NativeAiProof;
 use protocol::{Reply, read_reply, write_view};
 
 #[derive(Serialize)]
@@ -41,6 +42,8 @@ pub struct MatchResult {
     pub state_hash: String,
     pub rules_hash: String,
     pub map_hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub native_ai_proof: Option<NativeAiProof>,
 }
 
 pub fn run(
@@ -107,11 +110,15 @@ fn run_match(
         replay_out.display()
     );
     let mut game = launch::launch(retail, cfg)?;
+    let native_ai_proof = cfg
+        .native_ai_side
+        .map(|_| launch::prove_native_ai(game.scene.sim(), game.owners))
+        .transpose()?;
     let mut log = replay::start(&mut game, cfg)?;
+    let controlled = &game.owners[..cfg.controlled_seats()];
     if let Some(live) = live.as_mut() {
         live.startup(&log)?;
     }
-    let mut controllers = modes.map(Controller::new);
     let mut orders_sent = [0; 2];
     let mut ack = [0; 2];
     let mut admitted = [0; 2];
@@ -132,7 +139,7 @@ fn run_match(
         commands.clear();
         deliveries.clear();
         if frame.is_multiple_of(cfg.interval_frames) {
-            for (seat, &owner) in game.owners.iter().enumerate() {
+            for (seat, &owner) in controlled.iter().enumerate() {
                 let checks = Checks {
                     sim,
                     rules: &game.scene.runtime.resources.rules,
@@ -153,12 +160,7 @@ fn run_match(
                         _ => None,
                     }
                 } else {
-                    let order = controllers[seat].decide(
-                        &view,
-                        cfg.seats[seat].country,
-                        game.starts[1 - seat],
-                        frame,
-                    );
+                    let order = modes[seat].scripted_order(&view);
                     if order.is_some() {
                         orders_sent[seat] += 1;
                         ack[seat] += 1;
@@ -181,7 +183,8 @@ fn run_match(
                 }
             }
         }
-        for (seat, &owner) in game.owners.iter().enumerate() {
+        // Native factories exit through the engine's AI factory lifecycle.
+        for (seat, &owner) in controlled.iter().enumerate() {
             for &category in MOBILE_LANES {
                 if let Some(held) = factory(sim, owner, category).and_then(|f| f.complete_object())
                 {
@@ -248,6 +251,9 @@ fn run_match(
     };
     let sim_ms = sim_started.elapsed().as_secs_f64() * 1000.0;
     let sim = game.scene.sim();
+    if native_ai_proof.is_some() {
+        launch::prove_native_ai(sim, game.owners)?;
+    }
     let frames = sim.session().tick();
     let (status, winner, reason) = if ended {
         let winner = winner(sim, game.owners);
@@ -266,7 +272,7 @@ fn run_match(
     let state_hash = format!("{:016x}", sim.state_hash());
     log.finish(sim);
     replay::write(&log, replay_out)?;
-    for (seat, mode) in modes.into_iter().enumerate() {
+    for (seat, mode) in modes.into_iter().take(controlled.len()).enumerate() {
         if mode == Mode::Stdio {
             let phase = match winner {
                 Some(winner) if winner == SEATS[seat] => "win",
@@ -294,6 +300,7 @@ fn run_match(
         state_hash,
         rules_hash: format!("{:016x}", log.header.rules_hash),
         map_hash: format!("{:016x}", game.scene.map.ini.content_hash()),
+        native_ai_proof,
     })
 }
 

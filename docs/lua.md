@@ -29,9 +29,20 @@ VERA 的 `headless` 只启动主机；`spectate` 以实时速度生成 `live/rou
 
 用 `--engine cncnet` 选择。两席原版 YR 在 `127.0.0.1` 上对战；`headless` 用隐藏桌面，`spectate` 显示只读原版 P1 窗口。完整模式默认 `runtime/reference-map.dat`，战术模式默认 `runtime/native-duel.dat`。需要 SDK v3 或更新的 `ArenaBridge.dll`；运输和维修车需要 v4。`--runtime`、`--bridge` 只用于 CnCNet。
 
-### 对抗原版冷酷 AI
+### 对抗内置冷酷 AI
 
-使用 [Iron](../bots/iron.lua) 和 [冷酷遭遇战配置](../examples/lua-brutal.json)。这是单实例原生遭遇战，不启动 Lua 模拟对手，目前仅支持 `--engine cncnet`。设置 `nativeAiSide` 时，`bots` 填一个 Lua bot；`side` 为该 bot 的国家索引，`nativeAiSide` 为原生冷酷 AI 的国家索引，双方仍使用普通开局资金和原版生产规则。`repeats` 大于 1 时交替换出生点。
+使用 [Iron](../bots/iron.lua) 和 [VERA 冷酷遭遇战配置](../examples/iron-vs-brutal.json)；原版 YR 用 [CnCNet 配置](../examples/lua-brutal.json)。设置 `nativeAiSide` 时，`rules` 必须为 `full`，`bots` 只填一个 Lua bot；`side` 为该 bot 的国家索引，`nativeAiSide` 为引擎内置冷酷 AI 的国家索引。`repeats` 大于 1 时交替换出生点。Iron 始终是 P1，内置 AI 始终是 P2（记分名 `native-brutal`）。只有至少一场经验证的 P1 胜利，遭遇战命令才返回 `0`，否则返回 `2`。
+
+```powershell
+dotnet run --project dotnet/Arena -c Release -- run --engine vera --config examples/iron-vs-brutal.json --out runs/iron-vs-vera-brutal
+.\target\release\ra-arena-vera verify --replay runs/iron-vs-vera-brutal/replays/round-1.json
+```
+
+VERA 可直接从零售素材载入 `PCOFDUNE.MAP`，以帧锁定模式运行，无需桥接 DLL。内置 AI 为 `Hard`（原版难度索引 0）；零售 `[General] MultiplayerAICM=400,0,0` 在初始部队生成后一次性给 Hard AI 增加当时余额的 400%。示例中 Iron 开局 10,000，AI 加 40,000 后开局 50,000；编排器不另发补贴。VERA 的 AI 在重放时由其模拟重新计算，不保证与原版 YR 行为或战绩完全一致。VERA 主机从模拟核对 P2 是非人类、非命令驱动的 Hard AI，且不存在第三个非被动房屋；证明只经 `RESULT` 传给裁判，见[协议](vera-protocol.md#消息及确认)。`--mode spectate` 用 VERA viewer 跟随回放。
+
+内置 AI 还沿用引擎的非人类生产规则：零售 `CanBuild` 的 AI 分支不检查普通建造前置条件和数量上限，但具体生产路径仍有各自的限制，也仍需支付生产费用。这不是 Hard 独有的资金补贴。`nativeBrutalVerified` 证明对手身份和难度，不保证地图或规则未被修改。
+
+#### CnCNet / 原版 YR
 
 Iron 使用法国开局快攻：单矿、电厂、兵营、战车工厂，不等高科技。首批灰熊和军犬先出击，然后视资金和电力补一至两门前沿巨炮。宏观只安排生产、集结点和进攻方向；每辆坦克分别选目标、攻击移动或脱离集火，每条狗在坦克前方走侧翼、掩护装甲，并择机扑步兵。普通 IFV 在坦克后方优先防空和反步兵；工程师能搭乘 IFV 后，维修车留在后方修受损坦克，避免拆掉仅有的防空火力。
 
@@ -46,7 +57,7 @@ cmd /d /c native\build.cmd
 dotnet run --project dotnet/Arena -c Release -- run --engine cncnet --mode headless --config examples/lua-brutal.json --map runtime/little-piece-of-dune.map --round 1 --out runs/iron-vs-brutal
 ```
 
-换用 `--mode spectate` 可观看真正的遭遇战窗口。`results.jsonl` 中 `nativeBrutalVerified: true` 表示引擎确认本局确有一名冷酷 AI；只有同时出现 `status: "finished"` 和 `winner: "p1"` 才算 Lua 胜利。超时不计胜。只有至少一场原生胜利，遭遇战命令才返回 `0`。此模式只向 Lua 传本席合法视野，不会把裁判核对的对手信息交给 bot。对照原版结果时，用未覆盖 `rulesmd.ini` 的游戏素材及未改科技、经济和生产数值的地图。
+换用 `--mode spectate` 可观看原版遭遇战窗口。两个后端都在 `results.jsonl` 中以 `nativeBrutalVerified: true` 表示裁判确认本局确有一名冷酷 AI；只有同时出现 `status: "finished"` 和 `winner: "p1"` 才算 Lua 胜利。超时不计胜。两端都只向 Lua 传本席合法视野，不会把裁判核对的对手信息交给 bot。对照原版结果时，用未覆盖 `rulesmd.ini` 的游戏素材及未改科技、经济和生产数值的地图。
 
 ### 运输实机验证
 

@@ -11,7 +11,10 @@ internal sealed record Outcome(string Status, string? Winner, string Reason,
 internal sealed record RoundObservation(Outcome Result, int Decisions, int[] Frames, int[] OrdersSent,
     bool[] MovementSeen, bool[] EconomySeen, int[] TerrainCells, Dictionary<string, int>[] OrdersByKind,
     string[][] SeenBuildingTypes, string[][] SeenUnitTypes, int[] ProductionSlots, int[] VisibleEnemies,
-    bool NativeBrutalVerified = false, string? StateHash = null, string? RulesHash = null, string? MapHash = null);
+    bool NativeBrutalVerified = false, string? StateHash = null, string? RulesHash = null, string? MapHash = null,
+    NativeAiProof? NativeAiProof = null);
+
+internal sealed record NativeAiProof(int NonPassiveHouses, bool? Human, string? Difficulty, bool? CommandDriven);
 
 internal interface IEngineBackend : IDisposable
 {
@@ -128,6 +131,7 @@ internal static class Tournament
         var scripts = CopyScripts(plan, output);
         manifest["bots"] = scripts.ToDictionary(p => p.Key, p => Assets.FileHash(p.Value));
         var hashes = new Dictionary<int, object>();
+        var skirmishProofs = new Dictionary<int, object>();
         string manifestPath = Path.Combine(output, "manifest.json");
         Assets.WriteJson(manifestPath, manifest);
         var scores = scripts.Keys.ToDictionary(name => name, name => new Score { Bot = name });
@@ -150,11 +154,21 @@ internal static class Tournament
                 observed.Decisions, observed.Frames, observed.OrdersSent, observed.MovementSeen,
                 observed.EconomySeen, observed.TerrainCells, observed.OrdersByKind, observed.SeenBuildingTypes,
                 observed.SeenUnitTypes, observed.ProductionSlots, observed.VisibleEnemies, observed.NativeBrutalVerified,
+                observed.NativeAiProof,
             }, Program.Json));
-            if (observed.RulesHash is not null || observed.MapHash is not null)
+            bool hasHashes = observed.RulesHash is not null || observed.MapHash is not null;
+            if (hasHashes)
             {
                 hashes[round.Id] = new { observed.RulesHash, observed.MapHash };
                 manifest["roundHashes"] = hashes;
+            }
+            if (plan.Settings.Skirmish)
+            {
+                skirmishProofs[round.Id] = new { observed.NativeBrutalVerified, observed.NativeAiProof };
+                manifest["skirmishProofs"] = skirmishProofs;
+            }
+            if (hasHashes || plan.Settings.Skirmish)
+            {
                 string next = manifestPath + ".tmp";
                 Assets.WriteJson(next, manifest);
                 File.Move(next, manifestPath, overwrite: true);

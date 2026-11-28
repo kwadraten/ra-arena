@@ -55,8 +55,6 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
         string? host = opts.Optional("vera-host"), viewer = opts.Optional("vera-viewer"), map = opts.Optional("map");
         if (engine == "vera" && (runtime is not null || bridge is not null))
             throw new ArgumentException("--runtime and --bridge require --engine cncnet");
-        if (engine == "vera" && cfg.Skirmish)
-            throw new ArgumentException("nativeAiSide is not supported on vera yet; use --engine cncnet");
         if (engine == "cncnet" && (host is not null || viewer is not null || game is not null))
             throw new ArgumentException("--vera-host, --vera-viewer and run --game require --engine vera");
         var result = new RunOptions(engine, mode, runtime, bridge, map, game, host, viewer,

@@ -311,7 +311,8 @@ internal static class SelfTest
         RejectOptions(new(), "--runtime", "x");
         RejectOptions(new(), "--bridge", "x");
         RejectOptions(new(), "--engine", "cncnet", "--vera-host", "x");
-        RejectOptions(new() { NativeAiSide = 1 }, "--engine", "vera");
+        Require(OptionsFor(new() { Rules = "full", NativeAiSide = 1 }, "--engine", "vera").Engine == "vera",
+            "VERA accepts native skirmish");
         RejectOptions(new(), "--timing", "other");
         RejectOptions(new(), "--bot-cpu-ms", "0");
         RejectOptions(new(), "--bot-wall-ms", "no");
@@ -351,6 +352,19 @@ internal static class SelfTest
         var bad = await Run("invalid", new("lockstep", 400, null, 1000, false));
         Require(bad.Result is { Status: "invalid" } && bad.Result.Reason.Contains("RESULT"), "reject inconsistent RESULT");
 
+        foreach (string fixture in new[] { "ai-win", "ai-loss", "ai-timeout", "ai-no-proof", "ai-normal", "ai-human",
+                     "ai-command-driven", "ai-incomplete", "ai-extra-house", "ai-extra-view", "ai-extra-orders", "ai-bad-phase" })
+        {
+            var skirmish = await Run(fixture, new("lockstep", 400, null, 1000, false));
+            Require(fixture switch
+            {
+                "ai-win" => skirmish.Result is { Status: "finished", Winner: "p2" } && skirmish.NativeBrutalVerified,
+                "ai-loss" => skirmish.Result is { Status: "finished", Winner: "p1" } && skirmish.NativeBrutalVerified,
+                "ai-timeout" => skirmish.Result is { Status: "timeout", Winner: null } && skirmish.NativeBrutalVerified,
+                _ => skirmish.Result.Status == "invalid" && !skirmish.NativeBrutalVerified,
+            }, $"fake VERA skirmish host {fixture}: {skirmish.Result}");
+        }
+
         scripts["first"] = Path.GetFullPath("tests/live-slow.lua");
         var over = await Run("slow", new("lockstep", 1, null, 1000, false));
         Require(over.Result is { Status: "forfeit" } && over.Result.Faults!["p1"].Contains("CPU budget"),
@@ -385,13 +399,17 @@ internal static class SelfTest
                 info.ArgumentList.Add(fixture);
                 return info;
             });
-            return await Tournament.RunRoundAsync(cfg, round, scripts, vera, timing, Path.Combine(tests, fixture), CancellationToken.None);
+            bool ai = fixture.StartsWith("ai-", StringComparison.Ordinal);
+            return await Tournament.RunRoundAsync(ai ? new() { Rules = "full", NativeAiSide = 3, IntervalFrames = 1, MaxFrames = 30 } : cfg,
+                ai ? round with { Bots = ["first", "native-brutal"] } : round, scripts, vera, timing,
+                Path.Combine(tests, fixture), CancellationToken.None);
         }
     }
 
     internal static async Task<int> FakeVeraHostAsync(string fixture)
     {
-        if (fixture is not ("finish" or "invalid" or "slow" or "realtime")) return 2;
+        bool ai = fixture.StartsWith("ai-", StringComparison.Ordinal);
+        if (!ai && fixture is not ("finish" or "invalid" or "slow" or "realtime")) return 2;
         int ack = fixture == "realtime" ? 0 : 1;
         Console.Write("VIEW 0\nVR1\t0\tplaying\t0\nv\t5\no\t9\t10\t10\tvehicle\tMTNK\t100\t100\nu\t9\t10\t10\na\tmove\t9\t10\t11\nEND\n");
         string? first = await Console.In.ReadLineAsync();
@@ -399,6 +417,29 @@ internal static class SelfTest
         {
             Console.Error.WriteLine($"Unexpected first reply: {first}");
             return 2;
+        }
+        if (ai)
+        {
+            bool timeout = fixture == "ai-timeout";
+            string? aiWinner = timeout ? null : fixture == "ai-loss" ? "p1" : "p2";
+            string phase = timeout ? "draw" : fixture is "ai-loss" or "ai-bad-phase" ? "win" : "loss";
+            int frames = timeout ? 30 : 2;
+            if (fixture == "ai-extra-view") Console.Write("VIEW 1\nVR1\t0\tplaying\t0\nv\t5\nEND\n");
+            Console.Write($"VIEW 0\nVR1\t{frames}\t{phase}\t1\nv\t5\nEND\n");
+            object? proof = fixture == "ai-no-proof" ? null : new
+            {
+                nonPassiveHouses = fixture == "ai-extra-house" ? 3 : 2,
+                human = fixture == "ai-human",
+                difficulty = fixture == "ai-normal" ? "normal" : "hard",
+                commandDriven = fixture == "ai-incomplete" ? (bool?)null : fixture == "ai-command-driven",
+            };
+            Console.WriteLine("RESULT " + JsonSerializer.Serialize(new
+            {
+                status = timeout ? "timeout" : "finished", winner = aiWinner, reason = "fixture", frames,
+                ordersSent = new[] { ack, fixture == "ai-extra-orders" ? 1 : 0 }, stateHash = "0123456789abcdef",
+                nativeAiProof = proof,
+            }, Program.Json));
+            return 0;
         }
         Console.Write("VIEW 1\nVR1\t0\tplaying\t0\nv\t5\nEND\n");
         if (await Console.In.ReadLineAsync() != "WAIT 1" || fixture == "slow") return 2;

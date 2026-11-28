@@ -2,8 +2,8 @@
   "map": "XMP02T2.MAP",
   "seed": 12648430,
   "seats": [
-    { "name": "Rush", "country": 0, "color": 0, "startWaypoint": 0 },
-    { "name": "Economy", "country": 8, "color": 1, "startWaypoint": 1 }
+    { "name": "P1", "country": 0, "color": 0, "startWaypoint": 0 },
+    { "name": "P2", "country": 8, "color": 1, "startWaypoint": 1 }
   ],
   "rules": "full",
   "startingCredits": 10000,

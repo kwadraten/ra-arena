@@ -151,7 +151,7 @@ return { "a12_3", "a12_7", "a12_9" }   -- 一步多条指令
   "bots": {
     "iron":   "bots/iron.lua",
     "mybot":  { "kind": "lua", "path": "bots/my-bot", "entry": "main.lua" },
-    "spar":   { "kind": "sealed", "path": "sparring/iron.exe", "hidden": true }
+    "spar":   { "kind": "exe", "path": "sparring/iron.exe", "hidden": true }
   },
   "trustedBots": true
 }
@@ -159,7 +159,7 @@ return { "a12_3", "a12_7", "a12_9" }   -- 一步多条指令
 
 - 字符串写法即单文件 bot，与现在完全兼容。
 - `kind: "lua"` 指向目录（或单个文件）。
-- `kind: "sealed"`、`kind: "exe"` 只用于受信任的陪练，需要显式允许，见 `docs/bot-protocol.md`（P7）。
+- `kind: "exe"` 只用于受信任的陪练，需要显式允许，见 `docs/bot-protocol.md`（P7）。用 `seal` 把 Lua bot 封装成的可执行文件也按 `exe` 配置。
 
 ## 过渡期写法（P7 合入之前）
 

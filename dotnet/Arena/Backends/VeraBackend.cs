@@ -12,7 +12,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private string? _mapSnapshot;
     public string Engine => "vera20k";
     public string EffectiveTiming(string requested) => requested;
-    public int BotSeats(ArenaConfig cfg) => 2;
+    public int BotSeats(ArenaConfig cfg) => cfg.Skirmish ? 1 : 2;
 
     public static VeraBackend Create(RunOptions options, ArenaConfig cfg, string root, string? configPath)
     {
@@ -68,13 +68,27 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         string name = $"round-{round.Id}";
         string config = InDirectory("engine", ".json"), replay = InDirectory("replays", ".json");
         string? live = mode == "spectate" ? InDirectory("live", ".jsonl") : null;
-        Assets.WriteJson(config, new
+        // Write through a dictionary so optional fields can be omitted entirely:
+        // the host's strict serde rejects unknown keys even when they are null.
+        var doc = new Dictionary<string, object?>
         {
-            map = _mapSnapshot ?? map, round.Seed, cfg.Rules, bases = cfg.FullGame, shortGame = cfg.FullGame, cfg.UnitCount,
-            cfg.StartingCredits, superweapons = cfg.FullGame && cfg.Superweapons, tickMs = TickMs,
-            cfg.IntervalFrames, cfg.MaxFrames,
-            seats = round.Bots.Select((bot, i) => new { name = bot, side = cfg.Side, color = i, startWaypoint = round.Waypoint(cfg, i) }),
-        });
+            ["map"] = _mapSnapshot ?? map,
+            ["seed"] = round.Seed,
+            ["rules"] = cfg.Rules,
+            ["bases"] = cfg.FullGame,
+            ["shortGame"] = cfg.FullGame,
+            ["unitCount"] = cfg.UnitCount,
+            ["startingCredits"] = cfg.StartingCredits,
+            ["superweapons"] = cfg.FullGame && cfg.Superweapons,
+            ["tickMs"] = TickMs,
+            ["intervalFrames"] = cfg.IntervalFrames,
+            ["maxFrames"] = cfg.MaxFrames,
+            ["seats"] = round.Bots.Select((bot, i) => new { name = bot, side = (i == 1 ? cfg.NativeAiSide : null) ?? cfg.Side,
+                color = i, startWaypoint = round.Waypoint(cfg, i) }).ToArray(),
+        };
+        if (cfg.NativeAiSide is { } nativeAiSide)
+            doc["nativeAiSide"] = nativeAiSide;
+        Assets.WriteJson(config, doc);
         ProcessStartInfo info = StartInfo(host, "run", "--config", config, "--ra2-dir", game,
             "--replay-out", replay, "--controller", "stdio");
         if (live is not null) { info.ArgumentList.Add("--live-out"); info.ArgumentList.Add(live); }
@@ -96,14 +110,15 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             var diagnostics = CopyDiagnosticsAsync(process.StandardError, log);
             try
             {
-                var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, bots, timing, () =>
+                var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, BotSeats(cfg), bots, timing, () =>
                 {
                     if (live is not null) spectator = LaunchViewer(live, output);
                 }, ct);
                 if (result.Result.Status == "forfeit" && result.StateHash is null) return result;
                 await process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
                 if (process.ExitCode != 0 || (testHost is null && !File.Exists(replay)))
-                    return result with { Result = new("invalid", null, "VERA host did not complete; see engine stderr log") };
+                    return result with { Result = new("invalid", null, "VERA host did not complete; see engine stderr log"),
+                        NativeBrutalVerified = false, NativeAiProof = null };
                 replayComplete = true;
                 return result;
             }
@@ -156,13 +171,13 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         }
     }
 
-    private static async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg,
+    private static async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg, int seats,
         RoundBots bots, string timing, Action ready, CancellationToken ct)
     {
         var lines = new WireReader(stdout);
         var metrics = new RoundMetrics();
-        var end = new Phase?[2];
-        var errors = new string?[2];
+        var end = new Phase?[seats];
+        var errors = new string?[seats];
         int seat = 0, tick = 0;
         bool first = true;
         while (true)
@@ -175,9 +190,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 string header = await lines.LineAsync(4096, readTimeout.Token);
                 if (header.StartsWith("RESULT ", StringComparison.Ordinal))
                 {
-                    var result = ParseResult(header[7..], end, metrics, cfg.MaxFrames, seat);
+                    var (result, proof) = ParseResult(header[7..], end, metrics, cfg, seat);
                     if (await bots.DrainAsync(ct) is { } lateFault) result = lateFault;
-                    return metrics.Wrap(result, tick);
+                    return metrics.Wrap(result, tick, nativeBrutal: proof is not null) with { NativeAiProof = proof };
                 }
                 if (header != $"VIEW {seat}" || end[seat] is not null)
                     throw new InvalidDataException("Unexpected VERA seat or message");
@@ -210,7 +225,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 var decision = await bots.DecideAsync(seat, view, tick, ct, timing == "realtime"
                     ? TimeSpan.FromMilliseconds(cfg.IntervalFrames * TickMs) : null);
                 errors[seat] = decision.Error;
-                if (seat == 1 && Tournament.BotForfeit(errors) is { } fault) return metrics.Wrap(fault, tick + 1);
+                if (seat == seats - 1 && Tournament.BotForfeit(errors) is { } fault) return metrics.Wrap(fault, tick + 1);
                 string reply = $"WAIT {seat}";
                 if (decision.Order is { } order)
                 {
@@ -220,7 +235,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 }
                 await stdin.WriteLineAsync(reply.AsMemory(), ct);
                 await stdin.FlushAsync(ct);
-                if (seat == 1) tick++;
+                if (seat == seats - 1) tick++;
             }
             else
             {
@@ -228,31 +243,34 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     throw new InvalidDataException("Unexpected VERA terminal phase");
                 end[seat] = view.Phase;
             }
-            seat = 1 - seat;
+            seat = (seat + 1) % seats;
         }
     }
 
     private sealed record HostResult(string? Status, string? Winner, string? Reason, int Frames, int[]? OrdersSent,
-        string? StateHash, string? RulesHash, string? MapHash);
+        string? StateHash, string? RulesHash, string? MapHash, NativeAiProof? NativeAiProof);
 
-    private static Outcome ParseResult(string json, Phase?[] end, RoundMetrics metrics, int maxFrames, int seat)
+    private static (Outcome, NativeAiProof?) ParseResult(string json, Phase?[] end, RoundMetrics metrics, ArenaConfig cfg, int seat)
     {
         var result = JsonSerializer.Deserialize<HostResult>(json, Program.Json);
         Phase?[] expected = result?.Winner switch
         {
             "p1" => [Phase.Win, Phase.Loss], "p2" => [Phase.Loss, Phase.Win], null => [Phase.Draw, Phase.Draw], _ => [],
         };
-        if (result is null || seat != 0 || !end.SequenceEqual(expected) ||
+        if (result is null || seat != 0 || expected.Length == 0 || !end.SequenceEqual(expected.Take(end.Length)) ||
             result.Status is not ("finished" or "timeout") || string.IsNullOrWhiteSpace(result.Reason) ||
-            result.Status == "timeout" && (result.Winner is not null || result.Frames != maxFrames) ||
-            !metrics.Frames.All(frame => frame == result.Frames) || result.OrdersSent is null ||
+            result.Status == "timeout" && (result.Winner is not null || result.Frames != cfg.MaxFrames) ||
+            !metrics.Frames.Take(end.Length).All(frame => frame == result.Frames) || result.OrdersSent is null ||
             !result.OrdersSent.SequenceEqual(metrics.Sent) || !ValidHash(result.StateHash) ||
             (result.RulesHash is not null && !ValidHash(result.RulesHash)) || (result.MapHash is not null && !ValidHash(result.MapHash)))
             throw new InvalidDataException("Invalid VERA RESULT or inconsistent terminal views");
+        if (cfg.Skirmish ? result.NativeAiProof is not { NonPassiveHouses: 2, Human: false, Difficulty: "hard", CommandDriven: false }
+                         : result.NativeAiProof is not null)
+            throw new InvalidDataException("Invalid VERA RESULT native Brutal AI proof");
         metrics.StateHash = result.StateHash;
         metrics.MapHash = result.MapHash;
         metrics.RulesHash = result.RulesHash;
-        return new(result.Status, result.Winner, result.Reason);
+        return (new(result.Status, result.Winner, result.Reason), result.NativeAiProof);
 
         static bool ValidHash(string? hash) => hash is { Length: 16 } && hash.All(char.IsAsciiHexDigit);
     }

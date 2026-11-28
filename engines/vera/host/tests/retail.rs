@@ -27,6 +27,13 @@ fn fixture() -> MatchConfig {
     .unwrap()
 }
 
+fn skirmish() -> MatchConfig {
+    MatchConfig::load(
+        &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/vera-hard-match.json"),
+    )
+    .unwrap()
+}
+
 #[test]
 #[ignore = "requires retail YR assets (RA2_DIR)"]
 fn arena_queries_are_mirrored_and_do_not_change_frame_zero() {
@@ -383,7 +390,11 @@ fn capture_board_ifv_repair_unload_and_sale_take_effect() {
         owner,
     };
     for kind in [Kind::Sell, Kind::Repair] {
-        assert!(checks.validate(&Order::actor(kind, building, 0, 0)).is_none());
+        assert!(
+            checks
+                .validate(&Order::actor(kind, building, 0, 0))
+                .is_none()
+        );
     }
     assert!(
         checks
@@ -706,84 +717,93 @@ fn seat_visibility_and_stdio_ack() {
 
 #[test]
 #[ignore = "requires retail YR assets (RA2_DIR)"]
-fn rush_economy_replays_both_seats() {
+fn native_hard_grant_and_single_seat_protocol() {
     let retail = game_dir(None).unwrap();
-    let cfg = fixture();
+    let mut cfg = skirmish();
+    let game = launch(&retail, &cfg).unwrap();
+    let sim = game.scene.sim();
+    let [human, ai] = game.owners.map(|id| sim.houses().get(&id).unwrap());
+    assert_eq!(human.economy().available_money(), 10_000);
+    assert_eq!(ai.economy().available_money(), 50_000);
+    assert!(ra_arena_vera::launch::prove_native_ai(sim, [game.owners[1], game.owners[0]]).is_err());
+    cfg.max_frames = 2;
+    cfg.interval_frames = 1;
     let file = ReplayFile::new();
+    let mut output = Vec::new();
     let result = run(
         &cfg,
         &retail,
         &file.0,
-        [Mode::Rush, Mode::Economy],
-        &mut &[][..],
-        &mut std::io::sink(),
+        [Mode::Stdio; 2],
+        &mut &b"WAIT 0\nWAIT 0\n"[..],
+        &mut output,
     )
     .unwrap();
-    assert!(result.orders_sent.into_iter().all(|count| count > 0));
-    assert!(
-        result.winner.is_some() || result.frames == cfg.max_frames || result.status == "finished"
-    );
-    let replay = ReplayLog::load(&file.0).unwrap();
-    let commands = || replay.ticks.iter().flat_map(|tick| &tick.commands);
-    let owners = commands()
-        .map(|cmd| cmd.owner)
-        .collect::<std::collections::BTreeSet<_>>();
-    assert_eq!(owners.len(), 2);
-    for owner in owners {
-        for (description, found) in [
-            (
-                "mobile delivery",
-                commands().any(|c| {
-                    c.owner == owner && matches!(c.payload, Command::PlaceProducedMobile { .. })
-                }),
-            ),
-            (
-                "attack movement",
-                commands()
-                    .any(|c| c.owner == owner && matches!(c.payload, Command::AttackMove { .. })),
-            ),
-        ] {
-            assert!(found, "missing {description} for {owner:?}");
-        }
-    }
-    let verified = ReplayRunner::verify(&retail, &replay, None).unwrap();
-    assert_eq!(verified.checked_hashes, replay.ticks.len());
-    assert_eq!(verified.final_tick, result.frames);
+    assert_eq!(result.orders_sent, [0, 0]);
+    assert_eq!(result.status, "timeout");
+    assert!(result.native_ai_proof.is_some());
+    let tsv = String::from_utf8(output).unwrap();
     assert_eq!(
-        format!("{:016x}", verified.final_state_hash),
-        result.state_hash
+        tsv.lines()
+            .filter(|line| line.starts_with("VIEW "))
+            .collect::<Vec<_>>(),
+        ["VIEW 0"; 3]
     );
+    assert!(!tsv.lines().any(|line| line.starts_with("s\t")));
 }
 
 #[test]
 #[ignore = "requires retail YR assets (RA2_DIR)"]
 fn completed_victory_records_the_final_uncommitted_tail() {
+    use vera20k_core::assets::asset_manager::{AssetManager, MediaArchiveMode};
+
     let retail = game_dir(None).unwrap();
-    let mut cfg = fixture();
-    cfg.map = "PCOFDUNE.MAP".into();
-    cfg.max_frames = 14_000;
+    let mut cfg = skirmish();
+    // Use the real map and starting-unit generation, but bring the two starts
+    // together so the starting forces fight without a scripted combat controller.
+    let map = ReplayFile::with_extension("map");
+    let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL).unwrap();
+    let asset = assets.resolve_ref(&cfg.map).unwrap();
+    let text = std::str::from_utf8(&asset.bytes).unwrap();
+    assert!(text.contains("1=54082"), "retail waypoint 1 is missing");
+    fs::write(&map.0, text.replacen("1=54082", "1=77061", 1)).unwrap();
+    cfg.map = map.0.to_str().unwrap().to_owned();
+    cfg.seats[1].country = 8;
+    cfg.native_ai_side = Some(8);
+    cfg.unit_count = Some(10);
+    cfg.max_frames = 4_000;
     let file = ReplayFile::new();
     let live = ReplayFile::new();
     let result = run_live(
         &cfg,
         &retail,
         &file.0,
-        [Mode::Rush, Mode::Idle],
+        [Mode::Scripted, Mode::Idle],
         &mut &[][..],
         &mut std::io::sink(),
         Some(&live.0),
         false,
     )
     .unwrap();
-    assert_eq!((result.status, result.winner), ("finished", Some("p1")));
+    assert_eq!((result.status, result.winner), ("finished", Some("p2")));
+    assert!(result.native_ai_proof.is_some());
+    assert_eq!(result.orders_sent, [1, 0]);
     let replay = ReplayLog::load(&file.0).unwrap();
     assert_eq!(replay.ticks.len() as u64, result.frames + 1);
     assert_eq!(replay.ticks[replay.ticks.len() - 2].tick, result.frames);
     assert_eq!(replay.ticks.last().unwrap().tick, result.frames);
-    let verified = ReplayRunner::verify(&retail, &replay, None).unwrap();
+    let verified = ReplayRunner::verify(&retail, &replay, map.0.to_str()).unwrap();
     assert_eq!(verified.checked_hashes, replay.ticks.len());
     assert_eq!(verified.final_tick, result.frames);
-    assert!(verified.terminal_score_snapshot.is_some());
+    assert!(
+        verified
+            .terminal_score_snapshot
+            .unwrap()
+            .rows
+            .iter()
+            .any(|row| row.kills > 0),
+        "the native AI must win through real combat"
+    );
     assert_eq!(
         format!("{:016x}", verified.final_state_hash),
         result.state_hash

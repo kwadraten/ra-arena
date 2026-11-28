@@ -1,12 +1,12 @@
 # VERA 无头主机协议（VR1 v5）
 
-`ra-arena-vera` 是链接 vendored VERA20K core 的无头裁判。它在一个进程里推进两个独立的人类席位，不运行原生 AI，也不启动 Lua。该协议只用于**受信编排器**与主机之间，不是 Lua 接口；不要把两席共享的 stdio 或原始对象 ID 直接交给 bot。
+`ra-arena-vera` 是链接 vendored VERA20K core 的无头裁判。它在一个进程里推进两个独立的人类规则席位，或者一个人类规则席位与一个引擎内置 Hard AI。主机不启动 Lua；该协议只用于**受信编排器**与主机之间，不是 Lua 接口；不要把主机 stdio 或原始对象 ID 直接交给 bot。
 
 ## 启动及回放
 
 ```powershell
 cargo build --release --locked -p ra-arena-vera
-cargo run --release --locked -p ra-arena-vera -- run --config examples/vera-match.json --replay-out match.json --controller builtin:rush --controller builtin:economy
+cargo run --release --locked -p ra-arena-vera -- run --config examples/vera-hard-match.json --replay-out match.json --controller scripted
 cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 ```
 
@@ -18,7 +18,8 @@ cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 - `seed` 是无符号 32 位种子。`seats` 固定为两项；每项有 `name`、`country`（或 `side`，原版国家索引 0–9）、`color`（0–7）、`startWaypoint`（0–7）。颜色、起点和房屋身份须各自不同。
 - `rules` 为 `full`（默认，开基地、默认 `unitCount: 0`）或 `tactical`（不开基地、默认 `unitCount: 4`）；可用布尔 `bases` 表达同一选择。`shortGame` 默认与基地开关相同，只在开基地时可启用。`startingCredits` 默认 10000，`superweapons` 默认 false。强制关闭 `mcvRedeploy`、`crates`，强制开启 `fogOfWar` 和黑幕。`gameSpeed` 不影响步进。
 - `tickMs` 默认 22（整数 `1000 / 45`），必须能用回放的整数 Hz 表达；`intervalFrames` 默认 16，`maxFrames` 必填。帧锁定默认不等待墙钟，但会等待 stdio 控制器的回复；观战时可另选 `--live-pace realtime`。
-- 默认 `--controller stdio`。`idle` 不下单；`scripted` 只部署基地车；`builtin:rush` 和 `builtin:economy` 做简单建造、出兵和战斗。一个参数用于两席；指定两次（或逗号分隔）则依次为两席。
+- 默认 `--controller stdio`。`idle` 不下单；`scripted` 只部署基地车。双人类席时，一个参数用于两席；指定两次（或逗号分隔）则依次为两席。
+- `nativeAiSide` 可选，仅用于开基地的遭遇战。其国家索引须与第二项 `seats` 的 `country` 一致。第一项仍为人类规则席，第二项是引擎 Hard AI，使用第二项的颜色和出生点，不接受外部控制器。最多指定一个 `--controller`。
 
 回放为 v6 JSON，包含帧 0 开局信息、每个提交帧的引擎接纳命令和状态哈希、独立末态。Arena 防滥用规则以 `startup.arena_effect_rules` 保存；旧回放缺省为关闭。终局尾步若有哈希也要记录，即使它未增加帧号。`verify` 使用相同零售素材重跑并核对全部帧哈希。文件地图需保留在回放旁（亦查找上一级目录并比对原始 SHA-256），或从游戏目录取得。无头自动交付移动单位也进入回放；拒绝的 bot 命令不进入回放。
 
@@ -62,13 +63,15 @@ WAIT 1
 
 视图使用 ASCII TSV 和 LF；回复接受 LF 或 CRLF，整行不超过 512 字节。`seq` 为本席单调递增的正整数，`ack` 初始为 0，最后确认的序号出现在本席的下一视图。合法头部上的新序号即使动作无效、未广播或重查失败也会确认；过期序号不执行，且不会回退确认值。不匹配的席位、非法头部或管道 EOF 是协议错误。确认只表示读到请求，不表示引擎接纳或完成。
 
-对局结束时每个 stdio 席位再收到一个无玩家状态的 `win`、`loss` 或 `draw` 视图，不需要回复。超时的两个末视图为 `draw`，但须以随后 `RESULT` 判定为**超时**而非计分平局。`not_ready` 是保留表头阶段，当前不主动发送。
+对局结束时每个 stdio 席位再收到一个无玩家状态的 `win`、`loss` 或 `draw` 视图，不需要回复。超时的末视图为 `draw`，但须以随后 `RESULT` 判定为**超时**而非计分平局。遭遇战只发 `VIEW 0`，只接受 0 号席的 `WAIT`/`ORDER`，胜者 `p2` 指内置 AI。`not_ready` 是保留表头阶段，当前不主动发送。
 
 ```text
 RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":20000,"ordersSent":[0,0],"stateHash":"0123456789abcdef"}
 ```
 
 `finished` 的 `winner` 为 `"p1"`、`"p2"` 或 `null`（平局）。`ordersSent` 按席统计已读的新序号或内置控制器的提交，不含 `WAIT` 和自动出厂；`stateHash` 是 16 个十六进制字符。P3 主机另提供同样格式的 `rulesHash`（模拟规则）与 `mapHash`（解析后地图），编排器将其记入 manifest。对局完成或达到帧上限均以退出码 0 返回；加载、管道、回放错误不输出正常 `RESULT`。
+
+遭遇战的 `ordersSent[1]` 固定为 0；原生 AI 在模拟内部决策，回放从同一开局配置重新计算，不注入 AI 命令。`RESULT.nativeAiProof` 为 `{"nonPassiveHouses":2,"human":false,"difficulty":"hard","commandDriven":false}`。主机从开局及终局的模拟中核对 P2 房屋与非被动房屋数，不使用配置作证明。双外置席局不返回该字段。证明不出现在 `VIEW`；编排器验证后在 `results.jsonl` 和 manifest 的 `skirmishProofs` 记入 `nativeBrutalVerified`。
 
 ## v5 视图行
 

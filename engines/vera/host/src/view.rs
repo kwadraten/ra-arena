@@ -92,8 +92,6 @@ pub struct View<'a> {
     pub own: Vec<Object<'a>>,
     pub enemies: Vec<Object<'a>>,
     pub contacts: HashSet<u64>,
-    pub credits: i32,
-    pub busy: HashSet<ProductionCategory>,
 }
 
 struct Projection<'a> {
@@ -248,7 +246,6 @@ impl<'a> Projection<'a> {
             }
             let mut ready = None;
             if let Some(head) = f.object {
-                self.view.busy.insert(lane);
                 let complete = f.complete_object().is_some();
                 let state = if complete {
                     "ready"
@@ -546,8 +543,6 @@ pub fn observe<'a>(checks: &'a Checks<'a>, ack: u64) -> View<'a> {
             own: Vec::new(),
             enemies: Vec::new(),
             contacts: HashSet::new(),
-            credits,
-            busy: HashSet::new(),
         },
         terrain: HashSet::new(),
         neutral: Vec::new(),
