@@ -12,7 +12,10 @@ $map += @'
 
 [General]
 BuildSpeed=0.05
+
+[CombatDamage]
 CanDetonateTimeBomb=yes
+CanDetonateDeathBomb=yes
 IvanTimedDelay=2400
 
 [GAPOWR]
@@ -44,6 +47,10 @@ Cost=100
 Prerequisite=GACNST
 Cost=100
 
+[ORCA]
+Reload=10
+EmptyReload=10
+
 [NATBNK]
 Owner=Americans
 Prerequisite=GACNST
@@ -56,6 +63,12 @@ Prerequisite=GACNST
 TechLevel=1
 Cost=100
 
+[YAPOWR]
+Owner=Americans
+Prerequisite=GACNST
+TechLevel=1
+Cost=100
+
 [GAWALL]
 Prerequisite=GACNST
 Cost=50
@@ -63,6 +76,7 @@ Cost=50
 [E1]
 Cost=100
 Speed=10
+Strength=300
 
 [MTNK]
 Cost=100
@@ -79,14 +93,24 @@ Cost=100
 
 [SCHP]
 Owner=Americans
-Prerequisite=GAWEAP
+RequiredHouses=Americans
+Prerequisite=GAWEAP,AMRADR
 Cost=100
+TechLevel=1
 
-[CDRON]
+[SCHD]
 Owner=Americans
+
+[CAOS]
+Owner=Americans
+RequiredHouses=Americans
+ForbiddenHouses=
 Prerequisite=GAWEAP
 Cost=100
 TechLevel=1
+
+[IVANBOMB]
+IvanBomb=yes
 
 [SMIN]
 Owner=Americans

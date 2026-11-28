@@ -253,6 +253,42 @@ static bool SdkIdWasEmitted(uint32_t id, const uint32_t* ids, int count)
 #include "arena_visibility.h"
 #include "arena_extended.h"
 
+#ifdef DEBUG
+// Test-only, referee-side observations. No extra rows in the bot view.
+static void LogEffectState(HouseClass* house)
+{
+	const int frame = Unsorted::CurrentFrame;
+	LogLine("effect frame=%d cash=%d storm=%d stormX=%d stormY=%d dominator=%u nuke=%u\n", frame,
+		house->Balance, LightningStorm::Active && LightningStorm::Owner == house,
+		LightningStorm::Coords.X, LightningStorm::Coords.Y, static_cast<unsigned>(PsyDom::Status),
+		static_cast<unsigned>(NukeFlash::Status));
+	auto emit = [&](TechnoClass* p, FootClass* foot) {
+		if (!p || p->Owner != house || !p->IsAlive || !p->GetTechnoType()) return;
+		const auto pos = CellClass::Coord2Cell(p->Location);
+		const auto archive = p->ArchiveTarget;
+		const auto dest = foot ? foot->Destination : nullptr;
+		auto coords = [](AbstractClass* target) {
+			return target && target->WhatAmI() == AbstractType::Cell ? static_cast<CellClass*>(target)->MapCoords : CellStruct{-1,-1};
+		};
+		const auto ac = coords(archive), dc = coords(dest);
+		LogLine("effect frame=%d object=%d type=%s xy=%d,%d hp=%d ammo=%d mission=%d/%d state=%d limbo=%d absorbed=%d shield=%d deploy=%d bomb=%d archive=%d@%d,%d dest=%d@%d,%d mega=%d@%d berserk=%d\n",
+			frame, p->Fetch_ID(), p->GetTechnoType()->ID, pos.X, pos.Y, p->Health, p->Ammo,
+			static_cast<int>(p->CurrentMission), static_cast<int>(p->QueuedMission), p->MissionStatus,
+			p->InLimbo, p->Absorbed, p->IsIronCurtained(), p->WhatAmI() == AbstractType::Unit && static_cast<UnitClass*>(p)->Deployed,
+			p->AttachedBomb != nullptr, archive ? archive->Fetch_ID() : -1, ac.X, ac.Y, dest ? dest->Fetch_ID() : -1, dc.X, dc.Y,
+			foot ? static_cast<int>(foot->MegaMission) : -1, foot && foot->MegaTarget ? foot->MegaTarget->Fetch_ID() : -1, p->Berzerk);
+		if (auto bomb = p->AttachedBomb)
+			LogLine("effect frame=%d bomb-carrier=%d owner=%d attached=%d harmless=%d death=%d timeRule=%d deathRule=%d\n",
+				frame, p->Fetch_ID(), bomb->OwnerHouse == house, bomb->Target == p,
+				bomb->Harmless, bomb->IsDeathBomb(), RulesClass::Instance->CanDetonateTimeBomb, RulesClass::Instance->CanDetonateDeathBomb);
+	};
+	for (auto p : InfantryClass::Array) emit(p,p);
+	for (auto p : UnitClass::Array) emit(p,p);
+	for (auto p : AircraftClass::Array) emit(p,p);
+	for (auto p : house->Buildings) emit(p,nullptr);
+}
+#endif
+
 static bool DispatchCommand(const arena::mailbox::Order& order, HouseClass* pHouse)
 {
 	const char* name = order.kind;
@@ -677,6 +713,9 @@ static bool WriteView(HouseClass* pHouse, const char* status)
 	{
 		if (sdk)
 		{
+#ifdef DEBUG
+			LogEffectState(pHouse);
+#endif
 			len = AppendSkirmishProof(buf, cap, len, pHouse);
 			g_sdkActorCount = g_sdkBuildingCount = g_sdkOwnCount = 0;
 			ArenaVis::ResetTerrainProof();

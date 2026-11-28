@@ -5,6 +5,7 @@ local boardAt = -1000
 local types = {"SHAD", "LCRF"}
 local buildings = {"GAPOWR", "GAREFN", "GAPILE", "GAWEAP", "AMRADR", "GAYARD"}
 local tried = {}
+local travelAt, unloadedAt
 
 local function d2(x,y,a,b) return (x-a)^2+(y-b)^2 end
 
@@ -93,12 +94,15 @@ return function(api)
         return choice
     end
     if left and passenger and passenger.id==rider then
+        api.log(types[phase], 'same passenger returned', passenger.id, frame)
         phase,rider,boarded,left=phase+1,nil,false,false
+        travelAt,unloadedAt=nil,nil
     elseif rider and not passenger then
         boarded=true
         a=first("unload",function(v) return v.unit==transport.id end)
-        if a then
+        if a and (not unloadedAt or frame-unloadedAt>=120) then
             left=true
+            unloadedAt=frame
             return order(a)
         end
         if yard then
@@ -106,6 +110,27 @@ return function(api)
             if a then return order(a) end
         end
     elseif passenger and not boarded then
+        if phase==2 and transport.capabilities then
+            -- On this map the naval factory exit faces a cliff. The stock
+            -- cursor can offer board despite the infantry having no route.
+            -- Sail around to the open approach before trying the handshake.
+            local meet={x=65,y=85}
+            if d2(transport.x,transport.y,meet.x,meet.y)>4 then
+                if not travelAt or frame-travelAt>=120 then
+                    travelAt=frame
+                    local request=api.order('move',transport.id,meet)
+                    if request then last=frame; return request end
+                end
+                return 'wait'
+            end
+            if d2(passenger.x,passenger.y,transport.x,transport.y)>16 then
+                local step=moveToward(passenger,transport.x,transport.y)
+                if step then return order(step) end
+            end
+        end
+        -- Allow time for the original entry mission to finish. Reissuing the
+        -- same order every decision can restart docking while the rider walks.
+        if rider and frame-boardAt<130 then return 'wait' end
         a=first("board",function(v) return v.unit==passenger.id and v.target==transport.id end)
         if a then
             rider,boardAt=passenger.id,frame

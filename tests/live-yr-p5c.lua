@@ -92,7 +92,7 @@ return function(api)
       if offer('produce', function(a) return a.type == name end) then done['produce:' .. name] = true end
     end
   end
-  for _, name in ipairs({'MTNK', 'SMIN', 'SCHP', 'CDRON'}) do
+  for _, name in ipairs({'MTNK', 'SMIN', 'SCHP', 'CAOS'}) do
     if not find(units, name) and not queued[name] and not done['produce:' .. name] then
       if name ~= 'MTNK' or done.primary then
         if offer('produce', function(a) return a.type == name end) then done['produce:' .. name] = true end
@@ -129,10 +129,10 @@ return function(api)
     done.bomb = offer('force_attack', function(a) return a.unit == ivan.id and (a.target == (tank and tank.id) or a.target == (tanya and tanya.id)) end)
   end
   if not done.detonate then done.detonate = offer('detonate', function() return true end) end
-  local recycle = find(units, 'IVAN', function() return done.detonate end) or find(units, 'CDRON')
+  local recycle = find(units, 'IVAN', function() return done.detonate end) or find(units, 'CAOS')
   if grinder and recycle and tick > 60 and not done.recycle and issue('recycle', recycle, grinder.id) then done.recycle = recycle.id end
   if grinder and depot and not done.archive then done.archive = issue('set_archive', grinder, depot.id) end
-  for _, name in ipairs({'SMIN','SCHP','CDRON'}) do
+  for _, name in ipairs({'SMIN','SCHP','CAOS'}) do
     if not done[name] and (name == 'SMIN' or tick % 4 == 0) then
       if offer('deploy', function(a) return a.type == name end) and name == 'SMIN' then done[name] = true end
     end

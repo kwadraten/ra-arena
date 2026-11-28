@@ -1,0 +1,6 @@
+{
+  "bots": { "fixture": "live-yr-super.lua", "target": "live-yr-p5c-target.lua" },
+  "rules": "full", "side": 0, "superweapons": true,
+  "scenarioSeed": 498121141, "startingCredits": 20000, "unitCount": 0,
+  "gameSpeed": 1, "intervalFrames": 24, "maxFrames": 3400, "matchSeconds": 160, "botMs": 1600
+}

@@ -132,7 +132,7 @@ cmd /d /c native\build.cmd
 
 | 操作 | VERA（VR1 v6） | 原版 YR（YR1 v6） |
 | --- | --- | --- |
-| `stop`、`scatter`、`guard` | 参数化；警戒可用自身、可见格、本方对象 | 同样的请求形式 |
+| `stop`、`scatter`、`guard` | 参数化；警戒可用自身、可见格、本方对象 | 同样的请求形式；对象警戒使用下单时对象附近的可见合法格作固定警戒点，不跟随对象 |
 | `move`、`attack_move` | 支持可见格和对象，保留原有采样候选；对象攻击移动须为合法敌方目标 | 同样的请求形式，按原版光标检查 |
 | `set_rally`、`primary_factory` | 参数化，限本方工厂 | 同样的请求形式 |
 | `enter`、`garrison`、`plant_c4`、`recycle` | 参数化，仅合法建筑；`enter` 不等于 `board` | 同样的请求形式，按原版光标检查 |
@@ -145,6 +145,8 @@ cmd /d /c native\build.cmd
 `unit.capabilities`（建筑同样适用）列出本步可构造的请求形式：`move_target` 对应 `api.order("move", id, targetId)`，`guard_cell` 对应 `api.order("guard", id, {x=…,y=…})`，`guard_target` 和 `attack_move_target` 同理。坐标不受采样半径限制，但只能指向当前可见可玩的地格；建议从 `api.terrain()` 或候选选择。能力只授权执行者和形状，主机仍会检查具体目标及游戏状态。对象只能使用本步别名。
 
 上表是两个后端的 SDK 总表。VERA 的映射见[主机协议](vera-protocol.md#动作与限制)，移动单位由主机自动出厂。VERA 敌方血量按 5% 向下取整，己方 Lua 血条按 5% 四舍五入，建造进度从引擎的 0–54 步截断换算。两后端的迷雾与动作候选可能不同；脚本应以本步的 `api.actions(kind)` 为准，空数组不算错误。
+
+原版 YR 选中超时空源格后，在确认前 `api.superweapons()` 可能为空，确认后只会列出 `ChronoWarpSpecial`，直到完成或等待超时。VERA 在等目的格期间仍可列出其他就绪武器；可移植 bot 应每步重读列表，并优先完成正在进行的超时空传送。两个后端的 `none` 均用 `api.order("superweapon", type)`，不能提供坐标；`none` 不代表全图效果。原版事件仍需要地格，桥选取本方第一个合法可见建筑格，不保证与 VERA 的作用位置或效果范围一致。
 
 ### 比赛反漏洞规则
 

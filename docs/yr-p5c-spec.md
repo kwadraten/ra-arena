@@ -19,21 +19,21 @@
 | --- | --- | --- | --- |
 | stop | `ClickedEvent(EventType::Idle)` | Idle 0x06 | 本方、存活、不在 limbo |
 | scatter | `ClickedEvent(EventType::Scatter)` | Scatter 0x07 | 本方步兵/载具/飞机，`CanScatter()` |
-| guard（自身/地格/对象） | `CellClickedAction(GuardArea)` / `ObjectClickedAction(GuardArea)` / MM | MM 11 Area_Guard | 本方可控、非建筑；对象须为友方 |
+| guard（自身/地格/对象） | `CellClickedAction(GuardArea)` / MM | MM 11 Area_Guard | 本方可控、非建筑；对象须为本方，原版以其当前可见邻格作固定警戒点 |
 | set_rally | `BuildingClass::SetRallypoint` | Archive 0x1E | 本方工厂类建筑 |
-| enter（机场、维修厂、坦克碉堡、生化反应堆） | `ObjectClickedAction(MouseOverObject 结果)` | MM 7 Enter / 20 Repair | 光标为 Enter / Repair / GRepair，目标本方且可见 |
+| enter（机场、维修厂、坦克碉堡、生化反应堆） | `ObjectClickedAction(MouseOverObject 结果)`；明确返航可用 MM Enter | MM 7 Enter / 20 Repair | 目标本方且可见；通常光标为 Enter / Repair / GRepair。明确返航允许空中缺弹、匹配 Dock 类型、通电且有空位的本方机场 |
 | garrison | `ObjectClickedAction(Capture)` | MM 8 Capture | 光标为 Capture，`CanBeOccupied` 且 `CanBeOccupiedBy`；非工程师、非间谍 |
 | plant_c4 | `ObjectClickedAction(Demolish/Sabotage)` | MM 17 Sabotage | 兵种 `C4`，建筑 `CanC4`，非铁幕、非隐形、可见 |
 | superweapon（单步，含无目标类） | `EventClass(SpecialPlace, 类型下标, 地格)` | SpecialPlace 0x12 | `IsPresent && CanFire()`，供电要求，`SWType->MouseOverObject` 等于类型动作 |
 | 超时空传送 | 两条 SpecialPlace | 0x12 ×2 | 第二步须确认 `ChronoMapCoords == 源地格`；两步不在同一帧发送 |
 | sell_wall | `EventClass(SellCell, 地格)` | SellCell 0x17 | 地格为围墙且 `WallOwnerIndex == 本方`（执行端不查发送者） |
 | primary_factory | `ClickedEvent(EventType::Primary)` | Primary 0x11 | 本方工厂建筑，非建造中、非出售中 |
-| move 到对象 | `ObjectClickedAction(Move/NoMove/Tote)` | MM 2 Move | 光标判定 |
+| move 到对象 | `ObjectClickedAction(Move/NoMove/Tote)`；若默认光标为选择、攻击或进入，显式导航可构造 `EventClass` | MM 2 Move | 只接受当前可见对象；后备路径须有原生光标认可的可见相邻格 |
 | attack_move 到对象 | `ObjectClickedAction(AttackMoveTar)` | MM 29 AttackMove | 可见敌方，`IsArmed && CanAttackMove` |
 | move / attack_move 任意地格 | `CellClickedAction(Move / AttackMoveNav)` | MM 2 / 29 | 可玩区域、**可见**（不允许迷雾或黑幕中的地格）、光标判定；去掉 5 格限制 |
 | 其他可部署单位 | `ClickedEvent(EventType::Deploy)`（已有） | Deploy 0x09 | `CanDeployNow()` 或 `CanDeploySlashUnload()`，不设型号白名单 |
 | detonate | `EventClass(Detonate)`，目标字段使用载体的 `TargetClass` | Detonate 0x0A | 炸弹属于本方且附着于该载体，且地图规则允许手动引爆 |
-| recycle（粉碎机） | MM | MM 9 Eaten | 本方单位、本方粉碎机、光标为 Repair / Eaten |
+| recycle（粉碎机） | MM | MM 9 Eaten | 本方单位、本方粉碎机、光标为 Repair / Eaten；Ivan 植弹光标覆盖粉碎时另检查空位 |
 | 坦克碉堡弹出 | 对本方碉堡的乘员 `ClickedEvent(Deploy)` | Deploy 0x09 | 本方碉堡与本方乘员处于已连接状态；给建筑本身发 Unload 虽入队但未弹出 |
 
 ## 不提供或有条件提供

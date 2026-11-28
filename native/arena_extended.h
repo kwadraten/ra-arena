@@ -169,10 +169,10 @@ namespace ArenaExtended
 			SuperClass* warp = nullptr;
 			if (kind == SuperWeaponType::ChronoSphere)
 			{
-			for (auto candidate : house->Supers)
-				if (candidate && candidate->Owner == house && candidate->Type
-					&& candidate->Type->Type == SuperWeaponType::ChronoWarp && candidate->Type->PostClick
-					&& SuperAt(house, candidate->Type->ArrayIndex) == candidate
+				for (auto candidate : house->Supers)
+					if (candidate && candidate->Owner == house && candidate->Type
+						&& candidate->Type->Type == SuperWeaponType::ChronoWarp && candidate->Type->PostClick
+						&& SuperAt(house, candidate->Type->ArrayIndex) == candidate
 						&& candidate->Type->PreDependent == type->ArrayIndex)
 					{
 						warp = candidate;
@@ -205,6 +205,10 @@ namespace ArenaExtended
 				if (!found) return false;
 			}
 			const bool inserted = EventClass::OutList.Add(EventClass(house->ArrayIndex, EventType::SpecialPlace, type->ArrayIndex, chosen));
+#ifdef DEBUG
+			if (inserted) LogLine("effect frame=%d special-event=%s cell=%d,%d noTarget=%d\n", Unsorted::CurrentFrame,
+				id, chosen.X, chosen.Y, type->Action == Action::None);
+#endif
 			if (inserted && warp)
 				g_chrono = {warp->Type->ArrayIndex, type->ArrayIndex, Unsorted::CurrentFrame, pos, false};
 			else if (inserted && kind == SuperWeaponType::ChronoWarp)
@@ -269,7 +273,10 @@ namespace ArenaExtended
 		if (is("guard") || is("guard_cell"))
 		{
 			if (!UnitCanGuard(actor) || (is("guard") ? a || b : !Policy::InWireBounds(a, b))) return false;
-		auto cell = is("guard") ? actor->GetMapCoords() : pos();
+			auto cell = is("guard") ? actor->GetMapCoords() : pos();
+			if (is("guard"))
+				return ArenaVis::VisibleGroundCell(cell) && EventClass::OutList.Add(EventClass(house->ArrayIndex,
+					TargetClass(actor), Mission::Area_Guard, TargetClass(), TargetClass(cell), TargetClass()));
 			return ArenaVis::VisibleGroundCell(cell) && actor->CellClickedAction(Action::GuardArea, &cell, &cell, false);
 		}
 		if (!a || b) return false;
@@ -282,26 +289,70 @@ namespace ArenaExtended
 				&& ArenaMoveDestination(actor, target->GetMapCoords())
 				&& actor->ObjectClickedAction(Action::AttackMoveTar, target, false);
 		if (is("guard_target"))
-			return relation == Policy::Relation::Own && UnitCanGuard(actor) && EventClass::OutList.Add(EventClass(house->ArrayIndex,
-				TargetClass(actor), Mission::Area_Guard, TargetClass(), TargetClass(), TargetClass(target)));
+		{
+			if (relation != Policy::Relation::Own || !UnitCanGuard(actor)) return false;
+			// Stock Area Guard archives a cell; use the object's current visible
+			// post rather than asking it to follow a moving guard leader.
+			auto cell = CellClass::Coord2Cell(target->Location);
+			for (const auto& d : kDirections)
+			{
+				auto post = CellStruct{static_cast<short>(cell.X + d[0]), static_cast<short>(cell.Y + d[1])};
+				if (ArenaVis::VisibleGroundCell(post) && actor->MouseOverCell(&post, true, true) == Action::Move)
+					return actor->CellClickedAction(Action::GuardArea, &post, &post, false);
+			}
+			return false;
+		}
 		if (is("move_target"))
 		{
 			if (!ArenaMoveDestination(actor, target->GetMapCoords())) return false;
 			const auto cursor = actor->MouseOverObject(target, true);
-			return (cursor == Action::Move || cursor == Action::NoMove || cursor == Action::Tote)
-				&& actor->ObjectClickedAction(cursor, target, false);
+			if (cursor == Action::Move || cursor == Action::NoMove || cursor == Action::Tote)
+				return actor->ObjectClickedAction(cursor, target, false);
+			// Explicit SDK navigation asks to approach the object, not to apply
+			// the default contextual click (select/attack/board). Keep the object
+			// as a synchronized destination, after a visible passable approach.
+			if (cursor != Action::Select && cursor != Action::Attack && cursor != Action::Enter) return false;
+			const auto anchor = target->GetMapCoords();
+			for (const auto& d : kDirections)
+			{
+				auto approach = CellStruct{static_cast<short>(anchor.X + d[0]), static_cast<short>(anchor.Y + d[1])};
+				if (ArenaVis::VisibleGroundCell(approach) && ArenaMoveDestination(actor, approach)
+					&& actor->MouseOverCell(&approach, true, true) == Action::Move)
+					return EventClass::OutList.Add(EventClass(house->ArrayIndex, TargetClass(actor), Mission::Move,
+						TargetClass(), TargetClass(target), TargetClass()));
+			}
+			return false;
 		}
 		if (!building || !building->Type) return false;
 		const auto type = building->Type;
 		const auto cursor = actor->MouseOverObject(target, true);
+#ifdef DEBUG
+		if (is("enter") || is("recycle")) LogLine("effect frame=%d entry=%s actor=%d target=%d cursor=%d depot=%d docks=%d absorb=%d grinder=%d\n",
+			Unsorted::CurrentFrame, name, actor->Fetch_ID(), target->Fetch_ID(), static_cast<int>(cursor),
+			type->UnitRepair, type->NumberOfDocks, type->InfantryAbsorb, type->Grinding);
+#endif
 		if (is("enter"))
-			return BuildingReady(building, house) && !type->Grinding &&
-				(type->UnitRepair || type->Bunker || type->InfantryAbsorb ||
+		{
+			if (!BuildingReady(building, house) || type->Grinding) return false;
+			// An explicit return order must work even if the default click would
+			// select the home pad. Match a real dock type and a free/own slot.
+			const auto actorType = actor->GetTechnoType();
+			if (actor->WhatAmI() == AbstractType::Aircraft && type->NumberOfDocks > 0 && building->IsPowerOnline()
+				&& actorType && actorType->Ammo > 0 && actor->Ammo < actorType->Ammo
+				&& actor->IsInAir() && building->HasFreeLink(actor))
+				for (const auto dock : actorType->Dock)
+					if (dock == type)
+						return EventClass::OutList.Add(EventClass(house->ArrayIndex, TargetClass(actor), Mission::Enter,
+							TargetClass(), TargetClass(target), TargetClass()));
+			return (type->UnitRepair || type->Bunker || type->InfantryAbsorb ||
 					(actor->WhatAmI() == AbstractType::Aircraft && type->NumberOfDocks > 0))
 				&& (cursor == Action::Enter || cursor == Action::Repair || cursor == Action::GRepair)
 				&& actor->ObjectClickedAction(cursor, target, false);
+		}
 		if (is("recycle"))
-			return BuildingReady(building, house) && type->Grinding && (cursor == Action::Repair || cursor == Action::Eaten)
+			return BuildingReady(building, house) && type->Grinding && (cursor == Action::Repair || cursor == Action::Eaten
+				// Ivan's bomb cursor takes precedence over the grinder cursor.
+				|| (cursor == Action::IvanBomb && building->HasFreeLink()))
 				&& EventClass::OutList.Add(EventClass(house->ArrayIndex, TargetClass(actor), Mission::Eaten,
 					TargetClass(), TargetClass(target), TargetClass()));
 		const auto infantry = ArenaInfantryType(actor);
