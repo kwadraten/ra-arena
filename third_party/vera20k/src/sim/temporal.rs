@@ -361,6 +361,14 @@ impl Simulation {
                 }
                 match entity.bunker.link().installed_in() {
                     Some(bunker) if entity.category() == EntityCategory::Unit => {
+                        // ARENA-PATCH(2): do not reassign the firer's target or
+                        // tear down fire state on a now-friendly bunker.
+                        if self.arena_effect_rules
+                            && (!self.arena_hostile_effect(firer, id, true)
+                                || !self.arena_hostile_effect(firer, bunker, true))
+                        {
+                            return;
+                        }
                         // vtable +0x3C8 Assign_Target(bunker) on the firer.
                         let requested = Some(crate::sim::combat::TargetKind::Entity(bunker));
                         let stored = crate::sim::mission::concrete_effects::assign_target_stored(
@@ -432,6 +440,12 @@ impl Simulation {
         registry: Option<&crate::rules::overlay_types::OverlayTypeRegistry>,
         effects: &mut FrameEffects<'_>,
     ) {
+        // ARENA-PATCH(2): 0x71AF20, before freeing spawns, captives or links.
+        if self.arena_effect_rules
+            && target.is_some_and(|target| !self.arena_hostile_effect(attacker, target, true))
+        {
+            return;
+        }
         let ares = rules.ares_form();
         // 0x0071AF2F..0x0071AF48: the target's spawns die and its captives
         // go free before anything else is decided. Ares

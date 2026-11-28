@@ -147,6 +147,8 @@ mod rocket_flight;
 pub use frame_error::FrameAdvanceError;
 pub(crate) use world_orders::CapturedInfantryType;
 pub use world_orders::EngineerBuildingAction;
+// ARENA-PATCH(8): read-only Arena click adjudication result.
+pub use world_orders::ArenaAction;
 pub use world_orders::HealArmKeys;
 pub use world_orders::InfiltrateAction;
 pub use world_orders::UnitRepairAction;
@@ -598,6 +600,11 @@ fn every_frame() -> Option<std::num::NonZeroU64> {
 /// world.
 #[derive(Clone, serde::Serialize, serde::Deserialize)]
 pub struct Simulation {
+    // ARENA-PATCH(1): Arena persists this in ReplayStartup, not the stock
+    // positional save-game format. Cloning the runtime retains the flag.
+    // ARENA-PATCH(2): shared by the Temporal guard.
+    #[serde(skip)]
+    pub(crate) arena_effect_rules: bool,
     /// String interner for owner/type_ref — zero-cost ID clones instead of heap Strings.
     pub(crate) interner: crate::sim::intern::StringInterner,
     /// Runtime TechnoType+634 writes; RuleSet remains the frozen read projection.

@@ -12,10 +12,11 @@ return function(api)
         nextMacro = tick + 3
         return a.id
     end
-    for _, k in ipairs({"deploy", "place"}) do
-        local a = api.actions(k)[1]
-        if a then return issue(a) end
+    for _, a in ipairs(api.actions("deploy")) do
+        if a.type == "AMCV" and not own.GACNST then return issue(a) end
     end
+    local placement = api.actions("place")[1]
+    if placement then return issue(placement) end
     if own.AMCV and not own.GACNST then
         local best, key, cost
         for _, a in ipairs(api.actions("move")) do

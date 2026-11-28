@@ -2,8 +2,9 @@ use vera20k_core::{
     map::entities::EntityCategory,
     rules::{object_type::ObjectType, ruleset::RuleSet},
     sim::{
-        cloak_disguise::VisualCharacterQuery, game_entity::GameEntity, intern::InternedId,
-        movement::locomotor::MovementLayer, world::Simulation,
+        cell_rect::cell_is_in_playfield_height_aware, cloak_disguise::VisualCharacterQuery,
+        game_entity::GameEntity, intern::InternedId, movement::locomotor::MovementLayer,
+        world::Simulation,
     },
 };
 
@@ -68,8 +69,15 @@ pub fn visible_contact(
     let fog = sim.fog();
     if !in_wire_bounds(x.into(), y.into())
         || !fog.is_cell_visible(viewer, x, y)
-        || fog.is_cell_gap_covered(viewer, x, y)
+        || fog.arena_cell_has_hostile_gap(viewer, x, y)
         || fog.is_object_fogged(viewer, id)
+        || !sim.effective_shared_cell_dummy().detached(|| {
+            cell_is_in_playfield_height_aware(
+                (x.into(), y.into()),
+                sim.playfield_bounds(),
+                sim.resolved_terrain(),
+            )
+        })
     {
         return None;
     }

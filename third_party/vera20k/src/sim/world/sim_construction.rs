@@ -184,6 +184,9 @@ impl Simulation {
             idle_sleep: Default::default(),
             scan_batch: None,
             effect_anims: Default::default(),
+            // ARENA-PATCH(1): upstream games keep their original effect rules.
+            // ARENA-PATCH(2): also keeps the original Temporal behavior.
+            arena_effect_rules: false,
             interner: crate::sim::intern::StringInterner::new(),
             type_tech_levels: TypeTechLevels::default(),
             rule_handles: None,

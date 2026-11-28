@@ -3,6 +3,7 @@ local nextMacro = 0
 local done = {}
 local visits = {}
 local wanted = { "GAPOWR", "GAPILE", "E1", "ENGINEER", "SPY" }
+local sawCapture = false
 
 return function(api)
     local tick = api.tick()
@@ -11,15 +12,17 @@ return function(api)
     for _, b in ipairs(api.buildings()) do own[b.type] = true end
     for _, u in ipairs(api.units()) do own[u.type] = true end
     for _, p in ipairs(api.production()) do pending[p.type] = true end
+    if own.CAOILD then sawCapture = true end
 
     local function issue(a)
         nextMacro = tick + 3
         return a.id
     end
-    for _, k in ipairs({"deploy", "place"}) do
-        local a = api.actions(k)[1]
-        if a then return issue(a) end
+    for _, a in ipairs(api.actions("deploy")) do
+        if a.type == "AMCV" and not own.GACNST then return issue(a) end
     end
+    local placement = api.actions("place")[1]
+    if placement then return issue(placement) end
     if own.AMCV and not own.GACNST then
         local best, key, cost
         for _, a in ipairs(api.actions("move")) do
@@ -58,6 +61,23 @@ return function(api)
                 end
             end
         end
+    end
+    -- On some layouts the opposing infantry never leaves its barracks
+    -- apron. Keep the spy moving toward the visible enemy side until a
+    -- disguise or infiltration candidate can be issued.
+    if sawCapture and (not done.disguise or not done.infiltrate) then
+        local r = api.rally()
+        local best, distance
+        for _, a in ipairs(api.actions("move")) do
+            local u = api.unit(a.unit)
+            if u and u.type == "SPY" then
+                local dx, dy = a.x - r.x, a.y - r.y
+                local d = dx*dx + dy*dy
+                local ux, uy = u.x - r.x, u.y - r.y
+                if d < ux*ux + uy*uy and (not distance or d < distance) then best, distance = a, d end
+            end
+        end
+        if best then return issue(best) end
     end
     return "wait"
 end

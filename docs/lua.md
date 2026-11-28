@@ -31,7 +31,7 @@ VERA 的 `headless` 只启动主机；`spectate` 以实时速度生成 `live/rou
 
 ### 对抗原版冷酷 AI
 
-使用 [Iron](../bots/iron.lua) 和 [冷酷遭遇战配置](../examples/lua-brutal.json)。这是单实例原生遭遇战，不启动 Lua 模拟对手。设置 `nativeAiSide` 时，`bots` 填一个 Lua bot；`side` 为该 bot 的国家索引，`nativeAiSide` 为原生冷酷 AI 的国家索引，双方仍使用普通开局资金和原版生产规则。`repeats` 大于 1 时交替换出生点。
+使用 [Iron](../bots/iron.lua) 和 [冷酷遭遇战配置](../examples/lua-brutal.json)。这是单实例原生遭遇战，不启动 Lua 模拟对手，目前仅支持 `--engine cncnet`。设置 `nativeAiSide` 时，`bots` 填一个 Lua bot；`side` 为该 bot 的国家索引，`nativeAiSide` 为原生冷酷 AI 的国家索引，双方仍使用普通开局资金和原版生产规则。`repeats` 大于 1 时交替换出生点。
 
 Iron 使用法国开局快攻：单矿、电厂、兵营、战车工厂，不等高科技。首批灰熊和军犬先出击，然后视资金和电力补一至两门前沿巨炮。宏观只安排生产、集结点和进攻方向；每辆坦克分别选目标、攻击移动或脱离集火，每条狗在坦克前方走侧翼、掩护装甲，并择机扑步兵。普通 IFV 在坦克后方优先防空和反步兵；工程师能搭乘 IFV 后，维修车留在后方修受损坦克，避免拆掉仅有的防空火力。
 
@@ -113,7 +113,7 @@ cmd /d /c native\build.cmd
 
 动作 `id` 只在当前决策步有效，不要缓存后复用。动作候选不是执行回执：游戏继续运行，位置、队列或目标可能先变更，请从之后的观测确认效果。超武施放、通用路径点等未列出的操作不在当前 SDK 范围内。
 
-上表是两个后端的 SDK 总表。VERA 目前提供移动、攻击移动、攻击、部署、生产、取消和放置，移动单位自动出厂；采矿指令、占领、登乘、强攻、暂停/恢复等[尚未开放](vera-protocol.md#动作与限制)。脚本应以本步的 `api.actions(kind)` 为准；空数组不算错误。
+上表是两个后端的 SDK 总表。VERA 的映射见[主机协议](vera-protocol.md#动作与限制)，移动单位由主机自动出厂。VERA 敌方血量按 5% 向下取整，己方 Lua 血条按 5% 四舍五入，建造进度从引擎的 0–54 步截断换算。两后端的迷雾与动作候选可能不同；脚本应以本步的 `api.actions(kind)` 为准，空数组不算错误。
 
 ### 比赛反漏洞规则
 
@@ -174,11 +174,27 @@ dotnet run --project dotnet/Arena -c Release --no-build -- run --engine cncnet -
 - 已在另一次原生对局验证暂停、恢复、取消及 P1 的只读原生观战窗口。生产探针对战空闲脚本，未产生胜负时退出码为 2；看 `results.jsonl` 的 `seenBuildingTypes`、`seenUnitTypes` 确认实际产物，`ordersByKind` 只统计已提交命令。
 - 特殊动作探针确认 `force_attack` 对地通过原生点击、工程师成功占领中立油井、间谍伪装指令通过原生点击，以及间谍抵达敌方建筑并走原生渗透。反漏洞规则的独立单测可用 `cmd /d /c native\tests\run.cmd` 运行。
 
+## VERA 实机验收
+
+共用上述 Lua 脚本及从自备零售地图生成的测试图。先用 `duel-map` 生成 `runtime/native-duel.dat`，用 `New-SdkTechMap.ps1` 分别生成 `runtime/sdk-tech-map.dat` 和 `runtime/sdk-transport-coast.dat`，用 `New-SdkSpecialMap.ps1` 生成 `runtime/sdk-special-test.dat`。`live-transport` 直接使用零售 `PCOFDUNE.MAP`；其他配置的 `veraMap` 指向生成的本地文件。无需原生 DLL。
+
+```powershell
+foreach ($test in 'contact','tech','special','transport','transport-modes') {
+    $out = "runs/vera-check-$test"
+    dotnet run --project dotnet/Arena -c Release --no-build -- run --engine vera --mode headless --config "tests/live-$test.json" --round 1 --out $out
+    & ./target/release/ra-arena-vera verify --replay "$out/replays/round-1.json"
+}
+```
+
+检查 `results.jsonl` 的 `seenBuildingTypes`、`seenUnitTypes` 和 `ordersByKind`。后者仅表明提交过命令，不代表效果；两套运输夹具必须实际观察到登乘、修理（IFV 夹具）和卸载后才出售基地。特殊动作可由回放中的归属变化和抵达效果确认。无胜负的探针可能以超时结束；仍应有完整可校验回放。
+
+P5 验收中，近距 `contact` 击败 `rush`；生产探针建造六类生产项并实际暂停、恢复和取消坦克；特殊探针占领中立油井并提交对地强攻、伪装和渗透；IFV 探针完成登乘、维修、卸载与卖空基地；海岸探针分别验证夜鹰直升机和两栖运输的登乘、卸载。两场常规 Lua 示例仍超时：`lua-full` 的订单主要是攻击移动和采矿，双方接战有限；`lua-arena` 两席都只提交攻击移动。未调整常规 bot 策略。
+
 ## 隔离与计时
 
 - Lua 只能访问宿主允许的库和查询函数，没有文件、进程、网络、模块加载、调试或通用 CLR/反射接口。Lua 中的表来自本席已过滤的观测，不是 CLR 上的引擎对象。工作进程间不共享 Lua 环境。
 - Windows 在放行脚本前设置 Job 的进程数与内存上限。Linux/macOS 不使用 Job，也没有等效的系统级进程数/内存配额；仍有 .NET GC 堆上限、解释器指令预算、CPU 计量与墙钟保护。VERA 无头和 Lua 工作进程不依赖 Windows 桌面 API。
 - `--timing lockstep` 为 VERA 默认：每步等待 Lua 回复或触及预算。`--timing realtime` 将主机节流至约 45 Hz；每席收到观测后有约 `intervalFrames × 22 ms` 回复，逾期发 `WAIT`、丢弃晚到动作。工作进程忙时不排队发送新观测；CPU 和墙钟保护仍然生效。主机按席同步握手，繁忙时可能慢于目标帧率。VERA 的 `spectate` 即使采用锁步决策也会节流，以方便观看。CnCNet 本身始终实时运行，不使用 VERA 决策期限，仍以 Lua CPU/墙钟保护判弃权。
-- `--bot-cpu-ms N` 限制每步 Lua 工作进程的 CPU 时间（`Process.TotalProcessorTime` 差值，含本步反序列化、JIT、GC 等）。`--bot-cpu-bank SECONDS` 为每 bot 每局分配可选的超额储备；只扣超过单步 CPU 上限的部分，耗尽即弃权。小于系统 CPU 计量粒度的预算可能误伤首步，平台之间也不宜直接比较极低预算成绩。
+- `--bot-cpu-ms N` 限制每步 Lua 工作进程的 CPU 时间（`Process.TotalProcessorTime` 差值，含本步反序列化、JIT、GC 等）。`--bot-cpu-bank SECONDS` 为每 bot 每局分配可选的超额储备；只扣超过单步 CPU 上限的部分，耗尽即弃权。Windows 上实测 CPU 计量粒度约为 15.6 ms；单步预算宜高于该粒度，平台之间也不宜直接比较极低预算成绩。
 - `--bot-wall-ms N` 为每步墙钟兜底，超出即弃权；默认与 CPU 上限同样使用配置的 `botMs`（默认 400 ms）。`--no-cpu-limit` 关闭 CPU 计量/限制，仍保留墙钟和指令保护，不能同时指定 CPU 上限或银行。结果、榜单与 manifest 会标记 `ranked: false`；榜单条目同时标记实际 `timingMode`，不要混排不同模式。
 - 将来如需重计算，可以添加明确命名的 C# 函数，参数只接受受限 Lua 值和已过滤的状态；不开放任意 C# 调用。此版本没有 C++ bot 接入层。

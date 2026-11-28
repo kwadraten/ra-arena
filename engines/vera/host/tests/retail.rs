@@ -6,7 +6,7 @@ use std::{
 };
 
 use ra_arena_vera::{
-    actions::{Checks, Kind},
+    actions::{Checks, Kind, Order},
     config::{MatchConfig, game_dir},
     controllers::Mode,
     launch::launch,
@@ -14,9 +14,10 @@ use ra_arena_vera::{
     view::observe,
 };
 use vera20k_core::sim::{
-    command::Command,
+    combat::TargetKind,
+    command::{Command, CommandEnvelope},
     replay::{LiveReplayEvent, ReplayLog, ReplayPlayback, ReplayRunner},
-    world::FrameEffects,
+    world::{ArenaAction, FrameEffects, TickLane},
 };
 
 fn fixture() -> MatchConfig {
@@ -26,15 +27,392 @@ fn fixture() -> MatchConfig {
     .unwrap()
 }
 
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn arena_queries_are_mirrored_and_do_not_change_frame_zero() {
+    let retail = game_dir(None).unwrap();
+    let mut game = launch(&retail, &fixture()).unwrap();
+    let rules = &game.scene.runtime.resources.rules;
+    let sim = &mut game.scene.runtime.simulation;
+    let mut participants = Vec::new();
+    for (i, (&owner, &(x, y))) in game.owners.iter().zip(&game.starts).enumerate() {
+        let foe = game.owners[1 - i];
+        let spawn = |sim: &mut vera20k_core::sim::world::Simulation, ty, house, dx, dy| {
+            sim.spawn_object_at_height(ty, house, x + dx, y + dy, 0, 0, rules)
+                .unwrap()
+        };
+        let engineer = spawn(sim, "ENGINEER", owner, 1, 2);
+        let carrier = spawn(sim, "FV", owner, 2, 2);
+        let tank = spawn(sim, "MTNK", owner, 3, 2);
+        let enemy = spawn(sim, "MTNK", foe, 4, 2);
+        participants.push((owner, foe, engineer, carrier, tank, enemy));
+    }
+    let hash = sim.state_hash();
+    let dummy = sim.effective_shared_cell_dummy().snapshot();
+    for (owner, foe, engineer, carrier, tank, enemy) in participants {
+        let query = |house, actor, target, force| {
+            sim.arena_action_for(house, actor, TargetKind::Entity(target), force, rules)
+        };
+        assert_eq!(query(owner, engineer, carrier, false), ArenaAction::Board);
+        assert_eq!(query(foe, engineer, carrier, false), ArenaAction::None);
+        assert_eq!(
+            query(owner, tank, enemy, false),
+            ArenaAction::Attack { temporal: false }
+        );
+        assert_eq!(query(owner, tank, carrier, false), ArenaAction::None);
+        assert_eq!(
+            query(owner, tank, carrier, true),
+            ArenaAction::Attack { temporal: false }
+        );
+        let p = &sim.entities().get(tank).unwrap().position;
+        let moves = [(0isize, 1isize), (0, 2), (1, 1), (1, 2)]
+            .into_iter()
+            .any(|(dx, dy)| {
+                let x = (p.rx() as isize + dx) as u16;
+                let y = (p.ry() as isize + dy) as u16;
+                sim.arena_action_for(owner, tank, TargetKind::Cell(x, y), false, rules)
+                    == ArenaAction::Move
+            });
+        assert!(moves, "each seat can order a move on nearby clear ground");
+    }
+    assert_eq!(sim.state_hash(), hash);
+    assert_eq!(sim.effective_shared_cell_dummy().snapshot(), dummy);
+    for owner in game.owners {
+        let checks = Checks { sim, rules, owner };
+        let view = observe(&checks, 0);
+        assert!(!view.tsv.is_empty());
+    }
+    assert_eq!(
+        sim.state_hash(),
+        hash,
+        "offering orders must not affect recorded state"
+    );
+    assert_eq!(sim.effective_shared_cell_dummy().snapshot(), dummy);
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn arena_spy_arrival_rechecks_current_owner() {
+    let retail = game_dir(None).unwrap();
+    let cfg = fixture();
+    for (flip, neutral) in [(false, false), (true, false), (false, true)] {
+        let mut game = launch(&retail, &cfg).unwrap();
+        let [owner, enemy] = game.owners;
+        let (x, y) = game.starts[0];
+        let runtime = &mut game.scene.runtime;
+        let rules = &runtime.resources.rules;
+        let sim = &mut runtime.simulation;
+        let spy = sim
+            .spawn_object_at_height("SPY", owner, x - 8, y, 0, 0, rules)
+            .unwrap();
+        let plant = sim
+            .spawn_object_at_height("NAPOWR", enemy, x - 1, y + 2, 0, 0, rules)
+            .unwrap();
+        assert_eq!(
+            sim.arena_action_for(owner, spy, TargetKind::Entity(plant), false, rules),
+            ArenaAction::Infiltrate
+        );
+        let mut orders = vec![CommandEnvelope::new(
+            owner,
+            1,
+            Command::CaptureBuilding {
+                engineer_id: spy,
+                target_building_id: plant,
+            },
+        )];
+        if flip {
+            let engineer = sim
+                .spawn_object_at_height("ENGINEER", owner, x - 2, y + 2, 0, 0, rules)
+                .unwrap();
+            orders.push(CommandEnvelope::new(
+                owner,
+                1,
+                Command::CaptureBuilding {
+                    engineer_id: engineer,
+                    target_building_id: plant,
+                },
+            ));
+        }
+        runtime
+            .advance_frame(
+                &orders,
+                cfg.tick_ms,
+                TickLane::Ordinary,
+                &mut FrameEffects::empty(),
+            )
+            .unwrap();
+        assert!(runtime.simulation.entities().get(spy).is_some());
+        if neutral {
+            assert!(runtime.simulation.make_house_multiplay_passive(enemy));
+        }
+        for _ in 0..500 {
+            runtime
+                .advance_frame(
+                    &[],
+                    cfg.tick_ms,
+                    TickLane::Ordinary,
+                    &mut FrameEffects::empty(),
+                )
+                .unwrap();
+        }
+        let sim = &runtime.simulation;
+        assert_eq!(
+            sim.entities().get(plant).unwrap().owner(),
+            if flip { owner } else { enemy }
+        );
+        assert_eq!(sim.entities().get(spy).is_some(), flip || neutral);
+        let blacked_out = sim
+            .power_states()
+            .get(&enemy)
+            .is_some_and(|s| s.blackout_remaining(sim.session().binary_frame()) > 0);
+        assert_eq!(blacked_out, !flip && !neutral);
+    }
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn production_pause_is_offered_for_the_head_only() {
+    let retail = game_dir(None).unwrap();
+    let cfg = fixture();
+    let mut game = launch(&retail, &cfg).unwrap();
+    let owner = game.owners[0];
+    let (x, y) = game.starts[0];
+    let runtime = &mut game.scene.runtime;
+    let sim = &mut runtime.simulation;
+    let rules = &runtime.resources.rules;
+    sim.spawn_object_at_height("GACNST", owner, x + 4, y + 2, 0, 0, rules)
+        .unwrap();
+    let code = sim.interner().get("GAPOWR").unwrap();
+    let lane = vera20k_core::sim::production::ProductionCategory::Building;
+    fn advance(
+        runtime: &mut vera20k_core::sim::runtime::SimRuntime,
+        owner: vera20k_core::sim::intern::InternedId,
+        command: Command,
+        tick_ms: u32,
+    ) {
+        let tick = runtime.simulation.session().tick() + 1;
+        runtime
+            .advance_frame(
+                &[CommandEnvelope::new(owner, tick, command)],
+                tick_ms,
+                TickLane::Ordinary,
+                &mut FrameEffects::empty(),
+            )
+            .unwrap();
+    }
+    advance(
+        runtime,
+        owner,
+        Command::QueueProduction { type_id: code },
+        cfg.tick_ms,
+    );
+    for kind in [Kind::Hold, Kind::Resume] {
+        let checks = Checks {
+            sim: &runtime.simulation,
+            rules: &runtime.resources.rules,
+            owner,
+        };
+        assert!(
+            checks
+                .validate(&Order::product(kind, "GAPILE", lane, (0, 0)))
+                .is_none()
+        );
+        let order = Order::product(kind, "GAPOWR", lane, (0, 0));
+        assert!(observe(&checks, 0).orders.contains(&order));
+        advance(
+            runtime,
+            owner,
+            checks.validate(&order).unwrap(),
+            cfg.tick_ms,
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn capture_board_ifv_repair_unload_and_sale_take_effect() {
+    let retail = game_dir(None).unwrap();
+    let cfg = fixture();
+    let mut game = launch(&retail, &cfg).unwrap();
+    let owner = game.owners[0];
+    let (x, y) = game.starts[0];
+    let runtime = &mut game.scene.runtime;
+    let rules = &runtime.resources.rules;
+    let sim = &mut runtime.simulation;
+    let oil = sim
+        .spawn_object_at_height("CAOILD", "Neutral", x - 4, y + 1, 0, 0, rules)
+        .unwrap();
+    let captor = sim
+        .spawn_object_at_height("ENGINEER", owner, x - 4, y, 0, 0, rules)
+        .unwrap();
+    let rider = sim
+        .spawn_object_at_height("ENGINEER", owner, x + 1, y + 1, 0, 0, rules)
+        .unwrap();
+    let ifv = sim
+        .spawn_object_at_height("FV", owner, x + 2, y + 1, 0, 0, rules)
+        .unwrap();
+    let firer = sim
+        .spawn_object_at_height("MTNK", owner, x + 3, y + 1, 0, 0, rules)
+        .unwrap();
+    let tank = sim
+        .spawn_object_at_height("MTNK", owner, x + 3, y + 3, 0, 0, rules)
+        .unwrap();
+
+    let issue = |rt: &mut vera20k_core::sim::runtime::SimRuntime, order: Order| {
+        let sim = &rt.simulation;
+        let checks = Checks {
+            sim,
+            rules: &rt.resources.rules,
+            owner,
+        };
+        assert!(
+            observe(&checks, 0).orders.contains(&order),
+            "missing offer {order:?}"
+        );
+        let command = checks.validate(&order).unwrap();
+        let tick = sim.session().tick() + 1;
+        rt.advance_frame(
+            &[CommandEnvelope::new(owner, tick, command)],
+            cfg.tick_ms,
+            TickLane::Ordinary,
+            &mut FrameEffects::empty(),
+        )
+        .unwrap();
+    };
+    let until = |rt: &mut vera20k_core::sim::runtime::SimRuntime,
+                 limit,
+                 test: &dyn Fn(&vera20k_core::sim::world::Simulation) -> bool,
+                 why| {
+        for _ in 0..limit {
+            if test(&rt.simulation) {
+                return;
+            }
+            rt.advance_frame(
+                &[],
+                cfg.tick_ms,
+                TickLane::Ordinary,
+                &mut FrameEffects::empty(),
+            )
+            .unwrap();
+        }
+        assert!(test(&rt.simulation), "{why}");
+    };
+    issue(runtime, Order::actor(Kind::Capture, captor, oil, 0));
+    until(
+        runtime,
+        200,
+        &|sim| sim.entities().get(oil).unwrap().owner() == owner,
+        "oil must change owner",
+    );
+    issue(runtime, Order::actor(Kind::Board, rider, ifv, 0));
+    until(
+        runtime,
+        200,
+        &|sim| {
+            sim.entities()
+                .get(rider)
+                .unwrap()
+                .passenger_role()
+                .inside_transport_id()
+                == Some(ifv)
+        },
+        "engineer must be aboard",
+    );
+    let hp = |sim: &vera20k_core::sim::world::Simulation| {
+        sim.entities().get(tank).unwrap().health.current()
+    };
+    let full = hp(&runtime.simulation);
+    issue(runtime, Order::actor(Kind::ForceTarget, firer, tank, 0));
+    until(
+        runtime,
+        90,
+        &|sim| hp(sim) < full,
+        "friendly Ctrl attack must deal damage",
+    );
+    let tick = runtime.simulation.session().tick() + 1;
+    runtime
+        .advance_frame(
+            &[CommandEnvelope::new(
+                owner,
+                tick,
+                Command::Stop { entity_id: firer },
+            )],
+            cfg.tick_ms,
+            TickLane::Ordinary,
+            &mut FrameEffects::empty(),
+        )
+        .unwrap();
+    let damaged = hp(&runtime.simulation);
+    issue(runtime, Order::actor(Kind::RepairVehicle, ifv, tank, 0));
+    until(
+        runtime,
+        180,
+        &|sim| hp(sim) > damaged,
+        "repair weapon must restore HP",
+    );
+    issue(runtime, Order::actor(Kind::Unload, ifv, 0, 0));
+    until(
+        runtime,
+        200,
+        &|sim| {
+            sim.entities()
+                .get(rider)
+                .unwrap()
+                .passenger_role()
+                .inside_transport_id()
+                .is_none()
+        },
+        "engineer must be back on the map",
+    );
+    let building = runtime
+        .simulation
+        .spawn_object_at_height(
+            "GAPOWR",
+            owner,
+            x + 5,
+            y + 1,
+            0,
+            0,
+            &runtime.resources.rules,
+        )
+        .unwrap();
+    issue(runtime, Order::actor(Kind::Sell, building, 0, 0));
+    let checks = Checks {
+        sim: &runtime.simulation,
+        rules: &runtime.resources.rules,
+        owner,
+    };
+    for kind in [Kind::Sell, Kind::Repair] {
+        assert!(checks.validate(&Order::actor(kind, building, 0, 0)).is_none());
+    }
+    assert!(
+        checks
+            .validate(&Order::actor(Kind::ForceTarget, firer, building, 0))
+            .is_none()
+    );
+    until(
+        runtime,
+        180,
+        &|sim| sim.entities().get(building).is_none(),
+        "sale must remove the building",
+    );
+}
+
 struct ReplayFile(PathBuf);
 
 impl ReplayFile {
     fn new() -> Self {
+        Self::with_extension("json")
+    }
+
+    fn with_extension(extension: &str) -> Self {
         let unique = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        Self(std::env::temp_dir().join(format!("arena-{}-{unique}.json", std::process::id())))
+        Self(
+            std::env::temp_dir().join(format!("arena-{}-{unique}.{extension}", std::process::id())),
+        )
     }
 }
 
@@ -42,6 +420,230 @@ impl Drop for ReplayFile {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.0);
     }
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn contact_detection_uses_sensor_disguise_and_gap_state() {
+    use ra_arena_vera::contacts::visible_contact;
+    use vera20k_core::assets::asset_manager::{AssetManager, MediaArchiveMode};
+    use vera20k_core::sim::mission::MissionType;
+
+    let retail = game_dir(None).unwrap();
+    let map = ReplayFile::with_extension("map");
+    let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL).unwrap();
+    let mut bytes = assets.resolve_ref("XMP02T2.MAP").unwrap().bytes.to_vec();
+    bytes.extend_from_slice(b"\n[HTNK]\nCloakable=yes\n[MTNK]\nSensorsSight=0\n[FV]\nSensorsSight=12\n[GAGAP]\nGapRadiusInCells=9\n");
+    fs::write(&map.0, bytes).unwrap();
+    let mut cfg = fixture();
+    cfg.map = map.0.to_str().unwrap().to_owned();
+    let mut game = launch(&retail, &cfg).unwrap();
+    let [viewer, enemy] = game.owners;
+    let (x, y) = game.starts[0];
+    let (ex, ey) = game.starts[1];
+    let runtime = &mut game.scene.runtime;
+    let rules = &runtime.resources.rules;
+    let sim = &mut runtime.simulation;
+    let observer = sim
+        .spawn_object_at_height("MTNK", viewer, x - 4, y - 2, 0, 0, rules)
+        .unwrap();
+    let cloak = sim
+        .spawn_object_at_height("HTNK", enemy, x - 4, y - 3, 0, 0, rules)
+        .unwrap();
+    let mirage = sim
+        .spawn_object_at_height("MGTK", enemy, x - 4, y, 0, 0, rules)
+        .unwrap();
+    let spy = sim
+        .spawn_object_at_height("SPY", enemy, x - 4, y - 4, 0, 0, rules)
+        .unwrap();
+    let infantry = sim
+        .spawn_object_at_height("E1", viewer, x - 5, y - 4, 0, 0, rules)
+        .unwrap();
+    let command = |id, owner, payload| CommandEnvelope::new(owner, id, payload);
+    let quiet = |id, entity_id, owner| {
+        command(
+            id,
+            owner,
+            Command::MegaMission {
+                entity_id,
+                mission: MissionType::Sleep,
+                target: None,
+                destination: None,
+            },
+        )
+    };
+    let mut first = [
+        quiet(1, observer, viewer),
+        quiet(1, infantry, viewer),
+        quiet(1, cloak, enemy),
+        quiet(1, mirage, enemy),
+        command(
+            1,
+            enemy,
+            Command::Attack {
+                attacker_id: spy,
+                target_id: infantry,
+            },
+        ),
+    ]
+    .to_vec();
+    for _ in 0..200 {
+        runtime
+            .advance_frame(
+                &first,
+                cfg.tick_ms,
+                TickLane::Ordinary,
+                &mut FrameEffects::empty(),
+            )
+            .unwrap();
+        first.clear();
+    }
+    let rules = &runtime.resources.rules;
+    let sim = &mut runtime.simulation;
+    for id in [cloak, mirage, spy] {
+        let e = sim.entities().get(id).unwrap();
+        assert!(
+            sim.fog()
+                .is_cell_visible(viewer, e.position.rx(), e.position.ry()),
+            "{id} should be in sight"
+        );
+        assert!(
+            visible_contact(sim, rules, viewer, id).is_none(),
+            "{} ({id}) exposed through cloak/disguise: cloak={:?}, disguise={:?}, sensed={}, detected={}",
+            sim.resolve(e.type_ref()),
+            e.cloak.as_ref().map(|c| c.is_fully_cloaked()),
+            e.seldom.disguise.as_ref().map(|d| d.is_disguised()),
+            sim.fog().senses_object_for_house(viewer, e),
+            sim.fog()
+                .detects_disguise_for_house(viewer, e.position.rx(), e.position.ry()),
+        );
+    }
+    assert!(
+        sim.entities()
+            .get(cloak)
+            .unwrap()
+            .cloak
+            .as_ref()
+            .unwrap()
+            .is_fully_cloaked()
+    );
+    for id in [mirage, spy] {
+        assert!(
+            sim.entities()
+                .get(id)
+                .unwrap()
+                .seldom
+                .disguise
+                .as_ref()
+                .unwrap()
+                .is_disguised()
+        );
+    }
+    let _sensor = sim
+        .spawn_object_at_height("FV", viewer, x - 3, y - 4, 0, 0, rules)
+        .unwrap();
+    assert!(visible_contact(sim, rules, viewer, cloak).is_some());
+    for id in [mirage, spy] {
+        assert!(visible_contact(sim, rules, viewer, id).is_none());
+    }
+    let gap = sim
+        .spawn_object_at_height("GAGAP", enemy, x - 6, y - 6, 0, 0, rules)
+        .unwrap();
+    for _ in 0..32 {
+        runtime
+            .advance_frame(
+                &[],
+                cfg.tick_ms,
+                TickLane::Ordinary,
+                &mut FrameEffects::empty(),
+            )
+            .unwrap();
+    }
+    runtime
+        .simulation
+        .spawn_object_at_height(
+            "NANRCT",
+            enemy,
+            ex + 3,
+            ey + 1,
+            0,
+            0,
+            &runtime.resources.rules,
+        )
+        .unwrap();
+    for _ in 0..32 {
+        runtime
+            .advance_frame(
+                &[],
+                cfg.tick_ms,
+                TickLane::Ordinary,
+                &mut FrameEffects::empty(),
+            )
+            .unwrap();
+    }
+    let sim = &runtime.simulation;
+    assert_eq!(
+        sim.building_operational_state(gap, &runtime.resources.rules),
+        Some(true)
+    );
+    let e = sim.entities().get(cloak).unwrap();
+    assert!(sim.fog().senses_object_for_house(viewer, e));
+    assert!(
+        sim.fog()
+            .is_cell_visible(viewer, e.position.rx(), e.position.ry())
+    );
+    assert!(
+        sim.fog()
+            .arena_cell_has_hostile_gap(viewer, e.position.rx(), e.position.ry())
+    );
+    assert!(visible_contact(sim, &runtime.resources.rules, viewer, cloak).is_none());
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn building_contact_requires_anchor_not_just_a_visible_foundation_edge() {
+    use ra_arena_vera::contacts::visible_contact;
+    use vera20k_core::assets::asset_manager::{AssetManager, MediaArchiveMode};
+
+    let retail = game_dir(None).unwrap();
+    let map = ReplayFile::with_extension("map");
+    let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL).unwrap();
+    let mut bytes = assets.resolve_ref("XMP02T2.MAP").unwrap().bytes.to_vec();
+    bytes.extend_from_slice(b"\n[AMCV]\nSight=1\n[E1]\nSight=5\n");
+    fs::write(&map.0, bytes).unwrap();
+    let mut cfg = fixture();
+    cfg.map = map.0.to_str().unwrap().to_owned();
+    let mut game = launch(&retail, &cfg).unwrap();
+    let [viewer, enemy] = game.owners;
+    let (x, y) = game.starts[0];
+    let rules = &game.scene.runtime.resources.rules;
+    let sim = &mut game.scene.runtime.simulation;
+    let building = sim
+        .spawn_object_at_height("GACNST", enemy, x - 5, y - 3, 0, 0, rules)
+        .unwrap();
+    let target = sim.entities().get(building).unwrap();
+    let anchor = (target.position.rx(), target.position.ry());
+    let ty = sim.entity_object_type(target, rules).unwrap();
+    let any_visible_edge = ty
+        .foundation
+        .cell_offsets()
+        .filter(|&(dx, dy)| (dx, dy) != (0, 0))
+        .any(|(dx, dy)| {
+            sim.fog().is_cell_visible(
+                viewer,
+                anchor.0.checked_add_signed(dx).unwrap(),
+                anchor.1.checked_add_signed(dy).unwrap(),
+            )
+        });
+    assert!(any_visible_edge && !sim.fog().is_cell_visible(viewer, anchor.0, anchor.1));
+    assert!(visible_contact(sim, rules, viewer, building).is_none());
+    sim.spawn_object_at_height("E1", viewer, anchor.0 - 1, anchor.1, 0, 0, rules)
+        .unwrap();
+    assert!(
+        sim.fog().is_cell_visible(viewer, anchor.0, anchor.1),
+        "spotter must reveal the anchor"
+    );
+    assert!(visible_contact(sim, rules, viewer, building).is_some());
 }
 
 #[test]
@@ -196,6 +798,7 @@ fn completed_victory_records_the_final_uncommitted_tail() {
     let log_json = serde_json::to_value(&replay).unwrap();
     assert_eq!(startup["record"], "startup");
     assert_eq!(startup["startup"], log_json["startup"]);
+    assert_eq!(startup["startup"]["arena_effect_rules"], true);
     assert_eq!(startup["header"], log_json["header"]);
     for expected in log_json["ticks"].as_array().unwrap() {
         let frame = records.next().unwrap();

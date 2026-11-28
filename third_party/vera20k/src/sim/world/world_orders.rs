@@ -17,6 +17,21 @@ use crate::sim::mission::MissionType;
 use crate::sim::movement::locomotor::MovementLayer;
 use crate::sim::scenario_session::{NativePlayerIdentity, ScenarioSession};
 
+// ARENA-PATCH(8): single-object What_Action answers used by the Arena host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ArenaAction {
+    None,
+    Move,
+    Harvest,
+    Attack { temporal: bool },
+    Capture,
+    Infiltrate,
+    EngineerRepair,
+    Disguise,
+    Board,
+    RepairVehicle,
+}
+
 /// Read-only control queries over the current session and House slots.
 /// The admitted seat authorizes orders. Native represented-viewer queries
 /// continue to use the original House flags and PlayerPtr. The borrowed
@@ -26,6 +41,8 @@ pub struct ControlProjection<'a> {
     session: &'a ScenarioSession,
     houses: &'a Houses,
     source: Option<(i8, InternedId)>,
+    // ARENA-PATCH(8): virtual issuing house for read-only queries, not PlayerPtr.
+    arena_house: Option<InternedId>,
 }
 
 impl<'a> ControlProjection<'a> {
@@ -35,6 +52,7 @@ impl<'a> ControlProjection<'a> {
             session,
             houses,
             source: None,
+            arena_house: None,
         }
     }
 
@@ -53,6 +71,9 @@ impl<'a> ControlProjection<'a> {
     }
 
     pub fn local_command_house(&self) -> Option<InternedId> {
+        if self.arena_house.is_some() {
+            return self.arena_house;
+        }
         if self.session.has_custom_control_grants() {
             self.source.map(|(_, house)| house)
         } else {
@@ -91,6 +112,9 @@ impl<'a> ControlProjection<'a> {
     }
 
     pub(super) fn permits(&self, owner: InternedId, capability: CommandCapability) -> Option<bool> {
+        if let Some(house) = self.arena_house {
+            return Some(house == owner);
+        }
         self.granted_scope(owner)
             .map(|scope| scope.permits(capability))
     }
@@ -284,6 +308,277 @@ pub(crate) struct BuildingEntryResult {
 }
 
 impl Simulation {
+    // ARENA-PATCH(1): launch/replay opts in before the first frame.
+    // ARENA-PATCH(2): the same startup switch enables the Temporal guard.
+    pub fn set_arena_effect_rules(&mut self, enabled: bool) {
+        assert_eq!(self.session.tick(), 0, "Arena rules are fixed at startup");
+        self.arena_effect_rules = enabled;
+    }
+
+    // ARENA-PATCH(1)(2): resolve live ownership and directional alliance.
+    // Temporal allows passive houses; infiltration does not.
+    pub(crate) fn arena_hostile_effect(
+        &self,
+        actor: u64,
+        target: u64,
+        allow_neutral: bool,
+    ) -> bool {
+        let (Some(actor), Some(target)) = (self.entities().get(actor), self.entities().get(target))
+        else {
+            return false;
+        };
+        let (source, victim) = (actor.owner(), target.owner());
+        source != victim
+            && self.houses.contains_key(&source)
+            && self
+                .houses
+                .get(&victim)
+                .is_some_and(|house| allow_neutral || !house.multiplay_passive())
+            && !self
+                .house_alliances
+                .is_allied(&self.interner, source, victim)
+    }
+
+    // ARENA-PATCH(8): reuse control-aware click rungs without switching the
+    // local player. Arena supplies contact visibility and tournament policy.
+    pub fn arena_action_for(
+        &self,
+        house: InternedId,
+        actor_id: u64,
+        target: combat::TargetKind,
+        force: bool,
+        rules: &RuleSet,
+    ) -> ArenaAction {
+        // SelectWeapon/GetFireError can stamp the native fallback cell. Keep
+        // even that scratch state out of the match's canonical simulation.
+        self.effective_shared_cell_dummy().detached(|| {
+            self.arena_action_detached(house, actor_id, target, force, rules)
+                .unwrap_or(ArenaAction::None)
+        })
+    }
+
+    fn arena_action_detached(
+        &self,
+        house: InternedId,
+        actor_id: u64,
+        target: combat::TargetKind,
+        force: bool,
+        rules: &RuleSet,
+    ) -> Option<ArenaAction> {
+        use combat::{TargetKind, combat_weapon, fire_error::FireError};
+        let control = ControlProjection {
+            arena_house: Some(house),
+            ..ControlProjection::for_native_view(&self.session, &self.houses)
+        };
+        let actor = self.entities().get(actor_id)?;
+        let kind = self.entity_object_type(actor, rules)?;
+        if actor.owner() != house
+            || !self.houses.contains_key(&house)
+            || !actor.is_active()
+            || !actor.is_alive()
+            || actor.in_limbo()
+            || actor.berserk.is_active()
+            || actor.is_warped_out()
+            || actor.is_warping_in()
+            || !self.local_techno_controllable_with(&control, actor_id, rules)
+        {
+            return None;
+        }
+        let select_weapon = || {
+            let cells = self
+                .resolved_terrain()
+                .map(crate::map::resolved_terrain::NativeCellQuery::canonical);
+            combat_weapon::select_weapon_against_in_query(
+                rules,
+                actor,
+                kind,
+                &combat_weapon::attacker_facts(actor, kind),
+                Some(&target),
+                self,
+                self.interner(),
+                cells.as_ref(),
+                Some(self.house_alliances()),
+            )?
+            .1
+        };
+        let shot = || {
+            let shot = select_weapon()?;
+            if kind.no_manual_fire() || shot.weapon.damage < 0 {
+                return None;
+            }
+            if matches!(target, TargetKind::Cell(..))
+                && !rules.weapon_projectile(shot.weapon).is_some_and(|p| p.ag)
+            {
+                return None;
+            }
+            let error = self.selected_weapon_fire_error(rules, actor_id, target, true);
+            // A deployed firer cannot move into range. For mobile units,
+            // transient range, facing and ammo errors do not forbid an order.
+            if matches!(error, FireError::Illegal | FireError::Cant)
+                || ((actor.is_fully_deployed() && kind.is_simple_deployer
+                    || actor.infantry_deploy_doing() && kind.deployer)
+                    && (!kind.deploy_fire || error == FireError::Range))
+            {
+                return None;
+            }
+            Some(shot)
+        };
+        match target {
+            TargetKind::Cell(x, y) => {
+                use super::{CellActionQuery, MoveAction};
+                if x > 511
+                    || y > 511
+                    || !crate::sim::cell_rect::cell_is_in_playfield_height_aware(
+                        (x.into(), y.into()),
+                        self.playfield_bounds(),
+                        self.resolved_terrain(),
+                    )
+                {
+                    return None;
+                }
+                if force
+                    || self.cell_attack_rung_admits_with(
+                        &control,
+                        actor_id,
+                        (x, y),
+                        rules,
+                        Some(rules.overlay_registry()),
+                    )
+                {
+                    if let Some(weapon) = shot() {
+                        if !matches!(
+                            self.foot_cell_shroud_action(house, actor_id, (x, y), rules),
+                            Some(MoveAction::Move | MoveAction::NoMove)
+                        ) {
+                            return Some(ArenaAction::Attack {
+                                temporal: weapon.warhead.temporal,
+                            });
+                        }
+                    }
+                    if force {
+                        return None;
+                    }
+                }
+                match self
+                    .cell_move_action_with(
+                        &control,
+                        house,
+                        actor_id,
+                        (x, y),
+                        CellActionQuery {
+                            mouse_over: false,
+                            shift: false,
+                        },
+                        rules,
+                    )
+                    .ok()?
+                {
+                    MoveAction::Move => Some(ArenaAction::Move),
+                    MoveAction::Harvest => Some(ArenaAction::Harvest),
+                    _ => None,
+                }
+            }
+            TargetKind::Entity(target_id) => {
+                let object = self.entities().get(target_id)?;
+                let object_type = self.entity_object_type(object, rules)?;
+                if actor_id == target_id
+                    || !object.is_active()
+                    || !object.is_alive()
+                    || object.in_limbo()
+                {
+                    return None;
+                }
+                let allied = self
+                    .house_alliances
+                    .is_allied(&self.interner, house, object.owner());
+                if !force {
+                    if object.category() == EntityCategory::Structure
+                        && !object_type.bridge_repair_hut
+                    {
+                        match self
+                            .engineer_building_action_with(&control, actor_id, target_id, rules)
+                        {
+                            Some(EngineerBuildingAction::Capture) => {
+                                return Some(ArenaAction::Capture);
+                            }
+                            Some(EngineerBuildingAction::Repair(true)) => {
+                                return Some(ArenaAction::EngineerRepair);
+                            }
+                            _ => {}
+                        }
+                        if self
+                            .infiltrator_building_action_with(&control, actor_id, target_id, rules)
+                        {
+                            return Some(ArenaAction::Infiltrate);
+                        }
+                    }
+                    if allied
+                        && self.unit_repair_action_with(
+                            &control,
+                            actor_id,
+                            target_id,
+                            house,
+                            HealArmKeys::default(),
+                            rules,
+                        ) == Some(UnitRepairAction::Repair)
+                    {
+                        return select_weapon()
+                            .filter(|w| w.weapon.damage < 0)
+                            .map(|_| ArenaAction::RepairVehicle);
+                    }
+                    if allied
+                        && object_type.passengers > 0
+                        && object.category() != EntityCategory::Structure
+                        && self.entry_click_action_with(
+                            &control,
+                            actor_id,
+                            target_id,
+                            EntryBaseAction::Select,
+                            rules,
+                        ) == Some(EntryClickAction::Enter)
+                    {
+                        return Some(ArenaAction::Board);
+                    }
+                    if allied
+                        || !object_type.legal_target
+                            && !self.fires_at_terrain(
+                                actor_id,
+                                &target,
+                                rules,
+                                Some(rules.overlay_registry()),
+                            )
+                    {
+                        return None;
+                    }
+                }
+                if object_type.immune
+                    || combat_weapon::weapon_damage_value(
+                        actor,
+                        kind,
+                        self.entities(),
+                        rules,
+                        self.interner(),
+                    ) < 0
+                {
+                    return None;
+                }
+                let weapon = shot()?;
+                if !force
+                    && kind.agent
+                    && kind.infiltrate
+                    && weapon.warhead.makes_disguise
+                    && object.category() == EntityCategory::Infantry
+                {
+                    Some(ArenaAction::Disguise)
+                } else {
+                    Some(ArenaAction::Attack {
+                        temporal: weapon.warhead.temporal,
+                    })
+                }
+            }
+        }
+    }
+
     /// InfantryClass::TryThiefVehicleCapture5202F0..5206AA, reached at
     /// InfantryAI51BEC0 (retail gamemd.exe). EC5 Thief, not EC6
     /// VehicleThief, admits this original receiver. There is no mission,
@@ -1354,6 +1649,7 @@ impl Simulation {
             session: &self.session,
             houses: &self.houses,
             source,
+            arena_house: None,
         }
     }
 
@@ -1475,7 +1771,8 @@ impl Simulation {
         id: u64,
         rules: &RuleSet,
     ) -> bool {
-        if !self.session.has_custom_control_grants() {
+        // ARENA-PATCH(8): use the explicit query authority instead of PlayerPtr.
+        if control.arena_house.is_none() && !self.session.has_custom_control_grants() {
             return self.techno_player_controllable(id, rules);
         }
         self.substrate
@@ -2501,6 +2798,21 @@ impl Simulation {
             .ares()
             .then(|| self.infiltrate_action(infantry_id, building_id, rules));
         let agent = action.map_or(agent, |action| action == InfiltrateAction::Spy);
+        // ARENA-PATCH(1): 0x51A002, after the Building Entered event. Refuse
+        // before consuming the spy, and take the ordinary turn-away path.
+        let agent = agent
+            && (!self.arena_effect_rules
+                || (self.arena_hostile_effect(infantry_id, building_id, false)
+                    && self
+                        .entities()
+                        .get(infantry_id)
+                        .and_then(|e| self.entity_object_type(e, rules))
+                        .is_some_and(|t| !t.engineer && t.agent && t.infiltrate)
+                    && self
+                        .entities()
+                        .get(building_id)
+                        .and_then(|e| self.entity_object_type(e, rules))
+                        .is_some_and(|t| t.spyable)));
         let consumed = if agent {
             if let Some(owner) = self
                 .substrate

@@ -4,6 +4,8 @@
     "target": "live-special-target.lua"
   },
   "rules": "full",
+  "veraMap": "../runtime/sdk-special-test.dat",
+  "rally": [82, 106],
   "unitCount": 0,
   "startingCredits": 18000,
   "scenarioSeed": 498121141,

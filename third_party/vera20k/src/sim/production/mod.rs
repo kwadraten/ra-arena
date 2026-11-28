@@ -28,6 +28,8 @@ mod production_tech;
 mod production_types;
 mod wall_placement;
 
+// ARENA-PATCH(10): read-only factory pause classification.
+pub use self::factory::FactoryPauseReason;
 // Re-export everything so external code can still use `production::X`.
 pub use self::factory::{
     CancelOutcome, Factory, FactoryHolder, FactoryRegistry, FactoryView, PRODUCTION_STEPS,

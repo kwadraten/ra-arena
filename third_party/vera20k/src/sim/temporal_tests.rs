@@ -239,6 +239,29 @@ fn erased(sim: &Simulation, id: u64) -> bool {
         .is_none_or(|entity| !entity.lifecycle.object_alive())
 }
 
+// ARENA-PATCH(2): a shot aimed at an enemy can arrive after a capture.
+#[test]
+fn arena_temporal_detonation_rechecks_ownership_before_releasing_previous_victim() {
+    let rules = rules();
+    for enabled in [false, true] {
+        let (mut sim, _) = arena(12, &rules);
+        sim.set_arena_effect_rules(enabled);
+        let cleg = spawn(&mut sim, &rules, "CLEG", "Russians", 10, 10);
+        let old = spawn(&mut sim, &rules, "HTNK", "Americans", 11, 10);
+        let shot_target = spawn(&mut sim, &rules, "HTNK", "Americans", 13, 10);
+        let mut effects = crate::sim::world::FrameEffects::empty();
+        sim.temporal_initiate_warp(cleg, Some(old), &rules, None, &mut effects);
+        assert_eq!(head_of(&sim, old), Some(cleg));
+        // The projectile already holds the object's ID, not its old owner.
+        let projectile = TemporalShotTarget::Object(shot_target);
+        let new_owner = sim.interner.get("Russians").unwrap();
+        sim.change_owner(shot_target, new_owner);
+        sim.temporal_detonation(cleg, projectile, &rules, None, &mut effects);
+        assert_eq!(head_of(&sim, shot_target), (!enabled).then_some(cleg));
+        assert_eq!(head_of(&sim, old), enabled.then_some(cleg));
+    }
+}
+
 /// Link the attackers onto `target` in chain order (the first is the head),
 /// as the oracle fixture does.
 fn chain(

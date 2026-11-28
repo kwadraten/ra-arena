@@ -1,5 +1,6 @@
 {
   "rules": "full",
+  "veraMap": "../runtime/sdk-transport-coast.dat",
   "bots": { "fixture": "live-transport-modes.lua", "idle": "live-idle.lua" },
   "side": 2,
   "unitCount": 0,

@@ -1,5 +1,6 @@
 {
   "rules": "full",
+  "veraMap": "PCOFDUNE.MAP",
   "bots": { "fixture": "live-transport.lua", "idle": "live-idle.lua" },
   "side": 2,
   "unitCount": 0,

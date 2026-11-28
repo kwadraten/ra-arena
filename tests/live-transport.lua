@@ -2,6 +2,7 @@
 -- Only after observing all three effects, sell the fixture's buildings to end the match.
 local phase, sent, before = "build", -1000, 100
 local structures = {"GAPOWR", "GAREFN", "GAPILE", "GAWEAP"}
+local dockAttempt = false
 
 return function(api)
     local frame=api.frame()
@@ -52,7 +53,13 @@ return function(api)
             phase="damage"
         elseif engineer then
             local a=offer("board",function(v) return v.unit==engineer.id and v.target==ifv.id end)
-            if a then return issue(a) end
+            if a then dockAttempt=false; return issue(a) end
+            -- A freshly delivered IFV can remain over the factory apron.
+            -- Move it to open ground once if the engine refuses boarding.
+            if not dockAttempt then
+                a=offer("move",function(v) return v.unit==ifv.id end)
+                if a then dockAttempt=true; return issue(a) end
+            end
         end
     elseif phase=="damage" then
         if tanks[2].health<90 then

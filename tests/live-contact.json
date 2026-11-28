@@ -4,6 +4,7 @@
     "rush": "../bots/rush.lua"
   },
   "rules": "tactical",
+  "veraMap": "../runtime/native-duel.dat",
   "waypoints": [0, 1],
   "rally": [93, 106],
   "scenarioSeed": 498121141

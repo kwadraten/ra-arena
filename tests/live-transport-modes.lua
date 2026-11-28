@@ -3,14 +3,13 @@
 local phase, last, rider, boarded, left = 1, -1000, nil, false, false
 local boardAt = -1000
 local types = {"SHAD", "LCRF"}
-local buildings = {"GAPOWR", "GAREFN", "GAPILE", "GAWEAP", "GAYARD"}
+local buildings = {"GAPOWR", "GAREFN", "GAPILE", "GAWEAP", "AMRADR", "GAYARD"}
 local tried = {}
 
 local function d2(x,y,a,b) return (x-a)^2+(y-b)^2 end
 
 return function(api)
     local frame=api.frame()
-    assert(frame<10400 or phase==3, "unfinished air/naval fixture: "..(types[phase] or "?"))
     if frame-last<35 then return "wait" end
     local function order(a)
         last=frame
@@ -37,7 +36,15 @@ return function(api)
         if u.type==types[phase] then transport=u end
         if u.type=="AMCV" then mcv=u end
     end
-    for _,p in ipairs(api.production()) do queued[p.type]=true end
+    for _,p in ipairs(api.production()) do queued[p.type]=p.state end
+    if frame>=10400 then
+        local q, available={},{}
+        for _,a in ipairs(api.actions("produce")) do available[#available+1]=a.type end
+        for t,state in pairs(queued) do q[#q+1]=t..":"..state end
+        table.sort(q)
+        error("unfinished air/naval fixture: "..types[phase]..", boarded="..tostring(boarded)..
+              ", unload issued="..tostring(left).."; queue "..table.concat(q,",").."; buildable "..table.concat(available,","))
+    end
     local a=first("deploy",function(v) return v.type=="AMCV" end)
     if a then return order(a) end
     if mcv and not yard and frame-last>=100 then
@@ -56,11 +63,9 @@ return function(api)
             return order(move)
         end
     end
-    local placement,best
-    for _,v in ipairs(api.actions("place")) do
-        local d=yard and d2(v.x,v.y,yard.x,yard.y) or 0
-        if not best or d<best then placement,best=v,d end
-    end
+    -- The closest placements can crowd the yard on this map, leaving no
+    -- visible 3x3 foundation for the war factory. Use the tech probe's order.
+    local placement=first("place")
     if placement then return order(placement) end
     for _,t in ipairs(buildings) do
         if not have[t] and not queued[t] then
@@ -101,16 +106,12 @@ return function(api)
             if a then return order(a) end
         end
     elseif passenger and not boarded then
-        if d2(passenger.x,passenger.y,transport.x,transport.y)>49 and frame-boardAt>180 then
-            a=moveToward(transport,passenger.x,passenger.y)
-            if a then return order(a) end
-        end
         a=first("board",function(v) return v.unit==passenger.id and v.target==transport.id end)
         if a then
             rider,boardAt=passenger.id,frame
             return order(a)
         end
-        if frame-boardAt>100 then
+        if frame-boardAt>100 and frame-last>180 then
             -- A transport at a pier can be close but still not on a legal
             -- boarding cell. Try to beach beside the passenger first.
             a=moveToward(transport,passenger.x,passenger.y)

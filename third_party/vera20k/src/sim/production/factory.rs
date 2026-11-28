@@ -306,6 +306,8 @@ impl Factory {
             progress: self.progress,
             on_hold: self.on_hold,
             suspended: self.suspended,
+            // ARENA-PATCH(10): retain the private latch in the read-only view.
+            auto_resume_blocked: self.auto_resume_blocked,
             object: self.object.as_ref(),
             queue: &self.queue,
         }
@@ -876,11 +878,38 @@ pub struct FactoryView<'a> {
     pub progress: u16,
     pub on_hold: bool,
     pub suspended: bool,
+    auto_resume_blocked: bool, // ARENA-PATCH(10)
     pub object: Option<&'a PendingObject>,
     pub queue: &'a VecDeque<QueueEntry>,
 }
 
+// ARENA-PATCH(10): distinguish a user hold from system stalls and completion.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FactoryPauseReason {
+    Manual,
+    Automatic,
+    OutOfFunds,
+    Done,
+}
+
 impl<'a> FactoryView<'a> {
+    // ARENA-PATCH(10): projection only; does not alter factory state.
+    pub fn pause_reason(&self) -> Option<FactoryPauseReason> {
+        self.object?;
+        if self.complete_object().is_some() {
+            Some(FactoryPauseReason::Done)
+        } else if self.suspended {
+            Some(if self.auto_resume_blocked {
+                FactoryPauseReason::Manual
+            } else {
+                FactoryPauseReason::Automatic
+            })
+        } else if self.on_hold {
+            Some(FactoryPauseReason::OutOfFunds)
+        } else {
+            None
+        }
+    }
     pub fn construction_order(&self) -> u64 {
         self.construction_order
     }

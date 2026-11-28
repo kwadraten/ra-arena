@@ -4,6 +4,10 @@
 
 | 编号 | 文件：函数 / 项 | 用途 | 可上游化？ |
 | --- | --- | --- | --- |
+| 1 | `src/sim/world/world_orders.rs`: `infantry_per_cell_infiltrator_entry` | Arena 抵达事件后复查当前敌对关系、Spy 和 Spyable；拒绝时保留并遣离间谍 | 否：比赛规则 |
+| 2 | `src/sim/temporal.rs`: `temporal_detonation`, `temporal_initiate_warp` | Arena 生效时阻止己方、盟友及未知归属的目标，含碉堡重定向 | 否：比赛规则 |
+| 2 | `src/sim/temporal_tests.rs`: `arena_temporal_detonation_rechecks_ownership_before_releasing_previous_victim` | 命中前换主回归，兼测未开启的原始行为 | 否：比赛规则 |
+| 1, 2 | `src/sim/world/{mod,sim_construction,world_orders,world_hash}.rs`；`src/sim/replay.rs`: `ReplayStartup`, `ReplayPlayback::from_runtime` | 开局显式启用，存入回放（不改原存档格式），在共同播放路径恢复并验 hash；未开启时保持旧 hash | 否：比赛规则 |
 | 3 | `src/sim/replay.rs`: `ReplayEnding`, `ReplayLog::{startup_projection,ending}`, `ReplayPlayback` | 共享开局和封口结构；增长源的等帧、结束、失败和逐帧验哈希 | 可：通用 live replay cursor |
 | 3 | `Cargo.toml`: `ra-arena-live-replay`；`Cargo.lock` | 使用仓库外部的共享流编解码器（manifest/lock 配套） | 否：Arena 路径和协议 |
 | 3 | `src/app/frontend/launch.rs`: `ReplayLaunchRequest`, `parse_replay_args`；`src/app/handler.rs`: `accept_initialization_step` | 读取增长文件的开局，复用现有 loader | 部分：未封口的开局 |
@@ -19,6 +23,9 @@
 | 6 | `src/app/{handler,frame}.rs`；`src/app/diagnostics/state.rs`；`src/app/loading/transitions.rs` | 按指定尺寸复用隐藏 GPU 目标，脚本可在任意停驻帧读回 BGRA；载入/跳转不绘制载入画面 | 可：可重复的离屏 capture |
 | 6 | `src/app/input/camera.rs`；`src/app/presentation/render/{mod,build_instances,draw_passes}.rs` | 可单独隐藏信息与侧栏/命令栏；不绘制鼠标指针 | 部分：抽象叠加层 |
 | 7 | `src/app/{frame,diagnostics/state,loading/transitions}.rs`；`src/app/match_runtime/sim_tick.rs`；`src/app/presentation/{building_anim,sidebar_render}.rs`；`src/app/presentation/render/{mod,build_instances}.rs`；`src/ui/sidebar/power_bar_anim.rs` | 用回放帧和 tick_ms 驱动脚本画面；隔离音频、影片及桌面时钟；余额、电力和雷达使用稳定投影，表现 RNG 不碰模拟 | 可：时钟注入；部分：导演式稳定投影 |
+| 8 | `src/sim/world/{mod,world_orders}.rs`: `ArenaAction`, `ControlProjection`, `Simulation::arena_action_for` | 显式发令房屋重用 core 点击查询，隔离临时 CellClass Dummy，不改变 PlayerPtr 或哈希 | 部分：通用只读动作查询 |
+| 8 | `src/sim/vision/mod.rs`: `FogState::arena_cell_has_hostile_gap` | 联系人不使用受本方视野影响的 gap 渲染状态，只读查询实际敌方覆盖 | 部分：通用只读迷雾查询 |
+| 10 | `src/sim/production/{mod,factory}.rs`: `FactoryView::pause_reason` | 只读返回手动、自动、缺钱或完成 | 可：通用暂停原因 |
 
 ## 完整文件清单
 
@@ -52,5 +59,14 @@
 - `src/app/presentation/render/mod.rs`
 - `src/app/presentation/sidebar_render.rs`
 - `src/entry.rs`
+- `src/sim/production/factory.rs`
+- `src/sim/production/mod.rs`
 - `src/sim/replay.rs`
+- `src/sim/temporal.rs`
+- `src/sim/temporal_tests.rs`
+- `src/sim/vision/mod.rs`
+- `src/sim/world/mod.rs`
+- `src/sim/world/sim_construction.rs`
+- `src/sim/world/world_hash.rs`
+- `src/sim/world/world_orders.rs`
 - `src/ui/sidebar/power_bar_anim.rs`

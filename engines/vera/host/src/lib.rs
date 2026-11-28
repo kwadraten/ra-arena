@@ -165,13 +165,19 @@ fn run_match(
                     }
                     order
                 };
-                if let Some(order) = order
-                    && view.orders.contains(&order)
-                    && (order.kind != actions::Kind::Attack
-                        || history[seat].iter().any(|ids| ids.contains(&order.arg1)))
-                    && let Some(command) = checks.validate(&order)
-                {
-                    commands.push(CommandEnvelope::new(owner, frame + 1, command));
+                // Today the protocol supplies zero or one order. Admission
+                // itself is per order, so a future batch can preserve bot order.
+                for order in order.into_iter() {
+                    if view.orders.contains(&order)
+                        && (!matches!(
+                            order.kind.scope(),
+                            actions::Scope::Target | actions::Scope::TransportTarget
+                        ) || view.own.iter().any(|o| o.id == order.arg1)
+                            || history[seat].iter().any(|ids| ids.contains(&order.arg1)))
+                        && let Some(command) = checks.validate(&order)
+                    {
+                        commands.push(CommandEnvelope::new(owner, frame + 1, command));
+                    }
                 }
             }
         }

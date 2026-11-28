@@ -249,10 +249,10 @@ internal static class SelfTest
     {
         const string header = "VR1\t0\tplaying\t0\nv\t5\n";
         const string own = "o\t1\t10\t10\tvehicle\tMTNK\t99\t100\nu\t1\t10\t10\n";
-        const string macro = "q\tbuilding\tGAPOWR\t100\tready\t0\n" +
+        const string macro = "q\tbuilding\tGAPOWR\t100\tready\t0\nq\tinfantry\tE1\t25\tpaused\t0\nq\tvehicle\tFV\t10\tbuilding\t0\n" +
             "a\tproduce\t0\t0\t0\tE1\tinfantry\na\tplace\t0\t10\t11\tGAPOWR\tbuilding\n" +
-            "a\tcancel\t0\t0\t0\tGAPOWR\tbuilding\na\thold\t0\t0\t0\tGAPOWR\tbuilding\n" +
-            "a\tresume\t0\t0\t0\tGAPOWR\tbuilding\n";
+            "a\tcancel\t0\t0\t0\tGAPOWR\tbuilding\na\thold\t0\t0\t0\tFV\tvehicle\n" +
+            "a\tresume\t0\t0\t0\tE1\tinfantry\n";
         var view = Parse(header + own + macro + "e\t23\t11\t10\tvehicle\tMTNK\t75\nt\t11\t10\t0\na\tattack\t1\t23\t0\n")
             .Filter(0, [10, 10], new());
         Require(view.Actions.Single(a => a.Kind == "produce").Type == "E1" &&
@@ -273,6 +273,30 @@ internal static class SelfTest
         Reject(header + own + "a\tmove\t9\t3\t4\n");
         Reject(header + own + "a\tattack\t1\t9\t0\n");
         Reject(header + own + "e\t23\t11\t10\tvehicle\tMTNK\t75\n");
+        Reject(header + macro.Replace("hold\t0\t0\t0\tFV\tvehicle", "hold\t0\t0\t0\tGAPOWR\tbuilding"));
+        Reject(header + macro.Replace("resume\t0\t0\t0\tE1\tinfantry", "resume\t0\t0\t0\tFV\tvehicle"));
+        Reject(header + macro + "q\tinfantry\tENGINEER\t10\tpaused\t0\n");
+        const string actors = "o\t2\t10\t11\tinfantry\tSPY\t100\t100\nu\t2\t10\t11\n" +
+            "o\t3\t12\t11\tinfantry\tENGINEER\t100\t100\nu\t3\t12\t11\n" +
+            "o\t4\t12\t12\tvehicle\tFV\t100\t100\trepair\nu\t4\t12\t12\n" +
+            "o\t5\t13\t12\tbuilding\tGAPILE\t60\t100\n";
+        const string contacts = "e\t6\t14\t12\tbuilding\tGAPILE\t80\nn\t7\t15\t12\tbuilding\tCAOILD\t100\n" +
+            "e\t8\t16\t12\tinfantry\tE1\t100\n";
+        const string cells = "t\t10\t10\t0\nt\t12\t12\t0\nt\t13\t12\t0\nt\t14\t12\t0\nt\t15\t12\t0\nt\t16\t12\t0\n";
+        string fixture = header + own + actors + cells + contacts;
+        string[] special = ["harvest\t1\t13\t12", "force_attack\t1\t13\t12", "force_attack_target\t1\t5\t0",
+            "capture\t3\t7\t0", "capture\t3\t6\t0", "engineer_repair\t3\t5\t0", "infiltrate\t2\t6\t0",
+            "disguise\t2\t8\t0", "board\t3\t4\t0", "unload\t4\t0\t0", "repair_vehicle\t4\t1\t0", "repair\t5\t0\t0", "sell\t5\t0\t0"];
+        var expanded = Parse(fixture + string.Concat(special.Select(s => $"a\t{s}\n"))).Filter(0, [10, 10], new());
+        Require(expanded.Actions.Length == special.Length + 1 && expanded.Units.Single(u => u.Type == "FV").Mode == "repair" &&
+            expanded.Actions.Single(o => o.Kind == "capture" && o.Target!.StartsWith('n')).Target == "n1" &&
+            expanded.Actions.Single(o => o.Kind == "sell").Type == "GAPILE", "v5 special actions and repair IFV mode");
+        foreach (var invalid in new[] { "infiltrate\t2\t5\t0", "infiltrate\t2\t7\t0", "capture\t3\t5\t0",
+            "disguise\t2\t2\t0", "force_attack\t1\t3\t4", "force_attack\t1\t512\t12", "harvest\t1\t0\t512",
+            "force_attack_target\t1\t2\t0", "board\t3\t4\t1", "board\t4\t4\t0", "sell\t6\t0\t0" })
+            Reject(fixture + $"a\t{invalid}\n");
+        Reject(fixture.Replace("100\trepair", "100") + "a\trepair_vehicle\t4\t1\t0\n");
+        Reject(fixture.Replace("vehicle\tFV", "vehicle\tMTNK"));
 
         var defaults = OptionsFor(new());
         Require(defaults is { Engine: "vera", Timing: { Mode: "lockstep", Ranked: true, BotCpuMs: 400, BotWallMs: 400 } },

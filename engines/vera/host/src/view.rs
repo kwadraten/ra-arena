@@ -6,10 +6,10 @@ use std::{
 use vera20k_core::sim::production::{self, ProductionCategory};
 
 use crate::{
-    actions::{Checks, Kind, LANES, Order, factory, is_building, lane_name},
+    actions::{Checks, Kind, LANES, Order, Scope, factory, is_building, lane_name},
     contacts::{category, health5, in_world, visible_contact},
     launch::Cell,
-    policy::{Relation, in_wire_bounds},
+    policy::{Relation, Role, in_wire_bounds},
 };
 
 pub const BYTE_CAP: usize = 500_000;
@@ -24,12 +24,12 @@ enum Budget {
     Production,
     Order,
     Target,
-    #[allow(dead_code, reason = "reserved for P5 transport and repair offers")]
     Transport,
     Place,
+    ForceCell,
 }
 
-const CAPS: [usize; 8] = [1024, 4096, 512, 1024, 1800, 384, 64, 128];
+const CAPS: [usize; 9] = [1024, 4096, 512, 1024, 1800, 384, 64, 128, 256];
 
 struct Writer {
     bytes: String,
@@ -101,6 +101,7 @@ struct Projection<'a> {
     writer: Writer,
     view: View<'a>,
     terrain: HashSet<Cell>,
+    neutral: Vec<u64>,
 }
 
 impl<'a> Projection<'a> {
@@ -133,9 +134,11 @@ impl<'a> Projection<'a> {
 
     fn offer(&mut self, order: Order) -> bool {
         let (kind, id, a, b) = (order.kind.name(), order.subject, order.arg1, order.arg2);
-        let budgets: &[Budget] = match order.kind {
-            Kind::Attack => &[Budget::Order, Budget::Target],
-            Kind::Place => &[Budget::Order, Budget::Place],
+        let budgets: &[Budget] = match order.kind.scope() {
+            Scope::Target => &[Budget::Order, Budget::Target],
+            Scope::TransportTarget => &[Budget::Order, Budget::Target, Budget::Transport],
+            Scope::Placement => &[Budget::Order, Budget::Place],
+            Scope::ForceCell => &[Budget::Order, Budget::ForceCell],
             _ => &[Budget::Order],
         };
         let ok = if let Some((ty, lane)) = &order.product {
@@ -177,12 +180,17 @@ impl<'a> Projection<'a> {
                 }
                 let category = category(e, ty);
                 let orderable = checks.actor(id).is_some();
+                let mode = if checks.repair_mode(e, ty) {
+                    "\trepair"
+                } else {
+                    ""
+                };
                 let ok = if orderable {
-                    self.writer.append(&[Budget::Own], format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}\nu\t{id}\t{x}\t{y}\n"))
+                    self.writer.append(&[Budget::Own], format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}\nu\t{id}\t{x}\t{y}\n"))
                 } else {
                     self.writer.append(
                         &[Budget::Own],
-                        format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}\n"),
+                        format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}\n"),
                     )
                 };
                 if ok {
@@ -219,6 +227,8 @@ impl<'a> Projection<'a> {
                             category,
                             orderable: false,
                         });
+                    } else {
+                        self.neutral.push(id);
                     }
                 }
             }
@@ -254,11 +264,13 @@ impl<'a> Projection<'a> {
                 };
                 let queued = items.remove(&head.type_id).unwrap_or(0);
                 let code = sim.resolve(head.type_id);
-                if self.queue_row(lane, code, progress, state, queued)
-                    && complete
-                    && is_building(lane)
-                {
-                    ready = Some(code);
+                if self.queue_row(lane, code, progress, state, queued) {
+                    if complete && is_building(lane) {
+                        ready = Some(code);
+                    }
+                    for kind in [Kind::Hold, Kind::Resume] {
+                        self.offer_checked(Order::product(kind, code, lane, (0, 0)));
+                    }
                 }
             }
             for (id, count) in items {
@@ -374,6 +386,15 @@ impl<'a> Projection<'a> {
             .map(|o| o.id)
             .collect();
         let enemies: Vec<_> = self.view.enemies.iter().map(|o| o.id).collect();
+        let neutral = self.neutral.clone();
+        let buildings: Vec<_> = self
+            .view
+            .own
+            .iter()
+            .filter(|o| o.category == "building")
+            .map(|o| o.id)
+            .collect();
+        let checks = self.checks;
         let offset = (self.checks.sim.session().tick() / 48) as usize % actors.len().max(1);
         let ids = || {
             actors
@@ -383,28 +404,130 @@ impl<'a> Projection<'a> {
                 .skip(offset)
                 .take(actors.len())
         };
-        for id in ids() {
-            self.offer_checked(Order::actor(Kind::Deploy, id, 0, 0));
+        for &id in &buildings {
+            for kind in [Kind::Repair, Kind::Sell] {
+                self.offer_checked(Order::actor(kind, id, 0, 0));
+            }
         }
-        'attacks: for id in ids() {
-            for &enemy in &enemies {
-                if self.writer.full(Budget::Target) || self.writer.full(Budget::Order) {
-                    break 'attacks;
+        for id in ids() {
+            for kind in [Kind::Deploy, Kind::Unload] {
+                self.offer_checked(Order::actor(kind, id, 0, 0));
+            }
+        }
+        'transport: for id in ids() {
+            let Some((e, ty)) = checks.actor(id) else {
+                continue;
+            };
+            let carrier = ty.passengers > 0;
+            let repair = checks.repair_mode(e, ty);
+            if !carrier && !repair {
+                continue;
+            }
+            for other in ids().filter(|&other| other != id) {
+                if self.writer.full(Budget::Transport) || self.target_full() {
+                    break 'transport;
                 }
-                self.offer_checked(Order::actor(Kind::Attack, id, enemy, 0));
+                if carrier {
+                    self.offer_target(Kind::Board, other, id);
+                }
+                if repair {
+                    self.offer_target(Kind::RepairVehicle, id, other);
+                }
+            }
+        }
+        for role in [Role::Engineer, Role::Spy, Role::Combat] {
+            for id in ids() {
+                if self.target_full() {
+                    break;
+                }
+                let Some((e, ty)) = checks.actor(id) else {
+                    continue;
+                };
+                if checks.role(e, ty) != role {
+                    continue;
+                }
+                match role {
+                    Role::Engineer => {
+                        for &target in neutral.iter().chain(&enemies) {
+                            self.offer_target(Kind::Capture, id, target);
+                        }
+                        for &target in &buildings {
+                            self.offer_target(Kind::EngineerRepair, id, target);
+                        }
+                    }
+                    Role::Spy => {
+                        for &target in &enemies {
+                            self.offer_target(Kind::Infiltrate, id, target);
+                            self.offer_target(Kind::Disguise, id, target);
+                        }
+                    }
+                    Role::Combat => {
+                        for &target in &enemies {
+                            self.offer_target(Kind::Attack, id, target);
+                        }
+                    }
+                    Role::Other => {}
+                }
+            }
+        }
+        for id in ids() {
+            if self.target_full() {
+                break;
+            }
+            let Some((e, ty)) = checks.actor(id) else {
+                continue;
+            };
+            if checks.role(e, ty) == Role::Combat {
+                for target in neutral
+                    .iter()
+                    .chain(&enemies)
+                    .chain(&buildings)
+                    .copied()
+                    .chain(ids())
+                {
+                    self.offer_target(Kind::ForceTarget, id, target);
+                }
             }
         }
         'moves: for id in ids() {
-            let attack_move = self.checks.can_attack_move(id);
-            for (x, y) in self.checks.move_cells(id) {
+            let Some((e, ty)) = checks.actor(id) else {
+                continue;
+            };
+            let combat = checks.role(e, ty) == Role::Combat;
+            for cell @ (x, y) in Checks::nearby_cells(e) {
                 if self.writer.full(Budget::Order) {
                     break 'moves;
                 }
-                self.offer(Order::actor(Kind::Move, id, x.into(), y.into()));
-                if attack_move {
-                    self.offer(Order::actor(Kind::AttackMove, id, x.into(), y.into()));
+                let force = combat && !self.writer.full(Budget::ForceCell);
+                for kind in checks
+                    .cell_kinds(id, e, ty, cell, force)
+                    .into_iter()
+                    .flatten()
+                {
+                    if !matches!(kind, Kind::ForceCell | Kind::Harvest) || self.terrain(cell) {
+                        self.offer(Order::actor(kind, id, x.into(), y.into()));
+                    }
                 }
             }
+        }
+    }
+
+    fn target_full(&self) -> bool {
+        self.writer.full(Budget::Order) || self.writer.full(Budget::Target)
+    }
+
+    fn offer_target(&mut self, kind: Kind, actor: u64, target: u64) {
+        if self.target_full() {
+            return;
+        }
+        let order = Order::actor(kind, actor, target, 0);
+        if self.checks.validate(&order).is_none() {
+            return;
+        }
+        if let Some(e) = self.checks.sim.entities().get(target)
+            && self.terrain((e.position.rx(), e.position.ry()))
+        {
+            self.offer(order);
         }
     }
 }
@@ -427,6 +550,7 @@ pub fn observe<'a>(checks: &'a Checks<'a>, ack: u64) -> View<'a> {
             busy: HashSet::new(),
         },
         terrain: HashSet::new(),
+        neutral: Vec::new(),
     };
     p.writer
         .append(&[], format_args!("p\t{credits}\t{output}\t{drain}\n"));
@@ -464,6 +588,7 @@ mod tests {
             (Budget::Target, 384),
             (Budget::Transport, 64),
             (Budget::Place, 128),
+            (Budget::ForceCell, 256),
         ] {
             let mut w = Writer::new(0, "playing", 0);
             for _ in 0..cap {

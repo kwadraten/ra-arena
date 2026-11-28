@@ -3,7 +3,7 @@ use std::io::{BufRead, Read, Write};
 use anyhow::{Result, bail, ensure};
 
 use crate::{
-    actions::{Kind, LANES, Order, lane_name},
+    actions::{Kind, LANES, Order, Scope, lane_name},
     policy::parse_unsigned,
     view::{WIRE_MAX, type_token},
 };
@@ -65,19 +65,22 @@ fn parse_reply(line: &str, seat: usize) -> Result<Reply> {
 
 fn parse_order(payload: &str) -> Option<Order> {
     let mut fields = payload.split('\t');
-    let kind = match fields.next()? {
-        "move" => Kind::Move,
-        "attack_move" => Kind::AttackMove,
-        "attack" => Kind::Attack,
-        "deploy" => Kind::Deploy,
-        "produce" => Kind::Produce,
-        "cancel" => Kind::Cancel,
-        "place" => Kind::Place,
-        _ => return None,
-    };
+    let kind = Kind::from_name(fields.next()?)?;
     let mut num = || parse_unsigned(fields.next()?, WIRE_MAX);
     let (subject, arg1, arg2) = (num()?, num()?, num()?);
-    let product = if matches!(kind, Kind::Produce | Kind::Cancel | Kind::Place) {
+    let valid = match kind.scope() {
+        Scope::Cell | Scope::ForceCell => subject != 0 && arg1 <= 511 && arg2 <= 511,
+        Scope::Target | Scope::TransportTarget => {
+            subject != 0 && arg1 != 0 && subject != arg1 && arg2 == 0
+        }
+        Scope::Unit | Scope::Building => subject != 0 && arg1 == 0 && arg2 == 0,
+        Scope::Product => subject == 0 && arg1 == 0 && arg2 == 0,
+        Scope::Placement => subject == 0 && (arg1, arg2) != (0, 0) && arg1 <= 511 && arg2 <= 511,
+    };
+    if !valid {
+        return None;
+    }
+    let product = if matches!(kind.scope(), Scope::Product | Scope::Placement) {
         let ty = fields.next().filter(|s| type_token(s))?;
         let name = fields.next()?;
         let lane = LANES.into_iter().find(|&lane| lane_name(lane) == name)?;
@@ -102,11 +105,14 @@ mod tests {
     fn order_body_errors_can_be_acknowledged() {
         for body in [
             "",
-            "sell\t1\t0\t0",
+            "unknown\t1\t0\t0",
             "move\t2147483648\t0\t0",
             "move\t-1\t0\t0",
             "produce\t0\t0\t0\tGAPOWR",
             "attack\t1\t2\t0\tgarbage",
+            "force_attack\t1\t512\t12",
+            "board\t3\t4\t1",
+            "disguise\t2\t2\t0",
             "produce\t0\t0\t0\té\tbuilding",
         ] {
             assert!(matches!(

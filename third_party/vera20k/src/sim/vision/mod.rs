@@ -2044,6 +2044,15 @@ impl FogState {
             .is_some_and(|s| s.is_gap_covered(rx, ry))
     }
 
+    // ARENA-PATCH(8): conservative contact proof must distinguish an active
+    // hostile gap from its rendering state (which local sight may reopen).
+    pub fn arena_cell_has_hostile_gap(&self, owner: InternedId, rx: u16, ry: u16) -> bool {
+        self.by_owner.get(&owner).is_some_and(|s| {
+            s.index(rx, ry)
+                .is_some_and(|i| s.cells[i] & FLAG_HOSTILE_GAP_PRESENT != 0)
+        })
+    }
+
     /// Returns true if the cell is covered by a friendly gap generator for this owner.
     pub fn is_cell_gap_fog(&self, owner: InternedId, rx: u16, ry: u16) -> bool {
         self.by_owner

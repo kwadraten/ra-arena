@@ -305,6 +305,11 @@ impl Simulation {
     /// The fold before the fog digests: clocks, RNG, identities, scripts,
     /// object order, occupation, Houses, production and power.
     fn fold_before_fog(&self, hasher: &mut impl Hasher) {
+        // ARENA-PATCH(1): retain stock hashes when the rules are disabled.
+        // ARENA-PATCH(2): the same domain marker covers the Temporal guard.
+        if self.arena_effect_rules {
+            "arena_effect_rules_v1".hash(hasher);
+        }
         self.session.tick().hash(hasher);
         self.session.binary_frame().hash(hasher);
         self.planning.hash_state(hasher);

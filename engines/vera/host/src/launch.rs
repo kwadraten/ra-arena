@@ -42,8 +42,9 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
     options.shroud = true;
     options.crates = false;
     options.ally_change_allowed = false;
-    let scene =
+    let mut scene =
         load_session(retail, &cfg.map, cfg.seed, launch.clone()).map_err(|e| anyhow!("{e}"))?;
+    scene.runtime.simulation.set_arena_effect_rules(true);
     let sim = scene.sim();
     let owner = |i: usize| {
         sim.session()

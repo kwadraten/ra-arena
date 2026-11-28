@@ -824,6 +824,10 @@ pub struct ReplayStartup {
     mapgen_rng: crate::sim::rng::SimRng,
     initial_hash: u64,
     every_frame_network: bool,
+    // ARENA-PATCH(1): absent in stock and pre-P5 replays.
+    // ARENA-PATCH(2): the same switch enables the Temporal guard.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    arena_effect_rules: bool,
 }
 
 impl ReplayStartup {
@@ -956,6 +960,7 @@ impl ReplayStartup {
             main_rng: sim.main_rng().clone(),
             mapgen_rng: sim.mapgen_rng().clone(),
             initial_hash: sim.state_hash(),
+            arena_effect_rules: sim.arena_effect_rules,
             every_frame_network,
         })
     }
@@ -1379,6 +1384,9 @@ impl ReplayPlayback {
         );
         if let Some(startup) = replay.startup.as_deref() {
             startup.validate_header(&replay.header)?;
+            // ARENA-PATCH(1): common path for verifier, file and live viewer.
+            // ARENA-PATCH(2): apply both guards before verifying frame zero.
+            runtime.simulation.set_arena_effect_rules(startup.arena_effect_rules);
             anyhow::ensure!(
                 tick_ms == startup.tick_ms
                     && runtime.simulation.state_hash() == startup.initial_hash,

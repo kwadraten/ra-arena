@@ -130,7 +130,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 case ["o", var id, var x, var y, var category, var code, var hp, var maxHp, .. var tail]:
                 {
                     if (!ObjectCategory(category) || !TypeToken(code) ||
-                        tail.Length > 0 && (vera || tail is not ["repair"] || category != "vehicle" || code != "FV"))
+                        tail.Length > 0 && (tail is not ["repair"] || category != "vehicle" || code != "FV"))
                         throw new InvalidDataException("Unknown friendly object category or type");
                     var unit = new NativeUnit(Natural(id), Natural(x, 511), Natural(y, 511),
                         category, code, Natural(hp), Natural(maxHp), tail.Length > 0 ? tail[0] : null);
@@ -194,9 +194,13 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         if (controllable.Count > 1024 || detailed.Count > 1024 || orders.Count > 4096 || land.Count > 4096
             || enemy.Count + neutral.Count > 512 || production.Count > 1024)
             throw new InvalidDataException("Native observation exceeds bounds");
-        if (vera && (orders.Count > 1800 || orders.Count(o => o.Kind == "attack") > 384 ||
+        if (vera && (orders.Count > 1800 || orders.Count(o => IsObjectAction(o.Kind)) > 384 ||
+                     orders.Count(o => o.Kind is "board" or "repair_vehicle") > 64 ||
+                     orders.Count(o => o.Kind == "force_attack") > 256 ||
                      orders.Count(o => o.Kind == "place") > 128))
             throw new InvalidDataException("VERA actions exceed bounds");
+        if (vera && production.Where(q => q.State != "queued").GroupBy(q => q.Category).Any(g => g.Count() != 1))
+            throw new InvalidDataException("Multiple VERA production heads in one lane");
         if (sdk == 0 && (production.Count > 0 || enemy.Count > 0 ||
                         orders.Any(o => o.Kind is not ("move" or "attack_move"))))
             throw new InvalidDataException("Extended native state without an SDK version");
@@ -225,6 +229,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         if (vera && (proved.Length != enemy.Count || provedNeutral.Length != neutral.Count))
             throw new InvalidDataException("VERA contacts lack terrain visibility proof");
         var provedIds = proved.Concat(provedNeutral).Select(e => e.Id).ToHashSet();
+        bool TargetSight(int id) => provedIds.Contains(id) ||
+            detailed.TryGetValue(id, out var own) && land.ContainsKey((own.X, own.Y));
         bool OwnBuilding(int id) => detailed.TryGetValue(id, out var b) && b.Category == "building";
         bool EnemyBuilding(int id) => enemy.TryGetValue(id, out var b) && b.Category == "building";
         foreach (var order in orders)
@@ -233,6 +239,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             bool infantry = controllable.ContainsKey(actor) && detailed[actor].Category == "infantry";
             bool allowed = order.Kind switch
             {
+                "harvest" when vera => controllable.ContainsKey(actor) && land.ContainsKey((order.Arg1, order.Arg2)),
                 "move" or "attack_move" or "harvest" or "deploy" =>
                     controllable.ContainsKey(actor),
                 "attack" => controllable.ContainsKey(actor) && enemy.ContainsKey(target),
@@ -241,7 +248,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     (enemy.ContainsKey(target) || neutral.ContainsKey(target) || OwnBuilding(target)
                      || controllable.ContainsKey(target)),
                 "capture" => infantry && (EnemyBuilding(target) || neutral.ContainsKey(target)),
-                "engineer_repair" => infantry && OwnBuilding(target),
+                "engineer_repair" => infantry && OwnBuilding(target) &&
+                    (!vera || detailed[target].Hp < detailed[target].MaxHp),
                 "board" => actor != target && controllable.ContainsKey(actor) && controllable.ContainsKey(target)
                     && detailed[target].Category is "vehicle" or "naval" or "aircraft",
                 "unload" => controllable.ContainsKey(actor) && detailed[actor].Category is "vehicle" or "naval" or "aircraft",
@@ -250,14 +258,18 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     && damaged.Category is "vehicle" or "naval" && damaged.Hp < damaged.MaxHp,
                 "infiltrate" => infantry && EnemyBuilding(target),
                 "disguise" => infantry && enemy.TryGetValue(target, out var inf) && inf.Category == "infantry",
+                "repair" when vera => OwnBuilding(actor) && detailed[actor].Hp < detailed[actor].MaxHp,
                 "repair" or "sell" => OwnBuilding(actor),
                 "place" => production.Any(q => q.State == "ready" && q.Type == order.Type &&
                                                 q.Category == order.Category),
-                "hold" or "resume" or "cancel" when vera => productionKeys.Contains((order.Category!, order.Type!)),
+                "hold" when vera => production.Any(q => q.Type == order.Type && q.Category == order.Category && q.State is "building" or "paused"),
+                "resume" when vera => production.Any(q => q.Type == order.Type && q.Category == order.Category && q.State == "paused"),
+                "cancel" when vera => productionKeys.Contains((order.Category!, order.Type!)),
                 "produce" or "hold" or "resume" or "cancel" => true,
                 _ => false,
             };
-            if (!allowed) throw new InvalidDataException("Unauthorized native action reference");
+            if (!allowed || vera && IsObjectAction(order.Kind) && !TargetSight(target))
+                throw new InvalidDataException("Unauthorized native action reference");
         }
         orders.RemoveAll(o => IsObjectAction(o.Kind) && !detailed.ContainsKey(o.Arg1) && !provedIds.Contains(o.Arg1));
         return new(Natural(frameRaw), phase, Natural(ackRaw), detailed.Values.ToArray(), economy,
@@ -293,9 +305,9 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 "produce" or "hold" or "resume" or "cancel" => subject == 0 && a == 0 && b == 0 && fields.Length == 7,
                 "place" => subject == 0 && a <= 511 && b <= 511 && (a != 0 || b != 0) && fields.Length == 7 &&
                     category is "building" or "defense",
-                "move" or "attack_move" => subject > 0 && a <= 511 && b <= 511 && fields.Length == 5,
-                "attack" => subject > 0 && a > 0 && b == 0 && fields.Length == 5,
-                "deploy" => subject > 0 && a == 0 && b == 0 && fields.Length == 5,
+                "move" or "attack_move" or "harvest" or "force_attack" => subject > 0 && a <= 511 && b <= 511 && fields.Length == 5,
+                _ when IsObjectAction(kind) => subject > 0 && a > 0 && subject != a && b == 0 && fields.Length == 5,
+                "deploy" or "unload" or "repair" or "sell" => subject > 0 && a == 0 && b == 0 && fields.Length == 5,
                 _ => false,
             };
             return valid ? new(kind, subject, a, b, type, category) :
@@ -382,7 +394,9 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 "place" => new(id, o.Kind, X: o.Arg1, Y: o.Arg2, Type: o.Type, Category: o.Category),
                 _ when IsObjectAction(o.Kind) => TargetAction(id, o),
                 "deploy" or "unload" or "repair" or "sell" =>
-                    new(id, o.Kind, seatAliases[o.Subject], Type: o.Type, Category: o.Category),
+                    new(id, o.Kind, seatAliases[o.Subject],
+                        Type: o.Type ?? (SdkVersion == 5 ? ownById[o.Subject].Type : null),
+                        Category: o.Category ?? (SdkVersion == 5 ? ownById[o.Subject].Category : null)),
                 _ => new(id, o.Kind, seatAliases[o.Subject], o.Arg1, o.Arg2),
             };
         }

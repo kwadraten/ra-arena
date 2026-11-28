@@ -7,7 +7,6 @@ local queue_test = 0
 
 return function(api)
     local tick = api.tick()
-    if tick - last < 3 then return "wait" end
     local function issue(a)
         if a then last = tick return a.id end
     end
@@ -24,6 +23,16 @@ return function(api)
         assert(e.id:match("^e%d+$") and api.enemy(e.id).type == e.type)
     end
 
+    -- Check the active tank before spending several decisions on other lanes:
+    -- accelerated VERA production may finish it in the meantime.
+    if queued.MTNK and not own.MTNK then
+        local kind = ({ "hold", "resume", "cancel" })[queue_test + 1]
+        if kind then
+            local a = offer(kind, "MTNK")
+            if a then queue_test = queue_test + 1 return issue(a) end
+        end
+    end
+    if tick - last < 3 then return "wait" end
     local a = offer("deploy", "AMCV") or offer("place")
     if a then return issue(a) end
     for _, wanted in ipairs(buildings) do
@@ -33,16 +42,6 @@ return function(api)
         end
     end
 
-    -- Exercise hold, resume and cancel on the first tank. Production has
-    -- to transition back to an empty lane before the bot starts another.
-    if queued.MTNK and not own.MTNK then
-        local kinds = { "hold", "resume", "cancel" }
-        local kind = kinds[queue_test + 1]
-        if kind then
-            a = offer(kind, "MTNK")
-            if a then queue_test = queue_test + 1 return issue(a) end
-        end
-    end
     for _, wanted in ipairs(units) do
         if not own[wanted] and not queued[wanted] then
             a = offer("produce", wanted)
