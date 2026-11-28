@@ -161,10 +161,10 @@ internal static partial class LuaWorker
                     return 2;
                 }
 
-                string? actionId;
+                string[] actions;
                 try
                 {
-                    actionId = await DecideAsync(
+                    actions = await DecideAsync(
                         state, decide, frame, observation, budget,
                         stepCts, DecisionDeadline);
                 }
@@ -181,7 +181,8 @@ internal static partial class LuaWorker
                     return 2;
                 }
 
-                await ReplyAsync(new("act", Tick: observation.Tick, ActionId: actionId));
+                await ReplyAsync(actions is [var actionId] ? new("act", Tick: observation.Tick, ActionId: actionId) :
+                    new("act", Tick: observation.Tick, ActionIds: actions));
             }
 
             await ErrorAsync("cpu_limit", "decision limit reached");
@@ -354,6 +355,64 @@ internal static partial class LuaWorker
             (ctx, ct) => new(ctx.Return(frame.Require().Tick)));
         api["frame"] = new LuaFunction("api.frame",
             (ctx, ct) => new(ctx.Return(frame.Require().Frame)));
+        api["limits"] = new LuaFunction("api.limits", (ctx, ct) => new(ctx.Return(new LuaTable(0, 2)
+        {
+            ["maxOrdersPerStep"] = frame.Require().MaxOrdersPerStep,
+            ["maxCellCoordinate"] = 511,
+        })));
+        api["order"] = new LuaFunction("api.order", (ctx, ct) =>
+        {
+            var args = ctx.Arguments;
+            if (args.Length is < 2 or > 3 || args[0].Type != LuaValueType.String ||
+                args[1].Type != LuaValueType.String) return new(ctx.Return(LuaValue.Nil));
+            string kind = args[0].Read<string>(), actor = args[1].Read<string>();
+            if (kind.Length > 24 || actor.Length > 23) return new(ctx.Return(LuaValue.Nil));
+            string suffix = "";
+            if (args.Length == 3 && args[2].Type != LuaValueType.Nil)
+            {
+                if (args[2].Type == LuaValueType.String && args[2].Read<string>() is { Length: <= 16 } target && !target.Contains(':'))
+                {
+                    if (kind is "guard" or "move" or "attack_move") kind += "_target";
+                    suffix = ":" + target;
+                }
+                else if (args[2].TryRead<LuaTable>(out var cell) && Coordinate(cell["x"], out int x) && Coordinate(cell["y"], out int y))
+                {
+                    if (kind == "guard") kind = "guard_cell";
+                    suffix = FormattableString.Invariant($":{x}:{y}");
+                }
+                else return new(ctx.Return(LuaValue.Nil));
+            }
+            var current = frame.Require();
+            if (kind == "superweapon")
+            {
+                var sw = current.Superweapons?.FirstOrDefault(w => w.Type == actor);
+                return new(ctx.Return((sw?.Target == "none" && suffix.Length == 0 || sw?.Target == "cell" && suffix.Count(c => c == ':') == 2)
+                    ? (LuaValue)FormattableString.Invariant($"r:{current.Tick}:{kind}:{actor}{suffix}") : LuaValue.Nil));
+            }
+            var owned = (current.Units ?? []).Concat(current.Buildings ?? []).FirstOrDefault(e => e.Id == actor);
+            var shape = NativeView.ParameterShape(kind);
+            if (owned?.Capabilities?.Contains(kind) != true || shape is null ||
+                suffix.Count(c => c == ':') != (shape == "cell" ? 2 : shape == "object" ? 1 : 0))
+                return new(ctx.Return(LuaValue.Nil));
+            return new(ctx.Return(FormattableString.Invariant($"r:{current.Tick}:{kind}:{actor}{suffix}")));
+
+            static bool Coordinate(LuaValue v, out int coordinate)
+            {
+                coordinate = 0;
+                if (v.Type != LuaValueType.Number || !v.TryRead<double>(out double n) ||
+                    n is < 0 or > 511 || n != Math.Truncate(n)) return false;
+                coordinate = (int)n;
+                return true;
+            }
+        });
+        api["superweapons"] = new LuaFunction("api.superweapons", (ctx, ct) =>
+        {
+            var items = frame.Require().Superweapons ?? [];
+            var table = new LuaTable(items.Length, 0);
+            for (int i = 0; i < items.Length; i++)
+                table[i + 1] = new LuaTable(0, 2) { ["type"] = items[i].Type, ["target"] = items[i].Target };
+            return new(ctx.Return(table));
+        });
         api["rally"] = new LuaFunction("api.rally",
             (ctx, ct) => new(ctx.Return(frame.Rally())));
         api["units"] = new LuaFunction("api.units",
@@ -432,7 +491,7 @@ internal static partial class LuaWorker
 
     // --------------------------------------------------------------- decide()
 
-    static async Task<string> DecideAsync(
+    static async Task<string[]> DecideAsync(
         LuaState state,
         LuaFunction decide,
         FrameCache frame,
@@ -453,28 +512,39 @@ internal static partial class LuaWorker
 
             if (results.Length == 0 || !results[0].ToBoolean())
             {
-                return "wait"; // nil or false means "no order this tick"
+                return []; // nil or false means "no order this tick"
             }
-
-            if (results[0].Type is not LuaValueType.String
-                || !results[0].TryRead<string>(out var actionId))
+            if (results[0].TryRead<LuaTable>(out var array))
             {
-                throw new InvalidActionException(
-                    $"decide() must return an action id string, got {results[0].TypeToString()}");
+                var ids = new string[observation.MaxOrdersPerStep];
+                int count = 0, maxIndex = 0;
+                foreach (var (key, value) in array)
+                {
+                    if (value.Type == LuaValueType.Nil) continue;
+                    if (key.Type != LuaValueType.Number || !key.TryRead<double>(out double n) ||
+                        n < 1 || n > ids.Length || n != Math.Truncate(n))
+                        throw new InvalidActionException("decide() must return a dense array within maxOrdersPerStep");
+                    int index = (int)n;
+                    string id = ReadId(value);
+                    if (id == "wait") throw new InvalidActionException("Use an empty array instead of wait in an array");
+                    ids[index - 1] = id;
+                    count++;
+                    maxIndex = Math.Max(maxIndex, index);
+                }
+                if (count != maxIndex) throw new InvalidActionException("decide() returned a sparse array");
+                return ids[..count];
             }
+            return [ReadId(results[0])];
 
-            actionId = actionId.Trim();
-            if (actionId.Length == 0 || actionId.Length > 64)
+            string ReadId(LuaValue value)
             {
-                throw new InvalidActionException("decide() returned an invalid action id");
+                if (value.Type != LuaValueType.String || !value.TryRead<string>(out var id))
+                    throw new InvalidActionException("decide() must return an action string or an array of action strings");
+                id = id.Trim();
+                if (!frame.AllowedIds.Contains(id) && !(id.Length <= 96 && id.StartsWith("r:", StringComparison.Ordinal)))
+                    throw new InvalidActionException("decide() returned an action not offered this tick");
+                return id;
             }
-
-            if (!frame.AllowedIds.Contains(actionId))
-            {
-                throw new InvalidActionException("decide() returned an action not offered this tick");
-            }
-
-            return actionId;
         }
         catch (OperationCanceledException ex) when (budget.Terminated)
         {
@@ -592,7 +662,7 @@ internal static partial class LuaWorker
 
     internal sealed record WorkerReply(string Type, int? ProtocolVersion = null, int? Tick = null,
         string? ActionId = null, string? Category = null, string? Message = null,
-        string? Name = null, string? Version = null);
+        string? Name = null, string? Version = null, string[]? ActionIds = null);
 
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
@@ -613,6 +683,8 @@ internal static partial class LuaWorker
         [JsonPropertyName("enemies")] public List<EntityDto>? Enemies { get; set; }
         [JsonPropertyName("neutralBuildings")] public List<EntityDto>? NeutralBuildings { get; set; }
         [JsonPropertyName("actions")] public List<ActionDto>? Actions { get; set; }
+        [JsonPropertyName("maxOrdersPerStep")] public int MaxOrdersPerStep { get; set; } = 1;
+        [JsonPropertyName("superweapons")] public BotSuperWeapon[]? Superweapons { get; set; }
     }
 
     internal sealed class EntityDto
@@ -624,6 +696,7 @@ internal static partial class LuaWorker
         [JsonPropertyName("type")] public string? Type { get; set; }
         [JsonPropertyName("health")] public int? Health { get; set; }
         [JsonPropertyName("mode")] public string? Mode { get; set; }
+        [JsonPropertyName("capabilities")] public string[]? Capabilities { get; set; }
     }
 
     internal sealed class EconomyDto
@@ -955,6 +1028,12 @@ internal static partial class LuaWorker
             if (e.Mode is { } mode)
             {
                 entry["mode"] = mode;
+            }
+            if (e.Capabilities is { } capabilities)
+            {
+                var kinds = new LuaTable(capabilities.Length, 0);
+                for (int i = 0; i < capabilities.Length; i++) kinds[i + 1] = capabilities[i];
+                entry["capabilities"] = kinds;
             }
 
             return entry;

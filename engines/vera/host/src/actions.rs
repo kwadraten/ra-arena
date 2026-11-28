@@ -10,7 +10,7 @@ use vera20k_core::{
         intern::InternedId,
         mission::MissionType,
         production::{self, CanBuild, FactoryPauseReason, FactoryView, ProductionCategory},
-        world::{ArenaAction, Simulation},
+        world::{ArenaAction, EntryBaseAction, EntryClickAction, MoveAction, Simulation},
     },
 };
 
@@ -66,11 +66,14 @@ pub enum Scope {
     Building,
     Product,
     Placement,
+    WorldCell,
+    WorldTarget,
+    SuperWeapon,
 }
 
 macro_rules! action_kinds {
     ($($kind:ident: $name:literal => $scope:ident),* $(,)?) => {
-        #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
         pub enum Kind { $($kind),* }
 
         impl Kind {
@@ -100,6 +103,24 @@ action_kinds! {
     Disguise: "disguise" => Target,
     Board: "board" => TransportTarget,
     RepairVehicle: "repair_vehicle" => TransportTarget,
+    Stop: "stop" => Unit,
+    Scatter: "scatter" => Unit,
+    Guard: "guard" => Unit,
+    GuardCell: "guard_cell" => Cell,
+    GuardTarget: "guard_target" => Target,
+    SetRally: "set_rally" => Cell,
+    PrimaryFactory: "primary_factory" => Building,
+    Enter: "enter" => Target,
+    Garrison: "garrison" => Target,
+    PlantC4: "plant_c4" => Target,
+    MoveTarget: "move_target" => Target,
+    AttackMoveTarget: "attack_move_target" => Target,
+    SellWall: "sell_wall" => WorldCell,
+    Detonate: "detonate" => WorldTarget,
+    Recycle: "recycle" => Target,
+    SuperWeapon: "superweapon" => SuperWeapon,
+    PowerToggle: "power_toggle" => Building,
+    SetArchive: "set_archive" => Target,
     Deploy: "deploy" => Unit,
     Unload: "unload" => Unit,
     Repair: "repair" => Building,
@@ -111,6 +132,28 @@ action_kinds! {
     Place: "place" => Placement,
 }
 
+impl Kind {
+    pub const PARAMETERIZED: &[Self] = &[
+        Self::Stop,
+        Self::Scatter,
+        Self::Guard,
+        Self::GuardCell,
+        Self::GuardTarget,
+        Self::Move,
+        Self::AttackMove,
+        Self::MoveTarget,
+        Self::AttackMoveTarget,
+        Self::SetRally,
+        Self::PrimaryFactory,
+        Self::Enter,
+        Self::Garrison,
+        Self::PlantC4,
+        Self::Recycle,
+        Self::PowerToggle,
+        Self::SetArchive,
+    ];
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Order {
     pub kind: Kind,
@@ -118,9 +161,23 @@ pub struct Order {
     pub arg1: u64,
     pub arg2: u64,
     pub product: Option<(String, ProductionCategory)>,
+    pub superweapon: Option<String>,
 }
 
 impl Order {
+    pub fn key(&self) -> OrderKey {
+        if let Some((_, lane)) = self.product.as_ref() {
+            return OrderKey::Production(lane_name(*lane));
+        }
+        match self.kind {
+            Kind::SellWall => OrderKey::Wall(self.arg1, self.arg2),
+            Kind::Detonate => OrderKey::Object(self.arg1),
+            // Only one superweapon transaction per seat per step; this also
+            // keeps a future paired launch from competing with its source.
+            Kind::SuperWeapon => OrderKey::SuperWeapon,
+            _ => OrderKey::Object(self.subject),
+        }
+    }
     pub fn actor(kind: Kind, subject: u64, arg1: u64, arg2: u64) -> Self {
         Self {
             kind,
@@ -128,6 +185,7 @@ impl Order {
             arg1,
             arg2,
             product: None,
+            superweapon: None,
         }
     }
 
@@ -138,6 +196,7 @@ impl Order {
             arg1: x.into(),
             arg2: y.into(),
             product: Some((ty.into(), lane)),
+            superweapon: None,
         }
     }
 
@@ -148,10 +207,27 @@ impl Order {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum OrderKey {
+    Object(u64),
+    Production(&'static str),
+    Wall(u64, u64),
+    SuperWeapon,
+}
+
 pub struct Checks<'a> {
     pub sim: &'a Simulation,
     pub rules: &'a RuleSet,
     pub owner: InternedId,
+}
+
+#[derive(Clone, Copy, Default)]
+pub struct Extensions {
+    pub superweapons: bool,
+    pub paid_superweapons: bool,
+    pub power_toggle: bool,
+    pub set_archive: bool,
+    pub chrono: Option<(InternedId, Cell)>,
 }
 
 fn near(e: &GameEntity, (x, y): Cell) -> bool {
@@ -159,6 +235,145 @@ fn near(e: &GameEntity, (x, y): Cell) -> bool {
 }
 
 impl<'a> Checks<'a> {
+    pub fn superweapon_options(&self, ext: Extensions) -> Vec<(&'a str, bool)> {
+        use vera20k_core::{rules::superweapon_type::SuperWeaponKind as K, sim::superweapon};
+        let paid = ext.paid_superweapons && self.rules.ares();
+        if paid && let Some(pending) = self.sim.paid_super_weapon_selection(self.owner) {
+            let code = self.sim.resolve(pending.destination);
+            return vec![(code, false)];
+        }
+        let mut offers: Vec<_> =
+            superweapon::superweapon_views_for_owner(self.sim, self.rules, &self.owner)
+                .into_iter()
+                .filter_map(|v| {
+                    let sw = self.rules.super_weapon(self.sim.resolve(v.type_id))?;
+                    let instance = self.sim.super_weapons().get(&self.owner)?.get(&v.type_id)?;
+                    (v.can_fire
+                        && instance.is_active()
+                        && instance.charge_start_tick() != -1
+                        && v.is_online
+                        && v.can_afford
+                        && !v.constraints_blocked
+                        && v.ares_refusal.is_none()
+                        && v.ares_show_cameo
+                        && !v.use_ai_targeting
+                        && (!sw.kind.is_extension() || paid)
+                        && sw.kind != K::ChronoWarp
+                        && (!sw.pre_click
+                            || sw.kind == K::ChronoSphere
+                                && !self.rules.ares()
+                                && ext.chrono.is_none()
+                            || paid
+                                && self
+                                    .sim
+                                    .next_paid_super_weapon_selection(
+                                        self.rules, self.owner, v.type_id,
+                                    )
+                                    .is_some())
+                        && !sw.post_click
+                        && (superweapon::financial_type(self.rules, sw).money_amount == 0 || paid))
+                        .then_some((
+                            sw.id.as_str(),
+                            sw.action
+                                .as_deref()
+                                .is_none_or(|name| name.eq_ignore_ascii_case("None")),
+                        ))
+                })
+                .collect();
+        if let Some((source, cell)) = ext.chrono
+            && self.visible_cell(cell)
+            && self.sim.arena_confirmed_chrono_source(self.owner, source) == Some(cell)
+            && let Some(code) = self
+                .rules
+                .super_weapon_order
+                .get(superweapon::CHRONO_WARP_SELECTION_INDEX)
+            && let Some(warp) = self.rules.super_weapon(code)
+            && warp.kind == K::ChronoWarp
+            && warp.post_click
+            && superweapon::pre_dependent(self.rules, warp)
+                .is_some_and(|(name, _)| name == self.sim.resolve(source))
+            && self.sim.interner().get(code).is_some_and(|id| {
+                self.sim
+                    .super_weapons()
+                    .get(&self.owner)
+                    .is_some_and(|weapons| weapons.contains_key(&id))
+            })
+        {
+            offers.push((warp.id.as_str(), false));
+        }
+        offers
+    }
+
+    fn superweapon_command(&self, order: &Order, ext: Extensions) -> Option<Command> {
+        use vera20k_core::rules::superweapon_type::SuperWeaponKind as K;
+        let code = order.superweapon.as_deref()?;
+        if !ext.superweapons {
+            return None;
+        }
+        let (_, no_target) = self
+            .superweapon_options(ext)
+            .into_iter()
+            .find(|(id, _)| *id == code)?;
+        let sw = self.rules.super_weapon(code)?;
+        let sw_type_id = self.sim.interner().get(code)?;
+        let cell @ (target_rx, target_ry) = order.cell()?;
+        if order.subject != 0
+            || if no_target {
+                cell != (0, 0)
+            } else {
+                !self.visible_cell(cell)
+            }
+        {
+            return None;
+        }
+        if sw.kind == K::ForceShield && !self.sim.arena_force_shield_cell(self.owner, cell) {
+            return None;
+        }
+        if (sw.kind == K::ChronoSphere || sw.kind == K::ChronoWarp)
+            && !(-1..=1).all(|dx| {
+                (-1..=1).all(|dy| {
+                    target_rx
+                        .checked_add_signed(dx)
+                        .zip(target_ry.checked_add_signed(dy))
+                        .is_some_and(|c| self.playfield(c.0.into(), c.1.into()))
+                })
+            })
+        {
+            return None;
+        }
+        self.sim
+            .super_weapon_target_check(self.rules, self.owner, sw_type_id, cell, false)
+            .ok()?;
+        if ext.paid_superweapons && self.rules.ares() {
+            if let Some(selection) = self
+                .sim
+                .paid_super_weapon_selection(self.owner)
+                .filter(|p| p.destination == sw_type_id)
+            {
+                return Some(Command::CompletePaidSuperWeapon {
+                    selection,
+                    target_rx,
+                    target_ry,
+                });
+            }
+            if let Some(selection) = self
+                .sim
+                .next_paid_super_weapon_selection(self.rules, self.owner, sw_type_id)
+            {
+                return Some(Command::BeginPaidSuperWeapon {
+                    selection,
+                    target_rx,
+                    target_ry,
+                });
+            }
+        }
+        Some(Command::LaunchSuperWeapon {
+            sw_type_id,
+            target_rx,
+            target_ry,
+        })
+    }
+
     pub fn actor(&self, id: u64) -> Option<(&'a GameEntity, &'a ObjectType)> {
         let e = self.sim.entities().get(id)?;
         let ty = self.sim.entity_object_type(e, self.rules)?;
@@ -191,7 +406,105 @@ impl<'a> Checks<'a> {
     }
 
     pub fn visible_cell(&self, (x, y): Cell) -> bool {
-        self.sim.fog().is_cell_visible(self.owner, x, y) && self.playfield(x.into(), y.into())
+        self.sim.fog().is_cell_visible(self.owner, x, y)
+            && !self.sim.fog().arena_cell_has_hostile_gap(self.owner, x, y)
+            && self.playfield(x.into(), y.into())
+    }
+
+    fn own_building(&self, id: u64) -> Option<(&'a GameEntity, &'a ObjectType)> {
+        let building = self.sim.entities().get(id)?;
+        let ty = self.sim.entity_object_type(building, self.rules)?;
+        (building.category() == EntityCategory::Structure
+            && building.owner() == self.owner
+            && in_world(building)
+            && !ty.invisible_in_game
+            && !Self::selling(building))
+        .then_some((building, ty))
+    }
+
+    pub fn capability(&self, id: u64, kind: Kind) -> bool {
+        match kind {
+            Kind::SetRally => self.own_building(id).is_some_and(|(_, ty)| {
+                !ty.construction_yard
+                    && self.sim.local_takes_rally_point(id, self.owner, self.rules)
+            }),
+            Kind::PrimaryFactory => {
+                self.own_building(id).is_some_and(|(building, _)| {
+                    !building.in_construction_bstate()
+                        && ![
+                            building.mission.current().known(),
+                            building.mission.queued().known(),
+                        ]
+                        .contains(&Some(MissionType::Construction))
+                }) && production::can_select_factory_primary(self.sim, self.rules, id)
+            }
+            Kind::PowerToggle => {
+                self.rules.ares()
+                    && self.rules.ares_toggle_power_allowed()
+                    && self
+                        .own_building(id)
+                        .is_some_and(|(building, ty)| {
+                            !ty.firestorm_wall && !ty.is_1x1_with_undeploy() && ty.can_toggle_power()
+                                && !building.is_warped_out() && !building.is_under_emp()
+                                && self.sim.object_is_selectable(id, self.rules)
+                        })
+            }
+            Kind::SetArchive => self.own_building(id).is_some_and(|(_, ty)| {
+                !ty.construction_yard
+                    && !self.sim.local_takes_rally_point(id, self.owner, self.rules)
+            }),
+            _ => self.actor(id).is_some_and(|(e, ty)| {
+                let control = self.sim.arena_control_projection(self.owner);
+                self.sim
+                    .local_techno_controllable_with(&control, id, self.rules)
+                    && self.actor_supports(id, e, ty, kind)
+            }),
+        }
+    }
+
+    fn actor_supports(&self, id: u64, e: &GameEntity, ty: &ObjectType, kind: Kind) -> bool {
+        match kind {
+            Kind::Stop | Kind::Move | Kind::MoveTarget | Kind::Enter | Kind::Recycle => true,
+            Kind::Scatter => e.seldom.tether.partner().is_none(),
+            Kind::Guard | Kind::GuardCell | Kind::GuardTarget => {
+                e.category() != EntityCategory::Aircraft
+            }
+            Kind::AttackMove | Kind::AttackMoveTarget => self.can_attack_move(id),
+            Kind::Garrison => ty.occupier && !ty.engineer && !ty.agent,
+            Kind::PlantC4 => ty.c4 && !e.is_deployed(),
+            _ => false,
+        }
+    }
+
+    pub fn actor_capabilities(&self, id: u64, ext: Extensions) -> Vec<Kind> {
+        if let Some((e, ty)) = self.actor(id) {
+            let control = self.sim.arena_control_projection(self.owner);
+            if !self
+                .sim
+                .local_techno_controllable_with(&control, id, self.rules)
+            {
+                return Vec::new();
+            }
+            Kind::PARAMETERIZED
+                .iter()
+                .copied()
+                .filter(|&kind| self.actor_supports(id, e, ty, kind))
+                .collect()
+        } else {
+            [
+                Kind::SetRally,
+                Kind::PrimaryFactory,
+                Kind::PowerToggle,
+                Kind::SetArchive,
+            ]
+            .into_iter()
+            .filter(|&kind| {
+                (kind != Kind::PowerToggle || ext.power_toggle)
+                    && (kind != Kind::SetArchive || ext.set_archive)
+                    && self.capability(id, kind)
+            })
+            .collect()
+        }
     }
 
     fn action(&self, actor: u64, target: TargetKind, force: bool) -> ArenaAction {
@@ -235,19 +548,30 @@ impl<'a> Checks<'a> {
 
     fn building_command(&self, order: &Order) -> Option<Command> {
         let id = order.subject;
-        let building = self.sim.entities().get(id)?;
-        let ty = self.sim.entity_object_type(building, self.rules)?;
-        if order.arg1 != 0
-            || order.arg2 != 0
-            || building.category() != EntityCategory::Structure
-            || building.owner() != self.owner
-            || !in_world(building)
-            || ty.invisible_in_game
-            || Self::selling(building)
-        {
+        let (building, ty) = self.own_building(id)?;
+        if order.arg1 != 0 || order.arg2 != 0 {
             return None;
         }
         match order.kind {
+            Kind::PrimaryFactory if self.capability(id, order.kind) => {
+                Some(Command::TogglePrimaryFactory { entity_id: id })
+            }
+            Kind::PowerToggle if self.capability(id, order.kind) => {
+                Some(Command::SetBuildingOnLine {
+                    entity_id: id,
+                    on: !building.building_online(),
+                })
+            }
+            Kind::Unload
+                if building.bunker.occupant().is_some_and(|occupant| {
+                    self.sim
+                        .entities()
+                        .get(occupant)
+                        .is_some_and(|e| e.owner() == self.owner)
+                }) =>
+            {
+                Some(Command::EjectBunker { bunker_id: id })
+            }
             Kind::Repair
                 if !building.building.repairing.is_on()
                     && building.health.current() < ty.strength
@@ -287,6 +611,155 @@ impl<'a> Checks<'a> {
         };
         let damaged = object.health.current() < kind.strength;
         let object_target = TargetKind::Entity(target);
+        if Kind::PARAMETERIZED.contains(&order.kind) {
+            if !self.capability(actor, order.kind) {
+                return None;
+            }
+            let control = self.sim.arena_control_projection(self.owner);
+            let entry = || {
+                self.sim.effective_shared_cell_dummy().detached(|| {
+                    self.sim.entry_click_action_with(
+                        &control,
+                        actor,
+                        target,
+                        EntryBaseAction::Select,
+                        self.rules,
+                    )
+                })
+            };
+            return match order.kind {
+                Kind::GuardTarget if matches!(relation, Relation::Own | Relation::Ally) => {
+                    Some(Command::Guard {
+                        entity_id: actor,
+                        target: Some(object_target),
+                    })
+                }
+                Kind::MoveTarget => {
+                    if !policy::allows_move(
+                        cell.0.into(),
+                        cell.1.into(),
+                        ty.deploys_into.is_some(),
+                        |x, y| self.playfield(x, y),
+                    ) {
+                        return None;
+                    }
+                    let destination = self
+                        .sim
+                        .effective_shared_cell_dummy()
+                        .detached(|| {
+                            self.sim.object_move_click_with(
+                                &control,
+                                self.owner,
+                                actor,
+                                target,
+                                MoveAction::Move,
+                                false,
+                                self.rules,
+                            )
+                        })
+                        .ok()??;
+                    Some(match destination {
+                        TargetKind::Entity(target_id) => Command::MoveToObject {
+                            entity_id: actor,
+                            target_id,
+                        },
+                        TargetKind::Cell(target_rx, target_ry) => {
+                            if !self.visible_cell((target_rx, target_ry))
+                                || !policy::allows_move(
+                                    target_rx.into(),
+                                    target_ry.into(),
+                                    ty.deploys_into.is_some(),
+                                    |x, y| self.playfield(x, y),
+                                )
+                            {
+                                return None;
+                            }
+                            Command::Move {
+                                entity_id: actor,
+                                target_rx,
+                                target_ry,
+                            }
+                        }
+                    })
+                }
+                Kind::AttackMoveTarget
+                    if relation == Relation::Enemy
+                        && matches!(
+                            self.action(actor, object_target, false),
+                            ArenaAction::Attack { .. }
+                        ) =>
+                {
+                    Some(Command::AttackMove {
+                        entity_id: actor,
+                        target: Some(object_target),
+                        destination: None,
+                    })
+                }
+                Kind::Enter
+                    if building
+                        && relation == Relation::Own
+                        && !Self::selling(object)
+                        && (entry() == Some(EntryClickAction::Enter)
+                            || self.sim.effective_shared_cell_dummy().detached(|| {
+                                self.sim
+                                    .arena_aircraft_can_return(actor, target, self.rules)
+                            })) =>
+                {
+                    Some(Command::clicked_mission(
+                        actor,
+                        MissionType::Enter,
+                        object_target,
+                    ))
+                }
+                Kind::Recycle
+                    if building
+                        && relation == Relation::Own
+                        && kind.grinding
+                        && !Self::selling(object)
+                        && entry() == Some(EntryClickAction::Grind) =>
+                {
+                    Some(Command::clicked_mission(
+                        actor,
+                        MissionType::Eaten,
+                        object_target,
+                    ))
+                }
+                Kind::Garrison
+                    if building
+                        && matches!(relation, Relation::Own | Relation::Neutral)
+                        && kind.can_be_occupied
+                        && !Self::selling(object)
+                        && self.sim.effective_shared_cell_dummy().detached(|| {
+                            vera20k_core::sim::passenger::can_enter_transport(
+                                self.sim, self.rules, actor, target,
+                            )
+                        }) =>
+                {
+                    Some(Command::CaptureBuilding {
+                        engineer_id: actor,
+                        target_building_id: target,
+                    })
+                }
+                Kind::PlantC4
+                    if building
+                        && relation == Relation::Enemy
+                        && kind.legal_target
+                        && kind.can_c4
+                        && !kind.is_1x1_with_undeploy()
+                        && !Self::selling(object)
+                        && !vera20k_core::sim::superweapon::invulnerability::is_invulnerable(
+                            object.invulnerability.as_ref(),
+                            self.sim.session().binary_frame(),
+                        ) =>
+                {
+                    Some(Command::PlantC4 {
+                        attacker_id: actor,
+                        target_building_id: target,
+                    })
+                }
+                _ => None,
+            };
+        }
         if order.kind == Kind::Board {
             return (relation == Relation::Own
                 && matches!(
@@ -436,8 +909,11 @@ impl<'a> Checks<'a> {
             return None;
         }
         let (x, y) = (e.position.rx(), e.position.ry());
+        if !self.sim.can_deploy_slash_unload(id, self.rules) {
+            return None;
+        }
         match e.category() {
-            EntityCategory::Unit => {
+            EntityCategory::Unit if ty.deploys_into.is_some() => {
                 let yard = self.rules.object(ty.deploys_into.as_deref()?)?;
                 let origin = (x.checked_sub(1)?, y.checked_sub(1)?);
                 let inside =
@@ -445,9 +921,13 @@ impl<'a> Checks<'a> {
                 (inside && self.can_place(yard, origin, Some(&LiftedUnit::read(self.sim, id))))
                     .then_some(Command::DeployMcv { entity_id: id })
             }
-            EntityCategory::Infantry
-                if ty.deploy_fire && self.sim.can_deploy_slash_unload(id, self.rules) =>
+            EntityCategory::Unit
+                if ty.is_simple_deployer
+                    || vera20k_core::sim::deploy::unit_fires_on_deploy(self.sim, e, self.rules) =>
             {
+                Some(Command::DeployMcv { entity_id: id })
+            }
+            EntityCategory::Infantry if ty.deploy_fire => {
                 Some(Command::ToggleInfantryDeploy { entity_id: id })
             }
             _ => None,
@@ -527,22 +1007,124 @@ impl<'a> Checks<'a> {
     }
 
     pub fn validate(&self, order: &Order) -> Option<Command> {
+        self.validate_with(order, Extensions::default())
+    }
+
+    pub fn validate_with(&self, order: &Order, ext: Extensions) -> Option<Command> {
         let scope = order.kind.scope();
+        if scope == Scope::SuperWeapon {
+            return self.superweapon_command(order, ext);
+        }
+        if order.superweapon.is_some() {
+            return None;
+        }
+        if order.kind == Kind::PowerToggle && !ext.power_toggle {
+            return None;
+        }
+        if order.kind == Kind::SetArchive {
+            let target = self.sim.entities().get(order.arg1)?;
+            return (ext.set_archive
+                && order.arg2 == 0
+                && order.subject != order.arg1
+                && self.capability(order.subject, order.kind)
+                && in_world(target)
+                && self.visible_cell((target.position.rx(), target.position.ry()))
+                && (target.owner() == self.owner
+                    || visible_contact(self.sim, self.rules, self.owner, order.arg1).is_some()))
+            .then_some(Command::ArchiveObject {
+                entity_id: order.subject,
+                target_id: order.arg1,
+            });
+        }
         if matches!(scope, Scope::Product | Scope::Placement) {
             return self.product_command(order);
         }
         if order.product.is_some() {
             return None;
         }
-        if scope == Scope::Building {
+        if scope == Scope::Building
+            || order.kind == Kind::Unload && self.own_building(order.subject).is_some()
+        {
             return self.building_command(order);
         }
         let id = order.subject;
+        if order.kind == Kind::SetRally {
+            let cell = order.cell()?;
+            if !self.capability(id, order.kind) || !self.visible_cell(cell) {
+                return None;
+            }
+            let (rx, ry) = self
+                .sim
+                .factory_rally_cell_input_with(
+                    &self.sim.arena_control_projection(self.owner),
+                    id,
+                    cell,
+                    self.rules,
+                )
+                .ok()??;
+            return self.visible_cell((rx, ry)).then(|| Command::SetRally {
+                rx,
+                ry,
+                producer_ids: vec![id],
+            });
+        }
+        if order.kind == Kind::SellWall {
+            let (x, y) = order.cell()?;
+            let wall = self.sim.overlay_grid()?.cell(x, y);
+            let ty = self.rules.overlay_registry().flags(wall.overlay_id?)?;
+            return (id == 0
+                && self.visible_cell((x, y))
+                && wall.wall_owner == Some(self.owner)
+                && ty.wall
+                && self
+                    .rules
+                    .first_building_type_for_overlay(
+                        wall.overlay_id?,
+                        self.rules.overlay_registry(),
+                    )
+                    .is_some_and(|ty| !ty.unsellable))
+            .then_some(Command::SellWallAtCell {
+                x: x as i16,
+                y: y as i16,
+            });
+        }
+        if order.kind == Kind::Detonate {
+            let carrier = self.sim.entities().get(order.arg1)?;
+            return (id == 0
+                && order.arg2 == 0
+                && in_world(carrier)
+                && self.visible_cell((carrier.position.rx(), carrier.position.ry()))
+                && self.sim.bomb_detonate_action(order.arg1, self.rules))
+            .then(|| {
+                self.sim
+                    .arena_detonate_record(self.owner, order.arg1)
+                    .map(|record| Command::SynchronizedRecord { record })
+            })?;
+        }
         let (e, ty) = self.actor(id)?;
         if matches!(scope, Scope::Target | Scope::TransportTarget) {
             return self.target_command(order, e, ty);
         }
         match order.kind {
+            Kind::Stop | Kind::Scatter | Kind::Guard
+                if order.arg1 == 0 && order.arg2 == 0 && self.capability(id, order.kind) =>
+            {
+                Some(match order.kind {
+                    Kind::Stop => Command::Stop { entity_id: id },
+                    Kind::Scatter => Command::Scatter { entity_id: id },
+                    _ => Command::Guard {
+                        entity_id: id,
+                        target: Some(TargetKind::Cell(e.position.rx(), e.position.ry())),
+                    },
+                })
+            }
+            Kind::GuardCell if self.capability(id, order.kind) => {
+                let (x, y) = order.cell()?;
+                self.visible_cell((x, y)).then_some(Command::Guard {
+                    entity_id: id,
+                    target: Some(TargetKind::Cell(x, y)),
+                })
+            }
             Kind::Move | Kind::AttackMove | Kind::Harvest | Kind::ForceCell => {
                 let cell @ (x, y) = order.cell()?;
                 self.cell_command(order.kind, id, e, ty, cell)
@@ -615,8 +1197,7 @@ impl<'a> Checks<'a> {
         force: bool,
     ) -> [Option<Kind>; 3] {
         let mut kinds = [None; 3];
-        if !near(e, cell) || cell == (e.position.rx(), e.position.ry()) || !self.visible_cell(cell)
-        {
+        if cell == (e.position.rx(), e.position.ry()) || !self.visible_cell(cell) {
             return kinds;
         }
         let target = TargetKind::Cell(x, y);
@@ -632,10 +1213,11 @@ impl<'a> Checks<'a> {
                 kinds[0] = Some(Kind::Move);
                 kinds[1] = self.can_attack_move(id).then_some(Kind::AttackMove);
             }
-            ArenaAction::Harvest => kinds[0] = Some(Kind::Harvest),
+            ArenaAction::Harvest if near(e, cell) => kinds[0] = Some(Kind::Harvest),
             _ => {}
         }
         if force
+            && near(e, cell)
             && let ArenaAction::Attack { temporal } = self.action(id, target, true)
             && policy::allows_force_ground(self.role(e, ty), true, temporal)
         {

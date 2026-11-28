@@ -12,7 +12,7 @@ internal sealed record RoundObservation(Outcome Result, int Decisions, int[] Fra
     bool[] MovementSeen, bool[] EconomySeen, int[] TerrainCells, Dictionary<string, int>[] OrdersByKind,
     string[][] SeenBuildingTypes, string[][] SeenUnitTypes, int[] ProductionSlots, int[] VisibleEnemies,
     bool NativeBrutalVerified = false, string? StateHash = null, string? RulesHash = null, string? MapHash = null,
-    NativeAiProof? NativeAiProof = null);
+    NativeAiProof? NativeAiProof = null, Dictionary<int, int>[]? OrdersPerStep = null);
 
 internal sealed record NativeAiProof(int NonPassiveHouses, bool? Human, string? Difficulty, bool? CommandDriven);
 
@@ -45,18 +45,28 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
         })));
     }
 
-    public async Task<(NativeOrder? Order, string? Error)> DecideAsync(int seat, NativeView view, int tick,
+    public async Task<(NativeOrder[] Orders, string? Error)> DecideAsync(int seat, NativeView view, int tick,
         CancellationToken ct, TimeSpan? deadline = null, EnemyAliases? visibleAliases = null)
     {
         try
         {
-            var botView = view.Filter(tick, cfg.Rally, _aliases[seat], visibleAliases ?? _visible[seat]);
-            string id = await _sessions[seat]!.DecideAsync(botView, timing, deadline, ct);
-            if (id == "wait") return (null, null);
-            int index = int.Parse(id.AsSpan(id.IndexOf('_') + 1), CultureInfo.InvariantCulture);
-            return (view.Orders[index], null);
+            var contacts = visibleAliases ?? _visible[seat];
+            var botView = view.Filter(tick, cfg.Rally, _aliases[seat], contacts, cfg.MaxOrdersPerStep);
+            string[] ids = await _sessions[seat]!.DecideAsync(botView, timing, deadline, ct);
+            Dictionary<string, int>? currentAliases = null;
+            return (ids.Select(id =>
+            {
+                if (id[0] == 'a') return view.Orders[int.Parse(id.AsSpan(id.IndexOf('_') + 1), CultureInfo.InvariantCulture)];
+                var request = NativeView.ResolveRequest(botView, id)!;
+                if (request.Kind == "superweapon") return new(request.Kind, 0, request.X ?? 0, request.Y ?? 0, request.Type);
+                currentAliases ??= view.Units.Select(u => (_aliases[seat][u.Id], u.Id))
+                    .Concat(view.Enemies.Concat(view.NeutralBuildings).Select(e => (contacts[e.Id], e.Id)))
+                    .ToDictionary(pair => pair.Item1, pair => pair.Id, StringComparer.Ordinal);
+                return new(request.Kind, currentAliases[request.Unit!], request.Target is { } target ? currentAliases[target] : request.X ?? 0,
+                    request.Y ?? 0);
+            }).ToArray(), null);
         }
-        catch (BotFault fault) { return (null, fault.Message); }
+        catch (BotFault fault) { return ([], fault.Message); }
     }
 
     public void Dispose()
@@ -154,7 +164,7 @@ internal static class Tournament
                 observed.Decisions, observed.Frames, observed.OrdersSent, observed.MovementSeen,
                 observed.EconomySeen, observed.TerrainCells, observed.OrdersByKind, observed.SeenBuildingTypes,
                 observed.SeenUnitTypes, observed.ProductionSlots, observed.VisibleEnemies, observed.NativeBrutalVerified,
-                observed.NativeAiProof,
+                observed.NativeAiProof, observed.OrdersPerStep,
             }, Program.Json));
             if (observed.RulesHash is not null || observed.MapHash is not null)
                 hashes[round.Id] = new { observed.RulesHash, observed.MapHash };

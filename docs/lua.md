@@ -90,7 +90,7 @@ cmd /d /c native\build.cmd
 
 ## Bot 查询 API
 
-脚本返回一个 `function(api)`。每次从冻结的本方状态按需查询，返回 `api.actions()` 给出的一条 `id` 字符串。每席每个决策步至多下一条命令，由 `intervalFrames` 控制决策间隔。Lua 不需要处理任何传输协议。
+脚本返回一个 `function(api)`。每次从冻结的本方状态按需查询，返回 `api.actions()` 给出的 id、`api.order()` 生成的请求字符串，或由两者组成的稠密数组。返回 `"wait"`、`nil`、`false` 或空数组表示等待；数组内不使用 `"wait"`。由 `intervalFrames` 控制决策间隔。Lua 不需要处理任何传输协议。
 
 | 调用 | 返回 |
 | --- | --- |
@@ -104,6 +104,9 @@ cmd /d /c native\build.cmd
 | `api.unit(id)` | 找本方当前快照中可查到的单位或建筑；未知对象返回 `nil` |
 | `api.production()` | 本方队列记录 `{category, type, progress, state, queued}`。类别为 `building`、`defense`、`infantry`、`vehicle`、`aircraft`、`naval`；`progress` 是 0–100 的整数。`state` 为 `building`（在制）、`paused`、`ready` 或 `queued`；`queued` 是该型号额外排队的件数，不含在制品 |
 | `api.actions()` / `api.actions(kind)` | 本步可提交的候选，不带参数则都返回。字段 `{id, kind, unit?, x?, y?, type?, category?, target?}` |
+| `api.limits()` | `{maxOrdersPerStep,maxCellCoordinate}`；VERA 配置默认 128（1–128），YR 为 1；坐标上限 511 |
+| `api.order(kind, actor [, target])` | 造本步请求字符串；执行者为本方别名，目标为 `{x,y}`、对象别名或省略；不支持的能力／参数形状返回 `nil`。成功造字符串不代表该目标合法 |
+| `api.superweapons()` | `{type,target}` 数组，目标为 `cell` 或 `none`，使用 `type` 代替普通 actor 调用 `api.order("superweapon", type, …)` |
 
 动作主流程：
 
@@ -122,7 +125,23 @@ cmd /d /c native\build.cmd
 | `repair_vehicle` | 维修 IFV 修理可见的本方受损载具；`unit` 是维修 IFV，`target` 是本方载具的别名 |
 | `wait` | 本步不下令 |
 
-动作 `id` 只在当前决策步有效，不要缓存后复用。动作候选不是执行回执：游戏继续运行，位置、队列或目标可能先变更，请从之后的观测确认效果。超武施放、通用路径点等未列出的操作不在当前 SDK 范围内。
+动作 id 和请求只在当前决策步有效，不要缓存后复用。超过已声明的上限、同一单位或建筑多次下令、同一生产类别多次下令或非法／过期请求均判弃权。每席每步也只允许一项超武操作、同一墙格只允许一次出售。已验证的指令按数组顺序处理，若因前一条指令失效则只丢弃，不判违规。输出 `ordersPerStep` 按席统计提交条数直方图（不等于引擎接纳或产生效果）。
+
+### P5b 扩展与后端差异
+
+| 操作 | VERA（VR1 v6） | 原版 YR（P5c 前） |
+| --- | --- | --- |
+| `stop`、`scatter`、`guard` | 参数化；警戒可用自身、可见格、友方对象 | 不提供 |
+| `move`、`attack_move` | 泛用坐标请求及对象请求；原有采样候选仍在 | 仅旧采样候选 |
+| `set_rally`、`primary_factory` | 参数化，限本方工厂 | 不提供 |
+| `enter`、`garrison`、`plant_c4`、`recycle` | 参数化，仅合法建筑；`enter` 不等于 `board` | 不提供 |
+| `sell_wall`、`detonate` | 枚举候选；限本方墙、附着的本方炸弹 | 不提供 |
+| `unload`、`deploy` | 沿用候选，增加碉堡弹出和额外部署单位 | 原有候选，不变 |
+| `superweapon` | 可用类型见 `api.superweapons()`；目标格须可见 | 不提供 |
+| `power_toggle`、`set_archive`、付费超武 | 默认关闭；显式规则开关，断电和付费另需 Ares | 不提供 |
+| 计划模式／任意路径点 | 不提供 | 不提供 |
+
+`unit.capabilities`（建筑同样适用）列出本步可构造的请求形式：`move_target` 对应 `api.order("move", id, targetId)`，`guard_cell` 对应 `api.order("guard", id, {x=…,y=…})`，`guard_target` 和 `attack_move_target` 同理。坐标不受采样半径限制，但只能指向当前可见可玩的地格；建议从 `api.terrain()` 或候选选择。能力只授权执行者和形状，主机仍会检查具体目标及游戏状态。对象只能使用本步别名。
 
 上表是两个后端的 SDK 总表。VERA 的映射见[主机协议](vera-protocol.md#动作与限制)，移动单位由主机自动出厂。VERA 敌方血量按 5% 向下取整，己方 Lua 血条按 5% 四舍五入，建造进度从引擎的 0–54 步截断换算。两后端的迷雾与动作候选可能不同；脚本应以本步的 `api.actions(kind)` 为准，空数组不算错误。
 
@@ -219,6 +238,8 @@ foreach ($test in 'contact','tech','special','transport','transport-modes') {
 检查 `results.jsonl` 的 `seenBuildingTypes`、`seenUnitTypes` 和 `ordersByKind`。后者仅表明提交过命令，不代表效果；两套运输夹具必须实际观察到登乘、修理（IFV 夹具）和卸载后才出售基地。特殊动作可由回放中的归属变化和抵达效果确认。无胜负的探针可能以超时结束；仍应有完整可校验回放。
 
 P5 验收中，近距 `contact` 击败 `rush`；生产探针建造六类生产项并实际暂停、恢复和取消坦克；特殊探针占领中立油井并提交对地强攻、伪装和渗透；IFV 探针完成登乘、维修、卸载与卖空基地；海岸探针分别验证夜鹰直升机和两栖运输的登乘、卸载。两场常规 Lua 示例仍超时：`lua-full` 的订单主要是攻击移动和采矿，双方接战有限；`lua-arena` 两席都只提交攻击移动。未调整常规 bot 策略。
+
+批量指令冒烟：用 `--config tests/live-multi.json --round 1`，`multi` 对 `idle` 在战术模式交替发送 `scatter`、`guard`、`stop`；查看 `results.jsonl` 中 `ordersPerStep`，并用 `ra-arena-vera verify --replay <输出目录>/replays/round-1.json` 复验。Rust 扩展动作实机夹具可用 `cargo test --release --locked -p ra-arena-vera --test retail extended_ -- --ignored --nocapture --test-threads=1`。超武夹具只在临时测试地图缩短充电，不覆盖安装目录的规则。
 
 ## 隔离与计时
 

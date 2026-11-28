@@ -24,6 +24,7 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
             throw new ArgumentException("Build ArenaBridge.dll first (native/build.cmd)");
         _map = MapInput.Read(mapPath, cfg.Waypoints);
         manifest["runtimeSha256"] = Assets.RuntimeHash(runtime);
+        manifest["maxOrdersPerStep"] = 1;
         manifest["bridgeSha256"] = Assets.FileHash(bridge);
         manifest["mapSha256"] = _map.Hash;
         ct.ThrowIfCancellationRequested();
@@ -194,7 +195,8 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
                             return Wrap(fault);
                         for (int i = 0; i < roots.Length; i++)
                         {
-                            if (orders[i].Order is not { } order) continue;
+                            metrics.RecordStep(i, orders[i].Orders.Length);
+                            if (orders[i].Orders is not [var order]) continue;
                             NativeView.WriteOrder(roots[i], sent[i] + 1, order);
                             metrics.Record(i, order);
                             lastSent[i] = clock.Elapsed;

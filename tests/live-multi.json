@@ -1,0 +1,10 @@
+{
+  "bots": {"multi": "live-multi.lua", "idle": "live-idle.lua"},
+  "rules": "tactical",
+  "veraMap": "XMP02T2.MAP",
+  "unitCount": 10,
+  "maxFrames": 180,
+  "intervalFrames": 16,
+  "maxOrdersPerStep": 128,
+  "botMs": 1500
+}

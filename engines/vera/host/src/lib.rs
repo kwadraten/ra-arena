@@ -11,7 +11,7 @@ pub mod replay;
 pub mod view;
 
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashSet},
     io::{BufRead, Write},
     path::Path,
     time::{Duration, Instant},
@@ -25,7 +25,7 @@ use vera20k_core::sim::{
     world::{FrameEffects, Simulation, TickLane},
 };
 
-use actions::{Checks, MOBILE_LANES, factory};
+use actions::{Checks, Extensions, MOBILE_LANES, factory};
 use config::MatchConfig;
 use controllers::Mode;
 use launch::NativeAiProof;
@@ -39,6 +39,7 @@ pub struct MatchResult {
     pub reason: &'static str,
     pub frames: u64,
     pub orders_sent: [u64; 2],
+    pub orders_per_step: [BTreeMap<usize, u64>; 2],
     pub state_hash: String,
     pub rules_hash: String,
     pub map_hash: String,
@@ -120,9 +121,18 @@ fn run_match(
         live.startup(&log)?;
     }
     let mut orders_sent = [0; 2];
+    let mut orders_per_step: [BTreeMap<usize, u64>; 2] = Default::default();
     let mut ack = [0; 2];
     let mut admitted = [0; 2];
     let mut delivered = [0; 2];
+    let extensions = Extensions {
+        superweapons: cfg.superweapons,
+        paid_superweapons: cfg.allow_paid_superweapons,
+        power_toggle: cfg.allow_power_toggle,
+        set_archive: cfg.allow_set_archive,
+        ..Extensions::default()
+    };
+    let mut chrono = [None; 2];
     let mut peak_contacts = [0; 2];
     let mut history: [[HashSet<u64>; 2]; 2] = Default::default();
     let mut commands = Vec::with_capacity(10);
@@ -140,24 +150,43 @@ fn run_match(
         deliveries.clear();
         if frame.is_multiple_of(cfg.interval_frames) {
             for (seat, &owner) in controlled.iter().enumerate() {
+                if chrono[seat].is_some_and(|(id, cell)| {
+                    sim.arena_confirmed_chrono_source(owner, id) != Some(cell)
+                }) {
+                    chrono[seat] = None;
+                }
+                let ext = Extensions {
+                    chrono: chrono[seat],
+                    ..extensions
+                };
                 let checks = Checks {
                     sim,
                     rules: &game.scene.runtime.resources.rules,
                     owner,
                 };
-                let mut view = view::observe(&checks, ack[seat]);
+                let view = view::observe_with(&checks, ack[seat], ext);
                 peak_contacts[seat] = peak_contacts[seat].max(view.enemies.len());
                 history[seat].rotate_right(1);
-                history[seat][0] = std::mem::take(&mut view.contacts);
-                let order = if modes[seat] == Mode::Stdio {
+                history[seat][0].clone_from(&view.contacts);
+                let mut strict = None;
+                let sent_before = orders_sent[seat];
+                let orders = if modes[seat] == Mode::Stdio {
                     write_view(output, seat, &view.tsv)?;
                     match read_reply(input, seat)? {
                         Reply::Order { seq, order } if seq > ack[seat] => {
                             ack[seat] = seq;
                             orders_sent[seat] += 1;
-                            order
+                            order.into_iter().collect()
                         }
-                        _ => None,
+                        Reply::Batch { seq, orders } if seq > ack[seat] => {
+                            let count = orders.len() as u64;
+                            ensure!(seq == ack[seat] + count, "invalid batch sequence");
+                            ack[seat] = seq;
+                            orders_sent[seat] += count;
+                            strict = Some(seq);
+                            orders
+                        }
+                        _ => Vec::new(),
                     }
                 } else {
                     let order = modes[seat].scripted_order(&view);
@@ -165,20 +194,33 @@ fn run_match(
                         orders_sent[seat] += 1;
                         ack[seat] += 1;
                     }
-                    order
+                    order.into_iter().collect()
                 };
-                // Today the protocol supplies zero or one order. Admission
-                // itself is per order, so a future batch can preserve bot order.
-                for order in order.into_iter() {
-                    if view.orders.contains(&order)
+                *orders_per_step[seat]
+                    .entry((orders_sent[seat] - sent_before) as usize)
+                    .or_default() += 1;
+                let start = commands.len();
+                let mut rejected = !batch_shape_valid(&orders, cfg.max_orders_per_step);
+                for order in orders {
+                    if !rejected
+                        && view.offers(&order)
                         && (!matches!(
                             order.kind.scope(),
                             actions::Scope::Target | actions::Scope::TransportTarget
                         ) || view.own.iter().any(|o| o.id == order.arg1)
                             || history[seat].iter().any(|ids| ids.contains(&order.arg1)))
-                        && let Some(command) = checks.validate(&order)
+                        && let Some(command) = checks.validate_with(&order, ext)
                     {
                         commands.push(CommandEnvelope::new(owner, frame + 1, command));
+                    } else {
+                        rejected = true;
+                    }
+                }
+                if rejected {
+                    commands.truncate(start);
+                    if let Some(seq) = strict {
+                        writeln!(output, "REJECT {seat} {seq}")?;
+                        output.flush()?;
                     }
                 }
             }
@@ -221,6 +263,33 @@ fn run_match(
                     && let Some(seat) = game.owners.iter().position(|&id| id == cmd.owner)
                 {
                     admitted[seat] += 1;
+                    if let Command::LaunchSuperWeapon {
+                        sw_type_id,
+                        target_rx,
+                        target_ry,
+                    } = cmd.payload
+                    {
+                        use vera20k_core::rules::superweapon_type::SuperWeaponKind;
+                        let sim = game.scene.sim();
+                        match game
+                            .scene
+                            .runtime
+                            .resources
+                            .rules
+                            .super_weapon(sim.resolve(sw_type_id))
+                            .map(|sw| sw.kind)
+                        {
+                            Some(SuperWeaponKind::ChronoSphere) => {
+                                let cell = (target_rx, target_ry);
+                                chrono[seat] = (sim
+                                    .arena_confirmed_chrono_source(cmd.owner, sw_type_id)
+                                    == Some(cell))
+                                .then_some((sw_type_id, cell));
+                            }
+                            Some(SuperWeaponKind::ChronoWarp) => chrono[seat] = None,
+                            _ => {}
+                        }
+                    }
                 }
             }
             for &(seat, id) in &deliveries {
@@ -297,11 +366,50 @@ fn run_match(
         reason,
         frames,
         orders_sent,
+        orders_per_step,
         state_hash,
         rules_hash: format!("{:016x}", log.header.rules_hash),
         map_hash: format!("{:016x}", game.scene.map.ini.content_hash()),
         native_ai_proof,
     })
+}
+
+fn batch_shape_valid(orders: &[actions::Order], limit: usize) -> bool {
+    let mut keys = HashSet::with_capacity(orders.len());
+    orders.len() <= limit && orders.iter().all(|order| keys.insert(order.key()))
+}
+
+#[cfg(test)]
+mod batch_tests {
+    use super::*;
+    use actions::{Kind, Order};
+    use vera20k_core::sim::production::ProductionCategory::Vehicle;
+
+    #[test]
+    fn actor_building_and_queue_keys_apply_across_kinds() {
+        let stop = Order::actor(Kind::Stop, 1, 0, 0);
+        let cells = [stop.clone(), Order::actor(Kind::GuardCell, 2, 17, 22)];
+        assert!(batch_shape_valid(&cells, 2));
+        assert!(!batch_shape_valid(&cells, 1));
+        assert!(!batch_shape_valid(
+            &[stop, Order::actor(Kind::Move, 1, 17, 22)],
+            128
+        ));
+        assert!(!batch_shape_valid(
+            &[
+                Order::product(Kind::Produce, "FV", Vehicle, (0, 0)),
+                Order::product(Kind::Cancel, "MTNK", Vehicle, (0, 0))
+            ],
+            128
+        ));
+        assert!(!batch_shape_valid(
+            &[
+                Order::actor(Kind::SetRally, 10, 2, 3),
+                Order::actor(Kind::Sell, 10, 0, 0)
+            ],
+            128
+        ));
+    }
 }
 
 const SEATS: [&str; 2] = ["p1", "p2"];

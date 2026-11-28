@@ -60,8 +60,9 @@ pub fn visible_contact(
         return None;
     }
     let relation = relation(sim, viewer, e.owner());
-    let neutral_tech =
-        e.category() == EntityCategory::Structure && ty.capturable && !ty.bridge_repair_hut;
+    let neutral_tech = e.category() == EntityCategory::Structure
+        && (ty.capturable || ty.can_be_occupied)
+        && !ty.bridge_repair_hut;
     if !matches!(relation, Relation::Enemy) && !(relation == Relation::Neutral && neutral_tech) {
         return None;
     }

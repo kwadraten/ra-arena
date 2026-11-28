@@ -365,6 +365,36 @@ impl Simulation {
                 .and_then(|bunker| bunker.bunker.occupant()),
             _ => cmd.megamission_actor(),
         };
+        // ARENA-PATCH(11): unlike native, a same-frame Arena order must not
+        // control a unit whose ownership changed earlier in that frame.
+        if self.arena_effect_rules
+            && ordinary_actor.is_some_and(|id| !self.arena_owns_command_actor(command_owner, id))
+        {
+            return false;
+        }
+        // ARENA-PATCH(11): Guard's object post must still be friendly;
+        // an earlier command may have changed its House this frame.
+        if self.arena_effect_rules
+            && let Command::Guard {
+                target: Some(combat::TargetKind::Entity(id)),
+                ..
+            } = cmd
+            && self
+                .interner
+                .get(command_owner)
+                .zip(self.entities().get(*id))
+                .is_none_or(|(issuer, target)| {
+                    !self.order_object_token_admits(*id)
+                        || !(issuer == target.owner()
+                            || self.house_alliances.is_allied(
+                                &self.interner,
+                                issuer,
+                                target.owner(),
+                            ))
+                })
+        {
+            return false;
+        }
         if !planned && let Some(actor) = ordinary_actor {
             self.planning_detach_actor(actor);
         }
@@ -452,6 +482,14 @@ impl Simulation {
                     let Ok(carrier) = u64::try_from(event.entity_id) else {
                         return false;
                     };
+                    // ARENA-PATCH(11): another order can replace a bomb in the same frame.
+                    if self.arena_effect_rules
+                        && self.interner.get(command_owner).is_none_or(|owner| {
+                            self.arena_detonate_record(owner, carrier).is_none()
+                        })
+                    {
+                        return false;
+                    }
                     return self.execute_detonate_event(
                         carrier,
                         rules,
@@ -820,15 +858,37 @@ impl Simulation {
                 rx,
                 ry,
                 producer_ids,
-            } => self.set_rally_point_for_producers(producer_ids, *rx, *ry, rules.ares()),
+            } => {
+                // ARENA-PATCH(11): recheck ownership at batch execution.
+                if self.arena_effect_rules
+                    && !producer_ids
+                        .iter()
+                        .all(|&id| self.arena_owns_command_actor(command_owner, id))
+                {
+                    return false;
+                }
+                self.set_rally_point_for_producers(producer_ids, *rx, *ry, rules.ares())
+            }
             Command::ArchiveObject {
                 entity_id,
                 target_id,
-            } => self.execute_archive_event(
-                *entity_id,
-                Some(combat::TargetKind::Entity(*target_id)),
-                rules.ares(),
-            ),
+            } => {
+                // ARENA-PATCH(11): do not archive a missing entity or write to a captured building.
+                if self.arena_effect_rules
+                    && (!self.arena_owns_command_actor(command_owner, *entity_id)
+                        || self
+                            .entities()
+                            .get(*target_id)
+                            .is_none_or(|e| !e.is_alive() || e.in_limbo()))
+                {
+                    return false;
+                }
+                self.execute_archive_event(
+                    *entity_id,
+                    Some(combat::TargetKind::Entity(*target_id)),
+                    rules.ares(),
+                )
+            }
             // Production events act on the event's own house (the
             // EventClass header's house id); the payload names no owner.
             Command::QueueProduction { type_id } => {
@@ -850,6 +910,13 @@ impl Simulation {
                 *category,
             ),
             Command::TogglePrimaryFactory { entity_id } => {
+                // ARENA-PATCH(11): PRIMARY has no native owner check.
+                if self.arena_effect_rules
+                    && (!self.arena_owns_command_actor(command_owner, *entity_id)
+                        || !production::can_select_factory_primary(self, rules, *entity_id))
+                {
+                    return false;
+                }
                 // Event17 4C718F resolves a Building, then6386E0 receives
                 // that pointer (NULL is a no-op). Only afterward4C71A7 tests
                 // +90. A failed cast must not detach an unrelated Foot plan.
@@ -1008,6 +1075,12 @@ impl Simulation {
             // Stuff flag, factory queue refresh, EVA line for a human house). The
             // dispatch has no owner check; only the VERA network gate above adds one.
             Command::SetBuildingOnLine { entity_id, on } => {
+                // ARENA-PATCH(11): power events may otherwise operate on a captured building.
+                if self.arena_effect_rules
+                    && !self.arena_owns_command_actor(command_owner, *entity_id)
+                {
+                    return false;
+                }
                 let Some(owner) = self.interner.get(command_owner) else {
                     return false;
                 };
@@ -1544,9 +1617,23 @@ impl Simulation {
                 else {
                     return false;
                 };
+                // ARENA-PATCH(11): both halves of the bunker link must still belong to the issuer.
+                if self.arena_effect_rules
+                    && (!self.arena_owns_command_actor(command_owner, *bunker_id)
+                        || !self.arena_owns_command_actor(command_owner, unit_id))
+                {
+                    return false;
+                }
                 crate::sim::deploy::issue_order(self, unit_id, rules, frame_effects)
             }
         }
+    }
+
+    // ARENA-PATCH(11): exact issuer ownership, independent of PlayerPtr/control grants.
+    fn arena_owns_command_actor(&self, owner: &str, id: u64) -> bool {
+        self.entities().get(id).is_some_and(|e| {
+            self.interner.get(owner) == Some(e.owner()) && e.is_alive() && !e.in_limbo()
+        })
     }
 
     fn apply_superweapon_command_for_house(

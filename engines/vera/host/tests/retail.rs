@@ -36,6 +36,576 @@ fn skirmish() -> MatchConfig {
 
 #[test]
 #[ignore = "requires retail YR assets (RA2_DIR)"]
+fn extended_movement_offers_and_batch_effects() {
+    use vera20k_core::sim::mission::MissionType;
+    let cfg = fixture();
+    let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+    let [owner, foe] = game.owners;
+    let (x, y) = game.starts[0];
+    let runtime = &mut game.scene.runtime;
+    let rules = &runtime.resources.rules;
+    let sim = &mut runtime.simulation;
+    let tank = sim
+        .spawn_object_at_height("MTNK", owner, x + 2, y + 1, 0, 0, rules)
+        .unwrap();
+    let guard = sim
+        .spawn_object_at_height("E1", owner, x + 1, y + 2, 0, 0, rules)
+        .unwrap();
+    let scatter = sim
+        .spawn_object_at_height("E1", owner, x - 5, y + 2, 0, 0, rules)
+        .unwrap();
+    let hostile = sim
+        .spawn_object_at_height("MTNK", foe, x + 3, y + 2, 0, 0, rules)
+        .unwrap();
+    let scout = sim
+        .spawn_object_at_height("MTNK", owner, x - 5, y, 0, 0, rules)
+        .unwrap();
+    let origin = (x + 2, y + 1);
+    let checks = Checks { sim, rules, owner };
+    let view = observe(&checks, 0);
+    let far = Checks::nearby_cells(sim.entities().get(scout).unwrap())
+        .find(|&(xx, yy)| {
+            origin.0.abs_diff(xx).max(origin.1.abs_diff(yy)) > 5
+                && checks
+                    .validate(&Order::actor(Kind::Move, tank, xx.into(), yy.into()))
+                    .is_some()
+        })
+        .expect("scout reveals a legal move over five cells away");
+    let mv = Order::actor(Kind::Move, tank, far.0.into(), far.1.into());
+    assert!(view.offers(&mv) && !view.orders.contains(&mv));
+    let (fx, fy) = game.starts[1];
+    assert!(
+        checks
+            .validate(&Order::actor(Kind::Move, tank, fx.into(), fy.into()))
+            .is_none()
+    );
+    assert!(
+        checks
+            .validate(&Order::actor(Kind::GuardTarget, guard, hostile, 0))
+            .is_none()
+    );
+    assert!(
+        checks
+            .validate(&Order::actor(Kind::GuardTarget, guard, tank, 0))
+            .is_some()
+    );
+    assert!(
+        matches!(checks.validate(&Order::actor(Kind::AttackMoveTarget, tank, hostile, 0)), Some(Command::AttackMove { target: Some(TargetKind::Entity(id)), .. }) if id == hostile)
+    );
+    let batch = [
+        mv,
+        Order::actor(Kind::Guard, guard, 0, 0),
+        Order::actor(Kind::Scatter, scatter, 0, 0),
+    ];
+    let batch = batch
+        .iter()
+        .map(|o| {
+            assert!(view.offers(o));
+            CommandEnvelope::new(owner, 1, checks.validate(o).unwrap())
+        })
+        .collect::<Vec<_>>();
+    let mut tick = runtime
+        .advance_frame(
+            &batch,
+            cfg.tick_ms,
+            TickLane::Ordinary,
+            &mut FrameEffects::empty(),
+        )
+        .unwrap();
+    let admitted = tick.take_admitted_commands();
+    assert!(matches!(
+        admitted.as_slice(),
+        [
+            CommandEnvelope {
+                payload: Command::Move { .. },
+                ..
+            },
+            CommandEnvelope {
+                payload: Command::Guard { .. },
+                ..
+            },
+            CommandEnvelope {
+                payload: Command::Scatter { .. },
+                ..
+            }
+        ]
+    ));
+    let sim = &runtime.simulation;
+    let guarded = sim.entities().get(guard).unwrap();
+    assert_eq!(
+        guarded.archive_target(),
+        Some(TargetKind::Cell(x + 1, y + 2))
+    );
+    assert!(matches!(
+        guarded.mission.effective().known(),
+        Some(MissionType::AreaGuard | MissionType::Guard)
+    ));
+    let checks = Checks {
+        sim,
+        rules: &runtime.resources.rules,
+        owner,
+    };
+    assert!(
+        sim.entities()
+            .get(tank)
+            .unwrap()
+            .navigation
+            .nav_com()
+            .is_some(),
+        "far move set a destination"
+    );
+    let stop = Order::actor(Kind::Stop, tank, 0, 0);
+    assert!(observe(&checks, 0).offers(&stop));
+    let order = CommandEnvelope::new(
+        owner,
+        sim.session().tick() + 1,
+        checks.validate(&stop).unwrap(),
+    );
+    runtime
+        .advance_frame(
+            &[order],
+            cfg.tick_ms,
+            TickLane::Ordinary,
+            &mut FrameEffects::empty(),
+        )
+        .unwrap();
+    // Native IDLE clears the destination immediately; the Move mission can
+    // retain its enum until its next AI dispatch.
+    assert!(
+        runtime
+            .simulation
+            .entities()
+            .get(tank)
+            .unwrap()
+            .navigation
+            .nav_com()
+            .is_none()
+    );
+    let mut scattered = false;
+    for _ in 0..60 {
+        let p = &runtime.simulation.entities().get(scatter).unwrap().position;
+        if (p.rx(), p.ry()) != (x - 5, y + 2) {
+            scattered = true;
+            break;
+        }
+        runtime
+            .advance_frame(
+                &[],
+                cfg.tick_ms,
+                TickLane::Ordinary,
+                &mut FrameEffects::empty(),
+            )
+            .unwrap();
+    }
+    assert!(scattered, "scatter moved the infantry to another cell");
+    println!(
+        "extended movement: far={far:?}, fog rejected, area guard set, stop cleared move, three same-frame envelopes admitted in order"
+    );
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn extended_factory_commands_change_archives_and_primary() {
+    use vera20k_core::sim::production;
+    let cfg = fixture();
+    let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+    let [owner, foe] = game.owners;
+    let (x, y) = game.starts[0];
+    let rt = &mut game.scene.runtime;
+    let rules = &rt.resources.rules;
+    let a = rt
+        .simulation
+        .spawn_object_at_height("GAWEAP", owner, x - 4, y + 1, 0, 0, rules)
+        .unwrap();
+    let b = rt
+        .simulation
+        .spawn_object_at_height("GAWEAP", owner, x + 1, y + 3, 0, 0, rules)
+        .unwrap();
+    let issue = |rt: &mut vera20k_core::sim::runtime::SimRuntime, order: Order| {
+        let checks = Checks {
+            sim: &rt.simulation,
+            rules: &rt.resources.rules,
+            owner,
+        };
+        assert!(observe(&checks, 0).offers(&order), "not offered {order:?}");
+        let cmd = CommandEnvelope::new(
+            owner,
+            checks.sim.session().tick() + 1,
+            checks.validate(&order).expect("valid fixture order"),
+        );
+        assert!(
+            Checks {
+                owner: foe,
+                ..checks
+            }
+            .validate(&order)
+            .is_none()
+        );
+        let mut tick = rt
+            .advance_frame(
+                &[cmd],
+                cfg.tick_ms,
+                TickLane::Ordinary,
+                &mut FrameEffects::empty(),
+            )
+            .unwrap();
+        assert_eq!(tick.take_admitted_commands().len(), 1);
+    };
+    let rally = Order::actor(Kind::SetRally, a, (x - 1).into(), y.into());
+    issue(rt, rally);
+    assert!(matches!(
+        rt.simulation.entities().get(a).unwrap().archive_target(),
+        Some(TargetKind::Cell(..))
+    ));
+    let find_nonprimary = |rt: &vera20k_core::sim::runtime::SimRuntime| {
+        [a, b]
+            .into_iter()
+            .find(|&id| {
+                production::can_select_factory_primary(&rt.simulation, &rt.resources.rules, id)
+            })
+            .unwrap()
+    };
+    let f = find_nonprimary(rt);
+    issue(rt, Order::actor(Kind::PrimaryFactory, f, 0, 0));
+    assert!(!production::can_select_factory_primary(
+        &rt.simulation,
+        &rt.resources.rules,
+        f
+    ));
+    let other = find_nonprimary(rt);
+    assert_ne!(other, f);
+    issue(rt, Order::actor(Kind::PrimaryFactory, other, 0, 0));
+    assert!(production::can_select_factory_primary(
+        &rt.simulation,
+        &rt.resources.rules,
+        f
+    ));
+    println!("factory effects: archive cell set and primary switched {f} → {other}");
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn extended_building_entries_and_c4() {
+    use vera20k_core::sim::{runtime::SimRuntime, world::Simulation};
+    let cfg = fixture();
+    let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+    let [owner, foe] = game.owners;
+    let (x, y) = game.starts[0];
+    let rt = &mut game.scene.runtime;
+    let rules = &rt.resources.rules;
+    let sim = &mut rt.simulation;
+    let garrison = sim
+        .spawn_object_at_height("CASTL03", "Neutral", x - 5, y, 0, 0, rules)
+        .unwrap();
+    let gi = sim
+        .spawn_object_at_height("E1", owner, x - 5, y - 1, 0, 0, rules)
+        .unwrap();
+    let reactor = sim
+        .spawn_object_at_height("NATBNK", owner, x + 1, y + 3, 0, 0, rules)
+        .unwrap();
+    let tank = sim
+        .spawn_object_at_height("MTNK", owner, x + 1, y + 2, 0, 0, rules)
+        .unwrap();
+    let tanya = sim
+        .spawn_object_at_height("TANY", owner, x + 4, y, 0, 0, rules)
+        .unwrap();
+    let target = sim
+        .spawn_object_at_height("NAPOWR", foe, x + 5, y + 1, 0, 0, rules)
+        .unwrap();
+    let issue = |rt: &mut SimRuntime, kind, actor, target| {
+        let checks = Checks {
+            sim: &rt.simulation,
+            rules: &rt.resources.rules,
+            owner,
+        };
+        let order = Order::actor(kind, actor, target, 0);
+        assert!(observe(&checks, 0).offers(&order), "missing {order:?}");
+        let cmd = CommandEnvelope::new(
+            owner,
+            checks.sim.session().tick() + 1,
+            checks
+                .validate(&order)
+                .unwrap_or_else(|| panic!("illegal {order:?}")),
+        );
+        rt.advance_frame(
+            &[cmd],
+            cfg.tick_ms,
+            TickLane::Ordinary,
+            &mut FrameEffects::empty(),
+        )
+        .unwrap();
+    };
+    let until = |rt: &mut SimRuntime, what, effect: &dyn Fn(&Simulation) -> bool| {
+        for _ in 0..900 {
+            if effect(&rt.simulation) {
+                println!("{what} at {}", rt.simulation.session().tick());
+                return;
+            }
+            rt.advance_frame(
+                &[],
+                cfg.tick_ms,
+                TickLane::Ordinary,
+                &mut FrameEffects::empty(),
+            )
+            .unwrap();
+        }
+        assert!(effect(&rt.simulation), "no effect: {what}");
+    };
+    issue(rt, Kind::Garrison, gi, garrison);
+    until(rt, "GI occupied building", &|s| {
+        !s.entities()
+            .get(garrison)
+            .unwrap()
+            .passenger_role()
+            .occupants()
+            .is_empty()
+    });
+    issue(rt, Kind::Enter, tank, reactor);
+    until(rt, "tank entered bunker", &|s| {
+        s.entities().get(reactor).unwrap().bunker.occupant() == Some(tank)
+    });
+    issue(rt, Kind::Unload, reactor, 0);
+    until(rt, "tank ejected", &|s| {
+        s.entities()
+            .get(reactor)
+            .unwrap()
+            .bunker
+            .occupant()
+            .is_none()
+    });
+    issue(rt, Kind::PlantC4, tanya, target);
+    until(rt, "C4 destroyed building", &|s| {
+        s.entities().get(target).is_none_or(|b| !b.is_alive())
+    });
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn extended_simple_and_deploy_fire_units() {
+    let cfg = fixture();
+    let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+    let [owner, _] = game.owners;
+    let (x, y) = game.starts[0];
+    let rt = &mut game.scene.runtime;
+    let rules = &rt.resources.rules;
+    let sim = &mut rt.simulation;
+    let siege = sim
+        .spawn_object_at_height("SCHP", owner, x - 3, y + 1, 0, 0, rules)
+        .unwrap();
+    let drone = sim
+        .spawn_object_at_height("CAOS", owner, x + 2, y + 1, 0, 0, rules)
+        .unwrap();
+    let checks = Checks { sim, rules, owner };
+    let view = observe(&checks, 0);
+    let mut batch = Vec::new();
+    for actor in [siege, drone] {
+        let order = Order::actor(Kind::Deploy, actor, 0, 0);
+        assert!(view.offers(&order));
+        let cmd = checks.validate(&order).unwrap();
+        assert!(matches!(cmd, Command::DeployMcv { entity_id } if entity_id == actor));
+        batch.push(CommandEnvelope::new(owner, 1, cmd));
+    }
+    rt.advance_frame(
+        &batch,
+        cfg.tick_ms,
+        TickLane::Ordinary,
+        &mut FrameEffects::empty(),
+    )
+    .unwrap();
+    let mut drone_unload = false;
+    for _ in 0..200 {
+        let sim = &rt.simulation;
+        drone_unload |= sim
+            .entities()
+            .get(drone)
+            .unwrap()
+            .mission
+            .effective()
+            .known()
+            == Some(vera20k_core::sim::mission::MissionType::Unload);
+        if drone_unload && sim.entities().get(siege).unwrap().is_fully_deployed() {
+            println!(
+                "simple deploy switched Siege Chopper mode; Chaos Drone entered its deploy-fire mission"
+            );
+            return;
+        }
+        rt.advance_frame(
+            &[],
+            cfg.tick_ms,
+            TickLane::Ordinary,
+            &mut FrameEffects::empty(),
+        )
+        .unwrap();
+    }
+    panic!("expected siege deployed and drone unload; drone unload={drone_unload}");
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn extended_owned_wall_sale() {
+    let cfg = fixture();
+    let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+    let [owner, foe] = game.owners;
+    let (x, y) = game.starts[0];
+    let rt = &mut game.scene.runtime;
+    let rules = &rt.resources.rules;
+    let sim = &mut rt.simulation;
+    let cell = (x + 2, y + 1);
+    sim.spawn_object_with_map_overlays("GAWALL", owner, cell.0, cell.1, 0, rules)
+        .unwrap();
+    let wall = sim.overlay_grid().unwrap().cell(cell.0, cell.1);
+    assert_eq!(wall.wall_owner, Some(owner));
+    assert!(wall.overlay_id.is_some());
+    let order = Order::actor(Kind::SellWall, 0, cell.0.into(), cell.1.into());
+    let checks = Checks { owner, rules, sim };
+    assert!(observe(&checks, 0).offers(&order));
+    assert!(
+        Checks {
+            owner: foe,
+            ..checks
+        }
+        .validate(&order)
+        .is_none()
+    );
+    let command = CommandEnvelope::new(owner, 1, checks.validate(&order).unwrap());
+    rt.advance_frame(
+        &[command],
+        cfg.tick_ms,
+        TickLane::Ordinary,
+        &mut FrameEffects::empty(),
+    )
+    .unwrap();
+    assert!(
+        rt.simulation
+            .overlay_grid()
+            .unwrap()
+            .cell(cell.0, cell.1)
+            .overlay_id
+            .is_none()
+    );
+    println!("owned wall sold at {cell:?}");
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn extended_stock_chronosphere_transaction() {
+    use ra_arena_vera::{actions::Extensions, view::observe_with};
+    use vera20k_core::{
+        assets::asset_manager::{AssetManager, MediaArchiveMode},
+        sim::runtime::SimRuntime,
+    };
+    let retail = game_dir(None).unwrap();
+    let mut cfg = fixture();
+    let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL).unwrap();
+    let path = std::env::temp_dir().join(format!("arena-p5b-sw-{}.map", std::process::id()));
+    let mut map = assets.resolve_ref(&cfg.map).unwrap().bytes.to_vec();
+    // Test-only rules: short recharge, independent of the user's game files.
+    map.extend(b"\r\n[GACSPH]\r\nPower=0\r\n[ChronoSphereSpecial]\r\nRechargeTime=0.01\r\n");
+    fs::write(&path, map).unwrap();
+    cfg.map = path.to_str().unwrap().to_owned();
+    cfg.superweapons = true;
+    let game = launch(&retail, &cfg);
+    fs::remove_file(&path).unwrap();
+    let mut game = game.unwrap();
+    let [owner, _] = game.owners;
+    let (x, y) = game.starts[0];
+    let rt = &mut game.scene.runtime;
+    let rules = &rt.resources.rules;
+    let sim = &mut rt.simulation;
+    for (ty, dx, dy) in [("GACSPH", -4i16, 2i16), ("GAPOWR", 3, 2)] {
+        sim.spawn_object_at_height(
+            ty,
+            owner,
+            x.checked_add_signed(dx).unwrap(),
+            y.checked_add_signed(dy).unwrap(),
+            0,
+            0,
+            rules,
+        )
+        .unwrap_or_else(|| panic!("fixture could not spawn {ty}"));
+    }
+    let tank = sim
+        .spawn_object_at_height("MTNK", owner, x, y + 3, 0, 0, rules)
+        .unwrap();
+    let step = |rt: &mut SimRuntime, commands: &[CommandEnvelope]| {
+        rt.advance_frame(
+            commands,
+            cfg.tick_ms,
+            TickLane::Ordinary,
+            &mut FrameEffects::empty(),
+        )
+        .unwrap()
+    };
+    let ext = Extensions {
+        superweapons: true,
+        ..Extensions::default()
+    };
+    for _ in 0..150 {
+        step(rt, &[]);
+    }
+    let issue = |rt: &mut SimRuntime, code: &str, cell: (u16, u16), ext| {
+        let checks = Checks {
+            sim: &rt.simulation,
+            rules: &rt.resources.rules,
+            owner,
+        };
+        let mut order = Order::actor(Kind::SuperWeapon, 0, cell.0.into(), cell.1.into());
+        order.superweapon = Some(code.into());
+        assert!(
+            observe_with(&checks, 0, ext).offers(&order),
+            "missing {code}; offers={:?}",
+            checks.superweapon_options(ext)
+        );
+        let command = checks
+            .validate_with(&order, ext)
+            .unwrap_or_else(|| panic!("invalid {code} at {cell:?}"));
+        let issued = CommandEnvelope::new(owner, checks.sim.session().tick() + 1, command);
+        let mut tick = step(rt, &[issued]);
+        assert_eq!(
+            tick.take_admitted_commands().len(),
+            1,
+            "engine refused {code}"
+        );
+        println!(
+            "{code} admitted at frame {}",
+            rt.simulation.session().tick()
+        );
+    };
+    let source = (x, y + 3);
+    issue(rt, "ChronoSphereSpecial", source, ext);
+    let source_id = rt.simulation.interner().get("ChronoSphereSpecial").unwrap();
+    assert_eq!(
+        rt.simulation
+            .arena_confirmed_chrono_source(owner, source_id),
+        Some(source)
+    );
+    issue(
+        rt,
+        "ChronoWarpSpecial",
+        (x + 3, y + 2),
+        Extensions {
+            chrono: Some((source_id, source)),
+            ..ext
+        },
+    );
+    assert_eq!(
+        rt.simulation
+            .arena_confirmed_chrono_source(owner, source_id),
+        None
+    );
+    for _ in 0..180 {
+        step(rt, &[]);
+    }
+    let p = &rt.simulation.entities().get(tank).unwrap().position;
+    assert_ne!(
+        (p.rx(), p.ry()),
+        source,
+        "stock Chronosphere moved its source tank"
+    );
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
 fn arena_queries_are_mirrored_and_do_not_change_frame_zero() {
     let retail = game_dir(None).unwrap();
     let mut game = launch(&retail, &fixture()).unwrap();
@@ -707,10 +1277,10 @@ fn seat_visibility_and_stdio_ack() {
     assert_eq!(result.orders_sent, [1, 0]);
     assert_eq!(result.status, "timeout");
     let tsv = String::from_utf8(output).unwrap();
-    assert!(tsv.starts_with("VIEW 0\nVR1\t0\tplaying\t0\nv\t5\n"));
+    assert!(tsv.starts_with("VIEW 0\nVR1\t0\tplaying\t0\nv\t6\n"));
     assert!(tsv.contains("VIEW 0\nVR1\t1\tplaying\t7\n"));
     assert!(tsv.contains("VIEW 1\nVR1\t1\tplaying\t0\n"));
-    assert!(tsv.ends_with("VIEW 1\nVR1\t2\tdraw\t0\nv\t5\nEND\n"));
+    assert!(tsv.ends_with("VIEW 1\nVR1\t2\tdraw\t0\nv\t6\nEND\n"));
     let replay = ReplayLog::load(&file.0).unwrap();
     assert!(replay.ticks.iter().all(|tick| tick.commands.is_empty()));
 }

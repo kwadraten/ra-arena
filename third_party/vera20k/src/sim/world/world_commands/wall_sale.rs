@@ -126,6 +126,10 @@ impl Simulation {
         let (Some(overlay_id), Some(wall_owner)) = (cell.overlay_id, cell.wall_owner) else {
             return false;
         };
+        // ARENA-PATCH(11): wall ownership must still match the issuer at execution.
+        if self.arena_effect_rules && self.interner.get(command_owner) != Some(wall_owner) {
+            return false;
+        }
         let Some(owner_house) = self.houses.get(&wall_owner) else {
             return false;
         };

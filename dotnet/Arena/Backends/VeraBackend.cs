@@ -58,6 +58,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             manifest["mapSha256"] = Assets.FileHash(_mapSnapshot);
         }
         manifest["tickMs"] = TickMs;
+        manifest["maxOrdersPerStep"] = cfg.MaxOrdersPerStep;
         manifest["hostPace"] = mode == "spectate" || timing == "realtime" ? "realtime" : "unpaced";
         manifest["decisionDeadlineMs"] = timing == "realtime" ? cfg.IntervalFrames * TickMs : null;
     }
@@ -80,8 +81,12 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             ["unitCount"] = cfg.UnitCount,
             ["startingCredits"] = cfg.StartingCredits,
             ["superweapons"] = cfg.FullGame && cfg.Superweapons,
+            ["allowPowerToggle"] = cfg.AllowPowerToggle,
+            ["allowSetArchive"] = cfg.AllowSetArchive,
+            ["allowPaidSuperweapons"] = cfg.AllowPaidSuperweapons,
             ["tickMs"] = TickMs,
             ["intervalFrames"] = cfg.IntervalFrames,
+            ["maxOrdersPerStep"] = cfg.MaxOrdersPerStep,
             ["maxFrames"] = cfg.MaxFrames,
             ["seats"] = round.Bots.Select((bot, i) => new { name = bot, side = (i == 1 ? cfg.NativeAiSide : null) ?? cfg.Side,
                 color = i, startWaypoint = round.Waypoint(cfg, i) }).ToArray(),
@@ -179,6 +184,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         var end = new Phase?[seats];
         var errors = new string?[seats];
         int seat = 0, tick = 0;
+        int? previousBatchSeat = null;
         bool first = true;
         while (true)
         {
@@ -188,7 +194,13 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             try
             {
                 string header = await lines.LineAsync(4096, readTimeout.Token);
-                if (header.StartsWith("RESULT ", StringComparison.Ordinal))
+                if (previousBatchSeat is { } rejected && header == $"REJECT {rejected} {metrics.Sent[rejected]}")
+                {
+                    errors[rejected] = "invalid_action";
+                    return metrics.Wrap(Tournament.BotForfeit(errors)!, tick + (seat == 0 ? 0 : 1));
+                }
+                previousBatchSeat = null;
+                 if (header.StartsWith("RESULT ", StringComparison.Ordinal))
                 {
                     var (result, proof) = ParseResult(header[7..], end, metrics, cfg, seat);
                     if (await bots.DrainAsync(ct) is { } lateFault) result = lateFault;
@@ -227,11 +239,20 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 errors[seat] = decision.Error;
                 if (seat == seats - 1 && Tournament.BotForfeit(errors) is { } fault) return metrics.Wrap(fault, tick + 1);
                 string reply = $"WAIT {seat}";
-                if (decision.Order is { } order)
+                metrics.RecordStep(seat, decision.Orders.Length);
+                if (decision.Orders.Length != 0)
                 {
-                    metrics.Record(seat, order);
-                    reply = FormattableString.Invariant($"ORDER {seat} {metrics.Sent[seat]}\t{order.Kind}\t{order.Subject}\t{order.Arg1}\t{order.Arg2}");
-                    if (order.Type is not null) reply += $"\t{order.Type}\t{order.Category}";
+                    var fields = decision.Orders.Select(order =>
+                    {
+                        metrics.Record(seat, order);
+                        var text = FormattableString.Invariant($"{order.Kind}\t{order.Subject}\t{order.Arg1}\t{order.Arg2}");
+                        if (order.Type is not null) text += $"\t{order.Type}";
+                        if (order.Category is not null) text += $"\t{order.Category}";
+                        return text;
+                    }).ToArray();
+                    if (view.SdkVersion == 6) previousBatchSeat = seat;
+                    reply = FormattableString.Invariant($"{(view.SdkVersion == 6 ? "BATCH" : "ORDER")} {seat} {metrics.Sent[seat]}\t") +
+                        string.Join("\t\t", fields);
                 }
                 await stdin.WriteLineAsync(reply.AsMemory(), ct);
                 await stdin.FlushAsync(ct);
@@ -248,7 +269,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     }
 
     private sealed record HostResult(string? Status, string? Winner, string? Reason, int Frames, int[]? OrdersSent,
-        string? StateHash, string? RulesHash, string? MapHash, NativeAiProof? NativeAiProof);
+        string? StateHash, string? RulesHash, string? MapHash, NativeAiProof? NativeAiProof,
+        Dictionary<int, int>[]? OrdersPerStep);
 
     private static (Outcome, NativeAiProof?) ParseResult(string json, Phase?[] end, RoundMetrics metrics, ArenaConfig cfg, int seat)
     {
@@ -267,6 +289,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (cfg.Skirmish ? result.NativeAiProof is not { NonPassiveHouses: 2, Human: false, Difficulty: "hard", CommandDriven: false }
                          : result.NativeAiProof is not null)
             throw new InvalidDataException("Invalid VERA RESULT native Brutal AI proof");
+        if (result.OrdersPerStep is { } histogram && !metrics.MatchesHistogram(histogram))
+            throw new InvalidDataException("VERA RESULT orders-per-step histogram mismatch");
         metrics.StateHash = result.StateHash;
         metrics.MapHash = result.MapHash;
         metrics.RulesHash = result.RulesHash;

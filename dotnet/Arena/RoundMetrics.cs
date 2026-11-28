@@ -9,6 +9,7 @@ internal sealed class RoundMetrics
     public string? MapHash { get; set; }
     private readonly Dictionary<int, (int, int)>[] _prior = [new(), new()];
     private readonly Dictionary<string, int>[] _orders = [new(), new()];
+    private readonly Dictionary<int, int>[] _steps = [new(), new()];
     private readonly HashSet<string>[] _buildings = [new(), new()], _units = [new(), new()];
     private readonly int[] _terrain = [0, 0], _production = [0, 0], _enemies = [0, 0];
     private readonly bool[] _moved = [false, false], _economy = [false, false];
@@ -34,10 +35,16 @@ internal sealed class RoundMetrics
         _orders[seat][order.Kind] = _orders[seat].GetValueOrDefault(order.Kind) + 1;
     }
 
+    public void RecordStep(int seat, int count) => _steps[seat][count] = _steps[seat].GetValueOrDefault(count) + 1;
+
+    public bool MatchesHistogram(Dictionary<int, int>[] histogram) => histogram.Length == _steps.Length &&
+        _steps.Select((counts, seat) => histogram[seat] is { } observed && counts.Count == observed.Count &&
+            counts.All(entry => observed.GetValueOrDefault(entry.Key) == entry.Value)).All(match => match);
+
     public RoundObservation Wrap(Outcome result, int decisions, bool nativeBrutal = false) =>
         new(result, decisions, Frames, Sent, _moved, _economy, _terrain, _orders,
             _buildings.Select(Sorted).ToArray(), _units.Select(Sorted).ToArray(), _production, _enemies,
-            nativeBrutal, StateHash, RulesHash, MapHash);
+            nativeBrutal, StateHash, RulesHash, MapHash, OrdersPerStep: _steps);
 
     private static string[] Sorted(HashSet<string> values) => values.Order(StringComparer.Ordinal).ToArray();
 }

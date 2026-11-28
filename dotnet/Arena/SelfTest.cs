@@ -226,6 +226,7 @@ internal static class SelfTest
             var opening = await CheckIronAsync();
             await BotPackagingTest.RunAsync(tests, [.. opening, bot, sdk, special], Require);
             await CheckVeraProtocolAsync(tests);
+            await CheckMultiAsync(tests, bot);
             string unoffered = Path.Combine(tests, "unoffered.lua");
             File.WriteAllText(unoffered, "return function(api) return 'hidden-target' end");
             using (var worker = await BotSession.StartAsync(unoffered, 256, CancellationToken.None))
@@ -244,6 +245,54 @@ internal static class SelfTest
             Directory.Delete(tests, recursive: true);
         }
         Console.WriteLine("Self-test passed: YR1 and VR1 views/visibility, CLI, timing, game directory, seats, scheduling, results, Lua workers and fake VERA host.");
+    }
+
+    private static async Task CheckMultiAsync(string directory, BotView yr)
+    {
+        const string header = "VR1\t0\tplaying\t0\nv\t6\n";
+        const string actors = "o\t31\t10\t10\tvehicle\tMTNK\t100\t100\nu\t31\t10\t10\n" +
+            "o\t32\t11\t10\tinfantry\tE1\t100\t100\nu\t32\t11\t10\n";
+        const string caps = "c\t31\tmove,move_target,guard,stop\nc\t32\tscatter\n";
+        var vr = Parse(header + actors + caps + "w\tNukeSpecial\tcell\nw\tNoTarget\tnone\n")
+            .Filter(2, [10, 10], new(), maxOrdersPerStep: 3);
+        Require(vr.Units[0].Capabilities!.Contains("move") && vr.MaxOrdersPerStep == 3 && yr.MaxOrdersPerStep == 1,
+            "VR1 v6 actor capabilities and backend decision limits");
+        Require(NativeView.ResolveRequest(vr, "r:2:move:31:15:15") is null &&
+                NativeView.ResolveRequest(vr, "r:1:move:u1:15:15") is null &&
+                NativeView.ResolveRequest(vr, "r:2:move_target:u1:e99") is null &&
+                NativeView.ResolveRequest(vr, "r:2:move:u1:511:15") is { X: 511 },
+            "parameterized requests accept current aliases and defer exact cell visibility to host");
+        Reject(header.Replace("v\t6", "v\t5") + actors + caps);
+        Reject(header + actors + caps + "c\t31\tstop\n");
+        Reject(header + actors + "c\t99\tstop\n");
+        Reject(header + actors + "c\t31\tprimary_factory\n");
+
+        string path = Path.Combine(directory, "multi.lua");
+        File.WriteAllText(path, """
+            return function(api)
+              assert(api.limits().maxOrdersPerStep == 3 and api.limits().maxCellCoordinate == 511)
+              assert(api.units()[1].capabilities[1] == 'move')
+              return {api.order('move', 'u1', {x=25,y=25}), api.order('scatter', 'u2'),
+                      api.order('superweapon', api.superweapons()[2].type)}
+            end
+            """);
+        using (var worker = await BotSession.StartAsync(path, 256, CancellationToken.None))
+            Require((await worker.DecideOrdersAsync(vr, 1000, CancellationToken.None)) is
+                ["r:2:move:u1:25:25", "r:2:scatter:u2", "r:2:superweapon:NoTarget"], "Lua batch order and request shapes");
+        foreach (var expression in new[] { "{api.order('stop','u1'),api.order('move','u1',{x=12,y=9})}",
+                     "{[1]=api.order('stop','u1'),[3]=api.order('scatter','u2')}", "{'not-an-id'}",
+                     "{'wait'}", "{'r:2:move_target:u1:e999'}" })
+        {
+            File.WriteAllText(path, $"return function(api) return {expression} end");
+            using var worker = await BotSession.StartAsync(path, 256, CancellationToken.None);
+            await RejectBot(worker, vr, 1000, $"invalid Lua batch: {expression}");
+        }
+        File.WriteAllText(path, "return function(api) assert(api.limits().maxOrdersPerStep == 1); return {api.actions()[2].id, api.actions()[2].id} end");
+        using (var worker = await BotSession.StartAsync(path, 256, CancellationToken.None))
+            await RejectBot(worker, yr, 1000, "YR forfeits above one order");
+        File.WriteAllText(path, "return function() return {} end");
+        using (var worker = await BotSession.StartAsync(path, 256, CancellationToken.None))
+            Require((await worker.DecideOrdersAsync(yr, 1000, CancellationToken.None)).Length == 0, "empty array waits");
     }
 
     private static void CheckVeraViewAndOptions()

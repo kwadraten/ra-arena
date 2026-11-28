@@ -4,9 +4,10 @@ namespace RaArena;
 
 internal static class BotProtocol
 {
-    public const int Version = 1;
+    public const int Version = 2;
     public const int ObservationBytes = 1024 * 1024;
     public const int ReplyBytes = 4096;
+    public const int ReplyBytesV2 = 16 * 1024;
     public static readonly UTF8Encoding Utf8 = new(false, true);
 
     public static bool IsCategory(string? value) => value is "runtime_error" or "timeout" or "cpu_limit"

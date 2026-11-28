@@ -25,7 +25,9 @@
 | 7 | `src/app/{frame,diagnostics/state,loading/transitions}.rs`；`src/app/match_runtime/sim_tick.rs`；`src/app/presentation/{building_anim,sidebar_render}.rs`；`src/app/presentation/render/{mod,build_instances}.rs`；`src/ui/sidebar/power_bar_anim.rs` | 用回放帧和 tick_ms 驱动脚本画面；隔离音频、影片及桌面时钟；余额、电力和雷达使用稳定投影，表现 RNG 不碰模拟 | 可：时钟注入；部分：导演式稳定投影 |
 | 8 | `src/sim/world/{mod,world_orders}.rs`: `ArenaAction`, `ControlProjection`, `Simulation::arena_action_for` | 显式发令房屋重用 core 点击查询，隔离临时 CellClass Dummy，不改变 PlayerPtr 或哈希 | 部分：通用只读动作查询 |
 | 8 | `src/sim/vision/mod.rs`: `FogState::arena_cell_has_hostile_gap` | 联系人不使用受本方视野影响的 gap 渲染状态，只读查询实际敌方覆盖 | 部分：通用只读迷雾查询 |
+| 8 | `src/sim/world/world_orders.rs`、`src/app/input/commands.rs` | P5b：公开按席查询、机场无线电接纳、炸弹记录、超时空源确认；共用力场对象判定 | 部分：通用只读动作查询 |
 | 10 | `src/sim/production/{mod,factory}.rs`: `FactoryView::pause_reason` | 只读返回手动、自动、缺钱或完成 | 可：通用暂停原因 |
+| 11 | `src/sim/world/world_commands.rs`、`src/sim/world/world_commands/wall_sale.rs` | Arena 批量执行时重查普通指令执行者、对象警戒、集结点、主工厂、断电、存档目标、碉堡、围墙和炸弹的当前归属 | 否：比赛规则 |
 
 ## 完整文件清单
 
@@ -67,6 +69,8 @@
 - `src/sim/vision/mod.rs`
 - `src/sim/world/mod.rs`
 - `src/sim/world/sim_construction.rs`
+- `src/sim/world/world_commands.rs`
+- `src/sim/world/world_commands/wall_sale.rs`
 - `src/sim/world/world_hash.rs`
 - `src/sim/world/world_orders.rs`
 - `src/ui/sidebar/power_bar_anim.rs`

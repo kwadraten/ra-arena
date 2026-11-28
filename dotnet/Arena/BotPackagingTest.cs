@@ -106,6 +106,9 @@ internal static class BotPackagingTest
         await ExpectFaultAsync(Fixture("version"), "protocol_error", null, require);
         await ExpectFaultAsync(Fixture("size"), "protocol_error", observations[0], require);
         await ExpectFaultAsync(Fixture("future"), "protocol_error", observations[0], require);
+        require((await TraceAsync(Fixture("v2-empty"), observations)).All(id => id == "wait"), "executable v2 actionIds activated");
+        await ExpectFaultAsync(Fixture("v2-both"), "protocol_error", observations[0], require);
+        await ExpectFaultAsync(Fixture("v2-over"), "invalid_action", observations[0], require);
         await ExpectFaultAsync(Fixture("stale"), "invalid_action", observations[0], require);
         await ExpectFaultAsync(Fixture("exit"), "crashed", observations[0], require);
         await ExpectFaultAsync(Fixture("error"), "runtime_error", observations[0], require);
@@ -124,7 +127,8 @@ internal static class BotPackagingTest
     internal static async Task<int> RunFixtureAsync(string scenario)
     {
         if (await Console.In.ReadLineAsync() != "BOOT") return 2;
-        Console.WriteLine(scenario == "version" ? "{\"type\":\"ready\",\"protocolVersion\":0}" : "{\"type\":\"ready\",\"protocolVersion\":1}");
+        Console.WriteLine(JsonSerializer.Serialize(new { type = "ready", protocolVersion = scenario == "version" ? 0 :
+            scenario.StartsWith("v2-", StringComparison.Ordinal) ? 2 : 1 }));
         while (await Console.In.ReadLineAsync() is { } line)
         {
             using var observation = JsonDocument.Parse(line);
@@ -135,6 +139,9 @@ internal static class BotPackagingTest
                 case "timeout": await Task.Delay(Timeout.Infinite); break;
                 case "size": Console.Write(new string('x', 8192)); Console.Out.Flush(); await Task.Delay(Timeout.Infinite); break;
                 case "future": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionIds":["wait"]}"""); break;
+                case "v2-empty": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionIds":[]}"""); break;
+                case "v2-both": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionIds":[],"actionId":null}"""); break;
+                case "v2-over": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionIds":["x","y"]}"""); break;
                 case "error":
                     Console.Error.WriteLine("CLASSIFIED_STDERR: private.lua:17");
                     Console.WriteLine("""{"type":"error","message":"CLASSIFIED_RUNTIME: private.lua:17"}""");

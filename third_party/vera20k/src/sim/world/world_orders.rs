@@ -366,10 +366,7 @@ impl Simulation {
         rules: &RuleSet,
     ) -> Option<ArenaAction> {
         use combat::{TargetKind, combat_weapon, fire_error::FireError};
-        let control = ControlProjection {
-            arena_house: Some(house),
-            ..ControlProjection::for_native_view(&self.session, &self.houses)
-        };
+        let control = self.arena_control_projection(house);
         let actor = self.entities().get(actor_id)?;
         let kind = self.entity_object_type(actor, rules)?;
         if actor.owner() != house
@@ -1637,6 +1634,87 @@ impl Simulation {
         stranded
             || (object.speed_type != SpeedType::Hover
                 && crate::sim::movement::air_movement::current_fly_height(entity, terrain) != 0)
+    }
+
+    // ARENA-PATCH(8): reuse read-only input queries for either Arena seat.
+    pub fn arena_control_projection(&self, house: InternedId) -> ControlProjection<'_> {
+        ControlProjection {
+            arena_house: Some(house),
+            ..ControlProjection::for_native_view(&self.session, &self.houses)
+        }
+    }
+
+    // ARENA-PATCH(8): Foot4D75F4 stamps the bomb's House, not the carrier's.
+    pub fn arena_detonate_record(
+        &self,
+        owner: InternedId,
+        carrier: u64,
+    ) -> Option<crate::sim::command::CommandRecord> {
+        (self.entities().get(carrier)?.bomb.as_ref()?.house() == owner)
+            .then(|| self.encode_detonate_record(carrier))?
+    }
+
+    // ARENA-PATCH(8): SuperWeaponType6CEF80's Force Shield object gate.
+    pub fn force_shield_accepts_object(&self, viewer: InternedId, id: u64) -> bool {
+        self.entities().get(id).is_some_and(|target| {
+            target.category() == EntityCategory::Structure
+                && crate::map::houses::is_allied_with(
+                    self.house_alliances().as_map(),
+                    self.resolve(target.owner()),
+                    self.resolve(viewer),
+                )
+        })
+    }
+
+    // ARENA-PATCH(8): project a cell click onto the building under that cell.
+    pub fn arena_force_shield_cell(&self, viewer: InternedId, (x, y): (u16, u16)) -> bool {
+        self.occupancy()
+            .first_category_on_layer(
+                x,
+                y,
+                crate::sim::movement::locomotor::MovementLayer::Ground,
+                EntityCategory::Structure,
+                self.entities(),
+            )
+            .is_some_and(|id| self.force_shield_accepts_object(viewer, id))
+    }
+
+    // ARENA-PATCH(8): Chronosphere 6CC3B9 retains the source on this exact
+    // Super instance. The placement animation is also retired when the
+    // pending click is consumed or the owning instance is reset.
+    pub fn arena_confirmed_chrono_source(
+        &self,
+        owner: InternedId,
+        source: InternedId,
+    ) -> Option<(u16, u16)> {
+        let instance = self.super_weapons().get(&owner)?.get(&source)?;
+        (instance.is_active() && !instance.is_suspended() && instance.placement_anim().is_some())
+            .then(|| instance.chrono_cell())
+    }
+
+    // ARENA-PATCH(8): explicit return-to-dock orders use the native radio
+    // CAN_LOAD query, including pad availability. Stock Aircraft's depot
+    // cursor row does not cover its normal airfield (Aircraft417E16).
+    pub fn arena_aircraft_can_return(&self, actor: u64, dock: u64, rules: &RuleSet) -> bool {
+        self.entities()
+            .get(actor)
+            .zip(self.entities().get(dock))
+            .is_some_and(|(aircraft, building)| {
+                aircraft.category() == EntityCategory::Aircraft
+                    && building.category() == EntityCategory::Structure
+                    && aircraft.owner() == building.owner()
+                    && self
+                        .entity_object_type(aircraft, rules)
+                        .zip(self.entity_object_type(building, rules))
+                        .is_some_and(|(air, pad)| {
+                            air.dock
+                                .iter()
+                                .any(|kind| kind.eq_ignore_ascii_case(&pad.id))
+                        })
+                    && building.seldom.radio_contacts.has_free_or(actor)
+                    && crate::sim::radio::receive::can_load_query(self, dock, actor, rules)
+                        == crate::sim::radio::RadioResponse::Roger
+            })
     }
 
     pub fn control_projection(&self) -> ControlProjection<'_> {

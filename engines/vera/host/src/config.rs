@@ -6,6 +6,12 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
+pub const MAX_ORDERS_PER_STEP: usize = 128;
+
+fn max_orders_per_step() -> usize {
+    MAX_ORDERS_PER_STEP
+}
+
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct SeatConfig {
@@ -32,11 +38,19 @@ pub struct MatchConfig {
     pub short_game: Option<bool>,
     #[serde(default)]
     pub superweapons: bool,
+    #[serde(default)]
+    pub allow_power_toggle: bool,
+    #[serde(default)]
+    pub allow_set_archive: bool,
+    #[serde(default)]
+    pub allow_paid_superweapons: bool,
     #[serde(default = "tick_ms")]
     pub tick_ms: u32,
     #[serde(default = "interval_frames")]
     pub interval_frames: u64,
     pub max_frames: u64,
+    #[serde(default = "max_orders_per_step")]
+    pub max_orders_per_step: usize,
     pub game_speed: Option<i32>,
     pub mcv_redeploy: Option<bool>,
     pub fog_of_war: Option<bool>,
@@ -95,6 +109,10 @@ impl MatchConfig {
     }
 
     pub fn validate(&self) -> Result<()> {
+        ensure!(
+            (1..=MAX_ORDERS_PER_STEP).contains(&self.max_orders_per_step),
+            "maxOrdersPerStep out of range"
+        );
         ensure!(!self.map.trim().is_empty(), "map is required");
         ensure!(
             self.hz().is_some(),

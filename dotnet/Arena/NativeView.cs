@@ -11,17 +11,19 @@ internal sealed record NativeUnit(int Id, int X, int Y, string? Category = null,
 internal sealed record Economy(int Credits, int PowerOutput, int PowerDrain);
 internal sealed record SkirmishProof(int Opponents, int Hard);
 internal sealed record TerrainCell(int X, int Y, int Kind);
+internal sealed record BotSuperWeapon(string Type, string Target);
 internal sealed record Production(string Category, string Type, int Progress, string State, int Queued);
 internal sealed record NativeEnemy(int Id, int X, int Y, string Category, string Type, int Health);
 internal sealed record NativeOrder(string Kind, int Subject, int Arg1, int Arg2,
                                   string? Type = null, string? Category = null);
 internal sealed record BotUnit(string Id, int X, int Y, string? Category,
-                               string? Type, int? Health, string? Mode = null);
+                                string? Type, int? Health, string? Mode = null, string[]? Capabilities = null);
 internal sealed record BotAction(string Id, string Kind, string? Unit = null, int? X = null, int? Y = null,
                                  string? Type = null, string? Category = null, string? Target = null);
 internal sealed record BotView(int Tick, int Frame, int[] Rally, BotUnit[] Units, Economy? Economy,
                                BotUnit[] Buildings, TerrainCell[] Terrain, BotUnit[] Enemies,
-                               BotAction[] Actions, Production[] Production, BotUnit[] NeutralBuildings);
+                                BotAction[] Actions, Production[] Production, BotUnit[] NeutralBuildings,
+                                int MaxOrdersPerStep = 1, BotSuperWeapon[]? Superweapons = null);
 
 // A newly visible object gets a fresh alias after it disappears. Bot memory
 // may keep its last public observation but cannot track anything in the fog.
@@ -54,7 +56,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                                   NativeUnit[] Units, Economy? Economy, TerrainCell[] Terrain,
                                   NativeOrder[] Orders, NativeEnemy[] Enemies,
                                    Production[] Production, int SdkVersion, NativeEnemy[] NeutralBuildings,
-                                   SkirmishProof? Skirmish)
+                                    SkirmishProof? Skirmish, Dictionary<int, string[]>? Capabilities = null,
+                                    BotSuperWeapon[]? Superweapons = null)
 {
     private const int FileCap = 500_000;
 
@@ -90,8 +93,11 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         bool vera = head[0] == "VR1";
         if (requireVera is { } required && required != vera)
             throw new InvalidDataException("Snapshot header does not match the engine backend");
-        if (vera && (bytes.Contains((byte)'\r') || rows.Length < 3 || rows[1] != "v\t5"))
-            throw new InvalidDataException("VERA snapshots require LF and a v5 version line");
+        if (vera && (bytes.Contains((byte)'\r') || rows.Length < 3 || rows[1] is not ("v\t5" or "v\t6")))
+            throw new InvalidDataException("VERA snapshots require LF and a supported version line");
+        int sdk = vera ? rows[1][2] - '0' : 0;
+        var capabilities = new Dictionary<int, string[]>();
+        var superweapons = new Dictionary<string, BotSuperWeapon>(StringComparer.Ordinal);
         Phase phase = phaseRaw switch
         {
             "not_ready" => Phase.NotReady,
@@ -112,7 +118,6 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         var uniqueOrders = new HashSet<NativeOrder>();
         Economy? economy = null;
         SkirmishProof? skirmish = null;
-        int sdk = vera ? 5 : 0;
         foreach (string row in rows[(vera ? 2 : 1)..^1])
         {
             if (phase != Phase.Playing)
@@ -181,11 +186,25 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 }
                 case ["a", ..]:
                 {
-                    var order = ParseOrder(fields, vera);
+                    var order = ParseOrder(fields, vera, sdk);
                     if (uniqueOrders.Add(order)) orders.Add(order);
                     else if (vera) throw new InvalidDataException("Duplicate VERA action");
                     break;
                 }
+                case ["c", var id, var raw] when sdk == 6:
+                {
+                    string[] kinds = raw.Split(',');
+                    if (kinds.Length > 17 || kinds.Any(k => ParameterShape(k) is null) ||
+                        kinds.Distinct().Count() != kinds.Length || capabilities.Count >= 1024 ||
+                        !capabilities.TryAdd(Natural(id), kinds))
+                        throw new InvalidDataException("Invalid parameterized action capability");
+                    break;
+                }
+                case ["w", var code, "cell" or "none"] when sdk == 6:
+                    if (!TypeToken(code) || code.Contains(':') || superweapons.Count >= 128 ||
+                        !superweapons.TryAdd(code, new(code, fields[2])))
+                        throw new InvalidDataException("Invalid superweapon capability");
+                    break;
                 default:
                     // Unknown bridge fields are never forwarded, even accidentally.
                     throw new InvalidDataException("Unknown or malformed native snapshot field");
@@ -233,6 +252,9 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             detailed.TryGetValue(id, out var own) && land.ContainsKey((own.X, own.Y));
         bool OwnBuilding(int id) => detailed.TryGetValue(id, out var b) && b.Category == "building";
         bool EnemyBuilding(int id) => enemy.TryGetValue(id, out var b) && b.Category == "building";
+        foreach (var (actor, kinds) in capabilities)
+            if (kinds.Any(k => k is "set_rally" or "primary_factory" or "power_toggle" or "set_archive" ? !OwnBuilding(actor) : !controllable.ContainsKey(actor)))
+                throw new InvalidDataException("Unauthorized capability actor");
         foreach (var order in orders)
         {
             int actor = order.Subject, target = order.Arg1;
@@ -252,7 +274,9 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     (!vera || detailed[target].Hp < detailed[target].MaxHp),
                 "board" => actor != target && controllable.ContainsKey(actor) && controllable.ContainsKey(target)
                     && detailed[target].Category is "vehicle" or "naval" or "aircraft",
-                "unload" => controllable.ContainsKey(actor) && detailed[actor].Category is "vehicle" or "naval" or "aircraft",
+                "unload" => sdk == 6 && OwnBuilding(actor) || controllable.ContainsKey(actor) && detailed[actor].Category is "vehicle" or "naval" or "aircraft",
+                "sell_wall" => land.ContainsKey((order.Arg1, order.Arg2)),
+                "detonate" => TargetSight(target),
                 "repair_vehicle" => actor != target && controllable.ContainsKey(actor)
                     && detailed[actor].Mode == "repair" && detailed.TryGetValue(target, out var damaged)
                     && damaged.Category is "vehicle" or "naval" && damaged.Hp < damaged.MaxHp,
@@ -273,7 +297,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         }
         orders.RemoveAll(o => IsObjectAction(o.Kind) && !detailed.ContainsKey(o.Arg1) && !provedIds.Contains(o.Arg1));
         return new(Natural(frameRaw), phase, Natural(ackRaw), detailed.Values.ToArray(), economy,
-                    land.Values.ToArray(), orders.ToArray(), proved, production.ToArray(), sdk, provedNeutral, skirmish);
+                     land.Values.ToArray(), orders.ToArray(), proved, production.ToArray(), sdk, provedNeutral, skirmish,
+                     capabilities, sdk == 6 ? superweapons.Values.ToArray() : null);
     }
 
     private static string[] Fields(string row) => row.TrimEnd('\r').Split('\t');
@@ -285,9 +310,61 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         value.All(c => c is >= '!' and <= '~');
     private static bool IsObjectAction(string kind) => kind is
         "attack" or "force_attack_target" or "capture" or "engineer_repair" or "infiltrate" or "disguise"
-        or "board" or "repair_vehicle";
+         or "board" or "repair_vehicle" or "detonate";
 
-    private static NativeOrder ParseOrder(string[] fields, bool vera)
+    internal static string? ParameterShape(string kind) => kind switch
+    {
+        "stop" or "scatter" or "guard" or "primary_factory" or "power_toggle" => "self",
+        "move" or "attack_move" or "guard_cell" or "set_rally" => "cell",
+        "move_target" or "attack_move_target" or "guard_target" or "enter" or "garrison" or "plant_c4" or "recycle" or "set_archive" => "object",
+        _ => null,
+    };
+
+    // Request tokens carry only public aliases. Resolve against this exact view,
+    // never the seat's historical alias map; actual cell legality belongs to core.
+    internal static BotAction? ResolveRequest(BotView view, string token)
+    {
+        if (token.Length > 96) return null;
+        string[] f = token.Split(':');
+        if (f.Length < 4 || f[0] != "r" || f[1] != view.Tick.ToString(CultureInfo.InvariantCulture)) return null;
+        string kind = f[2], actor = f[3];
+        bool Cell(string n, out int value) => int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out value) && value is >= 0 and <= 511;
+        if (kind == "superweapon")
+        {
+            var sw = view.Superweapons?.FirstOrDefault(w => w.Type == actor);
+            if (sw?.Target == "none" && f.Length == 4) return new(token, kind, Type: actor);
+            if (sw?.Target == "cell" && f.Length == 6 && Cell(f[4], out int x) && Cell(f[5], out int y))
+                return new(token, kind, X: x, Y: y, Type: actor);
+            return null;
+        }
+        var own = view.Units.Concat(view.Buildings).FirstOrDefault(u => u.Id == actor);
+        if (own?.Capabilities?.Contains(kind) != true) return null;
+        return ParameterShape(kind) switch
+        {
+            "self" when f.Length == 4 => new(token, kind, actor),
+            "cell" when f.Length == 6 && Cell(f[4], out int x) && Cell(f[5], out int y) => new(token, kind, actor, x, y),
+            "object" when f.Length == 5 && f[4] != actor && TargetAllowed(f[4]) => new(token, kind, actor, Target: f[4]),
+            _ => null,
+        };
+
+        bool TargetAllowed(string alias)
+        {
+            var friendly = view.Units.Concat(view.Buildings).FirstOrDefault(u => u.Id == alias);
+            var enemy = view.Enemies.FirstOrDefault(u => u.Id == alias);
+            var neutral = view.NeutralBuildings.FirstOrDefault(u => u.Id == alias);
+            return kind switch
+            {
+                "guard_target" => friendly is not null,
+                "enter" or "recycle" => friendly?.Category == "building",
+                "attack_move_target" => enemy is not null,
+                "plant_c4" => enemy?.Category == "building",
+                "garrison" => (friendly ?? neutral)?.Category == "building",
+                _ => (friendly ?? enemy ?? neutral) is not null,
+            };
+        }
+    }
+
+    private static NativeOrder ParseOrder(string[] fields, bool vera, int sdk)
     {
         if (fields.Length is < 5 or > 7)
             throw new InvalidDataException("Invalid native action length");
@@ -306,6 +383,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 "place" => subject == 0 && a <= 511 && b <= 511 && (a != 0 || b != 0) && fields.Length == 7 &&
                     category is "building" or "defense",
                 "move" or "attack_move" or "harvest" or "force_attack" => subject > 0 && a <= 511 && b <= 511 && fields.Length == 5,
+                "sell_wall" => sdk == 6 && subject == 0 && a <= 511 && b <= 511 && fields.Length == 5,
+                "detonate" => sdk == 6 && subject == 0 && a > 0 && b == 0 && fields.Length == 5,
                 _ when IsObjectAction(kind) => subject > 0 && a > 0 && subject != a && b == 0 && fields.Length == 5,
                 "deploy" or "unload" or "repair" or "sell" => subject > 0 && a == 0 && b == 0 && fields.Length == 5,
                 _ => false,
@@ -334,7 +413,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 throw new InvalidDataException("Invalid native cell action");
             return new(kind, subject, a, b, type, category ?? (kind == "place" ? "building" : null));
         }
-        if ((IsObjectAction(kind) && a > 0 && b == 0 && fields.Length == 5) ||
+        if ((kind != "detonate" && IsObjectAction(kind) && a > 0 && b == 0 && fields.Length == 5) ||
             (kind is "deploy" or "unload" or "repair" or "sell") && a == 0 && b == 0)
             return new(kind, subject, a, b, type, category);
         throw new InvalidDataException("Unknown or malformed native action");
@@ -356,7 +435,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         return number;
     }
 
-    public BotView Filter(int tick, int[] rally, Dictionary<int, string> seatAliases, EnemyAliases? enemyAliases = null)
+    public BotView Filter(int tick, int[] rally, Dictionary<int, string> seatAliases, EnemyAliases? enemyAliases = null,
+        int maxOrdersPerStep = 1)
     {
         if (Phase != Phase.Playing)
             throw new InvalidOperationException("Cannot export a non-playing view to a bot");
@@ -371,7 +451,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             int? health = unit.Hp is { } hp && unit.MaxHp is { } max
                 ? (int)Math.Clamp(((long)hp * 20 + max / 2) / max, 0, 20) * 5
                 : null;
-            var obj = new BotUnit(alias, unit.X, unit.Y, unit.Category, unit.Code, health, unit.Mode);
+            var obj = new BotUnit(alias, unit.X, unit.Y, unit.Category, unit.Code, health, unit.Mode, Capabilities?.GetValueOrDefault(unit.Id));
             ownById.Add(unit.Id, obj);
             (unit.Category == "building" ? buildingViews : unitViews).Add(obj);
         }
@@ -383,7 +463,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         var contacts = Enemies.Concat(NeutralBuildings).ToDictionary(e => e.Id, ProjectContact);
         BotAction[] actions = [new("wait", "wait"), .. Orders.Select(Project)];
         return new(tick, Frame, rally, unitViews.ToArray(), Economy, buildingViews.ToArray(),
-                    Terrain, visible, actions, Production, neutral);
+                     Terrain, visible, actions, Production, neutral, SdkVersion == 6 ? maxOrdersPerStep : 1, Superweapons);
 
         BotAction Project(NativeOrder o, int i)
         {
@@ -392,11 +472,12 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             {
                 "produce" or "hold" or "resume" or "cancel" => new(id, o.Kind, Type: o.Type, Category: o.Category),
                 "place" => new(id, o.Kind, X: o.Arg1, Y: o.Arg2, Type: o.Type, Category: o.Category),
+                "sell_wall" => new(id, o.Kind, X: o.Arg1, Y: o.Arg2),
                 _ when IsObjectAction(o.Kind) => TargetAction(id, o),
                 "deploy" or "unload" or "repair" or "sell" =>
                     new(id, o.Kind, seatAliases[o.Subject],
-                        Type: o.Type ?? (SdkVersion == 5 ? ownById[o.Subject].Type : null),
-                        Category: o.Category ?? (SdkVersion == 5 ? ownById[o.Subject].Category : null)),
+                         Type: o.Type ?? (SdkVersion >= 5 ? ownById[o.Subject].Type : null),
+                         Category: o.Category ?? (SdkVersion >= 5 ? ownById[o.Subject].Category : null)),
                 _ => new(id, o.Kind, seatAliases[o.Subject], o.Arg1, o.Arg2),
             };
         }
@@ -404,7 +485,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         {
             var target = ownById.GetValueOrDefault(order.Arg1) ?? contacts[order.Arg1];
             return new(id, order.Kind == "force_attack_target" ? "force_attack" : order.Kind,
-                seatAliases[order.Subject], target.X, target.Y, Target: target.Id);
+                 order.Subject == 0 ? null : seatAliases[order.Subject], target.X, target.Y, Target: target.Id);
         }
     }
 

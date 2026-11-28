@@ -11,7 +11,7 @@
 | 移动 | `move` | `Move` cmd:1570 | ✅ | ✅ | — |
 | 攻击（含心控、超时空、附着、吸取、鲍里斯空袭等特殊攻击） | `attack` | `Attack` cmd:1583 | ✅ | ✅ | — |
 | 攻击移动（地格） | `attack_move` | `AttackMove` cmd:1591 | ✅ | ✅ | — |
-| 部署基地车 / 步兵架设 | `deploy` | `DeployMcv` / `ToggleInfantryDeploy` | ✅ | ✅（部分） | P5b 补 SimpleDeployer、车辆 DeployFire |
+| 部署基地车 / 步兵及车辆架设 | `deploy` | `DeployMcv` / `ToggleInfantryDeploy` | ✅ | 已接入 SimpleDeployer、车辆 DeployFire | P5b |
 | 生产 / 取消 / 放置 | `produce` `cancel` `place` | `QueueProduction` / `CancelProductionByType` / `PlaceReadyBuilding` | ✅ | ✅ | — |
 | 采矿 | `harvest` | `MegaMission Harvest` | ✅ | P5 | P5 |
 | 对地强攻 | `force_attack` | `ForceAttackCell` cmd:1688 | ✅ | P5 | P5 |
@@ -24,25 +24,25 @@
 | 维修建筑（扳手） | `repair` | `ToggleRepair` cmd:1639 | ✅ | P5 | P5 |
 | 出售建筑 | `sell` | `SellBuilding` cmd:1637 | ✅ | P5 | P5（必验收） |
 | 暂停 / 恢复生产 | `hold` / `resume` | `SuspendProduction` / `QueueProduction` | ✅ | P5 | P5 |
-| 停止 | `stop` | `Stop` cmd:1580 | ❌ | ❌ | **P5b-1** |
-| 警戒 / 区域警戒 | `guard` | `Guard` cmd:1598 | ❌ | ❌ | **P5b-1** |
-| 散开 | `scatter` | `Scatter` cmd:1708 | ❌ | ❌ | **P5b-1** |
-| 设置集结点 | `set_rally` | `SetRally` cmd:1610 | ❌ | ❌ | **P5b-1** |
-| 进入建筑（机场返航补弹、维修厂、坦克碉堡、生化反应堆、地道） | `enter` | `MegaMission Enter` | ❌ | ❌ | **P5b-1** |
-| 步兵驻军 | `garrison` | `CaptureBuilding`（Capture 任务） | ❌ | ❌ | **P5b-1** |
-| C4 爆破（谭雅、海豹、心灵突击队） | `plant_c4` | `PlantC4` cmd:1663 | ❌ | ❌ | **P5b-1** |
-| 超级武器施放（核弹、天气、铁幕、力场、心灵控制器、基因突变器、空降、侦察机等） | `superweapon` | `LaunchSuperWeapon` cmd:1668 | ❌ | ❌ | **P5b-1** |
-| 超时空传送（两步选择源和目标） | `superweapon`（两段） | 两次 `LaunchSuperWeapon` | ❌ | ❌ | **P5b-1** |
-| 出售围墙 | `sell_wall` | `SellWallAtCell` cmd:1695 | ❌ | ❌ | **P5b-1** |
-| 切换主工厂 | `primary_factory` | `TogglePrimaryFactory` cmd:1713 | ❌ | ❌ | **P5b-1** |
-| 移动到对象 / 攻击移动到对象 | `move` / `attack_move`（带 target） | `MoveToObject` cmd:1578 / `AttackMove{target}` | ❌ | ❌ | **P5b-1** |
-| 引爆伊文炸弹 | `detonate` | `SynchronizedRecord(Detonate)` | ❌ | ❌ | P5b-2 |
-| 送入粉碎机回收 | `recycle` | `MegaMission Eaten` | ❌ | ❌ | P5b-2 |
-| 建筑断电 / 通电 | `power_toggle` | `SetBuildingOnLine` cmd:1778 | ❌ | ❌ | P5b-2（原版 UI 无此操作，仅 Ares；按规则开关决定是否开放） |
-| 非工厂建筑指定集结对象 | `set_archive` | `ArchiveObject` cmd:1786 | ❌ | ❌ | P5b-2 |
-| 坦克碉堡弹出 | `unload`（复用） | `DeployMcv`/Unload | ❌ | ❌ | P5b-2 |
-| 付费两段超武（Ares `SW.Funds`） | `superweapon` | `Begin/Complete/CancelPaidSuperWeapon` | ❌ | ❌ | P5b-2（Ares 关闭时不提供） |
-| 计划模式（排队路径点） | `plan` | `PlanningRecord` cmd:1561 | ❌ | ❌ | P5b-2 |
+| 停止 | `stop` | `Stop` cmd:1580 | ❌ | 已接入 | **P5b-1** |
+| 警戒 / 区域警戒 | `guard` | `Guard` cmd:1598 | ❌ | 已接入 | **P5b-1** |
+| 散开 | `scatter` | `Scatter` cmd:1708 | ❌ | 已接入 | **P5b-1** |
+| 设置集结点 | `set_rally` | `SetRally` cmd:1610 | ❌ | 已接入 | **P5b-1** |
+| 进入建筑（机场返航补弹、维修厂、坦克碉堡、生化反应堆） | `enter` | `MegaMission Enter` | ❌ | 已接入，逐类型效果待验 | **P5b-1** |
+| 步兵驻军 | `garrison` | `CaptureBuilding`（Capture 任务） | ❌ | 已接入 | **P5b-1** |
+| C4 爆破（谭雅、海豹、心灵突击队） | `plant_c4` | `PlantC4` cmd:1663 | ❌ | 已接入 | **P5b-1** |
+| 超级武器施放（核弹、天气、铁幕、力场、心灵控制器、基因突变器、空降、侦察机等） | `superweapon` | `LaunchSuperWeapon` cmd:1668 | ❌ | 已接入，逐类型效果待验 | **P5b-1** |
+| 超时空传送（两步选择源和目标） | `superweapon`（两段） | 两次 `LaunchSuperWeapon` | ❌ | Stock 零售两步及传送效果通过 | **P5b-1** |
+| 出售围墙 | `sell_wall` | `SellWallAtCell` cmd:1695 | ❌ | 已接入 | **P5b-1** |
+| 切换主工厂 | `primary_factory` | `TogglePrimaryFactory` cmd:1713 | ❌ | 已接入 | **P5b-1** |
+| 移动到对象 / 攻击移动到对象 | `move` / `attack_move`（带 target） | `MoveToObject` 或引擎选择的地格 / `AttackMove{target}` | ❌ | 已接入 | **P5b-1** |
+| 引爆伊文炸弹 | `detonate` | `SynchronizedRecord(Detonate)` | ❌ | 已接入，沿用规则的可引爆条件 | P5b-2 |
+| 送入粉碎机回收 | `recycle` | `MegaMission Eaten` | ❌ | 已接入 | P5b-2 |
+| 建筑断电 / 通电 | `power_toggle` | `SetBuildingOnLine` cmd:1778 | ❌ | 默认关闭，需 Ares | P5b-2 |
+| 非工厂建筑指定集结对象 | `set_archive` | `ArchiveObject` cmd:1786 | ❌ | 默认关闭 | P5b-2 |
+| 坦克碉堡弹出 | `unload`（复用） | `EjectBunker` → `Deploy`/Unload | ❌ | 已接入 | P5b-2 |
+| 付费超武（Ares） | `superweapon` | 单段 `LaunchSuperWeapon`；双段 `Begin/CompletePaidSuperWeapon` | ❌ | 默认关闭，需 Ares；实机待验 | P5b-2 |
+| 计划模式（排队路径点） | — | — | ❌ | ❌ | 两端均不提供 |
 
 ## 不开放的操作
 
@@ -75,6 +75,6 @@
 
 ## 两个后端的差异
 
-- 原版后端的部署和卸载走真实的原生光标，覆盖所有原版可部署单位。VERA 目前只覆盖 `DeploysInto` 和步兵架设，P5b 补齐。
-- VERA 支持而原版桥不支持的：停止、警戒、散开、集结点、主工厂、出售围墙、超武、计划模式等。
+- 原版后端的部署和卸载走原生光标。VERA 的 SimpleDeployer（Siege Chopper）和车辆 DeployFire（Chaos Drone）已做零售效果测试；其他部署型号不据此推定已通过。见 [P5b 验收状态](vera-p5b-validation.md)。
+- VERA 支持而原版桥不支持的：停止、警戒、散开、集结点、主工厂、出售围墙、超武等。计划模式两端都不提供。
 - **已决定（用户）：原版后端也要相应补齐**（P5c）。目标是两个后端提供同一套 SDK 动作和每步 128 条指令；确实无法在原版引擎上实现的动作，须在本文件中逐项说明原因，并让该动作在原版后端上明确「不提供」，而不是静默失败。

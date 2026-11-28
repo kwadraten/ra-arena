@@ -21,10 +21,14 @@ internal sealed record ArenaConfig
     public int UnitCount { get => _unitCount ?? (FullGame ? 0 : 4); init => _unitCount = value; }
     public int StartingCredits { get; init; } = 10000;
     public bool Superweapons { get; init; }
+    public bool AllowPowerToggle { get; init; }
+    public bool AllowSetArchive { get; init; }
+    public bool AllowPaidSuperweapons { get; init; }
     public int GameSpeed { get; init; } = 3;
     public int BotMs { get; init; } = 400;
     public int WorkerMemoryMb { get; init; } = 256;
     public int IntervalFrames { get; init; } = 16;
+    public int MaxOrdersPerStep { get; init; } = 128;
     public int LoadSeconds { get; init; } = 45;
     public int MatchSeconds { get; init; } = 90;
     public int MaxFrames { get; init; } = 4500;
@@ -108,6 +112,7 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         Check(cfg.BotMs, 25, 2_000, "botMs");
         Check(cfg.WorkerMemoryMb, 96, 512, "workerMemoryMb");
         Check(cfg.IntervalFrames, 1, 120, "intervalFrames");
+        Check(cfg.MaxOrdersPerStep, 1, 128, "maxOrdersPerStep");
         Check(cfg.LoadSeconds, 3, 300, "loadSeconds");
         Check(cfg.MatchSeconds, 5, 3600, "matchSeconds");
         Check(cfg.MaxFrames, 30, 160_000, "maxFrames");

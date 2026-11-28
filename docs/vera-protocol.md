@@ -1,4 +1,4 @@
-# VERA 无头主机协议（VR1 v5）
+# VERA 无头主机协议（VR1 v6）
 
 `ra-arena-vera` 是链接 vendored VERA20K core 的无头裁判。它在一个进程里推进两个独立的人类规则席位，或者一个人类规则席位与一个引擎内置 Hard AI。主机不启动 Lua；该协议只用于**受信编排器**与主机之间，不是 Lua 接口；不要把主机 stdio 或原始对象 ID 直接交给 bot。
 
@@ -49,19 +49,19 @@ stdout 只用于协议，诊断和用时在 stderr。主机从帧 0 开始，在
 ```text
 VIEW 0
 VR1	0	playing	0
-v	5
+v	6
 ...
 END
 ```
 
-控制器回复 `WAIT <seat>` 或 `ORDER <seat> <seq>\t<kind>\t<subject>\t<arg1>\t<arg2>[\t<type>\t<category>]`。后一种格式以一个空格分隔头部三项，后续使用制表符分隔，参数须与该视图内单条 `a` 行逐字段匹配。例如：
+控制器回复 `WAIT <seat>`、兼容单条 `ORDER <seat> <seq>\t<body>` 或 v6 `BATCH <seat> <seq>\t<body>[\t\t<body>…]`。每条 body 为 `<kind>\t<subject>\t<arg1>\t<arg2>[\t<type>[\t<category>]]`，对应单条 `a` 或通过下述本步能力校验。`BATCH` 序号等于上一 `ack` 加本批条数。同一批各条按次序放入同一模拟帧；工程器与主机均检查整个批次，每对象、生产类别、墙格或本席超武通道至多一次。发现重复、超限或本步未提供／不合法的请求时，整批不入队，主机先回应 `REJECT <seat> <seq>`，编排器判弃权。已入队命令若因先前命令改变状态而被引擎拒绝，不判违规。`maxOrdersPerStep` 默认 128，可配置 1–128。
 
 ```text
 ORDER 0 1	produce	0	0	0	GAPOWR	building
 WAIT 1
 ```
 
-视图使用 ASCII TSV 和 LF；回复接受 LF 或 CRLF，整行不超过 512 字节。`seq` 为本席单调递增的正整数，`ack` 初始为 0，最后确认的序号出现在本席的下一视图。合法头部上的新序号即使动作无效、未广播或重查失败也会确认；过期序号不执行，且不会回退确认值。不匹配的席位、非法头部或管道 EOF 是协议错误。确认只表示读到请求，不表示引擎接纳或完成。
+视图使用 ASCII TSV 和 LF；回复接受 LF 或 CRLF，整行不超过 16,384 字节（含换行）。`seq` 为本席单调递增的正整数，`ack` 初始为 0，最后确认的序号出现在本席的下一视图。旧 `ORDER` 保留拒绝时静默确认的行为；过期序号不执行、不回退确认值。不匹配的席位、非法头部或管道 EOF 是协议错误。确认只表示读到请求，不表示引擎接纳或完成。`RESULT.ordersPerStep` 是按席记录的提交条数直方图（`0` 包含等待；不含内置 AI 决策及自动出厂）。
 
 对局结束时每个 stdio 席位再收到一个无玩家状态的 `win`、`loss` 或 `draw` 视图，不需要回复。超时的末视图为 `draw`，但须以随后 `RESULT` 判定为**超时**而非计分平局。遭遇战只发 `VIEW 0`，只接受 0 号席的 `WAIT`/`ORDER`，胜者 `p2` 指内置 AI。`not_ready` 是保留表头阶段，当前不主动发送。
 
@@ -73,14 +73,14 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 
 遭遇战的 `ordersSent[1]` 固定为 0；原生 AI 在模拟内部决策，回放从同一开局配置重新计算，不注入 AI 命令。`RESULT.nativeAiProof` 为 `{"nonPassiveHouses":2,"human":false,"difficulty":"hard","commandDriven":false}`。主机从开局及终局的模拟中核对 P2 房屋与非被动房屋数，不使用配置作证明。双外置席局不返回该字段。证明不出现在 `VIEW`；编排器验证后在 `results.jsonl` 和 manifest 的 `skirmishProofs` 记入 `nativeBrutalVerified`。
 
-## v5 视图行
+## v6 视图行
 
 下表的空格表示制表符。`id` 是稳定引擎实体 ID，直接传输，**正 int32**；不截断也不回绕，不可表示的对象不广播亦不提供动作。帧、`ack` 和非坐标数字参数均限非负 int32；`x`、`y` 限 0–511；`type` 是 1–23 个可打印非空格 ASCII 字符，大小写必须与广播一致。
 
 | 行 | 字段与约束 |
 | --- | --- |
 | `VR1 frame phase ack` | `phase` 为 `playing`、`win`、`loss`、`draw`、`not_ready` |
-| `v 5` | 唯一版本行；非 `playing` 表头之后只带此行 |
+| `v 6` | 唯一版本行；非 `playing` 表头之后只带此行。新编排器的解析器还接受旧 `v 5` 视图，只使用单条 `ORDER` 且不提供参数化请求；正式运行应使用配套的新主机，旧主机可能拒绝新增配置键 |
 | `u id x y` | 可接单的本方移动对象；同一 ID 一定有相应 `o` |
 | `o id x y category type hp maxHp [repair]` | 本方对象，精确正整数 HP 和满 HP；仅载有己方工程师的 IFV 带 `repair` 后缀 |
 | `p credits powerOutput powerDrain` | 三个有符号 int32；本席资金、发电及用电 |
@@ -89,6 +89,8 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 | `e id x y category type health` | 敌方可辨认对象，`health` 以 5% 向下取整；锚格必有 `t` 证明 |
 | `n id x y building type health` | 当前可见的中立可占领建筑（不含修桥小屋），血量与锚格同 `e` |
 | `a kind subject arg1 arg2 [type category]` | 每条动作仅引用本席输出的对象；详见下表 |
+| `c actor kind[,kind…]` | 每个本方对象至多一行；按种类授权参数化请求，不枚举对象／格子组合 |
+| `w type cell\|none` | 可用超武规则 ID 及目标形式，每席最多 128 项。该类型不引用实体 |
 
 对象 `category`：`building` / `infantry` / `vehicle` / `aircraft` / `naval`。生产类别另有 `defense`。无旧桥 `s` 行；无数字 RTTI 或类型下标。.NET 区分 `VR1`/`v 5` 和兼容后端的 `YR1`，只向 Lua 传投影后的敌我别名和量化本方血条。
 
@@ -117,6 +119,10 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 | `place` | `0 x y type category` | `PlaceReadyBuilding`，类型必须等于已完成的类别队列头 |
 | 自动出厂 | 无协议行 | `PlaceProducedMobile`（主机每帧尝试交付两席完成的移动单位） |
 
-每个提交重新检查本方归属、目标、视野和合法性。主机按席保留最近两代已广播联系人，但记忆不会使旧动作或消失的目标可用。移动、采矿和格子强攻候选使用单位周围半径 5/3/1 的八方向格；有建筑部署形态的车辆移动时额外检查 3×3 边界。摆放不是全量枚举，队列头、邻接、当前视野、地基及地形必须同时通过。两席使用同一只读 core 查询，不更换 PlayerPtr；它裁决单个 Arena 对象，不模拟 UI 多选、光标图形或未公开的键鼠动作。地图与规则由受信编排者提供。
+参数化请求的 body：`stop`、`scatter`、`guard`、`primary_factory`、`power_toggle` 使用 `actor 0 0`；`move`、`attack_move`、`guard_cell`、`set_rally` 使用 `actor x y`；`move_target`、`attack_move_target`、`guard_target`、`enter`、`garrison`、`plant_c4`、`recycle`、`set_archive` 使用 `actor target 0`。`superweapon` 使用 `0 x y type`（无目标类型为 `0 0 0 type`）；`sell_wall` 和 `detonate` 是 `a` 候选，分别用 `0 x y`、`0 target 0`。坦克碉堡弹出复用 `unload`，此时执行者为本方建筑。
+
+每条提交重新检查本方归属、目标、视野和合法性。对象须出现在本步；移动候选仍采样半径 5/3/1，但参数坐标不受该半径或 `t` 行数限制。移动、警戒、集结、超武等只允许当前可见且可玩的地格，不允许迷雾、黑幕或敌方 gap 覆盖。基地车仍有 3×3 边界限制。采矿和格子强攻仍使用附近采样。两席复用只读 core 查询，不更换 PlayerPtr。`allowPowerToggle`、`allowSetArchive`、`allowPaidSuperweapons` 默认关闭；断电和付费要求 Ares，断电还需规则的 `TogglePowerAllowed`。计划模式不提供。
+
+Stock 超时空先提交 `ChronoSphereSpecial` 的源格；主机必须先看到其命令被引擎接纳并确认精确源格，之后才公布 `ChronoWarpSpecial` 的目标能力。每席仅保留一个待完成的源；引擎清除选择或完成后即不能重复提交目标。Ares 付费两段则使用引擎的单次事务票据，收到已保存的票据后才公布目的类型。两步不能放在同一批。
 
 Lua、bot 预算和赛事计分由 [.NET 编排器](lua.md) 负责，不在 host 内执行。若 Lua 弃权，编排器提前停止主机，不会收到正常 `RESULT` 或完整回放。

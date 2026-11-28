@@ -135,16 +135,8 @@ fn super_weapon_pointer_target_is_valid(
     if kind != crate::rules::superweapon_type::SuperWeaponKind::ForceShield {
         return true;
     }
-    picked
-        .and_then(|id| sim.entities().get(id))
-        .is_some_and(|target| {
-            target.category() == crate::map::entities::EntityCategory::Structure
-                && crate::map::houses::is_allied_with(
-                    sim.house_alliances().as_map(),
-                    sim.interner().resolve(target.owner()),
-                    sim.interner().resolve(viewer),
-                )
-        })
+    // ARENA-PATCH(8): share the native object predicate with Arena.
+    picked.is_some_and(|id| sim.force_shield_accepts_object(viewer, id))
 }
 
 /// Reuse the ordinary visible-object picker; do not prefer a building behind

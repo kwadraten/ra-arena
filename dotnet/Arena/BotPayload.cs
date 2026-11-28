@@ -19,7 +19,7 @@ internal sealed class BotPayload
     public const int TotalBytes = 1024 * 1024;
     public const int PathBytes = 240;
     public const int MaxBytes = 1280 * 1024;
-    public const int SdkVersion = 5;
+    public const int SdkVersion = 6;
 
     public BotMetadata Metadata { get; }
     public string Entry { get; }

@@ -27,7 +27,8 @@ internal sealed class BotSession : IDisposable
     private readonly BotPipe _output;
     private readonly BotSpec _spec;
     private readonly IDisposable? _limit;
-    private Task<string>? _pending;
+    private Task<string[]>? _pending;
+    private int _version = 1;
     private CpuBudget? _budget;
 
     private BotSession(Process worker, IDisposable? limit, BotSpec spec)
@@ -85,10 +86,11 @@ internal sealed class BotSession : IDisposable
             byte[] boot = spec.External ? "BOOT\n"u8.ToArray() :
                 BotProtocol.Utf8.GetBytes(FormattableString.Invariant($"BOOT\nPAYLOAD {mode} {bot.Bytes!.Length}\n"));
             var msg = await session.ExchangeAsync(boot, PreparedBot.StartupLimit - bot.LoadTime - startup.Elapsed, ct, bot.Bytes);
-            if (msg.Type != "ready" || msg.ProtocolVersion != BotProtocol.Version || msg.Tick is not null || msg.ActionId is not null ||
+            if (msg.Type != "ready" || msg.ProtocolVersion is not (1 or BotProtocol.Version) || msg.Tick is not null || msg.ActionId.ValueKind != JsonValueKind.Undefined ||
                 msg.ActionIds.ValueKind != JsonValueKind.Undefined || msg.Category is not null || msg.Message is not null ||
                 msg.Name is not null && !BotMetadata.ValidName(msg.Name) || !BotMetadata.ValidVersion(msg.Version))
                 throw session.Fault("protocol_error", "Malformed or incompatible bot startup reply");
+            session._version = msg.ProtocolVersion.Value;
             if (spec.External)
             {
                 bot.DisplayName = msg.Name;
@@ -111,24 +113,50 @@ internal sealed class BotSession : IDisposable
         }
     }
 
-    public async Task<string> DecideAsync(BotView view, int timeoutMs, CancellationToken ct)
+    public async Task<string> DecideAsync(BotView view, int timeoutMs, CancellationToken ct) =>
+        (await DecideOrdersAsync(view, timeoutMs, ct)).SingleOrDefault() ?? "wait";
+
+    public async Task<string[]> DecideOrdersAsync(BotView view, int timeoutMs, CancellationToken ct)
     {
+        if (_version == 1) view = view with { MaxOrdersPerStep = 1 };
         byte[] line = BotProtocol.Utf8.GetBytes(JsonSerializer.Serialize(view, ObservationJson) + "\n");
         if (line.Length > BotProtocol.ObservationBytes + 1) throw Fault("protocol_error", "Observation exceeds 1 MiB");
+        TraceObservation(line);
         var msg = await ExchangeAsync(line, TimeSpan.FromMilliseconds(timeoutMs), ct);
-        if (msg.Type != "act" || msg.ProtocolVersion is not null || msg.ActionIds.ValueKind != JsonValueKind.Undefined ||
+        bool array = msg.ActionIds.ValueKind != JsonValueKind.Undefined;
+        if (msg.Type != "act" || msg.ProtocolVersion is not null || array &&
+            (_version == 1 || msg.ActionId.ValueKind != JsonValueKind.Undefined || msg.ActionIds.ValueKind != JsonValueKind.Array) ||
             msg.Category is not null || msg.Message is not null || msg.Version is not null || msg.Name is not null)
             throw Fault("protocol_error", "Malformed action reply or unsupported actionIds");
-        if (msg.Tick != view.Tick || msg.ActionId is not { Length: >= 1 and <= 64 } id || !view.Actions.Any(a => a.Id == id))
-            throw Fault("invalid_action", "Stale or unoffered action");
-        return id;
+        if (msg.Tick != view.Tick || array && msg.ActionIds.GetArrayLength() > view.MaxOrdersPerStep)
+            throw Fault("invalid_action", "Stale tick or exceeded maxOrdersPerStep");
+        var ids = array ? msg.ActionIds.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String ? e.GetString() : null).ToArray() :
+            [msg.ActionId.ValueKind == JsonValueKind.String ? msg.ActionId.GetString() : null];
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (string? id in ids)
+        {
+            var action = id is null ? null : view.Actions.FirstOrDefault(a => a.Id == id) ??
+                (_version == 2 ? NativeView.ResolveRequest(view, id) : null);
+            if (action is null || action.Kind == "wait" && array)
+                throw Fault("invalid_action", "Unoffered or malformed action");
+            string key = action.Kind switch
+            {
+                "sell_wall" => $"wall:{action.X}:{action.Y}",
+                "detonate" => $"object:{action.Target}",
+                "superweapon" => "superweapon",
+                "produce" or "hold" or "resume" or "cancel" or "place" => $"production:{action.Category}",
+                _ => $"object:{action.Unit}",
+            };
+            if (!keys.Add(key)) throw Fault("invalid_action", "Duplicate actor or queue in decision");
+        }
+        return ids is ["wait"] ? [] : ids.Select(id => id!).ToArray();
     }
 
-    public async Task<string> DecideAsync(BotView view, TimingSettings timing, TimeSpan? deadline, CancellationToken ct)
+    public async Task<string[]> DecideAsync(BotView view, TimingSettings timing, TimeSpan? deadline, CancellationToken ct)
     {
         if (_pending is { } late)
         {
-            if (!late.IsCompleted) return "wait";
+            if (!late.IsCompleted) return [];
             await DrainAsync(ct); // surface faults, never use a late action
         }
         if (!timing.NoCpuLimit)
@@ -141,11 +169,11 @@ internal sealed class BotSession : IDisposable
         if (deadline is { } limit)
         {
             TimeSpan remaining = limit - clock.Elapsed;
-            if (remaining <= TimeSpan.Zero && !decision.IsFaulted) return "wait";
+            if (remaining <= TimeSpan.Zero && !decision.IsFaulted) return [];
             if (remaining > TimeSpan.Zero)
             {
                 try { await decision.WaitAsync(remaining, ct); }
-                catch (TimeoutException) { return "wait"; }
+                catch (TimeoutException) { return []; }
             }
         }
         _pending = null;
@@ -159,12 +187,12 @@ internal sealed class BotSession : IDisposable
         await pending.WaitAsync(ct);
     }
 
-    private async Task<string> MeasuredDecisionAsync(BotView view, int wallMs, CancellationToken ct)
+    private async Task<string[]> MeasuredDecisionAsync(BotView view, int wallMs, CancellationToken ct)
     {
-        if (_budget is not { } budget) return await DecideAsync(view, wallMs, ct);
+        if (_budget is not { } budget) return await DecideOrdersAsync(view, wallMs, ct);
         TimeSpan before = CpuTime();
         using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        Task<string> reply = DecideAsync(view, wallMs, stop.Token);
+        Task<string[]> reply = DecideOrdersAsync(view, wallMs, stop.Token);
         try
         {
             TimeSpan elapsed;
@@ -203,6 +231,29 @@ internal sealed class BotSession : IDisposable
         }
     }
 
+    // Debug trace: when RA_ARENA_BOTTRACE_DIR names a directory, every
+    // observation offered to this bot is mirrored there as one JSON file per
+    // step. Offline tools (mock harnesses, decision forensics) can replay the
+    // exact stream the bot saw without weakening the worker sandbox.
+    private void TraceObservation(byte[] line)
+    {
+        string? dir = Environment.GetEnvironmentVariable("RA_ARENA_BOTTRACE_DIR");
+        if (string.IsNullOrEmpty(dir)) return;
+        try
+        {
+            Directory.CreateDirectory(dir);
+            string file = Path.Combine(dir, $"{_traceStep++:D5}-{_specPathHash}.json");
+            File.WriteAllBytes(file, line[..^1]); // strip trailing newline
+        }
+        catch (Exception) { /* tracing must never break a match */ }
+    }
+
+    private int _traceStep;
+    private string _tracePathHash = "";
+    private string _specPathHash => _tracePathHash.Length != 0 ? _tracePathHash :
+        _tracePathHash = Convert.ToHexString(
+            System.Security.Cryptography.SHA256.HashData(BotProtocol.Utf8.GetBytes(_spec.Path)))[..6].ToLowerInvariant();
+
     private async Task<Reply> ExchangeAsync(byte[] line, TimeSpan duration, CancellationToken ct, byte[]? payload = null)
     {
         if (duration <= TimeSpan.Zero) throw Fault("timeout", "Bot exceeded its time budget");
@@ -217,7 +268,7 @@ internal sealed class BotSession : IDisposable
                          ?? throw Fault("protocol_error", "Missing bot response");
             if (reply.Type == "error")
             {
-                if (reply.Tick is not null || reply.ActionId is not null || reply.ActionIds.ValueKind != JsonValueKind.Undefined ||
+                if (reply.Tick is not null || reply.ActionId.ValueKind != JsonValueKind.Undefined || reply.ActionIds.ValueKind != JsonValueKind.Undefined ||
                     reply.ProtocolVersion is not null || reply.Name is not null || reply.Version is not null ||
                     reply.Category is not null && !BotProtocol.IsCategory(reply.Category))
                     throw Fault("protocol_error", "Malformed error reply");
@@ -252,7 +303,7 @@ internal sealed class BotSession : IDisposable
             await _input.WriteAsync(line.AsMemory(), token);
             if (payload is not null) await _input.WriteAsync(payload.AsMemory(), token);
             await _input.FlushAsync(token);
-            return await _output.LineAsync(BotProtocol.ReplyBytes, token);
+            return await _output.LineAsync(_version == 1 ? BotProtocol.ReplyBytes : BotProtocol.ReplyBytesV2, token);
         }
     }
 
@@ -267,7 +318,7 @@ internal sealed class BotSession : IDisposable
         NumberHandling = JsonNumberHandling.Strict,
     };
 
-    private sealed record Reply(string? Type, int? Tick, string? ActionId, string? Message, string? Category,
+    private sealed record Reply(string? Type, int? Tick, JsonElement ActionId, string? Message, string? Category,
         int? ProtocolVersion, JsonElement ActionIds, string? Name, string? Version);
 
     private static async Task DiscardStderrAsync(Stream stream)

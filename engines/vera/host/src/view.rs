@@ -6,7 +6,7 @@ use std::{
 use vera20k_core::sim::production::{self, ProductionCategory};
 
 use crate::{
-    actions::{Checks, Kind, LANES, Order, Scope, factory, is_building, lane_name},
+    actions::{Checks, Extensions, Kind, LANES, Order, Scope, factory, is_building, lane_name},
     contacts::{category, health5, in_world, visible_contact},
     launch::Cell,
     policy::{Relation, Role, in_wire_bounds},
@@ -40,7 +40,7 @@ struct Writer {
 impl Writer {
     fn new(frame: u64, phase: &str, ack: u64) -> Self {
         Self {
-            bytes: format!("VR1\t{frame}\t{phase}\t{ack}\nv\t5\n"),
+            bytes: format!("VR1\t{frame}\t{phase}\t{ack}\nv\t6\n"),
             row: String::with_capacity(96),
             counts: [0; CAPS.len()],
         }
@@ -92,6 +92,26 @@ pub struct View<'a> {
     pub own: Vec<Object<'a>>,
     pub enemies: Vec<Object<'a>>,
     pub contacts: HashSet<u64>,
+    capabilities: HashSet<(u64, Kind)>,
+    superweapons: HashSet<String>,
+}
+
+impl View<'_> {
+    pub fn offers(&self, order: &Order) -> bool {
+        if self.orders.contains(order) {
+            return true;
+        }
+        if order.kind == Kind::SuperWeapon {
+            return order
+                .superweapon
+                .as_ref()
+                .is_some_and(|code| self.superweapons.contains(code));
+        }
+        self.capabilities.contains(&(order.subject, order.kind))
+            && (order.kind.scope() != Scope::Target
+                || self.contacts.contains(&order.arg1)
+                || self.own.iter().any(|o| o.id == order.arg1))
+    }
 }
 
 struct Projection<'a> {
@@ -133,7 +153,7 @@ impl<'a> Projection<'a> {
     fn offer(&mut self, order: Order) -> bool {
         let (kind, id, a, b) = (order.kind.name(), order.subject, order.arg1, order.arg2);
         let budgets: &[Budget] = match order.kind.scope() {
-            Scope::Target => &[Budget::Order, Budget::Target],
+            Scope::Target | Scope::WorldTarget => &[Budget::Order, Budget::Target],
             Scope::TransportTarget => &[Budget::Order, Budget::Target, Budget::Transport],
             Scope::Placement => &[Budget::Order, Budget::Place],
             Scope::ForceCell => &[Budget::Order, Budget::ForceCell],
@@ -402,8 +422,43 @@ impl<'a> Projection<'a> {
                 .take(actors.len())
         };
         for &id in &buildings {
-            for kind in [Kind::Repair, Kind::Sell] {
+            for kind in [Kind::Repair, Kind::Sell, Kind::Unload] {
                 self.offer_checked(Order::actor(kind, id, 0, 0));
+            }
+        }
+        let targets: Vec<_> = self
+            .view
+            .own
+            .iter()
+            .map(|o| o.id)
+            .chain(self.view.contacts.iter().copied())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        for target in targets {
+            let Some(e) = checks.sim.entities().get(target) else {
+                continue;
+            };
+            let order = Order::actor(Kind::Detonate, 0, target, 0);
+            if !self.target_full()
+                && checks.validate(&order).is_some()
+                && self.terrain((e.position.rx(), e.position.ry()))
+            {
+                self.offer(order);
+            }
+        }
+        if let Some(grid) = checks.sim.overlay_grid() {
+            for (x, y, overlay) in grid.iter_occupied() {
+                if self.writer.full(Budget::Order) {
+                    break;
+                }
+                if overlay.wall_owner != Some(checks.owner) {
+                    continue;
+                }
+                let order = Order::actor(Kind::SellWall, 0, x.into(), y.into());
+                if checks.validate(&order).is_some() && self.terrain((x, y)) {
+                    self.offer(order);
+                }
             }
         }
         for id in ids() {
@@ -509,6 +564,27 @@ impl<'a> Projection<'a> {
         }
     }
 
+    fn capabilities(&mut self, ext: Extensions) {
+        for o in &self.view.own {
+            let kinds = self.checks.actor_capabilities(o.id, ext);
+            if !kinds.is_empty() {
+                let names = kinds
+                    .iter()
+                    .map(|kind| kind.name())
+                    .collect::<Vec<_>>()
+                    .join(",");
+                if self
+                    .writer
+                    .append(&[], format_args!("c\t{}\t{names}\n", o.id))
+                {
+                    self.view
+                        .capabilities
+                        .extend(kinds.into_iter().map(|kind| (o.id, kind)));
+                }
+            }
+        }
+    }
+
     fn target_full(&self) -> bool {
         self.writer.full(Budget::Order) || self.writer.full(Budget::Target)
     }
@@ -530,6 +606,10 @@ impl<'a> Projection<'a> {
 }
 
 pub fn observe<'a>(checks: &'a Checks<'a>, ack: u64) -> View<'a> {
+    observe_with(checks, ack, Extensions::default())
+}
+
+pub fn observe_with<'a>(checks: &'a Checks<'a>, ack: u64, ext: Extensions) -> View<'a> {
     let (sim, rules) = (checks.sim, checks.rules);
     let owner = sim.resolve(checks.owner);
     let credits = production::credits_for_owner(sim, owner);
@@ -543,6 +623,8 @@ pub fn observe<'a>(checks: &'a Checks<'a>, ack: u64) -> View<'a> {
             own: Vec::new(),
             enemies: Vec::new(),
             contacts: HashSet::new(),
+            capabilities: HashSet::new(),
+            superweapons: HashSet::new(),
         },
         terrain: HashSet::new(),
         neutral: Vec::new(),
@@ -550,6 +632,18 @@ pub fn observe<'a>(checks: &'a Checks<'a>, ack: u64) -> View<'a> {
     p.writer
         .append(&[], format_args!("p\t{credits}\t{output}\t{drain}\n"));
     p.objects();
+    p.capabilities(ext);
+    if ext.superweapons {
+        for (code, no_target) in checks.superweapon_options(ext).into_iter().take(128) {
+            let shape = if no_target { "none" } else { "cell" };
+            if type_token(code)
+                && !code.contains(':')
+                && p.writer.append(&[], format_args!("w\t{code}\t{shape}\n"))
+            {
+                p.view.superweapons.insert(code.to_owned());
+            }
+        }
+    }
     p.production();
     p.unit_actions();
     if let Some(grid) = sim.resolved_terrain() {
