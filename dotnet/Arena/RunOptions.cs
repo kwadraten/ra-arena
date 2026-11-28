@@ -43,7 +43,8 @@ internal readonly record struct CpuBudget(TimeSpan PerStep, TimeSpan? Remaining)
 }
 
 internal sealed record RunOptions(string Engine, string Mode, string? Runtime, string? Bridge, string? Map,
-    string? Game, string? VeraHost, string? VeraViewer, string Output, TimingSettings Timing)
+    string? Game, string? VeraHost, string? VeraViewer, string Output, TimingSettings Timing,
+    string Trace = "own", string? TraceBot = null)
 {
     public static RunOptions Parse(Options opts, ArenaConfig cfg)
     {
@@ -57,8 +58,11 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
             throw new ArgumentException("--runtime and --bridge require --engine cncnet");
         if (engine == "cncnet" && (host is not null || viewer is not null || game is not null))
             throw new ArgumentException("--vera-host, --vera-viewer and run --game require --engine vera");
+        string trace = opts.Optional("trace") ?? cfg.Trace;
+        if (trace is not ("own" or "none")) throw new ArgumentException("--trace must be own or none");
         var result = new RunOptions(engine, mode, runtime, bridge, map, game, host, viewer,
-            Path.GetFullPath(opts.Required("out")), TimingSettings.Parse(opts, cfg.BotMs));
+            Path.GetFullPath(opts.Required("out")), TimingSettings.Parse(opts, cfg.BotMs), trace,
+            opts.Optional("trace-bot") ?? cfg.TraceBot);
         opts.CheckUnused();
         return result;
     }

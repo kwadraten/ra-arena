@@ -8,12 +8,12 @@ use anyhow::{Context, Result, bail, ensure};
 use ra_arena_vera::{
     config::{MatchConfig, game_dir},
     controllers::Mode,
-    replay, run_live,
+    replay, run_live_with_receipts,
 };
 
 const HELP: &str = "\
 ra-arena-vera run --config FILE --replay-out FILE [--ra2-dir DIR] [--controller MODE [--controller MODE]]
-    [--live-out FILE_OR_PIPE] [--live-pace realtime]
+    [--live-out FILE_OR_PIPE] [--live-pace realtime] [--order-receipts 0|1]
 ra-arena-vera verify --replay FILE [--ra2-dir DIR]
 MODE: stdio (default), idle, scripted. Native AI skirmish accepts only one controller.";
 
@@ -21,7 +21,10 @@ fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let verb = args.next().context(HELP)?;
     if verb == "--version" {
-        println!("ra-arena-vera {} (VR1 v5)", env!("CARGO_PKG_VERSION"));
+        println!(
+            "ra-arena-vera {} (VR1 v6; order-receipts)",
+            env!("CARGO_PKG_VERSION")
+        );
         return Ok(());
     }
     if verb == "--help" || verb == "-h" {
@@ -33,6 +36,7 @@ fn main() -> Result<()> {
     let mut replay_path = None;
     let mut live_out = None;
     let mut realtime = false;
+    let mut receipt_seat = None;
     let mut retail = None;
     let mut controllers = Vec::new();
     while let Some(flag) = args.next() {
@@ -49,6 +53,15 @@ fn main() -> Result<()> {
                     "--live-pace accepts realtime once"
                 );
                 realtime = true;
+                continue;
+            }
+            Some("--order-receipts") if verb == "run" => {
+                ensure!(receipt_seat.is_none(), "duplicate --order-receipts");
+                receipt_seat = Some(match value.to_str() {
+                    Some("0") => 0,
+                    Some("1") => 1,
+                    _ => bail!("--order-receipts requires seat 0 or 1"),
+                });
                 continue;
             }
             Some("--replay") if verb == "verify" => &mut replay_path,
@@ -86,7 +99,7 @@ fn main() -> Result<()> {
         };
         let retail = game_dir(retail)?;
         let mut stdout = io::stdout().lock();
-        let result = run_live(
+        let result = run_live_with_receipts(
             &cfg,
             &retail,
             &out.context("--replay-out is required")?,
@@ -95,6 +108,7 @@ fn main() -> Result<()> {
             &mut stdout,
             live_out.as_deref(),
             realtime,
+            receipt_seat,
         )?;
         writeln!(stdout, "RESULT {}", serde_json::to_string(&result)?)?;
     } else if verb == "verify" {

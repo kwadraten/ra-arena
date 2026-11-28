@@ -35,6 +35,14 @@ internal static class Program
                 return await SelfTest.FakeVeraHostAsync(fixture);
             if (args is ["--self-test-bot", var scenario])
                 return await BotPackagingTest.RunFixtureAsync(scenario);
+            if (args[0] == "trace")
+            {
+                using var cancel = new CancellationTokenSource();
+                ConsoleCancelEventHandler onCancel = (_, ev) => { ev.Cancel = true; cancel.Cancel(); };
+                Console.CancelKeyPress += onCancel;
+                try { return await TraceCommand.RunAsync(args[1..], Console.Out, cancel.Token); }
+                finally { Console.CancelKeyPress -= onCancel; }
+            }
             var opts = new Options(args[1..]);
             switch (args[0])
             {
@@ -106,7 +114,7 @@ internal static class Program
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or
                                    ArgumentException or InvalidOperationException or JsonException or
                                    InvalidDataException or System.ComponentModel.Win32Exception or
-                                   PlatformNotSupportedException or BotFault)
+                                    PlatformNotSupportedException or BotFault or KeyNotFoundException or FormatException)
         {
             Console.Error.WriteLine($"Arena: {ex.Message}");
             return 1;
@@ -118,6 +126,7 @@ internal static class Program
           run --out DIR [--engine vera|cncnet] [--mode headless|spectate] [--round N] [--config FILE]
                         [--map NAME_OR_FILE] [--timing lockstep|realtime] [--allow-exe-bots]
                         [--bot-cpu-ms N] [--bot-cpu-bank SECONDS] [--bot-wall-ms N] [--no-cpu-limit]
+                        [--trace own|none] [--trace-bot NAME]
               vera (default): [--game DIR] [--vera-host FILE] [--vera-viewer FILE]
               cncnet (Windows): [--runtime DIR] [--bridge FILE]
           upstream --out DIR [--archives DIR]
@@ -125,6 +134,11 @@ internal static class Program
           duel-map --out FILE [--source FILE] [--p1 X,Y] [--p2 X,Y]
           seal --bot FILE_OR_DIR --out FILE [--entry main.lua] [--name N] [--version V] [--stub FILE]
           pack --bot DIR --out FILE.lua [--entry main.lua]
+          trace summary FILE_OR_DIR [--json]
+          trace show FILE --step N [--context K] [--full]
+          trace query FILE [--kind K] [--type T] [--from N] [--to N] [--offered|--chosen|--rejected]
+          trace rerun FILE --bot PATH_OR_SPEC [--diff] [--allow-exe-bots]
+          trace frame FILE --step N
           self-test
         Run these commands from the ra-arena project root.
         Retail YR game directory precedence: --game DIR, RA_ARENA_GAME_DIR, RA2_DIR,
@@ -141,7 +155,8 @@ internal sealed class Options
     {
         for (int i = 0; i < args.Length;)
         {
-            if (args[i] is "--no-cpu-limit" or "--allow-exe-bots")
+            if (args[i] is "--no-cpu-limit" or "--allow-exe-bots" or "--json" or "--full" or
+                "--offered" or "--chosen" or "--rejected" or "--diff")
             {
                 if (!_flags.Add(args[i][2..])) throw new ArgumentException($"Repeated option: {args[i]}");
                 i++;

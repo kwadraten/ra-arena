@@ -25,9 +25,13 @@
 
 v2 可用 `{"type":"act","tick":12,"actionIds":["a12_3","a12_7"]}` 替代 `actionId`；两字段互斥。上限由 `maxOrdersPerStep` 告知（VERA 1–128，YR 和 v1 为 1）。空数组等同等待；`wait` 只能放在 `actionId`。重复执行者、生产类别或本席超武通道、过期／非法 id、超限均判弃权。v2 回复大小上限 16 KiB，v1 保持 4096 字节。
 
+v2 `act` 可附带 `"log":["message","another line"]`（字符串数组，含在 16 KiB 上限内）；v1、`ready` 及公开协议的 `error` 不接受该字段。Arena 接收兼容的 `exe` 日志字段但始终丢弃，不为 `exe` 或隐藏陪练写 [trace](trace.md)。stdout 仍只能输出协议行。
+
 v2 还接受 `r:<tick>:<kind>:<actor>[:<x>:<y>|:<target>]`，其中 actor／target 为本步别名，kind 必须在本方对象 `capabilities` 中，坐标是 0–511 的十进制整数。如 `r:12:guard:u7`、`r:12:move:u7:30:31`、`r:12:move_target:u7:e2`。超武以公开规则 ID 代替 actor，形如 `r:12:superweapon:NukeSpecial:30:31`；目标模式来自 `superweapons` 的 `{type,target}`（`cell` 或 `none`）。引擎检查当前视野、所有权和具体合法性，旧版只能使用枚举 id。
 
 普通 Lua 启动有一个内部扩展：Arena 启动自身的 `--worker`（无源码路径参数），在 `BOOT\n` 后发送 `PAYLOAD lua <字节数>\n` 或 `PAYLOAD hidden <字节数>\n`，接实际长度的二进制 Lua 文件快照（上限 1280 KiB），不额外换行。随后同样等待 `ready`。普通 `exe` 及 `seal` 生成的程序都不接收这个帧。
+
+只对被选中记录 trace 的普通 Lua，内部载荷模式改为 `lua-trace`；此时 `act` 或决策期 `error` 可带 `log`、`logTruncated` 和 `instructions`，内部回复上限 48 KiB（不改变公开进程协议）。
 
 ## 观测 `BotView`
 
