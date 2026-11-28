@@ -5,7 +5,7 @@ use std::ffi::OsStr;
 const HELP: &str = "\
 ra-arena-viewer --arena-follow <path> --ra2-dir <dir>
 ra-arena-viewer --arena-replay <file> --ra2-dir <dir> [--replay-capture <absolute-new.png>]
-ra-arena-viewer --arena-control <stdin|pipe> [--arena-replay <file>] [--offscreen] [--resolution WxH] --ra2-dir <dir>
+ra-arena-viewer --arena-control <stdin|pipe> [--arena-replay <file>] [--offscreen] [--resolution WxH] [--lock-view 1|2] --ra2-dir <dir>
 Modified build, based on VERA20K";
 
 fn main() -> Result<()> {

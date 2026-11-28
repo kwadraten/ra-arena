@@ -62,7 +62,7 @@ internal readonly record struct CpuBudget(TimeSpan PerStep, TimeSpan? Remaining)
 
 internal sealed record RunOptions(string Engine, string Mode, string? Runtime, string? Bridge, string? Map,
     string? Game, string? VeraHost, string? VeraViewer, string Output, TimingSettings Timing,
-    string Trace = "own", string? TraceBot = null, string LuaWorker = "auto")
+    string Trace = "own", string? TraceBot = null, string LuaWorker = "auto", RoundVideo? Video = null)
 {
     public static RunOptions Parse(Options opts, ArenaConfig cfg)
     {
@@ -82,7 +82,7 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
         string worker = BotSession.ParseWorker(opts);
         var result = new RunOptions(engine, mode, runtime, bridge, map, game, host, viewer,
             Path.GetFullPath(opts.Required("out")), TimingSettings.Parse(opts, cfg.BotMs), trace,
-            opts.Optional("trace-bot") ?? cfg.TraceBot, worker);
+            opts.Optional("trace-bot") ?? cfg.TraceBot, worker, RoundVideo.Parse(opts, viewer));
         opts.CheckUnused();
         return result;
     }

@@ -24,6 +24,8 @@ dotnet run --project dotnet/Arena -c Release -- run --mode spectate --config exa
 
 调试自己的 Lua bot：用 `--trace-bot NAME` 跟随换边，在 [Bot Trace 指南](docs/trace.md) 查候选和日志、离线复跑决策、定位回放帧。默认仅记录 P1 的公开 Lua；隐藏／可执行陪练不记录，正式评测建议 `--trace none`。
 
+用 `RaArena video --auto` 或 `run --video auto` 把 VERA 回放导出为 MP4；导演脚本、自动集锦和己方迷雾锁定见[对局视频指南](docs/video.md)。
+
 `examples/lua-full.json` 从基地车开始运营；`examples/lua-arena.json` 从起始小队开始。VERA 默认地图 `XMP02T2.MAP`，可用配置的 `veraMap` 或 `--map NAME_OR_FILE` 覆盖。两后端使用同一 [Lua SDK](docs/lua.md)；见 [VERA 动作与限制](docs/vera-protocol.md#动作与限制)。
 
 完整模式默认一局最多约 10 分钟游戏时间，可用 `maxGameMinutes` 调整；旧配置的 `maxFrames` 优先。VERA 为 45 逻辑帧/秒；原版 YR 随速度档变化，详见[对局时长与帧率表](docs/lua.md#对局配置与时长)。

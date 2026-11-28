@@ -2,6 +2,8 @@
 
 #[path = "control_protocol.rs"]
 mod protocol;
+#[path = "video.rs"]
+mod video;
 
 use crate::{
     app::{
@@ -17,7 +19,7 @@ use crate::{
     ui::game_screen::GameScreen,
 };
 use anyhow::{Context, Result, bail, ensure};
-use protocol::{Command, Format, Options, Player, Resolution};
+use protocol::{CellBlend, Command, Format, Options, Player, Resolution};
 use serde_json::{Value, json};
 use std::{
     ffi::{OsStr, OsString},
@@ -192,6 +194,7 @@ enum Anchor {
     #[default]
     Home,
     Cell(u16, u16),
+    Blend(CellBlend),
     Unit(u64),
 }
 
@@ -225,6 +228,7 @@ pub(crate) struct Control {
     player: Option<Player>,
     camera: Camera,
     home: (f32, f32),
+    seats: Vec<video::Seat>,
 }
 
 impl Control {
@@ -270,6 +274,7 @@ impl Control {
             player: None,
             camera: Camera::default(),
             home: (0., 0.),
+            seats: Vec::new(),
         })
     }
 
@@ -330,7 +335,7 @@ impl Control {
         self.resize(state, size)?;
         replay.begin(state)?;
         self.loaded = Some(replay);
-        self.player = None;
+        self.player = self.options.lock_view.map(Player::Seat);
         self.camera = Camera::default();
         Ok(())
     }
@@ -374,8 +379,18 @@ impl Control {
                     state.match_state.input.camera_x,
                     state.match_state.input.camera_y,
                 );
+                self.seats = video::seats(
+                    self.loaded.as_ref().context("no replay")?,
+                    simulation(state)?,
+                )?;
+                if let Some(seat) = self.options.lock_view {
+                    ensure!(
+                        self.seats.get(seat - 1).is_some(),
+                        "locked seat has no recorded start slot"
+                    );
+                }
                 if let Some(player) = self.player.as_ref() {
-                    apply_view(state, player)?;
+                    apply_view(state, player, &self.seats)?;
                 }
                 Ok(true)
             })();
@@ -486,7 +501,8 @@ impl Control {
                 started,
             ),
             Command::View { player } => {
-                apply_view(state, &player)?;
+                ensure!(self.options.lock_view.is_none(), "view is locked");
+                apply_view(state, &player, &self.seats)?;
                 self.player = Some(player);
                 self.status(state)
             }
@@ -495,9 +511,29 @@ impl Control {
                 follow_unit,
                 zoom,
                 pan,
+                home,
+                blend,
             } => {
-                self.set_camera(state, cell, follow_unit, zoom, pan)?;
+                self.set_camera(
+                    state,
+                    cell,
+                    follow_unit,
+                    zoom,
+                    pan,
+                    home == Some(true),
+                    blend,
+                )?;
                 self.status(state)
+            }
+            Command::VideoMeta {} => {
+                Ok(video::metadata(loaded, &self.seats, self.options.lock_view))
+            }
+            Command::VideoProbe {} => {
+                ensure!(
+                    self.options.lock_view.is_none() && watching::whole_map(state),
+                    "video_probe needs unlocked observer view"
+                );
+                Ok(video::probe(simulation(state)?, &self.seats))
             }
             Command::Overlay { info, sidebar } => {
                 ensure!(
@@ -512,7 +548,7 @@ impl Control {
                 }
                 self.status(state)
             }
-            Command::Render { format, path } => {
+            Command::Render { format, path, hash } => {
                 let path = match (format, path) {
                     (_, Some(path)) => path,
                     (Format::Png, None) => PathBuf::from(format!("arena-frame-{now:06}.png")),
@@ -524,11 +560,15 @@ impl Control {
                 let mut file = output_file(&path, matches!(format, Format::Raw))?;
                 file.write_all(&bytes)?;
                 file.flush()?;
-                Ok(json!({
+                let mut result = json!({
                     "path":path, "frame":now, "bytes":bytes.len(), "width":w, "height":h,
-                    "sha256":crate::util::sha256::sha256_hex(&bytes),
                     "elapsed_ms":millis(started),
-                }))
+                });
+                if hash.unwrap_or(true) {
+                    result["sha256"] = json!(crate::util::sha256::sha256_hex(&bytes));
+                    result["elapsed_ms"] = json!(millis(started));
+                }
+                Ok(result)
             }
             Command::Play {
                 fps,
@@ -664,6 +704,7 @@ impl Control {
         }))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn set_camera(
         &mut self,
         state: &AppState,
@@ -671,17 +712,26 @@ impl Control {
         unit: Option<u64>,
         zoom: Option<f32>,
         pan: Option<[f32; 2]>,
+        home: bool,
+        blend: Option<CellBlend>,
     ) -> Result<()> {
+        let anchors = u8::from(cell.is_some())
+            + u8::from(unit.is_some())
+            + u8::from(home)
+            + u8::from(blend.is_some());
         ensure!(
-            cell.is_some() || unit.is_some() || zoom.is_some() || pan.is_some(),
+            anchors != 0 || zoom.is_some() || pan.is_some(),
             "camera needs an operation"
         );
-        ensure!(
-            cell.is_none() || unit.is_none(),
-            "cell and follow_unit are mutually exclusive"
-        );
+        ensure!(anchors <= 1, "camera anchors are mutually exclusive");
+        if self.options.lock_view.is_some() {
+            ensure!(
+                unit.is_none(),
+                "unit following is unavailable with a locked view"
+            );
+        }
         let mut camera = self.camera;
-        if let Some([x, y]) = cell {
+        let check_cell = |[x, y]: [u16; 2]| -> Result<()> {
             ensure!(
                 x < 512
                     && y < 512
@@ -691,8 +741,23 @@ impl Control {
                         .is_some(),
                 "camera cell is outside the map"
             );
+            Ok(())
+        };
+        if home {
+            camera.anchor = Anchor::Home;
+        }
+        if let Some([x, y]) = cell {
+            check_cell([x, y])?;
             camera.anchor = Anchor::Cell(x, y);
-            camera.pan = [0.; 2];
+        }
+        if let Some(blend) = blend {
+            check_cell(blend.from)?;
+            check_cell(blend.to)?;
+            ensure!(
+                (0. ..=1.).contains(&blend.amount),
+                "blend amount must be in 0..=1"
+            );
+            camera.anchor = Anchor::Blend(blend);
         }
         if let Some(id) = unit {
             ensure!(
@@ -700,6 +765,8 @@ impl Control {
                 "unit {id} is not in the world at this frame"
             );
             camera.anchor = Anchor::Unit(id);
+        }
+        if anchors != 0 {
             camera.pan = [0.; 2];
         }
         if let Some(zoom) = zoom {
@@ -720,13 +787,59 @@ impl Control {
 
     fn render(&self, state: &mut AppState, event_loop: &ActiveEventLoop) -> Result<Image> {
         let Resolution(w, h) = self.options.resolution;
+        // Stock RA2/VERA can reveal the map on defeat. A locked export has no
+        // spectator phase: once the seat is defeated, emit black instead.
+        if let Some(i) = self.options.lock_view {
+            let owner = self
+                .seats
+                .get(i - 1)
+                .context("locked seat is not available")?
+                .owner;
+            let sim = simulation(state)?;
+            if sim.houses().get(&owner).is_none_or(|h| h.is_defeated()) {
+                return Ok(Image {
+                    w,
+                    h,
+                    pixels: vec![0; w as usize * h as usize * 4],
+                });
+            }
+            ensure!(
+                state.match_state.sim_runtime.replay_view() == Some(Some(owner))
+                    && !state.match_state.sandbox_full_visibility,
+                "locked seat lost its presentation view"
+            );
+        }
         state.match_state.input.zoom_level = self.camera.zoom;
         state.match_state.input.zoom_target = self.camera.zoom;
         camera::set_camera_position(&mut state.match_state.input, self.home);
         camera::clamp_camera_to_playable_area(state, w as f32, h as f32);
         match self.camera.anchor {
-            Anchor::Home => {}
+            Anchor::Home => {
+                if let Some(seat) = self.options.lock_view.and_then(|i| self.seats.get(i - 1)) {
+                    let [x, y] = seat.start;
+                    camera::center_camera_on_cell(state, x, y);
+                }
+            }
             Anchor::Cell(x, y) => camera::center_camera_on_cell(state, x, y),
+            Anchor::Blend(blend) => {
+                let point = |[x, y]: [u16; 2]| {
+                    let z = state
+                        .resolved_terrain()
+                        .and_then(|t| t.cell(x, y))
+                        .map_or(0, |c| c.level);
+                    camera::cell_centre_world_point(x, y, z)
+                };
+                let (x0, y0) = point(blend.from);
+                let (x1, y1) = point(blend.to);
+                let (w, h) = camera::tactical_centring_size(state);
+                let target = camera::tactical_camera_top_left(
+                    (x0 + (x1 - x0) * blend.amount, y0 + (y1 - y0) * blend.amount),
+                    w as f32,
+                    h as f32,
+                    state.match_state.input.zoom_level,
+                );
+                camera::set_camera_position(&mut state.match_state.input, target);
+            }
             Anchor::Unit(id) => {
                 if let Some((x, y, z)) = unit_position(state, id) {
                     camera::center_camera_on_lepton_point(state, x, y, z);
@@ -787,24 +900,29 @@ fn check_replay(state: &AppState) -> Result<()> {
     Ok(())
 }
 
-fn apply_view(state: &mut AppState, player: &Player) -> Result<()> {
+fn apply_view(state: &mut AppState, player: &Player, seats: &[video::Seat]) -> Result<()> {
     use crate::sim::house_state::HouseUiName;
     use watching::View;
     let sim = simulation(state)?;
     let before = sim.state_hash();
-    let mut players = ra_arena_live_replay::view::players(sim);
+    let owner = |seat: usize| -> Option<_> {
+        if seats.is_empty() {
+            ra_arena_live_replay::view::players(sim).nth(seat - 1)
+        } else {
+            seats.get(seat - 1).map(|seat| seat.owner)
+        }
+    };
     let next = match player {
-        Player::Seat(seat @ 1..=2) => View::Player(players.nth(seat - 1).context("seat not in replay")?),
+        Player::Seat(seat @ 1..=2) => View::Player(owner(*seat).context("seat not in replay")?),
         Player::Seat(_) => bail!("seat must be 1 or 2"),
         Player::Name(name) if name.eq_ignore_ascii_case("observer") => View::Observer,
-        Player::Name(name) => View::Player(players.find(|&owner| {
+        Player::Name(name) => View::Player((1..=2).filter_map(owner).find(|&owner| {
             sim.interner().resolve(owner).eq_ignore_ascii_case(name)
                 || sim.houses().get(&owner).is_some_and(|house| {
                     matches!(house.ui_name(), HouseUiName::Handle(handle) if handle.eq_ignore_ascii_case(name))
                 })
         }).with_context(|| format!("unknown player {name:?}"))?),
     };
-    drop(players);
     watching::switch_view(state, next);
     ensure!(
         simulation(state)?.state_hash() == before,

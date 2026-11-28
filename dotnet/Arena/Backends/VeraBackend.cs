@@ -66,7 +66,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         {
             // Both the verifier and follower can resolve loose maps one directory above the replay.
             string name = Path.GetFileName(map);
-            if (new[] { "manifest.json", "standings.json", "results.jsonl", "engine", "replays", "live", "bots", "logs", "trace" }
+            if (new[] { "manifest.json", "standings.json", "results.jsonl", "engine", "replays", "live", "bots", "logs", "trace", "videos" }
                 .Contains(name, StringComparer.OrdinalIgnoreCase))
                 throw new ArgumentException("VERA map filename conflicts with an output artifact; rename it first");
             Directory.CreateDirectory(output);

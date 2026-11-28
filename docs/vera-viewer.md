@@ -41,7 +41,7 @@ cargo +1.98.0 build --manifest-path third_party/vera20k/Cargo.toml --locked --pr
 
 | 操作 | 按键 |
 | --- | --- |
-| 切换视角 | `Tab`：观察者 → P1 → P2 → 观察者；`0` 直接看全图，`1`/`2` 直接看对应席位的迷雾视角 |
+| 切换视角 | `Tab` 在观察者和人类席位之间轮换；`0` 直接看全图，`1`/`2` 直接看对应人类席位的迷雾视角；内置 AI 席位可用下文的脚本控制选择 |
 | 移动镜头 | 方向键、在战场右键拖动、在可用的小地图上点击 |
 | 缩放 | 滚轮；中键恢复视距 |
 | 退出 | `Esc` 或关闭窗口 |
@@ -49,6 +49,8 @@ cargo +1.98.0 build --manifest-path third_party/vera20k/Cargo.toml --locked --pr
 切换只改变显示，不改命令归属、局内房屋控制或帧哈希。观战器不选中单位，也不能给任何席位下令。
 
 ## 脚本控制与离屏渲染（P2b）
+
+制作有片头、字幕和多段镜头的 MP4，请用 Arena 的 [视频导演工具](video.md)；下面是底层 JSONL 控制协议。
 
 ```powershell
 Get-Content -Encoding UTF8 director.jsonl |
@@ -73,13 +75,17 @@ Get-Content -Encoding UTF8 director.jsonl |
 | `open` | `replay`：完整 Arena 离线 Skirmish 回放路径；`resolution` 可选 `WxH`。校验并停在帧 0，视角与镜头复位。 |
 | `seek` | `frame`：非负 sim 帧号。停在指定帧并返回实际 `state_hash`、`recorded_hash`（16 位十六进制）和 `elapsed_ms`。 |
 | `step` | `frames`：有符号整数，相对当前帧跳转；负数回退。校验同 `seek`。 |
-| `view` | `player`：`"observer"` 全图、`1`/`2` 按席位、或房屋名 / 玩家显示名（ASCII 不区分大小写）。不改变 sim 哈希。 |
-| `camera` | `cell:[x,y]` 将镜头置于指定地图格；或 `follow_unit:<稳定实体 ID>` 跟随当前在场的实体（之后实体消失时回到初始锚点）。二者互斥；另外可指定绝对 `zoom`（0.5–4.0）和增量 `pan:[dx,dy]`（世界像素）。改锚点时清除旧 pan，镜头立即切到目标，不用墙钟平滑。 |
+| `view` | `player`：`"observer"` 全图、`1`/`2` 按记录的启动席位（包括内置 AI）、或房屋名 / 玩家显示名（ASCII 不区分大小写）。不改变 sim 哈希。 |
+| `camera` | `cell:[x,y]` 固定在地图格、`follow_unit:<稳定实体 ID>` 跟随当前在场的实体（消失时回到初始锚点）、`home:true` 回开局镜头、`blend:{"from":[x,y],"to":[x,y],"amount":0.5}` 在两格的世界坐标间插值；四者互斥。可另指定绝对 `zoom`（0.5–4.0）和增量 `pan:[dx,dy]`（世界像素）。改锚点时清除旧 pan，不用墙钟平滑。 |
 | `overlay` | `info:bool` 控制状态消息和计时器；`sidebar:bool` 控制侧栏/命令栏，隐藏后战场填满画面。可一起或单独设置，默认两项都开。 |
-| `render` | `format:"png"` 写一个 PNG，`path` 不给时用 `arena-frame-<6位帧号>.png`；`format:"raw"` 必须给 `path`，写紧凑 BGRA8（自左向右、自上而下，无头或行填充）到独立文件或已有的二进制管道。回执含 `path`、`frame`、`width`、`height`、`bytes`、`sha256` 和 `elapsed_ms`。不推进 sim。 |
+| `render` | `format:"png"` 写一个 PNG，`path` 不给时用 `arena-frame-<6位帧号>.png`；`format:"raw"` 必须给 `path`，写紧凑 BGRA8（自左向右、自上而下，无头或行填充）到独立文件或已有的二进制管道。回执含 `path`、`frame`、`width`、`height`、`bytes`、`sha256` 和 `elapsed_ms`；`hash:false` 省略 SHA-256。不推进 sim。 |
+| `video_meta` | 只读：地图、席位（含名字、开局格 `start`、终局 `score`）、有记录时的赢家席号。锁定时抑制对手开局格和双方分数。 |
+| `video_probe` | 仅未锁定的观察者可用：按稳定 ID 排序的在场活实体摘要 `[[id,x,y,hp], ...]`，用于自动导演。 |
 | `play` | `fps`（整数 1–240）、`until_frame`（不含）、`out`。路径中含 `{index}` 时，写 PNG 序列（从 `000000` 起）；否则写连续 BGRA8 到一个新文件或已有二进制管道。按回放 `tick_hz` 取样 `start + floor(index × tick_hz / fps)`；可复用或跳过画面，但所有经过的 sim 帧照常推进与校验。最后停在 `until_frame`，返回 `frames_written` 和末态。不是按墙钟播放；I/O 失败时可能留下部分输出。 |
 | `status` | 返回是否打开、当前/最后帧、哈希、视角、尺寸及 `presentation_ms` 等。不改变状态。 |
 | `quit` | 回执后退出，不要求对端先关闭 stdin 或命名管道；输入关闭也会结束。 |
+
+`--lock-view 1|2` 在打开回放时绑定指定出生席位；拒绝 `view`、`video_probe` 和 `follow_unit`。锁定席位落败时输出黑帧，避免原版战败揭图；不会改变模拟状态。
 
 示例 `director.jsonl`：
 

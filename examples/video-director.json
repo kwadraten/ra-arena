@@ -1,0 +1,22 @@
+{
+  "version": 1,
+  "titleCard": { "seconds": 3 },
+  "segments": [
+    {
+      "startFrame": 0,
+      "endFrame": 180,
+      "view": "observer",
+      "camera": { "zoom": 0.85 },
+      "caption": "Opening deployment"
+    },
+    {
+      "startFrame": 180,
+      "endFrame": 540,
+      "view": "p1",
+      "camera": { "zoom": 1.05 },
+      "sidebar": true,
+      "speed": 2
+    }
+  ],
+  "endCard": { "seconds": 3 }
+}

@@ -229,6 +229,7 @@ internal static class SelfTest
             await BotPackagingTest.RunAsync(tests, [.. opening, bot, sdk, special], Require);
             await CheckVeraProtocolAsync(tests);
             await TraceSelfTest.RunAsync(tests);
+            VideoSelfTest.Run();
             await CheckMultiAsync(tests, bot);
             CheckYrBatch(tests);
             string unoffered = Path.Combine(tests, "unoffered.lua");

@@ -31,6 +31,12 @@ internal static class Program
                 await SelfTest.RunAsync();
                 return 0;
             }
+            if (args is ["self-test-video"])
+            {
+                VideoSelfTest.Run();
+                Console.WriteLine("Video self-test passed.");
+                return 0;
+            }
             if (args is ["--self-test-vera-host", var fixture])
                 return await SelfTest.FakeVeraHostAsync(fixture);
             if (args is ["--self-test-bot", var scenario])
@@ -46,6 +52,14 @@ internal static class Program
             var opts = new Options(args[1..]);
             switch (args[0])
             {
+                case "video":
+                {
+                    using var cancel = new CancellationTokenSource();
+                    ConsoleCancelEventHandler onCancel = (_, ev) => { ev.Cancel = true; cancel.Cancel(); };
+                    Console.CancelKeyPress += onCancel;
+                    try { await VideoCommand.RunAsync(opts, cancel.Token); return 0; }
+                    finally { Console.CancelKeyPress -= onCancel; }
+                }
                 case "run":
                 {
                     string? config = opts.Optional("config");
@@ -130,6 +144,7 @@ internal static class Program
                         [--bot-first-wall-ms N] [--bot-hard-wall-ms N] [--max-platform-stalls N]
                         [--lua-worker auto|aot|jit]
                         [--trace own|none] [--trace-bot NAME]
+                        [--video auto|none|DIRECTOR] [--video-view observer|own] [--video-bot NAME]
               vera (default): [--game DIR] [--vera-host FILE] [--vera-viewer FILE]
               cncnet (Windows): [--runtime DIR] [--bridge FILE] [--vera-host FILE for retail map aliases]
           upstream --out DIR [--archives DIR]
@@ -142,7 +157,10 @@ internal static class Program
           trace query FILE [--kind K] [--type T] [--from N] [--to N] [--offered|--chosen|--rejected]
           trace rerun FILE --bot PATH_OR_SPEC [--diff] [--allow-exe-bots] [--lua-worker auto|aot|jit]
           trace frame FILE --step N
-          self-test
+          video --replay FILE (--auto | --director FILE) --out FILE.mp4 [--lock-seat 1|2]
+                [--resolution 1280x720] [--fps 30] [--crf 20] [--audio none] [--raw-hash]
+                [--game DIR] [--viewer FILE] [--ffmpeg FILE]
+          self-test | self-test-video
         Run these commands from the ra-arena project root.
         Retail YR game directory precedence: --game DIR, RA_ARENA_GAME_DIR, RA2_DIR,
         then gameDir in arena.local.json at the project root.
@@ -159,7 +177,7 @@ internal sealed class Options
         for (int i = 0; i < args.Length;)
         {
             if (args[i] is "--no-cpu-limit" or "--allow-exe-bots" or "--json" or "--full" or
-                "--offered" or "--chosen" or "--rejected" or "--diff")
+                "--offered" or "--chosen" or "--rejected" or "--diff" or "--auto" or "--raw-hash")
             {
                 if (!_flags.Add(args[i][2..])) throw new ArgumentException($"Repeated option: {args[i]}");
                 i++;

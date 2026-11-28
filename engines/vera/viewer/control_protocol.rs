@@ -29,6 +29,7 @@ pub struct Options {
     pub replay: Option<PathBuf>,
     pub offscreen: bool,
     pub resolution: Resolution,
+    pub lock_view: Option<usize>,
 }
 
 impl Options {
@@ -38,6 +39,7 @@ impl Options {
             .context("--arena-control needs stdin or a pipe path")?;
         let (mut retail, mut replay, mut resolution) = (None, None, None);
         let mut offscreen = false;
+        let mut lock_view = None;
         while let Some(flag) = args.next() {
             match flag.to_str() {
                 Some("--ra2-dir") if retail.is_none() => {
@@ -51,6 +53,13 @@ impl Options {
                     ));
                 }
                 Some("--offscreen") if !offscreen => offscreen = true,
+                Some("--lock-view") if lock_view.is_none() => {
+                    lock_view = Some(match args.next().as_deref().and_then(|n| n.to_str()) {
+                        Some("1") => 1,
+                        Some("2") => 2,
+                        _ => anyhow::bail!("--lock-view needs seat 1 or 2"),
+                    });
+                }
                 Some("--resolution") if resolution.is_none() => {
                     let text = args.next().context("--resolution needs WxH")?;
                     resolution = Some(Resolution::parse(
@@ -66,6 +75,7 @@ impl Options {
             replay,
             offscreen,
             resolution: resolution.unwrap_or(Resolution::DEFAULT),
+            lock_view,
         })
     }
 }
@@ -91,7 +101,11 @@ pub enum Command {
         follow_unit: Option<u64>,
         zoom: Option<f32>,
         pan: Option<[f32; 2]>,
+        home: Option<bool>,
+        blend: Option<CellBlend>,
     },
+    VideoMeta {},
+    VideoProbe {},
     Overlay {
         info: Option<bool>,
         sidebar: Option<bool>,
@@ -99,6 +113,7 @@ pub enum Command {
     Render {
         format: Format,
         path: Option<PathBuf>,
+        hash: Option<bool>,
     },
     Play {
         fps: u32,
@@ -107,6 +122,14 @@ pub enum Command {
     },
     Status {},
     Quit {},
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CellBlend {
+    pub from: [u16; 2],
+    pub to: [u16; 2],
+    pub amount: f32,
 }
 
 #[derive(Clone, Deserialize)]
@@ -191,5 +214,32 @@ mod tests {
         );
         assert!(sample_frames(9, 8, 45, 30).is_err());
         assert!(Resolution::parse("99999x1080").is_err());
+    }
+
+    #[test]
+    fn parses_video_camera_and_strict_view_lock() {
+        let (_, camera) = parse_line(
+            br#"{"id":1,"cmd":"camera","blend":{"from":[4,5],"to":[6,7],"amount":0.25}}"#,
+        );
+        assert!(matches!(
+            camera.unwrap(),
+            Command::Camera {
+                blend: Some(CellBlend {
+                    from: [4, 5],
+                    to: [6, 7],
+                    amount: 0.25
+                }),
+                ..
+            }
+        ));
+        let args = |seat: &str| {
+            ["stdin", "--ra2-dir", "retail", "--lock-view", seat]
+                .into_iter()
+                .map(OsString::from)
+                .collect::<Vec<_>>()
+                .into_iter()
+        };
+        assert_eq!(Options::parse(args("2")).unwrap().lock_view, Some(2));
+        assert!(Options::parse(args("0")).is_err());
     }
 }
