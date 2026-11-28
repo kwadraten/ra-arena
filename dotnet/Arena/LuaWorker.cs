@@ -24,7 +24,7 @@ namespace RaArena;
 ///   and <c>load</c>/<c>dofile</c>/<c>loadfile</c>/<c>package</c> are not installed.
 ///   Directory bots can require modules only from their immutable payload.</item>
 ///   <item>No <c>io</c>, <c>os</c>, or <c>debug</c> libraries; <c>print</c> is
-///   reimplemented to write to stderr (a discarded side channel) and
+///   reimplemented as a bounded trace diagnostic and
 ///   <c>collectgarbage</c> is removed.</item>
 ///   <item>Safe surface: assert/error/ipairs/next/pairs/pcall/rawequal/rawget/
 ///   rawlen/rawset/select/setmetatable/getmetatable/tonumber/tostring/type/
@@ -71,6 +71,7 @@ internal static partial class LuaWorker
         bool redact = true;
         bool ready = false;
         var budget = new InstructionBudget();
+        StepLog? log = null;
         try
         {
             if (await lines.LineAsync(16, cancellationToken) != "BOOT")
@@ -84,7 +85,7 @@ internal static partial class LuaWorker
             else
             {
                 string[]? header = (await lines.LineAsync(48, cancellationToken))?.Split(' ');
-                if (header is not ["PAYLOAD", var mode, var sizeText] || mode is not ("lua" or "hidden") ||
+                if (header is not ["PAYLOAD", var mode, var sizeText] || mode is not ("lua" or "lua-trace" or "hidden") ||
                     !int.TryParse(sizeText, System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out int size) ||
                     size is < 1 or > BotPayload.MaxBytes)
                 {
@@ -92,12 +93,13 @@ internal static partial class LuaWorker
                     return 1;
                 }
                 byte[] bytes = await lines.BytesAsync(size, cancellationToken);
-                redact = mode != "lua";
+                redact = mode == "hidden";
+                if (mode == "lua-trace") log = new StepLog();
                 payload = BotPayload.Decode(bytes);
             }
 
-            var frame = new FrameCache();
-            using var state = CreateSandboxedState(budget, frame, redact);
+            var frame = new FrameCache(log);
+            using var state = CreateSandboxedState(budget, frame);
             using var stepCts = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken);
 
@@ -161,6 +163,7 @@ internal static partial class LuaWorker
                     return 2;
                 }
 
+                log?.Begin();
                 string[] actions;
                 try
                 {
@@ -181,8 +184,8 @@ internal static partial class LuaWorker
                     return 2;
                 }
 
-                await ReplyAsync(actions is [var actionId] ? new("act", Tick: observation.Tick, ActionId: actionId) :
-                    new("act", Tick: observation.Tick, ActionIds: actions));
+                await ReplyAsync(WithDiagnostics(actions is [var actionId] ? new("act", Tick: observation.Tick, ActionId: actionId) :
+                    new("act", Tick: observation.Tick, ActionIds: actions)));
             }
 
             await ErrorAsync("cpu_limit", "decision limit reached");
@@ -208,8 +211,12 @@ internal static partial class LuaWorker
 
         Task ReplyAsync(WorkerReply reply) => stdout.WriteLineAsync(
             JsonSerializer.Serialize(reply, WireJson.Default.WorkerReply).AsMemory(), cancellationToken);
-        Task ErrorAsync(string category, string message) => ReplyAsync(new("error", Category: category,
-            Message: redact ? null : SanitizeErrorText(message, MaxErrorMessageChars)));
+        Task ErrorAsync(string category, string message) => ReplyAsync(WithDiagnostics(new("error", Category: category,
+            Message: redact ? null : SanitizeErrorText(message, MaxErrorMessageChars))));
+        WorkerReply WithDiagnostics(WorkerReply reply) => log is not { Active: true } ? reply : reply with
+        {
+            Log = log.End(), LogTruncated = log.Truncated ? true : null, Instructions = budget.Used,
+        };
         string Category(Exception e) => e is InvalidActionException ? "invalid_action" :
             budget.Exhausted ? "cpu_limit" : e is InvalidDataException or EndOfStreamException or DecoderFallbackException
                 or System.Security.Cryptography.CryptographicException ? "protocol_error" : "runtime_error";
@@ -217,7 +224,7 @@ internal static partial class LuaWorker
 
     // ------------------------------------------------------------- sandboxing
 
-    static LuaState CreateSandboxedState(InstructionBudget budget, FrameCache frame, bool redact)
+    static LuaState CreateSandboxedState(InstructionBudget budget, FrameCache frame)
     {
         var platform = new LuaPlatform(
             FileSystem: new DeniedFileSystem(),
@@ -253,8 +260,7 @@ internal static partial class LuaWorker
         env["debug"] = LuaValue.Nil;
         env["string"] = StripDump(env["string"]);
 
-        // A process launched directly must not disclose a hidden bot's print output either.
-        env["print"] = new LuaFunction("print", redact ? static (ctx, ct) => new(ctx.Return()) : PrintToStderrAsync);
+        env["print"] = new LuaFunction("print", frame.WriteLog);
 
         env["api"] = frame.ApiTable;
 
@@ -325,25 +331,42 @@ internal static partial class LuaWorker
         }
     }
 
-    static ValueTask<int> PrintToStderrAsync(
-        LuaFunctionExecutionContext context, CancellationToken cancellationToken)
+    internal sealed class StepLog
     {
-        var writer = Console.Error;
-        var args = context.Arguments;
-        for (var i = 0; i < args.Length; i++)
+        internal const int StepBytes = 4096, MatchBytes = 1024 * 1024;
+        private int match = MatchBytes, step;
+        private readonly List<string> lines = [];
+        public bool Active { get; private set; }
+        public bool Truncated { get; private set; }
+
+        public void Begin() { step = StepBytes; Truncated = false; Active = true; lines.Clear(); }
+        public string[]? End() { Active = false; return lines.Count == 0 ? null : lines.ToArray(); }
+
+        public void Add(ReadOnlySpan<LuaValue> args)
         {
-            if (i > 0)
+            if (!Active || Truncated) return;
+            int capacity = Math.Min(step, match) - 1; // include one byte per line, even for an empty call
+            if (capacity < 0) { Truncated = true; return; }
+            int used = 0;
+            var line = new StringBuilder();
+            for (int i = 0; i < args.Length && !Truncated; i++)
             {
-                writer.Write('\t');
+                if (i != 0 && used == capacity) { Truncated = true; break; }
+                if (i != 0) { line.Append('\t'); used++; }
+                var val = args[i];
+                string text = val.Type is LuaValueType.String or LuaValueType.Number or LuaValueType.Boolean or LuaValueType.Nil
+                    ? val.ToString() : $"<{val.Type.ToString().ToLowerInvariant()}>";
+                foreach (var rune in text.EnumerateRunes())
+                {
+                    if (used + rune.Utf8SequenceLength > capacity) { Truncated = true; break; }
+                    line.Append(rune.ToString());
+                    used += rune.Utf8SequenceLength;
+                }
             }
-
-            var text = SanitizeErrorText(args[i].ToString(), MaxErrorMessageChars);
-            writer.Write(text);
+            lines.Add(line.ToString());
+            step -= used + 1;
+            match -= used + 1;
         }
-
-        writer.Write('\n');
-        writer.Flush();
-        return new(context.Return());
     }
 
     // ------------------------------------------------------------------- api
@@ -351,6 +374,7 @@ internal static partial class LuaWorker
     static LuaTable BuildApiTable(FrameCache frame)
     {
         var api = new LuaTable(0, 14);
+        api["log"] = new LuaFunction("api.log", frame.WriteLog);
         api["tick"] = new LuaFunction("api.tick",
             (ctx, ct) => new(ctx.Return(frame.Require().Tick)));
         api["frame"] = new LuaFunction("api.frame",
@@ -390,7 +414,7 @@ internal static partial class LuaWorker
                     ? (LuaValue)FormattableString.Invariant($"r:{current.Tick}:{kind}:{actor}{suffix}") : LuaValue.Nil));
             }
             var owned = (current.Units ?? []).Concat(current.Buildings ?? []).FirstOrDefault(e => e.Id == actor);
-            var shape = NativeView.ParameterShape(kind);
+            var shape = BotProtocol.ParameterShape(kind);
             if (owned?.Capabilities?.Contains(kind) != true || shape is null ||
                 suffix.Count(c => c == ':') != (shape == "cell" ? 2 : shape == "object" ? 1 : 0))
                 return new(ctx.Return(LuaValue.Nil));
@@ -662,7 +686,8 @@ internal static partial class LuaWorker
 
     internal sealed record WorkerReply(string Type, int? ProtocolVersion = null, int? Tick = null,
         string? ActionId = null, string? Category = null, string? Message = null,
-        string? Name = null, string? Version = null, string[]? ActionIds = null);
+        string? Name = null, string? Version = null, string[]? ActionIds = null,
+        string[]? Log = null, bool? LogTruncated = null, long? Instructions = null);
 
     [JsonSourceGenerationOptions(PropertyNamingPolicy = JsonKnownNamingPolicy.CamelCase,
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull)]
@@ -741,7 +766,7 @@ internal static partial class LuaWorker
     /// once per frame and caches them, so repeated api.units() calls within
     /// one decide() return the same snapshot and nothing crosses frames.
     /// </summary>
-    sealed class FrameCache
+    sealed class FrameCache(StepLog? log)
     {
         ObservationDto? current;
         LuaTable? api;
@@ -788,6 +813,12 @@ internal static partial class LuaWorker
 
         public LuaTable ApiTable => api ??= BuildApiProxy(BuildApiTable(this));
         public HashSet<string> AllowedIds => allowed;
+
+        public ValueTask<int> WriteLog(LuaFunctionExecutionContext ctx, CancellationToken ct)
+        {
+            if (log is { Active: true }) log.Add(ctx.Arguments);
+            return new(ctx.Return());
+        }
 
         public ObservationDto Require() => Current;
 
@@ -1049,14 +1080,17 @@ internal static partial class LuaWorker
     sealed class InstructionBudget
     {
         long remaining;
+        long armed;
         long remainingTotal = TotalInstructionBudget;
         int rethrows;
         public bool Terminated { get; private set; }
         public bool Exhausted => rethrows > 0;
+        public long Used => armed - remaining;
 
         public void Arm(long instructions)
         {
             remaining = instructions;
+            armed = instructions;
             rethrows = 0;
             Terminated = false;
         }

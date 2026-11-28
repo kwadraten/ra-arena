@@ -11,7 +11,6 @@ internal sealed record NativeUnit(int Id, int X, int Y, string? Category = null,
 internal sealed record Economy(int Credits, int PowerOutput, int PowerDrain);
 internal sealed record SkirmishProof(int Opponents, int Hard);
 internal sealed record TerrainCell(int X, int Y, int Kind);
-internal sealed record BotSuperWeapon(string Type, string Target);
 internal sealed record Production(string Category, string Type, int Progress, string State, int Queued);
 internal sealed record NativeEnemy(int Id, int X, int Y, string Category, string Type, int Health);
 internal sealed record NativeOrder(string Kind, int Subject, int Arg1, int Arg2,
@@ -312,13 +311,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         "attack" or "force_attack_target" or "capture" or "engineer_repair" or "infiltrate" or "disguise"
          or "board" or "repair_vehicle" or "detonate";
 
-    internal static string? ParameterShape(string kind) => kind switch
-    {
-        "stop" or "scatter" or "guard" or "primary_factory" or "power_toggle" => "self",
-        "move" or "attack_move" or "guard_cell" or "set_rally" => "cell",
-        "move_target" or "attack_move_target" or "guard_target" or "enter" or "garrison" or "plant_c4" or "recycle" or "set_archive" => "object",
-        _ => null,
-    };
+    internal static string? ParameterShape(string kind) => BotProtocol.ParameterShape(kind);
 
     // Request tokens carry only public aliases. Resolve against this exact view,
     // never the seat's historical alias map; actual cell legality belongs to core.

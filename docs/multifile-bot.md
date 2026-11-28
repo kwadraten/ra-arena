@@ -79,7 +79,7 @@ local m = require("lib.util")
 
 ## 4. 沙箱
 
-可用：`string`（无 `string.dump`）、`table`、`math`、位运算（`bit32`）、`coroutine`，以及基础函数 `assert error ipairs next pairs pcall rawequal rawget rawlen rawset select setmetatable getmetatable tonumber tostring type xpcall`，`print`（普通 bot 输出到标准错误，平台丢弃；隐藏和封装 bot 不输出）。Lua-CSharp 0.5.8 不提供 `utf8` 库。
+可用：`string`（无 `string.dump`）、`table`、`math`、位运算（`bit32`）、`coroutine`，以及基础函数 `assert error ipairs next pairs pcall rawequal rawget rawlen rawset select setmetatable getmetatable tonumber tostring type xpcall`，`print`（与 `api.log` 一样，仅被选中的公开 Lua 的决策日志进入 [trace](trace.md)）。Lua-CSharp 0.5.8 不提供 `utf8` 库。
 
 不可用：`io` `os` `debug` `package` `load` `loadfile` `dofile` `collectgarbage` `module` `setfenv` `getfenv`，以及任何文件、网络、进程、时间（wall clock）接口。`require` 为本规范定义的受限版本。
 

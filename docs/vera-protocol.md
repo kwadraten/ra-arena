@@ -56,6 +56,8 @@ END
 
 控制器回复 `WAIT <seat>`、兼容单条 `ORDER <seat> <seq>\t<body>` 或 v6 `BATCH <seat> <seq>\t<body>[\t\t<body>…]`。每条 body 为 `<kind>\t<subject>\t<arg1>\t<arg2>[\t<type>[\t<category>]]`，对应单条 `a` 或通过下述本步能力校验。`BATCH` 序号等于上一 `ack` 加本批条数。同一批各条按次序放入同一模拟帧；工程器与主机均检查整个批次，每对象、生产类别、墙格或本席超武通道至多一次。发现重复、超限或本步未提供／不合法的请求时，整批不入队，主机先回应 `REJECT <seat> <seq>`，编排器判弃权。已入队命令若因先前命令改变状态而被引擎拒绝，不判违规。`maxOrdersPerStep` 默认 128，可配置 1–128。
 
+支持 `order-receipts` 的主机在 `--version` 中声明该能力。Arena 写本席 trace 时可传 `--order-receipts 0|1`。选中席位的非空、未整体拒绝的批次进入模拟后，主机在后续 `VIEW` 前发出 `RECEIPT <seat> <seq> <bits>`；每条指令顺序对应一个 `1`（见于当帧模拟入队日志）或 `0`（未见），没有目标细节或其他席位的回执。入队不等于执行生效；没有该选项时协议消息不变。
+
 ```text
 ORDER 0 1	produce	0	0	0	GAPOWR	building
 WAIT 1

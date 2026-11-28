@@ -9,6 +9,8 @@ internal sealed record ArenaConfig
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public Dictionary<string, JsonElement>? Bots { get; init; }
     public bool TrustedBots { get; init; }
+    public string Trace { get; init; } = "own";
+    public string? TraceBot { get; init; }
     public int Seed { get; init; } = 61077;
     public int? ScenarioSeed { get; init; }
     public int Repeats { get; init; } = 1;
@@ -106,6 +108,8 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         }
         if (cfg.Rules is not ("full" or "tactical"))
             throw new ArgumentException("rules must be full or tactical");
+        if (cfg.Trace is not ("own" or "none")) throw new ArgumentException("trace must be own or none");
+        if (cfg.TraceBot is { } own && !paths.ContainsKey(own)) throw new ArgumentException("traceBot must name a configured bot");
         Check(cfg.UnitCount, cfg.FullGame ? 0 : 1, 10, "unitCount");
         Check(cfg.StartingCredits, 1000, 100_000, "startingCredits");
         Check(cfg.GameSpeed, 1, 6, "gameSpeed");

@@ -95,6 +95,7 @@ cmd /d /c native\build.cmd
 | 调用 | 返回 |
 | --- | --- |
 | `api.tick()` / `api.frame()` | 决策编号 / 本席引擎帧号 |
+| `api.log(...)` / `print(...)` | 写本席调试日志，不返回值。只在选中的公开 Lua trace 中保存；每步 4 KiB、每局 1 MiB，截断有标记。开局、未选中、隐藏或封装 bot 的日志丢弃。见 [Bot Trace](trace.md) |
 | `api.rally()` | 赛前公开集结点，`{x, y}` |
 | `api.units()` / `api.buildings()` | 本方对象数组；字段 `id`、`x`、`y`，此外可带 `category`、`type`、`health`。`health` 是以 5% 为单位的血条比例，不是精确 HP。SDK v4 中已载入本方工程师的 IFV 另有 `mode = "repair"` |
 | `api.economy()` | 本方 `{credits, powerOutput, powerDrain}`；没有扩展桥数据时为 `nil` |

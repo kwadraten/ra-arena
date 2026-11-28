@@ -10,7 +10,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
 {
     internal const int TickMs = 22;
     private string? _mapSnapshot;
+    private bool _orderReceipts;
     public string Engine => "vera20k";
+    public string TraceMap => Path.GetFileName(map);
     public string EffectiveTiming(string requested) => requested;
     public int BotSeats(ArenaConfig cfg) => cfg.Skirmish ? 1 : 2;
 
@@ -42,14 +44,16 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     {
         if (Assets.IsWithin(game, output)) throw new ArgumentException("--out must be outside the retail game directory");
         manifest["veraSubtreeCommit"] = "e9570f84";
-        manifest["hostVersion"] = await VersionAsync(host, ct);
+        string? hostVersion = await VersionAsync(host, ct);
+        manifest["hostVersion"] = hostVersion;
+        _orderReceipts = hostVersion?.Contains("order-receipts", StringComparison.Ordinal) == true;
         manifest["viewerVersion"] = viewer is not null ? await VersionAsync(viewer, ct) : null;
         manifest["map"] = map;
         if (Path.IsPathRooted(map))
         {
             // Both the verifier and follower can resolve loose maps one directory above the replay.
             string name = Path.GetFileName(map);
-            if (new[] { "manifest.json", "standings.json", "results.jsonl", "engine", "replays", "live", "bots", "logs" }
+            if (new[] { "manifest.json", "standings.json", "results.jsonl", "engine", "replays", "live", "bots", "logs", "trace" }
                 .Contains(name, StringComparer.OrdinalIgnoreCase))
                 throw new ArgumentException("VERA map filename conflicts with an output artifact; rename it first");
             Directory.CreateDirectory(output);
@@ -96,6 +100,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         Assets.WriteJson(config, doc);
         ProcessStartInfo info = StartInfo(host, "run", "--config", config, "--ra2-dir", game,
             "--replay-out", replay, "--controller", "stdio");
+        bool receipts = (_orderReceipts || testHost is not null) && bots.TraceSeat is not null;
+        if (receipts) { info.ArgumentList.Add("--order-receipts"); info.ArgumentList.Add(bots.TraceSeat!.Value.ToString()); }
         if (live is not null) { info.ArgumentList.Add("--live-out"); info.ArgumentList.Add(live); }
         if (live is not null || timing == "realtime")
         {
@@ -115,7 +121,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             var diagnostics = CopyDiagnosticsAsync(process.StandardError, log);
             try
             {
-                var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, BotSeats(cfg), bots, timing, () =>
+                var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, BotSeats(cfg), bots, timing, receipts, () =>
                 {
                     if (live is not null) spectator = LaunchViewer(live, output);
                 }, ct);
@@ -177,7 +183,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     }
 
     private static async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg, int seats,
-        RoundBots bots, string timing, Action ready, CancellationToken ct)
+        RoundBots bots, string timing, bool receipts, Action ready, CancellationToken ct)
     {
         var lines = new WireReader(stdout);
         var metrics = new RoundMetrics();
@@ -194,8 +200,21 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             try
             {
                 string header = await lines.LineAsync(4096, readTimeout.Token);
+                if (header.StartsWith("RECEIPT ", StringComparison.Ordinal))
+                {
+                    if (!receipts || bots.TraceSeat is not { } receiptSeat ||
+                        bots.TraceAt(receiptSeat) is not { Submitted: true, Resolved: false } row ||
+                        !header.StartsWith($"RECEIPT {receiptSeat} {metrics.Sent[receiptSeat]} ", StringComparison.Ordinal))
+                        throw new InvalidDataException("Unexpected VERA order receipt");
+                    string bits = header[(header.LastIndexOf(' ') + 1)..];
+                    if (bits.Length != row.Orders.Length || bits.Any(c => c is not ('0' or '1')))
+                        throw new InvalidDataException("Malformed VERA order receipt");
+                    row.Resolve(bits.Select(c => c == '1' ? ("admitted", (string?)null) : ("invalidated", "not_admitted")));
+                    continue;
+                }
                 if (previousBatchSeat is { } rejected && header == $"REJECT {rejected} {metrics.Sent[rejected]}")
                 {
+                    bots.TraceAt(rejected)?.Resolve("rejected", "engine_validation");
                     errors[rejected] = "invalid_action";
                     return metrics.Wrap(Tournament.BotForfeit(errors)!, tick + (seat == 0 ? 0 : 1));
                 }
@@ -228,6 +247,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 seat == 1 && view.Frame != metrics.Frames[0])
                 throw new InvalidDataException("VERA frame or acknowledgment mismatch");
             metrics.Frames[seat] = view.Frame;
+            if (bots.TraceAt(seat) is { Submitted: true, Resolved: false } prior)
+                prior.Resolve("unknown", "acknowledged_without_receipt");
             if (first) { first = false; ready(); }
             if (view.Phase == Phase.Playing)
             {
@@ -256,6 +277,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 }
                 await stdin.WriteLineAsync(reply.AsMemory(), ct);
                 await stdin.FlushAsync(ct);
+                if (decision.Orders.Length != 0 && bots.TraceAt(seat) is { } submitted) submitted.Submitted = true;
                 if (seat == seats - 1) tick++;
             }
             else

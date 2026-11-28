@@ -68,6 +68,26 @@ pub fn run_live(
     live_out: Option<&Path>,
     realtime: bool,
 ) -> Result<MatchResult> {
+    run_live_with_receipts(
+        cfg, retail, replay_out, modes, input, output, live_out, realtime, None,
+    )
+}
+
+pub fn run_live_with_receipts(
+    cfg: &MatchConfig,
+    retail: &Path,
+    replay_out: &Path,
+    modes: [Mode; 2],
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    live_out: Option<&Path>,
+    realtime: bool,
+    receipt_seat: Option<usize>,
+) -> Result<MatchResult> {
+    ensure!(
+        receipt_seat.is_none_or(|seat| seat < cfg.controlled_seats() && modes[seat] == Mode::Stdio),
+        "order receipts require a controlled stdio seat"
+    );
     ensure!(
         live_out != Some(replay_out),
         "live and completed replay outputs must differ"
@@ -84,6 +104,7 @@ pub fn run_live(
         output,
         live.as_mut(),
         realtime,
+        receipt_seat,
     );
     if let Err(error) = &result
         && let Some(live) = live.as_mut()
@@ -103,6 +124,7 @@ fn run_match(
     output: &mut impl Write,
     mut live: Option<&mut ra_arena_live_replay::Writer>,
     realtime: bool,
+    receipt_seat: Option<usize>,
 ) -> Result<MatchResult> {
     let started = Instant::now();
     ensure!(
@@ -148,6 +170,7 @@ fn run_match(
         }
         commands.clear();
         deliveries.clear();
+        let mut receipt = None;
         if frame.is_multiple_of(cfg.interval_frames) {
             for (seat, &owner) in controlled.iter().enumerate() {
                 if chrono[seat].is_some_and(|(id, cell)| {
@@ -222,6 +245,8 @@ fn run_match(
                         writeln!(output, "REJECT {seat} {seq}")?;
                         output.flush()?;
                     }
+                } else if receipt_seat == Some(seat) && commands.len() > start {
+                    receipt = Some((seat, ack[seat], start..commands.len()));
                 }
             }
         }
@@ -258,6 +283,30 @@ fn run_match(
         );
         if hash.is_some() {
             let accepted = next.take_admitted_commands();
+            if let Some((seat, seq, range)) = receipt {
+                // Report just the ordered admission bits for this seat. Never emit
+                // engine IDs, target state, or other seats' commands in a receipt.
+                let mut available: Vec<_> = accepted
+                    .iter()
+                    .filter(|cmd| cmd.owner == game.owners[seat])
+                    .collect();
+                let bits: String = commands[range]
+                    .iter()
+                    .map(|command| {
+                        if let Some(index) =
+                            available.iter().position(|candidate| *candidate == command)
+                        {
+                            available.swap_remove(index);
+                            '1'
+                        } else {
+                            // Other local/generated admissions need not participate in this batch.
+                            '0'
+                        }
+                    })
+                    .collect();
+                writeln!(output, "RECEIPT {seat} {seq} {bits}")?;
+                output.flush()?;
+            }
             for cmd in &accepted {
                 if !matches!(cmd.payload, Command::PlaceProducedMobile { .. })
                     && let Some(seat) = game.owners.iter().position(|&id| id == cmd.owner)

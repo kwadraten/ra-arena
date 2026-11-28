@@ -22,6 +22,8 @@ dotnet run --project dotnet/Arena -c Release -- run --mode spectate --config exa
 
 默认 `--engine vera --mode headless --timing lockstep`。主机默认从 `target/release` 查找，观战器从 `target/fast` 查找（可用 `--vera-host FILE`、`--vera-viewer FILE` 覆盖）。观战时从实时回放流观看、自由切换视角，关闭观战器不影响评分。完整回放在 `replays/round-N.json`，可用 `ra-arena-vera verify --replay FILE` 校验。详见[观战器指南](docs/vera-viewer.md)。
 
+调试自己的 Lua bot：用 `--trace-bot NAME` 跟随换边，在 [Bot Trace 指南](docs/trace.md) 查候选和日志、离线复跑决策、定位回放帧。默认仅记录 P1 的公开 Lua；隐藏／可执行陪练不记录，正式评测建议 `--trace none`。
+
 `examples/lua-full.json` 从基地车开始运营；`examples/lua-arena.json` 从起始小队开始。VERA 默认地图 `XMP02T2.MAP`，可用配置的 `veraMap` 或 `--map NAME_OR_FILE` 覆盖。两后端使用同一 [Lua SDK](docs/lua.md)；见 [VERA 动作与限制](docs/vera-protocol.md#动作与限制)。
 
 `--timing realtime` 会节流并把错过决策期限的动作当作等待。两后端均支持 `--bot-cpu-ms N`、`--bot-cpu-bank SECONDS`、`--bot-wall-ms N`；`--no-cpu-limit` 不计正式排名。详见[隔离与计时](docs/lua.md#隔离与计时)。

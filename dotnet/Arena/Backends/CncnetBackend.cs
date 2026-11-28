@@ -11,6 +11,7 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
     private string[] _seats = [];
     private MapInput? _map;
     public string Engine => "YR-1.001";
+    public string TraceMap => Path.GetFileName(mapPath);
     public string EffectiveTiming(string requested) => "realtime";
     public int BotSeats(ArenaConfig cfg) => cfg.Skirmish ? 1 : 2;
 
@@ -97,6 +98,7 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
         var lastSent = new TimeSpan[2];
         var finish = new Phase?[2];
         EnemyAliases[] visibleAliases = [new(), new()];
+        long traceLogOffset = 0;
         int lastDecision = -cfg.IntervalFrames, played = 0, first = 0;
         bool sawOrders = false, announced = false, brutal = false;
         while (true)
@@ -111,6 +113,11 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
                     Path.GetExtension(p).Equals(".TXT", StringComparison.OrdinalIgnoreCase)))
                     return Done("invalid", $"{Seat(i)} native desync");
                 if (snapshots[i] is not { } view) continue;
+                if (view.Ack == sent[i] && bots.TraceAt(i) is { Submitted: true, Resolved: false } submitted)
+                {
+                    var receipt = ReadTraceReceipt(roots[i], sent[i], ref traceLogOffset);
+                    submitted.Resolve(receipt.Status, receipt.Reason);
+                }
                 if (view.Frame < frames[i]) return Done("invalid", $"{Seat(i)} engine frame went backward");
                 if (view.Frame != frames[i])
                 {
@@ -198,6 +205,7 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
                             metrics.RecordStep(i, orders[i].Orders.Length);
                             if (orders[i].Orders is not [var order]) continue;
                             NativeView.WriteOrder(roots[i], sent[i] + 1, order);
+                            if (bots.TraceAt(i) is { } submitted) submitted.Submitted = true;
                             metrics.Record(i, order);
                             lastSent[i] = clock.Elapsed;
                         }
@@ -218,5 +226,31 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
 
         RoundObservation Done(string status, string reason) => Wrap(new(status, null, reason));
         RoundObservation Wrap(Outcome result) => metrics.Wrap(result, played, brutal);
+    }
+
+    // v3/v4 acknowledges mailbox consumption, not success. The native bridge
+    // already records the dispatch boolean before publishing that ACK. Read
+    // only the traced seat's own journal and retain no engine IDs or raw text.
+    internal static (string Status, string? Reason) ReadTraceReceipt(string root, int sequence, ref long offset)
+    {
+        try
+        {
+            using var file = new FileStream(Path.Combine(root, "arena-native.log"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+            file.Position = offset;
+            using var reader = new StreamReader(file);
+            string prefix = $"cmd seq={sequence}: ";
+            while (reader.ReadLine() is { } line)
+            {
+                // The bridge writes ASCII and translates LF to CRLF on Windows.
+                offset += line.Length + (OperatingSystem.IsWindows() ? 2 : 1);
+                if (!line.StartsWith(prefix, StringComparison.Ordinal)) continue;
+                string detail = line[prefix.Length..];
+                if (detail.StartsWith("dispatched ", StringComparison.Ordinal)) return ("executed", null);
+                if (detail.StartsWith("native action returned false ", StringComparison.Ordinal)) return ("invalidated", "native_not_dispatched");
+                if (detail == "rejected (parse)") return ("rejected", "engine_validation");
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+        return ("unknown", "acknowledged_without_receipt");
     }
 }

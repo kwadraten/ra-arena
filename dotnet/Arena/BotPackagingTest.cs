@@ -107,6 +107,14 @@ internal static class BotPackagingTest
         await ExpectFaultAsync(Fixture("size"), "protocol_error", observations[0], require);
         await ExpectFaultAsync(Fixture("future"), "protocol_error", observations[0], require);
         require((await TraceAsync(Fixture("v2-empty"), observations)).All(id => id == "wait"), "executable v2 actionIds activated");
+        require((await TraceAsync(Fixture("v2-log"), observations)).All(id => id == "wait"), "v2 executable logging is accepted and discarded");
+        await ExpectFaultAsync(Fixture("v1-log"), "protocol_error", observations[0], require);
+        using (var session = await BotSession.StartAsync(await PreparedBot.LoadAsync(Fixture("v2-log"), Ct), 256, Ct, diagnostics: true))
+        {
+            var step = new TraceStep(observations[0].Tick, observations[0].Frame);
+            await session.DecideOrdersAsync(observations[0], 1500, Ct, step);
+            require(step.Observation is null && step.Log.Length == 0, "exe cannot enable raw observation/log capture");
+        }
         await ExpectFaultAsync(Fixture("v2-both"), "protocol_error", observations[0], require);
         await ExpectFaultAsync(Fixture("v2-over"), "invalid_action", observations[0], require);
         await ExpectFaultAsync(Fixture("stale"), "invalid_action", observations[0], require);
@@ -140,6 +148,7 @@ internal static class BotPackagingTest
                 case "size": Console.Write(new string('x', 8192)); Console.Out.Flush(); await Task.Delay(Timeout.Infinite); break;
                 case "future": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionIds":["wait"]}"""); break;
                 case "v2-empty": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionIds":[]}"""); break;
+                case "v2-log" or "v1-log": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionId":"wait","log":["PRIVATE_EXE_LOG"]}"""); break;
                 case "v2-both": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionIds":[],"actionId":null}"""); break;
                 case "v2-over": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionIds":["x","y"]}"""); break;
                 case "error":

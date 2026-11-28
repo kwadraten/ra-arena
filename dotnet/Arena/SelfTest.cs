@@ -226,6 +226,7 @@ internal static class SelfTest
             var opening = await CheckIronAsync();
             await BotPackagingTest.RunAsync(tests, [.. opening, bot, sdk, special], Require);
             await CheckVeraProtocolAsync(tests);
+            await TraceSelfTest.RunAsync(tests);
             await CheckMultiAsync(tests, bot);
             string unoffered = Path.Combine(tests, "unoffered.lua");
             File.WriteAllText(unoffered, "return function(api) return 'hidden-target' end");
@@ -392,13 +393,25 @@ internal static class SelfTest
         var cfg = new ArenaConfig { IntervalFrames = 1, MaxFrames = 30 };
         var round = new Round(1, 7, 9, ["first", "second"]);
         string first = Path.Combine(tests, "order.lua"), second = Path.Combine(tests, "wait.lua");
-        File.WriteAllText(first, "return function(api) assert(api.units()[1].id == 'u1'); return api.actions('move')[1].id end");
-        File.WriteAllText(second, "return function(api) return 'wait' end");
+        File.WriteAllText(first, "return function(api) assert(api.units()[1].id == 'u1'); print('own log'); return api.actions('move')[1].id end");
+        File.WriteAllText(second, "return function(api) api.log('opponent log'); return 'wait' end");
         var scripts = new Dictionary<string, string> { ["first"] = first, ["second"] = second };
         var good = await Run("finish", new("lockstep", 400, null, 1000, false));
         Require(good.Result is { Status: "finished", Winner: "p1" } && good.Frames.SequenceEqual([2, 2]) &&
                 good.OrdersByKind[0].GetValueOrDefault("move") == 1 && good.SeenUnitTypes[0] is ["MTNK"] &&
-                good.RulesHash == "1111111111111111", "fake VERA host: order, WAIT, terminal views and RESULT");
+                 good.RulesHash == "1111111111111111", $"fake VERA host: order, WAIT, terminal views and RESULT: " +
+                 $"{good.Result}; {JsonSerializer.Serialize(good.Result.Faults)}; " +
+                 File.ReadAllText(Path.Combine(tests, "finish", "engine", "round-1.stderr.log")));
+        Require(good.TraceFiles is ["trace/round-1/p1-first.jsonl"], "fake VERA host records only own trace");
+        string goodTrace = File.ReadAllText(Path.Combine(tests, "finish", good.TraceFiles![0]));
+        Require(goodTrace.Contains("own log") && goodTrace.Contains("\"status\":\"admitted\"") &&
+            !goodTrace.Contains("opponent log") && !goodTrace.Contains("GAPOWR"), "receipt and no opponent observation or log");
+        var rejection = await Run("rejected", new("lockstep", 400, null, 1000, false));
+        Require(rejection.Result.Status == "forfeit" && File.ReadAllText(Path.Combine(tests, "rejected", rejection.TraceFiles!.Single()))
+            .Contains("\"reason\":\"engine_validation\""), "fake VERA host rejection receipt is attributed to own orders");
+        var hidden = await Run("finish", new("lockstep", 400, null, 1000, false), hideOwn: true);
+        Require(hidden.Result.Status == "finished" && hidden.TraceFiles is null &&
+            !Directory.Exists(Path.Combine(tests, "hidden-finish", "trace")), "hidden own Lua creates no trace and does not expose opponent");
         var bad = await Run("invalid", new("lockstep", 400, null, 1000, false));
         Require(bad.Result is { Status: "invalid" } && bad.Result.Reason.Contains("RESULT"), "reject inconsistent RESULT");
 
@@ -436,8 +449,11 @@ internal static class SelfTest
                 $"fake VERA host: deadline skips a late valid action, without a forfeit ({realtime.Result.Status}: " +
                 $"{realtime.Result.Reason}; {JsonSerializer.Serialize(realtime.Result.Faults)}; " +
                 File.ReadAllText(Path.Combine(tests, "realtime", "engine", "round-1.stderr.log")) + ")");
+        string lateTrace = File.ReadAllText(Path.Combine(tests, "realtime", realtime.TraceFiles!.Single()));
+        Require(lateTrace.Contains("\"late\":true") && lateTrace.Contains("\"reason\":\"decision_deadline\""),
+            "late valid order is traced but not executed");
 
-        async Task<RoundObservation> Run(string fixture, TimingSettings timing)
+        async Task<RoundObservation> Run(string fixture, TimingSettings timing, bool hideOwn = false)
         {
             string host = Environment.ProcessPath!;
             using var vera = new VeraBackend("unused.map", tests, host, null, "headless", timing.Mode, () =>
@@ -446,7 +462,7 @@ internal static class SelfTest
                 if (Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
                     info.ArgumentList.Add(typeof(Program).Assembly.Location);
                 info.ArgumentList.Add("--self-test-vera-host");
-                info.ArgumentList.Add(fixture);
+                info.ArgumentList.Add(hideOwn ? "hidden-finish" : fixture);
                 return info;
             });
             bool ai = fixture.StartsWith("ai-", StringComparison.Ordinal);
@@ -454,20 +470,21 @@ internal static class SelfTest
             var pairing = ai ? round with { Bots = ["first", "native-brutal"] } : round;
             var prepared = new Dictionary<string, PreparedBot>();
             foreach (string name in pairing.Bots.Take(vera.BotSeats(settings)))
-                prepared[name] = await PreparedBot.LoadAsync(new("lua", scripts[name]), CancellationToken.None);
+                prepared[name] = await PreparedBot.LoadAsync(new("lua", scripts[name], Hidden: hideOwn && name == "first"), CancellationToken.None);
             return await Tournament.RunRoundAsync(settings, pairing, prepared, vera, timing,
-                Path.Combine(tests, fixture), CancellationToken.None);
+                Path.Combine(tests, hideOwn ? "hidden-finish" : fixture), CancellationToken.None);
         }
     }
 
     internal static async Task<int> FakeVeraHostAsync(string fixture)
     {
         bool ai = fixture.StartsWith("ai-", StringComparison.Ordinal);
-        if (!ai && fixture is not ("finish" or "invalid" or "slow" or "realtime")) return 2;
+        if (!ai && fixture is not ("finish" or "hidden-finish" or "invalid" or "slow" or "realtime" or "rejected")) return 2;
         int ack = fixture == "realtime" ? 0 : 1;
-        Console.Write("VIEW 0\nVR1\t0\tplaying\t0\nv\t5\no\t9\t10\t10\tvehicle\tMTNK\t100\t100\nu\t9\t10\t10\na\tmove\t9\t10\t11\nEND\n");
+        string sdk = fixture is "finish" or "rejected" ? "6" : "5";
+        Console.Write($"VIEW 0\nVR1\t0\tplaying\t0\nv\t{sdk}\no\t9\t10\t10\tvehicle\tMTNK\t100\t100\nu\t9\t10\t10\na\tmove\t9\t10\t11\nEND\n");
         string? first = await Console.In.ReadLineAsync();
-        if (first != (fixture is "slow" or "realtime" ? "WAIT 0" : "ORDER 0 1\tmove\t9\t10\t11"))
+        if (first != (fixture is "slow" or "realtime" ? "WAIT 0" : $"{(sdk == "6" ? "BATCH" : "ORDER")} 0 1\tmove\t9\t10\t11"))
         {
             Console.Error.WriteLine($"Unexpected first reply: {first}");
             return 2;
@@ -495,8 +512,10 @@ internal static class SelfTest
             }, Program.Json));
             return 0;
         }
-        Console.Write("VIEW 1\nVR1\t0\tplaying\t0\nv\t5\nEND\n");
+        if (fixture == "rejected") { Console.Write("REJECT 0 1\n"); return 0; }
+        Console.Write("VIEW 1\nVR1\t0\tplaying\t0\nv\t5\no\t7\t9\t9\tbuilding\tGAPOWR\t100\t100\nEND\n");
         if (await Console.In.ReadLineAsync() != "WAIT 1" || fixture == "slow") return 2;
+        if (fixture == "finish") Console.Write("RECEIPT 0 1 1\n");
         Console.Write($"VIEW 0\nVR1\t2\twin\t{ack}\nv\t5\nEND\nVIEW 1\nVR1\t2\tloss\t0\nv\t5\nEND\n");
         string winner = fixture == "invalid" ? "p2" : "p1";
         Console.Write("RESULT {\"status\":\"finished\",\"winner\":\"" + winner + "\",\"reason\":\"VERA victory\",\"frames\":2," +
