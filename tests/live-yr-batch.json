@@ -1,0 +1,11 @@
+{
+  "bots": { "multi": "live-multi.lua", "finish": "live-yr-batch-finish.lua" },
+  "rules": "full",
+  "unitCount": 10,
+  "maxOrdersPerStep": 30,
+  "intervalFrames": 32,
+  "maxFrames": 900,
+  "matchSeconds": 65,
+  "scenarioSeed": 498121141,
+  "botMs": 1200
+}

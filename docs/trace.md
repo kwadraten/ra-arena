@@ -14,6 +14,8 @@ Trace 是给自己调试 bot 的逐步记录，VERA 和 CnCNet 都支持。正�
 
 `admitted` 是 VERA 模拟入队／收录回放，不保证之后指令应用成功；`executed` 是 CnCNet 桥确认已经分派给原生引擎，不保证产生移动、伤害等效果。`rejected` 是 bot 回复或主机校验拒绝。`invalidated` 是未被引擎接收／分派、决策过期或因本轮结束而没提交。`unknown` 表示缺少回执，例如旧版 VERA 主机只确认收到批次；CnCNet 如果未能读到本席桥的分派记录，也不把 ACK 猜作成功。原因只有通用类别（如 `engine_validation`、`not_admitted`、`native_not_dispatched`）；不会输出隐藏目标状态或实体内部编号。
 
+YR v6 每批最多 128 条，原生桥可跨帧处理，直到整个信箱被消费才发布末条序号的 ACK。收到 ACK 后，编排器按条目序号收集本席最终回执，保持原回复顺序：实际插入 `OutList` 是 `executed`，校验拒绝是 `rejected`，重试用尽是 `invalidated`（`native_retry_limit`）。暂缓分派不是最终状态，只保留在裁判私有桥日志；无最终记录不推断成功。序号、原始日志和引擎 ID 不进入 bot trace。
+
 `api.log(...)` 和 `print(...)` 用制表符连接参数。不执行 `__tostring`，复合值仅显示类型。只在 trace 所选公开 Lua 的 `decide` 期间保存；启动输出、隐藏／可执行陪练输出、stderr 都丢弃。每步 4 KiB、每局 1 MiB（UTF-8，按每行另算一个字节）；截断不割断字符，不抛错且不给脚本回执。日志不参与模拟和决策比较，但格式化与传输仍有开销，紧贴时限的实时运行可能受影响。
 
 ## CLI

@@ -4,7 +4,31 @@
 
 namespace arena::policy
 {
+	constexpr bool AllowsDetonate(bool ownBomb, bool attached, bool armed, bool rule)
+	{
+		return ownBomb && attached && armed && rule;
+	}
+
+	constexpr bool AllowsWallSale(bool visible, bool wall, bool own)
+	{
+		return visible && wall && own;
+	}
+
+	constexpr bool AllowsChronoDestination(bool finishing, bool laterFrame, bool ready, bool exactSource)
+	{
+		return !finishing && laterFrame && ready && exactSource;
+	}
 	enum class Relation { Own, Ally, Enemy, Neutral, Unknown };
+
+	constexpr bool AllowsGarrison(Relation relation, bool occupier, bool special, bool occupiable, bool cursor)
+	{
+		return (relation == Relation::Own || relation == Relation::Neutral) && occupier && !special && occupiable && cursor;
+	}
+
+	constexpr bool AllowsC4(Relation relation, bool c4, bool canC4, bool vulnerable, bool uncloaked, bool cursor)
+	{
+		return relation == Relation::Enemy && c4 && canC4 && vulnerable && uncloaked && cursor;
+	}
 	enum class Role { Combat, Engineer, Spy, Other };
 	enum class TargetAction { Attack, ForceAttack, Capture, Repair, Infiltrate, Disguise };
 

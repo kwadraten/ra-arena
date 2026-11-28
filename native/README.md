@@ -17,7 +17,7 @@ cmd /d /c native\build.cmd
 ## 引擎内边界
 
 - 在 `Main_Loop` 的原生游戏帧读取本席 `HouseClass::CurrentPlayer`。列出本席可操控对象和原生候选。C# 再分配席位别名。
-- 移动和采矿从当前可见的小范围候选格调用原生光标测试；引擎接到命令后重新检查归属、可操控性、可见性和位置，走原生动作路径。
+- 移动保留小范围候选，也可参数化指向任意当前可见的可玩格；采矿仍枚举附近候选。桥重新检查归属、可操控性、可见性和原生光标，只调用同步事件的生产者。
 - `arena-rich.flag` 只增加本席房屋与对象、以及本席可见地形。C# Arena 同时建 `arena-sdk.flag` 开启当前生产队列、建造动作和[保守敌军投影](VISIBILITY.md)。不输出地址、不展开黑幕、不允许任意引擎事件。
 - `win` / `loss` 从本席原生 `HouseClass` 标志读取。Lua 对战仍须双方确认互补胜负；原生遭遇战在核对内置冷酷对手后使用单实例结果。不将“游戏结束但无明确胜负”猜作胜利。
 
@@ -29,7 +29,7 @@ cmd /d /c native\build.cmd
 sequence TAB operation TAB subject TAB arg1 TAB arg2
 ```
 
-桥完成校验或执行后先移除 inbox 再更新 ack；该 ack 只表示处理过，不承诺命令当时仍可执行。`arena-view.txt` 通过临时文件原子替换：
+每批 1–128 行，序号严格递增。超武沿用五字段，操作为 `superweapon:规则ID`、`subject=0`、两参数为地格（无目标时均为零）。桥验证完整文件后按序处理，每帧至多 8 条且给 `OutList` 保留 16 格；用队列计数变化验证事件插入。遇到余量不足时保留游标，已调用生产者却未入队时按行有限重试。整批消费并移除信箱后才更新 ACK 为最后一条序号；ACK 不表示每条已入队或产生游戏效果。`arena-view.txt` 通过临时文件原子替换：
 
 ```text
 YR1 TAB engine_frame TAB playing|win|loss|not_ready TAB last_command_sequence
@@ -54,15 +54,17 @@ t TAB cell_x TAB cell_y TAB land_type
 有 `arena-sdk.flag` 时出现以下扩展记录。内部的对象或类型索引不会转发给 Lua：
 
 ```text
-v TAB 4
+v TAB 6
 s TAB opponent_houses TAB nonhuman_hard_houses
 q TAB category TAB type_id TAB progress TAB state TAB queued
 e TAB seen_object_id TAB x TAB y TAB category TAB type_id TAB health_percent
 n TAB seen_neutral_building_id TAB x TAB y TAB building TAB type_id TAB health_percent
 a TAB operation TAB subject TAB arg1 TAB arg2 [TAB type_id [TAB category]]
+c TAB actor_id TAB operation[,operation...]
+w TAB type_id TAB cell|none
 ```
 
-`s` 只在引擎的遭遇战模式出现，仅用于裁判核对对手；不发给 bot。原生操作的内部日志也不发给 bot。使用者应通过 [Lua SDK](../docs/lua.md) 接入，而不是操作 mailbox。
+`v` 紧随表头，非对局状态也带版本但无玩家状态。`s` 只在引擎的遭遇战模式出现，仅用于裁判核对对手；不发给 bot。`c` 是参数形状能力，不保证某个目标合法。原生操作的内部日志也不发给 bot。使用者应通过 [Lua SDK](../docs/lua.md) 接入，而不是操作 mailbox。
 
 SDK v3 的强制攻击走原生修饰键光标及点击路径，不向操作系统发送输入。`arena_special.h` 在两席上以同一规则拦截实际发生的自偷、友方时空冷冻；移动和建造另外使用原生可玩区域检查。Lua 没有回收建造厂、队列路径点或通用事件权限。
 

@@ -228,6 +228,7 @@ internal static class SelfTest
             await CheckVeraProtocolAsync(tests);
             await TraceSelfTest.RunAsync(tests);
             await CheckMultiAsync(tests, bot);
+            CheckYrBatch(tests);
             string unoffered = Path.Combine(tests, "unoffered.lua");
             File.WriteAllText(unoffered, "return function(api) return 'hidden-target' end");
             using (var worker = await BotSession.StartAsync(unoffered, 256, CancellationToken.None))
@@ -294,6 +295,38 @@ internal static class SelfTest
         File.WriteAllText(path, "return function() return {} end");
         using (var worker = await BotSession.StartAsync(path, 256, CancellationToken.None))
             Require((await worker.DecideOrdersAsync(yr, 1000, CancellationToken.None)).Length == 0, "empty array waits");
+    }
+
+    private static void CheckYrBatch(string directory)
+    {
+        directory = Directory.CreateDirectory(Path.Combine(directory, "yr-batch")).FullName;
+        const string header = "YR1\t60\tplaying\t9\nv\t6\n";
+        const string view = "o\t1\t10\t10\tvehicle\tMTNK\t100\t100\nu\t1\t10\t10\n" +
+            "c\t1\tstop,move\nw\tNukeSpecial\tcell\nt\t10\t10\t0\na\tsell_wall\t0\t10\t10\na\tdetonate\t0\t1\t0\n";
+        var yr6 = Parse(header + view);
+        var projected = yr6.Filter(6, [10, 10], new(), maxOrdersPerStep: 128);
+        Require(yr6.Ack == 9 && projected.MaxOrdersPerStep == 128 && projected.Superweapons is [{ Type: "NukeSpecial" }] &&
+            NativeView.ResolveRequest(projected, "r:6:stop:u1") is not null && projected.Actions[2].Target == "u1",
+            "YR1 v6 capabilities, current aliases, offers and limit");
+        Reject(header.Replace("v\t6", "v\t4") + view);
+        Reject(header + view + "c\t1\tstop\n");
+        Reject(header + view + "a\tsell_wall\t0\t11\t10\n");
+        Reject(header + view + "a\tdetonate\t0\t2\t0\n");
+        Reject(header + "u\t2\t10\t10\nc\t2\tmove\n");
+        var inbox = Path.Combine(directory, "arena-command.txt");
+        Require(NativeView.WriteBatch(directory, 10, [new("stop", 1, 0, 0), new("superweapon", 0, 10, 11, "NukeSpecial")]) == 11 &&
+            File.ReadAllText(inbox) == "10\tstop\t1\t0\t0\n11\tsuperweapon:NukeSpecial\t0\t10\t11\n", "YR batch wire format");
+        try { NativeView.WriteBatch(directory, 12, [new("stop", 1, 0, 0)]); throw new InvalidOperationException("overwrote occupied YR mailbox"); }
+        catch (IOException) { }
+        Require(!Directory.EnumerateFiles(directory, ".arena-command-*.tmp").Any(), "YR batch cleans its private temporary file");
+        File.Delete(inbox);
+        Require(NativeView.WriteBatch(directory, 12, Enumerable.Repeat(new NativeOrder("stop", 1, 0, 0), 128).ToArray()) == 139 &&
+            File.ReadAllLines(inbox).Length == 128, "YR batch upper bound and last sequence");
+        Require(CncnetBackend.ValidAck(11, 139, Parse("YR1\t68\tplaying\t139\nv\t6\n").Ack) &&
+            CncnetBackend.ValidAck(11, 139, 11) && !CncnetBackend.ValidAck(11, 139, 12) &&
+            !CncnetBackend.ValidAck(11, 139, 140) && !CncnetBackend.ValidAck(11, 139, 10),
+            "YR ACK may remain at previous batch or advance to last sequence; never intermediate or backward");
+        File.Delete(inbox);
     }
 
     private static void CheckVeraViewAndOptions()

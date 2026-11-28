@@ -1,6 +1,6 @@
 # P5c 规格：原版 YR 1.001 后端与 VERA 动作对齐
 
-来源：2026-11-28 对 `native/`、`runtime/yrpp/`、`runtime/phobos-ref/` 与 `third_party/vera20k/` 的只读调查。完整证据（含 file:line）保存在本次调查记录中；本文件是实现规格摘要。
+来源：2026-11-28 对 `native/`、`runtime/yrpp/`、`runtime/phobos-ref/` 与 `third_party/vera20k/` 的只读调查。此处是规格；每项的 VERIFIED／NOT OFFERED 和验证缺口见 [原版实机验证报告](yr-p5c-validation.md)。
 
 ## 关键结论
 
@@ -32,16 +32,16 @@
 | attack_move 到对象 | `ObjectClickedAction(AttackMoveTar)` | MM 29 AttackMove | 可见敌方，`IsArmed && CanAttackMove` |
 | move / attack_move 任意地格 | `CellClickedAction(Move / AttackMoveNav)` | MM 2 / 29 | 可玩区域、**可见**（不允许迷雾或黑幕中的地格）、光标判定；去掉 5 格限制 |
 | 其他可部署单位 | `ClickedEvent(EventType::Deploy)`（已有） | Deploy 0x09 | `CanDeployNow()` 或 `CanDeploySlashUnload()`，不设型号白名单 |
-| detonate | `ObjectClickedAction(Detonate)` | Detonate 0x0A | 炸弹属于本方且附着于该载体 |
-| recycle（粉碎机） | MM | MM 9 Eaten | 本方单位、本方粉碎机、光标为 Repair |
-| 坦克碉堡弹出 | `ClickedMission(Unload)` | MM 16 Unload | 本方碉堡且有乘员 |
+| detonate | `EventClass(Detonate)`，目标字段使用载体的 `TargetClass` | Detonate 0x0A | 炸弹属于本方且附着于该载体，且地图规则允许手动引爆 |
+| recycle（粉碎机） | MM | MM 9 Eaten | 本方单位、本方粉碎机、光标为 Repair / Eaten |
+| 坦克碉堡弹出 | 对本方碉堡的乘员 `ClickedEvent(Deploy)` | Deploy 0x09 | 本方碉堡与本方乘员处于已连接状态；给建筑本身发 Unload 虽入队但未弹出 |
 
 ## 不提供或有条件提供
 
 | 动作 | 决定 | 理由 |
 | --- | --- | --- |
 | 计划模式 / 路径点 | 两个后端都不提供 | 客户端宏，需要 PlanMgr 状态和额外同步事件，风险高；用跨步下达普通指令可达到同样效果 |
-| 建筑断电 / 通电 | 默认不提供；仅在规则开关打开时提供 | 原版界面无此操作（Ares 专有），执行端不查归属 |
+| 建筑断电 / 通电、付费超武 | 原版 NOT OFFERED | 原版不加载 Ares，显式打开两个开关之一会报错；VERA 需实际加载对应规则 |
 | 非工厂建筑的集结对象 | 默认不提供 | 原版界面不提供；字段多用途，执行端不查归属 |
 | 欢呼 | 不提供 | 无玩法效果 |
 | 迷雾或黑幕中的地格作为目标 | 不提供 | 人类光标无法指向未探索地格，开放会泄露地图信息。**VERA 的「任意地格」也按同一规则限制为可见地格** |
@@ -49,12 +49,12 @@
 
 ## 批量信箱（每步最多 128 条）
 
-P5b 的共享 SDK 已定义 `api.limits()`、`api.order()`、本步对象能力和进程协议 v2 数组。P5c 应复用这些 BotView 字段及 alias 请求语义；不需要把 VERA 的 `BATCH` 传输搬进原版。当前 YR 视图固定给 `maxOrdersPerStep=1`，不公布扩展能力。开放新 YR 版本时，分别启用 NativeView 的能力授权、当前别名解析、原生邮箱批次确认以及真实光标准入。按 VERA 约定，生产按类别去重、墙按格去重、超武独立单通道。Stock 超时空须确认第一步真实执行、源格一致，且同批不能有两步。参见 [VR1 v6](vera-protocol.md#v6-视图行) 与 [bot 进程协议](bot-protocol.md)。
+YR1 v6 复用 `api.limits()`、`api.order()`、本步对象能力及进程协议 v2 数组，不搬用 VERA 的主机 `BATCH` 传输。按 VERA 约定，生产按类别去重、墙按格去重、超武独立单通道。Stock 超时空须确认第一步真实执行、源格一致，且同批不能有两步。参见 [VR1 v6](vera-protocol.md#v6-视图行) 与 [bot 进程协议](bot-protocol.md)。
 
-- **格式：** 沿用现有 5 字段行，序号严格递增，每批最多 128 行，写临时文件后原子改名为 `arena-command.txt`。
+- **格式（已实测）：** 沿用 5 字段行，序号严格递增，每批最多 128 行，写临时文件后原子改名为 `arena-command.txt`。原生解析器亦拒绝同批包含两条超武。
 - **确认：** `Ack` 等于最后一个**整批消费完**的序号；.NET 侧 `sent` 记录本批最后一个序号。
 - **每帧分发：** 在现有每帧挂钩里按顺序处理：
-  - OutList 剩余低于余量就停下，剩余部分留到下一帧，用 `g_lastHandledSeq` 去重。
+  - 每帧最多处理 8 行；OutList 剩余达到保留余量时暂停，剩余部分留到下一帧，用批次游标和 `g_lastHandledSeq` 去重。
   - 每条指令入队前后比较 `OutList.Count`，以确认真的入队，因为原生生产者在队列满时仍可能返回成功。
   - 生产者临时拒绝的，最多重试 3 帧后丢弃并记日志。
   - 整个文件都处理完才删除文件并确认。

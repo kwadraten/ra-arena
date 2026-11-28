@@ -4,6 +4,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <share.h>
 
 #include <Syringe.h>
 #include <Helpers/Macro.h>
@@ -27,6 +28,7 @@
 #include <CellClass.h>
 #include <MapClass.h>
 #include "arena_policy.h"
+#include "arena_mailbox.h"
 
 namespace Policy = arena::policy;
 
@@ -47,7 +49,7 @@ static constexpr char kRichFlag[]    = "arena-rich.flag";
 static constexpr DWORD kViewPeriodMs      = 100;   // at most one snapshot per 100 ms
 static constexpr DWORD kCommandReadCap    = 64u << 10;
 static constexpr DWORD kViewCap           = 64u << 10;
-static constexpr DWORD kSdkViewCap        = 256u << 10;
+static constexpr DWORD kSdkViewCap        = 500000;
 static constexpr int   kOutListHeadroom   = 16;    // leave room for UI/network events
 
 static FILE* g_log = nullptr;
@@ -56,7 +58,8 @@ static void LogLine(const char* fmt, ...)
 {
 	if (!g_log)
 	{
-		if (fopen_s(&g_log, kLogFile, "w") != 0)
+		g_log = _fsopen(kLogFile, "w", _SH_DENYNO);
+		if (!g_log)
 			return;
 	}
 
@@ -68,11 +71,15 @@ static void LogLine(const char* fmt, ...)
 }
 
 // ---------------------------------------------------------------------------
-// One order at a time; acknowledge only after its inbox has been removed.
+// One immutable batch at a time; acknowledge only after removing its inbox.
 // ---------------------------------------------------------------------------
 
 static uint64_t   g_lastHandledSeq = 0;   // last command sequence fully processed
 static uint64_t   g_ackSeq = 0;
+static char g_batchBuffer[kCommandReadCap + 1];
+static arena::mailbox::Order g_batch[arena::mailbox::MaxOrders];
+static int g_batchCount, g_batchCursor, g_batchRetries;
+static int g_lastBatchFrame = -1;
 static bool g_wasPlaying = false;
 
 static bool SdkRecordsEnabled()
@@ -168,10 +175,10 @@ static FootClass* FindOwnUnit(uint32_t id, HouseClass* pHouse)
 
 // ---------------------------------------------------------------------------
 // Command intake: arena-command.txt
-//   sequence \t move|attack_move \t owned_unit_id \t cell_x \t cell_y
+//   sequence \t operation \t subject \t arg1 \t arg2
 // ---------------------------------------------------------------------------
 
-enum class CmdKind { Move, AttackMove, Harvest, ForceCell, TargetAction, Production, Invalid };
+enum class CmdKind { Move, AttackMove, Harvest, ForceCell, TargetAction, Production, Extended };
 
 // Hard limits make visibility and command enumeration deterministic. Do not
 // query occupancies (or the cursor) until current player sight is established.
@@ -196,17 +203,17 @@ static bool ArenaMoveDestination(FootClass* unit, const CellStruct& cell)
 	});
 }
 
-static bool VisibleMoveCell(FootClass* unit, const CellStruct& cell)
+static bool VisibleMoveCell(FootClass* unit, const CellStruct& cell, bool nearbyOnly = false)
 {
 	if (!ArenaMoveDestination(unit, cell))
 		return false;
 	auto const current = CellClass::Coord2Cell(unit->Location);
 	const int dx = abs(static_cast<int>(cell.X) - current.X);
 	const int dy = abs(static_cast<int>(cell.Y) - current.Y);
-	if (!(dx || dy) || dx > 5 || dy > 5)
+	if (!(dx || dy) || (nearbyOnly && (dx > 5 || dy > 5)))
 		return false;
 	auto const target = MapClass::Instance.TryGetCellAt(cell);
-	return target && !target->IsShrouded() && !target->IsFogged()
+	return target && !target->IsShrouded() && !target->IsFogged() && !target->GapsCoveringThisCell
 		&& unit->MouseOverCell(&cell, true, true) == Action::Move;
 }
 
@@ -221,7 +228,7 @@ static bool VisibleHarvestCell(FootClass* unit, const CellStruct& cell)
 	if (!ArenaUsableCell(cell))
 		return false;
 	auto const target = MapClass::Instance.TryGetCellAt(cell);
-	return target && !target->IsShrouded() && !target->IsFogged()
+	return target && !target->IsShrouded() && !target->IsFogged() && !target->GapsCoveringThisCell
 		&& unit->MouseOverCell(&cell, true, true) == Action::Harvest;
 }
 
@@ -231,8 +238,8 @@ static bool RichObjectVisible(TechnoClass* pObj, HouseClass* pHouse);
 // The byte and record limits may exclude objects in large matches. Never
 // advertise an action whose actor was omitted by one of those limits.
 static constexpr int kOwnLimit = 1024;
-static uint32_t g_sdkActorIds[kOwnLimit], g_sdkBuildingIds[kOwnLimit];
-static int g_sdkActorCount, g_sdkBuildingCount;
+static uint32_t g_sdkActorIds[kOwnLimit], g_sdkBuildingIds[kOwnLimit], g_sdkOwnIds[kOwnLimit];
+static int g_sdkActorCount, g_sdkBuildingCount, g_sdkOwnCount;
 
 static bool SdkIdWasEmitted(uint32_t id, const uint32_t* ids, int count)
 {
@@ -244,83 +251,40 @@ static bool SdkIdWasEmitted(uint32_t id, const uint32_t* ids, int count)
 #include "arena_production.h"
 #include "arena_special.h"
 #include "arena_visibility.h"
+#include "arena_extended.h"
 
-static void HandleCommandLine(char* line, HouseClass* pHouse)
+static bool DispatchCommand(const arena::mailbox::Order& order, HouseClass* pHouse)
 {
-	// split on tabs; tolerate trailing CR
-	char* fields[5] = {};
-	int n = 0;
-	char* p = line;
-	fields[n++] = p;
-	while (*p && n < 5)
-	{
-		if (*p == '\t')
-		{
-			*p = '\0';
-			fields[n++] = ++p;
-		}
-		else
-		{
-			++p;
-		}
-	}
-	if (n != 5)
-	{
-		LogLine("cmd: malformed fields=%d\n", n);
-		return;
-	}
-
-	uint64_t seq = 0;
-	if (!Policy::ParseUnsigned(fields[0], seq))
-	{
-		LogLine("cmd: bad sequence\n");
-		return;
-	}
-	if (seq <= g_lastHandledSeq)
-		return; // already processed (stale/repeated line)
-
-	CmdKind kind = CmdKind::Invalid;
-	if (std::strcmp(fields[1], "move") == 0)
+	const char* name = order.kind;
+	const bool sdk = SdkRecordsEnabled();
+	CmdKind kind = CmdKind::Extended;
+	if (std::strcmp(name, "move") == 0)
 		kind = CmdKind::Move;
-	else if (std::strcmp(fields[1], "attack_move") == 0)
+	else if (std::strcmp(name, "attack_move") == 0)
 		kind = CmdKind::AttackMove;
-	else if (SdkRecordsEnabled())
+	else if (sdk)
 	{
-		if (IsArenaTargetCommand(fields[1]))
+		if (IsArenaTargetCommand(name))
 			kind = CmdKind::TargetAction;
-		else if (std::strcmp(fields[1], "force_attack") == 0)
+		else if (std::strcmp(name, "force_attack") == 0)
 			kind = CmdKind::ForceCell;
-		else if (std::strcmp(fields[1], "harvest") == 0)
+		else if (std::strcmp(name, "harvest") == 0)
 			kind = CmdKind::Harvest;
-		else if (IsProductionCommand(fields[1]))
+		else if (IsProductionCommand(name))
 			kind = CmdKind::Production;
 	}
 
-	uint64_t id64 = 0, a = 0, b = 0;
-	if (kind == CmdKind::Invalid || !Policy::ParseUnsigned(fields[2], id64, 0xffffffffULL)
-		|| !Policy::ParseUnsigned(fields[3], a, 0x7fffffffULL)
-		|| !Policy::ParseUnsigned(fields[4], b, 0x7fffffffULL))
-	{
-		g_lastHandledSeq = seq;
-		LogLine("cmd seq=%llu: rejected (parse)\n", seq);
-		return;
-	}
-
-	// Leave headroom in the outbound event queue. The inbox remains
-	// unacknowledged so the bridge can retry on a later frame.
-	if (EventClass::OutList.Count > EventClass::MAX_EVENTS - kOutListHeadroom)
-	{
-		LogLine("cmd seq=%llu: deferred (out queue near full)\n", seq);
-		return; // do not advance g_lastHandledSeq; retried on later frames
-	}
-
-	const auto subject = static_cast<uint32_t>(id64);
-	const int cx = static_cast<int>(a), cy = static_cast<int>(b);
+	const auto subject = static_cast<uint32_t>(order.actor);
+	const int cx = static_cast<int>(order.a), cy = static_cast<int>(order.b);
 	bool accepted = false;
-	if (kind == CmdKind::TargetAction)
-		accepted = cy == 0 && DispatchArenaTargetCommand(fields[1], subject, static_cast<uint32_t>(cx), pHouse);
+	if (kind == CmdKind::Extended)
+		accepted = sdk && ArenaExtended::Dispatch(name, subject, cx, cy, pHouse);
+	else if (kind == CmdKind::TargetAction)
+		accepted = cy == 0 && DispatchArenaTargetCommand(name, subject, static_cast<uint32_t>(cx), pHouse);
 	else if (kind == CmdKind::Production)
-		accepted = DispatchProduction(fields[1], subject, cx, cy, pHouse);
+		accepted = sdk && !std::strcmp(name, "unload") && FindOwnBuilding(subject, pHouse)
+			? ArenaExtended::Dispatch(name, subject, cx, cy, pHouse)
+			: DispatchProduction(name, subject, cx, cy, pHouse);
 	else if (cx <= 511 && cy <= 511)
 	{
 		auto const pUnit = FindOwnUnit(subject, pHouse);
@@ -340,7 +304,7 @@ static void HandleCommandLine(char* line, HouseClass* pHouse)
 		}
 		else if (UnitIsOrderable(pUnit) &&
 			(kind == CmdKind::Harvest ? VisibleHarvestCell(pUnit, clicked) :
-				VisibleMoveCell(pUnit, clicked) && (kind != CmdKind::AttackMove || CanAttackMove(pUnit))))
+				VisibleMoveCell(pUnit, clicked, !sdk) && (kind != CmdKind::AttackMove || CanAttackMove(pUnit))))
 		{
 			accepted = pUnit->CellClickedAction(
 				kind == CmdKind::Harvest ? Action::Harvest :
@@ -348,16 +312,13 @@ static void HandleCommandLine(char* line, HouseClass* pHouse)
 				&clicked, &clicked, false);
 		}
 	}
-	g_lastHandledSeq = seq;
-	LogLine("cmd seq=%llu: %s %s id=%u -> %d,%d\n",
-		seq, accepted ? "dispatched" : "native action returned false",
-		fields[1], static_cast<unsigned>(id64), cx, cy);
+	return accepted;
 }
 
-static void ReadCommands(HouseClass* pHouse)
+static void LoadBatch()
 {
 	HANDLE h = CreateFileA(kCommandFile, GENERIC_READ,
-		FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		FILE_SHARE_READ,
 		nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
 	if (h == INVALID_HANDLE_VALUE)
 		return;
@@ -366,47 +327,63 @@ static void ReadCommands(HouseClass* pHouse)
 	if (size == INVALID_FILE_SIZE || size > kCommandReadCap)
 	{
 		CloseHandle(h);
-		return;
-	}
-
-	char* buf = static_cast<char*>(LocalAlloc(LMEM_FIXED, size + 1));
-	if (!buf)
-	{
-		CloseHandle(h);
+		LogLine("batch: invalid size; no acknowledgment\n");
+		DeleteFileA(kCommandFile);
 		return;
 	}
 
 	DWORD got = 0;
-	BOOL ok = ReadFile(h, buf, size, &got, nullptr);
+	BOOL ok = ReadFile(h, g_batchBuffer, size, &got, nullptr);
 	CloseHandle(h);
-	if (!ok)
+	if (!ok || got != size) return;
+	g_batchBuffer[got] = '\0';
+	g_batchCount = arena::mailbox::Parse(g_batchBuffer, got, g_batch, g_lastHandledSeq);
+	if (!g_batchCount)
 	{
-		LocalFree(buf);
-		return;
+		LogLine("batch: malformed or stale; no acknowledgment\n");
+		DeleteFileA(kCommandFile);
 	}
-	buf[got] = '\0';
+}
 
-	// Consume every complete line; a partial tail line is dropped (the
-	// producer writes whole lines atomically via rename).
-	char* cur = buf;
-	while (*cur)
+static void ReadCommands(HouseClass* pHouse)
+{
+	if (g_lastBatchFrame == Unsorted::CurrentFrame) return;
+	g_lastBatchFrame = Unsorted::CurrentFrame;
+	if (!g_batchCount) LoadBatch();
+	if (!g_batchCount) return;
+	// Avoid saturating the stock network packet with unrelated missions at once.
+	constexpr int perFrame = 8;
+	for (int i = 0; i < perFrame && g_batchCursor < g_batchCount; ++i)
 	{
-		char* nl = std::strchr(cur, '\n');
-		if (!nl)
-			break;
-		*nl = '\0';
-		if (nl > cur && nl[-1] == '\r')
-			nl[-1] = '\0';
-		if (*cur)
-			HandleCommandLine(cur, pHouse);
-		cur = nl + 1;
+		const auto& order = g_batch[g_batchCursor];
+		const int before = EventClass::OutList.Count;
+		if (before >= EventClass::MAX_EVENTS - kOutListHeadroom)
+		{
+			LogLine("cmd seq=%llu: deferred (out queue near full) frame=%d\n", order.seq, Unsorted::CurrentFrame);
+			return;
+		}
+		// Some UI producers return success even when they appended nothing.
+		const bool requested = DispatchCommand(order, pHouse);
+		const int inserted = EventClass::OutList.Count - before;
+		if (requested && inserted <= 0 && ++g_batchRetries < arena::mailbox::RetryFrames)
+		{
+			LogLine("cmd seq=%llu: deferred (no insertion) frame=%d\n", order.seq, Unsorted::CurrentFrame);
+			return;
+		}
+		g_batchRetries = 0;
+		++g_batchCursor;
+		g_lastHandledSeq = order.seq;
+		LogLine("cmd seq=%llu: %s %s id=%u -> %u,%u frame=%d inserted=%d\n", order.seq,
+			inserted > 0 ? "dispatched" : requested ? "dropped (retry limit)" : "rejected",
+			order.kind, static_cast<unsigned>(order.actor), static_cast<unsigned>(order.a),
+			static_cast<unsigned>(order.b), Unsorted::CurrentFrame, inserted);
 	}
-
-	LocalFree(buf);
-	// A deferred command retains its file. A completed command is removed
-	// before the arena runner can see its acknowledgement and submit another.
-	if (g_lastHandledSeq > g_ackSeq && DeleteFileA(kCommandFile))
+	if (g_batchCursor == g_batchCount && DeleteFileA(kCommandFile))
+	{
 		g_ackSeq = g_lastHandledSeq;
+		LogLine("batch ack=%llu count=%d frame=%d\n", g_ackSeq, g_batchCount, Unsorted::CurrentFrame);
+		g_batchCount = g_batchCursor = 0;
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -501,8 +478,12 @@ static size_t AppendOwnObjects(char* out, size_t cap, size_t len, HouseClass* pH
 		{
 			len += static_cast<size_t>(n);
 			++objectCount;
-			if (sdk && pObj->WhatAmI() == AbstractType::Building)
-				g_sdkBuildingIds[g_sdkBuildingCount++] = static_cast<uint32_t>(pObj->Fetch_ID());
+			if (sdk)
+			{
+				g_sdkOwnIds[g_sdkOwnCount++] = static_cast<uint32_t>(pObj->Fetch_ID());
+				if (pObj->WhatAmI() == AbstractType::Building)
+					g_sdkBuildingIds[g_sdkBuildingCount++] = static_cast<uint32_t>(pObj->Fetch_ID());
+			}
 		}
 	};
 
@@ -526,7 +507,7 @@ static size_t AppendOwnObjects(char* out, size_t cap, size_t len, HouseClass* pH
 	return len;
 }
 
-static size_t AppendTerrain(char* out, size_t cap, size_t len, bool sdk)
+static size_t AppendTerrain(char* out, size_t cap, size_t len, bool sdk, HouseClass* house)
 {
 	// t: land type of cells currently visible to the current player, i.e.
 	// neither black-shrouded nor war-fogged. This is the same per-player
@@ -535,29 +516,33 @@ static size_t AppendTerrain(char* out, size_t cap, size_t len, bool sdk)
 	// bounds, so nothing beyond what the player can already see is emitted.
 	const auto& bounds = MapClass::Instance.MapCoordBounds;
 	int emitted = sdk ? ArenaVis::g_terrainProofCount : 0;
+	int wallRows = 0;
 	for (int y = bounds.Top; y <= bounds.Bottom && emitted < kRichTerrainCap; ++y)
 	{
 		for (int x = bounds.Left; x <= bounds.Right && emitted < kRichTerrainCap; ++x)
 		{
-			if (sdk && ArenaVis::TerrainProofWritten(x, y))
-				continue;
 			const CellStruct cs{ static_cast<short>(x), static_cast<short>(y) };
+			if (sdk && !ArenaVis::VisibleGroundCell(cs)) continue;
 			auto const pCell = MapClass::Instance.TryGetCellAt(cs);
 			if (!pCell || pCell->IsShrouded() || pCell->IsFogged())
 				continue;
 			const int kind = static_cast<int>(pCell->LandType);
 			if (kind < 0 || kind > 11)
 				continue; // LandType::None or unexpected: emit only 0..11
-			if (cap - len < 32)
+			if (cap - len < 80)
 			{
 				emitted = kRichTerrainCap;
 				break;
 			}
-			const int n = std::snprintf(out + len, cap - len, "t\t%d\t%d\t%d\n", x, y, kind);
-			if (n > 0)
+			if (!sdk || !ArenaVis::TerrainProofWritten(x, y))
 			{
-				len += static_cast<size_t>(n);
+				len += std::snprintf(out + len, cap - len, "t\t%d\t%d\t%d\n", x, y, kind);
 				++emitted;
+			}
+			if (sdk && wallRows < 128 && ArenaExtended::CanSellWall(cs, house))
+			{
+				len += std::snprintf(out + len, cap - len, "a\tsell_wall\t0\t%d\t%d\n", x, y);
+				++wallRows;
 			}
 		}
 	}
@@ -589,6 +574,7 @@ static size_t AppendUnitLines(char* out, size_t cap, size_t len, HouseClass* pHo
 	{
 		if ((sdk && g_sdkActorCount >= kOwnLimit) || !pFoot || !UnitIsOurs(pFoot, pHouse) || !UnitIsOrderable(pFoot))
 			return;
+		if (sdk && !SdkIdWasEmitted(pFoot->Fetch_ID(), g_sdkOwnIds, g_sdkOwnCount)) return;
 		// Own units are always inside own vision by engine definition; still
 		// resolve the real cell object so we never print a non-existent cell.
 		auto const cell = CellClass::Coord2Cell(pFoot->Location);
@@ -633,21 +619,21 @@ static size_t AppendUnitLines(char* out, size_t cap, size_t len, HouseClass* pHo
 					++forceRows;
 					++orderRows;
 				}
-				if (sdk && VisibleHarvestCell(pFoot, dest))
+				if (sdk && orderRows < 1800 && VisibleHarvestCell(pFoot, dest))
 				{
 					n = std::snprintf(out + len, cap - len, "a\tharvest\t%u\t%d\t%d\n",
 						static_cast<unsigned>(pFoot->Fetch_ID()), dest.X, dest.Y);
 					if (n > 0) len += static_cast<size_t>(n);
 					++orderRows;
 				}
-				if (!VisibleMoveCell(pFoot, dest))
+				if (orderRows >= 1800 || !VisibleMoveCell(pFoot, dest, true))
 					continue;
 				n = std::snprintf(out + len, cap - len, "a\tmove\t%u\t%d\t%d\n",
 					static_cast<unsigned>(pFoot->Fetch_ID()), dest.X, dest.Y);
 				if (n > 0)
 					len += static_cast<size_t>(n);
 				++orderRows;
-				if (attackMove)
+				if (attackMove && orderRows < 1800)
 				{
 					n = std::snprintf(out + len, cap - len, "a\tattack_move\t%u\t%d\t%d\n",
 						static_cast<unsigned>(pFoot->Fetch_ID()), dest.X, dest.Y);
@@ -685,21 +671,22 @@ static bool WriteView(HouseClass* pHouse, const char* status)
 		Unsorted::CurrentFrame,
 		status,
 		static_cast<unsigned long long>(g_ackSeq)));
+	if (sdk) len += std::snprintf(buf + len, cap - len, "v\t6\n");
 
 	if (std::strcmp(status, "playing") == 0)
 	{
 		if (sdk)
 		{
-			len += static_cast<size_t>(std::snprintf(buf + len, cap - len, "v\t4\n"));
 			len = AppendSkirmishProof(buf, cap, len, pHouse);
-			g_sdkActorCount = g_sdkBuildingCount = 0;
+			g_sdkActorCount = g_sdkBuildingCount = g_sdkOwnCount = 0;
 			ArenaVis::ResetTerrainProof();
 			len = AppendOwnObjects(buf, len + (52u << 10), len, pHouse, true);
 			len = AppendUnitLines(buf, len + (90u << 10), len, pHouse, true);
 			len = AppendProduction(buf, len + (32u << 10), len, pHouse);
 			len = AppendEnemies(buf, len + (32u << 10), len, pHouse);
 			len = AppendArenaTargetActions(buf, len + (16u << 10), len, pHouse);
-			len = AppendTerrain(buf, cap, len, true);
+			len = ArenaExtended::AppendCapabilities(buf, len, len + (148u << 10), pHouse);
+			len = AppendTerrain(buf, cap, len, true, pHouse);
 		}
 		else
 		{
@@ -707,7 +694,7 @@ static bool WriteView(HouseClass* pHouse, const char* status)
 			if (RichRecordsEnabled())
 			{
 				len = AppendOwnObjects(buf, cap, len, pHouse, false);
-				len = AppendTerrain(buf, cap, len, false);
+				len = AppendTerrain(buf, cap, len, false, pHouse);
 			}
 		}
 	}

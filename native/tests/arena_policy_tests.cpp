@@ -41,8 +41,49 @@
 #include <utility>
 
 #include "arena_policy.h"
+#include "arena_mailbox.h"
 
 namespace ap = arena::policy;
+
+TEST_CASE("extended actions require every anti-abuse gate")
+{
+	for (unsigned bits = 0; bits < 16; ++bits)
+	{
+		CHECK(ap::AllowsDetonate(bits & 1, bits & 2, bits & 4, bits & 8) == (bits == 15));
+		CHECK(ap::AllowsChronoDestination(bits & 1, bits & 2, bits & 4, bits & 8) == (bits == 14));
+	}
+	for (unsigned bits = 0; bits < 8; ++bits)
+		CHECK(ap::AllowsWallSale(bits & 1, bits & 2, bits & 4) == (bits == 7));
+	for (auto r : {ap::Relation::Own, ap::Relation::Ally, ap::Relation::Enemy, ap::Relation::Neutral, ap::Relation::Unknown})
+	{
+		for (unsigned bits = 0; bits < 32; ++bits)
+			CHECK(ap::AllowsC4(r, bits & 1, bits & 2, bits & 4, bits & 8, bits & 16) == (r == ap::Relation::Enemy && bits == 31));
+		for (unsigned bits = 0; bits < 16; ++bits)
+			CHECK(ap::AllowsGarrison(r, bits & 1, bits & 2, bits & 4, bits & 8) ==
+				((r == ap::Relation::Own || r == ap::Relation::Neutral) && bits == 13));
+	}
+}
+
+TEST_CASE("native mailbox validates the whole batch before dispatch")
+{
+	using namespace arena::mailbox;
+	Order orders[MaxOrders]{};
+	auto parse = [&](std::string text, uint64_t prior = 0) { return Parse(text.data(), text.size(), orders, prior); };
+	std::string batch;
+	for (int seq = 1; seq <= MaxOrders; ++seq) batch += std::to_string(seq) + "\tstop\t1\t0\t0\n";
+	CHECK(parse(batch) == MaxOrders);
+	CHECK(orders[0].seq == 1);
+	CHECK(orders[MaxOrders - 1].seq == MaxOrders);
+	CHECK(parse(batch + "129\tstop\t1\t0\t0\n") == 0);
+	CHECK(parse(batch, 1) == 0);
+	CHECK(parse("2\tstop\t1\t0\t0\n2\tguard\t2\t0\t0\n") == 0);
+	CHECK(parse("2\tstop\t1\t0\t0\n1\tguard\t2\t0\t0\n") == 0);
+	CHECK(parse("2\tstop\t1\t0\t0\n3\tguard\t2\t0\t0") == 0);
+	CHECK(parse("2\tstop\t1\t0\t0\t1\n") == 0);
+	CHECK(parse("2\tstop\t1\t0\t2147483648\n") == 0);
+	CHECK(parse("2\tsuperweapon:NukeSpecial\t0\t10\t20\r\n", 1) == 1);
+	CHECK(parse("2\tsuperweapon:ChronoSphereSpecial\t0\t10\t20\n3\tsuperweapon:ChronoWarpSpecial\t0\t11\t20\n", 1) == 0);
+}
 
 namespace
 {

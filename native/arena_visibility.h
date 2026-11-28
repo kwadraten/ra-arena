@@ -70,14 +70,14 @@ namespace ArenaVis
 		if (!ArenaUsableCell(coord))
 			return false;
 		auto const cell = MapClass::Instance.TryGetCellAt(coord);
-		return cell && !cell->IsShrouded() && !cell->IsFogged();
+		return cell && !cell->IsShrouded() && !cell->IsFogged() && !cell->GapsCoveringThisCell;
 	}
 
 	inline bool AppendTerrainProof(char* out, size_t cap, size_t& len, const CellStruct& coord)
 	{
 		if (TerrainProofWritten(coord.X, coord.Y))
 			return true;
-		if (cap - len < 32 || !VisibleGroundCell(coord))
+		if (cap - len < 32 || g_terrainProofCount >= 4096 || !VisibleGroundCell(coord))
 			return false;
 		auto const cell = MapClass::Instance.TryGetCellAt(coord);
 		const int land = static_cast<int>(cell->LandType);
@@ -332,6 +332,11 @@ static Action ArenaTargetCursor(const char* kind, FootClass* actor, TechnoClass*
 	{
 		ArenaForceFire force;
 		const auto action = actor->MouseOverObject(target, false);
+		if (action == Action::IvanBomb)
+		{
+			const auto warhead = ArenaWeaponWarhead(actor, target);
+			return !target->AttachedBomb && warhead && warhead->IvanBomb ? action : Action::None;
+		}
 		return action == Action::Attack || action == Action::AreaAttack ? action : Action::None;
 	}
 	if (op == Op::Disguise)
@@ -346,6 +351,12 @@ static Action ArenaTargetCursor(const char* kind, FootClass* actor, TechnoClass*
 		return cursor == Action::GRepair || cursor == Action::Enter ? cursor : Action::None;
 	const auto expected = op == Op::Capture || op == Op::Infiltrate ? Action::Capture :
 		Action::Attack;
+	// An Ivan plant is a native object attack, not a separate Lua command.
+	if (op == Op::Attack && cursor == Action::IvanBomb)
+	{
+		const auto warhead = ArenaWeaponWarhead(actor, target);
+		return !target->AttachedBomb && warhead && warhead->IvanBomb ? cursor : Action::None;
+	}
 	return cursor == expected ? expected : Action::None;
 }
 
@@ -378,8 +389,9 @@ static size_t AppendArenaTargetActions(char* out, size_t cap, size_t len, HouseC
 	size_t emitted = 0;
 	const auto offer = [&](const char* kind, FootClass* actor, TechnoClass* target)
 	{
-		if (emitted >= kMaxAttackLines || cap - len < 80
-			|| ArenaTargetCursor(kind, actor, target, house) == Action::None)
+		if (emitted >= kMaxAttackLines || cap - len < 112
+			|| ArenaTargetCursor(kind, actor, target, house) == Action::None
+			|| !ArenaVis::AppendTerrainProof(out, cap, len, CellClass::Coord2Cell(target->Location)))
 			return;
 		const int n = std::snprintf(out + len, cap - len, "a\t%s\t%u\t%u\t0\n", kind,
 			static_cast<unsigned>(actor->Fetch_ID()), static_cast<unsigned>(target->Fetch_ID()));

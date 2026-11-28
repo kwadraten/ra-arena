@@ -95,6 +95,11 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         if (vera && (bytes.Contains((byte)'\r') || rows.Length < 3 || rows[1] is not ("v\t5" or "v\t6")))
             throw new InvalidDataException("VERA snapshots require LF and a supported version line");
         int sdk = vera ? rows[1][2] - '0' : 0;
+        bool yr6 = !vera && rows.Length >= 3 && rows[1] == "v\t6";
+        if (yr6 && bytes.Contains((byte)'\r'))
+            throw new InvalidDataException("YR1 v6 snapshots require LF");
+        if (yr6) sdk = 6;
+        bool strict = vera || yr6;
         var capabilities = new Dictionary<int, string[]>();
         var superweapons = new Dictionary<string, BotSuperWeapon>(StringComparer.Ordinal);
         Phase phase = phaseRaw switch
@@ -117,7 +122,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         var uniqueOrders = new HashSet<NativeOrder>();
         Economy? economy = null;
         SkirmishProof? skirmish = null;
-        foreach (string row in rows[(vera ? 2 : 1)..^1])
+        foreach (string row in rows[(strict ? 2 : 1)..^1])
         {
             if (phase != Phase.Playing)
                 throw new InvalidDataException("Non-playing snapshots cannot carry player state");
@@ -127,7 +132,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 case ["u", var id, var x, var y]:
                 {
                     var unit = new NativeUnit(Natural(id), Natural(x, 511), Natural(y, 511));
-                    if (vera && unit.Id == 0 || !controllable.TryAdd(unit.Id, unit))
+                    if (strict && unit.Id == 0 || !controllable.TryAdd(unit.Id, unit))
                         throw new InvalidDataException("Duplicate controllable unit");
                     break;
                 }
@@ -138,7 +143,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                         throw new InvalidDataException("Unknown friendly object category or type");
                     var unit = new NativeUnit(Natural(id), Natural(x, 511), Natural(y, 511),
                         category, code, Natural(hp), Natural(maxHp), tail.Length > 0 ? tail[0] : null);
-                    if (unit.Hp <= 0 || unit.MaxHp <= 0 || vera && unit.Id == 0 || !detailed.TryAdd(unit.Id, unit))
+                    if (unit.Hp <= 0 || unit.MaxHp <= 0 || strict && unit.Id == 0 || !detailed.TryAdd(unit.Id, unit))
                         throw new InvalidDataException("Invalid or duplicate friendly object");
                     break;
                 }
@@ -179,7 +184,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                         throw new InvalidDataException("Invalid visible contact record");
                     var obj = new NativeEnemy(Natural(id), Natural(x, 511), Natural(y, 511),
                                               category, code, Natural(health, 100));
-                    if (obj.Health % 5 != 0 || vera && obj.Id == 0 || !(isNeutral ? neutral : enemy).TryAdd(obj.Id, obj))
+                    if (obj.Health % 5 != 0 || strict && obj.Id == 0 || !(isNeutral ? neutral : enemy).TryAdd(obj.Id, obj))
                         throw new InvalidDataException("Invalid or duplicate visible contact");
                     break;
                 }
@@ -187,7 +192,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 {
                     var order = ParseOrder(fields, vera, sdk);
                     if (uniqueOrders.Add(order)) orders.Add(order);
-                    else if (vera) throw new InvalidDataException("Duplicate VERA action");
+                    else if (strict) throw new InvalidDataException("Duplicate native action");
                     break;
                 }
                 case ["c", var id, var raw] when sdk == 6:
@@ -217,6 +222,10 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                      orders.Count(o => o.Kind == "force_attack") > 256 ||
                      orders.Count(o => o.Kind == "place") > 128))
             throw new InvalidDataException("VERA actions exceed bounds");
+        if (yr6 && (orders.Count(o => o.Kind == "detonate") > 128 || orders.Count(o => o.Kind == "sell_wall") > 128 ||
+            orders.Count(o => IsObjectAction(o.Kind) && o.Kind != "detonate") > 384 ||
+            orders.Count(o => o.Kind is "board" or "repair_vehicle") > 64 || orders.Count(o => o.Kind == "force_attack") > 256))
+            throw new InvalidDataException("YR1 v6 actions exceed bounds");
         if (vera && production.Where(q => q.State != "queued").GroupBy(q => q.Category).Any(g => g.Count() != 1))
             throw new InvalidDataException("Multiple VERA production heads in one lane");
         if (sdk == 0 && (production.Count > 0 || enemy.Count > 0 ||
@@ -230,8 +239,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             throw new InvalidDataException("Transport record without native SDK v4");
         foreach (var unit in controllable.Values)
         {
-            if (vera && !detailed.ContainsKey(unit.Id))
-                throw new InvalidDataException("VERA controllable object has no metadata");
+            if (strict && !detailed.ContainsKey(unit.Id))
+                throw new InvalidDataException("Native controllable object has no metadata");
             if (detailed.TryGetValue(unit.Id, out var meta) &&
                 (meta.Category == "building" || meta.X != unit.X || meta.Y != unit.Y))
                 throw new InvalidDataException("Inconsistent controllable object metadata");
@@ -244,8 +253,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         // disguise). Check its cell also occurs in the visible terrain projection.
         var proved = enemy.Values.Where(e => land.ContainsKey((e.X, e.Y))).ToArray();
         var provedNeutral = neutral.Values.Where(e => land.ContainsKey((e.X, e.Y))).ToArray();
-        if (vera && (proved.Length != enemy.Count || provedNeutral.Length != neutral.Count))
-            throw new InvalidDataException("VERA contacts lack terrain visibility proof");
+        if (strict && (proved.Length != enemy.Count || provedNeutral.Length != neutral.Count))
+            throw new InvalidDataException("Native contacts lack terrain visibility proof");
         var provedIds = proved.Concat(provedNeutral).Select(e => e.Id).ToHashSet();
         bool TargetSight(int id) => provedIds.Contains(id) ||
             detailed.TryGetValue(id, out var own) && land.ContainsKey((own.X, own.Y));
@@ -291,7 +300,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 "produce" or "hold" or "resume" or "cancel" => true,
                 _ => false,
             };
-            if (!allowed || vera && IsObjectAction(order.Kind) && !TargetSight(target))
+            if (!allowed || strict && IsObjectAction(order.Kind) && !TargetSight(target))
                 throw new InvalidDataException("Unauthorized native action reference");
         }
         orders.RemoveAll(o => IsObjectAction(o.Kind) && !detailed.ContainsKey(o.Arg1) && !provedIds.Contains(o.Arg1));
@@ -398,16 +407,22 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 throw new InvalidDataException("Invalid native factory action");
             return new(kind, subject, a, b, type, category ?? inferred);
         }
+        if (sdk == 6 && fields.Length == 5 && subject == 0 &&
+            (kind == "sell_wall" && a <= 511 && b <= 511 || kind == "detonate" && a > 0 && b == 0))
+            return new(kind, subject, a, b);
         if (kind is "move" or "attack_move" or "harvest" or "place" or "force_attack")
         {
-            if (a > 511 || b > 511 || kind == "force_attack" && fields.Length != 5 ||
+            if (a > 511 || b > 511 || (kind == "force_attack" || sdk == 6 && kind != "place") && fields.Length != 5 ||
+                sdk == 6 && kind == "place" && fields.Length != 7 ||
                 kind == "place" && (type is null || subject > 8192
                 || category is not (null or "building" or "defense")))
                 throw new InvalidDataException("Invalid native cell action");
             return new(kind, subject, a, b, type, category ?? (kind == "place" ? "building" : null));
         }
-        if ((kind != "detonate" && IsObjectAction(kind) && a > 0 && b == 0 && fields.Length == 5) ||
-            (kind is "deploy" or "unload" or "repair" or "sell") && a == 0 && b == 0)
+        if ((kind != "detonate" && IsObjectAction(kind) && a > 0 && b == 0 && fields.Length == 5 &&
+                (sdk != 6 || subject > 0 && subject != a)) ||
+            (kind is "deploy" or "unload" or "repair" or "sell") && a == 0 && b == 0 &&
+                (sdk != 6 || subject > 0 && fields.Length is 5 or 7))
             return new(kind, subject, a, b, type, category);
         throw new InvalidDataException("Unknown or malformed native action");
     }
@@ -482,23 +497,43 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         }
     }
 
-    public static void WriteOrder(string root, int seq, NativeOrder order)
+    public static void WriteOrder(string root, int seq, NativeOrder order) => WriteBatch(root, seq, [order]);
+
+    public static int WriteBatch(string root, int firstSeq, NativeOrder[] orders)
     {
+        if (firstSeq <= 0 || orders.Length is < 1 or > 128) throw new ArgumentException("Invalid native batch");
+        int lastSeq = checked(firstSeq + (orders.Length - 1));
         string inbox = Path.Combine(root, "arena-command.txt");
-        string temp = Path.Combine(root, $".arena-command-{seq}.tmp");
+        string temp = Path.Combine(root, $".arena-command-{lastSeq}.tmp");
+        bool created = false;
         try
         {
             using (var file = new FileStream(temp, FileMode.CreateNew, FileAccess.Write))
             {
-                string data = FormattableString.Invariant(
-                    $"{seq}\t{order.Kind}\t{order.Subject}\t{order.Arg1}\t{order.Arg2}\n");
-                file.Write(Encoding.ASCII.GetBytes(data));
+                created = true;
+                for (int i = 0; i < orders.Length; i++)
+                {
+                    var order = orders[i];
+                    string kind = order.Kind;
+                    if (kind == "superweapon")
+                    {
+                        if (order.Type is not { } type || !TypeToken(type) || type.Contains(':'))
+                            throw new ArgumentException("Invalid native superweapon type");
+                        kind += ":" + type;
+                    }
+                    if (kind.Length is < 1 or > 40 || kind.Any(c => c is < '!' or > '~'))
+                        throw new ArgumentException("Invalid native action kind");
+                    string data = FormattableString.Invariant(
+                        $"{firstSeq + i}\t{kind}\t{order.Subject}\t{order.Arg1}\t{order.Arg2}\n");
+                    file.Write(Encoding.ASCII.GetBytes(data));
+                }
             }
             File.Move(temp, inbox, overwrite: false);
+            return lastSeq;
         }
         finally
         {
-            if (File.Exists(temp)) File.Delete(temp);
+            if (created && File.Exists(temp)) File.Delete(temp);
         }
     }
 }

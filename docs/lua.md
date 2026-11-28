@@ -27,7 +27,7 @@ VERA 的 `headless` 只启动主机；`spectate` 以实时速度生成 `live/rou
 
 `engine/p1` 和 `engine/p2` 仍有独立的对局配置、命令、观测和日志，但静态游戏资源通过硬链接复用 `runtime/yr`，无需再为两席各存约 0.66 GiB。桥和可选的 `rulesmd.ini` 每次运行保留一份快照，两席共享。如果 `--out` 在另一卷，两席优先共享目标卷上的一份副本；不支持硬链接时才按席复制。硬链接下各路径显示的文件大小仍相同，不代表实际存了多份。不要就地修改 `runtime/yr` 或席位目录中的共享文件；升级游戏素材时请 `stage` 到新目录。
 
-用 `--engine cncnet` 选择。两席原版 YR 在 `127.0.0.1` 上对战；`headless` 用隐藏桌面，`spectate` 显示只读原版 P1 窗口。完整模式默认 `runtime/reference-map.dat`，战术模式默认 `runtime/native-duel.dat`。需要 SDK v3 或更新的 `ArenaBridge.dll`；运输和维修车需要 v4。`--runtime`、`--bridge` 只用于 CnCNet。
+用 `--engine cncnet` 选择。两席原版 YR 在 `127.0.0.1` 上对战；`headless` 用隐藏桌面，`spectate` 显示只读原版 P1 窗口。完整模式默认 `runtime/reference-map.dat`，战术模式默认 `runtime/native-duel.dat`。需要支持 `YR1 v6` 的 `ArenaBridge.dll`。`--runtime`、`--bridge` 只用于 CnCNet。大批量下单（超过 16 条）建议 `intervalFrames ≥ 24`，优先用 32；桥可能跨多帧入队，收到整批 ACK 后才允许下一步。
 
 ### 对抗内置冷酷 AI
 
@@ -46,7 +46,7 @@ VERA 可直接从零售素材载入 `PCOFDUNE.MAP`，以帧锁定模式运行，
 
 Iron 使用法国开局快攻：单矿、电厂、兵营、战车工厂，不等高科技。首批灰熊和军犬先出击，然后视资金和电力补一至两门前沿巨炮。宏观只安排生产、集结点和进攻方向；每辆坦克分别选目标、攻击移动或脱离集火，每条狗在坦克前方走侧翼、掩护装甲，并择机扑步兵。普通 IFV 在坦克后方优先防空和反步兵；工程师能搭乘 IFV 后，维修车留在后方修受损坦克，避免拆掉仅有的防空火力。
 
-战术调度每次读到新快照时给各单位的动作建议打分，最多发一条原生命令。`intervalFrames: 1` 不跳过新快照；原生桥仍约每 100 ms 发布一次，Lua 无法每个引擎帧同时操纵所有单位。短冷却和执行状态记忆用于减少打断进行中的射击、移动。
+这版 Iron 的战术调度每次读到新快照时给各单位的动作建议打分，自行选择最多发一条原生命令。`intervalFrames: 1` 不跳过新快照；原生桥仍约每 100 ms 发布一次。短冷却和执行状态记忆用于减少打断进行中的射击、移动。
 
 示例搭配《Little Piece of Dune》，即本机授权素材 `multimd.mix` 内未经修改的 `PcOfDune.map`，本地副本为 `runtime/little-piece-of-dune.map`。换机器时可从自己的游戏素材提取该文件，或用 `--map` 指向提取件。此配置为法国对德国、10,000 开局资金、零额外起始部队的 1 对 1 短遭遇战，不开超级武器、箱子或基地车回收。
 
@@ -105,7 +105,7 @@ cmd /d /c native\build.cmd
 | `api.unit(id)` | 找本方当前快照中可查到的单位或建筑；未知对象返回 `nil` |
 | `api.production()` | 本方队列记录 `{category, type, progress, state, queued}`。类别为 `building`、`defense`、`infantry`、`vehicle`、`aircraft`、`naval`；`progress` 是 0–100 的整数。`state` 为 `building`（在制）、`paused`、`ready` 或 `queued`；`queued` 是该型号额外排队的件数，不含在制品 |
 | `api.actions()` / `api.actions(kind)` | 本步可提交的候选，不带参数则都返回。字段 `{id, kind, unit?, x?, y?, type?, category?, target?}` |
-| `api.limits()` | `{maxOrdersPerStep,maxCellCoordinate}`；VERA 配置默认 128（1–128），YR 为 1；坐标上限 511 |
+| `api.limits()` | `{maxOrdersPerStep,maxCellCoordinate}`；两个后端配置默认 128（1–128）；坐标上限 511 |
 | `api.order(kind, actor [, target])` | 造本步请求字符串；执行者为本方别名，目标为 `{x,y}`、对象别名或省略；不支持的能力／参数形状返回 `nil`。成功造字符串不代表该目标合法 |
 | `api.superweapons()` | `{type,target}` 数组，目标为 `cell` 或 `none`，使用 `type` 代替普通 actor 调用 `api.order("superweapon", type, …)` |
 
@@ -128,18 +128,18 @@ cmd /d /c native\build.cmd
 
 动作 id 和请求只在当前决策步有效，不要缓存后复用。超过已声明的上限、同一单位或建筑多次下令、同一生产类别多次下令或非法／过期请求均判弃权。每席每步也只允许一项超武操作、同一墙格只允许一次出售。已验证的指令按数组顺序处理，若因前一条指令失效则只丢弃，不判违规。输出 `ordersPerStep` 按席统计提交条数直方图（不等于引擎接纳或产生效果）。
 
-### P5b 扩展与后端差异
+### 扩展动作与后端差异
 
-| 操作 | VERA（VR1 v6） | 原版 YR（P5c 前） |
+| 操作 | VERA（VR1 v6） | 原版 YR（YR1 v6） |
 | --- | --- | --- |
-| `stop`、`scatter`、`guard` | 参数化；警戒可用自身、可见格、本方对象 | 不提供 |
-| `move`、`attack_move` | 支持可见格和对象，保留原有采样候选；对象攻击移动须为合法敌方目标 | 仅旧采样候选 |
-| `set_rally`、`primary_factory` | 参数化，限本方工厂 | 不提供 |
-| `enter`、`garrison`、`plant_c4`、`recycle` | 参数化，仅合法建筑；`enter` 不等于 `board` | 不提供 |
-| `sell_wall`、`detonate` | 枚举候选；限本方墙、附着的本方炸弹 | 不提供 |
-| `unload`、`deploy` | 沿用候选，增加碉堡弹出和额外部署单位 | 原有候选，不变 |
-| `superweapon` | 对局须启用超武且武器已就绪；见 `api.superweapons()`。`cell` 目标须可见，`none` 不传格；stock 超时空须在不同决策步选源、选目的格 | 不提供 |
-| `power_toggle`、`set_archive`、付费超武 | 默认关闭；`set_archive` 可显式启用，断电和付费另需实际加载 Ares 规则；stock 启动不因此切到 Ares | 不提供 |
+| `stop`、`scatter`、`guard` | 参数化；警戒可用自身、可见格、本方对象 | 同样的请求形式 |
+| `move`、`attack_move` | 支持可见格和对象，保留原有采样候选；对象攻击移动须为合法敌方目标 | 同样的请求形式，按原版光标检查 |
+| `set_rally`、`primary_factory` | 参数化，限本方工厂 | 同样的请求形式 |
+| `enter`、`garrison`、`plant_c4`、`recycle` | 参数化，仅合法建筑；`enter` 不等于 `board` | 同样的请求形式，按原版光标检查 |
+| `sell_wall`、`detonate` | 枚举候选；限本方墙、附着的本方炸弹 | 同样的候选形式；手动引爆仍受地图规则限制 |
+| `unload`、`deploy` | 沿用候选，增加碉堡弹出和额外部署单位 | 同样的候选形式 |
+| `superweapon` | 对局须启用超武且武器已就绪；见 `api.superweapons()`。`cell` 目标须可见，`none` 不传格；stock 超时空须在不同决策步选源、选目的格 | 同样的请求形式；超时空选源期间独占本席超武通道，分项验证见 [YR 验收](yr-p5c-validation.md) |
+| `power_toggle`、`set_archive`、付费超武 | 默认关闭；`set_archive` 可显式启用，断电和付费另需实际加载 Ares 规则；stock 启动不因此切到 Ares | `set_archive` 可显式启用；stock YR 拒绝 Ares 断电和付费开关 |
 | 计划模式／任意路径点 | 不提供 | 不提供 |
 
 `unit.capabilities`（建筑同样适用）列出本步可构造的请求形式：`move_target` 对应 `api.order("move", id, targetId)`，`guard_cell` 对应 `api.order("guard", id, {x=…,y=…})`，`guard_target` 和 `attack_move_target` 同理。坐标不受采样半径限制，但只能指向当前可见可玩的地格；建议从 `api.terrain()` 或候选选择。能力只授权执行者和形状，主机仍会检查具体目标及游戏状态。对象只能使用本步别名。

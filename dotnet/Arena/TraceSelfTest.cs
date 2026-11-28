@@ -93,11 +93,18 @@ internal static class TraceSelfTest
         {
             "cmd seq=1: deferred (out queue near full)", "cmd seq=1: dispatched move id=123 -> 10,20",
             "cmd seq=2: native action returned false move id=123 -> 10,20", "",
+            "cmd seq=3: dispatched stop id=123 -> 0,0 frame=20 inserted=1",
+            "cmd seq=4: deferred (no insertion) frame=21",
+            "cmd seq=4: dropped (retry limit) guard id=456 -> 0,0 frame=23 inserted=0",
+            "cmd seq=5: rejected sell_wall id=0 -> 10,20 frame=23 inserted=0", "batch ack=5 count=3 frame=23", "",
         });
         File.WriteAllText(Path.Combine(root, "arena-native.log"), journal, new UTF8Encoding(false));
         long offset = 0;
         Require(CncnetBackend.ReadTraceReceipt(root, 1, ref offset) == ("executed", null) &&
             CncnetBackend.ReadTraceReceipt(root, 2, ref offset) == ("invalidated", "native_not_dispatched"), "native bridge dispatch receipts are classified without copying raw diagnostics");
+        Require(CncnetBackend.ReadTraceReceipts(root, 3, 5, ref offset) is var receipts &&
+            receipts.SequenceEqual(new (string, string?)[] { ("executed", null), ("invalidated", "native_retry_limit"), ("rejected", "engine_validation") }),
+            "acknowledged native batch preserves ordered per-sequence receipts and skips deferrals");
 
         static async Task<(int Code, string Text)> Run(params string[] args)
         {

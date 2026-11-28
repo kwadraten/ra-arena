@@ -25,7 +25,11 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
             throw new ArgumentException("Build ArenaBridge.dll first (native/build.cmd)");
         _map = MapInput.Read(mapPath, cfg.Waypoints);
         manifest["runtimeSha256"] = Assets.RuntimeHash(runtime);
-        manifest["maxOrdersPerStep"] = 1;
+        manifest["maxOrdersPerStep"] = cfg.MaxOrdersPerStep;
+        if (cfg.MaxOrdersPerStep > 16 && cfg.IntervalFrames < 24)
+            Console.Error.WriteLine("Native YR: intervalFrames >= 24 (preferably 32) is recommended for large order batches.");
+        if (cfg.AllowPowerToggle || cfg.AllowPaidSuperweapons)
+            throw new ArgumentException("Native stock YR does not support Ares power toggles or paid superweapons.");
         manifest["bridgeSha256"] = Assets.FileHash(bridge);
         manifest["mapSha256"] = _map.Hash;
         ct.ThrowIfCancellationRequested();
@@ -54,7 +58,12 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
         {
             int[] ports = Assets.ReserveLoopbackPorts();
             for (int i = 0; i < roots.Length; i++)
+            {
                 Assets.PrepareSeat(roots[i], _map!, cfg, round, ports, i);
+                string archiveFlag = Path.Combine(roots[i], "arena-archive.flag");
+                if (cfg.AllowSetArchive) File.WriteAllText(archiveFlag, "");
+                else File.Delete(archiveFlag);
+            }
             for (int i = 0; i < roots.Length; i++)
                 players[i] = WindowsRuntime.Start(Path.Combine(roots[i], "syringe.exe"), roots[i],
                     [Path.Combine(roots[i], "gamemd.exe"), "--args=-SPAWN",
@@ -96,9 +105,11 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
         int[] frames = metrics.Frames, sent = metrics.Sent;
         var lastSeen = new TimeSpan[2];
         var lastSent = new TimeSpan[2];
+        var lastAck = new int[2];
         var finish = new Phase?[2];
         EnemyAliases[] visibleAliases = [new(), new()];
-        long traceLogOffset = 0;
+        var traceLogOffset = new long[roots.Length];
+        var batchFirstSeq = new int[roots.Length];
         int lastDecision = -cfg.IntervalFrames, played = 0, first = 0;
         bool sawOrders = false, announced = false, brutal = false;
         while (true)
@@ -113,10 +124,12 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
                     Path.GetExtension(p).Equals(".TXT", StringComparison.OrdinalIgnoreCase)))
                     return Done("invalid", $"{Seat(i)} native desync");
                 if (snapshots[i] is not { } view) continue;
+                if (!ValidAck(lastAck[i], sent[i], view.Ack))
+                    return Done("invalid", "native mailbox published an unexpected acknowledgment");
+                lastAck[i] = view.Ack;
                 if (view.Ack == sent[i] && bots.TraceAt(i) is { Submitted: true, Resolved: false } submitted)
                 {
-                    var receipt = ReadTraceReceipt(roots[i], sent[i], ref traceLogOffset);
-                    submitted.Resolve(receipt.Status, receipt.Reason);
+                    submitted.Resolve(ReadTraceReceipts(roots[i], batchFirstSeq[i], sent[i], ref traceLogOffset[i]));
                 }
                 if (view.Frame < frames[i]) return Done("invalid", $"{Seat(i)} engine frame went backward");
                 if (view.Frame != frames[i])
@@ -175,8 +188,8 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
                 }
                 if (viewed && snapshots.All(s => s is { Phase: Phase.Playing }))
                 {
-                    if (snapshots.Any(s => s!.SdkVersion < 3))
-                        return Done("invalid", "competition rules require native SDK v3 or later; rebuild ArenaBridge.dll");
+                    if (snapshots.Any(s => s!.SdkVersion != 6))
+                        return Done("invalid", "competition rules require native SDK v6; rebuild ArenaBridge.dll");
                     int frame = snapshots.Min(s => s!.Frame);
                     if (started is null)
                     {
@@ -189,10 +202,11 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
                         if (now - lastSeen[i] > TimeSpan.FromSeconds(12))
                             return Done("invalid", "native simulation stalled");
                         int ack = snapshots[i]!.Ack;
-                        if (ack > sent[i] || ack < sent[i] && now - lastSent[i] > TimeSpan.FromSeconds(4))
+                        if (ack < sent[i] && now - lastSent[i] > TimeSpan.FromSeconds(4))
                             return Done("invalid", "native mailbox acknowledgment failed");
                     }
-                    sawOrders |= snapshots.Any(s => s!.Orders.Length > 0);
+                    sawOrders |= snapshots.Any(s => s!.Orders.Length > 0 || s.Capabilities is { Count: > 0 } ||
+                        s.Superweapons is { Length: > 0 });
                     if (frame - first < cfg.MaxFrames && frame >= lastDecision + cfg.IntervalFrames
                         && snapshots.Select((s, i) => s!.Ack == sent[i]).All(acknowledged => acknowledged))
                     {
@@ -203,10 +217,12 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
                         for (int i = 0; i < roots.Length; i++)
                         {
                             metrics.RecordStep(i, orders[i].Orders.Length);
-                            if (orders[i].Orders is not [var order]) continue;
-                            NativeView.WriteOrder(roots[i], sent[i] + 1, order);
+                            if (orders[i].Orders.Length == 0) continue;
+                            batchFirstSeq[i] = sent[i] + 1;
+                            int batchLastSeq = NativeView.WriteBatch(roots[i], batchFirstSeq[i], orders[i].Orders);
                             if (bots.TraceAt(i) is { } submitted) submitted.Submitted = true;
-                            metrics.Record(i, order);
+                            foreach (var order in orders[i].Orders) metrics.Record(i, order);
+                            Debug.Assert(sent[i] == batchLastSeq);
                             lastSent[i] = clock.Elapsed;
                         }
                         played++;
@@ -228,29 +244,42 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
         RoundObservation Wrap(Outcome result) => metrics.Wrap(result, played, brutal);
     }
 
-    // v3/v4 acknowledges mailbox consumption, not success. The native bridge
-    // already records the dispatch boolean before publishing that ACK. Read
-    // only the traced seat's own journal and retain no engine IDs or raw text.
-    internal static (string Status, string? Reason) ReadTraceReceipt(string root, int sequence, ref long offset)
+    internal static bool ValidAck(int previous, int sent, int observed) =>
+        observed >= previous && observed <= sent && (observed == previous || observed == sent);
+
+    // The batch ACK is not proof of insertion. Read only the traced seat's
+    // own journal and retain no engine IDs or raw text.
+    internal static (string Status, string? Reason) ReadTraceReceipt(string root, int sequence, ref long offset) =>
+        ReadTraceReceipts(root, sequence, sequence, ref offset)[0];
+
+    internal static (string Status, string? Reason)[] ReadTraceReceipts(string root, int first, int last, ref long offset)
     {
+        var results = new (string Status, string? Reason)[last - first + 1];
+        Array.Fill(results, ("unknown", "acknowledged_without_receipt"));
         try
         {
             using var file = new FileStream(Path.Combine(root, "arena-native.log"), FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
             file.Position = offset;
             using var reader = new StreamReader(file);
-            string prefix = $"cmd seq={sequence}: ";
+            const string prefix = "cmd seq=";
             while (reader.ReadLine() is { } line)
             {
                 // The bridge writes ASCII and translates LF to CRLF on Windows.
                 offset += line.Length + (OperatingSystem.IsWindows() ? 2 : 1);
                 if (!line.StartsWith(prefix, StringComparison.Ordinal)) continue;
-                string detail = line[prefix.Length..];
-                if (detail.StartsWith("dispatched ", StringComparison.Ordinal)) return ("executed", null);
-                if (detail.StartsWith("native action returned false ", StringComparison.Ordinal)) return ("invalidated", "native_not_dispatched");
-                if (detail == "rejected (parse)") return ("rejected", "engine_validation");
+                int colon = line.IndexOf(':', prefix.Length);
+                if (colon < 0 || !int.TryParse(line.AsSpan(prefix.Length, colon - prefix.Length), out int seq) || seq < first || seq > last)
+                    continue;
+                string detail = line[(colon + 1)..].TrimStart();
+                if (detail.StartsWith("dispatched ", StringComparison.Ordinal)) results[seq - first] = ("executed", null);
+                else if (detail.StartsWith("native action returned false ", StringComparison.Ordinal)) results[seq - first] = ("invalidated", "native_not_dispatched");
+                else if (detail.StartsWith("rejected", StringComparison.Ordinal)) results[seq - first] = ("rejected", "engine_validation");
+                else if (detail.StartsWith("dropped (retry limit)", StringComparison.Ordinal)) results[seq - first] = ("invalidated", "native_retry_limit");
+                else continue;
+                if (seq == last) break;
             }
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
-        return ("unknown", "acknowledged_without_receipt");
+        return results;
     }
 }

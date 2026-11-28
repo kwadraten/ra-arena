@@ -308,7 +308,7 @@ static bool ProductionFoundationVisible(BuildingTypeClass* pType, const CellStru
 		if (!ArenaUsableCell(cell))
 			return false;
 		auto const pCell = MapClass::Instance.TryGetCellAt(cell);
-		if (!pCell || pCell->IsShrouded() || pCell->IsFogged())
+		if (!pCell || pCell->IsShrouded() || pCell->IsFogged() || pCell->GapsCoveringThisCell)
 			return false;
 		// The MCV occupies its own cell during this read-only preflight.
 		// The actual synchronized Deploy event checks that cell as well.
@@ -353,7 +353,7 @@ static bool ProductionPlaceAllowed(BuildingTypeClass* pType, const CellStruct& t
 
 static bool ProductionCanRequestDeploy(FootClass* unit)
 {
-	if (!UnitIsOrderable(unit) || unit->IsDeploying || unit->CurrentMission == Mission::Unload)
+	if (!UnitIsOrderable(unit) || unit->IsDeploying || unit->CurrentMission == Mission::Unload || unit->QueuedMission == Mission::Unload)
 		return false;
 	auto const type = unit->GetTechnoType();
 	if (!type)
@@ -371,7 +371,7 @@ static bool ProductionCanRequestDeploy(FootClass* unit)
 			pos += CellStruct{ -1, -1 };
 		return ProductionFoundationVisible(building, pos, unit->Owner, &occupied);
 	}
-	return unit->CanDeployNow();
+	return unit->CanDeployNow() || (unit->Passengers.NumPassengers == 0 && unit->CanDeploySlashUnload());
 }
 
 static bool ArenaTransportType(const TechnoClass* unit)
@@ -413,9 +413,10 @@ static size_t AppendProduction(char* out, size_t cap, size_t len, HouseClass* pH
 	if (!pHouse || len >= cap || !SdkRecordsEnabled())
 		return len;
 
+	int actionRows = 0;
 	auto emit = [&](const char* fmt, ...) -> bool
 	{
-		if (len >= cap || cap - len < 80)
+		if (len >= cap || cap - len < 80 || (fmt[0] == 'a' && actionRows >= 1024))
 			return false;
 		va_list args;
 		va_start(args, fmt);
@@ -426,6 +427,7 @@ static size_t AppendProduction(char* out, size_t cap, size_t len, HouseClass* pH
 		if (n <= 0 || static_cast<size_t>(n) >= cap - len)
 			return false;
 		len += static_cast<size_t>(n);
+		if (fmt[0] == 'a') ++actionRows;
 		return true;
 	};
 
