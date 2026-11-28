@@ -390,6 +390,7 @@ pub(crate) fn update_power_bar_anim(state: &mut AppState, wall_ms: u64, visits: 
     state.match_state.sim_runtime.ensure_frame();
 
     let anim = &mut state.match_state.match_presentation.power_bar_anim;
+    let commanded = state.diag.arena_controlled();
     match (
         state.match_state.sim_runtime.presentation(),
         state.match_state.sim_runtime.frame(),
@@ -401,6 +402,11 @@ pub(crate) fn update_power_bar_anim(state: &mut AppState, wall_ms: u64, visits: 
             let theoretical_total = || frame.scene.ui.theoretical_power();
             anim.fit_strip(bar_height_px, theoretical_total);
             let (produced, drained) = production::power_balance_for_owner(sim, rules, owner);
+            // ARENA-PATCH(7): no slide or flashing history in a random-access frame.
+            if commanded {
+                anim.show_settled(produced, drained, theoretical_total(), wall_ms);
+                return;
+            }
             for _ in 0..visits {
                 anim.update(produced, drained, theoretical_total, wall_ms);
                 if !anim.in_motion() {
@@ -410,6 +416,10 @@ pub(crate) fn update_power_bar_anim(state: &mut AppState, wall_ms: u64, visits: 
         }
         _ => {
             anim.fit_strip(bar_height_px, || 0);
+            if commanded {
+                anim.show_settled(0, 0, 0, wall_ms);
+                return;
+            }
             for _ in 0..visits {
                 anim.update(0, 0, || 0, wall_ms);
                 if !anim.in_motion() {
@@ -496,6 +506,17 @@ pub(crate) fn set_tactical_radar(
 /// the pass's sound drain: a threaded frame's recorded change, and a
 /// watcher's new view, whose House's radar no House update reports.
 pub(crate) fn set_local_tactical_radar(state: &mut AppState, available: bool) {
+    // ARENA-PATCH(7): absolute cut to the selected house's settled housing.
+    if state.diag.arena_controlled() {
+        let presentation = &mut state.match_state.match_presentation;
+        if presentation.has_radar != available
+            && let Some(anim) = presentation.radar_anim.as_mut()
+        {
+            anim.restore_availability(available);
+        }
+        presentation.has_radar = available;
+        return;
+    }
     let Some(rt) = state.match_state.sim_runtime.runtime() else {
         return;
     };

@@ -5,6 +5,7 @@ use std::ffi::OsStr;
 const HELP: &str = "\
 ra-arena-viewer --arena-follow <path> --ra2-dir <dir>
 ra-arena-viewer --arena-replay <file> --ra2-dir <dir> [--replay-capture <absolute-new.png>]
+ra-arena-viewer --arena-control <stdin|pipe> [--arena-replay <file>] [--offscreen] [--resolution WxH] --ra2-dir <dir>
 Modified build, based on VERA20K";
 
 fn main() -> Result<()> {
@@ -20,6 +21,10 @@ fn main() -> Result<()> {
         None | Some("--help" | "-h") => {
             println!("{HELP}");
             return Ok(());
+        }
+        Some("--arena-control") => {
+            vera20k::entry::init_logging();
+            return vera20k::entry::arena_control(std::env::args_os().skip(2));
         }
         other => ensure!(
             matches!(other, Some("--arena-follow" | "--arena-replay")),

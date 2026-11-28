@@ -153,7 +153,8 @@ impl App {
         }
     }
 
-    fn resize_surface_for_window_size(state: &mut AppState, size: PhysicalSize<u32>) {
+    // ARENA-PATCH(6): the director reuses the normal resize path for GPU readback.
+    pub(super) fn resize_surface_for_window_size(state: &mut AppState, size: PhysicalSize<u32>) {
         state.renderer.gpu.resize(size.width, size.height);
         state.renderer.depth_view = state.renderer.gpu.create_depth_texture();
         state
@@ -1148,7 +1149,11 @@ impl App {
                     ));
                 }
                 log::error!("Failed to initialize: {:#}", err);
-                if self.spawn_request.is_some() || self.replay_request.is_some() {
+                // ARENA-PATCH(5): report scripted startup failures without a window wait.
+                if self.has_arena_control() {
+                    self.startup_failure = Some(format!("Arena control initialization failed: {err:#}"));
+                    event_loop.set_control_flow(ControlFlow::Poll);
+                } else if self.spawn_request.is_some() || self.replay_request.is_some() {
                     self.startup_failure = Some(format!("CnCNet initialization failed: {err:#}"));
                 } else if cfg!(not(all(target_arch = "wasm32", target_os = "unknown")))
                     && self.shell_capture.is_none()
@@ -1235,14 +1240,25 @@ impl ApplicationHandler for App {
                 return;
             }
         };
+        // ARENA-PATCH(6): the repeated-capture session can choose its GPU target size.
+        #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+        let capture_dimensions = capture_dimensions.or_else(|| {
+            self.arena_control.as_ref().and_then(|session| session.hidden_dimensions())
+        });
+        let replay_retail = self
+            .replay_request
+            .as_ref()
+            .map(|request| request.retail_dir.as_path());
+        // ARENA-PATCH(5): use the director's asset directory even before it opens a replay.
+        #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+        let replay_retail =
+            replay_retail.or_else(|| self.arena_control.as_ref().map(|session| session.retail()));
         let result = Self::initialize(
             event_loop,
             capture_dimensions,
             self.startup_options,
-            self.spawn_request.is_some() || self.replay_request.is_some(),
-            self.replay_request
-                .as_ref()
-                .map(|request| request.retail_dir.as_path()),
+            self.spawn_request.is_some() || replay_retail.is_some(),
+            replay_retail,
             self.spawn_request.is_some() && Self::spawn_hidden_window_requested(),
             self.mod_switch.as_ref(),
             self.spawn_request
@@ -1279,6 +1295,13 @@ impl ApplicationHandler for App {
     }
 
     fn window_event(&mut self, event_loop: &ActiveEventLoop, _id: WindowId, event: WindowEvent) {
+        // ARENA-PATCH(5): only the command loop may service the scripted match.
+        if self.has_arena_control() && self.state.is_some() {
+            if matches!(event, WindowEvent::CloseRequested) {
+                event_loop.exit();
+            }
+            return;
+        }
         // Android may deliver a queued redraw after suspension. Keep focus and
         // input-release events flowing, but never render on a destroyed surface.
         #[cfg(target_os = "android")]
@@ -1974,6 +1997,16 @@ impl ApplicationHandler for App {
             self.accept_initialization_step(event_loop, job.advance());
             // One completed startup slice per event-loop pass, including the
             // final admission. Ordinary input starts only with the full state.
+            return;
+        }
+        // ARENA-PATCH(5): the reader wakes winit; idle time never advances the replay.
+        #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+        if let (Some(control), Some(state)) = (self.arena_control.as_mut(), self.state.as_mut()) {
+            if let Err(error) = control.drive(state, event_loop) {
+                self.startup_failure = Some(format!("{error:#}"));
+                event_loop.set_control_flow(ControlFlow::Poll);
+                event_loop.exit();
+            }
             return;
         }
         // For the performance panel's Ticks row.

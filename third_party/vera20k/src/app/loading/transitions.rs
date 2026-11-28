@@ -618,7 +618,10 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
     // Start_Scenario 00683D21 completes Read_Scenario before switching video
     // mode at 00683DF3. VERA keeps the window the player gave it: the match
     // takes the zoom pass's source size, already current for this window.
-    crate::app::loading::pump::present_game_mode_blank(state);
+    // ARENA-PATCH(6): opening and rewinding do not present any loading frames.
+    if !state.diag.arena_controlled() {
+        crate::app::loading::pump::present_game_mode_blank(state);
+    }
     // Only fresh startup cancels its outgoing scenario-owned request. Saved
     // loading preserves the process Theme state until ThemeLoad721040.
     state.audio.cancel_scenario_theme_request();
@@ -943,7 +946,8 @@ pub(crate) fn apply_map_load_result(state: &mut AppState, result: init::MapLoadR
     };
     match installation {
         Ok(()) => {
-            let now_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+            // ARENA-PATCH(7): elapsed HUD time shares the commanded presentation epoch.
+            let now_ms = state.arena_presentation_ms();
             state.match_state.scenario_elapsed_clock.start(now_ms);
             // Main_Game 0x0048CE7E: State_Machine's admission latch.
             state.match_state.match_presentation.modal_latch = true;

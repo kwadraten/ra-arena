@@ -349,7 +349,8 @@ fn map_beside_replay(replay: &Path, map_name: &str, map_sha256: &str) -> Result<
         .and_then(|map| map.to_str().map(str::to_owned)))
 }
 
-fn parse_replay_args(args: Vec<OsString>) -> Result<AppLaunchMode> {
+// ARENA-PATCH(5): control Open uses the same file/map binding as the interactive replay.
+pub(crate) fn parse_replay_args(args: Vec<OsString>) -> Result<AppLaunchMode> {
     let mut args = args.into_iter();
     // ARENA-PATCH(4): reuse the replay CLI preparation for both Arena modes.
     let flag = args.next();

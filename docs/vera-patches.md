@@ -14,3 +14,43 @@
 | 4 | `src/app/presentation/{frame,frame_scene,observer_strip,sidebar_render,building_anim}.rs`；`src/app/presentation/render/mod.rs`: shroud 绘制 | 由画面视角读取迷雾、侧栏、雷达、小地图和单位可见性 | 可：表现层视角 |
 | 4 | `src/app/match_diagnostics.rs`: `configure_arena`, `arena_tick_hz`；`src/app/match_runtime/{frame_pacer,sim_tick}.rs`: `PacingTimer`, `local_pacing_inputs`, `advance_one_simulation_frame` | 以记录帧率播放，核对选中房屋的雷达并报告回放结束 | 可：回放节拍和状态 |
 | 4 | `src/app/handler.rs`: `resumed`, `accept_initialization_step`, `window_event`, `about_to_wait`；`src/app/{initialize,mod,match_diagnostics}.rs`: 窗口初始化、`finish_capture`, `arena_capture_pending` | 复用隐藏目标作末帧诊断读回；不依赖桌面重绘与焦点，未写出 PNG/回执时不得静默成功 | 可：通用回放捕获 |
+| 5 | `src/entry.rs`；`src/app/{mod,handler}.rs`；`src/app/frontend/launch.rs` | 启动命令驱动的客户端，把事件循环接到仓库外的控制模块；复用标准回放文件、地图绑定和错误出口 | 否：Arena 入口和协议 |
+| 5 | `src/app/loading/pump.rs`；`src/app/match_runtime/{sim_tick,watching}.rs`；`src/app/input/camera.rs`；`src/sim/replay.rs` | 无绘制载入/步进、复用逐帧校验；公开 seek 回执所需录制哈希；仅在表现层切换视角和跟随镜头 | 部分：通用 seek、只读镜头 |
+| 6 | `src/app/{handler,frame}.rs`；`src/app/diagnostics/state.rs`；`src/app/loading/transitions.rs` | 按指定尺寸复用隐藏 GPU 目标，脚本可在任意停驻帧读回 BGRA；载入/跳转不绘制载入画面 | 可：可重复的离屏 capture |
+| 6 | `src/app/input/camera.rs`；`src/app/presentation/render/{mod,build_instances,draw_passes}.rs` | 可单独隐藏信息与侧栏/命令栏；不绘制鼠标指针 | 部分：抽象叠加层 |
+| 7 | `src/app/{frame,diagnostics/state,loading/transitions}.rs`；`src/app/match_runtime/sim_tick.rs`；`src/app/presentation/{building_anim,sidebar_render}.rs`；`src/app/presentation/render/{mod,build_instances}.rs`；`src/ui/sidebar/power_bar_anim.rs` | 用回放帧和 tick_ms 驱动脚本画面；隔离音频、影片及桌面时钟；余额、电力和雷达使用稳定投影，表现 RNG 不碰模拟 | 可：时钟注入；部分：导演式稳定投影 |
+
+## 完整文件清单
+
+上游 squash `70cff94f5` 的根树与导入提交的 `31bb6841c:third_party/vera20k` 完全相同。用 `git diff --name-only 31bb6841c -- third_party/vera20k` 核对从导入到当前工作树的补丁，再用 `git ls-files --others --exclude-standard -- third_party/vera20k` 检查未跟踪文件。直接用 `70cff94f5` 加路径过滤会把整棵子树误算为新增。下列路径均相对于 `third_party/vera20k`：
+
+- `Cargo.lock`
+- `Cargo.toml`
+- `build.rs`
+- `src/app/diagnostics/state.rs`
+- `src/app/frame.rs`
+- `src/app/frontend/launch.rs`
+- `src/app/handler.rs`
+- `src/app/initialize.rs`
+- `src/app/input/camera.rs`
+- `src/app/input/commands.rs`
+- `src/app/loading/pump.rs`
+- `src/app/loading/transitions.rs`
+- `src/app/match_diagnostics.rs`
+- `src/app/match_runtime/frame_pacer.rs`
+- `src/app/match_runtime/sim_host.rs`
+- `src/app/match_runtime/sim_tick.rs`
+- `src/app/match_runtime/state.rs`
+- `src/app/match_runtime/watching.rs`
+- `src/app/mod.rs`
+- `src/app/presentation/building_anim.rs`
+- `src/app/presentation/frame.rs`
+- `src/app/presentation/frame_scene.rs`
+- `src/app/presentation/observer_strip.rs`
+- `src/app/presentation/render/build_instances.rs`
+- `src/app/presentation/render/draw_passes.rs`
+- `src/app/presentation/render/mod.rs`
+- `src/app/presentation/sidebar_render.rs`
+- `src/entry.rs`
+- `src/sim/replay.rs`
+- `src/ui/sidebar/power_bar_anim.rs`

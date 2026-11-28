@@ -177,6 +177,11 @@ pub(crate) const BUILD_STAMP: &str = concat!("VERA20K ", env!("CARGO_PKG_VERSION
 pub(crate) use shell_random_map::RandomMapGenerationRetention;
 pub(crate) use state::{AppState, PlatformState, reset_scenario_exit_runtime};
 
+// ARENA-PATCH(5): keep the director protocol and dispatch outside the subtree.
+#[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+#[path = "../../../../engines/vera/viewer/control.rs"]
+pub(crate) mod arena_control;
+
 /// Top-level application. Implements winit's ApplicationHandler.
 pub struct App {
     state: Option<AppState>,
@@ -197,6 +202,9 @@ pub struct App {
     /// parts, which the launch result names.
     spawn_rules_mismatch: Option<crate::app::rules_parts::RulesParts>,
     replay_request: Option<crate::app::frontend::launch::ReplayLaunchRequest>,
+    // ARENA-PATCH(5): the native viewer owns its automation channel.
+    #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+    arena_control: Option<arena_control::Control>,
     startup_failure: Option<String>,
     /// `--mod <folder>` or `--no-mod`, in place of config.toml's choice.
     mod_switch: Option<mods::ModSwitch>,
@@ -251,6 +259,14 @@ impl Default for App {
 }
 
 impl App {
+    // ARENA-PATCH(5): automation suppresses native window input and startup dialogs.
+    fn has_arena_control(&self) -> bool {
+        #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+        return self.arena_control.is_some();
+        #[cfg(not(all(feature = "arena", not(target_arch = "wasm32"))))]
+        false
+    }
+
     pub fn new(
         startup_options: crate::app::frontend::startup_options::RetailStartupOptions,
     ) -> Self {
@@ -265,6 +281,8 @@ impl App {
             spawn_result_path: None,
             spawn_rules_mismatch: None,
             replay_request: None,
+            #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+            arena_control: None,
             startup_failure: None,
             mod_switch: None,
             ask_for_game_folder: false,
@@ -291,6 +309,8 @@ impl App {
             spawn_result_path: None,
             spawn_rules_mismatch: None,
             replay_request: None,
+            #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+            arena_control: None,
             startup_failure: None,
             mod_switch: None,
             ask_for_game_folder: false,
@@ -319,6 +339,8 @@ impl App {
             spawn_result_path: None,
             spawn_rules_mismatch: None,
             replay_request: None,
+            #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+            arena_control: None,
             startup_failure: None,
             mod_switch: None,
             ask_for_game_folder: false,
@@ -347,6 +369,8 @@ impl App {
             spawn_result_path: None,
             spawn_rules_mismatch: None,
             replay_request: None,
+            #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+            arena_control: None,
             startup_failure: None,
             mod_switch: None,
             ask_for_game_folder: false,

@@ -3302,7 +3302,8 @@ pub(crate) fn advance_hidden_network_loading(state: &mut AppState) {
     }
 }
 
-fn advance_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<()> {
+// ARENA-PATCH(5): a commanded replay can install without drawing a loading screen.
+pub(crate) fn advance_loading(state: &mut AppState, show_progress: bool) -> anyhow::Result<()> {
     let policy = loading_failure_policy(state);
     match pump_loading(state, show_progress)? {
         LoadingPump::Pending => {

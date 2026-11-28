@@ -839,6 +839,7 @@ impl App {
         state.platform.hardware_cursor.set_frames_read_back(
             shell_capture.is_some()
                 || hidden_run.is_some()
+                || state.diag.arena_controlled()
                 || state
                     .match_state
                     .match_diagnostics
@@ -953,13 +954,18 @@ impl App {
         let catch_up_allowed = !shell_capture
             .as_deref()
             .is_some_and(|capture| capture.observes_every_frame());
-        let runtime_pass = Self::service_match_runtime(
-            state,
-            event_loop,
-            hidden_run.is_none() && !shell_capture_owns_simulation,
-            catch_up_allowed,
-            shell_capture.is_some() || hidden_run.is_some(),
-        );
+        // ARENA-PATCH(7): neither sim, audio nor wall-clock camera smoothing runs in a commanded draw.
+        let runtime_pass = if state.diag.arena_controlled() {
+            RuntimeServiceResult::default()
+        } else {
+            Self::service_match_runtime(
+                state,
+                event_loop,
+                hidden_run.is_none() && !shell_capture_owns_simulation,
+                catch_up_allowed,
+                shell_capture.is_some() || hidden_run.is_some(),
+            )
+        };
         if runtime_pass.quit_requested {
             return Ok(FrameRenderOutcome::Unavailable);
         }
@@ -997,18 +1003,23 @@ impl App {
         let message_ms = if state.focus_freeze_active() {
             None
         } else {
-            crate::app::input::messages::show_status_notices(state);
+            // ARENA-PATCH(7): command receipts replace interactive notices, whose
+            // lifetime would otherwise start at the first draw rather than a sim frame.
+            if !state.diag.arena_controlled() {
+                crate::app::input::messages::show_status_notices(state);
+            }
             crate::app::input::messages::update(
                 state,
-                runtime_pass.main_tick_admitted || hidden_run.is_some(),
+                runtime_pass.main_tick_admitted
+                    || hidden_run.is_some()
+                    || state.diag.arena_controlled(),
             )
         };
         // Atlas growths publish before the picture is judged. Captures wait
         // for them, so their pictures never depend on worker timing.
-        crate::app::match_runtime::sim_tick::publish_entity_atlas_growth(
-            state,
-            shell_capture.is_some() || hidden_run.is_some(),
-        );
+        let wait_for_assets =
+            shell_capture.is_some() || hidden_run.is_some() || state.diag.arena_controlled();
+        crate::app::match_runtime::sim_tick::publish_entity_atlas_growth(state, wait_for_assets);
         // A changed picture is drawn in this same pass, so each drawn frame
         // still follows exactly one match service. The picture is judged by
         // the clock before the draw (`redraw_gate::PictureClock`).
@@ -1424,11 +1435,13 @@ impl App {
                         .unwrap()
                         .draw(&mut encoder, &view);
                     render::draw_world_window_copy(state, &mut encoder, &view);
-                    crate::app::presentation::sidebar_surface::draw_window_copy(
-                        state,
-                        &mut encoder,
-                        &view,
-                    );
+                    if state.diag.arena_sidebar() {
+                        crate::app::presentation::sidebar_surface::draw_window_copy(
+                            state,
+                            &mut encoder,
+                            &view,
+                        );
+                    }
                     crate::app::presentation::window_ui::draw_battlefield(
                         state,
                         &mut encoder,
@@ -1550,8 +1563,12 @@ impl App {
         }
         let replay_capture_current_frame = game_render_output.is_some()
             && state.match_state.match_diagnostics.playback_capture_ready();
-        let capture_current_frame =
-            shell_capture_current_frame || hidden_run_current_frame || replay_capture_current_frame;
+        // ARENA-PATCH(6): copy the finished tactical texture on demand, not only at replay end.
+        let arena_readback = game_render_output.is_some() && state.diag.arena_readback.is_some();
+        let capture_current_frame = shell_capture_current_frame
+            || hidden_run_current_frame
+            || replay_capture_current_frame
+            || arena_readback;
         let pending_capture = if capture_current_frame {
             Some(
                 crate::render::frame_readback::PendingTextureReadback::encode(
@@ -1636,7 +1653,7 @@ impl App {
             })
             .transpose()?;
         let capture_timeout = if capture_current_frame {
-            Some(if replay_capture_current_frame {
+            Some(if replay_capture_current_frame || arena_readback {
                 crate::render::screenshot::READBACK_TIMEOUT
             } else if shell_capture_current_frame {
                 shell_capture
@@ -1847,7 +1864,10 @@ impl App {
                 capture_timeout.expect("capture timeout exists with pending readback"),
             )?;
             let surface_format = state.renderer.gpu.config.format;
-            let capture_terminal = if replay_capture_current_frame {
+            let capture_terminal = if arena_readback {
+                state.diag.arena_readback = Some(Some(pixels));
+                false
+            } else if replay_capture_current_frame {
                 let runtime = state
                     .match_state
                     .sim_runtime

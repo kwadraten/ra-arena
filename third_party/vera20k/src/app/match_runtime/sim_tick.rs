@@ -1984,6 +1984,18 @@ fn house_laser_rgb(
     })
 }
 
+// ARENA-PATCH(5): fast seek takes the ordinary verified replay transaction without scheduling a draw.
+#[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+pub(crate) fn advance_arena_frame(state: &mut AppState) {
+    advance_one_simulation_frame(state, TickLane::Ordinary, None, FrameResume::None, true);
+    // ARENA-PATCH(7): visual detail samples simulated work, not rendering throughput.
+    let ms = state.radar_presentation_ms();
+    let presentation = &mut state.match_state.match_presentation;
+    presentation.tactical_composite.note_main_tick();
+    presentation.detail.borrow_mut().throttle_tail(ms);
+    refresh_cell_lighting(state);
+}
+
 fn advance_one_simulation_frame(
     state: &mut AppState,
     tick_lane: TickLane,
@@ -3235,11 +3247,11 @@ pub(crate) fn apply_trigger_effects(state: &mut AppState, effects: &[TriggerEffe
                 duration,
                 outermost,
             } => {
-                let now = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+                let now = state.arena_presentation_ms();
                 super::scenario_pause::enter(state, *duration, *outermost, now);
             }
             TriggerEffect::ScenarioResume => {
-                let now = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+                let now = state.arena_presentation_ms();
                 super::scenario_pause::resume(state, now);
             }
             TriggerEffect::TalkBubble {
@@ -3247,7 +3259,8 @@ pub(crate) fn apply_trigger_effects(state: &mut AppState, effects: &[TriggerEffe
                 value,
                 duration,
             } => {
-                let now = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+                // ARENA-PATCH(7): speech bubbles start on the same clock as their draw.
+                let now = state.arena_presentation_ms();
                 state
                     .match_state
                     .match_presentation
@@ -3255,16 +3268,22 @@ pub(crate) fn apply_trigger_effects(state: &mut AppState, effects: &[TriggerEffe
                     .set(*actor, *value, *duration, now);
             }
             TriggerEffect::MusicTheme { request } => {
-                let wall_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+                let wall_ms = state.arena_presentation_ms();
                 state.audio.queue_theme(request, wall_ms);
             }
             TriggerEffect::ChronoScreen { command } => {
-                crate::app::chrono_screen::apply(state, *command);
+                // ARENA-PATCH(7): no previously presented image or async movies in command mode.
+                if !state.diag.arena_controlled() {
+                    crate::app::chrono_screen::apply(state, *command);
+                }
             }
             TriggerEffect::RadarMovie {
                 index,
                 pause_simulation,
             } => {
+                if state.diag.arena_controlled() {
+                    continue;
+                }
                 if !(*pause_simulation
                     && super::narrative_sync::queue(state, super::narrative_sync::Clip::Radar(*index)))
                 {
@@ -3272,6 +3291,9 @@ pub(crate) fn apply_trigger_effects(state: &mut AppState, effects: &[TriggerEffe
                 }
             }
             TriggerEffect::FullscreenMovie { index } => {
+                if state.diag.arena_controlled() {
+                    continue;
+                }
                 if super::narrative_sync::queue(state, super::narrative_sync::Clip::Fullscreen(*index))
                 {
                     continue;

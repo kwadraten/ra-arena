@@ -513,7 +513,8 @@ pub(super) fn build_world_instances(
             .selection_overlay
             .as_ref(),
     ) {
-        let speech_wall_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+        // ARENA-PATCH(7): scripted pictures use the replay clock for speech and lines.
+        let speech_wall_ms = state.arena_presentation_ms();
         // The text families' built-in templates (`health_templates`) may hide
         // or move them; asked once for the frame.
         let info_shift = crate::app::presentation::health_templates::family(
@@ -878,7 +879,7 @@ fn build_pixel_fx_sparkle_instances(state: &AppState, sw: f32, sh: f32) -> Vec<S
     };
 
     let input = SparkleInput {
-        wall_ms: crate::app::match_runtime::frame_pacer::wall_clock_ms() as u32,
+        wall_ms: state.arena_presentation_ms() as u32,
         enable_extra_animations,
         local_owner_id,
         sandbox_full_visibility: state.match_state.sandbox_full_visibility,
@@ -1139,7 +1140,12 @@ pub(super) fn build_ui_instances(
     wall_ms: u32,
     cursor: &crate::app::input::cursor::CursorTargets,
 ) -> UiInstances {
-    let (software_cursor, software_cursor_draw) = build_software_cursor_instances(state, cursor);
+    // ARENA-PATCH(6): the desktop pointer is not part of a commanded frame.
+    let (software_cursor, software_cursor_draw) = if state.diag.arena_controlled() {
+        (Vec::new(), None)
+    } else {
+        build_software_cursor_instances(state, cursor)
+    };
     let drag = match &state.match_state.match_presentation.selection_overlay {
         Some(o) => o.build_drag_rect(
             &state.match_state.input.selection_state,

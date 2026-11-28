@@ -2011,6 +2011,10 @@ fn tactical_camera_center(
 /// be opaque that frame.
 ///
 pub(crate) fn tactical_viewport_px(state: &AppState) -> (u32, u32, u32, u32) {
+    // ARENA-PATCH(6): a director can remove the chrome and fill the target with the map.
+    if !state.diag.arena_sidebar() {
+        return (0, 0, state.render_width(), state.render_height());
+    }
     state.sidebar_frame().tactical_rect()
 }
 
@@ -2024,7 +2028,8 @@ pub(crate) fn tactical_view_height(state: &AppState) -> f32 {
 /// the sidebar column and the bottom strip, at the Sidebar size
 /// (`ui::sidebar::SidebarFrame::tactical_size`).
 pub(crate) fn tactical_viewport_size(state: &AppState) -> (u32, u32) {
-    state.sidebar_frame().tactical_size()
+    let (_, _, w, h) = tactical_viewport_px(state);
+    (w, h)
 }
 
 /// The frame area the camera centres on, in frame pixels: the battlefield and
@@ -2312,7 +2317,8 @@ pub(crate) fn update_follow_camera(
 /// stock `FlightLevel` sits about six cells up in coordinate space, and the
 /// straggler search is a 3D distance, so feeding it ground height would drop a
 /// different object and move the centre on X and Y as well as Y-by-Z.
-fn entity_lepton_coord(
+// ARENA-PATCH(5): scripted following uses the same absolute position without selecting a unit.
+pub(crate) fn entity_lepton_coord(
     sim: &crate::sim::world::Simulation,
     entity: &crate::sim::game_entity::GameEntity,
 ) -> (i32, i32, i32) {

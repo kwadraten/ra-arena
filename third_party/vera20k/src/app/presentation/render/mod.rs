@@ -543,7 +543,12 @@ pub(crate) fn render_game(
         .overrides_tactical_draw();
     let tactical_composite = &mut state.match_state.match_presentation.tactical_composite;
     let steps = tactical_composite.begin_draw(cadence, times.radar_ms, chrono_holds);
-    let clock_ms = tactical_composite.clock_ms();
+    // ARENA-PATCH(7): line phase stays a pure function of the commanded tick, even at frame zero.
+    let clock_ms = if state.diag.arena_controlled() {
+        times.radar_ms
+    } else {
+        tactical_composite.clock_ms()
+    };
     // RadarClass::Draw 653100 runs in the composite and consumes timeGetTime
     // buckets. The frame owner supplies wall time normally, or the map
     // diagnostic's recorded OS input.
@@ -728,7 +733,12 @@ pub(crate) fn render_game(
     // Tactical6D4669 LaserDraw550240 precedes6D466E EBolt, then6D4673
     // trails, even when this composite ran no Logic. Their shared process
     // Main requests happen here once; GPU uploads only read resolved colors.
-    let mut main = crate::app::state::process_main_draws(&state.frontend.frontend_main_rng);
+    // ARENA-PATCH(7): visual jitter must not consume the process or simulation RNG.
+    let mut main = if state.diag.arena_controlled() {
+        crate::sim::rng::MainRng::new(times.radar_ms).draws()
+    } else {
+        crate::app::state::process_main_draws(&state.frontend.frontend_main_rng)
+    };
     let sim = state
         .match_state
         .sim_runtime
@@ -1097,8 +1107,12 @@ fn upload_to_gpu(
     // Keep the row's existing opaque black background behind its glyphs.
     crate::app::input::messages::advance_messages(state);
     let mut message_hud = std::mem::take(&mut state.match_state.match_presentation.message_hud);
-    let (message_fill, message_text) =
-        crate::app::input::messages::build_message_instances(state, &mut message_hud);
+    // ARENA-PATCH(6): information overlay is independent of sidebar chrome.
+    let (message_fill, message_text) = if state.diag.arena_hide_info {
+        Default::default()
+    } else {
+        crate::app::input::messages::build_message_instances(state, &mut message_hud)
+    };
     state.match_state.match_presentation.message_hud = message_hud;
     let verdict = crate::app::presentation::outcome_banner::visible_verdict(state);
     let mut banner_huds =
@@ -1140,12 +1154,15 @@ fn upload_to_gpu(
     // first, then the drawing reads it.
     crate::app::presentation::super_timers::update_super_timers(state);
     let mut timer_hud = std::mem::take(&mut state.match_state.match_presentation.super_timer_hud);
-    let (mut super_timer_fill, mut super_timer_text) =
-        crate::app::presentation::super_timers::build_super_timer_instances(state, &mut timer_hud);
+    let (mut super_timer_fill, mut super_timer_text) = if state.diag.arena_hide_info {
+        Default::default()
+    } else {
+        crate::app::presentation::super_timers::build_super_timer_instances(state, &mut timer_hud)
+    };
     state.match_state.match_presentation.super_timer_hud = timer_hud;
     // Ares' release note and FPS counter follow the timer lines (hook
     // 0x6D4B25) in their lanes: black boxes, then text.
-    {
+    if !state.diag.arena_controlled() {
         let (boxes, texts) = crate::app::presentation::ares_tactical_text::build_instances(state);
         super_timer_fill.extend(boxes);
         super_timer_text.extend(texts);

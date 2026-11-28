@@ -148,7 +148,7 @@ pub(crate) fn mouse(state: &mut AppState, button: MouseButton, pressed: bool) {
 
 /// One of the views Tab moves through.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum View {
+pub(crate) enum View {
     /// A player's sidebar and sounds (`Simulation::follow_house`).
     Player(InternedId),
     /// The observer's sidebar, with the last player's sounds
@@ -190,7 +190,8 @@ pub(crate) fn begin_on_observers_view(state: &mut AppState) {
     );
 }
 
-fn switch_view(state: &mut AppState, next: View) {
+// ARENA-PATCH(5): command dispatch also switches only the presentation owner.
+pub(crate) fn switch_view(state: &mut AppState, next: View) {
     // ARENA-PATCH(4): unlike network watching, never change PlayerPtr or discovery on replay.
     if state.match_state.match_diagnostics.arena() {
         let owner = match next {

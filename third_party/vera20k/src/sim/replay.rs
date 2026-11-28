@@ -784,6 +784,13 @@ pub struct ReplayEnding {
     terminal_score_snapshot: Option<crate::sim::score::TerminalScoreSnapshot>,
 }
 
+// ARENA-PATCH(5): expose the recorded endpoint for seek receipts.
+impl ReplayEnding {
+    pub fn state_hash(&self) -> u64 {
+        self.state_hash
+    }
+}
+
 pub const REPLAY_VERSION: u32 = 6;
 const REPLAY_STARTUP_VERSION: u32 = 6;
 
@@ -820,6 +827,11 @@ pub struct ReplayStartup {
 }
 
 impl ReplayStartup {
+    // ARENA-PATCH(5): a seek to zero verifies the independently recorded startup.
+    pub fn initial_hash(&self) -> u64 {
+        self.initial_hash
+    }
+
     pub fn map_sha256(&self) -> &str {
         &self.map_sha256
     }

@@ -140,6 +140,14 @@ impl PowerBarAnimState {
             self.compute_targets(self.cached_output, self.cached_drain, theoretical_total());
     }
 
+    // ARENA-PATCH(7): an absolute frame samples the settled power meter from world state.
+    pub(crate) fn show_settled(&mut self, output: i32, drain: i32, total: i32, ms: u64) {
+        self.reset(ms);
+        self.cached_output = output;
+        self.cached_drain = drain;
+        self.counts = self.compute_targets(output, drain, total);
+    }
+
     /// One Sidebar Action visit (`63FEA0..640385`, called at `6A7B0A`);
     /// the caller runs as many as the pass holds
     /// ([`crate::app::presentation::sidebar_gadgets::sidebar_action_visits`]),

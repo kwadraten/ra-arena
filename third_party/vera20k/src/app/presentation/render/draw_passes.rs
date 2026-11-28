@@ -1330,13 +1330,17 @@ pub(super) fn dispatch_draw_passes(
     // before this pass (`draw_sidebar_surface`), goes to the right-hand
     // column and the bar's to the strip left of it, scaled by the Sidebar
     // size. The copies scissor themselves.
-    if let Some(surface) = state.renderer.sidebar_surface.as_ref() {
+    // ARENA-PATCH(6): a clean battlefield omits both the chrome and its text.
+    if state.diag.arena_sidebar()
+        && let Some(surface) = state.renderer.sidebar_surface.as_ref()
+    {
         surface.composite(&mut pass);
     }
     // The column's text, where its copy would resample it, over the copy
     // within the column (`sidebar_surface::column_text`).
-    if let crate::app::presentation::sidebar_surface::ColumnText::Frame(_) =
-        crate::app::presentation::sidebar_surface::column_text(state)
+    if state.diag.arena_sidebar()
+        && let crate::app::presentation::sidebar_surface::ColumnText::Frame(_) =
+            crate::app::presentation::sidebar_surface::column_text(state)
     {
         let (x, y, width, height) = state.sidebar_frame().column();
         pass.set_scissor_rect(x, y, width, height);
@@ -1354,7 +1358,7 @@ pub(super) fn dispatch_draw_passes(
     // Phobos SuperWeaponSidebar: left-edge screen-fixed layers. Drawn after
     // the right sidebar blit and before messages, like Phobos' own gadgets.
     #[cfg(feature = "phobos")]
-    {
+    if state.diag.arena_sidebar() {
         let presentation = &state.match_state.match_presentation;
         let chrome = crate::app::presentation::sidebar_render::current_sidebar_chrome(state);
         draw_pooled_ui(

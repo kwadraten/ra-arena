@@ -107,6 +107,12 @@ pub fn run(app_bundle: bool) -> Result<i32> {
     run_with_args(app_bundle, std::env::args_os().skip(1))
 }
 
+// ARENA-PATCH(5): automation bypasses normal shell and single-instance launch policy.
+#[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
+pub fn arena_control(args: impl Iterator<Item = OsString>) -> Result<()> {
+    crate::app::arena_control::run(args)
+}
+
 fn run_with_args(app_bundle: bool, args: impl IntoIterator<Item = OsString>) -> Result<i32> {
     let (mod_switch, args) = crate::app::mods::take_switch(args.into_iter().collect())?;
     let launch_mode = parse_launch_args(args)?;

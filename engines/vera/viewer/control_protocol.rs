@@ -1,0 +1,195 @@
+//! Arena's JSON-lines control wire format and video sampling policy.
+use anyhow::{Context, Result, ensure};
+use serde::Deserialize;
+use serde_json::Value;
+use std::{ffi::OsString, path::PathBuf};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Resolution(pub u32, pub u32);
+
+impl Resolution {
+    pub const DEFAULT: Self = Self(1280, 960);
+
+    pub fn parse(text: &str) -> Result<Self> {
+        let (w, h) = text
+            .split_once(['x', 'X'])
+            .context("resolution must be WxH")?;
+        let (w, h) = (w.parse()?, h.parse()?);
+        ensure!(
+            (320..=4096).contains(&w) && (240..=4096).contains(&h),
+            "resolution must be between 320x240 and 4096x4096"
+        );
+        Ok(Self(w, h))
+    }
+}
+
+pub struct Options {
+    pub channel: OsString,
+    pub retail: PathBuf,
+    pub replay: Option<PathBuf>,
+    pub offscreen: bool,
+    pub resolution: Resolution,
+}
+
+impl Options {
+    pub fn parse(mut args: impl Iterator<Item = OsString>) -> Result<Self> {
+        let channel = args
+            .next()
+            .context("--arena-control needs stdin or a pipe path")?;
+        let (mut retail, mut replay, mut resolution) = (None, None, None);
+        let mut offscreen = false;
+        while let Some(flag) = args.next() {
+            match flag.to_str() {
+                Some("--ra2-dir") if retail.is_none() => {
+                    retail = Some(PathBuf::from(
+                        args.next().context("--ra2-dir needs a directory")?,
+                    ));
+                }
+                Some("--arena-replay") if replay.is_none() => {
+                    replay = Some(PathBuf::from(
+                        args.next().context("--arena-replay needs a file")?,
+                    ));
+                }
+                Some("--offscreen") if !offscreen => offscreen = true,
+                Some("--resolution") if resolution.is_none() => {
+                    let text = args.next().context("--resolution needs WxH")?;
+                    resolution = Some(Resolution::parse(
+                        text.to_str().context("invalid resolution")?,
+                    )?);
+                }
+                _ => anyhow::bail!("unknown or duplicate control option {flag:?}"),
+            }
+        }
+        Ok(Self {
+            channel,
+            retail: retail.context("--ra2-dir is required")?,
+            replay,
+            offscreen,
+            resolution: resolution.unwrap_or(Resolution::DEFAULT),
+        })
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(tag = "cmd", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Command {
+    Open {
+        replay: PathBuf,
+        resolution: Option<String>,
+    },
+    Seek {
+        frame: u64,
+    },
+    Step {
+        frames: i64,
+    },
+    View {
+        player: Player,
+    },
+    Camera {
+        cell: Option<[u16; 2]>,
+        follow_unit: Option<u64>,
+        zoom: Option<f32>,
+        pan: Option<[f32; 2]>,
+    },
+    Overlay {
+        info: Option<bool>,
+        sidebar: Option<bool>,
+    },
+    Render {
+        format: Format,
+        path: Option<PathBuf>,
+    },
+    Play {
+        fps: u32,
+        until_frame: u64,
+        out: String,
+    },
+    Status {},
+    Quit {},
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(untagged)]
+pub enum Player {
+    Seat(usize),
+    Name(String),
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Format {
+    Png,
+    Raw,
+}
+
+pub fn parse_line(line: &[u8]) -> (Value, Result<Command>) {
+    let mut value: Value = match serde_json::from_slice(line) {
+        Ok(value) => value,
+        Err(error) => return (Value::Null, Err(error.into())),
+    };
+    let Some(id) = value.as_object_mut().and_then(|obj| obj.remove("id")) else {
+        return (Value::Null, Err(anyhow::anyhow!("missing request id")));
+    };
+    (id, serde_json::from_value(value).map_err(Into::into))
+}
+
+pub fn sample_frames(
+    start: u64,
+    end: u64,
+    tick_hz: u32,
+    fps: u32,
+) -> Result<impl Iterator<Item = u64>> {
+    ensure!(
+        (1..=240).contains(&fps) && tick_hz != 0,
+        "fps must be in 1..=240"
+    );
+    let count = end
+        .checked_sub(start)
+        .context("until_frame precedes the current frame")?;
+    let count = u128::from(count) * u128::from(fps);
+    let count = count.div_ceil(u128::from(tick_hz));
+    let count = u64::try_from(count).context("video frame count overflow")?;
+    Ok((0..count)
+        .map(move |i| start + (u128::from(i) * u128::from(tick_hz) / u128::from(fps)) as u64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn preserves_id_on_typed_error_and_parses_valid_command() {
+        let (id, cmd) = parse_line(br#"{"id":42,"cmd":"seek","frame":-1}"#);
+        assert_eq!(id, 42);
+        assert!(cmd.is_err());
+        let (id, cmd) = parse_line(br#"{"id":"s","cmd":"step","frames":-21}"#);
+        assert_eq!(id, "s");
+        assert!(matches!(cmd.unwrap(), Command::Step { frames: -21 }));
+        assert!(parse_line(br#"{"cmd":"status"}"#).1.is_err());
+        assert!(
+            parse_line(br#"{"id":1,"cmd":"seek","frame":1,"typo":true}"#)
+                .1
+                .is_err()
+        );
+        assert!(
+            parse_line(br#"{"id":1,"cmd":"status","typo":true}"#)
+                .1
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn sampling_is_half_open_and_rational() {
+        let frames: Vec<_> = sample_frames(1500, 1650, 45, 30).unwrap().collect();
+        assert_eq!(frames.len(), 100);
+        assert_eq!(&frames[..5], &[1500, 1501, 1503, 1504, 1506]);
+        assert_eq!(frames[99], 1648);
+        assert_eq!(
+            sample_frames(8, 9, 15, 30).unwrap().collect::<Vec<_>>(),
+            [8, 8]
+        );
+        assert!(sample_frames(9, 8, 45, 30).is_err());
+        assert!(Resolution::parse("99999x1080").is_err());
+    }
+}

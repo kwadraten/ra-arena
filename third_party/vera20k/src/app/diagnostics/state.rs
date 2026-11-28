@@ -141,6 +141,10 @@ impl Default for FrameTimer {
 
 pub(crate) struct DiagnosticsState {
     presentation_clock: PresentationClock,
+    // ARENA-PATCH(6): command-scoped readback and composition options.
+    pub(crate) arena_readback: Option<Option<Vec<u8>>>,
+    pub(crate) arena_hide_sidebar: bool,
+    pub(crate) arena_hide_info: bool,
     /// One-shot: advance a single sim tick while paused (Period).
     pub(crate) debug_frame_step_requested: bool,
     /// PathGrid walkability overlay toggle (P / F9).
@@ -207,6 +211,8 @@ pub(crate) struct DiagnosticsState {
 enum PresentationClock {
     Wall,
     MapExactStep,
+    // ARENA-PATCH(7): replay frames use the recorded step, never real time.
+    Arena(u32),
 }
 
 pub(crate) const MAP_PRESENTATION_CLOCK_POLICY: &str = "map-exact-step-presentation-v1";
@@ -218,6 +224,9 @@ impl DiagnosticsState {
     ) -> Self {
         Self {
             presentation_clock: PresentationClock::Wall,
+            arena_readback: None,
+            arena_hide_sidebar: false,
+            arena_hide_info: false,
             debug_frame_step_requested: false,
             debug_show_pathgrid: false,
             debug_terrain_cost_speed_type: None,
@@ -273,9 +282,26 @@ impl DiagnosticsState {
         Ok(())
     }
 
+    // ARENA-PATCH(7): also install at frame zero, before any HUD timers start.
+    #[cfg(any(test, all(feature = "arena", not(target_arch = "wasm32"))))]
+    pub(crate) fn use_arena_presentation_clock(&mut self, tick_ms: u32) {
+        self.presentation_clock = PresentationClock::Arena(tick_ms);
+    }
+
+    pub(crate) fn arena_controlled(&self) -> bool {
+        matches!(self.presentation_clock, PresentationClock::Arena(_))
+    }
+
+    pub(crate) fn arena_sidebar(&self) -> bool {
+        !self.arena_hide_sidebar
+    }
+
     fn presentation_ms(&self, committed_tick: u64) -> Option<u64> {
         match self.presentation_clock {
             PresentationClock::Wall => None,
+            PresentationClock::Arena(tick_ms) => {
+                Some(committed_tick.saturating_mul(u64::from(tick_ms)))
+            }
             PresentationClock::MapExactStep => Some(
                 committed_tick
                     .checked_mul(MAP_PRESENTATION_INTERVAL_MS)
@@ -302,6 +328,25 @@ impl crate::app::AppState {
         self.diagnostic_presentation_ms()
             .unwrap_or_else(crate::app::match_runtime::frame_pacer::wall_clock_ms)
     }
+
+    // ARENA-PATCH(7): preserve wall time for unrelated diagnostic and regular modes.
+    pub(crate) fn arena_presentation_ms(&self) -> u64 {
+        if self.diag.arena_controlled() {
+            return self.radar_presentation_ms();
+        }
+        crate::app::match_runtime::frame_pacer::wall_clock_ms()
+    }
+}
+
+#[cfg(all(test, feature = "arena", not(target_arch = "wasm32")))]
+#[test]
+fn arena_clock_rewinds_and_uses_recorded_interval() {
+    let mut diagnostics = DiagnosticsState::new(None);
+    assert_eq!(diagnostics.presentation_ms(1500), None);
+    diagnostics.use_arena_presentation_clock(66);
+    assert_eq!(diagnostics.presentation_ms(1500), Some(99_000));
+    assert_eq!(diagnostics.presentation_ms(300), Some(19_800));
+    assert_eq!(diagnostics.presentation_ms(1500), Some(99_000));
 }
 
 #[cfg(all(test, tests_app))]

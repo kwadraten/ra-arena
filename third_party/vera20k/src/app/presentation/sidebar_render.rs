@@ -90,7 +90,7 @@ pub(crate) fn advance_sidebar_credits(state: &mut AppState, visits: u64) {
         let seconds = state
             .match_state
             .scenario_elapsed_clock
-            .elapsed_seconds(crate::app::match_runtime::frame_pacer::wall_clock_ms());
+            .elapsed_seconds(state.arena_presentation_ms());
         state
             .match_state
             .match_presentation
@@ -100,6 +100,11 @@ pub(crate) fn advance_sidebar_credits(state: &mut AppState, visits: u64) {
     }
     let credits = counter_credits(sim, &owner_name);
     let projection = &mut state.match_state.match_presentation.sidebar_projection;
+    // ARENA-PATCH(7): the director reads the current balance, not a history of UI visits.
+    if state.diag.arena_controlled() {
+        projection.model.restore_credits_counter(Some(&owner_name), Some(credits));
+        return;
+    }
     let mut last_step = None;
     for _ in 0..visits {
         let Some(step) = projection.model.advance_credits(&owner_name, credits) else {
@@ -1153,7 +1158,7 @@ pub(crate) fn current_sidebar_chrome(
 /// source redraw; this development interaction has no native lifecycle claim.
 fn refresh_radar_animation_source(state: &mut AppState) {
     let Some(resolved) = current_sidebar_resolution(state) else {
-        let wall_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+        let wall_ms = state.arena_presentation_ms();
         crate::app::radar_movie::retire(state, wall_ms);
         // No housing is left to settle and end the radar's static.
         crate::app::radar_movie::end_radar_sound_loop(state);
@@ -1215,7 +1220,7 @@ fn refresh_radar_animation_source(state: &mut AppState) {
     presentation.radar_animation_source = Some(identity);
     presentation.radar_content_insets = Some(insets);
     if presentation.radar_anim.is_none() {
-        let wall_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
+        let wall_ms = state.arena_presentation_ms();
         crate::app::radar_movie::retire(state, wall_ms);
         crate::app::radar_movie::end_radar_sound_loop(state);
     }
