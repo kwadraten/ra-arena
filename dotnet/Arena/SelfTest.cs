@@ -396,6 +396,35 @@ internal static class SelfTest
         RejectVera(gemHeader + "t\t10\t10\t0\tgems\n", terrainGems: true);
         RejectVera(gemHeader + "t\t10\t10\t5\tunknown\n", terrainGems: true);
         RejectVera(gemHeader.Replace("v\t6", "v\t5") + "t\t10\t10\t5\tgems\n", terrainGems: true);
+        var mirror = new TerrainMirror();
+        string head = "VR1\t0\tplaying\t0\nv\t6\n";
+        var full = NativeView.ParseVera(head + "t\t11\t10\t0\nt\t3\t2\t5\n", mirror: mirror);
+        var kept = NativeView.ParseVera(head + "e\t23\t11\t10\tvehicle\tMTNK\t75\n", mirror: mirror);
+        var moved = NativeView.ParseVera(head + "t\t3\t2\t0\nr\t11\t10\n", mirror: mirror);
+        Require(NativeView.ParseVera("VR1\t9\twin\t0\nv\t6\n", mirror: mirror) is { Phase: Phase.Win, Terrain: [] },
+            "terminal view under terrain delta carries no rebuilt terrain");
+        Require(full.Terrain.Select(t => (t.X, t.Y, t.Kind)).SequenceEqual([(3, 2, 5), (11, 10, 0)]) &&
+                kept.Terrain.Length == 2 && kept.Enemies.Single().Id == 23 &&
+                moved.Terrain is [{ X: 3, Y: 2, Kind: 0 }], "terrain delta rebuilds the visible set and keeps contact proofs");
+        foreach (string bad in new[] { "r\t50\t50\n", "t\t1\t1\t0\nt\t1\t1\t0\n", "t\t1\t1\t0\nr\t1\t1\n", "t\t1\t1\n" })
+        {
+            try { NativeView.ParseVera(head + bad, mirror: new TerrainMirror()); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException("Terrain delta accepted an invalid row: " + bad);
+        }
+        string furniture = head + "o\t5\t13\t12\tbuilding\tCAHSE07\t100\t100\tgarrison\t2\t5\n" +
+            "t\t10\t10\t0\tobject\tTREE01\nt\t11\t10\t5\tgems\toverlay\tGASAND\nt\t13\t12\t0\nt\t14\t12\t0\n" +
+            "n\t7\t14\t12\tbuilding\tCAHSE07\t100\tgarrison\t5\n";
+        var marked = NativeView.ParseVera(furniture, terrainGems: true, mapObjects: true).Filter(0, [10, 10], new());
+        Require(marked.Terrain is [{ Object: "TREE01", Overlay: null }, { Gems: true, Overlay: "GASAND" }, ..] &&
+                marked.Buildings is [{ Occupants: 2, Capacity: 5 }] && marked.NeutralBuildings is [{ Capacity: 5, Occupants: null }],
+            "negotiated map objects mark terrain and garrison capacity");
+        foreach (string bad in new[] { "t\t10\t10\t0\tobject\tTREE01\n", "t\t10\t10\t0\toverlay\tGASAND\tobject\tTREE01\n" })
+        {
+            try { NativeView.ParseVera(head + bad, mapObjects: bad.Contains("overlay")); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException("Map object marks accepted out of order or unnegotiated: " + bad);
+        }
         Reject("ZR1\t0\tplaying\t0\nv\t5\n");
         Reject("YR1\t0\tplaying\t0\nv\t5\n");
         Reject(header.Replace("v\t5", "v\t4"));

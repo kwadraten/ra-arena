@@ -3,6 +3,11 @@ use std::{
     fmt::{self, Write},
 };
 
+/// Terrain a controller already holds for one seat: cell -> the `t` row body
+/// after `x y` (land type plus negotiated marks), as of the last delivered
+/// view. Ordered so removal rows come out deterministically.
+pub type TerrainMemory = BTreeMap<Cell, String>;
+
 use vera20k_core::sim::{
     miner::ResourceType,
     production::{self, ProductionCategory},
@@ -98,6 +103,9 @@ pub struct View<'a> {
     pub contacts: HashSet<u64>,
     capabilities: HashSet<(u64, Kind)>,
     superweapons: HashSet<String>,
+    /// A delta view did not fit the byte cap; the controller's terrain copy
+    /// would diverge, so the host must stop instead of sending it.
+    pub overflow: bool,
 }
 
 impl View<'_> {
@@ -123,9 +131,43 @@ struct Projection<'a> {
     writer: Writer,
     view: View<'a>,
     terrain: HashSet<Cell>,
+    /// Visible cells selected for this view with their row body, in
+    /// first-touch order. Rows are written once the projection is complete
+    /// (whole set or delta).
+    cells: Vec<(Cell, String)>,
     neutral: Vec<u64>,
     gem_terrain: bool,
     harvest_cargo: bool,
+    map_objects: bool,
+}
+
+/// Visible map furniture on an already visibility-checked cell, as the stock
+/// client draws it: the first live terrain object (trees, tiberium trees) and
+/// a non-resource overlay (walls, rocks, crates, bridge decks). Resources are
+/// already the cell's land type. Only type names are projected.
+fn cell_objects(checks: &Checks, (x, y): Cell, row: &mut String) {
+    let sim = checks.sim;
+    let terrain = sim.terrain_objects();
+    if let Some(object) = terrain.id_at((x, y)).and_then(|id| terrain.get(id))
+        && object.is_live()
+    {
+        let name = sim.resolve(object.type_ref());
+        if type_token(name) {
+            row.push_str("\tobject\t");
+            row.push_str(name);
+        }
+    }
+    let registry = checks.rules.overlay_registry();
+    if let Some(id) = sim
+        .overlay_grid()
+        .and_then(|grid| grid.cell(x, y).overlay_id)
+        && registry.flags(id).is_some_and(|f| !f.tiberium)
+        && let Some(name) = registry.name(id)
+        && type_token(name)
+    {
+        row.push_str("\toverlay\t");
+        row.push_str(name);
+    }
 }
 
 /// Retail `CellClass::GetContainedTiberiumIndex() == 1` on an already
@@ -147,11 +189,15 @@ fn gem_cell(checks: &Checks, cell: Cell) -> bool {
 }
 
 impl<'a> Projection<'a> {
+    fn terrain_full(&self) -> bool {
+        self.cells.len() >= CAPS[Budget::Terrain as usize]
+    }
+
     fn terrain(&mut self, cell @ (x, y): Cell) -> bool {
         if self.terrain.contains(&cell) {
             return true;
         }
-        if self.writer.full(Budget::Terrain) || !self.checks.visible_cell(cell) {
+        if self.terrain_full() || !self.checks.visible_cell(cell) {
             return false;
         }
         let Some(ground) = self
@@ -163,15 +209,17 @@ impl<'a> Projection<'a> {
             return false;
         };
         let land = ground.land_type;
-        let gems = self.gem_terrain && land == 5 && gem_cell(self.checks, cell);
-        if land > 11
-            || !self.writer.append(
-                &[Budget::Terrain],
-                format_args!("t\t{x}\t{y}\t{land}{}\n", if gems { "\tgems" } else { "" }),
-            )
-        {
+        if land > 11 {
             return false;
         }
+        let mut row = land.to_string();
+        if self.gem_terrain && land == 5 && gem_cell(self.checks, cell) {
+            row.push_str("\tgems");
+        }
+        if self.map_objects {
+            cell_objects(self.checks, cell, &mut row);
+        }
+        self.cells.push((cell, row));
         self.terrain.insert(cell);
         true
     }
@@ -240,12 +288,22 @@ impl<'a> Projection<'a> {
                 } else {
                     String::new()
                 };
+                // Own garrisonable building: current occupants and capacity.
+                let garrison = if self.map_objects && ty.can_be_occupied && category == "building" {
+                    format!(
+                        "\tgarrison\t{}\t{}",
+                        e.passenger_role().occupants().count(),
+                        ty.max_number_occupants
+                    )
+                } else {
+                    String::new()
+                };
                 let ok = if orderable {
-                    self.writer.append(&[Budget::Own], format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}\nu\t{id}\t{x}\t{y}\n"))
+                    self.writer.append(&[Budget::Own], format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}\nu\t{id}\t{x}\t{y}\n"))
                 } else {
                     self.writer.append(
                         &[Budget::Own],
-                        format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}\n"),
+                        format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}\n"),
                     )
                 };
                 if ok {
@@ -268,9 +326,16 @@ impl<'a> Projection<'a> {
                     'n'
                 };
                 let health = health5(hp, max);
+                // Capacity is type data the stock client shows on hover; the
+                // occupant count of a building we do not own is not projected.
+                let garrison = if self.map_objects && ty.can_be_occupied && category == "building" {
+                    format!("\tgarrison\t{}", ty.max_number_occupants)
+                } else {
+                    String::new()
+                };
                 if self.writer.append(
                     &[Budget::Contact],
-                    format_args!("{row}\t{id}\t{x}\t{y}\t{category}\t{code}\t{health}\n"),
+                    format_args!("{row}\t{id}\t{x}\t{y}\t{category}\t{code}\t{health}{garrison}\n"),
                 ) {
                     debug_assert!(checks.visible_cell((x, y)));
                     self.view.contacts.insert(id);
@@ -647,6 +712,29 @@ pub fn observe<'a>(checks: &'a Checks<'a>, ack: u64) -> View<'a> {
 }
 
 pub fn observe_with<'a>(checks: &'a Checks<'a>, ack: u64, ext: Extensions) -> View<'a> {
+    project(checks, ack, ext, None)
+}
+
+/// Like [`observe_with`], but terrain is a diff against `memory`: `t` rows
+/// for cells that became visible or changed land type, `r x y` rows for cells
+/// that left the visible set. `memory` is updated to the visible set this view
+/// describes. Contacts and offers are unaffected: they still require their
+/// cell in the current visible set.
+pub fn observe_delta<'a>(
+    checks: &'a Checks<'a>,
+    ack: u64,
+    ext: Extensions,
+    memory: &mut TerrainMemory,
+) -> View<'a> {
+    project(checks, ack, ext, Some(memory))
+}
+
+fn project<'a>(
+    checks: &'a Checks<'a>,
+    ack: u64,
+    ext: Extensions,
+    memory: Option<&mut TerrainMemory>,
+) -> View<'a> {
     let (sim, rules) = (checks.sim, checks.rules);
     let owner = sim.resolve(checks.owner);
     let credits = production::credits_for_owner(sim, owner);
@@ -662,11 +750,14 @@ pub fn observe_with<'a>(checks: &'a Checks<'a>, ack: u64, ext: Extensions) -> Vi
             contacts: HashSet::new(),
             capabilities: HashSet::new(),
             superweapons: HashSet::new(),
+            overflow: false,
         },
         terrain: HashSet::new(),
+        cells: Vec::new(),
         neutral: Vec::new(),
         gem_terrain: ext.terrain_gems,
         harvest_cargo: ext.harvest_cargo,
+        map_objects: ext.map_objects,
     };
     p.writer
         .append(&[], format_args!("p\t{credits}\t{output}\t{drain}\n"));
@@ -687,14 +778,52 @@ pub fn observe_with<'a>(checks: &'a Checks<'a>, ack: u64, ext: Extensions) -> Vi
     p.unit_actions();
     if let Some(grid) = sim.resolved_terrain() {
         for c in grid.iter() {
-            if p.writer.full(Budget::Terrain) {
+            if p.terrain_full() {
                 break;
             }
             p.terrain((c.rx, c.ry));
         }
     }
+    let cells = std::mem::take(&mut p.cells);
+    p.view.overflow = !match memory {
+        Some(memory) => write_terrain_delta(&mut p.writer, memory, cells),
+        None => write_terrain(&mut p.writer, cells),
+    };
     p.view.tsv = p.writer.bytes;
     p.view
+}
+
+/// The whole visible set as `t` rows in (y, x) order, the order a controller
+/// rebuilds from deltas, so full and delta views present identical terrain.
+/// False if a row overflowed: contact and offer rows already rely on these cells.
+fn write_terrain(writer: &mut Writer, mut cells: Vec<(Cell, String)>) -> bool {
+    cells.sort_unstable_by_key(|&((x, y), _)| (y, x));
+    cells
+        .iter()
+        .all(|((x, y), row)| writer.append(&[], format_args!("t\t{x}\t{y}\t{row}\n")))
+}
+
+/// Append `t` rows for new or changed cells and `r` rows for cells no longer
+/// visible, then make `memory` the new visible set. False if a row overflowed.
+fn write_terrain_delta(
+    writer: &mut Writer,
+    memory: &mut TerrainMemory,
+    cells: Vec<(Cell, String)>,
+) -> bool {
+    let mut ok = true;
+    let visible: TerrainMemory = cells.into_iter().collect();
+    for (&(x, y), row) in &visible {
+        if memory.get(&(x, y)) != Some(row) {
+            ok &= writer.append(&[], format_args!("t\t{x}\t{y}\t{row}\n"));
+        }
+    }
+    for &(x, y) in memory.keys() {
+        if !visible.contains_key(&(x, y)) {
+            ok &= writer.append(&[], format_args!("r\t{x}\t{y}\n"));
+        }
+    }
+    *memory = visible;
+    ok
 }
 
 pub fn terminal(frame: u64, phase: &str, ack: u64) -> String {
@@ -727,6 +856,7 @@ mod tests {
             chrono: None,
             terrain_gems: false,
             harvest_cargo: false,
+            map_objects: true,
         };
         let view = observe_with(&checks, 0, ext);
         let mut orders: Vec<_> = Kind::PARAMETERIZED
@@ -798,6 +928,38 @@ mod tests {
             assert!(!w.append(&[budget], format_args!("b\n")));
             assert_eq!(w.bytes.len(), before);
         }
+    }
+
+    #[test]
+    fn terrain_delta_sends_changes_and_removals_only() {
+        let rows = |memory: &mut TerrainMemory, cells: &[(Cell, &str)]| {
+            let mut w = Writer::new(0, "playing", 0);
+            let head = w.bytes.len();
+            let cells = cells.iter().map(|&(c, r)| (c, r.to_owned())).collect();
+            assert!(write_terrain_delta(&mut w, memory, cells));
+            w.bytes[head..].to_owned()
+        };
+        let mut memory = TerrainMemory::new();
+        assert_eq!(
+            rows(&mut memory, &[((2, 1), "0"), ((1, 1), "5")]),
+            "t\t1\t1\t5\nt\t2\t1\t0\n"
+        );
+        assert_eq!(rows(&mut memory, &[((1, 1), "5"), ((2, 1), "0")]), "");
+        // A mark change (tree felled) resends the cell with the same land type.
+        assert_eq!(
+            rows(&mut memory, &[((1, 1), "5"), ((2, 1), "0\tobject\tTREE01")]),
+            "t\t2\t1\t0\tobject\tTREE01\n"
+        );
+        assert_eq!(
+            rows(&mut memory, &[((1, 1), "0"), ((3, 3), "2")]),
+            "t\t1\t1\t0\nt\t3\t3\t2\nr\t2\t1\n"
+        );
+        assert_eq!(
+            memory,
+            TerrainMemory::from([((1, 1), "0".to_owned()), ((3, 3), "2".to_owned())])
+        );
+        assert_eq!(rows(&mut memory, &[]), "r\t1\t1\nr\t3\t3\n");
+        assert!(memory.is_empty());
     }
 
     #[test]

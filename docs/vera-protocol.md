@@ -85,15 +85,20 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 | `VR1 frame phase ack` | `phase` 为 `playing`、`win`、`loss`、`draw`、`not_ready` |
 | `v 6` | 唯一版本行；非 `playing` 表头之后只带此行。新编排器的解析器还接受旧 `v 5` 视图，只使用单条 `ORDER` 且不提供参数化请求；正式运行应使用配套的新主机，旧主机可能拒绝新增配置键 |
 | `u id x y` | 可接单的本方移动对象；同一 ID 一定有相应 `o` |
-| `o id x y category type hp maxHp [repair] [cargo n]` | 本方对象，精确正整数 HP 和满 HP；仅载有己方工程师的 IFV 带 `repair` 后缀；本方矿车以 `cargo` + 正整数报告可见矿量（VERA 为矿捆数，原版 YR 桥为 Storage 体积单位），即原版侧边栏矿斗图标所示信息。协商列：原版桥仅在席位目录存在 arena-cargo.flag 时输出（本控制器写入，旧桥忽略），VERA 仅在启动配置写入 harvestCargo: true 时输出（主机 --version 广告 harvest-cargo 后控制器才写入，旧主机拒绝未知键故不会收到）；原版桥空载省略，VERA 空载报 0 |
+| `o id x y category type hp maxHp [repair] [cargo n] [garrison k m]` | 本方对象，精确正整数 HP 和满 HP；仅载有己方工程师的 IFV 带 `repair` 后缀；本方矿车以 `cargo` + 正整数报告可见矿量（VERA 为矿捆数，原版 YR 桥为 Storage 体积单位），即原版侧边栏矿斗图标所示信息。协商列：原版桥仅在席位目录存在 arena-cargo.flag 时输出（本控制器写入，旧桥忽略），VERA 仅在启动配置写入 harvestCargo: true 时输出（主机 --version 广告 harvest-cargo 后控制器才写入，旧主机拒绝未知键故不会收到）；原版桥空载省略，VERA 空载报 0；`mapObjects` 时可驻军建筑另带 `garrison` + 当前驻军数 + 容量 |
 | `p credits powerOutput powerDrain` | 三个有符号 int32；本席资金、发电及用电 |
-| `t x y kind [gems]` | 本席当前可见且处于可玩区域的地格，`kind` 为引擎地形枚举 0–11。仅当 `--version` 声明 `terrain-gems` 且启动配置显式协商 `terrainGems: true` 时，可在可见彩矿格输出 `t x y 5 gems`；旧主机或未协商的视图仍为四列。 |
+| `t x y kind [gems] [object T] [overlay T]` | 本席当前可见且处于可玩区域的地格，`kind` 为引擎地形枚举 0–11；按 (y, x) 升序输出。仅当 `--version` 声明 `terrain-gems` 且启动配置显式协商 `terrainGems: true` 时，可在可见彩矿格输出 `t x y 5 gems`。`mapObjects` 时另按此顺序附该格第一个存活地形对象的类型（树、矿树等）和非资源覆盖层的类型（墙、桥面、岩石、箱子等）；只给类型名，不给血量。未协商的视图不带这些列。 |
+| `r x y` | 仅 `terrainDelta`：该格离开本席可见集合 |
 | `q category type progress state queued` | 生产队列，每类别/型号一行；`state` 为 `building`、`paused`、`ready`、`queued`。进度 0–54 按比例截断为 0–100，`ready` 为 100，队尾为 0；`queued` 为额外件数，最多报告 8192 |
-| `e id x y category type health` | 敌方可辨认对象，`health` 以 5% 向下取整；锚格必有 `t` 证明 |
-| `n id x y building type health` | 当前可见的中立可占领建筑（不含修桥小屋），血量与锚格同 `e` |
+| `e id x y category type health [garrison m]` | 敌方可辨认对象，`health` 以 5% 向下取整；锚格必有 `t` 证明。`mapObjects` 时可驻军建筑另带 `garrison` + 容量（不报他方驻军数） |
+| `n id x y building type health [garrison m]` | 当前可见的中立可占领或可驻军建筑（不含修桥小屋），血量与锚格同 `e`；`garrison` 同上 |
 | `a kind subject arg1 arg2 [type category]` | 每条动作仅引用本席输出的对象；详见下表 |
 | `c actor kind[,kind…]` | 每个本方对象至多一行；按种类授权参数化请求，不枚举对象／格子组合 |
 | `w type cell\|none` | 可用超武规则 ID 及目标形式，每席最多 128 项。该类型不引用实体 |
+
+**地图对象（`mapObjects`）。** `--version` 含 `map-objects` 的主机接受配置键 `mapObjects: true`，启用上表的 `object`、`overlay`、`garrison` 列；Arena 在主机声明该能力时自动写入。在 `terrainDelta` 下，对象标记属于地格行的一部分：砍倒一棵树或拆掉一段墙，该格会以新内容重发 `t` 行。
+
+**地形增量（`terrainDelta`）。** `--version` 含 `terrain-delta` 的主机接受配置键 `terrainDelta: true`。此时每席的 `playing` 视图只发送与该席上一视图相比新进入或地形种类改变的 `t` 行，以及离开可见集合的 `r` 行；首个视图即完整集合。控制器维护每席的地形副本，按行应用后得到与非增量视图逐行相同的完整 `t` 集合（同样按 (y, x) 排序），`e`/`n` 锚格及动作引用照旧对照这个完整集合校验。同一视图内同一格只出现一次；`r` 一个副本里没有的格属协议错误。终局视图不改变副本。增量行若会超出 500,000 字节上限，主机中止对局而不是发出残缺视图。Arena 在主机声明该能力时自动启用，设环境变量 `RA_ARENA_NO_TERRAIN_DELTA=1` 可关闭（用于对照测试）。
 
 对象 `category`：`building` / `infantry` / `vehicle` / `aircraft` / `naval`。生产类别另有 `defense`。无旧桥 `s` 行；无数字 RTTI 或类型下标。.NET 区分 `VR1`/`v 5` 和兼容后端的 `YR1`，只向 Lua 传投影后的敌我别名和量化本方血条。
 

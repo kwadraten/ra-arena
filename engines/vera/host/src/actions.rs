@@ -235,6 +235,10 @@ pub struct Extensions {
     /// visible own-harvester bale count as `cargo n` on `o` rows. Off keeps
     /// the rows exactly as controllers predating the column parse them.
     pub harvest_cargo: bool,
+    /// Negotiated launch option (`mapObjects` config key): mark visible
+    /// terrain objects and non-resource overlays on `t` rows and report
+    /// garrison capacity on buildings that can be occupied.
+    pub map_objects: bool,
 }
 
 fn near(e: &GameEntity, (x, y): Cell) -> bool {
@@ -447,13 +451,14 @@ impl<'a> Checks<'a> {
             Kind::PowerToggle => {
                 self.rules.ares()
                     && self.rules.ares_toggle_power_allowed()
-                    && self
-                        .own_building(id)
-                        .is_some_and(|(building, ty)| {
-                            !ty.firestorm_wall && !ty.is_1x1_with_undeploy() && ty.can_toggle_power()
-                                && !building.is_warped_out() && !building.is_under_emp()
-                                && self.sim.object_is_selectable(id, self.rules)
-                        })
+                    && self.own_building(id).is_some_and(|(building, ty)| {
+                        !ty.firestorm_wall
+                            && !ty.is_1x1_with_undeploy()
+                            && ty.can_toggle_power()
+                            && !building.is_warped_out()
+                            && !building.is_under_emp()
+                            && self.sim.object_is_selectable(id, self.rules)
+                    })
             }
             Kind::SetArchive => self.own_building(id).is_some_and(|(_, ty)| {
                 !ty.construction_yard

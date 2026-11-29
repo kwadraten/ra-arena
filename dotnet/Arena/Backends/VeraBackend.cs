@@ -20,6 +20,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     public string TraceMap => Path.GetFileName(map);
     public string EffectiveTiming(string requested) => requested;
     private bool _multiSeat;
+    private bool _terrainDelta;
+    private bool _mapObjects;
 
     internal static string RequireHost(string? overridePath, string root)
     {
@@ -96,6 +98,13 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         // Same strict-serde rule as terrainGems: the key is written only
         // after the host advertises the harvester cargo column in --version.
         _harvestCargo = hostVersion?.Contains("harvest-cargo", StringComparison.Ordinal) == true;
+        // Diff terrain against each seat's previous view; older hosts reject the key.
+        _terrainDelta = hostVersion?.Contains("terrain-delta", StringComparison.Ordinal) == true &&
+            Environment.GetEnvironmentVariable("RA_ARENA_NO_TERRAIN_DELTA") != "1";
+        manifest["terrainDelta"] = _terrainDelta;
+        // Trees, walls and other map furniture on t rows plus garrison capacity.
+        _mapObjects = hostVersion?.Contains("map-objects", StringComparison.Ordinal) == true;
+        manifest["mapObjects"] = _mapObjects;
         if (cfg.Multi && !_multiSeat && testHost is null)
             throw new ArgumentException("This VERA host predates multi-seat matches; rebuild ra-arena-vera (cargo build --release --locked -p ra-arena-vera)");
         manifest["viewerVersion"] = viewer is not null ? await VersionAsync(viewer, ct) : null;
@@ -163,6 +172,10 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             doc["terrainGems"] = true;
         if (_harvestCargo)
             doc["harvestCargo"] = true;
+        if (_terrainDelta)
+            doc["terrainDelta"] = true;
+        if (_mapObjects)
+            doc["mapObjects"] = true;
         Assets.WriteJson(config, doc);
         ProcessStartInfo info = StartInfo(host, "run", "--config", config, "--ra2-dir", game,
             "--replay-out", replay, "--controller", "stdio");
@@ -191,7 +204,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             try
             {
                 var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, limits.MaxFrames,
-                    round.BotSeats(cfg), round.NativeSeats(cfg), bots, metrics, timing, receipts, _terrainGems, () =>
+                    round.BotSeats(cfg), round.NativeSeats(cfg), bots, metrics, timing, receipts, _terrainGems, _terrainDelta, _mapObjects, () =>
                 {
                     if (live is not null) spectator = LaunchViewer(live, output);
                 }, wall.Token);
@@ -269,9 +282,10 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
 
     private static async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg,
         int maxFrames, int seats, int nativeSeats, RoundBots bots, RoundMetrics metrics, string timing, bool receipts,
-        bool terrainGems, Action ready, CancellationToken ct)
+        bool terrainGems, bool terrainDelta, bool mapObjects, Action ready, CancellationToken ct)
     {
         var lines = new WireReader(stdout);
+        var mirrors = terrainDelta ? Enumerable.Range(0, seats).Select(_ => new TerrainMirror()).ToArray() : null;
         var profile = bots.Profile;
         var end = new Phase?[seats];
         var errors = new string?[seats];
@@ -316,7 +330,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     throw new InvalidDataException("Unexpected VERA seat or message");
                 var snapshot = await lines.ViewAsync(readTimeout.Token);
                 long parseStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
-                view = NativeView.ParseVera(snapshot.Span, terrainGems);
+                view = NativeView.ParseVera(snapshot.Span, terrainGems, mirrors?[seat], mapObjects);
                 if (profile is not null)
                 {
                     profile.ParseMs += PipelineProfile.Elapsed(parseStarted);

@@ -751,6 +751,8 @@ internal static partial class LuaWorker
         [JsonPropertyName("health")] public int? Health { get; set; }
         [JsonPropertyName("mode")] public string? Mode { get; set; }
         [JsonPropertyName("cargo")] public int? Cargo { get; set; }
+        [JsonPropertyName("occupants")] public int? Occupants { get; set; }
+        [JsonPropertyName("capacity")] public int? Capacity { get; set; }
         [JsonPropertyName("capabilities")] public string[]? Capabilities { get; set; }
     }
 
@@ -767,6 +769,8 @@ internal static partial class LuaWorker
         [JsonPropertyName("y")] public int Y { get; set; }
         [JsonPropertyName("kind")] public int Kind { get; set; }
         [JsonPropertyName("gems")] public bool? Gems { get; set; }
+        [JsonPropertyName("object")] public string? Object { get; set; }
+        [JsonPropertyName("overlay")] public string? Overlay { get; set; }
     }
 
     internal sealed class ProductionDto
@@ -955,11 +959,13 @@ internal static partial class LuaWorker
                 var i = 0;
                 foreach (var t in items)
                 {
-                    var cell = new LuaTable(0, t.Gems == true ? 4 : 3)
+                    var cell = new LuaTable(0, 3 + (t.Gems == true ? 1 : 0) + (t.Object is null ? 0 : 1) + (t.Overlay is null ? 0 : 1))
                     {
                         ["x"] = t.X, ["y"] = t.Y, ["kind"] = t.Kind,
                     };
                     if (t.Gems == true) cell["gems"] = true;
+                    if (t.Object is { } obj) cell["object"] = obj;
+                    if (t.Overlay is { } overlay) cell["overlay"] = overlay;
                     table[++i] = cell;
                 }
             }
@@ -1105,6 +1111,14 @@ internal static partial class LuaWorker
             if (e.Cargo is { } cargo)
             {
                 entry["cargo"] = cargo;
+            }
+            if (e.Occupants is { } occupants)
+            {
+                entry["occupants"] = occupants;
+            }
+            if (e.Capacity is { } capacity)
+            {
+                entry["capacity"] = capacity;
             }
             if (e.Capabilities is { } capabilities)
             {

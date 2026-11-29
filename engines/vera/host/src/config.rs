@@ -67,6 +67,14 @@ pub struct MatchConfig {
     /// the controller opted in by writing this key.
     #[serde(default)]
     pub harvest_cargo: bool,
+    /// Negotiated launch option: send terrain as `t`/`r` diffs against the
+    /// previous view of the same seat instead of the full visible set.
+    #[serde(default)]
+    pub terrain_delta: bool,
+    /// Negotiated launch option: `object`/`overlay` marks on `t` rows and
+    /// `garrison` columns on occupiable buildings (see docs/vera-protocol.md).
+    #[serde(default)]
+    pub map_objects: bool,
     #[serde(default = "tick_ms")]
     pub tick_ms: u32,
     #[serde(default = "interval_frames")]

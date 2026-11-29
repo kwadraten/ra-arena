@@ -147,6 +147,87 @@ fn terrain_gems_projection_marks_only_visible_gem_cells() {
     }
 }
 
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn map_objects_mark_visible_trees_and_stay_off_unnegotiated() {
+    use ra_arena_vera::{actions::Extensions, view::observe_with};
+    let dir = game_dir(None).unwrap();
+    let cfg = fixture();
+    let mut game = launch(&dir, &cfg).unwrap();
+    let owner = game.owners[0];
+    let trees: Vec<((u16, u16), String)> = {
+        let sim = game.scene.sim();
+        let store = sim.terrain_objects();
+        store
+            .cell_index()
+            .iter()
+            .filter_map(|(&cell, &id)| {
+                let o = store.get(id)?;
+                o.is_live()
+                    .then(|| (cell, sim.resolve(o.type_ref()).to_owned()))
+            })
+            .collect()
+    };
+    assert!(!trees.is_empty(), "fixture map has terrain objects");
+    let rt = &mut game.scene.runtime;
+    let mut seen = None;
+    for (cell, name) in &trees {
+        for (dx, dy) in [(1i16, 0i16), (0, 1), (-1, 0), (0, -1)] {
+            let (x, y) = (
+                cell.0.wrapping_add_signed(dx),
+                cell.1.wrapping_add_signed(dy),
+            );
+            if rt
+                .simulation
+                .spawn_object_with_map_overlays("E1", owner, x, y, 0, &rt.resources.rules)
+                .is_some()
+            {
+                seen = Some((*cell, name.clone()));
+                break;
+            }
+        }
+        if seen.is_some() {
+            break;
+        }
+    }
+    let ((x, y), name) = seen.expect("a scout fits beside some terrain object");
+    for _ in 0..5 {
+        rt.advance_frame(
+            &[],
+            cfg.tick_ms,
+            TickLane::Ordinary,
+            &mut FrameEffects::empty(),
+        )
+        .unwrap();
+    }
+    let sim = game.scene.sim();
+    let rules = &game.scene.runtime.resources.rules;
+    let checks = Checks { sim, rules, owner };
+    let off = observe_with(&checks, 0, Extensions::default());
+    assert!(
+        !off.tsv.contains("\tobject\t") && !off.tsv.contains("\tgarrison\t"),
+        "unnegotiated views carry no map-object marks"
+    );
+    let on = observe_with(
+        &checks,
+        0,
+        Extensions {
+            map_objects: true,
+            ..Extensions::default()
+        },
+    );
+    let prefix = format!("t\t{x}\t{y}\t");
+    let row = on
+        .tsv
+        .lines()
+        .find(|l| l.starts_with(&prefix))
+        .expect("the scout sees the object cell");
+    assert!(
+        row.contains(&format!("\tobject\t{name}")),
+        "visible terrain object is marked: {row}"
+    );
+}
+
 // P5b retail fixtures: stock assets and effects; setup objects are placed
 // directly. No test-only rules unless explicitly supplied through fixture_map.
 mod extended {
@@ -1123,9 +1204,30 @@ mod extended {
         // or 5): the manual click must target a lattice cell, and the patch
         // nearest the start can be a single isolated chunk.
         const LATTICE: [(i32, i32); 24] = [
-            (1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1),
-            (3, 0), (0, 3), (-3, 0), (0, -3), (3, 3), (3, -3), (-3, 3), (-3, -3),
-            (5, 0), (0, 5), (-5, 0), (0, -5), (5, 5), (5, -5), (-5, 5), (-5, -5),
+            (1, 0),
+            (0, 1),
+            (-1, 0),
+            (0, -1),
+            (1, 1),
+            (1, -1),
+            (-1, 1),
+            (-1, -1),
+            (3, 0),
+            (0, 3),
+            (-3, 0),
+            (0, -3),
+            (3, 3),
+            (3, -3),
+            (-3, 3),
+            (-3, -3),
+            (5, 0),
+            (0, 5),
+            (-5, 0),
+            (0, -5),
+            (5, 5),
+            (5, -5),
+            (-5, 5),
+            (-5, -5),
         ];
         let mut best: Option<((u16, u16), (u16, u16), i64)> = None;
         {
@@ -1178,9 +1280,9 @@ mod extended {
                     if mx < 0 || my < 0 {
                         continue;
                     }
-                    if let Some(id) =
-                        sim.spawn_object_with_map_overlays("HARV", owner, mx as u16, my as u16, 0, rules)
-                    {
+                    if let Some(id) = sim.spawn_object_with_map_overlays(
+                        "HARV", owner, mx as u16, my as u16, 0, rules,
+                    ) {
                         spawn = Some(id);
                         break;
                     }

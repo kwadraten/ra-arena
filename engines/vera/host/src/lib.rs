@@ -168,10 +168,12 @@ fn run_match(
         set_archive: cfg.allow_set_archive,
         terrain_gems: cfg.terrain_gems,
         harvest_cargo: cfg.harvest_cargo,
+        map_objects: cfg.map_objects,
         ..Extensions::default()
     };
     let mut chrono = vec![None; controlled.len()];
     let mut peak_contacts = vec![0; controlled.len()];
+    let mut terrain = vec![view::TerrainMemory::new(); controlled.len()];
     let mut history: Vec<[HashSet<u64>; 2]> = vec![Default::default(); controlled.len()];
     let mut commands = Vec::with_capacity(10);
     let mut deliveries = Vec::with_capacity(8);
@@ -207,7 +209,15 @@ fn run_match(
                     rules: &game.scene.runtime.resources.rules,
                     owner,
                 };
-                let view = view::observe_with(&checks, ack[seat], ext);
+                let view = if cfg.terrain_delta {
+                    view::observe_delta(&checks, ack[seat], ext, &mut terrain[seat])
+                } else {
+                    view::observe_with(&checks, ack[seat], ext)
+                };
+                ensure!(
+                    !view.overflow,
+                    "seat {seat} terrain delta exceeds the view byte cap"
+                );
                 peak_contacts[seat] = peak_contacts[seat].max(view.enemies.len());
                 history[seat].rotate_right(1);
                 history[seat][0].clone_from(&view.contacts);

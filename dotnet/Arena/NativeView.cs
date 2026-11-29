@@ -8,23 +8,52 @@ internal enum Phase { NotReady, Playing, Win, Loss, Draw }
 
 internal sealed record NativeUnit(int Id, int X, int Y, string? Category = null,
                                   string? Code = null, int? Hp = null, int? MaxHp = null, string? Mode = null,
-                                  int? Cargo = null);
+                                  int? Cargo = null, int? Occupants = null, int? Capacity = null);
 internal sealed record Economy(int Credits, int PowerOutput, int PowerDrain);
 internal sealed record SkirmishProof(int Opponents, int Hard);
-internal sealed record TerrainCell(int X, int Y, int Kind, bool? Gems = null);
+/// `Object` is the first live terrain object's type (trees), `Overlay` a
+/// non-resource overlay type (walls, rocks, crates); both only with `mapObjects`.
+internal sealed record TerrainCell(int X, int Y, int Kind, bool? Gems = null, string? Object = null, string? Overlay = null);
 internal sealed record Production(string Category, string Type, int Progress, string State, int Queued);
-internal sealed record NativeEnemy(int Id, int X, int Y, string Category, string Type, int Health);
+internal sealed record NativeEnemy(int Id, int X, int Y, string Category, string Type, int Health, int? Capacity = null);
 internal sealed record NativeOrder(string Kind, int Subject, int Arg1, int Arg2,
                                   string? Type = null, string? Category = null);
 internal sealed record BotUnit(string Id, int X, int Y, string? Category,
                                 string? Type, int? Health, string? Mode = null, string[]? Capabilities = null,
-                                int? Cargo = null);
+                                int? Cargo = null, int? Occupants = null, int? Capacity = null);
 internal sealed record BotAction(string Id, string Kind, string? Unit = null, int? X = null, int? Y = null,
                                  string? Type = null, string? Category = null, string? Target = null);
 internal sealed record BotView(int Tick, int Frame, int[] Rally, BotUnit[] Units, Economy? Economy,
                                BotUnit[] Buildings, TerrainCell[] Terrain, BotUnit[] Enemies,
                                 BotAction[] Actions, Production[] Production, BotUnit[] NeutralBuildings,
                                 int MaxOrdersPerStep = 1, BotSuperWeapon[]? Superweapons = null);
+
+/// A controller's copy of one seat's visible terrain for VERA `terrainDelta`
+/// views: `t` rows add or change a cell, `r` rows remove one. The parser
+/// applies a view's rows, then treats the mirror as that view's full terrain,
+/// so visibility proofs are unchanged.
+internal sealed class TerrainMirror
+{
+    private readonly SortedDictionary<(int Y, int X), TerrainCell> _cells = new();
+    private readonly HashSet<(int, int)> _touched = new();
+
+    internal void Begin() => _touched.Clear();
+
+    internal void Set(TerrainCell cell)
+    {
+        if (!_touched.Add((cell.Y, cell.X))) throw new InvalidDataException("Duplicate terrain cell");
+        _cells[(cell.Y, cell.X)] = cell;
+    }
+
+    internal void Remove(int x, int y)
+    {
+        if (!_touched.Add((y, x)) || !_cells.Remove((y, x)))
+            throw new InvalidDataException("VERA terrain delta removes an unknown cell");
+    }
+
+    /// Terrain in (y, x) order, the order the host writes full views.
+    internal Dictionary<(int, int), TerrainCell> Cells() => _cells.Values.ToDictionary(c => (c.X, c.Y));
+}
 
 // A newly visible object gets a fresh alias after it disappears. Bot memory
 // may keep its last public observation but cannot track anything in the fog.
@@ -90,17 +119,19 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         return ParseText(Encoding.ASCII.GetString(bytes), requireVera);
     }
 
-    internal static NativeView ParseVera(ReadOnlySpan<char> text, bool terrainGems = false)
+    internal static NativeView ParseVera(ReadOnlySpan<char> text, bool terrainGems = false, TerrainMirror? mirror = null,
+        bool mapObjects = false)
     {
         if (text.Length is < 1 or > FileCap || text[^1] != '\n')
             throw new InvalidDataException("Native snapshot must be a bounded ASCII TSV file");
         foreach (char c in text)
             if (c < ' ' && c is not ('\t' or '\n') || c > '~')
                 throw new InvalidDataException("VERA snapshots require ASCII and LF");
-        return ParseText(text.ToString(), requireVera: true, terrainGems);
+        return ParseText(text.ToString(), requireVera: true, terrainGems, mirror, mapObjects);
     }
 
-    private static NativeView ParseText(string text, bool? requireVera, bool terrainGems = false)
+    private static NativeView ParseText(string text, bool? requireVera, bool terrainGems = false, TerrainMirror? mirror = null,
+        bool mapObjects = false)
     {
         string[] rows = text.Split('\n');
         string[] head = Fields(rows[0]);
@@ -142,6 +173,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         var uniqueOrders = new HashSet<NativeOrder>();
         Economy? economy = null;
         SkirmishProof? skirmish = null;
+        mirror?.Begin();
         foreach (string row in rows[(strict ? 2 : 1)..^1])
         {
             if (phase != Phase.Playing)
@@ -162,11 +194,18 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     // repair-mode IFV; "cargo" + count is the visible bale
                     // load of an own harvester (both engines emit it).
                     string? mode = null;
-                    int? cargo = null;
+                    int? cargo = null, occupants = null, capacity = null;
                     for (int i = 0; i < tail.Length; i++)
                     {
                         if (tail[i] == "repair" && mode is null && category == "vehicle" && code == "FV")
                             mode = "repair";
+                        else if (tail[i] == "garrison" && vera && mapObjects && capacity is null && category == "building" &&
+                                 i + 2 < tail.Length && Count(tail[i + 1]) is { } inside && Count(tail[i + 2]) is { } room &&
+                                 inside <= room)
+                        {
+                            (occupants, capacity) = (inside, room);
+                            i += 2;
+                        }
                         else if (tail[i] == "cargo" && cargo is null && category is "vehicle" or "naval" &&
                                  i + 1 < tail.Length && int.TryParse(tail[i + 1], NumberStyles.None,
                                      CultureInfo.InvariantCulture, out int load) && load is >= 0 and <= 999)
@@ -179,7 +218,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     if (!ObjectCategory(category) || !TypeToken(code))
                         throw new InvalidDataException("Unknown friendly object category or type");
                     var unit = new NativeUnit(Natural(id), Natural(x, 511), Natural(y, 511),
-                        category, code, Natural(hp), Natural(maxHp), mode, cargo);
+                        category, code, Natural(hp), Natural(maxHp), mode, cargo, occupants, capacity);
                     if (unit.Hp <= 0 || unit.MaxHp <= 0 || strict && unit.Id == 0 || !detailed.TryAdd(unit.Id, unit))
                         throw new InvalidDataException("Invalid or duplicate friendly object");
                     break;
@@ -187,13 +226,25 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 case ["p", var credits, var output, var drain] when economy is null:
                     economy = new(Integer(credits), Integer(output), Integer(drain));
                     break;
-                case ["t", var x, var y, var kind, .. var extra] when extra.Length == 0 || gemRows && kind == "5" && extra is ["gems"]:
+                case ["t", var x, var y, var kind, .. var extra]:
                 {
-                    var cell = new TerrainCell(Natural(x, 511), Natural(y, 511), Natural(kind, 11), extra.Length == 0 ? null : true);
-                    if (!land.TryAdd((cell.X, cell.Y), cell))
+                    // Optional marks, fixed order: gems, object NAME, overlay NAME.
+                    int at = 0;
+                    bool? gems = null;
+                    string? obj = null, overlay = null;
+                    if (at < extra.Length && extra[at] == "gems" && gemRows && kind == "5") { gems = true; at++; }
+                    if (mapObjects && vera && at + 1 < extra.Length && extra[at] == "object" && TypeToken(extra[at + 1])) { obj = extra[at + 1]; at += 2; }
+                    if (mapObjects && vera && at + 1 < extra.Length && extra[at] == "overlay" && TypeToken(extra[at + 1])) { overlay = extra[at + 1]; at += 2; }
+                    if (at != extra.Length) throw new InvalidDataException("Unknown or malformed native snapshot field");
+                    var cell = new TerrainCell(Natural(x, 511), Natural(y, 511), Natural(kind, 11), gems, obj, overlay);
+                    if (mirror is not null) mirror.Set(cell);
+                    else if (!land.TryAdd((cell.X, cell.Y), cell))
                         throw new InvalidDataException("Duplicate terrain cell");
                     break;
                 }
+                case ["r", var x, var y] when mirror is not null:
+                    mirror.Remove(Natural(x, 511), Natural(y, 511));
+                    break;
                 case ["v", "2" or "3" or "4"] when sdk == 0:
                     sdk = fields[1][0] - '0';
                     break;
@@ -214,13 +265,15 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     production.Add(new(category, code, pct, state, count));
                     break;
                 }
-                case ["e" or "n", var id, var x, var y, var category, var code, var health]:
+                case ["e" or "n", var id, var x, var y, var category, var code, var health, .. var more]:
                 {
                     bool isNeutral = fields[0] == "n";
-                    if (!ObjectCategory(category) || !TypeToken(code) || isNeutral && category != "building")
+                    int? room = more is ["garrison", var cap] && vera && mapObjects && category == "building" ? Count(cap) : null;
+                    if (!ObjectCategory(category) || !TypeToken(code) || isNeutral && category != "building" ||
+                        more.Length != 0 && room is null)
                         throw new InvalidDataException("Invalid visible contact record");
                     var obj = new NativeEnemy(Natural(id), Natural(x, 511), Natural(y, 511),
-                                              category, code, Natural(health, 100));
+                                              category, code, Natural(health, 100), room);
                     if (obj.Health % 5 != 0 || strict && obj.Id == 0 || !(isNeutral ? neutral : enemy).TryAdd(obj.Id, obj))
                         throw new InvalidDataException("Invalid or duplicate visible contact");
                     break;
@@ -251,6 +304,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     throw new InvalidDataException("Unknown or malformed native snapshot field");
             }
         }
+        // Terminal views carry no rows, so the mirror only stands in for playing views.
+        if (mirror is not null && phase == Phase.Playing) land = mirror.Cells();
         if (controllable.Count > 1024 || detailed.Count > 1024 || orders.Count > 4096 || land.Count > 4096
             || enemy.Count + neutral.Count > 512 || production.Count > 1024)
             throw new InvalidDataException("Native observation exceeds bounds");
@@ -464,6 +519,9 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         throw new InvalidDataException("Unknown or malformed native action");
     }
 
+    private static int? Count(string value) =>
+        int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n <= 255 ? n : null;
+
     private static int Integer(string value)
     {
         if (value.Length is < 1 or > 11 ||
@@ -497,13 +555,13 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 ? (int)Math.Clamp(((long)hp * 20 + max / 2) / max, 0, 20) * 5
                 : null;
             var obj = new BotUnit(alias, unit.X, unit.Y, unit.Category, unit.Code, health, unit.Mode,
-                Capabilities?.GetValueOrDefault(unit.Id), unit.Cargo);
+                Capabilities?.GetValueOrDefault(unit.Id), unit.Cargo, unit.Occupants, unit.Capacity);
             ownById.Add(unit.Id, obj);
             (unit.Category == "building" ? buildingViews : unitViews).Add(obj);
         }
         enemyAliases ??= new();
         enemyAliases.Refresh(Enemies, NeutralBuildings);
-        BotUnit ProjectContact(NativeEnemy e) => new(enemyAliases[e.Id], e.X, e.Y, e.Category, e.Type, e.Health);
+        BotUnit ProjectContact(NativeEnemy e) => new(enemyAliases[e.Id], e.X, e.Y, e.Category, e.Type, e.Health, Capacity: e.Capacity);
         var visible = Enemies.Select(ProjectContact).ToArray();
         var neutral = NeutralBuildings.Select(ProjectContact).ToArray();
         var contacts = Enemies.Concat(NeutralBuildings).ToDictionary(e => e.Id, ProjectContact);
