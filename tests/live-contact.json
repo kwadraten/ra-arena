@@ -1,7 +1,7 @@
 {
   "bots": {
-    "contact": "live-contact.lua",
-    "rush": "../bots/rush.lua"
+    "contact": "bots/live-contact",
+    "rush": "../bots/rush"
   },
   "rules": "tactical",
   "veraMap": "../runtime/native-duel.dat",

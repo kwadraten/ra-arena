@@ -26,17 +26,13 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
-ARENA_DLL = ROOT / "dotnet" / "Arena" / "bin" / "Release" / "net8.0" / "RaArena.dll"
+WORKER_EXE = ROOT / "target" / "release" / ("ra-arena-lua-worker.exe" if sys.platform == "win32" else "ra-arena-lua-worker")
 
 
 def find_worker() -> list[str]:
-    if ARENA_DLL.is_file():
-        return ["dotnet", str(ARENA_DLL), "--worker"]
-    # fall back: any built copy
-    hits = list((ROOT / "dotnet" / "Arena" / "bin").rglob("RaArena.dll"))
-    if hits:
-        return ["dotnet", str(hits[0]), "--worker"]
-    raise SystemExit("RaArena.dll not found; build dotnet/Arena first")
+    if WORKER_EXE.is_file():
+        return [str(WORKER_EXE)]
+    raise SystemExit("ra-arena-lua-worker not found; run: cargo build --release -p ra-arena-lua --bin ra-arena-lua-worker")
 
 
 def main() -> int:
@@ -49,9 +45,10 @@ def main() -> int:
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
 
-    directory = args.bot.is_dir()
-    sources = ({p.relative_to(args.bot).as_posix(): p.read_bytes() for p in sorted(args.bot.rglob("*.lua"))}
-               if directory else {"main.lua": args.bot.read_bytes()})
+    if not args.bot.is_dir():
+        raise SystemExit(f"Bot must be a directory: {args.bot}")
+    directory = True
+    sources = {p.relative_to(args.bot).as_posix(): p.read_bytes() for p in sorted(args.bot.rglob("*.lua"))}
     manifest = args.bot / "bot.json"
     meta = json.loads(manifest.read_text(encoding="utf-8-sig")) if directory and manifest.is_file() else {}
     scenario = json.loads(args.scenario.read_text(encoding="utf-8"))

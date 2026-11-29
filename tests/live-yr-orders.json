@@ -1,5 +1,5 @@
 {
-  "bots": { "orders": "live-yr-orders.lua", "idle": "live-idle.lua" },
+  "bots": { "orders": "bots/live-yr-orders", "idle": "bots/live-idle" },
   "rules": "tactical",
   "unitCount": 10,
   "maxOrdersPerStep": 30,

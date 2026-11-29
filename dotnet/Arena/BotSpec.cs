@@ -10,14 +10,12 @@ internal sealed record BotSpec(string Kind, string Path, string? Entry = null, s
 {
     public bool Redact => Hidden || External;
     public bool External => Kind == "exe";
-    [JsonIgnore]
-    public bool SingleFile { get; init; }
 
     public static BotSpec Parse(JsonElement value) => value.ValueKind switch
     {
-        JsonValueKind.String => new("lua", value.GetString()!) { SingleFile = true },
+        JsonValueKind.String => new("lua", value.GetString()!),
         JsonValueKind.Object => value.Deserialize<BotSpec>(ConfigJson)!,
-        _ => throw new ArgumentException("Bot must be a Lua filename or a bot object"),
+        _ => throw new ArgumentException("Bot must be a Lua directory path or a bot object"),
     };
 
     private static readonly JsonSerializerOptions ConfigJson = new(Program.Json)
@@ -100,10 +98,10 @@ internal sealed class PreparedBot(BotSpec spec)
         }
         else
         {
-            var payload = BotSource.Load(spec.Path, spec.Entry, spec.SingleFile);
+            var payload = BotSource.Load(spec.Path, spec.Entry);
             if (!spec.Redact) bot.PublicSources = payload;
             bot.Bytes = payload.Encode();
-            bot.Sha256 = Hash(payload.DirectoryBot ? bot.Bytes : payload.Sources[payload.Entry]);
+            bot.Sha256 = Hash(bot.Bytes);
             bot.DisplayName = payload.Metadata.Name;
             bot.Version ??= payload.Metadata.Version;
         }

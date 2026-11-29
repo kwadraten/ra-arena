@@ -2,10 +2,10 @@
 return function(api)
   local total = 0
   local chunk = string.rep("x", 12000)
-  for i = 1, 35 do
+  for i = 1, 350 do
     local _, matches = string.gsub(chunk, "x", "y")
     total = total + matches
   end
-  assert(total == 420000)
+  assert(total == 4200000)
   return "wait"
 end

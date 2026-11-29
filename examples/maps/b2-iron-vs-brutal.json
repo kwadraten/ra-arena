@@ -1,7 +1,7 @@
 {
   "map": "b2",
   "rules": "full",
-  "bots": { "iron": "../../bots/iron-packed.lua" },
+  "bots": { "iron": "../../bots/iron" },
   "side": 2,
   "nativeAiSide": 3,
   "scenarioSeed": 498121141,

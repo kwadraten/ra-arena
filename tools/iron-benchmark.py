@@ -51,20 +51,16 @@ def main():
     rows = []
     # Snapshot once: later source edits cannot mix different bots in one suite.
     src_iron = args.iron.resolve() if args.iron else (ROOT / 'bots' / 'iron')
-    if src_iron.is_dir():
-        iron = out / 'iron'
-        shutil.copytree(src_iron, iron)
-        iron_spec = {'kind': 'lua', 'path': str(iron)}
-        h = hashlib.sha256()
-        for f in sorted(p for p in iron.rglob('*') if p.is_file()):
-            rel = f.relative_to(iron).as_posix().encode('utf-8')
-            h.update(rel + b'\0' + f.read_bytes() + b'\0')
-        digest = h.hexdigest()
-    else:
-        iron = out / 'iron.lua'
-        iron.write_bytes(src_iron.read_bytes())
-        iron_spec = str(iron)
-        digest = hashlib.sha256(iron.read_bytes()).hexdigest()
+    if not src_iron.is_dir():
+        raise SystemExit(f'--iron must be a bot directory: {src_iron}')
+    iron = out / 'iron'
+    shutil.copytree(src_iron, iron)
+    iron_spec = {'kind': 'lua', 'path': str(iron)}
+    h = hashlib.sha256()
+    for f in sorted(p for p in iron.rglob('*') if p.is_file()):
+        rel = f.relative_to(iron).as_posix().encode('utf-8')
+        h.update(rel + b'\0' + f.read_bytes() + b'\0')
+    digest = h.hexdigest()
     runner = [str(args.runner.resolve())] if args.runner else ['dotnet', 'run', '--project', 'dotnet/Arena', '-c', 'Release', '--no-build', '--']
     if args.runner and args.runner.suffix.lower()=='.dll':
         runner.insert(0,'dotnet')
@@ -84,11 +80,14 @@ def main():
             cfg.update(map=map_name)
         opponent_digest = None
         if ai is None:
-            source = ROOT / 'bots' / ('pressure.lua' if name=='pressure' else f'sparring/{name}.lua')
-            snapshot = out / f'{name}.lua'
-            payload = source.read_bytes()
-            snapshot.write_bytes(payload)
-            opponent_digest = hashlib.sha256(payload).hexdigest()
+            source = ROOT / 'bots' / ('pressure' if name=='pressure' else f'sparring/{name}')
+            snapshot = out / name
+            shutil.copytree(source, snapshot)
+            h_opp = hashlib.sha256()
+            for f in sorted(p for p in snapshot.rglob('*') if p.is_file()):
+                rel = f.relative_to(snapshot).as_posix().encode('utf-8')
+                h_opp.update(rel + b'\0' + f.read_bytes() + b'\0')
+            opponent_digest = h_opp.hexdigest()
             cfg['bots'][name] = str(snapshot)
         else:
             cfg['nativeAiSide'] = ai

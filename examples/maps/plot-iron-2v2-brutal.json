@@ -1,7 +1,7 @@
 {
   "map": "plot",
   "rules": "full",
-  "bots": { "iron": "../../bots/iron-packed.lua" },
+  "bots": { "iron": "../../bots/iron" },
   "lineup": [
     { "bot": "iron", "team": 0, "waypoint": 0 },
     { "bot": "iron", "team": 0, "waypoint": 1 },

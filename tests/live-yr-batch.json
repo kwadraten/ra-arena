@@ -1,5 +1,5 @@
 {
-  "bots": { "multi": "live-multi.lua", "finish": "live-yr-batch-finish.lua" },
+  "bots": { "multi": "bots/live-multi", "finish": "bots/live-yr-batch-finish" },
   "rules": "full",
   "unitCount": 10,
   "maxOrdersPerStep": 30,

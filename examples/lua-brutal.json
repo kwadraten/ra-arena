@@ -1,6 +1,6 @@
 {
   "rules": "full",
-  "bots": { "iron": "../bots/iron.lua" },
+  "bots": { "iron": "../bots/iron" },
   "side": 2,
   "nativeAiSide": 3,
   "unitCount": 0,

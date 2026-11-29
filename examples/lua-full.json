@@ -1,8 +1,8 @@
 {
   "rules": "full",
   "bots": {
-    "economy": "../bots/economy.lua",
-    "pressure": "../bots/pressure.lua"
+    "economy": "../bots/economy",
+    "pressure": "../bots/pressure"
   },
   "waypoints": [0, 1],
   "rally": [95, 104],

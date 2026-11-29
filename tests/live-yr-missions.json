@@ -1,5 +1,5 @@
 {
-  "bots": {"missions": "live-yr-missions.lua", "idle": "live-idle.lua"},
+  "bots": {"missions": "bots/live-yr-missions", "idle": "bots/live-idle"},
   "rules": "tactical", "scenarioSeed": 498121141, "unitCount": 10,
   "intervalFrames": 12, "maxFrames": 760, "botMs": 1600
 }

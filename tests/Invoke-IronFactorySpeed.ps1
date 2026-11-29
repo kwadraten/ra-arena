@@ -10,7 +10,7 @@ $map = Join-Path $dir 'factory-speed.dat'
 @{
     # Bot keys sort alphabetically into seats: probe first means the probe is
     # P1 on round 1, and this map's waypoint 0 spawn has clear deploy ground.
-    bots           = @{ probe = "$PSScriptRoot/iron-factory-speed-probe.lua"; zidle = "$PSScriptRoot/iron-factory-speed-idle.lua" }
+    bots           = @{ probe = "$PSScriptRoot/bots/iron-factory-speed-probe"; zidle = "$PSScriptRoot/bots/iron-factory-speed-idle" }
     rules          = 'full'
     # unitCount 0 suppresses MCV deploy offers in the native engine (validated
     # native fixtures all start with units); identical starting units for both

@@ -1,5 +1,5 @@
 {
-  "bots": {"multi": "live-multi.lua", "idle": "live-idle.lua"},
+  "bots": {"multi": "bots/live-multi", "idle": "bots/live-idle"},
   "rules": "tactical",
   "veraMap": "XMP02T2.MAP",
   "unitCount": 10,

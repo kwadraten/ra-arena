@@ -190,14 +190,9 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         string basePath = path is null ? Directory.GetCurrentDirectory() :
             Path.GetDirectoryName(Path.GetFullPath(path))!;
         string[] defaults = cfg.Skirmish || cfg.Multi ? ["iron"] : cfg.FullGame ? ["economy", "pressure"] : ["rush", "cohesion"];
-        var bots = cfg.Bots?.ToDictionary(pair => pair.Key, pair =>
-        {
-            var bot = BotSpec.Parse(pair.Value);
-            if (pair.Value.ValueKind == JsonValueKind.String && !Path.GetExtension(bot.Path).Equals(".lua", StringComparison.OrdinalIgnoreCase))
-                throw new ArgumentException("String bot entries must specify a .lua file");
-            return bot;
-        }, StringComparer.Ordinal) ?? defaults.ToDictionary(name => name,
-            name => new BotSpec("lua", Path.GetFullPath(Path.Combine("bots", name + ".lua"))), StringComparer.Ordinal);
+        var bots = cfg.Bots?.ToDictionary(pair => pair.Key, pair => BotSpec.Parse(pair.Value), StringComparer.Ordinal)
+            ?? defaults.ToDictionary(name => name,
+                name => new BotSpec("lua", Path.GetFullPath(Path.Combine("bots", name))), StringComparer.Ordinal);
         return Create(cfg with { Bots = null }, bots, basePath, onlyRound, allowExe);
     }
 

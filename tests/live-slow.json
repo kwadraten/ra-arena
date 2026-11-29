@@ -1,7 +1,7 @@
 {
   "bots": {
-    "idle": "live-idle.lua",
-    "slow": "live-slow.lua"
+    "idle": "bots/live-idle",
+    "slow": "bots/live-slow"
   },
   "rules": "tactical",
   "scenarioSeed": 498121141,

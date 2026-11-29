@@ -1,5 +1,5 @@
 {
-  "bots": { "fixture": "live-yr-p5c.lua", "target": "live-yr-p5c-target.lua" },
+  "bots": { "fixture": "bots/live-yr-p5c", "target": "bots/live-yr-p5c-target" },
   "rules": "full",
   "side": 0,
   "superweapons": true,

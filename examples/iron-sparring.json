@@ -6,7 +6,7 @@
       "kind": "lua",
       "path": "../bots/iron"
     },
-    "pressure": "../bots/pressure.lua"
+    "pressure": "../bots/pressure"
   },
   "side": 2,
   "unitCount": 0,

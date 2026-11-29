@@ -1,7 +1,7 @@
 {
   "bots": {
-    "probe": "live-special.lua",
-    "target": "live-special-target.lua"
+    "probe": "bots/live-special",
+    "target": "bots/live-special-target"
   },
   "rules": "full",
   "veraMap": "../runtime/sdk-special-test.dat",

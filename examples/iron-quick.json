@@ -5,7 +5,7 @@
       "kind": "lua",
       "path": "../bots/iron"
     },
-    "economy": "../bots/economy.lua"
+    "economy": "../bots/economy"
   },
   "waypoints": [
     0,

@@ -1,7 +1,7 @@
 {
   "bots": {
-    "probe": "live-tech.lua",
-    "standstill": "live-idle.lua"
+    "probe": "bots/live-tech",
+    "standstill": "bots/live-idle"
   },
   "rules": "full",
   "veraMap": "../runtime/sdk-tech-map.dat",

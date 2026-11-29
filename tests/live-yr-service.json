@@ -1,5 +1,5 @@
 {
-  "bots": {"fixture":"live-yr-service.lua","target":"live-idle.lua"},
+  "bots": {"fixture":"bots/live-yr-service","target":"bots/live-idle"},
   "rules":"full", "side":0,"unitCount":0,"startingCredits":25000,
   "intervalFrames":20,"maxFrames":3300,"matchSeconds":150,"scenarioSeed":498121141,"botMs":1700
 }

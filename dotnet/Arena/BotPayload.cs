@@ -32,7 +32,8 @@ internal sealed class BotPayload
             throw new InvalidDataException("Invalid bot name or version metadata");
         if (metadata.Sdk is < 1 or > SdkVersion) throw new InvalidDataException($"Bot requires unsupported SDK (available: {SdkVersion})");
         if (!ValidPath(entry) || !sources.ContainsKey(entry)) throw new InvalidDataException("Lua bot entry not found");
-        if (sources.Count is < 1 or > FileCount || !directoryBot && sources.Count != 1 ||
+        if (!directoryBot) throw new InvalidDataException("Single-file Lua bots are disabled; use a bot directory");
+        if (sources.Count is < 1 or > FileCount ||
             sources.Values.Sum(b => (long)b.Length) > TotalBytes)
             throw new InvalidDataException("Lua bot exceeds the module count or size limit");
         foreach (var (path, bytes) in sources)
