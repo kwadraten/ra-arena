@@ -6,28 +6,33 @@ use std::{
 
 use anyhow::{Context, Result, bail, ensure};
 use ra_arena_vera::{
-    config::{MatchConfig, game_dir},
+    config::{MAX_SEATS, MatchConfig, game_dir},
     controllers::Mode,
     replay, run_live_with_receipts,
 };
 use vera20k_core::{
     assets::asset_manager::{AssetManager, MediaArchiveMode},
-    map::source::{self, LoadedMapSource, TransferMapSource},
+    map::{
+        source::{self, LoadedMapSource, TransferMapSource},
+        waypoints,
+    },
 };
 
 const HELP: &str = "\
 ra-arena-vera run --config FILE --replay-out FILE [--ra2-dir DIR] [--controller MODE [--controller MODE]]
-    [--live-out FILE_OR_PIPE] [--live-pace realtime] [--order-receipts 0|1]
+    [--live-out FILE_OR_PIPE] [--live-pace realtime] [--order-receipts SEAT]
 ra-arena-vera verify --replay FILE [--ra2-dir DIR]
 ra-arena-vera retail-map --name NAME [--out FILE] [--ra2-dir DIR]
-MODE: stdio (default), idle, scripted. Native AI skirmish accepts only one controller.";
+ra-arena-vera map-info --name NAME_OR_FILE [--ra2-dir DIR]
+MODE: stdio (default), idle, scripted; one per controlled seat, or one for all.
+Native AI seats take no controller.";
 
 fn main() -> Result<()> {
     let mut args = env::args_os().skip(1);
     let verb = args.next().context(HELP)?;
     if verb == "--version" {
         println!(
-            "ra-arena-vera {} (VR1 v6; order-receipts)",
+            "ra-arena-vera {} (VR1 v6; order-receipts; multi-seat)",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
@@ -63,15 +68,19 @@ fn main() -> Result<()> {
             }
             Some("--order-receipts") if verb == "run" => {
                 ensure!(receipt_seat.is_none(), "duplicate --order-receipts");
-                receipt_seat = Some(match value.to_str() {
-                    Some("0") => 0,
-                    Some("1") => 1,
-                    _ => bail!("--order-receipts requires seat 0 or 1"),
-                });
+                receipt_seat = Some(
+                    value
+                        .to_str()
+                        .and_then(|s| s.parse::<usize>().ok())
+                        .filter(|&seat| seat < MAX_SEATS)
+                        .with_context(|| {
+                            format!("--order-receipts requires a seat 0..{}", MAX_SEATS - 1)
+                        })?,
+                );
                 continue;
             }
             Some("--replay") if verb == "verify" => &mut replay_path,
-            Some("--name") if verb == "retail-map" => &mut map_name,
+            Some("--name") if verb == "retail-map" || verb == "map-info" => &mut map_name,
             Some("--out") if verb == "retail-map" => &mut out,
             Some("--ra2-dir") => &mut retail,
             Some("--controller") if verb == "run" => {
@@ -81,7 +90,10 @@ fn main() -> Result<()> {
                     .split(',')
                 {
                     controllers.push(Mode::parse(mode)?);
-                    ensure!(controllers.len() <= 2, "specify at most two controllers");
+                    ensure!(
+                        controllers.len() <= MAX_SEATS,
+                        "specify at most {MAX_SEATS} controllers"
+                    );
                 }
                 continue;
             }
@@ -99,11 +111,10 @@ fn main() -> Result<()> {
             controllers.len() <= cfg.controlled_seats(),
             "too many controllers for this match"
         );
-        let modes = match controllers[..] {
-            [] => [Mode::Stdio; 2],
-            [mode] => [mode; 2],
-            [a, b] => [a, b],
-            _ => unreachable!(),
+        let modes = if controllers.is_empty() {
+            vec![Mode::Stdio]
+        } else {
+            controllers
         };
         let retail = game_dir(retail)?;
         let mut stdout = io::stdout().lock();
@@ -111,7 +122,7 @@ fn main() -> Result<()> {
             &cfg,
             &retail,
             &out.context("--replay-out is required")?,
-            modes,
+            &modes,
             &mut io::stdin().lock(),
             &mut stdout,
             live_out.as_deref(),
@@ -124,6 +135,23 @@ fn main() -> Result<()> {
             &game_dir(retail)?,
             &replay_path.context("--replay is required")?,
         )?;
+    } else if verb == "map-info" {
+        let name = map_name.context("--name is required")?;
+        let name = name.to_str().context("map name must be UTF-8")?;
+        let retail = game_dir(retail)?;
+        let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL)?;
+        let ini = source::load_map_ini_by_name_or_path_with_assets(&retail, name, &assets)?.ini;
+        let capacity = waypoints::skirmish_player_capacity(&ini).max(0) as usize;
+        let starts: Vec<u32> =
+            waypoints::multiplayer_start_waypoints(&waypoints::parse_waypoints(&ini))
+                .into_iter()
+                .map(|wp| wp.index)
+                .collect();
+        let max_seats = capacity.min(starts.len()).min(MAX_SEATS);
+        println!(
+            "{}",
+            serde_json::json!({ "capacity": capacity, "starts": starts, "maxSeats": max_seats })
+        );
     } else if verb == "retail-map" {
         let name = map_name.context("--name is required")?;
         let name = name.to_str().context("map name must be UTF-8")?;

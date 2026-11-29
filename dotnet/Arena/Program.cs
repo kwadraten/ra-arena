@@ -76,6 +76,12 @@ internal static class Program
                     var run = RunOptions.Parse(opts, plan.Settings);
                     plan = plan with { Settings = run.MapDefaults(plan.Settings) };
                     using var backend = run.CreateBackend(plan.Settings, RunOptions.ProjectRoot(), config);
+                    if (plan.Settings.Multi)
+                    {
+                        if (backend is not VeraBackend vera)
+                            throw new ArgumentException("Multi-seat matches (lineup/players) require --engine vera");
+                        plan = plan.ResolveSeats(await vera.MapSeatsAsync(CancellationToken.None));
+                    }
                     using var cancel = new CancellationTokenSource();
                     ConsoleCancelEventHandler onCancel = (_, ev) =>
                     {

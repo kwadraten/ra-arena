@@ -4,6 +4,9 @@ use serde::Deserialize;
 use serde_json::Value;
 use std::{ffi::OsString, path::PathBuf};
 
+/// Arena seats are numbered 1..=8 (the host's `MAX_SEATS`).
+pub const MAX_SEAT: usize = 8;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Resolution(pub u32, pub u32);
 
@@ -54,11 +57,14 @@ impl Options {
                 }
                 Some("--offscreen") if !offscreen => offscreen = true,
                 Some("--lock-view") if lock_view.is_none() => {
-                    lock_view = Some(match args.next().as_deref().and_then(|n| n.to_str()) {
-                        Some("1") => 1,
-                        Some("2") => 2,
-                        _ => anyhow::bail!("--lock-view needs seat 1 or 2"),
-                    });
+                    lock_view = Some(
+                        args.next()
+                            .as_deref()
+                            .and_then(|n| n.to_str())
+                            .and_then(|n| n.parse::<usize>().ok())
+                            .filter(|seat| (1..=MAX_SEAT).contains(seat))
+                            .with_context(|| format!("--lock-view needs seat 1..{MAX_SEAT}"))?,
+                    );
                 }
                 Some("--resolution") if resolution.is_none() => {
                     let text = args.next().context("--resolution needs WxH")?;
@@ -240,6 +246,8 @@ mod tests {
                 .into_iter()
         };
         assert_eq!(Options::parse(args("2")).unwrap().lock_view, Some(2));
+        assert_eq!(Options::parse(args("8")).unwrap().lock_view, Some(8));
         assert!(Options::parse(args("0")).is_err());
+        assert!(Options::parse(args("9")).is_err());
     }
 }

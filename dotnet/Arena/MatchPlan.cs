@@ -42,11 +42,29 @@ internal sealed record ArenaConfig
     public int? MatchSeconds { get; init; }
     public int? MaxFrames { get; init; }
     public int? MaxGameMinutes { get; init; }
+    /// Multi-seat match: one entry per seat. A bot may appear more than once;
+    /// "native-brutal" seats the engine's built-in Hard AI.
+    public LineupSeat[]? Lineup { get; init; }
+    /// Seat count: 2..8, or "max" for every start the map allows. Missing seats use fill.
+    public JsonElement? Players { get; init; }
+    public string? Fill { get; init; }
+    /// Split seats without an explicit team round-robin into this many teams (2..4).
+    public int? Teams { get; init; }
     [System.Text.Json.Serialization.JsonIgnore]
     public bool FullGame => Rules == "full";
     [System.Text.Json.Serialization.JsonIgnore]
     public bool Skirmish => NativeAiSide is not null;
+    [System.Text.Json.Serialization.JsonIgnore]
+    public bool Multi => Lineup is not null || Players is not null;
 }
+
+internal sealed record LineupSeat(string Bot, int? Side = null, int? Team = null, int? Waypoint = null);
+
+/// Per-seat launch details of a multi-seat round. Native seats follow every bot seat.
+internal sealed record RoundSeat(string Name, int Side, int? Team, int Waypoint, bool Native);
+
+/// Seats a map allows and its authored start waypoints.
+internal sealed record MapSeats(int Max, int[] Starts);
 
 internal sealed record MatchLimits(int? MaxGameMinutes, int MaxFrames, int MatchSeconds, int EngineFps, int? GameSpeed)
 {
@@ -64,14 +82,106 @@ internal sealed record MatchLimits(int? MaxGameMinutes, int MaxFrames, int Match
     }
 }
 
-internal sealed record Round(int Id, int Seed, int GameId, string[] Bots)
+/// Bots lists every seat (p1, p2, ...), including native AI seats as "native-brutal".
+internal sealed record Round(int Id, int Seed, int GameId, string[] Bots, RoundSeat[]? Seats = null)
 {
-    public int Waypoint(ArenaConfig cfg, int seat) =>
+    public const string NativeBot = "native-brutal";
+
+    public int Waypoint(ArenaConfig cfg, int seat) => Seats is { } seats ? seats[seat].Waypoint :
         cfg.Waypoints[cfg.Skirmish ? (Id - 1 + seat) % 2 : seat];
+
+    public int? Team(int seat) => Seats?[seat].Team;
+
+    /// Seats driven by an external bot; the rest are native AI.
+    public int BotSeats(ArenaConfig cfg) => Seats is { } seats ? seats.Count(s => !s.Native) : cfg.Skirmish ? 1 : 2;
+
+    public int NativeSeats(ArenaConfig cfg) => Bots.Length - BotSeats(cfg);
+
+    /// "a vs b vs c", or "a+b vs c+d" when seats play in teams.
+    public string Matchup() => string.Join(" vs ", Enumerable.Range(0, Bots.Length)
+        .GroupBy(i => Team(i) is { } team ? $"t{team}" : $"s{i}")
+        .Select(side => string.Join("+", side.Select(i => Bots[i]))));
 }
 
 internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpec> Bots, Round[] Rounds)
 {
+    /// --round for a multi-seat plan, applied once the map's seats are known.
+    internal string? PendingRound { get; init; }
+
+    /// Build multi-seat rounds now that the map's seats are known.
+    internal MatchPlan ResolveSeats(MapSeats map)
+    {
+        if (!Settings.Multi) return this;
+        var cfg = Settings;
+        var lineup = (cfg.Lineup ?? []).ToList();
+        int players;
+        if (cfg.Players is not { } wanted) players = lineup.Count;
+        else if (wanted.ValueKind == JsonValueKind.String && wanted.GetString() == "max") players = map.Max;
+        else if (wanted.ValueKind == JsonValueKind.Number && wanted.TryGetInt32(out int count)) players = count;
+        else throw new ArgumentException("players must be 2..8 or \"max\"");
+        if (players is < 2 or > MaxSeats) throw new ArgumentException($"players must be 2..{MaxSeats} (map allows {map.Max})");
+        if (players > map.Max)
+            throw new ArgumentException($"This map allows at most {map.Max} seats; requested {players}");
+        if (lineup.Count > players) throw new ArgumentException($"lineup lists {lineup.Count} seats but players is {players}");
+        if (lineup.Count < players)
+        {
+            string fill = cfg.Fill ?? (Bots.Count == 1 ? Bots.Keys.Single() :
+                throw new ArgumentException("Set fill to the bot that takes the remaining seats"));
+            if (fill != Round.NativeBot && !Bots.ContainsKey(fill)) throw new ArgumentException("fill must name a configured bot or native-brutal");
+            while (lineup.Count < players) lineup.Add(new(fill));
+        }
+        // Stable: native seats are numbered after every bot seat.
+        lineup = [.. lineup.Where(s => s.Bot != Round.NativeBot), .. lineup.Where(s => s.Bot == Round.NativeBot)];
+        if (lineup[0].Bot == Round.NativeBot) throw new ArgumentException("lineup needs at least one bot seat");
+        if (lineup.Any(s => s.Bot == Round.NativeBot) && !cfg.FullGame)
+            throw new ArgumentException("native-brutal seats require rules: full");
+        if (cfg.Teams is { } teamCount && teamCount is < 2 or > 4) throw new ArgumentException("teams must be 2..4");
+        int?[] teams = lineup.Select((s, i) => s.Team ?? (cfg.Teams is { } t ? i % t : (int?)null)).ToArray();
+        if (teams.Any(t => t is < 0 or > 3)) throw new ArgumentException("lineup team must be 0..3");
+        if (teams[0] is { } only && teams.All(t => t == only)) throw new ArgumentException("every seat is on the same team");
+        foreach (var seat in lineup)
+        {
+            if (seat.Side is { } side) Check(side, 0, 9, "lineup side");
+            if (seat.Waypoint is { } wp) Check(wp, 0, 7, "lineup waypoint");
+        }
+        var fixedStarts = lineup.Where(s => s.Waypoint is not null).Select(s => s.Waypoint!.Value).ToArray();
+        if (fixedStarts.Distinct().Count() != fixedStarts.Length) throw new ArgumentException("lineup waypoints must be distinct");
+        int[] free = cfg.Waypoints.Concat(map.Starts).Distinct().Where(wp => !fixedStarts.Contains(wp)).ToArray();
+        int open = lineup.Count(s => s.Waypoint is null);
+        if (free.Length < open) throw new ArgumentException($"Map has {free.Length + fixedStarts.Length} start waypoints for {players} seats");
+        string[] names = SeatNames(lineup.Select(s => s.Bot).ToArray());
+        var rng = new Random(cfg.Seed);
+        long root = rng.Next();
+        var rounds = new Round[cfg.Repeats];
+        for (int r = 0; r < cfg.Repeats; r++)
+        {
+            // Rotate open seats through the free starts across repeats.
+            int next = 0;
+            var seats = lineup.Select((s, i) => new RoundSeat(names[i], s.Side ?? cfg.Side, teams[i],
+                s.Waypoint ?? free[(next++ + r) % open], s.Bot == Round.NativeBot)).ToArray();
+            int seed = cfg.ScenarioSeed ?? rng.Next(1, int.MaxValue);
+            rounds[r] = new(r + 1, seed, (int)((root + r) % int.MaxValue + 1), lineup.Select(s => s.Bot).ToArray(), seats);
+        }
+        if (PendingRound is { } only1)
+        {
+            if (!int.TryParse(only1, out int ordinal) || ordinal < 1 || ordinal > rounds.Length)
+                throw new ArgumentException($"--round must be 1..{rounds.Length}");
+            rounds = [rounds[ordinal - 1]];
+        }
+        return this with { Rounds = rounds, PendingRound = null };
+    }
+
+    internal const int MaxSeats = 8;
+
+    /// Host seat names must differ: repeated bots become name-1, name-2, ...
+    private static string[] SeatNames(string[] bots) => bots.Select((bot, i) =>
+    {
+        int copies = bots.Count(b => b == bot);
+        if (copies == 1) return bot;
+        int k = bots.Take(i).Count(b => b == bot) + 1;
+        return $"{bot[..Math.Min(bot.Length, 29)]}-{k}";
+    }).ToArray();
+
     public static MatchPlan Load(string? path, string? onlyRound, bool allowExe = false)
     {
         ArenaConfig cfg = path is null ? new() :
@@ -79,7 +189,7 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
             ?? throw new ArgumentException("Empty configuration");
         string basePath = path is null ? Directory.GetCurrentDirectory() :
             Path.GetDirectoryName(Path.GetFullPath(path))!;
-        string[] defaults = cfg.Skirmish ? ["iron"] : cfg.FullGame ? ["economy", "pressure"] : ["rush", "cohesion"];
+        string[] defaults = cfg.Skirmish || cfg.Multi ? ["iron"] : cfg.FullGame ? ["economy", "pressure"] : ["rush", "cohesion"];
         var bots = cfg.Bots?.ToDictionary(pair => pair.Key, pair =>
         {
             var bot = BotSpec.Parse(pair.Value);
@@ -98,12 +208,16 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
     private static MatchPlan Create(ArenaConfig cfg, Dictionary<string, BotSpec> bots,
                                     string basePath, string? onlyRound, bool allowExe)
     {
-        if (cfg.Skirmish ? bots.Count != 1 : bots.Count is < 2 or > 32)
-            throw new ArgumentException(cfg.Skirmish ? "Skirmish requires exactly one bot" : "Specify 2–32 bots");
+        if (cfg.Multi && cfg.Skirmish)
+            throw new ArgumentException("Use native-brutal lineup seats instead of nativeAiSide in a multi-seat match");
+        if (cfg.Multi ? bots.Count is < 1 or > 32 : cfg.Skirmish ? bots.Count != 1 : bots.Count is < 2 or > 32)
+            throw new ArgumentException(cfg.Multi ? "Specify 1–32 bots" : cfg.Skirmish ? "Skirmish requires exactly one bot" : "Specify 2–32 bots");
+        if (cfg.Multi && cfg.Lineup?.Any(s => s is null || s.Bot != Round.NativeBot && !bots.ContainsKey(s.Bot)) == true)
+            throw new ArgumentException("Every lineup seat must name a configured bot or native-brutal");
         var paths = new Dictionary<string, BotSpec>(StringComparer.Ordinal);
         foreach (var (key, value) in bots)
         {
-            if (!BotMetadata.ValidName(key) || (cfg.Skirmish && key == "native-brutal") || string.IsNullOrWhiteSpace(value.Path))
+            if (!BotMetadata.ValidName(key) || ((cfg.Skirmish || cfg.Multi) && key == Round.NativeBot) || string.IsNullOrWhiteSpace(value.Path))
                 throw new ArgumentException("Invalid bot name or path");
             if (value.Kind is not ("lua" or "exe") || value.Entry is not null && value.Kind != "lua" ||
                 value.Args is not null && (value.Kind != "exe" || value.Args.Length > 64 || value.Args.Any(a => a is null || a.Length > 2048 || a.Contains('\0'))) ||
@@ -116,8 +230,9 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
             catch (Exception e) when (value.Redact && e is ArgumentException or NotSupportedException)
             { throw new ArgumentException($"Invalid bot path: {key}"); }
         }
-        if (cfg.Waypoints is not [var p1, var p2] || p1 == p2 || p1 is < 0 or > 7 || p2 is < 0 or > 7)
-            throw new ArgumentException("waypoints must be two distinct indices 0..7");
+        if (cfg.Multi ? cfg.Waypoints.Distinct().Count() != cfg.Waypoints.Length || cfg.Waypoints.Any(w => w is < 0 or > 7)
+                : cfg.Waypoints is not [var p1, var p2] || p1 == p2 || p1 is < 0 or > 7 || p2 is < 0 or > 7)
+            throw new ArgumentException(cfg.Multi ? "waypoints must be distinct indices 0..7" : "waypoints must be two distinct indices 0..7");
         if (cfg.Rally is not [var x, var y] || x is < 0 or > 511 || y is < 0 or > 511)
             throw new ArgumentException("rally must be two YR cell coordinates in 0..511");
         Check(cfg.Seed, 0, int.MaxValue, "seed");
@@ -147,6 +262,12 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         if (cfg.MatchSeconds is { } matchSeconds) Check(matchSeconds, 5, 28_800, "matchSeconds");
         if (cfg.MaxFrames is { } maxFrames) Check(maxFrames, 30, 216_000, "maxFrames");
         if (cfg.MaxGameMinutes is { } minutes) Check(minutes, 1, 60, "maxGameMinutes");
+        if (cfg.Multi)
+        {
+            // Seats depend on the map; RunOptions resolves them with the backend's map reader.
+            if (cfg.Lineup is { Length: > MaxSeats }) throw new ArgumentException($"lineup allows at most {MaxSeats} seats");
+            return new(cfg, paths, []) { PendingRound = onlyRound };
+        }
         var rounds = new List<Round>();
         string[] names = paths.Keys.Order(StringComparer.Ordinal).ToArray();
         var rng = new Random(cfg.Seed);
@@ -154,7 +275,7 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         if (cfg.Skirmish)
         {
             for (int i = 0; i < cfg.Repeats; i++)
-                Add([names[0], "native-brutal"]);
+                Add([names[0], Round.NativeBot]);
         }
         else
         {

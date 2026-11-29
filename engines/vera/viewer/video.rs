@@ -24,13 +24,15 @@ pub(super) fn seats(loaded: &Loaded, sim: &Simulation) -> Result<Vec<Seat>> {
         .humans
         .iter()
         .filter(|row| row.role != LaunchHumanRole::Observer)
-        .map(|row| (row.slot.start_position, row.name.as_str()))
-        .chain(
-            session
-                .opponents
-                .iter()
-                .map(|row| (row.start_position, "Hard AI")),
-        );
+        .map(|row| (row.slot.start_position, row.name.clone()))
+        .chain(session.opponents.iter().enumerate().map(|(i, row)| {
+            let name = if session.opponents.len() == 1 {
+                "Hard AI".to_owned()
+            } else {
+                format!("Hard AI {}", i + 1)
+            };
+            (row.start_position, name)
+        }));
     let mut out = Vec::new();
     for (start, name) in slots {
         let LaunchStartPosition::Position(index) = start else {
@@ -53,7 +55,7 @@ pub(super) fn seats(loaded: &Loaded, sim: &Simulation) -> Result<Vec<Seat>> {
         }
         out.push(Seat {
             owner,
-            name: name.into(),
+            name,
             start: [x, y],
         });
     }

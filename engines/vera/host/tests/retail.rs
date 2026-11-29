@@ -47,12 +47,12 @@ fn catalog_retail_maps_load_from_multimd_with_default_starts() {
         cfg.map = file.to_owned();
         cfg.seats[1].start_waypoint = right;
         let game = launch(&dir, &cfg).unwrap();
-        assert_eq!(game.starts, starts);
+        assert_eq!(game.starts, starts.to_vec());
         assert!(
             matches!(&game.scene.source, LoadedMapSource::Mix { logical_name, source_archive, .. }
             if logical_name.eq_ignore_ascii_case(file) && source_archive.eq_ignore_ascii_case("multimd.mix"))
         );
-        ra_arena_vera::launch::prove_native_ai(game.scene.sim(), game.owners).unwrap();
+        ra_arena_vera::launch::prove_native_ai(game.scene.sim(), &game.owners, 1).unwrap();
     }
 }
 
@@ -169,7 +169,9 @@ mod extended {
         cfg.mcv_redeploy = Some(true);
         cfg.short_game = Some(false);
         let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
-        let [left, right] = game.owners;
+        let [left, right] = game.owners[..] else {
+            unreachable!()
+        };
         assert_eq!(game.starts, [(32, 54), (68, 47)]);
         assert_eq!(
             game.scene.source.physical_identity().unwrap().1,
@@ -308,7 +310,9 @@ mod extended {
     fn object_movement_and_aircraft_rearm() {
         let cfg = fixture();
         let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
-        let [owner, foe] = game.owners;
+        let [owner, foe] = game.owners[..] else {
+            unreachable!()
+        };
         let (x, y) = game.starts[0];
         let rt = &mut game.scene.runtime;
         let rules = &rt.resources.rules;
@@ -400,7 +404,9 @@ mod extended {
     fn guard_object_and_cell_write_posts() {
         let cfg = fixture();
         let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
-        let [owner, foe] = game.owners;
+        let [owner, foe] = game.owners[..] else {
+            unreachable!()
+        };
         let (x, y) = game.starts[0];
         let rt = &mut game.scene.runtime;
         let rules = &rt.resources.rules;
@@ -449,7 +455,9 @@ mod extended {
         let mut cfg = fixture();
         // The stock rules explicitly disallow manually detonating timed bombs.
         let mut game = fixture_map(&mut cfg, "[CombatDamage]\r\nCanDetonateTimeBomb=yes\r\n");
-        let [owner, foe] = game.owners;
+        let [owner, foe] = game.owners[..] else {
+            unreachable!()
+        };
         let (x, y) = game.starts[0];
         let rt = &mut game.scene.runtime;
         let sim = &mut rt.simulation;
@@ -670,7 +678,9 @@ mod extended {
         use vera20k_core::sim::production::ProductionCategory::Vehicle;
         let cfg = fixture();
         let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
-        let [owner, _] = game.owners;
+        let [owner, _] = game.owners[..] else {
+            unreachable!()
+        };
         let (x, y) = game.starts[0];
         let rt = &mut game.scene.runtime;
         let rules = &rt.resources.rules;
@@ -780,7 +790,9 @@ mod extended {
                     "[{producer}]\r\nPower=0\r\nSuperWeapon={code}\r\n[{code}]\r\nRechargeTime=0.01\r\n"
                 ),
             );
-            let [owner, foe] = game.owners;
+            let [owner, foe] = game.owners[..] else {
+                unreachable!()
+            };
             let (x, y) = game.starts[0];
             let rt = &mut game.scene.runtime;
             let rules = &rt.resources.rules;
@@ -911,7 +923,9 @@ mod extended {
         let mut cfg = fixture();
         // Test-only: a clear repair target and convenient powered service buildings.
         let mut game = fixture_map(&mut cfg, "[GADEPT]\r\nPower=0\r\n[YAGRND]\r\nPower=0\r\n");
-        let [owner, _] = game.owners;
+        let [owner, _] = game.owners[..] else {
+            unreachable!()
+        };
         let (x, y) = game.starts[0];
         let rt = &mut game.scene.runtime;
         let rules = &rt.resources.rules;
@@ -1007,7 +1021,9 @@ fn extended_movement_offers_and_batch_effects() {
     use vera20k_core::sim::mission::MissionType;
     let cfg = fixture();
     let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
-    let [owner, foe] = game.owners;
+    let [owner, foe] = game.owners[..] else {
+        unreachable!()
+    };
     let (x, y) = game.starts[0];
     let runtime = &mut game.scene.runtime;
     let rules = &runtime.resources.rules;
@@ -1176,7 +1192,9 @@ fn extended_factory_commands_change_archives_and_primary() {
     use vera20k_core::sim::production;
     let cfg = fixture();
     let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
-    let [owner, foe] = game.owners;
+    let [owner, foe] = game.owners[..] else {
+        unreachable!()
+    };
     let (x, y) = game.starts[0];
     let rt = &mut game.scene.runtime;
     let rules = &rt.resources.rules;
@@ -1256,7 +1274,9 @@ fn extended_building_entries_and_c4() {
     use vera20k_core::sim::{runtime::SimRuntime, world::Simulation};
     let cfg = fixture();
     let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
-    let [owner, foe] = game.owners;
+    let [owner, foe] = game.owners[..] else {
+        unreachable!()
+    };
     let (x, y) = game.starts[0];
     let rt = &mut game.scene.runtime;
     let rules = &rt.resources.rules;
@@ -1351,7 +1371,9 @@ fn extended_building_entries_and_c4() {
 fn extended_simple_and_deploy_fire_units() {
     let cfg = fixture();
     let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
-    let [owner, _] = game.owners;
+    let [owner, _] = game.owners[..] else {
+        unreachable!()
+    };
     let (x, y) = game.starts[0];
     let rt = &mut game.scene.runtime;
     let rules = &rt.resources.rules;
@@ -1412,7 +1434,9 @@ fn extended_simple_and_deploy_fire_units() {
 fn extended_owned_wall_sale() {
     let cfg = fixture();
     let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
-    let [owner, foe] = game.owners;
+    let [owner, foe] = game.owners[..] else {
+        unreachable!()
+    };
     let (x, y) = game.starts[0];
     let rt = &mut game.scene.runtime;
     let rules = &rt.resources.rules;
@@ -1474,7 +1498,9 @@ fn extended_stock_chronosphere_transaction() {
     let game = launch(&retail, &cfg);
     fs::remove_file(&path).unwrap();
     let mut game = game.unwrap();
-    let [owner, _] = game.owners;
+    let [owner, _] = game.owners[..] else {
+        unreachable!()
+    };
     let (x, y) = game.starts[0];
     let rt = &mut game.scene.runtime;
     let rules = &rt.resources.rules;
@@ -1633,7 +1659,7 @@ fn arena_queries_are_mirrored_and_do_not_change_frame_zero() {
     }
     assert_eq!(sim.state_hash(), hash);
     assert_eq!(sim.effective_shared_cell_dummy().snapshot(), dummy);
-    for owner in game.owners {
+    for &owner in &game.owners {
         let checks = Checks { sim, rules, owner };
         let view = observe(&checks, 0);
         assert!(!view.tsv.is_empty());
@@ -1653,7 +1679,9 @@ fn arena_spy_arrival_rechecks_current_owner() {
     let cfg = fixture();
     for (flip, neutral) in [(false, false), (true, false), (false, true)] {
         let mut game = launch(&retail, &cfg).unwrap();
-        let [owner, enemy] = game.owners;
+        let [owner, enemy] = game.owners[..] else {
+            unreachable!()
+        };
         let (x, y) = game.starts[0];
         let runtime = &mut game.scene.runtime;
         let rules = &runtime.resources.rules;
@@ -1998,7 +2026,9 @@ fn contact_detection_uses_sensor_disguise_and_gap_state() {
     let mut cfg = fixture();
     cfg.map = map.0.to_str().unwrap().to_owned();
     let mut game = launch(&retail, &cfg).unwrap();
-    let [viewer, enemy] = game.owners;
+    let [viewer, enemy] = game.owners[..] else {
+        unreachable!()
+    };
     let (x, y) = game.starts[0];
     let (ex, ey) = game.starts[1];
     let runtime = &mut game.scene.runtime;
@@ -2174,7 +2204,9 @@ fn building_contact_requires_anchor_not_just_a_visible_foundation_edge() {
     let mut cfg = fixture();
     cfg.map = map.0.to_str().unwrap().to_owned();
     let mut game = launch(&retail, &cfg).unwrap();
-    let [viewer, enemy] = game.owners;
+    let [viewer, enemy] = game.owners[..] else {
+        unreachable!()
+    };
     let (x, y) = game.starts[0];
     let rules = &game.scene.runtime.resources.rules;
     let sim = &mut game.scene.runtime.simulation;
@@ -2216,14 +2248,14 @@ fn seat_visibility_and_stdio_ack() {
     let game = launch(&retail, &cfg).unwrap();
     let sim = game.scene.sim();
     let rules = &game.scene.runtime.resources.rules;
-    let own_ids = game.owners.map(|owner| {
+    let own_ids = [0, 1].map(|seat| {
         sim.entities()
             .iter_sorted()
-            .find(|(_, e)| e.owner() == owner)
+            .find(|(_, e)| e.owner() == game.owners[seat])
             .unwrap()
             .0
     });
-    for (seat, owner) in game.owners.into_iter().enumerate() {
+    for (seat, &owner) in game.owners.iter().enumerate() {
         let checks = Checks { sim, rules, owner };
         let view = observe(&checks, 0);
         assert!(view.own.iter().any(|o| o.id == own_ids[seat]));
@@ -2248,7 +2280,7 @@ fn seat_visibility_and_stdio_ack() {
         &cfg,
         &retail,
         &file.0,
-        [Mode::Stdio; 2],
+        &[Mode::Stdio],
         &mut replies.as_bytes(),
         &mut output,
     )
@@ -2271,10 +2303,12 @@ fn native_hard_grant_and_single_seat_protocol() {
     let mut cfg = skirmish();
     let game = launch(&retail, &cfg).unwrap();
     let sim = game.scene.sim();
-    let [human, ai] = game.owners.map(|id| sim.houses().get(&id).unwrap());
+    let [human, ai] = [0, 1].map(|i| sim.houses().get(&game.owners[i]).unwrap());
     assert_eq!(human.economy().available_money(), 10_000);
     assert_eq!(ai.economy().available_money(), 50_000);
-    assert!(ra_arena_vera::launch::prove_native_ai(sim, [game.owners[1], game.owners[0]]).is_err());
+    assert!(
+        ra_arena_vera::launch::prove_native_ai(sim, &[game.owners[1], game.owners[0]], 1).is_err()
+    );
     cfg.max_frames = Some(2);
     cfg.interval_frames = 1;
     let file = ReplayFile::new();
@@ -2283,7 +2317,7 @@ fn native_hard_grant_and_single_seat_protocol() {
         &cfg,
         &retail,
         &file.0,
-        [Mode::Stdio; 2],
+        &[Mode::Stdio],
         &mut &b"WAIT 0\nWAIT 0\n"[..],
         &mut output,
     )
@@ -2327,14 +2361,17 @@ fn completed_victory_records_the_final_uncommitted_tail() {
         &cfg,
         &retail,
         &file.0,
-        [Mode::Scripted, Mode::Idle],
+        &[Mode::Scripted, Mode::Idle],
         &mut &[][..],
         &mut std::io::sink(),
         Some(&live.0),
         false,
     )
     .unwrap();
-    assert_eq!((result.status, result.winner), ("finished", Some("p2")));
+    assert_eq!(
+        (result.status, result.winner.as_deref()),
+        ("finished", Some("p2"))
+    );
     assert!(result.native_ai_proof.is_some());
     assert_eq!(result.orders_sent, [1, 0]);
     let replay = ReplayLog::load(&file.0).unwrap();
@@ -2443,7 +2480,7 @@ fn live_gap_is_not_an_end_and_host_failure_stops_playback() {
         &cfg,
         &retail,
         &file.0,
-        [Mode::Stdio; 2],
+        &[Mode::Stdio],
         &mut &[][..],
         &mut std::io::sink(),
         Some(&live.0),

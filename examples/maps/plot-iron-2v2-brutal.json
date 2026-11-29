@@ -1,0 +1,16 @@
+{
+  "map": "plot",
+  "rules": "full",
+  "bots": { "iron": "../../bots/iron-packed.lua" },
+  "lineup": [
+    { "bot": "iron", "team": 0, "waypoint": 0 },
+    { "bot": "iron", "team": 0, "waypoint": 1 },
+    { "bot": "native-brutal", "side": 3, "team": 1, "waypoint": 4 },
+    { "bot": "native-brutal", "side": 3, "team": 1, "waypoint": 5 }
+  ],
+  "side": 2,
+  "scenarioSeed": 498121141,
+  "maxFrames": 36000,
+  "intervalFrames": 24,
+  "botMs": 600
+}

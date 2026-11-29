@@ -61,6 +61,9 @@ internal static class SelfTest
         Require(Consensus(Phase.Win, null) is null, "no one-sided result");
         Require(Consensus(Phase.Win, Phase.Win)?.Status == "invalid", "conflicting results");
         Require(Tournament.BotForfeit(["test", null])?.Winner == "p2", "one-sided forfeits");
+        Require(Tournament.BotForfeit([null, "test", null], 3) is { Status: "forfeit", Winner: null, Faults.Count: 1 },
+            "a forfeit among three seats names no winner");
+        CheckMultiSeat();
 
         const string sdkHeader = "YR1\t46\tplaying\t0\nv\t2\nu\t1\t10\t10\n";
         const string sharing =
@@ -532,6 +535,16 @@ internal static class SelfTest
             }, $"fake VERA skirmish host {fixture}: {skirmish.Result}");
         }
 
+        foreach (string fixture in new[] { "team", "team-bad" })
+        {
+            var team = await Run(fixture, new("lockstep", 400, null, 1000, false));
+            Require(fixture == "team"
+                ? team.Result is { Status: "finished", Winner: null, Winners: ["p1", "p3"] } && team.NativeBrutalVerified &&
+                  team.OrdersSent.Length == 3
+                : team.Result.Status == "invalid",
+                $"fake VERA multi-seat host {fixture}: {team.Result}");
+        }
+
         scripts["first"] = Path.GetFullPath("tests/live-slow.lua");
         var over = await Run("slow", new("lockstep", 1, null, 1000, false));
         Require(over.Result is { Status: "forfeit" } && over.Result.Faults!["p1"].Contains("CPU budget"),
@@ -577,10 +590,17 @@ internal static class SelfTest
                 return info;
             });
             bool ai = fixture.StartsWith("ai-", StringComparison.Ordinal);
-            var settings = ai ? cfg with { Rules = "full", NativeAiSide = 3 } : cfg;
-            var pairing = ai ? round with { Bots = ["first", "native-brutal"] } : round;
+            bool multi = fixture.StartsWith("team", StringComparison.Ordinal);
+            var settings = ai ? cfg with { Rules = "full", NativeAiSide = 3 } :
+                multi ? cfg with { Rules = "full", Lineup = [new("first"), new("second"), new(Round.NativeBot)] } : cfg;
+            var pairing = ai ? round with { Bots = ["first", "native-brutal"] } :
+                multi ? round with
+                {
+                    Bots = ["first", "second", Round.NativeBot],
+                    Seats = [new("first", 0, 0, 0, false), new("second", 0, 1, 1, false), new(Round.NativeBot, 0, 0, 2, true)],
+                } : round;
             var prepared = new Dictionary<string, PreparedBot>();
-            foreach (string name in pairing.Bots.Take(vera.BotSeats(settings)))
+            foreach (string name in pairing.Bots.Take(pairing.BotSeats(settings)))
                 prepared[name] = await PreparedBot.LoadAsync(new("lua", scripts[name], Hidden: hideOwn && name == "first"), CancellationToken.None);
             var limits = vera.Limits(fixture == "wall" ? settings with { MatchSeconds = 5 } : settings);
             return await Tournament.RunRoundAsync(settings, limits, pairing, prepared, vera, timing,
@@ -591,6 +611,20 @@ internal static class SelfTest
     internal static async Task<int> FakeVeraHostAsync(string fixture)
     {
         bool ai = fixture.StartsWith("ai-", StringComparison.Ordinal);
+        if (fixture is "team" or "team-bad")
+        {
+            // Seats p1, p2 driven by bots; p3 is native. p1+p3 share a team and win.
+            Console.Write("VIEW 0\nVR1\t0\tplaying\t0\nv\t6\no\t9\t10\t10\tvehicle\tMTNK\t100\t100\nu\t9\t10\t10\na\tmove\t9\t10\t11\nEND\n");
+            if (await Console.In.ReadLineAsync() != "BATCH 0 1\tmove\t9\t10\t11") return 2;
+            Console.Write("VIEW 1\nVR1\t0\tplaying\t0\nv\t6\nEND\n");
+            if (await Console.In.ReadLineAsync() != "WAIT 1") return 2;
+            Console.Write("VIEW 0\nVR1\t2\twin\t1\nv\t6\nEND\nVIEW 1\nVR1\t2\tloss\t0\nv\t6\nEND\n");
+            string winners = fixture == "team" ? "[\"p1\",\"p3\"]" : "[\"p2\",\"p3\"]";
+            Console.Write("RESULT {\"status\":\"finished\",\"winner\":null,\"winners\":" + winners + ",\"reason\":\"VERA victory\",\"frames\":2," +
+                          "\"ordersSent\":[1,0,0],\"stateHash\":\"0123456789abcdef\"," +
+                          "\"nativeAiProof\":{\"nonPassiveHouses\":3,\"human\":false,\"difficulty\":\"hard\",\"commandDriven\":false}}\n");
+            return 0;
+        }
         if (!ai && fixture is not ("finish" or "hidden-finish" or "invalid" or "slow" or "realtime" or "rejected" or "wall")) return 2;
         int ack = fixture == "realtime" ? 0 : 1;
         string sdk = fixture is "finish" or "rejected" ? "6" : "5";
@@ -655,6 +689,46 @@ internal static class SelfTest
         var spawn = Assets.SpawnText(plot, new(1, 1, 1, ["one", "two"]), [1, 2], 0);
         Require(spawn.Contains("FogOfWar=No") && spawn.Contains("MCVRedeploy=Yes") && spawn.Contains("Multi2=4"),
             "plot defaults reach the original engine launch settings");
+    }
+
+    private static void CheckMultiSeat()
+    {
+        var plot = new MapSeats(8, [0, 1, 2, 3, 4, 5, 6, 7]);
+        var bots = new Dictionary<string, string> { ["iron"] = "iron.lua", ["rush"] = "rush.lua" };
+        var cfg = JsonSerializer.Deserialize<ArenaConfig>("""
+            {"rules":"full","players":"max","fill":"iron","repeats":2,
+             "lineup":[{"bot":"native-brutal","team":1},{"bot":"rush","team":0,"waypoint":3}]}
+            """, Program.Json)!;
+        var ffa = MatchPlan.Create(cfg, bots, Directory.GetCurrentDirectory(), null).ResolveSeats(plot);
+        var first = ffa.Rounds[0];
+        Require(ffa.Rounds.Length == 2 && first.Bots is ["rush", "iron", "iron", "iron", "iron", "iron", "iron", "native-brutal"] &&
+            first.BotSeats(ffa.Settings) == 7 && first.NativeSeats(ffa.Settings) == 1 &&
+            first.Seats![0].Waypoint == 3 && first.Seats.Select(s => s.Waypoint).Distinct().Count() == 8 &&
+            first.Seats.Select(s => s.Name).Distinct().Count() == 8 && first.Seats[1].Name == "iron-1" &&
+            first.Seats[7] is { Native: true, Team: 1 } &&
+            ffa.Rounds[1].Seats![1].Waypoint != first.Seats[1].Waypoint,
+            "players:max fills the map, repeats bots, keeps fixed starts and native seats last, rotates starts");
+        var teams = MatchPlan.Create(new ArenaConfig { Rules = "full", Players = JsonSerializer.SerializeToElement(4), Teams = 2 },
+            new() { ["iron"] = "iron.lua" }, Directory.GetCurrentDirectory(), "1").ResolveSeats(plot);
+        Require(teams.Rounds is [{ } r] && r.Matchup() == "iron+iron vs iron+iron" && r.Team(0) == 0 && r.Team(1) == 1,
+            "teams split the fill round-robin and --round applies after seats resolve");
+        RejectSeats(new ArenaConfig { Rules = "full", Players = JsonSerializer.SerializeToElement(5) }, new MapSeats(4, [0, 1, 2, 3]), "at most 4");
+        RejectSeats(new ArenaConfig { Rules = "tactical", Lineup = [new("iron"), new("native-brutal")] }, plot, "rules: full");
+        RejectSeats(new ArenaConfig { Rules = "full", Lineup = [new("iron", Team: 2), new("iron", Team: 2)] }, plot, "same team");
+
+        var outcome = new Outcome("finished", null, "VERA victory", Winners: ["p1", "p3"]);
+        var winner = new Score { Bot = "a" };
+        var loser = new Score { Bot = "b" };
+        winner.Add(outcome, 2);
+        loser.Add(outcome, 1);
+        Require(winner is { Wins: 1, Points: 3 } && loser is { Losses: 1, Points: 0, Draws: 0 }, "team victory credits every winning seat");
+
+        static void RejectSeats(ArenaConfig cfg, MapSeats map, string message)
+        {
+            try { _ = MatchPlan.Create(cfg, new() { ["iron"] = "iron.lua" }, Directory.GetCurrentDirectory(), null).ResolveSeats(map); }
+            catch (ArgumentException ex) when (ex.Message.Contains(message, StringComparison.Ordinal)) { return; }
+            throw new InvalidOperationException("Self-test accepted an invalid multi-seat setup: " + message);
+        }
     }
 
     private static void CheckMatchLimits()

@@ -35,11 +35,14 @@ use protocol::{Reply, read_reply, write_view};
 #[serde(rename_all = "camelCase")]
 pub struct MatchResult {
     pub status: &'static str,
-    pub winner: Option<&'static str>,
+    /// The lone winning seat; `None` for a draw or a shared team victory.
+    pub winner: Option<String>,
+    /// Every winning seat (`p1`, `p2`, ...); empty for a draw or timeout.
+    pub winners: Vec<String>,
     pub reason: &'static str,
     pub frames: u64,
-    pub orders_sent: [u64; 2],
-    pub orders_per_step: [BTreeMap<usize, u64>; 2],
+    pub orders_sent: Vec<u64>,
+    pub orders_per_step: Vec<BTreeMap<usize, u64>>,
     pub state_hash: String,
     pub rules_hash: String,
     pub map_hash: String,
@@ -51,7 +54,7 @@ pub fn run(
     cfg: &MatchConfig,
     retail: &Path,
     replay_out: &Path,
-    modes: [Mode; 2],
+    modes: &[Mode],
     input: &mut impl BufRead,
     output: &mut impl Write,
 ) -> Result<MatchResult> {
@@ -62,7 +65,7 @@ pub fn run_live(
     cfg: &MatchConfig,
     retail: &Path,
     replay_out: &Path,
-    modes: [Mode; 2],
+    modes: &[Mode],
     input: &mut impl BufRead,
     output: &mut impl Write,
     live_out: Option<&Path>,
@@ -77,15 +80,17 @@ pub fn run_live_with_receipts(
     cfg: &MatchConfig,
     retail: &Path,
     replay_out: &Path,
-    modes: [Mode; 2],
+    modes: &[Mode],
     input: &mut impl BufRead,
     output: &mut impl Write,
     live_out: Option<&Path>,
     realtime: bool,
     receipt_seat: Option<usize>,
 ) -> Result<MatchResult> {
+    ensure!(!modes.is_empty(), "specify at least one controller mode");
     ensure!(
-        receipt_seat.is_none_or(|seat| seat < cfg.controlled_seats() && modes[seat] == Mode::Stdio),
+        receipt_seat
+            .is_none_or(|seat| seat < cfg.controlled_seats() && mode(modes, seat) == Mode::Stdio),
         "order receipts require a controlled stdio seat"
     );
     ensure!(
@@ -119,7 +124,7 @@ fn run_match(
     cfg: &MatchConfig,
     retail: &Path,
     replay_out: &Path,
-    modes: [Mode; 2],
+    modes: &[Mode],
     input: &mut impl BufRead,
     output: &mut impl Write,
     mut live: Option<&mut ra_arena_live_replay::Writer>,
@@ -141,20 +146,21 @@ fn run_match(
         replay_out.display()
     );
     let mut game = launch::launch(retail, cfg)?;
-    let native_ai_proof = cfg
-        .native_ai_side
-        .map(|_| launch::prove_native_ai(game.scene.sim(), game.owners))
+    let seats = cfg.seats.len();
+    let native_ai_proof = (cfg.native_seats() > 0)
+        .then(|| launch::prove_native_ai(game.scene.sim(), &game.owners, cfg.controlled_seats()))
         .transpose()?;
     let mut log = replay::start(&mut game, cfg)?;
-    let controlled = &game.owners[..cfg.controlled_seats()];
+    let controlled = game.owners[..cfg.controlled_seats()].to_vec();
     if let Some(live) = live.as_mut() {
         live.startup(&log)?;
     }
-    let mut orders_sent = [0; 2];
-    let mut orders_per_step: [BTreeMap<usize, u64>; 2] = Default::default();
-    let mut ack = [0; 2];
-    let mut admitted = [0; 2];
-    let mut delivered = [0; 2];
+    // Results list every seat; native AI seats send nothing.
+    let mut orders_sent = vec![0; seats];
+    let mut orders_per_step = vec![BTreeMap::<usize, u64>::new(); seats];
+    let mut ack = vec![0; controlled.len()];
+    let mut admitted = vec![0; seats];
+    let mut delivered = vec![0; controlled.len()];
     let extensions = Extensions {
         superweapons: cfg.superweapons,
         paid_superweapons: cfg.allow_paid_superweapons,
@@ -162,9 +168,9 @@ fn run_match(
         set_archive: cfg.allow_set_archive,
         ..Extensions::default()
     };
-    let mut chrono = [None; 2];
-    let mut peak_contacts = [0; 2];
-    let mut history: [[HashSet<u64>; 2]; 2] = Default::default();
+    let mut chrono = vec![None; controlled.len()];
+    let mut peak_contacts = vec![0; controlled.len()];
+    let mut history: Vec<[HashSet<u64>; 2]> = vec![Default::default(); controlled.len()];
     let mut commands = Vec::with_capacity(10);
     let mut deliveries = Vec::with_capacity(8);
     let max_frames = cfg.frame_cap()?;
@@ -209,7 +215,7 @@ fn run_match(
                 }
                 let mut strict = None;
                 let sent_before = orders_sent[seat];
-                let orders = if modes[seat] == Mode::Stdio {
+                let orders = if mode(modes, seat) == Mode::Stdio {
                     let write_started = profile.then(Instant::now);
                     write_view(output, seat, &view.tsv)?;
                     if let Some(start) = write_started {
@@ -237,7 +243,7 @@ fn run_match(
                         _ => Vec::new(),
                     }
                 } else {
-                    let order = modes[seat].scripted_order(&view);
+                    let order = mode(modes, seat).scripted_order(&view);
                     if order.is_some() {
                         orders_sent[seat] += 1;
                         ack[seat] += 1;
@@ -413,34 +419,33 @@ fn run_match(
     let sim_ms = sim_started.elapsed().as_secs_f64() * 1000.0;
     let sim = game.scene.sim();
     if native_ai_proof.is_some() {
-        launch::prove_native_ai(sim, game.owners)?;
+        launch::prove_native_ai(sim, &game.owners, cfg.controlled_seats())?;
     }
     let frames = sim.session().tick();
-    let (status, winner, reason) = if ended {
-        let winner = winner(sim, game.owners);
-        (
-            "finished",
-            winner,
-            if winner.is_some() {
-                "VERA victory"
-            } else {
-                "VERA draw"
-            },
-        )
+    let (status, winners, reason) = if ended {
+        let winners = winners(sim, &game.owners, cfg);
+        let reason = if winners.is_empty() {
+            "VERA draw"
+        } else {
+            "VERA victory"
+        };
+        ("finished", winners, reason)
     } else {
-        ("timeout", None, "maxFrames reached")
+        ("timeout", Vec::new(), "maxFrames reached")
     };
     let state_hash = format!("{:016x}", sim.state_hash());
     let replay_started = profile.then(Instant::now);
     log.finish(sim);
     replay::write(&log, replay_out)?;
     let replay_time = replay_started.map_or(Duration::ZERO, |s| s.elapsed());
-    for (seat, mode) in modes.into_iter().take(controlled.len()).enumerate() {
-        if mode == Mode::Stdio {
-            let phase = match winner {
-                Some(winner) if winner == SEATS[seat] => "win",
-                Some(_) => "loss",
-                None => "draw",
+    for seat in 0..controlled.len() {
+        if mode(modes, seat) == Mode::Stdio {
+            let phase = if winners.is_empty() {
+                "draw"
+            } else if winners.contains(&seat) {
+                "win"
+            } else {
+                "loss"
             };
             write_view(output, seat, &view::terminal(frames, phase, ack[seat]))?;
         }
@@ -487,7 +492,8 @@ fn run_match(
     }
     Ok(MatchResult {
         status,
-        winner,
+        winner: (winners.len() == 1).then(|| seat_label(winners[0])),
+        winners: winners.into_iter().map(seat_label).collect(),
         reason,
         frames,
         orders_sent,
@@ -537,18 +543,51 @@ mod batch_tests {
     }
 }
 
-const SEATS: [&str; 2] = ["p1", "p2"];
+/// A single mode applies to every controlled seat.
+fn mode(modes: &[Mode], seat: usize) -> Mode {
+    modes
+        .get(seat)
+        .or(modes.last())
+        .copied()
+        .unwrap_or(Mode::Stdio)
+}
 
-fn winner(sim: &Simulation, owners: [InternedId; 2]) -> Option<&'static str> {
-    let [a, b] = owners.map(|owner| {
-        sim.houses()
-            .get(&owner)
-            .expect("launched house still registered")
-    });
+pub fn seat_label(seat: usize) -> String {
+    format!("p{}", seat + 1)
+}
+
+/// Winning seats in seat order; empty is a draw. Houses the engine declared
+/// winners take precedence. Otherwise the survivors win once they are a single
+/// seat or a single team and someone has been eliminated.
+fn winners(sim: &Simulation, owners: &[InternedId], cfg: &MatchConfig) -> Vec<usize> {
+    let houses: Vec<_> = owners
+        .iter()
+        .map(|owner| {
+            sim.houses()
+                .get(owner)
+                .expect("launched house still registered")
+        })
+        .collect();
     let lost = |h: &vera20k_core::sim::house_state::HouseState| h.has_lost() || h.is_defeated();
-    match (a.has_won(), b.has_won(), lost(a), lost(b)) {
-        (true, false, false, _) | (false, false, false, true) => Some(SEATS[0]),
-        (false, true, _, false) | (false, false, true, false) => Some(SEATS[1]),
-        _ => None,
+    let all = houses.len();
+    let won: Vec<_> = (0..all)
+        .filter(|&i| houses[i].has_won() && !lost(houses[i]))
+        .collect();
+    if !won.is_empty() {
+        return if won.len() < all { won } else { Vec::new() };
+    }
+    let survivors: Vec<_> = (0..all).filter(|&i| !lost(houses[i])).collect();
+    let one_side = match survivors.as_slice() {
+        [] => false,
+        [_] => true,
+        [first, rest @ ..] => {
+            let team = cfg.seats[*first].team;
+            team.is_some() && rest.iter().all(|&i| cfg.seats[i].team == team)
+        }
+    };
+    if one_side && survivors.len() < all {
+        survivors
+    } else {
+        Vec::new()
     }
 }

@@ -24,7 +24,7 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
     };
     public string TraceMap => Path.GetFileName(mapPath);
     public string EffectiveTiming(string requested) => "realtime";
-    public int BotSeats(ArenaConfig cfg) => cfg.Skirmish ? 1 : 2;
+    private static int BotSeats(ArenaConfig cfg) => cfg.Skirmish ? 1 : 2;
 
     public async Task PrepareAsync(ArenaConfig cfg, string output, Dictionary<string, object?> manifest, CancellationToken ct)
     {

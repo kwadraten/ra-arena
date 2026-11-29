@@ -8,10 +8,11 @@ internal sealed record VideoMetadata(string Map, VideoMetadata.Seat[] Seats, int
     internal sealed record Seat(string Name, int[]? Start, int? Score);
     internal int[]? Start(int seat) => seat <= Seats.Length ? Seats[seat - 1].Start : null;
     internal string Name(int seat) => seat <= Seats.Length ? Seats[seat - 1].Name : $"P{seat}";
-    internal string Match => $"{Name(1)}  vs  {Name(2)}";
-    internal string Result => Winner is 1 or 2 ? $"Winner: {Name(Winner.Value)}" : Status switch
+    internal string Match => string.Join("  vs  ", Enumerable.Range(1, Math.Max(2, Seats.Length)).Select(Name));
+    internal string Result => Winner is { } w && w >= 1 && w <= Math.Max(2, Seats.Length) ? $"Winner: {Name(w)}" : Status switch
     { "finished" => "Draw", "timeout" => "Time limit", "forfeit" => "Forfeit", _ => "No recorded winner" };
-    internal string Score => Seats is [{ Score: int p1 }, { Score: int p2 }] ? $"Final score {p1} : {p2}" : "";
+    internal string Score => Seats.Length >= 2 && Seats.All(s => s.Score is not null)
+        ? "Final score " + string.Join(" : ", Seats.Select(s => s.Score)) : "";
 
     internal static VideoMetadata Read(JsonElement doc, Outcome? outcome)
     {
@@ -19,7 +20,7 @@ internal sealed record VideoMetadata(string Map, VideoMetadata.Seat[] Seats, int
             new Seat(row.GetProperty("name").GetString() ?? "Player", row.GetProperty("start").Deserialize<int[]>(),
                 row.GetProperty("score").Deserialize<int?>())).ToArray();
         int? winner = outcome is null ? doc.GetProperty("winner").Deserialize<int?>() :
-            outcome.Winner switch { "p1" => 1, "p2" => 2, _ => null };
+            VideoDirector.SeatOf(outcome.Winner);
         return new(Path.GetFileName(doc.GetProperty("map").GetString() ?? "Unknown map"), seats, winner, outcome?.Status ?? "unknown");
     }
 }

@@ -1,19 +1,22 @@
 namespace RaArena;
 
-internal sealed class RoundMetrics
+/// Per-seat counters; native AI seats stay empty.
+internal sealed class RoundMetrics(int seats = 2)
 {
-    public int[] Frames { get; } = [0, 0];
-    public int[] Sent { get; } = [0, 0];
+    public int[] Frames { get; } = new int[seats];
+    public int[] Sent { get; } = new int[seats];
     public int Decisions { get; set; }
     public string? StateHash { get; set; }
     public string? RulesHash { get; set; }
     public string? MapHash { get; set; }
-    private readonly Dictionary<int, (int, int)>[] _prior = [new(), new()];
-    private readonly Dictionary<string, int>[] _orders = [new(), new()];
-    private readonly Dictionary<int, int>[] _steps = [new(), new()];
-    private readonly HashSet<string>[] _buildings = [new(), new()], _units = [new(), new()];
-    private readonly int[] _terrain = [0, 0], _production = [0, 0], _enemies = [0, 0];
-    private readonly bool[] _moved = [false, false], _economy = [false, false];
+    private readonly Dictionary<int, (int, int)>[] _prior = Each<Dictionary<int, (int, int)>>(seats);
+    private readonly Dictionary<string, int>[] _orders = Each<Dictionary<string, int>>(seats);
+    private readonly Dictionary<int, int>[] _steps = Each<Dictionary<int, int>>(seats);
+    private readonly HashSet<string>[] _buildings = Each<HashSet<string>>(seats), _units = Each<HashSet<string>>(seats);
+    private readonly int[] _terrain = new int[seats], _production = new int[seats], _enemies = new int[seats];
+    private readonly bool[] _moved = new bool[seats], _economy = new bool[seats];
+
+    private static T[] Each<T>(int count) where T : new() => Enumerable.Range(0, count).Select(_ => new T()).ToArray();
 
     public void Observe(int seat, NativeView view)
     {

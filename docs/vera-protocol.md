@@ -1,6 +1,6 @@
 # VERA 无头主机协议（VR1 v6）
 
-`ra-arena-vera` 是链接 vendored VERA20K core 的无头裁判。它在一个进程里推进两个独立的人类规则席位，或者一个人类规则席位与一个引擎内置 Hard AI。主机不启动 Lua；该协议只用于**受信编排器**与主机之间，不是 Lua 接口；不要把主机 stdio 或原始对象 ID 直接交给 bot。
+`ra-arena-vera` 是链接 vendored VERA20K core 的无头裁判。它在一个进程里推进 2–8 个席位：每席是一个独立的人类规则席（由控制器驱动），或引擎内置 Hard AI。主机不启动 Lua；该协议只用于**受信编排器**与主机之间，不是 Lua 接口；不要把主机 stdio 或原始对象 ID 直接交给 bot。
 
 ## 启动及回放
 
@@ -15,11 +15,12 @@ cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 `--ra2-dir` 优先，其次是 `RA_ARENA_GAME_DIR`、`RA2_DIR`、工作目录 `arena.local.json` 的 `gameDir`。使用自备零售 YR 资源；不分发 EA 数据。回放输出必须是一个新文件。
 
 - `map` 为零售地图名或文件路径。相对文件路径以配置文件所在目录为准；零售地图可从游戏素材内查找。
-- `seed` 是无符号 32 位种子。`seats` 固定为两项；每项有 `name`、`country`（或 `side`，原版国家索引 0–9）、`color`（0–7）、`startWaypoint`（0–7）。颜色、起点和房屋身份须各自不同。
+- `seed` 是无符号 32 位种子。`seats` 为 2–8 项；每项有 `name`、`country`（或 `side`，原版国家索引 0–9）、`color`（0–7）、`startWaypoint`（0–7），可选 `team`（0–3，同队开局结盟；省略则各自为战，不能全员同队）和 `nativeAi`（true 时为内置 Hard AI，须排在所有受控席之后，且要求开基地）。名称（不分大小写）、颜色、起点和房屋身份须各自不同；地图须有对应出生点。`map-info --name 地图` 输出地图允许的席位数与出生点（`{"capacity":…,"maxSeats":…,"starts":[…]}`）；文件地图须用绝对路径。
 - `rules` 为 `full`（默认，开基地、默认 `unitCount: 0`）或 `tactical`（不开基地、默认 `unitCount: 4`）；可用布尔 `bases` 表达同一选择。`shortGame` 默认与基地开关相同，只在开基地时可启用。`startingCredits` 默认 10000，`superweapons` 默认 false。强制关闭 `mcvRedeploy`、`crates`，强制开启 `fogOfWar` 和黑幕。`gameSpeed` 不影响步进。
 - `tickMs` 默认 22（整数 `1000 / 45`），必须能用回放的整数 Hz 表达；`intervalFrames` 默认 16。`maxGameMinutes`（1–60）按回放 Hz 换算为帧上限，完整模式默认 10 分钟，战术模式默认 4500 帧；显式 `maxFrames` 优先。帧锁定默认不等待墙钟，但会等待 stdio 控制器的回复；观战时可另选 `--live-pace realtime`。直接运行主机不设 Arena 编排器的 `matchSeconds` 墙钟上限。
-- 默认 `--controller stdio`。`idle` 不下单；`scripted` 只部署基地车。双人类席时，一个参数用于两席；指定两次（或逗号分隔）则依次为两席。
-- `nativeAiSide` 可选，仅用于开基地的遭遇战。其国家索引须与第二项 `seats` 的 `country` 一致。第一项仍为人类规则席，第二项是引擎 Hard AI，使用第二项的颜色和出生点，不接受外部控制器。最多指定一个 `--controller`。
+- 默认 `--controller stdio`。`idle` 不下单；`scripted` 只部署基地车。一个参数用于全部受控席；多次指定（或逗号分隔）依次对应各受控席，不足的沿用最后一个。内置 AI 席不接受控制器。`--order-receipts SEAT` 接受任一受控席（0 起）。
+- `nativeAiSide` 是两席遭遇战的旧写法，等同第二席 `nativeAi: true`，其国家索引须与第二项 `country` 一致；多席时直接用 `nativeAi`。
+- 每个决策帧按席位顺序为每个受控席输出 `VIEW n`，`n` 为 0 起的席号。`RESULT` 的 `ordersSent`、`ordersPerStep` 每席一项（内置 AI 席为 0）；`winners` 列出全部获胜席（`p1`…`p8`，组队获胜时多于一项），`winner` 仅在唯一获胜席时给出，否则为 `null`。胜负：引擎宣布的胜者优先；否则存活者只剩一席或同一队时获胜，其余情况为平局。终局视图对获胜席为 `win`，其余为 `loss`，平局全为 `draw`。`--version` 含 `multi-seat` 表示支持本节。
 
 回放为 v6 JSON，包含帧 0 开局信息、每个提交帧的引擎接纳命令和状态哈希、独立末态。Arena 防滥用规则以 `startup.arena_effect_rules` 保存；旧回放缺省为关闭。终局尾步若有哈希也要记录，即使它未增加帧号。`verify` 使用相同零售素材重跑并核对全部帧哈希。文件地图需保留在回放旁（亦查找上一级目录并比对原始 SHA-256），或从游戏目录取得。无头自动交付移动单位也进入回放；拒绝的 bot 命令不进入回放。
 

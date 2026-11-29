@@ -175,7 +175,7 @@ internal static class TraceCommand
         int round = Int(header, "round");
         string replay = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(path)!, "..", "..", "replays", $"round-{round}.json"));
         if (!File.Exists(replay)) throw new ArgumentException($"Completed VERA replay not found: {replay}");
-        int seat = Text(header, "seat") == "p2" ? 2 : 1;
+        int seat = VideoDirector.SeatOf(Text(header, "seat")) ?? 1;
         string[] commands = [.. new object[] { new { id = 1, cmd = "seek", frame }, new { id = 2, cmd = "view", player = seat },
             new { id = 3, cmd = "render", format = "png" }, new { id = 4, cmd = "quit" } }.Select(c => JsonSerializer.Serialize(c, BotTrace.Json))];
         output.WriteLine($"Replay frame: {frame} (step {step})");

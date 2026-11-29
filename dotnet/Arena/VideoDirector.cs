@@ -60,6 +60,10 @@ internal sealed class VideoDirector
             ? last : shot.Sample(index, hz, fps);
     }
 
+    /// "p1".."p8" as a 1-based seat.
+    internal static int? SeatOf(string? view) =>
+        view is ['p', var digit] && digit is >= '1' and <= (char)('0' + MatchPlan.MaxSeats) ? digit - '0' : null;
+
     internal int Validate(long last, int hz, int fps, int? lockSeat)
     {
         if (Version != 1 || Segments is not { Length: >= 1 and <= 4096 })
@@ -69,8 +73,8 @@ internal sealed class VideoDirector
         {
             if (segment is null || segment.StartFrame < end || segment.EndFrame <= segment.StartFrame ||
                 segment.EndFrame - 1 > last || segment.Speed is not (1 or 2 or 4) ||
-                segment.View is not ("observer" or "p1" or "p2" or "own"))
-                throw new ArgumentException("Segments must have ordered, non-overlapping replay ranges, view observer/p1/p2/own and speed 1/2/4");
+                segment.View is not ("observer" or "own") && SeatOf(segment.View) is null)
+                throw new ArgumentException("Segments must have ordered, non-overlapping replay ranges, view observer/p1..p8/own and speed 1/2/4");
             if (lockSeat is { } seat && segment.View != "own" && segment.View != $"p{seat}")
                 throw new ArgumentException($"Locked video segment must use own or p{seat}");
             if (lockSeat is null && segment.View == "own")

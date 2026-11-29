@@ -19,7 +19,7 @@ use crate::{
     ui::game_screen::GameScreen,
 };
 use anyhow::{Context, Result, bail, ensure};
-use protocol::{CellBlend, Command, Format, Options, Player, Resolution};
+use protocol::{CellBlend, Command, Format, MAX_SEAT, Options, Player, Resolution};
 use serde_json::{Value, json};
 use std::{
     ffi::{OsStr, OsString},
@@ -913,10 +913,12 @@ fn apply_view(state: &mut AppState, player: &Player, seats: &[video::Seat]) -> R
         }
     };
     let next = match player {
-        Player::Seat(seat @ 1..=2) => View::Player(owner(*seat).context("seat not in replay")?),
-        Player::Seat(_) => bail!("seat must be 1 or 2"),
+        Player::Seat(seat @ 1..=MAX_SEAT) => {
+            View::Player(owner(*seat).context("seat not in replay")?)
+        }
+        Player::Seat(_) => bail!("seat must be 1..{MAX_SEAT}"),
         Player::Name(name) if name.eq_ignore_ascii_case("observer") => View::Observer,
-        Player::Name(name) => View::Player((1..=2).filter_map(owner).find(|&owner| {
+        Player::Name(name) => View::Player((1..=MAX_SEAT).filter_map(owner).find(|&owner| {
             sim.interner().resolve(owner).eq_ignore_ascii_case(name)
                 || sim.houses().get(&owner).is_some_and(|house| {
                     matches!(house.ui_name(), HouseUiName::Handle(handle) if handle.eq_ignore_ascii_case(name))

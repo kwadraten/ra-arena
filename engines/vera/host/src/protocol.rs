@@ -4,7 +4,7 @@ use anyhow::{Result, bail, ensure};
 
 use crate::{
     actions::{Kind, LANES, Order, Scope, lane_name},
-    config::MAX_ORDERS_PER_STEP,
+    config::{MAX_ORDERS_PER_STEP, MAX_SEATS},
     policy::parse_unsigned,
     view::{WIRE_MAX, type_token},
 };
@@ -53,7 +53,11 @@ fn parse_reply(line: &str, seat: usize) -> Result<Reply> {
         Some("BATCH") => true,
         _ => bail!("expected WAIT, ORDER or BATCH for seat {seat}"),
     };
-    if header.next().and_then(|s| parse_unsigned(s, 1)) != Some(seat as u64) {
+    if header
+        .next()
+        .and_then(|s| parse_unsigned(s, MAX_SEATS as u64 - 1))
+        != Some(seat as u64)
+    {
         bail!("unexpected seat {seat}");
     }
     let seq = header
@@ -160,6 +164,11 @@ mod tests {
             })
         ));
         assert!(parse_reply("ORDER 1 12\tdeploy\t1\t0\t0", 0).is_err());
+        assert!(matches!(
+            parse_reply("ORDER 7 3\tdeploy\t1\t0\t0", 7),
+            Ok(Reply::Order { seq: 3, .. })
+        ));
+        assert!(parse_reply("ORDER 8 3\tdeploy\t1\t0\t0", 8).is_err());
     }
 
     #[test]

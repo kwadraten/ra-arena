@@ -72,6 +72,23 @@ dotnet run --project dotnet/Arena -c Release -- run --engine cncnet --config exa
 
 用 `--engine cncnet` 选择。两席原版 YR 在 `127.0.0.1` 上对战；`headless` 用隐藏桌面，`spectate` 显示只读原版 P1 窗口。完整模式默认 `runtime/reference-map.dat`，战术模式默认 `runtime/native-duel.dat`。需要支持 `YR1 v6` 的 `ArenaBridge.dll`。`--runtime`、`--bridge` 只用于 CnCNet。大批量下单（超过 16 条）建议 `intervalFrames ≥ 24`，优先用 32；桥可能跨多帧入队，收到整批 ACK 后才允许下一步。
 
+### 多席对战（VERA）
+
+VERA 后端支持一局 2–8 席，上限取地图允许的出生点数（`ice`、`plot` 为 8，`b2` 为 2）。同一 bot 可占多个席位，各席独立启动 worker、互不共享视野与记忆；也可混入任意数量的内置冷酷 AI（`native-brutal`），需 `rules: full`。CnCNet 原版后端仍只支持两席。
+
+- `lineup`：逐席列出 `{ "bot": 名称, "side"?: 国家, "team"?: 0–3, "waypoint"?: 0–7 }`。`bot` 须为 `bots` 中的名称或 `native-brutal`。内置 AI 席自动排到所有 bot 席之后（席号随之确定）。
+- `players`：席位数 2–8，或 `"max"` 取地图上限；`lineup` 不足的席位由 `fill`（bot 名称或 `native-brutal`；只配置一个 bot 时可省略）补齐。
+- `teams`：2–4，把未显式指定 `team` 的席位按席号轮流分队；不设则各自为战。同队开局结盟，同队存活到最后即全队获胜，每名获胜席各得 3 分。
+- 未指定 `waypoint` 的席位依次取 `waypoints` 与地图其余出生点；`repeats` 大于 1 时在这些出生点之间轮换。同一 bot 多席时主机席名依次为 `名称-1`、`名称-2`…，记分仍汇总到该 bot。
+- 一席 bot 出错只判该席负；两席以上不因此判其他席获胜。`results.jsonl` 的 `bots`、`waypoints`（及组队时的 `teams`）按 `p1`…`pN` 列出，`winners` 列出组队获胜的全部席位。`video --lock-seat`、导演脚本 `view` 支持 `1..8` / `p1..p8`。
+
+```powershell
+# 每人一小块地 8 人 Iron 混战
+dotnet run --project dotnet/Arena -c Release -- run --config examples/maps/plot-iron-ffa.json --out runs/plot-ffa
+# 2 Iron 组队对 2 冷酷 AI
+dotnet run --project dotnet/Arena -c Release -- run --mode spectate --config examples/maps/plot-iron-2v2-brutal.json --out runs/plot-2v2
+```
+
 ### 对抗内置冷酷 AI
 
 使用 [Iron](../bots/iron.lua) 和 [VERA 冷酷遭遇战配置](../examples/iron-vs-brutal.json)；原版 YR 用 [CnCNet 配置](../examples/lua-brutal.json)。设置 `nativeAiSide` 时，`rules` 必须为 `full`，`bots` 只填一个外置参赛 bot：单文件 Lua、多文件 Lua 或可信的可执行 bot（包括封装 bot）均可，见[参赛配置](#参赛配置多文件与封装)。`side` 为该 bot 的国家索引，`nativeAiSide` 为引擎内置冷酷 AI 的国家索引。`repeats` 大于 1 时交替换出生点。外置 bot 始终是 P1，内置 AI 始终是 P2（记分名 `native-brutal`），不为 P2 启动 bot 进程。只有至少一场经验证的 P1 胜利，遭遇战命令才返回 `0`，否则返回 `2`。

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.IO.Pipes;
 using System.Security.Cryptography;
 using System.Text;
@@ -60,7 +61,9 @@ internal static class VideoCommand
         if (auto == (director is not null)) throw new ArgumentException("Specify either --director FILE or --auto");
         int? locked = opts.Optional("lock-seat") switch
         {
-            null => null, "1" => 1, "2" => 2, _ => throw new ArgumentException("--lock-seat must be 1 or 2"),
+            null => null,
+            var raw when int.TryParse(raw, NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n is >= 1 and <= MatchPlan.MaxSeats => n,
+            _ => throw new ArgumentException($"--lock-seat must be 1..{MatchPlan.MaxSeats}"),
         };
         var encoding = VideoOptions.Parse(opts);
         opts.CheckUnused();
@@ -145,7 +148,7 @@ internal static class VideoCommand
                 var segment = director.Segments[s];
                 if (locked is null && currentView != segment.View)
                 {
-                    object player = segment.View == "observer" ? "observer" : segment.View == "p1" ? 1 : 2;
+                    object player = segment.View == "observer" ? "observer" : VideoDirector.SeatOf(segment.View)!.Value;
                     await Send("view", new { player }, ct);
                     currentView = segment.View;
                 }

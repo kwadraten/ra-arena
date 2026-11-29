@@ -7,6 +7,10 @@ use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
 pub const MAX_ORDERS_PER_STEP: usize = 128;
+/// Every seat needs its own start waypoint (0..=7) and retail colour (8).
+pub const MAX_SEATS: usize = 8;
+/// Native Skirmish teams A..D.
+pub const MAX_TEAMS: u8 = 4;
 
 fn max_orders_per_step() -> usize {
     MAX_ORDERS_PER_STEP
@@ -21,6 +25,13 @@ pub struct SeatConfig {
     pub color: u8,
     #[serde(alias = "start", alias = "waypoint")]
     pub start_waypoint: u8,
+    /// Seats on the same team start allied; `None` plays for itself.
+    #[serde(default)]
+    pub team: Option<u8>,
+    /// A built-in Hard AI house instead of a controlled seat. Native seats
+    /// follow every controlled seat.
+    #[serde(default)]
+    pub native_ai: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -28,7 +39,7 @@ pub struct SeatConfig {
 pub struct MatchConfig {
     pub map: String,
     pub seed: u32,
-    pub seats: [SeatConfig; 2],
+    pub seats: Vec<SeatConfig>,
     pub native_ai_side: Option<usize>,
     #[serde(default = "credits")]
     pub starting_credits: i32,
@@ -100,8 +111,21 @@ impl MatchConfig {
         self.unit_count.unwrap_or(if self.full() { 0 } else { 4 })
     }
 
+    /// Legacy `nativeAiSide` makes seat 2 of a duel the built-in AI.
+    pub fn native_seat(&self, seat: usize) -> bool {
+        self.seats
+            .get(seat)
+            .is_some_and(|s| s.native_ai || (self.native_ai_side.is_some() && seat == 1))
+    }
+
     pub fn controlled_seats(&self) -> usize {
-        if self.native_ai_side.is_some() { 1 } else { 2 }
+        (0..self.seats.len())
+            .filter(|&seat| !self.native_seat(seat))
+            .count()
+    }
+
+    pub fn native_seats(&self) -> usize {
+        self.seats.len() - self.controlled_seats()
     }
 
     pub fn hz(&self) -> Option<u32> {
@@ -155,6 +179,10 @@ impl MatchConfig {
         if let (Some(rules), Some(bases)) = (self.rules, self.bases) {
             ensure!((rules == Rules::Full) == bases, "rules and bases disagree");
         }
+        ensure!(
+            (2..=MAX_SEATS).contains(&self.seats.len()),
+            "a match needs 2..={MAX_SEATS} seats"
+        );
         for seat in &self.seats {
             ensure!(
                 !seat.name.trim().is_empty()
@@ -166,15 +194,43 @@ impl MatchConfig {
                 seat.country < 10 && seat.start_waypoint < 8 && seat.color < 8,
                 "country, color or waypoint out of range"
             );
+            ensure!(
+                seat.team.is_none_or(|team| team < MAX_TEAMS),
+                "team must be 0..{MAX_TEAMS}"
+            );
         }
-        let [a, b] = &self.seats;
+        for (i, a) in self.seats.iter().enumerate() {
+            for b in &self.seats[i + 1..] {
+                ensure!(
+                    a.start_waypoint != b.start_waypoint && a.color != b.color,
+                    "seats need distinct waypoints and colors"
+                );
+                ensure!(
+                    !a.name.eq_ignore_ascii_case(&b.name),
+                    "seats need distinct names"
+                );
+            }
+        }
+        let first = self.seats[0].team;
+        ensure!(
+            first.is_none() || self.seats.iter().any(|seat| seat.team != first),
+            "every seat is on the same team"
+        );
+        let controlled = self.controlled_seats();
+        ensure!(controlled >= 1, "a match needs a controlled seat");
+        ensure!(
+            (controlled..self.seats.len()).all(|seat| self.native_seat(seat)),
+            "native AI seats must follow every controlled seat"
+        );
         if let Some(side) = self.native_ai_side {
-            ensure!(self.full(), "native skirmish requires bases");
-            ensure!(side == b.country, "nativeAiSide must match seat 2 country");
+            ensure!(
+                self.seats.len() == 2 && side == self.seats[1].country,
+                "nativeAiSide must match seat 2 country of a duel"
+            );
         }
         ensure!(
-            a.start_waypoint != b.start_waypoint && a.color != b.color,
-            "seats need distinct waypoints and colors"
+            self.full() || controlled == self.seats.len(),
+            "native skirmish requires bases"
         );
         Ok(())
     }
@@ -200,6 +256,44 @@ mod tests {
         cfg.max_frames = None;
         cfg.rules = Some(Rules::Tactical);
         assert_eq!(cfg.frame_cap()?, 4500);
+        Ok(())
+    }
+
+    fn seats(json: &str) -> Result<MatchConfig> {
+        let cfg: MatchConfig = serde_json::from_str(&format!(
+            r#"{{"map":"m.map","seed":1,"rules":"full","seats":[{json}]}}"#
+        ))?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+
+    #[test]
+    fn free_for_all_teams_and_trailing_native_seats() -> Result<()> {
+        let seat = |i: u8, extra: &str| {
+            format!(r#"{{"name":"s{i}","country":0,"color":{i},"startWaypoint":{i}{extra}}}"#)
+        };
+        let ffa = (0..8).map(|i| seat(i, "")).collect::<Vec<_>>().join(",");
+        assert_eq!(seats(&ffa)?.controlled_seats(), 8);
+        let mixed = [
+            seat(0, r#","team":0"#),
+            seat(1, r#","team":0"#),
+            seat(2, r#","team":1,"nativeAi":true"#),
+            seat(3, r#","team":1,"nativeAi":true"#),
+        ]
+        .join(",");
+        let cfg = seats(&mixed)?;
+        assert_eq!((cfg.controlled_seats(), cfg.native_seats()), (2, 2));
+        let nine = (0..9)
+            .map(|i| seat(i % 8, ""))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(seats(&nine).is_err());
+        let interleaved = [seat(0, r#","nativeAi":true"#), seat(1, "")].join(",");
+        assert!(seats(&interleaved).is_err());
+        let one_team = [seat(0, r#","team":2"#), seat(1, r#","team":2"#)].join(",");
+        assert!(seats(&one_team).is_err());
+        let shared = [seat(0, ""), seat(1, ""), seat(1, "")].join(",");
+        assert!(seats(&shared).is_err());
         Ok(())
     }
 }

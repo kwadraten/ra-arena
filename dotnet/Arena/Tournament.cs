@@ -7,7 +7,11 @@ using System.Text.Json;
 namespace RaArena;
 
 internal sealed record Outcome(string Status, string? Winner, string Reason,
-                               Dictionary<string, string>? Faults = null);
+                               Dictionary<string, string>? Faults = null, string[]? Winners = null)
+{
+    /// Winner seats: Winners for a team victory, else the lone Winner.
+    public string[] WinningSeats => Winners ?? (Winner is { } one ? [one] : []);
+}
 
 internal sealed record RoundObservation(Outcome Result, int Decisions, int[] Frames, int[] OrdersSent,
     bool[] MovementSeen, bool[] EconomySeen, int[] TerrainCells, Dictionary<string, int>[] OrdersByKind,
@@ -23,7 +27,6 @@ internal interface IEngineBackend : IDisposable
     string Engine { get; }
     MatchLimits Limits(ArenaConfig cfg);
     string EffectiveTiming(string requested);
-    int BotSeats(ArenaConfig cfg);
     string TraceMap { get; }
     Task PrepareAsync(ArenaConfig cfg, string output, Dictionary<string, object?> manifest, CancellationToken ct);
     Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, MatchLimits limits, Round round, RoundBots bots, string output, CancellationToken ct);
@@ -33,8 +36,8 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
     string luaWorker = "auto", PipelineProfile? profile = null) : IDisposable
 {
     private readonly BotSession?[] _sessions = new BotSession?[count];
-    private readonly Dictionary<int, string>[] _aliases = [new(), new()];
-    private readonly EnemyAliases[] _visible = [new(), new()];
+    private readonly Dictionary<int, string>[] _aliases = Enumerable.Range(0, count).Select(_ => new Dictionary<int, string>()).ToArray();
+    private readonly EnemyAliases[] _visible = Enumerable.Range(0, count).Select(_ => new EnemyAliases()).ToArray();
     internal int? TraceSeat => trace?.Seat;
     internal PipelineProfile? Profile => profile;
     internal int? ProtocolVersion(int seat) => _sessions[seat]?.ProtocolVersion;
@@ -45,9 +48,13 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
     internal Outcome? HardStallOutcome => HardPlatformStall ? new("invalid", null, "Worker hard wall limit reached") : null;
     internal TraceStep? TraceAt(int seat) => trace?.Seat == seat ? trace.Current : null;
 
+    /// Every seat of the round, native AI included; decides who a forfeit awards.
+    internal int TotalSeats { get; private set; } = 2;
+
     public async Task<Outcome?> BootAsync(Round round, Dictionary<string, PreparedBot> scripts,
         CancellationToken ct)
     {
+        TotalSeats = round.Bots.Length;
         return Tournament.BotForfeit(await Task.WhenAll(Enumerable.Range(0, count).Select(async seat =>
         {
             try
@@ -57,7 +64,7 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
                 return null;
             }
             catch (BotFault fault) { return fault.Message; }
-        })));
+        })), TotalSeats);
     }
 
     public async Task<(NativeOrder[] Orders, string? Error)> DecideAsync(int seat, NativeView view, int tick,
@@ -121,7 +128,7 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
         {
             try { await worker!.DrainAsync(ct); return null; }
             catch (BotFault fault) { return fault.Message; }
-        })));
+        })), TotalSeats);
 }
 
 internal sealed class Score
@@ -145,8 +152,8 @@ internal sealed class Score
             case "invalid": Invalid++; break;
             case "timeout": Timeout++; break;
             case "forfeit" when outcome.Faults!.ContainsKey(own): Forfeits++; Losses++; break;
-            case "finished" when outcome.Winner is null: Draws++; Points++; break;
-            case "finished" or "forfeit" when outcome.Winner == own: Wins++; Points += 3; break;
+            case "finished" when outcome.WinningSeats.Length == 0: Draws++; Points++; break;
+            case "finished" or "forfeit" when outcome.WinningSeats.Contains(own): Wins++; Points += 3; break;
             case "finished": Losses++; break;
         }
     }
@@ -154,16 +161,21 @@ internal sealed class Score
 
 internal static class Tournament
 {
-    public static string Seat(int i) => i == 0 ? "p1" : "p2";
+    public static string Seat(int i) => $"p{i + 1}";
 
-    internal static Outcome? BotForfeit(string?[] faults)
+    internal static int SeatIndex(string seat) => int.Parse(seat.AsSpan(1), CultureInfo.InvariantCulture) - 1;
+
+    /// A failing bot forfeits its seat. In a duel the other seat wins; with more
+    /// seats the round has no winner and only the faulting seats lose.
+    /// `seats` counts every seat of the round, native AI included (they follow the bot seats).
+    internal static Outcome? BotForfeit(string?[] faults, int seats = 2)
     {
         var bad = new Dictionary<string, string>();
         for (int i = 0; i < faults.Length; i++)
             if (faults[i] is { } error) bad[Seat(i)] = error;
-        return bad.Count > 0
-            ? new("forfeit", bad.Count == 2 ? null : faults[0] is null ? "p1" : "p2", "Bot failed", bad)
-            : null;
+        if (bad.Count == 0) return null;
+        string? winner = seats == 2 && bad.Count == 1 ? (faults[0] is null ? "p1" : "p2") : null;
+        return new("forfeit", winner, "Bot failed", bad);
     }
 
     public static async Task<int> RunAsync(MatchPlan plan, RunOptions options, IEngineBackend backend, CancellationToken ct)
@@ -202,8 +214,8 @@ internal static class Tournament
         string manifestPath = Path.Combine(output, "manifest.json");
         UpdateManifest(first: true);
         var scores = scripts.Keys.ToDictionary(name => name, name => new Score { Bot = name });
-        if (plan.Settings.Skirmish)
-            scores.Add("native-brutal", new Score { Bot = "native-brutal" });
+        if (plan.Settings.Skirmish || plan.Rounds.Any(r => r.Bots.Contains(Round.NativeBot)))
+            scores.Add(Round.NativeBot, new Score { Bot = Round.NativeBot });
         using var report = new StreamWriter(new FileStream(Path.Combine(output, "results.jsonl"),
             FileMode.CreateNew, FileAccess.Write, FileShare.Read), new UTF8Encoding(false)) { AutoFlush = true };
         Console.WriteLine($"Match output: {output}");
@@ -213,17 +225,21 @@ internal static class Tournament
             RoundObservation observed = await RunRoundAsync(plan.Settings, limits, round, scripts, backend, timing, output, ct,
                 options.Trace, options.TraceBot, options.LuaWorker);
             Outcome outcome = observed.Result;
-            scores[round.Bots[0]].Add(outcome, 0);
-            scores[round.Bots[1]].Add(outcome, 1);
-            string winner = outcome.Winner == "p1" ? round.Bots[0] : outcome.Winner == "p2" ? round.Bots[1] : "-";
+            for (int seat = 0; seat < round.Bots.Length; seat++)
+                scores[round.Bots[seat]].Add(outcome, seat);
+            string winner = outcome.WinningSeats.Length == 0 ? "-" :
+                string.Join("+", outcome.WinningSeats.Select(seat => round.Bots[SeatIndex(seat)]).Distinct());
             string faults = outcome.Faults is null ? "" : " (" + string.Join(", ", outcome.Faults.Select(p => $"{p.Key}: {p.Value}")) + ")";
-            Console.WriteLine($"{round.Id}: {round.Bots[0]} vs {round.Bots[1]} -> {outcome.Status} ({winner}) - {outcome.Reason}{faults}");
+            Console.WriteLine($"{round.Id}: {round.Matchup()} -> {outcome.Status} ({winner}) - {outcome.Reason}{faults}");
             string? video = options.Video is { } settings ? await MakeVideoAsync(round, outcome, settings) : null;
             report.WriteLine(JsonSerializer.Serialize(new
             {
-                round.Id, round.Seed, round.GameId, bots = new { p1 = round.Bots[0], p2 = round.Bots[1] },
-                waypoints = new { p1 = round.Waypoint(plan.Settings, 0), p2 = round.Waypoint(plan.Settings, 1) },
-                outcome.Status, outcome.Winner, outcome.Reason, outcome.Faults,
+                round.Id, round.Seed, round.GameId,
+                bots = Enumerable.Range(0, round.Bots.Length).ToDictionary(Seat, seat => round.Bots[seat]),
+                waypoints = Enumerable.Range(0, round.Bots.Length).ToDictionary(Seat, seat => round.Waypoint(plan.Settings, seat)),
+                teams = round.Seats?.Any(s => s.Team is not null) == true
+                    ? Enumerable.Range(0, round.Bots.Length).ToDictionary(Seat, seat => round.Team(seat)) : null,
+                outcome.Status, outcome.Winner, winners = outcome.Winners, outcome.Reason, outcome.Faults,
                 ranked = timing.Ranked && observed.TimingFault is null, timingMode, observed.StateHash,
                 observed.PlatformStalls, observed.TimingFault, observed.LuaWorkers,
                 observed.Decisions, observed.Frames, observed.OrdersSent, observed.MovementSeen,
@@ -235,7 +251,7 @@ internal static class Tournament
             }, Program.Json));
             if (observed.RulesHash is not null || observed.MapHash is not null)
                 hashes[round.Id] = new { observed.RulesHash, observed.MapHash };
-            if (plan.Settings.Skirmish)
+            if (round.NativeSeats(plan.Settings) > 0)
                 skirmishProofs[round.Id] = new { observed.NativeBrutalVerified, observed.NativeAiProof };
             UpdateManifest(first: false);
         }
@@ -249,7 +265,7 @@ internal static class Tournament
         foreach (var score in ranking)
             Console.WriteLine($"{score.Bot}: {score.Points} pts ({score.Wins}/{score.Draws}/{score.Losses}; " +
                               $"invalid={score.Invalid}, timeout={score.Timeout})");
-        if (plan.Settings.Skirmish) return scores["native-brutal"].Losses > 0 ? 0 : 2;
+        if (plan.Settings.Skirmish) return scores[Round.NativeBot].Losses > 0 ? 0 : 2;
         return ranking.All(s => s.Invalid + s.Timeout == s.Matches) ? 2 : 0;
 
         async Task<string?> MakeVideoAsync(Round round, Outcome outcome, RoundVideo settings)
@@ -263,7 +279,7 @@ internal static class Tournament
                 int? seat = null;
                 if (settings.View == "own")
                 {
-                    int? own = videoBotName is null ? null : BotTrace.OwnSeat("own", videoBotName, round, backend.BotSeats(plan.Settings), scripts);
+                    int? own = videoBotName is null ? null : BotTrace.OwnSeat("own", videoBotName, round, round.BotSeats(plan.Settings), scripts);
                     if (own is null) throw new ArgumentException("no unambiguous public Lua owner in this round; set --video-bot NAME");
                     seat = own + 1;
                 }
@@ -307,7 +323,7 @@ internal static class Tournament
         Dictionary<string, PreparedBot> scripts, IEngineBackend backend, TimingSettings timing, string output, CancellationToken ct,
         string? traceMode = null, string? traceBot = null, string luaWorker = "auto")
     {
-        int seats = backend.BotSeats(cfg);
+        int seats = round.BotSeats(cfg);
         var profile = backend is VeraBackend ? PipelineProfile.Start() : null;
         using var trace = OpenTrace();
         using var bots = new RoundBots(cfg, timing, seats, trace, luaWorker, profile);

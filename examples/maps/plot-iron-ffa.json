@@ -1,0 +1,12 @@
+{
+  "map": "plot",
+  "rules": "full",
+  "bots": { "iron": "../../bots/iron-packed.lua" },
+  "players": "max",
+  "fill": "iron",
+  "side": 2,
+  "scenarioSeed": 498121141,
+  "maxFrames": 36000,
+  "intervalFrames": 24,
+  "botMs": 600
+}

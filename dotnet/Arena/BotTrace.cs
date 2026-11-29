@@ -190,7 +190,8 @@ internal sealed class BotTrace : IDisposable
         Write(w => JsonSerializer.Serialize(w, new
         {
             type = "result", observed.Result.Status, observed.Result.Winner,
-            outcome = observed.Result.Winner is { } winner ? (winner == Tournament.Seat(Seat) ? "win" : "loss") :
+            outcome = observed.Result.WinningSeats is { Length: > 0 } winners
+                ? (winners.Contains(Tournament.Seat(Seat)) ? "win" : "loss") :
                 observed.Result.Status == "finished" ? "draw" : observed.Result.Status,
             frame = observed.Frames[Seat], observed.Decisions,
             platformStalls = observed.PlatformStalls?[Seat], observed.TimingFault,
