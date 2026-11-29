@@ -1,0 +1,72 @@
+{
+  "comment": "Combat micro expectations: tank in range of enemy tank -> attack. Tank near crushable infantry -> crush/attack_move. Lone tank facing superior force -> retreat.",
+  "steps": [
+    {
+      "frame": 4000,
+      "economy": { "credits": 800, "powerOutput": 250, "powerDrain": 60 },
+      "units": [
+        { "id": "u1", "x": 90, "y": 100, "category": "vehicle", "type": "CMIN", "health": 100 },
+        { "id": "t1", "x": 95, "y": 104, "category": "vehicle", "type": "MTNK", "health": 100 },
+        { "id": "t2", "x": 96, "y": 104, "category": "vehicle", "type": "MTNK", "health": 100 },
+        { "id": "t3", "x": 97, "y": 105, "category": "vehicle", "type": "MTNK", "health": 100 }
+      ],
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 98, "category": "building", "type": "GACNST", "health": 100 },
+        { "id": "b2", "x": 91, "y": 96, "category": "building", "type": "GAPOWR", "health": 100 },
+        { "id": "b3", "x": 85, "y": 102, "category": "building", "type": "GAREFN", "health": 100 },
+        { "id": "b4", "x": 93, "y": 100, "category": "building", "type": "GAPILE", "health": 100 },
+        { "id": "b5", "x": 95, "y": 97, "category": "building", "type": "GAWEAP", "health": 100 }
+      ],
+      "enemies": [
+        { "id": "e1", "x": 99, "y": 106, "category": "vehicle", "type": "MTNK", "health": 70 }
+      ],
+      "actions": [
+        { "id": "atk-t1-e1", "kind": "attack", "unit": "t1", "target": "e1" },
+        { "id": "am-t1", "kind": "attack_move", "unit": "t1", "x": 98, "y": 105 },
+        { "id": "mv-t1", "kind": "move", "unit": "t1", "x": 98, "y": 105 },
+        { "id": "atk-t2-e1", "kind": "attack", "unit": "t2", "target": "e1" },
+        { "id": "am-t2", "kind": "attack_move", "unit": "t2", "x": 98, "y": 105 },
+        { "id": "mv-t2", "kind": "move", "unit": "t2", "x": 98, "y": 105 },
+        { "id": "atk-t3-e1", "kind": "attack", "unit": "t3", "target": "e1" },
+        { "id": "am-t3", "kind": "attack_move", "unit": "t3", "x": 98, "y": 105 },
+        { "id": "mv-t3", "kind": "move", "unit": "t3", "x": 98, "y": 105 }
+      ]
+    },
+    {
+      "frame": 4016,
+      "enemies": [
+        { "id": "e2", "x": 96, "y": 105, "category": "infantry", "type": "E1", "health": 100 },
+        { "id": "e3", "x": 97, "y": 106, "category": "infantry", "type": "E1", "health": 100 }
+      ],
+      "actions": [
+        { "id": "atk-t1-e2", "kind": "attack", "unit": "t1", "target": "e2" },
+        { "id": "am-t1", "kind": "attack_move", "unit": "t1", "x": 96, "y": 105 },
+        { "id": "am-t1b", "kind": "attack_move", "unit": "t1", "x": 97, "y": 106 },
+        { "id": "mv-t1", "kind": "move", "unit": "t1", "x": 96, "y": 105 },
+        { "id": "mv-t1b", "kind": "move", "unit": "t1", "x": 97, "y": 106 },
+        { "id": "atk-t2-e2", "kind": "attack", "unit": "t2", "target": "e2" },
+        { "id": "am-t2", "kind": "attack_move", "unit": "t2", "x": 96, "y": 105 },
+        { "id": "atk-t3-e3", "kind": "attack", "unit": "t3", "target": "e3" },
+        { "id": "am-t3", "kind": "attack_move", "unit": "t3", "x": 97, "y": 106 }
+      ]
+    },
+    {
+      "frame": 4032,
+      "units": [
+        { "id": "u1", "x": 90, "y": 100, "category": "vehicle", "type": "CMIN", "health": 100 },
+        { "id": "t1", "x": 95, "y": 104, "category": "vehicle", "type": "MTNK", "health": 35 }
+      ],
+      "enemies": [
+        { "id": "e1", "x": 97, "y": 105, "category": "vehicle", "type": "MTNK", "health": 100 },
+        { "id": "e2", "x": 98, "y": 106, "category": "vehicle", "type": "MTNK", "health": 100 },
+        { "id": "e4", "x": 98, "y": 104, "category": "vehicle", "type": "MTNK", "health": 100 }
+      ],
+      "actions": [
+        { "id": "atk-t1-e1", "kind": "attack", "unit": "t1", "target": "e1" },
+        { "id": "am-t1-in", "kind": "attack_move", "unit": "t1", "x": 97, "y": 105 },
+        { "id": "mv-t1-back", "kind": "move", "unit": "t1", "x": 91, "y": 101 },
+        { "id": "mv-t1-back2", "kind": "move", "unit": "t1", "x": 90, "y": 100 }
+      ]
+    }
+  ]
+}

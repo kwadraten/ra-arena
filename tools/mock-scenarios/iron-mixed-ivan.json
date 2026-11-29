@@ -1,0 +1,14 @@
+{
+ "comment":"Allied and captured Soviet production coexist. An actual IVAN offer plus an empty IFV and a valuable cluster justify procurement. Confirm loading before crediting the bomb weapon; withdraw rather than hitting our own tank.",
+ "steps":[
+  {"frame":3000,"rally":[62,50],"maxOrdersPerStep":8,"economy":{"credits":4000,"powerOutput":400,"powerDrain":80},
+   "buildings":[{"id":"y","type":"GACNST","category":"building","x":50,"y":50},{"id":"ry","type":"NACNST","category":"building","x":55,"y":51},{"id":"s","type":"NAHAND","category":"building","x":54,"y":53},{"id":"rad","type":"NARADR","category":"building","x":47,"y":46}],
+   "units":[{"id":"car","type":"FV","category":"vehicle","x":52,"y":53}],
+   "enemies":[{"id":"t1","type":"HTNK","category":"vehicle","x":77,"y":54},{"id":"t2","type":"HTNK","category":"vehicle","x":79,"y":54},{"id":"t3","type":"HTNK","category":"vehicle","x":77,"y":56}],
+   "actions":[{"id":"buyIvan","kind":"produce","category":"infantry","type":"IVAN"}],"expect":["buyIvan"]},
+  {"frame":3400,"units":[{"id":"car","type":"FV","category":"vehicle","x":52,"y":53},{"id":"ivan","type":"IVAN","category":"infantry","x":54,"y":53}],"actions":[{"id":"load","kind":"board","unit":"ivan","target":"car"},{"id":"normal","kind":"move","unit":"car","x":57,"y":53}],"expect":["load"]},
+  {"frame":3424,"actions":[{"id":"premature","kind":"attack","unit":"car","target":"t1"}],"expect":[]},
+  {"frame":3460,"units":[{"id":"car","type":"FV","category":"vehicle","x":52,"y":53}],"actions":[{"id":"blast","kind":"attack","unit":"car","target":"t1"},{"id":"cargo","kind":"unload","unit":"car"}],"expect":["blast"]},
+  {"frame":3540,"units":[{"id":"car","type":"FV","category":"vehicle","x":65,"y":54},{"id":"friend","type":"MTNK","category":"vehicle","x":78,"y":54}],"actions":[{"id":"bad","kind":"attack","unit":"car","target":"t1"},{"id":"withdraw","kind":"move","unit":"car","x":60,"y":54}],"expect":["withdraw"]}
+ ]
+}

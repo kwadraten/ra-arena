@@ -1,0 +1,53 @@
+{
+  "comment": "Economy expectations: idle miner with harvest candidates -> harvest order. Enemy near home -> defenders engage. Bootstrap: no buildings -> power first.",
+  "steps": [
+    {
+      "frame": 2000,
+      "economy": { "credits": 900, "powerOutput": 200, "powerDrain": 60 },
+      "units": [
+        { "id": "u1", "x": 90, "y": 100, "category": "vehicle", "type": "CMIN", "health": 100 }
+      ],
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 98, "category": "building", "type": "GACNST", "health": 100 },
+        { "id": "b2", "x": 91, "y": 96, "category": "building", "type": "GAPOWR", "health": 100 },
+        { "id": "b3", "x": 85, "y": 102, "category": "building", "type": "GAREFN", "health": 100 },
+        { "id": "b4", "x": 93, "y": 100, "category": "building", "type": "GAPILE", "health": 100 },
+        { "id": "b5", "x": 95, "y": 97, "category": "building", "type": "GAWEAP", "health": 100 }
+      ],
+      "actions": [
+        { "id": "hv-u1", "kind": "harvest", "unit": "u1", "x": 92, "y": 103 },
+        { "id": "mv-u1", "kind": "move", "unit": "u1", "x": 92, "y": 103 }
+      ]
+    },
+    {
+      "frame": 2016,
+      "enemies": [
+        { "id": "e1", "x": 92, "y": 101, "category": "vehicle", "type": "MTNK", "health": 100 }
+      ],
+      "units": [
+        { "id": "u1", "x": 90, "y": 100, "category": "vehicle", "type": "CMIN", "health": 100 },
+        { "id": "t1", "x": 93, "y": 102, "category": "vehicle", "type": "MTNK", "health": 100 },
+        { "id": "t2", "x": 94, "y": 103, "category": "vehicle", "type": "MTNK", "health": 100 }
+      ],
+      "actions": [
+        { "id": "atk-t1-e1", "kind": "attack", "unit": "t1", "target": "e1" },
+        { "id": "am-t1", "kind": "attack_move", "unit": "t1", "x": 92, "y": 101 },
+        { "id": "atk-t2-e1", "kind": "attack", "unit": "t2", "target": "e1" },
+        { "id": "am-t2", "kind": "attack_move", "unit": "t2", "x": 92, "y": 101 }
+      ]
+    },
+    {
+      "frame": 100,
+      "economy": { "credits": 4000, "powerOutput": 0, "powerDrain": 0 },
+      "units": [],
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 98, "category": "building", "type": "GACNST", "health": 100 }
+      ],
+      "enemies": [],
+      "actions": [
+        { "id": "p-pow", "kind": "produce", "type": "GAPOWR", "category": "building" },
+        { "id": "p-ref", "kind": "produce", "type": "GAREFN", "category": "building" }
+      ]
+    }
+  ]
+}

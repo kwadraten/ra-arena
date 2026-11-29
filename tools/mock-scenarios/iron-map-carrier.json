@@ -1,0 +1,11 @@
+{
+ "comment":"Yuri-owned, non-roster engineers/transport use advertised actions, no native IFV required. An arriving pillbox cancels the loaded approach rather than unloading.",
+ "steps":[
+  {"frame":2100,"rally":[68,50],"buildings":[{"id":"home","category":"building","type":"YACNST","x":50,"y":50}],
+   "units":[{"id":"e","type":"MAPENG","category":"infantry","x":51,"y":51},{"id":"v","type":"MAPVAN","category":"vehicle","x":52,"y":51}],
+   "enemies":[{"id":"yard","type":"GACNST","category":"building","x":78,"y":51}],
+   "actions":[{"id":"board","unit":"e","target":"v","kind":"board"},{"id":"foot","unit":"e","target":"yard","kind":"capture"}],"expect":["board"]},
+  {"frame":2150,"units":[{"id":"v","type":"MAPVAN","category":"vehicle","x":52,"y":51}],"actions":[{"id":"early","unit":"v","kind":"unload"},{"id":"go","unit":"v","kind":"move","x":57,"y":51}],"expect":["go"]},
+  {"frame":2310,"units":[{"id":"v","type":"MAPVAN","category":"vehicle","x":75,"y":51}],"enemies":[{"id":"yard","type":"GACNST","category":"building","x":78,"y":51},{"id":"pill","type":"GAPILL","category":"building","x":78,"y":53}],"actions":[{"id":"feed","unit":"v","kind":"unload"},{"id":"out","unit":"v","kind":"move","x":70,"y":51}],"expect":["out"]}
+ ]
+}

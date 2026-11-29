@@ -1,0 +1,10 @@
+{
+  "comment":"Two dogs must depart on different routes even with a tank already present; don't reset a progressing move on the next observation.",
+  "steps":[
+    {"frame":1600,"rally":[85,50],"maxOrdersPerStep":8,
+     "buildings":[{"id":"yard","type":"GACNST","category":"building","x":49,"y":49}],
+     "units":[{"id":"u2","type":"ADOG","x":54,"y":50,"health":100},{"id":"u4","type":"ADOG","x":54,"y":50,"health":100},{"id":"u3","type":"MTNK","x":52,"y":50,"health":100}],
+     "actions":[{"id":"north","kind":"move","unit":"u2","x":59,"y":45},{"id":"bad1","kind":"move","unit":"u2","x":59,"y":55},{"id":"bad2","kind":"move","unit":"u4","x":59,"y":45},{"id":"south","kind":"move","unit":"u4","x":59,"y":55}],"expect":["north","south"]},
+    {"frame":1616,"units":[{"id":"u2","type":"ADOG","x":55,"y":49,"health":100},{"id":"u4","type":"ADOG","x":55,"y":51,"health":100},{"id":"u3","type":"MTNK","x":52,"y":50,"health":100}],"expect":[]}
+  ]
+}

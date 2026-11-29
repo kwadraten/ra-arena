@@ -1,0 +1,7 @@
+{
+  "comment":"A safe enemy yard is reachable on foot. A pillbox then appears across the route; cancel the live capture, don't keep walking.",
+  "steps":[
+    {"frame":2000,"rally":[60,50],"maxOrdersPerStep":4,"buildings":[{"id":"home","type":"GACNST","category":"building","x":50,"y":50}],"units":[{"id":"e","type":"ENGINEER","category":"infantry","x":60,"y":50}],"enemies":[{"id":"yard","type":"NACNST","category":"building","x":84,"y":50}],"actions":[{"id":"walk","kind":"capture","unit":"e","target":"yard"}],"expect":["walk"]},
+    {"frame":2024,"units":[{"id":"e","type":"ENGINEER","category":"infantry","x":62,"y":50}],"enemies":[{"id":"yard","type":"NACNST","category":"building","x":84,"y":50},{"id":"pill","type":"GAPILL","category":"building","x":70,"y":50}],"actions":[{"id":"feed","kind":"capture","unit":"e","target":"yard"},{"id":"back","kind":"move","unit":"e","x":57,"y":50},{"id":"ahead","kind":"move","unit":"e","x":67,"y":50}],"expect":["back"]}
+  ]
+}

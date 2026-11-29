@@ -1,0 +1,13 @@
+{
+ "comment":"A captured yard isn't a free bypass: build only offered missing prerequisites, then the legally offered mixed-tech gunner. Losing the yard removes that plan.",
+ "steps":[
+  {"frame":5000,"maxOrdersPerStep":8,"rally":[62,52],"economy":{"credits":6000,"powerOutput":600,"powerDrain":80},
+   "buildings":[{"id":"home","type":"GACNST","x":50,"y":50,"category":"building"},{"id":"foreign","type":"NACNST","x":58,"y":52,"category":"building"},{"id":"fac","type":"GAWEAP","x":50,"y":54,"category":"building"}],
+   "units":[{"id":"v","type":"FV","category":"vehicle","x":54,"y":55}],
+   "enemies":[{"id":"a","type":"HTNK","category":"vehicle","x":80,"y":57},{"id":"b","type":"HTNK","category":"vehicle","x":81,"y":56}],
+   "actions":[{"id":"build1","kind":"produce","type":"NAHAND","category":"building"}],"expect":["build1"]},
+  {"frame":5200,"buildings":[{"id":"home","type":"GACNST","x":50,"y":50,"category":"building"},{"id":"foreign","type":"NACNST","x":58,"y":52,"category":"building"},{"id":"fac","type":"GAWEAP","x":50,"y":54,"category":"building"},{"id":"rax","type":"NAHAND","x":55,"y":55,"category":"building"}],"actions":[{"id":"mine","kind":"produce","type":"NAREFN","category":"building"}],"expect":["mine"]},
+  {"frame":5400,"buildings":[{"id":"home","type":"GACNST","x":50,"y":50,"category":"building"},{"id":"foreign","type":"NACNST","x":58,"y":52,"category":"building"},{"id":"fac","type":"GAWEAP","x":50,"y":54,"category":"building"},{"id":"rax","type":"NAHAND","x":55,"y":55,"category":"building"},{"id":"mine","type":"NAREFN","x":60,"y":55,"category":"building"}],"actions":[{"id":"build2","kind":"produce","type":"NARADR","category":"building"}],"expect":["build2"]},
+  {"frame":5800,"buildings":[{"id":"home","type":"GACNST","x":50,"y":50,"category":"building"},{"id":"fac","type":"GAWEAP","x":50,"y":54,"category":"building"},{"id":"rax","type":"NAHAND","x":55,"y":55,"category":"building"}],"actions":[],"expect":[]}
+ ]
+}

@@ -1,0 +1,11 @@
+{
+  "comment":"Deploy disappears during the MCV animation. Moving before it finishes cancels the yard and can strand the MCV at the map edge.",
+  "steps":[
+    {"frame":0,"rally":[88,88],"units":[{"id":"u1","x":89,"y":124,"category":"vehicle","type":"AMCV","health":100}],
+     "economy":{"credits":10000,"powerOutput":0,"powerDrain":0},
+     "actions":[{"id":"deploy","kind":"deploy","unit":"u1"},{"id":"move","kind":"move","unit":"u1","x":85,"y":120}],"expect":["deploy"]},
+    {"frame":16,"actions":[{"id":"cancel-animation","kind":"move","unit":"u1","x":85,"y":120}],"expect":[]},
+    {"frame":32,"units":[],"buildings":[{"id":"u2","x":88,"y":123,"category":"building","type":"GACNST","health":100}],
+     "actions":[{"id":"power","kind":"produce","category":"building","type":"GAPOWR"}],"expect":["power"]}
+  ]
+}

@@ -1,0 +1,21 @@
+{
+  "comment":"Airport outside the old 32-cell radius, fog alias churn, two distinct engineers, capture acknowledgement, hostile recapture and immediate dog dispatch.",
+  "steps":[
+    {"frame":1200,"maxOrdersPerStep":8,"rally":[60,50],"economy":{"credits":3500,"powerOutput":200,"powerDrain":40},
+     "buildings":[{"id":"yard","type":"GACNST","x":49,"y":49},{"id":"rax","type":"GAPILE","x":52,"y":50}],
+     "units":[{"id":"dog","type":"ADOG","x":53,"y":50,"health":100}],
+     "neutralBuildings":[{"id":"n1","type":"CAAIRP","x":88,"y":51}],
+     "actions":[{"id":"scout","kind":"move","unit":"dog","x":56,"y":45},{"id":"train","kind":"produce","category":"infantry","type":"ENGINEER"}],"expect":["scout","train"]},
+    {"frame":1540,"neutralBuildings":[],"units":[{"id":"eng","type":"ENGINEER","x":55,"y":50,"health":100}],
+     "actions":[{"id":"east","kind":"move","unit":"eng","x":60,"y":50},{"id":"west","kind":"move","unit":"eng","x":50,"y":50}],"expect":["east"]},
+    {"frame":1600,"neutralBuildings":[{"id":"n9","type":"CAAIRP","x":88,"y":51},{"id":"n2","type":"CAOILD","x":62,"y":48}],
+     "units":[{"id":"eng","type":"ENGINEER","x":60,"y":50,"health":100},{"id":"eng2","type":"ENGINEER","x":55,"y":50,"health":100}],
+     "actions":[{"id":"air","kind":"capture","unit":"eng","target":"n9"},{"id":"oil1","kind":"capture","unit":"eng","target":"n2"},{"id":"air2","kind":"capture","unit":"eng2","target":"n9"},{"id":"oil2","kind":"capture","unit":"eng2","target":"n2"}],"expect":["air","oil2"]},
+    {"frame":2040,"neutralBuildings":[],"units":[],
+     "buildings":[{"id":"yard","type":"GACNST","x":49,"y":49},{"id":"rax","type":"GAPILE","x":52,"y":50},{"id":"oursA","type":"CAAIRP","x":87,"y":50},{"id":"oursB","type":"CAOILD","x":62,"y":48}],
+     "actions":[{"id":"unneeded","kind":"produce","category":"infantry","type":"ENGINEER"}],"expect":[]},
+    {"frame":2400,"buildings":[{"id":"yard","type":"GACNST","x":49,"y":49},{"id":"rax","type":"GAPILE","x":52,"y":50},{"id":"oursB","type":"CAOILD","x":62,"y":48}],
+     "units":[{"id":"eng3","type":"ENGINEER","x":78,"y":50,"health":100}],"enemies":[{"id":"e1","type":"CAAIRP","category":"building","x":88,"y":51,"health":100}],
+     "actions":[{"id":"retake","kind":"capture","unit":"eng3","target":"e1"}],"expect":["retake"]}
+  ]
+}
