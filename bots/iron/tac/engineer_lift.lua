@@ -20,13 +20,22 @@ end
 local function drive(s,u,p,urgent)
     local h=s.mem.units[u.id]
     if not urgent and (s.frame-h.sent<60 or (h.dst and U.between(u,h.dst)>1 and s.frame-h.moved<42 and s.frame-h.sent<100)) then return end
+    -- A move that does not close on the destination is not a route order at
+    -- all: sparse move sampling can offer only forward candidates, and
+    -- picking the least-bad one streams the engineer TOWARD the threat while
+    -- believing it is retreating (yr-dune 97067872: the same suicidal steps
+    -- re-issued for thousands of frames).
     local best,score
     for _,a in ipairs(s.orders[u.id] or {}) do
         if a.kind=='move' then
-            local n=-U.between(a,p)
-            local visit=h.visits[U.cell(a.x,a.y)]
-            if visit and s.frame-visit<180 then n=n-3 end
-            if not score or n>score then best,score=a,n end
+            local gain=U.between(u,p)-U.between(a,p)
+            if gain>0.5 or urgent and gain>-0.5 then
+                local n=-U.between(a,p)
+                if urgent then n=gain end
+                local visit=h.visits[U.cell(a.x,a.y)]
+                if visit and s.frame-visit<180 then n=n-3 end
+                if not score or n>score then best,score=a,n end
+            end
         end
     end
     return best
@@ -56,10 +65,22 @@ local function value(e)
 end
 local function targetFor(s,from,eng,walking)
     local best,score
+    local ban=s.mem.siteBan
     for _,e in pairs(s.liftTargets) do
+        -- Withdrawal memory (squad layer): a site whose local enemy force
+        -- overwhelms any modest response is banned ground. The simulator
+        -- keeps offering the capture regardless — without this gate the
+        -- engineer re-acquires the trap target every tick and streams in.
+        -- The site retry clock must gate here too: an aborted mission that
+        -- still offers capture candidates re-formed every step otherwise,
+        -- which is exactly the streaming the retry exists to prevent.
+        local bk=e.site or U.cell(e.x,e.y)
         local claim=e.site and s.siteClaims[e.site]
+        local owner=s.mem.siteOwner and s.mem.siteOwner[bk]
+        local site=s.mem.sites and s.mem.sites[bk]
+        local cooldown=site and s.frame<(site.retry or 0)
         local h=eng and s.mem.units[eng]
-        if (not claim or claim==eng) and (not walking or e.report or e.id and offer(s,eng,'capture',e.id) or h and h.site and h.site==e.site) then
+        if not (ban and ban[bk] and s.frame<ban[bk]) and not cooldown and (not claim or claim==eng) and (not owner or owner==eng) and (not walking or e.report or e.id and offer(s,eng,'capture',e.id) or h and h.site and h.site==e.site) then
             local d=U.between(from,e)
             local n=value(e)-0.7*d
             -- Early denial is worth more while the opponent still has just
@@ -156,7 +177,16 @@ function L.prepare(s,mem,fam)
                         local keepAA=v and s.air>0 and ((K.units[v.type] or {}).role=='aa') and (s.count[v.type] or 0)<2
                         if v and not keepAA and not (mem.gunner and mem.gunner.car==id) and v.mode~='repair' and not s.unloads[id] and
                             (offer(s,u.id,'board',id) or cap.seats and U.between(u,v)<12) and not exposed(s,u,v,false) then
-                            local benefit=d-U.between(u,v)-cap.travel*U.between(v,e)-3+(danger and 14 or 0)
+                            -- Time accounting, not cell accounting. The foot
+                            -- trip costs d frames of walking; the lift costs
+                            -- walking TO the car, waiting out the boarding
+                            -- exchange, then cap.travel-scaled driving. Only
+                            -- form the job when the transport genuinely
+                            -- beats feet — an engineer already deep into a
+                            -- safe walk must never be recalled into a car.
+                            local walk=d
+                            local liftTime=U.between(u,v)+cap.travel*U.between(v,e)+4
+                            local benefit=walk-liftTime+(danger and 14 or 0)
                             if exposed(s,v,e,cap.flies and 'air' or true) then benefit=benefit-80 end
                             if benefit>0 and d>5 and (not gain or benefit>gain) then best,passenger,goal,gain=v,u,e,benefit end
                         end
@@ -264,7 +294,13 @@ function L.walk(u,s,h)
     local p=s.mem.sites[h.site]
     local e=targetFor(s,u,u.id,true)
     local prior=h.target and h.captureSite and (s.mem.enemyBldgs[h.captureSite] or s.mem.sites[h.captureSite])
-    if prior and s.frame-h.sent<420 and not s.enemy[h.target] and not s.siteAlias[h.target] and prior.owner~='own' and not exposed(s,u,prior,false) then
+    -- Retain useful drops: a capture mission on a worthwhile building
+    -- outlasts alias loss and fog — the sim keeps channeling it. 420 frames
+    -- is far shorter than a full-health capture takes (retail capture is
+    -- multi-hundred-frame); aborting at the expiry and driving home threw
+    -- away completed work. Hold the mission for the real capture duration
+    -- unless fire covers the engineer.
+    if prior and s.frame-h.sent<1400 and not s.enemy[h.target] and not s.siteAlias[h.target] and prior.owner~='own' and not exposed(s,u,prior,false) then
         -- Loss of a contact alias doesn't cancel the simulator's capture
         -- mission. Don't countermand it with a retreat to base.
         if not e or not e.production or U.between(u,prior)<12 then return end

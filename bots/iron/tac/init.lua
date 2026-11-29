@@ -60,10 +60,15 @@ end
 local function roleGoal(u, s, plan, h, view, fam, sqInfo)
     local info = K.units[u.type] or {}
     local role = info.role or "brawler"
+    if sqInfo and sqInfo.stance=='defense' then
+        local x,y=sq.squadGoal(sqInfo.squad,s,s.mem,plan)
+        return x,y,role
+    end
     if role == "aircraft" then return plan.goal.x,plan.goal.y,role end
+    if u.type==fam.rifle and s.airCover then return s.airCover.x,s.airCover.y,role end
     if info.infantry and u.type==fam.rifle and not plan.committed and util.between(s.mem.home,s.rally)>=28 then
         for _,eng in ipairs(s.units) do
-            if eng.type==fam.engineer then
+            if eng.type==fam.engineer and util.between(u,eng)<10 and util.between(eng,s.mem.home)<20 then
                 local dx,dy=util.direction(plan.goal.x-eng.x,plan.goal.y-eng.y)
                 return eng.x+dx*3,eng.y+dy*3,role
             end
@@ -74,11 +79,6 @@ local function roleGoal(u, s, plan, h, view, fam, sqInfo)
     if sqInfo and sqInfo.stance == "reserve" then
         target = plan.stage
     end
-    if sqInfo and sqInfo.stance == "defense" then
-        local squad = sqInfo.squad or { stance = "defense", ids = {} }
-        local gx, gy = sq.squadGoal(squad, s, s.mem, plan)
-        return gx, gy, role
-    end
     if sqInfo and sqInfo.stance == "harass" then
         local squad = sqInfo.squad or { stance = "harass", ids = {} }
         local gx, gy = sq.squadGoal(squad, s, s.mem, plan)
@@ -87,58 +87,9 @@ local function roleGoal(u, s, plan, h, view, fam, sqInfo)
 
     local gx, gy = target.x, target.y
     if role == "flanker" then
-        -- Scouting is the first job (human meta: 2-4 dogs out the barracks
-        -- straight at the enemy base — the intel is the build-order
-        -- classifier everything else keys on). Before any tank mass
-        -- exists, dogs range toward the rally/enemy direction instead of
-        -- idling at staging. Once tanks exist they revert to screening.
-        if not s.center and s.mem.scoutSide == nil then
-            -- deterministic split: even ids sweep left, odd ids right.
-            -- Push PAST the rally point: arena spawns are mirror-symmetric,
-            -- so extending the home->rally vector approximates the enemy
-            -- spawn quadrant. The point is map vision, not precision.
-            local side = (tonumber((u.id:gsub("%D", ""))) or 1) % 2 == 0 and 1 or -1
-            local home = s.mem.home or u
-            local dx, dy = util.direction(s.rally.x - home.x, s.rally.y - home.y)
-            local ext = util.between(home, s.rally) * 1.6 + 8
-            gx, gy = home.x + dx * ext - dy * 10 * side, home.y + dy * ext + dx * 10 * side
-            -- A rally is public, not a promise that the opponent spawned
-            -- on its axis. Sweep across the far half if the first pass misses.
-            if not s.mem.enemy and (h.scoutLeg or util.dist(u.x,u.y,gx,gy) < 6 or s.frame-h.moved > 200) then
-                if not h.scoutLeg or s.frame >= h.nextLeg then
-                    h.scoutLeg=(h.scoutLeg or 0)%4+1
-                    h.nextLeg=s.frame+450
-                end
-                local lateral=({22,-12,35,-28})[h.scoutLeg]*side
-                gx,gy=home.x+dx*ext-dy*lateral,home.y+dy*ext+dx*lateral
-            end
-            return gx, gy, role
-        end
-        -- dogs/brutes screen ahead and to the side of the tank mass.
-        -- EXCEPT: a single dedicated picket keeps forward observation —
-        -- reaction-time math: enemy waves cross the map in ~300 frames,
-        -- counter production takes 400+ frames, so a wave first seen at
-        -- the perimeter is a wave that arrives before its counter exists.
-        -- The picket dog (deterministic: lowest id) patrols the enemy axis
-        -- midpoint instead of hugging the tanks.
+        -- Only objectives.scouts assigns reconnaissance. Unassigned flankers
+        -- screen the column or hold the stage; no independent patrol fallback.
         if s.center then
-            local picket = nil
-            for _, t in ipairs(s.units) do
-                local ti = K.units[t.type]
-                if ti and ti.role == "flanker" then
-                    if not picket or t.id < picket then picket = t.id end
-                end
-            end
-            if u.id == picket and s.mem.enemy and not view.closest then
-                local home = s.mem.home or u
-                local dx, dy = util.direction(s.mem.enemy.x - home.x, s.mem.enemy.y - home.y)
-                local mid = util.between(home, s.mem.enemy) * 0.55
-                -- weave: alternate sides of the axis so the patrol covers
-                -- a band, not a line
-                local side = h.side or 1
-                gx, gy = home.x + dx * mid - dy * 6 * side, home.y + dy * mid + dx * 6 * side
-                return gx, gy, role
-            end
             local vx, vy = util.direction(plan.goal.x - s.center.x, plan.goal.y - s.center.y)
             local lead, forward = nil, -math.huge
             for _, t in ipairs(s.tanks) do
@@ -201,6 +152,180 @@ local function roleGoal(u, s, plan, h, view, fam, sqInfo)
 end
 
 -- ------------------------------------------------------------ unit intent
+local function patrol(u,s,h,orders,age)
+    local info=K.units[u.type]
+    local class=u.type=='FV' and 'arm' or u.type=='JUMPJET' and 'air' or 'inf'
+    local bite=info.role=='flanker'
+    local hazards={}
+    -- Only foes with a matching weapon threaten this patrol. A reachable
+    -- rifle is dog prey; a pillbox covering that rifle is still a hazard.
+    for _,e in ipairs(s.contacts) do
+        local ei=K.units[e.type] or K.bldgs[e.type]
+        local d=util.between(u,e)
+        if d<22 and ei and ei.vs and (ei.vs[class] or 0)>0 then
+            local prey=bite and K.targetClass(e)=='inf' and ei.crushable and d<=5
+            local radius=(ei.range or 4)+2
+            if not prey and (bite or K.effect(info,e)==0 or e.category=='building' or (u.health or 100)<55 or class=='air' and (ei.vs.air or 0)>=2) then
+                hazards[#hazards+1]={x=e.x,y=e.y,r=radius}
+            end
+        end
+    end
+    local function risk(p)
+        local n=0
+        for _,e in ipairs(hazards) do n=n+math.max(0,e.r-util.between(e,p)) end
+        return n
+    end
+    local here=risk(u)
+    local unsafePath=h.dst and risk(h.dst)>0
+    local attack,shot,move,rank
+    for _,a in ipairs(orders) do
+        if a.kind=='attack' then
+            local e=s.enemy[a.target]
+            if e and K.effect(info,e)>0 then
+                local d=util.between(u,e)
+                if d <= (bite and 8 or info.range+1) and (here==0 or d<=info.range) and
+                    (not bite or risk(e)==0) then
+                    local v=110-d+(K.engineers[e.type] and 18 or 0)+(100-(e.health or 100))*.12
+                    if not shot or v>shot then attack,shot=a,v end
+                end
+            end
+        elseif a.kind=='move' then
+            local there=risk(a)
+            local gain=util.between(u,h.scoutGoal)-util.between(a,h.scoutGoal)
+            local recent=h.visits[util.cell(a.x,a.y)]
+            if here>0 and there<here-.3 then
+                local v=135+math.min(20,(here-there)*3)+math.min(6,gain)*.15
+                if not rank or v>rank then move,rank=a,v end
+            elseif here==0 and there==0 and (gain>.25 or unsafePath) then
+                local v=74+math.min(12,gain)-(recent and s.frame-recent<180 and 7 or 0)
+                if not rank or v>rank then move,rank=a,v end
+            end
+        end
+    end
+    if attack and (not rank or shot>rank) then
+        -- Bite persistence: a dog's kill completes in frames, but the
+        -- attack order expires in the sim and re-issuing against the same
+        -- target is what actually finishes the bite. Treating the repeat
+        -- like tank fire discipline (withhold for 110 frames) let picketed
+        -- engineers walk out of the bite radius alive.
+        if h.target~=attack.target or age>(bite and 26 or 110) then return attack,shot end
+    elseif move and (not h.dst or util.between(u,h.dst)<2 or s.frame-h.moved>44 or age>96 or risk(h.dst)>risk(move)+.3) then
+        return move,rank
+    end
+end
+
+-- ------------------------------------------------ hull-lock firing windows
+--
+-- Retail verification (ini/rulesmd.ini): the German tank destroyer [TNKD]
+-- mounts SABOT (Damage=150, ROF=70, Range=5, Warhead=UltraAP) with
+-- Turret=no, Speed=5, ROT=5, Crusher=yes. UltraAP Verses are 2% vs all
+-- infantry armor and 2% vs wood/steel/concrete — it CANNOT meaningfully
+-- hurt rifles, dogs or static defenses — but 100% vs light/heavy armor,
+-- which is why two shells kill a 300 hp grizzly while a grizzly needs
+-- seven 65-damage shells back (400 hp). Turret=no is the exploitable
+-- fact: a tank destroyer cannot fire while moving, and once it stops it
+-- must rotate the whole hull (ROT 5 = slow) toward any attacker outside
+-- its facing. Every motion frame is therefore a firing window.
+--
+-- The window prediction below is strictly observational: contacts carry
+-- positions only while visible, and per-step aliases die with the
+-- contact. We track each alias's current-vs-previous position across
+-- steps; displacement within the last observation marks the unit moving
+-- (firing window OPEN), no displacement means stationary/turning (able
+-- to fire — hull LOCKED). Nothing is assumed about enemies we cannot
+-- currently see, and a lost alias is forgotten rather than predicted.
+--
+-- Doctrine produced from those facts (replacing the unconditional
+-- armorSpec flee rule that ran from every TNKD):
+--  * never charge or stand-trade with a locked hull unsupported — 1v1
+--    it out-trades us three times over;
+--  * a MOVING hull is a zero-threat target: punish the window — engage
+--    it directly, or close on it laterally (off its crush line, since
+--    Crusher=yes) when outside our envelope;
+--  * a locked hull is contained at seesaw range: close enough that its
+--    advance re-opens the window, far enough that we don't eat sabot;
+--  * while hull pressure exists, shells that can't safely go to the
+--    hull go to its local screen instead — escort infantry, dogs and
+--    statics — because the UltraAP answer to infantry/statics is 2%:
+--    stripping the screen is what the tank can do that the hull cannot.
+
+-- Enemy types with Turret=no in retail rules (hull-locked main gun).
+-- TTNK is deliberately absent: the tesla tank has Turret=yes and turns
+-- independently of movement, so the old armor-spec rules still apply.
+local TURRETLESS = { TNKD = true, HOWI = true, HWTZ = true }
+
+-- Cross-step motion memory keyed by enemy alias. Module-local: mem/state
+-- belong to lib.state's owners, and the data is only meaningful inside
+-- tactical combat evaluation. Entries die with their alias or when the
+-- contact leaves vision for a long stretch (never predict the unseen).
+local hullTrack = {}
+
+local function hullMotionScan(s)
+    local seen = {}
+    for _, e in ipairs(s.contacts) do
+        if e.category == "vehicle" and TURRETLESS[e.type] then
+            local tr = hullTrack[e.id]
+            if not tr then
+                tr = { x = e.x, y = e.y, px = e.x, py = e.y, frame = -1000 }
+                hullTrack[e.id] = tr
+            end
+            if tr.frame ~= s.frame then
+                if e.x ~= tr.x or e.y ~= tr.y then
+                    tr.px, tr.py = tr.x, tr.y
+                    tr.x, tr.y = e.x, e.y
+                    tr.movedAt = s.frame
+                end
+                tr.frame = s.frame
+            end
+            seen[e.id] = true
+        end
+    end
+    -- Forget aliases that left vision. Fog kills prediction by design:
+    -- where the hull went and whether it still moves is unknown.
+    for id, tr in pairs(hullTrack) do
+        if not seen[id] and s.frame - tr.frame > 60 then hullTrack[id] = nil end
+    end
+end
+
+-- Per-unit picture of hull-locked enemies near this unit. Moving hulls
+-- are window-open prey; locked hulls within their weapon envelope are
+-- the death zone everything else orbits.
+local function hullPicture(u, s)
+    hullMotionScan(s)
+    local movingHull, lockedHull, hullThreats, lockedNear = {}, {}, 0, 0
+    for _, e in ipairs(s.contacts) do
+        if e.category == "vehicle" and TURRETLESS[e.type] then
+            local d = util.between(u, e)
+            if d <= 18 then
+                local tr = hullTrack[e.id]
+                local moving = tr and tr.movedAt and s.frame - tr.movedAt <= 30
+                local row = { e = e, d = d, moving = moving }
+                if moving then
+                    row.fwx = e.x - tr.px
+                    row.fwy = e.y - tr.py
+                    if row.fwx * row.fwx + row.fwy * row.fwy < 0.25 then
+                        row.fwx, row.fwy = 0, 0 -- displacement noise; treat as bearing unknown
+                    else
+                        row.fwx, row.fwy = util.direction(row.fwx, row.fwy)
+                    end
+                    movingHull[#movingHull + 1] = row
+                else
+                    lockedHull[#lockedHull + 1] = row
+                    -- only LOCKED hulls are threats: a hull in motion cannot
+                    -- fire, so it never figures into the support math.
+                    if d <= 8 then lockedNear = lockedNear + 1 end
+                end
+                if d <= 8 then hullThreats = hullThreats + 1 end
+            end
+        end
+    end
+    return {
+        moving = movingHull, locked = lockedHull,
+        threats = hullThreats, lockedNear = lockedNear,
+        pressure = hullThreats > 0,
+    }
+end
+
 function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
     local h = s.mem.units[u.id]
     if not h then return end
@@ -208,36 +333,11 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
     local orders = s.orders[u.id]
     if not orders or age < 12 then return end
 
-    if h.scoutFrame==s.frame then
-        local best,score,intercept
-        for _,a in ipairs(orders) do
-            if a.kind=='attack' then
-                local e=s.enemy[a.target]
-                if e and K.engineers[e.type] and
-                    (util.between(u,e)<9 or util.between(e,s.mem.home)<16) then intercept=a end
-                if e and K.targetClass(e)=='inf' and util.between(u,e)<8 then
-                    for _,eng in ipairs(s.units) do
-                        if s.engineers[eng.id] and util.between(eng,e)<9 then intercept=intercept or a break end
-                    end
-                end
-            elseif a.kind=='move' then
-                local v=util.between(u,h.scoutGoal)-util.dist(a.x,a.y,h.scoutGoal.x,h.scoutGoal.y)
-                local visited=h.visits[util.cell(a.x,a.y)]
-                if visited and s.frame-visited<180 then v=v-5 end
-                if not score or v>score then best,score=a,v end
-            end
-        end
-        if intercept then
-            if h.target~=intercept.target or age>100 then return intercept,145 end
-        elseif best and (not h.dst or util.between(u,h.dst)<2 or s.frame-h.moved>44 or age>96) then
-            return best,136
-        end
-        return
-    end
-
     -- special modules first
     if s.engineers[u.id] then return lift.walk(u,s,h) end
     if s.medics[u.id] then return repairAI(u, s, plan, orders, h, fam) end
+    if u.type=='FV' and s.patrolReserved[u.id] and u.id~=s.gunCar then return end
+    if h.scoutFrame==s.frame then return patrol(u,s,h,orders,age) end
 
     local info = (u.id==s.gunCar and s.gunProfile) or K.units[u.type]
     if not info then
@@ -298,7 +398,7 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                     -- walked the ore line for 2500 frames picking miners).
                     -- Infantry is classified by weapon below.
                     local harmless = false
-                    if e.category == "infantry" and einfo then
+                    if K.targetClass(e) == 'inf' and einfo then
                         local vsArm = (einfo.vs and einfo.vs.arm) or 0
                         if vsArm < 2 and einfo.crushable ~= false then
                             -- harmless rifles: crush material, not a threat
@@ -317,7 +417,7 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
             -- fast. Use a wider capture radius for them.
             if not threat then
                 for _, e in ipairs(s.contacts) do
-                    if e.category == "vehicle" or e.category == "aircraft" then
+                    if e.category == "vehicle" or K.targetClass(e)=='air' then
                         local d2 = util.dist2(u.x, u.y, e.x, e.y)
                         if d2 < 225 and (not threat or d2 < td2) then threat, td2 = e, d2 end
                     end
@@ -350,7 +450,7 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                 -- may just be passing. b27 showed the failure of the wider
                 -- net: patrols anywhere near the ore kept miners fleeing
                 -- forever, a deadlock as fatal as dying.
-                local trigger = threat.category == "infantry" and 100 or 150
+                local trigger = K.targetClass(threat)=='inf' and 100 or 150
                 if td2 <= trigger then
                     -- Escape TOWARD safety, not merely away from the threat:
                     -- pure away-from-threat vectors pushed miners across the
@@ -384,12 +484,21 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
 
     -- ---- local situation (squared distances; sqrt only where needed)
     local nearest2, danger, closest, nearby = 1000 * 1000, 0, nil, {}
+    local myRange=info.range or 5
+    local range2,pursuit2=myRange*myRange,(myRange+2.5)^2
+    local targetInRange,pursuit=false,nil
     local localTanks = 0
     for _, t in ipairs(s.tanks) do
         if t.id ~= u.id and util.dist2(t.x, t.y, u.x, u.y) < 81 then localTanks = localTanks + 1 end
     end
     for _, e in ipairs(s.contacts) do
         local d2 = util.dist2(u.x, u.y, e.x, e.y)
+        -- Firing and pursuit use the same weapon envelope for every move
+        -- candidate. Miners are targets, but never part of the danger list.
+        if d2<=pursuit2 and K.effect(info,e)>0 then
+            if d2<=range2 then targetInRange=true
+            elseif (K.units[e.type] or {}).role=='miner' then pursuit,pursuit2=e,d2 end
+        end
         if d2 < 121 then
             local einfo = K.units[e.type]
             local isMiner = einfo and einfo.role == "miner"
@@ -424,7 +533,6 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
     -- back — a 3x losing trade even at even numbers. They are slow (5) and
     -- can't hurt infantry/buildings, so evasion is free: pull out of their
     -- 5-cell range and let statics/infantry/their own impotence do the work.
-    local myRange = (info.range or 5)
     local outranged, armorSpecNear = 0, 0
     -- Powered base defenses are lethal ground for raiders (b50 autopsy):
     -- ATESLA range 8 vs the grizzly's 5 — two tanks sat at the enemy
@@ -458,6 +566,29 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
             if util.between(u, e) <= 8 then armorSpecNear = armorSpecNear + 1 end
         end
     end
+    -- Hull-lock picture: turretless armor specialists (TNKD) whose firing
+    -- window is predicted from observed motion. Computed for combat
+    -- vehicles only; infantry/dogs run their own crush/static logic and
+    -- UltraAP cannot hurt them anyway (2%).
+    local hull = armor and hullPicture(u, s)
+        or { moving = {}, locked = {}, threats = 0, lockedNear = 0, pressure = false }
+    -- Motion-aware threat accounting (replaces unconditional TNKD flight):
+    -- a hull-locked specialist IN MOTION cannot fire at all, so it is prey,
+    -- not threat. Locked hulls and turreted specialists still count. This
+    -- is the difference between exploiting the window and running from a
+    -- target that is currently incapable of shooting back.
+    local hullThreats = hull.threats
+    local function movingHullCount()
+        local n = 0
+        for _, row in ipairs(hull.moving) do
+            if row.d <= 8 then n = n + 1 end
+        end
+        return n
+    end
+    if armor and hullThreats > 0 then
+        armorSpecNear = armorSpecNear - movingHullCount()
+        if armorSpecNear < 0 then armorSpecNear = 0 end
+    end
     -- Wound discipline: raiders are irreplaceable assets (a replacement
     -- tank is 7 minutes of miner income). A vehicle at 40% health does NOT
     -- repair itself — the damage is permanent, and every further hit is
@@ -487,16 +618,34 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
     -- (GGI missiles, flak) fight; small-arms infantry near enemy armor
     -- scatter and let buildings/GGI do the work. TNKDs can't hurt buildings
     -- at all (2%), so standing off costs nothing.
-    local smallArms = info.infantry and (info.vs and (info.vs.arm or 0) < 2)
+    local smallArms = info.infantry and role~='aircraft' and (info.vs and (info.vs.arm or 0) < 2)
     local armorNear = 0
+    local airDanger
     if smallArms then
         for _, e in ipairs(nearby) do
-            if e.category == "vehicle" and util.between(u, e) <= 7 then
+            if K.targetClass(e)=='air' and (info.vs.air or 0)==0 and util.between(u,e)<=8 then
+                airDanger=e
+            elseif K.targetClass(e)=='arm' and util.between(u, e) <= 7 then
                 armorNear = armorNear + 1
             end
         end
     end
     local infFlee = smallArms and armorNear >= 1
+    local cover=s.mem.home
+    if airDanger then
+        local cd=math.huge
+        for _,v in ipairs(s.units) do
+            local vi=K.units[v.type]
+            if vi and (vi.vs.air or 0)>0 and not s.medics[v.id] and v.id~=s.gunCar and not s.patrolReserved[v.id] then
+                local d=util.between(u,v)
+                if d<cd then cover,cd=v,d end
+            end
+        end
+        for _,b in ipairs(s.buildings) do
+            local bi=K.bldgs[b.type]
+            if bi and bi.vs and bi.vs.air and util.between(u,b)<cd then cover,cd=b,util.between(u,b) end
+        end
+    end
 
     -- squad-level fight-or-flee: use the per-step cached squad verdict when
     -- available (main.lua computes it once); fall back to a fresh evaluation
@@ -509,7 +658,7 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
             if fight == false then squadFlee = true end
         end
     end
-    local escape = wounded or isolated or squadFlee or kited or outgunned or infFlee
+    local escape = wounded or isolated or squadFlee or kited or outgunned or infFlee or airDanger
 
     local view = { closest = closest, range = nearest, tanks = localTanks, escape = escape }
     local gx, gy = roleGoal(u, s, plan, h, view, fam, sqInfo)
@@ -520,7 +669,27 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
     local inMotion = h.dst and (h.dst.x ~= u.x or h.dst.y ~= u.y)
         and age < 68 and s.frame - h.moved < 24
     local ongoing = h.target and s.enemy[h.target]
+    local guard=sqInfo and sqInfo.stance=='defense' and sqInfo.squad
+    local intruder=guard and guard.target
+    local recall=guard and h.dst and util.dist(h.dst.x,h.dst.y,gx,gy)>progress+1
+    local pursueDistance=pursuit and not escape and not dog and not guard and math.sqrt(pursuit2)
+    -- Fire-cycle commitment does not apply to hull-locked targets when we
+    -- lack the numbers to trade: riding a charge INTO the sabot envelope
+    -- for 135 frames because the attack order was legal when issued is the
+    -- same suicide with extra steps. Supported fights keep the focus-fire
+    -- benefit of the commitment.
+    local ongoingMoving = false
+    if armor and ongoing then
+        for _, row in ipairs(hull.moving) do
+            if row.e == ongoing then ongoingMoving = true break end
+        end
+    end
+    local hullCommitted = armor and ongoing and TURRETLESS[ongoing.type]
+        and ongoing.category == "vehicle" and not ongoingMoving
+        and localTanks + 1 < math.max(1, hull.lockedNear) * 2
+        and (ongoing.health or 100) > 16
     local keepShot = ongoing and util.between(u, ongoing) < (dog and 2.5 or 6.3) and age < 135
+    if hullCommitted then keepShot = false end
 
     -- ---- crush interception: rolling over infantry is free and instant,
     -- while shooting them costs 8+ AP rounds each (AP vs none armor = 25%).
@@ -540,27 +709,12 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
     -- already within 2.5 cells is one hop from dead. Nothing may move
     -- the tank while a hittable target sits inside weapon range —
     -- fire that actually lands beats crush that never connects.
-    local fireTargetNear = false
-    if armor and not escape then
-        for _, e in ipairs(s.contacts) do
-            if e.category ~= "building" then
-                local eff = 1
-                if e.category == "infantry" then eff = info.vs and info.vs.inf or 1
-                elseif e.category == "vehicle" then eff = info.vs and info.vs.arm or 1
-                elseif e.category == "aircraft" then eff = info.vs and info.vs.air or 0 end
-                if eff > 0 and util.between(u, e) <= (info.range or 5) then
-                    fireTargetNear = true
-                    break
-                end
-            end
-        end
-    end
-    if armor and not escape and not fireTargetNear and age >= 30 and nearest <= 2.5 then
+    if armor and not escape and not targetInRange and age >= 30 and nearest <= 2.5 then
         local crush, crushRank
         for _, a in ipairs(orders) do
             if a.kind == "move" and a.x then
                 for _, e in ipairs(s.contacts) do
-                    if e.category == "infantry" then
+                    if K.targetClass(e)=='inf' then
                         local einfo = K.units[e.type]
                         if not (einfo and einfo.crushable == false)
                             and util.dist(a.x, a.y, e.x, e.y) < 1.5 then
@@ -589,7 +743,7 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
             -- by anything but the missile — both demand the deployed form.
             -- Flying infantry (JUMPJET) reports as infantry, hence type
             -- checks alongside the category.
-            local airborne = e.category == "aircraft" or e.type == "JUMPJET" or e.type == "COSMO"
+            local airborne = K.targetClass(e)=='air'
             if e.category == "vehicle" or e.category == "building" or airborne then
                 if util.between(u, e) <= 9 then
                     deployNow = true
@@ -630,12 +784,38 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                 -- effectiveness: don't shoot what we can't hurt
                 local eff=K.effect(info,e)
                 if eff==0 then usable=false end
+                if binfo and binfo.kind=='dock' and K.targetClass(u)~='air' and u.category~='naval' and d>myRange then usable=false end
+                if guard and d>(info.range or 5)+1 and e~=intruder then usable=false end
+                if airDanger and K.engineers[e.type] and d>(info.range or 4) then usable=false end
+                -- Hull-lock engagement gate (armor only): a LOCKED turretless
+                -- hull out-trades us three times over wherever it can turn to
+                -- bear. Charging or stand-trading it unsupported is the
+                -- unconditional suicide this doctrine replaces — inside the
+                -- sabot envelope AND outside it alike, since an attack order
+                -- at long range is just a charge that hasn't closed yet. The
+                -- attack is legal only when the window is open (it moves),
+                -- the kill is one shell away, or numbers make the trade
+                -- cheap. Otherwise the shells go to the screen and the tank
+                -- goes lateral or holds the seesaw.
+                local eMovingHull, eLockedHull = false, false
+                if armor and TURRETLESS[e.type] and e.category == "vehicle" then
+                    for _, row in ipairs(hull.moving) do
+                        if row.e == e then eMovingHull = true break end
+                    end
+                    if not eMovingHull then eLockedHull = true end
+                    if eLockedHull and d <= 9 then
+                        local supported = localTanks + 1 >= math.max(1, hull.lockedNear) * 2
+                        local finishing = (e.health or 100) <= 16
+                        if not supported and not finishing then usable = false end
+                    end
+                end
                 if usable then
                     -- Attack scoring: the candidate already implies the unit
                     -- can shoot this target; prefer close, wounded, in-foothold
                     -- enemies, but never score so low that a legitimate target
                     -- in range loses to a marginal reposition move.
                     local rank = 73 + (eff-1)*5 + (100 - (e.health or 100)) * 0.24 - d * 1.2
+                    if e==intruder then rank=rank+32 end
                     if d <= (info.range or 5) then rank = rank + 10 end -- in-range bonus
                     -- focus-fire: prefer squad-committed or weakest-in-range targets
                     if focusAlloc then
@@ -673,6 +853,35 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                             if kv then rank = rank + math.min(16, kv * 0.5) end
                             if binfo.kind == "defense" then rank = rank + 10 end
                         end
+                        -- Hull-lock target triage (armor only, observational
+                        -- motion only): a moving turretless hull cannot fire
+                        -- — the window is open and punishing it is free damage
+                        -- on a target that normally wins every trade. A locked
+                        -- one is a poisoned target for a tank of equal weight:
+                        -- shells are better spent stripping its local screen
+                        -- (escort infantry, dogs, statics), which UltraAP's
+                        -- 2% cannot answer, than feeding shells into a hull
+                        -- that is already aimed in.
+                        if eMovingHull then
+                            rank = rank + 30
+                        elseif eLockedHull then
+                            rank = rank - 24
+                        end
+                        if hull.pressure and not TURRETLESS[e.type] then
+                            -- screen-strip: while hull pressure exists prefer
+                            -- targets the hull itself cannot hurt (infantry
+                            -- screen, dogs, static defenses — all 2% to
+                            -- UltraAP). The screen is what lets the hull
+                            -- advance; the hull cannot protect it.
+                            if e.category == "infantry" or e.category == "building" then
+                                rank = rank + 20
+                                if einfo and einfo.crushable == false and einfo.role == "flanker" then
+                                    rank = rank + 4 -- dogs/brutes: uncrushable escort, pure shell work
+                                end
+                            elseif e.category == "vehicle" and not TURRETLESS[e.type] then
+                                rank = rank + 10 -- turreted escorts shoot back but at least trade even
+                            end
+                        end
                         -- Miner harassment is THE allied win condition in
                         -- human meta ("driving 15 grizzlies into the enemy
                         -- ore field is one of the surest ways to win"; kill
@@ -686,7 +895,7 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                         if e.category == "building" then rank=rank+(K.killValue[e.type] or 10)*0.65 end
                         if u.type == 'JUMPJET' and einfo and (einfo.vs.air or 0)>0 then rank=rank+18 end
                     elseif flak then
-                        rank = rank + (e.category == "aircraft" and 29 or e.category == "infantry" and 18 or -26)
+                        rank = rank + (K.targetClass(e)=='air' and 29 or e.category == "infantry" and 18 or -26)
                     elseif role == "artillery" then
                         -- artillery loves buildings, hates mobile things close by
                         rank = rank + (e.category == "building" and 26 or -20)
@@ -696,6 +905,10 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                         end
                     end
                     -- Intercept capture attempts before they reach our yard.
+                    if e.category=='building' and s.mem.poweredDefenses>=2 and s.mem.powerPlants<=3 then
+                        if binfo and binfo.kind=='power' then rank=rank+27
+                        elseif binfo and binfo.powered and binfo.kind=='defense' then rank=rank-8 end
+                    end
                     if K.engineers[e.type]
                         and s.mem.home and util.between(e,s.mem.home) < 20 then rank=rank+55 end
                     if ongoing and e.id == ongoing.id and age < 135 then rank = rank + 14 end
@@ -703,7 +916,7 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                     if not shot or rank > shot then attack, shot = a, rank end
                 end
             end
-        elseif a.kind == movement and a.x then
+        elseif (a.kind == movement or guard and a.kind=='move') and a.x then
             -- Free-fire discipline: units auto-acquire and shoot targets in
             -- weapon range WITHOUT orders. Every move command resets the
             -- scan cycle — b42's raid tanks danced move/attack for 900
@@ -712,17 +925,24 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
             -- movement is violence against our own DPS: hold position and
             -- let the auto-scan do its work. (Attack orders are still
             -- issued above — they focus fire; movement is what starves it.)
-            local targetInRange = false
-            if not escape and not dog then
-                for _, e in ipairs(nearby) do
-                    local eff=K.effect(info,e)
-                    if eff > 0 and util.between(u, e) <= (info.range or 5) then
-                        targetInRange = true
+            -- Hull-lock exception: when the only thing inside the envelope
+            -- is a LOCKED turretless hull, "hold position and let auto-scan
+            -- work" is the losing stand-trade the doctrine forbids — the
+            -- seesaw/lateral reposition outranks free-fire there. Screen
+            -- targets in range (infantry, statics, escorts) still pin the
+            -- tank exactly as before: those are the profitable shells.
+            local pinnedByScreen = targetInRange
+            if armor and pinnedByScreen and hull.pressure then
+                pinnedByScreen = false
+                for _, e in ipairs(s.contacts) do
+                    if not (e.category == "vehicle" and TURRETLESS[e.type])
+                        and util.dist2(u.x, u.y, e.x, e.y) <= range2 and K.effect(info, e) > 0 then
+                        pinnedByScreen = true
                         break
                     end
                 end
             end
-            if escape or (not inMotion and not keepShot and age >= 24 and not targetInRange) then
+            if escape or ((dog or not pinnedByScreen) and (recall or not inMotion and not keepShot and age>=24)) then
                 local x, y = a.x, a.y
                 local gain = progress - util.dist(x, y, gx, gy)
                 -- Pursuit discipline: an unarmed or hittable enemy just
@@ -732,19 +952,9 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                 -- targets we can actually hurt, and never at the cost of
                 -- walking into the defensive envelope (that's the kiting
                 -- trap the outranged rule already guards).
-                if not escape and not dog then
-                    for _, e in ipairs(nearby) do
-                        local einfo2 = K.units[e.type]
-                        if einfo2 and einfo2.role == "miner" then
-                            local d = util.between(u, e)
-                            if d <= (info.range or 5) + 2.5 then
-                                local closing = d - util.dist(x, y, e.x, e.y)
-                                if closing > 0.5 then
-                                    gain = gain + closing * 3
-                                end
-                            end
-                        end
-                    end
+                if pursueDistance then
+                    local closing=pursueDistance-util.between(a,pursuit)
+                    if closing>.5 then gain=gain+closing*3 end
                 end
                 -- Arrival discipline: near the goal a unit should HOLD, not
                 -- jitter. One-cell shuffles (gain<=1.5) cost an order slot,
@@ -752,16 +962,54 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                 -- visits penalty (observed: units oscillating 1-2 cells for
                 -- thousands of frames around the staging area).
                 local trivial = not escape and gain <= 1.5 and progress < 7
+                -- Hull-geometry exemption: when a LOCKED hull's sabot
+                -- envelope covers the tank, any reposition that leaves that
+                -- envelope is a dodge, not jitter — the seesaw/lateral dance
+                -- is small moves by design and must survive the anti-jitter
+                -- rule. Same for the lateral window-exploit step onto a
+                -- moving hull's flank.
+                if trivial and armor and hull.pressure then
+                    for _, row in ipairs(hull.locked) do
+                        if row.d <= 5.6 and util.dist(x, y, row.e.x, row.e.y) > 5.6 then
+                            trivial = false
+                            break
+                        end
+                    end
+                    if trivial then
+                        for _, row in ipairs(hull.moving) do
+                            if (row.fwx ~= 0 or row.fwy ~= 0) and row.d <= myRange + 2 then
+                                local relx, rely = x - row.e.x, y - row.e.y
+                                local n = math.sqrt(relx * relx + rely * rely)
+                                if n > 0.01 then
+                                    local front = (relx / n) * row.fwx + (rely / n) * row.fwy
+                                    if front <= 0.25 then trivial = false break end
+                                end
+                            end
+                        end
+                    end
+                end
                 -- Destination hysteresis: re-issuing attack_move resets the
                 -- unit's pathing and scan cycle. If the candidate lands near
                 -- the currently ordered destination and the previous order
                 -- is still fresh, it is the same order with extra steps —
-                -- refuse it outright.
+                -- refuse it outright. The hull dodge exception applies here
+                -- too only when the current destination itself sits inside
+                -- the envelope (the old order was aimed wrong).
                 if not escape and h.dst and age < 96
                     and util.dist(x, y, h.dst.x, h.dst.y) < 3 then
                     trivial = true
+                    if armor and hull.pressure then
+                        for _, row in ipairs(hull.locked) do
+                            if util.dist(x, y, row.e.x, row.e.y) > 5.6
+                                and util.dist(h.dst.x, h.dst.y, row.e.x, row.e.y) <= 5.6 then
+                                trivial = false
+                                break
+                            end
+                        end
+                    end
                 end
                 local rank = 34 + gain * 4.8 + math.min(18, age * 0.12)
+                if guard and gain>1.5 then rank=rank+20 end
                 if trivial then rank = -100 end
                 local visited = h.visits[util.cell(x, y)]
                 if visited and s.frame - visited < 155 then rank = rank - 21 end
@@ -770,6 +1018,11 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                     for _, e in ipairs(nearby) do away = math.min(away, util.dist(x, y, e.x, e.y)) end
                     rank = 64 + (away - nearest) * 13 + math.min(12, age * 0.1)
                     if away <= nearest + 0.5 then rank = rank - 45 end
+                    if airDanger then
+                        -- A second engineer or rifle nearby isn't cover. Run
+                        -- toward a friendly AA weapon instead of kiting out.
+                        rank=75+(util.between(a,airDanger)-util.between(u,airDanger))*7+(util.between(u,cover)-util.between(a,cover))*8
+                    end
                     if plan.cannon and away > nearest then
                         rank = rank + math.min(15, math.max(0, util.between(u, plan.cannon) - util.dist(x, y, plan.cannon.x, plan.cannon.y)) * 3)
                     end
@@ -786,10 +1039,71 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                     rank = rank + 15 - math.abs(d - 4) * 6
                     if d < 2 then rank = rank - 24 end
                 end
+                -- Hull-lock movement geometry (armor only): positions are
+                -- judged against the firing-window prediction, not the mere
+                -- presence of a TNKD.
+                --
+                --  * LOCKED hulls: the sabot envelope is a death zone for
+                --    an unsupported tank. Candidates are pushed to the
+                --    seesaw band — just outside range 5, close enough that
+                --    the hull's advance re-opens the window. Containment,
+                --    not flight: the tank stays in the fight.
+                --  * MOVING hulls: cannot fire. Candidates that close the
+                --    distance pay, but ONLY laterally — off the hull's
+                --    motion line. Straight down the bearing is the crush
+                --    line (Crusher=yes) and the shortest turn to a firing
+                --    solution, so positions ahead of the hull are poisoned.
+                --  * Lateral exploitation is conditional on safety: any of
+                --    it is suppressed while other (turreted/infantry/static)
+                --    threats already force a general escape — geometry
+                --    never outranks survival.
+                if armor and (hull.pressure or #hull.moving > 0 or #hull.locked > 0) then
+                    -- Unsupported inside a locked hull's sabot envelope:
+                    -- every cell of distance regained toward the seesaw band
+                    -- is hull rotation time it must spend before firing.
+                    -- Capped at the band edge — this is a dodge to seesaw
+                    -- range, NOT a rout: the tank stays close enough to
+                    -- punish the hull the moment it moves.
+                    local unsupported = localTanks + 1 < math.max(1, hull.lockedNear) * 2
+                    for _, row in ipairs(hull.locked) do
+                        local cd = util.dist(x, y, row.e.x, row.e.y)
+                        if cd <= 5.6 then
+                            -- inside the sabot envelope of an aimed hull
+                            rank = rank - (hull.threats >= 1 and 26 or 10)
+                        elseif cd <= 8.5 then
+                            rank = rank + 13 -- seesaw band: window re-opens if it advances
+                        end
+                        if unsupported and row.d <= 5.6 and cd > row.d then
+                            rank = rank + (math.min(cd, 8.5) - row.d) * 8
+                        end
+                    end
+                    for _, row in ipairs(hull.moving) do
+                        local cd = util.dist(x, y, row.e.x, row.e.y)
+                        local relx, rely = x - row.e.x, y - row.e.y
+                        local n = math.sqrt(relx * relx + rely * rely)
+                        if n > 0.01 and (row.fwx ~= 0 or row.fwy ~= 0) then
+                            local front = (relx / n) * row.fwx + (rely / n) * row.fwy
+                            if front > 0.55 and cd < 4.5 then
+                                -- crush line: ahead of a moving crusher
+                                rank = rank - 30
+                            elseif front <= 0.25 and cd <= myRange + 0.8 and cd >= 2 then
+                                -- lateral window exploit: inside our envelope,
+                                -- off the motion line — it cannot fire and
+                                -- the slow hull must rotate before it can
+                                rank = rank + 20
+                            elseif front <= 0.25 and cd < row.d then
+                                rank = rank + 12 -- lateral approach outside envelope: close the window
+                            end
+                        elseif cd < row.d and cd <= myRange + 1.5 then
+                            rank = rank + 8 -- bearing unknown: closing a moving hull still pays
+                        end
+                        if cd < 1.6 then rank = rank - 18 end -- hugging a crusher is never a plan
+                    end
+                end
                 -- crushing is free: stepping onto crushable infantry pays
                 if info.crusher then
                     for _, e in ipairs(nearby) do
-                        if e.category == "infantry" then
+                        if K.targetClass(e)=='inf' then
                             local einfo = K.units[e.type]
                             if not (einfo and einfo.crushable == false) then
                                 if util.dist(x, y, e.x, e.y) < 1.5 then rank = rank + 16 end
@@ -805,7 +1119,7 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
             end
         end
     end
-    if attack and shot > 58 and (not step or shot >= step) then
+    if attack and shot > 58 and not hullCommitted and (not step or shot >= step) then
         if attack.target == h.target and age < 135 then return end
         return attack, shot
     end

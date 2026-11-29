@@ -9,6 +9,7 @@
 local util = require("lib.util")
 local K = require("lib.knowledge")
 local state = require("lib.state")
+local regions=require('lib.regions')
 local macro = require("lib.macro")
 local ops = require("lib.ops")
 local sq = require("lib.squad")
@@ -18,12 +19,18 @@ local mem = state.newMemory()
 local objectives = require('lib.objectives')
 local lift = require('tac.engineer_lift')
 local gunners = require('tac.gunners')
+local backdoor = require('tac.backdoor_watch')
+local naval = require('tac.naval')
+local cashout = require('tac.miner_cashout')
 
 return function(api)
     -- Late-game orders persist in the sim. At four-frame observation rates
     -- rescoring unchanged paths burns the match-wide instruction allowance.
     local now = api.frame()
-    local cadence=now>15000 and 40 or now>5000 and 24 or 0
+    -- After a normal game's worth of scouting/tech, allow the attack and
+    -- harvest missions to run. The worker's instruction budget is per match,
+    -- even in a 60-minute round. Keep macro/defense active at every wakeup.
+    local cadence=now>36000 and 256 or now>18000 and 96 or now>15000 and 40 or now>5000 and 24 or 8
     if mem.lastDecision and now-mem.lastDecision < cadence then return nil end
     mem.lastDecision = now
     local s = state.fold(api, mem)
@@ -34,10 +41,12 @@ return function(api)
     local fam = mem.faction
 
     ops.update(s, mem)
+    regions.observe(s,mem)
     lift.prepare(s,mem,fam)
     gunners.prepare(s,mem)
     local plan = macro.plan(s, api, mem, fam)
     if not plan then return nil end
+    naval.prepare(s,mem,plan)
     objectives.scouts(s,mem,fam,api)
 
     -- squads influence unit stances; absent on small armies
@@ -75,45 +84,49 @@ return function(api)
     end
 
     -- ---- collect bids: {action, priority} sorted at the end
-    local bids = {}
+    -- Visible backdoor play: ingress picket and saboteur intercept, using
+    -- existing units and this step's legal action offers only.
+    local bids={}
+    for _, b in ipairs(backdoor.plan(s, mem, fam) or {}) do
+        bids[#bids + 1] = b
+    end
 
     -- macro plan's build/production pick
     if plan.build then
         bids[#bids + 1] = { action = plan.build, priority = plan.priority }
     end
 
-    -- ---- treasury triage: construction serialization.
-    --
-    -- Failure mode observed vs brutal (b60, the hold/resume oscillation):
-    -- a building under construction drains ~1.4 credits/frame — more than
-    -- total income at low miner counts — while unit production drains
-    -- 0.63+ on top. Running both simultaneously means BOTH auto-pause
-    -- from starvation, the hold/resume logic flaps between them, and
-    -- nothing finishes for thousands of frames. Human players know this
-    -- instinctively: you don't build a tank while the war factory is
-    -- going up. Doctrine:
-    --   1. While any building is under construction and the treasury is
-    --      not rich, ALL non-miner unit production holds. The building
-    --      gets every credit of income and finishes fast.
-    --   2. Buildings are never held for poverty — holding the building
-    --      to feed units just recreates the dual-starvation (the units
-    --      then drain the treasury the building needed).
-    --   3. Units resume only when no building is under construction or
-    --      the treasury is genuinely rich.
-    --   4. Inversion: during a real invasion the priorities flip — hold
-    --      the building, finish the defense units.
+    -- Production control: bid from the observed queues; remember only the
+    -- commands that arbitration actually emits.
     if not mem.holdCtl then mem.holdCtl = {} end
     local critCash = 420
     local savingsActive = (plan.savingGoal or 0) > 0 and s.cash.credits < (plan.savingGoal or 0)
     local richCash = 1500
     local buildingBuilding, unitBuilding = nil, false
+    -- Measure an uninterrupted pause on the *observed lane head*. A change
+    -- of product, state or progress starts a new timer (including after a
+    -- rejected/stale order). Queued followers are not stalled heads.
+    local pauses = {}
     for _, p in ipairs(s.production) do
+        if p.state == 'paused' then
+            local old = mem.pauses and mem.pauses[p.category]
+            pauses[p.category] = old and old.type == p.type and old.progress == p.progress and old
+                or {type=p.type, progress=p.progress, since=s.frame}
+        end
         local isBldgRow = p.category == "building" or p.category == "defense"
         if isBldgRow and p.state == "building" then
             buildingBuilding = p
         elseif not isBldgRow and (p.state == "building" or p.state == "paused") then
             unitBuilding = true
         end
+    end
+    mem.pauses = pauses
+    local minerWaiting = (s.queued[fam.miner] or 0) > 0
+    local function neededAA(t)
+        return plan.airCoverNeeded and (t==fam.flak or t==fam.aaInf)
+    end
+    local function keepVehicle(t,progress)
+        return plan.agenda.protect[t]
     end
     -- Invasion inversion only: a genuine assault inside the perimeter
     -- makes defense units more urgent than the building. Peacetime
@@ -131,8 +144,6 @@ return function(api)
             if a.kind == "hold" and a.category == "building"
                 and a.type == buildingBuilding.type then
                 bids[#bids + 1] = { action = a, priority = 115 }
-                mem.holdCtl[a.type] = s.frame
-                util.log(api, "hold", a.type, "cash", s.cash.credits)
                 break
             end
         end
@@ -162,15 +173,13 @@ return function(api)
             local isBldgRow = p.category == "building" or p.category == "defense"
             if not isBldgRow and p.state == "building" and not heldTypes[p.type] then
                 local uinfo = K.units[p.type]
-                local exempt = uinfo and uinfo.role == "miner"
+                local exempt = uinfo and uinfo.role == "miner" or p.category == 'vehicle' and minerWaiting or neededAA(p.type) or keepVehicle(p.type,p.progress)
                 if not exempt then
                     for _, a in ipairs(api.actions("hold")) do
                         if a.kind == "hold" and a.category == p.category
                             and a.type == p.type then
                             bids[#bids + 1] = { action = a, priority = 114 }
-                            mem.holdCtl[a.type] = s.frame
                             heldTypes[p.type] = true
-                            util.log(api, "hold-save", a.type, "cash", s.cash.credits)
                             break
                         end
                     end
@@ -179,67 +188,19 @@ return function(api)
         end
     end
 
-    -- ---- poverty trap escape: cancel starved lane heads.
-    --
-    -- Death spiral signature (b13): a half-built tank auto-pauses from
-    -- starvation, keeps absorbing every drip of income at 0 net progress,
-    -- and cash can NEVER accumulate toward the recovery miner that would
-    -- fix the income problem. Income math: ~0.5 credits/frame/miner vs.
-    -- tank drain ~0.63/frame — one tank out-spends two miners.
-    -- Rule: when the vehicle lane head is starvation-paused at low
-    -- progress, and a recovery miner is warranted, cancel the head and
-    -- let the treasury fill. Sunk cost hurts; eternal starvation hurts
-    -- more. Above 65% progress the unit is almost done — let it finish.
-    if s.cash.credits < 1100 and fam then
-        local headType, headProgress, headIsMiner = nil, 0, false
-        local headCategory = "vehicle"
-        for _, p in ipairs(s.production) do
-            if p.category == "vehicle" and p.state == "paused" then
-                headType, headProgress = p.type, p.progress or 0
-                headIsMiner = K.units[p.type] and K.units[p.type].role == "miner"
-                break
-            end
-        end
-        -- Infantry lane symmetry (b68): a paused 3% dog corked the infantry
-        -- queue for 5000 frames — GGI counters could never even ENTER
-        -- production because the lane was occupied. The vehicle-only
-        -- version of this rule left half the treasury trapped.
-        if not headType then
-            for _, p in ipairs(s.production) do
-                if p.category == "infantry" and p.state == "paused" then
-                    headType, headProgress = p.type, p.progress or 0
-                    headCategory = "infantry"
-                    break
-                end
-            end
-        end
-        -- never cancel a MANUALLY held unit: the hold is the treasury
-        -- discipline working as designed, not starvation. b61 oscillation:
-        -- produce FV -> hold-save (savings) -> cancel-starved reads the
-        -- manual pause as starvation -> cancel -> reproduce, 4-frame cycle
-        -- that churned the vehicle lane so the recovery miner never even
-        -- entered the queue.
-        -- Manual-hold immunity EXPIRES (b68 treasury deadlock autopsy):
-        -- the hold was legitimate while construction/savings drained the
-        -- treasury, but once income is dead the cash can never reach the
-        -- resume threshold (1200) NOR the recovery-miner floor (1200) —
-        -- the only escape is liquidating the half-built unit for its
-        -- refund, and the permanent immunity blocked exactly that. After
-        -- 1000 frames a stale hold is indistinguishable from starvation.
-        if headType and mem.holdCtl and mem.holdCtl[headType]
-            and s.frame - mem.holdCtl[headType] < 1000 then
-            headType = nil
-        end
-        local minerCount = s.count[fam.miner] or 0
-        if headType and not headIsMiner and headProgress < 65
-            and minerCount < 4 and (s.count[fam.factory] or 0) > 0 then
-            for _, a in ipairs(api.actions("cancel")) do
-                if a.kind == "cancel" and a.type == headType and a.category == headCategory then
-                    bids[#bids + 1] = { action = a, priority = 124 }
-                    mem.holdCtl[headType] = nil
-                    util.log(api, "cancel-starved", headType, headProgress, "cash", s.cash.credits)
-                    break
-                end
+    -- Liquidate an inexpensive, stalled head to make room for recovery.
+    -- Keep miners, near-complete purchases, and recent intentional holds.
+    for _,a in ipairs(api.actions('cancel')) do
+        local row = pauses[a.category]
+        if row and row.type == a.type and (a.category=='vehicle' or a.category=='infantry') then
+            local held = mem.holdCtl[a.type]
+            local info = K.units[a.type]
+            local needIncome = (s.count[fam.miner] or 0)<4 or a.category=='vehicle' and minerWaiting
+            if needIncome and s.count[fam.factory] and not (info and info.role=='miner') and not neededAA(a.type) and not keepVehicle(a.type,row.progress)
+                and (row.progress or 0)<65 and (not held or s.frame-held>=1000)
+                and (s.cash.credits<1100 or s.frame-row.since>=1000)
+                and (not row.retry or s.frame>=row.retry) then
+                bids[#bids+1]={action=a, priority=124}
             end
         end
     end
@@ -304,48 +265,24 @@ return function(api)
             end
         end
     end
-    -- Resume anything we manually held once the treasury can feed it.
-    -- The correct bar is the macro savings goal: the savings gate already
-    -- stops units from eating below it, so cash accumulates toward it no
-    -- matter how busy the lanes are. Resuming below it just re-creates the
-    -- starvation ping-pong the hold was meant to end (observed b8: a held
-    -- power plant + continuous miner production parked cash at ~450
-    -- forever, resume never fired, no power -> slow everything -> dead).
-    -- Hysteresis discipline (b56 forfeit autopsy): the resume threshold
-    -- (savingGoal - 200) sat BELOW the savings-release line (savingGoal),
-    -- so in the 1800-2000 band a unit was hold-saved one step and resumed
-    -- the next — worse, when the hold and the resume landed in the SAME
-    -- step the platform rejected the decision as a duplicate actor and
-    -- the match was forfeited outright. Rules: never resume a type in the
-    -- same frame it was held, and never resume a non-miner unit while the
-    -- treasury is still below the savings goal — it would be re-held
-    -- immediately anyway.
+    -- Observe the head, not just holdCtl: engine auto-pauses and rejected
+    -- resume commands need another chance too. A miner queued behind a
+    -- paused hull can never finance that hull by itself.
     local resumeAt = math.max(700, (plan.savingGoal or 0) - 200)
-    if s.cash.credits >= richCash or s.cash.credits >= resumeAt then
-        for typeId, heldFrame in pairs(mem.holdCtl) do
-            if heldFrame ~= s.frame then
-                local uinfo = K.units[typeId]
-                local savingsBlocked = savingsActive and uinfo and uinfo.role ~= "miner"
-                -- serialization gate: units stay frozen while a building is
-                -- still under construction and the treasury is not rich —
-                -- resuming them mid-construction is exactly the dual-drain
-                -- oscillation this system exists to end (b60: radar held
-                -- and resumed across 5000 frames without completing).
-                local serializeBlocked = buildingBuilding and uinfo and uinfo.role ~= "miner"
-                    and s.cash.credits < 500
-                -- buildings are exempt from the savings block: a held power
-                -- plant or refinery must finish or nothing else matters.
-                local isBuilding = K.bldgs[typeId] ~= nil
-                if not ((savingsBlocked or serializeBlocked) and not isBuilding) then
-                    for _, a in ipairs(api.actions("resume")) do
-                        if a.kind == "resume" and a.type == typeId then
-                            bids[#bids + 1] = { action = a, priority = 100 }
-                            mem.holdCtl[typeId] = nil
-                            util.log(api, "resume", typeId, "cash", s.cash.credits)
-                            break
-                        end
-                    end
-                end
+    for _,a in ipairs(api.actions('resume')) do
+        local row = pauses[a.category]
+        if row and row.type == a.type then
+            local feedsMiner = a.type == fam.miner or a.category == 'vehicle' and minerWaiting
+            local building = a.category == 'building' or a.category == 'defense'
+            local needed=feedsMiner and 450 or math.min(richCash,resumeAt)
+            local keep=keepVehicle(a.type,row.progress)
+            if keep then
+                needed=math.min(needed,math.max(400,K.units[a.type].cost*(100-(row.progress or 0))/100))
+            end
+            local canFund = s.cash.credits >= needed
+            if canFund and (building or feedsMiner or neededAA(a.type) or keep or not savingsActive)
+                and (not row.retry or s.frame >= row.retry) then
+                bids[#bids+1] = {action=a, priority=feedsMiner and 122 or keep and 121 or 100}
             end
         end
     end
@@ -441,40 +378,87 @@ return function(api)
         end
     end
 
-    for _, u in ipairs(s.units) do
+    -- Tactical scoring is O(actors * contacts * move offers). Missions
+    -- persist between observations. Rotate a bounded slice on crowded
+    -- frames rather than losing the whole strategic step to worker limits.
+    local total=#s.units
+    local slice=math.min(total,math.max(6,math.floor(260/math.max(1,#s.contacts))))
+    local offset=(mem.slice or 0)%math.max(1,total)
+    for i=1,slice do
+        local u=s.units[1+(offset+i-1)%total]
         local handled,a,p=lift.intent(u,s)
         if not handled then handled,a,p=gunners.intent(s,u) end
+        if not handled and s.naval then handled,a,p=naval.intent(s,u,unitSquad[u.id]) end
         if not handled then a,p=tac.unitIntent(u, s, plan, fam, unitSquad[u.id], focusAlloc) end
         if a then bids[#bids + 1] = { action = a, priority = p } end
         if a and a.kind == "attack" then focusAlloc[a.target] = (focusAlloc[a.target] or 0) + 20 end
         if a and a.kind == "capture" then s.captureClaims[a.target] = u.id end
     end
+    mem.slice=offset+slice
 
     -- Keep harvesters busy: low-priority fallback. Re-issuing harvest mid-trip
     -- resets the miner's job (observed: miners oscillating in place, zero
-    -- income, production stalls for minutes). Only re-issue when the miner
-    -- has been stationary for a while.
-    for _, a in ipairs(api.actions("harvest")) do
-        local u = s.own[a.unit]
-        local h = mem.units[a.unit]
-        if u and h then
-            if h.lastX == nil then
-                -- first sighting: record position but do NOT treat it as
-                -- movement — a freshly-built idle miner is exactly what the
-                -- harvest fallback exists for.
-                h.lastX, h.lastY = u.x, u.y
-            elseif h.lastX ~= u.x or h.lastY ~= u.y then
-                h.lastX, h.lastY, h.lastMove = u.x, u.y, s.frame
+    -- income, production stalls for minutes). Only interrupt our own rescue
+    -- approach to hand off to a legal harvest offer.
+    local oreMoves = {}
+    for _, u in ipairs(s.units) do
+        local h = mem.units[u.id]
+        local idle, age = s.frame-h.moved, s.frame-h.sent
+        local approaching = h.oreStep and age <= 480
+        local reached = approaching and h.dst and u.x == h.dst.x and u.y == h.dst.y
+        local hasHarvest = s.harvesters[u.id]
+        local canApproach = u.type == 'CMIN' or u.type == 'HARV'
+        -- An active manual cash-out run owns this miner: re-issuing harvest
+        -- mid-enter resets the return mission and oscillates in place, the
+        -- exact failure the latch exists to prevent.
+        local cashoutRun = mem.cashout and mem.cashout[u.id] and s.frame - mem.cashout[u.id].sent < 560
+        if not cashoutRun and (hasHarvest or canApproach) and (((h.moved == h.born or idle >= 120) and age >= 240) or (approaching and h.moved > h.sent)) then
+            local best,cost,key
+            local orders = s.orders[u.id] or {}
+            for _,a in ipairs(orders) do
+                if a.kind == "harvest" then
+                    local k = util.cell(a.x,a.y)
+                    local ore = mem.oreMap[k]
+                    local d = util.between(u,a) - (ore and ore.gems and 8 or 0)
+                    if (not best or d < cost or d == cost and k < key) and not macro.exposedOre(s,u,a) then
+                        best,cost,key = a,d,k
+                    end
+                end
             end
-            -- A miner with no recorded movement is treated as long-idle:
-            -- en-route miners constantly update lastMove, so this only
-            -- affects miners that have genuinely never budged since we
-            -- first saw them.
-            local idle = h.lastMove and (s.frame - h.lastMove) or 1000
-            if idle >= 120 and s.frame - h.sent >= 120 then
-                bids[#bids + 1] = { action = a, priority = 20 }
+            if best then bids[#bids + 1] = { action = best, priority = 20 }
+            elseif not hasHarvest and canApproach and #orders > 0
+                and (idle >= 360 and age >= 360 or reached and idle >= 32)
+                and not mem.oreMap[util.cell(u.x,u.y)] then
+                -- YR samples harvest at just a few offsets. A stationary miner
+                -- outside that radius needs an offered move before it can mine.
+                local goal
+                for k,p in pairs(mem.oreMap) do
+                    local d = util.between(u,p) - (p.gems and 8 or 0)
+                    if (not goal or d < cost or d == cost and k < key) and not macro.exposedOre(s,u,p) then
+                        goal,cost,key = p,d,k
+                    end
+                end
+                if goal then
+                    local limit = util.between(u,goal)-0.5
+                    cost = nil
+                    for _,a in ipairs(orders) do
+                        if a.kind == 'move' then
+                            local d,k = util.between(a,goal),util.cell(a.x,a.y)
+                            if d <= limit and (not cost or d < cost or d == cost and k < key)
+                                and not macro.exposedOre(s,u,a) then best,cost,key = a,d,k end
+                        end
+                    end
+                    if best then oreMoves[best] = true; bids[#bids+1] = { action=best, priority=19 } end
+                end
             end
         end
+    end
+
+    -- Manual cash-out bids sit just above the harvest fallback: when the
+    -- treasury is strapped they are the only orders that matter for miners,
+    -- but they must never outrank combat, rescue or production control.
+    for _, b in ipairs(cashout.bids(s, mem, fam, api)) do
+        bids[#bids + 1] = b
     end
 
     if #bids == 0 then return nil end
@@ -516,9 +500,21 @@ return function(api)
 
     -- record + bookkeeping
     for _, a in ipairs(out) do
+        -- Only an approach that won arbitration permits immediate handoff to harvest.
+        if a.unit then
+            local h = mem.units[a.unit]
+            if h and (oreMoves[a] or h.oreStep) then h.oreStep = oreMoves[a] end
+        end
+        if a.kind == 'hold' then mem.holdCtl[a.type] = s.frame
+        elseif a.kind == 'resume' or a.kind == 'cancel' then
+            mem.holdCtl[a.type] = nil
+            local row = pauses[a.category]
+            if row then row.retry = s.frame + 64 end
+        end
         state.recordOrder(s, mem, a)
         lift.record(s,a)
         gunners.record(s,a)
+        cashout.record(s,mem,a)
     end
 
     -- Sparse decision log (P8 trace channel; no-op when unavailable).

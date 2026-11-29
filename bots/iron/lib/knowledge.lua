@@ -167,6 +167,7 @@ local function b(cost, power, kind, armor, spec)
 end
 
 K.bldgs = {
+    GAYARD=b(1000,-25,'dock',2), NAYARD=b(1000,-20,'dock',2), YAYARD=b(1000,-25,'dock',2),
     -- Allied
     GACNST = b(3000, 0, "conyard", 3),
     GAPOWR = b(800, 200, "power", 1),

@@ -23,6 +23,7 @@ function state.newMemory()
         enemyCountry = nil,
         scan = -1000,        -- last ore scan frame
         ore = {},
+        oreMap = {},         -- nearby resource cells last seen by this seat
         waves = {},          -- frames when enemy attacks hit our base area
         lastEnemyContact = -10000,
         openingOrder = -1000,
@@ -63,7 +64,7 @@ function state.fold(api, mem)
         queued = {}, lanes = {}, opening = {}, orders = {}, production = {},
         engineers={}, carriers={}, medics={}, offered={}, captures={}, boards={}, unloads={}, repairs={},
         threatMix={inf=0,arm=0,air=0,bld=0},
-        controls = {},
+        controls = {}, harvesters = {},
     }
     if not s.cash then return nil end
 
@@ -77,6 +78,7 @@ function state.fold(api, mem)
 
     for _, b in ipairs(s.buildings) do
         own(b)
+        mem.enemyBldgs[util.cell(b.x,b.y)]=nil
         if fam and b.type == fam.yard then s.yard = b end
         if fam and fam.cannon and b.type == fam.cannon then s.cannons[#s.cannons + 1] = b end
     end
@@ -139,6 +141,16 @@ function state.fold(api, mem)
         terrain=sample
     end
     s.terrain=terrain
+    -- Terrain owns the subtype. A harvest offer proves ore exists but says
+    -- nothing about its value; a later visible empty/ordinary cell supersedes it.
+    local oreHome = mem.home or s.yard or s.mcv
+    if oreHome then
+        for _, p in ipairs(terrain) do
+            local key = util.cell(p.x,p.y)
+            if p.kind ~= 5 then mem.oreMap[key] = nil
+            elseif util.dist2(oreHome.x,oreHome.y,p.x,p.y) <= 40*40 then mem.oreMap[key] = p end
+        end
+    end
     if s.frame >= (mem.verifySites or 0) and next(mem.enemyBldgs) then
         mem.verifySites = s.frame + 100
         local sites = mem.enemyBldgs
@@ -185,9 +197,12 @@ function state.fold(api, mem)
             -- harvest candidates point at visible ore: harvest them as ore
             -- intel for refinery placement. api.terrain() often never reveals
             -- the ore (fog), so this is the only reliable early signal.
-            if kind == "harvest" and a.x and mem.home and util.between(mem.home,a) <= 40 then
-                mem.oreMap = mem.oreMap or {}
-                mem.oreMap[util.cell(a.x,a.y)] = { x=a.x, y=a.y }
+            if kind == "harvest" then
+                s.harvesters[a.unit] = true
+                if a.x and oreHome and util.between(oreHome,a) <= 40 then
+                    local key = util.cell(a.x,a.y)
+                    if not mem.oreMap[key] then mem.oreMap[key] = { x=a.x, y=a.y } end
+                end
             end
             -- Country substitution detection: Americans build AMRADR instead
             -- of GAAIRC (retail rules: RequiredHouses/ForbiddenHouses). The

@@ -116,15 +116,254 @@ function squad.shouldFight(ids, s, mem, x, y, stance)
     return ratio > 1.45
 end
 
-local function threatsNearHome(s, mem)
-    local home = mem.home
-    if not home then return false end
-    for _, e in ipairs(s.contacts) do
-        if e.category ~= "building" and util.between(e, home) < 24 then
-            return true
+-- Keep current aliases only in this step. Remember an air sighting briefly
+-- so a blink into fog doesn't send our only AA hull back across the map.
+local function perimeter(s,mem)
+    local ore=mem.oreCentroid or mem.home
+    local miners={}
+    for _,u in ipairs(s.units) do
+        if (K.units[u.type] or {}).role=='miner' then miners[#miners+1]=u end
+    end
+    local fronts={}
+    for _,e in ipairs(s.contacts) do
+        local class=K.targetClass(e)
+        local kind=class=='bld' and (K.bldgs[e.type] or {}).kind
+        if class~='bld' or kind=='defense' or kind=='refinery' then
+            local anchor,d=ore,util.between(e,ore)
+            for _,m in ipairs(miners) do
+                local md=util.between(e,m)
+                if md<d then anchor,d=m,md end
+            end
+            local hd=util.between(e,mem.home)
+            local localRaid=d<=12 or kind~='refinery' and hd<24
+            if localRaid or class=='air' then
+                local v=localRaid and math.max(30-d*1.5,20-hd) or -100
+                if not fronts[class] or v>fronts[class].value then
+                    fronts[class]={anchor=localRaid and (hd+4<d and mem.home or anchor) or ore,
+                        target=localRaid and e or nil,value=v}
+                end
+            end
         end
     end
-    return false
+    if fronts.air then mem.airWatch=s.frame+240
+    elseif s.frame<(mem.airWatch or 0) then fronts.air={anchor=ore} end
+    return fronts
+end
+
+-- Outpost foothold protection (iron frontline/oil doctrine). Valuable owned
+-- civilian sites (oil derricks, airports) outside the home perimeter are
+-- income the enemy removes for free when nothing stands there — in the
+-- yr-dune trace a forward CAOILD was raided continuously from capture to
+-- destruction while three GGIs idled at the home refinery 20 cells away.
+-- This enumerates which posts deserve an escort this step, how large, and
+-- which threat classes the escort must counter. Bounded by design:
+--  * home priority: posts never form while the home perimeter is invaded,
+--    and the two-infantry home garrison is assigned BEFORE escorts.
+--  * modest: at most 2 per post, 3 total, and never more than a third of
+--    the idle pool — no whole-army pulls, and the post is not allowed to
+--    disarm the base when nothing else would remain.
+--  * counter-capable: member scoring weights effectiveness vs the observed
+--    threat classes at the post (GGI for armor, dogs for rifles, AA for air).
+--  * power: when nothing is mobile-threatened, the escort is a deterrent
+--    picket (1 unit); powered static cover at the post counts toward the
+--    garrison instead of demanding more units.
+--  * terrain: posts ringed by impassable cells can't be held by ground
+--    escorts — they're skipped rather than feeding units into a trap.
+--  * withdrawal: when the local enemy force overwhelms what the modest
+--    escort can ever be, the post is abandoned (guardBan) instead of
+--    streaming replacements into a lost position. The ban also throttles
+--    recapture via site retry, so engineers don't stream identical captures.
+local function sitePosts(s, mem, idleCount, defenders, poolUnits, assigned)
+    mem.sites = mem.sites or {}
+    local home = mem.home
+    if not home then return {} end
+    -- Home invasion first: an enemy inside the home perimeter freezes every
+    -- outpost commitment — the escort would be a detachment from the fight
+    -- that decides the match. The indefensible census still runs: a capture
+    -- target inside an enemy defense shell stays banned regardless of how
+    -- busy home is.
+    local invaded = false
+    for _, e in ipairs(s.contacts) do
+        if e.category ~= "building" and util.between(e, home) < 16 then invaded = true break end
+    end
+    local poweredOut = (s.cash.powerOutput or 0) - (s.cash.powerDrain or 0) < 0
+    -- Withdrawal memory lives keyed by CELL, not on the site record: a lost
+    -- site's record is deleted the moment its alias lapses (objectives), and
+    -- a recaptured ruin is a fresh record — the indefensible verdict must
+    -- survive both or engineers stream identical captures into the same fire.
+    mem.siteBan = mem.siteBan or {}
+    local posts = {}
+    for key, p in pairs(mem.sites) do
+        if p.owner then
+            local dHome = util.dist(p.x, p.y, home.x, home.y)
+            -- Sites inside the home perimeter are covered by the ordinary
+            -- defense/perimeter logic; a dedicated escort there is naked
+            -- duplication of the home guard.
+            if dHome > 14 then
+                -- Threat census: mobile combat enemies near the post, and
+                -- the composition classes the escort must answer.
+                local power, near, nArm, nInf, nAir, nearest = 0, 0, 0, 0, 0, nil
+                local nearD = math.huge
+                for _, e in ipairs(s.contacts) do
+                    local einfo = K.units[e.type]
+                    local isMiner = einfo and einfo.role == "miner"
+                    if e.category ~= "building" and not isMiner then
+                        local d = util.dist(e.x, e.y, p.x, p.y)
+                        if d <= 15 then
+                            near = near + 1
+                            local class = K.targetClass(e)
+                            if class == 'arm' then nArm = nArm + 1
+                            elseif class == 'inf' then nInf = nInf + 1
+                            elseif class == 'air' then nAir = nAir + 1 end
+                            local ep
+                            if class == 'inf' then ep = 0.15
+                            elseif class == 'air' then ep = 1.0
+                            elseif einfo and einfo.role == "brawler" then ep = einfo.cost / 550
+                            elseif einfo and einfo.role == "flanker" then ep = 0.5
+                            else ep = 0.9 end
+                            power = power + ep * ((e.health or 100) / 100)
+                            if d < nearD then nearest, nearD = e, d end
+                        end
+                    elseif e.category == "building" then
+                        -- Static enemy cover at the site: an outpost inside
+                        -- the opponent's defense shell is not capturable
+                        -- ground no matter how thin the mobile force — the
+                        -- yr-dune CAOILD inside three ATESLA arcs is the
+                        -- canonical loss. Buildings shoot whatever we send.
+                        local binfo = K.bldgs[e.type]
+                        if binfo and binfo.kind == "defense" and util.dist(e.x, e.y, p.x, p.y) <= 13 then
+                            power = power + 2.2
+                            near = near + 1
+                        end
+                    end
+                end
+                -- Static cover already standing at the post counts toward the
+                -- garrison: the building soaks and deals damage the escort
+                -- doesn't have to.
+                local cover = 0
+                for _, b in ipairs(s.buildings or {}) do
+                    local binfo = K.bldgs[b.type]
+                    if binfo and binfo.kind == "defense" and util.dist(b.x, b.y, p.x, p.y) <= 8 then
+                        cover = cover + (binfo.powered and 2.2 or 1.2)
+                    end
+                end
+                -- Sizing: a quiet post gets a deterrent picket; a raided post
+                -- gets a pair. Powered static cover substitutes for half an
+                -- escort (rounded down), and low power makes expensive
+                -- reinforcement a worse spend than the plant the base needs.
+                local value = K.siteValue[p.type] or 30
+                local need = near > 0 and 2 or (value >= 42 and 1 or 0)
+                if cover >= 1.2 then need = math.max(0, need - 1) end
+                -- Indefensible verdict: the force at the post exceeds what a
+                -- modest escort can ever answer. Withdraw (ban) rather than
+                -- stream replacements into the grinder. The census runs for
+                -- non-owned sites too: a capture target camped beyond the
+                -- risk-scan radius, or inside the enemy defense shell, is a
+                -- trap for exactly the same reason.
+                local capPower = 2 * 1.35 + cover
+                if power > capPower * 1.6 then
+                    -- Only a standing garrison "withdraws"; a never-formed
+                    -- post just stays unformed. Either way the ban throttles
+                    -- recapture streaming through the objectives gates.
+                    if not mem.siteBan[key] or s.frame >= mem.siteBan[key] - 1100 then
+                        mem.siteBan[key] = s.frame + 1400
+                        if s.frame >= (p.retry or 0) then p.retry = s.frame + 1400 end
+                        print('siteguard ban', key, 'power', power, 'cap', capPower, 'owner', p.owner)
+                    end
+                    need = 0
+                end
+                -- Terrain: a post ringed by impassable cells can't be held
+                -- by a ground escort — reinforcing it feeds units into a
+                -- pocket they can't fight out of.
+                if need > 0 and s.terrain then
+                    local open = 0
+                    for _, t in ipairs(s.terrain) do
+                        if t.kind ~= 7 and util.dist2(t.x, t.y, p.x, p.y) <= 30 then
+                            open = open + 1
+                            if open >= 2 then break end
+                        end
+                    end
+                    if open < 2 and #s.terrain > 30 then need = 0 end
+                end
+                if need > 0 and p.owner == 'own' and not invaded
+                    and not (mem.siteBan[key] and s.frame < mem.siteBan[key]) then
+                    posts[#posts + 1] = {
+                        key = key, site = p, need = need, target = nearest,
+                        power = power, cover = cover,
+                        nArm = nArm, nInf = nInf, nAir = nAir, quiet = near == 0,
+                        score = (value >= 50 and 20 or 10) + near * 12 - dHome * 0.35,
+                    }
+                end
+            end
+        end
+    end
+    table.sort(posts, function(a, b)
+        if a.score ~= b.score then return a.score > b.score end
+        return a.key < b.key
+    end)
+    -- Modesty caps: at most two posts, three escorts total, and never more
+    -- than a third of the idle pool — the outpost screen must not BECOME
+    -- the army. An actively raided post gets one extra notch of allowance:
+    -- a deterrent that cannot answer the raid is a loss in slow motion.
+    local totalCap = math.min(3, math.max(0, math.floor(idleCount / 3) + 1))
+    for _, post in ipairs(posts) do
+        if not post.quiet then totalCap = math.min(3, totalCap + 1) break end
+    end
+    local out, spent = {}, 0
+    for _, post in ipairs(posts) do
+        if #out >= 2 or spent >= totalCap then break end
+        -- A garrison of tanks holding a quiet post is exactly the naked
+        -- forward armor the enemy wants to pick off; quiet posts prefer
+        -- cheap infantry deterrents (scored in the member pick).
+        post.cap = math.min(post.need, totalCap - spent)
+        if poweredOut and post.quiet then post.cap = math.min(post.cap, 1) end
+        spent = spent + post.cap
+        out[#out + 1] = post
+    end
+    return out
+end
+
+-- Pick the counter-capable members for one post from the idle pool.
+-- Nearby units first (they reinforce in seconds, not minutes); threat-class
+-- effectiveness decides ties and quiet-post picks. Units already standing
+-- at the post join for free — they're the investment already paid.
+local function pickEscort(post, idle, s, mem, want)
+    local ids = {}
+    local function eff(u)
+        local info = K.units[u.type]
+        if not info then return 0.2 end
+        local vs = info.vs or {}
+        if post.quiet then
+            -- Deterrent picket: cheap infantry presence preferred — a tank
+            -- parked alone on a quiet post is exactly the exposed armor the
+            -- enemy wants to pick off, while infantry is both the cheaper
+            -- tripwire and the harder counter-composition.
+            return (vs.inf or 0) * 0.5 + (vs.arm or 0) * 0.5 + (vs.air or 0) * 0.3
+                + (info.infantry and 1.2 or 0)
+        end
+        return (vs.arm or 0) * post.nArm + (vs.inf or 0) * post.nInf
+            + (vs.air or 0) * post.nAir + 0.05
+    end
+    for _ = 1, want or post.cap do
+        local best, rank, bestIdx
+        for i, id in ipairs(idle) do
+            local u = s.own[id]
+            if u then
+                local d = util.dist(u.x, u.y, post.site.x, post.site.y)
+                local e = eff(u)
+                -- Counter-incompetence is disqualifying at an active post:
+                -- rifles vs armor raiders, dogs vs anything but infantry.
+                if post.quiet or e >= 1.0 then
+                    local v = e * 10 - d * 0.6
+                    if not rank or v > rank then best, rank, bestIdx = id, v, i end
+                end
+            end
+        end
+        if not best then break end
+        ids[#ids + 1] = best
+        table.remove(idle, bestIdx)
+    end
+    return ids
 end
 
 -- Partition combat units into squads. Returns squads table:
@@ -133,61 +372,153 @@ end
 function squad.assign(s, mem, plan)
     local fam = mem.faction
     if not fam then return nil end
-    local idle, defenders = {}, {}
+    local idle, defenders, poolUnits = {}, {}, {}
     local roles = { brawler = true, flanker = true, artillery = true, aa = true, aircraft = true }
-    local threats = threatsNearHome(s, mem)
-
-    -- Threat composition matters more than threat presence. Infantry
-    -- threats are dog/pillbox work — dogs kill rifles outright and cost a
-    -- seventh of a tank; spending tank-guard slots on infantry raids is
-    -- exactly the misallocation that keeps the offense piecemeal (b41: two
-    -- GGIs walking the map vacuumed all three tanks into defense, and the
-    -- "assault" was one lonely tank feeding itself to their base).
-    -- Vehicles/aircraft are what tanks exist to fight.
-    local armorThreat = false
-    for _, e in ipairs(s.contacts) do
-        if e.category == "vehicle" or e.category == "aircraft" then
-            if mem.home and util.between(e, mem.home) < 24 then
-                armorThreat = true
-                break
-            end
-        end
-    end
-
+    local fronts=perimeter(s,mem)
+    local threats=fronts.arm or fronts.inf or fronts.bld or fronts.air and fronts.air.target
+    s.airCover=fronts.air and fronts.air.anchor
     for _, u in ipairs(s.units) do
         local h = mem.units[u.id]
         local info = K.units[u.type]
-        if h and info and roles[info.role] then
+        if h and info and roles[info.role] and not s.engineers[u.id] and not s.medics[u.id]
+            and not s.patrolReserved[u.id] and u.id~=s.gunCar
+            and not (mem.gunner and mem.gunner.man==u.id) and not s.unloads[u.id] then
             h.role = info.role
-            -- keep a small home guard only against armor/air threats, and
-            -- prefer infantry defenders (GGI counter armor; rifles sponge).
-            -- Tanks guard only when nothing cheaper can.
-            -- GGI-tier anti-armor infantry are PERMANENT ore-line pickets:
-            -- they are too slow to raid, useless in reserve, and the only
-            -- cheap hard-counter to armor specialists in the game. Whether
-            -- or not a threat is visible, the first two belong on the ore
-            -- line — the picket positioning in squadGoal does the rest.
-            local aaInfantry = info.infantry and info.vs and (info.vs.arm or 0) >= 2
-            if aaInfantry and #defenders < 2 then
-                defenders[#defenders + 1] = u.id
-            elseif threats and #defenders < 3 and info.role == "brawler" then
-                -- Infantry defenders answer any threat (GGI is the armor
-                -- counter, rifles sponge); tanks only stand guard against
-                -- vehicle/air threats — their armor-piercing shells are
-                -- wasted on rifles and every tank on guard duty is a tank
-                -- not raiding.
-                if info.infantry or armorThreat then
-                    defenders[#defenders + 1] = u.id
-                else
-                    idle[#idle + 1] = u.id
+            poolUnits[#poolUnits+1]=u
+        end
+    end
+    local squads={defense={ids=defenders,stance='defense',anchor=mem.oreCentroid or mem.home}}
+    local assigned={}
+    for _,class in ipairs({'air','arm','bld','inf'}) do
+        local front=fronts[class]
+        if front then
+            front.ids,front.stance={},'defense'
+            squads[class]=front
+            for i=1,(front.target and (class=='arm' and 3 or 2) or 1) do
+                local best,rank
+                for _,u in ipairs(poolUnits) do
+                    local info=K.units[u.type]
+                    local eff=info.vs[class] or 0
+                    if not assigned[u.id] and eff>0 then
+                        local v=eff*10+math.min(10,info.range or 1)-util.between(u,front.anchor)
+                        if info.role=='flanker' and class=='inf' then v=v+9 end
+                        if class=='inf' and info.role=='brawler' and not info.infantry then v=v-15 end
+                        if not rank or v>rank then best,rank=u,v end
+                    end
                 end
-            else
-                idle[#idle + 1] = u.id
+                if not best then break end
+                front.ids[#front.ids+1]=best.id; assigned[best.id]=true
+                local h=mem.units[best.id]; h.scoutFrame,h.scoutGoal=nil,nil
             end
         end
     end
-
-    local squads = { defense = { ids = defenders, stance = "defense" } }
+    for _,u in ipairs(poolUnits) do
+        if not assigned[u.id] then
+            local info=K.units[u.type]
+            if info.infantry and (info.vs.arm or 0)>=2 and #defenders<2 then defenders[#defenders+1]=u.id
+            elseif mem.units[u.id].scoutFrame~=s.frame then idle[#idle+1]=u.id end
+        end
+    end
+    -- Outpost escorts (frontline/oil foothold protection): after the home
+    -- garrison and threat-response fronts are filled, surplus idle units
+    -- detach to valuable owned sites outside the home perimeter. The
+    -- detachments are deliberately modest — see sitePosts for the bounded
+    -- sizing, withdrawal and terrain gates. Assigned units leave `idle` so
+    -- the harass/assault split never double-books them.
+    local posts = sitePosts(s, mem, #idle, defenders, poolUnits, assigned)
+    if posts[1] then
+        local p0 = posts[1]
+        print('siteguard posts=' .. #posts, 'need=' .. p0.need, 'cap=' .. (p0.cap or 0),
+            'quiet=' .. tostring(p0.quiet), 'idle=' .. table.concat(idle, ','))
+    end
+    for pi, post in ipairs(posts) do
+        -- Units already standing at the post join for free: they are the
+        -- investment already paid, and re-walking them there wastes nothing.
+        local ids = {}
+        local onsite = 0
+        for i = #idle, 1, -1 do
+            local u = s.own[idle[i]]
+            if u and util.dist(u.x, u.y, post.site.x, post.site.y) <= 10 then
+                ids[#ids + 1] = table.remove(idle, i)
+                onsite = onsite + 1
+                if onsite >= post.cap then break end
+            end
+        end
+        if #ids < post.cap then
+            local picked = pickEscort(post, idle, s, mem, post.cap - #ids)
+            for _, id in ipairs(picked) do ids[#ids + 1] = id end
+        end
+        if #ids > 0 then
+            print('siteguard site' .. pi, 'ids=' .. table.concat(ids, ','), 'cap=' .. post.cap, 'idleleft=' .. table.concat(idle, ','))
+            squads['site' .. pi] = {
+                ids = ids, stance = 'defense', post = true,
+                anchor = { x = post.site.x, y = post.site.y },
+                target = post.target,
+            }
+            for _, id in ipairs(ids) do
+                local h = mem.units[id]
+                if h then h.scoutFrame, h.scoutGoal = nil, nil end
+            end
+        else
+            -- Nobody available: return nothing, the post simply goes unheld
+            -- this step. Banned/withdrawn posts produce no squad at all, so
+            -- their former escorts fall back to reserve/defense naturally.
+        end
+    end
+    -- Front pressure squad (forward barracks doctrine): when the macro plan
+    -- staffed a forward barracks, a bounded infantry detachment (the screen
+    -- the barracks funded) holds the foothold neighborhood. Members come
+    -- from the idle pool AFTER site posts fill: the foothold siteguard is
+    -- the safety net, this squad is the standing pressure — cheap counter
+    -- infantry only, never armor (tanks parked forward are donations).
+    -- Size is capped at 3 and the post is abandoned under overwhelming
+    -- local power rather than streaming reinforcements into a grinder.
+    if plan.front then
+        local front = plan.front
+        local enemyPower = squad.enemyPowerAt(s, front.x, front.y, 14)
+        local capPower = 3 * 0.35 + (front.cover or 0)
+        if enemyPower <= math.max(1.8, capPower * 1.6) then
+            local want = math.min(3, math.max(2, math.floor(front.heat or 0) + 1))
+            local ids = {}
+            -- Units already at the foothold join first: they are the
+            -- investment already paid.
+            for i = #idle, 1, -1 do
+                if #ids >= want then break end
+                local u = s.own[idle[i]]
+                local info = u and K.units[u.type]
+                if u and info and info.infantry and info.role ~= 'flanker'
+                    and not s.engineers[u.id]
+                    and util.dist(u.x, u.y, front.x, front.y) <= 14 then
+                    ids[#ids + 1] = table.remove(idle, i)
+                end
+            end
+            -- Then the nearest counter-infantry within reinforcing range:
+            -- pressure decays with walk time, so proximity dominates. Enemy
+            -- production on the post means armor pressure — only units that
+            -- can hurt armor qualify; a rifle picket there is a donation.
+            for i = #idle, 1, -1 do
+                if #ids >= want then break end
+                local u = s.own[idle[i]]
+                local info = u and K.units[u.type]
+                if u and info and info.infantry and info.role ~= 'flanker'
+                    and not s.engineers[u.id]
+                    and ((front.eprod or 0) == 0 or (info.vs.arm or 0) >= 2)
+                    and util.dist(u.x, u.y, front.x, front.y) <= 30 then
+                    ids[#ids + 1] = table.remove(idle, i)
+                end
+            end
+            if #ids > 0 then
+                squads.front = {
+                    ids = ids, stance = 'defense', post = true,
+                    anchor = { x = front.x, y = front.y },
+                }
+                for _, id in ipairs(ids) do
+                    local h = mem.units[id]
+                    if h then h.scoutFrame, h.scoutGoal = nil, nil end
+                end
+            end
+        end
+    end
     -- Harass doctrine (human meta: ore-field harassment is THE win
     -- condition — kill 1-2 miners, retreat when reinforcements come).
     -- A small detachment of fast brawlers raids the enemy ore line as soon
@@ -201,7 +532,9 @@ function squad.assign(s, mem, plan)
     -- Keep the main armor group together through the first engagement.
     -- Split off raiders only when there is a recently sighted miner, not
     -- merely a remembered building somewhere behind static defenses.
+    local a=plan.agenda
     local canRaid = mem.enemyOre and s.frame-mem.enemyOre.frame<500 and #s.tanks>=4
+        and (not a.ready or a.attack or a.goal=='income' and a.guard==0 and #idle>=a.wave+2)
     for _, id in ipairs(idle) do
         local u = s.own[id]
         local info = u and K.units[u.type]
@@ -241,7 +574,7 @@ function squad.assign(s, mem, plan)
     -- Assault only when massed: no piecemeal feeding.
     local threshold = 4
     local power = squad.armyPower(pool, s, mem)
-    if #pool >= threshold or power >= 5.5 or (plan and plan.committed) then
+    if a.ready and a.attack and power>=a.rival.army*1.15 or not a.ready and (#pool>=threshold or power>=5.5 or plan.committed) then
         squads.assault = { ids = pool, stance = "assault" }
     else
         squads.reserve = { ids = pool, stance = "reserve" }
@@ -254,15 +587,8 @@ end
 -- reserve: staging area between home and rally
 function squad.squadGoal(sq, s, mem, plan)
     if sq.stance == "defense" then
-        local home = mem.home or s.rally
-        -- intercept the closest threat to home
-        local close, cd = nil, math.huge
-        for _, e in ipairs(s.contacts) do
-            if e.category ~= "building" and home then
-                local d = util.between(e, home)
-                if d < cd then close, cd = e, d end
-            end
-        end
+        local home = sq.anchor or mem.home or s.rally
+        local close = sq.target
         -- Pillbox cover doctrine (user review): the defense structure soaks
         -- damage and blocks the path — tanks fight BEHIND it, not in front
         -- of it and not chasing into the open. When a base-defense building
@@ -278,7 +604,7 @@ function squad.squadGoal(sq, s, mem, plan)
                     if d < coverd then cover, coverd = b, d end
                 end
             end
-            if cover and coverd <= 10 then
+            if cover and coverd <= 10 and K.targetClass(close)~='air' then
                 local dx, dy = util.direction(home.x - cover.x, home.y - cover.y)
                 return cover.x + dx * 3, cover.y + dy * 3
             end
@@ -320,9 +646,6 @@ function squad.squadGoal(sq, s, mem, plan)
         -- the difference between miners escaping behind the counter-force
         -- and miners dying in the open. No visible threat means quiet —
         -- and quiet is when the picket matters most.
-        if mem.oreCentroid then
-            return mem.oreCentroid.x, mem.oreCentroid.y
-        end
         return home.x, home.y
     end
     if sq.stance == "reserve" then

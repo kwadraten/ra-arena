@@ -44,13 +44,9 @@ local function powerSituation(counts)
 end
 
 -- Deprivation score for one enemy building contact `e`.
--- Higher = better target. `plan.cannon` used for range-from-threat analysis.
-function ops.buildingScore(e, s, mem, plan)
+-- Higher = better target, including travel from the current force.
+function ops.buildingScore(e, s, mem)
     local counts = mem._enemyBldgCounts
-    if not counts then
-        counts = enemyBldgCounts(s, mem)
-        mem._enemyBldgCounts = counts
-    end
     local base = K.killValue[e.type] or 8
     local score = base
     local info = K.bldgs[e.type]
@@ -70,9 +66,9 @@ function ops.buildingScore(e, s, mem, plan)
         -- If the enemy has powered defenses and few plants, each plant is
         -- a lever; with many plants or no powered defenses, low value.
         if info.kind == "power" then
-            local pd, plants = powerSituation(counts)
+            local pd, plants = mem.poweredDefenses, mem.powerPlants
             if pd >= 2 and plants <= 3 then
-                score = 26 + pd * 3 - plants * 2
+                score = 47 + math.min(6,pd) * 3 - plants * 2
             elseif pd >= 1 and plants <= 2 then
                 score = 20
             else
@@ -82,7 +78,7 @@ function ops.buildingScore(e, s, mem, plan)
         -- Powered defenses: killing the unit itself when blacking out is
         -- infeasible (too many plants) -> stays high; otherwise slightly lower.
         if info.kind == "defense" and info.powered then
-            local pd, plants = powerSituation(counts)
+            local pd, plants = mem.poweredDefenses, mem.powerPlants
             if plants <= 2 and pd >= 2 then
                 score = score - 8  -- blackout will handle them; hit plants
             end
@@ -95,7 +91,6 @@ function ops.buildingScore(e, s, mem, plan)
     local from = s.center or s.rally or mem.home or { x = 0, y = 0 }
     score = score - util.between(e, from) * 0.55
 
-    -- Threat proximity: buildings adjacent to powered defenses are risky.
     return score
 end
 
@@ -140,6 +135,7 @@ end
 -- Called once per step after state.fold: refresh derived opponent state.
 function ops.update(s, mem)
     mem._enemyBldgCounts = enemyBldgCounts(s, mem)
+    mem.poweredDefenses,mem.powerPlants = powerSituation(mem._enemyBldgCounts)
     ops.noteThreats(s, mem)
     -- Track the bulk of the visible enemy army for avoidance/engagement.
     local bx, by, n = 0, 0, 0
