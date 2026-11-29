@@ -56,6 +56,97 @@ fn catalog_retail_maps_load_from_multimd_with_default_starts() {
     }
 }
 
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn terrain_gems_projection_marks_only_visible_gem_cells() {
+    use ra_arena_vera::{actions::Extensions, view::observe_with};
+    use vera20k_core::sim::{miner::ResourceType, tiberium::tiberium_cell_view};
+    let dir = game_dir(None).unwrap();
+    let cfg = fixture();
+    let mut game = launch(&dir, &cfg).unwrap();
+    let owner = game.owners[0];
+    let gem_cells: Vec<(u16, u16)> = {
+        let sim = game.scene.sim();
+        let rules = &game.scene.runtime.resources.rules;
+        let grid = sim.overlay_grid().expect("retail map has an overlay grid");
+        grid.iter_occupied()
+            .map(|(x, y, _)| (x, y))
+            .filter(|&cell| {
+                tiberium_cell_view(grid, rules.overlay_registry(), &rules.tiberium_types, cell)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|view| view.resource_type == ResourceType::Gem)
+            })
+            .collect()
+    };
+    assert!(!gem_cells.is_empty(), "fixture map has gem cells");
+    // Reveal one gem cell with a spawned scout; the projection must then mark it.
+    let rt = &mut game.scene.runtime;
+    let mut revealed = None;
+    for &cell in &gem_cells {
+        if rt
+            .simulation
+            .spawn_object_with_map_overlays("E1", owner, cell.0, cell.1, 0, &rt.resources.rules)
+            .is_some()
+        {
+            revealed = Some(cell);
+            break;
+        }
+    }
+    let gem = revealed.expect("a gem cell accepts a scout");
+    for _ in 0..5 {
+        rt.advance_frame(
+            &[],
+            cfg.tick_ms,
+            TickLane::Ordinary,
+            &mut FrameEffects::empty(),
+        )
+        .unwrap();
+    }
+    let sim = game.scene.sim();
+    let rules = &game.scene.runtime.resources.rules;
+    let checks = Checks { sim, rules, owner };
+    let off = observe_with(&checks, 0, Extensions::default());
+    assert!(
+        !off.tsv.contains("\tgems"),
+        "unnegotiated views stay four-column"
+    );
+    assert!(
+        off.tsv
+            .lines()
+            .any(|l| l == format!("t\t{}\t{}\t5", gem.0, gem.1)),
+        "scout reveals the gem cell as plain tiberium"
+    );
+    let on = observe_with(
+        &checks,
+        0,
+        Extensions {
+            terrain_gems: true,
+            ..Extensions::default()
+        },
+    );
+    assert!(
+        on.tsv
+            .lines()
+            .any(|l| l == format!("t\t{}\t{}\t5\tgems", gem.0, gem.1)),
+        "negotiated view marks the visible gem cell"
+    );
+    for line in on.tsv.lines() {
+        let fields: Vec<_> = line.split('\t').collect();
+        if fields.first() == Some(&"t") && fields.get(4) == Some(&"gems") {
+            assert_eq!(fields[3], "5", "gems only on tiberium cells");
+            let cell = (
+                fields[1].parse::<u16>().unwrap(),
+                fields[2].parse::<u16>().unwrap(),
+            );
+            assert!(
+                gem_cells.contains(&cell),
+                "marked cell {cell:?} is a sim gem cell"
+            );
+        }
+    }
+}
+
 // P5b retail fixtures: stock assets and effects; setup objects are placed
 // directly. No test-only rules unless explicitly supplied through fixture_map.
 mod extended {
@@ -1012,6 +1103,229 @@ mod extended {
                 .values()
                 .any(|e| e.owner() == owner && s.resolve(e.type_ref()) == "YAREFN")
         });
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn manual_cash_out_pays_partial_cargo() {
+        use vera20k_core::sim::production::credits_for_owner;
+        use vera20k_core::sim::{miner::ResourceType, tiberium::tiberium_cell_view};
+        let cfg = fixture();
+        let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+        let [owner, _] = game.owners[..] else {
+            unreachable!()
+        };
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        let rules = &rt.resources.rules;
+        // Find the nearest ore cell that has another ore cell on the stock
+        // harvest-offer lattice (cardinal/diagonal offsets at distance 1, 3
+        // or 5): the manual click must target a lattice cell, and the patch
+        // nearest the start can be a single isolated chunk.
+        const LATTICE: [(i32, i32); 24] = [
+            (1, 0), (0, 1), (-1, 0), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1),
+            (3, 0), (0, 3), (-3, 0), (0, -3), (3, 3), (3, -3), (-3, 3), (-3, -3),
+            (5, 0), (0, 5), (-5, 0), (0, -5), (5, 5), (5, -5), (-5, 5), (-5, -5),
+        ];
+        let mut best: Option<((u16, u16), (u16, u16), i64)> = None;
+        {
+            let sim = &rt.simulation;
+            let grid = sim.overlay_grid().expect("retail map has an overlay grid");
+            let registry = rules.overlay_registry();
+            let ore = |cell: (u16, u16)| {
+                tiberium_cell_view(grid, registry, &rules.tiberium_types, cell)
+                    .ok()
+                    .flatten()
+                    .is_some_and(|view| view.resource_type != ResourceType::Gem)
+            };
+            for (cx, cy, _) in grid.iter_occupied() {
+                if !ore((cx, cy)) {
+                    continue;
+                }
+                for (dx, dy) in LATTICE {
+                    let (nx, ny) = (cx as i32 + dx, cy as i32 + dy);
+                    if nx < 0 || ny < 0 || !ore((nx as u16, ny as u16)) {
+                        continue;
+                    }
+                    let d = (cx as i64 - x as i64).pow(2) + (cy as i64 - y as i64).pow(2);
+                    if best.is_none_or(|(_, _, bd)| d < bd) {
+                        best = Some(((cx, cy), (nx as u16, ny as u16), d));
+                    }
+                }
+            }
+        }
+        // `ore` is the click target on the lattice; `near` is one lattice
+        // step away from it and the spawn request point.
+        let (ore, near, _) = best.expect("retail map has a lattice-connected ore patch");
+        let sim = &mut rt.simulation;
+        // Power, a refinery between the start and the ore, and a war miner
+        // parked a lattice step off the click target.
+        sim.spawn_object_with_map_overlays("GAPOWR", owner, x + 2, y + 3, 0, rules)
+            .expect("spawn power");
+        let refinery = sim
+            .spawn_object_with_map_overlays("GAREFN", owner, x - 4, y + 4, 0, rules)
+            .expect("spawn refinery");
+        let mut spawn: Option<u64> = sim
+            .spawn_object_with_map_overlays("HARV", owner, near.0, near.1, 0, rules)
+            .filter(|_| near != ore);
+        if spawn.is_none() {
+            for r in [1i32, 3, 5] {
+                for (dx, dy) in LATTICE {
+                    if dx.abs().max(dy.abs()) != r {
+                        continue;
+                    }
+                    let (mx, my) = (ore.0 as i32 + dx, ore.1 as i32 + dy);
+                    if mx < 0 || my < 0 {
+                        continue;
+                    }
+                    if let Some(id) =
+                        sim.spawn_object_with_map_overlays("HARV", owner, mx as u16, my as u16, 0, rules)
+                    {
+                        spawn = Some(id);
+                        break;
+                    }
+                }
+                if spawn.is_some() {
+                    break;
+                }
+            }
+        }
+        let miner = spawn.expect("spawn war miner beside the ore");
+        // Spawns adjust to a free cell; confirm the click target is still on
+        // the lattice measured from the position the miner actually occupies
+        // (and not the cell underneath it), else pick the closest lattice ore.
+        let miner_pos = {
+            let entity = sim.entities().get(miner).expect("miner exists");
+            (entity.position.rx(), entity.position.ry())
+        };
+        let ore = {
+            let registry = rules.overlay_registry();
+            let grid = sim.overlay_grid().expect("retail map has an overlay grid");
+            let on_lattice = LATTICE.iter().any(|(dx, dy)| {
+                miner_pos.0 as i32 + dx == ore.0 as i32 && miner_pos.1 as i32 + dy == ore.1 as i32
+            });
+            if on_lattice {
+                ore
+            } else {
+                let mut target = ore;
+                let mut best_d = i64::MAX;
+                for (dx, dy) in LATTICE {
+                    let (cx, cy) = (miner_pos.0 as i32 + dx, miner_pos.1 as i32 + dy);
+                    if cx < 0 || cy < 0 {
+                        continue;
+                    }
+                    let cell = (cx as u16, cy as u16);
+                    let view = tiberium_cell_view(grid, registry, &rules.tiberium_types, cell)
+                        .ok()
+                        .flatten();
+                    if let Some(view) = view {
+                        if view.resource_type != ResourceType::Gem {
+                            let d = (dx as i64).pow(2) + (dy as i64).pow(2);
+                            if d < best_d {
+                                best_d = d;
+                                target = cell;
+                            }
+                        }
+                    }
+                }
+                assert!(best_d < i64::MAX, "no lattice ore in reach of the miner");
+                target
+            }
+        };
+        for _ in 0..160 {
+            advance(rt, &cfg, &[]);
+        }
+        let ext = Extensions {
+            harvest_cargo: true,
+            ..Extensions::default()
+        };
+        let cargo = |s: &Simulation| {
+            s.entities()
+                .get(miner)
+                .and_then(|e| e.miner.as_ref())
+                .map_or(0, |m| m.cargo().len())
+        };
+        // An idle miner wanders off on its own, so the lattice arithmetic
+        // above only decides where it starts. The click target itself is
+        // whichever ore cell the view offers the harvester right now — by
+        // construction the offered row is the exact legal manual click.
+        let ore = {
+            let checks = Checks {
+                sim: &rt.simulation,
+                rules: &rt.resources.rules,
+                owner,
+            };
+            let mut offered = observe_with(&checks, 0, ext)
+                .orders
+                .iter()
+                .filter(|o| o.kind == Kind::Harvest && o.subject == miner)
+                .map(|o| (o.arg1 as u16, o.arg2 as u16))
+                .collect::<Vec<_>>();
+            assert!(
+                !offered.is_empty(),
+                "the view offers the parked miner at least one harvest click"
+            );
+            offered.sort_unstable();
+            offered[0]
+        };
+        issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::Harvest, miner, ore.0.into(), ore.1.into()),
+            ext,
+        );
+        wait(rt, &cfg, 1200, "war miner bites at least five bales", |s| {
+            cargo(s) >= 5
+        });
+        // While the hull is still far from full, the manual cash-out must be
+        // the same legal enter the stock UI offers over a home refinery.
+        assert!(
+            cargo(&rt.simulation) < 40,
+            "fixture wants a partial hull, not a full one"
+        );
+        let partial = cargo(&rt.simulation);
+        let checks = Checks {
+            sim: &rt.simulation,
+            rules: &rt.resources.rules,
+            owner,
+        };
+        let enter = Order::actor(Kind::Enter, miner, refinery, 0);
+        let view = observe_with(&checks, 0, ext);
+        assert!(view.offers(&enter), "manual enter is not offered");
+        assert!(checks.validate_with(&enter, ext).is_some());
+        // The same own-unit row carries the visible bale count the decision
+        // logic needs instead of guessing.
+        let row = view
+            .tsv
+            .lines()
+            .find(|l| l.starts_with(&format!("o\t{miner}\t")))
+            .expect("miner has an own row");
+        assert!(
+            row.ends_with(&format!("cargo\t{partial}")),
+            "own row carries bale count: {row}"
+        );
+        let money = |s: &Simulation| credits_for_owner(s, s.resolve(owner));
+        let before = money(&rt.simulation);
+        let tick = rt.simulation.session().tick() + 1;
+        let payload = checks.validate_with(&enter, ext).unwrap();
+        assert!(
+            advance(rt, &cfg, &[CommandEnvelope::new(owner, tick, payload)])
+                .tick
+                .executed_commands
+                > 0,
+            "manual enter did not execute"
+        );
+        // The deposit lands with a partial hull: proof this is the manual
+        // cash-out, not an automatic full-load return.
+        wait(rt, &cfg, 2400, "partial cargo deposited", |s| {
+            cargo(s) == 0 && money(s) > before
+        });
+        let paid = money(&rt.simulation) - before;
+        println!(
+            "manual cash-out: {} bales paid {paid} credits, hull far below capacity",
+            partial
+        );
     }
 }
 

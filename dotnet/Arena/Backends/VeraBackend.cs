@@ -13,6 +13,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     internal const int LogicFps = 1000 / TickMs; // Host MatchConfig::hz(): the integer replay clock.
     private string? _mapSnapshot;
     private bool _orderReceipts;
+    private bool _terrainGems;
+    private bool _harvestCargo;
     public string Engine => "vera20k";
     public MatchLimits Limits(ArenaConfig cfg) => MatchLimits.Resolve(cfg, LogicFps, null);
     public string TraceMap => Path.GetFileName(map);
@@ -88,6 +90,12 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         manifest["hostVersion"] = hostVersion;
         _orderReceipts = hostVersion?.Contains("order-receipts", StringComparison.Ordinal) == true;
         _multiSeat = hostVersion?.Contains("multi-seat", StringComparison.Ordinal) == true;
+        // Old hosts reject the unknown config key, so it is written only after
+        // the host advertises the gem projection in --version.
+        _terrainGems = hostVersion?.Contains("terrain-gems", StringComparison.Ordinal) == true;
+        // Same strict-serde rule as terrainGems: the key is written only
+        // after the host advertises the harvester cargo column in --version.
+        _harvestCargo = hostVersion?.Contains("harvest-cargo", StringComparison.Ordinal) == true;
         if (cfg.Multi && !_multiSeat && testHost is null)
             throw new ArgumentException("This VERA host predates multi-seat matches; rebuild ra-arena-vera (cargo build --release --locked -p ra-arena-vera)");
         manifest["viewerVersion"] = viewer is not null ? await VersionAsync(viewer, ct) : null;
@@ -151,6 +159,10 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             doc["mcvRedeploy"] = redeploy;
         if (cfg.FogOfWar is { } fog)
             doc["fogOfWar"] = fog;
+        if (_terrainGems)
+            doc["terrainGems"] = true;
+        if (_harvestCargo)
+            doc["harvestCargo"] = true;
         Assets.WriteJson(config, doc);
         ProcessStartInfo info = StartInfo(host, "run", "--config", config, "--ra2-dir", game,
             "--replay-out", replay, "--controller", "stdio");
@@ -179,7 +191,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             try
             {
                 var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, limits.MaxFrames,
-                    round.BotSeats(cfg), round.NativeSeats(cfg), bots, metrics, timing, receipts, () =>
+                    round.BotSeats(cfg), round.NativeSeats(cfg), bots, metrics, timing, receipts, _terrainGems, () =>
                 {
                     if (live is not null) spectator = LaunchViewer(live, output);
                 }, wall.Token);
@@ -256,7 +268,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     }
 
     private static async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg,
-        int maxFrames, int seats, int nativeSeats, RoundBots bots, RoundMetrics metrics, string timing, bool receipts, Action ready, CancellationToken ct)
+        int maxFrames, int seats, int nativeSeats, RoundBots bots, RoundMetrics metrics, string timing, bool receipts,
+        bool terrainGems, Action ready, CancellationToken ct)
     {
         var lines = new WireReader(stdout);
         var profile = bots.Profile;
@@ -303,7 +316,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     throw new InvalidDataException("Unexpected VERA seat or message");
                 var snapshot = await lines.ViewAsync(readTimeout.Token);
                 long parseStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
-                view = NativeView.ParseVera(snapshot.Span);
+                view = NativeView.ParseVera(snapshot.Span, terrainGems);
                 if (profile is not null)
                 {
                     profile.ParseMs += PipelineProfile.Elapsed(parseStarted);

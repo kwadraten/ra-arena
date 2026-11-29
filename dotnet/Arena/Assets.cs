@@ -137,7 +137,13 @@ internal static class Assets
         {
             File.WriteAllText(Path.Combine(path, Marker), "{\"format\":1}\n", Encoding.ASCII);
             File.WriteAllText(Path.Combine(path, "arena-rich.flag"), "1\n", Encoding.ASCII);
+            // Opt the bridge into the trailing harvester cargo column; this
+            // controller's parser accepts it. The bridge omits the field
+            // without the flag, so controllers predating the column keep
+            // parsing the same rows they always did.
+            File.WriteAllText(Path.Combine(path, "arena-cargo.flag"), "1\n", Encoding.ASCII);
             File.WriteAllText(Path.Combine(path, "arena-sdk.flag"), "4\n", Encoding.ASCII);
+            File.WriteAllText(Path.Combine(path, "arena-gems.flag"), "", Encoding.ASCII);
             WriteGameSettings(path);
         }
     }

@@ -166,6 +166,8 @@ fn run_match(
         paid_superweapons: cfg.allow_paid_superweapons,
         power_toggle: cfg.allow_power_toggle,
         set_archive: cfg.allow_set_archive,
+        terrain_gems: cfg.terrain_gems,
+        harvest_cargo: cfg.harvest_cargo,
         ..Extensions::default()
     };
     let mut chrono = vec![None; controlled.len()];

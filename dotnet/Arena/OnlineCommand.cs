@@ -79,6 +79,9 @@ internal static class OnlineCommand
             RoundObservation result;
             try
             {
+                // Opt in per controller session so an older controller can use the same installed DLL.
+                using var gems = new FileStream(Path.Combine(root, "arena-gems.flag"), FileMode.CreateNew, FileAccess.Write,
+                    FileShare.Read, 4096, FileOptions.DeleteOnClose);
                 using var arm = new FileStream(active, FileMode.CreateNew, FileAccess.Write,
                     FileShare.Read, 4096, FileOptions.DeleteOnClose);
                 armed = true;

@@ -750,6 +750,7 @@ internal static partial class LuaWorker
         [JsonPropertyName("type")] public string? Type { get; set; }
         [JsonPropertyName("health")] public int? Health { get; set; }
         [JsonPropertyName("mode")] public string? Mode { get; set; }
+        [JsonPropertyName("cargo")] public int? Cargo { get; set; }
         [JsonPropertyName("capabilities")] public string[]? Capabilities { get; set; }
     }
 
@@ -765,6 +766,7 @@ internal static partial class LuaWorker
         [JsonPropertyName("x")] public int X { get; set; }
         [JsonPropertyName("y")] public int Y { get; set; }
         [JsonPropertyName("kind")] public int Kind { get; set; }
+        [JsonPropertyName("gems")] public bool? Gems { get; set; }
     }
 
     internal sealed class ProductionDto
@@ -953,10 +955,11 @@ internal static partial class LuaWorker
                 var i = 0;
                 foreach (var t in items)
                 {
-                    var cell = new LuaTable(0, 3)
+                    var cell = new LuaTable(0, t.Gems == true ? 4 : 3)
                     {
                         ["x"] = t.X, ["y"] = t.Y, ["kind"] = t.Kind,
                     };
+                    if (t.Gems == true) cell["gems"] = true;
                     table[++i] = cell;
                 }
             }
@@ -1098,6 +1101,10 @@ internal static partial class LuaWorker
             if (e.Mode is { } mode)
             {
                 entry["mode"] = mode;
+            }
+            if (e.Cargo is { } cargo)
+            {
+                entry["cargo"] = cargo;
             }
             if (e.Capabilities is { } capabilities)
             {

@@ -344,6 +344,23 @@ namespace ArenaExtended
 					if (dock == type)
 						return EventClass::OutList.Add(EventClass(house->ArrayIndex, TargetClass(actor), Mission::Enter,
 							TargetClass(), TargetClass(target), TargetClass()));
+			// Manual cash-out: a harvester clicking its own DockUnload refinery.
+			// Original UnitClass::What_Action_OnObject (0x00740122..0x007401BC)
+			// asks the refinery CAN_LOAD, whose DockUnload arm (0x0043C64F)
+			// answers ROGER for any Harvester= unit regardless of load ��
+			// partial cargo included. Only the stock cursor gates admission:
+			// Enter when the pad admits the miner, NoEnter otherwise. The same
+			// Enter is what Mission_Harvest state 3 queues when full, so a
+			// partial-load manual return unloads and pays exactly as an
+			// automatic one. Require the real cursor so an occupied or offline
+			// pad refuses exactly as the original UI does.
+			if (type->DockUnload && actor->WhatAmI() == AbstractType::Unit
+				&& building->IsPowerOnline() && building->HasFreeLink(actor))
+			{
+				const auto unit = static_cast<UnitClass*>(actor);
+				if (unit->Type && unit->Type->Harvester && cursor == Action::Enter)
+					return actor->ObjectClickedAction(cursor, target, false);
+			}
 			return (type->UnitRepair || type->Bunker || type->InfantryAbsorb ||
 					(actor->WhatAmI() == AbstractType::Aircraft && type->NumberOfDocks > 0))
 				&& (cursor == Action::Enter || cursor == Action::Repair || cursor == Action::GRepair)

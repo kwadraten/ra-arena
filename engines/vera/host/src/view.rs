@@ -3,7 +3,11 @@ use std::{
     fmt::{self, Write},
 };
 
-use vera20k_core::sim::production::{self, ProductionCategory};
+use vera20k_core::sim::{
+    miner::ResourceType,
+    production::{self, ProductionCategory},
+    tiberium::tiberium_cell_view,
+};
 
 use crate::{
     actions::{Checks, Extensions, Kind, LANES, Order, Scope, factory, is_building, lane_name},
@@ -120,6 +124,26 @@ struct Projection<'a> {
     view: View<'a>,
     terrain: HashSet<Cell>,
     neutral: Vec<u64>,
+    gem_terrain: bool,
+    harvest_cargo: bool,
+}
+
+/// Retail `CellClass::GetContainedTiberiumIndex() == 1` on an already
+/// visibility-checked cell: its overlay resolves to tiberium slot 1 (gems).
+/// Only the gem flag is projected, never density, value or price.
+fn gem_cell(checks: &Checks, cell: Cell) -> bool {
+    let Some(grid) = checks.sim.overlay_grid() else {
+        return false;
+    };
+    tiberium_cell_view(
+        grid,
+        checks.rules.overlay_registry(),
+        &checks.rules.tiberium_types,
+        cell,
+    )
+    .ok()
+    .flatten()
+    .is_some_and(|view| view.resource_type == ResourceType::Gem)
 }
 
 impl<'a> Projection<'a> {
@@ -139,10 +163,12 @@ impl<'a> Projection<'a> {
             return false;
         };
         let land = ground.land_type;
+        let gems = self.gem_terrain && land == 5 && gem_cell(self.checks, cell);
         if land > 11
-            || !self
-                .writer
-                .append(&[Budget::Terrain], format_args!("t\t{x}\t{y}\t{land}\n"))
+            || !self.writer.append(
+                &[Budget::Terrain],
+                format_args!("t\t{x}\t{y}\t{land}{}\n", if gems { "\tgems" } else { "" }),
+            )
         {
             return false;
         }
@@ -203,12 +229,23 @@ impl<'a> Projection<'a> {
                 } else {
                     ""
                 };
+                // Own-harvester bale count, the same information the stock
+                // client shows as cargo pips: a manual cash-out decision must
+                // not guess whether the hull holds anything at all. Emitted
+                // only when the controller negotiated `harvestCargo`.
+                let cargo = if self.harvest_cargo {
+                    e.miner
+                        .as_ref()
+                        .map_or(String::new(), |m| format!("\tcargo\t{}", m.cargo().len()))
+                } else {
+                    String::new()
+                };
                 let ok = if orderable {
-                    self.writer.append(&[Budget::Own], format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}\nu\t{id}\t{x}\t{y}\n"))
+                    self.writer.append(&[Budget::Own], format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}\nu\t{id}\t{x}\t{y}\n"))
                 } else {
                     self.writer.append(
                         &[Budget::Own],
-                        format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}\n"),
+                        format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}\n"),
                     )
                 };
                 if ok {
@@ -628,6 +665,8 @@ pub fn observe_with<'a>(checks: &'a Checks<'a>, ack: u64, ext: Extensions) -> Vi
         },
         terrain: HashSet::new(),
         neutral: Vec::new(),
+        gem_terrain: ext.terrain_gems,
+        harvest_cargo: ext.harvest_cargo,
     };
     p.writer
         .append(&[], format_args!("p\t{credits}\t{output}\t{drain}\n"));
@@ -686,6 +725,8 @@ mod tests {
             power_toggle: true,
             set_archive: true,
             chrono: None,
+            terrain_gems: false,
+            harvest_cargo: false,
         };
         let view = observe_with(&checks, 0, ext);
         let mut orders: Vec<_> = Kind::PARAMETERIZED
@@ -715,6 +756,25 @@ mod tests {
                 "accepted {order:?} in an empty world"
             );
         }
+    }
+
+    #[test]
+    fn terrain_gems_stay_off_without_a_negotiated_overlay_world() {
+        let mut sim = Simulation::with_seed(1);
+        let owner = sim.intern("Americans");
+        let rules = RuleSet::from_ini(&IniFile::empty()).unwrap();
+        let checks = Checks {
+            sim: &sim,
+            rules: &rules,
+            owner,
+        };
+        let ext = Extensions {
+            terrain_gems: true,
+            ..Extensions::default()
+        };
+        let view = observe_with(&checks, 0, ext);
+        assert!(!view.tsv.contains("gems"), "no overlays, no gem rows");
+        assert!(!observe(&checks, 0).tsv.contains("gems"));
     }
 
     #[test]

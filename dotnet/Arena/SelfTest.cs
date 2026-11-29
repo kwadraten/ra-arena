@@ -54,6 +54,28 @@ internal static class SelfTest
             catch (InvalidDataException) { continue; }
             throw new InvalidOperationException("Streamed VR1 accepted an invalid snapshot");
         }
+        // Harvester cargo is a negotiated trailing field: valid loads parse
+        // into the unit row, empty loads and malformed tails are rejected or
+        // absent, and rows without the column parse exactly as before.
+        const string cargoRows = "YR1\t45\tplaying\t0\nv\t4\nu\t1\t10\t12\nu\t2\t10\t13\n" +
+            "o\t1\t10\t12\tvehicle\tCMIN\t900\t900\tcargo\t11\n" +
+            "o\t2\t10\t13\tvehicle\tFV\t900\t900\tcargo\t2\trepair\n";
+        var cargoBot = Parse(cargoRows).Filter(0, [20, 23], new());
+        Require(cargoBot.Units.Single(u => u.Type == "CMIN").Cargo == 11 &&
+                cargoBot.Units.Single(u => u.Type == "FV") is { Cargo: 2, Mode: "repair" },
+                "harvester rows with a cargo column project the load alongside mode");
+        Require(cargoRows.Contains("cargo", StringComparison.Ordinal), "fixture carries cargo");
+        Reject("YR1\t45\tplaying\t0\nv\t4\nu\t1\t10\t12\no\t1\t10\t12\tvehicle\tCMIN\t900\t900\tcargo\n");
+        Reject("YR1\t45\tplaying\t0\nv\t4\nu\t1\t10\t12\no\t1\t10\t12\tvehicle\tCMIN\t900\t900\tcargo\t-1\n");
+        Reject("YR1\t45\tplaying\t0\nv\t4\nu\t1\t10\t12\no\t1\t10\t12\tvehicle\tCMIN\t900\t900\tcargo\t1000\n");
+        Reject("YR1\t45\tplaying\t0\nv\t2\nu\t1\t10\t12\no\t1\t10\t12\tvehicle\tCMIN\t900\t900\tcargo\t4\n"); // pre-v4 snapshots must not carry cargo
+        Reject("YR1\t45\tplaying\t0\nv\t4\nu\t1\t10\t12\no\t1\t10\t12\tvehicle\tMTNK\t900\t900\tcargo\t4\tcargo\t4\n");
+        Reject("YR1\t45\tplaying\t0\nv\t4\nu\t1\t10\t12\no\t1\t10\t12\tbuilding\tGAREFN\t900\t900\tcargo\t4\n");
+        Reject("YR1\t45\tplaying\t0\nv\t4\nu\t1\t10\t12\no\t1\t10\t12\tvehicle\tMTNK\t900\t900\trepair\n");
+        var cargoVera = "VR1\t45\tplaying\t0\nv\t6\nu\t1\t10\t12\no\t1\t10\t12\tvehicle\tCMIN\t900\t900\tcargo\t7\n";
+        Require(NativeView.ParseVera(cargoVera).Units.Length == 1, "VERA cargo row parses");
+        RejectVera("VR1\t45\tplaying\t0\nv\t6\nu\t1\t10\t12\no\t1\t10\t12\tvehicle\tCMIN\t900\t900\trepair\n", true);
+
         var other = Parse("YR1\t45\tplaying\t0\nu\t905\t2\t4\n").Filter(8, [20, 23], new());
         Require(other.Units.Single().Id == "u1" && other.Economy is null &&
             other.Buildings.Length == 0 && other.Terrain.Length == 0, "seat aliases and projection isolation");
@@ -323,6 +345,11 @@ internal static class SelfTest
             "c\t1\tstop,move\nw\tNukeSpecial\tcell\nt\t10\t10\t0\na\tsell_wall\t0\t10\t10\na\tdetonate\t0\t1\t0\n";
         var yr6 = Parse(header + view);
         var projected = yr6.Filter(6, [10, 10], new(), maxOrdersPerStep: 128);
+        var resources = Parse(header + "t\t10\t10\t5\tgems\nt\t11\t10\t5\n").Filter(6, [10, 10], new());
+        Require(resources.Terrain is [{ Kind: 5, Gems: true }, { Kind: 5, Gems: null }], "visible gems and unmarked ore");
+        Reject(header + "t\t10\t10\t0\tgems\n");
+        Reject(header + "t\t10\t10\t5\tunknown\n");
+        Reject(header.Replace("YR1", "VR1") + "t\t10\t10\t5\tgems\n");
         Require(yr6.Ack == 9 && projected.MaxOrdersPerStep == 128 && projected.Superweapons is [{ Type: "NukeSpecial" }] &&
             NativeView.ResolveRequest(projected, "r:6:stop:u1") is not null && projected.Actions[2].Target == "u1",
             "YR1 v6 capabilities, current aliases, offers and limit");
@@ -361,6 +388,14 @@ internal static class SelfTest
                 view.Actions.Single(a => a.Kind == "attack").Target == "e1" && view.Units[0].Health == 100 &&
                 view.Actions.Single(a => a.Kind == "place").X == 10, "VR1 v5 projects the same Lua SDK");
         Require(Parse("VR1\t4\tdraw\t0\nv\t5\n") is { Phase: Phase.Draw, SdkVersion: 5 }, "VERA terminal version");
+        const string gemHeader = "VR1\t0\tplaying\t0\nv\t6\n";
+        var gems = NativeView.ParseVera(gemHeader + "t\t10\t10\t5\tgems\nt\t11\t10\t5\n", terrainGems: true);
+        Require(gems.Terrain is [{ Kind: 5, Gems: true }, { Kind: 5, Gems: null }],
+            "negotiated VERA gem rows match the YR bridge projection");
+        RejectVera(gemHeader + "t\t10\t10\t5\tgems\n", terrainGems: false);
+        RejectVera(gemHeader + "t\t10\t10\t0\tgems\n", terrainGems: true);
+        RejectVera(gemHeader + "t\t10\t10\t5\tunknown\n", terrainGems: true);
+        RejectVera(gemHeader.Replace("v\t6", "v\t5") + "t\t10\t10\t5\tgems\n", terrainGems: true);
         Reject("ZR1\t0\tplaying\t0\nv\t5\n");
         Reject("YR1\t0\tplaying\t0\nv\t5\n");
         Reject(header.Replace("v\t5", "v\t4"));
@@ -994,6 +1029,13 @@ internal static class SelfTest
         try { Parse(raw); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("Self-test did not reject a malformed or unsafe native field");
+    }
+
+    private static void RejectVera(string text, bool terrainGems)
+    {
+        try { NativeView.ParseVera(text, terrainGems); }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("Self-test did not reject a malformed or unnegotiated VERA field");
     }
 
     private static void Require(bool ok, string message)

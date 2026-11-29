@@ -157,9 +157,9 @@ cmd /d /c native\build.cmd
 | `api.tick()` / `api.frame()` | 决策编号 / 本席引擎帧号 |
 | `api.log(...)` / `print(...)` | 写本席调试日志，不返回值。只在选中的公开 Lua trace 中保存；每步 4 KiB、每局 1 MiB，截断有标记。开局、未选中、隐藏或封装 bot 的日志丢弃。见 [Bot Trace](trace.md) |
 | `api.rally()` | 赛前公开集结点，`{x, y}` |
-| `api.units()` / `api.buildings()` | 本方对象数组；字段 `id`、`x`、`y`，此外可带 `category`、`type`、`health`。`health` 是以 5% 为单位的血条比例，不是精确 HP。SDK v4 中已载入本方工程师的 IFV 另有 `mode = "repair"` |
+| `api.units()` / `api.buildings()` | 本方对象数组；字段 `id`、`x`、`y`，此外可带 `category`、`type`、`health`。`health` 是以 5% 为单位的血条比例，不是精确 HP。SDK v4 中已载入本方工程师的 IFV 另有 `mode = "repair"`；本方矿车非空载时另带整数 cargo（VERA 为矿捆数，原版 YR 桥为 Storage 体积单位），与原版侧边栏矿斗同源；原版桥空载省略、VERA 空载报 0，未协商时字段整体缺席，使用方必须容忍其不存在 |
 | `api.economy()` | 本方 `{credits, powerOutput, powerDrain}`；没有扩展桥数据时为 `nil` |
-| `api.terrain()` | 本席当前可见格子的 `{x, y, kind}` 数组，受输出上限约束，不是整张地图 |
+| `api.terrain()` | 本席当前可见格子的 `{x, y, kind}` 数组。支持彩矿投影的 YR 桥或 VERA 主机可额外给 `kind == 5` 的彩矿格标 `gems = true`；缺字段表示没有彩矿证据，仍按普通矿处理。受输出上限约束，不是整张地图 |
 | `api.enemies()` / `api.enemy(id)` | 本席当前可辨认的敌方对象。字段 `id`、`x`、`y`、`category`、`type`、`health`；类别为 `building`、`infantry`、`vehicle`、`aircraft`、`naval`，查不到返回 `nil` |
 | `api.neutral_buildings()` | 当前可见且可占领的中立建筑，字段同 `api.enemies()`，别名以 `n` 开头，不进入敌军列表 |
 | `api.unit(id)` | 找本方当前快照中可查到的单位或建筑；未知对象返回 `nil` |
@@ -170,6 +170,8 @@ cmd /d /c native\build.cmd
 | `api.superweapons()` | `{type,target}` 数组，目标为 `cell` 或 `none`，使用 `type` 代替普通 actor 调用 `api.order("superweapon", type, …)` |
 
 动作主流程：
+
+运输会合时，`api.actions("board")` 给出的当前候选才是乘员上车指令。不能用 `api.order("enter", 乘员, 运输车)` 代替；`enter` 的友方目标是建筑。若运输车要停车，应在其能力允许时构造 `api.order("stop", 运输车)`。持续刷新移动命令可能使它一直处于行驶状态，即使画面上几帧都没换格，此时不会产生登车候选。
 
 | 动作 | 意义 |
 | --- | --- |

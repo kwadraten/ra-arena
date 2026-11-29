@@ -50,6 +50,7 @@ t TAB cell_x TAB cell_y TAB land_type
 - `p`：本席 `HouseClass` 资金（`Balance`）、电力产出与消耗。
 - `o`：本席存活、在地图、非 limbo 的步兵/载具/建筑/飞机，受输出上限约束。`category` 为 `infantry|vehicle|building|aircraft`，SDK 视图将舰船单列为 `naval`。`owned_object_id` 与 `u` 行同为 `Fetch_ID`；`type_id` 为类型 ID 清洗后的可打印 ASCII token（非空白字符原样，其余替换为 `_`，最长 23）；`hp`/`max_hp` 为 `Health` 与类型 `Strength`。`o` 不要求可选中或可命令。
 - `t`：仅对本席“当前可见”的格（不黑幕且不雾战，与引擎渲染读取的同一逐席可见位；不从可达性/寻路推断可见性）报告引擎 `LandType`（0..11；越界值跳过）。每个 map bounds 内的格最多一条，天然去重，上限 4096 条并按视图缓冲裁剪。
+- 在 YR1 v6 中，新控制器用席位目录的 `arena-gems.flag` 请求彩矿标识。地形扫描及可见性证明两条路径都在排除黑幕、雾、裂缝产生器覆盖格之后，对 `LandType == 5 && GetContainedTiberiumIndex() == 1` 写 `t TAB x TAB y TAB 5 TAB gems`。其他格、旧控制器和仅开启 rich 的视图仍是四列；不输出储量、规则价格或原始资源索引。`online` 仅在当前控制会话内持有该标记，无需手动创建。
 
 有 `arena-sdk.flag` 时出现以下扩展记录。内部的对象或类型索引不会转发给 Lua：
 

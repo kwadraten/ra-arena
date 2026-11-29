@@ -85,9 +85,9 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 | `VR1 frame phase ack` | `phase` 为 `playing`、`win`、`loss`、`draw`、`not_ready` |
 | `v 6` | 唯一版本行；非 `playing` 表头之后只带此行。新编排器的解析器还接受旧 `v 5` 视图，只使用单条 `ORDER` 且不提供参数化请求；正式运行应使用配套的新主机，旧主机可能拒绝新增配置键 |
 | `u id x y` | 可接单的本方移动对象；同一 ID 一定有相应 `o` |
-| `o id x y category type hp maxHp [repair]` | 本方对象，精确正整数 HP 和满 HP；仅载有己方工程师的 IFV 带 `repair` 后缀 |
+| `o id x y category type hp maxHp [repair] [cargo n]` | 本方对象，精确正整数 HP 和满 HP；仅载有己方工程师的 IFV 带 `repair` 后缀；本方矿车以 `cargo` + 正整数报告可见矿量（VERA 为矿捆数，原版 YR 桥为 Storage 体积单位），即原版侧边栏矿斗图标所示信息。协商列：原版桥仅在席位目录存在 arena-cargo.flag 时输出（本控制器写入，旧桥忽略），VERA 仅在启动配置写入 harvestCargo: true 时输出（主机 --version 广告 harvest-cargo 后控制器才写入，旧主机拒绝未知键故不会收到）；原版桥空载省略，VERA 空载报 0 |
 | `p credits powerOutput powerDrain` | 三个有符号 int32；本席资金、发电及用电 |
-| `t x y kind` | 本席当前可见且处于可玩区域的地格，`kind` 为引擎地形枚举 0–11 |
+| `t x y kind [gems]` | 本席当前可见且处于可玩区域的地格，`kind` 为引擎地形枚举 0–11。仅当 `--version` 声明 `terrain-gems` 且启动配置显式协商 `terrainGems: true` 时，可在可见彩矿格输出 `t x y 5 gems`；旧主机或未协商的视图仍为四列。 |
 | `q category type progress state queued` | 生产队列，每类别/型号一行；`state` 为 `building`、`paused`、`ready`、`queued`。进度 0–54 按比例截断为 0–100，`ready` 为 100，队尾为 0；`queued` 为额外件数，最多报告 8192 |
 | `e id x y category type health` | 敌方可辨认对象，`health` 以 5% 向下取整；锚格必有 `t` 证明 |
 | `n id x y building type health` | 当前可见的中立可占领建筑（不含修桥小屋），血量与锚格同 `e` |

@@ -7,3 +7,4 @@ target/
 /target-p9/
 /config.toml
 /ini/
+__pycache__/

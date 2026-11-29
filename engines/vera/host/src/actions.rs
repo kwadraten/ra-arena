@@ -228,6 +228,13 @@ pub struct Extensions {
     pub power_toggle: bool,
     pub set_archive: bool,
     pub chrono: Option<(InternedId, Cell)>,
+    /// Negotiated launch option (`terrainGems` config key): mark visible gem
+    /// cells in the terrain projection. Off keeps the legacy four-column rows.
+    pub terrain_gems: bool,
+    /// Negotiated launch option (`harvestCargo` config key): append the
+    /// visible own-harvester bale count as `cargo n` on `o` rows. Off keeps
+    /// the rows exactly as controllers predating the column parse them.
+    pub harvest_cargo: bool,
 }
 
 fn near(e: &GameEntity, (x, y): Cell) -> bool {

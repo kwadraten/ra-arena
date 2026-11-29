@@ -55,6 +55,18 @@ pub struct MatchConfig {
     pub allow_set_archive: bool,
     #[serde(default)]
     pub allow_paid_superweapons: bool,
+    /// Negotiated launch option: mark visible gem cells as `t x y 5 gems`.
+    /// Hosts that predate it reject the unknown key, so Arena only writes it
+    /// after the host advertises `terrain-gems` in `--version`.
+    #[serde(default)]
+    pub terrain_gems: bool,
+    /// Negotiated launch option: report own-harvester bale counts as a
+    /// trailing `cargo n` field on `o` rows. Same negotiation rule as
+    /// `terrain_gems`: controllers predating the column treat any unknown
+    /// trailing field as a protocol error, so the host emits it only when
+    /// the controller opted in by writing this key.
+    #[serde(default)]
+    pub harvest_cargo: bool,
     #[serde(default = "tick_ms")]
     pub tick_ms: u32,
     #[serde(default = "interval_frames")]
@@ -256,6 +268,17 @@ mod tests {
         cfg.max_frames = None;
         cfg.rules = Some(Rules::Tactical);
         assert_eq!(cfg.frame_cap()?, 4500);
+        Ok(())
+    }
+
+    #[test]
+    fn terrain_gems_defaults_off_and_parses_when_negotiated() -> Result<()> {
+        let cfg: MatchConfig =
+            serde_json::from_str(include_str!("../../../../examples/vera-match.json"))?;
+        assert!(!cfg.terrain_gems);
+        let cfg: MatchConfig =
+            serde_json::from_str(r#"{"map":"m.map","seed":1,"seats":[],"terrainGems":true}"#)?;
+        assert!(cfg.terrain_gems);
         Ok(())
     }
 

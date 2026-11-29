@@ -32,7 +32,7 @@ fn main() -> Result<()> {
     let verb = args.next().context(HELP)?;
     if verb == "--version" {
         println!(
-            "ra-arena-vera {} (VR1 v6; order-receipts; multi-seat)",
+            "ra-arena-vera {} (VR1 v6; order-receipts; multi-seat; terrain-gems; harvest-cargo)",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());

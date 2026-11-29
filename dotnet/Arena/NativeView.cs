@@ -7,16 +7,18 @@ namespace RaArena;
 internal enum Phase { NotReady, Playing, Win, Loss, Draw }
 
 internal sealed record NativeUnit(int Id, int X, int Y, string? Category = null,
-                                  string? Code = null, int? Hp = null, int? MaxHp = null, string? Mode = null);
+                                  string? Code = null, int? Hp = null, int? MaxHp = null, string? Mode = null,
+                                  int? Cargo = null);
 internal sealed record Economy(int Credits, int PowerOutput, int PowerDrain);
 internal sealed record SkirmishProof(int Opponents, int Hard);
-internal sealed record TerrainCell(int X, int Y, int Kind);
+internal sealed record TerrainCell(int X, int Y, int Kind, bool? Gems = null);
 internal sealed record Production(string Category, string Type, int Progress, string State, int Queued);
 internal sealed record NativeEnemy(int Id, int X, int Y, string Category, string Type, int Health);
 internal sealed record NativeOrder(string Kind, int Subject, int Arg1, int Arg2,
                                   string? Type = null, string? Category = null);
 internal sealed record BotUnit(string Id, int X, int Y, string? Category,
-                                string? Type, int? Health, string? Mode = null, string[]? Capabilities = null);
+                                string? Type, int? Health, string? Mode = null, string[]? Capabilities = null,
+                                int? Cargo = null);
 internal sealed record BotAction(string Id, string Kind, string? Unit = null, int? X = null, int? Y = null,
                                  string? Type = null, string? Category = null, string? Target = null);
 internal sealed record BotView(int Tick, int Frame, int[] Rally, BotUnit[] Units, Economy? Economy,
@@ -88,17 +90,17 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         return ParseText(Encoding.ASCII.GetString(bytes), requireVera);
     }
 
-    internal static NativeView ParseVera(ReadOnlySpan<char> text)
+    internal static NativeView ParseVera(ReadOnlySpan<char> text, bool terrainGems = false)
     {
         if (text.Length is < 1 or > FileCap || text[^1] != '\n')
             throw new InvalidDataException("Native snapshot must be a bounded ASCII TSV file");
         foreach (char c in text)
             if (c < ' ' && c is not ('\t' or '\n') || c > '~')
                 throw new InvalidDataException("VERA snapshots require ASCII and LF");
-        return ParseText(text.ToString(), requireVera: true);
+        return ParseText(text.ToString(), requireVera: true, terrainGems);
     }
 
-    private static NativeView ParseText(string text, bool? requireVera)
+    private static NativeView ParseText(string text, bool? requireVera, bool terrainGems = false)
     {
         string[] rows = text.Split('\n');
         string[] head = Fields(rows[0]);
@@ -115,6 +117,9 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             throw new InvalidDataException("YR1 v6 snapshots require LF");
         if (yr6) sdk = 6;
         bool strict = vera || yr6;
+        // Gem-marked terrain rows exist only where the launch option was negotiated:
+        // the YR v6 bridge flag file, or a VERA host that advertised terrain-gems.
+        bool gemRows = yr6 || vera && terrainGems && sdk == 6;
         var capabilities = new Dictionary<int, string[]>();
         var superweapons = new Dictionary<string, BotSuperWeapon>(StringComparer.Ordinal);
         Phase phase = phaseRaw switch
@@ -153,11 +158,28 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 }
                 case ["o", var id, var x, var y, var category, var code, var hp, var maxHp, .. var tail]:
                 {
-                    if (!ObjectCategory(category) || !TypeToken(code) ||
-                        tail.Length > 0 && (tail is not ["repair"] || category != "vehicle" || code != "FV"))
+                    // Bounded trailing fields, any order: "repair" marks a
+                    // repair-mode IFV; "cargo" + count is the visible bale
+                    // load of an own harvester (both engines emit it).
+                    string? mode = null;
+                    int? cargo = null;
+                    for (int i = 0; i < tail.Length; i++)
+                    {
+                        if (tail[i] == "repair" && mode is null && category == "vehicle" && code == "FV")
+                            mode = "repair";
+                        else if (tail[i] == "cargo" && cargo is null && category is "vehicle" or "naval" &&
+                                 i + 1 < tail.Length && int.TryParse(tail[i + 1], NumberStyles.None,
+                                     CultureInfo.InvariantCulture, out int load) && load is >= 0 and <= 999)
+                        {
+                            cargo = load;
+                            i++;
+                        }
+                        else throw new InvalidDataException("Unknown friendly object trailing field");
+                    }
+                    if (!ObjectCategory(category) || !TypeToken(code))
                         throw new InvalidDataException("Unknown friendly object category or type");
                     var unit = new NativeUnit(Natural(id), Natural(x, 511), Natural(y, 511),
-                        category, code, Natural(hp), Natural(maxHp), tail.Length > 0 ? tail[0] : null);
+                        category, code, Natural(hp), Natural(maxHp), mode, cargo);
                     if (unit.Hp <= 0 || unit.MaxHp <= 0 || strict && unit.Id == 0 || !detailed.TryAdd(unit.Id, unit))
                         throw new InvalidDataException("Invalid or duplicate friendly object");
                     break;
@@ -165,9 +187,9 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 case ["p", var credits, var output, var drain] when economy is null:
                     economy = new(Integer(credits), Integer(output), Integer(drain));
                     break;
-                case ["t", var x, var y, var kind]:
+                case ["t", var x, var y, var kind, .. var extra] when extra.Length == 0 || gemRows && kind == "5" && extra is ["gems"]:
                 {
-                    var cell = new TerrainCell(Natural(x, 511), Natural(y, 511), Natural(kind, 11));
+                    var cell = new TerrainCell(Natural(x, 511), Natural(y, 511), Natural(kind, 11), extra.Length == 0 ? null : true);
                     if (!land.TryAdd((cell.X, cell.Y), cell))
                         throw new InvalidDataException("Duplicate terrain cell");
                     break;
@@ -249,7 +271,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         if (sdk < 3 && (skirmish is not null || neutral.Count > 0 || orders.Any(o => o.Kind is
             "force_attack" or "force_attack_target" or "capture" or "engineer_repair" or "disguise" or "infiltrate")))
             throw new InvalidDataException("Special action without native policy v3");
-        if (sdk < 4 && (detailed.Values.Any(u => u.Mode is not null) ||
+        if (sdk < 4 && (detailed.Values.Any(u => u.Mode is not null || u.Cargo is not null) ||
                         orders.Any(o => o.Kind is "board" or "unload" or "repair_vehicle")))
             throw new InvalidDataException("Transport record without native SDK v4");
         foreach (var unit in controllable.Values)
@@ -474,7 +496,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             int? health = unit.Hp is { } hp && unit.MaxHp is { } max
                 ? (int)Math.Clamp(((long)hp * 20 + max / 2) / max, 0, 20) * 5
                 : null;
-            var obj = new BotUnit(alias, unit.X, unit.Y, unit.Category, unit.Code, health, unit.Mode, Capabilities?.GetValueOrDefault(unit.Id));
+            var obj = new BotUnit(alias, unit.X, unit.Y, unit.Category, unit.Code, health, unit.Mode,
+                Capabilities?.GetValueOrDefault(unit.Id), unit.Cargo);
             ownById.Add(unit.Id, obj);
             (unit.Category == "building" ? buildingViews : unitViews).Add(obj);
         }

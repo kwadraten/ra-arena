@@ -10,7 +10,7 @@
    ```powershell
    $arena = 'dotnet/Arena/bin/Release/net8.0/RaArena.dll'
    dotnet $arena online --game-dir '<专用 CnCNet 副本>' --install
-   dotnet $arena online --game-dir '<专用 CnCNet 副本>' --bot bots/iron.lua --out runs/cncnet-local --lua-worker aot
+   dotnet $arena online --game-dir '<专用 CnCNet 副本>' --bot bots/iron-packed.lua --out runs/cncnet-local --lua-worker aot
    ```
 
 3. 从该副本的客户端正常开始遭遇战或私人 LAN。`--wait-seconds` 默认 90 秒，`--interval-frames` 默认 32。控制器默认等到游戏结束。`Ctrl+C` 或 `--session-seconds` 可停止控制器，已由客户端启动的游戏继续运行。要在 Arena staging 中测试现有 `spawn.ini` 和 `spawnmap.ini`，加 `--launch` 由工具在私有桌面启动 `Syringe + CnCNet-Spawner + ArenaBridge`，工具退出时关闭它创建的进程。

@@ -38,6 +38,7 @@ namespace ArenaVis
 	inline int      g_emittedSlot = 0;
 	inline uint32_t g_terrainProof[512 * 512 / 32] = {};
 	inline int g_terrainProofCount = 0;
+	inline bool g_gemTerrain = false;
 
 	inline bool CellInProjection(int x, int y)
 	{
@@ -63,6 +64,8 @@ namespace ArenaVis
 	{
 		std::memset(g_terrainProof, 0, sizeof(g_terrainProof));
 		g_terrainProofCount = 0;
+		const DWORD attrs = GetFileAttributesA("arena-gems.flag");
+		g_gemTerrain = attrs != INVALID_FILE_ATTRIBUTES && !(attrs & FILE_ATTRIBUTE_DIRECTORY);
 	}
 
 	inline bool VisibleGroundCell(const CellStruct& coord)
@@ -71,6 +74,14 @@ namespace ArenaVis
 			return false;
 		auto const cell = MapClass::Instance.TryGetCellAt(coord);
 		return cell && !cell->IsShrouded() && !cell->IsFogged() && !cell->GapsCoveringThisCell;
+	}
+
+	// Called after visibility checks. An unnegotiated client gets the exact legacy row.
+	inline int FormatTerrain(char* out, size_t cap, const CellStruct& coord, const CellClass* cell, bool sdk)
+	{
+		const int land = static_cast<int>(cell->LandType);
+		const bool gems = sdk && g_gemTerrain && land == 5 && cell->GetContainedTiberiumIndex() == 1;
+		return std::snprintf(out, cap, "t\t%d\t%d\t%d%s\n", coord.X, coord.Y, land, gems ? "\tgems" : "");
 	}
 
 	inline bool AppendTerrainProof(char* out, size_t cap, size_t& len, const CellStruct& coord)
@@ -83,7 +94,7 @@ namespace ArenaVis
 		const int land = static_cast<int>(cell->LandType);
 		if (land < 0 || land > 11)
 			return false;
-		const int n = std::snprintf(out + len, cap - len, "t\t%d\t%d\t%d\n", coord.X, coord.Y, land);
+		const int n = FormatTerrain(out + len, cap - len, coord, cell, true);
 		if (n <= 0 || static_cast<size_t>(n) >= cap - len)
 			return false;
 		len += static_cast<size_t>(n);

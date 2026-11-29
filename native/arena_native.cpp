@@ -46,6 +46,11 @@ static constexpr char kSdkFlag[]     = "arena-sdk.flag";
 // snapshot into the rich records below (p/o/t). Without it the view is
 // emitted exactly as before.
 static constexpr char kRichFlag[]    = "arena-rich.flag";
+// Presence of this file in the private seat directory opts the `o` records
+// into the trailing cargo field. Controllers that predate the field parse
+// any unknown tail as a protocol error, so the emission must stay opt-in:
+// only controllers that write this flag understand the extra column.
+static constexpr char kCargoFlag[]   = "arena-cargo.flag";
 
 static constexpr DWORD kViewPeriodMs      = 100;   // at most one snapshot per 100 ms
 static constexpr DWORD kCommandReadCap    = 64u << 10;
@@ -443,6 +448,11 @@ static bool RichRecordsEnabled()
 	return GetFileAttributesA(kRichFlag) != INVALID_FILE_ATTRIBUTES;
 }
 
+static bool CargoRecordsEnabled()
+{
+	return GetFileAttributesA(kCargoFlag) != INVALID_FILE_ATTRIBUTES;
+}
+
 // Alive, on-map, not-limbo object owned by the current player. Broader than
 // UnitIsOrderable on purpose: the o lines describe state, not orderability.
 static bool RichObjectVisible(TechnoClass* pObj, HouseClass* pHouse)
@@ -507,11 +517,27 @@ static size_t AppendOwnObjects(char* out, size_t cap, size_t len, HouseClass* pH
 		char token[24];
 		SanitizeTypeToken(pType ? pType->ID : nullptr, token, sizeof(token));
 		const int maxHp = (pType && pType->Strength > 0) ? pType->Strength : pObj->Health;
-		n = std::snprintf(out + len, cap - len, "o\t%u\t%d\t%d\t%s\t%s\t%d\t%d%s\n",
+		// Own-harvester cargo in ore-volume units (TechnoTypeClass Storage is
+		// the 25-credit unit count; GetStoragePercentage is the load fraction).
+		// This is the same public pip information the stock sidebar shows, so
+		// a manual cash-out never has to guess whether the hull is empty.
+		char cargo[24] = "";
+		if (sdk && CargoRecordsEnabled() && pObj->WhatAmI() == AbstractType::Unit)
+		{
+			const auto unit = static_cast<UnitClass*>(pObj);
+			if (unit->Type && unit->Type->Harvester && unit->Type->Storage > 0)
+			{
+				const double load = pObj->GetStoragePercentage() * unit->Type->Storage;
+				const int volume = load > 0.0 ? static_cast<int>(load + 0.5) : 0;
+				if (volume > 0)
+					std::snprintf(cargo, sizeof(cargo), "\tcargo\t%d", volume);
+			}
+		}
+		n = std::snprintf(out + len, cap - len, "o\t%u\t%d\t%d\t%s\t%s\t%d\t%d%s%s\n",
 			static_cast<unsigned>(pObj->Fetch_ID()),
 			static_cast<int>(pCell->MapCoords.X),
 			static_cast<int>(pCell->MapCoords.Y),
-			category, token, pObj->Health, maxHp, sdk && ArenaRepairIFV(pObj) ? "\trepair" : "");
+			category, token, pObj->Health, maxHp, sdk && ArenaRepairIFV(pObj) ? "\trepair" : "", cargo);
 		if (n > 0)
 		{
 			len += static_cast<size_t>(n);
@@ -574,7 +600,7 @@ static size_t AppendTerrain(char* out, size_t cap, size_t len, bool sdk, HouseCl
 			}
 			if (!sdk || !ArenaVis::TerrainProofWritten(x, y))
 			{
-				len += std::snprintf(out + len, cap - len, "t\t%d\t%d\t%d\n", x, y, kind);
+				len += ArenaVis::FormatTerrain(out + len, cap - len, cs, pCell, sdk);
 				++emitted;
 			}
 			if (sdk && wallRows < 128 && ArenaExtended::CanSellWall(cs, house))
