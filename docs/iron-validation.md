@@ -2,6 +2,23 @@
 
 开发入口是 `bots/iron/main.lua`，单文件发布物是 `bots/iron-packed.lua`。赛程配置不再用旧版 `bots/iron.lua` 作对照；下文旧成绩里的“经典 Iron”指它，仅作历史记录。
 
+B2 真人局的生产死锁、矿车脱困和一小时陪练赛程见[真人复盘与陪练](iron-human-sparring.md)。下列战绩对应各自的历史版本。
+
+当前双方资源、科技、兵力和侦察的统一分配见[滚动战略账本](iron-strategy.md)。
+
+## 原版 YR：从四油压制转经济、科技
+
+原局 `runs/yr-brutal-vs-iron-dune-01` 是 YR 1.001 的本席视野，不是下文的 VERA 对局。四座油井首次同时归属 Iron 于 f4158，到 f11595 减为三座，f23661 减为两座。实验室 f7207 下单、f8507 出现；幻影 f9474 下单，在 f10052 和 f10340 被手动暂停，f11512 才出现。本席首次看到敌灰熊、光棱分别是 f8424、f11101；Iron 最终没有观察到己方光棱。原局没有结果行，不能据此补写比赛结局。
+
+`examples/iron-native-economy.json` 固定阵营、种子、初始金钱、帧间隔与上限。用任一**新目录**运行（原始录像使用 `spectate`，无界面复测用 `headless`；原版实时桥的采样轨迹不保证完全相同）：
+
+```powershell
+dotnet runtime/iron-human-release/RaArena.dll run --engine cncnet --map runtime/little-piece-of-dune.map --mode headless --config examples/iron-native-economy.json --out runs/iron-native-rematch-01 --round 1 --lua-worker aot --trace own
+python tools/iron-economy-compare.py runs/yr-brutal-vs-iron-dune-01/trace/round-1/p1-iron.jsonl runs/iron-native-rematch-01/trace/round-1/p1-iron.jsonl
+```
+
+第一轮试验 `runs/iron-native-economic-policy-pilot/match`，f20298 正常战败。以双方都有观测的前 20286 帧计算：旧局 / 试验局累计持有油井的帧数为 59445 / 45710（四座各持一帧计四），矿车峰值 6 / 6，已出厂灰熊 7 / 4，幻影 1 / 0；都没落地第二座重工。这次没有重现回灌观测中提早买高科的效果。试验局 f6524 已有两个灰熊，现金 1814，电力余量仅 5。后续调整：当矿线、护卫、流动资金稳定，预留 100 电给实验室，利用原版分期扣款开工；有多油收入又看到成群坦歼时，不因超过某个帧数就把两三辆无支援的灰熊送进对方阵地。
+
 ## 比赛条件
 
 - VERA 完整遭遇战，10,000 初始资金、零额外起始单位、无超武。保留原生 Hard AI 的经济及生产规则，不修改地图。所有决策来自本席观测；bot 不读种子、对手名字或地图文件。
