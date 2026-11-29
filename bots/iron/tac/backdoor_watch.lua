@@ -108,9 +108,9 @@ function B.plan(s,mem,fam)
             end
         end
         table.sort(shots,function(x,y) return x.v>y.v end)
-        for n=1,math.min(2,#shots) do
+        for n=1,math.min(4,#shots) do
             if K.effect(K.units[shots[n].u.type],transport)>0 then
-                bids[#bids+1]={action=shots[n].a,priority=152-n}
+                bids[#bids+1]={action=shots[n].a,priority=154-n}
                 used[shots[n].u.id]=true
             end
         end

@@ -10,7 +10,23 @@ use vera20k_core::{
     },
 };
 
-use crate::config::MatchConfig;
+use crate::config::{MatchConfig, SeatConfig};
+
+pub fn seat_ai_difficulty(seat: &SeatConfig) -> AiDifficulty {
+    match seat.difficulty.as_deref() {
+        Some("easy") => AiDifficulty::Easy,
+        Some("normal" | "medium") => AiDifficulty::Normal,
+        _ => AiDifficulty::Hard,
+    }
+}
+
+pub fn seat_house_difficulty(seat: &SeatConfig) -> HouseDifficulty {
+    match seat.difficulty.as_deref() {
+        Some("easy") => HouseDifficulty::Easy,
+        Some("normal" | "medium") => HouseDifficulty::Normal,
+        _ => HouseDifficulty::Hard,
+    }
+}
 
 pub type Cell = (u16, u16);
 
@@ -32,14 +48,15 @@ pub struct NativeAiProof {
 }
 
 /// Every controlled seat is a human house and every native seat a built-in
-/// Hard AI that no controller drives; no other house plays.
+/// AI of the configured difficulty that no controller drives; no other house plays.
 pub fn prove_native_ai(
     sim: &Simulation,
     owners: &[InternedId],
     controlled: usize,
+    seats: &[SeatConfig],
 ) -> Result<NativeAiProof> {
     ensure!(
-        controlled < owners.len(),
+        controlled < owners.len() && seats.len() == owners.len(),
         "expected at least one built-in AI seat"
     );
     let non_passive_houses = sim
@@ -48,22 +65,39 @@ pub fn prove_native_ai(
         .filter(|(_, h)| !h.multiplay_passive())
         .count();
     let house = |id: &InternedId| sim.houses().get(id).filter(|h| !h.multiplay_passive());
+    let expected: Vec<HouseDifficulty> = seats[controlled..]
+        .iter()
+        .map(seat_house_difficulty)
+        .collect();
     ensure!(
         non_passive_houses == owners.len()
             && owners[..controlled]
                 .iter()
                 .all(|id| house(id).is_some_and(|h| h.is_human()))
-            && owners[controlled..].iter().all(|id| {
-                house(id).is_some_and(|h| {
-                    !h.is_human() && h.difficulty() == HouseDifficulty::Hard && !h.command_driven()
-                })
-            }),
-        "expected only built-in Hard AI opponents after the controlled seats"
+            && owners[controlled..]
+                .iter()
+                .zip(expected.iter())
+                .all(|(id, &diff)| {
+                    house(id).is_some_and(|h| {
+                        !h.is_human() && h.difficulty() == diff && !h.command_driven()
+                    })
+                }),
+        "expected only built-in AI opponents with configured difficulty after the controlled seats"
     );
+    let first = expected[0];
+    let difficulty = if expected.iter().all(|&d| d == first) {
+        match first {
+            HouseDifficulty::Easy => "easy",
+            HouseDifficulty::Normal => "normal",
+            HouseDifficulty::Hard => "hard",
+        }
+    } else {
+        "mixed"
+    };
     Ok(NativeAiProof {
         non_passive_houses,
         human: false,
-        difficulty: "hard",
+        difficulty,
         command_driven: false,
     })
 }
@@ -78,7 +112,7 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
     let natives = &cfg.seats[controlled..];
     let opponents: Vec<_> = natives
         .iter()
-        .map(|seat| (LaunchCountry::ALL[seat.country], AiDifficulty::Hard))
+        .map(|seat| (LaunchCountry::ALL[seat.country], seat_ai_difficulty(seat)))
         .collect();
     let mut launch = battle_session(&cfg.map, &opponents);
     for (ai, seat) in launch.opponents.iter_mut().zip(natives) {

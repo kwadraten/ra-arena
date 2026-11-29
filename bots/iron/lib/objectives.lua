@@ -2,6 +2,7 @@
 -- are only valid in the current observation. Reserve the location, not the ID.
 local U = require('lib.util')
 local K = require('lib.knowledge')
+local recon = require('lib.recon')
 local M = {}
 local value = K.siteValue
 local function spot(mem,e)
@@ -162,29 +163,15 @@ function M.scouts(s,mem,fam,api)
         if not selected[u.id] then mem.units[u.id].scoutGoal=nil end
     end
     if #scouts==0 then return end
-    mem.explored=mem.explored or {}
-    local grid=mem.explored
-    if s.frame>=(mem.nextSurvey or 0) then
-        mem.nextSurvey=s.frame+64
-        for _,p in ipairs(s.terrain) do grid[U.cell(math.floor(p.x/8),math.floor(p.y/8))]=true end
-    end
+    recon.observe(s,mem)
+    local claimed={}
     local dx,dy=U.direction(s.rally.x-mem.home.x,s.rally.y-mem.home.y)
     if dx==0 and dy==0 then dx=1 end
     for i,u in ipairs(scouts) do
         local h=mem.units[u.id]
         local side=i==1 and -1 or 1
-        -- Use the combat scout's enemy-axis approach on short starts. Its
-        -- attack and movement scoring can fight through counter-scouts. Once
-        -- contact is made the other dog sweeps for civilian objectives.
         local short=U.between(mem.home,s.rally)<28
         local dog=u.type=='ADOG' or u.type=='DOG'
-        -- Barracks picket: a witnessed enemy production building is the most
-        -- valuable tile on the map for a dog. Engineers and infantry that
-        -- emerge from it are free kills as long as no anti-infantry weapon
-        -- covers the exit. This does not expire with intel freshness or the
-        -- early raid window: a picket that costs nothing and bites every
-        -- reinforcement is worth a dog even in the late game. Only one dog
-        -- serves; the other scout keeps exploring.
         local rax,raxD
         if dog and i==1 and mem.home then
             for k,p in pairs(mem.enemyBldgs) do
@@ -201,48 +188,30 @@ function M.scouts(s,mem,fam,api)
             local ux,uy=U.direction(mem.home.x-report.x,mem.home.y-report.y)
             h.scoutGoal={x=report.x+ux*8,y=report.y+uy*8};h.legStart=s.frame
         elseif rax and U.between(u,rax)<18 then
-            -- Hold the exit picket: bite range covers whatever walks out of
-            -- the production door while the patrol layer's hazard model keeps
-            -- the dog out of covering fire. No retreat, no suicide — the
-            -- patrol simply cannot step into hazard cells, and without cover
-            -- the goal is already the kill zone. When covering fire appears
-            -- the patrol stalls at its edge; when the building dies the
-            -- memory clears and the picket ends by itself.
             local ux,uy=U.direction(mem.home.x-rax.x,mem.home.y-rax.y)
             h.scoutGoal={x=rax.x+ux*2.5,y=rax.y+uy*2.5}
             h.legStart,h.scoutFrame=s.frame,s.frame
         elseif not h.scoutGoal then
             local length=i==2 and math.min(44,U.between(mem.home,s.rally)*1.6+8) or i==3 and -12 or 12
             if dog and (sparse or short and not s.center and s.frame<2200) then
-                local ext=U.between(mem.home,s.rally)*1.6+8
-                h.scoutGoal={x=mem.home.x+dx*ext-dy*10*side,y=mem.home.y+dy*ext+dx*10*side}
+                if i==2 then
+                    h.scoutGoal={x=mem.home.x+dy*22-dx*4,y=mem.home.y-dx*22-dy*4}
+                else
+                    local ext=U.between(mem.home,s.rally)*1.6+8
+                    h.scoutGoal={x=mem.home.x+dx*ext-dy*10*side,y=mem.home.y+dy*ext+dx*10*side}
+                end
             else
                 h.scoutGoal={x=u.x+dx*length-dy*22*side,y=u.y+dy*length+dx*22*side}
             end
             h.legStart=s.frame
-        elseif U.between(u,h.scoutGoal)<5 or s.frame-(h.legStart or 0)>340 or (s.frame-h.moved>96 and s.frame-(h.legStart or 0)>80) then
-            local best,score
-            -- Choose a local unexplored sector, biasing away from the other
-            -- scout. Penalize recently tried sectors at impassable edges.
-            h.tried=h.tried or {}
-            local old=h.scoutGoal
-            h.tried[U.cell(math.floor(old.x/8),math.floor(old.y/8))]=s.frame
-            for x=math.max(0,math.floor(u.x/8)-4),math.min(63,math.floor(u.x/8)+4) do
-                for y=math.max(0,math.floor(u.y/8)-4),math.min(63,math.floor(u.y/8)+4) do
-                    local k=U.cell(x,y)
-                    if not grid[k] and (not h.tried[k] or s.frame-h.tried[k]>1500) and
-                        (grid[k-512] or grid[k+512] or grid[k-1] or grid[k+1]) then
-                        local gx,gy=x*8+4,y*8+4
-                        local v=-U.dist(u.x,u.y,gx,gy)-0.28*U.dist(mem.home.x,mem.home.y,gx,gy)
-                        for j,other in ipairs(scouts) do
-                            if i~=j then v=v+0.36*math.min(40,U.dist(gx,gy,other.x,other.y)) end
-                        end
-                        if not score or v>score then score,best=v,{x=gx,y=gy} end
-                    end
-                end
-            end
-            h.scoutGoal=best or {x=s.rally.x-dy*16*side,y=s.rally.y+dx*16*side}
+        elseif U.between(u,h.scoutGoal)<5 or s.frame-(h.legStart or 0)>520 or (s.frame-h.moved>96 and s.frame-(h.legStart or 0)>80) then
+            recon.markTried(mem,h.scoutGoal,s.frame)
+            local pick=recon.pickGoal(s,mem,u,claimed,i==2)
+            h.scoutGoal=pick or {x=s.rally.x-dy*16*side,y=s.rally.y+dx*16*side}
             h.legStart=s.frame
+        end
+        if h.scoutGoal then
+            claimed[h.scoutGoal.key or U.cell(math.floor(h.scoutGoal.x/8),math.floor(h.scoutGoal.y/8))]=true
         end
         h.scoutFrame=s.frame
     end

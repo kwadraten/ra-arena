@@ -1,0 +1,54 @@
+{
+  "comment": "Garrisoning map civilian buildings: E1 with garrison capability occupies a healthy chokepoint neutral building, skips red-HP buildings (retail lockout <25%), and stops once the per-post cap (4) is reached.",
+  "steps": [
+    {
+      "frame": 2500,
+      "rally": [69, 68],
+      "maxOrdersPerStep": 8,
+      "economy": { "credits": 1200, "powerOutput": 200, "powerDrain": 60 },
+      "buildings": [
+        { "id": "yard", "type": "GACNST", "category": "building", "x": 50, "y": 80 },
+        { "id": "rax", "type": "GAPILE", "category": "building", "x": 54, "y": 78 },
+        { "id": "ref", "type": "GAREFN", "category": "building", "x": 52, "y": 72 }
+      ],
+      "neutralBuildings": [
+        { "id": "civ1", "type": "CAMORR07", "category": "building", "x": 60, "y": 73, "health": 100, "capacity": 10 }
+      ],
+      "units": [
+        { "id": "e1", "type": "E1", "category": "infantry", "x": 56, "y": 75, "health": 100, "capabilities": ["move", "garrison"] }
+      ],
+      "actions": [
+        { "id": "mv", "kind": "move", "unit": "e1", "x": 62, "y": 72 }
+      ],
+      "expect": ["r:0:garrison:e1:civ1"]
+    },
+    {
+      "frame": 2600,
+      "comment": "red-HP civilian building (<40%) must not be garrisoned",
+      "neutralBuildings": [
+        { "id": "civ_red", "type": "CAMORR07", "category": "building", "x": 60, "y": 73, "health": 20, "capacity": 10 }
+      ],
+      "units": [
+        { "id": "e1", "type": "E1", "category": "infantry", "x": 56, "y": 75, "health": 100, "capabilities": ["move", "garrison"] }
+      ],
+      "actions": [],
+      "expect": []
+    },
+    {
+      "frame": 2700,
+      "comment": "own garrisoned building already at 4 occupants stops drawing more infantry",
+      "buildings": [
+        { "id": "yard", "type": "GACNST", "category": "building", "x": 50, "y": 80 },
+        { "id": "rax", "type": "GAPILE", "category": "building", "x": 54, "y": 78 },
+        { "id": "ref", "type": "GAREFN", "category": "building", "x": 52, "y": 72 },
+        { "id": "civ_full", "type": "CAMORR07", "category": "building", "x": 60, "y": 73, "health": 100, "occupants": 4, "capacity": 10 }
+      ],
+      "neutralBuildings": [],
+      "units": [
+        { "id": "e1", "type": "E1", "category": "infantry", "x": 56, "y": 75, "health": 100, "capabilities": ["move", "garrison"] }
+      ],
+      "actions": [],
+      "expect": []
+    }
+  ]
+}

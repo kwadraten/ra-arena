@@ -13,6 +13,8 @@ local K = require("lib.knowledge")
 local ops = require('lib.ops')
 local strategy=require('lib.strategy')
 local frontline=require('lib.frontline')
+local solver=require('lib.solver')
+local recon=require('lib.recon')
 
 local macro = {}
 
@@ -23,11 +25,15 @@ function macro.exposedOre(s, from, to)
         local guards = {}
         for _,e in ipairs(s.contacts) do
             local info = K.units[e.type] or K.bldgs[e.type]
-            local arm = info and info.vs and info.vs.arm or 0
-            local mobile = e.category == 'vehicle' or e.category == 'naval' or e.category == 'aircraft' or K.targetClass(e) == 'air'
-            if arm >= 2 or mobile and (arm > 0 or not info) or e.category == 'building' and arm > 0 then
-                local range = (info and info.range or 5) + (mobile and 3 or 1)
-                guards[#guards+1] = {x=e.x,y=e.y,r2=range*range}
+            -- An enemy miner (Soviet HARV / Yuri SMIN) tickling our Chrono Miner
+            -- must NEVER lock down our entire ore field and halt harvesting.
+            if not (info and info.role == 'miner') then
+                local arm = info and info.vs and info.vs.arm or 0
+                local mobile = e.category == 'vehicle' or e.category == 'naval' or e.category == 'aircraft' or K.targetClass(e) == 'air'
+                if arm >= 2 or mobile and (arm > 0 or not info) or e.category == 'building' and arm > 0 then
+                    local range = (info and info.range or 5) + (mobile and 3 or 1)
+                    guards[#guards+1] = {x=e.x,y=e.y,r2=range*range}
+                end
             end
         end
         s.oreGuards = guards
@@ -93,8 +99,8 @@ local function chooseGoal(s, mem)
     for _, e in ipairs(s.contacts) do
         if e.category == "building" then
             local info = K.bldgs[e.type]
-            if info and info.kind ~= 'dock' and info.kind ~= "other" then
-                local v = ops.buildingScore(e,s,mem)
+            if info and info.kind ~= "other" then
+                local v = ops.buildingScore(e,s,mem) - (info.kind == 'dock' and 40 or 0)
                 if not fv or v > fv then focus, fv = e, v end
             end
         end
@@ -112,8 +118,9 @@ local function chooseGoal(s, mem)
     end
     if not focus and not mem.enemy then
         for _, rec in pairs(mem.enemyBldgs) do
-            local v = ops.buildingScore(rec,s,mem)
-            if (K.bldgs[rec.type] or {}).kind~='dock' and (not fv or v > fv) then focus,fv = rec,v end
+            local k = (K.bldgs[rec.type] or {}).kind
+            local v = ops.buildingScore(rec,s,mem) - (k == 'dock' and 40 or 0)
+            if not fv or v > fv then focus,fv = rec,v end
         end
     end
     if focus then mem.enemy = { x = focus.x, y = focus.y, frame = focus.frame or s.frame } end
@@ -132,6 +139,13 @@ local function chooseGoal(s, mem)
         local span = math.max(11, util.between(home, s.rally))
         local offset = s.frame > 4600 and (math.floor((s.frame - 4600) / 480) % 3 - 1) * 12 or 0
         goal = { x = s.rally.x + dx * span - dy * offset, y = s.rally.y + dy * span + dx * offset }
+        if s.frame > 6000 then
+            if not mem.sweepGoal or s.frame >= (mem.sweepAt or 0) or (s.center and util.between(s.center, mem.sweepGoal) < 12) then
+                mem.sweepGoal = recon.pickGoal(s, mem, home, {})
+                mem.sweepAt = s.frame + 128
+            end
+            if mem.sweepGoal then goal = mem.sweepGoal end
+        end
     end
     return goal, util.direction(goal.x - home.x, goal.y - home.y)
 end
@@ -246,8 +260,8 @@ function macro.plan(s, api, mem, fam)
             plan[types.refinery] = { 121, 2000 }
         end
         if have(types.factory) == 0 and have(types.refinery) > 0 then
-            saveFor(types.factory, 2000)
-            plan[types.factory] = { 120, 2000 }
+            saveFor(types.factory, 1500)
+            plan[types.factory] = { 131, 1200 }
         end
         if have(types.barracks) == 0 and have(types.refinery) > 0 then
             plan[types.barracks] = { 110, 500 }
@@ -379,7 +393,7 @@ function macro.plan(s, api, mem, fam)
     -- wait for a third harvester while a captured yard is being retaken.
     local pivot = fam == K.factions.allied and (mem.failedRaids or 0) >= 2
         and have(types.factory) > 0 and minerCount >= 1 and not invasion
-    if pivot or (airOpening and not bootstrap and minerCount >= 2 and not invasion) then radarOK = true end
+    if pivot or (airOpening and not bootstrap and minerCount >= 2 and #s.tanks >= 2 and not invasion) then radarOK = true end
     -- Invasion treasury release: a paused radar row (queued in a quiet gap)
     -- Invasion savings suppression (execution-order autopsy, b54): the
     -- original release ran BEFORE the radar/expansion locks re-applied
@@ -423,17 +437,17 @@ function macro.plan(s, api, mem, fam)
     -- A nearby second field pays off even when our opening used aircraft or
     -- an IFV instead of tanks. Do not reserve its full price again in flight.
     if have(types.factory) > 0 and refs == 1
-        and not refInLane and not invasion and not armorRush and (mem.firstWave or incomeReady and mem.expansionOre) then
-        plan[types.refinery] = { 117, 1600 }
+        and not refInLane and not invasion and not armorRush and (mem.firstWave or incomeReady and mem.expansionOre or minerCount >= 4 or s.frame >= 5500) then
+        local urgentRef = minerCount >= 4 or s.frame >= 5500
+        local refFloor = urgentRef and 1100 or 1600
+        plan[types.refinery] = { urgentRef and 123 or 117, refFloor }
         -- explicit savings lock (saveFor itself requires have==0; refinery-2
-        -- is a second copy). This freezes unit spending above the 2000 goal
-        -- exactly like the expert's "lock 2000 for the refinery" rule.
-        if not savingFor and not invasion then savingFor, savingGoal = types.refinery, 2000 end
+        -- is a second copy). This freezes unit spending above the goal.
+        if not savingFor and not invasion then savingFor, savingGoal = types.refinery, urgentRef and 1300 or 2000 end
     end
-    -- Derrick income pays for armor without tying up the vehicle queue.
-    -- Against a greedy tech opening build units now; do not freeze a
-    -- solvent two-oil economy just to duplicate the refinery or miner.
-    local oilBacked=have('CAOILD')>=2 and have(types.refinery)>0 and minerCount>=1
+    -- Derrick income pays for armor without tying up the vehicle queue in the
+    -- early opening; midgame (f6000+) always needs 2+ refineries to keep pace.
+    local oilBacked=have('CAOILD')>=2 and have(types.refinery)>0 and minerCount>=1 and s.frame<6000
     if oilBacked and #s.tanks<4 and not invasion and not mem.expansionOre then
         if savingFor==types.refinery then savingFor,savingGoal=nil,0 end
         plan[types.refinery]=nil
@@ -508,9 +522,25 @@ function macro.plan(s, api, mem, fam)
     -- counter (observed b22: 4 TNKDs ground the whole army into the dirt
     -- while infantry would have eaten them for breakfast). Rifles are also
     -- the cheapest mass for the human-meta damage-sponge screen.
-    local enemyArmorSpec = 0
+    local enemyArmorSpec, yuriThreat = 0, 0
     for _, e in ipairs(s.contacts) do
         if e.type == "TNKD" or e.type == "TTNK" then enemyArmorSpec = enemyArmorSpec + 1 end
+        if e.type == "YURI" or e.type == "YURIPR" or e.type == "MIND" or e.type == "YAPSYT" then
+            yuriThreat = yuriThreat + 1
+            mem.mindControlSeen = true
+        end
+    end
+    if yuriThreat > 0 then mem.yuriSeen = s.frame end
+    if (yuriThreat > 0 or mem.yuriSeen and s.frame - mem.yuriSeen < 900 or mem.mindControlSeen and have(types.factory) > 0)
+        and (types.dog == "ADOG" or types.dog == "DOG")
+        and have(types.barracks) > 0 and have(types.dog) < math.min(5, math.max(3, yuriThreat * 2)) then
+        plan[types.dog] = { yuriThreat > 0 and 115 or 111, 250 }
+    end
+    -- Mind-control-immune air snipers (Rocketeers) kill YURIPR/YURI/MIND before
+    -- they can steal our ConYard or tank line.
+    if mem.mindControlSeen and have(types.radar) > 0 and s.offered.JUMPJET
+        and have("JUMPJET") < 4 and minerCount >= 3 and not recovering then
+        plan.JUMPJET = { 116, 650 }
     end
     -- ANTI-ARMOR INFANTRY is the hard counter to armor specialists, not
     -- rifles: GGI missiles are 40 dmg @ 100% vs heavy (same as vs tanks!)
@@ -556,11 +586,21 @@ function macro.plan(s, api, mem, fam)
             plan[types.aaInf] = { 112, 420 }
         end
     end
-    if types.rifle and #s.tanks >= 2 and not recovering then
-        local wantScreen = math.min(4, #s.tanks)
+    local heavyMass = #s.tanks + (types.artillery and have(types.artillery) or 0) + (types.techArmor and have(types.techArmor) or 0)
+    if types.rifle and heavyMass >= 2 and not recovering then
+        local wantScreen = math.min(4, heavyMass)
         if enemyArmorSpec >= 2 then wantScreen = math.min(8, enemyArmorSpec * 2) end
         if (s.count[types.rifle] or 0) < wantScreen then
-            plan[types.rifle] = { enemyArmorSpec >= 2 and 108 or 88, enemyArmorSpec >= 2 and 130 or 200 }
+            local prio = enemyArmorSpec >= 2 and 108 or (minerCount >= 3 and cash >= 1000 and 103 or 88)
+            plan[types.rifle] = { prio, enemyArmorSpec >= 2 and 130 or 250 }
+        end
+    end
+    -- Combined-arms dog meatshield: cheap 200cr dogs run ahead of tanks/prisms
+    -- once economy is established (3+ miners, surplus cash) without starving early tanks.
+    if (types.dog == "ADOG" or types.dog == "DOG") and heavyMass >= 4 and minerCount >= 3
+        and have(types.barracks) > 0 and not recovering and have(types.dog) < 3 and cash >= 1100 then
+        if not plan[types.dog] or plan[types.dog][1] < 103 then
+            plan[types.dog] = { 103, 350 }
         end
     end
     -- Tank-mass discipline (b51 autopsy): the "5 and done" cap disarmed us
@@ -576,6 +616,11 @@ function macro.plan(s, api, mem, fam)
     local tankCap = 5
     if minerCount >= 3 then tankCap = 7 end
     if minerCount >= 4 then tankCap = 11 end
+    -- Once Battle Lab is up and economy can fund tier-3 armor, transition the
+    -- War Factory queue from basic grizzlies to Mirage + Prism deathballs.
+    if have(types.tech) > 0 and types.techArmor and minerCount >= 3 then
+        tankCap = math.min(tankCap, 3)
+    end
     -- Counter-mode triage: tanks can't hurt tank destroyers (3:1 losing
     -- trade) — every tank in the lane is a GGI/ORCA that isn't. Two for
     -- screening/crushing is plenty.
@@ -597,7 +642,48 @@ function macro.plan(s, api, mem, fam)
     if armorRush and minerCount>=2 and enemyArmorSpecEarly<2 then
         plan[types.tank]={121,600}
         if s.offered.SHK and have('SHK')<2 then plan.SHK={118,550} end
-        if s.frame<(mem.droneAlarm or 0) and have(types.baseDefense)==0 then plan[types.baseDefense]={122,520} end
+        if s.frame<(mem.droneAlarm or 0) and have(types.baseDefense)==0 then plan[types.baseDefense]={128,500} end
+    end
+    -- Multi-opponent detection (fair, purely from observed enemy factions):
+    -- fighting 2+ distinct factions at once demands a real perimeter shell
+    -- (pillboxes + prism/tesla towers) so waves shatter while our economy scales.
+    mem.seenFactions = mem.seenFactions or {}
+    for _, e in ipairs(s.contacts) do
+        local ef = K.unitFaction and K.unitFaction[e.type]
+        if ef then mem.seenFactions[ef] = true end
+    end
+    local factionCount = 0
+    for _ in pairs(mem.seenFactions) do factionCount = factionCount + 1 end
+    local multiEnemy = factionCount >= 2
+    -- Multi-opponent perimeter fortress (1v5 / FFA): 2 Pillboxes + 3 Prism/Tesla
+    -- Towers trade at 5:1 cost efficiency so multi-front waves shatter at home.
+    if multiEnemy and have(types.barracks) > 0 and not bootstrap then
+        if types.baseDefense and have(types.baseDefense) < 2 and cash >= 500 then
+            plan[types.baseDefense] = { 121, 500 }
+        end
+        if types.powerDefense and have(types.radar) > 0 and have(types.powerDefense) < 3 then
+            if surplus >= 75 and cash >= 1500 then
+                plan[types.powerDefense] = { 123, 1500 }
+            elseif surplus < 75 and cash >= 800 then
+                plan[types.power] = { 123, 800 }
+            end
+        end
+    end
+
+    -- Terror Drone emergency response: drones kill unarmed miners and lonely
+    -- tanks instantly. Pillbox + 3 riflemen shred drones and cannot be infected;
+    -- a service depot cures infected miners.
+    local droneAlert = s.frame < (mem.droneAlarm or 0)
+    if droneAlert then
+        if types.baseDefense and have(types.baseDefense) < 1 and have(types.barracks) > 0 then
+            plan[types.baseDefense] = { 128, 500 }
+        end
+        if types.rifle and have(types.barracks) > 0 and have(types.rifle) < 3 then
+            plan[types.rifle] = { 124, 200 }
+        end
+        if types.depot and have(types.depot) == 0 and have(types.factory) > 0 and cash >= 900 then
+            plan[types.depot] = { 116, 800 }
+        end
     end
     -- Air counter-siege wing (b58 armor-specialist autopsy): TNKD/TTNK
     -- cannons are anti-armor-only — they cannot target aircraft AT ALL.
@@ -627,6 +713,9 @@ function macro.plan(s, api, mem, fam)
         end
         if aa < 2 and have('JUMPJET') < (incomeReady and ((pivot or airOpening) and 5 or 3) or 1) then
             plan.JUMPJET = { airOpening and 125 or 113, 620 }
+        end
+        if s.frame > 16000 and minerCount >= 4 and have('JUMPJET') < 2 and cash >= 1100 and not plan.JUMPJET then
+            plan.JUMPJET = { 112, 650 }
         end
     end
 
@@ -726,25 +815,30 @@ function macro.plan(s, api, mem, fam)
         -- allied main battle answer to rhinos — prisms are a siege/anti-
         -- infantry advantage amplifier, NOT an equalizer; they lose to
         -- everything that closes the distance without a heavy screen).
-        if types.techArmor and have(types.tech) > 0 and #s.tanks >= 3 then
-            if have(types.techArmor) < 2 then
-                plan[types.techArmor] = { 100, 1100 }
+        local screenHulls = #s.tanks + (types.techArmor and have(types.techArmor) or 0)
+        local escalate = (mem.failedWaves or 0) * 2
+        if types.techArmor and have(types.tech) > 0 then
+            local wantTA = (minerCount >= 5 and 10 or minerCount >= 4 and 7 or 3) + escalate
+            local nArt = types.artillery and have(types.artillery) or 0
+            if have(types.techArmor) < wantTA then
+                plan[types.techArmor] = { have(types.techArmor) <= nArt and 120 or 116, 1000 }
             end
         end
         -- Artillery once radar/tech exists or threat has heavy armor.
-        if types.artillery and have(types.radar) > 0 and #s.tanks >= 3
-            and (not types.techArmor or have(types.techArmor) >= 1) then
-            local want = s.vehicles >= 4 and 2 or 1
+        -- Never build naked glass-cannon prisms without a front-line screen.
+        if types.artillery and have(types.radar) > 0 and screenHulls >= 2
+            and (not types.techArmor or have(types.techArmor) >= 1 or have(types.tech) > 0) then
+            local artCap = (minerCount >= 5 and 9 or 6) + escalate
+            local want = (have(types.tech) > 0 and minerCount >= 4) and math.min(artCap, screenHulls) or (s.vehicles >= 4 and 2 or 1)
             if have(types.artillery) < want then
-                plan[types.artillery] = { 92, 800 }
+                plan[types.artillery] = { have(types.tech) > 0 and 119 or 92, have(types.tech) > 0 and 1200 or 800 }
             end
         end
         -- Against a confirmed static shell, an offered standoff weapon is
-        -- worth more than the next medium tank. Do not wait for a Mirage
-        -- first; its low bid can otherwise lock Prism production out forever.
-        if mem.poweredDefenses>=2 and #s.tanks>=2 and minerCount>=3 and not invasion
-            and (types.artillery=='SREF' or types.artillery=='V3') and have(types.artillery)<2 then
-            plan[types.artillery]={118,1300}
+        -- worth more than the next medium tank, provided a front-line screen exists.
+        if mem.poweredDefenses>=2 and screenHulls>=2 and minerCount>=3 and not invasion
+            and (types.artillery=='SREF' or types.artillery=='V3') and have(types.artillery)<math.min(5, screenHulls) then
+            plan[types.artillery]={120,1200}
         end
         -- Allied: engineer into IFV for repair vehicle. Delayed until the
         -- army is real: an early engineer was observed eating barracks time
@@ -795,7 +889,13 @@ function macro.plan(s, api, mem, fam)
     -- that the dogs/rifles already handle. Pillboxes are architecture for
     -- the SIEGE phase, not the opening — gate them behind the siege signal
     -- (armor specialists or massed infantry actually inside the perimeter).
-    if pillbox and infNear >= 3 and have(pillbox) < 2 and not bootstrap
+    -- Skip redundant pillboxes when garrisoned buildings already cover the front
+    local garrisonedCount = 0
+    for _, b in ipairs(s.buildings) do
+        if (b.occupants or 0) > 0 then garrisonedCount = garrisonedCount + 1 end
+    end
+    local pillCap = garrisonedCount >= 2 and 1 or 2
+    if pillbox and infNear >= 3 and have(pillbox) < pillCap and not bootstrap
         and not recovering and mem.firstWave
         and (s.count[types.barracks] or 0) > 0 then
         plan[pillbox] = { 116, 560 }
@@ -810,19 +910,20 @@ function macro.plan(s, api, mem, fam)
     -- answer to TNKD siege warfare (range 15 outranges 5 three-fold) —
     -- it's not a luxury, it's France's win condition.
     local cannonBudget = 0
-    if types.cannon and mem.cannonOffered and mem.firstWave and have(types.miner) > 0 and not bootstrap
+    local wantCannon = (mem.armorSpecHigh >= 2) or (have(types.tech) > 0 and minerCount >= 4 and cash >= 2400)
+    if types.cannon and mem.cannonOffered and wantCannon and mem.firstWave and have(types.miner) > 0 and not bootstrap
         and have(types.radar) > 0 and not recovering then
-        local cannonsWanted = (#s.tanks >= 5 or enemyArmorSpec >= 2) and 2 or 1
+        local cannonsWanted = 1
         if have(types.cannon) < cannonsWanted then
             if surplus >= 130 then
                 plan[types.cannon] = { 113, 1500 }
-                saveFor(types.cannon, 2000)
+                if mem.armorSpecHigh >= 2 then saveFor(types.cannon, 2000) end
             else
                 -- not enough power for the cannon: the plant IS the cannon
                 -- plan's first installment. 117 outranks the radar echo and
                 -- most unit production — power is a one-time 800 spend.
                 if not plan[types.power] or plan[types.power][1]<117 then plan[types.power]={117,800} end
-                saveFor(types.power, 800)
+                if mem.armorSpecHigh >= 2 then saveFor(types.power, 800) end
             end
         end
     end
@@ -833,6 +934,24 @@ function macro.plan(s, api, mem, fam)
     -- everything at 8. When enemy armor-specialists (or armor mass beyond
     -- what we can match) appear, the defense budget belongs in towers.
     local powerDef = types.powerDefense
+    -- Forward base-crawl: once tech + real tank mass + surplus cash are online,
+    -- creep a forward Prism Tower / Tesla Coil toward the enemy without
+    -- starving early-midgame army or tech production.
+    local crawlTarget
+    if powerDef and mem.enemy and have(types.tech) > 0 and #s.tanks >= 4 and surplus >= 120 and cash >= 2200
+        and not recovering and not invasion and have(powerDef) < 2 then
+        local dHomeEnemy = util.between(home, mem.enemy)
+        for _, b in ipairs(s.buildings) do
+            if util.between(b, mem.enemy) + 10 < dHomeEnemy then
+                crawlTarget = mem.enemy
+                break
+            end
+        end
+        if crawlTarget and (not plan[powerDef] or plan[powerDef][1] < 112) then
+            plan[powerDef] = { 112, 2200 }
+        end
+    end
+
     if powerDef and enemyArmorSpec >= 2 and have(types.radar) > 0
         and have(powerDef) < 2 and not bootstrap and not recovering then
         plan[powerDef] = { 111, 1600 }
@@ -845,6 +964,13 @@ function macro.plan(s, api, mem, fam)
     local engineer = fam.engineer
     if engineer and have(types.barracks) > 0 then
         local demand = s.availableSites or 0
+        if #s.tanks >= 3 and not invasion then
+            for _, site in pairs(mem.sites or {}) do
+                if site.owner == 'enemy' and (site.type == 'CAOILD' or site.type == 'CAAIRP') then
+                    demand = demand + 1
+                end
+            end
+        end
         local raid = mem.enemy and s.frame - mem.enemy.frame < 1000 and not invasion
             and s.frame >= (mem.raidCooldown or 0)
         local longApproach = util.between(home,s.rally) >= 28 and s.frame < 2600 and have(types.dog)>0
@@ -1007,6 +1133,24 @@ function macro.plan(s, api, mem, fam)
     -- calls for standoff fire *with* an escort, not eight more rifle units.
     -- Buy armor first if the screen collapsed. The first paid tech vehicle
     -- should finish before another speculative expansion/air wing.
+    -- Second war factory once tech + 5+ miners are online: +25% vehicle build
+    -- speed lets high-tech Prism/Mirage waves out-produce Brutal AI.
+    if have(types.factory) == 1 and have(types.tech) > 0 and minerCount >= 5
+        and not invasion and not recovering and surplus >= 40 and cash >= 1400 then
+        plan[types.factory] = { 121, 1400 }
+    end
+
+    -- Table-driven numerical combat & multi-lane AA/anti-engineer solver.
+    local sv = solver.analyze(s, mem, fam)
+    s.solver = sv
+    for t, b in pairs(sv.aaBuys) do
+        if not plan[t] or plan[t][1] < b[1] then plan[t] = b end
+    end
+    if sv.snipeOil and fam.baseDefense and cash >= 500 then
+        guardSite = sv.snipeOil
+        plan[fam.baseDefense] = { 128, 500 }
+    end
+
     for t,b in pairs(agenda.fund) do
         if not plan[t] or plan[t][1]<=b[1] then plan[t]=b end
     end
@@ -1052,11 +1196,10 @@ function macro.plan(s, api, mem, fam)
             elseif a.type == types.barracks or a.type == types.factory then
                 p = p + ahead * 2
                 if a.type == types.factory and at > 9 and have(types.factory)==0 then p=p-at*4 end
-            elseif a.type == types.powerDefense and (guardSite or forward) then
-                -- Powered anti-armor emplacements bought for a foothold
-                -- belong AT the foothold, on the threat-approach side —
-                -- the generic home-axis scatter wastes the 1500.
-                local anchor = guardSite or forward
+            elseif a.type == types.powerDefense and (guardSite or forward or crawlTarget) then
+                -- Powered anti-armor emplacements belong AT the foothold or
+                -- crawled forward toward the enemy base on the forwardmost legal cell.
+                local anchor = guardSite or crawlTarget or forward
                 p = 139 - util.dist(x, y, anchor.x, anchor.y) * 3
             elseif a.type == types.baseAA and airAsset then
                 p=145-util.dist(x,y,airAsset.x,airAsset.y)*4
@@ -1161,7 +1304,8 @@ function macro.plan(s, api, mem, fam)
                 -- started. Rifles and dogs at non-emergency priority never
                 -- bypass.
                 local exempt = uinfo and (uinfo.role == "miner" or p[1] >= 110)
-                    or airAsset and a.type==types.baseAA or armorRush and a.type==types.baseDefense
+                    or airAsset and a.type==types.baseAA or (armorRush or droneAlert) and a.type==types.baseDefense
+                    or multiEnemy and (a.type == types.baseDefense or a.type == types.powerDefense)
                 if not exempt then funds = math.max(funds,savingGoal + 250) end
             end
             if p and agenda.fund[a.type]==p then funds=p[2]

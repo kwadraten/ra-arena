@@ -107,6 +107,7 @@ function squad.shouldFight(ids, s, mem, x, y, stance)
     -- is inside the perimeter — fleeing just yields the base. The stance
     -- only gates HOW aggressively units reposition, never whether they shoot.
     if stance == "defense" then return true end
+    if stance == "assault" and s.solver and s.solver.posture == "race" then return true end
     if stance == "harass" then return ratio > 1.7 end
     -- Assault needs a real edge, not a coin flip: attackers fight on the
     -- enemy's ground, in repair range, against reinforced positions. b40:
@@ -114,6 +115,95 @@ function squad.shouldFight(ids, s, mem, x, y, stance)
     -- "even" fights bleed us dry. Attacking without superiority is how
     -- raids become donations.
     return ratio > 1.45
+end
+
+local KEY_BLDG = {
+    GACNST = true, NACNST = true, YACNST = true,
+    GAWEAP = true, NAWEAP = true, YAWEAP = true,
+    GATECH = true, NATECH = true, YATECH = true,
+}
+
+-- Squad-level combat state machine with hysteresis + shared focus-fire target.
+-- Prevents per-unit oscillation where individual tanks alternate advance/retreat
+-- every 16 frames at range borders.
+function squad.evaluate(name, group, s, mem, cx, cy)
+    mem.squadMode = mem.squadMode or {}
+    local st = mem.squadMode[name] or { mode = "engage", since = -1000 }
+    mem.squadMode[name] = st
+    local own = squad.armyPower(group.ids, s, mem)
+    local enemy = squad.enemyPowerAt(s, cx, cy, 14)
+    local cover = 0
+    if mem.home then
+        for _, b in ipairs(s.buildings or {}) do
+            local binfo = K.bldgs[b.type]
+            if binfo and binfo.kind == "defense" and util.dist(cx, cy, b.x, b.y) <= 10 then
+                cover = cover + (binfo.powered and 2.2 or 1.2)
+            end
+        end
+    end
+    -- Detect high-value enemy core buildings (ConYard / War Factory / Battle Lab)
+    -- within strike reach: worth accepting heavier casualties to destroy them.
+    local keySnipe = false
+    if group.stance == "assault" and #group.ids >= 3 then
+        for _, e in ipairs(s.contacts) do
+            if e.category == "building" and KEY_BLDG[e.type] and util.dist(cx, cy, e.x, e.y) <= 15 then
+                keySnipe = true
+                break
+            end
+        end
+    end
+    group.keySnipe = keySnipe
+    local ratio = enemy <= 0.01 and 99 or ((own + cover) / enemy)
+    local holdAge = s.frame - st.since
+    if group.stance == "defense" or (group.stance == "assault" and s.solver and s.solver.posture == "race") then
+        st.mode, st.since = "engage", s.frame
+    elseif st.mode == "engage" then
+        local retreatBar = group.stance == "harass" and 1.15 or (keySnipe and 0.45 or 0.85)
+        if enemy > 0.01 and ratio < retreatBar and holdAge >= 96 then
+            st.mode, st.since = "withdraw", s.frame
+        end
+    else
+        local reengageBar = group.stance == "harass" and 1.65 or (keySnipe and 0.90 or 1.35)
+        if (enemy <= 0.01 or ratio >= reengageBar) and holdAge >= 112 then
+            st.mode, st.since = "engage", s.frame
+        end
+    end
+    group.mode = st.mode
+    group.fightVerdict = st.mode ~= "withdraw"
+
+    -- Compute slow-element centroid (infantry + artillery) so fast tanks can
+    -- throttle their advance and arrive together as one combined-arms wave.
+    local sx, sy, sn = 0, 0, 0
+    for _, id in ipairs(group.ids) do
+        local m = s.own[id]
+        local mi = m and K.units[m.type]
+        if mi and (mi.infantry or mi.role == "artillery" or mi.speed == "slow") then
+            sx, sy, sn = sx + m.x, sy + m.y, sn + 1
+        end
+    end
+    group.slowCenter = sn > 0 and { x = sx / sn, y = sy / sn } or nil
+
+    -- Pick ONE shared focus-fire target near squad centroid to maximize instant kills.
+    local bestId, bestScore
+    for _, e in ipairs(s.contacts) do
+        local d = util.dist(cx, cy, e.x, e.y)
+        if d <= 15 then
+            local kv = K.killValue[e.type] or (e.category == "building" and 10 or 12)
+            if KEY_BLDG[e.type] and group.stance == "assault" then
+                kv = kv + 35 + ((e.health or 100) <= 60 and 20 or 0)
+            elseif e.type == "YURI" or e.type == "YURIPR" or e.type == "MIND" or e.type == "SREF" or e.type == "ZEP" or e.type == "DISK" then
+                kv = kv + 18
+            end
+            local drec = mem.deaths and mem.deaths[util.cell(math.floor(e.x / 8), math.floor(e.y / 8))]
+            if drec and drec.count >= 2 and s.frame - drec.at < 4500 then
+                kv = kv + 14
+            end
+            local sc = kv * (1.6 - 0.008 * (e.health or 100)) - d * 1.1
+            if not bestScore or sc > bestScore then bestId, bestScore = e.id, sc end
+        end
+    end
+    group.focusTarget = bestId
+    return group.fightVerdict
 end
 
 -- Keep current aliases only in this step. Remember an air sighting briefly
@@ -207,7 +297,8 @@ local function sitePosts(s, mem, idleCount, defenders, poolUnits, assigned)
                 for _, e in ipairs(s.contacts) do
                     local einfo = K.units[e.type]
                     local isMiner = einfo and einfo.role == "miner"
-                    if e.category ~= "building" and not isMiner then
+                    local armedMiner = isMiner and einfo.vs and (einfo.vs.arm or 0) > 0
+                    if e.category ~= "building" and (not isMiner or armedMiner) then
                         local d = util.dist(e.x, e.y, p.x, p.y)
                         if d <= 15 then
                             near = near + 1
@@ -247,12 +338,12 @@ local function sitePosts(s, mem, idleCount, defenders, poolUnits, assigned)
                         cover = cover + (binfo.powered and 2.2 or 1.2)
                     end
                 end
-                -- Sizing: a quiet post gets a deterrent picket; a raided post
-                -- gets a pair. Powered static cover substitutes for half an
-                -- escort (rounded down), and low power makes expensive
-                -- reinforcement a worse spend than the plant the base needs.
+                -- Sizing: a raided post gets a pair; quiet posts only keep a
+                -- deterrent picket in the early game so mid/late armies stay
+                -- concentrated instead of idling across quiet derricks.
                 local value = K.siteValue[p.type] or 30
-                local need = near > 0 and 2 or (value >= 42 and 1 or 0)
+                local committing = s.agenda and s.agenda.attack
+                local need = near > 0 and 2 or (value >= 42 and not committing and 1 or 0)
                 if cover >= 1.2 then need = math.max(0, need - 1) end
                 -- Indefensible verdict: the force at the post exceeds what a
                 -- modest escort can ever answer. Withdraw (ban) rather than
@@ -533,8 +624,8 @@ function squad.assign(s, mem, plan)
     -- Split off raiders only when there is a recently sighted miner, not
     -- merely a remembered building somewhere behind static defenses.
     local a=plan.agenda
-    local canRaid = mem.enemyOre and s.frame-mem.enemyOre.frame<500 and #s.tanks>=4
-        and (not a.ready or a.attack or a.goal=='income' and a.guard==0 and #idle>=a.wave+2)
+    local canRaid = mem.enemyOre and s.frame-mem.enemyOre.frame<1200 and #s.tanks>=3
+        and a.guard==0 and (not a.ready or a.attack or a.goal=='income' or a.goal=='muster' or a.goal=='tech')
     for _, id in ipairs(idle) do
         local u = s.own[id]
         local info = u and K.units[u.type]
@@ -682,7 +773,7 @@ function squad.squadGoal(sq, s, mem, plan)
         -- Hit the ore line, not the base: miners are unarmed income, and
         -- the raid fails the moment defenders mass — the fight-verdict
         -- ratio for harass (1.7) turns the squad home long before that.
-        if mem.enemyOre and s.frame - mem.enemyOre.frame < 500 then
+        if mem.enemyOre and s.frame - mem.enemyOre.frame < 1200 then
             return mem.enemyOre.x, mem.enemyOre.y
         end
         -- raid intel too stale or never gathered: the ore fields are near

@@ -37,7 +37,8 @@ local C = {}
 local DWELL_GOOD = 240     -- dwell worth interrupting a full cycle for
 local LATCH_FRAMES = 560   -- one manual run's throttle window
 local SENT_GUARD = 200     -- never countermand our own very recent order
-local PAD_RADIUS = 3       -- cells around a refinery anchor treated as "home"
+local PAD_RADIUS = 5       -- cells around a refinery anchor treated as "home"
+local BUSY_RADIUS = 8      -- another miner near a refinery means its dock link may be busy
 
 local function minerRole(t)
     local info = K.units[t]
@@ -144,20 +145,42 @@ function C.bids(s, mem, fam, api)
 
     local refs = refineries(s)
     if #refs == 0 then return {} end
+    if s.cash.powerOutput < s.cash.powerDrain then return {} end
+    -- Any other miner anywhere on the map can already hold a refinery's hidden
+    -- radio link (e.g. a full CMIN chrono-returning from 20 cells away), and
+    -- entering an occupied dock fails engine validation and forfeits the match.
+    -- Restrict manual cash-out to the single-miner case where no radio-link
+    -- contention is possible.
+    local minerCount = 0
+    for _, m in ipairs(s.units) do
+        if minerRole(m.type) then minerCount = minerCount + 1 end
+    end
+    if minerCount ~= 1 then return {} end
+
+    local function isRefBusy(r, selfId)
+        for _, m in ipairs(s.units) do
+            if m.id ~= selfId and minerRole(m.type) and U.between(m, r) <= BUSY_RADIUS then
+                return true
+            end
+        end
+        return false
+    end
 
     local out = {}
     for _, u in ipairs(s.units) do
         if minerRole(u.type) then
             local h = mem.units[u.id]
-            if h and s.frame - h.sent >= SENT_GUARD and not nearAnyRefinery(refs, u) then
+            local maxFull = u.type == "CMIN" and 18 or 36
+            local alreadyFull = u.cargo and u.cargo >= maxFull
+            if h and s.frame - h.sent >= SENT_GUARD and not alreadyFull and not nearAnyRefinery(refs, u) then
                 local loaded = u.cargo and u.cargo >= 2
                 local biting = onOre(mem, u) and (dwells[u.id] or 0) >= DWELL_GOOD
                 if loaded or biting then
-                    -- Nearest untargeted refinery; enter is legal only against
-                    -- a building we own and can currently see (all own rows).
+                    -- Nearest untargeted, unoccupied refinery; enter is legal
+                    -- only against a building we own with a free dock link.
                     local best, bd
                     for _, r in ipairs(refs) do
-                        if not targeted[r.id] then
+                        if not targeted[r.id] and not isRefBusy(r, u.id) then
                             local d = U.between(u, r)
                             if not bd or d < bd then best, bd = r, d end
                         end

@@ -244,6 +244,19 @@ function state.updateUnits(s, mem)
                     if mem.failedRaids >= 2 then mem.raidCooldown=s.frame+1800 end
                 end
             end
+            -- Record friendly death location for scout avoidance & hotspot targeting
+            -- (exclude engineers that boarded a transport or infantry that garrisoned).
+            local garrisoned = old.garrisonTarget and s.frame - (old.sent or 0) < 200
+            if not boarded and not garrisoned and old.x and old.y then
+                mem.deaths = mem.deaths or {}
+                local dk = util.cell(math.floor(old.x / 8), math.floor(old.y / 8))
+                local rec = mem.deaths[dk]
+                if rec and s.frame - rec.at < 4500 then
+                    rec.count, rec.x, rec.y, rec.at = math.min(8, rec.count + 1), old.x, old.y, s.frame
+                else
+                    mem.deaths[dk] = { x = old.x, y = old.y, count = 1, at = s.frame }
+                end
+            end
             mem.units[id] = nil
         end
     end

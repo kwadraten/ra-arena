@@ -15,7 +15,8 @@ local ferry={LCRF=true,SAPC=true,YHVR=true}
 -- substitutes for a destroyer; flying transports stay with the lift planner.
 -- land = weapon can hit shore targets (155mm range 8, Dred/Hornet 25);
 -- torpedo boats are sea-denial only.
-local boats={DEST=1000,CARRIER=2000,DRED=2000,BSUB=2000,SUB=1000}
+local boats={DEST=1000,CARRIER=2000,DRED=2000,BSUB=2000,SUB=1000,AEGIS=1200,HYD=600}
+local aaBoats={AEGIS=true,HYD=true}
 local landOk={DEST=8,DRED=25,CARRIER=25}
 local wings={JUMPJET=600,ORCA=1200,BEAG=1200,DISK=1750,ZEP=2000}
 local yards={'GAYARD','NAYARD','YAYARD'}
@@ -112,7 +113,9 @@ function N.prepare(s,mem,plan)
     local proof=waterTarget or shoreReport
     local sea=(n.sea or 0)>=5
     local bombard=sea and n.shore
+    local heavyAir=sea and ((s.air or 0)>=2 or (s.solver and s.solver.airHP and s.solver.airHP>=1200))
     if not report and bombard then report=n.shore end
+    if not report and heavyAir then report=mem.home end
     if not report and (land or not lostBase and s.frame-(n.lastSea or -10000)>3600) then return end
     if not report and not next(n.coast) then return end
     s.naval={goal=report,live=waterTarget,quiet=not alarm and not land}
@@ -170,26 +173,36 @@ function N.prepare(s,mem,plan)
     -- naval lane — one purchased, delivered ship at a time.
     local ag=plan.agenda
     local reserve=(plan.savingGoal or 0)+300
-    local function afford(cost)
+    local function afford(cost, urgentAA)
+        if urgentAA then return s.cash.credits >= cost end
         if s.cash.credits<cost+reserve then return false end
         if ag and ag.free and ag.free<cost then return false end
         return true
     end
     local navyWorth=proof or sea
+    -- Proactive (non-proof) naval investment must wait until the land army and
+    -- economy are established; spending 1000-2000 credits on an early shipyard
+    -- during the opening land battle starves tank production.
+    local proactiveOk=proof or (s.frame>=8500 and (s.cash.credits>=5000 or (#s.tanks>=4 and not alarm)))
     -- Hull doctrine: bombardment wants standoff ordnance, denial wants
     -- surface strikers. Aircraft round out a search, they are not the navy.
     local order
-    if bombard and not proof then
+    if (s.solver and s.solver.aaDeficit and s.solver.aaDeficit > 0) or s.air > 0 then
+        -- Naval AA powerhouses (Allied AEGIS 320 AA DPS, Soviet HYD 125 AA DPS)
+        -- defend the sky using the naval lane without blocking War Factory/Barracks.
+        order={'AEGIS','HYD','DEST','DRED','CARRIER','SUB','BSUB'}
+    elseif bombard and not proof then
         order=(n.shoreDist or 20)>8 and {'DRED','CARRIER','DEST','BSUB','SUB'} or {'DEST','DRED','CARRIER','BSUB','SUB'}
     else
         order={'DEST','SUB','BSUB','DRED','CARRIER'}
     end
     local airOrder={'ORCA','DISK','JUMPJET','BEAG','ZEP'}
-    if hulls+(s.queued.DEST or 0)+(s.queued.SUB or 0)+(s.queued.BSUB or 0)+(s.queued.DRED or 0)+(s.queued.CARRIER or 0)<3
-        and navyWorth and not s.lanes.naval and (not plan.build or plan.priority<119) then
+    if hulls+(s.queued.DEST or 0)+(s.queued.SUB or 0)+(s.queued.BSUB or 0)+(s.queued.DRED or 0)+(s.queued.CARRIER or 0)+(s.queued.AEGIS or 0)+(s.queued.HYD or 0)<4
+        and navyWorth and (proactiveOk or heavyAir or (s.solver and s.solver.aaDeficit and s.solver.aaDeficit > 0)) and not s.lanes.naval and (not plan.build or plan.priority<119) then
         for _,t in ipairs(order) do
             local a=s.offered[t]
-            if a and not s.queued[t] and afford(boats[t]) then plan.build,plan.priority=a,119;return end
+            local urgentAA = heavyAir and aaBoats[t]
+            if a and not s.queued[t] and afford(boats[t], urgentAA) then plan.build,plan.priority=a,urgentAA and 126 or 119;return end
         end
     end
     -- Air scout/strike fallback: cheap first, capped, and never the only
@@ -202,10 +215,12 @@ function N.prepare(s,mem,plan)
     end
     -- The shipyard itself: one only, where water is proven or connected, and
     -- only when the treasury can also carry the first hull it exists for.
-    if report and navyWorth and s.cash.credits>=2200+reserve and (not ag or not ag.free or ag.free>=1000)
-        and (not plan.build or plan.priority<119) then
+    local yardReady = (proactiveOk and s.cash.credits>=2200+reserve and (not ag or not ag.free or ag.free>=1000))
+        or (heavyAir and s.cash.credits>=1050)
+    if report and navyWorth and yardReady
+        and (not plan.build or plan.priority<(heavyAir and 124 or 119)) then
         for _,t in ipairs(yards) do
-            if s.offered[t] and not s.count[t] and not s.queued[t] and not s.lanes.building then plan.build,plan.priority=s.offered[t],119;return end
+            if s.offered[t] and not s.count[t] and not s.queued[t] and not s.lanes.building then plan.build,plan.priority=s.offered[t],heavyAir and 124 or 119;return end
         end
     end
 end
@@ -222,6 +237,9 @@ function N.intent(s,u,group)
         local e=a.kind=='attack' and s.enemy[a.target]
         if e and (dock(e.type) or ferry[e.type] or e.category=='naval') then
             local v=126+(dock(e.type) and 8 or 0)-math.min(10,U.between(e,u)*.1)
+            if not rank or v>rank then attack,rank=a,v end
+        elseif e and aaBoats[u.type] and K.targetClass(e)=='air' then
+            local v=134+(e.type=='ZEP' and 12 or e.type=='DISK' and 10 or 0)-math.min(10,U.between(e,u)*.15)
             if not rank or v>rank then attack,rank=a,v end
         elseif e and e.category=='building' and landOk[u.type] then
             -- Shore bombardment: legal offers only, scored by kill value and

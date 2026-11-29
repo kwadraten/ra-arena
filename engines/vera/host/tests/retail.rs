@@ -52,7 +52,8 @@ fn catalog_retail_maps_load_from_multimd_with_default_starts() {
             matches!(&game.scene.source, LoadedMapSource::Mix { logical_name, source_archive, .. }
             if logical_name.eq_ignore_ascii_case(file) && source_archive.eq_ignore_ascii_case("multimd.mix"))
         );
-        ra_arena_vera::launch::prove_native_ai(game.scene.sim(), &game.owners, 1).unwrap();
+        ra_arena_vera::launch::prove_native_ai(game.scene.sim(), &game.owners, 1, &cfg.seats)
+            .unwrap();
     }
 }
 
@@ -2723,7 +2724,13 @@ fn native_hard_grant_and_single_seat_protocol() {
     assert_eq!(human.economy().available_money(), 10_000);
     assert_eq!(ai.economy().available_money(), 50_000);
     assert!(
-        ra_arena_vera::launch::prove_native_ai(sim, &[game.owners[1], game.owners[0]], 1).is_err()
+        ra_arena_vera::launch::prove_native_ai(
+            sim,
+            &[game.owners[1], game.owners[0]],
+            1,
+            &cfg.seats,
+        )
+        .is_err()
     );
     cfg.max_frames = Some(2);
     cfg.interval_frames = 1;

@@ -216,8 +216,11 @@ internal static class Tournament
         string manifestPath = Path.Combine(output, "manifest.json");
         UpdateManifest(first: true);
         var scores = scripts.Keys.ToDictionary(name => name, name => new Score { Bot = name });
-        if (plan.Settings.Skirmish || plan.Rounds.Any(r => r.Bots.Contains(Round.NativeBot)))
-            scores.Add(Round.NativeBot, new Score { Bot = Round.NativeBot });
+        foreach (string nativeBot in plan.Rounds.SelectMany(r => r.Bots).Where(Round.IsNativeBot).Distinct(StringComparer.Ordinal))
+            scores.TryAdd(nativeBot, new Score { Bot = nativeBot });
+        if (plan.Settings.Skirmish)
+            scores.TryAdd(Round.NativeBotForDifficulty(plan.Settings.NativeAiDifficulty),
+                new Score { Bot = Round.NativeBotForDifficulty(plan.Settings.NativeAiDifficulty) });
         using var report = new StreamWriter(new FileStream(Path.Combine(output, "results.jsonl"),
             FileMode.CreateNew, FileAccess.Write, FileShare.Read), new UTF8Encoding(false)) { AutoFlush = true };
         Console.WriteLine($"Match output: {output}");
@@ -267,7 +270,7 @@ internal static class Tournament
         foreach (var score in ranking)
             Console.WriteLine($"{score.Bot}: {score.Points} pts ({score.Wins}/{score.Draws}/{score.Losses}; " +
                               $"invalid={score.Invalid}, timeout={score.Timeout})");
-        if (plan.Settings.Skirmish) return scores[Round.NativeBot].Losses > 0 ? 0 : 2;
+        if (plan.Settings.Skirmish) return scores[Round.NativeBotForDifficulty(plan.Settings.NativeAiDifficulty)].Losses > 0 ? 0 : 2;
         return ranking.All(s => s.Invalid + s.Timeout == s.Matches) ? 2 : 0;
 
         async Task<string?> MakeVideoAsync(Round round, Outcome outcome, RoundVideo settings)

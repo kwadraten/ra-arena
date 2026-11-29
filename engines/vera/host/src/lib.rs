@@ -153,7 +153,14 @@ fn run_match(
     let mut game = launch::launch(retail, cfg)?;
     let seats = cfg.seats.len();
     let native_ai_proof = (cfg.native_seats() > 0)
-        .then(|| launch::prove_native_ai(game.scene.sim(), &game.owners, cfg.controlled_seats()))
+        .then(|| {
+            launch::prove_native_ai(
+                game.scene.sim(),
+                &game.owners,
+                cfg.controlled_seats(),
+                &cfg.seats,
+            )
+        })
         .transpose()?;
     let mut log = replay::start(&mut game, cfg)?;
     let controlled = game.owners[..cfg.controlled_seats()].to_vec();
@@ -645,7 +652,7 @@ fn run_match(
     let sim_ms = sim_started.elapsed().as_secs_f64() * 1000.0;
     let sim = game.scene.sim();
     if native_ai_proof.is_some() {
-        launch::prove_native_ai(sim, &game.owners, cfg.controlled_seats())?;
+        launch::prove_native_ai(sim, &game.owners, cfg.controlled_seats(), &cfg.seats)?;
     }
     let frames = sim.session().tick();
     let (status, winners, reason) = if let Some(ref bad) = forfeit_faults {

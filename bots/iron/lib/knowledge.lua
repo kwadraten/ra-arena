@@ -229,6 +229,7 @@ K.killValue = {
     GAOREP = 14, NAINDP = 14, YAGRND = 10,
     GTGCAN = 24, TESLA = 14, ATESLA = 14, YAPSYT = 14,  -- powered defenses: direct removal
     GAPILL = 8, NALASR = 8, YAGGUN = 10, NASAM = 6, NAFLAK = 6,
+    CAOILD = 28, CAAIRP = 26,
 }
 
 -- Faction families: which building types identify them and their key types.
@@ -288,5 +289,17 @@ function K.roleOf(type, category)
     if category == "vehicle" then return "brawler" end
     return "brawler"
 end
+
+K.unitFaction = {
+    E1="allied", GGI="allied", ADOG="allied", MTNK="allied", TNKD="allied",
+    MGTK="allied", SREF="allied", CMIN="allied", FV="allied", ROBO="allied",
+    ORCA="allied", BEAG="allied", JUMPJET="allied", GACNST="allied", GAWEAP="allied",
+    E2="soviet", FLAKT="soviet", DOG="soviet", HTNK="soviet", TTNK="soviet",
+    APOC="soviet", DRON="soviet", HTK="soviet", HARV="soviet", DESO="soviet",
+    V3="soviet", ZEP="soviet", NACNST="soviet", NAWEAP="soviet",
+    INIT="yuri", BRUTE="yuri", YURI="yuri", YURIPR="yuri", LTNK="yuri",
+    YTNK="yuri", MIND="yuri", TELE="yuri", SMIN="yuri", DISK="yuri",
+    YACNST="yuri", YAWEAP="yuri",
+}
 
 return K

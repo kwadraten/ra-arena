@@ -1,0 +1,83 @@
+{
+  "comment": "Table-driven numerical solver: (0) 2 incoming Kirovs (4000 HP) with only 1 FV -> large AA DPS deficit triggers immediate AA reinforcement; (1) once 4 FV + 3 GGI are on field (AA DPS exceeds kill-window requirement) -> stops overbuilding AA and produces MTNK; (2) enemy engineer approaching unguarded owned CAOILD -> immediately builds GAPILL to snipe the engineer.",
+  "steps": [
+    {
+      "frame": 12000,
+      "rally": [69, 68],
+      "maxOrdersPerStep": 8,
+      "economy": { "credits": 2400, "powerOutput": 400, "powerDrain": 200 },
+      "buildings": [
+        { "id": "yard", "type": "GACNST", "category": "building", "x": 50, "y": 80 },
+        { "id": "pow", "type": "GAPOWR", "category": "building", "x": 48, "y": 80 },
+        { "id": "ref", "type": "GAREFN", "category": "building", "x": 52, "y": 72 },
+        { "id": "rax", "type": "GAPILE", "category": "building", "x": 54, "y": 78 },
+        { "id": "wf", "type": "GAWEAP", "category": "building", "x": 56, "y": 80 }
+      ],
+      "units": [
+        { "id": "m1", "type": "CMIN", "category": "vehicle", "x": 50, "y": 74, "health": 100 },
+        { "id": "m2", "type": "CMIN", "category": "vehicle", "x": 51, "y": 74, "health": 100 },
+        { "id": "m3", "type": "CMIN", "category": "vehicle", "x": 52, "y": 74, "health": 100 },
+        { "id": "t1", "type": "MTNK", "category": "vehicle", "x": 55, "y": 75, "health": 100 },
+        { "id": "t2", "type": "MTNK", "category": "vehicle", "x": 56, "y": 75, "health": 100 },
+        { "id": "fv1", "type": "FV", "category": "vehicle", "x": 53, "y": 76, "health": 100 }
+      ],
+      "enemies": [
+        { "id": "z1", "type": "ZEP", "category": "aircraft", "x": 62, "y": 68, "health": 100 },
+        { "id": "z2", "type": "ZEP", "category": "aircraft", "x": 64, "y": 66, "health": 100 }
+      ],
+      "actions": [
+        { "id": "prod-fv", "kind": "produce", "type": "FV", "category": "vehicle" },
+        { "id": "prod-ggi", "kind": "produce", "type": "GGI", "category": "infantry" },
+        { "id": "prod-mtnk", "kind": "produce", "type": "MTNK", "category": "vehicle" }
+      ],
+      "expect": ["prod-fv"]
+    },
+    {
+      "frame": 12200,
+      "comment": "sufficient AA DPS already on field (4 FV + 3 GGI = 635 DPS) -> stops overbuilding AA and resumes MTNK",
+      "units": [
+        { "id": "m1", "type": "CMIN", "category": "vehicle", "x": 50, "y": 74, "health": 100 },
+        { "id": "m2", "type": "CMIN", "category": "vehicle", "x": 51, "y": 74, "health": 100 },
+        { "id": "m3", "type": "CMIN", "category": "vehicle", "x": 52, "y": 74, "health": 100 },
+        { "id": "t1", "type": "MTNK", "category": "vehicle", "x": 55, "y": 75, "health": 100 },
+        { "id": "t2", "type": "MTNK", "category": "vehicle", "x": 56, "y": 75, "health": 100 },
+        { "id": "fv1", "type": "FV", "category": "vehicle", "x": 53, "y": 76, "health": 100 },
+        { "id": "fv2", "type": "FV", "category": "vehicle", "x": 54, "y": 76, "health": 100 },
+        { "id": "fv3", "type": "FV", "category": "vehicle", "x": 55, "y": 76, "health": 100 },
+        { "id": "fv4", "type": "FV", "category": "vehicle", "x": 56, "y": 76, "health": 100 },
+        { "id": "g1", "type": "GGI", "category": "infantry", "x": 53, "y": 77, "health": 100 },
+        { "id": "g2", "type": "GGI", "category": "infantry", "x": 54, "y": 77, "health": 100 },
+        { "id": "g3", "type": "GGI", "category": "infantry", "x": 55, "y": 77, "health": 100 }
+      ],
+      "enemies": [
+        { "id": "z1", "type": "ZEP", "category": "aircraft", "x": 62, "y": 68, "health": 100 },
+        { "id": "z2", "type": "ZEP", "category": "aircraft", "x": 64, "y": 66, "health": 100 }
+      ],
+      "actions": [
+        { "id": "prod-fv", "kind": "produce", "type": "FV", "category": "vehicle" },
+        { "id": "prod-mtnk", "kind": "produce", "type": "MTNK", "category": "vehicle" }
+      ],
+      "expect": ["prod-mtnk"]
+    },
+    {
+      "frame": 12700,
+      "comment": "enemy engineer approaching unguarded owned CAOILD -> immediately builds GAPILL to snipe",
+      "buildings": [
+        { "id": "yard", "type": "GACNST", "category": "building", "x": 50, "y": 80 },
+        { "id": "pow", "type": "GAPOWR", "category": "building", "x": 48, "y": 80 },
+        { "id": "ref", "type": "GAREFN", "category": "building", "x": 52, "y": 72 },
+        { "id": "rax", "type": "GAPILE", "category": "building", "x": 54, "y": 78 },
+        { "id": "wf", "type": "GAWEAP", "category": "building", "x": 56, "y": 80 },
+        { "id": "oil", "type": "CAOILD", "category": "building", "x": 68, "y": 60 }
+      ],
+      "enemies": [
+        { "id": "eeng", "type": "SENGINEER", "category": "infantry", "x": 76, "y": 60, "health": 100 }
+      ],
+      "actions": [
+        { "id": "prod-pill", "kind": "produce", "type": "GAPILL", "category": "defense" },
+        { "id": "prod-mtnk", "kind": "produce", "type": "MTNK", "category": "vehicle" }
+      ],
+      "expect": ["prod-pill"]
+    }
+  ]
+}

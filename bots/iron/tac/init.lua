@@ -86,6 +86,19 @@ local function roleGoal(u, s, plan, h, view, fam, sqInfo)
     end
 
     local gx, gy = target.x, target.y
+    -- Combined-arms march synchronization: when fast tanks in an assault squad
+    -- outrun their slower infantry/artillery companions outside immediate
+    -- combat, throttle them to stay within 6 cells of the slow centroid so the
+    -- whole wave hits the enemy line together instead of feeding piecemeal.
+    if sqInfo and sqInfo.stance == "assault" and sqInfo.squad and sqInfo.squad.slowCenter
+        and not info.infantry and role == "brawler" and (not view.closest or view.range > 8) then
+        local sc = sqInfo.squad.slowCenter
+        local vx, vy = util.direction(target.x - sc.x, target.y - sc.y)
+        local leadDist = (u.x - sc.x) * vx + (u.y - sc.y) * vy
+        if leadDist > 7 then
+            gx, gy = sc.x + vx * 4, sc.y + vy * 4
+        end
+    end
     if role == "flanker" then
         -- Only objectives.scouts assigns reconnaissance. Unassigned flankers
         -- screen the column or hold the stage; no independent patrol fallback.
@@ -197,7 +210,9 @@ local function patrol(u,s,h,orders,age)
                 local v=135+math.min(20,(here-there)*3)+math.min(6,gain)*.15
                 if not rank or v>rank then move,rank=a,v end
             elseif here==0 and there==0 and (gain>.25 or unsafePath) then
-                local v=74+math.min(12,gain)-(recent and s.frame-recent<180 and 7 or 0)
+                local drec = s.mem.deaths and s.mem.deaths[util.cell(math.floor(a.x / 8), math.floor(a.y / 8))]
+                local deathPen = (drec and s.frame - drec.at < 3600) and (6 * drec.count) or 0
+                local v=74+math.min(12,gain)-(recent and s.frame-recent<180 and 7 or 0)-deathPen
                 if not rank or v>rank then move,rank=a,v end
             end
         end
@@ -209,7 +224,7 @@ local function patrol(u,s,h,orders,age)
         -- like tank fire discipline (withhold for 110 frames) let picketed
         -- engineers walk out of the bite radius alive.
         if h.target~=attack.target or age>(bite and 26 or 110) then return attack,shot end
-    elseif move and (not h.dst or util.between(u,h.dst)<2 or s.frame-h.moved>44 or age>96 or risk(h.dst)>risk(move)+.3) then
+    elseif move and (not h.dst or util.between(u,h.dst)<2 or s.frame-h.moved>56 or age>160 or risk(h.dst)>risk(move)+.3) then
         return move,rank
     end
 end
@@ -598,18 +613,19 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
     -- frames because the 48-frame acute window kept expiring. Persistently
     -- wounded units disengage and hold wide; the harass doctrine is raids,
     -- not sieges.
-    local chronicWound = h.hp <= 30 and nearest <= 9
-    local wounded = (h.hp <= (flak and 55 or 40) and s.frame - h.hit <= 48 and nearest <= 7)
+    local keySnipe = sqInfo and sqInfo.squad and sqInfo.squad.keySnipe
+    local chronicWound = h.hp <= (keySnipe and 12 or 30) and nearest <= 9
+    local wounded = (h.hp <= (keySnipe and 15 or (flak and 55 or 40)) and s.frame - h.hit <= 48 and nearest <= 7)
         or chronicWound
     -- Powered-defense lethality is absolute for raiders: even ONE tesla
     -- outranges a grizzly 8-to-5, and armor cannot siege a powered defense
     -- by harassment. Committed assaults need the higher bar — trading into
     -- the shell is their job. Everyone else: one defense hardpoint in range
     -- is already a killzone.
-    local kiteBar = assaulting and 2 or 1
-    local kited = armor and outranged >= kiteBar and friends < outranged + 1
-    local outgunned = armor and armorSpecNear >= 2 and friends < armorSpecNear * 1.5
-    local isolated = armor and danger > math.max(2.5, friends * 1.6) and s.frame - h.hit <= 32
+    local kiteBar = keySnipe and 4 or (assaulting and 2 or 1)
+    local kited = not keySnipe and armor and outranged >= kiteBar and friends < outranged + 1
+    local outgunned = not keySnipe and armor and armorSpecNear >= 2 and friends < armorSpecNear * 1.5
+    local isolated = not keySnipe and armor and danger > math.max(2.5, friends * 1.6) and s.frame - h.hit <= 32
 
     -- Infantry-vs-armor evasion (b39 endgame): rifle infantry do 15*25%
     -- damage per shot to heavy armor — a rounding error — while tanks crush
@@ -647,18 +663,44 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
         end
     end
 
-    -- squad-level fight-or-flee: use the per-step cached squad verdict when
-    -- available (main.lua computes it once); fall back to a fresh evaluation
-    -- only if the cache is missing. Never scan per unit.
+    -- Squad-level fight-or-flee: when a unit belongs to an active squad, the
+    -- squad's hysteresis state machine owns advance/withdraw so individual
+    -- tanks don't oscillate back and forth at weapon-range borders. Only a
+    -- critically wounded unit (sticky pullback) or unarmed/small-arms infantry
+    -- overrides locally.
     local squadFlee = false
-    if sqInfo and sqInfo.squad then
+    local inSquad = sqInfo and sqInfo.squad ~= nil
+    if inSquad then
         local squadmate = sqInfo.squad
-        if squadmate.stance ~= "defense" and nearest < 6 and closest then
-            local fight = squadmate.fightVerdict
-            if fight == false then squadFlee = true end
+        if squadmate.mode == "withdraw" and nearest < 12 and closest then
+            squadFlee = true
         end
     end
-    local escape = wounded or isolated or squadFlee or kited or outgunned or infFlee or airDanger
+    -- Fast moveFire skirmisher kiting (e.g., GI+IFV / GGI+IFV assault car):
+    -- exploit speed 9.5 + shoot-on-the-move by kiting backward whenever slower
+    -- ground enemies close inside weapon range, and pull back earlier (hp<=55)
+    -- to preserve veteran/elite gun cars.
+    local isGunCar = u.id == s.gunCar
+    local fastSkirmisher = (isGunCar or info.moveFire) and info.speed == "fast"
+    local skirmishKite = false
+    if fastSkirmisher and closest and closest.category ~= "building" and K.targetClass(closest) ~= "air" then
+        local ci = K.units[closest.type]
+        if (not ci or ci.speed ~= "fast") and nearest < math.max(3.5, myRange - 0.8) then
+            skirmishKite = true
+        end
+    end
+    -- Naked artillery preservation (SREF / V3 / TELE): glass-cannon siege
+    -- vehicles must pull back behind friendly tanks/home once their front-line
+    -- screen is gone, instead of rolling forward to die for free.
+    local nakedArtillery = role == "artillery" and not info.infantry
+        and localTanks == 0 and closest and closest.category ~= "building" and nearest <= 9.5
+    if (wounded and h.hp <= 28) or (isGunCar and h.hp <= 55 and nearest <= 9) then
+        h.retreatUntil = math.max(h.retreatUntil or 0, s.frame + 140)
+    end
+    local stickyWound = s.frame < (h.retreatUntil or 0) and nearest <= 12
+    local escape = inSquad
+        and (stickyWound or skirmishKite or nakedArtillery or squadFlee or infFlee or airDanger)
+        or (wounded or skirmishKite or nakedArtillery or isolated or squadFlee or kited or outgunned or infFlee or airDanger)
 
     local view = { closest = closest, range = nearest, tanks = localTanks, escape = escape }
     local gx, gy = roleGoal(u, s, plan, h, view, fam, sqInfo)
@@ -667,7 +709,7 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
     local attack, shot, move, step
     local progress = util.dist(u.x, u.y, gx, gy)
     local inMotion = h.dst and (h.dst.x ~= u.x or h.dst.y ~= u.y)
-        and age < 68 and s.frame - h.moved < 24
+        and age < 96 and s.frame - h.moved < 32
     local ongoing = h.target and s.enemy[h.target]
     local guard=sqInfo and sqInfo.stance=='defense' and sqInfo.squad
     local intruder=guard and guard.target
@@ -778,7 +820,9 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                         and not (einfo and einfo.crushable == false and e.type ~= "ENGINEER")
                 else
                     local myRange = info.range or 5
+                    local enemySite = e.category == "building" and (e.type == "CAOILD" or e.type == "CAAIRP")
                     usable = role == "aircraft" or d <= myRange + 1.2 or
+                        (enemySite and (d <= myRange + 8 or (s.mem.home and util.between(e, s.mem.home) <= 38))) or
                         (e.category == "building" and (plan.committed or sqInfo and sqInfo.stance == "harass"))
                 end
                 -- effectiveness: don't shoot what we can't hurt
@@ -817,7 +861,10 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                     local rank = 73 + (eff-1)*5 + (100 - (e.health or 100)) * 0.24 - d * 1.2
                     if e==intruder then rank=rank+32 end
                     if d <= (info.range or 5) then rank = rank + 10 end -- in-range bonus
-                    -- focus-fire: prefer squad-committed or weakest-in-range targets
+                    -- focus-fire: prefer squad's shared priority target or weakest-in-range
+                    if sqInfo and sqInfo.squad and sqInfo.squad.focusTarget == e.id then
+                        rank = rank + 10
+                    end
                     if focusAlloc then
                         local committed = focusAlloc[e.id] or 0
                         if committed > 0 and committed < 60 then
@@ -826,7 +873,11 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                     end
                     if dog then
                         rank = rank + 28
-                        if einfo and einfo.crushable == false then rank = rank - 40 end
+                        if e.type == "YURI" or e.type == "YURIPR" or e.type == "VIRUS" or e.type == "DESO" then
+                            rank = rank + 30
+                        elseif einfo and einfo.crushable == false then
+                            rank = rank - 40
+                        end
                         -- dogs hard-counter GGI: the parasite bite ignores
                         -- armor and GGI missiles cannot target infantry, so
                         -- a dog that reaches the line eats a 400-cost unit
@@ -837,12 +888,14 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                             or 5)
                         -- Fire allocation fix (expert review): the ONLY
                         -- infantry dangerous to armor is the missile type
-                        -- (GGI deployed, conscript-flak analogs). AP shells
-                        -- hurt all infantry equally poorly (25%), so shells
-                        -- go to the threat; rifles (E1) are crush bait and
-                        -- the LAST thing worth a shot.
+                        -- (GGI deployed, conscript-flak analogs) and special
+                        -- uncrushables (Yuri clones, Desolators, Virus).
                         if e.category == "infantry" then
-                            if e.type == "GGI" or e.type == "FLAKT" then
+                            if e.type == "YURI" or e.type == "YURIPR" then
+                                rank = rank + 28
+                            elseif e.type == "DESO" or e.type == "VIRUS" then
+                                rank = rank + 18
+                            elseif e.type == "GGI" or e.type == "FLAKT" then
                                 rank = rank + 34
                             elseif e.type == "E1" or e.type == "E2" then
                                 rank = rank - 14
@@ -1120,7 +1173,7 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
         end
     end
     if attack and shot > 58 and not hullCommitted and (not step or shot >= step) then
-        if attack.target == h.target and age < 135 then return end
+        if attack.target == h.target and (age < 135 or s.frame - h.moved < 64) then return end
         return attack, shot
     end
     if move and step > 43 then return move, step end

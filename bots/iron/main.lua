@@ -10,6 +10,7 @@ local util = require("lib.util")
 local K = require("lib.knowledge")
 local state = require("lib.state")
 local regions=require('lib.regions')
+local recon=require('lib.recon')
 local macro = require("lib.macro")
 local ops = require("lib.ops")
 local sq = require("lib.squad")
@@ -22,6 +23,7 @@ local gunners = require('tac.gunners')
 local backdoor = require('tac.backdoor_watch')
 local naval = require('tac.naval')
 local sortie = require('tac.sortie')
+local garrison = require('tac.garrison')
 local cashout = require('tac.miner_cashout')
 
 return function(api)
@@ -43,21 +45,22 @@ return function(api)
 
     ops.update(s, mem)
     regions.observe(s,mem)
+    recon.observe(s,mem)
     lift.prepare(s,mem,fam)
     gunners.prepare(s,mem)
     local plan = macro.plan(s, api, mem, fam)
     if not plan then return nil end
     naval.prepare(s,mem,plan)
     sortie.prepare(s,mem,plan)
+    garrison.prepare(s,mem,plan,fam,api)
     objectives.scouts(s,mem,fam,api)
 
     -- squads influence unit stances; absent on small armies
     local squads = sq.assign(s, mem, plan)
     local unitSquad = {}
     if squads then
-        for _, group in pairs(squads) do
-            -- compute one fight verdict per squad per step, at the squad's
-            -- centroid: cheap and shared by all members.
+        for name, group in pairs(squads) do
+            -- compute one squad-level combat state + shared focus target per step
             if #group.ids > 0 then
                 local cx, cy, n = 0, 0, 0
                 for _, id in ipairs(group.ids) do
@@ -66,7 +69,7 @@ return function(api)
                 end
                 if n > 0 then
                     cx, cy = cx / n, cy / n
-                    group.fightVerdict = sq.shouldFight(group.ids, s, mem, cx, cy, group.stance)
+                    sq.evaluate(name, group, s, mem, cx, cy)
                 end
             end
             for _, id in ipairs(group.ids) do
@@ -292,19 +295,46 @@ return function(api)
     -- MCV relocation when the base is not deployed yet.
     if s.mcv and not s.yard and not (plan.build and plan.build.kind == "deploy") then
         local h = mem.units[s.mcv.id]
-        if h and s.frame-h.sent >= 50 and (not h.dst or s.frame-h.moved > 75 or util.between(s.mcv,h.dst)<1.5) then
+        mem.mcvFailed = mem.mcvFailed or {}
+        mem.mcvFailed[util.cell(s.mcv.x, s.mcv.y)] = true
+        if h and s.frame-h.sent >= 32 and (not h.dst or s.frame-h.moved > 64 or util.between(s.mcv,h.dst)<1.5) then
             local ground={}
-            for _,p in ipairs(api.terrain()) do ground[util.cell(p.x,p.y)]=p.kind end
+            local terrain = api.terrain()
+            for _,p in ipairs(terrain) do ground[util.cell(p.x,p.y)]=p.kind end
+            -- Look for any visible clear 4x4 footprint we haven't already failed at.
+            local clearGoal, clearDist
+            for _, p in ipairs(terrain) do
+                if p.kind == 0 and not mem.mcvFailed[util.cell(p.x, p.y)] then
+                    local ok = true
+                    for x = p.x - 1, p.x + 2 do
+                        for y = p.y - 1, p.y + 2 do
+                            if ground[util.cell(x, y)] ~= 0 then ok = false; break end
+                        end
+                        if not ok then break end
+                    end
+                    if ok then
+                        local d = util.between(s.mcv, p)
+                        if not clearDist or d < clearDist then clearGoal, clearDist = p, d end
+                    end
+                end
+            end
+            local guide = clearGoal or s.rally
+            local guideDist = guide and util.between(s.mcv, guide) or 0
             for _, a in ipairs(s.orders[s.mcv.id] or {}) do
                 if a.kind == "move" then
-                    -- Prefer a fully observed, clear footprint. Hugging the
-                    -- original spawn walks into narrowing map-edge slivers.
-                    local rank=86
+                    -- March steadily toward a visible 4x4 clear patch or the map interior
+                    -- without zig-zagging into edge pockets.
+                    local stepDist = util.between(s.mcv, a)
+                    local rank = 86 + math.min(12, stepDist * 2.5)
+                    if guide then
+                        rank = rank + math.max(-16, math.min(28, (guideDist - util.between(a, guide)) * 4.0))
+                    end
+                    local clearN = 0
                     for x=a.x-1,a.x+2 do for y=a.y-1,a.y+2 do
-                        local k=ground[util.cell(x,y)]
-                        rank=rank+(k==0 and 2 or k==nil and -2 or 0)
+                        if ground[util.cell(x,y)] == 0 then clearN = clearN + 1 end
                     end end
-                    if h.visits[util.cell(a.x, a.y)] then rank = rank - 20 end
+                    rank = rank + clearN * 0.5
+                    if h.visits[util.cell(a.x, a.y)] or mem.mcvFailed[util.cell(a.x, a.y)] then rank = rank - 28 end
                     bids[#bids + 1] = { action = a, priority = rank }
                 end
             end
@@ -384,13 +414,14 @@ return function(api)
     -- persist between observations. Rotate a bounded slice on crowded
     -- frames rather than losing the whole strategic step to worker limits.
     local total=#s.units
-    local slice=math.min(total,math.max(6,math.floor(260/math.max(1,#s.contacts))))
+    local slice=math.min(total,math.max(4,math.floor(100/math.max(1,#s.contacts))))
     local offset=(mem.slice or 0)%math.max(1,total)
     for i=1,slice do
         local u=s.units[1+(offset+i-1)%total]
         local handled,a,p=lift.intent(u,s)
         if not handled then handled,a,p=gunners.intent(s,u) end
         if not handled then handled,a,p=sortie.intent(s,u) end
+        if not handled then handled,a,p=garrison.intent(s,u) end
         if not handled and s.naval then handled,a,p=naval.intent(s,u,unitSquad[u.id]) end
         if not handled then a,p=tac.unitIntent(u, s, plan, fam, unitSquad[u.id], focusAlloc) end
         if a then bids[#bids + 1] = { action = a, priority = p } end
@@ -415,20 +446,27 @@ return function(api)
         -- mid-enter resets the return mission and oscillates in place, the
         -- exact failure the latch exists to prevent.
         local cashoutRun = mem.cashout and mem.cashout[u.id] and s.frame - mem.cashout[u.id].sent < 560
-        if not cashoutRun and (hasHarvest or canApproach) and (((h.moved == h.born or idle >= 120) and age >= 240) or (approaching and h.moved > h.sent)) then
+        local recentlyHit = h.hit and s.frame - h.hit < 48 and idle >= 32 and age >= 48
+        if not cashoutRun and (hasHarvest or canApproach) and (((h.moved == h.born or idle >= 120) and age >= 240) or recentlyHit or (approaching and h.moved > h.sent)) then
             local best,cost,key
+            local fbBest,fbCost,fbKey
             local orders = s.orders[u.id] or {}
             for _,a in ipairs(orders) do
                 if a.kind == "harvest" then
                     local k = util.cell(a.x,a.y)
                     local ore = mem.oreMap[k]
                     local d = util.between(u,a) - (ore and ore.gems and 8 or 0)
-                    if (not best or d < cost or d == cost and k < key) and not macro.exposedOre(s,u,a) then
-                        best,cost,key = a,d,k
+                    if not macro.exposedOre(s,u,a) then
+                        if not best or d < cost or d == cost and k < key then
+                            best,cost,key = a,d,k
+                        end
+                    elseif not fbBest or d < fbCost or d == fbCost and k < fbKey then
+                        fbBest,fbCost,fbKey = a,d,k
                     end
                 end
             end
-            if best then bids[#bids + 1] = { action = best, priority = 20 }
+            local pick = best or (idle >= 140 and fbBest)
+            if pick then bids[#bids + 1] = { action = pick, priority = 20 }
             elseif not hasHarvest and canApproach and #orders > 0
                 and (idle >= 360 and age >= 360 or reached and idle >= 32)
                 and not mem.oreMap[util.cell(u.x,u.y)] then
@@ -518,6 +556,7 @@ return function(api)
         lift.record(s,a)
         gunners.record(s,a)
         sortie.record(s,a)
+        garrison.record(s,mem,a)
         cashout.record(s,mem,a)
     end
 

@@ -80,9 +80,12 @@ local function targetFor(s,from,eng,walking)
         local site=s.mem.sites and s.mem.sites[bk]
         local cooldown=site and s.frame<(site.retry or 0)
         local h=eng and s.mem.units[eng]
-        if not (ban and ban[bk] and s.frame<ban[bk]) and not cooldown and (not claim or claim==eng) and (not owner or owner==eng) and (not walking or e.report or e.id and offer(s,eng,'capture',e.id) or h and h.site and h.site==e.site) then
+        local cellKey=U.cell(e.x,e.y)
+        local skipped=h and h.skipTarget and h.skipTarget[cellKey] and s.frame<h.skipTarget[cellKey]
+        if not (ban and ban[bk] and s.frame<ban[bk]) and not cooldown and not skipped and (not claim or claim==eng) and (not owner or owner==eng) and (not walking or e.report or e.id and offer(s,eng,'capture',e.id) or h and h.site and h.site==e.site) then
             local d=U.between(from,e)
             local n=value(e)-0.7*d
+            if e.id and s.enemy[e.id] and (e.type=='CAOILD' or e.type=='CAAIRP') then n=n+14 end
             -- Early denial is worth more while the opponent still has just
             -- one production line. It does not override an unsafe approach.
             if e.production and s.frame<3600 and d<38 then n=n+22 end
@@ -268,7 +271,10 @@ function L.intent(u,s)
             a=offer(s,u.id,'board',j.car)
             if not a and U.between(u,s.own[j.car])>3 then a=drive(s,u,s.own[j.car]) end
         elseif j.phase=='capture' and U.between(u,j.goal)<=7 and not exposed(s,u,j.goal,false) then
-            if not j.captureSent or s.frame-j.captureSent>100 then a=offer(s,u.id,'capture',j.goal.id) end
+            local eh=s.mem.units[u.id]
+            if not j.captureSent or (s.frame-j.captureSent>140 and (not eh or s.frame-eh.moved>=96)) then
+                a=offer(s,u.id,'capture',j.goal.id)
+            end
         end
     elseif j.phase=='pickup' and not j.boarded and not offer(s,j.eng,'board',u.id) then
         -- Let the vehicle clear the factory apron before requesting a rendezvous.
@@ -279,6 +285,10 @@ function L.intent(u,s)
     elseif j.phase=='drive' then
         if j.goal.id and U.between(u,j.goal)<=3.8 and not exposed(s,u,j.goal,false) then a=offer(s,u.id,'unload') end
         if not a then a=drive(s,u,j.goal) end
+    elseif j.phase=='capture' then
+        -- Pull the transport out on the exact same tick the unloaded engineer
+        -- receives its capture order, instead of idling beside the target.
+        if U.between(u,s.mem.home)>7 then a=drive(s,u,s.mem.home) end
     elseif j.phase=='return' then
         if U.between(u,s.mem.home)>7 then a=drive(s,u,s.mem.home)
         elseif u.mode=='repair' then finish(s,450) -- hand a loaded IFV back to repairAI
@@ -314,10 +324,12 @@ function L.walk(u,s,h)
         local eta=s.liftETA
         if eta and U.between(u,e)>15 and eta<7*U.between(u,e) then return end
         if a then
-            if h.target==alias and s.frame-h.sent<320 then return end
+            if h.target==alias and (s.frame-h.sent<320 or s.frame-h.moved<160) then return end
             return a,139
         end
-        if not alias and s.frame-h.sent>=45 then return drive(s,u,e),90 end
+        if not alias and s.frame-h.sent>=64 and (not h.dst or U.between(u,h.dst)<2.5 or s.frame-h.moved>=80) then
+            return drive(s,u,e),90
+        end
     end
     if (not e or exposed(s,u,e,false)) and s.repairCount==0 then
         for _,a in ipairs(s.orders[u.id] or {}) do
@@ -333,10 +345,18 @@ function L.walk(u,s,h)
             end
         end
     end
-    -- Cancel an outstanding unsafe capture with a move, even if the new
-    -- threat appeared during a normal command cooldown.
+    -- Cancel an outstanding unsafe capture with a move, and put that specific
+    -- target on a per-engineer cooldown (600f for guarded enemy buildings,
+    -- 220f for contested neutral sites) so the engineer switches targets
+    -- instead of ping-ponging back and forth.
     if (e and exposed(s,u,e,false)) or exposed(s,u,u,false) or (h.target and not e) then
-        h.retreatUntil=s.frame+120
+        local badKey = h.captureSite or (e and U.cell(e.x,e.y))
+        if badKey then
+            local isEnemyBldg = e and e.production or (s.mem.enemyBldgs and s.mem.enemyBldgs[badKey])
+            h.skipTarget = h.skipTarget or {}
+            h.skipTarget[badKey] = s.frame + (isEnemyBldg and 600 or 220)
+        end
+        h.retreatUntil=s.frame+140
     end
     if s.frame<(h.retreatUntil or 0) and (U.between(u,s.mem.home)>4 or h.target) then
         return drive(s,u,s.mem.home,h.target~=nil),146

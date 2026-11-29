@@ -28,10 +28,13 @@ pub struct SeatConfig {
     /// Seats on the same team start allied; `None` plays for itself.
     #[serde(default)]
     pub team: Option<u8>,
-    /// A built-in Hard AI house instead of a controlled seat. Native seats
+    /// A built-in AI house instead of a controlled seat. Native seats
     /// follow every controlled seat.
     #[serde(default)]
     pub native_ai: bool,
+    /// Optional native AI difficulty: "easy", "normal"/"medium", or "hard"/"brutal" (default).
+    #[serde(default)]
+    pub difficulty: Option<String>,
     /// Optional embedded Lua bot directory path for `--controller embedded`.
     #[serde(default)]
     pub bot_dir: Option<String>,
@@ -226,6 +229,13 @@ impl MatchConfig {
             ensure!(
                 seat.team.is_none_or(|team| team < MAX_TEAMS),
                 "team must be 0..{MAX_TEAMS}"
+            );
+            ensure!(
+                seat.difficulty.as_deref().is_none_or(|d| matches!(
+                    d,
+                    "easy" | "normal" | "medium" | "hard" | "brutal"
+                )),
+                "seat difficulty must be easy, normal, medium, hard, or brutal"
             );
         }
         for (i, a) in self.seats.iter().enumerate() {

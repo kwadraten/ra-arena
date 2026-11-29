@@ -83,7 +83,12 @@ local function compare(s,m,h)
         for _,u in ipairs(s.units) do if U.between(u,yard)<14 then remote=false;break end end
         for _,b in ipairs(s.buildings) do if U.between(b,yard)<14 then remote=false;break end end
     end
-    local demand=stale and 1 or (base and line or remote) and 0 or (base or target) and 1 or 2
+    local exploredN=0
+    for _ in pairs(m.explored or {}) do exploredN=exploredN+1 end
+    local needTwo=not remote and exploredN>=4 and exploredN<44 and s.frame<6500
+    local needMap=base and line and not remote and exploredN>=4 and exploredN<60 and s.frame<10000
+    local lostEnemy=s.frame>8000 and next(m.enemyBldgs)==nil
+    local demand=needTwo and 2 or (stale or needMap or lostEnemy) and 1 or (base and line or remote) and 0 or (base or target) and 1 or 2
     return own,rival,stale,uncertainty,demand
 end
 
@@ -142,9 +147,38 @@ function S.plan(s,m,f)
     for _,b in pairs(m.enemyBldgs) do if (K.bldgs[b.type] or {}).kind=='defense' then siege=siege+1 end end
     local mismatch=(m.advanced and s.frame-m.advanced<1500) or rival.tier>own.tier
     local guard=math.min(4,math.ceil(near));local post=oils>=2 and 1 or 0
-    local wave=math.max(2,math.min(9,math.ceil(math.max(armor*.8,rival.future*.65))+math.min(2,siege)))
-    local hull=n(f.tank)+n(f.techArmor);local want=guard+post+wave
-    local a={guard=guard,post=post,wave=wave,attack=own.army-guard-post>=rival.future*1.2 and hull>=wave and near<2,rate=rate,debt=debt,budget=budget,
+    local hull=n(f.tank)+n(f.techArmor)+n(f.artillery)
+    -- Escalating deathball tracker: if an assault wave suffered heavy losses
+    -- and stalled without killing the enemy, raise the next wave's muster bar
+    -- so we accumulate an overwhelming push instead of chronic piecemeal trades.
+    m.failedWaves = m.failedWaves or 0
+    if m.wasAttacking then
+        m.peakWaveHull = math.max(m.peakWaveHull or 0, hull)
+        if hull <= math.max(3, (m.peakWaveHull or 0) - 4) then
+            m.failedWaves = math.min(3, m.failedWaves + 1)
+            m.wasAttacking = false
+            m.peakWaveHull = 0
+        end
+    end
+    local escalate = m.failedWaves * 3
+    local wave=math.max(2,math.min(18,math.ceil(math.max(armor*.8,rival.future*.65))+math.min(2,siege)+escalate))
+    local want=guard+post+wave
+    local techUnits=(f.artillery and n(f.artillery) or 0)+(f.techArmor and n(f.techArmor) or 0)
+    local frontHulls=n(f.tank)+(f.techArmor and n(f.techArmor) or 0)
+    local siegeReady=n(f.tech)==0 or (techUnits>=4 and frontHulls>=3) or hull>=10
+    -- Strength-based attack threshold: scale required army directly against
+    -- estimated enemy combat power (rival.future / seenArmy) plus wave escalation.
+    local reqArmy=math.max(rival.future*1.15, rival.seenArmy*1.35+2.0) + (m.failedWaves or 0)*3.5
+    local minHull=math.min(18, math.max(n(f.tech)>0 and 8 or 6, math.ceil(reqArmy*0.75)))
+    local decisiveMass=(own.army-guard-post>=reqArmy and hull>=minHull or hull>=16) and siegeReady and near<2
+    local attackNow=decisiveMass
+    if attackNow and hull>=minHull then
+        m.wasAttacking = true
+        m.peakWaveHull = math.max(m.peakWaveHull or 0, hull)
+    elseif near>=2 or hull<=3 then
+        m.wasAttacking = false
+    end
+    local a={guard=guard,post=post,wave=wave,attack=attackNow,rate=rate,debt=debt,budget=budget,
         rival=rival,own=own,scout=scout,uncertainty=uncertainty,scouts=near>=2 and 0 or demand,
         ready=miners>=2 and n(f.factory)>0,protect={},fund={},goal='bootstrap',load=load}
     if not a.ready then return a end
@@ -181,12 +215,14 @@ function S.plan(s,m,f)
         local nextLane=nextTech==product and 'vehicle' or 'building'
         if grid+power(nextTech)<0 and nextLane=='building' then nextTech=f.power end
         if budget+rate*horizon>=bill or nextTech==product or nextTech==f.power then
-            add(nextTech,nextLane,nextTech==product and math.min(2,math.floor(hull/2))-n(product) or 1,124)
+            local techCap=math.min(miners>=4 and 12 or 6,math.max(2,math.floor(hull/2)+2+escalate))
+            add(nextTech,nextLane,nextTech==product and techCap-n(product) or 1,124)
         end
-    elseif hull>=2 and (siege>=2 or mismatch) and n(advanced)>0 then add(product,'vehicle',1-n(product),123) end
+    elseif hull>=2 and (siege>=2 or mismatch) and n(advanced)>0 then add(product,'vehicle',math.min(10,math.max(2,math.floor(hull/2)+escalate))-n(product),123) end
     local bank=math.min(last.floor or 0,last.low)
     if near==0 and hull>=2 and miners>=3 and grid>=25 then
-        if last.vbusy and n(f.factory)<3 and miners+math.min(2,oils/2)>=n(f.factory)+(f==K.factions.soviet and 5 or 4) and bank>=1250 then
+        local wfCash=bank>=1250 or (n(f.factory)==1 and miners>=5 and cash>=1600)
+        if last.vbusy and n(f.factory)<3 and miners+math.min(2,oils/2)>=n(f.factory)+(f==K.factions.soviet and 5 or 4) and wfCash then
             add(f.factory,'building',1,rival.wf>n(f.factory) and 125 or 120)
         elseif last.ibusy and n(f.barracks)==1 and air+s.foot>=4 and bank>=1600 then add(f.barracks,'building',1,116)
         end
@@ -197,7 +233,7 @@ function S.plan(s,m,f)
         local oreRate=math.max(0,rate-oils*.20)
         local payback=(2500+(grid<200 and 800 or 0))/math.max(.01,oreRate*.25)
         local utility
-        if n('GAOREP')==0 and miners>=5 and payback<=16000 and bank>=380 and budget>=2500 then utility='GAOREP' end
+        if n('GAOREP')==0 and miners>=4 and payback<=22000 and (bank>=300 or cash>=1900) and budget>=1800 then utility='GAOREP' end
         -- A gap generator covers a district, not the whole map. Fund only
         -- where valuable assets are exposed to long-range/sortie threats.
         local cover,value
@@ -208,13 +244,14 @@ function S.plan(s,m,f)
             end
         end
         a.shroud=cover
-        if cover and n('GAGAP')==0 and bank>=350 then utility='GAGAP' end
+        if not utility and cover and n('GAGAP')==0 and bank>=350 then utility='GAGAP' end
         if utility and n(utility)==0 and not s.queued[utility] then
             local t=grid+power(utility)<0 and f.power or utility
             add(t,'building',1,119)
         end
     end
-    add(f.tank,'vehicle',want-hull,111)
+    local mainTank=(n(f.tech)>0 and f.techArmor and miners>=3) and f.techArmor or f.tank
+    add(mainTank,'vehicle',math.max(want,miners>=4 and (12+escalate) or want)-hull,111)
     table.sort(jobs,function(x,y) return x.v>y.v end)
     local left=budget;local lanes={};local reserve=0
     for _,j in ipairs(jobs) do

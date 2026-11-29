@@ -27,6 +27,8 @@ internal sealed record ArenaConfig
     public bool? ShortGame { get; init; }
     public int Side { get; init; }
     public int? NativeAiSide { get; init; }
+    /// Optional difficulty for 1v1 nativeAiSide skirmish: "easy", "normal"/"medium", or "hard"/"brutal" (default).
+    public string? NativeAiDifficulty { get; init; }
     public int UnitCount { get => _unitCount ?? (FullGame ? 0 : 4); init => _unitCount = value; }
     public int StartingCredits { get; init; } = 10000;
     public bool Superweapons { get; init; }
@@ -61,7 +63,7 @@ internal sealed record ArenaConfig
 internal sealed record LineupSeat(string Bot, int? Side = null, int? Team = null, int? Waypoint = null);
 
 /// Per-seat launch details of a multi-seat round. Native seats follow every bot seat.
-internal sealed record RoundSeat(string Name, int Side, int? Team, int Waypoint, bool Native);
+internal sealed record RoundSeat(string Name, int Side, int? Team, int Waypoint, bool Native, string? Difficulty = null);
 
 /// Seats a map allows and its authored start waypoints.
 internal sealed record MapSeats(int Max, int[] Starts);
@@ -82,10 +84,31 @@ internal sealed record MatchLimits(int? MaxGameMinutes, int MaxFrames, int Match
     }
 }
 
-/// Bots lists every seat (p1, p2, ...), including native AI seats as "native-brutal".
+/// Bots lists every seat (p1, p2, ...), including native AI seats ("native-brutal", "native-medium", "native-normal", "native-easy").
 internal sealed record Round(int Id, int Seed, int GameId, string[] Bots, RoundSeat[]? Seats = null)
 {
     public const string NativeBot = "native-brutal";
+    public const string NativeEasy = "native-easy";
+    public const string NativeMedium = "native-medium";
+    public const string NativeNormal = "native-normal";
+
+    public static bool IsNativeBot(string name) => name is NativeBot or NativeEasy or NativeMedium or NativeNormal;
+
+    public static string? NativeDifficulty(string name) => name switch
+    {
+        NativeEasy => "easy",
+        NativeMedium or NativeNormal => "normal",
+        NativeBot => "hard",
+        _ => null,
+    };
+
+    public static string NativeBotForDifficulty(string? difficulty) => difficulty?.ToLowerInvariant() switch
+    {
+        "easy" => NativeEasy,
+        "normal" or "medium" => NativeMedium,
+        null or "hard" or "brutal" => NativeBot,
+        _ => throw new ArgumentException("nativeAiDifficulty must be easy, normal, medium, hard, or brutal"),
+    };
 
     public int Waypoint(ArenaConfig cfg, int seat) => Seats is { } seats ? seats[seat].Waypoint :
         cfg.Waypoints[cfg.Skirmish ? (Id - 1 + seat) % 2 : seat];
@@ -96,6 +119,16 @@ internal sealed record Round(int Id, int Seed, int GameId, string[] Bots, RoundS
     public int BotSeats(ArenaConfig cfg) => Seats is { } seats ? seats.Count(s => !s.Native) : cfg.Skirmish ? 1 : 2;
 
     public int NativeSeats(ArenaConfig cfg) => Bots.Length - BotSeats(cfg);
+
+    public string? ExpectedNativeDifficulty(ArenaConfig cfg)
+    {
+        if (NativeSeats(cfg) == 0) return null;
+        string[] diffs = Seats is { } seats
+            ? seats.Where(s => s.Native).Select(s => s.Difficulty ?? "hard").ToArray()
+            : Bots.Skip(BotSeats(cfg)).Select(b => NativeDifficulty(b) ?? "hard").ToArray();
+        if (diffs.Length == 0) return null;
+        return diffs.All(d => d == diffs[0]) ? diffs[0] : "mixed";
+    }
 
     /// "a vs b vs c", or "a+b vs c+d" when seats play in teams.
     public string Matchup() => string.Join(" vs ", Enumerable.Range(0, Bots.Length)
@@ -127,14 +160,14 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         {
             string fill = cfg.Fill ?? (Bots.Count == 1 ? Bots.Keys.Single() :
                 throw new ArgumentException("Set fill to the bot that takes the remaining seats"));
-            if (fill != Round.NativeBot && !Bots.ContainsKey(fill)) throw new ArgumentException("fill must name a configured bot or native-brutal");
+            if (!Round.IsNativeBot(fill) && !Bots.ContainsKey(fill)) throw new ArgumentException("fill must name a configured bot or native-{easy,medium,normal,brutal}");
             while (lineup.Count < players) lineup.Add(new(fill));
         }
         // Stable: native seats are numbered after every bot seat.
-        lineup = [.. lineup.Where(s => s.Bot != Round.NativeBot), .. lineup.Where(s => s.Bot == Round.NativeBot)];
-        if (lineup[0].Bot == Round.NativeBot) throw new ArgumentException("lineup needs at least one bot seat");
-        if (lineup.Any(s => s.Bot == Round.NativeBot) && !cfg.FullGame)
-            throw new ArgumentException("native-brutal seats require rules: full");
+        lineup = [.. lineup.Where(s => !Round.IsNativeBot(s.Bot)), .. lineup.Where(s => Round.IsNativeBot(s.Bot))];
+        if (Round.IsNativeBot(lineup[0].Bot)) throw new ArgumentException("lineup needs at least one bot seat");
+        if (lineup.Any(s => Round.IsNativeBot(s.Bot)) && !cfg.FullGame)
+            throw new ArgumentException("native AI seats require rules: full");
         if (cfg.Teams is { } teamCount && teamCount is < 2 or > 4) throw new ArgumentException("teams must be 2..4");
         int?[] teams = lineup.Select((s, i) => s.Team ?? (cfg.Teams is { } t ? i % t : (int?)null)).ToArray();
         if (teams.Any(t => t is < 0 or > 3)) throw new ArgumentException("lineup team must be 0..3");
@@ -158,7 +191,7 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
             // Rotate open seats through the free starts across repeats.
             int next = 0;
             var seats = lineup.Select((s, i) => new RoundSeat(names[i], s.Side ?? cfg.Side, teams[i],
-                s.Waypoint ?? free[(next++ + r) % open], s.Bot == Round.NativeBot)).ToArray();
+                s.Waypoint ?? free[(next++ + r) % open], Round.IsNativeBot(s.Bot), Round.NativeDifficulty(s.Bot))).ToArray();
             int seed = cfg.ScenarioSeed ?? rng.Next(1, int.MaxValue);
             rounds[r] = new(r + 1, seed, (int)((root + r) % int.MaxValue + 1), lineup.Select(s => s.Bot).ToArray(), seats);
         }
@@ -207,12 +240,12 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
             throw new ArgumentException("Use native-brutal lineup seats instead of nativeAiSide in a multi-seat match");
         if (cfg.Multi ? bots.Count is < 1 or > 32 : cfg.Skirmish ? bots.Count != 1 : bots.Count is < 2 or > 32)
             throw new ArgumentException(cfg.Multi ? "Specify 1–32 bots" : cfg.Skirmish ? "Skirmish requires exactly one bot" : "Specify 2–32 bots");
-        if (cfg.Multi && cfg.Lineup?.Any(s => s is null || s.Bot != Round.NativeBot && !bots.ContainsKey(s.Bot)) == true)
-            throw new ArgumentException("Every lineup seat must name a configured bot or native-brutal");
+        if (cfg.Multi && cfg.Lineup?.Any(s => s is null || !Round.IsNativeBot(s.Bot) && !bots.ContainsKey(s.Bot)) == true)
+            throw new ArgumentException("Every lineup seat must name a configured bot or native-{easy,medium,normal,brutal}");
         var paths = new Dictionary<string, BotSpec>(StringComparer.Ordinal);
         foreach (var (key, value) in bots)
         {
-            if (!BotMetadata.ValidName(key) || ((cfg.Skirmish || cfg.Multi) && key == Round.NativeBot) || string.IsNullOrWhiteSpace(value.Path))
+            if (!BotMetadata.ValidName(key) || ((cfg.Skirmish || cfg.Multi) && Round.IsNativeBot(key)) || string.IsNullOrWhiteSpace(value.Path))
                 throw new ArgumentException("Invalid bot name or path");
             if (value.Kind is not ("lua" or "exe") || value.Entry is not null && value.Kind != "lua" ||
                 value.Args is not null && (value.Kind != "exe" || value.Args.Length > 64 || value.Args.Any(a => a is null || a.Length > 2048 || a.Contains('\0'))) ||
@@ -269,8 +302,9 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         long root = rng.Next();
         if (cfg.Skirmish)
         {
+            string nativeBot = Round.NativeBotForDifficulty(cfg.NativeAiDifficulty);
             for (int i = 0; i < cfg.Repeats; i++)
-                Add([names[0], Round.NativeBot]);
+                Add([names[0], nativeBot]);
         }
         else
         {

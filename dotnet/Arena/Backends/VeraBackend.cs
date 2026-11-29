@@ -163,9 +163,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             ["maxOrdersPerStep"] = cfg.MaxOrdersPerStep,
             ["maxFrames"] = limits.MaxFrames,
             ["seats"] = round.Seats is { } seats
-                ? seats.Select((seat, i) => SeatDoc(seat.Name, seat.Side, i, seat.Waypoint, seat.Team, seat.Native)).ToArray()
+                ? seats.Select((seat, i) => SeatDoc(seat.Name, seat.Side, i, seat.Waypoint, seat.Team, seat.Native, seat.Difficulty)).ToArray()
                 : round.Bots.Select((bot, i) => SeatDoc(bot, (i == 1 ? cfg.NativeAiSide : null) ?? cfg.Side,
-                    i, round.Waypoint(cfg, i), null, false)).ToArray(),
+                    i, round.Waypoint(cfg, i), null, false, i == 1 ? Round.NativeDifficulty(bot) : null)).ToArray(),
         };
         if (cfg.NativeAiSide is { } nativeAiSide)
             doc["nativeAiSide"] = nativeAiSide;
@@ -209,7 +209,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             try
             {
                 var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, limits.MaxFrames,
-                    round.BotSeats(cfg), round.NativeSeats(cfg), bots, metrics, timing, receipts, _terrainGems, _terrainDelta, _mapObjects, () =>
+                    round.BotSeats(cfg), round.NativeSeats(cfg), round.ExpectedNativeDifficulty(cfg), bots, metrics, timing, receipts, _terrainGems, _terrainDelta, _mapObjects, () =>
                 {
                     if (live is not null) spectator = LaunchViewer(live, output);
                 }, wall.Token);
@@ -318,9 +318,10 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             ["rally"] = cfg.Rally,
             ["seats"] = round.Seats is { } seats
                 ? seats.Select((seat, i) => EmbeddedSeatDoc(seat.Name, seat.Side, i, seat.Waypoint, seat.Team, seat.Native,
-                    i < controlled ? scripts[round.Bots[i]].Spec : null)).ToArray()
+                    i < controlled ? scripts[round.Bots[i]].Spec : null, seat.Difficulty)).ToArray()
                 : round.Bots.Select((bot, i) => EmbeddedSeatDoc(bot, (i == 1 ? cfg.NativeAiSide : null) ?? cfg.Side,
-                    i, round.Waypoint(cfg, i), null, false, i < controlled ? scripts[bot].Spec : null)).ToArray(),
+                    i, round.Waypoint(cfg, i), null, false, i < controlled ? scripts[bot].Spec : null,
+                    i == 1 ? Round.NativeDifficulty(bot) : null)).ToArray(),
         };
         if (cfg.NativeAiSide is { } nativeAiSide) doc["nativeAiSide"] = nativeAiSide;
         if (cfg.McvRedeploy is { } redeploy) doc["mcvRedeploy"] = redeploy;
@@ -379,7 +380,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 string[] winners = result.Winners ?? (result.Winner is { } lone ? [lone] : []);
                 var outcome = new Outcome(result.Status ?? "invalid", result.Winner, result.Reason ?? "VERA",
                     result.Faults, winners.Length > 1 ? winners : null);
-                return metrics.Wrap(outcome, result.Decisions ?? 0, nativeSeats > 0 && result.NativeAiProof is not null, result.Frames) with
+                return metrics.Wrap(outcome, result.Decisions ?? 0, nativeSeats > 0 && result.NativeAiProof is { Difficulty: "hard" }, result.Frames) with
                 {
                     NativeAiProof = result.NativeAiProof,
                     OrdersPerStep = result.OrdersPerStep,
@@ -412,9 +413,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     }
 
     private static Dictionary<string, object> EmbeddedSeatDoc(string name, int side, int color, int waypoint,
-        int? team, bool native, BotSpec? bot)
+        int? team, bool native, BotSpec? bot, string? difficulty = null)
     {
-        var seat = SeatDoc(name, side, color, waypoint, team, native);
+        var seat = SeatDoc(name, side, color, waypoint, team, native, difficulty);
         if (bot is not null)
         {
             seat["botDir"] = Path.GetFullPath(bot.Path);
@@ -424,16 +425,17 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     }
 
     // Optional seat fields are omitted entirely: the host's strict serde rejects unknown keys.
-    private static Dictionary<string, object> SeatDoc(string name, int side, int color, int waypoint, int? team, bool native)
+    private static Dictionary<string, object> SeatDoc(string name, int side, int color, int waypoint, int? team, bool native, string? difficulty = null)
     {
         var seat = new Dictionary<string, object> { ["name"] = name, ["side"] = side, ["color"] = color, ["startWaypoint"] = waypoint };
         if (team is { } t) seat["team"] = t;
         if (native) seat["nativeAi"] = true;
+        if (difficulty is not null and not "hard") seat["difficulty"] = difficulty;
         return seat;
     }
 
     private static async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg,
-        int maxFrames, int seats, int nativeSeats, RoundBots bots, RoundMetrics metrics, string timing, bool receipts,
+        int maxFrames, int seats, int nativeSeats, string? expectedNativeDifficulty, RoundBots bots, RoundMetrics metrics, string timing, bool receipts,
         bool terrainGems, bool terrainDelta, bool mapObjects, Action ready, CancellationToken ct)
     {
         var lines = new WireReader(stdout);
@@ -474,7 +476,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 previousBatchSeat = null;
                 if (header.StartsWith("RESULT ", StringComparison.Ordinal))
                 {
-                    var (result, proof) = ParseResult(header[7..], end, metrics, maxFrames, nativeSeats, seat);
+                    var (result, proof) = ParseResult(header[7..], end, metrics, maxFrames, nativeSeats, expectedNativeDifficulty, seat);
                     if (await bots.DrainAsync(ct) is { } lateFault) result = lateFault;
                     return Wrap(result, tick, proof);
                 }
@@ -546,7 +548,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         }
 
         RoundObservation Wrap(Outcome result, int decisions, NativeAiProof? proof = null) =>
-            metrics.Wrap(result, decisions, proof is not null, metrics.Frames.Max()) with { NativeAiProof = proof };
+            metrics.Wrap(result, decisions, proof is { Difficulty: "hard" }, metrics.Frames.Max()) with { NativeAiProof = proof };
     }
 
     private sealed record HostResult(string? Status, string? Winner, string? Reason, int Frames, int[]? OrdersSent,
@@ -555,7 +557,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         Dictionary<string, string>? Faults = null, int? Decisions = null);
 
     private static (Outcome, NativeAiProof?) ParseResult(string json, Phase?[] end, RoundMetrics metrics,
-        int maxFrames, int nativeSeats, int seat)
+        int maxFrames, int nativeSeats, string? expectedNativeDifficulty, int seat)
     {
         var result = JsonSerializer.Deserialize<HostResult>(json, Program.Json);
         int all = metrics.Sent.Length;
@@ -573,10 +575,11 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             !result.OrdersSent.SequenceEqual(metrics.Sent) || !ValidHash(result.StateHash) ||
             (result.RulesHash is not null && !ValidHash(result.RulesHash)) || (result.MapHash is not null && !ValidHash(result.MapHash)))
             throw new InvalidDataException("Invalid VERA RESULT or inconsistent terminal views");
-        if (nativeSeats > 0 ? result.NativeAiProof is not { Human: false, Difficulty: "hard", CommandDriven: false } proof ||
+        if (nativeSeats > 0 ? result.NativeAiProof is not { Human: false, CommandDriven: false } proof ||
+                              proof.Difficulty != expectedNativeDifficulty ||
                               proof.NonPassiveHouses != all
                             : result.NativeAiProof is not null)
-            throw new InvalidDataException("Invalid VERA RESULT native Brutal AI proof");
+            throw new InvalidDataException("Invalid VERA RESULT native AI proof");
         if (result.OrdersPerStep is { } histogram && !metrics.MatchesHistogram(histogram))
             throw new InvalidDataException("VERA RESULT orders-per-step histogram mismatch");
         metrics.StateHash = result.StateHash;
