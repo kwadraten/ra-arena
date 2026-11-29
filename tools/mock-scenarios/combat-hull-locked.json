@@ -1,0 +1,51 @@
+{
+  "comment": "Hull-lock doctrine, stationary unsupported: one grizzly faces a STATIONARY (firing window locked) unsupported TNKD inside sabot range. Expect: NO attack order on the TNKD (charging/stand-trading is suicide), and reposition toward the seesaw band or lateral hold instead of hugging it. TNKD never moves across all steps.",
+  "steps": [
+    {
+      "frame": 4000,
+      "economy": { "credits": 800, "powerOutput": 250, "powerDrain": 60 },
+      "units": [
+        { "id": "u1", "x": 90, "y": 100, "category": "vehicle", "type": "CMIN", "health": 100 },
+        { "id": "t1", "x": 95, "y": 104, "category": "vehicle", "type": "MTNK", "health": 100 }
+      ],
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 98, "category": "building", "type": "GACNST", "health": 100 },
+        { "id": "b2", "x": 91, "y": 96, "category": "building", "type": "GAPOWR", "health": 100 },
+        { "id": "b3", "x": 85, "y": 102, "category": "building", "type": "GAREFN", "health": 100 },
+        { "id": "b4", "x": 93, "y": 100, "category": "building", "type": "GAPILE", "health": 100 },
+        { "id": "b5", "x": 95, "y": 97, "category": "building", "type": "GAWEAP", "health": 100 }
+      ],
+      "enemies": [
+        { "id": "k1", "x": 99, "y": 104, "category": "vehicle", "type": "TNKD", "health": 100 }
+      ],
+      "actions": [
+        { "id": "atk-t1-k1", "kind": "attack", "unit": "t1", "target": "k1" },
+        { "id": "mv-suicide", "kind": "attack_move", "unit": "t1", "x": 99, "y": 104 },
+        { "id": "mv-seesaw", "kind": "attack_move", "unit": "t1", "x": 93, "y": 104 },
+        { "id": "mv-lat-n", "kind": "attack_move", "unit": "t1", "x": 98, "y": 100 },
+        { "id": "mv-lat-s", "kind": "attack_move", "unit": "t1", "x": 98, "y": 108 },
+        { "id": "mv-home", "kind": "move", "unit": "t1", "x": 90, "y": 100 }
+      ]
+    },
+    {
+      "frame": 4016,
+      "enemies": [
+        { "id": "k1", "x": 99, "y": 104, "category": "vehicle", "type": "TNKD", "health": 100 }
+      ],
+      "units": [
+        { "id": "u1", "x": 90, "y": 100, "category": "vehicle", "type": "CMIN", "health": 100 },
+        { "id": "t1", "x": 93, "y": 104, "category": "vehicle", "type": "MTNK", "health": 100 }
+      ]
+    },
+    {
+      "frame": 4032,
+      "enemies": [
+        { "id": "k1", "x": 99, "y": 104, "category": "vehicle", "type": "TNKD", "health": 100 }
+      ],
+      "units": [
+        { "id": "u1", "x": 90, "y": 100, "category": "vehicle", "type": "CMIN", "health": 100 },
+        { "id": "t1", "x": 93, "y": 104, "category": "vehicle", "type": "MTNK", "health": 100 }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "comment":"No redundant transport: an engineer already deep into a safe, short walk must never be recalled into a vehicle (yr-dune 97067872 streamed board orders across thousands of frames). Step 0: oil 9 cells away, car right next to the engineer — walking beats pickup+boarding+delivery, so the capture goes on foot and the car stays free. Step 1: same geometry but the objective is far — the transport is now the faster route and the board fires. Regression twin: iron-engineer-ifv covers the long-haul case.",
+  "steps":[
+    {"frame":2000,"rally":[65,50],"maxOrdersPerStep":8,
+     "buildings":[{"id":"yard","category":"building","type":"GACNST","x":50,"y":50}],
+     "neutralBuildings":[{"id":"oil","category":"building","type":"CAOILD","x":60,"y":50}],
+     "units":[
+       {"id":"e","category":"infantry","type":"ENGINEER","x":51,"y":50},
+       {"id":"v","category":"vehicle","type":"FV","x":52,"y":50}],
+     "actions":[
+       {"id":"board","unit":"e","target":"v","kind":"board"},
+       {"id":"walk","unit":"e","target":"oil","kind":"capture"},
+       {"id":"car-move","unit":"v","kind":"move","x":56,"y":50}],
+     "expect":["walk"]},
+    {"frame":2100,
+     "comment":"same step layout but a far objective: the car genuinely saves time, so boarding is correct",
+     "neutralBuildings":[{"id":"oil2","category":"building","type":"CAOILD","x":90,"y":50}],
+     "units":[
+       {"id":"e","category":"infantry","type":"ENGINEER","x":51,"y":50},
+       {"id":"v","category":"vehicle","type":"FV","x":52,"y":50}],
+     "actions":[
+       {"id":"board","unit":"e","target":"v","kind":"board"},
+       {"id":"car-move","unit":"v","kind":"move","x":56,"y":50}],
+     "expect":["board"]}
+  ]
+}

@@ -1,0 +1,16 @@
+{
+  "comment":"Long-map opening: do not spend the factory budget on radar or buy a rifle escort; cover two miners, then grow into an observed second field without waiting for a tank wave. Switch the free vehicle lane to AA on an air raid and retain the report briefly in fog.",
+  "steps":[
+    {"frame":2000,"rally":[95,50],"maxOrdersPerStep":8,"economy":{"credits":3200,"powerOutput":200,"powerDrain":80},
+     "buildings":[{"id":"yard","type":"GACNST","x":50,"y":50},{"id":"p","type":"GAPOWR","x":52,"y":50},{"id":"ref","type":"GAREFN","x":53,"y":54},{"id":"rax","type":"GAPILE","x":54,"y":51}],
+     "units":[{"id":"m1","type":"CMIN","x":55,"y":54},{"id":"eng","type":"ENGINEER","x":55,"y":51}],
+     "terrain":[{"x":70,"y":54,"kind":5},{"x":71,"y":54,"kind":5},{"x":70,"y":55,"kind":5}],
+     "actions":[{"id":"radar","kind":"produce","category":"building","type":"GAAIRC"},{"id":"fac","kind":"produce","category":"building","type":"GAWEAP"},{"id":"rifle","kind":"produce","category":"infantry","type":"E1"}],"expect":["fac"]},
+    {"frame":2700,"buildings":[{"id":"yard","type":"GACNST","x":50,"y":50},{"id":"p","type":"GAPOWR","x":52,"y":50},{"id":"ref","type":"GAREFN","x":53,"y":54},{"id":"rax","type":"GAPILE","x":54,"y":51},{"id":"fac","type":"GAWEAP","x":54,"y":48}],
+     "actions":[{"id":"income","kind":"produce","category":"vehicle","type":"CMIN"},{"id":"tank","kind":"produce","category":"vehicle","type":"MTNK"},{"id":"lift","kind":"produce","category":"vehicle","type":"FV"}],"expect":["income"]},
+    {"frame":3700,"units":[{"id":"m1","type":"CMIN","x":55,"y":54},{"id":"m2","type":"CMIN","x":54,"y":55}],"actions":[{"id":"expand","kind":"produce","category":"building","type":"GAREFN"},{"id":"tank","kind":"produce","category":"vehicle","type":"MTNK"}],"expect":["expand"]},
+    {"frame":3750,"production":[{"type":"GAREFN","category":"building","state":"building","progress":6,"queued":0}],"enemies":[{"id":"air","category":"infantry","type":"JUMPJET","x":62,"y":55}],"actions":[{"id":"tank","kind":"produce","category":"vehicle","type":"MTNK"},{"id":"aa","kind":"produce","category":"vehicle","type":"FV"}],"expect":["aa"]},
+    {"frame":3900,"enemies":[],"expect":["aa"]},
+    {"frame":4650,"production":[],"expect":["tank"]}
+  ]
+}

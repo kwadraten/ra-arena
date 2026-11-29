@@ -1,0 +1,60 @@
+{
+  "comment": "Hull-lock doctrine, unsupported outnumbered: one lone grizzly faces TWO stationary locked TNKDs — locked hulls still count as armor specialists, so outgunned escape must still trigger (no invulnerability-by-motion, no suicide stand). Expect: reposition AWAY from the TNKD pair (distance gained), never an attack on either hull, never a move deeper into the double sabot envelope. Two more grizzlies in steps 2-3 flip the odds: supported 3v2, engaging becomes legal when the hulls start moving.",
+  "steps": [
+    {
+      "frame": 4000,
+      "economy": { "credits": 800, "powerOutput": 250, "powerDrain": 60 },
+      "units": [
+        { "id": "u1", "x": 90, "y": 100, "category": "vehicle", "type": "CMIN", "health": 100 },
+        { "id": "t1", "x": 95, "y": 104, "category": "vehicle", "type": "MTNK", "health": 100 }
+      ],
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 98, "category": "building", "type": "GACNST", "health": 100 },
+        { "id": "b2", "x": 91, "y": 96, "category": "building", "type": "GAPOWR", "health": 100 },
+        { "id": "b3", "x": 85, "y": 102, "category": "building", "type": "GAREFN", "health": 100 },
+        { "id": "b4", "x": 93, "y": 100, "category": "building", "type": "GAPILE", "health": 100 },
+        { "id": "b5", "x": 95, "y": 97, "category": "building", "type": "GAWEAP", "health": 100 }
+      ],
+      "enemies": [
+        { "id": "k1", "x": 99, "y": 103, "category": "vehicle", "type": "TNKD", "health": 100 },
+        { "id": "k2", "x": 99, "y": 106, "category": "vehicle", "type": "TNKD", "health": 100 }
+      ],
+      "actions": [
+        { "id": "atk-t1-k1", "kind": "attack", "unit": "t1", "target": "k1" },
+        { "id": "atk-t1-k2", "kind": "attack", "unit": "t1", "target": "k2" },
+        { "id": "mv-suicide", "kind": "attack_move", "unit": "t1", "x": 99, "y": 104 },
+        { "id": "mv-deeper", "kind": "attack_move", "unit": "t1", "x": 98, "y": 105 },
+        { "id": "mv-back", "kind": "move", "unit": "t1", "x": 91, "y": 103 },
+        { "id": "mv-back2", "kind": "move", "unit": "t1", "x": 92, "y": 106 }
+      ]
+    },
+    {
+      "frame": 4016,
+      "units": [
+        { "id": "u1", "x": 90, "y": 100, "category": "vehicle", "type": "CMIN", "health": 100 },
+        { "id": "t1", "x": 93, "y": 104, "category": "vehicle", "type": "MTNK", "health": 100 },
+        { "id": "t2", "x": 94, "y": 105, "category": "vehicle", "type": "MTNK", "health": 100 },
+        { "id": "t3", "x": 94, "y": 103, "category": "vehicle", "type": "MTNK", "health": 100 }
+      ],
+      "enemies": [
+        { "id": "k1", "x": 98, "y": 103, "category": "vehicle", "type": "TNKD", "health": 100 },
+        { "id": "k2", "x": 98, "y": 106, "category": "vehicle", "type": "TNKD", "health": 100 }
+      ],
+      "actions": [
+        { "id": "atk-t1-k1", "kind": "attack", "unit": "t1", "target": "k1" },
+        { "id": "atk-t1-k2", "kind": "attack", "unit": "t1", "target": "k2" },
+        { "id": "atk-t2-k1", "kind": "attack", "unit": "t2", "target": "k1" },
+        { "id": "atk-t3-k2", "kind": "attack", "unit": "t3", "target": "k2" },
+        { "id": "mv-t1-close", "kind": "attack_move", "unit": "t1", "x": 97, "y": 104 },
+        { "id": "mv-t1-back", "kind": "move", "unit": "t1", "x": 91, "y": 103 }
+      ]
+    },
+    {
+      "frame": 4032,
+      "enemies": [
+        { "id": "k1", "x": 97, "y": 103, "category": "vehicle", "type": "TNKD", "health": 100 },
+        { "id": "k2", "x": 97, "y": 106, "category": "vehicle", "type": "TNKD", "health": 100 }
+      ]
+    }
+  ]
+}

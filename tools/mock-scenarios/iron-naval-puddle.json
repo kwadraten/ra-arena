@@ -1,0 +1,41 @@
+{
+    "comment": "No blind navy on puddles: witnessed water that is not a connected sea (few isolated sectors) must not trigger hulls or a shipyard even with rich cash and full offers. Enemy naval proof would override; here there is none.",
+    "steps": [
+        {
+            "frame": 9000,
+            "rally": [70, 50],
+            "maxOrdersPerStep": 8,
+            "economy": { "credits": 9000, "powerOutput": 400, "powerDrain": 50 },
+            "buildings": [
+                { "id": "yard", "type": "NACNST", "category": "building", "x": 49, "y": 49 },
+                { "id": "factory", "type": "NAWEAP", "category": "building", "x": 46, "y": 50 },
+                { "id": "ref", "type": "NAREFN", "category": "building", "x": 43, "y": 50 }
+            ],
+            "units": [
+                { "id": "m", "category": "vehicle", "type": "HARV", "x": 47, "y": 50 }
+            ],
+            "enemies": [
+                { "id": "fac", "category": "building", "type": "GAWEAP", "x": 85, "y": 50 }
+            ],
+            "terrain": [
+                { "kind": 2, "x": 78, "y": 78 },
+                { "kind": 2, "x": 79, "y": 78 }
+            ],
+            "actions": [
+                { "id": "yardoffer", "kind": "produce", "category": "building", "type": "NAYARD" },
+                { "id": "suboffer", "kind": "produce", "category": "naval", "type": "SUB" },
+                { "id": "destoffer", "kind": "produce", "category": "naval", "type": "DEST" }
+            ],
+            "expect": []
+        },
+        {
+            "frame": 9300,
+            "terrain": [
+                { "kind": 2, "x": 78, "y": 78 },
+                { "kind": 2, "x": 79, "y": 78 },
+                { "kind": 2, "x": 78, "y": 79 }
+            ],
+            "expect": []
+        }
+    ]
+}

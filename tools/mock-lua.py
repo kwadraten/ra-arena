@@ -5,7 +5,7 @@ Speaks the Arena worker protocol directly (BOOT/PAYLOAD/observation lines),
 so we can unit-test bot decision logic in seconds instead of running full
 matches. Usage:
 
-    python tools/mock-lua.py bots/iron-packed.lua scenario.json [--verbose]
+    python tools/mock-lua.py bots/iron scenario.json [--worker-exe PATH]
 
 scenario.json: { "steps": [ {observation fields...}, ... ] }
 Each step is one decision frame; fields omitted reuse the previous step's
@@ -43,16 +43,23 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("bot", type=Path)
     ap.add_argument("scenario", type=Path)
-    ap.add_argument("--arena-dll", type=Path, help="Use a specific Arena build for the protocol fixture")
+    worker = ap.add_mutually_exclusive_group()
+    worker.add_argument("--arena-dll", type=Path, help="Use a specific Arena build for the protocol fixture")
+    worker.add_argument("--worker-exe", type=Path, help="Run the Native AOT LuaBotWorker directly")
     ap.add_argument("--verbose", action="store_true")
     args = ap.parse_args()
 
-    bot_bytes = args.bot.read_bytes()
+    directory = args.bot.is_dir()
+    sources = ({p.relative_to(args.bot).as_posix(): p.read_bytes() for p in sorted(args.bot.rglob("*.lua"))}
+               if directory else {"main.lua": args.bot.read_bytes()})
+    manifest = args.bot / "bot.json"
+    meta = json.loads(manifest.read_text(encoding="utf-8-sig")) if directory and manifest.is_file() else {}
     scenario = json.loads(args.scenario.read_text(encoding="utf-8"))
     steps = scenario["steps"]
 
     proc = subprocess.Popen(
-        (["dotnet", str(args.arena_dll.resolve()), "--worker"] if args.arena_dll else find_worker()), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+        ([str(args.worker_exe.resolve())] if args.worker_exe else
+         ["dotnet", str(args.arena_dll.resolve()), "--worker"] if args.arena_dll else find_worker()), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
         stderr=subprocess.DEVNULL, cwd=ROOT,
     )
     assert proc.stdin and proc.stdout
@@ -67,7 +74,7 @@ def main() -> int:
             raise SystemExit("worker closed stdout")
         return json.loads(line)
 
-    # Encode the raw .lua as a single-file RALUA001 payload (mirrors
+    # Encode the sources as a RALUA001 payload (mirrors
     # BotPayload.Encode in dotnet/Arena/BotPayload.cs).
     def bstr(s: str) -> bytes:
         raw = s.encode("utf-8")
@@ -82,15 +89,13 @@ def main() -> int:
 
     payload = bytearray()
     payload += b"RALUA001"
-    payload += b"\x00"          # directoryBot = false
-    payload += bstr("")         # name
-    payload += bstr("")         # version
-    payload += (0).to_bytes(4, "little")   # sdk = 0
-    payload += bstr("main.lua")            # entry
-    payload += (1).to_bytes(4, "little")   # module count
-    payload += bstr("main.lua")
-    payload += len(bot_bytes).to_bytes(4, "little")
-    payload += bot_bytes
+    payload.append(int(directory))
+    payload += bstr(meta.get("name", "")) + bstr(meta.get("version", ""))
+    payload += meta.get("sdk", 0).to_bytes(4, "little")
+    payload += bstr(meta.get("entry", "main.lua"))
+    payload += len(sources).to_bytes(4, "little")
+    for path, data in sources.items():
+        payload += bstr(path) + len(data).to_bytes(4, "little") + data
 
     send("BOOT")
     header = f"PAYLOAD lua {len(payload)}"

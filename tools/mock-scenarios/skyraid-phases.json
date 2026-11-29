@@ -1,0 +1,757 @@
+{
+  "comment": "Deterministic legal-phase smoke for bots/sparring/skyraid.lua: deploy, tech, radar placement, jet+miner production, miner attack, AA avoidance, GGI deploy defence, repair, harvest.",
+  "steps": [
+    {
+      "frame": 0,
+      "maxOrdersPerStep": 6,
+      "rally": [
+        95,
+        104
+      ],
+      "economy": {
+        "credits": 10000,
+        "powerOutput": 0,
+        "powerDrain": 0
+      },
+      "units": [
+        {
+          "id": "u1",
+          "x": 89,
+          "y": 124,
+          "category": "vehicle",
+          "type": "AMCV",
+          "health": 100
+        }
+      ],
+      "actions": [
+        {
+          "id": "d1",
+          "kind": "deploy",
+          "unit": "u1"
+        },
+        {
+          "id": "m1",
+          "kind": "move",
+          "unit": "u1",
+          "x": 90,
+          "y": 122
+        }
+      ],
+      "expect": [
+        "d1"
+      ]
+    },
+    {
+      "frame": 16,
+      "units": [],
+      "buildings": [
+        {
+          "id": "b1",
+          "x": 88,
+          "y": 123,
+          "category": "building",
+          "type": "GACNST",
+          "health": 100
+        }
+      ],
+      "actions": [
+        {
+          "id": "p-power",
+          "kind": "produce",
+          "category": "building",
+          "type": "GAPOWR"
+        }
+      ],
+      "expect": [
+        "p-power"
+      ]
+    },
+    {
+      "frame": 32,
+      "buildings": [
+        {
+          "id": "b1",
+          "x": 88,
+          "y": 123,
+          "category": "building",
+          "type": "GACNST",
+          "health": 100
+        },
+        {
+          "id": "b2",
+          "x": 92,
+          "y": 121,
+          "category": "building",
+          "type": "GAPOWR",
+          "health": 100
+        }
+      ],
+      "economy": {
+        "credits": 9000,
+        "powerOutput": 200,
+        "powerDrain": 10
+      },
+      "actions": [
+        {
+          "id": "p-ref",
+          "kind": "produce",
+          "category": "building",
+          "type": "GAREFN"
+        }
+      ],
+      "expect": [
+        "p-ref"
+      ]
+    },
+    {
+      "frame": 48,
+      "buildings": [
+        {
+          "id": "b1",
+          "x": 88,
+          "y": 123,
+          "category": "building",
+          "type": "GACNST",
+          "health": 100
+        },
+        {
+          "id": "b2",
+          "x": 92,
+          "y": 121,
+          "category": "building",
+          "type": "GAPOWR",
+          "health": 100
+        },
+        {
+          "id": "b3",
+          "x": 85,
+          "y": 120,
+          "category": "building",
+          "type": "GAREFN",
+          "health": 100
+        }
+      ],
+      "units": [
+        {
+          "id": "u2",
+          "x": 88,
+          "y": 118,
+          "category": "vehicle",
+          "type": "CMIN",
+          "health": 100
+        }
+      ],
+      "economy": {
+        "credits": 8000,
+        "powerOutput": 200,
+        "powerDrain": 60
+      },
+      "actions": [
+        {
+          "id": "p-bar",
+          "kind": "produce",
+          "category": "building",
+          "type": "GAPILE"
+        }
+      ],
+      "expect": [
+        "p-bar"
+      ]
+    },
+    {
+      "frame": 64,
+      "buildings": [
+        {
+          "id": "b1",
+          "x": 88,
+          "y": 123,
+          "category": "building",
+          "type": "GACNST",
+          "health": 100
+        },
+        {
+          "id": "b2",
+          "x": 92,
+          "y": 121,
+          "category": "building",
+          "type": "GAPOWR",
+          "health": 100
+        },
+        {
+          "id": "b3",
+          "x": 85,
+          "y": 120,
+          "category": "building",
+          "type": "GAREFN",
+          "health": 100
+        },
+        {
+          "id": "b4",
+          "x": 93,
+          "y": 124,
+          "category": "building",
+          "type": "GAPILE",
+          "health": 100
+        }
+      ],
+      "economy": {
+        "credits": 8000,
+        "powerOutput": 200,
+        "powerDrain": 70
+      },
+      "actions": [
+        {
+          "id": "p-radar",
+          "kind": "produce",
+          "category": "building",
+          "type": "GAAIRC"
+        },
+        {
+          "id": "p-factory",
+          "kind": "produce",
+          "category": "building",
+          "type": "GAWEAP"
+        }
+      ],
+      "expect": [
+        "p-radar"
+      ]
+    },
+    {
+      "frame": 80,
+      "production": [
+        {
+          "category": "building",
+          "type": "GAAIRC",
+          "progress": 100,
+          "state": "ready",
+          "queued": 0
+        }
+      ],
+      "actions": [
+        {
+          "id": "pl-radar",
+          "kind": "place",
+          "category": "building",
+          "type": "GAAIRC",
+          "x": 96,
+          "y": 118
+        },
+        {
+          "id": "p-factory",
+          "kind": "produce",
+          "category": "building",
+          "type": "GAWEAP"
+        },
+        {
+          "id": "p-jet",
+          "kind": "produce",
+          "category": "infantry",
+          "type": "JUMPJET"
+        }
+      ],
+      "expect": [
+        "pl-radar"
+      ]
+    },
+    {
+      "frame": 96,
+      "buildings": [
+        {
+          "id": "b1",
+          "x": 88,
+          "y": 123,
+          "category": "building",
+          "type": "GACNST",
+          "health": 100
+        },
+        {
+          "id": "b2",
+          "x": 92,
+          "y": 121,
+          "category": "building",
+          "type": "GAPOWR",
+          "health": 100
+        },
+        {
+          "id": "b3",
+          "x": 85,
+          "y": 120,
+          "category": "building",
+          "type": "GAREFN",
+          "health": 100
+        },
+        {
+          "id": "b4",
+          "x": 93,
+          "y": 124,
+          "category": "building",
+          "type": "GAPILE",
+          "health": 100
+        },
+        {
+          "id": "b6",
+          "x": 96,
+          "y": 118,
+          "category": "building",
+          "type": "GAAIRC",
+          "health": 100
+        }
+      ],
+      "production": [],
+      "economy": {
+        "credits": 7000,
+        "powerOutput": 200,
+        "powerDrain": 120
+      },
+      "actions": [
+        {
+          "id": "p-factory",
+          "kind": "produce",
+          "category": "building",
+          "type": "GAWEAP"
+        },
+        {
+          "id": "p-jet",
+          "kind": "produce",
+          "category": "infantry",
+          "type": "JUMPJET"
+        },
+        {
+          "id": "p-miner",
+          "kind": "produce",
+          "category": "vehicle",
+          "type": "CMIN"
+        },
+        {
+          "id": "p-tank",
+          "kind": "produce",
+          "category": "vehicle",
+          "type": "MTNK"
+        }
+      ],
+      "expect": [
+        "p-factory",
+        "p-jet",
+        "p-miner"
+      ]
+    },
+    {
+      "frame": 112,
+      "buildings": [
+        {
+          "id": "b1",
+          "x": 88,
+          "y": 123,
+          "category": "building",
+          "type": "GACNST",
+          "health": 100
+        },
+        {
+          "id": "b2",
+          "x": 92,
+          "y": 121,
+          "category": "building",
+          "type": "GAPOWR",
+          "health": 100
+        },
+        {
+          "id": "b3",
+          "x": 85,
+          "y": 120,
+          "category": "building",
+          "type": "GAREFN",
+          "health": 100
+        },
+        {
+          "id": "b4",
+          "x": 93,
+          "y": 124,
+          "category": "building",
+          "type": "GAPILE",
+          "health": 100
+        },
+        {
+          "id": "b6",
+          "x": 96,
+          "y": 118,
+          "category": "building",
+          "type": "GAAIRC",
+          "health": 100
+        },
+        {
+          "id": "b7",
+          "x": 90,
+          "y": 116,
+          "category": "building",
+          "type": "GAWEAP",
+          "health": 100
+        }
+      ],
+      "units": [
+        {
+          "id": "u2",
+          "x": 88,
+          "y": 118,
+          "category": "vehicle",
+          "type": "CMIN",
+          "health": 100
+        },
+        {
+          "id": "j1",
+          "x": 94,
+          "y": 112,
+          "category": "infantry",
+          "type": "JUMPJET",
+          "health": 100
+        }
+      ],
+      "economy": {
+        "credits": 6000,
+        "powerOutput": 200,
+        "powerDrain": 150
+      },
+      "actions": [
+        {
+          "id": "p-jet",
+          "kind": "produce",
+          "category": "infantry",
+          "type": "JUMPJET"
+        },
+        {
+          "id": "p-tank",
+          "kind": "produce",
+          "category": "vehicle",
+          "type": "MTNK"
+        }
+      ],
+      "expect": [
+        "p-jet",
+        "p-tank"
+      ]
+    },
+    {
+      "frame": 128,
+      "enemies": [
+        {
+          "id": "em1",
+          "x": 120,
+          "y": 110,
+          "category": "vehicle",
+          "type": "CMIN",
+          "health": 100
+        }
+      ],
+      "units": [
+        {
+          "id": "u2",
+          "x": 88,
+          "y": 118,
+          "category": "vehicle",
+          "type": "CMIN",
+          "health": 100
+        },
+        {
+          "id": "j1",
+          "x": 110,
+          "y": 110,
+          "category": "infantry",
+          "type": "JUMPJET",
+          "health": 100
+        }
+      ],
+      "actions": [
+        {
+          "id": "am1",
+          "kind": "attack_move",
+          "unit": "j1",
+          "x": 115,
+          "y": 110
+        },
+        {
+          "id": "a1",
+          "kind": "attack",
+          "unit": "j1",
+          "target": "em1"
+        }
+      ],
+      "expect": [
+        "am1"
+      ]
+    },
+    {
+      "frame": 160,
+      "enemies": [
+        {
+          "id": "em1",
+          "x": 120,
+          "y": 110,
+          "category": "vehicle",
+          "type": "CMIN",
+          "health": 100
+        }
+      ],
+      "units": [
+        {
+          "id": "u2",
+          "x": 88,
+          "y": 118,
+          "category": "vehicle",
+          "type": "CMIN",
+          "health": 100
+        },
+        {
+          "id": "j1",
+          "x": 115,
+          "y": 110,
+          "category": "infantry",
+          "type": "JUMPJET",
+          "health": 100
+        }
+      ],
+      "actions": [
+        {
+          "id": "am1",
+          "kind": "attack_move",
+          "unit": "j1",
+          "x": 117,
+          "y": 110
+        },
+        {
+          "id": "a1",
+          "kind": "attack",
+          "unit": "j1",
+          "target": "em1"
+        }
+      ],
+      "expect": [
+        "a1"
+      ]
+    },
+    {
+      "frame": 192,
+      "enemies": [
+        {
+          "id": "em2",
+          "x": 112,
+          "y": 90,
+          "category": "vehicle",
+          "type": "CMIN",
+          "health": 100
+        },
+        {
+          "id": "eaa",
+          "x": 110,
+          "y": 90,
+          "category": "building",
+          "type": "NASAM",
+          "health": 100
+        },
+        {
+          "id": "epow",
+          "x": 100,
+          "y": 70,
+          "category": "building",
+          "type": "GAPOWR",
+          "health": 100
+        }
+      ],
+      "units": [
+        {
+          "id": "u2",
+          "x": 88,
+          "y": 118,
+          "category": "vehicle",
+          "type": "CMIN",
+          "health": 100
+        },
+        {
+          "id": "j1",
+          "x": 100,
+          "y": 80,
+          "category": "infantry",
+          "type": "JUMPJET",
+          "health": 100
+        }
+      ],
+      "actions": [
+        {
+          "id": "a-miner",
+          "kind": "attack",
+          "unit": "j1",
+          "target": "em2"
+        },
+        {
+          "id": "a-power",
+          "kind": "attack",
+          "unit": "j1",
+          "target": "epow"
+        },
+        {
+          "id": "am-miner",
+          "kind": "attack_move",
+          "unit": "j1",
+          "x": 110,
+          "y": 88
+        },
+        {
+          "id": "am-power",
+          "kind": "attack_move",
+          "unit": "j1",
+          "x": 101,
+          "y": 75
+        }
+      ],
+      "expect": [
+        "am-power"
+      ]
+    },
+    {
+      "frame": 224,
+      "enemies": [
+        {
+          "id": "epow",
+          "x": 100,
+          "y": 70,
+          "category": "building",
+          "type": "GAPOWR",
+          "health": 100
+        }
+      ],
+      "units": [
+        {
+          "id": "u2",
+          "x": 88,
+          "y": 118,
+          "category": "vehicle",
+          "type": "CMIN",
+          "health": 100
+        },
+        {
+          "id": "g1",
+          "x": 90,
+          "y": 117,
+          "category": "infantry",
+          "type": "GGI",
+          "health": 100
+        }
+      ],
+      "actions": [
+        {
+          "id": "dggi",
+          "kind": "deploy",
+          "unit": "g1"
+        }
+      ],
+      "expect": [
+        "dggi"
+      ]
+    },
+    {
+      "frame": 240,
+      "enemies": [
+        {
+          "id": "e2",
+          "x": 94,
+          "y": 120,
+          "category": "vehicle",
+          "type": "MTNK",
+          "health": 100
+        }
+      ],
+      "units": [
+        {
+          "id": "u2",
+          "x": 88,
+          "y": 118,
+          "category": "vehicle",
+          "type": "CMIN",
+          "health": 100
+        },
+        {
+          "id": "g1",
+          "x": 90,
+          "y": 117,
+          "category": "infantry",
+          "type": "GGI",
+          "health": 100
+        }
+      ],
+      "actions": [
+        {
+          "id": "a-ggi",
+          "kind": "attack",
+          "unit": "g1",
+          "target": "e2"
+        },
+        {
+          "id": "dggi",
+          "kind": "deploy",
+          "unit": "g1"
+        }
+      ],
+      "expect": [
+        "a-ggi"
+      ]
+    },
+    {
+      "frame": 256,
+      "enemies": [],
+      "units": [],
+      "buildings": [
+        {
+          "id": "b1",
+          "x": 88,
+          "y": 123,
+          "category": "building",
+          "type": "GACNST",
+          "health": 40
+        },
+        {
+          "id": "b2",
+          "x": 92,
+          "y": 121,
+          "category": "building",
+          "type": "GAPOWR",
+          "health": 100
+        }
+      ],
+      "actions": [
+        {
+          "id": "r1",
+          "kind": "repair",
+          "unit": "b1"
+        }
+      ],
+      "expect": [
+        "r1"
+      ]
+    },
+    {
+      "frame": 272,
+      "enemies": [],
+      "units": [
+        {
+          "id": "u2",
+          "x": 88,
+          "y": 118,
+          "category": "vehicle",
+          "type": "CMIN",
+          "health": 100
+        }
+      ],
+      "actions": [
+        {
+          "id": "h1",
+          "kind": "harvest",
+          "unit": "u2",
+          "x": 95,
+          "y": 100
+        }
+      ],
+      "expect": [
+        "h1"
+      ]
+    }
+  ]
+}

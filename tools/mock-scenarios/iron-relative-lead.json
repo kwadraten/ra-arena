@@ -1,0 +1,9 @@
+{
+  "comment":"Same wallet, map and own force: seeing five rival miners calls for economy; seeing a local counterattack instead calls for immediate armor; an observed advanced enemy and secure base reassign the building lane to lab. Visibility changes, never opponent queue data.",
+  "steps":[
+    {"frame":6000,"maxOrdersPerStep":1,"rally":[70,50],"economy":{"credits":3500,"powerOutput":440,"powerDrain":120},"buildings":[{"id":"y","type":"GACNST","x":50,"y":50},{"id":"w","type":"GAWEAP","x":51,"y":48},{"id":"ref","type":"GAREFN","x":48,"y":50},{"id":"rad","type":"GAAIRC","x":49,"y":52}],"units":[{"id":"m1","type":"CMIN","x":51,"y":52},{"id":"m2","type":"CMIN","x":52,"y":52},{"id":"m3","type":"CMIN","x":53,"y":52},{"id":"t1","type":"MTNK","x":51,"y":55},{"id":"t2","type":"MTNK","x":52,"y":55}],
+    "enemies":[{"id":"e1","type":"CMIN","category":"vehicle","x":80,"y":50},{"id":"e2","type":"CMIN","category":"vehicle","x":80,"y":52},{"id":"e3","type":"CMIN","category":"vehicle","x":80,"y":53},{"id":"e4","type":"CMIN","category":"vehicle","x":80,"y":54},{"id":"e5","type":"CMIN","category":"vehicle","x":80,"y":55}],"actions":[{"id":"income","kind":"produce","type":"CMIN","category":"vehicle"},{"id":"screen","kind":"produce","type":"MTNK","category":"vehicle"}],"expect":["income"]},
+    {"frame":6100,"enemies":[{"id":"r1","type":"HTNK","category":"vehicle","x":60,"y":52},{"id":"r2","type":"HTNK","category":"vehicle","x":60,"y":53},{"id":"r3","type":"HTNK","category":"vehicle","x":60,"y":54}],"expect":["screen"]},
+    {"frame":8400,"enemies":[{"id":"lab","type":"NATECH","category":"building","x":83,"y":54}],"actions":[{"id":"tech","kind":"produce","type":"GATECH","category":"building"},{"id":"screen","kind":"produce","type":"MTNK","category":"vehicle"}],"expect":["tech"]}
+  ]
+}

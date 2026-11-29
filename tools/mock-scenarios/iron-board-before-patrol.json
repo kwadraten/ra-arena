@@ -1,0 +1,9 @@
+{
+  "comment":"Ad-hoc repair boarding has no lift job: hold the empty hull for the engineer and preserve that reservation on the next frame even if the board offer momentarily disappears. Another empty hull may scout.",
+  "steps":[
+    {"frame":2400,"rally":[90,50],"maxOrdersPerStep":8,"buildings":[{"id":"yard","type":"GACNST","category":"building","x":49,"y":49}],
+     "units":[{"id":"eng","type":"ENGINEER","category":"infantry","x":51,"y":50},{"id":"pickup","type":"FV","category":"vehicle","x":54,"y":50},{"id":"spare","type":"FV","category":"vehicle","x":55,"y":50},{"id":"tank","type":"MTNK","category":"vehicle","x":55,"y":53,"health":45}],
+     "actions":[{"id":"board","kind":"board","unit":"eng","target":"pickup"},{"id":"steal","kind":"move","unit":"pickup","x":59,"y":45},{"id":"steal2","kind":"attack_move","unit":"pickup","x":59,"y":51},{"id":"spare-scout","kind":"move","unit":"spare","x":60,"y":45}],"expect":["board","spare-scout"]},
+    {"frame":2416,"actions":[{"id":"steal","kind":"move","unit":"pickup","x":59,"y":45},{"id":"steal2","kind":"attack_move","unit":"pickup","x":59,"y":51}],"expect":[]}
+  ]
+}

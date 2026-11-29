@@ -1,0 +1,8 @@
+{
+  "comment":"A deployed satellite reveals a distant enemy yard before its refinery exists. No scout purchase even at opening; after sight is lost one report merits one dog, and restoring vision cancels the extra purchase. No map-name input.",
+  "steps":[
+    {"frame":1000,"rally":[70,50],"economy":{"credits":4500,"powerOutput":200,"powerDrain":40},"buildings":[{"id":"y","type":"GACNST","x":50,"y":50},{"id":"r","type":"GAPILE","x":52,"y":50}],"units":[],"enemies":[{"id":"ey","type":"NACNST","category":"building","x":90,"y":48}],"actions":[{"id":"scout","kind":"produce","category":"infantry","type":"ADOG"}],"expect":[]},
+    {"frame":1700,"enemies":[],"expect":["scout"]},
+    {"frame":1750,"units":[{"id":"dog","type":"ADOG","x":51,"y":50}],"enemies":[{"id":"y2","type":"NACNST","category":"building","x":90,"y":48},{"id":"mines","type":"NAREFN","category":"building","x":85,"y":53}],"expect":[]}
+  ]
+}

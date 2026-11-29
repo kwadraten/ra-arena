@@ -1,0 +1,44 @@
+{
+  "comment":"Quiet owned oil derrick beyond the home perimeter: exactly ONE deterrent escort detaches toward the site (surplus counter-versatile infantry preferred); the rest of the idle pool stays with the reserve at staging. No whole-army pull.",
+  "steps":[
+    {"frame":6000,"rally":[20,20],"maxOrdersPerStep":8,
+     "economy":{"credits":3000,"powerOutput":400,"powerDrain":100},
+     "buildings":[
+       {"id":"yard","type":"GACNST","category":"building","x":40,"y":70},
+       {"id":"pow","type":"GAPOWR","category":"building","x":38,"y":72},
+       {"id":"ref","type":"GAREFN","category":"building","x":44,"y":74},
+       {"id":"oil","type":"CAOILD","category":"building","x":68,"y":44}],
+     "units":[
+       {"id":"ggi1","type":"GGI","category":"infantry","x":43,"y":70,"health":100},
+       {"id":"ggi2","type":"GGI","category":"infantry","x":44,"y":71,"health":100},
+       {"id":"ggi3","type":"GGI","category":"infantry","x":44,"y":72,"health":100},
+       {"id":"mtnk","type":"MTNK","category":"vehicle","x":45,"y":70,"health":100}],
+     "enemies":[],
+     "actions":[
+       {"id":"ggi3-site","kind":"attack_move","unit":"ggi3","x":58,"y":54},
+       {"id":"ggi3-stage","kind":"attack_move","unit":"ggi3","x":36,"y":62},
+       {"id":"ggi1-site","kind":"attack_move","unit":"ggi1","x":58,"y":54},
+       {"id":"ggi2-site","kind":"attack_move","unit":"ggi2","x":58,"y":54},
+       {"id":"mtnk-site","kind":"attack_move","unit":"mtnk","x":58,"y":54},
+       {"id":"mtnk-stage","kind":"attack_move","unit":"mtnk","x":36,"y":62}],
+     "expect":["ggi3-site","mtnk-stage"]},
+    {"frame":6150,
+     "comment":"an armor raider shows up at the post: once prior orders expire, the escort scales to two and the nearest counter-capable tank reinforces toward the site",
+     "units":[
+       {"id":"ggi1","type":"GGI","category":"infantry","x":43,"y":70,"health":100},
+       {"id":"ggi2","type":"GGI","category":"infantry","x":44,"y":71,"health":100},
+       {"id":"ggi3","type":"GGI","category":"infantry","x":52,"y":62,"health":100},
+       {"id":"mtnk","type":"MTNK","category":"vehicle","x":38,"y":64,"health":100}],
+     "enemies":[{"id":"tnkd","type":"TNKD","category":"vehicle","x":66,"y":46,"health":100}],
+     "actions":[
+       {"id":"ggi3-site","kind":"attack_move","unit":"ggi3","x":64,"y":48},
+       {"id":"ggi3-home","kind":"attack_move","unit":"ggi3","x":44,"y":70},
+       {"id":"ggi2-site","kind":"attack_move","unit":"ggi2","x":58,"y":54},
+       {"id":"ggi2-stage","kind":"attack_move","unit":"ggi2","x":36,"y":62},
+       {"id":"ggi1-site","kind":"attack_move","unit":"ggi1","x":58,"y":54},
+       {"id":"ggi1-stage","kind":"attack_move","unit":"ggi1","x":36,"y":62},
+       {"id":"mtnk-site","kind":"attack_move","unit":"mtnk","x":58,"y":54},
+       {"id":"mtnk-stage","kind":"attack_move","unit":"mtnk","x":36,"y":62}],
+     "expect":["mtnk-site","ggi3-site"]}
+  ]
+}

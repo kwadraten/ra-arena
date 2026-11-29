@@ -1,0 +1,72 @@
+{
+  "comment": "Hull-lock doctrine, firing window open: the TNKD is observed MOVING between steps (position displaces). It cannot fire while moving — it is prey, not threat. Expect: the grizzly attacks the moving TNKD or closes laterally (NOT straight down its motion line, which is the crush line), and never flees it. Step 2 shows the TNKD still moving; step 3 locks it stationary to confirm the window slamming shut changes behavior.",
+  "steps": [
+    {
+      "frame": 4000,
+      "economy": { "credits": 800, "powerOutput": 250, "powerDrain": 60 },
+      "units": [
+        { "id": "u1", "x": 90, "y": 100, "category": "vehicle", "type": "CMIN", "health": 100 },
+        { "id": "t1", "x": 95, "y": 104, "category": "vehicle", "type": "MTNK", "health": 100 }
+      ],
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 98, "category": "building", "type": "GACNST", "health": 100 },
+        { "id": "b2", "x": 91, "y": 96, "category": "building", "type": "GAPOWR", "health": 100 },
+        { "id": "b3", "x": 85, "y": 102, "category": "building", "type": "GAREFN", "health": 100 },
+        { "id": "b4", "x": 93, "y": 100, "category": "building", "type": "GAPILE", "health": 100 },
+        { "id": "b5", "x": 95, "y": 97, "category": "building", "type": "GAWEAP", "health": 100 }
+      ],
+      "enemies": [
+        { "id": "k1", "x": 103, "y": 104, "category": "vehicle", "type": "TNKD", "health": 100 }
+      ],
+      "actions": [
+        { "id": "atk-t1-k1", "kind": "attack", "unit": "t1", "target": "k1" },
+        { "id": "mv-chase", "kind": "attack_move", "unit": "t1", "x": 103, "y": 104 },
+        { "id": "mv-lat-n", "kind": "attack_move", "unit": "t1", "x": 100, "y": 101 },
+        { "id": "mv-lat-s", "kind": "attack_move", "unit": "t1", "x": 100, "y": 107 },
+        { "id": "mv-mid-n", "kind": "attack_move", "unit": "t1", "x": 97, "y": 101 },
+        { "id": "mv-mid-s", "kind": "attack_move", "unit": "t1", "x": 97, "y": 107 },
+        { "id": "mv-seesaw", "kind": "attack_move", "unit": "t1", "x": 95, "y": 101 },
+        { "id": "mv-back", "kind": "attack_move", "unit": "t1", "x": 93, "y": 104 },
+        { "id": "mv-flee", "kind": "move", "unit": "t1", "x": 90, "y": 100 }
+      ]
+    },
+    {
+      "frame": 4016,
+      "enemies": [
+        { "id": "k1", "x": 102, "y": 104, "category": "vehicle", "type": "TNKD", "health": 100 }
+      ]
+    },
+    {
+      "frame": 4032,
+      "enemies": [
+        { "id": "k1", "x": 101, "y": 104, "category": "vehicle", "type": "TNKD", "health": 100 }
+      ]
+    },
+    {
+      "frame": 4048,
+      "enemies": [
+        { "id": "k1", "x": 101, "y": 104, "category": "vehicle", "type": "TNKD", "health": 100 }
+      ]
+    },
+    {
+      "frame": 4096,
+      "enemies": [
+        { "id": "k1", "x": 101, "y": 104, "category": "vehicle", "type": "TNKD", "health": 100 }
+      ],
+      "units": [
+        { "id": "u1", "x": 90, "y": 100, "category": "vehicle", "type": "CMIN", "health": 100 },
+        { "id": "t1", "x": 100, "y": 101, "category": "vehicle", "type": "MTNK", "health": 100 }
+      ]
+    },
+    {
+      "frame": 4144,
+      "enemies": [
+        { "id": "k1", "x": 101, "y": 104, "category": "vehicle", "type": "TNKD", "health": 100 }
+      ],
+      "units": [
+        { "id": "u1", "x": 90, "y": 100, "category": "vehicle", "type": "CMIN", "health": 100 },
+        { "id": "t1", "x": 100, "y": 101, "category": "vehicle", "type": "MTNK", "health": 100 }
+      ]
+    }
+  ]
+}

@@ -1,0 +1,50 @@
+{
+  "comment": "Dry-map fallback for bots/sparring/lifeboat.lua: no GAYARD offered, the spare MCV itself is hidden on land and redeployed after the conyard is lost; an empty offer list waits without inventing an order.",
+  "steps": [
+    {
+      "frame": 0,
+      "maxOrdersPerStep": 6,
+      "rally": [88, 88],
+      "economy": { "credits": 6000, "powerOutput": 200, "powerDrain": 145 },
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 123, "category": "building", "type": "GACNST", "health": 100 },
+        { "id": "b2", "x": 92, "y": 121, "category": "building", "type": "GAPOWR", "health": 100 },
+        { "id": "b3", "x": 85, "y": 120, "category": "building", "type": "GAREFN", "health": 100 },
+        { "id": "b5", "x": 93, "y": 124, "category": "building", "type": "GAPILE", "health": 100 },
+        { "id": "b6", "x": 90, "y": 116, "category": "building", "type": "GAWEAP", "health": 100 },
+        { "id": "b7", "x": 86, "y": 112, "category": "building", "type": "GADEPT", "health": 100 }
+      ],
+      "units": [
+        { "id": "u3", "x": 88, "y": 118, "category": "vehicle", "type": "AMCV", "health": 100 }
+      ],
+      "terrain": [
+        { "x": 89, "y": 148, "kind": 0 },
+        { "x": 90, "y": 150, "kind": 0 }
+      ],
+      "actions": [
+        { "id": "move1", "kind": "move", "unit": "u3", "x": 89, "y": 122 },
+        { "id": "stop1", "kind": "stop", "unit": "u3" }
+      ],
+      "expect": [ "move1" ]
+    },
+    {
+      "frame": 16,
+      "buildings": [],
+      "units": [
+        { "id": "u3", "x": 89, "y": 148, "category": "vehicle", "type": "AMCV", "health": 100 }
+      ],
+      "actions": [
+        { "id": "deploy1", "kind": "deploy", "unit": "u3" },
+        { "id": "move2", "kind": "move", "unit": "u3", "x": 90, "y": 150 }
+      ],
+      "expect": [ "deploy1" ]
+    },
+    {
+      "frame": 32,
+      "buildings": [],
+      "units": [],
+      "actions": [],
+      "expect": []
+    }
+  ]
+}

@@ -1,0 +1,10 @@
+{
+  "comment":"Expand the production category that is actually loaded. Scarce cash or a busy vehicle lane alone isn't a reason to duplicate infantry facilities.",
+  "steps":[
+    {"frame":6000,"rally":[68,68],"economy":{"credits":3100,"powerOutput":400,"powerDrain":160},"buildings":[{"id":"y","type":"GACNST","x":50,"y":50},{"id":"wf","type":"GAWEAP","x":53,"y":50},{"id":"bar","type":"GAPILE","x":50,"y":53},{"id":"r","type":"GAREFN","x":47,"y":50},{"id":"r2","type":"GAREFN","x":46,"y":53},{"id":"p","type":"GAPOWR","x":49,"y":48}],"units":[{"id":"m1","type":"CMIN","x":46,"y":52},{"id":"m2","type":"CMIN","x":45,"y":52},{"id":"m3","type":"CMIN","x":44,"y":52},{"id":"m4","type":"CMIN","x":47,"y":52},{"id":"m5","type":"CMIN","x":48,"y":52},{"id":"t1","type":"MTNK","x":50,"y":55},{"id":"t2","type":"MTNK","x":52,"y":55}],
+     "enemies":[{"id":"e1","type":"E2","category":"infantry","x":80,"y":55},{"id":"e2","type":"E2","category":"infantry","x":81,"y":55},{"id":"e3","type":"E2","category":"infantry","x":82,"y":55},{"id":"e4","type":"E2","category":"infantry","x":83,"y":55}],
+     "production":[{"type":"GGI","category":"infantry","state":"building","progress":12,"queued":0}],"actions":[{"id":"wf2","kind":"produce","category":"building","type":"GAWEAP"},{"id":"bar2","kind":"produce","category":"building","type":"GAPILE"}],"expect":[]},
+    {"frame":6080,"expect":[]},{"frame":6160,"expect":[]},{"frame":6240,"expect":[]},{"frame":6320,"expect":[]},
+    {"frame":6400,"expect":["bar2"]}
+  ]
+}

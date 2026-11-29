@@ -1,0 +1,237 @@
+{
+  "comment": "Deterministic legal-phase smoke for bots/sparring/lifeboat.lua: spare MCV production, stopped-ferry board, hide, unload and redeploy after the conyard is lost.",
+  "steps": [
+    {
+      "frame": 0,
+      "maxOrdersPerStep": 6,
+      "rally": [88, 88],
+      "economy": { "credits": 10000, "powerOutput": 0, "powerDrain": 0 },
+      "units": [
+        { "id": "u1", "x": 89, "y": 124, "category": "vehicle", "type": "AMCV", "health": 100 }
+      ],
+      "actions": [
+        { "id": "d1", "kind": "deploy", "unit": "u1" },
+        { "id": "m1", "kind": "move", "unit": "u1", "x": 90, "y": 122 }
+      ],
+      "expect": [ "d1" ]
+    },
+    {
+      "frame": 16,
+      "units": [],
+      "terrain": [
+        { "x": 83, "y": 128, "kind": 2 },
+        { "x": 84, "y": 129, "kind": 2 },
+        { "x": 82, "y": 130, "kind": 2 },
+        { "x": 88, "y": 123, "kind": 0 },
+        { "x": 86, "y": 121, "kind": 0 }
+      ],
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 123, "category": "building", "type": "GACNST", "health": 100 }
+      ],
+      "actions": [
+        { "id": "p-power", "kind": "produce", "category": "building", "type": "GAPOWR" }
+      ],
+      "expect": [ "p-power" ]
+    },
+    {
+      "frame": 32,
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 123, "category": "building", "type": "GACNST", "health": 100 },
+        { "id": "b2", "x": 92, "y": 121, "category": "building", "type": "GAPOWR", "health": 100 }
+      ],
+      "economy": { "credits": 9000, "powerOutput": 200, "powerDrain": 10 },
+      "actions": [
+        { "id": "p-ref", "kind": "produce", "category": "building", "type": "GAREFN" }
+      ],
+      "expect": [ "p-ref" ]
+    },
+    {
+      "frame": 48,
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 123, "category": "building", "type": "GACNST", "health": 100 },
+        { "id": "b2", "x": 92, "y": 121, "category": "building", "type": "GAPOWR", "health": 100 },
+        { "id": "b3", "x": 85, "y": 120, "category": "building", "type": "GAREFN", "health": 100 }
+      ],
+      "units": [
+        { "id": "u2", "x": 88, "y": 118, "category": "vehicle", "type": "CMIN", "health": 100 }
+      ],
+      "economy": { "credits": 8000, "powerOutput": 200, "powerDrain": 60 },
+      "actions": [
+        { "id": "p-yard", "kind": "produce", "category": "building", "type": "GAYARD" },
+        { "id": "p-bar", "kind": "produce", "category": "building", "type": "GAPILE" }
+      ],
+      "expect": [ "p-yard" ]
+    },
+    {
+      "frame": 64,
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 123, "category": "building", "type": "GACNST", "health": 100 },
+        { "id": "b2", "x": 92, "y": 121, "category": "building", "type": "GAPOWR", "health": 100 },
+        { "id": "b3", "x": 85, "y": 120, "category": "building", "type": "GAREFN", "health": 100 },
+        { "id": "b4", "x": 70, "y": 140, "category": "building", "type": "GAYARD", "health": 100 }
+      ],
+      "units": [
+        { "id": "u2", "x": 88, "y": 118, "category": "vehicle", "type": "CMIN", "health": 100 }
+      ],
+      "economy": { "credits": 7000, "powerOutput": 200, "powerDrain": 85 },
+      "actions": [
+        { "id": "p-bar", "kind": "produce", "category": "building", "type": "GAPILE" },
+        { "id": "p-ferry", "kind": "produce", "category": "naval", "type": "LCRF" }
+      ],
+      "expect": [ "p-bar", "p-ferry" ]
+    },
+    {
+      "frame": 80,
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 123, "category": "building", "type": "GACNST", "health": 100 },
+        { "id": "b2", "x": 92, "y": 121, "category": "building", "type": "GAPOWR", "health": 100 },
+        { "id": "b3", "x": 85, "y": 120, "category": "building", "type": "GAREFN", "health": 100 },
+        { "id": "b4", "x": 70, "y": 140, "category": "building", "type": "GAYARD", "health": 100 },
+        { "id": "b5", "x": 93, "y": 124, "category": "building", "type": "GAPILE", "health": 100 }
+      ],
+      "economy": { "credits": 6500, "powerOutput": 200, "powerDrain": 95 },
+      "actions": [
+        { "id": "p-factory", "kind": "produce", "category": "building", "type": "GAWEAP" },
+        { "id": "p-ferry", "kind": "produce", "category": "naval", "type": "LCRF" }
+      ],
+      "expect": [ "p-factory", "p-ferry" ]
+    },
+    {
+      "frame": 96,
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 123, "category": "building", "type": "GACNST", "health": 100 },
+        { "id": "b2", "x": 92, "y": 121, "category": "building", "type": "GAPOWR", "health": 100 },
+        { "id": "b3", "x": 85, "y": 120, "category": "building", "type": "GAREFN", "health": 100 },
+        { "id": "b4", "x": 70, "y": 140, "category": "building", "type": "GAYARD", "health": 100 },
+        { "id": "b5", "x": 93, "y": 124, "category": "building", "type": "GAPILE", "health": 100 },
+        { "id": "b6", "x": 90, "y": 116, "category": "building", "type": "GAWEAP", "health": 100 }
+      ],
+      "economy": { "credits": 5000, "powerOutput": 200, "powerDrain": 120 },
+      "actions": [
+        { "id": "p-depot", "kind": "produce", "category": "building", "type": "GADEPT" },
+        { "id": "p-ferry", "kind": "produce", "category": "naval", "type": "LCRF" }
+      ],
+      "expect": [ "p-depot", "p-ferry" ]
+    },
+    {
+      "frame": 112,
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 123, "category": "building", "type": "GACNST", "health": 100 },
+        { "id": "b2", "x": 92, "y": 121, "category": "building", "type": "GAPOWR", "health": 100 },
+        { "id": "b3", "x": 85, "y": 120, "category": "building", "type": "GAREFN", "health": 100 },
+        { "id": "b4", "x": 70, "y": 140, "category": "building", "type": "GAYARD", "health": 100 },
+        { "id": "b5", "x": 93, "y": 124, "category": "building", "type": "GAPILE", "health": 100 },
+        { "id": "b6", "x": 90, "y": 116, "category": "building", "type": "GAWEAP", "health": 100 },
+        { "id": "b7", "x": 86, "y": 112, "category": "building", "type": "GADEPT", "health": 100 }
+      ],
+      "units": [
+        { "id": "u2", "x": 88, "y": 118, "category": "vehicle", "type": "CMIN", "health": 100 },
+        { "id": "f1", "x": 76, "y": 136, "category": "naval", "type": "LCRF", "health": 100 }
+      ],
+      "economy": { "credits": 4000, "powerOutput": 200, "powerDrain": 145 },
+      "actions": [
+        { "id": "p-mcv", "kind": "produce", "category": "vehicle", "type": "AMCV" }
+      ],
+      "expect": [ "p-mcv" ]
+    },
+    {
+      "frame": 128,
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 123, "category": "building", "type": "GACNST", "health": 100 },
+        { "id": "b2", "x": 92, "y": 121, "category": "building", "type": "GAPOWR", "health": 100 },
+        { "id": "b3", "x": 85, "y": 120, "category": "building", "type": "GAREFN", "health": 100 },
+        { "id": "b4", "x": 70, "y": 140, "category": "building", "type": "GAYARD", "health": 100 },
+        { "id": "b5", "x": 93, "y": 124, "category": "building", "type": "GAPILE", "health": 100 },
+        { "id": "b6", "x": 90, "y": 116, "category": "building", "type": "GAWEAP", "health": 100 },
+        { "id": "b7", "x": 86, "y": 112, "category": "building", "type": "GADEPT", "health": 100 }
+      ],
+      "units": [
+        { "id": "u2", "x": 88, "y": 118, "category": "vehicle", "type": "CMIN", "health": 100 },
+        { "id": "f1", "x": 84, "y": 115, "category": "naval", "type": "LCRF", "health": 100 },
+        { "id": "u3", "x": 86, "y": 116, "category": "vehicle", "type": "AMCV", "health": 100 }
+      ],
+      "actions": [
+        { "id": "board1", "kind": "board", "unit": "u3", "target": "f1" },
+        { "id": "stop1", "kind": "stop", "unit": "f1" },
+        { "id": "move1", "kind": "move", "unit": "f1", "x": 85, "y": 114 }
+      ],
+      "expect": [ "stop1", "board1" ]
+    },
+    {
+      "frame": 144,
+      "terrain": [
+        { "x": 69, "y": 140, "kind": 2 },
+        { "x": 68, "y": 141, "kind": 2 },
+        { "x": 68, "y": 142, "kind": 2 },
+        { "x": 67, "y": 143, "kind": 2 },
+        { "x": 100, "y": 50, "kind": 0 },
+        { "x": 88, "y": 123, "kind": 0 }
+      ],
+      "buildings": [
+        { "id": "b1", "x": 88, "y": 123, "category": "building", "type": "GACNST", "health": 100 }
+      ],
+      "units": [
+        { "id": "u2", "x": 88, "y": 118, "category": "vehicle", "type": "CMIN", "health": 100 },
+        { "id": "f1", "x": 85, "y": 114, "category": "naval", "type": "LCRF", "health": 100 }
+      ],
+      "actions": [
+        { "id": "move2", "kind": "move", "unit": "f1", "x": 82, "y": 120 },
+        { "id": "stop2", "kind": "stop", "unit": "f1" }
+      ],
+      "expect": [ "move2" ]
+    },
+    {
+      "frame": 160,
+      "terrain": [
+        { "x": 69, "y": 140, "kind": 2 },
+        { "x": 68, "y": 141, "kind": 2 },
+        { "x": 68, "y": 142, "kind": 2 },
+        { "x": 67, "y": 143, "kind": 2 }
+      ],
+      "buildings": [],
+      "units": [
+        { "id": "f1", "x": 69, "y": 140, "category": "naval", "type": "LCRF", "health": 100 }
+      ],
+      "enemies": [],
+      "actions": [
+        { "id": "unload1", "kind": "unload", "unit": "f1" },
+        { "id": "move3", "kind": "move", "unit": "f1", "x": 70, "y": 139 }
+      ],
+      "expect": [ "unload1" ]
+    },
+    {
+      "frame": 176,
+      "terrain": [
+        { "x": 69, "y": 140, "kind": 0 },
+        { "x": 70, "y": 140, "kind": 0 }
+      ],
+      "buildings": [],
+      "units": [
+        { "id": "u4", "x": 69, "y": 140, "category": "vehicle", "type": "AMCV", "health": 100 },
+        { "id": "f1", "x": 69, "y": 140, "category": "naval", "type": "LCRF", "health": 100 }
+      ],
+      "actions": [
+        { "id": "deploy2", "kind": "deploy", "unit": "u4" },
+        { "id": "move4", "kind": "move", "unit": "u4", "x": 70, "y": 140 }
+      ],
+      "expect": [ "deploy2" ]
+    },
+    {
+      "frame": 192,
+      "terrain": [
+        { "x": 69, "y": 140, "kind": 0 },
+        { "x": 70, "y": 140, "kind": 0 }
+      ],
+      "buildings": [
+        { "id": "b9", "x": 68, "y": 139, "category": "building", "type": "GACNST", "health": 100 }
+      ],
+      "units": [
+        { "id": "f1", "x": 69, "y": 140, "category": "naval", "type": "LCRF", "health": 100 }
+      ],
+      "actions": [
+        { "id": "p-power2", "kind": "produce", "category": "building", "type": "GAPOWR" }
+      ],
+      "expect": [ "p-power2" ]
+    }
+  ]
+}

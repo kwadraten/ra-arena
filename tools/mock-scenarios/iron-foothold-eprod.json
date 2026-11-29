@@ -1,0 +1,56 @@
+{
+  "comment": "yr-dune reproduction: owned CAOILD inside the enemy production shadow. Enemy GAPILE@(76,55) observed near the oil@(68,55) => foothold score negative => NO forward defense and NO forward barracks despite cash, heat and the unconditional old rule. The vehicle lane should produce a tank instead.",
+  "steps": [
+    {
+      "frame": 3000,
+      "rally": [69, 68],
+      "maxOrdersPerStep": 8,
+      "economy": { "credits": 1600, "powerOutput": 400, "powerDrain": 120 },
+      "buildings": [
+        { "id": "yard", "type": "GACNST", "category": "building", "x": 55, "y": 80 },
+        { "id": "pow", "type": "GAPOWR", "category": "building", "x": 53, "y": 80 },
+        { "id": "ref", "type": "GAREFN", "category": "building", "x": 56, "y": 71 },
+        { "id": "rax", "type": "GAPILE", "category": "building", "x": 59, "y": 76 },
+        { "id": "wf", "type": "GAWEAP", "category": "building", "x": 61, "y": 80 },
+        { "id": "oil", "type": "CAOILD", "category": "building", "x": 68, "y": 55 }
+      ],
+      "units": [
+        { "id": "t1", "type": "MTNK", "category": "vehicle", "x": 52, "y": 78, "health": 100 },
+        { "id": "t2", "type": "MTNK", "category": "vehicle", "x": 53, "y": 79, "health": 100 },
+        { "id": "t3", "type": "MTNK", "category": "vehicle", "x": 54, "y": 78, "health": 100 },
+        { "id": "m1", "type": "CMIN", "category": "vehicle", "x": 50, "y": 74, "health": 100 },
+        { "id": "m2", "type": "CMIN", "category": "vehicle", "x": 51, "y": 75, "health": 100 },
+        { "id": "eng", "type": "ENGINEER", "category": "infantry", "x": 57, "y": 77, "health": 100 },
+        { "id": "d1", "type": "ADOG", "category": "infantry", "x": 56, "y": 78, "health": 100 },
+        { "id": "d2", "type": "ADOG", "category": "infantry", "x": 58, "y": 78, "health": 100 }
+      ],
+      "enemies": [
+        { "id": "eyard", "type": "GACNST", "category": "building", "x": 81, "y": 53 },
+        { "id": "ewf", "type": "GAWEAP", "category": "building", "x": 81, "y": 58 },
+        { "id": "erax", "type": "GAPILE", "category": "building", "x": 76, "y": 55 },
+        { "id": "e1a", "type": "E1", "category": "infantry", "x": 65, "y": 54, "health": 100 },
+        { "id": "e1b", "type": "E1", "category": "infantry", "x": 66, "y": 56, "health": 100 }
+      ],
+      "actions": [
+        { "id": "prod-mtnk", "kind": "produce", "type": "MTNK", "category": "vehicle" },
+        { "id": "prod-gapill", "kind": "produce", "type": "GAPILL", "category": "defense" },
+        { "id": "prod-gapile", "kind": "produce", "type": "GAPILE", "category": "building" }
+      ]
+    },
+    {
+      "frame": 3100,
+      "comment": "same pressure picture: foothold deep in the enemy production shadow stays unfunded",
+      "expect": ["prod-mtnk"]
+    },
+    {
+      "frame": 3200,
+      "enemies": [
+        { "id": "eyard", "type": "GACNST", "category": "building", "x": 81, "y": 53 },
+        { "id": "ewf", "type": "GAWEAP", "category": "building", "x": 81, "y": 58 },
+        { "id": "erax", "type": "GAPILE", "category": "building", "x": 76, "y": 55 }
+      ],
+      "comment": "raiders gone from view: enemy production memory alone still vetoes the investment",
+      "expect": ["prod-mtnk"]
+    }
+  ]
+}

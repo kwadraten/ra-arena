@@ -1,0 +1,47 @@
+{
+  "comment":"Withdrawal doctrine: a quiet owned derrick gets its deterrent picket (step 0); when armor campers overwhelming any modest escort arrive (step 1), the post is abandoned — the escort is NOT re-committed to the site and falls back toward home/staging instead of streaming into the grinder.",
+  "steps":[
+    {"frame":7000,"rally":[20,20],"maxOrdersPerStep":8,
+     "economy":{"credits":3000,"powerOutput":400,"powerDrain":100},
+     "buildings":[
+       {"id":"yard","type":"GACNST","category":"building","x":40,"y":70},
+       {"id":"pow","type":"GAPOWR","category":"building","x":38,"y":72},
+       {"id":"ref","type":"GAREFN","category":"building","x":44,"y":74},
+       {"id":"oil","type":"CAOILD","category":"building","x":68,"y":44}],
+     "units":[
+       {"id":"ggi1","type":"GGI","category":"infantry","x":43,"y":70,"health":100},
+       {"id":"ggi2","type":"GGI","category":"infantry","x":44,"y":71,"health":100},
+       {"id":"ggi3","type":"GGI","category":"infantry","x":44,"y":72,"health":100},
+       {"id":"mtnk","type":"MTNK","category":"vehicle","x":45,"y":70,"health":100}],
+     "enemies":[],
+     "actions":[
+       {"id":"ggi3-site","kind":"attack_move","unit":"ggi3","x":58,"y":54},
+       {"id":"ggi3-site2","kind":"attack_move","unit":"ggi3","x":64,"y":48},
+       {"id":"mtnk-stage","kind":"attack_move","unit":"mtnk","x":36,"y":62}],
+     "expect":["ggi3-site2","mtnk-stage"]},
+    {"frame":7160,
+     "comment":"three TNKD campers at distance 6-10: power ~4.9 exceeds what a 2-unit escort plus no cover can ever answer (~4.3). The ban verdict must pull the escort off the post commitment.",
+     "buildings":[
+       {"id":"yard","type":"GACNST","category":"building","x":40,"y":70},
+       {"id":"pow","type":"GAPOWR","category":"building","x":38,"y":72},
+       {"id":"ref","type":"GAREFN","category":"building","x":44,"y":74},
+       {"id":"oil","type":"CAOILD","category":"building","x":68,"y":44}],
+     "units":[
+       {"id":"ggi1","type":"GGI","category":"infantry","x":43,"y":70,"health":100},
+       {"id":"ggi2","type":"GGI","category":"infantry","x":44,"y":71,"health":100},
+       {"id":"ggi3","type":"GGI","category":"infantry","x":58,"y":54,"health":100},
+       {"id":"mtnk","type":"MTNK","category":"vehicle","x":38,"y":64,"health":100}],
+     "enemies":[
+       {"id":"tnkd1","type":"TNKD","category":"vehicle","x":66,"y":46,"health":100},
+       {"id":"tnkd2","type":"TNKD","category":"vehicle","x":62,"y":42,"health":100},
+       {"id":"tnkd3","type":"TNKD","category":"vehicle","x":70,"y":50,"health":90}],
+     "actions":[
+       {"id":"ggi3-site","kind":"attack_move","unit":"ggi3","x":64,"y":48},
+       {"id":"ggi3-site2","kind":"attack_move","unit":"ggi3","x":66,"y":46},
+       {"id":"ggi3-stage","kind":"attack_move","unit":"ggi3","x":36,"y":62},
+       {"id":"ggi3-home","kind":"attack_move","unit":"ggi3","x":40,"y":70},
+       {"id":"mtnk-stage","kind":"attack_move","unit":"mtnk","x":36,"y":62},
+       {"id":"mtnk-site","kind":"attack_move","unit":"mtnk","x":58,"y":54}],
+     "expect":["ggi3-stage","mtnk-stage"]}
+  ]
+}

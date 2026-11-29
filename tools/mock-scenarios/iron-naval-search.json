@@ -1,0 +1,9 @@
+{
+  "comment":"A legal dock offer alone is not an enemy sighting. After the last visible land base is cleared, send one scout towards witnessed water; on confirmation build the offered dock if no surface attacker exists, and never chase a far dock with ground armor.",
+  "steps":[
+    {"frame":2000,"rally":[70,50],"maxOrdersPerStep":8,"economy":{"credits":9000,"powerOutput":400,"powerDrain":50},"buildings":[{"id":"yard","type":"NACNST","category":"building","x":49,"y":49},{"id":"factory","type":"NAWEAP","category":"building","x":46,"y":50},{"id":"ref","type":"NAREFN","category":"building","x":43,"y":50}],"units":[{"id":"m","category":"vehicle","type":"HARV","x":47,"y":50}],"enemies":[{"id":"fac","category":"building","type":"GAWEAP","x":85,"y":50}],"terrain":[{"kind":2,"x":78,"y":78}],"actions":[{"id":"blind-yard","kind":"produce","category":"building","type":"NAYARD"}],"expect":[]},
+    {"frame":4600,"units":[{"id":"jet","type":"JUMPJET","category":"infantry","x":80,"y":55}],"enemies":[],"terrain":[{"kind":0,"x":85,"y":50},{"kind":6,"x":78,"y":78}],"actions":[{"id":"beach","kind":"move","unit":"jet","x":80,"y":61},{"id":"inland","kind":"move","unit":"jet","x":86,"y":50}],"expect":["beach"]},
+    {"frame":4800,"units":[{"id":"m","category":"vehicle","type":"HARV","x":47,"y":50}],"enemies":[{"id":"dock","type":"YAYARD","category":"building","x":79,"y":81}],"actions":[{"id":"our-yard","kind":"produce","type":"NAYARD","category":"building"}],"expect":["our-yard"]},
+    {"frame":5000,"buildings":[{"id":"yard","type":"NACNST","category":"building","x":49,"y":49},{"id":"dock2","type":"NAYARD","category":"building","x":54,"y":50}],"actions":[{"id":"extra-yard","kind":"produce","type":"NAYARD","category":"building"},{"id":"sub","kind":"produce","category":"naval","type":"SUB"}],"expect":["sub"]}
+  ]
+}

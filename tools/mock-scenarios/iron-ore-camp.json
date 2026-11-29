@@ -1,0 +1,12 @@
+{
+  "comment":"No miner or enemy near the yard. A ground unit on the observed home ore patch must draw a tank away from the opposite rally, then take priority over a nearer rifle. A rifle with no anti-armor weapon is not sent to retake the patch.",
+  "steps":[
+    {"frame":3000,"rally":[90,50],"maxOrdersPerStep":8,
+     "buildings":[{"id":"yard","type":"GACNST","category":"building","x":49,"y":49}],
+     "terrain":[{"kind":5,"x":50,"y":80}],
+     "units":[{"id":"t","type":"MTNK","category":"vehicle","x":52,"y":62},{"id":"gi","type":"E1","category":"infantry","x":53,"y":77}],
+     "enemies":[{"id":"camper","type":"HTNK","category":"vehicle","x":51,"y":82}],
+     "actions":[{"id":"tank-retake","kind":"attack_move","unit":"t","x":52,"y":68},{"id":"tank-stage","kind":"attack_move","unit":"t","x":57,"y":58},{"id":"gi-retake","kind":"move","unit":"gi","x":51,"y":81},{"id":"gi-escape","kind":"move","unit":"gi","x":55,"y":72}],"expect":["tank-retake","gi-escape"]},
+    {"frame":3140,"units":[{"id":"t","type":"MTNK","category":"vehicle","x":51,"y":77}],"enemies":[{"id":"camper","type":"HTNK","category":"vehicle","x":51,"y":82},{"id":"rifle","type":"E2","category":"infantry","x":52,"y":77}],"actions":[{"id":"fire","kind":"attack","unit":"t","target":"camper"},{"id":"bait","kind":"attack","unit":"t","target":"rifle"}],"expect":["fire"]}
+  ]
+}
