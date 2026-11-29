@@ -48,16 +48,19 @@ internal sealed class BotSession : IDisposable
     internal static string ParseWorker(Options opts)
     {
         string worker = opts.Optional("lua-worker") ?? "auto";
-        return worker is "auto" or "aot" or "jit" ? worker :
-            throw new ArgumentException("--lua-worker must be auto, aot or jit");
+        return worker is "auto" or "mlua" or "embedded" ? worker :
+            throw new ArgumentException("--lua-worker must be auto, mlua or embedded");
     }
 
-    internal static string? AotWorkerPath()
+    internal static string? LuaWorkerPath()
     {
-        string executable = OperatingSystem.IsWindows() ? "LuaBotWorker.exe" : "LuaBotWorker";
+        string executable = OperatingSystem.IsWindows() ? "ra-arena-lua-worker.exe" : "ra-arena-lua-worker";
+        string? env = Environment.GetEnvironmentVariable("RA_ARENA_LUA_WORKER");
+        if (!string.IsNullOrWhiteSpace(env) && File.Exists(env)) return Path.GetFullPath(env);
         return new[]
         {
             Path.Combine(AppContext.BaseDirectory, executable),
+            Path.Combine(RunOptions.ProjectRoot(), "target", "release", executable),
             Path.Combine(RunOptions.ProjectRoot(), "runtime", "lua-workers",
                 System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier, executable),
         }.FirstOrDefault(File.Exists);
@@ -84,11 +87,10 @@ internal sealed class BotSession : IDisposable
         var spec = bot.Spec;
         diagnostics &= !spec.Redact;
         var startup = Stopwatch.StartNew();
-        string? aot = spec.External || worker == "jit" ? null : AotWorkerPath();
-        if (!spec.External && worker == "aot" && aot is null)
-            throw new InvalidOperationException("LuaBotWorker is missing. Publish the Native AOT worker or select --lua-worker jit.");
-        string path = spec.External ? spec.Path : aot ?? Environment.ProcessPath ??
-            throw new InvalidOperationException("Cannot resolve the Arena host");
+        string? rustWorker = spec.External ? null : LuaWorkerPath();
+        if (!spec.External && rustWorker is null)
+            throw new InvalidOperationException("ra-arena-lua-worker is missing. Build it with: cargo build --release -p ra-arena-lua --bin ra-arena-lua-worker");
+        string path = spec.External ? spec.Path : rustWorker!;
         var info = new ProcessStartInfo(path)
         {
             UseShellExecute = false,
@@ -102,22 +104,7 @@ internal sealed class BotSession : IDisposable
         if (spec.External)
         {
             foreach (string arg in spec.Args ?? []) info.ArgumentList.Add(arg);
-        }
-        else if (aot is null)
-        {
-            if (Path.GetFileNameWithoutExtension(path).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-                info.ArgumentList.Add(typeof(Program).Assembly.Location);
-            info.ArgumentList.Add("--worker");
-            info.Environment["DOTNET_ReadyToRun"] = "1";
-            // Avoid asynchronous recompilation competing for the bot's own CPU budget.
-            info.Environment["DOTNET_TieredCompilation"] = "0";
-            info.Environment["DOTNET_TieredPGO"] = "0";
-        }
-        info.Environment["DOTNET_GCHeapHardLimit"] = ((long)memoryMb * 1024 * 1024 / 2).ToString("x");
-        if (!spec.External)
-        {
-            info.Environment["DOTNET_gcServer"] = "0";
-            info.Environment["DOTNET_gcConcurrent"] = "1";
+            info.Environment["DOTNET_GCHeapHardLimit"] = ((long)memoryMb * 1024 * 1024 / 2).ToString("x");
         }
         Process? process = null;
         IDisposable? limit = null;
@@ -130,7 +117,7 @@ internal sealed class BotSession : IDisposable
             if (OperatingSystem.IsWindows())
                 limit = WindowsRuntime.LimitWorker(process, (long)memoryMb * 1024 * 1024);
             session = new(process, limit, spec, diagnostics);
-            session.WorkerKind = spec.External ? "external" : aot is null ? "jit" : "aot";
+            session.WorkerKind = spec.External ? "external" : "mlua";
             string mode = spec.Hidden ? "hidden" : diagnostics ? "lua-trace" : "lua";
             byte[] boot = spec.External ? "BOOT\n"u8.ToArray() :
                 BotProtocol.Utf8.GetBytes(FormattableString.Invariant($"BOOT\nPAYLOAD {mode} {bot.Bytes!.Length}\n"));

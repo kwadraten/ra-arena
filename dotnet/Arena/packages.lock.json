@@ -1,27 +1,6 @@
 {
   "version": 1,
   "dependencies": {
-    "net8.0": {
-      "LuaCSharp": {
-        "type": "Direct",
-        "requested": "[0.5.8, 0.5.8]",
-        "resolved": "0.5.8",
-        "contentHash": "2n0x4X8xGRrqDABdNcjeL1RhtCOU6x3UPcU1JZMovhgKVKYvFEkK4Tya72qTmorE5x0p0NgJglM1shA9Cy0tZg==",
-        "dependencies": {
-          "LuaCSharp.Annotations": "0.5.8",
-          "LuaCSharp.SourceGenerator": "0.5.8"
-        }
-      },
-      "LuaCSharp.Annotations": {
-        "type": "Transitive",
-        "resolved": "0.5.8",
-        "contentHash": "aRPtU/pDzXg0ZoN/Dq4+sEN5X+uzn5CH7POdt8/K3pZJYvK+IHTXd/byr+AfSmZliiZoZrDEb316OHxBB5SRVQ=="
-      },
-      "LuaCSharp.SourceGenerator": {
-        "type": "Transitive",
-        "resolved": "0.5.8",
-        "contentHash": "DT6RetfrtESoXf8K+AKAbqpTxpEgtDYsju+SdpFWRaeoGE8NpZZgqnSDplTBtlI62XpZB8a9+AVT/GrorYxk4Q=="
-      }
-    }
+    "net8.0": {}
   }
 }

@@ -1,6 +1,5 @@
 using System.Text;
 using System.Text.Json;
-using Lua;
 
 namespace RaArena;
 
@@ -8,26 +7,10 @@ internal static class TraceSelfTest
 {
     internal static async Task RunAsync(string root)
     {
-        var log = new LuaWorker.StepLog();
-        log.Add([(LuaValue)"startup discarded"]);
-        for (int i = 0; i < 256; i++)
-        {
-            log.Begin();
-            log.Add([(LuaValue)new string('x', 5000)]);
-            log.Add([(LuaValue)"discarded"]);
-            Require(log.End() is [var line] && line.Length == 4095 && log.Truncated, "bounded log step size");
-        }
-        log.Begin();
-        log.Add([(LuaValue)"after match cap"]);
-        Require(log.End() is null && log.Truncated, "bounded cumulative log size");
-        var unicode = new LuaWorker.StepLog();
-        unicode.Begin();
-        unicode.Add([(LuaValue)string.Concat(Enumerable.Repeat("🙂", 2000))]);
-        Require(unicode.End() is [var text] && BotProtocol.Utf8.GetByteCount(text) == 4092 && unicode.Truncated, "UTF-8 safe truncation");
-
-        string lua = Path.Combine(root, "trace.lua"), alternate = Path.Combine(root, "trace-alt.lua");
-        File.WriteAllText(lua, "return function(api) api.log('ERROR example'); print('visible'); if api.tick() == 1 then api.log(string.rep('x', 10000)) end; return api.actions('produce')[1].id end");
-        File.WriteAllText(alternate, "return function(api) return nil end");
+        string lua = Directory.CreateDirectory(Path.Combine(root, "trace-bot")).FullName;
+        string alternate = Directory.CreateDirectory(Path.Combine(root, "trace-alt-bot")).FullName;
+        File.WriteAllText(Path.Combine(lua, "main.lua"), "return function(api) api.log('ERROR example'); print('visible'); if api.tick() == 1 then api.log(string.rep('x', 10000)) end; return api.actions('produce')[1].id end");
+        File.WriteAllText(Path.Combine(alternate, "main.lua"), "return function(api) return nil end");
         var prepared = await PreparedBot.LoadAsync(new("lua", lua), CancellationToken.None);
         var other = await PreparedBot.LoadAsync(new("lua", lua, Hidden: true), CancellationToken.None);
         var scripts = new Dictionary<string, PreparedBot> { ["own"] = prepared, ["spar"] = other,

@@ -8,46 +8,26 @@ internal static class BotPackagingTest
 
     public static async Task RunAsync(string temp, BotView[] observations, Action<bool, string> require)
     {
-        var stub = SealCommand.HostStub;
-        bool hasStub = File.Exists(stub);
-        bool hasAotWorker = BotSession.AotWorkerPath() is not null;
-        if (!hasAotWorker) Console.WriteLine("Self-test: skipping stdin Native AOT equivalence (publish dotnet/LuaBotWorker; see docs/lua.md).");
-        if (!hasStub) Console.WriteLine("Self-test: skipping sealed executable equivalence (publish dotnet/SealedBot; see docs/sparring-deployment.md).");
         string suffix = OperatingSystem.IsWindows() ? ".exe" : "";
-        foreach (string source in new[] { "bots/iron.lua", "bots/rush.lua", "bots/economy.lua", "tests/bots/multifile" })
+        foreach (string source in new[] { "bots/iron-classic", "bots/rush", "bots/economy", "tests/bots/multifile" })
         {
             var path = Path.GetFullPath(source);
-            string name = Path.GetFileNameWithoutExtension(source);
-            var payload = BotSource.Load(path);
-            var variants = new List<BotSpec> { new("lua", path) };
-            if (hasStub)
-            {
-                string exe = Path.Combine(temp, "sealed-" + name + suffix);
-                SealCommand.Seal(payload, exe, stub);
-                variants.Add(new("exe", exe));
-            }
-            if (payload.DirectoryBot)
-            {
-                string packed = Path.Combine(temp, "packed.lua");
-                BotSource.Pack(payload, packed);
-                variants.Add(new("lua", packed));
-            }
-            string[] expected = await TraceAsync(variants[0], observations, worker: "jit");
+            string name = Path.GetFileName(source);
+            var spec = new BotSpec("lua", path);
+            string[] expected = await TraceAsync(spec, observations, worker: "mlua");
             require(expected.Any(id => id != "wait"), $"nontrivial decision trace for {name}");
-            if (hasAotWorker)
-            {
-                require((await TraceAsync(variants[0], observations, worker: "aot")).SequenceEqual(expected),
-                    $"stdin AOT decision equivalence for {name}");
-                require((await TraceAsync(variants[0] with { Hidden = true }, observations, worker: "aot")).SequenceEqual(expected),
-                    $"hidden stdin AOT decision equivalence for {name}");
-            }
-            foreach (var variant in variants.Skip(1))
-                require((await TraceAsync(variant, observations)).SequenceEqual(expected), $"decision equivalence for {name} / {variant.Path}");
-            Console.WriteLine($"Self-test: {name} JIT{(hasAotWorker ? "/AOT/hidden-AOT" : "")}{(hasStub ? "/sealed" : "")}{(payload.DirectoryBot ? "/pack" : "")}: {string.Join(' ', expected)}");
+            require((await TraceAsync(spec with { Hidden = true }, observations, worker: "mlua")).SequenceEqual(expected),
+                $"hidden mlua decision equivalence for {name}");
+            Console.WriteLine($"Self-test: {name} mlua/hidden-mlua: {string.Join(' ', expected)}");
         }
 
-        string hidden = Path.Combine(temp, "sparring-source-private.lua");
-        File.WriteAllText(hidden, "return function(api) print('CLASSIFIED_STDERR'); error('CLASSIFIED_RUNTIME') end");
+        // Single-file .lua bots are rejected.
+        string singleFile = Path.Combine(temp, "single-file-rejected.lua");
+        File.WriteAllText(singleFile, "return function() return 'wait' end");
+        await ExpectFaultAsync(new("lua", singleFile, Hidden: true), "protocol_error", null, require);
+
+        string hidden = Directory.CreateDirectory(Path.Combine(temp, "sparring-source-private")).FullName;
+        File.WriteAllText(Path.Combine(hidden, "main.lua"), "return function(api) print('CLASSIFIED_STDERR'); error('CLASSIFIED_RUNTIME') end");
         await ExpectFaultAsync(new("lua", hidden, Hidden: true), "runtime_error", observations[0], require);
         await ExpectFaultAsync(new("exe", Path.Combine(temp, "missing" + suffix)), "crashed", null, require);
         byte[] tampered = SealedPayload.Seal(BotSource.Load(hidden));
@@ -56,23 +36,12 @@ internal static class BotPackagingTest
         try { _ = SealedPayload.Open(tampered); }
         catch (System.Security.Cryptography.CryptographicException) { invalidTag = true; }
         require(invalidTag, "modified executable payload fails AES-GCM tag verification");
-        if (hasStub)
-        {
-            string redactedExe = Path.Combine(temp, "error-bot" + suffix);
-            SealCommand.Seal(BotSource.Load(hidden), redactedExe, stub);
-            await ExpectFaultAsync(new("exe", redactedExe), "runtime_error", observations[0], require);
-        }
 
         string cycle = Directory.CreateDirectory(Path.Combine(temp, "cycle")).FullName;
         File.WriteAllText(Path.Combine(cycle, "main.lua"), "return require('loop')");
         File.WriteAllText(Path.Combine(cycle, "loop.lua"), "return require('main')");
-        string packedCycle = Path.Combine(temp, "cycle.lua");
-        BotSource.Pack(BotSource.Load(cycle), packedCycle);
-        foreach (string path in new[] { cycle, packedCycle })
-        {
-            var fault = await CaptureFaultAsync(new("lua", path), null);
-            require(fault is { Category: "runtime_error" } && fault.Message.Contains("cyclic module dependency"), "require rejects cycles in directory and packed bots");
-        }
+        var cycleFault = await CaptureFaultAsync(new("lua", cycle), null);
+        require(cycleFault is { Category: "runtime_error" } && cycleFault.Message.Contains("cyclic module dependency"), "require rejects cycles in directory bots");
         File.WriteAllText(Path.Combine(cycle, "main.lua"), "return function() pcall(require, 'loop'); return 'wait' end");
         File.WriteAllText(Path.Combine(cycle, "loop.lua"), "while true do end");
         await ExpectFaultAsync(new("lua", cycle, Hidden: true), "cpu_limit", observations[0], require);
@@ -95,7 +64,7 @@ internal static class BotPackagingTest
         var external = Fixture("valid");
         var entries = new Dictionary<string, object>
         {
-            ["open"] = Path.GetFullPath("bots/rush.lua"),
+            ["open"] = Path.GetFullPath("bots/rush"),
             ["hidden"] = new { kind = "lua", path = hidden, hidden = true },
             ["native"] = new { kind = "exe", path = external.Path, args = external.Args },
         };
@@ -109,7 +78,8 @@ internal static class BotPackagingTest
         string output = Path.Combine(temp, "snapshot");
         var prepared = await Tournament.PrepareBotsAsync(plan, output, Ct);
         require(prepared.Values.All(b => b.Sha256 is { Length: 64 }) && Directory.GetFiles(Path.Combine(output, "bots"), "*", SearchOption.AllDirectories)
-            .Select(Path.GetFileName).SequenceEqual(["open.lua"]), "manifest hashes and output include no hidden strategy files");
+            .Select(f => Path.GetRelativePath(Path.Combine(output, "bots"), f).Replace('\\', '/')).OrderBy(f => f, StringComparer.Ordinal)
+            .SequenceEqual(["open/bot.json", "open/main.lua"]), "manifest hashes and output include no hidden strategy files");
 
         require((await TraceAsync(plan.Bots["native"], observations)).All(id => id == "wait"), "independent executable protocol and args");
         await ExpectFaultAsync(Fixture("version"), "protocol_error", null, require);

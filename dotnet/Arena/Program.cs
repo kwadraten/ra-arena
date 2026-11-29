@@ -18,7 +18,6 @@ internal static class Program
         Console.InputEncoding = new UTF8Encoding(false, true);
         Console.OutputEncoding = new UTF8Encoding(false);
         CultureInfo.CurrentCulture = CultureInfo.InvariantCulture;
-        if (args is ["--worker"]) return await LuaWorker.RunAsync(warmup: true);
         try
         {
             if (args.Length == 0 || args[0] is "--help" or "help")
@@ -99,8 +98,7 @@ internal static class Program
                     }
                 }
                 case "seal":
-                case "pack":
-                    SealCommand.Run(opts, pack: args[0] == "pack");
+                    SealCommand.Run(opts);
                     return 0;
                 case "upstream":
                 {
@@ -157,7 +155,7 @@ internal static class Program
                         [--map ice|b2|plot|NAME_OR_FILE] [--timing lockstep|realtime] [--allow-exe-bots]
                         [--bot-cpu-ms N] [--bot-cpu-bank SECONDS] [--bot-wall-ms N] [--no-cpu-limit]
                         [--bot-first-wall-ms N] [--bot-hard-wall-ms N] [--max-platform-stalls N]
-                        [--lua-worker auto|aot|jit]
+                        [--lua-worker auto|mlua|embedded]
                         [--trace own|none] [--trace-bot NAME]
                         [--video auto|none|DIRECTOR] [--video-view observer|own] [--video-bot NAME]
               vera (default): [--game DIR] [--vera-host FILE] [--vera-viewer FILE]
@@ -165,16 +163,15 @@ internal static class Program
           upstream --out DIR [--archives DIR]
           online --game-dir DIR (--install [--bridge FILE] | --restore)
           online --game-dir DIR --bot SPEC --out DIR [--allow-online] [--launch]
-                 [--trace own|none] [--lua-worker auto|aot|jit] [--interval-frames N]
+                 [--trace own|none] [--lua-worker auto|mlua|embedded] [--interval-frames N]
                  [--wait-seconds N] [--session-seconds N]
           stage --out DIR [--game DIR] [--upstream DIR]
           duel-map --out FILE [--source FILE] [--p1 X,Y] [--p2 X,Y]
-          seal --bot FILE_OR_DIR --out FILE [--entry main.lua] [--name N] [--version V] [--stub FILE]
-          pack --bot DIR --out FILE.lua [--entry main.lua]
+          seal --bot DIR --out FILE [--entry main.lua] [--name N] [--version V] [--stub FILE]
           trace summary FILE_OR_DIR [--json]
           trace show FILE --step N [--context K] [--full]
           trace query FILE [--kind K] [--type T] [--from N] [--to N] [--offered|--chosen|--rejected]
-          trace rerun FILE --bot PATH_OR_SPEC [--diff] [--allow-exe-bots] [--lua-worker auto|aot|jit]
+          trace rerun FILE --bot PATH_OR_SPEC [--diff] [--allow-exe-bots] [--lua-worker auto|mlua|embedded]
           trace frame FILE --step N
           video --replay FILE (--auto | --director FILE) --out FILE.mp4 [--lock-seat 1|2]
                 [--resolution 1280x720] [--fps 30] [--crf 20] [--audio none] [--raw-hash]

@@ -211,11 +211,11 @@ internal static class SelfTest
             Require(File.ReadAllText(Path.Combine(tests, "arena-command.txt")) ==
                 "1\tattack_move\t1054293\t11\t12\n", "native order mailbox");
 
-            string safe = Path.Combine(tests, "safe.lua");
-            File.WriteAllText(safe, """
+            string safe = WriteBot(tests, "safe", """
                 return function(api)
-                  if io ~= nil or os ~= nil or debug ~= nil or package ~= nil or require ~= nil
+                  if io ~= nil or os ~= nil or debug ~= nil or package ~= nil
                       or dofile ~= nil or loadfile ~= nil or load ~= nil or clr ~= nil then return 'bad' end
+                  if type(require) ~= 'function' then return 'bad' end
                   if api.tick() ~= 8 or api.frame() ~= 45 or api.economy().credits ~= 9800
                       or api.buildings()[1].type ~= 'GAPOWR' or #api.enemies() ~= 0
                       or api.units()[1].id ~= 'u1' or api.units()[1].category ~= 'vehicle'
@@ -226,9 +226,8 @@ internal static class SelfTest
                 """);
             using (var worker = await BotSession.StartAsync(safe, 256, CancellationToken.None))
                 Require(await worker.DecideAsync(bot, 1000, CancellationToken.None) == "a8_0",
-                        "Lua-CSharp worker retrieves only documented state");
-            string economy = Path.Combine(tests, "economy.lua");
-            File.WriteAllText(economy, """
+                        "Lua worker retrieves only documented state");
+            string economy = WriteBot(tests, "economy", """
                 return function(api)
                   local q = api.production()
                   local e = api.enemies()
@@ -249,8 +248,7 @@ internal static class SelfTest
             using (var worker = await BotSession.StartAsync(economy, 256, CancellationToken.None))
                 Require(await worker.DecideAsync(sdk, 1000, CancellationToken.None) == "a9_1",
                         "Lua production, building and visibility query API");
-            string interactions = Path.Combine(tests, "special.lua");
-            File.WriteAllText(interactions, """
+            string interactions = WriteBot(tests, "special", """
                 return function(api)
                   local n = api.neutral_buildings()[1]
                   assert(n.type == "CAOILD" and api.enemy(n.id) == nil)
@@ -269,16 +267,13 @@ internal static class SelfTest
             VideoSelfTest.Run();
             await CheckMultiAsync(tests, bot);
             CheckYrBatch(tests);
-            string unoffered = Path.Combine(tests, "unoffered.lua");
-            File.WriteAllText(unoffered, "return function(api) return 'hidden-target' end");
+            string unoffered = WriteBot(tests, "unoffered", "return function(api) return 'hidden-target' end");
             using (var worker = await BotSession.StartAsync(unoffered, 256, CancellationToken.None))
                 await RejectBot(worker, bot, 250, "unoffered Lua order");
-            string stale = Path.Combine(tests, "stale.lua");
-            File.WriteAllText(stale, "return function(api) return 'a7_0' end");
+            string stale = WriteBot(tests, "stale", "return function(api) return 'a7_0' end");
             using (var worker = await BotSession.StartAsync(stale, 256, CancellationToken.None))
                 await RejectBot(worker, bot, 250, "stale Lua order");
-            string loop = Path.Combine(tests, "loop.lua");
-            File.WriteAllText(loop, "return function(api) while true do end end");
+            string loop = WriteBot(tests, "loop", "return function(api) while true do end end");
             using (var worker = await BotSession.StartAsync(loop, 256, CancellationToken.None))
                 await RejectBot(worker, bot, 250, "unbounded Lua decision");
         }
@@ -309,8 +304,7 @@ internal static class SelfTest
         Reject(header + actors + "c\t99\tstop\n");
         Reject(header + actors + "c\t31\tprimary_factory\n");
 
-        string path = Path.Combine(directory, "multi.lua");
-        File.WriteAllText(path, """
+        string path = WriteBot(directory, "multi", """
             return function(api)
               assert(api.limits().maxOrdersPerStep == 3 and api.limits().maxCellCoordinate == 511)
               assert(api.units()[1].capabilities[1] == 'move')
@@ -325,14 +319,14 @@ internal static class SelfTest
                      "{[1]=api.order('stop','u1'),[3]=api.order('scatter','u2')}", "{'not-an-id'}",
                      "{'wait'}", "{'r:2:move_target:u1:e999'}" })
         {
-            File.WriteAllText(path, $"return function(api) return {expression} end");
+            File.WriteAllText(Path.Combine(path, "main.lua"), $"return function(api) return {expression} end");
             using var worker = await BotSession.StartAsync(path, 256, CancellationToken.None);
             await RejectBot(worker, vr, 1000, $"invalid Lua batch: {expression}");
         }
-        File.WriteAllText(path, "return function(api) assert(api.limits().maxOrdersPerStep == 1); return {api.actions()[2].id, api.actions()[2].id} end");
+        File.WriteAllText(Path.Combine(path, "main.lua"), "return function(api) assert(api.limits().maxOrdersPerStep == 1); return {api.actions()[2].id, api.actions()[2].id} end");
         using (var worker = await BotSession.StartAsync(path, 256, CancellationToken.None))
             await RejectBot(worker, yr, 1000, "YR forfeits above one order");
-        File.WriteAllText(path, "return function() return {} end");
+        File.WriteAllText(Path.Combine(path, "main.lua"), "return function() return {} end");
         using (var worker = await BotSession.StartAsync(path, 256, CancellationToken.None))
             Require((await worker.DecideOrdersAsync(yr, 1000, CancellationToken.None)).Length == 0, "empty array waits");
     }
@@ -557,9 +551,8 @@ internal static class SelfTest
     {
         var cfg = new ArenaConfig { IntervalFrames = 1, MaxFrames = 30 };
         var round = new Round(1, 7, 9, ["first", "second"]);
-        string first = Path.Combine(tests, "order.lua"), second = Path.Combine(tests, "wait.lua");
-        File.WriteAllText(first, "return function(api) assert(api.units()[1].id == 'u1'); print('own log'); return api.actions('move')[1].id end");
-        File.WriteAllText(second, "return function(api) api.log('opponent log'); return 'wait' end");
+        string first = WriteBot(tests, "order", "return function(api) assert(api.units()[1].id == 'u1'); print('own log'); return api.actions('move')[1].id end");
+        string second = WriteBot(tests, "wait", "return function(api) api.log('opponent log'); return 'wait' end");
         var scripts = new Dictionary<string, string> { ["first"] = first, ["second"] = second };
         var good = await Run("finish", new("lockstep", 400, null, 1000, false));
         Require(good.Result is { Status: "finished", Winner: "p1" } && good.Frames.SequenceEqual([2, 2]) &&
@@ -609,13 +602,12 @@ internal static class SelfTest
                 $"fake VERA multi-seat host {fixture}: {team.Result}");
         }
 
-        scripts["first"] = Path.GetFullPath("tests/live-slow.lua");
+        scripts["first"] = Path.GetFullPath("tests/bots/live-slow");
         var over = await Run("slow", new("lockstep", 1, null, 1000, false));
         Require(over.Result is { Status: "forfeit" } && over.Result.Faults!["p1"].Contains("CPU budget"),
                 "fake VERA host: real Lua worker CPU overrun forfeits");
         // Force the deadline to expire while a deliberately slow strategy is selecting a legal move.
-        string slowOrder = Path.Combine(tests, "slow-order.lua");
-        File.WriteAllText(slowOrder, """
+        string slowOrder = WriteBot(tests, "slow-order", """
             return function(api)
               for i = 1, 12 do
                 local chunk = string.rep("x", 12000)
@@ -904,9 +896,16 @@ internal static class SelfTest
         }
     }
 
+    private static string WriteBot(string root, string name, string code)
+    {
+        string dir = Directory.CreateDirectory(Path.Combine(root, "bot-" + name)).FullName;
+        File.WriteAllText(Path.Combine(dir, "main.lua"), code);
+        return dir;
+    }
+
     private static async Task<BotView[]> CheckIronAsync()
     {
-        using var iron = await BotSession.StartAsync(Path.GetFullPath("bots/iron.lua"), 256, CancellationToken.None);
+        using var iron = await BotSession.StartAsync(Path.GetFullPath("bots/iron-classic"), 256, CancellationToken.None);
         var opening = new BotView(0, 0, [69, 68], [new("u1", 56, 81, "vehicle", "SMCV", 100)],
             new(10000, 0, 0), [], [], [], [new("wait", "wait"), new("a0_0", "deploy", "u1")], [], []);
         Require(await iron.DecideAsync(opening, 1000, CancellationToken.None) == "a0_0",
@@ -954,7 +953,7 @@ internal static class SelfTest
         Require(await iron.DecideAsync(retreat, 1000, CancellationToken.None) == "a4_1",
                 "a Rhino that took heavy damage can back out independently");
 
-        using var france = await BotSession.StartAsync(Path.GetFullPath("bots/iron.lua"), 256, CancellationToken.None);
+        using var france = await BotSession.StartAsync(Path.GetFullPath("bots/iron-classic"), 256, CancellationToken.None);
         var engineer = new BotUnit("u7", 59, 78, "infantry", "ENGINEER", 100);
         var ifv = new BotUnit("u8", 60, 76, "vehicle", "FV", 100);
         var mixed = fight with
