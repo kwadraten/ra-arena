@@ -1,0 +1,334 @@
+-- Transport is a route choice, not a different target class. Only use
+-- observed threats, current command candidates and our own board history.
+local U=require('lib.util')
+local K=require('lib.knowledge')
+local L={}
+local function offer(s,id,kind,target)
+    if kind=='unload' then return s.unloads[id] end
+    if kind=='capture' or kind=='board' or kind=='repair_vehicle' then
+        local row=(kind=='capture' and s.captures or kind=='board' and s.boards or s.repairs)[id]
+        if row then
+            if target then return row[target] end
+            local _,a=next(row); return a
+        end
+        return
+    end
+    for _,a in ipairs(s.orders[id] or {}) do
+        if a.kind==kind and (not target or a.target==target) then return a end
+    end
+end
+local function drive(s,u,p,urgent)
+    local h=s.mem.units[u.id]
+    if not urgent and (s.frame-h.sent<60 or (h.dst and U.between(u,h.dst)>1 and s.frame-h.moved<42 and s.frame-h.sent<100)) then return end
+    local best,score
+    for _,a in ipairs(s.orders[u.id] or {}) do
+        if a.kind=='move' then
+            local n=-U.between(a,p)
+            local visit=h.visits[U.cell(a.x,a.y)]
+            if visit and s.frame-visit<180 then n=n-3 end
+            if not score or n>score then best,score=a,n end
+        end
+    end
+    return best
+end
+
+-- Distance from each defender to the segment, including both ends. A dog,
+-- pillbox or rifle covering the last few cells matters more than the label
+-- on the building. Armor may cross small-arms fire with the passenger inside.
+local function exposed(s,a,b,armored)
+    local dx,dy=b.x-a.x,b.y-a.y
+    local den=math.max(1,dx*dx+dy*dy)
+    for _,t in ipairs(s.guards) do
+        if (not armored and t.antiInf) or (armored=='air' and (t.antiAir or 0)>0) or (armored==true and t.antiArmor) then
+            local f=math.max(0,math.min(1,((t.x-a.x)*dx+(t.y-a.y)*dy)/den))
+            if U.dist2(a.x+dx*f,a.y+dy*f,t.x,t.y)<t.r2 then return true end
+        end
+    end
+    return false
+end
+local function finish(s,delay)
+    s.mem.lift=nil
+    s.mem.liftAfter=s.frame+delay
+end
+local function value(e)
+    local b=K.bldgs[e.type]
+    return K.siteValue[e.type] or (b and K.captureValue[b.kind]) or (e.canCapture and 18)
+end
+local function targetFor(s,from,eng,walking)
+    local best,score
+    for _,e in pairs(s.liftTargets) do
+        local claim=e.site and s.siteClaims[e.site]
+        local h=eng and s.mem.units[eng]
+        if (not claim or claim==eng) and (not walking or e.report or e.id and offer(s,eng,'capture',e.id) or h and h.site and h.site==e.site) then
+            local d=U.between(from,e)
+            local n=value(e)-0.7*d
+            -- Early denial is worth more while the opponent still has just
+            -- one production line. It does not override an unsafe approach.
+            if e.production and s.frame<3600 and d<38 then n=n+22 end
+            if h and h.site and h.site==e.site then n=n+7 end
+            if h and h.target and h.captureSite==U.cell(e.x,e.y) then n=n+9+(d<13 and 18 or 0) end
+            if walking and d<15 then n=n+1.4*(15-d) end
+            if s.captureClaims and s.captureClaims[e.id] and s.captureClaims[e.id]~=eng then n=n-25 end
+            if (not score or n>score or (n==score and U.cell(e.x,e.y)<U.cell(best.x,best.y))) and not exposed(s,walking and from or e,e,false) then best,score=e,n end
+        end
+    end
+    return best
+end
+
+function L.prepare(s,mem,fam)
+    s.guards,s.liftTargets={},{}
+    local function observe(e,canCapture)
+        local site=s.siteAlias[e.id]
+        if (value(e) or canCapture) and (e.category=='building' or site or canCapture) then
+            local bi=K.bldgs[e.type]
+            s.liftTargets[U.cell(e.x,e.y)]={id=e.id,type=e.type,x=e.x,y=e.y,site=site and site.key,canCapture=canCapture,production=bi and (bi.kind=='conyard' or bi.kind=='production')}
+        end
+    end
+    for _,e in ipairs(s.contacts) do
+        observe(e)
+        local b,ui=K.bldgs[e.type],K.units[e.type]
+        local range,anti
+        if b and b.kind=='defense' then
+            range,anti=b.range or 6,(b.vs and b.vs.arm or 0)>=2
+        elseif ui and ((ui.vs.inf or 0)>0 or (ui.vs.arm or 0)>0 or (ui.vs.air or 0)>0) then
+            range,anti=math.max(2,ui.range or 4),(ui.vs.arm or 0)>=2
+        elseif ui and ui.crusher then
+            range,anti=0.5,false
+        elseif not ui and not b and (e.category=='vehicle' or e.category=='infantry') then
+            range,anti=4,e.category=='vehicle'
+        end
+        local vs=(ui or b or {}).vs
+        if range then s.guards[#s.guards+1]={x=e.x,y=e.y,r2=(range+1)^2,antiInf=not vs or (vs.inf or 0)>0 or anti or range==0.5,antiArmor=anti,antiAir=vs and vs.air} end
+    end
+    for _,p in pairs(mem.sites) do if p.owner=='neutral' and p.alias then observe({id=p.alias,type=p.type,x=p.x,y=p.y}) end end
+    -- A scout often only sees a production site for a handful of frames.
+    -- Keep a waypoint, never an expired action/alias; visit to reacquire.
+    for k,p in pairs(mem.enemyBldgs) do
+        local bi=K.bldgs[p.type]
+        if not s.liftTargets[k] and bi and (bi.kind=='conyard' or bi.kind=='production') and s.frame-p.frame<920 then
+            s.liftTargets[k]={type=p.type,x=p.x,y=p.y,production=true,report=true}
+        end
+    end
+    for _,row in pairs(s.captures) do
+        for id in pairs(row) do local obj=s.enemy[id] or s.neutral[id]; if obj then observe(obj,true) end end
+    end
+    local typ,cost
+    for t,cap in pairs(K.transport) do
+        if cap.buy and s.offered[t] and (not cost or cap.buy<cost) then typ,cost=t,cap.buy end
+    end
+    for _,p in ipairs(s.production) do
+        if K.transport[p.type] and p.state=='building' then s.liftETA=(100-(p.progress or 0))*4; break end
+    end
+    local home=mem.home or s.yard or s.mcv
+    if not home then return end
+    if s.frame<3600 then
+        local prizes,production=0,false
+        for _,e in pairs(s.liftTargets) do
+            if (e.production or e.site) and U.between(home,e)<38 and not exposed(s,home,e,false) then
+                production=production or e.production
+                prizes=prizes+1
+                if production and prizes>=2 then s.secondClaim=true;break end
+            end
+        end
+    end
+    local j=mem.lift
+    local car=j and s.own[j.car]
+    if j and not car then finish(s,300); return end
+    if not j then
+        -- Trade pickup time for driving time; do not wait for a car on a
+        -- safe, short walk. Reserve the last AA vehicle if air is overhead.
+        if s.frame<(mem.liftAfter or 0) then return end
+        local best,passenger,goal,gain
+        local factory=typ and not next(s.carriers)
+        -- Plan the vehicle before an idle passenger exists: otherwise the
+        -- first engineer can already be deep across the map when it rolls out.
+        local estimated=targetFor(s,home,nil)
+        if factory and estimated and U.between(home,estimated)>20 and s.cash.credits>=900 then s.wantLift=typ end
+        for _,u in ipairs(s.units) do
+            if s.engineers[u.id] then
+                local e=targetFor(s,u,u.id)
+                if e then
+                    local d=U.between(u,e)
+                    local danger=exposed(s,u,e,false)
+                    if factory and d>12 and (danger or d>18) then s.wantLift=typ end
+                    for id,cap in pairs(s.carriers) do
+                        local v=s.own[id]
+                        local keepAA=v and s.air>0 and ((K.units[v.type] or {}).role=='aa') and (s.count[v.type] or 0)<2
+                        if v and not keepAA and not (mem.gunner and mem.gunner.car==id) and v.mode~='repair' and not s.unloads[id] and
+                            (offer(s,u.id,'board',id) or cap.seats and U.between(u,v)<12) and not exposed(s,u,v,false) then
+                            local benefit=d-U.between(u,v)-cap.travel*U.between(v,e)-3+(danger and 14 or 0)
+                            if exposed(s,v,e,cap.flies and 'air' or true) then benefit=benefit-80 end
+                            if benefit>0 and d>5 and (not gain or benefit>gain) then best,passenger,goal,gain=v,u,e,benefit end
+                        end
+                    end
+                end
+            end
+        end
+        if not best then
+            -- A confirmed engineer IFV is reusable even after its original
+            -- job ended. Prefer local repairs; only divert to an easy drop.
+            for _,v in ipairs(s.units) do
+                if v.mode=='repair' and s.carriers[v.id] and not offer(s,v.id,'repair_vehicle') then
+                    local e=targetFor(s,v,nil)
+                    if e and U.between(v,e)<24 and not exposed(s,v,e,true) then
+                        mem.lift={car=v.id,phase='drive',goal=e,since=s.frame};break
+                    end
+                end
+            end
+            return
+        end
+        car=best
+        j={phase='pickup',eng=passenger.id,car=car.id,goal=goal,since=s.frame}
+        mem.lift=j
+    end
+    local eng=s.own[j.eng]
+    local current=s.liftTargets[U.cell(j.goal.x,j.goal.y)]
+    if current and current.type==j.goal.type then j.goal=current else current=nil end
+    local secure=current and not exposed(s,current,current,false)
+    if j.phase=='pickup' then
+        if not eng and j.boarded and (offer(s,car.id,'unload') or car.mode=='repair') then
+            j.phase,j.since='drive',s.frame
+        elseif not eng or not secure or s.frame-j.since>520 then
+            if eng and not secure then mem.units[eng.id].retreatUntil=s.frame+160 end
+            finish(s,300); return
+        end
+    end
+    if j.phase=='drive' then
+        local cap=s.carriers[car.id] or K.unknownTransport
+        if not secure or exposed(s,car,j.goal,cap.flies and 'air' or true) or (car.health or 100)<45 or s.frame-j.since>1200 then
+            j.phase='return'
+        end
+    elseif j.phase=='drop' then
+        if not eng then
+            for _,u in ipairs(s.units) do
+                if s.engineers[u.id] and not j.onFoot[u.id] and U.between(u,car)<=5 then eng,j.eng=u,u.id;break end
+            end
+        end
+        if eng then j.phase,j.since='capture',s.frame
+        elseif s.frame-j.since>150 then j.phase='return' end
+    end
+    if (j.phase=='drive' or j.phase=='return') and s.medics[car.id] then
+        local patient,score
+        for _,a in ipairs(s.orders[car.id] or {}) do
+            local v=a.kind=='repair_vehicle' and s.own[a.target]
+            if v and (v.health or 100)<80 and U.between(car,v)<14 and not exposed(s,car,v,true) then
+                local n=K.patientScore(v,U.between(car,v))
+                if not score or n>score then patient,score=v,n end
+            end
+        end
+        if patient and (j.phase=='return' or U.between(car,j.goal)>8 and score>28) then
+            j.patient=patient.id
+        elseif j.patient and offer(s,car.id,'repair_vehicle',j.patient) and s.own[j.patient] and (s.own[j.patient].health or 100)<95 and
+            U.between(car,s.own[j.patient])<15 and not exposed(s,car,s.own[j.patient],true) then
+            -- Keep healing through small changes to the target's health.
+        else j.patient=nil end
+    end
+    if j.phase=='capture' and (not eng or not secure or s.frame-j.since>220) then
+        if eng and not secure then mem.units[eng.id].retreatUntil=s.frame+160 end
+        finish(s,320)
+    end
+end
+
+function L.intent(u,s)
+    local j=s.mem.lift
+    if not j or (j.car~=u.id and j.eng~=u.id) then return false end
+    local a
+    if u.id==j.eng then
+        if j.phase=='pickup' and (not j.boarded or s.frame-j.boarded>140) then
+            a=offer(s,u.id,'board',j.car)
+            if not a and U.between(u,s.own[j.car])>3 then a=drive(s,u,s.own[j.car]) end
+        elseif j.phase=='capture' and U.between(u,j.goal)<=7 and not exposed(s,u,j.goal,false) then
+            if not j.captureSent or s.frame-j.captureSent>100 then a=offer(s,u.id,'capture',j.goal.id) end
+        end
+    elseif j.phase=='pickup' and not j.boarded and not offer(s,j.eng,'board',u.id) then
+        -- Let the vehicle clear the factory apron before requesting a rendezvous.
+        if s.frame-s.mem.units[u.id].born>150 then a=drive(s,u,s.own[j.eng]) end
+    elseif j.patient and (j.phase=='drive' or j.phase=='return') then
+        local h=s.mem.units[u.id]
+        if h.target~=j.patient or s.frame-h.sent>100 then a=offer(s,u.id,'repair_vehicle',j.patient) end
+    elseif j.phase=='drive' then
+        if j.goal.id and U.between(u,j.goal)<=3.8 and not exposed(s,u,j.goal,false) then a=offer(s,u.id,'unload') end
+        if not a then a=drive(s,u,j.goal) end
+    elseif j.phase=='return' then
+        if U.between(u,s.mem.home)>7 then a=drive(s,u,s.mem.home)
+        elseif u.mode=='repair' then finish(s,450) -- hand a loaded IFV back to repairAI
+        else a=offer(s,u.id,'unload'); if not a then finish(s,450) end end
+    end
+    return true,a,148
+end
+
+-- Same walk/abort policy for a neutral oil well, a remembered airfield and
+-- an enemy factory. Reserve known tech sites unless an exposed prize is
+-- much closer. Avoid breaking a progressing capture across alias changes.
+function L.walk(u,s,h)
+    local p=s.mem.sites[h.site]
+    local e=targetFor(s,u,u.id,true)
+    local prior=h.target and h.captureSite and (s.mem.enemyBldgs[h.captureSite] or s.mem.sites[h.captureSite])
+    if prior and s.frame-h.sent<420 and not s.enemy[h.target] and not s.siteAlias[h.target] and prior.owner~='own' and not exposed(s,u,prior,false) then
+        -- Loss of a contact alias doesn't cancel the simulator's capture
+        -- mission. Don't countermand it with a retreat to base.
+        if not e or not e.production or U.between(u,prior)<12 then return end
+    end
+    if not e and p and p.owner~='own' then e=p end
+    if e and not exposed(s,u,e,false) and (s.frame>=(h.retreatUntil or 0) or U.between(u,e)<4) then
+        local alias=e.alias or e.id
+        local a=alias and offer(s,u.id,'capture',alias)
+        -- If a transport is already arriving, stage instead of walking
+        -- into the approach just before the faster delivery option opens.
+        local eta=s.liftETA
+        if eta and U.between(u,e)>15 and eta<7*U.between(u,e) then return end
+        if a then
+            if h.target==alias and s.frame-h.sent<320 then return end
+            return a,139
+        end
+        if not alias and s.frame-h.sent>=45 then return drive(s,u,e),90 end
+    end
+    if (not e or exposed(s,u,e,false)) and s.repairCount==0 then
+        for _,a in ipairs(s.orders[u.id] or {}) do
+            local v=a.kind=='board' and s.own[a.target]
+            local cap=v and s.carriers[v.id]
+            if cap and cap.repairGunner and (s.air==0 or (s.count[v.type] or 0)>1) and not exposed(s,u,v,false) and not (s.mem.lift and s.mem.lift.car==v.id) then
+                for _,t in ipairs(s.units) do
+                    if t.category=='vehicle' and (t.health or 100)<75 and U.between(t,v)<14 then
+                        if h.target~=v.id or s.frame-h.sent>150 then return a,130 end
+                        return
+                    end
+                end
+            end
+        end
+    end
+    -- Cancel an outstanding unsafe capture with a move, even if the new
+    -- threat appeared during a normal command cooldown.
+    if (e and exposed(s,u,e,false)) or exposed(s,u,u,false) or (h.target and not e) then
+        h.retreatUntil=s.frame+120
+    end
+    if s.frame<(h.retreatUntil or 0) and (U.between(u,s.mem.home)>4 or h.target) then
+        return drive(s,u,s.mem.home,h.target~=nil),146
+    end
+    if not e and not h.target and s.frame>=(h.retreatUntil or 0) and s.frame<4200 then
+        -- Move behind the scouting screen rather than starting the entire
+        -- walk only once a brief capture offer appears on the other side.
+        local screen,score
+        for _,v in ipairs(s.units) do
+            local vh=s.mem.units[v.id]
+            if vh and vh.scoutGoal then
+                local d=U.between(v,s.mem.home)
+                if d>7 and (not score or d>score) then screen,score=v,d end
+            end
+        end
+        if screen and U.between(u,screen)>6 and not exposed(s,u,screen,false) then return drive(s,u,screen),78 end
+    end
+end
+
+function L.record(s,a)
+    local j=s.mem.lift
+    if not j then return end
+    if a.kind=='board' and a.unit==j.eng and a.target==j.car then j.boarded=s.frame end
+    if a.kind=='unload' and a.unit==j.car then
+        if j.phase=='return' then finish(s,450);return end
+        j.phase,j.since,j.onFoot='drop',s.frame,{}
+        for _,u in ipairs(s.units) do j.onFoot[u.id]=true end
+    end
+    if a.kind=='capture' and a.unit==j.eng then j.captureSent=s.frame end
+end
+return L

@@ -1,0 +1,17 @@
+{
+  "rules": "full",
+  "map": "b2",
+  "bots": {
+    "iron": "../bots/iron-packed.lua",
+    "iron-classic": "../bots/iron.lua",
+    "pressure": "../bots/pressure.lua"
+  },
+  "side": 2,
+  "unitCount": 0,
+  "startingCredits": 10000,
+  "scenarioSeed": 938721,
+  "repeats": 1,
+  "maxFrames": 36000,
+  "intervalFrames": 16,
+  "botMs": 600
+}

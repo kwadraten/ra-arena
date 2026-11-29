@@ -1,0 +1,6 @@
+{
+  "rules": "full", "map": "PCOFDUNE.MAP", "bots": {"iron": {"kind": "lua", "path": "../bots/iron"}},
+  "side": 2, "nativeAiSide": 3, "unitCount": 0, "startingCredits": 10000,
+  "rally": [93,106], "waypoints": [0,1], "scenarioSeed": 2032017548,
+  "intervalFrames": 4, "maxFrames": 27000, "botMs": 400, "repeats": 2
+}

@@ -1,11 +1,11 @@
 {
   "map": "b2",
   "rules": "full",
-  "bots": { "iron": "../../bots/iron.lua" },
+  "bots": { "iron": "../../bots/iron-packed.lua" },
   "side": 2,
   "nativeAiSide": 3,
   "scenarioSeed": 498121141,
-  "maxFrames": 3000,
+  "maxFrames": 36000,
   "intervalFrames": 24,
   "botMs": 600
 }
