@@ -22,6 +22,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private bool _multiSeat;
     private bool _terrainDelta;
     private bool _mapObjects;
+    private bool _embeddedLua;
+    internal bool SupportsEmbeddedLua => _embeddedLua;
 
     internal static string RequireHost(string? overridePath, string root)
     {
@@ -105,6 +107,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         // Trees, walls and other map furniture on t rows plus garrison capacity.
         _mapObjects = hostVersion?.Contains("map-objects", StringComparison.Ordinal) == true;
         manifest["mapObjects"] = _mapObjects;
+        // In-process mlua runtime inside ra-arena-vera (parallel across seats).
+        _embeddedLua = hostVersion?.Contains("embedded-lua", StringComparison.Ordinal) == true && testHost is null;
+        manifest["embeddedLua"] = _embeddedLua;
         if (cfg.Multi && !_multiSeat && testHost is null)
             throw new ArgumentException("This VERA host predates multi-seat matches; rebuild ra-arena-vera (cargo build --release --locked -p ra-arena-vera)");
         manifest["viewerVersion"] = viewer is not null ? await VersionAsync(viewer, ct) : null;
@@ -271,6 +276,153 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         }
     }
 
+    internal bool CanUseEmbedded(ArenaConfig cfg, Round round, Dictionary<string, PreparedBot> scripts,
+        string luaWorker, bool hasTrace)
+    {
+        if (!_embeddedLua || luaWorker == "mlua") return false;
+        if (luaWorker == "auto" && (hasTrace || timing == "realtime")) return false;
+        int controlled = round.BotSeats(cfg);
+        for (int i = 0; i < controlled; i++)
+        {
+            var bot = scripts[round.Bots[i]];
+            if (bot.Spec.External || bot.LoadFault is not null) return false;
+        }
+        return true;
+    }
+
+    internal async Task<RoundObservation> RunEmbeddedRoundAsync(ArenaConfig cfg, MatchLimits limits, Round round,
+        Dictionary<string, PreparedBot> scripts, string output, CancellationToken ct)
+    {
+        string name = $"round-{round.Id}";
+        string config = InDirectory("engine", ".json"), replay = InDirectory("replays", ".json");
+        string? live = mode == "spectate" ? InDirectory("live", ".jsonl") : null;
+        int controlled = round.BotSeats(cfg);
+        int nativeSeats = round.NativeSeats(cfg);
+        var doc = new Dictionary<string, object?>
+        {
+            ["map"] = _mapSnapshot ?? map,
+            ["seed"] = round.Seed,
+            ["rules"] = cfg.Rules,
+            ["bases"] = cfg.FullGame,
+            ["shortGame"] = cfg.ShortGame ?? cfg.FullGame,
+            ["unitCount"] = cfg.UnitCount,
+            ["startingCredits"] = cfg.StartingCredits,
+            ["superweapons"] = cfg.FullGame && cfg.Superweapons,
+            ["allowPowerToggle"] = cfg.AllowPowerToggle,
+            ["allowSetArchive"] = cfg.AllowSetArchive,
+            ["allowPaidSuperweapons"] = cfg.AllowPaidSuperweapons,
+            ["tickMs"] = TickMs,
+            ["intervalFrames"] = cfg.IntervalFrames,
+            ["maxOrdersPerStep"] = cfg.MaxOrdersPerStep,
+            ["maxFrames"] = limits.MaxFrames,
+            ["rally"] = cfg.Rally,
+            ["seats"] = round.Seats is { } seats
+                ? seats.Select((seat, i) => EmbeddedSeatDoc(seat.Name, seat.Side, i, seat.Waypoint, seat.Team, seat.Native,
+                    i < controlled ? scripts[round.Bots[i]].Spec : null)).ToArray()
+                : round.Bots.Select((bot, i) => EmbeddedSeatDoc(bot, (i == 1 ? cfg.NativeAiSide : null) ?? cfg.Side,
+                    i, round.Waypoint(cfg, i), null, false, i < controlled ? scripts[bot].Spec : null)).ToArray(),
+        };
+        if (cfg.NativeAiSide is { } nativeAiSide) doc["nativeAiSide"] = nativeAiSide;
+        if (cfg.McvRedeploy is { } redeploy) doc["mcvRedeploy"] = redeploy;
+        if (cfg.FogOfWar is { } fog) doc["fogOfWar"] = fog;
+        if (_terrainGems) doc["terrainGems"] = true;
+        if (_harvestCargo) doc["harvestCargo"] = true;
+        if (_mapObjects) doc["mapObjects"] = true;
+        Assets.WriteJson(config, doc);
+
+        ProcessStartInfo info = StartInfo(host, "run", "--config", config, "--ra2-dir", game,
+            "--replay-out", replay, "--controller", "embedded");
+        if (live is not null) { info.ArgumentList.Add("--live-out"); info.ArgumentList.Add(live); }
+        if (live is not null || timing == "realtime")
+        {
+            info.ArgumentList.Add("--live-pace");
+            info.ArgumentList.Add("realtime");
+        }
+        info.RedirectStandardInput = true;
+        info.RedirectStandardError = true;
+        using Process process = Process.Start(info) ?? throw new InvalidOperationException("VERA host did not start");
+        Process? spectator = null;
+        bool replayComplete = false;
+        var metrics = new RoundMetrics(round.Bots.Length);
+        try
+        {
+            using var log = new StreamWriter(InDirectory("engine", ".stderr.log"), append: false);
+            var diagnostics = CopyDiagnosticsAsync(process.StandardError, log);
+            using var wall = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            wall.CancelAfter(TimeSpan.FromSeconds(limits.MatchSeconds));
+            try
+            {
+                if (live is not null) spectator = LaunchViewer(live, output);
+                string? resultLine = null;
+                while (await process.StandardOutput.ReadLineAsync(wall.Token) is { } line)
+                {
+                    if (line.StartsWith("RESULT ", StringComparison.Ordinal))
+                    {
+                        resultLine = line[7..];
+                        break;
+                    }
+                }
+                if (resultLine is null)
+                    return metrics.Wrap(new("invalid", null, $"VERA host exited without RESULT; see engine/{name}.stderr.log"), 0);
+                await process.WaitForExitAsync(ct).WaitAsync(TimeSpan.FromSeconds(10), ct);
+                var result = JsonSerializer.Deserialize<HostResult>(resultLine, Program.Json)
+                    ?? throw new InvalidDataException("Malformed VERA RESULT");
+                if (process.ExitCode != 0 || (result.Status != "forfeit" && !File.Exists(replay)))
+                    return metrics.Wrap(new("invalid", null, $"VERA host did not complete; see engine/{name}.stderr.log"), 0);
+                replayComplete = true;
+                for (int i = 0; i < metrics.Frames.Length; i++) metrics.Frames[i] = result.Frames;
+                if (result.OrdersSent is { } sent)
+                    for (int i = 0; i < Math.Min(sent.Length, metrics.Sent.Length); i++) metrics.Sent[i] = sent[i];
+                metrics.StateHash = result.StateHash;
+                metrics.MapHash = result.MapHash;
+                metrics.RulesHash = result.RulesHash;
+                string[] winners = result.Winners ?? (result.Winner is { } lone ? [lone] : []);
+                var outcome = new Outcome(result.Status ?? "invalid", result.Winner, result.Reason ?? "VERA",
+                    result.Faults, winners.Length > 1 ? winners : null);
+                return metrics.Wrap(outcome, result.Decisions ?? 0, nativeSeats > 0 && result.NativeAiProof is not null, result.Frames) with
+                {
+                    NativeAiProof = result.NativeAiProof,
+                    OrdersPerStep = result.OrdersPerStep,
+                    PlatformStalls = new int[controlled],
+                    LuaWorkers = Enumerable.Repeat("embedded", controlled).ToArray(),
+                };
+            }
+            catch (OperationCanceledException) when (wall.IsCancellationRequested && !ct.IsCancellationRequested)
+            {
+                return metrics.Wrap(new("timeout", null, "VERA matchSeconds reached"), 0);
+            }
+            finally
+            {
+                Stop(process);
+                await diagnostics;
+            }
+        }
+        finally
+        {
+            if (spectator is not null)
+            {
+                if (!replayComplete) Stop(spectator);
+                spectator.Dispose();
+            }
+            Stop(process);
+        }
+
+        string InDirectory(string directory, string extension) =>
+            Path.Combine(Directory.CreateDirectory(Path.Combine(output, directory)).FullName, name + extension);
+    }
+
+    private static Dictionary<string, object> EmbeddedSeatDoc(string name, int side, int color, int waypoint,
+        int? team, bool native, BotSpec? bot)
+    {
+        var seat = SeatDoc(name, side, color, waypoint, team, native);
+        if (bot is not null)
+        {
+            seat["botDir"] = Path.GetFullPath(bot.Path);
+            if (bot.Entry is { } entry) seat["botEntry"] = entry;
+        }
+        return seat;
+    }
+
     // Optional seat fields are omitted entirely: the host's strict serde rejects unknown keys.
     private static Dictionary<string, object> SeatDoc(string name, int side, int color, int waypoint, int? team, bool native)
     {
@@ -399,7 +551,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
 
     private sealed record HostResult(string? Status, string? Winner, string? Reason, int Frames, int[]? OrdersSent,
         string? StateHash, string? RulesHash, string? MapHash, NativeAiProof? NativeAiProof,
-        Dictionary<int, int>[]? OrdersPerStep, string[]? Winners = null);
+        Dictionary<int, int>[]? OrdersPerStep, string[]? Winners = null,
+        Dictionary<string, string>? Faults = null, int? Decisions = null);
 
     private static (Outcome, NativeAiProof?) ParseResult(string json, Phase?[] end, RoundMetrics metrics,
         int maxFrames, int nativeSeats, int seat)

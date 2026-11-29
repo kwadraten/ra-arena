@@ -186,13 +186,11 @@ internal static class Tournament
         if (options.Video?.Bot is { } videoBot && !plan.Bots.ContainsKey(videoBot))
             throw new ArgumentException("--video-bot must name a configured bot");
         var timing = options.Timing;
-        if (options.LuaWorker == "aot" && plan.Bots.Values.Any(bot => !bot.External) && BotSession.AotWorkerPath() is null)
-            throw new ArgumentException("LuaBotWorker is missing. Publish the Native AOT worker or select --lua-worker jit.");
         string timingMode = backend.EffectiveTiming(timing.Mode);
         var limits = backend.Limits(plan.Settings);
         var manifest = new Dictionary<string, object?>
         {
-            ["product"] = "ra-arena", ["engine"] = backend.Engine, ["runner"] = "dotnet-lua", ["lua"] = "LuaCSharp-0.5.8",
+            ["product"] = "ra-arena", ["engine"] = backend.Engine, ["runner"] = "dotnet-mlua", ["lua"] = "Lua-5.2-mlua",
             ["botProtocolVersion"] = BotProtocol.Version,
             ["mode"] = options.Mode, ["settings"] = plan.Settings with
             { MaxFrames = limits.MaxFrames, MatchSeconds = limits.MatchSeconds, MaxGameMinutes = limits.MaxGameMinutes },
@@ -204,6 +202,10 @@ internal static class Tournament
             ["videoView"] = options.Video?.View,
         };
         await backend.PrepareAsync(plan.Settings, output, manifest, ct);
+        if (plan.Bots.Values.Any(bot => !bot.External) &&
+            !(backend is VeraBackend { SupportsEmbeddedLua: true } && options.LuaWorker == "embedded") &&
+            BotSession.LuaWorkerPath() is null)
+            throw new ArgumentException("ra-arena-lua-worker is missing. Run: cargo build --release -p ra-arena-lua --bin ra-arena-lua-worker");
         Directory.CreateDirectory(output);
         var scripts = await PrepareBotsAsync(plan, output, ct);
         string? videoBotName = options.Video is { View: "own" } ownVideo
@@ -324,6 +326,9 @@ internal static class Tournament
         string? traceMode = null, string? traceBot = null, string luaWorker = "auto")
     {
         int seats = round.BotSeats(cfg);
+        bool wantsTrace = BotTrace.OwnSeat(traceMode ?? cfg.Trace, traceBot ?? cfg.TraceBot, round, seats, scripts) is not null;
+        if (backend is VeraBackend vera && vera.CanUseEmbedded(cfg, round, scripts, luaWorker, wantsTrace))
+            return await vera.RunEmbeddedRoundAsync(cfg, limits, round, scripts, output, ct);
         var profile = backend is VeraBackend ? PipelineProfile.Start() : null;
         using var trace = OpenTrace();
         using var bots = new RoundBots(cfg, timing, seats, trace, luaWorker, profile);
@@ -379,13 +384,9 @@ internal static class Tournament
             var bot = await PreparedBot.LoadAsync(source, ct);
             prepared.Add(name, bot);
             if (bot.PublicSources is not { } payload) continue;
-            if (!payload.DirectoryBot) Copy(Path.Combine(bots, name + ".lua"), payload.Sources[payload.Entry]);
-            else
-            {
-                string folder = Path.Combine(bots, name);
-                foreach (var (relative, bytes) in payload.Sources) Copy(Path.Combine(folder, relative), bytes);
-                Assets.WriteJson(Path.Combine(folder, "bot.json"), payload.Metadata with { Entry = payload.Entry });
-            }
+            string folder = Path.Combine(bots, name);
+            foreach (var (relative, bytes) in payload.Sources) Copy(Path.Combine(folder, relative), bytes);
+            Assets.WriteJson(Path.Combine(folder, "bot.json"), payload.Metadata with { Entry = payload.Entry });
         }
         return prepared;
 

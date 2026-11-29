@@ -10,6 +10,7 @@ pub enum Mode {
     Stdio,
     Idle,
     Scripted,
+    Embedded,
 }
 
 impl Mode {
@@ -18,6 +19,7 @@ impl Mode {
             "stdio" => Self::Stdio,
             "idle" => Self::Idle,
             "scripted" => Self::Scripted,
+            "embedded" => Self::Embedded,
             _ => bail!("unknown controller {s}"),
         })
     }

@@ -3,6 +3,8 @@ use std::{
     fmt::{self, Write},
 };
 
+use ra_arena_lua::observation::{EconomyDto, ProductionDto, SuperWeaponDto, TerrainDto};
+
 /// Terrain a controller already holds for one seat: cell -> the `t` row body
 /// after `x y` (land type plus negotiated marks), as of the last delivered
 /// view. Ordered so removal rows come out deterministically.
@@ -95,6 +97,44 @@ pub struct Object<'a> {
     pub orderable: bool,
 }
 
+#[derive(Debug, Clone)]
+pub struct OwnDetail {
+    pub id: u64,
+    pub x: i32,
+    pub y: i32,
+    pub category: &'static str,
+    pub code: String,
+    pub hp: i32,
+    pub max_hp: i32,
+    pub mode: Option<&'static str>,
+    pub cargo: Option<i32>,
+    pub occupants: Option<i32>,
+    pub capacity: Option<i32>,
+    pub capabilities: Vec<&'static str>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ContactDetail {
+    pub id: u64,
+    pub x: i32,
+    pub y: i32,
+    pub category: &'static str,
+    pub code: String,
+    pub health: i32,
+    pub capacity: Option<i32>,
+}
+
+#[derive(Debug, Default)]
+pub struct StructuredView {
+    pub economy: Option<EconomyDto>,
+    pub own: Vec<OwnDetail>,
+    pub enemies: Vec<ContactDetail>,
+    pub neutral: Vec<ContactDetail>,
+    pub production: Vec<ProductionDto>,
+    pub superweapons: Vec<SuperWeaponDto>,
+    pub terrain: Vec<TerrainDto>,
+}
+
 pub struct View<'a> {
     pub tsv: String,
     pub orders: Vec<Order>,
@@ -106,6 +146,7 @@ pub struct View<'a> {
     /// A delta view did not fit the byte cap; the controller's terrain copy
     /// would diverge, so the host must stop instead of sending it.
     pub overflow: bool,
+    pub structured: Option<StructuredView>,
 }
 
 impl View<'_> {
@@ -272,32 +313,24 @@ impl<'a> Projection<'a> {
                 }
                 let category = category(e, ty);
                 let orderable = checks.actor(id).is_some();
-                let mode = if checks.repair_mode(e, ty) {
-                    "\trepair"
-                } else {
-                    ""
-                };
+                let mode_val = checks.repair_mode(e, ty).then_some("repair");
+                let mode = mode_val.map_or("", |_| "\trepair");
                 // Own-harvester bale count, the same information the stock
                 // client shows as cargo pips: a manual cash-out decision must
                 // not guess whether the hull holds anything at all. Emitted
                 // only when the controller negotiated `harvestCargo`.
-                let cargo = if self.harvest_cargo {
-                    e.miner
-                        .as_ref()
-                        .map_or(String::new(), |m| format!("\tcargo\t{}", m.cargo().len()))
+                let cargo_val = if self.harvest_cargo {
+                    e.miner.as_ref().map(|m| m.cargo().len() as i32)
                 } else {
-                    String::new()
+                    None
                 };
+                let cargo = cargo_val.map_or(String::new(), |n| format!("\tcargo\t{n}"));
                 // Own garrisonable building: current occupants and capacity.
-                let garrison = if self.map_objects && ty.can_be_occupied && category == "building" {
-                    format!(
-                        "\tgarrison\t{}\t{}",
-                        e.passenger_role().occupants().count(),
-                        ty.max_number_occupants
-                    )
-                } else {
-                    String::new()
-                };
+                let garrison_val = (self.map_objects && ty.can_be_occupied && category == "building")
+                    .then(|| (e.passenger_role().occupants().count() as i32, ty.max_number_occupants as i32));
+                let garrison = garrison_val.map_or(String::new(), |(occ, cap)| {
+                    format!("\tgarrison\t{occ}\t{cap}")
+                });
                 let ok = if orderable {
                     self.writer.append(&[Budget::Own], format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}\nu\t{id}\t{x}\t{y}\n"))
                 } else {
@@ -314,6 +347,22 @@ impl<'a> Projection<'a> {
                         category,
                         orderable,
                     });
+                    if let Some(ref mut s) = self.view.structured {
+                        s.own.push(OwnDetail {
+                            id,
+                            x: i32::from(x),
+                            y: i32::from(y),
+                            category,
+                            code: code.to_string(),
+                            hp,
+                            max_hp: max,
+                            mode: mode_val,
+                            cargo: cargo_val,
+                            occupants: garrison_val.map(|(occ, _)| occ),
+                            capacity: garrison_val.map(|(_, cap)| cap),
+                            capabilities: Vec::new(),
+                        });
+                    }
                 }
             } else if !self.writer.full(Budget::Contact)
                 && let Some((category, relation)) =
@@ -328,11 +377,9 @@ impl<'a> Projection<'a> {
                 let health = health5(hp, max);
                 // Capacity is type data the stock client shows on hover; the
                 // occupant count of a building we do not own is not projected.
-                let garrison = if self.map_objects && ty.can_be_occupied && category == "building" {
-                    format!("\tgarrison\t{}", ty.max_number_occupants)
-                } else {
-                    String::new()
-                };
+                let cap_val = (self.map_objects && ty.can_be_occupied && category == "building")
+                    .then_some(ty.max_number_occupants as i32);
+                let garrison = cap_val.map_or(String::new(), |cap| format!("\tgarrison\t{cap}"));
                 if self.writer.append(
                     &[Budget::Contact],
                     format_args!("{row}\t{id}\t{x}\t{y}\t{category}\t{code}\t{health}{garrison}\n"),
@@ -347,8 +394,30 @@ impl<'a> Projection<'a> {
                             category,
                             orderable: false,
                         });
+                        if let Some(ref mut s) = self.view.structured {
+                            s.enemies.push(ContactDetail {
+                                id,
+                                x: i32::from(x),
+                                y: i32::from(y),
+                                category,
+                                code: code.to_string(),
+                                health: i32::from(health),
+                                capacity: cap_val,
+                            });
+                        }
                     } else {
                         self.neutral.push(id);
+                        if let Some(ref mut s) = self.view.structured {
+                            s.neutral.push(ContactDetail {
+                                id,
+                                x: i32::from(x),
+                                y: i32::from(y),
+                                category,
+                                code: code.to_string(),
+                                health: i32::from(health),
+                                capacity: cap_val,
+                            });
+                        }
                     }
                 }
             }
@@ -435,6 +504,15 @@ impl<'a> Projection<'a> {
             )
         {
             return false;
+        }
+        if let Some(ref mut s) = self.view.structured {
+            s.production.push(ProductionDto {
+                category: Some(name.to_string()),
+                prod_type: Some(code.to_string()),
+                progress: progress as i32,
+                state: Some(state.to_string()),
+                queued: count as i32,
+            });
         }
         self.offer_checked(Order::product(Kind::Cancel, code, lane, (0, 0)));
         true
@@ -679,6 +757,11 @@ impl<'a> Projection<'a> {
                     .writer
                     .append(&[], format_args!("c\t{}\t{names}\n", o.id))
                 {
+                    if let Some(ref mut s) = self.view.structured
+                        && let Some(detail) = s.own.iter_mut().find(|d| d.id == o.id)
+                    {
+                        detail.capabilities = kinds.iter().map(|kind| kind.name()).collect();
+                    }
                     self.view
                         .capabilities
                         .extend(kinds.into_iter().map(|kind| (o.id, kind)));
@@ -712,7 +795,7 @@ pub fn observe<'a>(checks: &'a Checks<'a>, ack: u64) -> View<'a> {
 }
 
 pub fn observe_with<'a>(checks: &'a Checks<'a>, ack: u64, ext: Extensions) -> View<'a> {
-    project(checks, ack, ext, None)
+    project(checks, ack, ext, None, false)
 }
 
 /// Like [`observe_with`], but terrain is a diff against `memory`: `t` rows
@@ -726,7 +809,13 @@ pub fn observe_delta<'a>(
     ext: Extensions,
     memory: &mut TerrainMemory,
 ) -> View<'a> {
-    project(checks, ack, ext, Some(memory))
+    project(checks, ack, ext, Some(memory), false)
+}
+
+/// Structured observation for embedded Lua bots (skips TSV terrain output and
+/// populates `View::structured` directly for zero-JSON in-process execution).
+pub fn observe_structured<'a>(checks: &'a Checks<'a>, ack: u64, ext: Extensions) -> View<'a> {
+    project(checks, ack, ext, None, true)
 }
 
 fn project<'a>(
@@ -734,6 +823,7 @@ fn project<'a>(
     ack: u64,
     ext: Extensions,
     memory: Option<&mut TerrainMemory>,
+    structured: bool,
 ) -> View<'a> {
     let (sim, rules) = (checks.sim, checks.rules);
     let owner = sim.resolve(checks.owner);
@@ -751,6 +841,14 @@ fn project<'a>(
             capabilities: HashSet::new(),
             superweapons: HashSet::new(),
             overflow: false,
+            structured: structured.then(|| StructuredView {
+                economy: Some(EconomyDto {
+                    credits,
+                    power_output: output,
+                    power_drain: drain,
+                }),
+                ..StructuredView::default()
+            }),
         },
         terrain: HashSet::new(),
         cells: Vec::new(),
@@ -770,6 +868,12 @@ fn project<'a>(
                 && !code.contains(':')
                 && p.writer.append(&[], format_args!("w\t{code}\t{shape}\n"))
             {
+                if let Some(ref mut s) = p.view.structured {
+                    s.superweapons.push(SuperWeaponDto {
+                        kind_type: code.to_owned(),
+                        target: shape.to_owned(),
+                    });
+                }
                 p.view.superweapons.insert(code.to_owned());
             }
         }
@@ -784,13 +888,48 @@ fn project<'a>(
             p.terrain((c.rx, c.ry));
         }
     }
-    let cells = std::mem::take(&mut p.cells);
-    p.view.overflow = !match memory {
-        Some(memory) => write_terrain_delta(&mut p.writer, memory, cells),
-        None => write_terrain(&mut p.writer, cells),
-    };
-    p.view.tsv = p.writer.bytes;
+    let mut cells = std::mem::take(&mut p.cells);
+    if let Some(ref mut s) = p.view.structured {
+        cells.sort_unstable_by_key(|&((x, y), _)| (y, x));
+        s.terrain = cells
+            .into_iter()
+            .map(|((x, y), row)| parse_terrain_row(x, y, &row))
+            .collect();
+    } else {
+        p.view.overflow = !match memory {
+            Some(memory) => write_terrain_delta(&mut p.writer, memory, cells),
+            None => write_terrain(&mut p.writer, cells),
+        };
+        p.view.tsv = p.writer.bytes;
+    }
     p.view
+}
+
+fn parse_terrain_row(x: u16, y: u16, row: &str) -> TerrainDto {
+    let mut parts = row.split('\t');
+    let kind = parts
+        .next()
+        .and_then(|s| s.parse::<i32>().ok())
+        .unwrap_or(0);
+    let mut gems = None;
+    let mut object = None;
+    let mut overlay = None;
+    while let Some(tok) = parts.next() {
+        match tok {
+            "gems" => gems = Some(true),
+            "object" => object = parts.next().map(str::to_string),
+            "overlay" => overlay = parts.next().map(str::to_string),
+            _ => {}
+        }
+    }
+    TerrainDto {
+        x: i32::from(x),
+        y: i32::from(y),
+        kind,
+        gems,
+        object,
+        overlay,
+    }
 }
 
 /// The whole visible set as `t` rows in (y, x) order, the order a controller

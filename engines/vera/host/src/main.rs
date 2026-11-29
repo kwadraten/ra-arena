@@ -24,7 +24,7 @@ ra-arena-vera run --config FILE --replay-out FILE [--ra2-dir DIR] [--controller 
 ra-arena-vera verify --replay FILE [--ra2-dir DIR]
 ra-arena-vera retail-map --name NAME [--out FILE] [--ra2-dir DIR]
 ra-arena-vera map-info --name NAME_OR_FILE [--ra2-dir DIR]
-MODE: stdio (default), idle, scripted; one per controlled seat, or one for all.
+MODE: stdio (default), embedded, idle, scripted; one per controlled seat, or one for all.
 Native AI seats take no controller.";
 
 fn main() -> Result<()> {
@@ -32,7 +32,7 @@ fn main() -> Result<()> {
     let verb = args.next().context(HELP)?;
     if verb == "--version" {
         println!(
-            "ra-arena-vera {} (VR1 v6; order-receipts; multi-seat; terrain-gems; harvest-cargo; terrain-delta; map-objects)",
+            "ra-arena-vera {} (VR1 v6; order-receipts; multi-seat; terrain-gems; harvest-cargo; terrain-delta; map-objects; embedded-lua)",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
