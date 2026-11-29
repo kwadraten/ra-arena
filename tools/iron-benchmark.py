@@ -1,6 +1,6 @@
 """Run reproducible, seat-swapped Iron matches. Store every config and replay.
 
-python tools/iron-benchmark.py runs/iron-eval --cases dune b2 ice soviet duel
+python tools/iron-benchmark.py runs/iron-eval --cases dune b2 ice soviet pressure
 """
 import argparse
 import hashlib
@@ -10,13 +10,12 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CASES = {  # map, Iron country, opponent country (None = Lua duel), seed
+CASES = {  # map, Iron country, opponent country (None = Lua opponent), seed
     'dune': ('PCOFDUNE.MAP', 2, 3, 498121141),
     'b2': ('b2', 2, 8, 938721),
     'ice': ('ice', 2, 0, 31079),
     'soviet': ('PCOFDUNE.MAP', 8, 2, 71081),
     'holdout': ('XMP02T2.MAP', 0, 7, 175321),
-    'duel': ('b2', 2, None, 938721),
     'pressure': ('b2', 2, None, 938721),
     'plot': ('plot', 2, 3, 58213),  # optional community map in runtime/maps
 }
@@ -51,8 +50,7 @@ def main():
         else:
             cfg.update(map=map_name)
         if ai is None:
-            opponent, script = ('pressure', 'pressure.lua') if name == 'pressure' else ('classic', 'iron.lua')
-            cfg['bots'][opponent] = str(ROOT / 'bots' / script)
+            cfg['bots']['pressure'] = str(ROOT / 'bots' / 'pressure.lua')
         else:
             cfg['nativeAiSide'] = ai
         path = out / f'{name}.json'

@@ -1,12 +1,12 @@
 # Iron：实战验收与复现
 
-开发入口是 `bots/iron/main.lua`，单文件发布物是 `bots/iron-packed.lua`。`bots/iron.lua` 为对照用的经典版。两者在赛程里分别记作 `iron` 和 `classic` / `iron-classic`，不要混用结果。
+开发入口是 `bots/iron/main.lua`，单文件发布物是 `bots/iron-packed.lua`。赛程配置不再用旧版 `bots/iron.lua` 作对照；下文旧成绩里的“经典 Iron”指它，仅作历史记录。
 
 ## 比赛条件
 
 - VERA 完整遭遇战，10,000 初始资金、零额外起始单位、无超武。保留原生 Hard AI 的经济及生产规则，不修改地图。所有决策来自本席观测；bot 不读种子、对手名字或地图文件。
 - 同组固定种子交换出生位。只把 `finished`、Iron 所在席获胜且（内置 AI 对局）`nativeBrutalVerified: true` 算作击败。到帧上限、弃权、无法确认胜负均独立报告。
-- `PCOFDUNE.MAP` 主回归是法国对德国；另测苏军、B2、冰天雪地、同经济的经典 Iron 与 `pressure`。`plot` 需要在本机安装社区图，未安装时可略去。换边不是独立随机样本。
+- `PCOFDUNE.MAP` 主回归是法国对德国；另测苏军、B2、冰天雪地与同经济的 `pressure`。`plot` 需要在本机安装社区图，未安装时可略去。换边不是独立随机样本。
 
 ## 从失败回放学到了什么
 
@@ -69,7 +69,7 @@ python tools/pack-bot.py bots/iron --out bots/iron-packed.lua
 python tools/mock-lua.py bots/iron-packed.lua tools/mock-scenarios/iron-capture.json
 python tools/mock-lua.py bots/iron-packed.lua tools/mock-scenarios/iron-deploy.json
 dotnet build dotnet/Arena -c Release
-python tools/iron-benchmark.py runs/iron-review --cases dune soviet b2 ice duel pressure holdout
+python tools/iron-benchmark.py runs/iron-review --cases dune soviet b2 ice pressure holdout
 # 有 runtime/maps/YiKuaiDi.yrm 时也可指定 --cases plot
 ```
 

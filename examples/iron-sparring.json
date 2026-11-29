@@ -3,7 +3,6 @@
   "map": "b2",
   "bots": {
     "iron": "../bots/iron-packed.lua",
-    "iron-classic": "../bots/iron.lua",
     "pressure": "../bots/pressure.lua"
   },
   "side": 2,
