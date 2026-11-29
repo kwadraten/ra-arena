@@ -21,6 +21,7 @@ local lift = require('tac.engineer_lift')
 local gunners = require('tac.gunners')
 local backdoor = require('tac.backdoor_watch')
 local naval = require('tac.naval')
+local sortie = require('tac.sortie')
 local cashout = require('tac.miner_cashout')
 
 return function(api)
@@ -47,6 +48,7 @@ return function(api)
     local plan = macro.plan(s, api, mem, fam)
     if not plan then return nil end
     naval.prepare(s,mem,plan)
+    sortie.prepare(s,mem,plan)
     objectives.scouts(s,mem,fam,api)
 
     -- squads influence unit stances; absent on small armies
@@ -388,6 +390,7 @@ return function(api)
         local u=s.units[1+(offset+i-1)%total]
         local handled,a,p=lift.intent(u,s)
         if not handled then handled,a,p=gunners.intent(s,u) end
+        if not handled then handled,a,p=sortie.intent(s,u) end
         if not handled and s.naval then handled,a,p=naval.intent(s,u,unitSquad[u.id]) end
         if not handled then a,p=tac.unitIntent(u, s, plan, fam, unitSquad[u.id], focusAlloc) end
         if a then bids[#bids + 1] = { action = a, priority = p } end
@@ -514,6 +517,7 @@ return function(api)
         state.recordOrder(s, mem, a)
         lift.record(s,a)
         gunners.record(s,a)
+        sortie.record(s,a)
         cashout.record(s,mem,a)
     end
 

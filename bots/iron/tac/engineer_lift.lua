@@ -185,7 +185,7 @@ function L.prepare(s,mem,fam)
                             -- beats feet — an engineer already deep into a
                             -- safe walk must never be recalled into a car.
                             local walk=d
-                            local liftTime=U.between(u,v)+cap.travel*U.between(v,e)+4
+                            local liftTime=U.between(u,v)+cap.travel*U.between(v,e)+6
                             local benefit=walk-liftTime+(danger and 14 or 0)
                             if exposed(s,v,e,cap.flies and 'air' or true) then benefit=benefit-80 end
                             if benefit>0 and d>5 and (not gain or benefit>gain) then best,passenger,goal,gain=v,u,e,benefit end

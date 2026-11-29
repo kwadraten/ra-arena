@@ -1,11 +1,20 @@
 {
   "rules": "full",
   "bots": {
-    "iron": "../bots/iron-packed.lua",
+    "iron": {
+      "kind": "lua",
+      "path": "../bots/iron"
+    },
     "economy": "../bots/economy.lua"
   },
-  "waypoints": [0, 1],
-  "rally": [95, 104],
+  "waypoints": [
+    0,
+    1
+  ],
+  "rally": [
+    95,
+    104
+  ],
   "side": 0,
   "unitCount": 0,
   "startingCredits": 10000,

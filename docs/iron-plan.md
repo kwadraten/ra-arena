@@ -39,8 +39,8 @@ bots/iron/
   tac/init.lua      角色化单位战术（克制打分、碾压引导、炮兵/维修/工程师）
 ```
 
-打包：`python tools/pack-bot.py bots/iron --out bots/iron-packed.lua`
-迭代：`pwsh tools/iter-iron.ps1 -Config examples/iron-quick.json -Out runs/xxx`（串行打包+对局+指标输出）
+运行：直接以目录式 bot `bots/iron` 加载（配置写法 `{"kind": "lua", "path": "../bots/iron"}`，命令行 `--bot bots/iron`）
+迭代：`pwsh tools/iter-iron.ps1 -Config examples/iron-quick.json -Out runs/xxx`（运行对局+指标输出）
 批量：`python tools/arena-matrix.py --config X --runs N --out-root runs/matrix-N`
 
 ## 里程碑

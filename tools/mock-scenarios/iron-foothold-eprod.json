@@ -5,7 +5,7 @@
       "frame": 3000,
       "rally": [69, 68],
       "maxOrdersPerStep": 8,
-      "economy": { "credits": 1600, "powerOutput": 400, "powerDrain": 120 },
+      "economy": { "credits": 2600, "powerOutput": 400, "powerDrain": 120 },
       "buildings": [
         { "id": "yard", "type": "GACNST", "category": "building", "x": 55, "y": 80 },
         { "id": "pow", "type": "GAPOWR", "category": "building", "x": 53, "y": 80 },

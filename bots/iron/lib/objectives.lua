@@ -209,7 +209,7 @@ function M.scouts(s,mem,fam,api)
             -- the patrol stalls at its edge; when the building dies the
             -- memory clears and the picket ends by itself.
             local ux,uy=U.direction(mem.home.x-rax.x,mem.home.y-rax.y)
-            h.scoutGoal={x=rax.x+ux*5,y=rax.y+uy*5}
+            h.scoutGoal={x=rax.x+ux*2.5,y=rax.y+uy*2.5}
             h.legStart,h.scoutFrame=s.frame,s.frame
         elseif not h.scoutGoal then
             local length=i==2 and math.min(44,U.between(mem.home,s.rally)*1.6+8) or i==3 and -12 or 12

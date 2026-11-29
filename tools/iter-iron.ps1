@@ -1,8 +1,7 @@
-# Pack the multi-file iron bot and run one headless match, then print the
-# result row essentials. Serializes pack-then-run so the match snapshot
-# always uses the fresh bundle.
+# Run one headless match using the multi-file iron directory bot, then print
+# the result row essentials.
 #
-# Usage: pwsh tools/iter-iron.ps1 [-Config examples/iron-quick.json] [-Out runs/iron-quick-qN] [-Round 1]
+# Usage: pwsh tools/iter-iron.ps1 [-Config examples/iron-quick.json] [-Out runs/iron-quick-auto] [-Round 1]
 param(
     [string]$Config = "examples/iron-quick.json",
     [string]$Out = "runs/iron-quick-auto",
@@ -11,9 +10,6 @@ param(
 )
 $ErrorActionPreference = "Stop"
 Set-Location (Split-Path $PSScriptRoot -Parent)
-
-python tools/pack-bot.py bots/iron --out bots/iron-packed.lua
-if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 $engineArgs = @()
 if ($Engine -ne "") { $engineArgs = @("--engine", $Engine) }

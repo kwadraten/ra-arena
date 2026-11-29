@@ -11,7 +11,7 @@
        {"id":"board","unit":"e","target":"v","kind":"board"},
        {"id":"walk","unit":"e","target":"oil","kind":"capture"},
        {"id":"car-move","unit":"v","kind":"move","x":56,"y":50}],
-     "expect":["walk"]},
+     "expect":["walk","car-move"]},
     {"frame":2100,
      "comment":"same step layout but a far objective: the car genuinely saves time, so boarding is correct",
      "neutralBuildings":[{"id":"oil2","category":"building","type":"CAOILD","x":90,"y":50}],

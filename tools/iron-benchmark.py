@@ -5,6 +5,7 @@ python tools/iron-benchmark.py runs/iron-eval --cases dune b2 ice soviet pressur
 import argparse
 import hashlib
 import json
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -34,7 +35,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
     parser.add_argument('--cases', nargs='+', choices=CASES, default=['dune','b2','ice','soviet','holdout','pressure'])
-    parser.add_argument('--iron', type=Path, help='use an existing packed Iron snapshot (e.g. a baseline)')
+    parser.add_argument('--iron', type=Path, help='use an existing Iron directory or single-file snapshot (default: bots/iron)')
     parser.add_argument('--runner', type=Path, help='already-built RaArena executable or RaArena.dll')
     parser.add_argument('--lua-worker', choices=('auto','aot','jit'), help='Lua worker for every round')
     parser.add_argument('--trace', choices=('own','none'), help='trace retention (replays and results are always saved)')
@@ -49,21 +50,30 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     rows = []
     # Snapshot once: later source edits cannot mix different bots in one suite.
-    iron = out / 'iron.lua'
-    if args.iron:
-        iron.write_bytes(args.iron.read_bytes())
+    src_iron = args.iron.resolve() if args.iron else (ROOT / 'bots' / 'iron')
+    if src_iron.is_dir():
+        iron = out / 'iron'
+        shutil.copytree(src_iron, iron)
+        iron_spec = {'kind': 'lua', 'path': str(iron)}
+        h = hashlib.sha256()
+        for f in sorted(p for p in iron.rglob('*') if p.is_file()):
+            rel = f.relative_to(iron).as_posix().encode('utf-8')
+            h.update(rel + b'\0' + f.read_bytes() + b'\0')
+        digest = h.hexdigest()
     else:
-        subprocess.run([sys.executable, 'tools/pack-bot.py', 'bots/iron', '--out', str(iron)], cwd=ROOT, check=True)
+        iron = out / 'iron.lua'
+        iron.write_bytes(src_iron.read_bytes())
+        iron_spec = str(iron)
+        digest = hashlib.sha256(iron.read_bytes()).hexdigest()
     runner = [str(args.runner.resolve())] if args.runner else ['dotnet', 'run', '--project', 'dotnet/Arena', '-c', 'Release', '--no-build', '--']
     if args.runner and args.runner.suffix.lower()=='.dll':
         runner.insert(0,'dotnet')
-    digest = hashlib.sha256(iron.read_bytes()).hexdigest()
     for name in args.cases:
         map_name, side, ai, seed = CASES[name]
         cfg = dict(rules='full', side=side, scenarioSeed=seed, repeats=2 if ai is not None else 1,
                    startingCredits=10000, unitCount=0, maxGameMinutes=args.max_game_minutes, botMs=600,
                    superweapons=False, intervalFrames=4 if map_name == 'PCOFDUNE.MAP' else 16,
-                   bots={'iron': str(iron)})
+                   bots={'iron': iron_spec})
         if map_name == 'XMP02T2.MAP':
             cfg.update(veraMap=map_name, rally=[95,104], waypoints=[0,1])
         elif map_name == 'ISLEOFOADES.MAP':

@@ -82,9 +82,8 @@ python tools/mock-lua.py bots/iron-packed.lua tools/mock-scenarios/iron-objectiv
 从仓库根目录运行，需要已 staging 的正版素材、Release 版 VERA 主机及 Arena。输出目录必须不存在。
 
 ```powershell
-python tools/pack-bot.py bots/iron --out bots/iron-packed.lua
-python tools/mock-lua.py bots/iron-packed.lua tools/mock-scenarios/iron-capture.json
-python tools/mock-lua.py bots/iron-packed.lua tools/mock-scenarios/iron-deploy.json
+python tools/mock-lua.py bots/iron tools/mock-scenarios/iron-capture.json
+python tools/mock-lua.py bots/iron tools/mock-scenarios/iron-deploy.json
 dotnet build dotnet/Arena -c Release
 python tools/iron-benchmark.py runs/iron-review --cases dune soviet b2 ice pressure holdout
 # 有 runtime/maps/YiKuaiDi.yrm 时也可指定 --cases plot

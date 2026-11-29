@@ -22,7 +22,7 @@
 
 运行单个场景：`python tools/mock-lua.py bots/iron tools/mock-scenarios/iron-relative-lead.json --worker-exe runtime/lua-workers/win-x64/LuaBotWorker.exe`。原版经济基线见[原局复盘](iron-native-economy.md)；在两份本席 trace 间使用 `tools/iron-economy-compare.py` 比较相同帧窗内的实际交付。
 
-当前策略需要单文件压缩：`python tools/pack-bot.py bots/iron --rename-locals --out bots/iron-packed.lua`。保留目录版作可读源码；验收时用 AOT 对目录与单文件执行同一批断言，不拿压缩字节数当作等价证明。
+Iron 现已直接以目录式 bot（`bots/iron`，配置写成 `{"kind": "lua", "path": "../bots/iron"}`，命令行直接传 `--bot bots/iron`）运行，不再受单文件 128 KiB 打包上限约束；`bots/iron-packed.lua` 仅作为旧版单文件归档快照保留。
 
 原版长局还发现一次性能失败：`runs/iron-strategy-dune-v1/pinned-match` 在 f18499 因单次指令预算耗尽而弃权（23 个己方单位、35 个敌方接触、1638 个动作候选），不是战场失利。改为在拥挤帧轮转逐单位战术评分，仍每次更新经济、敌情和全局计划。f17300–18499 的 59 份原始观测已重放通过；这不代替整局复测。
 

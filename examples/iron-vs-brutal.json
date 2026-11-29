@@ -1,14 +1,25 @@
 {
   "rules": "full",
   "veraMap": "PCOFDUNE.MAP",
-  "bots": { "iron": "../bots/iron-packed.lua" },
+  "bots": {
+    "iron": {
+      "kind": "lua",
+      "path": "../bots/iron"
+    }
+  },
   "side": 2,
   "nativeAiSide": 3,
   "unitCount": 0,
   "startingCredits": 10000,
   "superweapons": false,
-  "waypoints": [0, 1],
-  "rally": [69, 68],
+  "waypoints": [
+    0,
+    1
+  ],
+  "rally": [
+    69,
+    68
+  ],
   "seed": 61077,
   "scenarioSeed": 498121141,
   "repeats": 2,

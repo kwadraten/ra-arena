@@ -180,7 +180,7 @@ function N.prepare(s,mem,plan)
     -- surface strikers. Aircraft round out a search, they are not the navy.
     local order
     if bombard and not proof then
-        order=(n.shoreDist or 20)>9 and {'DRED','CARRIER','DEST','BSUB','SUB'} or {'DEST','DRED','CARRIER','BSUB','SUB'}
+        order=(n.shoreDist or 20)>8 and {'DRED','CARRIER','DEST','BSUB','SUB'} or {'DEST','DRED','CARRIER','BSUB','SUB'}
     else
         order={'DEST','SUB','BSUB','DRED','CARRIER'}
     end
@@ -270,7 +270,7 @@ function N.intent(s,u,group)
             end
         end
     end
-    if not job.quiet and not job.live then return false end
+    if not job.quiet and not job.live then return not air end
     if best and s.frame-h.sent>=24 and (not h.dst or U.between(u,h.dst)<2 or s.frame-h.sent>96) then
         if not goal then n.visited[sector(u)]=s.frame end
         return true,best,94

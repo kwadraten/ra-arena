@@ -888,7 +888,7 @@ function macro.plan(s, api, mem, fam)
     if have('CAOILD')>=1 and fam.baseDefense and cash>=650 then
         local score
         for _,site in pairs(mem.sites) do
-            if site.owner=='own' then
+            if site.owner=='own' and frontline.enemyProductionAt(mem,site.x,site.y,24)==0 then
                 local covered=false
                 for _,b in ipairs(s.buildings) do
                     local binfo=K.bldgs[b.type]

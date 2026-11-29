@@ -1,10 +1,30 @@
 {
   "rules": "full",
-  "bots": {"iron":"../bots/iron-packed.lua"},
-  "side": 2, "nativeAiSide": 3, "unitCount": 0,
-  "startingCredits": 10000, "superweapons": false,
-  "waypoints": [0,1], "rally": [69,68],
-  "seed": 61077, "scenarioSeed": 498121141, "repeats": 1,
-  "intervalFrames": 16, "gameSpeed": 1, "botMs": 600,
-  "loadSeconds": 60, "maxGameMinutes": 15
+  "bots": {
+    "iron": {
+      "kind": "lua",
+      "path": "../bots/iron"
+    }
+  },
+  "side": 2,
+  "nativeAiSide": 3,
+  "unitCount": 0,
+  "startingCredits": 10000,
+  "superweapons": false,
+  "waypoints": [
+    0,
+    1
+  ],
+  "rally": [
+    69,
+    68
+  ],
+  "seed": 61077,
+  "scenarioSeed": 498121141,
+  "repeats": 1,
+  "intervalFrames": 16,
+  "gameSpeed": 1,
+  "botMs": 600,
+  "loadSeconds": 60,
+  "maxGameMinutes": 15
 }

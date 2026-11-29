@@ -244,7 +244,7 @@ function S.prepare(s, mem, plan, fam)
     -- ---- decay inflight reservations ------------------------------------
     -- Damage already committed ages out after the round-trip window.
     for key, inf in pairs(st.inflight) do
-        if s.frame > inf.until then st.inflight[key] = nil end
+        if s.frame > inf.untilFrame then st.inflight[key] = nil end
     end
 
     -- ---- candidate targets ----------------------------------------------
@@ -348,7 +348,7 @@ function S.prepare(s, mem, plan, fam)
                         st.assign[u.id] = { tgt = c.e.id, pos = c.pos, poskey = c.poskey, frame = s.frame }
                         used[u.id] = true
                     end
-                    st.inflight[c.poskey] = { dmg = dmg, until = s.frame + cooldownFor(U.between(origin, c.pos)) + 120 }
+                    st.inflight[c.poskey] = { dmg = dmg, untilFrame = s.frame + cooldownFor(U.between(origin, c.pos)) + 120 }
                 end
             end
         end

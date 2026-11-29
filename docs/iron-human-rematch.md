@@ -60,7 +60,7 @@ the examples use `runs/human-iron-rematch-01`.
    ```powershell
    $arena = 'dotnet/Arena/bin/Release/net8.0/RaArena.dll'
    dotnet $arena online --game-dir runtime/hvi-iron-rematch `
-       --bot bots/iron-packed.lua --lua-worker aot `
+       --bot bots/iron --lua-worker aot `
        --interval-frames 16 --session-seconds 3600 --wait-seconds 90 `
        --launch --trace own --out runs/human-iron-rematch-01
    ```
