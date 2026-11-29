@@ -55,6 +55,10 @@ pub struct MatchConfig {
     pub allow_set_archive: bool,
     #[serde(default)]
     pub allow_paid_superweapons: bool,
+    /// Negotiated launch option: send terrain as `t`/`r` diffs against the
+    /// previous view of the same seat instead of the full visible set.
+    #[serde(default)]
+    pub terrain_delta: bool,
     #[serde(default = "tick_ms")]
     pub tick_ms: u32,
     #[serde(default = "interval_frames")]

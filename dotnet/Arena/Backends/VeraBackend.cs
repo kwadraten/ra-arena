@@ -18,6 +18,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     public string TraceMap => Path.GetFileName(map);
     public string EffectiveTiming(string requested) => requested;
     private bool _multiSeat;
+    private bool _terrainDelta;
 
     internal static string RequireHost(string? overridePath, string root)
     {
@@ -88,6 +89,10 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         manifest["hostVersion"] = hostVersion;
         _orderReceipts = hostVersion?.Contains("order-receipts", StringComparison.Ordinal) == true;
         _multiSeat = hostVersion?.Contains("multi-seat", StringComparison.Ordinal) == true;
+        // Diff terrain against each seat's previous view; older hosts reject the key.
+        _terrainDelta = hostVersion?.Contains("terrain-delta", StringComparison.Ordinal) == true &&
+            Environment.GetEnvironmentVariable("RA_ARENA_NO_TERRAIN_DELTA") != "1";
+        manifest["terrainDelta"] = _terrainDelta;
         if (cfg.Multi && !_multiSeat && testHost is null)
             throw new ArgumentException("This VERA host predates multi-seat matches; rebuild ra-arena-vera (cargo build --release --locked -p ra-arena-vera)");
         manifest["viewerVersion"] = viewer is not null ? await VersionAsync(viewer, ct) : null;
@@ -151,6 +156,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             doc["mcvRedeploy"] = redeploy;
         if (cfg.FogOfWar is { } fog)
             doc["fogOfWar"] = fog;
+        if (_terrainDelta)
+            doc["terrainDelta"] = true;
         Assets.WriteJson(config, doc);
         ProcessStartInfo info = StartInfo(host, "run", "--config", config, "--ra2-dir", game,
             "--replay-out", replay, "--controller", "stdio");
@@ -179,7 +186,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             try
             {
                 var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, limits.MaxFrames,
-                    round.BotSeats(cfg), round.NativeSeats(cfg), bots, metrics, timing, receipts, () =>
+                    round.BotSeats(cfg), round.NativeSeats(cfg), bots, metrics, timing, receipts, _terrainDelta, () =>
                 {
                     if (live is not null) spectator = LaunchViewer(live, output);
                 }, wall.Token);
@@ -256,9 +263,11 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     }
 
     private static async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg,
-        int maxFrames, int seats, int nativeSeats, RoundBots bots, RoundMetrics metrics, string timing, bool receipts, Action ready, CancellationToken ct)
+        int maxFrames, int seats, int nativeSeats, RoundBots bots, RoundMetrics metrics, string timing, bool receipts,
+        bool terrainDelta, Action ready, CancellationToken ct)
     {
         var lines = new WireReader(stdout);
+        var mirrors = terrainDelta ? Enumerable.Range(0, seats).Select(_ => new TerrainMirror()).ToArray() : null;
         var profile = bots.Profile;
         var end = new Phase?[seats];
         var errors = new string?[seats];
@@ -303,7 +312,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     throw new InvalidDataException("Unexpected VERA seat or message");
                 var snapshot = await lines.ViewAsync(readTimeout.Token);
                 long parseStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
-                view = NativeView.ParseVera(snapshot.Span);
+                view = NativeView.ParseVera(snapshot.Span, mirrors?[seat]);
                 if (profile is not null)
                 {
                     profile.ParseMs += PipelineProfile.Elapsed(parseStarted);

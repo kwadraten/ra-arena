@@ -3,6 +3,10 @@ use std::{
     fmt::{self, Write},
 };
 
+/// Terrain a controller already holds for one seat: cell -> land type, as of
+/// the last delivered view. Ordered so removal rows come out deterministically.
+pub type TerrainMemory = BTreeMap<Cell, u8>;
+
 use vera20k_core::sim::production::{self, ProductionCategory};
 
 use crate::{
@@ -94,6 +98,9 @@ pub struct View<'a> {
     pub contacts: HashSet<u64>,
     capabilities: HashSet<(u64, Kind)>,
     superweapons: HashSet<String>,
+    /// A delta view did not fit the byte cap; the controller's terrain copy
+    /// would diverge, so the host must stop instead of sending it.
+    pub overflow: bool,
 }
 
 impl View<'_> {
@@ -119,15 +126,22 @@ struct Projection<'a> {
     writer: Writer,
     view: View<'a>,
     terrain: HashSet<Cell>,
+    /// Visible cells selected for this view, in first-touch order. Rows are
+    /// written once the projection is complete (whole set or delta).
+    cells: Vec<(Cell, u8)>,
     neutral: Vec<u64>,
 }
 
 impl<'a> Projection<'a> {
+    fn terrain_full(&self) -> bool {
+        self.cells.len() >= CAPS[Budget::Terrain as usize]
+    }
+
     fn terrain(&mut self, cell @ (x, y): Cell) -> bool {
         if self.terrain.contains(&cell) {
             return true;
         }
-        if self.writer.full(Budget::Terrain) || !self.checks.visible_cell(cell) {
+        if self.terrain_full() || !self.checks.visible_cell(cell) {
             return false;
         }
         let Some(ground) = self
@@ -139,13 +153,10 @@ impl<'a> Projection<'a> {
             return false;
         };
         let land = ground.land_type;
-        if land > 11
-            || !self
-                .writer
-                .append(&[Budget::Terrain], format_args!("t\t{x}\t{y}\t{land}\n"))
-        {
+        if land > 11 {
             return false;
         }
+        self.cells.push((cell, land));
         self.terrain.insert(cell);
         true
     }
@@ -610,6 +621,29 @@ pub fn observe<'a>(checks: &'a Checks<'a>, ack: u64) -> View<'a> {
 }
 
 pub fn observe_with<'a>(checks: &'a Checks<'a>, ack: u64, ext: Extensions) -> View<'a> {
+    project(checks, ack, ext, None)
+}
+
+/// Like [`observe_with`], but terrain is a diff against `memory`: `t` rows
+/// for cells that became visible or changed land type, `r x y` rows for cells
+/// that left the visible set. `memory` is updated to the visible set this view
+/// describes. Contacts and offers are unaffected: they still require their
+/// cell in the current visible set.
+pub fn observe_delta<'a>(
+    checks: &'a Checks<'a>,
+    ack: u64,
+    ext: Extensions,
+    memory: &mut TerrainMemory,
+) -> View<'a> {
+    project(checks, ack, ext, Some(memory))
+}
+
+fn project<'a>(
+    checks: &'a Checks<'a>,
+    ack: u64,
+    ext: Extensions,
+    memory: Option<&mut TerrainMemory>,
+) -> View<'a> {
     let (sim, rules) = (checks.sim, checks.rules);
     let owner = sim.resolve(checks.owner);
     let credits = production::credits_for_owner(sim, owner);
@@ -625,8 +659,10 @@ pub fn observe_with<'a>(checks: &'a Checks<'a>, ack: u64, ext: Extensions) -> Vi
             contacts: HashSet::new(),
             capabilities: HashSet::new(),
             superweapons: HashSet::new(),
+            overflow: false,
         },
         terrain: HashSet::new(),
+        cells: Vec::new(),
         neutral: Vec::new(),
     };
     p.writer
@@ -648,14 +684,52 @@ pub fn observe_with<'a>(checks: &'a Checks<'a>, ack: u64, ext: Extensions) -> Vi
     p.unit_actions();
     if let Some(grid) = sim.resolved_terrain() {
         for c in grid.iter() {
-            if p.writer.full(Budget::Terrain) {
+            if p.terrain_full() {
                 break;
             }
             p.terrain((c.rx, c.ry));
         }
     }
+    let cells = std::mem::take(&mut p.cells);
+    p.view.overflow = !match memory {
+        Some(memory) => write_terrain_delta(&mut p.writer, memory, cells),
+        None => write_terrain(&mut p.writer, cells),
+    };
     p.view.tsv = p.writer.bytes;
     p.view
+}
+
+/// The whole visible set as `t` rows in (y, x) order, the order a controller
+/// rebuilds from deltas, so full and delta views present identical terrain.
+/// False if a row overflowed: contact and offer rows already rely on these cells.
+fn write_terrain(writer: &mut Writer, mut cells: Vec<(Cell, u8)>) -> bool {
+    cells.sort_unstable_by_key(|&((x, y), _)| (y, x));
+    cells
+        .iter()
+        .all(|&((x, y), land)| writer.append(&[], format_args!("t\t{x}\t{y}\t{land}\n")))
+}
+
+/// Append `t` rows for new or changed cells and `r` rows for cells no longer
+/// visible, then make `memory` the new visible set. False if a row overflowed.
+fn write_terrain_delta(
+    writer: &mut Writer,
+    memory: &mut TerrainMemory,
+    cells: Vec<(Cell, u8)>,
+) -> bool {
+    let mut ok = true;
+    let visible: TerrainMemory = cells.into_iter().collect();
+    for (&(x, y), &land) in &visible {
+        if memory.get(&(x, y)) != Some(&land) {
+            ok &= writer.append(&[], format_args!("t\t{x}\t{y}\t{land}\n"));
+        }
+    }
+    for &(x, y) in memory.keys() {
+        if !visible.contains_key(&(x, y)) {
+            ok &= writer.append(&[], format_args!("r\t{x}\t{y}\n"));
+        }
+    }
+    *memory = visible;
+    ok
 }
 
 pub fn terminal(frame: u64, phase: &str, ack: u64) -> String {
@@ -738,6 +812,29 @@ mod tests {
             assert!(!w.append(&[budget], format_args!("b\n")));
             assert_eq!(w.bytes.len(), before);
         }
+    }
+
+    #[test]
+    fn terrain_delta_sends_changes_and_removals_only() {
+        let rows = |memory: &mut TerrainMemory, cells: &[(Cell, u8)]| {
+            let mut w = Writer::new(0, "playing", 0);
+            let head = w.bytes.len();
+            assert!(write_terrain_delta(&mut w, memory, cells.to_vec()));
+            w.bytes[head..].to_owned()
+        };
+        let mut memory = TerrainMemory::new();
+        assert_eq!(
+            rows(&mut memory, &[((2, 1), 0), ((1, 1), 5)]),
+            "t\t1\t1\t5\nt\t2\t1\t0\n"
+        );
+        assert_eq!(rows(&mut memory, &[((1, 1), 5), ((2, 1), 0)]), "");
+        assert_eq!(
+            rows(&mut memory, &[((1, 1), 0), ((3, 3), 2)]),
+            "t\t1\t1\t0\nt\t3\t3\t2\nr\t2\t1\n"
+        );
+        assert_eq!(memory, TerrainMemory::from([((1, 1), 0), ((3, 3), 2)]));
+        assert_eq!(rows(&mut memory, &[]), "r\t1\t1\nr\t3\t3\n");
+        assert!(memory.is_empty());
     }
 
     #[test]

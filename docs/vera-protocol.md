@@ -87,13 +87,16 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 | `u id x y` | 可接单的本方移动对象；同一 ID 一定有相应 `o` |
 | `o id x y category type hp maxHp [repair]` | 本方对象，精确正整数 HP 和满 HP；仅载有己方工程师的 IFV 带 `repair` 后缀 |
 | `p credits powerOutput powerDrain` | 三个有符号 int32；本席资金、发电及用电 |
-| `t x y kind` | 本席当前可见且处于可玩区域的地格，`kind` 为引擎地形枚举 0–11 |
+| `t x y kind` | 本席当前可见且处于可玩区域的地格，`kind` 为引擎地形枚举 0–11；按 (y, x) 升序输出 |
+| `r x y` | 仅 `terrainDelta`：该格离开本席可见集合 |
 | `q category type progress state queued` | 生产队列，每类别/型号一行；`state` 为 `building`、`paused`、`ready`、`queued`。进度 0–54 按比例截断为 0–100，`ready` 为 100，队尾为 0；`queued` 为额外件数，最多报告 8192 |
 | `e id x y category type health` | 敌方可辨认对象，`health` 以 5% 向下取整；锚格必有 `t` 证明 |
 | `n id x y building type health` | 当前可见的中立可占领建筑（不含修桥小屋），血量与锚格同 `e` |
 | `a kind subject arg1 arg2 [type category]` | 每条动作仅引用本席输出的对象；详见下表 |
 | `c actor kind[,kind…]` | 每个本方对象至多一行；按种类授权参数化请求，不枚举对象／格子组合 |
 | `w type cell\|none` | 可用超武规则 ID 及目标形式，每席最多 128 项。该类型不引用实体 |
+
+**地形增量（`terrainDelta`）。** `--version` 含 `terrain-delta` 的主机接受配置键 `terrainDelta: true`。此时每席的 `playing` 视图只发送与该席上一视图相比新进入或地形种类改变的 `t` 行，以及离开可见集合的 `r` 行；首个视图即完整集合。控制器维护每席的地形副本，按行应用后得到与非增量视图逐行相同的完整 `t` 集合（同样按 (y, x) 排序），`e`/`n` 锚格及动作引用照旧对照这个完整集合校验。同一视图内同一格只出现一次；`r` 一个副本里没有的格属协议错误。终局视图不改变副本。增量行若会超出 500,000 字节上限，主机中止对局而不是发出残缺视图。Arena 在主机声明该能力时自动启用，设环境变量 `RA_ARENA_NO_TERRAIN_DELTA=1` 可关闭（用于对照测试）。
 
 对象 `category`：`building` / `infantry` / `vehicle` / `aircraft` / `naval`。生产类别另有 `defense`。无旧桥 `s` 行；无数字 RTTI 或类型下标。.NET 区分 `VR1`/`v 5` 和兼容后端的 `YR1`，只向 Lua 传投影后的敌我别名和量化本方血条。
 

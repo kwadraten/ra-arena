@@ -361,6 +361,22 @@ internal static class SelfTest
                 view.Actions.Single(a => a.Kind == "attack").Target == "e1" && view.Units[0].Health == 100 &&
                 view.Actions.Single(a => a.Kind == "place").X == 10, "VR1 v5 projects the same Lua SDK");
         Require(Parse("VR1\t4\tdraw\t0\nv\t5\n") is { Phase: Phase.Draw, SdkVersion: 5 }, "VERA terminal version");
+        var mirror = new TerrainMirror();
+        string head = "VR1\t0\tplaying\t0\nv\t6\n";
+        var full = NativeView.ParseVera(head + "t\t11\t10\t0\nt\t3\t2\t5\n", mirror);
+        var kept = NativeView.ParseVera(head + "e\t23\t11\t10\tvehicle\tMTNK\t75\n", mirror);
+        var moved = NativeView.ParseVera(head + "t\t3\t2\t0\nr\t11\t10\n", mirror);
+        Require(NativeView.ParseVera("VR1\t9\twin\t0\nv\t6\n", mirror) is { Phase: Phase.Win, Terrain: [] },
+            "terminal view under terrain delta carries no rebuilt terrain");
+        Require(full.Terrain.Select(t => (t.X, t.Y, t.Kind)).SequenceEqual([(3, 2, 5), (11, 10, 0)]) &&
+                kept.Terrain.Length == 2 && kept.Enemies.Single().Id == 23 &&
+                moved.Terrain is [{ X: 3, Y: 2, Kind: 0 }], "terrain delta rebuilds the visible set and keeps contact proofs");
+        foreach (string bad in new[] { "r\t50\t50\n", "t\t1\t1\t0\nt\t1\t1\t0\n", "t\t1\t1\t0\nr\t1\t1\n", "t\t1\t1\n" })
+        {
+            try { NativeView.ParseVera(head + bad, new TerrainMirror()); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException("Terrain delta accepted an invalid row: " + bad);
+        }
         Reject("ZR1\t0\tplaying\t0\nv\t5\n");
         Reject("YR1\t0\tplaying\t0\nv\t5\n");
         Reject(header.Replace("v\t5", "v\t4"));

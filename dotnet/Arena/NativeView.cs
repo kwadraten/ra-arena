@@ -24,6 +24,33 @@ internal sealed record BotView(int Tick, int Frame, int[] Rally, BotUnit[] Units
                                 BotAction[] Actions, Production[] Production, BotUnit[] NeutralBuildings,
                                 int MaxOrdersPerStep = 1, BotSuperWeapon[]? Superweapons = null);
 
+/// A controller's copy of one seat's visible terrain for VERA `terrainDelta`
+/// views: `t` rows add or change a cell, `r` rows remove one. The parser
+/// applies a view's rows, then treats the mirror as that view's full terrain,
+/// so visibility proofs are unchanged.
+internal sealed class TerrainMirror
+{
+    private readonly SortedDictionary<(int Y, int X), TerrainCell> _cells = new();
+    private readonly HashSet<(int, int)> _touched = new();
+
+    internal void Begin() => _touched.Clear();
+
+    internal void Set(TerrainCell cell)
+    {
+        if (!_touched.Add((cell.Y, cell.X))) throw new InvalidDataException("Duplicate terrain cell");
+        _cells[(cell.Y, cell.X)] = cell;
+    }
+
+    internal void Remove(int x, int y)
+    {
+        if (!_touched.Add((y, x)) || !_cells.Remove((y, x)))
+            throw new InvalidDataException("VERA terrain delta removes an unknown cell");
+    }
+
+    /// Terrain in (y, x) order, the order the host writes full views.
+    internal Dictionary<(int, int), TerrainCell> Cells() => _cells.Values.ToDictionary(c => (c.X, c.Y));
+}
+
 // A newly visible object gets a fresh alias after it disappears. Bot memory
 // may keep its last public observation but cannot track anything in the fog.
 internal sealed class EnemyAliases
@@ -88,17 +115,17 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         return ParseText(Encoding.ASCII.GetString(bytes), requireVera);
     }
 
-    internal static NativeView ParseVera(ReadOnlySpan<char> text)
+    internal static NativeView ParseVera(ReadOnlySpan<char> text, TerrainMirror? mirror = null)
     {
         if (text.Length is < 1 or > FileCap || text[^1] != '\n')
             throw new InvalidDataException("Native snapshot must be a bounded ASCII TSV file");
         foreach (char c in text)
             if (c < ' ' && c is not ('\t' or '\n') || c > '~')
                 throw new InvalidDataException("VERA snapshots require ASCII and LF");
-        return ParseText(text.ToString(), requireVera: true);
+        return ParseText(text.ToString(), requireVera: true, mirror);
     }
 
-    private static NativeView ParseText(string text, bool? requireVera)
+    private static NativeView ParseText(string text, bool? requireVera, TerrainMirror? mirror = null)
     {
         string[] rows = text.Split('\n');
         string[] head = Fields(rows[0]);
@@ -137,6 +164,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         var uniqueOrders = new HashSet<NativeOrder>();
         Economy? economy = null;
         SkirmishProof? skirmish = null;
+        mirror?.Begin();
         foreach (string row in rows[(strict ? 2 : 1)..^1])
         {
             if (phase != Phase.Playing)
@@ -168,10 +196,14 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 case ["t", var x, var y, var kind]:
                 {
                     var cell = new TerrainCell(Natural(x, 511), Natural(y, 511), Natural(kind, 11));
-                    if (!land.TryAdd((cell.X, cell.Y), cell))
+                    if (mirror is not null) mirror.Set(cell);
+                    else if (!land.TryAdd((cell.X, cell.Y), cell))
                         throw new InvalidDataException("Duplicate terrain cell");
                     break;
                 }
+                case ["r", var x, var y] when mirror is not null:
+                    mirror.Remove(Natural(x, 511), Natural(y, 511));
+                    break;
                 case ["v", "2" or "3" or "4"] when sdk == 0:
                     sdk = fields[1][0] - '0';
                     break;
@@ -229,6 +261,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     throw new InvalidDataException("Unknown or malformed native snapshot field");
             }
         }
+        // Terminal views carry no rows, so the mirror only stands in for playing views.
+        if (mirror is not null && phase == Phase.Playing) land = mirror.Cells();
         if (controllable.Count > 1024 || detailed.Count > 1024 || orders.Count > 4096 || land.Count > 4096
             || enemy.Count + neutral.Count > 512 || production.Count > 1024)
             throw new InvalidDataException("Native observation exceeds bounds");
