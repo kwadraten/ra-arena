@@ -59,49 +59,21 @@ local PLANES = {
 local PADS = { GAAIRC = true, AMRADR = true }          -- Dock list (retail)
 local PAD_CAPACITY = 4                                -- retail HelipadCount
 
--- Target max strength for kill accounting. Building armor vs ORCAAP is
--- uniformly 100%, so no per-armor adjustment is needed; health% scales.
-local TARGET_HP = {
-    -- powered defenses / key buildings
-    ATESLA = 600, TESLA = 600, GTGCAN = 900, NASAM = 900, NAFLAK = 900, YAGGUN = 810,
-    GAPOWR = 750, NAPOWR = 750, YAPOWR = 700, NANRCT = 1000,
-    GAWEAP = 1000, NAWEAP = 1000, YAWEAP = 1000,
-    GAREFN = 1000, NAREFN = 1000, YAREFN = 2000,
-    GACNST = 1000, NACNST = 1000, YACNST = 1000,
-    GAAIRC = 600, AMRADR = 600, NARADR = 1000, NAPSIS = 750,
-    GATECH = 500, NATECH = 500, YATECH = 500,
-    GAPILE = 500, NAHAND = 500, YABRCK = 500,
-    GADEPT = 1200, NADEPT = 1200, YADEPT = 1200,
-    GAOREP = 900, NAINDP = 1000, YAGRND = 900,
-    GAPILL = 400, NALASR = 400, GAGAP = 900, GAROBO = 600, NABNKR = 600,
-    CAOILD = 1000,
-    -- vehicles
-    TNKD = 400, TTNK = 300, MTNK = 300, HTNK = 400, LTNK = 300, APOC = 800,
-    MGTK = 200, SREF = 150, V3 = 150, TELE = 150, MIND = 600, BFRT = 600,
-    FV = 200, HTK = 180, YTNK = 210, DRON = 100, CAOS = 130,
-    CMIN = 1000, HARV = 1000, SMIN = 2000,
-    AMCV = 1000, SMCV = 1000, PCV = 1000,
-    -- aircraft parked on the ground count as light targets when offered
-    ORCA = 150, BEAG = 200, SHAD = 175, SCHP = 300, JUMPJET = 125, ZEP = 2000,
-}
+-- Target max strength comes from the single authoritative table K.maxHp.
+-- Building armor vs ORCAAP is uniformly 100%, so health% scales directly.
 
 -- AA threat = expected damage to ONE plane for a sortie that spends the
 -- approach, strafe and egress inside the weapon's footprint. Static sites
 -- get full exposure; mobile AA can usually only touch the target area.
 -- dmg*burst with the warhead's vs-light modifier already applied.
-local AA = {
-    NASAM  = { dmg = 75, rof = 55, range = 12, mobile = false },  -- RedEye2 75x1 SAMWH 100%
-    NAFLAK = { dmg = 80, rof = 40, range = 12, mobile = false },  -- FlakWeapon 40x2 FlakWH 100%
-    YAGGUN = { dmg = 50, rof = 16, range = 6,  mobile = false },  -- gattling 25x2 GattWH 50%
-    AEGIS  = { dmg = 100, rof = 15, range = 12, mobile = true },  -- Medusa 100 SAMWH 100%
-    FV     = { dmg = 35, rof = 50, range = 6,  mobile = true },   -- HoverMissile 25x2 HE 70%
-    HTK    = { dmg = 70, rof = 25, range = 10, mobile = true },   -- FlakTrackAAGun 35x2 FlakWH 100%
-    FLAKT  = { dmg = 16, rof = 25, range = 8,  mobile = true },   -- FlakGuyAAGun 20 FlakGuyWH 80%
-    GGI    = { dmg = 20, rof = 40, range = 8,  mobile = true },   -- MissileLauncher 40 GUARDWH (light discount)
-    YTNK   = { dmg = 25, rof = 16, range = 8,  mobile = true },   -- AAGattling 25x2 GattWH 50%
-    JUMPJET= { dmg = 15, rof = 30, range = 5,  mobile = true },   -- 20mm 25 SSA 60%
-    APOC   = { dmg = 35, rof = 80, range = 8,  mobile = true },   -- MammothTusk 50x2 HE 70%
-}
+local solver = require('lib.solver')
+local AA = {}
+for typ, st in pairs(solver.stats) do
+    local info = K.units[typ] or K.bldgs[typ]
+    if info and (st.dps.air or 0) > 0 then
+        AA[typ] = { dmg=st.dps.air*.55, range=info.range or 6, mobile=st.lane~='defense' }
+    end
+end
 
 local STRIKE_CAP = 4       -- pad size; bigger packages exceed dock capacity anyway
 local ASSIGN_TTL = 60      -- steps the wing coordinator's pick stays valid
@@ -122,36 +94,31 @@ end
 -- damage per plane. Enemy AA is sampled at 4 points along the route plus
 -- the target cell; remembered AA buildings add a second pass.
 local function expectedWear(s, mem, from, to)
-    local wear = 0
-    local samples = {}
-    for i = 0, 4 do
-        local t = i / 4
-        samples[#samples + 1] = { x = from.x + (to.x - from.x) * t, y = from.y + (to.y - from.y) * t }
-    end
-    local function add(px, py, spec)
-        -- exposure inside the footprint: ~2*range crossing a circle at
-        -- flight speed 14 (≈0.45 cell/frame effective) -> shots ≈ time/ROF.
-        -- Fixed per-sortie wear: one burst for mobiles touching the target
-        -- area only, ~2.5 bursts for static sites on the corridor.
-        local inside = spec.mobile and U.dist(px, py, to.x, to.y) <= spec.range + 4
-        local onroute = false
-        if not inside then
-            for _, p in ipairs(samples) do
-                if U.dist(px, py, p.x, p.y) <= spec.range then onroute = true break end
+    -- Construct one AA index per observation, not once per target.
+    if not s.sortieAA then
+        local aa, seen = {}, {}
+        for _, e in ipairs(s.contacts) do
+            local spec = AA[e.type]
+            if spec then
+                aa[#aa+1] = {x=e.x,y=e.y,spec=spec}
+                seen[U.cell(e.x,e.y)] = true
             end
         end
-        if inside or onroute then
-            local bursts = (spec.mobile and 1.2) or (onroute and 2.4 or 1.6)
-            wear = wear + spec.dmg * bursts
+        for key, e in pairs(mem.enemyBldgs) do
+            local spec = AA[e.type]
+            if spec and not spec.mobile and not seen[key] then aa[#aa+1]={x=e.x,y=e.y,spec=spec} end
         end
+        s.sortieAA = aa
     end
-    for _, e in ipairs(s.contacts) do
-        local spec = AA[e.type]
-        if spec then add(e.x, e.y, spec) end
-    end
-    for _, rec in pairs(mem.enemyBldgs) do
-        local spec = AA[rec.type]
-        if spec and not spec.mobile then add(rec.x, rec.y, spec) end
+    local wear = 0
+    local dx,dy = to.x-from.x,to.y-from.y
+    local len2 = math.max(1,dx*dx+dy*dy)
+    for _, e in ipairs(s.sortieAA) do
+        local spec = e.spec
+        local t = math.max(0,math.min(1,((e.x-from.x)*dx+(e.y-from.y)*dy)/len2))
+        local onroute = U.dist2(e.x,e.y,from.x+t*dx,from.y+t*dy) <= spec.range*spec.range
+        local inside = spec.mobile and U.dist2(e.x,e.y,to.x,to.y) <= (spec.range+4)^2
+        if inside or onroute then wear = wear + spec.dmg*(spec.mobile and 1.2 or 2.4) end
     end
     return wear
 end
@@ -231,19 +198,24 @@ function S.prepare(s, mem, plan, fam)
     s.wing = #wing
     if #wing == 0 and not fam then return end
 
-    -- Perimeter state: an enemy force near home demotes all offensive work.
-    local invaded = 0
-    if mem.home then
-        for _, e in ipairs(s.contacts) do
-            if e.category ~= 'building' and U.between(e, mem.home) < 18 then
-                invaded = invaded + 1
+    -- Perimeter state: use unified combat-only homeThreat count.
+    local invaded = s.homeThreat and s.homeThreat.rawCount or 0
+
+    -- ---- decay inflight reservations & confirm kills --------------------
+    -- Damage already committed ages out after the round-trip window.
+    -- If a struck target disappears from contacts (and remembered buildings
+    -- for structures) shortly after launch, credit a sortie kill.
+    for key, inf in pairs(st.inflight) do
+        if inf.tgt and not inf.counted and s.frame - (inf.at or 0) >= 24 and s.frame <= inf.untilFrame then
+            local alive = s.enemy[inf.tgt] ~= nil
+            if not alive and inf.isBldg then
+                alive = mem.enemyBldgs[key] ~= nil
+            end
+            if not alive then
+                st.kills = st.kills + 1
+                inf.counted = true
             end
         end
-    end
-
-    -- ---- decay inflight reservations ------------------------------------
-    -- Damage already committed ages out after the round-trip window.
-    for key, inf in pairs(st.inflight) do
         if s.frame > inf.untilFrame then st.inflight[key] = nil end
     end
 
@@ -262,12 +234,36 @@ function S.prepare(s, mem, plan, fam)
             end
         end
     end
+    -- ---- preserve valid pending assignments across steps ----------------
+    -- Pending assignments survive until issued by record() or invalidated,
+    -- so a strike package isn't wiped and re-reserved before orders fire.
+    local readySet = {}
+    for _, r in ipairs(ready) do readySet[r.id] = true end
+    local used = {}
+    local pendingDmg = {}
+    for id, asn in pairs(st.assign) do
+        local u = s.own[id]
+        local e = asn.tgt and s.enemy[asn.tgt]
+        local stillOffered = false
+        if u and e and readySet[id] and s.frame - asn.frame <= ASSIGN_TTL then
+            for _, a in ipairs(s.orders[id] or {}) do
+                if a.kind == 'attack' and a.target == asn.tgt then stillOffered = true break end
+            end
+        end
+        if stillOffered then
+            used[id] = true
+            pendingDmg[asn.poskey] = (pendingDmg[asn.poskey] or 0) + (asn.hit or PLANES[u.type].hit)
+        else
+            st.assign[id] = nil
+        end
+    end
+
     local origin = mem.home or s.rally
     local candidates = {}
     for _, e in ipairs(s.contacts) do
         local ids = offered[e.id]
         if ids and #ids > 0 then
-            local hp = TARGET_HP[e.type]
+            local hp = K.hp(e.type)
             local eff = 0
             if hp then
                 eff = hp * (e.health or 100) / 100
@@ -285,6 +281,7 @@ function S.prepare(s, mem, plan, fam)
             local poskey = U.cell(math.floor(e.x + 0.5), math.floor(e.y + 0.5))
             local reserved = st.inflight[poskey]
             if reserved then eff = eff - reserved.dmg end
+            if pendingDmg[poskey] then eff = eff - pendingDmg[poskey] end
             if eff > 0 then
                 local v = targetValue(e, s, mem) - U.between(pos, origin) * 0.15
                 if invaded >= 3 and mem.home and U.between(pos, mem.home) > 34 then
@@ -301,34 +298,35 @@ function S.prepare(s, mem, plan, fam)
     -- ---- risk + grouping + assignment ------------------------------------
     -- Greedy top-down: each candidate gets ceil(eff/hit) ready planes that
     -- carry a legal offer for it, up to STRIKE_CAP and AA attrition limits.
-    st.assign = {}
-    local used = {}
-    for _, c in ipairs(candidates) do
+    for ci, c in ipairs(candidates) do
+        if ci > 20 then break end
         -- planes legally offered this target and still unassigned
         local pool = {}
         for _, id in ipairs(c.ids) do
-            if not used[id] then
+            if not used[id] and readySet[id] then
                 local u = s.own[id]
                 local rec = st.planes[id]
-                local isReady = false
-                for _, r in ipairs(ready) do if r.id == id then isReady = true break end end
-                if u and rec and isReady then pool[#pool + 1] = u end
+                if u and rec then pool[#pool + 1] = u end
             end
         end
         if #pool > 0 then
             -- expected AA wear per plane on this sortie
-            local wear = expectedWear(s, mem, origin, c.pos)
             -- budget: how many planes does the kill need? mix hits greedily
             local need, dmg = 0, 0
             local sorted = {}
             for _, u in ipairs(pool) do sorted[#sorted + 1] = u end
             table.sort(sorted, function(a, b)
-                return PLANES[a.type].hit > PLANES[b.type].hit  -- beagles first: smallest overshoot
+                if PLANES[a.type].hit ~= PLANES[b.type].hit then
+                    return PLANES[a.type].hit > PLANES[b.type].hit  -- beagles first: smallest overshoot
+                end
+                return (a.health or 100) > (b.health or 100)       -- healthier airframes first
             end)
             for _, u in ipairs(sorted) do
                 if dmg < c.eff and need < STRIKE_CAP then
                     need = need + 1
-                    dmg = dmg + PLANES[u.type].hit * ((u.health or 100) / 100 + 0.5) -- wounded planes hit as hard; their hp is what is at risk
+                    -- One full ammo load is exact weapon damage; health affects
+                    -- survival budget, never weapon multiplier.
+                    dmg = dmg + PLANES[u.type].hit
                 end
             end
             local canKill = dmg >= c.eff and need > 0
@@ -338,17 +336,27 @@ function S.prepare(s, mem, plan, fam)
             -- target is worth bleeding (defenses/power/production)
             local worthwhile = canKill or (chip and c.v >= 55 and dmg >= c.eff * 0.6)
             if worthwhile then
+                local wear = expectedWear(s, mem, origin, c.pos)
+                local minHp = math.huge
+                for i = 1, need do
+                    local u = sorted[i]
+                    local uhp = PLANES[u.type].hp * ((u.health or 100) / 100)
+                    if uhp < minHp then minHp = uhp end
+                end
                 local spec = PLANES[sorted[1].type]
-                local hpBudget = spec.hp * 0.9   -- a pass expected to down an airframe is a suicide sortie
+                local hpBudget = minHp * 0.9   -- a pass expected to down the weakest airframe is a suicide sortie
                 local riskCost = wear / spec.hp * spec.cost * math.max(1, need)
                 local gain = c.v * 40
                 if wear < hpBudget and gain > riskCost * 1.2 then
                     for i = 1, need do
                         local u = sorted[i]
-                        st.assign[u.id] = { tgt = c.e.id, pos = c.pos, poskey = c.poskey, frame = s.frame }
+                        st.assign[u.id] = {
+                            tgt = c.e.id, pos = c.pos, poskey = c.poskey,
+                            frame = s.frame, hit = PLANES[u.type].hit,
+                            isBldg = c.e.category == 'building',
+                        }
                         used[u.id] = true
                     end
-                    st.inflight[c.poskey] = { dmg = dmg, untilFrame = s.frame + cooldownFor(U.between(origin, c.pos)) + 120 }
                 end
             end
         end
@@ -436,10 +444,30 @@ function S.record(s, a)
     if not rec then return end
     if a.kind == 'attack' then
         local tgt = s.enemy[a.target]
+        local asn = st.assign[a.unit]
         rec.lastStrike = s.frame
         local u = s.own[a.unit]
-        rec.dist = (u and tgt) and U.between(u, tgt) or 20
+        local dist = (u and tgt) and U.between(u, tgt) or 20
+        rec.dist = dist
         st.strikes = st.strikes + 1
+        -- Record inflight damage ONLY once the attack order actually passed arbitration.
+        local hit = (asn and asn.hit) or (PLANES[rec.type] and PLANES[rec.type].hit) or 150
+        local poskey = (asn and asn.poskey) or (tgt and U.cell(math.floor(tgt.x + 0.5), math.floor(tgt.y + 0.5)))
+        if poskey then
+            local cur = st.inflight[poskey]
+            local untilF = s.frame + cooldownFor(dist) + 120
+            if cur and s.frame <= cur.untilFrame then
+                cur.dmg = cur.dmg + hit
+                cur.untilFrame = math.max(cur.untilFrame, untilF)
+                cur.tgt = a.target
+                cur.at = s.frame
+            else
+                st.inflight[poskey] = {
+                    dmg = hit, untilFrame = untilF, tgt = a.target,
+                    at = s.frame, isBldg = (asn and asn.isBldg) or (tgt and tgt.category == 'building'),
+                }
+            end
+        end
         st.assign[a.unit] = nil
     end
 end

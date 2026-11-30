@@ -65,6 +65,7 @@ local function value(e)
 end
 local function targetFor(s,from,eng,walking)
     local best,score
+    local candidates={}
     local ban=s.mem.siteBan
     for _,e in pairs(s.liftTargets) do
         -- Withdrawal memory (squad layer): a site whose local enemy force
@@ -82,9 +83,16 @@ local function targetFor(s,from,eng,walking)
         local h=eng and s.mem.units[eng]
         local cellKey=U.cell(e.x,e.y)
         local skipped=h and h.skipTarget and h.skipTarget[cellKey] and s.frame<h.skipTarget[cellKey]
-        if not (ban and ban[bk] and s.frame<ban[bk]) and not cooldown and not skipped and (not claim or claim==eng) and (not owner or owner==eng) and (not walking or e.report or e.id and offer(s,eng,'capture',e.id) or h and h.site and h.site==e.site) then
+        if not (ban and ban[bk] and s.frame<ban[bk]) and not cooldown and not skipped and (not claim or claim==eng) and (not owner or owner==eng) and (not walking or walking=='plan' or e.report or e.id and offer(s,eng,'capture',e.id) or h and h.site and h.site==e.site) then
             local d=U.between(from,e)
             local n=value(e)-0.7*d
+            -- Secure income after the initial production-denial window.
+            -- The first rush retains its target; later recruits can claim
+            -- a nearby safe derrick instead of joining the same long march.
+            if e.type=='CAOILD' and (s.count.CAOILD or 0)==0 and s.frame>=1500
+                and #s.terrainRaw>=1200 and not next(s.mem.oreMap)
+                and s.mem.home and U.between(e,s.mem.home)<=12
+                and (not h or not h.target) then n=n+50 end
             if e.id and s.enemy[e.id] and (e.type=='CAOILD' or e.type=='CAAIRP') then n=n+14 end
             -- Early denial is worth more while the opponent still has just
             -- one production line. It does not override an unsafe approach.
@@ -93,10 +101,18 @@ local function targetFor(s,from,eng,walking)
             if h and h.target and h.captureSite==U.cell(e.x,e.y) then n=n+9+(d<13 and 18 or 0) end
             if walking and d<15 then n=n+1.4*(15-d) end
             if s.captureClaims and s.captureClaims[e.id] and s.captureClaims[e.id]~=eng then n=n-25 end
-            if (not score or n>score or (n==score and U.cell(e.x,e.y)<U.cell(best.x,best.y))) and not exposed(s,walking and from or e,e,false) then best,score=e,n end
+            candidates[#candidates+1]={e=e,score=n}
         end
     end
-    return best
+    table.sort(candidates,function(a,b)
+        if a.score~=b.score then return a.score>b.score end
+        return U.cell(a.e.x,a.e.y)<U.cell(b.e.x,b.e.y)
+    end)
+    -- Bound route checks independently of full-map contact count.
+    for i=1,math.min(s.frame<3600 and 20 or 8,#candidates) do
+        local e=candidates[i].e
+        if not exposed(s,walking and from or e,e,false) then return e end
+    end
 end
 
 function L.prepare(s,mem,fam)
@@ -145,6 +161,22 @@ function L.prepare(s,mem,fam)
     end
     local home=mem.home or s.yard or s.mcv
     if not home then return end
+    -- Suppression can reopen a capture corridor long after the opening rush.
+    -- Carry a position/target assessment only; the engineer will recheck its
+    -- current legal capture offer and guards when it actually leaves barracks.
+    local engineerCount=0
+    for _ in pairs(s.engineers) do engineerCount=engineerCount+1 end
+    if mem.multiFront and s.offered[fam.engineer] and engineerCount<2 then
+        for _, b in ipairs(s.buildings) do
+            if b.type == fam.barracks then
+                local target = targetFor(s,b,nil,'plan')
+                if target and U.between(b,target)<40 then
+                    s.safeCapture,s.captureBase=target,b
+                    break
+                end
+            end
+        end
+    end
     if s.frame<3600 then
         local prizes,production=0,false
         for _,e in pairs(s.liftTargets) do
@@ -166,7 +198,7 @@ function L.prepare(s,mem,fam)
         local factory=typ and not next(s.carriers)
         -- Plan the vehicle before an idle passenger exists: otherwise the
         -- first engineer can already be deep across the map when it rolls out.
-        local estimated=targetFor(s,home,nil)
+        local estimated=factory and targetFor(s,home,nil)
         if factory and estimated and U.between(home,estimated)>20 and s.cash.credits>=900 then s.wantLift=typ end
         for _,u in ipairs(s.units) do
             if s.engineers[u.id] then
@@ -270,7 +302,9 @@ function L.intent(u,s)
         if j.phase=='pickup' and (not j.boarded or s.frame-j.boarded>140) then
             a=offer(s,u.id,'board',j.car)
             if not a and U.between(u,s.own[j.car])>3 then a=drive(s,u,s.own[j.car]) end
-        elseif j.phase=='capture' and U.between(u,j.goal)<=7 and not exposed(s,u,j.goal,false) then
+        elseif j.phase=='capture' and U.between(u,j.goal)<=7 then
+            -- Once unloaded at the doorstep (<=7 cells), always commit to the
+            -- capture instead of aborting and getting gunned down on foot.
             local eh=s.mem.units[u.id]
             if not j.captureSent or (s.frame-j.captureSent>140 and (not eh or s.frame-eh.moved>=96)) then
                 a=offer(s,u.id,'capture',j.goal.id)
@@ -314,6 +348,29 @@ function L.walk(u,s,h)
         -- Loss of a contact alias doesn't cancel the simulator's capture
         -- mission. Don't countermand it with a retreat to base.
         if not e or not e.production or U.between(u,prior)<12 then return end
+    end
+    -- Doorstep commit rule: if the engineer already has a legal capture offer
+    -- within 6.5 cells (e.g. right in front of an enemy Barracks when infantry
+    -- spawns), ALWAYS finish the capture — turning around gets it chased and
+    -- killed anyway, whereas committing can steal the building.
+    local doorstepAct, doorstepDist, doorstepLocked
+    for tid, act in pairs(s.captures[u.id] or {}) do
+        local obj = s.enemy[tid] or s.neutral[tid] or s.siteAlias[tid]
+        local site = s.siteAlias[tid]
+        local claimedByOther = (s.captureClaims and s.captureClaims[tid] and s.captureClaims[tid] ~= u.id)
+            or (site and s.siteClaims and s.siteClaims[site.key] and s.siteClaims[site.key] ~= u.id)
+        if obj and not claimedByOther then
+            local d = U.between(u, obj)
+            local locked=h.captureSite==U.cell(obj.x,obj.y)
+            if d <= 6.5 and (not doorstepDist or locked or not doorstepLocked and d < doorstepDist) then
+                doorstepAct, doorstepDist = act, d
+                doorstepLocked=locked
+            end
+        end
+    end
+    if doorstepAct then
+        if h.target == doorstepAct.target and (s.frame - h.sent < 220 or s.frame - h.moved < 120) then return end
+        return doorstepAct, 147
     end
     if not e and p and p.owner~='own' then e=p end
     if e and not exposed(s,u,e,false) and (s.frame>=(h.retreatUntil or 0) or U.between(u,e)<4) then

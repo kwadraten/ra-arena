@@ -261,6 +261,11 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 Console.Error.WriteLine("VERA viewer not found; scoring continues. See docs/vera-viewer.md for build instructions.");
                 return null;
             }
+            // Wait briefly for the host to create the live replay file before launching the viewer
+            // (avoids an os error 2 race on large/no-fog initial snapshots).
+            var deadline = DateTime.UtcNow.AddSeconds(5);
+            while (!File.Exists(live) && DateTime.UtcNow < deadline)
+                Thread.Sleep(50);
             var info = StartInfo(viewer, "--arena-follow", live, "--ra2-dir", game);
             info.RedirectStandardOutput = false;
             info.CreateNoWindow = false;

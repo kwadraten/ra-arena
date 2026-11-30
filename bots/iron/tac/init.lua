@@ -9,6 +9,7 @@ local util = require("lib.util")
 local K = require("lib.knowledge")
 local sq = require("lib.squad")
 local ops = require("lib.ops")
+local solver = require("lib.solver")
 local lift = require('tac.engineer_lift')
 
 local tac = {}
@@ -86,19 +87,6 @@ local function roleGoal(u, s, plan, h, view, fam, sqInfo)
     end
 
     local gx, gy = target.x, target.y
-    -- Combined-arms march synchronization: when fast tanks in an assault squad
-    -- outrun their slower infantry/artillery companions outside immediate
-    -- combat, throttle them to stay within 6 cells of the slow centroid so the
-    -- whole wave hits the enemy line together instead of feeding piecemeal.
-    if sqInfo and sqInfo.stance == "assault" and sqInfo.squad and sqInfo.squad.slowCenter
-        and not info.infantry and role == "brawler" and (not view.closest or view.range > 8) then
-        local sc = sqInfo.squad.slowCenter
-        local vx, vy = util.direction(target.x - sc.x, target.y - sc.y)
-        local leadDist = (u.x - sc.x) * vx + (u.y - sc.y) * vy
-        if leadDist > 7 then
-            gx, gy = sc.x + vx * 4, sc.y + vy * 4
-        end
-    end
     if role == "flanker" then
         -- Only objectives.scouts assigns reconnaissance. Unassigned flankers
         -- screen the column or hold the stage; no independent patrol fallback.
@@ -155,11 +143,24 @@ local function roleGoal(u, s, plan, h, view, fam, sqInfo)
         local dx, dy = util.direction(plan.goal.x - rally.x, plan.goal.y - rally.y)
         gx, gy = rally.x - dx * 3, rally.y - dy * 3
     elseif role == "artillery" then
-        -- stay at standoff range behind the brawler line
+        -- Follow behind the front-line armor mass when advancing, but never
+        -- deadlock at home: if committed on assault and already near/behind
+        -- the front line, push toward plan.goal at standoff range.
         local rally = s.center or plan.stage
         local dx, dy = util.direction(plan.goal.x - rally.x, plan.goal.y - rally.y)
-        gx, gy = rally.x - dx * 1, rally.y - dy * 1
-        -- but when the enemy base is the goal, creep in just enough
+        if plan.committed and sqInfo and sqInfo.stance == "assault" then
+            local dGoal = util.between(u, plan.goal)
+            local cGoal = util.between(rally, plan.goal)
+            if dGoal <= cGoal + 4 then
+                -- Already at or ahead of the armor line: hold 3 cells behind it
+                gx, gy = rally.x - dx * 3, rally.y - dy * 3
+            else
+                -- Behind the armor line: push directly toward the enemy goal
+                gx, gy = plan.goal.x - dx * 5, plan.goal.y - dy * 5
+            end
+        else
+            gx, gy = rally.x - dx * 2, rally.y - dy * 2
+        end
     end
     return gx, gy, role
 end
@@ -168,7 +169,7 @@ end
 local function patrol(u,s,h,orders,age)
     local info=K.units[u.type]
     local class=u.type=='FV' and 'arm' or u.type=='JUMPJET' and 'air' or 'inf'
-    local bite=info.role=='flanker'
+    local bite = u.type == 'ADOG' or u.type == 'DOG'
     local hazards={}
     -- Only foes with a matching weapon threaten this patrol. A reachable
     -- rifle is dog prey; a pillbox covering that rifle is still a hazard.
@@ -506,7 +507,7 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
     for _, t in ipairs(s.tanks) do
         if t.id ~= u.id and util.dist2(t.x, t.y, u.x, u.y) < 81 then localTanks = localTanks + 1 end
     end
-    for _, e in ipairs(s.contacts) do
+    for _, e in ipairs(util.nearby(s,u.x,u.y,math.max(11,myRange+2.5))) do
         local d2 = util.dist2(u.x, u.y, e.x, e.y)
         -- Firing and pursuit use the same weapon envelope for every move
         -- candidate. Miners are targets, but never part of the danger list.
@@ -529,7 +530,7 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
         end
     end
     local nearest = math.sqrt(nearest2)
-    local dog = role == "flanker"
+    local dog = u.type == "ADOG" or u.type == "DOG"
     -- Armor-specialist evasion applies to VEHICLES only: GGI is also a
     -- "brawler" by role but it is exactly the counter-unit — the TNKD's
     -- UltraAP does 2% to it while its missile does full damage back.
@@ -689,21 +690,49 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
             skirmishKite = true
         end
     end
-    -- Naked artillery preservation (SREF / V3 / TELE): glass-cannon siege
-    -- vehicles must pull back behind friendly tanks/home once their front-line
-    -- screen is gone, instead of rolling forward to die for free.
+    -- Naked or point-blank artillery preservation (SREF / V3 / TELE): glass-cannon
+    -- siege vehicles (range 10-18) must pull back behind friendly tanks whenever
+    -- their screen is gone OR any enemy ground unit closes inside 7.5 cells.
     local nakedArtillery = role == "artillery" and not info.infantry
-        and localTanks == 0 and closest and closest.category ~= "building" and nearest <= 9.5
-    if (wounded and h.hp <= 28) or (isGunCar and h.hp <= 55 and nearest <= 9) then
+        and closest and closest.category ~= "building" and K.targetClass(closest) ~= "air"
+        and ((localTanks == 0 and nearest <= 9.5) or nearest <= 7.5)
+    -- Armor bodyguard for nearby artillery (e.g. Grizzly/Mirage protecting Prism):
+    -- if an enemy ground unit threatens a friendly artillery within 14 cells,
+    -- step forward to intercept and focus-fire that threat instead of idling behind.
+    local guardArtThreat
+    if armor and #nearby > 0 then
+        local bestD = 999
+        for _, v in ipairs(s.units) do
+            local vi = K.units[v.type]
+            if vi and vi.role == "artillery" and not vi.infantry and util.dist2(u.x, u.y, v.x, v.y) <= 196 then
+                for _, e in ipairs(nearby) do
+                    if e.category ~= "building" and K.targetClass(e) ~= "air" then
+                        local de = util.between(v, e)
+                        if de <= 9.5 and de < bestD then
+                            guardArtThreat, bestD = e, de
+                        end
+                    end
+                end
+            end
+        end
+    end
+    local woundBar = (role == "artillery" and not info.infantry) and 55 or (keySnipe and 18 or 38)
+    if (wounded and h.hp <= woundBar) or (isGunCar and h.hp <= 55 and nearest <= 9) then
         h.retreatUntil = math.max(h.retreatUntil or 0, s.frame + 140)
     end
     local stickyWound = s.frame < (h.retreatUntil or 0) and nearest <= 12
-    local escape = inSquad
-        and (stickyWound or skirmishKite or nakedArtillery or squadFlee or infFlee or airDanger)
-        or (wounded or skirmishKite or nakedArtillery or isolated or squadFlee or kited or outgunned or infFlee or airDanger)
+    local escape
+    if inSquad then
+        escape = stickyWound or skirmishKite or nakedArtillery or squadFlee or infFlee or airDanger
+    else
+        escape = wounded or skirmishKite or nakedArtillery or isolated or squadFlee or kited or outgunned or infFlee or airDanger
+    end
 
     local view = { closest = closest, range = nearest, tanks = localTanks, escape = escape }
     local gx, gy = roleGoal(u, s, plan, h, view, fam, sqInfo)
+    if guardArtThreat and not escape then
+        gx, gy = guardArtThreat.x, guardArtThreat.y
+    end
 
     local movement = (dog or escape or role == "aircraft") and "move" or "attack_move"
     local attack, shot, move, step
@@ -859,7 +888,9 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                     -- enemies, but never score so low that a legitimate target
                     -- in range loses to a marginal reposition move.
                     local rank = 73 + (eff-1)*5 + (100 - (e.health or 100)) * 0.24 - d * 1.2
+                        + solver.matchupBonus(u, e, d) * 0.45
                     if e==intruder then rank=rank+32 end
+                    if guardArtThreat and e.id == guardArtThreat.id then rank = rank + 32 end
                     if d <= (info.range or 5) then rank = rank + 10 end -- in-range bonus
                     -- focus-fire: prefer squad's shared priority target or weakest-in-range
                     if sqInfo and sqInfo.squad and sqInfo.squad.focusTarget == e.id then
@@ -904,7 +935,18 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                         if binfo then
                             local kv = K.killValue[e.type]
                             if kv then rank = rank + math.min(16, kv * 0.5) end
-                            if binfo.kind == "defense" then rank = rank + 10 end
+                            if binfo.kind == "defense" then
+                                local eRange = binfo.range or 5
+                                local hurtsMe = binfo.vs and ((binfo.vs.arm or 0) >= 1)
+                                if binfo.powered and hurtsMe then
+                                    -- Table-driven defense threat: prioritize longer-range
+                                    -- powered defenses (TESLA/ATESLA/GTGCAN/YAPSYT) that
+                                    -- actively outrange or melt our armor/artillery.
+                                    rank = rank + 22 + eRange * 1.2 + (d <= eRange + 2 and 14 or 0)
+                                else
+                                    rank = rank + 10
+                                end
+                            end
                         end
                         -- Hull-lock target triage (armor only, observational
                         -- motion only): a moving turretless hull cannot fire
@@ -950,17 +992,24 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                     elseif flak then
                         rank = rank + (K.targetClass(e)=='air' and 29 or e.category == "infantry" and 18 or -26)
                     elseif role == "artillery" then
-                        -- artillery loves buildings, hates mobile things close by
+                        -- Artillery clears long-range active defenses FIRST (table-driven
+                        -- by binfo.range & binfo.vs) so Tesla Coils / Prism Towers / Grand
+                        -- Cannons cannot free-fire on our siege line while we shoot passive buildings.
                         rank = rank + (e.category == "building" and 26 or -20)
                         if binfo then
                             local kv = K.killValue[e.type]
                             if kv then rank = rank + math.min(20, kv * 0.6) end
+                            if binfo.kind == "defense" and binfo.vs and (binfo.vs.arm or 0) >= 1 then
+                                local eRange = binfo.range or 6
+                                rank = rank + (binfo.powered and 32 or 14) + eRange * 1.5
+                                if d <= eRange + 2 then rank = rank + 18 end
+                            end
                         end
                     end
                     -- Intercept capture attempts before they reach our yard.
                     if e.category=='building' and s.mem.poweredDefenses>=2 and s.mem.powerPlants<=3 then
                         if binfo and binfo.kind=='power' then rank=rank+27
-                        elseif binfo and binfo.powered and binfo.kind=='defense' then rank=rank-8 end
+                        elseif binfo and binfo.powered and binfo.kind=='defense' and d > (binfo.range or 7) + 2 then rank=rank-8 end
                     end
                     if K.engineers[e.type]
                         and s.mem.home and util.between(e,s.mem.home) < 20 then rank=rank+55 end
@@ -1066,6 +1115,7 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                 if trivial then rank = -100 end
                 local visited = h.visits[util.cell(x, y)]
                 if visited and s.frame - visited < 155 then rank = rank - 21 end
+                if h.failedMoves and (h.failedMoves[util.cell(x,y)] or 0)>s.frame then rank=rank-100 end
                 if escape and closest then
                     local away = 1000
                     for _, e in ipairs(nearby) do away = math.min(away, util.dist(x, y, e.x, e.y)) end

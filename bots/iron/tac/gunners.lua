@@ -161,8 +161,13 @@ function G.intent(s,u)
         return true,back,145
     end
     if not profile.blast then
-        -- Supply the confirmed weapon to the normal movement/engagement scorer.
-        s.gunProfile={role='brawler',range=profile.range,vs=profile.vs,cost=600}
+        -- Supply the confirmed weapon while preserving the IFV chassis traits.
+        local chassis = K.units.FV or {}
+        s.gunProfile = {
+            role = 'brawler', range = profile.range, vs = profile.vs, cost = 600,
+            speed = chassis.speed or 'fast', moveFire = chassis.moveFire ~= false,
+            infantry = false, crushable = false,
+        }
         return false
     end
     return true

@@ -8,8 +8,78 @@
 
 local util = require("lib.util")
 local K = require("lib.knowledge")
+local solver = require('lib.solver')
 
 local ops = {}
+
+-- Spatial districts use only current contacts and remembered building cells.
+-- Owner identity is deliberately unnecessary: adjacent allies still form one
+-- defensive position, while isolated bases can be defeated separately.
+local function districts(s, mem)
+    if s.frame < 6000 then return end
+    local cores = {}
+    for _, e in ipairs(s.contacts) do
+        if (K.bldgs[e.type] or {}).kind == 'conyard' then cores[#cores+1] = e end
+    end
+    if #cores >= 2 then mem.multiFront = true end
+    if not mem.multiFront then return end
+    if mem.campaign and s.frame < (mem.campaignSurvey or 0) then
+        local z={x=mem.campaign.x,y=mem.campaign.y,contacts={},buildings={}}
+        for _, e in ipairs(s.contacts) do
+            if util.dist2(e.x,e.y,z.x,z.y)<=18*18 then
+                z.contacts[#z.contacts+1]=e
+                if e.category=='building' then z.buildings[util.cell(e.x,e.y)]=e end
+            end
+        end
+        if next(z.buildings) then s.campaign=z; return end
+    end
+    mem.campaignSurvey=s.frame+640
+    local zones = {}
+    local function seed(p)
+        for _, z in ipairs(zones) do if (p.x-z.x)^2+(p.y-z.y)^2<144 then return end end
+        if #zones < 16 then zones[#zones+1]={x=p.x,y=p.y,contacts={},buildings={},force=0,value=0} end
+    end
+    if mem.campaign then seed(mem.campaign) end
+    for _, e in ipairs(cores) do seed(e) end
+    for _, e in ipairs(s.contacts) do
+        if e.category=='building' then
+            local nearest=math.huge
+            for _, z in ipairs(zones) do nearest=math.min(nearest,(e.x-z.x)^2+(e.y-z.y)^2) end
+            if nearest>18*18 then seed(e) end
+        end
+    end
+    for _, e in ipairs(s.contacts) do
+        local zone, distance
+        for _, z in ipairs(zones) do
+            local dx,dy=e.x-z.x,e.y-z.y
+            local d=dx*dx+dy*dy
+            if not distance or d<distance then zone,distance=z,d end
+        end
+        if zone and distance<=26*26 then
+            zone.contacts[#zone.contacts+1]=e
+            local bi,ui,st=K.bldgs[e.type],K.units[e.type],solver.stats[e.type]
+            if e.category=='building' then
+                zone.buildings[util.cell(e.x,e.y)]=e
+                zone.value=zone.value+(K.killValue[e.type] or 8)
+            end
+            if st and not (ui and (ui.role=='miner' or ui.role=='agent')) then
+                zone.force=zone.force+math.sqrt(st.hp*math.max(st.dps.arm,st.dps.inf)) / 200
+                    *((e.health or 100)/100)
+            end
+        end
+    end
+    local best, score
+    for _, z in ipairs(zones) do
+        if next(z.buildings) then
+            local distance=util.between(z,s.center or mem.home or s.rally)
+            local v=40-distance*.9-z.force*1.5+math.min(12,z.value*.05)
+            if mem.campaign and util.between(z,mem.campaign)<2 then v=v+24 end
+            if not score or v>score then best,score=z,v end
+        end
+    end
+    s.campaign=best
+    mem.campaign=best and {x=best.x,y=best.y} or nil
+end
 
 -- Count currently visible enemy buildings by kind; remembered buildings
 -- (fogged but stationary) still count unless re-observed destroyed.
@@ -134,6 +204,7 @@ end
 
 -- Called once per step after state.fold: refresh derived opponent state.
 function ops.update(s, mem)
+    districts(s, mem)
     mem._enemyBldgCounts = enemyBldgCounts(s, mem)
     mem.poweredDefenses,mem.powerPlants = powerSituation(mem._enemyBldgCounts)
     ops.noteThreats(s, mem)

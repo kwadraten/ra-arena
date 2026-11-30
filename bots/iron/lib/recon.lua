@@ -64,8 +64,12 @@ function R.observe(s, mem)
         return sx, sy
     end
 
-    local terr = s.terrain
-    for i = 1, #terr, 4 do
+    -- Scan the full observation (before state's rotating slice) with a bounded
+    -- stride so we never mistake an unsampled slice for a Gap Generator re-shroud,
+    -- while preserving genuine Gap Generator detection when stride <= 8.
+    local terr = s.terrainRaw or s.terrain
+    local stride = #terr > 3200 and math.max(8, math.floor(#terr / 600)) or 4
+    for i = 1, #terr, stride do
         local p = terr[i]
         local sx, sy = expand(p.x, p.y)
         local k = skey(sx, sy)
@@ -79,8 +83,10 @@ function R.observe(s, mem)
     if mem.enemy then expand(mem.enemy.x, mem.enemy.y) end
     for _, p in pairs(mem.sites or {}) do expand(p.x, p.y) end
 
-    -- Re-shroud anomaly detection (skip on crowded late-game frames to protect step budget).
-    if mem.enemy and #s.units <= 25 then
+    -- Re-shroud anomaly detection (real Gap Generator detection): only infer
+    -- re-shroud when we scanned the full terrain at fine enough stride (<= 8)
+    -- that any visible 8x8 sector is guaranteed to appear in `live`.
+    if mem.enemy and #s.units <= 25 and s.terrainRaw and stride <= 8 then
         for _, u in ipairs(s.units) do
             if U.between(u, mem.enemy) < 26 then
                 local ux, uy = math.floor(u.x / SEC), math.floor(u.y / SEC)

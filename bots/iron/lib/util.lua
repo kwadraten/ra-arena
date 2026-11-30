@@ -31,6 +31,34 @@ function util.cell(x, y)
     return x * 512 + y
 end
 
+-- Shared per-observation spatial queries. Preserve contact order so replacing
+-- a full scan does not change tie breaks. Never discard global intelligence.
+function util.nearby(s, x, y, radius)
+    if not s.contactGrid then
+        local grid, order = {}, {}
+        for i,e in ipairs(s.contacts) do
+            local key=math.floor(e.x/12)*512+math.floor(e.y/12)
+            local bin=grid[key] or {};grid[key]=bin;bin[#bin+1]=e
+            order[e.id]=i
+        end
+        s.contactGrid,s.contactOrder,s.contactQueries=grid,order,{}
+    end
+    local key=x..':'..y..':'..radius
+    if s.contactQueries[key] then return s.contactQueries[key] end
+    local out,r2={},radius*radius
+    for bx=math.floor((x-radius)/12),math.floor((x+radius)/12) do
+        for by=math.floor((y-radius)/12),math.floor((y+radius)/12) do
+            for _,e in ipairs(s.contactGrid[bx*512+by] or {}) do
+                local dx,dy=x-e.x,y-e.y
+                if dx*dx+dy*dy<=r2 then out[#out+1]=e end
+            end
+        end
+    end
+    table.sort(out,function(a,b) return s.contactOrder[a.id]<s.contactOrder[b.id] end)
+    s.contactQueries[key]=out
+    return out
+end
+
 -- Unit direction vector; never returns nan for a zero vector.
 function util.direction(x, y)
     local n = math.sqrt(x * x + y * y)

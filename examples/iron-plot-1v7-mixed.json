@@ -1,0 +1,30 @@
+{
+  "rules": "full",
+  "map": "plot",
+  "fogOfWar": false,
+  "bots": {
+    "iron": {
+      "kind": "lua",
+      "path": "../bots/iron"
+    }
+  },
+  "lineup": [
+    { "bot": "iron",          "side": 2, "team": 0, "waypoint": 0 },
+    { "bot": "native-easy",   "side": 3, "team": 1, "waypoint": 1 },
+    { "bot": "native-easy",   "side": 1, "team": 1, "waypoint": 2 },
+    { "bot": "native-medium", "side": 6, "team": 1, "waypoint": 3 },
+    { "bot": "native-medium", "side": 8, "team": 1, "waypoint": 4 },
+    { "bot": "native-medium", "side": 9, "team": 1, "waypoint": 5 },
+    { "bot": "native-brutal", "side": 0, "team": 1, "waypoint": 6 },
+    { "bot": "native-brutal", "side": 4, "team": 1, "waypoint": 7 }
+  ],
+  "unitCount": 0,
+  "startingCredits": 10000,
+  "superweapons": false,
+  "seed": 498121141,
+  "scenarioSeed": 498121141,
+  "repeats": 1,
+  "intervalFrames": 16,
+  "botMs": 600,
+  "maxGameMinutes": 35
+}

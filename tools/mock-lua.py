@@ -43,6 +43,7 @@ def main() -> int:
     worker.add_argument("--arena-dll", type=Path, help="Use a specific Arena build for the protocol fixture")
     worker.add_argument("--worker-exe", type=Path, help="Run the Native AOT LuaBotWorker directly")
     ap.add_argument("--verbose", action="store_true")
+    ap.add_argument("--stats", action="store_true", help="Report the actual Lua instruction peak and total")
     args = ap.parse_args()
 
     if not args.bot.is_dir():
@@ -95,7 +96,7 @@ def main() -> int:
         payload += bstr(path) + len(data).to_bytes(4, "little") + data
 
     send("BOOT")
-    header = f"PAYLOAD lua {len(payload)}"
+    header = f"PAYLOAD {'lua-trace' if args.stats else 'lua'} {len(payload)}"
     proc.stdin.write(header.encode() + b"\n" + bytes(payload))
     proc.stdin.flush()
     ready = recv()
@@ -110,6 +111,7 @@ def main() -> int:
         "terrain": [], "production": [], "neutralBuildings": [], "actions": [],
     }
     state = dict(base)
+    instruction_peak = instruction_total = 0
     for i, step in enumerate(steps):
         for k, v in step.items():
             if k == "expect":
@@ -127,6 +129,9 @@ def main() -> int:
         obs.setdefault("frame", i * 16)
         send(json.dumps(obs))
         reply = recv()
+        used = reply.get("instructions") or 0
+        instruction_peak = max(instruction_peak, used)
+        instruction_total += used
         if reply.get("type") == "error":
             print(f"step {i}: ERROR {reply.get('category')}: {reply.get('message')}")
             return 1
@@ -161,6 +166,8 @@ def main() -> int:
         proc.wait(timeout=5)
     except Exception:
         proc.kill()
+    if args.stats:
+        print(f"instructions: peak={instruction_peak}, total={instruction_total}, steps={len(steps)}")
     return 0
 
 

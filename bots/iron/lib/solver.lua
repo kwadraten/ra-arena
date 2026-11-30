@@ -69,10 +69,55 @@ S.stats = {
     YAPSYT   = { hp=600,  dps={inf=100, arm=150, bld=0,   air=0},   spd=0,   lane='defense'  },
 }
 
+-- Synchronize every solver entry's hp from the single authoritative K.maxHp table.
+for typ, st in pairs(S.stats) do
+    local khp = K.hp(typ)
+    if khp then st.hp = khp end
+end
+
 local DEFAULT_STAT = { hp=200, dps={inf=25, arm=25, bld=20, air=0}, spd=5.0, lane='vehicle' }
 
 function S.stat(typ)
-    return S.stats[typ] or DEFAULT_STAT
+    local st = S.stats[typ]
+    if st then return st end
+    local khp = K.hp(typ)
+    if khp then return { hp = khp, dps = DEFAULT_STAT.dps, spd = DEFAULT_STAT.spd, lane = DEFAULT_STAT.lane } end
+    return DEFAULT_STAT
+end
+
+-- Generalized table-driven unit-vs-target threat & priority score.
+-- Compares our unit's weapon DPS & range against the enemy's DPS, range,
+-- and remaining HP across ALL factions (Allied, Soviet, Yuri, country uniques)
+-- without hardcoding faction-specific matchups.
+function S.matchupBonus(u, e, d)
+    local ui = K.units[u.type]
+    local ei = K.units[e.type] or K.bldgs[e.type]
+    if not ui or not ei then return 0 end
+    local myClass = K.targetClass(u)
+    local eClass = K.targetClass(e)
+    local mySt = S.stat(u.type)
+    local eSt = S.stat(e.type)
+    local myDps = mySt.dps[eClass] or 0
+    local eDps = eSt.dps[myClass] or 0
+    if myDps <= 0 then return -20 end
+    local myRange = ui.range or 5
+    local eRange = ei.range or (e.category == 'building' and 0 or 4)
+    local eHp = (K.hp(e.type) or eSt.hp or 250) * ((e.health or 100) / 100)
+    -- Threat density: how dangerous is this enemy to our unit class?
+    local bonus = math.min(28, eDps * 0.14)
+    -- Range advantage / threat: enemies that outrange us or match our range
+    -- (Tesla/Prism/Grand Cannon/GGI/Desolator/SREF/V3/TELE) must be cleared first.
+    if eDps >= 40 and eRange >= myRange then
+        bonus = bonus + 12 + math.min(12, (eRange - myRange) * 2.5)
+    elseif eDps >= 40 and d <= eRange + 2 then
+        bonus = bonus + 10
+    end
+    -- Fast kill bonus (low remaining TTK): finishing wounded / fragile high-DPS
+    -- threats (SREF 150hp, DESO 150hp, YURI 100hp, MGTK 200hp) removes DPS fast.
+    local ttk100 = eHp / math.max(10, myDps)
+    if ttk100 <= 2.0 then bonus = bonus + 12
+    elseif ttk100 <= 4.0 then bonus = bonus + 6 end
+    return bonus
 end
 
 local function buildFrames(s, fam, typ, lane)
@@ -82,21 +127,42 @@ local function buildFrames(s, fam, typ, lane)
     return math.max(80, cost * 0.8 * (0.8 ^ math.max(0, prods - 1)))
 end
 
--- Sum our existing DPS against a target class (includes units + powered defenses).
-function S.ownDps(s, class)
+-- Sum our EFFECTIVE DPS against a target class within the engagement window.
+-- When targetPos & winFrames are supplied, static defenses outside coverage
+-- contribute 0 and distant mobile units are discounted by travel time.
+function S.ownDps(s, class, targetPos, winFrames)
     local total = 0
     local powered = (s.cash.powerOutput or 0) >= (s.cash.powerDrain or 0)
+    local win = math.max(150, winFrames or 600)
     for _, u in ipairs(s.units) do
         local st = S.stats[u.type]
         if st and st.dps[class] and st.dps[class] > 0 then
-            total = total + st.dps[class] * (0.4 + 0.006 * (u.health or 100))
+            local eff = 1.0
+            if targetPos then
+                local ui = K.units[u.type]
+                local rng = (ui and ui.range) or 6
+                local dist = math.max(0, U.between(u, targetPos) - rng)
+                local spd = math.max(1.5, st.spd or 5.0)
+                local travelFrames = (dist / spd) * 100
+                eff = math.max(0, (win - travelFrames) / win)
+            end
+            if eff > 0 then
+                total = total + st.dps[class] * (0.4 + 0.006 * (u.health or 100)) * eff
+            end
         end
     end
     for _, b in ipairs(s.buildings) do
         local st = S.stats[b.type]
         local bi = K.bldgs[b.type]
         if st and st.dps[class] and st.dps[class] > 0 and (not bi or not bi.powered or powered) then
-            total = total + st.dps[class]
+            local covers = true
+            if targetPos then
+                local rng = (bi and bi.range) or 10
+                covers = U.between(b, targetPos) <= rng + 10
+            end
+            if covers then
+                total = total + st.dps[class]
+            end
         end
     end
     return total
@@ -109,7 +175,12 @@ function S.solveDeficit(s, fam, class, deficit, winFrames, prioBase)
     local buys = {}
     if deficit <= 0 then return buys end
     local candidates = {}
-    local pool = { fam.flak, fam.aaInf, fam.baseAA, 'AEGIS', 'HYD', fam.tank, fam.techArmor, fam.artillery, fam.heavyTank, fam.dog, fam.rifle }
+    local pool = {}
+    local function addPool(t) if t then pool[#pool + 1] = t end end
+    addPool(fam.flak); addPool(fam.aaInf); addPool(fam.baseAA)
+    addPool('AEGIS'); addPool('HYD')
+    addPool(fam.tank); addPool(fam.techArmor); addPool(fam.artillery)
+    addPool(fam.heavyTank); addPool(fam.dog); addPool(fam.rifle)
     local seen = {}
     for _, typ in ipairs(pool) do
         if typ and not seen[typ] and s.offered[typ] then
@@ -137,11 +208,14 @@ function S.solveDeficit(s, fam, class, deficit, winFrames, prioBase)
         if a.eff ~= b.eff then return a.eff > b.eff end
         return a.cost < b.cost
     end)
-    -- Account for already-queued units in each lane before adding more.
+    -- Account for already-queued units discounted by their build time in the window.
     local rem = deficit
     for _, c in ipairs(candidates) do
         local q = s.queued[c.type] or 0
-        if q > 0 then rem = rem - q * c.dps end
+        if q > 0 then
+            local activeFrac = math.max(0.15, (winFrames - c.bf) / math.max(200, winFrames))
+            rem = rem - q * c.dps * activeFrac
+        end
     end
     if rem <= 0 then return buys end
     local usedLane = {}
@@ -203,7 +277,7 @@ function S.analyze(s, mem, fam)
         -- Time (in 100-frame units) until threat reaches home + destroys a key building
         local arrive100 = math.max(2, minAirDist / math.max(1.5, avgSpd))
         local killWin100 = math.max(5, arrive100 + (kirovs > 0 and 5.5 or 3.5))
-        local ownAA = S.ownDps(s, 'air')
+        local ownAA = S.ownDps(s, 'air', home, killWin100 * 100)
         -- Need enough AA DPS to kill the total air HP with 45% safety margin
         local neededAA = (airHP / killWin100) * 1.45
         if kirovs > 0 then

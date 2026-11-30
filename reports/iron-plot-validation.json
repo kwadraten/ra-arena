@@ -1,0 +1,2939 @@
+{
+  "baseline": {
+    "id": 1,
+    "seed": 498121141,
+    "gameId": 681649208,
+    "bots": {
+      "p1": "iron",
+      "p2": "native-easy",
+      "p3": "native-easy",
+      "p4": "native-medium",
+      "p5": "native-medium",
+      "p6": "native-medium",
+      "p7": "native-brutal",
+      "p8": "native-brutal"
+    },
+    "waypoints": {
+      "p1": 0,
+      "p2": 1,
+      "p3": 2,
+      "p4": 3,
+      "p5": 4,
+      "p6": 5,
+      "p7": 6,
+      "p8": 7
+    },
+    "teams": {
+      "p1": 0,
+      "p2": 1,
+      "p3": 1,
+      "p4": 1,
+      "p5": 1,
+      "p6": 1,
+      "p7": 1,
+      "p8": 1
+    },
+    "status": "forfeit",
+    "winner": null,
+    "winners": null,
+    "reason": "Bot failed",
+    "faults": {
+      "p1": "match instruction budget exhausted"
+    },
+    "ranked": true,
+    "timingMode": "lockstep",
+    "stateHash": null,
+    "platformStalls": [
+      0
+    ],
+    "timingFault": null,
+    "luaWorkers": [
+      "mlua"
+    ],
+    "decisions": 3101,
+    "frames": [
+      49600,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "ordersSent": [
+      1688,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "movementSeen": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "gameTimeFrames": 49600,
+    "gameTimeSeconds": 1102.2222222222222,
+    "economySeen": [
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ],
+    "terrainCells": [
+      3735,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "ordersByKind": [
+      {
+        "deploy": 1,
+        "produce": 210,
+        "place": 6,
+        "capture": 20,
+        "move": 1094,
+        "attack": 346,
+        "hold": 1,
+        "cancel": 2,
+        "repair": 8
+      },
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {}
+    ],
+    "seenBuildingTypes": [
+      [
+        "CAOILD",
+        "GACNST",
+        "GAPILE",
+        "GAPILL",
+        "GAPOWR",
+        "GAREFN",
+        "GAWEAP"
+      ],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      []
+    ],
+    "seenUnitTypes": [
+      [
+        "ADOG",
+        "AMCV",
+        "CMIN",
+        "E1",
+        "ENGINEER",
+        "MTNK"
+      ],
+      [],
+      [],
+      [],
+      [],
+      [],
+      [],
+      []
+    ],
+    "productionSlots": [
+      3,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "visibleEnemies": [
+      67,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "nativeBrutalVerified": false,
+    "nativeAiProof": null,
+    "ordersPerStep": [
+      {
+        "1": 244,
+        "0": 2279,
+        "2": 383,
+        "3": 110,
+        "4": 72,
+        "5": 12
+      },
+      {},
+      {},
+      {},
+      {},
+      {},
+      {},
+      {}
+    ],
+    "traceFiles": [
+      "trace/round-1/p1-iron.jsonl"
+    ],
+    "video": null
+  },
+  "runs": {
+    "v18-seed1": {
+      "result": {
+        "id": 1,
+        "seed": 498121141,
+        "gameId": 681649208,
+        "bots": {
+          "p1": "iron",
+          "p2": "native-easy",
+          "p3": "native-easy",
+          "p4": "native-medium",
+          "p5": "native-medium",
+          "p6": "native-medium",
+          "p7": "native-brutal",
+          "p8": "native-brutal"
+        },
+        "waypoints": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 2,
+          "p4": 3,
+          "p5": 4,
+          "p6": 5,
+          "p7": 6,
+          "p8": 7
+        },
+        "teams": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 1,
+          "p4": 1,
+          "p5": 1,
+          "p6": 1,
+          "p7": 1,
+          "p8": 1
+        },
+        "status": "finished",
+        "winner": "p1",
+        "winners": null,
+        "reason": "VERA victory",
+        "faults": null,
+        "ranked": true,
+        "timingMode": "lockstep",
+        "stateHash": "c541f5a9fa9715ac",
+        "platformStalls": [
+          0
+        ],
+        "timingFault": null,
+        "luaWorkers": [
+          "embedded"
+        ],
+        "decisions": 2283,
+        "frames": [
+          36516,
+          36516,
+          36516,
+          36516,
+          36516,
+          36516,
+          36516,
+          36516
+        ],
+        "ordersSent": [
+          1014,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "movementSeen": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "gameTimeFrames": 36516,
+        "gameTimeSeconds": 811.4666666666667,
+        "economySeen": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "terrainCells": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ordersByKind": [
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "seenBuildingTypes": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seenUnitTypes": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "productionSlots": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "visibleEnemies": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "nativeBrutalVerified": false,
+        "nativeAiProof": {
+          "nonPassiveHouses": 8,
+          "human": false,
+          "difficulty": "mixed",
+          "commandDriven": false
+        },
+        "ordersPerStep": [
+          {
+            "0": 2004,
+            "1": 79,
+            "2": 45,
+            "3": 27,
+            "4": 30,
+            "5": 32,
+            "6": 17,
+            "7": 22,
+            "8": 18,
+            "9": 6,
+            "10": 3
+          },
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "traceFiles": [],
+        "video": null
+      },
+      "bot": {
+        "name": "iron",
+        "kind": "lua",
+        "version": "2.0.0-dev",
+        "sha256": "d1de443c1cbab7478807f02f1f881a22b4b7c5ae99068c1e8462431e3673c239"
+      },
+      "settings": {
+        "trustedBots": false,
+        "trace": "own",
+        "traceBot": null,
+        "seed": 498121141,
+        "scenarioSeed": 498121141,
+        "repeats": 1,
+        "waypoints": [
+          0,
+          4
+        ],
+        "rally": [
+          52,
+          52
+        ],
+        "rules": "full",
+        "map": "plot",
+        "veraMap": "XMP02T2.MAP",
+        "mcvRedeploy": true,
+        "fogOfWar": false,
+        "shortGame": null,
+        "side": 0,
+        "nativeAiSide": null,
+        "nativeAiDifficulty": null,
+        "unitCount": 0,
+        "startingCredits": 10000,
+        "superweapons": false,
+        "allowPowerToggle": false,
+        "allowSetArchive": false,
+        "allowPaidSuperweapons": false,
+        "gameSpeed": 3,
+        "botMs": 600,
+        "workerMemoryMb": 256,
+        "intervalFrames": 16,
+        "maxOrdersPerStep": 128,
+        "loadSeconds": 45,
+        "matchSeconds": 6345,
+        "maxFrames": 94500,
+        "maxGameMinutes": 35,
+        "lineup": [
+          {
+            "bot": "iron",
+            "side": 2,
+            "team": 0,
+            "waypoint": 0
+          },
+          {
+            "bot": "native-easy",
+            "side": 3,
+            "team": 1,
+            "waypoint": 1
+          },
+          {
+            "bot": "native-easy",
+            "side": 1,
+            "team": 1,
+            "waypoint": 2
+          },
+          {
+            "bot": "native-medium",
+            "side": 6,
+            "team": 1,
+            "waypoint": 3
+          },
+          {
+            "bot": "native-medium",
+            "side": 8,
+            "team": 1,
+            "waypoint": 4
+          },
+          {
+            "bot": "native-medium",
+            "side": 9,
+            "team": 1,
+            "waypoint": 5
+          },
+          {
+            "bot": "native-brutal",
+            "side": 0,
+            "team": 1,
+            "waypoint": 6
+          },
+          {
+            "bot": "native-brutal",
+            "side": 4,
+            "team": 1,
+            "waypoint": 7
+          }
+        ],
+        "players": null,
+        "fill": null,
+        "teams": null
+      },
+      "trace": "none"
+    },
+    "accept-1v7-repeat": {
+      "result": {
+        "id": 1,
+        "seed": 498121141,
+        "gameId": 681649208,
+        "bots": {
+          "p1": "iron",
+          "p2": "native-easy",
+          "p3": "native-easy",
+          "p4": "native-medium",
+          "p5": "native-medium",
+          "p6": "native-medium",
+          "p7": "native-brutal",
+          "p8": "native-brutal"
+        },
+        "waypoints": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 2,
+          "p4": 3,
+          "p5": 4,
+          "p6": 5,
+          "p7": 6,
+          "p8": 7
+        },
+        "teams": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 1,
+          "p4": 1,
+          "p5": 1,
+          "p6": 1,
+          "p7": 1,
+          "p8": 1
+        },
+        "status": "finished",
+        "winner": "p1",
+        "winners": null,
+        "reason": "VERA victory",
+        "faults": null,
+        "ranked": true,
+        "timingMode": "lockstep",
+        "stateHash": "c541f5a9fa9715ac",
+        "platformStalls": [
+          0
+        ],
+        "timingFault": null,
+        "luaWorkers": [
+          "embedded"
+        ],
+        "decisions": 2283,
+        "frames": [
+          36516,
+          36516,
+          36516,
+          36516,
+          36516,
+          36516,
+          36516,
+          36516
+        ],
+        "ordersSent": [
+          1014,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "movementSeen": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "gameTimeFrames": 36516,
+        "gameTimeSeconds": 811.4666666666667,
+        "economySeen": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "terrainCells": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ordersByKind": [
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "seenBuildingTypes": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seenUnitTypes": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "productionSlots": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "visibleEnemies": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "nativeBrutalVerified": false,
+        "nativeAiProof": {
+          "nonPassiveHouses": 8,
+          "human": false,
+          "difficulty": "mixed",
+          "commandDriven": false
+        },
+        "ordersPerStep": [
+          {
+            "0": 2004,
+            "1": 79,
+            "2": 45,
+            "3": 27,
+            "4": 30,
+            "5": 32,
+            "6": 17,
+            "7": 22,
+            "8": 18,
+            "9": 6,
+            "10": 3
+          },
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "traceFiles": [],
+        "video": null
+      },
+      "bot": {
+        "name": "iron",
+        "kind": "lua",
+        "version": "2.0.0-dev",
+        "sha256": "d1de443c1cbab7478807f02f1f881a22b4b7c5ae99068c1e8462431e3673c239"
+      },
+      "settings": {
+        "trustedBots": false,
+        "trace": "own",
+        "traceBot": null,
+        "seed": 498121141,
+        "scenarioSeed": 498121141,
+        "repeats": 1,
+        "waypoints": [
+          0,
+          4
+        ],
+        "rally": [
+          52,
+          52
+        ],
+        "rules": "full",
+        "map": "plot",
+        "veraMap": "XMP02T2.MAP",
+        "mcvRedeploy": true,
+        "fogOfWar": false,
+        "shortGame": null,
+        "side": 0,
+        "nativeAiSide": null,
+        "nativeAiDifficulty": null,
+        "unitCount": 0,
+        "startingCredits": 10000,
+        "superweapons": false,
+        "allowPowerToggle": false,
+        "allowSetArchive": false,
+        "allowPaidSuperweapons": false,
+        "gameSpeed": 3,
+        "botMs": 600,
+        "workerMemoryMb": 256,
+        "intervalFrames": 16,
+        "maxOrdersPerStep": 128,
+        "loadSeconds": 45,
+        "matchSeconds": 6345,
+        "maxFrames": 94500,
+        "maxGameMinutes": 35,
+        "lineup": [
+          {
+            "bot": "iron",
+            "side": 2,
+            "team": 0,
+            "waypoint": 0
+          },
+          {
+            "bot": "native-easy",
+            "side": 3,
+            "team": 1,
+            "waypoint": 1
+          },
+          {
+            "bot": "native-easy",
+            "side": 1,
+            "team": 1,
+            "waypoint": 2
+          },
+          {
+            "bot": "native-medium",
+            "side": 6,
+            "team": 1,
+            "waypoint": 3
+          },
+          {
+            "bot": "native-medium",
+            "side": 8,
+            "team": 1,
+            "waypoint": 4
+          },
+          {
+            "bot": "native-medium",
+            "side": 9,
+            "team": 1,
+            "waypoint": 5
+          },
+          {
+            "bot": "native-brutal",
+            "side": 0,
+            "team": 1,
+            "waypoint": 6
+          },
+          {
+            "bot": "native-brutal",
+            "side": 4,
+            "team": 1,
+            "waypoint": 7
+          }
+        ],
+        "players": null,
+        "fill": null,
+        "teams": null
+      },
+      "trace": "none"
+    },
+    "accept-1v7-third": {
+      "result": {
+        "id": 1,
+        "seed": 498121141,
+        "gameId": 681649208,
+        "bots": {
+          "p1": "iron",
+          "p2": "native-easy",
+          "p3": "native-easy",
+          "p4": "native-medium",
+          "p5": "native-medium",
+          "p6": "native-medium",
+          "p7": "native-brutal",
+          "p8": "native-brutal"
+        },
+        "waypoints": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 2,
+          "p4": 3,
+          "p5": 4,
+          "p6": 5,
+          "p7": 6,
+          "p8": 7
+        },
+        "teams": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 1,
+          "p4": 1,
+          "p5": 1,
+          "p6": 1,
+          "p7": 1,
+          "p8": 1
+        },
+        "status": "finished",
+        "winner": "p1",
+        "winners": null,
+        "reason": "VERA victory",
+        "faults": null,
+        "ranked": true,
+        "timingMode": "lockstep",
+        "stateHash": "c541f5a9fa9715ac",
+        "platformStalls": [
+          0
+        ],
+        "timingFault": null,
+        "luaWorkers": [
+          "embedded"
+        ],
+        "decisions": 2283,
+        "frames": [
+          36516,
+          36516,
+          36516,
+          36516,
+          36516,
+          36516,
+          36516,
+          36516
+        ],
+        "ordersSent": [
+          1014,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "movementSeen": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "gameTimeFrames": 36516,
+        "gameTimeSeconds": 811.4666666666667,
+        "economySeen": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "terrainCells": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ordersByKind": [
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "seenBuildingTypes": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seenUnitTypes": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "productionSlots": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "visibleEnemies": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "nativeBrutalVerified": false,
+        "nativeAiProof": {
+          "nonPassiveHouses": 8,
+          "human": false,
+          "difficulty": "mixed",
+          "commandDriven": false
+        },
+        "ordersPerStep": [
+          {
+            "0": 2004,
+            "1": 79,
+            "2": 45,
+            "3": 27,
+            "4": 30,
+            "5": 32,
+            "6": 17,
+            "7": 22,
+            "8": 18,
+            "9": 6,
+            "10": 3
+          },
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "traceFiles": [],
+        "video": null
+      },
+      "bot": {
+        "name": "iron",
+        "kind": "lua",
+        "version": "2.0.0-dev",
+        "sha256": "d1de443c1cbab7478807f02f1f881a22b4b7c5ae99068c1e8462431e3673c239"
+      },
+      "settings": {
+        "trustedBots": false,
+        "trace": "own",
+        "traceBot": null,
+        "seed": 498121141,
+        "scenarioSeed": 498121141,
+        "repeats": 1,
+        "waypoints": [
+          0,
+          4
+        ],
+        "rally": [
+          52,
+          52
+        ],
+        "rules": "full",
+        "map": "plot",
+        "veraMap": "XMP02T2.MAP",
+        "mcvRedeploy": true,
+        "fogOfWar": false,
+        "shortGame": null,
+        "side": 0,
+        "nativeAiSide": null,
+        "nativeAiDifficulty": null,
+        "unitCount": 0,
+        "startingCredits": 10000,
+        "superweapons": false,
+        "allowPowerToggle": false,
+        "allowSetArchive": false,
+        "allowPaidSuperweapons": false,
+        "gameSpeed": 3,
+        "botMs": 600,
+        "workerMemoryMb": 256,
+        "intervalFrames": 16,
+        "maxOrdersPerStep": 128,
+        "loadSeconds": 45,
+        "matchSeconds": 6345,
+        "maxFrames": 94500,
+        "maxGameMinutes": 35,
+        "lineup": [
+          {
+            "bot": "iron",
+            "side": 2,
+            "team": 0,
+            "waypoint": 0
+          },
+          {
+            "bot": "native-easy",
+            "side": 3,
+            "team": 1,
+            "waypoint": 1
+          },
+          {
+            "bot": "native-easy",
+            "side": 1,
+            "team": 1,
+            "waypoint": 2
+          },
+          {
+            "bot": "native-medium",
+            "side": 6,
+            "team": 1,
+            "waypoint": 3
+          },
+          {
+            "bot": "native-medium",
+            "side": 8,
+            "team": 1,
+            "waypoint": 4
+          },
+          {
+            "bot": "native-medium",
+            "side": 9,
+            "team": 1,
+            "waypoint": 5
+          },
+          {
+            "bot": "native-brutal",
+            "side": 0,
+            "team": 1,
+            "waypoint": 6
+          },
+          {
+            "bot": "native-brutal",
+            "side": 4,
+            "team": 1,
+            "waypoint": 7
+          }
+        ],
+        "players": null,
+        "fill": null,
+        "teams": null
+      },
+      "trace": "none"
+    },
+    "accept-ffa": {
+      "result": {
+        "id": 1,
+        "seed": 498121141,
+        "gameId": 681649208,
+        "bots": {
+          "p1": "iron",
+          "p2": "native-easy",
+          "p3": "native-easy",
+          "p4": "native-medium",
+          "p5": "native-medium",
+          "p6": "native-medium",
+          "p7": "native-brutal",
+          "p8": "native-brutal"
+        },
+        "waypoints": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 2,
+          "p4": 3,
+          "p5": 4,
+          "p6": 5,
+          "p7": 6,
+          "p8": 7
+        },
+        "teams": null,
+        "status": "finished",
+        "winner": "p1",
+        "winners": null,
+        "reason": "VERA victory",
+        "faults": null,
+        "ranked": true,
+        "timingMode": "lockstep",
+        "stateHash": "ea22eaa28a16128b",
+        "platformStalls": [
+          0
+        ],
+        "timingFault": null,
+        "luaWorkers": [
+          "embedded"
+        ],
+        "decisions": 2283,
+        "frames": [
+          36516,
+          36516,
+          36516,
+          36516,
+          36516,
+          36516,
+          36516,
+          36516
+        ],
+        "ordersSent": [
+          1014,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "movementSeen": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "gameTimeFrames": 36516,
+        "gameTimeSeconds": 811.4666666666667,
+        "economySeen": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "terrainCells": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ordersByKind": [
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "seenBuildingTypes": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seenUnitTypes": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "productionSlots": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "visibleEnemies": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "nativeBrutalVerified": false,
+        "nativeAiProof": {
+          "nonPassiveHouses": 8,
+          "human": false,
+          "difficulty": "mixed",
+          "commandDriven": false
+        },
+        "ordersPerStep": [
+          {
+            "0": 2004,
+            "1": 79,
+            "2": 45,
+            "3": 27,
+            "4": 30,
+            "5": 32,
+            "6": 17,
+            "7": 22,
+            "8": 18,
+            "9": 6,
+            "10": 3
+          },
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "traceFiles": [],
+        "video": null
+      },
+      "bot": {
+        "name": "iron",
+        "kind": "lua",
+        "version": "2.0.0-dev",
+        "sha256": "d1de443c1cbab7478807f02f1f881a22b4b7c5ae99068c1e8462431e3673c239"
+      },
+      "settings": {
+        "trustedBots": false,
+        "trace": "own",
+        "traceBot": null,
+        "seed": 498121141,
+        "scenarioSeed": 498121141,
+        "repeats": 1,
+        "waypoints": [
+          0,
+          4
+        ],
+        "rally": [
+          52,
+          52
+        ],
+        "rules": "full",
+        "map": "plot",
+        "veraMap": "XMP02T2.MAP",
+        "mcvRedeploy": true,
+        "fogOfWar": false,
+        "shortGame": null,
+        "side": 0,
+        "nativeAiSide": null,
+        "nativeAiDifficulty": null,
+        "unitCount": 0,
+        "startingCredits": 10000,
+        "superweapons": false,
+        "allowPowerToggle": false,
+        "allowSetArchive": false,
+        "allowPaidSuperweapons": false,
+        "gameSpeed": 3,
+        "botMs": 600,
+        "workerMemoryMb": 256,
+        "intervalFrames": 16,
+        "maxOrdersPerStep": 128,
+        "loadSeconds": 45,
+        "matchSeconds": 6345,
+        "maxFrames": 94500,
+        "maxGameMinutes": 35,
+        "lineup": [
+          {
+            "bot": "iron",
+            "side": 2,
+            "team": null,
+            "waypoint": 0
+          },
+          {
+            "bot": "native-easy",
+            "side": 3,
+            "team": null,
+            "waypoint": 1
+          },
+          {
+            "bot": "native-easy",
+            "side": 1,
+            "team": null,
+            "waypoint": 2
+          },
+          {
+            "bot": "native-medium",
+            "side": 6,
+            "team": null,
+            "waypoint": 3
+          },
+          {
+            "bot": "native-medium",
+            "side": 8,
+            "team": null,
+            "waypoint": 4
+          },
+          {
+            "bot": "native-medium",
+            "side": 9,
+            "team": null,
+            "waypoint": 5
+          },
+          {
+            "bot": "native-brutal",
+            "side": 0,
+            "team": null,
+            "waypoint": 6
+          },
+          {
+            "bot": "native-brutal",
+            "side": 4,
+            "team": null,
+            "waypoint": 7
+          }
+        ],
+        "players": null,
+        "fill": null,
+        "teams": null
+      },
+      "trace": "none"
+    },
+    "accept-duel": {
+      "result": {
+        "id": 1,
+        "seed": 498121141,
+        "gameId": 681649208,
+        "bots": {
+          "p1": "iron",
+          "p2": "native-brutal"
+        },
+        "waypoints": {
+          "p1": 0,
+          "p2": 4
+        },
+        "teams": {
+          "p1": 0,
+          "p2": 1
+        },
+        "status": "finished",
+        "winner": "p1",
+        "winners": null,
+        "reason": "VERA victory",
+        "faults": null,
+        "ranked": true,
+        "timingMode": "lockstep",
+        "stateHash": "711e12e83dc289de",
+        "platformStalls": [
+          0
+        ],
+        "timingFault": null,
+        "luaWorkers": [
+          "embedded"
+        ],
+        "decisions": 1132,
+        "frames": [
+          18107,
+          18107
+        ],
+        "ordersSent": [
+          735,
+          0
+        ],
+        "movementSeen": [
+          false,
+          false
+        ],
+        "gameTimeFrames": 18107,
+        "gameTimeSeconds": 402.3777777777778,
+        "economySeen": [
+          false,
+          false
+        ],
+        "terrainCells": [
+          0,
+          0
+        ],
+        "ordersByKind": [
+          {},
+          {}
+        ],
+        "seenBuildingTypes": [
+          [],
+          []
+        ],
+        "seenUnitTypes": [
+          [],
+          []
+        ],
+        "productionSlots": [
+          0,
+          0
+        ],
+        "visibleEnemies": [
+          0,
+          0
+        ],
+        "nativeBrutalVerified": true,
+        "nativeAiProof": {
+          "nonPassiveHouses": 2,
+          "human": false,
+          "difficulty": "hard",
+          "commandDriven": false
+        },
+        "ordersPerStep": [
+          {
+            "0": 771,
+            "1": 179,
+            "2": 105,
+            "3": 39,
+            "4": 14,
+            "5": 7,
+            "6": 2,
+            "7": 4,
+            "8": 3,
+            "9": 6,
+            "10": 2
+          },
+          {}
+        ],
+        "traceFiles": [],
+        "video": null
+      },
+      "bot": {
+        "name": "iron",
+        "kind": "lua",
+        "version": "2.0.0-dev",
+        "sha256": "d1de443c1cbab7478807f02f1f881a22b4b7c5ae99068c1e8462431e3673c239"
+      },
+      "settings": {
+        "trustedBots": false,
+        "trace": "own",
+        "traceBot": null,
+        "seed": 498121141,
+        "scenarioSeed": 498121141,
+        "repeats": 1,
+        "waypoints": [
+          0,
+          4
+        ],
+        "rally": [
+          52,
+          52
+        ],
+        "rules": "full",
+        "map": "plot",
+        "veraMap": "XMP02T2.MAP",
+        "mcvRedeploy": true,
+        "fogOfWar": false,
+        "shortGame": null,
+        "side": 0,
+        "nativeAiSide": null,
+        "nativeAiDifficulty": null,
+        "unitCount": 0,
+        "startingCredits": 10000,
+        "superweapons": false,
+        "allowPowerToggle": false,
+        "allowSetArchive": false,
+        "allowPaidSuperweapons": false,
+        "gameSpeed": 3,
+        "botMs": 600,
+        "workerMemoryMb": 256,
+        "intervalFrames": 16,
+        "maxOrdersPerStep": 128,
+        "loadSeconds": 45,
+        "matchSeconds": 6345,
+        "maxFrames": 94500,
+        "maxGameMinutes": 35,
+        "lineup": [
+          {
+            "bot": "iron",
+            "side": 2,
+            "team": 0,
+            "waypoint": 0
+          },
+          {
+            "bot": "native-brutal",
+            "side": 4,
+            "team": 1,
+            "waypoint": 4
+          }
+        ],
+        "players": null,
+        "fill": null,
+        "teams": null
+      },
+      "trace": "none"
+    },
+    "v18-seed2": {
+      "result": {
+        "id": 1,
+        "seed": 498121142,
+        "gameId": 1803549027,
+        "bots": {
+          "p1": "iron",
+          "p2": "native-easy",
+          "p3": "native-easy",
+          "p4": "native-medium",
+          "p5": "native-medium",
+          "p6": "native-medium",
+          "p7": "native-brutal",
+          "p8": "native-brutal"
+        },
+        "waypoints": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 2,
+          "p4": 3,
+          "p5": 4,
+          "p6": 5,
+          "p7": 6,
+          "p8": 7
+        },
+        "teams": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 1,
+          "p4": 1,
+          "p5": 1,
+          "p6": 1,
+          "p7": 1,
+          "p8": 1
+        },
+        "status": "finished",
+        "winner": null,
+        "winners": [
+          "p2",
+          "p3",
+          "p4",
+          "p5",
+          "p6",
+          "p7"
+        ],
+        "reason": "VERA victory",
+        "faults": null,
+        "ranked": true,
+        "timingMode": "lockstep",
+        "stateHash": "7bd6e9caf65eeb9f",
+        "platformStalls": [
+          0
+        ],
+        "timingFault": null,
+        "luaWorkers": [
+          "embedded"
+        ],
+        "decisions": 1076,
+        "frames": [
+          17207,
+          17207,
+          17207,
+          17207,
+          17207,
+          17207,
+          17207,
+          17207
+        ],
+        "ordersSent": [
+          210,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "movementSeen": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "gameTimeFrames": 17207,
+        "gameTimeSeconds": 382.3777777777778,
+        "economySeen": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "terrainCells": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ordersByKind": [
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "seenBuildingTypes": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seenUnitTypes": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "productionSlots": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "visibleEnemies": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "nativeBrutalVerified": false,
+        "nativeAiProof": {
+          "nonPassiveHouses": 8,
+          "human": false,
+          "difficulty": "mixed",
+          "commandDriven": false
+        },
+        "ordersPerStep": [
+          {
+            "0": 940,
+            "1": 93,
+            "2": 23,
+            "3": 11,
+            "4": 8,
+            "6": 1
+          },
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "traceFiles": [],
+        "video": null
+      },
+      "bot": {
+        "name": "iron",
+        "kind": "lua",
+        "version": "2.0.0-dev",
+        "sha256": "d1de443c1cbab7478807f02f1f881a22b4b7c5ae99068c1e8462431e3673c239"
+      },
+      "settings": {
+        "trustedBots": false,
+        "trace": "own",
+        "traceBot": null,
+        "seed": 498121142,
+        "scenarioSeed": 498121142,
+        "repeats": 1,
+        "waypoints": [
+          0,
+          4
+        ],
+        "rally": [
+          52,
+          52
+        ],
+        "rules": "full",
+        "map": "plot",
+        "veraMap": "XMP02T2.MAP",
+        "mcvRedeploy": true,
+        "fogOfWar": false,
+        "shortGame": null,
+        "side": 0,
+        "nativeAiSide": null,
+        "nativeAiDifficulty": null,
+        "unitCount": 0,
+        "startingCredits": 10000,
+        "superweapons": false,
+        "allowPowerToggle": false,
+        "allowSetArchive": false,
+        "allowPaidSuperweapons": false,
+        "gameSpeed": 3,
+        "botMs": 600,
+        "workerMemoryMb": 256,
+        "intervalFrames": 16,
+        "maxOrdersPerStep": 128,
+        "loadSeconds": 45,
+        "matchSeconds": 6345,
+        "maxFrames": 94500,
+        "maxGameMinutes": 35,
+        "lineup": [
+          {
+            "bot": "iron",
+            "side": 2,
+            "team": 0,
+            "waypoint": 0
+          },
+          {
+            "bot": "native-easy",
+            "side": 3,
+            "team": 1,
+            "waypoint": 1
+          },
+          {
+            "bot": "native-easy",
+            "side": 1,
+            "team": 1,
+            "waypoint": 2
+          },
+          {
+            "bot": "native-medium",
+            "side": 6,
+            "team": 1,
+            "waypoint": 3
+          },
+          {
+            "bot": "native-medium",
+            "side": 8,
+            "team": 1,
+            "waypoint": 4
+          },
+          {
+            "bot": "native-medium",
+            "side": 9,
+            "team": 1,
+            "waypoint": 5
+          },
+          {
+            "bot": "native-brutal",
+            "side": 0,
+            "team": 1,
+            "waypoint": 6
+          },
+          {
+            "bot": "native-brutal",
+            "side": 4,
+            "team": 1,
+            "waypoint": 7
+          }
+        ],
+        "players": null,
+        "fill": null,
+        "teams": null
+      },
+      "trace": "none"
+    },
+    "v18-seed3": {
+      "result": {
+        "id": 1,
+        "seed": 498121143,
+        "gameId": 777965199,
+        "bots": {
+          "p1": "iron",
+          "p2": "native-easy",
+          "p3": "native-easy",
+          "p4": "native-medium",
+          "p5": "native-medium",
+          "p6": "native-medium",
+          "p7": "native-brutal",
+          "p8": "native-brutal"
+        },
+        "waypoints": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 2,
+          "p4": 3,
+          "p5": 4,
+          "p6": 5,
+          "p7": 6,
+          "p8": 7
+        },
+        "teams": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 1,
+          "p4": 1,
+          "p5": 1,
+          "p6": 1,
+          "p7": 1,
+          "p8": 1
+        },
+        "status": "finished",
+        "winner": "p1",
+        "winners": null,
+        "reason": "VERA victory",
+        "faults": null,
+        "ranked": true,
+        "timingMode": "lockstep",
+        "stateHash": "32ca6ff027d56b9f",
+        "platformStalls": [
+          0
+        ],
+        "timingFault": null,
+        "luaWorkers": [
+          "mlua"
+        ],
+        "decisions": 3527,
+        "frames": [
+          56431,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ordersSent": [
+          1115,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "movementSeen": [
+          true,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "gameTimeFrames": 56431,
+        "gameTimeSeconds": 1254.0222222222221,
+        "economySeen": [
+          true,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "terrainCells": [
+          3735,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ordersByKind": [
+          {
+            "deploy": 1,
+            "produce": 65,
+            "place": 11,
+            "capture": 37,
+            "move": 285,
+            "repair": 10,
+            "attack": 635,
+            "primary_factory": 3,
+            "hold": 5,
+            "resume": 4,
+            "attack_move": 57,
+            "board": 2
+          },
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "seenBuildingTypes": [
+          [
+            "CAOILD",
+            "GAAIRC",
+            "GACNST",
+            "GAPILE",
+            "GAPILL",
+            "GAPOWR",
+            "GAREFN",
+            "GATECH",
+            "GAWEAP",
+            "GTGCAN",
+            "YABRCK",
+            "YAPOWR"
+          ],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seenUnitTypes": [
+          [
+            "AMCV",
+            "CMIN",
+            "E1",
+            "ENGINEER",
+            "FV",
+            "JUMPJET",
+            "MGTK",
+            "MTNK",
+            "ORCA"
+          ],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "productionSlots": [
+          3,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "visibleEnemies": [
+          93,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "nativeBrutalVerified": false,
+        "nativeAiProof": {
+          "nonPassiveHouses": 8,
+          "human": false,
+          "difficulty": "mixed",
+          "commandDriven": false
+        },
+        "ordersPerStep": [
+          {
+            "1": 56,
+            "0": 3235,
+            "2": 69,
+            "3": 61,
+            "4": 24,
+            "5": 18,
+            "6": 7,
+            "7": 12,
+            "8": 15,
+            "9": 13,
+            "11": 4,
+            "10": 8,
+            "14": 1,
+            "12": 3,
+            "15": 1
+          },
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "traceFiles": [
+          "trace/round-1/p1-iron.jsonl"
+        ],
+        "video": null
+      },
+      "bot": {
+        "name": "iron",
+        "kind": "lua",
+        "version": "2.0.0-dev",
+        "sha256": "d1de443c1cbab7478807f02f1f881a22b4b7c5ae99068c1e8462431e3673c239"
+      },
+      "settings": {
+        "trustedBots": false,
+        "trace": "own",
+        "traceBot": null,
+        "seed": 498121143,
+        "scenarioSeed": 498121143,
+        "repeats": 1,
+        "waypoints": [
+          0,
+          4
+        ],
+        "rally": [
+          52,
+          52
+        ],
+        "rules": "full",
+        "map": "plot",
+        "veraMap": "XMP02T2.MAP",
+        "mcvRedeploy": true,
+        "fogOfWar": false,
+        "shortGame": null,
+        "side": 0,
+        "nativeAiSide": null,
+        "nativeAiDifficulty": null,
+        "unitCount": 0,
+        "startingCredits": 10000,
+        "superweapons": false,
+        "allowPowerToggle": false,
+        "allowSetArchive": false,
+        "allowPaidSuperweapons": false,
+        "gameSpeed": 3,
+        "botMs": 600,
+        "workerMemoryMb": 256,
+        "intervalFrames": 16,
+        "maxOrdersPerStep": 128,
+        "loadSeconds": 45,
+        "matchSeconds": 6345,
+        "maxFrames": 94500,
+        "maxGameMinutes": 35,
+        "lineup": [
+          {
+            "bot": "iron",
+            "side": 2,
+            "team": 0,
+            "waypoint": 0
+          },
+          {
+            "bot": "native-easy",
+            "side": 3,
+            "team": 1,
+            "waypoint": 1
+          },
+          {
+            "bot": "native-easy",
+            "side": 1,
+            "team": 1,
+            "waypoint": 2
+          },
+          {
+            "bot": "native-medium",
+            "side": 6,
+            "team": 1,
+            "waypoint": 3
+          },
+          {
+            "bot": "native-medium",
+            "side": 8,
+            "team": 1,
+            "waypoint": 4
+          },
+          {
+            "bot": "native-medium",
+            "side": 9,
+            "team": 1,
+            "waypoint": 5
+          },
+          {
+            "bot": "native-brutal",
+            "side": 0,
+            "team": 1,
+            "waypoint": 6
+          },
+          {
+            "bot": "native-brutal",
+            "side": 4,
+            "team": 1,
+            "waypoint": 7
+          }
+        ],
+        "players": null,
+        "fill": null,
+        "teams": null
+      },
+      "trace": "own"
+    },
+    "v18-seed2-diagnostic": {
+      "result": {
+        "id": 1,
+        "seed": 498121142,
+        "gameId": 1803549027,
+        "bots": {
+          "p1": "iron",
+          "p2": "native-easy",
+          "p3": "native-easy",
+          "p4": "native-medium",
+          "p5": "native-medium",
+          "p6": "native-medium",
+          "p7": "native-brutal",
+          "p8": "native-brutal"
+        },
+        "waypoints": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 2,
+          "p4": 3,
+          "p5": 4,
+          "p6": 5,
+          "p7": 6,
+          "p8": 7
+        },
+        "teams": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 1,
+          "p4": 1,
+          "p5": 1,
+          "p6": 1,
+          "p7": 1,
+          "p8": 1
+        },
+        "status": "finished",
+        "winner": null,
+        "winners": [
+          "p2",
+          "p3",
+          "p4",
+          "p5",
+          "p6",
+          "p7"
+        ],
+        "reason": "VERA victory",
+        "faults": null,
+        "ranked": true,
+        "timingMode": "lockstep",
+        "stateHash": "c30ec1204c40572b",
+        "platformStalls": [
+          0
+        ],
+        "timingFault": null,
+        "luaWorkers": [
+          "mlua"
+        ],
+        "decisions": 4231,
+        "frames": [
+          67695,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ordersSent": [
+          238,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "movementSeen": [
+          true,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "gameTimeFrames": 67695,
+        "gameTimeSeconds": 1504.3333333333333,
+        "economySeen": [
+          true,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "terrainCells": [
+          3735,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ordersByKind": [
+          {
+            "deploy": 1,
+            "produce": 22,
+            "place": 6,
+            "capture": 16,
+            "repair": 35,
+            "move": 118,
+            "attack": 30,
+            "sell": 3,
+            "hold": 3,
+            "attack_move": 2,
+            "cancel": 1,
+            "resume": 1
+          },
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "seenBuildingTypes": [
+          [
+            "CAOILD",
+            "GAAIRC",
+            "GACNST",
+            "GAPILE",
+            "GAPILL",
+            "GAPOWR",
+            "GAREFN",
+            "GAWEAP"
+          ],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seenUnitTypes": [
+          [
+            "ADOG",
+            "AMCV",
+            "CMIN",
+            "E1",
+            "ENGINEER",
+            "MTNK"
+          ],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "productionSlots": [
+          3,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "visibleEnemies": [
+          96,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "nativeBrutalVerified": false,
+        "nativeAiProof": {
+          "nonPassiveHouses": 8,
+          "human": false,
+          "difficulty": "mixed",
+          "commandDriven": false
+        },
+        "ordersPerStep": [
+          {
+            "1": 105,
+            "0": 4068,
+            "2": 45,
+            "3": 10,
+            "4": 2,
+            "5": 1
+          },
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "traceFiles": [
+          "trace/round-1/p1-iron.jsonl"
+        ],
+        "video": null
+      },
+      "bot": {
+        "name": "iron",
+        "kind": "lua",
+        "version": "2.0.0-dev",
+        "sha256": "d1de443c1cbab7478807f02f1f881a22b4b7c5ae99068c1e8462431e3673c239"
+      },
+      "settings": {
+        "trustedBots": false,
+        "trace": "own",
+        "traceBot": null,
+        "seed": 498121142,
+        "scenarioSeed": 498121142,
+        "repeats": 1,
+        "waypoints": [
+          0,
+          4
+        ],
+        "rally": [
+          52,
+          52
+        ],
+        "rules": "full",
+        "map": "plot",
+        "veraMap": "XMP02T2.MAP",
+        "mcvRedeploy": true,
+        "fogOfWar": false,
+        "shortGame": null,
+        "side": 0,
+        "nativeAiSide": null,
+        "nativeAiDifficulty": null,
+        "unitCount": 0,
+        "startingCredits": 10000,
+        "superweapons": false,
+        "allowPowerToggle": false,
+        "allowSetArchive": false,
+        "allowPaidSuperweapons": false,
+        "gameSpeed": 3,
+        "botMs": 600,
+        "workerMemoryMb": 256,
+        "intervalFrames": 16,
+        "maxOrdersPerStep": 128,
+        "loadSeconds": 45,
+        "matchSeconds": 6345,
+        "maxFrames": 94500,
+        "maxGameMinutes": 35,
+        "lineup": [
+          {
+            "bot": "iron",
+            "side": 2,
+            "team": 0,
+            "waypoint": 0
+          },
+          {
+            "bot": "native-easy",
+            "side": 3,
+            "team": 1,
+            "waypoint": 1
+          },
+          {
+            "bot": "native-easy",
+            "side": 1,
+            "team": 1,
+            "waypoint": 2
+          },
+          {
+            "bot": "native-medium",
+            "side": 6,
+            "team": 1,
+            "waypoint": 3
+          },
+          {
+            "bot": "native-medium",
+            "side": 8,
+            "team": 1,
+            "waypoint": 4
+          },
+          {
+            "bot": "native-medium",
+            "side": 9,
+            "team": 1,
+            "waypoint": 5
+          },
+          {
+            "bot": "native-brutal",
+            "side": 0,
+            "team": 1,
+            "waypoint": 6
+          },
+          {
+            "bot": "native-brutal",
+            "side": 4,
+            "team": 1,
+            "waypoint": 7
+          }
+        ],
+        "players": null,
+        "fill": null,
+        "teams": null
+      },
+      "trace": "own"
+    }
+  },
+  "modified_bot_files": [
+    "bots/iron/lib/macro.lua",
+    "bots/iron/lib/ops.lua",
+    "bots/iron/lib/squad.lua",
+    "bots/iron/lib/state.lua",
+    "bots/iron/lib/strategy.lua",
+    "bots/iron/lib/util.lua",
+    "bots/iron/main.lua",
+    "bots/iron/tac/engineer_lift.lua",
+    "bots/iron/tac/init.lua",
+    "bots/iron/tac/naval.lua",
+    "bots/iron/tac/sortie.lua"
+  ],
+  "final_source_sha256": {
+    "lib/frontline.lua": "00ce615b1fb82bc6496593c028dbe0e31b0a931f470438da184ed106937f7bb0",
+    "lib/knowledge.lua": "621b6f73a66c8aa6ace9be703dba472c36d95aa32fb3e25a45b45d532de6b275",
+    "lib/macro.lua": "f706a21c9774794d7f8e76d74fa30dba88844d7dff3113d44ed89eae17927e0f",
+    "lib/objectives.lua": "a65b1f680d61f736d726945d30f179a3af6d1d9a8b00cb0e81f3e67fada3d8b1",
+    "lib/ops.lua": "8a155e3c003fe0a2c919b47471cee391365bd1d88b5d287e79d96f9c5036e34a",
+    "lib/recon.lua": "cf02b66896cd60cde5918736b55311661ada52aa32b6a5b20116f55054f7bba1",
+    "lib/regions.lua": "478e9960e94d5203405df71760e0151dccda6e129795270825c17ecae2a293d3",
+    "lib/solver.lua": "97808cc1a367905239d42a059b55cd1c29ffb979d3e0ada8c4afebfa5a31ab15",
+    "lib/squad.lua": "2af8a4a6e53d723557b943a4e17b0f32b9f06c46c67d4151890996c21e99d2cd",
+    "lib/state.lua": "6dca95a74933709a5ab1b15f4f95b0dc87b1bc8162855a68c6a44bed2c9ac3bf",
+    "lib/strategy.lua": "6262edb530596cdac0d9e0459b36373cfc34e0adc413ab7fb7f027fc4dfa0c3e",
+    "lib/util.lua": "98550cf63c54959fb195848dfd019bd0f1ca36444e5134fe55edcb478d92ea17",
+    "main.lua": "dc6f4afe95c533400bf06ae811f8851d9d3803bd87d73abde8f69405d203d237",
+    "tac/backdoor_watch.lua": "055887c0d2408381646085cac423174777cff8a634fd80a74535733e8557c682",
+    "tac/engineer_lift.lua": "ddebc19215286ff726a377ef9e66fab957431bf8ec0e822ea9ae436f9b1fc152",
+    "tac/garrison.lua": "ba56854135143a3cac2a82f584d0210ad7b7b4739a15035601642dc0e0f33416",
+    "tac/gunners.lua": "6e96a73f1d86e0141491e253334c6f9116372f719f272be961f8636d2eeb1954",
+    "tac/init.lua": "a78feb7de222f9608a11f99a7582c5fe5d16ce2024bfcdcd921b015f117866aa",
+    "tac/miner_cashout.lua": "7a44b9b7148a545f867bb02c85b079e89b2ab0d06cbc0caff78524ac7f180777",
+    "tac/naval.lua": "0d9ac1ed4946069ff4fe0acc6e847afd4af84671e014bd922ae4fb8ba1f216b6",
+    "tac/sortie.lua": "7d2cb0181664a39b356fd252a583e1f691c54c753ec3c3ee804c4939a97f361d"
+  },
+  "tests": {
+    "existing_mocks_passed": 42,
+    "existing_mocks_total": 42,
+    "doorstep_commit_fixture": "tests/fixtures/iron-doorstep-lock.json",
+    "doorstep_commit_passed": true,
+    "budget_cases": [
+      {
+        "family": "allied",
+        "contacts": 80,
+        "placements": 0,
+        "peak": 225300,
+        "total": 1265900,
+        "steps": 6
+      },
+      {
+        "family": "allied",
+        "contacts": 200,
+        "placements": 0,
+        "peak": 221500,
+        "total": 1250900,
+        "steps": 6
+      },
+      {
+        "family": "allied",
+        "contacts": 350,
+        "placements": 0,
+        "peak": 339000,
+        "total": 1764300,
+        "steps": 6
+      },
+      {
+        "family": "soviet",
+        "contacts": 350,
+        "placements": 0,
+        "peak": 333600,
+        "total": 1786500,
+        "steps": 6
+      },
+      {
+        "family": "yuri",
+        "contacts": 350,
+        "placements": 0,
+        "peak": 333800,
+        "total": 1719400,
+        "steps": 6
+      },
+      {
+        "family": "allied",
+        "contacts": 80,
+        "placements": 128,
+        "peak": 250000,
+        "total": 1414400,
+        "steps": 6
+      },
+      {
+        "family": "allied",
+        "contacts": 350,
+        "placements": 128,
+        "peak": 363900,
+        "total": 1845300,
+        "steps": 6
+      }
+    ],
+    "git_diff_check_passed": true
+  },
+  "trace_metrics": {
+    "peak": 349200,
+    "total": 93890600,
+    "maxContacts": 93,
+    "orders": {
+      "deploy": 1,
+      "produce": 65,
+      "place": 11,
+      "capture": 37,
+      "move": 285,
+      "repair": 10,
+      "attack": 635,
+      "primary_factory": 3,
+      "hold": 5,
+      "resume": 4,
+      "attack_move": 57,
+      "board": 2
+    },
+    "notAdmitted": {}
+  },
+  "limits": {
+    "decision_instructions": 400000,
+    "match_instructions": 200000000
+  },
+  "limitations": [
+    "Three repeated wins use the supplied fixed seed; a different seed still loses, so cross-seed stability is not established.",
+    "Automatic approval review blocked deletion. Temporary runs were moved out of the repository into the archive; they were not deleted."
+  ],
+  "archive": "C:\\Users\\squaresum\\AppData\\Local\\Temp\\iron-validation-20261130",
+  "unmerged_experiments": {
+    "v19-seed1": {
+      "result": {
+        "id": 1,
+        "seed": 498121141,
+        "gameId": 681649208,
+        "bots": {
+          "p1": "iron",
+          "p2": "native-easy",
+          "p3": "native-easy",
+          "p4": "native-medium",
+          "p5": "native-medium",
+          "p6": "native-medium",
+          "p7": "native-brutal",
+          "p8": "native-brutal"
+        },
+        "waypoints": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 2,
+          "p4": 3,
+          "p5": 4,
+          "p6": 5,
+          "p7": 6,
+          "p8": 7
+        },
+        "teams": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 1,
+          "p4": 1,
+          "p5": 1,
+          "p6": 1,
+          "p7": 1,
+          "p8": 1
+        },
+        "status": "timeout",
+        "winner": null,
+        "winners": null,
+        "reason": "maxFrames reached",
+        "faults": null,
+        "ranked": true,
+        "timingMode": "lockstep",
+        "stateHash": "279924eb9246d0c7",
+        "platformStalls": [
+          0
+        ],
+        "timingFault": null,
+        "luaWorkers": [
+          "embedded"
+        ],
+        "decisions": 5907,
+        "frames": [
+          94500,
+          94500,
+          94500,
+          94500,
+          94500,
+          94500,
+          94500,
+          94500
+        ],
+        "ordersSent": [
+          560,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "movementSeen": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "gameTimeFrames": 94500,
+        "gameTimeSeconds": 2100,
+        "economySeen": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "terrainCells": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ordersByKind": [
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "seenBuildingTypes": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seenUnitTypes": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "productionSlots": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "visibleEnemies": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "nativeBrutalVerified": false,
+        "nativeAiProof": {
+          "nonPassiveHouses": 8,
+          "human": false,
+          "difficulty": "mixed",
+          "commandDriven": false
+        },
+        "ordersPerStep": [
+          {
+            "0": 5506,
+            "1": 260,
+            "2": 124,
+            "3": 16,
+            "4": 1
+          },
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "traceFiles": [],
+        "video": null
+      },
+      "promoted": false,
+      "change": "Prioritize a safe home oil well even when a distant oil well is already owned."
+    },
+    "v19-seed2": {
+      "result": {
+        "id": 1,
+        "seed": 498121142,
+        "gameId": 1803549027,
+        "bots": {
+          "p1": "iron",
+          "p2": "native-easy",
+          "p3": "native-easy",
+          "p4": "native-medium",
+          "p5": "native-medium",
+          "p6": "native-medium",
+          "p7": "native-brutal",
+          "p8": "native-brutal"
+        },
+        "waypoints": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 2,
+          "p4": 3,
+          "p5": 4,
+          "p6": 5,
+          "p7": 6,
+          "p8": 7
+        },
+        "teams": {
+          "p1": 0,
+          "p2": 1,
+          "p3": 1,
+          "p4": 1,
+          "p5": 1,
+          "p6": 1,
+          "p7": 1,
+          "p8": 1
+        },
+        "status": "timeout",
+        "winner": null,
+        "winners": null,
+        "reason": "maxFrames reached",
+        "faults": null,
+        "ranked": true,
+        "timingMode": "lockstep",
+        "stateHash": "bb43fff88a3b81fe",
+        "platformStalls": [
+          0
+        ],
+        "timingFault": null,
+        "luaWorkers": [
+          "embedded"
+        ],
+        "decisions": 5907,
+        "frames": [
+          94500,
+          94500,
+          94500,
+          94500,
+          94500,
+          94500,
+          94500,
+          94500
+        ],
+        "ordersSent": [
+          422,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "movementSeen": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "gameTimeFrames": 94500,
+        "gameTimeSeconds": 2100,
+        "economySeen": [
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false,
+          false
+        ],
+        "terrainCells": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "ordersByKind": [
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "seenBuildingTypes": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "seenUnitTypes": [
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          [],
+          []
+        ],
+        "productionSlots": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "visibleEnemies": [
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "nativeBrutalVerified": false,
+        "nativeAiProof": {
+          "nonPassiveHouses": 8,
+          "human": false,
+          "difficulty": "mixed",
+          "commandDriven": false
+        },
+        "ordersPerStep": [
+          {
+            "0": 5607,
+            "1": 190,
+            "2": 99,
+            "3": 10,
+            "4": 1
+          },
+          {},
+          {},
+          {},
+          {},
+          {},
+          {},
+          {}
+        ],
+        "traceFiles": [],
+        "video": null
+      },
+      "promoted": false,
+      "change": "Prioritize a safe home oil well even when a distant oil well is already owned."
+    }
+  }
+}

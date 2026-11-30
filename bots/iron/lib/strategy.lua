@@ -30,8 +30,10 @@ end
 -- The upper scenario is a planning estimate, never a bound on hidden units.
 local function compare(s,m,h)
     local own=assets(s.units,s.buildings)
-    local known=assets(s.contacts,m.enemyBldgs)
+    local known=assets(s.campaign and s.campaign.contacts or s.contacts,
+        s.campaign and s.campaign.buildings or m.enemyBldgs)
     local old=m.opponent or {frame=s.frame,army=0,income=0}
+    if s.campaign then old={frame=s.frame,army=0,income=0} end
     local age=s.frame-old.frame
     local army=math.max(known.army,old.army*math.max(0,1-age/2400))
     local income=math.max(known.income,old.income*math.max(0,1-age/3200))
@@ -111,15 +113,36 @@ function S.plan(s,m,f)
         load[p.category]=(load[p.category] or 0)+duration(p.type,p.category)*remaining
         if p.state~='queued' then
             local before=last.rows[p.category]
-            if before and before.type==p.type then paid=paid+price(p.type)*math.max(0,(p.progress or 0)-before.progress)/100 end
+            if before then
+                if before.type==p.type and (p.progress or 0)>=before.progress then
+                    paid=paid+price(p.type)*((p.progress or 0)-before.progress)/100
+                elseif before.progress>=20 then
+                    -- Head rolled over to a new unit/type after completing the previous item.
+                    local cancelled = m.lastCancel and m.lastCancel[p.category] and s.frame - m.lastCancel[p.category] <= 128
+                    if not cancelled then
+                        paid=paid+price(before.type)*(100-before.progress)/100
+                        paid=paid+price(p.type)*(p.progress or 0)/100
+                    end
+                end
+            end
             rows[p.category]={type=p.type,progress=p.progress or 0}
             if p.state=='building' and (p.category=='vehicle' or p.category=='infantry') then last[p.category]=last[p.category]+dt end
+        end
+    end
+    -- Also account for a lane head that finished and emptied its queue between steps.
+    for cat, before in pairs(last.rows) do
+        if not rows[cat] and before.progress >= 20 then
+            local cancelled = m.lastCancel and m.lastCancel[cat] and s.frame - m.lastCancel[cat] <= 128
+            if not cancelled then
+                paid = paid + price(before.type) * (100 - before.progress) / 100
+            end
         end
     end
     local oils=n('CAOILD'); local miners=n(f.miner)+(f==K.factions.yuri and n(f.refinery) or 0)
     -- Model is a prior only. Net cash plus observed progress approximates
     -- receipts; missed deliveries and refunds are bounded by productive assets.
     local prior=math.min(4,miners*.48+oils*.20)
+    if s.oilEconomy then miners=math.max(miners,oils+1) end
     last.receipts=last.receipts+cash-last.cash+paid
     last.low=math.min(last.low,cash)
     if s.frame-last.start>=360 then
@@ -133,44 +156,52 @@ function S.plan(s,m,f)
     local horizon=1200
     local budget=cash+rate*horizon-debt
     local own,rival,scout,uncertainty,demand=compare(s,m,horizon)
-    local home=m.home or s.yard or s.mcv
-    local near,ground,armor,air,siege=0,0,0,0,0
-    for _,e in ipairs(s.contacts) do
-        local info=K.units[e.type];local cl=K.targetClass(e)
-        if e.category~='building' and (not info or info.role~='miner' and info.role~='agent') then
-            if home and U.between(e,home)<18 then near=near+(cl=='inf' and .35 or 1);if cl~='air' then ground=ground+1 end end
-            if cl=='arm' then armor=armor+1 end
-            if cl=='air' then air=air+1 end
-            if e.type=='SREF' or e.type=='V3' or e.type=='MGTK' then m.advanced=s.frame end
-        end
+    local ht = s.homeThreat or { military = 0, ground = 0, armor = 0, air = 0 }
+    local near, ground, armor, air, siege = ht.military, ht.ground, ht.armor, ht.air, 0
+    for _, e in ipairs(s.contacts) do
+        if e.type == 'SREF' or e.type == 'V3' or e.type == 'MGTK' then m.advanced = s.frame end
     end
     for _,b in pairs(m.enemyBldgs) do if (K.bldgs[b.type] or {}).kind=='defense' then siege=siege+1 end end
     local mismatch=(m.advanced and s.frame-m.advanced<1500) or rival.tier>own.tier
     local guard=math.min(4,math.ceil(near));local post=oils>=2 and 1 or 0
     local hull=n(f.tank)+n(f.techArmor)+n(f.artillery)
+    -- Track recent defense victory to open a counter-attack window.
+    if near >= 2 then m.lastInvasionAt = s.frame end
+    local counterWindow = m.lastInvasionAt and (s.frame - m.lastInvasionAt <= 600) and near < 1
     -- Escalating deathball tracker: if an assault wave suffered heavy losses
     -- and stalled without killing the enemy, raise the next wave's muster bar
-    -- so we accumulate an overwhelming push instead of chronic piecemeal trades.
+    -- temporarily (decays after 4800f so we never lock into permanent turtle).
     m.failedWaves = m.failedWaves or 0
+    if m.failedWaves > 0 and m.lastFailedWave and s.frame - m.lastFailedWave > 4800 then
+        m.failedWaves = m.failedWaves - 1
+        m.lastFailedWave = s.frame
+    end
     if m.wasAttacking then
         m.peakWaveHull = math.max(m.peakWaveHull or 0, hull)
         if hull <= math.max(3, (m.peakWaveHull or 0) - 4) then
-            m.failedWaves = math.min(3, m.failedWaves + 1)
+            m.failedWaves = math.min(2, m.failedWaves + 1)
+            m.lastFailedWave = s.frame
             m.wasAttacking = false
             m.peakWaveHull = 0
         end
     end
-    local escalate = m.failedWaves * 3
+    local escalate = m.failedWaves * 2
     local wave=math.max(2,math.min(18,math.ceil(math.max(armor*.8,rival.future*.65))+math.min(2,siege)+escalate))
     local want=guard+post+wave
     local techUnits=(f.artillery and n(f.artillery) or 0)+(f.techArmor and n(f.techArmor) or 0)
     local frontHulls=n(f.tank)+(f.techArmor and n(f.techArmor) or 0)
-    local siegeReady=n(f.tech)==0 or (techUnits>=4 and frontHulls>=3) or hull>=10
+    local siegeReady=n(f.tech)==0 or (techUnits>=4 and frontHulls>=3) or hull>=9
     -- Strength-based attack threshold: scale required army directly against
-    -- estimated enemy combat power (rival.future / seenArmy) plus wave escalation.
-    local reqArmy=math.max(rival.future*1.15, rival.seenArmy*1.35+2.0) + (m.failedWaves or 0)*3.5
-    local minHull=math.min(18, math.max(n(f.tech)>0 and 8 or 6, math.ceil(reqArmy*0.75)))
-    local decisiveMass=(own.army-guard-post>=reqArmy and hull>=minHull or hull>=16) and siegeReady and near<2
+    -- estimated enemy combat power (rival.future / seenArmy) plus wave escalation,
+    -- discounted during an immediate post-defense counter-attack window.
+    -- Cap reqArmy when a T3 siege force is online so full-map vision doesn't
+    -- paralyze the assault over spread-out defenders across the map.
+    local reqArmy=math.max(rival.future*1.05, rival.seenArmy*1.15+1.5) + (m.failedWaves or 0)*2.5
+    if counterWindow then reqArmy = reqArmy * 0.80 end
+    if n(f.tech) > 0 and techUnits >= 4 then reqArmy = math.min(reqArmy, 12) end
+    local minHull=math.min(13, math.max(n(f.tech)>0 and 7 or 6, math.ceil(reqArmy*0.65)))
+    local t3Deathball = n(f.tech) > 0 and techUnits >= 5 and hull >= 8
+    local decisiveMass=(own.army-guard-post>=reqArmy and hull>=minHull or t3Deathball or hull>=13) and siegeReady and near<2
     local attackNow=decisiveMass
     if attackNow and hull>=minHull then
         m.wasAttacking = true
@@ -199,7 +230,7 @@ function S.plan(s,m,f)
         add(f.flak,'vehicle',math.max(1,math.ceil(air/2))-n(f.flak),132)
         if air>=2 and f.aaInf then add(f.aaInf,'infantry',math.ceil(air/2)-n(f.aaInf),131) end
     end
-    if grow and near<2 then add(f.miner,'vehicle',math.max(1,3-miners),126) end
+    if grow and near<2 and not s.oilEconomy then add(f.miner,'vehicle',math.max(1,3-miners),126) end
     local advanced=product==f.artillery and f.artillery=='V3' and radar or f.tech
     local nextTech=n(radar)==0 and radar or n(advanced)==0 and advanced or product
     -- Price the complete capability, including first usable payload and power.
@@ -214,7 +245,9 @@ function S.plan(s,m,f)
     if needTech and near<2 then
         local nextLane=nextTech==product and 'vehicle' or 'building'
         if grid+power(nextTech)<0 and nextLane=='building' then nextTech=f.power end
-        if budget+rate*horizon>=bill or nextTech==product or nextTech==f.power then
+        -- Tech chains span a longer 2400f investment horizon than single-unit builds.
+        local techBudget = cash + rate * 2400 - debt
+        if techBudget>=bill or nextTech==product or nextTech==f.power then
             local techCap=math.min(miners>=4 and 12 or 6,math.max(2,math.floor(hull/2)+2+escalate))
             add(nextTech,nextLane,nextTech==product and techCap-n(product) or 1,124)
         end

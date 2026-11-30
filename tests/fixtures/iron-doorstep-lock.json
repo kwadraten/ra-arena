@@ -1,0 +1,42 @@
+{
+  "comment": "Commit to the existing doorstep capture even when another building becomes closer; reacquire a changed alias by position.",
+  "steps": [
+    {
+      "frame": 1000, "rally": [60, 50], "maxOrdersPerStep": 4,
+      "buildings": [{"id":"home","type":"GACNST","category":"building","x":40,"y":50}],
+      "units": [{"id":"eng","type":"ENGINEER","category":"infantry","x":50,"y":50}],
+      "enemies": [{"id":"yard","type":"NACNST","category":"building","x":55,"y":50}],
+      "actions": [{"id":"begin","kind":"capture","unit":"eng","target":"yard"}],
+      "expect": ["begin"]
+    },
+    {
+      "frame": 1300,
+      "units": [{"id":"eng","type":"ENGINEER","category":"infantry","x":51,"y":50}],
+      "enemies": [
+        {"id":"yard","type":"NACNST","category":"building","x":55,"y":50},
+        {"id":"barracks","type":"NAHAND","category":"building","x":52,"y":51}
+      ],
+      "actions": [
+        {"id":"continue","kind":"capture","unit":"eng","target":"yard"},
+        {"id":"distract","kind":"capture","unit":"eng","target":"barracks"}
+      ],
+      "expect": []
+    },
+    {
+      "frame": 1320,
+      "enemies": [
+        {"id":"new-yard","type":"NACNST","category":"building","x":55,"y":50},
+        {"id":"new-barracks","type":"NAHAND","category":"building","x":52,"y":51}
+      ],
+      "actions": [
+        {"id":"reacquire","kind":"capture","unit":"eng","target":"new-yard"},
+        {"id":"distract-again","kind":"capture","unit":"eng","target":"new-barracks"}
+      ],
+      "expect": []
+    },
+    {
+      "frame": 2500,
+      "expect": ["reacquire"]
+    }
+  ]
+}

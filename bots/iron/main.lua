@@ -33,30 +33,68 @@ return function(api)
     -- After a normal game's worth of scouting/tech, allow the attack and
     -- harvest missions to run. The worker's instruction budget is per match,
     -- even in a 60-minute round. Keep macro/defense active at every wakeup.
-    local cadence=now>36000 and 256 or now>18000 and 96 or now>15000 and 40 or now>5000 and 24 or 8
+    -- Separate combat-response cadence from peaceful macro cadence while
+    -- staying safely inside the match-wide Lua instruction budget (even at 60m+).
+    -- Because urgent combat units & pending sorties ALWAYS run first every step
+    -- (no 10-step rotation wait), 24-80f combat cadence gives 10x faster combat
+    -- response than the old blind rotation while using less total budget.
+    local cadence
+    if mem.combatActive then
+        cadence = now > 40000 and 128 or now > 24000 and 80 or now > 15000 and 48 or now > 5000 and 24 or 8
+    else
+        cadence = now > 40000 and 224 or now > 24000 and 128 or now > 15000 and 64 or now > 5000 and 32 or 8
+    end
+    -- Full-map contacts remain visible even in a quiet district. Bound the
+    -- lifetime cost as well as each decision; existing missions keep running.
+    if mem.crowded then cadence = math.max(cadence, now > 12000 and 256 or now > 4000 and 160 or 48) end
     if mem.lastDecision and now-mem.lastDecision < cadence then return nil end
     mem.lastDecision = now
     local s = state.fold(api, mem)
     if not s then return nil end
     s.mem = mem
+    mem.crowded = #s.contacts >= 45
     if not mem.faction then return nil end
     if not s.rally then return nil end
     local fam = mem.faction
 
-    ops.update(s, mem)
-    regions.observe(s,mem)
-    recon.observe(s,mem)
+    -- Dense battlefields alternate strategic and tactical work. Only scalar
+    -- plans persist: production and command candidates always come from this
+    -- observation. This bounds a decision without dropping visible enemies.
+    local dense = #s.contacts > 120
+    local macroStep = not dense or not mem.densePlan or mem.denseNext
+    if dense then mem.denseNext = not macroStep end
+    if macroStep then
+        ops.update(s, mem)
+        regions.observe(s,mem)
+        recon.observe(s,mem)
+    end
     lift.prepare(s,mem,fam)
     gunners.prepare(s,mem)
-    local plan = macro.plan(s, api, mem, fam)
-    if not plan then return nil end
-    naval.prepare(s,mem,plan)
-    sortie.prepare(s,mem,plan)
+    local plan
+    if macroStep then
+        plan = macro.plan(s, api, mem, fam)
+        if not plan then return nil end
+        if dense then
+            mem.densePlan = {goal=plan.goal, stage=plan.stage, cannon=plan.cannon,
+                committed=plan.committed, agenda=plan.agenda, front=plan.front,
+                savingGoal=plan.savingGoal, savingFor=plan.savingFor,
+                airCoverNeeded=plan.airCoverNeeded, emplacement=plan.emplacement}
+            mem.denseSolver = s.solver
+        end
+        naval.prepare(s,mem,plan)
+    else
+        local p=mem.densePlan
+        plan={goal=p.goal,stage=p.stage,cannon=p.cannon,committed=p.committed,
+            agenda=p.agenda,front=p.front,savingGoal=p.savingGoal,savingFor=p.savingFor,
+            airCoverNeeded=p.airCoverNeeded,emplacement=p.emplacement}
+        s.agenda,s.solver=plan.agenda,mem.denseSolver
+    end
+    sortie.prepare(s,mem,plan,fam)
     garrison.prepare(s,mem,plan,fam,api)
     objectives.scouts(s,mem,fam,api)
 
     -- squads influence unit stances; absent on small armies
-    local squads = sq.assign(s, mem, plan)
+    local squads = not (dense and macroStep) and sq.assign(s, mem, plan)
     local unitSquad = {}
     if squads then
         for name, group in pairs(squads) do
@@ -92,13 +130,33 @@ return function(api)
     -- Visible backdoor play: ingress picket and saboteur intercept, using
     -- existing units and this step's legal action offers only.
     local bids={}
+    if s.captureBase and api.order then
+        for _, cap in ipairs(s.captureBase.capabilities or {}) do
+            if cap == 'primary_factory' then
+                local id=api.order('primary_factory',s.captureBase.id)
+                if id then bids[#bids+1]={action={id=id,kind='primary_factory',unit=s.captureBase.id},priority=140} end
+                break
+            end
+        end
+    end
     for _, b in ipairs(backdoor.plan(s, mem, fam) or {}) do
         bids[#bids + 1] = b
     end
 
-    -- macro plan's build/production pick
+    -- macro plan's multi-lane build/production picks + any naval/sortie override
+    if plan.builds and #plan.builds > 0 then
+        for _, b in ipairs(plan.builds) do
+            bids[#bids + 1] = { action = b.action, priority = b.priority }
+        end
+    end
     if plan.build then
-        bids[#bids + 1] = { action = plan.build, priority = plan.priority }
+        local seen = false
+        for _, b in ipairs(plan.builds or {}) do
+            if b.action == plan.build then seen = true break end
+        end
+        if not seen then
+            bids[#bids + 1] = { action = plan.build, priority = plan.priority }
+        end
     end
 
     -- Production control: bid from the observed queues; remember only the
@@ -133,17 +191,9 @@ return function(api)
     local function keepVehicle(t,progress)
         return plan.agenda.protect[t]
     end
-    -- Invasion inversion only: a genuine assault inside the perimeter
-    -- makes defense units more urgent than the building. Peacetime
-    -- construction NEVER holds for units (rule 2).
-    local invCount = 0
-    if mem.home then
-        for _, e in ipairs(s.contacts or {}) do
-            if e.category ~= "building" and util.between(e, mem.home) < 16 then
-                invCount = invCount + 1
-            end
-        end
-    end
+    -- Invasion inversion only: use the unified combat-only homeThreat count so
+    -- stray unarmed miners/engineers never freeze or cancel buildings.
+    local invCount = s.homeThreat and s.homeThreat.rawCount or 0
     if invCount >= 3 and s.cash.credits < critCash and buildingBuilding and unitBuilding then
         for _, a in ipairs(api.actions("hold")) do
             if a.kind == "hold" and a.category == "building"
@@ -178,7 +228,7 @@ return function(api)
             local isBldgRow = p.category == "building" or p.category == "defense"
             if not isBldgRow and p.state == "building" and not heldTypes[p.type] then
                 local uinfo = K.units[p.type]
-                local exempt = uinfo and uinfo.role == "miner" or p.category == 'vehicle' and minerWaiting or neededAA(p.type) or keepVehicle(p.type,p.progress)
+                local exempt = uinfo and (uinfo.role == "miner" or uinfo.role=='agent' and (p.progress or 0)>=85) or p.category == 'vehicle' and minerWaiting or neededAA(p.type) or keepVehicle(p.type,p.progress)
                 if not exempt then
                     for _, a in ipairs(api.actions("hold")) do
                         if a.kind == "hold" and a.category == p.category
@@ -227,14 +277,7 @@ return function(api)
     -- deep inside the perimeter, where the war fund matters more than any
     -- tech. Anything less is churn.
     if s.contacts and #s.contacts > 0 then
-        local invasionCount = 0
-        if mem.home then
-            for _, e in ipairs(s.contacts or {}) do
-                if e.category ~= "building" and util.between(e, mem.home) < 16 then
-                    invasionCount = invasionCount + 1
-                end
-            end
-        end
+        local invasionCount = s.homeThreat and s.homeThreat.rawCount or 0
         if invasionCount >= 3 then
             for _, p in ipairs(s.production) do
                 if p.category == "building" and p.state == "paused" then
@@ -281,11 +324,14 @@ return function(api)
             local building = a.category == 'building' or a.category == 'defense'
             local needed=feedsMiner and 450 or math.min(richCash,resumeAt)
             local keep=keepVehicle(a.type,row.progress)
+            local info=K.units[a.type]
+            local finishAgent=info and info.role=='agent' and (row.progress or 0)>=85
+            if finishAgent then needed=info.cost*(100-row.progress)/100+30 end
             if keep then
                 needed=math.min(needed,math.max(400,K.units[a.type].cost*(100-(row.progress or 0))/100))
             end
             local canFund = s.cash.credits >= needed
-            if canFund and (building or feedsMiner or neededAA(a.type) or keep or not savingsActive)
+            if canFund and (building or feedsMiner or neededAA(a.type) or keep or finishAgent or not savingsActive)
                 and (not row.retry or s.frame >= row.retry) then
                 bids[#bids+1] = {action=a, priority=feedsMiner and 122 or keep and 121 or 100}
             end
@@ -410,25 +456,91 @@ return function(api)
         end
     end
 
-    -- Tactical scoring is O(actors * contacts * move offers). Missions
-    -- persist between observations. Rotate a bounded slice on crowded
-    -- frames rather than losing the whole strategic step to worker limits.
-    local total=#s.units
-    local slice=math.min(total,math.max(4,math.floor(100/math.max(1,#s.contacts))))
-    local offset=(mem.slice or 0)%math.max(1,total)
-    for i=1,slice do
-        local u=s.units[1+(offset+i-1)%total]
-        local handled,a,p=lift.intent(u,s)
-        if not handled then handled,a,p=gunners.intent(s,u) end
-        if not handled then handled,a,p=sortie.intent(s,u) end
-        if not handled then handled,a,p=garrison.intent(s,u) end
-        if not handled and s.naval then handled,a,p=naval.intent(s,u,unitSquad[u.id]) end
-        if not handled then a,p=tac.unitIntent(u, s, plan, fam, unitSquad[u.id], focusAlloc) end
+    -- Priority-tiered tactical scheduling:
+    -- 1. Urgent units (pending air sorties, recently hit/wounded, threatened
+    --    miners, engineers/lift/gunCar, and units in active combat/withdraw)
+    --    are always processed first so micro and coordinated strikes never stall.
+    -- 2. Remaining units rotate through a bounded slice whose contact divisor
+    --    counts only combat contacts (excluding ordinary enemy buildings), so
+    --    entering an enemy base never starves unit responsiveness.
+    local combatContacts = {}
+    for _, e in ipairs(s.contacts) do
+        if e.category ~= "building" or (K.bldgs[e.type] and K.bldgs[e.type].kind == "defense") then
+            combatContacts[#combatContacts + 1] = e
+        end
+    end
+    local sortieAssign = mem.sortie and mem.sortie.assign or nil
+    local liftCar = mem.lift and mem.lift.car or nil
+    local urgent, normal, sortieUnits = {}, {}, {}
+    local anyHit, anyPendingSortie = false, false
+    for _, u in ipairs((dense and macroStep) and {} or s.units) do
+        local h = mem.units[u.id]
+        local isPendingSortie = sortieAssign and sortieAssign[u.id] ~= nil
+        if isPendingSortie then
+            anyPendingSortie = true
+            sortieUnits[#sortieUnits + 1] = u
+        else
+            local isHit = h and h.hit and (s.frame - h.hit <= 48)
+            if isHit then anyHit = true end
+            local isWounded = h and (h.hp or 100) <= 45 and #combatContacts > 0
+            local sqi = unitSquad[u.id]
+            local isSpecial = s.engineers[u.id] or u.id == liftCar or u.id == s.gunCar
+                or (sqi and sqi.squad and (sqi.stance == "defense" or sqi.squad.mode == "withdraw" or sqi.squad.keySnipe))
+            local nearCombat = false
+            if #urgent < 12 and not isHit and not isWounded and not isSpecial and #combatContacts > 0 then
+                local ui = K.units[u.type]
+                local rad2 = (ui and ui.role == "miner") and 196 or 121
+                for _, e in ipairs(combatContacts) do
+                    if util.dist2(u.x, u.y, e.x, e.y) <= rad2 then nearCombat = true break end
+                end
+            end
+            if isHit or isWounded or isSpecial or nearCombat then
+                urgent[#urgent + 1] = u
+            else
+                normal[#normal + 1] = u
+            end
+        end
+    end
+    mem.combatActive = (#combatContacts > 0) or anyHit or anyPendingSortie or (s.homeThreat and s.homeThreat.invaded)
+
+    local function runUnit(u)
+        if dense and macroStep then return end
+        if s.frame < (mem.units[u.id].factoryExitUntil or 0) then return end
+        local handled, a, p = lift.intent(u, s)
+        if not handled then handled, a, p = gunners.intent(s, u) end
+        if not handled then handled, a, p = sortie.intent(s, u) end
+        if not handled then handled, a, p = garrison.intent(s, u) end
+        if not handled and s.naval then handled, a, p = naval.intent(s, u, unitSquad[u.id]) end
+        if not handled then a, p = tac.unitIntent(u, s, plan, fam, unitSquad[u.id], focusAlloc) end
         if a then bids[#bids + 1] = { action = a, priority = p } end
         if a and a.kind == "attack" then focusAlloc[a.target] = (focusAlloc[a.target] or 0) + 20 end
         if a and a.kind == "capture" then s.captureClaims[a.target] = u.id end
     end
-    mem.slice=offset+slice
+
+    -- Pending air strike packages always run together so the full volley launches at once.
+    -- Scale total per-step unit budget down on very crowded / no-fog frames
+    -- (>45 contacts) so a single decision step never hits the instruction cap.
+    local stepUnitCap = #s.contacts > 50 and 10 or (#s.contacts > 30 and 13 or 16)
+    local ran = 0
+    for _, u in ipairs(sortieUnits) do runUnit(u); ran = ran + 1 end
+    local urgentCap = dense and macroStep and 0 or math.min(#urgent, math.max(4, stepUnitCap - 3))
+    local urgentOffset = (mem.urgentSlice or 0) % math.max(1, #urgent)
+    for i = 1, urgentCap do
+        runUnit(urgent[1 + (urgentOffset + i - 1) % #urgent])
+        ran = ran + 1
+    end
+    mem.urgentSlice = urgentOffset + urgentCap
+    local nNormal = dense and macroStep and 0 or #normal
+    if nNormal > 0 then
+        local cDiv = math.max(1, math.min(18, #combatContacts))
+        local maxSlice = math.max(2, math.min(math.max(2, stepUnitCap - ran), math.floor(72 / cDiv)))
+        local slice = math.min(nNormal, maxSlice)
+        local offset = (mem.slice or 0) % nNormal
+        for i = 1, slice do
+            runUnit(normal[1 + (offset + i - 1) % nNormal])
+        end
+        mem.slice = offset + slice
+    end
 
     -- Keep harvesters busy: low-priority fallback. Re-issuing harvest mid-trip
     -- resets the miner's job (observed: miners oscillating in place, zero
@@ -447,7 +559,7 @@ return function(api)
         -- exact failure the latch exists to prevent.
         local cashoutRun = mem.cashout and mem.cashout[u.id] and s.frame - mem.cashout[u.id].sent < 560
         local recentlyHit = h.hit and s.frame - h.hit < 48 and idle >= 32 and age >= 48
-        if not cashoutRun and (hasHarvest or canApproach) and (((h.moved == h.born or idle >= 120) and age >= 240) or recentlyHit or (approaching and h.moved > h.sent)) then
+        if s.frame >= (h.factoryExitUntil or 0) and not cashoutRun and (hasHarvest or canApproach) and (((h.moved == h.born or idle >= 64) and age >= 112) or recentlyHit or (approaching and h.moved > h.sent)) then
             local best,cost,key
             local fbBest,fbCost,fbKey
             local orders = s.orders[u.id] or {}
@@ -465,7 +577,7 @@ return function(api)
                     end
                 end
             end
-            local pick = best or (idle >= 140 and fbBest)
+            local pick = best or (idle >= 112 and fbBest)
             if pick then bids[#bids + 1] = { action = pick, priority = 20 }
             elseif not hasHarvest and canApproach and #orders > 0
                 and (idle >= 360 and age >= 360 or reached and idle >= 32)
@@ -549,6 +661,10 @@ return function(api)
         if a.kind == 'hold' then mem.holdCtl[a.type] = s.frame
         elseif a.kind == 'resume' or a.kind == 'cancel' then
             mem.holdCtl[a.type] = nil
+            if a.kind == 'cancel' and a.category then
+                mem.lastCancel = mem.lastCancel or {}
+                mem.lastCancel[a.category] = s.frame
+            end
             local row = pauses[a.category]
             if row then row.retry = s.frame + 64 end
         end

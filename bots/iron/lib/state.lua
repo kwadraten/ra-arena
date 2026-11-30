@@ -67,6 +67,7 @@ function state.fold(api, mem)
         controls = {}, harvesters = {},
     }
     if not s.cash then return nil end
+    mem.firstObservation = mem.firstObservation or s.frame
 
     local function own(u)
         s.own[u.id] = u
@@ -82,7 +83,7 @@ function state.fold(api, mem)
         if fam and b.type == fam.yard then s.yard = b end
         if fam and fam.cannon and b.type == fam.cannon then s.cannons[#s.cannons + 1] = b end
     end
-    local x, y = 0, 0
+    local x, y, cxn = 0, 0, 0
     for _, u in ipairs(s.units) do
         own(u)
         if K.engineers[u.type] then s.engineers[u.id]=true end
@@ -92,7 +93,9 @@ function state.fold(api, mem)
             if u.type == fam.mcv then s.mcv = u end
             if u.type == fam.tank then
                 s.tanks[#s.tanks + 1] = u
-                x, y = x + u.x, y + u.y
+            end
+            if u.type == fam.tank or u.type == fam.techArmor or u.type == fam.heavyTank then
+                x, y, cxn = x + u.x, y + u.y, cxn + 1
             end
         end
         if u.mode == "repair" then
@@ -100,7 +103,7 @@ function state.fold(api, mem)
             s.repairCount = s.repairCount + 1
         end
     end
-    if #s.tanks > 0 then s.center = { x = x / #s.tanks, y = y / #s.tanks } end
+    if cxn > 0 then s.center = { x = x / cxn, y = y / cxn } end
 
     -- Enemy contacts: refresh memory and detect country.
     for _, e in ipairs(s.contacts) do
@@ -133,6 +136,7 @@ function state.fold(api, mem)
     -- consumers share a rotating sample so a simultaneous survey doesn't
     -- exhaust the per-decision instruction budget during a large fight.
     local terrain=api.terrain()
+    s.terrainRaw = terrain
     if #terrain>1200 then
         local sample={}
         local offset=(mem.terrainOffset or 0)%#terrain
@@ -148,7 +152,7 @@ function state.fold(api, mem)
         for _, p in ipairs(terrain) do
             local key = util.cell(p.x,p.y)
             if p.kind ~= 5 then mem.oreMap[key] = nil
-            elseif util.dist2(oreHome.x,oreHome.y,p.x,p.y) <= 40*40 then mem.oreMap[key] = p end
+            elseif util.dist2(oreHome.x,oreHome.y,p.x,p.y) <= 96*96 then mem.oreMap[key] = p end
         end
     end
     if s.frame >= (mem.verifySites or 0) and next(mem.enemyBldgs) then
@@ -199,7 +203,7 @@ function state.fold(api, mem)
             -- the ore (fog), so this is the only reliable early signal.
             if kind == "harvest" then
                 s.harvesters[a.unit] = true
-                if a.x and oreHome and util.between(oreHome,a) <= 40 then
+                if a.x and oreHome and util.between(oreHome,a) <= 96 then
                     local key = util.cell(a.x,a.y)
                     if not mem.oreMap[key] then mem.oreMap[key] = { x=a.x, y=a.y } end
                 end
@@ -216,6 +220,54 @@ function state.fold(api, mem)
             end
         end
     end
+
+    -- Unified home threat summary shared by main, macro, strategy, and sortie.
+    -- Excludes unarmed miners, engineers, and spies (handled by backdoor_watch);
+    -- armed miners (HARV/SMIN) count at half weight only when very close.
+    local ht = { military = 0, rawCount = 0, ground = 0, air = 0, armor = 0, invaded = false }
+    local thHome = mem.home or s.yard or s.mcv
+    local enemyCores = {}
+    for _, e in ipairs(s.contacts) do
+        local bi = K.bldgs[e.type]
+        if bi and (bi.kind == 'conyard' or bi.kind == 'production') then enemyCores[#enemyCores+1] = e end
+    end
+    if thHome then
+        for _, e in ipairs(s.contacts) do
+            if e.category ~= "building" then
+                local info = K.units[e.type]
+                local role = info and info.role
+                local isNonCombat = role == "agent" or role == "spy" or role == "economy"
+                local isMiner = role == "miner"
+                local armedMiner = isMiner and info and info.vs and (info.vs.arm or 0) > 0
+                if not isNonCombat and (not isMiner or armedMiner) then
+                    local d = util.between(e, thHome)
+                    local cl = K.targetClass(e)
+                    local garrison = false
+                    if d > 10 and d < 18 then
+                        for _, b in ipairs(enemyCores) do
+                            if util.dist2(e.x,e.y,b.x,b.y) < 64 then garrison = true; break end
+                        end
+                    end
+                    if cl == "arm" and not isMiner and d < 32 then ht.armor = ht.armor + 1 end
+                    if cl == "air" and d < 40 then ht.air = ht.air + 1 end
+                    if not garrison and d < 18 and (not isMiner or d < 12) then
+                        local w = isMiner and 0.5 or (cl == "inf" and 0.35 or 1.0)
+                        ht.military = ht.military + w
+                        if cl ~= "air" then ht.ground = ht.ground + 1 end
+                        if d < 16 then ht.rawCount = ht.rawCount + (isMiner and 0 or 1) end
+                        ht.invaded = true
+                    end
+                end
+            end
+        end
+    end
+    s.homeThreat = ht
+
+    -- Oil-only economies must not wait forever for nonexistent mining income.
+    -- Require repeated positive oil ownership and no observed ore/harvest offer.
+    if next(s.harvesters) or next(mem.oreMap) then mem.lastOre = s.frame end
+    s.oilEconomy = (s.count.CAOILD or 0) >= 1 and #s.terrainRaw >= 1200 and s.frame >= 1200
+        and not next(mem.oreMap) and s.frame - (mem.lastOre or 0) >= 1200
 
     state.updateUnits(s, mem)
     for id in pairs(s.engineers) do if mem.units[id] then mem.units[id].canCapture=true end end
@@ -270,9 +322,26 @@ function state.updateUnits(s, mem)
                 role = nil, squad = nil, state = "idle", boardType = nil,
             }
             mem.units[u.id] = h
+            -- A newly visible factory product can still be driving through
+            -- its producer's footprint. Do not replace that exit mission.
+            if u.category=='vehicle' and s.frame>mem.firstObservation
+                and (K.units[u.type] or {}).role~='mcv' then
+                for _, b in ipairs(s.buildings) do
+                    if mem.faction and b.type==mem.faction.factory and util.between(u,b)<=5 then
+                        h.factoryExitUntil=s.frame+160
+                        break
+                    end
+                end
+            end
         end
         if h.x ~= u.x or h.y ~= u.y then
             h.x, h.y, h.moved = u.x, u.y, s.frame
+        end
+        if h.dst and h.moved<=h.sent and s.frame-h.sent>=160
+            and util.dist2(u.x,u.y,h.dst.x,h.dst.y)>4 and h.failedOrder~=h.sent then
+            h.failedOrder=h.sent
+            h.failedMoves=h.failedMoves or {}
+            h.failedMoves[util.cell(h.dst.x,h.dst.y)]=s.frame+2400
         end
         if u.health and u.health < h.hp then h.hit = s.frame end
         h.hp = u.health or 100

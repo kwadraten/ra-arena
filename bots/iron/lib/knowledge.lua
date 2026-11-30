@@ -302,4 +302,42 @@ K.unitFaction = {
     YACNST="yuri", YAWEAP="yuri",
 }
 
+-- Single authoritative retail max-HP table (rulesmd.ini Strength) shared by
+-- solver, sortie, and squad so kill math and threat budgets never diverge.
+K.maxHp = {
+    -- Allied infantry & vehicles
+    ADOG = 100, E1 = 125, GGI = 130, ENGINEER = 75, SNIPE = 125, SPY = 100,
+    JUMPJET = 125, CLEG = 125, TANY = 125, GHOST = 125,
+    AMCV = 1000, CMIN = 1000, FV = 200, MTNK = 300, MGTK = 200, SREF = 150,
+    BFRT = 600, TNKD = 400, ORCA = 150, BEAG = 200, SHAD = 175,
+    -- Soviet infantry & vehicles
+    DOG = 100, E2 = 125, FLAKT = 100, TERROR = 100, DESO = 150, IVAN = 125,
+    SHK = 230, BORIS = 150, SENGINEER = 75,
+    SMCV = 1000, HARV = 1000, HTK = 180, HTNK = 400, TTNK = 300, DRON = 100,
+    V3 = 150, APOC = 800, DTRUCK = 150, SCHP = 225, ZEP = 2000,
+    -- Yuri infantry & vehicles
+    INIT = 125, BRUTE = 300, VIRUS = 100, YURI = 100, YURIPR = 200, SLAV = 125,
+    YENGINEER = 75, PCV = 1000, SMIN = 2000, LTNK = 300, YTNK = 300, TELE = 150,
+    MIND = 600, CAOS = 130, DISK = 600,
+    -- Naval
+    AEGIS = 800, HYD = 400, DEST = 600, DRED = 800, LCRF = 300, SAPC = 300, YHVR = 300,
+    -- Buildings (powered defenses, power, production, tech, eco)
+    ATESLA = 600, TESLA = 600, GTGCAN = 900, NASAM = 900, NAFLAK = 900, YAGGUN = 810, YAPSYT = 600,
+    GAPOWR = 750, NAPOWR = 750, YAPOWR = 700, NANRCT = 1000,
+    GAWEAP = 1000, NAWEAP = 1000, YAWEAP = 1000,
+    GAREFN = 1000, NAREFN = 1000, YAREFN = 2000,
+    GACNST = 1000, NACNST = 1000, YACNST = 1000,
+    GAAIRC = 600, AMRADR = 600, NARADR = 1000, NAPSIS = 750,
+    GATECH = 500, NATECH = 500, YATECH = 500,
+    GAPILE = 500, NAHAND = 500, YABRCK = 500,
+    GADEPT = 1200, NADEPT = 1200, YADEPT = 1200,
+    GAOREP = 900, NAINDP = 1000, YAGRND = 900,
+    GAPILL = 400, NALASR = 400, GAGAP = 900, GAROBO = 600, NABNKR = 600,
+    CAOILD = 1000, CAAIRP = 1000,
+}
+
+function K.hp(typ)
+    return typ and K.maxHp[typ] or nil
+end
+
 return K

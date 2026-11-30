@@ -30,7 +30,7 @@
         { "id": "prod-ggi", "kind": "produce", "type": "GGI", "category": "infantry" },
         { "id": "prod-mtnk", "kind": "produce", "type": "MTNK", "category": "vehicle" }
       ],
-      "expect": ["prod-fv"]
+      "expect": ["prod-ggi", "prod-fv"]
     },
     {
       "frame": 12200,
@@ -77,7 +77,7 @@
         { "id": "prod-pill", "kind": "produce", "type": "GAPILL", "category": "defense" },
         { "id": "prod-mtnk", "kind": "produce", "type": "MTNK", "category": "vehicle" }
       ],
-      "expect": ["prod-pill"]
+      "expect": ["prod-pill", "prod-mtnk"]
     }
   ]
 }

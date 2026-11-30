@@ -25,11 +25,17 @@ local function sector(p) return U.cell(math.floor(p.x/8),math.floor(p.y/8)) end
 
 -- Distance to the nearest witnessed water cell; math.huge when none known.
 local function waterNear(n,x,y)
+    n.waterDistances=n.waterDistances or {}
+    local key=U.cell(x,y)
+    local cached=n.waterDistances[key]
+    if cached then return cached end
     local best=math.huge
     for _,p in pairs(n.wpos) do
-        local d=U.dist(x,y,p.x,p.y)
+        local d=U.dist2(x,y,p.x,p.y)
         if d<best then best=d end
     end
+    best=math.sqrt(best)
+    n.waterDistances[key]=best
     return best
 end
 
@@ -59,11 +65,11 @@ function N.prepare(s,mem,plan)
     -- as exploration arrives, independent of any live contact. LandType 2 is
     -- the only ship-passable kind; beach (6) marks the shore for scouts.
     if s.frame>=(n.nextSurvey or 0) then
-        n.nextSurvey=s.frame+96
+        n.nextSurvey=s.frame+(#s.contacts>40 and 480 or 96)
         for _,p in ipairs(s.terrain) do
             local k=sector(p)
             if p.kind==2 then
-                if not n.water[k] then n.water[k]=true; n.wpos[k]={x=p.x,y=p.y} end
+                if not n.water[k] then n.water[k]=true; n.wpos[k]={x=p.x,y=p.y}; n.waterDistances=nil end
                 if not n.coast[k] then n.coast[k]={x=p.x,y=p.y,kind=2} end
             elseif p.kind==6 then
                 if not n.coast[k] then n.coast[k]={x=p.x,y=p.y,kind=6} end
@@ -114,12 +120,41 @@ function N.prepare(s,mem,plan)
     local sea=(n.sea or 0)>=5
     local bombard=sea and n.shore
     local heavyAir=sea and ((s.air or 0)>=2 or (s.solver and s.solver.airHP and s.solver.airHP>=1200))
+    -- Sea-island resource utilization: detect neutral/enemy oil derricks or
+    -- airports near connected water so we can build 1 amphibious ferry (LCRF/
+    -- SAPC/YHVR) for engineer_lift to capture island resources.
+    local islandSite
+    if sea then
+        for _, site in pairs(mem.sites or {}) do
+            if site.owner ~= 'own' and (site.type == 'CAOILD' or site.type == 'CAAIRP')
+                and waterNear(n, site.x, site.y) <= 10 then
+                islandSite = site
+                break
+            end
+        end
+    end
     if not report and bombard then report=n.shore end
     if not report and heavyAir then report=mem.home end
+    if not report and islandSite and s.frame >= 5500 then report=islandSite end
     if not report and (land or not lostBase and s.frame-(n.lastSea or -10000)>3600) then return end
     if not report and not next(n.coast) then return end
+    -- Only park the land army at home when no enemy land base is known AND
+    -- we either have a proven dock/ship out at sea (proof) or the enemy land
+    -- base has vanished into a late-game naval search (lostBase). Never
+    -- paralyze the land army over an uncaptured island oil derrick or heavyAir!
     s.naval={goal=report,live=waterTarget,quiet=not alarm and not land}
-    if s.naval.quiet and (report or n.sawBase or n.lastSea) then
+    -- Only park the land army at home when we have ALREADY destroyed the
+    -- enemy's land base (n.sawBase) or only have a tiny land force facing a
+    -- proven sea target. Never paralyze a full land army (6+ hulls) before
+    -- the enemy's land base has even been found!
+    local landHulls = 0
+    for _, u in ipairs(s.units) do
+        local ui = K.units[u.type]
+        if ui and not ui.infantry and (ui.role == "brawler" or ui.role == "artillery" or ui.role == "special") then
+            landHulls = landHulls + 1
+        end
+    end
+    if s.naval.quiet and (n.sawBase or (proof and landHulls < 6)) then
         -- Land units still intercept nearby incursions, but their strategic
         -- goal is a known friendly cell, not a last-seen ship out at sea.
         plan.goal,plan.stage,plan.committed=mem.home,mem.home,false
@@ -186,6 +221,20 @@ function N.prepare(s,mem,plan)
     local proactiveOk=proof or (s.frame>=8500 and (s.cash.credits>=5000 or (#s.tanks>=4 and not alarm)))
     -- Hull doctrine: bombardment wants standoff ordnance, denial wants
     -- surface strikers. Aircraft round out a search, they are not the navy.
+    -- Amphibious ferry for island resources (LCRF / SAPC / YHVR): build 1
+    -- transport when a neutral/enemy coastal/island oil derrick exists so
+    -- tac.engineer_lift can ferry an engineer across water.
+    local haveFerry = (s.count.LCRF or 0) + (s.count.SAPC or 0) + (s.count.YHVR or 0)
+        + (s.queued.LCRF or 0) + (s.queued.SAPC or 0) + (s.queued.YHVR or 0)
+    if islandSite and haveFerry == 0 and not alarm and not s.lanes.naval
+        and (not plan.build or plan.priority < 120) then
+        for _, ft in ipairs({'LCRF', 'SAPC', 'YHVR'}) do
+            if s.offered[ft] and afford(900, false) then
+                plan.build, plan.priority = s.offered[ft], 120
+                return
+            end
+        end
+    end
     local order
     if (s.solver and s.solver.aaDeficit and s.solver.aaDeficit > 0) or s.air > 0 then
         -- Naval AA powerhouses (Allied AEGIS 320 AA DPS, Soviet HYD 125 AA DPS)

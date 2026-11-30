@@ -32,7 +32,7 @@ local function unitPower(u, mem)
     elseif info.role == "aircraft" then
         base = info.cost / 500 -- orca ~2.4: each sortie is a tank-kill load
     elseif info.role == "artillery" then
-        base = 0.9
+        base = info.cost / 550 -- SREF ~2.18, TELE ~1.82, V3 ~1.45
     elseif info.role == "flanker" then
         base = 0.5
     elseif info.infantry then
@@ -45,27 +45,44 @@ end
 
 squad.unitPower = unitPower
 
--- Estimate power of a group of enemy contacts within radius of a point.
+-- Estimate ground combat power of enemy contacts within radius of a point.
+local function groundDefenseWeight(binfo)
+    if not binfo or binfo.kind ~= "defense" then return 0 end
+    -- AA-only defenses (Patriot / Flak Cannon) do not shoot ground units.
+    if binfo.vs and (binfo.vs.arm or 0) == 0 and (binfo.vs.inf or 0) == 0 then return 0 end
+    return binfo.powered and 2.2 or 1.2
+end
+
 function squad.enemyPowerAt(s, x, y, radius)
     local total = 0
     local r2 = radius * radius
-    for _, e in ipairs(s.contacts) do
+    for _, e in ipairs(util.nearby(s,x,y,radius)) do
         local info = K.units[e.type]
         local d2 = util.dist2(x, y, e.x, e.y)
         if e.category ~= "building" and d2 <= r2 then
             local p
-            if info and info.role == "brawler" then p = info.cost / 550
-            elseif info and info.role == "flanker" then p = 0.5
-            elseif e.category == "infantry" then p = 0.15 -- rifles barely tickle armor
-            elseif e.category == "aircraft" then p = 1.0
-            else p = 0.9 end
+            if info and info.role == "miner" then
+                p = (info.vs and (info.vs.arm or 0) > 0) and 0.45 or 0
+            elseif info and info.role == "brawler" and not info.infantry then
+                p = info.cost / 550
+            elseif info and info.role == "flanker" then
+                p = 0.5
+            elseif e.category == "infantry" then
+                -- Anti-armor / special infantry (GGI, DESO, SHK, YURI, VIRUS, BRUTE)
+                -- are real combat threats, not 0.15 rifle noise.
+                if info and (((info.vs and (info.vs.arm or 0) >= 2)) or info.role == "special") then
+                    p = (info.cost or 400) / 650
+                else
+                    p = 0.15
+                end
+            elseif e.category == "aircraft" then
+                p = 1.0
+            else
+                p = info and (info.cost / 650) or 0.9
+            end
             total = total + p * ((e.health or 100) / 100)
         elseif e.category == "building" and d2 <= r2 then
-            -- static defenses hurt; weight powered/base defenses
-            local binfo = K.bldgs[e.type]
-            if binfo and binfo.kind == "defense" then
-                total = total + (binfo.powered and 2.2 or 1.2)
-            end
+            total = total + groundDefenseWeight(K.bldgs[e.type])
         end
     end
     return total
@@ -94,11 +111,8 @@ function squad.shouldFight(ids, s, mem, x, y, stance)
     local cover = 0
     if mem.home then
         for _, b in ipairs(s.buildings or {}) do
-            local binfo = K.bldgs[b.type]
-            if binfo and binfo.kind == "defense" then
-                local d = util.dist(x, y, b.x, b.y)
-                if d <= 10 then cover = cover + (binfo.powered and 2.2 or 1.2) end
-            end
+            local w = groundDefenseWeight(K.bldgs[b.type])
+            if w > 0 and util.dist(x, y, b.x, b.y) <= 10 then cover = cover + w end
         end
     end
     own = own + cover
@@ -135,17 +149,15 @@ function squad.evaluate(name, group, s, mem, cx, cy)
     local cover = 0
     if mem.home then
         for _, b in ipairs(s.buildings or {}) do
-            local binfo = K.bldgs[b.type]
-            if binfo and binfo.kind == "defense" and util.dist(cx, cy, b.x, b.y) <= 10 then
-                cover = cover + (binfo.powered and 2.2 or 1.2)
-            end
+            local w = groundDefenseWeight(K.bldgs[b.type])
+            if w > 0 and util.dist(cx, cy, b.x, b.y) <= 10 then cover = cover + w end
         end
     end
     -- Detect high-value enemy core buildings (ConYard / War Factory / Battle Lab)
     -- within strike reach: worth accepting heavier casualties to destroy them.
     local keySnipe = false
     if group.stance == "assault" and #group.ids >= 3 then
-        for _, e in ipairs(s.contacts) do
+        for _, e in ipairs(util.nearby(s,cx,cy,15)) do
             if e.category == "building" and KEY_BLDG[e.type] and util.dist(cx, cy, e.x, e.y) <= 15 then
                 keySnipe = true
                 break
@@ -185,11 +197,21 @@ function squad.evaluate(name, group, s, mem, cx, cy)
 
     -- Pick ONE shared focus-fire target near squad centroid to maximize instant kills.
     local bestId, bestScore
-    for _, e in ipairs(s.contacts) do
-        local d = util.dist(cx, cy, e.x, e.y)
-        if d <= 15 then
+    for _, e in ipairs(util.nearby(s,cx,cy,15)) do
+        local dx,dy = cx-e.x,cy-e.y
+        local d2 = dx*dx+dy*dy
+        if d2 <= 225 then
+            local d = math.sqrt(d2)
             local kv = K.killValue[e.type] or (e.category == "building" and 10 or 12)
-            if KEY_BLDG[e.type] and group.stance == "assault" then
+            local binfo = e.category == "building" and K.bldgs[e.type] or nil
+            if binfo and binfo.kind == "defense" and binfo.powered and binfo.vs and (binfo.vs.arm or 0) >= 2 then
+                local eRange = binfo.range or 7
+                if d <= eRange + 5 then
+                    -- Clear long-range powered defenses (Tesla/Prism/Grand Cannon)
+                    -- before shooting passive buildings inside their firing arc.
+                    kv = kv + 28 + eRange * 2
+                end
+            elseif KEY_BLDG[e.type] and group.stance == "assault" then
                 kv = kv + 35 + ((e.health or 100) <= 60 and 20 or 0)
             elseif e.type == "YURI" or e.type == "YURIPR" or e.type == "MIND" or e.type == "SREF" or e.type == "ZEP" or e.type == "DISK" then
                 kv = kv + 18
@@ -619,27 +641,24 @@ function squad.assign(s, mem, plan)
     -- losing — only killing THEIR income changes the game. The harass
     -- squad splits off the fastest idle brawlers once the home guard is
     -- assigned; dogs are too fragile and infantry too slow for the job.
+    -- Decide main assault vs harass priority: never let a harass split starve
+    -- an active assault below its launch threshold.
+    local a = plan.agenda
+    local threshold = 4
+    local allPower = squad.armyPower(idle, s, mem)
+    local wantAssault = (a.ready and a.attack and #idle >= threshold)
+        or (not a.ready and (#idle >= threshold or allPower >= 5.5 or plan.committed))
+
     local harass, pool = {}, {}
-    -- Keep the main armor group together through the first engagement.
-    -- Split off raiders only when there is a recently sighted miner, not
-    -- merely a remembered building somewhere behind static defenses.
-    local a=plan.agenda
-    local canRaid = mem.enemyOre and s.frame-mem.enemyOre.frame<1200 and #s.tanks>=3
-        and a.guard==0 and (not a.ready or a.attack or a.goal=='income' or a.goal=='muster' or a.goal=='tech')
+    local canRaid = mem.enemyOre and s.frame - mem.enemyOre.frame < 1200 and #s.tanks >= 3
+        and a.guard == 0 and (not a.ready or a.attack or a.goal == 'income' or a.goal == 'muster' or a.goal == 'tech')
     for _, id in ipairs(idle) do
         local u = s.own[id]
         local info = u and K.units[u.type]
-        -- speed is irrelevant: miners don't dodge, and the retreat verdict
-        -- is what keeps the raiders alive. Grizzlies (med speed) were
-        -- filtered out by a fast-only gate that made the entire harass
-        -- doctrine dead code (b38: zero harass squads ever formed).
         if canRaid and #harass < 3 and info and info.role == "brawler"
             and not info.infantry then
             harass[#harass + 1] = id
         elseif canRaid and info and info.role == "aircraft" then
-            -- aircraft always raid: they are fast, immune to the armor
-            -- specialists' anti-armor-only cannons, and their entire value
-            -- is ordinance delivered onto the enemy. Cap 4 in the wing.
             if #harass < 4 then
                 harass[#harass + 1] = id
             else
@@ -649,23 +668,26 @@ function squad.assign(s, mem, plan)
             pool[#pool + 1] = id
         end
     end
-    -- Aircraft raid solo: ground cohesion rules don't apply to a unit the
-    -- enemy literally cannot shoot at. Ground raiders still need a pair.
     local groundRaiders, airRaiders = 0, 0
     for _, id in ipairs(harass) do
         local info = s.own[id] and K.units[s.own[id].type]
         if info and info.role == "aircraft" then airRaiders = airRaiders + 1
         else groundRaiders = groundRaiders + 1 end
     end
-    if (groundRaiders >= 2 or airRaiders >= 1) and not threats then
+    local poolPower = squad.armyPower(pool, s, mem)
+    local splitBreaksAssault = wantAssault and not (
+        (a.ready and a.attack and #pool >= threshold)
+        or (not a.ready and (#pool >= threshold or poolPower >= 5.5 or plan.committed))
+    )
+    if (groundRaiders >= 2 or airRaiders >= 1) and not threats and not splitBreaksAssault then
         squads.harass = { ids = harass, stance = "harass" }
     else
         for _, id in ipairs(harass) do pool[#pool + 1] = id end
+        poolPower = allPower
     end
-    -- Assault only when massed: no piecemeal feeding.
-    local threshold = 4
-    local power = squad.armyPower(pool, s, mem)
-    if a.ready and a.attack and power>=a.rival.army*1.15 or not a.ready and (#pool>=threshold or power>=5.5 or plan.committed) then
+    -- Assault only when massed: when strategy already approved a.attack,
+    -- trust it as long as the main pool still has at least 4 combat units.
+    if a.ready and a.attack and #pool >= threshold or not a.ready and (#pool >= threshold or poolPower >= 5.5 or plan.committed) then
         squads.assault = { ids = pool, stance = "assault" }
     else
         squads.reserve = { ids = pool, stance = "reserve" }

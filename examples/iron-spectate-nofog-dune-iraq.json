@@ -1,0 +1,23 @@
+{
+  "rules": "full",
+  "veraMap": "PCOFDUNE.MAP",
+  "bots": {
+    "iron": {
+      "kind": "lua",
+      "path": "../bots/iron"
+    }
+  },
+  "side": 2,
+  "nativeAiSide": 6,
+  "unitCount": 0,
+  "startingCredits": 10000,
+  "superweapons": false,
+  "fogOfWar": false,
+  "waypoints": [0, 1],
+  "seed": 498121158,
+  "scenarioSeed": 498121158,
+  "repeats": 1,
+  "intervalFrames": 16,
+  "botMs": 600,
+  "maxGameMinutes": 25
+}
