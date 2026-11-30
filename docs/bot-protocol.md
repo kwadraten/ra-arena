@@ -6,7 +6,7 @@
 {
   "trustedBots": true,
   "bots": {
-    "challenger": "bots/rush",
+    "challenger": "sparring/rush",
     "sparring": { "kind": "exe", "path": "sparring/iron.exe", "args": [] }
   }
 }
@@ -44,6 +44,7 @@ v2 还接受 `r:<tick>:<kind>:<actor>[:<x>:<y>|:<target>]`，其中 actor／targ
 | `units`, `buildings` | 本方对象数组 |
 | `enemies` | 当前可辨认的敌方对象数组 |
 | `neutralBuildings` | 当前可见的可占领中立建筑数组 |
+| `players?` | VERA 公开席位数组：`{name,country?,human,defeated,own}`，恰有一项 `own: true`。`human` 指引擎的人类控制槽，不区分 bot 与真人 |
 | `terrain` | `{x,y,kind}` 数组；`kind` 为引擎提供的整数地形类型。只包含本席可见、未被输出上限裁掉的样本 |
 | `economy?` | `{credits,powerOutput,powerDrain}`；旧桥或不提供时省略 |
 | `production` | `{category,type,progress,state,queued}` 数组。`category`、`type`、`state` 为字符串；`progress` 为 0–100%，`queued` 是该型号额外排队数 |
@@ -51,7 +52,7 @@ v2 还接受 `r:<tick>:<kind>:<actor>[:<x>:<y>|:<target>]`，其中 actor／targ
 | `maxOrdersPerStep` | 本席本步允许的最大条数 |
 | `superweapons?` | `{type,target}` 数组。VR1 v6 提供，其他后端可省略 |
 
-对象为 `{id,x,y,category?,type?,health?,mode?,capabilities?}`；`capabilities` 是种类字符串数组，仅本方对象可有。`id`、`category`、`type`、`mode` 为字符串；`health` 是以 5% 为单位量化的百分比，不是原始 HP；`mode: "repair"` 可用于维修 IFV。对象别名不是全局 ID，不能借此追踪失去视野的敌人。`unit` 与 `target` 使用本步别名。动作和生产队列细节见 [Lua SDK](lua.md#bot-查询-api)。一个最小观测示例：
+对象为 `{id,x,y,category?,type?,health?,mode?,capabilities?,owner?}`；`capabilities` 是种类字符串数组，仅本方对象可有。`id`、`category`、`type`、`mode` 为字符串；`health` 是以 5% 为单位量化的百分比，不是原始 HP；`mode: "repair"` 可用于维修 IFV。公开归属可用时，敌方对象的 `owner` 匹配 `players[].name`，而中立归属不在席位名册中；字段只随本席当前可见对象发送。对象别名不是全局 ID，不能借此追踪失去视野的敌人。`unit` 与 `target` 使用本步别名。动作和生产队列细节见 [Lua SDK](lua.md#bot-查询-api)。一个最小观测示例：
 
 ```json
 {"tick":0,"frame":0,"rally":[93,106],"units":[],"buildings":[],"terrain":[],"enemies":[],"neutralBuildings":[],"production":[],"actions":[{"id":"wait","kind":"wait"}],"maxOrdersPerStep":1}

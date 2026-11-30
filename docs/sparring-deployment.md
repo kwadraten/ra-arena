@@ -4,12 +4,16 @@
 
 ## 构建与封装
 
+主办方在可信主机上从私有备份将源码恢复至 `sparring/<名称>/`。开发示例引用该目录，正式参赛示例只用封装产物；`sparring/` 不随 Git checkout 提供源码。`RaArena self-test` 没有本地陪练时只运行平台和合成夹具自测。
+
+若以 GitHub Release 发布可复用的运行产物，版本号使用发布日期 `YYYYmmdd`，同日多版本追加 `-a`、`-b` 等后缀。不要发布陪练源码或内部评测产物。
+
 在可信机器上预先构建每个平台的 Native AOT stub（与 Arena 使用同一份 LuaWorker、Lua-CSharp 0.5.8、同样的查询沙箱及指令预算）。stub 与 `dotnet/LuaBotWorker` 都以 .NET 10（运行时 10.0.15）编译，需要 .NET 10 SDK；Arena 编排本身仍是 .NET 8。升级 AOT 运行时版本后需要重新 publish 这两个程序：
 
 ```powershell
 # Windows x64：在已安装 MSVC C++ 工具和 Windows SDK 的开发人员终端中运行。
 dotnet publish dotnet/SealedBot -c Release -r win-x64 -p:PublishAot=true -o runtime/sealed-stubs/win-x64
-dotnet run --project dotnet/Arena -c Release -- seal --bot bots/iron --out runtime/iron.exe --name iron --version 1.0
+dotnet run --project dotnet/Arena -c Release -- seal --bot sparring/iron --out runtime/iron.exe --name iron --version 1.0
 dotnet run --project dotnet/Arena -c Release -- self-test
 ```
 

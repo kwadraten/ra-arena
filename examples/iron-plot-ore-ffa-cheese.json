@@ -4,12 +4,12 @@
   "fogOfWar": false,
   "rally": [52, 52],
   "bots": {
-    "iron":      { "kind": "lua", "path": "../bots/iron" },
-    "sealife":   { "kind": "lua", "path": "../bots/sealife" },
-    "demotruck": { "kind": "lua", "path": "../bots/demotruck" },
-    "airturtle": { "kind": "lua", "path": "../bots/airturtle" },
-    "kirov":     { "kind": "lua", "path": "../bots/kirov" },
-    "engirush":  { "kind": "lua", "path": "../bots/engirush" }
+    "iron":      { "kind": "lua", "path": "../sparring/iron" },
+    "sealife":   { "kind": "lua", "path": "../sparring/sealife" },
+    "demotruck": { "kind": "lua", "path": "../sparring/demotruck" },
+    "airturtle": { "kind": "lua", "path": "../sparring/airturtle" },
+    "kirov":     { "kind": "lua", "path": "../sparring/kirov" },
+    "engirush":  { "kind": "lua", "path": "../sparring/engirush" }
   },
   "lineup": [
     { "bot": "iron",          "side": 2, "waypoint": 0 },

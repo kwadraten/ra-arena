@@ -81,6 +81,7 @@ VERA 后端支持一局 2–8 席，上限取地图允许的出生点数（`ice`
 - `teams`：2–4，把未显式指定 `team` 的席位按席号轮流分队；不设则各自为战。同队开局结盟，同队存活到最后即全队获胜，每名获胜席各得 3 分。
 - 未指定 `waypoint` 的席位依次取 `waypoints` 与地图其余出生点；`repeats` 大于 1 时在这些出生点之间轮换。同一 bot 多席时主机席名依次为 `名称-1`、`名称-2`…，记分仍汇总到该 bot。
 - 一席 bot 出错只判该席负；两席以上不因此判其他席获胜。`results.jsonl` 的 `bots`、`waypoints`（及组队时的 `teams`）按 `p1`…`pN` 列出，`winners` 列出组队获胜的全部席位。`video --lock-seat`、导演脚本 `view` 支持 `1..8` / `p1..p8`。
+- Lua 可通过 [`api.players()` 与可见对象的 `owner`](bot-api.md#24-敌方与中立对象) 区分不同对手。席位名册不揭示敌方位置；对象仍需通过本席的迷雾与侦测判定。
 
 ```powershell
 # 每人一小块地 8 人 Iron 混战
@@ -91,7 +92,7 @@ dotnet run --project dotnet/Arena -c Release -- run --mode spectate --config exa
 
 ### 对抗内置冷酷 AI
 
-使用 [Iron](../bots/iron/) 和 [VERA 冷酷遭遇战配置](../examples/iron-vs-brutal.json)；原版 YR 用 [CnCNet 配置](../examples/lua-brutal.json)。设置 `nativeAiSide` 时，`rules` 必须为 `full`，`bots` 只填一个外置参赛 bot：多文件目录 Lua 或可信的可执行 bot（包括封装 bot）均可，见[参赛配置](#参赛配置多文件与封装)。`side` 为该 bot 的国家索引，`nativeAiSide` 为引擎内置冷酷 AI 的国家索引。`repeats` 大于 1 时交替换出生点。外置 bot 始终是 P1，内置 AI 始终是 P2（记分名 `native-brutal`），不为 P2 启动 bot 进程。只有至少一场经验证的 P1 胜利，遭遇战命令才返回 `0`，否则返回 `2`。
+使用 [Iron](../sparring/iron/) 和 [VERA 冷酷遭遇战配置](../examples/iron-vs-brutal.json)；原版 YR 用 [CnCNet 配置](../examples/lua-brutal.json)。设置 `nativeAiSide` 时，`rules` 必须为 `full`，`bots` 只填一个外置参赛 bot：多文件目录 Lua 或可信的可执行 bot（包括封装 bot）均可，见[参赛配置](#参赛配置多文件与封装)。`side` 为该 bot 的国家索引，`nativeAiSide` 为引擎内置冷酷 AI 的国家索引。`repeats` 大于 1 时交替换出生点。外置 bot 始终是 P1，内置 AI 始终是 P2（记分名 `native-brutal`），不为 P2 启动 bot 进程。只有至少一场经验证的 P1 胜利，遭遇战命令才返回 `0`，否则返回 `2`。
 
 ```powershell
 dotnet run --project dotnet/Arena -c Release -- run --engine vera --config examples/iron-vs-brutal.json --out runs/iron-vs-vera-brutal
@@ -109,8 +110,6 @@ Iron 使用法国开局快攻：单矿、电厂、兵营、战车工厂，不等
 这版 Iron 的战术调度每次读到新快照时给各单位的动作建议打分，自行选择最多发一条原生命令。`intervalFrames: 1` 不跳过新快照；原生桥仍约每 100 ms 发布一次。短冷却和执行状态记忆用于减少打断进行中的射击、移动。
 
 示例搭配《Little Piece of Dune》，即本机授权素材 `multimd.mix` 内未经修改的 `PcOfDune.map`，本地副本为 `runtime/little-piece-of-dune.map`。换机器时可从自己的游戏素材提取该文件，或用 `--map` 指向提取件。此配置为法国对德国、10,000 开局资金、零额外起始部队的 1 对 1 短遭遇战，不开超级武器、箱子或基地车回收。
-
-旧法国巨炮方案保存在 [`iron-cannon.lua`](../bots/iron-cannon.lua)，不作为快攻版的成绩。带维修车的快攻已有原生登车和维修记录（`runs/iron-france-combined`），但该场超时，尚无冷酷胜局。
 
 ```powershell
 cmd /d /c engines\cncnet\build.cmd
@@ -259,7 +258,7 @@ Bot 可以在自己的 Lua 闭包里保存上一帧观测。黑幕、迷雾、�
 ```json
 {
   "bots": {
-    "rush": "bots/rush",
+    "rush": "sparring/rush",
     "team": { "kind": "lua", "path": "bots/team", "entry": "main.lua" },
     "sparring": { "kind": "exe", "path": "sparring/iron.exe" }
   },
@@ -271,7 +270,7 @@ Bot 可以在自己的 Lua 闭包里保存上一帧观测。黑幕、迷雾、�
 - `kind: "exe"` 包括独立实现 [Bot 进程协议](bot-protocol.md) 的程序，及 `RaArena seal --bot DIR --out FILE` 封装的 Lua bot。Arena 不为原生程序提供 Lua 沙箱，**只执行可信二进制**。需要可信配置的 `trustedBots: true` 或 `run --allow-exe-bots`。构建 stub、封装与权限配置见[陪练部署指南](sparring-deployment.md)。
 - 默认保存公开 Lua 的源码快照到输出的 `bots/`。对象写法的 `"hidden": true` 禁止复制源码并将弃权诊断简化为类别；`exe` 默认如此，不能关闭。manifest 不记录 bot 路径或参数，只记录名字、类型、版本（若提供）及内容哈希。Worker 的 Lua 快照通过 stdin 传递，不在工作进程命令行中。隐藏不改变原始源码的读取权限。
 
-`scenarioSeed` 可选，用于固定引擎初始种子；不填则由赛事种子派生，同一组换边赛仍共用一枚种子。参见[完整对局配置](../examples/lua-full.json)、[经济 bot](../bots/economy/)、[压制 bot](../bots/pressure/)。
+`scenarioSeed` 可选，用于固定引擎初始种子；不填则由赛事种子派生，同一组换边赛仍共用一枚种子。参见[完整对局配置](../examples/lua-full.json)、[经济 bot](../sparring/economy/)、[压制 bot](../sparring/pressure/)。
 
 ## CnCNet 实机验收
 

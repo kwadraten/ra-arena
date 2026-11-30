@@ -1,7 +1,7 @@
 {
   "bots": {
-    "rush": "../bots/rush",
-    "cohesion": "../bots/cohesion"
+    "rush": "../sparring/rush",
+    "cohesion": "../sparring/cohesion"
   },
   "seed": 61077,
   "scenarioSeed": 498121141,

@@ -37,6 +37,21 @@ pub struct ObservationDto {
     #[serde(default = "default_max_orders")]
     pub max_orders_per_step: usize,
     pub superweapons: Option<Vec<SuperWeaponDto>>,
+    pub players: Option<Vec<PlayerDto>>,
+}
+
+/// One playing house in the seat roster, the same scoreboard information the
+/// stock client shows every human player: unique house name, country, whether
+/// a human or the built-in AI drives it, and whether it has been defeated.
+/// `own` marks the observing seat's own house.
+#[derive(Debug, Clone, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PlayerDto {
+    pub name: String,
+    pub country: Option<String>,
+    pub human: bool,
+    pub defeated: bool,
+    pub own: bool,
 }
 
 fn default_max_orders() -> usize {
@@ -58,6 +73,9 @@ pub struct EntityDto {
     pub occupants: Option<i32>,
     pub capacity: Option<i32>,
     pub capabilities: Option<Vec<String>>,
+    /// Owning house name of a visible contact, matching `players[].name` —
+    /// the same attribution a human reads from unit colors.
+    pub owner: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Deserialize)]
@@ -122,6 +140,7 @@ pub trait ObservationSource {
     fn buildings(&self) -> &[EntityDto];
     fn enemies(&self) -> &[EntityDto];
     fn neutral_buildings(&self) -> &[EntityDto];
+    fn players(&self) -> &[PlayerDto];
     fn production(&self) -> &[ProductionDto];
     fn terrain(&self) -> &[TerrainDto];
     fn actions_all(&self) -> Cow<'_, [ActionDto]>;
@@ -171,6 +190,10 @@ impl ObservationSource for ObservationDto {
 
     fn neutral_buildings(&self) -> &[EntityDto] {
         self.neutral_buildings.as_deref().unwrap_or(&[])
+    }
+
+    fn players(&self) -> &[PlayerDto] {
+        self.players.as_deref().unwrap_or(&[])
     }
 
     fn production(&self) -> &[ProductionDto] {

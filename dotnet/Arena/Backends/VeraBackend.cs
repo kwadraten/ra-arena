@@ -22,6 +22,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private bool _multiSeat;
     private bool _terrainDelta;
     private bool _mapObjects;
+    private bool _playerRoster;
     private bool _embeddedLua;
     internal bool SupportsEmbeddedLua => _embeddedLua;
 
@@ -107,6 +108,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         // Trees, walls and other map furniture on t rows plus garrison capacity.
         _mapObjects = hostVersion?.Contains("map-objects", StringComparison.Ordinal) == true;
         manifest["mapObjects"] = _mapObjects;
+        _playerRoster = hostVersion?.Contains("player-roster", StringComparison.Ordinal) == true;
+        manifest["playerRoster"] = _playerRoster;
         // In-process mlua runtime inside ra-arena-vera (parallel across seats).
         _embeddedLua = hostVersion?.Contains("embedded-lua", StringComparison.Ordinal) == true && testHost is null;
         manifest["embeddedLua"] = _embeddedLua;
@@ -181,6 +184,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             doc["terrainDelta"] = true;
         if (_mapObjects)
             doc["mapObjects"] = true;
+        if (_playerRoster)
+            doc["playerRoster"] = true;
         Assets.WriteJson(config, doc);
         ProcessStartInfo info = StartInfo(host, "run", "--config", config, "--ra2-dir", game,
             "--replay-out", replay, "--controller", "stdio");
@@ -334,6 +339,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (_terrainGems) doc["terrainGems"] = true;
         if (_harvestCargo) doc["harvestCargo"] = true;
         if (_mapObjects) doc["mapObjects"] = true;
+        if (_playerRoster) doc["playerRoster"] = true;
         Assets.WriteJson(config, doc);
 
         ProcessStartInfo info = StartInfo(host, "run", "--config", config, "--ra2-dir", game,

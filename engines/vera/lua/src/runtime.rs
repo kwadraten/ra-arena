@@ -14,7 +14,7 @@ use mlua::{
 
 use crate::{
     log::{MAX_ERROR_MESSAGE_CHARS, StepLog, sanitize_error_text},
-    observation::{ActionDto, EntityDto, ObservationSource, ProductionDto, parameter_shape},
+    observation::{ActionDto, EntityDto, ObservationSource, PlayerDto, ProductionDto, parameter_shape},
     payload::{BotMetadata, BotPayload, PATH_BYTES},
 };
 
@@ -606,6 +606,7 @@ struct ScopedCache {
     buildings: Option<Table>,
     enemies: Option<Table>,
     neutral_buildings: Option<Table>,
+    players: Option<Table>,
     production: Option<Table>,
     economy: Option<Option<Table>>,
     terrain: Option<Table>,
@@ -620,6 +621,7 @@ impl ScopedCache {
             buildings: None,
             enemies: None,
             neutral_buildings: None,
+            players: None,
             production: None,
             economy: None,
             terrain: None,
@@ -916,6 +918,30 @@ fn build_scoped_api<'scope, 'env>(
     {
         let _ = cache;
         api.set(
+            "players",
+            scope.create_function(move |lua, ()| {
+                let t0 = track_perf.then(Instant::now);
+                let res = {
+                    let mut cache = cache.lock().unwrap();
+                    if let Some(ref cached) = cache.players {
+                        cached.clone()
+                    } else {
+                        let t = players_to_lua(lua, obs.players())?;
+                        cache.players = Some(t.clone());
+                        t
+                    }
+                };
+                if let Some(t0) = t0 {
+                    materialize_ns.fetch_add(t0.elapsed().as_nanos() as u64, Ordering::Relaxed);
+                }
+                Ok(res)
+            })?,
+        )?;
+    }
+
+    {
+        let _ = cache;
+        api.set(
             "production",
             scope.create_function(move |lua, ()| {
                 let t0 = track_perf.then(Instant::now);
@@ -1153,7 +1179,26 @@ fn entity_to_lua(lua: &Lua, e: &EntityDto) -> mlua::Result<Table> {
         }
         row.set("capabilities", ct)?;
     }
+    if let Some(ref owner) = e.owner {
+        row.set("owner", owner.as_str())?;
+    }
     Ok(row)
+}
+
+fn players_to_lua(lua: &Lua, items: &[PlayerDto]) -> mlua::Result<Table> {
+    let t = lua.create_table_with_capacity(items.len(), 0)?;
+    for (i, p) in items.iter().enumerate() {
+        let row = lua.create_table_with_capacity(0, 5)?;
+        row.set("name", p.name.as_str())?;
+        if let Some(ref country) = p.country {
+            row.set("country", country.as_str())?;
+        }
+        row.set("human", p.human)?;
+        row.set("defeated", p.defeated)?;
+        row.set("own", p.own)?;
+        t.raw_set(i + 1, row)?;
+    }
+    Ok(t)
 }
 
 fn production_to_lua(lua: &Lua, items: &[ProductionDto]) -> mlua::Result<Table> {

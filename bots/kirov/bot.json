@@ -1,7 +1,0 @@
-{
-  "name": "kirov",
-  "version": "1.0.0",
-  "entry": "main.lua",
-  "sdk": 4,
-  "sides": [5, 6, 7, 8]
-}

@@ -1,5 +1,5 @@
 {
-  "comment": "Shore-gate fixture for bots/sparring/lifeboat.lua on a realistic island start: GAYARD is NOT committed while no water is visible in build reach (the Isle of Oades stall), a GGI scouts, placement is biased toward the revealed shore to extend the build radius, the yard is queued only once water is in reach, then placed on the shore, and the spare MCV boards the ferry.",
+  "comment": "Shore-gate fixture for sparring/lifeboat on a realistic island start: GAYARD is NOT committed while no water is visible in build reach (the Isle of Oades stall), a GGI scouts, placement is biased toward the revealed shore to extend the build radius, the yard is queued only once water is in reach, then placed on the shore, and the spare MCV boards the ferry.",
   "steps": [
     {
       "frame": 0,

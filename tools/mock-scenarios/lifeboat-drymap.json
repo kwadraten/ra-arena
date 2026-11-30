@@ -1,5 +1,5 @@
 {
-  "comment": "Dry-map fallback for bots/sparring/lifeboat.lua: no GAYARD offered, the spare MCV itself is hidden on land and redeployed after the conyard is lost; an empty offer list waits without inventing an order.",
+  "comment": "Dry-map fallback for sparring/lifeboat: no GAYARD offered, the spare MCV itself is hidden on land and redeployed after the conyard is lost; an empty offer list waits without inventing an order.",
   "steps": [
     {
       "frame": 0,

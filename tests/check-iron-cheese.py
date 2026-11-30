@@ -20,7 +20,7 @@ def entity(id, type, x, y, category="vehicle"):
 def run(bot, name, steps, directory):
     path = directory / (name + ".json")
     path.write_text(json.dumps(dict(steps=steps)), encoding="utf-8")
-    result = subprocess.run([sys.executable, "tools/mock-lua.py", "bots/" + bot,
+    result = subprocess.run([sys.executable, "tools/mock-lua.py", "sparring/" + bot,
                              str(path), "--stats"], cwd=ROOT, capture_output=True, text=True)
     if result.returncode:
         raise AssertionError(f"{name}: {result.stdout}\n{result.stderr}")

@@ -11,7 +11,7 @@ mod tests {
 
     use crate::{
         log::StepLog,
-        observation::{ActionDto, EconomyDto, EntityDto, ObservationDto, SuperWeaponDto},
+        observation::{ActionDto, EconomyDto, EntityDto, ObservationDto, PlayerDto, SuperWeaponDto},
         payload::{BotMetadata, BotPayload},
         runtime::{ErrorCategory, LuaBot},
     };
@@ -54,6 +54,7 @@ mod tests {
                 occupants: None,
                 capacity: None,
                 capabilities: Some(vec!["move".into(), "stop".into()]),
+                owner: None,
             }]),
             economy: Some(EconomyDto {
                 credits: 5000,
@@ -92,6 +93,22 @@ mod tests {
                 kind_type: "NukeSpecial".into(),
                 target: "cell".into(),
             }]),
+            players: Some(vec![
+                PlayerDto {
+                    name: "Arena1".into(),
+                    country: Some("Americans".into()),
+                    human: true,
+                    defeated: false,
+                    own: true,
+                },
+                PlayerDto {
+                    name: "Arabs".into(),
+                    country: Some("Arabs".into()),
+                    human: false,
+                    defeated: false,
+                    own: false,
+                },
+            ]),
         }
     }
 
@@ -111,6 +128,10 @@ mod tests {
                 assert(api.tick() == 2 and api.frame() == 32)
                 assert(api.economy().credits == 5000)
                 assert(api.unit('u1').type == 'MTNK')
+                local roster = api.players()
+                assert(#roster == 2 and roster[1].name == 'Arena1' and roster[1].own == true)
+                assert(roster[2].name == 'Arabs' and roster[2].human == false and roster[2].country == 'Arabs')
+                assert(api.unit('u1').owner == nil)
                 return { api.order('move', 'u1', {x=15, y=16}), api.order('superweapon', 'NukeSpecial', {x=20, y=21}) }
             end
             "#,

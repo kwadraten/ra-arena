@@ -3,7 +3,7 @@
   "map": "plot",
   "fogOfWar": false,
   "bots": {
-    "iron": { "kind": "lua", "path": "../bots/iron" }
+    "iron": { "kind": "lua", "path": "../sparring/iron" }
   },
   "lineup": [
     { "bot": "iron",          "side": 2, "waypoint": 0 },

@@ -76,6 +76,38 @@ internal static class SelfTest
         Require(NativeView.ParseVera(cargoVera).Units.Length == 1, "VERA cargo row parses");
         RejectVera("VR1\t45\tplaying\t0\nv\t6\nu\t1\t10\t12\no\t1\t10\t12\tvehicle\tCMIN\t900\t900\trepair\n", true);
 
+        // Seat roster and contact ownership: the scoreboard and unit colors
+        // every human player sees, projected to the same names.
+        const string roster =
+            "VR1\t45\tplaying\t0\nv\t6\n" +
+            "P\tArena1\tAmericans\thuman\talive\town\n" +
+            "P\tArabs\tArabs\tai\talive\tother\n" +
+            "P\tRussians\tRussians\tai\tdefeated\tother\n" +
+            "e\t700\t13\t12\tvehicle\tMTNK\t80\towner\tArabs\nt\t13\t12\t0\n" +
+            "n\t801\t11\t12\tbuilding\tCAOILD\t100\towner\tNeutral\nt\t11\t12\t0\n";
+        var rosterView = Parse(roster).Filter(3, [10, 10], new());
+        Require(rosterView.Players is { Length: 3 } &&
+                rosterView.Players[0] is { Name: "Arena1", Country: "Americans", Human: true, Defeated: false, Own: true } &&
+                rosterView.Players[1] is { Name: "Arabs", Human: false, Defeated: false, Own: false } &&
+                rosterView.Players[2] is { Name: "Russians", Defeated: true } &&
+                rosterView.Enemies.Single() is { Owner: "Arabs" } &&
+                rosterView.NeutralBuildings.Single().Owner == "Neutral",
+            "player roster and contact ownership project to the bot view");
+        Require(Parse(vera).Filter(0, [10, 10], new()).Players is null,
+            "views without a roster keep the legacy projection");
+        RejectVera(roster.Replace("P\tArabs\tArabs\tai\talive\tother\n", "P\tArabs\tArabs\tai\talive\town\n"), false); // two own seats
+        RejectVera(roster.Replace("P\tArabs\tArabs\tai\talive\tother\n", "P\tArabs\tArabs\tai\talive\talien\n"), false);
+        RejectVera(roster.Replace("P\tArabs\tArabs\tai\talive\tother\n", "P\tArena1\tArabs\tai\talive\tother\n"), false); // duplicate seat
+        RejectVera(roster.Replace("ai\talive\tother", "robot\talive\tother"), false);
+        RejectVera(roster.Replace("\towner\tArabs", "\towner"), false); // dangling owner key
+        RejectVera(roster.Replace("\towner\tArabs", "\towner\tArabs\towner\tArabs"), false);
+        RejectVera(roster.Replace("\towner\tArabs", "\towner\tUnlisted"), false);
+        RejectVera(roster.Replace("\towner\tArabs", "\towner\tArena1"), false);
+        RejectVera(roster.Replace("\towner\tArabs", ""), false);
+        RejectVera(roster.Replace("t\t13\t12\t0\n", ""), false); // attribution cannot replace visibility proof
+        Reject("YR1\t45\tplaying\t0\nv\t4\nP\tArena1\tAmericans\thuman\talive\town\n"); // YR bridge has no roster
+        Reject("YR1\t45\tplaying\t0\nv\t4\ne\t700\t13\t12\tvehicle\tMTNK\t80\towner\tArabs\nt\t13\t12\t0\n");
+
         var other = Parse("YR1\t45\tplaying\t0\nu\t905\t2\t4\n").Filter(8, [20, 23], new());
         Require(other.Units.Single().Id == "u1" && other.Economy is null &&
             other.Buildings.Length == 0 && other.Terrain.Length == 0, "seat aliases and projection isolation");
@@ -260,7 +292,7 @@ internal static class SelfTest
             using (var worker = await BotSession.StartAsync(interactions, 256, CancellationToken.None))
                 Require(await worker.DecideAsync(special, 1000, CancellationToken.None) == "a12_2",
                         "Lua can select a neutral capture without mistaking it for an enemy");
-            var opening = await CheckIronAsync();
+            var opening = File.Exists("sparring/iron/main.lua") ? await CheckIronAsync() : [];
             await BotPackagingTest.RunAsync(tests, [.. opening, bot, sdk, special], Require);
             await CheckVeraProtocolAsync(tests);
             await TraceSelfTest.RunAsync(tests);
@@ -905,7 +937,7 @@ internal static class SelfTest
 
     private static async Task<BotView[]> CheckIronAsync()
     {
-        using var iron = await BotSession.StartAsync(Path.GetFullPath("bots/iron"), 256, CancellationToken.None);
+        using var iron = await BotSession.StartAsync(Path.GetFullPath("sparring/iron"), 256, CancellationToken.None);
         var opening = new BotView(0, 0, [69, 68], [new("u1", 56, 81, "vehicle", "SMCV", 100)],
             new(10000, 0, 0), [], [], [], [new("wait", "wait"), new("a0_0", "deploy", "u1")], [], []);
         Require(await iron.DecideAsync(opening, 1000, CancellationToken.None) == "a0_0",
@@ -953,7 +985,7 @@ internal static class SelfTest
         Require(await iron.DecideAsync(retreat, 1000, CancellationToken.None) == "a4_1",
                 "a Rhino that took heavy damage can back out independently");
 
-        using var france = await BotSession.StartAsync(Path.GetFullPath("bots/iron"), 256, CancellationToken.None);
+        using var france = await BotSession.StartAsync(Path.GetFullPath("sparring/iron"), 256, CancellationToken.None);
         var engineer = new BotUnit("u7", 59, 78, "infantry", "ENGINEER", 100);
         var ifv = new BotUnit("u8", 60, 76, "vehicle", "FV", 100);
         var mixed = fight with

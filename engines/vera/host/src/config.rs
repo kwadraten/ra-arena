@@ -84,6 +84,9 @@ pub struct MatchConfig {
     /// `garrison` columns on occupiable buildings (see docs/vera-protocol.md).
     #[serde(default)]
     pub map_objects: bool,
+    /// Public seat roster and ownership of visible contacts (`player-roster`).
+    #[serde(default)]
+    pub player_roster: bool,
     #[serde(default = "tick_ms")]
     pub tick_ms: u32,
     #[serde(default = "interval_frames")]

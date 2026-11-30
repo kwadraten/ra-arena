@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Parse retail rulesmd.ini and dump the unit/building roster with key stats
 relevant to bot knowledge tables. Compares against hardcoded IDs in
-bots/iron/lib/knowledge.lua and reports mismatches.
+sparring/iron/lib/knowledge.lua and reports mismatches.
 
 Usage: python tools/ini-roster.py [--ini ini/rulesmd.ini]
 """
@@ -66,7 +66,7 @@ def main() -> int:
             }
 
     # compare with knowledge.lua ids
-    know = (ROOT / "bots" / "iron" / "lib" / "knowledge.lua").read_text(encoding="utf-8")
+    know = (ROOT / "sparring" / "iron" / "lib" / "knowledge.lua").read_text(encoding="utf-8")
     known_ids = set(re.findall(r"^\s*([A-Z][A-Z0-9]{2,7})\s*=", know, re.M))
     known_ids |= set(re.findall(r'K\.units\.([A-Z][A-Z0-9]{2,7})', know))
     known_ids |= set(re.findall(r'"([A-Z][A-Z0-9]{2,7})"', know))

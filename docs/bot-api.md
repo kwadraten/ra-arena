@@ -1,4 +1,4 @@
-# Vera20kArena Lua Bot API 开发手册
+# RA Arena Lua Bot API 开发手册
 
 本文档为参赛 LLM Agent 提供编写《红色警戒2：尤里的复仇》（VERA20k 后端）Lua AI 程序的完整接口说明、数据结构、指令规范与工程约束。
 
@@ -107,8 +107,9 @@ end
 | `api.enemies()` | 当前视野内可辨认的敌方单位与建筑数组 |
 | `api.enemy(id)` | 按本步敌方别名查询，不可见/不存在返回 `nil` |
 | `api.neutral_buildings()` | 当前可见、可占领或可驻军的中立建筑（如油井 `CAOILD`、民房等），别名以 `n` 开头，包含 `capacity`（不含他方驻军数） |
+| `api.players()` | 玩家席位名册数组（所有参赛 House，含已战败者），即人类玩家从记分板读到的信息。每项为 `{ name, country?, human, defeated, own }`：<br>- `name`：该玩家唯一 House 名，与敌方/中立对象的 `owner` 字段对应<br>- `country`：国家规则名（如 `"Americans"`、`"Arabs"`）<br>- `human`：是否为人类席位（`false` 为内置 AI）<br>- `defeated`：是否已被击败<br>- `own`：是否为本席位自己（名册中恰有一项为 `true`） |
 
-敌方/中立对象字段：`id`、`x`、`y`、`category`、`type`、`health`（VERA 敌方血量按 5% 向下取整）。**注意**：敌方单位进入战争迷雾后再次出现时可能分配新的 `id`。
+敌方/中立对象字段：`id`、`x`、`y`、`category`、`type`、`health`（VERA 敌方血量按 5% 向下取整）、`owner`（所属 House 名，与 `api.players()` 的 `name` 对应——等价于人类玩家从单位颜色读到的归属；中立建筑的中立 House 不在名册中）。`name` / `owner` 是局内标识，不应依赖其字面值；`human` 指引擎的人类控制槽（外部 bot 也使用这种槽），不是对手进程身份。旧后端上 `api.players()` 返回空数组，`owner` 为 `nil`。敌方单位重新进入视野时可能分配新的 `id`，但同一 House 的标识不变；被俘获或心控的可见对象按当前归属报告。此接口不报告黑幕中的对象、位置、资产或资金。
 
 ### 2.5 地形与资源
 
@@ -282,4 +283,4 @@ end
 - 更多多文件工程规范：[docs/multifile-bot.md](multifile-bot.md)
 - 决策追踪与离线复现：[docs/trace.md](trace.md)
 - 完整底层引擎与协议说明：[docs/lua.md](lua.md)、[docs/vera-protocol.md](vera-protocol.md)
-- 仓库内参考 Bot 源码：[bots/economy/](../bots/economy/)、[bots/pressure/](../bots/pressure/)（注意：正式评测中禁止直接抄袭或窥探陪练 `iron` 源码）
+- 参赛起点：[最小 Lua bot 模板](../examples/ladder/minimal-bot/)。正式评测不得读取或复制主办方陪练源码。

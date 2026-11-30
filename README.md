@@ -6,7 +6,7 @@ RA Arena 默认使用基于 VERA20K 的无头裁判，另有原版 YR 1.001 + Cn
 
 本项目旨在通过真实即时战略游戏 AI 开发，度量 LLM 与 Agent 的算法设计与工程实现能力。为避免静态题库被轻易拟合，采用《每人一小块地》（无矿柱 `plot` 与有矿柱 `YiKuaiDiOre.yrm`）**7 人混战**对抗天梯赛制，以 **50% 两两混合 Elo + 50% Bradley–Terry 模型**计算最终天梯分数：
 
-- **评测计划与赛道优先级**：[EVALUATION_PLAN.md](EVALUATION_PLAN.md)
+- **目录、提交及备份准则**：[AGENTS.md](AGENTS.md)
 - **标准化评测规范与自测指南**：[docs/evaluation.md](docs/evaluation.md)
 - **Lua AI 开发 API 手册**：[docs/bot-api.md](docs/bot-api.md)
 - **控制变量标准化提示词**：[examples/ladder/AGENT_PROMPT.md](examples/ladder/AGENT_PROMPT.md)
@@ -17,9 +17,9 @@ RA Arena 默认使用基于 VERA20K 的无头裁判，另有原版 YR 1.001 + Cn
 
 ## 后端说明：VERA 无头评测与观战
 
-当前入口是 .NET 8 平台，Lua bot 运行在独立的沙箱工作进程中（默认自动选择 Rust `ra-arena-lua-worker`），按需查询本席的冻结观测；目录式 bot（如 `bots/rush`、`bots/cohesion`、`bots/iron`）无需编译，也不用解析 JSON。外置可执行 bot 则通过进程协议接收同样受视野限制的观测。
+当前入口是 .NET 8 平台，Lua bot 运行在独立的沙箱工作进程中（默认自动选择 Rust `ra-arena-lua-worker`），按需查询本席的冻结观测；目录式 bot（如 `sparring/rush`、`sparring/cohesion`、`sparring/iron`）无需编译，也不用解析 JSON。外置可执行 bot 则通过进程协议接收同样受视野限制的观测。
 
-基准阵容是外置规则 bot [Iron](bots/iron)（无经济作弊）对引擎内置 AI（支持 `native-easy`、`native-medium`/`native-normal`、`native-brutal` 全难度，以及多席混战/组队）；见[遭遇战配置](examples/iron-vs-brutal.json)和 [Lua 文档](docs/lua.md#对抗内置冷酷-ai)。原有双外置 bot 与多席陪练示例仍可运行。
+基准阵容是外置规则 bot Iron（无经济作弊）对引擎内置 AI；见[遭遇战配置](examples/iron-vs-brutal.json)和 [Lua 文档](docs/lua.md#对抗内置冷酷-ai)。这些主办方开发示例需要先恢复[本地陪练](sparring/README.md)；参赛自测用上面的模板和 `runtime/sparring/iron` 封装程序。`bots/` 只存正式选手源码。
 
 准备自备的正版《尤里的复仇》素材、.NET 8 和仓库锁定的 Rust 1.98.0。VERA 使用一个无头进程模拟两席，不需要局域网、窗口或 GPU。游戏目录按 `--game DIR` > `RA_ARENA_GAME_DIR` > `RA2_DIR` > `arena.local.json` 的 `gameDir` 查找；参见 [`arena.local.example.json`](arena.local.example.json)。项目不分发零售素材。
 

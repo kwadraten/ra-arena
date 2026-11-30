@@ -239,6 +239,7 @@ pub struct Extensions {
     /// terrain objects and non-resource overlays on `t` rows and report
     /// garrison capacity on buildings that can be occupied.
     pub map_objects: bool,
+    pub player_roster: bool,
 }
 
 fn near(e: &GameEntity, (x, y): Cell) -> bool {

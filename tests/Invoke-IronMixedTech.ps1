@@ -1,4 +1,4 @@
-param([Parameter(Mandatory)][string]$Out,[string]$Bot='bots/iron',[switch]$Autonomous,[int]$MaxFrames=5500)
+param([Parameter(Mandatory)][string]$Out,[string]$Bot='sparring/iron',[switch]$Autonomous,[int]$MaxFrames=5500)
 $ErrorActionPreference='Stop'
 $dir=(New-Item -ItemType Directory -Path $Out).FullName
 $map=Join-Path $dir 'mixed.dat'

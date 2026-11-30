@@ -3,9 +3,9 @@
   "bots": {
     "iron": {
       "kind": "lua",
-      "path": "../bots/iron"
+      "path": "../sparring/iron"
     },
-    "economy": "../bots/economy"
+    "economy": "../sparring/economy"
   },
   "waypoints": [
     0,

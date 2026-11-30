@@ -3,11 +3,11 @@
   "map": "plot",
   "fogOfWar": false,
   "bots": {
-    "iron":     { "kind": "lua", "path": "../bots/iron" },
-    "pressure": { "kind": "lua", "path": "../bots/pressure" },
-    "rush":     { "kind": "lua", "path": "../bots/rush" },
-    "economy":  { "kind": "lua", "path": "../bots/economy" },
-    "cohesion": { "kind": "lua", "path": "../bots/cohesion" }
+    "iron":     { "kind": "lua", "path": "../sparring/iron" },
+    "pressure": { "kind": "lua", "path": "../sparring/pressure" },
+    "rush":     { "kind": "lua", "path": "../sparring/rush" },
+    "economy":  { "kind": "lua", "path": "../sparring/economy" },
+    "cohesion": { "kind": "lua", "path": "../sparring/cohesion" }
   },
   "lineup": [
     { "bot": "iron",          "side": 2, "team": 0, "waypoint": 0 },

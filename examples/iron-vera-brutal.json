@@ -22,7 +22,7 @@
   "bots": {
     "iron": {
       "kind": "lua",
-      "path": "../bots/iron"
+      "path": "../sparring/iron"
     }
   },
   "nativeAiSide": 8

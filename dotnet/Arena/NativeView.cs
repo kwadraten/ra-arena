@@ -15,18 +15,24 @@ internal sealed record SkirmishProof(int Opponents, int Hard);
 /// non-resource overlay type (walls, rocks, crates); both only with `mapObjects`.
 internal sealed record TerrainCell(int X, int Y, int Kind, bool? Gems = null, string? Object = null, string? Overlay = null);
 internal sealed record Production(string Category, string Type, int Progress, string State, int Queued);
-internal sealed record NativeEnemy(int Id, int X, int Y, string Category, string Type, int Health, int? Capacity = null);
+internal sealed record NativeEnemy(int Id, int X, int Y, string Category, string Type, int Health,
+                                   int? Capacity = null, string? Owner = null);
+/// One seat on the scoreboard every human player sees: unique house name,
+/// country, human/AI driver, defeat state, and the observing seat itself.
+internal sealed record NativePlayer(string Name, string? Country, bool Human, bool Defeated, bool Own);
+internal sealed record BotPlayer(string Name, string? Country, bool Human, bool Defeated, bool Own);
 internal sealed record NativeOrder(string Kind, int Subject, int Arg1, int Arg2,
                                   string? Type = null, string? Category = null);
 internal sealed record BotUnit(string Id, int X, int Y, string? Category,
                                 string? Type, int? Health, string? Mode = null, string[]? Capabilities = null,
-                                int? Cargo = null, int? Occupants = null, int? Capacity = null);
+                                int? Cargo = null, int? Occupants = null, int? Capacity = null, string? Owner = null);
 internal sealed record BotAction(string Id, string Kind, string? Unit = null, int? X = null, int? Y = null,
                                  string? Type = null, string? Category = null, string? Target = null);
 internal sealed record BotView(int Tick, int Frame, int[] Rally, BotUnit[] Units, Economy? Economy,
                                BotUnit[] Buildings, TerrainCell[] Terrain, BotUnit[] Enemies,
                                 BotAction[] Actions, Production[] Production, BotUnit[] NeutralBuildings,
-                                int MaxOrdersPerStep = 1, BotSuperWeapon[]? Superweapons = null);
+                                int MaxOrdersPerStep = 1, BotSuperWeapon[]? Superweapons = null,
+                                BotPlayer[]? Players = null);
 
 /// A controller's copy of one seat's visible terrain for VERA `terrainDelta`
 /// views: `t` rows add or change a cell, `r` rows remove one. The parser
@@ -87,7 +93,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                                   NativeOrder[] Orders, NativeEnemy[] Enemies,
                                    Production[] Production, int SdkVersion, NativeEnemy[] NeutralBuildings,
                                     SkirmishProof? Skirmish, Dictionary<int, string[]>? Capabilities = null,
-                                    BotSuperWeapon[]? Superweapons = null)
+                                    BotSuperWeapon[]? Superweapons = null, NativePlayer[]? Players = null)
 {
     internal const int FileCap = 500_000;
 
@@ -167,6 +173,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         var land = new Dictionary<(int, int), TerrainCell>();
         var enemy = new Dictionary<int, NativeEnemy>();
         var neutral = new Dictionary<int, NativeEnemy>();
+        var players = new List<NativePlayer>();
         var production = new List<Production>();
         var productionKeys = new HashSet<(string Category, string Type)>();
         var orders = new List<NativeOrder>();
@@ -268,14 +275,42 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 case ["e" or "n", var id, var x, var y, var category, var code, var health, .. var more]:
                 {
                     bool isNeutral = fields[0] == "n";
-                    int? room = more is ["garrison", var cap] && vera && mapObjects && category == "building" ? Count(cap) : null;
-                    if (!ObjectCategory(category) || !TypeToken(code) || isNeutral && category != "building" ||
-                        more.Length != 0 && room is null)
+                    int? room = null;
+                    string? owner = null;
+                    bool bad = false;
+                    for (int i = 0; i < more.Length && !bad;)
+                    {
+                        if (more[i] == "garrison" && vera && mapObjects && room is null &&
+                            category == "building" && i + 1 < more.Length && Count(more[i + 1]) is { } cap)
+                        {
+                            room = cap;
+                            i += 2;
+                        }
+                        else if (more[i] == "owner" && vera && owner is null &&
+                                 i + 1 < more.Length && HouseName(more[i + 1]))
+                        {
+                            owner = more[i + 1];
+                            i += 2;
+                        }
+                        else bad = true;
+                    }
+                    if (bad || !ObjectCategory(category) || !TypeToken(code) || isNeutral && category != "building")
                         throw new InvalidDataException("Invalid visible contact record");
                     var obj = new NativeEnemy(Natural(id), Natural(x, 511), Natural(y, 511),
-                                              category, code, Natural(health, 100), room);
+                                              category, code, Natural(health, 100), room, owner);
                     if (obj.Health % 5 != 0 || strict && obj.Id == 0 || !(isNeutral ? neutral : enemy).TryAdd(obj.Id, obj))
                         throw new InvalidDataException("Invalid or duplicate visible contact");
+                    break;
+                }
+                case ["P", var pName, var pCountry, var pKind, var pState, var pOwn] when vera:
+                {
+                    if (!HouseName(pName) || pKind is not ("human" or "ai") ||
+                        pState is not ("alive" or "defeated") || pOwn is not ("own" or "other") ||
+                        pCountry != "-" && !HouseName(pCountry) || players.Count >= 16 ||
+                        players.Any(p => p.Name == pName))
+                        throw new InvalidDataException("Invalid player roster record");
+                    players.Add(new(pName, pCountry == "-" ? null : pCountry,
+                                    pKind == "human", pState == "defeated", pOwn == "own"));
                     break;
                 }
                 case ["a", ..]:
@@ -396,14 +431,29 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 throw new InvalidDataException("Unauthorized native action reference");
         }
         orders.RemoveAll(o => IsObjectAction(o.Kind) && !detailed.ContainsKey(o.Arg1) && !provedIds.Contains(o.Arg1));
+        if (players.Count > 0)
+        {
+            if (players.Count(p => p.Own) != 1)
+                throw new InvalidDataException("Player roster must mark exactly one own seat");
+            var rivals = players.Where(p => !p.Own).Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
+            if (enemy.Values.Any(e => e.Owner is null || !rivals.Contains(e.Owner)) ||
+                neutral.Values.Any(e => e.Owner is null || players.Any(p => p.Name == e.Owner)))
+                throw new InvalidDataException("Contact attribution does not match player roster");
+        }
+        else if (enemy.Values.Concat(neutral.Values).Any(e => e.Owner is not null))
+            throw new InvalidDataException("Contact attribution requires a player roster");
         return new(Natural(frameRaw), phase, Natural(ackRaw), detailed.Values.ToArray(), economy,
                      land.Values.ToArray(), orders.ToArray(), proved, production.ToArray(), sdk, provedNeutral, skirmish,
-                     capabilities, sdk == 6 ? superweapons.Values.ToArray() : null);
+                     capabilities, sdk == 6 ? superweapons.Values.ToArray() : null,
+                     players.Count > 0 ? players.ToArray() : null);
     }
 
     private static string[] Fields(string row) => row.TrimEnd('\r').Split('\t');
 
     private static bool ObjectCategory(string value) => value is "infantry" or "vehicle" or "building" or "aircraft" or "naval";
+    /// House names are bounded ASCII tokens (spaces and percent escapes allowed).
+    private static bool HouseName(string value) =>
+        value.Length is >= 1 and <= 128 && value.All(c => c is >= ' ' and <= '~');
     private static bool ProductionCategory(string value) =>
         value is "building" or "defense" or "infantry" or "vehicle" or "aircraft" or "naval";
     private static bool TypeToken(string value) => value.Length is >= 1 and <= 23 &&
@@ -561,13 +611,14 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         }
         enemyAliases ??= new();
         enemyAliases.Refresh(Enemies, NeutralBuildings);
-        BotUnit ProjectContact(NativeEnemy e) => new(enemyAliases[e.Id], e.X, e.Y, e.Category, e.Type, e.Health, Capacity: e.Capacity);
+        BotUnit ProjectContact(NativeEnemy e) => new(enemyAliases[e.Id], e.X, e.Y, e.Category, e.Type, e.Health, Capacity: e.Capacity, Owner: e.Owner);
         var visible = Enemies.Select(ProjectContact).ToArray();
         var neutral = NeutralBuildings.Select(ProjectContact).ToArray();
         var contacts = Enemies.Concat(NeutralBuildings).ToDictionary(e => e.Id, ProjectContact);
         BotAction[] actions = [new("wait", "wait"), .. Orders.Select(Project)];
         return new(tick, Frame, rally, unitViews.ToArray(), Economy, buildingViews.ToArray(),
-                     Terrain, visible, actions, Production, neutral, SdkVersion == 6 ? maxOrdersPerStep : 1, Superweapons);
+                     Terrain, visible, actions, Production, neutral, SdkVersion == 6 ? maxOrdersPerStep : 1, Superweapons,
+                     Players?.Select(p => new BotPlayer(p.Name, p.Country, p.Human, p.Defeated, p.Own)).ToArray());
 
         BotAction Project(NativeOrder o, int i)
         {

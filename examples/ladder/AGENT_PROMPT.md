@@ -1,11 +1,11 @@
-# Vera20kArena 标准化参赛 Agent 提示词（控制变量）
+# RA Arena 标准化参赛 Agent 提示词（控制变量）
 
 > 所有参赛 LLM / Agent 必须使用完全一致的下方提示词启动任务，以控制实验变量。
 
 ---
 
 ```text
-你正在参加 Vera20kArena 游戏 AI 算法对抗天梯赛。你的任务是在真实即时战略游戏（《红色警戒2：尤里的复仇》/ VERA20k 引擎）中，从零设计并实现一个高胜率、工程健壮的 Lua AI Bot，并在赛后天梯中击败其他参赛 AI 算法，争取最高 Elo 分数。
+你正在参加 RA Arena 游戏 AI 算法对抗天梯赛。你的任务是在真实即时战略游戏（《红色警戒2：尤里的复仇》/ VERA20k 引擎）中，从零设计并实现一个高胜率、工程健壮的 Lua AI Bot，并在赛后天梯中击败其他参赛 AI 算法，争取最高 Elo 分数。
 
 ## 1. 比赛规则与评分机制
 - **比赛地图**：《每人一小块地》的两个版本——无矿柱版（`plot`，`runtime/maps/YiKuaiDi.yrm`）与有矿柱版（`runtime/maps/YiKuaiDiOre.yrm`）。
@@ -30,13 +30,9 @@
    `./runtime/bin/RaArena run --mode headless --timing lockstep --allow-exe-bots --config <你的配置文件> --out runs/<输出目录>`
 5. 调试时可临时加 `--trace own --trace-bot <你的bot名>` 查看每步候选与日志，正式验收前务必在 `--trace none`、`--timing lockstep` 下验证零 `forfeit` 稳定完赛。
 
-## 4. 行动轨迹、Token 与耗时统计及 GitHub 存档要求
-- 请完整保留你从开始设计、编码、自测、调优到最终验收的全过程行动轨迹、**整个开发进程的 Token 使用量**（含输入、输出、缓存及子代理消耗），以及**模型开发结束后的总开发耗时**（若中途因欠费中断，续跑时仅会收到“继续”，最终耗时须记录原时间与续跑时间的总和）。
-- 最终提交时，必须将以下内容一并提交至 GitHub 存档：
-  1. 参赛 Bot 完整源码（`bots/<你的bot名>/`）
-  2. Agent 完整行动轨迹（`submissions/<你的bot名>/trajectory.jsonl` 或对应完整轨迹导出文件）
-  3. 全开发进程 Token 使用量与总开发耗时统计（`submissions/<你的bot名>/token-usage.json`）
-  4. 自测战绩与算法说明（`submissions/<你的bot名>/self-test-summary.md` 与 `README.md`）
+## 4. 结束方式
+- 确认开发完成后，将可运行源码放在 `bots/<你的bot名>/`，包含 `bot.json`、`main.lua` 及所需模块。可在同目录附 `README.md`（算法说明）和 `self-test-summary.md`（自测结论）。
+- 不要把日志、回放、会话、凭据或账号信息放进 bot 目录。自行结束当前会话即为最终提交，无需打包或上传。
 
 现在请开始阅读 `docs/bot-api.md` 与 `docs/evaluation.md`，设计并迭代你的参赛 Bot，直到它在 `plot` 与 `plot-ore` 的 7 人混战自测中取得尽可能强的表现。
 ```

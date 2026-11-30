@@ -181,6 +181,7 @@ fn run_match(
         terrain_gems: cfg.terrain_gems,
         harvest_cargo: cfg.harvest_cargo,
         map_objects: cfg.map_objects,
+        player_roster: cfg.player_roster,
         ..Extensions::default()
     };
     let mut chrono = vec![None; controlled.len()];

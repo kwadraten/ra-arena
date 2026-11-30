@@ -1,7 +1,7 @@
 {
   "map": "plot",
   "rules": "full",
-  "bots": { "iron": "../../bots/iron" },
+  "bots": { "iron": "../../sparring/iron" },
   "players": "max",
   "fill": "iron",
   "side": 2,

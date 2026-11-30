@@ -1,8 +1,8 @@
 {
   "rules": "full",
   "bots": {
-    "economy": "../bots/economy",
-    "pressure": "../bots/pressure"
+    "economy": "../sparring/economy",
+    "pressure": "../sparring/pressure"
   },
   "waypoints": [0, 1],
   "rally": [95, 104],

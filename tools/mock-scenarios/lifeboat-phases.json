@@ -1,5 +1,5 @@
 {
-  "comment": "Deterministic legal-phase smoke for bots/sparring/lifeboat.lua: spare MCV production, stopped-ferry board, hide, unload and redeploy after the conyard is lost.",
+  "comment": "Deterministic legal-phase smoke for sparring/lifeboat: spare MCV production, stopped-ferry board, hide, unload and redeploy after the conyard is lost.",
   "steps": [
     {
       "frame": 0,

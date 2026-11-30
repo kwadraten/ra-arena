@@ -2657,6 +2657,42 @@ fn building_contact_requires_anchor_not_just_a_visible_foundation_edge() {
 
 #[test]
 #[ignore = "requires retail YR assets (RA2_DIR)"]
+fn player_roster_matches_embedded_and_keeps_fog() {
+    use ra_arena_vera::{actions::Extensions, view::{observe_structured, observe_with}};
+    let mut cfg = fixture();
+    cfg.seats[1].name = "対戦相手%".into();
+    let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+    let [owner, rival] = [game.owners[0], game.owners[1]];
+    let hidden = game.scene.sim().entities().iter_sorted()
+        .find(|(_, e)| e.owner() == rival).unwrap().0;
+    let rt = &mut game.scene.runtime;
+    let (x, y) = game.starts[0];
+    let visible = (1..=6).find_map(|d| rt.simulation.spawn_object_with_map_overlays(
+        "E1", rival, x + d, y, 0, &rt.resources.rules)).expect("spawn a visible enemy");
+    for _ in 0..4 {
+        rt.advance_frame(&[], cfg.tick_ms, TickLane::Ordinary, &mut FrameEffects::empty()).unwrap();
+    }
+    let checks = Checks { sim: &rt.simulation, rules: &rt.resources.rules, owner };
+    let legacy = observe(&checks, 0);
+    let ext = Extensions { player_roster: true, ..Extensions::default() };
+    let stdio = observe_with(&checks, 0, ext);
+    let structured = observe_structured(&checks, 0, Extensions::default()).structured.unwrap();
+    assert_eq!(stdio.contacts, legacy.contacts);
+    assert!(!stdio.contacts.contains(&hidden));
+    assert!(stdio.contacts.contains(&visible));
+    assert!(!legacy.tsv.contains("\nP\t") && !legacy.tsv.contains("\towner\t"));
+    assert_eq!(structured.players.len(), 2);
+    let player = structured.players.iter().find(|p| !p.own).unwrap();
+    // Skirmish uses an engine House identity, not the configured display name.
+    assert!(!player.defeated);
+    assert_eq!(structured.enemies.iter().find(|e| e.id == visible).unwrap().owner.as_deref(), Some(player.name.as_str()));
+    assert!(stdio.tsv.lines().any(|row| row.starts_with(&format!("P\t{}\t", player.name))));
+    assert!(stdio.tsv.lines().any(|row| row.starts_with(&format!("e\t{visible}\t")) &&
+        row.ends_with(&format!("\towner\t{}", player.name))));
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
 fn seat_visibility_and_stdio_ack() {
     let retail = game_dir(None).unwrap();
     let mut cfg = fixture();

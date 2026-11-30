@@ -18,14 +18,6 @@ CASES = {  # map, Iron country, opponent country (None = Lua opponent), seed
     'soviet': ('PCOFDUNE.MAP', 8, 2, 71081),
     'holdout': ('XMP02T2.MAP', 0, 7, 175321),
     'pressure': ('b2', 2, None, 938721),
-    'skyraid': ('b2', 2, None, 142915167),
-    'ore-control': ('b2', 2, None, 142915167),
-    'siege-pivot': ('b2', 2, None, 142915167),
-    'blackout': ('b2', 2, None, 142915167),
-    'backdoor': ('b2', 2, None, 142915167),
-    'drone-rush': ('b2', 8, None, 142915167),
-    'radiation-drop': ('b2', 6, None, 142915167),
-    'magnet-raid': ('b2', 9, None, 142915167),
     'lifeboat': ('ISLEOFOADES.MAP', 2, None, 142915167),
     'plot': ('plot', 2, 3, 58213),  # optional community map in runtime/maps
 }
@@ -35,7 +27,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('out', type=Path)
     parser.add_argument('--cases', nargs='+', choices=CASES, default=['dune','b2','ice','soviet','holdout','pressure'])
-    parser.add_argument('--iron', type=Path, help='use an existing Iron directory or single-file snapshot (default: bots/iron)')
+    parser.add_argument('--iron', type=Path, help='use an existing Iron directory (default: sparring/iron)')
     parser.add_argument('--runner', type=Path, help='already-built RaArena executable or RaArena.dll')
     parser.add_argument('--lua-worker', choices=('auto','aot','jit'), help='Lua worker for every round')
     parser.add_argument('--trace', choices=('own','none'), help='trace retention (replays and results are always saved)')
@@ -50,7 +42,7 @@ def main():
     out.mkdir(parents=True, exist_ok=False)
     rows = []
     # Snapshot once: later source edits cannot mix different bots in one suite.
-    src_iron = args.iron.resolve() if args.iron else (ROOT / 'bots' / 'iron')
+    src_iron = args.iron.resolve() if args.iron else (ROOT / 'sparring' / 'iron')
     if not src_iron.is_dir():
         raise SystemExit(f'--iron must be a bot directory: {src_iron}')
     iron = out / 'iron'
@@ -80,7 +72,7 @@ def main():
             cfg.update(map=map_name)
         opponent_digest = None
         if ai is None:
-            source = ROOT / 'bots' / ('pressure' if name=='pressure' else f'sparring/{name}')
+            source = ROOT / 'sparring' / name
             snapshot = out / name
             shutil.copytree(source, snapshot)
             h_opp = hashlib.sha256()

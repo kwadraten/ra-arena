@@ -1,5 +1,5 @@
 {
-  "comment": "Stall regression for bots/sparring/lifeboat.lua (Isle of Oades rounds: ready GAYARD, zero place cells, lane blocked 12000+ frames). The bot must wait out the timeout, cancel the unplaceable ready yard, keep building other structures while the type is blocked, refuse to blindly re-commit without shore evidence, and re-site once water is revealed in reach.",
+  "comment": "Stall regression for sparring/lifeboat (Isle of Oades rounds: ready GAYARD, zero place cells, lane blocked 12000+ frames). The bot must wait out the timeout, cancel the unplaceable ready yard, keep building other structures while the type is blocked, refuse to blindly re-commit without shore evidence, and re-site once water is revealed in reach.",
   "steps": [
     {
       "frame": 0,

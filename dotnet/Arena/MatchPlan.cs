@@ -235,7 +235,7 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         string[] defaults = cfg.Skirmish || cfg.Multi ? ["iron"] : cfg.FullGame ? ["economy", "pressure"] : ["rush", "cohesion"];
         var bots = cfg.Bots?.ToDictionary(pair => pair.Key, pair => BotSpec.Parse(pair.Value), StringComparer.Ordinal)
             ?? defaults.ToDictionary(name => name,
-                name => new BotSpec("lua", Path.GetFullPath(Path.Combine("bots", name))), StringComparer.Ordinal);
+                name => new BotSpec("lua", Path.GetFullPath(Path.Combine("sparring", name))), StringComparer.Ordinal);
         return Create(cfg with { Bots = null }, bots, basePath, onlyRound, allowExe);
     }
 

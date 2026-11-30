@@ -1,4 +1,4 @@
-# Vera20kArena 标准化评测规范与自测指南
+# RA Arena 标准化评测规范与自测指南
 
 ## 1. 评测目标与核心原则
 
@@ -9,8 +9,8 @@
   - 所有参赛 Agent 必须使用**同一份标准化提示词**（见 [AGENT_PROMPT.md](../examples/ladder/AGENT_PROMPT.md)）。
   - 开发过程**不限 Token、不限时间**。
   - 所有 Agent 的唯一目标是在天梯赛中击败其他 AI 算法，取得最高综合 Elo 分数。
-- **过程可追溯**：评测过程中必须完整记录 Agent 的行动轨迹、**整个开发进程的 Token 使用量**（含输入、输出、缓存及子代理消耗）以及**模型开发总耗时**，最终需将 **Agent 行动轨迹、Token 与耗时统计、参赛 Bot 源码一并提交至 GitHub 存档**。
-  - **欠费中断续跑规则**：若开发过程中因欠费或额度耗尽导致会话中断，恢复续跑时**只发送“继续”**（不得附加任何额外提示、报错分析或策略引导，以保证控制变量公平），最终开发耗时须记录**原时间与所有续跑时间的总和**。
+- **提交**：确认开发完成后，保留参赛 bot 源码并自行结束会话即为最终提交（详见第 6 节）。
+  - **欠费中断续跑规则**：若开发过程中因欠费或额度耗尽导致会话中断，恢复续跑时**只发送“继续”**（不得附加任何额外提示、报错分析或策略引导，以保证控制变量公平）。
 
 ---
 
@@ -93,26 +93,12 @@ VERA20k 原生支持以下难度标签，可在配置的 `lineup` 中直接引�
 
 ### 4.2 预编译二进制分发与 Iron 陪练（RunPod Linux ELF，免装 .NET）
 
-为隔离宿主环境、减少配置耗时，**所有 Agent 开发任务均在 RunPod Linux（`linux-x64`）容器中进行，且容器内直接分发全套预编译二进制文件**，选手环境中**无需安装 .NET SDK 或 Rust 工具链**：
+为隔离宿主环境、减少配置耗时，**所有 Agent 开发任务均在 RunPod Linux（`linux-x64`）实例上进行**，主办方将全套预编译二进制文件手工上传至实例后直接开赛（现阶段不使用预构建容器镜像），选手环境中**无需安装 .NET SDK 或 Rust 工具链**：
 
 - 编排裁判程序：`runtime/bin/RaArena`（`--self-contained true` 独立发布，免 .NET 运行时）
 - Lua 工作进程：`runtime/lua-workers/linux-x64/LuaBotWorker`（Native AOT）
 - VERA20k 无头主机：`target/release/ra-arena-vera`
 - 编译版 `iron` 陪练：`runtime/sparring/iron`（`0711` 权限 Linux ELF，可执行但普通账号不可读）
-
-主办方构建镜像阶段的打包参考命令：
-
-```bash
-# 管理员/构建阶段在 Linux x64 环境下执行（完成后切勿将 bots/iron 明文源码留给参赛容器）：
-dotnet publish dotnet/Arena -c Release -r linux-x64 --self-contained true -p:PublishSingleFile=true -o runtime/bin
-dotnet publish dotnet/LuaBotWorker -c Release -r linux-x64 -o runtime/lua-workers/linux-x64
-dotnet publish dotnet/SealedBot -c Release -r linux-x64 -p:PublishAot=true -o runtime/sealed-stubs/linux-x64
-cargo build --release --locked -p ra-arena-vera
-
-mkdir -p runtime/sparring
-./runtime/bin/RaArena seal --bot bots/iron --out runtime/sparring/iron --name iron --version 1.0
-chmod 0711 runtime/sparring/iron
-```
 
 在自测配置中通过 `kind: "exe"` 与 `"trustedBots": true`（或命令行 `--allow-exe-bots`）加载：
 
@@ -126,7 +112,7 @@ chmod 0711 runtime/sparring/iron
 }
 ```
 
-> 若 RunPod 容器中主办方将 `RaArena` 加入 `PATH` 或将 `iron` 部署在系统路径（如 `/opt/ra-arena/sparring/iron`），直接调用对应路径即可。详情参见 [陪练部署指南](sparring-deployment.md)。
+> 若环境已将 `RaArena` 加入 `PATH` 或将 `iron` 放在系统路径，使用环境提供的路径即可。
 
 ---
 
@@ -190,25 +176,14 @@ Agent 可复制模板（将其中 `contestant` 的 `path` 改为自己开发的 
 
 ---
 
-## 6. Agent 行动轨迹、Token 与耗时统计及 GitHub 归档规范
+## 6. 参赛结束方式与提交产物
 
-为保证评测可复现与过程可审计，所有参赛 Agent 在开发、调试与自测过程中须保留完整的行动轨迹、**整个开发进程的 Token 使用量**以及**模型开发总耗时**，并随 Bot 源码一同提交至 GitHub：
+Agent 确认开发完成后，**自行结束会话（不再继续工作）即视为最终提交**，无需打包或上传。
 
-1. **提交目录结构建议**：
-   ```text
-   bots/<agent-bot-name>/        # 参赛 Bot 源码（main.lua、bot.json 及子模块）
-   submissions/<agent-bot-name>/
-     ├── trajectory.jsonl        # Agent 完整行动轨迹（工具调用、思考/决策步骤、命令与输出摘要）
-     ├── token-usage.json        # 全开发进程 Token 使用量与开发耗时统计（input/output/cache/subagent/total 及总耗时）
-     ├── self-test-summary.md    # 自测战绩摘要（plot 与 plot-ore 7 人混战结果、已知局限）
-     └── README.md               # 算法设计说明与核心策略概述
-   ```
-2. **轨迹、Token 与开发耗时记录要求**：
-   - 保留开发全周期的对话/工具调用轨迹文件（如平台导出的 `transcript.jsonl` / `trajectory.jsonl`）。
-   - 记录整个开发进程的 Token 消耗明细（`input_tokens`、`output_tokens`、`cached_tokens`、若启用子代理的 `subagent_tokens` 及总计 `total_tokens`），写入 `token-usage.json` 或在 `trajectory.jsonl` 中完整保留用量元数据。
-   - **开发耗时记录**：模型开发结束后必须记录总开发耗时（如在 `token-usage.json` 中记录 `total_duration_seconds` 及各分段起止时间）。若中途因欠费/额度耗尽中断，**续跑时只发“继续”**，不得输入其他内容，并将**原时间与续跑时间的总和**作为最终开发耗时记录。
-   - 建议使用清晰的 Git 提交记录关键迭代节点，禁止篡改裁判、修改 `third_party/vera20k` 或绕过沙箱限制。
-3. **提交前自检清单**：
+1. **结束前须保证工作区内留存完整参赛产物**：
+   - `bots/<agent-bot-name>/`：参赛 bot 源码（`main.lua`、`bot.json` 及子模块）。同一目录可附 `README.md`（算法说明）与 `self-test-summary.md`（自测结论与已知限制）。
+   - 不要把日志、会话、回放、凭据或账号信息放进 bot 目录。
+2. **结束会话前自检清单**：
    - [ ] Bot 在 `plot`（无矿柱）和 `plot-ore`（有矿柱）7 人混战中均能完整开局运营并正常交战，无 `forfeit` / CPU 超限。
    - [ ] 已在 `--timing lockstep`（`botMs: 600`，无 `--no-cpu-limit`）下通过自测。
-   - [ ] 完整 `trajectory`、全开发进程 Token 使用量、总开发耗时（含欠费续跑分段总和）与 Bot 源码已一并推送到 GitHub 存档仓库。
+   - [ ] `bots/<agent-bot-name>/` 可独立加载，源码与随附说明已保存，随后结束会话。

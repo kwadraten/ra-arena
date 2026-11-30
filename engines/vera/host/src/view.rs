@@ -3,7 +3,7 @@ use std::{
     fmt::{self, Write},
 };
 
-use ra_arena_lua::observation::{EconomyDto, ProductionDto, SuperWeaponDto, TerrainDto};
+use ra_arena_lua::observation::{EconomyDto, PlayerDto, ProductionDto, SuperWeaponDto, TerrainDto};
 
 /// Terrain a controller already holds for one seat: cell -> the `t` row body
 /// after `x y` (land type plus negotiated marks), as of the last delivered
@@ -122,6 +122,8 @@ pub struct ContactDetail {
     pub code: String,
     pub health: i32,
     pub capacity: Option<i32>,
+    /// Owning house name, the attribution a human reads from unit colors.
+    pub owner: Option<String>,
 }
 
 #[derive(Debug, Default)]
@@ -130,9 +132,30 @@ pub struct StructuredView {
     pub own: Vec<OwnDetail>,
     pub enemies: Vec<ContactDetail>,
     pub neutral: Vec<ContactDetail>,
+    pub players: Vec<PlayerDto>,
     pub production: Vec<ProductionDto>,
     pub superweapons: Vec<SuperWeaponDto>,
     pub terrain: Vec<TerrainDto>,
+}
+
+/// Escape UTF-8 bytes not allowed on the ASCII wire (and '%' itself).
+/// Substitution or truncation could collapse distinct player identities.
+fn house_token(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    for b in name.bytes() {
+        if (b' '..=b'~').contains(&b) && b != b'%' {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+#[test]
+fn house_tokens_do_not_merge_distinct_names() {
+    assert_eq!(house_token("A %\t対"), "A %25%09%E5%AF%BE");
+    assert_ne!(house_token("対"), house_token("%E5%AF%BE"));
 }
 
 pub struct View<'a> {
@@ -180,6 +203,7 @@ struct Projection<'a> {
     gem_terrain: bool,
     harvest_cargo: bool,
     map_objects: bool,
+    player_roster: bool,
 }
 
 /// Visible map furniture on an already visibility-checked cell, as the stock
@@ -291,6 +315,40 @@ impl<'a> Projection<'a> {
         ok
     }
 
+    /// The seat roster every human reads off the scoreboard: one row per
+    /// non-passive house with country, driver kind, defeat state, and which
+    /// entry is the observing seat itself.
+    fn players(&mut self) {
+        let sim = self.checks.sim;
+        let mut roster: Vec<PlayerDto> = sim
+            .houses()
+            .iter()
+            .filter(|(_, h)| !h.multiplay_passive())
+            .map(|(id, h)| PlayerDto {
+                name: house_token(sim.resolve(*id)),
+                country: h.country().map(|c| house_token(sim.resolve(c))),
+                human: h.is_human(),
+                defeated: h.is_defeated() || h.has_lost(),
+                own: *id == self.checks.owner,
+            })
+            .collect();
+        roster.sort_by(|a, b| a.name.cmp(&b.name));
+        for p in roster {
+            let country = p.country.as_deref().unwrap_or("-");
+            let kind = if p.human { "human" } else { "ai" };
+            let state = if p.defeated { "defeated" } else { "alive" };
+            let own = if p.own { "own" } else { "other" };
+            if self
+                .writer
+                .append(&[], format_args!("P\t{}\t{country}\t{kind}\t{state}\t{own}\n", p.name))
+            {
+                if let Some(ref mut s) = self.view.structured {
+                    s.players.push(p);
+                }
+            }
+        }
+    }
+
     fn objects(&mut self) {
         let checks = self.checks;
         for (id, e) in checks.sim.entities().iter_sorted() {
@@ -380,9 +438,13 @@ impl<'a> Projection<'a> {
                 let cap_val = (self.map_objects && ty.can_be_occupied && category == "building")
                     .then_some(ty.max_number_occupants as i32);
                 let garrison = cap_val.map_or(String::new(), |cap| format!("\tgarrison\t{cap}"));
+                // A human reads the owner's color off every visible contact;
+                // the roster (`P` rows) resolves this name to a seat.
+                let owner = self.player_roster.then(|| house_token(checks.sim.resolve(e.owner())));
+                let owner_field = owner.as_ref().map_or(String::new(), |name| format!("\towner\t{name}"));
                 if self.writer.append(
                     &[Budget::Contact],
-                    format_args!("{row}\t{id}\t{x}\t{y}\t{category}\t{code}\t{health}{garrison}\n"),
+                    format_args!("{row}\t{id}\t{x}\t{y}\t{category}\t{code}\t{health}{garrison}{owner_field}\n"),
                 ) {
                     debug_assert!(checks.visible_cell((x, y)));
                     self.view.contacts.insert(id);
@@ -403,6 +465,7 @@ impl<'a> Projection<'a> {
                                 code: code.to_string(),
                                 health: i32::from(health),
                                 capacity: cap_val,
+                                owner: owner.clone(),
                             });
                         }
                     } else {
@@ -416,6 +479,7 @@ impl<'a> Projection<'a> {
                                 code: code.to_string(),
                                 health: i32::from(health),
                                 capacity: cap_val,
+                                owner,
                             });
                         }
                     }
@@ -856,9 +920,13 @@ fn project<'a>(
         gem_terrain: ext.terrain_gems,
         harvest_cargo: ext.harvest_cargo,
         map_objects: ext.map_objects,
+        player_roster: ext.player_roster || structured,
     };
     p.writer
         .append(&[], format_args!("p\t{credits}\t{output}\t{drain}\n"));
+    if p.player_roster {
+        p.players();
+    }
     p.objects();
     p.capabilities(ext);
     if ext.superweapons {
@@ -996,6 +1064,7 @@ mod tests {
             terrain_gems: false,
             harvest_cargo: false,
             map_objects: true,
+            player_roster: false,
         };
         let view = observe_with(&checks, 0, ext);
         let mut orders: Vec<_> = Kind::PARAMETERIZED

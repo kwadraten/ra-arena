@@ -5,7 +5,7 @@ Speaks the Arena worker protocol directly (BOOT/PAYLOAD/observation lines),
 so we can unit-test bot decision logic in seconds instead of running full
 matches. Usage:
 
-    python tools/mock-lua.py bots/iron scenario.json [--worker-exe PATH]
+    python tools/mock-lua.py sparring/iron scenario.json [--worker-exe PATH]
 
 scenario.json: { "steps": [ {observation fields...}, ... ] }
 Each step is one decision frame; fields omitted reuse the previous step's
@@ -15,8 +15,8 @@ chosen action id per step, or "wait".
 Observation shape (all optional):
   tick, frame, rally:[x,y], units:[], buildings:[], enemies:[],
   economy:{credits,powerOutput,powerDrain}, terrain:[],
-  production:[], neutralBuildings:[], actions:[]
-Entities: {id,x,y,category,type,health}
+  production:[], neutralBuildings:[], players:[], actions:[]
+Entities: {id,x,y,category,type,health,owner?}
 Actions: {id,kind,unit,x,y,type,category,target}
 """
 import argparse
@@ -44,6 +44,7 @@ def main() -> int:
     worker.add_argument("--worker-exe", type=Path, help="Run the Native AOT LuaBotWorker directly")
     ap.add_argument("--verbose", action="store_true")
     ap.add_argument("--stats", action="store_true", help="Report the actual Lua instruction peak and total")
+    ap.add_argument("--raw", action="store_true", help="Print worker replies as JSON, including trace logs")
     args = ap.parse_args()
 
     if not args.bot.is_dir():
@@ -96,7 +97,7 @@ def main() -> int:
         payload += bstr(path) + len(data).to_bytes(4, "little") + data
 
     send("BOOT")
-    header = f"PAYLOAD {'lua-trace' if args.stats else 'lua'} {len(payload)}"
+    header = f"PAYLOAD {'lua-trace' if args.stats or args.raw else 'lua'} {len(payload)}"
     proc.stdin.write(header.encode() + b"\n" + bytes(payload))
     proc.stdin.flush()
     ready = recv()
@@ -129,6 +130,8 @@ def main() -> int:
         obs.setdefault("frame", i * 16)
         send(json.dumps(obs))
         reply = recv()
+        if args.raw:
+            print(json.dumps(reply))
         used = reply.get("instructions") or 0
         instruction_peak = max(instruction_peak, used)
         instruction_total += used
@@ -154,7 +157,8 @@ def main() -> int:
             return aid
         desc = ", ".join(describe(a) for a in ids) or "wait"
         credits = obs.get("economy", {}).get("credits", "?")
-        print(f"step {i:3} frame {obs.get('frame', '?'):>6} cash {credits:>6}: {desc}")
+        if not args.raw:
+            print(f"step {i:3} frame {obs.get('frame', '?'):>6} cash {credits:>6}: {desc}")
         if 'expect' in step and sorted(ids) != sorted(step['expect']):
             print(f"expected {step['expect']}, got {ids}", file=sys.stderr)
             proc.kill()

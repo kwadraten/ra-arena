@@ -1,7 +1,7 @@
 {
   "map": "b2",
   "rules": "full",
-  "bots": { "iron": "../../bots/iron" },
+  "bots": { "iron": "../../sparring/iron" },
   "side": 2,
   "nativeAiSide": 3,
   "scenarioSeed": 498121141,

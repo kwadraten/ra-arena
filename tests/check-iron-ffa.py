@@ -22,7 +22,7 @@ def entity(id, type, x, y, category="building"):
 def check(name, scenario, directory, budget=False):
     path = directory / (name + ".json")
     path.write_text(json.dumps(scenario), encoding="utf-8")
-    run = subprocess.run([sys.executable, "tools/mock-lua.py", "bots/iron", str(path), "--stats"],
+    run = subprocess.run([sys.executable, "tools/mock-lua.py", "sparring/iron", str(path), "--stats"],
                          cwd=ROOT, capture_output=True, text=True)
     assert run.returncode == 0, (name, run.stdout, run.stderr)
     if budget:
@@ -35,7 +35,7 @@ def main():
     with tempfile.TemporaryDirectory(prefix="iron-ffa-") as d:
         directory = Path(d)
         search_bot=directory/'search-policy'
-        shutil.copytree(ROOT/'bots/iron',search_bot)
+        shutil.copytree(ROOT/'sparring/iron',search_bot)
         (search_bot/'main.lua').write_text("""
 local state=require('lib.state')
 local strategy=require('lib.strategy')

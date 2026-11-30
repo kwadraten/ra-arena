@@ -148,7 +148,7 @@ return { "a12_3", "a12_7", "a12_9" }   -- 一步多条指令
 ```json
 {
   "bots": {
-    "iron":   "bots/iron",
+    "iron":   "sparring/iron",
     "mybot":  { "kind": "lua", "path": "bots/my-bot", "entry": "main.lua" },
     "spar":   { "kind": "exe", "path": "sparring/iron.exe", "hidden": true }
   },

@@ -9,7 +9,9 @@ internal static class BotPackagingTest
     public static async Task RunAsync(string temp, BotView[] observations, Action<bool, string> require)
     {
         string suffix = OperatingSystem.IsWindows() ? ".exe" : "";
-        foreach (string source in new[] { "bots/iron", "bots/rush", "bots/economy", "tests/bots/multifile" })
+        const string fixtureBot = "tests/bots/multifile";
+        foreach (string source in new[] { "sparring/iron", "sparring/rush", "sparring/economy", fixtureBot }
+                     .Where(path => path == fixtureBot || File.Exists(Path.Combine(path, "main.lua"))))
         {
             var path = Path.GetFullPath(source);
             string name = Path.GetFileName(source);
@@ -62,9 +64,11 @@ internal static class BotPackagingTest
 
         string config = Path.Combine(temp, "bot-kinds.json");
         var external = Fixture("valid");
+        string open = Directory.CreateDirectory(Path.Combine(temp, "open-bot")).FullName;
+        File.WriteAllText(Path.Combine(open, "main.lua"), "return function() return 'wait' end");
         var entries = new Dictionary<string, object>
         {
-            ["open"] = Path.GetFullPath("bots/rush"),
+            ["open"] = open,
             ["hidden"] = new { kind = "lua", path = hidden, hidden = true },
             ["native"] = new { kind = "exe", path = external.Path, args = external.Args },
         };

@@ -94,7 +94,7 @@ public sealed class ArenaRunner
                 ["rules"] = _config.Rules,
                 ["map"] = _config.Map,
                 ["bots"] = botsMap,
-                ["waypoints"] = Enumerable.Range(0, lineup.Count).ToArray(),
+                ["lineup"] = lineup.Select(seat => new { bot = seat.Name }).ToArray(),
                 ["side"] = 2,
                 ["unitCount"] = 0,
                 ["startingCredits"] = _config.StartingCredits,

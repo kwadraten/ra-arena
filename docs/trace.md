@@ -4,6 +4,8 @@ Trace 是给自己调试 bot 的逐步记录，VERA 和 CnCNet 都支持。正�
 
 **不记录对手视角、回复或日志。** 本席 `observation.enemies` 仍包括 bot 按迷雾规则本来就能看见的对象。隐藏 Lua、任何 `kind: "exe"`（含 `seal` 陪练）及引擎内置 AI 都没有 trace；选中这些席位也**不会**回退去记录另一席。回放／观战器用于分析对手行为，其可见信息范围与 trace 不同。trace 不是访问权限机制；若分发练习材料，请只给作者本席 trace，按评测规则单独处理回放和裁判目录。
 
+在支持席位名册的 VERA 版本上，`observation.players` 和可见对象的 `owner` 与 bot 收到的内容相同。Iron 的 `mission` 日志标记集结、投入、撤回和目标建筑清除，可用于区分交付延迟和战斗停滞。
+
 ## 文件格式 v1
 
 `--out runs/debug` 下的 `trace/round-N/p1-iron.jsonl`（P2 则为 `p2-iron.jsonl`）是无 BOM 的 UTF-8 JSON Lines；当前不压缩，也不按大小丢弃观测。长局可能较大，关注磁盘空间。`manifest.json` 记录有效的 `trace` 和 `traceBot`；`results.jsonl` 每轮的 `traceFiles` 是相对输出根目录的路径数组（没有记录或写入失败时为空）。磁盘写入错误不判 bot 弃权，异常停止也可能留下没有结尾的文件。
@@ -36,7 +38,7 @@ $trace = 'runs/debug/trace/round-1/p1-iron.jsonl'
 & $arena trace query $trace --kind produce --type GAAIRC --offered
 & $arena trace query $trace --kind produce --chosen --from 10 --to 80
 & $arena trace query $trace --kind produce --rejected
-& $arena trace rerun $trace --bot bots/iron --diff
+& $arena trace rerun $trace --bot sparring/iron --diff
 & $arena trace frame $trace --step 20
 ```
 

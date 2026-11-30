@@ -6,8 +6,8 @@ use std::{
 
 use ra_arena_lua::{
     observation::{
-        ActionDto, EconomyDto, EntityDto, ObservationSource, ProductionDto, SuperWeaponDto,
-        TerrainDto, parameter_shape,
+        ActionDto, EconomyDto, EntityDto, ObservationSource, PlayerDto, ProductionDto,
+        SuperWeaponDto, TerrainDto, parameter_shape,
     },
     payload::BotPayload,
     runtime::{BotError, ErrorCategory, LuaBot},
@@ -131,6 +131,7 @@ impl EmbeddedSeat {
                 occupants: u.occupants,
                 capacity: u.capacity,
                 capabilities: caps,
+                owner: None,
             };
             own_by_id.insert(
                 u.id,
@@ -181,6 +182,7 @@ impl EmbeddedSeat {
                 occupants: None,
                 capacity: e.capacity,
                 capabilities: None,
+                owner: e.owner.clone(),
             });
         }
 
@@ -209,6 +211,7 @@ impl EmbeddedSeat {
                 occupants: None,
                 capacity: n.capacity,
                 capabilities: None,
+                owner: n.owner.clone(),
             });
         }
 
@@ -222,6 +225,7 @@ impl EmbeddedSeat {
             buildings,
             enemies,
             neutral_buildings,
+            players: &s.players,
             production: &s.production,
             superweapons: &s.superweapons,
             terrain: &s.terrain,
@@ -251,6 +255,7 @@ struct EmbeddedObservation<'a> {
     buildings: Vec<EntityDto>,
     enemies: Vec<EntityDto>,
     neutral_buildings: Vec<EntityDto>,
+    players: &'a [PlayerDto],
     production: &'a [ProductionDto],
     superweapons: &'a [SuperWeaponDto],
     terrain: &'a [TerrainDto],
@@ -429,6 +434,10 @@ impl ObservationSource for EmbeddedObservation<'_> {
 
     fn neutral_buildings(&self) -> &[EntityDto] {
         &self.neutral_buildings
+    }
+
+    fn players(&self) -> &[PlayerDto] {
+        self.players
     }
 
     fn production(&self) -> &[ProductionDto] {

@@ -20,6 +20,7 @@ cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 - `tickMs` 默认 22（整数 `1000 / 45`），必须能用回放的整数 Hz 表达；`intervalFrames` 默认 16。`maxGameMinutes`（1–60）按回放 Hz 换算为帧上限，完整模式默认 10 分钟，战术模式默认 4500 帧；显式 `maxFrames` 优先。帧锁定默认不等待墙钟，但会等待 stdio 控制器的回复；观战时可另选 `--live-pace realtime`。直接运行主机不设 Arena 编排器的 `matchSeconds` 墙钟上限。
 - 默认 `--controller stdio`。`idle` 不下单；`scripted` 只部署基地车。一个参数用于全部受控席；多次指定（或逗号分隔）依次对应各受控席，不足的沿用最后一个。内置 AI 席不接受控制器。`--order-receipts SEAT` 接受任一受控席（0 起）。
 - `nativeAiSide` 是两席遭遇战的旧写法，等同第二席 `nativeAi: true`，其国家索引须与第二项 `country` 一致；多席时直接用 `nativeAi`。
+- `playerRoster: true` 启用公开席位名册及可见对象归属；仅当主机的 `--version` 声明 `player-roster` 时写入。未协商的 stdio 视图不变；嵌入式 Lua 直接获得这些字段。
 - 每个决策帧按席位顺序为每个受控席输出 `VIEW n`，`n` 为 0 起的席号。`RESULT` 的 `ordersSent`、`ordersPerStep` 每席一项（内置 AI 席为 0）；`winners` 列出全部获胜席（`p1`…`p8`，组队获胜时多于一项），`winner` 仅在唯一获胜席时给出，否则为 `null`。胜负：引擎宣布的胜者优先；否则存活者只剩一席或同一队时获胜，其余情况为平局。终局视图对获胜席为 `win`，其余为 `loss`，平局全为 `draw`。`--version` 含 `multi-seat` 表示支持本节。
 
 回放为 v6 JSON，包含帧 0 开局信息、每个提交帧的引擎接纳命令和状态哈希、独立末态。Arena 防滥用规则以 `startup.arena_effect_rules` 保存；旧回放缺省为关闭。终局尾步若有哈希也要记录，即使它未增加帧号。`verify` 使用相同零售素材重跑并核对全部帧哈希。文件地图需保留在回放旁（亦查找上一级目录并比对原始 SHA-256），或从游戏目录取得。无头自动交付移动单位也进入回放；拒绝的 bot 命令不进入回放。
@@ -90,8 +91,9 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 | `t x y kind [gems] [object T] [overlay T]` | 本席当前可见且处于可玩区域的地格，`kind` 为引擎地形枚举 0–11；按 (y, x) 升序输出。仅当 `--version` 声明 `terrain-gems` 且启动配置显式协商 `terrainGems: true` 时，可在可见彩矿格输出 `t x y 5 gems`。`mapObjects` 时另按此顺序附该格第一个存活地形对象的类型（树、矿树等）和非资源覆盖层的类型（墙、桥面、岩石、箱子等）；只给类型名，不给血量。未协商的视图不带这些列。 |
 | `r x y` | 仅 `terrainDelta`：该格离开本席可见集合 |
 | `q category type progress state queued` | 生产队列，每类别/型号一行；`state` 为 `building`、`paused`、`ready`、`queued`。进度 0–54 按比例截断为 0–100，`ready` 为 100，队尾为 0；`queued` 为额外件数，最多报告 8192 |
-| `e id x y category type health [garrison m]` | 敌方可辨认对象，`health` 以 5% 向下取整；锚格必有 `t` 证明。`mapObjects` 时可驻军建筑另带 `garrison` + 容量（不报他方驻军数） |
-| `n id x y building type health [garrison m]` | 当前可见的中立可占领或可驻军建筑（不含修桥小屋），血量与锚格同 `e`；`garrison` 同上 |
+| `e id x y category type health [garrison m] [owner name]` | 敌方可辨认对象，`health` 以 5% 向下取整；锚格必有 `t` 证明。`mapObjects` 时可驻军建筑另带 `garrison` + 容量（不报他方驻军数）；`owner` + 所属 House 名与人类玩家从单位颜色读到的归属一致，名字与 `P` 行一致 |
+| `n id x y building type health [garrison m] [owner name]` | 当前可见的中立可占领或可驻军建筑（不含修桥小屋），血量与锚格同 `e`；`garrison` 同上；`owner` 为中立 House 名（不在 `P` 名册中） |
+| `P name country human\|ai alive\|defeated own\|other` | 玩家席位名册，每个参赛 House 一行（按名字排序），`country` 缺失时为 `-`；恰有一行 `own`。已战败席位保留并标 `defeated`。仅在 `playerRoster` 时输出本行和 `owner` 尾列。名字中的 `%` 和非 ASCII 字节以 `%HH` 转义，身份在本局稳定 |
 | `a kind subject arg1 arg2 [type category]` | 每条动作仅引用本席输出的对象；详见下表 |
 | `c actor kind[,kind…]` | 每个本方对象至多一行；按种类授权参数化请求，不枚举对象／格子组合 |
 | `w type cell\|none` | 可用超武规则 ID 及目标形式，每席最多 128 项。该类型不引用实体 |
