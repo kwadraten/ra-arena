@@ -119,7 +119,9 @@ function N.prepare(s,mem,plan)
     local proof=waterTarget or shoreReport
     local sea=(n.sea or 0)>=5
     local bombard=sea and n.shore
-    local heavyAir=sea and ((s.air or 0)>=2 or (s.solver and s.solver.airHP and s.solver.airHP>=1200))
+    local ownDock=(s.count.GAYARD or 0)+(s.count.NAYARD or 0)+(s.count.YAYARD or 0)>0
+    local heavyAir=sea and (ownDock or s.cash.credits>=5000)
+        and ((s.homeThreat and s.homeThreat.air or 0)>=2)
     -- Sea-island resource utilization: detect neutral/enemy oil derricks or
     -- airports near connected water so we can build 1 amphibious ferry (LCRF/
     -- SAPC/YHVR) for engineer_lift to capture island resources.
@@ -159,11 +161,12 @@ function N.prepare(s,mem,plan)
         -- goal is a known friendly cell, not a last-seen ship out at sea.
         plan.goal,plan.stage,plan.committed=mem.home,mem.home,false
     end
-    local scout,dist,hulls,wingCount
-    hulls,wingCount=0,0
+    local scout,dist,hulls,wingCount,strikers
+    hulls,wingCount,strikers=0,0,0
     for _,u in ipairs(s.units) do
         if wings[u.type] or boats[u.type] then
             if boats[u.type] then hulls=hulls+1 else wingCount=wingCount+1 end
+            if boats[u.type] and not aaBoats[u.type] then strikers=strikers+1 end
             local v=U.between(u,report or s.rally)-(u.id==n.scout and 12 or 0)-(wings[u.type] and 16 or 0)
             if not dist or v<dist then scout,dist=u,v end
         end
@@ -210,6 +213,9 @@ function N.prepare(s,mem,plan)
     local reserve=(plan.savingGoal or 0)+300
     local function afford(cost, urgentAA)
         if urgentAA then return s.cash.credits >= cost end
+        -- Once only sea survivors remain, reserved land spending must not
+        -- prevent the first weapon capable of finishing the match.
+        if s.naval.quiet and proof then return s.cash.credits>=cost end
         if s.cash.credits<cost+reserve then return false end
         if ag and ag.free and ag.free<cost then return false end
         return true
@@ -236,7 +242,7 @@ function N.prepare(s,mem,plan)
         end
     end
     local order
-    if (s.solver and s.solver.aaDeficit and s.solver.aaDeficit > 0) or s.air > 0 then
+    if not (proof and strikers==0) and ((s.solver and s.solver.aaDeficit and s.solver.aaDeficit > 0) or s.air > 0) then
         -- Naval AA powerhouses (Allied AEGIS 320 AA DPS, Soviet HYD 125 AA DPS)
         -- defend the sky using the naval lane without blocking War Factory/Barracks.
         order={'AEGIS','HYD','DEST','DRED','CARRIER','SUB','BSUB'}
@@ -246,7 +252,7 @@ function N.prepare(s,mem,plan)
         order={'DEST','SUB','BSUB','DRED','CARRIER'}
     end
     local airOrder={'ORCA','DISK','JUMPJET','BEAG','ZEP'}
-    if hulls+(s.queued.DEST or 0)+(s.queued.SUB or 0)+(s.queued.BSUB or 0)+(s.queued.DRED or 0)+(s.queued.CARRIER or 0)+(s.queued.AEGIS or 0)+(s.queued.HYD or 0)<4
+    if (hulls+(s.queued.DEST or 0)+(s.queued.SUB or 0)+(s.queued.BSUB or 0)+(s.queued.DRED or 0)+(s.queued.CARRIER or 0)+(s.queued.AEGIS or 0)+(s.queued.HYD or 0)<4 or proof and strikers==0)
         and navyWorth and (proactiveOk or heavyAir or (s.solver and s.solver.aaDeficit and s.solver.aaDeficit > 0)) and not s.lanes.naval and (not plan.build or plan.priority<119) then
         for _,t in ipairs(order) do
             local a=s.offered[t]
@@ -256,10 +262,10 @@ function N.prepare(s,mem,plan)
     end
     -- Air scout/strike fallback: cheap first, capped, and never the only
     -- answer when a hull lane exists and water is proven.
-    if wingCount<2 and not s.lanes.aircraft and not s.lanes.infantry and (not plan.build or plan.priority<119) then
+    if wingCount<2 and (not plan.build or plan.priority<119) then
         for _,t in ipairs(airOrder) do
             local a=s.offered[t]
-            if a and not s.queued[t] and afford(wings[t]) then plan.build,plan.priority=a,119;return end
+            if a and not s.lanes[a.category] and not s.queued[t] and afford(wings[t]) then plan.build,plan.priority=a,119;return end
         end
     end
     -- The shipyard itself: one only, where water is proven or connected, and

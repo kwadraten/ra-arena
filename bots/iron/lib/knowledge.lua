@@ -157,6 +157,9 @@ K.units = {
     DISK     = veh("aircraft", 1750, { vs = { inf = 1, arm = 1, bld = 1, air = 0 }, range = 7, speed = "fast" }),  -- floating disc
 }
 
+-- The SDK exposes faction-specific engineer aliases with the same rules.
+for t in pairs(K.engineers) do K.units[t]=K.units[t] or K.units.ENGINEER end
+
 local function b(cost, power, kind, armor, spec)
     spec = spec or {}
     spec.cost = cost

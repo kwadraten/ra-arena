@@ -336,13 +336,16 @@ function S.analyze(s, mem, fam)
     if fam.baseDefense then
         for _, site in pairs(mem.sites or {}) do
             if site.owner == 'own' then
-                local hasCover = false
+                local hasCover,anchors = false,0
                 for _, b in ipairs(s.buildings) do
                     local bi = K.bldgs[b.type]
+                    if not (bi and bi.kind=='defense') and U.between(b,site)<=12 then anchors=anchors+1 end
                     if bi and bi.kind == 'defense' and U.between(b, site) <= 8 then
-                        hasCover = true; break
+                        hasCover = true
                     end
                 end
+                local blocked=mem.siteDefenseBlocked and mem.siteDefenseBlocked[site.key]
+                if blocked and anchors<=blocked then hasCover=true end
                 if not hasCover then
                     for _, e in ipairs(s.contacts) do
                         if (e.type == 'ENGINEER' or e.type == 'SENGINEER' or e.type == 'YENGINEER')

@@ -1,0 +1,6 @@
+{
+  "name": "engirush",
+  "version": "1.0.0",
+  "entry": "main.lua",
+  "sdk": 4
+}

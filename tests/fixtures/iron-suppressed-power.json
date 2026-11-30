@@ -1,0 +1,69 @@
+{
+  "comment": "Zero output from healthy installed generators must not trigger an endless plant queue; genuinely damaged generation still needs replacement.",
+  "steps": [
+    {
+      "frame": 4000,
+      "rally": [
+        80,
+        50
+      ],
+      "economy": {
+        "credits": 5000,
+        "powerOutput": 0,
+        "powerDrain": 110
+      },
+      "buildings": [
+        {
+          "id": "home",
+          "type": "GACNST",
+          "category": "building",
+          "x": 40,
+          "y": 50,
+          "health": 100
+        },
+        {
+          "id": "plant",
+          "type": "GAPOWR",
+          "category": "building",
+          "x": 43,
+          "y": 50,
+          "health": 100
+        }
+      ],
+      "actions": [
+        {
+          "id": "plant",
+          "kind": "produce",
+          "type": "GAPOWR",
+          "category": "building"
+        }
+      ],
+      "expect": []
+    },
+    {
+      "frame": 4200,
+      "buildings": [
+        {
+          "id": "home",
+          "type": "GACNST",
+          "category": "building",
+          "x": 40,
+          "y": 50,
+          "health": 100
+        },
+        {
+          "id": "plant",
+          "type": "GAPOWR",
+          "category": "building",
+          "x": 43,
+          "y": 50,
+          "health": 10
+        }
+      ],
+      "expect": [
+        "plant"
+      ]
+    }
+  ]
+}
+

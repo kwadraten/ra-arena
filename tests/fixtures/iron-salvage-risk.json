@@ -1,0 +1,108 @@
+{
+  "comment": "Salvage only under building-damaging fire; a distant high-output power plant is not surplus when selling it would black out the base.",
+  "steps": [
+    {
+      "frame": 4000,
+      "rally": [
+        80,
+        50
+      ],
+      "economy": {
+        "credits": 1000,
+        "powerOutput": 200,
+        "powerDrain": 100
+      },
+      "buildings": [
+        {
+          "id": "home",
+          "type": "GACNST",
+          "category": "building",
+          "x": 40,
+          "y": 50,
+          "health": 100
+        },
+        {
+          "id": "power",
+          "type": "GAPOWR",
+          "category": "building",
+          "x": 44,
+          "y": 50,
+          "health": 20
+        }
+      ],
+      "enemies": [
+        {
+          "id": "dog",
+          "type": "DOG",
+          "category": "infantry",
+          "x": 45,
+          "y": 50,
+          "health": 100
+        }
+      ],
+      "actions": [
+        {
+          "id": "sell",
+          "kind": "sell",
+          "unit": "power",
+          "type": "GAPOWR",
+          "category": "building"
+        }
+      ],
+      "expect": []
+    },
+    {
+      "frame": 4200,
+      "enemies": [
+        {
+          "id": "rifle",
+          "type": "E2",
+          "category": "infantry",
+          "x": 45,
+          "y": 50,
+          "health": 100
+        }
+      ],
+      "expect": [
+        "sell"
+      ]
+    },
+    {
+      "frame": 4400,
+      "economy": {
+        "credits": 1000,
+        "powerOutput": 2000,
+        "powerDrain": 1500
+      },
+      "buildings": [
+        {
+          "id": "home",
+          "type": "GACNST",
+          "category": "building",
+          "x": 40,
+          "y": 50,
+          "health": 100
+        },
+        {
+          "id": "power",
+          "type": "NANRCT",
+          "category": "building",
+          "x": 65,
+          "y": 50,
+          "health": 100
+        }
+      ],
+      "enemies": [],
+      "actions": [
+        {
+          "id": "blackout",
+          "kind": "sell",
+          "unit": "power",
+          "type": "NANRCT",
+          "category": "building"
+        }
+      ],
+      "expect": []
+    }
+  ]
+}

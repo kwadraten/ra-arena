@@ -1,0 +1,6 @@
+{
+  "name": "airturtle",
+  "version": "1.0.0",
+  "entry": "main.lua",
+  "sdk": 4
+}

@@ -388,6 +388,64 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
             end
             if best then return best,65 end
         end
+        -- Redeploy only after sustained absence of observed work. A brief
+        -- missing harvest offer (fog, unloading, travel) is not unemployment.
+        local unemployed = not s.harvesters[u.id] and not next(s.mem.oreMap)
+            and (s.oilEconomy or #s.terrainRaw>=1200 and s.frame>=2400
+                and s.frame-(s.mem.lastOre or 0)>=1200)
+            and (u.cargo or 0)==0
+        if unemployed and info.crusher and age >= 32 then
+            local prey, preyD
+            local nearUnits = util.nearby(s, u.x, u.y, 14)
+            for _, e in ipairs(nearUnits) do
+                if K.targetClass(e) == 'inf' then
+                    local einfo = K.units[e.type]
+                    if einfo and einfo.crushable then
+                        local d = util.between(u, e)
+                        if not preyD or d < preyD then prey, preyD = e, d end
+                    end
+                end
+            end
+            if prey then
+                local bestCrush, bestScore
+                for _, a in ipairs(orders) do
+                    if a.kind == "move" and a.x then
+                        local d = util.dist(a.x, a.y, prey.x, prey.y)
+                        local gain = preyD - d
+                        if d < 1.8 or gain > 0.8 then
+                            local sc = 124 - d * 2 + gain * 3
+                            if not bestScore or sc > bestScore then bestCrush, bestScore = a, sc end
+                        end
+                    end
+                end
+                if bestCrush then return bestCrush, bestScore end
+            end
+            -- Armed miners shoot nearby enemies when unemployed.
+            if info.vs and ((info.vs.inf or 0) > 0 or (info.vs.arm or 0) > 0) then
+                for _, a in ipairs(orders) do
+                    if a.kind == "attack" then
+                        local e = s.enemy[a.target]
+                        if e and K.effect(info, e) > 0 and util.between(u, e) <= (info.range or 5) + 1 then
+                            return a, 95
+                        end
+                    end
+                end
+            end
+            -- Otherwise join the army as an armored screen.
+            local anchor = (plan.committed and plan.goal) or s.center or plan.stage
+            if anchor and util.between(u, anchor) > 6 and age >= 48 then
+                local bestStep, bestGain
+                local curD = util.between(u, anchor)
+                for _, a in ipairs(orders) do
+                    if a.kind == "move" and a.x then
+                        local g = curD - util.dist(a.x, a.y, anchor.x, anchor.y)
+                        if g > 1.0 and (not bestGain or g > bestGain) then bestStep, bestGain = a, g end
+                    end
+                end
+                if bestStep then return bestStep, 72 + math.min(12, bestGain) end
+            end
+            return
+        end
         -- Miner retreat: an unattended miner under attack is a dead miner,
         -- and every dead miner is ~1500/min of income gone forever (expert
         -- review, brutal b10: miners picked off one by one from f9120,
@@ -777,21 +835,34 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
     -- 60+ battles of evidence: zero confirmed kills, zero building damage.
     -- A tank that never stops moving is a tank that never completes a
     -- fire cycle. Crushing stays as INCIDENTAL damage only: infantry
-    -- already within 2.5 cells is one hop from dead. Nothing may move
-    -- the tank while a hittable target sits inside weapon range —
-    -- fire that actually lands beats crush that never connects.
-    if armor and not escape and not targetInRange and age >= 30 and nearest <= 2.5 then
+    -- already within a few cells can be crushed. Against armor/defenses,
+    -- only a direct point-blank crush may interrupt shooting; never chase
+    -- infantry into the firing line. Capabilities come from the rules table.
+    if info.crusher and not escape and age >= 24 then
+        local nonInfInRange = false
+        for _, e in ipairs(nearby) do
+            if K.targetClass(e) ~= 'inf' and util.dist2(u.x, u.y, e.x, e.y) <= range2 then
+                nonInfInRange = true
+                break
+            end
+        end
+        local maxCrushDist = nonInfInRange and 2.5 or 6.0
         local crush, crushRank
-        for _, a in ipairs(orders) do
-            if a.kind == "move" and a.x then
-                for _, e in ipairs(s.contacts) do
-                    if K.targetClass(e)=='inf' then
-                        local einfo = K.units[e.type]
-                        if not (einfo and einfo.crushable == false)
-                            and util.dist(a.x, a.y, e.x, e.y) < 1.5 then
-                            local r = 122 - util.between(u, e) * 2
-                            if not crushRank or r > crushRank then crush, crushRank = a, r end
-                            break
+        for _, e in ipairs(nearby) do
+            if K.targetClass(e) == 'inf' then
+                local einfo = K.units[e.type]
+                local de = util.between(u, e)
+                if de <= maxCrushDist and einfo and einfo.crushable then
+                    for _, a in ipairs(orders) do
+                        if a.kind == "move" and a.x then
+                            local fail = h.failedMoves and h.failedMoves[util.cell(a.x, a.y)]
+                            if not (fail and s.frame < fail) then
+                                local da = util.dist(a.x, a.y, e.x, e.y)
+                                if da < 1.8 or (not nonInfInRange and de > 2.2 and da + 1.2 < de) then
+                                    local r = 126 - de * 2 - da * 2
+                                    if not crushRank or r > crushRank then crush, crushRank = a, r end
+                                end
+                            end
                         end
                     end
                 end

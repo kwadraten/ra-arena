@@ -266,7 +266,9 @@ function state.fold(api, mem)
     -- Oil-only economies must not wait forever for nonexistent mining income.
     -- Require repeated positive oil ownership and no observed ore/harvest offer.
     if next(s.harvesters) or next(mem.oreMap) then mem.lastOre = s.frame end
-    s.oilEconomy = (s.count.CAOILD or 0) >= 1 and #s.terrainRaw >= 1200 and s.frame >= 1200
+    if next(mem.oreMap) or next(s.harvesters) then mem.oilConfirmed=nil end
+    if (s.count.CAOILD or 0)>=1 then mem.oilConfirmed=true end
+    s.oilEconomy = mem.oilConfirmed and #s.terrainRaw >= 1200 and s.frame >= 1200
         and not next(mem.oreMap) and s.frame - (mem.lastOre or 0) >= 1200
 
     state.updateUnits(s, mem)
@@ -364,6 +366,12 @@ function state.recordOrder(s, mem, choice)
         if choice.kind == "capture" then
             local target = s.enemy[choice.target] or s.siteAlias[choice.target]
             if target then h.captureSite = util.cell(target.x,target.y) end
+            local site=s.siteAlias[choice.target]
+            if site then
+                if h.site and mem.siteOwner[h.site]==choice.unit then mem.siteOwner[h.site]=nil end
+                h.site,h.bestSiteDist,h.siteProgress=site.key,util.between(s.own[choice.unit],site),s.frame
+                mem.siteOwner[site.key]=choice.unit
+            end
         end
         if choice.kind == "deploy" then h.deployedAt = s.frame end
         h.sent, h.target = s.frame, choice.target

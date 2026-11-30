@@ -240,6 +240,16 @@ function macro.plan(s, api, mem, fam)
     local plan = {}
     if s.gunBuy then plan[s.gunBuy]={112,s.gunCost+650} end
     local surplus = s.cash.powerOutput - s.cash.powerDrain
+    -- Healthy installed plants with zero reported output indicate suppressed
+    -- generation, not a missing plant. More plants cannot cure that outage.
+    if s.cash.powerOutput==0 then
+        local installed=0
+        for _,b in ipairs(s.buildings) do
+            local bi=K.bldgs[b.type]
+            if bi and (bi.power or 0)>0 then installed=installed+bi.power*(b.health or 100)/100 end
+        end
+        if installed>s.cash.powerDrain then surplus=installed-s.cash.powerDrain end
+    end
     -- First wave credit: count peak tank mass, not current survivors. Units
     -- die in combat; tying the tech transition to live count deadlocks the
     -- bot when the front is bloody (observed: no radar after 22000 frames).
@@ -1252,10 +1262,18 @@ function macro.plan(s, api, mem, fam)
         plan[types.miner] = nil
         if have(types.refinery) > 0 then plan[types.refinery] = nil end
         -- Infrastructure unlocks useful force even when the only income is oil.
-        if have(types.radar) == 0 then plan[types.radar] = {128, 1000}; investment = types.radar
-        elseif have(types.tech) == 0 then
-            if surplus < 100 then plan[types.power] = {128, 700}; investment = types.power
-            else plan[types.tech] = {128, 1700}; investment = types.tech end
+        -- A destroyed prerequisite must be rebuilt before reserving money
+        -- for an unavailable laboratory. Only current offers can lock cash.
+        for _, t in ipairs({types.barracks,types.refinery,types.factory,types.radar,types.tech}) do
+            if have(t)==0 and s.offered[t] then
+                local cost=K.bldgs[t].cost
+                investment=t
+                plan[t]={128,math.min(cost,1700)}
+                break
+            end
+        end
+        if investment and surplus < 100 and investment~=types.barracks and s.offered[types.power] then
+            plan[types.power] = {129, 700}; investment = types.power
         end
         -- Distant infantry is not an endless demand for replacement dogs.
         if not s.homeThreat or s.homeThreat.rawCount < 2 then plan[types.dog] = nil end
@@ -1350,6 +1368,16 @@ function macro.plan(s, api, mem, fam)
         end
         if s.safeCapture and have(types.engineer)+(s.queued[types.engineer] or 0)<2
             and s.frame>=(mem.raidCooldown or 0) then plan[types.engineer]={131,500} end
+    end
+
+    -- A failed raid must not lock out the cheap, safe income replacement.
+    -- Reserve its full cost before optional infrastructure/army purchases.
+    local incomeEngineer = s.incomeSite and have(fam.engineer)==0
+        and (s.queued[fam.engineer] or 0)==0 and have(types.barracks)>0
+    if incomeEngineer then
+        local cost=K.units[fam.engineer].cost
+        plan[fam.engineer]={139,cost}
+        savingFor,savingGoal=fam.engineer,cost
     end
 
     -- ---- Score the opening candidates (deploy/place/produce) per lane
@@ -1549,7 +1577,7 @@ function macro.plan(s, api, mem, fam)
     table.sort(laneList, function(a, b) return a.priority > b.priority end)
     local builds = {}
     local availCash = cash
-    if s.oilEconomy then
+    if s.oilEconomy or incomeEngineer then
         -- Credits on screen include money already committed to queued rows.
         -- Oil income cannot refinance a fresh queue every sixteen frames.
         for _, row in ipairs(s.production) do
@@ -1563,12 +1591,12 @@ function macro.plan(s, api, mem, fam)
     for _, item in ipairs(laneList) do
         if item.action.kind ~= "produce" then
             builds[#builds + 1] = item
-        elseif availCash >= math.max(item.funds,s.oilEconomy and item.cost or 0) then
+        elseif availCash >= math.max(item.funds,(s.oilEconomy or incomeEngineer) and item.cost or 0) then
             builds[#builds + 1] = item
-            availCash = availCash - item.cost * (s.oilEconomy and 1 or 0.5)
+            availCash = availCash - item.cost * ((s.oilEconomy or incomeEngineer) and 1 or 0.5)
         end
     end
-    if s.oilEconomy then
+    if s.oilEconomy or incomeEngineer then
         -- The single-pick fallback must not bypass the shared queue ledger.
         proposal=builds[1] and builds[1].action or nil
         score=builds[1] and builds[1].priority or 0

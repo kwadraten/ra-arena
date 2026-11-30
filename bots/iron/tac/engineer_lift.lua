@@ -86,13 +86,8 @@ local function targetFor(s,from,eng,walking)
         if not (ban and ban[bk] and s.frame<ban[bk]) and not cooldown and not skipped and (not claim or claim==eng) and (not owner or owner==eng) and (not walking or walking=='plan' or e.report or e.id and offer(s,eng,'capture',e.id) or h and h.site and h.site==e.site) then
             local d=U.between(from,e)
             local n=value(e)-0.7*d
-            -- Secure income after the initial production-denial window.
-            -- The first rush retains its target; later recruits can claim
-            -- a nearby safe derrick instead of joining the same long march.
-            if e.type=='CAOILD' and (s.count.CAOILD or 0)==0 and s.frame>=1500
-                and #s.terrainRaw>=1200 and not next(s.mem.oreMap)
-                and s.mem.home and U.between(e,s.mem.home)<=12
-                and (not h or not h.target) then n=n+50 end
+            -- Secure nearby safe income before a speculative raid.
+            if s.incomeSite and cellKey==s.incomeSite then n=n+100 end
             if e.id and s.enemy[e.id] and (e.type=='CAOILD' or e.type=='CAAIRP') then n=n+14 end
             -- Early denial is worth more while the opponent still has just
             -- one production line. It does not override an unsafe approach.
@@ -161,6 +156,29 @@ function L.prepare(s,mem,fam)
     end
     local home=mem.home or s.yard or s.mcv
     if not home then return end
+    do
+        local nearest
+        for k,e in pairs(s.liftTargets) do
+            local site=mem.sites[k]
+            local d=U.between(home,e)
+            local enemyDistance=math.huge
+            if e.type=='CAOILD' and site and site.owner~='own' and d<=18 then
+                for _,b in ipairs(s.contacts) do
+                    local bi=K.bldgs[b.type]
+                    if bi and (bi.kind=='conyard' or bi.kind=='production') then
+                        enemyDistance=math.min(enemyDistance,U.between(e,b))
+                    end
+                end
+            end
+            if e.type=='CAOILD' and site and site.owner~='own' and d<=18
+                and d<enemyDistance
+                and s.frame>=(site.retry or 0)
+                and not (mem.siteBan and mem.siteBan[k] and s.frame<mem.siteBan[k])
+                and not exposed(s,home,e,false) and (not nearest or d<nearest) then
+                s.incomeSite,nearest=k,d
+            end
+        end
+    end
     -- Suppression can reopen a capture corridor long after the opening rush.
     -- Carry a position/target assessment only; the engineer will recheck its
     -- current legal capture offer and guards when it actually leaves barracks.
@@ -359,7 +377,9 @@ function L.walk(u,s,h)
         local site = s.siteAlias[tid]
         local claimedByOther = (s.captureClaims and s.captureClaims[tid] and s.captureClaims[tid] ~= u.id)
             or (site and s.siteClaims and s.siteClaims[site.key] and s.siteClaims[site.key] ~= u.id)
-        if obj and not claimedByOther then
+        local locked=obj and h.captureSite==U.cell(obj.x,obj.y)
+        if obj and not claimedByOther and (not s.incomeSite or locked
+            or U.cell(obj.x,obj.y)==s.incomeSite) then
             local d = U.between(u, obj)
             local locked=h.captureSite==U.cell(obj.x,obj.y)
             if d <= 6.5 and (not doorstepDist or locked or not doorstepLocked and d < doorstepDist) then

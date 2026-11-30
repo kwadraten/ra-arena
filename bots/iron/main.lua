@@ -47,7 +47,13 @@ return function(api)
     -- Full-map contacts remain visible even in a quiet district. Bound the
     -- lifetime cost as well as each decision; existing missions keep running.
     if mem.crowded then cadence = math.max(cadence, now > 12000 and 256 or now > 4000 and 160 or 48) end
-    if mem.lastDecision and now-mem.lastDecision < cadence then return nil end
+    -- A long FFA can become sparse after several armies are eliminated.
+    -- Keep the lifetime budget bounded instead of returning to the faster
+    -- small-skirmish cadence while all our economy/terrain memory remains.
+    if now>40000 then cadence=math.max(cadence,now>75000 and 384 or 256) end
+    if mem.lastDecision and now-mem.lastDecision < cadence then
+        return backdoor.urgent(api,mem,now)
+    end
     mem.lastDecision = now
     local s = state.fold(api, mem)
     if not s then return nil end
@@ -60,7 +66,7 @@ return function(api)
     -- Dense battlefields alternate strategic and tactical work. Only scalar
     -- plans persist: production and command candidates always come from this
     -- observation. This bounds a decision without dropping visible enemies.
-    local dense = #s.contacts > 120
+    local dense = #s.contacts > 60
     local macroStep = not dense or not mem.densePlan or mem.denseNext
     if dense then mem.denseNext = not macroStep end
     if macroStep then
@@ -228,7 +234,7 @@ return function(api)
             local isBldgRow = p.category == "building" or p.category == "defense"
             if not isBldgRow and p.state == "building" and not heldTypes[p.type] then
                 local uinfo = K.units[p.type]
-                local exempt = uinfo and (uinfo.role == "miner" or uinfo.role=='agent' and (p.progress or 0)>=85) or p.category == 'vehicle' and minerWaiting or neededAA(p.type) or keepVehicle(p.type,p.progress)
+                local exempt = uinfo and (uinfo.role == "miner" or uinfo.role=='agent' and ((p.progress or 0)>=85 or s.incomeSite)) or p.category == 'vehicle' and minerWaiting or neededAA(p.type) or keepVehicle(p.type,p.progress)
                 if not exempt then
                     for _, a in ipairs(api.actions("hold")) do
                         if a.kind == "hold" and a.category == p.category
@@ -251,7 +257,7 @@ return function(api)
             local held = mem.holdCtl[a.type]
             local info = K.units[a.type]
             local needIncome = (s.count[fam.miner] or 0)<4 or a.category=='vehicle' and minerWaiting
-            if needIncome and s.count[fam.factory] and not (info and info.role=='miner') and not neededAA(a.type) and not keepVehicle(a.type,row.progress)
+            if needIncome and s.count[fam.factory] and not (info and (info.role=='miner' or info.role=='agent' and s.incomeSite)) and not neededAA(a.type) and not keepVehicle(a.type,row.progress)
                 and (row.progress or 0)<65 and (not held or s.frame-held>=1000)
                 and (s.cash.credits<1100 or s.frame-row.since>=1000)
                 and (not row.retry or s.frame>=row.retry) then
@@ -397,16 +403,73 @@ return function(api)
         end
     end
 
-    -- A captured, exposed second yard has already denied rebuilding. On
-    -- a long map sell it for cash and local infantry instead of rebuilding
-    -- our own expensive production next to the opponent's entire army.
-    if (s.count[fam.yard] or 0)>1 and util.between(mem.home,s.rally)>=28 then
-        for _,a in ipairs(api.actions('sell')) do
-            local b=s.own[a.unit]
-            if b and b.type==fam.yard and util.between(b,mem.home)>24 then
-                bids[#bids+1]={action=a,priority=128}
-                break
+    -- Salvage doomed buildings (<=20% HP under fire -> 50% cash refund + free
+    -- infantry) and evaluate captured/distant buildings: keep safe production/
+    -- conyard footholds, sell redundant or overrun enemy buildings for war funds.
+    do
+        local surplus = (s.cash.powerOutput or 0) - (s.cash.powerDrain or 0)
+        local bestSell, bestSellPrio
+        for _, a in ipairs(api.actions('sell')) do
+            local b = s.own[a.unit]
+            local binfo = b and K.bldgs[b.type]
+            if b and binfo and #s.buildings > 1 then
+                local localE, firing = 0, false
+                for _, e in ipairs(util.nearby(s, b.x, b.y, 11)) do
+                    local ei=K.units[e.type] or K.bldgs[e.type]
+                    if ei and ei.vs and (ei.vs.bld or 0)>0
+                        and util.between(e,b)<=(ei.range or 4)+2 then firing=true end
+                    if e.category ~= 'building' then
+                        local ei = K.units[e.type]
+                        if not (ei and (ei.role == 'miner' or ei.role == 'agent' or ei.role == 'spy')) then
+                            localE = localE + 1
+                        end
+                    end
+                end
+                local prio
+                -- 1. Emergency salvage: building is about to die under enemy fire.
+                if (b.health or 100) <= 20 and firing
+                    and not (b.type == fam.yard and (s.count[fam.yard] or 0) <= 1) then
+                    prio = 136
+                -- 2. Captured/distant building evaluation (>16 cells from home).
+                elseif mem.home and util.between(b, mem.home) > 16 then
+                    local localOwn = 0
+                    for _, u in ipairs(s.units) do
+                        local ui = K.units[u.type]
+                        if ui and ui.role ~= 'miner' and ui.role ~= 'agent' and util.dist2(u.x, u.y, b.x, b.y) <= 144 then
+                            localOwn = localOwn + 1
+                        end
+                    end
+                    local k = binfo.kind
+                    local exposed = localE >= 2 and localOwn == 0
+                    if k == 'conyard' and ((s.count[fam.yard] or 0) > 1 or (b.type ~= fam.yard and s.yard)) then
+                        if exposed or (s.cash.credits<1500 and localOwn==0 and mem.multiFront)
+                            or (util.between(mem.home, s.rally) >= 28 and util.between(b, mem.home) > 24) then
+                            prio = 128
+                        end
+                    elseif k == 'refinery' and (s.oilEconomy or exposed) then
+                        prio = 132
+                    elseif k == 'radar' or k == 'tech' or k == 'repair' or k == 'economy' then
+                        local dupHome = (b.type == fam.radar and (s.count[fam.radar] or 0) > 1)
+                            or (b.type == fam.tech and (s.count[fam.tech] or 0) > 1)
+                            or (b.type == fam.depot and (s.count[fam.depot] or 0) > 1)
+                        if dupHome or exposed then prio = 130 end
+                    elseif k == 'power' and surplus >= (binfo.power or 0)+50 then
+                        prio = 128
+                    elseif k == 'production' and exposed and (b.health or 100) <= 65 then
+                        prio = 132
+                    elseif k == 'production' and (s.count[b.type] or 0)>1
+                        and s.cash.credits<1200 and localOwn==0
+                        and (not s.captureBase or s.captureBase.id~=b.id) then
+                        prio = 128
+                    end
+                end
+                if prio and (not bestSellPrio or prio > bestSellPrio) then
+                    bestSell, bestSellPrio = a, prio
+                end
             end
+        end
+        if bestSell then
+            bids[#bids + 1] = { action = bestSell, priority = bestSellPrio }
         end
     end
 
@@ -429,7 +492,11 @@ return function(api)
         -- seven buildings liquidated in 24 frames including the factory and
         -- refineries, the very production path the miner needed. The goal
         -- is 1400 for one miner, not a yard sale.
-        if miners == 0 and s.cash.credits < 1350 and mem.recovering then
+        local incomeRescue=s.incomeSite and not next(s.engineers)
+            and (s.queued[fam.engineer] or 0)==0 and s.cash.credits<K.units[fam.engineer].cost
+        local minerRescue=miners==0 and (s.count.CAOILD or 0)==0
+            and s.offered[fam.miner] and (s.count[fam.refinery] or 0)>0 and s.cash.credits<1350 and mem.recovering
+        if (incomeRescue or minerRescue) and s.frame-(mem.lastRescueSale or -10000)>=240 then
             local best, bestRank
             local surplus = (s.cash.powerOutput or 0) - (s.cash.powerDrain or 0)
             for _, a in ipairs(api.actions("sell")) do
@@ -443,7 +510,7 @@ return function(api)
                         rank = 100 + (binfo.cost or 0) / 50  -- radar/depot/tech: pure luxury
                     elseif binfo.kind == "power" and surplus > 150 then
                         rank = 40  -- surplus power only; a browned-out base builds nothing
-                    elseif binfo.kind == "defense" then
+                    elseif binfo.kind == "defense" and s.homeThreat.rawCount==0 and s.homeThreat.air==0 then
                         rank = 30
                     end
                 end
@@ -451,6 +518,7 @@ return function(api)
             end
             if best and bestRank > 0 then
                 bids[#bids + 1] = { action = best, priority = 119 }
+                s.rescueSale=best
                 util.log(api, "scorched-sell", best.type, "cash", s.cash.credits)
             end
         end
@@ -653,6 +721,7 @@ return function(api)
 
     -- record + bookkeeping
     for _, a in ipairs(out) do
+        if a==s.rescueSale then mem.lastRescueSale=s.frame end
         -- Only an approach that won arbitration permits immediate handoff to harvest.
         if a.unit then
             local h = mem.units[a.unit]
@@ -669,6 +738,26 @@ return function(api)
             if row then row.retry = s.frame + 64 end
         end
         state.recordOrder(s, mem, a)
+        if a.type==fam.baseDefense then
+            if a.kind=='produce' and s.solver and s.solver.snipeOil then
+                mem.defenseSite=s.solver.snipeOil
+            elseif a.kind=='place' and mem.defenseSite then
+                local site=mem.defenseSite
+                -- A legal placement far from the requested oil is not cover.
+                -- Do not buy the same ineffective defense repeatedly. New
+                -- nearby build anchors reopen the attempt, without a map rule.
+                if util.between(a,site)>8 then
+                    local anchors=0
+                    for _,b in ipairs(s.buildings) do
+                        local bi=K.bldgs[b.type]
+                        if not (bi and bi.kind=='defense') and util.between(b,site)<=12 then anchors=anchors+1 end
+                    end
+                    mem.siteDefenseBlocked=mem.siteDefenseBlocked or {}
+                    mem.siteDefenseBlocked[util.cell(site.x,site.y)]=anchors
+                end
+                mem.defenseSite=nil
+            end
+        end
         lift.record(s,a)
         gunners.record(s,a)
         sortie.record(s,a)

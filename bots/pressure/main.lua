@@ -1,31 +1,93 @@
--- pressure: early barracks, fast infantry, keep the attack pressed.
---
--- Uses the extended Lua SDK: api.production(), api.enemies(), api.unit(),
--- api.enemy() and the api.actions(kind) kind filter. Every order is chosen
--- from the current offer list, so the script stays legal in both a
--- base-building match and a pure tactical (move/attack_move only) match --
--- nothing is keyed on action ids.
+-- pressure: all-faction early barracks, fast infantry + armor, continuous attack pressure.
+-- Works for Allied, Soviet, and Yuri; places buildings with spacing so exits never block.
 
-local PROFILE = {
-    -- Allied defaults, barracks pulled ahead of the refinery so E1s start
-    -- rolling as early as possible.
-    build_order = { "GAPOWR", "GAPILE", "GAREFN", "GAWEAP" },
-    train_order = { "E1", "MTNK" },
-    train_cap = { E1 = 16, MTNK = 6 },
-    default_cap = 10,
-    min_credits = 50, -- keep pressure on even when nearly broke
-    order_cooldown = 8,
+local FACTION_PROFILES = {
+    allied = {
+        build_order = { "GAPOWR", "GAPILE", "GAREFN", "GAWEAP", "GAPOWR" },
+        train_order = { "ENGINEER", "E1", "GGI", "MTNK" },
+        train_cap = { ENGINEER = 1, E1 = 14, GGI = 4, MTNK = 8 },
+    },
+    soviet = {
+        build_order = { "NAPOWR", "NAHAND", "NAREFN", "NAWEAP", "NAPOWR" },
+        train_order = { "SENGINEER", "E2", "FLAKT", "HTNK" },
+        train_cap = { SENGINEER = 1, E2 = 16, FLAKT = 4, HTNK = 8 },
+    },
+    yuri = {
+        build_order = { "YAPOWR", "YABRCK", "YAREFN", "YAWEAP", "YAPOWR" },
+        train_order = { "YENGINEER", "INIT", "BRUTE", "LTNK", "YTNK" },
+        train_cap = { YENGINEER = 1, INIT = 12, BRUTE = 4, LTNK = 8, YTNK = 4 },
+    },
 }
 
-local function upper(s) return s and string.upper(s) or "" end
+local DEFAULT_CAP = 10
+local MIN_CREDITS = 50
+local ORDER_COOLDOWN = 8
 
-local function dist2(ax, ay, bx, by)
-    local dx, dy = ax - bx, ay - by
-    return dx * dx + dy * dy
+local function upper(s) return s and string.upper(s) or "" end
+local function dist2(ax, ay, bx, by) local dx, dy = ax - bx, ay - by; return dx * dx + dy * dy end
+local function dist(ax, ay, bx, by) return math.sqrt(dist2(ax, ay, bx, by)) end
+
+local function detect_faction(buildings, units)
+    for _, b in ipairs(buildings) do
+        local t = upper(b.type)
+        if t == "GACNST" or t == "GAPOWR" then return "allied" end
+        if t == "NACNST" or t == "NAPOWR" then return "soviet" end
+        if t == "YACNST" or t == "YAPOWR" then return "yuri" end
+    end
+    for _, u in ipairs(units) do
+        local t = upper(u.type)
+        if t == "AMCV" then return "allied" end
+        if t == "SMCV" then return "soviet" end
+        if t == "PCV" then return "yuri" end
+    end
+    return "allied"
 end
 
-local orders = {} -- unit alias -> last tick we ordered it
-local visits = {} -- "unit|x,y" -> times ordered to the same cell
+-- Score placement cells to keep breathing room between buildings and never
+-- wall off our own barracks/war-factory exit corridor toward the rally point.
+local function pick_place(places, buildings, rally)
+    local yard = buildings[1]
+    for _, b in ipairs(buildings) do
+        local t = upper(b.type)
+        if t == "GACNST" or t == "NACNST" or t == "YACNST" then yard = b; break end
+    end
+    local rx, ry = 0, 0
+    if yard and rally then
+        local d = math.max(1, dist(yard.x, yard.y, rally.x, rally.y))
+        rx, ry = (rally.x - yard.x) / d, (rally.y - yard.y) / d
+    end
+    local best, best_score
+    for _, a in ipairs(places) do
+        local ax, ay = (a.x or 0) + 1, (a.y or 0) + 1
+        local min_d = 999
+        for _, b in ipairs(buildings) do
+            local d = dist(ax, ay, b.x, b.y)
+            if d < min_d then min_d = d end
+        end
+        local sc = 0
+        -- Heavy penalty for packing too close to existing structures (prevents walling-in).
+        if min_d < 4.5 then sc = sc - (4.5 - min_d) * 28 end
+        if yard then
+            local dy = dist(ax, ay, yard.x, yard.y)
+            sc = sc - math.abs(dy - 6.0) * 1.5
+            -- Keep power/refineries off the direct front exit axis so units stream out cleanly.
+            local t = upper(a.type)
+            local proj = (ax - yard.x) * rx + (ay - yard.y) * ry
+            local perp = math.abs((ax - yard.x) * (-ry) + (ay - yard.y) * rx)
+            if t == "GAPOWR" or t == "NAPOWR" or t == "YAPOWR" then
+                sc = sc - proj * 1.2 + math.min(6, perp) * 1.2
+            elseif t == "GAPILE" or t == "NAHAND" or t == "YABRCK"
+                or t == "GAWEAP" or t == "NAWEAP" or t == "YAWEAP" then
+                sc = sc + math.min(6, proj) * 0.8 + math.min(5, perp) * 0.6
+            end
+        end
+        if not best_score or sc > best_score then best, best_score = a, sc end
+    end
+    return best or places[1]
+end
+
+local orders = {}
+local visits = {}
 local macro_after = 0
 
 return function(api)
@@ -37,27 +99,27 @@ return function(api)
     local enemies = api.enemies()
     local economy = api.economy()
     local rally = api.rally()
-    local cd = PROFILE.order_cooldown
+    local cd = ORDER_COOLDOWN
     local function macro(a)
-        macro_after = tick + 3 -- allow the synchronized event to reach the queue
+        macro_after = tick + 3
         return a.id
     end
 
-    -- 1) Deploy the MCV as soon as the engine allows it.
+    -- 1) Deploy MCV as soon as offered.
     for _, a in ipairs(api.actions("deploy")) do
         local u = a.unit and api.unit(a.unit) or nil
-        if u == nil or u.type == nil
-            or string.find(upper(u.type), "MCV", 1, true) then
+        local ut = u and upper(u.type) or ""
+        if u == nil or ut == "" or string.find(ut, "MCV", 1, true) or ut == "PCV" then
             if tick >= macro_after then return macro(a) end
             return "wait"
         end
     end
-    -- No deployment footprint here: try another visible nearby cell.
     if #buildings == 0 and tick >= macro_after then
         local best, score, key
         for _, a in ipairs(api.actions("move")) do
             local u = api.unit(a.unit)
-            if u and string.find(upper(u.type), "MCV", 1, true) then
+            local ut = u and upper(u.type) or ""
+            if u and (string.find(ut, "MCV", 1, true) or ut == "PCV") then
                 local dest = a.x .. "," .. a.y
                 local cost = dist2(u.x, u.y, a.x, a.y) + 60 * (visits[dest] or 0)
                 if not score or cost < score then best, score, key = a, cost, dest end
@@ -69,14 +131,16 @@ return function(api)
         end
     end
 
-    -- 2) Fold the production snapshot into busy/ready bookkeeping.
+    local faction = detect_faction(buildings, units)
+    local PROFILE = FACTION_PROFILES[faction]
+
+    -- 2) Production snapshot.
     local inflight_cat, inflight_type = {}, {}
     local ready_building = false
     local function mark(cat, typ, n)
         if cat then inflight_cat[cat] = (inflight_cat[cat] or 0) + n end
         if typ then inflight_type[typ] = (inflight_type[typ] or 0) + n end
     end
-
     for _, p in ipairs(production) do
         local cat = p.category and upper(p.category) or nil
         local typ = p.type and upper(p.type) or nil
@@ -85,21 +149,27 @@ return function(api)
         local queued = tonumber(p.queued) or 0
         local ready = state == "READY" or state == "COMPLETE" or state == "DONE"
             or (state == "" and progress >= 1)
-        if ready and (cat == nil or cat == "BUILDING") then
-            ready_building = true
-        end
+        if ready and (cat == nil or cat == "BUILDING") then ready_building = true end
         if not ready then mark(cat, typ, 1) end
         if queued > 0 then mark(cat, typ, queued) end
     end
 
-    -- 3) Finished construction is placed before anything new is queued.
+    -- 3) Place finished building with non-blocking spacing.
     local place = api.actions("place")
     if #place > 0 and tick >= macro_after then
-        return macro(place[1])
+        return macro(pick_place(place, buildings, rally))
     end
 
-    -- 4) Attack visible enemies. Orders persist in the engine, so one
-    --    attack order per unit per cooldown is enough.
+    -- 4) Capture nearby neutral oil derricks with engineers.
+    for _, a in ipairs(api.actions("capture")) do
+        local last = orders[a.unit or "?"] or -100000
+        if tick - last >= 24 then
+            orders[a.unit or "?"] = tick
+            return a.id
+        end
+    end
+
+    -- 5) Attack visible enemies.
     if #enemies > 0 then
         local best_a, best_hp, best_d = nil, math.huge, math.huge
         for _, a in ipairs(api.actions("attack")) do
@@ -116,19 +186,12 @@ return function(api)
                 end
             end
         end
-        if best_a == nil then
-            for _, a in ipairs(api.actions("attack")) do
-                local last = orders[a.unit or "?"] or -100000
-                if tick - last >= cd then best_a = a break end
-            end
-        end
         if best_a then
             orders[best_a.unit or "?"] = tick
             return best_a.id
         end
     end
 
-    -- Types we already own, units and buildings alike.
     local owned = {}
     for _, e in ipairs(units) do
         if e.type then owned[upper(e.type)] = (owned[upper(e.type)] or 0) + 1 end
@@ -137,8 +200,7 @@ return function(api)
         if e.type then owned[upper(e.type)] = (owned[upper(e.type)] or 0) + 1 end
     end
 
-    -- 5) Construction, one building at a time: a new produce order only
-    --    goes out once the finished one has been placed.
+    -- 6) Build order (power-aware: add power if browned out).
     local produces = api.actions("produce")
     local building_options = {}
     local in_order = {}
@@ -149,11 +211,19 @@ return function(api)
             building_options[#building_options + 1] = a
         end
     end
-
+    local need_power = economy and ((economy.powerOutput or 0) < (economy.powerDrain or 0))
     if tick >= macro_after and not ready_building and (inflight_cat["BUILDING"] or 0) == 0
         and #building_options > 0 then
+        if need_power then
+            local ptype = PROFILE.build_order[1]
+            for _, a in ipairs(building_options) do
+                if upper(a.type) == ptype then return macro(a) end
+            end
+        end
+        local want_counts = {}
         for _, want in ipairs(PROFILE.build_order) do
-            if not owned[want] and (inflight_type[want] or 0) == 0 then
+            want_counts[want] = (want_counts[want] or 0) + 1
+            if (owned[want] or 0) + (inflight_type[want] or 0) < want_counts[want] then
                 for _, a in ipairs(building_options) do
                     if upper(a.type) == want then return macro(a) end
                 end
@@ -161,13 +231,13 @@ return function(api)
         end
     end
 
-    -- 6) Train units within caps while the treasury allows it.
-    if tick >= macro_after and (economy == nil or economy.credits >= PROFILE.min_credits) then
+    -- 7) Train units continuously while treasury allows it.
+    if tick >= macro_after and (economy == nil or economy.credits >= MIN_CREDITS) then
         for _, want in ipairs(PROFILE.train_order) do
             for _, a in ipairs(produces) do
                 if upper(a.category) ~= "BUILDING" and upper(a.type) == want then
                     local have = (owned[want] or 0) + (inflight_type[want] or 0)
-                    if have < (PROFILE.train_cap[want] or PROFILE.default_cap) then
+                    if have < (PROFILE.train_cap[want] or DEFAULT_CAP) then
                         return macro(a)
                     end
                 end
@@ -175,21 +245,19 @@ return function(api)
         end
     end
 
-    -- 7) Patch up badly damaged buildings when the engine offers repairs.
+    -- 8) Repair badly damaged buildings.
     local repairs = api.actions("repair")
     if #repairs > 0 then
         for _, b in ipairs(buildings) do
             if (b.health or 100) < 50 then
                 for _, a in ipairs(repairs) do
-                    if a.unit == b.id then
-                        return a.id
-                    end
+                    if a.unit == b.id then return a.id end
                 end
             end
         end
     end
 
-    -- 8) Keep harvesters busy when nothing else is pending.
+    -- 9) Keep harvesters busy.
     for _, a in ipairs(api.actions("harvest")) do
         local last = orders[a.unit or "?"] or -100000
         if tick - last >= cd then
@@ -198,8 +266,7 @@ return function(api)
         end
     end
 
-    -- 9) Otherwise advance combat units on the nearest visible enemy,
-    --    or on the rally point. Leave auto-harvesters alone.
+    -- 10) Advance combat units toward nearest visible enemy or rally.
     local gx, gy
     local cx, cy, n = 0, 0, 0
     for _, u in ipairs(units) do cx, cy, n = cx + u.x, cy + u.y, n + 1 end
@@ -222,8 +289,7 @@ return function(api)
             if src then
                 local key = a.unit .. "|" .. a.x .. "," .. a.y
                 local last = orders[a.unit] or -100000
-                local value = dist2(src.x, src.y, gx, gy) - dist2(a.x, a.y, gx, gy)
-                    + (a.kind == "attack_move" and 18 or 0)
+                local value = dist2(src.x, src.y, gx, gy) - dist2(a.x, a.y, gx, gy) + 18
                     - (visits[key] or 0) * 12
                     - math.max(0, cd - (tick - last)) * 30
                 if value > best_value then
