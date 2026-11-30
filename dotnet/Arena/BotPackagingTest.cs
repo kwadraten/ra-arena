@@ -9,7 +9,7 @@ internal static class BotPackagingTest
     public static async Task RunAsync(string temp, BotView[] observations, Action<bool, string> require)
     {
         string suffix = OperatingSystem.IsWindows() ? ".exe" : "";
-        foreach (string source in new[] { "bots/iron-classic", "bots/rush", "bots/economy", "tests/bots/multifile" })
+        foreach (string source in new[] { "bots/iron", "bots/rush", "bots/economy", "tests/bots/multifile" })
         {
             var path = Path.GetFullPath(source);
             string name = Path.GetFileName(source);
