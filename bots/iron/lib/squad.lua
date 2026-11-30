@@ -233,20 +233,30 @@ end
 local function perimeter(s,mem)
     local ore=mem.oreCentroid or mem.home
     local miners={}
+    local minx,miny,maxx,maxy=math.huge,math.huge,-math.huge,-math.huge
     for _,u in ipairs(s.units) do
-        if (K.units[u.type] or {}).role=='miner' then miners[#miners+1]=u end
+        if (K.units[u.type] or {}).role=='miner' then
+            miners[#miners+1]=u
+            minx,miny,maxx,maxy=math.min(minx,u.x),math.min(miny,u.y),math.max(maxx,u.x),math.max(maxy,u.y)
+        end
     end
     local fronts={}
     for _,e in ipairs(s.contacts) do
         local class=K.targetClass(e)
         local kind=class=='bld' and (K.bldgs[e.type] or {}).kind
         if class~='bld' or kind=='defense' or kind=='refinery' then
-            local anchor,d=ore,util.between(e,ore)
-            for _,m in ipairs(miners) do
-                local md=util.between(e,m)
-                if md<d then anchor,d=m,md end
-            end
+            local anchor,d2=ore,util.dist2(e.x,e.y,ore.x,ore.y)
             local hd=util.between(e,mem.home)
+            -- Faraway miners cannot change this front's raid test, anchor,
+            -- or score. Reject their whole bounding box before nearest search.
+            local reach=hd<24 and math.max(12,hd+4,(10+hd)/1.5) or 12
+            if e.x>=minx-reach and e.x<=maxx+reach and e.y>=miny-reach and e.y<=maxy+reach then
+                for _,m in ipairs(miners) do
+                    local md=util.dist2(e.x,e.y,m.x,m.y)
+                    if md<d2 then anchor,d2=m,md end
+                end
+            end
+            local d=math.sqrt(d2)
             local localRaid=d<=12 or kind~='refinery' and hd<24
             if localRaid or class=='air' then
                 local v=localRaid and math.max(30-d*1.5,20-hd) or -100
@@ -259,6 +269,14 @@ local function perimeter(s,mem)
     end
     if fronts.air then mem.airWatch=s.frame+240
     elseif s.frame<(mem.airWatch or 0) then fronts.air={anchor=ore} end
+    if fronts.air and mem.multiFront then
+        -- Bombers cross the mineral line on their way to production. Keep
+        -- an umbrella over the home district instead of chasing a distant
+        -- plane and leaving the radar/power behind the AA weapon envelope.
+        fronts.air.anchor=mem.home
+        fronts.air.cap=math.min(3,math.max(2,s.air))
+        if fronts.air.target and util.between(fronts.air.target,mem.home)>10 then fronts.air.target=nil end
+    end
     return fronts
 end
 
@@ -500,14 +518,15 @@ function squad.assign(s, mem, plan)
             poolUnits[#poolUnits+1]=u
         end
     end
-    local squads={defense={ids=defenders,stance='defense',anchor=mem.oreCentroid or mem.home}}
+    local homeGuard=s.frame<(mem.homeRaidUntil or 0)
+    local squads={defense={ids=defenders,stance='defense',anchor=homeGuard and mem.home or mem.oreCentroid or mem.home}}
     local assigned={}
     for _,class in ipairs({'air','arm','bld','inf'}) do
         local front=fronts[class]
         if front then
             front.ids,front.stance={},'defense'
             squads[class]=front
-            for i=1,(front.target and (class=='arm' and 3 or 2) or 1) do
+            for i=1,(front.cap or (front.target and (class=='arm' and 3 or 2) or 1)) do
                 local best,rank
                 for _,u in ipairs(poolUnits) do
                     local info=K.units[u.type]
@@ -528,7 +547,8 @@ function squad.assign(s, mem, plan)
     for _,u in ipairs(poolUnits) do
         if not assigned[u.id] then
             local info=K.units[u.type]
-            if info.infantry and (info.vs.arm or 0)>=2 and #defenders<2 then defenders[#defenders+1]=u.id
+            if info.infantry and ((info.vs.arm or 0)>=2 or homeGuard and u.type==fam.rifle)
+                and #defenders<(homeGuard and 4 or 2) then defenders[#defenders+1]=u.id
             elseif mem.units[u.id].scoutFrame~=s.frame then idle[#idle+1]=u.id end
         end
     end
@@ -651,6 +671,7 @@ function squad.assign(s, mem, plan)
 
     local harass, pool = {}, {}
     local canRaid = mem.enemyOre and s.frame - mem.enemyOre.frame < 1200 and #s.tanks >= 3
+        and not (mem.multiFront and not plan.committed)
         and a.guard == 0 and (not a.ready or a.attack or a.goal == 'income' or a.goal == 'muster' or a.goal == 'tech')
     for _, id in ipairs(idle) do
         local u = s.own[id]

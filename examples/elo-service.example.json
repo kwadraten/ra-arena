@@ -1,0 +1,20 @@
+{
+  "dataDir": "elo-data",
+  "botsDir": "bots",
+  "mode": "ffa",
+  "seatsPerMatch": 7,
+  "map": "plot",
+  "rules": "full",
+  "startingCredits": 10000,
+  "maxGameMinutes": 10,
+  "intervalFrames": 16,
+  "botMs": 400,
+  "botWallMs": 4000,
+  "workerMemoryMb": 192,
+  "rayonThreads": 2,
+  "initialElo": 1500.0,
+  "kFactor": 32.0,
+  "snapshotIntervalMinutes": 60,
+  "snapshotEveryMatches": 10,
+  "httpPrefix": "http://localhost:8090/"
+}

@@ -3,7 +3,7 @@
   "steps":[
     {"frame":0,"rally":[82,50],"buildings":[{"id":"yard","type":"GACNST","category":"building","x":50,"y":50}],
      "terrain":[{"x":44,"y":51,"kind":5},{"x":61,"y":51,"kind":5,"gems":true}],
-     "actions":[{"id":"west","kind":"place","type":"GAREFN","category":"building","x":45,"y":50},{"id":"east","kind":"place","type":"GAREFN","category":"building","x":56,"y":50}],"expect":["east"]},
+     "actions":[{"id":"west","kind":"place","type":"GAREFN","category":"building","x":42,"y":50},{"id":"east","kind":"place","type":"GAREFN","category":"building","x":56,"y":50}],"expect":["east"]},
     {"frame":128,"enemies":[{"id":"e1","category":"vehicle","type":"TNKD","x":64,"y":51}],"expect":["west"]},
     {"frame":256,"enemies":[],"terrain":[{"x":61,"y":51,"kind":0}],"expect":["west"]}
   ]

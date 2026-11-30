@@ -24,6 +24,7 @@ function state.newMemory()
         scan = -1000,        -- last ore scan frame
         ore = {},
         oreMap = {},         -- nearby resource cells last seen by this seat
+        oreBins = {},        -- incrementally maintained weighted patch totals
         waves = {},          -- frames when enemy attacks hit our base area
         lastEnemyContact = -10000,
         openingOrder = -1000,
@@ -80,8 +81,14 @@ function state.fold(api, mem)
     for _, b in ipairs(s.buildings) do
         own(b)
         mem.enemyBldgs[util.cell(b.x,b.y)]=nil
-        if fam and b.type == fam.yard then s.yard = b end
+        if fam and b.type == fam.yard and (not s.yard or mem.home
+            and util.between(b,mem.home)<util.between(s.yard,mem.home)) then s.yard = b end
         if fam and fam.cannon and b.type == fam.cannon then s.cannons[#s.cannons + 1] = b end
+    end
+    if not s.yard then
+        for _,b in ipairs(s.buildings) do
+            if (K.bldgs[b.type] or {}).kind=='conyard' then s.yard=b;break end
+        end
     end
     local x, y, cxn = 0, 0, 0
     for _, u in ipairs(s.units) do
@@ -90,7 +97,7 @@ function state.fold(api, mem)
         if K.transport[u.type] then s.carriers[u.id]=K.transport[u.type] end
         if u.mode=='repair' then s.medics[u.id]=true end
         if fam then
-            if u.type == fam.mcv then s.mcv = u end
+            if (K.units[u.type] or {}).role=='mcv' then s.mcv = u end
             if u.type == fam.tank then
                 s.tanks[#s.tanks + 1] = u
             end
@@ -149,10 +156,23 @@ function state.fold(api, mem)
     -- nothing about its value; a later visible empty/ordinary cell supersedes it.
     local oreHome = mem.home or s.yard or s.mcv
     if oreHome then
+        local function adjust(p,delta)
+            local key=util.cell(math.floor(p.x/8),math.floor(p.y/8))
+            local b=mem.oreBins[key] or {x=0,y=0,n=0,gems=0,key=key}
+            local w=p.gems and 2 or 1
+            b.x,b.y,b.n,b.gems=b.x+delta*w*p.x,b.y+delta*w*p.y,b.n+delta,b.gems+delta*(w-1)
+            mem.oreBins[key]=b.n>0 and b or nil
+        end
         for _, p in ipairs(terrain) do
             local key = util.cell(p.x,p.y)
-            if p.kind ~= 5 then mem.oreMap[key] = nil
-            elseif util.dist2(oreHome.x,oreHome.y,p.x,p.y) <= 96*96 then mem.oreMap[key] = p end
+            local old=mem.oreMap[key]
+            if p.kind~=5 then
+                if old then adjust(old,-1); mem.oreMap[key]=nil end
+            elseif util.dist2(oreHome.x,oreHome.y,p.x,p.y)<=96*96 then
+                if old and (not not old.gems)~=(not not p.gems) then adjust(old,-1); old=nil end
+                if not old then adjust(p,1) end
+                mem.oreMap[key]=p
+            elseif old then adjust(old,-1); mem.oreMap[key]=nil end
         end
     end
     if s.frame >= (mem.verifySites or 0) and next(mem.enemyBldgs) then
@@ -215,8 +235,11 @@ function state.fold(api, mem)
             -- GAAIRC never offered, tech transition stalled forever.)
             if kind == "produce" then
                 if fam and a.type == fam.cannon then mem.cannonOffered = true end
-                if a.type == "AMRADR" then mem.radarOffered = "AMRADR"
-                elseif a.type == "GAAIRC" and not mem.radarOffered then mem.radarOffered = "GAAIRC" end
+                -- Captured foreign production must not replace the home
+                -- faction's radar prerequisite with an unrelated unlock.
+                if fam and fam.radarAlternatives and fam.radarAlternatives[a.type] then
+                    mem.radarOffered = a.type
+                end
             end
         end
     end
@@ -224,7 +247,8 @@ function state.fold(api, mem)
     -- Unified home threat summary shared by main, macro, strategy, and sortie.
     -- Excludes unarmed miners, engineers, and spies (handled by backdoor_watch);
     -- armed miners (HARV/SMIN) count at half weight only when very close.
-    local ht = { military = 0, rawCount = 0, ground = 0, air = 0, armor = 0, invaded = false }
+    local ht = { military = 0, rawCount = 0, ground = 0, air = 0, armor = 0, invaded = false,
+        infantry=0,infantryX=0,infantryY=0,intruders=0 }
     local thHome = mem.home or s.yard or s.mcv
     local enemyCores = {}
     for _, e in ipairs(s.contacts) do
@@ -236,7 +260,11 @@ function state.fold(api, mem)
             if e.category ~= "building" then
                 local info = K.units[e.type]
                 local role = info and info.role
+                if role=='agent' and K.engineers[e.type] and util.between(e,thHome)<=24 then
+                    ht.intruders=ht.intruders+1
+                end
                 local isNonCombat = role == "agent" or role == "spy" or role == "economy"
+                    or info and (info.vs.arm or 0)==0 and (info.vs.inf or 0)==0 and (info.vs.bld or 0)==0
                 local isMiner = role == "miner"
                 local armedMiner = isMiner and info and info.vs and (info.vs.arm or 0) > 0
                 if not isNonCombat and (not isMiner or armedMiner) then
@@ -251,6 +279,10 @@ function state.fold(api, mem)
                     if cl == "arm" and not isMiner and d < 32 then ht.armor = ht.armor + 1 end
                     if cl == "air" and d < 40 then ht.air = ht.air + 1 end
                     if not garrison and d < 18 and (not isMiner or d < 12) then
+                        if cl=='inf' and info and (info.vs.bld or 0)>0 then
+                            ht.infantry=ht.infantry+1
+                            ht.infantryX,ht.infantryY=ht.infantryX+e.x,ht.infantryY+e.y
+                        end
                         local w = isMiner and 0.5 or (cl == "inf" and 0.35 or 1.0)
                         ht.military = ht.military + w
                         if cl ~= "air" then ht.ground = ht.ground + 1 end
@@ -268,8 +300,27 @@ function state.fold(api, mem)
     if next(s.harvesters) or next(mem.oreMap) then mem.lastOre = s.frame end
     if next(mem.oreMap) or next(s.harvesters) then mem.oilConfirmed=nil end
     if (s.count.CAOILD or 0)>=1 then mem.oilConfirmed=true end
+    -- Visible ore is not necessarily usable income: blocked approaches and
+    -- hostile mining districts can leave every harvester empty for minutes.
+    -- Fall back to the income we actually own until cargo proves mining has
+    -- resumed. Missing cargo telemetry must never imply a mining failure.
+    local cargoKnown,knownMiners=false,0
+    for _,u in ipairs(s.units) do
+        if (K.units[u.type] or {}).role=='miner' then
+            knownMiners=knownMiners+1
+            if u.cargo~=nil then
+                cargoKnown=true
+                if u.cargo>0 then mem.miningObserved=s.frame end
+                local previous=mem.units[u.id]
+                if u.cargo>0 and (not previous or u.cargo~=previous.cargo)
+                    or previous and previous.cargo and u.cargo<previous.cargo then mem.lastMining=s.frame end
+            end
+        end
+    end
+    if cargoKnown then mem.lastMining=mem.lastMining or s.frame end
+    local miningDenied=(cargoKnown or knownMiners==0) and mem.lastMining and s.frame-mem.lastMining>=3000
     s.oilEconomy = mem.oilConfirmed and #s.terrainRaw >= 1200 and s.frame >= 1200
-        and not next(mem.oreMap) and s.frame - (mem.lastOre or 0) >= 1200
+        and (not next(mem.oreMap) and s.frame - (mem.lastOre or 0) >= 1200 or miningDenied)
 
     state.updateUnits(s, mem)
     for id in pairs(s.engineers) do if mem.units[id] then mem.units[id].canCapture=true end end
@@ -287,15 +338,25 @@ function state.updateUnits(s, mem)
             local boarded=job and job.eng==id and job.boarded and s.own[job.car] and
                 (s.unloads[job.car] or s.own[job.car].mode=='repair')
             if not boarded and site and site.owner~='own' then site.retry=s.frame+480 end
-            if not boarded and old.captureSite then
+            local carrier=old.target and s.own[old.target]
+            local enteredCarrier=carrier and K.transport[carrier.type]
+            if not boarded and not enteredCarrier and old.canCapture then
                 local captured = false
-                for _, b in ipairs(s.buildings) do
-                    if util.dist2(b.x,b.y,math.floor(old.captureSite/512),old.captureSite%512) <= 4 then captured=true break end
+                if old.captureSite then
+                    for _, b in ipairs(s.buildings) do
+                        if util.dist2(b.x,b.y,math.floor(old.captureSite/512),old.captureSite%512) <= 4 then captured=true break end
+                    end
                 end
                 if captured then mem.failedRaids=0
                 else
+                    -- Count specialists killed on the approach as well as
+                    -- those killed after receiving a capture order. Repeated
+                    -- failed raids must leave time to fund an actual escort.
                     mem.failedRaids=(mem.failedRaids or 0)+1
-                    if mem.failedRaids >= 2 then mem.raidCooldown=s.frame+1800 end
+                    if mem.failedRaids >= 2 then
+                        mem.raidCooldown=s.frame+math.min(7200,1800*(mem.failedRaids-1))
+                        mem.nextEngineer=math.max(mem.nextEngineer or 0,mem.raidCooldown)
+                    end
                 end
             end
             -- Record friendly death location for scout avoidance & hotspot targeting
@@ -336,6 +397,7 @@ function state.updateUnits(s, mem)
                 end
             end
         end
+        h.cargo=u.cargo
         if h.x ~= u.x or h.y ~= u.y then
             h.x, h.y, h.moved = u.x, u.y, s.frame
         end
@@ -355,6 +417,7 @@ function state.recordOrder(s, mem, choice)
     if not choice then return end
     if choice.kind == "produce" then
         mem.openingOrder = s.frame
+        if s.airwing and choice.type==s.airwing.type then mem.wingBought=(mem.wingBought or 0)+1 end
         local fam = mem.faction
         if fam and choice.type == fam.engineer then mem.nextEngineer = s.frame + (s.cash.credits > 3500 and 220 or 720) end
         if fam and choice.type == fam.tank then

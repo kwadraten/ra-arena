@@ -10,7 +10,8 @@ local function assets(units,buildings)
     for _,u in ipairs(units) do
         local i=K.units[u.type]
         if i and i.role=='miner' then a.miners=a.miners+1
-        elseif i and (i.role=='brawler' or i.role=='artillery' or i.role=='aircraft' or i.role=='aa') then
+        elseif i and (i.role=='brawler' or i.role=='artillery' or i.role=='aircraft' or i.role=='aa'
+            or i.role=='special' and not i.infantry and (i.range or 0)>1) then
             a.army=a.army+i.cost/700*(.4+.006*(u.health or 100))
             if u.type=='SREF' or u.type=='MGTK' or u.type=='APOC' or u.type=='TELE' then a.tier=2 end
         end
@@ -78,7 +79,10 @@ local function compare(s,m,h)
         end
         local covered=0
         for _,v in pairs(sectors) do if s.frame-v<=180 then covered=covered+1 end end
-        if covered==4 and (not stale or U.between(stale,district)<14) then return own,rival,nil,uncertainty,0 end
+        if covered==4 and (not stale or U.between(stale,district)<14)
+            and not (s.frame>8000 and #s.contacts==0 and next(m.enemyBldgs)==nil) then
+            return own,rival,nil,uncertainty,0
+        end
     end
     local remote=yard and s.yard and U.between(s.yard,yard)>22
     if remote then
@@ -90,7 +94,7 @@ local function compare(s,m,h)
     local needTwo=not remote and exploredN>=4 and exploredN<44 and s.frame<6500
     local needMap=base and line and not remote and exploredN>=4 and exploredN<60 and s.frame<10000
     local lostEnemy=s.frame>8000 and next(m.enemyBldgs)==nil
-    local demand=needTwo and 2 or (stale or needMap or lostEnemy) and 1 or (base and line or remote) and 0 or (base or target) and 1 or 2
+    local demand=lostEnemy and 2 or needTwo and 2 or (stale or needMap) and 1 or (base and line or remote) and 0 or (base or target) and 1 or 2
     return own,rival,stale,uncertainty,demand
 end
 
@@ -164,7 +168,10 @@ function S.plan(s,m,f)
     for _,b in pairs(m.enemyBldgs) do if (K.bldgs[b.type] or {}).kind=='defense' then siege=siege+1 end end
     local mismatch=(m.advanced and s.frame-m.advanced<1500) or rival.tier>own.tier
     local guard=math.min(4,math.ceil(near));local post=oils>=2 and 1 or 0
-    local hull=n(f.tank)+n(f.techArmor)+n(f.artillery)
+    -- The advanced hull is not always techArmor: every family's heavyTank
+    -- must count toward the force it was purchased to assemble.
+    local heavy=f.heavyTank~=f.techArmor and n(f.heavyTank) or 0
+    local hull=n(f.tank)+n(f.techArmor)+n(f.artillery)+heavy
     -- Track recent defense victory to open a counter-attack window.
     if near >= 2 then m.lastInvasionAt = s.frame end
     local counterWindow = m.lastInvasionAt and (s.frame - m.lastInvasionAt <= 600) and near < 1
@@ -188,8 +195,8 @@ function S.plan(s,m,f)
     local escalate = m.failedWaves * 2
     local wave=math.max(2,math.min(18,math.ceil(math.max(armor*.8,rival.future*.65))+math.min(2,siege)+escalate))
     local want=guard+post+wave
-    local techUnits=(f.artillery and n(f.artillery) or 0)+(f.techArmor and n(f.techArmor) or 0)
-    local frontHulls=n(f.tank)+(f.techArmor and n(f.techArmor) or 0)
+    local techUnits=(f.artillery and n(f.artillery) or 0)+(f.techArmor and n(f.techArmor) or 0)+heavy
+    local frontHulls=n(f.tank)+(f.techArmor and n(f.techArmor) or 0)+heavy
     local siegeReady=n(f.tech)==0 or (techUnits>=4 and frontHulls>=3) or hull>=9
     -- Strength-based attack threshold: scale required army directly against
     -- estimated enemy combat power (rival.future / seenArmy) plus wave escalation,

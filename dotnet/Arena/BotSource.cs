@@ -57,6 +57,19 @@ internal static class BotSource
         return attributes;
     }
 
+    public static int[]? LoadDeclaredSides(string path)
+    {
+        if (!Directory.Exists(path)) return null;
+        string metaPath = Path.Combine(path, "bot.json");
+        if (!File.Exists(metaPath)) return null;
+        var text = BotProtocol.Utf8.GetString(ReadFile(metaPath, 4096)).TrimStart('\uFEFF');
+        var metadata = JsonSerializer.Deserialize<BotMetadata>(text, Program.Json)
+            ?? throw new InvalidDataException("Missing bot.json object");
+        if (!BotMetadata.ValidSides(metadata.Sides))
+            throw new InvalidDataException("Invalid bot sides metadata (must be non-empty array of 0..9)");
+        return metadata.Sides;
+    }
+
     public static byte[] ReadFile(string path, int maxBytes)
     {
         using var input = File.OpenRead(path);

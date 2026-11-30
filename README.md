@@ -2,7 +2,20 @@
 
 RA Arena 默认使用基于 VERA20K 的无头裁判，另有原版 YR 1.001 + CnCNet Spawner 兼容后端（仅 Windows）。「Red Alert」和「红色警戒」为 EA 商标；本项目为非官方社区项目，与 EA 或 VERA20K 项目无隶属关系。
 
-## 快速开始：VERA 无头评测与观战
+## 天梯评测与自测（7 人混战 Elo 天梯）
+
+本项目旨在通过真实即时战略游戏 AI 开发，度量 LLM 与 Agent 的算法设计与工程实现能力。为避免静态题库被轻易拟合，采用《每人一小块地》（无矿柱 `plot` 与有矿柱 `YiKuaiDiOre.yrm`）**7 人混战**对抗天梯赛制，以 **50% 两两混合 Elo + 50% Bradley–Terry 模型**计算最终天梯分数：
+
+- **评测计划与赛道优先级**：[EVALUATION_PLAN.md](EVALUATION_PLAN.md)
+- **标准化评测规范与自测指南**：[docs/evaluation.md](docs/evaluation.md)
+- **Lua AI 开发 API 手册**：[docs/bot-api.md](docs/bot-api.md)
+- **控制变量标准化提示词**：[examples/ladder/AGENT_PROMPT.md](examples/ladder/AGENT_PROMPT.md)
+- **最小入口模板**：[examples/ladder/minimal-bot/](examples/ladder/minimal-bot/)（含 `bot.json` 国家声明接口与 `main.lua`）
+- **7 人混战自测配置**：[无矿柱模板](examples/ladder/sparring-plot-7p.json)、[有矿柱模板](examples/ladder/sparring-plot-ore-7p.json)（内置 `native-easy`/`medium`/`brutal` 与封装版 `iron` 陪练）
+
+---
+
+## 后端说明：VERA 无头评测与观战
 
 当前入口是 .NET 8 平台，Lua bot 运行在独立的沙箱工作进程中（默认自动选择 Rust `ra-arena-lua-worker`），按需查询本席的冻结观测；目录式 bot（如 `bots/rush`、`bots/cohesion`、`bots/iron`）无需编译，也不用解析 JSON。外置可执行 bot 则通过进程协议接收同样受视野限制的观测。
 
@@ -43,12 +56,3 @@ dotnet run --project dotnet/Arena -c Release -- run --mode spectate --config exa
 使用 `--engine cncnet`。Lua 对战通过本机 `127.0.0.1` 运行两席；也支持原版冷酷 AI 遭遇战。`spectate` 显示只读 P1 窗口，`headless` 使用隐藏桌面。`--runtime`、`--bridge` 仅适用于这个后端。安装说明见 [Lua 文档](docs/lua.md#cncnet-兼容后端windows)与[原生桥构建](engines/cncnet/README.md)。该后端使用公开 Spawner，不连接外部对战服务。
 
 在独立的 CnCNet 客户端副本或 staged runtime 中，`RaArena online` 可把 Lua bot 接到本地单座位，用于遭遇战和经同意的私人实验。部署、恢复、拒绝规则及实测见 [CnCNet 单座位模式](docs/cncnet-online.md)。
-
-## 标准化评测与自测（7 人混战 Elo 天梯）
-
-本项目提供基于真实游戏 AI 开发的标准化 LLM/Agent 评测规范，采用《每人一小块地》（无矿柱 `plot` 与有矿柱 `YiKuaiDiOre.yrm`）**7 人混战**赛制，以 **50% 两两混合 Elo + 50% Bradley–Terry 模型**计算天梯分数：
-
-- **评测规范与自测指南**：[docs/evaluation.md](docs/evaluation.md)
-- **Lua AI 开发 API 手册**：[docs/bot-api.md](docs/bot-api.md)
-- **控制变量标准化提示词**：[examples/ladder/AGENT_PROMPT.md](examples/ladder/AGENT_PROMPT.md)
-- **7 人混战自测配置**：[无矿柱模板](examples/ladder/sparring-plot-7p.json)、[有矿柱模板](examples/ladder/sparring-plot-ore-7p.json)（内置 `native-easy`/`medium`/`brutal` 与封装版 `iron` 陪练）

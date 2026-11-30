@@ -87,6 +87,18 @@ def main():
                                       dict(id="land", kind="move", unit="ferry", x=55, y=50)], expect=["sea"])]
         passed.append(run("sealife", "board-before-escape", escape_steps, directory))
 
+        # Large placement streams retain the outer-sea scoring after the
+        # nearest-land search optimization, across all shipyard families.
+        for dx,dy in ((0,0),(173,-39)):
+            for dock in ('GAYARD','NAYARD','YAYARD'):
+                outer=dict(frame=3000,rally=[60+dx,60+dy],units=[],enemies=[],
+                    buildings=[entity('hq','GACNST',50+dx,50+dy,'building')],
+                    terrain=[dict(x=x+dx,y=y+dy,kind=2 if x<40 else 0)
+                             for x in range(16,80) for y in range(16,80)],
+                    actions=[dict(id=f'site{i}',kind='place',type=dock,category='building',
+                                  x=20+i%16+dx,y=20+i//16+dy) for i in range(128)],expect=['site0'])
+                passed.append(run('sealife',f'outer-yard-{dock}-{dx}',[outer],directory))
+
         # Reactive defense still wakes between two expensive dense passes.
         busy = dict(frame=6000, rally=[100, 100], maxOrdersPerStep=8,
                     buildings=[entity("hq", "GACNST", 50, 50, "building")],

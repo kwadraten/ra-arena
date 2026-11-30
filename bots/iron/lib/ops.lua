@@ -15,7 +15,7 @@ local ops = {}
 -- Spatial districts use only current contacts and remembered building cells.
 -- Owner identity is deliberately unnecessary: adjacent allies still form one
 -- defensive position, while isolated bases can be defeated separately.
-local function districts(s, mem)
+local function districts(s, mem, cachedOnly)
     if s.frame < 6000 then return end
     local cores = {}
     for _, e in ipairs(s.contacts) do
@@ -23,8 +23,17 @@ local function districts(s, mem)
     end
     if #cores >= 2 then mem.multiFront = true end
     if not mem.multiFront then return end
-    if mem.campaign and s.frame < (mem.campaignSurvey or 0) then
-        local z={x=mem.campaign.x,y=mem.campaign.y,contacts={},buildings={}}
+    local current=mem.campaign
+    if cachedOnly and not current then
+        local origin=s.center or mem.home or s.rally
+        local distance
+        for _,c in ipairs(cores) do
+            local d=util.dist2(c.x,c.y,origin.x,origin.y)
+            if not distance or d<distance then current,distance=c,d end
+        end
+    end
+    if current and (cachedOnly or s.frame < (mem.campaignSurvey or 0)) then
+        local z={x=current.x,y=current.y,contacts={},buildings={}}
         for _, e in ipairs(s.contacts) do
             if util.dist2(e.x,e.y,z.x,z.y)<=18*18 then
                 z.contacts[#z.contacts+1]=e
@@ -33,6 +42,7 @@ local function districts(s, mem)
         end
         if next(z.buildings) then s.campaign=z; return end
     end
+    if cachedOnly then return end
     mem.campaignSurvey=s.frame+640
     local zones = {}
     local function seed(p)
@@ -203,8 +213,8 @@ function ops.threatProfile(s, mem)
 end
 
 -- Called once per step after state.fold: refresh derived opponent state.
-function ops.update(s, mem)
-    districts(s, mem)
+function ops.update(s, mem, cachedOnly)
+    districts(s, mem, cachedOnly)
     mem._enemyBldgCounts = enemyBldgCounts(s, mem)
     mem.poweredDefenses,mem.powerPlants = powerSituation(mem._enemyBldgCounts)
     ops.noteThreats(s, mem)

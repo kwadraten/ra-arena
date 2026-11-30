@@ -6,7 +6,7 @@
 {
   "trustedBots": true,
   "bots": {
-    "challenger": "bots/rush.lua",
+    "challenger": "bots/rush",
     "sparring": { "kind": "exe", "path": "sparring/iron.exe", "args": [] }
   }
 }

@@ -22,6 +22,7 @@ pub struct BotMetadata {
     pub version: Option<String>,
     pub entry: Option<String>,
     pub sdk: Option<i32>,
+    pub sides: Option<Vec<i32>>,
 }
 
 impl BotMetadata {
@@ -73,6 +74,11 @@ impl BotPayload {
         }
         if !BotMetadata::valid_version(metadata.version.as_deref()) {
             return Err(invalid("Invalid bot name or version metadata"));
+        }
+        if let Some(sides) = &metadata.sides
+            && (sides.is_empty() || sides.len() > 10 || sides.iter().any(|s| !(0..=9).contains(s)))
+        {
+            return Err(invalid("Invalid bot sides metadata"));
         }
         if let Some(sdk) = metadata.sdk
             && !(1..=SDK_VERSION).contains(&sdk)
@@ -187,6 +193,7 @@ impl BotPayload {
             version: (!version.is_empty()).then_some(version),
             entry: None,
             sdk: (sdk != 0).then_some(sdk),
+            sides: None,
         };
         Self::new(metadata, entry, directory, sources)
     }

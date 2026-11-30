@@ -44,22 +44,102 @@ local function detect_faction(buildings, units)
     return "allied"
 end
 
-local function pick_place(places, buildings)
+local shipyards = { GAYARD = true, NAYARD = true, YAYARD = true }
+local naval_units = {
+    LCRF = true, SAPC = true, YHVR = true,
+    DEST = true, AEGIS = true, CARRIER = true,
+    SUB = true, HYD = true, DRED = true, BSUB = true,
+}
+
+local function terrain_index(terrain)
+    local water, land = {}, {}
+    local minx, maxx, miny, maxy = 9999, -9999, 9999, -9999
+    for _, p in ipairs(terrain or {}) do
+        if p.x < minx then minx = p.x end
+        if p.x > maxx then maxx = p.x end
+        if p.y < miny then miny = p.y end
+        if p.y > maxy then maxy = p.y end
+        if p.kind == 2 then
+            water[p.x .. "," .. p.y] = true
+        else
+            land[#land + 1] = p
+        end
+    end
+    return water, land, minx, maxx, miny, maxy
+end
+
+local function land_clearance(x, y, land)
+    if #land == 0 then return 0 end
+    -- Index exactly the same witnessed sample as before. Nearest-neighbor
+    -- pruning preserves the score without scanning 200+ cells per offer.
+    if not land.tree then
+        local sample={}
+        local step=#land>400 and math.floor(#land/200) or 1
+        for i=1,#land,step do sample[#sample+1]=land[i] end
+        local function tree(points,axis)
+            if #points==0 then return nil end
+            table.sort(points,function(a,b) return a[axis]<b[axis] end)
+            local mid=math.floor(#points/2)+1
+            local left,right={},{}
+            for i=1,mid-1 do left[#left+1]=points[i] end
+            for i=mid+1,#points do right[#right+1]=points[i] end
+            local nextAxis=axis=='x' and 'y' or 'x'
+            return {p=points[mid],axis=axis,left=tree(left,nextAxis),right=tree(right,nextAxis)}
+        end
+        land.tree=tree(sample,'x')
+        land.clearance={}
+    end
+    local key=x..','..y
+    if land.clearance[key] then return land.clearance[key] end
+    local best=999*999
+    local function visit(node)
+        if not node then return end
+        local dx,dy=x-node.p.x,y-node.p.y
+        local d=dx*dx+dy*dy
+        if d<best then best=d end
+        local split=node.axis=='x' and dx or dy
+        visit(split<0 and node.left or node.right)
+        if split*split<best then visit(split<0 and node.right or node.left) end
+    end
+    visit(land.tree)
+    best=math.sqrt(best)
+    land.clearance[key]=best
+    return best
+end
+
+local function pick_place(places, buildings, rally, terrain)
     local yard = buildings[1]
     for _, b in ipairs(buildings) do
         local t = upper(b.type)
         if t == "GACNST" or t == "NACNST" or t == "YACNST" then yard = b; break end
     end
+    local cx = rally and rally.x or (yard and yard.x or 52)
+    local cy = rally and rally.y or (yard and yard.y or 52)
+    local water, land = nil, nil
     local best, best_sc
     for _, a in ipairs(places) do
         local ax, ay = (a.x or 0) + 1, (a.y or 0) + 1
-        local min_d = 999
-        for _, b in ipairs(buildings) do
-            local d = dist(ax, ay, b.x, b.y)
-            if d < min_d then min_d = d end
+        local sc = 0
+        if shipyards[upper(a.type)] then
+            -- True sea-escape: place the shipyard in the OUTER sea (as far from
+            -- map center/rally as possible) and surrounded by open water, away from land.
+            if not water then water, land = terrain_index(terrain) end
+            local open_water = 0
+            for dx = -4, 4, 2 do
+                for dy = -4, 4, 2 do
+                    if water[(ax + dx) .. "," .. (ay + dy)] then open_water = open_water + 1 end
+                end
+            end
+            sc = dist(ax, ay, cx, cy) * 6.0 + open_water * 2.5 + land_clearance(ax, ay, land) * 4.0
+        else
+            local min_d = 999
+            for _, b in ipairs(buildings) do
+                local d = dist(ax, ay, b.x, b.y)
+                if d < min_d then min_d = d end
+            end
+            sc = (min_d < 4.5) and (-(4.5 - min_d) * 28) or 0
+            if yard then sc = sc - math.abs(dist(ax, ay, yard.x, yard.y) - 6.0) * 1.2 end
         end
-        local sc = (min_d < 4.5) and (-(4.5 - min_d) * 28) or 0
-        if yard then sc = sc - math.abs(dist(ax, ay, yard.x, yard.y) - 6.0) * 1.2 end
         if not best_sc or sc > best_sc then best, best_sc = a, sc end
     end
     return best or places[1]
@@ -70,8 +150,14 @@ local deploy_until, deploy_visits = 0, {}
 local blocked_build, ready_since = {}, {}
 local escape_board = {}
 local ferries = {LCRF=true,SAPC=true,YHVR=true}
+local last_decision
 
 return function(api)
+    -- Orders persist between observations. Re-evaluating the whole sea every
+    -- sixteen frames exhausts the match budget before a long FFA ends.
+    local frame=api.frame()
+    if last_decision and frame-last_decision<(frame>5000 and 96 or 32) then return nil end
+    last_decision=frame
     local tick = math.floor(api.frame() / 16)
     local units = api.units()
     local buildings = api.buildings()
@@ -109,17 +195,40 @@ return function(api)
         end
     end
 
+    local terrain = api.terrain()
     local place = api.actions("place")
     if #place > 0 and tick >= macro_after then
-        return macro(pick_place(place, buildings))
+        return macro(pick_place(place, buildings, rally, terrain))
     end
 
-    -- Preserve a loaded lifeboat at witnessed sea cells. A dying land base
-    -- takes precedence over capture/production and ordinary rally movement.
+    -- Preserve a loaded lifeboat & naval fleet at outer-edge deep water away from land.
     local endangered=#buildings<=2 and #enemies>0
     for _,b in ipairs(buildings) do
         if (upper(b.type)=="GACNST" or upper(b.type)=="NACNST" or upper(b.type)=="YACNST")
             and (b.health or 100)<=30 then endangered=true end
+    end
+    local water, land, minx, maxx, miny, maxy = terrain_index(terrain)
+    local cx = rally and rally.x or ((minx + maxx) * 0.5)
+    local cy = rally and rally.y or ((miny + maxy) * 0.5)
+    local sea_scores={}
+    local function outer_sea_score(x, y, unit_id)
+        local key=x..','..y
+        local value=sea_scores[key]
+        if not value then
+        local edge_dist = math.min(x - minx, maxx - x, y - miny, maxy - y)
+        local enemy_clear = 40*40
+        for _, e in ipairs(enemies) do
+            local dx,dy=x-e.x,y-e.y
+            local d=dx*dx+dy*dy
+            if d<enemy_clear then enemy_clear=d end
+        end
+        value=dist(x, y, cx, cy) * 3.0
+            + land_clearance(x, y, land) * 6.0
+            + math.sqrt(enemy_clear) * 1.5
+            - math.max(0, edge_dist) * 1.5
+        sea_scores[key]=value
+        end
+        return value-(visits[unit_id..'|'..key] or 0)*4.0
     end
     if endangered then
         local loaded,pending={},{}
@@ -136,15 +245,11 @@ return function(api)
                 return a.id
             end
         end
-        local water={}
-        for _,p in ipairs(api.terrain()) do if p.kind==2 then water[p.x..','..p.y]=true end end
         local best,score
         for _,a in ipairs(api.actions('move')) do
             local u=a.unit and api.unit(a.unit)
-            if u and ferries[upper(u.type)] and not pending[u.id] and water[a.x..','..a.y] then
-                local clearance=1000
-                for _,e in ipairs(enemies) do clearance=math.min(clearance,dist(a.x,a.y,e.x,e.y)) end
-                local v=clearance-(visits[a.unit..'|'..a.x..','..a.y] or 0)*2
+            if u and naval_units[upper(u.type)] and not pending[u.id] and water[a.x..','..a.y] then
+                local v = outer_sea_score(a.x, a.y, a.unit)
                 if not score or v>score then best,score=a,v end
             end
         end
@@ -263,18 +368,28 @@ return function(api)
     for _, a in ipairs(api.actions()) do
         if (a.kind == "attack_move" or a.kind == "move") and a.unit and a.x and a.y then
             local src = api.unit(a.unit)
-            if src and not escape_board[src.id] and not (endangered and ferries[upper(src.type)])
+            if src and not escape_board[src.id] and not (endangered and naval_units[upper(src.type)])
                 and upper(src.type) ~= "CMIN" and upper(src.type) ~= "HARV" and upper(src.type) ~= "SMIN" then
                 local st = upper(src.type)
-                local is_ferry = st == "LCRF" or st == "SAPC" or st == "YHVR"
+                local is_navy = naval_units[st]
                 local key = a.unit .. "|" .. a.x .. "," .. a.y
                 local last = orders[a.unit] or -100
-                local prog = dist2(src.x, src.y, gx, gy) - dist2(a.x, a.y, gx, gy)
-                -- Ferries kite away from enemy if land base is dying (lifeboat survival!)
-                if is_ferry and #buildings <= 2 then prog = -prog end
-                local v = prog + (a.kind == "attack_move" and 16 or 0)
-                    - (visits[key] or 0) * 14 - math.max(0, 8 - (tick - last)) * 28
-                if v > best_v then best_id, best_v, best_u, best_k = a.id, v, a.unit, key end
+                local v
+                if is_navy then
+                    -- Ships always stage out at the map's outer sea edge, far from land,
+                    -- so land artillery/tanks cannot reach them.
+                    if water[a.x .. "," .. a.y] and a.kind == "move" then
+                        local gain = outer_sea_score(a.x, a.y, a.unit) - outer_sea_score(src.x, src.y, a.unit)
+                        if gain > 1.0 then
+                            v = gain * 8 - math.max(0, 8 - (tick - last)) * 28
+                        end
+                    end
+                else
+                    local prog = dist2(src.x, src.y, gx, gy) - dist2(a.x, a.y, gx, gy)
+                    v = prog + (a.kind == "attack_move" and 16 or 0)
+                        - (visits[key] or 0) * 14 - math.max(0, 8 - (tick - last)) * 28
+                end
+                if v and v > best_v then best_id, best_v, best_u, best_k = a.id, v, a.unit, key end
             end
         end
     end

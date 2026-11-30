@@ -3,11 +3,13 @@ using System.Security.Cryptography;
 
 namespace RaArena;
 
-internal sealed record BotMetadata(string? Name, string? Version, string? Entry, int? Sdk)
+internal sealed record BotMetadata(string? Name, string? Version, string? Entry, int? Sdk, int[]? Sides = null)
 {
     public static bool ValidName(string? value) => value is { Length: >= 1 and <= 32 } && value.All(IsNameChar);
     public static bool ValidVersion(string? value) => value is null ||
         (value.Length is >= 1 and <= 64 && !value.Any(char.IsControl) && BotProtocol.Utf8.GetByteCount(value) <= 256);
+    public static bool ValidSides(int[]? value) => value is null ||
+        (value.Length is >= 1 and <= 10 && value.All(s => s is >= 0 and <= 9));
     public static bool ValidSegment(string value) => value.Length > 0 && value.All(IsNameChar);
     private static bool IsNameChar(char c) => char.IsAsciiLetterOrDigit(c) || c is '_' or '-';
 }
@@ -28,8 +30,10 @@ internal sealed class BotPayload
 
     public BotPayload(BotMetadata metadata, string entry, bool directoryBot, SortedDictionary<string, byte[]> sources)
     {
-        if (metadata.Name is not null && !BotMetadata.ValidName(metadata.Name) || !BotMetadata.ValidVersion(metadata.Version))
-            throw new InvalidDataException("Invalid bot name or version metadata");
+        if (metadata.Name is not null && !BotMetadata.ValidName(metadata.Name) ||
+            !BotMetadata.ValidVersion(metadata.Version) ||
+            !BotMetadata.ValidSides(metadata.Sides))
+            throw new InvalidDataException("Invalid bot name, version, or sides metadata");
         if (metadata.Sdk is < 1 or > SdkVersion) throw new InvalidDataException($"Bot requires unsupported SDK (available: {SdkVersion})");
         if (!ValidPath(entry) || !sources.ContainsKey(entry)) throw new InvalidDataException("Lua bot entry not found");
         if (!directoryBot) throw new InvalidDataException("Single-file Lua bots are disabled; use a bot directory");

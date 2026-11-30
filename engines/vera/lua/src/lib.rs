@@ -24,6 +24,19 @@ mod tests {
         BotPayload::new(BotMetadata::default(), "main.lua".to_string(), true, map).unwrap()
     }
 
+    #[test]
+    fn declared_sides_metadata_matches_controller_validation() {
+        for (json, valid) in [
+            (r#"{}"#, true), (r#"{"sides":[0,9]}"#, true),
+            (r#"{"sides":[]}"#, false), (r#"{"sides":[10]}"#, false),
+            (r#"{"sides":[-1]}"#, false),
+        ] {
+            let metadata = serde_json::from_str(json).unwrap();
+            let sources = BTreeMap::from([("main.lua".to_string(), b"return function() end".to_vec())]);
+            assert_eq!(BotPayload::new(metadata, "main.lua".to_string(), true, sources).is_ok(), valid);
+        }
+    }
+
     fn sample_obs() -> ObservationDto {
         ObservationDto {
             tick: 2,

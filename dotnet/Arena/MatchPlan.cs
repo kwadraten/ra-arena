@@ -140,6 +140,8 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
 {
     /// --round for a multi-seat plan, applied once the map's seats are known.
     internal string? PendingRound { get; init; }
+    /// Optional per-bot declared sides from bot.json ("sides": [0..9]).
+    internal IReadOnlyDictionary<string, int[]?>? DeclaredSides { get; init; }
 
     /// Build multi-seat rounds now that the map's seats are known.
     internal MatchPlan ResolveSeats(MapSeats map)
@@ -190,10 +192,18 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         {
             // Rotate open seats through the free starts across repeats.
             int next = 0;
-            var seats = lineup.Select((s, i) => new RoundSeat(names[i], s.Side ?? cfg.Side, teams[i],
+            var seats = lineup.Select((s, i) => new RoundSeat(names[i], PickSide(s, i, r), teams[i],
                 s.Waypoint ?? free[(next++ + r) % open], Round.IsNativeBot(s.Bot), Round.NativeDifficulty(s.Bot))).ToArray();
             int seed = cfg.ScenarioSeed ?? rng.Next(1, int.MaxValue);
             rounds[r] = new(r + 1, seed, (int)((root + r) % int.MaxValue + 1), lineup.Select(s => s.Bot).ToArray(), seats);
+        }
+
+        int PickSide(LineupSeat seat, int seatIndex, int roundIndex)
+        {
+            if (seat.Side is { } explicitSide) return explicitSide;
+            if (DeclaredSides is not null && DeclaredSides.TryGetValue(seat.Bot, out int[]? declared) && declared is { Length: > 0 })
+                return declared[(roundIndex + seatIndex) % declared.Length];
+            return cfg.Side;
         }
         if (PendingRound is { } only1)
         {
@@ -290,11 +300,17 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         if (cfg.MatchSeconds is { } matchSeconds) Check(matchSeconds, 5, 28_800, "matchSeconds");
         if (cfg.MaxFrames is { } maxFrames) Check(maxFrames, 30, 216_000, "maxFrames");
         if (cfg.MaxGameMinutes is { } minutes) Check(minutes, 1, 60, "maxGameMinutes");
+        var declaredSides = new Dictionary<string, int[]?>(StringComparer.Ordinal);
+        foreach (var (key, spec) in paths)
+        {
+            if (!spec.External && BotSource.LoadDeclaredSides(spec.Path) is { } sides)
+                declaredSides[key] = sides;
+        }
         if (cfg.Multi)
         {
             // Seats depend on the map; RunOptions resolves them with the backend's map reader.
             if (cfg.Lineup is { Length: > MaxSeats }) throw new ArgumentException($"lineup allows at most {MaxSeats} seats");
-            return new(cfg, paths, []) { PendingRound = onlyRound };
+            return new(cfg, paths, []) { PendingRound = onlyRound, DeclaredSides = declaredSides };
         }
         var rounds = new List<Round>();
         string[] names = paths.Keys.Order(StringComparer.Ordinal).ToArray();

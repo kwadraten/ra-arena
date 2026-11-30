@@ -185,13 +185,20 @@ function L.prepare(s,mem,fam)
     local engineerCount=0
     for _ in pairs(s.engineers) do engineerCount=engineerCount+1 end
     if mem.multiFront and s.offered[fam.engineer] and engineerCount<2 then
-        for _, b in ipairs(s.buildings) do
+        -- On a crowded battlefield each barracks repeats the same costly
+        -- route/defender survey. Rotate bases so one decision stays bounded.
+        local offset=(mem.captureBaseSlice or 0)%math.max(1,#s.buildings)
+        for i=1,#s.buildings do
+            local at=1+(offset+i-1)%#s.buildings
+            local b=s.buildings[at]
             if b.type == fam.barracks then
+                mem.captureBaseSlice=at
                 local target = targetFor(s,b,nil,'plan')
                 if target and U.between(b,target)<40 then
                     s.safeCapture,s.captureBase=target,b
                     break
                 end
+                if #s.contacts>100 then break end
             end
         end
     end

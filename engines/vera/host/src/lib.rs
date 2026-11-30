@@ -645,7 +645,11 @@ fn run_match(
                 }
             }
         }
-        if next.tick.terminal_score_finalized || !next.tick.frame_committed {
+        // The client outcome timer can remain pending after every opposing
+        // house has already been defeated. The arena's existing survivor
+        // rule must end that match too; no surviving opponent is timed out.
+        if next.tick.terminal_score_finalized || !next.tick.frame_committed
+            || elimination_complete(game.scene.sim(), &game.owners, cfg) {
             break true;
         }
     };
@@ -758,6 +762,17 @@ mod batch_tests {
     use vera20k_core::sim::production::ProductionCategory::Vehicle;
 
     #[test]
+    fn elimination_requires_one_surviving_side_and_an_elimination() {
+        let ffa = |_| None;
+        assert!(one_surviving_side(&[0], 8, ffa));
+        assert!(!one_surviving_side(&[0, 7], 8, ffa));
+        assert!(!one_surviving_side(&[], 8, ffa));
+        assert!(!one_surviving_side(&[0, 1], 2, |_| Some(0)));
+        assert!(one_surviving_side(&[0, 2], 8, |_| Some(1)));
+        assert!(!one_surviving_side(&[0, 2], 8, |i| Some(i as u8)));
+    }
+
+    #[test]
     fn actor_building_and_queue_keys_apply_across_kinds() {
         let stop = Order::actor(Kind::Stop, 1, 0, 0);
         let cells = [stop.clone(), Order::actor(Kind::GuardCell, 2, 17, 22)];
@@ -797,6 +812,26 @@ pub fn seat_label(seat: usize) -> String {
     format!("p{}", seat + 1)
 }
 
+fn one_surviving_side(survivors: &[usize], total: usize, team: impl Fn(usize) -> Option<u8>) -> bool {
+    if survivors.len() >= total { return false; }
+    match survivors {
+        [] => false,
+        [_] => true,
+        [first, rest @ ..] => {
+            let side=team(*first);
+            side.is_some() && rest.iter().all(|&i| team(i)==side)
+        }
+    }
+}
+
+fn elimination_complete(sim: &Simulation, owners: &[InternedId], cfg: &MatchConfig) -> bool {
+    let survivors: Vec<_> = owners.iter().enumerate().filter_map(|(seat, owner)| {
+        let house=sim.houses().get(owner).expect("launched house still registered");
+        (!house.is_defeated()).then_some(seat)
+    }).collect();
+    one_surviving_side(&survivors, owners.len(), |i| cfg.seats[i].team)
+}
+
 /// Winning seats in seat order; empty is a draw. Houses the engine declared
 /// winners take precedence. Otherwise the survivors win once they are a single
 /// seat or a single team and someone has been eliminated.
@@ -818,15 +853,7 @@ fn winners(sim: &Simulation, owners: &[InternedId], cfg: &MatchConfig) -> Vec<us
         return if won.len() < all { won } else { Vec::new() };
     }
     let survivors: Vec<_> = (0..all).filter(|&i| !lost(houses[i])).collect();
-    let one_side = match survivors.as_slice() {
-        [] => false,
-        [_] => true,
-        [first, rest @ ..] => {
-            let team = cfg.seats[*first].team;
-            team.is_some() && rest.iter().all(|&i| cfg.seats[i].team == team)
-        }
-    };
-    if one_side && survivors.len() < all {
+    if one_surviving_side(&survivors, all, |i| cfg.seats[i].team) {
         survivors
     } else {
         Vec::new()

@@ -5,10 +5,12 @@
 -- group only where witnessed, CONNECTED water (LandType 2; kind 6 is
 -- impassable beach) makes denial or shore bombardment real. Weapon limits
 -- are retail facts: a sub's torpedoes cannot touch land, a destroyer's 155mm
--- reaches 8 cells of shoreline, dreadnought/carrier ordnance reaches 25.
+-- reaches 8 cells of shoreline, dreadnought/carrier ordnance reaches 25,
+-- and a Boomer's secondary cruise launcher reaches 20.
 -- Hulls anchor at the goal water instead of marching in land formations.
 local U=require('lib.util')
 local K=require('lib.knowledge')
+local placement=require('lib.placement')
 local N={}
 local ferry={LCRF=true,SAPC=true,YHVR=true}
 -- Surface-strike weapons only. An Aegis and an empty landing craft aren't
@@ -17,7 +19,7 @@ local ferry={LCRF=true,SAPC=true,YHVR=true}
 -- torpedo boats are sea-denial only.
 local boats={DEST=1000,CARRIER=2000,DRED=2000,BSUB=2000,SUB=1000,AEGIS=1200,HYD=600}
 local aaBoats={AEGIS=true,HYD=true}
-local landOk={DEST=8,DRED=25,CARRIER=25}
+local landOk={DEST=8,DRED=25,CARRIER=25,BSUB=20}
 local wings={JUMPJET=600,ORCA=1200,BEAG=1200,DISK=1750,ZEP=2000}
 local yards={'GAYARD','NAYARD','YAYARD'}
 local function dock(t) return (K.bldgs[t] or {}).kind=='dock' end
@@ -37,6 +39,25 @@ local function waterNear(n,x,y)
     best=math.sqrt(best)
     n.waterDistances[key]=best
     return best
+end
+
+function N.placeReady(s,mem,typ)
+    local n=mem.naval
+    if not n then
+        n={wpos={}}
+        for _,p in ipairs(s.terrainRaw or s.terrain) do
+            if p.kind==2 then n.wpos[sector(p)]=p end
+        end
+    end
+    local best,score
+    for _,a in ipairs(s.opening) do
+        if a.kind=='place' and a.type==typ then
+            local v=60-waterNear(n,a.x,a.y)-U.between(a,mem.home or s.yard or s.rally)*.25
+                -placement.penalty(s,a)
+            if not score or v>score then best,score=a,v end
+        end
+    end
+    return score and score>-math.huge and best or nil
 end
 
 function N.prepare(s,mem,plan)
@@ -75,6 +96,7 @@ function N.prepare(s,mem,plan)
                 if not n.coast[k] then n.coast[k]={x=p.x,y=p.y,kind=6} end
             end
         end
+        if not next(n.coast) and not waterTarget and not shoreReport then return end
         -- Largest 4-connected water-sector component. Isolated pools are
         -- puddles: no ship purchased on their strength ever reaches the war.
         local seen,best={},{}
@@ -190,14 +212,8 @@ function N.prepare(s,mem,plan)
     -- strands it inland where no hull can ever be delivered.
     for _,a in ipairs(s.opening) do
         if a.kind=='place' and dock(a.type) then
-            local best,bv
-            for _,c in ipairs(s.opening) do
-                if c.kind=='place' and c.type==a.type then
-                    local v=60-waterNear(n,c.x,c.y)-U.between(c,mem.home)*.25
-                    if not bv or v>bv then best,bv=c,v end
-                end
-            end
-            if best and waterNear(n,best.x,best.y)<math.huge
+            local best=N.placeReady(s,mem,a.type)
+            if best
                 and (not plan.build or plan.priority<200 or plan.build.kind=='place' and plan.build.type~=a.type or plan.build.id~=best.id) then
                 plan.build,plan.priority=best,240
             end
@@ -247,7 +263,7 @@ function N.prepare(s,mem,plan)
         -- defend the sky using the naval lane without blocking War Factory/Barracks.
         order={'AEGIS','HYD','DEST','DRED','CARRIER','SUB','BSUB'}
     elseif bombard and not proof then
-        order=(n.shoreDist or 20)>8 and {'DRED','CARRIER','DEST','BSUB','SUB'} or {'DEST','DRED','CARRIER','BSUB','SUB'}
+        order=(n.shoreDist or 20)>8 and {'DRED','CARRIER','BSUB','DEST','SUB'} or {'DEST','DRED','CARRIER','BSUB','SUB'}
     else
         order={'DEST','SUB','BSUB','DRED','CARRIER'}
     end

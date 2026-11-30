@@ -25,27 +25,33 @@ FAMILIES = {
 }
 
 
-def scenario(family, contacts, placement=False):
+def scenario(family, contacts, placement=False, ore=False, large=False):
     unit_types, buildings, defense, engineer = FAMILIES[family]
     units = [dict(id=f"u{i}", type=unit_types[i % 4], health=100,
                   category="infantry" if i % 4 == 3 else "vehicle",
-                  x=48 + i % 5, y=48 + i // 5) for i in range(24)]
+                  x=48 + i % 5, y=48 + i // 5) for i in range(60 if large else 24)]
+    if ore:
+        units += [dict(id=f'miner{i}',type='HARV',health=100,category='vehicle',cargo=0,
+                       x=35+i%4,y=35+i//4) for i in range(12)]
+    build_types = buildings * (4 if large else 1)
     base = [dict(id=f"b{i}", type=t, health=100, category="building",
-                 x=40 + i % 4 * 3, y=40 + i // 4 * 3) for i, t in enumerate(buildings)]
+                 x=40 + i % 4 * 3, y=40 + i // 4 * 3) for i, t in enumerate(build_types)]
+    place_count = 64 if large else 128
+    place_type, place_lane = (buildings[3], 'building') if large else ('GAPILL', 'defense')
     types = ["HTNK", "E2", "V3", "FLAKT", "YURI", "SREF", "TESLA", "NACNST"]
     steps = []
-    for step in range(6):
+    for step in range(18 if large else 6):
         enemies = [dict(id=f"e{step}_{i}", type=types[i % 8], health=100,
                         category="building" if i % 8 >= 6 else
                         "infantry" if i % 8 in (1, 3, 4) else "vehicle",
                         x=60 + i % 20, y=42 + i // 20 * 3) for i in range(contacts)]
         actions = []
         for i, unit in enumerate(units):
-            for enemy in enemies[i % 8 * 8:i % 8 * 8 + 12]:
+            for enemy in ([] if unit['type']=='HARV' else enemies[i % 8 * 8:i % 8 * 8 + 12]):
                 actions.append(dict(kind="attack", unit=unit["id"], target=enemy["id"],
                                     x=enemy["x"], y=enemy["y"]))
             for dx, dy in ((5, 0), (-5, 0), (0, 5), (0, -5), (3, 3), (-3, -3)):
-                actions.append(dict(kind="attack_move", unit=unit["id"],
+                actions.append(dict(kind="move" if unit['type']=='HARV' else "attack_move", unit=unit["id"],
                                     x=unit["x"] + dx, y=unit["y"] + dy))
         products = [(buildings[1], "building"), (buildings[3], "building"),
                     (buildings[4], "building"), (defense, "defense"),
@@ -53,15 +59,16 @@ def scenario(family, contacts, placement=False):
         products += [(t, "infantry" if i == 3 else "vehicle") for i, t in enumerate(unit_types)]
         actions += [dict(kind="produce", type=t, category=lane) for t, lane in products]
         if placement:
-            actions += [dict(kind="place", type="GAPILL", category="defense",
-                             x=30+i%16, y=30+i//16) for i in range(128)]
+            actions += [dict(kind="place", type=place_type, category=place_lane,
+                             x=30+i%16, y=30+i//16) for i in range(place_count)]
         for i, action in enumerate(actions):
             action["id"] = f"a{step}_{i}"
         steps.append(dict(frame=16000 + step * 320, rally=[55, 55], units=units,
                           buildings=base, enemies=enemies, actions=actions,
                           economy=dict(credits=6500, powerOutput=1000, powerDrain=300),
-                          terrain=[dict(x=x, y=y, kind=0) for x in range(20, 65) for y in range(20, 65)],
-                          production=[dict(category="defense", type="GAPILL", progress=100,
+                          terrain=([dict(x=x,y=y,kind=5) for x in range(60,140) for y in range(60,140)] if ore else
+                                   [dict(x=x, y=y, kind=0) for x in range(20, 65) for y in range(20, 65)]),
+                          production=[dict(category=place_lane, type=place_type, progress=100,
                                            state="ready", queued=0)] if placement else [],
                           maxOrdersPerStep=128))
     return {"steps": steps}
@@ -70,12 +77,15 @@ def scenario(family, contacts, placement=False):
 def main():
     results = []
     with tempfile.TemporaryDirectory(prefix="iron-budget-") as directory:
-        for family, count, placement in [("allied", 80, False), ("allied", 200, False),
-                                        ("allied", 350, False), ("soviet", 350, False),
-                                        ("yuri", 350, False), ("allied", 80, True),
-                                        ("allied", 350, True)]:
+        for family, count, placement, ore, large in [("allied", 80, False, False, False), ("allied", 200, False, False, False),
+                                        ("allied", 350, False, False, False), ("soviet", 350, False, False, False),
+                                        ("yuri", 350, False, False, False), ("allied", 80, True, False, False),
+                                        ("allied", 350, True, False, False), ("soviet",80,False,True,False),
+                                        ('soviet',8,True,True,True),
+                                        ('soviet',350,False,True,True),
+                                        ('allied',350,False,True,True),('yuri',350,False,True,True)]:
             path = Path(directory) / "scenario.json"
-            path.write_text(json.dumps(scenario(family, count, placement)), encoding="utf-8")
+            path.write_text(json.dumps(scenario(family, count, placement, ore, large)), encoding="utf-8")
             run = subprocess.run([sys.executable, "tools/mock-lua.py", "bots/iron", str(path), "--stats"],
                                  cwd=ROOT, capture_output=True, text=True)
             match = re.search(r"instructions: peak=(\d+), total=(\d+)", run.stdout)
@@ -83,8 +93,8 @@ def main():
                 raise AssertionError(f"{family}/{count}: {run.stdout}\n{run.stderr}")
             peak, total = map(int, match.groups())
             assert peak < 380000, (family, count, peak)
-            results.append(dict(family=family, contacts=count, placements=128 if placement else 0,
-                                peak=peak, total=total, steps=6))
+            results.append(dict(family=family, contacts=count, placements=(64 if large else 128) if placement else 0, ore=ore, largeOwnArmy=large,
+                                peak=peak, total=total, steps=18 if large else 6))
     print(json.dumps(results, indent=2))
 
 

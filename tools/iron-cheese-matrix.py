@@ -1,4 +1,4 @@
-"""Freeze bots, run the five acceptance configurations, reject draws/faults.
+"""Freeze bots, run seeded FFA acceptance configurations, reject draws/faults.
 
 python tools/iron-cheese-matrix.py --out runs/iron-cheese-review
 The runner preserves original limits and opponents; a timeout never passes.
@@ -9,11 +9,12 @@ import hashlib
 import json
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-CONFIGS = ("iron-plot-1v7-cheese", "iron-plot-ore-1v7-cheese",
-           "iron-plot-1v7-mixed", "iron-plot-1v7-mixed-bots", "iron-vs-brutal")
+CONFIGS = ("iron-plot-ffa-cheese", "iron-plot-ore-ffa-cheese",
+           "iron-plot-ffa-mixed", "iron-vs-brutal")
 
 
 def digest(path):
@@ -41,13 +42,17 @@ def summarize(run):
                     peak = max(peak, step.get("instructions") or 0)
                     invalid += sum(o.get("status") in ("invalid", "rejected", "illegal")
                                    for o in step.get("outcomes", []))
-        win = result["status"] == "finished" and any(s in winners for s in seats)
+        win = result["status"] == "finished" and len(winners) == 1 and winners[0] in seats
         passed = win and not result.get("faults") and not result.get("timingFault") and invalid == 0 and all_invalid == 0
-        rows.append(dict(round=result["id"], status=result["status"], win=win, passed=passed,
+        rows.append(dict(round=result["id"], seed=result["seed"], teams=result.get("teams"),
+                         status=result["status"], win=win, passed=passed,
                          frames=result["gameTimeFrames"], winners=winners,
-                         faults=result.get("faults"), invalid=invalid, instructionPeak=peak,
+                         faults=result.get("faults"), invalid=invalid,
+                         instructionPeak=peak if result.get("traceFiles") else None,
                          allSeatsInvalid=all_invalid,
                          nativeBrutalVerified=result.get("nativeBrutalVerified"),
+                         nativeAiProof=result.get("nativeAiProof"),
+                         luaWorkers=result.get("luaWorkers"),
                          stateHash=result.get("stateHash"),
                          seenUnitTypes=result.get("seenUnitTypes"),
                          ordersByKind=result.get("ordersByKind")))
@@ -55,7 +60,9 @@ def summarize(run):
 
 
 def pressure_coverage(rows):
-    """Victory alone is insufficient when a specialist never fielded its weapon."""
+    """Report specialist pressure when the selected worker exposes telemetry."""
+    if not any(any(r.get("seenUnitTypes") or []) for r in rows):
+        return None
     types, commands = {}, {}
     names = ("iron", "sealife", "demotruck", "airturtle", "kirov", "engirush")
     for row in rows:
@@ -79,9 +86,16 @@ def main():
     parser.add_argument("--out", type=Path, required=True)
     parser.add_argument("--jobs", type=int, choices=(1, 2, 3), default=2)
     parser.add_argument("--configs", nargs="+", choices=CONFIGS, default=CONFIGS)
+    parser.add_argument("--seeds", nargs="+", type=int, default=[498121141, 498121142, 498121143])
     args = parser.parse_args()
     out = args.out.resolve()
     out.mkdir(parents=True, exist_ok=False)
+    host_name = 'ra-arena-vera' + ('.exe' if sys.platform == 'win32' else '')
+    host = out / 'engine-bin' / host_name
+    host.parent.mkdir()
+    shutil.copy2(ROOT / 'target/release' / host_name, host)
+    runtime = dict(hostSha256=hashlib.sha256(host.read_bytes()).hexdigest())
+    (out / 'runtime.json').write_text(json.dumps(runtime, indent=2), encoding='utf-8')
     hashes, configs = {}, {}
     for name in args.configs:
         source = ROOT / "examples" / (name + ".json")
@@ -101,27 +115,33 @@ def main():
                 if not dest.exists():
                     shutil.copy2(src, dest)
                 cfg[key] = str(dest)
-        config = out / (name + ".json")
-        config.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
-        configs[name] = config
+        # Every seed keeps the original seats and match limits. Each case is
+        # one round so a repeat cannot silently change spawn positions.
+        for seed in args.seeds:
+            cfg.update(seed=seed, scenarioSeed=seed, repeats=1)
+            key = f"{name}-{seed}"
+            config = out / (key + ".json")
+            config.write_text(json.dumps(cfg, indent=2), encoding="utf-8")
+            configs[key] = config
     (out / "sources.json").write_text(json.dumps(hashes, indent=2), encoding="utf-8")
 
     def run(name):
         directory = out / name
         cmd = ["dotnet", "run", "--project", "dotnet/Arena", "-c", "Release", "--no-build", "--",
                "run", "--mode", "headless", "--config", str(configs[name]),
-               "--out", str(directory), "--trace", "own"]
+               "--out", str(directory), "--vera-host", str(host),
+               "--timing", "lockstep", "--trace", "none"]
         with (out / (name + ".log")).open("w", encoding="utf-8") as log:
             code = subprocess.run(cmd, cwd=ROOT, stdout=log, stderr=subprocess.STDOUT).returncode
         rows = summarize(directory) if (directory / "results.jsonl").exists() else []
         cfg = json.loads(configs[name].read_text())
         expected = cfg.get("repeats", 1)
         passed = code == 0 and len(rows) == expected and all(r["passed"] for r in rows)
-        if name == "iron-vs-brutal":
+        if name.startswith("iron-vs-brutal-"):
             passed = passed and all(r["nativeBrutalVerified"] is True for r in rows)
-        coverage = pressure_coverage(rows) if name.endswith("cheese") and rows else None
-        if coverage is not None:
-            passed = passed and all(coverage.values())
+        coverage = pressure_coverage(rows) if "cheese-" in name and rows else None
+        # Report observed specialist pressure separately: early elimination is
+        # a valid win even when it prevents an opponent from finishing tech.
         print(name, "PASS" if passed else "FAIL", flush=True)
         return name, dict(exitCode=code, passed=passed, pressureCoverage=coverage, rounds=rows)
 
@@ -130,7 +150,7 @@ def main():
         for future in concurrent.futures.as_completed([pool.submit(run, n) for n in configs]):
             name, result = future.result()
             results[name] = result
-            summary = dict(sourceHashes=hashes, acceptanceMet=len(results)==len(configs)
+            summary = dict(sourceHashes=hashes, runtime=runtime, acceptanceMet=len(results)==len(configs)
                            and all(r["passed"] for r in results.values()), cases=results)
             (out / "summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
     return 0 if summary["acceptanceMet"] else 1

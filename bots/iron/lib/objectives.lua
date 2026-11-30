@@ -159,6 +159,17 @@ function M.scouts(s,mem,fam,api)
     if fv and #scouts<limit then scouts[#scouts+1]=fv end
     local selected={}
     for _,u in ipairs(scouts) do selected[u.id]=true end
+    -- Once contact is lost, every faction can use spare persistent flyers
+    -- to search. A cleared, fully surveyed district is not the whole map.
+    if s.frame>8000 and #s.contacts==0 and next(mem.enemyBldgs)==nil then
+        for _,u in ipairs(s.units) do
+            local ui=K.units[u.type]
+            if #scouts<limit and not selected[u.id] and not reserved[u.id]
+                and ui and not ui.pad and K.targetClass(u)=='air' then
+                scouts[#scouts+1]=u;selected[u.id]=true
+            end
+        end
+    end
     for _,u in ipairs(s.units) do
         if not selected[u.id] then mem.units[u.id].scoutGoal=nil end
     end

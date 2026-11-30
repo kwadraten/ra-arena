@@ -36,7 +36,7 @@ $trace = 'runs/debug/trace/round-1/p1-iron.jsonl'
 & $arena trace query $trace --kind produce --type GAAIRC --offered
 & $arena trace query $trace --kind produce --chosen --from 10 --to 80
 & $arena trace query $trace --kind produce --rejected
-& $arena trace rerun $trace --bot bots/iron.lua --diff
+& $arena trace rerun $trace --bot bots/iron --diff
 & $arena trace frame $trace --step 20
 ```
 

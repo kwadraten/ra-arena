@@ -11,7 +11,7 @@
     {"frame":5680,"expect":[]},{"frame":5760,"expect":[]},{"frame":5840,"expect":[]},{"frame":5920,"expect":[]},
     {"frame":6000,"expect":["ww2"]},
     {"frame":6080,"enemies":[{"id":"enemyTank","type":"MTNK","category":"vehicle","x":64,"y":60}],"actions":[{"id":"ww2","kind":"produce","category":"building","type":"GAWEAP"},{"id":"fight","kind":"produce","category":"vehicle","type":"MTNK"}],"expect":["fight"]},
-    {"frame":6200,"actions":[{"id":"forward","kind":"place","category":"building","type":"GAAIRC","x":63,"y":59},{"id":"rear","kind":"place","category":"building","type":"GAAIRC","x":52,"y":49}],"expect":["rear"]},
+    {"frame":6200,"actions":[{"id":"forward","kind":"place","category":"building","type":"GAAIRC","x":63,"y":59},{"id":"rear","kind":"place","category":"building","type":"GAAIRC","x":40,"y":49}],"expect":["rear"]},
     {"frame":7000,"enemies":[{"id":"pr","type":"SREF","category":"vehicle","x":77,"y":56}],"economy":{"credits":1600,"powerOutput":200,"powerDrain":195},"actions":[{"id":"power","kind":"produce","category":"building","type":"GAPOWR"},{"id":"lab","kind":"produce","category":"building","type":"GATECH"}],"expect":["power"]},
     {"frame":7350,"economy":{"credits":1300,"powerOutput":400,"powerDrain":195},"expect":[]},
     {"frame":7400,"patch":{"economy":{"credits":2700}},"expect":["lab"]},

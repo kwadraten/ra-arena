@@ -2,5 +2,6 @@
   "name": "sealife",
   "version": "1.0.0",
   "entry": "main.lua",
-  "sdk": 4
+  "sdk": 4,
+  "sides": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9]
 }

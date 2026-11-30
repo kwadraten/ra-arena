@@ -471,7 +471,11 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                     -- the ore field is what kills miners — b25: TNKD packs
                     -- walked the ore line for 2500 frames picking miners).
                     -- Infantry is classified by weapon below.
-                    local harmless = false
+                    -- Sight alone is not an attack: enemy harvesters,
+                    -- engineers and empty transports must not chase miners
+                    -- off their own ore. Use the shared weapon ratings.
+                    local harmless = einfo and ((einfo.vs.arm or 0)==0
+                        or einfo.role=='miner' and d2>25) or false
                     if K.targetClass(e) == 'inf' and einfo then
                         local vsArm = (einfo.vs and einfo.vs.arm) or 0
                         if vsArm < 2 and einfo.crushable ~= false then
@@ -491,7 +495,9 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
             -- fast. Use a wider capture radius for them.
             if not threat then
                 for _, e in ipairs(s.contacts) do
-                    if e.category == "vehicle" or K.targetClass(e)=='air' then
+                    local ei=K.units[e.type]
+                    if (e.category == "vehicle" or K.targetClass(e)=='air')
+                        and (not ei or (ei.vs.arm or 0)>0 and ei.role~='miner') then
                         local d2 = util.dist2(u.x, u.y, e.x, e.y)
                         if d2 < 225 and (not threat or d2 < td2) then threat, td2 = e, d2 end
                     end
@@ -924,6 +930,10 @@ function tac.unitIntent(u, s, plan, fam, sqInfo, focusAlloc)
                     usable = role == "aircraft" or d <= myRange + 1.2 or
                         (enemySite and (d <= myRange + 8 or (s.mem.home and util.between(e, s.mem.home) <= 38))) or
                         (e.category == "building" and (plan.committed or sqInfo and sqInfo.stance == "harass"))
+                    -- In a multi-front muster, a remote oil derrick is not
+                    -- permission for every new hull to charge off alone.
+                    if enemySite and s.mem.multiFront and not plan.committed
+                        and not (sqInfo and sqInfo.stance=='harass') and d>myRange+1.2 then usable=false end
                 end
                 -- effectiveness: don't shoot what we can't hurt
                 local eff=K.effect(info,e)

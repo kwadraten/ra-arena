@@ -149,22 +149,46 @@ K.units = {
     MIND     = veh("special", 1750, { crusher = true, vs = { inf = 2, arm = 2, bld = 0, air = 0 }, range = 6, speed = "slow" }), -- mastermind
     CAOS     = veh("flanker", 1000, { vs = { inf = 1, arm = 1, bld = 0, air = 0 }, range = 3, speed = "fast" }),  -- chaos drone
     -- ================= Aircraft (produced) =================
-    ORCA     = veh("aircraft", 1200, { vs = { inf = 0, arm = 2, bld = 1, air = 0 }, range = 6, speed = "fast" }),  -- harrier
-    BEAG     = veh("aircraft", 1200, { vs = { inf = 0, arm = 2, bld = 1, air = 0 }, range = 6, speed = "fast" }),  -- black eagle, Korea
+    ORCA     = veh("aircraft", 1200, { pad = true, vs = { inf = 0, arm = 2, bld = 1, air = 0 }, range = 6, speed = "fast" }),  -- harrier
+    BEAG     = veh("aircraft", 1200, { pad = true, vs = { inf = 0, arm = 2, bld = 1, air = 0 }, range = 6, speed = "fast" }),  -- black eagle, Korea
     SHAD     = veh("transport", 1000, { vs = { inf = 1, arm = 0, bld = 0, air = 0 }, range = 6, speed = "fast" }), -- nighthawk
     SCHP     = veh("artillery", 1100, { vs = { inf = 1, arm = 1, bld = 1, air = 0 }, range = 6, speed = "fast" }), -- siege chopper
     ZEP      = veh("aircraft", 2000, { vs = { inf = 1, arm = 1, bld = 2, air = 0 }, range = 1.5, speed = "slow" }), -- kirov
     DISK     = veh("aircraft", 1750, { vs = { inf = 1, arm = 1, bld = 1, air = 0 }, range = 7, speed = "fast" }),  -- floating disc
+    LCRF     = veh("transport", 900, { vs = {inf=0,arm=0,bld=0,air=0}, range=0, speed="fast" }),
+    SAPC     = veh("transport", 900, { vs = {inf=0,arm=0,bld=0,air=0}, range=0, speed="fast" }),
+    YHVR     = veh("transport", 900, { vs = {inf=0,arm=0,bld=0,air=0}, range=0, speed="fast" }),
 }
 
 -- The SDK exposes faction-specific engineer aliases with the same rules.
 for t in pairs(K.engineers) do K.units[t]=K.units[t] or K.units.ENGINEER end
 
+-- Naval combat is planned separately from the land army. Last-stand spending
+-- still needs the same hull prices and weapon roles as tac.naval.
+K.navalUnits={
+    DEST=veh('brawler',1000,{vs={inf=1,arm=1,bld=1,air=0},range=8}),
+    CARRIER=veh('artillery',2000,{vs={inf=1,arm=2,bld=2,air=0},range=25}),
+    DRED=veh('artillery',2000,{vs={inf=1,arm=2,bld=2,air=0},range=25}),
+    BSUB=veh('artillery',2000,{vs={inf=1,arm=2,bld=2,air=0},range=20}),
+    SUB=veh('brawler',1000,{vs={inf=0,arm=2,bld=0,air=0},range=7}),
+    AEGIS=veh('aa',1200,{vs={inf=0,arm=0,bld=0,air=2},range=12}),
+    HYD=veh('aa',600,{vs={inf=1,arm=1,bld=0,air=1},range=6}),
+}
+
+-- Retention tiers: redundant/idle (10), auxiliary (30), secondary (60),
+-- working production (90), income/grid (100), primary construction (120).
+-- Context can promote a building; sale code never infers value from price.
+K.retention={other=10,support=25,economy=30,repair=30,tech=35,radar=40,
+    defense=55,dock=90,production=90,refinery=100,power=100,conyard=120}
+K.productionLane={GAPILE='infantry',NAHAND='infantry',YABRCK='infantry',
+    GAWEAP='vehicle',NAWEAP='vehicle',YAWEAP='vehicle',
+    GAAIRC='aircraft',AMRADR='aircraft',GAYARD='naval',NAYARD='naval',YAYARD='naval'}
 local function b(cost, power, kind, armor, spec)
     spec = spec or {}
     spec.cost = cost
     spec.power = power
     spec.kind = kind
+    spec.retention = K.retention[kind] or 10
     spec.armor = armor or 2
     return spec
 end
@@ -240,6 +264,7 @@ K.factions = {
     allied = {
         yard = "GACNST", mcv = "AMCV", power = "GAPOWR", refinery = "GAREFN",
         barracks = "GAPILE", factory = "GAWEAP", radar = "GAAIRC", tech = "GATECH",
+        radarAlternatives = {GAAIRC=true, AMRADR=true},
         depot = "GADEPT", miner = "CMIN", tank = "MTNK", dog = "ADOG",
         rifle = "E1", aaVeh = "FV", aaInf = "GGI", flak = "FV",
         artillery = "SREF", heavyTank = "BFRT", techArmor = "MGTK", cannon = "GTGCAN",
@@ -259,7 +284,7 @@ K.factions = {
     yuri = {
         yard = "YACNST", mcv = "PCV", power = "YAPOWR", refinery = "YAREFN",
         barracks = "YABRCK", factory = "YAWEAP", radar = "NAPSIS", tech = "YATECH",
-        depot = "YAGRND", miner = "SMIN", tank = "LTNK", dog = "BRUTE",
+        depot = "YAGRND", miner = "SMIN", mobileRefinery = "SMIN", tank = "LTNK", dog = "BRUTE",
         rifle = "INIT", aaVeh = "YTNK", aaInf = nil, flak = "YTNK",
         artillery = "TELE", heavyTank = "MIND", engineer = "YENGINEER",
         baseAA = "YAGGUN", baseDefense = "YAGGUN", powerDefense = "YAPSYT",

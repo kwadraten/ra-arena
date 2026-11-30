@@ -12,6 +12,7 @@ local state = require("lib.state")
 local regions=require('lib.regions')
 local recon=require('lib.recon')
 local macro = require("lib.macro")
+local survival = require("lib.survival")
 local ops = require("lib.ops")
 local sq = require("lib.squad")
 local tac = require("tac")
@@ -23,6 +24,7 @@ local gunners = require('tac.gunners')
 local backdoor = require('tac.backdoor_watch')
 local naval = require('tac.naval')
 local sortie = require('tac.sortie')
+local airwing = require('tac.airwing')
 local garrison = require('tac.garrison')
 local cashout = require('tac.miner_cashout')
 
@@ -62,20 +64,65 @@ return function(api)
     if not mem.faction then return nil end
     if not s.rally then return nil end
     local fam = mem.faction
+    survival.assess(s,mem)
+    -- A last stand has no infrastructure/squad survey to run. Keep its
+    -- production and attacks inside the same bounded decision even in a FFA.
+    if s.desperate or not s.yard and not s.mcv then return survival.run(s,api,mem) end
+
+    -- A paid building with many legal sites needs one placement decision,
+    -- not another full production/army survey. The next observation resumes
+    -- normal planning after the engine consumes this ready queue row.
+    if #s.opening>80 or #s.units>40 or #s.buildings>20 then
+        local ready=macro.placeReady(s,mem,fam)
+        if ready then
+            if (K.bldgs[ready.type] or {}).kind=='dock' then
+                ready=naval.placeReady(s,mem,ready.type) or ready
+            end
+            state.recordOrder(s,mem,ready)
+            return ready.id
+        end
+    end
 
     -- Dense battlefields alternate strategic and tactical work. Only scalar
     -- plans persist: production and command candidates always come from this
     -- observation. This bounds a decision without dropping visible enemies.
-    local dense = #s.contacts > 60
-    local macroStep = not dense or not mem.densePlan or mem.denseNext
-    if dense then mem.denseNext = not macroStep end
-    if macroStep then
-        ops.update(s, mem)
+    local dense = #s.contacts > 35 or #s.opening > 80 or #s.units>40 or #s.buildings>20
+    local massive=#s.contacts>150 and #s.units>40
+    local massPhase=mem.massPhase or 0
+    if massive and massPhase==0 then
+        -- Large armies on both sides need a separate survey slice. Orders
+        -- already issued keep running; the next two slices fund and command
+        -- the army using freshly resolved offers, never cached action IDs.
+        ops.update(s,mem)
         regions.observe(s,mem)
         recon.observe(s,mem)
+        if not mem.home and s.yard then mem.home={x=s.yard.x+1,y=s.yard.y+1} end
+        macro.scanOre(s,mem)
+        mem.massPhase=1
+        return nil
+    end
+    local macroStep = not dense or not mem.densePlan or mem.denseNext
+    if massive then macroStep=massPhase==1; mem.massPhase=(massPhase+1)%3
+    else mem.massPhase=nil end
+    s.deferOreSurvey=massive
+    if dense then mem.denseNext = not macroStep end
+    if macroStep then
+        ops.update(s, mem, massive)
+        if not massive then
+            regions.observe(s,mem)
+            recon.observe(s,mem)
+        end
     end
     lift.prepare(s,mem,fam)
     gunners.prepare(s,mem)
+    if not dense or not macroStep then
+        airwing.prepare(s,mem)
+        mem.wingDemand=s.airwing and {type=s.airwing.type,needed=s.airwing.needed} or nil
+    elseif mem.wingDemand then
+        -- Production needs only a scalar quota. The expensive threat survey
+        -- shares the tactical half of a crowded decision, not macro's peak.
+        s.airwing={type=mem.wingDemand.type,needed=mem.wingDemand.needed,ids={},units={}}
+    end
     local plan
     if macroStep then
         plan = macro.plan(s, api, mem, fam)
@@ -88,16 +135,21 @@ return function(api)
             mem.denseSolver = s.solver
         end
         naval.prepare(s,mem,plan)
+        -- Dense tactical passes still need the naval mission. Persist only
+        -- positions/flags; attacks must resolve this observation's offers.
+        mem.navalPlan=s.naval and {goal=s.naval.goal and {x=s.naval.goal.x,y=s.naval.goal.y},
+            quiet=s.naval.quiet,live=s.naval.live and true} or nil
     else
         local p=mem.densePlan
         plan={goal=p.goal,stage=p.stage,cannon=p.cannon,committed=p.committed,
             agenda=p.agenda,front=p.front,savingGoal=p.savingGoal,savingFor=p.savingFor,
             airCoverNeeded=p.airCoverNeeded,emplacement=p.emplacement}
         s.agenda,s.solver=plan.agenda,mem.denseSolver
+        s.naval=mem.navalPlan
     end
     sortie.prepare(s,mem,plan,fam)
     garrison.prepare(s,mem,plan,fam,api)
-    objectives.scouts(s,mem,fam,api)
+    if not dense or not macroStep then objectives.scouts(s,mem,fam,api) end
 
     -- squads influence unit stances; absent on small armies
     local squads = not (dense and macroStep) and sq.assign(s, mem, plan)
@@ -136,11 +188,31 @@ return function(api)
     -- Visible backdoor play: ingress picket and saboteur intercept, using
     -- existing units and this step's legal action offers only.
     local bids={}
-    if s.captureBase and api.order then
-        for _, cap in ipairs(s.captureBase.capabilities or {}) do
+    local infantryProduct
+    for _,p in ipairs(s.production) do
+        if p.category=='infantry' and p.state~='queued' then infantryProduct=p.type;break end
+    end
+    if not infantryProduct then
+        for _,b in ipairs(plan.builds or {}) do
+            if b.action.kind=='produce' and b.action.category=='infantry' then infantryProduct=b.action.type;break end
+        end
+    end
+    local productionBase=infantryProduct and K.engineers[infantryProduct] and s.captureBase or nil
+    if infantryProduct and not K.engineers[infantryProduct] and mem.home
+        and (s.homeThreat.rawCount>0 or s.homeThreat.air>0 or s.homeThreat.intruders>0) then
+        local distance
+        for _,b in ipairs(s.buildings) do
+            if K.productionLane[b.type]=='infantry' then
+                local d=util.between(b,mem.home)
+                if not distance or d<distance then productionBase,distance=b,d end
+            end
+        end
+    end
+    if productionBase and api.order and mem.primaryFactory~=productionBase.id then
+        for _, cap in ipairs(productionBase.capabilities or {}) do
             if cap == 'primary_factory' then
-                local id=api.order('primary_factory',s.captureBase.id)
-                if id then bids[#bids+1]={action={id=id,kind='primary_factory',unit=s.captureBase.id},priority=140} end
+                local id=api.order('primary_factory',productionBase.id)
+                if id then bids[#bids+1]={action={id=id,kind='primary_factory',unit=productionBase.id},priority=151} end
                 break
             end
         end
@@ -148,6 +220,7 @@ return function(api)
     for _, b in ipairs(backdoor.plan(s, mem, fam) or {}) do
         bids[#bids + 1] = b
     end
+    for _,b in ipairs(airwing.bids(s,mem)) do bids[#bids+1]=b end
 
     -- macro plan's multi-lane build/production picks + any naval/sortie override
     if plan.builds and #plan.builds > 0 then
@@ -256,7 +329,10 @@ return function(api)
         if row and row.type == a.type and (a.category=='vehicle' or a.category=='infantry') then
             local held = mem.holdCtl[a.type]
             local info = K.units[a.type]
-            local needIncome = (s.count[fam.miner] or 0)<4 or a.category=='vehicle' and minerWaiting
+            -- An oil-funded army deliberately has no mining fleet. Do not
+            -- scrap its partly paid aircraft for an impossible miner quota.
+            local needIncome = not s.oilEconomy and (s.count[fam.miner] or 0)<4
+                or a.category=='vehicle' and minerWaiting
             if needIncome and s.count[fam.factory] and not (info and (info.role=='miner' or info.role=='agent' and s.incomeSite)) and not neededAA(a.type) and not keepVehicle(a.type,row.progress)
                 and (row.progress or 0)<65 and (not held or s.frame-held>=1000)
                 and (s.cash.credits<1100 or s.frame-row.since>=1000)
@@ -393,136 +469,22 @@ return function(api)
         end
     end
 
-    -- repair/sell candidates (CnCNet backend only; absent elsewhere)
+    -- Legal repair offers only appear while the wrench is off. Start early:
+    -- a strategic wakeup can be several bomber salvos apart in a large FFA.
     for _, a in ipairs(api.actions("repair")) do
         local b = s.own[a.unit]
-        if b and b.health and b.health <= 55 and s.cash.credits >= 300 then
+        if b and b.health and b.health < 95 and s.cash.credits >= 150 then
             local binfo = K.bldgs[b.type]
-            local rank = (binfo and binfo.kind == "defense") and 96 or 88
+            local critical = binfo and (binfo.kind == 'conyard' or binfo.kind == 'production'
+                or binfo.kind == 'power' or binfo.kind == 'refinery')
+            local rank = critical and 156 or 140
             bids[#bids + 1] = { action = a, priority = rank }
         end
     end
 
-    -- Salvage doomed buildings (<=20% HP under fire -> 50% cash refund + free
-    -- infantry) and evaluate captured/distant buildings: keep safe production/
-    -- conyard footholds, sell redundant or overrun enemy buildings for war funds.
-    do
-        local surplus = (s.cash.powerOutput or 0) - (s.cash.powerDrain or 0)
-        local bestSell, bestSellPrio
-        for _, a in ipairs(api.actions('sell')) do
-            local b = s.own[a.unit]
-            local binfo = b and K.bldgs[b.type]
-            if b and binfo and #s.buildings > 1 then
-                local localE, firing = 0, false
-                for _, e in ipairs(util.nearby(s, b.x, b.y, 11)) do
-                    local ei=K.units[e.type] or K.bldgs[e.type]
-                    if ei and ei.vs and (ei.vs.bld or 0)>0
-                        and util.between(e,b)<=(ei.range or 4)+2 then firing=true end
-                    if e.category ~= 'building' then
-                        local ei = K.units[e.type]
-                        if not (ei and (ei.role == 'miner' or ei.role == 'agent' or ei.role == 'spy')) then
-                            localE = localE + 1
-                        end
-                    end
-                end
-                local prio
-                -- 1. Emergency salvage: building is about to die under enemy fire.
-                if (b.health or 100) <= 20 and firing
-                    and not (b.type == fam.yard and (s.count[fam.yard] or 0) <= 1) then
-                    prio = 136
-                -- 2. Captured/distant building evaluation (>16 cells from home).
-                elseif mem.home and util.between(b, mem.home) > 16 then
-                    local localOwn = 0
-                    for _, u in ipairs(s.units) do
-                        local ui = K.units[u.type]
-                        if ui and ui.role ~= 'miner' and ui.role ~= 'agent' and util.dist2(u.x, u.y, b.x, b.y) <= 144 then
-                            localOwn = localOwn + 1
-                        end
-                    end
-                    local k = binfo.kind
-                    local exposed = localE >= 2 and localOwn == 0
-                    if k == 'conyard' and ((s.count[fam.yard] or 0) > 1 or (b.type ~= fam.yard and s.yard)) then
-                        if exposed or (s.cash.credits<1500 and localOwn==0 and mem.multiFront)
-                            or (util.between(mem.home, s.rally) >= 28 and util.between(b, mem.home) > 24) then
-                            prio = 128
-                        end
-                    elseif k == 'refinery' and (s.oilEconomy or exposed) then
-                        prio = 132
-                    elseif k == 'radar' or k == 'tech' or k == 'repair' or k == 'economy' then
-                        local dupHome = (b.type == fam.radar and (s.count[fam.radar] or 0) > 1)
-                            or (b.type == fam.tech and (s.count[fam.tech] or 0) > 1)
-                            or (b.type == fam.depot and (s.count[fam.depot] or 0) > 1)
-                        if dupHome or exposed then prio = 130 end
-                    elseif k == 'power' and surplus >= (binfo.power or 0)+50 then
-                        prio = 128
-                    elseif k == 'production' and exposed and (b.health or 100) <= 65 then
-                        prio = 132
-                    elseif k == 'production' and (s.count[b.type] or 0)>1
-                        and s.cash.credits<1200 and localOwn==0
-                        and (not s.captureBase or s.captureBase.id~=b.id) then
-                        prio = 128
-                    end
-                end
-                if prio and (not bestSellPrio or prio > bestSellPrio) then
-                    bestSell, bestSellPrio = a, prio
-                end
-            end
-        end
-        if bestSell then
-            bids[#bids + 1] = { action = bestSell, priority = bestSellPrio }
-        end
-    end
-
-    -- Scorched-earth recovery (b38 endgame autopsy): zero miners + zero
-    -- income + cash below the miner price = permanent death by arithmetic —
-    -- cash sat at exactly 200 for 7000 frames while five buildings rusted.
-    -- A building is worth nothing if the economy is dead; selling one funds
-    -- the miner that restarts everything. Sell order: tech structures first
-    -- (radar/depot/tech — useless without an army), never the construction
-    -- yard, never the refinery while a miner might still dock. Half the
-    -- sale price is the refund; a 1000-cost radar returns 500.
-    do
-        local miners = 0
-        for _, u in ipairs(s.units) do
-            local ui = K.units[u.type]
-            if ui and ui.role == "miner" then miners = miners + 1 end
-        end
-        -- ONE sale per decision burst: the observation is stale until the
-        -- next step, and selling everything at once is exactly what b39 did —
-        -- seven buildings liquidated in 24 frames including the factory and
-        -- refineries, the very production path the miner needed. The goal
-        -- is 1400 for one miner, not a yard sale.
-        local incomeRescue=s.incomeSite and not next(s.engineers)
-            and (s.queued[fam.engineer] or 0)==0 and s.cash.credits<K.units[fam.engineer].cost
-        local minerRescue=miners==0 and (s.count.CAOILD or 0)==0
-            and s.offered[fam.miner] and (s.count[fam.refinery] or 0)>0 and s.cash.credits<1350 and mem.recovering
-        if (incomeRescue or minerRescue) and s.frame-(mem.lastRescueSale or -10000)>=240 then
-            local best, bestRank
-            local surplus = (s.cash.powerOutput or 0) - (s.cash.powerDrain or 0)
-            for _, a in ipairs(api.actions("sell")) do
-                local binfo = K.bldgs[a.type]
-                local rank = 0
-                if binfo then
-                    -- Production path is untouchable: factory makes the
-                    -- miner, refinery docks it, barracks is the only
-                    -- infantry spine, yard rebuilds everything else.
-                    if binfo.kind == "radar" or binfo.kind == "tech" or binfo.kind == "repair" then
-                        rank = 100 + (binfo.cost or 0) / 50  -- radar/depot/tech: pure luxury
-                    elseif binfo.kind == "power" and surplus > 150 then
-                        rank = 40  -- surplus power only; a browned-out base builds nothing
-                    elseif binfo.kind == "defense" and s.homeThreat.rawCount==0 and s.homeThreat.air==0 then
-                        rank = 30
-                    end
-                end
-                if not bestRank or rank > bestRank then best, bestRank = a, rank end
-            end
-            if best and bestRank > 0 then
-                bids[#bids + 1] = { action = best, priority = 119 }
-                s.rescueSale=best
-                util.log(api, "scorched-sell", best.type, "cash", s.cash.credits)
-            end
-        end
-    end
+    -- One weighted sale per observation; re-evaluate power and cash afterward.
+    local sale,salePriority=survival.sale(s,mem,api)
+    if sale then bids[#bids+1]={action=sale,priority=salePriority} end
 
     -- Priority-tiered tactical scheduling:
     -- 1. Urgent units (pending air sorties, recently hit/wounded, threatened
@@ -573,6 +535,7 @@ return function(api)
 
     local function runUnit(u)
         if dense and macroStep then return end
+        if s.airwing and s.airwing.ids[u.id] then return end
         if s.frame < (mem.units[u.id].factoryExitUntil or 0) then return end
         local handled, a, p = lift.intent(u, s)
         if not handled then handled, a, p = gunners.intent(s, u) end
@@ -588,10 +551,10 @@ return function(api)
     -- Pending air strike packages always run together so the full volley launches at once.
     -- Scale total per-step unit budget down on very crowded / no-fog frames
     -- (>45 contacts) so a single decision step never hits the instruction cap.
-    local stepUnitCap = #s.contacts > 50 and 10 or (#s.contacts > 30 and 13 or 16)
+    local stepUnitCap = massive and 2 or #s.contacts > 50 and 10 or (#s.contacts > 30 and 13 or 16)
     local ran = 0
     for _, u in ipairs(sortieUnits) do runUnit(u); ran = ran + 1 end
-    local urgentCap = dense and macroStep and 0 or math.min(#urgent, math.max(4, stepUnitCap - 3))
+    local urgentCap = dense and macroStep and 0 or math.min(#urgent, math.max(massive and 1 or 4, stepUnitCap - 3))
     local urgentOffset = (mem.urgentSlice or 0) % math.max(1, #urgent)
     for i = 1, urgentCap do
         runUnit(urgent[1 + (urgentOffset + i - 1) % #urgent])
@@ -602,6 +565,7 @@ return function(api)
     if nNormal > 0 then
         local cDiv = math.max(1, math.min(18, #combatContacts))
         local maxSlice = math.max(2, math.min(math.max(2, stepUnitCap - ran), math.floor(72 / cDiv)))
+        if massive then maxSlice=math.max(1,stepUnitCap-ran) end
         local slice = math.min(nNormal, maxSlice)
         local offset = (mem.slice or 0) % nNormal
         for i = 1, slice do
@@ -610,12 +574,54 @@ return function(api)
         mem.slice = offset + slice
     end
 
+    if massive and not macroStep then
+        -- Detailed combat scoring rotates, but newly delivered combat units
+        -- must not wait for that rotation to join their formation. This
+        -- cheap pass only starts/unsticks legal movement; live attacks and
+        -- progressing routes keep running, and detailed bids win arbitration.
+        local offset=(mem.formationSlice or 0)%math.max(1,#s.units)
+        local sent=0
+        for index=1,#s.units do
+            local at=1+(offset+index-1)%#s.units
+            local u=s.units[at]
+            local info,h=K.units[u.type],mem.units[u.id]
+            if info and (info.role=='brawler' or info.role=='artillery' or info.role=='aa')
+                and not s.engineers[u.id] and not s.medics[u.id] and u.id~=liftCar and u.id~=s.gunCar
+                and s.frame-h.sent>=96 and s.frame-(h.hit or -10000)>=96
+                and s.frame>=(h.factoryExitUntil or 0) and not (h.target and s.enemy[h.target])
+                and (not h.dst or util.between(u,h.dst)<=2 or s.frame-h.moved>480) then
+                local group=unitSquad[u.id]
+                local goal=group and group.stance=='defense' and group.squad.anchor
+                    or plan.committed and plan.goal or plan.stage
+                if goal then
+                    local distance=util.between(u,goal)
+                    local best,gain
+                    for _,a in ipairs(s.orders[u.id] or {}) do
+                        if a.kind=='move' or a.kind=='attack_move' then
+                            local g=distance-util.between(a,goal)
+                            if g>2 and (not gain or g>gain) then best,gain=a,g end
+                        end
+                    end
+                    if best then
+                        bids[#bids+1]={action=best,priority=37}
+                        sent=sent+1;mem.formationSlice=at
+                        if sent>=8 then break end
+                    end
+                end
+            end
+        end
+    end
+
     -- Keep harvesters busy: low-priority fallback. Re-issuing harvest mid-trip
     -- resets the miner's job (observed: miners oscillating in place, zero
     -- income, production stalls for minutes). Only interrupt our own rescue
     -- approach to hand off to a legal harvest offer.
     local oreMoves = {}
-    for _, u in ipairs(s.units) do
+    local minerChecks,minerLimit=0,massive and macroStep and 0 or dense and 2 or 4
+    local minerOffset=(mem.minerSlice or 0)%math.max(1,#s.units)
+    for index=1,#s.units do
+        local at=1+(minerOffset+index-1)%#s.units
+        local u=s.units[at]
         local h = mem.units[u.id]
         local idle, age = s.frame-h.moved, s.frame-h.sent
         local approaching = h.oreStep and age <= 480
@@ -628,6 +634,11 @@ return function(api)
         local cashoutRun = mem.cashout and mem.cashout[u.id] and s.frame - mem.cashout[u.id].sent < 560
         local recentlyHit = h.hit and s.frame - h.hit < 48 and idle >= 32 and age >= 48
         if s.frame >= (h.factoryExitUntil or 0) and not cashoutRun and (hasHarvest or canApproach) and (((h.moved == h.born or idle >= 64) and age >= 112) or recentlyHit or (approaching and h.moved > h.sent)) then
+            -- Existing mining orders persist. Rotate expensive idle-route
+            -- searches so many stranded miners cannot exhaust one decision.
+            if minerChecks>=minerLimit then break end
+            minerChecks=minerChecks+1
+            mem.minerSlice=at
             local best,cost,key
             local fbBest,fbCost,fbKey
             local orders = s.orders[u.id] or {}
@@ -653,12 +664,21 @@ return function(api)
                 -- YR samples harvest at just a few offsets. A stationary miner
                 -- outside that radius needs an offered move before it can mine.
                 local goal
-                for k,p in pairs(mem.oreMap) do
-                    local d = util.between(u,p) - (p.gems and 8 or 0)
+                -- Share the planner's observed ore patches. Scanning every
+                -- resource cell again for every stranded miner made large
+                -- ore fields exceed the per-decision instruction budget.
+                local patches=mem.ore or {}
+                local offset=(h.oreSlice or 0)%math.max(1,#patches)
+                local checks=math.min(massive and 4 or 12,#patches)
+                for index=1,checks do
+                    local p=patches[1+(offset+index-1)%#patches]
+                    local k=p.key
+                    local d = util.between(u,p) - ((p.gems or 0)>0 and 8 or 0)
                     if (not goal or d < cost or d == cost and k < key) and not macro.exposedOre(s,u,p) then
                         goal,cost,key = p,d,k
                     end
                 end
+                h.oreSlice=offset+checks
                 if goal then
                     local limit = util.between(u,goal)-0.5
                     cost = nil
@@ -711,8 +731,10 @@ return function(api)
             laneKey = "lane:" .. (a.category or a.kind)
         end
         local blocked = key and usedUnits[key] or laneKey and usedLanes[laneKey]
+        if a.kind=='sell' and usedLanes.sale then blocked=true end
         if not blocked then
             out[#out + 1] = a
+            if a.kind=="sell" then usedLanes.sale=true end
             if key then usedUnits[key] = true end
             if laneKey then usedLanes[laneKey] = true end
             if #out >= cap then break end
@@ -721,6 +743,7 @@ return function(api)
 
     -- record + bookkeeping
     for _, a in ipairs(out) do
+        if a.kind=='primary_factory' then mem.primaryFactory=a.unit end
         if a==s.rescueSale then mem.lastRescueSale=s.frame end
         -- Only an approach that won arbitration permits immediate handoff to harvest.
         if a.unit then

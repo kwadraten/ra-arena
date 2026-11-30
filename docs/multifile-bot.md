@@ -148,7 +148,7 @@ return { "a12_3", "a12_7", "a12_9" }   -- 一步多条指令
 ```json
 {
   "bots": {
-    "iron":   "bots/iron.lua",
+    "iron":   "bots/iron",
     "mybot":  { "kind": "lua", "path": "bots/my-bot", "entry": "main.lua" },
     "spar":   { "kind": "exe", "path": "sparring/iron.exe", "hidden": true }
   },
@@ -156,17 +156,7 @@ return { "a12_3", "a12_7", "a12_9" }   -- 一步多条指令
 }
 ```
 
-- 字符串写法即单文件 bot，与现在完全兼容。
-- `kind: "lua"` 指向目录（或单个文件，文件写法不填 `entry`）。相对路径以配置文件所在目录为基准。
+- 评测平台仅接受目录式 Lua bot（单文件 `.lua` bot 已禁用）。
+- `kind: "lua"` 或字符串路径均须指向 bot 目录。相对路径以配置文件所在目录为基准。
 - `kind: "exe"` 只用于受信任的可执行 bot（包括 `seal` 生成的 bot），需要 `trustedBots: true` 或 `--allow-exe-bots`，见[进程协议](bot-protocol.md)。
 - `hidden: true` 让 Lua bot 不被复制到比赛输出，且仅报告错误类别。`exe` 始终按隐藏处理。
-
-## 打包给仅支持单文件的平台
-
-按本规范组织目录开发。对于旧版 Arena 或仅接受单个 `.lua` 的平台，可将目录合并成单文件：
-
-```powershell
-dotnet run --project dotnet/Arena -c Release -- pack --bot my-bot --out my-bot.lua
-```
-
-可选 `--entry` 覆盖入口。打包把每个模块包成函数，并提供与本规范相同的内存解析、缓存和循环检查。打包后仍受单文件 **128 KiB** 上限约束；`require` 包装器本身会用掉少量 Lua 指令，所有模块的语法也会在单文件编译时检查。`pack` 输出明文源码，不是保密工具。

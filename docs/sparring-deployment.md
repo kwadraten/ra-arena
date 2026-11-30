@@ -9,7 +9,7 @@
 ```powershell
 # Windows x64：在已安装 MSVC C++ 工具和 Windows SDK 的开发人员终端中运行。
 dotnet publish dotnet/SealedBot -c Release -r win-x64 -p:PublishAot=true -o runtime/sealed-stubs/win-x64
-dotnet run --project dotnet/Arena -c Release -- seal --bot bots/iron.lua --out runtime/iron.exe --name iron --version 1.0
+dotnet run --project dotnet/Arena -c Release -- seal --bot bots/iron --out runtime/iron.exe --name iron --version 1.0
 dotnet run --project dotnet/Arena -c Release -- self-test
 ```
 
@@ -19,7 +19,7 @@ dotnet publish dotnet/SealedBot -c Release -r linux-x64 -p:PublishAot=true -o ru
 dotnet run --project dotnet/Arena -c Release -- seal --bot /root/arena-private/iron --out /root/arena-private/iron-sealed
 ```
 
-`--bot` 可填单个 `.lua` 或[多文件目录](multifile-bot.md)，`--entry` 可覆盖目录入口，`--name` / `--version` 可覆盖元数据。`--out` 必须是新文件。默认从 `runtime/sealed-stubs/<RID>` 选当前系统 stub；可用 `--stub FILE` 指定预构建的其他平台 stub。封装本身只需已构建的 Arena 和 stub，不需要编译器或 .NET SDK；Native AOT 产物执行时也不需要 .NET runtime 安装。
+`--bot` 填写[多文件目录](multifile-bot.md)，`--entry` 可覆盖目录入口，`--name` / `--version` 可覆盖元数据。`--out` 必须是新文件。默认从 `runtime/sealed-stubs/<RID>` 选当前系统 stub；可用 `--stub FILE` 指定预构建的其他平台 stub。封装本身只需已构建的 Arena 和 stub，不需要编译器或 .NET SDK；Native AOT 产物执行时也不需要 .NET runtime 安装。
 
 `seal` 将 Brotli 压缩的 Lua 快照用 AES-256-GCM 加密，每个产物随机生成密钥与 nonce。密钥和密文一同写入 stub 的固定大小资源槽位，进程启动后从已映射资源读入内存，不需要重新打开自身可执行文件，也不把明文写入磁盘。拥有文件的人也拥有密钥，所以这不是秘密存储、代码签名或来源认证。需要签名时在封装后签，不能把已签名程序当作 stub。始终使用可信的 stub，并与当前 Arena 版本一起重新构建分发。
 
