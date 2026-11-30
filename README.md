@@ -4,9 +4,9 @@ RA Arena 默认使用基于 VERA20K 的无头裁判，另有原版 YR 1.001 + Cn
 
 ## 快速开始：VERA 无头评测与观战
 
-当前入口是 .NET 8 平台，内嵌 [Lua-CSharp](https://github.com/nuskey8/Lua-CSharp)（NuGet `LuaCSharp` 0.5.8）。Lua bot 在独立工作进程中运行，按需查询本席的冻结观测；`bots/rush.lua` 和 `bots/cohesion.lua` 无需编译，也不用解析 JSON。外置可执行 bot 则通过进程协议接收同样受视野限制的观测。
+当前入口是 .NET 8 平台，Lua bot 运行在独立的沙箱工作进程中（默认自动选择 Rust `ra-arena-lua-worker`），按需查询本席的冻结观测；目录式 bot（如 `bots/rush`、`bots/cohesion`、`bots/iron`）无需编译，也不用解析 JSON。外置可执行 bot 则通过进程协议接收同样受视野限制的观测。
 
-基准阵容是外置规则 bot [Iron](bots/iron.lua)（无经济作弊）对引擎内置冷酷（Hard）AI（有原生经济补贴）；见[遭遇战配置](examples/iron-vs-brutal.json)和 [Lua 文档](docs/lua.md#对抗内置冷酷-ai)。原有双外置 bot 示例仍可运行。
+基准阵容是外置规则 bot [Iron](bots/iron)（无经济作弊）对引擎内置 AI（支持 `native-easy`、`native-medium`/`native-normal`、`native-brutal` 全难度，以及多席混战/组队）；见[遭遇战配置](examples/iron-vs-brutal.json)和 [Lua 文档](docs/lua.md#对抗内置冷酷-ai)。原有双外置 bot 与多席陪练示例仍可运行。
 
 准备自备的正版《尤里的复仇》素材、.NET 8 和仓库锁定的 Rust 1.98.0。VERA 使用一个无头进程模拟两席，不需要局域网、窗口或 GPU。游戏目录按 `--game DIR` > `RA_ARENA_GAME_DIR` > `RA2_DIR` > `arena.local.json` 的 `gameDir` 查找；参见 [`arena.local.example.json`](arena.local.example.json)。项目不分发零售素材。
 
@@ -34,12 +34,21 @@ dotnet run --project dotnet/Arena -c Release -- run --mode spectate --config exa
 
 ## 多文件 bot 与封装陪练
 
-`bots` 配置可写单个 `.lua` 路径，或 `{ "kind": "lua", "path": "bots/team" }`。目录默认入口为 `main.lua`，使用受限 `require` 从内存加载模块；详见[多文件规范](docs/multifile-bot.md)。`RaArena pack --bot DIR --out FILE.lua` 为旧版生成明文单文件。
+`bots` 配置使用目录式 Lua bot：`{ "kind": "lua", "path": "bots/team" }`（单文件 bot 已禁用）。目录默认入口为 `main.lua`，使用受限 `require` 从内存加载模块；详见[多文件规范](docs/multifile-bot.md)。
 
 `RaArena seal --bot FILE_OR_DIR --out FILE` 可用预构建 stub 封装 Lua 陪练。封装程序与其他实现 [Bot 进程协议](docs/bot-protocol.md) 的可执行程序一样，配置为 `kind: "exe"`。**只执行可信程序**：必须设置 `trustedBots: true` 或传 `--allow-exe-bots`，Arena 不提供原生沙箱。可执行 bot 和 `hidden: true` 的 Lua bot 不复制源码到输出，错误只报告类别。构建、封装与 Linux 执行权限见[陪练部署指南](docs/sparring-deployment.md)。
 
 ## CnCNet 兼容后端（Windows）
 
-使用 `--engine cncnet`。Lua 对战通过本机 `127.0.0.1` 运行两席；也支持原版冷酷 AI 遭遇战。`spectate` 显示只读 P1 窗口，`headless` 使用隐藏桌面。`--runtime`、`--bridge` 仅适用于这个后端。安装说明见 [Lua 文档](docs/lua.md#cncnet-兼容后端windows)与[原生桥构建](native/README.md)。该后端使用公开 Spawner，不运行鸿图客户端或连接对战服务。相关历史见[联机调查](docs/hongtu.md)。
+使用 `--engine cncnet`。Lua 对战通过本机 `127.0.0.1` 运行两席；也支持原版冷酷 AI 遭遇战。`spectate` 显示只读 P1 窗口，`headless` 使用隐藏桌面。`--runtime`、`--bridge` 仅适用于这个后端。安装说明见 [Lua 文档](docs/lua.md#cncnet-兼容后端windows)与[原生桥构建](native/README.md)。该后端使用公开 Spawner，不连接外部对战服务。
 
 在独立的 CnCNet 客户端副本或 staged runtime 中，`RaArena online` 可把 Lua bot 接到本地单座位，用于遭遇战和经同意的私人实验。部署、恢复、拒绝规则及实测见 [CnCNet 单座位模式](docs/cncnet-online.md)。
+
+## 标准化评测与自测（7 人混战 Elo 天梯）
+
+本项目提供基于真实游戏 AI 开发的标准化 LLM/Agent 评测规范，采用《每人一小块地》（无矿柱 `plot` 与有矿柱 `YiKuaiDiOre.yrm`）**7 人混战**赛制，以 **50% 两两混合 Elo + 50% Bradley–Terry 模型**计算天梯分数：
+
+- **评测规范与自测指南**：[docs/evaluation.md](docs/evaluation.md)
+- **Lua AI 开发 API 手册**：[docs/bot-api.md](docs/bot-api.md)
+- **控制变量标准化提示词**：[examples/ladder/AGENT_PROMPT.md](examples/ladder/AGENT_PROMPT.md)
+- **7 人混战自测配置**：[无矿柱模板](examples/ladder/sparring-plot-7p.json)、[有矿柱模板](examples/ladder/sparring-plot-ore-7p.json)（内置 `native-easy`/`medium`/`brutal` 与封装版 `iron` 陪练）

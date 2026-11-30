@@ -1,0 +1,32 @@
+{
+  "rules": "full",
+  "map": "plot",
+  "fogOfWar": false,
+  "bots": {
+    "iron":      { "kind": "lua", "path": "../bots/iron" },
+    "sealife":   { "kind": "lua", "path": "../bots/sealife" },
+    "demotruck": { "kind": "lua", "path": "../bots/demotruck" },
+    "airturtle": { "kind": "lua", "path": "../bots/airturtle" },
+    "kirov":     { "kind": "lua", "path": "../bots/kirov" },
+    "engirush":  { "kind": "lua", "path": "../bots/engirush" }
+  },
+  "lineup": [
+    { "bot": "iron",          "side": 2, "waypoint": 0 },
+    { "bot": "sealife",       "side": 0, "waypoint": 1 },
+    { "bot": "demotruck",     "side": 7, "waypoint": 2 },
+    { "bot": "airturtle",     "side": 1, "waypoint": 3 },
+    { "bot": "kirov",         "side": 8, "waypoint": 4 },
+    { "bot": "engirush",      "side": 4, "waypoint": 5 },
+    { "bot": "native-medium", "side": 3, "waypoint": 6 },
+    { "bot": "native-brutal", "side": 6, "waypoint": 7 }
+  ],
+  "unitCount": 0,
+  "startingCredits": 10000,
+  "superweapons": false,
+  "seed": 498121141,
+  "scenarioSeed": 498121141,
+  "repeats": 1,
+  "intervalFrames": 16,
+  "botMs": 600,
+  "maxGameMinutes": 35
+}
