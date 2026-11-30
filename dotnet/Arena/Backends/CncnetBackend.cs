@@ -33,7 +33,7 @@ internal sealed class CncnetBackend(string mode, string runtime, string bridge, 
         if (Assets.IsWithin(runtime, output) || Directory.Exists(output))
             throw new ArgumentException("--out must be a new directory outside the staged game runtime");
         if (!File.Exists(bridge) || !Path.GetFileName(bridge).Equals("ArenaBridge.dll", StringComparison.OrdinalIgnoreCase))
-            throw new ArgumentException("Build ArenaBridge.dll first (native/build.cmd)");
+            throw new ArgumentException("Build ArenaBridge.dll first (engines/cncnet/build.cmd)");
         manifest["runtimeSha256"] = Assets.RuntimeHash(runtime);
         if (mapReader is null)
         {

@@ -4,7 +4,7 @@
 
 ## 安装和运行
 
-1. 准备独立的 YR CnCNet 客户端副本，或用 `RaArena stage` 创建独立的零售测试运行时。关闭这个副本中的客户端和游戏进程。在 RA Arena 项目根目录用 `native\build.cmd Release` 构建带单席门控的 `ArenaBridge.dll`。
+1. 准备独立的 YR CnCNet 客户端副本，或用 `RaArena stage` 创建独立的零售测试运行时。关闭这个副本中的客户端和游戏进程。在 RA Arena 项目根目录用 `engines\cncnet\build.cmd Release` 构建带单席门控的 `ArenaBridge.dll`。
 2. 在该副本安装 profile，然后启动控制器等候对局。`--bot` 支持 `.lua`、Lua 目录、Lua bot 配置对象或独立 JSON 配置文件。`--out` 是游戏目录之外的新目录。
 
    ```powershell

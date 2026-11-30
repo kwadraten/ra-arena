@@ -91,7 +91,7 @@ dotnet run --project dotnet/Arena -c Release -- run --mode spectate --config exa
 
 ### 对抗内置冷酷 AI
 
-使用 [Iron](../bots/iron.lua) 和 [VERA 冷酷遭遇战配置](../examples/iron-vs-brutal.json)；原版 YR 用 [CnCNet 配置](../examples/lua-brutal.json)。设置 `nativeAiSide` 时，`rules` 必须为 `full`，`bots` 只填一个外置参赛 bot：单文件 Lua、多文件 Lua 或可信的可执行 bot（包括封装 bot）均可，见[参赛配置](#参赛配置多文件与封装)。`side` 为该 bot 的国家索引，`nativeAiSide` 为引擎内置冷酷 AI 的国家索引。`repeats` 大于 1 时交替换出生点。外置 bot 始终是 P1，内置 AI 始终是 P2（记分名 `native-brutal`），不为 P2 启动 bot 进程。只有至少一场经验证的 P1 胜利，遭遇战命令才返回 `0`，否则返回 `2`。
+使用 [Iron](../bots/iron/) 和 [VERA 冷酷遭遇战配置](../examples/iron-vs-brutal.json)；原版 YR 用 [CnCNet 配置](../examples/lua-brutal.json)。设置 `nativeAiSide` 时，`rules` 必须为 `full`，`bots` 只填一个外置参赛 bot：多文件目录 Lua 或可信的可执行 bot（包括封装 bot）均可，见[参赛配置](#参赛配置多文件与封装)。`side` 为该 bot 的国家索引，`nativeAiSide` 为引擎内置冷酷 AI 的国家索引。`repeats` 大于 1 时交替换出生点。外置 bot 始终是 P1，内置 AI 始终是 P2（记分名 `native-brutal`），不为 P2 启动 bot 进程。只有至少一场经验证的 P1 胜利，遭遇战命令才返回 `0`，否则返回 `2`。
 
 ```powershell
 dotnet run --project dotnet/Arena -c Release -- run --engine vera --config examples/iron-vs-brutal.json --out runs/iron-vs-vera-brutal
@@ -113,7 +113,7 @@ Iron 使用法国开局快攻：单矿、电厂、兵营、战车工厂，不等
 旧法国巨炮方案保存在 [`iron-cannon.lua`](../bots/iron-cannon.lua)，不作为快攻版的成绩。带维修车的快攻已有原生登车和维修记录（`runs/iron-france-combined`），但该场超时，尚无冷酷胜局。
 
 ```powershell
-cmd /d /c native\build.cmd
+cmd /d /c engines\cncnet\build.cmd
 dotnet run --project dotnet/Arena -c Release -- run --engine cncnet --mode headless --config examples/lua-brutal.json --map runtime/little-piece-of-dune.map --round 1 --out runs/iron-vs-brutal
 ```
 
@@ -143,7 +143,7 @@ dotnet run --project dotnet/Arena -c Release -- upstream --out runtime/upstream
 dotnet run --project dotnet/Arena -c Release -- stage --out runtime/yr
 [IO.File]::Copy((Join-Path $env:RA_ARENA_GAME_DIR 'mp.dat'), "$PWD\runtime\reference-map.dat", $false)
 dotnet run --project dotnet/Arena -c Release -- duel-map --out runtime/native-duel.dat
-cmd /d /c native\build.cmd
+cmd /d /c engines\cncnet\build.cmd
 ```
 
 引擎桥是原生 YR 适配器，不是 bot SDK；编写 Lua bot 不需要 Visual Studio C++ 工具，也无需自己重建游戏桥。
@@ -259,7 +259,7 @@ Bot 可以在自己的 Lua 闭包里保存上一帧观测。黑幕、迷雾、�
 ```json
 {
   "bots": {
-    "rush": "bots/rush.lua",
+    "rush": "bots/rush",
     "team": { "kind": "lua", "path": "bots/team", "entry": "main.lua" },
     "sparring": { "kind": "exe", "path": "sparring/iron.exe" }
   },
@@ -267,11 +267,11 @@ Bot 可以在自己的 Lua 闭包里保存上一帧观测。黑幕、迷雾、�
 }
 ```
 
-- 字符串仍表示单个 `.lua`。目录 bot 可以用 `require("lib.util")` 加载启动时读入内存的同目录模块，也可以提供 `bot.json`。完整规则及旧版单文件 `pack` 工具见[多文件 Lua bot 规范](multifile-bot.md)。
-- `kind: "exe"` 包括独立实现 [Bot 进程协议](bot-protocol.md) 的程序，及 `RaArena seal --bot FILE_OR_DIR --out FILE` 封装的 Lua bot。Arena 不为原生程序提供 Lua 沙箱，**只执行可信二进制**。需要可信配置的 `trustedBots: true` 或 `run --allow-exe-bots`。构建 stub、封装与权限配置见[陪练部署指南](sparring-deployment.md)。
+- 仅支持目录式 Lua bot（单文件 `.lua` bot 已禁用）。目录 bot 可以用 `require("lib.util")` 加载启动时读入内存的同目录模块，也可以提供 `bot.json`。完整规则见[多文件 Lua bot 规范](multifile-bot.md)。
+- `kind: "exe"` 包括独立实现 [Bot 进程协议](bot-protocol.md) 的程序，及 `RaArena seal --bot DIR --out FILE` 封装的 Lua bot。Arena 不为原生程序提供 Lua 沙箱，**只执行可信二进制**。需要可信配置的 `trustedBots: true` 或 `run --allow-exe-bots`。构建 stub、封装与权限配置见[陪练部署指南](sparring-deployment.md)。
 - 默认保存公开 Lua 的源码快照到输出的 `bots/`。对象写法的 `"hidden": true` 禁止复制源码并将弃权诊断简化为类别；`exe` 默认如此，不能关闭。manifest 不记录 bot 路径或参数，只记录名字、类型、版本（若提供）及内容哈希。Worker 的 Lua 快照通过 stdin 传递，不在工作进程命令行中。隐藏不改变原始源码的读取权限。
 
-`scenarioSeed` 可选，用于固定引擎初始种子；不填则由赛事种子派生，同一组换边赛仍共用一枚种子。参见[完整对局配置](../examples/lua-full.json)、[经济 bot](../bots/economy.lua)、[压制 bot](../bots/pressure.lua)。
+`scenarioSeed` 可选，用于固定引擎初始种子；不填则由赛事种子派生，同一组换边赛仍共用一枚种子。参见[完整对局配置](../examples/lua-full.json)、[经济 bot](../bots/economy/)、[压制 bot](../bots/pressure/)。
 
 ## CnCNet 实机验收
 
@@ -286,7 +286,7 @@ dotnet run --project dotnet/Arena -c Release --no-build -- run --engine cncnet -
 - 近距对局验证了敌军别名查询与直接攻击；`contact` 通过原生 YR 获胜。没有视野证明的敌军及其攻击候选会被裁掉，别名刷新与拒绝旧动作由 `self-test` 覆盖。
 - 生产探针在复制的沿海测试图验证六条队列：部署 `AMCV`，落地电厂、矿场、兵营、战车工厂、机场、船厂和机枪碉堡，实际生成 `E1`、`MTNK`、`ORCA`、`DEST`。测试图只为缩短验收调了建设时间、基地视野和船厂落点，正常对局不加载这些调整。
 - 已在另一次原生对局验证暂停、恢复、取消及 P1 的只读原生观战窗口。生产探针对战空闲脚本，未产生胜负时退出码为 2；看 `results.jsonl` 的 `seenBuildingTypes`、`seenUnitTypes` 确认实际产物，`ordersByKind` 只统计已提交命令。
-- 特殊动作探针确认 `force_attack` 对地通过原生点击、工程师成功占领中立油井、间谍伪装指令通过原生点击，以及间谍抵达敌方建筑并走原生渗透。反漏洞规则的独立单测可用 `cmd /d /c native\tests\run.cmd` 运行。
+- 特殊动作探针确认 `force_attack` 对地通过原生点击、工程师成功占领中立油井、间谍伪装指令通过原生点击，以及间谍抵达敌方建筑并走原生渗透。反漏洞规则的独立单测可用 `cmd /d /c engines\cncnet\tests\run.cmd` 运行。
 
 ## VERA 实机验收
 

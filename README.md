@@ -36,11 +36,11 @@ dotnet run --project dotnet/Arena -c Release -- run --mode spectate --config exa
 
 `bots` 配置使用目录式 Lua bot：`{ "kind": "lua", "path": "bots/team" }`（单文件 bot 已禁用）。目录默认入口为 `main.lua`，使用受限 `require` 从内存加载模块；详见[多文件规范](docs/multifile-bot.md)。
 
-`RaArena seal --bot FILE_OR_DIR --out FILE` 可用预构建 stub 封装 Lua 陪练。封装程序与其他实现 [Bot 进程协议](docs/bot-protocol.md) 的可执行程序一样，配置为 `kind: "exe"`。**只执行可信程序**：必须设置 `trustedBots: true` 或传 `--allow-exe-bots`，Arena 不提供原生沙箱。可执行 bot 和 `hidden: true` 的 Lua bot 不复制源码到输出，错误只报告类别。构建、封装与 Linux 执行权限见[陪练部署指南](docs/sparring-deployment.md)。
+`RaArena seal --bot DIR --out FILE` 可用预构建 stub 封装 Lua 陪练。封装程序与其他实现 [Bot 进程协议](docs/bot-protocol.md) 的可执行程序一样，配置为 `kind: "exe"`。**只执行可信程序**：必须设置 `trustedBots: true` 或传 `--allow-exe-bots`，Arena 不提供原生沙箱。可执行 bot 和 `hidden: true` 的 Lua bot 不复制源码到输出，错误只报告类别。构建、封装与 Linux 执行权限见[陪练部署指南](docs/sparring-deployment.md)。
 
 ## CnCNet 兼容后端（Windows）
 
-使用 `--engine cncnet`。Lua 对战通过本机 `127.0.0.1` 运行两席；也支持原版冷酷 AI 遭遇战。`spectate` 显示只读 P1 窗口，`headless` 使用隐藏桌面。`--runtime`、`--bridge` 仅适用于这个后端。安装说明见 [Lua 文档](docs/lua.md#cncnet-兼容后端windows)与[原生桥构建](native/README.md)。该后端使用公开 Spawner，不连接外部对战服务。
+使用 `--engine cncnet`。Lua 对战通过本机 `127.0.0.1` 运行两席；也支持原版冷酷 AI 遭遇战。`spectate` 显示只读 P1 窗口，`headless` 使用隐藏桌面。`--runtime`、`--bridge` 仅适用于这个后端。安装说明见 [Lua 文档](docs/lua.md#cncnet-兼容后端windows)与[原生桥构建](engines/cncnet/README.md)。该后端使用公开 Spawner，不连接外部对战服务。
 
 在独立的 CnCNet 客户端副本或 staged runtime 中，`RaArena online` 可把 Lua bot 接到本地单座位，用于遭遇战和经同意的私人实验。部署、恢复、拒绝规则及实测见 [CnCNet 单座位模式](docs/cncnet-online.md)。
 

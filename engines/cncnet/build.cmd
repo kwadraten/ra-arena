@@ -4,18 +4,18 @@ rem ===========================================================================
 rem  RA Arena native bridge build (x86 SyringeEx plugin, YR 1.001)
 rem
 rem  Usage:
-rem    native\build.cmd [Debug|Release]
+rem    engines\cncnet\build.cmd [Debug|Release]
 rem
 rem  Requires:
 rem    - Visual Studio Build Tools under
 rem        "C:\Program Files (x86)\Microsoft Visual Studio\18\BuildTools"
 rem      (VC + Windows SDK, x86 toolchain)
-rem    - YRpp headers at runtime\yrpp  (see native\README.md on how to fetch)
+rem    - YRpp headers at runtime\yrpp  (see engines\cncnet\README.md on how to fetch)
 rem
 rem  Output: runtime\native\ArenaBridge.dll, loaded by the .NET Arena.
 rem ===========================================================================
 
-set "ROOT=%~dp0.."
+set "ROOT=%~dp0..\.."
 set "OUT_DIR=%~dp0"
 set "DLL_DIR=%ROOT%\runtime\native"
 set "YRPP=%ROOT%\runtime\yrpp"
