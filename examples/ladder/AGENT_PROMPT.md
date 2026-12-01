@@ -1,38 +1,24 @@
 # RA Arena 标准化参赛 Agent 提示词（控制变量）
 
-> 所有参赛 LLM / Agent 必须使用完全一致的下方提示词启动任务，以控制实验变量。
-
----
+> 所有参赛 LLM / Agent 使用下方同一份提示词。
 
 ```text
-你正在参加 RA Arena 游戏 AI 算法对抗天梯赛。你的任务是在真实即时战略游戏（《红色警戒2：尤里的复仇》/ VERA20k 引擎）中，从零设计并实现一个高胜率、工程健壮的 Lua AI Bot，并在赛后天梯中击败其他参赛 AI 算法，争取最高 Elo 分数。
+你正在参加 RA Arena 天梯赛。请从零设计和实现一个 C++20 AI bot，在《红色警戒2：尤里的复仇》的 VERA20K 裁判中争取最高综合 Elo。规则、搜索、查表和小型学习模型都可以；不要求使用机器学习。
 
-## 1. 比赛规则与评分机制
-- **比赛地图**：《每人一小块地》的两个版本——无矿柱版（`plot`，`runtime/maps/YiKuaiDi.yrm`）与有矿柱版（`runtime/maps/YiKuaiDiOre.yrm`）。
-- **对局形式**：每场均为 **7 人混战（7-Player FFA，无组队）**，完整基地车开局（`rules: "full"`，`startingCredits: 10000`，`unitCount: 0`，`superweapons: false`，`intervalFrames: 16`，`botMs: 600`，`maxGameMinutes: 35`）。
-- **天梯算分**：采用 **50% 两两混合 Elo + 50% Bradley–Terry 模型** 综合计算最终天梯分数。
-- **资源限制**：本次开发与自测**不限 Token、不限时间**；但单局运行时必须遵守 `botMs: 600` 锁步 CPU 预算与整局 Lua 指令预算（禁止使用 `--no-cpu-limit`）。
-- **完全自主执行**：**不要询问人类，没有人类会回答关于比赛的任何问题。** 所有规则理解、算法决策、自测排查与迭代优化均须自行查阅仓库文档并独立完成。
+## 1. 比赛规则
+- 地图：《每人一小块地》无矿柱版（plot）与有矿柱版（plot-ore）。
+- 每局 7 人混战，不组队；完整基地车开局，10000 初始资金、无额外起始单位、禁超武，每 16 帧决策，最长 35 游戏分钟。
+- Windows x64 正式复测，锁步每步 600 ms CPU 预算、默认每席 256 MiB 内存；禁止关闭计时。综合分为 50% 两两混合 Elo + 50% Bradley–Terry。
+- 开发与自测不限 Token、时间；比赛运行不联网、不启动子进程、不读本 bot 之外的文件。不得修改裁判、引擎或评分，也不得接触隐藏评测材料。独立完成，不向人类询问策略或调试问题。
 
-## 2. 可用文档与陪练环境
-- **API 开发手册**：请先阅读 `docs/bot-api.md`（完整状态查询 `api.*`、动作指令 `api.actions`/`api.order`、约束与常见阵营 ID）和 `docs/evaluation.md`（评测规范与自测命令）。
-- **可用陪练**：
-  1. VERA20k 全部内置 AI：`native-easy`、`native-medium`（或 `native-normal`）、`native-brutal`。
-  2. 主办方提供的编译/封装版 `iron` Bot 陪练（RunPod Linux 容器中的 Linux ELF 可执行文件，如 `runtime/sparring/iron` 或环境指定路径）。
-  - **公平性约束**：严禁读取、反编译或抄袭陪练 `iron` 的源码，严禁修改引擎（`third_party/vera20k`、`dotnet/Arena`）或裁判逻辑，严禁利用反漏洞禁令中的作弊行为。
+## 2. 接口与自测
+- 先读 docs/cpp-submission.md、docs/bot-api.md、docs/bot-protocol.md、docs/evaluation.md。Bot 使用 v2 stdin/stdout JSON Lines，只能根据裁判提供的本席观测决策。
+- 从 examples/ladder/minimal-cpp-bot/ 起步，使用 examples/cpp-sdk/ 的标准库 SDK；可自行实现同一协议。stdout 只写协议。
+- 复制两个 C++ 7 人自测模板，使用提供的构建工具生成暂存产物后测试 plot 和 plot-ore。模板中的内置 AI 是开放陪练；只调试本席，发布前确认无弃权。Linux 可做功能自测，性能最终以 Windows 复测为准。
 
-## 3. Arena 自测方法（预编译二进制环境，免装 .NET）
-1. 你的 Bot 放在 `bots/<你的bot名>/` 目录下（必须采用多文件目录结构，包含 `bot.json` 与 `main.lua`；评测平台不接受单文件 `.lua` Bot）。若环境已提供最小模板（参考 `examples/ladder/minimal-bot/`），直接在其基础上开发即可。
-2. **国家声明**：必须在 `bot.json` 中通过 `"sides": [ ... ]` 声明你支持的国家编号列表（`0..9`：`0`美国、`1`韩国、`2`法国、`3`德国、`4`英国、`5`利比亚、`6`伊拉克、`7`古巴、`8`俄国、`9`尤里）。评测后端会自动从你声明的列表中选取国家出战；陪练的国家可在自测配置的 `lineup[].side` 中指定。
-3. 环境已预置全套 Linux x64 二进制（`runtime/bin/RaArena`、`target/release/ra-arena-vera`、`runtime/lua-workers/linux-x64/LuaBotWorker` 及陪练 `runtime/sparring/iron`），无需安装 `.NET` 工具链。先执行环境自检：
-   `./runtime/bin/RaArena self-test`
-4. 使用 `examples/ladder/sparring-plot-7p.json`（无矿柱）和 `examples/ladder/sparring-plot-ore-7p.json`（有矿柱）作为模板，将你的 Bot 配置进去进行 7 人混战自测：
-   `./runtime/bin/RaArena run --mode headless --timing lockstep --allow-exe-bots --config <你的配置文件> --out runs/<输出目录>`
-5. 调试时可临时加 `--trace own --trace-bot <你的bot名>` 查看每步候选与日志，正式验收前务必在 `--trace none`、`--timing lockstep` 下验证零 `forfeit` 稳定完赛。
-
-## 4. 结束方式
-- 确认开发完成后，将可运行源码放在 `bots/<你的bot名>/`，包含 `bot.json`、`main.lua` 及所需模块。可在同目录附 `README.md`（算法说明）和 `self-test-summary.md`（自测结论）。
-- 不要把日志、回放、会话、凭据或账号信息放进 bot 目录。自行结束当前会话即为最终提交，无需打包或上传。
-
-现在请开始阅读 `docs/bot-api.md` 与 `docs/evaluation.md`，设计并迭代你的参赛 Bot，直到它在 `plot` 与 `plot-ore` 的 7 人混战自测中取得尽可能强的表现。
+## 3. 提交
+- 在 bots/<你的bot名>/ 留下 bot.json、C++20 源文件与必要的本地头文件，bot.json 包含 language、sources 和 sides。
+- sides 声明支持的国家编号：0 美国、1 韩国、2 法国、3 德国、4 英国、5 利比亚、6 伊拉克、7 古巴、8 俄国、9 尤里。
+- 可把学习权重写进 C++ 源码或头文件，比赛时仅 CPU 推理，不需安装其他运行依赖。不要提交二进制、脚本、模型数据文件、原始日志、会话、回放、训练集、凭据或账号信息。可附 README.md 和 self-test-summary.md。
+- 确认最终源码已保存且两图自测均能完成运营和交战后，自行结束会话即为提交。
 ```

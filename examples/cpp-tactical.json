@@ -1,0 +1,15 @@
+{
+  "rules": "tactical",
+  "bots": { "contestant": { "kind": "cpp", "path": "../runtime/cpp-bots/contestant" } },
+  "lineup": [
+    { "bot": "contestant", "side": 0, "waypoint": 0 },
+    { "bot": "contestant", "side": 3, "waypoint": 1 }
+  ],
+  "unitCount": 4,
+  "scenarioSeed": 498121141,
+  "intervalFrames": 16,
+  "maxFrames": 4500,
+  "repeats": 1,
+  "trace": "own",
+  "traceBot": "contestant"
+}

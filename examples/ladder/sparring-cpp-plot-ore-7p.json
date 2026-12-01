@@ -1,23 +1,19 @@
 {
   "rules": "full",
-  "map": "plot",
+  "map": "plot-ore",
   "rally": [52, 52],
   "fogOfWar": false,
-  "trustedBots": true,
-  "trace": "none",
+  "trace": "own",
+  "traceBot": "contestant",
   "bots": {
     "contestant": {
-      "kind": "lua",
-      "path": "minimal-bot"
-    },
-    "iron": {
-      "kind": "exe",
-      "path": "../../runtime/sparring/iron"
+      "kind": "cpp",
+      "path": "../../runtime/cpp-bots/contestant"
     }
   },
   "lineup": [
     { "bot": "contestant" },
-    { "bot": "iron",          "side": 2 },
+    { "bot": "native-brutal", "side": 2 },
     { "bot": "native-brutal", "side": 0 },
     { "bot": "native-brutal", "side": 4 },
     { "bot": "native-medium", "side": 6 },

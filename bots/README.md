@@ -1,3 +1,3 @@
 # 正式评测 bot
 
-每个选手提交放在 `bots/<提交名>/`，包含 `bot.json`、`main.lua` 和必要模块。可随源码保留 `README.md`（算法说明）和 `self-test-summary.md`（自测结论）；不要附原始日志、会话、回放、凭据或陪练源码。
+每个选手只在 `bots/<提交名>/` 提交 `bot.json`、C++20 源文件与必要的本地头文件。学习权重写进 C++ 源码或头文件；不提交二进制、独立模型文件、构建脚本或训练产物。可附 `README.md`（算法说明）和 `self-test-summary.md`（自测结论）；不要附日志、会话、回放、凭据或陪练源码。见[提交规范](../docs/cpp-submission.md)。

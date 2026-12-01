@@ -1,7 +1,0 @@
-{
-  "name": "my-bot",
-  "version": "0.1.0",
-  "entry": "main.lua",
-  "sdk": 4,
-  "sides": [2]
-}

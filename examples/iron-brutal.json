@@ -2,11 +2,12 @@
   "rules": "full",
   "bots": {
     "iron": {
-      "kind": "lua",
-      "path": "../sparring/iron"
+      "kind": "cpp",
+      "path": "../runtime/cpp-sparring/iron",
+      "hidden": true
     }
   },
-  "side": 2,
+  "side": 6,
   "nativeAiSide": 3,
   "unitCount": 0,
   "startingCredits": 10000,
@@ -26,5 +27,6 @@
   "botMs": 600,
   "loadSeconds": 55,
   "matchSeconds": 340,
-  "maxFrames": 19000
+  "maxFrames": 19000,
+  "trace": "none"
 }

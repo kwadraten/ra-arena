@@ -1,0 +1,18 @@
+{
+  "rules": "full",
+  "map": "PCOFDUNE.MAP",
+  "bots": { "contestant": { "kind": "cpp", "path": "../runtime/cpp-bots/contestant" } },
+  "side": 2,
+  "nativeAiSide": 3,
+  "unitCount": 0,
+  "startingCredits": 10000,
+  "superweapons": false,
+  "waypoints": [0, 1],
+  "scenarioSeed": 498121141,
+  "intervalFrames": 16,
+  "botMs": 600,
+  "maxGameMinutes": 10,
+  "repeats": 1,
+  "trace": "own",
+  "traceBot": "contestant"
+}

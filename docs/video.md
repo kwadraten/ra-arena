@@ -44,7 +44,7 @@ $arena = '.\dotnet\Arena\bin\Release\net8.0\RaArena.exe'
 
 - `segments` 读取后按 `startFrame` 排序，各段必须不重叠。`startFrame` 含、`endFrame` 不含（可填回放最后帧号 + 1）。空档使用硬切。帧号与 bot 决策步号的换算见 [Trace 对齐说明](trace.md#cli)。
 - `view`：`observer`（默认）、`p1`、`p2`；锁定视角时用 `own` 或对应 `p1`/`p2`。脚本席位包括引擎内置 AI，但 VERA 不维护它的完整玩家迷雾观测，取该席画面可能大部分是黑的。
-- `camera` 三选一：`cell` 固定格、`followUnit` 实体稳定 ID（不是 Lua 的 `uN` 别名；可从 observer 的 `video_probe` 回执获取）、`from` + `to` 两格之间平移。跟随对象在本段起点必须存活；之后消失时回到开局镜头。平移支持 `linear` 或默认 `smoothstep`，按输出帧对世界坐标插值；`zoom` 为 0.5–4，默认 1，实际镜头仍受地图边界限制。省略镜头时回到开局位置。示例格子及实体 ID 需替换成目标回放中的值。
+- `camera` 三选一：`cell` 固定格、`followUnit` 实体稳定 ID（不是 BotView 的 `uN` 别名；可从 observer 的 `video_probe` 回执获取）、`from` + `to` 两格之间平移。跟随对象在本段起点必须存活；之后消失时回到开局镜头。平移支持 `linear` 或默认 `smoothstep`，按输出帧对世界坐标插值；`zoom` 为 0.5–4，默认 1，实际镜头仍受地图边界限制。省略镜头时回到开局位置。示例格子及实体 ID 需替换成目标回放中的值。
 - `sidebar` 默认关闭；`info` 默认显示双方名字、当前画面对应的游戏计时和已记录的**终局**分数（若双方都有分数）；不是逐帧战斗积分。`caption`、卡片 `title` / `subtitle` 可以是普通文字（最多 160 字符，可用 `\n` 换行）。卡片省略则不绘制；每张 `seconds` 为 1–15，默认 3。未自定义时，片头显示对手、地图、赛果，片尾显示赛果和游戏时间。独立 `video` 无终局记录时不猜赢家；由 `run` 调用时用裁判实际赛果。
 - `speed` 为 1、2 或 4，默认 1。每段第 `i` 个画面采样 `startFrame + floor(i × tick_hz × speed / fps)`，不受墙钟影响；漏过的模拟帧仍推进并校验。所有片段只向前播放，省去重载及关键帧缓存。绘制后仍校验到回放末帧；源回放出错不会发布 MP4。
 
@@ -55,14 +55,14 @@ $arena = '.\dotnet\Arena\bin\Release\net8.0\RaArena.exe'
 ## 随赛后导出与隐私
 
 ```powershell
-& $arena run --config examples/iron-vs-brutal.json --out runs/demo --video auto
-& $arena run --config examples/iron-vs-brutal.json --out runs/own --video auto --video-view own --video-bot iron
+& $arena run --config examples/cpp-vs-brutal.json --out runs/demo --video auto
+& $arena run --config examples/cpp-vs-brutal.json --out runs/own --video auto --video-view own --video-bot contestant
 & $arena video --replay runs/demo/replays/round-1.json --auto --lock-seat 1 --out own.mp4
 ```
 
 `run --video auto|none|FILE`（默认 `none`）在每轮判分后导出 `videos/round-N.mp4`。`results.jsonl` 的 `video` 为相对路径，未生成时为 `null`。不支持的后端、无完整回放（如提前弃权）、导演错误、缺少工具或编码失败只写诊断，不改变胜负、计分或比赛退出规则。`run` 也接受上述编码选项，用 `--vera-viewer` 指定 viewer。
 
-**发给 agent 时用 `--video-view own` 并明确 `--video-bot NAME`。** 它跟随 bot 换边；不指定名称时先用有效 `traceBot`，否则仅在整个配置恰有一个公开 Lua bot 时自动选它。找不到具名的本局公开席位就不导出，绝不退回另一方或观察者。单次命令 `--lock-seat 1|2` 则由调用者明确指定席位。viewer 自身拒绝换视角、观察者活动探测和实体跟随；锁定自动镜头固定在自己出生点，省略分数，不展示落败后的原版全图，战场部分输出黑帧。正常游戏合法揭开的视野仍可见。自定义字幕和手动镜头由出片者审查，不要编码隐藏位置或对手信息。**只分发审查后的 MP4，不分发回放、运行目录或 viewer 控制权限；这不是沙箱。**
+**发给 agent 时用 `--video-view own` 并明确 `--video-bot NAME`。** 它跟随 bot 换边；不指定名称时先用有效 `traceBot`，否则仅在整个配置恰有一个公开 C++ bot 时自动选它。找不到具名的本局公开席位就不导出，绝不退回另一方或观察者。单次命令 `--lock-seat 1|2` 则由调用者明确指定席位。viewer 自身拒绝换视角、观察者活动探测和实体跟随；锁定自动镜头固定在自己出生点，省略分数，不展示落败后的原版全图，战场部分输出黑帧。正常游戏合法揭开的视野仍可见。自定义字幕和手动镜头由出片者审查，不要编码隐藏位置或对手信息。**只分发审查后的 MP4，不分发回放、运行目录或 viewer 控制权限；这不是沙箱。**
 
 ## 确定性、性能与限制
 

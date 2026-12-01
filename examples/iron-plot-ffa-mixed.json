@@ -3,17 +3,53 @@
   "map": "plot",
   "fogOfWar": false,
   "bots": {
-    "iron": { "kind": "lua", "path": "../sparring/iron" }
+    "iron": {
+      "kind": "cpp",
+      "path": "../runtime/cpp-sparring/iron",
+      "hidden": true
+    }
   },
   "lineup": [
-    { "bot": "iron",          "side": 2, "waypoint": 0 },
-    { "bot": "native-easy",   "side": 3, "waypoint": 1 },
-    { "bot": "native-easy",   "side": 1, "waypoint": 2 },
-    { "bot": "native-medium", "side": 6, "waypoint": 3 },
-    { "bot": "native-medium", "side": 8, "waypoint": 4 },
-    { "bot": "native-medium", "side": 9, "waypoint": 5 },
-    { "bot": "native-brutal", "side": 0, "waypoint": 6 },
-    { "bot": "native-brutal", "side": 4, "waypoint": 7 }
+    {
+      "bot": "iron",
+      "side": 6,
+      "waypoint": 0
+    },
+    {
+      "bot": "native-easy",
+      "side": 3,
+      "waypoint": 1
+    },
+    {
+      "bot": "native-easy",
+      "side": 1,
+      "waypoint": 2
+    },
+    {
+      "bot": "native-medium",
+      "side": 6,
+      "waypoint": 3
+    },
+    {
+      "bot": "native-medium",
+      "side": 8,
+      "waypoint": 4
+    },
+    {
+      "bot": "native-medium",
+      "side": 9,
+      "waypoint": 5
+    },
+    {
+      "bot": "native-brutal",
+      "side": 0,
+      "waypoint": 6
+    },
+    {
+      "bot": "native-brutal",
+      "side": 4,
+      "waypoint": 7
+    }
   ],
   "unitCount": 0,
   "startingCredits": 10000,
@@ -23,5 +59,6 @@
   "repeats": 1,
   "intervalFrames": 16,
   "botMs": 600,
-  "maxGameMinutes": 35
+  "maxGameMinutes": 35,
+  "trace": "none"
 }

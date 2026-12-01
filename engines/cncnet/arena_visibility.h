@@ -362,7 +362,7 @@ static Action ArenaTargetCursor(const char* kind, FootClass* actor, TechnoClass*
 		return cursor == Action::GRepair || cursor == Action::Enter ? cursor : Action::None;
 	const auto expected = op == Op::Capture || op == Op::Infiltrate ? Action::Capture :
 		Action::Attack;
-	// An Ivan plant is a native object attack, not a separate Lua command.
+	// An Ivan plant is a native object attack, not a separate bot command.
 	if (op == Op::Attack && cursor == Action::IvanBomb)
 	{
 		const auto warhead = ArenaWeaponWarhead(actor, target);

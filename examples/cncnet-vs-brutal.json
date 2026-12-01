@@ -1,17 +1,16 @@
 {
   "rules": "full",
-  "bots": { "iron": "../sparring/iron" },
+  "bots": { "contestant": { "kind": "exe", "path": "../runtime/cpp-bots/contestant/bot.exe" } },
   "side": 2,
   "nativeAiSide": 3,
   "unitCount": 0,
   "startingCredits": 10000,
+  "superweapons": false,
   "waypoints": [0, 1],
   "rally": [69, 68],
-  "seed": 61077,
   "scenarioSeed": 498121141,
-  "repeats": 2,
-  "gameSpeed": 1,
-  "intervalFrames": 1,
+  "intervalFrames": 32,
   "botMs": 600,
-  "loadSeconds": 55
+  "maxGameMinutes": 10,
+  "trace": "none"
 }

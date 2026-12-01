@@ -1,11 +1,18 @@
 {
   "map": "plot",
   "rules": "full",
-  "bots": { "iron": "../../sparring/iron" },
-  "side": 2,
+  "bots": {
+    "iron": {
+      "kind": "cpp",
+      "path": "../../runtime/cpp-sparring/iron",
+      "hidden": true
+    }
+  },
+  "side": 6,
   "nativeAiSide": 3,
   "scenarioSeed": 498121141,
   "maxFrames": 36000,
   "intervalFrames": 24,
-  "botMs": 600
+  "botMs": 600,
+  "trace": "none"
 }

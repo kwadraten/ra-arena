@@ -8,7 +8,7 @@
     95,
     104
   ],
-  "side": 2,
+  "side": 6,
   "unitCount": 0,
   "startingCredits": 10000,
   "seed": 61077,
@@ -21,9 +21,11 @@
   "maxFrames": 12000,
   "bots": {
     "iron": {
-      "kind": "lua",
-      "path": "../sparring/iron"
+      "kind": "cpp",
+      "path": "../runtime/cpp-sparring/iron",
+      "hidden": true
     }
   },
-  "nativeAiSide": 8
+  "nativeAiSide": 8,
+  "trace": "none"
 }
