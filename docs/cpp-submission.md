@@ -88,7 +88,7 @@ python tools/build-cpp-bot.py --bot bots/<提交名> --out <新目录> [--compil
 
 ## 5. 自测与验收
 
-- 7 人混战模板：[examples/ladder/sparring-cpp-plot-7p.json](../examples/ladder/sparring-cpp-plot-7p.json)（无矿柱 `plot`）与 [examples/ladder/sparring-cpp-plot-ore-7p.json](../examples/ladder/sparring-cpp-plot-ore-7p.json)（`YiKuaiDiOre.yrm`）：`contestant` 席 `kind: "cpp"` 指向 staging 目录，6 个陪练席全为引擎 `native-*` AI，**不设 `trustedBots`、不含 `exe` 或私有陪练**。
+- 7 人混战模板：[examples/ladder/sparring-cpp-plot-7p.json](../examples/ladder/sparring-cpp-plot-7p.json)（无矿柱 `plot`）与 [examples/ladder/sparring-cpp-plot-ore-7p.json](../examples/ladder/sparring-cpp-plot-ore-7p.json)（`YiKuaiDiOre.yrm`）：`contestant` 席 `kind: "cpp"` 指向 staging 目录，6 个陪练席全为引擎 `native-*` AI，**不设 `trustedBots`、不含 `exe`**。需要三支 C++ 陪练的组合见[复现指南](sparring-deployment.md)。
 
 ```powershell
 dotnet run --project dotnet/Arena -c Release -- run --engine vera --mode headless --timing lockstep `

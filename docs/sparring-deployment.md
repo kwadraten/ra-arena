@@ -1,27 +1,30 @@
-# 私有 C++ 陪练部署（仅主办方）
+# C++ 陪练构建与复现
 
-Themelios、Stardust、Iron 的 C++ 源码和共享头文件由主办方保存在 `sparring/cpp/`，不随选手工作区或评测 Git 仓库分发。公开练习只使用选手自己的 staging 与引擎内置 AI。不要用可读目录、调试文件或完整运行目录向选手提供私有陪练；staging 本身不防逆向，只保留在受控环境。
+[Themelios、Stardust、Iron](../sparring/) 的 C++20 源码、清单和共享头文件都随仓库版本化。使用同一 Git 提交、同一构建版本、同一正版 YR 素材和地图、同一对局配置复验；不能拿不同输入的胜负或哈希直接作对照。构建产物、日志和回放只保留本地。
 
-## 生成 staging 与双图烟测
+## Windows 双图七席基准
 
-在持有私有源码的外部 Windows 构建机上，初始化 MSVC x64 后从项目根目录运行。`--out` 必须尚不存在且父目录已存在。
+需要从本仓库构建的 `RaArena` 与 `ra-arena-vera`、主办方固定版本的 MSVC x64 工具链、Python 3、自备正版 YR 素材。先按[地图指南](matches.md#地图)准备经校验的 `plot` 与 `plot-ore`。评分专机不编译 bot；在外部构建机完成第一步后，按[交接规范](cpp-windows-deployment.md#2-外部构建与产物交接)导入暂存产物。
+
+在 Windows 构建机的 x64 Developer Prompt 从仓库根目录运行（`--out` 必须不存在且父目录已存在）：
 
 ```powershell
 New-Item -ItemType Directory -Force runtime | Out-Null
 python tools/stage-cpp-sparring.py --out runtime/cpp-sparring
 ```
 
-按[交接规范](cpp-windows-deployment.md#2-外部构建与产物交接)校验并导入 Win64 staging；不要把私有源码复制到裁判机。下列是在裁判机有预部署 `RaArena` 和 VERA 主机、从裁判部署根目录运行的不排名验收示例：
+脚本生成 `themelios/`、`stardust/`、`iron/` 三份暂存产物，以及 `plot.json` 和 `plot-ore.json`。两张图均采用同一固定种子，配置为三支 C++ 陪练、四个内置 AI、无队伍、每 16 帧决策一次。待 VERA 与裁判就绪，在 Windows 自测环境运行：
 
 ```powershell
-RaArena run --engine vera --mode headless --timing lockstep --trace none --config runtime/cpp-sparring/plot.json --out runs/sparring-plot
-RaArena run --engine vera --mode headless --timing lockstep --trace none --config runtime/cpp-sparring/plot-ore.json --out runs/sparring-plot-ore
+python tests/check-cpp-sparring.py --arena dotnet/Arena/bin/Release/net8.0/RaArena.dll --stage runtime/cpp-sparring --game runtime/yr --out runs/cpp-sparring-check --max-frames 14400
 ```
 
-工具生成 `themelios/`、`stardust/`、`iron/` 暂存目录（每个含二进制、`bot.json` 和 `build.json`），以及同级的 `plot.json` / `plot-ore.json`（三支私有陪练、四个内置 AI）。先按[地图指南](matches.md#地图)布置双图。`--dev-zig PATH` 仅供可信主办方在 Windows 做不排名的开发烟测；不等同正式 MSVC 构建与隔离验收。Linux 版本仅可信本机调试且需 `--allow-unsandboxed-cpp`。脚本不启动比赛、不自动申请排名、不构成独立的构建隔离。
+`--arena` 和 `--game` 可指向实际暂存位置，`--vera` 可覆盖 VERA 主机路径。省略 `--max-frames` 使用配置内 35 分钟的游戏时限。检查脚本验三席 AppContainer 启动、开局和交战指令、无弃权以及回放哈希。对比各图的 `manifest.json` 和 `results.jsonl` 中的配置、地图与规则哈希、工具链、状态哈希及按席指令统计；到达帧上限而无弃权是有效烟测，不是 bot 超限。重复运行请换新输出目录。
 
-## 用私有陪练测试选手
+`--dev-zig PATH` 只适用于 Windows 开发烟测，不是正式 MSVC 出件。Linux 版本由 RunPod 构建，仅供可信开发自测，运行要加 `--allow-unsandboxed-cpp`，不参与 Windows 排名。构建脚本本身不是沙箱。
 
-在 staging 命令追加 `--contestant runtime/cpp-bots/contestant`，可额外生成 `challenge-plot.json` 和 `challenge-plot-ore.json`。每局是 1 名选手、3 支私有 C++ 陪练（隐藏席）和 3 个内置 AI，默认两轮并只记选手的本席 trace。与[选手公开自测](evaluation.md#4-双图自测)的 1 名选手 + 6 个内置 AI 不同，这两份配置只在主办方环境使用。通过隔离验收后若用于正式复测，`run` 须显式加 `--trace none --ranked-cpp` 并满足其他复测门控。
+## 用陪练测试选手
 
-主办方单席、混战、组队与地图对照例子：[冷酷遭遇战](../examples/iron-vs-brutal.json)、[八席混战](../examples/iron-plot-ffa-mixed.json)、[1 对 7](../examples/iron-plot-1v7-mixed.json)、[2 对 2](../examples/maps/plot-iron-2v2-brutal.json)、[冰天雪地](../examples/maps/ice-iron-vs-brutal.json)、[B2](../examples/maps/b2-iron-vs-brutal.json)。这些配置引用 `runtime/cpp-sparring/iron` staging，而不是源码；若 staging 用了不同目录，修改配置中的相对路径。赛事配置用 staged `cpp`，不要改成 `exe` 绕过隔离。配置内隐藏席不生成本席 trace；运行结果只供主办方按仓库准则管理。
+在构建机的 staging 命令追加 `--contestant runtime/cpp-bots/contestant`，可生成 `challenge-plot.json` 和 `challenge-plot-ore.json`。每局 1 名选手、3 支 C++ 陪练和 3 个内置 AI，默认两轮、只记录选手本席 trace；陪练席的 `hidden` 让它们不能被选为本席 trace 的记录目标，并不表示源码私有。将这两份配置移到另一台机器时须调整 `contestant` 暂存路径。与[公开仅内置 AI 的选手自测](evaluation.md#4-双图自测)不同，此配置含版本化的 C++ 陪练。
+
+正式复测须先满足 [Windows 隔离与复测门控](cpp-windows-deployment.md)，并显式加 `--trace none --ranked-cpp`，不要改成 `exe` 绕过隔离。其余常用场景见[遭遇战](../examples/iron-vs-brutal.json)、[八席混战](../examples/iron-plot-ffa-mixed.json)和[组队对局](../examples/maps/plot-iron-2v2-brutal.json)。它们指向暂存产物，不直接读取源码。

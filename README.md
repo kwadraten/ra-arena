@@ -30,5 +30,5 @@ dotnet run --project dotnet/Arena -c Release -- run --config examples/cpp-vs-bru
 
 ## 主办方与兼容后端
 
-- 私有 C++ 陪练 **Themelios、Stardust、Iron** 不分发源码。主办方用 [`tools/stage-cpp-sparring.py`](tools/stage-cpp-sparring.py) 生成 staging 和双图七席冒烟配置；[部署指南](docs/sparring-deployment.md)说明路径、运行与边界。
+- [C++ 陪练](sparring/) **Themelios、Stardust、Iron** 的源码随仓库提供。用 [陪练构建脚本](tools/stage-cpp-sparring.py) 生成暂存产物和双图七席配置，再按[复现指南](docs/sparring-deployment.md)验证对局和回放。
 - [CnCNet 本机兼容后端](docs/cncnet.md)使用可信外部协议程序，需显式开启执行许可，不参与正式排名，不提供在线客户端控制。

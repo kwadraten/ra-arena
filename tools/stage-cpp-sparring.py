@@ -82,7 +82,7 @@ def main() -> None:
     if os.path.lexists(out) or not out.parent.is_dir():
         ap.error("--out must not exist and its parent must exist")
     if not (SOURCE / "shared" / "ra_knowledge.hpp").is_file():
-        ap.error("organizer-owned C++ sources are not installed in sparring/cpp/")
+        ap.error("C++ baseline sources are missing; use a full checkout with sparring/cpp/")
     contestant = args.contestant.resolve(strict=True) if args.contestant is not None else None
     if contestant is not None and not all((contestant / name).is_file() for name in ("bot.json", "build.json")):
         ap.error("--contestant must name a staged C++ artifact, not a source directory")

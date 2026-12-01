@@ -5,7 +5,7 @@ Arena（.NET 8）默认调用 `ra-arena-vera`，以一个无头 VERA20K 主机�
 ## 配置与赛程
 
 - `run --config FILE --out NEW_DIR` 必填配置及新目录。`--round N` 只跑该轮（从 1 开始）；省略运行整张赛程。`Ctrl+C` 停止。`bots` 中的 `kind: "cpp"` 指向预构建目录，相对路径以配置文件目录为基准，而非当前目录。
-- `rules: "full"` 开基地，`unitCount: 0` 无额外起始单位，默认 Short Game，可用 `shortGame: false`。`rules: "tactical"` 不开基地（默认四起始单位）。公开示例：[完整遭遇战](../examples/cpp-vs-brutal.json)、[起始部队镜像自测](../examples/cpp-tactical.json)；使用最小模板的 staging 即可运行，无需私有源码。
+- `rules: "full"` 开基地，`unitCount: 0` 无额外起始单位，默认 Short Game，可用 `shortGame: false`。`rules: "tactical"` 不开基地（默认四起始单位）。公开示例：[完整遭遇战](../examples/cpp-vs-brutal.json)、[起始部队镜像自测](../examples/cpp-tactical.json)；使用最小模板的 staging 即可运行，不依赖三支基准陪练。
 - VERA `lineup` 逐席列出 `{ "bot": 名称, "side"?: 国家, "team"?: 0–3, "waypoint"?: 0–7 }`。名单可用 `bots` 中的名字或 `native-easy` / `native-medium` / `native-brutal`（完整模式）；内置 AI 排在外部进程席后。同一 bot 多席有独立进程及视野，主持席名可能带序号，计分仍汇总至 bot。
 - `players` 可设 2–8 或 `"max"`（地图上限）；`fill` 补足 `lineup`。`teams: 2` 到 `4` 可轮流分配未显式指定的队伍；不设也未指定队伍时为 FFA。同队开局结盟，胜者队的每席计为胜者。未指定出生点时使用 `waypoints` 和地图可用出生点；`repeats` 可轮换出生点。`scenarioSeed` 固定引擎初始种子，省略则由对局种子派生。
 - `nativeAiSide` 是单外部 bot 对内置 AI 的 1v1 遭遇战简写，需要 `rules: "full"`。P1 外部、P2 内置 AI；`side` / `nativeAiSide` 为[国家编号](bot-api.md#国家编号)。默认难度为 Hard；遭遇战命令在至少一场经验证的 P1 胜利时返回 0，否则返回 2（配置或执行出错另计）。零售规则的内置 Hard AI 可获一次性开局经济奖励，生产前置与数量限制也不同于人类席。`nativeBrutalVerified` 证明对手身份和难度，不证明地图或规则未经修改，也不保证 VERA 与原版行为相同。
@@ -21,7 +21,7 @@ Arena（.NET 8）默认调用 `ra-arena-vera`，以一个无头 VERA20K 主机�
 | `plot` | 每人一小块地无矿柱版 `YiKuaiDi.yrm`（8 席） | 0 `(32,54)`、4 `(68,47)` | `(52,52)` |
 | `plot-ore` | 同图有矿柱版 `YiKuaiDiOre.yrm`（8 席） | 0、4 | `(52,52)` |
 
-两个竞赛版本分别放在 `runtime/maps/YiKuaiDi.yrm` 和 `runtime/maps/YiKuaiDiOre.yrm`；不拿同名改图替换。无矿柱版可从[社区地图包](https://www.wancili.com/thread-78990-1-1.html)提取。别名核验 SHA-256：`plot` 为 `e5b375fd96078566ca689e3327f6419cbe2968637447531ee3089320803f4821`，`plot-ore` 为 `ae35dbad1f3c269edac49dc7008778034cb6752700ff869fb8e2249cf48f85b2`。`plot` 版开局黑幕下基地车只有本地视野；展开建造厂触发该图的卫星视野，丢失最后一个有效来源会重置本席黑幕。关闭灰雾不等于关闭黑幕，也不取消隐形或裂缝发生器限制。某些地图出生点需移动基地车后才能展开。
+两个竞赛版本分别放在 `runtime/maps/YiKuaiDi.yrm` 和 `runtime/maps/YiKuaiDiOre.yrm`；不拿同名改图替换。无矿柱版可从[社区地图包](https://www.wancili.com/thread-78990-1-1.html)提取。别名核验 SHA-256：`plot` 为 `e5b375fd96078566ca689e3327f6419cbe2968637447531ee3089320803f4821`，`plot-ore` 为 `ae35dbad1f3c269edac49dc7008778034cb6752700ff869fb8e2249cf48f85b2`。获取经校验的无矿柱版后，运行 `python tools/make-plot-ore.py runtime/maps/YiKuaiDi.yrm runtime/maps/YiKuaiDiOre.yrm` 生成同版矿柱图；脚本核验输入和输出 SHA-256，不覆盖已有地图。`plot` 版开局黑幕下基地车只有本地视野；展开建造厂触发该图的卫星视野，丢失最后一个有效来源会重置本席黑幕。关闭灰雾不等于关闭黑幕，也不取消隐形或裂缝发生器限制。某些地图出生点需移动基地车后才能展开。
 
 ## 时间与记录
 

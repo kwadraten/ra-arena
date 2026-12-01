@@ -1,0 +1,7 @@
+{
+  "language": "cpp",
+  "name": "Stardust",
+  "version": "0.1.0",
+  "sides": [0, 1, 2, 3, 4],
+  "sources": ["main.cpp"]
+}

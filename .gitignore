@@ -8,8 +8,19 @@ target/
 /config.toml
 /ini/
 __pycache__/
-/sparring/*
-!/sparring/README.md
+# Baseline sources under sparring/ are tracked; generated binaries are not.
+/sparring/**/*.exe
+/sparring/**/*.dll
+/sparring/**/*.obj
+/sparring/**/*.lib
+/sparring/**/*.pdb
+/sparring/**/*.o
+/sparring/**/*.so
+/sparring/**/*.a
+/sparring/**/bot
+/sparring/**/build.json
+/sparring/**/replays/
+/sparring/**/*.replay.json
 /logs/
 /reports/
 /submissions/

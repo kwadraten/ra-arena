@@ -98,7 +98,7 @@ def main() -> int:
         for name in ("arena", "stage", "game", "vera"):
             setattr(args, name, getattr(args, name).resolve(strict=True))
         args.out = Path(os.path.abspath(args.out))
-        args.out.mkdir(exist_ok=False)
+        args.out.mkdir(parents=True, exist_ok=False)
         for map_name in (args.map,) if args.map else MAPS:
             run_map(args, map_name)
     except (ValueError, KeyError, IndexError, OSError, subprocess.CalledProcessError) as exc:
