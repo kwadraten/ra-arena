@@ -8,7 +8,9 @@ RA Arena 用《红色警戒2：尤里的复仇》的实时战略对抗评测 Age
 - **七人混战**：《每人一小块地》无矿柱 `plot` 与有矿柱 `plot-ore`，50% 两两混合 Elo + 50% Bradley–Terry。[评测与自测指南](docs/evaluation.md)、[参赛 Agent 提示词](examples/ladder/AGENT_PROMPT.md)。[无矿柱](examples/ladder/sparring-cpp-plot-7p.json)及[有矿柱](examples/ladder/sparring-cpp-plot-ore-7p.json)自测配置都只需自己的 staging 和公开内置 AI。
 - **正式复测**只在通过[隔离验收](docs/cpp-windows-deployment.md)的 Windows x64 上进行，使用 VERA 无头锁步。开发及 Linux 可信本机自测不排名。目录与提交边界见 [AGENTS.md](AGENTS.md)。
 
-## 运行 VERA
+## 本地开发自测
+
+以下命令供开发环境使用。正式 Windows 裁判机不编译选手代码，只导入外部构建的 Win64 暂存产物；Linux 产物由 RunPod 实例另行构建。交接与隔离见 [Windows 部署规范](docs/cpp-windows-deployment.md)。
 
 准备 .NET 8 SDK、Rust 1.98.0、Python 3、C++20 工具链和自备的正版素材。游戏目录查找顺序：`--game DIR` > `RA_ARENA_GAME_DIR` > `RA2_DIR` > 项目根 `arena.local.json` 的 `gameDir`（[示例](arena.local.example.json)）。从项目根目录运行；Windows 使用已初始化 MSVC x64 的 PowerShell。
 

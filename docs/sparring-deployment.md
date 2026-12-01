@@ -4,13 +4,18 @@ Themelios、Stardust、Iron 的 C++ 源码和共享头文件由主办方保存�
 
 ## 生成 staging 与双图烟测
 
-从项目根目录，在有私有源码和已初始化的 MSVC x64 工具链的环境中执行。`--out` 必须尚不存在且父目录已存在。Windows 隔离与正式复测开关另见[部署规范](cpp-windows-deployment.md)。
+在持有私有源码的外部 Windows 构建机上，初始化 MSVC x64 后从项目根目录运行。`--out` 必须尚不存在且父目录已存在。
 
 ```powershell
 New-Item -ItemType Directory -Force runtime | Out-Null
 python tools/stage-cpp-sparring.py --out runtime/cpp-sparring
-dotnet run --project dotnet/Arena -c Release -- run --engine vera --mode headless --timing lockstep --trace none --config runtime/cpp-sparring/plot.json --out runs/sparring-plot
-dotnet run --project dotnet/Arena -c Release -- run --engine vera --mode headless --timing lockstep --trace none --config runtime/cpp-sparring/plot-ore.json --out runs/sparring-plot-ore
+```
+
+按[交接规范](cpp-windows-deployment.md#2-外部构建与产物交接)校验并导入 Win64 staging；不要把私有源码复制到裁判机。下列是在裁判机有预部署 `RaArena` 和 VERA 主机、从裁判部署根目录运行的不排名验收示例：
+
+```powershell
+RaArena run --engine vera --mode headless --timing lockstep --trace none --config runtime/cpp-sparring/plot.json --out runs/sparring-plot
+RaArena run --engine vera --mode headless --timing lockstep --trace none --config runtime/cpp-sparring/plot-ore.json --out runs/sparring-plot-ore
 ```
 
 工具生成 `themelios/`、`stardust/`、`iron/` 暂存目录（每个含二进制、`bot.json` 和 `build.json`），以及同级的 `plot.json` / `plot-ore.json`（三支私有陪练、四个内置 AI）。先按[地图指南](matches.md#地图)布置双图。`--dev-zig PATH` 仅供可信主办方在 Windows 做不排名的开发烟测；不等同正式 MSVC 构建与隔离验收。Linux 版本仅可信本机调试且需 `--allow-unsandboxed-cpp`。脚本不启动比赛、不自动申请排名、不构成独立的构建隔离。

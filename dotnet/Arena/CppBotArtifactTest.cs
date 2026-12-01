@@ -21,23 +21,7 @@ internal static class CppBotArtifactTest
             File.WriteAllText(metadata, validMetadata);
             // Header-only synthetic file, deliberately not executable. This tests
             // artifact parsing, not launch, signatures, or sandbox enforcement.
-            byte[] image = new byte[90];
-            if (target == "win-x64")
-            {
-                "MZ"u8.CopyTo(image);
-                BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(60), 64);
-                "PE\0\0"u8.CopyTo(image.AsSpan(64));
-                BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(68), 0x8664);
-                BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(84), 2);
-                BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(86), 2);
-                BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(88), 0x20b);
-            }
-            else
-            {
-                "\u007fELF\u0002\u0001"u8.CopyTo(image);
-                image[16] = 2;
-                image[18] = 0x3e;
-            }
+            byte[] image = ImageHeader(target);
             File.WriteAllBytes(executable, image);
             string hash = Convert.ToHexString(SHA256.HashData(image)).ToLowerInvariant();
             var build = new CppBuildReceipt(1, target, new string('a', 64), hash, "fixture");
@@ -52,14 +36,43 @@ internal static class CppBotArtifactTest
             File.WriteAllText(metadata, validMetadata.Replace("main.cpp", "../escape.cpp", StringComparison.Ordinal));
             Reject(() => CppBotArtifact.Load(root), "parent traversal in source path");
             File.WriteAllText(metadata, validMetadata);
-            File.WriteAllText(receipt, JsonSerializer.Serialize(build with { Target = "invalid" }, Program.Json));
-            Reject(() => CppBotArtifact.Load(root), "wrong artifact target");
+            string otherTarget = target == "win-x64" ? "linux-x64" : "win-x64";
+            byte[] otherImage = ImageHeader(otherTarget);
+            string otherHash = Convert.ToHexString(SHA256.HashData(otherImage)).ToLowerInvariant();
+            File.WriteAllBytes(executable, otherImage);
+            var foreignBuild = build with { Target = otherTarget, BinarySha256 = otherHash };
+            File.WriteAllText(receipt, JsonSerializer.Serialize(foreignBuild, Program.Json));
+            Reject(() => CppBotArtifact.Load(root, otherHash), "other platform's target");
+            File.WriteAllText(receipt, JsonSerializer.Serialize(foreignBuild with { Target = target }, Program.Json));
+            Reject(() => CppBotArtifact.Load(root, otherHash), "other platform's image with matching receipt and pin");
             File.WriteAllText(receipt, JsonSerializer.Serialize(build, Program.Json));
             image[^1] ^= 0xff;
             File.WriteAllBytes(executable, image);
             Reject(() => CppBotArtifact.Load(root), "changed executable bytes");
         }
         finally { Directory.Delete(root, recursive: true); }
+    }
+
+    private static byte[] ImageHeader(string target)
+    {
+        byte[] image = new byte[90];
+        if (target == "win-x64")
+        {
+            "MZ"u8.CopyTo(image);
+            BinaryPrimitives.WriteInt32LittleEndian(image.AsSpan(60), 64);
+            "PE\0\0"u8.CopyTo(image.AsSpan(64));
+            BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(68), 0x8664);
+            BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(84), 2);
+            BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(86), 2);
+            BinaryPrimitives.WriteUInt16LittleEndian(image.AsSpan(88), 0x20b);
+        }
+        else
+        {
+            "\u007fELF\u0002\u0001"u8.CopyTo(image);
+            image[16] = 2;
+            image[18] = 0x3e;
+        }
+        return image;
     }
 
     private static void Reject(Action action, string label)

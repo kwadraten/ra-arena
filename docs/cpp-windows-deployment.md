@@ -1,24 +1,24 @@
 # C++ bot Windows 部署与复测规范
 
-C++ 是原生可执行 bot，`BOOT` 握手前即可执行任意本机代码，Job 配额与协议计时都不构成沙箱。因此 C++ 提交的**编译与正式复测都在隔离的 Windows x64 环境**完成，本机的 RunPod Linux 环境不算复测。本文档面向主办方的评测流水线；选手侧只需要 [C++ 提交规范](cpp-submission.md)。带学习成分决策的 A/B 判定细则见 [模型验收规范](cpp-model-evaluation.md)。
+C++ bot 是原生程序，握手前就能运行；Job 配额与协议计时都不构成沙箱。**本机 Windows 只负责接收产物和评分**，不在本机编译选手代码，也不需要搭建构建 VM。Windows 与 Linux 分别由外部构建机出件，产物不可互换。选手提交要求见 [C++ 提交规范](cpp-submission.md)。
 
 ## 1. 环境分工
 
 | 环境 | 用途 |
 | --- | --- |
-| **离线 Windows x64 编译 VM** | 从提交源码构建 staging 目录（`tools/build-cpp-bot.py` + MSVC `cl`） |
-| **Windows x64 复测裁判环境** | 每席 AppContainer+Job 下加载 staging 并打天梯局，是唯一的排名口径 |
-| 本机 RunPod Linux | 日常运维；`linux-x64` staging 只做 `--allow-unsandboxed-cpp` 的可信本机功能自测，**不是复测、永不排名** |
+| 外部 Windows x64 构建机 | 由主办方指定；用固定版本 MSVC 和 `tools/build-cpp-bot.py` 出 `win-x64` 暂存产物 |
+| 本机 Windows x64 裁判 | 仅导入 Win64 暂存产物；以专用非管理员账号、每席 AppContainer+Job 运行 VERA，是唯一的排名口径 |
+| RunPod Linux x64 构建实例 | 生成 `linux-x64` ELF 暂存产物；与 Windows 流程分开，不发往 Windows 裁判。现有 Linux runner 只支持显式 `--allow-unsandboxed-cpp` 的可信功能自测，不排名 |
 
 注意：Windows 上的 C++ 自测同样不排名——凡含 `cpp` 席位的对局，只有显式 `--ranked-cpp` 才计排名；不带该开关的运行在 manifest 中记为 `cppMode: "development"`。
 
-## 2. 隔离编译
+## 2. 外部构建与产物交接
 
-- 编译在**无外部网络**的专用 Windows VM 内进行：不挂载宿主目录、不写宿主共享、不注入任何凭据、令牌或私钥；构建工具链镜像为固定版本快照。
-- 输入只有选手源码目录；输出只有 staging 目录。传输用单向渠道，逐文件校验（普通文件、无链接）并记录 `build.json` 回执后交付复测环境。
-- `build.json` 是 staging 记录而非来源证明；复测机加载时重新计算 `bot.exe` 的 SHA-256 并与 `binarySha256` 比对（配置 `sha256` 钉可选加强）。文件注释与 `manifest.json` 中只记录各席的 `sha256`、`sourceSha256`、`target`、`toolchain` 摘要——**不复制整个回执或元数据进裁判 manifest**。
+- 只从主办方认可的构建来源接收产物。外部构建机负责隔离编译及记录源码快照；评分机不接收源码或构建脚本，不共享账号和凭据。
+- Windows 每份交接包含 `bot.exe`、`bot.json`、`build.json`。先在隔离的接收目录检验普通文件、路径无链接、`target: "win-x64"`、Win64 PE 及 `toolchain`。用可信构建方登记的 SHA-256 校验二进制，在对局配置中填写 `sha256`，再转入裁判账号只读的暂存目录。不要把评分机暂存目录暴露给上传方写入。
+- `build.json` 只是构建记录，不是来源证明。裁判加载时重新计算 `bot.exe` 的 SHA-256 并与 `binarySha256` 及配置钉比对。`manifest.json` 只记录各席的 `sha256`、`sourceSha256`、`target`、`toolchain` 摘要，不复制整个回执或元数据。
 - 源码目录里的二进制、训练脚本、构建脚本按 [提交规范](cpp-submission.md) 拒收；编译器命令行由构建 CLI 固定为 `cl` / C++20 / `/O2 /MT`，参数不经 shell、环境白名单化，不接受选手提供的 flags、定义或预编译产物。
-- 已验证的 Win64 工具链组合：[Visual Studio 2022 Build Tools 固定版 17.14.45](https://learn.microsoft.com/en-us/visualstudio/releases/2022/release-history#fixed-version-bootstrappers)（安装版本 `17.14.37906.3`）、MSVC 工具集 `14.44.35207`（回执为 `msvc-19.44.35230`）与 Windows SDK `10.0.26100.0`。使用 x64 Developer Prompt，先运行 `python tools/build-cpp-bot.py --self-test`，再检查全部正式席位的 `build.json` `target` 和 `toolchain` 一致。本机安装不等同于建立了隔离编译 VM。
+- 已验证的 Win64 工具链组合：[Visual Studio 2022 Build Tools 固定版 17.14.45](https://learn.microsoft.com/en-us/visualstudio/releases/2022/release-history#fixed-version-bootstrappers)（安装版本 `17.14.37906.3`）、MSVC 工具集 `14.44.35207`（回执为 `msvc-19.44.35230`）与 Windows SDK `10.0.26100.0`。在外部构建机的 x64 Developer Prompt 先运行 `python tools/build-cpp-bot.py --self-test`。评分机无需编译器；接收时检查全部正式席位的回执目标和工具链一致。
 
 ## 3. staging 控制权与运行时隔离
 
@@ -30,11 +30,16 @@ C++ 是原生可执行 bot，`BOOT` 握手前即可执行任意本机代码，Jo
 
 ## 4. 开放前验收清单（AppContainer+Job）
 
-`--ranked-cpp` 正式局开放前，在目标复测主机用专门的非管理员账号逐项活体验证，全部通过并留档。不尝试用管理员账号或可信 `exe` 旁路生产隔离。先从 MSVC x64 Developer Prompt 编译合成探针（不是选手程序）：
+`--ranked-cpp` 正式局开放前，在目标复测主机用专门的非管理员账号逐项活体验证，全部通过并留档。不用管理员账号或可信 `exe` 旁路生产隔离。在 Windows 构建机的 MSVC x64 Developer Prompt 编译合成探针（不是选手程序）：
 
 ```powershell
 New-Item -ItemType Directory -Force runtime/cpp-probe | Out-Null
 cl /nologo /std:c++20 /EHsc /MT /utf-8 tests/windows-cpp-sandbox-probe.cpp /Foruntime/cpp-probe/probe.obj /Feruntime/cpp-probe/probe.exe ws2_32.lib advapi32.lib
+```
+
+校验该探针的哈希并导入评分机，再用专用非管理员账号运行：
+
+```powershell
 RaArena self-test-cpp-sandbox --fixture runtime/cpp-probe/probe.exe
 ```
 
@@ -55,7 +60,7 @@ RaArena self-test-cpp-sandbox --fixture runtime/cpp-probe/probe.exe
 
 ## 5. 复测流程与自测约定
 
-1. 离线 VM 构建：每份提交产出 `win-x64` staging，校验回执与 PE 映像后登记哈希。
+1. 外部 Windows 构建机产出 `win-x64` staging，评分机按 §2 登记来源、校验并导入。`linux-x64` 产物走 RunPod 流程，不进入这个目录或配置。
 2. 复测配置：参赛席 `{ "kind": "cpp", "path": "<staging>" }`；允许 `native-easy`/`native-medium`/`native-brutal` 引擎内置 AI 席；**不设 `trustedBots`、不加 `--allow-exe-bots`、不含 `exe` 席位**；私有陪练需要使用相同的 staged `cpp` 与复测门控。
 3. 运行方式：`--engine vera --mode headless --timing lockstep --ranked-cpp --trace none`，不加 `--no-cpu-limit`；`manifest.json` 须含 `cppMode: "win-x64-ranked"`、`ranked: true`。
 4. 开发自测：Windows 上不加 `--ranked-cpp` 的跑局（`cppMode: "development"`）用于功能验证，可开 `--trace own` 看公开 `cpp` 席决策与 `act.log`；Linux 自测必须显式加 `--allow-unsandboxed-cpp`。两者**都不排名**，不得写成验收证据。
