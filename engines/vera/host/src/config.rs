@@ -35,12 +35,6 @@ pub struct SeatConfig {
     /// Optional native AI difficulty: "easy", "normal"/"medium", or "hard"/"brutal" (default).
     #[serde(default)]
     pub difficulty: Option<String>,
-    /// Optional embedded Lua bot directory path for `--controller embedded`.
-    #[serde(default)]
-    pub bot_dir: Option<String>,
-    /// Optional entry filename override inside `bot_dir` (defaults to bot.json / main.lua).
-    #[serde(default)]
-    pub bot_entry: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -99,7 +93,8 @@ pub struct MatchConfig {
     pub mcv_redeploy: Option<bool>,
     pub fog_of_war: Option<bool>,
     pub crates: Option<bool>,
-    /// Rally point exposed to embedded Lua bots via `api.rally()`.
+    /// Legacy launch field accepted for compatibility with external controllers.
+    /// The host does not use it; in-game rally orders are separate.
     #[serde(default)]
     pub rally: Option<[i32; 2]>,
 }

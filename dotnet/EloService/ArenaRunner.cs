@@ -16,8 +16,24 @@ public sealed class ArenaRunner
         _workRoot = Path.GetFullPath(workRoot);
     }
 
+    /// <summary>
+    /// Discovers the staged C++ bots under <see cref="EloConfig.BotsDir"/>.
+    /// Only directories that pass <see cref="CppStaging"/> (bot.json +
+    /// schemaVersion 1 win-x64 build.json + matching native bot.exe) qualify;
+    /// Source directories and bare executables are explicitly rejected, and
+    /// every rejected directory is reported on stderr.
+    /// </summary>
     public List<(string Name, string Dir)> DiscoverBots()
     {
+        // Opt-in guard: an old config must not be mistaken for official C++
+        // staging. Anything but botKind: "cpp" fails loudly before discovery.
+        if (!"cpp".Equals(_config.BotKind, StringComparison.Ordinal))
+            throw new InvalidOperationException(
+                "Official Elo input is staged C++ bots: set \"botKind\": \"cpp\" and point " +
+                "\"botsDir\" (default runtime/cpp-bots) at the organizer staging root where each " +
+                "directory carries bot.json, a schemaVersion 1 win-x64 build.json and a matching " +
+                "native bot.exe. Source directories and bare executables are not official input.");
+
         string botsRoot = Path.GetFullPath(_config.BotsDir, _workRoot);
         if (!Directory.Exists(botsRoot))
             return [];
@@ -29,10 +45,15 @@ public sealed class ArenaRunner
         foreach (string dir in Directory.EnumerateDirectories(botsRoot))
         {
             string name = Path.GetFileName(dir);
-            if (!File.Exists(Path.Combine(dir, "main.lua"))) continue;
             if (allow.Count > 0 && !allow.Contains(name)) continue;
             if (deny.Contains(name)) continue;
-            result.Add((name, Path.GetFullPath(dir)));
+            string full = Path.GetFullPath(dir);
+            if (!CppStaging.TryValidate(name, full, out string? rejection))
+            {
+                Console.Error.WriteLine($"Rejected staged bot '{name}': {rejection}");
+                continue;
+            }
+            result.Add((name, full));
         }
         return result.OrderBy(b => b.Item1, StringComparer.Ordinal).ToList();
     }
@@ -44,7 +65,9 @@ public sealed class ArenaRunner
             : Math.Max(2, _config.SeatsPerMatch);
 
         if (available.Count < 2)
-            throw new InvalidOperationException($"At least 2 directory-based Lua bots are required in '{_config.BotsDir}'.");
+            throw new InvalidOperationException(
+                $"At least 2 staged C++ bots are required in '{_config.BotsDir}'. " +
+                "Each must carry bot.json, a schemaVersion 1 win-x64 build.json, and a matching native bot.exe.");
 
         int count = Math.Min(targetSeats, available.Count);
         // Prioritize bots with fewest matches, breaking ties randomly so everyone rotates fairly.
@@ -85,9 +108,9 @@ public sealed class ArenaRunner
         try
         {
             int seed = _rng.Next(100000, int.MaxValue);
-            var botsMap = new Dictionary<string, string>(StringComparer.Ordinal);
+            var botsMap = new Dictionary<string, object>(StringComparer.Ordinal);
             foreach (var (name, dir) in lineup)
-                botsMap[name] = dir;
+                botsMap[name] = new { kind = "cpp", path = dir };
 
             var matchCfg = new Dictionary<string, object?>
             {
@@ -265,6 +288,9 @@ public sealed class ArenaRunner
         psi.ArgumentList.Add(_config.BotWallMs.ToString());
         psi.ArgumentList.Add("--out");
         psi.ArgumentList.Add(outDir);
+        // Official Elo matches: mark staged C++ bots ranked (Win64 VERA headless
+        // lockstep, CPU limits, --trace none, no trust bypass).
+        psi.ArgumentList.Add("--ranked-cpp");
 
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start {exe}");
         Task<string> stdoutTask = proc.StandardOutput.ReadToEndAsync(ct);

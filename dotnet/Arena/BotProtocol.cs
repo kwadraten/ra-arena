@@ -9,10 +9,8 @@ internal static class BotProtocol
 {
     public const int Version = 2;
     public const int ObservationBytes = 1024 * 1024;
-    public const int ReplyBytes = 4096;
+    public const int ReadyBytes = 4096;
     public const int ReplyBytesV2 = 16 * 1024;
-    // Private trusted Lua worker: 4 KiB of log strings can expand up to sixfold in JSON.
-    public const int TracedLuaReplyBytes = 48 * 1024;
     public static readonly UTF8Encoding Utf8 = new(false, true);
 
     public static bool IsCategory(string? value) => value is "runtime_error" or "timeout" or "cpu_limit"
@@ -27,7 +25,7 @@ internal static class BotProtocol
     };
 }
 
-// Bounded UTF-8 framing. Keep read-ahead for the next frame, including binary startup payloads.
+// Bounded UTF-8 framing. Keep read-ahead for the next line.
 internal sealed class BotPipe(Stream stream)
 {
     private readonly byte[] _buffer = new byte[8192];
@@ -64,20 +62,6 @@ internal sealed class BotPipe(Stream stream)
         }
         if (_line.WrittenCount != 0) throw new InvalidDataException("Unterminated bot protocol line");
         return null;
-    }
-
-    public async Task<byte[]> BytesAsync(int size, CancellationToken ct)
-    {
-        var bytes = new byte[size];
-        int offset = 0;
-        while (offset < size && await FillAsync(ct))
-        {
-            int count = Math.Min(size - offset, _end - _start);
-            _buffer.AsSpan(_start, count).CopyTo(bytes.AsSpan(offset));
-            _start += count;
-            offset += count;
-        }
-        return offset == size ? bytes : throw new EndOfStreamException("Incomplete bot payload");
     }
 
     private async ValueTask<bool> FillAsync(CancellationToken ct)

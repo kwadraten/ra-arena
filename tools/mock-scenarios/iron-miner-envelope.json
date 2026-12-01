@@ -1,8 +1,0 @@
-{
-  "comment":"An enemy miner just outside tank range is a pursuit target rather than a danger contact. Once in range, allow the firing cycle to complete even when no explicit attack offer is present.",
-  "steps":[
-    {"frame":4000,"rally":[100,50],"buildings":[{"id":"yard","type":"GACNST","x":49,"y":49}],"units":[{"id":"t","type":"MTNK","category":"vehicle","x":85,"y":50}],"enemies":[{"id":"m","type":"CMIN","category":"vehicle","x":92,"y":50}],"actions":[{"id":"stage","kind":"attack_move","unit":"t","x":80,"y":50},{"id":"close","kind":"attack_move","unit":"t","x":89,"y":50}],"expect":["close"]},
-    {"frame":4200,"units":[{"id":"t","type":"MTNK","category":"vehicle","x":88,"y":50}],"expect":[]},
-    {"frame":4300,"actions":[{"id":"shoot","kind":"attack","unit":"t","target":"m"},{"id":"stage","kind":"attack_move","unit":"t","x":82,"y":50}],"expect":["shoot"]}
-  ]
-}

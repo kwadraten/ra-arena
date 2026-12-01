@@ -21,6 +21,7 @@ internal static class SelfTest
         CheckMatchLimits();
         CheckMapCatalog();
         CheckOnlineSpawn();
+        CppBotArtifactTest.Run();
         var view = Snapshot();
         var bot = view.Filter(8, [20, 23], new());
         Require(bot.Units.Single().Id == "u1" && bot.Units[0].Type == "MTNK" &&
@@ -31,7 +32,7 @@ internal static class SelfTest
         Require(bot.Actions.Length == 2 && bot.Actions[1] == new BotAction("a8_0", "attack_move", "u1", 11, 12),
                 "owned native order projection");
         Require(!JsonSerializer.Serialize(bot, Program.Json).Contains("1054293", StringComparison.Ordinal),
-                "raw object ID must not reach Lua");
+                "raw object ID must not reach the bot");
         Reject("YR1\t4\tplaying\t0\na\tmove\t2\t1\t2\n");
         Reject("YR1\t4\tplaying\t0\nenemy\t2\t1\t2\n");
         Reject("YR1\t4\tplaying\t0\nt\t1\t2\t12\n");
@@ -167,7 +168,7 @@ internal static class SelfTest
         Reject(policy.Replace("v\t3", "v\t2") + permitted);
         Require(Parse((policy + permitted).Replace("t\t11\t12\t0\n", ""))
             .Filter(13, [20, 23], new()).Actions.Count(a => a.Kind == "capture") == 1,
-            "unproved neutral contact and its capture order cannot reach Lua");
+            "unproved neutral contact and its capture order cannot reach the bot");
         var skirmish = Parse("YR1\t12\tplaying\t0\nv\t3\ns\t1\t1\n");
         Require(skirmish.Skirmish is { Opponents: 1, Hard: 1 } &&
                 !JsonSerializer.Serialize(skirmish.Filter(0, [10, 10], new()), Program.Json)
@@ -199,12 +200,11 @@ internal static class SelfTest
         Reject(transport.Replace("130\t300", "300\t300"));
         CheckVeraViewAndOptions();
 
-        string tests = Path.Combine(Path.GetTempPath(), "opencode", "raarena-" + Guid.NewGuid().ToString("N"));
-        Directory.CreateDirectory(tests);
+        string tests = Directory.CreateTempSubdirectory("ra-arena-self-test-").FullName;
         try
         {
             CheckGameDir(tests);
-            var plan = MatchPlan.Create(new(), new() { ["one"] = "a.lua", ["two"] = "b.lua" },
+            var plan = MatchPlan.Create(new(), new() { ["one"] = "a.cpp-artifact", ["two"] = "b.cpp-artifact" },
                                         tests, null);
             Require(plan.Rounds[0].Seed == plan.Rounds[1].Seed &&
                     plan.Rounds[0].Bots[0] == plan.Rounds[1].Bots[1], "mirrored tournament schedule");
@@ -219,7 +219,7 @@ internal static class SelfTest
                     full.Contains("MCVRedeploy=No", StringComparison.Ordinal),
                     "full YR economy starts with native bases but cannot pack a yard up during a sale");
             var challenge = MatchPlan.Create(new ArenaConfig { Rules = "full", NativeAiSide = 8, Side = 6, Repeats = 2 },
-                new() { ["iron"] = "iron.lua" }, tests, null);
+                new() { ["iron"] = "iron.cpp-artifact" }, tests, null);
             string vsAi = Assets.SpawnText(challenge.Settings, challenge.Rounds[1], [31000, 31001], 0);
             Require(challenge.Bots.Count == 1 && challenge.Rounds[0].Bots is ["iron", "native-brutal"] &&
                     vsAi.Contains("PlayerCount=1\r\nAIPlayers=1", StringComparison.Ordinal) &&
@@ -243,80 +243,30 @@ internal static class SelfTest
             Require(File.ReadAllText(Path.Combine(tests, "arena-command.txt")) ==
                 "1\tattack_move\t1054293\t11\t12\n", "native order mailbox");
 
-            string safe = WriteBot(tests, "safe", """
-                return function(api)
-                  if io ~= nil or os ~= nil or debug ~= nil or package ~= nil
-                      or dofile ~= nil or loadfile ~= nil or load ~= nil or clr ~= nil then return 'bad' end
-                  if type(require) ~= 'function' then return 'bad' end
-                  if api.tick() ~= 8 or api.frame() ~= 45 or api.economy().credits ~= 9800
-                      or api.buildings()[1].type ~= 'GAPOWR' or #api.enemies() ~= 0
-                      or api.units()[1].id ~= 'u1' or api.units()[1].category ~= 'vehicle'
-                      or api.units()[1].health ~= 95 or api.units()[1].hp ~= nil
-                      or api.terrain()[1].kind ~= 0 then return 'bad' end
-                  return api.actions()[2].id
-                end
-                """);
-            using (var worker = await BotSession.StartAsync(safe, 256, CancellationToken.None))
-                Require(await worker.DecideAsync(bot, 1000, CancellationToken.None) == "a8_0",
-                        "Lua worker retrieves only documented state");
-            string economy = WriteBot(tests, "economy", """
-                return function(api)
-                  local q = api.production()
-                  local e = api.enemies()
-                  local a = api.actions("place")
-                  assert(q[1].type == "GAPOWR" and q[1].state == "ready" and q[1].progress == 100)
-                  assert(q[3].state == "paused" and q[3].queued == 2)
-                  assert(q[4].category == "naval" and q[4].state == "queued")
-                  assert(#e == 1 and e[1].id == "e1" and e[1].health == 80)
-                  assert(#a == 2 and a[1].x == 9 and a[1].type == "GAPOWR")
-                  assert(a[2].category == "defense")
-                  assert(api.enemy("unknown") == nil and api.enemy("e1").type == "MTNK")
-                  assert(api.actions("attack")[1].target == "e1")
-                  assert(api.actions("resume")[1].type == "MTNK")
-                  assert(api.actions("cancel")[1].type == "DLPH")
-                  return a[1].id
-                end
-                """);
-            using (var worker = await BotSession.StartAsync(economy, 256, CancellationToken.None))
-                Require(await worker.DecideAsync(sdk, 1000, CancellationToken.None) == "a9_1",
-                        "Lua production, building and visibility query API");
-            string interactions = WriteBot(tests, "special", """
-                return function(api)
-                  local n = api.neutral_buildings()[1]
-                  assert(n.type == "CAOILD" and api.enemy(n.id) == nil)
-                  for _, a in ipairs(api.actions("capture")) do
-                    if a.target == n.id then return a.id end
-                  end
-                end
-                """);
-            using (var worker = await BotSession.StartAsync(interactions, 256, CancellationToken.None))
-                Require(await worker.DecideAsync(special, 1000, CancellationToken.None) == "a12_2",
-                        "Lua can select a neutral capture without mistaking it for an enemy");
-            var opening = File.Exists("sparring/iron/main.lua") ? await CheckIronAsync() : [];
-            await BotPackagingTest.RunAsync(tests, [.. opening, bot, sdk, special], Require);
+            using (var worker = await BotPackagingTest.Start("projected-yr"))
+                Require(await worker.DecideAsync(bot, 2000, CancellationToken.None) == "a8_0",
+                        "v2 child retrieves only documented state");
+            using (var worker = await BotPackagingTest.Start("economy"))
+                Require(await worker.DecideAsync(sdk, 2000, CancellationToken.None) == "a9_1",
+                        "v2 production, placement and visible targets");
+            using (var worker = await BotPackagingTest.Start("neutral-capture"))
+                Require(await worker.DecideAsync(special, 2000, CancellationToken.None) == "a12_2",
+                        "v2 child selects neutral capture without mistaking it for an enemy");
+            await BotPackagingTest.RunAsync(tests, bot, sdk, Require);
             await CheckVeraProtocolAsync(tests);
             await TraceSelfTest.RunAsync(tests);
             VideoSelfTest.Run();
-            await CheckMultiAsync(tests, bot);
+            await CheckMultiAsync(bot);
             CheckYrBatch(tests);
-            string unoffered = WriteBot(tests, "unoffered", "return function(api) return 'hidden-target' end");
-            using (var worker = await BotSession.StartAsync(unoffered, 256, CancellationToken.None))
-                await RejectBot(worker, bot, 250, "unoffered Lua order");
-            string stale = WriteBot(tests, "stale", "return function(api) return 'a7_0' end");
-            using (var worker = await BotSession.StartAsync(stale, 256, CancellationToken.None))
-                await RejectBot(worker, bot, 250, "stale Lua order");
-            string loop = WriteBot(tests, "loop", "return function(api) while true do end end");
-            using (var worker = await BotSession.StartAsync(loop, 256, CancellationToken.None))
-                await RejectBot(worker, bot, 250, "unbounded Lua decision");
         }
         finally
         {
             Directory.Delete(tests, recursive: true);
         }
-        Console.WriteLine("Self-test passed: YR1 and VR1 views/visibility, CLI, timing, game directory, seats, scheduling, results, Lua workers and fake VERA host.");
+        Console.WriteLine("Self-test passed: YR1 and VR1 views/visibility, CLI, timing, game directory, seats, scheduling, results, v2 bot processes and fake VERA host.");
     }
 
-    private static async Task CheckMultiAsync(string directory, BotView yr)
+    private static async Task CheckMultiAsync(BotView yr)
     {
         const string header = "VR1\t0\tplaying\t0\nv\t6\n";
         const string actors = "o\t31\t10\t10\tvehicle\tMTNK\t100\t100\nu\t31\t10\t10\n" +
@@ -336,31 +286,17 @@ internal static class SelfTest
         Reject(header + actors + "c\t99\tstop\n");
         Reject(header + actors + "c\t31\tprimary_factory\n");
 
-        string path = WriteBot(directory, "multi", """
-            return function(api)
-              assert(api.limits().maxOrdersPerStep == 3 and api.limits().maxCellCoordinate == 511)
-              assert(api.units()[1].capabilities[1] == 'move')
-              return {api.order('move', 'u1', {x=25,y=25}), api.order('scatter', 'u2'),
-                      api.order('superweapon', api.superweapons()[2].type)}
-            end
-            """);
-        using (var worker = await BotSession.StartAsync(path, 256, CancellationToken.None))
-            Require((await worker.DecideOrdersAsync(vr, 1000, CancellationToken.None)) is
-                ["r:2:move:u1:25:25", "r:2:scatter:u2", "r:2:superweapon:NoTarget"], "Lua batch order and request shapes");
-        foreach (var expression in new[] { "{api.order('stop','u1'),api.order('move','u1',{x=12,y=9})}",
-                     "{[1]=api.order('stop','u1'),[3]=api.order('scatter','u2')}", "{'not-an-id'}",
-                     "{'wait'}", "{'r:2:move_target:u1:e999'}" })
+        using (var worker = await BotPackagingTest.Start("batch"))
+            Require((await worker.DecideOrdersAsync(vr, 2000, CancellationToken.None)) is
+                ["r:2:move:u1:25:25", "r:2:scatter:u2", "r:2:superweapon:NoTarget"], "v2 batch and parameterized request shapes");
+        foreach (string[] ids in new string[][]
         {
-            File.WriteAllText(Path.Combine(path, "main.lua"), $"return function(api) return {expression} end");
-            using var worker = await BotSession.StartAsync(path, 256, CancellationToken.None);
-            await RejectBot(worker, vr, 1000, $"invalid Lua batch: {expression}");
-        }
-        File.WriteAllText(Path.Combine(path, "main.lua"), "return function(api) assert(api.limits().maxOrdersPerStep == 1); return {api.actions()[2].id, api.actions()[2].id} end");
-        using (var worker = await BotSession.StartAsync(path, 256, CancellationToken.None))
-            await RejectBot(worker, yr, 1000, "YR forfeits above one order");
-        File.WriteAllText(Path.Combine(path, "main.lua"), "return function() return {} end");
-        using (var worker = await BotSession.StartAsync(path, 256, CancellationToken.None))
-            Require((await worker.DecideOrdersAsync(yr, 1000, CancellationToken.None)).Length == 0, "empty array waits");
+            ["r:2:stop:u1", "r:2:move:u1:12:9"], ["not-an-id"], ["wait"], ["r:2:move_target:u1:e999"],
+        }) await BotPackagingTest.ExpectFaultAsync("ids", "invalid_action", vr, Require, ids);
+        await BotPackagingTest.ExpectFaultAsync("sparse", "invalid_action", vr, Require);
+        await BotPackagingTest.ExpectFaultAsync("too-many", "invalid_action", yr, Require);
+        using (var worker = await BotPackagingTest.Start("wait"))
+            Require((await worker.DecideOrdersAsync(yr, 2000, CancellationToken.None)).Length == 0, "empty array waits");
     }
 
     private static void CheckYrBatch(string directory)
@@ -412,7 +348,7 @@ internal static class SelfTest
             .Filter(0, [10, 10], new());
         Require(view.Actions.Single(a => a.Kind == "produce").Type == "E1" &&
                 view.Actions.Single(a => a.Kind == "attack").Target == "e1" && view.Units[0].Health == 100 &&
-                view.Actions.Single(a => a.Kind == "place").X == 10, "VR1 v5 projects the same Lua SDK");
+                view.Actions.Single(a => a.Kind == "place").X == 10, "VR1 v5 projects the same bot view");
         Require(Parse("VR1\t4\tdraw\t0\nv\t5\n") is { Phase: Phase.Draw, SdkVersion: 5 }, "VERA terminal version");
         const string gemHeader = "VR1\t0\tplaying\t0\nv\t6\n";
         var gems = NativeView.ParseVera(gemHeader + "t\t10\t10\t5\tgems\nt\t11\t10\t5\n", terrainGems: true);
@@ -511,7 +447,7 @@ internal static class SelfTest
         RejectOptions(new(), "--bot-first-wall-ms", "100");
         RejectOptions(new(), "--bot-hard-wall-ms", "2000");
         RejectOptions(new(), "--max-platform-stalls", "-1");
-        RejectOptions(new(), "--lua-worker", "custom");
+        RejectOptions(new(), "--unknown-option", "custom");
         RejectOptions(new(), "--bot-cpu-bank", "NaN");
         RejectOptions(new(), "--no-cpu-limit", "--bot-cpu-ms", "1");
         RejectOptions(new(), "--no-cpu-limit", "--no-cpu-limit");
@@ -583,25 +519,17 @@ internal static class SelfTest
     {
         var cfg = new ArenaConfig { IntervalFrames = 1, MaxFrames = 30 };
         var round = new Round(1, 7, 9, ["first", "second"]);
-        string first = WriteBot(tests, "order", "return function(api) assert(api.units()[1].id == 'u1'); print('own log'); return api.actions('move')[1].id end");
-        string second = WriteBot(tests, "wait", "return function(api) api.log('opponent log'); return 'wait' end");
-        var scripts = new Dictionary<string, string> { ["first"] = first, ["second"] = second };
         var good = await Run("finish", new("lockstep", 400, null, 1000, false));
         Require(good.Result is { Status: "finished", Winner: "p1" } && good.Frames.SequenceEqual([2, 2]) &&
                 good.OrdersByKind[0].GetValueOrDefault("move") == 1 && good.SeenUnitTypes[0] is ["MTNK"] &&
-                 good.RulesHash == "1111111111111111", $"fake VERA host: order, WAIT, terminal views and RESULT: " +
-                 $"{good.Result}; {JsonSerializer.Serialize(good.Result.Faults)}; " +
-                 File.ReadAllText(Path.Combine(tests, "finish", "engine", "round-1.stderr.log")));
-        Require(good.TraceFiles is ["trace/round-1/p1-first.jsonl"], "fake VERA host records only own trace");
-        string goodTrace = File.ReadAllText(Path.Combine(tests, "finish", good.TraceFiles![0]));
-        Require(goodTrace.Contains("own log") && goodTrace.Contains("\"status\":\"admitted\"") &&
-            !goodTrace.Contains("opponent log") && !goodTrace.Contains("GAPOWR"), "receipt and no opponent observation or log");
+                good.RulesHash == "1111111111111111", $"fake VERA host: order, WAIT, terminal views and RESULT: " +
+                $"{good.Result}; {JsonSerializer.Serialize(good.Result.Faults)}; " +
+                File.ReadAllText(Path.Combine(tests, "finish", "engine", "round-1.stderr.log")));
+        Require(good.TraceFiles is null && !Directory.Exists(Path.Combine(tests, "finish", "trace")),
+            "trusted executables in either seat never emit production traces");
         var rejection = await Run("rejected", new("lockstep", 400, null, 1000, false));
-        Require(rejection.Result.Status == "forfeit" && File.ReadAllText(Path.Combine(tests, "rejected", rejection.TraceFiles!.Single()))
-            .Contains("\"reason\":\"engine_validation\""), "fake VERA host rejection receipt is attributed to own orders");
-        var hidden = await Run("finish", new("lockstep", 400, null, 1000, false), hideOwn: true);
-        Require(hidden.Result.Status == "finished" && hidden.TraceFiles is null &&
-            !Directory.Exists(Path.Combine(tests, "hidden-finish", "trace")), "hidden own Lua creates no trace and does not expose opponent");
+        Require(rejection.Result is { Status: "forfeit", Winner: "p2" } && rejection.Result.Faults?["p1"] == "invalid_action" &&
+            rejection.TraceFiles is null, "fake VERA host rejection is attributed to the submitting executable only");
         var bad = await Run("invalid", new("lockstep", 400, null, 1000, false));
         Require(bad.Result is { Status: "invalid" } && bad.Result.Reason.Contains("RESULT"), "reject inconsistent RESULT");
         var wall = await Run("wall", new("lockstep", 400, null, 1000, false));
@@ -634,38 +562,20 @@ internal static class SelfTest
                 $"fake VERA multi-seat host {fixture}: {team.Result}");
         }
 
-        scripts["first"] = Path.GetFullPath("tests/bots/live-slow");
-        var over = await Run("slow", new("lockstep", 1, null, 1000, false));
-        Require(over.Result is { Status: "forfeit" } && over.Result.Faults!["p1"].Contains("CPU budget"),
-                "fake VERA host: real Lua worker CPU overrun forfeits");
-        // Force the deadline to expire while a deliberately slow strategy is selecting a legal move.
-        string slowOrder = WriteBot(tests, "slow-order", """
-            return function(api)
-              for i = 1, 12 do
-                local chunk = string.rep("x", 12000)
-                for j = 1, 35 do string.gsub(chunk, "x", "y") end
-              end
-              return api.actions('move')[1].id
-            end
-            """);
-        scripts["first"] = slowOrder;
+        var over = await Run("slow", new("lockstep", 20, null, 1000, false));
+        Require(over.Result is { Status: "forfeit" } && over.Result.Faults?["p1"] == "cpu_limit",
+                "fake VERA host: measured executable CPU overrun forfeits with a redacted fault");
         var realtime = await Run("realtime", new("realtime", 400, null, 2000, true));
         Require(realtime.Result is { Status: "finished", Winner: "p1" } && realtime.OrdersSent is [0, 0],
                 $"fake VERA host: deadline skips a late valid action, without a forfeit ({realtime.Result.Status}: " +
                 $"{realtime.Result.Reason}; {JsonSerializer.Serialize(realtime.Result.Faults)}; " +
                 File.ReadAllText(Path.Combine(tests, "realtime", "engine", "round-1.stderr.log")) + ")");
-        string lateTrace = File.ReadAllText(Path.Combine(tests, "realtime", realtime.TraceFiles!.Single()));
-        Require(lateTrace.Contains("\"late\":true") && lateTrace.Contains("\"reason\":\"decision_deadline\""),
-            "late valid order is traced but not executed");
-
-        var stall = await Run("platform-stall", new("lockstep", 2000, null, 1, false, 10, 10000, 0));
+        var stall = await Run("platform-stall", new("lockstep", 1000, null, 20, false, 30, 10000, 0));
         Require(stall.Result is { Status: "invalid", Faults: null } && stall.TimingFault == "platform_stall" &&
             stall.PlatformStalls?[0] > 0 && stall.StateHash is not null && stall.OrdersSent is [1, 0],
             "excess stalls invalidate the round after preserving the action and terminal state");
-        Require(File.ReadAllText(Path.Combine(tests, "platform-stall", stall.TraceFiles!.Single()))
-            .Contains("\"timingEvent\":\"platform_stall\""), "soft stall is recorded on the affected trace step");
 
-        async Task<RoundObservation> Run(string fixture, TimingSettings timing, bool hideOwn = false)
+        async Task<RoundObservation> Run(string fixture, TimingSettings timing)
         {
             string host = Environment.ProcessPath!;
             using var vera = new VeraBackend("unused.map", tests, host, null, "headless", timing.Mode, () =>
@@ -674,7 +584,7 @@ internal static class SelfTest
                 if (Path.GetFileNameWithoutExtension(host).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
                     info.ArgumentList.Add(typeof(Program).Assembly.Location);
                 info.ArgumentList.Add("--self-test-vera-host");
-                info.ArgumentList.Add(hideOwn ? "hidden-finish" : fixture == "platform-stall" ? "finish" : fixture);
+                info.ArgumentList.Add(fixture == "platform-stall" ? "finish" : fixture);
                 return info;
             });
             bool ai = fixture.StartsWith("ai-", StringComparison.Ordinal);
@@ -689,10 +599,13 @@ internal static class SelfTest
                 } : round;
             var prepared = new Dictionary<string, PreparedBot>();
             foreach (string name in pairing.Bots.Take(pairing.BotSeats(settings)))
-                prepared[name] = await PreparedBot.LoadAsync(new("lua", scripts[name], Hidden: hideOwn && name == "first"), CancellationToken.None);
+                prepared[name] = await PreparedBot.LoadAsync(SelfTestBot.Spec(name == "second" ? "wait-log" : fixture switch
+                {
+                    "slow" => "cpu-spin", "realtime" or "platform-stall" => "slow-move", _ => "move",
+                }), CancellationToken.None);
             var limits = vera.Limits(fixture == "wall" ? settings with { MatchSeconds = 5 } : settings);
             return await Tournament.RunRoundAsync(settings, limits, pairing, prepared, vera, timing,
-                Path.Combine(tests, hideOwn ? "hidden-finish" : fixture), CancellationToken.None);
+                Path.Combine(tests, fixture), CancellationToken.None);
         }
     }
 
@@ -713,7 +626,7 @@ internal static class SelfTest
                           "\"nativeAiProof\":{\"nonPassiveHouses\":3,\"human\":false,\"difficulty\":\"hard\",\"commandDriven\":false}}\n");
             return 0;
         }
-        if (!ai && fixture is not ("finish" or "hidden-finish" or "invalid" or "slow" or "realtime" or "rejected" or "wall")) return 2;
+        if (!ai && fixture is not ("finish" or "invalid" or "slow" or "realtime" or "rejected" or "wall")) return 2;
         int ack = fixture == "realtime" ? 0 : 1;
         string sdk = fixture is "finish" or "rejected" ? "6" : "5";
         Console.Write($"VIEW 0\nVR1\t0\tplaying\t0\nv\t{sdk}\no\t9\t10\t10\tvehicle\tMTNK\t100\t100\nu\t9\t10\t10\na\tmove\t9\t10\t11\nEND\n");
@@ -750,7 +663,6 @@ internal static class SelfTest
         Console.Write("VIEW 1\nVR1\t0\tplaying\t0\nv\t5\no\t7\t9\t9\tbuilding\tGAPOWR\t100\t100\nEND\n");
         if (await Console.In.ReadLineAsync() != "WAIT 1" || fixture == "slow") return 2;
         if (fixture == "wall") { await Console.In.ReadLineAsync(); return 2; }
-        if (fixture == "finish") Console.Write("RECEIPT 0 1 1\n");
         Console.Write($"VIEW 0\nVR1\t2\twin\t{ack}\nv\t5\nEND\nVIEW 1\nVR1\t2\tloss\t0\nv\t5\nEND\n");
         string winner = fixture == "invalid" ? "p2" : "p1";
         Console.Write("RESULT {\"status\":\"finished\",\"winner\":\"" + winner + "\",\"reason\":\"VERA victory\",\"frames\":2," +
@@ -765,6 +677,9 @@ internal static class SelfTest
         var plot = options.MapDefaults(new() { VeraMap = "pLoT", Rules = "full" });
         Require(plot.Waypoints.SequenceEqual(new[] { 0, 4 }) && plot.Rally.SequenceEqual(new[] { 52, 52 }) &&
                 plot.McvRedeploy == true && plot.FogOfWar == false, "legacy map key selects catalog alias on CnCNet");
+        var ore = (options with { Engine = "vera", Map = "PLOT-ORE" }).MapDefaults(new() { Rules = "full" });
+        Require(MapCatalog.Find("plot-ore")?.Filename == "YiKuaiDiOre.yrm" && ore.Rally.SequenceEqual(new[] { 52, 52 }) &&
+            ore.FogOfWar == false && ore.McvRedeploy == false, "plot-ore keeps its former file-based defaults");
         var ice = (options with { Engine = "vera", Map = "ICE" }).MapDefaults(new()
             { Map = "plot", Waypoints = [1, 5], Rally = [62, 78], McvRedeploy = false });
         Require(ice.Waypoints.SequenceEqual(new[] { 1, 5 }) && ice.Rally.SequenceEqual(new[] { 62, 78 }) &&
@@ -782,7 +697,7 @@ internal static class SelfTest
     private static void CheckMultiSeat()
     {
         var plot = new MapSeats(8, [0, 1, 2, 3, 4, 5, 6, 7]);
-        var bots = new Dictionary<string, string> { ["iron"] = "iron.lua", ["rush"] = "rush.lua" };
+        var bots = new Dictionary<string, string> { ["iron"] = "iron.cpp-artifact", ["rush"] = "rush.cpp-artifact" };
         var cfg = JsonSerializer.Deserialize<ArenaConfig>("""
             {"rules":"full","players":"max","fill":"iron","repeats":2,
              "lineup":[{"bot":"native-brutal","team":1},{"bot":"rush","team":0,"waypoint":3}]}
@@ -797,7 +712,7 @@ internal static class SelfTest
             ffa.Rounds[1].Seats![1].Waypoint != first.Seats[1].Waypoint,
             "players:max fills the map, repeats bots, keeps fixed starts and native seats last, rotates starts");
         var teams = MatchPlan.Create(new ArenaConfig { Rules = "full", Players = JsonSerializer.SerializeToElement(4), Teams = 2 },
-            new() { ["iron"] = "iron.lua" }, Directory.GetCurrentDirectory(), "1").ResolveSeats(plot);
+            new() { ["iron"] = "iron.cpp-artifact" }, Directory.GetCurrentDirectory(), "1").ResolveSeats(plot);
         Require(teams.Rounds is [{ } r] && r.Matchup() == "iron+iron vs iron+iron" && r.Team(0) == 0 && r.Team(1) == 1,
             "teams split the fill round-robin and --round applies after seats resolve");
         RejectSeats(new ArenaConfig { Rules = "full", Players = JsonSerializer.SerializeToElement(5) }, new MapSeats(4, [0, 1, 2, 3]), "at most 4");
@@ -813,7 +728,7 @@ internal static class SelfTest
 
         static void RejectSeats(ArenaConfig cfg, MapSeats map, string message)
         {
-            try { _ = MatchPlan.Create(cfg, new() { ["iron"] = "iron.lua" }, Directory.GetCurrentDirectory(), null).ResolveSeats(map); }
+            try { _ = MatchPlan.Create(cfg, new() { ["iron"] = "iron.cpp-artifact" }, Directory.GetCurrentDirectory(), null).ResolveSeats(map); }
             catch (ArgumentException ex) when (ex.Message.Contains(message, StringComparison.Ordinal)) { return; }
             throw new InvalidOperationException("Self-test accepted an invalid multi-seat setup: " + message);
         }
@@ -841,7 +756,7 @@ internal static class SelfTest
         var both = JsonSerializer.Deserialize<ArenaConfig>("""{"rules":"full","maxGameMinutes":25,"maxFrames":900}""", Program.Json)!;
         Require(vera.Limits(both) is { MaxFrames: 900, MaxGameMinutes: 25 } && yr.Limits(both).MatchSeconds == 113 &&
             yr.Limits(both with { MatchSeconds = 90 }).MatchSeconds == 90, "explicit caps override defaults and minutes");
-        var paths = new Dictionary<string, string> { ["alpha"] = "alpha.lua", ["beta"] = "beta.lua" };
+        var paths = new Dictionary<string, string> { ["alpha"] = "alpha.cpp-artifact", ["beta"] = "beta.cpp-artifact" };
         var longPlan = MatchPlan.Create(full with { MaxGameMinutes = 60, GameSpeed = 0 }, paths, Directory.GetCurrentDirectory(), null);
         Require(yr.Limits(longPlan.Settings).MaxFrames == 216000 && vera.Limits(longPlan.Settings).MatchSeconds > 3600,
             "long configuration exceeds the previous bounds");
@@ -928,84 +843,6 @@ internal static class SelfTest
         }
     }
 
-    private static string WriteBot(string root, string name, string code)
-    {
-        string dir = Directory.CreateDirectory(Path.Combine(root, "bot-" + name)).FullName;
-        File.WriteAllText(Path.Combine(dir, "main.lua"), code);
-        return dir;
-    }
-
-    private static async Task<BotView[]> CheckIronAsync()
-    {
-        using var iron = await BotSession.StartAsync(Path.GetFullPath("sparring/iron"), 256, CancellationToken.None);
-        var opening = new BotView(0, 0, [69, 68], [new("u1", 56, 81, "vehicle", "SMCV", 100)],
-            new(10000, 0, 0), [], [], [], [new("wait", "wait"), new("a0_0", "deploy", "u1")], [], []);
-        Require(await iron.DecideAsync(opening, 1000, CancellationToken.None) == "a0_0",
-                "Iron starts by deploying the MCV");
-
-        // A forward factory shortens the route for every reinforcement.
-        var placement = opening with
-        {
-            Tick = 1, Frame = 60, Units = [], Buildings = [new("u2", 55, 80, "building", "NACNST", 100)],
-            Production = [new("building", "NAWEAP", 100, "ready", 0)],
-            Actions = [new("wait", "wait"), new("a1_0", "place", X: 54, Y: 84, Type: "NAWEAP", Category: "building"),
-                       new("a1_1", "place", X: 59, Y: 76, Type: "NAWEAP", Category: "building")],
-        };
-        Require(await iron.DecideAsync(placement, 1000, CancellationToken.None) == "a1_1",
-                "Iron places the war factory towards the attack");
-
-        var tank = new BotUnit("u3", 61, 74, "vehicle", "HTNK", 100);
-        var second = new BotUnit("u4", 61, 76, "vehicle", "HTNK", 100);
-        var dog = new BotUnit("u5", 62, 74, "infantry", "DOG", 100);
-        var fight = placement with
-        {
-            Tick = 2, Frame = 120, Units = [tank, second, dog], Production = [],
-            Enemies = [new("e1", 65, 74, "vehicle", "MTNK", 40)],
-            Actions = [new("wait", "wait"), new("a2_0", "attack", tank.Id, Target: "e1")],
-        };
-        Require(await iron.DecideAsync(fight, 1000, CancellationToken.None) == "a2_0",
-                "the Rhino uses its weapon against a local armored target");
-
-        // Both flank cells are compatible with the dog's orbit; the close cell is a head-on charge.
-        var screen = fight with
-        {
-            Tick = 3, Frame = 144,
-            Actions = [new("wait", "wait"), new("a3_0", "move", dog.Id, X: 64, Y: 74),
-                       new("a3_1", "move", dog.Id, X: 62, Y: 71), new("a3_2", "move", dog.Id, X: 62, Y: 77)],
-        };
-        Require(await iron.DecideAsync(screen, 1000, CancellationToken.None) is "a3_1" or "a3_2",
-                "the dog screens the tanks by moving laterally rather than charging armor");
-
-        var retreat = fight with
-        {
-            Tick = 4, Frame = 156, Units = [tank with { Health = 30 }, second, dog],
-            Actions = [new("wait", "wait"), new("a4_0", "move", tank.Id, X: 64, Y: 75),
-                       new("a4_1", "move", tank.Id, X: 57, Y: 74)],
-        };
-        Require(await iron.DecideAsync(retreat, 1000, CancellationToken.None) == "a4_1",
-                "a Rhino that took heavy damage can back out independently");
-
-        using var france = await BotSession.StartAsync(Path.GetFullPath("sparring/iron"), 256, CancellationToken.None);
-        var engineer = new BotUnit("u7", 59, 78, "infantry", "ENGINEER", 100);
-        var ifv = new BotUnit("u8", 60, 76, "vehicle", "FV", 100);
-        var mixed = fight with
-        {
-            Buildings = [new("u2", 55, 80, "building", "GACNST", 100)],
-            Units = [tank with { Type = "MTNK", Health = 40 }, second with { Type = "MTNK" }, ifv, engineer],
-            Enemies = [],
-            Actions = [new("wait", "wait"), new("a2_0", "board", engineer.Id, Target: ifv.Id)],
-        };
-        Require(await france.DecideAsync(mixed, 1000, CancellationToken.None) == "a2_0",
-                "French engineer picks an offered IFV boarding action");
-        var repair = mixed with
-        {
-            Tick = 3, Frame = 155, Units = [mixed.Units[0], mixed.Units[1], ifv with { Mode = "repair" }],
-            Actions = [new("wait", "wait"), new("a3_0", "repair_vehicle", ifv.Id, Target: tank.Id)],
-        };
-        Require(await france.DecideAsync(repair, 1000, CancellationToken.None) == "a3_0",
-                "the loaded IFV treats a nearby damaged tank rather than attacking");
-        return [opening, placement, fight, screen, retreat];
-    }
 
     private static async Task CheckUpstreamRejectsBadArchive(string tests)
     {
@@ -1075,12 +912,6 @@ internal static class SelfTest
                 "seat settings and spawn files remain private");
     }
 
-    private static async Task RejectBot(BotSession worker, BotView bot, int time, string message)
-    {
-        try { await worker.DecideAsync(bot, time, CancellationToken.None); }
-        catch (BotFault) { return; }
-        throw new InvalidOperationException($"Self-test did not reject: {message}");
-    }
 
     private static NativeView Parse(string value) => NativeView.Parse(Encoding.ASCII.GetBytes(value));
 

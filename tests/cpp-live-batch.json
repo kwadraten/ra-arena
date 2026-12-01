@@ -1,0 +1,13 @@
+{
+  "bots": {
+    "batch-left": {"kind": "exe", "path": "../runtime/cpp-live-batch/bot.exe"},
+    "batch-right": {"kind": "exe", "path": "../runtime/cpp-live-batch/bot.exe"}
+  },
+  "map": "b2",
+  "rules": "tactical",
+  "unitCount": 10,
+  "maxFrames": 240,
+  "intervalFrames": 32,
+  "maxOrdersPerStep": 128,
+  "botMs": 600
+}

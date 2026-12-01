@@ -7,14 +7,14 @@ internal static class TraceSelfTest
 {
     internal static async Task RunAsync(string root)
     {
-        string lua = Directory.CreateDirectory(Path.Combine(root, "trace-bot")).FullName;
-        string alternate = Directory.CreateDirectory(Path.Combine(root, "trace-alt-bot")).FullName;
-        File.WriteAllText(Path.Combine(lua, "main.lua"), "return function(api) api.log('ERROR example'); print('visible'); if api.tick() == 1 then api.log(string.rep('x', 10000)) end; return api.actions('produce')[1].id end");
-        File.WriteAllText(Path.Combine(alternate, "main.lua"), "return function(api) return nil end");
-        var prepared = await PreparedBot.LoadAsync(new("lua", lua), CancellationToken.None);
-        var other = await PreparedBot.LoadAsync(new("lua", lua, Hidden: true), CancellationToken.None);
-        var scripts = new Dictionary<string, PreparedBot> { ["own"] = prepared, ["spar"] = other,
-            ["exe"] = new(new("exe", "not-launched")) };
+        var spec = SelfTestBot.Spec("trace");
+        var prepared = await PreparedBot.LoadAsync(spec, CancellationToken.None);
+        var scripts = new Dictionary<string, PreparedBot>
+        {
+            ["own"] = new(new("cpp", "not-launched")),
+            ["spar"] = new(new("cpp", "not-launched", Hidden: true)),
+            ["exe"] = prepared,
+        };
         var round = new Round(17, 42, 0, ["own", "spar"]);
         var swap = round with { Bots = ["spar", "own"] };
         Require(BotTrace.OwnSeat("own", null, round, 2, scripts) == 0 && BotTrace.OwnSeat("own", "own", swap, 2, scripts) == 1 &&
@@ -26,7 +26,9 @@ internal static class TraceSelfTest
         var cfg = new ArenaConfig();
         var timing = new TimingSettings("lockstep", 1000, null, 2000, false);
         using var trace = new BotTrace(root, 0, round);
-        using var bot = await BotSession.StartAsync(prepared, cfg.WorkerMemoryMb, CancellationToken.None, diagnostics: true);
+        // Invoke the common wire capture directly on synthetic input; normal
+        // round routing above must continue to exclude trusted executables.
+        using var bot = await BotSession.StartAsync(prepared, cfg.WorkerMemoryMb, CancellationToken.None);
         trace.Header(round, prepared, bot.ProtocolVersion, cfg, MatchLimits.Resolve(cfg, VeraBackend.LogicFps, null),
             timing, "vera20k", "lockstep", "TEST.MAP", 1, VeraBackend.TickMs);
         string path = Path.Combine(root, trace.RelativePath);
@@ -49,33 +51,35 @@ internal static class TraceSelfTest
             var step = row.RootElement;
             Require(firstObservation is { } sent && sent.Span[^1] == '\n' && sent.Span[..^1]
                 .SequenceEqual(BotProtocol.Utf8.GetBytes(step.GetProperty("observation").GetRawText())), "trace preserves the exact observation bytes");
-            Require(step.GetProperty("instructions").GetInt64() >= 0 && step.GetProperty("cpuMs").GetDouble() >= 0 &&
-                step.GetProperty("log").EnumerateArray().Select(l => l.GetString()).SequenceEqual(["ERROR example", "visible"]), "worker diagnostics");
-            foreach (string field in new[] { "wallMs", "serializeMs", "transferMs", "jsonMs", "materializeMs", "luaMs",
-                         "replyMs", "gcPauseMs", "gen0", "gen1", "gen2", "jitMs", "jitMethods", "jitIlBytes", "allocatedBytes", "heapBytes" })
+            Require(step.GetProperty("reply")[0].GetString() == "a0_0" &&
+                step.GetProperty("log").EnumerateArray().Select(l => l.GetString()).SequenceEqual(["ERROR example", "visible"]), "v2 action array and log");
+            foreach (string field in new[] { "wallMs", "serializeMs", "cpuMs" })
                 Require(step.GetProperty(field).GetDouble() >= 0, $"nonnegative trace timing {field}");
             Require(step.GetProperty("observationBytes").GetInt32() == firstObservation!.Value.Length - 1 &&
                 step.GetProperty("actions").GetInt32() == 2 && step.GetProperty("terrainCells").GetInt32() == 0,
                 "trace observation counts");
             if (OperatingSystem.IsWindows()) Require(step.GetProperty("cpuCycles").GetUInt64() > 0, "Windows cycle sample");
-            if (bot.WorkerKind == "aot") Require(step.GetProperty("jitMethods").GetInt64() == 0, "AOT compiles no methods on decision path");
         }
         var summary = await Run("summary", root, "--json");
         using (var doc = JsonDocument.Parse(summary.Text))
         {
             var entry = doc.RootElement.EnumerateArray().Single(s => s.GetProperty("round").GetInt32() == 17);
             Require(entry.GetProperty("steps").GetInt32() == 2 && entry.GetProperty("logErrors").GetInt32() == 2 &&
-                entry.GetProperty("truncatedSteps").GetInt32() == 1 &&
                 entry.GetProperty("economy").GetProperty("credits").GetProperty("mean").GetDouble() == 1050 &&
                 entry.GetProperty("orders").GetProperty("produce").GetProperty("admittedRate").GetDouble() == .5, "summary aggregates own orders, economy and log errors");
         }
         Require((await Run("query", path, "--kind", "produce", "--type", "GAAIRC", "--offered")).Text.Contains("Matching steps: 2; types: GAAIRC"), "offered query");
         Require((await Run("query", path, "--kind", "produce", "--rejected")).Text.Contains("Matching steps: 1"), "rejected query");
         Require((await Run("show", path, "--step", "1", "--context", "1", "--full")).Text.Contains("\"observation\""), "show full observation and context");
-        var same = await Run("rerun", path, "--bot", lua);
-        Require(same.Code == 0 && same.Text.Contains("divergences: 0"), "identical sandbox rerun");
-        var different = await Run("rerun", path, "--bot", alternate, "--diff");
+        var same = await Rerun(spec);
+        Require(same.Code == 0 && same.Text.Contains("divergences: 0"), "identical v2 rerun");
+        var different = await Rerun(SelfTestBot.Spec("wait"), "--diff");
         Require(different.Code == 2 && different.Text.Contains("divergences: 2; first divergence: 0"), "detect deliberate divergence");
+        await CheckTimingAsync(root);
+
+        Task<(int Code, string Text)> Rerun(BotSpec candidate, params string[] flags) =>
+            Run(["rerun", path, "--bot", JsonSerializer.Serialize(new { kind = candidate.Kind, path = candidate.Path, args = candidate.Args }),
+                "--allow-exe-bots", .. flags]);
 
         Directory.CreateDirectory(Path.Combine(root, "replays"));
         File.WriteAllText(Path.Combine(root, "replays", "round-17.json"), "{}");
@@ -104,6 +108,48 @@ internal static class TraceSelfTest
             int result = await TraceCommand.RunAsync(args, text, CancellationToken.None);
             return (result, text.ToString());
         }
+    }
+
+    private static async Task CheckTimingAsync(string root)
+    {
+        var cfg = new ArenaConfig();
+        var timing = new TimingSettings("lockstep", 1000, null, 30, false, 30, 5000);
+        var round = new Round(18, 42, 0, ["own", "spar"]);
+        var prepared = await PreparedBot.LoadAsync(SelfTestBot.Spec("slow-move"), CancellationToken.None);
+        using var trace = new BotTrace(root, 0, round);
+        using var bot = await BotSession.StartAsync(prepared, cfg.WorkerMemoryMb, CancellationToken.None);
+        trace.Header(round, prepared, bot.ProtocolVersion, cfg, MatchLimits.Resolve(cfg, VeraBackend.LogicFps, null),
+            timing, "vera20k", "lockstep", "TEST.MAP", 1, VeraBackend.TickMs);
+        for (int n = 0; n < 2; n++)
+        {
+            var view = new BotView(n, n * 16, [5, 5], [new("u1", 5, 5, "vehicle", "MTNK", 100)], null, [], [], [],
+                [new("wait", "wait"), new($"a{n}_0", "move", "u1", 6, 5)], [], []);
+            var step = trace.Begin(n, view.Frame)!;
+            step.View = view;
+            string[] ids = await bot.DecideAsync(view, n == 0 ? timing : timing with { Mode = "realtime" },
+                n == 0 ? null : TimeSpan.FromMilliseconds(10), CancellationToken.None, () => step);
+            if (n == 0)
+            {
+                Require(ids is ["a0_0"], "soft stall preserves the on-time lockstep submission");
+                step.Describe(ids);
+                step.Resolve("rejected", "engine_validation");
+            }
+            else
+            {
+                Require(ids.Length == 0, "realtime miss returns WAIT");
+                await bot.DrainAsync(CancellationToken.None);
+            }
+        }
+        Require(trace.Finish(new RoundMetrics().Wrap(new("finished", "p1", "fixture"), 2)), "finish synthetic timing trace");
+        var lines = File.ReadAllLines(Path.Combine(root, trace.RelativePath));
+        using var stall = JsonDocument.Parse(lines[1]);
+        using var late = JsonDocument.Parse(lines[2]);
+        Require(stall.RootElement.GetProperty("timingEvent").GetString() == "platform_stall" &&
+            stall.RootElement.GetProperty("outcomes")[0].GetProperty("reason").GetString() == "engine_validation",
+            "soft stall and engine rejection retain separate trace facts");
+        Require(late.RootElement.GetProperty("late").GetBoolean() && late.RootElement.GetProperty("reply")[0].GetString() == "a1_0" &&
+            late.RootElement.GetProperty("outcomes")[0].GetProperty("reason").GetString() == "decision_deadline",
+            "late valid v2 reply is traced without submission");
     }
 
     private static void Require(bool ok, string message)

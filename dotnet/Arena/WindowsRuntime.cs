@@ -285,7 +285,7 @@ internal static class WindowsRuntime
     }
 
     /// <summary>
-    /// Confine an already-started Lua bot worker in a Job object: kill the whole
+    /// Confine an already-started trusted executable worker in a Job object: kill the whole
     /// job when the returned handle is disposed, cap per-process committed
     /// memory at <paramref name="bytes"/>, and forbid subprocesses by limiting
     /// the job to a single active process. Breakaway rights are withheld.

@@ -225,26 +225,32 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         return $"{bot[..Math.Min(bot.Length, 29)]}-{k}";
     }).ToArray();
 
-    public static MatchPlan Load(string? path, string? onlyRound, bool allowExe = false)
+    public static MatchPlan Load(string path, string? onlyRound, bool allowExe = false,
+        bool allowUnsandboxedCpp = false)
     {
-        ArenaConfig cfg = path is null ? new() :
-            JsonSerializer.Deserialize<ArenaConfig>(File.ReadAllText(path), Program.Json)
+        ReadOnlySpan<byte> bytes = BoundedFile.ReadAllBytes(path, 1024 * 1024);
+        if (bytes.StartsWith("\uFEFF"u8)) bytes = bytes[3..];
+        ArenaConfig cfg = JsonSerializer.Deserialize<ArenaConfig>(bytes, Program.Json)
             ?? throw new ArgumentException("Empty configuration");
-        string basePath = path is null ? Directory.GetCurrentDirectory() :
-            Path.GetDirectoryName(Path.GetFullPath(path))!;
-        string[] defaults = cfg.Skirmish || cfg.Multi ? ["iron"] : cfg.FullGame ? ["economy", "pressure"] : ["rush", "cohesion"];
+        string basePath = Path.GetDirectoryName(Path.GetFullPath(path))!;
         var bots = cfg.Bots?.ToDictionary(pair => pair.Key, pair => BotSpec.Parse(pair.Value), StringComparer.Ordinal)
-            ?? defaults.ToDictionary(name => name,
-                name => new BotSpec("lua", Path.GetFullPath(Path.Combine("sparring", name))), StringComparer.Ordinal);
-        return Create(cfg with { Bots = null }, bots, basePath, onlyRound, allowExe);
+            ?? throw new ArgumentException("Configuration must specify bots");
+        return Create(cfg with { Bots = null }, bots, basePath, onlyRound, allowExe, allowUnsandboxedCpp);
     }
 
+    // Scheduling fixtures can use placeholder paths without loading artifacts.
     internal static MatchPlan Create(ArenaConfig cfg, Dictionary<string, string> paths,
-                                     string basePath, string? onlyRound) => Create(cfg,
-        paths.ToDictionary(p => p.Key, p => new BotSpec("lua", p.Value)), basePath, onlyRound, false);
+                                      string basePath, string? onlyRound) => Create(cfg,
+        paths.ToDictionary(p => p.Key, p => new BotSpec("cpp", p.Value)), basePath, onlyRound, false, false,
+        scheduleOnly: true);
+
+    internal static MatchPlan Create(ArenaConfig cfg, Dictionary<string, BotSpec> bots,
+                                    string basePath, string? onlyRound, bool allowExe = false, bool allowUnsandboxedCpp = false) =>
+        Create(cfg, bots, basePath, onlyRound, allowExe, allowUnsandboxedCpp, scheduleOnly: false);
 
     private static MatchPlan Create(ArenaConfig cfg, Dictionary<string, BotSpec> bots,
-                                    string basePath, string? onlyRound, bool allowExe)
+                                    string basePath, string? onlyRound, bool allowExe, bool allowUnsandboxedCpp,
+                                    bool scheduleOnly)
     {
         if (cfg.Multi && cfg.Skirmish)
             throw new ArgumentException("Use native-brutal lineup seats instead of nativeAiSide in a multi-seat match");
@@ -257,14 +263,12 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         {
             if (!BotMetadata.ValidName(key) || ((cfg.Skirmish || cfg.Multi) && Round.IsNativeBot(key)) || string.IsNullOrWhiteSpace(value.Path))
                 throw new ArgumentException("Invalid bot name or path");
-            if (value.Kind is not ("lua" or "exe") || value.Entry is not null && value.Kind != "lua" ||
-                value.Args is not null && (value.Kind != "exe" || value.Args.Length > 64 || value.Args.Any(a => a is null || a.Length > 2048 || a.Contains('\0'))) ||
-                value.Sha256 is not null && (!value.External || value.Sha256.Length != 64 || !value.Sha256.All(char.IsAsciiHexDigit)) ||
-                !BotMetadata.ValidVersion(value.Version))
-                throw new ArgumentException($"Invalid bot configuration: {key}");
-            if (value.External && !cfg.TrustedBots && !allowExe)
+            value.Validate();
+            if (value.Kind == "exe" && !cfg.TrustedBots && !allowExe)
                 throw new ArgumentException($"Bot {key} requires trustedBots: true or --allow-exe-bots");
-            try { paths[key] = value with { Path = Path.GetFullPath(value.Path, basePath) }; }
+            if (value.Cpp && !scheduleOnly && !OperatingSystem.IsWindows() && !allowUnsandboxedCpp)
+                throw new ArgumentException("C++ bot isolation requires Windows x64. Only trusted local Linux development may use --allow-unsandboxed-cpp.");
+            try { paths[key] = value with { Path = Path.GetFullPath(value.Path, basePath), AllowUnsandboxedCpp = allowUnsandboxedCpp }; }
             catch (Exception e) when (value.Redact && e is ArgumentException or NotSupportedException)
             { throw new ArgumentException($"Invalid bot path: {key}"); }
         }
@@ -301,11 +305,9 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         if (cfg.MaxFrames is { } maxFrames) Check(maxFrames, 30, 216_000, "maxFrames");
         if (cfg.MaxGameMinutes is { } minutes) Check(minutes, 1, 60, "maxGameMinutes");
         var declaredSides = new Dictionary<string, int[]?>(StringComparer.Ordinal);
-        foreach (var (key, spec) in paths)
-        {
-            if (!spec.External && BotSource.LoadDeclaredSides(spec.Path) is { } sides)
-                declaredSides[key] = sides;
-        }
+        if (!scheduleOnly)
+            foreach (var (key, spec) in paths)
+                if (spec.Cpp) declaredSides[key] = CppBotArtifact.LoadMetadata(spec.Path).Sides;
         if (cfg.Multi)
         {
             // Seats depend on the map; RunOptions resolves them with the backend's map reader.

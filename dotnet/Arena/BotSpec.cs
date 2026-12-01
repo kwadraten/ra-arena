@@ -5,23 +5,33 @@ using System.Text.Json.Serialization;
 
 namespace RaArena;
 
-internal sealed record BotSpec(string Kind, string Path, string? Entry = null, string[]? Args = null,
+internal sealed record BotSpec(string Kind, string Path, string[]? Args = null,
     bool Hidden = false, string? Version = null, string? Sha256 = null)
 {
-    public bool Redact => Hidden || External;
-    public bool External => Kind == "exe";
+    public bool Redact => Hidden || Kind == "exe";
+    public bool Cpp => Kind == "cpp";
+    [JsonIgnore] public bool AllowUnsandboxedCpp { get; init; }
 
-    public static BotSpec Parse(JsonElement value) => value.ValueKind switch
+    public static BotSpec Parse(JsonElement value)
     {
-        JsonValueKind.String => new("lua", value.GetString()!),
-        JsonValueKind.Object => value.Deserialize<BotSpec>(ConfigJson)!,
-        _ => throw new ArgumentException("Bot must be a Lua directory path or a bot object"),
-    };
+        var spec = value.ValueKind switch
+        {
+            JsonValueKind.String => new("cpp", value.GetString()!),
+            JsonValueKind.Object => value.Deserialize<BotSpec>(Program.Json)!,
+            _ => throw new ArgumentException("Bot must be a staged C++ artifact directory or a bot object"),
+        };
+        spec.Validate();
+        return spec;
+    }
 
-    private static readonly JsonSerializerOptions ConfigJson = new(Program.Json)
+    internal void Validate()
     {
-        IgnoreReadOnlyProperties = true,
-    };
+        if (Kind is not ("exe" or "cpp") || string.IsNullOrWhiteSpace(Path) ||
+            Args is not null && (Kind != "exe" || Args.Length > 64 || Args.Any(a => a is null || a.Length > 2048 || a.Contains('\0'))) ||
+            Sha256 is not null && (Sha256.Length != 64 || !Sha256.All(char.IsAsciiHexDigit)) ||
+            !BotMetadata.ValidVersion(Version))
+            throw new ArgumentException("Invalid bot configuration (expected kind 'cpp' or 'exe')");
+    }
 
     internal static BotSpec FromArgument(string source)
     {
@@ -32,25 +42,24 @@ internal sealed record BotSpec(string Kind, string Path, string? Entry = null, s
         }
         if (System.IO.Path.GetExtension(source).Equals(".json", StringComparison.OrdinalIgnoreCase))
         {
-            using var doc = JsonDocument.Parse(File.ReadAllBytes(source));
+            using var doc = JsonDocument.Parse(BoundedFile.ReadAllBytes(source, 1024 * 1024));
             BotSpec spec = Parse(doc.RootElement);
             string directory = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(source))!;
             return spec with { Path = System.IO.Path.GetFullPath(spec.Path, directory) };
         }
-        return new("lua", source);
+        return new("cpp", source);
     }
 }
 
 internal sealed class PreparedBot(BotSpec spec)
 {
     public BotSpec Spec { get; } = spec;
-    public byte[]? Bytes { get; private set; }
-    public BotPayload? PublicSources { get; private set; }
     public string? Sha256 { get; private set; }
     public string? DisplayName { get; set; }
     public string? Version { get; set; } = spec.Version;
     public BotFault? LoadFault { get; private set; }
     public TimeSpan LoadTime { get; private set; }
+    public CppBotArtifact? CppArtifact { get; private set; }
 
     public static readonly TimeSpan StartupLimit = TimeSpan.FromSeconds(10);
 
@@ -65,23 +74,31 @@ internal sealed class PreparedBot(BotSpec spec)
         }
         catch (TimeoutException)
         {
-            return new(spec) { LoadFault = BotFault.Create(spec, "timeout", "Bot payload loading timed out") };
+            return new(spec) { LoadFault = BotFault.Create("timeout") };
         }
-        catch (Exception ex) when (spec.External && ex is IOException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new(spec) { LoadFault = BotFault.Create(spec, "crashed", "Executable bot could not be opened") };
+            return new(spec) { LoadFault = BotFault.Create("crashed") };
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException or JsonException or
-            ArgumentException or NotSupportedException)
+        catch (Exception ex) when (ex is InvalidDataException or JsonException or ArgumentException or NotSupportedException)
         {
-            return new(spec) { LoadFault = BotFault.Create(spec, "protocol_error", ex.Message) };
+            return new(spec) { LoadFault = BotFault.Create("protocol_error") };
         }
     }
 
     private static PreparedBot Load(BotSpec spec)
     {
+        spec.Validate();
         var bot = new PreparedBot(spec);
-        if (spec.External)
+        if (spec.Cpp)
+        {
+            var artifact = CppBotArtifact.Load(spec.Path, spec.Sha256);
+            bot.CppArtifact = artifact;
+            bot.Sha256 = artifact.Build.BinarySha256;
+            bot.DisplayName = artifact.Metadata.Name;
+            bot.Version ??= artifact.Metadata.Version;
+        }
+        else
         {
             try
             {
@@ -90,23 +107,12 @@ internal sealed class PreparedBot(BotSpec spec)
                 if (spec.Sha256 is not null && !spec.Sha256.Equals(bot.Sha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Executable bot hash mismatch");
             }
-            catch (UnauthorizedAccessException) when (spec.Sha256 is not null)
+            catch (UnauthorizedAccessException) when (OperatingSystem.IsLinux() && spec.Sha256 is not null)
             {
                 // Linux execute-only: the administrator must pin the artifact hash in the config.
                 bot.Sha256 = spec.Sha256.ToLowerInvariant();
             }
         }
-        else
-        {
-            var payload = BotSource.Load(spec.Path, spec.Entry);
-            if (!spec.Redact) bot.PublicSources = payload;
-            bot.Bytes = payload.Encode();
-            bot.Sha256 = Hash(bot.Bytes);
-            bot.DisplayName = payload.Metadata.Name;
-            bot.Version ??= payload.Metadata.Version;
-        }
         return bot;
     }
-
-    private static string Hash(byte[] data) => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
 }

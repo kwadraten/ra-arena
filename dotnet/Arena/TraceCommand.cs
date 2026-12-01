@@ -30,7 +30,7 @@ internal static class TraceCommand
                     output.WriteLine("  Reasons: " + JsonSerializer.Serialize(summary.Reasons, BotTrace.Json));
                     foreach (var (name, t) in summary.Timing)
                         output.WriteLine($"  {name} p50/p95/p99: {t.P50:F2}/{t.P95:F2}/{t.P99:F2} (n={t.Samples})");
-                    output.WriteLine($"  Error log lines: {summary.LogErrors}; decision faults: {summary.Faults}; truncated logs: {summary.TruncatedSteps}");
+                    output.WriteLine($"  Error log lines: {summary.LogErrors}; decision faults: {summary.Faults}");
                 }
                 break;
             case "show":
@@ -56,7 +56,6 @@ internal static class TraceCommand
                             visibleTerrainCells = Count(obs, "terrain"), offered = Count(obs, "actions"),
                             reply = row.GetProperty("reply"), outcomes = row.GetProperty("outcomes"), log = row.GetProperty("log"),
                             fault = Text(row, "fault"), wallMs = Optional(row, "wallMs"), cpuMs = Optional(row, "cpuMs"),
-                            instructions = Optional(row, "instructions"), logTruncated = Optional(row, "logTruncated"),
                             late = Optional(row, "late"), incomplete = Optional(row, "incomplete"),
                         });
                     }
@@ -108,12 +107,16 @@ internal static class TraceCommand
     {
         string source = opts.Required("bot");
         bool diff = opts.Flag("diff"), allowExe = opts.Flag("allow-exe-bots");
-        string luaWorker = BotSession.ParseWorker(opts);
+        bool allowUnsandboxedCpp = opts.Flag("allow-unsandboxed-cpp");
         opts.CheckUnused();
         var spec = BotSpec.FromArgument(source);
-        if (spec.Kind is not ("lua" or "exe") || string.IsNullOrWhiteSpace(spec.Path)) throw new ArgumentException("Invalid rerun bot specification");
-        if (spec.External && !allowExe) throw new ArgumentException("Rerun of a trusted executable requires --allow-exe-bots");
-        spec = spec with { Path = Path.GetFullPath(spec.Path) };
+        spec.Validate();
+        if (spec.Kind == "exe" && !allowExe) throw new ArgumentException("Rerun of a trusted executable requires --allow-exe-bots");
+        if (allowUnsandboxedCpp && (!OperatingSystem.IsLinux() || !spec.Cpp))
+            throw new ArgumentException("--allow-unsandboxed-cpp is for trusted Linux C++ development only");
+        if (spec.Cpp && !OperatingSystem.IsWindows() && !allowUnsandboxedCpp)
+            throw new ArgumentException("C++ bot isolation requires Windows x64. Only trusted local Linux development may use --allow-unsandboxed-cpp.");
+        spec = spec with { Path = Path.GetFullPath(spec.Path), AllowUnsandboxedCpp = allowUnsandboxedCpp };
         var header = Header(path);
         var timing = header.GetProperty("timing").Deserialize<TimingSettings>(Program.Json) ?? throw new InvalidDataException("Missing trace timing");
         int memory = Int(header, "workerMemoryMb");
@@ -123,7 +126,7 @@ internal static class TraceCommand
             timing.BotCpuBankSeconds is <= 0 or > 3600)
             throw new InvalidDataException("Invalid trace timing or worker memory settings");
         var bot = await PreparedBot.LoadAsync(spec, ct);
-        using var worker = await BotSession.StartAsync(bot, memory, ct, worker: luaWorker);
+        using var worker = await BotSession.StartAsync(bot, memory, ct);
         if (Optional(header, "botProtocolVersion") is { } version && version.GetInt32() != worker.ProtocolVersion)
             throw new ArgumentException("Rerun requires the same bot protocol version to preserve observation bytes");
         int compared = 0, divergence = 0, untested = 0;
@@ -142,7 +145,7 @@ internal static class TraceCommand
             var view = obs.Deserialize<BotView>(Program.Json);
             if (view is null || view.Actions is null || view.Units is null || view.Buildings is null || view.Enemies is null ||
                 view.NeutralBuildings is null || view.MaxOrdersPerStep is < 1 or > 128 || view.Tick != n ||
-                view.Frame != Int(row, "frame") || worker.ProtocolVersion == 1 && view.MaxOrdersPerStep != 1)
+                view.Frame != Int(row, "frame"))
                 throw new InvalidDataException($"Invalid observation in trace step {n}");
             try { actual = await worker.RerunAsync(obs.GetRawText(), view, timing, ct); }
             catch (BotFault e) { fault = e.Category; stopped = true; }
@@ -195,7 +198,7 @@ internal static class TraceCommand
         var timing = new Dictionary<string, List<double>>();
         var orders = new SortedDictionary<string, OrderStats>(StringComparer.Ordinal);
         var reasons = new SortedDictionary<string, int>(StringComparer.Ordinal);
-        int steps = 0, logErrors = 0, faultCount = 0, truncated = 0;
+        int steps = 0, logErrors = 0, faultCount = 0;
         JsonElement? result = null;
         while (rows.MoveNext())
         {
@@ -205,13 +208,12 @@ internal static class TraceCommand
             steps++;
             if (Optional(row.GetProperty("observation"), "economy") is { ValueKind: JsonValueKind.Object } economy)
                 foreach (var name in new[] { "credits", "powerOutput", "powerDrain" }) Sample(eco, economy, name);
-            foreach (var name in new[] { "wallMs", "cpuMs", "instructions" }) Sample(timing, row, name);
+            foreach (var name in new[] { "wallMs", "cpuMs", "serializeMs", "startupMs" }) Sample(timing, row, name);
             if (Text(row, "fault") is { } fault)
             {
                 faultCount++;
                 if (Count(row, "outcomes") == 0) reasons[fault] = reasons.GetValueOrDefault(fault) + 1;
             }
-            if (Optional(row, "logTruncated")?.ValueKind == JsonValueKind.True) truncated++;
             logErrors += row.GetProperty("log").EnumerateArray().Count(l => l.GetString()!.TrimStart().StartsWith("error", StringComparison.OrdinalIgnoreCase));
             foreach (var order in row.GetProperty("outcomes").EnumerateArray())
             {
@@ -223,7 +225,7 @@ internal static class TraceCommand
         }
         return new(path, Text(header.GetProperty("bot"), "name"), Text(header, "seat"), Int(header, "round"), steps, result,
             eco.ToDictionary(p => p.Key, p => new Series(p.Value.Count, p.Value[0], p.Value[^1], p.Value.Min(), p.Value.Average(), p.Value.Max())),
-            orders, reasons, timing.ToDictionary(p => p.Key, p => Percentiles.From(p.Value)), logErrors, faultCount, truncated);
+            orders, reasons, timing.ToDictionary(p => p.Key, p => Percentiles.From(p.Value)), logErrors, faultCount);
 
         static void Sample(Dictionary<string, List<double>> series, JsonElement row, string name)
         {
@@ -235,7 +237,7 @@ internal static class TraceCommand
 
     private sealed record Summary(string File, string? Bot, string? Seat, int Round, int Steps, JsonElement? Result,
         Dictionary<string, Series> Economy, SortedDictionary<string, OrderStats> Orders, SortedDictionary<string, int> Reasons,
-        Dictionary<string, Percentiles> Timing, int LogErrors, int Faults, int TruncatedSteps);
+        Dictionary<string, Percentiles> Timing, int LogErrors, int Faults);
 
     private sealed record Series(int Samples, double First, double Last, double Min, double Mean, double Max);
     private sealed record Percentiles(int Samples, double P50, double P95, double P99)

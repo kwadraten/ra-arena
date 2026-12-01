@@ -5,18 +5,26 @@ namespace RaArenaElo;
 public sealed class EloConfig
 {
     public string DataDir { get; set; } = "elo-data";
-    public string BotsDir { get; set; } = "bots";
+    // Organizer-controlled staging root for official C++ bots (bot.json +
+    // schemaVersion 1 win-x64 build.json + matching native bot.exe). Existing
+    // configs keep working by pointing botsDir at their staging root; unbuilt
+    // source trees and bare executables are rejected by discovery.
+    public string BotsDir { get; set; } = "runtime/cpp-bots";
+    // Official Elo input is opt-in: must be exactly "cpp". A config written for
+    // an older format (missing or other value) is rejected loudly instead of being
+    // silently re-interpreted as a C++ staging root.
+    public string? BotKind { get; set; }
     public string? ArenaExe { get; set; }
     public string Mode { get; set; } = "ffa"; // "1v1" or "ffa"
     public int SeatsPerMatch { get; set; } = 7;
     public string Map { get; set; } = "plot";
     public string Rules { get; set; } = "full";
     public int StartingCredits { get; set; } = 10000;
-    public int MaxGameMinutes { get; set; } = 10;
+    public int MaxGameMinutes { get; set; } = 35;
     public int IntervalFrames { get; set; } = 16;
-    public int BotMs { get; set; } = 400;
+    public int BotMs { get; set; } = 600;
     public int BotWallMs { get; set; } = 4000;
-    public int WorkerMemoryMb { get; set; } = 192;
+    public int WorkerMemoryMb { get; set; } = 256;
     public int RayonThreads { get; set; } = 2;
     public double InitialElo { get; set; } = 1500.0;
     public double KFactor { get; set; } = 32.0;

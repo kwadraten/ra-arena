@@ -18,7 +18,7 @@ internal sealed record RoundObservation(Outcome Result, int Decisions, int[] Fra
     string[][] SeenBuildingTypes, string[][] SeenUnitTypes, int[] ProductionSlots, int[] VisibleEnemies,
     bool NativeBrutalVerified = false, string? StateHash = null, string? RulesHash = null, string? MapHash = null,
     NativeAiProof? NativeAiProof = null, Dictionary<int, int>[]? OrdersPerStep = null, string[]? TraceFiles = null,
-    int GameTimeFrames = 0, int[]? PlatformStalls = null, string? TimingFault = null, string[]? LuaWorkers = null);
+    int GameTimeFrames = 0, int[]? PlatformStalls = null, string? TimingFault = null, string[]? BotWorkers = null);
 
 internal sealed record NativeAiProof(int NonPassiveHouses, bool? Human, string? Difficulty, bool? CommandDriven);
 
@@ -33,7 +33,7 @@ internal interface IEngineBackend : IDisposable
 }
 
 internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int count, BotTrace? trace = null,
-    string luaWorker = "auto", PipelineProfile? profile = null) : IDisposable
+    PipelineProfile? profile = null) : IDisposable
 {
     private readonly BotSession?[] _sessions = new BotSession?[count];
     private readonly Dictionary<int, string>[] _aliases = Enumerable.Range(0, count).Select(_ => new Dictionary<int, string>()).ToArray();
@@ -59,8 +59,7 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
         {
             try
             {
-                _sessions[seat] = await BotSession.StartAsync(scripts[round.Bots[seat]], cfg.WorkerMemoryMb, ct,
-                    trace?.Seat == seat, luaWorker);
+                _sessions[seat] = await BotSession.StartAsync(scripts[round.Bots[seat]], cfg.WorkerMemoryMb, ct);
                 return null;
             }
             catch (BotFault fault) { return fault.Message; }
@@ -187,27 +186,32 @@ internal static class Tournament
             throw new ArgumentException("--video-bot must name a configured bot");
         var timing = options.Timing;
         string timingMode = backend.EffectiveTiming(timing.Mode);
+        bool hasCpp = plan.Bots.Values.Any(bot => bot.Cpp);
+        bool ranked = timing.Ranked && (!hasCpp || options.RankedCpp);
         var limits = backend.Limits(plan.Settings);
         var manifest = new Dictionary<string, object?>
         {
-            ["product"] = "ra-arena", ["engine"] = backend.Engine, ["runner"] = "dotnet-mlua", ["lua"] = "Lua-5.2-mlua",
+            ["product"] = "ra-arena", ["engine"] = backend.Engine, ["runner"] = "dotnet",
             ["botProtocolVersion"] = BotProtocol.Version,
             ["mode"] = options.Mode, ["settings"] = plan.Settings with
             { MaxFrames = limits.MaxFrames, MatchSeconds = limits.MatchSeconds, MaxGameMinutes = limits.MaxGameMinutes },
             ["matchLimits"] = limits, ["rounds"] = plan.Rounds,
-            ["timing"] = timing, ["timingMode"] = timingMode, ["ranked"] = timing.Ranked,
+            ["timing"] = timing, ["timingMode"] = timingMode, ["ranked"] = ranked,
+            ["cppMode"] = !hasCpp ? null : options.RankedCpp ? "win-x64-ranked" : "development",
             ["trace"] = options.Trace, ["traceBot"] = options.TraceBot,
-            ["luaWorker"] = options.LuaWorker,
             ["video"] = options.Video is null ? "none" : options.Video.Mode == "auto" ? "auto" : "director",
             ["videoView"] = options.Video?.View,
         };
         await backend.PrepareAsync(plan.Settings, output, manifest, ct);
-        if (plan.Bots.Values.Any(bot => !bot.External) &&
-            !(backend is VeraBackend { SupportsEmbeddedLua: true } && options.LuaWorker == "embedded") &&
-            BotSession.LuaWorkerPath() is null)
-            throw new ArgumentException("ra-arena-lua-worker is missing. Run: cargo build --release -p ra-arena-lua --bin ra-arena-lua-worker");
         Directory.CreateDirectory(output);
-        var scripts = await PrepareBotsAsync(plan, output, ct);
+        var scripts = await PrepareBotsAsync(plan, ct);
+        foreach (var (botName, bot) in scripts)
+            if (bot.Spec.Cpp && bot.LoadFault is { } fault)
+                throw new InvalidDataException($"Could not validate the staged C++ artifact for {botName}: {fault.Category}");
+        if (options.RankedCpp && (scripts.Values.Select(bot => bot.CppArtifact!.Build.Toolchain)
+                .Distinct(StringComparer.Ordinal).ToArray() is not [var toolchain] ||
+                !toolchain.StartsWith("msvc-", StringComparison.Ordinal)))
+            throw new InvalidDataException("Ranked C++ artifacts must come from the same pinned MSVC toolchain");
         string? videoBotName = options.Video is { View: "own" } ownVideo
             ? RoundVideo.ResolveBot(ownVideo.Bot ?? options.TraceBot, scripts) : null;
         manifest["videoBot"] = videoBotName;
@@ -228,7 +232,7 @@ internal static class Tournament
         {
             ct.ThrowIfCancellationRequested();
             RoundObservation observed = await RunRoundAsync(plan.Settings, limits, round, scripts, backend, timing, output, ct,
-                options.Trace, options.TraceBot, options.LuaWorker);
+                options.Trace, options.TraceBot);
             Outcome outcome = observed.Result;
             for (int seat = 0; seat < round.Bots.Length; seat++)
                 scores[round.Bots[seat]].Add(outcome, seat);
@@ -245,8 +249,8 @@ internal static class Tournament
                 teams = round.Seats?.Any(s => s.Team is not null) == true
                     ? Enumerable.Range(0, round.Bots.Length).ToDictionary(Seat, seat => round.Team(seat)) : null,
                 outcome.Status, outcome.Winner, winners = outcome.Winners, outcome.Reason, outcome.Faults,
-                ranked = timing.Ranked && observed.TimingFault is null, timingMode, observed.StateHash,
-                observed.PlatformStalls, observed.TimingFault, observed.LuaWorkers,
+                ranked = ranked && observed.TimingFault is null, timingMode, observed.StateHash,
+                observed.PlatformStalls, observed.TimingFault, observed.BotWorkers,
                 observed.Decisions, observed.Frames, observed.OrdersSent, observed.MovementSeen,
                 observed.GameTimeFrames, gameTimeSeconds = (double)observed.GameTimeFrames / limits.EngineFps,
                 observed.EconomySeen, observed.TerrainCells, observed.OrdersByKind, observed.SeenBuildingTypes,
@@ -265,7 +269,7 @@ internal static class Tournament
         Assets.WriteJson(Path.Combine(output, "standings.json"), ranking.Select(s => new
         {
             s.Bot, s.Points, s.Wins, s.Draws, s.Losses, s.Forfeits, s.Invalid, s.Timeout, s.Matches,
-            timing.Ranked, timingMode,
+            ranked, timingMode,
         }));
         foreach (var score in ranking)
             Console.WriteLine($"{score.Bot}: {score.Points} pts ({score.Wins}/{score.Draws}/{score.Losses}; " +
@@ -285,7 +289,7 @@ internal static class Tournament
                 if (settings.View == "own")
                 {
                     int? own = videoBotName is null ? null : BotTrace.OwnSeat("own", videoBotName, round, round.BotSeats(plan.Settings), scripts);
-                    if (own is null) throw new ArgumentException("no unambiguous public Lua owner in this round; set --video-bot NAME");
+                    if (own is null) throw new ArgumentException("no unambiguous public C++ owner in this round; set --video-bot NAME");
                     seat = own + 1;
                 }
                 string relative = $"videos/{name}.mp4";
@@ -314,6 +318,12 @@ internal static class Tournament
                 var item = new Dictionary<string, string> { ["name"] = bot.DisplayName ?? p.Key, ["kind"] = bot.Spec.Kind };
                 if (bot.Version is { } version) item["version"] = version;
                 if (bot.Sha256 is { } sha256) item["sha256"] = sha256;
+                if (bot.CppArtifact is { } artifact)
+                {
+                    item["sourceSha256"] = artifact.Build.SourceSha256;
+                    item["target"] = artifact.Build.Target;
+                    item["toolchain"] = artifact.Build.Toolchain;
+                }
                 return item;
             });
             if (hashes.Count != 0) manifest["roundHashes"] = hashes;
@@ -326,15 +336,12 @@ internal static class Tournament
 
     internal static async Task<RoundObservation> RunRoundAsync(ArenaConfig cfg, MatchLimits limits, Round round,
         Dictionary<string, PreparedBot> scripts, IEngineBackend backend, TimingSettings timing, string output, CancellationToken ct,
-        string? traceMode = null, string? traceBot = null, string luaWorker = "auto")
+        string? traceMode = null, string? traceBot = null)
     {
         int seats = round.BotSeats(cfg);
-        bool wantsTrace = BotTrace.OwnSeat(traceMode ?? cfg.Trace, traceBot ?? cfg.TraceBot, round, seats, scripts) is not null;
-        if (backend is VeraBackend vera && vera.CanUseEmbedded(cfg, round, scripts, luaWorker, wantsTrace))
-            return await vera.RunEmbeddedRoundAsync(cfg, limits, round, scripts, output, ct);
         var profile = backend is VeraBackend ? PipelineProfile.Start() : null;
         using var trace = OpenTrace();
-        using var bots = new RoundBots(cfg, timing, seats, trace, luaWorker, profile);
+        using var bots = new RoundBots(cfg, timing, seats, trace, profile);
         RoundObservation observed;
         try
         {
@@ -351,7 +358,7 @@ internal static class Tournament
             observed = Empty(new("invalid", null, e.Message));
         }
         int[] stalls = bots.PlatformStalls;
-        observed = observed with { PlatformStalls = stalls, LuaWorkers = bots.WorkerKinds };
+        observed = observed with { PlatformStalls = stalls, BotWorkers = bots.WorkerKinds };
         if (bots.HardStallOutcome is { } hard)
             observed = observed with { Result = hard, TimingFault = "hard_platform_stall" };
         else if (stalls.Sum() > timing.MaxPlatformStalls)
@@ -378,26 +385,14 @@ internal static class Tournament
 
     private static RoundObservation Empty(Outcome result) => new RoundMetrics().Wrap(result, 0);
 
-    internal static async Task<Dictionary<string, PreparedBot>> PrepareBotsAsync(MatchPlan plan, string root, CancellationToken ct)
+    internal static async Task<Dictionary<string, PreparedBot>> PrepareBotsAsync(MatchPlan plan, CancellationToken ct)
     {
-        string bots = Path.Combine(root, "bots");
         var prepared = new Dictionary<string, PreparedBot>(StringComparer.Ordinal);
         foreach (var (name, source) in plan.Bots)
         {
             var bot = await PreparedBot.LoadAsync(source, ct);
             prepared.Add(name, bot);
-            if (bot.PublicSources is not { } payload) continue;
-            string folder = Path.Combine(bots, name);
-            foreach (var (relative, bytes) in payload.Sources) Copy(Path.Combine(folder, relative), bytes);
-            Assets.WriteJson(Path.Combine(folder, "bot.json"), payload.Metadata with { Entry = payload.Entry });
         }
         return prepared;
-
-        static void Copy(string target, byte[] bytes)
-        {
-            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
-            using var copy = new FileStream(target, FileMode.CreateNew, FileAccess.Write);
-            copy.Write(bytes);
-        }
     }
 }

@@ -12,11 +12,10 @@ internal sealed class BotFault : Exception
 
     public bool HostWall { get; }
 
-    private BotFault(string category, string message, bool hostWall) : base(message) =>
-        (Category, HostWall) = (category, hostWall);
+    // Only a category, never worker-supplied text or a local path, may enter a round result.
+    private BotFault(string category, bool hostWall) : base(category) => (Category, HostWall) = (category, hostWall);
 
-    public static BotFault Create(BotSpec spec, string category, string message, bool hostWall = false) =>
-        new(category, spec.Redact ? category : message, hostWall);
+    public static BotFault Create(string category, bool hostWall = false) => new(category, hostWall);
 }
 
 internal sealed class BotSession : IDisposable
@@ -28,69 +27,43 @@ internal sealed class BotSession : IDisposable
     private readonly Process _worker;
     private readonly Stream _input;
     private readonly Stream _outputStream;
+    private readonly Stream _errorStream;
     private readonly BotPipe _output;
+    private TimeSpan? _lastCppCpu;
     private readonly BotSpec _spec;
     private readonly IDisposable? _limit;
-    private readonly bool _diagnostics;
     private Task<string[]>? _pending;
-    private int _version = 1;
     private CpuBudget? _budget;
     private bool _firstDecision = true;
     private bool _late, _unavailable;
     private int _lastObservationBytes = 4096;
 
-    public int ProtocolVersion => _version;
+    public int ProtocolVersion => BotProtocol.Version;
     internal double StartupMs { get; private set; }
     internal string WorkerKind { get; private set; } = "external";
     internal int PlatformStalls { get; private set; }
     internal bool HardPlatformStall { get; private set; }
 
-    internal static string ParseWorker(Options opts)
-    {
-        string worker = opts.Optional("lua-worker") ?? "auto";
-        return worker is "auto" or "mlua" or "embedded" ? worker :
-            throw new ArgumentException("--lua-worker must be auto, mlua or embedded");
-    }
-
-    internal static string? LuaWorkerPath()
-    {
-        string executable = OperatingSystem.IsWindows() ? "ra-arena-lua-worker.exe" : "ra-arena-lua-worker";
-        string? env = Environment.GetEnvironmentVariable("RA_ARENA_LUA_WORKER");
-        if (!string.IsNullOrWhiteSpace(env) && File.Exists(env)) return Path.GetFullPath(env);
-        return new[]
-        {
-            Path.Combine(AppContext.BaseDirectory, executable),
-            Path.Combine(RunOptions.ProjectRoot(), "target", "release", executable),
-            Path.Combine(RunOptions.ProjectRoot(), "runtime", "lua-workers",
-                System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier, executable),
-        }.FirstOrDefault(File.Exists);
-    }
-
-    private BotSession(Process worker, IDisposable? limit, BotSpec spec, bool diagnostics)
+    private BotSession(Process worker, IDisposable? limit, BotSpec spec,
+        Stream input, Stream output, Stream error)
     {
         _worker = worker;
         _limit = limit;
         _spec = spec;
-        _diagnostics = diagnostics;
-        _input = worker.StandardInput.BaseStream;
-        _outputStream = worker.StandardOutput.BaseStream;
+        _input = input;
+        _outputStream = output;
+        _errorStream = error;
         _output = new(_outputStream);
     }
 
-    public static async Task<BotSession> StartAsync(string script, int memoryMb, CancellationToken ct) =>
-        await StartAsync(await PreparedBot.LoadAsync(new("lua", script), ct), memoryMb, ct);
-
-    public static async Task<BotSession> StartAsync(PreparedBot bot, int memoryMb, CancellationToken ct,
-        bool diagnostics = false, string worker = "auto")
+    public static async Task<BotSession> StartAsync(PreparedBot bot, int memoryMb, CancellationToken ct)
     {
         if (bot.LoadFault is { } fault) throw fault;
         var spec = bot.Spec;
-        diagnostics &= !spec.Redact;
         var startup = Stopwatch.StartNew();
-        string? rustWorker = spec.External ? null : LuaWorkerPath();
-        if (!spec.External && rustWorker is null)
-            throw new InvalidOperationException("ra-arena-lua-worker is missing. Build it with: cargo build --release -p ra-arena-lua --bin ra-arena-lua-worker");
-        string path = spec.External ? spec.Path : rustWorker!;
+        string path = spec.Cpp ? bot.CppArtifact!.Executable : spec.Path;
+        if (spec.Cpp && !OperatingSystem.IsWindows() && (!OperatingSystem.IsLinux() || !spec.AllowUnsandboxedCpp))
+            throw new InvalidOperationException("This platform has no ranked C++ runner");
         var info = new ProcessStartInfo(path)
         {
             UseShellExecute = false,
@@ -101,7 +74,7 @@ internal sealed class BotSession : IDisposable
             StandardInputEncoding = new UTF8Encoding(false),
             StandardOutputEncoding = new UTF8Encoding(false, true),
         };
-        if (spec.External)
+        if (!spec.Cpp)
         {
             foreach (string arg in spec.Args ?? []) info.ArgumentList.Add(arg);
             info.Environment["DOTNET_GCHeapHardLimit"] = ((long)memoryMb * 1024 * 1024 / 2).ToString("x");
@@ -111,24 +84,36 @@ internal sealed class BotSession : IDisposable
         BotSession? session = null;
         try
         {
-            process = Process.Start(info) ?? throw new InvalidOperationException("Worker did not start");
+            if (spec.Cpp && OperatingSystem.IsWindows())
+            {
+                var sandbox = WindowsCppSandbox.Start(path, memoryMb, bot.CppArtifact!.Build.BinarySha256);
+                limit = sandbox;
+                process = sandbox.Process;
+                session = new(process, limit, spec, sandbox.Input, sandbox.Output, sandbox.Error)
+                    { WorkerKind = "cpp-appcontainer" };
+            }
+            else
+            {
+                process = Process.Start(info) ?? throw new InvalidOperationException("Worker did not start");
+                if (OperatingSystem.IsWindows())
+                    limit = WindowsRuntime.LimitWorker(process, (long)memoryMb * 1024 * 1024);
+                session = new(process, limit, spec, process.StandardInput.BaseStream,
+                    process.StandardOutput.BaseStream, process.StandardError.BaseStream)
+                    { WorkerKind = spec.Cpp ? "cpp-unsandboxed" : "external" };
+            }
             // Drain bytes, not lines: never buffer arbitrary bot diagnostics or persist them.
-            _ = DiscardStderrAsync(process.StandardError.BaseStream);
-            if (OperatingSystem.IsWindows())
-                limit = WindowsRuntime.LimitWorker(process, (long)memoryMb * 1024 * 1024);
-            session = new(process, limit, spec, diagnostics);
-            session.WorkerKind = spec.External ? "external" : "mlua";
-            string mode = spec.Hidden ? "hidden" : diagnostics ? "lua-trace" : "lua";
-            byte[] boot = spec.External ? "BOOT\n"u8.ToArray() :
-                BotProtocol.Utf8.GetBytes(FormattableString.Invariant($"BOOT\nPAYLOAD {mode} {bot.Bytes!.Length}\n"));
-            var msg = await session.ExchangeAsync(boot, PreparedBot.StartupLimit - bot.LoadTime - startup.Elapsed, ct, bot.Bytes);
-            if (msg.Type != "ready" || msg.ProtocolVersion is not (1 or BotProtocol.Version) || msg.Tick is not null || msg.ActionId.ValueKind != JsonValueKind.Undefined ||
-                msg.ActionIds.ValueKind != JsonValueKind.Undefined || msg.Category is not null || msg.Message is not null || msg.HasDiagnostics ||
+            _ = DiscardStderrAsync(session._errorStream);
+            var msg = await session.ExchangeAsync("BOOT\n"u8.ToArray(),
+                PreparedBot.StartupLimit - bot.LoadTime - startup.Elapsed, ct, maxReplyBytes: BotProtocol.ReadyBytes);
+            if (msg.Type != "ready" || msg.ProtocolVersion != BotProtocol.Version || msg.Tick is not null ||
+                msg.ActionId.ValueKind != JsonValueKind.Undefined || msg.ActionIds.ValueKind != JsonValueKind.Undefined ||
+                msg.Category is not null || msg.Message is not null || msg.Log.ValueKind != JsonValueKind.Undefined ||
                 msg.Name is not null && !BotMetadata.ValidName(msg.Name) || !BotMetadata.ValidVersion(msg.Version))
-                throw session.Fault("protocol_error", "Malformed or incompatible bot startup reply");
-            session._version = msg.ProtocolVersion.Value;
+                throw BotFault.Create("protocol_error");
             session.StartupMs = startup.Elapsed.TotalMilliseconds;
-            if (spec.External)
+            if (spec.Cpp)
+                session._lastCppCpu = session.CpuTime();
+            else
             {
                 bot.DisplayName = msg.Name;
                 bot.Version ??= msg.Version;
@@ -143,9 +128,11 @@ internal sealed class BotSession : IDisposable
             {
                 limit?.Dispose();
                 if (process is not null) { Stop(process); process.Dispose(); }
+                if (spec.Cpp && OperatingSystem.IsWindows() && e is not OperationCanceledException)
+                    throw new InvalidOperationException($"C++ AppContainer launch failed: {e.Message}", e);
             }
             if (e is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
-                throw BotFault.Create(spec, "crashed", e.Message);
+                throw BotFault.Create("crashed");
             throw;
         }
     }
@@ -156,8 +143,6 @@ internal sealed class BotSession : IDisposable
     public Task<string[]> DecideOrdersAsync(BotView view, int timeoutMs, CancellationToken ct, TraceStep? trace = null,
         bool accountTimeout = false)
     {
-        if (!_diagnostics) trace = null;
-        if (_version == 1) view = view with { MaxOrdersPerStep = 1 };
         long started = Stopwatch.GetTimestamp();
         var buffer = new ArrayBufferWriter<byte>(_lastObservationBytes);
         using (var writer = new Utf8JsonWriter(buffer, new() { Encoder = ObservationJson.Encoder }))
@@ -176,25 +161,25 @@ internal sealed class BotSession : IDisposable
     private async Task<string[]> DecideWireAsync(BotView view, ReadOnlyMemory<byte> line, int timeoutMs, CancellationToken ct, TraceStep? trace,
         bool accountTimeout)
     {
-        if (line.Length > BotProtocol.ObservationBytes + 1) throw Fault("protocol_error", "Observation exceeds 1 MiB");
+        if (line.Length > BotProtocol.ObservationBytes + 1) throw BotFault.Create("protocol_error");
         if (trace is not null) trace.Observation = line;
         var msg = await ExchangeAsync(line, TimeSpan.FromMilliseconds(timeoutMs), ct, trace: trace, accountTimeout: accountTimeout);
         bool array = msg.ActionIds.ValueKind != JsonValueKind.Undefined;
         if (msg.Type != "act" || msg.ProtocolVersion is not null || array &&
-            (_version == 1 || msg.ActionId.ValueKind != JsonValueKind.Undefined || msg.ActionIds.ValueKind != JsonValueKind.Array) ||
+            (msg.ActionId.ValueKind != JsonValueKind.Undefined || msg.ActionIds.ValueKind != JsonValueKind.Array) ||
             msg.Category is not null || msg.Message is not null || msg.Version is not null || msg.Name is not null)
-            throw Fault("protocol_error", "Malformed action reply or unsupported actionIds");
+            throw BotFault.Create("protocol_error");
         if (msg.Tick != view.Tick || array && msg.ActionIds.GetArrayLength() > view.MaxOrdersPerStep)
-            throw Fault("invalid_action", "Stale tick or exceeded maxOrdersPerStep");
+            throw BotFault.Create("invalid_action");
         var ids = array ? msg.ActionIds.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String ? e.GetString() : null).ToArray() :
             [msg.ActionId.ValueKind == JsonValueKind.String ? msg.ActionId.GetString() : null];
         var keys = new HashSet<string>(StringComparer.Ordinal);
         foreach (string? id in ids)
         {
             var action = id is null ? null : view.Actions.FirstOrDefault(a => a.Id == id) ??
-                (_version == 2 ? NativeView.ResolveRequest(view, id) : null);
+                NativeView.ResolveRequest(view, id);
             if (action is null || action.Kind == "wait" && array)
-                throw Fault("invalid_action", "Unoffered or malformed action");
+                throw BotFault.Create("invalid_action");
             string key = action.Kind switch
             {
                 "sell_wall" => $"wall:{action.X}:{action.Y}",
@@ -203,7 +188,7 @@ internal sealed class BotSession : IDisposable
                 "produce" or "hold" or "resume" or "cancel" or "place" => $"production:{action.Category}",
                 _ => $"object:{action.Unit}",
             };
-            if (!keys.Add(key)) throw Fault("invalid_action", "Duplicate actor or queue in decision");
+            if (!keys.Add(key)) throw BotFault.Create("invalid_action");
         }
         string[] selected = ids is ["wait"] ? [] : ids.Select(id => id!).ToArray();
         if (trace is not null) trace.Chosen = selected;
@@ -219,7 +204,7 @@ internal sealed class BotSession : IDisposable
             await DrainAsync(ct);
         }
         if (_unavailable) return [];
-        TraceStep? trace = _diagnostics ? beginTrace?.Invoke() : null;
+        TraceStep? trace = beginTrace?.Invoke();
         var clock = Stopwatch.StartNew();
         var decision = MeasureAsync((wall, token) => DecideOrdersAsync(view, wall, token, trace, accountTimeout: true),
             timing, ct, trace, realtime: deadline is not null);
@@ -266,7 +251,7 @@ internal sealed class BotSession : IDisposable
         ulong? cycles = trace is null ? null : TryCpuCycles();
         try
         {
-            if (_budget is not null) before = CpuTime();
+            if (_budget is not null) before = _spec.Cpp ? _lastCppCpu ?? CpuTime() : CpuTime();
             else if (trace is not null) before = TryCpuTime();
             return await MeasuredDecisionAsync(decide, timing.HardWallMs, softWallMs, ct, before, trace, clock, realtime);
         }
@@ -303,7 +288,7 @@ internal sealed class BotSession : IDisposable
                 if (TryCpuTime() is not { } now) break; // the worker may be exiting with a protocol error
                 TimeSpan elapsed = now - start!.Value;
                 if (trace is not null) trace.CpuMs = elapsed.TotalMilliseconds;
-                if (budget.Exceeded(elapsed)) throw CpuFault(elapsed);
+                if (budget.Exceeded(elapsed)) throw CpuFault();
             }
             string[] actions;
             bool hardTimeout = false;
@@ -318,17 +303,22 @@ internal sealed class BotSession : IDisposable
             switch (DecisionLimits.Classify(_budget, used, wall, softWallMs, hardTimeout))
             {
                 case DecisionBudget.CpuLimit:
-                    throw CpuFault(used!.Value);
+                    throw CpuFault();
                 case DecisionBudget.HardPlatformStall:
-                    if (realtime) throw Fault("timeout", "Worker stopped at the hard wall limit");
+                    if (realtime) throw BotFault.Create("timeout");
                     RecordStall(hard: true);
-                    throw Fault("platform_stall", "Worker stopped at the hard wall limit");
+                    throw BotFault.Create("platform_stall");
                 case DecisionBudget.PlatformStall when !realtime:
                     RecordStall(hard: false);
                     break;
             }
             if (_budget is { } active)
-                _budget = active.Charge(used ?? throw Fault("crashed", "Bot CPU accounting unavailable"));
+            {
+                _budget = active.Charge(used ?? throw BotFault.Create("crashed"));
+                // Native code can keep working between requests. Charge that time at
+                // the next decision instead of taking a fresh baseline after it ran.
+                if (_spec.Cpp) _lastCppCpu = start!.Value + used.Value;
+            }
             return actions;
         }
         finally
@@ -342,9 +332,7 @@ internal sealed class BotSession : IDisposable
             catch (Exception e) when (e is BotFault or OperationCanceledException) { }
         }
 
-        BotFault CpuFault(TimeSpan elapsed) => Fault("cpu_limit", FormattableString.Invariant(
-            $"Bot exceeded its CPU budget ({elapsed.TotalMilliseconds:F1} ms used, {_budget!.Value.PerStep.TotalMilliseconds:F1} ms per decision") +
-            (_budget.Value.Remaining is null ? ")" : ", CPU bank exhausted)"));
+        BotFault CpuFault() => BotFault.Create("cpu_limit");
 
         void RecordStall(bool hard)
         {
@@ -359,7 +347,7 @@ internal sealed class BotSession : IDisposable
         try { _worker.Refresh(); return _worker.TotalProcessorTime; }
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
-            throw Fault("crashed", "Bot CPU time could not be read (worker exited or accounting unavailable)");
+            throw BotFault.Create("crashed");
         }
     }
 
@@ -372,49 +360,37 @@ internal sealed class BotSession : IDisposable
     private ulong? TryCpuCycles() => OperatingSystem.IsWindows() &&
         WindowsRuntime.TryProcessCycles(_worker, out ulong value) ? value : null;
 
-    private async Task<Reply> ExchangeAsync(ReadOnlyMemory<byte> line, TimeSpan duration, CancellationToken ct, byte[]? payload = null,
-        TraceStep? trace = null, bool accountTimeout = false)
+    private async Task<Reply> ExchangeAsync(ReadOnlyMemory<byte> line, TimeSpan duration, CancellationToken ct,
+        TraceStep? trace = null, bool accountTimeout = false, int maxReplyBytes = BotProtocol.ReplyBytesV2)
     {
-        if (duration <= TimeSpan.Zero) throw Fault("timeout", "Bot exceeded its time budget");
+        if (duration <= TimeSpan.Zero) throw BotFault.Create("timeout");
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(duration);
-        long sent = Stopwatch.GetTimestamp();
         Task<string?> io = TransferAsync(deadline.Token);
         try
         {
             string? response = await io.WaitAsync(deadline.Token);
-            long received = Stopwatch.GetTimestamp();
-            if (response is null) throw Fault("crashed", "Bot exited without a reply");
+            if (response is null) throw BotFault.Create("crashed");
             var reply = JsonSerializer.Deserialize<Reply>(response, ReplyJson)
-                         ?? throw Fault("protocol_error", "Missing bot response");
-            if (reply.HasDiagnostics && (_version != 2 || reply.Type != "act" && !(_diagnostics && reply.Type == "error") ||
-                !_diagnostics && (reply.LogTruncated is not null || reply.Instructions is not null || reply.Performance is not null) ||
-                reply.Log.ValueKind != JsonValueKind.Undefined && (reply.Log.ValueKind != JsonValueKind.Array ||
-                    reply.Log.EnumerateArray().Any(l => l.ValueKind != JsonValueKind.String))))
-                throw Fault("protocol_error", "Unexpected decision diagnostics");
+                         ?? throw BotFault.Create("protocol_error");
+            if (reply.Log.ValueKind != JsonValueKind.Undefined &&
+                (reply.Type != "act" || reply.Log.ValueKind != JsonValueKind.Array ||
+                 reply.Log.EnumerateArray().Any(l => l.ValueKind != JsonValueKind.String)))
+                throw BotFault.Create("protocol_error");
             if (trace is not null)
             {
                 var action = reply.ActionIds.ValueKind != JsonValueKind.Undefined ? reply.ActionIds : reply.ActionId;
                 if (action.ValueKind is JsonValueKind.String or JsonValueKind.Array) trace.Reply = action;
                 if (reply.Log.ValueKind == JsonValueKind.Array) trace.Log = reply.Log.EnumerateArray().Select(l => l.GetString()!).ToArray();
-                trace.LogTruncated = reply.LogTruncated == true;
-                trace.Instructions = reply.Instructions;
-                if (reply.Performance is { } perf && sent <= perf.Received && perf.Received <= perf.ReplyStarted &&
-                    perf.ReplyStarted <= received)
-                {
-                    trace.Performance = perf;
-                    trace.TransferMs = Stopwatch.GetElapsedTime(sent, perf.Received).TotalMilliseconds;
-                    trace.ReplyMs = Stopwatch.GetElapsedTime(perf.ReplyStarted, received).TotalMilliseconds;
-                }
             }
             if (reply.Type == "error")
             {
                 if (reply.Tick is not null || reply.ActionId.ValueKind != JsonValueKind.Undefined || reply.ActionIds.ValueKind != JsonValueKind.Undefined ||
                     reply.ProtocolVersion is not null || reply.Name is not null || reply.Version is not null ||
                     reply.Category is not null && !BotProtocol.IsCategory(reply.Category))
-                    throw Fault("protocol_error", "Malformed error reply");
+                    throw BotFault.Create("protocol_error");
                 string category = reply.Category ?? "runtime_error";
-                throw Fault(category, _spec.Redact ? category : SafeMessage(reply.Message));
+                throw BotFault.Create(category);
             }
             return reply;
         }
@@ -432,31 +408,23 @@ internal sealed class BotSession : IDisposable
         {
             ct.ThrowIfCancellationRequested();
             throw deadline.IsCancellationRequested ? WallTimeout()
-                : Fault("crashed", "Bot closed its pipe");
+                : BotFault.Create("crashed");
         }
 
         catch (Exception e) when (e is JsonException or DecoderFallbackException or InvalidDataException)
         {
-            throw Fault("protocol_error", "Malformed or oversized bot response");
+            throw BotFault.Create("protocol_error");
         }
 
-        BotFault WallTimeout() => BotFault.Create(_spec, "timeout", "Bot exceeded its time budget", hostWall: accountTimeout);
+        BotFault WallTimeout() => BotFault.Create("timeout", hostWall: accountTimeout);
 
         async Task<string?> TransferAsync(CancellationToken token)
         {
             await _input.WriteAsync(line, token);
-            if (payload is not null) await _input.WriteAsync(payload.AsMemory(), token);
             await _input.FlushAsync(token);
-            return await _output.LineAsync(_version == 1 ? BotProtocol.ReplyBytes :
-                _diagnostics ? BotProtocol.TracedLuaReplyBytes : BotProtocol.ReplyBytesV2, token);
+            return await _output.LineAsync(maxReplyBytes, token);
         }
     }
-
-    private static string SafeMessage(string? value) => string.IsNullOrWhiteSpace(value)
-        ? "Lua strategy returned an error"
-        : new string(value.Where(c => !char.IsControl(c)).Take(200).ToArray());
-
-    private BotFault Fault(string category, string message) => BotFault.Create(_spec, category, message);
 
     private static readonly JsonSerializerOptions ReplyJson = new(Program.Json)
     {
@@ -464,12 +432,7 @@ internal sealed class BotSession : IDisposable
     };
 
     private sealed record Reply(string? Type, int? Tick, JsonElement ActionId, string? Message, string? Category,
-        int? ProtocolVersion, JsonElement ActionIds, string? Name, string? Version, JsonElement Log,
-        bool? LogTruncated, long? Instructions, WorkerPerformance? Performance)
-    {
-        public bool HasDiagnostics => Log.ValueKind != JsonValueKind.Undefined || LogTruncated is not null ||
-            Instructions is not null || Performance is not null;
-    }
+        int? ProtocolVersion, JsonElement ActionIds, string? Name, string? Version, JsonElement Log);
 
     private static async Task DiscardStderrAsync(Stream stream)
     {
@@ -493,11 +456,16 @@ internal sealed class BotSession : IDisposable
         if (_pending is { } pending)
             _ = pending.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted |
                 TaskContinuationOptions.ExecuteSynchronously);
+        if (_spec.Cpp && OperatingSystem.IsWindows())
+        {
+            _limit!.Dispose(); // the AppContainer launcher owns both the process and all three pipes
+            return;
+        }
         _limit?.Dispose();
         Stop(_worker);
         _input.Dispose();
         _outputStream.Dispose();
-        _worker.StandardError.BaseStream.Dispose();
+        _errorStream.Dispose();
         _worker.Dispose();
     }
 }

@@ -1,9 +1,0 @@
-{
-  "rules": "full",
-  "veraMap": "../runtime/sdk-transport-coast.dat",
-  "bots": {"lifeboat": "../sparring/lifeboat", "idle": "bots/live-idle"},
-  "lineup": [{"bot":"lifeboat","waypoint":0},{"bot":"idle","waypoint":1}],
-  "side": 2, "unitCount": 0, "startingCredits": 25000,
-  "rally": [77,94], "scenarioSeed": 498121141, "shortGame": true,
-  "intervalFrames": 16, "maxFrames": 10000, "traceBot": "lifeboat"
-}

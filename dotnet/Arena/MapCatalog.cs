@@ -4,13 +4,15 @@ using System.Text.Json;
 namespace RaArena;
 
 internal sealed record MapCatalog(string Alias, string Filename, int[] Starts, int[] Rally,
-    string? CommunitySha256 = null)
+    string? CommunitySha256 = null, bool CommunityMcvRedeploy = true)
 {
     private static readonly MapCatalog[] Maps = [
         new("ice", "XMP32S8.MAP", [0, 6], [100, 100]),
         new("b2", "XTN04T2.MAP", [0, 1], [88, 88]),
         new("plot", "YiKuaiDi.yrm", [0, 4], [52, 52],
             "e5b375fd96078566ca689e3327f6419cbe2968637447531ee3089320803f4821"),
+        new("plot-ore", "YiKuaiDiOre.yrm", [0, 4], [52, 52],
+            "ae35dbad1f3c269edac49dc7008778034cb6752700ff869fb8e2249cf48f85b2", CommunityMcvRedeploy: false),
     ];
 
     public bool IsRetail => CommunitySha256 is null;
@@ -22,7 +24,7 @@ internal sealed record MapCatalog(string Alias, string Filename, int[] Starts, i
     {
         string path = Path.Combine(root, "runtime", "maps", Filename);
         if (!File.Exists(path))
-            throw new ArgumentException($"Map '{Alias}' needs {path}. See docs/lua.md for the exact community map.");
+            throw new ArgumentException($"Map '{Alias}' needs {path}. See docs/evaluation.md for the required community map.");
         if (!Assets.FileHash(path).Equals(CommunitySha256, StringComparison.Ordinal))
             throw new ArgumentException($"Map '{Alias}' expected SHA-256 {CommunitySha256}: {path}. Use --map FILE for another variant.");
         return path;
@@ -32,7 +34,7 @@ internal sealed record MapCatalog(string Alias, string Filename, int[] Starts, i
     {
         Waypoints = config.ExplicitWaypoints ?? (int[])Starts.Clone(),
         Rally = config.ExplicitRally ?? (int[])Rally.Clone(),
-        McvRedeploy = config.McvRedeploy ?? (IsRetail ? null : true),
+        McvRedeploy = config.McvRedeploy ?? (IsRetail ? null : CommunityMcvRedeploy),
         FogOfWar = config.FogOfWar ?? (IsRetail ? null : false),
     };
 }

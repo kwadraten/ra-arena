@@ -326,7 +326,7 @@ mod extended {
     }
 
     #[test]
-    #[ignore = "requires retail YR assets and runtime/maps/YiKuaiDi.yrm (see docs/lua.md)"]
+    #[ignore = "requires retail YR assets and runtime/maps/YiKuaiDi.yrm (see docs/matches.md#地图)"]
     fn plot_spy_sat_controls_each_seats_terrain_contacts_and_target_orders() {
         let mut cfg = skirmish();
         cfg.map = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -2657,8 +2657,8 @@ fn building_contact_requires_anchor_not_just_a_visible_foundation_edge() {
 
 #[test]
 #[ignore = "requires retail YR assets (RA2_DIR)"]
-fn player_roster_matches_embedded_and_keeps_fog() {
-    use ra_arena_vera::{actions::Extensions, view::{observe_structured, observe_with}};
+fn player_roster_is_negotiated_and_keeps_fog() {
+    use ra_arena_vera::{actions::Extensions, view::observe_with};
     let mut cfg = fixture();
     cfg.seats[1].name = "対戦相手%".into();
     let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
@@ -2676,19 +2676,33 @@ fn player_roster_matches_embedded_and_keeps_fog() {
     let legacy = observe(&checks, 0);
     let ext = Extensions { player_roster: true, ..Extensions::default() };
     let stdio = observe_with(&checks, 0, ext);
-    let structured = observe_structured(&checks, 0, Extensions::default()).structured.unwrap();
     assert_eq!(stdio.contacts, legacy.contacts);
     assert!(!stdio.contacts.contains(&hidden));
     assert!(stdio.contacts.contains(&visible));
     assert!(!legacy.tsv.contains("\nP\t") && !legacy.tsv.contains("\towner\t"));
-    assert_eq!(structured.players.len(), 2);
-    let player = structured.players.iter().find(|p| !p.own).unwrap();
-    // Skirmish uses an engine House identity, not the configured display name.
-    assert!(!player.defeated);
-    assert_eq!(structured.enemies.iter().find(|e| e.id == visible).unwrap().owner.as_deref(), Some(player.name.as_str()));
-    assert!(stdio.tsv.lines().any(|row| row.starts_with(&format!("P\t{}\t", player.name))));
-    assert!(stdio.tsv.lines().any(|row| row.starts_with(&format!("e\t{visible}\t")) &&
-        row.ends_with(&format!("\towner\t{}", player.name))));
+    let players: Vec<_> = stdio
+        .tsv
+        .lines()
+        .filter(|row| row.starts_with("P\t"))
+        .collect();
+    assert_eq!(players.len(), 2);
+    assert_eq!(
+        players.iter().filter(|row| row.ends_with("\talive\town")).count(),
+        1
+    );
+    let rival_name = players
+        .iter()
+        .find(|row| row.ends_with("\talive\tother"))
+        .unwrap()
+        .split('\t')
+        .nth(1)
+        .unwrap();
+    // UTF-8 bytes and literal '%' are escaped on the ASCII wire.
+    assert_eq!(rival_name, "%E5%AF%BE%E6%88%A6%E7%9B%B8%E6%89%8B%25");
+    assert!(stdio.tsv.lines().any(|row| {
+        row.starts_with(&format!("e\t{visible}\t"))
+            && row.ends_with(&format!("\towner\t{rival_name}"))
+    }));
 }
 
 #[test]

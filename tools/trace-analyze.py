@@ -1,54 +1,60 @@
 #!/usr/bin/env python3
-"""Analyze a bottrace dump: for each step, which produce candidates were
-offered, what did the bot's economy look like, and (crucially) did GAAIRC
-ever appear. Answers the radar-transition question from real match data.
+"""Summarize offered production actions and economy from RA Arena own-view trace JSONL.
 
-Usage: python tools/trace-analyze.py runs/bottrace [--bot HASH]
+Usage: python tools/trace-analyze.py PATH_TO_TRACE.jsonl [ANOTHER_TRACE.jsonl ...]
+Find each trace path in the corresponding results.jsonl row's traceFiles array.
 """
+import argparse
 import json
-import sys
 from collections import Counter
 from pathlib import Path
 
-def main() -> int:
-    trace_dir = Path(sys.argv[1] if len(sys.argv) > 1 else "runs/bottrace")
-    files = sorted(trace_dir.glob("*.json"))
-    # group by bot hash suffix
-    bots = {}
-    for f in files:
-        step, _, h = f.stem.partition("-")
-        bots.setdefault(h, []).append(f)
-    for h, fs in sorted(bots.items()):
-        print(f"== bot {h}: {len(fs)} steps")
-        produce_counter = Counter()
-        gaairc_steps = []
-        cash_series = []
-        lanes_series = []
-        first_seen = {}
-        for f in fs:
-            obs = json.loads(f.read_text())
-            step = int(f.stem.split("-")[0])
-            acts = obs.get("actions") or []
-            produces = [a for a in acts if a.get("kind") == "produce"]
-            for a in produces:
-                t = a.get("type")
-                produce_counter[t] += 1
-                first_seen.setdefault(t, step)
-                if t == "GAAIRC":
-                    gaairc_steps.append(step)
-            eco = obs.get("economy") or {}
-            cash_series.append((step, eco.get("credits")))
-        print("  produce types offered ever:", sorted(t for t in produce_counter if t))
-        print("  GAAIRC offered at steps:", gaairc_steps[:10], ("..." if len(gaairc_steps) > 10 else ""))
-        print("  first-seen step per type:", dict(sorted(first_seen.items(), key=lambda kv: kv[1])))
-        # cash distribution
-        if cash_series:
-            vals = [c for _, c in cash_series if isinstance(c, int)]
-            if vals:
-                print(f"  cash min/avg/max: {min(vals)}/{sum(vals)//len(vals)}/{max(vals)}")
-                over = [c for c in vals if c >= 1060]
-                print(f"  steps with cash>=1060: {len(over)} of {len(vals)}")
-    return 0
 
-if __name__ == "__main__":
-    sys.exit(main())
+def analyze(path: Path) -> None:
+    produce_counter = Counter()
+    gaairc_steps = []
+    credits = []
+    first_seen = {}
+    steps = 0
+    with path.open(encoding='utf-8-sig') as trace:
+        for line in trace:
+            row = json.loads(line)
+            if row.get('type') != 'step':
+                continue
+            obs = row['observation']
+            step = row['step']
+            steps += 1
+            for action in obs.get('actions') or []:
+                if action.get('kind') != 'produce' or not (unit_type := action.get('type')):
+                    continue
+                produce_counter[unit_type] += 1
+                first_seen.setdefault(unit_type, step)
+                if unit_type == 'GAAIRC' and (not gaairc_steps or gaairc_steps[-1] != step):
+                    gaairc_steps.append(step)
+            cash = (obs.get('economy') or {}).get('credits')
+            if isinstance(cash, int):
+                credits.append(cash)
+    if not steps:
+        raise ValueError(f'{path}: no trace step observations')
+    print(f'== {path}: {steps} steps')
+    print('  produce types offered:', dict(sorted(produce_counter.items())))
+    print('  GAAIRC offered at steps:', gaairc_steps[:10], '...' if len(gaairc_steps) > 10 else '')
+    print('  first-seen step per type:', dict(sorted(first_seen.items(), key=lambda kv: kv[1])))
+    if credits:
+        print(f'  cash min/avg/max: {min(credits)}/{sum(credits)//len(credits)}/{max(credits)}')
+        print(f'  steps with cash>=1060: {sum(c >= 1060 for c in credits)} of {len(credits)}')
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('trace', type=Path, nargs='+')
+    args = parser.parse_args()
+    for path in args.trace:
+        try:
+            analyze(path)
+        except (OSError, ValueError, KeyError) as exc:
+            parser.exit(1, f'{exc}\n')
+
+
+if __name__ == '__main__':
+    main()

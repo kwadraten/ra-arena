@@ -1,7 +1,0 @@
-{
- "comment":"A busy medic is not an empty hull; buy one extra chassis for an available Ivan only with a worthwhile nearby group and enough cash.",
- "steps":[
-  {"maxOrdersPerStep":8,"frame":3500,"rally":[62,50],"economy":{"credits":4800,"powerOutput":500,"powerDrain":100},"buildings":[{"id":"yard","type":"GACNST","category":"building","x":50,"y":50},{"id":"foreign","type":"NACNST","category":"building","x":53,"y":55},{"id":"factory","type":"GAWEAP","category":"building","x":54,"y":52}],"units":[{"id":"medic","type":"FV","mode":"repair","category":"vehicle","x":54,"y":57},{"id":"hurt","type":"MTNK","category":"vehicle","health":50,"x":52,"y":58}],"enemies":[{"id":"t1","type":"HTNK","category":"vehicle","x":78,"y":50},{"id":"t2","type":"HTNK","category":"vehicle","x":80,"y":50}],"actions":[{"id":"heal","kind":"repair_vehicle","unit":"medic","target":"hurt"},{"id":"ivan","kind":"produce","type":"IVAN","category":"infantry"},{"id":"car","kind":"produce","type":"FV","category":"vehicle"}],"expect":["heal","ivan"]},
-  {"frame":3700,"units":[{"id":"medic","type":"FV","mode":"repair","category":"vehicle","x":54,"y":57},{"id":"ivan1","type":"IVAN","category":"infantry","x":52,"y":51}],"actions":[{"id":"ivan","kind":"produce","type":"IVAN","category":"infantry"},{"id":"car","kind":"produce","type":"FV","category":"vehicle"}],"expect":["car"]}
- ]
-}

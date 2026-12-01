@@ -16,6 +16,90 @@ use vera20k_core::{
     },
 };
 
+// Reuse the host's public-seat projection rather than reading raw replay state
+// for these rows. Keep the diagnostic JSON schema independent of the VR1 layout.
+fn summarize_view(frame: u64, owner: InternedId, tsv: &str) -> Result<serde_json::Value> {
+    use serde_json::json;
+
+    let mut economy = None;
+    let mut own = Vec::new();
+    let mut enemies = Vec::new();
+    let mut production = Vec::new();
+    for row in tsv.lines() {
+        if !matches!(row.as_bytes().first(), Some(b'p' | b'o' | b'e' | b'q')) {
+            continue;
+        }
+        let fields: Vec<_> = row.split('\t').collect();
+        match fields.as_slice() {
+            ["p", credits, output, drain] => {
+                economy = Some(json!({
+                    "credits": credits.parse::<i32>()?, "powerOutput": output.parse::<i32>()?,
+                    "powerDrain": drain.parse::<i32>()?,
+                }))
+            }
+            ["o", id, x, y, category, code, hp, max_hp, rest @ ..] => {
+                // Optional fields include a standalone `repair` flag and tagged values.
+                let cargo = rest
+                    .windows(2)
+                    .find(|pair| pair[0] == "cargo")
+                    .map(|pair| pair[1].parse::<i32>())
+                    .transpose()?;
+                own.push(json!({
+                    "id": id.parse::<u64>()?, "x": x.parse::<i32>()?, "y": y.parse::<i32>()?,
+                    "category": category, "type": code, "hp": hp.parse::<i32>()?,
+                    "maxHp": max_hp.parse::<i32>()?, "cargo": cargo,
+                }));
+            }
+            ["e", id, x, y, category, code, health, ..] => enemies.push(json!({
+                "id": id.parse::<u64>()?, "x": x.parse::<i32>()?, "y": y.parse::<i32>()?,
+                "category": category, "type": code, "health": health.parse::<i32>()?,
+            })),
+            ["q", category, code, progress, state, queued] => production.push(json!({
+                "category": category, "type": code, "progress": progress.parse::<u32>()?,
+                "state": state, "queued": queued.parse::<usize>()?,
+            })),
+            _ => {}
+        }
+    }
+    Ok(json!({
+        "frame": frame, "owner": format!("{owner:?}"), "economy": economy,
+        "own": own, "enemies": enemies, "production": production,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vr1_summary_keeps_json_shape_and_optional_cargo() -> Result<()> {
+        let tsv = concat!(
+            "VR1\t2\tplaying\t1\nv\t6\n",
+            "p\t1000\t200\t100\n",
+            "o\t1\t3\t4\tvehicle\tHARV\t20\t30\trepair\tcargo\t2\n",
+            "o\t2\t3\t5\tbuilding\tGAPOWR\t50\t50\n",
+            "e\t3\t4\t4\tinfantry\tE1\t5\towner\tRival\n",
+            "n\t4\t4\t5\tbuilding\tCAOILD\t5\n",
+            "q\tvehicle\tHARV\t50\tbuilding\t1\n",
+        );
+        let owner = InternedId::from_index(0);
+        assert_eq!(
+            summarize_view(2, owner, tsv)?,
+            serde_json::json!({
+                "frame": 2, "owner": format!("{owner:?}"),
+                "economy": {"credits": 1000, "powerOutput": 200, "powerDrain": 100},
+                "own": [
+                    {"id": 1, "x": 3, "y": 4, "category": "vehicle", "type": "HARV", "hp": 20, "maxHp": 30, "cargo": 2},
+                    {"id": 2, "x": 3, "y": 5, "category": "building", "type": "GAPOWR", "hp": 50, "maxHp": 50, "cargo": null},
+                ],
+                "enemies": [{"id": 3, "x": 4, "y": 4, "category": "infantry", "type": "E1", "health": 5}],
+                "production": [{"category": "vehicle", "type": "HARV", "progress": 50, "state": "building", "queued": 1}],
+            })
+        );
+        Ok(())
+    }
+}
+
 fn main() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     anyhow::ensure!(args.len() >= 5, "REPLAY MAP RETAIL OWNER_INDEX [CADENCE]");
@@ -69,53 +153,18 @@ fn main() -> Result<()> {
                         rules: &loaded.runtime.resources.rules,
                         owner,
                     };
-                    let obs = view::observe_structured(
+                    let obs = view::observe_with(
                         &checks,
                         0,
                         Extensions {
                             terrain_gems: true,
                             harvest_cargo: true,
                             map_objects: true,
+                            player_roster: true,
                             ..Default::default()
                         },
                     );
-                    let s = obs.structured.context("missing public view")?;
-                    let own: Vec<_> = s
-                        .own
-                        .iter()
-                        .map(|e| {
-                            serde_json::json!({
-                    "id":e.id,"type":e.code,"category":e.category,"x":e.x,"y":e.y,
-                    "hp":e.hp,"maxHp":e.max_hp,"cargo":e.cargo})
-                        })
-                        .collect();
-                    let enemies: Vec<_> = s
-                        .enemies
-                        .iter()
-                        .map(|e| {
-                            serde_json::json!({
-                    "id":e.id,"type":e.code,"category":e.category,"x":e.x,"y":e.y,
-                    "health":e.health})
-                        })
-                        .collect();
-                    let economy = s.economy.map(|e| {
-                        serde_json::json!({"credits":e.credits,
-                    "powerOutput":e.power_output,"powerDrain":e.power_drain})
-                    });
-                    let production: Vec<_> = s
-                        .production
-                        .iter()
-                        .map(|p| {
-                            serde_json::json!({
-                    "category":p.category,"type":p.prod_type,"progress":p.progress,
-                    "state":p.state,"queued":p.queued})
-                        })
-                        .collect();
-                    println!(
-                        "{}",
-                        serde_json::json!({"frame":frame,"owner":format!("{owner:?}"),"economy":economy,
-                    "own":own,"enemies":enemies,"production":production})
-                    );
+                    println!("{}", summarize_view(frame, owner, &obs.tsv)?);
                 }
             }
         }

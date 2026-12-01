@@ -4,7 +4,6 @@ pub mod actions;
 pub mod config;
 pub mod contacts;
 pub mod controllers;
-pub mod embedded;
 pub mod launch;
 pub mod policy;
 pub mod protocol;
@@ -49,10 +48,6 @@ pub struct MatchResult {
     pub map_hash: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_ai_proof: Option<NativeAiProof>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub faults: Option<BTreeMap<String, String>>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub decisions: Option<u64>,
 }
 
 pub fn run(
@@ -188,51 +183,6 @@ fn run_match(
     let mut peak_contacts = vec![0; controlled.len()];
     let mut terrain = vec![view::TerrainMemory::new(); controlled.len()];
     let mut history: Vec<[HashSet<u64>; 2]> = vec![Default::default(); controlled.len()];
-    let mut embedded_seats: Vec<Option<embedded::EmbeddedSeat>> = Vec::with_capacity(controlled.len());
-    let mut load_faults = BTreeMap::new();
-    for seat in 0..controlled.len() {
-        if mode(modes, seat) == Mode::Embedded {
-            let bot_dir = cfg.seats[seat]
-                .bot_dir
-                .as_deref()
-                .ok_or_else(|| anyhow::anyhow!("seat {seat} requires botDir for embedded mode"))?;
-            match embedded::EmbeddedSeat::load(Path::new(bot_dir), cfg.seats[seat].bot_entry.as_deref()) {
-                Ok(bot) => embedded_seats.push(Some(bot)),
-                Err(err) => {
-                    load_faults.insert(seat_label(seat), err.message);
-                    embedded_seats.push(None);
-                }
-            }
-        } else {
-            embedded_seats.push(None);
-        }
-    }
-    let any_embedded = (0..controlled.len()).any(|s| mode(modes, s) == Mode::Embedded);
-    let all_embedded = any_embedded && (0..controlled.len()).all(|s| mode(modes, s) == Mode::Embedded);
-    let rally = cfg.rally.unwrap_or([0, 0]);
-    if !load_faults.is_empty() {
-        let winner = (seats == 2 && load_faults.len() == 1)
-            .then(|| if load_faults.contains_key("p1") { "p2".to_string() } else { "p1".to_string() });
-        let winners = winner.iter().cloned().collect();
-        let state_hash = format!("{:016x}", game.scene.sim().state_hash());
-        return Ok(MatchResult {
-            status: "forfeit",
-            winner,
-            winners,
-            reason: "Bot failed",
-            frames: 0,
-            orders_sent,
-            orders_per_step,
-            state_hash,
-            rules_hash: format!("{:016x}", log.header.rules_hash),
-            map_hash: format!("{:016x}", game.scene.map.ini.content_hash()),
-            native_ai_proof,
-            faults: Some(load_faults),
-            decisions: Some(0),
-        });
-    }
-    let mut decisions: u64 = 0;
-    let mut forfeit_faults: Option<BTreeMap<String, String>> = None;
     let mut commands = Vec::with_capacity(10);
     let mut deliveries = Vec::with_capacity(8);
     let max_frames = cfg.frame_cap()?;
@@ -251,139 +201,6 @@ fn run_match(
         deliveries.clear();
         let mut receipt = None;
         if frame.is_multiple_of(cfg.interval_frames) {
-            if all_embedded {
-                let tick = decisions as i32;
-                let seat_checks: Vec<Checks<'_>> = controlled
-                    .iter()
-                    .map(|&owner| Checks {
-                        sim,
-                        rules: &game.scene.runtime.resources.rules,
-                        owner,
-                    })
-                    .collect();
-                let mut seat_views = Vec::with_capacity(controlled.len());
-                for (seat, (&owner, checks)) in controlled.iter().zip(seat_checks.iter()).enumerate() {
-                    let view_started = profile.then(Instant::now);
-                    if chrono[seat].is_some_and(|(id, cell)| {
-                        sim.arena_confirmed_chrono_source(owner, id) != Some(cell)
-                    }) {
-                        chrono[seat] = None;
-                    }
-                    let ext = Extensions {
-                        chrono: chrono[seat],
-                        ..extensions
-                    };
-                    let view = view::observe_structured(checks, ack[seat], ext);
-                    peak_contacts[seat] = peak_contacts[seat].max(view.enemies.len());
-                    history[seat].rotate_right(1);
-                    history[seat][0].clone_from(&view.contacts);
-                    if let Some(start) = view_started {
-                        views += 1;
-                        view_time += start.elapsed();
-                    }
-                    seat_views.push((ext, view));
-                }
-
-                let decide_started = profile.then(Instant::now);
-                let mut results: Vec<Result<Vec<actions::Order>, ra_arena_lua::runtime::BotError>> =
-                    Vec::with_capacity(controlled.len());
-                if controlled.len() == 1 {
-                    let bot = embedded_seats[0].as_mut().unwrap();
-                    results.push(bot.decide(
-                        tick,
-                        frame as i32,
-                        rally,
-                        cfg.max_orders_per_step,
-                        &seat_views[0].1,
-                    ));
-                } else {
-                    std::thread::scope(|s| {
-                        let handles: Vec<_> = embedded_seats
-                            .iter_mut()
-                            .zip(seat_views.iter())
-                            .map(|(bot_opt, (_, view))| {
-                                let bot = bot_opt.as_mut().unwrap();
-                                s.spawn(move || {
-                                    bot.decide(
-                                        tick,
-                                        frame as i32,
-                                        rally,
-                                        cfg.max_orders_per_step,
-                                        view,
-                                    )
-                                })
-                            })
-                            .collect();
-                        for handle in handles {
-                            results.push(handle.join().expect("embedded Lua thread panicked"));
-                        }
-                    });
-                }
-                if let Some(start) = decide_started {
-                    reply_wait_time += start.elapsed();
-                }
-
-                let mut step_faults = BTreeMap::new();
-                for (seat, res) in results.iter().enumerate() {
-                    if let Err(err) = res {
-                        step_faults.insert(seat_label(seat), err.message.clone());
-                    }
-                }
-                if !step_faults.is_empty() {
-                    forfeit_faults = Some(step_faults);
-                    break false;
-                }
-
-                for (seat, (&owner, ((ext, view), res))) in controlled
-                    .iter()
-                    .zip(seat_views.into_iter().zip(results.into_iter()))
-                    .enumerate()
-                {
-                    let orders = res.unwrap();
-                    let sent_before = orders_sent[seat];
-                    let count = orders.len() as u64;
-                    if count > 0 {
-                        ack[seat] += count;
-                        orders_sent[seat] += count;
-                    }
-                    *orders_per_step[seat]
-                        .entry((orders_sent[seat] - sent_before) as usize)
-                        .or_default() += 1;
-                    let checks = Checks {
-                        sim,
-                        rules: &game.scene.runtime.resources.rules,
-                        owner,
-                    };
-                    let start = commands.len();
-                    let mut rejected = !batch_shape_valid(&orders, cfg.max_orders_per_step);
-                    for order in orders {
-                        if !rejected
-                            && view.offers(&order)
-                            && (!matches!(
-                                order.kind.scope(),
-                                actions::Scope::Target | actions::Scope::TransportTarget
-                            ) || view.own.iter().any(|o| o.id == order.arg1)
-                                || history[seat].iter().any(|ids| ids.contains(&order.arg1)))
-                            && let Some(command) = checks.validate_with(&order, ext)
-                        {
-                            commands.push(CommandEnvelope::new(owner, frame + 1, command));
-                        } else {
-                            rejected = true;
-                        }
-                    }
-                    if rejected {
-                        commands.truncate(start);
-                        let mut bad = BTreeMap::new();
-                        bad.insert(seat_label(seat), "invalid_action".to_string());
-                        forfeit_faults = Some(bad);
-                        break;
-                    }
-                }
-                if forfeit_faults.is_some() {
-                    break false;
-                }
-                decisions += 1;
-            } else {
             for (seat, &owner) in controlled.iter().enumerate() {
                 let view_started = profile.then(Instant::now);
                 if chrono[seat].is_some_and(|(id, cell)| {
@@ -400,9 +217,7 @@ fn run_match(
                     rules: &game.scene.runtime.resources.rules,
                     owner,
                 };
-                let view = if mode(modes, seat) == Mode::Embedded {
-                    view::observe_structured(&checks, ack[seat], ext)
-                } else if cfg.terrain_delta {
+                let view = if cfg.terrain_delta {
                     view::observe_delta(&checks, ack[seat], ext, &mut terrain[seat])
                 } else {
                     view::observe_with(&checks, ack[seat], ext)
@@ -447,30 +262,6 @@ fn run_match(
                         }
                         _ => Vec::new(),
                     }
-                } else if mode(modes, seat) == Mode::Embedded {
-                    let bot = embedded_seats[seat].as_mut().unwrap();
-                    match bot.decide(
-                        decisions as i32,
-                        frame as i32,
-                        rally,
-                        cfg.max_orders_per_step,
-                        &view,
-                    ) {
-                        Ok(orders) => {
-                            let count = orders.len() as u64;
-                            if count > 0 {
-                                ack[seat] += count;
-                                orders_sent[seat] += count;
-                            }
-                            orders
-                        }
-                        Err(err) => {
-                            let mut bad = BTreeMap::new();
-                            bad.insert(seat_label(seat), err.message);
-                            forfeit_faults = Some(bad);
-                            break;
-                        }
-                    }
                 } else {
                     let order = mode(modes, seat).scripted_order(&view);
                     if order.is_some() {
@@ -508,11 +299,6 @@ fn run_match(
                 } else if receipt_seat == Some(seat) && commands.len() > start {
                     receipt = Some((seat, ack[seat], start..commands.len()));
                 }
-            }
-            if forfeit_faults.is_some() {
-                break false;
-            }
-            decisions += 1;
             }
         }
         // Native factories exit through the engine's AI factory lifecycle.
@@ -660,13 +446,7 @@ fn run_match(
         launch::prove_native_ai(sim, &game.owners, cfg.controlled_seats(), &cfg.seats)?;
     }
     let frames = sim.session().tick();
-    let (status, winners, reason) = if let Some(ref bad) = forfeit_faults {
-        let mut w = Vec::new();
-        if seats == 2 && bad.len() == 1 {
-            w.push(if bad.contains_key("p1") { 1 } else { 0 });
-        }
-        ("forfeit", w, "Bot failed")
-    } else if ended {
+    let (status, winners, reason) = if ended {
         let winners = winners(sim, &game.owners, cfg);
         let reason = if winners.is_empty() {
             "VERA draw"
@@ -746,8 +526,6 @@ fn run_match(
         rules_hash: format!("{:016x}", log.header.rules_hash),
         map_hash: format!("{:016x}", game.scene.map.ini.content_hash()),
         native_ai_proof,
-        faults: forfeit_faults,
-        decisions: any_embedded.then_some(decisions),
     })
 }
 

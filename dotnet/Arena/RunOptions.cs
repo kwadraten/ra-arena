@@ -62,7 +62,8 @@ internal readonly record struct CpuBudget(TimeSpan PerStep, TimeSpan? Remaining)
 
 internal sealed record RunOptions(string Engine, string Mode, string? Runtime, string? Bridge, string? Map,
     string? Game, string? VeraHost, string? VeraViewer, string Output, TimingSettings Timing,
-    string Trace = "own", string? TraceBot = null, string LuaWorker = "auto", RoundVideo? Video = null)
+    string Trace = "own", string? TraceBot = null, RoundVideo? Video = null,
+    bool RankedCpp = false)
 {
     public static RunOptions Parse(Options opts, ArenaConfig cfg)
     {
@@ -79,12 +80,25 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
             throw new ArgumentException("--vera-viewer and run --game require VERA; CnCNet uses --vera-host only for retail map aliases");
         string trace = opts.Optional("trace") ?? cfg.Trace;
         if (trace is not ("own" or "none")) throw new ArgumentException("--trace must be own or none");
-        string worker = BotSession.ParseWorker(opts);
         var result = new RunOptions(engine, mode, runtime, bridge, map, game, host, viewer,
             Path.GetFullPath(opts.Required("out")), TimingSettings.Parse(opts, cfg.BotMs), trace,
-            opts.Optional("trace-bot") ?? cfg.TraceBot, worker, RoundVideo.Parse(opts, viewer));
+            opts.Optional("trace-bot") ?? cfg.TraceBot, RoundVideo.Parse(opts, viewer), opts.Flag("ranked-cpp"));
         opts.CheckUnused();
         return result;
+    }
+
+    internal void ValidateCppRun(MatchPlan plan, bool allowExe, bool allowUnsandboxedCpp)
+    {
+        bool useCpp = plan.Bots.Values.Any(bot => bot.Cpp);
+        if (useCpp && Engine != "vera") throw new ArgumentException("C++ bots require the VERA backend");
+        if (allowUnsandboxedCpp && (!OperatingSystem.IsLinux() || !useCpp))
+            throw new ArgumentException("--allow-unsandboxed-cpp is for trusted, unranked Linux C++ development only");
+        if (!RankedCpp) return;
+        if (!OperatingSystem.IsWindows() || CppBotArtifact.Target != "win-x64" ||
+            !useCpp || plan.Bots.Values.Any(bot => !bot.Cpp) || allowExe || allowUnsandboxedCpp ||
+            plan.Settings.TrustedBots || Mode != "headless" || Timing.Mode != "lockstep" ||
+            !Timing.Ranked || Trace != "none")
+            throw new ArgumentException("--ranked-cpp requires Win64 VERA headless lockstep, only staged C++ bots (or native AI seats), CPU limits, --trace none and no trust bypass");
     }
 
     private string? MapChoice(ArenaConfig cfg) => Map ?? cfg.Map ??

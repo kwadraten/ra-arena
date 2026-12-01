@@ -38,8 +38,8 @@ internal static class Program
             }
             if (args is ["--self-test-vera-host", var fixture])
                 return await SelfTest.FakeVeraHostAsync(fixture);
-            if (args is ["--self-test-bot", var scenario])
-                return await BotPackagingTest.RunFixtureAsync(scenario);
+            if (args is ["--self-test-bot", ..])
+                return SelfTestBot.Run(args[1..]);
             if (args[0] == "trace")
             {
                 using var cancel = new CancellationTokenSource();
@@ -51,15 +51,6 @@ internal static class Program
             var opts = new Options(args[1..]);
             switch (args[0])
             {
-                case "online":
-                {
-                    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("Online mode requires Windows");
-                    using var cancel = new CancellationTokenSource();
-                    ConsoleCancelEventHandler onCancel = (_, ev) => { ev.Cancel = true; cancel.Cancel(); };
-                    Console.CancelKeyPress += onCancel;
-                    try { return await OnlineCommand.RunAsync(opts, cancel.Token); }
-                    finally { Console.CancelKeyPress -= onCancel; }
-                }
                 case "video":
                 {
                     using var cancel = new CancellationTokenSource();
@@ -70,9 +61,12 @@ internal static class Program
                 }
                 case "run":
                 {
-                    string? config = opts.Optional("config");
-                    var plan = MatchPlan.Load(config, opts.Optional("round"), opts.Flag("allow-exe-bots"));
+                    string config = opts.Required("config");
+                    bool allowExe = opts.Flag("allow-exe-bots");
+                    bool allowUnsandboxedCpp = opts.Flag("allow-unsandboxed-cpp");
+                    var plan = MatchPlan.Load(config, opts.Optional("round"), allowExe, allowUnsandboxedCpp);
                     var run = RunOptions.Parse(opts, plan.Settings);
+                    run.ValidateCppRun(plan, allowExe, allowUnsandboxedCpp);
                     plan = plan with { Settings = run.MapDefaults(plan.Settings) };
                     using var backend = run.CreateBackend(plan.Settings, RunOptions.ProjectRoot(), config);
                     if (plan.Settings.Multi)
@@ -97,9 +91,19 @@ internal static class Program
                         Console.CancelKeyPress -= onCancel;
                     }
                 }
-                case "seal":
-                    SealCommand.Run(opts);
+                case "self-test-cpp-sandbox":
+                {
+                    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("C++ sandbox self-test requires Windows x64");
+                    string sandboxProbe = Path.GetFullPath(opts.Required("fixture"));
+                    opts.CheckUnused();
+                    try { await WindowsCppSandboxTest.RunAsync(sandboxProbe); }
+                    catch (Exception e)
+                    {
+                        Console.Error.WriteLine(e); // organizer-only synthetic fixture diagnostics
+                        return 1;
+                    }
                     return 0;
+                }
                 case "upstream":
                 {
                     string target = Path.GetFullPath(opts.Required("out"));
@@ -150,33 +154,29 @@ internal static class Program
     }
 
     private static void PrintHelp() => Console.WriteLine("""
-        RA Arena (.NET / Lua-CSharp)
-          run --out DIR [--engine vera|cncnet] [--mode headless|spectate] [--round N] [--config FILE]
+        RA Arena (.NET / C++)
+          run --out DIR [--engine vera|cncnet] [--mode headless|spectate] [--round N] --config FILE
                         [--map ice|b2|plot|NAME_OR_FILE] [--timing lockstep|realtime] [--allow-exe-bots]
+                        [--ranked-cpp | --allow-unsandboxed-cpp]
                         [--bot-cpu-ms N] [--bot-cpu-bank SECONDS] [--bot-wall-ms N] [--no-cpu-limit]
                         [--bot-first-wall-ms N] [--bot-hard-wall-ms N] [--max-platform-stalls N]
-                        [--lua-worker auto|mlua|embedded]
                         [--trace own|none] [--trace-bot NAME]
                         [--video auto|none|DIRECTOR] [--video-view observer|own] [--video-bot NAME]
               vera (default): [--game DIR] [--vera-host FILE] [--vera-viewer FILE]
               cncnet (Windows): [--runtime DIR] [--bridge FILE] [--vera-host FILE for retail map aliases]
           upstream --out DIR [--archives DIR]
-          online --game-dir DIR (--install [--bridge FILE] | --restore)
-          online --game-dir DIR --bot SPEC --out DIR [--allow-online] [--launch]
-                 [--trace own|none] [--lua-worker auto|mlua|embedded] [--interval-frames N]
-                 [--wait-seconds N] [--session-seconds N]
           stage --out DIR [--game DIR] [--upstream DIR]
           duel-map --out FILE [--source FILE] [--p1 X,Y] [--p2 X,Y]
-          seal --bot DIR --out FILE [--entry main.lua] [--name N] [--version V] [--stub FILE]
           trace summary FILE_OR_DIR [--json]
           trace show FILE --step N [--context K] [--full]
           trace query FILE [--kind K] [--type T] [--from N] [--to N] [--offered|--chosen|--rejected]
-          trace rerun FILE --bot PATH_OR_SPEC [--diff] [--allow-exe-bots] [--lua-worker auto|mlua|embedded]
+          trace rerun FILE --bot PATH_OR_SPEC [--diff] [--allow-exe-bots | --allow-unsandboxed-cpp]
           trace frame FILE --step N
           video --replay FILE (--auto | --director FILE) --out FILE.mp4 [--lock-seat 1|2]
                 [--resolution 1280x720] [--fps 30] [--crf 20] [--audio none] [--raw-hash]
                 [--game DIR] [--viewer FILE] [--ffmpeg FILE]
           self-test | self-test-video
+          self-test-cpp-sandbox --fixture TRUSTED_NATIVE_PROBE_EXE
         Run these commands from the ra-arena project root.
         Retail YR game directory precedence: --game DIR, RA_ARENA_GAME_DIR, RA2_DIR,
         then gameDir in arena.local.json at the project root.
@@ -192,9 +192,8 @@ internal sealed class Options
     {
         for (int i = 0; i < args.Length;)
         {
-            if (args[i] is "--no-cpu-limit" or "--allow-exe-bots" or "--json" or "--full" or
-                "--offered" or "--chosen" or "--rejected" or "--diff" or "--auto" or "--raw-hash" or
-                "--allow-online" or "--install" or "--restore" or "--launch")
+            if (args[i] is "--no-cpu-limit" or "--allow-exe-bots" or "--allow-unsandboxed-cpp" or "--ranked-cpp" or "--json" or "--full" or
+                "--offered" or "--chosen" or "--rejected" or "--diff" or "--auto" or "--raw-hash")
             {
                 if (!_flags.Add(args[i][2..])) throw new ArgumentException($"Repeated option: {args[i]}");
                 i++;

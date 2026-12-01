@@ -6,199 +6,100 @@ internal static class BotPackagingTest
 {
     private static readonly CancellationToken Ct = CancellationToken.None;
 
-    public static async Task RunAsync(string temp, BotView[] observations, Action<bool, string> require)
+    public static async Task RunAsync(string temp, BotView first, BotView second, Action<bool, string> require)
     {
-        string suffix = OperatingSystem.IsWindows() ? ".exe" : "";
-        const string fixtureBot = "tests/bots/multifile";
-        foreach (string source in new[] { "sparring/iron", "sparring/rush", "sparring/economy", fixtureBot }
-                     .Where(path => path == fixtureBot || File.Exists(Path.Combine(path, "main.lua"))))
-        {
-            var path = Path.GetFullPath(source);
-            string name = Path.GetFileName(source);
-            var spec = new BotSpec("lua", path);
-            string[] expected = await TraceAsync(spec, observations, worker: "mlua");
-            require(expected.Any(id => id != "wait"), $"nontrivial decision trace for {name}");
-            require((await TraceAsync(spec with { Hidden = true }, observations, worker: "mlua")).SequenceEqual(expected),
-                $"hidden mlua decision equivalence for {name}");
-            Console.WriteLine($"Self-test: {name} mlua/hidden-mlua: {string.Join(' ', expected)}");
-        }
-
-        // Single-file .lua bots are rejected.
-        string singleFile = Path.Combine(temp, "single-file-rejected.lua");
-        File.WriteAllText(singleFile, "return function() return 'wait' end");
-        await ExpectFaultAsync(new("lua", singleFile, Hidden: true), "protocol_error", null, require);
-
-        string hidden = Directory.CreateDirectory(Path.Combine(temp, "sparring-source-private")).FullName;
-        File.WriteAllText(Path.Combine(hidden, "main.lua"), "return function(api) print('CLASSIFIED_STDERR'); error('CLASSIFIED_RUNTIME') end");
-        await ExpectFaultAsync(new("lua", hidden, Hidden: true), "runtime_error", observations[0], require);
-        await ExpectFaultAsync(new("exe", Path.Combine(temp, "missing" + suffix)), "crashed", null, require);
-        byte[] tampered = SealedPayload.Seal(BotSource.Load(hidden));
-        tampered[^1] ^= 1;
-        bool invalidTag = false;
-        try { _ = SealedPayload.Open(tampered); }
-        catch (System.Security.Cryptography.CryptographicException) { invalidTag = true; }
-        require(invalidTag, "modified executable payload fails AES-GCM tag verification");
-
-        string cycle = Directory.CreateDirectory(Path.Combine(temp, "cycle")).FullName;
-        File.WriteAllText(Path.Combine(cycle, "main.lua"), "return require('loop')");
-        File.WriteAllText(Path.Combine(cycle, "loop.lua"), "return require('main')");
-        var cycleFault = await CaptureFaultAsync(new("lua", cycle), null);
-        require(cycleFault is { Category: "runtime_error" } && cycleFault.Message.Contains("cyclic module dependency"), "require rejects cycles in directory bots");
-        File.WriteAllText(Path.Combine(cycle, "main.lua"), "return function() pcall(require, 'loop'); return 'wait' end");
-        File.WriteAllText(Path.Combine(cycle, "loop.lua"), "while true do end");
-        await ExpectFaultAsync(new("lua", cycle, Hidden: true), "cpu_limit", observations[0], require);
-
-        string metadata = Directory.CreateDirectory(Path.Combine(temp, "metadata")).FullName;
-        File.WriteAllText(Path.Combine(metadata, "other.lua"), "return function() return 'wait' end");
-        File.WriteAllText(Path.Combine(metadata, "main.lua"), "error('config entry should take precedence')");
-        File.WriteAllText(Path.Combine(metadata, "bot.json"), """{"name":"fixture","version":"1.0","entry":"main.lua","sdk":5}""");
-        var loaded = await PreparedBot.LoadAsync(new("lua", metadata, Entry: "other.lua"), Ct);
-        require(loaded is { DisplayName: "fixture", Version: "1.0", LoadFault: null } && loaded.PublicSources?.Entry == "other.lua",
-            "bot.json metadata and config entry precedence");
-        await ExpectFaultAsync(new("lua", metadata, Entry: "Other.lua", Hidden: true), "protocol_error", null, require);
-        File.WriteAllText(Path.Combine(metadata, "bot.json"), """{"entry":"other.lua","sdk":999}""");
-        await ExpectFaultAsync(new("lua", metadata, Hidden: true), "protocol_error", null, require);
-        File.Delete(Path.Combine(metadata, "bot.json"));
-        File.WriteAllBytes(Path.Combine(metadata, "oversize.lua"), new byte[BotPayload.FileBytes + 1]);
-        await ExpectFaultAsync(new("lua", metadata, Hidden: true), "protocol_error", null, require);
-
         string config = Path.Combine(temp, "bot-kinds.json");
-        var external = Fixture("valid");
-        string open = Directory.CreateDirectory(Path.Combine(temp, "open-bot")).FullName;
-        File.WriteAllText(Path.Combine(open, "main.lua"), "return function() return 'wait' end");
+        var external = SelfTestBot.Spec("wait-log");
         var entries = new Dictionary<string, object>
         {
-            ["open"] = open,
-            ["hidden"] = new { kind = "lua", path = hidden, hidden = true },
-            ["native"] = new { kind = "exe", path = external.Path, args = external.Args },
+            ["open"] = new { kind = "exe", path = external.Path, args = external.Args },
+            ["hidden"] = new { kind = "exe", path = external.Path, args = external.Args, hidden = true },
         };
         File.WriteAllText(config, JsonSerializer.Serialize(new { bots = entries }));
         bool rejected = false;
         try { _ = MatchPlan.Load(config, null); }
-        catch (ArgumentException e) when (e.Message.Contains("trustedBots")) { rejected = true; }
+        catch (ArgumentException e) when (e.Message.Contains("trustedBots", StringComparison.Ordinal)) { rejected = true; }
         require(rejected, "executable bot configuration requires explicit trust");
         var plan = MatchPlan.Load(config, null, allowExe: true);
         require(plan.Settings.Bots is null, "no bot paths or args in manifest settings");
-        string output = Path.Combine(temp, "snapshot");
-        var prepared = await Tournament.PrepareBotsAsync(plan, output, Ct);
-        require(prepared.Values.All(b => b.Sha256 is { Length: 64 }) && Directory.GetFiles(Path.Combine(output, "bots"), "*", SearchOption.AllDirectories)
-            .Select(f => Path.GetRelativePath(Path.Combine(output, "bots"), f).Replace('\\', '/')).OrderBy(f => f, StringComparer.Ordinal)
-            .SequenceEqual(["open/bot.json", "open/main.lua"]), "manifest hashes and output include no hidden strategy files");
-
-        require((await TraceAsync(plan.Bots["native"], observations)).All(id => id == "wait"), "independent executable protocol and args");
-        await ExpectFaultAsync(Fixture("version"), "protocol_error", null, require);
-        await ExpectFaultAsync(Fixture("size"), "protocol_error", observations[0], require);
-        await ExpectFaultAsync(Fixture("future"), "protocol_error", observations[0], require);
-        require((await TraceAsync(Fixture("v2-empty"), observations)).All(id => id == "wait"), "executable v2 actionIds activated");
-        require((await TraceAsync(Fixture("v2-log"), observations)).All(id => id == "wait"), "v2 executable logging is accepted and discarded");
-        await ExpectFaultAsync(Fixture("v1-log"), "protocol_error", observations[0], require);
-        using (var session = await BotSession.StartAsync(await PreparedBot.LoadAsync(Fixture("v2-log"), Ct), 256, Ct, diagnostics: true))
+        var prepared = await Tournament.PrepareBotsAsync(plan, Ct);
+        require(prepared.Values.All(b => b is { Sha256.Length: 64, LoadFault: null }),
+            "trusted executables are fingerprinted");
+        foreach (var bot in prepared.Values)
         {
-            var step = new TraceStep(observations[0].Tick, observations[0].Frame);
-            await session.DecideOrdersAsync(observations[0], 1500, Ct, step);
-            require(step.Observation is null && step.Log.Length == 0, "exe cannot enable raw observation/log capture");
+            using var session = await BotSession.StartAsync(bot, 256, Ct);
+            require(session.ProtocolVersion == 2 && bot is { DisplayName: "fixture", Version: "1.0" } &&
+                (await session.DecideOrdersAsync(first, 2000, Ct)).Length == 0 &&
+                (await session.DecideOrdersAsync(second, 2000, Ct)).Length == 0,
+                "v2 executable args, metadata and visible/hidden WAIT equivalence");
         }
-        await ExpectFaultAsync(Fixture("v2-both"), "protocol_error", observations[0], require);
-        await ExpectFaultAsync(Fixture("v2-over"), "invalid_action", observations[0], require);
-        await ExpectFaultAsync(Fixture("stale"), "invalid_action", observations[0], require);
-        await ExpectFaultAsync(Fixture("exit"), "crashed", observations[0], require);
-        await ExpectFaultAsync(Fixture("error"), "runtime_error", observations[0], require);
-        await ExpectFaultAsync(Fixture("timeout"), "timeout", observations[0], require);
+
+        string missing = Path.Combine(temp, OperatingSystem.IsWindows() ? "missing.exe" : "missing");
+        await ExpectFaultAsync(new BotSpec("exe", missing), "crashed", null, require);
+        await ExpectFaultAsync(external with { Sha256 = new string('0', 64) }, "protocol_error", null, require);
+        await ExpectFaultAsync(SelfTestBot.Spec("old-version"), "protocol_error", null, require);
+        foreach (var (scenario, category) in new[]
+        {
+            ("size", "protocol_error"), ("both", "protocol_error"), ("non-array", "protocol_error"), ("bad-log", "protocol_error"),
+            ("too-many", "invalid_action"), ("stale", "invalid_action"), ("exit", "crashed"), ("error", "runtime_error"), ("timeout", "timeout"),
+        }) await ExpectFaultAsync(SelfTestBot.Spec(scenario), category, first, require);
+        await ExpectFaultAsync(SelfTestBot.Spec("error") with { Hidden = true }, "runtime_error", first, require);
+        await ExpectFaultAsync(SelfTestBot.Spec("ids", "hidden-target"), "invalid_action", first, require);
+        await ExpectFaultAsync(SelfTestBot.Spec("ids", $"a{first.Tick - 1}_0"), "invalid_action", first, require);
+        using (var session = await Start("single-wait"))
+            require((await session.DecideOrdersAsync(first, 2000, Ct)).Length == 0, "v2 single WAIT remains accepted");
 
         var soft = new TimingSettings("lockstep", 400, null, 600, false, 600, 2500);
-        using (var delayed = await BotSession.StartAsync(await PreparedBot.LoadAsync(Fixture("stall"), Ct), 256, Ct))
+        using (var delayed = await Start("stall", FormattableString.Invariant($"{first.Frame}"), FormattableString.Invariant($"{second.Frame}")))
         {
-            require((await delayed.DecideAsync(observations[0], soft, null, Ct)).Length == 0 &&
-                delayed.PlatformStalls == 1 && !delayed.HardPlatformStall, "CPU-compliant reply survives a 600 ms wall stall");
-            await delayed.DecideAsync(observations[1], soft, null, Ct);
+            require((await delayed.DecideAsync(first, soft, null, Ct)).Length == 0 &&
+                delayed.PlatformStalls == 1 && !delayed.HardPlatformStall, "CPU-compliant replies survive a 600 ms wall stall");
+            await delayed.DecideAsync(second, soft, null, Ct);
             require(delayed.PlatformStalls == 2, "next decision uses the same worker after a soft stall");
         }
         var hard = soft with { BotWallMs = 50, BotFirstWallMs = 75, BotHardWallMs = 250 };
-        using (var blocked = await BotSession.StartAsync(await PreparedBot.LoadAsync(Fixture("timeout"), Ct), 256, Ct))
+        using (var blocked = await Start("timeout"))
         {
             BotFault? fault = null;
-            try { await blocked.DecideAsync(observations[0], hard, null, Ct); }
+            try { await blocked.DecideAsync(first, hard, null, Ct); }
             catch (BotFault e) { fault = e; }
             require(fault?.Category == "platform_stall" && blocked.PlatformStalls == 1 && blocked.HardPlatformStall,
                 "hard wall releases a blocked worker as a platform stall");
         }
-        using (var blocked = await BotSession.StartAsync(await PreparedBot.LoadAsync(Fixture("timeout"), Ct), 256, Ct))
+        using (var blocked = await Start("timeout"))
         {
             var deadline = TimeSpan.FromMilliseconds(10);
-            require((await blocked.DecideAsync(observations[0], hard with { Mode = "realtime" }, deadline, Ct)).Length == 0,
+            require((await blocked.DecideAsync(first, hard with { Mode = "realtime" }, deadline, Ct)).Length == 0,
                 "realtime miss returns WAIT");
             await blocked.DrainAsync(Ct);
-            require((await blocked.DecideAsync(observations[1], hard, deadline, Ct)).Length == 0 && blocked.PlatformStalls == 0,
+            require((await blocked.DecideAsync(second, hard, deadline, Ct)).Length == 0 && blocked.PlatformStalls == 0,
                 "late hard timeout leaves subsequent realtime decisions as WAIT");
         }
-    }
-
-    private static BotSpec Fixture(string scenario)
-    {
-        string exe = Environment.ProcessPath!;
-        string[] args = ["--self-test-bot", scenario];
-        if (Path.GetFileNameWithoutExtension(exe).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
-            args = [typeof(Program).Assembly.Location, .. args];
-        return new("exe", exe, Args: args);
-    }
-
-    internal static async Task<int> RunFixtureAsync(string scenario)
-    {
-        if (await Console.In.ReadLineAsync() != "BOOT") return 2;
-        Console.WriteLine(JsonSerializer.Serialize(new { type = "ready", protocolVersion = scenario == "version" ? 0 :
-            scenario.StartsWith("v2-", StringComparison.Ordinal) ? 2 : 1 }));
-        while (await Console.In.ReadLineAsync() is { } line)
+        using (var busy = await Start("cpu-spin"))
         {
-            using var observation = JsonDocument.Parse(line);
-            int tick = observation.RootElement.GetProperty("tick").GetInt32();
-            switch (scenario)
-            {
-                case "exit": return 11;
-                case "timeout": await Task.Delay(Timeout.Infinite); break;
-                case "stall":
-                    await Task.Delay(680);
-                    Console.WriteLine(JsonSerializer.Serialize(new { type = "act", tick, actionId = "wait" }));
-                    break;
-                case "size": Console.Write(new string('x', 8192)); Console.Out.Flush(); await Task.Delay(Timeout.Infinite); break;
-                case "future": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionIds":["wait"]}"""); break;
-                case "v2-empty": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionIds":[]}"""); break;
-                case "v2-log" or "v1-log": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionId":"wait","log":["PRIVATE_EXE_LOG"]}"""); break;
-                case "v2-both": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionIds":[],"actionId":null}"""); break;
-                case "v2-over": Console.WriteLine($$"""{"type":"act","tick":{{tick}},"actionIds":["x","y"]}"""); break;
-                case "error":
-                    Console.Error.WriteLine("CLASSIFIED_STDERR: private.lua:17");
-                    Console.WriteLine("""{"type":"error","message":"CLASSIFIED_RUNTIME: private.lua:17"}""");
-                    return 2;
-                default:
-                    Console.WriteLine(JsonSerializer.Serialize(new { type = "act", tick = scenario == "stale" ? tick - 1 : tick, actionId = "wait" }));
-                    break;
-            }
+            BotFault? fault = null;
+            try { await busy.DecideAsync(first, soft with { BotCpuMs = 20 }, null, Ct); }
+            catch (BotFault e) { fault = e; }
+            require(fault?.Category == "cpu_limit" && busy.PlatformStalls == 0, "spinning child exceeds measured CPU budget before wall stall");
         }
-        return 0;
     }
 
-    private static async Task<string[]> TraceAsync(BotSpec spec, BotView[] observations, string worker = "auto")
-    {
-        using var session = await BotSession.StartAsync(await PreparedBot.LoadAsync(spec, Ct), 256, Ct, worker: worker);
-        var trace = new List<string>();
-        foreach (var view in observations) trace.Add(await session.DecideAsync(view, 1500, Ct));
-        return trace.ToArray();
-    }
+    internal static async Task<BotSession> Start(string scenario, params string[] args) =>
+        await BotSession.StartAsync(await PreparedBot.LoadAsync(SelfTestBot.Spec(scenario, args), Ct), 256, Ct);
 
-    private static async Task<BotFault?> CaptureFaultAsync(BotSpec spec, BotView? view)
-    {
-        try
-        {
-            using var session = await BotSession.StartAsync(await PreparedBot.LoadAsync(spec, Ct), 256, Ct);
-            if (view is not null) await session.DecideAsync(view, 1500, Ct);
-            return null;
-        }
-        catch (BotFault fault) { return fault; }
-    }
+    internal static Task ExpectFaultAsync(string scenario, string category, BotView view, Action<bool, string> require, params string[] args) =>
+        ExpectFaultAsync(SelfTestBot.Spec(scenario, args), category, view, require);
 
     private static async Task ExpectFaultAsync(BotSpec spec, string category, BotView? view, Action<bool, string> require)
     {
-        var fault = await CaptureFaultAsync(spec, view);
-        require(fault?.Category == category && fault.Message == category, $"redacted {spec.Kind} fault ({category}, got {fault?.Message})");
+        BotFault? fault = null;
+        try
+        {
+            using var session = await BotSession.StartAsync(await PreparedBot.LoadAsync(spec, Ct), 256, Ct);
+            if (view is not null) await session.DecideOrdersAsync(view, spec.Args?.Contains("timeout") == true ? 250 : 2000, Ct);
+        }
+        catch (BotFault e) { fault = e; }
+        require(fault?.Category == category && fault.Message == category,
+            $"redacted executable fault ({spec.Args?.LastOrDefault() ?? spec.Path}: expected {category}, got {fault?.Category}: {fault?.Message})");
     }
 }

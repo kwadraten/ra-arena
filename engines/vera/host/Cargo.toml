@@ -7,7 +7,6 @@ publish = false
 
 [dependencies]
 ra-arena-live-replay = { path = "../live-replay" }
-ra-arena-lua = { path = "../lua" }
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

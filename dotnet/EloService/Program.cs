@@ -233,6 +233,35 @@ internal static class Program
             var replayResp = await http.GetAsync($"http://127.0.0.1:{port}/api/replays/m-001");
             Require(replayResp.IsSuccessStatusCode, "HTTP replay download check failed");
 
+            // 6. Staged C++ bot discovery: only a fully validated win-x64
+            // artifact (bot.json + schemaVersion 1 build.json + matching
+            // native bot.exe) may enter the lineup.
+            Require(new EloConfig().BotsDir == "runtime/cpp-bots", "Default BotsDir must be runtime/cpp-bots");
+            string cppRoot = Path.Combine(tmp, "cpp-bots");
+            byte[] image = FakeWinX64Image();
+            string imageSha = Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(image)).ToLowerInvariant();
+            StageBot(cppRoot, "goodbot", image, imageSha);
+            // Unbuilt source directories are not official input.
+            Directory.CreateDirectory(Path.Combine(cppRoot, "source-bot"));
+            File.WriteAllText(Path.Combine(cppRoot, "source-bot", "main.cpp"), "int main() { return 0; }", new UTF8Encoding(false));
+            // Bare executables are not official input.
+            Directory.CreateDirectory(Path.Combine(cppRoot, "bare-exe"));
+            File.WriteAllBytes(Path.Combine(cppRoot, "bare-exe", "bot.exe"), image);
+            // Receipt hash must match the staged executable.
+            StageBot(cppRoot, "bad-hash", image, new string('0', 64));
+
+            // A legacy config (no botKind: "cpp") must never be treated as
+            // official C++ staging: it fails loudly instead of running ranked.
+            Require(new EloConfig { BotsDir = cppRoot }.BotKind is null &&
+                    Throws(() => new ArenaRunner(new EloConfig { BotsDir = cppRoot }, tmp).DiscoverBots()),
+                "Config without botKind: cpp must be rejected");
+
+            var discover = new ArenaRunner(new EloConfig { BotsDir = cppRoot, BotKind = "cpp" }, tmp);
+            var staged = discover.DiscoverBots();
+            Require(staged.Count == 1 && staged[0].Name == "goodbot",
+                $"C++ staging must admit only validated bots, got: {string.Join(",", staged.Select(b => b.Name))}");
+
             Console.WriteLine("EloService self-test PASSED.");
             return 0;
         }
@@ -240,6 +269,38 @@ internal static class Program
         {
             try { Directory.Delete(tmp, recursive: true); } catch { }
         }
+    }
+
+    /// Minimal fake PE image that satisfies the native win-x64 header gate.
+    private static byte[] FakeWinX64Image()
+    {
+        var bytes = new byte[512];
+        bytes[0] = (byte)'M'; bytes[1] = (byte)'Z';
+        bytes[60] = 0x80; // e_lfanew
+        bytes[0x80] = (byte)'P'; bytes[0x81] = (byte)'E';
+        bytes[0x84] = 0x64; bytes[0x85] = 0x86; // COFF machine AMD64
+        bytes[0x94] = 0xF0; // SizeOfOptionalHeader
+        bytes[0x96] = 0x22; // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
+        bytes[0x98] = 0x0B; bytes[0x99] = 0x02; // PE32+ optional header magic
+        return bytes;
+    }
+
+    private static void StageBot(string root, string name, byte[] image, string binarySha)
+    {
+        string dir = Path.Combine(root, name);
+        Directory.CreateDirectory(dir);
+        File.WriteAllBytes(Path.Combine(dir, "bot.exe"), image);
+        File.WriteAllText(Path.Combine(dir, "bot.json"),
+            """{"language":"cpp","sides":[1],"sources":["main.cpp"],"name":"fixture","version":"1.0"}""", new UTF8Encoding(false));
+        File.WriteAllText(Path.Combine(dir, "build.json"),
+            $$"""{"schemaVersion":1,"target":"win-x64","sourceSha256":"{{new string('a', 64)}}","binarySha256":"{{binarySha}}","toolchain":"msvc-self-test"}""",
+            new UTF8Encoding(false));
+    }
+
+    private static bool Throws(Action action)
+    {
+        try { action(); return false; }
+        catch (InvalidOperationException) { return true; }
     }
 
     private static int GetFreePort()

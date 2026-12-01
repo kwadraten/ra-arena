@@ -13,12 +13,10 @@ internal sealed class TraceStep(int step, int frame)
     internal string[] Chosen = [];
     internal string? Fault;
     internal string[] Log = [];
-    internal bool LogTruncated, Late;
+    internal bool Late;
     internal volatile bool Completed;
-    internal long? Instructions;
     internal double? WallMs, CpuMs;
-    internal double? SerializeMs, TransferMs, ReplyMs, StartupMs;
-    internal WorkerPerformance? Performance;
+    internal double? SerializeMs, StartupMs;
     internal ulong? CpuCycles;
     internal string? TimingEvent;
     internal TraceOrder[] Orders = [];
@@ -80,15 +78,16 @@ internal sealed class BotTrace : IDisposable
     }
 
     internal void Header(Round round, PreparedBot bot, int? protocol, ArenaConfig cfg, MatchLimits limits, TimingSettings timing,
-        string engine, string effectiveTiming, string map, int maxOrders, int? tickMs, string? luaWorker = null) => header = sdk => Write(w =>
+        string engine, string effectiveTiming, string map, int maxOrders, int? tickMs, string? botWorker = null) => header = sdk => Write(w =>
         JsonSerializer.Serialize(w, new
         {
             type = "header", traceVersion = Version, round = round.Id, seat = Tournament.Seat(Seat), engine, map, round.Seed,
-            bot = new { name = round.Bots[Seat], bot.DisplayName, bot.Spec.Kind, bot.Sha256, bot.Version },
+            bot = new { name = round.Bots[Seat], bot.DisplayName, bot.Spec.Kind, bot.Sha256, bot.Version,
+                sourceSha256 = bot.CppArtifact?.Build.SourceSha256 },
             botProtocolVersion = protocol, arenaBotProtocolVersion = BotProtocol.Version, engineProtocolVersion = sdk,
-            timing, timingMode = effectiveTiming, luaWorker,
+            timing, timingMode = effectiveTiming, botWorker,
             cfg.IntervalFrames, limits.MaxFrames, limits.MatchSeconds, cfg.GameSpeed, tickMs, cfg.WorkerMemoryMb,
-            maxOrdersPerStep = protocol == 1 || sdk is < 6 ? 1 : maxOrders,
+            maxOrdersPerStep = sdk is < 6 ? 1 : maxOrders,
             replay = engine == "vera20k" ? $"replays/round-{round.Id}.json" : null,
         }, Json));
 
@@ -156,29 +155,10 @@ internal sealed class BotTrace : IDisposable
                 if (row.CpuCycles is { } cycles) w.WriteNumber("cpuCycles", cycles);
                 if (row.TimingEvent is { } timingEvent) w.WriteString("timingEvent", timingEvent);
                 if (row.SerializeMs is { } serialize) w.WriteNumber("serializeMs", serialize);
-                if (row.TransferMs is { } transfer) w.WriteNumber("transferMs", transfer);
-                if (row.ReplyMs is { } replyMs) w.WriteNumber("replyMs", replyMs);
                 if (row.StartupMs is { } startup) w.WriteNumber("startupMs", startup);
-                if (row.Performance is { } perf)
-                {
-                    w.WriteNumber("jsonMs", perf.JsonMs);
-                    w.WriteNumber("materializeMs", perf.MaterializeMs);
-                    w.WriteNumber("luaMs", perf.LuaMs);
-                    w.WriteNumber("gcPauseMs", perf.GcPauseMs);
-                    w.WriteNumber("gen0", perf.Gen0);
-                    w.WriteNumber("gen1", perf.Gen1);
-                    w.WriteNumber("gen2", perf.Gen2);
-                    w.WriteNumber("jitMs", perf.JitMs);
-                    w.WriteNumber("jitMethods", perf.JitMethods);
-                    w.WriteNumber("jitIlBytes", perf.JitIlBytes);
-                    w.WriteNumber("allocatedBytes", perf.AllocatedBytes);
-                    w.WriteNumber("heapBytes", perf.HeapBytes);
-                }
-                if (row.Instructions is { } instructions) w.WriteNumber("instructions", instructions);
             }
             w.WritePropertyName("log");
             JsonSerializer.Serialize(w, complete ? row.Log : [], Json);
-            if (complete && row.LogTruncated) w.WriteBoolean("logTruncated", true);
             w.WriteEndObject();
         });
     }
