@@ -1,5 +1,4 @@
 #include "ra_cleanup.hpp"
-#include "ra_doctrine.hpp"
 #include "ra_opening.hpp"
 #include "ra_field.hpp"
 #include "ra_knowledge.hpp"
@@ -2102,14 +2101,12 @@ class Policy {
     Deployment deployment_;
     Cleanup cleanup_;
     Veterans veterans_;
-    CountryDoctrines doctrines_{Doctrine::Korea};
 
 public:
     std::vector<std::string> step(const Value& view, const ra_arena::TerrainGrid& grid) {
         Orders orders(view, &grid);
         veterans_.plan(view, orders);
         cleanup_.plan(view, orders);
-        if (doctrines_.plan(view, grid, orders)) return orders.take();
         const int capacity = orders.remaining();
         const auto& family = opening_family(view);
         const bool established = count_type(view["buildings"], family.yard) && count_type(view["buildings"], family.refinery);

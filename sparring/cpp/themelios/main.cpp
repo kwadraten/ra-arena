@@ -1,5 +1,4 @@
 #include "ra_cleanup.hpp"
-#include "ra_doctrine.hpp"
 #include "ra_shared.hpp"
 #include "ra_deployment.hpp"
 #include "macro.hpp"
@@ -8,7 +7,6 @@
 int main() {
     ra_sparring::Cleanup cleanup;
     ra_sparring::Veterans veterans;
-    ra_sparring::CountryDoctrines doctrines{ra_sparring::Doctrine::France, ra_sparring::Doctrine::Iraq};
     ra_sparring::OpeningMcv opening;
     themelios::Macro macro;
     themelios::Tactics tactics;
@@ -19,7 +17,6 @@ int main() {
         Orders orders(view, &grid);
         veterans.plan(view, orders);
         cleanup.plan(view, orders);
-        if (doctrines.plan(view, grid, orders)) return orders.take();
         field.observe(view, &grid);
         const bool haveYard = std::any_of(view["buildings"].array().begin(), view["buildings"].array().end(),
             [](const Value& b) { return one_of(text(b, "type"), {"GACNST", "NACNST", "YACNST"}); });

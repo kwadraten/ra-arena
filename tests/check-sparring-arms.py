@@ -314,27 +314,6 @@ def cleanup_remnants(executable):
         raise ValueError(f"{executable.parent.name}: bad per-house cleanup or order persistence: {orders}")
 
 
-def country_doctrines(stage):
-    # Supply competing offers in the same lane to expose country-specific priorities.
-    allied = ("GACNST", "GAPOWR", "GAPILE", "GAREFN", "GAWEAP", "GAAIRC", "GATECH")
-    soviet = ("NACNST", "NAPOWR", "NAHAND", "NAREFN", "NAWEAP", "NARADR", "NATECH")
-    for name, country, buildings, lane, wanted, alternative in (
-        ("stardust", "Alliance", allied, "infantry", "JUMPJET", "GGI"),
-        ("themelios", "French", allied, "vehicle", "SREF", "MGTK"),
-        ("themelios", "Arabs", soviet, "infantry", "DESO", "E2"),
-        ("iron", "Confederation", soviet, "infantry", "TERROR", "E2"),
-        ("iron", "Russians", soviet, "vehicle", "TTNK", "HTNK"),
-    ):
-        view = observation(
-            players=[dict(name="home", country=country, own=True)],
-            buildings=[actor(f"b{i}", kind, "building", 30 + 3 * i, 30) for i, kind in enumerate(buildings)],
-            actions=[offer("a3_fallback", "produce", type=alternative, category=lane),
-                     offer("a3_doctrine", "produce", type=wanted, category=lane)],
-        )
-        expect((stage / name / "bot.exe").resolve(strict=True), view,
-               wanted=("a3_doctrine",), forbidden=("a3_fallback",))
-
-
 def veterancy(executable):
     elite = dict(actor("u1", "HTNK", "vehicle", 30, 30), veterancy=3,
                  capabilities=["move", "enter", "guard"])
@@ -399,8 +378,7 @@ def main():
         turtle_opening(turtle.resolve())
         turtle_walls(turtle.resolve())
         print("turtle: opening, powered defense, and perimeter wall checks passed")
-    country_doctrines(args.stage)
-    print("five country doctrine priorities passed")
+
 
 
 if __name__ == "__main__":

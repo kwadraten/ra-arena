@@ -1,5 +1,4 @@
 #include "ra_cleanup.hpp"
-#include "ra_doctrine.hpp"
 #include "iron_types.hpp"
 #include "ra_deployment.hpp"
 #include "iron_air_naval.hpp"
@@ -533,13 +532,11 @@ public:
 int main() {
     ra_sparring::Cleanup cleanup;
     ra_sparring::Veterans veterans;
-    ra_sparring::CountryDoctrines doctrines{ra_sparring::Doctrine::Cuba, ra_sparring::Doctrine::Russia};
     Iron iron;
     return ra_arena::run([&](const ra_arena::Value& view, const ra_arena::TerrainGrid& grid) {
         ra_sparring::Orders orders(view, &grid);
         veterans.plan(view, orders);
         cleanup.plan(view, orders);
-        if (doctrines.plan(view, grid, orders)) return orders.take();
         iron.plan(view, grid, orders);
         return orders.take();
     }, {.name = "Iron", .version = "0.1.0", .binary_map_knowledge = true});
