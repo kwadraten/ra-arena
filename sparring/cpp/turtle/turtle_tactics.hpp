@@ -30,7 +30,6 @@ class TurtleTactics {
     };
 
     int lastFrame_ = -1000000;
-    int mcvMoveFrame_ = -10000;
     int expandMcvRetryFrame_ = -10000;
     std::optional<Point> expandSpot_;
     std::unordered_map<std::string, UnitMem> mem_;
@@ -235,12 +234,12 @@ class TurtleTactics {
     }
 
     // -------------------------------------------------------------------------
-    // 1. MCV Management: Starting MCV deploy + OpenRA separate Expansion MCV
+    // 1. MCV Management: separate expansion MCV
     // -------------------------------------------------------------------------
     std::optional<Point> handle_mcvs(const Value& view, const ra_arena::TerrainGrid& grid,
                                      const TurtleIntel& intel, const Field& field, Orders& orders) {
         std::optional<Point> activeExpandMcvPos;
-        const bool haveYard = !intel.conyards.empty();
+        if (intel.conyards.empty()) return std::nullopt;
 
         for (const auto& u : view["units"].array()) {
             if (!orders.remaining()) break;
@@ -252,18 +251,6 @@ class TurtleTactics {
 
             const Value* depOffer = find_unit_action(intel.actions, uid, "deploy");
 
-            // Case A: 0 ConYards -> deploy immediately or reposition for 4x4 clearance
-            if (!haveYard) {
-                if (depOffer && orders.offer(*depOffer)) continue;
-                if (intel.frame - mcvMoveFrame_ >= 32) {
-                    const Value* mv = best_mcv_clear_move(view, grid, field, intel.actions, uid, pos, std::nullopt);
-                    if (!mv) mv = ra_sparring::mcv_reposition(view, ut);
-                    if (mv && orders.offer(*mv)) mcvMoveFrame_ = intel.frame;
-                }
-                continue;
-            }
-
-            // Case B: Separate Expansion MCV (OpenRA Turtle)
             activeExpandMcvPos = pos;
             if (!expandSpot_ || !intel.expansionTarget || dist(*expandSpot_, *intel.expansionTarget) > 13.0) {
                 expandSpot_ = pick_expand_spot(intel, field, grid);
@@ -1115,7 +1102,7 @@ public:
 
         update_memory(view, intel);
 
-        // 1. MCV deployment (starting MCV + OpenRA separate Expansion MCV)
+        // 1. Expansion MCV deployment
         const auto expandMcvPos = handle_mcvs(view, grid, intel, field, orders);
 
         // 2. Urgent backdoor / saboteur / drone defense

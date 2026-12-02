@@ -2,6 +2,7 @@
 #define RA_SPARRING_OPENING_HPP
 
 #include "ra_arms.hpp"
+#include "ra_field.hpp"
 
 namespace ra_sparring {
 struct Family {
@@ -37,37 +38,124 @@ inline Point base_position(const Value& view, const Family& family) {
     return rally(view);
 }
 
-// A legal MCV move can reach a tile even when its deployment footprint cannot.
-// Rank the offered destinations by clearance for the next deployment attempt.
-inline const Value* mcv_reposition(const Value& view, SV type) {
-    std::unordered_map<SV, Point> starts;
-    for (const auto& u : view["units"].array())
-        if (text(u, "type") == type) starts.emplace(text(u, "id"), point(u));
-    if (starts.empty()) return nullptr;
-    std::unordered_set<int> open;
-    for (const auto& tile : view["terrain"].array()) {
-        const Point p = point(tile);
-        const int kind = num(tile, "kind");
-        if ((kind == 0 || kind == 1 || kind == 7) && text(tile, "object").empty() &&
-            !text(tile, "overlay").starts_with("BRIDG")) open.insert(p.y * 512 + p.x);
+// Reposition an MCV only when the engine cannot offer a deployment.
+class OpeningMcv {
+    std::string actor_;
+    std::unordered_set<int> tried_;
+    Point goal_{}, lastPos_{};
+    int frame_ = -1, moveFrame_ = -1, stationary_ = 0;
+
+    static bool is_mcv(const Value& unit) {
+        return one_of(text(unit, "type"), {"AMCV", "SMCV", "PCV"});
     }
-    const Value* best = nullptr;
-    int high = -10000;
-    const int tick = num(view, "tick");
-    for (const auto& a : view["actions"].array()) {
-        if (text(a, "kind") != "move") continue;
-        const auto origin = starts.find(text(a, "unit"));
-        if (origin == starts.end()) continue;
-        const Point start = origin->second;
-        const Point p = point(a);
-        if (p.x < 1 || p.y < 1 || p.x > 509 || p.y > 509 || p == start) continue;
-        int clearance = 0;
-        for (int dy = -1; dy <= 2; ++dy) for (int dx = -1; dx <= 2; ++dx)
-            clearance += open.contains((p.y + dy) * 512 + p.x + dx);
-        const int score = 30 * clearance - dist2(start, p) / 4 + ((p.x * 5 + p.y * 3 + tick) & 7);
-        if (score > high) { high = score; best = &a; }
+
+public:
+    void plan(const Value& view, const ra_arena::TerrainGrid& grid, const Field& field,
+              Orders& orders, bool haveYard) {
+        if (haveYard) {
+            if (!actor_.empty()) *this = OpeningMcv{};
+            return;
+        }
+        if (!orders.remaining()) return;
+
+        const Value* unit = nullptr;
+        for (const auto& own : view["units"].array()) {
+            if (!is_mcv(own) || orders.busy(text(own, "id"))) continue;
+            if (!unit || text(own, "id") == actor_) unit = &own;
+        }
+        if (!unit) {
+            *this = OpeningMcv{};
+            return;
+        }
+
+        for (const auto& action : view["actions"].array()) {
+            if (text(action, "kind") != "deploy") continue;
+            const auto* deployer = object(view["units"], text(action, "unit"));
+            if (deployer && is_mcv(*deployer) && orders.offer(action)) return;
+        }
+
+        const int frame = num(view, "frame", num(view, "tick"));
+        const auto actor = text(*unit, "id");
+        if (frame < frame_ || actor != actor_) {
+            *this = OpeningMcv{};
+            actor_ = actor;
+        }
+        frame_ = frame;
+        const Point pos = point(*unit);
+        stationary_ = pos == lastPos_ ? stationary_ + 1 : 0;
+        lastPos_ = pos;
+
+        constexpr int moveTimeoutFrames = 384;
+        constexpr int stallSteps = 14;
+        constexpr int settleSteps = 2;
+        if (moveFrame_ >= 0 && frame - moveFrame_ < moveTimeoutFrames &&
+            stationary_ < (pos == goal_ ? settleSteps : stallSteps)) return;
+
+        constexpr int flatCellScore = 30;
+        constexpr int invalidScore = -10000;
+        constexpr int localRadius = 8;
+        const auto score = [&](Point target) {
+            if (target == pos || !field.pass(target, Travel::Land) || field.occupied(target) ||
+                tried_.contains(field_key(target))) return invalidScore;
+            int flat = 0;
+            for (int dy = -1; dy <= 2; ++dy) {
+                for (int dx = -1; dx <= 2; ++dx) {
+                    const Point cell{target.x + dx, target.y + dy};
+                    const int kind = grid.kind_at(cell.x, cell.y);
+                    flat += (kind == 0 || kind == 1) && field.pass(cell, Travel::Land) &&
+                        !field.occupied(cell);
+                }
+            }
+            return flatCellScore * flat - dist2(pos, target);
+        };
+
+        const Value* move = nullptr;
+        int best = invalidScore;
+        for (const auto& action : view["actions"].array()) {
+            if (text(action, "kind") != "move" || text(action, "unit") != actor) continue;
+            const int value = score(point(action));
+            if (value > best) { move = &action; best = value; }
+        }
+
+        // Move offers sample only a few of the cells the MCV can reach.
+        Point goal = pos;
+        for (int dy = -localRadius; dy <= localRadius; ++dy) {
+            for (int dx = -localRadius; dx <= localRadius; ++dx) {
+                const Point target{pos.x + dx, pos.y + dy};
+                const int kind = grid.kind_at(target.x, target.y);
+                if (kind != 0 && kind != 1) continue;
+                const int value = score(target);
+                if (value > best) { goal = target; best = value; }
+            }
+        }
+
+        // The visible terrain class cannot certify a buildable foundation.
+        // If the area looks poor or local attempts failed, scout inland.
+        bool sent = false;
+        const Point center = rally(view);
+        const int centerDistance = dist2(pos, center);
+        if ((best < flatCellScore * 16 - 64 || tried_.size() % 3 == 2) &&
+            centerDistance > localRadius * localRadius) {
+            const double scale = 12.0 / std::sqrt(static_cast<double>(centerDistance));
+            const Point inland{
+                std::clamp(static_cast<int>(std::lround(pos.x + (center.x - pos.x) * scale)), 0, field_side - 1),
+                std::clamp(static_cast<int>(std::lround(pos.y + (center.y - pos.y) * scale)), 0, field_side - 1)
+            };
+            if ((!grid.present(inland.x, inland.y) || field.pass(inland, Travel::Land)) &&
+                !tried_.contains(field_key(inland)) && orders.march(false, *unit, inland)) {
+                goal = inland;
+                sent = true;
+            }
+        }
+        if (!sent && (goal == pos || !orders.march(false, *unit, goal))) {
+            if (!move || !orders.offer(*move)) return;
+            goal = point(*move);
+        }
+        tried_.insert(field_key(goal));
+        goal_ = goal;
+        moveFrame_ = frame;
+        stationary_ = 0;
     }
-    return best;
-}
+};
 }
 #endif

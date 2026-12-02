@@ -19,7 +19,7 @@ class Iron {
     SortieState sortie_;
     FerryMission ferry_;
     TerrorRaid terrorRaid_;
-    int lastMcvMove_ = -100;
+    OpeningMcv opening_;
 
     static bool dispatch(const Bid& bid, Orders& orders, const ActionIndex& actions, bool& moving) {
         if (bid.action) {
@@ -71,6 +71,7 @@ public:
         const bool captureRisk = base && early_capture_risk(view, home, clock);
 
         field_.observe(view, &grid);
+        opening_.plan(view, grid, field_, orders, count_type(buildings, f.yard) > 0);
         deployment_.plan(view, orders, grid);
         eco_.observe(view, clock, home);
         sortie_.update(view, clock, eco_.enemyBldgs);
@@ -234,7 +235,7 @@ public:
 
         std::vector<Bid> bids;
         add_production_bids(view, tick, clock, home, static_cast<int>(intruders.size()), air, captureRisk,
-                            arms, water, field_, eco_, sortie_, lastMcvMove_, bids);
+                            arms, water, field_, eco_, sortie_, bids);
         ferry_.plan(view, home, clock, water, bids);
         terrorRaid_.plan(view, field_, actions, clock, home, static_cast<int>(intruders.size()), bids);
         add_territory_and_support_bids(view, tick, clock, home, eco_, memory_, actions, walk, ferry_.passenger(), bids);
@@ -502,7 +503,6 @@ public:
                 ferry_.record(*bid.action, clock);
                 terrorRaid_.record(*bid.action, clock);
             }
-            if (bid.mcvMove) lastMcvMove_ = tick;
             if (bid.isEngineerBuy) eco_.nextEngineerTick = tick + 18;
             if (bid.actor) {
                 auto& mem = memory_.at(std::string(text(*bid.actor, "id")));

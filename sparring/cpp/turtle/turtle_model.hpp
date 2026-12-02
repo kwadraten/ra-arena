@@ -229,7 +229,6 @@ struct ActionIndex {
     std::unordered_map<SV, const Value*> sell;
     std::unordered_map<SV, std::vector<const Value*>> place;
     std::unordered_map<SV, std::vector<const Value*>> byUnit;
-    std::vector<const Value*> deployMcv;
 };
 
 class TurtleIntel {
@@ -498,12 +497,6 @@ public:
                 const SV uid = ra_sparring::text(a, "unit");
                 if (!uid.empty()) {
                     actions.byUnit[uid].push_back(&a);
-                    if (kind == "deploy") {
-                        if (const auto it = ownUnits.find(uid); it != ownUnits.end() &&
-                            is_mcv_type(ra_sparring::text(*it->second, "type"))) {
-                            actions.deployMcv.push_back(&a);
-                        }
-                    }
                 }
             }
         }

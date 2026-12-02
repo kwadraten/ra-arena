@@ -212,7 +212,7 @@ inline bool early_capture_risk(const Value& view, Point home, int frame) {
 inline void add_production_bids(const Value& view, int tick, int clock, Point home,
                                 int pressure, int airCount, bool captureRisk, const ArmsPlan& arms,
                                 const Waterways& water, const Field& field, const EcoIntel& ecoIntel,
-                                const SortieState& sortie, int& lastMcvMove,
+                                const SortieState& sortie,
                                 std::vector<Bid>& bids) {
     const auto& f = opening_family(view);
     const auto& units = view["units"];
@@ -288,18 +288,13 @@ inline void add_production_bids(const Value& view, int tick, int clock, Point ho
         if (needOilDefense) break;
     }
 
-    bool canDeploy = false;
     for (const auto& a : view["actions"].array()) {
         const auto kind = text(a, "kind"), lane = text(a, "category"), t = text(a, "type");
         const auto* b = kind == "repair" ? object(buildings, text(a, "unit")) : nullptr;
-        const auto* deployer = kind == "deploy" && !yards ? object(units, text(a, "unit")) : nullptr;
         int score = 0, price = 0;
         bool isEngBuy = false;
 
-        if (kind == "deploy" && !yards && (t == f.mcv || (deployer && text(*deployer, "type") == f.mcv))) {
-            score = 2000;
-            canDeploy = true;
-        } else if (b && hp(*b) < 70 && credits >= 400) {
+        if (b && hp(*b) < 70 && credits >= 400) {
             score = (text(*b, "type") == f.yard && pressure ? 1040 : 375) - hp(*b);
         } else if (kind == "place") {
             const auto spacing = field.placement(a);
@@ -437,15 +432,6 @@ inline void add_production_bids(const Value& view, int tick, int clock, Point ho
         }
     }
 
-    if (!yards && !canDeploy && tick - lastMcvMove >= 8) {
-        if (const auto* move = mcv_reposition(view, f.mcv)) {
-            Bid bid;
-            bid.priority = 1850;
-            bid.action = move;
-            bid.mcvMove = true;
-            bids.push_back(std::move(bid));
-        }
-    }
 }
 
 inline void add_territory_and_support_bids(const Value& view, int tick, int clock, Point home,

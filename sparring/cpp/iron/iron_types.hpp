@@ -68,7 +68,6 @@ struct Bid {
     Mode mode = Advance;
     int price = 0;
     bool hold = false;
-    bool mcvMove = false;
     bool isSortie = false;
     bool isEngineerBuy = false;
     int claimSiteKey = -1;

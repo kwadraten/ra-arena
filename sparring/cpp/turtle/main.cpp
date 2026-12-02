@@ -10,6 +10,7 @@ int main() {
     ra_sparring::Cleanup cleanup;
     ra_sparring::Veterans veterans;
     ra_sparring::Field field;
+    ra_sparring::OpeningMcv opening;
     ra_sparring::Deployment deployment;
     ra_turtle::TurtleIntel intel;
     ra_turtle::TurtleMacro macro;
@@ -23,11 +24,7 @@ int main() {
             cleanup.plan(view, orders);
             field.observe(view, &grid);
             intel.update(view, grid, field);
-
-            // 1. Emergency starting MCV deploy before macro/tactics when we have 0 ConYards
-            if (intel.conyards.empty() && !intel.actions.deployMcv.empty() && orders.remaining()) {
-                orders.offer(*intel.actions.deployMcv.front());
-            }
+            opening.plan(view, grid, field, orders, !intel.conyards.empty());
 
             // 2. Macro: ready building placements, repairs, Sorian-budgeted eco/tech/defense/army
             if (orders.remaining()) {

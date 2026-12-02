@@ -200,7 +200,6 @@ private:
     std::vector<macro_detail::Patch> patches_;
     std::string primaryFactoryId_;
     int lastFrame_=-1, surveyAt_=-1, lastOre_=-10000, tankPeak_=0, tankOrders_=0;
-    int lastMcvMove_=-100;
     int recoveryAt_=-1, recoveryTarget_=0, recoveryCooldown_=0;
     int armorUntil_=0, droneUntil_=0, airUntil_=0, raidUntil_=0, armorHigh_=0, nextEngineer_=0;
     bool settled_=false, cannonSeen_=false, desoSeen_=false, beagSeen_=false, mindSeen_=false, oilSeen_=false;
@@ -320,14 +319,6 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders,
         if (text(b,"type")==c.yard) {yard=&b;break;}
     }
     const int tick=num(view,"tick");
-    if (!yard && !mcvIds.empty() && tick-lastMcvMove_>=8) {
-        const bool deployable=std::any_of(actions.begin(),actions.end(),[&](const Value& a){
-            return text(a,"kind")=="deploy" && mcvIds.contains(text(a,"unit"));
-        });
-        if (!deployable) {
-            if (const auto* move=mcv_reposition(view,c.mcv);move && orders.offer(*move)) lastMcvMove_=tick;
-        }
-    }
     const auto rp=rally(view);
     const Site rallySite{double(rp.x),double(rp.y)};
     if (!home_) {
@@ -773,9 +764,7 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders,
     }
     for (const auto& a:actions) {
         const SV k=text(a,"kind"), t=text(a,"type"), lane=text(a,"category");
-        if (k=="deploy" && !yard && mcvIds.contains(text(a,"unit"))) {
-            bids.push_back({&a,220,0,0});
-        } else if (k=="place" && layout && !desperate) {
+        if (k=="place" && layout && !desperate) {
             const auto spacing=field.placement(a);
             if (!spacing) continue;
             const Site p{site(a).x+1,site(a).y+1};

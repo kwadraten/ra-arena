@@ -1893,7 +1893,6 @@ struct Tactics {
 };
 
 struct Economy {
-    int lastMcvMove = -100;
 
     void plan(const Value& view, Orders& orders, const ArmsPlan& arms, const SquadContext& ctx, const Board& board, const Field& field) {
         if (!orders.remaining()) return;
@@ -1912,16 +1911,6 @@ struct Economy {
         const int barracks = count_type(buildings, f.barracks);
         const int miners = count_type(own, f.miner);
         const int docks = count_type(buildings, "GAYARD") + count_type(buildings, "NAYARD") + count_type(buildings, "YAYARD");
-
-        if (!yards) {
-            bool deployed = false;
-            for (const auto& a : actions) {
-                if (text(a, "kind") == "deploy" && text(a, "type") == f.mcv && orders.offer(a)) { deployed = true; break; }
-            }
-            if (!deployed && tick - lastMcvMove >= 8) {
-                if (const auto* move = mcv_reposition(view, f.mcv); move && orders.offer(*move)) lastMcvMove = tick;
-            }
-        }
 
         // Repair badly damaged key buildings when affordable.
         if (credits >= 400 && orders.remaining()) {
@@ -2109,6 +2098,7 @@ struct Economy {
 class Policy {
     Tactics tactics_;
     Economy economy_;
+    OpeningMcv opening_;
     Deployment deployment_;
     Cleanup cleanup_;
     Veterans veterans_;
@@ -2129,6 +2119,7 @@ public:
         std::vector<Fighter> own, foe;
         deployment_.plan(view, orders, grid);
         tactics_.observe(view, grid, deployment_, own, foe);
+        opening_.plan(view, grid, tactics_.field, orders, count_type(view["buildings"], family.yard) > 0);
         tactics_.prepare_line(view, foe, base_position(view, family));
 
         if (tacticalFirst) {

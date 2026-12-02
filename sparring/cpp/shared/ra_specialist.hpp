@@ -164,7 +164,7 @@ class SpecialistBot {
     std::unordered_set<std::string> loadedBuses_;
     std::unordered_map<std::string, std::pair<Point, int>> minerPos_;
     int nextEngineerFrame_ = 0;
-    int mcvMoveFrame_ = -100;
+    OpeningMcv opening_;
 
     struct AAZone {
         Point at{};
@@ -192,7 +192,7 @@ class SpecialistBot {
         loadedBuses_.clear();
         minerPos_.clear();
         nextEngineerFrame_ = 0;
-        mcvMoveFrame_ = -100;
+        opening_ = OpeningMcv{};
     }
 
     static Point explore_anchor(Point mapCenter, int lane, int frame) {
@@ -459,7 +459,6 @@ public:
         // Index actions by kind & unit.
         std::unordered_map<SV, const Value*> produceOffers, resumeOffers, cancelOffers, repairOffers, sellOffers;
         std::unordered_map<SV, std::vector<const Value*>> placeOffers, unitActions;
-        std::vector<const Value*> deployMcvOffers;
         for (const auto& a : actions) {
             const SV kind = text(a, "kind");
             if (kind == "produce") produceOffers[text(a, "type")] = &a;
@@ -468,31 +467,14 @@ public:
             else if (kind == "place") placeOffers[text(a, "type")].push_back(&a);
             else if (kind == "repair") repairOffers[text(a, "unit")] = &a;
             else if (kind == "sell") sellOffers[text(a, "unit")] = &a;
-            else if (kind == "deploy") {
-                const SV uid = text(a, "unit");
-                unitActions[uid].push_back(&a);
-                if (const auto it = ownUnitMap.find(uid); it != ownUnitMap.end() &&
-                    text(*it->second, "type") == fam.mcv) {
-                    deployMcvOffers.push_back(&a);
-                }
-            } else {
+            else {
                 const SV uid = text(a, "unit");
                 if (!uid.empty()) unitActions[uid].push_back(&a);
             }
         }
 
         const bool haveYard = buildingCounts[fam.yard] > 0;
-
-        // 1. MCV deploy / reposition
-        if (!haveYard) {
-            if (!deployMcvOffers.empty()) {
-                orders.offer(*deployMcvOffers.front());
-            } else if (frame - mcvMoveFrame_ >= 32) {
-                if (const Value* mv = mcv_reposition(view, fam.mcv)) {
-                    if (orders.offer(*mv)) mcvMoveFrame_ = frame;
-                }
-            }
-        }
+        opening_.plan(view, grid, field_, orders, haveYard);
 
         // 2. Place any ready buildings (choke-aware & front-cannon-aware)
         for (const auto& [ptype, candidates] : placeOffers) {

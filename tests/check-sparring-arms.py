@@ -169,6 +169,21 @@ def turtle_walls(executable):
         raise ValueError(f"turtle: expected exactly one gate door sell_wall, got {orders}")
 
 
+def mcv_opening(executable, mcv_type, country=None):
+    mcv = dict(actor("u1", mcv_type, "vehicle", 30, 30), capabilities=["march"])
+    terrain = [dict(x=x, y=y, kind=0) for x in range(33, 37) for y in range(29, 33)]
+    start = observation(tick=0, frame=0, units=[mcv], terrain=terrain)
+    if country:
+        start["players"] = [dict(name=executable.parent.name, country=country, own=True)]
+    moving = dict(start, tick=4, frame=64, units=[dict(mcv, x=32)])
+    deploy = offer("a8_deploy", "deploy", unit="u1", type=mcv_type)
+    arrived = dict(start, tick=8, frame=128, units=[dict(mcv, x=34)], actions=[deploy])
+    first, en_route, last = decide_steps(executable, [start, moving, arrived])
+    if first != ["r:0:march:u1:34:30"] or en_route not in ([], ["wait"]) or last != ["a8_deploy"]:
+        raise ValueError(f"{executable.parent.name}: MCV should march, complete the move and deploy: "
+                         f"{first}, {en_route}, {last}")
+
+
 def turtle_opening(executable):
     power = offer("a3_power", "produce", type="GAPOWR", category="building")
     yard = actor("u1", "GACNST", "building", 30, 30)
@@ -357,6 +372,11 @@ def main():
     yuri = ("YACNST", "YAPOWR", "YAREFN", "YABRCK", "YAWEAP", "NAPSIS", "YAYARD", "DISK", "BSUB")
     for name, faction in (("stardust", allied), ("themelios", allied), ("iron", soviet)):
         executable = (args.stage / name / "bot.exe").resolve(strict=True)
+        mcv_type, country = {"stardust": ("AMCV", "Alliance"),
+                             "themelios": ("AMCV", "French"),
+                             "iron": ("SMCV", "Confederation")}[name]
+        mcv_opening(executable, mcv_type)
+        mcv_opening(executable, mcv_type, country)
         cleanup_remnants(executable)
         veterancy(executable)
         deployment(executable, all_modes=name == "stardust")
@@ -373,6 +393,7 @@ def main():
         print(f"{name}: synthetic decision checks passed")
     turtle = args.stage / "turtle" / "bot.exe"
     if turtle.is_file():
+        mcv_opening(turtle.resolve(), "AMCV", "French")
         cleanup_remnants(turtle.resolve())
         veterancy(turtle.resolve())
         turtle_opening(turtle.resolve())
