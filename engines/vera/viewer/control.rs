@@ -316,7 +316,10 @@ impl Control {
             state.platform.window.set_resizable(false);
             let _ = state.platform.window.request_inner_size(size);
         }
-        App::resize_surface_for_window_size(state, size);
+        App::resize_surface_for_window_size(
+            &state.platform, &mut state.renderer, &state.diag, &mut state.frontend,
+            &mut state.match_state, &state.process_assets, &mut state.audio, &state.persistence, size,
+        );
         Ok(())
     }
 
@@ -368,7 +371,10 @@ impl Control {
         if self.pending.is_some() {
             let result = (|| {
                 if state.frontend.screen == GameScreen::Loading {
-                    pump::ensure_native_loading_atlas(state)?;
+                    pump::ensure_native_loading_atlas(
+                        &state.platform, &state.renderer, &mut state.frontend,
+                        &mut state.match_state, &mut state.process_assets, &mut state.audio,
+                    )?;
                     pump::advance_loading(state, false)?;
                     if state.frontend.screen == GameScreen::Loading {
                         return Ok(false);
@@ -530,7 +536,7 @@ impl Control {
             }
             Command::VideoProbe {} => {
                 ensure!(
-                    self.options.lock_view.is_none() && watching::whole_map(state),
+                    self.options.lock_view.is_none() && watching::whole_map(&state.match_state),
                     "video_probe needs unlocked observer view"
                 );
                 Ok(video::probe(simulation(state)?, &self.seats))
@@ -545,6 +551,7 @@ impl Control {
                 }
                 if let Some(sidebar) = sidebar {
                     state.diag.arena_hide_sidebar = !sidebar;
+                    state.renderer.arena_hide_sidebar = !sidebar;
                 }
                 self.status(state)
             }
@@ -735,7 +742,7 @@ impl Control {
             ensure!(
                 x < 512
                     && y < 512
-                    && state
+                    && state.match_state
                         .resolved_terrain()
                         .and_then(|map| map.cell(x, y))
                         .is_some(),
@@ -812,18 +819,27 @@ impl Control {
         state.match_state.input.zoom_level = self.camera.zoom;
         state.match_state.input.zoom_target = self.camera.zoom;
         camera::set_camera_position(&mut state.match_state.input, self.home);
-        camera::clamp_camera_to_playable_area(state, w as f32, h as f32);
+        camera::clamp_camera_to_playable_area(
+            &state.platform, &state.renderer, &mut state.match_state, &state.persistence,
+            w as f32, h as f32,
+        );
         match self.camera.anchor {
             Anchor::Home => {
                 if let Some(seat) = self.options.lock_view.and_then(|i| self.seats.get(i - 1)) {
                     let [x, y] = seat.start;
-                    camera::center_camera_on_cell(state, x, y);
+                    camera::center_camera_on_cell(
+                &state.platform, &state.renderer, &state.frontend.screen, &mut state.match_state,
+                &state.persistence, x, y,
+            );
                 }
             }
-            Anchor::Cell(x, y) => camera::center_camera_on_cell(state, x, y),
+            Anchor::Cell(x, y) => camera::center_camera_on_cell(
+                &state.platform, &state.renderer, &state.frontend.screen, &mut state.match_state,
+                &state.persistence, x, y,
+            ),
             Anchor::Blend(blend) => {
                 let point = |[x, y]: [u16; 2]| {
-                    let z = state
+                    let z = state.match_state
                         .resolved_terrain()
                         .and_then(|t| t.cell(x, y))
                         .map_or(0, |c| c.level);
@@ -831,7 +847,10 @@ impl Control {
                 };
                 let (x0, y0) = point(blend.from);
                 let (x1, y1) = point(blend.to);
-                let (w, h) = camera::tactical_centring_size(state);
+                let (w, h) = camera::tactical_centring_size(
+                    &state.platform, &state.renderer, &state.frontend.screen,
+                    &state.match_state.match_presentation, &state.persistence,
+                );
                 let target = camera::tactical_camera_top_left(
                     (x0 + (x1 - x0) * blend.amount, y0 + (y1 - y0) * blend.amount),
                     w as f32,
@@ -842,7 +861,10 @@ impl Control {
             }
             Anchor::Unit(id) => {
                 if let Some((x, y, z)) = unit_position(state, id) {
-                    camera::center_camera_on_lepton_point(state, x, y, z);
+                    camera::center_camera_on_lepton_point(
+                        &state.platform, &state.renderer, &state.frontend.screen,
+                        &mut state.match_state, &state.persistence, x, y, z,
+                    );
                 }
             }
         }
@@ -852,11 +874,20 @@ impl Control {
             input.camera_y + self.camera.pan[1],
         );
         camera::set_camera_position(input, pan);
-        camera::clamp_camera_to_playable_area(state, w as f32, h as f32);
-        sidebar_render::advance_sidebar_credits(state, 1);
+        camera::clamp_camera_to_playable_area(
+            &state.platform, &state.renderer, &mut state.match_state, &state.persistence,
+            w as f32, h as f32,
+        );
         let ms = state.radar_presentation_ms();
-        building_anim::update_power_bar_anim(state, ms, 1);
-        sidebar_render::refresh_sidebar_projection(state);
+        sidebar_render::advance_sidebar_credits(&state.frontend, &mut state.match_state, 1, ms);
+        building_anim::update_power_bar_anim(
+            &state.platform, &state.renderer, &state.frontend.screen, &mut state.match_state,
+            &state.persistence, ms, 1,
+        );
+        sidebar_render::refresh_sidebar_projection(
+            &state.platform, &state.renderer, &state.diag, &state.frontend,
+            &mut state.match_state, &state.process_assets, &mut state.audio, &state.persistence,
+        );
         state.diag.arena_readback = Some(None);
         let outcome = App::render_frame(state, event_loop, None, None, FramePass::Draw);
         let pixels = state.diag.arena_readback.take().flatten();
@@ -925,7 +956,9 @@ fn apply_view(state: &mut AppState, player: &Player, seats: &[video::Seat]) -> R
                 })
         }).with_context(|| format!("unknown player {name:?}"))?),
     };
-    watching::switch_view(state, next);
+    watching::switch_view(
+        &state.platform, &state.frontend, &mut state.match_state, &mut state.audio.sfx_player, next,
+    );
     ensure!(
         simulation(state)?.state_hash() == before,
         "presentation view changed the simulation hash"

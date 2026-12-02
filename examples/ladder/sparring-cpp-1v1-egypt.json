@@ -1,0 +1,31 @@
+{
+  "rules": "full",
+  "map": "egypt",
+  "shortGame": true,
+  "mcvRedeploy": true,
+  "trace": "own",
+  "traceBot": "contestant",
+  "bots": {
+    "contestant": {
+      "kind": "cpp",
+      "path": "../../runtime/cpp-bots/contestant"
+    },
+    "iron": {
+      "kind": "cpp",
+      "path": "../../runtime/cpp-sparring/iron"
+    }
+  },
+  "lineup": [
+    { "bot": "contestant" },
+    { "bot": "iron" }
+  ],
+  "side": 2,
+  "unitCount": 0,
+  "startingCredits": 10000,
+  "superweapons": false,
+  "seed": 498121141,
+  "repeats": 2,
+  "intervalFrames": 16,
+  "botMs": 600,
+  "maxGameMinutes": 35
+}

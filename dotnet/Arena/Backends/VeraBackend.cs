@@ -23,6 +23,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private bool _terrainDelta;
     private bool _mapObjects;
     private bool _playerRoster;
+    private bool _ownVeterancy;
+    private bool _mapKnowledge;
+    private bool _strategicMovement;
 
     internal static string RequireHost(string? overridePath, string root)
     {
@@ -88,7 +91,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     public async Task PrepareAsync(ArenaConfig cfg, string output, Dictionary<string, object?> manifest, CancellationToken ct)
     {
         if (Assets.IsWithin(game, output)) throw new ArgumentException("--out must be outside the retail game directory");
-        manifest["veraSubtreeCommit"] = "e9570f84";
+        manifest["veraSubtreeCommit"] = "f0e5a0eb";
         string? hostVersion = await VersionAsync(host, ct);
         manifest["hostVersion"] = hostVersion;
         _orderReceipts = hostVersion?.Contains("order-receipts", StringComparison.Ordinal) == true;
@@ -108,6 +111,12 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         manifest["mapObjects"] = _mapObjects;
         _playerRoster = hostVersion?.Contains("player-roster", StringComparison.Ordinal) == true;
         manifest["playerRoster"] = _playerRoster;
+        _ownVeterancy = hostVersion?.Contains("own-veterancy", StringComparison.Ordinal) == true;
+        manifest["ownVeterancy"] = _ownVeterancy;
+        _mapKnowledge = hostVersion?.Contains("map-knowledge", StringComparison.Ordinal) == true;
+        manifest["mapKnowledge"] = _mapKnowledge;
+        _strategicMovement = hostVersion?.Contains("strategic-movement", StringComparison.Ordinal) == true;
+        manifest["strategicMovement"] = _strategicMovement;
         if (cfg.Multi && !_multiSeat && testHost is null)
             throw new ArgumentException("This VERA host predates multi-seat matches; rebuild ra-arena-vera (cargo build --release --locked -p ra-arena-vera)");
         manifest["viewerVersion"] = viewer is not null ? await VersionAsync(viewer, ct) : null;
@@ -162,7 +171,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             ["maxFrames"] = limits.MaxFrames,
             ["seats"] = round.Seats is { } seats
                 ? seats.Select((seat, i) => SeatDoc(seat.Name, seat.Side, i, seat.Waypoint, seat.Team, seat.Native, seat.Difficulty)).ToArray()
-                : round.Bots.Select((bot, i) => SeatDoc(bot, (i == 1 ? cfg.NativeAiSide : null) ?? cfg.Side,
+                : round.Bots.Select((bot, i) => SeatDoc(bot, round.Sides is { } rs && i < rs.Length ? rs[i] : (i == 1 ? cfg.NativeAiSide : null) ?? cfg.Side,
                     i, round.Waypoint(cfg, i), null, false, i == 1 ? Round.NativeDifficulty(bot) : null)).ToArray(),
         };
         if (cfg.NativeAiSide is { } nativeAiSide)
@@ -181,6 +190,12 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             doc["mapObjects"] = true;
         if (_playerRoster)
             doc["playerRoster"] = true;
+        if (_ownVeterancy)
+            doc["ownVeterancy"] = true;
+        if (_mapKnowledge)
+            doc["mapKnowledge"] = true;
+        if (_strategicMovement)
+            doc["strategicMovement"] = true;
         Assets.WriteJson(config, doc);
         ProcessStartInfo info = StartInfo(host, "run", "--config", config, "--ra2-dir", game,
             "--replay-out", replay, "--controller", "stdio");

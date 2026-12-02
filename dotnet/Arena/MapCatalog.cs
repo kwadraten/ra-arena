@@ -8,6 +8,9 @@ internal sealed record MapCatalog(string Alias, string Filename, int[] Starts, i
 {
     private static readonly MapCatalog[] Maps = [
         new("ice", "XMP32S8.MAP", [0, 6], [100, 100]),
+        new("hail-mary", "XHAILMARY.MAP", [0, 1], [84, 85]),
+        new("egypt", "TOUROFEGYPT.MAP", [1, 4], [66, 66]),
+        new("dune", "PCOFDUNE.MAP", [0, 1], [69, 68]),
         new("b2", "XTN04T2.MAP", [0, 1], [88, 88]),
         new("plot", "YiKuaiDi.yrm", [0, 4], [52, 52],
             "e5b375fd96078566ca689e3327f6419cbe2968637447531ee3089320803f4821"),

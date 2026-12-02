@@ -1,7 +1,7 @@
 #ifndef RA_SPARRING_OPENING_HPP
 #define RA_SPARRING_OPENING_HPP
 
-#include "ra_shared.hpp"
+#include "ra_arms.hpp"
 
 namespace ra_sparring {
 struct Family {
@@ -30,76 +30,44 @@ inline const Family& opening_family(const Value& view) {
     return allied_opening;
 }
 
-// Minimal shared economic floor for the two independent combat policies. Not
-// a substitute for Themelios's ported long-horizon economic planning.
-inline void opening(const Value& view, Orders& orders) {
-    const auto& f = opening_family(view);
-    const auto& buildings = view["buildings"];
-    const auto& own = view["units"];
-    const auto& actions = view["actions"].array();
-    const auto& eco = view["economy"];
-    const int credits = num(eco, "credits", 10000);
-    const int frame = num(view, "frame");
-    const int refs = count_type(buildings, f.refinery);
-    const int factories = count_type(buildings, f.factory);
-    const int miners = count_type(own, f.miner);
-    const int air = static_cast<int>(std::count_if(view["enemies"].array().begin(), view["enemies"].array().end(), [](const auto& e) {
-        return text(e, "category") == "aircraft" || one_of(text(e, "type"), {"DISK", "ZEP", "SCHP", "JUMPJET"});
-    }));
-    if (!count_type(buildings, f.yard)) {
-        for (const auto& a : actions) {
-            if (text(a, "kind") == "deploy" && text(a, "type") == f.mcv && orders.offer(a)) break;
-        }
-    }
+inline Point base_position(const Value& view, const Family& family) {
+    for (SV type : {family.yard, family.factory, family.refinery})
+        for (const auto& b : view["buildings"].array())
+            if (text(b, "type") == type) return point(b);
+    return rally(view);
+}
 
-    Point home = rally(view);
-    for (const auto& b : buildings.array()) if (text(b, "type") == f.yard) { home = point(b); break; }
-    auto count_build = [&](SV t) { return count_type(buildings, t); };
-    for (auto lane : {SV("building"), SV("defense"), SV("vehicle"), SV("infantry")}) {
-        const Value* best = nullptr;
-        int high = 0;
-        for (const auto& a : actions) {
-            if (text(a, "category") != lane) continue;
-            const SV t = text(a, "type"), k = text(a, "kind");
-            int score = 0;
-            if (k == "place") {
-                const int distance = dist2(home, point(a));
-                score = 5000 - std::min(distance, 4000);
-                // Keep a compact base without clogging the yard and exits.
-                if (distance < 9) score -= 1500;
-            } else if (k == "resume") {
-                score = 90;
-            } else if (k == "produce") {
-                if (lane == "building") {
-                    const bool low = num(eco, "powerOutput") < num(eco, "powerDrain") + 20;
-                    if (t == f.power && (count_build(t) == 0 || low)) score = 800;
-                    else if (t == f.refinery && refs == 0) score = 780;
-                    else if (t == f.barracks && !count_build(t)) score = 730;
-                    else if (t == f.factory && factories < 1) score = 700;
-                    else if (t == f.refinery && refs < 2 && credits >= 2400 && frame < 15000) score = 560;
-                    else if ((t == f.radar || (f.radar == "GAAIRC" && t == "AMRADR")) && !count_build(t) &&
-                             !count_build(f.radar) && !count_build("AMRADR") && credits >= 2400) score = 430;
-                    else if (t == f.tech && !count_build(t) && credits >= 4300) score = 380;
-                    else if (t == f.factory && factories < 3 && credits >= 5100) score = 325;
-                    else if (t == f.depot && !count_build(t) && credits >= 4500) score = 250;
-                } else if (lane == "vehicle") {
-                    if (t == f.miner && refs && miners < std::min(5, refs + 1) && (miners < 1 || credits >= 2100)) score = 530;
-                    else if (t == f.aa && air && count_type(own, t) * 2 < air + 2) score = 520;
-                    else if (t == f.heavy && credits >= 2650 && count_type(own, t) < 6) score = 405;
-                    else if (t == f.artillery && credits >= 1950 && count_type(own, f.tank) >= 4 && count_type(own, t) < 4) score = 395;
-                    else if (t == f.tank) score = 385;
-                    else if (t == f.aa) score = 100;
-                    else if (t == f.mcv && !count_build(f.yard) && !count_type(own, t)) score = 900;
-                } else if (lane == "infantry" && t == f.rifle && (credits > 2400 || !factories) && count_type(own, t) < 22) {
-                    score = 150;
-                }
-            }
-            if (score > high || (score == high && score > 0 && best && text(a, "id") < text(*best, "id"))) {
-                best = &a; high = score;
-            }
-        }
-        if (best) orders.offer(*best);
+// A legal MCV move can reach a tile even when its deployment footprint cannot.
+// Rank the offered destinations by clearance for the next deployment attempt.
+inline const Value* mcv_reposition(const Value& view, SV type) {
+    std::unordered_map<SV, Point> starts;
+    for (const auto& u : view["units"].array())
+        if (text(u, "type") == type) starts.emplace(text(u, "id"), point(u));
+    if (starts.empty()) return nullptr;
+    std::unordered_set<int> open;
+    for (const auto& tile : view["terrain"].array()) {
+        const Point p = point(tile);
+        const int kind = num(tile, "kind");
+        if ((kind == 0 || kind == 1 || kind == 7) && text(tile, "object").empty() &&
+            !text(tile, "overlay").starts_with("BRIDG")) open.insert(p.y * 512 + p.x);
     }
+    const Value* best = nullptr;
+    int high = -10000;
+    const int tick = num(view, "tick");
+    for (const auto& a : view["actions"].array()) {
+        if (text(a, "kind") != "move") continue;
+        const auto origin = starts.find(text(a, "unit"));
+        if (origin == starts.end()) continue;
+        const Point start = origin->second;
+        const Point p = point(a);
+        if (p.x < 1 || p.y < 1 || p.x > 509 || p.y > 509 || p == start) continue;
+        int clearance = 0;
+        for (int dy = -1; dy <= 2; ++dy) for (int dx = -1; dx <= 2; ++dx)
+            clearance += open.contains((p.y + dy) * 512 + p.x + dx);
+        const int score = 30 * clearance - dist2(start, p) / 4 + ((p.x * 5 + p.y * 3 + tick) & 7);
+        if (score > high) { high = score; best = &a; }
+    }
+    return best;
 }
 }
 #endif

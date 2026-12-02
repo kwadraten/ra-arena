@@ -32,8 +32,10 @@
 #ifndef RA_ARENA_BOT_HPP
 #define RA_ARENA_BOT_HPP
 
+#include <bit>
 #include <charconv>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -57,7 +59,7 @@ inline constexpr std::size_t kMaxObservationBytes = 1024 * 1024;  // 单条观�
 inline constexpr std::size_t kMaxReplyBytes       = 16 * 1024;    // v2 单条回复 16 KiB
 inline constexpr int         kMaxJsonDepth        = 64;           // JSON 嵌套深度限制
 
-namespace detail { class parser; }
+namespace detail { class parser; struct grid_decoder; class view_decoder; }
 
 // ---------------------------------------------------------------------------
 // Value：一棵最小的 JSON 值树。所有访问器都带兜底值，缺失/类型不符不抛异常。
@@ -121,6 +123,8 @@ public:
 
 private:
     friend class detail::parser;
+    friend struct detail::grid_decoder;
+    friend class detail::view_decoder;
 
     static const Value& empty() {
         static const Value v;
@@ -138,6 +142,66 @@ private:
     std::string str_;
     std::vector<Value> arr_;
     std::vector<std::pair<std::string, Value>> obj_;  // 保留字段顺序；键可为 UTF-8
+};
+
+// The transmitted terrain samples. A hole or a coordinate outside this step's
+// rectangle returns -1. The bot owns any longer-lived map memory.
+class TerrainGrid {
+public:
+    int kind_at(int x, int y) const {
+        const auto at = slot(x, y);
+        return at < 0 ? -1 : kinds_[at];
+    }
+    bool present(int x, int y) const { return kind_at(x, y) >= 0; }
+    // -1: no sample or no gems field; 0/1: reported resource flavor.
+    int gems_at(int x, int y) const {
+        const auto at = slot(x, y);
+        return at < 0 || gems_.empty() || !gems_[at] ? -1 : gems_[at] - 1;
+    }
+    std::string_view object_at(int x, int y) const { return token(object_, slot(x, y)); }
+    std::string_view overlay_at(int x, int y) const { return token(overlay_, slot(x, y)); }
+    // Sampled cells of this step as y * 512 + x, in transmission order.
+    const std::vector<std::uint32_t>& samples() const { return samples_; }
+    int left() const { return left_; }
+    int top() const { return top_; }
+    int width() const { return width_; }
+    int height() const { return height_; }
+
+private:
+    friend struct detail::grid_decoder;
+    int left_{}, top_{}, width_{}, height_{};
+    std::vector<std::uint8_t> kinds_;
+    std::vector<std::uint8_t> gems_;
+    std::vector<std::uint16_t> object_, overlay_;
+    std::vector<std::string> tokens_;
+    std::vector<std::uint32_t> samples_;
+
+    std::ptrdiff_t slot(int x, int y) const {
+        if (x < left_ || y < top_ || x >= left_ + width_ || y >= top_ + height_) return -1;
+        const auto at = static_cast<std::ptrdiff_t>(y - top_) * width_ + (x - left_);
+        return kinds_[at] == 255 ? -1 : at;
+    }
+    std::string_view token(const std::vector<std::uint16_t>& lane, std::ptrdiff_t at) const {
+        return at < 0 || lane.empty() || !lane[at] ? std::string_view{} : std::string_view(tokens_[lane[at] - 1]);
+    }
+    std::uint16_t intern(std::string_view text) {
+        for (std::size_t i = 0; i < tokens_.size(); ++i)
+            if (tokens_[i] == text) return static_cast<std::uint16_t>(i + 1);
+        tokens_.emplace_back(text);
+        return static_cast<std::uint16_t>(tokens_.size());
+    }
+    void store(std::size_t at, int kind, int gems, std::string_view object, std::string_view overlay) {
+        kinds_[at] = static_cast<std::uint8_t>(kind);
+        if (gems >= 0) {
+            if (gems_.empty()) gems_.assign(kinds_.size(), 0);
+            gems_[at] = gems ? 2 : 1;
+        } else if (!gems_.empty()) gems_[at] = 0;
+        for (auto [lane, name] : {std::pair{&object_, object}, std::pair{&overlay_, overlay}}) {
+            if (name.empty() && lane->empty()) continue;
+            if (lane->empty()) lane->assign(kinds_.size(), 0);
+            (*lane)[at] = name.empty() ? 0 : intern(name);
+        }
+    }
 };
 
 namespace detail {
@@ -477,23 +541,306 @@ inline std::string build_act(const Value& view,
     return out;
 }
 
+struct grid_decoder {
+    static void from_json(const Value& view, TerrainGrid& grid) {
+        grid.left_ = grid.top_ = 0;
+        grid.width_ = grid.height_ = 512;
+        grid.kinds_.assign(512 * 512, 255);
+        for (const auto& tile : view["terrain"].array()) {
+            const auto x = tile["x"].integer(-1), y = tile["y"].integer(-1), kind = tile["kind"].integer(-1);
+            if (x < 0 || x >= 512 || y < 0 || y >= 512 || kind < 0 || kind > 11) throw parse_error{};
+            const auto at = static_cast<std::size_t>(y * 512 + x);
+            if (grid.kinds_[at] == 255) grid.samples_.push_back(static_cast<std::uint32_t>(at));
+            const auto& gems = tile["gems"];
+            grid.store(at, static_cast<int>(kind), gems.is_boolean() ? gems.boolean() : -1,
+                       tile["object"].string(), tile["overlay"].string());
+        }
+    }
+
+    static Value read(std::istream& in, std::string_view header, TerrainGrid* grid) {
+        const auto space = header.find(' ');
+        if (space == std::string_view::npos) throw parse_error{};
+        const auto json_size = size(header.substr(0, space)), grid_size = size(header.substr(space + 1));
+        if (!json_size || grid_size < 8 || json_size + grid_size + header.size() + 6 > kMaxObservationBytes)
+            throw parse_error{};
+        std::string json(json_size, '\0'), payload(grid_size, '\0');
+        if (!in.read(json.data(), json.size()) || !in.read(payload.data(), payload.size())) throw parse_error{};
+        Value view = parser(json).run();
+        if (!view.is_object() || !view["terrain"].is_null()) throw parse_error{};
+        unpack(view, payload, grid);
+        return view;
+    }
+
+private:
+    friend class view_decoder;
+    static std::size_t size(std::string_view field) {
+        std::size_t n{};
+        const auto end = field.data() + field.size();
+        const auto [ptr, ec] = std::from_chars(field.data(), end, n);
+        if (ptr != end || ec != std::errc{} || n > kMaxObservationBytes) throw parse_error{};
+        return n;
+    }
+
+    static Value integer(int n) {
+        Value value;
+        value.kind_ = Value::Kind::Int;
+        value.int_ = n;
+        return value;
+    }
+
+    static void unpack(Value& view, std::string_view payload, TerrainGrid* grid) {
+        const auto byte = [&](std::size_t n) { return static_cast<unsigned char>(payload[n]); };
+        const auto u16 = [&](std::size_t n) { return byte(n) | (byte(n + 1) << 8); };
+        const int left = u16(0), top = u16(2), width = u16(4), height = u16(6);
+        if (left >= 512 || top >= 512 || left + width > 512 || top + height > 512 ||
+            ((width == 0 || height == 0) && (left != 0 || top != 0 || width != 0 || height != 0)))
+            throw parse_error{};
+        const int area = width * height;
+        std::size_t pos = 8 + (area + 7) / 8;
+        if (pos > payload.size() || (area % 8 && byte(pos - 1) >> (area % 8))) throw parse_error{};
+        if (grid) {
+            grid->left_ = left;
+            grid->top_ = top;
+            grid->width_ = width;
+            grid->height_ = height;
+            grid->kinds_.assign(area, 255);
+            grid->samples_.reserve(4096);
+        }
+        Value terrain;
+        terrain.kind_ = Value::Kind::Array;
+        for (int i = 0; i < area; ++i) {
+            if (!(byte(8 + i / 8) & (1u << (i % 8)))) continue;
+            if (pos == payload.size() || terrain.arr_.size() >= 4096) throw parse_error{};
+            const unsigned flags = byte(pos++);
+            const int kind = flags & 15;
+            if (kind > 11 || ((flags & 32) && !(flags & 16))) throw parse_error{};
+            std::string_view object, overlay;
+            Value tile;
+            tile.kind_ = Value::Kind::Object;
+            tile.obj_.reserve(3 + !!(flags & 16) + !!(flags & 64) + !!(flags & 128));
+            tile.obj_.emplace_back("x", integer(left + i % width));
+            tile.obj_.emplace_back("y", integer(top + i / width));
+            tile.obj_.emplace_back("kind", integer(kind));
+            if (flags & 16) {
+                Value gems;
+                gems.kind_ = Value::Kind::Bool;
+                gems.bool_ = (flags & 32) != 0;
+                tile.obj_.emplace_back("gems", std::move(gems));
+            }
+            const auto read_token = [&](const char* key) {
+                if (pos == payload.size()) throw parse_error{};
+                const auto n = byte(pos++);
+                if (n == 0 || n > 23 || pos + n > payload.size()) throw parse_error{};
+                auto token = payload.substr(pos, n);
+                for (unsigned char c : token) if (c < '!' || c > '~') throw parse_error{};
+                pos += n;
+                Value value;
+                value.kind_ = Value::Kind::String;
+                value.str_ = token;
+                tile.obj_.emplace_back(key, std::move(value));
+                return token;
+            };
+            if (flags & 64) object = read_token("object");
+            if (flags & 128) overlay = read_token("overlay");
+            if (grid) {
+                grid->store(i, kind, (flags & 16) ? (flags & 32) != 0 : -1, object, overlay);
+                grid->samples_.push_back(static_cast<std::uint32_t>((top + i / width) * 512 + left + i % width));
+            }
+            terrain.arr_.push_back(std::move(tile));
+        }
+        if (pos != payload.size()) throw parse_error{};
+        view.obj_.emplace_back("terrain", std::move(terrain));
+    }
+};
+
+class view_decoder {
+public:
+    static Value read(std::istream& in, std::string_view header, TerrainGrid* grid, int version) {
+        const auto size = grid_decoder::size(header);
+        if (!size || size + header.size() + 6 > kMaxObservationBytes) throw parse_error{};
+        std::string payload(size, '\0');
+        if (!in.read(payload.data(), payload.size())) throw parse_error{};
+        return view_decoder(payload).decode(grid, version);
+    }
+
+private:
+    std::string_view remaining_;
+    std::vector<std::string_view> symbols_;
+
+    explicit view_decoder(std::string_view data) : remaining_(data) {}
+    std::string_view take(std::size_t count) {
+        if (count > remaining_.size()) throw parse_error{};
+        auto part = remaining_.substr(0, count);
+        remaining_.remove_prefix(count);
+        return part;
+    }
+    std::uint32_t little(int count) {
+        std::uint32_t result = 0;
+        int shift = 0;
+        for (unsigned char b : take(count)) {
+            result |= static_cast<std::uint32_t>(b) << shift;
+            shift += 8;
+        }
+        return result;
+    }
+    static Value value(Value::Kind kind) {
+        Value v;
+        v.kind_ = kind;
+        return v;
+    }
+    static void set(Value& obj, const char* key, Value v) {
+        if (!v.is_null()) obj.obj_.emplace_back(key, std::move(v));
+    }
+    Value integer(bool optional = false) {
+        const auto n = std::bit_cast<std::int32_t>(little(4));
+        return optional && n == INT32_MIN ? Value{} : grid_decoder::integer(n);
+    }
+    Value symbol() {
+        const auto id = little(2);
+        if (id == 0) return {};
+        if (id > symbols_.size()) throw parse_error{};
+        auto v = value(Value::Kind::String);
+        v.str_ = symbols_[id - 1];
+        return v;
+    }
+    template <class Read>
+    Value rows(Read read) {
+        const auto count = little(2);
+        if (count == 65535) return {};
+        if (count > 8192 || count > remaining_.size()) throw parse_error{};
+        auto v = value(Value::Kind::Array);
+        v.arr_.reserve(count);
+        for (std::uint32_t i = 0; i < count; ++i) v.arr_.push_back(read());
+        return v;
+    }
+    Value unit(bool veterancy) {
+        auto u = value(Value::Kind::Object);
+        for (const char* k : {"id", "category", "type", "mode", "owner"}) set(u, k, symbol());
+        set(u, "x", integer());
+        set(u, "y", integer());
+        for (const char* k : {"health", "cargo", "occupants", "capacity"}) set(u, k, integer(true));
+        set(u, "capabilities", rows([&] { return symbol(); }));
+        if (veterancy) set(u, "veterancy", integer(true));
+        return u;
+    }
+    Value decode(TerrainGrid* grid, int version) {
+        const auto count = little(2);
+        if (count > remaining_.size() / 2) throw parse_error{};
+        symbols_.reserve(count);
+        for (std::uint32_t i = 0; i < count; ++i) symbols_.push_back(take(little(2)));
+        auto view = value(Value::Kind::Object);
+        set(view, "tick", integer());
+        set(view, "frame", integer());
+        set(view, "maxOrdersPerStep", integer());
+        auto rally = value(Value::Kind::Array);
+        rally.arr_.push_back(integer());
+        rally.arr_.push_back(integer());
+        set(view, "rally", std::move(rally));
+        const auto economy = little(1);
+        if (economy > 1) throw parse_error{};
+        if (economy) {
+            auto row = value(Value::Kind::Object);
+            for (const char* k : {"credits", "powerOutput", "powerDrain"}) set(row, k, integer());
+            set(view, "economy", std::move(row));
+        }
+        for (const char* k : {"units", "buildings", "enemies", "neutralBuildings"})
+            set(view, k, rows([&] { return unit(version >= 2 && std::string_view(k) == "units"); }));
+        set(view, "actions", rows([&] {
+            auto a = value(Value::Kind::Object);
+            for (const char* k : {"id", "kind", "unit", "type", "category", "target"}) set(a, k, symbol());
+            set(a, "x", integer(true));
+            set(a, "y", integer(true));
+            return a;
+        }));
+        set(view, "production", rows([&] {
+            auto p = value(Value::Kind::Object);
+            for (const char* k : {"category", "type", "state"}) set(p, k, symbol());
+            set(p, "progress", integer());
+            set(p, "queued", integer());
+            return p;
+        }));
+        set(view, "superweapons", rows([&] {
+            auto s = value(Value::Kind::Object);
+            set(s, "type", symbol());
+            set(s, "target", symbol());
+            return s;
+        }));
+        set(view, "players", rows([&] {
+            auto p = value(Value::Kind::Object);
+            set(p, "name", symbol());
+            set(p, "country", symbol());
+            const auto flags = little(1);
+            if (flags > 7) throw parse_error{};
+            for (const char* k : {"human", "defeated", "own"}) {
+                auto b = value(Value::Kind::Bool);
+                const unsigned bit = k[0] == 'h' ? 1 : k[0] == 'd' ? 2 : 4;
+                b.bool_ = (flags & bit) != 0;
+                set(p, k, std::move(b));
+            }
+            return p;
+        }));
+        if (version >= 3) {
+            set(view, "allies", rows([&] { return unit(true); }));
+            set(view, "exploredTerrain", rows([&] {
+                auto row = value(Value::Kind::Object);
+                set(row, "y", integer());
+                set(row, "x", integer());
+                set(row, "cells", symbol());
+                return row;
+            }));
+        }
+        const auto bytes = little(4);
+        if (bytes < 8 || remaining_.size() != bytes) throw parse_error{};
+        grid_decoder::unpack(view, remaining_, grid);
+        return view;
+    }
+};
+
 }  // namespace detail
 
 // ---------------------------------------------------------------------------
 // run：完整握手 + 决策循环。decide(const Value& view) 必须返回
 // std::vector<std::string>（action id 或 "r:..." 请求串；空 = wait）。
 // ---------------------------------------------------------------------------
+struct ExploredCell {
+    int kind = -1;
+    bool visible = false;
+};
+
+// Compact map rows expose base terrain and current cell sight independently
+// from the terrain samples used as proof for actions and live objects.
+inline ExploredCell decode_explored_cell(char cell) {
+    if (cell >= '0' && cell <= '9') return {cell - '0', false};
+    if (cell >= 'a' && cell <= 'b') return {cell - 'a' + 10, false};
+    if (cell >= 'g' && cell <= 'r') return {cell - 'g', true};
+    return {};
+}
+
+inline ExploredCell explored_cell_at(const Value& view, int x, int y) {
+    for (const auto& row : view["exploredTerrain"].array()) {
+        if (row["y"].integer(-1) != y) continue;
+        const auto offset = static_cast<std::int64_t>(x) - row["x"].integer(512);
+        const auto cells = row["cells"].string();
+        if (offset >= 0 && static_cast<std::size_t>(offset) < cells.size())
+            return decode_explored_cell(cells[static_cast<std::size_t>(offset)]);
+    }
+    return {};
+}
+
 struct Options {
     std::string_view name;     // 可选：写入 ready.name（[A-Za-z0-9_-]{1,32}）
     std::string_view version;  // 可选：写入 ready.version
+    bool binary_grid = false;  // 接受 GRID1，要求支持该扩展的新版 Arena
+    bool binary_view = false;  // 接受 VIEW1，仍可读取 JSON 观测
+    bool binary_veterancy = false;  // 接受 VIEW2，包含己方单位星级
+    bool binary_map_knowledge = false;  // VIEW3 includes allies and explored terrain
 };
 
 template <typename F>
 int run(F&& decide, Options options = {}) {
-    static_assert(
-        std::is_same_v<std::invoke_result_t<F&, const Value&>,
-                       std::vector<std::string>>,
-        "ra_arena::run: decide(const Value&) must return std::vector<std::string>");
+    constexpr bool with_grid = std::is_invocable_r_v<std::vector<std::string>, F&, const Value&, const TerrainGrid&>;
+    static_assert(with_grid || std::is_invocable_r_v<std::vector<std::string>, F&, const Value&>,
+        "ra_arena::run: callback must return std::vector<std::string>");
 
     detail::platform_binary_stdio();
     std::ios::sync_with_stdio(false);
@@ -526,6 +873,10 @@ int run(F&& decide, Options options = {}) {
             ready += ",\"version\":";
             detail::append_json_string(ready, options.version);
         }
+        if (options.binary_map_knowledge) ready += ",\"observationFormat\":\"view-v3\"";
+        else if (options.binary_veterancy) ready += ",\"observationFormat\":\"view-v2\"";
+        else if (options.binary_view) ready += ",\"observationFormat\":\"view-v1\"";
+        else if (options.binary_grid) ready += ",\"observationFormat\":\"grid-v1\"";
         ready += '}';
         detail::write_line(ready);
     }
@@ -542,10 +893,22 @@ int run(F&& decide, Options options = {}) {
         if (line.empty()) continue;          // 空行无 tick 可回，跳过
 
         Value view;
+        TerrainGrid grid;
         try {
-            view = detail::parser(line).run();
+            const bool full_view = options.binary_map_knowledge || options.binary_veterancy || options.binary_view;
+            if ((full_view && line.starts_with("VIEW1 ")) ||
+                ((options.binary_map_knowledge || options.binary_veterancy) && line.starts_with("VIEW2 ")) ||
+                (options.binary_map_knowledge && line.starts_with("VIEW3 "))) {
+                view = detail::view_decoder::read(std::cin, std::string_view(line).substr(6),
+                    with_grid ? &grid : nullptr, line[4] - '0');
+            } else if ((options.binary_grid || full_view) && line.starts_with("GRID1 ")) {
+                view = detail::grid_decoder::read(std::cin, std::string_view(line).substr(6), with_grid ? &grid : nullptr);
+            } else {
+                view = detail::parser(line).run();
+                if constexpr (with_grid) detail::grid_decoder::from_json(view, grid);
+            }
         } catch (const detail::parse_error&) {
-            return detail::fail("protocol_error", "invalid observation JSON");
+            return detail::fail("protocol_error", "invalid observation");
         }
 
         // 观测前置校验：tick 必须是非负整数；maxOrdersPerStep 必须 1–128。
@@ -560,7 +923,8 @@ int run(F&& decide, Options options = {}) {
 
         std::vector<std::string> orders;
         try {
-            orders = decide(view);
+            if constexpr (with_grid) orders = decide(view, grid);
+            else orders = decide(view);
         } catch (...) {
             return detail::fail("runtime_error", "decide() threw");
         }

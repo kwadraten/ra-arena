@@ -13,7 +13,7 @@
 | 模型臂（M） | **同一 backbone** 之上由候选排序模型对同一候选集排序选首的版本。 |
 | 对子（pair） | 同一案件在 R 与 M 上各跑一局，除决策者外全部输入一致。 |
 | 案件（case） | 一份固定的对局计划：地图版本、逐席 waypoint、逐席国家、对手名册、`seed`/`scenarioSeed`。 |
-| 比赛格式 | 一局 **7 总席位**混战：1 个待评 C++ 席 + 6 个陪练席，不组队、不共享视野与记忆。 |
+| 比赛格式 | 一局 **1v1** 对局，由 1 个待评 C++ 席和 1 个 C++ 陪练席组成。各席独立作战并使用各自的视野与记忆。 |
 
 范围之外：把结果外推到其他赛制或席位规模（见 §11）、在线 CnCNet 对局、引擎/规则修改、模型训练过程本身。训练代码与依赖不进入本仓库；本文不引入任何需要训练或新增依赖才能运行的代码。
 
@@ -44,19 +44,19 @@
 
 分批并发与线程环境变量由执行人按本机实测确定，**不在本文钉死**；只要 CPU 裁定与墙钟保护生效且不加宽，任何并发度都合规。历史批次习惯（`DOTNET_ROLL_FORWARD=Major`、`RAYON_NUM_THREADS=1`、≤5 并发）可作起点参考，不作验收条件。
 
-## 4. 对局矩阵（两图 × 7 席 FFA）
+## 4. 对局矩阵（四图 × 1v1）
 
-对局结构以 C++ 7 人混战自测模板为准：`examples/ladder/sparring-cpp-plot-7p.json`（无矿柱 `plot`）与 `examples/ladder/sparring-cpp-plot-ore-7p.json`（`YiKuaiDiOre.yrm`）——**7 个总席位 = 1 待评席 + 6 陪练席**，`contestant` 为 staged `cpp` 席。
+四张官方地图均采用 1v1 自测模板，`contestant` 使用暂存的 `cpp` 产物，对手为四支 C++ 陪练（`themelios`、`stardust`、`iron`、`turtle`，不使用内置 AI）。[冰天雪地](../examples/ladder/sparring-cpp-1v1-ice.json) · [万福玛利亚](../examples/ladder/sparring-cpp-1v1-hail-mary.json) · [埃及之旅](../examples/ladder/sparring-cpp-1v1-egypt.json) · [沙丘一角](../examples/ladder/sparring-cpp-1v1-dune.json)
 
-- **地图版本**：`plot`（`YiKuaiDi.yrm`）与 `YiKuaiDiOre.yrm` 各一半场次；逐案记录实际文件哈希（`plot` 的 SHA-256 已知为 `e5b375fd…f4821`）。
-- **对局参数**（与正式评测一致）：`rules: "full"`、`unitCount: 0`、`startingCredits: 10000`、`superweapons: false`、`shortGame: false`、`fogOfWar: false`、`intervalFrames: 16`、`botMs: 600`、`maxGameMinutes: 35`（45 Hz 下 94,500 帧上限）、`trace: "none"`。
-- **对手构成**：`--ranked-cpp` 下每个对手席必须是 **staged C++ 陪练或 `native-easy`/`native-medium`/`native-brutal`**；可信 `exe` 席位不进正式对子。所用对手名册以模板当时的 `lineup` 为基准并在报告中逐席列出；每名对手在两个地图版本上的出场次数单独统计，不允许对手池被某几名 dominate 而其余缺席。
-- **案件设计**：逐案固定地图版本、7 席逐席 waypoint、受测席与对手的国家、两行种子（`seed` + `scenarioSeed`），写入 `configs/` 与结果表。默认每图 12 案、共 **24 对子**；每图覆盖 waypoint `0`–`7` 中的全部已用受测席出生点与 `sides` 允许的全部国家轮换；扩充按 8 的整块（每图 4 案）追加。
+- **地图池**：四张正版零售地图 `ice`（`XMP32S8.MAP`）、`hail-mary`（`XHAILMARY.MAP`）、`egypt`（`TOUROFEGYPT.MAP`）、`dune`（`PCOFDUNE.MAP`）均衡分布；逐案记录实际地图哈希。不再使用《每人一小块地》。
+- **对局参数**（与正式评测一致）：`rules: "full"`、`shortGame: true`、`mcvRedeploy: true`、`buildOffAlly: true`（VERA 默认开启）、`intervalFrames: 16`、`botMs: 600`、`maxGameMinutes: 35`（45 Hz 下 94,500 帧上限）、`trace: "none"`；每案显式固定从官方随机池中抽取的 `superweapons`（`false`/`true`）、`unitCount`（`0`/`10`）与 `startingCredits`（`5000`/`10000`/`20000`）。
+- **对手构成**：`--ranked-cpp` 下每个对手席均为 **staged C++ 陪练**（`themelios`、`stardust`、`iron`、`turtle`，不再使用内置 AI）；可信 `exe` 席位不进正式对子。每名对手在四张地图上的出场次数均衡，不允许对手池被某几名 dominate 而其余缺席。
+- 逐案固定地图、双方 waypoint、双方国家、随机规则参数组合以及 `seed` 和 `scenarioSeed`，写入 `configs/` 与结果表。默认每图 8 案（覆盖四名陪练与换边），共 **32 对子**。扩充按 8 案一组，每图追加 2 案。
 
 ## 5. 配对设计（同一 backbone / 去模型）
 
 - **唯一变量**：R 与 M 的唯一差异是"当步候选由谁选"。两臂共享同一策略骨架的源码快照；全包 `sourceSha256` 可以不同，应逐一登记。比较源码确认差异只涉及模型打分与消融开关。若用源码常量切换带/不带模型，切换声明同时计入各臂源码哈希。
-- **逐案配对**：同一案件的 map、全部 7 席 waypoint、各席国家、对手名册、`seed` 与 `scenarioSeed` 在两臂间**逐字段一致**；两局同属一个对子，按对子而非按局汇总差异。
+- 同一案件的地图、8 席 waypoint、各席国家、对手名册、`seed` 与 `scenarioSeed` 在两臂间**逐字段一致**。两局组成一个对子，差异按对子汇总。
 - **禁止项**：不为模型臂调更宽 CPU/墙钟/内存预算；不为 R 换更弱对手或更容易的国家/出生点；不用 `repeats` 换边代替逐案配对；不用 `--no-cpu-limit`、`--allow-unsandboxed-cpp`、`--allow-exe-bots` 跑任何计入验收的局。
 - **集合隔离**：验收用案件区间与调参/早停所用案件**不重叠**；开发期案件可用于回归，不得计入验收样本。
 - **快照先于评测**：先冻结两臂 staging 与对手阵容、生成全部案件配置，再开跑；评测期间不允许边改边跑。
@@ -109,7 +109,7 @@
 
 - `timeout`/`draw` 不是中立结果：若待评席在帽前早已无矿车、无产能、资金枯竭，按**败局**对待并写明"经济死亡"诊断；只有双方仍有完整经济与军力的真僵持才算和局。
 - 非胜局必须附一行调优诊断（经济崩溃 / 生产崩溃 / 围攻失败 / 隐藏残敌 / 规则误判），并回链到 replay 或周期性快照证据。
-- 若模型臂的失败模式集中在某一地图版本或某一阶段（如仅在 `YiKuaiDiOre` 残局收尾退化），即使总胜率不降也应列为已知风险，报告"在哪个阶段换模型"与"是否值得"分开回答。
+- 若模型臂的失败模式集中在某一地图或某一阶段（如仅在 `ice` 残局或 `unitCount: 10` 开局退化），即使总胜率不降也应列为已知风险，报告"在哪个阶段换模型"与"是否值得"分开回答。
 
 ## 9. 训练数据来源与隔离
 
@@ -135,13 +135,13 @@
 
 ## 11. 外推边界
 
-- 本规范下的结论只覆盖 §4 矩阵：**两图版本、7 总席位（1 待评 + 6 陪练）FFA、VERA 无头 lockstep、`--ranked-cpp` 门控**。不得把任何 1v1 结果——包括历史上 AIIDE 2017 风格的 1v1 基准、单机遭遇战 `iron-vs-brutal` 以及旧版 B2/冰天线 1v1 批次——外推为 FFA 结论；1v1 与 FFA 在目标选择、第三方干扰、收尾判据与配对结构上都不同。
-- 反向同样成立：FFA 验收结论不构成对 1v1、组队、其他席位规模或在线对局的承诺；需要时另立矩阵。
+- 本规范下的结论只覆盖 §4 矩阵：**四张官方正版地图（`ice`、`hail-mary`、`egypt`、`dune`）、1v1（1 待评 + 1 C++ 陪练）、VERA 无头 lockstep、`--ranked-cpp` 门控**。不得把任何单机遭遇战 `iron-vs-brutal` 或多人混战批次直接外推为 1v1 验收结论；不同赛制在目标选择、第三方干扰与收尾判据上都不同。
+- 反向同样成立：1v1 验收结论不构成对多人混战、组队或在线对局的承诺；需要时另立矩阵。
 - 非 `--ranked-cpp` 的对局（unranked 开发自测、非 Windows `--allow-unsandboxed-cpp` 本机跑、合成基线剖析批）只能作为探索性参考并注明来源与局限，不进入判定。
 
 ## 12. 参考
 
 - [C++ 提交规范](cpp-submission.md)（bot.json、统一构建 CLI、staging、`kind: "cpp"` 门控）· [C++ Windows 部署](cpp-windows-deployment.md)（AppContainer+Job）
-- [标准化评测规范](evaluation.md)（混战参数、Elo/BT 算分）· [外部 bot 协议 v2](bot-protocol.md)
-- 自测模板：`examples/ladder/sparring-cpp-plot-7p.json`、`sparring-cpp-plot-ore-7p.json`；起点 bot：`examples/ladder/minimal-cpp-bot/`；SDK：`examples/cpp-sdk/`
+- [标准化评测规范](evaluation.md)（1v1 参数、统一 Elo 算分）· [外部 bot 协议 v2](bot-protocol.md)
+- [1v1 自测模板](../examples/ladder/) · [起点 bot](../examples/ladder/minimal-cpp-bot/) · [SDK](../examples/cpp-sdk/)
 - 构建工具：`tools/build-cpp-bot.py`；Trace/计时剖析：[Trace 指南](trace.md)

@@ -5,7 +5,7 @@ RA Arena 用《红色警戒2：尤里的复仇》的实时战略对抗评测 Age
 ## 参赛与自测
 
 - **只提交 C++20 源码**、必要头文件和 `bot.json`。起点：[最小 C++ 模板](examples/ladder/minimal-cpp-bot/)、[提交规范](docs/cpp-submission.md)、[C++ Bot 手册](docs/bot-api.md)、[进程协议 v2](docs/bot-protocol.md)。可选的[小 MLP 示例](examples/cpp-mlp-bot/)不是参赛要求。
-- **七人混战**：《每人一小块地》无矿柱 `plot` 与有矿柱 `plot-ore`，50% 两两混合 Elo + 50% Bradley–Terry。[评测与自测指南](docs/evaluation.md)、[参赛 Agent 提示词](examples/ladder/AGENT_PROMPT.md)。[无矿柱](examples/ladder/sparring-cpp-plot-7p.json)及[有矿柱](examples/ladder/sparring-cpp-plot-ore-7p.json)自测配置都只需自己的 staging 和公开内置 AI。
+- **1v1 循环评测**随机使用四张正版地图（`ice`、`hail-mary`、`egypt`、`dune`），默认开启快速游戏、允许基地重新部署与盟友基地旁建设，超武（关/开）、初始部队数（0/10）与初始资金（5000/10000/20000）按局随机；计分采用统一 Elo（将 1v1 视为 $N=2$ 的多人归一化 Elo）。1v1 陪练基准使用四支 C++ 陪练 bot（不再使用内置 AI），本地开发自测允许自行与内置 AI 对练。[评测与自测指南](docs/evaluation.md) · [参赛提示词](examples/ladder/AGENT_PROMPT.md) · [1v1 自测模板](examples/ladder/)
 - **正式复测**只在通过[隔离验收](docs/cpp-windows-deployment.md)的 Windows x64 上进行，使用 VERA 无头锁步。开发及 Linux 可信本机自测不排名。目录与提交边界见 [AGENTS.md](AGENTS.md)。
 
 ## 本地开发自测
@@ -30,5 +30,5 @@ dotnet run --project dotnet/Arena -c Release -- run --config examples/cpp-vs-bru
 
 ## 主办方与兼容后端
 
-- [C++ 陪练](sparring/) **Themelios、Stardust、Iron** 的源码随仓库提供。用 [陪练构建脚本](tools/stage-cpp-sparring.py) 生成暂存产物和双图七席配置，再按[复现指南](docs/sparring-deployment.md)验证对局和回放。
+- **Themelios、Stardust、Iron、Turtle** 的 C++ 源码随仓库提供。构建脚本生成暂存产物、双图八席配置和 Turtle 的 1v1 配置。[C++ 陪练](sparring/) · [构建脚本](tools/stage-cpp-sparring.py) · [复现指南](docs/sparring-deployment.md)
 - [CnCNet 本机兼容后端](docs/cncnet.md)使用可信外部协议程序，需显式开启执行许可，不参与正式排名，不提供在线客户端控制。

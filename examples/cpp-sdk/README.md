@@ -44,10 +44,12 @@ cl /std:c++20 /O2 /EHsc main.cpp /Fe:bot.exe
 - `int run(F&& decide, Options options = {})`
   - `decide(const Value& view) -> std::vector<std::string>`：元素是 `actions[].id`
     或 `r:<tick>:<kind>:<actor>[:x:y|:target]` 请求串；**仅空向量才表示等待**；
-  - `Options{name, version}`：可选写入 ready 握手字段；
+  - `Options{name, version}`：可选写入 ready 握手字段。显式设置 `.binary_view = true` 可使用完整二进制观测，`.binary_grid = true` 仅使用二进制地形位图。两种格式都要求对应版本的 Arena；
   - 返回值即进程退出码：`0` = 正常（含 EOF），`2` = 已回 `{"type":"error",...}`。
 
 ## SDK 已处理的协议细节
+
+`decide(const Value&, const TerrainGrid&)` 也可作为回调。用 `grid.kind_at(x, y)` 读取本步格子，返回 `-1` 表示没有样本。普通 `view["terrain"]` 数组仍然可用。该接口同样可读 JSON 观测，格网对象只在当前回调内有效。
 
 - **握手**：先读 stdin 的 `BOOT` 行，再写 `{"type":"ready","protocolVersion":2}`；
 - **帧格式**：UTF-8 无 BOM、LF 行结束；Windows 下自动把 stdin/stdout 切二进制模式；

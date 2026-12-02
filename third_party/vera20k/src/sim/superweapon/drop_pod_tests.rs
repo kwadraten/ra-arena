@@ -37,6 +37,8 @@ fn world(rules: &RuleSet) -> Simulation {
     }
     sim.session
         .set_game_mode(crate::sim::scenario_session::ScenarioGameMode::from_legacy_nonzero(true));
+    // The pod force has no base while its units are landing.
+    sim.session.game_options_mut_for_test().short_game = false;
     sim.session.game_options_mut_for_test().super_weapons = true;
     crate::sim::arena_fixture::flat_ground(&mut sim, rules);
     sim
@@ -72,8 +74,8 @@ fn charge(sim: &mut Simulation, rules: &RuleSet, owner: &str) -> InternedId {
 
 fn fire(sim: &mut Simulation, rules: &RuleSet, cell: (u16, u16)) {
     let sw = charge(sim, rules, "Americans");
-    assert!(sim.apply_command_with_overlays(
-        None,
+    assert!((sim.apply_command_with_overlays(
+        crate::sim::command::CommandSender::Player(None),
         "Americans",
         &Command::LaunchSuperWeapon {
             sw_type_id: sw,
@@ -83,7 +85,7 @@ fn fire(sim: &mut Simulation, rules: &RuleSet, cell: (u16, u16)) {
         rules,
         None,
         &mut FrameEffects::default(),
-    ));
+    )).is_ok());
 }
 
 fn pods(sim: &Simulation, owner: &str) -> Vec<u64> {

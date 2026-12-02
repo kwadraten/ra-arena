@@ -177,8 +177,12 @@ fn run_match(
         harvest_cargo: cfg.harvest_cargo,
         map_objects: cfg.map_objects,
         player_roster: cfg.player_roster,
+        own_veterancy: cfg.own_veterancy,
+        map_knowledge: cfg.map_knowledge,
+        strategic_movement: cfg.strategic_movement,
         ..Extensions::default()
     };
+    let exploration = cfg.map_knowledge.then(|| view::ExplorationMap::capture(game.scene.sim()));
     let mut chrono = vec![None; controlled.len()];
     let mut peak_contacts = vec![0; controlled.len()];
     let mut terrain = vec![view::TerrainMemory::new(); controlled.len()];
@@ -217,7 +221,9 @@ fn run_match(
                     rules: &game.scene.runtime.resources.rules,
                     owner,
                 };
-                let view = if cfg.terrain_delta {
+                let view = if let Some(map) = exploration.as_ref() {
+                    view::observe_map(&checks, ack[seat], ext, cfg.terrain_delta.then(|| &mut terrain[seat]), map)
+                } else if cfg.terrain_delta {
                     view::observe_delta(&checks, ack[seat], ext, &mut terrain[seat])
                 } else {
                     view::observe_with(&checks, ack[seat], ext)
@@ -275,6 +281,8 @@ fn run_match(
                     .or_default() += 1;
                 let start = commands.len();
                 let mut rejected = !batch_shape_valid(&orders, cfg.max_orders_per_step);
+                let mut positions = (receipt_seat == Some(seat) && !orders.is_empty())
+                    .then(|| Vec::with_capacity(orders.len()));
                 for order in orders {
                     if !rejected
                         && view.offers(&order)
@@ -283,9 +291,15 @@ fn run_match(
                             actions::Scope::Target | actions::Scope::TransportTarget
                         ) || view.own.iter().any(|o| o.id == order.arg1)
                             || history[seat].iter().any(|ids| ids.contains(&order.arg1)))
-                        && let Some(command) = checks.validate_with(&order, ext)
                     {
-                        commands.push(CommandEnvelope::new(owner, frame + 1, command));
+                        if let Some(command) = checks.validate_with(&order, ext) {
+                            if let Some(rows) = positions.as_mut() { rows.push(Some(commands.len())); }
+                            commands.push(CommandEnvelope::new(owner, frame + 1, command));
+                        } else if checks.march_request(&order, ext) {
+                            if let Some(rows) = positions.as_mut() { rows.push(None); }
+                        } else {
+                            rejected = true;
+                        }
                     } else {
                         rejected = true;
                     }
@@ -296,8 +310,8 @@ fn run_match(
                         writeln!(output, "REJECT {seat} {seq}")?;
                         output.flush()?;
                     }
-                } else if receipt_seat == Some(seat) && commands.len() > start {
-                    receipt = Some((seat, ack[seat], start..commands.len()));
+                } else if let Some(rows) = positions {
+                    receipt = Some((seat, ack[seat], rows));
                 }
             }
         }
@@ -344,16 +358,15 @@ fn run_match(
         );
         if hash.is_some() {
             let accepted = next.take_admitted_commands();
-            if let Some((seat, seq, range)) = receipt {
+            if let Some((seat, seq, positions)) = receipt {
                 // Report just the ordered admission bits for this seat. Never emit
                 // engine IDs, target state, or other seats' commands in a receipt.
                 let mut available: Vec<_> = accepted
                     .iter()
                     .filter(|cmd| cmd.owner == game.owners[seat])
                     .collect();
-                let bits: String = commands[range]
-                    .iter()
-                    .map(|command| {
+                let bits: String = positions.into_iter().map(|position| {
+                        let Some(command) = position.map(|i| &commands[i]) else { return '0'; };
                         if let Some(index) =
                             available.iter().position(|candidate| *candidate == command)
                         {
@@ -363,8 +376,7 @@ fn run_match(
                             // Other local/generated admissions need not participate in this batch.
                             '0'
                         }
-                    })
-                    .collect();
+                    }).collect();
                 writeln!(output, "RECEIPT {seat} {seq} {bits}")?;
                 output.flush()?;
             }

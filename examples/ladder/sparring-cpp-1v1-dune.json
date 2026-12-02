@@ -1,0 +1,31 @@
+{
+  "rules": "full",
+  "map": "dune",
+  "shortGame": true,
+  "mcvRedeploy": true,
+  "trace": "own",
+  "traceBot": "contestant",
+  "bots": {
+    "contestant": {
+      "kind": "cpp",
+      "path": "../../runtime/cpp-bots/contestant"
+    },
+    "turtle": {
+      "kind": "cpp",
+      "path": "../../runtime/cpp-sparring/turtle"
+    }
+  },
+  "lineup": [
+    { "bot": "contestant" },
+    { "bot": "turtle" }
+  ],
+  "side": 2,
+  "unitCount": 0,
+  "startingCredits": 10000,
+  "superweapons": false,
+  "seed": 498121141,
+  "repeats": 2,
+  "intervalFrames": 16,
+  "botMs": 600,
+  "maxGameMinutes": 35
+}

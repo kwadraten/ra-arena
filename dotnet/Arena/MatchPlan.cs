@@ -85,7 +85,7 @@ internal sealed record MatchLimits(int? MaxGameMinutes, int MaxFrames, int Match
 }
 
 /// Bots lists every seat (p1, p2, ...), including native AI seats ("native-brutal", "native-medium", "native-normal", "native-easy").
-internal sealed record Round(int Id, int Seed, int GameId, string[] Bots, RoundSeat[]? Seats = null)
+internal sealed record Round(int Id, int Seed, int GameId, string[] Bots, RoundSeat[]? Seats = null, int[]? Sides = null)
 {
     public const string NativeBot = "native-brutal";
     public const string NativeEasy = "native-easy";
@@ -336,8 +336,18 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
             }
         }
         int Seed() => cfg.ScenarioSeed ?? rng.Next(1, int.MaxValue);
-        void Add(string[] pairing, int? seed = null) =>
-            rounds.Add(new(rounds.Count + 1, seed ?? Seed(), (int)((root + rounds.Count) % int.MaxValue + 1), pairing));
+        int PickSide(string bot, int seatIndex, int roundIndex) =>
+            declaredSides.TryGetValue(bot, out int[]? declared) && declared is { Length: > 0 }
+                ? declared[(roundIndex + seatIndex) % declared.Length]
+                : cfg.Side;
+        void Add(string[] pairing, int? seed = null)
+        {
+            int idx = rounds.Count;
+            int[]? sides = !cfg.Skirmish && declaredSides.Count > 0
+                ? pairing.Select((bot, seat) => PickSide(bot, seat, idx)).ToArray()
+                : null;
+            rounds.Add(new(idx + 1, seed ?? Seed(), (int)((root + idx) % int.MaxValue + 1), pairing, Sides: sides));
+        }
         if (onlyRound is not null)
         {
             if (!int.TryParse(onlyRound, out int ordinal) || ordinal < 1 || ordinal > rounds.Count)

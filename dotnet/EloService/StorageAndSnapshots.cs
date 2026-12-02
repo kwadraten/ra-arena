@@ -218,7 +218,8 @@ public sealed class EloStorage
                 PeriodMatchCount = state.MatchesSinceSnapshot,
                 TotalMatchCount = state.TotalMatches,
                 Mode = config.Mode,
-                Map = config.Map,
+                Map = config.MapSummary(),
+                Maps = [.. config.ResolveMaps()],
                 Rankings = entries,
             };
 

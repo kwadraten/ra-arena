@@ -81,6 +81,13 @@ pub struct MatchConfig {
     /// Public seat roster and ownership of visible contacts (`player-roster`).
     #[serde(default)]
     pub player_roster: bool,
+    /// Visible rank of the observing seat's own units (0, 1, or 3).
+    #[serde(default)]
+    pub own_veterancy: bool,
+    #[serde(default)]
+    pub map_knowledge: bool,
+    #[serde(default)]
+    pub strategic_movement: bool,
     #[serde(default = "tick_ms")]
     pub tick_ms: u32,
     #[serde(default = "interval_frames")]

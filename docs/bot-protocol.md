@@ -31,6 +31,29 @@ v2 `act` 可附带 `"log":["message","another line"]`（字符串数组，含在
 
 v2 还接受 `r:<tick>:<kind>:<actor>[:<x>:<y>|:<target>]`，其中 actor／target 为本步别名，kind 必须在本方对象 `capabilities` 中，坐标是 0–511 的十进制整数。如 `r:12:guard:u7`、`r:12:move:u7:30:31`、`r:12:move_target:u7:e2`。超武以公开规则 ID 代替 actor，形如 `r:12:superweapon:NukeSpecial:30:31`；目标模式来自 `superweapons` 的 `{type,target}`（`cell` 或 `none`）。引擎检查当前视野、所有权和具体合法性，旧版只能使用枚举 id。
 
+`march` 和 `attack_march` 是可选的远程行军能力，沿用格坐标请求，终点须出现在本步地形样本中。远程行军交给引擎持续执行，允许先从请求格附近挑选可用落点。没有合法落点时，本条可以未入队，其他合法指令照常处理。常规逐步动作适合近身微操和卡住时的调整。
+
+## 二进制地形位图
+
+C++ v2 bot 可在 `ready` 中显式声明 `"observationFormat":"grid-v1"`。支持该扩展的 Arena 可发送 `GRID1 <jsonBytes> <gridBytes>\n`，接着发送指定字节数的 UTF-8 BotView（省略 `terrain`）和二进制格网。两个载荷连续写入，中间和末尾均无分隔符。回复仍是原有 JSON 行。总观测上限与 v2 相同。启用本席 trace、设置 `RA_ARENA_NO_BINARY_GRID=1` 或编码不可用时，Arena 发送完整 JSON 行。声明该扩展的 bot 需要支持该扩展的 Arena，未声明的 bot 沿用原握手和观测。
+
+格网以 4 个小端 `uint16` 开头，依次为原点 `x,y` 和矩形宽、高。空格网的四项均为 0。之后是按行优先排列的 `ceil(width*height/8)` 字节位图，每字节从低位开始。1 表示该格出现在本步 `terrain` 样本，0 表示没有本步样本。位图后只有置位格的地形记录，顺序同位图。每条记录先写一个标志字节，低 4 位为 `kind`，位 4 表示有 `gems`，位 5 表示其布尔值，位 6 和 7 分别表示有 `object` 和 `overlay`。出现的字符串按该顺序用一字节长度和对应 ASCII 字节编码。
+
+位图只编码已通过本席观测筛选的地形。缺样本也可能来自采样上限。SDK 在普通回调中恢复原 `terrain` 数组，在双参数回调中额外提供 `TerrainGrid`。bot 可自行积累历史地形和站位状态。
+
+### 完整二进制观测
+
+C++ v2 bot 可在 `ready` 中选择 `view-v1`、`view-v2` 或 `view-v3` 作为 `observationFormat`。Arena 分别发送 `VIEW1 <bytes>\n`、`VIEW2 <bytes>\n` 或 `VIEW3 <bytes>\n`，随后是指定字节数的二进制 BotView。三种格式沿用位图的视野、大小上限、JSON 回退和回复规则。所有整数均为小端。
+
+- 字符串表以 `uint16` 项数开头，每个字符串是 `uint16` 字节长度加 UTF-8。其他字段以 `uint16` 引用字符串，从 1 开始，0 表示缺省。
+- 正文开头依次是 `tick, frame, maxOrdersPerStep, rallyX, rallyY`（均为 `int32`）。随后是一字节经济状态标志，有经济信息时追加 `credits, powerOutput, powerDrain`（`int32`）。
+- 接下来依次为 `units, buildings, enemies, neutralBuildings, actions, production, superweapons, players` 八个数组。每个数组以 `uint16` 项数开头，65535 表示缺省。
+- 对象的字符串字段依次为 `id, category, type, mode, owner`。接着是 `x, y, health, cargo, occupants, capacity`（`int32`）和 `capabilities` 字符串数组。动作的字符串字段依次为 `id, kind, unit, type, category, target`，然后是 `x, y`（`int32`）。可选整数用 `INT32_MIN` 表示缺省。
+- `VIEW2` 只在 `units` 数组的每行 `capabilities` 后追加一个可选 `int32 veterancy`。SDK 可用 `Options::binary_veterancy` 选择此格式。
+- `VIEW3` 保留 `VIEW2` 布局，在玩家行数组之后、地形位图之前加入 `allies` 和 `exploredTerrain` 数组。盟友行采用 `units` 布局。地形行依次是 `y`、`x`（`int32`）及 `cells` 符号序号。SDK 可用 `Options::binary_map_knowledge` 选择此格式。
+- 生产项依次为字符串 `category, type, state` 和 `int32` 的 `progress, queued`。超武项为字符串 `type, target`。席位项为字符串 `name, country` 和一字节标志（最低三位为 `human, defeated, own`）。
+- 最后是 `uint32` 地形载荷长度和同 `GRID1` 一样的二进制地形。
+
 ## 观测 `BotView`
 
 对象字段为 camelCase，`?` 表示可省略，其他字段（含空数组）均提供。坐标、编号和量化值是 JSON 整数。
@@ -50,7 +73,7 @@ v2 还接受 `r:<tick>:<kind>:<actor>[:<x>:<y>|:<target>]`，其中 actor／targ
 | `maxOrdersPerStep` | 本席本步允许的最大条数 |
 | `superweapons?` | `{type,target}` 数组。VR1 v6 提供，其他后端可省略 |
 
-对象为 `{id,x,y,category?,type?,health?,mode?,capabilities?,cargo?,occupants?,capacity?,owner?}`；`capabilities` 是种类字符串数组，仅本方对象可有。`id`、`category`、`type`、`mode` 为字符串；`health` 是以 5% 为单位量化的百分比，不是原始 HP；`mode: "repair"` 可用于维修 IFV。经 host 协商的可选字段：`cargo?` 为 vehicle/naval（矿车）装载量，`occupants?`/`capacity?` 为建筑驻军现员与容量。公开归属可用时，敌方对象的 `owner` 匹配 `players[].name`，而中立归属不在席位名册中；字段只随本席当前可见对象发送。对象别名不是全局 ID，不能借此追踪失去视野的敌人。`unit` 与 `target` 使用本步别名。动作和生产队列细节见 [C++ Bot 开发手册](bot-api.md)。一个最小观测示例：
+对象为 `{id,x,y,category?,type?,health?,mode?,capabilities?,cargo?,occupants?,capacity?,owner?,veterancy?}`；`capabilities` 是种类字符串数组，仅本方对象可有。`id`、`category`、`type`、`mode` 为字符串；`health` 是以 5% 为单位量化的百分比，不是原始 HP；`mode: "repair"` 可用于维修 IFV。经 host 协商的可选字段：`cargo?` 为 vehicle/naval（矿车）装载量，`occupants?`/`capacity?` 为建筑驻军现员与容量，`veterancy?` 用于本方单位和可识别的盟友单位，取 0、1 或 3。公开归属可用时，敌方对象的 `owner` 匹配 `players[].name`，而中立归属不在席位名册中；字段只随本席当前可见对象发送。对象别名不是全局 ID，不能借此追踪失去视野的敌人。`unit` 与 `target` 使用本步别名。动作和生产队列细节见 [C++ Bot 开发手册](bot-api.md)。一个最小观测示例：
 
 ```json
 {"tick":0,"frame":0,"rally":[93,106],"units":[],"buildings":[],"terrain":[],"enemies":[],"neutralBuildings":[],"production":[],"actions":[{"id":"wait","kind":"wait"}],"maxOrdersPerStep":1}

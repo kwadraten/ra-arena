@@ -17,6 +17,9 @@ Arena（.NET 8）默认调用 `ra-arena-vera`，以一个无头 VERA20K 主机�
 | 别名 | 地图文件 | 默认 1v1 出生点 | 默认集结点 |
 | --- | --- | --- | --- |
 | `ice` | 冰天雪地 `XMP32S8.MAP`（8 席） | 0 `(39,82)`、6 `(146,76)` | `(100,100)` |
+| `hail-mary` | 万福玛利亚 `XHAILMARY.MAP`（2 席） | 0 `(79,109)`、1 `(89,61)` | `(84,85)` |
+| `egypt` | 埃及之旅 `TOUROFEGYPT.MAP`（6 席） | 1 `(41,91)`、4 `(91,41)` | `(66,66)` |
+| `dune` | 沙丘一角 `PCOFDUNE.MAP`（2 席） | 0 `(56,81)`、1 `(82,54)` | `(69,68)` |
 | `b2` | 正式锦标赛地图 B `XTN04T2.MAP`（2 席） | 0 `(89,124)`、1 `(93,58)` | `(88,88)` |
 | `plot` | 每人一小块地无矿柱版 `YiKuaiDi.yrm`（8 席） | 0 `(32,54)`、4 `(68,47)` | `(52,52)` |
 | `plot-ore` | 同图有矿柱版 `YiKuaiDiOre.yrm`（8 席） | 0、4 | `(52,52)` |
@@ -27,4 +30,4 @@ Arena（.NET 8）默认调用 `ra-arena-vera`，以一个无头 VERA20K 主机�
 
 VERA 以 45 帧/游戏秒换算。`maxGameMinutes` 取 1–60，完整模式默认 10 分钟；战术模式未指定分钟时为 4500 帧。显式 `maxFrames`（30–216000）优先于分钟数。`matchSeconds` 是独立的全局墙钟保护（并非游戏秒）；VERA 默认取 30 分钟与游戏时间三倍加 `loadSeconds` 的较大值。锁步不按实时节流；`--timing realtime` 的逾期决策按等待处理。BOT CPU/墙钟预算见[进程协议](bot-protocol.md#计时限制和弃权)。原版速度表见 [CnCNet 指南](cncnet.md#原版计时)。
 
-`manifest.json` 登记有效限制、后端和指纹等；`results.jsonl` 每轮记录状态、各席、帧数、`gameTimeFrames`、`gameTimeSeconds` 及 `botWorkers`（按席的外部 bot 工作进程类型）。无效轮次不计分。`standings.json` 是本次运行的胜/和/负（3/1/0）统计，不等同[综合 Elo](evaluation.md)。超时、预算弃权和正常结束须区分；统计的提交指令次数不等于实际入队或产生效果。完整 VERA 回放可校验，提前终止可能不生成完整回放。
+`manifest.json` 登记有效限制、后端和指纹等；`results.jsonl` 每轮记录状态、各席、帧数、`gameTimeFrames`、`gameTimeSeconds` 及 `botWorkers`（按席的外部 bot 工作进程类型）。无效轮次不计分。`standings.json` 是本次运行的胜/和/负（3/1/0）统计，不等同[统一 Elo](evaluation.md)。超时、预算弃权和正常结束须区分；统计的提交指令次数不等于实际入队或产生效果。完整 VERA 回放可校验，提前终止可能不生成完整回放。

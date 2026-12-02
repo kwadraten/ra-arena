@@ -18,6 +18,7 @@ pub fn start(game: &mut Match, cfg: &MatchConfig) -> Result<ReplayLog> {
     sim.batch_path_searches();
     sim.batch_target_scans();
     sim.present_effect_anims();
+    sim.separate_turn_streams(true);
     sim.sleep_idle_objects_in_match();
     sim.hash_state_every(NonZeroU64::MIN);
     let mut log = ReplayLog::new(ReplayHeader {

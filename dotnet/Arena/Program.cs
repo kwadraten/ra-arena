@@ -156,7 +156,7 @@ internal static class Program
     private static void PrintHelp() => Console.WriteLine("""
         RA Arena (.NET / C++)
           run --out DIR [--engine vera|cncnet] [--mode headless|spectate] [--round N] --config FILE
-                        [--map ice|b2|plot|NAME_OR_FILE] [--timing lockstep|realtime] [--allow-exe-bots]
+                        [--map ice|hail-mary|egypt|dune|b2|plot|plot-ore|NAME_OR_FILE] [--timing lockstep|realtime] [--allow-exe-bots]
                         [--ranked-cpp | --allow-unsandboxed-cpp]
                         [--bot-cpu-ms N] [--bot-cpu-bank SECONDS] [--bot-wall-ms N] [--no-cpu-limit]
                         [--bot-first-wall-ms N] [--bot-hard-wall-ms N] [--max-platform-stalls N]

@@ -37,8 +37,13 @@ internal sealed class BotSession : IDisposable
     private bool _firstDecision = true;
     private bool _late, _unavailable;
     private int _lastObservationBytes = 4096;
+    private bool _binaryGrid;
+    private bool _binaryView;
+    private bool _binaryVeterancy;
+    private bool _binaryMapKnowledge;
 
     public int ProtocolVersion => BotProtocol.Version;
+    internal long ObservationWireBytes { get; private set; }
     internal double StartupMs { get; private set; }
     internal string WorkerKind { get; private set; } = "external";
     internal int PlatformStalls { get; private set; }
@@ -108,8 +113,16 @@ internal sealed class BotSession : IDisposable
             if (msg.Type != "ready" || msg.ProtocolVersion != BotProtocol.Version || msg.Tick is not null ||
                 msg.ActionId.ValueKind != JsonValueKind.Undefined || msg.ActionIds.ValueKind != JsonValueKind.Undefined ||
                 msg.Category is not null || msg.Message is not null || msg.Log.ValueKind != JsonValueKind.Undefined ||
-                msg.Name is not null && !BotMetadata.ValidName(msg.Name) || !BotMetadata.ValidVersion(msg.Version))
+                msg.Name is not null && !BotMetadata.ValidName(msg.Name) || !BotMetadata.ValidVersion(msg.Version) ||
+                msg.ObservationFormat is not null && (!spec.Cpp || msg.ObservationFormat is not ("grid-v1" or "view-v1" or "view-v2" or "view-v3")))
                 throw BotFault.Create("protocol_error");
+            if (Environment.GetEnvironmentVariable("RA_ARENA_NO_BINARY_GRID") != "1")
+            {
+                session._binaryGrid = msg.ObservationFormat == "grid-v1";
+                session._binaryView = msg.ObservationFormat is "view-v1" or "view-v2" or "view-v3";
+                session._binaryVeterancy = msg.ObservationFormat == "view-v2";
+                session._binaryMapKnowledge = msg.ObservationFormat == "view-v3";
+            }
             session.StartupMs = startup.Elapsed.TotalMilliseconds;
             if (spec.Cpp)
                 session._lastCppCpu = session.CpuTime();
@@ -144,9 +157,35 @@ internal sealed class BotSession : IDisposable
         bool accountTimeout = false)
     {
         long started = Stopwatch.GetTimestamp();
+        // Keep the trace's exact JSON observation and existing rerun tooling.
+        byte[]? terrain = (_binaryGrid || _binaryView) && trace is null ? TerrainBitmap.TryEncode(view.Terrain) : null;
+        if (_binaryView && terrain is not null && (view.ExploredTerrain is null || _binaryMapKnowledge))
+        {
+            var wire = BinaryBotView.Encode(view, terrain, _binaryVeterancy, _binaryMapKnowledge);
+            if (wire.Length <= BotProtocol.ObservationBytes + 1)
+                return DecideWireAsync(view, wire, timeoutMs, ct, trace, accountTimeout);
+            terrain = null;
+        }
+        if (!_binaryGrid) terrain = null;
         var buffer = new ArrayBufferWriter<byte>(_lastObservationBytes);
         using (var writer = new Utf8JsonWriter(buffer, new() { Encoder = ObservationJson.Encoder }))
+            JsonSerializer.Serialize(writer, terrain is not null ? view with { Terrain = null! } : view, ObservationJson);
+        if (terrain is not null)
+        {
+            var header = Encoding.ASCII.GetBytes(FormattableString.Invariant($"GRID1 {buffer.WrittenCount} {terrain.Length}\n"));
+            if (header.Length + buffer.WrittenCount + terrain.Length <= BotProtocol.ObservationBytes + 1)
+            {
+                var wire = new ArrayBufferWriter<byte>(header.Length + buffer.WrittenCount + terrain.Length);
+                wire.Write(header);
+                wire.Write(buffer.WrittenSpan);
+                wire.Write(terrain);
+                _lastObservationBytes = buffer.WrittenCount + 256;
+                return DecideWireAsync(view, wire.WrittenMemory, timeoutMs, ct, trace, accountTimeout);
+            }
+            buffer.Clear();
+            using var writer = new Utf8JsonWriter(buffer, new() { Encoder = ObservationJson.Encoder });
             JsonSerializer.Serialize(writer, view, ObservationJson);
+        }
         buffer.GetSpan(1)[0] = (byte)'\n';
         buffer.Advance(1);
         _lastObservationBytes = Math.Min(buffer.WrittenCount + 256, BotProtocol.ObservationBytes);
@@ -162,10 +201,11 @@ internal sealed class BotSession : IDisposable
         bool accountTimeout)
     {
         if (line.Length > BotProtocol.ObservationBytes + 1) throw BotFault.Create("protocol_error");
+        ObservationWireBytes += line.Length;
         if (trace is not null) trace.Observation = line;
         var msg = await ExchangeAsync(line, TimeSpan.FromMilliseconds(timeoutMs), ct, trace: trace, accountTimeout: accountTimeout);
         bool array = msg.ActionIds.ValueKind != JsonValueKind.Undefined;
-        if (msg.Type != "act" || msg.ProtocolVersion is not null || array &&
+        if (msg.Type != "act" || msg.ProtocolVersion is not null || msg.ObservationFormat is not null || array &&
             (msg.ActionId.ValueKind != JsonValueKind.Undefined || msg.ActionIds.ValueKind != JsonValueKind.Array) ||
             msg.Category is not null || msg.Message is not null || msg.Version is not null || msg.Name is not null)
             throw BotFault.Create("protocol_error");
@@ -387,6 +427,7 @@ internal sealed class BotSession : IDisposable
             {
                 if (reply.Tick is not null || reply.ActionId.ValueKind != JsonValueKind.Undefined || reply.ActionIds.ValueKind != JsonValueKind.Undefined ||
                     reply.ProtocolVersion is not null || reply.Name is not null || reply.Version is not null ||
+                    reply.ObservationFormat is not null ||
                     reply.Category is not null && !BotProtocol.IsCategory(reply.Category))
                     throw BotFault.Create("protocol_error");
                 string category = reply.Category ?? "runtime_error";
@@ -432,7 +473,8 @@ internal sealed class BotSession : IDisposable
     };
 
     private sealed record Reply(string? Type, int? Tick, JsonElement ActionId, string? Message, string? Category,
-        int? ProtocolVersion, JsonElement ActionIds, string? Name, string? Version, JsonElement Log);
+        int? ProtocolVersion, JsonElement ActionIds, string? Name, string? Version, JsonElement Log,
+        string? ObservationFormat);
 
     private static async Task DiscardStderrAsync(Stream stream)
     {

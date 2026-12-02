@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
-"""Stage the three organizer-owned C++ sparring bots; run inside the build environment.
+"""Stage the organizer-owned C++ sparring bots inside the build environment.
 
 Usage: python tools/stage-cpp-sparring.py --out NEW_DIR [--compiler cl]
 
-The destination contains Themelios, Stardust, and Iron build artifacts and
-`plot.json` / `plot-ore.json` seven-seat smoke configurations. With
-`--contestant DIR` (a prebuilt artifact), also write `challenge-plot*.json`:
-one contestant, the three hidden sparring seats and three native AIs. This
-never launches a match, awards Elo, or provides build isolation.
+The destination contains Themelios, Stardust, Iron and Turtle. It includes
+1v1 four-sparring-bot round-robin presets on the four official maps
+(ice, hail-mary, egypt, dune) with no built-in AI, Turtle 1v1 presets, and
+legacy eight-seat presets for plot and plot-ore. With `--contestant DIR`
+(a prebuilt artifact), also write `challenge-1v1-*.json` pairing the contestant
+against each of the four C++ sparring bots (no built-in AI).
 """
 from __future__ import annotations
 
@@ -24,28 +25,83 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 SOURCE = ROOT / "sparring" / "cpp"
 NAMES = ("themelios", "stardust", "iron")
+TURTLE = "turtle"
+ALL_SPARRING = (*NAMES, TURTLE)
+MAPS_1V1 = ("ice", "hail-mary", "egypt", "dune")
+CHALLENGE_PAIRS = (
+    ("ice", "themelios"),
+    ("hail-mary", "stardust"),
+    ("egypt", "iron"),
+    ("dune", "turtle"),
+)
 
 
 def configurations(destination: Path, contestant: Path | None = None) -> None:
     """Write configurations in staging so the C++ paths resolve next to them."""
     seats = [*(dict(bot=name) for name in NAMES),
              dict(bot="native-brutal", side=0), dict(bot="native-brutal", side=3),
-             dict(bot="native-medium", side=6), dict(bot="native-easy", side=9)]
+             dict(bot="native-medium", side=6), dict(bot="native-medium", side=8),
+             dict(bot="native-easy", side=9)]
+    all_sparring = [dict(bot=bot, side=side) for bot, side in (
+        ("themelios", 0), ("stardust", 1), ("iron", 5), ("themelios", 6),
+        ("stardust", 2), ("iron", 7), ("themelios", 3), ("stardust", 4),
+    )]
     fields = dict(rules="full", fogOfWar=False, rally=[52, 52],
                   trace="none", bots={name: dict(kind="cpp", path=name) for name in NAMES},
                   lineup=seats, unitCount=0, startingCredits=10000, superweapons=False,
                   shortGame=False, intervalFrames=16, botMs=600, workerMemoryMb=256,
                   maxGameMinutes=35, seed=498121141, repeats=1)
     for name in ("plot", "plot-ore"):
-        path = destination / f"{name}.json"
-        path.write_text(json.dumps(dict(fields, map=name), indent=2) + "\n", encoding="utf-8")
-        if contestant is not None:
-            challenge = dict(fields, map=name, trace="own", traceBot="contestant", repeats=2,
-                             bots={"contestant": dict(kind="cpp", path=str(contestant)),
-                                   **{bot: dict(kind="cpp", path=bot, hidden=True) for bot in NAMES}},
-                             lineup=[dict(bot="contestant"), *seats[:-1]])
-            (destination / f"challenge-{name}.json").write_text(
-                json.dumps(challenge, indent=2) + "\n", encoding="utf-8")
+        presets = {
+            name: dict(fields, map=name),
+            f"all-sparring-{name}": dict(fields, map=name, lineup=all_sparring, waypoints=list(range(8))),
+        }
+        for preset, config in presets.items():
+            (destination / f"{preset}.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
+
+    # Official 1v1 four-sparring-bot round-robin presets (no built-in AI).
+    duel_fields = dict(
+        rules="full", shortGame=True, mcvRedeploy=True, trace="none",
+        bots={name: dict(kind="cpp", path=name) for name in ALL_SPARRING},
+        side=2, unitCount=0, startingCredits=10000, superweapons=False,
+        intervalFrames=16, botMs=600, workerMemoryMb=256,
+        maxGameMinutes=35, seed=498121141, repeats=1,
+    )
+    for map_name in MAPS_1V1:
+        (destination / f"1v1-{map_name}.json").write_text(
+            json.dumps(dict(duel_fields, map=map_name), indent=2) + "\n",
+            encoding="utf-8",
+        )
+
+    if contestant is not None:
+        for map_name, opponent in CHALLENGE_PAIRS:
+            challenge = dict(
+                rules="full", map=map_name, shortGame=True, mcvRedeploy=True,
+                trace="own", traceBot="contestant",
+                bots={
+                    "contestant": dict(kind="cpp", path=str(contestant)),
+                    opponent: dict(kind="cpp", path=opponent, hidden=True),
+                },
+                lineup=[dict(bot="contestant"), dict(bot=opponent)],
+                side=2, unitCount=0, startingCredits=10000, superweapons=False,
+                intervalFrames=16, botMs=600, workerMemoryMb=256,
+                maxGameMinutes=35, seed=498121141, repeats=2,
+            )
+            (destination / f"challenge-1v1-{map_name}.json").write_text(
+                json.dumps(challenge, indent=2) + "\n", encoding="utf-8"
+            )
+
+    for label, map_name, center in (
+        ("urban", "XMP06T2.MAP", [54, 55]),
+        ("b2", "b2", [88, 88]),
+    ):
+        config = dict(
+            fields, map=map_name, rally=center, shortGame=True, maxGameMinutes=15,
+            waypoints=[0, 1], repeats=2, scenarioSeed=498121141,
+            bots={name: dict(kind="cpp", path=name) for name in (TURTLE, "iron")},
+            lineup=[dict(bot=TURTLE, side=2), dict(bot="iron", side=6)],
+        )
+        (destination / f"turtle-vs-iron-{label}.json").write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
 
 
 def compile_dev_zig(zig: Path, src: Path, dst: Path, builder: dict) -> None:
@@ -73,7 +129,7 @@ def compile_dev_zig(zig: Path, src: Path, dst: Path, builder: dict) -> None:
 def main() -> None:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--out", type=Path, required=True, help="new destination (parent must already exist)")
-    ap.add_argument("--contestant", type=Path, help="prebuilt artifact to add to two seven-seat challenge configurations")
+    ap.add_argument("--contestant", type=Path, help="prebuilt artifact to add to two eight-seat challenge configurations")
     toolchain = ap.add_mutually_exclusive_group()
     toolchain.add_argument("--compiler", help="trusted compiler path forwarded to build-cpp-bot.py")
     toolchain.add_argument("--dev-zig", type=Path, help="trusted portable zig.exe; unranked Windows sparring smoke only")
@@ -95,7 +151,7 @@ def main() -> None:
         work = Path(work)
         compiled = work / "compiled"
         compiled.mkdir()
-        for name in NAMES:
+        for name in (*NAMES, TURTLE):
             src = work / "src" / name
             shutil.copytree(SOURCE / name, src, symlinks=True)
             for header in shared:

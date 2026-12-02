@@ -60,15 +60,50 @@ public sealed class ArenaRunner
 
     public List<(string Name, string Dir)> SelectLineup(EloState state, List<(string Name, string Dir)> available)
     {
-        int targetSeats = _config.Mode.Equals("1v1", StringComparison.OrdinalIgnoreCase)
-            ? 2
-            : Math.Max(2, _config.SeatsPerMatch);
-
         if (available.Count < 2)
             throw new InvalidOperationException(
                 $"At least 2 staged C++ bots are required in '{_config.BotsDir}'. " +
                 "Each must carry bot.json, a schemaVersion 1 win-x64 build.json, and a matching native bot.exe.");
 
+        if (_config.Mode.Equals("1v1", StringComparison.OrdinalIgnoreCase))
+        {
+            // Round-robin 1v1 selection: pick the unordered pair with the fewest
+            // head-to-head matches, breaking ties by fewest combined total matches,
+            // then randomly.
+            int bestPairCount = int.MaxValue;
+            int bestCombinedMatches = int.MaxValue;
+            int bestTie = int.MaxValue;
+            (string Name, string Dir) bestA = available[0];
+            (string Name, string Dir) bestB = available[1];
+
+            for (int i = 0; i < available.Count; i++)
+            {
+                int matchesI = state.Bots.TryGetValue(available[i].Name, out var ri) ? ri.Matches : 0;
+                for (int j = i + 1; j < available.Count; j++)
+                {
+                    int matchesJ = state.Bots.TryGetValue(available[j].Name, out var rj) ? rj.Matches : 0;
+                    string key = EloState.PairKey(available[i].Name, available[j].Name);
+                    int pairCount = state.PairCounts.TryGetValue(key, out int pc) ? pc : 0;
+                    int combined = matchesI + matchesJ;
+                    int tie = _rng.Next();
+
+                    if (pairCount < bestPairCount ||
+                        (pairCount == bestPairCount && combined < bestCombinedMatches) ||
+                        (pairCount == bestPairCount && combined == bestCombinedMatches && tie < bestTie))
+                    {
+                        bestPairCount = pairCount;
+                        bestCombinedMatches = combined;
+                        bestTie = tie;
+                        bestA = available[i];
+                        bestB = available[j];
+                    }
+                }
+            }
+
+            return _rng.Next(2) == 0 ? [bestA, bestB] : [bestB, bestA];
+        }
+
+        int targetSeats = Math.Max(2, _config.SeatsPerMatch);
         int count = Math.Min(targetSeats, available.Count);
         // Prioritize bots with fewest matches, breaking ties randomly so everyone rotates fairly.
         var ordered = available
@@ -91,6 +126,20 @@ public sealed class ArenaRunner
         return ordered;
     }
 
+    public (string Map, bool Superweapons, int UnitCount, int StartingCredits) SampleMatchSettings()
+    {
+        var maps = _config.ResolveMaps();
+        var swPool = _config.ResolveSuperweaponsPool();
+        var unitPool = _config.ResolveUnitCountPool();
+        var creditPool = _config.ResolveStartingCreditsPool();
+
+        string map = maps[_rng.Next(maps.Count)];
+        bool superweapons = swPool[_rng.Next(swPool.Count)];
+        int unitCount = unitPool[_rng.Next(unitPool.Count)];
+        int startingCredits = creditPool[_rng.Next(creditPool.Count)];
+        return (map, superweapons, unitCount, startingCredits);
+    }
+
     public async Task<MatchRecord> RunMatchAsync(
         EloState state,
         EloStorage storage,
@@ -98,6 +147,7 @@ public sealed class ArenaRunner
     {
         var available = DiscoverBots();
         var lineup = SelectLineup(state, available);
+        var (selectedMap, superweapons, unitCount, startingCredits) = SampleMatchSettings();
 
         string matchId = $"{DateTimeOffset.UtcNow:yyyyMMddTHHmmss}-{Guid.NewGuid().ToString("N")[..6]}";
         string tmpDir = Path.Combine(storage.DataDir, "tmp", matchId);
@@ -115,13 +165,15 @@ public sealed class ArenaRunner
             var matchCfg = new Dictionary<string, object?>
             {
                 ["rules"] = _config.Rules,
-                ["map"] = _config.Map,
+                ["map"] = selectedMap,
                 ["bots"] = botsMap,
                 ["lineup"] = lineup.Select(seat => new { bot = seat.Name }).ToArray(),
                 ["side"] = 2,
-                ["unitCount"] = 0,
-                ["startingCredits"] = _config.StartingCredits,
-                ["superweapons"] = false,
+                ["shortGame"] = _config.ShortGame,
+                ["mcvRedeploy"] = _config.McvRedeploy,
+                ["unitCount"] = unitCount,
+                ["startingCredits"] = startingCredits,
+                ["superweapons"] = superweapons,
                 ["seed"] = seed,
                 ["scenarioSeed"] = seed,
                 ["repeats"] = 1,
@@ -218,8 +270,14 @@ public sealed class ArenaRunner
                 MatchId = matchId,
                 Timestamp = DateTimeOffset.UtcNow,
                 Mode = _config.Mode,
-                Map = _config.Map,
+                Map = selectedMap,
                 Seed = seed,
+                ShortGame = _config.ShortGame,
+                McvRedeploy = _config.McvRedeploy,
+                BuildOffAlly = _config.BuildOffAlly,
+                Superweapons = superweapons,
+                UnitCount = unitCount,
+                StartingCredits = startingCredits,
                 Status = status,
                 Ranked = ranked,
                 Reason = reason,
@@ -235,6 +293,12 @@ public sealed class ArenaRunner
                 ReplayPath = replayRel,
                 ReplayBytes = replayBytes,
             };
+
+            if (ranked && !string.Equals(status, "invalid", StringComparison.OrdinalIgnoreCase) && participants.Count == 2)
+            {
+                string pairKey = EloState.PairKey(participants[0], participants[1]);
+                state.PairCounts[pairKey] = (state.PairCounts.TryGetValue(pairKey, out int pc) ? pc : 0) + 1;
+            }
 
             state.TotalMatches++;
             state.MatchesSinceSnapshot++;

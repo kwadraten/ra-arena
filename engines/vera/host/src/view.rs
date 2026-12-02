@@ -16,7 +16,7 @@ use vera20k_core::sim::{
 
 use crate::{
     actions::{Checks, Extensions, Kind, LANES, Order, Scope, factory, is_building, lane_name},
-    contacts::{category, health5, in_world, visible_contact},
+    contacts::{category, health5, in_world, relation, visible_contact},
     launch::Cell,
     policy::{Relation, Role, in_wire_bounds},
 };
@@ -36,9 +36,10 @@ enum Budget {
     Transport,
     Place,
     ForceCell,
+    Ally,
 }
 
-const CAPS: [usize; 9] = [1024, 4096, 512, 1024, 1800, 384, 64, 128, 256];
+const CAPS: [usize; 10] = [1024, 4096, 512, 1024, 1800, 384, 64, 128, 256, 1024];
 
 struct Writer {
     bytes: String,
@@ -160,6 +161,8 @@ struct Projection<'a> {
     harvest_cargo: bool,
     map_objects: bool,
     player_roster: bool,
+    own_veterancy: bool,
+    map_knowledge: bool,
 }
 
 /// Visible map furniture on an already visibility-checked cell, as the stock
@@ -326,25 +329,49 @@ impl<'a> Projection<'a> {
                 // Own-harvester bale count, the same information the stock
                 // client shows as cargo pips: a manual cash-out decision must
                 // not guess whether the hull holds anything at all. Emitted
-                // only when the controller negotiated `harvestCargo`.
-                let cargo_val = if self.harvest_cargo {
+                // only when the controller negotiated `harvestCargo` and
+                // the object is a vehicle. A deployed Slave Miner retains
+                // its miner state, but the wire classifies it as a building.
+                let cargo_val = if self.harvest_cargo && matches!(category, "vehicle" | "naval") {
                     e.miner.as_ref().map(|m| m.cargo().len() as i32)
                 } else {
                     None
                 };
                 let cargo = cargo_val.map_or(String::new(), |n| format!("\tcargo\t{n}"));
-                // Own garrisonable building: current occupants and capacity.
-                let garrison_val = (self.map_objects && ty.can_be_occupied && category == "building")
-                    .then(|| (e.passenger_role().occupants().count() as i32, ty.max_number_occupants as i32));
+                // The public capacity also identifies eligible garrison
+                // destinations. Newly placed or selling buildings cannot
+                // admit occupants while their construction mission runs.
+                let garrison_val = (self.map_objects
+                    && ty.can_be_occupied
+                    && category == "building"
+                    && !e.building_up()
+                    && !e.building_down()
+                    && !e.is_warped_out())
+                .then(|| {
+                    (
+                        e.passenger_role().occupants().count() as i32,
+                        ty.max_number_occupants as i32,
+                    )
+                });
                 let garrison = garrison_val.map_or(String::new(), |(occ, cap)| {
                     format!("\tgarrison\t{occ}\t{cap}")
                 });
+                let veterancy = if self.own_veterancy && category != "building" {
+                    use vera20k_core::sim::combat::veterancy::VeterancyRank;
+                    match e.veterancy.rank_kind() {
+                        VeterancyRank::Rookie => "\tveterancy\t0",
+                        VeterancyRank::Veteran => "\tveterancy\t1",
+                        VeterancyRank::Elite => "\tveterancy\t3",
+                    }
+                } else {
+                    ""
+                };
                 let ok = if orderable {
-                    self.writer.append(&[Budget::Own], format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}\nu\t{id}\t{x}\t{y}\n"))
+                    self.writer.append(&[Budget::Own], format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}{veterancy}\nu\t{id}\t{x}\t{y}\n"))
                 } else {
                     self.writer.append(
                         &[Budget::Own],
-                        format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}\n"),
+                        format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}{veterancy}\n"),
                     )
                 };
                 if ok {
@@ -355,6 +382,27 @@ impl<'a> Projection<'a> {
                         category,
                         orderable,
                     });
+                }
+            } else if self.map_knowledge && relation(checks.sim, checks.owner, e.owner()) == Relation::Ally {
+                // Team telemetry shares ally state without revealing terrain or other contacts.
+                if !self.writer.full(Budget::Ally) && in_world(e) && !ty.invisible && !ty.invisible_in_game &&
+                    checks.playfield(x.into(), y.into()) {
+                    let category = category(e, ty);
+                    let health = health5(hp, max);
+                    let owner = house_token(checks.sim.resolve(e.owner()));
+                    use vera20k_core::sim::combat::veterancy::VeterancyRank;
+                    let rank = match e.veterancy.rank_kind() {
+                        VeterancyRank::Rookie => 0, VeterancyRank::Veteran => 1, VeterancyRank::Elite => 3,
+                    };
+                    let mode = if checks.repair_mode(e, ty) { "repair" } else { "-" };
+                    let cargo = e.miner.as_ref().map_or(-1, |m| m.cargo().len() as i32);
+                    let (occupants, capacity) = if ty.can_be_occupied && category == "building" {
+                        (e.passenger_role().occupants().count() as i32, ty.max_number_occupants as i32)
+                    } else { (-1, -1) };
+                    self.writer.append(
+                        &[Budget::Ally],
+                        format_args!("L\t{id}\t{x}\t{y}\t{category}\t{code}\t{health}\t{owner}\t{rank}\t{mode}\t{cargo}\t{occupants}\t{capacity}\n"),
+                    );
                 }
             } else if !self.writer.full(Budget::Contact)
                 && let Some((category, relation)) =
@@ -755,7 +803,7 @@ pub fn observe<'a>(checks: &'a Checks<'a>, ack: u64) -> View<'a> {
 }
 
 pub fn observe_with<'a>(checks: &'a Checks<'a>, ack: u64, ext: Extensions) -> View<'a> {
-    project(checks, ack, ext, None)
+    project(checks, ack, ext, None, None)
 }
 
 /// Like [`observe_with`], but terrain is a diff against `memory`: `t` rows
@@ -769,7 +817,52 @@ pub fn observe_delta<'a>(
     ext: Extensions,
     memory: &mut TerrainMemory,
 ) -> View<'a> {
-    project(checks, ack, ext, Some(memory))
+    project(checks, ack, ext, Some(memory), None)
+}
+
+pub struct ExplorationMap(Vec<(u16, u16, u8)>);
+
+impl ExplorationMap {
+    pub fn capture(sim: &vera20k_core::sim::world::Simulation) -> Self {
+        let mut cells = sim.resolved_terrain().into_iter().flat_map(|grid| grid.iter())
+            .filter(|c| c.base_land_type <= 11 && in_wire_bounds(c.rx.into(), c.ry.into()) &&
+                sim.playfield_bounds().is_some_and(|bounds|
+                    bounds.contains_geometry_packed(c.rx.into(), c.ry.into())))
+            .map(|c| (c.ry, c.rx, c.base_land_type)).collect::<Vec<_>>();
+        cells.sort_unstable();
+        Self(cells)
+    }
+
+    fn write(&self, writer: &mut Writer, checks: &Checks, live_seat: bool) -> bool {
+        if !writer.append(&[], format_args!("M\n")) { return false; }
+        if !live_seat { return true; }
+        for row in self.0.chunk_by(|a, b| a.0 == b.0) {
+            let mut known = row.iter().filter(|&&(y, x, _)| checks.sim.fog().is_cell_revealed(checks.owner, x, y));
+            let Some(&(y, start, land)) = known.next() else { continue; };
+            let symbol = |x, kind| {
+                let table = if crate::contacts::visible_ground(checks.sim, checks.owner, x, y) {
+                    b"ghijklmnopqr"
+                } else {
+                    b"0123456789ab"
+                };
+                char::from(table[kind as usize])
+            };
+            let mut cells = String::from(symbol(start, land));
+            for &(_, x, land) in known {
+                cells.extend(std::iter::repeat_n('f', x as usize - start as usize - cells.len()));
+                cells.push(symbol(x, land));
+            }
+            if !writer.append(&[], format_args!("m\t{y}\t{start}\t{cells}\n")) { return false; }
+        }
+        true
+    }
+}
+
+pub fn observe_map<'a>(
+    checks: &'a Checks<'a>, ack: u64, ext: Extensions,
+    memory: Option<&mut TerrainMemory>, map: &ExplorationMap,
+) -> View<'a> {
+    project(checks, ack, ext, memory, Some(map))
 }
 
 fn project<'a>(
@@ -777,8 +870,10 @@ fn project<'a>(
     ack: u64,
     ext: Extensions,
     memory: Option<&mut TerrainMemory>,
+    map: Option<&ExplorationMap>,
 ) -> View<'a> {
     let (sim, rules) = (checks.sim, checks.rules);
+    let live_seat = sim.houses().get(&checks.owner).is_some_and(|h| !h.is_defeated() && !h.has_lost());
     let owner = sim.resolve(checks.owner);
     let credits = production::credits_for_owner(sim, owner);
     let (output, drain) = production::power_balance_for_owner(sim, rules, owner);
@@ -801,7 +896,9 @@ fn project<'a>(
         gem_terrain: ext.terrain_gems,
         harvest_cargo: ext.harvest_cargo,
         map_objects: ext.map_objects,
-        player_roster: ext.player_roster,
+        player_roster: ext.player_roster || map.is_some(),
+        own_veterancy: ext.own_veterancy,
+        map_knowledge: map.is_some() && live_seat,
     };
     p.writer
         .append(&[], format_args!("p\t{credits}\t{output}\t{drain}\n"));
@@ -836,6 +933,7 @@ fn project<'a>(
         Some(memory) => write_terrain_delta(&mut p.writer, memory, cells),
         None => write_terrain(&mut p.writer, cells),
     };
+    if let Some(map) = map { p.view.overflow |= !map.write(&mut p.writer, checks, live_seat); }
     p.view.tsv = p.writer.bytes;
     p.view
 }
@@ -904,6 +1002,9 @@ mod tests {
             harvest_cargo: false,
             map_objects: true,
             player_roster: false,
+            own_veterancy: false,
+            map_knowledge: false,
+            strategic_movement: false,
         };
         let view = observe_with(&checks, 0, ext);
         let mut orders: Vec<_> = Kind::PARAMETERIZED

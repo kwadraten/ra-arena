@@ -93,6 +93,8 @@ macro_rules! action_kinds {
 action_kinds! {
     Move: "move" => Cell,
     AttackMove: "attack_move" => Cell,
+    March: "march" => Cell,
+    AttackMarch: "attack_march" => Cell,
     Harvest: "harvest" => Cell,
     ForceCell: "force_attack" => ForceCell,
     Attack: "attack" => Target,
@@ -141,6 +143,8 @@ impl Kind {
         Self::GuardTarget,
         Self::Move,
         Self::AttackMove,
+        Self::March,
+        Self::AttackMarch,
         Self::MoveTarget,
         Self::AttackMoveTarget,
         Self::SetRally,
@@ -152,6 +156,10 @@ impl Kind {
         Self::PowerToggle,
         Self::SetArchive,
     ];
+
+    pub fn march(self) -> bool {
+        matches!(self, Self::March | Self::AttackMarch)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -240,6 +248,9 @@ pub struct Extensions {
     /// garrison capacity on buildings that can be occupied.
     pub map_objects: bool,
     pub player_roster: bool,
+    pub own_veterancy: bool,
+    pub map_knowledge: bool,
+    pub strategic_movement: bool,
 }
 
 fn near(e: &GameEntity, (x, y): Cell) -> bool {
@@ -476,12 +487,12 @@ impl<'a> Checks<'a> {
 
     fn actor_supports(&self, id: u64, e: &GameEntity, ty: &ObjectType, kind: Kind) -> bool {
         match kind {
-            Kind::Stop | Kind::Move | Kind::MoveTarget | Kind::Enter | Kind::Recycle => true,
+            Kind::Stop | Kind::Move | Kind::March | Kind::MoveTarget | Kind::Enter | Kind::Recycle => true,
             Kind::Scatter => e.seldom.tether.partner().is_none(),
             Kind::Guard | Kind::GuardCell | Kind::GuardTarget => {
                 e.category() != EntityCategory::Aircraft
             }
-            Kind::AttackMove | Kind::AttackMoveTarget => self.can_attack_move(id),
+            Kind::AttackMove | Kind::AttackMarch | Kind::AttackMoveTarget => self.can_attack_move(id),
             Kind::Garrison => ty.occupier && !ty.engineer && !ty.agent,
             Kind::PlantC4 => ty.c4 && !e.is_deployed(),
             _ => false,
@@ -500,7 +511,7 @@ impl<'a> Checks<'a> {
             Kind::PARAMETERIZED
                 .iter()
                 .copied()
-                .filter(|&kind| self.actor_supports(id, e, ty, kind))
+                .filter(|&kind| (!kind.march() || ext.strategic_movement) && self.actor_supports(id, e, ty, kind))
                 .collect()
         } else {
             [
@@ -1137,6 +1148,27 @@ impl<'a> Checks<'a> {
                     target: Some(TargetKind::Cell(x, y)),
                 })
             }
+            Kind::March | Kind::AttackMarch if self.march_request(order, ext) => {
+                let goal = order.cell()?;
+                let attack = order.kind == Kind::AttackMarch;
+                let kind = if attack { Kind::AttackMove } else { Kind::Move };
+                // Use the literal click for unseen destinations. Probing for
+                // an adjacent passable cell here would disclose hidden terrain.
+                let target = if ext.map_knowledge && !self.visible_cell(goal) {
+                    goal
+                } else {
+                    self.march_destination(id, e, ty, kind, goal)?
+                };
+                Some(if attack {
+                    Command::AttackMove {
+                        entity_id: id,
+                        target: None,
+                        destination: Some(TargetKind::Cell(target.0, target.1)),
+                    }
+                } else {
+                    Command::Move { entity_id: id, target_rx: target.0, target_ry: target.1 }
+                })
+            }
             Kind::Move | Kind::AttackMove | Kind::Harvest | Kind::ForceCell => {
                 let cell @ (x, y) = order.cell()?;
                 self.cell_command(order.kind, id, e, ty, cell)
@@ -1186,6 +1218,35 @@ impl<'a> Checks<'a> {
             }
             _ => None,
         }
+    }
+
+    pub fn march_request(&self, order: &Order, ext: Extensions) -> bool {
+        ext.strategic_movement && order.kind.march() && self.capability(order.subject, order.kind)
+            && order.cell().is_some_and(|cell| self.visible_cell(cell) ||
+                (ext.map_knowledge && self.sim.playfield_bounds().is_some_and(|bounds|
+                    bounds.contains_geometry_packed(cell.0.into(), cell.1.into()))))
+    }
+
+    fn march_destination(&self, id: u64, e: &GameEntity, ty: &ObjectType, kind: Kind, goal: Cell) -> Option<Cell> {
+        if self.cell_command(kind, id, e, ty, goal) {
+            return Some(goal);
+        }
+        // A sampled beach, bridge or occupied cell can reject the native
+        // click for this locomotor. Look for a nearby visible landing cell.
+        for radius in 1i16..=2 {
+            for dy in -radius..=radius {
+                for dx in -radius..=radius {
+                    if dx.abs().max(dy.abs()) != radius { continue; }
+                    let Some(cell) = goal.0.checked_add_signed(dx).zip(goal.1.checked_add_signed(dy)) else { continue; };
+                    if policy::in_wire_bounds(cell.0.into(), cell.1.into())
+                        && self.cell_command(kind, id, e, ty, cell)
+                    {
+                        return Some(cell);
+                    }
+                }
+            }
+        }
+        None
     }
 
     fn cell_command(

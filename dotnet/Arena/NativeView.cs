@@ -8,7 +8,7 @@ internal enum Phase { NotReady, Playing, Win, Loss, Draw }
 
 internal sealed record NativeUnit(int Id, int X, int Y, string? Category = null,
                                   string? Code = null, int? Hp = null, int? MaxHp = null, string? Mode = null,
-                                  int? Cargo = null, int? Occupants = null, int? Capacity = null);
+                                  int? Cargo = null, int? Occupants = null, int? Capacity = null, int? Veterancy = null);
 internal sealed record Economy(int Credits, int PowerOutput, int PowerDrain);
 internal sealed record SkirmishProof(int Opponents, int Hard);
 /// `Object` is the first live terrain object's type (trees), `Overlay` a
@@ -16,7 +16,8 @@ internal sealed record SkirmishProof(int Opponents, int Hard);
 internal sealed record TerrainCell(int X, int Y, int Kind, bool? Gems = null, string? Object = null, string? Overlay = null);
 internal sealed record Production(string Category, string Type, int Progress, string State, int Queued);
 internal sealed record NativeEnemy(int Id, int X, int Y, string Category, string Type, int Health,
-                                   int? Capacity = null, string? Owner = null);
+                                   int? Capacity = null, string? Owner = null, int? Veterancy = null,
+                                   string? Mode = null, int? Cargo = null, int? Occupants = null);
 /// One seat on the scoreboard every human player sees: unique house name,
 /// country, human/AI driver, defeat state, and the observing seat itself.
 internal sealed record NativePlayer(string Name, string? Country, bool Human, bool Defeated, bool Own);
@@ -25,14 +26,16 @@ internal sealed record NativeOrder(string Kind, int Subject, int Arg1, int Arg2,
                                   string? Type = null, string? Category = null);
 internal sealed record BotUnit(string Id, int X, int Y, string? Category,
                                 string? Type, int? Health, string? Mode = null, string[]? Capabilities = null,
-                                int? Cargo = null, int? Occupants = null, int? Capacity = null, string? Owner = null);
+                                int? Cargo = null, int? Occupants = null, int? Capacity = null, string? Owner = null,
+                                int? Veterancy = null);
+internal sealed record ExploredRow(int Y, int X, string Cells);
 internal sealed record BotAction(string Id, string Kind, string? Unit = null, int? X = null, int? Y = null,
                                  string? Type = null, string? Category = null, string? Target = null);
 internal sealed record BotView(int Tick, int Frame, int[] Rally, BotUnit[] Units, Economy? Economy,
                                BotUnit[] Buildings, TerrainCell[] Terrain, BotUnit[] Enemies,
                                 BotAction[] Actions, Production[] Production, BotUnit[] NeutralBuildings,
                                 int MaxOrdersPerStep = 1, BotSuperWeapon[]? Superweapons = null,
-                                BotPlayer[]? Players = null);
+                                BotPlayer[]? Players = null, BotUnit[]? Allies = null, ExploredRow[]? ExploredTerrain = null);
 
 /// A controller's copy of one seat's visible terrain for VERA `terrainDelta`
 /// views: `t` rows add or change a cell, `r` rows remove one. The parser
@@ -66,11 +69,11 @@ internal sealed class TerrainMirror
 internal sealed class EnemyAliases
 {
     private readonly Dictionary<int, string> _live = new();
-    private int _next, _nextNeutral;
+    private int _next, _nextNeutral, _nextAlly;
 
-    internal void Refresh(NativeEnemy[] enemies, NativeEnemy[] neutral)
+    internal void Refresh(NativeEnemy[] enemies, NativeEnemy[] neutral, NativeEnemy[]? allies = null)
     {
-        var visibleIds = enemies.Concat(neutral).Select(e => e.Id).ToHashSet();
+        var visibleIds = enemies.Concat(neutral).Concat(allies ?? []).Select(e => e.Id).ToHashSet();
         foreach (int id in _live.Keys.Where(id => !visibleIds.Contains(id)).ToArray())
             _live.Remove(id);
         foreach (var enemy in enemies)
@@ -83,6 +86,11 @@ internal sealed class EnemyAliases
             if (!_live.TryGetValue(building.Id, out string? id) || id[0] != 'n')
                 _live[building.Id] = $"n{++_nextNeutral}";
         }
+        foreach (var ally in allies ?? [])
+        {
+            if (!_live.TryGetValue(ally.Id, out string? id) || id[0] != 'l')
+                _live[ally.Id] = $"l{++_nextAlly}";
+        }
     }
 
     public string this[int id] => _live[id];
@@ -93,7 +101,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                                   NativeOrder[] Orders, NativeEnemy[] Enemies,
                                    Production[] Production, int SdkVersion, NativeEnemy[] NeutralBuildings,
                                     SkirmishProof? Skirmish, Dictionary<int, string[]>? Capabilities = null,
-                                    BotSuperWeapon[]? Superweapons = null, NativePlayer[]? Players = null)
+                                    BotSuperWeapon[]? Superweapons = null, NativePlayer[]? Players = null,
+                                    NativeEnemy[]? Allies = null, ExploredRow[]? ExploredTerrain = null)
 {
     internal const int FileCap = 500_000;
 
@@ -171,6 +180,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         var controllable = new Dictionary<int, NativeUnit>();
         var detailed = new Dictionary<int, NativeUnit>();
         var land = new Dictionary<(int, int), TerrainCell>();
+        var allies = new Dictionary<int, NativeEnemy>();
+        SortedDictionary<int, ExploredRow>? explored = null;
         var enemy = new Dictionary<int, NativeEnemy>();
         var neutral = new Dictionary<int, NativeEnemy>();
         var players = new List<NativePlayer>();
@@ -201,7 +212,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     // repair-mode IFV; "cargo" + count is the visible bale
                     // load of an own harvester (both engines emit it).
                     string? mode = null;
-                    int? cargo = null, occupants = null, capacity = null;
+                    int? cargo = null, occupants = null, capacity = null, veterancy = null;
                     for (int i = 0; i < tail.Length; i++)
                     {
                         if (tail[i] == "repair" && mode is null && category == "vehicle" && code == "FV")
@@ -220,12 +231,17 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                             cargo = load;
                             i++;
                         }
+                        else if (tail[i] == "veterancy" && vera && veterancy is null && category != "building" &&
+                                 i + 1 < tail.Length && tail[i + 1] is "0" or "1" or "3")
+                        {
+                            veterancy = tail[++i][0] - '0';
+                        }
                         else throw new InvalidDataException("Unknown friendly object trailing field");
                     }
                     if (!ObjectCategory(category) || !TypeToken(code))
                         throw new InvalidDataException("Unknown friendly object category or type");
                     var unit = new NativeUnit(Natural(id), Natural(x, 511), Natural(y, 511),
-                        category, code, Natural(hp), Natural(maxHp), mode, cargo, occupants, capacity);
+                        category, code, Natural(hp), Natural(maxHp), mode, cargo, occupants, capacity, veterancy);
                     if (unit.Hp <= 0 || unit.MaxHp <= 0 || strict && unit.Id == 0 || !detailed.TryAdd(unit.Id, unit))
                         throw new InvalidDataException("Invalid or duplicate friendly object");
                     break;
@@ -270,6 +286,32 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                         (state == "ready" && pct != 100) || (state == "queued" && (pct != 0 || count == 0)))
                         throw new InvalidDataException("Invalid queue state or duplicate production record");
                     production.Add(new(category, code, pct, state, count));
+                    break;
+                }
+                case ["L", var id, var x, var y, var category, var code, var hp, var owner, var rank,
+                      var mode, var cargo, var occupants, var capacity] when vera:
+                {
+                    int? OptionalCount(string raw) => raw == "-1" ? null : Natural(raw, 8192);
+                    var ally = new NativeEnemy(Natural(id), Natural(x, 511), Natural(y, 511), category, code,
+                        Natural(hp, 100), OptionalCount(capacity), owner, category == "building" ? null : Natural(rank, 3),
+                        mode == "-" ? null : mode, OptionalCount(cargo), OptionalCount(occupants));
+                    if (ally.Id == 0 || ally.Health % 5 != 0 || !ObjectCategory(category) || !TypeToken(code) ||
+                        !HouseName(owner) || rank is not ("0" or "1" or "3") || mode is not ("-" or "repair") ||
+                        ally.Occupants > ally.Capacity || (ally.Occupants is null) != (ally.Capacity is null) ||
+                        !allies.TryAdd(ally.Id, ally))
+                        throw new InvalidDataException("Invalid allied contact");
+                    break;
+                }
+                case ["M"] when vera && explored is null:
+                    explored = new();
+                    break;
+                case ["m", var y, var x, var cells] when vera && explored is not null:
+                {
+                    var mapRow = new ExploredRow(Natural(y, 511), Natural(x, 511), cells);
+                    if (cells.Length == 0 || cells.Length > 512 - mapRow.X ||
+                        cells.Any(ch => ch is not (>= '0' and <= '9' or 'a' or 'b' or 'f' or >= 'g' and <= 'r')) ||
+                        !explored.TryAdd(mapRow.Y, mapRow))
+                        throw new InvalidDataException("Invalid explored map row");
                     break;
                 }
                 case ["e" or "n", var id, var x, var y, var category, var code, var health, .. var more]:
@@ -342,7 +384,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         // Terminal views carry no rows, so the mirror only stands in for playing views.
         if (mirror is not null && phase == Phase.Playing) land = mirror.Cells();
         if (controllable.Count > 1024 || detailed.Count > 1024 || orders.Count > 4096 || land.Count > 4096
-            || enemy.Count + neutral.Count > 512 || production.Count > 1024)
+            || enemy.Count + neutral.Count > 512 || allies.Count > 1024 || production.Count > 1024)
             throw new InvalidDataException("Native observation exceeds bounds");
         if (vera && (orders.Count > 1800 || orders.Count(o => IsObjectAction(o.Kind)) > 384 ||
                      orders.Count(o => o.Kind is "board" or "repair_vehicle") > 64 ||
@@ -374,7 +416,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             detailed.TryAdd(unit.Id, unit);
         }
         if (enemy.Keys.Any(id => detailed.ContainsKey(id) || neutral.ContainsKey(id)) ||
-            neutral.Keys.Any(detailed.ContainsKey))
+            neutral.Keys.Any(detailed.ContainsKey) ||
+            allies.Keys.Any(id => detailed.ContainsKey(id) || enemy.ContainsKey(id) || neutral.ContainsKey(id)))
             throw new InvalidDataException("Conflicting object ownership in exported view");
         // The trusted DLL applies object-level visibility (including cloak and
         // disguise). Check its cell also occurs in the visible terrain projection.
@@ -436,16 +479,19 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             if (players.Count(p => p.Own) != 1)
                 throw new InvalidDataException("Player roster must mark exactly one own seat");
             var rivals = players.Where(p => !p.Own).Select(p => p.Name).ToHashSet(StringComparer.Ordinal);
-            if (enemy.Values.Any(e => e.Owner is null || !rivals.Contains(e.Owner)) ||
+            if (enemy.Values.Concat(allies.Values).Any(e => e.Owner is null || !rivals.Contains(e.Owner)) ||
                 neutral.Values.Any(e => e.Owner is null || players.Any(p => p.Name == e.Owner)))
                 throw new InvalidDataException("Contact attribution does not match player roster");
         }
-        else if (enemy.Values.Concat(neutral.Values).Any(e => e.Owner is not null))
+        else if (enemy.Values.Concat(neutral.Values).Concat(allies.Values).Any(e => e.Owner is not null))
             throw new InvalidDataException("Contact attribution requires a player roster");
+        if (allies.Count != 0 && explored is null)
+            throw new InvalidDataException("Allied contacts require the map knowledge extension");
         return new(Natural(frameRaw), phase, Natural(ackRaw), detailed.Values.ToArray(), economy,
                      land.Values.ToArray(), orders.ToArray(), proved, production.ToArray(), sdk, provedNeutral, skirmish,
                      capabilities, sdk == 6 ? superweapons.Values.ToArray() : null,
-                     players.Count > 0 ? players.ToArray() : null);
+                     players.Count > 0 ? players.ToArray() : null,
+                     explored is null ? null : allies.Values.ToArray(), explored?.Values.ToArray());
     }
 
     private static string[] Fields(string row) => row.TrimEnd('\r').Split('\t');
@@ -486,7 +532,10 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         return ParameterShape(kind) switch
         {
             "self" when f.Length == 4 => new(token, kind, actor),
-            "cell" when f.Length == 6 && Cell(f[4], out int x) && Cell(f[5], out int y) => new(token, kind, actor, x, y),
+            "cell" when f.Length == 6 && Cell(f[4], out int x) && Cell(f[5], out int y) &&
+                (kind is not ("march" or "attack_march") || view.ExploredTerrain is not null ||
+                 view.Terrain.Any(t => t.X == x && t.Y == y))
+                => new(token, kind, actor, x, y),
             "object" when f.Length == 5 && f[4] != actor && TargetAllowed(f[4]) => new(token, kind, actor, Target: f[4]),
             _ => null,
         };
@@ -605,20 +654,22 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 ? (int)Math.Clamp(((long)hp * 20 + max / 2) / max, 0, 20) * 5
                 : null;
             var obj = new BotUnit(alias, unit.X, unit.Y, unit.Category, unit.Code, health, unit.Mode,
-                Capabilities?.GetValueOrDefault(unit.Id), unit.Cargo, unit.Occupants, unit.Capacity);
+                Capabilities?.GetValueOrDefault(unit.Id), unit.Cargo, unit.Occupants, unit.Capacity, Veterancy: unit.Veterancy);
             ownById.Add(unit.Id, obj);
             (unit.Category == "building" ? buildingViews : unitViews).Add(obj);
         }
         enemyAliases ??= new();
-        enemyAliases.Refresh(Enemies, NeutralBuildings);
-        BotUnit ProjectContact(NativeEnemy e) => new(enemyAliases[e.Id], e.X, e.Y, e.Category, e.Type, e.Health, Capacity: e.Capacity, Owner: e.Owner);
+        enemyAliases.Refresh(Enemies, NeutralBuildings, Allies);
+        BotUnit ProjectContact(NativeEnemy e) => new(enemyAliases[e.Id], e.X, e.Y, e.Category, e.Type, e.Health, Mode: e.Mode, Cargo: e.Cargo, Occupants: e.Occupants,
+            Capacity: e.Capacity, Owner: e.Owner, Veterancy: e.Veterancy);
         var visible = Enemies.Select(ProjectContact).ToArray();
         var neutral = NeutralBuildings.Select(ProjectContact).ToArray();
         var contacts = Enemies.Concat(NeutralBuildings).ToDictionary(e => e.Id, ProjectContact);
         BotAction[] actions = [new("wait", "wait"), .. Orders.Select(Project)];
         return new(tick, Frame, rally, unitViews.ToArray(), Economy, buildingViews.ToArray(),
                      Terrain, visible, actions, Production, neutral, SdkVersion == 6 ? maxOrdersPerStep : 1, Superweapons,
-                     Players?.Select(p => new BotPlayer(p.Name, p.Country, p.Human, p.Defeated, p.Own)).ToArray());
+                     Players?.Select(p => new BotPlayer(p.Name, p.Country, p.Human, p.Defeated, p.Own)).ToArray(),
+                     Allies?.Select(ProjectContact).ToArray(), ExploredTerrain);
 
         BotAction Project(NativeOrder o, int i)
         {

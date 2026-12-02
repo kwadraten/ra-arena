@@ -1,6 +1,6 @@
 # Vendored VERA20K 补丁
 
-基线：`third_party/vera20k` @ `e9570f84`。只列已落地的补丁；编号与后端计划一致。文件相对于 `third_party/vera20k`。Rust 补丁点使用 `// ARENA-PATCH(n): …`，清单使用 `#`。
+基线：`third_party/vera20k` @ VERA20K v0.4.3（`f0e5a0eb`）。只列已落地的补丁；编号与后端计划一致。文件相对于 `third_party/vera20k`。Rust 补丁点使用 `// ARENA-PATCH(n): …`，清单使用 `#`。
 
 | 编号 | 文件：函数 / 项 | 用途 | 可上游化？ |
 | --- | --- | --- | --- |
@@ -34,7 +34,7 @@
 
 ## 完整文件清单
 
-上游 squash `70cff94f5` 的根树与导入提交的 `31bb6841c:third_party/vera20k` 完全相同。用 `git diff --name-only 31bb6841c -- third_party/vera20k` 核对从导入到当前工作树的补丁，再用 `git ls-files --others --exclude-standard -- third_party/vera20k` 检查未跟踪文件。直接用 `70cff94f5` 加路径过滤会把整棵子树误算为新增。下列路径均相对于 `third_party/vera20k`：
+比较正式的 v0.4.3 树与已提交的 vendored 树可用 `git diff --name-only f0e5a0ebb2b250b745ed984232336af191f257d9 HEAD:third_party/vera20k`。再用 `git status --short -- third_party/vera20k` 检查其上的本地修改。下列路径均相对于 `third_party/vera20k`：
 
 - `Cargo.lock`
 - `Cargo.toml`
@@ -63,6 +63,9 @@
 - `src/app/presentation/render/draw_passes.rs`
 - `src/app/presentation/render/mod.rs`
 - `src/app/presentation/sidebar_render.rs`
+- `src/app/presentation/window_ui.rs`
+- `src/app/renderer_state.rs`
+- `src/app/state.rs`
 - `src/entry.rs`
 - `src/sim/production/factory.rs`
 - `src/sim/production/mod.rs`
@@ -70,6 +73,7 @@
 - `src/sim/temporal.rs`
 - `src/sim/temporal_tests.rs`
 - `src/sim/vision/mod.rs`
+- `src/sim/world/fork.rs`
 - `src/sim/world/mod.rs`
 - `src/sim/world/sim_construction.rs`
 - `src/sim/world/world_commands.rs`

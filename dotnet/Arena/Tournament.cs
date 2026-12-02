@@ -40,6 +40,7 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
     private readonly EnemyAliases[] _visible = Enumerable.Range(0, count).Select(_ => new EnemyAliases()).ToArray();
     internal int? TraceSeat => trace?.Seat;
     internal PipelineProfile? Profile => profile;
+    internal long ObservationWireBytes => _sessions.Sum(session => session?.ObservationWireBytes ?? 0);
     internal int? ProtocolVersion(int seat) => _sessions[seat]?.ProtocolVersion;
     internal string? WorkerKind(int seat) => _sessions[seat]?.WorkerKind;
     internal string[] WorkerKinds => _sessions.Select(session => session?.WorkerKind ?? "unavailable").ToArray();
@@ -368,7 +369,11 @@ internal static class Tournament
                 TimingFault = "platform_stall",
             };
         if (trace?.Finish(observed) == true) observed = observed with { TraceFiles = [trace.RelativePath] };
-        profile?.Write(output, round.Id, observed.Decisions);
+        if (profile is not null)
+        {
+            profile.BotObservationBytes = bots.ObservationWireBytes;
+            profile.Write(output, round.Id, observed.Decisions);
+        }
         return observed;
 
         BotTrace? OpenTrace()

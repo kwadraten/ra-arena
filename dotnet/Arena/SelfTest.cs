@@ -16,11 +16,62 @@ internal static class SelfTest
         t	10	12	0
         """ + "\n");
 
+    private static void CheckTerrainBitmap()
+    {
+        TerrainCell[] cells = [new(9, 10, 5, true, "TREE"), new(11, 11, 2, false, Overlay: "BRIDGE")];
+        byte[] expected = [9, 0, 10, 0, 3, 0, 2, 0, 0x21, 0x75, 4, 84, 82, 69, 69,
+                           0x92, 6, 66, 82, 73, 68, 71, 69];
+        Require(TerrainBitmap.TryEncode(cells)?.SequenceEqual(expected) == true, "terrain grid bitmap wire format");
+        Require(TerrainBitmap.TryEncode([])?.SequenceEqual(new byte[8]) == true, "empty terrain grid");
+        Require(TerrainBitmap.TryEncode([cells[1], cells[0]]) is null, "unordered terrain stays on JSON");
+        var empty = new BotView(1, 16, [9, 10], [], null, [], [], [], [], [], []);
+        byte[] payload = [
+            0, 0, // string table
+            1, 0, 0, 0, 16, 0, 0, 0, 1, 0, 0, 0, 9, 0, 0, 0, 10, 0, 0, 0,
+            0, // no economy
+            0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 255, 255, 255,
+            8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+        ];
+        var frame = BinaryBotView.Encode(empty, new byte[8]).Span;
+        Require(frame.StartsWith("VIEW1 51\n"u8) && frame[9..].SequenceEqual(payload), "binary observation framing");
+        var observed = empty with
+        {
+            Units = [new("u1", 9, 10, "infantry", "E1", 100, Capabilities: ["march"])],
+            Terrain = cells,
+        };
+        Require(NativeView.ResolveRequest(observed, "r:1:march:u1:11:11") is { X: 11, Y: 11 } &&
+                NativeView.ResolveRequest(observed, "r:1:march:u1:10:10") is null,
+                "strategic movement respects the observed terrain mask");
+        var ranked = observed with { Units = [observed.Units[0] with { Veterancy = 3 }] };
+        var legacy = BinaryBotView.Encode(ranked, expected);
+        var withVeterancy = BinaryBotView.Encode(ranked, expected, veterancy: true);
+        Require(legacy.Span.StartsWith("VIEW1 "u8) && withVeterancy.Span.StartsWith("VIEW2 "u8) &&
+                withVeterancy.Length == legacy.Length + sizeof(int), "veterancy is confined to the negotiated layout");
+        const string teamView = "VR1\t16\tplaying\t0\nv\t6\n" +
+            "P\thome\tAmericans\thuman\talive\town\nP\tally\tFrench\thuman\talive\tother\n" +
+            "u\t1\t10\t10\no\t1\t10\t10\tvehicle\tMTNK\t100\t100\n" +
+            "c\t1\tmarch\nt\t10\t10\t0\nt\t11\t10\t0\n" +
+            "L\t2\t11\t10\tvehicle\tFV\t75\tally\t3\trepair\t-1\t-1\t-1\n" +
+            "M\nm\t10\t10\tggf2\n";
+        var team = NativeView.ParseVera(teamView).Filter(1, [9, 10], new());
+        Require(team.Allies?.Single() is { Id: "l1", Owner: "ally", Veterancy: 3, Mode: "repair", Capabilities: null } &&
+                team.Enemies.Length == 0 && team.Units.Length == 1 &&
+                team.ExploredTerrain?.Single().Cells == "ggf2" && team.Terrain.Length == 2,
+                "allied observation and explored map do not turn into actors or live terrain");
+        Require(NativeView.ResolveRequest(team, "r:1:march:u1:13:10") is { X: 13 } &&
+                NativeView.ResolveRequest(team, "r:1:march:u1:12:10") is { X: 12 } &&
+                NativeView.ResolveRequest(team, "r:1:march:l1:13:10") is null,
+                "exploration movement accepts a fog or shroud cell while allies remain read-only");
+        Require(BinaryBotView.Encode(team, new byte[8], mapKnowledge: true).Span.StartsWith("VIEW3 "u8),
+                "map knowledge uses its negotiated binary layout");
+    }
+
     public static async Task RunAsync()
     {
         CheckMatchLimits();
         CheckMapCatalog();
         CheckOnlineSpawn();
+        CheckTerrainBitmap();
         CppBotArtifactTest.Run();
         var view = Snapshot();
         var bot = view.Filter(8, [20, 23], new());
@@ -45,6 +96,10 @@ internal static class SelfTest
         Reject("YR1\t4\tplaying\t0\nv\t2\nq\tdefense\tGAPILL\t99\tready\t0\n");
         Reject("YR1\t4\tplaying\t0\nv\t2\nq\tnaval\tDLPH\t0\tqueued\t0\n");
         const string vera = "VR1\t45\tplaying\t0\nv\t6\nu\t1\t10\t12\no\t1\t10\t12\tvehicle\tMTNK\t94\t100\n";
+        var veteran = NativeView.ParseVera(vera.TrimEnd('\n') + "\tveterancy\t3\n")
+            .Filter(0, [10, 10], new());
+        Require(veteran.Units.Single().Veterancy == 3, "own unit star rank survives the VR1 projection");
+        RejectVera(vera.TrimEnd('\n') + "\tveterancy\t2\n", terrainGems: false);
         Require(JsonSerializer.Serialize(Parse(vera).Filter(0, [10, 10], new()), Program.Json) ==
                 JsonSerializer.Serialize(NativeView.ParseVera(vera).Filter(0, [10, 10], new()), Program.Json),
                 "streamed VR1 and byte snapshots project identically");
@@ -686,6 +741,12 @@ internal static class SelfTest
                 ice.McvRedeploy == false && ice.FogOfWar is null, "CLI alias overrides config and preserves explicit coordinates");
         Require(MapCatalog.Find("B2")?.Filename == "XTN04T2.MAP" && MapCatalog.Find("./b2") is null &&
                 MapCatalog.Find("unknown") is null, "exact, case-insensitive alias lookup");
+        Require(MapCatalog.Find("hail-mary")?.Filename == "XHAILMARY.MAP" &&
+                MapCatalog.Find("egypt")?.Filename == "TOUROFEGYPT.MAP" &&
+                MapCatalog.Find("dune")?.Filename == "PCOFDUNE.MAP", "1v1 official retail map aliases");
+        var egypt = (options with { Engine = "vera", Map = "egypt" }).MapDefaults(new() { Rules = "full" });
+        Require(egypt.Waypoints.SequenceEqual(new[] { 1, 4 }) && egypt.Rally.SequenceEqual(new[] { 66, 66 }),
+            "egypt default 1v1 symmetric starts and rally");
         var fromConfig = options.MapDefaults(new() { Map = "ice", VeraMap = "plot" });
         Require(fromConfig.Waypoints.SequenceEqual(new[] { 0, 6 }) && fromConfig.Rally.SequenceEqual(new[] { 100, 100 }),
             "portable map key precedes legacy VERA key");

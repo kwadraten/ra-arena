@@ -15,11 +15,18 @@ public sealed class EloConfig
     // silently re-interpreted as a C++ staging root.
     public string? BotKind { get; set; }
     public string? ArenaExe { get; set; }
-    public string Mode { get; set; } = "ffa"; // "1v1" or "ffa"
-    public int SeatsPerMatch { get; set; } = 7;
-    public string Map { get; set; } = "plot";
+    public string Mode { get; set; } = "1v1"; // "1v1" (round-robin) or "ffa"
+    public int SeatsPerMatch { get; set; } = 2;
+    public string? Map { get; set; }
+    public List<string> Maps { get; set; } = ["ice", "hail-mary", "egypt", "dune"];
     public string Rules { get; set; } = "full";
+    public bool ShortGame { get; set; } = true;
+    public bool McvRedeploy { get; set; } = true;
+    public bool BuildOffAlly { get; set; } = true;
+    public List<bool> SuperweaponsPool { get; set; } = [false, true];
+    public List<int> UnitCountPool { get; set; } = [0, 10];
     public int StartingCredits { get; set; } = 10000;
+    public List<int> StartingCreditsPool { get; set; } = [5000, 10000, 20000];
     public int MaxGameMinutes { get; set; } = 35;
     public int IntervalFrames { get; set; } = 16;
     public int BotMs { get; set; } = 600;
@@ -33,6 +40,26 @@ public sealed class EloConfig
     public string? HttpPrefix { get; set; } = "http://localhost:8090/";
     public List<string> BotAllowlist { get; set; } = [];
     public List<string> BotDenylist { get; set; } = [];
+
+    public IReadOnlyList<string> ResolveMaps()
+    {
+        if (Maps.Count > 0)
+            return Maps.Where(m => !string.IsNullOrWhiteSpace(m)).ToList();
+        if (!string.IsNullOrWhiteSpace(Map))
+            return [Map!];
+        return ["ice", "hail-mary", "egypt", "dune"];
+    }
+
+    public IReadOnlyList<bool> ResolveSuperweaponsPool() =>
+        SuperweaponsPool.Count > 0 ? SuperweaponsPool : [false, true];
+
+    public IReadOnlyList<int> ResolveUnitCountPool() =>
+        UnitCountPool.Count > 0 ? UnitCountPool : [0, 10];
+
+    public IReadOnlyList<int> ResolveStartingCreditsPool() =>
+        StartingCreditsPool.Count > 0 ? StartingCreditsPool : [StartingCredits];
+
+    public string MapSummary() => string.Join(",", ResolveMaps());
 
     public static EloConfig LoadOrDefault(string? path)
     {
@@ -80,6 +107,10 @@ public sealed class EloState
     public int MatchesSinceSnapshot { get; set; }
     public DateTimeOffset LastSnapshotAt { get; set; } = DateTimeOffset.UtcNow;
     public Dictionary<string, BotRating> Bots { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, int> PairCounts { get; set; } = new(StringComparer.Ordinal);
+
+    public static string PairKey(string a, string b) =>
+        string.CompareOrdinal(a, b) <= 0 ? $"{a}|{b}" : $"{b}|{a}";
 }
 
 public sealed class MatchRecord
@@ -89,6 +120,12 @@ public sealed class MatchRecord
     public string Mode { get; set; } = "";
     public string Map { get; set; } = "";
     public int Seed { get; set; }
+    public bool ShortGame { get; set; } = true;
+    public bool McvRedeploy { get; set; } = true;
+    public bool BuildOffAlly { get; set; } = true;
+    public bool Superweapons { get; set; }
+    public int UnitCount { get; set; }
+    public int StartingCredits { get; set; } = 10000;
     public string Status { get; set; } = "";
     public bool Ranked { get; set; }
     public string? Reason { get; set; }
@@ -135,5 +172,6 @@ public sealed class LeaderboardSnapshot
     public int TotalMatchCount { get; set; }
     public string Mode { get; set; } = "";
     public string Map { get; set; } = "";
+    public List<string> Maps { get; set; } = [];
     public List<SnapshotEntry> Rankings { get; set; } = [];
 }

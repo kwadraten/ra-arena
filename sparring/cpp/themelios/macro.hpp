@@ -1,7 +1,9 @@
 #ifndef RA_THEMELIOS_MACRO_HPP
 #define RA_THEMELIOS_MACRO_HPP
 
-#include "ra_opening.hpp"
+#include "ra_field.hpp"
+
+#include "aerospace.hpp"
 
 #include <array>
 #include <cmath>
@@ -38,7 +40,7 @@ inline bool miner(SV t) { return one_of(t,{"CMIN","HARV","SMIN","SLAV"}); }
 inline bool mcv(SV t) { return one_of(t,{"AMCV","SMCV","PCV"}); }
 inline bool engineer(SV t) { return one_of(t,{"ENGINEER","SENGINEER","YENGINEER"}); }
 inline bool is_air(const Value& e) {
-    return text(e,"category")=="aircraft" || one_of(text(e,"type"),{"JUMPJET","COSMO","DISK","ZEP","SCHP","SHAD","ORCA","BEAG"});
+    return text(e,"category")=="aircraft" || one_of(text(e,"type"),{"JUMPJET","COSMO","DISK","ZEP","SCHP","SHAD","HIND","ORCA","BEAG"});
 }
 
 // Iron's knowledge ratings (infantry, armor, building, air), not engine damage.
@@ -104,6 +106,8 @@ inline int price(SV t) {
     if (const auto* w=weapon(t)) return w->cost;
     if (engineer(t)) return 500;
     if (mcv(t)) return 3000;
+    if (one_of(t,{"LCRF","SAPC","YHVR"})) return 900;
+    if (one_of(t,{"SHAD","HIND"})) return 1000;
     if (t=="SMIN") return 1750;
     if (miner(t)) return 1400;
     return 1000; // conservative debt estimate for unseen modded products
@@ -184,7 +188,8 @@ struct Layout {
 } // namespace macro_detail
 
 struct Macro {
-    void plan(const ra_arena::Value& view, ra_sparring::Orders& orders);
+    void plan(const ra_arena::Value& view, ra_sparring::Orders& orders,
+              const ra_sparring::ArmsPlan& arms, const ra_sparring::Field& field, const MacroHints& hints = {});
 
 private:
     using Site=macro_detail::Site;
@@ -193,17 +198,25 @@ private:
     std::optional<Site> home_, enemyCore_, nearestOre_, expansion_;
     std::unordered_map<int,Ore> knownOre_;
     std::vector<macro_detail::Patch> patches_;
+    std::string primaryFactoryId_;
     int lastFrame_=-1, surveyAt_=-1, lastOre_=-10000, tankPeak_=0, tankOrders_=0;
+    int lastMcvMove_=-100;
     int recoveryAt_=-1, recoveryTarget_=0, recoveryCooldown_=0;
     int armorUntil_=0, droneUntil_=0, airUntil_=0, raidUntil_=0, armorHigh_=0, nextEngineer_=0;
-    bool settled_=false, cannonSeen_=false, mindSeen_=false, oilSeen_=false;
+    bool settled_=false, cannonSeen_=false, desoSeen_=false, beagSeen_=false, mindSeen_=false, oilSeen_=false;
 
-    void survey(const ra_arena::Value& view, int frame, const std::vector<macro_detail::Threat>& threats);
+    void survey(const ra_arena::Value& view, const ra_sparring::Field& field, int frame,
+                const std::vector<macro_detail::Threat>& threats);
 };
 
-inline void Macro::survey(const ra_arena::Value& view,int frame,const std::vector<macro_detail::Threat>& threats) {
+inline void Macro::survey(const ra_arena::Value& view,const ra_sparring::Field& field,int frame,
+                          const std::vector<macro_detail::Threat>& threats) {
     using namespace macro_detail;
     if (!home_) return;
+    const Point homePt{static_cast<int>(std::lround(home_->x)), static_cast<int>(std::lround(home_->y))};
+    for (Point p : field.ore_near(homePt, 48)) {
+        knownOre_.insert_or_assign(cell(p.x, p.y), Ore{p.x, p.y, field.resource(p) == 2});
+    }
     for (const auto& v:view["terrain"].array()) {
         const int x=num(v,"x"), y=num(v,"y"), k=cell(x,y);
         if (num(v,"kind")==5 && distance(*home_,{double(x),double(y)})<=96)
@@ -250,7 +263,8 @@ inline void Macro::survey(const ra_arena::Value& view,int frame,const std::vecto
     }
 }
 
-inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders) {
+inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders,
+                        const ra_sparring::ArmsPlan& arms,const ra_sparring::Field& field,const MacroHints& hints) {
     using namespace macro_detail;
     if (!orders.remaining()) return;
     const int frame=num(view,"frame",num(view,"tick"));
@@ -305,6 +319,15 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
         if (!yard) yard=&b;
         if (text(b,"type")==c.yard) {yard=&b;break;}
     }
+    const int tick=num(view,"tick");
+    if (!yard && !mcvIds.empty() && tick-lastMcvMove_>=8) {
+        const bool deployable=std::any_of(actions.begin(),actions.end(),[&](const Value& a){
+            return text(a,"kind")=="deploy" && mcvIds.contains(text(a,"unit"));
+        });
+        if (!deployable) {
+            if (const auto* move=mcv_reposition(view,c.mcv);move && orders.offer(*move)) lastMcvMove_=tick;
+        }
+    }
     const auto rp=rally(view);
     const Site rallySite{double(rp.x),double(rp.y)};
     if (!home_) {
@@ -336,6 +359,8 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
             offered[t]=&a;
             if (weapon(t) && building(t).kind!=Kind::defense) combatOffers.insert(text(a,"category"));
             cannonSeen_|=t=="GTGCAN";
+            desoSeen_|=t=="DESO";
+            beagSeen_|=t=="BEAG";
             mcvOffered|=mcv(t);
         } else if (k=="place") {
             anyPlacement=true;
@@ -390,7 +415,19 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
     armorHigh_=std::max(armorHigh_,specialists);
     const bool invasion=threatNear>=2, armorRush=frame<armorUntil_ && have(c.tank)<4;
     const bool drone=frame<droneUntil_;
-    survey(view,frame,threats);
+    survey(view,field,frame,threats);
+    const Point homePt{static_cast<int>(std::lround(home.x)), static_cast<int>(std::lround(home.y))};
+    bool isFrance = cannonSeen_ || have("GTGCAN") > 0 || can("GTGCAN");
+    bool isIraq = desoSeen_ || have("DESO") > 0 || can("DESO");
+    bool isKorea = beagSeen_ || have("BEAG") > 0 || can("BEAG");
+    for (const auto& p : view["players"].array()) {
+        if (!p["own"].boolean()) continue;
+        const SV ct = text(p, "country");
+        isFrance |= one_of(ct, {"French", "France"});
+        isIraq |= one_of(ct, {"Arabs", "Iraq"});
+        isKorea |= one_of(ct, {"Alliance", "Korea"});
+    }
+    const auto& necks = field.necks(homePt, 24);
     int safeOil=0, safeSites=0;
     for (const auto& b:view["neutralBuildings"].array()) {
         const SV t=text(b,"type");
@@ -401,11 +438,14 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
         if (!exposed) {++safeSites; if (t=="CAOILD") ++safeOil;}
     }
     oilSeen_|=oils>0 || safeOil>0;
-    const bool oilOnly=oilSeen_ && view["terrain"].array().size()>=1200 && frame>=1200 && frame-lastOre_>=1200 &&
-                       knownOre_.empty() && totalMiners==0 && !have("YAREFN");
+    const bool oreKnown = !knownOre_.empty() || !field.ore_near(homePt, 48).empty();
+    const bool surveyedNoOre = !oreKnown && oilSeen_ && view["terrain"].array().size() >= 1200 &&
+        frame >= 1000 && frame - lastOre_ >= 1000;
+    const bool oilOnly = surveyedNoOre && totalMiners == 0 && !have("YAREFN");
+    const bool noOreEco = oilOnly || surveyedNoOre;
     const int refs=have(c.refinery)+(yuriSeat?have("SMIN"):0);
     const int miners=yuriSeat?refs:have(c.miner);
-    const int economyMiners=oilOnly?std::max(miners,oils+1):miners;
+    const int economyMiners=noOreEco?std::max(miners,oils+2):miners;
     const int tanks=have(c.tank), hulls=tanks+have(f.techArmor)+have(c.artillery);
     const int factories=have(c.factory), rax=have(c.barracks);
     tankPeak_=std::max(tankPeak_,tanks);
@@ -416,9 +456,9 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
     const bool desperate=(!yard && !recoveryPossible) || (productionAssets>0 && productionAssets<=2 && !income &&
                     !safeSites && threatNear>=12 && threatNear>3*std::max(4,army));
     const bool lastStand=!yard || desperate;
-    if (oilOnly || miners>=recoveryTarget_) recoveryAt_=-1;
+    if (noOreEco || miners>=recoveryTarget_) recoveryAt_=-1;
     if (recoveryAt_>=0 && frame-recoveryAt_>3500) {recoveryAt_=-1;recoveryCooldown_=frame+2000;}
-    if (!lastStand && factories && !oilOnly && recoveryAt_<0 && frame>=recoveryCooldown_ &&
+    if (!lastStand && factories && !noOreEco && recoveryAt_<0 && frame>=recoveryCooldown_ &&
           ((pausedVehicle && miners<4 && (cash<1400 || miners<2)) || (miners<2 && cash<1400))) {
         recoveryAt_=frame; recoveryTarget_=std::max(2,miners+1);
     }
@@ -460,29 +500,41 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
         }
         if (!refs && !incomingRef) save(c.refinery,133);
         if (!factories && (refs || oilOnly)) save(c.factory,131);
-        if (!oilOnly && factories && refs==1 && !incomingRef && !invasion && !armorRush && !recovering &&
+        if (!oilOnly && !noOreEco && factories && refs==1 && !incomingRef && !invasion && !armorRush && !recovering &&
             !(oilBacked && tanks<4 && !expansion_) && (firstWave || (miners>=2 && expansion_) || miners>=4 || frame>=5500))
-            save(c.refinery,miners>=4 || frame>=5500?123:117);
+            save(c.refinery,(expansion_ || miners>=3 || frame>=5500)?124:118);
         const int minerCap=yuriSeat?std::min(5,refs+int(expansion_.has_value())):refs*5/2;
-        if (!oilOnly && refs>=2 && refs<3 && expansion_ && miners>=minerCap-1 && hulls>=5 &&
-            !incomingRef && !invasion && !armorRush && !recovering) want(c.refinery,118);
-        if (!oilOnly && factories && !inLane(c.miner)) {
+        if (!noOreEco && refs>=2 && refs<3 && expansion_ && miners>=minerCap-1 && hulls>=4 &&
+            !incomingRef && !invasion && !armorRush && !recovering) want(c.refinery,120);
+        if (!noOreEco && factories && !inLane(c.miner)) {
             if ((!yuriSeat && !miners) || (recovering && (!yuriSeat || expansion_ || !refs)))
                 save(c.miner,130,0,true);
             else if (refs && miners+incomingRef<minerCap && (!invasion || miners<2) && (!armorRush || miners<2))
-                want(c.miner,miners<2?130:110,0,miners<2);
+                want(c.miner,miners<2?130:112,0,miners<2);
         }
+        const bool specialistRadar = (isFrance || isIraq || isKorea) && firstWave &&
+            (economyMiners >= 2 || noOreEco) && !recovering && !invasion;
         if (factories && refs && rax && !radarCount && !radarQueued &&
             ((firstWave && economyMiners>=3 && (!recovering || techForced) && (!invasion || techForced)) ||
+             specialistRadar ||
              (airOpening && miners>=2 && tanks>=2 && !invasion && !recovering) ||
-             (oilOnly && oils>0 && hulls>=2 && !invasion))) {
-            if (power+building(radar).power>=0) save(radar,airOpening?127:118,0,techForced);
-            else save(c.power,125);
+             (noOreEco && oils>0 && hulls>=2 && !invasion))) {
+            if (power+building(radar).power>=0) save(radar,(airOpening || isKorea)?127:120,0,techForced);
+            else save(c.power,126);
         }
-        if (radarCount && factories && !have(c.tech) && !invasion && !recovering && hulls>=4 &&
-            ((refs>=2 && economyMiners>=4) || (oilOnly && oils>=2))) {
+        if (isKorea && alliedSeat && radarCount == 1 && !radarQueued && factories && !invasion && !recovering &&
+            !hints.sortieBleeding && stock("BEAG") >= 3 &&
+            (hints.sortieFlankTargets > 0 || hints.sortieHasKills || hints.sortieReadyTargets) &&
+            ((refs >= 2 && economyMiners >= 4) || (noOreEco && oils >= 2) || cash >= 2800)) {
+            if (power + building(radar).power >= 20) want(radar, 118, 1600);
+            else want(c.power, 119);
+        }
+        const bool franceTechReady = isFrance && hulls >= 3 &&
+            ((refs >= 2 && economyMiners >= 3) || (noOreEco && oils >= 1) || cash >= 3400);
+        if (radarCount && factories && !have(c.tech) && !invasion && !recovering &&
+            ((hulls>=4 && ((refs>=2 && economyMiners>=4) || (noOreEco && oils>=1))) || franceTechReady)) {
             if (power>=100) save(c.tech,125);
-            else save(c.power,125);
+            else save(c.power,126);
         }
         if (factories && !have(c.depot) && (drone || have(c.tech) || (invasion && cash>=3000))) want(c.depot,drone?116:99);
         const bool counterMode=(specialists>=2 || air>=2) && radarCount && firstWave && !recovering &&
@@ -497,20 +549,35 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
         if (factories && stock(c.aa)<(airThreat?std::min(4,airThreat+1):yuriSeat && infantry>=3?1:0)) want(c.aa,115,0,airThreat>0);
         if (factories && have(c.tech) && stock(f.techArmor)<(cash>=3500?12:economyMiners>=5?10:economyMiners>=4?7:3))
             want(f.techArmor,stock(f.techArmor)<=stock(c.artillery)?122:116,0,invasion);
-        if (radarCount && tanks+have(f.techArmor)>=2 && stock(c.artillery)<(have(c.tech)?std::min(9,hulls):hulls>=4?2:1))
-            want(c.artillery,have(c.tech)?119:92);
+        const int artCap = have(c.tech) ? std::min(9, hulls)
+            : (isIraq && have("DESO") > 0 && hulls >= 3) ? std::min(3, std::max(2, hulls / 2))
+            : hulls >= 4 ? 2 : 1;
+        if (radarCount && tanks+have(f.techArmor)>=2 && stock(c.artillery)<artCap)
+            want(c.artillery,have(c.tech)?119:(isIraq && have("DESO")>0)?112:92);
         if (poweredDefense>=2 && hulls>=2 && economyMiners>=3 && !invasion && stock(c.artillery)<std::min(5,hulls))
             want(c.artillery,120);
         if (alliedSeat && radarCount) {
-            if (armorSpecial && stock("ORCA")+stock("BEAG")<4) {
-                if (can("BEAG")) want("BEAG",114,0,techForced);
-                else want("ORCA",114,0,techForced);
+            const bool koreaBeag = can("BEAG") && !hints.sortieBleeding && hints.sortiePadRoom > 0 &&
+                (armorSpecial || hints.sortieFlankTargets > 0 || hints.sortieReadyTargets || hints.sortieHasKills ||
+                 (!invasion && firstWave && stock("BEAG") < 2));
+            const int sortieCap = can("BEAG") ? std::min(radarCount * 4, radarCount >= 2 ? 8 : 4) : 4;
+            if ((koreaBeag || armorSpecial || (!hints.sortieBleeding && hints.sortiePadRoom > 0 &&
+                 (hints.sortieReadyTargets || hints.sortieHasKills))) &&
+                stock("ORCA")+stock("BEAG")<sortieCap) {
+                if (can("BEAG")) {
+                    const int prio = armorSpecial ? 120 : stock("BEAG") < 2 ? 117 : stock("BEAG") < 4 ? 114 : 110;
+                    want("BEAG",prio,0,techForced);
+                } else {
+                    const int prio = armorSpecial ? 114 : 109;
+                    want("ORCA",prio,0,techForced);
+                }
             }
-            const int wantFly=mindSeen_?4:airOpening?5:economyMiners>=2?3:1;
-            if (!invasion && (!recovering || mindSeen_) && (enemyAA<2 || mindSeen_) && stock("JUMPJET")<wantFly)
-                want("JUMPJET",airOpening?125:113);
+            const int wantFly=mindSeen_?5:(airOpening || (isKorea && hints.sortieFlankTargets > 0))?5:economyMiners>=2?3:1;
+            const int maxAA = isKorea ? 3 : 2;
+            if (!invasion && (!recovering || mindSeen_) && (enemyAA<maxAA || mindSeen_) && stock("JUMPJET")<wantFly)
+                want("JUMPJET",(airOpening || (isKorea && hints.sortieFlankTargets > 0))?124:113);
         }
-        if (have(c.tech) && !invasion && !recovering && economyMiners>=3 && stock(yuriSeat?"DISK":"SCHP")<2) {
+        if (have(c.tech) && !invasion && !recovering && economyMiners>=3 && stock(yuriSeat?"DISK":"SCHP")<(frame>=6500 && cash>=3500 ? 4 : 2)) {
             if (yuriSeat) want("DISK",114);
             else if (family_==&soviet) want("SCHP",114);
         }
@@ -522,7 +589,26 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
                 if (stock(f.aaInf)<std::max(aaNeed,counterMode && alliedSeat?5:0))
                     want(f.aaInf,airThreat?134:112,0,airThreat>0 || specialists>=2);
             }
-            if (hulls>=2 && !recovering && stock(c.rifle)<(specialists>=2?std::min(8,2*specialists):std::min(4,hulls)))
+            if (isFrance && (have("GTGCAN") > 0 || have(c.tech) > 0) && !recovering && stock("GGI") < 2) {
+                want("GGI", 115);
+            }
+            if (isIraq && can("DESO") && !recovering) {
+                int desoCap = 0;
+                if (!necks.empty() || infantry >= 1 || armor >= 2 || threatNear > 0 || firstWave) {
+                    desoCap = 1;
+                    if (necks.size() >= 2 || infantry >= 3 || (firstWave && (economyMiners >= 3 || noOreEco)))
+                        desoCap = 2;
+                    if ((infantry >= 5 || (necks.size() >= 2 && cash >= 2200)) && (economyMiners >= 3 || noOreEco))
+                        desoCap = 3;
+                }
+                if (stock("DESO") < desoCap) {
+                    const double prio = infantryNear >= 2 ? 133 : stock("DESO") == 0 ? 123 : 115;
+                    want("DESO", prio, 0, infantryNear >= 3);
+                }
+            }
+            const bool suppressRifleForDeso = isIraq && stock("DESO") > 0 && !drone && frame >= raidUntil_;
+            if (!suppressRifleForDeso && hulls>=2 && !recovering &&
+                stock(c.rifle)<(specialists>=2?std::min(8,2*specialists):std::min(4,hulls)))
                 want(c.rifle,specialists>=2?108:97);
             if ((drone || frame<raidUntil_) && stock(c.rifle)<std::max(drone?3:2,std::min(8,(infantryNear+1)/2)))
                 want(c.rifle,145,0,true);
@@ -538,6 +624,14 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
             if (stock(f.engineer)<engWant && frame>=nextEngineer_ && (safeSites || cash>=1300)) {
                 if (safeOil && oils==0 && !income) save(f.engineer,139,0,true);
                 else want(f.engineer,safeSites?128:124);
+            }
+            if (!recovering && !invasion && hints.garrisonNeed > 0 && refs && frame < 9500 &&
+                inLane(c.rifle) < hints.garrisonNeed) {
+                want(c.rifle, (frame < 6500 || factories > 0) ? 114 : 106, 650);
+            }
+            if (!recovering && !invasion && hints.wantLiftEngineer && stock(f.engineer) < 2 &&
+                frame >= nextEngineer_ && cash >= 600) {
+                want(f.engineer, 125);
             }
         }
         int homeCover=0;
@@ -579,11 +673,12 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
             }
         }
         // Protect threatened assets, not merely the global count of turrets.
-        if (air>=2 && powerCount && (air>have(c.aa) || yuriSeat)) {
+        if ((air>=2 || (air>=1 && have("GTGCAN")>0)) && powerCount && (air>have(c.aa) || yuriSeat || have("GTGCAN")>0)) {
             double worst=-1;
             for (const auto& b:buildings) {
-                const auto k=building(text(b,"type")).kind;
-                if (k!=Kind::power && k!=Kind::yard && k!=Kind::refinery && k!=Kind::factory) continue;
+                const SV bt = text(b, "type");
+                const auto k=building(bt).kind;
+                if (k!=Kind::power && k!=Kind::yard && k!=Kind::refinery && k!=Kind::factory && bt!="GTGCAN") continue;
                 const Site at=site(b);
                 int attackers=0;
                 for (const auto& e:enemies) if (is_air(e) && distance(at,site(e))<=17) ++attackers;
@@ -591,12 +686,31 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
                 bool covered=false;
                 for (const auto& aa:buildings) if (const auto* w=weapon(text(aa,"type"));w && w->air && distance(at,site(aa))<=w->range-2) {covered=true;break;}
                 if (covered) continue;
-                const double score=attackers-distance(at,home)*.025;
+                const double score=attackers + (bt=="GTGCAN"?1.5:0.0) - distance(at,home)*.025;
                 if (score>worst) {worst=score;airAsset=at;}
             }
             if (airAsset) {
                 if (power+building(f.baseAA).power>=0) want(f.baseAA,138,0,true);
                 else want(c.power,140,0,true);
+            }
+        }
+        // Keep active France Grand Cannons powered and deliberately build forward cannon coverage.
+        if (alliedSeat && isFrance && have("GTGCAN") > 0 && power < 65 && !inLane(c.power)) {
+            want(c.power, power < 25 ? 142 : 132, 0, power < 25);
+        }
+        if (alliedSeat && isFrance && can("GTGCAN") && !recovering) {
+            const bool ecoReady = noOreEco ? (oils >= 1 || cash >= 2600)
+                : ((refs >= 2 && economyMiners >= 3) || cash >= 3200);
+            const int cannonGoal = (ecoReady && (necks.size() >= 2 || armor >= 3 || enemyBuildings >= 2 || cash >= 4200))
+                ? 2 : ((ecoReady || armorSpecial || invasion) ? 1 : 0);
+            if (stock("GTGCAN") < cannonGoal) {
+                const int required = -building("GTGCAN").power + 35;
+                if (power >= required) {
+                    if (stock("GTGCAN") == 0) save("GTGCAN", (armorSpecial || invasion) ? 126 : 122, 0, invasion || armorSpecial);
+                    else want("GTGCAN", 119, 2200, false);
+                } else if (!invasion || armorSpecial || stock("GTGCAN") == 0) {
+                    save(c.power, 127, 0, invasion || armorSpecial);
+                }
             }
         }
         if (radarCount && factories && firstWave && (armorSpecial || (cash>=4500 && have(c.tech))) && !recovering) {
@@ -626,6 +740,28 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
         }
     }
 
+    if (!lastStand && !recovering) {
+        if (hints.wantFerry && !invasion &&
+            stock("LCRF") + stock("SAPC") + stock("YHVR") == 0) {
+            for (SV ft : {"LCRF", "SAPC", "YHVR"}) {
+                if (can(ft)) { want(ft, 120, price(ft) + 400); break; }
+            }
+        }
+        if (!hints.wantTransport.empty() && factories && !invasion && cash >= 1500 &&
+            stock(hints.wantTransport) < 1) {
+            want(hints.wantTransport, 108, price(hints.wantTransport) + 400);
+        }
+        if ((have("GAYARD") + have("NAYARD") + have("YAYARD")) > 0 && airThreat >= 2 && power >= 0) {
+            if (can("AEGIS") && stock("AEGIS") < 2) want("AEGIS", 126, 0, true);
+            else if (can("HYD") && stock("HYD") < 2) want("HYD", 126, 0, true);
+        }
+        for (const auto& [t, a] : offered) {
+            const int combined = arms.production(*a, factories && (refs || oils));
+            if (combined && (shipyard(t) || text(*a, "category") == "naval" || !needs.contains(t)))
+                want(t, 98 + combined, price(t) + 900);
+        }
+    }
+
     struct Bid { const Value* action; double score; int cost, funds; };
     std::vector<Bid> bids;
     const std::optional<Layout> layout=anyPlacement?std::optional<Layout>(std::in_place,view,threats,exits):std::nullopt;
@@ -640,6 +776,8 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
         if (k=="deploy" && !yard && mcvIds.contains(text(a,"unit"))) {
             bids.push_back({&a,220,0,0});
         } else if (k=="place" && layout && !desperate) {
+            const auto spacing=field.placement(a);
+            if (!spacing) continue;
             const Site p{site(a).x+1,site(a).y+1};
             const double d=distance(home,p);
             const auto kind=building(t).kind;
@@ -657,10 +795,43 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
                 const Site forward=toward(home,enemyAxis,1.);
                 s+=2*((p.x-home.x)*(forward.x-home.x)+(p.y-home.y)*(forward.y-home.y));
             } else if (kind==Kind::defense) {
-                const Site target=t==f.baseAA && airAsset?*airAsset:t=="GTGCAN"?toward(home,enemyAxis,8.):guard;
-                s=145-distance(p,target)*(t==f.baseAA && airAsset?4.:3.);
+                if (t == "GTGCAN") {
+                    std::vector<Site> ownCannons;
+                    for (const auto& ob : buildings) if (text(ob, "type") == "GTGCAN") ownCannons.push_back(site(ob));
+                    const Point ap = point(a);
+                    if (!necks.empty()) {
+                        Point chosen = necks.front();
+                        double bestNeck = 1e9;
+                        for (Point n : necks) {
+                            const Site ns{double(n.x), double(n.y)};
+                            const bool covered = std::any_of(ownCannons.begin(), ownCannons.end(), [&](Site oc) {
+                                return distance(oc, ns) <= 11.0;
+                            });
+                            const double rank = distance(ns, enemyAxis) + (covered ? 18.0 : 0.0);
+                            if (rank < bestNeck) { bestNeck = rank; chosen = n; }
+                        }
+                        const Site cs{double(chosen.x), double(chosen.y)};
+                        const double mouth = distance(p, cs);
+                        s = 220.0 - distance(p, enemyAxis) * 4.5 - mouth * 2.5
+                            + (mouth >= 4.0 && mouth <= 11.0 ? 28.0 : -24.0 - std::abs(mouth - 7.5) * 2.5)
+                            + (field.screened(ap, chosen) ? 16.0 : 0.0)
+                            + std::min(12.0, field.tree_edge(ap) * 2.0)
+                            - field.hazard(ap, Travel::Land) * 0.08;
+                    } else {
+                        const Site target = toward(home, enemyAxis, 10.5);
+                        s = 190.0 - distance(p, target) * 3.5 - distance(p, enemyAxis) * 2.0
+                            + (d < 5.0 ? -20.0 : 0.0)
+                            + std::min(10.0, field.tree_edge(ap) * 1.5)
+                            - field.hazard(ap, Travel::Land) * 0.08;
+                    }
+                    for (Site oc : ownCannons) if (distance(p, oc) < 6.0) s -= 35.0;
+                } else {
+                    const Site target=t==f.baseAA && airAsset?*airAsset:guard;
+                    s=145-distance(p,target)*(t==f.baseAA && airAsset?4.:3.);
+                }
             }
-            s-=layout->penalty(a);
+            s-=layout->penalty(a)+*spacing;
+            if (kind==Kind::dock) s+=arms.dock_placement(point(a));
             bids.push_back({&a,210+9*s/(100+std::abs(s)),0,0});
         } else if (k=="produce") {
             const int cost=price(t);
@@ -715,7 +886,7 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
             if (one_of(bt,{"GAAIRC","AMRADR"})) producer="aircraft";
             const bool keep=(!producer.empty() && count(producers,producer)<=1) ||
                 (bi.kind==Kind::refinery && (totalMiners>0 || bt=="YAREFN")) || (bi.power>0 && power<bi.power) ||
-                (bi.kind==Kind::defense && (have(bt)<=1 || (weapon(bt) && weapon(bt)->air && airThreat)));
+                (bi.kind==Kind::defense && (have(bt)<=1 || bt=="GTGCAN" || (weapon(bt) && weapon(bt)->air && airThreat)));
             const bool aux=bi.kind==Kind::other || bi.kind==Kind::auxiliary ||
                 ((bi.kind==Kind::repair || bi.kind==Kind::lab || bi.kind==Kind::radar) && have(bt)>1);
             const bool doomed=num(b,"health",100)<=20 && std::any_of(threats.begin(),threats.end(),[&](const Threat& e){
@@ -724,6 +895,21 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
                  (recoveryOffer && ((aux && bi.cost>0) || (bi.kind==Kind::defense && have(bt)>2))) ||
                  (desperate && !income && cash<std::max(500,cheapestCombat) && (aux || count(producers,producer)>1 || bi.kind==Kind::defense)))) || doomed;
             if (sale) bids.push_back({&a,doomed?166.:power<0 && bi.power<0?168.:aux?141.:138.,0,0});
+        } else if (k=="repair" && cash>=250) {
+            auto i=ownBuilding.find(text(a,"unit"));
+            if (i==ownBuilding.end()) continue;
+            const Value& b=*i->second;
+            const SV bt=text(b,"type");
+            const auto& bi=building(bt);
+            const int hp=num(b,"health",100);
+            if (hp>85) continue;
+            if (lastStand && bi.kind!=Kind::yard && bi.kind!=Kind::factory && bi.kind!=Kind::oil) continue;
+            const bool doomed=hp<=20 && std::any_of(threats.begin(),threats.end(),[&](const Threat& e){
+                return e.bld>0 && distance(site(b),e.at)<=e.range+2;});
+            if (doomed) continue;
+            const double bonus=(bi.kind==Kind::yard || bt=="GTGCAN")?14.:(bi.kind==Kind::factory || bi.kind==Kind::refinery ||
+                bi.kind==Kind::defense || bi.kind==Kind::oil || bi.kind==Kind::dock)?9.:3.;
+            bids.push_back({&a,128.+bonus+(100-hp)*.25,0,0});
         }
     }
     std::stable_sort(bids.begin(),bids.end(),[](const Bid& a,const Bid& b){return a.score>b.score;});
@@ -736,6 +922,7 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
         if (!orders.remaining()) break;
         if (b.cost && remainingCash<b.funds) continue;
         const SV k=text(*b.action,"kind"), t=text(*b.action,"type");
+        if (k=="repair" && orders.remaining()<=2 && !(num(view,"maxOrdersPerStep",1)==1 && tick%4==0)) continue;
         if ((k=="sell" && sold) || (k=="deploy" && deployed)) continue;
         if (!orders.offer(*b.action)) continue;
         sold|=k=="sell";
@@ -743,6 +930,18 @@ inline void Macro::plan(const ra_arena::Value& view,ra_sparring::Orders& orders)
         remainingCash-=b.cost;
         if (k=="produce" && t==c.tank) ++tankOrders_;
         if (k=="produce" && t==f.engineer) nextEngineer_=frame+(cash>3500?220:720);
+    }
+    if (orders.remaining()>3 && !lastStand && (threatNear>0 || airThreat>0) && rax>1) {
+        const Value* homeRax=nullptr;
+        double bestD=1e9;
+        for (const auto& b:buildings) {
+            if (building(text(b,"type")).kind!=Kind::barracks || !has_cap(b,"primary_factory")) continue;
+            const double d=distance(home,site(b));
+            if (d<bestD) {bestD=d; homeRax=&b;}
+        }
+        if (homeRax && text(*homeRax,"id")!=primaryFactoryId_ && !orders.busy(text(*homeRax,"id"))) {
+            if (orders.request("primary_factory",*homeRax)) primaryFactoryId_=std::string(text(*homeRax,"id"));
+        }
     }
 }
 } // namespace themelios

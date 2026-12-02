@@ -44,8 +44,8 @@ inline bool production_order(SV kind) {
 // Mirrors the public conflict/parameter checks in BotSession/NativeView.
 // Construct once per decision and discard it: never retain aliases or IDs in Orders.
 struct Orders {
-    explicit Orders(const Value& view)
-        : view_(view), max_(std::clamp(num(view, "maxOrdersPerStep", 1), 1, 128)),
+    explicit Orders(const Value& view, const ra_arena::TerrainGrid* grid = nullptr)
+        : view_(view), grid_(grid), max_(std::clamp(num(view, "maxOrdersPerStep", 1), 1, 128)),
           prefix_("r:" + std::to_string(num(view, "tick")) + ":") {}
 
     bool offer(const Value& action) {
@@ -69,6 +69,13 @@ struct Orders {
         if (!one_of(kind, {"stop", "scatter", "guard", "primary_factory", "power_toggle"})) return false;
         return request_token(kind, actor, {});
     }
+    bool march(bool attack, const Value& actor, Point target) {
+        const SV kind = attack ? "attack_march" : "march";
+        if (!has_cap(actor, kind) || target == point(actor) ||
+            target.x < 0 || target.x > 511 || target.y < 0 || target.y > 511) return false;
+        return (view_["exploredTerrain"].is_array() || sampled(target)) &&
+            request_token(kind, actor, ":" + std::to_string(target.x) + ":" + std::to_string(target.y));
+    }
     bool request(SV kind, const Value& actor, Point target) {
         if (!one_of(kind, {"move", "attack_move", "guard_cell", "set_rally"}) ||
             target.x < 0 || target.x > 511 || target.y < 0 || target.y > 511) return false;
@@ -89,42 +96,65 @@ struct Orders {
             }
             return chosen && offer(*chosen);
         }
-        if (!std::any_of(view_["terrain"].array().begin(), view_["terrain"].array().end(),
-                         [=](const auto& row) { return point(row) == target; })) return false;
+        if (!sampled(target)) return false;
         return request_token(kind, actor, ":" + std::to_string(target.x) + ":" + std::to_string(target.y));
     }
     bool request(SV kind, const Value& actor, SV target) {
         if (!one_of(kind, {"move_target", "attack_move_target", "guard_target", "enter", "garrison", "plant_c4", "recycle", "set_archive"}) ||
             target.empty() || target == text(actor, "id")) return false;
         if (kind == "attack_move_target") {
-            for (const auto& a : view_["actions"].array())
+            // The same attack predicate guards this request in VERA. A
+            // capability alone does not verify the selected actor/target pair.
+            for (const auto& a : view_["actions"].array()) {
                 if (text(a, "kind") == "attack" && text(a, "unit") == text(actor, "id") &&
-                    text(a, "target") == target) return offer(a);
+                    text(a, "target") == target)
+                    return request_token(kind, actor, ":" + std::string(target));
+            }
             return false;
         }
         const auto* ownBuilding = object(view_["buildings"], target);
         const auto* ownUnit = object(view_["units"], target);
         const auto* enemy = object(view_["enemies"], target);
         const auto* neutral = object(view_["neutralBuildings"], target);
-        const bool allowed = kind == "attack_move_target" ? enemy != nullptr :
-            kind == "guard_target" ? ownBuilding || ownUnit :
+        const bool allowed = kind == "guard_target" ? ownBuilding || ownUnit :
             one_of(kind, {"enter", "recycle"}) ? ownBuilding && text(*ownBuilding, "category") == "building" :
             kind == "plant_c4" ? enemy && text(*enemy, "category") == "building" :
             kind == "garrison" ? (ownBuilding && text(*ownBuilding, "category") == "building") ||
                 (neutral && text(*neutral, "category") == "building") : ownBuilding || ownUnit || enemy || neutral;
         return allowed && request_token(kind, actor, ":" + std::string(target));
     }
+    bool attack(const Value& actor, SV target) {
+        for (const auto& a : view_["actions"].array())
+            if (text(a, "kind") == "attack" && text(a, "unit") == text(actor, "id") &&
+                text(a, "target") == target) return offer(a);
+        return false;
+    }
     int size() const { return static_cast<int>(out_.size()); }
     int remaining() const { return max_ - size(); }
     bool busy(SV actor) const { return used_.contains(key(actor)); }
+    void reserve(SV actor) { used_.insert(key(actor)); }
     std::vector<std::string> take() { return std::move(out_); }
 
 private:
     const Value& view_;
+    const ra_arena::TerrainGrid* grid_;
     int max_;
     std::string prefix_;
     std::unordered_set<std::string> used_;
+    std::unordered_set<int> marchCells_;
     std::vector<std::string> out_;
+
+    // Requests need a cell of this step's sample; remembered cells never count.
+    bool sampled(Point target) {
+        if (grid_) return grid_->present(target.x, target.y);
+        if (marchCells_.empty()) {
+            for (const auto& cell : view_["terrain"].array()) {
+                const Point p = point(cell);
+                marchCells_.insert(p.y * 512 + p.x);
+            }
+        }
+        return marchCells_.contains(target.y * 512 + target.x);
+    }
 
     static std::string key(SV actor) { return "o:" + std::string(actor); }
     bool add(std::string token, std::string conflict) {

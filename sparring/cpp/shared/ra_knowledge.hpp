@@ -621,7 +621,7 @@ inline bool is_engineer(std::string_view type) {       // K.engineers (L30)
 }
 inline bool is_flying(std::string_view type) {          // `flying` set (L34)
     return type == "JUMPJET" || type == "COSMO" || type == "DISK"
-        || type == "ZEP" || type == "SCHP" || type == "SHAD";
+        || type == "ZEP" || type == "SCHP" || type == "SHAD" || type == "HIND";
 }
 // K.targetClass (L35): flying overrides category; unknown category -> Arm.
 inline Target target_class(std::string_view type, std::string_view category) {

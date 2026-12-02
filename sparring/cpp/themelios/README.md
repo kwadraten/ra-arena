@@ -1,9 +1,11 @@
 # Themelios
 
-RA Arena C++20 migration of the former local Iron bot, not the Brood War Iron. It implements the v2 process protocol and uses the published RA Arena observation view only. `macro.hpp` and `tactics.hpp` preserve the macro/terrain/mission split.
+Themelios ports the original table-driven RA Arena Lua Iron to the C++20 v2 process protocol.
 
-- Adapts starting build, economy, production lanes, factory recovery and defensive investment to faction, visible threat and resources.
-- Uses local combat strength, target value, focus fire, defense and offensive objectives to pick actions. Searches for remaining opponents instead of blindly repeating the last attack.
-- Shares rules facts and order validation with Stardust and the new Iron; the decision policy itself is independent.
+- Macro adjusts the opening, ore/no-ore expansion economics, production, factory recovery, power margins, and repairs to faction, country offers, resources, and visible threats — including forward France Grand Cannon coverage, Iraq Desolator/V3 unlocks, and Korea Black Eagle wing scaling. Tactics handles perimeter defense, narrow-route Desolator layering (coordinating spacing with shared `Deployment` without duplicate toggling), Grand Cannon / GGI cover, focus fire, and searching for the remaining opponents.
+- Air wings stage outside anti-air coverage and detour around remembered batteries. Pad aircraft synchronize multi-plane volleys, favor low-AA flank targets, and reserve expected damage while in flight. Ships use connected water to patrol, screen against aircraft, and bombard reachable coastal targets.
+- Specialists handle transport threats, engineering lifts and repairs, IFV gunners, garrisons, and miner cash-out through the public v2 actions.
 
-This is a behavioral port, not a frame-for-frame recreation of every old specialist. Stage the C++ version with `tools/stage-cpp-sparring.py`; see the [reproduction guide](<../../../docs/sparring-deployment.md>).
+Sortie turnaround comes from flight distance and command history. Boarding, unloading, and observed unit presence inform transport and IFV state. The miner uses published cargo when available and time spent on ore otherwise.
+
+Stage the C++ version with `tools/stage-cpp-sparring.py`. [Reproduction guide](<../../../docs/sparring-deployment.md>)

@@ -12,8 +12,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use super::{
-    blank_comments_and_literals, closing, count_identifier, engine_production_files, source_files,
-    strip_test_items, test_gated_files,
+    ENGINE, blank_comments_and_literals, closing, count_identifier, engine_production_files,
+    production_files_in, source_files, strip_test_items, test_gated_files,
 };
 
 /// Identifiers that enter the worker pool: the `sim::parallel` module (any
@@ -36,7 +36,7 @@ fn pool_entry_count(code: &str) -> usize {
         .sum()
 }
 
-/// Every engine production file that enters the worker pool, with its count
+/// Every engine or radar production file that enters the worker pool, with its count
 /// of entry mentions and what its pooled tasks do about the shared cell
 /// Dummy (`map::resolved_terrain::SharedCellDummy`). No pooled task writes
 /// the Dummy's other words: every writer of them takes `&mut` of the grid,
@@ -61,6 +61,13 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
         "never looks a cell up: the LAN socket's I/O worker moves packets",
     ),
     (
+        "render/radar/minimap.rs",
+        1,
+        "isolated: each worker lazily retains its own `NativeCellQuery::isolated`; \
+         only updates whose cells and retained navigation identity cannot read or \
+         stamp the Dummy enter the pool",
+    ),
+    (
         "sim/combat/greatest_threat.rs",
         1,
         "detached: `flat_scores` scores each candidate inside `detached_stamps` and \
@@ -78,17 +85,23 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
         "detached: each threat contribution runs inside `detached_stamps`, and the \
          census walks one by one when any stamped",
     ),
+    (
+        "sim/houses.rs",
+        1,
+        "each worker clones one house for the presentation copy without looking up a cell",
+    ),
     ("sim/mod.rs", 1, "declares the `parallel` module"),
     (
         "sim/movement/path_batch.rs",
         1,
         "detached: each batched search runs inside `detached`; outside it a task \
-         reads only its step counters",
+         reads only its step counters. The work the pass answers beside its \
+         searches is its caller's (`world/object_turn.rs`)",
     ),
     (
         "sim/parallel.rs",
-        5,
-        "the pool's entries themselves; what their tasks do is their callers' pin",
+        13,
+        "the pool builder configures worker stacks and names; tasks run at their pinned callers",
     ),
     (
         "sim/pathfinding/zone_build.rs",
@@ -105,6 +118,12 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
         "sim/secret_lab.rs",
         1,
         "never looks a cell up: the filter reads each building's type in the rules",
+    ),
+    (
+        "sim/snapshot.rs",
+        1,
+        "never looks a cell up: the layout trace decodes made-up values on a \
+         thread of its own, for its stack",
     ),
     (
         "sim/state_hasher.rs",
@@ -128,16 +147,24 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
         "never looks a cell up: syncs the presentation copy's parts side by side",
     ),
     (
+        "sim/world/object_turn.rs",
+        1,
+        "detached: the live object pass's target scans, answered beside its path \
+         searches or by themselves. Each scan runs inside `detached_stamps`, one \
+         that stamped is dropped for its turn, and the due check before it reads \
+         the object (`techno_ai::scan_batch`)",
+    ),
+    (
         "sim/world/sim_construction.rs",
-        3,
-        "never looks a cell up: the presentation copy's syncs, fog copy, clone and \
-         the old copy's drop; the copy's Dummy is then forked",
+        4,
+        "the workers sync and clone the presentation stores and drop the old copy without \
+         looking up a cell. The new copy then forks its Dummy",
     ),
     (
         "sim/world/techno_ai/scan_batch.rs",
         1,
-        "detached: each target scan runs inside `detached_stamps` and one that \
-         stamped is dropped for its turn; the due check before it reads the object",
+        "detached: the team step's patrol scans. Each runs inside `detached_stamps`, \
+         and one that stamped is dropped for its team's update",
     ),
     (
         "sim/world/world_hash.rs",
@@ -149,7 +176,8 @@ const POOL_ENTRY_PINS: &[(&str, usize, &str)] = &[
 
 #[test]
 fn pool_entries_say_how_their_tasks_treat_the_cell_dummy() {
-    let found: BTreeMap<&str, usize> = engine_production_files()
+    let roots = [ENGINE, &["render/radar/"]].concat();
+    let found: BTreeMap<&str, usize> = production_files_in(&roots)
         .into_iter()
         .map(|(file, production)| (file, pool_entry_count(production)))
         .filter(|&(_, count)| count > 0)
@@ -290,6 +318,12 @@ const SHARED_STATE_PINS: &[(&str, usize, &str)] = &[
          handle is never read against another layout",
     ),
     (
+        "rules/art_problems.rs",
+        3,
+        "the loading and rendering threads collect art diagnostics for the in-game message \
+         list, which the UI drains after load",
+    ),
+    (
         "rules/ruleset.rs",
         2,
         "a process-unique serial per RuleSet, never hashed or saved",
@@ -413,6 +447,11 @@ const DEREF_TYPES: &[(&str, &str, &str)] = &[
         "HumanPlayerClients",
         "sim/world/shroud_refresh.rs",
         "no client, one or a shared list, read as one slice of clients",
+    ),
+    (
+        "Forked",
+        "util/forked.rs",
+        "a copy-on-write world field: `deref_mut` notes the write and gives a fork its own copy",
     ),
     (
         "ModFolder",

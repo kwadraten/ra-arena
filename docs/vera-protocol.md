@@ -21,6 +21,8 @@ cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 - 默认 `--controller stdio`。`idle` 不下单；`scripted` 只部署基地车。一个参数用于全部受控席；多次指定（或逗号分隔）依次对应各受控席，不足的沿用最后一个。内置 AI 席不接受控制器。`--order-receipts SEAT` 接受任一受控席（0 起）。
 - `nativeAiSide` 是两席遭遇战的旧写法，等同第二席 `nativeAi: true`，其国家索引须与第二项 `country` 一致；多席时直接用 `nativeAi`。
 - `playerRoster: true` 启用公开席位名册及可见对象归属；仅当主机的 `--version` 声明 `player-roster` 时写入。未协商的 stdio 视图不变。
+- `ownVeterancy: true` 在本方非建筑的 `o` 行追加 `veterancy 0|1|3`。仅当主机的 `--version` 声明 `own-veterancy` 时写入。
+- `mapKnowledge: true` 启用可见盟友 `L` 行和探索底图 `M`、`m` 行，并允许 `march` 与 `attack_march` 以有效地图地格为迷雾目的地。仅当主机的 `--version` 声明 `map-knowledge` 时写入。
 - 每个决策帧按席位顺序为每个受控席输出 `VIEW n`，`n` 为 0 起的席号。`RESULT` 的 `ordersSent`、`ordersPerStep` 每席一项（内置 AI 席为 0）；`winners` 列出全部获胜席（`p1`…`p8`，组队获胜时多于一项），`winner` 仅在唯一获胜席时给出，否则为 `null`。胜负：引擎宣布的胜者优先；否则存活者只剩一席或同一队时获胜，其余情况为平局。终局视图对获胜席为 `win`，其余为 `loss`，平局全为 `draw`。`--version` 含 `multi-seat` 表示支持本节。
 
 回放为 v6 JSON，包含帧 0 开局信息、每个提交帧的引擎接纳命令和状态哈希、独立末态。Arena 防滥用规则以 `startup.arena_effect_rules` 保存；旧回放缺省为关闭。终局尾步若有哈希也要记录，即使它未增加帧号。`verify` 使用相同零售素材重跑并核对全部帧哈希。文件地图需保留在回放旁（亦查找上一级目录并比对原始 SHA-256），或从游戏目录取得。无头自动交付移动单位也进入回放；拒绝的 bot 命令不进入回放。
@@ -77,6 +79,8 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 
 遭遇战的 `ordersSent[1]` 固定为 0；原生 AI 在模拟内部决策，回放从同一开局配置重新计算，不注入 AI 命令。`RESULT.nativeAiProof` 为 `{"nonPassiveHouses":2,"human":false,"difficulty":"hard","commandDriven":false}`。主机从开局及终局的模拟中核对 P2 房屋与非被动房屋数，不使用配置作证明。双外置席局不返回该字段。证明不出现在 `VIEW`；编排器验证后在 `results.jsonl` 和 manifest 的 `skirmishProofs` 记入 `nativeBrutalVerified`。
 
+协商 `strategic-movement` 时，主机可向己方对象公布 `march` 和 `attack_march` 能力。对当前可见的目标格，主机按正常移动规则验证，也可检查目标旁两格内的可见落点。协商 `mapKnowledge` 后，迷雾或黑幕中的有效地图地格可作为原样移动目标，由仿真负责寻路。未启用 `mapKnowledge` 的移动请求继续要求目标当前可见。其他批次冲突和校验规则照旧。
+
 ## v6 视图行
 
 下表的空格表示制表符。`id` 是稳定引擎实体 ID，直接传输，**正 int32**；不截断也不回绕，不可表示的对象不广播亦不提供动作。帧、`ack` 和非坐标数字参数均限非负 int32；`x`、`y` 限 0–511；`type` 是 1–23 个可打印非空格 ASCII 字符，大小写必须与广播一致。
@@ -94,11 +98,15 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 | `e id x y category type health [garrison m] [owner name]` | 敌方可辨认对象，`health` 以 5% 向下取整；锚格必有 `t` 证明。`mapObjects` 时可驻军建筑另带 `garrison` + 容量（不报他方驻军数）；`owner` + 所属 House 名与人类玩家从单位颜色读到的归属一致，名字与 `P` 行一致 |
 | `n id x y building type health [garrison m] [owner name]` | 当前可见的中立可占领或可驻军建筑（不含修桥小屋），血量与锚格同 `e`；`garrison` 同上；`owner` 为中立 House 名（不在 `P` 名册中） |
 | `P name country human\|ai alive\|defeated own\|other` | 玩家席位名册，每个参赛 House 一行（按名字排序），`country` 缺失时为 `-`；恰有一行 `own`。已战败席位保留并标 `defeated`。仅在 `playerRoster` 时输出本行和 `owner` 尾列。名字中的 `%` 和非 ASCII 字节以 `%HH` 转义，身份在本局稳定 |
+| `L id x y category type health owner rank mode cargo occupants capacity` | `mapKnowledge` 下共享的在场盟友对象。血量量化为 5%。未提供的数值为 `-1`，无模式用 `-`。盟友行没有己方动作能力，也不充当敌方或地形的视野证明 |
+| `M` / `m y x cells` | `mapKnowledge` 下的探索底图标记和行。底图使用开局基础地形，字符 `0–9,a–b` 标记已探索且当前不可见的格子，`g–r` 标记当前可见格，`f` 表示无探索数据。实时地形仍由 `t` 行提供 |
 | `a kind subject arg1 arg2 [type category]` | 每条动作仅引用本席输出的对象；详见下表 |
 | `c actor kind[,kind…]` | 每个本方对象至多一行；按种类授权参数化请求，不枚举对象／格子组合 |
 | `w type cell\|none` | 可用超武规则 ID 及目标形式，每席最多 128 项。该类型不引用实体 |
 
 **地图对象（`mapObjects`）。** `--version` 含 `map-objects` 的主机接受配置键 `mapObjects: true`，启用上表的 `object`、`overlay`、`garrison` 列；Arena 在主机声明该能力时自动写入。在 `terrainDelta` 下，对象标记属于地格行的一部分：砍倒一棵树或拆掉一段墙，该格会以新内容重发 `t` 行。
+
+己方建筑在施工、出售及被超时空移出期间暂不报告驻军容量。这些状态下引擎不会接受进驻命令。
 
 **地形增量（`terrainDelta`）。** `--version` 含 `terrain-delta` 的主机接受配置键 `terrainDelta: true`。此时每席的 `playing` 视图只发送与该席上一视图相比新进入或地形种类改变的 `t` 行，以及离开可见集合的 `r` 行；首个视图即完整集合。控制器维护每席的地形副本，按行应用后得到与非增量视图逐行相同的完整 `t` 集合（同样按 (y, x) 排序），`e`/`n` 锚格及动作引用照旧对照这个完整集合校验。同一视图内同一格只出现一次；`r` 一个副本里没有的格属协议错误。终局视图不改变副本。增量行若会超出 500,000 字节上限，主机中止对局而不是发出残缺视图。Arena 在主机声明该能力时自动启用，设环境变量 `RA_ARENA_NO_TERRAIN_DELTA=1` 可关闭（用于对照测试）。
 

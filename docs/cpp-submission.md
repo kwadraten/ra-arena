@@ -88,11 +88,11 @@ python tools/build-cpp-bot.py --bot bots/<提交名> --out <新目录> [--compil
 
 ## 5. 自测与验收
 
-- 7 人混战模板：[examples/ladder/sparring-cpp-plot-7p.json](../examples/ladder/sparring-cpp-plot-7p.json)（无矿柱 `plot`）与 [examples/ladder/sparring-cpp-plot-ore-7p.json](../examples/ladder/sparring-cpp-plot-ore-7p.json)（`YiKuaiDiOre.yrm`）：`contestant` 席 `kind: "cpp"` 指向 staging 目录，6 个陪练席全为引擎 `native-*` AI，**不设 `trustedBots`、不含 `exe`**。需要三支 C++ 陪练的组合见[复现指南](sparring-deployment.md)。
+- 1v1 自测模板用 `kind: "cpp"` 的 `contestant` 席指向暂存目录，对手为四支暂存 C++ 陪练（`themelios`、`stardust`、`iron`、`turtle`，不使用内置 AI）。模板使用 Windows 沙箱并保持 `trustedBots` 关闭；本地开发调试也可自行使用内置 AI 对练。[冰天雪地](../examples/ladder/sparring-cpp-1v1-ice.json) · [万福玛利亚](../examples/ladder/sparring-cpp-1v1-hail-mary.json) · [埃及之旅](../examples/ladder/sparring-cpp-1v1-egypt.json) · [沙丘一角](../examples/ladder/sparring-cpp-1v1-dune.json) · [复现指南](sparring-deployment.md)
 
 ```powershell
 dotnet run --project dotnet/Arena -c Release -- run --engine vera --mode headless --timing lockstep `
-  --config examples/ladder/sparring-cpp-plot-7p.json --out runs/<新目录>
+  --config examples/ladder/sparring-cpp-1v1-ice.json --out runs/<新目录>
 ```
 
 - 该命令在 Windows 上跑通即本席 trace 自测（模板已置 `trace: "own"`、`traceBot: "contestant"`），可用 `trace summary`/`show` 检查决策与 `log`；一切未加 `--ranked-cpp` 的运行都不计排名。

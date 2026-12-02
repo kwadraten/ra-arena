@@ -19,7 +19,7 @@ internal static class BotProtocol
     internal static string? ParameterShape(string kind) => kind switch
     {
         "stop" or "scatter" or "guard" or "primary_factory" or "power_toggle" => "self",
-        "move" or "attack_move" or "guard_cell" or "set_rally" => "cell",
+        "move" or "attack_move" or "march" or "attack_march" or "guard_cell" or "set_rally" => "cell",
         "move_target" or "attack_move_target" or "guard_target" or "enter" or "garrison" or "plant_c4" or "recycle" or "set_archive" => "object",
         _ => null,
     };

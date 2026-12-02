@@ -2707,6 +2707,53 @@ fn player_roster_is_negotiated_and_keeps_fog() {
 
 #[test]
 #[ignore = "requires retail YR assets (RA2_DIR)"]
+fn map_knowledge_shows_allies_and_admits_blind_march() {
+    use ra_arena_vera::{actions::Extensions, view::{ExplorationMap, observe_map}};
+    let mut cfg = fixture();
+    cfg.map = "XMP32S8.MAP".into();
+    cfg.fog_of_war = Some(true);
+    cfg.seats[0].team = Some(0);
+    cfg.seats[1].team = Some(0);
+    cfg.seats.push(ra_arena_vera::config::SeatConfig {
+        name: "rival".into(), country: 3, color: 2, start_waypoint: 6,
+        team: Some(1), native_ai: false, difficulty: None,
+    });
+    let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+    let [owner, ally, ..] = game.owners[..] else { unreachable!() };
+    let (x, y) = game.starts[0];
+    let map = ExplorationMap::capture(game.scene.sim());
+    let rt = &mut game.scene.runtime;
+    let scout = (1..=5).find_map(|d| rt.simulation.spawn_object_with_map_overlays(
+        "E1", ally, x + d, y, 0, &rt.resources.rules)).expect("spawn an allied scout");
+    for _ in 0..4 {
+        rt.advance_frame(&[], cfg.tick_ms, TickLane::Ordinary, &mut FrameEffects::empty()).unwrap();
+    }
+    let checks = Checks { sim: &rt.simulation, rules: &rt.resources.rules, owner };
+    let ext = Extensions { map_knowledge: true, strategic_movement: true, ..Extensions::default() };
+    let view = observe_map(&checks, 0, ext, None, &map);
+    assert!(!view.tsv.is_empty() && !view.overflow);
+    assert!(view.tsv.lines().any(|r| r.starts_with(&format!("L\t{scout}\t"))));
+    assert!(view.tsv.lines().any(|r| r.starts_with("m\t")));
+    assert!(!view.contacts.contains(&scout));
+    assert!(!view.own.iter().any(|o| o.id == scout));
+    assert!(!observe(&checks, 0).tsv.contains("\nL\t"));
+    let unit = view.own.iter().find(|o| checks.capability(o.id, Kind::March)).unwrap();
+    let unseen = checks.sim.resolved_terrain().unwrap().iter().find_map(|c| {
+        let cell = (c.rx, c.ry);
+        if checks.sim.fog().is_cell_revealed(owner, cell.0, cell.1) { return None; }
+        let order = Order::actor(Kind::March, unit.id, cell.0.into(), cell.1.into());
+        checks.march_request(&order, ext).then_some((cell, order))
+    }).expect("map has unrevealed destinations");
+    let ((rx, ry), order) = unseen;
+    assert!(!checks.march_request(&order, Extensions { map_knowledge: false, ..ext }));
+    assert!(matches!(checks.validate_with(&order, ext),
+        Some(Command::Move { entity_id, target_rx, target_ry })
+        if entity_id == unit.id && target_rx == rx && target_ry == ry));
+    assert!(checks.validate_with(&Order::actor(Kind::March, scout, rx.into(), ry.into()), ext).is_none());
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
 fn seat_visibility_and_stdio_ack() {
     let retail = game_dir(None).unwrap();
     let mut cfg = fixture();

@@ -49,7 +49,7 @@ internal static class Program
         }
 
         int executed = 0;
-        Console.WriteLine($"EloService started: mode={config.Mode}, map={config.Map}, seats={config.SeatsPerMatch}, dataDir={storage.DataDir}");
+        Console.WriteLine($"EloService started: mode={config.Mode}, maps=[{config.MapSummary()}], seats={config.SeatsPerMatch}, dataDir={storage.DataDir}");
         while (!cts.IsCancellationRequested)
         {
             if (maxMatches is not null && executed >= maxMatches.Value)
@@ -60,7 +60,7 @@ internal static class Program
                 var record = await runner.RunMatchAsync(state, storage, cts.Token);
                 executed++;
                 string winners = record.Winners.Count > 0 ? string.Join(",", record.Winners) : "draw";
-                Console.WriteLine($"[{executed}] {record.MatchId} status={record.Status} ranked={record.Ranked} winners=[{winners}] wall={record.WallSeconds}s replay={record.ReplayBytes}B");
+                Console.WriteLine($"[{executed}] {record.MatchId} map={record.Map} sw={record.Superweapons} units={record.UnitCount} credits={record.StartingCredits} status={record.Status} ranked={record.Ranked} winners=[{winners}] wall={record.WallSeconds}s replay={record.ReplayBytes}B");
 
                 bool dueByCount = config.SnapshotEveryMatches > 0 && state.MatchesSinceSnapshot >= config.SnapshotEveryMatches;
                 bool dueByTime = config.SnapshotIntervalMinutes > 0 &&
@@ -261,6 +261,58 @@ internal static class Program
             var staged = discover.DiscoverBots();
             Require(staged.Count == 1 && staged[0].Name == "goodbot",
                 $"C++ staging must admit only validated bots, got: {string.Join(",", staged.Select(b => b.Name))}");
+
+            // 7. Default 1v1 benchmark config, round-robin pair scheduling, and random map/rule sampling
+            var defaults = new EloConfig();
+            Require(defaults.Mode == "1v1" && defaults.SeatsPerMatch == 2, "Default mode must be 1v1 with 2 seats");
+            Require(defaults.ResolveMaps().SequenceEqual(["ice", "hail-mary", "egypt", "dune"]),
+                "Default map pool must be ice, hail-mary, egypt, dune");
+            Require(defaults.ShortGame && defaults.McvRedeploy && defaults.BuildOffAlly,
+                "Default 1v1 rules must enable shortGame, mcvRedeploy, buildOffAlly");
+            Require(defaults.ResolveSuperweaponsPool().SequenceEqual([false, true]) &&
+                    defaults.ResolveUnitCountPool().SequenceEqual([0, 10]) &&
+                    defaults.ResolveStartingCreditsPool().SequenceEqual([5000, 10000, 20000]),
+                "Default 1v1 random rule pools mismatch");
+
+            var rrRunner = new ArenaRunner(new EloConfig { BotKind = "cpp" }, tmp);
+            var rrState = new EloState();
+            var fourBots = new List<(string Name, string Dir)>
+            {
+                ("iron", "d1"), ("stardust", "d2"), ("themelios", "d3"), ("turtle", "d4")
+            };
+            var seenPairs = new HashSet<string>(StringComparer.Ordinal);
+            for (int k = 0; k < 6; k++)
+            {
+                var pair = rrRunner.SelectLineup(rrState, fourBots);
+                Require(pair.Count == 2 && pair[0].Name != pair[1].Name, "1v1 lineup must pick two distinct bots");
+                string pk = EloState.PairKey(pair[0].Name, pair[1].Name);
+                seenPairs.Add(pk);
+                rrState.PairCounts[pk] = (rrState.PairCounts.TryGetValue(pk, out int pc) ? pc : 0) + 1;
+                foreach (var b in pair)
+                {
+                    if (!rrState.Bots.TryGetValue(b.Name, out var br))
+                        rrState.Bots[b.Name] = br = new BotRating { Bot = b.Name };
+                    br.Matches++;
+                }
+            }
+            Require(seenPairs.Count == 6, $"4-bot 1v1 round-robin must cover all 6 pairs in 6 matches, got {seenPairs.Count}");
+
+            var seenMaps = new HashSet<string>(StringComparer.Ordinal);
+            var seenSw = new HashSet<bool>();
+            var seenUnits = new HashSet<int>();
+            var seenCredits = new HashSet<int>();
+            for (int k = 0; k < 200; k++)
+            {
+                var sampled = rrRunner.SampleMatchSettings();
+                seenMaps.Add(sampled.Map);
+                seenSw.Add(sampled.Superweapons);
+                seenUnits.Add(sampled.UnitCount);
+                seenCredits.Add(sampled.StartingCredits);
+            }
+            Require(seenMaps.SetEquals(["ice", "hail-mary", "egypt", "dune"]), "Map sampling did not cover all 4 maps");
+            Require(seenSw.SetEquals([false, true]), "Superweapons sampling did not cover false/true");
+            Require(seenUnits.SetEquals([0, 10]), "UnitCount sampling did not cover 0/10");
+            Require(seenCredits.SetEquals([5000, 10000, 20000]), "StartingCredits sampling did not cover 5000/10000/20000");
 
             Console.WriteLine("EloService self-test PASSED.");
             return 0;

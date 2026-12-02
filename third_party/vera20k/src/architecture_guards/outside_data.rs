@@ -72,6 +72,7 @@ const OUTSIDE_DATA_FILES: &[&str] = &[
     "map/lighting.rs",
     "map/map_file.rs",
     "map/overlay.rs",
+    "map/packed.rs",
     "map/preview.rs",
     "map/source.rs",
     "map/source/cache.rs",
@@ -181,8 +182,8 @@ const PANIC_PINS: &[(&str, &str, usize, &str)] = &[
     (
         "assets/csf_file.rs",
         "index",
-        14,
-        "label slots come from `native_label_search` or the push just made, and the format scanner indexes `chars` only below the `chars.len()` its loops test",
+        15,
+        "label slots come from `native_label_search` or the push just made, and the format scanner indexes `chars` only below the `chars.len()` its loops test; Ares dynamic text truncates at a byte offset from that string’s char_indices",
     ),
     (
         "assets/csf_file.rs",
@@ -205,14 +206,14 @@ const PANIC_PINS: &[(&str, &str, usize, &str)] = &[
     (
         "assets/mix_archive.rs",
         "index",
-        8,
-        "entry indices come from binary search; every entry range is checked against the archive length",
+        7,
+        "binary search splits only after getting its midpoint entry; every entry range is checked against the archive length",
     ),
     (
         "assets/mix_crypto.rs",
         "index",
-        5,
-        "fixed RSA key-block sizes over a block the header reader length-checked",
+        2,
+        "the copy takes the smaller of the decoded block and destination lengths for both slices",
     ),
     (
         "assets/pal_file.rs",
@@ -339,12 +340,6 @@ const PANIC_PINS: &[(&str, &str, usize, &str)] = &[
         "index",
         3,
         "cell and sample arrays built together, and RGB channels 0..3",
-    ),
-    (
-        "map/map_file.rs",
-        "index",
-        5,
-        "every cell record read follows the remaining-length check",
     ),
     (
         "map/overlay.rs",
@@ -577,8 +572,8 @@ const PANIC_PINS: &[(&str, &str, usize, &str)] = &[
     (
         "relay-protocol/sequenced.rs",
         "index",
-        25,
-        "source indexes into the MAX_PEERS-sized tables are below MAX_PEERS (`Ticket::parse` and the ordering decoder refuse larger), a certificate is MAC-checked over the length `parse` and `is_ordering_certificate_len` admitted, rate steps index the paced-rate table below its length, and `CONTINUOUS_FLOOR` reads the constant table's slowest rate in a const",
+        27,
+        "source indexes into the MAX_PEERS-sized tables are below MAX_PEERS (`Ticket::parse`, the ordering decoder and federated checksum receiver refuse larger sources, and fresh pace reports enumerate that same table), a certificate is MAC-checked over the length `parse` and `is_ordering_certificate_len` admitted, rate steps index the paced-rate table below its length, and `CONTINUOUS_FLOOR` reads the constant table's slowest rate in a const",
     ),
     (
         "relay-protocol/sequenced/downlink.rs",
@@ -667,8 +662,8 @@ const PANIC_PINS: &[(&str, &str, usize, &str)] = &[
     (
         "sim/command.rs",
         "index",
-        45,
-        "fixed field offsets inside the fixed-size record and its payload; a TargetHouse body is one of the fixed inner lengths, all inside the payload",
+        49,
+        "fixed field offsets inside the record; TargetHouse bodies fit the payload, and ModuleMessage bounds its data length to 96 before slicing its 98-byte body in the 104-byte payload",
     ),
     (
         "sim/snapshot.rs",

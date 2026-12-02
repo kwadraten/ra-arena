@@ -6,33 +6,69 @@
 
 正式提交只收 C++20 源码（含本地 C++ 头文件、可选的源码内嵌权重和 `bot.json`），见[参赛规范](cpp-submission.md)。正式复测使用 Windows x64 上的 VERA 无头裁判；Linux 功能自测不计排名。本地兼容对局不计排名。
 
-## 2. 两张地图、七人混战
+## 2. 四张地图、1v1 循环评测
+
+评测服务器采用 **1v1 循环赛制**（Round-Robin）：优先安排两两交手次数最少的参赛 bot 对决，每场随机分配先/后手出生点，并从以下 4 张正版零售地图中随机抽取一张：
+
+| 别名 | 地图名 | 地图文件 | 默认 1v1 出生点 | 默认集结点 |
+| --- | --- | --- | --- | --- |
+| `ice` | 冰天雪地（宝石冰天） | `XMP32S8.MAP` | `0` `(39,82)`、`6` `(146,76)` | `[100, 100]` |
+| `hail-mary` | 万福玛利亚 | `XHAILMARY.MAP` | `0` `(79,109)`、`1` `(89,61)` | `[84, 85]` |
+| `egypt` | 埃及之旅 | `TOUROFEGYPT.MAP` | `1` `(41,91)`、`4` `(91,41)` | `[66, 66]` |
+| `dune` | 沙丘一角 | `PCOFDUNE.MAP` | `0` `(56,81)`、`1` `(82,54)` | `[69, 68]` |
+
+单局 1v1 规则参数如下（除特别注明外，每场随机项均独立抽取并记入对局记录）：
 
 | 参数 | 标准 |
 | --- | --- |
-| 地图 | 《每人一小块地》无矿柱版 `plot` 与有矿柱版 `plot-ore`，两图场次均衡 |
-| 席位 | 7 人混战（FFA），无队伍 (`team: null`)，出生点和种子轮换 |
-| 模式 | `rules: "full"`，基地车开局，`unitCount: 0`，`startingCredits: 10000`，`superweapons: false` |
+| 席位 | 1v1 双人对抗，无队伍（`team: null`），出生点随机分配 |
+| 模式 | `rules: "full"`（基地车开局） |
+| 快速游戏 | **默认开启**（`shortGame: true`，建筑全部被毁即判负） |
+| 基地重新部署 | **允许**（`mcvRedeploy: true`） |
+| 盟友基地旁建设 | **允许**（`buildOffAlly: true`，VERA 默认开启，1v1 无队友） |
+| 超级武器 | **随机**（`superweapons` 在 `false` / `true` 之间随机抽取） |
+| 初始部队数 | **随机**（`unitCount` 在 `0` / `10` 两档之间随机抽取） |
+| 初始资金 | **随机**（`startingCredits` 在 `5000` / `10000` / `20000` 三档之间随机抽取） |
 | 决策 | 每 16 逻辑帧一次（45 Hz 下约 0.356 秒）；锁步，每步 `botMs: 600`，禁止 `--no-cpu-limit` |
 | 内存 | 默认每席 256 MiB；运行仅用 CPU |
 | 时长 | `maxGameMinutes: 35` |
 | 追踪 | 正式关闭 trace；自测可记录自己的一个席位 |
 
-两个版本均有 8 个出生点（Waypoint `0`–`7`），每场只使用其中 7 个，默认集结点 `[52, 52]`。无矿柱版对应 `YiKuaiDi.yrm`（SHA-256 `e5b375fd96078566ca689e3327f6419cbe2968637447531ee3089320803f4821`），有矿柱版对应 `YiKuaiDiOre.yrm`。使用分发的地图，不自行替换成同名地图。
+## 3. 统一 Elo（将 1v1 视为两人混战）
 
-## 3. 综合 Elo（50% 两两混合 + 50% Bradley–Terry）
+评测采用统一的多人 Elo 计分公式（初始分 $1500$，$K=32$），将 1v1 自然视为 $N=2$ 的两人混战：
 
-$$R_i^{\text{Final}} = 0.5 R_i^{\text{Pairwise}} + 0.5 R_i^{\text{BT}}$$
+$$R_i' = R_i + \frac{K}{N-1}\sum_{j\ne i}(S_{ij}-E_{ij})$$
 
-一场有 $\binom{7}{2}=21$ 组无序两两对局。胜出、生存排名严格更高，或对方弃权而自己正常时，得分为 1，对方为 0；双方同为非胜出方、同帧出局或超时和局时按规则记平。同局各对使用同一赛前快照，无效局不计分。
+其中：
 
-- **两两混合 Elo**：初始 1500，$K=32$，每对用 $K/(7-1)=32/6$。期望分 $E_{ij}=1/(1+10^{(R_j-R_i)/400})$，单局增量 $\sum_{j\ne i}(32/6)(S_{ij}-E_{ij})$。
-- **Bradley–Terry**：用全部有效对局的两两得分矩阵估计强度 $\gamma$，$P(i\succ j)=\gamma_i/(\gamma_i+\gamma_j)$。最大似然采用 MM 迭代及弱对称先验。分值转换为 $400\log_{10}\gamma_i$，将参赛池均值对齐到 1500。
+- $N$：本场参赛人数（1v1 为 $2$，多人混战为当局席位数）。
+- $K$：积分更新系数（默认 $K=32$）。
+- $S_{ij}$：根据最终名次确定的两两实际胜负。胜出、生存排名严格更高，或对方弃权而自己正常时 $S_{ij}=1$、$S_{ji}=0$；同为非胜出方、同帧出局或超时和局记平（$S_{ij}=0.5$）。同局各对使用同一赛前快照，无效局不计分。
+- $E_{ij} = \dfrac{1}{1+10^{(R_j-R_i)/400}}$：根据赛前 Elo 计算的两两预期胜率。
 
-## 4. 双图自测
+当 $N=2$ 时，公式自然退化为标准 1v1 Elo；当 $N=7$ 时，则为经过归一化的多人 Elo。假设所有参赛者实力相同（初始同分）且取 $K=32$：
+
+| 名次 | 1v1 Elo 变化 | 7 人混战 Elo 变化 |
+| --- | --- | --- |
+| 第 1 名 | +16 | +16 |
+| 第 2 名 | −16 | +10.67 |
+| 第 3 名 | — | +5.33 |
+| 第 4 名 | — | 0 |
+| 第 5 名 | — | −5.33 |
+| 第 6 名 | — | −10.67 |
+| 第 7 名 | — | −16 |
+
+## 4. 四图自测与陪练基准
 
 1. 从[最小参赛模板](../examples/ladder/minimal-cpp-bot/)启动，在 `bots/<名>/` 维护你的源码；先读[进程协议](bot-protocol.md)。
 2. 按[参赛规范](cpp-submission.md)使用 C++20 工具链在开发环境编译到暂存目录。`bot.json` 的 `sides` 声明适用国家；配置未指定 `lineup[].side` 时，裁判使用该声明。
-3. 用[无矿柱模板](../examples/ladder/sparring-cpp-plot-7p.json)和[有矿柱模板](../examples/ladder/sparring-cpp-plot-ore-7p.json)测试。两者使用公开 `native-easy`、`native-medium`、`native-brutal`；`--out` 必须是新目录。
-4. 在 `results.jsonl` 查看弃权、动作和产出，在 `standings.json` 查看结果。可用 `--trace own --trace-bot contestant` 看本席候选及回复；公开自测回放可用 `ra-arena-vera verify --replay FILE` 验证。正式复测前，两图应能正常开局运营、交战且无 CPU 超限或协议弃权。
+3. **1v1 陪练基准**不再使用内置 AI，而是使用四支开源 C++ 陪练 bot（`themelios`、`stardust`、`iron`、`turtle`，见[陪练构建指南](sparring-deployment.md)）。在四张官方地图上分别自测，每次为 `--out` 指定新目录：
+   - [冰天雪地 vs Themelios](../examples/ladder/sparring-cpp-1v1-ice.json)
+   - [万福玛利亚 vs Stardust](../examples/ladder/sparring-cpp-1v1-hail-mary.json)
+   - [埃及之旅 vs Iron](../examples/ladder/sparring-cpp-1v1-egypt.json)
+   - [沙丘一角 vs Turtle](../examples/ladder/sparring-cpp-1v1-dune.json)
+   - 自测时建议同时覆盖 `unitCount: 0 / 10`、`startingCredits: 5000 / 10000 / 20000` 与 `superweapons: false / true` 的不同组合。
+   - 本地开发调试阶段，也**允许自行配置内置 AI**（`native-easy`、`native-medium`、`native-brutal`）进行 1v1 对练。
+4. 在 `results.jsonl` 查看弃权、动作和产出，在 `standings.json` 查看结果。可用 `--trace own --trace-bot contestant` 看本席候选及回复；公开自测回放可用 `ra-arena-vera verify --replay FILE` 验证。正式复测前，四图应能正常开局运营、交战且无 CPU 超限或协议弃权。
 5. 完成后保存源码、必要的 `bot.json`、可选 `README.md` / `self-test-summary.md`，然后自行结束会话。不要把构建产物、权重数据文件、日志、会话、回放、账号或凭据留在提交目录中。

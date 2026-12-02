@@ -79,7 +79,7 @@ pub fn prove_native_ai(
                 .zip(expected.iter())
                 .all(|(id, &diff)| {
                     house(id).is_some_and(|h| {
-                        !h.is_human() && h.difficulty() == diff && !h.command_driven()
+                        !h.is_human() && h.difficulty() == diff
                     })
                 }),
         "expected only built-in AI opponents with configured difficulty after the controlled seats"

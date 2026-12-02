@@ -45,11 +45,14 @@ cl /std:c++20 /O2 /EHsc /I ..\..\cpp-sdk main.cpp
 
 ## 自测配置
 
-配套 7 人混战模板：
+四张官方地图的配套 1v1 陪练模板（四支 C++ 陪练 bot，不使用内置 AI；本地开发调试也可自行使用内置 AI 对练）：
 
-- `examples/ladder/sparring-cpp-plot-7p.json`（无矿柱 plot）
-- `examples/ladder/sparring-cpp-plot-ore-7p.json`（有矿柱 YiKuaiDiOre）
+- [冰天雪地 `ice` vs Themelios](../sparring-cpp-1v1-ice.json)
+- [万福玛利亚 `hail-mary` vs Stardust](../sparring-cpp-1v1-hail-mary.json)
+- [埃及之旅 `egypt` vs Iron](../sparring-cpp-1v1-egypt.json)
+- [沙丘一角 `dune` vs Turtle](../sparring-cpp-1v1-dune.json)
 
 模板中 `contestant` 指向 `../../runtime/cpp-bots/contestant`（本地构建产物
-目录，含 `bot.json` + `build.json` + 原生可执行文件）。陪练为 VERA 内置 AI
-（native-brutal/medium/easy），**不开启 `trustedBots`**。仅 Linux 可信本机自测需加 `--allow-unsandboxed-cpp`。
+目录，含 `bot.json` + `build.json` + 原生可执行文件），陪练指向
+`../../runtime/cpp-sparring/` 下的四支暂存 C++ 陪练，**不开启 `trustedBots`**。
+仅 Linux 可信本机自测需加 `--allow-unsandboxed-cpp`。

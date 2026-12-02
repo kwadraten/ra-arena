@@ -18,6 +18,9 @@
 
 - `tick` 是从 0 开始的决策号，`frame` 是本席引擎帧。VERA 每游戏秒 45 逻辑帧；正式间隔 16 帧。`rally` 是公开集结格，不是即时敌方位置。坐标是整数逻辑格。
 - `units`、`buildings` 是本方对象；血量是以 5% 为单位的量化百分比，不是原始 HP。`enemies` 仅含本席可辨认的敌方；对象失去视野后可能换别名。`neutralBuildings` 单列当前可见的可占领或可驻军中立建筑，如油井 `CAOILD`。`players` 若提供，可把可见敌方对象 `owner` 与 `players[].name` 对照；不透露黑幕中的位置、资产或资金。`human` 表示引擎的人类控制槽，不等于真人。按位置和新鲜度保存自己的情报，不用上一步别名下令。
+- `allies` 共享盟友的在场单位和建筑，支持在本席迷雾中查阅，包含归属、位置、类型、血量以及可用的星级、维修模式、装载量和驻军信息。盟友别名以 `l` 开头，不能用来指挥盟军。
+- `exploredTerrain` 是探索底图。每行 `{y,x,cells}` 从 `x` 开始连续编码。`0–9`、`a–b` 表示已探索但当前不可见的 0–11 类基础地形，`g–r` 表示当前可见的同类地形，`f` 或缺失格表示尚无探索数据。SDK 的 `explored_cell_at` 可查询格子的 `kind` 和 `visible`。`terrain` 仍提供本步采样到的实时地形及动态物件。
+- 有 `exploredTerrain` 时，具有相应能力的己方单位可以用 `march` 或 `attack_march` 向迷雾或黑幕内的地格下令。引擎按单位移动规则寻路；目标格的障碍和对象需要实际探索才会出现在观测里。
 - `economy`（若提供）含 `credits`、`powerOutput`、`powerDrain`；供电不足会影响建造与部分设施。`production` 列出生产类别、规则 `type`、`progress`（0–100）、`state`（`building`、`paused`、`ready`、`queued`）及 `queued`（该型号额外排队数，不含在制件）。
 - `terrain` 为可见格采样，不是整张地图；`kind == 5` 是资源格，`gems: true` 标示彩矿，`object` 可报告树木或矿柱（如 `TIBTRE01`），`overlay` 可报告墙、桥面、岩石或箱子。若提供 `cargo`，它是本方矿车装载量；`occupants` / `capacity` 是可驻军建筑的现员 / 容量，不报告敌方驻军现员。缺可选字段不是协议错误。
 

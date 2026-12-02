@@ -9,7 +9,7 @@ internal sealed class PipelineProfile
 
     internal double ParseMs, FilterMs, DecideMs, HostReplyMs, TraceMs;
     internal int ParsedViews;
-    internal long ViewBytes;
+    internal long ViewBytes, BotObservationBytes;
 
     internal static double Elapsed(long started) => Stopwatch.GetElapsedTime(started).TotalMilliseconds;
 
@@ -20,7 +20,7 @@ internal sealed class PipelineProfile
             Assets.WriteJson(Path.Combine(output, $"pipeline-{round}.json"), new
             {
                 round, decisions, ParsedViews, ViewBytes, wallMs = Elapsed(_started),
-                ParseMs, FilterMs, DecideMs, HostReplyMs, TraceMs,
+                ParseMs, FilterMs, DecideMs, HostReplyMs, TraceMs, BotObservationBytes,
             });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

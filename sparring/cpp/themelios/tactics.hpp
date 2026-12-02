@@ -1,8 +1,8 @@
 #ifndef RA_THEMELIOS_TACTICS_HPP
 #define RA_THEMELIOS_TACTICS_HPP
 
-#include "ra_opening.hpp"
-#include "ra_knowledge.hpp"
+#include "ra_deployment.hpp"
+#include "specialists.hpp"
 
 #include <array>
 #include <cmath>
@@ -13,7 +13,9 @@
 
 namespace themelios {
 struct Tactics {
-    void plan(const ra_arena::Value& view, ra_sparring::Orders& orders);
+    MacroHints prepare_hints(const ra_arena::Value& view, const ra_sparring::ArmsPlan& arms);
+    void plan(const ra_arena::Value& view, ra_sparring::Orders& orders, ra_sparring::Field& field,
+              const ra_sparring::Deployment* deployment = nullptr);
 
 private:
     using Value = ra_arena::Value;
@@ -24,26 +26,32 @@ private:
     enum Class { inf, arm, bld, air };
     enum class Phase { muster, engage, withdraw };
     static constexpr int never = -1000000;
-    static constexpr int side = 64;
-    static constexpr int sectors = side * side;
-
-    struct Site { std::string owner, type; Point at; int seen; };
-    struct Recent { int at; int tag; };
+    using Site = KnownSite;
+    struct Recent {
+        int at = never;
+        int tag = 0;
+        ra_sparring::TargetLock target;
+        Point last{}, goal{}, failed{-1, -1};
+        int stalled = 0, retry = never;
+        bool moving = false;
+    };
     struct Mission {
         std::string owner;
         Point at{};
         Phase phase = Phase::muster;
         int until = never;
         double peak = 0;
+        double closest = 1e9;
+        int gatherDeadline = never;
     } mission_;
     std::unordered_map<int, Site> sites_;
     std::unordered_map<std::string, int> retry_;
-    // Observation aliases are ephemeral, including friendly aliases. Debounce
-    // by type + origin cell + intent, never by actor, action, or target alias.
-    std::unordered_map<std::uint64_t, Recent> recent_;
-    std::array<int, sectors> seen_{}, tried_{};
-    int lastFrame_ = never, lastHostile_ = never, airUntil_ = never;
+    std::unordered_map<std::string, Recent> recent_;
+    std::unordered_map<int, int> siteRetry_;
+    int lastFrame_ = never, airUntil_ = never;
     bool started_ = false;
+    Aerospace aerospace_;
+    Specialists specialists_;
 
     struct Actor {
         const Value* row;
@@ -61,15 +69,13 @@ private:
         int tag;
         bool march = false;
         const Value* action = nullptr;
-        int sector = -1;
+        const Value* target = nullptr;
     };
     struct Shot { std::size_t enemy; const Value* action; double score, damage; };
     struct Turn;
 
     static bool valid(Point p) { return p.x >= 0 && p.x < 512 && p.y >= 0 && p.y < 512; }
     static int cell(Point p) { return p.y * 512 + p.x; }
-    static int sector(Point p) { return (p.y / 8) * side + p.x / 8; }
-    static Point center(int s) { return {(s % side) * 8 + 4, (s / side) * 8 + 4}; }
     static double dist(Point a, Point b) { return std::sqrt(ra_sparring::dist2(a, b)); }
     static Point offset(Point to, Point from, double amount) {
         const auto d = dist(to, from);
@@ -86,14 +92,12 @@ private:
     }
     static bool combat(const Actor& a);
     static Actor actor(const Value& row);
-    static std::uint64_t origin(const Actor& a) {
-        return (static_cast<std::uint64_t>(std::hash<SV>{}(a.type)) << 18) | static_cast<unsigned>(cell(a.at));
-    }
+
 };
 
 inline Tactics::Class Tactics::targetClass(SV type, SV category) {
     using ra_sparring::one_of;
-    if (category == "aircraft" || one_of(type, {"JUMPJET", "COSMO", "DISK", "ZEP", "SCHP", "SHAD", "HIND"})) return air;
+    if (category == "aircraft" || one_of(type, {"ORCA", "BEAG", "JUMPJET", "COSMO", "DISK", "ZEP", "SCHP", "SHAD", "HIND"})) return air;
     if (category == "infantry") return inf;
     if (category == "building" || category == "defense") return bld;
     return arm;
@@ -139,53 +143,69 @@ struct Tactics::Turn {
     Tactics& m;
     const Value& view;
     Orders& orders;
+    ra_sparring::Field& field;
+    const ra_sparring::Deployment* deployment = nullptr;
     int frame;
     Point home, rally, centroid;
+    ra_sparring::Waterways water;
     std::vector<Actor> own, defenders, enemy, neutral;
     std::vector<std::size_t> army, miners;
     std::unordered_map<SV, std::size_t> ownIndex, enemyIndex, neutralIndex;
     std::unordered_map<SV, bool> defeated;
     std::unordered_map<int, int> terrain;
-    std::unordered_set<int> occupied;
+    std::unordered_map<SV, int> enemyBldgCounts;
+    int totalPowerPlants = 0, totalPoweredDefenses = 0;
     std::vector<std::vector<const Value*>> actions;
     std::array<std::vector<std::size_t>, 4> raids;
     std::vector<const Actor*> protectedAssets;
-    std::vector<bool> stationed;
+    std::vector<Point> desoZones;
+    std::vector<bool> stationed, firing;
     std::vector<double> enemyValue;
     std::vector<Bid> bids;
     bool crisis = false, lastStand = false, cleanup = false;
     double armyPower = 0, homePower = 0;
     int homeContacts = 0;
 
-    Turn(Tactics& memory, const Value& v, Orders& o)
-        : m(memory), view(v), orders(o), frame(ra_sparring::num(v, "frame", ra_sparring::num(v, "tick"))),
-          home(ra_sparring::rally(v)), rally(home), centroid(home) {}
+    Turn(Tactics& memory, const Value& v, Orders& o, ra_sparring::Field& board,
+         const ra_sparring::Deployment* dep = nullptr)
+        : m(memory), view(v), orders(o), field(board), deployment(dep),
+          frame(ra_sparring::num(v, "frame", ra_sparring::num(v, "tick"))),
+          home(ra_sparring::rally(v)), rally(home), centroid(home), water(v["terrain"]) {}
 
     void observe();
-    void perimeter();
+    void assessPerimeter();
+    void layerSpecialists();
+    void dispatchPerimeter();
     void front();
     void objectives();
     void dispatch();
     void fire();
     void emit();
     void search(bool late);
+    bool nearDesoZone(Point p, int radius2 = 110) const {
+        return std::any_of(desoZones.begin(), desoZones.end(), [&](Point z) {
+            return ra_sparring::dist2(p, z) <= radius2;
+        });
+    }
+    Recent& recent(const Actor& a) { return m.recent_.at(std::string(a.id)); }
     bool ready(const Actor& a, int tag, int cooldown) const;
     bool emitMove(const Actor& a, const Bid& bid);
     Point cover(Point at) const;
     double threat(Point at, Class cls, double buffer) const;
-    std::optional<Point> legalProgress(const Actor& a, Point goal) const;
 };
 
 inline void Tactics::Turn::observe() {
     using namespace ra_sparring;
     if (!m.started_ || frame < m.lastFrame_) {
         m.started_ = true;
-        m.seen_.fill(never); m.tried_.fill(never);
         m.sites_.clear(); m.retry_.clear(); m.recent_.clear(); m.mission_ = {};
-        m.lastHostile_ = m.airUntil_ = never;
+        m.siteRetry_.clear();
+        m.airUntil_ = never;
+        m.aerospace_ = Aerospace{};
+        m.specialists_ = Specialists{};
     }
     m.lastFrame_ = frame;
-    std::erase_if(m.recent_, [&](const auto& row) { return frame - row.second.at > 650; });
+    std::erase_if(m.siteRetry_, [&](const auto& row) { return frame >= row.second; });
     std::erase_if(m.retry_, [&](const auto& row) { return frame >= row.second; });
     const auto collect = [](const Value& rows, std::vector<Actor>& out) {
         for (const auto& row : rows.array()) {
@@ -216,14 +236,30 @@ inline void Tactics::Turn::observe() {
     if (anchor) home = anchor->at;
     else if (mcv != own.end()) home = mcv->at;
     else if (!own.empty()) home = own.front().at;
-    actions.resize(own.size()); stationed.resize(own.size());
+    actions.resize(own.size()); stationed.resize(own.size()); firing.resize(own.size());
     std::int64_t x = 0, y = 0;
     for (std::size_t i = 0; i < own.size(); ++i) {
-        const auto& a = own[i]; ownIndex.emplace(a.id, i);
+        auto& a = own[i]; ownIndex.emplace(a.id, i);
+        if (const auto gf = m.specialists_.gunner_override(a.id)) {
+            a.f.range = gf->range;
+            a.f.vs = gf->vs;
+        }
         if (a.f.role == "miner") miners.push_back(i);
-        if (combat(a)) { army.push_back(i); x += a.at.x; y += a.at.y; armyPower += a.power; }
-        m.seen_[sector(a.at)] = frame;
+        if (combat(a) && a.cls != air && a.category != "naval" && !field.inside_producer(a.at)) {
+            army.push_back(i); x += a.at.x; y += a.at.y; armyPower += a.power;
+        }
+        auto& r = m.recent_[std::string(a.id)];
+        r.stalled = r.moving && r.last == a.at ? r.stalled + 1 : 0;
+        r.last = a.at;
+        if (r.stalled >= 16) {
+            r.failed = r.goal;
+            r.retry = frame + 1500;
+            r.stalled = 0;
+            r.moving = false;
+            r.target = {};
+        }
     }
+    std::erase_if(m.recent_, [&](const auto& row) { return !ownIndex.contains(row.first); });
     centroid = army.empty() ? home : Point{static_cast<int>(x / army.size()), static_cast<int>(y / army.size())};
     for (std::size_t i = 0; i < neutral.size(); ++i) neutralIndex.emplace(neutral[i].id, i);
     for (const auto& a : view["actions"].array()) {
@@ -234,32 +270,34 @@ inline void Tactics::Turn::observe() {
         const Point p = point(tile);
         if (!valid(p)) continue;
         terrain.emplace(cell(p), num(tile, "kind"));
-        m.seen_[sector(p)] = frame;
     }
-    if (!enemy.empty()) m.lastHostile_ = frame;
+    std::unordered_set<int> liveBuildings;
     for (std::size_t i = 0; i < enemy.size(); ++i) {
         const auto& e = enemy[i]; enemyIndex.emplace(e.id, i);
         if (e.cls == bld) {
-            occupied.insert(cell(e.at));
+            liveBuildings.insert(cell(e.at));
             m.sites_.insert_or_assign(cell(e.at), Site{std::string(e.owner), std::string(e.type), e.at, frame});
         }
         if (e.cls == air && e.power > 0) m.airUntil_ = frame + 240;
     }
-    for (const auto& a : defenders) { m.seen_[sector(a.at)] = frame; m.sites_.erase(cell(a.at)); occupied.insert(cell(a.at)); }
-    for (const auto& a : neutral) { m.sites_.erase(cell(a.at)); occupied.insert(cell(a.at)); }
+    for (const auto& a : defenders) m.sites_.erase(cell(a.at));
+    for (const auto& a : neutral) m.sites_.erase(cell(a.at));
     std::erase_if(m.sites_, [&](const auto& row) {
-        const auto& s = row.second;
-        return isDefeated(s.owner) || frame - s.seen > 3800 || (frame - s.seen > 32 && terrain.contains(row.first));
+        return !liveBuildings.contains(row.first) && terrain.contains(row.first);
     });
     struct Infrastructure { int power = 0, poweredDefenses = 0; std::unordered_map<SV, int> byType; };
     std::unordered_map<SV, Infrastructure> infrastructure;
     for (const auto& [key, s] : m.sites_) {
         (void)key;
-        if (s.owner.empty() || frame - s.seen > 2400) continue;
+        if (frame - s.seen > 2400) continue;
+        const auto& bFacts = building_facts(s.type);
+        if (bFacts.role == "power") ++totalPowerPlants;
+        if (bFacts.role == "defense" && bFacts.powered) ++totalPoweredDefenses;
+        ++enemyBldgCounts[s.type];
+        if (s.owner.empty()) continue;
         auto& entry = infrastructure[s.owner];
-        const auto& facts = building_facts(s.type);
-        if (facts.role == "power") ++entry.power;
-        if (facts.role == "defense" && facts.powered) ++entry.poweredDefenses;
+        if (bFacts.role == "power") ++entry.power;
+        if (bFacts.role == "defense" && bFacts.powered) ++entry.poweredDefenses;
         ++entry.byType[s.type];
     }
     for (const auto& e : enemy) {
@@ -290,18 +328,166 @@ inline double Tactics::Turn::threat(Point at, Class cls, double buffer) const {
 inline Tactics::Point Tactics::Turn::cover(Point at) const {
     using namespace ra_sparring;
     const Actor* best = nullptr;
-    double far = 15;
+    double bestRank = 1e9;
     const bool low = num(view["economy"], "powerOutput") < num(view["economy"], "powerDrain");
     for (const auto& a : defenders) {
-        if (dist(home, a.at) > 18 || std::max(effect(a, arm), effect(a, inf)) <= 0) continue;
+        if (dist(home, a.at) > 24 || std::max(effect(a, arm), effect(a, inf)) <= 0) continue;
         if (low && !one_of(a.type, {"GAPILL", "NALASR", "YAGGUN"})) continue;
         const double d = dist(a.at, at);
-        if (d < far) { far = d; best = &a; }
+        if (d >= 18.0) continue;
+        const double rank = d - (a.type == "GTGCAN" ? 5.5 : 0.0);
+        if (rank < bestRank) { bestRank = rank; best = &a; }
     }
-    return best ? offset(best->at, home, 3) : home;
+    return best ? offset(best->at, home, best->type == "GTGCAN" ? 4.0 : 3.0) : home;
 }
 
-inline void Tactics::Turn::perimeter() {
+inline void Tactics::Turn::layerSpecialists() {
+    using namespace ra_sparring;
+    desoZones.clear();
+    for (const auto& a : own) {
+        if (a.type == "DESO" && deployment && deployment->stationed(a.id)) {
+            desoZones.push_back(a.at);
+        }
+    }
+
+    Point frontAxis = m.mission_.until != never ? m.mission_.at : rally;
+    double nearestEnemy = 1e9;
+    for (const auto& [_, s] : m.sites_) {
+        const double d = dist(home, s.at);
+        if (d < nearestEnemy) { nearestEnemy = d; frontAxis = s.at; }
+    }
+    for (const auto& e : enemy) {
+        if (e.cls == air) continue;
+        const double d = dist(home, e.at);
+        if (d < nearestEnemy) { nearestEnemy = d; frontAxis = e.at; }
+    }
+
+    std::vector<Point> necks = field.necks(home, 26);
+    std::stable_sort(necks.begin(), necks.end(), [&](Point a, Point b) {
+        double ra = dist(a, frontAxis), rb = dist(b, frontAxis);
+        for (int c : {inf, arm}) for (auto idx : raids[c]) {
+            ra = std::min(ra, dist(a, enemy[idx].at) * 0.7);
+            rb = std::min(rb, dist(b, enemy[idx].at) * 0.7);
+        }
+        return ra < rb;
+    });
+
+    // 1. Desolator narrow-route placement and spacing (shared Deployment handles toggling).
+    // Deployment marks DESO unsafe if any friendly infantry (including another DESO), miner, or MCV
+    // is within dist2 <= 100, so every DESO post stays > 10.5 cells clear of other DESOs and miners.
+    std::vector<std::size_t> desos;
+    for (auto i : army) {
+        const auto& a = own[i];
+        if (a.type != "DESO" || stationed[i] || orders.busy(a.id)) continue;
+        if (deployment && deployment->stationed(a.id)) continue;
+        desos.push_back(i);
+    }
+    std::sort(desos.begin(), desos.end(), [&](auto a, auto b) { return own[a].id < own[b].id; });
+
+    auto score_deso_cell = [&](Point p, Point anchor, SV selfId) -> double {
+        if (!field.visible(p) || !field.pass(p, Travel::Land)) return -1e9;
+        if (nearDesoZone(p, 115)) return -1e9;
+        double sc = 50.0 - dist(p, anchor) * 5.0;
+        const int w = field.width_at(p);
+        if (w >= 1 && w <= 3) sc += 24.0;
+        else if (w == 4) sc += 10.0;
+        if (field.screened(p, frontAxis)) sc += 10.0;
+        bool nearEco = false, nearInf = false;
+        for (const auto& ally : own) {
+            if (ally.id == selfId) continue;
+            const int d2 = dist2(p, ally.at);
+            if (d2 > 105) continue;
+            if (one_of(ally.f.role, {"miner", "mcv"})) nearEco = true;
+            else if (ally.cls == inf) nearInf = true;
+        }
+        sc += nearEco ? -65.0 : 32.0;
+        sc += nearInf ? -22.0 : 16.0;
+        sc -= field.hazard(p, Travel::Land) * 0.2;
+        sc -= threat(p, inf, 1.0) * 16.0;
+        return sc;
+    };
+
+    const bool engaging = m.mission_.phase == Phase::engage && m.mission_.until != never && !crisis;
+    int flankIdx = 0;
+    for (auto i : desos) {
+        const auto& a = own[i];
+        if (a.hp <= 35 && dist(a.at, home) > 9 && threat(a.at, a.cls, 2.0) > 0.1 && !lastStand) {
+            stationed[i] = true;
+            bids.push_back({i, 138.0 + (35 - a.hp) * 0.35, cover(a.at), 200});
+            continue;
+        }
+        std::optional<Point> chosen;
+        double bestScore = -1e8;
+        // Prefer distinct uncovered narrow necks near home first.
+        for (Point neck : necks) {
+            if (nearDesoZone(neck, 100)) continue;
+            for (int push = 0; push <= 3; push += 3) {
+                const Point center = push == 0 ? neck : offset(neck, frontAxis, static_cast<double>(push));
+                for (int dy = -3; dy <= 3; ++dy) for (int dx = -3; dx <= 3; ++dx) {
+                    const Point cand{center.x + dx, center.y + dy};
+                    if (cand != a.at && field.occupied(cand)) continue;
+                    const double sc = score_deso_cell(cand, neck, a.id);
+                    if (sc > bestScore) { bestScore = sc; chosen = cand; }
+                }
+            }
+        }
+        // Open map or extra DESO: take a spaced flank/outer screen clear of friendly infantry.
+        if (!chosen) {
+            const Point base = engaging ? centroid : home;
+            const double dx = static_cast<double>(frontAxis.x - base.x);
+            const double dy = static_cast<double>(frontAxis.y - base.y);
+            const double len = std::max(1.0, std::hypot(dx, dy));
+            const int side = (flankIdx++ % 2 == 0) ? 1 : -1;
+            const Point anchor{
+                std::clamp(static_cast<int>(std::lround(base.x + (dx / len) * 12.0 - (dy / len) * 6.0 * side)), 1, 510),
+                std::clamp(static_cast<int>(std::lround(base.y + (dy / len) * 12.0 + (dx / len) * 6.0 * side)), 1, 510)};
+            for (int dyOff = -4; dyOff <= 4; ++dyOff) for (int dxOff = -4; dxOff <= 4; ++dxOff) {
+                const Point cand{anchor.x + dxOff, anchor.y + dyOff};
+                if (cand != a.at && field.occupied(cand)) continue;
+                const double sc = score_deso_cell(cand, anchor, a.id);
+                if (sc > bestScore) { bestScore = sc; chosen = cand; }
+            }
+        }
+        if (!chosen) continue;
+        stationed[i] = true;
+        desoZones.push_back(*chosen);
+        if (dist(a.at, *chosen) > 2.0) {
+            bids.push_back({i, crisis ? 104.0 : 88.0, *chosen, 260, false});
+        }
+    }
+
+    // 2. France GTGCAN forward GGI screen (shared Deployment handles GGI deploy/retract).
+    if (!crisis) {
+        std::vector<Point> cannons;
+        for (const auto& d : defenders) if (d.type == "GTGCAN") cannons.push_back(d.at);
+        if (!cannons.empty()) {
+            std::vector<std::size_t> ggis;
+            for (auto i : army) {
+                const auto& a = own[i];
+                if (a.type != "GGI" || stationed[i] || orders.busy(a.id)) continue;
+                if (deployment && deployment->stationed(a.id)) continue;
+                ggis.push_back(i);
+            }
+            std::sort(ggis.begin(), ggis.end(), [&](auto a, auto b) { return own[a].id < own[b].id; });
+            const std::size_t screenCap = std::min<std::size_t>({std::size_t{2}, cannons.size(), ggis.size()});
+            for (std::size_t k = 0; k < screenCap; ++k) {
+                const auto i = ggis[k];
+                const auto& a = own[i];
+                const Point cPos = cannons[k % cannons.size()];
+                const Point aim = !necks.empty() ? necks.front() : frontAxis;
+                const Point nominal = offset(cPos, aim, 3.5);
+                const Point post = field.open_post(nominal, cPos);
+                if (nearDesoZone(post, 110)) continue;
+                stationed[i] = true;
+                if (dist(a.at, post) > 2.5) {
+                    bids.push_back({i, 74.0, post, 260, true});
+                }
+            }
+        }
+    }
+}
+
+inline void Tactics::Turn::assessPerimeter() {
     using namespace ra_sparring;
     for (const auto& a : defenders) if (dist(home, a.at) <= 20 && (yard(a.type) || producer(a.type) || a.f.role == "refinery")) protectedAssets.push_back(&a);
     for (auto i : miners) protectedAssets.push_back(&own[i]);
@@ -323,6 +509,10 @@ inline void Tactics::Turn::perimeter() {
         crisis |= raid && direct;
     }
     crisis |= homePower >= 3.3 || homeContacts >= 3;
+}
+
+inline void Tactics::Turn::dispatchPerimeter() {
+    using namespace ra_sparring;
     if (!homeContacts && frame >= m.airUntil_) return;
     for (int c : {air, arm, bld, inf}) {
         if (raids[c].empty() && (c != air || frame >= m.airUntil_)) continue;
@@ -338,6 +528,21 @@ inline void Tactics::Turn::perimeter() {
             if (u > urgency) { urgency = u; lead = i; }
         }
         const Actor* target = lead < enemy.size() ? &enemy[lead] : nullptr;
+        Point outerPost = home;
+        if (target && c != air && !crisis) {
+            const double gap = dist(home, target->at);
+            for (int d = static_cast<int>(std::min(17., gap - 1.)); d >= 5; --d) {
+                const Point mouth = offset(home, target->at, d);
+                const int width = field.width_at(mouth);
+                if (width == 0 || width > 3 || !field.pass(mouth, Travel::Land)) continue;
+                const Point inside = offset(mouth, home, 3.);
+                const Point post = field.open_post(inside, home);
+                if (field.clearance(post) == 4 && dist(home, post) < d && dist(post, mouth) <= 5.) {
+                    outerPost = post;
+                    break;
+                }
+            }
+        }
         const int count = target ? std::min(crisis ? 10 : 4, 1 + static_cast<int>(raids[c].size()) + (crisis ? 2 : 0)) : 1;
         for (int n = 0; n < count; ++n) {
             std::size_t best = own.size();
@@ -357,8 +562,9 @@ inline void Tactics::Turn::perimeter() {
             if (target) {
                 goal = offset(target->at, home, std::max(1., a.f.range - 1.0));
                 if (c != air && !crisis) {
-                    const auto behind = cover(target->at);
+                    const auto behind = outerPost != home ? outerPost : cover(target->at);
                     if (behind != home && dist(behind, target->at) <= a.f.range + 2.5) goal = behind;
+                    if (a.cls == inf && a.type != "DESO" && nearDesoZone(goal, 105)) goal = cover(home);
                 }
             }
             if (dist(a.at, goal) > 3 && (!target || dist(a.at, target->at) > a.f.range + .5))
@@ -373,7 +579,7 @@ inline void Tactics::Turn::front() {
     std::optional<Candidate> best, active;
     const auto consider = [&](SV owner, SV type, Point at, bool visible, bool mobile, double freshness) {
         const auto key = std::string(owner);
-        if (!owner.empty() && m.retry_.contains(key)) return;
+        if ((!owner.empty() && m.retry_.contains(key)) || m.siteRetry_.contains(cell(at))) return;
         double local = 0, regionalAssets = 0;
         for (const auto& e : enemy) {
             const auto d = ra_sparring::dist2(at, e.at);
@@ -391,8 +597,19 @@ inline void Tactics::Turn::front() {
         const bool matches = !mission.owner.empty() ? owner == mission.owner : ra_sparring::dist2(at, mission.at) <= 324;
         if (mission.until != never && matches && better(active)) active = c;
     };
+    cleanup = frame >= 6500 && !crisis && std::none_of(enemy.begin(), enemy.end(), [](const Actor& a) {
+        return a.cls != bld && combat(a);
+    });
+    if (mission.phase == Phase::engage && mission.until != never && cleanup) {
+        const double gap = dist(centroid, mission.at);
+        if (gap + 2.0 < mission.closest) {
+            mission.closest = gap;
+            mission.until = std::max(mission.until, frame + 1800);
+        }
+    }
     if (mission.until != never && frame >= mission.until) {
-        if (!mission.owner.empty()) m.retry_.insert_or_assign(mission.owner, frame + 480);
+        if (cleanup) m.siteRetry_.insert_or_assign(cell(mission.at), frame + 1100);
+        else if (!mission.owner.empty()) m.retry_.insert_or_assign(mission.owner, frame + 480);
         mission = {};
     }
     for (const auto& row : m.sites_) {
@@ -407,7 +624,6 @@ inline void Tactics::Turn::front() {
         mission = {std::string(best->owner), best->at, Phase::muster, frame + 3800, 0};
         active = best;
     }
-    cleanup = frame >= 8000 && (m.sites_.empty() || (active && active->mobile));
     if (!active) return;
     const double readyPower = std::max(0., armyPower - [&] {
         double power = 0;
@@ -419,14 +635,15 @@ inline void Tactics::Turn::front() {
     if (!active->mobile) classes[bld] = true;
     for (const auto& e : enemy) if (dist(active->at, e.at) <= 14) {
         classes[e.cls] = true;
-        if (combat(e)) enemyPower += e.power;
+        if (combat(e)) enemyPower += e.power * (cleanup && e.cls == bld ? .25 : 1.);
     }
     for (auto i : army) if (!stationed[i]) {
         for (auto c : {inf, arm, bld, air}) if (classes[c] && effect(own[i], c) > 0) { capable += own[i].power; break; }
     }
     const Point old = mission.at;
     mission.at = active->at;
-    if (mission.phase == Phase::engage && (crisis || readyPower < mission.peak * .52 || capable < enemyPower * .70) && !lastStand) {
+    if (old != mission.at) mission.closest = dist(centroid, mission.at);
+    if (mission.phase == Phase::engage && (crisis || (!cleanup && (readyPower < mission.peak * .52 || capable < enemyPower * .70))) && !lastStand) {
         mission.phase = Phase::withdraw;
         mission.until = frame + 360;
     } else if (mission.phase == Phase::engage) {
@@ -434,50 +651,30 @@ inline void Tactics::Turn::front() {
         if (active->visible && old != mission.at && !m.sites_.contains(cell(old)) && terrain.contains(cell(old))) mission.until = frame + 2800;
     } else if (mission.phase == Phase::muster && !crisis &&
                (lastStand || (capable >= (cleanup ? 0.3 : 3.2) && capable >= enemyPower * (cleanup ? .95 : 1.28)))) {
+        const auto staged = std::count_if(army.begin(), army.end(), [&](std::size_t i) {
+            return !stationed[i] && dist(own[i].at, centroid) <= 9.;
+        });
+        if (!cleanup && !lastStand && staged * 3 < static_cast<std::ptrdiff_t>(army.size()) * 2) {
+            if (mission.gatherDeadline == never) mission.gatherDeadline = frame + 240;
+            if (frame < mission.gatherDeadline) return;
+        }
         mission.phase = Phase::engage;
         mission.peak = readyPower;
+        mission.closest = dist(centroid, mission.at);
         mission.until = frame + 2800;
     }
 }
 
 inline void Tactics::Turn::objectives() {
     using namespace ra_sparring;
-    if (crisis) return;
-    // Only current capture offers; proposals are ranked by the durable site
-    // location and present risk, not by previously remembered site aliases.
-    std::vector<Bid> claims;
-    for (std::size_t i = 0; i < own.size(); ++i) {
-        const auto& a = own[i];
-        if (!one_of(a.type, {"ENGINEER", "SENGINEER", "YENGINEER"}) || orders.busy(a.id)) continue;
-        for (const auto* p : actions[i]) {
-            if (text(*p, "kind") != "capture") continue;
-            const auto id = text(*p, "target");
-            const Actor* site = nullptr;
-            if (const auto n = neutralIndex.find(id); n != neutralIndex.end()) site = &neutral[n->second];
-            else if (const auto e = enemyIndex.find(id); e != enemyIndex.end()) site = &enemy[e->second];
-            if (!site || site->cls != bld) continue;
-            const bool economic = one_of(site->type, {"CAOILD", "CAAIRP"});
-            if (!economic && !yard(site->type) && !producer(site->type)) continue;
-            const double risk = threat(site->at, inf, 4);
-            if (risk >= 2.35) continue;
-            const auto d = dist(a.at, site->at);
-            claims.push_back({i, 88 + (economic ? 8. : 1.) - d * .6 - risk * 10,
-                              site->at, 400000 + cell(site->at), false, p});
-        }
-    }
-    std::stable_sort(claims.begin(), claims.end(), [](const Bid& a, const Bid& b) { return a.score > b.score; });
-    std::unordered_set<int> sites;
-    for (const auto& bid : claims) if (!stationed[bid.actor] && sites.insert(cell(bid.goal)).second) {
-        stationed[bid.actor] = true;
-        bids.push_back(bid);
-    }
-    if (army.size() < 5) return;
+    if (crisis || army.size() < 5) return;
     // A small infantry escort may hold a threatened oil/airport or an owned
     // forward barracks. Never feed an independent armor army into that post.
     int posts = 0;
     for (const auto& post : defenders) {
         if (posts >= 2 || dist(home, post.at) <= 14 ||
             !one_of(post.type, {"CAOILD", "CAAIRP", "GAPILE", "NAHAND", "YABRCK"})) continue;
+        if (nearDesoZone(post.at, 110)) continue;
         const auto risk = threat(post.at, inf, 7);
         if (risk < .1 || risk > 3.5) continue;
         std::size_t best = own.size();
@@ -498,17 +695,23 @@ inline void Tactics::Turn::objectives() {
 inline void Tactics::Turn::dispatch() {
     using namespace ra_sparring;
     const auto& mission = m.mission_;
-    std::int64_t sx = 0, sy = 0;
-    int slow = 0;
-    for (auto i : army) {
-        const auto& a = own[i];
-        if (!stationed[i] && (a.cls == inf || a.f.role == "artillery")) { sx += a.at.x; sy += a.at.y; ++slow; }
-    }
-    const Point slowCenter = slow >= 2 ? Point{static_cast<int>(sx / slow), static_cast<int>(sy / slow)} : centroid;
     const bool engage = mission.phase == Phase::engage && mission.until != never && !crisis;
-    const Point staging = offset(home, mission.until != never ? mission.at : rally, homeContacts ? 4. : 9.);
-    for (auto i : army) {
+    const Point focus = mission.until != never ? mission.at : rally;
+    Point staging = offset(home, focus, homeContacts ? 6. : 11.);
+    if (const auto& necks = field.necks(home, 24); !necks.empty()) {
+        Point bestNeck = necks.front();
+        double bestD = dist(bestNeck, focus);
+        for (Point n : necks) if (const double d = dist(n, focus); d < bestD) { bestD = d; bestNeck = n; }
+        staging = offset(bestNeck, home, 4.5);
+    }
+    std::vector<std::size_t> column = army;
+    std::sort(column.begin(), column.end(), [&](auto a, auto b) { return own[a].id < own[b].id; });
+    std::vector<Point> posts;
+    int frontSlot = 0, rearSlot = 0;
+    for (auto i : column) {
         const auto& a = own[i];
+        const bool support = one_of(a.f.role, {"artillery", "aa"});
+        const int slot = support ? rearSlot++ : frontSlot++;
         if (orders.busy(a.id) || stationed[i] || a.category == "naval") continue;
         const auto damageRisk = threat(a.at, a.cls, 2);
         if (a.hp <= 35 && dist(a.at, home) > 9 && damageRisk > .1 && !lastStand && (!crisis || a.f.cost >= 650)) {
@@ -521,8 +724,12 @@ inline void Tactics::Turn::dispatch() {
             continue;
         }
         if (!engage) {
-            if (mission.until != never && dist(a.at, staging) > 6)
-                bids.push_back({i, 31. + std::min(12., dist(a.at, staging) * .3), staging, 202, true});
+            Point post = field.formation_post(staging, focus, a.at, slot, support ? 5 : 0, posts);
+            if (a.cls == inf && a.type != "DESO" && nearDesoZone(post, 110)) {
+                post = field.open_post(offset(home, post, std::max(3.0, dist(home, post) - 6.0)), home);
+            }
+            if (mission.until != never && (dist(a.at, post) > 2 || field.clearance(a.at) < 3))
+                bids.push_back({i, 31. + std::min(12., dist(a.at, post) * .3), post, 202, true});
             continue;
         }
         const Actor* target = nullptr;
@@ -532,28 +739,29 @@ inline void Tactics::Turn::dispatch() {
             if (effect(a, e.cls) <= 0 || dist(mission.at, e.at) > 18 ||
                 (!mission.owner.empty() && mission.owner != e.owner && dist(a.at, e.at) > 8)) continue;
             const auto score = enemyValue[j] + effect(a, e.cls) * 6 - dist(a.at, e.at) * 1.1
-                + (100 - e.hp) * .20 + (combat(e) && dist(centroid, e.at) < 13 ? 7. : 0.);
+                + (recent(a).target.matches(*e.row) ? 22. : 0.) + (100 - e.hp) * .20 + (combat(e) && dist(centroid, e.at) < 13 ? 7. : 0.);
             if (score > high) { high = score; target = &e; }
         }
         // An AA specialist cannot make progress on a ground-only objective.
         if (!target && effect(a, bld) <= 0 && effect(a, arm) <= 0 && effect(a, inf) <= 0) continue;
         Point goal = target ? offset(target->at, a.at, std::max(1., a.f.range - .8)) : mission.at;
         if (target && dist(a.at, target->at) <= a.f.range + .3) continue;
-        if (!cleanup && a.cls != air && a.cls != inf && slow >= 2 &&
-            dist(a.at, slowCenter) > 9 && dist(a.at, mission.at) + 8 < dist(slowCenter, mission.at)) {
-            if (damageRisk < .1) continue; // let the infantry/siege wave catch up
-            goal = slowCenter;
+        if (target && dist(centroid, target->at) < 15 && damageRisk < .1 && army.size() >= 3) {
+            const Point line = offset(target->at, centroid, std::max(3., a.f.range - 1.));
+            goal = field.formation_post(line, target->at, a.at, slot, support ? 2 : 0, posts);
         }
+        const auto& r = recent(a);
+        if (frame < r.retry && dist(r.failed, goal) < 8) continue;
         const auto distance = dist(a.at, goal);
         if (distance > 2.0) bids.push_back({i, 54 + std::min(20., distance * .26) + (a.f.role == "artillery" ? 4 : 0),
-                                           goal, 203, true});
+                                           goal, 203, true, nullptr, target ? target->row : nullptr});
     }
-    if (!crisis && homeContacts == 0 && (!engage || (enemy.empty() && m.sites_.empty()))) search(frame >= 6500 && (enemy.empty() || cleanup));
+    if (!crisis && homeContacts == 0) search(frame >= 6500 && (!engage || cleanup));
 }
 
 inline bool Tactics::Turn::ready(const Actor& a, int tag, int cooldown) const {
-    const auto it = m.recent_.find(origin(a));
-    return it == m.recent_.end() || it->second.tag != tag || frame - it->second.at >= cooldown;
+    const auto& r = m.recent_.at(std::string(a.id));
+    return frame - r.at >= (r.tag == tag ? cooldown : std::min(75, cooldown));
 }
 
 inline void Tactics::Turn::fire() {
@@ -577,10 +785,15 @@ inline void Tactics::Turn::fire() {
             if (eff <= 0 || d > std::max(1., static_cast<double>(a.f.range)) + (e.cls == bld ? 2.25 : 1.25)) continue;
             if (m.mission_.phase == Phase::withdraw && !isRaid[j] && dist(home, a.at) > 14 &&
                 dist(home, e.at) > dist(home, a.at) && e.hp > 22) continue;
-            const double damage = std::clamp(10 * eff + a.power * 2.6 - (e.cls == bld ? 6. : 0.), 5., 34.);
+            const int maxHp = std::max(100, ra_sparring::hp(e.type));
+            const double damage = std::clamp((8 * eff + a.power * 5.) * 100. / maxHp, 3., 50.);
             const double score = 108 + .65 * enemyValue[j] + 13 * eff - 1.45 * d
                 + .32 * (100 - e.hp) + (isRaid[j] ? (crisis ? 35. : 16.) : 0.)
-                + (e.cls == bld && effect(e, a.cls) > 0 ? 13. + e.f.range : 0.);
+                + (e.cls == bld && effect(e, a.cls) > 0 ? 13. + e.f.range : 0.)
+                + (a.f.role == "artillery" && field.screened(a.at, e.at) ? 10. : 0.)
+                + (a.f.role == "artillery" && e.cls == bld && num(*e.row, "occupants") > 0
+                    ? 12. + 4. * num(*e.row, "occupants") : 0.)
+                + (recent(a).target.matches(*e.row) ? 27. : 0.);
             shots[i].push_back({j, p, score, damage});
             support[j] += damage;
         }
@@ -589,112 +802,80 @@ inline void Tactics::Turn::fire() {
     const auto rank = [&](const Shot& s) {
         const auto left = std::max(1, enemy[s.enemy].hp) - allocated[s.enemy];
         return s.score + std::min(17., support[s.enemy] * .18) + (left > 0 && left <= s.damage ? 20 : 0)
-            + (allocated[s.enemy] > 0 ? 11. : 0.) - (left <= 0 ? 85 : 0);
+            + (allocated[s.enemy] > 0 ? 8. : 0.) - (left <= 0 ? 12 : 0);
     };
     const auto bestOf = [&](std::size_t i) -> const Shot& {
         return *std::max_element(shots[i].begin(), shots[i].end(), [&](const Shot& a, const Shot& b) { return rank(a) < rank(b); });
     };
-    std::stable_sort(shooters.begin(), shooters.end(), [&](auto a, auto b) {
-        return rank(bestOf(a)) > rank(bestOf(b));
+    std::sort(shooters.begin(), shooters.end(), [&](auto a, auto b) {
+        const double av = rank(bestOf(a)), bv = rank(bestOf(b));
+        return av == bv ? own[a].id < own[b].id : av > bv;
     });
     for (auto i : shooters) {
-        if (!orders.remaining()) break;
         const auto& a = own[i];
-        const Shot* best = nullptr;
-        double high = -1e9;
-        for (const auto& s : shots[i]) {
-            const auto& e = enemy[s.enemy];
-            const int tag = 800000 + cell(e.at);
-            if (!ready(a, tag, 44)) continue;
-            const double value = rank(s);
-            if (value > high) { high = value; best = &s; }
+        auto& r = recent(a);
+        const auto& best = bestOf(i);
+        const auto& e = enemy[best.enemy];
+        const bool same = r.target.matches(*e.row);
+        firing[i] = true;
+        if (same && r.tag == 800000 && frame - r.at < 400) {
+            allocated[best.enemy] += best.damage;
+            r.target.remember(*e.row);
+            continue;
         }
-        if (!best || high < 92 || !orders.offer(*best->action)) continue;
-        allocated[best->enemy] += best->damage;
-        m.recent_.insert_or_assign(origin(a), Recent{frame, 800000 + cell(enemy[best->enemy].at)});
+        if (!orders.remaining() || !ready(a, 800000, same ? 400 : 100) || !orders.offer(*best.action)) continue;
+        allocated[best.enemy] += best.damage;
+        r.at = frame;
+        r.tag = 800000;
+        r.target.remember(*e.row);
+        r.moving = false;
     }
 }
 
 inline void Tactics::Turn::search(bool late) {
     using namespace ra_sparring;
-    if (late && frame - m.lastHostile_ < 180 && !enemy.empty()) return;
-    std::vector<std::size_t> scouts;
-    for (auto i : army) {
-        const auto& a = own[i];
-        if (stationed[i] || orders.busy(a.id) || a.hp <= 30 || a.category == "naval" ||
-            threat(a.at, a.cls, 2) > 0 || one_of(a.type, {"ORCA", "BEAG", "BPLN", "DUST"})) continue;
-        if (late || a.f.role == "flanker" || one_of(a.type, {"FV", "JUMPJET"}) ||
-            (frame >= 960 && enemy.empty() && army.size() >= 3)) scouts.push_back(i);
-    }
-    const auto score = [&](std::size_t i) {
-        const auto& a = own[i];
-        return (a.cls == air ? 26. : a.f.role == "flanker" ? 19. : a.type == "FV" ? 11. : 0.) + a.hp * .045;
-    };
-    std::stable_sort(scouts.begin(), scouts.end(), [&](auto a, auto b) { return score(a) > score(b); });
-    const auto limit = std::min<std::size_t>(scouts.size(), late ? 3 : 1);
-    std::unordered_set<int> claimed;
-    for (std::size_t n = 0; n < limit; ++n) {
-        const auto i = scouts[n];
-        const auto& a = own[i];
-        if (!ready(a, 300, late ? 120 : 180)) continue;
-        std::optional<Point> goal;
-        int key = -1;
-        double high = -1e9;
-        const auto consider = [&](int s, Point p, double priority) {
-            if (claimed.contains(s) || frame - m.tried_[s] < 550 || dist(a.at, p) < 5) return;
-            const auto d = dist(a.at, p);
-            const auto v = priority - d * .70 - std::min(15., dist(rally, p) * .14);
-            if (v > high || (v == high && s < key)) { goal = p; high = v; key = s; }
+    const auto& mission = m.mission_;
+    const bool active = mission.phase == Phase::engage && mission.until != never;
+    int scouts = 0;
+    const int limit = late ? (active ? 4 : 10) : std::min(2, static_cast<int>(army.size()) / 5);
+    if (!limit) return;
+    auto patrol = army;
+    std::stable_sort(patrol.begin(), patrol.end(), [&](std::size_t a, std::size_t b) {
+        const auto rank = [&](std::size_t i) {
+            const auto& unit = own[i];
+            return 4 * (recent(unit).tag == 300) + 2 * (unit.f.speed == "fast") + (unit.f.role == "flanker");
         };
-        // Use stale known sites, then unvisited frontier sectors bordering a
-        // surveyed sector. Eventually revisit old sectors to find mobile MCVs.
-        for (const auto& row : m.sites_) {
-            const auto& s = row.second;
-            if (frame - s.seen >= 360) consider(sector(s.at), s.at, yard(s.type) || producer(s.type) ? 108 : 91);
-        }
-        for (int s = 0; s < sectors; ++s) {
-            if (m.seen_[s] == never) {
-                const int x = s % side, y = s / side;
-                if ((x > 0 && m.seen_[s-1] != never) || (x + 1 < side && m.seen_[s+1] != never) ||
-                    (y > 0 && m.seen_[s-side] != never) || (y + 1 < side && m.seen_[s+side] != never)) consider(s, center(s), 86);
-            } else if (late && frame - m.seen_[s] >= 500) {
-                consider(s, center(s), 59 + std::min(23., (frame - m.seen_[s]) / 95.));
-            }
-        }
+        return rank(a) > rank(b);
+    });
+    for (auto i : patrol) {
+        const auto& a = own[i];
+        const auto& r = recent(a);
+        if (scouts >= limit || stationed[i] || orders.busy(a.id) || threat(a.at, a.cls, 1) > 0 ||
+            !ready(a, 300, late ? 110 : 160)) continue;
+        if ((!late && one_of(a.f.role, {"artillery", "aa"})) || (active && late && r.retry <= frame)) continue;
+        auto goal = !late && scouts == 0 ? field.hole_probe(a.at) : std::nullopt;
+        if (!goal) goal = field.sweep(a.at, Travel::Land, a.id, !late);
         if (goal) {
-            claimed.insert(key);
-            bids.push_back({i, late ? 76. : 44., *goal, 300, late, nullptr, key});
+            bids.push_back({i, late ? 80. : 76., *goal, 300, late});
+            ++scouts;
         }
     }
-}
-
-inline std::optional<Tactics::Point> Tactics::Turn::legalProgress(const Actor& a, Point goal) const {
-    if (!valid(goal)) return {};
-    // VERA land kinds 2/3/4 are water/rock/wall; 7 is rough, not a wall.
-    const auto passable = [&](int kind) { return a.cls == air || (kind != 2 && kind != 3 && kind != 4); };
-    if (const auto t = terrain.find(cell(goal)); t != terrain.end() && goal != a.at && passable(t->second) &&
-        !occupied.contains(t->first)) return goal;
-    const auto start = dist(a.at, goal);
-    double high = 1.1;
-    std::optional<Point> best;
-    // Request coordinates must be visible now. Step toward an unseen objective
-    // through observed tiles; do not issue a speculative r: token into shroud.
-    for (const auto& [key, kind] : terrain) {
-        if (!passable(kind) || occupied.contains(key)) continue;
-        const Point p{key % 512, key / 512};
-        const auto from = ra_sparring::dist2(a.at, p);
-        if (from < 9 || from > 26 * 26) continue;
-        const double gain = start - dist(p, goal) - (from > 16 * 16 ? 2.5 : 0.);
-        if (gain > high || (gain == high && best && key < cell(*best))) { high = gain; best = p; }
-    }
-    return best;
 }
 
 inline bool Tactics::Turn::emitMove(const Actor& a, const Bid& bid) {
     using namespace ra_sparring;
-    const auto goal = legalProgress(a, bid.goal);
-    if (goal && has_cap(*a.row, "attack_move") && bid.march && orders.request("attack_move", *a.row, *goal)) return true;
-    if (goal && has_cap(*a.row, "move") && orders.request("move", *a.row, *goal)) return true;
+    const auto domain = a.cls == air ? Travel::Air : Travel::Land;
+    if (bid.tag == 202 || bid.tag == 203 || bid.tag == 260 || bid.tag == 300) {
+        const auto& r = recent(a);
+        if (r.stalled < 4 && has_cap(*a.row, "march")) {
+            const Point end = bid.tag == 300 ? field.safe_destination(a.at, bid.goal, domain, 0, 0) :
+                field.destination(a.at, bid.goal, domain);
+            if ((bid.march && orders.march(true, *a.row, end)) || orders.march(false, *a.row, end)) return true;
+        }
+    }
+    const Point waypoint = field.waypoint(a.at, bid.goal, domain);
+    if (waypoint != a.at && ((bid.march && orders.request("attack_move", *a.row, waypoint)) ||
+        orders.request("move", *a.row, waypoint))) return true;
     const Value* best = nullptr;
     const auto start = dist(a.at, bid.goal);
     double high = 1.1;
@@ -703,6 +884,7 @@ inline bool Tactics::Turn::emitMove(const Actor& a, const Bid& bid) {
         if ((k != "move" && !(bid.march && k == "attack_move")) || !text(*p, "target").empty() ||
             !(*p)["x"].is_number() || !(*p)["y"].is_number()) continue;
         const auto target = point(*p);
+        if (field.visible(target) && (!field.pass(target, a.cls == air ? Travel::Air : Travel::Land) || field.occupied(target))) continue;
         const double rank = start - dist(target, bid.goal) + (k == "attack_move" ? .6 : 0.);
         if (rank > high) { high = rank; best = p; }
     }
@@ -714,10 +896,18 @@ inline void Tactics::Turn::emit() {
     std::stable_sort(bids.begin(), bids.end(), [](const Bid& a, const Bid& b) { return a.score > b.score; });
     const auto submit = [&](const Bid& b) {
         auto& a = own[b.actor];
-        if (orders.busy(a.id) || !ready(a, b.tag, b.sector >= 0 ? 160 : b.action ? 240 : 90)) return;
+        if (orders.busy(a.id) || (b.score < 135 && firing[b.actor]) ||
+            !ready(a, b.tag, b.tag == 300 ? 110 : b.action ? 240 : 95)) return;
+        const auto& last = recent(a);
+        if (!b.action && b.score < 135 && last.moving && last.goal == b.goal && last.stalled == 0 &&
+            frame - last.at < 360 && has_cap(*a.row, "march")) return;
         if (b.action ? orders.offer(*b.action) : emitMove(a, b)) {
-            m.recent_.insert_or_assign(origin(a), Recent{frame, b.tag});
-            if (b.sector >= 0) m.tried_[b.sector] = frame;
+            auto& r = recent(a);
+            r.at = frame;
+            r.tag = b.tag;
+            r.goal = b.goal;
+            r.moving = !b.action;
+            if (b.target) r.target.remember(*b.target);
         }
     };
     for (const auto& b : bids) if (orders.remaining() && b.score >= 135) submit(b); // rescue first
@@ -728,16 +918,54 @@ inline void Tactics::Turn::emit() {
     }
 }
 
-inline void Tactics::plan(const ra_arena::Value& view, ra_sparring::Orders& orders) {
+inline MacroHints Tactics::prepare_hints(const ra_arena::Value& view, const ra_sparring::ArmsPlan& arms) {
+    using namespace ra_sparring;
+    (void)arms;
+    MacroHints hints;
+    const int frame = num(view, "frame", num(view, "tick"));
+    if (!started_ || frame < lastFrame_) {
+        aerospace_ = Aerospace{};
+        specialists_ = Specialists{};
+    }
+    const Point home = base_position(view, opening_family(view));
+    const Waterways water(view["terrain"]);
+    int invaded = 0;
+    for (const auto& e : view["enemies"].array()) {
+        if (text(e, "category") != "building" && dist(home, point(e)) < 24.0) ++invaded;
+    }
+    aerospace_.fill_hints(view, home, water, sites_, invaded, hints);
+    specialists_.fill_hints(view, home, water, sites_, hints);
+    return hints;
+}
+
+inline void Tactics::plan(const ra_arena::Value& view, ra_sparring::Orders& orders, ra_sparring::Field& field,
+                          const ra_sparring::Deployment* deployment) {
     if (!orders.remaining()) return;
-    Turn t(*this, view, orders);
+    Turn t(*this, view, orders, field, deployment);
     t.observe();
-    if (t.own.empty()) return;
-    t.perimeter();
+    if (t.own.empty() && t.defenders.empty()) return;
+    t.assessPerimeter();
+    specialists_.execute_urgent(view, orders, t.home, t.water, sites_, t.ownIndex, t.stationed, t.crisis, t.lastStand);
+    for (auto& a : t.own) {
+        if (const auto gf = specialists_.gunner_override(a.id)) {
+            a.f.range = gf->range;
+            a.f.vs = gf->vs;
+        }
+    }
+    if (orders.remaining()) {
+        aerospace_.execute(view, orders, t.home, t.water, sites_, t.enemyBldgCounts,
+                           t.totalPoweredDefenses, t.totalPowerPlants, t.homeContacts, t.crisis, t.lastStand, field);
+    }
+    if (!orders.remaining()) return;
+    t.layerSpecialists();
+    t.dispatchPerimeter();
     t.objectives();
     t.front();
     t.dispatch();
     t.emit();
+    if (orders.remaining()) {
+        specialists_.execute_support(view, orders, t.home, sites_, t.ownIndex, t.stationed, t.crisis, t.lastStand);
+    }
 }
 } // namespace themelios
 #endif
