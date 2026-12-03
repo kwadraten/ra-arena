@@ -14,6 +14,8 @@ internal static class Program
         bool serveOnly = args.Contains("--serve-only");
         bool snapshotNow = args.Contains("--snapshot-now");
         bool once = args.Contains("--once");
+        string? drainFileArg = GetArgValue(args, "--drain-file");
+        string? drainFile = drainFileArg is null ? null : Path.GetFullPath(drainFileArg);
         int? maxMatches = int.TryParse(GetArgValue(args, "--max-matches"), out int mm) ? mm : null;
         if (once && maxMatches is null) maxMatches = 1;
 
@@ -52,6 +54,11 @@ internal static class Program
         Console.WriteLine($"EloService started: mode={config.Mode}, maps=[{config.MapSummary()}], seats={config.SeatsPerMatch}, dataDir={storage.DataDir}");
         while (!cts.IsCancellationRequested)
         {
+            if (drainFile is not null && File.Exists(drainFile))
+            {
+                Console.WriteLine("Drain requested. All completed matches have been saved.");
+                break;
+            }
             if (maxMatches is not null && executed >= maxMatches.Value)
                 break;
 
