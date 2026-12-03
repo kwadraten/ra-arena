@@ -1,0 +1,7 @@
+{
+  "language": "cpp",
+  "name": "panther-ai",
+  "version": "1.0.0",
+  "sides": [3],
+  "sources": ["main.cpp"]
+}
