@@ -1073,7 +1073,7 @@ impl<'a> Checks<'a> {
         let id = order.subject;
         if order.kind == Kind::SetRally {
             let cell = order.cell()?;
-            if !self.capability(id, order.kind) || !self.visible_cell(cell) {
+            if !self.capability(id, order.kind) || !self.playfield(cell.0.into(), cell.1.into()) {
                 return None;
             }
             let (rx, ry) = self
@@ -1085,7 +1085,7 @@ impl<'a> Checks<'a> {
                     self.rules,
                 )
                 .ok()??;
-            return self.visible_cell((rx, ry)).then(|| Command::SetRally {
+            return Some(Command::SetRally {
                 rx,
                 ry,
                 producer_ids: vec![id],
