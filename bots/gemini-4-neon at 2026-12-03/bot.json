@@ -1,0 +1,12 @@
+{
+  "language": "cpp",
+  "name": "overmind",
+  "version": "1.0.0",
+  "sides": [9],
+  "sources": [
+    "main.cpp",
+    "world.cpp",
+    "economy.cpp",
+    "combat.cpp"
+  ]
+}
