@@ -1,0 +1,7 @@
+{
+  "language": "cpp",
+  "name": "versailles",
+  "version": "1.0.0",
+  "sides": [2],
+  "sources": ["main.cpp"]
+}
