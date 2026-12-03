@@ -1,0 +1,7 @@
+{
+  "language": "cpp",
+  "name": "rhino",
+  "version": "0.1.0",
+  "sides": [6],
+  "sources": ["main.cpp"]
+}

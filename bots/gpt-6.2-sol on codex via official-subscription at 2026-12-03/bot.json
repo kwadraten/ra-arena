@@ -1,0 +1,13 @@
+{
+  "language": "cpp",
+  "name": "steppe",
+  "version": "1.0.0",
+  "sides": [
+    6
+  ],
+  "sources": [
+    "main.cpp",
+    "economy.cpp",
+    "combat.cpp"
+  ]
+}
