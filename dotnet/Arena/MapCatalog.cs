@@ -38,7 +38,6 @@ internal sealed record MapCatalog(string Alias, string Filename, int[] Starts, i
         Waypoints = config.ExplicitWaypoints ?? (int[])Starts.Clone(),
         Rally = config.ExplicitRally ?? (int[])Rally.Clone(),
         McvRedeploy = config.McvRedeploy ?? (IsRetail ? null : CommunityMcvRedeploy),
-        FogOfWar = config.FogOfWar ?? (IsRetail ? null : false),
     };
 }
 

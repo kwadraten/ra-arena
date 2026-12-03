@@ -61,7 +61,7 @@ def configurations(destination: Path, contestant: Path | None = None) -> None:
 
     # Official 1v1 four-sparring-bot round-robin presets (no built-in AI).
     duel_fields = dict(
-        rules="full", shortGame=True, mcvRedeploy=True, trace="none",
+        rules="full", shortGame=True, mcvRedeploy=True, fogOfWar=False, trace="none",
         bots={name: dict(kind="cpp", path=name) for name in ALL_SPARRING},
         side=2, unitCount=0, startingCredits=10000, superweapons=False,
         intervalFrames=16, botMs=600, workerMemoryMb=256,
@@ -76,7 +76,7 @@ def configurations(destination: Path, contestant: Path | None = None) -> None:
     if contestant is not None:
         for map_name, opponent in CHALLENGE_PAIRS:
             challenge = dict(
-                rules="full", map=map_name, shortGame=True, mcvRedeploy=True,
+                rules="full", map=map_name, shortGame=True, mcvRedeploy=True, fogOfWar=False,
                 trace="own", traceBot="contestant",
                 bots={
                     "contestant": dict(kind="cpp", path=str(contestant)),

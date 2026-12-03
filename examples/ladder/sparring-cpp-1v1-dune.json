@@ -2,6 +2,7 @@
   "rules": "full",
   "map": "dune",
   "shortGame": true,
+  "fogOfWar": false,
   "mcvRedeploy": true,
   "trace": "own",
   "traceBot": "contestant",

@@ -178,8 +178,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             doc["nativeAiSide"] = nativeAiSide;
         if (cfg.McvRedeploy is { } redeploy)
             doc["mcvRedeploy"] = redeploy;
-        if (cfg.FogOfWar is { } fog)
-            doc["fogOfWar"] = fog;
+        doc["fogOfWar"] = cfg.FogOfWar == true;
         if (_terrainGems)
             doc["terrainGems"] = true;
         if (_harvestCargo)

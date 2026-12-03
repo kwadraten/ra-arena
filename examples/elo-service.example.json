@@ -13,6 +13,7 @@
   "rules": "full",
   "shortGame": true,
   "mcvRedeploy": true,
+  "fogOfWar": false,
   "buildOffAlly": true,
   "superweaponsPool": [false, true],
   "unitCountPool": [0, 10],

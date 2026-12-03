@@ -23,6 +23,7 @@
 | --- | --- |
 | 席位 | 1v1 双人对抗，无队伍（`team: null`），出生点随机分配 |
 | 模式 | `rules: "full"`（基地车开局） |
+| 视野 | `fogOfWar: false`，已探索区域不重新起雾，未探索区域保留黑幕 |
 | 快速游戏 | **默认开启**（`shortGame: true`，建筑全部被毁即判负） |
 | 基地重新部署 | **允许**（`mcvRedeploy: true`） |
 | 盟友基地旁建设 | **允许**（`buildOffAlly: true`，VERA 默认开启，1v1 无队友） |

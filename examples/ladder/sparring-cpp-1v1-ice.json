@@ -2,6 +2,7 @@
   "rules": "full",
   "map": "ice",
   "shortGame": true,
+  "fogOfWar": false,
   "mcvRedeploy": true,
   "trace": "own",
   "traceBot": "contestant",

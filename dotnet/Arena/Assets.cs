@@ -224,7 +224,7 @@ internal static class Assets
         UnitCount={cfg.UnitCount}
         Bases={(cfg.FullGame ? "Yes" : "No")}
         ShortGame={((cfg.ShortGame ?? cfg.FullGame) ? "Yes" : "No")}
-        FogOfWar={(cfg.FogOfWar != false ? "Yes" : "No")}
+        FogOfWar={(cfg.FogOfWar == true ? "Yes" : "No")}
         DefeatedBecomesObserver=No
         CoachMode=No
         DisableChat=Yes

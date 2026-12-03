@@ -22,6 +22,7 @@ public sealed class EloConfig
     public string Rules { get; set; } = "full";
     public bool ShortGame { get; set; } = true;
     public bool McvRedeploy { get; set; } = true;
+    public bool FogOfWar { get; set; }
     public bool BuildOffAlly { get; set; } = true;
     public List<bool> SuperweaponsPool { get; set; } = [false, true];
     public List<int> UnitCountPool { get; set; } = [0, 10];

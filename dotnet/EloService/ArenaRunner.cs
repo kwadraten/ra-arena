@@ -171,6 +171,7 @@ public sealed class ArenaRunner
                 ["side"] = 2,
                 ["shortGame"] = _config.ShortGame,
                 ["mcvRedeploy"] = _config.McvRedeploy,
+                ["fogOfWar"] = _config.FogOfWar,
                 ["unitCount"] = unitCount,
                 ["startingCredits"] = startingCredits,
                 ["superweapons"] = superweapons,

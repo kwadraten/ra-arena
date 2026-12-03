@@ -195,7 +195,10 @@ internal static class Tournament
             ["product"] = "ra-arena", ["engine"] = backend.Engine, ["runner"] = "dotnet",
             ["botProtocolVersion"] = BotProtocol.Version,
             ["mode"] = options.Mode, ["settings"] = plan.Settings with
-            { MaxFrames = limits.MaxFrames, MatchSeconds = limits.MatchSeconds, MaxGameMinutes = limits.MaxGameMinutes },
+            {
+                FogOfWar = plan.Settings.FogOfWar == true,
+                MaxFrames = limits.MaxFrames, MatchSeconds = limits.MatchSeconds, MaxGameMinutes = limits.MaxGameMinutes,
+            },
             ["matchLimits"] = limits, ["rounds"] = plan.Rounds,
             ["timing"] = timing, ["timingMode"] = timingMode, ["ranked"] = ranked,
             ["cppMode"] = !hasCpp ? null : options.RankedCpp ? "win-x64-ranked" : "development",

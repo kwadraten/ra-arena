@@ -265,7 +265,7 @@ internal static class SelfTest
                     plan.Rounds[0].Bots[0] == plan.Rounds[1].Bots[1], "mirrored tournament schedule");
             string ini = Assets.SpawnText(plan.Settings, plan.Rounds[0], [31000, 31001], 0);
             Require(ini.Contains("Ip=127.0.0.1\r\nPort=31001", StringComparison.Ordinal) &&
-                    ini.Contains("FogOfWar=Yes", StringComparison.Ordinal) &&
+                    ini.Contains("FogOfWar=No", StringComparison.Ordinal) &&
                     ini.Contains("IsSpectator=No", StringComparison.Ordinal), "native loopback config");
             string full = Assets.SpawnText(new ArenaConfig { Rules = "full" },
                 plan.Rounds[0], [31000, 31001], 0);
@@ -738,7 +738,9 @@ internal static class SelfTest
         var ice = (options with { Engine = "vera", Map = "ICE" }).MapDefaults(new()
             { Map = "plot", Waypoints = [1, 5], Rally = [62, 78], McvRedeploy = false });
         Require(ice.Waypoints.SequenceEqual(new[] { 1, 5 }) && ice.Rally.SequenceEqual(new[] { 62, 78 }) &&
-                ice.McvRedeploy == false && ice.FogOfWar is null, "CLI alias overrides config and preserves explicit coordinates");
+                ice.McvRedeploy == false && ice.FogOfWar == false, "CLI alias overrides config and preserves explicit coordinates");
+        Require(options.MapDefaults(new() { Map = "ice", FogOfWar = true }).FogOfWar == true,
+            "explicit fog setting overrides the default");
         Require(MapCatalog.Find("B2")?.Filename == "XTN04T2.MAP" && MapCatalog.Find("./b2") is null &&
                 MapCatalog.Find("unknown") is null, "exact, case-insensitive alias lookup");
         Require(MapCatalog.Find("hail-mary")?.Filename == "XHAILMARY.MAP" &&

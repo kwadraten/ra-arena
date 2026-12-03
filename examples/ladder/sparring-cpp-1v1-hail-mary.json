@@ -2,6 +2,7 @@
   "rules": "full",
   "map": "hail-mary",
   "shortGame": true,
+  "fogOfWar": false,
   "mcvRedeploy": true,
   "trace": "own",
   "traceBot": "contestant",

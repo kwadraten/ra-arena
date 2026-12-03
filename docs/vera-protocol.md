@@ -16,7 +16,7 @@ cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 
 - `map` 为零售地图名或文件路径。相对文件路径以配置文件所在目录为准；零售地图可从游戏素材内查找。
 - `seed` 是无符号 32 位种子。`seats` 为 2–8 项；每项有 `name`、`country`（或 `side`，原版国家索引 0–9）、`color`（0–7）、`startWaypoint`（0–7），可选 `team`（0–3，同队开局结盟；省略则各自为战，不能全员同队）和 `nativeAi`（true 时为内置 Hard AI，须排在所有受控席之后，且要求开基地）。名称（不分大小写）、颜色、起点和房屋身份须各自不同；地图须有对应出生点。`map-info --name 地图` 输出地图允许的席位数与出生点（`{"capacity":…,"maxSeats":…,"starts":[…]}`）；文件地图须用绝对路径。
-- `rules` 为 `full`（默认，开基地、默认 `unitCount: 0`）或 `tactical`（不开基地、默认 `unitCount: 4`）；可用布尔 `bases` 表达同一选择。`shortGame` 默认与基地开关相同，只在开基地时可启用。`startingCredits` 默认 10000，`superweapons` 默认 false。`mcvRedeploy` 默认关闭，`fogOfWar` 默认开启；黑幕仍启用。`gameSpeed` 不影响步进。
+- `rules` 为 `full`（默认，开基地、默认 `unitCount: 0`）或 `tactical`（不开基地、默认 `unitCount: 4`）；可用布尔 `bases` 表达同一选择。`shortGame` 默认与基地开关相同，只在开基地时可启用。`startingCredits` 默认 10000，`superweapons` 默认 false。`mcvRedeploy` 默认关闭。`fogOfWar` 默认为 `false`，已探索区域不重新起雾，未探索区域保留黑幕。`gameSpeed` 不影响步进。
 - `tickMs` 默认 22（整数 `1000 / 45`），必须能用回放的整数 Hz 表达；`intervalFrames` 默认 16。`maxGameMinutes`（1–60）按回放 Hz 换算为帧上限，完整模式默认 10 分钟，战术模式默认 4500 帧；显式 `maxFrames` 优先。帧锁定默认不等待墙钟，但会等待 stdio 控制器的回复；观战时可另选 `--live-pace realtime`。直接运行主机不设 Arena 编排器的 `matchSeconds` 墙钟上限。
 - 默认 `--controller stdio`。`idle` 不下单；`scripted` 只部署基地车。一个参数用于全部受控席；多次指定（或逗号分隔）依次对应各受控席，不足的沿用最后一个。内置 AI 席不接受控制器。`--order-receipts SEAT` 接受任一受控席（0 起）。
 - `nativeAiSide` 是两席遭遇战的旧写法，等同第二席 `nativeAi: true`，其国家索引须与第二项 `country` 一致；多席时直接用 `nativeAi`。

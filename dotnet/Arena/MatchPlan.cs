@@ -23,7 +23,7 @@ internal sealed record ArenaConfig
     public string? Map { get; init; }
     public string VeraMap { get; init; } = "XMP02T2.MAP";
     public bool? McvRedeploy { get; init; }
-    public bool? FogOfWar { get; init; }
+    public bool? FogOfWar { get; init; } = false;
     public bool? ShortGame { get; init; }
     public int Side { get; init; }
     public int? NativeAiSide { get; init; }
