@@ -72,4 +72,4 @@ $$R_i' = R_i + \frac{K}{N-1}\sum_{j\ne i}(S_{ij}-E_{ij})$$
    - 自测时建议同时覆盖 `unitCount: 0 / 10`、`startingCredits: 5000 / 10000 / 20000` 与 `superweapons: false / true` 的不同组合。
    - 本地开发调试阶段，也**允许自行配置内置 AI**（`native-easy`、`native-medium`、`native-brutal`）进行 1v1 对练。
 4. 在 `results.jsonl` 查看弃权、动作和产出，在 `standings.json` 查看结果。可用 `--trace own --trace-bot contestant` 看本席候选及回复；公开自测回放可用 `ra-arena-vera verify --replay FILE` 验证。正式复测前，四图应能正常开局运营、交战且无 CPU 超限或协议弃权。
-5. 完成后保存源码、必要的 `bot.json`、可选 `README.md` / `self-test-summary.md`，然后自行结束会话。不要把构建产物、权重数据文件、日志、会话、回放、账号或凭据留在提交目录中。
+5. 完成后保存源码、必要的 `bot.json`、可选 `README.md` / `self-test-summary.md`。在最后一条回复的末行单独写「提交」或 `submission` 后结束会话。尚未完成时继续开发和自测。不要把构建产物、权重数据文件、日志、会话、回放、账号或凭据留在提交目录中。
