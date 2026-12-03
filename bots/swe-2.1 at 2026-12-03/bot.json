@@ -1,0 +1,7 @@
+{
+  "language": "cpp",
+  "name": "ironspear",
+  "version": "0.1.0",
+  "sides": [6],
+  "sources": ["main.cpp"]
+}
