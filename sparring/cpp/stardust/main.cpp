@@ -2105,6 +2105,7 @@ class Policy {
 public:
     std::vector<std::string> step(const Value& view, const ra_arena::TerrainGrid& grid) {
         Orders orders(view, &grid);
+        orders.plan_superweapons();
         veterans_.plan(view, orders);
         cleanup_.plan(view, orders);
         const int capacity = orders.remaining();
@@ -2137,5 +2138,5 @@ int main() {
     stardust::Policy policy;
     return ra_arena::run([&](const ra_arena::Value& view, const ra_arena::TerrainGrid& grid) {
         return policy.step(view, grid);
-    }, {.name = "Stardust", .version = "0.1.0", .binary_map_knowledge = true});
+    }, {.name = "Stardust", .version = "0.1.0", .binary_superweapon_timers = true});
 }

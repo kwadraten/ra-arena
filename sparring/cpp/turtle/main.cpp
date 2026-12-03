@@ -20,6 +20,7 @@ int main() {
     return ra_arena::run(
         [&](const ra_arena::Value& view, const ra_arena::TerrainGrid& grid) {
             ra_sparring::Orders orders(view, &grid);
+            orders.plan_superweapons();
             veterans.plan(view, orders);
             cleanup.plan(view, orders);
             field.observe(view, &grid);
@@ -46,5 +47,5 @@ int main() {
             intel.clear_step_views();
             return orders.take();
         },
-        {.name = "Turtle", .version = "0.1.0", .binary_map_knowledge = true});
+        {.name = "Turtle", .version = "0.1.0", .binary_superweapon_timers = true});
 }

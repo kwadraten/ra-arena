@@ -41,6 +41,7 @@ internal sealed class BotSession : IDisposable
     private bool _binaryView;
     private bool _binaryVeterancy;
     private bool _binaryMapKnowledge;
+    private bool _binarySuperweaponTimers;
 
     public int ProtocolVersion => BotProtocol.Version;
     internal long ObservationWireBytes { get; private set; }
@@ -114,14 +115,15 @@ internal sealed class BotSession : IDisposable
                 msg.ActionId.ValueKind != JsonValueKind.Undefined || msg.ActionIds.ValueKind != JsonValueKind.Undefined ||
                 msg.Category is not null || msg.Message is not null || msg.Log.ValueKind != JsonValueKind.Undefined ||
                 msg.Name is not null && !BotMetadata.ValidName(msg.Name) || !BotMetadata.ValidVersion(msg.Version) ||
-                msg.ObservationFormat is not null && (!spec.Cpp || msg.ObservationFormat is not ("grid-v1" or "view-v1" or "view-v2" or "view-v3")))
+                msg.ObservationFormat is not null && (!spec.Cpp || msg.ObservationFormat is not ("grid-v1" or "view-v1" or "view-v2" or "view-v3" or "view-v4")))
                 throw BotFault.Create("protocol_error");
             if (Environment.GetEnvironmentVariable("RA_ARENA_NO_BINARY_GRID") != "1")
             {
                 session._binaryGrid = msg.ObservationFormat == "grid-v1";
-                session._binaryView = msg.ObservationFormat is "view-v1" or "view-v2" or "view-v3";
+                session._binaryView = msg.ObservationFormat is "view-v1" or "view-v2" or "view-v3" or "view-v4";
                 session._binaryVeterancy = msg.ObservationFormat == "view-v2";
-                session._binaryMapKnowledge = msg.ObservationFormat == "view-v3";
+                session._binaryMapKnowledge = msg.ObservationFormat is "view-v3" or "view-v4";
+                session._binarySuperweaponTimers = msg.ObservationFormat == "view-v4";
             }
             session.StartupMs = startup.Elapsed.TotalMilliseconds;
             if (spec.Cpp)
@@ -159,9 +161,11 @@ internal sealed class BotSession : IDisposable
         long started = Stopwatch.GetTimestamp();
         // Keep the trace's exact JSON observation and existing rerun tooling.
         byte[]? terrain = (_binaryGrid || _binaryView) && trace is null ? TerrainBitmap.TryEncode(view.Terrain) : null;
-        if (_binaryView && terrain is not null && (view.ExploredTerrain is null || _binaryMapKnowledge))
+        bool hasSuperweaponTimers = view.SuperweaponTimers is { Length: > 0 };
+        if (_binaryView && (!hasSuperweaponTimers || _binarySuperweaponTimers) && terrain is not null &&
+            (view.ExploredTerrain is null || _binaryMapKnowledge))
         {
-            var wire = BinaryBotView.Encode(view, terrain, _binaryVeterancy, _binaryMapKnowledge);
+            var wire = BinaryBotView.Encode(view, terrain, _binaryVeterancy, _binaryMapKnowledge, _binarySuperweaponTimers);
             if (wire.Length <= BotProtocol.ObservationBytes + 1)
                 return DecideWireAsync(view, wire, timeoutMs, ct, trace, accountTimeout);
             terrain = null;

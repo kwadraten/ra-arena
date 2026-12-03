@@ -4,6 +4,7 @@ using System.Text;
 namespace RaArena;
 
 internal sealed record BotSuperWeapon(string Type, string Target);
+internal sealed record BotSuperWeaponTimer(string Type, string State, int FramesRemaining);
 
 internal static class BotProtocol
 {

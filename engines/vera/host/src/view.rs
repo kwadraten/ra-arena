@@ -934,9 +934,45 @@ fn project<'a>(
         None => write_terrain(&mut p.writer, cells),
     };
     if let Some(map) = map { p.view.overflow |= !map.write(&mut p.writer, checks, live_seat); }
+    if ext.superweapons {
+        write_superweapon_timers(&mut p.writer, checks);
+    }
     p.view.tsv = p.writer.bytes;
     p.view
 }
+
+fn write_superweapon_timers(writer: &mut Writer, checks: &Checks<'_>) {
+    if let Some(weapons) = checks.sim.super_weapons().get(&checks.owner) {
+        let frame = checks.sim.session().binary_frame() as i32;
+        let mut timers: Vec<_> = weapons
+            .iter()
+            .filter_map(|(id, instance)| {
+                let code = checks.sim.resolve(*id);
+                let rule = checks.rules.super_weapon(code)?;
+                if !instance.is_active() || !type_token(code) || code.contains(':') {
+                    return None;
+                }
+                let state = if instance.is_suspended() {
+                    "paused"
+                } else if rule.use_charge_drain && instance.charge_drain_state() == 2 {
+                    "draining"
+                } else if instance.is_ready() {
+                    "ready"
+                } else if instance.charge_start_tick() != -1 {
+                    "charging"
+                } else {
+                    "idle"
+                };
+                Some((code, state, instance.charge_remaining(frame).max(0)))
+            })
+            .collect();
+        timers.sort_unstable_by_key(|&(code, _, _)| code);
+        for (code, state, frames) in timers.into_iter().take(128) {
+            writer.append(&[], format_args!("W\t{code}\t{state}\t{frames}\n"));
+        }
+    }
+}
+
 /// The whole visible set as `t` rows in (y, x) order, the order a controller
 /// rebuilds from deltas, so full and delta views present identical terrain.
 /// False if a row overflowed: contact and offer rows already rely on these cells.

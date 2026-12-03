@@ -103,6 +103,7 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 | `a kind subject arg1 arg2 [type category]` | 每条动作仅引用本席输出的对象；详见下表 |
 | `c actor kind[,kind…]` | 每个本方对象至多一行；按种类授权参数化请求，不枚举对象／格子组合 |
 | `w type cell\|none` | 可用超武规则 ID 及目标形式，每席最多 128 项。该类型不引用实体 |
+| `W type state framesRemaining` | 本席已获得超武的倒计时，每种类型一项，最多 128 项。状态为 `idle`、`charging`、`paused`、`ready` 或 `draining`。数值来自模拟器的剩余逻辑帧，暂停时保留剩余量。发射授权仍以当步 `w` 行为准 |
 
 **地图对象（`mapObjects`）。** `--version` 含 `map-objects` 的主机接受配置键 `mapObjects: true`，启用上表的 `object`、`overlay`、`garrison` 列；Arena 在主机声明该能力时自动写入。在 `terrainDelta` 下，对象标记属于地格行的一部分：砍倒一棵树或拆掉一段墙，该格会以新内容重发 `t` 行。
 

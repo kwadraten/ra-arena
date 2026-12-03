@@ -65,7 +65,9 @@ internal static class SelfTestBot
                 case "batch":
                     Require(Int(view, "maxOrdersPerStep") == 3 &&
                         view.GetProperty("units")[0].GetProperty("capabilities")[0].GetString() == "move" &&
-                        Text(view.GetProperty("superweapons")[1], "type") == "NoTarget", "VR1 actor and superweapon capabilities");
+                        Text(view.GetProperty("superweapons")[1], "type") == "NoTarget" &&
+                        view.GetProperty("superweaponTimers")[0].GetProperty("framesRemaining").GetInt32() == 2384,
+                        "VR1 actor and superweapon capabilities and countdown");
                     Act($"r:{tick}:move:u1:25:25", $"r:{tick}:scatter:u2", $"r:{tick}:superweapon:NoTarget");
                     break;
                 case "move":

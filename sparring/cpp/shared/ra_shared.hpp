@@ -129,6 +129,45 @@ struct Orders {
                 text(a, "target") == target) return offer(a);
         return false;
     }
+    void plan_superweapons() {
+        for (const auto& timer : view_["superweaponTimers"].array()) {
+            // The timer is advisory. The host's separate offer also checks
+            // online status, targeting mode and any other launch restrictions.
+            if (text(timer, "state") != "ready") continue;
+            const SV type = text(timer, "type");
+            const auto& offers = view_["superweapons"].array();
+            const auto allowed = std::find_if(offers.begin(), offers.end(), [type](const Value& offer) {
+                return text(offer, "type") == type && text(offer, "target") == "cell";
+            });
+            if (allowed == offers.end()) continue;
+            const auto& enemies = view_["enemies"].array();
+            const auto near_enemy = [&enemies](Point at, int radius) {
+                return std::any_of(enemies.begin(), enemies.end(), [&](const Value& enemy) {
+                    return dist2(at, point(enemy)) <= radius * radius;
+                });
+            };
+            const auto launch = [&](Point at) {
+                return sampled(at) && add(prefix_ + "superweapon:" + std::string(type) + ":"
+                    + std::to_string(at.x) + ":" + std::to_string(at.y), "s:");
+            };
+            if (type == "IronCurtainSpecial") {
+                for (const auto& unit : view_["units"].array()) {
+                    if (text(unit, "category") == "vehicle" && near_enemy(point(unit), 8) && launch(point(unit)))
+                        return;
+                }
+            } else if (type == "ForceShieldSpecial") {
+                for (const auto& building : view_["buildings"].array()) {
+                    if (one_of(text(building, "type"), {"GACNST", "NACNST", "YACNST"}) &&
+                        near_enemy(point(building), 8) && launch(point(building)))
+                        return;
+                }
+            } else if (type == "NukeSpecial" || type == "LightningStormSpecial") {
+                for (const auto& enemy : enemies) {
+                    if (text(enemy, "category") == "building" && launch(point(enemy))) return;
+                }
+            }
+        }
+    }
     int size() const { return static_cast<int>(out_.size()); }
     int remaining() const { return max_ - size(); }
     bool busy(SV actor) const { return used_.contains(key(actor)); }

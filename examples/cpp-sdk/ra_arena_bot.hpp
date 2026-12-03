@@ -789,6 +789,15 @@ private:
                 return row;
             }));
         }
+        if (version >= 4) {
+            set(view, "superweaponTimers", rows([&] {
+                auto timer = value(Value::Kind::Object);
+                set(timer, "type", symbol());
+                set(timer, "state", symbol());
+                set(timer, "framesRemaining", integer());
+                return timer;
+            }));
+        }
         const auto bytes = little(4);
         if (bytes < 8 || remaining_.size() != bytes) throw parse_error{};
         grid_decoder::unpack(view, remaining_, grid);
@@ -834,6 +843,7 @@ struct Options {
     bool binary_view = false;  // 接受 VIEW1，仍可读取 JSON 观测
     bool binary_veterancy = false;  // 接受 VIEW2，包含己方单位星级
     bool binary_map_knowledge = false;  // VIEW3 includes allies and explored terrain
+    bool binary_superweapon_timers = false;  // VIEW4 includes own superweapon timers
 };
 
 template <typename F>
@@ -873,7 +883,8 @@ int run(F&& decide, Options options = {}) {
             ready += ",\"version\":";
             detail::append_json_string(ready, options.version);
         }
-        if (options.binary_map_knowledge) ready += ",\"observationFormat\":\"view-v3\"";
+        if (options.binary_superweapon_timers) ready += ",\"observationFormat\":\"view-v4\"";
+        else if (options.binary_map_knowledge) ready += ",\"observationFormat\":\"view-v3\"";
         else if (options.binary_veterancy) ready += ",\"observationFormat\":\"view-v2\"";
         else if (options.binary_view) ready += ",\"observationFormat\":\"view-v1\"";
         else if (options.binary_grid) ready += ",\"observationFormat\":\"grid-v1\"";
@@ -895,10 +906,12 @@ int run(F&& decide, Options options = {}) {
         Value view;
         TerrainGrid grid;
         try {
-            const bool full_view = options.binary_map_knowledge || options.binary_veterancy || options.binary_view;
+            const bool map_view = options.binary_map_knowledge || options.binary_superweapon_timers;
+            const bool full_view = map_view || options.binary_veterancy || options.binary_view;
             if ((full_view && line.starts_with("VIEW1 ")) ||
-                ((options.binary_map_knowledge || options.binary_veterancy) && line.starts_with("VIEW2 ")) ||
-                (options.binary_map_knowledge && line.starts_with("VIEW3 "))) {
+                ((map_view || options.binary_veterancy) && line.starts_with("VIEW2 ")) ||
+                (map_view && line.starts_with("VIEW3 ")) ||
+                (options.binary_superweapon_timers && line.starts_with("VIEW4 "))) {
                 view = detail::view_decoder::read(std::cin, std::string_view(line).substr(6),
                     with_grid ? &grid : nullptr, line[4] - '0');
             } else if ((options.binary_grid || full_view) && line.starts_with("GRID1 ")) {

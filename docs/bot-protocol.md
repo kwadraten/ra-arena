@@ -43,7 +43,7 @@ C++ v2 bot 可在 `ready` 中显式声明 `"observationFormat":"grid-v1"`。支�
 
 ### 完整二进制观测
 
-C++ v2 bot 可在 `ready` 中选择 `view-v1`、`view-v2` 或 `view-v3` 作为 `observationFormat`。Arena 分别发送 `VIEW1 <bytes>\n`、`VIEW2 <bytes>\n` 或 `VIEW3 <bytes>\n`，随后是指定字节数的二进制 BotView。三种格式沿用位图的视野、大小上限、JSON 回退和回复规则。所有整数均为小端。
+C++ v2 bot 可在 `ready` 中选择 `view-v1` 到 `view-v4` 作为 `observationFormat`。Arena 发送相应的 `VIEW1 <bytes>\n` 到 `VIEW4 <bytes>\n`，随后是指定字节数的二进制 BotView。各格式沿用位图的视野、大小上限、JSON 回退和回复规则。所有整数均为小端。对 `view-v1` 到 `view-v3`，观测带有超武倒计时时会发送完整 JSON，以保留字段和原二进制布局。
 
 - 字符串表以 `uint16` 项数开头，每个字符串是 `uint16` 字节长度加 UTF-8。其他字段以 `uint16` 引用字符串，从 1 开始，0 表示缺省。
 - 正文开头依次是 `tick, frame, maxOrdersPerStep, rallyX, rallyY`（均为 `int32`）。随后是一字节经济状态标志，有经济信息时追加 `credits, powerOutput, powerDrain`（`int32`）。
@@ -52,6 +52,7 @@ C++ v2 bot 可在 `ready` 中选择 `view-v1`、`view-v2` 或 `view-v3` 作为 `
 - `VIEW2` 只在 `units` 数组的每行 `capabilities` 后追加一个可选 `int32 veterancy`。SDK 可用 `Options::binary_veterancy` 选择此格式。
 - `VIEW3` 保留 `VIEW2` 布局，在玩家行数组之后、地形位图之前加入 `allies` 和 `exploredTerrain` 数组。盟友行采用 `units` 布局。地形行依次是 `y`、`x`（`int32`）及 `cells` 符号序号。SDK 可用 `Options::binary_map_knowledge` 选择此格式。
 - 生产项依次为字符串 `category, type, state` 和 `int32` 的 `progress, queued`。超武项为字符串 `type, target`。席位项为字符串 `name, country` 和一字节标志（最低三位为 `human, defeated, own`）。
+- `VIEW4` 在 `VIEW3` 的队友和已探索地图数据后、地形载荷前增加可选 `superweaponTimers` 数组。每项为 `type` 和 `state` 两个符号索引，随后是 `int32 framesRemaining`。超武发射候选数组的布局和含义保持不变。
 - 最后是 `uint32` 地形载荷长度和同 `GRID1` 一样的二进制地形。
 
 ## 观测 `BotView`

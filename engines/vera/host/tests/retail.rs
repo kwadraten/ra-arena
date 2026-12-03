@@ -938,6 +938,62 @@ mod extended {
 
     #[test]
     #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn own_superweapon_countdown() {
+        let mut cfg = fixture();
+        cfg.superweapons = true;
+        let mut game = fixture_map(
+            &mut cfg,
+            "[NAIRON]\r\nPower=0\r\nSuperWeapon=IronCurtainSpecial\r\n\
+             [IronCurtainSpecial]\r\nRechargeTime=0.10\r\n",
+        );
+        let [owner, foe] = game.owners[..] else {
+            unreachable!()
+        };
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        rt.simulation
+            .spawn_object_with_map_overlays("NAIRON", owner, x - 4, y + 2, 0, &rt.resources.rules)
+            .unwrap();
+        let ext = Extensions {
+            superweapons: true,
+            ..Extensions::default()
+        };
+        let mut previous = None;
+        let mut saw_countdown = false;
+        for _ in 0..400 {
+            advance(rt, &cfg, &[]);
+            let checks = Checks {
+                sim: &rt.simulation,
+                rules: &rt.resources.rules,
+                owner,
+            };
+            const TIMER: &str = "W\tIronCurtainSpecial\t";
+            const OFFER: &str = "w\tIronCurtainSpecial\tcell\n";
+            let view = ra_arena_vera::view::observe_with(&checks, 0, ext);
+            if let Some(frames) = view.tsv.lines().find_map(|line| {
+                line.strip_prefix(TIMER)?
+                    .strip_prefix("charging\t")?
+                    .parse::<i32>()
+                    .ok()
+            }).filter(|&frames| frames > 0) {
+                assert!(!view.tsv.contains(OFFER));
+                saw_countdown |= previous.is_some_and(|last| frames < last);
+                previous = Some(frames);
+            }
+            if view.tsv.contains(OFFER) {
+                assert!(saw_countdown, "no decreasing timer was visible while charging");
+                assert!(view.tsv.contains("W\tIronCurtainSpecial\tready\t0\n"));
+                assert!(!observe(&checks, 0).tsv.contains(TIMER));
+                let opponent = Checks { owner: foe, ..checks };
+                assert!(!ra_arena_vera::view::observe_with(&opponent, 0, ext).tsv.contains(TIMER));
+                return;
+            }
+        }
+        panic!("Iron Curtain never became available");
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
     fn stock_superweapon_effects() {
         use vera20k_core::sim::superweapon::{invulnerability::is_invulnerable, lightning_storm};
         for (code, producer) in [

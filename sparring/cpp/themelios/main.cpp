@@ -15,6 +15,7 @@ int main() {
     return ra_arena::run([&](const ra_arena::Value& view, const ra_arena::TerrainGrid& grid) {
         using namespace ra_sparring;
         Orders orders(view, &grid);
+        orders.plan_superweapons();
         veterans.plan(view, orders);
         cleanup.plan(view, orders);
         field.observe(view, &grid);
@@ -28,5 +29,5 @@ int main() {
         if (orders.remaining()) tactics.plan(view, orders, field, &deployment);
         field.rally_producer(view, orders);
         return orders.take();
-    }, {.name = "Themelios", .version = "0.1.0", .binary_map_knowledge = true});
+    }, {.name = "Themelios", .version = "0.1.0", .binary_superweapon_timers = true});
 }

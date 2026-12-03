@@ -32,7 +32,8 @@
 - 当前步的动作 ID、执行者/目标别名不能跨步使用；过期、非法、重复或超限的回复可能导致弃权。合法批内按序提交，较早的命令改变局面后，较晚的命令也可能失效。
 - 完整模式从基地车开局：先找 `deploy`，再从 `produce` 选当前科技允许的型号，及时用 `place` 安放就绪建筑（候选不是格子的穷举）。`repair` 是建筑扳手，`sell` 是出售，不是收车。矿车用 `harvest`；战斗优先用 `attack` 对可见对象，或 `attack_move` 前往候选格。额外能力（如 `stop`、`scatter`、`guard`、`force_attack`、`set_rally`、`primary_factory`）仅在本步提供时使用。
 - 工程师的 `capture` 与 `engineer_repair` 分别用于占领和进入受损己方建筑维修。上运输载具用 `board` 候选，不用 `enter`；运输车持续接收移动指令可能一直不产生登车候选。`unload` 按引擎条件执行；`enter` / `garrison` 作用于符合条件的建筑。维修 IFV 可报告 `mode: "repair"`，并提供 `repair_vehicle`。
-- `disguise`、`infiltrate`、`plant_c4`、`detonate` 等特殊动作以本步候选或能力为准。正式天梯禁超武；其他支持场景从 `superweapons` 读取就绪武器和 `cell` / `none` 目标形状。不要依赖扩展规则或自定义地图提供固定候选。
+- `disguise`、`infiltrate`、`plant_c4`、`detonate` 等特殊动作以本步候选或能力为准。超武开启时，从 `superweapons` 读取可发射的武器和 `cell` / `none` 目标形状。
+- VERA 提供的可选 `superweaponTimers` 列出本席已获得的超武，包括 `type`、`state` 和 `framesRemaining`。状态表示空闲（`idle`）、充能（`charging`）、暂停（`paused`）、已充满（`ready`）或持续效果消耗中（`draining`）。剩余量以逻辑帧计，断电暂停时保留。发射前仍须确认该类型在本步的 `superweapons` 中，并选择合法目标。
 - 不利用自偷、假卖基地、自冷冻或卡出地图等漏洞。合法渗透仅针对敌方建筑，禁止撤销出售及对正在出售的建筑做相应维修/对象强攻；限制并非对所有原版、自定义地图漏洞的完整修复。
 
 ## 常用规则 ID

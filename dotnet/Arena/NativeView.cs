@@ -35,7 +35,8 @@ internal sealed record BotView(int Tick, int Frame, int[] Rally, BotUnit[] Units
                                BotUnit[] Buildings, TerrainCell[] Terrain, BotUnit[] Enemies,
                                 BotAction[] Actions, Production[] Production, BotUnit[] NeutralBuildings,
                                 int MaxOrdersPerStep = 1, BotSuperWeapon[]? Superweapons = null,
-                                BotPlayer[]? Players = null, BotUnit[]? Allies = null, ExploredRow[]? ExploredTerrain = null);
+                                BotPlayer[]? Players = null, BotUnit[]? Allies = null, ExploredRow[]? ExploredTerrain = null,
+                                BotSuperWeaponTimer[]? SuperweaponTimers = null);
 
 /// A controller's copy of one seat's visible terrain for VERA `terrainDelta`
 /// views: `t` rows add or change a cell, `r` rows remove one. The parser
@@ -102,7 +103,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                                    Production[] Production, int SdkVersion, NativeEnemy[] NeutralBuildings,
                                     SkirmishProof? Skirmish, Dictionary<int, string[]>? Capabilities = null,
                                     BotSuperWeapon[]? Superweapons = null, NativePlayer[]? Players = null,
-                                    NativeEnemy[]? Allies = null, ExploredRow[]? ExploredTerrain = null)
+                                    NativeEnemy[]? Allies = null, ExploredRow[]? ExploredTerrain = null,
+                                    BotSuperWeaponTimer[]? SuperweaponTimers = null)
 {
     internal const int FileCap = 500_000;
 
@@ -168,6 +170,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         bool gemRows = yr6 || vera && terrainGems && sdk == 6;
         var capabilities = new Dictionary<int, string[]>();
         var superweapons = new Dictionary<string, BotSuperWeapon>(StringComparer.Ordinal);
+        var superweaponTimers = new Dictionary<string, BotSuperWeaponTimer>(StringComparer.Ordinal);
         Phase phase = phaseRaw switch
         {
             "not_ready" => Phase.NotReady,
@@ -376,6 +379,12 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                         !superweapons.TryAdd(code, new(code, fields[2])))
                         throw new InvalidDataException("Invalid superweapon capability");
                     break;
+                case ["W", var timerCode, "charging" or "paused" or "ready" or "idle" or "draining", var frames]
+                    when vera && sdk == 6:
+                    if (!TypeToken(timerCode) || timerCode.Contains(':') || superweaponTimers.Count >= 128 ||
+                        !superweaponTimers.TryAdd(timerCode, new(timerCode, fields[2], Natural(frames))))
+                        throw new InvalidDataException("Invalid superweapon timer");
+                    break;
                 default:
                     // Unknown bridge fields are never forwarded, even accidentally.
                     throw new InvalidDataException("Unknown or malformed native snapshot field");
@@ -491,7 +500,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                      land.Values.ToArray(), orders.ToArray(), proved, production.ToArray(), sdk, provedNeutral, skirmish,
                      capabilities, sdk == 6 ? superweapons.Values.ToArray() : null,
                      players.Count > 0 ? players.ToArray() : null,
-                     explored is null ? null : allies.Values.ToArray(), explored?.Values.ToArray());
+                     explored is null ? null : allies.Values.ToArray(), explored?.Values.ToArray(),
+                     superweaponTimers.Count == 0 ? null : superweaponTimers.Values.ToArray());
     }
 
     private static string[] Fields(string row) => row.TrimEnd('\r').Split('\t');
@@ -669,7 +679,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         return new(tick, Frame, rally, unitViews.ToArray(), Economy, buildingViews.ToArray(),
                      Terrain, visible, actions, Production, neutral, SdkVersion == 6 ? maxOrdersPerStep : 1, Superweapons,
                      Players?.Select(p => new BotPlayer(p.Name, p.Country, p.Human, p.Defeated, p.Own)).ToArray(),
-                     Allies?.Select(ProjectContact).ToArray(), ExploredTerrain);
+                     Allies?.Select(ProjectContact).ToArray(), ExploredTerrain, SuperweaponTimers);
 
         BotAction Project(NativeOrder o, int i)
         {

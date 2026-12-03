@@ -10,8 +10,10 @@ internal sealed class BinaryBotView
     private readonly List<string> _symbolOrder = [];
     private readonly ArrayBufferWriter<byte> _body = new(8192);
 
-    internal static ReadOnlyMemory<byte> Encode(BotView view, byte[] terrain, bool veterancy = false, bool mapKnowledge = false)
+    internal static ReadOnlyMemory<byte> Encode(BotView view, byte[] terrain, bool veterancy = false,
+                                                bool mapKnowledge = false, bool superweaponTimers = false)
     {
+        if (superweaponTimers) mapKnowledge = true;
         var w = new BinaryBotView();
         w.Int(view.Tick);
         w.Int(view.Frame);
@@ -47,6 +49,11 @@ internal sealed class BinaryBotView
             w.Rows(view.Allies, u => w.Unit(u, true));
             w.Rows(view.ExploredTerrain, row => { w.Int(row.Y); w.Int(row.X); w.Symbol(row.Cells); });
         }
+        if (superweaponTimers)
+            w.Rows(view.SuperweaponTimers, timer =>
+            {
+                w.Symbol(timer.Type); w.Symbol(timer.State); w.Int(timer.FramesRemaining);
+            });
         w.Int(terrain.Length);
         w._body.Write(terrain);
 
@@ -59,7 +66,8 @@ internal sealed class BinaryBotView
             U16(table, bytes);
             table.Advance(Encoding.UTF8.GetBytes(s, table.GetSpan(bytes)));
         }
-        var header = Encoding.ASCII.GetBytes(FormattableString.Invariant($"VIEW{(mapKnowledge ? 3 : veterancy ? 2 : 1)} {table.WrittenCount + w._body.WrittenCount}\n"));
+        int version = superweaponTimers ? 4 : mapKnowledge ? 3 : veterancy ? 2 : 1;
+        var header = Encoding.ASCII.GetBytes(FormattableString.Invariant($"VIEW{version} {table.WrittenCount + w._body.WrittenCount}\n"));
         var wire = new ArrayBufferWriter<byte>(header.Length + table.WrittenCount + w._body.WrittenCount);
         wire.Write(header);
         wire.Write(table.WrittenSpan);

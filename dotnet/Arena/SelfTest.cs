@@ -327,8 +327,15 @@ internal static class SelfTest
         const string actors = "o\t31\t10\t10\tvehicle\tMTNK\t100\t100\nu\t31\t10\t10\n" +
             "o\t32\t11\t10\tinfantry\tE1\t100\t100\nu\t32\t11\t10\n";
         const string caps = "c\t31\tmove,move_target,guard,stop\nc\t32\tscatter\n";
-        var vr = Parse(header + actors + caps + "w\tNukeSpecial\tcell\nw\tNoTarget\tnone\n")
+        const string timer = "W\tIronCurtainSpecial\tcharging\t2384\n";
+        var vr = Parse(header + actors + caps + "w\tNukeSpecial\tcell\nw\tNoTarget\tnone\n" + timer)
             .Filter(2, [10, 10], new(), maxOrdersPerStep: 3);
+        Require(vr.SuperweaponTimers is [{ Type: "IronCurtainSpecial", State: "charging", FramesRemaining: 2384 }] &&
+                NativeView.ResolveRequest(vr, "r:2:superweapon:IronCurtainSpecial:10:10") is null,
+            "a countdown is visible without authorizing a launch");
+        Reject(header + timer + timer);
+        Reject(header + timer.Replace("2384", "-1"));
+        Reject(header.Replace("VR1", "YR1") + timer);
         Require(vr.Units[0].Capabilities!.Contains("move") && vr.MaxOrdersPerStep == 3 && yr.MaxOrdersPerStep == 1,
             "VR1 v6 actor capabilities and backend decision limits");
         Require(NativeView.ResolveRequest(vr, "r:2:move:31:15:15") is null &&
