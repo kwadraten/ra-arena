@@ -7,4 +7,7 @@
     <AssemblyName>RaArenaElo</AssemblyName>
     <PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/WinX64BotImage.cs" Link="WinX64BotImage.cs" />
+  </ItemGroup>
 </Project>

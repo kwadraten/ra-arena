@@ -82,6 +82,7 @@ from pathlib import Path
 MAX_FILE_BYTES = 512 * 1024          # single file (room for embedded weights)
 MAX_TOTAL_BYTES = 8 * 1024 * 1024    # whole submission
 MAX_BINARY_BYTES = 128 * 1024 * 1024
+WINDOWS_STACK_RESERVE_BYTES = 8 * 1024 * 1024
 MAX_FILE_COUNT = 256
 MAX_MANIFEST_BYTES = 32 * 1024       # matches the bot.json size contract
 MAX_PATH_BYTES = 240                 # relative path, ASCII
@@ -517,7 +518,7 @@ def _verify_binary(binary: Path, target: str) -> None:
         if len(data) < 0x40 or data[:2] != b"MZ":
             raise BuildError("output is not a PE file (missing MZ header)")
         pe_off = struct.unpack_from("<I", data, 0x3C)[0]
-        if pe_off + 24 > len(data) or data[pe_off:pe_off + 4] != b"PE\x00\x00":
+        if pe_off + 112 > len(data) or data[pe_off:pe_off + 4] != b"PE\x00\x00":
             raise BuildError("output is not a PE file (missing PE signature)")
         machine = struct.unpack_from("<H", data, pe_off + 4)[0]
         magic = struct.unpack_from("<H", data, pe_off + 24)[0]
@@ -525,6 +526,11 @@ def _verify_binary(binary: Path, target: str) -> None:
             raise BuildError(
                 f"PE is not PE32+ for x64 (machine=0x{machine:04x}, "
                 f"optional magic=0x{magic:03x})")
+        if struct.unpack_from("<H", data, pe_off + 20)[0] < 88:
+            raise BuildError("PE32+ optional header is missing stack information")
+        reserve, commit = struct.unpack_from("<QQ", data, pe_off + 96)
+        if max(reserve, commit) > WINDOWS_STACK_RESERVE_BYTES:
+            raise BuildError("PE main thread stack exceeds 8 MiB")
         return
 
     if len(data) < 0x40 or data[:4] != b"\x7fELF":
@@ -680,7 +686,8 @@ def _compile(compiler: Path, family: str, sources: list[str],
                     f"compile failed for {src} "
                     f"(exit {proc.returncode}):\n{tail}")
             objs.append(obj)
-        argv = [str(compiler), "/nologo"] + objs + [f"/Fe{out_binary.name}"]
+        argv = [str(compiler), "/nologo"] + objs + [
+            f"/Fe{out_binary.name}", "/link", f"/STACK:{WINDOWS_STACK_RESERVE_BYTES}"]
         proc = _run_quiet(argv, env, COMPILE_TIMEOUT_S, cwd=cwd)
     else:
         argv = [str(compiler), "-std=c++20", "-O2"]
@@ -783,7 +790,7 @@ def _self_test(compiler_spec: str | None) -> int:
             proc = _run_quiet(argv, env, COMPILE_TIMEOUT_S, cwd=work)
             if proc.returncode == 0:
                 argv = [str(compiler), "/nologo", "probe.obj",
-                        f"/Fe{binary.name}"]
+                        f"/Fe{binary.name}", "/link", f"/STACK:{WINDOWS_STACK_RESERVE_BYTES}"]
                 proc = _run_quiet(argv, env, COMPILE_TIMEOUT_S, cwd=work)
         else:
             argv = [str(compiler), "-std=c++20", "-O2", "probe.cpp",

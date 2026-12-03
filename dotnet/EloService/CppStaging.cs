@@ -1,4 +1,3 @@
-using System.Buffers.Binary;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -85,29 +84,12 @@ public static class CppStaging
         string executable = Path.Combine(directory, ExecutableName);
         RequirePlainFile(executable);
         using var input = File.OpenRead(executable);
-        if (input.Length > 128 * 1024 * 1024 || !IsNativeWindowsX64Image(input))
+        if (input.Length > 128 * 1024 * 1024 || !RaArena.Build.WinX64BotImage.IsNative(input))
             throw new InvalidDataException("bot.exe is not a supported win-x64 native image");
         input.Position = 0;
         string actual = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
         if (!actual.Equals(build.BinarySha256, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException("bot.exe hash does not match build.json binarySha256");
-    }
-
-    private static bool IsNativeWindowsX64Image(Stream file)
-    {
-        Span<byte> start = stackalloc byte[64];
-        if (file.Length < start.Length) return false;
-        file.ReadExactly(start);
-        if (!start[..2].SequenceEqual("MZ"u8)) return false;
-        int offset = BinaryPrimitives.ReadInt32LittleEndian(start[60..]);
-        Span<byte> pe = stackalloc byte[26];
-        if (offset < 64 || offset > file.Length - pe.Length) return false;
-        file.Position = offset;
-        file.ReadExactly(pe);
-        ushort characteristics = BinaryPrimitives.ReadUInt16LittleEndian(pe[22..]);
-        return pe[..4].SequenceEqual("PE\0\0"u8) && BinaryPrimitives.ReadUInt16LittleEndian(pe[4..]) == 0x8664 &&
-            BinaryPrimitives.ReadUInt16LittleEndian(pe[20..]) >= 2 &&
-            (characteristics & 0x2002) == 0x0002 && BinaryPrimitives.ReadUInt16LittleEndian(pe[24..]) == 0x020b;
     }
 
     private static T ReadJson<T>(string path, int maxBytes) where T : class

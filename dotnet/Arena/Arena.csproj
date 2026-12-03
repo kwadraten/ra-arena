@@ -9,4 +9,7 @@
     <PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
     <NuGetLockFilePath Condition="'$(RuntimeIdentifier)' != ''">$(BaseIntermediateOutputPath)packages.$(RuntimeIdentifier).lock.json</NuGetLockFilePath>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Shared/WinX64BotImage.cs" Link="WinX64BotImage.cs" />
+  </ItemGroup>
 </Project>

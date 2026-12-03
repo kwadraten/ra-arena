@@ -51,6 +51,7 @@ python tools/build-cpp-bot.py --bot bots/<提交名> --out <新目录> [--compil
 
 - `--bot` 为源码提交目录；`--out` 必须是**尚不存在**的新目录；`--compiler` 覆盖编译器（绝对路径或 PATH 名），Windows 默认 `cl`（需要已激活含 INCLUDE/LIB 的 MSVC 环境），Linux 默认先试 `g++` 再试 `clang++`；`--self-test` 编译并运行内置探针验证工具链。
 - Windows 构建固定为 MSVC `cl`、目标 `win-x64`、固定选项 `/nologo /std:c++20 /O2 /MT /EHsc /utf-8 /Zc:__cplusplus`；`/MT` 静态链接 CRT，产物不依赖 VC++ 可再发行包。Linux 构建用 `g++`/`clang++ -std=c++20 -O2` 产 `linux-x64` 回执与 `bot` ELF，仅供可信本机自测。
+- Windows 正式构建统一使用 `/STACK:8388608`，主线程栈预留为 8 MiB。PE 声明的主线程栈预留或初始提交量超过 8 MiB 即不合格，裁判和 Elo 均拒绝加载。每席仍受进程内存上限约束。
 - 构建在输出树内的字节级快照里进行：参数列表不经 shell、flags 固定、每次调用有超时、环境白名单剔除 `CL`/`_CL_`/`LINK`/`CFLAGS` 等注入变量。**构建脚本本身不做沙箱**；正式 Windows 构建由主办方指定的外部环境完成，裁判机只接收暂存成品。Linux 产物由 RunPod 实例构建，单独流转，不参与 Windows 排名。见 [部署文档](cpp-windows-deployment.md)。
 - 产出的 staging 目录（快照编译完成后即删除，不留 `.obj`/中间文件）：
 

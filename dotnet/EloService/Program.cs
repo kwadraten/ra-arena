@@ -242,6 +242,11 @@ internal static class Program
             string imageSha = Convert.ToHexString(
                 System.Security.Cryptography.SHA256.HashData(image)).ToLowerInvariant();
             StageBot(cppRoot, "goodbot", image, imageSha);
+            byte[] excessiveStack = (byte[])image.Clone();
+            excessiveStack[0xE0] = 1; // 8 MiB + 1 byte in SizeOfStackReserve
+            string excessiveStackSha = Convert.ToHexString(
+                System.Security.Cryptography.SHA256.HashData(excessiveStack)).ToLowerInvariant();
+            StageBot(cppRoot, "oversized-stack", excessiveStack, excessiveStackSha);
             // Unbuilt source directories are not official input.
             Directory.CreateDirectory(Path.Combine(cppRoot, "source-bot"));
             File.WriteAllText(Path.Combine(cppRoot, "source-bot", "main.cpp"), "int main() { return 0; }", new UTF8Encoding(false));
@@ -334,6 +339,7 @@ internal static class Program
         bytes[0x94] = 0xF0; // SizeOfOptionalHeader
         bytes[0x96] = 0x22; // EXECUTABLE_IMAGE | LARGE_ADDRESS_AWARE
         bytes[0x98] = 0x0B; bytes[0x99] = 0x02; // PE32+ optional header magic
+        bytes[0xE2] = 0x80; // SizeOfStackReserve = 8 MiB
         return bytes;
     }
 

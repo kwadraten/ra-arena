@@ -18,6 +18,7 @@ C++ bot 是原生程序，握手前就能运行；Job 配额与协议计时都�
 - Windows 每份交接包含 `bot.exe`、`bot.json`、`build.json`。先在隔离的接收目录检验普通文件、路径无链接、`target: "win-x64"`、Win64 PE 及 `toolchain`。用可信构建方登记的 SHA-256 校验二进制，在对局配置中填写 `sha256`，再转入裁判账号只读的暂存目录。不要把评分机暂存目录暴露给上传方写入。
 - `build.json` 只是构建记录，不是来源证明。裁判加载时重新计算 `bot.exe` 的 SHA-256 并与 `binarySha256` 及配置钉比对。`manifest.json` 只记录各席的 `sha256`、`sourceSha256`、`target`、`toolchain` 摘要，不复制整个回执或元数据。
 - 源码目录里的二进制、训练脚本、构建脚本按 [提交规范](cpp-submission.md) 拒收；编译器命令行由构建 CLI 固定为 `cl` / C++20 / `/O2 /MT`，参数不经 shell、环境白名单化，不接受选手提供的 flags、定义或预编译产物。
+- 正式构建统一以 `/STACK:8388608` 链接。Win64 PE 的主线程栈预留和初始提交量均不得超过 8 MiB，Arena 与 Elo 从 PE 头校验。
 - 已验证的 Win64 工具链组合：[Visual Studio 2022 Build Tools 固定版 17.14.45](https://learn.microsoft.com/en-us/visualstudio/releases/2022/release-history#fixed-version-bootstrappers)（安装版本 `17.14.37906.3`）、MSVC 工具集 `14.44.35207`（回执为 `msvc-19.44.35230`）与 Windows SDK `10.0.26100.0`。在外部构建机的 x64 Developer Prompt 先运行 `python tools/build-cpp-bot.py --self-test`。评分机无需编译器；接收时检查全部正式席位的回执目标和工具链一致。
 
 ## 3. staging 控制权与运行时隔离

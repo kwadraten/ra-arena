@@ -63,23 +63,13 @@ internal sealed record CppBotArtifact(string Executable, CppBuildReceipt Build, 
 
     private static bool IsNativeX64Image(Stream file, string target)
     {
+        if (target == "win-x64") return global::RaArena.Build.WinX64BotImage.IsNative(file);
         Span<byte> start = stackalloc byte[64];
         if (file.Length < start.Length) return false;
         file.ReadExactly(start);
-        if (target == "linux-x64")
-            return start[..6].SequenceEqual("\u007fELF\u0002\u0001"u8) &&
-                BinaryPrimitives.ReadUInt16LittleEndian(start[16..]) is 2 or 3 &&
-                BinaryPrimitives.ReadUInt16LittleEndian(start[18..]) == 0x3e;
-        if (!start[..2].SequenceEqual("MZ"u8)) return false;
-        int offset = BinaryPrimitives.ReadInt32LittleEndian(start[60..]);
-        Span<byte> pe = stackalloc byte[26];
-        if (offset < 64 || offset > file.Length - pe.Length) return false;
-        file.Position = offset;
-        file.ReadExactly(pe);
-        ushort characteristics = BinaryPrimitives.ReadUInt16LittleEndian(pe[22..]);
-        return pe[..4].SequenceEqual("PE\0\0"u8) && BinaryPrimitives.ReadUInt16LittleEndian(pe[4..]) == 0x8664 &&
-            BinaryPrimitives.ReadUInt16LittleEndian(pe[20..]) >= 2 &&
-            (characteristics & 0x2002) == 0x0002 && BinaryPrimitives.ReadUInt16LittleEndian(pe[24..]) == 0x020b;
+        return start[..6].SequenceEqual("\u007fELF\u0002\u0001"u8) &&
+            BinaryPrimitives.ReadUInt16LittleEndian(start[16..]) is 2 or 3 &&
+            BinaryPrimitives.ReadUInt16LittleEndian(start[18..]) == 0x3e;
     }
 
     private static T ReadJson<T>(string path, int maxBytes) where T : class
