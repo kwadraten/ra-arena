@@ -1,0 +1,7 @@
+{
+  "language": "cpp",
+  "name": "polaris",
+  "version": "1.0.0",
+  "sides": [6],
+  "sources": ["main.cpp"]
+}
