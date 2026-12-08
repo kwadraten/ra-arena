@@ -1,0 +1,7 @@
+{
+  "language": "cpp",
+  "name": "Kestrel",
+  "version": "1.0.0",
+  "sides": [1],
+  "sources": ["main.cpp"]
+}
