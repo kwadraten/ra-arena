@@ -310,6 +310,9 @@ impl Simulation {
         if *self.arena_effect_rules {
             "arena_effect_rules_v1".hash(hasher);
         }
+        if *self.arena_no_brute_recycle {
+            "arena_no_brute_recycle".hash(hasher);
+        }
         self.session.tick().hash(hasher);
         self.session.binary_frame().hash(hasher);
         self.planning.hash_state(hasher);

@@ -194,6 +194,29 @@ fn garrison_seek_reissues(pick: u64, nav_com: Option<NavTargetRef>, mission: Mis
 }
 
 impl Simulation {
+    // ARENA-PATCH(14): opt in before the first frame and persist in replay startup.
+    pub fn set_arena_no_brute_recycle(&mut self, enabled: bool) {
+        assert_eq!(self.session.tick(), 0, "Arena rules are fixed at startup");
+        *self.arena_no_brute_recycle = enabled;
+    }
+
+    pub fn arena_recycle_allowed(&self, id: u64) -> bool {
+        // Unit PerCell73A0BC..73A13C consumes up to two levels of cargo.
+        !*self.arena_no_brute_recycle || !self.grinder_payload_has_brute(id, 2)
+    }
+
+    fn grinder_payload_has_brute(&self, id: u64, cargo_depth: u8) -> bool {
+        self.entities().get(id).is_some_and(|entity| {
+            self.resolve(entity.type_ref()).eq_ignore_ascii_case("BRUTE")
+                || (cargo_depth > 0
+                    && entity.passenger_role().cargo().is_some_and(|cargo| {
+                        cargo.passengers().iter().any(|&passenger| {
+                            self.grinder_payload_has_brute(passenger, cargo_depth - 1)
+                        })
+                    }))
+        })
+    }
+
     /// Foot PutInGrinder4DFA70..4DFB6D, original Steam gamemd.
     /// No radio admission, latch or reissue gate:
     /// walk House+98 backwards, keep the first strict nearest, set its
@@ -204,6 +227,9 @@ impl Simulation {
         rules: &RuleSet,
         effects: &mut FrameEffects<'_>,
     ) -> bool {
+        if !self.arena_recycle_allowed(id) {
+            return false;
+        }
         let Some(foot) = self.substrate.entities.get(id) else {
             return false;
         };
@@ -259,6 +285,11 @@ impl Simulation {
         let nav_matches = foot.navigation.nav_com() == Some(NavTargetRef::object(building_id));
         if !nav_matches && foot.attack_target.target() != Some(TargetKind::Entity(building_id)) {
             return false;
+        }
+        if !self.arena_recycle_allowed(id) {
+            self.assign_null_destination(id, rules, registry, effects);
+            crate::sim::world::enter_idle_mode(self, id, rules, registry, effects);
+            return true;
         }
         let unit = foot.category() == crate::map::entities::EntityCategory::Unit;
         let coordinate = object_get_coords(foot, self.resolved_terrain.as_ref());
@@ -365,6 +396,9 @@ impl Simulation {
     /// Refund reads the victim's current house; income goes to the building's
     /// current house (51986A..519874 /73A0A5..73A0B7). Re-read after callbacks.
     fn credit_grinder_refund(&mut self, victim: u64, building: u64, rules: &RuleSet) {
+        if *self.arena_no_brute_recycle && self.grinder_payload_has_brute(victim, 0) {
+            return;
+        }
         if let Some(refund) = crate::sim::production::techno_refund(self, rules, victim)
             && let Some(owner) = self.substrate.entities.get(building).map(GameEntity::owner)
         {

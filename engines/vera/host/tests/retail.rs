@@ -1164,6 +1164,69 @@ mod extended {
 
     #[test]
     #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn grinder_rejects_brute_and_its_transport() {
+        use vera20k_core::sim::{mission::MissionType, production::credits_for_owner};
+        let mut cfg = fixture();
+        let mut game = fixture_map(&mut cfg, "[YAGRND]\r\nPower=0\r\n");
+        let owner = game.owners[0];
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        let mut spawn = |name, dx, dy| {
+            rt.simulation
+                .spawn_object_with_map_overlays(name, owner, x + dx, y + dy, 0, &rt.resources.rules)
+                .unwrap()
+        };
+        let grinder = spawn("YAGRND", 5, 2);
+        let brute = spawn("BRUTE", 1, 2);
+        let transport = spawn("HTK", 2, 2);
+        let ext = Extensions::default();
+        let can_recycle = |rt: &SimRuntime, actor| {
+            let checks = Checks {
+                sim: &rt.simulation,
+                rules: &rt.resources.rules,
+                owner,
+            };
+            let order = Order::actor(Kind::Recycle, actor, grinder, 0);
+            let valid = checks.validate(&order).is_some();
+            assert_eq!(observe_with(&checks, 0, ext).offers(&order), valid);
+            valid
+        };
+        assert!(!can_recycle(rt, brute));
+        assert!(can_recycle(rt, transport));
+        issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::Board, brute, transport, 0),
+            ext,
+        );
+        let aboard = |sim: &Simulation| {
+            sim.entities().get(brute).is_some_and(|unit| {
+                unit.passenger_role().inside_transport_id() == Some(transport)
+            })
+        };
+        wait(rt, &cfg, 180, "brute boards transport", aboard);
+        assert!(!can_recycle(rt, transport));
+
+        let money = |s: &Simulation| credits_for_owner(s, s.resolve(owner));
+        let before = money(&rt.simulation);
+        let tick = rt.simulation.session().tick() + 1;
+        let raw = Command::clicked_mission(
+            transport,
+            MissionType::Eaten,
+            TargetKind::Entity(grinder),
+        );
+        let mut frame = advance(rt, &cfg, &[CommandEnvelope::new(owner, tick, raw)]);
+        assert_eq!(frame.take_admitted_commands().len(), 1);
+        for _ in 0..120 {
+            advance(rt, &cfg, &[]);
+        }
+        assert!(aboard(&rt.simulation));
+        assert_eq!(money(&rt.simulation), before);
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
     fn depot_reactor_grinder_and_slave_miner() {
         use vera20k_core::sim::production::credits_for_owner;
         let mut cfg = fixture();
@@ -3084,6 +3147,8 @@ fn live_gap_is_not_an_end_and_host_failure_stops_playback() {
     .to_string();
     assert!(!file.0.exists());
     let (startup, host_source) = ra_arena_live_replay::follow(&live.0).unwrap();
+    let startup_rules = serde_json::to_value(startup.startup_projection().unwrap()).unwrap();
+    assert_eq!(startup_rules["arena_no_brute_recycle"], true);
     let failure = host_source
         .recv_timeout(std::time::Duration::from_secs(2))
         .unwrap();

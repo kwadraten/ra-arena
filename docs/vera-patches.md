@@ -29,6 +29,7 @@
 | 10 | `src/sim/production/{mod,factory}.rs`: `FactoryView::pause_reason` | 只读返回手动、自动、缺钱或完成 | 可：通用暂停原因 |
 | 11 | `src/sim/world/world_commands.rs`、`src/sim/world/world_commands/wall_sale.rs` | Arena 批量执行时重查普通指令执行者、对象警戒、集结点、主工厂、断电、存档目标、碉堡、围墙和炸弹的当前归属 | 否：比赛规则 |
 | 13 | `src/sim/replay.rs`: `ReplayEnding::terminal_score` | 只读访问已存终局成绩供视频标题使用，不改回放格式或模拟 | 可：通用回放元数据 |
+| 14 | `src/sim/building_entry.rs`、`src/sim/world/{mod,fork,sim_construction,world_hash}.rs`、`src/sim/replay.rs` | Arena 对局禁止回收狂兽人，包括运输载具中的乘员。规则随回放开局记录，旧回放默认关闭 | 否：比赛规则 |
 
 地图 `plot` 不需要新增 vendored 补丁：`src/rules/object_type/reader.rs` 已读取 `SpySat`，`src/sim/world/sim_frame_upkeep.rs` 的 `assess_house_spy_sat` 已处理卫星启停、揭图和重置本席黑幕。Arena 只在自己的 host 投影（`engines/vera/host/src/contacts.rs`、`actions.rs`、`view.rs`）按会话 `FogOfWar` 选择当前视线或已揭开格；敌方裂缝、隐形与无效对象过滤保持有效，不改模拟状态。
 
@@ -67,6 +68,7 @@
 - `src/app/renderer_state.rs`
 - `src/app/state.rs`
 - `src/entry.rs`
+- `src/sim/building_entry.rs`
 - `src/sim/production/factory.rs`
 - `src/sim/production/mod.rs`
 - `src/sim/replay.rs`

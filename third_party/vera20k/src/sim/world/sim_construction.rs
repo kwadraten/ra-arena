@@ -188,6 +188,7 @@ impl Simulation {
             // ARENA-PATCH(1): upstream games keep their original effect rules.
             // ARENA-PATCH(2): also keeps the original Temporal behavior.
             arena_effect_rules: Forked::new(false),
+            arena_no_brute_recycle: Forked::new(false),
             turn_streams: Default::default(),
             interner: Forked::new(crate::sim::intern::StringInterner::new()),
             type_tech_levels: Forked::new(TypeTechLevels::default()),

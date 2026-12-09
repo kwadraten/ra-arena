@@ -97,6 +97,7 @@ pub(super) use fork_helpers;
 fork_helpers! {
     Simulation, "":
     arena_effect_rules,
+    arena_no_brute_recycle,
     interner,
     type_tech_levels,
     building_upgrade_art_names,

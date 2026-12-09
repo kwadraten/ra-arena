@@ -488,7 +488,8 @@ impl<'a> Checks<'a> {
 
     fn actor_supports(&self, id: u64, e: &GameEntity, ty: &ObjectType, kind: Kind) -> bool {
         match kind {
-            Kind::Stop | Kind::Move | Kind::March | Kind::MoveTarget | Kind::Enter | Kind::Recycle => true,
+            Kind::Stop | Kind::Move | Kind::March | Kind::MoveTarget | Kind::Enter => true,
+            Kind::Recycle => self.sim.arena_recycle_allowed(id),
             Kind::Scatter => e.seldom.tether.partner().is_none(),
             Kind::Guard | Kind::GuardCell | Kind::GuardTarget => {
                 e.category() != EntityCategory::Aircraft
@@ -739,6 +740,7 @@ impl<'a> Checks<'a> {
                     if building
                         && relation == Relation::Own
                         && kind.grinding
+                        && self.sim.arena_recycle_allowed(actor)
                         && !Self::selling(object)
                         && entry() == Some(EntryClickAction::Grind) =>
                 {

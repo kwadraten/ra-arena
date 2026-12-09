@@ -145,6 +145,7 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
     let mut scene =
         load_session(retail, &cfg.map, cfg.seed, launch.clone()).map_err(|e| anyhow!("{e}"))?;
     scene.runtime.simulation.set_arena_effect_rules(true);
+    scene.runtime.simulation.set_arena_no_brute_recycle(true);
     let sim = scene.sim();
     let owners = cfg
         .seats

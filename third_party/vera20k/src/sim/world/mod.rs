@@ -620,6 +620,8 @@ pub struct Simulation {
     // ARENA-PATCH(2): shared by the Temporal guard.
     #[serde(skip)]
     pub(crate) arena_effect_rules: Forked<bool>,
+    #[serde(skip)]
+    pub(crate) arena_no_brute_recycle: Forked<bool>,
     /// String interner for owner/type_ref — zero-cost ID clones instead of heap Strings.
     pub(crate) interner: Forked<crate::sim::intern::StringInterner>,
     /// Runtime TechnoType+634 writes; RuleSet remains the frozen read projection.

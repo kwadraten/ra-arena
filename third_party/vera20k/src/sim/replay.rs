@@ -868,6 +868,8 @@ pub struct ReplayStartup {
     // ARENA-PATCH(2): the same switch enables the Temporal guard.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     arena_effect_rules: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    arena_no_brute_recycle: bool,
 }
 
 impl ReplayStartup {
@@ -1006,6 +1008,7 @@ impl ReplayStartup {
             mapgen_rng: sim.mapgen_rng().clone(),
             initial_hash: sim.state_hash(),
             arena_effect_rules: *sim.arena_effect_rules,
+            arena_no_brute_recycle: *sim.arena_no_brute_recycle,
             every_frame_network,
         })
     }
@@ -1444,6 +1447,7 @@ impl ReplayPlayback {
             // ARENA-PATCH(1): common path for verifier, file and live viewer.
             // ARENA-PATCH(2): apply both guards before verifying frame zero.
             runtime.simulation.set_arena_effect_rules(startup.arena_effect_rules);
+            runtime.simulation.set_arena_no_brute_recycle(startup.arena_no_brute_recycle);
             anyhow::ensure!(
                 tick_ms == startup.tick_ms
                     && runtime.simulation.state_hash() == startup.initial_hash,
