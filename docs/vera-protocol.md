@@ -140,7 +140,7 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 
 参数化请求的 body：`stop`、`scatter`、`guard`、`primary_factory`、`power_toggle` 使用 `actor 0 0`；`move`、`attack_move`、`guard_cell`、`set_rally` 使用 `actor x y`；`move_target`、`attack_move_target`、`guard_target`、`enter`、`garrison`、`plant_c4`、`recycle`、`set_archive` 使用 `actor target 0`。`superweapon` 使用 `0 x y type`（无目标类型为 `0 0 0 type`）；`sell_wall` 和 `detonate` 是 `a` 候选，分别用 `0 x y`、`0 target 0`。坦克碉堡弹出复用 `unload`，此时执行者为本方建筑。
 
-每条提交重新检查本方归属、目标、视野和合法性。对象须出现在本步；移动候选仍采样半径 5/3/1，但参数坐标不受该半径或 `t` 行数限制。移动、警戒、超武等只允许当前可见且可玩的地格，不允许迷雾、黑幕或敌方 gap 覆盖。集结请求坐标必须在可玩区域内，实际落点由引擎按地形通行性和移动区域搜索；请求与实际落点均可位于不可见区域。基地车仍有 3×3 边界限制。采矿和格子强攻仍使用附近采样。两席复用只读 core 查询，不更换 PlayerPtr。`allowPowerToggle`、`allowSetArchive`、`allowPaidSuperweapons` 默认关闭；断电和付费要求 Ares，断电还需规则的 `TogglePowerAllowed`。计划模式不提供。
+每条提交重新检查本方归属、目标、视野和合法性。对象须出现在本步。移动候选仍采样半径 5/3/1，但参数坐标不受该半径或 `t` 行数限制。移动、警戒等地格指令要求当前可见且位于可玩区域。超武的地格目标可位于可玩区域内的迷雾、黑幕或敌方裂缝产生器覆盖下。力场护盾仍要求可见的有效建筑目标，超时空传送仍要求两次点击各自的 3×3 区域在可玩范围内。引擎继续应用各超武自身的目标限制，包括 Ares 规则中的 `SW.FireIntoShroud`。集结请求坐标必须在可玩区域内，实际落点由引擎按地形通行性和移动区域搜索。请求与实际落点均可位于不可见区域。基地车仍有 3×3 边界限制。采矿和格子强攻仍使用附近采样。两席复用只读 core 查询，不更换 PlayerPtr。`allowPowerToggle`、`allowSetArchive`、`allowPaidSuperweapons` 默认关闭。断电和付费要求 Ares，断电还需规则的 `TogglePowerAllowed`。计划模式不提供。
 
 Stock 超时空先提交 `ChronoSphereSpecial` 的源格；主机必须先看到其命令被引擎接纳并确认精确源格，之后才公布 `ChronoWarpSpecial` 的目标能力。每席仅保留一个待完成的源；引擎清除选择或完成后即不能重复提交目标。Ares 付费两段则使用引擎的单次事务票据，收到已保存的票据后才公布目的类型。两步不能放在同一批。
 

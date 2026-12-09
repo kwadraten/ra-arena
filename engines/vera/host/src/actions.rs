@@ -304,7 +304,6 @@ impl<'a> Checks<'a> {
                 })
                 .collect();
         if let Some((source, cell)) = ext.chrono
-            && self.visible_cell(cell)
             && self.sim.arena_confirmed_chrono_source(self.owner, source) == Some(cell)
             && let Some(code) = self
                 .rules
@@ -344,12 +343,14 @@ impl<'a> Checks<'a> {
             || if no_target {
                 cell != (0, 0)
             } else {
-                !self.visible_cell(cell)
+                !self.playfield(target_rx.into(), target_ry.into())
             }
         {
             return None;
         }
-        if sw.kind == K::ForceShield && !self.sim.arena_force_shield_cell(self.owner, cell) {
+        if sw.kind == K::ForceShield
+            && (!self.visible_cell(cell) || !self.sim.arena_force_shield_cell(self.owner, cell))
+        {
             return None;
         }
         if (sw.kind == K::ChronoSphere || sw.kind == K::ChronoWarp)

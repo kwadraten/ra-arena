@@ -1016,7 +1016,7 @@ mod extended {
             let mut game = fixture_map(
                 &mut cfg,
                 &format!(
-                    "[{producer}]\r\nPower=0\r\nSuperWeapon={code}\r\n[{code}]\r\nRechargeTime=0.01\r\n"
+                    "[{producer}]\r\nPower=0\r\nSuperWeapon={code}\r\n[{code}]\r\nRechargeTime=0.01\r\n[GAGAP]\r\nPower=0\r\n"
                 ),
             );
             let [owner, foe] = game.owners[..] else {
@@ -1037,6 +1037,10 @@ mod extended {
             let victim = sim
                 .spawn_object_with_map_overlays("E1", foe, x + 6, y + 2, 0, rules)
                 .unwrap();
+            if code == "NukeSpecial" {
+                sim.spawn_object_with_map_overlays("GAGAP", foe, x + 6, y + 3, 0, rules)
+                    .expect("spawn hostile gap generator near the nuclear target");
+            }
             let ext = Extensions {
                 superweapons: true,
                 ..Extensions::default()
@@ -1090,8 +1094,21 @@ mod extended {
             if code == "ForceShieldSpecial" {
                 assert!(checks.validate_with(&make((x + 6, y + 2)), ext).is_none());
             }
-            if let Some(cell) = blind {
-                assert!(checks.validate_with(&make(cell), ext).is_none());
+            if code == "NukeSpecial" {
+                let cell = blind.expect("nuclear targeting fixture needs a shrouded tile");
+                assert!(!checks.visible_cell(cell));
+                assert!(checks.sim.fog().arena_cell_has_hostile_gap(owner, pick.0, pick.1));
+                assert!(!checks.visible_cell(pick));
+                assert!(matches!(
+                    checks.validate_with(&make(cell), ext),
+                    Some(Command::LaunchSuperWeapon { .. })
+                ));
+            } else if let Some(cell) = blind {
+                assert_eq!(
+                    checks.validate_with(&make(cell), ext).is_some(),
+                    !no_target && code != "ForceShieldSpecial",
+                    "{code} targeting into shroud"
+                );
             }
             let order = make(if no_target { (0, 0) } else { pick });
             assert!(matches!(

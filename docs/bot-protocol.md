@@ -29,7 +29,7 @@ v2 可用 `{"type":"act","tick":12,"actionIds":["a12_3","a12_7"]}` 替代 `actio
 
 v2 `act` 可附带 `"log":["message","another line"]`（字符串数组，含在 16 KiB 上限内）；v1、`ready` 及公开协议的 `error` 不接受该字段。对选为 [trace](trace.md) 目标的公开 `cpp` 席位，该步 `log` 原样记入 step 行；`exe` 与隐藏 bot 从不写 trace，日志同样不持久化。stderr 一律流式丢弃。stdout 仍只能输出协议行。
 
-v2 还接受 `r:<tick>:<kind>:<actor>[:<x>:<y>|:<target>]`，其中 actor／target 为本步别名，kind 必须在本方对象 `capabilities` 中，坐标是 0–511 的十进制整数。如 `r:12:guard:u7`、`r:12:move:u7:30:31`、`r:12:move_target:u7:e2`。超武以公开规则 ID 代替 actor，形如 `r:12:superweapon:NukeSpecial:30:31`；目标模式来自 `superweapons` 的 `{type,target}`（`cell` 或 `none`）。引擎检查当前视野、所有权和具体合法性，旧版只能使用枚举 id。
+v2 还接受 `r:<tick>:<kind>:<actor>[:<x>:<y>|:<target>]`，其中 actor／target 为本步别名，kind 必须在本方对象 `capabilities` 中，坐标是 0–511 的十进制整数。如 `r:12:guard:u7`、`r:12:move:u7:30:31`、`r:12:move_target:u7:e2`。超武以公开规则 ID 代替 actor，形如 `r:12:superweapon:NukeSpecial:30:31`。目标模式来自 `superweapons` 的 `{type,target}`（`cell` 或 `none`）。核弹等地格超武可以瞄准可玩区域内的不可见地格。力场护盾等带有特殊目标条件的超武仍遵循各自的规则，详见 [VERA 宿主协议](vera-protocol.md)。引擎按指令检查视野、所有权和具体合法性。旧版只能使用枚举 id。
 
 `march` 和 `attack_march` 是可选的远程行军能力，沿用格坐标请求，终点须出现在本步地形样本中。远程行军交给引擎持续执行，允许先从请求格附近挑选可用落点。没有合法落点时，本条可以未入队，其他合法指令照常处理。常规逐步动作适合近身微操和卡住时的调整。
 
