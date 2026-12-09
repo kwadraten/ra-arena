@@ -1,0 +1,12 @@
+{
+  "language": "cpp",
+  "name": "redstorm",
+  "version": "1.0.0",
+  "sides": [8],
+  "sources": [
+    "main.cpp",
+    "rs_knowledge.cpp",
+    "rs_economy.cpp",
+    "rs_military.cpp"
+  ]
+}
