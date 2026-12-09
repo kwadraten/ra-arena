@@ -1157,6 +1157,41 @@ impl Simulation {
         Ok(self.collect_frame_output(output, &mut inputs.effects))
     }
 
+    // ARENA-PATCH(15): score the last committed Arena state without another Logic tick.
+    pub(in crate::sim) fn arena_finalize_score_tail(&mut self) -> Option<SimFrameOutput> {
+        if self.has_suspended_frame() || !self.latch_terminal_score() {
+            return None;
+        }
+        let frame = MasterFrameOutput {
+            network_failure: None,
+            network_waiting: false,
+            outcome_waiting: false,
+            admitted_commands: Vec::new(),
+            tick: TickResult {
+                tick: self.session.tick(),
+                frame_committed: false,
+                executed_commands: 0,
+                state_hash: Some(self.state_hash()),
+                terminal_score_finalized: true,
+                spawned_entities: false,
+                destroyed_structure: false,
+                ownership_changed: false,
+                bridge_state_changed: false,
+            },
+        };
+        Some(self.collect_frame_output(frame, &mut FrameEffects::empty()))
+    }
+
+    fn latch_terminal_score(&mut self) -> bool {
+        !self.session.uses_campaign_world()
+            && Self::finalize_terminal_score_snapshot(
+                &self.session,
+                &mut self.scenario_rng,
+                &mut self.terminal_score_snapshot,
+                &self.houses,
+            )
+    }
+
     fn collect_frame_output(
         &mut self,
         frame: MasterFrameOutput,
@@ -1395,14 +1430,8 @@ impl Simulation {
         // ScoreDialog__FillEntries `0x5C9700` and `ScoreDialog__Run `0x5C9720`.
         // Keep their survivor bonus and Scenario RNG draws out of campaigns;
         // Campaign's standalone result dialog reads its own House statistics.
-        let terminal_score_finalized = !self.session.uses_campaign_world()
-            && self.natural_outcome_exit_ready()
-            && Self::finalize_terminal_score_snapshot(
-                &self.session,
-                &mut self.scenario_rng,
-                &mut self.terminal_score_snapshot,
-                &self.houses,
-            );
+        let terminal_score_finalized =
+            self.natural_outcome_exit_ready() && self.latch_terminal_score();
         profile_phase!(SCORE);
         // A frame that ends the match hashes whatever its tick: the replay
         // log records it as its last frame.

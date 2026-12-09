@@ -791,6 +791,9 @@ pub struct ReplayTick {
     /// The state hash after this tick, on the ticks that hashed.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state_hash: Option<u64>,
+    /// Arena finalized the score at this tick without running another simulation frame.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub arena_score_tail: bool,
     /// Ordered inputs after this frame's hash and before the next frame.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scenario_services: Vec<RecordedServiceInput>,
@@ -1138,8 +1141,23 @@ impl ReplayLog {
             tick,
             commands,
             state_hash,
+            arena_score_tail: false,
             scenario_services: Vec::new(),
         });
+    }
+
+    pub fn record_arena_score_tail(&mut self, sim: &mut Simulation) -> Result<&ReplayTick> {
+        anyhow::ensure!(
+            self.ticks.last().is_some_and(|previous| previous.tick == sim.session().tick()),
+            "Arena score tail requires a recorded final simulation frame"
+        );
+        let tail = sim
+            .arena_finalize_score_tail()
+            .context("cannot finalize Arena score at this boundary")?;
+        self.record_tick(tail.tick.tick, Vec::new(), tail.tick.state_hash);
+        let entry = self.ticks.last_mut().expect("just recorded the Arena score tail");
+        entry.arena_score_tail = true;
+        Ok(entry)
     }
 
     /// Apply and record at one boundary so live service cannot omit its input.
@@ -1624,15 +1642,32 @@ impl ReplayPlayback {
             "replay command names an unknown house or type at tick {}",
             entry.tick
         );
-        let commands = runtime
-            .simulation
-            .take_due_replay_commands(entry.commands.iter().cloned());
-        let mut output = runtime.advance_frame(
-            &commands,
-            self.tick_ms,
-            crate::sim::world::TickLane::Ordinary,
-            &mut effects.reborrow().with_network_commands(&mut self.network),
-        )?;
+        let mut output = if entry.arena_score_tail {
+            anyhow::ensure!(
+                self.index > 0
+                    && entry.tick == runtime.simulation.session().tick()
+                    && entry.commands.is_empty()
+                    && entry.scenario_services.is_empty()
+                    && entry.state_hash.is_some()
+                    && (self.live.is_some() || self.index + 1 == self.replay.ticks.len()),
+                "invalid Arena score tail at replay record {}",
+                self.index
+            );
+            runtime
+                .simulation
+                .arena_finalize_score_tail()
+                .context("cannot finalize Arena score during replay")?
+        } else {
+            let commands = runtime
+                .simulation
+                .take_due_replay_commands(entry.commands.iter().cloned());
+            runtime.advance_frame(
+                &commands,
+                self.tick_ms,
+                crate::sim::world::TickLane::Ordinary,
+                &mut effects.reborrow().with_network_commands(&mut self.network),
+            )?
+        };
         if output.network_failure.is_some() {
             anyhow::ensure!(
                 self.live.is_none() && self.index + 1 == self.replay.ticks.len(),

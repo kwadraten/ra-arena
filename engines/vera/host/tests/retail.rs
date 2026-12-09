@@ -3030,16 +3030,19 @@ fn completed_victory_records_the_final_uncommitted_tail() {
     );
     assert!(result.native_ai_proof.is_some());
     assert_eq!(result.orders_sent, [1, 0]);
+    assert_eq!(result.frames, 692);
     let replay = ReplayLog::load(&file.0).unwrap();
     assert_eq!(replay.ticks.len() as u64, result.frames + 1);
     assert_eq!(replay.ticks[replay.ticks.len() - 2].tick, result.frames);
     assert_eq!(replay.ticks.last().unwrap().tick, result.frames);
+    assert!(replay.ticks.last().unwrap().arena_score_tail);
     let verified = ReplayRunner::verify(&retail, &replay, map.0.to_str()).unwrap();
     assert_eq!(verified.checked_hashes, replay.ticks.len());
     assert_eq!(verified.final_tick, result.frames);
     assert!(
         verified
             .terminal_score_snapshot
+            .as_ref()
             .unwrap()
             .rows
             .iter()
@@ -3123,6 +3126,7 @@ fn completed_victory_records_the_final_uncommitted_tail() {
     let streamed = playback.verification(&scene.runtime).unwrap();
     assert_eq!(streamed.checked_hashes, verified.checked_hashes);
     assert_eq!(streamed.final_state_hash, verified.final_state_hash);
+    assert_eq!(streamed.terminal_score_snapshot, verified.terminal_score_snapshot);
 }
 
 #[test]
@@ -3191,6 +3195,7 @@ fn live_gap_is_not_an_end_and_host_failure_stops_playback() {
             tick: produced.tick.tick,
             commands: Vec::new(),
             state_hash: produced.tick.state_hash,
+            arena_score_tail: false,
             scenario_services: Vec::new(),
         },
     ))

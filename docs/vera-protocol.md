@@ -40,7 +40,7 @@ cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 ```
 
 1. `startup` 恰好一条，表示已载入并记录帧 0。拼装普通回放时直接使用这三个字段，空的 `initial_scenario_services` 可省略。
-2. `frame` 的内容为一个 `ReplayTick`，含接纳命令和必有的 `state_hash`。按到达顺序追加到 `ticks`，不可按帧号合并，尤其是帧号重复的终局尾步。哈希在流中沿用 v6 回放的 64 位 JSON 整数，不是 `RESULT.stateHash` 的十六进制字符串；重组回放时须无损保留整数。
+2. `frame` 的内容为一个 `ReplayTick`，含接纳命令和必有的 `state_hash`。按到达顺序追加到 `ticks`，不可按帧号合并。Arena 按存活方结束对局时，带有 `arena_score_tail: true` 的尾步沿用结束帧号，只生成终局比分和对应哈希。哈希在流中沿用 v6 回放的 64 位 JSON 整数，不是 `RESULT.stateHash` 的十六进制字符串；重组回放时须无损保留整数。
 3. `seal` 恰好一条，含 `ReplayLog.ending`（独立末态哈希与终局分数快照），在完整回放成功落盘且终局视图已输出后发出。接收端只在消耗全部先前帧并验证 `ending` 后才判定结束。
 4. 已打开流后，主机遇到可报告的错误会尽力发 `{"record":"failure","message":"…"}` 代替 `seal`，也可能早于 `startup`。如果主机被强制终止或流本身不可写，不能保证错误记录。管道在无封口时断开等同失败；普通文件的临时 EOF（即使在半行）只表示等帧，不判断写入进程是否还活着。
 

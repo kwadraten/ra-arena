@@ -447,8 +447,14 @@ fn run_match(
         // The client outcome timer can remain pending after every opposing
         // house has already been defeated. The arena's existing survivor
         // rule must end that match too; no surviving opponent is timed out.
-        if next.tick.terminal_score_finalized || !next.tick.frame_committed
-            || elimination_complete(game.scene.sim(), &game.owners, cfg) {
+        if next.tick.terminal_score_finalized || !next.tick.frame_committed {
+            break true;
+        }
+        if elimination_complete(game.scene.sim(), &game.owners, cfg) {
+            let tail = log.record_arena_score_tail(&mut game.scene.runtime.simulation)?;
+            if let Some(live) = live.as_mut() {
+                live.frame(tail)?;
+            }
             break true;
         }
     };
