@@ -297,4 +297,5 @@ pub struct BotView {
     pub match_info: Option<MatchInfo>,
 }
 
+#[allow(dead_code)]
 pub const DEFAULT_BOT_VIEW_MAX_ORDERS_PER_STEP: i32 = 1;

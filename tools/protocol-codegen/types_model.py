@@ -142,7 +142,7 @@ def declarations(types, lang):
                     label = f"DEFAULT_{snake(record)}_{snake(key)}".upper()
                     value = field["default"]
                     if lang == "rust":
-                        lines.append(f"pub const {label}: i32 = {value};")
+                        lines.extend(["#[allow(dead_code)]", f"pub const {label}: i32 = {value};"])
                     else:
                         lines.extend(["///|", f"pub const {label} : Int = {value}"])
     return "\n".join(lines)

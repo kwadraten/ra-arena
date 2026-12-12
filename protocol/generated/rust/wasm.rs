@@ -194,3 +194,29 @@ pub fn objective_strings(info: &crate::model::MatchInfo, out: &mut std::collecti
         }
     }
 }
+// Generated from protocol/messages.toml and protocol/types.toml. Do not edit.
+// Validate the entire update before changing any seat-local identity or rule.
+pub fn check_match_update(
+    info: &crate::model::MatchInfo, frame: i32, current: i32,
+    known: usize, contains: impl Fn(&str) -> bool,
+) -> anyhow::Result<()> {
+    use anyhow::ensure;
+    ensure!(info.revision >= 1 && frame >= 0 && info.effective_frame == frame, "wrong public rule frame");
+    let retained = if let Some(base) = info.base_revision {
+        ensure!(current >= 1 && current == base && info.revision - 1 == base, "public rule revision gap");
+        known
+    } else {
+        0
+    };
+    ensure!(retained + info.type_rules.len() <= MAX_PUBLIC_TYPES, "too many rules");
+    ensure!(info.objectives.len() <= 9, "too many stage goals");
+    let mut codes = std::collections::BTreeSet::new();
+    for row in &info.type_rules {
+        ensure!(!row.code.is_empty() && codes.insert(row.code.as_str())
+            && (info.base_revision.is_none() || !contains(&row.code)), "duplicate or empty public rule");
+        ensure!(row.prerequisites.as_ref().is_none_or(|v| v.len() <= 64)
+            && row.factories.as_ref().is_none_or(|v| v.len() <= 8)
+            && row.capabilities.as_ref().is_none_or(|v| v.len() <= 50), "type rule list overflow");
+    }
+    Ok(())
+}

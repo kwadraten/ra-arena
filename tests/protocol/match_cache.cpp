@@ -2,6 +2,14 @@
 
 int main(int argc, char**) {
     using namespace ra_arena;
+    MatchCache probe;
+    auto apply = [&](std::string_view json) { return probe.apply(detail::parser(json).run()); };
+    if (!apply(R"({"frame":0,"matchInfo":{"effectiveFrame":0,"revision":1,"typeRules":[{"code":"PWR"}]}})") ||
+        apply(R"({"frame":16,"matchInfo":{"effectiveFrame":16,"revision":2,"typeRules":[{"code":"X"},{"code":"X"}]}})") ||
+        apply(R"({"frame":16,"matchInfo":{"effectiveFrame":16,"revision":2,"baseRevision":1,"typeRules":[{"code":"X"},{"code":"PWR"}]}})") ||
+        probe.revision() != 1 || !probe.type("PWR") || probe.type("X") ||
+        !apply(R"({"frame":16,"matchInfo":{"effectiveFrame":16,"revision":2,"baseRevision":1,"typeRules":[{"code":"X"}]}})") ||
+        probe.revision() != 2 || !probe.type("X")) return 9;
     MatchCache cache;
     return run([&](const Value& v) -> std::vector<std::string> {
         if (v["tick"].integer() == 40) {

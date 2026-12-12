@@ -136,8 +136,7 @@ internal sealed class BotSession : IDisposable
                 throw BotFault.Create("protocol_error");
             if (Environment.GetEnvironmentVariable("RA_ARENA_NO_BINARY_GRID") != "1")
                 session._observationFormat = msg.ObservationFormat;
-            session._chunkObservations = msg.Capability == BotProtocol.ChunkCapability;
-            session.WantsMatchInfo = session._chunkObservations || msg.Capability == BotProtocol.MatchCapability;
+            (session.WantsMatchInfo, session._chunkObservations) = BotProtocol.NegotiateMatch(msg.Capability);
             session.StartupMs = startup.Elapsed.TotalMilliseconds;
             if (spec.ChargeBetweenRequests)
                 session._lastProcessCpu = session.CpuTime();

@@ -34,7 +34,7 @@ def validate_messages(m, types):
     require(isinstance(stock, list) and 0 < len(stock) <= 64 and
             all(isinstance(code, str) and re.fullmatch("[A-Z0-9_]{1,24}", code) for code in stock) and
             stock == sorted(set(stock)), "invalid stock type list")
-    require(extension == dict(stock_types=stock, prerequisites_scope="stock_types_own_buildings",
+    require(type(extension.get("first_revision")) is int and extension == dict(stock_types=stock, prerequisites_scope="stock_types_own_buildings",
             objective_deadline_string=4096, access_scope="base_tech_vs_room_limit", capability=m["ready"]["capability"], version=1, field="matchInfo", transport="json",
             max_types=1024, max_update_bytes=65536, revision="seat_local_contiguous", first_revision=1,
             reset="absent_base", type_rules="append_once", price="base_credits", build_frames="base_logic_frames",
@@ -105,6 +105,8 @@ def render(m, chunks):
     codes = ", ".join(f'"{code}"' for code in ext["stock_types"])
     lines.append(f'    internal static readonly string[] StockTypes = [{codes}];')
     lines.extend([f'    internal const string MatchCapability = "{ext["capability"]}";',
+                  '    internal static (bool Metadata, bool Chunks) NegotiateMatch(string? capability) =>',
+                  '        (capability is MatchCapability or ChunkCapability, capability == ChunkCapability);',
                   f'    internal const int MaxPublicTypes = {ext["max_types"]};',
                   f'    internal const int RuleChunkBytes = {chunks["chunk_bytes"]};',
                   f'    internal const int MaxRuleParts = {chunks["max_parts"]};',
@@ -123,7 +125,7 @@ def render(m, chunks):
         if name == "ready":
             terms += ["ProtocolVersion == BotProtocol.Version", "(Name is null || BotMetadata.ValidName(Name))",
                       "BotMetadata.ValidVersion(Version)",
-                      f'(Capability is null || Capability == BotProtocol.MatchCapability || Capability == BotProtocol.ChunkCapability)',
+                      f'(Capability is null || BotProtocol.NegotiateMatch(Capability).Metadata)',
                       "(ObservationFormat is null || cpp && BotProtocol.IsFormat(ObservationFormat))"]
         elif name == "error":
             terms += ["(Category is null || BotProtocol.IsCategory(Category))"]

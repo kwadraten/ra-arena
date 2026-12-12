@@ -1,4 +1,5 @@
 """Read VERA20K's canonical tables. Fail closed when the upstream shape changes."""
+import match_cache
 import package_cpp
 import json
 import re
@@ -268,6 +269,8 @@ def outputs(base):
     room_accessors(base, public["room_strings"], rust, moon, extension)
     public["objective_strings"] = allowed["objective_strings"]
     objective_accessors(base, public["objective_strings"], public["room_strings"], rust, moon)
+    rust.append(match_cache.NOTICE)
+    rust.append(match_cache.rust(extension, public["objective_strings"]["entries"]))
     public["profile"] = dict(language="moonbit", module=table["module"], callbacks=allowed["callbacks"],
                              target="wasm", experimental=True)
     for group in ("imports", "properties", "orders", "scopes"):

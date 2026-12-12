@@ -181,6 +181,11 @@ internal static class ProtocolTest
             "lobby positions, tags and unverified text do not authorize starts or modes");
         CheckMapSnapshots(require);
         CheckScenarioSchema(require);
+        require(BotProtocol.NegotiateMatch(null) == (false, false) &&
+                BotProtocol.NegotiateMatch("match-info-v2") == (false, false) &&
+                BotProtocol.NegotiateMatch("match-info-v1") == (true, false) &&
+                BotProtocol.NegotiateMatch("match-info-chunks-v1") == (true, true),
+                "only negotiated capabilities enable metadata and framing");
         var json = Fixture("view4.json");
         var view = JsonSerializer.Deserialize<BotView>(json, Program.Json)!;
         var expected = Convert.FromHexString(Fixture("view4.hex").Replace("\n", ""));

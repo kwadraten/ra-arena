@@ -1260,6 +1260,8 @@ inline std::optional<WaterSurvey> survey_water(const Value& view, int x, int y, 
     return result;
 }
 
+// BEGIN generated match cache
+// Generated from protocol/messages.toml and protocol/types.toml. Do not edit.
 // Each run starts empty. A new complete snapshot replaces the whole cache.
 // Missing rules have unknown access. Current legality still comes from actions.
 class MatchCache {
@@ -1267,6 +1269,7 @@ class MatchCache {
     Value info_;
     std::int64_t revision_ = 0;
 public:
+    std::int64_t revision() const { return revision_; }
     const Value& info() const { return info_; }
     const Value& options() const { return info_["currentOptions"]; }
     const Value& objectives() const { return info_["objectives"]; }
@@ -1306,6 +1309,8 @@ public:
         const auto& rev = update["revision"];
         const auto& rows = update["typeRules"];
         if (!rows.is_array() || rev.kind() != Value::Kind::Int || rev.integer() < 1 ||
+            rev.integer() > INT32_MAX || view["frame"].kind() != Value::Kind::Int ||
+            view["frame"].integer() < 0 || view["frame"].integer() > INT32_MAX ||
             update["effectiveFrame"].kind() != Value::Kind::Int ||
             update["effectiveFrame"].integer() != view["frame"].integer(-1)) return false;
         if (!base.is_null() && (base.kind() != Value::Kind::Int || revision_ == 0 ||
@@ -1324,6 +1329,7 @@ public:
         return true;
     }
 };
+// END generated match cache
 
 struct Options {
     std::string_view name;     // 可选：写入 ready.name（[A-Za-z0-9_-]{1,32}）

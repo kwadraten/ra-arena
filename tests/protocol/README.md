@@ -2,6 +2,8 @@
 
 [运行命令](../../tools/protocol-codegen/README.md)覆盖 C# 裁判、Rust host、单头文件 SDK 和生成器。这里的样例均为合成数据。`view4.json` 为一行完整的 JSON 观测，`view4.hex` 为独立按小端布局构造的同一帧，含 ASCII 帧头和换行。`view1.hex`、`view2.hex` 去掉地图、盟友和倒计时，VIEW1 还省略星级。`view3.hex` 不带倒计时。`grid1.hex` 用 JSON 元数据和位图表示完整观测。这些向量不由生成器更新。带有 `matchInfo` 时，VIEW1–4 和 GRID1 均回退到完整 JSON。
 
+`match_cache.cpp` 与 WASM worker 的席位测试分别注入重复类型的全量快照和增量。两端都应拒绝整批更新，保留上一次成功的修订号与类型，再接收同一基线上的合法增量。
+
 `scenarios.json` 由 .NET 自测与 Rust 主机单测共用，覆盖版本、缺省阶段、显式空数组、期限和目标边界。`test_codegen.py` 在临时副本修改观测字段和阶段限制，先检查 `--check` 列出过期文件且不改写，再重新生成并验证。
 
 | 数据或规则 | host 与裁判 | 选手接口与检查 |

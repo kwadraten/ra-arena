@@ -24,6 +24,8 @@ internal static partial class BotProtocol
     internal const int ObservationPartBytes = 2048;
     internal static readonly string[] StockTypes = ["ADOG", "CARRIER", "DEST", "DOG", "E1", "E2", "GGI", "HTNK", "INIT", "LTNK", "MTNK", "ORCA"];
     internal const string MatchCapability = "match-info-v1";
+    internal static (bool Metadata, bool Chunks) NegotiateMatch(string? capability) =>
+        (capability is MatchCapability or ChunkCapability, capability == ChunkCapability);
     internal const int MaxPublicTypes = 1024;
     internal const int RuleChunkBytes = 2048;
     internal const int MaxRuleParts = 128;
@@ -68,7 +70,7 @@ internal sealed record BotReply(
         ProtocolVersion == BotProtocol.Version &&
         (Name is null || BotMetadata.ValidName(Name)) &&
         BotMetadata.ValidVersion(Version) &&
-        (Capability is null || Capability == BotProtocol.MatchCapability || Capability == BotProtocol.ChunkCapability) &&
+        (Capability is null || BotProtocol.NegotiateMatch(Capability).Metadata) &&
         (ObservationFormat is null || cpp && BotProtocol.IsFormat(ObservationFormat));
 
     internal bool ValidAct() =>

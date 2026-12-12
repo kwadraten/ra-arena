@@ -150,6 +150,18 @@ fn public_rules_are_seat_local_and_survive_quiet_frames() {
         Status::NotFound
     );
     assert!(seat.observe(snapshot(3, Some(1), "FACT")).is_err());
+    // Rejected deltas and resets must leave the old revision and handles usable.
+    for base in [None, Some(1)] {
+        let mut bad = snapshot(2, base, "FACT");
+        let rows = &mut bad.match_info.as_mut().unwrap().type_rules;
+        rows.push(rows[0].clone());
+        assert!(seat.observe(bad).is_err());
+        assert_eq!(seat.lookup(NAME_TECHNO_TYPE, "FACT").unwrap().1, Status::NotFound);
+        assert_eq!(seat.get(pwr, PROP_COST).unwrap(), (500, Status::Ok));
+        assert_eq!(seat.lookup(NAME_STRING, key).unwrap(), (string_id, Status::Ok));
+    }
+    assert!(seat.observe(snapshot(2, Some(1), "")).is_err());
+    assert!(seat.observe(snapshot(2, Some(1), "PWR")).is_err());
     seat.observe(snapshot(2, Some(1), "FACT")).unwrap();
     assert_eq!(seat.get(pwr, PROP_COST).unwrap().1, Status::Ok);
     assert_eq!(seat.lookup(NAME_STRING, key).unwrap(), (string_id, Status::Ok));

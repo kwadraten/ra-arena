@@ -6,6 +6,7 @@ import sys
 import tomllib
 
 import messages
+import match_cache
 import scenario
 import transport
 import package_cpp
@@ -122,6 +123,7 @@ def main():
             visit(field["type"].removesuffix("[]"))
     visit("BotView")
     binary, outputs[sdk] = transport.generate(view, grid, legacy, outputs[sdk])
+    outputs[sdk] = match_cache.cpp(outputs[sdk], msg["match_info"])
     outputs.update({
         sdk.with_name("arena.toml"): package_cpp.definition(profile, model, msg, data, wire, view, grid),
         ROOT / "dotnet/Arena/BinaryBotView.g.cs": binary,

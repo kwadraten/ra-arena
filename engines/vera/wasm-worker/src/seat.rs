@@ -34,16 +34,10 @@ fn cell(x: i32, y: i32) -> i64 {
 impl Seat {
     pub fn observe(&mut self, mut view: BotView) -> anyhow::Result<()> {
         if let Some(info) = &view.match_info {
-            anyhow::ensure!(
-                info.revision > 0 && info.effective_frame == view.frame,
-                "wrong public rule frame"
-            );
-            if let Some(base) = info.base_revision {
-                anyhow::ensure!(
-                    self.revision > 0 && self.revision == base && info.revision - 1 == base,
-                    "public rule revision gap"
-                );
-            } else {
+            check_match_update(info, view.frame, self.revision, self.rules.len(), |code| {
+                self.types.get(code).is_some_and(|id| self.rules.contains_key(id))
+            })?;
+            if info.base_revision.is_none() {
                 // A full snapshot replaces all seat knowledge. Keep serials
                 // monotonic so stale references cannot alias new objects.
                 self.rules.clear();
@@ -51,10 +45,6 @@ impl Seat {
                 self.types.clear();
                 self.objects.clear();
             }
-            anyhow::ensure!(
-                self.rules.len() + info.type_rules.len() <= MAX_PUBLIC_TYPES,
-                "too many rules"
-            );
             self.revision = info.revision;
             self.mode = Some(info.mode.clone());
             self.metadata_strings.clear();
@@ -68,7 +58,6 @@ impl Seat {
                 format!("{prefix}/objectives/{}", info.objective_state),
             );
             if let [objective, goals @ ..] = info.objectives.as_slice() {
-                anyhow::ensure!(goals.len() <= 8, "too many stage goals");
                 objective_strings(info, names);
                 for (i, goal) in goals.iter().enumerate() {
                     let base = key + 40 + i as i32 * 3;
@@ -190,12 +179,6 @@ impl Seat {
                 }
             }
             for rule in &info.type_rules {
-                anyhow::ensure!(
-                    rule.prerequisites.as_ref().is_none_or(|v| v.len() <= 64)
-                        && rule.factories.as_ref().is_none_or(|v| v.len() <= 8)
-                        && rule.capabilities.as_ref().is_none_or(|v| v.len() <= 50),
-                    "type rule list overflow"
-                );
                 // String IDs 1 and 2 describe the mode. Keep new IDs stable
                 // when later updates append more types.
                 for field in [
@@ -214,10 +197,7 @@ impl Seat {
                     self.type_serial += 1;
                     REF_TYPE + self.type_serial
                 });
-                anyhow::ensure!(
-                    self.rules.insert(id, rule.clone()).is_none(),
-                    "duplicate public rule"
-                );
+                self.rules.insert(id, rule.clone());
             }
         }
         self.snapshot = Some(view);

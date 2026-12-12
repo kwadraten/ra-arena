@@ -76,7 +76,7 @@ with tempfile.TemporaryDirectory() as tmp:
     recovery = first + update(2, 3, ["PWR", "FACT"]) + update(3, 4, [])
     resumed = subprocess.run([exe], input=recovery, capture_output=True, check=True, timeout=10)
     assert [json.loads(line)["tick"] for line in resumed.stdout.splitlines()[1:]] == [0, 2, 3]
-    for bad in [update(1, 3, [], 1), update(1, 2, [], 0), update(1, 2, ["PWR"], 1)]:
+    for bad in [update(1, 2**31, []), update(1, 2, [""], 1), update(1, 3, [], 1), update(1, 2, [], 0), update(1, 2, ["PWR"], 1)]:
         failed = subprocess.run([exe], input=first+bad, capture_output=True, timeout=10)
         assert failed.returncode == 2 and json.loads(failed.stdout.splitlines()[-1])["category"] == "protocol_error"
     print("C++ match snapshot, delta, reset and rejection passed")

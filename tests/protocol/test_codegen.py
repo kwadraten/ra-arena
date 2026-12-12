@@ -62,10 +62,15 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(self.generate().returncode, 0)
         self.assertEqual(self.generate("--check").returncode, 0)
         sdk = self.root / SDK
-        changed = sdk.read_bytes().replace(b":march:", b":stale:")
-        sdk.write_bytes(changed)
-        self.assertNotEqual(self.generate("--check").returncode, 0)
-        self.assertEqual(sdk.read_bytes(), changed)
+        original = sdk.read_bytes()
+        for token in (b":march:", b"revision() const"):
+            changed = original.replace(token, b":stale:")
+            self.assertNotEqual(changed, original)
+            sdk.write_bytes(changed)
+            self.assertNotEqual(self.generate("--check").returncode, 0)
+            self.assertEqual(sdk.read_bytes(), changed)
+            self.assertEqual(self.generate().returncode, 0)
+            self.assertEqual(sdk.read_bytes(), original)
 
     def test_optional_field_rebuilds_all_bindings(self):
         self.assertEqual(self.generate().returncode, 0)
@@ -147,6 +152,8 @@ class CodegenTests(unittest.TestCase):
             ("messages", 'expect = ["act", "error"]', 'expect = ["ready"]'),
             ("messages", 'empty_array = "wait"', 'empty_array = "invalid"'),
             ("messages", '"ADOG", "CARRIER"', '"ADOG", "ADOG"'),
+            ("messages", 'first_revision = 1', 'first_revision = true'),
+            ("messages", 'type_rules = "append_once"', 'type_rules = "replace"'),
             ("messages", 'chunk_bytes = 2048', 'chunk_bytes = 2049'),
             ("messages", 'max_parts = 512', 'max_parts = 513'),
             ("messages", 'reply_bytes = 16384', 'reply_bytes = -1'),
