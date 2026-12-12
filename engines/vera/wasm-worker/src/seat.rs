@@ -290,33 +290,27 @@ impl Seat {
                     .find(|h| h.own)
                     .map_or(unsupported, |h| (h.defeated as i64, Ok));
             }
-            if matches!(
-                p,
-                PROP_FACTORY_BUILDING_READY
-                    | PROP_FACTORY_BUILDING_TYPE
-                    | PROP_FACTORY_INFANTRY_TYPE
-                    | PROP_FACTORY_INFANTRY_READY
-            ) {
-                let category =
-                    if matches!(p, PROP_FACTORY_INFANTRY_TYPE | PROP_FACTORY_INFANTRY_READY) {
-                        "infantry"
-                    } else {
-                        "building"
-                    };
-                let Some(head) = v
-                    .production
-                    .iter()
-                    .find(|q| q.category == category && q.state != "queued")
-                else {
+            if let Some((category, field)) = factory_field(p) {
+                let mut rows = v.production.iter().filter(|q| q.category == category);
+                if matches!(field, FactoryField::Queued) {
+                    // A row's queued count excludes the current product.
+                    let count = rows
+                        .map(|q| i64::from(q.queued) + i64::from(q.state != "queued"))
+                        .sum();
+                    return (count, Ok);
+                }
+                let Some(head) = rows.find(|q| q.state != "queued") else {
                     return (0, Ok);
                 };
-                if matches!(p, PROP_FACTORY_BUILDING_READY | PROP_FACTORY_INFANTRY_READY) {
-                    return ((head.state == "ready") as i64, Ok);
-                }
-                return self
-                    .types
-                    .get(&head.type_)
-                    .map_or(unsupported, |t| (*t, Ok));
+                return match field {
+                    FactoryField::Type => self
+                        .types
+                        .get(&head.type_)
+                        .map_or(unsupported, |t| (*t, Ok)),
+                    FactoryField::Progress => (i64::from(head.progress), Ok),
+                    FactoryField::Ready => (i64::from(head.state == "ready"), Ok),
+                    FactoryField::Queued => unreachable!(),
+                };
             }
             let Some(e) = &v.economy else {
                 return unsupported;
@@ -664,7 +658,7 @@ impl SimHost for Seat {
             && house == REF_HOUSE
             && order.units.is_empty()
             && order.target == 0
-            && order.value == i64::from(FACTORY_INFANTRY)
+            && (i64::from(FACTORY_INFANTRY)..=i64::from(FACTORY_AIRCRAFT)).contains(&order.value)
             && !self.refused
         {
             return Result::Ok(Unsupported);

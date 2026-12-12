@@ -162,6 +162,18 @@ def outputs(base):
             wide = group in ("refs", "categories")
             rust.append(f'pub const {key}: {"i64" if wide else "i32"} = {value};')
             moon.append(f'pub const {key} : {"Int64" if wide else "Int"} = {value}{"L" if wide else ""}')
+    # Use named properties, so a changed upstream layout cannot silently
+    # move a field into a different factory category.
+    rust += ["pub enum FactoryField { Type, Progress, Ready, Queued }",
+             "pub fn factory_field(id: i32) -> Option<(&'static str, FactoryField)> {",
+             "    match id {"]
+    for kind in table["factories"]:
+        for field in ("Type", "Progress", "Ready", "Queued"):
+            prop = f"Factory.{kind}.{field}"
+            if prop not in allowed["properties"]:
+                raise ValueError(f"missing factory field {prop}")
+            rust.append(f'        PROP_{caps(prop)} => Some(("{kind.lower()}", FactoryField::{field})),')
+    rust += ["        _ => None,", "    }", "}"]
     for name in ("frame", "get", "get_many", "find", "order", "lookup", "name_of"):
         sig = table["imports"][name]
         args = one(r"^\((.*?)\)", sig)

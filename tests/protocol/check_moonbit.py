@@ -119,6 +119,19 @@ with tempfile.TemporaryDirectory() as tmp:
         assert json.loads(run.stdout.splitlines()[1])["actionIds"] == ["a40_0"], run.stdout
         print("Known terrain pagination, water connectivity and batch reads passed")
 
+        sample.update(tick=41, frame=656, actions=[dict(id="a41_0", kind="deploy", unit="u1")],
+                      production=[
+                          dict(category="defense", type="GAPILL", state="ready", progress=100, queued=0),
+                          dict(category="infantry", type="E1", state="building", progress=48, queued=2),
+                          dict(category="infantry", type="GGI", state="queued", progress=0, queued=3),
+                          dict(category="vehicle", type="MTNK", state="paused", progress=37, queued=1),
+                          dict(category="naval", type="DEST", state="building", progress=12, queued=0),
+                          dict(category="aircraft", type="ORCA", state="queued", progress=0, queued=2)])
+        run = subprocess.run([args.worker.resolve(), explorer], input=b"BOOT\n" + json.dumps(sample).encode() + b"\n",
+                             stdout=subprocess.PIPE, check=True, timeout=15, cwd=kit)
+        assert json.loads(run.stdout.splitlines()[1])["actionIds"] == ["a41_0"], run.stdout
+        print("All six production categories passed")
+
         for sample in examples:
             seq = [sample]
             if sample["matchInfo"]["rulesState"] == "partial":

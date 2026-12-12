@@ -1,6 +1,12 @@
 # The upstream tables own IDs. Names here are the experimental Arena allowlist.
 imports = ["frame", "get", "get_many", "find", "order", "random", "lookup", "name_of"]
-properties = ["SeatHouse", "Frame", "Owner", "Category", "OnMap", "Cell", "LandType", "Revealed", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Factory.Building.Ready", "Factory.Building.Type", "Factory.Infantry.Type", "Factory.Infantry.Ready"]
+properties = ["SeatHouse", "Frame", "Owner", "Category", "OnMap", "Cell", "LandType", "Revealed", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable",
+    "Factory.Building.Type", "Factory.Building.Progress", "Factory.Building.Ready", "Factory.Building.Queued",
+    "Factory.Defense.Type", "Factory.Defense.Progress", "Factory.Defense.Ready", "Factory.Defense.Queued",
+    "Factory.Infantry.Type", "Factory.Infantry.Progress", "Factory.Infantry.Ready", "Factory.Infantry.Queued",
+    "Factory.Vehicle.Type", "Factory.Vehicle.Progress", "Factory.Vehicle.Ready", "Factory.Vehicle.Queued",
+    "Factory.Naval.Type", "Factory.Naval.Progress", "Factory.Naval.Ready", "Factory.Naval.Queued",
+    "Factory.Aircraft.Type", "Factory.Aircraft.Progress", "Factory.Aircraft.Ready", "Factory.Aircraft.Queued"]
 orders = ["Move", "Stop", "Attack", "AttackMove", "DeployMcv", "QueueProduction", "PlaceReadyBuilding", "TakeProduct"]
 scopes = ["OBJECTS", "HOUSES", "CELLS"]
 callbacks = ["vera_init", "on_scenario_start", "on_frame"]

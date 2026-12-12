@@ -48,6 +48,19 @@ pub fn play() -> Unit {
     return
   }
   guard @sdk.current_mcv_redeploy() is None && @sdk.map_width() is None else { return }
+  if @sdk.frame() == 656 {
+    guard @sdk.get(house, @sdk.PROP_FACTORY_DEFENSE_READY) == Some(1L) else { return }
+    guard @sdk.get(house, @sdk.PROP_FACTORY_BUILDING_TYPE) == Some(0L) else { return }
+    guard @sdk.get(house, @sdk.PROP_FACTORY_INFANTRY_QUEUED) == Some(6L) else { return }
+    guard @sdk.get(house, @sdk.PROP_FACTORY_VEHICLE_PROGRESS) == Some(37L) else { return }
+    guard @sdk.get(house, @sdk.PROP_FACTORY_VEHICLE_READY) == Some(0L) else { return }
+    guard @sdk.technology(b"DEST") is Some(ship) else { return }
+    guard @sdk.get(house, @sdk.PROP_FACTORY_NAVAL_TYPE) == Some(ship) else { return }
+    guard @sdk.get(house, @sdk.PROP_FACTORY_AIRCRAFT_QUEUED) == Some(2L) else { return }
+    guard @sdk.get(house, @sdk.PROP_FACTORY_AIRCRAFT_TYPE) == Some(0L) else { return }
+    ignore(@sdk.deploy_mcv(house, own.objects[0]))
+    return
+  }
   if @sdk.frame() == 640 {
     guard @sdk.survey_water(2,5,3,1,2,5,4,5) is Some(a) && a.connected == Some(true) else { return }
     guard @sdk.survey_water(6,5,3,1,6,5,8,5) is Some(b) && b.connected == Some(false) else { return }

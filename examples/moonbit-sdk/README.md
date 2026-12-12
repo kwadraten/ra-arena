@@ -47,3 +47,13 @@
 使用 `rule_build_frames(code)`、`rule_build_limit(code)` 和 `rule_tech_level(code)` 读取基础逻辑帧数、原始有符号建造上限和科技等级。对前置、生产类别和静态特性，分别使用 `rule_prerequisites_count`、`rule_factories_count`、`rule_capabilities_count` 查询条数，以对应的 `_at(code, index)` 从 0 开始读取。未知列表返回 `None`，已知空表返回 `Some(0)`。
 
 例如 `same_bytes(rule_factories_at(b"E1", 0), b"infantry")` 判断生产类别。此函数逐字节比较，避免部分编译器为字节串相等比较生成不受支持的 SIMD 指令。生产类别不代表已拥有生产设施，静态特性也不代表本步可下令。
+
+### 生产队列
+
+用 `get(house, PROP_FACTORY_NAVAL_PROGRESS)` 读取本席船厂的生产进度。将 `NAVAL` 替换为 `BUILDING`、`DEFENSE`、`INFANTRY`、`VEHICLE` 或 `AIRCRAFT` 可查询其他类别。
+
+- `TYPE` 是当前产品的类型引用，可与 `technology` 的结果比较。没有当前产品时为 0。
+- `PROGRESS` 为 0 到 100 的整数百分比。暂停保留进度。`READY` 为 1 表示已完成。
+- `QUEUED` 包含当前产品和排在后面的所有产品，按本席可见的队列统计。后续产品与当前产品的类型可以不同。
+
+没有生产设施时以上结果为 0。接口不受支持时返回 `None`。Arena 自动领取步兵、车辆、舰船和飞机，针对这些类别的 `TakeProduct` 返回 `Unsupported`。
