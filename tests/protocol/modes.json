@@ -1,0 +1,428 @@
+[
+  {
+    "tick": 0,
+    "frame": 0,
+    "rally": [
+      12,
+      14
+    ],
+    "units": [
+      {
+        "id": "u1",
+        "x": 10,
+        "y": 9,
+        "type": "AMCV",
+        "category": "vehicle"
+      }
+    ],
+    "buildings": [],
+    "terrain": [],
+    "enemies": [],
+    "actions": [
+      {
+        "kind": "wait",
+        "id": "wait"
+      },
+      {
+        "kind": "deploy",
+        "id": "a0_0",
+        "unit": "u1"
+      }
+    ],
+    "production": [],
+    "neutralBuildings": [],
+    "maxOrdersPerStep": 128,
+    "matchInfo": {
+      "revision": 1,
+      "effectiveFrame": 0,
+      "competitorSeats": 2,
+      "role": "competitor",
+      "map": {
+        "width": 42,
+        "height": 42,
+        "theater": "SNOW",
+        "coordinates": "rx-ry"
+      },
+      "mode": {
+        "domain": "yr",
+        "id": "battle",
+        "modeClass": "Battle",
+        "originalRow": 1
+      },
+      "initialOptions": {
+        "startingCredits": 10000,
+        "unitCount": 0,
+        "bases": true,
+        "techLevel": 10,
+        "shortGame": true,
+        "superWeapons": false,
+        "mcvRedeploy": false,
+        "allyChangeAllowed": false,
+        "buildOffAlly": true,
+        "shroud": true,
+        "fogOfWar": false
+      },
+      "currentOptions": {
+        "startingCredits": 10000,
+        "unitCount": 0,
+        "bases": true,
+        "techLevel": 10,
+        "shortGame": true,
+        "superWeapons": false,
+        "mcvRedeploy": false,
+        "allyChangeAllowed": false,
+        "buildOffAlly": true,
+        "shroud": true,
+        "fogOfWar": false
+      },
+      "rulesState": "partial",
+      "typeRules": [
+        {
+          "code": "ADOG",
+          "access": "allowed",
+          "techLevel": 2,
+          "startingUnit": false,
+          "price": 200,
+          "buildFrames": 120
+        },
+        {
+          "code": "E1",
+          "access": "allowed",
+          "techLevel": 1,
+          "startingUnit": true,
+          "price": 200,
+          "buildFrames": 120
+        },
+        {
+          "code": "GGI",
+          "access": "allowed",
+          "techLevel": 2,
+          "startingUnit": true,
+          "price": 400,
+          "buildFrames": 240
+        },
+        {
+          "code": "MTNK",
+          "access": "allowed",
+          "techLevel": 2,
+          "startingUnit": true,
+          "price": 700,
+          "buildFrames": 420
+        }
+      ],
+      "objectiveState": "none",
+      "objectives": []
+    }
+  },
+  {
+    "tick": 0,
+    "frame": 0,
+    "rally": [
+      12,
+      14
+    ],
+    "units": [
+      {
+        "id": "u1",
+        "x": 10,
+        "y": 9,
+        "type": "AMCV",
+        "category": "vehicle"
+      }
+    ],
+    "buildings": [],
+    "terrain": [],
+    "enemies": [],
+    "actions": [
+      {
+        "kind": "wait",
+        "id": "wait"
+      },
+      {
+        "kind": "deploy",
+        "id": "a0_0",
+        "unit": "u1"
+      }
+    ],
+    "production": [],
+    "neutralBuildings": [],
+    "maxOrdersPerStep": 128,
+    "matchInfo": {
+      "revision": 1,
+      "effectiveFrame": 0,
+      "competitorSeats": 2,
+      "role": "competitor",
+      "map": {
+        "width": 42,
+        "height": 42,
+        "theater": "SNOW",
+        "coordinates": "rx-ry"
+      },
+      "mode": {
+        "domain": "yr",
+        "id": "duel",
+        "modeClass": "ManBattle",
+        "originalRow": 6
+      },
+      "initialOptions": {
+        "startingCredits": 10000,
+        "unitCount": 0,
+        "bases": true,
+        "techLevel": 10,
+        "shortGame": true,
+        "superWeapons": false,
+        "mcvRedeploy": false,
+        "allyChangeAllowed": false,
+        "buildOffAlly": true,
+        "shroud": true,
+        "fogOfWar": false
+      },
+      "currentOptions": {
+        "startingCredits": 10000,
+        "unitCount": 0,
+        "bases": true,
+        "techLevel": 10,
+        "shortGame": true,
+        "superWeapons": false,
+        "mcvRedeploy": false,
+        "allyChangeAllowed": false,
+        "buildOffAlly": true,
+        "shroud": true,
+        "fogOfWar": false
+      },
+      "rulesState": "partial",
+      "typeRules": [
+        {
+          "code": "ADOG",
+          "access": "allowed",
+          "techLevel": 2,
+          "startingUnit": true,
+          "price": 200,
+          "buildFrames": 120
+        },
+        {
+          "code": "E1",
+          "access": "allowed",
+          "techLevel": 1,
+          "startingUnit": false,
+          "price": 200,
+          "buildFrames": 120
+        },
+        {
+          "code": "GGI",
+          "access": "allowed",
+          "techLevel": 2,
+          "startingUnit": false,
+          "price": 400,
+          "buildFrames": 240
+        },
+        {
+          "code": "MTNK",
+          "access": "allowed",
+          "techLevel": 2,
+          "startingUnit": false,
+          "price": 700,
+          "buildFrames": 420
+        }
+      ],
+      "objectiveState": "none",
+      "objectives": []
+    }
+  },
+  {
+    "tick": 0,
+    "frame": 0,
+    "rally": [
+      12,
+      14
+    ],
+    "units": [
+      {
+        "id": "u1",
+        "x": 10,
+        "y": 9,
+        "type": "AMCV",
+        "category": "vehicle"
+      }
+    ],
+    "buildings": [],
+    "terrain": [],
+    "enemies": [],
+    "actions": [
+      {
+        "kind": "wait",
+        "id": "wait"
+      },
+      {
+        "kind": "deploy",
+        "id": "a0_0",
+        "unit": "u1"
+      }
+    ],
+    "production": [],
+    "neutralBuildings": [],
+    "maxOrdersPerStep": 128,
+    "matchInfo": {
+      "revision": 1,
+      "effectiveFrame": 0,
+      "competitorSeats": 2,
+      "role": "competitor",
+      "map": {
+        "width": 42,
+        "height": 42,
+        "theater": "SNOW",
+        "coordinates": "rx-ry"
+      },
+      "mode": {
+        "domain": "yr",
+        "id": "navalwar",
+        "modeClass": "ManBattle",
+        "originalRow": 8
+      },
+      "initialOptions": {
+        "startingCredits": 10000,
+        "unitCount": 0,
+        "bases": true,
+        "techLevel": 10,
+        "shortGame": true,
+        "superWeapons": false,
+        "mcvRedeploy": false,
+        "allyChangeAllowed": false,
+        "buildOffAlly": true,
+        "shroud": true,
+        "fogOfWar": false
+      },
+      "currentOptions": {
+        "startingCredits": 10000,
+        "unitCount": 0,
+        "bases": true,
+        "techLevel": 10,
+        "shortGame": true,
+        "superWeapons": false,
+        "mcvRedeploy": false,
+        "allyChangeAllowed": false,
+        "buildOffAlly": true,
+        "shroud": true,
+        "fogOfWar": false
+      },
+      "rulesState": "partial",
+      "typeRules": [
+        {
+          "code": "ADOG",
+          "access": "allowed",
+          "techLevel": 2,
+          "startingUnit": false,
+          "price": 200,
+          "buildFrames": 120
+        },
+        {
+          "code": "E1",
+          "access": "allowed",
+          "techLevel": 1,
+          "startingUnit": true,
+          "price": 200,
+          "buildFrames": 120
+        },
+        {
+          "code": "GGI",
+          "access": "allowed",
+          "techLevel": 2,
+          "startingUnit": true,
+          "price": 400,
+          "buildFrames": 240
+        },
+        {
+          "code": "MTNK",
+          "access": "banned",
+          "techLevel": 11,
+          "startingUnit": true,
+          "price": 700,
+          "buildFrames": 420
+        }
+      ],
+      "objectiveState": "none",
+      "objectives": []
+    }
+  },
+  {
+    "tick": 0,
+    "frame": 0,
+    "rally": [
+      12,
+      14
+    ],
+    "units": [
+      {
+        "id": "u1",
+        "x": 10,
+        "y": 9,
+        "type": "AMCV",
+        "category": "vehicle"
+      }
+    ],
+    "buildings": [],
+    "terrain": [],
+    "enemies": [],
+    "actions": [
+      {
+        "kind": "wait",
+        "id": "wait"
+      },
+      {
+        "kind": "deploy",
+        "id": "a0_0",
+        "unit": "u1"
+      }
+    ],
+    "production": [],
+    "neutralBuildings": [],
+    "maxOrdersPerStep": 128,
+    "matchInfo": {
+      "revision": 1,
+      "effectiveFrame": 0,
+      "competitorSeats": 2,
+      "role": "competitor",
+      "map": {
+        "width": 42,
+        "height": 42,
+        "theater": "SNOW",
+        "coordinates": "rx-ry"
+      },
+      "mode": {
+        "domain": "example",
+        "id": "custom",
+        "modeClass": "Custom"
+      },
+      "initialOptions": {
+        "startingCredits": 10000,
+        "unitCount": 0,
+        "bases": true,
+        "techLevel": 10,
+        "shortGame": true,
+        "superWeapons": false,
+        "mcvRedeploy": false,
+        "allyChangeAllowed": false,
+        "buildOffAlly": true,
+        "shroud": true,
+        "fogOfWar": false
+      },
+      "currentOptions": {
+        "startingCredits": 10000,
+        "unitCount": 0,
+        "bases": true,
+        "techLevel": 10,
+        "shortGame": true,
+        "superWeapons": false,
+        "mcvRedeploy": false,
+        "allyChangeAllowed": false,
+        "buildOffAlly": true,
+        "shroud": true,
+        "fogOfWar": false
+      },
+      "rulesState": "unknown",
+      "typeRules": [],
+      "objectiveState": "unknown",
+      "objectives": []
+    }
+  }
+]

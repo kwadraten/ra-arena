@@ -15,6 +15,7 @@ pub struct Seat {
     types: BTreeMap<String, i64>,
     mode: Option<crate::model::GameModeInfo>,
     revision: i32,
+    public_strings: BTreeMap<String, i32>,
     rules: BTreeMap<i64, crate::model::PublicTypeRule>,
     serial: i64,
     type_serial: i64,
@@ -43,6 +44,7 @@ impl Seat {
                 // A full snapshot replaces all seat knowledge. Keep serials
                 // monotonic so stale references cannot alias new objects.
                 self.rules.clear();
+                self.public_strings.clear();
                 self.types.clear();
                 self.objects.clear();
             }
@@ -91,6 +93,20 @@ impl Seat {
         }
         if let Some(info) = &view.match_info {
             for rule in &info.type_rules {
+                // String IDs 1 and 2 describe the mode. Keep new IDs stable
+                // when later updates append more types.
+                for field in [
+                    Some(rule.access.as_str()),
+                    rule.starting_unit
+                        .map(|v| if v { "starter" } else { "nonstarter" }),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    let key = format!("ra-arena/match-info-v1/{field}/{}", rule.code);
+                    let next = 3 + self.public_strings.len() as i32;
+                    self.public_strings.insert(key, next);
+                }
                 let id = *self.types.entry(rule.code.clone()).or_insert_with(|| {
                     self.type_serial += 1;
                     REF_TYPE + self.type_serial
@@ -105,7 +121,7 @@ impl Seat {
         Result::Ok(())
     }
 
-    // Only strings already disclosed in the negotiated opening are interned.
+    // Only publicly disclosed rule strings are interned.
     fn mode_string(&self, id: i32) -> Option<String> {
         let mode = self.mode.as_ref()?;
         match id {
@@ -368,7 +384,11 @@ impl SimHost for Seat {
     fn lookup(&mut self, kind: i32, name: &str) -> HostResult<(i32, Status)> {
         let id = match kind {
             NAME_TECHNO_TYPE => self.types.get(name).map(|r| *r as i32),
-            NAME_STRING => (1..=2).find(|&id| self.mode_string(id).as_deref() == Some(name)),
+            NAME_STRING => self
+                .public_strings
+                .get(name)
+                .copied()
+                .or_else(|| (1..=2).find(|&id| self.mode_string(id).as_deref() == Some(name))),
             _ => return Result::Ok((-1, Unsupported)),
         };
         Result::Ok(id.map_or((-1, NotFound), |id| (id, Ok)))
@@ -379,7 +399,11 @@ impl SimHost for Seat {
                 .types
                 .iter()
                 .find_map(|(k, r)| (*r as i32 == id).then(|| k.clone())),
-            NAME_STRING => self.mode_string(id),
+            NAME_STRING => self.mode_string(id).or_else(|| {
+                self.public_strings
+                    .iter()
+                    .find_map(|(name, &n)| (n == id).then(|| name.clone()))
+            }),
             _ => return Result::Ok((String::new(), Unsupported)),
         };
         Result::Ok(name.map_or((String::new(), NotFound), |name| (name, Ok)))

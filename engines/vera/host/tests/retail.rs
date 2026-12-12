@@ -3255,3 +3255,22 @@ fn hidden_reinforcements_do_not_change_the_opposing_seat_snapshot() {
     assert_ne!(private, snapshot(sim, enemy));
     assert_eq!(public, snapshot(sim, viewer));
 }
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn stock_layers_change_loaded_technology() {
+    let dir = game_dir(None).unwrap();
+    let mut cfg = skirmish();
+    cfg.map = "XMP02T2.MAP".into();
+
+    for row in [1, 6, 8] {
+        cfg.stock_mode = Some(row);
+        let game = launch(&dir, &cfg).unwrap();
+        let rules = &game.scene.runtime.resources.rules;
+        let tank = rules.object("MTNK").unwrap();
+        assert_eq!(tank.tech_level, if row == 8 { 11 } else { 2 });
+        assert_eq!(tank.allowed_to_start_in_multiplayer, row != 6);
+        assert_eq!(rules.object("E1").unwrap().allowed_to_start_in_multiplayer, row != 6);
+        assert_eq!(rules.object("ADOG").unwrap().allowed_to_start_in_multiplayer, row == 6);
+    }
+}

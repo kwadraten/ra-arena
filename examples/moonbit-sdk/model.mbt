@@ -123,6 +123,8 @@ pub(all) struct PublicTypeRule {
   prerequisites : Array[String]?
   factories : Array[String]?
   power : Int?
+  tech_level : Int?
+  starting_unit : Bool?
   build_limit : Int?
   capabilities : Array[String]?
 }

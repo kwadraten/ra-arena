@@ -116,8 +116,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         {
             if (hostVersion?.Contains("stock-mode-v1", StringComparison.Ordinal) != true ||
                 !hostVersion.Contains("match-info-v1", StringComparison.Ordinal) ||
-                !hostVersion.Contains("public-rules-v1", StringComparison.Ordinal))
-                throw new ArgumentException("Explicit modes require stock-mode-v1, match-info-v1 and public-rules-v1");
+                !hostVersion.Contains("public-rules-v2", StringComparison.Ordinal))
+                throw new ArgumentException("Explicit modes require stock-mode-v1, match-info-v1 and public-rules-v2");
             manifest["selectedMode"] = StockMode.Resolve(selected);
             if (_mapInfo is null) await MapSeatsAsync(ct);
             if (!cfg.Multi && cfg.Waypoints.Except(_mapInfo!.Value.GetProperty("starts").EnumerateArray()

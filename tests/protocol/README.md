@@ -12,3 +12,15 @@
 | 进程消息 | `BotProtocol` 限制 UTF-8 行长，`BotSession` 先发 BOOT 并要求 ready v2，随后接收 act 或 error | `SelfTestBot`、`BotPackagingTest` 和 `ProtocolTest` 覆盖 EOF、换行、握手、错误分类与批量互斥。SDK 忽略未知观测字段，裁判拒绝未知回复字段 |
 
 `ProtocolTest` 逐字节检查裁判编码和 JSON 回退。`check_sdk.py` 将五个固定二进制帧和带未知字段的 JSON 连续送入同一个 C++ 进程，检查握手、解码结果与请求串。
+
+## 标准模式
+
+`modes.json` 是同一合成地图上的四份独立首帧。两个 SDK 包使用相同的数据。运行 `python tests/protocol/check_sdk.py` 检查 C++ 缓存。运行 `python tests/protocol/check_moonbit.py --worker WORKER.exe` 检查 MoonBit 生产选择及未知规则回退。
+
+在 Windows 构建 Release 版 RaArena、VERA host 和 Wasm worker，准备本机游戏素材、已构建的 C++ 示例目录和 MoonBit 开局模块后运行以下命令。
+
+```powershell
+python tests/wasm/check_modes.py --arena RaArena.exe --host ra-arena-vera.exe --game GAME_DIR --cpp STAGED_CPP_DIR --module opening.wasm
+```
+
+测试在临时目录运行六局非排名对局，固定种子，交换起点，分别检查生产、移动、按席增量及去除模块后的回放。每局主动限制到 2400 帧，预期返回码为 2。该用例不验证正常胜负。

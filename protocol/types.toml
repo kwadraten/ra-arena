@@ -149,6 +149,8 @@ fields = [
   { name = "prerequisites", type = "string[]", optional = true, default = "null" },
   { name = "factories", type = "string[]", optional = true, default = "null" },
   { name = "power", type = "i32", optional = true, default = "null", unit = "power" },
+  { name = "techLevel", type = "i32", optional = true, default = "null" },
+  { name = "startingUnit", type = "bool", optional = true, default = "null" },
   { name = "buildLimit", type = "i32", optional = true, default = "null" },
   { name = "capabilities", type = "string[]", optional = true, default = "null" },
 ]

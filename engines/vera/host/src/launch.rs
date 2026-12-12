@@ -3,6 +3,8 @@ use std::path::Path;
 use anyhow::{Result, anyhow, ensure};
 use serde::Serialize;
 use vera20k_core::{
+    assets::asset_manager::{AssetManager, MediaArchiveMode},
+    rules::retail_sources::select_ini,
     headless_scenario::{HeadlessScenario, battle_session, load_session},
     sim::{house_state::HouseDifficulty, intern::InternedId, world::Simulation},
     skirmish_launch::{
@@ -106,6 +108,17 @@ fn team(team: Option<u8>) -> LaunchTeam {
     team.map_or(LaunchTeam::None, LaunchTeam::Team)
 }
 
+// Upstream permits a missing mode INI as an empty layer. Explicit
+// Arena modes require the named layer before starting a simulation.
+fn require_layer(retail: &Path, name: &str) -> Result<()> {
+    let assets = AssetManager::new(retail, MediaArchiveMode::STOCK_DIGITAL)?
+        .with_ini_roots(&Default::default())?;
+    let selected = select_ini(&assets, name)
+        .map_err(|e| anyhow!("required mode layer {name} unavailable: {e}"))?;
+    ensure!(!selected.ini.is_empty(), "empty mode layer {name}");
+    Ok(())
+}
+
 pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
     cfg.validate()?;
     let controlled = cfg.controlled_seats();
@@ -118,6 +131,7 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
     if let Some(row) = cfg.stock_mode {
         launch.mode =
             SkirmishLaunchMode::stock(row).ok_or_else(|| anyhow!("unknown stock mode"))?;
+        require_layer(retail, &launch.mode.override_file)?;
     }
     // Arena's native baseline uses the pre-commander team AI. Adaptive
     // commanders use player rules and skip the difficulty opening grant.
@@ -219,4 +233,17 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
         owners,
         starts,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn missing_explicit_layer_is_an_error() {
+        let dir = crate::config::game_dir(None).unwrap();
+        require_layer(&dir, "MPBattleMD.ini").unwrap();
+        assert!(require_layer(&dir, "RA_ARENA_NONEXISTENT_MODE.ini").is_err());
+    }
 }

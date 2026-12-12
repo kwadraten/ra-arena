@@ -101,6 +101,8 @@ internal sealed record PublicTypeRule(
     string[]? Prerequisites = null,
     string[]? Factories = null,
     int? Power = null,
+    int? TechLevel = null,
+    bool? StartingUnit = null,
     int? BuildLimit = null,
     string[]? Capabilities = null);
 

@@ -180,6 +180,8 @@ struct PublicTypeRule {
     std::optional<std::vector<std::string>> prerequisites{};
     std::optional<std::vector<std::string>> factories{};
     std::optional<std::int32_t> power{};
+    std::optional<std::int32_t> tech_level{};
+    std::optional<bool> starting_unit{};
     std::optional<std::int32_t> build_limit{};
     std::optional<std::vector<std::string>> capabilities{};
 };

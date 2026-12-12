@@ -54,6 +54,7 @@ class CodegenTests(unittest.TestCase):
             ("types", 'default = 1', 'default = "null"'),
             ("messages", 'expect = ["act", "error"]', 'expect = ["ready"]'),
             ("messages", 'empty_array = "wait"', 'empty_array = "invalid"'),
+            ("messages", '"ADOG", "CARRIER"', '"ADOG", "ADOG"'),
             ("messages", 'reply_bytes = 16384', 'reply_bytes = -1'),
         ]:
             with self.subTest(file=file, old=old):

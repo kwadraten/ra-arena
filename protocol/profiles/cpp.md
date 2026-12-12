@@ -22,6 +22,8 @@ clang++ -std=c++20 main.cpp -o bot.exe
 
 在回调外创建 `ra_arena::MatchCache cache;`，向 `run` 的选项传入 `{.cache=&cache}`，即可协商 `match-info-v1`。回调开始前缓存已更新。用 `cache.info()["mode"]["id"]` 读取模式，用 `cache.options()` 和 `cache.objectives()` 读取当前选项和目标。没有开局信息时保持未知。
 
-`cache.type("GAPOWR")` 返回已公开规则的指针，未公开时返回空指针。只在当前回调内使用该指针。`price` 是基础价格，`buildFrames` 是基础逻辑帧数，`power` 是带符号的电力值。规则表为 partial 时，只能确认已经出现过的生产候选。未出现的类型可能尚未满足前置条件。是否能立即生产以本步候选为准。
+`cache.type("GAPOWR")` 返回已公开规则的指针，未公开时返回空指针。只在当前回调内使用该指针。`price` 是基础价格，`buildFrames` 是基础逻辑帧数，`power` 是带符号的电力值。首帧提供公开清单中的类型，此后追加新生产候选。规则表为 partial 时仍有未公开的类型。未出现的类型可能尚未满足前置条件。是否能立即生产以本步候选为准。
 
 直接处理 JSON 时，缺少 `matchInfo` 表示沿用缓存。有更新且缺少 `baseRevision` 时替换全部缓存。增量只追加新类型，基准版本须等于当前版本，新版本须加一。SDK 检出断档会终止本次读取。
+
+`access` 只比较基础 `techLevel` 与房间科技上限。`startingUnit` 表示开局配兵资格。两者都不保证本步能生产。用 `modes.json` 中的四份独立首帧测试同一合成地图上的三种模式及未知目标。每次试验重新初始化缓存。

@@ -134,5 +134,6 @@ def package(root, folder):
     files = {name: sdk / name for name in ("moon.mod", "moon.pkg", "abi.mbt", "sdk.mbt", "arena.toml",
                                           "minimal/moon.pkg", "minimal/bot.mbt", "opening/moon.pkg", "opening/bot.mbt", "bot.json", "README.md")}
     files["observation.json"] = root / "tests/protocol/moon-opening.json"
+    files["modes.json"] = root / "tests/protocol/modes.json"
     files["expected.json"] = root / "tests/protocol/moon-expected.json"
     package_cpp.write_package(folder, files)

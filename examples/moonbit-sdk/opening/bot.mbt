@@ -49,7 +49,19 @@ pub fn play() -> Unit {
       return
     }
     guard @sdk.get(house, @sdk.PROP_FACTORY_INFANTRY_TYPE) == Some(0L) else { return }
-    if @sdk.technology(b"E1") is Some(product) { ignore(@sdk.queue(house, product)) }
+    // Exercise independent public rules. Unknown capabilities keep the
+    // portable opening used by ordinary VERA20K seats.
+    let code = if @sdk.tech_allowed(b"MTNK") == Some(false) {
+      b"GGI"
+    } else if @sdk.starting_unit(b"ADOG") == Some(true) {
+      b"ADOG"
+    } else {
+      b"E1"
+    }
+    guard @sdk.tech_allowed(code) != Some(false) else { return }
+    if @sdk.technology(code) is Some(product) {
+      ignore(@sdk.queue(house, product))
+    }
   } else if frame % 1024 == 0 {
     let dx = if @sdk.has_public_string(b"ra-arena/match-info-v1/yr/navalwar") { -5 } else { 5 }
     guard @sdk.get(infantry, @sdk.PROP_CELL) is Some(position) else { return }

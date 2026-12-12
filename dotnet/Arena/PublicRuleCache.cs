@@ -13,11 +13,14 @@ internal sealed class PublicRuleCache
     {
         if (frame <= _frame || _revision == 0 && frame != 0)
             throw new InvalidDataException("Out-of-order public rule frame");
-        var expected = offered.Except(_known, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
-        if (rows.Any(row => row is null || row.Access != "allowed" || row.Price is null ||
+        var codes = _revision == 0 ? offered.Concat(BotProtocol.StockTypes) : offered;
+        var expected = codes.Except(_known, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        if (rows.Any(row => row is null || row.TechLevel is not int tech || row.StartingUnit is null ||
+                row.Access != (tech >= 0 && tech <= opening.CurrentOptions.TechLevel ? "allowed" : "banned") ||
+                row.Price is null ||
                 row.BuildFrames is null || row.Prerequisites is { Length: > 64 }) ||
             _known.Count + rows.Length > BotProtocol.MaxPublicTypes || !rows.Select(row => row.Code).SequenceEqual(expected))
-            throw new InvalidDataException("Public rules do not match the seat's new production candidates");
+            throw new InvalidDataException("Public rules do not match the declared stock list and this seat's production candidates");
         _frame = frame;
         Update = null;
         if (rows.Length == 0 && _revision != 0) return;

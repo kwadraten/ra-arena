@@ -13,3 +13,5 @@
 `GameMode` 返回模式类的字符串编号。用 `read_name(NAME_STRING, ...)` 读取类名。若实验宿主已协商开局信息，可查询 `ra-arena/match-info-v1/yr/battle`、`ra-arena/match-info-v1/yr/duel` 或 `ra-arena/match-info-v1/yr/navalwar` 是否为公开字符串。查询失败时保持未知。原版宿主不保证提供这些字符串。
 
 实验宿主按席缓存本局已公开的生产规则。用 `technology` 得到类型引用后，可通过 `get` 读取 `PROP_COST` 基础价格和 `PROP_POWER` 带符号电力值。读取失败表示未知。已知类型不一定能立即生产，未公开的类型也可能只缺少前置条件。
+
+`tech_allowed` 比较基础科技需求与房间上限，`starting_unit` 查询初始配兵资格。返回 `None` 表示未知，两者均不保证当前满足生产条件。`modes.json` 提供同一合成地图上的三种模式和一份未知目标场景，每份是独立的首帧。示例根据公开规则训练 E1、ADOG 或 GGI，规则未知时沿用 E1 开局。

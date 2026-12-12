@@ -30,7 +30,11 @@ def validate_messages(m, types):
                                   version_utf16_max=64, version_utf8_max=256, version_control_chars=False),
             "unsupported metadata constraints")
     extension = m["match_info"]
-    require(extension == dict(capability=m["ready"]["capability"], version=1, field="matchInfo", transport="json",
+    stock = extension.get("stock_types")
+    require(isinstance(stock, list) and 0 < len(stock) <= 64 and
+            all(isinstance(code, str) and re.fullmatch("[A-Z0-9_]{1,24}", code) for code in stock) and
+            stock == sorted(set(stock)), "invalid stock type list")
+    require(extension == dict(stock_types=stock, access_scope="base_tech_vs_room_limit", capability=m["ready"]["capability"], version=1, field="matchInfo", transport="json",
             max_types=1024, max_update_bytes=65536, revision="seat_local_contiguous", first_revision=1,
             reset="absent_base", type_rules="append_once", price="base_credits", build_frames="base_logic_frames",
             access=["allowed", "banned", "unknown"], rules_state=["unknown", "partial", "complete"],
@@ -80,6 +84,8 @@ def render(m):
              f'    internal const string Boot = "{m["boot"]}\\n";',
              f'    internal const string DefaultError = "{m["error"]["default_category"]}";']
     ext = m["match_info"]
+    codes = ", ".join(f'"{code}"' for code in ext["stock_types"])
+    lines.append(f'    internal static readonly string[] StockTypes = [{codes}];')
     lines.extend([f'    internal const string MatchCapability = "{ext["capability"]}";',
                   f'    internal const int MaxPublicTypes = {ext["max_types"]};',
                   f'    internal const int MaxRuleBytes = {ext["max_update_bytes"]};'])
@@ -110,3 +116,12 @@ def render(m):
               '        Type == "act" && Log.ValueKind == JsonValueKind.Array &&',
               "        Log.EnumerateArray().All(l => l.ValueKind == JsonValueKind.String);", "}", ""]
     return "\n".join(lines)
+
+
+def render_stock(m):
+    ext = m["match_info"]
+    codes = ", ".join(f'"{code}"' for code in ext["stock_types"])
+    return (NOTICE + "\n" +
+            f'pub const STOCK_TYPES: &[&str] = &[{codes}];\n'
+            f'pub const MAX_TYPES: usize = {ext["max_types"]};\n'
+            f'pub const MAX_RULE_BYTES: usize = {ext["max_update_bytes"]};\n')

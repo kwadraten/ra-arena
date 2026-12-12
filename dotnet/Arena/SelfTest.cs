@@ -791,8 +791,17 @@ internal static class SelfTest
         Require(!System.Text.Encoding.UTF8.GetString(BotSession.EncodeObservation(
             view with { MatchInfo = null }, null, ref size).Span).Contains("matchInfo"), "legacy JSON shape");
         var cache = new PublicRuleCache();
-        PublicTypeRule rule = new("PWR", "allowed", 500, 300);
-        cache.Advance(info, 0, ["PWR"], [rule]);
+        PublicTypeRule rule = new("PWR", "allowed", 500, 300, TechLevel: 1, StartingUnit: false);
+        var stock = BotProtocol.StockTypes.Select(code => code == "MTNK"
+            ? rule with { Code = code, TechLevel = 11, Access = "banned" }
+            : rule with { Code = code }).Append(rule).OrderBy(r => r.Code, StringComparer.Ordinal).ToArray();
+        foreach (var invalid in new[] { new[] { rule }, stock.Select(r => r with { Access = "allowed" }).ToArray() })
+        {
+            try { cache.Advance(info, 0, ["PWR"], invalid); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException("Accepted missing or contradictory public technology");
+        }
+        cache.Advance(info, 0, ["PWR"], stock);
         Require(cache.Update is { Revision: 1, BaseRevision: null }, "public rule opening");
         cache.Advance(info, 16, ["PWR"], []);
         Require(cache.Update is null, "unchanged rules stay cached");

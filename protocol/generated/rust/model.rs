@@ -197,6 +197,10 @@ pub struct PublicTypeRule {
     pub factories: Option<Vec<String>>,
     #[serde(rename = "power", skip_serializing_if = "Option::is_none")]
     pub power: Option<i32>,
+    #[serde(rename = "techLevel", skip_serializing_if = "Option::is_none")]
+    pub tech_level: Option<i32>,
+    #[serde(rename = "startingUnit", skip_serializing_if = "Option::is_none")]
+    pub starting_unit: Option<bool>,
     #[serde(rename = "buildLimit", skip_serializing_if = "Option::is_none")]
     pub build_limit: Option<i32>,
     #[serde(rename = "capabilities", skip_serializing_if = "Option::is_none")]

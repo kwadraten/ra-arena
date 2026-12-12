@@ -26,6 +26,11 @@ with tempfile.TemporaryDirectory() as tmp:
 
     subprocess.run([compiler, "-std=c++20", "-I", SDK, HERE / "match_cache.cpp", "-o", exe],
                    cwd=tmp, check=True)
+    for sample in json.loads((HERE / "modes.json").read_bytes()):
+        run = subprocess.run([exe], input=b"BOOT\n" + json.dumps(sample).encode() + b"\n",
+                             check=True, capture_output=True, timeout=10)
+        assert json.loads(run.stdout.splitlines()[1])["actionId"] == "wait"
+
     def update(tick, revision, codes, base=None):
         data = dict(tick=tick, frame=16*tick, maxOrdersPerStep=1)
         if revision is not None:

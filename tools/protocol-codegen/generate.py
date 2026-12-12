@@ -91,6 +91,7 @@ def main():
         ROOT / "dotnet/Arena/BinaryBotView.g.cs": binary,
         ROOT / "dotnet/Arena/BotTypes.g.cs": declarations(types, "cs"),
         ROOT / "dotnet/Arena/BotMessages.g.cs": messages.render(msg),
+        ROOT / "protocol/generated/rust/stock.rs": messages.render_stock(msg),
         ROOT / "protocol/generated/rust/model.rs": declarations(types, "rust"),
         ROOT / "examples/moonbit-sdk/model.mbt": declarations(types, "moon"),
     })

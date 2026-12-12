@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     "--package-moonbit", kit], check=True)
     hashes = json.loads((kit / "sha256.json").read_bytes())
     assert set(hashes) == {"README.md", "moon.mod", "moon.pkg", "abi.mbt", "sdk.mbt", "arena.toml",
-                           "minimal/moon.pkg", "minimal/bot.mbt", "opening/moon.pkg", "opening/bot.mbt", "bot.json", "observation.json", "expected.json"}
+                           "minimal/moon.pkg", "minimal/bot.mbt", "opening/moon.pkg", "opening/bot.mbt", "bot.json", "observation.json", "modes.json", "expected.json"}
     for name, digest in hashes.items():
         assert hashlib.sha256((kit / name).read_bytes()).hexdigest() == digest
     api = tomllib.loads((kit / "arena.toml").read_text(encoding="utf-8"))
@@ -64,4 +64,16 @@ with tempfile.TemporaryDirectory() as tmp:
             assert ready["capability"] == "match-info-v1"
             expected = ["a0_0", "a1_0", "a2_0", f"r:3:move:u2:{9+dx}:6"]
             assert replies == [dict(type="act", tick=i, actionIds=[a]) for i, a in enumerate(expected)], replies
+        examples = json.loads((kit / "modes.json").read_bytes())
+        assert len(examples) == 4
+        for sample, choice in zip(examples, (0, 1, 2, 0), strict=True):
+            train = dict(sample, tick=1, frame=832, buildings=[yard, power, barracks], units=[],
+                         actions=[dict(id=f"a1_{i}", kind="produce", type=code, category="infantry")
+                                  for i, code in enumerate(("E1", "ADOG", "GGI"))])
+            del train["matchInfo"]
+            data = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in [sample, train])
+            run = subprocess.run([args.worker.resolve(), strategy], input=data, stdout=subprocess.PIPE,
+                                 check=True, timeout=15, cwd=kit)
+            _, deploy, trained = map(json.loads, run.stdout.splitlines())
+            assert deploy["actionIds"] == ["a0_0"] and trained["actionIds"] == [f"a1_{choice}"], trained
         print("Strategy passed", hashlib.sha256(strategy.read_bytes()).hexdigest())

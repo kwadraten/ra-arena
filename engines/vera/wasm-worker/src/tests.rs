@@ -131,6 +131,10 @@ fn public_rules_are_seat_local_and_survive_quiet_frames() {
     seat.observe(snapshot(1, None, "PWR")).unwrap();
     let (id, status) = seat.lookup(NAME_TECHNO_TYPE, "PWR").unwrap();
     assert_eq!(status, Status::Ok);
+    let key = "ra-arena/match-info-v1/allowed/PWR";
+    let (string_id, found) = seat.lookup(NAME_STRING, key).unwrap();
+    assert_eq!(found, Status::Ok);
+    assert_eq!(seat.name_of(NAME_STRING, string_id).unwrap().0, key);
     let pwr = REF_TYPE | id as i64;
     seat.observe(view()).unwrap();
     assert_eq!(seat.get(pwr, PROP_COST).unwrap(), (500, Status::Ok));
@@ -148,7 +152,9 @@ fn public_rules_are_seat_local_and_survive_quiet_frames() {
     assert!(seat.observe(snapshot(3, Some(1), "FACT")).is_err());
     seat.observe(snapshot(2, Some(1), "FACT")).unwrap();
     assert_eq!(seat.get(pwr, PROP_COST).unwrap().1, Status::Ok);
+    assert_eq!(seat.lookup(NAME_STRING, key).unwrap(), (string_id, Status::Ok));
     seat.observe(snapshot(5, None, "FACT")).unwrap();
+    assert_eq!(seat.lookup(NAME_STRING, key).unwrap().1, Status::NotFound);
     assert_eq!(seat.get(pwr, PROP_COST).unwrap().1, Status::Unsupported);
     assert_eq!(seat.lookup(NAME_TECHNO_TYPE, "PWR").unwrap().1, Status::NotFound);
     assert_ne!(seat.lookup(NAME_TECHNO_TYPE, "FACT").unwrap().0, id);

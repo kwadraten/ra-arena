@@ -69,6 +69,20 @@ pub fn has_public_string(name : Bytes) -> Bool {
   raw_lookup(NAME_STRING, name, name.length(), out) == STATUS_OK
 }
 
+/// Static tech gate only. A missing public record is unknown.
+pub fn tech_allowed(code : Bytes) -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/allowed/" + code) { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/banned/" + code) { return Some(false) }
+  None
+}
+
+/// Initial roster eligibility is independent of production.
+pub fn starting_unit(code : Bytes) -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/starter/" + code) { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/nonstarter/" + code) { return Some(false) }
+  None
+}
+
 pub fn queue(house : Int64, product : Int64) -> Bool {
   order(house, CMD_QUEUE_PRODUCTION, 0L, 0L, product) == STATUS_OK
 }
