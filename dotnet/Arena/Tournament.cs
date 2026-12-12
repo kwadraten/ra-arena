@@ -19,7 +19,7 @@ internal sealed record RoundObservation(Outcome Result, int Decisions, int[] Fra
     bool NativeBrutalVerified = false, string? StateHash = null, string? RulesHash = null, string? MapHash = null,
     NativeAiProof? NativeAiProof = null, Dictionary<int, int>[]? OrdersPerStep = null, string[]? TraceFiles = null,
     int GameTimeFrames = 0, int[]? PlatformStalls = null, string? TimingFault = null, string[]? BotWorkers = null,
-    JsonElement? EffectiveMode = null);
+    JsonElement? EffectiveMode = null, string?[]? WorkerReasons = null, ulong?[]? PeakCommitBytes = null);
 
 internal sealed record NativeAiProof(int NonPassiveHouses, bool? Human, string? Difficulty, bool? CommandDriven);
 
@@ -45,6 +45,8 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
     internal long ObservationWireBytes => _sessions.Sum(session => session?.ObservationWireBytes ?? 0);
     internal int? ProtocolVersion(int seat) => _sessions[seat]?.ProtocolVersion;
     internal string? WorkerKind(int seat) => _sessions[seat]?.WorkerKind;
+    internal string?[] WorkerReasons { get; } = new string?[count];
+    internal ulong?[] PeakCommitBytes => _sessions.Select(session => session?.PeakCommitBytes).ToArray();
     internal string[] WorkerKinds => _sessions.Select(session => session?.WorkerKind ?? "unavailable").ToArray();
     internal int[] PlatformStalls => _sessions.Select(session => session?.PlatformStalls ?? 0).ToArray();
     internal bool HardPlatformStall => _sessions.Any(session => session?.HardPlatformStall == true);
@@ -65,7 +67,7 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
                 _sessions[seat] = await BotSession.StartAsync(scripts[round.Bots[seat]], cfg.WorkerMemoryMb, ct);
                 return null;
             }
-            catch (BotFault fault) { return fault.Message; }
+            catch (BotFault fault) { WorkerReasons[seat] = fault.WorkerReason; return fault.Message; }
         })), TotalSeats);
     }
 
@@ -100,6 +102,7 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
         }
         catch (BotFault fault)
         {
+            WorkerReasons[seat] = fault.WorkerReason;
             if (fault.Category == "platform_stall") return ([], null);
             if (step is { Completed: true, Reply: { } reply, Late: false } && botView is not null)
             {
@@ -258,7 +261,7 @@ internal static class Tournament
                     ? Enumerable.Range(0, round.Bots.Length).ToDictionary(Seat, seat => round.Team(seat)) : null,
                 outcome.Status, outcome.Winner, winners = outcome.Winners, outcome.Reason, outcome.Faults,
                 ranked = ranked && observed.TimingFault is null, timingMode, observed.StateHash,
-                observed.PlatformStalls, observed.TimingFault, observed.BotWorkers,
+                observed.PlatformStalls, observed.TimingFault, observed.BotWorkers, observed.WorkerReasons, observed.PeakCommitBytes,
                 observed.Decisions, observed.Frames, observed.OrdersSent, observed.MovementSeen,
                 observed.GameTimeFrames, gameTimeSeconds = (double)observed.GameTimeFrames / limits.EngineFps,
                 observed.EconomySeen, observed.TerrainCells, observed.OrdersByKind, observed.SeenBuildingTypes,
@@ -372,7 +375,8 @@ internal static class Tournament
             observed = Empty(new("invalid", null, e.Message));
         }
         int[] stalls = bots.PlatformStalls;
-        observed = observed with { PlatformStalls = stalls, BotWorkers = bots.WorkerKinds };
+        observed = observed with { PlatformStalls = stalls, BotWorkers = bots.WorkerKinds,
+            WorkerReasons = bots.WorkerReasons, PeakCommitBytes = bots.PeakCommitBytes };
         if (bots.HardStallOutcome is { } hard)
             observed = observed with { Result = hard, TimingFault = "hard_platform_stall" };
         else if (stalls.Sum() > timing.MaxPlatformStalls)

@@ -303,6 +303,15 @@ internal sealed class WindowsCppSandbox : IDisposable
     /// for the image to release its files, then remove the seat directory and
     /// the AppContainer profile. Unknown-SID profile deletion is ignored.
     /// </summary>
+    [DllImport("kernel32.dll", SetLastError = true)]
+    private static extern bool QueryInformationJobObject(IntPtr job, int infoClass,
+        out Native.JOBOBJECT_EXTENDED_LIMIT_INFORMATION info, uint length, IntPtr returned);
+
+    internal ulong? PeakCommitBytes => QueryInformationJobObject(_resources.Job,
+        Native.JobObjectExtendedLimitInformation, out var info,
+        (uint)Marshal.SizeOf<Native.JOBOBJECT_EXTENDED_LIMIT_INFORMATION>(), IntPtr.Zero)
+        ? info.PeakProcessMemoryUsed.ToUInt64() : null;
+
     public void Dispose() => _resources.Dispose();
 
     internal int NativeExitCode() => SandboxNative.GetExitCodeProcess(_resources.ProcessHandle, out uint code)

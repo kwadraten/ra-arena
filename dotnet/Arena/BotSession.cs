@@ -11,6 +11,22 @@ internal sealed class BotFault : Exception
     public string Category { get; }
 
     public bool HostWall { get; }
+    public string? WorkerReason { get; private init; }
+
+    public static BotFault Reported(string category, string? code, bool wasm)
+    {
+        // Never retain untrusted diagnostic strings. Only the sandboxed worker owns these codes.
+        string? known = wasm ? (category, code) switch
+        {
+            ("protocol_error", "module_load") => "module_load",
+            ("runtime_error", "operation_limit") => "operation_limit",
+            ("runtime_error", "trap") => "trap",
+            ("runtime_error", "invalid_import_call") => "invalid_import_call",
+            ("invalid_action", "order_batch") => "order_batch",
+            _ => null,
+        } : null;
+        return new(category, false) { WorkerReason = known };
+    }
 
     // Only a category, never worker-supplied text or a local path, may enter a round result.
     private BotFault(string category, bool hostWall) : base(category) => (Category, HostWall) = (category, hostWall);
@@ -38,6 +54,8 @@ internal sealed class BotSession : IDisposable
     private bool _late, _unavailable;
     private int _lastObservationBytes = 4096;
     private string? _observationFormat;
+    internal ulong? PeakCommitBytes => OperatingSystem.IsWindows() && _limit is WindowsCppSandbox sandbox
+        ? sandbox.PeakCommitBytes : null;
     internal bool WantsMatchInfo { get; private set; }
 
     public int ProtocolVersion => BotProtocol.Version;
@@ -421,7 +439,7 @@ internal sealed class BotSession : IDisposable
                 if (!reply.ValidError())
                     throw BotFault.Create("protocol_error");
                 string category = reply.Category ?? BotProtocol.DefaultError;
-                throw BotFault.Create(category);
+                throw BotFault.Reported(category, reply.Message, _spec.Wasm);
             }
             return reply;
         }

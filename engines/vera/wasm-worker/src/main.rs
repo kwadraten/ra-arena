@@ -81,12 +81,13 @@ fn main() -> Result<()> {
         .map(std::path::PathBuf::from)
         .unwrap_or(std::env::current_exe()?.with_file_name("bot.wasm"));
     let bytes = read_module(&path)?;
-    let mut module = load(&bytes)?;
+
     if let Some(flag) = args.next() {
         ensure!(
             flag == "--check" && args.next().is_none(),
             "usage: ra-arena-wasm-worker [bot.wasm [--check]]"
         );
+        load(&bytes)?;
         return Ok(());
     }
     let mut input = io::stdin().lock();
@@ -95,6 +96,20 @@ fn main() -> Result<()> {
         line(&mut input, 16)?.as_deref() == Some(b"BOOT"),
         "expected BOOT"
     );
+    let mut module = match load(&bytes) {
+        Ok(m) => m,
+        Err(_) => {
+            writeln!(
+                output,
+                "{}",
+                serde_json::json!({
+                    "type":"error","category":"protocol_error","message":"module_load"
+                })
+            )?;
+            output.flush()?;
+            return Ok(());
+        }
+    };
     writeln!(
         output,
         "{}",
@@ -107,7 +122,8 @@ fn main() -> Result<()> {
         let view: model::BotView = serde_json::from_slice(&bytes).context("invalid BotView")?;
         let tick = view.tick;
         seat.observe(view);
-        let mut remaining = 100_000_000u64;
+        // Separate backstop for unmetered test hosts. Arena charges process CPU.
+        let mut remaining = 4_000_000_000u64;
         let calls = if initial {
             &[Export::Init, Export::ScenarioStart, Export::Frame][..]
         } else {
@@ -134,7 +150,7 @@ fn main() -> Result<()> {
             }
         }
         let reply = if seat.refused {
-            serde_json::json!({"type":"error","category":"invalid_action","message":"rejected order batch"})
+            serde_json::json!({"type":"error","category":"invalid_action","message":"order_batch"})
         } else {
             serde_json::json!({"type":"act","tick":tick,"actionIds":seat.pending})
         };
