@@ -2,6 +2,18 @@
 
 Arena（.NET 8）默认调用 `ra-arena-vera`，以一个无头 VERA20K 主机推进 2–8 席。正式复测只采用 Windows x64 的 staged C++ 和 VERA 无头锁步；本地 [CnCNet 兼容后端](cncnet.md) 不参与排名。布置与启动见[项目入口](../README.md)。
 
+## MoonBit 本地构建与复现
+
+Windows x64 下先用 `cargo build --release --locked -p ra-arena-wasm-worker` 准备 worker。对主办方已审核的本地单文件策略，可在仓库根目录运行以下命令。编译器在当前用户权限下运行，两个临时目录只用于检查可复现性。不要对未审核的外部提交运行此命令。
+
+```powershell
+python tools/stage-moonbit.py --source examples/moonbit-sdk/opening/bot.mbt --toolchain runtime/moonbit-toolchain --out runtime/moonbit-opening
+```
+
+工具只复制指定的源码和仓库 SDK 构建文件。两次独立 release 构建须通过 worker 模块检查并产生相同字节。输出目录必须是新目录。将最后一行 JSON 作为 `bots` 中的一个值，保留 `sha256` 和 `receiptSha256`。前者固定模块，后者固定模块旁的 `build.json`。裁判检查两份摘要、实际 worker、当前 SDK 和协议定义，并把回执中的工具链、编译器和源码摘要记入比赛清单。源码与编译器信息来自生成回执的本机，回执没有签名，不能证明第三方提交的来源。直接指定 `{"kind":"wasm","path":"bot.wasm"}` 也可用于不带构建回执的实验。
+
+WASM 席位仅用于 Windows VERA 无头锁步实验。启用进程 CPU 限额和 AppContainer。混合对局及带回执的对局均不进入正式榜。`--ranked-cpp` 仍只接受符合条件的 C++ 和内置 AI 席位。
+
 ## 配置与赛程
 
 - `run --config FILE --out NEW_DIR` 必填配置及新目录。`--round N` 只跑该轮（从 1 开始）；省略运行整张赛程。`Ctrl+C` 停止。`bots` 中的 `kind: "cpp"` 指向预构建目录，相对路径以配置文件目录为基准，而非当前目录。

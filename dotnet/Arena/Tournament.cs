@@ -343,6 +343,17 @@ internal static class Tournament
                     item["workerSha256"] = wasm.WorkerHash;
                     item["workerKind"] = "wasmtime-appcontainer";
                     item["abi"] = "vera:sim@1.0";
+                    if (wasm.Build is { } build)
+                    {
+                        item["receiptSha256"] = bot.Spec.ReceiptSha256!;
+                        item["profile"] = build.Profile;
+                        item["sourceSha256"] = build.SourceSha256;
+                        item["sdkSha256"] = build.SdkSha256;
+                        item["definitionSha256"] = build.DefinitionSha256;
+                        item["toolchain"] = build.Toolchain;
+                        item["moonSha256"] = build.MoonSha256;
+                        item["compilerSha256"] = build.CompilerSha256;
+                    }
                 }
                 if (bot.CppArtifact is { } artifact)
                 {

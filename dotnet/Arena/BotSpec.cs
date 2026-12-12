@@ -8,6 +8,8 @@ namespace RaArena;
 internal sealed record BotSpec(string Kind, string Path, string[]? Args = null,
     bool Hidden = false, string? Version = null, string? Sha256 = null)
 {
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ReceiptSha256 { get; init; }
     public bool Redact => Hidden || Kind == "exe";
     public bool Cpp => Kind == "cpp";
     [JsonIgnore] public bool Wasm => Kind == "wasm";
@@ -33,6 +35,8 @@ internal sealed record BotSpec(string Kind, string Path, string[]? Args = null,
         if (Kind is not ("exe" or "cpp" or "wasm") || string.IsNullOrWhiteSpace(Path) ||
             Args is not null && (Kind != "exe" || Args.Length > 64 || Args.Any(a => a is null || a.Length > 2048 || a.Contains('\0'))) ||
             Sha256 is not null && (Sha256.Length != 64 || !Sha256.All(char.IsAsciiHexDigit)) ||
+            ReceiptSha256 is not null && (!Wasm || Sha256 is null || ReceiptSha256.Length != 64 ||
+                !ReceiptSha256.All(char.IsAsciiHexDigit)) ||
             !BotMetadata.ValidVersion(Version))
             throw new ArgumentException("Invalid bot configuration (expected kind 'cpp', 'wasm' or 'exe')");
     }
