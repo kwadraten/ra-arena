@@ -31,6 +31,8 @@ moon -C examples/moonbit-sdk check --target wasm
 
 [vr1.toml](../../protocol/transport/vr1.toml) 的 `rows` 指定行标签与字段顺序，`tails` 指定可选扩展，`limits` 指定字节与行数上限。生成器同时更新 `view.rs` 中的格式串、`NativeView.cs` 中的列表模式和 `BotProtocol.g.cs` 中的上限。保留 `/* VR1:... */`、`/* tag:... */` 和 `/* limits:... */` 标记，后面紧跟的字面量或模式由生成器维护。地形缓存合并地类和扩展，控制行和己方对象行在同一预算内写出。扩展值的采集、可见性和动态合法性仍由运行时处理。兼容版本不能随意调换字段，修改布局须同步检查共用这些行的 YR1 读取路径。
 
+同一文件的 `reply` 指定控制器回复、字段与尾部顺序、批次分隔符和字节上限。生成器输出裁判的 `Vr1Orders` 及 host 的 `protocol.gen.rs`。Rust 解析器按动作范围校验参数形状、按 `messages.toml` 限制坐标与每步指令数量。解析成功后仍须由引擎核对本席权限。两端使用 `tests/protocol/candidates.json` 中的同一组独立样例。
+
 [view.toml](../../protocol/transport/view.toml) 指定各版本的列顺序、标志位和回退条件。[grid.toml](../../protocol/transport/grid.toml) 定义地形载荷。生成器输出 C# VIEW 编码与 C++ 解码，共用 GRID 常量。基础整数、符号表和位图读写由各语言运行库实现。引擎动态合法性检查与上游 WASM 绑定独立维护。修改行为时先查阅[兼容性用例](../../tests/protocol/README.md)，不要从生成结果覆盖固定样例。
 
 ## MoonBit 绑定

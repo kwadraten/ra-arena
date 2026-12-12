@@ -17,7 +17,10 @@ internal static class ProtocolTest
         {
             string kind = row[0];
             string Wire(string args) => snapshot + $"a\t{kind}\t{args.Replace(' ', '\t')}\n";
-            var view = NativeView.ParseVera(Wire(row[1])).Filter(2, [10, 10], new());
+            var native = NativeView.ParseVera(Wire(row[1]));
+            require(Vr1Orders.Encode(native.Orders.Single()) == kind + "\t" + row[1].Replace(' ', '\t'),
+                $"VR1 order failed to round-trip for {kind}");
+            var view = native.Filter(2, [10, 10], new());
             string expected = kind == "force_attack_target" ? "force_attack" : kind;
             require(view.Actions is [{ Kind: "wait" }, { Id: "a2_0" } action] && action.Kind == expected,
                 $"unexpected VR1 candidate projection for {kind}");

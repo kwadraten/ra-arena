@@ -87,3 +87,12 @@ product = ["ty", "category"]
 [values]
 shape = ["cell", "none"]
 timer = ["charging", "paused", "ready", "idle", "draining"]
+
+# Controller replies use a tab before the first order and two between orders.
+[reply]
+input_bytes = 16384
+commands = ["WAIT", "ORDER", "BATCH"]
+fields = ["kind", "subject", "arg1", "arg2"]
+product_tail = ["type", "category"]
+special_tail = ["type"]
+separator = "\t\t"

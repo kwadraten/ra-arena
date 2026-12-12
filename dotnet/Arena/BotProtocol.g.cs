@@ -199,3 +199,19 @@ internal static class Vr1Limits
     internal const int ForceCell = 256;
     internal const int Ally = 1024;
 }
+
+internal static class Vr1Orders
+{
+    internal static string Wait(int seat) => $"WAIT {seat}";
+    internal static string Reply(int version, int seat, int seq, string[] fields) =>
+        FormattableString.Invariant($"{(version == 6 ? "BATCH" : "ORDER")} {seat} {seq}\t") +
+        string.Join("\t\t", fields);
+
+    internal static string Encode(NativeOrder order)
+    {
+        var text = FormattableString.Invariant($"{order.Kind}\t{order.Subject}\t{order.Arg1}\t{order.Arg2}");
+        if (order.Type is not null) text += $"\t{order.Type}";
+        if (order.Category is not null) text += $"\t{order.Category}";
+        return text;
+    }
+}

@@ -583,21 +583,17 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 errors[seat] = decision.Error;
                 if (seat == seats - 1 && Tournament.BotForfeit(errors, bots.TotalSeats) is { } fault) return Wrap(fault, tick + 1);
                 long replyStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
-                string reply = $"WAIT {seat}";
+                string reply = Vr1Orders.Wait(seat);
                 metrics.RecordStep(seat, decision.Orders.Length);
                 if (decision.Orders.Length != 0)
                 {
                     var fields = decision.Orders.Select(order =>
                     {
                         metrics.Record(seat, order);
-                        var text = FormattableString.Invariant($"{order.Kind}\t{order.Subject}\t{order.Arg1}\t{order.Arg2}");
-                        if (order.Type is not null) text += $"\t{order.Type}";
-                        if (order.Category is not null) text += $"\t{order.Category}";
-                        return text;
+                        return Vr1Orders.Encode(order);
                     }).ToArray();
                     if (view.SdkVersion == 6) previousBatchSeat = seat;
-                    reply = FormattableString.Invariant($"{(view.SdkVersion == 6 ? "BATCH" : "ORDER")} {seat} {metrics.Sent[seat]}\t") +
-                        string.Join("\t\t", fields);
+                    reply = Vr1Orders.Reply(view.SdkVersion, seat, metrics.Sent[seat], fields);
                 }
                 await stdin.WriteLineAsync(reply.AsMemory(), ct).WaitAsync(ct);
                 await stdin.FlushAsync(ct).WaitAsync(ct);

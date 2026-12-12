@@ -113,7 +113,8 @@ def main():
     encoder, decoder = HOST / "view.rs", ROOT / "dotnet/Arena/NativeView.cs"
     outputs[encoder], outputs[decoder], limits = vr1.generate(
         wire, encoder.read_text(encoding="utf-8"), decoder.read_text(encoding="utf-8"))
-    outputs[paths[0]] += limits
+    replies, outputs[HOST / "protocol.gen.rs"] = vr1.replies(wire, msg["limits"])
+    outputs[paths[0]] += limits + replies
     # VIEW1-4 predate the negotiated match-info-v1 JSON extension.
     legacy = {}
     def visit(name):

@@ -2,7 +2,7 @@
 import json
 import re
 
-from action_model import require
+from action_model import SHAPES, require
 
 BUDGETS = "own terrain contact production order target transport place force_cell ally".split()
 NAMES = set("unit own economy terrain remove production ally explored span enemy neutral player action capabilities request timer".split())
@@ -103,3 +103,133 @@ def generate(wire, rust, cs):
         name = key.title().replace("_", "")
         constants.append(f"    internal const int {name} = {limits[key]};")
     return rust, cs, "\n".join([*constants, "}", ""])
+
+
+REPLY = r"""
+fn parse_reply(line: &str, seat: usize) -> Result<Reply> {
+    if line
+        .strip_prefix("@WAIT@ ")
+        .is_some_and(|s| s == seat.to_string())
+    {
+        return Ok(Reply::Wait);
+    }
+    let (prefix, payload) = line.split_once('\t').unwrap_or((line, ""));
+    let mut header = prefix.split(' ');
+    let batch = match header.next() {
+        Some("@ORDER@") => false,
+        Some("@BATCH@") => true,
+        _ => bail!("expected WAIT, ORDER or BATCH for seat {seat}"),
+    };
+    if header
+        .next()
+        .and_then(|s| parse_unsigned(s, MAX_SEATS as u64 - 1))
+        != Some(seat as u64)
+    {
+        bail!("unexpected seat {seat}");
+    }
+    let seq = header
+        .next()
+        .and_then(|s| parse_unsigned(s, WIRE_MAX))
+        .filter(|&seq| seq != 0)
+        .ok_or_else(|| anyhow::anyhow!("invalid order sequence"))?;
+    ensure!(
+        header.next().is_none(),
+        "unexpected trailing reply header fields"
+    );
+    if batch {
+        let mut orders = Vec::new();
+        for body in payload.split(@SEP@) {
+            ensure!(orders.len() < MAX_ORDERS_PER_STEP, "oversized order batch");
+            orders
+                .push(parse_order(body).ok_or_else(|| anyhow::anyhow!("invalid order in batch"))?);
+        }
+        return Ok(Reply::Batch { seq, orders });
+    }
+    Ok(Reply::Order {
+        seq,
+        order: parse_order(payload),
+    })
+}
+
+fn parse_order(payload: &str) -> Option<Order> {
+    let mut fields = payload.split('\t');
+    let kind = Kind::from_name(fields.next()?)?;
+@READ@
+    let valid = match kind.scope() {
+@RULES@
+    };
+    if !valid {
+        return None;
+    }
+    let product = if matches!(kind.scope(), Scope::Product | Scope::Placement) {
+        let ty = fields.next().filter(|s| type_token(s))?;
+        let name = fields.next()?;
+        let lane = LANES.into_iter().find(|&lane| lane_name(lane) == name)?;
+        Some((ty.into(), lane))
+    } else {
+        None
+    };
+    let superweapon = if kind.scope() == Scope::SuperWeapon {
+        Some(fields.next().filter(|s| type_token(s))?.to_owned())
+    } else {
+        None
+    };
+    fields.next().is_none().then_some(Order {
+        kind,
+        subject,
+        arg1,
+        arg2,
+        product,
+        superweapon,
+    })
+}
+"""
+
+
+def replies(wire, limits):
+    spec = wire["reply"]
+    require(type(spec) is dict and set(spec) == {"input_bytes", "commands", "fields", "product_tail",
+                                                  "special_tail", "separator"}
+            and type(spec["input_bytes"]) is int and 1 <= spec["input_bytes"] <= 2**31 - 1
+            and spec["commands"] == ["WAIT", "ORDER", "BATCH"] and spec["separator"] == "\t\t"
+            and spec["fields"] == ["kind", "subject", "arg1", "arg2"]
+            and spec["product_tail"] == ["type", "category"] and spec["special_tail"] == ["type"],
+            "invalid VR1 reply grammar")
+    wait, single, batch = spec["commands"]
+    sep = json.dumps(spec["separator"])
+    text = r"\t".join("{order." + key.title() + "}" for key in spec["fields"])
+    cs = ["", "internal static class Vr1Orders", "{",
+          f'    internal static string Wait(int seat) => $"{wait} {{seat}}";',
+          "    internal static string Reply(int version, int seat, int seq, string[] fields) =>",
+          f'        FormattableString.Invariant($"{{(version == 6 ? "{batch}" : "{single}")}} {{seat}} {{seq}}\\t") +',
+          f'        string.Join({sep}, fields);', "",
+          "    internal static string Encode(NativeOrder order)", "    {",
+          f'        var text = FormattableString.Invariant($"{text}");']
+    for field in spec["product_tail"]:
+        prop = "order." + field.title()
+        cs.append(f'        if ({prop} is not null) text += $"\\t{{{prop}}}";')
+    cs += ["        return text;", "    }", "}", ""]
+
+    cells = " && ".join(f'{k} <= {limits["coordinate_max"]}' for k in ("arg1", "arg2"))
+    gates = {
+        "cell": "subject != 0 && " + cells,
+        "object": "subject != 0 && arg1 != 0 && subject != arg1 && arg2 == 0",
+        "self": "subject != 0 && arg1 == 0 && arg2 == 0",
+        "product": "subject == 0 && arg1 == 0 && arg2 == 0",
+        "placement": "subject == 0 && (arg1, arg2) != (0, 0) && " + cells,
+        "world_cell": "subject == 0 && " + cells,
+        "world_target": "subject == 0 && arg1 != 0 && arg2 == 0",
+    }
+    shapes = {**SHAPES, "SuperWeapon": "world_cell"}
+    require({k["scope"] for k in wire["kinds"]} == shapes.keys(), "missing VR1 reply scope")
+    rules = []
+    for shape, gate in gates.items():
+        scopes = " | ".join(f"Scope::{k}" for k, v in shapes.items() if v == shape)
+        rules.append(f"        {scopes} => {gate},")
+    read = "\n".join(f"    let {k} = parse_unsigned(fields.next()?, WIRE_MAX)?;" for k in spec["fields"][1:])
+    rust = ("// Generated from protocol/transport/vr1.toml and protocol/messages.toml. Do not edit.\n"
+            f'pub const MAX_ORDERS_PER_STEP: usize = {limits["max_orders"]};\n'
+            f'const INPUT_CAP: u64 = {spec["input_bytes"]};\n')
+    rust += (REPLY.replace("@WAIT@", wait).replace("@ORDER@", single).replace("@BATCH@", batch)
+             .replace("@SEP@", sep).replace("@READ@", read).replace("@RULES@", "\n".join(rules)))
+    return "\n".join(cs), rust

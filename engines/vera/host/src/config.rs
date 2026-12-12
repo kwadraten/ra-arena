@@ -6,7 +6,7 @@ use std::{
 use anyhow::{Context, Result, bail, ensure};
 use serde::Deserialize;
 
-pub const MAX_ORDERS_PER_STEP: usize = 128;
+pub use crate::protocol::MAX_ORDERS_PER_STEP;
 /// Every seat needs its own start waypoint (0..=7) and retail colour (8).
 pub const MAX_SEATS: usize = 8;
 /// Native Skirmish teams A..D.

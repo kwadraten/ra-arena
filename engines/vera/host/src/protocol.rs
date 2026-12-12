@@ -4,12 +4,10 @@ use anyhow::{Result, bail, ensure};
 
 use crate::{
     actions::{Kind, LANES, Order, Scope, lane_name},
-    config::{MAX_ORDERS_PER_STEP, MAX_SEATS},
+    config::MAX_SEATS,
     policy::parse_unsigned,
     view::{WIRE_MAX, type_token},
 };
-
-const INPUT_CAP: u64 = 16_384;
 
 pub enum Reply {
     Wait,
@@ -39,97 +37,25 @@ pub fn read_reply(input: &mut impl BufRead, seat: usize) -> Result<Reply> {
     parse_reply(std::str::from_utf8(&bytes)?, seat)
 }
 
-fn parse_reply(line: &str, seat: usize) -> Result<Reply> {
-    if line
-        .strip_prefix("WAIT ")
-        .is_some_and(|s| s == seat.to_string())
-    {
-        return Ok(Reply::Wait);
-    }
-    let (prefix, payload) = line.split_once('\t').unwrap_or((line, ""));
-    let mut header = prefix.split(' ');
-    let batch = match header.next() {
-        Some("ORDER") => false,
-        Some("BATCH") => true,
-        _ => bail!("expected WAIT, ORDER or BATCH for seat {seat}"),
-    };
-    if header
-        .next()
-        .and_then(|s| parse_unsigned(s, MAX_SEATS as u64 - 1))
-        != Some(seat as u64)
-    {
-        bail!("unexpected seat {seat}");
-    }
-    let seq = header
-        .next()
-        .and_then(|s| parse_unsigned(s, WIRE_MAX))
-        .filter(|&seq| seq != 0)
-        .ok_or_else(|| anyhow::anyhow!("invalid order sequence"))?;
-    ensure!(
-        header.next().is_none(),
-        "unexpected trailing reply header fields"
-    );
-    if batch {
-        let mut orders = Vec::new();
-        for body in payload.split("\t\t") {
-            ensure!(orders.len() < MAX_ORDERS_PER_STEP, "oversized order batch");
-            orders
-                .push(parse_order(body).ok_or_else(|| anyhow::anyhow!("invalid order in batch"))?);
-        }
-        return Ok(Reply::Batch { seq, orders });
-    }
-    Ok(Reply::Order {
-        seq,
-        order: parse_order(payload),
-    })
-}
-
-fn parse_order(payload: &str) -> Option<Order> {
-    let mut fields = payload.split('\t');
-    let kind = Kind::from_name(fields.next()?)?;
-    let mut num = || parse_unsigned(fields.next()?, WIRE_MAX);
-    let (subject, arg1, arg2) = (num()?, num()?, num()?);
-    let valid = match kind.scope() {
-        Scope::Cell | Scope::ForceCell => subject != 0 && arg1 <= 511 && arg2 <= 511,
-        Scope::Target | Scope::TransportTarget => {
-            subject != 0 && arg1 != 0 && subject != arg1 && arg2 == 0
-        }
-        Scope::Unit | Scope::Building => subject != 0 && arg1 == 0 && arg2 == 0,
-        Scope::Product => subject == 0 && arg1 == 0 && arg2 == 0,
-        Scope::Placement => subject == 0 && (arg1, arg2) != (0, 0) && arg1 <= 511 && arg2 <= 511,
-        Scope::WorldCell => subject == 0 && arg1 <= 511 && arg2 <= 511,
-        Scope::WorldTarget => subject == 0 && arg1 != 0 && arg2 == 0,
-        Scope::SuperWeapon => subject == 0 && arg1 <= 511 && arg2 <= 511,
-    };
-    if !valid {
-        return None;
-    }
-    let product = if matches!(kind.scope(), Scope::Product | Scope::Placement) {
-        let ty = fields.next().filter(|s| type_token(s))?;
-        let name = fields.next()?;
-        let lane = LANES.into_iter().find(|&lane| lane_name(lane) == name)?;
-        Some((ty.into(), lane))
-    } else {
-        None
-    };
-    let superweapon = if kind.scope() == Scope::SuperWeapon {
-        Some(fields.next().filter(|s| type_token(s))?.to_owned())
-    } else {
-        None
-    };
-    fields.next().is_none().then_some(Order {
-        kind,
-        subject,
-        arg1,
-        arg2,
-        product,
-        superweapon,
-    })
-}
+include!("protocol.gen.rs");
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn candidate_vectors_decode_as_controller_orders() {
+        let vectors: Vec<[String; 3]> = serde_json::from_str(include_str!(
+            "../../../../tests/protocol/candidates.json"
+        ))
+        .unwrap();
+        for [kind, args, _] in vectors {
+            let payload = format!("{kind}\t{}", args.replace(' ', "\t"));
+            let order = parse_order(&payload).unwrap_or_else(|| panic!("{payload}"));
+            assert_eq!(order.kind.name(), kind);
+            assert!(parse_order(&format!("{payload}\textra")).is_none());
+        }
+    }
 
     #[test]
     fn order_body_errors_can_be_acknowledged() {

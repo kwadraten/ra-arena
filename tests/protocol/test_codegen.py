@@ -296,10 +296,23 @@ class CodegenTests(unittest.TestCase):
             self.assertEqual(self.generate().returncode, 0)
             self.assertEqual(target.read_bytes(), original)
 
+    def test_vr1_order_limits(self):
+        self.assertEqual(self.generate().returncode, 0)
+        path = self.root / "protocol/transport/vr1.toml"
+        path.write_text(path.read_text().replace("input_bytes = 16384", "input_bytes = 16385"))
+        decoder = Path("engines/vera/host/src/protocol.gen.rs")
+        stale = self.generate("--check")
+        self.assertEqual(stale.returncode, 1, stale.stderr)
+        self.assertEqual([Path(line) for line in stale.stdout.decode().splitlines()], [decoder])
+        self.assertEqual(self.generate().returncode, 0)
+        self.assertIn("INPUT_CAP: u64 = 16385;", (self.root / decoder).read_text())
+
     def test_wire_errors(self):
         path = self.root / "protocol/transport/vr1.toml"
         original = path.read_text()
-        for old, new in [('order = 1800', 'order = true'), ('unit = ["u"', 'unit = ["o"'),
+        for old, new in [('special_tail = ["type"]', 'special_tail = ["kind"]'),
+                         ('"WAIT", "ORDER"', '"WAIT", "WAIT"'), ('"arg1", "arg2"', '"arg2", "arg1"'),
+                         ('order = 1800', 'order = true'), ('unit = ["u"', 'unit = ["o"'),
                          ('"credits", "output"', '"credits", "credits"'), ('"veterancy"', '"unknown"'),
                          ('variant = "Move"', 'variant = "AttackMove"'),
                          ('scope = "Cell"', 'scope = "Unknown"'),
