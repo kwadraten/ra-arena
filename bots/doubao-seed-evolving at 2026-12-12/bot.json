@@ -1,0 +1,7 @@
+{
+  "language": "cpp",
+  "name": "volk",
+  "version": "1.0.0",
+  "sides": [8],
+  "sources": ["main.cpp", "util.cpp", "macro.cpp", "combat.cpp"]
+}
