@@ -9,6 +9,17 @@ internal static partial class BotProtocol
     public const int Version = 2;
     internal const string Boot = "BOOT\n";
     internal const string DefaultError = "runtime_error";
+    internal const string GridFormat = "grid-v1";
+    internal static int ViewVersion(string? format) => format switch
+    {
+        "view-v1" => 1,
+        "view-v2" => 2,
+        "view-v3" => 3,
+        "view-v4" => 4,
+        _ => 0,
+    };
+    internal const string ObservationPrefix = "OBS1 ";
+    internal const string PartPrefix = "PART1 ";
     internal const string ChunkCapability = "match-info-chunks-v1";
     internal const int ObservationPartBytes = 2048;
     internal static readonly string[] StockTypes = ["ADOG", "CARRIER", "DEST", "DOG", "E1", "E2", "GGI", "HTNK", "INIT", "LTNK", "MTNK", "ORCA"];

@@ -69,6 +69,18 @@ inline constexpr std::size_t kMaxPublicTypes = 1024;
 inline constexpr std::string_view kMatchCapability = "match-info-v1";
 inline constexpr std::string_view kChunkCapability = "match-info-chunks-v1";
 inline constexpr std::size_t kObservationPartBytes = 2048;
+inline constexpr std::string_view kObservationPrefix = "OBS1 ";
+inline constexpr std::string_view kPartPrefix = "PART1 ";
+inline constexpr std::string_view kBinaryNames[] = {"grid-v1", "view-v1", "view-v2", "view-v3", "view-v4"};
+inline constexpr std::string_view kBinaryPrefixes[] = {"GRID1 ", "VIEW1 ", "VIEW2 ", "VIEW3 ", "VIEW4 "};
+inline constexpr int binary_format(const auto& options) {
+    if (options.binary_superweapon_timers) return 4;
+    if (options.binary_map_knowledge) return 3;
+    if (options.binary_veterancy) return 2;
+    if (options.binary_view) return 1;
+    if (options.binary_grid) return 0;
+    return -1;
+}
 
 // Generated from protocol/types.toml by tools/protocol-codegen/generate.py. Do not edit.
 namespace model {
@@ -784,17 +796,17 @@ inline std::string observation_digest(std::string_view bytes) {
 }
 
 inline bool read_parts(std::istream& in, std::string& line) {
-    if (line.size() > 96 || !line.starts_with("OBS1 ")) return false;
+    if (line.size() > 96 || !line.starts_with(kObservationPrefix)) return false;
     std::size_t size = 0;
-    const auto result = std::from_chars(line.data()+5, line.data()+line.size(), size);
+    const auto result = std::from_chars(line.data()+kObservationPrefix.size(), line.data()+line.size(), size);
     if (result.ec != std::errc{} || size <= kObservationPartBytes || size > kMaxObservationBytes) return false;
     const auto count = (size + kObservationPartBytes - 1) / kObservationPartBytes;
-    const auto header = "OBS1 " + std::to_string(size) + " " + std::to_string(count) + " ";
+    const auto header = std::string(kObservationPrefix) + std::to_string(size) + " " + std::to_string(count) + " ";
     if (!line.starts_with(header) || line.size() != header.size()+64) return false;
     std::string body, part;
     body.reserve(size);
     for (std::size_t i = 0; i < count; ++i) {
-        const auto prefix = "PART1 " + std::to_string(i) + " ";
+        const auto prefix = std::string(kPartPrefix) + std::to_string(i) + " ";
         const auto length = i+1 == count ? size-body.size() : kObservationPartBytes;
         const auto limit = prefix.size() + length;
         if (read_line(in, part, limit+1) != line_status::ok ||
@@ -1362,6 +1374,7 @@ int run(F&& decide, Options options = {}) {
     }
 
     // 2) ready
+    const int format = binary_format(options);
     {
         std::string ready = "{\"type\":\"ready\",\"protocolVersion\":" + std::to_string(kProtocolVersion);
         if (!options.name.empty()) {
@@ -1377,11 +1390,10 @@ int run(F&& decide, Options options = {}) {
             ready += ",\"capability\":";
             detail::append_json_string(ready, options.match_chunks ? kChunkCapability : kMatchCapability);
         }
-        if (options.binary_superweapon_timers) ready += ",\"observationFormat\":\"view-v4\"";
-        else if (options.binary_map_knowledge) ready += ",\"observationFormat\":\"view-v3\"";
-        else if (options.binary_veterancy) ready += ",\"observationFormat\":\"view-v2\"";
-        else if (options.binary_view) ready += ",\"observationFormat\":\"view-v1\"";
-        else if (options.binary_grid) ready += ",\"observationFormat\":\"grid-v1\"";
+        if (format >= 0) {
+            ready += ",\"observationFormat\":";
+            detail::append_json_string(ready, kBinaryNames[format]);
+        }
         ready += '}';
         detail::write_line(ready);
     }
@@ -1397,22 +1409,20 @@ int run(F&& decide, Options options = {}) {
             return detail::fail("protocol_error", "observation exceeds 1 MiB");
         if (line.empty()) continue;          // 空行无 tick 可回，跳过
 
-        if (line.starts_with("OBS1 ") && (!options.match_chunks ||
+        if (line.starts_with(kObservationPrefix) && (!options.match_chunks ||
                 !detail::read_parts(std::cin, line) || line.front() != '{'))
             return detail::fail("protocol_error", "invalid observation parts");
         Value view;
         TerrainGrid grid;
         try {
-            const bool map_view = options.binary_map_knowledge || options.binary_superweapon_timers;
-            const bool full_view = map_view || options.binary_veterancy || options.binary_view;
-            if ((full_view && line.starts_with("VIEW1 ")) ||
-                ((map_view || options.binary_veterancy) && line.starts_with("VIEW2 ")) ||
-                (map_view && line.starts_with("VIEW3 ")) ||
-                (options.binary_superweapon_timers && line.starts_with("VIEW4 "))) {
-                view = detail::view_decoder::read(std::cin, std::string_view(line).substr(6),
-                    with_grid ? &grid : nullptr, line[4] - '0');
-            } else if ((options.binary_grid || full_view) && line.starts_with("GRID1 ")) {
-                view = detail::grid_decoder::read(std::cin, std::string_view(line).substr(6), with_grid ? &grid : nullptr);
+            int version = format;
+            while (version >= 0 && !line.starts_with(kBinaryPrefixes[version])) --version;
+            if (version > 0) {
+                view = detail::view_decoder::read(std::cin, std::string_view(line).substr(kBinaryPrefixes[version].size()),
+                    with_grid ? &grid : nullptr, version);
+            } else if (version == 0) {
+                view = detail::grid_decoder::read(std::cin, std::string_view(line).substr(kBinaryPrefixes[0].size()),
+                    with_grid ? &grid : nullptr);
             } else {
                 view = detail::parser(line).run();
                 if constexpr (with_grid) detail::grid_decoder::from_json(view, grid);

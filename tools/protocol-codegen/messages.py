@@ -91,7 +91,16 @@ def render(m, chunks):
              f'    internal const string DefaultError = "{m["error"]["default_category"]}";']
     ext = m["match_info"]
     framing = m["observation_chunks"]
-    lines.extend([f'    internal const string ChunkCapability = "{framing["capability"]}";',
+    grid, *views = m["formats"]
+    lines.extend([f'    internal const string GridFormat = "{grid}";',
+                  '    internal static int ViewVersion(string? format) => format switch',
+                  '    {',
+                  *(f'        "{fmt}" => {fmt.split("-v")[1]},' for fmt in views),
+                  '        _ => 0,',
+                  '    };',
+                  f'    internal const string ObservationPrefix = "{framing["header"].split()[0]} ";',
+                  f'    internal const string PartPrefix = "{framing["part"].split()[0]} ";',
+                  f'    internal const string ChunkCapability = "{framing["capability"]}";',
                   f'    internal const int ObservationPartBytes = {framing["chunk_bytes"]};'])
     codes = ", ".join(f'"{code}"' for code in ext["stock_types"])
     lines.append(f'    internal static readonly string[] StockTypes = [{codes}];')

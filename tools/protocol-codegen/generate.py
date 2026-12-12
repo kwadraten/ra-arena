@@ -1,6 +1,7 @@
 """Generate Arena protocol bindings. Requires Python 3.11+."""
 import argparse
 from pathlib import Path
+import re
 import sys
 import tomllib
 
@@ -24,7 +25,30 @@ ARGS = {
 }
 
 
-def generate(data, wire, header, types, msg):
+def binary_formats(msg, view, grid, profile):
+    flags = profile.get("binary_options")
+    names = msg["formats"]
+    versions = view["versions"]
+    if (names != ["grid-v1", *(f"view-v{n}" for n in versions)]
+            or versions != list(range(1, len(names)))
+            or not isinstance(flags, list) or len(flags) != len(names)
+            or any(not isinstance(flag, str) or not re.fullmatch(r"binary_[a-z_]+", flag) for flag in flags)
+            or len(set(flags)) != len(flags)):
+        raise ValueError("invalid C++ binary negotiation")
+    prefixes = [grid["header"].split()[0], *(view["header"].split()[0].format(version=n) for n in versions)]
+    return [
+        'inline constexpr std::string_view kBinaryNames[] = {' + ', '.join(f'"{n}"' for n in names) + '};',
+        'inline constexpr std::string_view kBinaryPrefixes[] = {' + ', '.join(f'"{p} "' for p in prefixes) + '};',
+        'inline constexpr int binary_format(const auto& options) {',
+        *(f'    if (options.{flags[i]}) return {i};' for i in reversed(range(len(flags)))),
+        '    return -1;',
+        '}',
+    ]
+
+
+def generate(data, wire, header, types, msg, view, grid, profile):
+    if profile.get("binary_options") != re.findall(r"^    bool (binary_[a-z_]+) = false;", header, re.M):
+        raise ValueError("C++ binary option order differs from the SDK")
     kinds, candidates, params = validate(data, wire)
     cs = [NOTICE, *csharp(data, wire, kinds, candidates, params)]
     rs = [NOTICE, *rust(data, wire, kinds, params)]
@@ -40,6 +64,9 @@ def generate(data, wire, header, types, msg):
            f'inline constexpr std::string_view kMatchCapability = "{msg["match_info"]["capability"]}";',
            f'inline constexpr std::string_view kChunkCapability = "{msg["observation_chunks"]["capability"]}";',
            f'inline constexpr std::size_t kObservationPartBytes = {msg["observation_chunks"]["chunk_bytes"]};',
+           f'inline constexpr std::string_view kObservationPrefix = "{msg["observation_chunks"]["header"].split()[0]} ";',
+           f'inline constexpr std::string_view kPartPrefix = "{msg["observation_chunks"]["part"].split()[0]} ";',
+           *binary_formats(msg, view, grid, profile),
            "", declarations(types, "cpp"), "", "namespace request {"]
     for name, row in params.items():
         args, tail = ARGS[row["shape"]]
@@ -77,9 +104,9 @@ def main():
     if chunks != dict(capability="rule-chunks-v1", header="RULESET seat bytes count sha256",
                       part="RULEPART seat index hex", chunk_bytes=2048, max_parts=128):
         raise ValueError("review rule transport change")
-    outputs = dict(zip(paths, generate(data, wire, sdk.read_text(encoding="utf-8"), types, msg), strict=True))
     view = tomllib.loads((ROOT / "protocol/transport/view.toml").read_text(encoding="utf-8"))
     grid = tomllib.loads((ROOT / "protocol/transport/grid.toml").read_text(encoding="utf-8"))
+    outputs = dict(zip(paths, generate(data, wire, sdk.read_text(encoding="utf-8"), types, msg, view, grid, profile), strict=True))
     # VIEW1-4 predate the negotiated match-info-v1 JSON extension.
     legacy = {}
     def visit(name):

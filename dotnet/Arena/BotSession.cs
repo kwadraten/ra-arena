@@ -177,11 +177,8 @@ internal sealed class BotSession : IDisposable
     {
         // VIEW1-4 have no extension slot. Use the existing JSON fallback.
         if (view.MatchInfo is not null) format = null;
-        bool grid = format == "grid-v1";
-        int version = format switch
-        {
-            "view-v1" => 1, "view-v2" => 2, "view-v3" => 3, "view-v4" => 4, _ => 0,
-        };
+        bool grid = format == BotProtocol.GridFormat;
+        int version = BotProtocol.ViewVersion(format);
         byte[]? terrain = grid || version > 0 && BinaryBotView.Supports(view, version)
             ? TerrainBitmap.TryEncode(view.Terrain) : null;
         if (version > 0 && terrain is not null)
@@ -235,10 +232,10 @@ internal sealed class BotSession : IDisposable
         int count = (body.Length + size - 1) / size;
         string digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(body)).ToLowerInvariant();
         var buffer = new ArrayBufferWriter<byte>(body.Length + 96 + 12 * count);
-        buffer.Write(Encoding.ASCII.GetBytes(FormattableString.Invariant($"OBS1 {body.Length} {count} {digest}\n")));
+        buffer.Write(Encoding.ASCII.GetBytes(FormattableString.Invariant($"{BotProtocol.ObservationPrefix}{body.Length} {count} {digest}\n")));
         for (int index = 0; index < count; index++)
         {
-            buffer.Write(Encoding.ASCII.GetBytes(FormattableString.Invariant($"PART1 {index} ")));
+            buffer.Write(Encoding.ASCII.GetBytes(FormattableString.Invariant($"{BotProtocol.PartPrefix}{index} ")));
             int offset = index * size;
             buffer.Write(body.Slice(offset, Math.Min(size, body.Length - offset)));
             buffer.Write("\n"u8);

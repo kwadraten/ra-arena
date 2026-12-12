@@ -184,7 +184,11 @@ def outputs(base):
     framing = messages["observation_chunks"]
     rust = [banner, f'pub const MAX_PUBLIC_TYPES: usize = {extension["max_types"]};',
             f'pub const MATCH_CAPABILITY: &str = "{extension["capability"]}";']
-    rust.extend([f'pub const CHUNK_CAPABILITY: &str = "{framing["capability"]}";',
+    rust.extend([f'pub const PROTOCOL_VERSION: u32 = {messages["version"]};',
+                 f'pub const BOOT: &[u8] = b"{messages["boot"]}";',
+                 f'pub const OBS_PREFIX: &str = "{framing["header"].split()[0]} ";',
+                 f'pub const PART_PREFIX: &str = "{framing["part"].split()[0]} ";',
+                 f'pub const CHUNK_CAPABILITY: &str = "{framing["capability"]}";',
                  f'pub const OBSERVATION_BYTES: usize = {messages["limits"]["observation_bytes"]};',
                  f'pub const PART_BYTES: usize = {framing["chunk_bytes"]};'])
     rust.append(f'pub const STOCK_TYPES: &[&str] = &{json.dumps(extension["stock_types"])};')

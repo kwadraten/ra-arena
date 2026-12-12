@@ -77,11 +77,11 @@ fn line(input: &mut impl BufRead, max: usize) -> Result<Option<Vec<u8>>> {
 // A complete JSON body must validate before even the first guest callback.
 fn observation(input: &mut impl BufRead, first: Vec<u8>) -> Result<Vec<u8>> {
     use sha2::{Digest, Sha256};
-    if !first.starts_with(b"OBS1 ") {
+    if !first.starts_with(abi::OBS_PREFIX.as_bytes()) {
         return Ok(first);
     }
     ensure!(first.len() <= 96, "invalid observation header");
-    let mut fields = std::str::from_utf8(&first[5..])?.split(' ');
+    let mut fields = std::str::from_utf8(&first[abi::OBS_PREFIX.len()..])?.split(' ');
     let size = fields.next().context("missing size")?.parse::<usize>()?;
     ensure!(
         size > abi::PART_BYTES && size <= abi::OBSERVATION_BYTES,
@@ -94,12 +94,12 @@ fn observation(input: &mut impl BufRead, first: Vec<u8>) -> Result<Vec<u8>> {
         fields.next().is_none()
             && declared == count.to_string()
             && digest.len() == 64
-            && first == format!("OBS1 {size} {count} {digest}").as_bytes(),
+            && first == format!("{}{size} {count} {digest}", abi::OBS_PREFIX).as_bytes(),
         "invalid frame header"
     );
     let mut body = Vec::with_capacity(size);
     for index in 0..count {
-        let prefix = format!("PART1 {index} ");
+        let prefix = format!("{}{index} ", abi::PART_PREFIX);
         let bytes = (size - body.len()).min(abi::PART_BYTES);
         let part = line(input, prefix.len() + bytes)?.context("missing observation part")?;
         ensure!(
@@ -134,7 +134,7 @@ fn main() -> Result<()> {
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
     ensure!(
-        line(&mut input, 16)?.as_deref() == Some(b"BOOT"),
+        line(&mut input, 16)?.as_deref() == Some(abi::BOOT),
         "expected BOOT"
     );
     let mut module = match load(&bytes) {
@@ -154,7 +154,7 @@ fn main() -> Result<()> {
     writeln!(
         output,
         "{}",
-        serde_json::json!({"type":"ready","protocolVersion":2,"name":"WasmBot","version":"1","capability":abi::CHUNK_CAPABILITY})
+        serde_json::json!({"type":"ready","protocolVersion":abi::PROTOCOL_VERSION,"name":"WasmBot","version":"1","capability":abi::CHUNK_CAPABILITY})
     )?;
     output.flush()?;
     let mut seat = seat::Seat::default();

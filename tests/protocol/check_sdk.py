@@ -22,7 +22,20 @@ with tempfile.TemporaryDirectory() as tmp:
     act = {"type": "act", "tick": 2, "actionIds": ["r:2:march:u1:9:10"]}
     if [json.loads(line) for line in result.stdout.splitlines()] != [ready] + [act] * 6:
         raise SystemExit(f"unexpected SDK output {result.stdout!r}")
-    print("VIEW1-4, GRID1 and JSON SDK checks passed")
+    formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4"]
+    for mask in range(32):
+        top = mask.bit_length() - 1
+        accepted = [frames[-1], *frames[:-1]][:top+1]
+        rejected = frames[top] if top >= 0 else frames[-1]
+        payload = b"BOOT\n" + b"".join(accepted) + (rejected if top < 4 else b"")
+        probe = subprocess.run([exe, str(mask)], input=payload, capture_output=True, timeout=10)
+        hello, *rows = map(json.loads, probe.stdout.splitlines())
+        assert hello.get("observationFormat") == (formats[top] if mask else None)
+        assert probe.returncode == (2 if top < 4 else 0)
+        if top < 4:
+            assert rows.pop()["category"] == "protocol_error"
+        assert len(rows) == len(accepted) and all(r["actionId"] == "wait" for r in rows)
+    print("All 32 format combinations, VIEW1-4, GRID1 and JSON SDK checks passed")
 
     subprocess.run([compiler, "-std=c++20", "-I", SDK, HERE / "match_cache.cpp", "-o", exe],
                    cwd=tmp, check=True)

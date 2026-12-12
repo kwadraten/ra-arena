@@ -1,6 +1,6 @@
 #include "ra_arena_bot.hpp"
 
-int main() {
+int main(int argc, char** argv) {
     using namespace ra_arena;
     if (request::superweapon(2, "S") != "r:2:superweapon:S" ||
         request::superweapon(2, "C", 9, 10) != "r:2:superweapon:C:9:10" ||
@@ -8,6 +8,13 @@ int main() {
         request::guard_target(2, "u1", "u2") != "r:2:guard_target:u1:u2" ||
         request::set_rally(2, "b1", 0, 511) != "r:2:set_rally:b1:0:511")
         return 2;
+    if (argc == 2) {
+        const int mask = std::stoi(argv[1]);
+        return run([](const Value&) -> std::vector<std::string> { return {}; },
+            {.binary_grid = bool(mask & 1), .binary_view = bool(mask & 2),
+             .binary_veterancy = bool(mask & 4), .binary_map_knowledge = bool(mask & 8),
+             .binary_superweapon_timers = bool(mask & 16)});
+    }
     int frame = 0;
     return run([&](const Value& v) -> std::vector<std::string> {
         ++frame;

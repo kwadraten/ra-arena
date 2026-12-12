@@ -43,6 +43,8 @@ class CodegenTests(unittest.TestCase):
     def test_types_and_messages(self):
         for file, old, new in [
             ("profiles/wasm", 'revision = 4201', 'revision = 4998'),
+            ("profiles/cpp", '"binary_grid", "binary_view"', '"binary_view", "binary_grid"'),
+            ("profiles/cpp", '"binary_grid", ', ''),
             ("profiles/wasm", 'revision = 4201', 'revision = 4400'),
             ("profiles/wasm", 'base = 100000\n', 'base = 500000\n'),
             ("profiles/wasm", 'deadlineFrame = 6', 'deadlineFrame = 0'),

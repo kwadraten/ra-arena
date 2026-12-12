@@ -1,6 +1,10 @@
 // Generated from VERA20K wasm-ext and protocol/profiles/wasm.toml. Do not edit.
 pub const MAX_PUBLIC_TYPES: usize = 1024;
 pub const MATCH_CAPABILITY: &str = "match-info-v1";
+pub const PROTOCOL_VERSION: u32 = 2;
+pub const BOOT: &[u8] = b"BOOT";
+pub const OBS_PREFIX: &str = "OBS1 ";
+pub const PART_PREFIX: &str = "PART1 ";
 pub const CHUNK_CAPABILITY: &str = "match-info-chunks-v1";
 pub const OBSERVATION_BYTES: usize = 1048576;
 pub const PART_BYTES: usize = 2048;

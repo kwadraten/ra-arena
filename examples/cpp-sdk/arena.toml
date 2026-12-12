@@ -20,6 +20,7 @@ map_rule = "sample_or_map"
 map_presence = "exploredTerrain"
 map_absent = "require_terrain_sample"
 map_present = "defer_to_engine"
+binary_options = ["binary_grid", "binary_view", "binary_veterancy", "binary_map_knowledge", "binary_superweapon_timers"]
 
 [messages]
 schema = 1
