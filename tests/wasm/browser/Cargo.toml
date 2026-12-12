@@ -1,0 +1,15 @@
+[workspace]
+
+[package]
+name = "arena-browser-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+path = "../../../engines/vera/host/tests/desktop_bot.rs"
+crate-type = ["cdylib"]
+
+[dependencies]
+vera20k-core = { package = "vera20k", path = "../../../third_party/vera20k", default-features = false, features = ["wasm"] }
+wasm-bindgen = "0.2"
