@@ -134,29 +134,9 @@ action_kinds! {
     Place: "place" => Placement,
 }
 
-impl Kind {
-    pub const PARAMETERIZED: &[Self] = &[
-        Self::Stop,
-        Self::Scatter,
-        Self::Guard,
-        Self::GuardCell,
-        Self::GuardTarget,
-        Self::Move,
-        Self::AttackMove,
-        Self::March,
-        Self::AttackMarch,
-        Self::MoveTarget,
-        Self::AttackMoveTarget,
-        Self::SetRally,
-        Self::PrimaryFactory,
-        Self::Enter,
-        Self::Garrison,
-        Self::PlantC4,
-        Self::Recycle,
-        Self::PowerToggle,
-        Self::SetArchive,
-    ];
+include!("parameterized.gen.rs");
 
+impl Kind {
     pub fn march(self) -> bool {
         matches!(self, Self::March | Self::AttackMarch)
     }
@@ -516,19 +496,15 @@ impl<'a> Checks<'a> {
                 .filter(|&kind| (!kind.march() || ext.strategic_movement) && self.actor_supports(id, e, ty, kind))
                 .collect()
         } else {
-            [
-                Kind::SetRally,
-                Kind::PrimaryFactory,
-                Kind::PowerToggle,
-                Kind::SetArchive,
-            ]
-            .into_iter()
-            .filter(|&kind| {
-                (kind != Kind::PowerToggle || ext.power_toggle)
-                    && (kind != Kind::SetArchive || ext.set_archive)
-                    && self.capability(id, kind)
-            })
-            .collect()
+            Kind::BUILDING_PARAMETERS
+                .iter()
+                .copied()
+                .filter(|&kind| {
+                    (kind != Kind::PowerToggle || ext.power_toggle)
+                        && (kind != Kind::SetArchive || ext.set_archive)
+                        && self.capability(id, kind)
+                })
+                .collect()
         }
     }
 

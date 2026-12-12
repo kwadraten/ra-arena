@@ -1,0 +1,23 @@
+#include "ra_arena_bot.hpp"
+
+int main() {
+    using namespace ra_arena;
+    if (request::stop(2, "u1") != "r:2:stop:u1" ||
+        request::guard_target(2, "u1", "u2") != "r:2:guard_target:u1:u2" ||
+        request::set_rally(2, "b1", 0, 511) != "r:2:set_rally:b1:0:511")
+        return 2;
+    return run([](const Value& v) -> std::vector<std::string> {
+        const auto& u = v["units"][0];
+        if (v["frame"].integer() != 32 || v["rally"][1].integer() != 10 ||
+            v["economy"]["credits"].integer() != 500 || u["veterancy"].integer() != 3 ||
+            u["capabilities"][1].string() != "attack_march" || !u["cargo"].is_null() ||
+            v["buildings"][0]["capacity"].integer() != 4 || v["enemies"][0]["owner"].string() != "red" ||
+            v["neutralBuildings"][0]["id"].string() != "n1" || v["actions"][1]["target"].string() != "e1" ||
+            v["production"][0]["progress"].integer() != 10 || !v["players"][0]["own"].boolean() ||
+            v["superweapons"][0]["target"].string() != "cell" || v["allies"][0]["veterancy"].integer() != 1 ||
+            v["exploredTerrain"][0]["cells"].string() != "lf2" || !v["terrain"][0]["gems"].boolean() ||
+            v["superweaponTimers"][0]["framesRemaining"].integer(-1) != 0)
+            throw 1;
+        return {request::march(2, u["id"].string(), 9, 10)};
+    }, {.binary_superweapon_timers = true});
+}

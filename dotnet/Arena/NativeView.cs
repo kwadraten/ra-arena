@@ -439,7 +439,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         bool OwnBuilding(int id) => detailed.TryGetValue(id, out var b) && b.Category == "building";
         bool EnemyBuilding(int id) => enemy.TryGetValue(id, out var b) && b.Category == "building";
         foreach (var (actor, kinds) in capabilities)
-            if (kinds.Any(k => k is "set_rally" or "primary_factory" or "power_toggle" or "set_archive" ? !OwnBuilding(actor) : !controllable.ContainsKey(actor)))
+            if (kinds.Any(k => BotProtocol.BuildingParameter(k) ? !OwnBuilding(actor) : !controllable.ContainsKey(actor)))
                 throw new InvalidDataException("Unauthorized capability actor");
         foreach (var order in orders)
         {

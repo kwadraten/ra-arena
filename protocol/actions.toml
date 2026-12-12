@@ -1,0 +1,22 @@
+schema = 1
+parameterized = [
+  { name = "stop", shape = "self", actor = "unit" },
+  { name = "scatter", shape = "self", actor = "unit" },
+  { name = "guard", shape = "self", actor = "unit" },
+  { name = "guard_cell", shape = "cell", actor = "unit" },
+  { name = "guard_target", shape = "object", actor = "unit" },
+  { name = "move", shape = "cell", actor = "unit" },
+  { name = "attack_move", shape = "cell", actor = "unit" },
+  { name = "march", shape = "cell", actor = "unit" },
+  { name = "attack_march", shape = "cell", actor = "unit" },
+  { name = "move_target", shape = "object", actor = "unit" },
+  { name = "attack_move_target", shape = "object", actor = "unit" },
+  { name = "set_rally", shape = "cell", actor = "building" },
+  { name = "primary_factory", shape = "self", actor = "building" },
+  { name = "enter", shape = "object", actor = "unit" },
+  { name = "garrison", shape = "object", actor = "unit" },
+  { name = "plant_c4", shape = "object", actor = "unit" },
+  { name = "recycle", shape = "object", actor = "unit" },
+  { name = "power_toggle", shape = "self", actor = "building" },
+  { name = "set_archive", shape = "object", actor = "building" },
+]

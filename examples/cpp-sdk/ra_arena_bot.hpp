@@ -54,6 +54,69 @@
 
 namespace ra_arena {
 
+// BEGIN generated parameterized requests
+// Generated from protocol/actions.toml by tools/protocol-codegen/generate.py. Do not edit.
+namespace request {
+inline std::string stop(int tick, std::string_view actor) {
+    return "r:" + std::to_string(tick) + ":stop:" + std::string(actor);
+}
+inline std::string scatter(int tick, std::string_view actor) {
+    return "r:" + std::to_string(tick) + ":scatter:" + std::string(actor);
+}
+inline std::string guard(int tick, std::string_view actor) {
+    return "r:" + std::to_string(tick) + ":guard:" + std::string(actor);
+}
+inline std::string guard_cell(int tick, std::string_view actor, int x, int y) {
+    return "r:" + std::to_string(tick) + ":guard_cell:" + std::string(actor) + ":" + std::to_string(x) + ":" + std::to_string(y);
+}
+inline std::string guard_target(int tick, std::string_view actor, std::string_view target) {
+    return "r:" + std::to_string(tick) + ":guard_target:" + std::string(actor) + ":" + std::string(target);
+}
+inline std::string move(int tick, std::string_view actor, int x, int y) {
+    return "r:" + std::to_string(tick) + ":move:" + std::string(actor) + ":" + std::to_string(x) + ":" + std::to_string(y);
+}
+inline std::string attack_move(int tick, std::string_view actor, int x, int y) {
+    return "r:" + std::to_string(tick) + ":attack_move:" + std::string(actor) + ":" + std::to_string(x) + ":" + std::to_string(y);
+}
+inline std::string march(int tick, std::string_view actor, int x, int y) {
+    return "r:" + std::to_string(tick) + ":march:" + std::string(actor) + ":" + std::to_string(x) + ":" + std::to_string(y);
+}
+inline std::string attack_march(int tick, std::string_view actor, int x, int y) {
+    return "r:" + std::to_string(tick) + ":attack_march:" + std::string(actor) + ":" + std::to_string(x) + ":" + std::to_string(y);
+}
+inline std::string move_target(int tick, std::string_view actor, std::string_view target) {
+    return "r:" + std::to_string(tick) + ":move_target:" + std::string(actor) + ":" + std::string(target);
+}
+inline std::string attack_move_target(int tick, std::string_view actor, std::string_view target) {
+    return "r:" + std::to_string(tick) + ":attack_move_target:" + std::string(actor) + ":" + std::string(target);
+}
+inline std::string set_rally(int tick, std::string_view actor, int x, int y) {
+    return "r:" + std::to_string(tick) + ":set_rally:" + std::string(actor) + ":" + std::to_string(x) + ":" + std::to_string(y);
+}
+inline std::string primary_factory(int tick, std::string_view actor) {
+    return "r:" + std::to_string(tick) + ":primary_factory:" + std::string(actor);
+}
+inline std::string enter(int tick, std::string_view actor, std::string_view target) {
+    return "r:" + std::to_string(tick) + ":enter:" + std::string(actor) + ":" + std::string(target);
+}
+inline std::string garrison(int tick, std::string_view actor, std::string_view target) {
+    return "r:" + std::to_string(tick) + ":garrison:" + std::string(actor) + ":" + std::string(target);
+}
+inline std::string plant_c4(int tick, std::string_view actor, std::string_view target) {
+    return "r:" + std::to_string(tick) + ":plant_c4:" + std::string(actor) + ":" + std::string(target);
+}
+inline std::string recycle(int tick, std::string_view actor, std::string_view target) {
+    return "r:" + std::to_string(tick) + ":recycle:" + std::string(actor) + ":" + std::string(target);
+}
+inline std::string power_toggle(int tick, std::string_view actor) {
+    return "r:" + std::to_string(tick) + ":power_toggle:" + std::string(actor);
+}
+inline std::string set_archive(int tick, std::string_view actor, std::string_view target) {
+    return "r:" + std::to_string(tick) + ":set_archive:" + std::string(actor) + ":" + std::string(target);
+}
+}  // namespace request
+// END generated parameterized requests
+
 // 协议上限（docs/bot-protocol.md）
 inline constexpr std::size_t kMaxObservationBytes = 1024 * 1024;  // 单条观测 1 MiB（不含 LF）
 inline constexpr std::size_t kMaxReplyBytes       = 16 * 1024;    // v2 单条回复 16 KiB
