@@ -56,3 +56,13 @@ python tests/wasm/check_catalog.py --arena RaArena.exe --host ra-arena-vera.exe 
 选手侧用 `tests/protocol/observation_chunks.py` 为 C++ 与 Wasm 构造同一批独立的分块向量。分别由 `check_sdk.py` 和带 `--worker` 的 `check_moonbit.py` 调用。覆盖跨 UTF-8 字符切分、摘要填充边界、正文上限、非规范数字、截断、乱序、重复、错误字节和缺块。错误用例要求在首次策略答复前直接返回协议错误。
 
 运行上面的 `check_chunks.py` 时增加 `--cpp STAGED_SELL_CPP`，使用本次 SDK 重新构建的 `tests/wasm/sell-cpp`。测试核对 Windows 隔离进程收到的首步 JSON 和块数，验证 Wasm 的下一次无更新决策不分块。
+
+### 双席迷雾差分
+
+在 Windows 上用当前 C++ SDK 构建 `tests/wasm/fog-cpp`，用 MoonBit SDK 构建 `minimal.wasm`，再运行以下命令。
+
+```powershell
+python tests/wasm/check_fog.py --arena ARENA_EXE --host HOST_EXE --game GAME_DIR --cpp STAGED_FOG_CPP --module MINIMAL_WASM
+```
+
+在 XMP02T2 上逐席固定视角，切换己方语言及雾中对手是否展开基地车。8 局分别验证双方实际建筑、全局哈希、无接触、连续规则版本、每步原始观测字节、块数和动作回执。仅将合法等待的 `"wait"` 与空数组视作同一答复。计费与查询游标另由 worker 单元测试验证。

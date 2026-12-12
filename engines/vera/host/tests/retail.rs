@@ -326,6 +326,183 @@ mod extended {
     }
 
     #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn fog_projection_removes_passengers_until_unloaded() {
+        let cfg = fixture();
+        let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+        let [owner, viewer] = game.owners[..] else {
+            unreachable!()
+        };
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        let sim = &mut rt.simulation;
+        let rules = &rt.resources.rules;
+        let rider = sim
+            .spawn_object_at_height("ENGINEER", owner, x + 1, y + 1, 0, 0, rules)
+            .unwrap();
+        let vehicle = sim
+            .spawn_object_at_height("FV", owner, x + 2, y + 1, 0, 0, rules)
+            .unwrap();
+        sim.spawn_object_at_height("ENGINEER", viewer, x + 2, y + 2, 0, 0, rules)
+            .unwrap();
+        let check = |rt: &SimRuntime, outside: bool| {
+            let checks = |owner| Checks {
+                sim: &rt.simulation,
+                rules: &rt.resources.rules,
+                owner,
+            };
+            let ours = checks(owner);
+            let theirs = checks(viewer);
+            let own = observe(&ours, 0);
+            let other = observe(&theirs, 0);
+            assert!(other.contacts.contains(&vehicle));
+            assert_eq!(own.own.iter().any(|e| e.id == rider), outside);
+            assert_eq!(other.contacts.contains(&rider), outside);
+            if !outside {
+                assert!(own.orders.iter().all(|o| o.subject != rider));
+                assert!(
+                    !other
+                        .tsv
+                        .lines()
+                        .any(|row| row.starts_with(&format!("e\t{rider}\t")))
+                );
+            }
+        };
+        check(rt, true);
+        issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::Board, rider, vehicle, 0),
+            Extensions::default(),
+        );
+        wait(rt, &cfg, 200, "passenger enters", |s| {
+            s.entities()
+                .get(rider)
+                .unwrap()
+                .passenger_role()
+                .inside_transport_id()
+                == Some(vehicle)
+        });
+        check(rt, false);
+        issue(
+            rt,
+            &cfg,
+            owner,
+            Order::actor(Kind::Unload, vehicle, 0, 0),
+            Extensions::default(),
+        );
+        wait(rt, &cfg, 200, "passenger returns", |s| {
+            ra_arena_vera::contacts::in_world(s.entities().get(rider).unwrap())
+        });
+        check(rt, true);
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn fog_projection_blocks_post_defeat_reveal() {
+        use ra_arena_vera::view::{ExplorationMap, observe_map};
+        let mut cfg = fixture();
+        cfg.short_game = Some(true);
+        cfg.mcv_redeploy = Some(false);
+        cfg.fog_of_war = Some(false);
+        let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+        let [viewer, other] = game.owners[..] else {
+            unreachable!()
+        };
+        let rt = &mut game.scene.runtime;
+        let (x, y) = game.starts[0];
+        let map = ExplorationMap::capture(&rt.simulation);
+        let project = |rt: &SimRuntime| {
+            let checks = Checks {
+                sim: &rt.simulation,
+                rules: &rt.resources.rules,
+                owner: viewer,
+            };
+            let v = observe_map(&checks, 0, Extensions::default(), None, &map);
+            assert!(!v.overflow);
+            (v.tsv, v.contacts)
+        };
+        let deploy = observe(
+            &Checks {
+                sim: &rt.simulation,
+                rules: &rt.resources.rules,
+                owner: viewer,
+            },
+            0,
+        )
+        .orders
+        .into_iter()
+        .find(|o| o.kind == Kind::Deploy)
+        .unwrap();
+        issue(rt, &cfg, viewer, deploy, Extensions::default());
+        let sale = |rt: &SimRuntime| {
+            observe(
+                &Checks {
+                    sim: &rt.simulation,
+                    rules: &rt.resources.rules,
+                    owner: viewer,
+                },
+                0,
+            )
+            .orders
+            .into_iter()
+            .find(|o| o.kind == Kind::Sell)
+        };
+        for _ in 0..120 {
+            if sale(rt).is_some() {
+                break;
+            }
+            advance(rt, &cfg, &[]);
+        }
+        let sell = sale(rt).expect("deployed yard available for sale");
+        let contact = (y - 4..=y + 4)
+            .flat_map(|yy| (x - 4..=x + 4).map(move |xx| (xx, yy)))
+            .find_map(|(xx, yy)| {
+                let checks = Checks {
+                    sim: &rt.simulation,
+                    rules: &rt.resources.rules,
+                    owner: viewer,
+                };
+                if !checks.visible_cell((xx, yy)) {
+                    return None;
+                }
+                rt.simulation.spawn_object_at_height(
+                    "ENGINEER",
+                    other,
+                    xx,
+                    yy,
+                    0,
+                    0,
+                    &rt.resources.rules,
+                )
+            })
+            .expect("visible free cell beside yard");
+        let opening = project(rt);
+        assert!(opening.1.contains(&contact) && opening.0.contains("\nm\t"));
+        issue(rt, &cfg, viewer, sell, Extensions::default());
+        wait(rt, &cfg, 240, "last yard sold", |s| {
+            let h = s.houses().get(&viewer).unwrap();
+            h.is_defeated() || h.has_lost()
+        });
+        let after = project(rt);
+        assert!(after.0.contains("\tdefeated\town\n"));
+        assert!(after.1.is_empty());
+        assert!(
+            !after
+                .0
+                .lines()
+                .any(|row| matches!(row.split('\t').next(), Some("m" | "t" | "L" | "e" | "n")))
+        );
+        // Vary a world object only after the house has lost. The opponent
+        // cannot use the observer map during the delayed outcome.
+        rt.simulation
+            .spawn_object_at_height("E1", other, x + 5, y + 1, 0, 0, &rt.resources.rules)
+            .unwrap();
+        assert_eq!(after, project(rt));
+    }
+
+    #[test]
     #[ignore = "requires retail YR assets and runtime/maps/YiKuaiDi.yrm (see docs/matches.md#地图)"]
     fn plot_spy_sat_controls_each_seats_terrain_contacts_and_target_orders() {
         let mut cfg = skirmish();

@@ -38,6 +38,11 @@ def check_output(output, mode, expected, digest, start, snapshots):
             if row["type"] != "step":
                 continue
             info = row["observation"].get("matchInfo")
+            expected_parts = (row["observationBytes"] + 2047) // 2048
+            if info and expected_parts > 1:
+                assert row["observationParts"] == expected_parts
+            else:
+                assert "observationParts" not in row
             if info:
                 assert info.get("baseRevision") == (revision or None)
                 revision += 1
