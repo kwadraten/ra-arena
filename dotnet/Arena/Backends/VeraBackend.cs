@@ -120,6 +120,14 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 throw new ArgumentException("Explicit modes require stock-mode-v1, match-info-v1 and public-rules-v2");
             manifest["selectedMode"] = StockMode.Resolve(selected);
             if (_mapInfo is null) await MapSeatsAsync(ct);
+            if (cfg.FixedAi is { } fixedAi)
+            {
+                manifest["fixedAi"] = fixedAi.Select(ai => new
+                {
+                    ai.Slot, ai.Resolve().Waypoint, ai.Side, ai.Team, ai.Difficulty
+                }).ToArray();
+                manifest["maxCompetitorSeats"] = _mapInfo!.Value.GetProperty("maxSeats").GetInt32() - cfg.FixedCount;
+            }
             if (!cfg.Multi && cfg.Waypoints.Except(_mapInfo!.Value.GetProperty("starts").EnumerateArray()
                 .Select(s => s.GetInt32())).Any())
                 throw new ArgumentException("Requested waypoint is not a map start");
@@ -373,7 +381,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     if (!header.StartsWith("MATCH ", StringComparison.Ordinal))
                         throw new InvalidDataException("Missing VERA match-info-v1 opening");
                     using var start = JsonDocument.Parse(header[6..]);
-                    bots.Opening = StockMode.Resolve(modeId).Opening(start.RootElement, cfg, bots.TotalSeats);
+                    bots.Opening = StockMode.Resolve(modeId).Opening(start.RootElement, cfg, bots.TotalSeats - cfg.FixedCount);
                     header = await lines.LineAsync(BotProtocol.MaxRuleBytes + 64, readTimeout.Token);
                 }
                 if (header.StartsWith("RECEIPT ", StringComparison.Ordinal))

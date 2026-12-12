@@ -10,6 +10,26 @@ Arena（.NET 8）默认调用 `ra-arena-vera`，以一个无头 VERA20K 主机�
 - `players` 可设 2–8 或 `"max"`（地图上限）；`fill` 补足 `lineup`。`teams: 2` 到 `4` 可轮流分配未显式指定的队伍；不设也未指定队伍时为 FFA。同队开局结盟，胜者队的每席计为胜者。未指定出生点时使用 `waypoints` 和地图可用出生点；`repeats` 可轮换出生点。`scenarioSeed` 固定引擎初始种子，省略则由对局种子派生。
 - `nativeAiSide` 是单外部 bot 对内置 AI 的 1v1 遭遇战简写，需要 `rules: "full"`。P1 外部、P2 内置 AI；`side` / `nativeAiSide` 为[国家编号](bot-api.md#国家编号)。默认难度为 Hard；遭遇战命令在至少一场经验证的 P1 胜利时返回 0，否则返回 2（配置或执行出错另计）。零售规则的内置 Hard AI 可获一次性开局经济奖励，生产前置与数量限制也不同于人类席。`nativeBrutalVerified` 证明对手身份和难度，不证明地图或规则未经修改，也不保证 VERA 与原版行为相同。
 
+## 实验模式与固定 AI
+
+RA Arena 在 VERA 无头完整对局中接受 `gameMode` 为 `yr:battle`、`yr:duel` 或 `yr:navalwar`。对应引擎原版行号 1、6、8。显式模式仅供非排名试跑，缺少对应规则文件会中止。选手可协商 `match-info-v1` 接收本席公开信息。未指定模式时保持原有启动方式。
+
+以下配置片段为两名参赛者保留轮换起点，另设一个固定 AI。需要在同一配置中提供地图和 `bots`。
+
+```json
+{
+  "rules": "full",
+  "gameMode": "yr:battle",
+  "lineup": [{"bot":"Alpha"}, {"bot":"Beta"}],
+  "fixedAi": [{"slot":3, "side":4, "team":1, "difficulty":"easy"}],
+  "repeats": 2
+}
+```
+
+`fixedAi[].slot` 使用从 1 开始的目录编号。上例占用起点 `waypoint=2`，与参赛者显式指定的起点冲突时拒绝开局。`slot` 与 `side` 必填，难度默认为 hard。固定 AI 不参与 `teams` 自动分队，省略 `team` 时独立作战。
+
+`players` 和 `lineup` 仅包含参赛席。`players: "max"` 会扣除固定 AI 的席数。固定 AI 仍参与标准淘汰并保留在对局结果中，积分表排除固定席。固定席设置本身不定义任务胜负。
+
 ## 地图
 
 选择顺序为 `--map` > `map` > `veraMap`。命令行地图路径相对当前目录，配置地图路径相对配置文件。VERA 可直接从正版素材加载零售地图名，未选图时用 `XMP02T2.MAP`。显式 `waypoints`、`rally` 优先于地图默认值。

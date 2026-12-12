@@ -834,6 +834,23 @@ internal static class SelfTest
             {"rules":"full","players":"max","fill":"iron","repeats":2,
              "lineup":[{"bot":"native-brutal","team":1},{"bot":"rush","team":0,"waypoint":3}]}
             """, Program.Json)!;
+        foreach (var size in new[] { 3, 5 })
+        {
+            var room = cfg with { GameMode = "yr:battle", Lineup = null,
+                FixedAi = [new(2, 3, Team: 1, Difficulty: "easy")] };
+            var map = new MapSeats(size, Enumerable.Range(0, size).ToArray());
+            var fixedPlan = MatchPlan.Create(room, bots, Directory.GetCurrentDirectory(), null).ResolveSeats(map);
+            Require(fixedPlan.Rounds.All(round => round.CompetitorSeats(room) == size - 1 &&
+                round.BotSeats(room) == size - 1 && round.Seats![^1] is
+                    { Native: true, Waypoint: 1, Team: 1, Side: 3, Difficulty: "easy" }) &&
+                fixedPlan.Rounds[0].Seats![0].Waypoint != fixedPlan.Rounds[1].Seats![0].Waypoint,
+                "fixed AI occupies one catalog slot and is excluded from rotation");
+            RejectSeats(room with { FixedAi = [new(0, 3)] }, map, "slot 1..8");
+            RejectSeats(room with { FixedAi = [new(8, 3)] }, map, "not a map start");
+            RejectSeats(room with { Lineup = [new("iron", Waypoint: 1)] }, map, "distinct");
+            RejectSeats(room with { Players = JsonSerializer.SerializeToElement(size) }, map, "at most");
+            RejectSeats(room with { GameMode = null }, map, "explicit gameMode");
+        }
         var ffa = MatchPlan.Create(cfg, bots, Directory.GetCurrentDirectory(), null).ResolveSeats(plot);
         var first = ffa.Rounds[0];
         Require(ffa.Rounds.Length == 2 && first.Bots is ["rush", "iron", "iron", "iron", "iron", "iron", "iron", "native-brutal"] &&

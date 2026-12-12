@@ -44,7 +44,44 @@ def check_output(output, mode, expected, digest, start):
     return result["stateHash"]
 
 
-def run(arena, host, game, cpp, module):
+def check_variants(work, arena, host, game, cpp, local):
+    # Optional local community maps, pinned by MapCatalog. Both have the same
+    # geometry but distinct sources and defaults.
+    hashes = set()
+    for alias, count, redeploy in [("plot", 2, True), ("plot-ore", 4, False)]:
+        output = work / alias
+        config = work / "config.json"
+        config.write_text(json.dumps(dict(
+            map=alias, rules="full", gameMode="yr:battle", unitCount=0,
+            scenarioSeed=498121141, maxFrames=64, intervalFrames=16, botMs=600, repeats=2,
+            bots=dict(Moon=dict(kind="wasm", path=local.name), Cpp=dict(kind="cpp", path=str(cpp))),
+            players=count, fill="Cpp", lineup=[dict(bot="Moon", side=0), dict(bot="Cpp", side=3)],
+            fixedAi=[dict(slot=3, side=4, team=1, difficulty="easy")])), encoding="utf-8")
+        result = subprocess.run([arena, "run", "--config", config, "--out", output, "--game", game,
+                                 "--vera-host", host, "--bot-wall-ms", "4000", "--trace", "own",
+                                 "--trace-bot", "Moon"], timeout=120, cwd=ROOT)
+        assert result.returncode == 2
+        manifest = json.loads((output / "manifest.json").read_bytes())
+        hashes.add(manifest["mapSha256"])
+        assert manifest["fixedAi"][0]["waypoint"] == 2
+        assert {s["bot"] for s in json.loads((output / "standings.json").read_bytes())} == {"Moon", "Cpp"}
+        rounds = list(map(json.loads, (output / "results.jsonl").read_bytes().splitlines()))
+        assert len(rounds) == 2 and rounds[0]["waypoints"]["p1"] != rounds[1]["waypoints"]["p1"]
+        for row in rounds:
+            assert row["status"] == "timeout" and row["ranked"] is False
+            assert row["waypoints"][f"p{count + 1}"] == 2
+            assert row["nativeAiProof"]["nonPassiveHouses"] == count + 1
+            assert row["nativeAiProof"]["difficulty"] == "easy"
+            with (output / row["traceFiles"][0]).open(encoding="utf-8") as stream:
+                next(stream)
+                opening = json.loads(next(stream))["observation"]["matchInfo"]
+            assert opening["competitorSeats"] == count
+            assert opening["currentOptions"]["mcvRedeploy"] is redeploy
+            yield output / f"replays/round-{row['id']}.json", row["stateHash"], 64
+    assert len(hashes) == 2
+
+
+def run(arena, host, game, cpp, module, variants):
     data = module.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     print("opening", digest, flush=True)
@@ -53,7 +90,10 @@ def run(arena, host, game, cpp, module):
         local = work / "opening.wasm"
         local.write_bytes(data)
         replays = []
-        for mode, expected in [("battle", "E1"), ("duel", "ADOG"), ("navalwar", "GGI")]:
+        if variants:
+            replays.extend(check_variants(work, arena, host, game, cpp, local))
+        modes = [] if variants else [("battle", "E1"), ("duel", "ADOG"), ("navalwar", "GGI")]
+        for mode, expected in modes:
             for start in [0, 1]:
                 output = work / f"{mode}-{start}"
                 config = work / "config.json"
@@ -69,14 +109,14 @@ def run(arena, host, game, cpp, module):
                 # The CLI returns 2 for the intentional frame cap.
                 assert run_result.returncode == 2
                 state = check_output(output, mode, expected, digest, start)
-                replays.append((output / "replays/round-1.json", state))
+                replays.append((output / "replays/round-1.json", state, FRAMES))
                 print(mode, start, expected, state, flush=True)
         local.unlink()
-        for replay, state in replays:
+        for replay, state, frames in replays:
             assert not list(work.rglob("*.wasm"))
             report = subprocess.check_output([host, "verify", "--replay", replay, "--ra2-dir", game],
                                              cwd=work, timeout=120, text=True)
-            assert f"verified hashes={FRAMES} final_tick={FRAMES} hash={state}" in report, report
+            assert f"verified hashes={frames} final_tick={frames} hash={state}" in report, report
             print(report.strip(), flush=True)
 
 
@@ -84,4 +124,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for arg in ("arena", "host", "game", "cpp", "module"):
         parser.add_argument("--" + arg, required=True, type=Path)
-    run(**{k: v.resolve() for k, v in vars(parser.parse_args()).items()})
+    parser.add_argument("--variants", action="store_true", help="run the fixed AI suite on local plot and plot-ore maps")
+    args = vars(parser.parse_args())
+    variants = args.pop("variants")
+    run(variants=variants, **{k: v.resolve() for k, v in args.items()})

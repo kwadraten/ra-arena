@@ -48,6 +48,9 @@ internal sealed record ArenaConfig
     /// Multi-seat match: one entry per seat. A bot may appear more than once;
     /// "native-brutal" seats the engine's built-in Hard AI.
     public LineupSeat[]? Lineup { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public FixedAiSeat[]? FixedAi { get; init; }
+    internal int FixedCount => FixedAi?.Length ?? 0;
     /// Seat count: 2..8, or "max" for every start the map allows. Missing seats use fill.
     public JsonElement? Players { get; init; }
     public string? Fill { get; init; }
@@ -59,6 +62,20 @@ internal sealed record ArenaConfig
     public bool Skirmish => NativeAiSide is not null;
     [System.Text.Json.Serialization.JsonIgnore]
     public bool Multi => Lineup is not null || Players is not null;
+}
+
+/// Catalog slots are one-based. The translated engine waypoint is never rotated.
+internal sealed record FixedAiSeat(
+    [property: System.Text.Json.Serialization.JsonRequired] int Slot,
+    [property: System.Text.Json.Serialization.JsonRequired] int Side,
+    int? Team = null, string Difficulty = "hard")
+{
+    internal LineupSeat Resolve()
+    {
+        if (Slot is < 1 or > 8 || string.IsNullOrWhiteSpace(Difficulty))
+            throw new ArgumentException("fixedAi requires slot 1..8 and a native difficulty");
+        return new(Round.NativeBotForDifficulty(Difficulty), Side, Team, Slot - 1);
+    }
 }
 
 internal sealed record LineupSeat(string Bot, int? Side = null, int? Team = null, int? Waypoint = null);
@@ -119,6 +136,8 @@ internal sealed record Round(int Id, int Seed, int GameId, string[] Bots, RoundS
     /// Seats driven by an external bot; the rest are native AI.
     public int BotSeats(ArenaConfig cfg) => Seats is { } seats ? seats.Count(s => !s.Native) : cfg.Skirmish ? 1 : 2;
 
+    public int CompetitorSeats(ArenaConfig cfg) => Bots.Length - cfg.FixedCount;
+
     public int NativeSeats(ArenaConfig cfg) => Bots.Length - BotSeats(cfg);
 
     public string? ExpectedNativeDifficulty(ArenaConfig cfg)
@@ -150,14 +169,17 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         if (!Settings.Multi) return this;
         var cfg = Settings;
         var lineup = (cfg.Lineup ?? []).ToList();
+        int capacity = map.Max - cfg.FixedCount;
+        if (capacity < 2 && cfg.FixedCount > 0)
+            throw new ArgumentException("Map lacks two competitor starts after reserving fixedAi");
         int players;
         if (cfg.Players is not { } wanted) players = lineup.Count;
-        else if (wanted.ValueKind == JsonValueKind.String && wanted.GetString() == "max") players = map.Max;
+        else if (wanted.ValueKind == JsonValueKind.String && wanted.GetString() == "max") players = capacity;
         else if (wanted.ValueKind == JsonValueKind.Number && wanted.TryGetInt32(out int count)) players = count;
         else throw new ArgumentException("players must be 2..8 or \"max\"");
-        if (players is < 2 or > MaxSeats) throw new ArgumentException($"players must be 2..{MaxSeats} (map allows {map.Max})");
-        if (players > map.Max)
-            throw new ArgumentException($"This map allows at most {map.Max} seats; requested {players}");
+        if (players is < 2 or > MaxSeats) throw new ArgumentException($"players must be 2..{MaxSeats} (map allows {capacity})");
+        if (players > capacity)
+            throw new ArgumentException($"This map allows at most {capacity} seats; requested {players}");
         if (lineup.Count > players) throw new ArgumentException($"lineup lists {lineup.Count} seats but players is {players}");
         if (lineup.Count < players)
         {
@@ -166,13 +188,15 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
             if (!Round.IsNativeBot(fill) && !Bots.ContainsKey(fill)) throw new ArgumentException("fill must name a configured bot or native-{easy,medium,normal,brutal}");
             while (lineup.Count < players) lineup.Add(new(fill));
         }
+        // Keep these last, even if competitors include ordinary native seats.
+        foreach (var ai in cfg.FixedAi ?? []) lineup.Add(ai.Resolve());
         // Stable: native seats are numbered after every bot seat.
         lineup = [.. lineup.Where(s => !Round.IsNativeBot(s.Bot)), .. lineup.Where(s => Round.IsNativeBot(s.Bot))];
         if (Round.IsNativeBot(lineup[0].Bot)) throw new ArgumentException("lineup needs at least one bot seat");
         if (lineup.Any(s => Round.IsNativeBot(s.Bot)) && !cfg.FullGame)
             throw new ArgumentException("native AI seats require rules: full");
         if (cfg.Teams is { } teamCount && teamCount is < 2 or > 4) throw new ArgumentException("teams must be 2..4");
-        int?[] teams = lineup.Select((s, i) => s.Team ?? (cfg.Teams is { } t ? i % t : (int?)null)).ToArray();
+        int?[] teams = lineup.Select((s, i) => s.Team ?? (i < players && cfg.Teams is { } t ? i % t : (int?)null)).ToArray();
         if (teams.Any(t => t is < 0 or > 3)) throw new ArgumentException("lineup team must be 0..3");
         if (teams[0] is { } only && teams.All(t => t == only)) throw new ArgumentException("every seat is on the same team");
         foreach (var seat in lineup)
@@ -255,6 +279,9 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
                                     string basePath, string? onlyRound, bool allowExe, bool allowUnsandboxedCpp,
                                     bool scheduleOnly)
     {
+        if (cfg.FixedAi is { } fixedAi && (!cfg.Multi || !cfg.FullGame || cfg.GameMode is null ||
+            fixedAi.Length is < 1 or > MaxSeats - 2 || fixedAi.Any(ai => ai is null)))
+            throw new ArgumentException("fixedAi requires 1..6 entries, full rules, explicit gameMode and lineup or players");
         if (cfg.Multi && cfg.Skirmish)
             throw new ArgumentException("Use native-brutal lineup seats instead of nativeAiSide in a multi-seat match");
         if (cfg.Multi ? bots.Count is < 1 or > 32 : cfg.Skirmish ? bots.Count != 1 : bots.Count is < 2 or > 32)

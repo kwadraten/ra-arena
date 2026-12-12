@@ -237,7 +237,7 @@ internal static class Tournament
         string manifestPath = Path.Combine(output, "manifest.json");
         UpdateManifest(first: true);
         var scores = scripts.Keys.ToDictionary(name => name, name => new Score { Bot = name });
-        foreach (string nativeBot in plan.Rounds.SelectMany(r => r.Bots).Where(Round.IsNativeBot).Distinct(StringComparer.Ordinal))
+        foreach (string nativeBot in plan.Rounds.SelectMany(r => r.Bots.Take(r.CompetitorSeats(plan.Settings))).Where(Round.IsNativeBot).Distinct(StringComparer.Ordinal))
             scores.TryAdd(nativeBot, new Score { Bot = nativeBot });
         if (plan.Settings.Skirmish)
             scores.TryAdd(Round.NativeBotForDifficulty(plan.Settings.NativeAiDifficulty),
@@ -251,7 +251,7 @@ internal static class Tournament
             RoundObservation observed = await RunRoundAsync(plan.Settings, limits, round, scripts, backend, timing, output, ct,
                 options.Trace, options.TraceBot);
             Outcome outcome = observed.Result;
-            for (int seat = 0; seat < round.Bots.Length; seat++)
+            for (int seat = 0; seat < round.CompetitorSeats(plan.Settings); seat++)
                 scores[round.Bots[seat]].Add(outcome, seat);
             string winner = outcome.WinningSeats.Length == 0 ? "-" :
                 string.Join("+", outcome.WinningSeats.Select(seat => round.Bots[SeatIndex(seat)]).Distinct());
