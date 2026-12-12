@@ -90,6 +90,10 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
     internal void ValidateCppRun(MatchPlan plan, bool allowExe, bool allowUnsandboxedCpp)
     {
         bool useCpp = plan.Bots.Values.Any(bot => bot.Cpp);
+        if (plan.Bots.Values.Any(bot => bot.Wasm) &&
+            (Engine != "vera" || !OperatingSystem.IsWindows() || allowUnsandboxedCpp || allowExe ||
+             plan.Settings.TrustedBots || !Timing.Ranked || Timing.Mode != "lockstep" || Mode != "headless"))
+            throw new ArgumentException("Experimental WASM requires Windows VERA headless lockstep with CPU limits and no trust bypass");
         if (useCpp && Engine != "vera") throw new ArgumentException("C++ bots require the VERA backend");
         if (allowUnsandboxedCpp && (!OperatingSystem.IsLinux() || !useCpp))
             throw new ArgumentException("--allow-unsandboxed-cpp is for trusted, unranked Linux C++ development only");

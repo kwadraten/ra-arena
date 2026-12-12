@@ -10,6 +10,10 @@ internal sealed record BotSpec(string Kind, string Path, string[]? Args = null,
 {
     public bool Redact => Hidden || Kind == "exe";
     public bool Cpp => Kind == "cpp";
+    [JsonIgnore] public bool Wasm => Kind == "wasm";
+    [JsonIgnore] public bool UsesSandbox => Cpp || Wasm;
+    [JsonIgnore] public bool ChargeBetweenRequests => Cpp || Wasm;
+    [JsonIgnore] public bool CanNegotiateBinary => Cpp;
     [JsonIgnore] public bool AllowUnsandboxedCpp { get; init; }
 
     public static BotSpec Parse(JsonElement value)
@@ -26,11 +30,11 @@ internal sealed record BotSpec(string Kind, string Path, string[]? Args = null,
 
     internal void Validate()
     {
-        if (Kind is not ("exe" or "cpp") || string.IsNullOrWhiteSpace(Path) ||
+        if (Kind is not ("exe" or "cpp" or "wasm") || string.IsNullOrWhiteSpace(Path) ||
             Args is not null && (Kind != "exe" || Args.Length > 64 || Args.Any(a => a is null || a.Length > 2048 || a.Contains('\0'))) ||
             Sha256 is not null && (Sha256.Length != 64 || !Sha256.All(char.IsAsciiHexDigit)) ||
             !BotMetadata.ValidVersion(Version))
-            throw new ArgumentException("Invalid bot configuration (expected kind 'cpp' or 'exe')");
+            throw new ArgumentException("Invalid bot configuration (expected kind 'cpp', 'wasm' or 'exe')");
     }
 
     internal static BotSpec FromArgument(string source)
@@ -61,6 +65,10 @@ internal sealed class PreparedBot(BotSpec spec)
     public TimeSpan LoadTime { get; private set; }
     public CppBotArtifact? CppArtifact { get; private set; }
 
+    public WasmSnapshot? Wasm { get; private set; }
+    public string Executable => Wasm?.Worker ?? CppArtifact?.Executable ?? Spec.Path;
+    public string ExecutableHash => Wasm?.WorkerHash ?? CppArtifact!.Build.BinarySha256;
+
     public static readonly TimeSpan StartupLimit = TimeSpan.FromSeconds(10);
 
     public static async Task<PreparedBot> LoadAsync(BotSpec spec, CancellationToken ct)
@@ -90,7 +98,13 @@ internal sealed class PreparedBot(BotSpec spec)
     {
         spec.Validate();
         var bot = new PreparedBot(spec);
-        if (spec.Cpp)
+        if (spec.Wasm)
+        {
+            bot.Wasm = WasmSnapshot.Load(spec);
+            bot.Sha256 = bot.Wasm.ModuleHash;
+            bot.Version ??= "1";
+        }
+        else if (spec.Cpp)
         {
             var artifact = CppBotArtifact.Load(spec.Path, spec.Sha256);
             bot.CppArtifact = artifact;

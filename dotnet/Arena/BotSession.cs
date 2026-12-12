@@ -29,7 +29,7 @@ internal sealed class BotSession : IDisposable
     private readonly Stream _outputStream;
     private readonly Stream _errorStream;
     private readonly BotPipe _output;
-    private TimeSpan? _lastCppCpu;
+    private TimeSpan? _lastProcessCpu;
     private readonly BotSpec _spec;
     private readonly IDisposable? _limit;
     private Task<string[]>? _pending;
@@ -63,9 +63,9 @@ internal sealed class BotSession : IDisposable
         if (bot.LoadFault is { } fault) throw fault;
         var spec = bot.Spec;
         var startup = Stopwatch.StartNew();
-        string path = spec.Cpp ? bot.CppArtifact!.Executable : spec.Path;
-        if (spec.Cpp && !OperatingSystem.IsWindows() && (!OperatingSystem.IsLinux() || !spec.AllowUnsandboxedCpp))
-            throw new InvalidOperationException("This platform has no ranked C++ runner");
+        string path = bot.Executable;
+        if (spec.UsesSandbox && !OperatingSystem.IsWindows() && (spec.Wasm || !OperatingSystem.IsLinux() || !spec.AllowUnsandboxedCpp))
+            throw new InvalidOperationException("This platform has no compatible sandbox");
         var info = new ProcessStartInfo(path)
         {
             UseShellExecute = false,
@@ -76,7 +76,7 @@ internal sealed class BotSession : IDisposable
             StandardInputEncoding = new UTF8Encoding(false),
             StandardOutputEncoding = new UTF8Encoding(false, true),
         };
-        if (!spec.Cpp)
+        if (!spec.UsesSandbox)
         {
             foreach (string arg in spec.Args ?? []) info.ArgumentList.Add(arg);
             info.Environment["DOTNET_GCHeapHardLimit"] = ((long)memoryMb * 1024 * 1024 / 2).ToString("x");
@@ -86,13 +86,13 @@ internal sealed class BotSession : IDisposable
         BotSession? session = null;
         try
         {
-            if (spec.Cpp && OperatingSystem.IsWindows())
+            if (spec.UsesSandbox && OperatingSystem.IsWindows())
             {
-                var sandbox = WindowsCppSandbox.Start(path, memoryMb, bot.CppArtifact!.Build.BinarySha256);
+                var sandbox = WindowsCppSandbox.Start(path, memoryMb, bot.ExecutableHash, bot.Wasm);
                 limit = sandbox;
                 process = sandbox.Process;
                 session = new(process, limit, spec, sandbox.Input, sandbox.Output, sandbox.Error)
-                    { WorkerKind = "cpp-appcontainer" };
+                    { WorkerKind = spec.Wasm ? "wasmtime-appcontainer" : "cpp-appcontainer" };
             }
             else
             {
@@ -107,13 +107,13 @@ internal sealed class BotSession : IDisposable
             _ = DiscardStderrAsync(session._errorStream);
             var msg = await session.ExchangeAsync(BotProtocol.Utf8.GetBytes(BotProtocol.Boot),
                 PreparedBot.StartupLimit - bot.LoadTime - startup.Elapsed, ct, maxReplyBytes: BotProtocol.ReadyBytes);
-            if (!msg.ValidReady(spec.Cpp))
+            if (!msg.ValidReady(spec.CanNegotiateBinary))
                 throw BotFault.Create("protocol_error");
             if (Environment.GetEnvironmentVariable("RA_ARENA_NO_BINARY_GRID") != "1")
                 session._observationFormat = msg.ObservationFormat;
             session.StartupMs = startup.Elapsed.TotalMilliseconds;
-            if (spec.Cpp)
-                session._lastCppCpu = session.CpuTime();
+            if (spec.ChargeBetweenRequests)
+                session._lastProcessCpu = session.CpuTime();
             else
             {
                 bot.DisplayName = msg.Name;
@@ -129,8 +129,8 @@ internal sealed class BotSession : IDisposable
             {
                 limit?.Dispose();
                 if (process is not null) { Stop(process); process.Dispose(); }
-                if (spec.Cpp && OperatingSystem.IsWindows() && e is not OperationCanceledException)
-                    throw new InvalidOperationException($"C++ AppContainer launch failed: {e.Message}", e);
+                if (spec.UsesSandbox && OperatingSystem.IsWindows() && e is not OperationCanceledException)
+                    throw new InvalidOperationException($"AppContainer launch failed: {e.Message}", e);
             }
             if (e is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 throw BotFault.Create("crashed");
@@ -282,7 +282,7 @@ internal sealed class BotSession : IDisposable
         ulong? cycles = trace is null ? null : TryCpuCycles();
         try
         {
-            if (_budget is not null) before = _spec.Cpp ? _lastCppCpu ?? CpuTime() : CpuTime();
+            if (_budget is not null) before = _spec.ChargeBetweenRequests ? _lastProcessCpu ?? CpuTime() : CpuTime();
             else if (trace is not null) before = TryCpuTime();
             return await MeasuredDecisionAsync(decide, timing.HardWallMs, softWallMs, ct, before, trace, clock, realtime);
         }
@@ -348,7 +348,7 @@ internal sealed class BotSession : IDisposable
                 _budget = active.Charge(used ?? throw BotFault.Create("crashed"));
                 // Native code can keep working between requests. Charge that time at
                 // the next decision instead of taking a fresh baseline after it ran.
-                if (_spec.Cpp) _lastCppCpu = start!.Value + used.Value;
+                if (_spec.ChargeBetweenRequests) _lastProcessCpu = start!.Value + used.Value;
             }
             return actions;
         }
@@ -480,7 +480,7 @@ internal sealed class BotSession : IDisposable
         if (_pending is { } pending)
             _ = pending.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted |
                 TaskContinuationOptions.ExecuteSynchronously);
-        if (_spec.Cpp && OperatingSystem.IsWindows())
+        if (_spec.UsesSandbox && OperatingSystem.IsWindows())
         {
             _limit!.Dispose(); // the AppContainer launcher owns both the process and all three pipes
             return;

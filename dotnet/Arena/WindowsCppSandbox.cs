@@ -70,7 +70,7 @@ internal sealed class WindowsCppSandbox : IDisposable
     /// scrubbed environment, suspended -> job (1 active process, commit limit,
     /// kill-on-close) -> resume. Throws on any failure after full cleanup.
     /// </summary>
-    public static WindowsCppSandbox Start(string executable, int memoryMb, string expectedSha256)
+    public static WindowsCppSandbox Start(string executable, int memoryMb, string expectedSha256, WasmSnapshot? wasm = null)
     {
         if (!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("the C++ sandbox requires Windows");
@@ -117,6 +117,17 @@ internal sealed class WindowsCppSandbox : IDisposable
                 string actual = Convert.ToHexString(SHA256.HashData(image));
                 if (!string.Equals(actual, expectedSha256, StringComparison.OrdinalIgnoreCase))
                     throw new InvalidDataException("Sandbox snapshot SHA-256 mismatch");
+            }
+
+            if (wasm is not null)
+            {
+                string module = Path.Combine(seat, "bot.wasm");
+                using (var file = new FileStream(module, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+                    file.Write(wasm.Bytes);
+                new FileInfo(module).SetAccessControl(SandboxAcls.FileAcl(seatSid));
+                using var handle = File.OpenRead(module);
+                if (!Convert.ToHexString(SHA256.HashData(handle)).Equals(wasm.ModuleHash, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidDataException("Sandbox module SHA-256 mismatch");
             }
 
             // Separate pipes for stdout (protocol) and stderr (private output).
@@ -625,7 +636,7 @@ internal static class SandboxAcls
  *    is fatal and cleaned up — there is no unsandboxed fallback.
  *  - Child-process restriction and ACTIVE_PROCESS_LIMIT=1 mean the bot binary
  *    must be fully self-contained in one process; no helpers, no cmd.
- *  - The snapshot contains exactly one file (bot.exe). Payloads needing
+ *  - The snapshot contains bot.exe and, for WASM only, bot.wasm. Payloads needing
  *    bundled DLLs/data require extending the snapshot copy + ACL step.
  *  - Process.GetProcessById must reopen the AppContainer child for
  *    TotalProcessorTime; if a hardened host denies it, startup fails rather

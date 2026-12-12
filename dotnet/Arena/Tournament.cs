@@ -188,7 +188,7 @@ internal static class Tournament
         var timing = options.Timing;
         string timingMode = backend.EffectiveTiming(timing.Mode);
         bool hasCpp = plan.Bots.Values.Any(bot => bot.Cpp);
-        bool ranked = timing.Ranked && (!hasCpp || options.RankedCpp);
+        bool ranked = timing.Ranked && (!hasCpp || options.RankedCpp) && !plan.Bots.Values.Any(b => b.Wasm);
         var limits = backend.Limits(plan.Settings);
         var manifest = new Dictionary<string, object?>
         {
@@ -210,8 +210,8 @@ internal static class Tournament
         Directory.CreateDirectory(output);
         var scripts = await PrepareBotsAsync(plan, ct);
         foreach (var (botName, bot) in scripts)
-            if (bot.Spec.Cpp && bot.LoadFault is { } fault)
-                throw new InvalidDataException($"Could not validate the staged C++ artifact for {botName}: {fault.Category}");
+            if (bot.Spec.UsesSandbox && bot.LoadFault is { } fault)
+                throw new InvalidDataException($"Could not validate the staged {bot.Spec.Kind} artifact for {botName}: {fault.Category}");
         if (options.RankedCpp && (scripts.Values.Select(bot => bot.CppArtifact!.Build.Toolchain)
                 .Distinct(StringComparer.Ordinal).ToArray() is not [var toolchain] ||
                 !toolchain.StartsWith("msvc-", StringComparison.Ordinal)))
@@ -322,6 +322,12 @@ internal static class Tournament
                 var item = new Dictionary<string, string> { ["name"] = bot.DisplayName ?? p.Key, ["kind"] = bot.Spec.Kind };
                 if (bot.Version is { } version) item["version"] = version;
                 if (bot.Sha256 is { } sha256) item["sha256"] = sha256;
+                if (bot.Wasm is { } wasm)
+                {
+                    item["workerSha256"] = wasm.WorkerHash;
+                    item["workerKind"] = "wasmtime-appcontainer";
+                    item["abi"] = "vera:sim@1.0";
+                }
                 if (bot.CppArtifact is { } artifact)
                 {
                     item["sourceSha256"] = artifact.Build.SourceSha256;
