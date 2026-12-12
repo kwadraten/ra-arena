@@ -85,12 +85,28 @@ impl Published {
             } else {
                 None
             };
+            // Static type flags, never current order authorization or a list
+            // of houses that can build this product.
+            let mut capabilities = Vec::new();
+            for (enabled, name) in [
+                (obj.naval, "naval"),
+                (obj.harvester, "harvester"),
+                (obj.deploys_into.is_some(), "deploys_into"),
+                (obj.passengers > 0, "transport"),
+                (obj.can_be_occupied, "occupiable"),
+                (obj.cloakable, "cloakable"),
+            ] {
+                if enabled {
+                    capabilities.push(name);
+                }
+            }
+            let lane = crate::actions::lane_name(production::category_for_object(obj));
             rows.push(json!({
                 "code":code, "access":if (0..=limit).contains(&obj.tech_level) { "allowed" } else { "banned" },
                 "techLevel":obj.tech_level, "startingUnit":obj.allowed_to_start_in_multiplayer, "price":obj.cost,
                 "buildFrames":production::type_build_time(obj, checks.rules, checks.sim.production().live_rules()),
                 "power":obj.power, "buildLimit":obj.build_limit,
-                "prerequisites":prerequisites
+                "prerequisites":prerequisites, "factories":[lane], "capabilities":capabilities
             }));
         }
         if !rows.is_empty() || self.prerequisites != Some(mask) {

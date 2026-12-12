@@ -15,11 +15,16 @@ pub fn play() -> Unit {
     guard @sdk.initial_mcv_redeploy() == Some(false) && @sdk.current_mcv_redeploy() == Some(@sdk.frame() > 0) else { return }
     guard @sdk.effective_frame() == Some(@sdk.frame()) else { return }
     if @sdk.has_public_string(b"ra-arena/match-info-v1/objectives/unknown") {
+      guard @sdk.rule_build_frames(b"MTNK") is None && @sdk.rule_factories_count(b"MTNK") is None else { return }
       guard @sdk.mode_original_row() is None else { return }
       guard @sdk.prerequisites_met(b"MTNK") is None else { return }
       guard @sdk.covers_base_price(house, b"MTNK") is None else { return }
     } else {
       guard @sdk.mode_original_row() is Some(_) && @sdk.rules_state_is(b"partial") else { return }
+      guard @sdk.rule_build_frames(b"MTNK") == Some(420) && @sdk.rule_build_limit(b"MTNK") == Some(-2) else { return }
+      guard @sdk.rule_factories_count(b"MTNK") == Some(1) && @sdk.same_bytes(@sdk.rule_factories_at(b"MTNK", 0), b"vehicle") else { return }
+      guard @sdk.same_bytes(@sdk.rule_prerequisites_at(b"MTNK", 0), b"POWER") && @sdk.rule_prerequisites_at(b"MTNK", 1) is None else { return }
+      guard @sdk.rule_capabilities_count(b"MTNK") == Some(0) else { return }
       let battle = @sdk.has_public_string(b"ra-arena/match-info-v1/yr/battle")
       guard @sdk.covers_base_price(house, b"MTNK") == Some(!battle) else { return }
       guard @sdk.prerequisites_met(b"MTNK") == Some(false) else { return }

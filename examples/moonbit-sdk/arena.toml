@@ -91,6 +91,16 @@ access_scope = "base_tech_vs_room_limit"
 objective_deadline_string = 4096
 prerequisites_scope = "stock_types_own_buildings"
 
+[type_strings]
+base = 1000000
+stride = 128
+buildFrames = 0
+buildLimit = 1
+techLevel = 2
+prerequisites = 3
+factories = 68
+capabilities = 77
+
 [room_strings]
 competitorSeats = 4200
 revision = 4201

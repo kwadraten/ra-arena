@@ -184,6 +184,12 @@ impl Seat {
                 }
             }
             for rule in &info.type_rules {
+                anyhow::ensure!(
+                    rule.prerequisites.as_ref().is_none_or(|v| v.len() <= 64)
+                        && rule.factories.as_ref().is_none_or(|v| v.len() <= 8)
+                        && rule.capabilities.as_ref().is_none_or(|v| v.len() <= 50),
+                    "type rule list overflow"
+                );
                 // String IDs 1 and 2 describe the mode. Keep new IDs stable
                 // when later updates append more types.
                 for field in [
@@ -223,6 +229,33 @@ impl Seat {
             )),
             _ => None,
         }
+    }
+
+    fn rule_string(&self, id: i32) -> Option<String> {
+        if id < RULE_BASE {
+            return None;
+        }
+        let offset = (id - RULE_BASE) % RULE_STRIDE;
+        let handle = (id - RULE_BASE) / RULE_STRIDE;
+        let rule = self.rules.get(&(REF_TYPE + i64::from(handle)))?;
+        let item = |base: i32, values: &Option<Vec<String>>| {
+            let list = values.as_ref()?;
+            if offset == base {
+                Some(list.len().to_string())
+            } else {
+                list.get((offset - base - 1) as usize).cloned()
+            }
+        };
+        let value = match offset {
+            RULE_BUILD_FRAMES => rule.build_frames?.to_string(),
+            RULE_BUILD_LIMIT => rule.build_limit?.to_string(),
+            RULE_TECH_LEVEL => rule.tech_level?.to_string(),
+            n if n >= RULE_CAPABILITIES => item(RULE_CAPABILITIES, &rule.capabilities)?,
+            n if n >= RULE_FACTORIES => item(RULE_FACTORIES, &rule.factories)?,
+            n if n >= RULE_PREREQUISITES => item(RULE_PREREQUISITES, &rule.prerequisites)?,
+            _ => return None,
+        };
+        Some(format!("ra-arena/type-v1/{}/{value}", rule.code))
     }
 
     fn read(&self, r: i64, p: i32) -> (i64, Status) {
@@ -518,6 +551,7 @@ impl SimHost for Seat {
                 .find_map(|(k, r)| (*r as i32 == id).then(|| k.clone())),
             NAME_STRING => self
                 .mode_string(id)
+                .or_else(|| self.rule_string(id))
                 .or_else(|| self.metadata_strings.get(&id).cloned())
                 .or_else(|| {
                     self.public_strings

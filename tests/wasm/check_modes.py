@@ -51,6 +51,8 @@ def check_output(output, mode, expected, digest, start):
             if row["frame"] == 0:
                 assert not prerequisites
                 assert known["MTNK"]["access"] == ("banned" if mode == "navalwar" else "allowed")
+                assert known["MTNK"]["factories"] == ["vehicle"] and known["E1"]["factories"] == ["infantry"]
+                assert known["DEST"]["factories"] == ["naval"] and "naval" in known["DEST"]["capabilities"]
                 if mode == "meatgrind":
                     assert known["ORCA"]["access"] == "banned"
                 assert known["ADOG"]["startingUnit"] == (mode == "duel")

@@ -66,6 +66,14 @@ pub const STATUS_UNSUPPORTED: i32 = 4;
 pub const SCOPE_OBJECTS: i32 = 0;
 pub const SCOPE_HOUSES: i32 = 1;
 pub const SCOPE_CELLS: i32 = 2;
+pub const RULE_BASE: i32 = 1000000;
+pub const RULE_STRIDE: i32 = 128;
+pub const RULE_BUILD_FRAMES: i32 = 0;
+pub const RULE_BUILD_LIMIT: i32 = 1;
+pub const RULE_TECH_LEVEL: i32 = 2;
+pub const RULE_PREREQUISITES: i32 = 3;
+pub const RULE_FACTORIES: i32 = 68;
+pub const RULE_CAPABILITIES: i32 = 77;
 pub fn room_strings(info: &crate::model::MatchInfo, out: &mut std::collections::BTreeMap<i32, String>) {
     out.insert(4200, format!("ra-arena/match-info-v1/competitorSeats/{}", info.competitor_seats));
     out.insert(4201, format!("ra-arena/match-info-v1/revision/{}", info.revision));

@@ -474,6 +474,16 @@
       "currentOptions.buildOffAlly": 4238,
       "currentOptions.shroud": 4239,
       "currentOptions.fogOfWar": 4240
+    },
+    "type_strings": {
+      "base": 1000000,
+      "stride": 128,
+      "buildFrames": 0,
+      "buildLimit": 1,
+      "techLevel": 2,
+      "prerequisites": 3,
+      "factories": 68,
+      "capabilities": 77
     }
   }
 }

@@ -208,13 +208,17 @@ fn room_number(slot : Int, prefix : Bytes) -> Int? {
   for i in 0..<prefix.length() {
     if text[i] != prefix[i] { return None }
   }
-  let mut value = 0
-  for i in prefix.length()..<n {
+  let negative = text[prefix.length()] == b'-'
+  let start = prefix.length() + (if negative { 1 } else { 0 })
+  guard start < n else { return None }
+  let mut value = 0L
+  for i in start..<n {
     let digit = text[i].to_int() - 48
-    guard digit >= 0 && digit <= 9 && value <= (2147483647 - digit) / 10 else { return None }
-    value = value * 10 + digit
+    guard digit >= 0 && digit <= 9 else { return None }
+    value = value * 10L + digit.to_int64()
+    guard value <= 2147483648L else { return None }
   }
-  Some(value)
+  if negative { Some((-value).to_int()) } else if value < 2147483648L { Some(value.to_int()) } else { None }
 }
 
 /// A stage has at most eight leaves. Indices are zero-based within the active group.
@@ -303,4 +307,37 @@ pub fn survey_water(x : Int, y : Int, width : Int, height : Int,
     Some(false)
   }
   Some({ sampled, water, connected })
+}
+
+fn rule_slot(code : Bytes, offset : Int) -> Int? {
+  guard technology(code) is Some(product) else { return None }
+  let handle = product - REF_TYPE
+  guard handle > 0L && handle < ((2147483647 - RULE_BASE) / RULE_STRIDE).to_int64() else { return None }
+  Some(RULE_BASE + handle.to_int() * RULE_STRIDE + offset)
+}
+
+fn rule_number(code : Bytes, offset : Int) -> Int? {
+  guard rule_slot(code, offset) is Some(slot) else { return None }
+  room_number(slot, b"ra-arena/type-v1/" + code + b"/")
+}
+
+fn rule_element(code : Bytes, offset : Int, index : Int) -> Bytes? {
+  guard index >= 0 && index < RULE_STRIDE && rule_number(code, offset) is Some(count) && index < count else { return None }
+  guard rule_slot(code, offset + 1 + index) is Some(slot) else { return None }
+  let prefix = b"ra-arena/type-v1/" + code + b"/"
+  let text = Bytes::make(256, b'\x00')
+  guard read_name(NAME_STRING, slot, text) is Some(n) && n > prefix.length() else { return None }
+  for i in 0..<prefix.length() {
+    if text[i] != prefix[i] { return None }
+  }
+  Some(Bytes::makei(n - prefix.length(), fn(i) { text[prefix.length() + i] }))
+}
+
+/// Compare optional ABI bytes without enabling SIMD.
+pub fn same_bytes(value : Bytes?, expected : Bytes) -> Bool {
+  guard value is Some(bytes) && bytes.length() == expected.length() else { return false }
+  for i in 0..<bytes.length() {
+    if bytes[i] != expected[i] { return false }
+  }
+  true
 }

@@ -41,3 +41,9 @@
 `survey_water(x, y, width, height, ax, ay, bx, by)` 只查询本席已探索的静态地形。在以 (x, y) 为左上角的矩形内，检查两个绝对坐标间能否通过上下左右相邻的水格连通。面积上限为 4096 格。超限、端点在矩形外或缺少地形接口时不返回调查结果。
 
 `sampled` 是已知格数，`water` 是已知水格数。`connected` 为真表示存在已确认的水路，为假表示即使把未知格当作水也无法在矩形内连通。其余情况返回未知。该结果不涉及动态障碍、矩形外路线或具体单位的通行能力。
+
+### 公开类型规则
+
+使用 `rule_build_frames(code)`、`rule_build_limit(code)` 和 `rule_tech_level(code)` 读取基础逻辑帧数、原始有符号建造上限和科技等级。对前置、生产类别和静态特性，分别使用 `rule_prerequisites_count`、`rule_factories_count`、`rule_capabilities_count` 查询条数，以对应的 `_at(code, index)` 从 0 开始读取。未知列表返回 `None`，已知空表返回 `Some(0)`。
+
+例如 `same_bytes(rule_factories_at(b"E1", 0), b"infantry")` 判断生产类别。此函数逐字节比较，避免部分编译器为字节串相等比较生成不受支持的 SIMD 指令。生产类别不代表已拥有生产设施，静态特性也不代表本步可下令。

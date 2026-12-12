@@ -117,6 +117,28 @@ def room_accessors(base, slots, rust, moon, extension):
     rust.append("}")
 
 
+def rule_accessors(base, slots, rust, moon):
+    model = tomllib.loads((base / "protocol/types.toml").read_text(encoding="utf-8"))
+    fields = {row["name"]: row["type"] for row in model["types"]["PublicTypeRule"]["fields"]}
+    if slots != dict(base=1000000, stride=128, buildFrames=0, buildLimit=1, techLevel=2,
+                     prerequisites=3, factories=68, capabilities=77):
+        raise ValueError("review type string ranges")
+    for name, slot in slots.items():
+        label = "RULE_" + caps(name)
+        rust.append(f"pub const {label}: i32 = {slot};")
+        moon.append(f"pub const {label} : Int = {slot}")
+        if name in ("base", "stride"):
+            continue
+        fn = caps(name).lower()
+        if fields[name] == "i32":
+            moon.append(f'pub fn rule_{fn}(code : Bytes) -> Int? {{ rule_number(code, {label}) }}')
+        elif fields[name] == "string[]":
+            moon.append(f'pub fn rule_{fn}_count(code : Bytes) -> Int? {{ rule_number(code, {label}) }}')
+            moon.append(f'pub fn rule_{fn}_at(code : Bytes, index : Int) -> Bytes? {{ rule_element(code, {label}, index) }}')
+        else:
+            raise ValueError("unsupported type rule accessor")
+
+
 def outputs(base):
     table = collect(base)
     allowed = table["allowed"]
@@ -163,6 +185,8 @@ def outputs(base):
         moon.append(f'extern "wasm" fn raw_{name}({", ".join(params)}) -> Int = "{table["module"]}" "{name}"')
     public = {k: table[k] for k in ("limits", "offsets", "sizes", "refs", "names", "factories", "status", "categories")}
     public["match_info"] = extension
+    public["type_strings"] = allowed.get("type_strings", {})
+    rule_accessors(base, public["type_strings"], rust, moon)
     public["room_strings"] = allowed.get("room_strings", {})
     room_accessors(base, public["room_strings"], rust, moon, extension)
     public["profile"] = dict(language="moonbit", module=table["module"], callbacks=allowed["callbacks"],

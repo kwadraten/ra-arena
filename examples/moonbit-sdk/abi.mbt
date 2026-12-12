@@ -73,6 +73,23 @@ extern "wasm" fn raw_lookup(a0 : Int, a1 : Bytes, a2 : Int, a3 : FixedArray[Int6
 #unsafe_skip_stub_check
 #borrow(a2, a4)
 extern "wasm" fn raw_name_of(a0 : Int, a1 : Int, a2 : Bytes, a3 : Int, a4 : FixedArray[Int64]) -> Int = "vera:sim@1.0" "name_of"
+pub const RULE_BASE : Int = 1000000
+pub const RULE_STRIDE : Int = 128
+pub const RULE_BUILD_FRAMES : Int = 0
+pub fn rule_build_frames(code : Bytes) -> Int? { rule_number(code, RULE_BUILD_FRAMES) }
+pub const RULE_BUILD_LIMIT : Int = 1
+pub fn rule_build_limit(code : Bytes) -> Int? { rule_number(code, RULE_BUILD_LIMIT) }
+pub const RULE_TECH_LEVEL : Int = 2
+pub fn rule_tech_level(code : Bytes) -> Int? { rule_number(code, RULE_TECH_LEVEL) }
+pub const RULE_PREREQUISITES : Int = 3
+pub fn rule_prerequisites_count(code : Bytes) -> Int? { rule_number(code, RULE_PREREQUISITES) }
+pub fn rule_prerequisites_at(code : Bytes, index : Int) -> Bytes? { rule_element(code, RULE_PREREQUISITES, index) }
+pub const RULE_FACTORIES : Int = 68
+pub fn rule_factories_count(code : Bytes) -> Int? { rule_number(code, RULE_FACTORIES) }
+pub fn rule_factories_at(code : Bytes, index : Int) -> Bytes? { rule_element(code, RULE_FACTORIES, index) }
+pub const RULE_CAPABILITIES : Int = 77
+pub fn rule_capabilities_count(code : Bytes) -> Int? { rule_number(code, RULE_CAPABILITIES) }
+pub fn rule_capabilities_at(code : Bytes, index : Int) -> Bytes? { rule_element(code, RULE_CAPABILITIES, index) }
 pub fn competitor_seats() -> Int? { room_number(4200, b"ra-arena/match-info-v1/competitorSeats/") }
 pub fn revision() -> Int? { room_number(4201, b"ra-arena/match-info-v1/revision/") }
 pub fn effective_frame() -> Int? { room_number(4202, b"ra-arena/match-info-v1/effectiveFrame/") }

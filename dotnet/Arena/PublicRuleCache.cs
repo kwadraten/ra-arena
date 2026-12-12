@@ -37,7 +37,10 @@ internal sealed class PublicRuleCache
         if (rows.Any(row => row is null || row.TechLevel is not int tech || row.StartingUnit is null ||
                 row.Access != (tech >= 0 && tech <= opening.CurrentOptions.TechLevel ? "allowed" : "banned") ||
                 row.Price is null ||
-                row.BuildFrames is null || row.Prerequisites is { Length: > 64 }) ||
+                row.BuildFrames is null || row.Prerequisites is { Length: > 64 } ||
+                row.Factories is { } lanes && (lanes.Length != 1 || !BotProtocol.ProductionCategory(lanes[0])) ||
+                row.Capabilities is { } flags && (flags.Length > 6 || flags.Distinct().Count() != flags.Length ||
+                    flags.Any(f => f is not ("naval" or "harvester" or "deploys_into" or "transport" or "occupiable" or "cloakable")))) ||
             _known.Count + rows.Length > BotProtocol.MaxPublicTypes || !rows.Select(row => row.Code).SequenceEqual(expected))
             throw new InvalidDataException("Public rules do not match the declared stock list and this seat's production candidates");
         _frame = frame;

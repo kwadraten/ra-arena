@@ -28,6 +28,10 @@ int main() {
                 if (cache.covers_base_price(v, "MTNK") || cache.prerequisites_met("MTNK")) throw 6;
                 if (tank || dog || cache.info()["objectiveState"].string() != "unknown") throw 3;
             } else if (!tank || !dog ||
+                (*tank)["buildFrames"].integer() != 420 || (*tank)["buildLimit"].integer() != -2 ||
+                (*tank)["factories"].array().at(0).string() != "vehicle" ||
+                (*tank)["prerequisites"].array().at(0).string() != "POWER" ||
+                !(*tank)["capabilities"].array().empty() ||
                 cache.prerequisites_met("MTNK") != false ||
                 cache.covers_base_price(v, "MTNK") != (mode != "battle") ||
                 (*tank)["access"].string() != (mode == "navalwar" ? "banned" : "allowed") ||

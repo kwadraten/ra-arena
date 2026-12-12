@@ -37,3 +37,5 @@ clang++ -std=c++20 main.cpp -o bot.exe
 `survey_water(view, x, y, width, height, ax, ay, bx, by)` 只查询本席已探索的静态地形。在以 (x, y) 为左上角的矩形内，检查两个绝对坐标间能否通过上下左右相邻的水格连通。面积上限为 4096 格。超限、端点在矩形外或缺少地形接口时不返回调查结果。
 
 `sampled` 是已知格数，`water` 是已知水格数。`connected` 为真表示存在已确认的水路，为假表示即使把未知格当作水也无法在矩形内连通。其余情况返回未知。该结果不涉及动态障碍、矩形外路线或具体单位的通行能力。
+
+对已获知的类型，`MatchCache::type(code)` 返回当前缓存的规则行。`buildFrames` 为基础逻辑帧数，`buildLimit` 保留有符号上限，`techLevel` 为科技等级。`factories` 列出原版生产类别，`prerequisites` 仅在各项均可公开时提供，`capabilities` 是静态类型特性。数组缺省表示未知，空数组表示已知为空。实际生产和当前动作以本席本步观测为准。

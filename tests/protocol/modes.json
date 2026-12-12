@@ -107,7 +107,15 @@
           "techLevel": 2,
           "startingUnit": true,
           "price": 700,
-          "buildFrames": 420
+          "buildFrames": 420,
+          "buildLimit": -2,
+          "factories": [
+            "vehicle"
+          ],
+          "prerequisites": [
+            "POWER"
+          ],
+          "capabilities": []
         }
       ],
       "objectiveState": "none",
@@ -228,7 +236,15 @@
           "techLevel": 2,
           "startingUnit": false,
           "price": 700,
-          "buildFrames": 420
+          "buildFrames": 420,
+          "buildLimit": -2,
+          "factories": [
+            "vehicle"
+          ],
+          "prerequisites": [
+            "POWER"
+          ],
+          "capabilities": []
         }
       ],
       "objectiveState": "none",
@@ -349,7 +365,15 @@
           "techLevel": 11,
           "startingUnit": true,
           "price": 700,
-          "buildFrames": 420
+          "buildFrames": 420,
+          "buildLimit": -2,
+          "factories": [
+            "vehicle"
+          ],
+          "prerequisites": [
+            "POWER"
+          ],
+          "capabilities": []
         }
       ],
       "objectiveState": "none",
