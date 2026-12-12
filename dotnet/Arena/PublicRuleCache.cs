@@ -5,9 +5,23 @@ namespace RaArena;
 internal sealed class PublicRuleCache
 {
     private readonly HashSet<string> _known = new(StringComparer.Ordinal);
+    private readonly List<PublicTypeRule> _rows = [];
     private int _revision;
+    private int _sent;
+    private MatchInfo? _latest;
+
+    // A realtime session may still be handling a previous decision. Only
+    // advance its cursor when BotSession actually starts a new request.
+    internal MatchInfo? ForDelivery()
+    {
+        if (_latest is null || _sent == _revision) return null;
+        if (Update is not null && (Update.BaseRevision ?? 0) == _sent) return Update;
+        return _latest with { EffectiveFrame = _frame, BaseRevision = null, TypeRules = [.. _rows] };
+    }
+
+    internal void Dispatched() => _sent = _revision;
+
     private ulong? _prerequisites;
-    private Objective[] _objectives = [];
     private int _frame = -1;
     internal MatchInfo? Update { get; private set; }
 
@@ -29,9 +43,11 @@ internal sealed class PublicRuleCache
         _frame = frame;
         Update = null;
         ulong mask = prerequisites ?? _prerequisites!.Value;
-        if (rows.Length == 0 && mask == _prerequisites && _objectives.SequenceEqual(opening.Objectives)) return;
+        if (rows.Length == 0 && mask == _prerequisites && _latest is { } last &&
+            last.CurrentOptions == opening.CurrentOptions && last.Role == opening.Role &&
+            last.ObjectiveState == opening.ObjectiveState && last.Objectives.SequenceEqual(opening.Objectives)) return;
         _prerequisites = mask;
-        _objectives = opening.Objectives;
+        _rows.AddRange(rows);
         _known.UnionWith(expected);
         Update = opening with
         {
@@ -40,6 +56,7 @@ internal sealed class PublicRuleCache
             RulesState = "partial", TypeRules = rows,
             StockPrerequisitesMet = BotProtocol.StockTypes.Where((_, i) => (mask & (1UL << i)) != 0).ToArray(),
         };
+        _latest = Update;
         _revision++;
     }
 }

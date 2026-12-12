@@ -120,6 +120,20 @@ with tempfile.TemporaryDirectory() as tmp:
                                  check=True, timeout=15, cwd=kit)
             assert [json.loads(line)["actionIds"] for line in run.stdout.splitlines()[1:]] == [
                 [f"a{i}_0"] for i in range(len(seq))], run.stdout
+            if len(seq) == 2:
+                # The skipped decision's metadata is included in a full replacement.
+                restored = dict(unlocked, revision=3, effectiveFrame=32, typeRules=sample["matchInfo"]["typeRules"])
+                del restored["baseRevision"]
+                resumed = dict(seq[1], tick=2, frame=32, matchInfo=restored,
+                               actions=[dict(id="a2_0", kind="deploy", unit="u1")])
+                delta = dict(unlocked, revision=4, baseRevision=3, effectiveFrame=48)
+                after = dict(resumed, tick=3, frame=48, matchInfo=delta,
+                             actions=[dict(id="a3_0", kind="deploy", unit="u1")])
+                data = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in [sample, resumed, after])
+                result = subprocess.run([args.worker.resolve(), explorer], input=data, stdout=subprocess.PIPE,
+                                        check=True, timeout=15, cwd=kit)
+                assert [json.loads(line)["actionIds"] for line in result.stdout.splitlines()[1:]] == [
+                    ["a0_0"], ["a2_0"], ["a3_0"]], result.stdout
         print("Room options, base price and live prerequisites passed")
         stages = json.loads((kit / "defense.json").read_bytes())
         data = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in stages)

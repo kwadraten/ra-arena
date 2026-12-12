@@ -51,6 +51,9 @@ with tempfile.TemporaryDirectory() as tmp:
     ok = subprocess.run([exe], input=stream, capture_output=True, check=True, timeout=10)
     hello, *actions = map(json.loads, ok.stdout.splitlines())
     assert hello["capability"] == "match-info-v1" and len(actions) == 4
+    recovery = first + update(2, 3, ["PWR", "FACT"]) + update(3, 4, [])
+    resumed = subprocess.run([exe], input=recovery, capture_output=True, check=True, timeout=10)
+    assert [json.loads(line)["tick"] for line in resumed.stdout.splitlines()[1:]] == [0, 2, 3]
     for bad in [update(1, 3, [], 1), update(1, 2, [], 0), update(1, 2, ["PWR"], 1)]:
         failed = subprocess.run([exe], input=first+bad, capture_output=True, timeout=10)
         assert failed.returncode == 2 and json.loads(failed.stdout.splitlines()[-1])["category"] == "protocol_error"

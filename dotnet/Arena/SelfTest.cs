@@ -817,6 +817,8 @@ internal static class SelfTest
         }
         cache.Advance(info, 0, ["PWR"], stock, 0);
         Require(cache.Update is { Revision: 1, BaseRevision: null }, "public rule opening");
+        Require(cache.ForDelivery() == cache.Update, "deliver initial rules");
+        cache.Dispatched();
         cache.Advance(info, 16, ["PWR"], []);
         Require(cache.Update is null, "unchanged rules stay cached");
         foreach (var rows in new PublicTypeRule[][] { [], [rule], [rule with { Code = "PRIVATE" }] })
@@ -827,11 +829,26 @@ internal static class SelfTest
         }
         cache.Advance(info, 32, ["FACT"], [rule with { Code = "FACT" }], 0);
         Require(cache.Update is { Revision: 2, BaseRevision: 1, EffectiveFrame: 32 }, "seat-local rule delta");
+        Require(cache.ForDelivery() is { BaseRevision: 1 }, "delta for current client");
+        // Two skipped dispatches, then a quiet frame must still send a full snapshot.
         cache.Advance(info, 48, [], [], 1);
         Require(cache.Update is { Revision: 3, TypeRules.Length: 0, StockPrerequisitesMet: ["ADOG"] },
             "prerequisites change without new offers");
-        cache.Advance(info, 64, [], [], 0);
+        cache.Advance(info, 64, [], []);
+        Require(cache.Update is null && cache.ForDelivery() is { Revision: 3, EffectiveFrame: 64,
+            BaseRevision: null, StockPrerequisitesMet: ["ADOG"] } recovered &&
+            recovered.TypeRules.Select(r => r.Code).SequenceEqual(stock.Select(r => r.Code).Append("FACT")),
+            "recover a skipped type and prerequisite delta even on a quiet frame");
+        cache.Dispatched();
+        Require(cache.ForDelivery() is null, "do not repeat recovered snapshot");
+        cache.Advance(info, 80, [], [], 0);
+        Require(cache.ForDelivery() is { BaseRevision: 3 }, "resume incremental delivery");
         Require(cache.Update is { Revision: 4, StockPrerequisitesMet.Length: 0 }, "prerequisite lost");
+        var changed = info with { CurrentOptions = info.CurrentOptions with { McvRedeploy = !info.CurrentOptions.McvRedeploy } };
+        cache.Advance(changed, 96, [], []);
+        Require(cache.ForDelivery() is { Revision: 5, EffectiveFrame: 96, BaseRevision: null } current &&
+            current.InitialOptions == info.InitialOptions && current.CurrentOptions == changed.CurrentOptions,
+            "recover directly on a new option change without altering initial options");
         try { StockMode.Resolve("yr:duel").Opening(data, cfg, 2); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("Accepted wrong stock row with same mode class");

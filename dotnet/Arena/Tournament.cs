@@ -90,11 +90,11 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
             var contacts = visibleAliases ?? _visible[seat];
             long filterStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
             botView = view.Filter(tick, cfg.Rally, _aliases[seat], contacts, cfg.MaxOrdersPerStep);
-            if (_sessions[seat]!.WantsMatchInfo && _rules[seat].Update is { } update)
+            if (_sessions[seat]!.WantsMatchInfo && _rules[seat].ForDelivery() is { } update)
                 botView = botView with { MatchInfo = update };
             if (profile is not null) profile.FilterMs += PipelineProfile.Elapsed(filterStarted);
             string[] ids = await _sessions[seat]!.DecideAsync(botView, timing, deadline, ct,
-                trace?.Seat == seat ? Begin : null);
+                trace?.Seat == seat || botView.MatchInfo is not null ? Begin : null);
             if (step is { Completed: true, Late: false }) step.Describe(ids);
             Dictionary<string, int>? currentAliases = null;
             return (ids.Select(id =>
@@ -124,7 +124,9 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
 
         TraceStep? Begin()
         {
-            step = trace!.Begin(tick, view.Frame, view.SdkVersion);
+            if (botView?.MatchInfo is not null) _rules[seat].Dispatched();
+            if (trace?.Seat != seat) return null;
+            step = trace.Begin(tick, view.Frame, view.SdkVersion);
             if (step is not null)
             {
                 step.View = botView;

@@ -249,7 +249,7 @@ internal sealed class BotSession : IDisposable
     }
 
     public async Task<string[]> DecideAsync(BotView view, TimingSettings timing, TimeSpan? deadline, CancellationToken ct,
-        Func<TraceStep?>? beginTrace = null)
+        Func<TraceStep?>? onDispatch = null)
     {
         if (_pending is { } late)
         {
@@ -257,7 +257,7 @@ internal sealed class BotSession : IDisposable
             await DrainAsync(ct);
         }
         if (_unavailable) return [];
-        TraceStep? trace = beginTrace?.Invoke();
+        TraceStep? trace = onDispatch?.Invoke();
         var clock = Stopwatch.StartNew();
         var decision = MeasureAsync((wall, token) => DecideOrdersAsync(view, wall, token, trace, accountTimeout: true),
             timing, ct, trace, realtime: deadline is not null);
