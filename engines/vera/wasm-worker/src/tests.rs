@@ -47,6 +47,40 @@ fn query() -> Query {
 }
 
 #[test]
+fn inspection_reports_ignored_exports_without_executing_them() {
+    let bytes = wat::parse_str(r#"(module
+        (memory (export "memory") 1)
+        (func (export "on_frame") unreachable)
+        (func (export "extra") unreachable))"#).unwrap();
+    let report = super::inspection(&bytes).unwrap();
+    assert_eq!(report["callbacks"], serde_json::json!(["on_frame"]));
+    assert_eq!(report["ignoredFunctionExports"], serde_json::json!(["extra"]));
+}
+
+#[test]
+fn unsupported_filters_are_not_empty_searches() {
+    let mut seat = Seat::default();
+    seat.observe(view()).unwrap();
+    let mut q = query();
+    let clause = |p| upstream::Clause {
+        subject: upstream::ClauseSubject::Property(p),
+        op: upstream::Op::Eq,
+        value: 1,
+    };
+    for property in [PROP_PLACEABLE, PROP_MONEY, PROP_LAND_TYPE] {
+        q.clauses = vec![clause(property)];
+        let (page, status) = seat.find(&q, 32).unwrap();
+        assert_eq!((page.scanned, status), (0, Status::Unsupported));
+    }
+    q.clauses = vec![clause(PROP_ON_MAP)];
+    assert_eq!(seat.find(&q, 32).unwrap().0.found, [(1, 1)]);
+    assert_eq!(seat.get(REF_CELL, PROP_PLACEABLE).unwrap().1, Status::Unsupported);
+    let take = Order { kind: CMD_TAKE_PRODUCT, target: 0, value: i64::from(FACTORY_INFANTRY), units: vec![] };
+    assert_eq!(seat.order(REF_HOUSE, &take).unwrap(), Status::Unsupported);
+    assert!(!seat.refused && seat.pending.is_empty());
+}
+
+#[test]
 fn visibility_and_ownership_invalidate_handles() {
     let mut seat = Seat::default();
     let mut visible = view();
@@ -261,6 +295,11 @@ fn strategic_clicks_require_capabilities_and_prefer_candidates() {
             .as_mut()
             .unwrap()
             .push(strategic.into());
+        // Without a map or a live sample, only the direct request is authorized.
+        seat.observe(v.clone()).unwrap();
+        assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
+        assert_eq!(seat.pending, [format!("r:0:{direct}:u1:93:106")]);
+        v.explored_terrain = Some(vec![]);
         seat.observe(v.clone()).unwrap();
         assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
         assert_eq!(seat.pending, [format!("r:0:{strategic}:u1:93:106")]);

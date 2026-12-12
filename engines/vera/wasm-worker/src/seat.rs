@@ -444,7 +444,7 @@ impl Seat {
             return None;
         }
         let n = order.units.len().max(1);
-        if self.pending.len() + n > view.max_orders_per_step.clamp(0, 128) as usize {
+        if self.pending.len() + n > view.max_orders_per_step.clamp(0, MAX_DECISION_ORDERS) as usize {
             return None;
         }
         let target = order.target;
@@ -455,12 +455,14 @@ impl Seat {
             if !order.units.is_empty() {
                 return None;
             }
+            let expected = candidate_kind(order.kind)?;
             let a = view.actions.iter().find(|a| {
-                a.type_.as_ref().and_then(|s| self.types.get(s)) == Some(&order.value)
+                a.kind == expected
+                    && a.type_.as_ref().and_then(|s| self.types.get(s)) == Some(&order.value)
                     && if order.kind == CMD_QUEUE_PRODUCTION {
-                        a.kind == "produce" && target == 0
+                        target == 0
                     } else {
-                        a.kind == "place" && is_cell(a.x, a.y)
+                        is_cell(a.x, a.y)
                     }
             })?;
             return Some(vec![a.id.clone()]);
@@ -472,17 +474,13 @@ impl Seat {
             let (true, obj) = self.objects.get(unit)? else {
                 return None;
             };
-            let kind = match order.kind {
-                CMD_DEPLOY_MCV if target == 0 => "deploy",
-                CMD_MOVE => "move",
-                CMD_ATTACK_MOVE => "attack_move",
-                CMD_ATTACK => "attack",
-                CMD_STOP if target == 0 => "stop",
-                _ => return None,
-            };
+            if matches!(order.kind, CMD_DEPLOY_MCV | CMD_STOP) && target != 0 {
+                return None;
+            }
+            let expected = candidate_kind(order.kind);
             let candidate = view.actions.iter().find(|a| {
                 a.unit.as_ref() == Some(&obj.id)
-                    && a.kind == kind
+                    && Some(a.kind.as_str()) == expected
                     && match order.kind {
                         CMD_ATTACK => self
                             .objects
@@ -497,16 +495,19 @@ impl Seat {
             } else {
                 let capabilities = obj.capabilities.as_ref()?;
                 let supports = |name: &str| capabilities.iter().any(|s| s == name);
+                let kind = request_kind(order.kind)?;
                 if !supports(kind) {
                     return None;
                 }
                 // Prefer exact candidates. For other cells request strategic
                 // movement only when the seat has that capability.
-                let kind = match order.kind {
-                    CMD_MOVE if supports("march") => "march",
-                    CMD_ATTACK_MOVE if supports("attack_march") => "attack_march",
-                    _ => kind,
-                };
+                let kind = strategic_kind(order.kind)
+                    .filter(|k| supports(k))
+                    .filter(|_| {
+                        view.explored_terrain.is_some()
+                            || view.terrain.iter().any(|tile| cell(tile.x, tile.y) == target)
+                    })
+                    .unwrap_or(kind);
                 let prefix = format!("r:{}:{kind}:{}", view.tick, obj.id);
                 match order.kind {
                     CMD_STOP => prefix,
@@ -646,7 +647,7 @@ impl SimHost for Seat {
         if !matches!(q.area, Area::Map)
             || q.clauses
                 .iter()
-                .any(|c| !matches!(c.subject, ClauseSubject::Property(_)))
+                .any(|c| !matches!(c.subject, ClauseSubject::Property(p) if object_filter(p)))
         {
             return Result::Ok((page, Unsupported));
         }

@@ -115,9 +115,50 @@ fn observation(input: &mut impl BufRead, first: Vec<u8>) -> Result<Vec<u8>> {
     Ok(body)
 }
 
+// Static inspection never runs a callback. Dynamic property IDs and command
+// numbers are checked by the host when the module actually calls an import.
+fn inspection(bytes: &[u8]) -> Result<serde_json::Value> {
+    load(bytes)?;
+    let mut imports = Vec::new();
+    let mut called = Vec::new();
+    let mut ignored = Vec::new();
+    for item in Parser::new(0).parse_all(bytes) {
+        match item? {
+            Payload::ImportSection(section) => {
+                for entry in section.into_imports() {
+                    imports.push(entry?.name);
+                }
+            }
+            Payload::ExportSection(section) => {
+                for entry in section {
+                    let entry = entry?;
+                    if entry.kind != wasmparser::ExternalKind::Func {
+                        continue;
+                    }
+                    if abi::CALLBACKS.contains(&entry.name) {
+                        called.push(entry.name);
+                    } else {
+                        ignored.push(entry.name);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(serde_json::json!({
+        "module": SIM_IMPORT_MODULE, "imports": imports, "callbacks": called,
+        "ignoredFunctionExports": ignored, "dynamicChecks": ["properties", "orders", "scopes"]
+    }))
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let first = args.next();
+    if first.as_deref() == Some(std::ffi::OsStr::new("--capabilities")) {
+        ensure!(args.next().is_none(), "--capabilities takes no arguments");
+        print!("{}", include_str!("../../../../protocol/generated/wasm-abi.json"));
+        return Ok(());
+    }
     // Only the supervisor selects this profile. The guest never receives process arguments.
     let supervised = first.as_deref() == Some(std::ffi::OsStr::new("--arena"));
     let (path, operation_limit) = if supervised {
@@ -142,9 +183,9 @@ fn main() -> Result<()> {
     if let Some(flag) = args.next() {
         ensure!(
             flag == "--check" && args.next().is_none(),
-            "usage: ra-arena-wasm-worker [bot.wasm [--check]]"
+            "usage: ra-arena-wasm-worker [--capabilities | bot.wasm [--check]]"
         );
-        load(&bytes)?;
+        println!("{}", inspection(&bytes)?);
         return Ok(());
     }
     let mut input = io::stdin().lock();

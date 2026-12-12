@@ -1,6 +1,7 @@
 """Read VERA20K's canonical tables. Fail closed when the upstream shape changes."""
 import match_cache
 import moon_bindings
+import wasm_support
 import package_cpp
 import json
 import re
@@ -50,6 +51,11 @@ def collect(base):
     if not status or len(status_rows) != len(status) or len(set(status.values())) != len(status):
         raise ValueError("invalid WASM status table")
     order = {name: int(n) for n, name in re.findall(r"\((\d+), [^\n]+?=> C::(\w+)", commands)}
+    # The command decoder has no arm for the reserved EjectBunker record.
+    reserved = int(one(r"// (\d+) EjectBunker and unknown commands", commands))
+    if reserved in order.values() or "EjectBunker" in order:
+        raise ValueError("review EjectBunker command support")
+    order["EjectBunker"] = reserved
     scopes = {name: int(n) for name, n in re.findall(r"const SCOPE_(\w+): i32 = (\d+);", abi)}
     kinds = {name: int(n) for name, n in re.findall(r"EntityCategory::(\w+) => (\d+)", one(r"fn category_value.*?\{(.*?)\n\}", host))}
     callbacks = re.findall(r'Self::\w+ => "(\w+)"', one(r"impl Export \{.*?fn name\(.*?match self \{(.*?)\}", abi))
@@ -94,6 +100,10 @@ def collect(base):
     if len(factories) != 6 or "Infantry" not in factories:
         raise ValueError("review factory kinds")
     names = {key: number(abi, "NAME_"+key) for key in ("STRING", "TECHNO_TYPE", "PROPERTY")}
+    all_names = {k: int(v) for k, v in re.findall(r"pub const NAME_(\w+): i32 = (\d+);",
+                 abi + read("crates/wasm-ext/abi/src/triggers.rs")) if k != "KINDS"}
+    if len(set(all_names.values())) != len(all_names):
+        raise ValueError("duplicate WASM name ID")
     refs["HOUSE"] = number(state, "HOUSE_REF_BIT")
     sizes = {"query": number(query, "HEADER"), "clause": number(query, "CLAUSE"), "order": number(layout, "HEADER")}
     if sizes != {"query": 64, "clause": 16, "order": 24}:
@@ -106,7 +116,7 @@ def collect(base):
             or "write(g, len_out, &(name.len() as i32).to_le_bytes())" not in bridge):
         raise ValueError("review WASM result lengths")
     offsets["find_result"] = dict(count=0, next=int(one(r"bytes\[(\d+)\.\.\].copy_from_slice\(&next.to_le_bytes\(\)\)", result)))
-    return dict(source=source, module=module, imports=imports, properties=dict(zip(props, range(len(props)))),
+    return dict(source=source, module=module, name_kinds=all_names, imports=imports, properties=dict(zip(props, range(len(props)))),
                 callbacks=callbacks, status=status, orders=order, scopes=scopes, categories=kinds,
                 limits=limits, offsets=offsets, sizes=sizes, refs=refs, factories=dict(zip(factories, range(len(factories)))), names=names, allowed=policy)
 
@@ -142,6 +152,7 @@ def room_accessors(base, slots, rust, moon, extension):
         if field.get("optional"):
             rust.append("    }")
         if kind == "string":
+            moon.append(f'pub fn {fn}() -> Bytes? {{ named_bytes({slot}, b"{prefix}") }}')
             moon.append(f'pub fn {fn}_is(value : Bytes) -> Bool {{ has_public_string(b"{prefix}" + value) }}')
         elif kind == "bool":
             moon.extend([f"pub fn {fn}() -> Bool? {{",
@@ -229,6 +240,7 @@ def outputs(base):
                  f'pub const CHUNK_CAPABILITY: &str = "{framing["capability"]}";',
                  f'pub const OBSERVATION_BYTES: usize = {messages["limits"]["observation_bytes"]};',
                  f'pub const PART_BYTES: usize = {framing["chunk_bytes"]};'])
+    rust.append(f'pub const MAX_DECISION_ORDERS: i32 = {messages["limits"]["max_orders"]};')
     rust.append(f'pub const STOCK_TYPES: &[&str] = &{json.dumps(extension["stock_types"])};')
     deadline = extension["objective_deadline_string"]
     rust.append(f"pub const OBJECTIVE_DEADLINE_STRING: i32 = {deadline};")
@@ -311,6 +323,10 @@ def outputs(base):
     grid = tomllib.loads((base / "protocol/transport/grid.toml").read_text(encoding="utf-8"))
     for group in ("imports", "properties", "orders", "scopes"):
         public[group] = {key: table[group][key] for key in allowed[group]}
+    sdk = moon_bindings.render(base, table, grid)
+    bindings, public["queries"] = wasm_support.compile_support(base, table, model, caps, rust, [*moon, sdk])
+    public["support"] = {group: [dict(name=name, **row) for name, row in items.items()]
+                         for group, items in bindings.items()}
     definition = "\n".join(line for group, data in public.items() for line in package_cpp.table(group, data))
     if tomllib.loads(definition) != public:
         raise ValueError("MoonBit definition round trip failed")
@@ -318,7 +334,7 @@ def outputs(base):
         base / "examples/moonbit-sdk/arena.toml": definition,
         base / "protocol/generated/wasm-abi.json": json.dumps(table, indent=2) + "\n",
         base / "protocol/generated/rust/wasm.rs": "\n".join(rust) + "\n",
-        base / "examples/moonbit-sdk/sdk.mbt": moon_bindings.render(base, table, grid),
+        base / "examples/moonbit-sdk/sdk.mbt": sdk,
         base / "examples/moonbit-sdk/abi.mbt": "\n".join(moon) + "\n",
     }
 

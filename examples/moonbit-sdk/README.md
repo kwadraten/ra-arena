@@ -14,7 +14,9 @@
 
 `opening/bot.mbt` 演示盟军建造、训练和移动。使用一辆基地车开局。原版电脑席需要主动领取产品，Arena 的人类席自动领取，`TakeProduct` 在该宿主返回 `Unsupported`。放置查询仅支持本席可见的合法候选，不能从缺失的结果推断地形。技术名称查询限于本席已知类型。
 
-`GameMode` 返回模式类的字符串编号。用 `read_name(NAME_STRING, ...)` 读取类名。若实验宿主已协商开局信息，可查询 `ra-arena/match-info-v1/yr/battle`、`ra-arena/match-info-v1/yr/duel` 或 `ra-arena/match-info-v1/yr/navalwar` 等是否为公开字符串。查询失败时保持未知。原版宿主不保证提供这些字符串。
+用 `game_mode_class()` 读取标准 `GameMode` 属性对应的模式类。海战、生死斗、巨富和抢地盘都可能返回 `ManBattle`。需要识别具体模式时，读取 `mode_domain()` 和 `mode_id()`，保留未知 ID。未提供相应公开信息时返回 `None`，此时不要从模式类推断具体规则。
+
+包内 `arena.toml` 的 `queries` 按房间信息、房间选项、类型规则、当前目标和地图知识分组。每个字段列出可用函数或 `get` 属性。`support` 记录本席可用的导入、回调、属性、订单、范围和名称种类。`Placeable` 只支持正向筛选可放置候选。本席自动收取移动产品，`TakeProduct` 会返回 `Unsupported`。
 
 实验宿主按席缓存本局已公开的生产规则。用 `technology` 得到类型引用后，可通过 `get` 读取 `PROP_COST` 基础价格和 `PROP_POWER` 带符号电力值。读取失败表示未知。已知类型不一定能立即生产，未公开的类型也可能只缺少前置条件。
 

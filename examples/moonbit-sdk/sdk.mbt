@@ -379,3 +379,14 @@ pub fn cell_sample(x : Int, y : Int) -> CellSample? {
     overlay_name: if sample == 0 { None } else { named_bytes(slot + 2, prefix) },
   })
 }
+
+/// Published seat role. An unrecognized or absent extension stays unknown.
+pub fn role() -> Bytes? {
+  named_bytes(OBJECTIVE_DEADLINE_STRING + 1, b"ra-arena/match-info-v1/role/")
+}
+
+/// Standard VERA mode class. This cannot identify the multiplayer mode.
+pub fn game_mode_class() -> Bytes? {
+  guard get(REF_GLOBAL, PROP_GAME_MODE) is Some(id) && id > 0L && id <= 2147483647L else { return None }
+  named_bytes(id.to_int(), b"")
+}

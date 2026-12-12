@@ -124,13 +124,20 @@ pub fn revision() -> Int? { room_number(4201, b"ra-arena/match-info-v1/revision/
 pub fn effective_frame() -> Int? { room_number(4202, b"ra-arena/match-info-v1/effectiveFrame/") }
 pub fn map_width() -> Int? { room_number(4203, b"ra-arena/match-info-v1/map.width/") }
 pub fn map_height() -> Int? { room_number(4204, b"ra-arena/match-info-v1/map.height/") }
+pub fn map_theater() -> Bytes? { named_bytes(4205, b"ra-arena/match-info-v1/map.theater/") }
 pub fn map_theater_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/map.theater/" + value) }
+pub fn map_coordinates() -> Bytes? { named_bytes(4206, b"ra-arena/match-info-v1/map.coordinates/") }
 pub fn map_coordinates_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/map.coordinates/" + value) }
 pub fn mode_original_row() -> Int? { room_number(4207, b"ra-arena/match-info-v1/mode.originalRow/") }
+pub fn rules_state() -> Bytes? { named_bytes(4208, b"ra-arena/match-info-v1/rulesState/") }
 pub fn rules_state_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/rulesState/" + value) }
+pub fn mode_domain() -> Bytes? { named_bytes(4250, b"ra-arena/match-info-v1/mode.domain/") }
 pub fn mode_domain_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/mode.domain/" + value) }
+pub fn mode_id() -> Bytes? { named_bytes(4251, b"ra-arena/match-info-v1/mode.id/") }
 pub fn mode_id_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/mode.id/" + value) }
+pub fn mode_mode_class() -> Bytes? { named_bytes(4252, b"ra-arena/match-info-v1/mode.modeClass/") }
 pub fn mode_mode_class_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/mode.modeClass/" + value) }
+pub fn objective_state() -> Bytes? { named_bytes(4253, b"ra-arena/match-info-v1/objectiveState/") }
 pub fn objective_state_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/objectiveState/" + value) }
 pub fn initial_starting_credits() -> Int? { room_number(4210, b"ra-arena/match-info-v1/initialOptions.startingCredits/") }
 pub fn initial_unit_count() -> Int? { room_number(4211, b"ra-arena/match-info-v1/initialOptions.unitCount/") }

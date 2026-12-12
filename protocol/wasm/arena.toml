@@ -1,0 +1,58 @@
+# Bindings describe only the isolated Arena worker. IDs come from VERA20K.
+schema = 1
+
+[imports]
+frame = "decision_logic_frame"
+random = "seat_stream"
+get = "seat_property"
+get_many = "seat_properties_row_major"
+lookup = "public_name"
+name_of = "public_name"
+find = "seat_page"
+order = "decision_batch"
+
+[callbacks]
+vera_init = "optional_first_snapshot"
+on_scenario_start = "optional_first_snapshot"
+on_frame = "required_each_decision"
+
+[scopes]
+OBJECTS = "projected_objects_map_only"
+HOUSES = "own_house_only"
+CELLS = "explored_map_or_place_offers"
+
+# Source paths are checked against protocol/types.toml.
+[properties]
+SeatHouse = { reference = "global", source = ["BotView"], access = "seat_reference" }
+Frame = { reference = "global", source = ["BotView.frame"] }
+GameMode = { reference = "global", source = ["GameModeInfo.modeClass"], access = "class_string_id" }
+Owner = { reference = "object", source = ["BotView.units", "BotView.buildings"], access = "own_only" }
+OnMap = { reference = "object", source = ["BotUnit.id"], access = "current_handle" }
+Cell = { reference = "object", source = ["BotUnit.x", "BotUnit.y"] }
+Category = { reference = "object", source = ["BotUnit.category"] }
+Type = { reference = "object", source = ["BotUnit.type"] }
+IsDefeated = { reference = "house", source = ["BotPlayer.own", "BotPlayer.defeated"], access = "own_only" }
+Money = { reference = "house", source = ["Economy.credits"] }
+PowerOutput = { reference = "house", source = ["Economy.powerOutput"] }
+PowerDrain = { reference = "house", source = ["Economy.powerDrain"] }
+Power = { reference = "type", source = ["PublicTypeRule.power"] }
+Cost = { reference = "type", source = ["PublicTypeRule.price"], access = "base_credits" }
+LandType = { reference = "cell", source = ["ExploredRow.cells"], access = "known_static_kind" }
+Revealed = { reference = "cell", source = ["ExploredRow.cells"], access = "explored_not_current_sight" }
+Placeable = { reference = "cell", source = ["BotView.actions"], access = "positive_place_filter_only" }
+
+[factory]
+Type = ["Production.type"]
+Progress = ["Production.progress"]
+Ready = ["Production.state"]
+Queued = ["Production.queued", "Production.state"]
+
+[orders]
+Move = { candidate = "move", request = "move", strategic = "march" }
+AttackMove = { candidate = "attack_move", request = "attack_move", strategic = "attack_march" }
+Attack = { candidate = "attack" }
+Stop = { request = "stop" }
+DeployMcv = { candidate = "deploy" }
+QueueProduction = { candidate = "produce" }
+PlaceReadyBuilding = { candidate = "place" }
+TakeProduct = { automatic = true }

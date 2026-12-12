@@ -132,3 +132,7 @@ python tests/wasm/check_limits.py --arena ARENA_EXE --host HOST_EXE --game GAME_
 - 双语言对照覆盖等待、忙循环、运行错误、协议错误、32 MiB 内存增长和分配失败。C++ 通过 Job 限制拒绝 300 MiB 分配，Wasm 另核对 32 MiB 线性内存边界。对三条命令分别用上限三和二运行，超限时整批丢弃。
 - 首步回调分别在 `vera_init`、`on_scenario_start` 忙循环，帧回调为空，仍应计入首步 CPU。另有一个有限次循环，独立进程触发操作保护，托管进程应能在 600 ms CPU 内完成。该项受机器性能影响，测试时不要禁用 CPU 限制。
 - 本地 worker 命令行显式指定模块时使用独立保护额度。裁判对隔离的 Wasm 进程传入固定的 `--arena` 并只加载同目录快照。此模式依赖进程 CPU 与墙钟监督。本机自测不要单独调用此模式。
+
+## WASM 能力表
+
+`test_codegen.py` 独立核对命令编号、查询映射和未开放符号的状态。`check_moonbit.py --worker <worker>` 将选手包与编译后的 worker 对照，再用同一模块检查五个共享模式类的 ID 和缺少扩展时的降级。合成观测只验证查询行为。模式实局资格另由混排策略与对局回归验证。

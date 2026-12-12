@@ -5,6 +5,27 @@
     "patch": "arena-2"
   },
   "module": "vera:sim@1.0",
+  "name_kinds": {
+    "TECHNO_TYPE": 0,
+    "WEAPON": 1,
+    "WARHEAD": 2,
+    "PROJECTILE": 3,
+    "ANIM": 4,
+    "VOXEL_ANIM": 5,
+    "PARTICLE_SYSTEM": 6,
+    "SUPER_WEAPON": 7,
+    "OVERLAY": 9,
+    "COUNTRY": 11,
+    "TEAM_TYPE": 12,
+    "VARIABLE": 15,
+    "STRING": 18,
+    "PROPERTY": 19,
+    "ACTION_KIND": 21,
+    "NOTIFY": 16,
+    "HOTKEY": 22,
+    "MODULE_EVENT": 24,
+    "MODULE_ACTION": 17
+  },
   "imports": {
     "frame": "() -> i32",
     "random": "(lo: i32, hi: i32, out: ptr) -> status",
@@ -318,7 +339,8 @@
     "TogglePrimaryFactory": 24,
     "Enter": 25,
     "Harvest": 26,
-    "TakeProduct": 27
+    "TakeProduct": 27,
+    "EjectBunker": 15
   },
   "scopes": {
     "OBJECTS": 0,
@@ -543,6 +565,1444 @@
       "source": 4,
       "publicTarget": 5,
       "deadlineFrame": 6
+    }
+  },
+  "support": {
+    "imports": {
+      "frame": {
+        "status": "enabled",
+        "binding": "decision_logic_frame"
+      },
+      "random": {
+        "status": "enabled",
+        "binding": "seat_stream"
+      },
+      "log": {
+        "status": "blocked"
+      },
+      "has_kind": {
+        "status": "blocked"
+      },
+      "lookup": {
+        "status": "enabled",
+        "binding": "public_name"
+      },
+      "name_of": {
+        "status": "enabled",
+        "binding": "public_name"
+      },
+      "get": {
+        "status": "enabled",
+        "binding": "seat_property"
+      },
+      "get_many": {
+        "status": "enabled",
+        "binding": "seat_properties_row_major"
+      },
+      "set": {
+        "status": "blocked"
+      },
+      "modify": {
+        "status": "blocked"
+      },
+      "unmodify": {
+        "status": "blocked"
+      },
+      "var_get": {
+        "status": "blocked"
+      },
+      "var_set": {
+        "status": "blocked"
+      },
+      "find": {
+        "status": "enabled",
+        "binding": "seat_page"
+      },
+      "action": {
+        "status": "blocked"
+      },
+      "trigger_create": {
+        "status": "blocked"
+      },
+      "trigger_remove": {
+        "status": "blocked"
+      },
+      "trigger_bind": {
+        "status": "blocked"
+      },
+      "trigger_unbind": {
+        "status": "blocked"
+      },
+      "rules_get": {
+        "status": "blocked"
+      },
+      "rules_set": {
+        "status": "blocked"
+      },
+      "send_notify": {
+        "status": "blocked"
+      },
+      "order": {
+        "status": "enabled",
+        "binding": "decision_batch"
+      },
+      "ini_register": {
+        "status": "blocked"
+      }
+    },
+    "callbacks": {
+      "vera_init": {
+        "status": "enabled",
+        "binding": "optional_first_snapshot"
+      },
+      "on_scenario_start": {
+        "status": "enabled",
+        "binding": "optional_first_snapshot"
+      },
+      "on_frame": {
+        "status": "enabled",
+        "binding": "required_each_decision"
+      },
+      "on_rules": {
+        "status": "not_called"
+      },
+      "on_events": {
+        "status": "not_called"
+      },
+      "on_decide": {
+        "status": "not_called"
+      },
+      "on_message": {
+        "status": "not_called"
+      }
+    },
+    "properties": {
+      "Type": {
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.type"
+        ]
+      },
+      "Owner": {
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotView.units",
+          "BotView.buildings"
+        ],
+        "access": "own_only"
+      },
+      "Category": {
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.category"
+        ]
+      },
+      "Health": {
+        "status": "unsupported"
+      },
+      "Strength": {
+        "status": "unsupported"
+      },
+      "HealthPercent": {
+        "status": "unsupported"
+      },
+      "X": {
+        "status": "unsupported"
+      },
+      "Y": {
+        "status": "unsupported"
+      },
+      "Z": {
+        "status": "unsupported"
+      },
+      "Cell": {
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.x",
+          "BotUnit.y"
+        ]
+      },
+      "Layer": {
+        "status": "unsupported"
+      },
+      "LandType": {
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "ExploredRow.cells"
+        ],
+        "access": "known_static_kind"
+      },
+      "Mission": {
+        "status": "unsupported"
+      },
+      "Target": {
+        "status": "unsupported"
+      },
+      "Rank": {
+        "status": "unsupported"
+      },
+      "Experience": {
+        "status": "unsupported"
+      },
+      "Ammo": {
+        "status": "unsupported"
+      },
+      "Storage": {
+        "status": "unsupported"
+      },
+      "Transport": {
+        "status": "unsupported"
+      },
+      "PassengerCount": {
+        "status": "unsupported"
+      },
+      "TransportSpaceLeft": {
+        "status": "unsupported"
+      },
+      "Team": {
+        "status": "unsupported"
+      },
+      "Tag": {
+        "status": "unsupported"
+      },
+      "DisguiseType": {
+        "status": "unsupported"
+      },
+      "DisguiseOwner": {
+        "status": "unsupported"
+      },
+      "Cloaked": {
+        "status": "unsupported"
+      },
+      "Moving": {
+        "status": "unsupported"
+      },
+      "Facing": {
+        "status": "unsupported"
+      },
+      "TurretFacing": {
+        "status": "unsupported"
+      },
+      "Armor": {
+        "status": "unsupported"
+      },
+      "Online": {
+        "status": "unsupported"
+      },
+      "Selected": {
+        "status": "unsupported"
+      },
+      "Relation": {
+        "status": "unsupported"
+      },
+      "NearbyEnemyCount": {
+        "status": "unsupported"
+      },
+      "TargetInRange": {
+        "status": "unsupported"
+      },
+      "CanFireAtTarget": {
+        "status": "unsupported"
+      },
+      "DoorOpen": {
+        "status": "unsupported"
+      },
+      "Animating": {
+        "status": "unsupported"
+      },
+      "ArmorMultiplier": {
+        "status": "unsupported"
+      },
+      "FirepowerMultiplier": {
+        "status": "unsupported"
+      },
+      "SpeedMultiplier": {
+        "status": "unsupported"
+      },
+      "ROFMultiplier": {
+        "status": "unsupported"
+      },
+      "WeaponRangeMultiplier": {
+        "status": "unsupported"
+      },
+      "WeaponRangeExtra": {
+        "status": "unsupported"
+      },
+      "TargetPriorityMultiplier": {
+        "status": "unsupported"
+      },
+      "CritMultiplier": {
+        "status": "unsupported"
+      },
+      "CritExtraChance": {
+        "status": "unsupported"
+      },
+      "DamageReceivedExtra": {
+        "status": "unsupported"
+      },
+      "ReflectDamagePercent": {
+        "status": "unsupported"
+      },
+      "RevengeWeapon": {
+        "status": "unsupported"
+      },
+      "PrimaryWeapon": {
+        "status": "unsupported"
+      },
+      "SecondaryWeapon": {
+        "status": "unsupported"
+      },
+      "Unkillable": {
+        "status": "unsupported"
+      },
+      "Cloakable": {
+        "status": "unsupported"
+      },
+      "ForceDecloak": {
+        "status": "unsupported"
+      },
+      "DisableWeapons": {
+        "status": "unsupported"
+      },
+      "DisableTargeting": {
+        "status": "unsupported"
+      },
+      "Selectable": {
+        "status": "unsupported"
+      },
+      "IgnoreOrders": {
+        "status": "unsupported"
+      },
+      "Targetable": {
+        "status": "unsupported"
+      },
+      "PenetratesForceShield": {
+        "status": "unsupported"
+      },
+      "ImmunityFlags": {
+        "status": "unsupported"
+      },
+      "TintColor": {
+        "status": "unsupported"
+      },
+      "TintIntensity": {
+        "status": "unsupported"
+      },
+      "LaserTrailType": {
+        "status": "unsupported"
+      },
+      "PowerOutage": {
+        "status": "unsupported"
+      },
+      "Property": {
+        "status": "unsupported"
+      },
+      "Op": {
+        "status": "unsupported"
+      },
+      "Value": {
+        "status": "unsupported"
+      },
+      "Remaining": {
+        "status": "unsupported"
+      },
+      "Source": {
+        "status": "unsupported"
+      },
+      "Group": {
+        "status": "unsupported"
+      },
+      "Origin": {
+        "status": "unsupported"
+      },
+      "VX": {
+        "status": "unsupported"
+      },
+      "VY": {
+        "status": "unsupported"
+      },
+      "VZ": {
+        "status": "unsupported"
+      },
+      "Data0": {
+        "status": "unsupported"
+      },
+      "Data1": {
+        "status": "unsupported"
+      },
+      "Name": {
+        "status": "unsupported"
+      },
+      "Country": {
+        "status": "unsupported"
+      },
+      "Side": {
+        "status": "unsupported"
+      },
+      "Index": {
+        "status": "unsupported"
+      },
+      "Money": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Economy.credits"
+        ]
+      },
+      "PowerOutput": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Economy.powerOutput"
+        ]
+      },
+      "PowerDrain": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Economy.powerDrain"
+        ]
+      },
+      "LowPower": {
+        "status": "unsupported"
+      },
+      "TechLevel": {
+        "status": "unsupported"
+      },
+      "IsDefeated": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "BotPlayer.own",
+          "BotPlayer.defeated"
+        ],
+        "access": "own_only"
+      },
+      "IsHuman": {
+        "status": "unsupported"
+      },
+      "IsCivilian": {
+        "status": "unsupported"
+      },
+      "Kills": {
+        "status": "unsupported"
+      },
+      "Losses": {
+        "status": "unsupported"
+      },
+      "AiTriggersActive": {
+        "status": "unsupported"
+      },
+      "Height": {
+        "status": "unsupported"
+      },
+      "Overlay": {
+        "status": "unsupported"
+      },
+      "Ore": {
+        "status": "unsupported"
+      },
+      "Revealed": {
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "ExploredRow.cells"
+        ],
+        "access": "explored_not_current_sight"
+      },
+      "Placeable": {
+        "status": "filter_only",
+        "reference": "cell",
+        "source": [
+          "BotView.actions"
+        ],
+        "access": "positive_place_filter_only"
+      },
+      "CellTag": {
+        "status": "unsupported"
+      },
+      "Waypoint": {
+        "status": "unsupported"
+      },
+      "Buildable": {
+        "status": "unsupported"
+      },
+      "Enabled": {
+        "status": "unsupported"
+      },
+      "Damage": {
+        "status": "unsupported"
+      },
+      "ROF": {
+        "status": "unsupported"
+      },
+      "Burst": {
+        "status": "unsupported"
+      },
+      "MinimumRange": {
+        "status": "unsupported"
+      },
+      "Range": {
+        "status": "unsupported"
+      },
+      "CellSpread": {
+        "status": "unsupported"
+      },
+      "PercentAtMax": {
+        "status": "unsupported"
+      },
+      "Wall": {
+        "status": "unsupported"
+      },
+      "Wood": {
+        "status": "unsupported"
+      },
+      "Sparky": {
+        "status": "unsupported"
+      },
+      "Fire": {
+        "status": "unsupported"
+      },
+      "Conventional": {
+        "status": "unsupported"
+      },
+      "Rocker": {
+        "status": "unsupported"
+      },
+      "InfDeath": {
+        "status": "unsupported"
+      },
+      "Cost": {
+        "status": "read",
+        "reference": "type",
+        "source": [
+          "PublicTypeRule.price"
+        ],
+        "access": "base_credits"
+      },
+      "Speed": {
+        "status": "unsupported"
+      },
+      "ROT": {
+        "status": "unsupported"
+      },
+      "Points": {
+        "status": "unsupported"
+      },
+      "Soylent": {
+        "status": "unsupported"
+      },
+      "Crushable": {
+        "status": "unsupported"
+      },
+      "Selfhealing": {
+        "status": "unsupported"
+      },
+      "Explodes": {
+        "status": "unsupported"
+      },
+      "Power": {
+        "status": "read",
+        "reference": "type",
+        "source": [
+          "PublicTypeRule.power"
+        ]
+      },
+      "Inaccurate": {
+        "status": "unsupported"
+      },
+      "Arcing": {
+        "status": "unsupported"
+      },
+      "Shadow": {
+        "status": "unsupported"
+      },
+      "Sight": {
+        "status": "unsupported"
+      },
+      "InitialAmmo": {
+        "status": "unsupported"
+      },
+      "Passengers": {
+        "status": "unsupported"
+      },
+      "SizeLimit": {
+        "status": "unsupported"
+      },
+      "Frame": {
+        "status": "read",
+        "reference": "global",
+        "source": [
+          "BotView.frame"
+        ]
+      },
+      "Difficulty": {
+        "status": "unsupported"
+      },
+      "GameMode": {
+        "status": "read",
+        "reference": "global",
+        "source": [
+          "GameModeInfo.modeClass"
+        ],
+        "access": "class_string_id"
+      },
+      "PlayerCount": {
+        "status": "unsupported"
+      },
+      "MissionTimer": {
+        "status": "unsupported"
+      },
+      "MissionTimerRunning": {
+        "status": "unsupported"
+      },
+      "AmbientLight": {
+        "status": "unsupported"
+      },
+      "IonStormActive": {
+        "status": "unsupported"
+      },
+      "GameSpeed": {
+        "status": "unsupported"
+      },
+      "House": {
+        "status": "unsupported"
+      },
+      "Repeat": {
+        "status": "unsupported"
+      },
+      "MapId": {
+        "status": "unsupported"
+      },
+      "Script": {
+        "status": "unsupported"
+      },
+      "Cursor": {
+        "status": "unsupported"
+      },
+      "Succeeded": {
+        "status": "unsupported"
+      },
+      "MemberCount": {
+        "status": "unsupported"
+      },
+      "Ready": {
+        "status": "unsupported"
+      },
+      "ChargePercent": {
+        "status": "unsupported"
+      },
+      "RechargeTime": {
+        "status": "unsupported"
+      },
+      "Label": {
+        "status": "unsupported"
+      },
+      "Art": {
+        "status": "unsupported"
+      },
+      "Width": {
+        "status": "unsupported"
+      },
+      "Hold": {
+        "status": "unsupported"
+      },
+      "Gap": {
+        "status": "unsupported"
+      },
+      "Visible": {
+        "status": "unsupported"
+      },
+      "Dismissable": {
+        "status": "unsupported"
+      },
+      "Clickable": {
+        "status": "unsupported"
+      },
+      "Hoverable": {
+        "status": "unsupported"
+      },
+      "Items": {
+        "status": "unsupported"
+      },
+      "ItemProgress": {
+        "status": "unsupported"
+      },
+      "ItemTooltips": {
+        "status": "unsupported"
+      },
+      "Fill": {
+        "status": "unsupported"
+      },
+      "Anchor": {
+        "status": "unsupported"
+      },
+      "Palette": {
+        "status": "unsupported"
+      },
+      "Tint": {
+        "status": "unsupported"
+      },
+      "Anim": {
+        "status": "unsupported"
+      },
+      "HideAnchor": {
+        "status": "unsupported"
+      },
+      "Number": {
+        "status": "unsupported"
+      },
+      "Viewer": {
+        "status": "unsupported"
+      },
+      "IsSpectator": {
+        "status": "unsupported"
+      },
+      "CaptureMapClick": {
+        "status": "unsupported"
+      },
+      "Passable.Foot": {
+        "status": "unsupported"
+      },
+      "Passable.Track": {
+        "status": "unsupported"
+      },
+      "Passable.Wheel": {
+        "status": "unsupported"
+      },
+      "Passable.Hover": {
+        "status": "unsupported"
+      },
+      "Passable.Winged": {
+        "status": "unsupported"
+      },
+      "Passable.Float": {
+        "status": "unsupported"
+      },
+      "Passable.Amphibious": {
+        "status": "unsupported"
+      },
+      "Passable.FloatBeach": {
+        "status": "unsupported"
+      },
+      "Destination": {
+        "status": "unsupported"
+      },
+      "WeaponReady": {
+        "status": "unsupported"
+      },
+      "Deployed": {
+        "status": "unsupported"
+      },
+      "UnderConstruction": {
+        "status": "unsupported"
+      },
+      "Parasite": {
+        "status": "unsupported"
+      },
+      "ControlGroup": {
+        "status": "unsupported"
+      },
+      "Engage": {
+        "status": "unsupported"
+      },
+      "ControlDomains": {
+        "status": "unsupported"
+      },
+      "Factory.Building.Type": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.type"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Building.Progress": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.progress"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Building.Ready": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.state"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Building.Queued": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.queued",
+          "Production.state"
+        ],
+        "access": "queue_total"
+      },
+      "Factory.Defense.Type": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.type"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Defense.Progress": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.progress"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Defense.Ready": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.state"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Defense.Queued": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.queued",
+          "Production.state"
+        ],
+        "access": "queue_total"
+      },
+      "Factory.Infantry.Type": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.type"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Infantry.Progress": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.progress"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Infantry.Ready": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.state"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Infantry.Queued": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.queued",
+          "Production.state"
+        ],
+        "access": "queue_total"
+      },
+      "Factory.Vehicle.Type": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.type"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Vehicle.Progress": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.progress"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Vehicle.Ready": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.state"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Vehicle.Queued": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.queued",
+          "Production.state"
+        ],
+        "access": "queue_total"
+      },
+      "Factory.Naval.Type": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.type"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Naval.Progress": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.progress"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Naval.Ready": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.state"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Naval.Queued": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.queued",
+          "Production.state"
+        ],
+        "access": "queue_total"
+      },
+      "Factory.Aircraft.Type": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.type"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Aircraft.Progress": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.progress"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Aircraft.Ready": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.state"
+        ],
+        "access": "current_product"
+      },
+      "Factory.Aircraft.Queued": {
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "Production.category",
+          "Production.queued",
+          "Production.state"
+        ],
+        "access": "queue_total"
+      },
+      "Zone.Normal": {
+        "status": "unsupported"
+      },
+      "Zone.Crusher": {
+        "status": "unsupported"
+      },
+      "Zone.Destroyer": {
+        "status": "unsupported"
+      },
+      "Zone.AmphibiousDestroyer": {
+        "status": "unsupported"
+      },
+      "Zone.AmphibiousCrusher": {
+        "status": "unsupported"
+      },
+      "Zone.Amphibious": {
+        "status": "unsupported"
+      },
+      "Zone.Subterrannean": {
+        "status": "unsupported"
+      },
+      "Zone.Infantry": {
+        "status": "unsupported"
+      },
+      "Zone.InfantryDestroyer": {
+        "status": "unsupported"
+      },
+      "Zone.Fly": {
+        "status": "unsupported"
+      },
+      "Zone.Water": {
+        "status": "unsupported"
+      },
+      "Zone.WaterBeach": {
+        "status": "unsupported"
+      },
+      "Zone.CrusherAll": {
+        "status": "unsupported"
+      },
+      "Obstructed": {
+        "status": "unsupported"
+      },
+      "AutomationAllowed": {
+        "status": "unsupported"
+      },
+      "ROTMultiplier": {
+        "status": "unsupported"
+      },
+      "Backdrop": {
+        "status": "unsupported"
+      },
+      "ImageOverride": {
+        "status": "unsupported"
+      },
+      "BuildTimeMultiplier": {
+        "status": "unsupported"
+      },
+      "IgnorePrerequisites": {
+        "status": "unsupported"
+      },
+      "InstantProduction": {
+        "status": "unsupported"
+      },
+      "ProductionQueued": {
+        "status": "unsupported"
+      },
+      "ArtFrame": {
+        "status": "unsupported"
+      },
+      "ArtFrames": {
+        "status": "unsupported"
+      },
+      "ArtSpeed": {
+        "status": "unsupported"
+      },
+      "ArtLoop": {
+        "status": "unsupported"
+      },
+      "OnMap": {
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.id"
+        ],
+        "access": "current_handle"
+      },
+      "SeatHouse": {
+        "status": "read",
+        "reference": "global",
+        "source": [
+          "BotView"
+        ],
+        "access": "seat_reference"
+      }
+    },
+    "orders": {
+      "Move": {
+        "status": "conditional",
+        "candidate": "move",
+        "request": "move",
+        "strategic": "march"
+      },
+      "MoveToObject": {
+        "status": "refused"
+      },
+      "Stop": {
+        "status": "conditional",
+        "request": "stop"
+      },
+      "Attack": {
+        "status": "conditional",
+        "candidate": "attack"
+      },
+      "AttackMove": {
+        "status": "conditional",
+        "candidate": "attack_move",
+        "request": "attack_move",
+        "strategic": "attack_march"
+      },
+      "Guard": {
+        "status": "refused"
+      },
+      "GuardArea": {
+        "status": "refused"
+      },
+      "DeployMcv": {
+        "status": "conditional",
+        "candidate": "deploy"
+      },
+      "UndeployBuilding": {
+        "status": "refused"
+      },
+      "SetRally": {
+        "status": "refused"
+      },
+      "QueueProduction": {
+        "status": "conditional",
+        "candidate": "produce"
+      },
+      "SuspendProduction": {
+        "status": "refused"
+      },
+      "CancelProductionByType": {
+        "status": "refused"
+      },
+      "PlaceReadyBuilding": {
+        "status": "conditional",
+        "candidate": "place"
+      },
+      "SellBuilding": {
+        "status": "refused"
+      },
+      "ToggleRepair": {
+        "status": "refused"
+      },
+      "UnloadPassengers": {
+        "status": "refused"
+      },
+      "CaptureBuilding": {
+        "status": "refused"
+      },
+      "PlantC4": {
+        "status": "refused"
+      },
+      "LaunchSuperWeapon": {
+        "status": "refused"
+      },
+      "ToggleInfantryDeploy": {
+        "status": "refused"
+      },
+      "ForceAttackCell": {
+        "status": "refused"
+      },
+      "SellWallAtCell": {
+        "status": "refused"
+      },
+      "Scatter": {
+        "status": "refused"
+      },
+      "TogglePrimaryFactory": {
+        "status": "refused"
+      },
+      "Enter": {
+        "status": "refused"
+      },
+      "Harvest": {
+        "status": "refused"
+      },
+      "TakeProduct": {
+        "status": "automatic",
+        "automatic": true
+      },
+      "EjectBunker": {
+        "status": "refused"
+      }
+    },
+    "scopes": {
+      "OBJECTS": {
+        "status": "enabled",
+        "binding": "projected_objects_map_only"
+      },
+      "HOUSES": {
+        "status": "enabled",
+        "binding": "own_house_only"
+      },
+      "CELLS": {
+        "status": "enabled",
+        "binding": "explored_map_or_place_offers"
+      },
+      "TYPES": {
+        "status": "unsupported"
+      },
+      "MODIFIERS": {
+        "status": "unsupported"
+      },
+      "SUPER_WEAPONS": {
+        "status": "unsupported"
+      }
+    },
+    "name_kinds": {
+      "TECHNO_TYPE": {
+        "status": "seat_public"
+      },
+      "WEAPON": {
+        "status": "unsupported"
+      },
+      "WARHEAD": {
+        "status": "unsupported"
+      },
+      "PROJECTILE": {
+        "status": "unsupported"
+      },
+      "ANIM": {
+        "status": "unsupported"
+      },
+      "VOXEL_ANIM": {
+        "status": "unsupported"
+      },
+      "PARTICLE_SYSTEM": {
+        "status": "unsupported"
+      },
+      "SUPER_WEAPON": {
+        "status": "unsupported"
+      },
+      "OVERLAY": {
+        "status": "unsupported"
+      },
+      "COUNTRY": {
+        "status": "unsupported"
+      },
+      "TEAM_TYPE": {
+        "status": "unsupported"
+      },
+      "VARIABLE": {
+        "status": "unsupported"
+      },
+      "STRING": {
+        "status": "seat_public"
+      },
+      "PROPERTY": {
+        "status": "abi"
+      },
+      "ACTION_KIND": {
+        "status": "abi"
+      },
+      "NOTIFY": {
+        "status": "module_section"
+      },
+      "HOTKEY": {
+        "status": "unsupported"
+      },
+      "MODULE_EVENT": {
+        "status": "unsupported"
+      },
+      "MODULE_ACTION": {
+        "status": "module_section"
+      }
+    }
+  },
+  "queries": {
+    "match_info": {
+      "competitorSeats": [
+        "competitor_seats"
+      ],
+      "revision": [
+        "revision"
+      ],
+      "effectiveFrame": [
+        "effective_frame"
+      ],
+      "map.width": [
+        "map_width"
+      ],
+      "map.height": [
+        "map_height"
+      ],
+      "map.theater": [
+        "map_theater"
+      ],
+      "map.coordinates": [
+        "map_coordinates"
+      ],
+      "mode.originalRow": [
+        "mode_original_row"
+      ],
+      "rulesState": [
+        "rules_state"
+      ],
+      "mode.domain": [
+        "mode_domain"
+      ],
+      "mode.id": [
+        "mode_id"
+      ],
+      "mode.modeClass": [
+        "mode_mode_class",
+        "game_mode_class"
+      ],
+      "role": [
+        "role"
+      ]
+    },
+    "match_options": {
+      "initialOptions.startingCredits": [
+        "initial_starting_credits"
+      ],
+      "initialOptions.unitCount": [
+        "initial_unit_count"
+      ],
+      "initialOptions.bases": [
+        "initial_bases"
+      ],
+      "initialOptions.techLevel": [
+        "initial_tech_level"
+      ],
+      "initialOptions.shortGame": [
+        "initial_short_game"
+      ],
+      "initialOptions.superWeapons": [
+        "initial_super_weapons"
+      ],
+      "initialOptions.mcvRedeploy": [
+        "initial_mcv_redeploy"
+      ],
+      "initialOptions.allyChangeAllowed": [
+        "initial_ally_change_allowed"
+      ],
+      "initialOptions.buildOffAlly": [
+        "initial_build_off_ally"
+      ],
+      "initialOptions.shroud": [
+        "initial_shroud"
+      ],
+      "initialOptions.fogOfWar": [
+        "initial_fog_of_war"
+      ],
+      "currentOptions.startingCredits": [
+        "current_starting_credits"
+      ],
+      "currentOptions.unitCount": [
+        "current_unit_count"
+      ],
+      "currentOptions.bases": [
+        "current_bases"
+      ],
+      "currentOptions.techLevel": [
+        "current_tech_level"
+      ],
+      "currentOptions.shortGame": [
+        "current_short_game"
+      ],
+      "currentOptions.superWeapons": [
+        "current_super_weapons"
+      ],
+      "currentOptions.mcvRedeploy": [
+        "current_mcv_redeploy"
+      ],
+      "currentOptions.allyChangeAllowed": [
+        "current_ally_change_allowed"
+      ],
+      "currentOptions.buildOffAlly": [
+        "current_build_off_ally"
+      ],
+      "currentOptions.shroud": [
+        "current_shroud"
+      ],
+      "currentOptions.fogOfWar": [
+        "current_fog_of_war"
+      ]
+    },
+    "rules_type": {
+      "access": [
+        "tech_allowed"
+      ],
+      "buildFrames": [
+        "rule_build_frames"
+      ],
+      "buildLimit": [
+        "rule_build_limit"
+      ],
+      "capabilities": [
+        "rule_capabilities_count",
+        "rule_capabilities_at"
+      ],
+      "code": [
+        "technology"
+      ],
+      "factories": [
+        "rule_factories_count",
+        "rule_factories_at"
+      ],
+      "power": [
+        "get:Power"
+      ],
+      "prerequisites": [
+        "rule_prerequisites_count",
+        "rule_prerequisites_at"
+      ],
+      "price": [
+        "get:Cost"
+      ],
+      "startingUnit": [
+        "starting_unit"
+      ],
+      "techLevel": [
+        "rule_tech_level"
+      ],
+      "stockPrerequisitesMet": [
+        "prerequisites_met"
+      ]
+    },
+    "objectives_current": {
+      "id": [
+        "objective_id"
+      ],
+      "kind": [
+        "objective_kind"
+      ],
+      "stage": [
+        "objective_stage"
+      ],
+      "status": [
+        "objective_status"
+      ],
+      "source": [
+        "objective_source"
+      ],
+      "publicTarget": [
+        "objective_public_target"
+      ],
+      "deadlineFrame": [
+        "objective_deadline_frame"
+      ],
+      "objectiveState": [
+        "objective_state"
+      ]
+    },
+    "map_knowledge": {
+      "exploredTerrain": [
+        "get:Revealed",
+        "get:LandType",
+        "known_land",
+        "survey_water"
+      ],
+      "terrain": [
+        "cell_sample"
+      ]
     }
   }
 }

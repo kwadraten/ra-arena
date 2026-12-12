@@ -8,6 +8,27 @@ pub fn start_match() -> Unit { () }
 pub fn play() -> Unit {
   guard @sdk.seat_house() is Some(house) else { return }
   guard @sdk.find(house, 0L) is Some(own) && own.count >= 1 else { return }
+  if @sdk.frame() >= 800 && @sdk.frame() <= 805 {
+    if @sdk.frame() == 805 {
+      guard @sdk.mode_id() is None && @sdk.mode_domain() is None &&
+        @sdk.role() is None && @sdk.game_mode_class() is None else { return }
+    } else {
+      let expected = match @sdk.frame() {
+        800 => b"navalwar"
+        801 => b"duel"
+        802 => b"megawealth"
+        803 => b"landrush"
+        _ => b"future.mode"
+      }
+      guard @sdk.same_bytes(@sdk.game_mode_class(), b"ManBattle") &&
+        @sdk.same_bytes(@sdk.mode_mode_class(), b"ManBattle") &&
+        @sdk.same_bytes(@sdk.mode_id(), expected) &&
+        @sdk.same_bytes(@sdk.mode_domain(), b"example") &&
+        @sdk.same_bytes(@sdk.role(), b"competitor") else { return }
+    }
+    ignore(@sdk.deploy_mcv(house, own.objects[0]))
+    return
+  }
   if @sdk.has_public_string(b"ra-arena/match-info-v1/role/competitor") {
     guard @sdk.competitor_seats() == Some(2) && @sdk.map_width() == Some(42) else { return }
     guard @sdk.map_coordinates_is(b"rx-ry") && @sdk.map_theater_is(b"SNOW") else { return }

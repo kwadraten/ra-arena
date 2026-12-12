@@ -266,3 +266,152 @@ TakeProduct = 27
 OBJECTS = 0
 HOUSES = 1
 CELLS = 2
+
+[queries]
+
+[queries.match_info]
+competitorSeats = ["competitor_seats"]
+revision = ["revision"]
+effectiveFrame = ["effective_frame"]
+"map.width" = ["map_width"]
+"map.height" = ["map_height"]
+"map.theater" = ["map_theater"]
+"map.coordinates" = ["map_coordinates"]
+"mode.originalRow" = ["mode_original_row"]
+rulesState = ["rules_state"]
+"mode.domain" = ["mode_domain"]
+"mode.id" = ["mode_id"]
+"mode.modeClass" = ["mode_mode_class", "game_mode_class"]
+role = ["role"]
+
+[queries.match_options]
+"initialOptions.startingCredits" = ["initial_starting_credits"]
+"initialOptions.unitCount" = ["initial_unit_count"]
+"initialOptions.bases" = ["initial_bases"]
+"initialOptions.techLevel" = ["initial_tech_level"]
+"initialOptions.shortGame" = ["initial_short_game"]
+"initialOptions.superWeapons" = ["initial_super_weapons"]
+"initialOptions.mcvRedeploy" = ["initial_mcv_redeploy"]
+"initialOptions.allyChangeAllowed" = ["initial_ally_change_allowed"]
+"initialOptions.buildOffAlly" = ["initial_build_off_ally"]
+"initialOptions.shroud" = ["initial_shroud"]
+"initialOptions.fogOfWar" = ["initial_fog_of_war"]
+"currentOptions.startingCredits" = ["current_starting_credits"]
+"currentOptions.unitCount" = ["current_unit_count"]
+"currentOptions.bases" = ["current_bases"]
+"currentOptions.techLevel" = ["current_tech_level"]
+"currentOptions.shortGame" = ["current_short_game"]
+"currentOptions.superWeapons" = ["current_super_weapons"]
+"currentOptions.mcvRedeploy" = ["current_mcv_redeploy"]
+"currentOptions.allyChangeAllowed" = ["current_ally_change_allowed"]
+"currentOptions.buildOffAlly" = ["current_build_off_ally"]
+"currentOptions.shroud" = ["current_shroud"]
+"currentOptions.fogOfWar" = ["current_fog_of_war"]
+
+[queries.rules_type]
+access = ["tech_allowed"]
+buildFrames = ["rule_build_frames"]
+buildLimit = ["rule_build_limit"]
+capabilities = ["rule_capabilities_count", "rule_capabilities_at"]
+code = ["technology"]
+factories = ["rule_factories_count", "rule_factories_at"]
+power = ["get:Power"]
+prerequisites = ["rule_prerequisites_count", "rule_prerequisites_at"]
+price = ["get:Cost"]
+startingUnit = ["starting_unit"]
+techLevel = ["rule_tech_level"]
+stockPrerequisitesMet = ["prerequisites_met"]
+
+[queries.objectives_current]
+id = ["objective_id"]
+kind = ["objective_kind"]
+stage = ["objective_stage"]
+status = ["objective_status"]
+source = ["objective_source"]
+publicTarget = ["objective_public_target"]
+deadlineFrame = ["objective_deadline_frame"]
+objectiveState = ["objective_state"]
+
+[queries.map_knowledge]
+exploredTerrain = ["get:Revealed", "get:LandType", "known_land", "survey_water"]
+terrain = ["cell_sample"]
+
+[support]
+imports = [
+  { name = "frame", status = "enabled", binding = "decision_logic_frame" },
+  { name = "get", status = "enabled", binding = "seat_property" },
+  { name = "get_many", status = "enabled", binding = "seat_properties_row_major" },
+  { name = "find", status = "enabled", binding = "seat_page" },
+  { name = "order", status = "enabled", binding = "decision_batch" },
+  { name = "random", status = "enabled", binding = "seat_stream" },
+  { name = "lookup", status = "enabled", binding = "public_name" },
+  { name = "name_of", status = "enabled", binding = "public_name" },
+]
+callbacks = [
+  { name = "vera_init", status = "enabled", binding = "optional_first_snapshot" },
+  { name = "on_scenario_start", status = "enabled", binding = "optional_first_snapshot" },
+  { name = "on_frame", status = "enabled", binding = "required_each_decision" },
+]
+properties = [
+  { name = "SeatHouse", status = "read", reference = "global", source = ["BotView"], access = "seat_reference" },
+  { name = "Frame", status = "read", reference = "global", source = ["BotView.frame"] },
+  { name = "Owner", status = "read", reference = "object", source = ["BotView.units", "BotView.buildings"], access = "own_only" },
+  { name = "Category", status = "read", reference = "object", source = ["BotUnit.category"] },
+  { name = "OnMap", status = "read", reference = "object", source = ["BotUnit.id"], access = "current_handle" },
+  { name = "Cell", status = "read", reference = "object", source = ["BotUnit.x", "BotUnit.y"] },
+  { name = "LandType", status = "read", reference = "cell", source = ["ExploredRow.cells"], access = "known_static_kind" },
+  { name = "Revealed", status = "read", reference = "cell", source = ["ExploredRow.cells"], access = "explored_not_current_sight" },
+  { name = "Cost", status = "read", reference = "type", source = ["PublicTypeRule.price"], access = "base_credits" },
+  { name = "Power", status = "read", reference = "type", source = ["PublicTypeRule.power"] },
+  { name = "Money", status = "read", reference = "house", source = ["Economy.credits"] },
+  { name = "PowerOutput", status = "read", reference = "house", source = ["Economy.powerOutput"] },
+  { name = "PowerDrain", status = "read", reference = "house", source = ["Economy.powerDrain"] },
+  { name = "IsDefeated", status = "read", reference = "house", source = ["BotPlayer.own", "BotPlayer.defeated"], access = "own_only" },
+  { name = "Type", status = "read", reference = "object", source = ["BotUnit.type"] },
+  { name = "GameMode", status = "read", reference = "global", source = ["GameModeInfo.modeClass"], access = "class_string_id" },
+  { name = "Placeable", status = "filter_only", reference = "cell", source = ["BotView.actions"], access = "positive_place_filter_only" },
+  { name = "Factory.Building.Type", status = "read", reference = "house", source = ["Production.category", "Production.type"], access = "current_product" },
+  { name = "Factory.Building.Progress", status = "read", reference = "house", source = ["Production.category", "Production.progress"], access = "current_product" },
+  { name = "Factory.Building.Ready", status = "read", reference = "house", source = ["Production.category", "Production.state"], access = "current_product" },
+  { name = "Factory.Building.Queued", status = "read", reference = "house", source = ["Production.category", "Production.queued", "Production.state"], access = "queue_total" },
+  { name = "Factory.Defense.Type", status = "read", reference = "house", source = ["Production.category", "Production.type"], access = "current_product" },
+  { name = "Factory.Defense.Progress", status = "read", reference = "house", source = ["Production.category", "Production.progress"], access = "current_product" },
+  { name = "Factory.Defense.Ready", status = "read", reference = "house", source = ["Production.category", "Production.state"], access = "current_product" },
+  { name = "Factory.Defense.Queued", status = "read", reference = "house", source = ["Production.category", "Production.queued", "Production.state"], access = "queue_total" },
+  { name = "Factory.Infantry.Type", status = "read", reference = "house", source = ["Production.category", "Production.type"], access = "current_product" },
+  { name = "Factory.Infantry.Progress", status = "read", reference = "house", source = ["Production.category", "Production.progress"], access = "current_product" },
+  { name = "Factory.Infantry.Ready", status = "read", reference = "house", source = ["Production.category", "Production.state"], access = "current_product" },
+  { name = "Factory.Infantry.Queued", status = "read", reference = "house", source = ["Production.category", "Production.queued", "Production.state"], access = "queue_total" },
+  { name = "Factory.Vehicle.Type", status = "read", reference = "house", source = ["Production.category", "Production.type"], access = "current_product" },
+  { name = "Factory.Vehicle.Progress", status = "read", reference = "house", source = ["Production.category", "Production.progress"], access = "current_product" },
+  { name = "Factory.Vehicle.Ready", status = "read", reference = "house", source = ["Production.category", "Production.state"], access = "current_product" },
+  { name = "Factory.Vehicle.Queued", status = "read", reference = "house", source = ["Production.category", "Production.queued", "Production.state"], access = "queue_total" },
+  { name = "Factory.Naval.Type", status = "read", reference = "house", source = ["Production.category", "Production.type"], access = "current_product" },
+  { name = "Factory.Naval.Progress", status = "read", reference = "house", source = ["Production.category", "Production.progress"], access = "current_product" },
+  { name = "Factory.Naval.Ready", status = "read", reference = "house", source = ["Production.category", "Production.state"], access = "current_product" },
+  { name = "Factory.Naval.Queued", status = "read", reference = "house", source = ["Production.category", "Production.queued", "Production.state"], access = "queue_total" },
+  { name = "Factory.Aircraft.Type", status = "read", reference = "house", source = ["Production.category", "Production.type"], access = "current_product" },
+  { name = "Factory.Aircraft.Progress", status = "read", reference = "house", source = ["Production.category", "Production.progress"], access = "current_product" },
+  { name = "Factory.Aircraft.Ready", status = "read", reference = "house", source = ["Production.category", "Production.state"], access = "current_product" },
+  { name = "Factory.Aircraft.Queued", status = "read", reference = "house", source = ["Production.category", "Production.queued", "Production.state"], access = "queue_total" },
+]
+orders = [
+  { name = "Move", status = "conditional", candidate = "move", request = "move", strategic = "march" },
+  { name = "Stop", status = "conditional", request = "stop" },
+  { name = "Attack", status = "conditional", candidate = "attack" },
+  { name = "AttackMove", status = "conditional", candidate = "attack_move", request = "attack_move", strategic = "attack_march" },
+  { name = "DeployMcv", status = "conditional", candidate = "deploy" },
+  { name = "QueueProduction", status = "conditional", candidate = "produce" },
+  { name = "PlaceReadyBuilding", status = "conditional", candidate = "place" },
+  { name = "TakeProduct", status = "automatic", automatic = true },
+]
+scopes = [
+  { name = "OBJECTS", status = "enabled", binding = "projected_objects_map_only" },
+  { name = "HOUSES", status = "enabled", binding = "own_house_only" },
+  { name = "CELLS", status = "enabled", binding = "explored_map_or_place_offers" },
+]
+name_kinds = [
+  { name = "STRING", status = "seat_public" },
+  { name = "TECHNO_TYPE", status = "seat_public" },
+  { name = "PROPERTY", status = "abi" },
+]

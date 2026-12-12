@@ -36,3 +36,9 @@ moon -C examples/moonbit-sdk check --target wasm
 `python tools/protocol-codegen/generate.py --package-moonbit runtime/moonbit-kit` 将公开定义和三个示例导出到新目录或空目录。在包目录运行 `python selftest.py --worker PATH_TO_WORKER` 编译并驱动示例。
 
 `wasm_abi.py` 从 VERA20K 的 ABI、加载器和宿主读写代码提取编号、参数签名、长度和偏移。[ABI 快照](../../protocol/generated/wasm-abi.json) 的 `source` 对应回放模块记录的引擎版本、上游提交及本地补丁版本。`moon_bindings.py` 校验参数与缓冲区宽度，按 [WASM 配置](../../protocol/profiles/wasm.toml) 中的 `page_capacity` 生成固定长度的输出数组。修改包装函数时编辑 [SDK 模板](sdk.mbt.in)，重新生成 `sdk.mbt` 后再测试。查询、筛选和订单缓冲区的字节偏移按 8 字节槽换算，两个 32 位字段共享槽时须保留高低位顺序。
+
+## WASM 能力表
+
+`protocol/wasm/arena.toml` 将本席可用的属性和订单绑定到公开观测字段、候选和参数请求。生成器从 VERA20K 提取编号和签名，与 `protocol/profiles/wasm.toml` 核对，再生成 `protocol/generated/wasm-abi.json` 的完整支持状态和五组查询。选手包只包含开放子集。新增绑定时同步更新 worker 实现和独立编号测试。
+
+`ra-arena-wasm-worker --capabilities` 输出编译时嵌入的完整表。`ra-arena-wasm-worker bot.wasm --check` 预检模块，列出导入、回调、未使用的函数导出和仍需运行时验证的项目。预检不执行回调，无法证明动态参数合法。

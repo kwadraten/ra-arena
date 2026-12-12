@@ -114,7 +114,27 @@ with tempfile.TemporaryDirectory() as tmp:
         (probe / "bot.mbt").write_bytes(Path(__file__).with_name("exploration.mbt").read_bytes())
         subprocess.run(["moon", "build", "--target", "wasm", "--release"], cwd=kit, check=True)
         explorer = kit / "_build/wasm/release/build/exploration/exploration.wasm"
-        subprocess.run([args.worker.resolve(), explorer, "--check"], check=True)
+        report = json.loads(subprocess.check_output([args.worker.resolve(), explorer, "--check"], timeout=15))
+        assert report["module"] == api["profile"]["module"]
+        assert "on_frame" in report["callbacks"] and set(report["imports"]) <= api["imports"].keys()
+        assert not report["ignoredFunctionExports"]
+        support = json.loads(subprocess.check_output([args.worker.resolve(), "--capabilities"], timeout=15))
+        assert support["queries"] == api["queries"]
+        for group, rows in api["support"].items():
+            for row in rows:
+                assert support["support"][group][row["name"]] == {k:v for k,v in row.items() if k != "name"}
+        # Synthetic observations only. No assumption about stock launch support.
+        for frame, mode in enumerate(("navalwar", "duel", "megawealth", "landrush", "future.mode", None), 800):
+            item = dict(examples[1], frame=frame)
+            if mode is None:
+                del item["matchInfo"]
+            else:
+                item["matchInfo"] = dict(item["matchInfo"], effectiveFrame=frame,
+                                         mode=dict(domain="example", id=mode, modeClass="ManBattle"))
+            run = subprocess.run([args.worker.resolve(), explorer], input=b"BOOT\n" + json.dumps(item).encode() + b"\n",
+                                 stdout=subprocess.PIPE, check=True, timeout=15, cwd=kit)
+            assert json.loads(run.stdout.splitlines()[1])["actionIds"] == ["a0_0"], (mode, run.stdout)
+        print("Shared class, open mode identifiers and missing extension passed")
         for cells, expected in [("i"*32 + "0fi", ["a0_0"]), ("2"*32 + "0f2", ["a0_0"]), ("f"*35, [])]:
             sample = json.loads((kit / "observation.json").read_bytes())
             sample["exploredTerrain"] = [dict(x=2, y=5, cells=cells)]

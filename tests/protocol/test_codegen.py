@@ -15,6 +15,28 @@ SDK = Path("examples/cpp-sdk/ra_arena_bot.hpp")
 
 
 class BaselineTests(unittest.TestCase):
+    def test_worker_inventory(self):
+        abi = json.loads((ROOT / "protocol/generated/wasm-abi.json").read_bytes())
+        api = tomllib.loads((ROOT / "examples/moonbit-sdk/arena.toml").read_text(encoding="utf-8"))
+        self.assertEqual(api["queries"], abi["queries"])
+        support = abi["support"]
+        for group in ("imports", "callbacks", "properties", "orders", "scopes", "name_kinds"):
+            self.assertEqual(support[group].keys(), set(abi[group]))
+        self.assertEqual(abi["orders"]["GuardArea"], abi["orders"]["Guard"])
+        self.assertEqual(abi["orders"]["EjectBunker"], 15)
+        self.assertEqual(support["imports"]["action"]["status"], "blocked")
+        self.assertEqual(support["callbacks"]["on_events"]["status"], "not_called")
+        self.assertEqual(support["properties"]["GameMode"]["source"], ["GameModeInfo.modeClass"])
+        self.assertEqual(support["properties"]["Placeable"]["status"], "filter_only")
+        self.assertEqual(support["orders"]["TakeProduct"]["status"], "automatic")
+        active = {abi["orders"][k]: (v.get("candidate"), v.get("request"), v.get("strategic"))
+                  for k, v in support["orders"].items() if v["status"] == "conditional"}
+        self.assertEqual(active, {
+            0: ("move", "move", "march"), 2: (None, "stop", None), 3: ("attack", None, None),
+            4: ("attack_move", "attack_move", "attack_march"), 6: ("deploy", None, None),
+            9: ("produce", None, None), 12: ("place", None, None),
+        })
+
     def test_public_field_index(self):
         def spec(name):
             return tomllib.loads((ROOT / "protocol" / (name + ".toml")).read_text(encoding="utf-8"))
@@ -50,7 +72,7 @@ class CodegenTests(unittest.TestCase):
         self.root = Path(tmp.name)
         vendor = Path("third_party/vera20k")
         abi = [vendor / file for file in (
-            "crates/wasm-ext/src/host.rs", "crates/wasm-ext/abi/src/lib.rs", "crates/wasm-ext/src/module.rs",
+            "crates/wasm-ext/abi/src/triggers.rs", "crates/wasm-ext/src/host.rs", "crates/wasm-ext/abi/src/lib.rs", "crates/wasm-ext/src/module.rs",
             "src/sim/ext_state/mod.rs", "src/sim/ext_modules/mod.rs",
             "src/sim/ext_modules/orders.rs", "src/skirmish_launch/bot_files.rs")]
         for file in [*abi, Path("engines/vera/live-replay/src/engine.rs"), *Path("protocol").rglob("*.toml"), SDK, *SCRIPT.parent.glob("*.py"), SCRIPT.parent / "sdk.mbt.in"]:
@@ -168,6 +190,13 @@ class CodegenTests(unittest.TestCase):
 
     def test_types_and_messages(self):
         for file, old, new in [
+            ("wasm/arena", "GameModeInfo.modeClass", "GameModeInfo.id"),
+            ("wasm/arena", "Economy.credits", "Economy.privateCredits"),
+            ("wasm/arena", "automatic = true", "automatic = false"),
+            ("wasm/arena", 'request = "stop"', 'request = "missing"'),
+            ("wasm/arena", "known_static_kind", "unknown_access"),
+            ("wasm/arena", "[scopes]", "[other]\n[scopes]"),
+            ("profiles/wasm", '"mode.modeClass" = 4252', ''),
             ("profiles/wasm", 'page_capacity = 32', 'page_capacity = true'),
             ("profiles/wasm", 'page_capacity = 32', 'page_capacity = 0'),
             ("profiles/wasm", 'arena = 4_398_046_511_104', 'arena = 1'),

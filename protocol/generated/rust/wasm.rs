@@ -8,6 +8,7 @@ pub const PART_PREFIX: &str = "PART1 ";
 pub const CHUNK_CAPABILITY: &str = "match-info-chunks-v1";
 pub const OBSERVATION_BYTES: usize = 1048576;
 pub const PART_BYTES: usize = 2048;
+pub const MAX_DECISION_ORDERS: i32 = 128;
 pub const STOCK_TYPES: &[&str] = &["ADOG", "CARRIER", "DEST", "DOG", "E1", "E2", "GGI", "HTNK", "INIT", "LTNK", "MTNK", "ORCA"];
 pub const OBJECTIVE_DEADLINE_STRING: i32 = 4096;
 pub const FILE_BYTES: u64 = 8388608;
@@ -219,4 +220,34 @@ pub fn check_match_update(
             && row.capabilities.as_ref().is_none_or(|v| v.len() <= 50), "type rule list overflow");
     }
     Ok(())
+}
+// Generated from protocol/wasm/arena.toml. Do not edit.
+pub fn object_filter(id: i32) -> bool {
+    matches!(id, PROP_OWNER | PROP_ON_MAP | PROP_CELL | PROP_CATEGORY | PROP_TYPE)
+}
+pub fn candidate_kind(id: i32) -> Option<&'static str> {
+    match id {
+        CMD_MOVE => Some("move"),
+        CMD_ATTACK_MOVE => Some("attack_move"),
+        CMD_ATTACK => Some("attack"),
+        CMD_DEPLOY_MCV => Some("deploy"),
+        CMD_QUEUE_PRODUCTION => Some("produce"),
+        CMD_PLACE_READY_BUILDING => Some("place"),
+        _ => None,
+    }
+}
+pub fn request_kind(id: i32) -> Option<&'static str> {
+    match id {
+        CMD_MOVE => Some("move"),
+        CMD_ATTACK_MOVE => Some("attack_move"),
+        CMD_STOP => Some("stop"),
+        _ => None,
+    }
+}
+pub fn strategic_kind(id: i32) -> Option<&'static str> {
+    match id {
+        CMD_MOVE => Some("march"),
+        CMD_ATTACK_MOVE => Some("attack_march"),
+        _ => None,
+    }
 }
