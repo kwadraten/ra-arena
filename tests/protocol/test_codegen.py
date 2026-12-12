@@ -50,10 +50,10 @@ class CodegenTests(unittest.TestCase):
         self.root = Path(tmp.name)
         vendor = Path("third_party/vera20k")
         abi = [vendor / file for file in (
-            "crates/wasm-ext/abi/src/lib.rs", "crates/wasm-ext/src/module.rs",
+            "crates/wasm-ext/src/host.rs", "crates/wasm-ext/abi/src/lib.rs", "crates/wasm-ext/src/module.rs",
             "src/sim/ext_state/mod.rs", "src/sim/ext_modules/mod.rs",
             "src/sim/ext_modules/orders.rs", "src/skirmish_launch/bot_files.rs")]
-        for file in [*abi, *Path("protocol").rglob("*.toml"), SDK, *SCRIPT.parent.glob("*.py")]:
+        for file in [*abi, Path("engines/vera/live-replay/src/engine.rs"), *Path("protocol").rglob("*.toml"), SDK, *SCRIPT.parent.glob("*.py"), SCRIPT.parent / "sdk.mbt.in"]:
             (self.root / file).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / file, self.root / file)
         (self.root / "dotnet/Arena").mkdir(parents=True)
@@ -100,6 +100,47 @@ class CodegenTests(unittest.TestCase):
         for file, expected in by_file.items():
             self.assertIn(expected, (self.root / file).read_bytes(), file)
 
+    def test_wasm_layout_and_signature_drift(self):
+        crate = self.root / "third_party/vera20k/crates/wasm-ext"
+        for file, old, new in [
+            ("abi/src/lib.rs", "prop: i32, out: ptr", "prop: i64, out: ptr"),
+            ("abi/src/lib.rs", '("frame", "() -> i32"),', '("frame", "() -> i32"), ("frame", "() -> i32"),'),
+            ("abi/src/lib.rs", "Gone = 1,", "Gone = 0,"),
+            ("abi/src/lib.rs", "target: le_i64(header, 8)", "target: le_i32(header, 8)"),
+            ("abi/src/lib.rs", "owner: le_i64(header, 32)", "owner: le_i64(header, 40)"),
+            ("abi/src/lib.rs", "vera:sim@1.0", "vera:sim@2.0"),
+            ("src/host.rs", "bytes[8..].copy_from_slice(&next", "bytes[4..].copy_from_slice(&next"),
+            ("src/host.rs", "count_out, &(total as i32)", "count_out, &(total as i64)"),
+        ]:
+            with self.subTest(file=file, old=old):
+                path = crate / file
+                original = path.read_text(encoding="utf-8")
+                self.assertIn(old, original)
+                path.write_text(original.replace(old, new, 1), encoding="utf-8")
+                result = self.generate()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(b"Traceback", result.stderr)
+                path.write_text(original, encoding="utf-8")
+
+    def test_moonbit_page_buffers_follow_profile(self):
+        self.assertEqual(self.generate().returncode, 0)
+        policy = self.root / "protocol/profiles/wasm.toml"
+        original = policy.read_text(encoding="utf-8")
+        policy.write_text(original.replace("page_capacity = 32", "page_capacity = 17"), encoding="utf-8")
+        stale = self.generate("--check")
+        self.assertEqual(stale.returncode, 1)
+        self.assertEqual(set(map(Path, stale.stdout.decode().splitlines())), {
+            Path("examples/moonbit-sdk/sdk.mbt"), Path("examples/moonbit-sdk/arena.toml"),
+            Path("protocol/generated/wasm-abi.json")})
+        self.assertEqual(self.generate().returncode, 0)
+        sdk = (self.root / "examples/moonbit-sdk/sdk.mbt").read_text(encoding="utf-8")
+        self.assertEqual(sdk.count("[" + ", ".join(["0L"] * 17) + "]"), 3)
+        self.assertIn("page.count <= 17", sdk)
+        self.assertIn("raw_find(query, 64, out, 17, result)", sdk)
+        self.assertIn("raw_find(query, 80, out, 17, result)", sdk)
+        self.assertIn("raw_find(query, 80, out, 1, result)", sdk)
+        self.assertEqual(self.generate("--check").returncode, 0)
+
     def test_match_fields_need_delivery_rules(self):
         path = self.root / "protocol/types.toml"
         field = '  { name = "role", type = "string" },'
@@ -127,6 +168,8 @@ class CodegenTests(unittest.TestCase):
 
     def test_types_and_messages(self):
         for file, old, new in [
+            ("profiles/wasm", 'page_capacity = 32', 'page_capacity = true'),
+            ("profiles/wasm", 'page_capacity = 32', 'page_capacity = 0'),
             ("profiles/wasm", 'arena = 4_398_046_511_104', 'arena = 1'),
             ("profiles/wasm", 'standalone = 4_000_000_000', 'standalone = -1'),
             ("profiles/wasm", 'revision = 4201', 'revision = 4998'),

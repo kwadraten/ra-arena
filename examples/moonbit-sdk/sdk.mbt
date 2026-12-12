@@ -1,3 +1,4 @@
+// Generated from tools/protocol-codegen/sdk.mbt.in and the VERA20K ABI. Do not edit.
 /// A failed read returns None, including a stale reference after loss of sight.
 pub fn get(obj : Int64, property : Int) -> Int64? {
   let out : FixedArray[Int64] = [0L]

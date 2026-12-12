@@ -33,10 +33,15 @@ scope = 2
 property = 4
 value = 8
 
+[offsets.find_result]
+count = 0
+next = 8
+
 [sizes]
 query = 64
 clause = 16
 order = 24
+find_result = 16
 
 [refs]
 GLOBAL = 1125899906842624
@@ -192,6 +197,7 @@ module = "vera:sim@1.0"
 callbacks = ["vera_init", "on_scenario_start", "on_frame"]
 target = "wasm"
 experimental = true
+page_capacity = 32
 
 [imports]
 frame = "() -> i32"

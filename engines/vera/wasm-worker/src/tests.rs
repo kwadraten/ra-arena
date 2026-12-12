@@ -24,6 +24,11 @@ fn generated_ids_match_compiled_abi() {
     for &(name, signature) in upstream::IMPORTS {
         assert_eq!(table["imports"][name], signature, "{name}");
     }
+    assert_eq!(table["sizes"]["query"], Query::HEADER);
+    assert_eq!(table["sizes"]["clause"], Query::CLAUSE);
+    assert_eq!(table["sizes"]["order"], Order::HEADER);
+    assert_eq!(MAX_CLAUSES, Query::MAX_CLAUSES as u64);
+    assert_eq!(MEMORY_BYTES, upstream::Limits::BOT.memory_bytes as u64);
     assert_eq!(MAX_SCAN, upstream::MAX_SCAN);
     assert_eq!(MAX_UNITS, Order::MAX_UNITS as u64);
 }
@@ -107,6 +112,28 @@ fn reject_start_imports_and_oversize_before_compilation() {
         );
     }
     assert!(super::load(&vec![0; FILE_BYTES as usize + 1]).is_err());
+}
+
+#[test]
+fn imports_must_use_the_reviewed_module_and_function_type() {
+    let module = |name: &str, function: &str, signature: &str| {
+        wat::parse_str(format!(
+            r#"(module
+                (import "{name}" "{function}" (func {signature}))
+                (memory (export "memory") 1)
+                (func (export "on_frame")))"#
+        )).unwrap()
+    };
+    super::load(&module("vera:sim@1.0", "frame", "(result i32)")).unwrap();
+    for (name, function, signature) in [
+        ("vera:sim@2.0", "frame", "(result i32)"),
+        ("wasi_snapshot_preview1", "clock_time_get", "(result i32)"),
+        ("vera:sim@1.0", "frame", "(result i64)"),
+        ("vera:sim@1.0", "get", "(param i32 i32 i32) (result i32)"),
+        ("vera:sim@1.0", "set", "(param i64 i32 i64) (result i32)"),
+    ] {
+        assert!(super::load(&module(name, function, signature)).is_err(), "{name}::{function}");
+    }
 }
 
 #[test]

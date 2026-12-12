@@ -18,6 +18,7 @@ jobs:
             tests/protocol
             dotnet/Arena
             engines/vera/host
+            engines/vera/live-replay/src
             examples/moonbit-sdk
             examples/cpp-sdk
             examples/ladder/minimal-cpp-bot

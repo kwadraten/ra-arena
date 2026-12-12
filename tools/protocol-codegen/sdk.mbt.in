@@ -1,0 +1,380 @@
+/// A failed read returns None, including a stale reference after loss of sight.
+pub fn get(obj : Int64, property : Int) -> Int64? {
+  let out : FixedArray[Int64] = [0L]
+  if raw_get(obj, property, out) == STATUS_OK { Some(out[0]) } else { None }
+}
+
+pub fn seat_house() -> Int64? {
+  match get(REF_GLOBAL, PROP_SEAT_HOUSE) {
+    Some(house) if house != 0L => Some(house)
+    _ => None
+  }
+}
+
+pub fn frame() -> Int {
+  raw_frame()
+}
+
+/// Inclusive bounds. Invalid input does not advance the random stream.
+pub fn random_between(lo : Int, hi : Int) -> Int? {
+  guard lo <= hi else { return None }
+  let out : FixedArray[Int] = [0]
+  if raw_random(lo, hi, out) == STATUS_OK { Some(out[0]) } else { None }
+}
+
+pub(all) struct Page {
+  objects : FixedArray[Int64]
+  count : Int
+  next : Int64
+}
+
+/// Page through the visible objects of one house. Cursor zero ends a scan.
+pub fn find(house : Int64, after : Int64) -> Page? {
+  let query : FixedArray[Int64] = @QUERY_ZERO@
+  query[@scope@] = SCOPE_OBJECTS.to_int64()
+  query[@owner@] = house
+  query[@viewpoint@] = house
+  query[@after@] = after
+  let out : FixedArray[Int64] = @PAGE_ZERO@
+  let result : FixedArray[Int64] = @RESULT_ZERO@
+  guard raw_find(query, @QUERY@, out, @PAGE@, result) == STATUS_OK else { return None }
+  let count = result[0].to_int()
+  guard count >= 0 && count <= out.length() else { return None }
+  Some({ objects: out, count, next: result[1] })
+}
+
+pub fn cell(x : Int, y : Int) -> Int64? {
+  guard x >= 0 && y >= 0 && x <= 65535 && y <= 65535 else { return None }
+  Some(REF_CELL | (x.to_int64() << 16) | y.to_int64())
+}
+
+/// Submit one unit command, or a production command with no actor.
+pub fn order(house : Int64, kind : Int, actor : Int64, target : Int64, value : Int64) -> Int {
+  let count = if actor == 0L { 0 } else { 1 }
+  let data : FixedArray[Int64] = @ORDER_ZERO@
+  data[@kind@] = kind.to_int64() | (count.to_int64() << 32)
+  data[@target@] = target
+  data[@value@] = value
+  data[@actor@] = actor
+  raw_order(house, data, @ORDER@ + count * 8)
+}
+
+fn decimal_id(value : Int64) -> Bytes {
+  let last = Bytes::make(1, (48 + (value % 10L).to_int()).to_byte())
+  if value < 10L { last } else { decimal_id(value / 10L) + last }
+}
+
+/// None on a host without Arena action offers.
+pub fn deploy_offered(actor : Int64) -> Bool? {
+  guard has_public_string(b"ra-arena/offers-v1") else { return None }
+  Some(actor > 0L && has_public_string(b"ra-arena/offers-v1/deploy/" + decimal_id(actor)))
+}
+
+pub fn deploy_mcv(house : Int64, actor : Int64) -> Bool {
+  guard deploy_offered(actor) != Some(false) else { return false }
+  order(house, CMD_DEPLOY_MCV, actor, 0L, 0L) == STATUS_OK
+}
+
+/// Resolve a technology already known to this seat.
+pub fn technology(code : Bytes) -> Int64? {
+  let out : FixedArray[Int64] = [0L]
+  guard raw_lookup(NAME_TECHNO_TYPE, code, code.length(), out) == STATUS_OK else { return None }
+  Some(REF_TYPE | out[0])
+}
+
+/// A lookup miss does not establish a different game mode.
+pub fn has_public_string(name : Bytes) -> Bool {
+  let out : FixedArray[Int64] = [0L]
+  raw_lookup(NAME_STRING, name, name.length(), out) == STATUS_OK
+}
+
+/// Static tech gate only. A missing public record is unknown.
+pub fn tech_allowed(code : Bytes) -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/allowed/" + code) { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/banned/" + code) { return Some(false) }
+  None
+}
+
+/// Initial roster eligibility is independent of production.
+pub fn starting_unit(code : Bytes) -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/starter/" + code) { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/nonstarter/" + code) { return Some(false) }
+  None
+}
+
+pub fn queue(house : Int64, product : Int64) -> Bool {
+  order(house, CMD_QUEUE_PRODUCTION, 0L, 0L, product) == STATUS_OK
+}
+
+pub fn move_to(house : Int64, actor : Int64, target : Int64) -> Bool {
+  order(house, CMD_MOVE, actor, target, 0L) == STATUS_OK
+}
+
+pub fn offset(origin : Int64, dx : Int, dy : Int) -> Int64? {
+  guard (origin >> 32) == (REF_CELL >> 32) else { return None }
+  cell(((origin >> 16) & 65535L).to_int() + dx, (origin & 65535L).to_int() + dy)
+}
+
+/// Request a placeable cell in a bounded square around a known building.
+pub fn place_near(house : Int64, product : Int64, origin : Int64) -> Bool {
+  guard offset(origin, -6, -6) is Some(start) else { return false }
+  let query : FixedArray[Int64] = @PLACE_ZERO@
+  query[@scope@] = SCOPE_CELLS.to_int64() | (2L << 32)
+  query[@cell@] = start
+  query[@radius@] = 15L | (15L << 32)
+  query[@type_ref@] = product
+  query[@viewpoint@] = house
+  query[@property@] = PROP_PLACEABLE.to_int64() << 32
+  let out : FixedArray[Int64] = [0L]
+  let result : FixedArray[Int64] = @RESULT_ZERO@
+  guard raw_find(query, @FILTERED@, out, 1, result) == STATUS_OK && result[0] == 1L else { return false }
+  order(house, CMD_PLACE_READY_BUILDING, 0L, out[0], product) == STATUS_OK
+}
+
+/// Native computer seats explicitly collect the finished unit.
+pub fn take_infantry(house : Int64) -> Bool {
+  order(house, CMD_TAKE_PRODUCT, 0L, 0L, FACTORY_INFANTRY.to_int64()) == STATUS_OK
+}
+
+/// The caller owns the output buffer. Only the first returned bytes are valid.
+pub fn read_name(kind : Int, id : Int, out : Bytes) -> Int? {
+  let written : FixedArray[Int64] = [0L]
+  guard raw_name_of(kind, id, out, out.length(), written) == STATUS_OK else { return None }
+  let size = written[0].to_int()
+  if size < 0 || size > out.length() { None } else { Some(size) }
+}
+
+/// Fetch a single property for every reference on a page. A failed
+/// element invalidates the batch, since zero can be a real value.
+/// Only the first page.count entries are valid. Explicit buffers avoid
+/// SIMD instructions emitted by some MoonBit array initializers.
+pub fn read_page(page : Page, property : Int) -> FixedArray[Int64]? {
+  guard page.count > 0 && page.count <= @PAGE@ && page.count <= page.objects.length() else { return None }
+  let props : FixedArray[Int] = [property]
+  let count : FixedArray[Int] = [0]
+  let out : FixedArray[Int64] = @PAGE_ZERO@
+  guard raw_get_many(page.objects, page.count, props, 1, out, count) == STATUS_OK else { return None }
+  if count[0] == page.count { Some(out) } else { None }
+}
+
+/// Arena only. Return known cells of a base land kind, e.g. water (2).
+/// Follow next even if the scan limit produced an empty page.
+pub fn known_land(house : Int64, kind : Int, after : Int64) -> Page? {
+  guard kind >= 0 && kind <= @MAX_KIND@ else { return None }
+  let query : FixedArray[Int64] = @FILTERED_ZERO@
+  query[@scope@] = SCOPE_CELLS.to_int64()
+  query[@viewpoint@] = house
+  query[@after@] = after
+  query[@property@] = PROP_LAND_TYPE.to_int64() << 32
+  query[@clause_value@] = kind.to_int64()
+  let out : FixedArray[Int64] = @PAGE_ZERO@
+  let result : FixedArray[Int64] = @RESULT_ZERO@
+  guard raw_find(query, @FILTERED@, out, @PAGE@, result) == STATUS_OK else { return None }
+  let count = result[0].to_int()
+  guard count >= 0 && count <= out.length() else { return None }
+  Some({ objects: out, count, next: result[1] })
+}
+
+/// The active objective may describe a phase transition or a terminal deadline.
+pub fn objective_kind_is(kind : Bytes) -> Bool {
+  has_public_string(b"ra-arena/match-info-v1/objective/" + kind)
+}
+
+pub fn deadline_frame() -> Int? {
+  guard has_public_string(b"ra-arena/match-info-v1/objectives/available") else { return None }
+  let digits = Bytes::make(10, b'\x00')
+  guard read_name(NAME_STRING, OBJECTIVE_DEADLINE_STRING, digits) is Some(n) && n > 0 && n <= 9 else { return None }
+  let mut frame = 0
+  for i in 0..<n {
+    let digit = digits[i].to_int() - 48
+    guard digit >= 0 && digit <= 9 else { return None }
+    frame = frame * 10 + digit
+  }
+  Some(frame)
+}
+
+/// Only the stock list has live prerequisite information.
+pub fn prerequisites_met(code : Bytes) -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/prerequisites/met/" + code) { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/prerequisites/missing/" + code) { return Some(false) }
+  None
+}
+
+/// Compare the current balance with the public base cost, ignoring discounts.
+pub fn covers_base_price(house : Int64, code : Bytes) -> Bool? {
+  guard technology(code) is Some(product) else { return None }
+  guard get(product, PROP_COST) is Some(cost) else { return None }
+  guard get(house, PROP_MONEY) is Some(credits) else { return None }
+  Some(credits >= cost)
+}
+
+/// A foreign host may use the same numeric string slot for unrelated text.
+fn room_number(slot : Int, prefix : Bytes) -> Int? {
+  let text = Bytes::make(96, b'\x00')
+  guard read_name(NAME_STRING, slot, text) is Some(n) && n > prefix.length() else { return None }
+  for i in 0..<prefix.length() {
+    if text[i] != prefix[i] { return None }
+  }
+  let negative = text[prefix.length()] == b'-'
+  let start = prefix.length() + (if negative { 1 } else { 0 })
+  guard start < n else { return None }
+  let mut value = 0L
+  for i in start..<n {
+    let digit = text[i].to_int() - 48
+    guard digit >= 0 && digit <= 9 else { return None }
+    value = value * 10L + digit.to_int64()
+    guard value <= 2147483648L else { return None }
+  }
+  if negative { Some((-value).to_int()) } else if value < 2147483648L { Some(value.to_int()) } else { None }
+}
+
+/// A stage has at most eight leaves. Indices are zero-based within the active group.
+fn stage_path(index : Int) -> Bytes {
+  b"ra-arena/match-info-v1/goal/" + Bytes::make(1, (48 + index).to_byte())
+}
+
+pub fn goal_kind_is(index : Int, kind : Bytes) -> Bool {
+  guard index >= 0 && index < 8 else { return false }
+  has_public_string(stage_path(index) + b"/kind/" + kind)
+}
+
+pub fn goal_target_is(index : Int, target : Bytes) -> Bool {
+  guard index >= 0 && index < 8 else { return false }
+  has_public_string(stage_path(index) + b"/target/" + target)
+}
+
+pub fn goal_points(index : Int) -> Int? {
+  guard goal_kind_is(index, b"score") else { return None }
+  room_number(OBJECTIVE_DEADLINE_STRING + 42 + index * 3, stage_path(index) + b"/target/")
+}
+
+pub(all) struct WaterSurvey {
+  sampled : Int
+  water : Int
+  connected : Bool?
+}
+
+fn water_route(cells : UninitializedArray[Byte], width : Int, start : Int, goal : Int, unknown : Bool) -> Bool {
+  let size = cells.length()
+  let seen : UninitializedArray[Byte] = UninitializedArray::make(size)
+  for i in 0..<size { seen[i] = b'\x00' }
+  let queue : UninitializedArray[Int] = UninitializedArray::make(size)
+  let mut count = 0
+  fn add(i : Int) -> Unit {
+    if seen[i] != b'\x00' || !(cells[i] == b'w' || (unknown && cells[i] == b'?')) { return }
+    seen[i] = b'y'
+    queue[count] = i
+    count = count + 1
+  }
+  add(start)
+  let mut n = 0
+  while n < count {
+    let i = queue[n]
+    if i == goal { return true }
+    if i % width > 0 { add(i - 1) }
+    if i % width + 1 < width { add(i + 1) }
+    if i >= width { add(i - width) }
+    if i + width < size { add(i + width) }
+    n = n + 1
+  }
+  false
+}
+
+/// Only the named rectangle is considered. Unknown samples are never treated as proof.
+pub fn survey_water(x : Int, y : Int, width : Int, height : Int,
+                    ax : Int, ay : Int, bx : Int, by : Int) -> WaterSurvey? {
+  guard x >= 0 && y >= 0 && x < 512 && y < 512 && width > 0 && height > 0 &&
+    width <= 512 - x && height <= 512 - y && width * height <= 4096 else { return None }
+  guard ax >= x && ax < x + width && ay >= y && ay < y + height &&
+    bx >= x && bx < x + width && by >= y && by < y + height else { return None }
+  let cells : UninitializedArray[Byte] = UninitializedArray::make(width * height)
+  let mut sampled = 0
+  let mut water = 0
+  for i in 0..<(width * height) {
+    cells[i] = b'?'
+    guard cell(x + i % width, y + i / width) is Some(point) else { return None }
+    guard get(point, PROP_REVEALED) is Some(explored) else { return None }
+    if explored == 0L { continue }
+    guard get(point, PROP_LAND_TYPE) is Some(land) else { return None }
+    sampled = sampled + 1
+    if land == 2L {
+      water = water + 1
+      cells[i] = b'w'
+    } else {
+      cells[i] = b'l'
+    }
+  }
+  let start = (ay - y) * width + ax - x
+  let goal = (by - y) * width + bx - x
+  let connected = if water_route(cells, width, start, goal, false) {
+    Some(true)
+  } else if water_route(cells, width, start, goal, true) {
+    None
+  } else {
+    Some(false)
+  }
+  Some({ sampled, water, connected })
+}
+
+fn rule_slot(code : Bytes, offset : Int) -> Int? {
+  guard technology(code) is Some(product) else { return None }
+  let handle = product - REF_TYPE
+  guard handle > 0L && handle < ((2147483647 - RULE_BASE) / RULE_STRIDE).to_int64() else { return None }
+  Some(RULE_BASE + handle.to_int() * RULE_STRIDE + offset)
+}
+
+fn rule_number(code : Bytes, offset : Int) -> Int? {
+  guard rule_slot(code, offset) is Some(slot) else { return None }
+  room_number(slot, b"ra-arena/type-v1/" + code + b"/")
+}
+
+fn rule_element(code : Bytes, offset : Int, index : Int) -> Bytes? {
+  guard index >= 0 && index < RULE_STRIDE && rule_number(code, offset) is Some(count) && index < count else { return None }
+  guard rule_slot(code, offset + 1 + index) is Some(slot) else { return None }
+  named_bytes(slot, b"ra-arena/type-v1/" + code + b"/")
+}
+
+fn named_bytes(slot : Int, prefix : Bytes) -> Bytes? {
+  let text = Bytes::make(256, b'\x00')
+  guard read_name(NAME_STRING, slot, text) is Some(n) && n > prefix.length() else { return None }
+  for i in 0..<prefix.length() {
+    if text[i] != prefix[i] { return None }
+  }
+  Some(Bytes::makei(n - prefix.length(), fn(i) { text[prefix.length() + i] }))
+}
+
+/// Compare optional ABI bytes without enabling SIMD.
+pub fn same_bytes(value : Bytes?, expected : Bytes) -> Bool {
+  guard value is Some(bytes) && bytes.length() == expected.length() else { return false }
+  for i in 0..<bytes.length() {
+    if bytes[i] != expected[i] { return false }
+  }
+  true
+}
+
+/// Current sight is independent of the presence of a dynamic terrain sample.
+pub(all) struct CellSample {
+  visible : Bool?
+  live_kind : Int?
+  gems_marked : Bool
+  object_name : Bytes?
+  overlay_name : Bytes?
+}
+
+pub fn cell_sample(x : Int, y : Int) -> CellSample? {
+  guard x >= 0 && y >= 0 && x < GRID_SIDE && y < GRID_SIDE else { return None }
+  guard has_public_string(b"ra-arena/cell-v1") else { return None }
+  let slot = GRID_BASE + (y * GRID_SIDE + x) * GRID_STRIDE
+  let prefix = b"ra-arena/cell-v1/"
+  guard room_number(slot, prefix) is Some(bits) && bits > 0 && bits < 128 else { return None }
+  let visible = if (bits & GRID_EXPLORED) == 0 { None } else { Some((bits & GRID_VISIBLE) != 0) }
+  let sample = bits & 15
+  guard sample <= 12 else { return None }
+  Some({
+    visible,
+    live_kind: if sample == 0 { None } else { Some(sample - 1) },
+    gems_marked: (bits & GRID_GEMS) != 0,
+    object_name: if sample == 0 { None } else { named_bytes(slot + 1, prefix) },
+    overlay_name: if sample == 0 { None } else { named_bytes(slot + 2, prefix) },
+  })
+}

@@ -30,3 +30,9 @@ moon -C examples/moonbit-sdk check --target wasm
 `candidates` 列出可由 host 提供的普通候选，`guard` 选择该候选的动态授权检查，`public` 在内部和公开名称不同时指定公开名称。`batch` 声明批次互斥键。生成器为 C# 生成候选形状、授权分派、请求目标检查和回复解析，为 Rust 生成 Kind、顺序和生产类别映射，两端共同生成互斥键。
 
 [view.toml](../../protocol/transport/view.toml) 指定各版本的列顺序、标志位和回退条件。[grid.toml](../../protocol/transport/grid.toml) 定义地形载荷。生成器输出 C# VIEW 编码与 C++ 解码，共用 GRID 常量。基础整数、符号表和位图读写由各语言运行库实现。引擎动态合法性检查与上游 WASM 绑定独立维护。修改行为时先查阅[兼容性用例](../../tests/protocol/README.md)，不要从生成结果覆盖固定样例。
+
+## MoonBit 绑定
+
+`python tools/protocol-codegen/generate.py --package-moonbit runtime/moonbit-kit` 将公开定义和三个示例导出到新目录或空目录。在包目录运行 `python selftest.py --worker PATH_TO_WORKER` 编译并驱动示例。
+
+`wasm_abi.py` 从 VERA20K 的 ABI、加载器和宿主读写代码提取编号、参数签名、长度和偏移。[ABI 快照](../../protocol/generated/wasm-abi.json) 的 `source` 对应回放模块记录的引擎版本、上游提交及本地补丁版本。`moon_bindings.py` 校验参数与缓冲区宽度，按 [WASM 配置](../../protocol/profiles/wasm.toml) 中的 `page_capacity` 生成固定长度的输出数组。修改包装函数时编辑 [SDK 模板](sdk.mbt.in)，重新生成 `sdk.mbt` 后再测试。查询、筛选和订单缓冲区的字节偏移按 8 字节槽换算，两个 32 位字段共享槽时须保留高低位顺序。

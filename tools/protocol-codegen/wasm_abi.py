@@ -1,5 +1,6 @@
 """Read VERA20K's canonical tables. Fail closed when the upstream shape changes."""
 import match_cache
+import moon_bindings
 import package_cpp
 import json
 import re
@@ -33,26 +34,53 @@ def collect(base):
     commands = read("src/sim/ext_modules/orders.rs")
     loader = read("crates/wasm-ext/src/module.rs")
     policy = tomllib.loads((base / "protocol/profiles/wasm.toml").read_text(encoding="utf-8"))
-    imports = dict(re.findall(r'\(\s*"(\w+)",\s*"([^"]+)",?\s*\)', one(r"pub const IMPORTS: .*?= &\[(.*?)\];", abi)))
+    identity = (base / "engines/vera/live-replay/src/engine.rs").read_text(encoding="utf-8")
+    source = one(r'pub const IDENTITY: &str =\s*"(vera=[\d.]+ upstream=[0-9a-f]{40} patch=[\w.-]+)"', identity)
+    source = dict(part.split("=") for part in source.split())
+    if set(policy) != {"imports", "properties", "orders", "scopes", "callbacks", "worker_ops", "page_capacity",
+                       "room_strings", "type_strings", "cell_strings", "objective_strings"}:
+        raise ValueError("unknown or missing WASM profile section")
+    imports = re.findall(r'\(\s*"(\w+)",\s*"([^"]+)",?\s*\)', one(r"pub const IMPORTS: .*?= &\[(.*?)\];", abi))
+    if len(dict(imports)) != len(imports):
+        raise ValueError("duplicate WASM import")
+    imports = dict(imports)
     props = re.findall(r'"([^"]+)"', re.sub(r"//[^\n]*", "", one(r"pub const PROPERTIES: .*?= &\[(.*?)\];", abi)))
-    status = {name: int(n) for name, n in re.findall(r"(\w+) = (\d+)", one(r"pub enum Status \{(.*?)\}", abi))}
+    status_rows = re.findall(r"(\w+) = (\d+)", one(r"pub enum Status \{(.*?)\}", abi))
+    status = {name: int(n) for name, n in status_rows}
+    if not status or len(status_rows) != len(status) or len(set(status.values())) != len(status):
+        raise ValueError("invalid WASM status table")
     order = {name: int(n) for n, name in re.findall(r"\((\d+), [^\n]+?=> C::(\w+)", commands)}
     scopes = {name: int(n) for name, n in re.findall(r"const SCOPE_(\w+): i32 = (\d+);", abi)}
     kinds = {name: int(n) for name, n in re.findall(r"EntityCategory::(\w+) => (\d+)", one(r"fn category_value.*?\{(.*?)\n\}", host))}
     callbacks = re.findall(r'Self::\w+ => "(\w+)"', one(r"impl Export \{.*?fn name\(.*?match self \{(.*?)\}", abi))
     for key, names in dict(imports=imports, properties=props, orders=order, scopes=scopes, callbacks=callbacks).items():
-        if (not names or set(policy[key]) - set(names) or len(names) != len(set(names))
+        if (not names or not isinstance(policy[key], list) or not all(isinstance(n, str) for n in policy[key])
+                or set(policy[key]) - set(names) or len(names) != len(set(names))
                 or len(policy[key]) != len(set(policy[key]))):
             raise ValueError(f"upstream {key} changed, review the WASM profile")
     if "Payload::StartSection" not in loader or not kinds:
         raise ValueError("review module loader and object categories")
     query = one(r"impl Query \{(.*?)pub fn scan_cost", abi)
     layout = one(r"impl Order \{(.*?)pub trait SimHost", abi)
-    fields = lambda text: {name: int(offset) for name, offset in re.findall(r"(\w+)(?: = |: )le_i(?:32|64)\(header, (\d+)\)", text)}
+
+    def fields(text):
+        rows = re.findall(r"(\w+)(?: = |: )le_i(32|64)\(header, (\d+)\)", text)
+        result = {}
+        for name, width, offset in rows:
+            wide = name in {"cell", "type_ref", "owner", "viewpoint", "after", "target", "value"}
+            if name in result or width != ("64" if wide else "32"):
+                raise ValueError(f"review duplicate field or changed ABI width for {name}")
+            result[name] = int(offset)
+        return result
+
+    if "Self::HEADER + count * 8" not in layout or ".map(|unit| le_i64(unit, 0))" not in layout:
+        raise ValueError("review WASM order actor layout")
     offsets = {"query": fields(query), "order": fields(layout)}
     if offsets["query"] != dict(scope=0, area=4, cell=8, radius=16, height=20, type_ref=24, owner=32, viewpoint=40, after=48, clause_count=56) or offsets["order"] != dict(kind=0, count=4, target=8, value=16):
         raise ValueError(f"review changed query or order layouts: {offsets}")
-    if not all(check in abi for check in ("let prop = le_i32(bytes, 4);", "value: le_i64(bytes, 8)",
+    if not all(check in abi for check in ("(subject, op, scope, reserved) = (bytes[0], bytes[1], bytes[2], bytes[3])",
+                                            "(0, 0) if property_name(prop).is_some() => ClauseSubject::Property(prop)",
+                                            "le_i32(header, 60) != 0", "let prop = le_i32(bytes, 4);", "value: le_i64(bytes, 8)",
                                             "0 => Self::Eq", "2 if radius >= 0 && height >= 0 => Area::Rect")):
         raise ValueError("review filter clause and rectangle ABI")
     offsets["clause"] = dict(subject=0, op=1, scope=2, property=4, value=8)
@@ -70,7 +98,15 @@ def collect(base):
     sizes = {"query": number(query, "HEADER"), "clause": number(query, "CLAUSE"), "order": number(layout, "HEADER")}
     if sizes != {"query": 64, "clause": 16, "order": 24}:
         raise ValueError("review changed ABI sizes")
-    return dict(module=module, imports=imports, properties=dict(zip(props, range(len(props)))),
+    bridge = read("crates/wasm-ext/src/host.rs")
+    result = one(r"let write_result = \|g: &mut dyn Guest, count: usize, next: i64\| \{(.*?)write\(g, res, &bytes\)", bridge)
+    sizes["find_result"] = int(one(r"let mut bytes = \[0u8; (\d+)\];", result))
+    if ("bytes[..4].copy_from_slice(&(count as i32).to_le_bytes());" not in result
+            or "write(g, count_out, &(total as i32).to_le_bytes())" not in bridge
+            or "write(g, len_out, &(name.len() as i32).to_le_bytes())" not in bridge):
+        raise ValueError("review WASM result lengths")
+    offsets["find_result"] = dict(count=0, next=int(one(r"bytes\[(\d+)\.\.\].copy_from_slice\(&next.to_le_bytes\(\)\)", result)))
+    return dict(source=source, module=module, imports=imports, properties=dict(zip(props, range(len(props)))),
                 callbacks=callbacks, status=status, orders=order, scopes=scopes, categories=kinds,
                 limits=limits, offsets=offsets, sizes=sizes, refs=refs, factories=dict(zip(factories, range(len(factories)))), names=names, allowed=policy)
 
@@ -178,6 +214,7 @@ def rule_accessors(base, slots, rust, moon):
 
 def outputs(base):
     table = collect(base)
+    moon_bindings.validate(table)
     allowed = table["allowed"]
     banner = "// Generated from VERA20K wasm-ext and protocol/profiles/wasm.toml. Do not edit."
     messages = tomllib.loads((base / "protocol/messages.toml").read_text(encoding="utf-8"))
@@ -220,10 +257,7 @@ def outputs(base):
                 raise ValueError(f"missing factory field {prop}")
             rust.append(f'        PROP_{caps(prop)} => Some(("{kind.lower()}", FactoryField::{field})),')
     rust += ["        _ => None,", "    }", "}"]
-    bindings = ("frame", "get", "get_many", "find", "order", "lookup", "name_of", "random")
-    if set(allowed["imports"]) != set(bindings):
-        raise ValueError("review MoonBit bindings for changed imports")
-    for name in bindings:
+    for name in moon_bindings.SIGNATURES:
         sig = table["imports"][name]
         args = one(r"^\((.*?)\)", sig)
         params = []
@@ -273,7 +307,8 @@ def outputs(base):
     rust.append(match_cache.NOTICE)
     rust.append(match_cache.rust(extension, public["objective_strings"]["entries"]))
     public["profile"] = dict(language="moonbit", module=table["module"], callbacks=allowed["callbacks"],
-                             target="wasm", experimental=True)
+                             target="wasm", experimental=True, page_capacity=allowed["page_capacity"])
+    grid = tomllib.loads((base / "protocol/transport/grid.toml").read_text(encoding="utf-8"))
     for group in ("imports", "properties", "orders", "scopes"):
         public[group] = {key: table[group][key] for key in allowed[group]}
     definition = "\n".join(line for group, data in public.items() for line in package_cpp.table(group, data))
@@ -283,6 +318,7 @@ def outputs(base):
         base / "examples/moonbit-sdk/arena.toml": definition,
         base / "protocol/generated/wasm-abi.json": json.dumps(table, indent=2) + "\n",
         base / "protocol/generated/rust/wasm.rs": "\n".join(rust) + "\n",
+        base / "examples/moonbit-sdk/sdk.mbt": moon_bindings.render(base, table, grid),
         base / "examples/moonbit-sdk/abi.mbt": "\n".join(moon) + "\n",
     }
 

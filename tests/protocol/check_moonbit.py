@@ -26,7 +26,12 @@ with tempfile.TemporaryDirectory() as tmp:
     for section in ("units", "states"):
         assert api[section] == model[section]
     assert api["profile"]["module"] == "vera:sim@1.0"
+    assert api["profile"]["page_capacity"] == 32
+    assert api["sizes"]["find_result"] == 16 and api["offsets"]["find_result"] == {"count": 0, "next": 8}
     assert api["properties"]["SeatHouse"] == 240
+    for name in ("minimal", "opening", "rules"):
+        config = (kit / name / "moon.pkg").read_text(encoding="utf-8")
+        assert '"kind": "foreign_library"' in config and '"export-memory-name": "memory"' in config
     assert not set(api["imports"]).intersection({"set", "action", "var_get", "send_notify"})
     if args.worker:
         subprocess.run([sys.executable, kit / "selftest.py", "--worker", args.worker.resolve()],

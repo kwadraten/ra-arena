@@ -1,4 +1,5 @@
 # The upstream tables own IDs. Names here are the experimental Arena allowlist.
+page_capacity = 32
 imports = ["frame", "get", "get_many", "find", "order", "random", "lookup", "name_of"]
 properties = ["SeatHouse", "Frame", "Owner", "Category", "OnMap", "Cell", "LandType", "Revealed", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable",
     "Factory.Building.Type", "Factory.Building.Progress", "Factory.Building.Ready", "Factory.Building.Queued",

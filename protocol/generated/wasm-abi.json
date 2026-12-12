@@ -1,4 +1,9 @@
 {
+  "source": {
+    "vera": "0.4.9",
+    "upstream": "f46268e28d6e987c5215e007f5135b5a49f8d723",
+    "patch": "arena-2"
+  },
   "module": "vera:sim@1.0",
   "imports": {
     "frame": "() -> i32",
@@ -362,12 +367,17 @@
       "scope": 2,
       "property": 4,
       "value": 8
+    },
+    "find_result": {
+      "count": 0,
+      "next": 8
     }
   },
   "sizes": {
     "query": 64,
     "clause": 16,
-    "order": 24
+    "order": 24,
+    "find_result": 16
   },
   "refs": {
     "GLOBAL": 1125899906842624,
@@ -389,6 +399,7 @@
     "PROPERTY": 19
   },
   "allowed": {
+    "page_capacity": 32,
     "imports": [
       "frame",
       "get",
