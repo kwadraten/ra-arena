@@ -83,6 +83,7 @@ internal sealed record StockMode(string Id, int OriginalRow, string Class, strin
     {
         "yr:battle" => new(id, 1, "Battle", "MPBattleMD.ini"),
         "yr:freeforall" => new(id, 2, "FreeForAll", "MPFreeForAllMD.ini"),
+        "yr:cooperative" => new(id, 3, "Cooperative", "MPCoopMD.ini"),
         "yr:megawealth" => new(id, 5, "ManBattle", "MPMWMD.ini"),
         "yr:duel" => new(id, 6, "ManBattle", "MPDuelMD.ini"),
         "yr:meatgrind" => new(id, 7, "ManBattle", "MPMeatMD.ini"),

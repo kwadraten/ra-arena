@@ -134,6 +134,18 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             if (cfg.Scenario is not null && cfg.ScenarioOptionsHash != (string?)manifest["forcedOptionsSha256"])
                 throw new ArgumentException("Scenario forced options differ from reviewed declaration");
             if (_mapInfo is null) await MapSeatsAsync(ct);
+            if (selected == "yr:cooperative")
+            {
+                var coopMap = _mapInfo!.Value;
+                if (!hostVersion.Contains("coop-seats-v1", StringComparison.Ordinal) ||
+                    coopMap.GetProperty("maxSeats").GetInt32() != 4 ||
+                    !coopMap.GetProperty("starts").EnumerateArray().Select(n => n.GetInt32()).Order().SequenceEqual([0, 1, 2, 3]) ||
+                    !coopMap.TryGetProperty("catalogCandidates", out var entries) ||
+                    !entries.EnumerateArray().Any(entry => entry.GetProperty("modeTags").EnumerateArray()
+                        .Any(tag => tag.GetString() == "cooperative")))
+                    throw new ArgumentException("Cooperative requires coop-seats-v1 and a four-start retail cooperative map");
+                manifest["unverifiedObjective"] = cfg.UnverifiedObjective;
+            }
             if (cfg.Lobby is { } lobby)
             {
                 var declaration = cfg.LobbyMap ?? throw new ArgumentException("Missing catalog review");

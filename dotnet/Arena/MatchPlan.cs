@@ -28,8 +28,8 @@ internal sealed record ArenaConfig
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public LobbySelection? Lobby { get; init; }
     internal LobbyMap? LobbyMap { get; init; }
-    internal bool UnverifiedObjective => Defense is null && Lobby is { } selected &&
-        LobbyMap?.Modes.Single(m => m.Tag == selected.Tag).UnverifiedObjective == true;
+    internal bool UnverifiedObjective => Defense is null && (GameMode == "yr:cooperative" ||
+        Lobby is { } selected && LobbyMap?.Modes.Single(m => m.Tag == selected.Tag).UnverifiedObjective == true);
     internal string? MixedRules { get; init; }
     internal string? ScenarioOptionsHash { get; init; }
     public string? Map { get; init; }
@@ -208,6 +208,9 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
             throw new ArgumentException("native AI seats require rules: full");
         if (cfg.Teams is { } teamCount && teamCount is < 2 or > 4) throw new ArgumentException("teams must be 2..4");
         int?[] teams = lineup.Select((s, i) => s.Team ?? (i < players && cfg.Teams is { } t ? i % t : (int?)null)).ToArray();
+        if (cfg.GameMode == "yr:cooperative" && (players != 2 || lineup.Take(2).Any(s => Round.IsNativeBot(s.Bot)) ||
+            !teams.SequenceEqual(new int?[] { 0, 0, 1, 1 }) || !lineup.Skip(2).Select(s => s.Waypoint).ToHashSet().SetEquals([2, 3])))
+            throw new ArgumentException("Cooperative requires two team 0 controllers and fixed team 1 AI slots 3 and 4");
         if (cfg.GameMode == "yr:teamgame" && teams.Any(t => t is null))
             throw new ArgumentException("teamgame requires a team for every seat");
         if (cfg.GameMode == "yr:freeforall" && teams.Any(t => t is not null))
@@ -297,6 +300,8 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
                                     string basePath, string? onlyRound, bool allowExe, bool allowUnsandboxedCpp,
                                     bool scheduleOnly)
     {
+        if (cfg.GameMode == "yr:cooperative" && (!cfg.Multi || cfg.FixedCount != 2))
+            throw new ArgumentException("Cooperative requires two fixed AI opponents");
         if (cfg.GameMode == "yr:teamgame" && !cfg.Multi)
             throw new ArgumentException("teamgame requires lineup or players with teams");
         if (cfg.Defense is not null && (!cfg.Multi || !cfg.FullGame || cfg.GameMode is null))

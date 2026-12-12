@@ -200,7 +200,13 @@ impl MatchConfig {
         );
         ensure!(!self.map.trim().is_empty(), "map is required");
         if let Some(row) = self.stock_mode {
-            ensure!(matches!(row, 1 | 2 | 5..=9), "unsupported stock mode");
+            ensure!(matches!(row, 1..=3 | 5..=9), "unsupported stock mode");
+            if row == 3 {
+                ensure!(self.seats.len() == 4 && self.controlled_seats() == 2
+                    && self.seats.iter().enumerate().all(|(i, s)| {
+                        s.team == Some((i / 2) as u8) && (s.start_waypoint / 2) == (i / 2) as u8
+                    }), "cooperative requires two allied controllers and two opposing native AI starts");
+            }
             if row == 9 {
                 ensure!(self.seats.iter().all(|s| s.team.is_some()), "teamgame requires explicit teams");
             }

@@ -60,6 +60,7 @@ RA Arena 在 VERA 无头完整对局中支持下列 `gameMode` 值。
 | --- | --- | --- |
 | `yr:battle` | 1 | Battle |
 | `yr:freeforall` | 2 | FreeForAll |
+| `yr:cooperative` | 3 | Cooperative |
 | `yr:megawealth` | 5 | ManBattle |
 | `yr:duel` | 6 | ManBattle |
 | `yr:meatgrind` | 7 | ManBattle |
@@ -207,3 +208,25 @@ stage2goal2 = "eliminate"
 按开局 `rx,ry` 绑定，建筑消失后原地重建无法替代。双方同时败北判平，防守队先败北立即判负，优先于同帧目标结算。其余条件仅在阶段末结算。未达成即判进攻队胜，全部阶段成功则防守队胜。引擎提前终止而无裁决时整局无效。固定 AI 参与所属队的存活与分数判定，不进入选手积分表。
 
 双方看到防守队当前阶段的条件，角色由 `role` 区分。目标数组第一项为组合方式，后续各项依次是条件。`s1g2` 代表第一阶段第二个条件，`publicTarget` 为分数门槛或跨阶段稳定的站点代号。不会下发场景坐标、原始对象 ID、实时隐藏归属或后续阶段内容。站点代号不能用于下单。回放会在开局重新绑定对象并逐帧检查。
+
+## 合作模式试跑
+
+`yr:cooperative` 使用原版第 3 行和 `MPCoopMD.ini`。当前支持零售 PKT 标明 cooperative 且起点为 0 至 3 的四席地图。host 须公开 `coop-seats-v1`。两名外部选手在队伍 0，两个固定 AI 在队伍 1。下面的片段需另配 `bots`。
+
+```json
+{
+  "map": "C1A01MD.MAP",
+  "gameMode": "yr:cooperative",
+  "rules": "full",
+  "lineup": [
+    {"bot": "First", "side": 0, "team": 0},
+    {"bot": "Second", "side": 1, "team": 0}
+  ],
+  "fixedAi": [
+    {"slot": 3, "side": 6, "team": 1, "difficulty": "hard"},
+    {"slot": 4, "side": 7, "team": 1, "difficulty": "hard"}
+  ]
+}
+```
+
+未声明裁决时可采集开局和规则摘要，结果为 invalid。选择经审核的 `defense` 或 `scenario` 后，队伍胜利写入 `winners`，只有两名选手进入本次运行的积分表。该入口没有验证原版战役进度和任务脚本，不授予原版任务通关或混排资格。

@@ -154,6 +154,35 @@ def run(arena, host, game, cpp, module):
         assert {s["bot"] for s in json.loads((fixed / "standings.json").read_bytes())} == {"Moon", "Cpp"}
         cases.append((fixed / "replays/round-1.json", cases[0][1], result["stateHash"]))
 
+        room.pop("defense")
+        room.update(map="C1A01MD.MAP", gameMode="yr:cooperative",
+                    lineup=[dict(bot="Moon", side=0, team=0), dict(bot="Cpp", side=1, team=0)],
+                    fixedAi=[dict(slot=3, side=6, team=1, difficulty="hard"),
+                             dict(slot=4, side=7, team=1, difficulty="hard")])
+        for name, overrides, error in [
+                ("coop-wrong-map", dict(map="XMP10S4.MAP"), "retail cooperative map"),
+                ("coop-slots", dict(fixedAi=[room["fixedAi"][0]]), "two fixed AI opponents"),
+                ("coop-teams", dict(lineup=[room["lineup"][0],dict(bot="Cpp", team=1)]), "team 0 controllers")]:
+            config.write_text(json.dumps(room | overrides), encoding="utf-8")
+            bad = subprocess.run([arena, "run", "--config", config, "--out", work / name,
+                                  "--game", game, "--vera-host", host], capture_output=True, timeout=60)
+            assert bad.returncode and error.encode() in bad.stderr, (name, bad.stderr)
+        base, trial = play("coop-trial", "invalid")
+        assert trial["winner"] is None and trial["reason"] == "Unverified external objective"
+        meta = json.loads((base / "manifest.json").read_bytes())
+        assert meta["unverifiedObjective"] and meta["maxCompetitorSeats"] == 2
+        mode = meta["roundHashes"]["1"]["effectiveMode"]
+        assert mode["originalRow"] == 3 and mode["overrideFile"] == "MPCoopMD.ini"
+        assert mode["class"] == "Cooperative" and trial["nativeAiProof"]["nonPassiveHouses"] == 4
+        info = json.loads((base / trial["traceFiles"][0]).read_bytes().splitlines()[1])["observation"]["matchInfo"]
+        assert info["competitorSeats"] == 2 and info["objectiveState"] == "unknown"
+        assert info["mode"]["id"] == "cooperative" and "C1A01MD" not in json.dumps(info)
+        room["defense"] = policy | dict(mapSha256=meta["mapSha256"], rulesHash=meta["roundHashes"]["1"]["rulesHash"])
+        coop, result = play("coop-hold", "finished")
+        assert result["winners"] == ["p1", "p2"] and result["winner"] is None, result
+        assert {s["bot"] for s in json.loads((coop / "standings.json").read_bytes())} == {"Moon", "Cpp"}
+        cases.append((coop / "replays/round-1.json", cases[0][1], result["stateHash"]))
+
         local.unlink()
         for replay, expected, state in cases:
             engine = replay.parents[1] / "engine/round-1.json"
