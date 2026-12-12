@@ -21,6 +21,9 @@ def check(folder):
     definition = tomllib.loads((folder / "arena.toml").read_text(encoding="utf-8"))
     if set(definition) != {"profile", "observation", "messages", "actions", "view", "grid"}:
         raise ValueError("incomplete or non-public definition")
+    model = tomllib.loads((ROOT / "protocol/types.toml").read_text(encoding="utf-8"))
+    for section in ("units", "states"):
+        assert definition["observation"][section] == model[section]
     bot = json.loads((folder / "bot.json").read_bytes())
     exe = folder / "example.exe"
     subprocess.run(["clang++", "-std=c++20", *bot["sources"], "-o", exe], check=True, cwd=folder)

@@ -22,6 +22,9 @@ with tempfile.TemporaryDirectory() as tmp:
     for name, digest in hashes.items():
         assert hashlib.sha256((kit / name).read_bytes()).hexdigest() == digest
     api = tomllib.loads((kit / "arena.toml").read_text(encoding="utf-8"))
+    model = tomllib.loads((root / "protocol/types.toml").read_text(encoding="utf-8"))
+    for section in ("units", "states"):
+        assert api[section] == model[section]
     assert api["profile"]["module"] == "vera:sim@1.0"
     assert api["properties"]["SeatHouse"] == 240
     assert not set(api["imports"]).intersection({"set", "action", "var_get", "send_notify"})

@@ -106,6 +106,17 @@ internal static class ProtocolTest
             var selected = room with { GameMode = mode.Id };
             MatchInfo Project() => mode.Opening(JsonSerializer.SerializeToElement(packet), selected, competitors);
             var info = Project();
+            var extended = JsonSerializer.Deserialize<BotView>(Fixture("view4.json"), Program.Json)! with
+            {
+                ExploredTerrain = null, Allies = null, SuperweaponTimers = [],
+                MatchInfo = info with { Mode = info.Mode with { Id = "unknown.example" } }
+            };
+            int capacity = 4096;
+            var json = BotSession.EncodeObservation(extended, null, ref capacity);
+            foreach (var format in new[] { "view-v1", "view-v2", "view-v3", "view-v4", "grid-v1" })
+                require(json.Span.IndexOf("unknown.example"u8) >= 0 &&
+                        BotSession.EncodeObservation(extended, format, ref capacity).Span.SequenceEqual(json.Span),
+                        $"match metadata requires lossless JSON even with {format}");
             require(modeIds.Contains(info.Mode.Id) && info.Mode.Domain == "yr" && info.Mode.Id == id &&
                     info.Mode.OriginalRow == mode.OriginalRow && info.CompetitorSeats == competitors &&
                     info.Map == new MapInfo(60, 64, "rx-ry", "SNOW") && info.InitialOptions == info.CurrentOptions &&
@@ -117,6 +128,25 @@ internal static class ProtocolTest
             packet["mode"]!["superWeapons"] = false;
             packet["mode"]!["overrideFile"] = id == "duel" ? "MPNavalMD.ini" : "MPDuelMD.ini";
             MustReject(() => Project());
+        }
+    }
+
+    private static void CheckScenarioSchema(Action<bool, string> require)
+    {
+        var room = new ArenaConfig { Rules = "full", GameMode = "yr:battle", IntervalFrames = 16, MaxFrames = 128 };
+        var round = new Round(1, 1, 1, ["first", "second"],
+            [new("first", 0, 0, 0, false, null), new("second", 1, 1, 1, false, null)]);
+        using var cases = JsonDocument.Parse(Fixture("scenarios.json"));
+        foreach (var row in cases.RootElement.EnumerateArray())
+        {
+            var input = System.Text.Json.Nodes.JsonNode.Parse(row.GetProperty("policy").GetRawText())!;
+            input["team"] = 0;
+            input["mapSha256"] = new string('a', 64);
+            input["rulesHash"] = "0000000000000001";
+            bool ok = true;
+            try { input.Deserialize<DefensePolicy>(Program.Json)!.Validate(room, round); }
+            catch (Exception e) when (e is ArgumentException or JsonException) { ok = false; }
+            require(ok == row.GetProperty("valid").GetBoolean(), $"scenario {row.GetProperty("case")}");
         }
     }
 
@@ -150,6 +180,7 @@ internal static class ProtocolTest
             external.Find(@"Maps\unlisted") is { Listed: false, Modes.Length: 0 },
             "lobby positions, tags and unverified text do not authorize starts or modes");
         CheckMapSnapshots(require);
+        CheckScenarioSchema(require);
         var json = Fixture("view4.json");
         var view = JsonSerializer.Deserialize<BotView>(json, Program.Json)!;
         var expected = Convert.FromHexString(Fixture("view4.hex").Replace("\n", ""));

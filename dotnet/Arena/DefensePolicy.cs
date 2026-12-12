@@ -10,7 +10,7 @@ internal sealed record ScenarioGoal(string Kind,
     [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] int? Y = null)
 {
     internal bool Valid => (Kind, Points, X, Y) is ("hold" or "eliminate", null, null, null)
-        or ("score", > 0, null, null) or ("protect" or "capture", null, >= 0 and < 512, >= 0 and < 512);
+        or ("score", > 0, null, null) or ("protect" or "capture", null, >= 0 and <= BotProtocol.MaxCoordinate, >= 0 and <= BotProtocol.MaxCoordinate);
 }
 
 internal sealed record ScenarioStage(int UntilFrame, string Require, ScenarioGoal[] Goals);
@@ -22,7 +22,8 @@ internal sealed record DefensePolicy(
 {
     internal void Validate(ArenaConfig cfg, Round round)
     {
-        if ((Version, Stages, PhaseFrame) is not ((1, null, _) or (2, { Length: > 0 and <= 8 }, null)) || Team is < 0 or > 1 || DeadlineFrame is < 1 or > 216000 ||
+        if (!ScenarioSchema.ValidShape(Version, PhaseFrame.HasValue, Stages?.Length) ||
+            Team is < 0 or > 1 || DeadlineFrame is < 1 or > ScenarioSchema.MaxDeadlineFrame ||
             PhaseFrame is { } phase && (phase <= 0 || phase >= DeadlineFrame) ||
             DeadlineFrame > MatchLimits.Resolve(cfg, 45, null).MaxFrames ||
             MapSha256 is not { Length: 64 } || RulesHash is not { Length: 16 } ||
@@ -34,8 +35,8 @@ internal sealed record DefensePolicy(
             foreach (var stage in Stages)
             {
                 if (stage is null || stage.UntilFrame <= previous ||
-                    stage.UntilFrame != DeadlineFrame && stage.UntilFrame % cfg.IntervalFrames != 0 ||
-                    stage.Require is not ("all" or "any") || stage.Goals is not { Length: > 0 and <= 8 } goals ||
+                    !ScenarioSchema.ValidBoundary(stage.UntilFrame, DeadlineFrame, cfg.IntervalFrames) ||
+                    stage.Require is not ("all" or "any") || stage.Goals is not { Length: > 0 and <= ScenarioSchema.MaxGoals } goals ||
                     goals.Any(g => g is not { Valid: true }) || goals.Distinct().Count() != goals.Length)
                     throw new ArgumentException("Invalid scenario stage or goal");
                 previous = stage.UntilFrame;

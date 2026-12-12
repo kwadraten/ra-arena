@@ -228,6 +228,7 @@ impl MatchConfig {
         }
         let cap = self.frame_cap()?;
         if let Some(d) = &self.defense {
+            d.check_clock(Some(self.interval_frames))?;
             ensure!(self.stock_mode.is_some() && d.deadline_frame <= cap,
                 "defense requires an explicit stock mode and sufficient frames");
         }

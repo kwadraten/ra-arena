@@ -231,7 +231,7 @@ struct BotView {
     std::vector<BotAction> actions{};
     std::vector<Production> production{};
     std::vector<BotUnit> neutral_buildings{};
-    std::int32_t max_orders_per_step{};
+    std::int32_t max_orders_per_step{1};
     std::optional<std::vector<BotSuperWeapon>> superweapons{};
     std::optional<std::vector<BotPlayer>> players{};
     std::optional<std::vector<BotUnit>> allies{};

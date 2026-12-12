@@ -296,3 +296,5 @@ pub struct BotView {
     #[serde(rename = "matchInfo", skip_serializing_if = "Option::is_none")]
     pub match_info: Option<MatchInfo>,
 }
+
+pub const DEFAULT_BOT_VIEW_MAX_ORDERS_PER_STEP: i32 = 1;

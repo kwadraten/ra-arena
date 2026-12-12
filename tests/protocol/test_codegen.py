@@ -67,6 +67,42 @@ class CodegenTests(unittest.TestCase):
         self.assertNotEqual(self.generate("--check").returncode, 0)
         self.assertEqual(sdk.read_bytes(), changed)
 
+    def test_optional_field_rebuilds_all_bindings(self):
+        self.assertEqual(self.generate().returncode, 0)
+        by_file = {
+            SDK: b"std::optional<std::int32_t> sample_count",
+            Path("dotnet/Arena/BotTypes.g.cs"): b"int? SampleCount = null",
+            Path("protocol/generated/rust/model.rs"): b"pub sample_count: Option<i32>",
+            Path("examples/moonbit-sdk/model.mbt"): b"sample_count : Int?",
+            Path("examples/cpp-sdk/arena.toml"): b'name = "sampleCount"',
+        }
+        original = {file: (self.root / file).read_bytes() for file in by_file}
+        path = self.root / "protocol/types.toml"
+        field = '  { name = "theater", type = "string" },'
+        extra = '  { name = "sampleCount", type = "i32", optional = true, default = "null" },'
+        path.write_text(path.read_text().replace(field, field + "\n" + extra), encoding="utf-8")
+        stale = self.generate("--check")
+        self.assertEqual(stale.returncode, 1, stale.stderr)
+        self.assertEqual({Path(line) for line in stale.stdout.decode().splitlines()}, set(by_file))
+        for file, before in original.items():
+            self.assertEqual((self.root / file).read_bytes(), before)
+        self.assertEqual(self.generate().returncode, 0)
+        self.assertEqual(self.generate("--check").returncode, 0)
+        for file, expected in by_file.items():
+            self.assertIn(expected, (self.root / file).read_bytes(), file)
+
+    def test_scenario_bounds_rebuild_both_readers(self):
+        self.assertEqual(self.generate().returncode, 0)
+        path = self.root / "protocol/transport/scenario.toml"
+        path.write_text(path.read_text().replace("max_goals = 8", "max_goals = 7"), encoding="utf-8")
+        stale = self.generate("--check")
+        self.assertEqual(stale.returncode, 1, stale.stderr)
+        self.assertEqual({Path(line) for line in stale.stdout.decode().splitlines()}, {
+            Path("dotnet/Arena/ScenarioSchema.g.cs"), Path("protocol/generated/rust/scenario.rs")})
+        self.assertEqual(self.generate().returncode, 0)
+        self.assertIn("MaxGoals = 7", (self.root / "dotnet/Arena/ScenarioSchema.g.cs").read_text())
+        self.assertIn("MAX_GOALS: usize = 7", (self.root / "protocol/generated/rust/scenario.rs").read_text())
+
     def test_types_and_messages(self):
         for file, old, new in [
             ("profiles/wasm", 'arena = 4_398_046_511_104', 'arena = 1'),
@@ -88,10 +124,22 @@ class CodegenTests(unittest.TestCase):
             ("profiles/wasm", '"SeatHouse"', '"InvalidProperty"'),
             ("profiles/wasm", '"frame"', '"unknown_import"'),
             ("transport/rules", 'max_parts = 128', 'max_parts = 65536'),
+            ("transport/view", 'matchInfo = "present"', 'matchInfo = "never"'),
             ("transport/view", 'human = 1', 'human = 2'),
             ("transport/view", 'endian = "little"', 'endian = "big"'),
             ("transport/view", '["tick", "frame"', '["tick", "tick"'),
             ("transport/grid", 'mask = "row_major_lsb"', 'mask = "invalid"'),
+            ("transport/scenario", 'match_info_version = 1', 'match_info_version = 2'),
+            ("transport/scenario", 'defense_version = 1', 'defense_version = true'),
+            ("transport/scenario", 'max_goals = 8', 'max_goals = 9'),
+            ("transport/scenario", '"capture"', '"script"'),
+            ("transport/scenario", '"decision_frame"', '"logic_frame"'),
+            ("types", 'match_info_version = 1', 'match_info_version = true'),
+            ("types", 'states = "access"', 'states = "rules_state"'),
+            ("types", '"partial"', '"pending"'),
+            ("profiles/wasm", 'entries = 9', 'entries = true'),
+            ("types", 'logic_frame', 'seconds'),
+            ("types", 'model_construction', 'wire'),
             ("types", 'name = "powerDrain"', 'name = "powerOutput"'),
             ("types", 'type = "BotUnit[]"', 'type = "Unknown[]"'),
             ("types", 'type = "BotUnit[]"', 'type = "BotView[]"'),

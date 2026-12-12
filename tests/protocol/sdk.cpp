@@ -3,6 +3,7 @@
 int main(int argc, char** argv) {
     using namespace ra_arena;
 #ifndef RA_ARENA_LEGACY_PROBE
+    if (model::BotView{}.max_orders_per_step != 1) return 2;
     if (request::superweapon(2, "S") != "r:2:superweapon:S" ||
         request::superweapon(2, "C", 9, 10) != "r:2:superweapon:C:9:10" ||
         request::stop(2, "u1") != "r:2:stop:u1" ||

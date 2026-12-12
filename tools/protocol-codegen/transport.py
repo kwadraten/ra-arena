@@ -22,7 +22,7 @@ def validate(v, grid, types):
                          token="u8_length_printable_ascii_nonspace", token_max=23, max_kind=11,
                          flags=dict(kind=15, has_gems=16, gems=32, object=64, overlay=128)), "unsupported GRID1 layout")
     require(v["fallback"] == dict(always=["trace", "disabled", "unencodable_grid", "wire_too_large"],
-                                  exploredTerrain="present", superweaponTimers="nonempty"), "unknown VIEW fallback")
+                                  matchInfo="present", exploredTerrain="present", superweaponTimers="nonempty"), "unknown VIEW fallback")
     layouts = v["layout"]
     require(isinstance(layouts, dict) and set(layouts) == set(types) - {"TerrainCell"}, "missing VIEW layout")
     flags = v["player_flags"]
@@ -144,7 +144,8 @@ def generate(v, grid, types, header):
         cs.extend(left)
         cpp.extend(right)
     left, right = body(v, types)
-    cs += ["    internal static bool Supports(BotView view, int version) =>",
+    cs += ["    internal static bool RequiresJson(BotView view) => view.MatchInfo is not null;", "",
+           "    internal static bool Supports(BotView view, int version) =>",
            f'        (view.ExploredTerrain is null || version >= {v["since"]["exploredTerrain"]}) &&',
            f'        (view.SuperweaponTimers is not {{ Length: > 0 }} || version >= {v["since"]["superweaponTimers"]});', "",
            "    private void WriteBody(BotView view, byte[] terrain, int version)", "    {",

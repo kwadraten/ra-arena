@@ -1,0 +1,12 @@
+# Organizer input only. These versions are independent of Bot v2 and VR1.
+schema = 1
+match_info_version = 1
+defense_version = 1
+staged_version = 2
+max_stages = 8
+max_goals = 8
+max_deadline_frame = 216000
+intermediate_boundary = "decision_frame"
+final_boundary = "logic_frame"
+combiners = ["all", "any"]
+goals = ["hold", "eliminate", "score", "protect", "capture"]

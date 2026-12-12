@@ -46,14 +46,14 @@ internal sealed record ScenarioFile(string Path, string Sha256)
         string hash = ReadString("forcedOptionsSha256");
         int version = Number("version");
         ScenarioStage[]? stages = null;
-        if (version == 2)
+        if (version == ScenarioSchema.StagedVersion)
         {
             var groups = new List<ScenarioStage>();
-            while (groups.Count < 8 && fields.ContainsKey($"stage{groups.Count + 1}"))
+            while (groups.Count < ScenarioSchema.MaxStages && fields.ContainsKey($"stage{groups.Count + 1}"))
             {
                 string name = $"stage{groups.Count + 1}";
                 var goals = new List<ScenarioGoal>();
-                while (goals.Count < 8 && fields.ContainsKey($"{name}goal{goals.Count + 1}"))
+                while (goals.Count < ScenarioSchema.MaxGoals && fields.ContainsKey($"{name}goal{goals.Count + 1}"))
                 {
                     var parts = ReadString($"{name}goal{goals.Count + 1}").Split(':');
                     goals.Add(parts switch
@@ -71,6 +71,8 @@ internal sealed record ScenarioFile(string Path, string Sha256)
         }
         var policy = new DefensePolicy(version, ReadString("mapSha256"), ReadString("rulesHash"),
             Number("defendingTeam"), Number("deadlineFrame"), fields.ContainsKey("phaseFrame") ? Number("phaseFrame") : null, stages);
+        if (!ScenarioSchema.ValidShape(version, policy.PhaseFrame.HasValue, stages?.Length))
+            throw new ArgumentException("Invalid defense version or stages");
         if (fields.Count != 0 || hash.Length != 64 || !hash.All(char.IsAsciiHexDigit))
             throw new ArgumentException("Unknown scenario field or invalid forced options digest");
         // Map, rules, clock and both actual teams use the same checks as inline policies.

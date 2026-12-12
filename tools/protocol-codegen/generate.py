@@ -6,6 +6,7 @@ import sys
 import tomllib
 
 import messages
+import scenario
 import transport
 import package_cpp
 import wasm_abi
@@ -130,6 +131,11 @@ def main():
         ROOT / "protocol/generated/rust/model.rs": declarations(types, "rust"),
         ROOT / "examples/moonbit-sdk/model.mbt": declarations(types, "moon"),
     })
+    policy = tomllib.loads((ROOT / "protocol/transport/scenario.toml").read_text(encoding="utf-8"))
+    wasm = tomllib.loads((ROOT / "protocol/profiles/wasm.toml").read_text(encoding="utf-8"))
+    cs, rs = scenario.generate(policy, model, msg, wasm)
+    outputs[ROOT / "dotnet/Arena/ScenarioSchema.g.cs"] = cs
+    outputs[ROOT / "protocol/generated/rust/scenario.rs"] = rs
     outputs.update(wasm_abi.outputs(ROOT))
     stale = False
     for path, content in outputs.items():

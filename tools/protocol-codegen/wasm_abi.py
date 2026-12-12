@@ -252,6 +252,9 @@ def outputs(base):
     for profile, value in ops.items():
         rust.append(f"pub const {profile.upper()}_OPS: u64 = {value};")
     public["match_info"] = extension
+    model = tomllib.loads((base / "protocol/types.toml").read_text(encoding="utf-8"))
+    public["units"] = model["units"]
+    public["states"] = model["states"]
     public["type_strings"] = allowed.get("type_strings", {})
     cells = public["cell_strings"] = allowed["cell_strings"]
     if (cells != dict(base=100000, side=512, stride=3, explored=16, visible=32, gems=64)

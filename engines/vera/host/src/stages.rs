@@ -1,4 +1,5 @@
 //! Reviewed, clocked stages. Object bindings never leave the adjudicator.
+use crate::scenario;
 use anyhow::{Result, ensure};
 use serde::{Deserialize, Serialize};
 use vera20k_core::{
@@ -41,11 +42,11 @@ impl Goal {
 }
 
 pub fn check(stages: &[Stage], deadline: u64) -> Result<()> {
-    ensure!((1..=8).contains(&stages.len()), "invalid stage count");
+    ensure!((1..=scenario::MAX_STAGES).contains(&stages.len()), "invalid stage count");
     let mut previous = 0;
     for stage in stages {
         ensure!(
-            stage.until_frame > previous && (1..=8).contains(&stage.goals.len()),
+            stage.until_frame > previous && (1..=scenario::MAX_GOALS).contains(&stage.goals.len()),
             "invalid stage boundary or size"
         );
         previous = stage.until_frame;
@@ -53,7 +54,7 @@ pub fn check(stages: &[Stage], deadline: u64) -> Result<()> {
             ensure!(
                 !stage.goals[..i].contains(&goal)
                     && !matches!(goal,Goal::Score{points} if points<=0)
-                    && goal.cell().is_none_or(|(x, y)| x < 512 && y < 512),
+                    && goal.cell().is_none_or(|(x, y)| x <= scenario::MAX_COORDINATE && y <= scenario::MAX_COORDINATE),
                 "invalid stage goal"
             );
         }

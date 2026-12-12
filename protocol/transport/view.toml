@@ -40,6 +40,7 @@ units = 2
 allies = 3
 
 [fallback]
+matchInfo = "present"
 always = ["trace", "disabled", "unencodable_grid", "wire_too_large"]
 exploredTerrain = "present"
 superweaponTimers = "nonempty"

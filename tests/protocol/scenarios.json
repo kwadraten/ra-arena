@@ -1,0 +1,28 @@
+[
+  {"case":"simple","valid":true,"policy":{"version":1,"deadlineFrame":91}},
+  {"case":"legacy-phase","valid":true,"policy":{"version":1,"phaseFrame":31,"deadlineFrame":91,"stages":null}},
+  {"case":"future","valid":false,"policy":{"version":3,"deadlineFrame":91}},
+  {"case":"expired","valid":false,"policy":{"version":1,"deadlineFrame":0}},
+  {"case":"phase-at-end","valid":false,"policy":{"version":1,"phaseFrame":91,"deadlineFrame":91}},
+  {"case":"empty-v1","valid":false,"policy":{"version":1,"deadlineFrame":91,"stages":[]}},
+  {"case":"stages-on-v1","valid":false,"policy":{"version":1,"deadlineFrame":91,"stages":[
+    {"untilFrame":91,"require":"any","goals":[{"kind":"hold"}]}]}},
+  {"case":"missing-v2","valid":false,"policy":{"version":2,"deadlineFrame":91}},
+  {"case":"empty-v2","valid":false,"policy":{"version":2,"deadlineFrame":91,"stages":[]}},
+  {"case":"mixed-versions","valid":false,"policy":{"version":2,"phaseFrame":16,"deadlineFrame":91,"stages":[
+    {"untilFrame":91,"require":"all","goals":[{"kind":"hold"}]}]}},
+  {"case":"aligned-and-final","valid":true,"policy":{"version":2,"deadlineFrame":91,"stages":[
+    {"untilFrame":32,"require":"any","goals":[{"kind":"score","points":1},{"kind":"hold"}]},
+    {"untilFrame":91,"require":"all","goals":[{"kind":"capture","x":0,"y":511},{"kind":"eliminate"}]}]}},
+  {"case":"off-decision","valid":false,"policy":{"version":2,"deadlineFrame":91,"stages":[
+    {"untilFrame":31,"require":"any","goals":[{"kind":"hold"}]},
+    {"untilFrame":91,"require":"all","goals":[{"kind":"eliminate"}]}]}},
+  {"case":"no-goals","valid":false,"policy":{"version":2,"deadlineFrame":91,"stages":[
+    {"untilFrame":91,"require":"all","goals":[]}]}},
+  {"case":"bad-cell","valid":false,"policy":{"version":2,"deadlineFrame":91,"stages":[
+    {"untilFrame":91,"require":"all","goals":[{"kind":"protect","x":512,"y":0}]}]}},
+  {"case":"wrong-last-frame","valid":false,"policy":{"version":2,"deadlineFrame":91,"stages":[
+    {"untilFrame":80,"require":"all","goals":[{"kind":"hold"}]}]}},
+  {"case":"duplicate","valid":false,"policy":{"version":2,"deadlineFrame":91,"stages":[
+    {"untilFrame":91,"require":"all","goals":[{"kind":"hold"},{"kind":"hold"}]}]}}
+]

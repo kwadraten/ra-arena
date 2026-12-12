@@ -1,6 +1,8 @@
 # RA Arena 协议兼容性基线
 
-[运行命令](../../tools/protocol-codegen/README.md)覆盖 C# 裁判、Rust host、单头文件 SDK 和生成器。这里的样例均为合成数据。`view4.json` 为一行完整的 JSON 观测，`view4.hex` 为独立按小端布局构造的同一帧，含 ASCII 帧头和换行。`view1.hex`、`view2.hex` 去掉地图、盟友和倒计时，VIEW1 还省略星级。`view3.hex` 不带倒计时。`grid1.hex` 用 JSON 元数据和位图表示完整观测。这些向量不由生成器更新。
+[运行命令](../../tools/protocol-codegen/README.md)覆盖 C# 裁判、Rust host、单头文件 SDK 和生成器。这里的样例均为合成数据。`view4.json` 为一行完整的 JSON 观测，`view4.hex` 为独立按小端布局构造的同一帧，含 ASCII 帧头和换行。`view1.hex`、`view2.hex` 去掉地图、盟友和倒计时，VIEW1 还省略星级。`view3.hex` 不带倒计时。`grid1.hex` 用 JSON 元数据和位图表示完整观测。这些向量不由生成器更新。带有 `matchInfo` 时，VIEW1–4 和 GRID1 均回退到完整 JSON。
+
+`scenarios.json` 由 .NET 自测与 Rust 主机单测共用，覆盖版本、缺省阶段、显式空数组、期限和目标边界。`test_codegen.py` 在临时副本修改观测字段和阶段限制，先检查 `--check` 列出过期文件且不改写，再重新生成并验证。
 
 | 数据或规则 | host 与裁判 | 选手接口与检查 |
 | --- | --- | --- |

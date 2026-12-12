@@ -130,9 +130,29 @@ max_parts = 512
 
 [observation]
 schema = 1
+match_info_version = 1
 root = "BotView"
+default_scope = "model_construction"
+optional_absence = "unknown_unless_specified"
 optional_encoding = "omit_null"
 unknown_fields = "ignore"
+
+[observation.states]
+access = ["allowed", "banned", "unknown"]
+rules_state = ["unknown", "partial", "complete"]
+objective_state = ["none", "unknown", "unpublished", "available"]
+objective_status = ["active", "unknown"]
+
+[observation.units]
+frame = "logic_frame"
+decision = "decision_index"
+cell = "rx_ry_cell"
+credit = "integer_credit"
+power = "integer_power"
+percent = "integer_0_to_100"
+unit = "item_count"
+bale = "harvester_bale"
+order = "order_count"
 
 [observation.types]
 
@@ -276,7 +296,7 @@ fields = [
 [observation.types.PublicTypeRule]
 fields = [
   { name = "code", type = "string" },
-  { name = "access", type = "string" },
+  { name = "access", type = "string", states = "access" },
   { name = "price", type = "i32", optional = true, default = "null", unit = "credit" },
   { name = "buildFrames", type = "i32", optional = true, default = "null", unit = "frame" },
   { name = "prerequisites", type = "string[]", optional = true, default = "null" },
@@ -293,7 +313,7 @@ fields = [
   { name = "id", type = "string" },
   { name = "kind", type = "string" },
   { name = "stage", type = "i32" },
-  { name = "status", type = "string" },
+  { name = "status", type = "string", states = "objective_status" },
   { name = "source", type = "string" },
   { name = "publicTarget", type = "string", optional = true, default = "null" },
   { name = "deadlineFrame", type = "i32", optional = true, default = "null", unit = "frame" },
@@ -309,9 +329,9 @@ fields = [
   { name = "role", type = "string" },
   { name = "initialOptions", type = "GameOptions" },
   { name = "currentOptions", type = "GameOptions" },
-  { name = "rulesState", type = "string" },
+  { name = "rulesState", type = "string", states = "rules_state" },
   { name = "typeRules", type = "PublicTypeRule[]" },
-  { name = "objectiveState", type = "string" },
+  { name = "objectiveState", type = "string", states = "objective_state" },
   { name = "objectives", type = "Objective[]" },
   { name = "stockPrerequisitesMet", type = "string[]", optional = true, default = "null" },
   { name = "baseRevision", type = "i32", optional = true, default = "null" },
@@ -422,6 +442,7 @@ units = 2
 allies = 3
 
 [view.fallback]
+matchInfo = "present"
 always = ["trace", "disabled", "unencodable_grid", "wire_too_large"]
 exploredTerrain = "present"
 superweaponTimers = "nonempty"

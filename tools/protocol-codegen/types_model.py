@@ -23,11 +23,27 @@ def snake(name):
     return name + "_" if name in {"type", "object", "match", "ref", "self", "mod", "fn", "struct"} else name
 
 
+UNITS = dict(frame="logic_frame", decision="decision_index", cell="rx_ry_cell",
+             credit="integer_credit", power="integer_power", percent="integer_0_to_100",
+             unit="item_count", bale="harvester_bale", order="order_count")
+
+
+STATE_FIELDS = {("PublicTypeRule", "access"): "access", ("MatchInfo", "rulesState"): "rules_state",
+                ("MatchInfo", "objectiveState"): "objective_state", ("Objective", "status"): "objective_status"}
+
+
 def fields_for(model):
-    require(set(model) == {"schema", "types", "root", "optional_encoding", "unknown_fields"}
+    require(set(model) == {"schema", "types", "root", "optional_encoding", "unknown_fields",
+                           "match_info_version", "units", "states", "default_scope", "optional_absence"}
+            and type(model["match_info_version"]) is int and model["units"] == UNITS
+            and model["default_scope"] == "model_construction"
+            and model["optional_absence"] == "unknown_unless_specified"
             and type(model["schema"]) is int and model["schema"] == 1 and model["root"] == "BotView"
             and model["optional_encoding"] == "omit_null" and model["unknown_fields"] == "ignore",
             "invalid logical schema")
+    states = model["states"]
+    require(isinstance(states, dict) and set(states) == set(STATE_FIELDS.values())
+            and states["objective_status"] == ["active", "unknown"], "invalid public states")
     types = model["types"]
     require(isinstance(types, dict) and "BotView" in types, "missing BotView")
     ordered, active = {}, set()
@@ -47,7 +63,7 @@ def fields_for(model):
             require(re.fullmatch("[a-z][a-zA-Z0-9]*", n) and snake(n) not in names and upper(n) != name,
                     f"invalid or colliding field {name}.{n}")
             names.add(snake(n))
-            require(set(f) <= {"name", "type", "optional", "default", "length", "unit"}
+            require(set(f) <= {"name", "type", "optional", "default", "length", "unit", "states"}
                     and type(f.get("optional", False)) is bool and isinstance(f.get("type"), str),
                     f"invalid field {name}.{n}")
             t = f["type"].removesuffix("[]")
@@ -56,9 +72,12 @@ def fields_for(model):
             if "length" in f:
                 require(f["type"].endswith("[]") and type(f["length"]) is int and f["length"] > 0,
                         f"bad length on {n}")
+            state = STATE_FIELDS.get((name, n))
+            require(f.get("states") == state and (not state or f["type"] == "string"),
+                    f"bad state reference on {name}.{n}")
             if "unit" in f:
-                require(t == "i32" and f["unit"] in ("credit", "power", "cell", "percent", "unit", "bale",
-                                                     "frame", "decision", "order"), f"bad unit on {n}")
+                require(t == "i32" and isinstance(f["unit"], str) and f["unit"] in model["units"],
+                        f"bad unit on {n}")
             if "default" in f:
                 defaults = True
                 value = f["default"]
@@ -98,7 +117,10 @@ def declarations(types, lang):
             lines += [f"internal sealed record {name}(", ",\n".join(args) + ");", ""]
         elif lang == "cpp":
             lines += [f"struct {name} {{"]
-            lines.extend(f"    {typename(f, lang)} {snake(n)}{{}};" for n, f in fields.items())
+            for n, f in fields.items():
+                default = f.get("default")
+                value = default if type(default) is int else ""
+                lines.append(f"    {typename(f, lang)} {snake(n)}{{{value}}};")
             lines += ["};", ""]
         elif lang == "rust":
             lines += ["#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]",
@@ -113,4 +135,14 @@ def declarations(types, lang):
             lines += ["}", ""]
     if lang == "cpp":
         lines += ["}  // namespace model"]
+    if lang in ("rust", "moon"):
+        for record, fields in types.items():
+            for key, field in fields.items():
+                if type(field.get("default")) is int:
+                    label = f"DEFAULT_{snake(record)}_{snake(key)}".upper()
+                    value = field["default"]
+                    if lang == "rust":
+                        lines.append(f"pub const {label}: i32 = {value};")
+                    else:
+                        lines.extend(["///|", f"pub const {label} : Int = {value}"])
     return "\n".join(lines)

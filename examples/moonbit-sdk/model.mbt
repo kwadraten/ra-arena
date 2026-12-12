@@ -179,3 +179,6 @@ pub(all) struct BotView {
   superweapon_timers : Array[BotSuperWeaponTimer]?
   match_info : MatchInfo?
 }
+
+///|
+pub const DEFAULT_BOT_VIEW_MAX_ORDERS_PER_STEP : Int = 1

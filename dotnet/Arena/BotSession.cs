@@ -181,7 +181,7 @@ internal sealed class BotSession : IDisposable
     internal static ReadOnlyMemory<byte> EncodeObservation(BotView view, string? format, ref int capacity)
     {
         // VIEW1-4 have no extension slot. Use the existing JSON fallback.
-        if (view.MatchInfo is not null) format = null;
+        if (BinaryBotView.RequiresJson(view)) format = null;
         bool grid = format == BotProtocol.GridFormat;
         int version = BotProtocol.ViewVersion(format);
         byte[]? terrain = grid || version > 0 && BinaryBotView.Supports(view, version)

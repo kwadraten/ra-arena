@@ -17,7 +17,9 @@ moon -C examples/moonbit-sdk check --target wasm
 
 修改 [protocol](../../protocol) 下的定义后执行第一条命令。默认写入 C# 和 Rust 生成文件，并仅替换 C++ 单头文件中标记的生成区。`--check` 只比较，过期或定义错误时返回非零。C++ 测试默认用 clang++，可传入兼容的编译器路径作为首个参数。
 
-[types.toml](../../protocol/types.toml) 规定观测类型。数组后缀为 `[]`，`optional` 允许 JSON 省略字段，`default` 只用于保持现有 C# 构造函数的可选参数。生成器依赖排序后输出 C# 记录、C++ `ra_arena::model`、Rust Serde 结构和 MoonBit 结构。Rust 测试用独立 JSON 比较往返内容。
+[types.toml](../../protocol/types.toml) 规定观测类型。数组后缀为 `[]`，`optional` 允许 JSON 省略字段，`default` 只描述构造对象时的默认值，不能据此省略线上必填字段。`units` 定义逻辑帧、决策步、格、资金和百分比等单位。`states` 列出已知的访问权限、规则状态和目标状态，接收方仍可保留未知字符串。生成器依赖排序后输出 C# 记录、C++ `ra_arena::model`、Rust Serde 结构和 MoonBit 结构。Rust 测试用独立 JSON 比较往返内容。
+
+[场景定义](../../protocol/transport/scenario.toml) 与公开类型、协商版本及 WASM 目标槽位共同校验，生成 C# 裁判和 Rust 主机的版本、阶段上限和帧边界检查。中间阶段必须结束在决策帧，最终期限可以位于任意逻辑帧。选手包仅公开单位、状态等公开定义，不包含主办方场景配置。
 
 [messages.toml](../../protocol/messages.toml) 规定握手、状态、回复、错误类别和各项上限。`raw` 字段保留 JSON 的缺省和显式空值差别。生成器输出 C# 判定逻辑和 SDK 常量。
 

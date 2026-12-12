@@ -72,7 +72,7 @@ fn visibility_and_ownership_invalidate_handles() {
 fn atomic_rejection_and_expanded_count() {
     let mut seat = Seat::default();
     let mut v = view();
-    v.max_orders_per_step = 1;
+    v.max_orders_per_step = super::model::DEFAULT_BOT_VIEW_MAX_ORDERS_PER_STEP;
     let mut order = Order {
         kind: CMD_DEPLOY_MCV,
         target: 0,

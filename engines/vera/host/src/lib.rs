@@ -5,6 +5,8 @@ pub mod config;
 pub mod contacts;
 pub mod controllers;
 pub mod defense;
+#[path = "../../../../protocol/generated/rust/scenario.rs"]
+mod scenario;
 pub mod stages;
 pub mod launch;
 pub mod policy;

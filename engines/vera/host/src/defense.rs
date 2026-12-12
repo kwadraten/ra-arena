@@ -1,4 +1,5 @@
 //! Two-team, frame-based objectives driven by the simulation, never map script text.
+use crate::scenario;
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use vera20k_core::{
@@ -15,8 +16,18 @@ pub struct Defense {
     pub team: u8,
     pub phase_frame: Option<u64>,
     pub deadline_frame: u64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default, deserialize_with = "read_stages", skip_serializing_if = "Vec::is_empty")]
     pub stages: Vec<crate::stages::Stage>,
+}
+
+// Omitted and null both mean no stages. An explicit array must contain a stage.
+fn read_stages<'de, D: serde::Deserializer<'de>>(
+    input: D,
+) -> Result<Vec<crate::stages::Stage>, D::Error> {
+    match Option::<Vec<crate::stages::Stage>>::deserialize(input)? {
+        Some(stages) if stages.is_empty() => Err(serde::de::Error::custom("empty stage list")),
+        stages => Ok(stages.unwrap_or_default()),
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -45,7 +56,7 @@ impl Defense {
         let role = if defending { "defender" } else { "attacker" };
         let mut goals = Vec::new();
         let item = |id: String, kind: &str, stage: usize, deadline: u64| json!({"id":id, "kind":kind, "stage":stage, "status":"active", "source":"arena", "deadlineFrame":deadline});
-        if self.version == 1 {
+        if self.version == scenario::DEFENSE_VERSION {
             let stage = if self.phase_frame.is_some_and(|f| frame >= f) {
                 2
             } else {
@@ -110,12 +121,10 @@ impl Defense {
     }
 
     pub fn check(&self, map: &str, rules: u64, teams: &[u8]) -> Result<()> {
+        self.check_clock(None)?;
         ensure!(
-            ((self.version == 1 && self.stages.is_empty())
-                || (self.version == 2 && self.phase_frame.is_none()))
-                && self.map_sha256 == map
-                && self.rules_hash == format!("{rules:016x}"),
-            "defense policy does not match map, rules or version"
+            self.map_sha256 == map && self.rules_hash == format!("{rules:016x}"),
+            "defense policy does not match map or rules"
         );
         ensure!(
             self.team <= 1
@@ -124,15 +133,31 @@ impl Defense {
                 && teams.iter().all(|&t| t <= 1),
             "defense requires teams 0 and 1"
         );
+        Ok(())
+    }
+
+    pub(crate) fn check_clock(&self, interval: Option<u64>) -> Result<()> {
         ensure!(
-            (1..=216000).contains(&self.deadline_frame)
+            scenario::valid_shape(self.version, self.phase_frame.is_some(), self.stages.len()),
+            "invalid defense version or stages"
+        );
+        ensure!(
+            (1..=scenario::MAX_DEADLINE_FRAME).contains(&self.deadline_frame)
                 && self
                     .phase_frame
                     .is_none_or(|f| f > 0 && f < self.deadline_frame),
             "invalid defense clock"
         );
-        if self.version == 2 {
+        if self.version == scenario::STAGED_VERSION {
             crate::stages::check(&self.stages, self.deadline_frame)?;
+            if let Some(interval) = interval {
+                ensure!(
+                    self.stages.iter().all(|s| scenario::valid_boundary(
+                        s.until_frame, self.deadline_frame, interval
+                    )),
+                    "intermediate stage must end on a decision frame"
+                );
+            }
         }
         Ok(())
     }
@@ -151,7 +176,7 @@ impl Defense {
             alive[team as usize] |= !house.is_defeated() && !house.has_lost();
         }
         let frame = sim.session().tick();
-        if self.version == 1 {
+        if self.version == scenario::DEFENSE_VERSION {
             return Ok(self.decide(frame, alive));
         }
         let stage = progress.stage();
@@ -220,6 +245,24 @@ pub fn teams_and_starts(session: &SkirmishLaunchSession) -> Result<(Vec<u8>, Vec
             _ => anyhow::bail!("defense requires explicit team and start"),
         })
         .collect()
+}
+
+#[test]
+fn shared_scenario_schema_vectors() {
+    let cases: Vec<serde_json::Value> = serde_json::from_str(include_str!(
+        "../../../../tests/protocol/scenarios.json"
+    )).unwrap();
+    for row in cases {
+        let mut input = row["policy"].clone();
+        input["team"] = 0.into();
+        input["mapSha256"] = "a".repeat(64).into();
+        input["rulesHash"] = "0000000000000001".into();
+        let accepted = serde_json::from_value::<Defense>(input).is_ok_and(|policy| {
+            policy.check_clock(Some(16)).is_ok()
+                && policy.check(&"a".repeat(64), 1, &[0, 1]).is_ok()
+        });
+        assert_eq!(accepted, row["valid"].as_bool().unwrap(), "{}", row["case"]);
+    }
 }
 
 #[test]

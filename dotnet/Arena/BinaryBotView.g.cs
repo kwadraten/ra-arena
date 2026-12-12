@@ -90,6 +90,8 @@ internal sealed partial class BinaryBotView
         Int(row.FramesRemaining);
     }
 
+    internal static bool RequiresJson(BotView view) => view.MatchInfo is not null;
+
     internal static bool Supports(BotView view, int version) =>
         (view.ExploredTerrain is null || version >= 3) &&
         (view.SuperweaponTimers is not { Length: > 0 } || version >= 4);
