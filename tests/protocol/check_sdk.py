@@ -47,7 +47,9 @@ with tempfile.TemporaryDirectory() as tmp:
         data = dict(tick=tick, frame=16*tick, maxOrdersPerStep=1)
         if revision is not None:
             metadata = dict(revision=revision, effectiveFrame=16*tick, mode=dict(id="navalwar"),
-                            currentOptions=dict(techLevel=10), typeRules=[dict(code=c, price=500) for c in codes])
+                            currentOptions=dict(techLevel=10), typeRules=[
+                                dict(code=c, price=500) if c == "PWR" else dict(code=c, price=500, access="future")
+                                for c in codes])
             if base is not None:
                 metadata["baseRevision"] = base
             data["matchInfo"] = metadata

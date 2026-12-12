@@ -1271,6 +1271,14 @@ public:
         const auto it = types_.find(code);
         return it == types_.end() ? nullptr : &it->second;
     }
+    std::optional<bool> tech_allowed(std::string_view code) const {
+        const auto* rule = type(code);
+        if (!rule) return std::nullopt;
+        const auto access = (*rule)["access"].string();
+        if (access == "allowed") return true;
+        if (access == "banned") return false;
+        return std::nullopt;
+    }
     std::optional<bool> prerequisites_met(std::string_view code) const {
         const auto& met = info_["stockPrerequisitesMet"];
         if (!met.is_array() || !type(code)) return std::nullopt;

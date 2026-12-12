@@ -66,3 +66,13 @@ python tests/wasm/check_fog.py --arena ARENA_EXE --host HOST_EXE --game GAME_DIR
 ```
 
 在 XMP02T2 上逐席固定视角，切换己方语言及雾中对手是否展开基地车。8 局分别验证双方实际建筑、全局哈希、无接触、连续规则版本、每步原始观测字节、块数和动作回执。仅将合法等待的 `"wait"` 与空数组视作同一答复。计费与查询游标另由 worker 单元测试验证。
+
+### 低资金下的生产条件
+
+使用当前 C++ SDK 构建 `tests/wasm/access-cpp`，将 MoonBit 工具链加入 PATH，运行以下命令。
+
+```powershell
+python tests/wasm/check_access.py --arena ARENA_EXE --host HOST_EXE --game GAME_DIR --cpp STAGED_ACCESS_CPP
+```
+
+测试在临时目录用独立 SDK 包编译 `access.mbt`。双方以 1000 资金进入同图 Battle、Duel 和 Naval War，分别核对 MTNK 的科技限制、未满足的前置条件、足够支付 MTNK 但不足以支付 CARRIER 的余额，以及 ADOG 的开局资格。双方都通过检查后才会展开基地车。每种模式互换语言，固定玩家名和起点，比较同席首帧。

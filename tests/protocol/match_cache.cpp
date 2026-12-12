@@ -26,7 +26,7 @@ int main(int argc, char**) {
             auto mode = cache.info()["mode"]["id"].string();
             if (mode == "custom") {
                 if (cache.covers_base_price(v, "MTNK") || cache.prerequisites_met("MTNK")) throw 6;
-                if (tank || dog || cache.info()["objectiveState"].string() != "unknown") throw 3;
+                if (tank || dog || cache.tech_allowed("MTNK").has_value() || cache.info()["objectiveState"].string() != "unknown") throw 3;
             } else if (!tank || !dog ||
                 (*tank)["buildFrames"].integer() != 420 || (*tank)["buildLimit"].integer() != -2 ||
                 (*tank)["factories"].array().at(0).string() != "vehicle" ||
@@ -34,11 +34,13 @@ int main(int argc, char**) {
                 !(*tank)["capabilities"].array().empty() ||
                 cache.prerequisites_met("MTNK") != false ||
                 cache.covers_base_price(v, "MTNK") != (mode != "battle") ||
+                cache.tech_allowed("MTNK") != (mode != "navalwar") ||
                 (*tank)["access"].string() != (mode == "navalwar" ? "banned" : "allowed") ||
                 (*dog)["startingUnit"].boolean() != (mode == "duel")) throw 4;
             return {};
         }
         const auto* rule = cache.type("PWR");
+        if (cache.tech_allowed("PWR") || cache.tech_allowed("FACT")) throw 8;
         const auto tick = v["tick"].integer();
         if (tick < 3) {
             if (!rule || (*rule)["price"].integer() != 500 ||
