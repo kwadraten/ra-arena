@@ -20,7 +20,7 @@ public static class CppStaging
     public const string ExecutableName = "bot.exe";
 
     public sealed record CppBuildReceipt(int SchemaVersion, string Target, string SourceSha256,
-        string BinarySha256, string Toolchain);
+        string BinarySha256, string Toolchain, string? SdkSha256 = null, string? DefinitionSha256 = null);
 
     public sealed record CppBotMetadata(string Language, int[] Sides, string[] Sources,
         string? Name = null, string? Version = null);
@@ -76,6 +76,8 @@ public static class CppStaging
 
         var build = ReadJson<CppBuildReceipt>(Path.Combine(directory, "build.json"), 4096);
         if (build.SchemaVersion != 1 || build.Target != Target || !IsHash(build.SourceSha256) ||
+            ((build.SdkSha256 is not null || build.DefinitionSha256 is not null) &&
+                (!IsHash(build.SdkSha256) || !IsHash(build.DefinitionSha256))) ||
             !IsHash(build.BinarySha256) || string.IsNullOrWhiteSpace(build.Toolchain) ||
             build.Toolchain.Length > 256 || build.Toolchain.Any(char.IsControl) ||
             !build.Toolchain.StartsWith("msvc-", StringComparison.Ordinal))

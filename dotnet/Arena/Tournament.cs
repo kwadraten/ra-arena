@@ -359,10 +359,11 @@ internal static class Tournament
                 var item = new Dictionary<string, string> { ["name"] = bot.DisplayName ?? p.Key, ["kind"] = bot.Spec.Kind };
                 if (bot.Version is { } version) item["version"] = version;
                 if (bot.Sha256 is { } sha256) item["sha256"] = sha256;
+                if (bot.Spec.UsesSandbox)
+                    item["workerKind"] = BotLaunch.Resolve(bot.Spec, OperatingSystem.IsWindows(), OperatingSystem.IsLinux()).WorkerKind;
                 if (bot.Wasm is { } wasm)
                 {
                     item["workerSha256"] = wasm.WorkerHash;
-                    item["workerKind"] = "wasmtime-appcontainer";
                     item["abi"] = "vera:sim@1.0";
                     if (wasm.Build is { } build)
                     {
@@ -378,6 +379,12 @@ internal static class Tournament
                 }
                 if (bot.CppArtifact is { } artifact)
                 {
+                    item["receiptSha256"] = artifact.ReceiptSha256;
+                    if (artifact.Build.SdkSha256 is { } sdk && artifact.Build.DefinitionSha256 is { } definition)
+                    {
+                        item["sdkSha256"] = sdk;
+                        item["definitionSha256"] = definition;
+                    }
                     item["sourceSha256"] = artifact.Build.SourceSha256;
                     item["target"] = artifact.Build.Target;
                     item["toolchain"] = artifact.Build.Toolchain;

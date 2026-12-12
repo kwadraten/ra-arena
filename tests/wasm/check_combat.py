@@ -3,6 +3,7 @@
 Build tests/wasm/rally-cpp with tools/build-cpp-bot.py and pass that artifact as --cpp.
 """
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -17,7 +18,7 @@ def run(arena, host, game, cpp, toolchain, report):
         work = Path(tmp)
         stage = [sys.executable, ROOT / "tools/stage-moonbit.py", "--toolchain", toolchain,
                  "--source", ROOT / "tests/wasm/rally.mbt", "--out", work / "module"]
-        moon = json.loads(subprocess.check_output(stage, cwd=ROOT, timeout=180).splitlines()[-1])
+        moon = json.loads(subprocess.check_output(stage, cwd=ROOT, timeout=180))
         specs = dict(Moon=moon, Cpp=dict(kind="cpp", path=str(cpp)))
         evidence = []
         replays = []
@@ -40,11 +41,23 @@ def run(arena, host, game, cpp, toolchain, report):
             assert result["faults"] is None and all(result["movementSeen"]) and all(result["visibleEnemies"])
             assert all(row.get("attack_march", 0) > 0 for row in result["ordersByKind"])
             assert result["botWorkers"] == [("cpp" if bot == "Cpp" else "wasmtime") + "-appcontainer" for bot in seats]
+            assert manifest["botProtocolVersion"] == 2 and len(manifest["veraSubtreeCommit"]) == 40
+            assert manifest["timing"]["botWallMs"] == 4000 and manifest["timing"]["botCpuMs"] == 600
+            for i, name in enumerate(seats):
+                bot = manifest["bots"][f"Seat{i}"]
+                raw = ((cpp if name == "Cpp" else work / "module") / "build.json").read_bytes()
+                receipt = json.loads(raw)
+                assert bot["workerKind"] == result["botWorkers"][i]
+                assert bot["receiptSha256"] == hashlib.sha256(raw).hexdigest()
+                assert bot["sha256"] == receipt["binarySha256" if name == "Cpp" else "moduleSha256"]
+                for field in ("sdkSha256", "definitionSha256", "sourceSha256", "toolchain"):
+                    assert bot[field] == receipt[field], (name, field)
             trial = {k: result[k] for k in ("winner", "stateHash", "seed", "frames", "ordersByKind")}
             if evidence:
                 assert trial == evidence[0]["outcome"], (seats, trial, evidence[0]["outcome"])
             evidence.append(dict(seats=seats, outcome=trial, bots=manifest["bots"], workers=result["botWorkers"],
-                                 host=manifest["hostVersion"], mapSha256=manifest["mapSha256"],
+                                 protocol=manifest["botProtocolVersion"], engine=manifest["veraSubtreeCommit"],
+                                 timing=manifest["timing"], host=manifest["hostVersion"], mapSha256=manifest["mapSha256"],
                                  rulesHash=manifest["roundHashes"]["1"]["rulesHash"]))
             replays.append(output / "replays/round-1.json")
         Path(moon["path"]).unlink()

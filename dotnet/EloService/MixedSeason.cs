@@ -160,8 +160,9 @@ internal static class MixedSeason
                 row.GetProperty("waypoints").GetProperty(key).GetInt32() != p.Waypoints[i] ||
                 row.GetProperty("botWorkers")[i].GetString() != e.Worker ||
                 bot.GetProperty("sha256").GetString() != e.Sha256 || bot.GetProperty("toolchain").GetString() != e.Toolchain ||
-                e.Kind == "wasm" && (bot.GetProperty("workerSha256").GetString() != p.WorkerSha256 ||
-                                     bot.GetProperty("receiptSha256").GetString() != e.ReceiptSha256))
+                bot.GetProperty("workerKind").GetString() != e.Worker ||
+                bot.GetProperty("receiptSha256").GetString() != e.ReceiptSha256 ||
+                e.Kind == "wasm" && bot.GetProperty("workerSha256").GetString() != p.WorkerSha256)
                 throw new InvalidDataException("Mixed artifact or seat changed");
         }
         return row;

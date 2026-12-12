@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,9 +50,10 @@ def stage(source, toolchain, out):
                 path.parent.mkdir(exist_ok=True)
                 path.write_bytes(data)
             subprocess.run([moon, "build", "--target", "wasm", "--release"], check=True,
-                           env=env, cwd=work, timeout=120)
+                           env=env, cwd=work, timeout=120, stdout=sys.stderr)
             module = work / "_build/wasm/release/build/opening/opening.wasm"
-            subprocess.run([WORKER, module, "--check"], cwd=work, check=True, timeout=30)
+            subprocess.run([WORKER, module, "--check"], cwd=work, check=True, timeout=30,
+                           stdout=subprocess.DEVNULL)
             return module.read_bytes()
 
     result = compile_once()

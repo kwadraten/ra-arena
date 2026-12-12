@@ -58,11 +58,12 @@ python tools/build-cpp-bot.py --bot bots/<提交名> --out <新目录> [--compil
 ```
 <out>/
   bot.json      与输入字节一致的元数据副本
-  build.json    构建回执 {"schemaVersion":1,"target":"win-x64","sourceSha256":"…","binarySha256":"…","toolchain":"…"}
+  build.json    构建回执 {"schemaVersion":1,"target":"win-x64","sourceSha256":"…","binarySha256":"…","toolchain":"…","sdkSha256":"…","definitionSha256":"…"}
   bot.exe       win-x64 PE 映像（linux-x64 目标为 bot ELF）
 ```
 
-- `build.json` 是 **staging 记录而不是来源证明**：`sourceSha256` 回指源码快照，`binarySha256` 必须与 `bot.exe` 的实际 SHA-256 一致；`toolchain` 形如 `msvc-19.44`。
+- `build.json` 是构建记录，不能证明来源。`sourceSha256` 回指源码快照，`binarySha256` 必须与 `bot.exe` 的实际 SHA-256 一致。`toolchain` 形如 `msvc-19.44`。
+- `sdkSha256` 记录构建工具提供给编译器的 `ra_arena_bot.hpp` 快照摘要，`definitionSha256` 记录同批 `arena.toml` 的摘要。两者均按文件原始字节计算 SHA-256，不能证明选手代码实际调用了哪些接口。旧版回执可同时省略这两个字段。
 - 加载校验要求：staging 是普通目录（各级无符号链接/目录联接点），成员是普通文件；`bot.exe` ≤128 MiB 且为合法 `win-x64` PE（或 `linux-x64` ELF）映像。staging 产物放在 `runtime/` 一类的本地产物目录，不提交进 Git。
 
 ## 3. 比赛配置与门控

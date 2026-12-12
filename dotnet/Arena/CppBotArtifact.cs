@@ -8,12 +8,13 @@ namespace RaArena;
 // This is a staged build receipt, not proof of origin. The organizer controls
 // the staging root and imports receipts and executables from its build workers.
 internal sealed record CppBuildReceipt(int SchemaVersion, string Target, string SourceSha256,
-    string BinarySha256, string Toolchain);
+    string BinarySha256, string Toolchain, string? SdkSha256 = null, string? DefinitionSha256 = null);
 
 internal sealed record CppSubmissionMetadata(string Language, int[] Sides, string[] Sources,
     string? Name = null, string? Version = null);
 
-internal sealed record CppBotArtifact(string Executable, CppBuildReceipt Build, CppSubmissionMetadata Metadata)
+internal sealed record CppBotArtifact(string Executable, CppBuildReceipt Build, CppSubmissionMetadata Metadata,
+    string ReceiptSha256)
 {
     internal static string Target => (OperatingSystem.IsWindows(), OperatingSystem.IsLinux(),
         RuntimeInformation.ProcessArchitecture) switch
@@ -26,7 +27,7 @@ internal sealed record CppBotArtifact(string Executable, CppBuildReceipt Build, 
     internal static CppSubmissionMetadata LoadMetadata(string directory)
     {
         RequirePlainDirectory(directory);
-        var metadata = ReadJson<CppSubmissionMetadata>(Path.Combine(directory, "bot.json"), 32 * 1024);
+        var metadata = ReadJson<CppSubmissionMetadata>(Path.Combine(directory, "bot.json"), 32 * 1024, out _);
         if (metadata.Language != "cpp" || metadata.Sides is not { Length: >= 1 and <= 10 } sides ||
             !BotMetadata.ValidSides(sides) || sides.Distinct().Count() != sides.Length ||
             metadata.Sources is not { Length: >= 1 and <= 256 } sources ||
@@ -42,8 +43,10 @@ internal sealed record CppBotArtifact(string Executable, CppBuildReceipt Build, 
     {
         var metadata = LoadMetadata(directory);
         string target = Target;
-        var build = ReadJson<CppBuildReceipt>(Path.Combine(directory, "build.json"), 4096);
+        var build = ReadJson<CppBuildReceipt>(Path.Combine(directory, "build.json"), 4096, out string receiptSha256);
         if (build.SchemaVersion != 1 || build.Target != target || !IsHash(build.SourceSha256) ||
+            ((build.SdkSha256 is not null || build.DefinitionSha256 is not null) &&
+                (!IsHash(build.SdkSha256) || !IsHash(build.DefinitionSha256))) ||
             !IsHash(build.BinarySha256) || string.IsNullOrWhiteSpace(build.Toolchain) ||
             build.Toolchain.Length > 256 || build.Toolchain.Any(char.IsControl))
             throw new InvalidDataException($"Invalid C++ build receipt (expected {target})");
@@ -58,7 +61,7 @@ internal sealed record CppBotArtifact(string Executable, CppBuildReceipt Build, 
         if (!actual.Equals(build.BinarySha256, StringComparison.OrdinalIgnoreCase) ||
             (pinnedHash is not null && !actual.Equals(pinnedHash, StringComparison.OrdinalIgnoreCase)))
             throw new InvalidDataException("C++ executable hash mismatch");
-        return new(executable, build with { BinarySha256 = actual }, metadata);
+        return new(executable, build with { BinarySha256 = actual }, metadata, receiptSha256);
     }
 
     private static bool IsNativeX64Image(Stream file, string target)
@@ -72,10 +75,11 @@ internal sealed record CppBotArtifact(string Executable, CppBuildReceipt Build, 
             BinaryPrimitives.ReadUInt16LittleEndian(start[18..]) == 0x3e;
     }
 
-    private static T ReadJson<T>(string path, int maxBytes) where T : class
+    private static T ReadJson<T>(string path, int maxBytes, out string digest) where T : class
     {
         RequirePlainFile(path);
         var bytes = BoundedFile.ReadAllBytes(path, maxBytes);
+        digest = Convert.ToHexString(SHA256.HashData(bytes)).ToLowerInvariant();
         using var json = JsonDocument.Parse(bytes);
         if (json.RootElement.ValueKind != JsonValueKind.Object)
             throw new InvalidDataException("C++ artifact metadata must be an object");

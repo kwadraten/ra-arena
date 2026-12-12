@@ -48,7 +48,7 @@ internal static class MixedGate
                 (bot.Wasm?.Build?.Toolchain ?? bot.CppArtifact?.Build.Toolchain) != e.Toolchain ||
                 (bot.Spec.Wasm && (bot.Wasm?.WorkerHash != p.WorkerSha256 || bot.Wasm.Build is null)) ||
                 (bot.Spec.Cpp && (bot.CppArtifact is not { } cpp || !cpp.Metadata.Sides.Contains(e.Side) ||
-                    Assets.FileHash(Path.Combine(e.Directory, "build.json")) != e.ReceiptSha256)))
+                    cpp.ReceiptSha256 != e.ReceiptSha256)))
                 throw new InvalidDataException($"Mixed entrant {name} failed prepared artifact checks");
         }
         manifest["mixedPolicySha256"] = p.Id;

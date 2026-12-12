@@ -18,7 +18,7 @@ def run(arena, host, game, toolchain):
         out = work / "artifact"
         stage = [sys.executable, ROOT / "tools/stage-moonbit.py", "--toolchain", toolchain,
                  "--source", ROOT / "examples/moonbit-sdk/opening/bot.mbt", "--out", out]
-        spec = json.loads(subprocess.check_output(stage, cwd=ROOT, timeout=180).splitlines()[-1])
+        spec = json.loads(subprocess.check_output(stage, cwd=ROOT, timeout=180))
         assert subprocess.run(stage, cwd=ROOT, capture_output=True, timeout=15).returncode
         file = out / "build.json"
         original = file.read_bytes()
@@ -58,7 +58,7 @@ def run(arena, host, game, toolchain):
         print("Validated pinned MoonBit mirror and rejected eight invalid receipts")
         batch = [sys.executable, ROOT / "tools/stage-moonbit.py", "--toolchain", toolchain,
                  "--source", ROOT / "tests/wasm/batch.mbt", "--out", work / "group"]
-        probe = json.loads(subprocess.check_output(batch, cwd=ROOT, timeout=180).splitlines()[-1])
+        probe = json.loads(subprocess.check_output(batch, cwd=ROOT, timeout=180))
         (work / "idle.wasm").write_bytes(CASES["idle"][0])
         del room["gameMode"]
         room.update(rules="tactical", unitCount=4, maxFrames=32,

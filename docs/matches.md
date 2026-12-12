@@ -10,7 +10,7 @@ Windows x64 下先用 `cargo build --release --locked -p ra-arena-wasm-worker` �
 python tools/stage-moonbit.py --source examples/moonbit-sdk/opening/bot.mbt --toolchain runtime/moonbit-toolchain --out runtime/moonbit-opening
 ```
 
-工具只复制指定的源码和仓库 SDK 构建文件。两次独立 release 构建须通过 worker 模块检查并产生相同字节。输出目录必须是新目录。将最后一行 JSON 作为 `bots` 中的一个值，保留 `sha256` 和 `receiptSha256`。前者固定模块，后者固定模块旁的 `build.json`。裁判检查两份摘要、实际 worker、当前 SDK 和协议定义，并把回执中的工具链、编译器和源码摘要记入比赛清单。源码与编译器信息来自生成回执的本机，回执没有签名，不能证明第三方提交的来源。直接指定 `{"kind":"wasm","path":"bot.wasm"}` 也可用于不带构建回执的实验。
+工具只复制指定的源码和仓库 SDK 构建文件。两次独立 release 构建须通过 worker 模块检查并产生相同字节。输出目录必须是新目录。构建日志写到标准错误。将标准输出的单个 JSON 对象作为 `bots` 中的一个值，保留 `sha256` 和 `receiptSha256`。前者固定模块，后者固定模块旁的 `build.json`。裁判检查两份摘要、实际 worker、当前 SDK 和协议定义，并把回执中的工具链、编译器和源码摘要记入比赛清单。源码与编译器信息来自生成回执的本机，回执没有签名，不能证明第三方提交的来源。直接指定 `{"kind":"wasm","path":"bot.wasm"}` 也可用于不带构建回执的实验。
 
 WASM 席位使用 Windows VERA 无头锁步、进程 CPU 限额和 AppContainer。普通运行和资格赛不计分，独立混排赛季需要显式启用。`--ranked-cpp` 仍只接受符合条件的 C++ 和内置 AI 席位。
 

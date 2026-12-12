@@ -30,6 +30,18 @@ internal static class CppBotArtifactTest
             if (!artifact.Metadata.Sides.SequenceEqual([2, 6]) || artifact.Metadata.Name != "cpp-fixture" ||
                 artifact.Build.BinarySha256 != hash)
                 throw new InvalidOperationException("C++ staged metadata or fingerprint was lost");
+            var recorded = build with { SdkSha256 = new string('b', 64), DefinitionSha256 = new string('c', 64) };
+            File.WriteAllText(receipt, JsonSerializer.Serialize(recorded, Program.Json));
+            var loaded = CppBotArtifact.Load(root);
+            if (loaded.Build != recorded || loaded.ReceiptSha256 != Assets.FileHash(receipt))
+                throw new InvalidOperationException("C++ receipt fingerprints were lost");
+            foreach (var bad in new[] { recorded with { SdkSha256 = null }, recorded with { DefinitionSha256 = null },
+                recorded with { SdkSha256 = "bad" }, recorded with { DefinitionSha256 = "bad" } })
+            {
+                File.WriteAllText(receipt, JsonSerializer.Serialize(bad, Program.Json));
+                Reject(() => CppBotArtifact.Load(root), "incomplete C++ SDK fingerprints");
+            }
+            File.WriteAllText(receipt, JsonSerializer.Serialize(build, Program.Json));
             Reject(() => CppBotArtifact.Load(root, new string('0', 64)), "pinned hash mismatch");
             if (target == "win-x64")
             {

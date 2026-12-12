@@ -147,6 +147,8 @@ def verify_artifact(copy_dir, out_dir):
         assert entry.lower().endswith(".cpp"), f"non-cpp source declared: {entry}"
 
     build = json.loads((out_dir / "build.json").read_text(encoding="utf-8"))
+    for field, name in (("sdkSha256", SDK_HEADER), ("definitionSha256", "arena.toml")):
+        assert build[field] == hashlib.sha256((SDK_DIR / name).read_bytes()).hexdigest(), field
     assert build.get("schemaVersion") == 1, f"schemaVersion: {build.get('schemaVersion')}"
     assert SHA256_RE.match(str(build.get("sourceSha256", ""))), "bad sourceSha256"
     assert SHA256_RE.match(str(build.get("binarySha256", ""))), "bad binarySha256"

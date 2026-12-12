@@ -12,7 +12,8 @@ Builds a submitted C++20 bot directory into a staged artifact directory:
       bot.exe      target win-x64 (MSVC cl); named "bot" on linux-x64 (g++/clang++)
       build.json   {"schemaVersion":1,"target":"win-x64"|"linux-x64",
                     "sourceSha256":"<64hex>","binarySha256":"<64hex>",
-                    "toolchain":"<msvc|g++|clang++>-<version>"}
+                    "toolchain":"<msvc|g++|clang++>-<version>",
+                    "sdkSha256":"<64hex>","definitionSha256":"<64hex>"}
 
 Compiler: MSVC `cl` produces the win-x64 artifact with
 `/nologo /std:c++20 /O2 /MT /EHsc /utf-8 /Zc:__cplusplus` (static CRT, so
@@ -73,6 +74,7 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 # ---------------------------------------------------------------------------
@@ -653,15 +655,21 @@ def _toolchain_id(compiler: Path, family: str,
     return f"{family}-{version}", "linux-x64"
 
 
-def _common_include_args(family: str) -> list[str]:
-    # The SDK is required; _sdk_headers() already verified it exists.
-    if family == "cl":
-        return [f"/I{SDK_INCLUDE}"]
-    return ["-I", str(SDK_INCLUDE)]
+def _snapshot_sdk(directory: Path) -> dict[str, str]:
+    # Compile against the exact header bytes recorded in this receipt, even
+    # when a generator is refreshing the live SDK during a multi-file build.
+    if set(_sdk_headers()) != {"ra_arena_bot.hpp"}:
+        raise BuildError("Expected the standalone RA Arena SDK header")
+    header = directory / "ra_arena_bot.hpp"
+    definition = SDK_INCLUDE / "arena.toml"
+    if not definition.is_file() or _is_reparse_or_link(definition):
+        raise BuildError("Expected a regular C++ SDK arena.toml")
+    shutil.copyfile(SDK_INCLUDE / header.name, header)
+    return dict(sdkSha256=_sha256_file(header), definitionSha256=_sha256_file(definition))
 
 
 def _compile(compiler: Path, family: str, sources: list[str],
-             out_binary: Path, cwd: Path, env: dict[str, str]) -> None:
+             out_binary: Path, cwd: Path, env: dict[str, str], sdk: Path) -> None:
     """Compile inside the snapshot dir; raise BuildError on any failure."""
     if family == "cl":
         if not (os.environ.get("INCLUDE") and os.environ.get("LIB")):
@@ -674,7 +682,7 @@ def _compile(compiler: Path, family: str, sources: list[str],
         objs: list[str] = []
         base = [str(compiler), "/nologo", "/std:c++20", "/O2", "/MT",
                 "/EHsc", "/utf-8", "/Zc:__cplusplus"]
-        base += _common_include_args(family)
+        base.append(f"/I{sdk}")
         for i, src in enumerate(sources):
             # Forward slashes avoid a trailing-backslash quoting edge in /Fo.
             obj = f"{OBJ_DIRNAME}/{i}.obj"
@@ -691,7 +699,7 @@ def _compile(compiler: Path, family: str, sources: list[str],
         proc = _run_quiet(argv, env, COMPILE_TIMEOUT_S, cwd=cwd)
     else:
         argv = [str(compiler), "-std=c++20", "-O2"]
-        argv += _common_include_args(family)
+        argv += ["-I", str(sdk)]
         argv += list(sources)
         argv += ["-o", str(out_binary)]
         proc = _run_quiet(argv, env, COMPILE_TIMEOUT_S, cwd=cwd)
@@ -734,7 +742,10 @@ def build(bot_dir: Path, out_dir: Path, compiler_spec: str | None) -> dict:
         _check_sdk_shadowing(snap_texts)
         source_sha = _source_sha256(snap_files)
         shutil.copyfile(snap_files[MANIFEST_NAME], out_dir / MANIFEST_NAME)
-        _compile(compiler, family, sources, snap / binary_name, snap, env)
+        with tempfile.TemporaryDirectory(prefix="ra-arena-sdk-") as temp:
+            sdk = Path(temp)
+            fingerprints = _snapshot_sdk(sdk)
+            _compile(compiler, family, sources, snap / binary_name, snap, env, sdk)
         _verify_binary(snap / binary_name, target)
         binary_sha = _sha256_file(snap / binary_name)
 
@@ -744,6 +755,7 @@ def build(bot_dir: Path, out_dir: Path, compiler_spec: str | None) -> dict:
             "target": target,
             "sourceSha256": source_sha,
             "binarySha256": binary_sha,
+            **fingerprints,
             "toolchain": toolchain,
         }
         with open(out_dir / "build.json", "w",
@@ -770,8 +782,6 @@ int main() {
 
 
 def _self_test(compiler_spec: str | None) -> int:
-    import tempfile
-
     compiler = _resolve_compiler(compiler_spec)
     env = _sanitized_env()
     family = _family_of(compiler)
