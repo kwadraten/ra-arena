@@ -198,3 +198,38 @@ fn explored_cells_skip_unknowns_before_paging_and_charging() {
     assert_eq!(seat.get(cell(7), PROP_LAND_TYPE).unwrap().1, Status::NotFound);
     assert_eq!(seat.find(&q, 8).unwrap().0.scanned, 0);
 }
+
+#[test]
+fn strategic_clicks_require_capabilities_and_prefer_candidates() {
+    for (command, direct, strategic) in [
+        (CMD_ATTACK_MOVE, "attack_move", "attack_march"),
+        (CMD_MOVE, "move", "march"),
+    ] {
+        let mut seat = Seat::default();
+        let mut v = view();
+        let order = Order {
+            kind: command,
+            target: REF_CELL | (93 << 16) | 106,
+            value: 0,
+            units: vec![1],
+        };
+        v.units[0].capabilities = Some(vec![direct.into()]);
+        seat.observe(v.clone()).unwrap();
+        assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
+        assert_eq!(seat.pending, [format!("r:0:{direct}:u1:93:106")]);
+        v.units[0]
+            .capabilities
+            .as_mut()
+            .unwrap()
+            .push(strategic.into());
+        seat.observe(v.clone()).unwrap();
+        assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
+        assert_eq!(seat.pending, [format!("r:0:{strategic}:u1:93:106")]);
+        v.actions[1].kind = direct.into();
+        v.actions[1].x = Some(93);
+        v.actions[1].y = Some(106);
+        seat.observe(v).unwrap();
+        assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
+        assert_eq!(seat.pending, ["a0_0"]);
+    }
+}

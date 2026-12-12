@@ -19,10 +19,15 @@ def check_output(output, mode, expected, digest, start):
     result = json.loads((output / "results.jsonl").read_bytes())
     assert result["ranked"] is False and result["faults"] is None, result
     assert result["status"] == "timeout" and result["frames"] == [FRAMES] * 2
-    assert result["waypoints"] == {"p1": start, "p2": 1 - start}
-    assert result["botWorkers"] == ["wasmtime-appcontainer", "cpp-appcontainer"]
-    assert expected in result["seenUnitTypes"][0]
-    assert result["ordersByKind"][0]["move"] >= 1
+    assert result["waypoints"] == {"p1": 0, "p2": 1}
+    assert result["bots"][f"p{start+1}"] == "Moon"
+    assert metadata["effectiveMode"]["crates"] is False
+    assert result["botWorkers"] == [["wasmtime-appcontainer", "cpp-appcontainer"],
+                                    ["cpp-appcontainer", "wasmtime-appcontainer"]][start]
+    assert expected in result["seenUnitTypes"][start]
+    moves = result["ordersByKind"][start]
+    assert moves.get("move", 0) + moves.get("march", 0) >= 1
+    assert result["movementSeen"][start], (mode, start, moves)
     with (output / result["traceFiles"][0]).open(encoding="utf-8") as stream:
         assert json.loads(next(stream))["bot"]["sha256"] == digest
         revision = 0
@@ -52,7 +57,14 @@ def check_output(output, mode, expected, digest, start):
             assert all(item["status"] == "admitted" for item in row["outcomes"] or [])
         assert expected in prerequisites and "MTNK" not in prerequisites
         assert revision > 1 and known["GAPOWR"]["price"] > 0
-    return result["stateHash"]
+    return dict(mode=manifest["selectedMode"]["id"], mapSha256=manifest["mapSha256"],
+                rulesHash=metadata["rulesHash"], effectiveMode=metadata["effectiveMode"],
+                forcedOptionsSha256=manifest["forcedOptionsSha256"], seed=result["seed"],
+                engine=manifest["veraSubtreeCommit"], hostVersion=manifest["hostVersion"],
+                bots=manifest["bots"], timing=manifest["timing"], trained=expected,
+                run=dict(moonSeat=start + 1, moonWaypoint=start, status=result["status"],
+                         stateHash=result["stateHash"], frames=FRAMES, workers=result["botWorkers"],
+                         orders=result["ordersByKind"], peakCommitBytes=result["peakCommitBytes"]))
 
 
 def check_variants(work, arena, host, game, cpp, local):
@@ -92,7 +104,8 @@ def check_variants(work, arena, host, game, cpp, local):
     assert len(hashes) == 2
 
 
-def run(arena, host, game, cpp, module, variants):
+def run(arena, host, game, cpp, module, variants, report_path):
+    evidence = []
     data = module.read_bytes()
     digest = hashlib.sha256(data).hexdigest()
     print("opening", digest, flush=True)
@@ -111,18 +124,28 @@ def run(arena, host, game, cpp, module, variants):
             for start in [0, 1]:
                 output = work / f"{filename}-{mode}-{start}"
                 config = work / "config.json"
+                lineup = [dict(bot="Moon", side=0, waypoint=start),
+                          dict(bot="Cpp", side=3, waypoint=1-start)]
+                if start:
+                    lineup.reverse()
                 config.write_text(json.dumps(dict(
                     map=filename, rules="full", gameMode=f"yr:{mode}", unitCount=0,
                     scenarioSeed=498121141, maxFrames=FRAMES, intervalFrames=16, botMs=600, repeats=1,
                     bots=dict(Moon=dict(kind="wasm", path=local.name), Cpp=dict(kind="cpp", path=str(cpp))),
-                    lineup=[dict(bot="Moon", side=0, waypoint=start),
-                            dict(bot="Cpp", side=3, waypoint=1-start)])), encoding="utf-8")
+                    lineup=lineup)), encoding="utf-8")
                 run_result = subprocess.run([arena, "run", "--config", config, "--out", output, "--game", game,
                                 "--vera-host", host, "--bot-wall-ms", "4000", "--trace", "own",
                                 "--trace-bot", "Moon"], timeout=120, cwd=ROOT)
                 # The CLI returns 2 for the intentional frame cap.
                 assert run_result.returncode == 2
-                state = check_output(output, mode, expected, digest, start)
+                row = check_output(output, mode, expected, digest, start)
+                state = row["run"]["stateHash"]
+                trial = row.pop("run")
+                if start == 0:
+                    evidence.append(dict(context=row, runs=[trial]))
+                else:
+                    assert row == evidence[-1]["context"], "conditions changed between seats"
+                    evidence[-1]["runs"].append(trial)
                 replays.append((output / "replays/round-1.json", state, FRAMES))
                 print(filename, mode, start, expected, state, flush=True)
         local.unlink()
@@ -132,6 +155,12 @@ def run(arena, host, game, cpp, module, variants):
                                              cwd=work, timeout=120, text=True)
             assert f"verified hashes={frames} final_tick={frames} hash={state}" in report, report
             print(report.strip(), flush=True)
+        if report_path:
+            summary = dict(version=1, suite="mixed-opening", ranked=False, terminalVerified=False,
+                           replayVerifiedWithoutModule=True, cases=evidence)
+            with report_path.open("x", encoding="utf-8") as stream:
+                json.dump(summary, stream, indent=2)
+                stream.write("\n")
 
 
 if __name__ == "__main__":
@@ -139,6 +168,10 @@ if __name__ == "__main__":
     for arg in ("arena", "host", "game", "cpp", "module"):
         parser.add_argument("--" + arg, required=True, type=Path)
     parser.add_argument("--variants", action="store_true", help="run the fixed AI suite on local plot and plot-ore maps")
+    parser.add_argument("--report", type=Path, help="new JSON file for paired opening and replay evidence")
     args = vars(parser.parse_args())
+    path = args.pop("report")
+    if path and (args["variants"] or path.exists() or not path.parent.is_dir() or not __debug__):
+        parser.error("--report requires a new path, assertions enabled and the stock suite")
     variants = args.pop("variants")
-    run(variants=variants, **{k: v.resolve() for k, v in args.items()})
+    run(variants=variants, report_path=path, **{k: v.resolve() for k, v in args.items()})

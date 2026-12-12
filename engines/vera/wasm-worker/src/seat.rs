@@ -413,9 +413,18 @@ impl Seat {
             let id = if let Some(a) = candidate {
                 a.id.clone()
             } else {
-                if !obj.capabilities.as_ref()?.iter().any(|s| s == kind) {
+                let capabilities = obj.capabilities.as_ref()?;
+                let supports = |name: &str| capabilities.iter().any(|s| s == name);
+                if !supports(kind) {
                     return None;
                 }
+                // Prefer exact candidates. For other cells request strategic
+                // movement only when the seat has that capability.
+                let kind = match order.kind {
+                    CMD_MOVE if supports("march") => "march",
+                    CMD_ATTACK_MOVE if supports("attack_march") => "attack_march",
+                    _ => kind,
+                };
                 let prefix = format!("r:{}:{kind}:{}", view.tick, obj.id);
                 match order.kind {
                     CMD_STOP => prefix,

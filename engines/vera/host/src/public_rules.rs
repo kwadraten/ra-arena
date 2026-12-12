@@ -104,3 +104,74 @@ impl Published {
         Ok(())
     }
 }
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn hidden_building_preserves_opposing_opening_and_quiet_delta() {
+    use crate::actions::Extensions;
+    use crate::config::{MatchConfig, game_dir};
+    use crate::view::{ExplorationMap, TerrainMemory, observe_map};
+    use std::path::Path;
+    use vera20k_core::sim::world::Simulation;
+
+    let retail = game_dir(None).unwrap();
+    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/vera-match.json");
+    let mut cfg = MatchConfig::load(&path).unwrap();
+    cfg.stock_mode = Some(1);
+    for seat in 0..2 {
+        let mut game = crate::launch::launch(&retail, &cfg).unwrap();
+        let rules = &game.scene.runtime.resources.rules;
+        let sim = &mut game.scene.runtime.simulation;
+        let map = ExplorationMap::capture(sim);
+        let project =
+            |s: &Simulation, index: usize, cache: &mut Published, grid: &mut TerrainMemory| {
+                let checks = Checks {
+                    sim: s,
+                    rules,
+                    owner: game.owners[index],
+                };
+                let ext = Extensions {
+                    terrain_gems: true,
+                    map_objects: true,
+                    map_knowledge: true,
+                    player_roster: true,
+                    strategic_movement: true,
+                    own_veterancy: true,
+                    harvest_cargo: true,
+                    ..Extensions::default()
+                };
+                let view = observe_map(&checks, 0, ext, Some(grid), &map);
+                assert!(!view.overflow);
+                let mut packet = Vec::new();
+                cache
+                    .write_new(&mut packet, index, &checks, &view.orders)
+                    .unwrap();
+                (packet, view.tsv)
+            };
+        let opening = |s: &Simulation, index| {
+            project(
+                s,
+                index,
+                &mut Published::default(),
+                &mut TerrainMemory::new(),
+            )
+        };
+        let mut cache = Published::default();
+        let mut grid = TerrainMemory::new();
+        let before = project(sim, seat, &mut cache, &mut grid);
+        assert!(!before.0.is_empty());
+        let quiet = project(sim, seat, &mut cache, &mut grid);
+        assert!(quiet.0.is_empty());
+        let other = 1 - seat;
+        let own_before = opening(sim, other);
+        let (x, y) = game.starts[other];
+        assert!(!sim.fog().is_cell_visible(game.owners[seat], x + 3, y + 1));
+        sim.spawn_object_at_height("GAPILE", game.owners[other], x + 3, y + 1, 0, 0, rules)
+            .unwrap();
+        let own_after = opening(sim, other);
+        assert_ne!(own_before.0, own_after.0, "owner must see a rule change");
+        assert_ne!(own_before.1, own_after.1);
+        assert_eq!(before, opening(sim, seat));
+        assert_eq!(quiet, project(sim, seat, &mut cache, &mut grid));
+    }
+}

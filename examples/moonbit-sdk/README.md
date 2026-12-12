@@ -18,6 +18,8 @@
 
 `tech_allowed` 比较基础科技需求与房间上限，`starting_unit` 查询初始配兵资格。返回 `None` 表示未知，两者均不保证当前满足生产条件。`modes.json` 提供同一合成地图上的三种模式和一份未知目标场景，每份是独立的首帧。示例根据公开规则训练 E1、ADOG 或 GGI，规则未知时沿用 E1 开局。
 
+在 RA Arena 中，`CMD_MOVE` 和 `CMD_ATTACK_MOVE` 优先使用目标格完全匹配的公开候选。若没有匹配候选且单位具备相应的远距离移动能力，裁判按 `march` 或 `attack_march` 处理。可以指向未探索区域，实际移动受地形与寻路限制。提交成功不等于抵达。
+
 在 Arena 上用 `known_land(house, 2, after)` 分页查询已探索的基础水域。游标从 0 开始，即使空页也应跟随非零 `next`。用 `get(cell, PROP_LAND_TYPE)` 查询已知基础地形，缺样时返回 `None`。`PROP_REVEALED` 只代表已有探索记录。静态地形不能证明当前视野、可通行性或连通性。
 
 `read_page(page, property)` 一次读取页内全部引用的同一属性。仅使用结果前 `page.count` 项。空页或任一读取失败时返回 `None`。原版宿主的地形权限可能不同。

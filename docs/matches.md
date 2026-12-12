@@ -14,6 +14,14 @@ python tools/stage-moonbit.py --source examples/moonbit-sdk/opening/bot.mbt --to
 
 WASM 席位仅用于 Windows VERA 无头锁步实验。启用进程 CPU 限额和 AppContainer。混合对局及带回执的对局均不进入正式榜。`--ranked-cpp` 仍只接受符合条件的 C++ 和内置 AI 席位。
 
+### 实验对局的资格记录
+
+`tests/wasm/check_modes.py` 和 `tests/wasm/check_combat.py` 支持 `--report` 写入新的 JSON 文件。查看各自的 `--help` 获取输入参数。仅在全部检查完成后写出报告，存放在本地 `reports/` 或 `runtime/` 下。
+
+- 开局测试按地图摘要、模式、规则哈希与房间选项记录两种席位顺序，核对实际生产、移动、首帧和增量，再移除模块副本复算。到达帧上限只算开局测试通过。
+- 战术测试使用 `tests/wasm/rally-cpp` 的本地构建和 `tests/wasm/rally.mbt`。固定席位名、阵营、起点与种子，比较 C++ 镜像、MoonBit 镜像和两种混排的逐帧命令、哈希、终局分数和胜方。终局计分会在同一逻辑帧多写一条哈希。
+- 两份报告分别验证开局和战术终局，不能据此推定某个完整经济模式或任务场景具备正式排名资格。
+
 ## 配置与赛程
 
 - `run --config FILE --out NEW_DIR` 必填配置及新目录。`--round N` 只跑该轮（从 1 开始）；省略运行整张赛程。`Ctrl+C` 停止。`bots` 中的 `kind: "cpp"` 指向预构建目录，相对路径以配置文件目录为基准，而非当前目录。
