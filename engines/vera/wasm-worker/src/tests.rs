@@ -233,3 +233,96 @@ fn strategic_clicks_require_capabilities_and_prefer_candidates() {
         assert_eq!(seat.pending, ["a0_0"]);
     }
 }
+
+// The host tests separately prove that hidden changes cannot alter the projected
+// snapshot. Here even the opaque source aliases differ between projections.
+#[test]
+fn guest_reads_metering_and_receipts_follow_only_visible_history() {
+    let bytes = wat::parse_str(format!(r#"(module
+        (import "vera:sim@1.0" "find" (func $find (param i32 i32 i32 i32 i32) (result i32)))
+        (import "vera:sim@1.0" "get" (func $get (param i64 i32 i32) (result i32)))
+        (import "vera:sim@1.0" "get_many" (func $batch (param i32 i32 i32 i32 i32 i32) (result i32)))
+        (import "vera:sim@1.0" "order" (func $order (param i64 i32 i32) (result i32)))
+        (import "vera:sim@1.0" "random" (func $rng (param i32 i32 i32) (result i32)))
+        (memory (export "memory") 1)
+        (func (export "on_frame")
+          (i64.store (i32.const 40) (i64.const {REF_HOUSE}))
+          (i64.store (i32.const 48) (i64.const 0))
+          (i32.store (i32.const 64) (call $find (i32.const 0) (i32.const 64) (i32.const 80) (i32.const 1) (i32.const 96)))
+          (i64.store (i32.const 48) (i64.load (i32.const 104)))
+          (i64.store (i32.const 88) (i64.const 0))
+          (i32.store (i32.const 68) (call $find (i32.const 0) (i32.const 64) (i32.const 88) (i32.const 1) (i32.const 112)))
+          (i32.store (i32.const 128) (i32.const {PROP_CELL}))
+          (i32.store (i32.const 132) (call $batch (i32.const 80) (i32.const 2) (i32.const 128) (i32.const 1) (i32.const 144) (i32.const 136)))
+          (i32.store (i32.const 160) (call $get (i64.const 2) (i32.const {PROP_CELL}) (i32.const 168)))
+          (i32.store (i32.const 176) (call $get (i64.const 2) (i32.const {PROP_CELL}) (i32.const 184)))
+          (i32.store (i32.const 192) (i32.const {CMD_DEPLOY_MCV}))
+          (i32.store (i32.const 196) (i32.const 1))
+          (i64.store (i32.const 216) (i64.const 1))
+          (i32.store (i32.const 224) (call $order (i64.const {REF_HOUSE}) (i32.const 192) (i32.const 32)))
+          (drop (call $rng (i32.const 0) (i32.const 1000) (i32.const 228)))))"#)).unwrap();
+
+    let run = |alias: &str| {
+        let mut guest = super::load(&bytes).unwrap();
+        let mut seat = Seat::default();
+        let mut history = Vec::new();
+        for (step, expected) in [2, 2, 0, 3, 4, 0].into_iter().enumerate() {
+            let mut v = view();
+            v.frame = step as i32 * 16;
+            if expected != 0 {
+                let mut unit = v.units[0].clone();
+                unit.id = alias.to_owned();
+                unit.owner = Some(if step == 4 { "third" } else { "rival" }.into());
+                unit.x += 2;
+                v.enemies.push(unit);
+            }
+            if step == 5 {
+                v.actions.clear();
+            }
+            seat.observe(v).unwrap();
+            let used = guest
+                .call(super::Export::Frame, 500_000, &mut seat)
+                .unwrap();
+            let m = guest.memory();
+            let word = |i: usize| i32::from_le_bytes(m[i..i + 4].try_into().unwrap());
+            let wide = |i: usize| i64::from_le_bytes(m[i..i + 8].try_into().unwrap());
+            assert_eq!((word(64), word(68)), (Status::Ok as i32, Status::Ok as i32));
+            assert_eq!((wide(80), wide(104), wide(88)), (1, 2, expected));
+            assert_eq!(wide(120), if expected == 0 { 0 } else { expected + 1 });
+            assert_eq!(word(136), 2);
+            assert_eq!(
+                word(132),
+                if expected == 0 {
+                    Status::Gone
+                } else {
+                    Status::Ok
+                } as i32
+            );
+            assert_eq!(
+                word(160),
+                if expected == 2 {
+                    Status::Ok
+                } else {
+                    Status::Gone
+                } as i32
+            );
+            assert_eq!(&m[160..176], &m[176..192]);
+            if expected == 2 {
+                assert_eq!(wide(152), wide(168));
+            }
+            assert_eq!(
+                word(224),
+                if step == 5 {
+                    Status::Refused
+                } else {
+                    Status::Ok
+                } as i32
+            );
+            assert_eq!(seat.refused, step == 5);
+            assert_eq!(seat.pending.len(), usize::from(step != 5));
+            history.push((m[..232].to_vec(), used, seat.pending.clone(), seat.frame()));
+        }
+        history
+    };
+    assert_eq!(run("e8"), run("e193"));
+}

@@ -3302,3 +3302,51 @@ fn additional_stock_modes_load_distinct_layers_and_rules() {
     cfg.stock_mode = Some(2);
     assert!(cfg.validate().is_err());
 }
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn satellite_map_does_not_grant_current_sight_in_fog() {
+    use ra_arena_vera::actions::Extensions;
+    use ra_arena_vera::view::{ExplorationMap, observe_map};
+    let dir = game_dir(None).unwrap();
+    for fog in [true, false] {
+        let mut cfg = fixture();
+        cfg.stock_mode = Some(1);
+        cfg.fog_of_war = Some(fog);
+        let mut game = launch(&dir, &cfg).unwrap();
+        let [viewer, enemy] = game.owners[..] else { unreachable!() };
+        let [(x, y), (ex, ey)] = game.starts[..] else { unreachable!() };
+        let rt = &mut game.scene.runtime;
+        let map = ExplorationMap::capture(&rt.simulation);
+        let rules = &rt.resources.rules;
+        let sim = &mut rt.simulation;
+        assert!(!sim.fog().is_cell_revealed(viewer, ex, ey));
+        sim.spawn_object_at_height("NANRCT", viewer, x + 3, y + 1, 0, 0, rules).unwrap();
+        sim.spawn_object_at_height("GASPYSAT", viewer, x - 5, y - 3, 0, 0, rules).unwrap();
+        for _ in 0..96 {
+            rt.advance_frame(&[], cfg.tick_ms, TickLane::Ordinary, &mut FrameEffects::empty()).unwrap();
+        }
+        let rules = &rt.resources.rules;
+        let sim = &mut rt.simulation;
+        assert!(sim.houses().get(&viewer).unwrap().spy_sat_active());
+        assert!(sim.fog().is_cell_revealed(viewer, ex, ey));
+        let project = |sim: &vera20k_core::sim::world::Simulation| {
+            let checks = Checks { sim, rules, owner: viewer };
+            let v = observe_map(&checks, 0, Extensions::default(), None, &map);
+            assert!(!v.overflow);
+            (v.tsv, v.contacts)
+        };
+        let before = project(sim);
+        let id = sim.spawn_object_at_height("E1", enemy, ex + 3, ey + 1, 0, 0, rules).unwrap();
+        let after = project(sim);
+        assert_eq!(after.1.contains(&id), !fog);
+        assert_eq!(before.0 == after.0, fog);
+        let symbol = after.0.lines().find_map(|line| {
+            let mut row = line.split('\t');
+            if row.next()? != "m" || row.next()?.parse::<u16>().ok()? != ey { return None; }
+            let start = row.next()?.parse::<u16>().ok()?;
+            row.next()?.as_bytes().get(usize::from(ex.checked_sub(start)?)).copied()
+        }).unwrap();
+        assert!(if fog { b"0123456789ab" } else { b"ghijklmnopqr" }.contains(&symbol));
+    }
+}

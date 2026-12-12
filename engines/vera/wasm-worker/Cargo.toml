@@ -11,3 +11,6 @@ serde.workspace = true
 serde_json.workspace = true
 wasmparser = "0.245"
 vera20k-wasm-ext = { path = "../../../third_party/vera20k/crates/wasm-ext" }
+
+[dev-dependencies]
+wat = "=1.245.1"
