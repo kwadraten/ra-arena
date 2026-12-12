@@ -15,6 +15,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private string? _mixedMapHash;
     private JsonElement? _mapInfo;
     private bool _orderReceipts;
+    private bool _ruleChunks;
     private bool _terrainGems;
     private bool _harvestCargo;
     public string Engine => "vera20k";
@@ -173,6 +174,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         _multiSeat = hostVersion?.Contains("multi-seat", StringComparison.Ordinal) == true;
         // Old hosts reject the unknown config key, so it is written only after
         // the host advertises the gem projection in --version.
+        _ruleChunks = cfg.GameMode is not null && hostVersion?.Contains("rule-chunks-v1", StringComparison.Ordinal) == true;
+        if (_ruleChunks) manifest["ruleChunks"] = true;
         _terrainGems = hostVersion?.Contains("terrain-gems", StringComparison.Ordinal) == true;
         // Same strict-serde rule as terrainGems: the key is written only
         // after the host advertises the harvester cargo column in --version.
@@ -268,6 +271,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (cfg.McvRedeploy is { } redeploy)
             doc["mcvRedeploy"] = redeploy;
         doc["fogOfWar"] = cfg.FogOfWar == true;
+        if (_ruleChunks) doc["ruleChunks"] = true;
         if (_terrainGems)
             doc["terrainGems"] = true;
         if (_harvestCargo)
@@ -312,7 +316,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             try
             {
                 var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, round, limits.MaxFrames,
-                    round.BotSeats(cfg), round.NativeSeats(cfg), round.ExpectedNativeDifficulty(cfg), bots, metrics, timing, receipts, _terrainGems, _terrainDelta, _mapObjects, () =>
+                    round.BotSeats(cfg), round.NativeSeats(cfg), round.ExpectedNativeDifficulty(cfg), bots, metrics, timing, receipts, _ruleChunks, _terrainGems, _terrainDelta, _mapObjects, () =>
                 {
                     if (live is not null) spectator = LaunchViewer(live, output);
                 }, wall.Token);
@@ -434,7 +438,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
 
     private static async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg, Round round,
         int maxFrames, int seats, int nativeSeats, string? expectedNativeDifficulty, RoundBots bots, RoundMetrics metrics, string timing, bool receipts,
-        bool terrainGems, bool terrainDelta, bool mapObjects, Action ready, CancellationToken ct)
+        bool ruleChunks, bool terrainGems, bool terrainDelta, bool mapObjects, Action ready, CancellationToken ct)
     {
         var lines = new WireReader(stdout);
         string? initialMode = null;
@@ -502,9 +506,14 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     return Wrap(result, tick, proof);
                 }
                 RulePacket? packet = null;
-                if (cfg.GameMode is not null && header.StartsWith($"RULES {seat} ", StringComparison.Ordinal))
+                bool parts = ruleChunks && header.StartsWith("RULESET ", StringComparison.Ordinal);
+                if (cfg.GameMode is not null && (parts || header.StartsWith($"RULES {seat} ", StringComparison.Ordinal)))
                 {
-                    packet = JsonSerializer.Deserialize<RulePacket>(header[$"RULES {seat} ".Length..], Program.Json)
+                    byte[] data = parts ? await RuleChunks.ReadAsync(header, seat, lines.LineAsync, readTimeout.Token)
+                        : Encoding.UTF8.GetBytes(header[$"RULES {seat} ".Length..]);
+                    if (!parts && data.Length > (ruleChunks ? BotProtocol.RuleChunkBytes : BotProtocol.MaxRuleBytes))
+                        throw new InvalidDataException("Oversized inline VERA rule packet");
+                    packet = JsonSerializer.Deserialize<RulePacket>(data, Program.Json)
                         ?? throw new InvalidDataException("Missing public rule records");
                     if (packet.Types is null or { Length: > BotProtocol.MaxPublicTypes } || packet.Prerequisites is null)
                         throw new InvalidDataException("Invalid public rule count");

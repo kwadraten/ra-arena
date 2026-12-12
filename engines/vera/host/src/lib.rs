@@ -287,7 +287,7 @@ fn run_match(
                 let orders = if mode(modes, seat) == Mode::Stdio {
                     let write_started = profile.then(Instant::now);
                     if cfg.stock_mode.is_some() {
-                        published[seat].write_new(output, seat, &checks, &view.orders)?;
+                        published[seat].write_new(output, seat, &checks, &view.orders, cfg.rule_chunks)?;
                     }
                     write_view(output, seat, &view.tsv)?;
                     if let Some(start) = write_started {

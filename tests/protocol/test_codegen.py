@@ -48,6 +48,7 @@ class CodegenTests(unittest.TestCase):
             ("profiles/wasm", '"currentOptions.bases" = 4232', ''),
             ("profiles/wasm", '"SeatHouse"', '"InvalidProperty"'),
             ("profiles/wasm", '"frame"', '"unknown_import"'),
+            ("transport/rules", 'max_parts = 128', 'max_parts = 65536'),
             ("transport/view", 'human = 1', 'human = 2'),
             ("transport/view", 'endian = "little"', 'endian = "big"'),
             ("transport/view", '["tick", "frame"', '["tick", "tick"'),

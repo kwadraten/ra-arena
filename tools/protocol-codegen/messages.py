@@ -79,7 +79,7 @@ def validate_messages(m, types):
             ["both_order_fields", "non_array_batch", "malformed_log"], "unsupported act rule")
 
 
-def render(m):
+def render(m, chunks):
     lines = [NOTICE, "#nullable enable", "using System.Text.Json;", "", "namespace RaArena;", "",
              "internal static partial class BotProtocol", "{", f'    public const int Version = {m["version"]};',
              f'    internal const string Boot = "{m["boot"]}\\n";',
@@ -89,6 +89,8 @@ def render(m):
     lines.append(f'    internal static readonly string[] StockTypes = [{codes}];')
     lines.extend([f'    internal const string MatchCapability = "{ext["capability"]}";',
                   f'    internal const int MaxPublicTypes = {ext["max_types"]};',
+                  f'    internal const int RuleChunkBytes = {chunks["chunk_bytes"]};',
+                  f'    internal const int MaxRuleParts = {chunks["max_parts"]};',
                   f'    internal const int MaxRuleBytes = {ext["max_update_bytes"]};'])
     lines.extend(f'    public const int {n} = {m["limits"][k]};' for k, n in LIMITS.items())
     lines += ["", "    public static bool IsCategory(string? value) =>",
@@ -119,10 +121,12 @@ def render(m):
     return "\n".join(lines)
 
 
-def render_stock(m):
+def render_stock(m, chunks):
     ext = m["match_info"]
     codes = ", ".join(f'"{code}"' for code in ext["stock_types"])
     return (NOTICE + "\n" +
             f'pub const STOCK_TYPES: &[&str] = &[{codes}];\n'
             f'pub const MAX_TYPES: usize = {ext["max_types"]};\n'
+            f'pub const RULE_CHUNK_BYTES: usize = {chunks["chunk_bytes"]};\n'
+            f'pub const MAX_RULE_PARTS: usize = {chunks["max_parts"]};\n'
             f'pub const MAX_RULE_BYTES: usize = {ext["max_update_bytes"]};\n')

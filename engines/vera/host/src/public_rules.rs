@@ -22,6 +22,7 @@ impl Published {
         seat: usize,
         checks: &Checks<'_>,
         orders: &[Order],
+        chunks: bool,
     ) -> Result<()> {
         // Check the seat's own buildings only. Engine rules, including group
         // alternatives, decide this independently from costs and tech level.
@@ -96,13 +97,73 @@ impl Published {
             self.prerequisites = Some(mask);
             let data = serde_json::to_string(&json!({ "types": rows, "prerequisites": mask }))?;
             ensure!(
-                data.len() <= stock::MAX_RULE_BYTES && self.known.len() <= stock::MAX_TYPES,
-                "public type metadata exceeds limits"
+                self.known.len() <= stock::MAX_TYPES,
+                "too many public types"
             );
-            writeln!(out, "RULES {seat} {data}")?;
+            write_packet(out, seat, &data, chunks)?;
         }
         Ok(())
     }
+}
+
+fn write_packet(out: &mut impl Write, seat: usize, data: &str, chunks: bool) -> Result<()> {
+    use stock::{MAX_RULE_PARTS, RULE_CHUNK_BYTES};
+    if !chunks || data.len() <= RULE_CHUNK_BYTES {
+        ensure!(
+            data.len() <= stock::MAX_RULE_BYTES,
+            "public type metadata exceeds limits"
+        );
+        writeln!(out, "RULES {seat} {data}")?;
+        return Ok(());
+    }
+    let parts = data.as_bytes().chunks(RULE_CHUNK_BYTES);
+    ensure!(
+        parts.len() <= MAX_RULE_PARTS,
+        "public type metadata exceeds chunk limit"
+    );
+    let sha = vera20k_core::util::sha256::sha256_hex(data.as_bytes());
+    writeln!(out, "RULESET {seat} {} {} {sha}", data.len(), parts.len())?;
+    for (index, bytes) in parts.enumerate() {
+        use std::fmt::Write;
+        let mut line = format!("RULEPART {seat} {index} ");
+        for b in bytes {
+            write!(line, "{b:02x}")?;
+        }
+        writeln!(out, "{line}")?;
+    }
+    Ok(())
+}
+
+#[test]
+fn rule_parts_preserve_bytes_and_bound_the_whole_update() {
+    use stock::{MAX_RULE_PARTS, RULE_CHUNK_BYTES};
+    let mut out = Vec::new();
+    let first = "a".repeat(RULE_CHUNK_BYTES);
+    let data = format!("{first}b");
+    write_packet(&mut out, 1, &data, false).unwrap();
+    assert_eq!(out, format!("RULES 1 {data}\n").as_bytes());
+    out.clear();
+    write_packet(&mut out, 1, &data, true).unwrap();
+    let digest = vera20k_core::util::sha256::sha256_hex(data.as_bytes());
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        format!(
+            "RULESET 1 {} 2 {digest}\nRULEPART 1 0 {}\nRULEPART 1 1 62\n",
+            data.len(),
+            "61".repeat(RULE_CHUNK_BYTES)
+        )
+    );
+    let mut out = Vec::new();
+    assert!(
+        write_packet(
+            &mut out,
+            0,
+            &"a".repeat(RULE_CHUNK_BYTES * MAX_RULE_PARTS + 1),
+            true
+        )
+        .is_err()
+    );
+    assert!(out.is_empty());
 }
 
 #[test]
@@ -144,7 +205,7 @@ fn hidden_building_preserves_opposing_opening_and_quiet_delta() {
                 assert!(!view.overflow);
                 let mut packet = Vec::new();
                 cache
-                    .write_new(&mut packet, index, &checks, &view.orders)
+                    .write_new(&mut packet, index, &checks, &view.orders, true)
                     .unwrap();
                 (packet, view.tsv)
             };

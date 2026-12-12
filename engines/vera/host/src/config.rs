@@ -42,6 +42,8 @@ pub struct SeatConfig {
 pub struct MatchConfig {
     /// Stock MPModesMD row, never a lobby list index.
     pub stock_mode: Option<i32>,
+    #[serde(default)]
+    pub rule_chunks: bool,
     pub defense: Option<crate::defense::Defense>,
     pub map: String,
     pub seed: u32,

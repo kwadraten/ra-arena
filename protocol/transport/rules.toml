@@ -1,0 +1,6 @@
+# Private host to Arena channel. No new bot-visible frames.
+capability = "rule-chunks-v1"
+header = "RULESET seat bytes count sha256"
+part = "RULEPART seat index hex"
+chunk_bytes = 2048
+max_parts = 128

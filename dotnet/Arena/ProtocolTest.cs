@@ -10,8 +10,38 @@ internal static class ProtocolTest
         return reader.ReadToEnd().ReplaceLineEndings("\n");
     }
 
+    private static async Task CheckRuleParts(Action<bool, string> require)
+    {
+        byte[] data = Enumerable.Repeat((byte)'a', BotProtocol.RuleChunkBytes).Append((byte)'b').ToArray();
+        string digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(data)).ToLowerInvariant();
+        string header = $"RULESET 1 {data.Length} 2 {digest}";
+        string first = "RULEPART 1 0 " + string.Concat(Enumerable.Repeat("61", data.Length - 1));
+        const string last = "RULEPART 1 1 62";
+        static Task<byte[]> Read(string head, params string[] parts)
+        {
+            var queue = new Queue<string>(parts);
+            return RuleChunks.ReadAsync(head, 1, (_, _) => Task.FromResult(queue.TryDequeue(out var part) ?
+                part : throw new InvalidDataException("missing part")), CancellationToken.None);
+        }
+        require(data.SequenceEqual(await Read(header, first, last)), "bounded rule packet");
+        foreach (var (head, parts) in new (string, string[])[]
+        {
+            (header, [first]), (header, [last, first]), (header, [first, first]),
+            (header, [first, "RULEPART 0 1 62"]), (header, [first, "RULEPART 1 1 63"]),
+            (header, [first, "RULEPART 1 1 gg"]), (header, [first, last + "0"]),
+            (header.Replace(" 2 ", " 3 "), []), ($"RULESET 1 262145 129 {digest}", []),
+            (header.Replace(digest, new string('0', 64)), [first, last])
+        })
+        {
+            try { await Read(head, parts); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException("Accepted invalid rule chunk sequence");
+        }
+    }
+
     public static async Task RunAsync(Action<bool, string> require)
     {
+        await CheckRuleParts(require);
         var external = LobbyCatalog.Parse("""
             [GameModes]
             6=Fleet

@@ -71,6 +71,10 @@ def main():
     profile = tomllib.loads((ROOT / "protocol/profiles/cpp.toml").read_text(encoding="utf-8"))
     msg = tomllib.loads((ROOT / "protocol/messages.toml").read_text(encoding="utf-8"))
     messages.validate_messages(msg, types)
+    chunks = tomllib.loads((ROOT / "protocol/transport/rules.toml").read_text(encoding="utf-8"))
+    if chunks != dict(capability="rule-chunks-v1", header="RULESET seat bytes count sha256",
+                      part="RULEPART seat index hex", chunk_bytes=2048, max_parts=128):
+        raise ValueError("review rule transport change")
     outputs = dict(zip(paths, generate(data, wire, sdk.read_text(encoding="utf-8"), types, msg), strict=True))
     view = tomllib.loads((ROOT / "protocol/transport/view.toml").read_text(encoding="utf-8"))
     grid = tomllib.loads((ROOT / "protocol/transport/grid.toml").read_text(encoding="utf-8"))
@@ -92,8 +96,8 @@ def main():
         sdk.with_name("arena.toml"): package_cpp.definition(profile, model, msg, data, wire, view, grid),
         ROOT / "dotnet/Arena/BinaryBotView.g.cs": binary,
         ROOT / "dotnet/Arena/BotTypes.g.cs": declarations(types, "cs"),
-        ROOT / "dotnet/Arena/BotMessages.g.cs": messages.render(msg),
-        ROOT / "protocol/generated/rust/stock.rs": messages.render_stock(msg),
+        ROOT / "dotnet/Arena/BotMessages.g.cs": messages.render(msg, chunks),
+        ROOT / "protocol/generated/rust/stock.rs": messages.render_stock(msg, chunks),
         ROOT / "protocol/generated/rust/model.rs": declarations(types, "rust"),
         ROOT / "examples/moonbit-sdk/model.mbt": declarations(types, "moon"),
     })

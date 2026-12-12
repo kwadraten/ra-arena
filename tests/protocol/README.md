@@ -46,3 +46,9 @@ python tests/wasm/check_catalog.py --arena RaArena.exe --host ra-arena-vera.exe 
 ```
 
 覆盖目录预留位、四种模式的开局和回放复核、错误摘要、起点不匹配、未支持的强制选项，以及有启动行但目标未知的合成模式。
+
+### 规则表分块
+
+`python tests/wasm/check_chunks.py --arena RaArena.exe --host ra-arena-vera.exe --game GAME_DIR` 仅在临时目录使用本机游戏数据。它逐席比较旧单行包、分块重组和裁判实际发送的公开类型。裁判自测另行拒绝跨席、缺块、错序、重复、错误长度、无效编码及摘要不匹配。
+
+`protocol/transport/rules.toml` 定义 host 到裁判的私有传输。显式模式下，host 声明 `rule-chunks-v1` 且配置启用 `ruleChunks` 后，超过 2048 字节的单次更新按原始 UTF-8 每块 2048 字节切分，最后一块可短。头行按席号、原始字节数、块数、SHA-256 依次声明，最多 128 块。块号从 0 连续递增，数据使用小写十六进制。整个更新复用该次观测的读取截止时间，验证完成后才更新本席缓存。未协商时保持原单行限制。此过程不触发选手回调，选手端仍按现有观测大小与计时限制处理。

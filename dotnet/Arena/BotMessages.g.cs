@@ -12,6 +12,8 @@ internal static partial class BotProtocol
     internal static readonly string[] StockTypes = ["ADOG", "CARRIER", "DEST", "DOG", "E1", "E2", "GGI", "HTNK", "INIT", "LTNK", "MTNK", "ORCA"];
     internal const string MatchCapability = "match-info-v1";
     internal const int MaxPublicTypes = 1024;
+    internal const int RuleChunkBytes = 2048;
+    internal const int MaxRuleParts = 128;
     internal const int MaxRuleBytes = 65536;
     public const int ObservationBytes = 1048576;
     public const int ReadyBytes = 4096;
