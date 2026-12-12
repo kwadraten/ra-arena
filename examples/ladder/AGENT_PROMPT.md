@@ -20,7 +20,7 @@
 - 开发与自测不限 Token、时间；比赛运行不联网、不启动子进程、不读本 bot 之外的文件。不得修改裁判、引擎或评分，也不得接触隐藏评测材料。独立完成，不向人类询问策略或调试问题。
 
 ## 2. 接口与自测
-- 先读 examples/cpp-sdk/arena.toml 和同目录的 SDK 说明，再查阅 docs/cpp-submission.md、docs/bot-api.md、docs/evaluation.md。Bot 使用 v2 stdin/stdout JSON Lines，只能根据裁判提供的本席观测决策。
+- 先读 examples/cpp-sdk/arena.toml 和同目录的 SDK 说明。规则查询示例见 examples/cpp-sdk/rules.cpp。如使用独立选手包，先按 README.md 运行 selftest.py。提交和赛制说明见 docs/cpp-submission.md、docs/evaluation.md。Bot 使用 v2 stdin/stdout JSON Lines，只能根据裁判提供的本席观测决策。
 - 从 examples/ladder/minimal-cpp-bot/ 起步，使用 examples/cpp-sdk/ 的标准库 SDK；可自行实现同一协议。stdout 只写协议。
 - 1v1 陪练基准为四支 C++ 陪练 bot（themelios、stardust、iron、turtle），不再以内置 AI 作为陪练基准；参考 examples/ladder/sparring-cpp-1v1-{ice,hail-mary,egypt,dune}.json 模板，使用提供的构建工具生成暂存产物后在四张地图上分别自测，并覆盖不同的初始资金、初始部队数与超武开关组合。
 - 本地开发调试时，允许自行使用 VERA 内置 AI（native-easy、native-medium、native-brutal）进行对练；只调试本席，发布前确认无弃权。Linux 可做功能自测，性能最终以 Windows 复测为准。

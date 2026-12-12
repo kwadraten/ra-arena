@@ -1,24 +1,15 @@
 // minimal-cpp-bot：RA Arena C++ 选手 bot 最小可运行示例。
 //
-// 规则闭环（见 docs/bot-api.md）：
+// 示例策略
 //   1. 开局展开基地车（deploy）
 //   2. 放置就绪建筑（place）
 //   3. 按建造序列补建筑（电厂→矿场→兵营→重工→雷达；低电时优先电厂）
 //   4. 持续生产战斗单位（vehicle / infantry 各一条生产线）
 //   5. 攻击视野内可见敌军（attack）
 //
-// 约束（违反即判该席弃权，docs/bot-protocol.md）：
-//   - 单步 <= maxOrdersPerStep 条指令；
-//   - 同一单位/建筑每步最多一条指令；
-//   - 同一生产类别（building/defense/infantry/vehicle/aircraft/naval）
-//     每步最多一条生产控制指令；
-//   - 动作 id 与单位/敌军别名仅当步有效，禁止跨步缓存；
-//   - 每步 CPU <= botMs（标准 600 ms）。
-//
-// 观测字段为 camelCase（tick/units/buildings/enemies/economy/production/
-// actions/maxOrdersPerStep/rally...），见 docs/bot-protocol.md 的 BotView。
-// ra_arena_bot.hpp（examples/cpp-sdk/，构建时经 include path 注入）提供
-// ra_arena::Value 访问器与 ra_arena::run() 协议主循环。
+// 从 arena.toml 的 observation、actions 和 messages 查阅字段、动作和限制。
+// ra_arena_bot.hpp 提供 Value 访问器和 run 主循环。
+// 候选和对象别名只在当前步使用。返回前检查订单总数、执行者和生产类别。
 
 #include "ra_arena_bot.hpp"
 

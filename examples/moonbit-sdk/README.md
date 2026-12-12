@@ -1,5 +1,9 @@
 # RA Arena MoonBit 实验包
 
+导出包自测需要 Python 3.11 或更新版本、MoonBit 工具链和本地 RA Arena Wasm 测试宿主。在包目录运行 `python selftest.py --worker PATH_TO_WORKER`，把参数替换成宿主可执行文件路径。如果 PATH 中已有 `ra-arena-wasm-worker`，可以省略该参数。脚本在本机运行自己编译的示例，不需要游戏素材。
+
+`minimal/bot.mbt` 用于开局测试。`rules/bot.mbt` 用展开动作表示读到了合成样例预期的规则。每份模式样例独立启动，阶段样例连续运行两步。脚本还会在内存中改变科技限制和目标截止帧，确认示例会等待。修改开局策略后加 `--rules-only` 可单独运行规则检查。
+
 用 `moon build --target wasm --release` 构建。修改 `minimal/bot.mbt`，保留三个回调和导出内存。直接使用标准 wasm 目标。模块大小最多 8 MiB，线性内存最多 32 MiB。不要引入 WASI、启动段或 SIMD。
 
 这个示例针对开局只有一辆可展开基地车的合成场景。它取得本席、查询可见车辆并下达一次展开命令。自测时，向本地测试宿主依次输入一行 `BOOT` 和一行 `observation.json`，首行应为 ready，第二行与 `expected.json` 按 JSON 值比较。模块通过导入函数读写，JSON 由宿主处理。`bot.json` 中的模块路径相对于本目录。

@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[2]
 
 def check(folder):
     manifest = json.loads((folder / "sha256.json").read_bytes())
-    if set(manifest) != {"main.cpp", "bot.json", "ra_arena_bot.hpp", "arena.toml", "README.md",
+    if set(manifest) != {"selftest.py", "rules.cpp", "main.cpp", "bot.json", "ra_arena_bot.hpp", "arena.toml", "README.md",
                          "observation.json", "modes.json", "defense.json", "expected.json"}:
         raise ValueError("unexpected package contents")
     for name, digest in manifest.items():
@@ -46,4 +46,5 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([sys.executable, ROOT / "tools/protocol-codegen/generate.py", "--package-cpp", package],
                    cwd=tmp, check=True)
     check(package)
+    subprocess.run([sys.executable, package / "selftest.py"], cwd=tmp, check=True, timeout=120)
     print("Standalone C++ package passed")

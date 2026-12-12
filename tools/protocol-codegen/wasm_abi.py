@@ -276,6 +276,7 @@ def outputs(base):
 def package(root, folder):
     sdk = root / "examples/moonbit-sdk"
     files = {name: sdk / name for name in ("moon.mod", "moon.pkg", "abi.mbt", "sdk.mbt", "arena.toml",
+                                          "rules/moon.pkg", "rules/bot.mbt",
                                           "minimal/moon.pkg", "minimal/bot.mbt", "opening/moon.pkg", "opening/bot.mbt", "bot.json", "README.md")}
     files["observation.json"] = root / "tests/protocol/moon-opening.json"
     files["defense.json"] = root / "tests/protocol/defense.json"

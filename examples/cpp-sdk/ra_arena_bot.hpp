@@ -13,17 +13,8 @@
 //       });
 //   }
 //
-// 协议要点（docs/bot-protocol.md）：
-//   - 进程先等待 stdin 的一行 "BOOT"，然后回 {"type":"ready","protocolVersion":2}
-//   - 之后每行是一个 JSON BotView；本 SDK 回 {"type":"act","tick":<输入tick>,...}
-//     orders 为空 → "actionId":"wait"；否则 "actionIds":[...]（空数组也等同等待）
-//   - orders 元素既可以是候选 action.id，也可以是 "r:<tick>:<kind>:<actor>[:...]" 请求串
-//   - UTF-8 无 BOM、LF 换行（接收侧兼容 CRLF）；观测单条 ≤ 1 MiB，回复 ≤ 16 KiB
-//   - 观测校验：tick 须为非负整数，maxOrdersPerStep 须在 1–128，否则 protocol_error
-//   - 回调校验：条数 > maxOrdersPerStep、混入 "wait"/空串、回复 > 16 KiB
-//     一律显式 runtime_error——不静默过滤/截断，免得掩盖策略 bug
-//   - stdin EOF（行边界）= 对局结束/无对局：run 返回 0；
-//     EOF 出现在行内（不完整尾行）= protocol_error
+// 观测、握手、指令和限制见 arena.toml。run 处理收发及协议错误。
+// 回调中只返回本步候选或请求。空向量表示等待。
 //
 // run 返回值（建议作为进程退出码）：
 //   0 = 正常：等待 BOOT 前或决策循环中遇到 stdin EOF
@@ -318,7 +309,7 @@ inline std::string superweapon(int tick, std::string_view type, int x, int y) {
 }  // namespace request
 // END generated parameterized requests
 
-// 协议上限（docs/bot-protocol.md）
+// 本地 JSON 解析器的递归限制
 inline constexpr int         kMaxJsonDepth        = 64;           // JSON 嵌套深度限制
 
 namespace detail { class parser; struct grid_decoder; class view_decoder; }

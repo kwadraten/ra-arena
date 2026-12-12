@@ -63,6 +63,7 @@ def package(root, folder: Path):
     sdk = root / "examples/cpp-sdk"
     example = root / "examples/ladder/minimal-cpp-bot"
     files = {"arena.toml": sdk / "arena.toml", "ra_arena_bot.hpp": sdk / "ra_arena_bot.hpp",
+             "rules.cpp": sdk / "rules.cpp",
              "main.cpp": example / "main.cpp", "bot.json": example / "bot.json",
              "README.md": root / "protocol/profiles/cpp.md",
              "observation.json": root / "tests/protocol/view4.json",
@@ -73,6 +74,7 @@ def package(root, folder: Path):
 
 
 def write_package(folder, files):
+    files = {**files, "selftest.py": Path(__file__).with_name("kit_selftest.py")}
     require(not folder.exists() or folder.is_dir() and not any(folder.iterdir()),
             "choose an empty output directory")
     blobs = {name: path.read_bytes() for name, path in files.items()}

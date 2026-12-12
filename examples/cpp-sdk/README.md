@@ -1,6 +1,6 @@
 # examples/cpp-sdk —— RA Arena C++ bot SDK（JSON Lines v2）
 
-字段、能力、消息和二进制布局见 [arena.toml](arena.toml)。
+字段、能力、消息和二进制布局见 [arena.toml](arena.toml)。[规则示例](rules.cpp) 演示如何分别查询科技限制、前置条件、余额和当前阶段目标。独立包内运行 `python selftest.py` 即可检查示例，详见[选手包说明](../../protocol/profiles/cpp.md)。
 
 单头文件 [`ra_arena_bot.hpp`](ra_arena_bot.hpp)，C++20、仅依赖标准库，实现
 [docs/bot-protocol.md](../../docs/bot-protocol.md) 的外部 bot 协议。统一构建工具会自动加入 SDK 头文件搜索路径。选手只提交源码和元数据，不提交可执行文件。

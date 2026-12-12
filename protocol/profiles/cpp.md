@@ -1,5 +1,9 @@
 # RA Arena C++20 最小程序
 
+先在导出包目录用 Python 3.11 或更新版本运行 `python selftest.py`。脚本调用 PATH 中的 clang++，也可以用 `--compiler g++`。它在临时目录编译原始示例和独立的 `rules.cpp`，逐步比较实际回复。修改策略后可用 `python selftest.py --rules-only` 单独检查规则查询。
+
+`rules.cpp` 用展开动作表示读到了合成样例预期的规则。它逐局检查 `modes.json`，再在同一进程中读取 `defense.json` 的两步。脚本还会在内存中改变科技限制和目标截止帧，确认示例会等待。请从 `main.cpp` 开发自己的策略，提交时只带自己的源文件、必要头文件和 `bot.json`。
+
 用 `arena.toml` 查询观测字段、命令和回复规则。程序只处理本席观测，逐步从 `actions` 选择本步 ID，或根据己方对象的 `capabilities` 和当前别名构造请求。
 
 在当前目录编译并用合成观测检查一次握手和决策。

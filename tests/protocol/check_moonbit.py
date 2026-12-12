@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([sys.executable, root / "tools/protocol-codegen/generate.py",
                     "--package-moonbit", kit], check=True)
     hashes = json.loads((kit / "sha256.json").read_bytes())
-    assert set(hashes) == {"README.md", "moon.mod", "moon.pkg", "abi.mbt", "sdk.mbt", "arena.toml",
+    assert set(hashes) == {"selftest.py", "rules/moon.pkg", "rules/bot.mbt", "README.md", "moon.mod", "moon.pkg", "abi.mbt", "sdk.mbt", "arena.toml",
                            "minimal/moon.pkg", "minimal/bot.mbt", "opening/moon.pkg", "opening/bot.mbt", "bot.json", "observation.json", "modes.json", "defense.json", "expected.json"}
     for name, digest in hashes.items():
         assert hashlib.sha256((kit / name).read_bytes()).hexdigest() == digest
@@ -26,7 +26,8 @@ with tempfile.TemporaryDirectory() as tmp:
     assert api["properties"]["SeatHouse"] == 240
     assert not set(api["imports"]).intersection({"set", "action", "var_get", "send_notify"})
     if args.worker:
-        subprocess.run(["moon", "build", "--target", "wasm", "--release"], cwd=kit, check=True)
+        subprocess.run([sys.executable, kit / "selftest.py", "--worker", args.worker.resolve()],
+                       check=True, timeout=150)
         wasm = kit / json.loads((kit / "bot.json").read_bytes())["path"]
         result = subprocess.run([args.worker.resolve(), wasm], cwd=kit, check=True, timeout=15,
                                 input=b"BOOT\n" + (kit / "observation.json").read_bytes(), stdout=subprocess.PIPE)
