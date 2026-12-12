@@ -182,7 +182,7 @@ fn run_match(
         // Internal preflight. Only the typed public projection reaches a bot.
         let start = serde_json::json!({
             "width": map.width, "height": map.height, "theater": map.theater,
-            "mode": mode
+            "mode": mode, "rulesHash": format!("{:016x}", log.header.rules_hash)
         });
         writeln!(output, "MATCH {start}")?;
     }

@@ -12,6 +12,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     internal const int TickMs = 22;
     internal const int LogicFps = 1000 / TickMs; // Host MatchConfig::hz(): the integer replay clock.
     private string? _mapSnapshot;
+    private string? _mixedMapHash;
     private JsonElement? _mapInfo;
     private bool _orderReceipts;
     private bool _terrainGems;
@@ -200,6 +201,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 !hash.Equals(expected as string, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("VERA map source changed after preflight");
             manifest["mapSha256"] = hash;
+            if (cfg.MixedRules is not null) _mixedMapHash = hash;
             manifest["mapInfo"] = meta;
         }
         manifest["tickMs"] = TickMs;
@@ -300,7 +302,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     return result with { Result = new("invalid", null, "VERA host did not complete; see engine stderr log"),
                         NativeBrutalVerified = false, NativeAiProof = null };
                 if (cfg.Defense is not null && result.Result.Decision is { } decision)
-                    await VerifyDefenseAsync(config, replay, decision, result.StateHash, wall.Token);
+                    await VerifyReplayAsync(config, replay, result, decision, wall.Token);
+                if (cfg.MixedRules is not null)
+                    await VerifyReplayAsync(config, replay, result, null, wall.Token);
                 replayComplete = true;
                 return result;
             }
@@ -335,25 +339,36 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             Path.Combine(Directory.CreateDirectory(Path.Combine(output, directory)).FullName, name + extension);
     }
 
-    private async Task VerifyDefenseAsync(string config, string replay, DefenseDecision expected,
-        string? hash, CancellationToken ct)
+    private sealed record StockResult(string Status, string[] Winners, string MapSha256, string RulesHash);
+
+    private async Task VerifyReplayAsync(string config, string replay, RoundObservation result,
+        DefenseDecision? expected, CancellationToken ct)
     {
         var info = StartInfo(host, "verify", "--ra2-dir", game, "--replay", replay, "--config", config);
         info.RedirectStandardError = true;
-        using var verifier = Process.Start(info) ?? throw new InvalidDataException("Defense verifier did not start");
+        using var verifier = Process.Start(info) ?? throw new InvalidDataException("Replay verifier did not start");
         var errors = verifier.StandardError.ReadToEndAsync(ct);
         var output = verifier.StandardOutput.ReadToEndAsync(ct);
         try
         {
             await verifier.WaitForExitAsync(ct);
             if (verifier.ExitCode != 0)
-                throw new InvalidDataException($"Defense replay failed verification: {(await errors).Trim()}");
+                throw new InvalidDataException($"Replay failed verification: {(await errors).Trim()}");
             string[] lines = (await output).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-            const string prefix = "verified defense ";
+            string prefix = expected is null ? "verified stock " : "verified defense ";
             if (lines.Length != 2 || !lines[0].StartsWith(prefix, StringComparison.Ordinal) ||
-                JsonSerializer.Deserialize<DefenseDecision>(lines[0][prefix.Length..], Program.Json) != expected ||
-                !lines[1].EndsWith($" final_tick={expected.Frame} hash={hash}", StringComparison.Ordinal))
-                throw new InvalidDataException("Defense replay and live decision disagree");
+                !lines[1].EndsWith($" final_tick={result.GameTimeFrames} hash={result.StateHash}", StringComparison.Ordinal))
+                throw new InvalidDataException("Replay frame or state hash differs from live match");
+            string proof = lines[0][prefix.Length..];
+            if (expected is not null)
+            {
+                if (JsonSerializer.Deserialize<DefenseDecision>(proof, Program.Json) != expected)
+                    throw new InvalidDataException("Defense replay and live decision disagree");
+            }
+            else if (JsonSerializer.Deserialize<StockResult>(proof, Program.Json) is not { Winners: not null } stock ||
+                stock.MapSha256 != _mixedMapHash || stock.RulesHash != result.RulesHash ||
+                stock.Status != result.Result.Status || !stock.Winners.SequenceEqual(result.Result.WinningSeats))
+                throw new InvalidDataException("Mixed replay and live result disagree");
         }
         finally { Stop(verifier); }
     }
@@ -424,6 +439,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     if (!header.StartsWith("MATCH ", StringComparison.Ordinal))
                         throw new InvalidDataException("Missing VERA match-info-v1 opening");
                     using var start = JsonDocument.Parse(header[6..]);
+                    if (cfg.MixedRules is { } pin && (!start.RootElement.TryGetProperty("rulesHash", out var rules) ||
+                        rules.GetString() != pin))
+                        throw new InvalidDataException("Mixed rules differ from approved version");
                     initialMode = start.RootElement.GetProperty("mode").GetRawText();
                     bots.Opening = StockMode.Resolve(modeId).Opening(start.RootElement, cfg, bots.TotalSeats - cfg.FixedCount);
                     header = await lines.LineAsync(BotProtocol.MaxRuleBytes + 64, readTimeout.Token);

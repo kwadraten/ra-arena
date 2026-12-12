@@ -204,7 +204,7 @@ internal static class Tournament
         var timing = options.Timing;
         string timingMode = backend.EffectiveTiming(timing.Mode);
         bool hasCpp = plan.Bots.Values.Any(bot => bot.Cpp);
-        bool ranked = plan.Settings.GameMode is null && timing.Ranked && (!hasCpp || options.RankedCpp) && !plan.Bots.Values.Any(b => b.Wasm);
+        bool ranked = options.IsRanked(plan);
         var limits = backend.Limits(plan.Settings);
         var manifest = new Dictionary<string, object?>
         {
@@ -217,7 +217,7 @@ internal static class Tournament
             },
             ["matchLimits"] = limits, ["rounds"] = plan.Rounds,
             ["timing"] = timing, ["timingMode"] = timingMode, ["ranked"] = ranked,
-            ["cppMode"] = !hasCpp ? null : options.RankedCpp ? "win-x64-ranked" : "development",
+            ["cppMode"] = !hasCpp ? null : ranked ? "win-x64-ranked" : "development",
             ["trace"] = options.Trace, ["traceBot"] = options.TraceBot,
             ["video"] = options.Video is null ? "none" : options.Video.Mode == "auto" ? "auto" : "director",
             ["videoView"] = options.Video?.View,
@@ -228,6 +228,7 @@ internal static class Tournament
         foreach (var (botName, bot) in scripts)
             if (bot.Spec.UsesSandbox && bot.LoadFault is { } fault)
                 throw new InvalidDataException($"Could not validate the staged {bot.Spec.Kind} artifact for {botName}: {fault.Category}");
+        if (options.MixedPolicy is { } policy) MixedGate.CheckPrepared(policy, scripts, manifest);
         if (options.RankedCpp && (scripts.Values.Select(bot => bot.CppArtifact!.Build.Toolchain)
                 .Distinct(StringComparer.Ordinal).ToArray() is not [var toolchain] ||
                 !toolchain.StartsWith("msvc-", StringComparison.Ordinal)))
@@ -254,6 +255,11 @@ internal static class Tournament
             RoundObservation observed = await RunRoundAsync(plan.Settings, limits, round, scripts, backend, timing, output, ct,
                 options.Trace, options.TraceBot);
             Outcome outcome = observed.Result;
+            if (options.MixedPolicy is { } mixed && (observed.TimingFault is not null ||
+                observed.StateHash is null || observed.RulesHash != mixed.RulesHash ||
+                outcome.Status != "finished" && !(outcome.Status == "timeout" &&
+                    outcome.Reason == "maxFrames reached" && observed.GameTimeFrames == mixed.MaxFrames)))
+                throw new InvalidDataException($"Mixed round quarantined: {outcome.Status} {outcome.Reason}");
             for (int seat = 0; seat < round.CompetitorSeats(plan.Settings); seat++)
                 scores[round.Bots[seat]].Add(outcome, seat);
             string winner = outcome.WinningSeats.Length == 0 ? "-" :

@@ -71,11 +71,16 @@ pub fn write_defense(log: &ReplayLog, path: &Path, proof: &crate::defense::Proof
     Ok(())
 }
 
-fn verify_defense(
+enum Adjudication<'a> {
+    Defense(crate::defense::Proof),
+    Stock(&'a MatchConfig),
+}
+
+fn verify_seats(
     retail: &Path,
     log: &ReplayLog,
     map: &str,
-    proof: crate::defense::Proof,
+    policy: Adjudication<'_>,
 ) -> Result<vera20k_core::sim::replay::ReplayVerification> {
     use vera20k_core::sim::{
         replay::{ReplayPlayback, prepare_authored_replay_world},
@@ -84,10 +89,49 @@ fn verify_defense(
     let start = log.standalone_startup()?;
     ensure!(start.room_inis.is_none(), "unsupported custom room INIs");
     let launch = start.launch_descriptor(map)?;
-    let (teams, starts) = crate::defense::teams_and_starts(launch.session())?;
-    proof
-        .policy
-        .check(start.map_sha256(), log.header.rules_hash, &teams)?;
+    let (teams, starts) = match &policy {
+        Adjudication::Defense(proof) => {
+            let seats = crate::defense::teams_and_starts(launch.session())?;
+            proof
+                .policy
+                .check(start.map_sha256(), log.header.rules_hash, &seats.0)?;
+            seats
+        }
+        Adjudication::Stock(cfg) => {
+            use vera20k_core::skirmish_launch::{LaunchCountry, LaunchStartPosition, LaunchTeam};
+            let session = launch.session();
+            let opts = &session.options;
+            ensure!(
+                cfg.stock_mode == Some(session.mode.id)
+                    && cfg.seed == start.seed()
+                    && cfg.seats.len() == 2
+                    && session.humans.len() == 2
+                    && session.opponents.is_empty()
+                    && opts.bases == cfg.full()
+                    && opts.unit_count == cfg.units()
+                    && opts.starting_credits == cfg.starting_credits
+                    && opts.short_game == cfg.short_game.unwrap_or(cfg.full())
+                    && opts.super_weapons == cfg.superweapons
+                    && opts.mcv_redeploy == cfg.mcv_redeploy.unwrap_or(false)
+                    && opts.fog_of_war == cfg.fog_of_war.unwrap_or(false)
+                    && cfg.seats.iter().zip(&session.humans).all(|(seat, h)| {
+                        !seat.native_ai
+                            && seat.team.is_none()
+                            && h.slot.team == LaunchTeam::None
+                            && h.name == seat.name
+                            && h.slot.country == LaunchCountry::ALL[seat.country]
+                            && h.slot.color_index == seat.color
+                            && h.slot.start_position
+                                == LaunchStartPosition::Position(seat.start_waypoint)
+                    }),
+                "replay does not match stock room or seats"
+            );
+            (
+                vec![],
+                cfg.seats.iter().map(|seat| seat.start_waypoint).collect(),
+            )
+        }
+    };
     let mut game = vera20k_core::headless_scenario::load_with_launch_and_ini(
         retail,
         map,
@@ -114,24 +158,52 @@ fn verify_defense(
                 .start_slot_houses()
                 .get(&u32::from(wp))
                 .copied()
-                .ok_or_else(|| anyhow!("missing replay defense seat"))
+                .ok_or_else(|| anyhow!("missing replay seat"))
         })
         .collect::<Result<Vec<_>>>()?;
     let mut decision = None;
     while cursor.can_advance() {
         ensure!(decision.is_none(), "replay continues past defense decision");
         cursor.advance(&mut game.runtime, &mut FrameEffects::empty())?;
-        decision = proof.policy.evaluate(game.sim(), &owners, &teams)?;
+        if let Adjudication::Defense(proof) = &policy {
+            decision = proof.policy.evaluate(game.sim(), &owners, &teams)?;
+        }
     }
     let verified = cursor.verification(&game.runtime)?;
-    ensure!(
-        decision.as_ref() == Some(&proof.decision),
-        "defense result does not match playback"
-    );
-    println!(
-        "verified defense {}",
-        serde_json::to_string(&proof.decision)?
-    );
+    match policy {
+        Adjudication::Defense(proof) => {
+            ensure!(
+                decision.as_ref() == Some(&proof.decision),
+                "defense result does not match playback"
+            );
+            println!(
+                "verified defense {}",
+                serde_json::to_string(&proof.decision)?
+            );
+        }
+        Adjudication::Stock(cfg) => {
+            let cap = cfg.frame_cap()?;
+            let ended = verified.terminal_score_snapshot.is_some();
+            ensure!(
+                verified.final_tick <= cap
+                    && (ended
+                        || (verified.final_tick == cap
+                            && !crate::elimination_complete(game.sim(), &owners, cfg))),
+                "incomplete stock match"
+            );
+            let winners = if ended {
+                crate::winners(game.sim(), &owners, cfg)
+            } else {
+                vec![]
+            };
+            let result = serde_json::json!({
+                "status": if ended { "finished" } else { "timeout" },
+                "winners": winners.into_iter().map(crate::seat_label).collect::<Vec<_>>(),
+                "mapSha256": start.map_sha256(), "rulesHash": format!("{:016x}", log.header.rules_hash)
+            });
+            println!("verified stock {result}");
+        }
+    }
     Ok(verified)
 }
 
@@ -165,38 +237,50 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>) -> Res
             })
             .and_then(|map| map.to_str().map(str::to_owned))
     };
+    let mut stock = None;
     if let Some(config) = expected_config {
         // Do not resolve the original map path. The replay may have moved.
         let expected: MatchConfig =
             serde_json::from_reader(std::io::BufReader::new(File::open(config)?))?;
         expected.validate()?;
-        let launch = startup.launch_descriptor(map_beside.as_deref().unwrap_or(map_name))?;
-        let (teams, starts) = crate::defense::teams_and_starts(launch.session())?;
-        ensure!(
-            expected.defense.is_some()
-                && expected.defense.as_ref()
-                    == meta.arena_defense.as_ref().map(|proof| &proof.policy)
-                && expected.seed == startup.seed()
-                && expected.stock_mode == Some(launch.session().mode.id)
-                && expected
-                    .seats
-                    .iter()
-                    .map(|seat| seat.team)
-                    .eq(teams.into_iter().map(Some))
-                && expected
-                    .seats
-                    .iter()
-                    .map(|seat| seat.start_waypoint)
-                    .eq(starts),
-            "replay does not match expected defense policy or seats"
-        );
+        if expected.defense.is_none() && meta.arena_defense.is_none() {
+            stock = Some(expected);
+        } else {
+            let launch = startup.launch_descriptor(map_beside.as_deref().unwrap_or(map_name))?;
+            let (teams, starts) = crate::defense::teams_and_starts(launch.session())?;
+            ensure!(
+                expected.defense.is_some()
+                    && expected.defense.as_ref()
+                        == meta.arena_defense.as_ref().map(|proof| &proof.policy)
+                    && expected.seed == startup.seed()
+                    && expected.stock_mode == Some(launch.session().mode.id)
+                    && expected
+                        .seats
+                        .iter()
+                        .map(|seat| seat.team)
+                        .eq(teams.into_iter().map(Some))
+                    && expected
+                        .seats
+                        .iter()
+                        .map(|seat| seat.start_waypoint)
+                        .eq(starts),
+                "replay does not match expected defense policy or seats"
+            );
+        }
     }
-    let result = if let Some(proof) = meta.arena_defense {
-        verify_defense(
+    let result = if let Some(cfg) = stock {
+        verify_seats(
             retail,
             &log,
             map_beside.as_deref().unwrap_or(map_name),
-            proof,
+            Adjudication::Stock(&cfg),
+        )?
+    } else if let Some(proof) = meta.arena_defense {
+        verify_seats(
+            retail,
+            &log,
+            map_beside.as_deref().unwrap_or(map_name),
+            Adjudication::Defense(proof),
         )?
     } else {
         vera20k_core::headless_scenario::verify_replay(retail, &log, map_beside.as_deref())

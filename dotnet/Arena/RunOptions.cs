@@ -63,7 +63,7 @@ internal readonly record struct CpuBudget(TimeSpan PerStep, TimeSpan? Remaining)
 internal sealed record RunOptions(string Engine, string Mode, string? Runtime, string? Bridge, string? Map,
     string? Game, string? VeraHost, string? VeraViewer, string Output, TimingSettings Timing,
     string Trace = "own", string? TraceBot = null, RoundVideo? Video = null,
-    bool RankedCpp = false)
+    bool RankedCpp = false, Mixed.Policy? MixedPolicy = null)
 {
     public static RunOptions Parse(Options opts, ArenaConfig cfg)
     {
@@ -80,20 +80,29 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
             throw new ArgumentException("--vera-viewer and run --game require VERA; CnCNet uses --vera-host only for retail map aliases");
         string trace = opts.Optional("trace") ?? cfg.Trace;
         if (trace is not ("own" or "none")) throw new ArgumentException("--trace must be own or none");
+        string? mixed = opts.Optional("mixed-policy"), qualification = opts.Optional("ranked-mixed");
+        if (qualification is not null && mixed is null)
+            throw new ArgumentException("--ranked-mixed requires --mixed-policy");
         var result = new RunOptions(engine, mode, runtime, bridge, map, game, host, viewer,
             Path.GetFullPath(opts.Required("out")), TimingSettings.Parse(opts, cfg.BotMs), trace,
-            opts.Optional("trace-bot") ?? cfg.TraceBot, RoundVideo.Parse(opts, viewer), opts.Flag("ranked-cpp"));
+            opts.Optional("trace-bot") ?? cfg.TraceBot, RoundVideo.Parse(opts, viewer), opts.Flag("ranked-cpp"),
+            mixed is null ? null : Mixed.Policy.Load(mixed, qualification));
         opts.CheckUnused();
         return result;
     }
 
+    internal bool IsRanked(MatchPlan plan) =>
+        Timing.Ranked && !plan.Settings.TrustedBots && (MixedPolicy?.Ranked ??
+            (RankedCpp && plan.Settings.GameMode is null && plan.Bots.Count > 0 && plan.Bots.Values.All(b => b.Cpp)));
+
     internal void ValidateCppRun(MatchPlan plan, bool allowExe, bool allowUnsandboxedCpp)
     {
+        if (MixedPolicy is { } policy) MixedGate.Validate(policy, this, plan, allowExe, allowUnsandboxedCpp);
         if (plan.Settings.GameMode is { } id)
         {
             _ = StockMode.Resolve(id);
             if (RankedCpp || Engine != "vera" || Mode != "headless" || !plan.Settings.FullGame)
-                throw new ArgumentException("Explicit gameMode requires an unranked headless VERA full game");
+                throw new ArgumentException("Explicit gameMode requires headless VERA full rules without --ranked-cpp");
         }
         bool useCpp = plan.Bots.Values.Any(bot => bot.Cpp);
         if (plan.Bots.Values.Any(bot => bot.Wasm) &&

@@ -493,6 +493,13 @@ internal static class SelfTest
         var defaults = OptionsFor(new());
         Require(defaults is { Engine: "vera", Timing: { Mode: "lockstep", Ranked: true, BotCpuMs: 400, BotWallMs: 2000 } },
             "default engine and timing");
+        var cppPlan = new MatchPlan(new(), new() { ["bot"] = new("cpp", "staged") }, []);
+        var exePlan = cppPlan with { Bots = new() { ["bot"] = new("exe", "development") } };
+        var cppGate = OptionsFor(new(), "--ranked-cpp");
+        Require(!defaults.IsRanked(exePlan) && !cppGate.IsRanked(exePlan) && !defaults.IsRanked(cppPlan) &&
+            cppGate.IsRanked(cppPlan) && !cppGate.IsRanked(cppPlan with { Settings = new() { TrustedBots = true } }),
+            "only explicit staged C++ runs can rank without a mixed policy");
+        RejectOptions(new(), "--ranked-mixed", "standalone");
         var compat = OptionsFor(new(), "--engine", "cncnet", "--runtime", "x", "--bridge", "y");
         using var backend = compat.CreateBackend(new(), ".", null);
         Require(backend is CncnetBackend && backend.EffectiveTiming("lockstep") == "realtime", "compat engine selection");

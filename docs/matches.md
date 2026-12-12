@@ -12,7 +12,7 @@ python tools/stage-moonbit.py --source examples/moonbit-sdk/opening/bot.mbt --to
 
 工具只复制指定的源码和仓库 SDK 构建文件。两次独立 release 构建须通过 worker 模块检查并产生相同字节。输出目录必须是新目录。将最后一行 JSON 作为 `bots` 中的一个值，保留 `sha256` 和 `receiptSha256`。前者固定模块，后者固定模块旁的 `build.json`。裁判检查两份摘要、实际 worker、当前 SDK 和协议定义，并把回执中的工具链、编译器和源码摘要记入比赛清单。源码与编译器信息来自生成回执的本机，回执没有签名，不能证明第三方提交的来源。直接指定 `{"kind":"wasm","path":"bot.wasm"}` 也可用于不带构建回执的实验。
 
-WASM 席位仅用于 Windows VERA 无头锁步实验。启用进程 CPU 限额和 AppContainer。混合对局及带回执的对局均不进入正式榜。`--ranked-cpp` 仍只接受符合条件的 C++ 和内置 AI 席位。
+WASM 席位使用 Windows VERA 无头锁步、进程 CPU 限额和 AppContainer。普通运行和资格赛不计分，独立混排赛季需要显式启用。`--ranked-cpp` 仍只接受符合条件的 C++ 和内置 AI 席位。
 
 ### 实验对局的资格记录
 
@@ -21,6 +21,28 @@ WASM 席位仅用于 Windows VERA 无头锁步实验。启用进程 CPU 限额�
 - 开局测试按地图摘要、模式、规则哈希与房间选项记录两种席位顺序，核对实际生产、移动、首帧和增量，再移除模块副本复算。到达帧上限只算开局测试通过。
 - 战术测试使用 `tests/wasm/rally-cpp` 的本地构建和 `tests/wasm/rally.mbt`。固定席位名、阵营、起点与种子，比较 C++ 镜像、MoonBit 镜像和两种混排的逐帧命令、哈希、终局分数和胜方。终局计分会在同一逻辑帧多写一条哈希。
 - 两份报告分别验证开局和战术终局，不能据此推定某个完整经济模式或任务场景具备正式排名资格。
+
+### 独立混排赛季
+
+主办方可以在 Windows x64 上用 `RaArenaElo --mixed-config` 运行独立的双循环赛。该入口不打开常规 EloService 的数据目录，不向既有榜单写分，不改变 `bots/` 的提交规则。每个新赛季从 1500 分开始，K 为 32。每对选手抽取一个种子，交换席位和起点各打一场。阵营跟随选手。每份配置限定一张地图、一个模式、一套规则和一组参赛构建。当前支持 `yr:battle`、`yr:duel`、`yr:meatgrind` 和 `yr:navalwar` 的双席 Short Game。固定 AI、组队、任务目标和自定义裁决不进入这条计分路径。
+
+先用显式模式运行一场不计分的基准局，指定两个独立的外部席位、起点和最终使用的房间选项。下一步使用基准局清单和经过审核的本地构建生成配置。示例中两个参赛目录分别来自 C++ 和 MoonBit 构建工具，`--entrant` 的三个参数为选手名、阵营编号和构建目录。配置文件和输出目录须使用新路径。
+
+```powershell
+python tools/mixed-policy.py --baseline runs/baseline/manifest.json --arena dotnet/Arena/bin/Release/net8.0/RaArena.exe --host target/release/ra-arena-vera.exe --game runtime/yr --entrant Alpha 0 runtime/alpha --entrant Beta 3 runtime/beta --out runtime/mixed.json
+$elo = "dotnet/EloService/bin/Release/net8.0/RaArenaElo.exe"
+& $elo --mixed-config runtime/mixed.json --out runs/qualification
+```
+
+资格赛会核对实际加载的地图与规则、强制选项、选手构建和运行进程，并用回放独立复核对局状态、胜方和终局哈希。锁步参数为 16 帧决策间隔、每步 600 ms CPU、4000 ms 软墙钟、8000 ms 首步墙钟、16000 ms 硬墙钟、每席 256 MiB、最多 128 条指令。限制不能通过命令行放宽。两种语言各自使用统一工具链。工具只接受主办方可信配置，构建回执和资格文件没有数字签名。
+
+`season.json` 记录每场的席位、种子、帧数、胜方、回放摘要和状态哈希。资格赛不产生积分。须完成全部换位且至少有一场跨语言对局由引擎裁决终局，才会生成 `qualification.json`。只有帧数封顶的资格赛保留报告，命令返回非零。技术资格不能代替赛事审核。主办方核准后，使用原始配置和完整保留的资格目录启动单独计分的赛季。
+
+```powershell
+& $elo --mixed-config runtime/mixed.json --out runs/mixed-season --ranked-mixed runs/qualification/qualification.json
+```
+
+计分前重新检查资格赛报、按席位记录的结果和回放文件。配置按原始字节固定，包括本机路径。更换地图、模式、规则、参赛构建、引擎或裁判后须重新生成并核验。回放可用 `ra-arena-vera verify --ra2-dir GAME --replay REPLAY --config ENGINE_MATCH` 独立复核。`ENGINE_MATCH` 指对应的 `match-XXXX/run/engine/round-1.json`。正常达到帧上限的计分局按和局处理。出现弃权、未完成的回放、平台计时故障或验证失败时，赛季保留诊断目录，不发布积分。
 
 ## 配置与赛程
 

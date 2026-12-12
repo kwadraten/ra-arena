@@ -25,6 +25,7 @@ internal sealed record ArenaConfig
     public DefensePolicy? Defense { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ScenarioFile? Scenario { get; init; }
+    internal string? MixedRules { get; init; }
     internal string? ScenarioOptionsHash { get; init; }
     public string? Map { get; init; }
     public string VeraMap { get; init; } = "XMP02T2.MAP";

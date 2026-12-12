@@ -67,7 +67,7 @@ internal static class Program
                     var plan = MatchPlan.Load(config, opts.Optional("round"), allowExe, allowUnsandboxedCpp);
                     var run = RunOptions.Parse(opts, plan.Settings);
                     run.ValidateCppRun(plan, allowExe, allowUnsandboxedCpp);
-                    plan = plan with { Settings = run.MapDefaults(plan.Settings) };
+                    plan = plan with { Settings = run.MapDefaults(plan.Settings) with { MixedRules = run.MixedPolicy?.RulesHash } };
                     using var backend = run.CreateBackend(plan.Settings, RunOptions.ProjectRoot(), config);
                     if (plan.Settings.Multi)
                     {
@@ -157,7 +157,7 @@ internal static class Program
         RA Arena (.NET / C++)
           run --out DIR [--engine vera|cncnet] [--mode headless|spectate] [--round N] --config FILE
                         [--map ice|hail-mary|egypt|dune|b2|plot|plot-ore|NAME_OR_FILE] [--timing lockstep|realtime] [--allow-exe-bots]
-                        [--ranked-cpp | --allow-unsandboxed-cpp]
+                        [--ranked-cpp | --allow-unsandboxed-cpp | --mixed-policy FILE [--ranked-mixed QUALIFICATION]]
                         [--bot-cpu-ms N] [--bot-cpu-bank SECONDS] [--bot-wall-ms N] [--no-cpu-limit]
                         [--bot-first-wall-ms N] [--bot-hard-wall-ms N] [--max-platform-stalls N]
                         [--trace own|none] [--trace-bot NAME]

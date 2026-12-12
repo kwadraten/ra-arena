@@ -7,6 +7,8 @@ internal static class Program
 {
     private static async Task<int> Main(string[] args)
     {
+        if (args.Contains("--mixed-config") || args.Contains("--ranked-mixed") || args.Contains("--mixed-policy"))
+            return await MixedSeason.RunAsync(args);
         if (args.Contains("--self-test"))
             return await RunSelfTestAsync();
 

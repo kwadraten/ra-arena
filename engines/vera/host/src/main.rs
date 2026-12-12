@@ -22,7 +22,7 @@ use vera20k_core::{
 const HELP: &str = "\
 ra-arena-vera run --config FILE --replay-out FILE [--ra2-dir DIR] [--controller MODE [--controller MODE]]
     [--live-out FILE_OR_PIPE] [--live-pace realtime] [--order-receipts SEAT]
-ra-arena-vera verify --replay FILE [--ra2-dir DIR] [--config DEFENSE_MATCH_FILE]
+ra-arena-vera verify --replay FILE [--ra2-dir DIR] [--config MATCH_FILE]
 ra-arena-vera retail-map --name NAME [--out FILE] [--ra2-dir DIR]
 ra-arena-vera map-catalog [--ra2-dir DIR]
 ra-arena-vera map-info --name NAME_OR_FILE [--ra2-dir DIR]
