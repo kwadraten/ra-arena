@@ -3,7 +3,7 @@ use crate::{
     model::{BotUnit, BotView},
 };
 use Status::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use vera20k_wasm_ext::{
     ActionParams, Area, ClauseSubject, FindPage, Invalid, Order, Query, SimHost, Status,
 };
@@ -23,6 +23,9 @@ pub struct Seat {
     serial: i64,
     type_serial: i64,
     rng: u64,
+    // Same channels as BotProtocol.BatchKey for the admitted WASM orders.
+    actors: BTreeSet<i64>,
+    products: BTreeSet<String>,
     pub pending: Vec<String>,
     pub refused: bool,
 }
@@ -103,7 +106,7 @@ impl Seat {
                 self.explored.push((key, kind, symbol >= b'g'));
             }
         }
-        self.pending.clear();
+        self.clear_batch();
         self.refused = false;
         let previous = std::mem::take(&mut self.objects)
             .into_iter()
@@ -438,7 +441,14 @@ impl Seat {
         Result::Ok((page, Ok))
     }
 
-    fn translate(&self, house: i64, order: &Order) -> Option<Vec<String>> {
+    fn clear_batch(&mut self) {
+        self.pending.clear();
+        self.actors.clear();
+        self.products.clear();
+    }
+
+    // The caller discards the entire batch, including reservations, on failure.
+    fn translate(&mut self, house: i64, order: &Order) -> Option<Vec<String>> {
         let view = self.snapshot.as_ref()?;
         if house != REF_HOUSE || self.refused {
             return None;
@@ -465,12 +475,18 @@ impl Seat {
                         is_cell(a.x, a.y)
                     }
             })?;
+            if !self.products.insert(a.category.clone()?) || self.pending.contains(&a.id) {
+                return None;
+            }
             return Some(vec![a.id.clone()]);
         }
         if order.units.is_empty() || order.value != 0 {
             return None;
         }
         for unit in &order.units {
+            if !self.actors.insert(*unit) {
+                return None;
+            }
             let (true, obj) = self.objects.get(unit)? else {
                 return None;
             };
@@ -702,7 +718,7 @@ impl SimHost for Seat {
             }
             None => {
                 self.refused = true;
-                self.pending.clear();
+                self.clear_batch();
                 Result::Ok(Refused)
             }
         }

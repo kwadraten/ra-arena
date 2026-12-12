@@ -135,6 +135,17 @@ with tempfile.TemporaryDirectory() as tmp:
                                  stdout=subprocess.PIPE, check=True, timeout=15, cwd=kit)
             assert json.loads(run.stdout.splitlines()[1])["actionIds"] == ["a0_0"], (mode, run.stdout)
         print("Shared class, open mode identifiers and missing extension passed")
+        sample = json.loads((kit / "observation.json").read_bytes())
+        sample["units"][0]["capabilities"] = ["stop"]
+        sample["maxOrdersPerStep"] = 2
+        data = b"BOOT\n" + b"".join(json.dumps(dict(sample, frame=f, tick=i)).encode() + b"\n"
+                                  for i, f in enumerate((806, 807)))
+        run = subprocess.run([args.worker.resolve(), explorer], input=data, stdout=subprocess.PIPE,
+                             check=True, timeout=15, cwd=kit)
+        _, conflict, recovered = map(json.loads, run.stdout.splitlines())
+        assert conflict == dict(type="error", category="invalid_action", message="order_batch"), conflict
+        assert recovered == dict(type="act", tick=1, actionIds=["r:1:stop:u1"]), recovered
+        print("Conflicting actor batch rejected and next decision reset passed")
         for cells, expected in [("i"*32 + "0fi", ["a0_0"]), ("2"*32 + "0f2", ["a0_0"]), ("f"*35, [])]:
             sample = json.loads((kit / "observation.json").read_bytes())
             sample["exploredTerrain"] = [dict(x=2, y=5, cells=cells)]

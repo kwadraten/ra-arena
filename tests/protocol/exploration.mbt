@@ -8,6 +8,15 @@ pub fn start_match() -> Unit { () }
 pub fn play() -> Unit {
   guard @sdk.seat_house() is Some(house) else { return }
   guard @sdk.find(house, 0L) is Some(own) && own.count >= 1 else { return }
+  if @sdk.frame() == 806 || @sdk.frame() == 807 {
+    if @sdk.frame() == 806 {
+      guard @sdk.deploy_mcv(house, own.objects[0]) else { return }
+    }
+    let status = @sdk.order(house, @sdk.CMD_STOP, own.objects[0], 0L, 0L)
+    let expected = if @sdk.frame() == 806 { @sdk.STATUS_REFUSED } else { @sdk.STATUS_OK }
+    if status != expected { abort("unexpected batch status") }
+    return
+  }
   if @sdk.frame() >= 800 && @sdk.frame() <= 805 {
     if @sdk.frame() == 805 {
       guard @sdk.mode_id() is None && @sdk.mode_domain() is None &&

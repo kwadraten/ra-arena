@@ -130,6 +130,49 @@ fn atomic_rejection_and_expanded_count() {
 }
 
 #[test]
+fn batch_channels_reject_conflicts_even_with_distinct_action_ids() {
+    let mut seat = Seat::default();
+    let mut v = view();
+    v.max_orders_per_step = 4;
+    v.units[0].capabilities = Some(vec!["stop".into()]);
+    let mut order = Order { kind: CMD_DEPLOY_MCV, target: 0, value: 0, units: vec![1] };
+    seat.observe(v.clone()).unwrap();
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
+    order.kind = CMD_STOP;
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
+    assert!(seat.refused && seat.pending.is_empty());
+    seat.observe(v.clone()).unwrap();
+    order.units.push(1);
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
+    assert!(seat.refused && seat.pending.is_empty());
+
+    v.actions = serde_json::from_value(serde_json::json!([
+        {"id":"a","kind":"produce","type":"PWR","category":"building"},
+        {"id":"b","kind":"produce","type":"DOG","category":"infantry"},
+        {"id":"c","kind":"place","type":"PWR","category":"building","x":3,"y":4}
+    ])).unwrap();
+    seat.observe(v.clone()).unwrap();
+    let power = REF_TYPE | seat.lookup(NAME_TECHNO_TYPE, "PWR").unwrap().0 as i64;
+    let dog = REF_TYPE | seat.lookup(NAME_TECHNO_TYPE, "DOG").unwrap().0 as i64;
+    order.units.clear();
+    order.kind = CMD_QUEUE_PRODUCTION;
+    order.value = power;
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
+    order.value = dog;
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
+    assert_eq!(seat.pending, ["a", "b"]);
+    order.kind = CMD_PLACE_READY_BUILDING;
+    order.target = REF_CELL | (3 << 16) | 4;
+    order.value = power;
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
+    assert!(seat.refused && seat.pending.is_empty());
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
+    seat.observe(v).unwrap();
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
+    assert_eq!(seat.pending, ["c"]);
+}
+
+#[test]
 fn reject_start_imports_and_oversize_before_compilation() {
     for (section, reason) in [
         (&b"\x08\x01\x00"[..], "start section"),
