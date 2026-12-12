@@ -69,3 +69,7 @@
 用 `mode_domain_is(b"yr")`、`mode_id_is(b"navalwar")` 核对模式。模式类可能被多种玩法共用。用 `objective_state_is` 区分 `none`、`unknown`、`unpublished` 和 `available`。缺少能力时所有判断均为假。
 
 `objective_id(i)`、`objective_kind(i)`、`objective_stage(i)`、`objective_status(i)`、`objective_source(i)`、`objective_public_target(i)` 和 `objective_deadline_frame(i)` 按公开目标列表读取，缺失时返回 `None`。第 0 项是当前主目标，后续 1 到 8 项是当前阶段条件。便捷函数 `goal_kind_is(0, ...)` 对应列表第 1 项。目标 ID 不能用作单位引用。
+
+### 随机数
+
+`random_between(lo, hi)` 返回包含两个端点的随机整数。下界大于上界时返回 `None`，不会消耗随机数。在 RA Arena 中，每席拥有独立的确定性随机流。原版宿主的随机序列可能不同。

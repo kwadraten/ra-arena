@@ -40,7 +40,8 @@ def collect(base):
     kinds = {name: int(n) for name, n in re.findall(r"EntityCategory::(\w+) => (\d+)", one(r"fn category_value.*?\{(.*?)\n\}", host))}
     callbacks = re.findall(r'Self::\w+ => "(\w+)"', one(r"impl Export \{.*?fn name\(.*?match self \{(.*?)\}", abi))
     for key, names in dict(imports=imports, properties=props, orders=order, scopes=scopes, callbacks=callbacks).items():
-        if not names or set(policy[key]) - set(names) or len(names) != len(set(names)):
+        if (not names or set(policy[key]) - set(names) or len(names) != len(set(names))
+                or len(policy[key]) != len(set(policy[key]))):
             raise ValueError(f"upstream {key} changed, review the WASM profile")
     if "Payload::StartSection" not in loader or not kinds:
         raise ValueError("review module loader and object categories")
@@ -76,7 +77,7 @@ def collect(base):
 def room_accessors(base, slots, rust, moon, extension):
     model = tomllib.loads((base / "protocol/types.toml").read_text(encoding="utf-8"))["types"]
     fields = {name: {row["name"]: row for row in item["fields"]} for name, item in model.items()}
-    if not slots or any(type(n) is not int or not extension["objective_deadline_string"] + 64 <= n < 4999 for n in slots.values()):
+    if not slots or any(type(n) is not int or not extension["objective_deadline_string"] + 64 <= n < 4998 for n in slots.values()):
         raise ValueError("invalid room string slot")
     if len(set(slots.values())) != len(slots) or min(slots.values()) <= max(
             extension["objective_deadline_string"] + 10 + len(extension["stock_types"]),
@@ -120,12 +121,12 @@ def room_accessors(base, slots, rust, moon, extension):
 def objective_accessors(base, layout, room, rust, moon):
     model = tomllib.loads((base / "protocol/types.toml").read_text(encoding="utf-8"))["types"]
     fields = model["Objective"]["fields"]
-    start, stride, count = (layout[k] for k in ("base", "stride", "entries"))
+    start, stride, count = (layout.get(k) for k in ("base", "stride", "entries"))
     if (start, stride, count) != (4400, 8, 9) or any(start <= v < start + stride * count for v in room.values()):
         raise ValueError("overlapping objective slots")
     offsets = {k: v for k, v in layout.items() if k not in ("base", "stride", "entries")}
     if set(offsets) != {f["name"] for f in fields} or len(set(offsets.values())) != len(fields) or any(
-            not 0 <= v < stride for v in offsets.values()):
+            type(v) is not int or not 0 <= v < stride for v in offsets.values()):
         raise ValueError("review objective ABI")
     rust.extend(["pub fn objective_strings(info: &crate::model::MatchInfo, out: &mut std::collections::BTreeMap<i32, String>) {",
                  "    for (i, row) in info.objectives.iter().enumerate() {",
@@ -209,7 +210,10 @@ def outputs(base):
                 raise ValueError(f"missing factory field {prop}")
             rust.append(f'        PROP_{caps(prop)} => Some(("{kind.lower()}", FactoryField::{field})),')
     rust += ["        _ => None,", "    }", "}"]
-    for name in ("frame", "get", "get_many", "find", "order", "lookup", "name_of"):
+    bindings = ("frame", "get", "get_many", "find", "order", "lookup", "name_of", "random")
+    if set(allowed["imports"]) != set(bindings):
+        raise ValueError("review MoonBit bindings for changed imports")
+    for name in bindings:
         sig = table["imports"][name]
         args = one(r"^\((.*?)\)", sig)
         params = []
@@ -220,7 +224,7 @@ def outputs(base):
             if kind == "ptr":
                 borrowed.append(param)
                 typ = "Bytes" if name == "lookup" and index == 1 or name == "name_of" and index == 2 else "FixedArray[Int64]"
-                if name == "get_many" and index in (2, 5):
+                if name == "random" or (name == "get_many" and index in (2, 5)):
                     typ = "FixedArray[Int]"
             else:
                 typ = {"len": "Int", "i32": "Int", "i64": "Int64"}[kind]

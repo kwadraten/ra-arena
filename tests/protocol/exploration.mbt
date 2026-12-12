@@ -69,6 +69,8 @@ pub fn play() -> Unit {
     return
   }
   if @sdk.frame() == 656 {
+    guard @sdk.random_between(1, 0) is None && @sdk.random_between(-7, -7) == Some(-7) else { return }
+    guard @sdk.random_between(-2, 2) is Some(n) && n >= -2 && n <= 2 else { return }
     guard @sdk.get(house, @sdk.PROP_FACTORY_DEFENSE_READY) == Some(1L) else { return }
     guard @sdk.get(house, @sdk.PROP_FACTORY_BUILDING_TYPE) == Some(0L) else { return }
     guard @sdk.get(house, @sdk.PROP_FACTORY_INFANTRY_QUEUED) == Some(6L) else { return }

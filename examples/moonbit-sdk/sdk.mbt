@@ -15,6 +15,13 @@ pub fn frame() -> Int {
   raw_frame()
 }
 
+/// Inclusive bounds. Invalid input does not advance the random stream.
+pub fn random_between(lo : Int, hi : Int) -> Int? {
+  guard lo <= hi else { return None }
+  let out : FixedArray[Int] = [0]
+  if raw_random(lo, hi, out) == STATUS_OK { Some(out[0]) } else { None }
+}
+
 pub(all) struct Page {
   objects : FixedArray[Int64]
   count : Int

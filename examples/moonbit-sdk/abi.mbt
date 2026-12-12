@@ -93,6 +93,9 @@ extern "wasm" fn raw_lookup(a0 : Int, a1 : Bytes, a2 : Int, a3 : FixedArray[Int6
 #unsafe_skip_stub_check
 #borrow(a2, a4)
 extern "wasm" fn raw_name_of(a0 : Int, a1 : Int, a2 : Bytes, a3 : Int, a4 : FixedArray[Int64]) -> Int = "vera:sim@1.0" "name_of"
+#unsafe_skip_stub_check
+#borrow(a2)
+extern "wasm" fn raw_random(a0 : Int, a1 : Int, a2 : FixedArray[Int]) -> Int = "vera:sim@1.0" "random"
 pub const GRID_BASE : Int = 100000
 pub const GRID_SIDE : Int = 512
 pub const GRID_STRIDE : Int = 3

@@ -42,6 +42,14 @@ class CodegenTests(unittest.TestCase):
 
     def test_types_and_messages(self):
         for file, old, new in [
+            ("profiles/wasm", 'revision = 4201', 'revision = 4998'),
+            ("profiles/wasm", 'revision = 4201', 'revision = 4400'),
+            ("profiles/wasm", 'base = 100000\n', 'base = 500000\n'),
+            ("profiles/wasm", 'deadlineFrame = 6', 'deadlineFrame = 0'),
+            ("profiles/wasm", 'entries = 9', ''),
+            ("profiles/wasm", '"Factory.Naval.Queued",', ''),
+            ("profiles/wasm", '"random",', ''),
+            ("profiles/wasm", '"random",', '"random", "random",'),
             ("profiles/wasm", 'revision = 4201', 'revision = 4200'),
             ("profiles/wasm", 'revision = 4201', 'revision = 4096'),
             ("profiles/wasm", 'revision = 4201', 'otherField = 4201'),
