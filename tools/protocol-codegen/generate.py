@@ -119,6 +119,7 @@ def main():
         wire, encoder.read_text(encoding="utf-8"), decoder.read_text(encoding="utf-8"))
     replies, outputs[HOST / "protocol.gen.rs"] = vr1.replies(wire, msg["limits"])
     outputs[paths[0]] += limits + replies
+    outputs[ROOT / "protocol/generated/vr1.md"] = vr1.reference(wire, data)
     # VIEW1-4 predate the negotiated match-info-v1 JSON extension.
     legacy = {}
     def visit(name):

@@ -4,7 +4,7 @@ RA Arena 用《红色警戒2：尤里的复仇》的实时战略对抗评测 Age
 
 ## 参赛与自测
 
-- **只提交 C++20 源码**、必要头文件和 `bot.json`。起点：[最小 C++ 模板](examples/ladder/minimal-cpp-bot/)、[提交规范](docs/cpp-submission.md)、[C++ Bot 手册](docs/bot-api.md)、[进程协议 v2](docs/bot-protocol.md)。可选的[小 MLP 示例](examples/cpp-mlp-bot/)不是参赛要求。
+- **只提交 C++20 源码**、必要头文件和 `bot.json`。从[公开定义](examples/cpp-sdk/arena.toml)和[C++ SDK](examples/cpp-sdk/README.md)开始。参见[最小 C++ 模板](examples/ladder/minimal-cpp-bot/)、[提交规范](docs/cpp-submission.md)、[C++ Bot 手册](docs/bot-api.md)、[进程协议 v2](docs/bot-protocol.md)。可选的[小 MLP 示例](examples/cpp-mlp-bot/)不是参赛要求。
 - **1v1 循环评测**随机使用四张正版地图（`ice`、`hail-mary`、`egypt`、`dune`），默认开启快速游戏、允许基地重新部署与盟友基地旁建设，超武（关/开）、初始部队数（0/10）与初始资金（5000/10000/20000）按局随机；计分采用统一 Elo（将 1v1 视为 $N=2$ 的多人归一化 Elo）。1v1 陪练基准使用四支 C++ 陪练 bot（不再使用内置 AI），本地开发自测允许自行与内置 AI 对练。[评测与自测指南](docs/evaluation.md) · [参赛提示词](examples/ladder/AGENT_PROMPT.md) · [1v1 自测模板](examples/ladder/)
 - **正式复测**只在通过[隔离验收](docs/cpp-windows-deployment.md)的 Windows x64 上进行，使用 VERA 无头锁步。开发及 Linux 可信本机自测不排名。目录与提交边界见 [AGENTS.md](AGENTS.md)。
 

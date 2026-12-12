@@ -10,6 +10,7 @@ jobs:
         with:
           sparse-checkout: |
             protocol
+            docs
             third_party/vera20k/crates/wasm-ext
             third_party/vera20k/src/sim/ext_state
             third_party/vera20k/src/sim/ext_modules

@@ -233,3 +233,34 @@ def replies(wire, limits):
     rust += (REPLY.replace("@WAIT@", wait).replace("@ORDER@", single).replace("@BATCH@", batch)
              .replace("@SEP@", sep).replace("@READ@", read).replace("@RULES@", "\n".join(rules)))
     return "\n".join(cs), rust
+
+
+def reference(wire, actions):
+    rows = wire["rows"]
+    lines = [f'# RA Arena 内部 VR1 v{wire["version"]} 速查',
+             "", "由 [VR1 定义](../transport/vr1.toml)和[动作定义](../actions.toml)生成。请勿手改。",
+             "", "字段按制表符分隔。扩展列按协商结果发送。语义和适用条件见[主机说明](../../docs/vera-protocol.md)。",
+             "", "## 观测", "", "| 行 | 固定字段 | 扩展 |", "| --- | --- | --- |"]
+    for name, (tag, *fields) in rows.items():
+        extra = {"enemy": "contact", "neutral": "contact", "action": "product"}.get(name, name)
+        tail = wire["tails"].get(extra, [])
+        lines.append(f'| `{tag}` | {" ".join(fields) or "—"} | {" ".join(tail) or "—"} |')
+    lines.extend(["", "## 每席观测上限", "", "| 预算 | 上限 |", "| --- | ---: |"])
+    for key, limit in wire["limits"].items():
+        lines.append(f"| `{key}` | {limit} |")
+    lines.extend(["", "## 控制器回复", "",
+                  f'单行最多 {wire["reply"]["input_bytes"]} 字节。指令主体按 `{" ".join(wire["reply"]["fields"])}` 排列，需要时追加扩展。',
+                  "", "| 内部名称 | 授权来源 | 参数形状 | 扩展 |", "| --- | --- | --- | --- |"])
+    candidates = {c["name"] for c in actions["candidates"]}
+    params = {p["name"] for p in actions["parameterized"]}
+    for kind in wire["kinds"]:
+        name, scope = kind["name"], kind["scope"]
+        sources = [tag for tag, names in (("action", candidates), ("capabilities", params),
+                                          ("request", {"superweapon"})) if name in names]
+        require(sources, f"missing authorization source for {name}")
+        tags = " / ".join(f'`{rows[key][0]}`' for key in sources)
+        shape = SHAPES.get(scope, "special")
+        suffix = "product_tail" if shape in ("placement", "product") else "special_tail" if shape == "special" else None
+        tail = " ".join(wire["reply"][suffix]) if suffix else "—"
+        lines.append(f"| `{name}` | {tags} | `{shape}` | {tail} |")
+    return "\n".join(lines) + "\n"

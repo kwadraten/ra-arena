@@ -87,29 +87,27 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 
 ## v6 视图行
 
-下表的空格表示制表符。`id` 是稳定引擎实体 ID，直接传输，**正 int32**；不截断也不回绕，不可表示的对象不广播亦不提供动作。帧、`ack` 和非坐标数字参数均限非负 int32；`x`、`y` 限 0–511；`type` 是 1–23 个可打印非空格 ASCII 字符，大小写必须与广播一致。
+字段顺序、行数上限和授权来源见[自动生成的 VR1 速查](../protocol/generated/vr1.md)。`id` 是稳定引擎实体 ID，直接传输，**正 int32**；不截断也不回绕，不可表示的对象不广播亦不提供动作。帧、`ack` 和非坐标数字参数均限非负 int32；`x`、`y` 限 0–511；`type` 是 1–23 个可打印非空格 ASCII 字符，大小写必须与广播一致。
 
-| 行 | 字段与约束 |
-| --- | --- |
-| `VR1 frame phase ack` | `phase` 为 `playing`、`win`、`loss`、`draw`、`not_ready` |
-| `v 6` | 唯一版本行；非 `playing` 表头之后只带此行。新编排器的解析器还接受旧 `v 5` 视图，只使用单条 `ORDER` 且不提供参数化请求；正式运行应使用配套的新主机，旧主机可能拒绝新增配置键 |
-| `u id x y` | 可接单的本方移动对象；同一 ID 一定有相应 `o` |
-| `o id x y category type hp maxHp [repair] [cargo n] [garrison k m]` | 本方对象，精确正整数 HP 和满 HP；仅载有己方工程师的 IFV 带 `repair` 后缀；本方矿车以 `cargo` + 正整数报告可见矿量（VERA 为矿捆数，原版 YR 桥为 Storage 体积单位），即原版侧边栏矿斗图标所示信息。协商列：原版桥仅在席位目录存在 arena-cargo.flag 时输出（本控制器写入，旧桥忽略），VERA 仅在启动配置写入 harvestCargo: true 时输出（主机 --version 广告 harvest-cargo 后控制器才写入，旧主机拒绝未知键故不会收到）；原版桥空载省略，VERA 空载报 0；`mapObjects` 时可驻军建筑另带 `garrison` + 当前驻军数 + 容量 |
-| `p credits powerOutput powerDrain` | 三个有符号 int32；本席资金、发电及用电 |
-| `t x y kind [gems] [object T] [overlay T]` | 本席当前可见且处于可玩区域的地格，`kind` 为引擎地形枚举 0–11；按 (y, x) 升序输出。仅当 `--version` 声明 `terrain-gems` 且启动配置显式协商 `terrainGems: true` 时，可在可见彩矿格输出 `t x y 5 gems`。`mapObjects` 时另按此顺序附该格第一个存活地形对象的类型（树、矿树等）和非资源覆盖层的类型（墙、桥面、岩石、箱子等）；只给类型名，不给血量。未协商的视图不带这些列。 |
-| `r x y` | 仅 `terrainDelta`：该格离开本席可见集合 |
-| `q category type progress state queued` | 生产队列，每类别/型号一行；`state` 为 `building`、`paused`、`ready`、`queued`。进度 0–54 按比例截断为 0–100，`ready` 为 100，队尾为 0；`queued` 为额外件数，最多报告 8192 |
-| `e id x y category type health [garrison m] [owner name]` | 敌方可辨认对象，`health` 以 5% 向下取整；锚格必有 `t` 证明。`mapObjects` 时可驻军建筑另带 `garrison` + 容量（不报他方驻军数）；`owner` + 所属 House 名与人类玩家从单位颜色读到的归属一致，名字与 `P` 行一致 |
-| `n id x y building type health [garrison m] [owner name]` | 当前可见的中立可占领或可驻军建筑（不含修桥小屋），血量与锚格同 `e`；`garrison` 同上；`owner` 为中立 House 名（不在 `P` 名册中） |
-| `P name country human\|ai alive\|defeated own\|other` | 玩家席位名册，每个参赛 House 一行（按名字排序），`country` 缺失时为 `-`；恰有一行 `own`。已战败席位保留并标 `defeated`。仅在 `playerRoster` 时输出本行和 `owner` 尾列。名字中的 `%` 和非 ASCII 字节以 `%HH` 转义，身份在本局稳定 |
-| `L id x y category type health owner rank mode cargo occupants capacity` | `mapKnowledge` 下共享的在场盟友对象。血量量化为 5%。未提供的数值为 `-1`，无模式用 `-`。盟友行没有己方动作能力，也不充当敌方或地形的视野证明 |
-| `M` / `m y x cells` | `mapKnowledge` 下的探索底图标记和行。底图使用开局基础地形，字符 `0–9,a–b` 标记已探索且当前不可见的格子，`g–r` 标记当前可见格，`f` 表示无探索数据。实时地形仍由 `t` 行提供 |
-| `a kind subject arg1 arg2 [type category]` | 每条动作仅引用本席输出的对象；详见下表 |
-| `c actor kind[,kind…]` | 每个本方对象至多一行；按种类授权参数化请求，不枚举对象／格子组合 |
-| `w type cell\|none` | 可用超武规则 ID 及目标形式，每席最多 128 项。该类型不引用实体 |
-| `W type state framesRemaining` | 本席已获得超武的倒计时，每种类型一项，最多 128 项。状态为 `idle`、`charging`、`paused`、`ready` 或 `draining`。数值来自模拟器的剩余逻辑帧，暂停时保留剩余量。发射授权仍以当步 `w` 行为准 |
+- `VR1` `phase` 为 `playing`、`win`、`loss`、`draw`、`not_ready`
+- `v` 唯一版本行；非 `playing` 表头之后只带此行。新编排器的解析器还接受旧 `v 5` 视图，只使用单条 `ORDER` 且不提供参数化请求；正式运行应使用配套的新主机，旧主机可能拒绝新增配置键
+- `u` 可接单的本方移动对象；同一 ID 一定有相应 `o`
+- `o` 本方对象，精确正整数 HP 和满 HP；仅载有己方工程师的 IFV 带 `repair` 后缀；本方矿车以 `cargo` + 正整数报告可见矿量（VERA 为矿捆数，原版 YR 桥为 Storage 体积单位），即原版侧边栏矿斗图标所示信息。协商列：原版桥仅在席位目录存在 arena-cargo.flag 时输出（本控制器写入，旧桥忽略），VERA 仅在启动配置写入 harvestCargo: true 时输出（主机 --version 广告 harvest-cargo 后控制器才写入，旧主机拒绝未知键故不会收到）；原版桥空载省略，VERA 空载报 0；`mapObjects` 时可驻军建筑另带 `garrison` + 当前驻军数 + 容量
+- `p` 三个有符号 int32；本席资金、发电及用电
+- `t` 本席当前可见且处于可玩区域的地格，`kind` 为引擎地形枚举 0–11；按 (y, x) 升序输出。仅当 `--version` 声明 `terrain-gems` 且启动配置显式协商 `terrainGems: true` 时，可在可见彩矿格输出 `t x y 5 gems`。`mapObjects` 时另按此顺序附该格第一个存活地形对象的类型（树、矿树等）和非资源覆盖层的类型（墙、桥面、岩石、箱子等）；只给类型名，不给血量。未协商的视图不带这些列。
+- `r` 仅 `terrainDelta`：该格离开本席可见集合
+- `q` 生产队列，每类别/型号一行；`state` 为 `building`、`paused`、`ready`、`queued`。进度 0–54 按比例截断为 0–100，`ready` 为 100，队尾为 0；`queued` 为额外件数，最多报告 8192
+- `e` 敌方可辨认对象，`health` 以 5% 向下取整；锚格必有 `t` 证明。`mapObjects` 时可驻军建筑另带 `garrison` + 容量（不报他方驻军数）；`owner` + 所属 House 名与人类玩家从单位颜色读到的归属一致，名字与 `P` 行一致
+- `n` 当前可见的中立可占领或可驻军建筑（不含修桥小屋），血量与锚格同 `e`；`garrison` 同上；`owner` 为中立 House 名（不在 `P` 名册中）
+- `P` 玩家席位名册，每个参赛 House 一行（按名字排序），`country` 缺失时为 `-`；恰有一行 `own`。已战败席位保留并标 `defeated`。仅在 `playerRoster` 时输出本行和 `owner` 尾列。名字中的 `%` 和非 ASCII 字节以 `%HH` 转义，身份在本局稳定
+- `L` `mapKnowledge` 下共享的在场盟友对象。血量量化为 5%。未提供的数值为 `-1`，无模式用 `-`。盟友行没有己方动作能力，也不充当敌方或地形的视野证明
+- `M / m` `mapKnowledge` 下的探索底图标记和行。底图使用开局基础地形，字符 `0–9,a–b` 标记已探索且当前不可见的格子，`g–r` 标记当前可见格，`f` 表示无探索数据。实时地形仍由 `t` 行提供
+- `a` 每条动作仅引用本席输出的对象
+- `c` 每个本方对象至多一行；按种类授权参数化请求，不枚举对象／格子组合
+- `w` 可用超武规则 ID 及目标形式，每席最多 128 项。该类型不引用实体
+- `W` 本席已获得超武的倒计时，每种类型一项，最多 128 项。状态为 `idle`、`charging`、`paused`、`ready` 或 `draining`。数值来自模拟器的剩余逻辑帧，暂停时保留剩余量。发射授权仍以当步 `w` 行为准
 
-**地图对象（`mapObjects`）。** `--version` 含 `map-objects` 的主机接受配置键 `mapObjects: true`，启用上表的 `object`、`overlay`、`garrison` 列；Arena 在主机声明该能力时自动写入。在 `terrainDelta` 下，对象标记属于地格行的一部分：砍倒一棵树或拆掉一段墙，该格会以新内容重发 `t` 行。
+**地图对象（`mapObjects`）。** `--version` 含 `map-objects` 的主机接受配置键 `mapObjects: true`，启用对应的 `object`、`overlay`、`garrison` 列；Arena 在主机声明该能力时自动写入。在 `terrainDelta` 下，对象标记属于地格行的一部分：砍倒一棵树或拆掉一段墙，该格会以新内容重发 `t` 行。
 
 己方建筑在施工、出售及被超时空移出期间暂不报告驻军容量。这些状态下引擎不会接受进驻命令。
 
@@ -117,32 +115,32 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 
 对象 `category`：`building` / `infantry` / `vehicle` / `aircraft` / `naval`。生产类别另有 `defense`。无旧桥 `s` 行；无数字 RTTI 或类型下标。.NET 区分 `VR1`/`v 5` 和兼容后端的 `YR1`，只向 bot 传投影后的敌我别名和量化本方血条。
 
-每席每视图最多：1024 本方对象、4096 地格、512 敌方及中立联系人、1024 生产记录、1800 动作（含最多 384 个对象目标动作，其中登乘/维修载具合计最多 64；放置最多 128、格子强攻最多 256）。TSV 最多 500,000 字节，不写半行。联系人优先占用地格预算。活着、在场、当前可见只是必要条件；隐藏、地道、运输、地下、敌方 gap 实际覆盖及冻结雾像皆被排除（即使本方视野让 gap 下格子重新绘制）；完全隐形与活动伪装分别需要本席侦测。对象目标动作，以及采矿和格子强攻，必须有目标格的 `t` 行。
+主机只写完整行。联系人优先占用地格预算。活着、在场、当前可见只是必要条件；隐藏、地道、运输、地下、敌方 gap 实际覆盖及冻结雾像皆被排除（即使本方视野让 gap 下格子重新绘制）；完全隐形与活动伪装分别需要本席侦测。对象目标动作，以及采矿和格子强攻，必须有目标格的 `t` 行。
 
 ## 动作与限制
 
-| 动作 | `subject arg1 arg2 [type category]` | core 映射 |
-| --- | --- | --- |
-| `move` | `actor x y` | `Move` |
-| `attack_move` | `actor x y` | `AttackMove`，传目的格 |
-| `attack` | `actor enemy 0` | `Attack`，仅当前可辨认敌人 |
-| `harvest` | `actor x y` | `MegaMission(Harvest)`，传目的格 |
-| `force_attack` | `actor x y` | `ForceAttackCell`，不允许时空武器 |
-| `force_attack_target` | `actor target 0` | `Attack`，仅近距离、不重复普通敌方攻击；禁止对己方出售中建筑或用时空武器对己方强攻 |
-| `capture` / `infiltrate` / `engineer_repair` | `actor target 0` | `CaptureBuilding`；分别为占领敌方或中立建筑、渗透敌方建筑、维修己方建筑；不含修桥小屋 |
-| `disguise` | `actor enemy 0` | `Attack`；间谍用伪装武器对敌方步兵下令 |
-| `board` | `actor transport 0` | `MegaMission(Enter)`，传己方运输载具为目的对象 |
-| `repair_vehicle` | `actor vehicle 0` | `Attack`；维修 IFV 对己方受损载具 |
-| `unload` | `actor 0 0` | `UnloadPassengers` |
-| `deploy` | `actor 0 0` | `DeployMcv` 或 `ToggleInfantryDeploy` |
-| `repair` / `sell` | `building 0 0` | `ToggleRepair`（只开始维修）/ `SellBuilding` |
-| `produce` | `0 0 0 type category` | `QueueProduction` |
-| `hold` / `resume` | `0 0 0 type category` | `SuspendProduction` / `QueueProduction`，仅类别队列头允许，且只能恢复手动暂停 |
-| `cancel` | `0 0 0 type category` | `CancelProductionByType`（取消一件） |
-| `place` | `0 x y type category` | `PlaceReadyBuilding`，类型必须等于已完成的类别队列头 |
-| 自动出厂 | 无协议行 | `PlaceProducedMobile`（主机每帧尝试交付两席完成的移动单位） |
+各指令的字段、授权行和扩展由[VR1 速查](../protocol/generated/vr1.md)列出。内部名称与引擎调用的对应关系见 [actions.rs](../engines/vera/host/src/actions.rs)。下列说明便于调试引擎效果。
 
-参数化请求的 body：`stop`、`scatter`、`guard`、`primary_factory`、`power_toggle` 使用 `actor 0 0`；`move`、`attack_move`、`guard_cell`、`set_rally` 使用 `actor x y`；`move_target`、`attack_move_target`、`guard_target`、`enter`、`garrison`、`plant_c4`、`recycle`、`set_archive` 使用 `actor target 0`。`superweapon` 使用 `0 x y type`（无目标类型为 `0 0 0 type`）；`sell_wall` 和 `detonate` 是 `a` 候选，分别用 `0 x y`、`0 target 0`。坦克碉堡弹出复用 `unload`，此时执行者为本方建筑。
+- `move` 对应 `Move`
+- `attack_move` 对应 `AttackMove`，传目的格
+- `attack` 对应 `Attack`，仅当前可辨认敌人
+- `harvest` 对应 `MegaMission(Harvest)`，传目的格
+- `force_attack` 对应 `ForceAttackCell`，不允许时空武器
+- `force_attack_target` 对应 `Attack`，仅近距离、不重复普通敌方攻击；禁止对己方出售中建筑或用时空武器对己方强攻
+- `capture` / `infiltrate` / `engineer_repair` 对应 `CaptureBuilding`；分别为占领敌方或中立建筑、渗透敌方建筑、维修己方建筑；不含修桥小屋
+- `disguise` 对应 `Attack`；间谍用伪装武器对敌方步兵下令
+- `board` 对应 `MegaMission(Enter)`，传己方运输载具为目的对象
+- `repair_vehicle` 对应 `Attack`；维修 IFV 对己方受损载具
+- `unload` 对应 `UnloadPassengers`
+- `deploy` 对应 `DeployMcv` 或 `ToggleInfantryDeploy`
+- `repair` / `sell` 对应 `ToggleRepair`（只开始维修）/ `SellBuilding`
+- `produce` 对应 `QueueProduction`
+- `hold` / `resume` 对应 `SuspendProduction` / `QueueProduction`，仅类别队列头允许，且只能恢复手动暂停
+- `cancel` 对应 `CancelProductionByType`（取消一件）
+- `place` 对应 `PlaceReadyBuilding`，类型必须等于已完成的类别队列头
+- 自动出厂 对应 `PlaceProducedMobile`（主机每帧尝试交付两席完成的移动单位）
+
+坦克碉堡弹出复用 `unload`，此时执行者为本方建筑。
 
 每条提交重新检查本方归属、目标、视野和合法性。对象须出现在本步。移动候选仍采样半径 5/3/1，但参数坐标不受该半径或 `t` 行数限制。移动、警戒等地格指令要求当前可见且位于可玩区域。超武的地格目标可位于可玩区域内的迷雾、黑幕或敌方裂缝产生器覆盖下。力场护盾仍要求可见的有效建筑目标，超时空传送仍要求两次点击各自的 3×3 区域在可玩范围内。引擎继续应用各超武自身的目标限制，包括 Ares 规则中的 `SW.FireIntoShroud`。集结请求坐标必须在可玩区域内，实际落点由引擎按地形通行性和移动区域搜索。请求与实际落点均可位于不可见区域。基地车仍有 3×3 边界限制。采矿和格子强攻仍使用附近采样。两席复用只读 core 查询，不更换 PlayerPtr。`allowPowerToggle`、`allowSetArchive`、`allowPaidSuperweapons` 默认关闭。断电和付费要求 Ares，断电还需规则的 `TogglePowerAllowed`。计划模式不提供。
 

@@ -44,14 +44,7 @@ C++ 提交的正式赛道是 `kind: "cpp"`，`path` 指向预构建 staging 目�
 - **即时期限** 为 VERA 的 `intervalFrames × 22 ms`。逾期为 `WAIT`，丢弃晚到回复或故障，忙时不给进程积压观测。CnCNet 不应用 VERA 即时决策期限。
 - **进程**：Windows 在 `BOOT` 前尽力装入 Job，限制 1 个活跃进程，默认每进程 256 MiB 提交内存（`workerMemoryMb` 可配），并在结束时清理；任意原生程序可以在启动握手前执行，Job 不隔离文件/网络。Linux/macOS 不设等效 Job 或 OS 内存/进程配额。Windows 的 `cpp` 席位固定走每席 AppContainer+Job 启动（席位开放验收清单见 [C++ Windows 部署](cpp-windows-deployment.md)）；非 Windows 仅能加 `--allow-unsandboxed-cpp` 做可信本机自测。Arena 为照此设置工作的 .NET 程序传入 `DOTNET_GCHeapHardLimit`（配置内存的一半），不是原生进程内存上限。
 
-| 类别 | 典型原因 |
-| --- | --- |
-| `runtime_error` | 策略运行或初始化错误 |
-| `timeout` | 启动超时，或可执行 bot 报告自己的超时 |
-| `cpu_limit` | CPU 银行／单步额度 |
-| `invalid_action` | 不属于本步的动作、过期 `tick`、重复执行者或超出指令上限 |
-| `protocol_error` | 版本、JSON、长度或回复字段 |
-| `crashed` | 进程未能启动、提前退出或关闭管道 |
+错误类别见[公开定义](../examples/cpp-sdk/arena.toml)的 `messages.categories`。遇到回复错误，先核对 `messages.act.protocol_error` 与 `messages.act.invalid_action`。前者用于检查字段组合、数组和日志格式，后者用于检查本步授权、重复通道与指令数量。进程故障和超时请结合裁判记录排查。
 
 ### 公开规则的增量与恢复
 

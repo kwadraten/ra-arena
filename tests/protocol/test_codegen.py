@@ -1,5 +1,6 @@
 """Check malformed definitions and output drift without writing into the checkout."""
 import json
+import re
 from pathlib import Path
 import shutil
 import subprocess
@@ -15,6 +16,26 @@ SDK = Path("examples/cpp-sdk/ra_arena_bot.hpp")
 
 
 class BaselineTests(unittest.TestCase):
+    def test_sdk_entry_points(self):
+        for name in ("examples/cpp-sdk/README.md", "examples/ladder/minimal-cpp-bot/README.md",
+                     "docs/bot-protocol.md", "docs/vera-protocol.md", "protocol/generated/vr1.md"):
+            source = ROOT / name
+            links = re.findall(r"\[[^\]\n]+\]\(([^)]+)\)", source.read_text(encoding="utf-8"))
+            self.assertTrue(links, name)
+            for link in links:
+                local = link.split("#")[0]
+                if local and "://" not in local:
+                    self.assertTrue((source.parent / local).exists(), (name, link))
+        prompt = (ROOT / "examples/ladder/AGENT_PROMPT.md").read_text(encoding="utf-8")
+        for entry in ("examples/cpp-sdk/arena.toml", "examples/cpp-sdk/README.md",
+                      "examples/ladder/minimal-cpp-bot/"):
+            self.assertIn(entry, prompt)
+            self.assertTrue((ROOT / entry).exists())
+        for name in ("protocol/profiles/cpp.md", "examples/moonbit-sdk/README.md"):
+            guide = (ROOT / name).read_text(encoding="utf-8")
+            for entry in ("arena.toml", "selftest.py"):
+                self.assertIn(entry, guide)
+
     def test_worker_inventory(self):
         abi = json.loads((ROOT / "protocol/generated/wasm-abi.json").read_bytes())
         api = tomllib.loads((ROOT / "examples/moonbit-sdk/arena.toml").read_text(encoding="utf-8"))
@@ -278,7 +299,8 @@ class CodegenTests(unittest.TestCase):
         path.write_text(source.replace('economy = ["p", "credits", "output", "drain"]',
                                        'economy = ["p", "credits", "drain", "output"]')
                         .replace("order = 1800", "order = 1750"))
-        files = {Path("engines/vera/host/src/view.rs"): b"p\\t{credits}\\t{drain}\\t{output}",
+        files = {Path("protocol/generated/vr1.md"): b"credits drain output",
+                 Path("engines/vera/host/src/view.rs"): b"p\\t{credits}\\t{drain}\\t{output}",
                  Path("dotnet/Arena/NativeView.cs"): b'["p", var credits, var drain, var output]',
                  Path("dotnet/Arena/BotProtocol.g.cs"): b"int Order = 1750;"}
         stale = self.generate("--check")
@@ -305,7 +327,7 @@ class CodegenTests(unittest.TestCase):
         decoder = Path("engines/vera/host/src/protocol.gen.rs")
         stale = self.generate("--check")
         self.assertEqual(stale.returncode, 1, stale.stderr)
-        self.assertEqual([Path(line) for line in stale.stdout.decode().splitlines()], [decoder])
+        self.assertEqual([Path(line) for line in stale.stdout.decode().splitlines()], [decoder, Path("protocol/generated/vr1.md")])
         self.assertEqual(self.generate().returncode, 0)
         self.assertIn("INPUT_CAP: u64 = 16385;", (self.root / decoder).read_text())
 

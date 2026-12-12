@@ -57,26 +57,11 @@ cl /std:c++20 /O2 /EHsc main.cpp /Fe:bot.exe
   - `Options{name, version}`：可选写入 ready 握手字段。显式设置 `.binary_view = true` 可使用完整二进制观测，`.binary_grid = true` 仅使用二进制地形位图。两种格式都要求对应版本的 Arena；
   - 返回值即进程退出码：`0` = 正常（含 EOF），`2` = 已回 `{"type":"error",...}`。
 
-## SDK 已处理的协议细节
+## 回调与错误排查
 
-`decide(const Value&, const TerrainGrid&)` 也可作为回调。用 `grid.kind_at(x, y)` 读取本步格子，返回 `-1` 表示没有样本。普通 `view["terrain"]` 数组仍然可用。该接口同样可读 JSON 观测，格网对象只在当前回调内有效。
+`run` 负责握手和决策循环。用 `decide(const Value&, const TerrainGrid&)` 同时读取地形，`grid.kind_at(x, y)` 在没有样本时返回 `-1`。格网只在当前回调内有效。
 
-- **握手**：先读 stdin 的 `BOOT` 行，再写 `{"type":"ready","protocolVersion":2}`；
-- **帧格式**：UTF-8 无 BOM、LF 行结束；Windows 下自动把 stdin/stdout 切二进制模式；
-- **上限**：观测行 ≤ **1 MiB**；回复 ≤ **16 KiB**；JSON 嵌套深度 ≤ **64**；
-- **观测校验**：`tick` 必须是 JSON 非负整数、`maxOrdersPerStep` 必须在 **1–128**；
-  观测 JSON 非法 / 超深 / 超 1 MiB / 不完整尾行 → `protocol_error`；
-- **回调校验（不静默掩盖业务错误）**：以下都回 `runtime_error` 并以 2 退出——
-  `orders` 条数 > `maxOrdersPerStep`；元素为空串；元素是 `"wait"`（`wait` 只能由
-  空向量产生，混进数组属于非法）；序列化后回复 > 16 KiB；回调抛异常；
-- **act 生成**：`tick` 自动回显输入观测；`orders` 为空输出 `actionId:"wait"`，
-  否则**全量**输出 `actionIds:[...]`，不截断；
-- **转义/UTF-8**：解析支持全部 JSON 转义与 `\uXXXX` 代理项对（孤立代理项替换
-  U+FFFD）；序列化转义所有控制字符，0x20 以上 UTF-8 字节原样透传；
-- **EOF 语义（明确）**：**行边界** EOF（无未完成数据）= 正常结束，`run` 返回
-  `0`——BOOT 前与决策循环中一致；EOF 落在行内（不完整尾行）= `protocol_error`；
-- **stdio**：Windows 下 stdin/stdout 在任何读写前置为二进制模式（`_setmode`），
-  与 `read_line` 的 LF/CRLF 处理一致，防止 `\n`→`\r\n` 转换与计数偏差。
+检查 [arena.toml](arena.toml) 的 `messages.limits`、`messages.act` 和 `profile.json_depth` 了解帧边界、回复要求和 SDK 本地解析深度。策略返回空向量表示等待。SDK 会拒绝空字符串、数组里的 `wait` 和超限回复。若回调抛异常，SDK 回报运行错误并退出。
 
 ## 注意事项
 

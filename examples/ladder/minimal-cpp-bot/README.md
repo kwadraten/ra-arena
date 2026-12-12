@@ -2,6 +2,8 @@
 
 可运行的最小 C++20 模板，演示开基地、运营和交战的规则闭环。
 
+先查[公开定义](../../cpp-sdk/arena.toml)里的 `observation`、`actions` 和 `messages`，再按 [SDK 说明](../../cpp-sdk/README.md)实现回调。需要读取本席规则时可参考[规则查询示例](../../cpp-sdk/rules.cpp)。独立选手包可以直接运行 `python selftest.py`。
+
 ## 文件
 
 - `bot.json`：元数据。`language: "cpp"`，`sources` 列出参与编译的 `.cpp` 源
