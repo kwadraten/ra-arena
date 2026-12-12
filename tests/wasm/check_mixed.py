@@ -70,7 +70,7 @@ def run(elo, arena, host, game, cpp, toolchain, mode):
         wrong = work / "wrong.json"
         wrong.write_text(json.dumps(altered), encoding="utf-8")
         mismatch = subprocess.run([*verify, wrong], capture_output=True, timeout=60)
-        assert mismatch.returncode and b"stock room or seats" in mismatch.stderr
+        assert mismatch.returncode and b"expected room or seats" in mismatch.stderr, mismatch.stderr
 
         def reject(tag, args, reason):
             output = work / tag
