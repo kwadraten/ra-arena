@@ -126,6 +126,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 throw new ArgumentException("Experimental objectives require unverified-objective-v1");
             if (!hostVersion.Contains("stock-layer-pin-v1", StringComparison.Ordinal))
                 throw new ArgumentException("Explicit modes require stock-layer-pin-v1 for preflight");
+            if (!hostVersion.Contains("map-pin", StringComparison.Ordinal))
+                throw new ArgumentException("Explicit modes require map-pin for preflight");
             var stock = StockMode.Resolve(selected);
             var layer = await ReadInfoAsync("mode-info", "--stock-mode",
                 stock.OriginalRow.ToString(System.Globalization.CultureInfo.InvariantCulture), ct);
@@ -175,8 +177,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 {
                     ai.Slot, ai.Resolve().Waypoint, ai.Side, ai.Team, ai.Difficulty
                 }).ToArray();
-                manifest["maxCompetitorSeats"] = _mapInfo!.Value.GetProperty("maxSeats").GetInt32() - cfg.FixedCount;
             }
+            manifest["maxCompetitorSeats"] = _mapInfo!.Value.GetProperty("maxSeats").GetInt32() - cfg.FixedCount;
             if (!cfg.Multi && cfg.Waypoints.Except(_mapInfo!.Value.GetProperty("starts").EnumerateArray()
                 .Select(s => s.GetInt32())).Any())
                 throw new ArgumentException("Requested waypoint is not a map start");
@@ -238,6 +240,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             _verifiedMapHash = hash;
             manifest["mapInfo"] = meta;
         }
+        if (cfg.GameMode is not null && _verifiedMapHash is null)
+            throw new InvalidDataException("Explicit modes require map-info sourceSha256");
         manifest["tickMs"] = TickMs;
         manifest["maxOrdersPerStep"] = cfg.MaxOrdersPerStep;
         manifest["hostPace"] = mode == "spectate" || timing == "realtime" ? "realtime" : "unpaced";
@@ -280,6 +284,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             doc["nativeAiSide"] = nativeAiSide;
         if (cfg.GameMode is { } selected)
         {
+            doc["mapSha256"] = _verifiedMapHash ?? throw new InvalidOperationException("Missing map preflight");
             doc["stockMode"] = StockMode.Resolve(selected).OriginalRow;
             doc["stockLayer"] = _stockLayer ?? throw new InvalidOperationException("Missing stock mode preflight");
         }

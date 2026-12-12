@@ -91,7 +91,10 @@ internal sealed record LobbyCatalog(string Sha256, LobbyMode[] Modes, LobbyMap[]
             var tags = (Get(name, "GameModes") ?? "").Split(',', StringSplitOptions.TrimEntries |
                 StringSplitOptions.RemoveEmptyEntries).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
             if (tags.Length > 128) throw new InvalidDataException("Too many lobby mode declarations");
-            maps.Add(new(name, listed.Contains(name), Number(Get(name, "MinPlayers")), Number(Get(name, "MaxPlayers")),
+            string? minimum = Get(name, "MinPlayers");
+            if (minimum is not null && Number(minimum) is null)
+                throw new InvalidDataException($"Invalid catalog MinPlayers in {name}");
+            maps.Add(new(name, listed.Contains(name), Number(minimum), Number(Get(name, "MaxPlayers")),
                 points, tags.Select(tag => modes.GetValueOrDefault(tag) ?? Mode(tag, null)).ToArray(),
                 Get(name, "ForcedOptions"), Get(name, "ForcedSpawnIniOptions"), Slots(digest, name)));
         }

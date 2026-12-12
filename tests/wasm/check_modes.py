@@ -13,6 +13,7 @@ FRAMES = 2400
 def check_layer(host, game, work, engine, replay, manifest, mode, negative):
     layer = manifest["stockLayer"]
     cfg = json.loads(engine.read_bytes())
+    assert cfg["mapSha256"] == manifest["mapInfo"]["sourceSha256"] == manifest["mapSha256"]
     assert layer == cfg["stockLayer"] == {key: mode[key] for key in layer}
     assert cfg["stockMode"] == layer["originalRow"] == manifest["selectedMode"]["originalRow"]
     if not negative:
@@ -24,23 +25,26 @@ def check_layer(host, game, work, engine, replay, manifest, mode, negative):
         assert bad.returncode and not bad.stdout, (row, bad.stdout)
     changed = work / "layer.json"
     rejected = work / "rejected.json"
-    for patch in (dict(overrideSha256="0"*64), dict(includeSha256=["1"*64]),
-                  dict(overrideFile="MPDuelMD.ini"), dict(originalRow=6)):
-        changed.write_text(json.dumps(cfg | dict(stockLayer=layer | patch)), encoding="utf-8")
+    edits = [dict(stockLayer=layer | patch) for patch in (
+        dict(overrideSha256="0"*64), dict(includeSha256=["1"*64]),
+        dict(overrideFile="MPDuelMD.ini"), dict(originalRow=6))]
+    for patch in [*edits, dict(mapSha256="0"*64)]:
+        changed.write_text(json.dumps(cfg | patch), encoding="utf-8")
+        error = b"mapsha256" if "mapSha256" in patch else b"layer"
         for command in (["run", "--controller", "idle", "--replay-out", rejected],
                         ["verify", "--replay", replay]):
             bad = subprocess.run([host, *command, "--config", changed, "--ra2-dir", game],
                                  cwd=work, capture_output=True, timeout=60)
-            assert bad.returncode and b"layer" in bad.stderr.lower(), (patch, bad.stderr)
+            assert bad.returncode and error in bad.stderr.lower(), (patch, bad.stderr)
             assert b"MATCH " not in bad.stdout and b"verified stock " not in bad.stdout
             assert not rejected.exists()
     # Legacy engine configs had no digest pin. Keep the mode/seat checks active.
-    del cfg["stockLayer"]
+    del cfg["stockLayer"], cfg["mapSha256"]
     changed.write_text(json.dumps(cfg), encoding="utf-8")
     old = subprocess.check_output([host, "verify", "--replay", replay, "--config", changed,
                                    "--ra2-dir", game], cwd=work, timeout=120)
     assert b"verified stock " in old
-    print("Mode selection, layer pins and legacy verification passed", flush=True)
+    print("Mode selection, map and layer pins and legacy verification passed", flush=True)
 
 
 def check_output(output, mode, expected, digest, start, snapshots):

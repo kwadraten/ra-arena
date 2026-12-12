@@ -12,6 +12,9 @@ PREFIX = "Maps\\Yuri's Revenge\\"
 
 
 def run(arena, game, host, ini, cpp=None):
+    # Older judges use a 512-byte line reader even for default Battle.
+    version = subprocess.check_output([host, "--version"], timeout=10)
+    assert len(version) <= 512 and b"map-pin;" in version, version
     data = json.loads(subprocess.check_output([arena, "catalog", "--ini", ini], timeout=30))
     maps = {row["entry"]: row for row in data["maps"]}
     assert len(maps) == 581 and sum(row["listed"] for row in maps.values()) == 580
@@ -43,6 +46,9 @@ def run(arena, game, host, ini, cpp=None):
             result = json.loads((output / "results.jsonl").read_bytes())
             assert not result["ranked"] and result["status"] == ("invalid" if unknown else "timeout") and not result["faults"]
             manifest = json.loads((output / "manifest.json").read_bytes())
+            fixed = len(room.get("fixedAi", []))
+            assert manifest["maxCompetitorSeats"] == manifest["mapInfo"]["maxSeats"] - fixed
+            assert manifest["mapSha256"] == room["lobby"]["mapSha256"]
             assert not manifest["lobbyRulesApplied"]
             assert manifest["unverifiedObjective"] == unknown
             if not unknown:
@@ -52,6 +58,7 @@ def run(arena, game, host, ini, cpp=None):
                 assert loaded == rows[room["lobby"]["tag"]][1]
             trace = (output / result["traceFiles"][0]).read_bytes().splitlines()
             opening = json.loads(trace[1])["observation"]["matchInfo"]
+            assert opening["competitorSeats"] == len(room["lineup"])
             assert opening["mode"]["originalRow"] == loaded
             if unknown:
                 assert opening["objectiveState"] == "unknown" and opening["objectives"][0]["kind"] == "custom"
@@ -102,6 +109,8 @@ def run(arena, game, host, ini, cpp=None):
                         bots={name: dict(kind="wasm", path="idle.wasm") for name in ("First", "Second")},
                         lineup=[dict(bot="First", side=0, waypoint=0), dict(bot="Second", side=1, waypoint=1)])
             play(mode, room)
+            if stem == "xmp10s4":
+                four = room, actual
         play("wrong-tag", room | dict(gameMode="yr:battle"), "spawn row")
         for label, changes, error in [
             ("version", dict(sha256="0"*64), "Catalog version"),
@@ -124,6 +133,19 @@ def run(arena, game, host, ini, cpp=None):
             bots = room["bots"] | dict(Second=dict(kind="cpp", path=str(cpp)))
             play("elimination", room | dict(lobby=custom, bots=bots, maxFrames=512,
                                              shortGame=True, mcvRedeploy=False), unknown=True)
+        room, actual = four
+        source = source.split("MaxPlayers=")[0] + "MaxPlayers=4\n"
+        source += "".join(f"Waypoint{c['waypoint']}={c['y']*1000+c['x']}\n" for c in actual["startCells"])
+        for minimum in ("bad", "3"):
+            local.write_bytes((source + f"MinPlayers={minimum}\n").encode())
+            custom = custom | dict(mapSha256=actual["sourceSha256"],
+                                   sha256=hashlib.sha256(local.read_bytes()).hexdigest())
+            trial = room | dict(gameMode="yr:megawealth", lobby=custom)
+            play("minimum-" + minimum, trial, "MinPlayers")
+        reserved = trial | dict(fixedAi=[dict(slot=4, side=4, difficulty="easy")])
+        play("minimum-with-ai", reserved, unknown=True)
+        play("slot-conflict", trial | dict(fixedAi=[dict(slot=2, side=4)]), "waypoints must be distinct")
+        play("overflow", reserved | dict(players=4), "at most 3")
         print("Checked catalog pins, engine start cells, unsupported rules and reservations")
 
 

@@ -51,6 +51,8 @@ pub struct MatchConfig {
     #[serde(default)]
     pub unverified_objective: bool,
     pub map: String,
+    /// Source bytes from map-info. Optional for pre-pin engine configurations.
+    pub map_sha256: Option<String>,
     pub seed: u32,
     pub seats: Vec<SeatConfig>,
     pub native_ai_side: Option<usize>,

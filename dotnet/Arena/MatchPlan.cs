@@ -225,6 +225,14 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         if (players is < 2 or > MaxSeats) throw new ArgumentException($"players must be 2..{MaxSeats} (map allows {capacity})");
         if (players > capacity)
             throw new ArgumentException($"This map allows at most {capacity} seats; requested {players}");
+        if (cfg.LobbyMap is { } declaration)
+        {
+            int total = players + cfg.FixedCount;
+            if (declaration.MinPlayers is { } minimum && total < minimum)
+                throw new ArgumentException($"Catalog MinPlayers requires {minimum} occupied slots including fixed AI");
+            if (declaration.CompetitorSeats is { } available && players > available)
+                throw new ArgumentException($"Catalog allows at most {available} competitor seats");
+        }
         if (lineup.Count > players) throw new ArgumentException($"lineup lists {lineup.Count} seats but players is {players}");
         if (lineup.Count < players)
         {

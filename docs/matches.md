@@ -70,7 +70,7 @@ RA Arena 在 VERA 无头完整对局中支持下列 `gameMode` 值。
 
 自由混战不接受分队。团队模式要求每席有队伍，至少两个不同队伍。所有显式模式会在加载后核对实际的双向联盟。
 
-显式指定 `gameMode` 时，先重新构建支持 `stock-layer-pin-v1` 的 host。可用 `ra-arena-vera mode-info --stock-mode 5 --ra2-dir GAME_DIR` 检查巨富模式。裁判按引擎原始行号查询覆盖文件名、文件 SHA-256 和按加载顺序排列的包含文件摘要，将 `stockLayer` 写入 manifest 和每轮引擎配置。启动和带配置的回放验证都会重新核对，缺失、空规则层或摘要不符会导致失败。旧引擎配置缺少该字段时仍可读取，未选模式时使用 Battle。
+显式指定 `gameMode` 时，先重新构建支持 `stock-layer-pin-v1` 和 `map-pin` 的 host。可用 `ra-arena-vera mode-info --stock-mode 5 --ra2-dir GAME_DIR` 检查巨富模式。裁判按引擎原始行号查询覆盖文件名、文件 SHA-256 和按加载顺序排列的包含文件摘要，将 `stockLayer` 写入 manifest 和每轮引擎配置。启动和带配置的回放验证都会重新核对，缺失、空规则层或摘要不符会导致失败。旧引擎配置缺少该字段时仍可读取，未选模式时使用 Battle。
 
 使用 `ra-arena-vera map-catalog --ra2-dir GAME_DIR` 查询本机 PKT 目录。用 `map-info --name NAME_OR_FILE --ra2-dir GAME_DIR` 查看地图原始声明、起点、容量和零售 MIX 对应的目录候选。同名独立文件不继承零售目录。目录行号和标签仅供查找，不会自动选择引擎模式。
 
@@ -183,7 +183,11 @@ VERA 以 45 帧/游戏秒换算。`maxGameMinutes` 取 1–60，完整模式默�
 }
 ```
 
-开局前核对上架状态、标签、已知启动行、实图容量、全部起点坐标和经审核的固定 AI 位置。目录附带的地图代码和强制选项不执行，默认拒绝未支持的规则。显式设置 `allowUnsupported` 仅允许按配置指定的原版模式试跑，清单保留声明并标记 `lobbyRulesApplied=false`。外部目录禁入混排计分。无法确认目标且未绑定已核验防守规则时，选手只收到 unknown 和 custom，结果为 invalid，无胜方。Land Rush 的启动值虽为 6，仍需外部规则，按未核验任务处理。
+开局前核对上架状态、标签、已知启动行、实图容量、全部起点坐标和经审核的固定 AI 位置。目录的 `MinPlayers` 按占用的总席数核对，包含固定 AI。清单的 `maxCompetitorSeats` 从实图容量扣除固定 AI，首帧的 `competitorSeats` 记录实际参赛人数。
+
+显式模式的每轮引擎配置用 `mapSha256` 固定地图源文件。host 在首帧前和带配置回放验证时核对启动记录里的地图摘要。回放迁移到其他目录后仍可验证。
+
+目录附带的地图代码和强制选项不执行，默认拒绝未支持的规则。显式设置 `allowUnsupported` 仅允许按配置指定的原版模式试跑，清单保留声明并标记 `lobbyRulesApplied=false`。外部目录禁入混排计分。无法确认目标且未绑定已核验防守规则时，选手只收到 unknown 和 custom，结果为 invalid，无胜方。Land Rush 的启动值虽为 6，仍需外部规则，按未核验任务处理。
 
 这类试跑要求主机声明 `unverified-objective-v1`。裁判将 `unverifiedObjective=true` 写入引擎配置，回放记录 `arena_unverified_objective=true`。即使一方提前出局，也不追加普通淘汰比分尾帧。模拟运行到引擎自行终止或帧数上限。用原配置复算时，`verified trial` 只确认试跑无效、无胜者及对应摘要。删除单方标记会导致复算失败。历史上没有记录该标记的外部任务回放不能单独证明目标已核验。
 

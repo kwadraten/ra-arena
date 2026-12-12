@@ -12,6 +12,13 @@ use vera20k_core::sim::replay::{
 
 use crate::{config::MatchConfig, launch::Match};
 
+fn check_map(cfg: &MatchConfig, startup: &ReplayStartup) -> Result<()> {
+    if let Some(expected) = &cfg.map_sha256 {
+        ensure!(expected == startup.map_sha256(), "mapSha256 differs from captured map source");
+    }
+    Ok(())
+}
+
 pub fn start(game: &mut Match, cfg: &MatchConfig) -> Result<ReplayLog> {
     let scene = &mut game.scene;
     let sim = &mut scene.runtime.simulation;
@@ -38,6 +45,7 @@ pub fn start(game: &mut Match, cfg: &MatchConfig) -> Result<ReplayLog> {
         cfg.tick_ms,
         Default::default(),
     )?));
+    check_map(cfg, log.startup.as_deref().expect("captured Arena startup"))?;
     Ok(log)
 }
 
@@ -293,6 +301,7 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
         let expected: MatchConfig =
             serde_json::from_reader(std::io::BufReader::new(File::open(config)?))?;
         expected.validate()?;
+        check_map(&expected, startup)?;
         crate::launch::checked_layer(retail, &expected)?;
         ensure!(expected.unverified_objective == meta.arena_unverified_objective,
             "replay does not match expected objective verification status");
