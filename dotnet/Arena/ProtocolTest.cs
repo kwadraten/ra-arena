@@ -169,6 +169,20 @@ internal static class ProtocolTest
 
     public static async Task RunAsync(Action<bool, string> require)
     {
+        var cpp = new BotSpec("cpp", "stage");
+        var wasm = new BotSpec("wasm", "bot.wasm");
+        require(BotLaunch.Resolve(cpp, true, false) == new BotLaunch("cpp-appcontainer", true, true, true, false)
+            && BotLaunch.Resolve(wasm, true, false) == new BotLaunch("wasmtime-appcontainer", true, true, false, true)
+            && BotLaunch.Resolve(new("exe", "test"), true, false) == new BotLaunch("external", false, false, false, false)
+            && BotLaunch.Resolve(cpp with { AllowUnsandboxedCpp = true }, false, true) ==
+                new BotLaunch("cpp-unsandboxed", false, true, true, false), "worker launch capabilities");
+        foreach (var bot in new[] { cpp, wasm, wasm with { AllowUnsandboxedCpp = true } })
+        {
+            try { BotLaunch.Resolve(bot, false, true); }
+            catch (InvalidOperationException) { continue; }
+            throw new InvalidOperationException($"Unexpected Linux fallback for {bot.Kind}");
+        }
+
         await CheckRuleParts(require);
         var external = LobbyCatalog.Parse("""
             [GameModes]

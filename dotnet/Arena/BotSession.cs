@@ -49,7 +49,7 @@ internal sealed class BotSession : IDisposable
     private readonly Stream _errorStream;
     private readonly BotPipe _output;
     private TimeSpan? _lastProcessCpu;
-    private readonly BotSpec _spec;
+    private readonly BotLaunch _launch;
     private readonly IDisposable? _limit;
     private Task<string[]>? _pending;
     private CpuBudget? _budget;
@@ -65,16 +65,16 @@ internal sealed class BotSession : IDisposable
     public int ProtocolVersion => BotProtocol.Version;
     internal long ObservationWireBytes { get; private set; }
     internal double StartupMs { get; private set; }
-    internal string WorkerKind { get; private set; } = "external";
+    internal string WorkerKind => _launch.WorkerKind;
     internal int PlatformStalls { get; private set; }
     internal bool HardPlatformStall { get; private set; }
 
-    private BotSession(Process worker, IDisposable? limit, BotSpec spec,
+    private BotSession(Process worker, IDisposable? limit, BotLaunch launch,
         Stream input, Stream output, Stream error)
     {
         _worker = worker;
         _limit = limit;
-        _spec = spec;
+        _launch = launch;
         _input = input;
         _outputStream = output;
         _errorStream = error;
@@ -88,8 +88,7 @@ internal sealed class BotSession : IDisposable
         var spec = bot.Spec;
         var startup = Stopwatch.StartNew();
         string path = bot.Executable;
-        if (spec.UsesSandbox && !OperatingSystem.IsWindows() && (spec.Wasm || !OperatingSystem.IsLinux() || !spec.AllowUnsandboxedCpp))
-            throw new InvalidOperationException("This platform has no compatible sandbox");
+        var launch = BotLaunch.Resolve(spec, OperatingSystem.IsWindows(), OperatingSystem.IsLinux());
         var info = new ProcessStartInfo(path)
         {
             UseShellExecute = false,
@@ -110,35 +109,34 @@ internal sealed class BotSession : IDisposable
         BotSession? session = null;
         try
         {
-            if (spec.UsesSandbox && OperatingSystem.IsWindows())
+            if (launch.AppContainer)
             {
+                if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("AppContainer requires Windows");
                 var sandbox = WindowsCppSandbox.Start(path, memoryMb, bot.ExecutableHash, bot.Wasm,
                     cpuMetered: timing is { NoCpuLimit: false });
                 limit = sandbox;
                 process = sandbox.Process;
-                session = new(process, limit, spec, sandbox.Input, sandbox.Output, sandbox.Error)
-                    { WorkerKind = spec.Wasm ? "wasmtime-appcontainer" : "cpp-appcontainer" };
+                session = new(process, limit, launch, sandbox.Input, sandbox.Output, sandbox.Error);
             }
             else
             {
                 process = Process.Start(info) ?? throw new InvalidOperationException("Worker did not start");
                 if (OperatingSystem.IsWindows())
                     limit = WindowsRuntime.LimitWorker(process, (long)memoryMb * 1024 * 1024);
-                session = new(process, limit, spec, process.StandardInput.BaseStream,
-                    process.StandardOutput.BaseStream, process.StandardError.BaseStream)
-                    { WorkerKind = spec.Cpp ? "cpp-unsandboxed" : "external" };
+                session = new(process, limit, launch, process.StandardInput.BaseStream,
+                    process.StandardOutput.BaseStream, process.StandardError.BaseStream);
             }
             // Drain bytes, not lines: never buffer arbitrary bot diagnostics or persist them.
             _ = DiscardStderrAsync(session._errorStream);
             var msg = await session.ExchangeAsync(BotProtocol.Utf8.GetBytes(BotProtocol.Boot),
                 PreparedBot.StartupLimit - bot.LoadTime - startup.Elapsed, ct, maxReplyBytes: BotProtocol.ReadyBytes);
-            if (!msg.ValidReady(spec.CanNegotiateBinary))
+            if (!msg.ValidReady(launch.CanNegotiateBinary))
                 throw BotFault.Create("protocol_error");
             if (Environment.GetEnvironmentVariable("RA_ARENA_NO_BINARY_GRID") != "1")
                 session._observationFormat = msg.ObservationFormat;
             (session.WantsMatchInfo, session._chunkObservations) = BotProtocol.NegotiateMatch(msg.Capability);
             session.StartupMs = startup.Elapsed.TotalMilliseconds;
-            if (spec.ChargeBetweenRequests)
+            if (launch.ChargeBetweenRequests)
                 session._lastProcessCpu = session.CpuTime();
             else
             {
@@ -155,7 +153,7 @@ internal sealed class BotSession : IDisposable
             {
                 limit?.Dispose();
                 if (process is not null) { Stop(process); process.Dispose(); }
-                if (spec.UsesSandbox && OperatingSystem.IsWindows() && e is not OperationCanceledException)
+                if (launch.AppContainer && e is not OperationCanceledException)
                     throw new InvalidOperationException($"AppContainer launch failed: {e.Message}", e);
             }
             if (e is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
@@ -322,7 +320,7 @@ internal sealed class BotSession : IDisposable
         ulong? cycles = trace is null ? null : TryCpuCycles();
         try
         {
-            if (_budget is not null) before = _spec.ChargeBetweenRequests ? _lastProcessCpu ?? CpuTime() : CpuTime();
+            if (_budget is not null) before = _launch.ChargeBetweenRequests ? _lastProcessCpu ?? CpuTime() : CpuTime();
             else if (trace is not null) before = TryCpuTime();
             return await MeasuredDecisionAsync(decide, timing.HardWallMs, softWallMs, ct, before, trace, clock, realtime);
         }
@@ -391,7 +389,7 @@ internal sealed class BotSession : IDisposable
                 _budget = active.Charge(used ?? throw BotFault.Create("crashed"));
                 // Native code can keep working between requests. Charge that time at
                 // the next decision instead of taking a fresh baseline after it ran.
-                if (_spec.ChargeBetweenRequests) _lastProcessCpu = start!.Value + used.Value;
+                if (_launch.ChargeBetweenRequests) _lastProcessCpu = start!.Value + used.Value;
             }
             return actions;
         }
@@ -458,7 +456,7 @@ internal sealed class BotSession : IDisposable
                 if (!reply.ValidError())
                     throw BotFault.Create("protocol_error");
                 string category = reply.Category ?? BotProtocol.DefaultError;
-                throw BotFault.Reported(category, reply.Message, _spec.Wasm);
+                throw BotFault.Reported(category, reply.Message, _launch.WorkerErrors);
             }
             return reply;
         }
@@ -521,7 +519,7 @@ internal sealed class BotSession : IDisposable
         if (_pending is { } pending)
             _ = pending.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted |
                 TaskContinuationOptions.ExecuteSynchronously);
-        if (_spec.UsesSandbox && OperatingSystem.IsWindows())
+        if (_launch.AppContainer)
         {
             _limit!.Dispose(); // the AppContainer launcher owns both the process and all three pipes
             return;

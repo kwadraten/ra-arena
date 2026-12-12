@@ -5,6 +5,22 @@ using System.Text.Json.Serialization;
 
 namespace RaArena;
 
+internal readonly record struct BotLaunch(string WorkerKind, bool AppContainer,
+    bool ChargeBetweenRequests, bool CanNegotiateBinary, bool WorkerErrors)
+{
+    public static BotLaunch Resolve(BotSpec spec, bool windows, bool linux) => spec.Kind switch
+    {
+        "exe" => new("external", AppContainer: false, ChargeBetweenRequests: false,
+            CanNegotiateBinary: false, WorkerErrors: false),
+        "cpp" when windows || (linux && spec.AllowUnsandboxedCpp) =>
+            new(windows ? "cpp-appcontainer" : "cpp-unsandboxed", AppContainer: windows,
+                ChargeBetweenRequests: true, CanNegotiateBinary: true, WorkerErrors: false),
+        "wasm" when windows => new("wasmtime-appcontainer", AppContainer: true,
+            ChargeBetweenRequests: true, CanNegotiateBinary: false, WorkerErrors: true),
+        _ => throw new InvalidOperationException("This platform has no compatible sandbox"),
+    };
+}
+
 internal sealed record BotSpec(string Kind, string Path, string[]? Args = null,
     bool Hidden = false, string? Version = null, string? Sha256 = null)
 {
@@ -14,8 +30,6 @@ internal sealed record BotSpec(string Kind, string Path, string[]? Args = null,
     public bool Cpp => Kind == "cpp";
     [JsonIgnore] public bool Wasm => Kind == "wasm";
     [JsonIgnore] public bool UsesSandbox => Cpp || Wasm;
-    [JsonIgnore] public bool ChargeBetweenRequests => Cpp || Wasm;
-    [JsonIgnore] public bool CanNegotiateBinary => Cpp;
     [JsonIgnore] public bool AllowUnsandboxedCpp { get; init; }
 
     public static BotSpec Parse(JsonElement value)
