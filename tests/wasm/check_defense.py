@@ -30,6 +30,25 @@ def run(arena, host, game, cpp, module):
             assert proc.returncode == (0 if expected == "finished" else 2)
             result = json.loads((output / "results.jsonl").read_bytes())
             assert not result["ranked"] and result["status"] == expected, result
+            table = output / "qualification-table.json"
+            assert table.exists() == (expected == "finished")
+            if table.exists():
+                data = json.loads(table.read_bytes())
+                meta = json.loads((output / "manifest.json").read_bytes())
+                task = meta["settings"]["defense"]
+                assert data["format"] == "defense" and data["policyVersion"] == task["version"]
+                assert data["gameMode"] == room["gameMode"] and data["rulesHash"] == task["rulesHash"]
+                assert data["forcedOptionsSha256"] == meta["forcedOptionsSha256"]
+                teams = {seat["team"] for seat in room["lineup"]}
+                assert len(data["rows"]) == len(teams)
+                for row in data["rows"]:
+                    team = row["team"]
+                    assert row["bots"] == sorted(s["bot"] for s in room["lineup"] if s["team"] == team)
+                    assert row["role"] == ("defender" if team == task["team"] else "attacker")
+                    assert row["rounds"] == [1] and row["timeouts"] == 0
+                    winner = result["decision"]["winningTeam"]
+                    assert row["wins"] == (winner == team) and row["draws"] == (winner is None)
+                    assert row["wins"] + row["draws"] + row["losses"] == 1
             return output, result
 
         baseline, _ = play("baseline", "timeout")

@@ -25,6 +25,8 @@ def run(arena, game, host, ini, cpp=None, land_rush=None):
         assert info["fixedWaypoints"] == [count] and info["modes"][0]["spawnRow"] is None
     rows = {mode["tag"]: (mode["listIndex"], mode["spawnRow"]) for mode in data["modes"]}
     assert rows["Naval War"] == (6, 8) and rows["Megawealth"] == (8, 5) and rows["Oil In Centre"] == (16, 1)
+    oil = next(mode for mode in data["modes"] if mode["tag"] == "Oil In Centre")
+    assert oil["unverifiedObjective"] and oil["forcedOptions"] and oil["mapCodeIni"] == "Standard.ini"
     land = next(mode for mode in data["modes"] if mode["tag"] == "Land Rush")
     assert land["spawnRow"] == 6 and land["unverifiedObjective"]
     with tempfile.TemporaryDirectory(dir=ROOT / "runtime") as tmp:
@@ -172,6 +174,15 @@ def run(arena, game, host, ini, cpp=None, land_rush=None):
         custom = lobby | dict(path=local.name, sha256=hashlib.sha256(local.read_bytes()).hexdigest(),
                               entry="Maps\\test", tag="CustomMission")
         play("unknown", room | dict(lobby=custom), unknown=True)
+        # Exercise the same start geometry under an unverified economic label.
+        # It cannot turn the stock victory check into a resource objective.
+        economic = source.replace("CustomMission", "Oil In Centre").replace("GameMode=5", "GameMode=1")
+        economic = economic.replace("[Oil In Centre]", "[Oil In Centre]\nMapCodeIniName=Standard.ini")
+        oil_file = work / "economic.ini"
+        oil_file.write_bytes(economic.encode())
+        oil_room = custom | dict(path=oil_file.name, tag="Oil In Centre",
+                                 sha256=hashlib.sha256(oil_file.read_bytes()).hexdigest())
+        play("oil", room | dict(lobby=oil_room, gameMode="yr:battle"), unknown=True)
         if cpp:
             bots = room["bots"] | dict(Second=dict(kind="cpp", path=str(cpp)))
             play("elimination", room | dict(lobby=custom, bots=bots, maxFrames=512,

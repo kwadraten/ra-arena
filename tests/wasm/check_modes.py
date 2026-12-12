@@ -129,26 +129,27 @@ def check_variants(work, arena, host, game, cpp, local):
             scenarioSeed=498121141, maxFrames=64, intervalFrames=16, botMs=600, repeats=2,
             bots=dict(Moon=dict(kind="wasm", path=local.name), Cpp=dict(kind="cpp", path=str(cpp))),
             players=count, fill="Cpp", lineup=[dict(bot="Moon", side=0), dict(bot="Cpp", side=3)],
-            fixedAi=[dict(slot=3, side=4, team=1, difficulty="easy")])), encoding="utf-8")
+            fixedAi=[dict(slot=count + 1, side=4, team=1, difficulty="easy")])), encoding="utf-8")
         result = subprocess.run([arena, "run", "--config", config, "--out", output, "--game", game,
                                  "--vera-host", host, "--bot-wall-ms", "4000", "--trace", "own",
                                  "--trace-bot", "Moon"], timeout=120, cwd=ROOT)
         assert result.returncode == 2
         manifest = json.loads((output / "manifest.json").read_bytes())
         hashes.add(manifest["mapSha256"])
-        assert manifest["fixedAi"][0]["waypoint"] == 2
+        assert manifest["fixedAi"][0]["waypoint"] == count
         assert {s["bot"] for s in json.loads((output / "standings.json").read_bytes())} == {"Moon", "Cpp"}
         rounds = list(map(json.loads, (output / "results.jsonl").read_bytes().splitlines()))
         assert len(rounds) == 2 and rounds[0]["waypoints"]["p1"] != rounds[1]["waypoints"]["p1"]
         for row in rounds:
             assert row["status"] == "timeout" and row["ranked"] is False
-            assert row["waypoints"][f"p{count + 1}"] == 2
+            assert row["waypoints"][f"p{count + 1}"] == count
             assert row["nativeAiProof"]["nonPassiveHouses"] == count + 1
             assert row["nativeAiProof"]["difficulty"] == "easy"
             with (output / row["traceFiles"][0]).open(encoding="utf-8") as stream:
                 next(stream)
                 opening = json.loads(next(stream))["observation"]["matchInfo"]
             assert opening["competitorSeats"] == count
+            assert not any(x in json.dumps(opening).lower() for x in ("yikuaidi", manifest["mapSha256"], "plot"))
             assert opening["currentOptions"]["mcvRedeploy"] is redeploy
             yield output / f"replays/round-{row['id']}.json", row["stateHash"], 64
     assert len(hashes) == 2

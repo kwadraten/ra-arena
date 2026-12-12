@@ -32,6 +32,7 @@ internal static class MixedSeason
             if (Policy.Hash(snapshot) != p.Id) throw new InvalidDataException("Mixed policy changed during startup");
             var state = new EloState();
             var results = new List<object>();
+            var table = new QualificationTable();
             for (int i = 0; i < p.Entrants.Length; i++)
             for (int j = i + 1; j < p.Entrants.Length; j++)
             {
@@ -53,6 +54,10 @@ internal static class MixedSeason
                     if (winner is not null) winners.Add(winner);
                     var rating = p.Ranked ? EloCalculator.ApplyMatch(state, bots, winners, frames,
                         new HashSet<int>(), status, true, 1500, 32) : null;
+                    if (!p.Ranked)
+                        for (int seat = 0; seat < bots.Length; seat++)
+                            table.Add(results.Count + 1, [bots[seat]], $"p{seat + 1}", null,
+                                winner is null ? null : winner == bots[seat], status == "timeout");
                     results.Add(new { bots, seed, winner, status, frames, rating,
                         stateHash = row.GetProperty("stateHash").GetString(),
                         replaySha256 = Policy.Hash(Path.Combine(folder, "run", "replays", "round-1.json")) });
@@ -61,7 +66,14 @@ internal static class MixedSeason
             var report = new { policySha256 = p.Id, p.GameMode, p.MapSha256, p.RulesHash, p.Ranked,
                 p.QualificationSha256, results, standings = state.Bots.Values.OrderByDescending(x => x.Elo) };
             Publish(output, "season.json", report);
-            if (!p.Ranked) Publish(output, "qualification.json", p.Proof(output));
+            if (!p.Ranked)
+            {
+                var proof = p.Proof(output);
+                VerifyArchive(p, output);
+                Publish(output, "qualification-table.json", table.Report(p.GameMode, p.MapSha256, p.RulesHash,
+                    p.ForcedOptionsSha256, p.Version, p.Id, "paired"));
+                Publish(output, "qualification.json", proof);
+            }
             Console.WriteLine($"Verified {results.Count} mixed rounds. Ranked={p.Ranked}");
             return 0;
         }
@@ -84,7 +96,13 @@ internal static class MixedSeason
             string replay = Path.Combine(run, "replays", "round-1.json");
             var result = JsonSerializer.Deserialize<JsonElement>(File.ReadLines(Path.Combine(run, "results.jsonl")).Single());
             var manifest = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(Path.Combine(run, "manifest.json")));
-            if (manifest.GetProperty("mixedPolicySha256").GetString() != p.Id ||
+            var bots = result.GetProperty("bots");
+            var seats = row.GetProperty("bots");
+            string? winner = result.GetProperty("winner").GetString();
+            if (bots.GetProperty("p1").GetString() != seats[0].GetString() ||
+                bots.GetProperty("p2").GetString() != seats[1].GetString() ||
+                (winner is null ? null : bots.GetProperty(winner).GetString()) != row.GetProperty("winner").GetString() ||
+                manifest.GetProperty("mixedPolicySha256").GetString() != p.Id ||
                 result.GetProperty("ranked").GetBoolean() ||
                 result.GetProperty("status").GetString() != row.GetProperty("status").GetString() ||
                 result.GetProperty("stateHash").GetString() != row.GetProperty("stateHash").GetString() ||

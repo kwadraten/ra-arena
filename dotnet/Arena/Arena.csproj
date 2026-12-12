@@ -11,6 +11,7 @@
   </PropertyGroup>
   <ItemGroup>
     <EmbeddedResource Include="../../tests/protocol/maps/catalog.json;../../tests/protocol/scenarios.json;../../tests/protocol/candidates.json;../../tests/protocol/view4.json;../../tests/protocol/*.hex" LogicalName="%(Filename)%(Extension)" />
+    <Compile Include="../Shared/QualificationTable.cs" Link="QualificationTable.cs" />
     <Compile Include="../Shared/MixedPolicy.cs" Link="MixedPolicy.cs" />
     <Compile Include="../Shared/WinX64BotImage.cs" Link="WinX64BotImage.cs" />
   </ItemGroup>

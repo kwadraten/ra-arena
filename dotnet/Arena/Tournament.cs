@@ -259,6 +259,8 @@ internal static class Tournament
         if (plan.Settings.Skirmish)
             scores.TryAdd(Round.NativeBotForDifficulty(plan.Settings.NativeAiDifficulty),
                 new Score { Bot = Round.NativeBotForDifficulty(plan.Settings.NativeAiDifficulty) });
+        var defense = plan.Settings.Defense;
+        var table = defense is not null && backend is VeraBackend && !ranked ? new Mixed.QualificationTable() : null;
         using var report = new StreamWriter(new FileStream(Path.Combine(output, "results.jsonl"),
             FileMode.CreateNew, FileAccess.Write, FileShare.Read), new UTF8Encoding(false)) { AutoFlush = true };
         Console.WriteLine($"Match output: {output}");
@@ -277,6 +279,17 @@ internal static class Tournament
                 throw new InvalidDataException($"Mixed round quarantined: {outcome.Status} {outcome.Reason}");
             for (int seat = 0; seat < round.CompetitorSeats(plan.Settings); seat++)
                 scores[round.Bots[seat]].Add(outcome, seat);
+            if (table is not null)
+            {
+                if (outcome.Status != "finished" || outcome.Decision is not { } decision ||
+                    observed.TimingFault is not null || observed.StateHash is null || outcome.Faults is not null)
+                    table = null; // Never publish a partial set.
+                else
+                    foreach (var group in Enumerable.Range(0, round.CompetitorSeats(plan.Settings)).GroupBy(round.Team))
+                        table.Add(round.Id, group.Select(i => round.Bots[i]),
+                            group.Key == defense!.Team ? "defender" : "attacker", group.Key,
+                            decision.WinningTeam is null ? null : decision.WinningTeam == group.Key);
+            }
             string winner = outcome.WinningSeats.Length == 0 ? "-" :
                 string.Join("+", outcome.WinningSeats.Select(seat => round.Bots[SeatIndex(seat)]).Distinct());
             string faults = outcome.Faults is null ? "" : " (" + string.Join(", ", outcome.Faults.Select(p => $"{p.Key}: {p.Value}")) + ")";
@@ -312,6 +325,14 @@ internal static class Tournament
             s.Bot, s.Points, s.Wins, s.Draws, s.Losses, s.Forfeits, s.Invalid, s.Timeout, s.Matches,
             ranked, timingMode,
         }));
+        if (table is not null && defense is not null)
+        {
+            var taskPolicy = new { defense, plan.Settings.FixedAi, plan.Settings.Scenario };
+            var digest = System.Security.Cryptography.SHA256.HashData(JsonSerializer.SerializeToUtf8Bytes(taskPolicy, Program.Json));
+            Assets.WriteJson(Path.Combine(output, "qualification-table.json"),
+                table.Report(plan.Settings.GameMode!, defense.MapSha256, defense.RulesHash,
+                    (string)manifest["forcedOptionsSha256"]!, defense.Version, Convert.ToHexString(digest).ToLowerInvariant(), "defense"));
+        }
         foreach (var score in ranking)
             Console.WriteLine($"{score.Bot}: {score.Points} pts ({score.Wins}/{score.Draws}/{score.Losses}; " +
                               $"invalid={score.Invalid}, timeout={score.Timeout})");

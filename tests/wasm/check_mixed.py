@@ -58,12 +58,25 @@ def run(elo, arena, host, game, cpp, toolchain, mode):
             assert left["seed"] == right["seed"] and left["bots"] == right["bots"][::-1]
             assert all(r["winner"] == "Moon" and r["status"] == "finished" for r in (left, right))
             assert (root / "qualification.json").exists() != ranked
+            table_path = root / "qualification-table.json"
+            assert table_path.exists() != ranked
             if ranked:
                 assert report["qualificationSha256"] == digest(qualification)
                 a, b = report["standings"]
                 assert a["bot"] == "Moon" and a["wins"] == b["losses"] == 2 and a["elo"] > 1500 > b["elo"]
             else:
                 assert not report["standings"]
+                table = json.loads(table_path.read_bytes())
+                assert table["format"] == "paired" and table["policySha256"] == digest(config)
+                for key in ("gameMode", "mapSha256", "rulesHash", "forcedOptionsSha256"):
+                    assert table[key] == policy[key]
+                assert len(table["rows"]) == 4
+                for row in table["rows"]:
+                    leg, = row["rounds"]
+                    bot, = row["bots"]
+                    assert report["results"][leg - 1]["bots"][int(row["role"][1]) - 1] == bot
+                    assert row["wins"] == (bot == "Moon") and row["losses"] == (bot != "Moon")
+                    assert row["draws"] == row["timeouts"] == 0
         print("Isolated mixed qualification and ranked pair passed", mode, policy["rulesHash"], flush=True)
         trial = work / "trial"
         first = trial / "match-0001"
@@ -82,6 +95,7 @@ def run(elo, arena, host, game, cpp, toolchain, mode):
             failed = subprocess.run([*args, "--out", output], cwd=work, capture_output=True, timeout=90)
             assert failed.returncode and reason.encode() in failed.stderr, (tag, failed.stderr)
             assert not (output / "qualification.json").exists()
+            assert not (output / "qualification-table.json").exists()
             if tag == "short":
                 audit = json.loads((output / "season.json").read_bytes())
                 assert not audit["ranked"] and not audit["standings"]
@@ -117,6 +131,15 @@ def run(elo, arena, host, game, cpp, toolchain, mode):
         config.write_text(json.dumps(policy | dict(gameMode=changed)), encoding="utf-8")
         reject("stale", [*pinned, "--ranked-mixed", qualification], "another policy")
         config.write_bytes(original)
+        results = first / "run/results.jsonl"
+        raw = results.read_bytes()
+        row = json.loads(raw)
+        row["winner"] = "p2" if row["winner"] == "p1" else "p1"
+        results.write_text(json.dumps(row), encoding="utf-8")
+        changed = work / "wrong-winner"
+        proc = subprocess.run([*cmd, changed, "--ranked-mixed", qualification], cwd=work, capture_output=True, timeout=60)
+        assert proc.returncode and b"qualification archive differs" in proc.stderr and not changed.exists()
+        results.write_bytes(raw)
         raw = replay.read_bytes()
         replay.write_bytes(raw + b" ")
         audit = work / "changed-replay"
