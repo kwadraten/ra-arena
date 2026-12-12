@@ -9,34 +9,15 @@ internal enum Phase { NotReady, Playing, Win, Loss, Draw }
 internal sealed record NativeUnit(int Id, int X, int Y, string? Category = null,
                                   string? Code = null, int? Hp = null, int? MaxHp = null, string? Mode = null,
                                   int? Cargo = null, int? Occupants = null, int? Capacity = null, int? Veterancy = null);
-internal sealed record Economy(int Credits, int PowerOutput, int PowerDrain);
 internal sealed record SkirmishProof(int Opponents, int Hard);
-/// `Object` is the first live terrain object's type (trees), `Overlay` a
-/// non-resource overlay type (walls, rocks, crates); both only with `mapObjects`.
-internal sealed record TerrainCell(int X, int Y, int Kind, bool? Gems = null, string? Object = null, string? Overlay = null);
-internal sealed record Production(string Category, string Type, int Progress, string State, int Queued);
 internal sealed record NativeEnemy(int Id, int X, int Y, string Category, string Type, int Health,
                                    int? Capacity = null, string? Owner = null, int? Veterancy = null,
                                    string? Mode = null, int? Cargo = null, int? Occupants = null);
 /// One seat on the scoreboard every human player sees: unique house name,
 /// country, human/AI driver, defeat state, and the observing seat itself.
 internal sealed record NativePlayer(string Name, string? Country, bool Human, bool Defeated, bool Own);
-internal sealed record BotPlayer(string Name, string? Country, bool Human, bool Defeated, bool Own);
 internal sealed record NativeOrder(string Kind, int Subject, int Arg1, int Arg2,
                                   string? Type = null, string? Category = null);
-internal sealed record BotUnit(string Id, int X, int Y, string? Category,
-                                string? Type, int? Health, string? Mode = null, string[]? Capabilities = null,
-                                int? Cargo = null, int? Occupants = null, int? Capacity = null, string? Owner = null,
-                                int? Veterancy = null);
-internal sealed record ExploredRow(int Y, int X, string Cells);
-internal sealed record BotAction(string Id, string Kind, string? Unit = null, int? X = null, int? Y = null,
-                                 string? Type = null, string? Category = null, string? Target = null);
-internal sealed record BotView(int Tick, int Frame, int[] Rally, BotUnit[] Units, Economy? Economy,
-                               BotUnit[] Buildings, TerrainCell[] Terrain, BotUnit[] Enemies,
-                                BotAction[] Actions, Production[] Production, BotUnit[] NeutralBuildings,
-                                int MaxOrdersPerStep = 1, BotSuperWeapon[]? Superweapons = null,
-                                BotPlayer[]? Players = null, BotUnit[]? Allies = null, ExploredRow[]? ExploredTerrain = null,
-                                BotSuperWeaponTimer[]? SuperweaponTimers = null);
 
 /// A controller's copy of one seat's visible terrain for VERA `terrainDelta`
 /// views: `t` rows add or change a cell, `r` rows remove one. The parser
@@ -522,11 +503,11 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
     // never the seat's historical alias map; actual cell legality belongs to core.
     internal static BotAction? ResolveRequest(BotView view, string token)
     {
-        if (token.Length > 96) return null;
+        if (token.Length > BotProtocol.RequestChars) return null;
         string[] f = token.Split(':');
         if (f.Length < 4 || f[0] != "r" || f[1] != view.Tick.ToString(CultureInfo.InvariantCulture)) return null;
         string kind = f[2], actor = f[3];
-        bool Cell(string n, out int value) => int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out value) && value is >= 0 and <= 511;
+        bool Cell(string n, out int value) => int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out value) && value is >= BotProtocol.MinCoordinate and <= BotProtocol.MaxCoordinate;
         if (kind == "superweapon")
         {
             var sw = view.Superweapons?.FirstOrDefault(w => w.Type == actor);

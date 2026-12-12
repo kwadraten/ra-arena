@@ -1,0 +1,79 @@
+// Generated from protocol/messages.toml by tools/protocol-codegen/generate.py. Do not edit.
+#nullable enable
+using System.Text.Json;
+
+namespace RaArena;
+
+internal static partial class BotProtocol
+{
+    public const int Version = 2;
+    internal const string Boot = "BOOT\n";
+    internal const string DefaultError = "runtime_error";
+    public const int ObservationBytes = 1048576;
+    public const int ReadyBytes = 4096;
+    public const int ReplyBytesV2 = 16384;
+    public const int MaxOrders = 128;
+    public const int RequestChars = 96;
+    public const int MinCoordinate = 0;
+    public const int MaxCoordinate = 511;
+
+    public static bool IsCategory(string? value) =>
+        value is "runtime_error" or "timeout" or "cpu_limit" or "invalid_action" or "protocol_error" or "crashed";
+
+    internal static bool IsFormat(string value) =>
+        value is "grid-v1" or "view-v1" or "view-v2" or "view-v3" or "view-v4";
+}
+
+internal sealed record BotReply(
+    string? Type,
+    int? Tick,
+    JsonElement ActionId,
+    string? Message,
+    string? Category,
+    int? ProtocolVersion,
+    JsonElement ActionIds,
+    string? Name,
+    string? Version,
+    JsonElement Log,
+    string? ObservationFormat)
+{
+    internal bool ValidReady(bool cpp) =>
+        Type == "ready" &&
+        Tick is null &&
+        ActionId.ValueKind == JsonValueKind.Undefined &&
+        Message is null &&
+        Category is null &&
+        ActionIds.ValueKind == JsonValueKind.Undefined &&
+        Log.ValueKind == JsonValueKind.Undefined &&
+        ProtocolVersion == BotProtocol.Version &&
+        (Name is null || BotMetadata.ValidName(Name)) &&
+        BotMetadata.ValidVersion(Version) &&
+        (ObservationFormat is null || cpp && BotProtocol.IsFormat(ObservationFormat));
+
+    internal bool ValidAct() =>
+        Type == "act" &&
+        Message is null &&
+        Category is null &&
+        ProtocolVersion is null &&
+        Name is null &&
+        Version is null &&
+        ObservationFormat is null &&
+        (ActionIds.ValueKind == JsonValueKind.Undefined ||
+         ActionId.ValueKind == JsonValueKind.Undefined && ActionIds.ValueKind == JsonValueKind.Array);
+
+    internal bool ValidError() =>
+        Type == "error" &&
+        Tick is null &&
+        ActionId.ValueKind == JsonValueKind.Undefined &&
+        ProtocolVersion is null &&
+        ActionIds.ValueKind == JsonValueKind.Undefined &&
+        Name is null &&
+        Version is null &&
+        Log.ValueKind == JsonValueKind.Undefined &&
+        ObservationFormat is null &&
+        (Category is null || BotProtocol.IsCategory(Category));
+
+    internal bool ValidLog() => Log.ValueKind == JsonValueKind.Undefined ||
+        Type == "act" && Log.ValueKind == JsonValueKind.Array &&
+        Log.EnumerateArray().All(l => l.ValueKind == JsonValueKind.String);
+}

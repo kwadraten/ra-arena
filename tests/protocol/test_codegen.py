@@ -17,7 +17,7 @@ class CodegenTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for file in [SOURCE, SDK, Path("protocol/transport/vr1.toml"), *SCRIPT.parent.glob("*.py")]:
+        for file in [*Path("protocol").glob("*.toml"), SDK, Path("protocol/transport/vr1.toml"), *SCRIPT.parent.glob("*.py")]:
             (self.root / file).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / file, self.root / file)
         (self.root / "dotnet/Arena").mkdir(parents=True)
@@ -34,6 +34,25 @@ class CodegenTests(unittest.TestCase):
         sdk.write_bytes(changed)
         self.assertNotEqual(self.generate("--check").returncode, 0)
         self.assertEqual(sdk.read_bytes(), changed)
+
+    def test_types_and_messages(self):
+        for file, old, new in [
+            ("types", 'name = "powerDrain"', 'name = "powerOutput"'),
+            ("types", 'type = "BotUnit[]"', 'type = "Unknown[]"'),
+            ("types", 'type = "BotUnit[]"', 'type = "BotView[]"'),
+            ("types", 'default = 1', 'default = "null"'),
+            ("messages", 'expect = ["act", "error"]', 'expect = ["ready"]'),
+            ("messages", 'empty_array = "wait"', 'empty_array = "invalid"'),
+            ("messages", 'reply_bytes = 16384', 'reply_bytes = -1'),
+        ]:
+            with self.subTest(file=file, old=old):
+                path = self.root / f"protocol/{file}.toml"
+                original = path.read_text(encoding="utf-8")
+                path.write_text(original.replace(old, new, 1), encoding="utf-8")
+                result = self.generate()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertNotIn(b"Traceback", result.stderr)
+                path.write_text(original, encoding="utf-8")
 
     def test_wire_errors(self):
         path = self.root / "protocol/transport/vr1.toml"

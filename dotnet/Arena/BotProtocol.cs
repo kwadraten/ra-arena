@@ -3,19 +3,9 @@ using System.Text;
 
 namespace RaArena;
 
-internal sealed record BotSuperWeapon(string Type, string Target);
-internal sealed record BotSuperWeaponTimer(string Type, string State, int FramesRemaining);
-
 internal static partial class BotProtocol
 {
-    public const int Version = 2;
-    public const int ObservationBytes = 1024 * 1024;
-    public const int ReadyBytes = 4096;
-    public const int ReplyBytesV2 = 16 * 1024;
     public static readonly UTF8Encoding Utf8 = new(false, true);
-
-    public static bool IsCategory(string? value) => value is "runtime_error" or "timeout" or "cpu_limit"
-        or "invalid_action" or "protocol_error" or "crashed";
 }
 
 // Bounded UTF-8 framing. Keep read-ahead for the next line.

@@ -1,0 +1,88 @@
+// Generated from protocol/types.toml by tools/protocol-codegen/generate.py. Do not edit.
+#nullable enable
+namespace RaArena;
+
+internal sealed record BotUnit(
+    string Id,
+    int X,
+    int Y,
+    string? Category,
+    string? Type,
+    int? Health,
+    string? Mode = null,
+    string[]? Capabilities = null,
+    int? Cargo = null,
+    int? Occupants = null,
+    int? Capacity = null,
+    string? Owner = null,
+    int? Veterancy = null);
+
+internal sealed record Economy(
+    int Credits,
+    int PowerOutput,
+    int PowerDrain);
+
+internal sealed record TerrainCell(
+    int X,
+    int Y,
+    int Kind,
+    bool? Gems = null,
+    string? Object = null,
+    string? Overlay = null);
+
+internal sealed record BotAction(
+    string Id,
+    string Kind,
+    string? Unit = null,
+    int? X = null,
+    int? Y = null,
+    string? Type = null,
+    string? Category = null,
+    string? Target = null);
+
+internal sealed record Production(
+    string Category,
+    string Type,
+    int Progress,
+    string State,
+    int Queued);
+
+internal sealed record BotSuperWeapon(
+    string Type,
+    string Target);
+
+internal sealed record BotPlayer(
+    string Name,
+    string? Country,
+    bool Human,
+    bool Defeated,
+    bool Own);
+
+internal sealed record ExploredRow(
+    int Y,
+    int X,
+    string Cells);
+
+internal sealed record BotSuperWeaponTimer(
+    string Type,
+    string State,
+    int FramesRemaining);
+
+internal sealed record BotView(
+    int Tick,
+    int Frame,
+    int[] Rally,
+    BotUnit[] Units,
+    Economy? Economy,
+    BotUnit[] Buildings,
+    TerrainCell[] Terrain,
+    BotUnit[] Enemies,
+    BotAction[] Actions,
+    Production[] Production,
+    BotUnit[] NeutralBuildings,
+    int MaxOrdersPerStep = 1,
+    BotSuperWeapon[]? Superweapons = null,
+    BotPlayer[]? Players = null,
+    BotUnit[]? Allies = null,
+    ExploredRow[]? ExploredTerrain = null,
+    BotSuperWeaponTimer[]? SuperweaponTimers = null);

@@ -1,0 +1,109 @@
+schema = 1
+root = "BotView"
+optional_encoding = "omit_null"
+unknown_fields = "ignore"
+
+[types.Economy]
+fields = [
+  { name = "credits", type = "i32", unit = "credit" },
+  { name = "powerOutput", type = "i32", unit = "power" },
+  { name = "powerDrain", type = "i32", unit = "power" },
+]
+
+[types.TerrainCell]
+fields = [
+  { name = "x", type = "i32", unit = "cell" },
+  { name = "y", type = "i32", unit = "cell" },
+  { name = "kind", type = "i32" },
+  { name = "gems", type = "bool", optional = true, default = "null" },
+  { name = "object", type = "string", optional = true, default = "null" },
+  { name = "overlay", type = "string", optional = true, default = "null" },
+]
+
+[types.Production]
+fields = [
+  { name = "category", type = "string" },
+  { name = "type", type = "string" },
+  { name = "progress", type = "i32", unit = "percent" },
+  { name = "state", type = "string" },
+  { name = "queued", type = "i32", unit = "unit" },
+]
+
+[types.BotPlayer]
+fields = [
+  { name = "name", type = "string" },
+  { name = "country", type = "string", optional = true },
+  { name = "human", type = "bool" },
+  { name = "defeated", type = "bool" },
+  { name = "own", type = "bool" },
+]
+
+[types.BotUnit]
+fields = [
+  { name = "id", type = "string" },
+  { name = "x", type = "i32", unit = "cell" },
+  { name = "y", type = "i32", unit = "cell" },
+  { name = "category", type = "string", optional = true },
+  { name = "type", type = "string", optional = true },
+  { name = "health", type = "i32", optional = true, unit = "percent" },
+  { name = "mode", type = "string", optional = true, default = "null" },
+  { name = "capabilities", type = "string[]", optional = true, default = "null" },
+  { name = "cargo", type = "i32", optional = true, default = "null", unit = "bale" },
+  { name = "occupants", type = "i32", optional = true, default = "null", unit = "unit" },
+  { name = "capacity", type = "i32", optional = true, default = "null", unit = "unit" },
+  { name = "owner", type = "string", optional = true, default = "null" },
+  { name = "veterancy", type = "i32", optional = true, default = "null" },
+]
+
+[types.ExploredRow]
+fields = [
+  { name = "y", type = "i32", unit = "cell" },
+  { name = "x", type = "i32", unit = "cell" },
+  { name = "cells", type = "string" },
+]
+
+[types.BotAction]
+fields = [
+  { name = "id", type = "string" },
+  { name = "kind", type = "string" },
+  { name = "unit", type = "string", optional = true, default = "null" },
+  { name = "x", type = "i32", optional = true, default = "null", unit = "cell" },
+  { name = "y", type = "i32", optional = true, default = "null", unit = "cell" },
+  { name = "type", type = "string", optional = true, default = "null" },
+  { name = "category", type = "string", optional = true, default = "null" },
+  { name = "target", type = "string", optional = true, default = "null" },
+]
+
+[types.BotView]
+fields = [
+  { name = "tick", type = "i32", unit = "decision" },
+  { name = "frame", type = "i32", unit = "frame" },
+  { name = "rally", type = "i32[]", unit = "cell", length = 2 },
+  { name = "units", type = "BotUnit[]" },
+  { name = "economy", type = "Economy", optional = true },
+  { name = "buildings", type = "BotUnit[]" },
+  { name = "terrain", type = "TerrainCell[]" },
+  { name = "enemies", type = "BotUnit[]" },
+  { name = "actions", type = "BotAction[]" },
+  { name = "production", type = "Production[]" },
+  { name = "neutralBuildings", type = "BotUnit[]" },
+  { name = "maxOrdersPerStep", type = "i32", default = 1, unit = "order" },
+  { name = "superweapons", type = "BotSuperWeapon[]", optional = true, default = "null" },
+  { name = "players", type = "BotPlayer[]", optional = true, default = "null" },
+  { name = "allies", type = "BotUnit[]", optional = true, default = "null" },
+  { name = "exploredTerrain", type = "ExploredRow[]", optional = true, default = "null" },
+  { name = "superweaponTimers", type = "BotSuperWeaponTimer[]", optional = true, default = "null" },
+]
+
+[types.BotSuperWeapon]
+fields = [
+  { name = "type", type = "string" },
+  { name = "target", type = "string" },
+]
+
+[types.BotSuperWeaponTimer]
+fields = [
+  { name = "type", type = "string" },
+  { name = "state", type = "string" },
+  { name = "framesRemaining", type = "i32", unit = "frame" },
+]

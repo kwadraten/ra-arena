@@ -105,13 +105,9 @@ internal sealed class BotSession : IDisposable
             }
             // Drain bytes, not lines: never buffer arbitrary bot diagnostics or persist them.
             _ = DiscardStderrAsync(session._errorStream);
-            var msg = await session.ExchangeAsync("BOOT\n"u8.ToArray(),
+            var msg = await session.ExchangeAsync(BotProtocol.Utf8.GetBytes(BotProtocol.Boot),
                 PreparedBot.StartupLimit - bot.LoadTime - startup.Elapsed, ct, maxReplyBytes: BotProtocol.ReadyBytes);
-            if (msg.Type != "ready" || msg.ProtocolVersion != BotProtocol.Version || msg.Tick is not null ||
-                msg.ActionId.ValueKind != JsonValueKind.Undefined || msg.ActionIds.ValueKind != JsonValueKind.Undefined ||
-                msg.Category is not null || msg.Message is not null || msg.Log.ValueKind != JsonValueKind.Undefined ||
-                msg.Name is not null && !BotMetadata.ValidName(msg.Name) || !BotMetadata.ValidVersion(msg.Version) ||
-                msg.ObservationFormat is not null && (!spec.Cpp || msg.ObservationFormat is not ("grid-v1" or "view-v1" or "view-v2" or "view-v3" or "view-v4")))
+            if (!msg.ValidReady(spec.Cpp))
                 throw BotFault.Create("protocol_error");
             if (Environment.GetEnvironmentVariable("RA_ARENA_NO_BINARY_GRID") != "1")
                 session._observationFormat = msg.ObservationFormat;
@@ -209,9 +205,7 @@ internal sealed class BotSession : IDisposable
         if (trace is not null) trace.Observation = line;
         var msg = await ExchangeAsync(line, TimeSpan.FromMilliseconds(timeoutMs), ct, trace: trace, accountTimeout: accountTimeout);
         bool array = msg.ActionIds.ValueKind != JsonValueKind.Undefined;
-        if (msg.Type != "act" || msg.ProtocolVersion is not null || msg.ObservationFormat is not null || array &&
-            (msg.ActionId.ValueKind != JsonValueKind.Undefined || msg.ActionIds.ValueKind != JsonValueKind.Array) ||
-            msg.Category is not null || msg.Message is not null || msg.Version is not null || msg.Name is not null)
+        if (!msg.ValidAct())
             throw BotFault.Create("protocol_error");
         if (msg.Tick != view.Tick || array && msg.ActionIds.GetArrayLength() > view.MaxOrdersPerStep)
             throw BotFault.Create("invalid_action");
@@ -397,7 +391,7 @@ internal sealed class BotSession : IDisposable
     private ulong? TryCpuCycles() => OperatingSystem.IsWindows() &&
         WindowsRuntime.TryProcessCycles(_worker, out ulong value) ? value : null;
 
-    private async Task<Reply> ExchangeAsync(ReadOnlyMemory<byte> line, TimeSpan duration, CancellationToken ct,
+    private async Task<BotReply> ExchangeAsync(ReadOnlyMemory<byte> line, TimeSpan duration, CancellationToken ct,
         TraceStep? trace = null, bool accountTimeout = false, int maxReplyBytes = BotProtocol.ReplyBytesV2)
     {
         if (duration <= TimeSpan.Zero) throw BotFault.Create("timeout");
@@ -408,11 +402,9 @@ internal sealed class BotSession : IDisposable
         {
             string? response = await io.WaitAsync(deadline.Token);
             if (response is null) throw BotFault.Create("crashed");
-            var reply = JsonSerializer.Deserialize<Reply>(response, ReplyJson)
+            var reply = JsonSerializer.Deserialize<BotReply>(response, ReplyJson)
                          ?? throw BotFault.Create("protocol_error");
-            if (reply.Log.ValueKind != JsonValueKind.Undefined &&
-                (reply.Type != "act" || reply.Log.ValueKind != JsonValueKind.Array ||
-                 reply.Log.EnumerateArray().Any(l => l.ValueKind != JsonValueKind.String)))
+            if (!reply.ValidLog())
                 throw BotFault.Create("protocol_error");
             if (trace is not null)
             {
@@ -422,12 +414,9 @@ internal sealed class BotSession : IDisposable
             }
             if (reply.Type == "error")
             {
-                if (reply.Tick is not null || reply.ActionId.ValueKind != JsonValueKind.Undefined || reply.ActionIds.ValueKind != JsonValueKind.Undefined ||
-                    reply.ProtocolVersion is not null || reply.Name is not null || reply.Version is not null ||
-                    reply.ObservationFormat is not null ||
-                    reply.Category is not null && !BotProtocol.IsCategory(reply.Category))
+                if (!reply.ValidError())
                     throw BotFault.Create("protocol_error");
-                string category = reply.Category ?? "runtime_error";
+                string category = reply.Category ?? BotProtocol.DefaultError;
                 throw BotFault.Create(category);
             }
             return reply;
@@ -468,10 +457,6 @@ internal sealed class BotSession : IDisposable
     {
         NumberHandling = JsonNumberHandling.Strict,
     };
-
-    private sealed record Reply(string? Type, int? Tick, JsonElement ActionId, string? Message, string? Category,
-        int? ProtocolVersion, JsonElement ActionIds, string? Name, string? Version, JsonElement Log,
-        string? ObservationFormat);
 
     private static async Task DiscardStderrAsync(Stream stream)
     {

@@ -1,4 +1,4 @@
-# RA Arena 动作生成器
+# RA Arena 协议生成器
 
 在仓库根目录使用 Python 3.11 或更高版本，无需安装第三方包。
 
@@ -8,12 +8,17 @@ python tools/protocol-codegen/generate.py --check
 python tests/protocol/test_codegen.py
 python tests/protocol/check_sdk.py
 dotnet run --project dotnet/Arena -- self-test
-cargo test --locked -p ra-arena-vera --lib
+cargo test --locked -p ra-arena-vera --lib --test public_model
+moon -C examples/moonbit-sdk check --target wasm
 ```
 
-修改 [actions.toml](../../protocol/actions.toml) 后执行第一条命令。默认写入 C# 和 Rust 生成文件，并仅替换 C++ 单头文件中标记的生成区。`--check` 只比较，过期或定义错误时返回非零。C++ 测试默认用 clang++，可传入兼容的编译器路径作为首个参数。
+修改 [protocol](../../protocol) 下的定义后执行第一条命令。默认写入 C# 和 Rust 生成文件，并仅替换 C++ 单头文件中标记的生成区。`--check` 只比较，过期或定义错误时返回非零。C++ 测试默认用 clang++，可传入兼容的编译器路径作为首个参数。
 
-`schema = 1` 的 `parameterized` 是有序数组。每个条目有三个必填字段。名称 `name` 必须对应 [VR1 绑定](../../protocol/transport/vr1.toml) 中的动作，`actor` 取 `unit` 或 `building`，`shape` 取 `self`、`cell` 或 `object`。顺序决定 VR1 能力行的输出顺序。对象请求还须指定 `target`，远程行军用 `terrain` 声明探索地图规则。超武由独立的类型和目标模式授权，不能写入此数组。
+[types.toml](../../protocol/types.toml) 规定观测类型。数组后缀为 `[]`，`optional` 允许 JSON 省略字段，`default` 只用于保持现有 C# 构造函数的可选参数。生成器依赖排序后输出 C# 记录、C++ `ra_arena::model`、Rust Serde 结构和 MoonBit 结构。Rust 测试用独立 JSON 比较往返内容。
+
+[messages.toml](../../protocol/messages.toml) 规定握手、状态、回复、错误类别和各项上限。`raw` 字段保留 JSON 的缺省和显式空值差别。生成器输出 C# 判定逻辑和 SDK 常量。
+
+[actions.toml](../../protocol/actions.toml) 中 `schema = 1` 的 `parameterized` 是有序数组。每个条目有三个必填字段。名称 `name` 必须对应 [VR1 绑定](../../protocol/transport/vr1.toml) 中的动作，`actor` 取 `unit` 或 `building`，`shape` 取 `self`、`cell` 或 `object`。顺序决定 VR1 能力行的输出顺序。对象请求还须指定 `target`，远程行军用 `terrain` 声明探索地图规则。超武由独立的类型和目标模式授权，不能写入此数组。
 
 `candidates` 列出可由 host 提供的普通候选，`public` 在内部和公开名称不同时指定公开名称。`batch` 声明批次互斥键。生成器为 C# 生成候选形状和请求目标检查，为 Rust 生成 Kind、顺序和生产类别映射，两端共同生成互斥键。
 

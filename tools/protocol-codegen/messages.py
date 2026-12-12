@@ -1,0 +1,97 @@
+"""Compile the Bot v2 handshake, reply discriminators and framing limits."""
+import re
+
+from action_model import require
+from render_actions import alternatives
+from types_model import upper
+
+NOTICE = "// Generated from protocol/messages.toml by tools/protocol-codegen/generate.py. Do not edit."
+LIMITS = {"observation_bytes": "ObservationBytes", "ready_bytes": "ReadyBytes", "reply_bytes": "ReplyBytesV2",
+          "max_orders": "MaxOrders", "request_chars": "RequestChars",
+          "coordinate_min": "MinCoordinate", "coordinate_max": "MaxCoordinate"}
+TYPES = {"i32": "int?", "string": "string?", "raw": "JsonElement"}
+
+
+def validate_messages(m, types):
+    require(set(m) == {"schema", "version", "encoding", "send_delimiter", "accept_delimiters", "length_excludes",
+                       "unknown_reply_fields", "eof_pending", "unterminated", "boot", "observation", "categories",
+                       "formats", "limits", "states", "reply_fields", "ready", "act", "error"},
+            "unexpected or missing message section")
+    require(type(m["schema"]) is int and m["schema"] == 1 and type(m["version"]) is int and m["version"] == 2
+            and m["encoding"] == "utf8" and m["send_delimiter"] == m["length_excludes"] == "LF"
+            and m["accept_delimiters"] == ["LF", "CRLF"] and m["boot"] == "BOOT"
+            and m["unknown_reply_fields"] == m["unterminated"] == "protocol_error"
+            and m["eof_pending"] == "crashed" and m["observation"] == "BotView" and "BotView" in types,
+            "unsupported v2 framing")
+    require(m["states"] == {"startup": {"send": "boot", "expect": ["ready", "error"]},
+                            "decision": {"send": "observation", "expect": ["act", "error"]},
+                            "ready": "decision", "act": "decision", "error": "terminal"}, "invalid v2 lifecycle")
+    limits = m["limits"]
+    require(isinstance(limits, dict) and set(limits) == set(LIMITS) and
+            all(type(v) is int and 0 <= v < 2**31 - 1 for v in limits.values()) and
+            limits["coordinate_min"] == 0 and limits["coordinate_max"] == 511 and
+            all(v > 0 for k, v in limits.items() if k != "coordinate_min"), "bad v2 limits")
+    require(m["formats"] == ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4"], "unsupported format")
+    categories = m["categories"]
+    require(isinstance(categories, list) and all(isinstance(c, str) and re.fullmatch("[a-z_]+", c)
+            for c in categories) and len(categories) == len(set(categories)), "invalid categories")
+    fields = m["reply_fields"]
+    require(isinstance(fields, dict) and all(re.fullmatch("[a-z][a-zA-Z0-9]*", n) and
+            isinstance(t, str) and t in TYPES for n, t in fields.items()), "invalid reply fields")
+    require(all(fields.get(n) == "raw" for n in ("actionId", "actionIds", "log")) and
+            all(fields.get(n) == "i32" for n in ("tick", "protocolVersion")) and
+            all(fields.get(n) == "string" for n in ("type", "message", "category", "name", "version", "observationFormat")),
+            "incompatible reply field types")
+    allowed = set()
+    for name, properties in [("ready", {"require", "metadata", "format_gate"}),
+                             ("act", {"exclusive", "empty_array", "single_wait", "log", "invalid_action", "protocol_error"}),
+                             ("error", {"default_category"})]:
+        spec = m[name]
+        require(isinstance(spec, dict) and set(spec) == {"allow"} | properties, f"unexpected {name} rule")
+        names = spec["allow"]
+        require(isinstance(names, list) and all(isinstance(n, str) and n in fields for n in names)
+                and "type" in names and len(names) == len(set(names)), f"invalid {name} fields")
+        allowed.update(names)
+    require(allowed == set(fields), "unreachable reply field")
+    require(m["ready"]["require"] == ["protocolVersion"] and m["ready"]["metadata"] == "BotMetadata"
+            and m["ready"]["format_gate"] == "cpp" and m["error"]["default_category"] in categories,
+            "invalid handshake or error rule")
+    act = m["act"]
+    require(act["exclusive"] == ["actionId", "actionIds"] and act["log"] == "string[]"
+            and act["empty_array"] == act["single_wait"] == "wait" and act["invalid_action"] ==
+            ["missing_order", "single_null", "non_string_order", "array_wait", "wrong_tick", "too_many",
+             "unauthorized", "duplicate_channel"] and act["protocol_error"] ==
+            ["both_order_fields", "non_array_batch", "malformed_log"], "unsupported act rule")
+
+
+def render(m):
+    lines = [NOTICE, "#nullable enable", "using System.Text.Json;", "", "namespace RaArena;", "",
+             "internal static partial class BotProtocol", "{", f'    public const int Version = {m["version"]};',
+             f'    internal const string Boot = "{m["boot"]}\\n";',
+             f'    internal const string DefaultError = "{m["error"]["default_category"]}";']
+    lines.extend(f'    public const int {n} = {m["limits"][k]};' for k, n in LIMITS.items())
+    lines += ["", "    public static bool IsCategory(string? value) =>",
+              f'        value is {alternatives(m["categories"])};', "",
+              "    internal static bool IsFormat(string value) =>",
+              f'        value is {alternatives(m["formats"])};', "}", "", "internal sealed record BotReply("]
+    lines += [",\n".join(f"    {TYPES[t]} {upper(n)}" for n, t in m["reply_fields"].items()) + ")", "{"]
+    for name in ["ready", "act", "error"]:
+        terms = [f'Type == "{name}"']
+        for n, t in m["reply_fields"].items():
+            if n not in m[name]["allow"]:
+                terms.append(upper(n) + (".ValueKind == JsonValueKind.Undefined" if t == "raw" else " is null"))
+        if name == "ready":
+            terms += ["ProtocolVersion == BotProtocol.Version", "(Name is null || BotMetadata.ValidName(Name))",
+                      "BotMetadata.ValidVersion(Version)",
+                      "(ObservationFormat is null || cpp && BotProtocol.IsFormat(ObservationFormat))"]
+        elif name == "error":
+            terms += ["(Category is null || BotProtocol.IsCategory(Category))"]
+        else:
+            terms += ["(ActionIds.ValueKind == JsonValueKind.Undefined ||\n"
+                      "         ActionId.ValueKind == JsonValueKind.Undefined && ActionIds.ValueKind == JsonValueKind.Array)"]
+        arg = "bool cpp" if name == "ready" else ""
+        lines += [f"    internal bool Valid{upper(name)}({arg}) =>", "        " + " &&\n        ".join(terms) + ";", ""]
+    lines += ["    internal bool ValidLog() => Log.ValueKind == JsonValueKind.Undefined ||",
+              '        Type == "act" && Log.ValueKind == JsonValueKind.Array &&',
+              "        Log.EnumerateArray().All(l => l.ValueKind == JsonValueKind.String);", "}", ""]
+    return "\n".join(lines)

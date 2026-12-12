@@ -1,0 +1,63 @@
+schema = 1
+version = 2
+encoding = "utf8"
+send_delimiter = "LF"
+accept_delimiters = ["LF", "CRLF"]
+length_excludes = "LF"
+unknown_reply_fields = "protocol_error"
+eof_pending = "crashed"
+unterminated = "protocol_error"
+boot = "BOOT"
+observation = "BotView"
+categories = ["runtime_error", "timeout", "cpu_limit", "invalid_action", "protocol_error", "crashed"]
+formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4"]
+
+[limits]
+observation_bytes = 1048576
+ready_bytes = 4096
+reply_bytes = 16384
+max_orders = 128
+request_chars = 96
+coordinate_min = 0
+coordinate_max = 511
+
+[states]
+startup = { send = "boot", expect = ["ready", "error"] }
+decision = { send = "observation", expect = ["act", "error"] }
+ready = "decision"
+act = "decision"
+error = "terminal"
+
+# Nullable scalars preserve v2's treatment of null as absent. Raw fields retain
+# the absent/null distinction through JSON parsing for precise fault attribution.
+[reply_fields]
+type = "string"
+tick = "i32"
+actionId = "raw"
+message = "string"
+category = "string"
+protocolVersion = "i32"
+actionIds = "raw"
+name = "string"
+version = "string"
+log = "raw"
+observationFormat = "string"
+
+[ready]
+allow = ["type", "protocolVersion", "name", "version", "observationFormat"]
+require = ["protocolVersion"]
+metadata = "BotMetadata"
+format_gate = "cpp"
+
+[act]
+allow = ["type", "tick", "actionId", "actionIds", "log"]
+exclusive = ["actionId", "actionIds"]
+empty_array = "wait"
+single_wait = "wait"
+log = "string[]"
+invalid_action = ["missing_order", "single_null", "non_string_order", "array_wait", "wrong_tick", "too_many", "unauthorized", "duplicate_channel"]
+protocol_error = ["both_order_fields", "non_array_batch", "malformed_log"]
+
+[error]
+allow = ["type", "message", "category"]
+default_category = "runtime_error"

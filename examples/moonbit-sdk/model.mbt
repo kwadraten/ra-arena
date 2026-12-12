@@ -1,0 +1,105 @@
+// Generated from protocol/types.toml by tools/protocol-codegen/generate.py. Do not edit.
+///|
+pub(all) struct BotUnit {
+  id : String
+  x : Int
+  y : Int
+  category : String?
+  type_ : String?
+  health : Int?
+  mode : String?
+  capabilities : Array[String]?
+  cargo : Int?
+  occupants : Int?
+  capacity : Int?
+  owner : String?
+  veterancy : Int?
+}
+
+///|
+pub(all) struct Economy {
+  credits : Int
+  power_output : Int
+  power_drain : Int
+}
+
+///|
+pub(all) struct TerrainCell {
+  x : Int
+  y : Int
+  kind : Int
+  gems : Bool?
+  object_ : String?
+  overlay : String?
+}
+
+///|
+pub(all) struct BotAction {
+  id : String
+  kind : String
+  unit : String?
+  x : Int?
+  y : Int?
+  type_ : String?
+  category : String?
+  target : String?
+}
+
+///|
+pub(all) struct Production {
+  category : String
+  type_ : String
+  progress : Int
+  state : String
+  queued : Int
+}
+
+///|
+pub(all) struct BotSuperWeapon {
+  type_ : String
+  target : String
+}
+
+///|
+pub(all) struct BotPlayer {
+  name : String
+  country : String?
+  human : Bool
+  defeated : Bool
+  own : Bool
+}
+
+///|
+pub(all) struct ExploredRow {
+  y : Int
+  x : Int
+  cells : String
+}
+
+///|
+pub(all) struct BotSuperWeaponTimer {
+  type_ : String
+  state : String
+  frames_remaining : Int
+}
+
+///|
+pub(all) struct BotView {
+  tick : Int
+  frame : Int
+  rally : Array[Int]
+  units : Array[BotUnit]
+  economy : Economy?
+  buildings : Array[BotUnit]
+  terrain : Array[TerrainCell]
+  enemies : Array[BotUnit]
+  actions : Array[BotAction]
+  production : Array[Production]
+  neutral_buildings : Array[BotUnit]
+  max_orders_per_step : Int
+  superweapons : Array[BotSuperWeapon]?
+  players : Array[BotPlayer]?
+  allies : Array[BotUnit]?
+  explored_terrain : Array[ExploredRow]?
+  superweapon_timers : Array[BotSuperWeaponTimer]?
+}

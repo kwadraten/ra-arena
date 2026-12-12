@@ -41,6 +41,7 @@
 #include <cstdlib>
 #include <functional>
 #include <iostream>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <type_traits>
@@ -56,6 +57,112 @@ namespace ra_arena {
 
 // BEGIN generated parameterized requests
 // Generated from protocol/actions.toml and protocol/transport/vr1.toml by tools/protocol-codegen/generate.py. Do not edit.
+// Generated from protocol/messages.toml by tools/protocol-codegen/generate.py. Do not edit.
+inline constexpr std::size_t kMaxObservationBytes = 1048576;
+inline constexpr std::size_t kMaxReplyBytes = 16384;
+inline constexpr int kMaxOrders = 128;
+inline constexpr int kProtocolVersion = 2;
+inline constexpr std::string_view kBoot = "BOOT";
+
+// Generated from protocol/types.toml by tools/protocol-codegen/generate.py. Do not edit.
+namespace model {
+struct BotUnit {
+    std::string id{};
+    std::int32_t x{};
+    std::int32_t y{};
+    std::optional<std::string> category{};
+    std::optional<std::string> type_{};
+    std::optional<std::int32_t> health{};
+    std::optional<std::string> mode{};
+    std::optional<std::vector<std::string>> capabilities{};
+    std::optional<std::int32_t> cargo{};
+    std::optional<std::int32_t> occupants{};
+    std::optional<std::int32_t> capacity{};
+    std::optional<std::string> owner{};
+    std::optional<std::int32_t> veterancy{};
+};
+
+struct Economy {
+    std::int32_t credits{};
+    std::int32_t power_output{};
+    std::int32_t power_drain{};
+};
+
+struct TerrainCell {
+    std::int32_t x{};
+    std::int32_t y{};
+    std::int32_t kind{};
+    std::optional<bool> gems{};
+    std::optional<std::string> object_{};
+    std::optional<std::string> overlay{};
+};
+
+struct BotAction {
+    std::string id{};
+    std::string kind{};
+    std::optional<std::string> unit{};
+    std::optional<std::int32_t> x{};
+    std::optional<std::int32_t> y{};
+    std::optional<std::string> type_{};
+    std::optional<std::string> category{};
+    std::optional<std::string> target{};
+};
+
+struct Production {
+    std::string category{};
+    std::string type_{};
+    std::int32_t progress{};
+    std::string state{};
+    std::int32_t queued{};
+};
+
+struct BotSuperWeapon {
+    std::string type_{};
+    std::string target{};
+};
+
+struct BotPlayer {
+    std::string name{};
+    std::optional<std::string> country{};
+    bool human{};
+    bool defeated{};
+    bool own{};
+};
+
+struct ExploredRow {
+    std::int32_t y{};
+    std::int32_t x{};
+    std::string cells{};
+};
+
+struct BotSuperWeaponTimer {
+    std::string type_{};
+    std::string state{};
+    std::int32_t frames_remaining{};
+};
+
+struct BotView {
+    std::int32_t tick{};
+    std::int32_t frame{};
+    std::vector<std::int32_t> rally{};
+    std::vector<BotUnit> units{};
+    std::optional<Economy> economy{};
+    std::vector<BotUnit> buildings{};
+    std::vector<TerrainCell> terrain{};
+    std::vector<BotUnit> enemies{};
+    std::vector<BotAction> actions{};
+    std::vector<Production> production{};
+    std::vector<BotUnit> neutral_buildings{};
+    std::int32_t max_orders_per_step{};
+    std::optional<std::vector<BotSuperWeapon>> superweapons{};
+    std::optional<std::vector<BotPlayer>> players{};
+    std::optional<std::vector<BotUnit>> allies{};
+    std::optional<std::vector<ExploredRow>> explored_terrain{};
+    std::optional<std::vector<BotSuperWeaponTimer>> superweapon_timers{};
+};
+
+}  // namespace model
+
 namespace request {
 inline std::string stop(int tick, std::string_view actor) {
     return "r:" + std::to_string(tick) + ":stop:" + std::string(actor);
@@ -124,8 +231,6 @@ inline std::string superweapon(int tick, std::string_view type, int x, int y) {
 // END generated parameterized requests
 
 // 协议上限（docs/bot-protocol.md）
-inline constexpr std::size_t kMaxObservationBytes = 1024 * 1024;  // 单条观测 1 MiB（不含 LF）
-inline constexpr std::size_t kMaxReplyBytes       = 16 * 1024;    // v2 单条回复 16 KiB
 inline constexpr int         kMaxJsonDepth        = 64;           // JSON 嵌套深度限制
 
 namespace detail { class parser; struct grid_decoder; class view_decoder; }
@@ -937,13 +1042,13 @@ int run(F&& decide, Options options = {}) {
         if (st == detail::line_status::too_long)
             return detail::fail("protocol_error", "oversized line before BOOT");
         if (line.empty()) continue;          // 容忍多余空行
-        if (line == "BOOT") break;
+        if (line == kBoot) break;
         return detail::fail("protocol_error", "expected BOOT");
     }
 
     // 2) ready
     {
-        std::string ready = "{\"type\":\"ready\",\"protocolVersion\":2";
+        std::string ready = "{\"type\":\"ready\",\"protocolVersion\":" + std::to_string(kProtocolVersion);
         if (!options.name.empty()) {
             ready += ",\"name\":";
             detail::append_json_string(ready, options.name);
@@ -999,7 +1104,7 @@ int run(F&& decide, Options options = {}) {
         if (tick_v.kind() != Value::Kind::Int || tick_v.integer() < 0)
             return detail::fail("protocol_error", "tick is not a non-negative integer");
         const std::int64_t max_orders = view["maxOrdersPerStep"].integer(-1);
-        if (max_orders < 1 || max_orders > 128)
+        if (max_orders < 1 || max_orders > kMaxOrders)
             return detail::fail("protocol_error",
                                 "maxOrdersPerStep out of range 1..128");
 

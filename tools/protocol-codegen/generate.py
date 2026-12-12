@@ -1,9 +1,11 @@
-"""Generate the Arena action tables. Requires Python 3.11+."""
+"""Generate Arena protocol bindings. Requires Python 3.11+."""
 import argparse
 from pathlib import Path
 import sys
 import tomllib
 
+import messages
+from types_model import declarations, fields_for
 from action_model import validate
 from render_actions import csharp, rust
 
@@ -19,11 +21,17 @@ ARGS = {
 }
 
 
-def generate(data, wire, header):
+def generate(data, wire, header, types, msg):
     kinds, candidates, params = validate(data, wire)
     cs = [NOTICE, *csharp(data, wire, kinds, candidates, params)]
     rs = [NOTICE, *rust(data, wire, kinds, params)]
-    cpp = [BEGIN, NOTICE, "namespace request {"]
+    limits = msg["limits"]
+    cpp = [BEGIN, NOTICE, messages.NOTICE, f'inline constexpr std::size_t kMaxObservationBytes = {limits["observation_bytes"]};',
+           f'inline constexpr std::size_t kMaxReplyBytes = {limits["reply_bytes"]};',
+           f'inline constexpr int kMaxOrders = {limits["max_orders"]};',
+           f'inline constexpr int kProtocolVersion = {msg["version"]};',
+           f'inline constexpr std::string_view kBoot = "{msg["boot"]}";',
+           "", declarations(types, "cpp"), "", "namespace request {"]
     for name, row in params.items():
         args, tail = ARGS[row["shape"]]
         cpp.extend([f"inline std::string {name}(int tick, std::string_view actor{args}) {{",
@@ -47,12 +55,23 @@ def main():
     paths = [ROOT / "dotnet/Arena/BotProtocol.g.cs", HOST / "actions.gen.rs", sdk]
     data = tomllib.loads((ROOT / "protocol/actions.toml").read_text(encoding="utf-8"))
     wire = tomllib.loads((ROOT / "protocol/transport/vr1.toml").read_text(encoding="utf-8"))
+    types = fields_for(tomllib.loads((ROOT / "protocol/types.toml").read_text(encoding="utf-8")))
+    msg = tomllib.loads((ROOT / "protocol/messages.toml").read_text(encoding="utf-8"))
+    messages.validate_messages(msg, types)
+    outputs = dict(zip(paths, generate(data, wire, sdk.read_text(encoding="utf-8"), types, msg), strict=True))
+    outputs.update({
+        ROOT / "dotnet/Arena/BotTypes.g.cs": declarations(types, "cs"),
+        ROOT / "dotnet/Arena/BotMessages.g.cs": messages.render(msg),
+        ROOT / "protocol/generated/rust/model.rs": declarations(types, "rust"),
+        ROOT / "examples/moonbit-sdk/model.mbt": declarations(types, "moon"),
+    })
     stale = False
-    for path, content in zip(paths, generate(data, wire, sdk.read_text(encoding="utf-8")), strict=True):
+    for path, content in outputs.items():
         if not path.exists() or path.read_text(encoding="utf-8") != content:
             stale = True
             print(path.relative_to(ROOT))
             if not args.check:
+                path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding="utf-8", newline="\n")
     return int(args.check and stale)
 
