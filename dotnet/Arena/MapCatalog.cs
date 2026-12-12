@@ -127,7 +127,7 @@ internal sealed record StockMode(string Id, int OriginalRow, string Class, strin
             v.GetProperty("superWeapons").GetBoolean() != cfg.Superweapons ||
             v.GetProperty("mcvRedeploy").GetBoolean() != (cfg.McvRedeploy ?? false) ||
             v.GetProperty("fogOfWar").GetBoolean() != (cfg.FogOfWar ?? false) ||
-            !v.GetProperty("shroud").GetBoolean() || v.GetProperty("allyChangeAllowed").GetBoolean())
+            v.GetProperty("crates").GetBoolean() || !v.GetProperty("shroud").GetBoolean() || v.GetProperty("allyChangeAllowed").GetBoolean())
             throw new InvalidDataException($"Loaded VERA mode or room options differ from {Id}");
     }
 }

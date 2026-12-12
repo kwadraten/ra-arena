@@ -778,10 +778,17 @@ internal static class SelfTest
                 @namespace = "yr", originalRow = 8, @class = "ManBattle", overrideFile = "MPNavalMD.ini", overrideSha256 = new string('a', 64), includeSha256 = Array.Empty<string>(),
                 startingCredits = 10000, unitCount = 0, bases = true, shortGame = true, superWeapons = false,
                 mcvRedeploy = false, fogOfWar = false, shroud = true, allyChangeAllowed = false,
-                techLevel = 10, buildOffAlly = true,
+                techLevel = 10, buildOffAlly = true, crates = false,
             },
         });
         MatchInfo info = selected.Opening(data, cfg, 2);
+        using (var altered = JsonDocument.Parse(data.GetRawText().Replace("\"crates\":false", "\"crates\":true")))
+        {
+            bool rejected = false;
+            try { selected.Opening(altered.RootElement, cfg, 2); }
+            catch (InvalidDataException) { rejected = true; }
+            Require(rejected, "reject unexpected crates in effective options");
+        }
         var view = new BotView(0, 0, [9, 10], [], null, [], [], [], [], [], [], MatchInfo: info);
         int size = 1024;
         var bytes = BotSession.EncodeObservation(view, "view-v4", ref size);

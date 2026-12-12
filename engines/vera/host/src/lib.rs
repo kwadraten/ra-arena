@@ -174,7 +174,7 @@ fn run_match(
             "shortGame": opts.short_game, "bases": opts.bases, "superWeapons": opts.super_weapons,
             "mcvRedeploy": opts.mcv_redeploy, "fogOfWar": opts.fog_of_war, "shroud": opts.shroud,
             "techLevel": opts.tech_level, "allyChangeAllowed": opts.ally_change_allowed,
-            "buildOffAlly": opts.build_off_ally
+            "buildOffAlly": opts.build_off_ally, "crates": opts.crates
         })
     });
     if let Some(mode) = &effective_mode {

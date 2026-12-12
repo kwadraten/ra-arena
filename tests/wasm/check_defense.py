@@ -1,5 +1,6 @@
 """Unranked two-team deadline and stage verification. Same local inputs as check_modes.py."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -38,11 +39,49 @@ def run(arena, host, game, cpp, module):
         room["defense"] = dict(policy, rulesHash="0"*16)
         invalid, _ = play("wrong-rules", "invalid")
         assert not (invalid / "replays/round-1.json").exists()
+        del room["defense"]
+        sidecar = work / "Isle.arena.toml"
+        declaration = dict(version=1, gameMode=room["gameMode"], mapSha256=policy["mapSha256"],
+                           rulesHash=policy["rulesHash"], forcedOptionsSha256=manifest["forcedOptionsSha256"],
+                           objective="defense", visibility="public", defendingTeam=0, phaseFrame=48, deadlineFrame=96)
+
+        def select(fields, suffix=""):
+            raw = ("".join(f"{k} = {json.dumps(v)}\n" for k, v in fields.items()) + suffix).encode()
+            sidecar.write_bytes(raw)
+            room["scenario"] = dict(path=sidecar.name, sha256=hashlib.sha256(raw).hexdigest())
+
+        for name, overrides, error in [
+                ("edited", {}, "digest differs"),
+                ("duplicate", {}, "duplicate scenario"),
+                ("script", {"script": "run"}, "Unknown scenario"),
+                ("unsupported", {"objective": "unknown"}, "public defense"),
+                ("options", {"forcedOptionsSha256": "0"*64}, "forced options differ"),
+                ("mode", {"gameMode": "yr:navalwar"}, "matching gameMode"),
+                ("map", {"mapSha256": "0"*64}, "declared map digest")]:
+            select(declaration | overrides, "version = 1" if name == "duplicate" else "")
+            if name == "edited":
+                sidecar.write_bytes(sidecar.read_bytes() + b"# changed")
+            config.write_text(json.dumps(room), encoding="utf-8")
+            bad = subprocess.run([arena, "run", "--config", config, "--out", work / name,
+                                  "--game", game, "--vera-host", host], capture_output=True, timeout=60)
+            assert bad.returncode and error.encode() in bad.stderr, (name, bad.stderr)
+            assert not (work / name / "results.jsonl").exists()
+        print("Rejected seven invalid declarations before play", flush=True)
         cases = []
         for label, defense in [("hold", policy), ("stages", dict(policy, phaseFrame=48, deadlineFrame=96)),
                                ("attacker", dict(policy, team=1))]:
-            room["defense"] = defense
+            if label == "stages":
+                select(declaration)
+            else:
+                room.pop("scenario", None)
+                room["defense"] = defense
             output, result = play(label, "finished")
+            if label == "stages":
+                settings = json.loads((output / "manifest.json").read_bytes())["settings"]
+                assert settings["scenario"] == room["scenario"] and settings["defense"] == defense
+                sidecar.unlink()
+            else:
+                del room["defense"]
             expected = dict(frame=defense["deadlineFrame"], stage=2 if label == "stages" else 1,
                             winningTeam=defense["team"], reason="held_until_deadline")
             assert result["decision"] == expected and result["winner"] == f"p{1+defense['team']}"
@@ -52,6 +91,7 @@ def run(arena, host, game, cpp, module):
                 if info:
                     assert info["role"] == ("attacker" if label == "attacker" else "defender")
                     assert "mapSha256" not in info and "rulesHash" not in info
+                    assert "scenario" not in info and "forcedOptionsSha256" not in info
                     updates[info["effectiveFrame"]] = info["objectives"][0]
             assert updates[0]["deadlineFrame"] == 48
             if label == "stages":

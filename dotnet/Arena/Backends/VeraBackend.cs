@@ -115,10 +115,10 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (cfg.GameMode is { } selected)
         {
             if (hostVersion?.Contains("stock-mode-v1", StringComparison.Ordinal) != true ||
-                !hostVersion.Contains("stock-layer-hash-v1", StringComparison.Ordinal) ||
+                !hostVersion.Contains("stock-layer-hash-v2", StringComparison.Ordinal) ||
                 !hostVersion.Contains("match-info-v1", StringComparison.Ordinal) ||
                 !hostVersion.Contains("public-rules-v3", StringComparison.Ordinal))
-                throw new ArgumentException("Explicit modes require stock-mode-v1, stock-layer-hash-v1, match-info-v1 and public-rules-v3");
+                throw new ArgumentException("Explicit modes require stock-mode-v1, stock-layer-hash-v2, match-info-v1 and public-rules-v3");
             manifest["selectedMode"] = StockMode.Resolve(selected);
             var forced = new
             {
@@ -130,6 +130,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             manifest["forcedOptions"] = forced;
             manifest["forcedOptionsSha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
                 JsonSerializer.SerializeToUtf8Bytes(forced, Program.Json))).ToLowerInvariant();
+            if (cfg.Scenario is not null && cfg.ScenarioOptionsHash != (string?)manifest["forcedOptionsSha256"])
+                throw new ArgumentException("Scenario forced options differ from reviewed declaration");
             if (_mapInfo is null) await MapSeatsAsync(ct);
             if (cfg.Defense is { } policy && (!hostVersion.Contains("defense-v1", StringComparison.Ordinal) ||
                 _mapInfo!.Value.GetProperty("sourceSha256").GetString() != policy.MapSha256))

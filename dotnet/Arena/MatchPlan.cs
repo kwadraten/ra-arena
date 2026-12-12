@@ -23,6 +23,9 @@ internal sealed record ArenaConfig
     public string? GameMode { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public DefensePolicy? Defense { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public ScenarioFile? Scenario { get; init; }
+    internal string? ScenarioOptionsHash { get; init; }
     public string? Map { get; init; }
     public string VeraMap { get; init; } = "XMP02T2.MAP";
     public bool? McvRedeploy { get; init; }
@@ -267,6 +270,7 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         ArenaConfig cfg = JsonSerializer.Deserialize<ArenaConfig>(bytes, Program.Json)
             ?? throw new ArgumentException("Empty configuration");
         string basePath = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        if (cfg.Scenario is { } scenario) cfg = scenario.Resolve(cfg, basePath);
         var bots = cfg.Bots?.ToDictionary(pair => pair.Key, pair => BotSpec.Parse(pair.Value), StringComparer.Ordinal)
             ?? throw new ArgumentException("Configuration must specify bots");
         return Create(cfg with { Bots = null }, bots, basePath, onlyRound, allowExe, allowUnsandboxedCpp);
