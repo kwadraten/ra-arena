@@ -68,7 +68,7 @@ def validate(data, wire):
     require(data["authorization"] == dict(visibility="current_seat", alias_lifetime="current_tick",
             candidate="current_action_id", parameterized="actor_capabilities", superweapon="superweapons",
             coordinates="message_limits"), "incompatible action authorization")
-    require(set(wire) == {"schema", "version", "lane_variants", "kinds", "capabilities_per_actor"}
+    require(set(wire) == {"schema", "version", "lane_variants", "kinds", "capabilities_per_actor", "limits", "rows", "tails", "values"}
             and type(wire["schema"]) is int and wire["schema"] == 1 and type(wire["version"]) is int
             and wire["version"] == 6, "expected VR1 v6")
     require(type(wire["capabilities_per_actor"]) is int and 0 < wire["capabilities_per_actor"] <= 65534,

@@ -79,11 +79,10 @@ class CodegenTests(unittest.TestCase):
             "crates/wasm-ext/abi/src/triggers.rs", "crates/wasm-ext/src/host.rs", "crates/wasm-ext/abi/src/lib.rs", "crates/wasm-ext/src/module.rs",
             "src/sim/ext_state/mod.rs", "src/sim/ext_modules/mod.rs",
             "src/sim/ext_modules/orders.rs", "src/skirmish_launch/bot_files.rs")]
-        for file in [*abi, Path("engines/vera/live-replay/src/engine.rs"), *Path("protocol").rglob("*.toml"), SDK, *SCRIPT.parent.glob("*.py"), SCRIPT.parent / "sdk.mbt.in"]:
+        for file in [*abi, Path("engines/vera/host/src/view.rs"), Path("dotnet/Arena/NativeView.cs"),
+                     Path("engines/vera/live-replay/src/engine.rs"), *Path("protocol").rglob("*.toml"), SDK, *SCRIPT.parent.glob("*.py"), SCRIPT.parent / "sdk.mbt.in"]:
             (self.root / file).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / file, self.root / file)
-        (self.root / "dotnet/Arena").mkdir(parents=True)
-        (self.root / "engines/vera/host/src").mkdir(parents=True)
 
     def generate(self, *args):
         return subprocess.run([sys.executable, SCRIPT, *args], cwd=self.root, capture_output=True)
@@ -270,10 +269,39 @@ class CodegenTests(unittest.TestCase):
                 self.assertNotIn(b"Traceback", result.stderr)
                 path.write_text(original, encoding="utf-8")
 
+    def test_vr1_shared_layout(self):
+        self.assertEqual(self.generate().returncode, 0)
+        path = self.root / "protocol/transport/vr1.toml"
+        source = path.read_text()
+        path.write_text(source.replace('economy = ["p", "credits", "output", "drain"]',
+                                       'economy = ["p", "credits", "drain", "output"]')
+                        .replace("order = 1800", "order = 1750"))
+        files = {Path("engines/vera/host/src/view.rs"): b"p\\t{credits}\\t{drain}\\t{output}",
+                 Path("dotnet/Arena/NativeView.cs"): b'["p", var credits, var drain, var output]',
+                 Path("dotnet/Arena/BotProtocol.g.cs"): b"int Order = 1750;"}
+        stale = self.generate("--check")
+        self.assertEqual(stale.returncode, 1, stale.stderr)
+        self.assertEqual({Path(line) for line in stale.stdout.decode().splitlines()}, set(files))
+        self.assertEqual(self.generate().returncode, 0)
+        for file, token in files.items():
+            self.assertIn(token, (self.root / file).read_bytes())
+        self.assertEqual(self.generate("--check").returncode, 0)
+        for file in files:
+            target = self.root / file
+            original = target.read_bytes()
+            changed = original.replace(files[file], files[file].replace(b"credits", b"stale").replace(b"1750", b"1000"))
+            target.write_bytes(changed)
+            self.assertEqual(self.generate("--check").returncode, 1)
+            self.assertEqual(target.read_bytes(), changed)
+            self.assertEqual(self.generate().returncode, 0)
+            self.assertEqual(target.read_bytes(), original)
+
     def test_wire_errors(self):
         path = self.root / "protocol/transport/vr1.toml"
         original = path.read_text()
-        for old, new in [('variant = "Move"', 'variant = "AttackMove"'),
+        for old, new in [('order = 1800', 'order = true'), ('unit = ["u"', 'unit = ["o"'),
+                         ('"credits", "output"', '"credits", "credits"'), ('"veterancy"', '"unknown"'),
+                         ('variant = "Move"', 'variant = "AttackMove"'),
                          ('scope = "Cell"', 'scope = "Unknown"'),
                          ('version = 6', 'version = 5'), ('name = "move"', 'name = "unknown"')]:
             with self.subTest(new=new):

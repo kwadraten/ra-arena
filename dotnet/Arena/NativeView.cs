@@ -88,7 +88,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                                     NativeEnemy[]? Allies = null, ExploredRow[]? ExploredTerrain = null,
                                     BotSuperWeaponTimer[]? SuperweaponTimers = null)
 {
-    internal const int FileCap = 500_000;
+    // VR1 fields generated from protocol/transport/vr1.toml. Do not edit marked fields.
+    internal const int FileCap = Vr1Limits.Bytes;
 
     public static NativeView? Read(string work)
     {
@@ -184,14 +185,14 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             var fields = Fields(row);
             switch (fields)
             {
-                case ["u", var id, var x, var y]:
+                case /* VR1:unit */ ["u", var id, var x, var y]:
                 {
                     var unit = new NativeUnit(Natural(id), Natural(x, 511), Natural(y, 511));
                     if (strict && unit.Id == 0 || !controllable.TryAdd(unit.Id, unit))
                         throw new InvalidDataException("Duplicate controllable unit");
                     break;
                 }
-                case ["o", var id, var x, var y, var category, var code, var hp, var maxHp, .. var tail]:
+                case /* VR1:own */ ["o", var id, var x, var y, var category, var code, var hp, var maxHp, .. var tail]:
                 {
                     // Bounded trailing fields, any order: "repair" marks a
                     // repair-mode IFV; "cargo" + count is the visible bale
@@ -231,10 +232,10 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                         throw new InvalidDataException("Invalid or duplicate friendly object");
                     break;
                 }
-                case ["p", var credits, var output, var drain] when economy is null:
+                case /* VR1:economy */ ["p", var credits, var output, var drain] when economy is null:
                     economy = new(Integer(credits), Integer(output), Integer(drain));
                     break;
-                case ["t", var x, var y, var kind, .. var extra]:
+                case /* VR1:terrain */ ["t", var x, var y, var kind, .. var extra]:
                 {
                     // Optional marks, fixed order: gems, object NAME, overlay NAME.
                     int at = 0;
@@ -250,7 +251,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                         throw new InvalidDataException("Duplicate terrain cell");
                     break;
                 }
-                case ["r", var x, var y] when mirror is not null:
+                case /* VR1:remove */ ["r", var x, var y] when mirror is not null:
                     mirror.Remove(Natural(x, 511), Natural(y, 511));
                     break;
                 case ["v", "2" or "3" or "4"] when sdk == 0:
@@ -261,7 +262,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     if (skirmish.Hard > skirmish.Opponents)
                         throw new InvalidDataException("Invalid native skirmish participants");
                     break;
-                case ["q", var category, var code, var progress, var state, var queued]:
+                case /* VR1:production */ ["q", var category, var code, var progress, var state, var queued]:
                 {
                     if (!BotProtocol.ProductionCategory(category) || !TypeToken(code)
                         || state is not ("building" or "paused" or "ready" or "queued"))
@@ -273,8 +274,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     production.Add(new(category, code, pct, state, count));
                     break;
                 }
-                case ["L", var id, var x, var y, var category, var code, var hp, var owner, var rank,
-                      var mode, var cargo, var occupants, var capacity] when vera:
+                case /* VR1:ally */ ["L", var id, var x, var y, var category, var code, var hp, var owner, var rank, var mode, var cargo, var occupants, var capacity] when vera:
                 {
                     int? OptionalCount(string raw) => raw == "-1" ? null : Natural(raw, 8192);
                     var ally = new NativeEnemy(Natural(id), Natural(x, 511), Natural(y, 511), category, code,
@@ -287,10 +287,10 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                         throw new InvalidDataException("Invalid allied contact");
                     break;
                 }
-                case ["M"] when vera && explored is null:
+                case /* VR1:explored */ ["M"] when vera && explored is null:
                     explored = new();
                     break;
-                case ["m", var y, var x, var cells] when vera && explored is not null:
+                case /* VR1:span */ ["m", var y, var x, var cells] when vera && explored is not null:
                 {
                     var mapRow = new ExploredRow(Natural(y, 511), Natural(x, 511), cells);
                     if (cells.Length == 0 || cells.Length > 512 - mapRow.X ||
@@ -299,9 +299,9 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                         throw new InvalidDataException("Invalid explored map row");
                     break;
                 }
-                case ["e" or "n", var id, var x, var y, var category, var code, var health, .. var more]:
+                case /* VR1:enemy */ ["e" or "n", var id, var x, var y, var category, var code, var health, .. var more]:
                 {
-                    bool isNeutral = fields[0] == "n";
+                    bool isNeutral = fields[0] == /* tag:neutral */ "n";
                     int? room = null;
                     string? owner = null;
                     bool bad = false;
@@ -329,7 +329,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                         throw new InvalidDataException("Invalid or duplicate visible contact");
                     break;
                 }
-                case ["P", var pName, var pCountry, var pKind, var pState, var pOwn] when vera:
+                case /* VR1:player */ ["P", var pName, var pCountry, var pKind, var pState, var pOwn] when vera:
                 {
                     if (!HouseName(pName) || pKind is not ("human" or "ai") ||
                         pState is not ("alive" or "defeated") || pOwn is not ("own" or "other") ||
@@ -340,27 +340,27 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                                     pKind == "human", pState == "defeated", pOwn == "own"));
                     break;
                 }
-                case ["a", ..]:
+                case /* VR1:action */ ["a", ..]:
                 {
                     var order = ParseOrder(fields, vera, sdk);
                     if (uniqueOrders.Add(order)) orders.Add(order);
                     else if (strict) throw new InvalidDataException("Duplicate native action");
                     break;
                 }
-                case ["c", var id, var raw] when sdk == 6:
+                case /* VR1:capabilities */ ["c", var id, var raw] when sdk == 6:
                 {
                     string[] kinds = raw.Split(',');
-                    if (!ValidCapabilityRow(kinds) || capabilities.Count >= 1024 ||
+                    if (!ValidCapabilityRow(kinds) || capabilities.Count >= Vr1Limits.Own ||
                         !capabilities.TryAdd(Natural(id), kinds))
                         throw new InvalidDataException("Invalid parameterized action capability");
                     break;
                 }
-                case ["w", var code, "cell" or "none"] when sdk == 6:
+                case /* VR1:request */ ["w", var code, "cell" or "none"] when sdk == 6:
                     if (!TypeToken(code) || code.Contains(':') || superweapons.Count >= 128 ||
                         !superweapons.TryAdd(code, new(code, fields[2])))
                         throw new InvalidDataException("Invalid superweapon capability");
                     break;
-                case ["W", var timerCode, "charging" or "paused" or "ready" or "idle" or "draining", var frames]
+                case /* VR1:timer */ ["W", var timerCode, "charging" or "paused" or "ready" or "idle" or "draining", var frames]
                     when vera && sdk == 6:
                     if (!TypeToken(timerCode) || timerCode.Contains(':') || superweaponTimers.Count >= 128 ||
                         !superweaponTimers.TryAdd(timerCode, new(timerCode, fields[2], Natural(frames))))
@@ -373,13 +373,14 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         }
         // Terminal views carry no rows, so the mirror only stands in for playing views.
         if (mirror is not null && phase == Phase.Playing) land = mirror.Cells();
-        if (controllable.Count > 1024 || detailed.Count > 1024 || orders.Count > 4096 || land.Count > 4096
-            || enemy.Count + neutral.Count > 512 || allies.Count > 1024 || production.Count > 1024)
+        if (controllable.Count > Vr1Limits.Own || detailed.Count > Vr1Limits.Own || orders.Count > 4096
+            || land.Count > Vr1Limits.Terrain
+            || enemy.Count + neutral.Count > Vr1Limits.Contact || allies.Count > Vr1Limits.Ally || production.Count > Vr1Limits.Production)
             throw new InvalidDataException("Native observation exceeds bounds");
-        if (vera && (orders.Count > 1800 || orders.Count(o => BotProtocol.IsObjectCandidate(o.Kind)) > 384 ||
-                     orders.Count(o => o.Kind is "board" or "repair_vehicle") > 64 ||
-                     orders.Count(o => o.Kind == "force_attack") > 256 ||
-                     orders.Count(o => o.Kind == "place") > 128))
+        if (vera && (orders.Count > Vr1Limits.Order || orders.Count(o => BotProtocol.IsObjectCandidate(o.Kind)) > Vr1Limits.Target ||
+                     orders.Count(o => o.Kind is "board" or "repair_vehicle") > Vr1Limits.Transport ||
+                     orders.Count(o => o.Kind == "force_attack") > Vr1Limits.ForceCell ||
+                     orders.Count(o => o.Kind == "place") > Vr1Limits.Place))
             throw new InvalidDataException("VERA actions exceed bounds");
         if (yr6 && (orders.Count(o => o.Kind == "detonate") > 128 || orders.Count(o => o.Kind == "sell_wall") > 128 ||
             orders.Count(o => BotProtocol.IsObjectCandidate(o.Kind) && o.Kind != "detonate") > 384 ||

@@ -9,6 +9,7 @@ import messages
 import match_cache
 import scenario
 import transport
+import vr1
 import package_cpp
 import wasm_abi
 from types_model import declarations, fields_for
@@ -109,6 +110,10 @@ def main():
     view = tomllib.loads((ROOT / "protocol/transport/view.toml").read_text(encoding="utf-8"))
     grid = tomllib.loads((ROOT / "protocol/transport/grid.toml").read_text(encoding="utf-8"))
     outputs = dict(zip(paths, generate(data, wire, sdk.read_text(encoding="utf-8"), types, msg, view, grid, profile), strict=True))
+    encoder, decoder = HOST / "view.rs", ROOT / "dotnet/Arena/NativeView.cs"
+    outputs[encoder], outputs[decoder], limits = vr1.generate(
+        wire, encoder.read_text(encoding="utf-8"), decoder.read_text(encoding="utf-8"))
+    outputs[paths[0]] += limits
     # VIEW1-4 predate the negotiated match-info-v1 JSON extension.
     legacy = {}
     def visit(name):

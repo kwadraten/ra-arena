@@ -21,7 +21,8 @@ use crate::{
     policy::{Relation, Role, in_wire_bounds},
 };
 
-pub const BYTE_CAP: usize = 500_000;
+// VR1 fields generated from protocol/transport/vr1.toml. Do not edit marked fields.
+pub const BYTE_CAP: usize = /* limits:bytes */ 500000;
 pub const WIRE_MAX: u64 = i32::MAX as u64;
 
 #[derive(Clone, Copy)]
@@ -39,7 +40,7 @@ enum Budget {
     Ally,
 }
 
-const CAPS: [usize; 10] = [1024, 4096, 512, 1024, 1800, 384, 64, 128, 256, 1024];
+const CAPS: [usize; 10] = /* limits:caps */ [1024, 4096, 512, 1024, 1800, 384, 64, 128, 256, 1024];
 
 struct Writer {
     bytes: String,
@@ -50,7 +51,7 @@ struct Writer {
 impl Writer {
     fn new(frame: u64, phase: &str, ack: u64) -> Self {
         Self {
-            bytes: format!("VR1\t{frame}\t{phase}\t{ack}\nv\t6\n"),
+            bytes: format!(/* VR1:header */ "VR1\t{frame}\t{phase}\t{ack}\nv\t6\n"),
             row: String::with_capacity(96),
             counts: [0; CAPS.len()],
         }
@@ -262,11 +263,11 @@ impl<'a> Projection<'a> {
             type_token(ty)
                 && self.writer.append(
                     budgets,
-                    format_args!("a\t{kind}\t{id}\t{a}\t{b}\t{ty}\t{category}\n"),
+                    format_args!(/* VR1:product */ "a\t{kind}\t{id}\t{a}\t{b}\t{ty}\t{category}\n"),
                 )
         } else {
             self.writer
-                .append(budgets, format_args!("a\t{kind}\t{id}\t{a}\t{b}\n"))
+                .append(budgets, format_args!(/* VR1:action */ "a\t{kind}\t{id}\t{a}\t{b}\n"))
         };
         if ok {
             self.view.orders.push(order);
@@ -297,7 +298,7 @@ impl<'a> Projection<'a> {
             let country = country.as_deref().unwrap_or("-");
             self.writer.append(
                 &[],
-                format_args!("P\t{name}\t{country}\t{kind}\t{state}\t{own}\n"),
+                format_args!(/* VR1:player */ "P\t{name}\t{country}\t{kind}\t{state}\t{own}\n"),
             );
         }
     }
@@ -367,11 +368,11 @@ impl<'a> Projection<'a> {
                     ""
                 };
                 let ok = if orderable {
-                    self.writer.append(&[Budget::Own], format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}{veterancy}\nu\t{id}\t{x}\t{y}\n"))
+                    self.writer.append(&[Budget::Own], format_args!(/* VR1:controlled */ "o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}{veterancy}\nu\t{id}\t{x}\t{y}\n"))
                 } else {
                     self.writer.append(
                         &[Budget::Own],
-                        format_args!("o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}{veterancy}\n"),
+                        format_args!(/* VR1:own */ "o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}{veterancy}\n"),
                     )
                 };
                 if ok {
@@ -401,7 +402,7 @@ impl<'a> Projection<'a> {
                     } else { (-1, -1) };
                     self.writer.append(
                         &[Budget::Ally],
-                        format_args!("L\t{id}\t{x}\t{y}\t{category}\t{code}\t{health}\t{owner}\t{rank}\t{mode}\t{cargo}\t{occupants}\t{capacity}\n"),
+                        format_args!(/* VR1:ally */ "L\t{id}\t{x}\t{y}\t{category}\t{code}\t{health}\t{owner}\t{rank}\t{mode}\t{cargo}\t{occupants}\t{capacity}\n"),
                     );
                 }
             } else if !self.writer.full(Budget::Contact)
@@ -410,9 +411,9 @@ impl<'a> Projection<'a> {
                 && self.terrain((x, y))
             {
                 let row = if relation == Relation::Enemy {
-                    'e'
+                    /* tag:enemy */ 'e'
                 } else {
-                    'n'
+                    /* tag:neutral */ 'n'
                 };
                 let health = health5(hp, max);
                 // Capacity is type data the stock client shows on hover; the
@@ -426,7 +427,7 @@ impl<'a> Projection<'a> {
                 let owner_field = owner.as_ref().map_or(String::new(), |name| format!("\towner\t{name}"));
                 if self.writer.append(
                     &[Budget::Contact],
-                    format_args!("{row}\t{id}\t{x}\t{y}\t{category}\t{code}\t{health}{garrison}{owner_field}\n"),
+                    format_args!(/* VR1:enemy */ "{row}\t{id}\t{x}\t{y}\t{category}\t{code}\t{health}{garrison}{owner_field}\n"),
                 ) {
                     debug_assert!(checks.visible_cell((x, y)));
                     self.view.contacts.insert(id);
@@ -522,7 +523,7 @@ impl<'a> Projection<'a> {
         if !type_token(code)
             || !self.writer.append(
                 &[Budget::Production],
-                format_args!("q\t{name}\t{code}\t{progress}\t{state}\t{count}\n"),
+                format_args!(/* VR1:production */ "q\t{name}\t{code}\t{progress}\t{state}\t{count}\n"),
             )
         {
             return false;
@@ -768,7 +769,7 @@ impl<'a> Projection<'a> {
                     .join(",");
                 if self
                     .writer
-                    .append(&[], format_args!("c\t{}\t{names}\n", o.id))
+                    .append(&[], format_args!(/* VR1:capabilities */ "c\t{}\t{names}\n", o.id))
                 {
                     self.view
                         .capabilities
@@ -834,7 +835,7 @@ impl ExplorationMap {
     }
 
     fn write(&self, writer: &mut Writer, checks: &Checks, live_seat: bool) -> bool {
-        if !writer.append(&[], format_args!("M\n")) { return false; }
+        if !writer.append(&[], format_args!(/* VR1:explored */ "M\n")) { return false; }
         if !live_seat { return true; }
         for row in self.0.chunk_by(|a, b| a.0 == b.0) {
             let mut known = row.iter().filter(|&&(y, x, _)| checks.sim.fog().is_cell_revealed(checks.owner, x, y));
@@ -852,7 +853,7 @@ impl ExplorationMap {
                 cells.extend(std::iter::repeat_n('f', x as usize - start as usize - cells.len()));
                 cells.push(symbol(x, land));
             }
-            if !writer.append(&[], format_args!("m\t{y}\t{start}\t{cells}\n")) { return false; }
+            if !writer.append(&[], format_args!(/* VR1:span */ "m\t{y}\t{start}\t{cells}\n")) { return false; }
         }
         true
     }
@@ -901,7 +902,7 @@ fn project<'a>(
         map_knowledge: map.is_some() && live_seat,
     };
     p.writer
-        .append(&[], format_args!("p\t{credits}\t{output}\t{drain}\n"));
+        .append(&[], format_args!(/* VR1:economy */ "p\t{credits}\t{output}\t{drain}\n"));
     if p.player_roster {
         p.players();
     }
@@ -912,7 +913,7 @@ fn project<'a>(
             let shape = if no_target { "none" } else { "cell" };
             if type_token(code)
                 && !code.contains(':')
-                && p.writer.append(&[], format_args!("w\t{code}\t{shape}\n"))
+                && p.writer.append(&[], format_args!(/* VR1:request */ "w\t{code}\t{shape}\n"))
             {
                 p.view.superweapons.insert(code.to_owned());
             }
@@ -968,7 +969,7 @@ fn write_superweapon_timers(writer: &mut Writer, checks: &Checks<'_>) {
             .collect();
         timers.sort_unstable_by_key(|&(code, _, _)| code);
         for (code, state, frames) in timers.into_iter().take(128) {
-            writer.append(&[], format_args!("W\t{code}\t{state}\t{frames}\n"));
+            writer.append(&[], format_args!(/* VR1:timer */ "W\t{code}\t{state}\t{frames}\n"));
         }
     }
 }
@@ -980,7 +981,7 @@ fn write_terrain(writer: &mut Writer, mut cells: Vec<(Cell, String)>) -> bool {
     cells.sort_unstable_by_key(|&((x, y), _)| (y, x));
     cells
         .iter()
-        .all(|((x, y), row)| writer.append(&[], format_args!("t\t{x}\t{y}\t{row}\n")))
+        .all(|((x, y), row)| writer.append(&[], format_args!(/* VR1:terrain */ "t\t{x}\t{y}\t{row}\n")))
 }
 
 /// Append `t` rows for new or changed cells and `r` rows for cells no longer
@@ -994,12 +995,12 @@ fn write_terrain_delta(
     let visible: TerrainMemory = cells.into_iter().collect();
     for (&(x, y), row) in &visible {
         if memory.get(&(x, y)) != Some(row) {
-            ok &= writer.append(&[], format_args!("t\t{x}\t{y}\t{row}\n"));
+            ok &= writer.append(&[], format_args!(/* VR1:terrain */ "t\t{x}\t{y}\t{row}\n"));
         }
     }
     for &(x, y) in memory.keys() {
         if !visible.contains_key(&(x, y)) {
-            ok &= writer.append(&[], format_args!("r\t{x}\t{y}\n"));
+            ok &= writer.append(&[], format_args!(/* VR1:remove */ "r\t{x}\t{y}\n"));
         }
     }
     *memory = visible;

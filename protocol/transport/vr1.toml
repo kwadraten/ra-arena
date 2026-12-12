@@ -45,3 +45,45 @@ kinds = [
   { name = "cancel", variant = "Cancel", scope = "Product" },
   { name = "place", variant = "Place", scope = "Placement" },
 ]
+
+# Tab-delimited rows terminated by LF. Tail fragments include their own tabs.
+[limits]
+bytes = 500000
+own = 1024
+terrain = 4096
+contact = 512
+production = 1024
+order = 1800
+target = 384
+transport = 64
+place = 128
+force_cell = 256
+ally = 1024
+
+[rows]
+unit = ["u", "id", "x", "y"]
+own = ["o", "id", "x", "y", "category", "code", "hp", "max"]
+economy = ["p", "credits", "output", "drain"]
+terrain = ["t", "x", "y", "kind"]
+remove = ["r", "x", "y"]
+production = ["q", "category", "code", "progress", "state", "queued"]
+ally = ["L", "id", "x", "y", "category", "code", "health", "owner", "rank", "mode", "cargo", "occupants", "capacity"]
+explored = ["M"]
+span = ["m", "y", "x", "cells"]
+enemy = ["e", "id", "x", "y", "category", "code", "health"]
+neutral = ["n", "id", "x", "y", "category", "code", "health"]
+player = ["P", "name", "country", "kind", "state", "own"]
+action = ["a", "kind", "id", "a", "b"]
+capabilities = ["c", "id", "names"]
+request = ["w", "code", "shape"]
+timer = ["W", "code", "state", "frames"]
+
+[tails]
+own = ["mode", "cargo", "garrison", "veterancy"]
+contact = ["garrison", "owner_field"]
+terrain = ["marks"]
+product = ["ty", "category"]
+
+[values]
+shape = ["cell", "none"]
+timer = ["charging", "paused", "ready", "idle", "draining"]

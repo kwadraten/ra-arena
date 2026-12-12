@@ -15,7 +15,7 @@ moon -C examples/moonbit-sdk check --target wasm
 
 用 `python tools/protocol-codegen/generate.py --package-cpp runtime/cpp-kit` 向新目录或空目录输出 C++ 选手包。生成物过期时打包会失败。包内只包含公开定义、单头文件、模板、合成输入与预期输出、说明及 SHA-256 清单。
 
-修改 [protocol](../../protocol) 下的定义后执行第一条命令。默认写入 C# 和 Rust 生成文件，并仅替换 C++ 单头文件中标记的生成区。`--check` 只比较，过期或定义错误时返回非零。C++ 测试默认用 clang++，可传入兼容的编译器路径作为首个参数。
+修改 [protocol](../../protocol) 下的定义后执行第一条命令。默认写入各语言生成文件，并替换 C++ 单头文件、Rust 观测写入器和 C# 观测读取器中标记的生成区。`--check` 只比较，过期或定义错误时返回非零。C++ 测试默认用 clang++，可传入兼容的编译器路径作为首个参数。
 
 [types.toml](../../protocol/types.toml) 规定观测类型。数组后缀为 `[]`，`optional` 允许 JSON 省略字段，`default` 只描述构造对象时的默认值，不能据此省略线上必填字段。`units` 定义逻辑帧、决策步、格、资金和百分比等单位。`states` 列出已知的访问权限、规则状态和目标状态，接收方仍可保留未知字符串。生成器依赖排序后输出 C# 记录、C++ `ra_arena::model`、Rust Serde 结构和 MoonBit 结构。Rust 测试用独立 JSON 比较往返内容。
 
@@ -28,6 +28,8 @@ moon -C examples/moonbit-sdk check --target wasm
 [actions.toml](../../protocol/actions.toml) 中 `schema = 1` 的 `parameterized` 是有序数组。每个条目有三个必填字段。名称 `name` 必须对应 [VR1 绑定](../../protocol/transport/vr1.toml) 中的动作，`actor` 取 `unit` 或 `building`，`shape` 取 `self`、`cell` 或 `object`。顺序决定 VR1 能力行的输出顺序。对象请求还须指定 `target`，远程行军用 `terrain` 声明探索地图规则。超武由独立的类型和目标模式授权，不能写入此数组。
 
 `candidates` 列出可由 host 提供的普通候选，`guard` 选择该候选的动态授权检查，`public` 在内部和公开名称不同时指定公开名称。`batch` 声明批次互斥键。生成器为 C# 生成候选形状、授权分派、请求目标检查和回复解析，为 Rust 生成 Kind、顺序和生产类别映射，两端共同生成互斥键。
+
+[vr1.toml](../../protocol/transport/vr1.toml) 的 `rows` 指定行标签与字段顺序，`tails` 指定可选扩展，`limits` 指定字节与行数上限。生成器同时更新 `view.rs` 中的格式串、`NativeView.cs` 中的列表模式和 `BotProtocol.g.cs` 中的上限。保留 `/* VR1:... */`、`/* tag:... */` 和 `/* limits:... */` 标记，后面紧跟的字面量或模式由生成器维护。地形缓存合并地类和扩展，控制行和己方对象行在同一预算内写出。扩展值的采集、可见性和动态合法性仍由运行时处理。兼容版本不能随意调换字段，修改布局须同步检查共用这些行的 YR1 读取路径。
 
 [view.toml](../../protocol/transport/view.toml) 指定各版本的列顺序、标志位和回退条件。[grid.toml](../../protocol/transport/grid.toml) 定义地形载荷。生成器输出 C# VIEW 编码与 C++ 解码，共用 GRID 常量。基础整数、符号表和位图读写由各语言运行库实现。引擎动态合法性检查与上游 WASM 绑定独立维护。修改行为时先查阅[兼容性用例](../../tests/protocol/README.md)，不要从生成结果覆盖固定样例。
 

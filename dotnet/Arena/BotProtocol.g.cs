@@ -184,3 +184,18 @@ internal static partial class BotProtocol
         _ => $"object:{action.Unit}",
     };
 }
+
+internal static class Vr1Limits
+{
+    internal const int Bytes = 500000;
+    internal const int Own = 1024;
+    internal const int Terrain = 4096;
+    internal const int Contact = 512;
+    internal const int Production = 1024;
+    internal const int Order = 1800;
+    internal const int Target = 384;
+    internal const int Transport = 64;
+    internal const int Place = 128;
+    internal const int ForceCell = 256;
+    internal const int Ally = 1024;
+}
