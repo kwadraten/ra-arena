@@ -33,6 +33,12 @@ with tempfile.TemporaryDirectory() as tmp:
         ready, act = map(json.loads, result.stdout.splitlines())
         assert ready["type"] == "ready" and ready["protocolVersion"] == 2
         assert act == json.loads((kit / "expected.json").read_bytes())
+        sample = json.loads((kit / "observation.json").read_bytes())
+        blocked = dict(sample, actions=[dict(kind="wait", id="wait")])
+        data = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in [blocked, dict(sample, tick=1, frame=1, actions=[dict(kind="deploy", id="a1_0", unit="u1")])])
+        guarded = subprocess.run([args.worker.resolve(), wasm], cwd=kit, check=True, timeout=15,
+                                 input=data, stdout=subprocess.PIPE)
+        assert [json.loads(row)["actionIds"] for row in guarded.stdout.splitlines()[1:]] == [[], ["a1_0"]]
         print("Deployment passed", hashlib.sha256(wasm.read_bytes()).hexdigest())
 
         strategy = kit / "_build/wasm/release/build/opening/opening.wasm"

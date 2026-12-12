@@ -33,3 +33,5 @@
 `map_width()`、`map_height()` 以格为单位。用 `map_theater_is(b"SNOW")`、`map_coordinates_is(b"rx-ry")` 判断环境和坐标系。未匹配也可能是信息缺失。`competitor_seats()` 排除预留 AI，`mode_original_row()` 返回已知的原版启动行。
 
 多目标阶段用 `objective_kind_is(b"all")` 或 `objective_kind_is(b"any")` 判断组合方式。条件序号从 0 起，最多 8 项。例如 `goal_kind_is(0, b"score")` 和 `goal_points(0)` 读取第一项的分数要求。`goal_target_is(1, b"site1")` 可核对第二项是否指向已公开的同一站点。条件均描述防守队的任务。
+
+`deploy_offered(actor)` 检查本步该对象的展开候选。RA Arena 支持此查询时，`deploy_mcv` 找不到候选会返回 false 并跳过提交。未提供候选查询的宿主返回 `None`，继续使用原有的展开请求。

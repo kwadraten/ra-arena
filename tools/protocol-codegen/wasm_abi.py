@@ -76,7 +76,7 @@ def collect(base):
 def room_accessors(base, slots, rust, moon, extension):
     model = tomllib.loads((base / "protocol/types.toml").read_text(encoding="utf-8"))["types"]
     fields = {name: {row["name"]: row for row in item["fields"]} for name, item in model.items()}
-    if not slots or any(type(n) is not int or not 0 < n <= 2147483647 for n in slots.values()):
+    if not slots or any(type(n) is not int or not extension["objective_deadline_string"] + 64 <= n < 4999 for n in slots.values()):
         raise ValueError("invalid room string slot")
     if len(set(slots.values())) != len(slots) or min(slots.values()) <= max(
             extension["objective_deadline_string"] + 10 + len(extension["stock_types"]),

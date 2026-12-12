@@ -134,6 +134,24 @@ impl Seat {
                 self.objects.insert(id, (own, unit.clone()));
             }
         }
+        // This is a decision-local action offer, independent of static rules.
+        self.metadata_strings.retain(|id, _| *id < 5000);
+        self.metadata_strings
+            .insert(4999, "ra-arena/offers-v1".into());
+        let offered: std::collections::BTreeSet<_> = view
+            .actions
+            .iter()
+            .filter(|a| a.kind == "deploy")
+            .filter_map(|a| a.unit.as_ref())
+            .collect();
+        let mut deploy = 5000;
+        for (actor, (own, unit)) in &self.objects {
+            if *own && offered.contains(&unit.id) {
+                self.metadata_strings
+                    .insert(deploy, format!("ra-arena/offers-v1/deploy/{actor}"));
+                deploy += 1;
+            }
+        }
         for name in self
             .objects
             .values()

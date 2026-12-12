@@ -52,7 +52,19 @@ pub fn order(house : Int64, kind : Int, actor : Int64, target : Int64, value : I
   raw_order(house, data, 24 + count * 8)
 }
 
+fn decimal_id(value : Int64) -> Bytes {
+  let last = Bytes::make(1, (48 + (value % 10L).to_int()).to_byte())
+  if value < 10L { last } else { decimal_id(value / 10L) + last }
+}
+
+/// None on a host without Arena action offers.
+pub fn deploy_offered(actor : Int64) -> Bool? {
+  guard has_public_string(b"ra-arena/offers-v1") else { return None }
+  Some(actor > 0L && has_public_string(b"ra-arena/offers-v1/deploy/" + decimal_id(actor)))
+}
+
 pub fn deploy_mcv(house : Int64, actor : Int64) -> Bool {
+  guard deploy_offered(actor) != Some(false) else { return false }
   order(house, CMD_DEPLOY_MCV, actor, 0L, 0L) == STATUS_OK
 }
 
