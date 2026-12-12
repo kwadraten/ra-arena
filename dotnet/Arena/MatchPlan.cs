@@ -28,7 +28,8 @@ internal sealed record ArenaConfig
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public LobbySelection? Lobby { get; init; }
     internal LobbyMap? LobbyMap { get; init; }
-    internal bool UnverifiedObjective => Defense is null && (GameMode == "yr:cooperative" ||
+    internal bool LandRush => Lobby?.LandRushIni is not null;
+    internal bool UnverifiedObjective => !LandRush && Defense is null && (GameMode == "yr:cooperative" ||
         Lobby is { } selected && LobbyMap?.Modes.Single(m => m.Tag == selected.Tag).UnverifiedObjective == true);
     internal string? MixedRules { get; init; }
     internal string? ScenarioOptionsHash { get; init; }

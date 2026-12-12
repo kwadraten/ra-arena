@@ -3495,6 +3495,24 @@ fn stock_layers_change_loaded_technology() {
 
 #[test]
 #[ignore = "requires retail YR assets (RA2_DIR)"]
+fn land_rush_start_permissions_match_reviewed_declaration() {
+    let dir = game_dir(None).unwrap();
+    let mut cfg = fixture();
+    cfg.map = "XMP09DU.MAP".into();
+    cfg.stock_mode = Some(6);
+    let game = launch(&dir, &cfg).unwrap();
+    let rules = &game.scene.runtime.resources.rules;
+    for code in ["DOG", "ADOG", "MTNK", "E1", "GGI", "HTNK", "E2", "INIT", "LTNK"] {
+        assert_eq!(
+            rules.object(code).unwrap().allowed_to_start_in_multiplayer,
+            matches!(code, "DOG" | "ADOG"),
+            "{code}"
+        );
+    }
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
 fn additional_stock_modes_load_distinct_layers_and_rules() {
     use std::collections::BTreeSet;
     let dir = game_dir(None).unwrap();

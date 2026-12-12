@@ -53,6 +53,7 @@ pub struct MatchConfig {
     pub map: String,
     /// Source bytes from map-info. Optional for pre-pin engine configurations.
     pub map_sha256: Option<String>,
+    pub land_rush_sha256: Option<String>,
     pub seed: u32,
     pub seats: Vec<SeatConfig>,
     pub native_ai_side: Option<usize>,
@@ -217,6 +218,12 @@ impl MatchConfig {
         if self.unverified_objective {
             ensure!(self.stock_mode.is_some() && self.defense.is_none(),
                 "unverified objectives require an explicit mode without defense");
+        }
+        if let Some(pin) = &self.land_rush_sha256 {
+            ensure!(pin == crate::launch::LAND_RUSH && self.stock_mode == Some(6)
+                && self.stock_layer.is_some() && self.map_sha256.is_some()
+                && !self.unverified_objective && self.defense.is_none(),
+                "Land Rush requires the reviewed declaration, pinned Duel layer and ordinary victory");
         }
         ensure!(self.stock_layer.is_none() || self.stock_mode.is_some(),
             "stockLayer requires an explicit stockMode");

@@ -20,7 +20,7 @@ internal sealed record LobbyCatalog(string Sha256, LobbyMode[] Modes, LobbyMap[]
 {
     // The slot numbers are reviewed declarations for this exact catalog. Never
     // infer reservations from the title, filename, player count or briefing.
-    private const string Reviewed = "57790ed006fadc41dd00dc09e168bfb7518ffe6847ee545a56a3056b57f90429";
+    internal const string Reviewed = "57790ed006fadc41dd00dc09e168bfb7518ffe6847ee545a56a3056b57f90429";
     private static int[]? Slots(string digest, string entry) => digest != Reviewed ? null : entry switch
     {
         @"Maps\Yuri's Revenge\Survival\2_hard_survival_razer" => [3],
@@ -103,8 +103,10 @@ internal sealed record LobbyCatalog(string Sha256, LobbyMode[] Modes, LobbyMap[]
 }
 
 internal sealed record LobbySelection(string Path, string Sha256, string Entry, string Tag, string MapSha256,
-    bool AllowUnsupported = false)
+    bool AllowUnsupported = false, string? LandRushIni = null)
 {
+    internal const string LandRushSha256 = "ec1b1ce372872974e0e6b40deae23260797f68cfe85a3789962af474b9e3f332";
+
     internal LobbyMap Resolve(ArenaConfig cfg, string directory)
     {
         var catalog = LobbyCatalog.Read(System.IO.Path.GetFullPath(Path, directory));
@@ -116,7 +118,19 @@ internal sealed record LobbySelection(string Path, string Sha256, string Entry, 
             throw new InvalidDataException("Catalog requires a listed map, declared tag and explicit multi-seat full mode");
         if (mode.SpawnRow is { } row && row != StockMode.Resolve(cfg.GameMode).OriginalRow)
             throw new InvalidDataException("Lobby spawn row differs from requested engine mode");
-        if (!AllowUnsupported && (mode.UnverifiedObjective || mode.SpawnRow is null || mode.MapCodeIni is not null ||
+        if (LandRushIni is not null)
+        {
+            if (Sha256 != LobbyCatalog.Reviewed || Tag != "Land Rush" || mode.MapCodeIni != "Land Rush.ini" ||
+                mode.SpawnRow != 6 || cfg.Defense is not null || cfg.Scenario is not null ||
+                cfg.FixedCount != 0 || AllowUnsupported ||
+                mode.ForcedOptions is not null || mode.ExtraSpawnOptions || map.ForcedOptions is not null ||
+                map.ForcedSpawnOptions is not null)
+                throw new InvalidDataException("Land Rush requires the reviewed directory and stock room settings");
+            var code = BoundedFile.ReadAllBytes(System.IO.Path.GetFullPath(LandRushIni, directory), 4096);
+            if (!Convert.ToHexString(SHA256.HashData(code)).Equals(LandRushSha256, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("Land Rush map code differs from reviewed version");
+        }
+        else if (!AllowUnsupported && (mode.UnverifiedObjective || mode.SpawnRow is null || mode.MapCodeIni is not null ||
             mode.ForcedOptions is not null || mode.ExtraSpawnOptions || map.ForcedOptions is not null ||
             map.ForcedSpawnOptions is not null))
             throw new InvalidDataException("Unsupported lobby rules require explicit experimental opt-in");
@@ -131,6 +145,10 @@ internal sealed record LobbySelection(string Path, string Sha256, string Entry, 
             actual.GetProperty("maxSeats").GetInt32() != map.MaxPlayers ||
             !actual.TryGetProperty("startCells", out var cells) || cells.GetArrayLength() != map.Waypoints.Count)
             throw new InvalidDataException("Catalog map, capacity or start count differs from loaded map");
+        if (LandRushIni is not null && (!actual.TryGetProperty("catalogCandidates", out var candidates) ||
+            !candidates.EnumerateArray().Any(row => row.GetProperty("source").GetString() == "pkt" &&
+                row.GetProperty("modeTags").EnumerateArray().Any(tag => tag.GetString() == "duel"))))
+            throw new InvalidDataException("Land Rush requires a retail Duel map");
         var distinct = new HashSet<int>();
         foreach (var cell in cells.EnumerateArray())
         {

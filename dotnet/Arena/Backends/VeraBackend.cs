@@ -164,7 +164,12 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 var declaration = cfg.LobbyMap ?? throw new ArgumentException("Missing catalog review");
                 lobby.Verify(declaration, _mapInfo!.Value);
                 manifest["lobbyDeclaration"] = declaration;
-                manifest["lobbyRulesApplied"] = false;
+                manifest["lobbyRulesApplied"] = cfg.LandRush;
+                if (cfg.LandRush)
+                {
+                    manifest["mapCodeSha256"] = LobbySelection.LandRushSha256;
+                    manifest["lobbyRuleSource"] = "verified-stock-equivalent";
+                }
                 manifest["unverifiedObjective"] = cfg.UnverifiedObjective;
             }
             if (cfg.Defense is { } policy && (!hostVersion.Contains($"defense-v{policy.Version}", StringComparison.Ordinal) ||
@@ -278,6 +283,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 : round.Bots.Select((bot, i) => SeatDoc(bot, round.Sides is { } rs && i < rs.Length ? rs[i] : (i == 1 ? cfg.NativeAiSide : null) ?? cfg.Side,
                     i, round.Waypoint(cfg, i), null, false, i == 1 ? Round.NativeDifficulty(bot) : null)).ToArray(),
         };
+        if (cfg.LandRush) doc["landRushSha256"] = LobbySelection.LandRushSha256;
         if (cfg.UnverifiedObjective) doc["unverifiedObjective"] = true;
         if (cfg.Defense is { } policy) doc["defense"] = policy;
         if (cfg.NativeAiSide is { } nativeAiSide)
@@ -347,7 +353,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                         NativeBrutalVerified = false, NativeAiProof = null };
                 if (cfg.Defense is not null && result.Result.Decision is { } decision)
                     await VerifyReplayAsync(config, replay, result, decision, wall.Token);
-                if (cfg.MixedRules is not null || cfg.UnverifiedObjective && result.Result.Status == "invalid")
+                if (cfg.MixedRules is not null || cfg.LandRush || cfg.UnverifiedObjective && result.Result.Status == "invalid")
                     await VerifyReplayAsync(config, replay, result, null, wall.Token, cfg.UnverifiedObjective);
                 replayComplete = true;
                 return result;

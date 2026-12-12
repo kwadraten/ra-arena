@@ -128,7 +128,9 @@ internal sealed record StockMode(string Id, int OriginalRow, string Class, strin
             effective.GetProperty("superWeapons").GetBoolean(), effective.GetProperty("mcvRedeploy").GetBoolean(),
             effective.GetProperty("allyChangeAllowed").GetBoolean(), effective.GetProperty("buildOffAlly").GetBoolean(),
             effective.GetProperty("shroud").GetBoolean(), effective.GetProperty("fogOfWar").GetBoolean());
-        return new(1, 0, new(width, height, "rx-ry", theater), new("yr", Id[3..], Class, OriginalRow),
+        var mode = cfg.LandRush ? new GameModeInfo("cncnet", "landrush", Class, OriginalRow)
+                                : new GameModeInfo("yr", Id[3..], Class, OriginalRow);
+        return new(1, 0, new(width, height, "rx-ry", theater), mode,
             seats, "competitor", options, options, "unknown", [], cfg.UnverifiedObjective ? "unknown" : "none",
             cfg.UnverifiedObjective ? [new("custom", "custom", 1, "unknown", "declared")] : []);
     }
@@ -137,6 +139,8 @@ internal sealed record StockMode(string Id, int OriginalRow, string Class, strin
     {
         if (effective is not { ValueKind: JsonValueKind.Object } v ||
             v.GetProperty("namespace").GetString() != "yr" ||
+            (v.TryGetProperty("landRushSha256", out var pin) ? pin.GetString() : null) !=
+                (cfg.LandRush ? LobbySelection.LandRushSha256 : null) ||
             v.GetProperty("originalRow").GetInt32() != OriginalRow ||
             v.GetProperty("class").GetString() != Class || v.GetProperty("overrideFile").GetString() != OverrideFile ||
             !v.TryGetProperty("overrideSha256", out var layer) ||

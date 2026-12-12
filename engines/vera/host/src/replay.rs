@@ -59,13 +59,20 @@ pub fn write(log: &ReplayLog, path: &Path) -> Result<()> {
 
 // Keep the upstream command log readable by the viewer. Only the Arena
 // verifier interprets the additional, typed top-level decision.
-pub fn write_scenario(log: &ReplayLog, path: &Path, proof: Option<&crate::defense::Proof>) -> Result<()> {
+pub fn write_scenario(
+    log: &ReplayLog,
+    path: &Path,
+    proof: Option<&crate::defense::Proof>,
+    land_rush: Option<&str>,
+) -> Result<()> {
     #[derive(serde::Serialize)]
     struct Envelope<'a> {
         #[serde(skip_serializing_if = "Option::is_none")]
         arena_defense: Option<&'a crate::defense::Proof>,
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         arena_unverified_objective: bool,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arena_land_rush_sha256: Option<&'a str>,
         #[serde(flatten)]
         log: &'a ReplayLog,
     }
@@ -75,7 +82,8 @@ pub fn write_scenario(log: &ReplayLog, path: &Path, proof: Option<&crate::defens
         &mut writer,
         &Envelope {
             arena_defense: proof,
-            arena_unverified_objective: proof.is_none(),
+            arena_unverified_objective: proof.is_none() && land_rush.is_none(),
+            arena_land_rush_sha256: land_rush,
             log,
         },
     )?;
@@ -92,7 +100,7 @@ fn verify_seats(
     retail: &Path,
     log: &ReplayLog,
     map: &str,
-    policy: Adjudication<'_>,
+    policy: Option<Adjudication<'_>>,
     seek: Option<(&MatchConfig, usize, u64)>,
 ) -> Result<vera20k_core::sim::replay::ReplayVerification> {
     use vera20k_core::sim::{
@@ -103,12 +111,13 @@ fn verify_seats(
     ensure!(start.room_inis.is_none(), "unsupported custom room INIs");
     let launch = start.launch_descriptor(map)?;
     let (teams, starts) = match &policy {
-        Adjudication::Defense(proof, _) => {
+        Some(Adjudication::Defense(proof, _)) => {
             let seats = crate::defense::teams_and_starts(launch.session())?;
             proof.policy.check(start.map_sha256(), log.header.rules_hash, &seats.0)?;
             seats
         }
-        Adjudication::Room(cfg) => {
+        None => (vec![], vec![]),
+        Some(Adjudication::Room(cfg)) => {
             ensure!(cfg.stock_mode.is_some(), "room verification requires an explicit mode");
             (vec![], vec![])
         }
@@ -131,11 +140,23 @@ fn verify_seats(
         &game.source,
         game.map.ini.content_hash(),
     )?;
+    // Standalone Land Rush replays still have to prove all nine settings.
+    // Without a room file there is no frame cap or seat policy to adjudicate.
+    let Some(policy) = policy else {
+        crate::launch::check_land_rush(&game)?;
+        while cursor.can_advance() {
+            cursor.advance(&mut game.runtime, &mut FrameEffects::empty())?;
+        }
+        return cursor.verification(&game.runtime);
+    };
     let room = match &policy {
         Adjudication::Room(cfg) => Some(*cfg),
         Adjudication::Defense(_, cfg) => *cfg,
     };
     let owners = if let Some(cfg) = room {
+        if cfg.land_rush_sha256.is_some() {
+            crate::launch::check_land_rush(&game)?;
+        }
         crate::launch::resolve_owners(game.sim(), cfg)?
     } else {
         starts.iter().map(|&wp| {
@@ -258,6 +279,7 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
     #[derive(serde::Deserialize)]
     struct Metadata {
         arena_defense: Option<crate::defense::Proof>,
+        arena_land_rush_sha256: Option<String>,
         #[serde(default)]
         arena_unverified_objective: bool,
     }
@@ -295,6 +317,12 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
             })
             .and_then(|map| map.to_str().map(str::to_owned))
     };
+    if let Some(pin) = &meta.arena_land_rush_sha256 {
+        let descriptor = startup.launch_descriptor(map_beside.as_deref().unwrap_or(map_name))?;
+        ensure!(pin == crate::launch::LAND_RUSH && descriptor.session().mode.id == 6
+            && !meta.arena_unverified_objective && meta.arena_defense.is_none(),
+            "unrecognized Land Rush replay");
+    }
     let mut room = None;
     if let Some(config) = expected_config {
         // Do not resolve the original map path. The replay may have moved.
@@ -302,6 +330,8 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
             serde_json::from_reader(std::io::BufReader::new(File::open(config)?))?;
         expected.validate()?;
         check_map(&expected, startup)?;
+        ensure!(expected.land_rush_sha256 == meta.arena_land_rush_sha256,
+            "Land Rush declaration differs from replay");
         crate::launch::checked_layer(retail, &expected)?;
         ensure!(expected.unverified_objective == meta.arena_unverified_objective,
             "replay does not match expected objective verification status");
@@ -345,7 +375,7 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
             retail,
             &log,
             map_beside.as_deref().unwrap_or(map_name),
-            Adjudication::Room(cfg),
+            Some(Adjudication::Room(cfg)),
             seek,
         )?
     } else if let Some(proof) = meta.arena_defense {
@@ -353,9 +383,11 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
             retail,
             &log,
             map_beside.as_deref().unwrap_or(map_name),
-            Adjudication::Defense(proof, room.as_ref()),
+            Some(Adjudication::Defense(proof, room.as_ref())),
             seek,
         )?
+    } else if meta.arena_land_rush_sha256.is_some() {
+        verify_seats(retail, &log, map_beside.as_deref().unwrap_or(map_name), None, None)?
     } else {
         vera20k_core::headless_scenario::verify_replay(retail, &log, map_beside.as_deref())
             .map_err(|e| anyhow!("{e}"))?

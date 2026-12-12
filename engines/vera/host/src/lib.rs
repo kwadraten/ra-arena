@@ -173,7 +173,7 @@ fn run_match(
         let layer = game.layer.as_ref().expect("explicit stock mode layer");
         let session = game.scene.sim().session();
         let opts = session.game_options();
-        serde_json::json!({
+        let mut effective = serde_json::json!({
             "namespace": "yr", "originalRow": mode.id, "class": mode.class.section(),
             "overrideFile": mode.override_file, "overrideSha256": layer.sha256,
             "includeSha256": layer.includes,
@@ -182,7 +182,11 @@ fn run_match(
             "mcvRedeploy": opts.mcv_redeploy, "fogOfWar": opts.fog_of_war, "shroud": opts.shroud,
             "techLevel": opts.tech_level, "allyChangeAllowed": opts.ally_change_allowed,
             "buildOffAlly": opts.build_off_ally, "crates": opts.crates
-        })
+        });
+        if let Some(pin) = &cfg.land_rush_sha256 {
+            effective["landRushSha256"] = pin.clone().into();
+        }
+        effective
     });
     if let Some(mode) = &effective_mode {
         let map = &game.scene.map.header;
@@ -533,9 +537,9 @@ fn run_match(
     log.finish(sim);
     if let (Some(policy), Some(result)) = (&cfg.defense, &decision) {
         let proof = defense::Proof { policy: policy.clone(), decision: result.clone() };
-        replay::write_scenario(&log, replay_out, Some(&proof))?;
-    } else if cfg.unverified_objective {
-        replay::write_scenario(&log, replay_out, None)?;
+        replay::write_scenario(&log, replay_out, Some(&proof), None)?;
+    } else if cfg.unverified_objective || cfg.land_rush_sha256.is_some() {
+        replay::write_scenario(&log, replay_out, None, cfg.land_rush_sha256.as_deref())?;
     } else {
         ensure!(cfg.defense.is_none(), "missing defense decision");
         replay::write(&log, replay_out)?;

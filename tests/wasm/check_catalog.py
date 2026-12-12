@@ -11,7 +11,7 @@ from check_worker import ROOT, CASES
 PREFIX = "Maps\\Yuri's Revenge\\"
 
 
-def run(arena, game, host, ini, cpp=None):
+def run(arena, game, host, ini, cpp=None, land_rush=None):
     # Older judges use a 512-byte line reader even for default Battle.
     version = subprocess.check_output([host, "--version"], timeout=10)
     assert len(version) <= 512 and b"map-pin;" in version, version
@@ -49,7 +49,8 @@ def run(arena, game, host, ini, cpp=None):
             fixed = len(room.get("fixedAi", []))
             assert manifest["maxCompetitorSeats"] == manifest["mapInfo"]["maxSeats"] - fixed
             assert manifest["mapSha256"] == room["lobby"]["mapSha256"]
-            assert not manifest["lobbyRulesApplied"]
+            reviewed = "landRushIni" in room["lobby"]
+            assert manifest["lobbyRulesApplied"] == reviewed
             assert manifest["unverifiedObjective"] == unknown
             if not unknown:
                 assert manifest["lobbyDeclaration"] == maps[room["lobby"]["entry"]]
@@ -60,6 +61,10 @@ def run(arena, game, host, ini, cpp=None):
             opening = json.loads(trace[1])["observation"]["matchInfo"]
             assert opening["competitorSeats"] == len(room["lineup"])
             assert opening["mode"]["originalRow"] == loaded
+            if not reviewed:
+                assert opening["mode"]["domain"] == "yr" and opening["mode"]["id"] == room["gameMode"][3:]
+            assert len(manifest["forcedOptionsSha256"]) == 64
+            assert manifest["stockLayer"]["overrideSha256"] == manifest["roundHashes"]["1"]["effectiveMode"]["overrideSha256"]
             if unknown:
                 assert opening["objectiveState"] == "unknown" and opening["objectives"][0]["kind"] == "custom"
                 assert result["winner"] is None and result["reason"] == "Unverified external objective"
@@ -70,6 +75,24 @@ def run(arena, game, host, ini, cpp=None):
             engine = output / "engine/round-1.json"
             verify = [host, "verify", "--ra2-dir", game, "--replay", replay]
             report = subprocess.check_output([*verify, "--config", engine], timeout=60, text=True)
+            if reviewed:
+                standalone = subprocess.check_output(verify, timeout=60, text=True)
+                assert report.endswith(standalone) and "verified hashes=64" in standalone
+                pin = hashlib.sha256(land_rush.read_bytes()).hexdigest()
+                assert opening["mode"] == dict(domain="cncnet", id="landrush", modeClass="ManBattle", originalRow=6)
+                assert manifest["lobbyRuleSource"] == "verified-stock-equivalent"
+                assert manifest["mapCodeSha256"] == manifest["roundHashes"]["1"]["effectiveMode"]["landRushSha256"] == pin
+                for path, key in [(engine, "landRushSha256"), (replay, "arena_land_rush_sha256")]:
+                    original = path.read_bytes()
+                    changed = json.loads(original)
+                    assert changed.pop(key) == pin
+                    try:
+                        for data in (changed, changed | {key: "0"*64}):
+                            path.write_text(json.dumps(data), encoding="utf-8")
+                            bad = subprocess.run([*verify, "--config", engine], timeout=60, capture_output=True)
+                            assert bad.returncode and b"Land Rush" in bad.stderr, bad.stderr
+                    finally:
+                        path.write_bytes(original)
             frame = result["gameTimeFrames"]
             assert f"final_tick={frame} hash={result['stateHash']}" in report, report
             if unknown:
@@ -99,6 +122,7 @@ def run(arena, game, host, ini, cpp=None):
             print(label, loaded, frame, result["status"], result["stateHash"], flush=True)
 
         for stem, tag, mode in [("xmp02t2", "Battle", "battle"), ("xmp02t2", "Meat Grinder", "meatgrind"),
+                                ("xmp03t4", "Team Alliance", "teamgame"),
                                 ("xmp10s4", "Naval War", "navalwar"), ("xmp14mw", "Megawealth", "megawealth")]:
             filename = stem.upper() + ".MAP"
             actual = json.loads(subprocess.check_output([host, "map-info", "--name", filename, "--ra2-dir", game]))
@@ -108,9 +132,28 @@ def run(arena, game, host, ini, cpp=None):
                         maxFrames=64, scenarioSeed=498121141, botMs=600,
                         bots={name: dict(kind="wasm", path="idle.wasm") for name in ("First", "Second")},
                         lineup=[dict(bot="First", side=0, waypoint=0), dict(bot="Second", side=1, waypoint=1)])
+            if mode == "teamgame":
+                room["lineup"] = [dict(bot=bot, team=i % 2, side=i, waypoint=i)
+                                  for i, bot in enumerate(("First", "Second", "Third", "Fourth"))]
+                for name in ("Third", "Fourth"):
+                    room["bots"][name] = dict(kind="wasm", path="idle.wasm")
             play(mode, room)
             if stem == "xmp10s4":
                 four = room, actual
+        if land_rush:
+            filename = "XMP09DU.MAP"
+            info = json.loads(subprocess.check_output([host, "map-info", "--name", filename, "--ra2-dir", game]))
+            selected = dict(path=str(ini), sha256=data["sha256"], entry=PREFIX + "xmp09du",
+                            tag="Land Rush", mapSha256=info["sourceSha256"])
+            trial = room | dict(map=filename, gameMode="yr:duel", unitCount=2)
+            play("rush-no-code", trial | dict(lobby=selected), "Unsupported lobby")
+            play("rush-unsupported", trial | dict(lobby=selected | dict(allowUnsupported=True)), unknown=True)
+            changed = work / "changed.ini"
+            changed.write_bytes(land_rush.read_bytes() + b" ")
+            play("rush-modified", trial | dict(lobby=selected | dict(landRushIni=changed.name)), "Land Rush map code")
+            verified = trial | dict(lobby=selected | dict(landRushIni=str(land_rush)))
+            play("rush", verified)
+            play("rush-swapped", verified | dict(lineup=verified["lineup"][::-1]))
         play("wrong-tag", room | dict(gameMode="yr:battle"), "spawn row")
         for label, changes, error in [
             ("version", dict(sha256="0"*64), "Catalog version"),
@@ -153,5 +196,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("arena", "host", "game", "ini"):
         parser.add_argument("--" + key, type=Path, required=True)
+    parser.add_argument("--land-rush", type=Path, help="reviewed CnCNet Land Rush.ini")
     parser.add_argument("--cpp", type=Path, help="stage tests/wasm/sell-cpp to check early elimination")
     run(**{k: v.resolve() if v else None for k, v in vars(parser.parse_args()).items()})

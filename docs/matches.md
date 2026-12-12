@@ -187,7 +187,23 @@ VERA 以 45 帧/游戏秒换算。`maxGameMinutes` 取 1–60，完整模式默�
 
 显式模式的每轮引擎配置用 `mapSha256` 固定地图源文件。host 在首帧前和带配置回放验证时核对启动记录里的地图摘要。回放迁移到其他目录后仍可验证。
 
-目录附带的地图代码和强制选项不执行，默认拒绝未支持的规则。显式设置 `allowUnsupported` 仅允许按配置指定的原版模式试跑，清单保留声明并标记 `lobbyRulesApplied=false`。外部目录禁入混排计分。无法确认目标且未绑定已核验防守规则时，选手只收到 unknown 和 custom，结果为 invalid，无胜方。Land Rush 的启动值虽为 6，仍需外部规则，按未核验任务处理。
+平台不执行目录附带的地图代码和强制选项，默认拒绝未支持的规则。显式设置 `allowUnsupported` 仅允许按配置指定的原版模式试跑，清单保留声明并标记 `lobbyRulesApplied=false`。外部目录禁入混排计分。无法确认目标且未绑定已核验防守规则时，选手只收到 unknown 和 custom，结果为 invalid，无胜方。
+
+抢地盘可以在上述目录中另行指定[已核验的 Land Rush.ini](https://raw.githubusercontent.com/CnCNet/cncnet-yr-client-package/70be34cc6924859aceab2cb10b4feb7086835686/package/INI/Map%20Code/Land%20Rush.ini)。例如在双人房间配置中加入以下字段，两个相对路径以房间配置所在目录为准。
+
+```json
+{
+  "map": "XMP09DU.MAP", "rules": "full", "gameMode": "yr:duel", "unitCount": 2,
+  "lobby": {
+    "path": "MPMaps.ini", "sha256": "57790ed006fadc41dd00dc09e168bfb7518ffe6847ee545a56a3056b57f90429",
+    "entry": "Maps\\Yuri's Revenge\\xmp09du", "tag": "Land Rush",
+    "mapSha256": "bef3027fdeec01bde0e619f6ddd260b1a3cb3f2e2333f9e574a108733c32c773",
+    "landRushIni": "Land Rush.ini"
+  }
+}
+```
+
+平台核对文件原始字节、目录声明与原版 Duel 地图资格，启动和回放均检查第 6 行合并后的九项开局设置。通过后公开模式为 `cncnet:landrush`，清单以 `mapCodeSha256` 和 `verified-stock-equivalent` 记录规则来源。此路径不接受额外强制选项、固定 AI、任务或 `allowUnsupported`。仅有启动行号无法确认抢地盘规则。
 
 这类试跑要求主机声明 `unverified-objective-v1`。裁判将 `unverifiedObjective=true` 写入引擎配置，回放记录 `arena_unverified_objective=true`。即使一方提前出局，也不追加普通淘汰比分尾帧。模拟运行到引擎自行终止或帧数上限。用原配置复算时，`verified trial` 只确认试跑无效、无胜者及对应摘要。删除单方标记会导致复算失败。历史上没有记录该标记的外部任务回放不能单独证明目标已核验。
 

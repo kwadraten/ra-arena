@@ -100,7 +100,7 @@ python tests/wasm/check_mixed.py --mode all --arena RaArena.exe --elo RaArenaElo
 用[审核版本的 MPMaps.ini](https://raw.githubusercontent.com/CnCNet/cncnet-yr-client-package/70be34cc6924859aceab2cb10b4feb7086835686/package/INI/MPMaps.ini) 和本机游戏数据执行目录预检回归。保留下载文件原始字节，不把目录和地图加入仓库。
 
 ```powershell
-python tests/wasm/check_catalog.py --arena RaArena.exe --host ra-arena-vera.exe --game GAME_DIR --ini MPMaps.ini
+python tests/wasm/check_catalog.py --arena RaArena.exe --host ra-arena-vera.exe --game GAME_DIR --ini MPMaps.ini --land-rush "Land Rush.ini"
 ```
 
 覆盖目录预留位、四种模式的开局和回放复核、错误摘要、起点不匹配、未支持的强制选项，以及有启动行但目标未知的合成模式。

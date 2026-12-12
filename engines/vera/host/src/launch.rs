@@ -256,12 +256,29 @@ pub(crate) fn resolve_owners(sim: &Simulation, cfg: &MatchConfig) -> Result<Vec<
     Ok(owners)
 }
 
+// The reviewed CnCNet map code only changes nine starting permissions.
+// A matching stock row alone does not establish equivalence after map overrides.
+pub(crate) const LAND_RUSH: &str = "ec1b1ce372872974e0e6b40deae23260797f68cfe85a3789962af474b9e3f332";
+
+pub(crate) fn check_land_rush(scene: &HeadlessScenario) -> Result<()> {
+    for code in ["DOG", "ADOG", "MTNK", "E1", "GGI", "HTNK", "E2", "INIT", "LTNK"] {
+        let allowed = matches!(code, "DOG" | "ADOG");
+        ensure!(scene.runtime.resources.rules.object(code)
+            .is_some_and(|ty| ty.allowed_to_start_in_multiplayer == allowed),
+            "Land Rush setting differs for {code}");
+    }
+    Ok(())
+}
+
 pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
     cfg.validate()?;
     let launch = planned_session(cfg)?;
     let layer = checked_layer(retail, cfg)?;
     let mut scene =
         load_session(retail, &cfg.map, cfg.seed, launch.clone()).map_err(|e| anyhow!("{e}"))?;
+    if cfg.land_rush_sha256.is_some() {
+        check_land_rush(&scene)?;
+    }
     scene.runtime.simulation.set_arena_effect_rules(true);
     scene.runtime.simulation.set_arena_no_brute_recycle(true);
     scene.runtime.simulation.set_arena_defense(cfg.defense.is_some());
