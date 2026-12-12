@@ -17,6 +17,11 @@ def digest(path):
 def run(elo, arena, host, game, cpp, toolchain, mode):
     with tempfile.TemporaryDirectory(dir=ROOT / "runtime") as tmp:
         work = Path(tmp)
+        # A legacy service may ignore unknown switches and start its default scheduler.
+        # Older builds recognize --self-test. Mixed builds reject this malformed invocation first.
+        probe = subprocess.run([elo, "--mixed-config", "--self-test"], cwd=work, capture_output=True, timeout=10)
+        if not probe.returncode or b"Usage: --mixed-config" not in probe.stderr:
+            raise RuntimeError("Build EloService with mixed season support before running this suite")
         package = work / "moon"
         stage = [sys.executable, ROOT / "tools/stage-moonbit.py", "--toolchain", toolchain,
                  "--source", ROOT / "examples/moonbit-sdk/opening/bot.mbt", "--out", package]
@@ -45,7 +50,7 @@ def run(elo, arena, host, game, cpp, toolchain, mode):
         qualification = work / "trial/qualification.json"
         for label, flags in [("trial", []), ("rated", ["--ranked-mixed", qualification])]:
             root = work / label
-            subprocess.run([*cmd, root, *flags], check=True, timeout=150, cwd=ROOT)
+            subprocess.run([*cmd, root, *flags], check=True, timeout=150, cwd=work)
             report = json.loads((root / "season.json").read_bytes())
             ranked = label == "rated"
             assert report["ranked"] == ranked and report["policySha256"] == digest(config)
@@ -74,7 +79,7 @@ def run(elo, arena, host, game, cpp, toolchain, mode):
 
         def reject(tag, args, reason):
             output = work / tag
-            failed = subprocess.run([*args, "--out", output], cwd=ROOT, capture_output=True, timeout=90)
+            failed = subprocess.run([*args, "--out", output], cwd=work, capture_output=True, timeout=90)
             assert failed.returncode and reason.encode() in failed.stderr, (tag, failed.stderr)
             assert not (output / "qualification.json").exists()
             if tag == "short":
@@ -96,6 +101,12 @@ def run(elo, arena, host, game, cpp, toolchain, mode):
                 del args["bots"]["Moon"]["receiptSha256"]
             match.write_text(json.dumps(args | changes), encoding="utf-8")
             reject(name, [*basic, "--mixed-policy", config], "Mixed")
+        for tag, patch, reason in [
+                ("external", dict(kind="exe"), "Invalid mixed entrant"),
+                ("build-pin", dict(receiptSha256="0"*64), "Mixed build or receipt changed")]:
+            entrants = [item | patch if item["kind"] == "wasm" else item for item in policy["entrants"]]
+            config.write_text(json.dumps(policy | dict(entrants=entrants)), encoding="utf-8")
+            reject(tag, cmd[:-1], reason)
         config.write_text(json.dumps(policy | dict(maxFrames=30)), encoding="utf-8")
         reject("short", cmd[:-1], "requires a verified cross-language terminal")
         for key, reason in [("forcedOptionsSha256", "forced room options"), ("workerSha256", "prepared artifact"),
@@ -109,7 +120,7 @@ def run(elo, arena, host, game, cpp, toolchain, mode):
         raw = replay.read_bytes()
         replay.write_bytes(raw + b" ")
         audit = work / "changed-replay"
-        proc = subprocess.run([*cmd, audit, "--ranked-mixed", qualification], capture_output=True, timeout=60)
+        proc = subprocess.run([*cmd, audit, "--ranked-mixed", qualification], cwd=work, capture_output=True, timeout=60)
         assert proc.returncode and b"qualification archive differs" in proc.stderr and not audit.exists()
         replay.write_bytes(raw)
         summary = trial / "season.json"

@@ -78,7 +78,7 @@ python tests/wasm/check_modes.py --arena RaArena.exe --host ra-arena-vera.exe --
 python tests/wasm/check_mixed.py --mode all --arena RaArena.exe --elo RaArenaElo.exe --host ra-arena-vera.exe --game GAME_DIR --cpp STAGED_SELL_CPP --toolchain MOON_HOME
 ```
 
-该测试在临时目录分别运行 Battle、Naval War、Duel 和 Meat Grinder。每个模式覆盖不计分基准局、双向资格赛、独立计分和帧上限不足以授予资格的情形。拒绝测试包括构建不匹配、CPU 及隔离绕过、错位、资格记录跨模式复用、修改赛报和回放。最后删除临时模块后复核胜方。真实赛季与提交目录不参与测试。
+脚本先用无效的混排参数检查 EloService 是否支持混排，未识别时停止。基准局以外的赛季进程都以临时目录为工作目录。该测试分别运行 Battle、Naval War、Duel 和 Meat Grinder。每个模式覆盖不计分基准局、双向资格赛、独立计分和帧上限不足以授予资格的情形。拒绝测试包括构建不匹配、CPU 及隔离绕过、错位、资格记录跨模式复用、修改赛报和回放。最后删除临时模块后复核胜方。真实赛季与提交目录不参与测试。
 
 用[审核版本的 MPMaps.ini](https://raw.githubusercontent.com/CnCNet/cncnet-yr-client-package/70be34cc6924859aceab2cb10b4feb7086835686/package/INI/MPMaps.ini) 和本机游戏数据执行目录预检回归。保留下载文件原始字节，不把目录和地图加入仓库。
 
