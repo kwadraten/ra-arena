@@ -57,3 +57,15 @@
 - `QUEUED` 包含当前产品和排在后面的所有产品，按本席可见的队列统计。后续产品与当前产品的类型可以不同。
 
 没有生产设施时以上结果为 0。接口不受支持时返回 `None`。Arena 自动领取步兵、车辆、舰船和飞机，针对这些类别的 `TakeProduct` 返回 `Unsupported`。
+
+### 当前视野与地形样本
+
+`cell_sample(x, y)` 读取本步公开的格子信息。没有探索记录也没有样本时返回 `None`。用 `visible` 区分可见、曾探索但已失视、没有视野标记三种情况。即使格子可见，也可能没有动态样本。
+
+`live_kind` 是当前地形样本，`gems_marked` 只表示收到宝石标记。`object_name` 和 `overlay_name` 为本步公开的对象与覆盖物代码。失视后这些字段不保留。历史基础地形仍用 `PROP_LAND_TYPE` 查询。
+
+### 模式与当前目标
+
+用 `mode_domain_is(b"yr")`、`mode_id_is(b"navalwar")` 核对模式。模式类可能被多种玩法共用。用 `objective_state_is` 区分 `none`、`unknown`、`unpublished` 和 `available`。缺少能力时所有判断均为假。
+
+`objective_id(i)`、`objective_kind(i)`、`objective_stage(i)`、`objective_status(i)`、`objective_source(i)`、`objective_public_target(i)` 和 `objective_deadline_frame(i)` 按公开目标列表读取，缺失时返回 `None`。第 0 项是当前主目标，后续 1 到 8 项是当前阶段条件。便捷函数 `goal_kind_is(0, ...)` 对应列表第 1 项。目标 ID 不能用作单位引用。

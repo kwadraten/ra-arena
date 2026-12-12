@@ -116,6 +116,12 @@ pub fn factory_field(id: i32) -> Option<(&'static str, FactoryField)> {
         _ => None,
     }
 }
+pub const GRID_BASE: i32 = 100000;
+pub const GRID_SIDE: i32 = 512;
+pub const GRID_STRIDE: i32 = 3;
+pub const GRID_EXPLORED: i32 = 16;
+pub const GRID_VISIBLE: i32 = 32;
+pub const GRID_GEMS: i32 = 64;
 pub const RULE_BASE: i32 = 1000000;
 pub const RULE_STRIDE: i32 = 128;
 pub const RULE_BUILD_FRAMES: i32 = 0;
@@ -136,6 +142,10 @@ pub fn room_strings(info: &crate::model::MatchInfo, out: &mut std::collections::
         out.insert(4207, format!("ra-arena/match-info-v1/mode.originalRow/{}", v));
     }
     out.insert(4208, format!("ra-arena/match-info-v1/rulesState/{}", info.rules_state));
+    out.insert(4250, format!("ra-arena/match-info-v1/mode.domain/{}", info.mode.domain));
+    out.insert(4251, format!("ra-arena/match-info-v1/mode.id/{}", info.mode.id));
+    out.insert(4252, format!("ra-arena/match-info-v1/mode.modeClass/{}", info.mode.mode_class));
+    out.insert(4253, format!("ra-arena/match-info-v1/objectiveState/{}", info.objective_state));
     out.insert(4210, format!("ra-arena/match-info-v1/initialOptions.startingCredits/{}", info.initial_options.starting_credits));
     out.insert(4211, format!("ra-arena/match-info-v1/initialOptions.unitCount/{}", info.initial_options.unit_count));
     out.insert(4212, format!("ra-arena/match-info-v1/initialOptions.bases/{}", info.initial_options.bases));
@@ -158,4 +168,20 @@ pub fn room_strings(info: &crate::model::MatchInfo, out: &mut std::collections::
     out.insert(4238, format!("ra-arena/match-info-v1/currentOptions.buildOffAlly/{}", info.current_options.build_off_ally));
     out.insert(4239, format!("ra-arena/match-info-v1/currentOptions.shroud/{}", info.current_options.shroud));
     out.insert(4240, format!("ra-arena/match-info-v1/currentOptions.fogOfWar/{}", info.current_options.fog_of_war));
+}
+pub fn objective_strings(info: &crate::model::MatchInfo, out: &mut std::collections::BTreeMap<i32, String>) {
+    for (i, row) in info.objectives.iter().enumerate() {
+        let slot = 4400 + i as i32 * 8;
+        out.insert(slot + 0, format!("ra-arena/objective-v1/{i}/id/{}", row.id));
+        out.insert(slot + 1, format!("ra-arena/objective-v1/{i}/kind/{}", row.kind));
+        out.insert(slot + 2, format!("ra-arena/objective-v1/{i}/stage/{}", row.stage));
+        out.insert(slot + 3, format!("ra-arena/objective-v1/{i}/status/{}", row.status));
+        out.insert(slot + 4, format!("ra-arena/objective-v1/{i}/source/{}", row.source));
+        if let Some(v) = &row.public_target {
+            out.insert(slot + 5, format!("ra-arena/objective-v1/{i}/publicTarget/{}", v));
+        }
+        if let Some(v) = &row.deadline_frame {
+            out.insert(slot + 6, format!("ra-arena/objective-v1/{i}/deadlineFrame/{}", v));
+        }
+    }
 }

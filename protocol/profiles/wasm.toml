@@ -22,6 +22,10 @@ effectiveFrame = 4202
 "map.coordinates" = 4206
 "mode.originalRow" = 4207
 rulesState = 4208
+"mode.domain" = 4250
+"mode.id" = 4251
+"mode.modeClass" = 4252
+objectiveState = 4253
 "initialOptions.startingCredits" = 4210
 "initialOptions.unitCount" = 4211
 "initialOptions.bases" = 4212
@@ -55,3 +59,26 @@ techLevel = 2
 prerequisites = 3
 factories = 68
 capabilities = 77
+
+# NAME_STRING: base + (y * side + x) * stride + field (sample, object, overlay).
+# Sample low nibble is 1 + live kind or 0 if absent. Other bits carry marks.
+[cell_strings]
+base = 100000
+side = 512
+stride = 3
+explored = 16
+visible = 32
+gems = 64
+
+# Entry 0 is the active objective, entries 1..8 are its current leaves.
+[objective_strings]
+base = 4400
+stride = 8
+entries = 9
+id = 0
+kind = 1
+stage = 2
+status = 3
+source = 4
+publicTarget = 5
+deadlineFrame = 6

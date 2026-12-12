@@ -93,6 +93,12 @@ extern "wasm" fn raw_lookup(a0 : Int, a1 : Bytes, a2 : Int, a3 : FixedArray[Int6
 #unsafe_skip_stub_check
 #borrow(a2, a4)
 extern "wasm" fn raw_name_of(a0 : Int, a1 : Int, a2 : Bytes, a3 : Int, a4 : FixedArray[Int64]) -> Int = "vera:sim@1.0" "name_of"
+pub const GRID_BASE : Int = 100000
+pub const GRID_SIDE : Int = 512
+pub const GRID_STRIDE : Int = 3
+pub const GRID_EXPLORED : Int = 16
+pub const GRID_VISIBLE : Int = 32
+pub const GRID_GEMS : Int = 64
 pub const RULE_BASE : Int = 1000000
 pub const RULE_STRIDE : Int = 128
 pub const RULE_BUILD_FRAMES : Int = 0
@@ -119,6 +125,10 @@ pub fn map_theater_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/matc
 pub fn map_coordinates_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/map.coordinates/" + value) }
 pub fn mode_original_row() -> Int? { room_number(4207, b"ra-arena/match-info-v1/mode.originalRow/") }
 pub fn rules_state_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/rulesState/" + value) }
+pub fn mode_domain_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/mode.domain/" + value) }
+pub fn mode_id_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/mode.id/" + value) }
+pub fn mode_mode_class_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/mode.modeClass/" + value) }
+pub fn objective_state_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/objectiveState/" + value) }
 pub fn initial_starting_credits() -> Int? { room_number(4210, b"ra-arena/match-info-v1/initialOptions.startingCredits/") }
 pub fn initial_unit_count() -> Int? { room_number(4211, b"ra-arena/match-info-v1/initialOptions.unitCount/") }
 pub fn initial_bases() -> Bool? {
@@ -204,4 +214,32 @@ pub fn current_fog_of_war() -> Bool? {
   if has_public_string(b"ra-arena/match-info-v1/currentOptions.fogOfWar/true") { return Some(true) }
   if has_public_string(b"ra-arena/match-info-v1/currentOptions.fogOfWar/false") { return Some(false) }
   None
+}
+pub fn objective_id(index : Int) -> Bytes? {
+  guard index >= 0 && index < 9 && has_public_string(b"ra-arena/match-info-v1/objectives/available") else { return None }
+  named_bytes(4400 + index * 8, b"ra-arena/objective-v1/" + Bytes::make(1, (48 + index).to_byte()) + b"/id/")
+}
+pub fn objective_kind(index : Int) -> Bytes? {
+  guard index >= 0 && index < 9 && has_public_string(b"ra-arena/match-info-v1/objectives/available") else { return None }
+  named_bytes(4401 + index * 8, b"ra-arena/objective-v1/" + Bytes::make(1, (48 + index).to_byte()) + b"/kind/")
+}
+pub fn objective_stage(index : Int) -> Int? {
+  guard index >= 0 && index < 9 && has_public_string(b"ra-arena/match-info-v1/objectives/available") else { return None }
+  room_number(4402 + index * 8, b"ra-arena/objective-v1/" + Bytes::make(1, (48 + index).to_byte()) + b"/stage/")
+}
+pub fn objective_status(index : Int) -> Bytes? {
+  guard index >= 0 && index < 9 && has_public_string(b"ra-arena/match-info-v1/objectives/available") else { return None }
+  named_bytes(4403 + index * 8, b"ra-arena/objective-v1/" + Bytes::make(1, (48 + index).to_byte()) + b"/status/")
+}
+pub fn objective_source(index : Int) -> Bytes? {
+  guard index >= 0 && index < 9 && has_public_string(b"ra-arena/match-info-v1/objectives/available") else { return None }
+  named_bytes(4404 + index * 8, b"ra-arena/objective-v1/" + Bytes::make(1, (48 + index).to_byte()) + b"/source/")
+}
+pub fn objective_public_target(index : Int) -> Bytes? {
+  guard index >= 0 && index < 9 && has_public_string(b"ra-arena/match-info-v1/objectives/available") else { return None }
+  named_bytes(4405 + index * 8, b"ra-arena/objective-v1/" + Bytes::make(1, (48 + index).to_byte()) + b"/publicTarget/")
+}
+pub fn objective_deadline_frame(index : Int) -> Int? {
+  guard index >= 0 && index < 9 && has_public_string(b"ra-arena/match-info-v1/objectives/available") else { return None }
+  room_number(4406 + index * 8, b"ra-arena/objective-v1/" + Bytes::make(1, (48 + index).to_byte()) + b"/deadlineFrame/")
 }

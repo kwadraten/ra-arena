@@ -117,6 +117,41 @@ def room_accessors(base, slots, rust, moon, extension):
     rust.append("}")
 
 
+def objective_accessors(base, layout, room, rust, moon):
+    model = tomllib.loads((base / "protocol/types.toml").read_text(encoding="utf-8"))["types"]
+    fields = model["Objective"]["fields"]
+    start, stride, count = (layout[k] for k in ("base", "stride", "entries"))
+    if (start, stride, count) != (4400, 8, 9) or any(start <= v < start + stride * count for v in room.values()):
+        raise ValueError("overlapping objective slots")
+    offsets = {k: v for k, v in layout.items() if k not in ("base", "stride", "entries")}
+    if set(offsets) != {f["name"] for f in fields} or len(set(offsets.values())) != len(fields) or any(
+            not 0 <= v < stride for v in offsets.values()):
+        raise ValueError("review objective ABI")
+    rust.extend(["pub fn objective_strings(info: &crate::model::MatchInfo, out: &mut std::collections::BTreeMap<i32, String>) {",
+                 "    for (i, row) in info.objectives.iter().enumerate() {",
+                 f"        let slot = {start} + i as i32 * {stride};"])
+    for field in fields:
+        name = field["name"]
+        offset = offsets[name]
+        ident = caps(name).lower()
+        prefix = f"ra-arena/objective-v1/{{i}}/{name}/"
+        value = f"row.{ident}"
+        optional = field.get("optional")
+        if optional:
+            rust.append(f"        if let Some(v) = &{value} {{")
+        indent = "            " if optional else "        "
+        expr = "v" if optional else value
+        rust.append(f'{indent}out.insert(slot + {offset}, format!("{prefix}{{}}", {expr}));')
+        if optional:
+            rust.append("        }")
+        typ, func = {"i32": ("Int", "room_number"), "string": ("Bytes", "named_bytes")}[field["type"]]
+        moon.extend([f"pub fn objective_{ident}(index : Int) -> {typ}? {{",
+                     f'  guard index >= 0 && index < {count} && has_public_string(b"ra-arena/match-info-v1/objectives/available") else {{ return None }}',
+                     f'  {func}({start + offset} + index * {stride}, b"ra-arena/objective-v1/" + Bytes::make(1, (48 + index).to_byte()) + b"/{name}/")',
+                     "}"])
+    rust.extend(["    }", "}"])
+
+
 def rule_accessors(base, slots, rust, moon):
     model = tomllib.loads((base / "protocol/types.toml").read_text(encoding="utf-8"))
     fields = {row["name"]: row["type"] for row in model["types"]["PublicTypeRule"]["fields"]}
@@ -198,9 +233,18 @@ def outputs(base):
     public = {k: table[k] for k in ("limits", "offsets", "sizes", "refs", "names", "factories", "status", "categories")}
     public["match_info"] = extension
     public["type_strings"] = allowed.get("type_strings", {})
+    cells = public["cell_strings"] = allowed["cell_strings"]
+    if (cells != dict(base=100000, side=512, stride=3, explored=16, visible=32, gems=64)
+            or cells["base"] + cells["side"]**2 * cells["stride"] > public["type_strings"]["base"]):
+        raise ValueError("review cell string layout")
+    for name, value in cells.items():
+        rust.append(f"pub const GRID_{caps(name)}: i32 = {value};")
+        moon.append(f"pub const GRID_{caps(name)} : Int = {value}")
     rule_accessors(base, public["type_strings"], rust, moon)
     public["room_strings"] = allowed.get("room_strings", {})
     room_accessors(base, public["room_strings"], rust, moon, extension)
+    public["objective_strings"] = allowed["objective_strings"]
+    objective_accessors(base, public["objective_strings"], public["room_strings"], rust, moon)
     public["profile"] = dict(language="moonbit", module=table["module"], callbacks=allowed["callbacks"],
                              target="wasm", experimental=True)
     for group in ("imports", "properties", "orders", "scopes"):

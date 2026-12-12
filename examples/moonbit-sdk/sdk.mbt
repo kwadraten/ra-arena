@@ -324,7 +324,10 @@ fn rule_number(code : Bytes, offset : Int) -> Int? {
 fn rule_element(code : Bytes, offset : Int, index : Int) -> Bytes? {
   guard index >= 0 && index < RULE_STRIDE && rule_number(code, offset) is Some(count) && index < count else { return None }
   guard rule_slot(code, offset + 1 + index) is Some(slot) else { return None }
-  let prefix = b"ra-arena/type-v1/" + code + b"/"
+  named_bytes(slot, b"ra-arena/type-v1/" + code + b"/")
+}
+
+fn named_bytes(slot : Int, prefix : Bytes) -> Bytes? {
   let text = Bytes::make(256, b'\x00')
   guard read_name(NAME_STRING, slot, text) is Some(n) && n > prefix.length() else { return None }
   for i in 0..<prefix.length() {
@@ -340,4 +343,31 @@ pub fn same_bytes(value : Bytes?, expected : Bytes) -> Bool {
     if bytes[i] != expected[i] { return false }
   }
   true
+}
+
+/// Current sight is independent of the presence of a dynamic terrain sample.
+pub(all) struct CellSample {
+  visible : Bool?
+  live_kind : Int?
+  gems_marked : Bool
+  object_name : Bytes?
+  overlay_name : Bytes?
+}
+
+pub fn cell_sample(x : Int, y : Int) -> CellSample? {
+  guard x >= 0 && y >= 0 && x < GRID_SIDE && y < GRID_SIDE else { return None }
+  guard has_public_string(b"ra-arena/cell-v1") else { return None }
+  let slot = GRID_BASE + (y * GRID_SIDE + x) * GRID_STRIDE
+  let prefix = b"ra-arena/cell-v1/"
+  guard room_number(slot, prefix) is Some(bits) && bits > 0 && bits < 128 else { return None }
+  let visible = if (bits & GRID_EXPLORED) == 0 { None } else { Some((bits & GRID_VISIBLE) != 0) }
+  let sample = bits & 15
+  guard sample <= 12 else { return None }
+  Some({
+    visible,
+    live_kind: if sample == 0 { None } else { Some(sample - 1) },
+    gems_marked: (bits & GRID_GEMS) != 0,
+    object_name: if sample == 0 { None } else { named_bytes(slot + 1, prefix) },
+    overlay_name: if sample == 0 { None } else { named_bytes(slot + 2, prefix) },
+  })
 }

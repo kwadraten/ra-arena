@@ -34,7 +34,12 @@ pub fn play() -> Unit {
     return
   }
   if @sdk.has_public_string(b"ra-arena/match-info-v1/role/defender") {
+    guard @sdk.objective_state_is(b"available") && @sdk.mode_domain_is(b"yr") && @sdk.mode_id_is(b"battle") else { return }
+    guard @sdk.same_bytes(@sdk.objective_source(0), b"arena") && @sdk.same_bytes(@sdk.objective_status(0), b"active") else { return }
+    guard @sdk.objective_deadline_frame(0) == @sdk.deadline_frame() && @sdk.objective_id(9) is None else { return }
     if @sdk.objective_kind_is(b"any") {
+      guard @sdk.same_bytes(@sdk.objective_id(1), b"s1g1") && @sdk.same_bytes(@sdk.objective_public_target(2), b"site1") else { return }
+      guard @sdk.objective_stage(0) == Some(1) else { return }
       guard @sdk.goal_kind_is(0, b"score") && @sdk.goal_points(0) == Some(150) else { return }
       guard @sdk.goal_target_is(1, b"site1") && @sdk.goal_kind_is(1, b"capture") else { return }
       guard @sdk.goal_points(1) is None && @sdk.deadline_frame() == Some(16) else { return }
@@ -42,12 +47,27 @@ pub fn play() -> Unit {
       guard @sdk.objective_kind_is(b"phase_transition") && @sdk.deadline_frame() == Some(16) else { return }
     } else {
       guard @sdk.objective_kind_is(b"hold") && @sdk.deadline_frame() == Some(64) else { return }
+      guard @sdk.objective_stage(0) == Some(2) && @sdk.objective_id(1) is None else { return }
       guard !@sdk.objective_kind_is(b"phase_transition") && @sdk.goal_points(0) is None else { return }
     }
     ignore(@sdk.deploy_mcv(house, own.objects[0]))
     return
   }
   guard @sdk.current_mcv_redeploy() is None && @sdk.map_width() is None else { return }
+  if @sdk.frame() >= 672 {
+    guard @sdk.cell_sample(511, 511) is Some(tile) else { return }
+    guard @sdk.cell_sample(512, 0) is None && @sdk.cell_sample(510, 511) is None else { return }
+    if @sdk.frame() == 672 {
+      guard tile.visible == Some(true) && tile.live_kind == Some(5) && tile.gems_marked else { return }
+      guard @sdk.same_bytes(tile.object_name, b"TREE") && @sdk.same_bytes(tile.overlay_name, b"BRIDGE") else { return }
+      guard @sdk.cell_sample(1, 1) is Some(lit) && lit.visible == Some(true) && lit.live_kind is None else { return }
+    } else {
+      guard tile.visible == Some(false) && tile.live_kind is None && !tile.gems_marked else { return }
+      guard tile.object_name is None && tile.overlay_name is None else { return }
+    }
+    ignore(@sdk.deploy_mcv(house, own.objects[0]))
+    return
+  }
   if @sdk.frame() == 656 {
     guard @sdk.get(house, @sdk.PROP_FACTORY_DEFENSE_READY) == Some(1L) else { return }
     guard @sdk.get(house, @sdk.PROP_FACTORY_BUILDING_TYPE) == Some(0L) else { return }

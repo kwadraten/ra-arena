@@ -131,6 +131,18 @@ with tempfile.TemporaryDirectory() as tmp:
                              stdout=subprocess.PIPE, check=True, timeout=15, cwd=kit)
         assert json.loads(run.stdout.splitlines()[1])["actionIds"] == ["a41_0"], run.stdout
         print("All six production categories passed")
+        lit = dict(sample, tick=42, frame=672, actions=[dict(id="a42_0", kind="deploy", unit="u1")],
+                   exploredTerrain=[dict(x=1, y=1, cells="g"), dict(x=511, y=511, cells="g")],
+                   terrain=[dict(x=511, y=511, kind=5, gems=True, object="TREE", overlay="BRIDGE")])
+        dark = dict(lit, tick=43, frame=688, actions=[dict(id="a43_0", kind="deploy", unit="u1")],
+                    exploredTerrain=[dict(x=511, y=511, cells="0")], terrain=[])
+        for hidden in (dark, dict(dark, terrain=lit["terrain"])):
+            data = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in [lit, hidden])
+            run = subprocess.run([args.worker.resolve(), explorer], input=data, stdout=subprocess.PIPE,
+                                 check=True, timeout=15, cwd=kit)
+            assert [json.loads(line)["actionIds"] for line in run.stdout.splitlines()[1:]] == [
+                ["a42_0"], ["a43_0"]], run.stdout
+        print("Per-cell sight and dynamic sample expiry passed")
 
         for sample in examples:
             seq = [sample]

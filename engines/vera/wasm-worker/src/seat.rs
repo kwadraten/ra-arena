@@ -12,7 +12,7 @@ use vera20k_wasm_ext::{
 pub struct Seat {
     snapshot: Option<BotView>,
     // Packed (row, column) keys in the same order as the C++ explored grid.
-    explored: Vec<(i64, u8)>,
+    explored: Vec<(i64, u8, bool)>,
     objects: BTreeMap<i64, (bool, BotUnit)>,
     types: BTreeMap<String, i64>,
     mode: Option<crate::model::GameModeInfo>,
@@ -32,7 +32,7 @@ fn cell(x: i32, y: i32) -> i64 {
 }
 
 impl Seat {
-    pub fn observe(&mut self, view: BotView) -> anyhow::Result<()> {
+    pub fn observe(&mut self, mut view: BotView) -> anyhow::Result<()> {
         if let Some(info) = &view.match_info {
             anyhow::ensure!(
                 info.revision > 0 && info.effective_frame == view.frame,
@@ -69,6 +69,7 @@ impl Seat {
             );
             if let [objective, goals @ ..] = info.objectives.as_slice() {
                 anyhow::ensure!(goals.len() <= 8, "too many stage goals");
+                objective_strings(info, names);
                 for (i, goal) in goals.iter().enumerate() {
                     let base = key + 40 + i as i32 * 3;
                     let path = format!("{prefix}/goal/{i}");
@@ -86,6 +87,9 @@ impl Seat {
                 }
             }
         }
+        // Order only this decision's public samples. Do not retain dynamic
+        // data when an explored cell goes out of sight.
+        view.terrain.sort_unstable_by_key(|tile| (tile.y, tile.x));
         self.explored.clear();
         for row in view.explored_terrain.iter().flatten() {
             anyhow::ensure!(
@@ -104,10 +108,10 @@ impl Seat {
                 };
                 let key = ((row.y as i64) << 16) | (row.x as i64 + dx as i64);
                 anyhow::ensure!(
-                    self.explored.last().is_none_or(|&(k, _)| k < key),
+                    self.explored.last().is_none_or(|&(k, _, _)| k < key),
                     "unordered explored terrain"
                 );
-                self.explored.push((key, kind));
+                self.explored.push((key, kind, symbol >= b'g'));
             }
         }
         self.pending.clear();
@@ -144,6 +148,8 @@ impl Seat {
             .filter(|a| a.kind == "deploy")
             .filter_map(|a| a.unit.as_ref())
             .collect();
+        self.metadata_strings
+            .insert(4998, "ra-arena/cell-v1".into());
         let mut deploy = 5000;
         for (actor, (own, unit)) in &self.objects {
             if *own && offered.contains(&unit.id) {
@@ -231,6 +237,46 @@ impl Seat {
         }
     }
 
+    fn cell_string(&self, id: i32) -> Option<String> {
+        let index = (id - GRID_BASE) / GRID_STRIDE;
+        let (x, y) = (index % GRID_SIDE, index / GRID_SIDE);
+        let view = self.snapshot.as_ref()?;
+        let key = ((y as i64) << 16) | i64::from(x);
+        let visible = self
+            .explored
+            .binary_search_by_key(&key, |&(k, _, _)| k)
+            .ok()
+            .map(|i| self.explored[i].2);
+        let tile = view
+            .terrain
+            .binary_search_by_key(&(y, x), |t| (t.y, t.x))
+            .ok()
+            .map(|i| &view.terrain[i])
+            .filter(|_| visible != Some(false));
+        let field = (id - GRID_BASE) % GRID_STRIDE;
+        if field != 0 {
+            let tile = tile?;
+            let token = if field == 1 {
+                tile.object_.as_ref()?
+            } else {
+                tile.overlay.as_ref()?
+            };
+            return Some(format!("ra-arena/cell-v1/{token}"));
+        }
+        let mut bits = match visible {
+            Some(true) => GRID_EXPLORED | GRID_VISIBLE,
+            Some(false) => GRID_EXPLORED,
+            None => 0,
+        };
+        if let Some(tile) = tile {
+            bits |= tile.kind + 1;
+            if tile.gems == Some(true) {
+                bits |= GRID_GEMS;
+            }
+        }
+        (bits != 0).then(|| format!("ra-arena/cell-v1/{bits}"))
+    }
+
     fn rule_string(&self, id: i32) -> Option<String> {
         if id < RULE_BASE {
             return None;
@@ -266,7 +312,7 @@ impl Seat {
                 return unsupported;
             }
             let key = ((r & 65535) << 16) | ((r >> 16) & 65535);
-            let sample = self.explored.binary_search_by_key(&key, |&(k, _)| k);
+            let sample = self.explored.binary_search_by_key(&key, |&(k, _, _)| k);
             return match p {
                 PROP_REVEALED => (i64::from(sample.is_ok()), Ok),
                 PROP_LAND_TYPE => sample.map_or((0, NotFound), |i| (self.explored[i].1 as i64, Ok)),
@@ -543,6 +589,11 @@ impl SimHost for Seat {
                 .types
                 .iter()
                 .find_map(|(k, r)| (*r as i32 == id).then(|| k.clone())),
+            NAME_STRING
+                if (GRID_BASE..GRID_BASE + GRID_SIDE * GRID_SIDE * GRID_STRIDE).contains(&id) =>
+            {
+                self.cell_string(id)
+            }
             NAME_STRING => self
                 .mode_string(id)
                 .or_else(|| self.rule_string(id))
@@ -593,8 +644,8 @@ impl SimHost for Seat {
             {
                 return Result::Ok((page, Unsupported));
             }
-            let start = self.explored.partition_point(|&(key, _)| key < q.after);
-            for &(key, kind) in &self.explored[start..] {
+            let start = self.explored.partition_point(|&(key, _, _)| key < q.after);
+            for &(key, kind, _) in &self.explored[start..] {
                 if page.found.len() == cap || !page.examine(key, q) {
                     break;
                 }
