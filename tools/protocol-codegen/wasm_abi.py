@@ -1,0 +1,126 @@
+"""Read VERA20K's canonical tables. Fail closed when the upstream shape changes."""
+import package_cpp
+import json
+import re
+import tomllib
+
+
+def one(pattern, text):
+    match = re.search(pattern, text, re.S)
+    if not match:
+        raise ValueError(f"unrecognized VERA20K ABI: {pattern}")
+    return match[1]
+
+
+def number(source, name):
+    value = one(rf"\bconst {name}: \w+ = ([\d_]+(?: << \d+)?);", source)
+    n, *shift = map(int, value.split(" << "))
+    return n << (shift[0] if shift else 0)
+
+
+def caps(name):
+    return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).upper()
+
+
+def collect(base):
+    root = base / "third_party/vera20k"
+    read = lambda path: (root / path).read_text(encoding="utf-8")
+    abi = read("crates/wasm-ext/abi/src/lib.rs")
+    state = read("src/sim/ext_state/mod.rs")
+    host = read("src/sim/ext_modules/mod.rs")
+    commands = read("src/sim/ext_modules/orders.rs")
+    loader = read("crates/wasm-ext/src/module.rs")
+    policy = tomllib.loads((base / "protocol/profiles/wasm.toml").read_text(encoding="utf-8"))
+    imports = dict(re.findall(r'\(\s*"(\w+)",\s*"([^"]+)",?\s*\)', one(r"pub const IMPORTS: .*?= &\[(.*?)\];", abi)))
+    props = re.findall(r'"([^"]+)"', re.sub(r"//[^\n]*", "", one(r"pub const PROPERTIES: .*?= &\[(.*?)\];", abi)))
+    status = {name: int(n) for name, n in re.findall(r"(\w+) = (\d+)", one(r"pub enum Status \{(.*?)\}", abi))}
+    order = {name: int(n) for n, name in re.findall(r"\((\d+), [^\n]+?=> C::(\w+)", commands)}
+    scopes = {name: int(n) for name, n in re.findall(r"const SCOPE_(\w+): i32 = (\d+);", abi)}
+    kinds = {name: int(n) for name, n in re.findall(r"EntityCategory::(\w+) => (\d+)", one(r"fn category_value.*?\{(.*?)\n\}", host))}
+    callbacks = re.findall(r'Self::\w+ => "(\w+)"', one(r"impl Export \{.*?fn name\(.*?match self \{(.*?)\}", abi))
+    for key, names in dict(imports=imports, properties=props, orders=order, scopes=scopes, callbacks=callbacks).items():
+        if not names or set(policy[key]) - set(names) or len(names) != len(set(names)):
+            raise ValueError(f"upstream {key} changed, review the WASM profile")
+    if "Payload::StartSection" not in loader or not kinds:
+        raise ValueError("review module loader and object categories")
+    query = one(r"impl Query \{(.*?)pub fn scan_cost", abi)
+    layout = one(r"impl Order \{(.*?)pub trait SimHost", abi)
+    fields = lambda text: {name: int(offset) for name, offset in re.findall(r"(\w+)(?: = |: )le_i(?:32|64)\(header, (\d+)\)", text)}
+    offsets = {"query": fields(query), "order": fields(layout)}
+    if offsets["query"] != dict(scope=0, area=4, cell=8, radius=16, height=20, type_ref=24, owner=32, viewpoint=40, after=48, clause_count=56) or offsets["order"] != dict(kind=0, count=4, target=8, value=16):
+        raise ValueError(f"review changed query or order layouts: {offsets}")
+    module = one(r'SIM_IMPORT_MODULE: &str = "(.*?)"', abi)
+    limits = dict(file_bytes=number(read("src/skirmish_launch/bot_files.rs"), "MAX_BOT_BYTES"),
+                  memory_bytes=number(one(r"pub const BOT: Self = Self \{(.*?)\}", abi).replace("memory_bytes:", "const MEMORY: usize =").replace(",", ";"), "MEMORY"),
+                  frame_ops=number(state, "BOT_FRAME_BUDGET"), max_units=number(layout, "MAX_UNITS"),
+                  max_clauses=number(query, "MAX_CLAUSES"), max_scan=number(abi, "MAX_SCAN"))
+    refs = {key: number(state, "REF_"+key) << number(state, "REF_KIND_SHIFT") for key in ("GLOBAL", "CELL", "TYPE")}
+    refs["HOUSE"] = number(state, "HOUSE_REF_BIT")
+    sizes = {"query": number(query, "HEADER"), "clause": number(query, "CLAUSE"), "order": number(layout, "HEADER")}
+    if sizes != {"query": 64, "clause": 16, "order": 24}:
+        raise ValueError("review changed ABI sizes")
+    return dict(module=module, imports=imports, properties=dict(zip(props, range(len(props)))),
+                callbacks=callbacks, status=status, orders=order, scopes=scopes, categories=kinds,
+                limits=limits, offsets=offsets, sizes=sizes, refs=refs, allowed=policy)
+
+
+def outputs(base):
+    table = collect(base)
+    allowed = table["allowed"]
+    banner = "// Generated from VERA20K wasm-ext and protocol/profiles/wasm.toml. Do not edit."
+    rust = [banner]
+    moon = [banner]
+    for name, value in table["limits"].items():
+        rust.append(f"pub const {name.upper()}: u64 = {value};")
+    for name in ("imports", "callbacks", "properties"):
+        rust.append(f'pub const {name.upper()}: &[&str] = &{json.dumps(allowed[name])};')
+    for group, prefix in [("refs", "REF"), ("orders", "CMD"), ("properties", "PROP"), ("categories", "CATEGORY"), ("status", "STATUS"), ("scopes", "SCOPE")]:
+        for name, value in table[group].items():
+            if group in allowed and name not in allowed[group]:
+                continue
+            key = f"{prefix}_{caps(name)}"
+            wide = group in ("refs", "categories")
+            rust.append(f'pub const {key}: {"i64" if wide else "i32"} = {value};')
+            moon.append(f'pub const {key} : {"Int64" if wide else "Int"} = {value}{"L" if wide else ""}')
+    for name in ("frame", "get", "find", "order"):
+        sig = table["imports"][name]
+        args = one(r"^\((.*?)\)", sig)
+        params = []
+        borrowed = []
+        for index, arg in enumerate(args.split(", ") if args else []):
+            param = "a" + str(index)
+            kind = arg.split(": ")[-1]
+            if kind == "ptr":
+                borrowed.append(param)
+                typ = "FixedArray[Int64]"
+            else:
+                typ = {"len": "Int", "i32": "Int", "i64": "Int64"}[kind]
+            params.append(f"{param} : {typ}")
+        if borrowed:
+            moon.extend(["#unsafe_skip_stub_check", f'#borrow({", ".join(borrowed)})'])
+        if not sig.endswith((" -> status", " -> i32")):
+            raise ValueError(sig)
+        moon.append(f'extern "wasm" fn raw_{name}({", ".join(params)}) -> Int = "{table["module"]}" "{name}"')
+    public = {k: table[k] for k in ("limits", "offsets", "sizes", "refs", "status", "categories")}
+    public["profile"] = dict(language="moonbit", module=table["module"], callbacks=allowed["callbacks"],
+                             target="wasm", experimental=True)
+    for group in ("imports", "properties", "orders", "scopes"):
+        public[group] = {key: table[group][key] for key in allowed[group]}
+    definition = "\n".join(line for group, data in public.items() for line in package_cpp.table(group, data))
+    if tomllib.loads(definition) != public:
+        raise ValueError("MoonBit definition round trip failed")
+    return {
+        base / "examples/moonbit-sdk/arena.toml": definition,
+        base / "protocol/generated/wasm-abi.json": json.dumps(table, indent=2) + "\n",
+        base / "protocol/generated/rust/wasm.rs": "\n".join(rust) + "\n",
+        base / "examples/moonbit-sdk/abi.mbt": "\n".join(moon) + "\n",
+    }
+
+
+def package(root, folder):
+    sdk = root / "examples/moonbit-sdk"
+    files = {name: sdk / name for name in ("moon.mod", "moon.pkg", "abi.mbt", "sdk.mbt", "arena.toml",
+                                          "minimal/moon.pkg", "minimal/bot.mbt", "bot.json", "README.md")}
+    files["observation.json"] = root / "tests/protocol/moon-opening.json"
+    files["expected.json"] = root / "tests/protocol/moon-expected.json"
+    package_cpp.write_package(folder, files)

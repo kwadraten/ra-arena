@@ -1,0 +1,1 @@
+{"tick":0,"frame":0,"rally":[12,14],"units":[{"id":"u1","x":10,"y":9,"type":"AMCV","category":"vehicle"}],"buildings":[],"terrain":[],"enemies":[],"actions":[{"kind":"wait","id":"wait"},{"kind":"deploy","id":"a0_0","unit":"u1"}],"production":[],"neutralBuildings":[],"maxOrdersPerStep":128}

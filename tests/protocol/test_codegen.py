@@ -17,7 +17,12 @@ class CodegenTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for file in [*Path("protocol").rglob("*.toml"), SDK, *SCRIPT.parent.glob("*.py")]:
+        vendor = Path("third_party/vera20k")
+        abi = [vendor / file for file in (
+            "crates/wasm-ext/abi/src/lib.rs", "crates/wasm-ext/src/module.rs",
+            "src/sim/ext_state/mod.rs", "src/sim/ext_modules/mod.rs",
+            "src/sim/ext_modules/orders.rs", "src/skirmish_launch/bot_files.rs")]
+        for file in [*abi, *Path("protocol").rglob("*.toml"), SDK, *SCRIPT.parent.glob("*.py")]:
             (self.root / file).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / file, self.root / file)
         (self.root / "dotnet/Arena").mkdir(parents=True)
@@ -37,6 +42,8 @@ class CodegenTests(unittest.TestCase):
 
     def test_types_and_messages(self):
         for file, old, new in [
+            ("profiles/wasm", '"SeatHouse"', '"InvalidProperty"'),
+            ("profiles/wasm", '"frame"', '"unknown_import"'),
             ("transport/view", 'human = 1', 'human = 2'),
             ("transport/view", 'endian = "little"', 'endian = "big"'),
             ("transport/view", '["tick", "frame"', '["tick", "tick"'),

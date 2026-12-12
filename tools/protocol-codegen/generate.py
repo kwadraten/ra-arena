@@ -7,6 +7,7 @@ import tomllib
 import messages
 import transport
 import package_cpp
+import wasm_abi
 from types_model import declarations, fields_for
 from action_model import validate
 from render_actions import csharp, rust
@@ -52,8 +53,11 @@ def generate(data, wire, header, types, msg):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="fail on stale outputs without writing")
-    parser.add_argument("--package-cpp", type=Path, metavar="DIR", help="write the verified C++ kit to an empty folder")
+    kits = parser.add_mutually_exclusive_group()
+    kits.add_argument("--package-moonbit", type=Path, metavar="DIR", help="write the experimental MoonBit kit")
+    kits.add_argument("--package-cpp", type=Path, metavar="DIR", help="write the verified C++ kit to an empty folder")
     args = parser.parse_args()
+    verify = args.check or args.package_cpp or args.package_moonbit
     sdk = ROOT / "examples/cpp-sdk/ra_arena_bot.hpp"
     paths = [ROOT / "dotnet/Arena/BotProtocol.g.cs", HOST / "actions.gen.rs", sdk]
     data = tomllib.loads((ROOT / "protocol/actions.toml").read_text(encoding="utf-8"))
@@ -75,16 +79,19 @@ def main():
         ROOT / "protocol/generated/rust/model.rs": declarations(types, "rust"),
         ROOT / "examples/moonbit-sdk/model.mbt": declarations(types, "moon"),
     })
+    outputs.update(wasm_abi.outputs(ROOT))
     stale = False
     for path, content in outputs.items():
         if not path.exists() or path.read_text(encoding="utf-8") != content:
             stale = True
             print(path.relative_to(ROOT))
-            if not args.check and not args.package_cpp:
+            if not verify:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding="utf-8", newline="\n")
-    if stale and (args.check or args.package_cpp):
+    if stale and verify:
         return 1
+    if args.package_moonbit:
+        wasm_abi.package(ROOT, args.package_moonbit)
     if args.package_cpp:
         package_cpp.package(ROOT, args.package_cpp)
     return 0

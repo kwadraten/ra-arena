@@ -65,11 +65,16 @@ def package(root, folder: Path):
              "README.md": root / "protocol/profiles/cpp.md",
              "observation.json": root / "tests/protocol/view4.json",
              "expected.json": root / "tests/protocol/minimal-act.json"}
+    write_package(folder, files)
+
+
+def write_package(folder, files):
     require(not folder.exists() or folder.is_dir() and not any(folder.iterdir()),
             "choose an empty output directory")
     blobs = {name: path.read_bytes() for name, path in files.items()}
     folder.mkdir(parents=True, exist_ok=True)
     for name, data in blobs.items():
+        (folder / name).parent.mkdir(parents=True, exist_ok=True)
         (folder / name).write_bytes(data)
     hashes = {name: hashlib.sha256(data).hexdigest() for name, data in blobs.items()}
     (folder / "sha256.json").write_text(json.dumps(hashes, indent=2) + "\n", encoding="utf-8", newline="\n")

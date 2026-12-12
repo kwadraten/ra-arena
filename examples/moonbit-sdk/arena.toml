@@ -1,0 +1,91 @@
+[limits]
+file_bytes = 8388608
+memory_bytes = 33554432
+frame_ops = 500000
+max_units = 1024
+max_clauses = 16
+max_scan = 16384
+
+[offsets]
+
+[offsets.query]
+scope = 0
+area = 4
+cell = 8
+radius = 16
+height = 20
+clause_count = 56
+after = 48
+type_ref = 24
+owner = 32
+viewpoint = 40
+
+[offsets.order]
+count = 4
+kind = 0
+target = 8
+value = 16
+
+[sizes]
+query = 64
+clause = 16
+order = 24
+
+[refs]
+GLOBAL = 1125899906842624
+CELL = 562949953421312
+TYPE = 281474976710656
+HOUSE = 140737488355328
+
+[status]
+Ok = 0
+Gone = 1
+NotFound = 2
+Refused = 3
+Unsupported = 4
+
+[categories]
+Infantry = 0
+Unit = 1
+Aircraft = 2
+Structure = 3
+
+[profile]
+language = "moonbit"
+module = "vera:sim@1.0"
+callbacks = ["vera_init", "on_scenario_start", "on_frame"]
+target = "wasm"
+experimental = true
+
+[imports]
+frame = "() -> i32"
+get = "(ref: i64, prop: i32, out: ptr) -> status"
+get_many = "(refs: ptr, n: i32, props: ptr, m: i32, out: ptr, count_out: ptr) -> status"
+find = "(query: ptr, len: i32, out: ptr, cap: i32, res: ptr) -> status"
+order = "(house: i64, ptr, len: i32) -> status"
+random = "(lo: i32, hi: i32, out: ptr) -> status"
+
+[properties]
+SeatHouse = 240
+Frame = 132
+Owner = 1
+Category = 2
+Cell = 9
+Money = 82
+PowerOutput = 83
+PowerDrain = 84
+IsDefeated = 87
+Type = 0
+
+[orders]
+Move = 0
+Stop = 2
+Attack = 3
+AttackMove = 4
+DeployMcv = 6
+QueueProduction = 9
+PlaceReadyBuilding = 12
+
+[scopes]
+OBJECTS = 0
+HOUSES = 1
