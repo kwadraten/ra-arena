@@ -18,7 +18,7 @@ internal static class MixedGate
             cfg.MaxOrdersPerStep != 128 || cfg.MaxFrames != p.MaxFrames || cfg.MatchSeconds is not null ||
             cfg.UnitCount != p.UnitCount || cfg.StartingCredits != p.StartingCredits ||
             cfg.Superweapons != p.Superweapons || cfg.McvRedeploy != p.McvRedeploy ||
-            cfg.Scenario is not null || cfg.Defense is not null || cfg.FixedAi is not null ||
+            cfg.Lobby is not null || cfg.Scenario is not null || cfg.Defense is not null || cfg.FixedAi is not null ||
             cfg.Players is not null || cfg.Teams is not null || cfg.Skirmish || cfg.Repeats != 1 ||
             cfg.Lineup is not [var first, var second] || first.Bot == second.Bot || plan.Bots.Count != 2 ||
             cfg.ScenarioSeed is null || CppBotArtifact.Target != "win-x64")

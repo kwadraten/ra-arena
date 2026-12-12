@@ -134,6 +134,14 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             if (cfg.Scenario is not null && cfg.ScenarioOptionsHash != (string?)manifest["forcedOptionsSha256"])
                 throw new ArgumentException("Scenario forced options differ from reviewed declaration");
             if (_mapInfo is null) await MapSeatsAsync(ct);
+            if (cfg.Lobby is { } lobby)
+            {
+                var declaration = cfg.LobbyMap ?? throw new ArgumentException("Missing catalog review");
+                lobby.Verify(declaration, _mapInfo!.Value);
+                manifest["lobbyDeclaration"] = declaration;
+                manifest["lobbyRulesApplied"] = false;
+                manifest["unverifiedObjective"] = cfg.UnverifiedObjective;
+            }
             if (cfg.Defense is { } policy && (!hostVersion.Contains("defense-v1", StringComparison.Ordinal) ||
                 _mapInfo!.Value.GetProperty("sourceSha256").GetString() != policy.MapSha256))
                 throw new ArgumentException("Defense requires defense-v1 and the declared map digest");

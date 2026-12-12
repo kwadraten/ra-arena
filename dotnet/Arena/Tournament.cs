@@ -254,7 +254,9 @@ internal static class Tournament
             ct.ThrowIfCancellationRequested();
             RoundObservation observed = await RunRoundAsync(plan.Settings, limits, round, scripts, backend, timing, output, ct,
                 options.Trace, options.TraceBot);
-            Outcome outcome = observed.Result;
+            Outcome outcome = plan.Settings.UnverifiedObjective
+                ? new("invalid", null, "Unverified external objective", observed.Result.Faults)
+                : observed.Result;
             if (options.MixedPolicy is { } mixed && (observed.TimingFault is not null ||
                 observed.StateHash is null || observed.RulesHash != mixed.RulesHash ||
                 outcome.Status != "finished" && !(outcome.Status == "timeout" &&

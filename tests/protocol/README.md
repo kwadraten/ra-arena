@@ -38,3 +38,11 @@ python tests/wasm/check_mixed.py --mode all --arena RaArena.exe --elo RaArenaElo
 ```
 
 该测试在临时目录分别运行 Battle、Naval War、Duel 和 Meat Grinder。每个模式覆盖不计分基准局、双向资格赛、独立计分和帧上限不足以授予资格的情形。拒绝测试包括构建不匹配、CPU 及隔离绕过、错位、资格记录跨模式复用、修改赛报和回放。最后删除临时模块后复核胜方。真实赛季与提交目录不参与测试。
+
+用[审核版本的 MPMaps.ini](https://raw.githubusercontent.com/CnCNet/cncnet-yr-client-package/70be34cc6924859aceab2cb10b4feb7086835686/package/INI/MPMaps.ini) 和本机游戏数据执行目录预检回归。保留下载文件原始字节，不把目录和地图加入仓库。
+
+```powershell
+python tests/wasm/check_catalog.py --arena RaArena.exe --host ra-arena-vera.exe --game GAME_DIR --ini MPMaps.ini
+```
+
+覆盖目录预留位、四种模式的开局和回放复核、错误摘要、起点不匹配、未支持的强制选项，以及有启动行但目标未知的合成模式。

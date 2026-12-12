@@ -62,9 +62,11 @@ fn pkt_candidates_are_independent_of_mode_selection() {
 
 pub fn describe(ini: &IniFile) -> Result<Value> {
     let capacity = waypoints::skirmish_player_capacity(ini).max(0) as usize;
-    let starts: Vec<u32> = waypoints::multiplayer_start_waypoints(&waypoints::parse_waypoints(ini))
-        .into_iter()
-        .map(|wp| wp.index)
+    let points = waypoints::multiplayer_start_waypoints(&waypoints::parse_waypoints(ini));
+    let starts: Vec<_> = points.iter().map(|wp| wp.index).collect();
+    let start_cells: Vec<_> = points
+        .iter()
+        .map(|wp| json!({"waypoint": wp.index, "x": wp.rx, "y": wp.ry}))
         .collect();
     let max_seats = capacity.min(starts.len()).min(MAX_SEATS);
     let read = |section: &str, key: &str| -> Result<Option<&str>> {
@@ -88,7 +90,7 @@ pub fn describe(ini: &IniFile) -> Result<Value> {
         }
     }
     Ok(json!({
-        "capacity":capacity, "starts":starts, "maxSeats":max_seats,
+        "capacity":capacity, "starts":starts, "startCells":start_cells, "maxSeats":max_seats,
         "declarations":{
             "Basic":{"MinPlayer":read("Basic","MinPlayer")?, "MinPlayers":read("Basic","MinPlayers")?,
                 "MaxPlayer":read("Basic","MaxPlayer")?, "MaxPlayers":read("Basic","MaxPlayers")?, "GameMode":modes},
@@ -112,6 +114,7 @@ fn map_headers_are_not_launch_settings() {
     assert_eq!(first["declarations"]["Basic"]["MinPlayer"], "2");
     assert_eq!(first["declarations"]["Map"]["Theater"], "SNOW");
     assert_eq!(first["maxSeats"], 4);
+    assert_eq!(first["startCells"][0], json!({"waypoint":0,"x":40,"y":30}));
     assert_eq!(other["modeTags"], json!([]));
     assert_eq!(other["declarations"]["Basic"]["MaxPlayer"], "3");
     assert_eq!(other["declarations"]["Basic"]["MaxPlayers"], "8");

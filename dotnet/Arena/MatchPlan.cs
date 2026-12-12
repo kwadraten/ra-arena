@@ -25,6 +25,11 @@ internal sealed record ArenaConfig
     public DefensePolicy? Defense { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public ScenarioFile? Scenario { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public LobbySelection? Lobby { get; init; }
+    internal LobbyMap? LobbyMap { get; init; }
+    internal bool UnverifiedObjective => Defense is null && Lobby is { } selected &&
+        LobbyMap?.Modes.Single(m => m.Tag == selected.Tag).UnverifiedObjective == true;
     internal string? MixedRules { get; init; }
     internal string? ScenarioOptionsHash { get; init; }
     public string? Map { get; init; }
@@ -271,6 +276,7 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         ArenaConfig cfg = JsonSerializer.Deserialize<ArenaConfig>(bytes, Program.Json)
             ?? throw new ArgumentException("Empty configuration");
         string basePath = Path.GetDirectoryName(Path.GetFullPath(path))!;
+        if (cfg.Lobby is { } lobby) cfg = cfg with { LobbyMap = lobby.Resolve(cfg, basePath) };
         if (cfg.Scenario is { } scenario) cfg = scenario.Resolve(cfg, basePath);
         var bots = cfg.Bots?.ToDictionary(pair => pair.Key, pair => BotSpec.Parse(pair.Value), StringComparer.Ordinal)
             ?? throw new ArgumentException("Configuration must specify bots");

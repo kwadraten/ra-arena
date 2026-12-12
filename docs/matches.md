@@ -155,3 +155,26 @@ ra-arena-vera verify --config engine/round-1.json --replay replays/round-1.json 
 VERA 以 45 帧/游戏秒换算。`maxGameMinutes` 取 1–60，完整模式默认 10 分钟；战术模式未指定分钟时为 4500 帧。显式 `maxFrames`（30–216000）优先于分钟数。`matchSeconds` 是独立的全局墙钟保护（并非游戏秒）；VERA 默认取 30 分钟与游戏时间三倍加 `loadSeconds` 的较大值。锁步不按实时节流；`--timing realtime` 的逾期决策按等待处理。BOT CPU/墙钟预算见[进程协议](bot-protocol.md#计时限制和弃权)。原版速度表见 [CnCNet 指南](cncnet.md#原版计时)。
 
 `manifest.json` 登记有效限制、后端和指纹等；`results.jsonl` 每轮记录状态、各席、帧数、`gameTimeFrames`、`gameTimeSeconds` 及 `botWorkers`（按席的外部 bot 工作进程类型）。无效轮次不计分。`standings.json` 是本次运行的胜/和/负（3/1/0）统计，不等同[统一 Elo](evaluation.md)。超时、预算弃权和正常结束须区分；统计的提交指令次数不等于实际入队或产生效果。完整 VERA 回放可校验，提前终止可能不生成完整回放。
+
+## 外部房间目录预检
+
+主办方可用 `RaArena catalog --ini MPMaps.ini --entry "Maps\Yuri's Revenge\xmp10s4"` 检查某节，省略 `--entry` 可列出全部声明。当前审核基于 [CnCNet 目录快照](https://raw.githubusercontent.com/CnCNet/cncnet-yr-client-package/70be34cc6924859aceab2cb10b4feb7086835686/package/INI/MPMaps.ini)。列表序号 `listIndex` 和启动行 `spawnRow` 分别记录。仅在目录字节摘要及节名同时匹配时，Hard Survival 预留 3 号席，Get To The Chopper 预留 5 号席。席号从 1 起，起点从 0 起。其余条目的预留和可参赛人数为 null，不能从简介推断。
+
+在 `rules=full` 的多席配置中加入以下字段。目录路径相对配置文件，两个摘要分别取自 `catalog` 的 `sha256` 和 host 的 `map-info` 的 `sourceSha256`，均为小写十六进制。
+
+```json
+{
+  "map": "XMP10S4.MAP",
+  "gameMode": "yr:navalwar",
+  "lobby": {
+    "path": "MPMaps.ini",
+    "sha256": "57790ed006fadc41dd00dc09e168bfb7518ffe6847ee545a56a3056b57f90429",
+    "entry": "Maps\\Yuri's Revenge\\xmp10s4",
+    "tag": "Naval War",
+    "mapSha256": "<替换为实图摘要>",
+    "allowUnsupported": true
+  }
+}
+```
+
+开局前核对上架状态、标签、已知启动行、实图容量、全部起点坐标和经审核的固定 AI 位置。目录附带的地图代码和强制选项不执行，默认拒绝未支持的规则。显式设置 `allowUnsupported` 仅允许按配置指定的原版模式试跑，清单保留声明并标记 `lobbyRulesApplied=false`。外部目录禁入混排计分。无法确认目标且未绑定已核验防守规则时，选手只收到 unknown 和 custom，结果为 invalid，无胜方。

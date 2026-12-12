@@ -107,7 +107,8 @@ internal sealed record StockMode(string Id, int OriginalRow, string Class, strin
             effective.GetProperty("allyChangeAllowed").GetBoolean(), effective.GetProperty("buildOffAlly").GetBoolean(),
             effective.GetProperty("shroud").GetBoolean(), effective.GetProperty("fogOfWar").GetBoolean());
         return new(1, 0, new(width, height, "rx-ry", theater), new("yr", Id[3..], Class, OriginalRow),
-            seats, "competitor", options, options, "unknown", [], "none", []);
+            seats, "competitor", options, options, "unknown", [], cfg.UnverifiedObjective ? "unknown" : "none",
+            cfg.UnverifiedObjective ? [new("custom", "custom", 1, "unknown", "declared")] : []);
     }
 
     public void Verify(JsonElement? effective, ArenaConfig cfg)

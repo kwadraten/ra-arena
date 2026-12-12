@@ -44,7 +44,7 @@ def generate(baseline, arena, host, game, entrants):
     mode = m["selectedMode"]["id"]
     if (m["ranked"] or m["engine"] != "vera20k" or settings["rules"] != "full" or
             mode not in {"yr:battle", "yr:navalwar", "yr:duel", "yr:meatgrind"} or
-            settings.get("fixedAi") or settings.get("defense") or not forced["shortGame"] or
+            settings.get("lobby") or settings.get("fixedAi") or settings.get("defense") or not forced["shortGame"] or
             forced["fogOfWar"] or any(forced[k] for k in ("allowSetArchive", "allowPowerToggle", "allowPaidSuperweapons"))):
         raise ValueError("Expected an unranked two-seat stock Short Game baseline without optional commands")
     first, = m["rounds"]

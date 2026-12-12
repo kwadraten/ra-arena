@@ -51,6 +51,15 @@ internal static class Program
             var opts = new Options(args[1..]);
             switch (args[0])
             {
+                case "catalog":
+                {
+                    var catalog = LobbyCatalog.Read(opts.Required("ini"));
+                    string? entry = opts.Optional("entry");
+                    opts.CheckUnused();
+                    Console.WriteLine(JsonSerializer.Serialize(entry is null ? catalog :
+                        (catalog with { Maps = [catalog.Find(entry)] }), Json));
+                    return 0;
+                }
                 case "video":
                 {
                     using var cancel = new CancellationTokenSource();
@@ -155,6 +164,7 @@ internal static class Program
 
     private static void PrintHelp() => Console.WriteLine("""
         RA Arena (.NET / C++)
+          catalog --ini MPMaps.ini [--entry SECTION]
           run --out DIR [--engine vera|cncnet] [--mode headless|spectate] [--round N] --config FILE
                         [--map ice|hail-mary|egypt|dune|b2|plot|plot-ore|NAME_OR_FILE] [--timing lockstep|realtime] [--allow-exe-bots]
                         [--ranked-cpp | --allow-unsandboxed-cpp | --mixed-policy FILE [--ranked-mixed QUALIFICATION]]

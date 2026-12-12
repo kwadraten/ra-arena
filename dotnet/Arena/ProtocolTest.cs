@@ -12,6 +12,32 @@ internal static class ProtocolTest
 
     public static async Task RunAsync(Action<bool, string> require)
     {
+        var external = LobbyCatalog.Parse("""
+            [GameModes]
+            6=Fleet
+            [Fleet]
+            ForcedSpawnIniOptions=Launch
+            [Launch]
+            GameMode=8
+            Other=1
+            [MultiMaps]
+            0=Maps\fixture
+            [Maps\fixture]
+            GameModes=Fleet,fleet,MadeUp
+            MaxPlayers=3
+            Briefing=AI Spot 3
+            Waypoint0=30040
+            Waypoint1=40030
+            Waypoint2=50060
+            [Maps\unlisted]
+            GameModes=
+            """u8.ToArray());
+        var declared = external.Find(@"Maps\fixture");
+        require(declared.Listed && declared.FixedSlots is null && declared.CompetitorSeats is null &&
+            declared.Modes is [{ ListIndex: 6, SpawnRow: 8, ExtraSpawnOptions: true, UnverifiedObjective: true },
+                { Tag: "MadeUp", ListIndex: null, SpawnRow: null, UnverifiedObjective: true }] &&
+            external.Find(@"Maps\unlisted") is { Listed: false, Modes.Length: 0 },
+            "lobby positions, tags and unverified text do not authorize starts or modes");
         using var catalog = JsonDocument.Parse(Fixture("catalog.json"));
         var loaded = catalog.RootElement.GetProperty("loaded");
         var reservations = catalog.RootElement.GetProperty("maps")[0].GetProperty("fixedAi")
