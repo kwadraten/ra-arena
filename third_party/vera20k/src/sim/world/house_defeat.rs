@@ -204,6 +204,12 @@ impl CivilianSideHouse {
 }
 
 impl Simulation {
+    // ARENA-PATCH(16): retain house results, but let the host resolve the match.
+    pub fn set_arena_defense(&mut self, enabled: bool) {
+        assert_eq!(self.session.tick(), 0, "Arena rules are fixed at startup");
+        self.arena_defense = enabled;
+    }
+
     /// HouseClass::Flag_To_Die4FC980, reached at frame zero by LAN
     /// loading timeout684596 ->5DA750 ->5DA86A. Returns the current latch,
     /// including repeated requests; destruction waits for the House rung.
@@ -406,7 +412,7 @@ impl Simulation {
                 // before publishing the request and visiting later Houses.
                 // VERA's network state represents every human viewpoint;
                 // only this process's PlayerPtr owns its audio/exit wait.
-                if handles_house_outcome_locally(&self.session, owner) {
+                if !self.arena_defense && handles_house_outcome_locally(&self.session, owner) {
                     if let Some(consumed) = frame_effects.prefix_effects_consumer() {
                         self.trigger_effects.consume(consumed);
                     }
@@ -420,14 +426,17 @@ impl Simulation {
                     }
                 }
                 self.houses.get_mut(&owner).unwrap().complete_outcome(kind);
-                admit_house_outcome(
-                    &self.interner,
-                    &mut self.session,
-                    &self.house_alliances,
-                    &self.houses,
-                    owner,
-                    kind,
-                );
+                // ARENA-PATCH(16): no local GameExit request during timed objectives.
+                if !self.arena_defense {
+                    admit_house_outcome(
+                        &self.interner,
+                        &mut self.session,
+                        &self.house_alliances,
+                        &self.houses,
+                        owner,
+                        kind,
+                    );
+                }
             }
             // Original4F87C2..4F87FA runs even on frame zero and before
             // team/EVA/defeat work. Clear1F6 before entering ReceiveDamage.

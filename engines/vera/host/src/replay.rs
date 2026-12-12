@@ -72,7 +72,7 @@ pub fn write_defense(log: &ReplayLog, path: &Path, proof: &crate::defense::Proof
 }
 
 enum Adjudication<'a> {
-    Defense(crate::defense::Proof),
+    Defense(crate::defense::Proof, Option<&'a MatchConfig>),
     Stock(&'a MatchConfig),
 }
 
@@ -91,24 +91,15 @@ fn verify_seats(
     ensure!(start.room_inis.is_none(), "unsupported custom room INIs");
     let launch = start.launch_descriptor(map)?;
     let (teams, starts) = match &policy {
-        Adjudication::Defense(proof) => {
+        Adjudication::Defense(proof, _) => {
             let seats = crate::defense::teams_and_starts(launch.session())?;
-            proof
-                .policy
-                .check(start.map_sha256(), log.header.rules_hash, &seats.0)?;
+            proof.policy.check(start.map_sha256(), log.header.rules_hash, &seats.0)?;
             seats
         }
         Adjudication::Stock(cfg) => {
-            ensure!(
-                cfg.stock_mode.is_some()
-                    && cfg.seats.len() == 2
-                    && cfg.seats.iter().all(|seat| !seat.native_ai && seat.team.is_none()),
-                "stock adjudication requires two independent controllers"
-            );
-            (
-                vec![],
-                cfg.seats.iter().map(|seat| seat.start_waypoint).collect(),
-            )
+            ensure!(cfg.stock_mode.is_some() && cfg.stock_mode != Some(3),
+                "stock adjudication requires an explicit non-cooperative mode");
+            (vec![], vec![])
         }
     };
     let mut game = vera20k_core::headless_scenario::load_with_launch_and_ini(
@@ -129,19 +120,30 @@ fn verify_seats(
         &game.source,
         game.map.ini.content_hash(),
     )?;
-    let owners = starts
-        .iter()
-        .map(|&wp| {
-            game.sim()
-                .session()
-                .start_slot_houses()
-                .get(&u32::from(wp))
-                .copied()
+    let room = match &policy {
+        Adjudication::Stock(cfg) => Some(*cfg),
+        Adjudication::Defense(_, cfg) => *cfg,
+    };
+    let owners = if let Some(cfg) = room {
+        crate::launch::resolve_owners(game.sim(), cfg)?
+    } else {
+        starts.iter().map(|&wp| {
+            game.sim().session().start_slot_houses().get(&u32::from(wp)).copied()
                 .ok_or_else(|| anyhow!("missing replay seat"))
-        })
-        .collect::<Result<Vec<_>>>()?;
+        }).collect::<Result<Vec<_>>>()?
+    };
+    let check_ai = |sim: &vera20k_core::sim::world::Simulation| -> Result<()> {
+        if let Some(cfg) = room {
+            let controlled = cfg.controlled_seats();
+            if controlled < owners.len() {
+                crate::launch::prove_native_ai(sim, &owners, controlled, &cfg.seats)?;
+            }
+        }
+        Ok(())
+    };
+    check_ai(game.sim())?;
     let mut progress = match &policy {
-        Adjudication::Defense(proof) => crate::stages::Progress::bind(&proof.policy.stages, game.sim())?,
+        Adjudication::Defense(proof, _) => crate::stages::Progress::bind(&proof.policy.stages, game.sim())?,
         _ => crate::stages::Progress::default(),
     };
     let mut history = crate::public_rules::RuleHistory::default();
@@ -149,12 +151,15 @@ fn verify_seats(
     let exploration = seek.filter(|(cfg, _, _)| cfg.map_knowledge)
         .map(|_| crate::view::ExplorationMap::capture(game.sim()));
     let mut decision = None;
-    while cursor.can_advance() {
-        ensure!(decision.is_none(), "replay continues past defense decision");
+    let mut pending_tail = false;
+    let mut stopped = false;
+    for entry in &log.ticks {
+        ensure!(decision.is_none() && !stopped, "replay continues past match decision");
+        ensure!(entry.arena_score_tail == pending_tail, "unexpected or missing Arena score tail");
         if let Some((cfg, seat, target)) = seek {
             let frame = game.sim().session().tick();
             if snapshot.is_none() && frame.is_multiple_of(cfg.interval_frames) && frame < cfg.frame_cap()?
-                && log.ticks.get(frame as usize).is_some_and(|tick| !tick.arena_score_tail) {
+                && !entry.arena_score_tail {
                 let checks = crate::actions::Checks {
                     sim: game.sim(), rules: &game.runtime.resources.rules, owner: owners[seat],
                 };
@@ -168,21 +173,32 @@ fn verify_seats(
                 history.observe(&checks, &view.orders)?;
                 if frame == target {
                     let mut result = history.snapshot(seat, frame);
-                    if let Adjudication::Defense(proof) = &policy {
+                    if let Adjudication::Defense(proof, _) = &policy {
                         result["defense"] = proof.policy.public_goals(teams[seat], frame)?;
                     }
                     snapshot = Some(result);
                 }
             }
         }
-        cursor.advance(&mut game.runtime, &mut FrameEffects::empty())?;
-        if let Adjudication::Defense(proof) = &policy {
-            decision = proof.policy.evaluate(game.sim(), &owners, &teams, &mut progress)?;
+        let next = cursor.advance(&mut game.runtime, &mut FrameEffects::empty())?
+            .ok_or_else(|| anyhow!("replay stopped before end of log"))?;
+        stopped = next.tick.terminal_score_finalized || !next.tick.frame_committed;
+        match &policy {
+            Adjudication::Defense(proof, _) => {
+                decision = proof.policy.evaluate(game.sim(), &owners, &teams, &mut progress)?;
+            }
+            Adjudication::Stock(cfg) => {
+                // Live play records exactly one score-only row immediately after elimination.
+                pending_tail = !stopped && crate::elimination_complete(game.sim(), &owners, cfg);
+            }
         }
     }
+    ensure!(!pending_tail, "missing Arena score tail after elimination");
     let verified = cursor.verification(&game.runtime)?;
+    ensure!(verified.checked_hashes == log.ticks.len(), "missing frame hashes");
+    check_ai(game.sim())?;
     match policy {
-        Adjudication::Defense(proof) => {
+        Adjudication::Defense(proof, _) => {
             ensure!(
                 decision.as_ref() == Some(&proof.decision),
                 "defense result does not match playback"
@@ -216,7 +232,6 @@ fn verify_seats(
         }
     }
     if seek.is_some() {
-        ensure!(verified.checked_hashes == log.ticks.len(), "missing frame hashes");
         println!("verified rules {}", snapshot.ok_or_else(|| anyhow!("no decision at requested frame"))?);
     }
     Ok(verified)
@@ -234,6 +249,12 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
     let meta: Metadata = serde_json::from_slice(&bytes)?;
     drop(bytes);
     let startup = log.standalone_startup()?;
+    ensure!(!startup.arena_defense() || meta.arena_defense.is_some(),
+        "missing Arena defense proof");
+    if log.arena_engine.as_deref() == Some(ra_arena_live_replay::engine::IDENTITY) {
+        ensure!(startup.arena_defense() == meta.arena_defense.is_some(),
+            "defense clock does not match replay policy");
+    }
     let map_name = &log.header.map_name;
     // As in the viewer, a loose map beside the replay (or one directory up)
     // is eligible only when it matches the original source bytes.
@@ -306,7 +327,7 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
             retail,
             &log,
             map_beside.as_deref().unwrap_or(map_name),
-            Adjudication::Defense(proof),
+            Adjudication::Defense(proof, room.as_ref()),
             seek,
         )?
     } else {

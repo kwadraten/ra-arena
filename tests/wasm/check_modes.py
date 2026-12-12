@@ -168,11 +168,33 @@ def run(arena, host, game, cpp, module, variants, report_path):
             assert not list(work.rglob("*.wasm"))
             args = [host, "verify", "--replay", replay, "--ra2-dir", game]
             output = replay.parents[1]
+            engine = output / "engine" / replay.name
             target = snapshots.get(output)
-            if target:
-                args.extend(["--config", output / "engine/round-1.json", "--rules-at",
-                             f"{target['seat']},{target['effectiveFrame']}"])
-            report = subprocess.check_output(args, cwd=work, timeout=120, text=True)
+            args.extend(["--config", engine])
+            seek = f"{target['seat']},{target['effectiveFrame']}" if target else "0,32"
+            report = subprocess.check_output([*args, "--rules-at", seek], cwd=work, timeout=120, text=True)
+            manifest = json.loads((output / "manifest.json").read_bytes())
+            metadata = manifest["roundHashes"][replay.stem.removeprefix("round-")]
+            stock = json.loads(report.split("verified stock ")[1].splitlines()[0])
+            assert stock == dict(status="timeout", winners=[], mapSha256=manifest["mapSha256"],
+                                 rulesHash=metadata["rulesHash"])
+            if variants:
+                config = json.loads(engine.read_bytes())
+                native = len(config["seats"]) - 1
+                bad = subprocess.run([*args, "--rules-at", f"{native},0"], cwd=work,
+                                     capture_output=True, timeout=60)
+                assert bad.returncode and b"invalid rule perspective" in bad.stderr
+                for field, value in (("difficulty", "hard"), ("team", 0), ("nativeAi", False)):
+                    changed = json.loads(engine.read_bytes())
+                    changed["seats"][native][field] = value
+                    config_copy = work / "changed.json"
+                    config_copy.write_text(json.dumps(changed), encoding="utf-8")
+                    bad = subprocess.run([*args[:-1], config_copy], cwd=work, capture_output=True, timeout=60)
+                    assert bad.returncode and b"verified stock " not in bad.stdout, field
+                line = next(line for line in report.splitlines() if line.startswith("verified rules "))
+                snapshot = json.loads(line.removeprefix("verified rules "))
+                assert snapshot["seat"] == 0 and snapshot["effectiveFrame"] == 32
+                report = report.replace(line, "restored public rules with fixed AI")
             if target:
                 line = next(line for line in report.splitlines() if line.startswith("verified rules "))
                 restored = json.loads(line.removeprefix("verified rules "))

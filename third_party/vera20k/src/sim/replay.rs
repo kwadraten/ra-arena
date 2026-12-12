@@ -909,9 +909,16 @@ pub struct ReplayStartup {
     arena_effect_rules: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     arena_no_brute_recycle: bool,
+    // ARENA-PATCH(16): shared by file playback, live playback and verification.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    arena_defense: bool,
 }
 
 impl ReplayStartup {
+    pub fn arena_defense(&self) -> bool {
+        self.arena_defense
+    }
+
     // ARENA-PATCH(5): a seek to zero verifies the independently recorded startup.
     pub fn initial_hash(&self) -> u64 {
         self.initial_hash
@@ -1078,6 +1085,7 @@ impl ReplayStartup {
             initial_hash: sim.state_hash(),
             arena_effect_rules: sim.arena_effect_rules,
             arena_no_brute_recycle: sim.arena_no_brute_recycle,
+            arena_defense: sim.arena_defense,
             every_frame_network,
         })
     }
@@ -1578,6 +1586,7 @@ impl ReplayPlayback {
             // ARENA-PATCH(2): apply both guards before verifying frame zero.
             runtime.simulation.set_arena_effect_rules(startup.arena_effect_rules);
             runtime.simulation.set_arena_no_brute_recycle(startup.arena_no_brute_recycle);
+            runtime.simulation.set_arena_defense(startup.arena_defense);
             anyhow::ensure!(
                 tick_ms == startup.tick_ms
                     && runtime.simulation.state_hash() == startup.initial_hash,

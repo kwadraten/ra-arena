@@ -266,6 +266,8 @@ impl Simulation {
             // ARENA-PATCH(2): also keeps the original Temporal behavior.
             arena_effect_rules: false,
             arena_no_brute_recycle: false,
+            // ARENA-PATCH(16)
+            arena_defense: false,
             turn_streams: Default::default(),
             interner: crate::sim::intern::StringInterner::new(),
             type_tech_levels: TypeTechLevels::default(),

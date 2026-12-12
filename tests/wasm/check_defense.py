@@ -231,10 +231,15 @@ def run(arena, host, game, cpp, module):
             altered.write_text(json.dumps(data), encoding="utf-8")
             bad = subprocess.run([*verify, altered], capture_output=True, cwd=work, timeout=60)
             assert bad.returncode and b"defense result does not match playback" in bad.stderr, bad.stderr
-            del data["arena_defense"]
+            data["arena_defense"]["decision"]["winningTeam"] ^= 1
+            data["arena_defense"]["policy"]["team"] ^= 1
             altered.write_text(json.dumps(data), encoding="utf-8")
             bad = subprocess.run([*verify, altered], capture_output=True, cwd=work, timeout=60)
             assert bad.returncode and b"expected defense policy" in bad.stderr, bad.stderr
+            del data["arena_defense"]
+            altered.write_text(json.dumps(data), encoding="utf-8")
+            bad = subprocess.run([*verify, altered], capture_output=True, cwd=work, timeout=60)
+            assert bad.returncode and b"missing Arena defense proof" in bad.stderr, bad.stderr
             print("Verified decision and rejected altered winner", expected, flush=True)
 
 

@@ -685,8 +685,8 @@ fn elimination_complete(sim: &Simulation, owners: &[InternedId], cfg: &MatchConf
 }
 
 /// Winning seats in seat order; empty is a draw. Houses the engine declared
-/// winners take precedence. Otherwise the survivors win once they are a single
-/// seat or a single team and someone has been eliminated.
+/// winners take precedence except when the only surviving team is explicit.
+/// Offline GameExit can flag just the local viewpoint in a team victory.
 fn winners(sim: &Simulation, owners: &[InternedId], cfg: &MatchConfig) -> Vec<usize> {
     let houses: Vec<_> = owners
         .iter()
@@ -701,12 +701,11 @@ fn winners(sim: &Simulation, owners: &[InternedId], cfg: &MatchConfig) -> Vec<us
     let won: Vec<_> = (0..all)
         .filter(|&i| houses[i].has_won() && !lost(houses[i]))
         .collect();
-    if !won.is_empty() {
-        return if won.len() < all { won } else { Vec::new() };
-    }
     let survivors: Vec<_> = (0..all).filter(|&i| !lost(houses[i])).collect();
     if one_surviving_side(&survivors, all, |i| cfg.seats[i].team) {
         survivors
+    } else if won.len() < all {
+        won
     } else {
         Vec::new()
     }

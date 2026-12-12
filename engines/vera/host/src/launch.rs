@@ -175,22 +175,8 @@ pub(crate) fn planned_session(cfg: &MatchConfig) -> Result<SkirmishLaunchSession
     Ok(launch)
 }
 
-pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
-    cfg.validate()?;
+pub(crate) fn resolve_owners(sim: &Simulation, cfg: &MatchConfig) -> Result<Vec<InternedId>> {
     let controlled = cfg.controlled_seats();
-    let launch = planned_session(cfg)?;
-    let layer = cfg.stock_mode.map(|_| require_layer(retail, &launch.mode.override_file)).transpose()?;
-    let mut scene =
-        load_session(retail, &cfg.map, cfg.seed, launch.clone()).map_err(|e| anyhow!("{e}"))?;
-    scene.runtime.simulation.set_arena_effect_rules(true);
-    scene.runtime.simulation.set_arena_no_brute_recycle(true);
-    let sim = scene.sim();
-    if cfg.stock_mode.is_some() {
-        ensure!(
-            sim.session().multiplayer_mode_class() == Some(launch.mode.class),
-            "loaded multiplayer mode does not match the requested row"
-        );
-    }
     let owners = cfg
         .seats
         .iter()
@@ -235,6 +221,26 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
             }
         }
     }
+    Ok(owners)
+}
+
+pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
+    cfg.validate()?;
+    let launch = planned_session(cfg)?;
+    let layer = cfg.stock_mode.map(|_| require_layer(retail, &launch.mode.override_file)).transpose()?;
+    let mut scene =
+        load_session(retail, &cfg.map, cfg.seed, launch.clone()).map_err(|e| anyhow!("{e}"))?;
+    scene.runtime.simulation.set_arena_effect_rules(true);
+    scene.runtime.simulation.set_arena_no_brute_recycle(true);
+    scene.runtime.simulation.set_arena_defense(cfg.defense.is_some());
+    let sim = scene.sim();
+    if cfg.stock_mode.is_some() {
+        ensure!(
+            sim.session().multiplayer_mode_class() == Some(launch.mode.class),
+            "loaded multiplayer mode does not match the requested row"
+        );
+    }
+    let owners = resolve_owners(sim, cfg)?;
     let starts = cfg
         .seats
         .iter()

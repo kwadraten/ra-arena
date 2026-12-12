@@ -9,11 +9,16 @@ use std::{
 };
 
 pub const IDENTITY: &str =
+    "vera=0.4.9 upstream=f46268e28d6e987c5215e007f5135b5a49f8d723 patch=arena-2";
+
+const PREVIOUS: &str =
     "vera=0.4.9 upstream=f46268e28d6e987c5215e007f5135b5a49f8d723 patch=arena-1";
 
 #[derive(Deserialize)]
 struct Version {
     version: u32,
+    #[serde(default)]
+    arena_defense: bool,
 }
 
 #[derive(Deserialize)]
@@ -27,13 +32,17 @@ fn legacy(reader: impl std::io::Read) -> Result<bool> {
     let meta: Metadata = serde_json::from_reader(reader).context("invalid replay metadata")?;
     if let Some(start) = meta.startup {
         ensure!(
+            !start.arena_defense || meta.arena_engine.as_deref() == Some(IDENTITY),
+            "incompatible defense clock"
+        );
+        ensure!(
             start.version == 6,
             "unsupported replay startup {}",
             start.version
         );
     }
     match (meta.arena_engine.as_deref(), meta.header.version) {
-        (Some(IDENTITY) | None, 7) => Ok(false),
+        (Some(IDENTITY | PREVIOUS) | None, 7) => Ok(false),
         // v0.4.3 Arena logs predate the provenance field.
         (None, 6) => Ok(true),
         _ => bail!("incompatible engine or diagnostic replay version"),
@@ -69,6 +78,18 @@ pub fn dispatch(path: &Path, program: &str) -> Result<Option<ExitStatus>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn defense_clock_requires_the_new_engine_but_old_starts_still_play() {
+        for engine in [None, Some(PREVIOUS), Some(IDENTITY)] {
+            let mut data = serde_json::json!({
+                "arena_engine":engine, "header":{"version":7}, "startup":{"version":6}
+            });
+            assert!(!legacy(data.to_string().as_bytes()).unwrap());
+            data["startup"]["arena_defense"] = true.into();
+            assert_eq!(legacy(data.to_string().as_bytes()).is_ok(), engine == Some(IDENTITY));
+        }
+    }
 
     #[test]
     fn routing_uses_diagnostic_version_and_engine_never_startup_alone() {

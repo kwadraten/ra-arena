@@ -484,6 +484,10 @@ impl Simulation {
         if self.arena_no_brute_recycle {
             "arena_no_brute_recycle".hash(hasher);
         }
+        // ARENA-PATCH(16): preserve hashes for stock and older recordings.
+        if self.arena_defense {
+            "arena_defense_v1".hash(hasher);
+        }
         self.session.tick().hash(hasher);
         self.session.binary_frame().hash(hasher);
         self.planning.hash_state(hasher);
