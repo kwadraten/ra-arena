@@ -1,0 +1,88 @@
+using System.Text.Json;
+
+namespace RaArena;
+
+internal static class ProtocolTest
+{
+    private static string Fixture(string name)
+    {
+        using var reader = new StreamReader(typeof(ProtocolTest).Assembly.GetManifestResourceStream(name)!);
+        return reader.ReadToEnd().ReplaceLineEndings("\n");
+    }
+
+    public static async Task RunAsync(Action<bool, string> require)
+    {
+        var json = Fixture("view4.json");
+        var view = JsonSerializer.Deserialize<BotView>(json, Program.Json)!;
+        var expected = Convert.FromHexString(Fixture("view4.hex").Replace("\n", ""));
+        int capacity = 4096;
+        byte[] Encode(BotView v, string? format) => BotSession.EncodeObservation(v, format, ref capacity).ToArray();
+        require(Encode(view, "view-v4").SequenceEqual(expected), "VIEW4 complete wire vector");
+        foreach (var format in new[] { null, "view-v1", "view-v2", "view-v3" })
+            require(Encode(view, format).SequenceEqual(BotProtocol.Utf8.GetBytes(json)), $"lossless JSON fallback {format}");
+        var noTimers = view with { SuperweaponTimers = [] };
+        require(Encode(noTimers, "view-v3").AsSpan().StartsWith("VIEW3 "u8) &&
+                Encode(noTimers, "view-v2")[0] == '{' &&
+                Encode(view with { Terrain = [.. view.Terrain, .. view.Terrain] }, "view-v4")[0] == '{',
+                "empty timers, map knowledge and unencodable terrain");
+
+        foreach (string kind in new[] { "march", "attack_march" })
+        {
+            var legacy = view with { ExploredTerrain = null };
+            string token = $"r:2:{kind}:u1:";
+            require(NativeView.ResolveRequest(legacy, token + "9:10") is not null &&
+                    NativeView.ResolveRequest(legacy, token + "10:10") is null &&
+                    NativeView.ResolveRequest(view, token + "10:10") is not null &&
+                    NativeView.ResolveRequest(view with { ExploredTerrain = [] }, token + "511:0") is not null &&
+                    NativeView.ResolveRequest(view, token + "512:0") is null, $"map presence gates {kind}");
+        }
+
+        string[] vocabulary = [
+            "stop", "scatter", "guard", "guard_cell", "guard_target", "move", "attack_move", "march",
+            "attack_march", "move_target", "attack_move_target", "set_rally", "primary_factory", "enter",
+            "garrison", "plant_c4", "recycle", "power_toggle", "set_archive",
+        ];
+        require(vocabulary.All(k => BotProtocol.ParameterShape(k) is not null) &&
+                BotProtocol.ParameterShape("superweapon") is null &&
+                NativeView.ValidCapabilityRow(vocabulary[..17]) && !NativeView.ValidCapabilityRow(vocabulary[..18]) &&
+                !NativeView.ValidCapabilityRow(["stop", "stop"]), "VR1 row cap precedes actor authorization");
+
+        var batch = view with
+        {
+            Actions = [.. view.Actions, new("p", "produce", Category: "vehicle"),
+                       new("q", "cancel", Category: "vehicle"), new("i", "produce", Category: "infantry")],
+            Superweapons = [.. view.Superweapons!, new("Other", "none")],
+        };
+        using (var worker = await BotPackagingTest.Start("ids", "p", "i", "r:2:superweapon:Other"))
+            require((await worker.DecideOrdersAsync(batch, 2000, default)) is ["p", "i", "r:2:superweapon:Other"],
+                    "different production channels preserve order");
+        foreach (string[] ids in new string[][] {
+            ["a2_0", "r:2:march:u1:9:10"], ["p", "q"], ["r:2:superweapon:SW:9:10", "r:2:superweapon:Other"],
+            ["p", "i", "a2_0", "r:2:superweapon:Other"], ["r:1:march:u1:9:10"],
+        }) await BotPackagingTest.ExpectFaultAsync("ids", "invalid_action", batch, require, ids);
+        foreach (var (raw, category) in new[] {
+            ("""{"type":"act","tick":2,"actionIds":[],"actionId":"wait"}""", "protocol_error"),
+            ("""{"type":"act","tick":2,"actionIds":null}""", "protocol_error"),
+            ("""{"type":"act","tick":2,"actionId":null}""", "invalid_action"),
+            ("""{"type":"act","tick":2}""", "invalid_action"),
+            ("""{"type":"act","tick":2,"actionIds":[],"future":1}""", "protocol_error"),
+            ("""{"type":"error","category":"unknown"}""", "protocol_error"),
+            ("""{"type":"error","category":"cpu_limit"}""", "cpu_limit"),
+        }) await BotPackagingTest.ExpectFaultAsync("raw", category, batch, require, raw);
+
+        foreach (int limit in new[] { 4096, 16384 })
+        {
+            BotPipe Pipe(string s) => new(new MemoryStream(BotProtocol.Utf8.GetBytes(s)));
+            string full = new('x', limit);
+            var pipe = Pipe(full + "\n" + full[1..] + "\r\n");
+            require(await pipe.LineAsync(limit, default) == full && await pipe.LineAsync(limit, default) == full[1..] &&
+                    await pipe.LineAsync(limit, default) is null, "LF, CRLF, read-ahead and EOF");
+            foreach (string bad in new[] { full + "\r\n", full + "x\n", "truncated" })
+            {
+                try { await Pipe(bad).LineAsync(limit, default); }
+                catch (InvalidDataException) { continue; }
+                throw new InvalidOperationException("Accepted malformed bot line");
+            }
+        }
+    }
+}

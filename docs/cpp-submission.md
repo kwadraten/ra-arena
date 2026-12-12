@@ -83,7 +83,7 @@ python tools/build-cpp-bot.py --bot bots/<提交名> --out <新目录> [--compil
 ## 4. 运行时协议（v2）
 
 - 每席每场启动一个新进程，stdin 收到 `BOOT\n` 后完成初始化，回复 `{"type":"ready","protocolVersion":2}`（`cpp` 必须是 `2`，可带 `name`/`version`）；随后逐行接收 `BotView` 并回复一行 `act`。
-- C++ 提交使用**公开 v2**：`actionIds` 数组回复、`r:` 参数化请求、可选 `act.log` 字符串数组（计入 16 KiB 回复上限，选中的公开席位记入 trace），观测字段全集即 [bot-protocol.md](bot-protocol.md#观测-botview) 的 v2 表。C++ 只跑 VERA 后端：`maxOrdersPerStep` 与协商后的可选字段（`economy?`、对象 `cargo?`/`occupants?`/`capacity?`、地形 `gems?`/`object?`/`overlay?`、`players?`、`superweapons?`）按 host 能力出现，bot 必须忽略不认识的字段。
+- C++ 提交使用**公开 v2**：`actionIds` 数组回复、`r:` 参数化请求、可选 `act.log` 字符串数组（计入 16 KiB 回复上限，选中的公开席位记入 trace），观测字段全集即 [bot-protocol.md](bot-protocol.md#观测-botview) 的 v2 表。C++ 只跑 VERA 后端：`maxOrdersPerStep` 与协商后的可选字段（`economy?`、对象 `cargo?`/`occupants?`/`capacity?`、地形 `gems?`/`object?`/`overlay?`、`players?`、`superweapons?`、`allies?`、`exploredTerrain?`、`superweaponTimers?`）按 host 能力出现，bot 必须忽略不认识的字段。
 - 计时与资源同其他外部 bot：10 秒启动预算、`botMs` CPU 裁定、锁步软/硬墙钟、默认 256 MiB `workerMemoryMb`；程序只能依赖 stdin/stdout 协议，不要依赖读取 bot 目录外的文件、网络、注册表或创建子进程。
 - 参考起点：最小骨架 [examples/ladder/minimal-cpp-bot/](../examples/ladder/minimal-cpp-bot/)与 [examples/cpp-sdk/](../examples/cpp-sdk/) 的 `ra_arena_bot.hpp`（协议主循环与 `Value` 访问器，构建时自动加入 include 路径）。
 

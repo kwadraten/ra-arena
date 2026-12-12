@@ -98,6 +98,7 @@ internal static class SelfTestBot
                         "worker remains responsive across successive decisions");
                     Act();
                     break;
+                case "raw": Console.WriteLine(args[1]); break;
                 case "ids": Act(args[1..]); break;
                 case "too-many": Act(Id(actions[1]), Id(actions[1])); break;
                 case "stale": Reply(new { type = "act", tick = tick - 1, actionIds = Array.Empty<string>() }); break;

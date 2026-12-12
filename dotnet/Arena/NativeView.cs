@@ -368,8 +368,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 case ["c", var id, var raw] when sdk == 6:
                 {
                     string[] kinds = raw.Split(',');
-                    if (kinds.Length > 17 || kinds.Any(k => ParameterShape(k) is null) ||
-                        kinds.Distinct().Count() != kinds.Length || capabilities.Count >= 1024 ||
+                    if (!ValidCapabilityRow(kinds) || capabilities.Count >= 1024 ||
                         !capabilities.TryAdd(Natural(id), kinds))
                         throw new InvalidDataException("Invalid parameterized action capability");
                     break;
@@ -517,6 +516,11 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
     private static bool IsObjectAction(string kind) => kind is
         "attack" or "force_attack_target" or "capture" or "engineer_repair" or "infiltrate" or "disguise"
          or "board" or "repair_vehicle" or "detonate";
+
+    // VR1 v6 limits one c row independently of the global action vocabulary.
+    internal static bool ValidCapabilityRow(string[] kinds) =>
+        kinds.Length is > 0 and <= 17 && kinds.All(k => ParameterShape(k) is not null) &&
+        kinds.Distinct().Count() == kinds.Length;
 
     internal static string? ParameterShape(string kind) => BotProtocol.ParameterShape(kind);
 

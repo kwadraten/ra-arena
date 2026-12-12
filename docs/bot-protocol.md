@@ -1,4 +1,4 @@
-# Bot 进程协议 v2（兼容 v1）
+# Bot 进程协议 v2
 
 本协议位于 Arena 编排器与 bot 进程之间，不是 VERA 主机或 CnCNet 桥的内部协议。正式赛道使用 `kind: "cpp"`；非排名兼容对局可配置明确可信的外部程序：
 
@@ -19,19 +19,19 @@ C++ 提交的正式赛道是 `kind: "cpp"`，`path` 指向预构建 staging 目�
 ## 握手与帧格式
 
 1. 每席每场启动一个新进程，重定向标准输入、输出、错误。进程等待 stdin 的 `BOOT\n` 再加载策略或开始计算（Windows 此前会设置 Job）。
-2. bot 立即（完成初始化后）向 stdout 写入并刷新 `{"type":"ready","protocolVersion":2}\n`。协议版本是必填整数，可用 `1` 或 `2`；v1 只允许单条候选 id。`kind: "cpp"` 的 bot 必须声明 `2`。可选 `name`（`[A-Za-z0-9_-]{1,32}`）及 `version`（1–64 个 UTF-16 代码单元，无控制字符）进入 manifest；配置的 `version` 优先。
+2. bot 立即（完成初始化后）向 stdout 写入并刷新 `{"type":"ready","protocolVersion":2}\n`。协议版本是必填整数，当前 `cpp` 和 `exe` 均须声明 `2`。可选 `name`（`[A-Za-z0-9_-]{1,32}`）及 `version`（1–64 个 UTF-16 代码单元，无控制字符）进入 manifest；配置的 `version` 优先。
 3. Arena 发送一行 JSON `BotView`，bot 回复并刷新一行 `{"type":"act","tick":12,"actionId":"a12_3"}\n`。`tick` 必须等于本次输入；`actionId` 是当步 `actions` 列表中的一个 id（区分大小写，长度 1–64），`"wait"` 表示不下令。候选不是执行回执；提交的动作仍可能被引擎拒绝。每个进程至多有一个尚未应答的观测。
 4. 初始化失败或不能继续决策时，回一行 `{"type":"error","category":"runtime_error"}\n`，随后以非零值退出。`category` 可省略（默认 `runtime_error`），`message` 是可选诊断字符串。除此以外不要附带字段。Arena 只报告类别，不输出诊断、行号、stderr。stdin 正常 EOF 可直接退出（建议退出码 0）；对局结束时 Arena 也可能直接终止工作进程。
 
-使用无 BOM 的 UTF-8、LF 换行（接收侧也接受 CRLF）。单条观测最多 **1 MiB**，单条 bot 回复 v1 最多 **4096 字节**、v2 最多 **16 KiB**（不含 LF，CR 如有计入）；回复必须以换行结束。stdout 不得写调试日志、空行或未经请求的消息；stderr 会被流式丢弃。回复字段与类型按上文约定，未知字段或版本不匹配会判协议错误；观测可能增加字段或动作种类，bot 应忽略不认识的内容。读入 JSON 的整数，不要按数字字符串处理。
+使用无 BOM 的 UTF-8、LF 换行（接收侧也接受 CRLF）。单条观测最多 **1 MiB**，握手回复最多 **4096 字节**、决策回复最多 **16 KiB**（不含 LF，CR 如有计入）；回复必须以换行结束。stdout 不得写调试日志、空行或未经请求的消息；stderr 会被流式丢弃。回复字段与类型按上文约定，未知字段或版本不匹配会判协议错误；观测可能增加字段或动作种类，bot 应忽略不认识的内容。读入 JSON 的整数，不要按数字字符串处理。
 
-v2 可用 `{"type":"act","tick":12,"actionIds":["a12_3","a12_7"]}` 替代 `actionId`；两字段互斥。上限由 `maxOrdersPerStep` 告知（VERA 可配 1–128；YR 桥可送同样范围，客户端固定 v1 时对 bot 恒为 1）。空数组等同等待；`wait` 只能放在 `actionId`。重复执行者、生产类别或本席超武通道、过期／非法 id、超限均判弃权。v2 回复大小上限 16 KiB，v1 保持 4096 字节。
+v2 可用 `{"type":"act","tick":12,"actionIds":["a12_3","a12_7"]}` 替代 `actionId`；两字段互斥。上限由 `maxOrdersPerStep` 告知（VERA 可配 1–128）。空数组等同等待；`wait` 只能放在 `actionId`。重复执行者、生产类别或本席超武通道、过期／非法 id、超限均判弃权。
 
-v2 `act` 可附带 `"log":["message","another line"]`（字符串数组，含在 16 KiB 上限内）；v1、`ready` 及公开协议的 `error` 不接受该字段。对选为 [trace](trace.md) 目标的公开 `cpp` 席位，该步 `log` 原样记入 step 行；`exe` 与隐藏 bot 从不写 trace，日志同样不持久化。stderr 一律流式丢弃。stdout 仍只能输出协议行。
+v2 `act` 可附带 `"log":["message","another line"]`（字符串数组，含在 16 KiB 上限内）；`ready` 及公开协议的 `error` 不接受该字段。对选为 [trace](trace.md) 目标的公开 `cpp` 席位，该步 `log` 原样记入 step 行；`exe` 与隐藏 bot 从不写 trace，日志同样不持久化。stderr 一律流式丢弃。stdout 仍只能输出协议行。
 
-v2 还接受 `r:<tick>:<kind>:<actor>[:<x>:<y>|:<target>]`，其中 actor／target 为本步别名，kind 必须在本方对象 `capabilities` 中，坐标是 0–511 的十进制整数。如 `r:12:guard:u7`、`r:12:move:u7:30:31`、`r:12:move_target:u7:e2`。超武以公开规则 ID 代替 actor，形如 `r:12:superweapon:NukeSpecial:30:31`。目标模式来自 `superweapons` 的 `{type,target}`（`cell` 或 `none`）。核弹等地格超武可以瞄准可玩区域内的不可见地格。力场护盾等带有特殊目标条件的超武仍遵循各自的规则，详见 [VERA 宿主协议](vera-protocol.md)。引擎按指令检查视野、所有权和具体合法性。旧版只能使用枚举 id。
+v2 还接受 `r:<tick>:<kind>:<actor>[:<x>:<y>|:<target>]`，其中 actor／target 为本步别名，kind 必须在本方对象 `capabilities` 中，坐标是 0–511 的十进制整数。如 `r:12:guard:u7`、`r:12:move:u7:30:31`、`r:12:move_target:u7:e2`。超武以公开规则 ID 代替 actor，形如 `r:12:superweapon:NukeSpecial:30:31`。目标模式来自 `superweapons` 的 `{type,target}`（`cell` 或 `none`）。核弹等地格超武可以瞄准可玩区域内的不可见地格。力场护盾等带有特殊目标条件的超武仍遵循各自的规则，详见 [VERA 宿主协议](vera-protocol.md)。引擎按指令检查视野、所有权和具体合法性。
 
-`march` 和 `attack_march` 是可选的远程行军能力，沿用格坐标请求，终点须出现在本步地形样本中。远程行军交给引擎持续执行，允许先从请求格附近挑选可用落点。没有合法落点时，本条可以未入队，其他合法指令照常处理。常规逐步动作适合近身微操和卡住时的调整。
+`march` 和 `attack_march` 是可选的远程行军能力，沿用格坐标请求，缺少 `exploredTerrain` 时，终点须出现在本步 `terrain` 样本中。提供 `exploredTerrain` 时（含空数组），可请求迷雾或黑幕中的地格，地图合法性由引擎复核。远程行军交给引擎持续执行，允许先从请求格附近挑选可用落点。没有合法落点时，本条可以未入队，其他合法指令照常处理。常规逐步动作适合近身微操和卡住时的调整。
 
 ## 二进制地形位图
 
@@ -66,6 +66,9 @@ C++ v2 bot 可在 `ready` 中选择 `view-v1` 到 `view-v4` 作为 `observationF
 | `units`, `buildings` | 本方对象数组 |
 | `enemies` | 当前可辨认的敌方对象数组 |
 | `neutralBuildings` | 当前可见的可占领中立建筑数组 |
+| `allies?` | 共享盟友对象，只读，使用 `l` 前缀别名 |
+| `exploredTerrain?` | `{y,x,cells}` 行数组，编码见 [探索底图](bot-api.md) |
+| `superweaponTimers?` | `{type,state,framesRemaining}` 数组，倒计时不授予发射权限 |
 | `players?` | VERA 公开席位数组：`{name,country?,human,defeated,own}`，恰有一项 `own: true`。`human` 指引擎的人类控制槽，不区分 bot 与真人 |
 | `terrain` | `{x,y,kind}` 数组；`kind` 为引擎提供的整数地形类型。经 host 协商可带 `gems?`（资源块为宝石）、`object?`（地物类型，如树木）、`overlay?`（非资源覆盖层类型，如墙/岩石/箱子）。只包含本席可见、未被输出上限裁掉的样本 |
 | `economy?` | `{credits,powerOutput,powerDrain}`；旧桥或不提供时省略 |
@@ -82,7 +85,7 @@ C++ v2 bot 可在 `ready` 中选择 `view-v1` 到 `view-v4` 作为 `observationF
 
 ### C++ v2 公开观测字段
 
-`kind: "cpp"` 的 bot 只使用 v2，其公开观测字段即上表全集：`tick`、`frame`、`rally`、`units`、`buildings`、`enemies`、`neutralBuildings`、`terrain`、`production`、`actions`、`maxOrdersPerStep`，以及出现时才有的 `players?`、`economy?`、`superweapons?`。C++ 只跑 VERA 后端，`maxOrdersPerStep` 取配置值（1–128），协商后的可选字段同样可能出现：对象 `cargo?`/`occupants?`/`capacity?`、地形 `gems?`/`object?`/`overlay?`。对象形状、量化、别名与 `owner` 规则同上。C++ 层不得假设字段名集合固定——观测可能新增字段或动作种类，bot 必须忽略不认识的内容；返回侧按 v2 使用 `actionIds`、`r:` 请求或 `wait`。
+`kind: "cpp"` 的 bot 只使用 v2，其公开观测字段即上表全集：`tick`、`frame`、`rally`、`units`、`buildings`、`enemies`、`neutralBuildings`、`terrain`、`production`、`actions`、`maxOrdersPerStep`，以及出现时才有的 `players?`、`economy?`、`superweapons?`、`allies?`、`exploredTerrain?`、`superweaponTimers?`。C++ 只跑 VERA 后端，`maxOrdersPerStep` 取配置值（1–128），协商后的可选字段同样可能出现：对象 `cargo?`/`occupants?`/`capacity?`、地形 `gems?`/`object?`/`overlay?`。对象形状、量化、别名与 `owner` 规则同上。C++ 层不得假设字段名集合固定——观测可能新增字段或动作种类，bot 必须忽略不认识的内容；返回侧按 v2 使用 `actionIds`、`r:` 请求或 `wait`。
 
 ## 计时、限制和弃权
 

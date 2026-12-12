@@ -37,11 +37,7 @@ internal sealed class BotSession : IDisposable
     private bool _firstDecision = true;
     private bool _late, _unavailable;
     private int _lastObservationBytes = 4096;
-    private bool _binaryGrid;
-    private bool _binaryView;
-    private bool _binaryVeterancy;
-    private bool _binaryMapKnowledge;
-    private bool _binarySuperweaponTimers;
+    private string? _observationFormat;
 
     public int ProtocolVersion => BotProtocol.Version;
     internal long ObservationWireBytes { get; private set; }
@@ -118,13 +114,7 @@ internal sealed class BotSession : IDisposable
                 msg.ObservationFormat is not null && (!spec.Cpp || msg.ObservationFormat is not ("grid-v1" or "view-v1" or "view-v2" or "view-v3" or "view-v4")))
                 throw BotFault.Create("protocol_error");
             if (Environment.GetEnvironmentVariable("RA_ARENA_NO_BINARY_GRID") != "1")
-            {
-                session._binaryGrid = msg.ObservationFormat == "grid-v1";
-                session._binaryView = msg.ObservationFormat is "view-v1" or "view-v2" or "view-v3" or "view-v4";
-                session._binaryVeterancy = msg.ObservationFormat == "view-v2";
-                session._binaryMapKnowledge = msg.ObservationFormat is "view-v3" or "view-v4";
-                session._binarySuperweaponTimers = msg.ObservationFormat == "view-v4";
-            }
+                session._observationFormat = msg.ObservationFormat;
             session.StartupMs = startup.Elapsed.TotalMilliseconds;
             if (spec.Cpp)
                 session._lastCppCpu = session.CpuTime();
@@ -159,19 +149,30 @@ internal sealed class BotSession : IDisposable
         bool accountTimeout = false)
     {
         long started = Stopwatch.GetTimestamp();
-        // Keep the trace's exact JSON observation and existing rerun tooling.
-        byte[]? terrain = (_binaryGrid || _binaryView) && trace is null ? TerrainBitmap.TryEncode(view.Terrain) : null;
+        // Trace reruns require the exact JSON observation.
+        var wire = EncodeObservation(view, trace is null ? _observationFormat : null, ref _lastObservationBytes);
+        if (trace is not null) trace.SerializeMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
+        return DecideWireAsync(view, wire, timeoutMs, ct, trace, accountTimeout);
+    }
+
+    internal static ReadOnlyMemory<byte> EncodeObservation(BotView view, string? format, ref int capacity)
+    {
+        bool grid = format == "grid-v1";
+        bool timers = format == "view-v4";
+        bool map = timers || format == "view-v3";
+        bool binary = map || format is "view-v1" or "view-v2";
+        byte[]? terrain = (grid || binary) ? TerrainBitmap.TryEncode(view.Terrain) : null;
         bool hasSuperweaponTimers = view.SuperweaponTimers is { Length: > 0 };
-        if (_binaryView && (!hasSuperweaponTimers || _binarySuperweaponTimers) && terrain is not null &&
-            (view.ExploredTerrain is null || _binaryMapKnowledge))
+        if (binary && (!hasSuperweaponTimers || timers) && terrain is not null &&
+            (view.ExploredTerrain is null || map))
         {
-            var wire = BinaryBotView.Encode(view, terrain, _binaryVeterancy, _binaryMapKnowledge, _binarySuperweaponTimers);
+            var wire = BinaryBotView.Encode(view, terrain, format == "view-v2", map, timers);
             if (wire.Length <= BotProtocol.ObservationBytes + 1)
-                return DecideWireAsync(view, wire, timeoutMs, ct, trace, accountTimeout);
+                return wire;
             terrain = null;
         }
-        if (!_binaryGrid) terrain = null;
-        var buffer = new ArrayBufferWriter<byte>(_lastObservationBytes);
+        if (!grid) terrain = null;
+        var buffer = new ArrayBufferWriter<byte>(capacity);
         using (var writer = new Utf8JsonWriter(buffer, new() { Encoder = ObservationJson.Encoder }))
             JsonSerializer.Serialize(writer, terrain is not null ? view with { Terrain = null! } : view, ObservationJson);
         if (terrain is not null)
@@ -183,8 +184,8 @@ internal sealed class BotSession : IDisposable
                 wire.Write(header);
                 wire.Write(buffer.WrittenSpan);
                 wire.Write(terrain);
-                _lastObservationBytes = buffer.WrittenCount + 256;
-                return DecideWireAsync(view, wire.WrittenMemory, timeoutMs, ct, trace, accountTimeout);
+                capacity = buffer.WrittenCount + 256;
+                return wire.WrittenMemory;
             }
             buffer.Clear();
             using var writer = new Utf8JsonWriter(buffer, new() { Encoder = ObservationJson.Encoder });
@@ -192,9 +193,8 @@ internal sealed class BotSession : IDisposable
         }
         buffer.GetSpan(1)[0] = (byte)'\n';
         buffer.Advance(1);
-        _lastObservationBytes = Math.Min(buffer.WrittenCount + 256, BotProtocol.ObservationBytes);
-        if (trace is not null) trace.SerializeMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-        return DecideWireAsync(view, buffer.WrittenMemory, timeoutMs, ct, trace, accountTimeout);
+        capacity = Math.Min(buffer.WrittenCount + 256, BotProtocol.ObservationBytes);
+        return buffer.WrittenMemory;
     }
 
     internal Task<string[]> RerunAsync(string observation, BotView view, TimingSettings timing, CancellationToken ct) =>

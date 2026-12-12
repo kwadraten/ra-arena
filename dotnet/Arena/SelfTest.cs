@@ -72,6 +72,7 @@ internal static class SelfTest
         CheckMapCatalog();
         CheckOnlineSpawn();
         CheckTerrainBitmap();
+        await ProtocolTest.RunAsync(Require);
         CppBotArtifactTest.Run();
         var view = Snapshot();
         var bot = view.Filter(8, [20, 23], new());
