@@ -35,6 +35,10 @@
 
 地图 `plot` 不需要新增 vendored 补丁：`src/rules/object_type/reader.rs` 已读取 `SpySat`，`src/sim/world/sim_frame_upkeep.rs` 的 `assess_house_spy_sat` 已处理卫星启停、揭图和重置本席黑幕。Arena 只在自己的 host 投影（`engines/vera/host/src/contacts.rs`、`actions.rs`、`view.rs`）按会话 `FogOfWar` 选择当前视线或已揭开格；敌方裂缝、隐形与无效对象过滤保持有效，不改模拟状态。
 
+## 依赖与功能开关检查
+
+在仓库根目录运行 `python tests/check-vera-workspaces.py`。本地已缓存依赖时可以加 `--offline`。测试使用 Rust 1.98.0，分别按两个工作区的锁文件解析本机依赖。它检查 host 和 spike 的模拟依赖、worker 的扩展模块与 ABI 来源，并验证客户端关闭默认功能、单独开启 `arena` 以及同时使用默认功能和 `arena` 时的功能传播。编译与运行测试另用 `cargo test --workspace --locked --release` 和[播放器测试](vera-viewer.md)。
+
 ## 版本与回退
 
 补丁版本 `arena-2` 新增防守计时开关。新版主机和播放器兼容 `arena-1` 的回放，启用该开关的回放必须携带 `arena-2` 标识。
