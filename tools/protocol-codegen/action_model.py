@@ -1,0 +1,93 @@
+"""Closed schema for public actions and their VR1 v6 representation."""
+import re
+
+TARGETS = {
+    "own": "friendly is not null",
+    "own_building": 'friendly?.Category == "building"',
+    "enemy": "enemy is not null",
+    "enemy_building": 'enemy?.Category == "building"',
+    "own_or_neutral_building": '(friendly ?? neutral)?.Category == "building"',
+    "visible": "(friendly ?? enemy ?? neutral) is not null",
+}
+CELL = "subject > 0 && a <= 511 && b <= 511 && fields == 5"
+OBJECT = "subject > 0 && a > 0 && subject != a && b == 0 && fields == 5"
+SELF = "subject > 0 && a == 0 && b == 0 && fields == 5"
+CANDIDATE = {
+    "Cell": CELL, "ForceCell": CELL, "Target": OBJECT, "TransportTarget": OBJECT,
+    "Unit": SELF, "Building": SELF,
+    "WorldCell": "sdk == 6 && subject == 0 && a <= 511 && b <= 511 && fields == 5",
+    "WorldTarget": "sdk == 6 && subject == 0 && a > 0 && b == 0 && fields == 5",
+    "Product": "subject == 0 && a == 0 && b == 0 && fields == 7",
+    "Placement": 'subject == 0 && a <= 511 && b <= 511 && (a != 0 || b != 0) && fields == 7 && category is "building" or "defense"',
+}
+CHANNEL = {"Product": "product", "Placement": "product", "WorldCell": "world_cell",
+           "WorldTarget": "world_target", "SuperWeapon": "superweapon"}
+BATCH = {
+    "object": ('$"object:{action.Unit}"', "OrderKey::Object(self.subject)"),
+    "target": ('$"object:{action.Target}"', "OrderKey::Object(self.arg1)"),
+    "wall": ('$"wall:{action.X}:{action.Y}"', "OrderKey::Wall(self.arg1, self.arg2)"),
+    "seat": ('"superweapon"', "OrderKey::SuperWeapon"),
+    "category": ('$"production:{action.Category}"', "OrderKey::Production(lane_name(*lane))"),
+}
+
+
+def require(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+def unique(rows, key):
+    require(isinstance(rows, list) and rows, f"missing rows for {key}")
+    result = {}
+    for row in rows:
+        require(isinstance(row, dict) and isinstance(row.get(key), str), f"invalid {key}: {row}")
+        value = row[key]
+        require(value not in result, f"duplicate {key} {value}")
+        result[value] = row
+    return result
+
+
+def validate(data, wire):
+    require(set(data) == {"schema", "categories", "parameterized", "candidates", "superweapon", "batch"}
+            and type(data["schema"]) is int and data["schema"] == 1, "invalid actions schema")
+    require(set(wire) == {"schema", "version", "lane_variants", "kinds", "capabilities_per_actor"}
+            and type(wire["schema"]) is int and wire["schema"] == 1 and type(wire["version"]) is int
+            and wire["version"] == 6, "expected VR1 v6")
+    require(type(wire["capabilities_per_actor"]) is int and 0 < wire["capabilities_per_actor"] <= 65534,
+            "invalid VR1 capability limit")
+    require(data["categories"] == ["building", "defense", "infantry", "vehicle", "aircraft", "naval"]
+            and wire["lane_variants"] == ["Building", "Defense", "Infantry", "Vehicle", "Aircraft", "Ship"],
+            "production lane order is fixed in v6")
+    require(data["batch"] == {"actor": "object", "world_target": "target", "world_cell": "wall",
+                              "superweapon": "seat", "product": "category"}, "incompatible batch keys")
+    require(data["superweapon"] == {"name": "superweapon", "targets": ["none", "cell"]},
+            "invalid superweapon branch")
+    kinds = unique(wire["kinds"], "name")
+    unique(wire["kinds"], "variant")
+    for name, row in kinds.items():
+        require(set(row) == {"name", "variant", "scope"}
+                and re.fullmatch(r"[a-z][a-z0-9]*(_[a-z0-9]+)*", name)
+                and re.fullmatch(r"[A-Z][A-Za-z0-9]*", row["variant"])
+                and isinstance(row["scope"], str) and row["scope"] in {*CANDIDATE, "SuperWeapon"},
+                f"invalid VR1 kind {name}")
+    candidates = unique(data["candidates"], "name")
+    params = unique(data["parameterized"], "name")
+    require(set(kinds) == set(candidates) | set(params) | {"superweapon"}
+            and kinds["superweapon"]["scope"] == "SuperWeapon", "unresolved action or VR1 binding")
+    for name, row in candidates.items():
+        require(set(row) <= {"name", "public"} and kinds[name]["scope"] in CANDIDATE and
+                ("public" not in row or (name == "force_attack_target" and row["public"] == "force_attack"
+                                         and row["public"] in candidates)), f"invalid candidate {name}")
+    for name, row in params.items():
+        require(set(row) >= {"name", "shape", "actor"} and
+                set(row) <= {"name", "shape", "actor", "target", "terrain"}, f"invalid parameter {name}")
+        actor, shape = row["actor"], row["shape"]
+        require(actor in ("unit", "building") and shape in ("self", "object", "cell")
+                and kinds[name]["scope"] == {"self": actor.title(), "object": "Target", "cell": "Cell"}[shape],
+                f"inconsistent shape for {name}")
+        require(("target" in row) == (shape == "object") and
+                (shape != "object" or isinstance(row["target"], str) and row["target"] in TARGETS),
+                f"invalid target for {name}")
+        require("terrain" not in row or shape == "cell" and row["terrain"] == "sample_or_map",
+                f"invalid terrain rule for {name}")
+    return kinds, candidates, params

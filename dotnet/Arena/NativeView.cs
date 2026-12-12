@@ -281,7 +281,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     break;
                 case ["q", var category, var code, var progress, var state, var queued]:
                 {
-                    if (!ProductionCategory(category) || !TypeToken(code)
+                    if (!BotProtocol.ProductionCategory(category) || !TypeToken(code)
                         || state is not ("building" or "paused" or "ready" or "queued"))
                         throw new InvalidDataException("Invalid production queue record");
                     int pct = Natural(progress, 100), count = Natural(queued, 8192);
@@ -394,13 +394,13 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         if (controllable.Count > 1024 || detailed.Count > 1024 || orders.Count > 4096 || land.Count > 4096
             || enemy.Count + neutral.Count > 512 || allies.Count > 1024 || production.Count > 1024)
             throw new InvalidDataException("Native observation exceeds bounds");
-        if (vera && (orders.Count > 1800 || orders.Count(o => IsObjectAction(o.Kind)) > 384 ||
+        if (vera && (orders.Count > 1800 || orders.Count(o => BotProtocol.IsObjectCandidate(o.Kind)) > 384 ||
                      orders.Count(o => o.Kind is "board" or "repair_vehicle") > 64 ||
                      orders.Count(o => o.Kind == "force_attack") > 256 ||
                      orders.Count(o => o.Kind == "place") > 128))
             throw new InvalidDataException("VERA actions exceed bounds");
         if (yr6 && (orders.Count(o => o.Kind == "detonate") > 128 || orders.Count(o => o.Kind == "sell_wall") > 128 ||
-            orders.Count(o => IsObjectAction(o.Kind) && o.Kind != "detonate") > 384 ||
+            orders.Count(o => BotProtocol.IsObjectCandidate(o.Kind) && o.Kind != "detonate") > 384 ||
             orders.Count(o => o.Kind is "board" or "repair_vehicle") > 64 || orders.Count(o => o.Kind == "force_attack") > 256))
             throw new InvalidDataException("YR1 v6 actions exceed bounds");
         if (vera && production.Where(q => q.State != "queued").GroupBy(q => q.Category).Any(g => g.Count() != 1))
@@ -478,10 +478,10 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 "produce" or "hold" or "resume" or "cancel" => true,
                 _ => false,
             };
-            if (!allowed || strict && IsObjectAction(order.Kind) && !TargetSight(target))
+            if (!allowed || strict && BotProtocol.IsObjectCandidate(order.Kind) && !TargetSight(target))
                 throw new InvalidDataException("Unauthorized native action reference");
         }
-        orders.RemoveAll(o => IsObjectAction(o.Kind) && !detailed.ContainsKey(o.Arg1) && !provedIds.Contains(o.Arg1));
+        orders.RemoveAll(o => BotProtocol.IsObjectCandidate(o.Kind) && !detailed.ContainsKey(o.Arg1) && !provedIds.Contains(o.Arg1));
         if (players.Count > 0)
         {
             if (players.Count(p => p.Own) != 1)
@@ -509,17 +509,11 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
     /// House names are bounded ASCII tokens (spaces and percent escapes allowed).
     private static bool HouseName(string value) =>
         value.Length is >= 1 and <= 128 && value.All(c => c is >= ' ' and <= '~');
-    private static bool ProductionCategory(string value) =>
-        value is "building" or "defense" or "infantry" or "vehicle" or "aircraft" or "naval";
     private static bool TypeToken(string value) => value.Length is >= 1 and <= 23 &&
         value.All(c => c is >= '!' and <= '~');
-    private static bool IsObjectAction(string kind) => kind is
-        "attack" or "force_attack_target" or "capture" or "engineer_repair" or "infiltrate" or "disguise"
-         or "board" or "repair_vehicle" or "detonate";
-
     // VR1 v6 limits one c row independently of the global action vocabulary.
     internal static bool ValidCapabilityRow(string[] kinds) =>
-        kinds.Length is > 0 and <= 17 && kinds.All(k => ParameterShape(k) is not null) &&
+        kinds.Length is > 0 and <= BotProtocol.CapabilitiesPerActor && kinds.All(k => ParameterShape(k) is not null) &&
         kinds.Distinct().Count() == kinds.Length;
 
     internal static string? ParameterShape(string kind) => BotProtocol.ParameterShape(kind);
@@ -547,7 +541,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         {
             "self" when f.Length == 4 => new(token, kind, actor),
             "cell" when f.Length == 6 && Cell(f[4], out int x) && Cell(f[5], out int y) &&
-                (kind is not ("march" or "attack_march") || view.ExploredTerrain is not null ||
+                (!BotProtocol.RequiresTerrain(kind) || view.ExploredTerrain is not null ||
                  view.Terrain.Any(t => t.X == x && t.Y == y))
                 => new(token, kind, actor, x, y),
             "object" when f.Length == 5 && f[4] != actor && TargetAllowed(f[4]) => new(token, kind, actor, Target: f[4]),
@@ -559,15 +553,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             var friendly = view.Units.Concat(view.Buildings).FirstOrDefault(u => u.Id == alias);
             var enemy = view.Enemies.FirstOrDefault(u => u.Id == alias);
             var neutral = view.NeutralBuildings.FirstOrDefault(u => u.Id == alias);
-            return kind switch
-            {
-                "guard_target" => friendly is not null,
-                "enter" or "recycle" => friendly?.Category == "building",
-                "attack_move_target" => enemy is not null,
-                "plant_c4" => enemy?.Category == "building",
-                "garrison" => (friendly ?? neutral)?.Category == "building",
-                _ => (friendly ?? enemy ?? neutral) is not null,
-            };
+            return BotProtocol.TargetAllowed(kind, friendly, enemy, neutral);
         }
     }
 
@@ -580,22 +566,11 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         string? category = fields.Length == 7 ? fields[6] : null;
         int subject = Natural(fields[2]), a = Natural(fields[3]), b = Natural(fields[4]);
         if (type is not null && !TypeToken(type) ||
-            category is not null && !ProductionCategory(category))
+            category is not null && !BotProtocol.ProductionCategory(category))
             throw new InvalidDataException("Invalid native action metadata");
         if (vera)
         {
-            bool valid = kind switch
-            {
-                "produce" or "hold" or "resume" or "cancel" => subject == 0 && a == 0 && b == 0 && fields.Length == 7,
-                "place" => subject == 0 && a <= 511 && b <= 511 && (a != 0 || b != 0) && fields.Length == 7 &&
-                    category is "building" or "defense",
-                "move" or "attack_move" or "harvest" or "force_attack" => subject > 0 && a <= 511 && b <= 511 && fields.Length == 5,
-                "sell_wall" => sdk == 6 && subject == 0 && a <= 511 && b <= 511 && fields.Length == 5,
-                "detonate" => sdk == 6 && subject == 0 && a > 0 && b == 0 && fields.Length == 5,
-                _ when IsObjectAction(kind) => subject > 0 && a > 0 && subject != a && b == 0 && fields.Length == 5,
-                "deploy" or "unload" or "repair" or "sell" => subject > 0 && a == 0 && b == 0 && fields.Length == 5,
-                _ => false,
-            };
+            bool valid = BotProtocol.ValidCandidate(kind, subject, a, b, category, fields.Length, sdk);
             return valid ? new(kind, subject, a, b, type, category) :
                 throw new InvalidDataException("Unknown or malformed VERA action");
         }
@@ -624,7 +599,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 throw new InvalidDataException("Invalid native cell action");
             return new(kind, subject, a, b, type, category ?? (kind == "place" ? "building" : null));
         }
-        if ((kind != "detonate" && IsObjectAction(kind) && a > 0 && b == 0 && fields.Length == 5 &&
+        if ((kind != "detonate" && BotProtocol.IsObjectCandidate(kind) && a > 0 && b == 0 && fields.Length == 5 &&
                 (sdk != 6 || subject > 0 && subject != a)) ||
             (kind is "deploy" or "unload" or "repair" or "sell") && a == 0 && b == 0 &&
                 (sdk != 6 || subject > 0 && fields.Length is 5 or 7))
@@ -693,7 +668,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 "produce" or "hold" or "resume" or "cancel" => new(id, o.Kind, Type: o.Type, Category: o.Category),
                 "place" => new(id, o.Kind, X: o.Arg1, Y: o.Arg2, Type: o.Type, Category: o.Category),
                 "sell_wall" => new(id, o.Kind, X: o.Arg1, Y: o.Arg2),
-                _ when IsObjectAction(o.Kind) => TargetAction(id, o),
+                _ when BotProtocol.IsObjectCandidate(o.Kind) => TargetAction(id, o),
                 "deploy" or "unload" or "repair" or "sell" =>
                     new(id, o.Kind, seatAliases[o.Subject],
                          Type: o.Type ?? (SdkVersion >= 5 ? ownById[o.Subject].Type : null),
@@ -704,7 +679,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         BotAction TargetAction(string id, NativeOrder order)
         {
             var target = ownById.GetValueOrDefault(order.Arg1) ?? contacts[order.Arg1];
-            return new(id, order.Kind == "force_attack_target" ? "force_attack" : order.Kind,
+            return new(id, BotProtocol.PublicKind(order.Kind),
                  order.Subject == 0 ? null : seatAliases[order.Subject], target.X, target.Y, Target: target.Id);
         }
     }

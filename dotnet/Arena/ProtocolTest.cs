@@ -47,6 +47,7 @@ internal static class ProtocolTest
                 NativeView.ValidCapabilityRow(vocabulary[..17]) && !NativeView.ValidCapabilityRow(vocabulary[..18]) &&
                 !NativeView.ValidCapabilityRow(["stop", "stop"]), "VR1 row cap precedes actor authorization");
 
+        CheckActions(view, require);
         var batch = view with
         {
             Actions = [.. view.Actions, new("p", "produce", Category: "vehicle"),
@@ -84,5 +85,40 @@ internal static class ProtocolTest
                 throw new InvalidOperationException("Accepted malformed bot line");
             }
         }
+    }
+
+    private static void CheckActions(BotView view, Action<bool, string> require)
+    {
+        var authorized = view with
+        {
+            Units = [view.Units[0] with { Capabilities = ["guard_target", "enter", "recycle", "garrison",
+                "move_target", "attack_move_target", "plant_c4"] }],
+            Buildings = [view.Buildings[0] with { Capabilities = ["set_archive"] }],
+            Enemies = [.. view.Enemies, new("e2", 7, 8, "building", "B", 95)],
+        };
+        foreach (var (kind, targets) in new (string, string[])[] {
+            ("guard_target", ["b1"]), ("enter", ["b1"]), ("recycle", ["b1"]), ("garrison", ["b1", "n1"]),
+            ("move_target", ["b1", "e1", "e2", "n1"]), ("attack_move_target", ["e1", "e2"]),
+            ("plant_c4", ["e2"]), ("set_archive", ["u1", "e1", "e2", "n1"]),
+        })
+        {
+            string actor = kind == "set_archive" ? "b1" : "u1";
+            foreach (string id in new[] { "u1", "b1", "e1", "e2", "n1", "l1", "e404" })
+            {
+                var result = NativeView.ResolveRequest(authorized, $"r:2:{kind}:{actor}:{id}");
+                require((result is not null) == targets.Contains(id), $"scope of {kind} for {id}");
+            }
+        }
+        require(BotProtocol.PublicKind("force_attack_target") == "force_attack" &&
+                BotProtocol.PublicKind("attack") == "attack", "candidate projection");
+        require(BotProtocol.BatchKey(new("a", "detonate", Target: "u1")) ==
+                BotProtocol.BatchKey(new("b", "stop", "u1")) &&
+                BotProtocol.BatchKey(new("c", "sell_wall", X: 9, Y: 10)) !=
+                BotProtocol.BatchKey(new("d", "sell_wall", X: 10, Y: 9)), "world orders share the correct channels");
+        require(!BotProtocol.ValidCandidate("march", 1, 10, 10, null, 5, 6) &&
+                !BotProtocol.ValidCandidate("guard_target", 1, 2, 0, null, 5, 6) &&
+                !BotProtocol.ValidCandidate("superweapon", 0, 10, 10, null, 5, 6) &&
+                BotProtocol.ValidCandidate("move", 1, 10, 10, null, 5, 6),
+                "request-only actions must not become VR1 candidates");
     }
 }

@@ -55,7 +55,7 @@
 namespace ra_arena {
 
 // BEGIN generated parameterized requests
-// Generated from protocol/actions.toml by tools/protocol-codegen/generate.py. Do not edit.
+// Generated from protocol/actions.toml and protocol/transport/vr1.toml by tools/protocol-codegen/generate.py. Do not edit.
 namespace request {
 inline std::string stop(int tick, std::string_view actor) {
     return "r:" + std::to_string(tick) + ":stop:" + std::string(actor);
@@ -113,6 +113,12 @@ inline std::string power_toggle(int tick, std::string_view actor) {
 }
 inline std::string set_archive(int tick, std::string_view actor, std::string_view target) {
     return "r:" + std::to_string(tick) + ":set_archive:" + std::string(actor) + ":" + std::string(target);
+}
+inline std::string superweapon(int tick, std::string_view type) {
+    return "r:" + std::to_string(tick) + ":superweapon:" + std::string(type);
+}
+inline std::string superweapon(int tick, std::string_view type, int x, int y) {
+    return "r:" + std::to_string(tick) + ":superweapon:" + std::string(type) + ":" + std::to_string(x) + ":" + std::to_string(y);
 }
 }  // namespace request
 // END generated parameterized requests

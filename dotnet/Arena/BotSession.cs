@@ -224,14 +224,7 @@ internal sealed class BotSession : IDisposable
                 NativeView.ResolveRequest(view, id);
             if (action is null || action.Kind == "wait" && array)
                 throw BotFault.Create("invalid_action");
-            string key = action.Kind switch
-            {
-                "sell_wall" => $"wall:{action.X}:{action.Y}",
-                "detonate" => $"object:{action.Target}",
-                "superweapon" => "superweapon",
-                "produce" or "hold" or "resume" or "cancel" or "place" => $"production:{action.Category}",
-                _ => $"object:{action.Unit}",
-            };
+            string key = BotProtocol.BatchKey(action);
             if (!keys.Add(key)) throw BotFault.Create("invalid_action");
         }
         string[] selected = ids is ["wait"] ? [] : ids.Select(id => id!).ToArray();

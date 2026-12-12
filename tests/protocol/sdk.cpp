@@ -2,7 +2,9 @@
 
 int main() {
     using namespace ra_arena;
-    if (request::stop(2, "u1") != "r:2:stop:u1" ||
+    if (request::superweapon(2, "S") != "r:2:superweapon:S" ||
+        request::superweapon(2, "C", 9, 10) != "r:2:superweapon:C:9:10" ||
+        request::stop(2, "u1") != "r:2:stop:u1" ||
         request::guard_target(2, "u1", "u2") != "r:2:guard_target:u1:u2" ||
         request::set_rally(2, "b1", 0, 511) != "r:2:set_rally:b1:0:511")
         return 2;
