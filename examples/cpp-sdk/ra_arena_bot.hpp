@@ -1201,6 +1201,38 @@ inline ExploredCell explored_cell_at(const Value& view, int x, int y) {
     return {};
 }
 
+// Like the MoonBit query, distinguish sight from the availability of a live sample.
+// Names borrow the current view and expire when the decision callback returns.
+struct CellSample {
+    std::optional<bool> visible;
+    std::optional<int> live_kind;
+    bool gems_marked = false;
+    std::optional<std::string_view> object_name;
+    std::optional<std::string_view> overlay_name;
+};
+
+inline std::optional<CellSample> cell_sample(const Value& view, int x, int y) {
+    if (x < 0 || y < 0 || x >= 512 || y >= 512) return std::nullopt;
+    CellSample result;
+    const auto explored = explored_cell_at(view, x, y);
+    if (explored.kind >= 0) {
+        result.visible = explored.visible;
+        if (!explored.visible) return result;
+    }
+    for (const auto& tile : view["terrain"].array()) {
+        if (tile["x"].integer(-1) != x || tile["y"].integer(-1) != y) continue;
+        const auto kind = tile["kind"].integer(-1);
+        if (kind < 0 || kind > 11) return std::nullopt;
+        result.live_kind = static_cast<int>(kind);
+        result.gems_marked = tile["gems"].boolean();
+        if (!tile["object"].string().empty()) result.object_name = tile["object"].string();
+        if (!tile["overlay"].string().empty()) result.overlay_name = tile["overlay"].string();
+        return result;
+    }
+    if (!result.visible.has_value()) return std::nullopt;
+    return result;
+}
+
 // Four-neighbour connectivity within a bounded rectangle, independent of
 // dynamic blockers or unit movement. Coordinates of endpoints are absolute.
 struct WaterSurvey {

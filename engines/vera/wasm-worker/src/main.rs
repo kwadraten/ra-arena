@@ -180,13 +180,17 @@ fn main() -> Result<()> {
     };
     let bytes = read_module(&path)?;
 
+    let mut measure = false;
     if let Some(flag) = args.next() {
         ensure!(
-            flag == "--check" && args.next().is_none(),
-            "usage: ra-arena-wasm-worker [--capabilities | bot.wasm [--check]]"
+            (flag == "--check" || flag == "--measure") && args.next().is_none(),
+            "usage: ra-arena-wasm-worker [--capabilities | bot.wasm [--check | --measure]]"
         );
-        println!("{}", inspection(&bytes)?);
-        return Ok(());
+        if flag == "--check" {
+            println!("{}", inspection(&bytes)?);
+            return Ok(());
+        }
+        measure = true;
     }
     let mut input = io::stdin().lock();
     let mut output = io::stdout().lock();
@@ -242,9 +246,15 @@ fn main() -> Result<()> {
             &[Export::Frame][..]
         };
         initial = false;
+        let mut costs = Vec::new();
         for &callback in calls {
             match module.call(callback, remaining, &mut seat) {
-                Ok(used) => remaining = remaining.saturating_sub(used),
+                Ok(used) => {
+                    if measure && module.has_export(callback) {
+                        costs.push((callback.name(), used));
+                    }
+                    remaining = remaining.saturating_sub(used);
+                }
                 Err(fault) => {
                     let reason = match fault {
                         vera20k_wasm_ext::Fault::Budget => "operation_limit",
@@ -260,6 +270,12 @@ fn main() -> Result<()> {
                     return Ok(());
                 }
             }
+        }
+        // Standalone diagnostics only. Never put costs on the guest protocol.
+        if measure {
+            eprintln!("{}", serde_json::json!({
+                "tick": tick, "callbacks": costs, "operations": operation_limit - remaining
+            }));
         }
         let reply = if seat.refused {
             serde_json::json!({"type":"error","category":"invalid_action","message":"order_batch"})

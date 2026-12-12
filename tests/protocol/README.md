@@ -136,3 +136,9 @@ python tests/wasm/check_limits.py --arena ARENA_EXE --host HOST_EXE --game GAME_
 ## WASM 能力表
 
 `test_codegen.py` 独立核对命令编号、查询映射和未开放符号的状态。`check_moonbit.py --worker <worker>` 将选手包与编译后的 worker 对照，再用同一模块检查五个共享模式类的 ID 和缺少扩展时的降级。合成观测只验证查询行为。模式实局资格另由混排策略与对局回归验证。
+
+## 同帧查询对照
+
+运行 `python tests/protocol/check_parity.py --worker WORKER.exe` 需要 clang++ 和 MoonBit。CI 的 `--cpp-only` 分支只核对 C++ 结果。两个探针把规则、可见对象及格子查询的结果编码为合成移动坐标，逐步对照独立预期，不执行移动。用例覆盖首帧、安静帧、增量、失视、恢复、完整替换和切换模式。每步重复查询 1 次和 8 次，检查结果、帧号、回调顺序以及重复运行的操作数。
+
+独立运行 `ra-arena-wasm-worker bot.wasm --measure` 会向标准错误逐步输出成功回调的名称和操作数。正常协议输出不变，托管入口不接受这个选项。C++ 记录查询区间的耗时，WASM 记录整个回调的操作数。两种量纲不可直接换算，正式裁判仍使用进程 CPU 计费。
