@@ -55,9 +55,9 @@ impl ProfileCheck {
         }
         if rendered != PresentedShell::NetworkSetup
             || !(if online {
-                online::online_setup_settled(&state.frontend, true)
+                online::online_setup_settled(&state.frontend, &state.shell_layout, true)
             } else {
-                setup_settled(&state.frontend, true)
+                setup_settled(&state.frontend, &state.shell_layout, true)
             })
         {
             return Ok(if self.backed {
@@ -150,14 +150,36 @@ impl SetupComboInput {
         value: i32,
     ) -> Result<bool> {
         if let Some((control, index, expected)) = self.popup.take() {
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.chrome.shell_route(),
+                    state.frontend.chrome.screen(),
+                ),
+                &state.shell_rules,
+                state.match_state.sim_runtime.rules(),
+            );
+            let ctx = state.frontend.setup_view_ctx(
+                &state.match_state.session,
+                state.match_state.session_mode(),
+            );
             let view = setup::view(
                 &state.renderer,
-                &state.frontend,
-                &state.match_state,
+                &ctx,
+                &state.dialogs,
+                &state.shell_layout,
+                &state.maps,
+                rules,
                 &state.process_assets,
+                &state.strings,
             )
             .context("presented setup combo")?;
-            let open = setup_input::open_list(&state.frontend, &state.match_state);
+            let dialog = setup::dialog(
+                state.frontend.wol.as_ref(),
+                &state.shell_layout,
+                &state.match_state.session,
+                state.match_state.session_mode(),
+            );
+            let open = setup_input::open_list(dialog, &state.dialogs);
             ensure!(
                 expected == value
                     && open.map(|(id, _)| id) == Some(control)
@@ -185,35 +207,61 @@ impl SetupComboInput {
                     state,
                     RectPx::new(x, y, bar.w - 2, geometry.metrics.arrow_h),
                 );
+                let dialog = setup::dialog(
+                    state.frontend.wol.as_ref(),
+                    &state.shell_layout,
+                    &state.match_state.session,
+                    state.match_state.session_mode(),
+                );
                 ensure!(
-                    setup_input::open_list(&state.frontend, &state.match_state).is_some_and(
-                        |(id, list)| {
-                            id == control
-                                && if down {
-                                    list.popup.first > popup.first
-                                } else {
-                                    list.popup.first < popup.first
-                                }
-                        }
-                    ),
+                    setup_input::open_list(dialog, &state.dialogs).is_some_and(|(id, list)| {
+                        id == control
+                            && if down {
+                                list.popup.first > popup.first
+                            } else {
+                                list.popup.first < popup.first
+                            }
+                    }),
                     "setup popup scrollbar did not advance toward the retained item"
                 );
                 self.popup = Some((control, index, value));
                 return Ok(false);
             };
             setup_click(state, rect);
+            let dialog = setup::dialog(
+                state.frontend.wol.as_ref(),
+                &state.shell_layout,
+                &state.match_state.session,
+                state.match_state.session_mode(),
+            );
             ensure!(
-                setup_input::open_list(&state.frontend, &state.match_state).is_none(),
+                setup_input::open_list(dialog, &state.dialogs).is_none(),
                 "setup combo input did not close popup"
             );
             return Ok(true);
         }
         let control = setup_control_at_row(state, column, row)?.context("visible setup raw row")?;
+        let rules = crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.chrome.shell_route(),
+                state.frontend.chrome.screen(),
+            ),
+            &state.shell_rules,
+            state.match_state.sim_runtime.rules(),
+        );
+        let ctx = state.frontend.setup_view_ctx(
+            &state.match_state.session,
+            state.match_state.session_mode(),
+        );
         let view = setup::view(
             &state.renderer,
-            &state.frontend,
-            &state.match_state,
+            &ctx,
+            &state.dialogs,
+            &state.shell_layout,
+            &state.maps,
+            rules,
             &state.process_assets,
+            &state.strings,
         )
         .context("setup combo view")?;
         let combo = view.combo(control).context("setup combo")?;
@@ -226,20 +274,41 @@ impl SetupComboInput {
             .iter()
             .position(|choice| choice.value == value)
             .context("legal setup item")?;
+        let rules = crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.chrome.shell_route(),
+                state.frontend.chrome.screen(),
+            ),
+            &state.shell_rules,
+            state.match_state.sim_runtime.rules(),
+        );
+        let ctx = state.frontend.setup_view_ctx(
+            &state.match_state.session,
+            state.match_state.session_mode(),
+        );
         let layout = setup_input::layout(
             &state.renderer,
-            &state.frontend,
-            &state.match_state,
+            &ctx,
+            &state.dialogs,
+            &state.shell_layout,
+            &state.maps,
+            rules,
             &state.process_assets,
+            &state.strings,
         );
         let face = layout.control_rect(control).context("setup combo face")?;
         setup_click(
             state,
             crate::ui::skirmish_shell::combo_arrow_hit_rect(face, layout.page.scale),
         );
+        let dialog = setup::dialog(
+            state.frontend.wol.as_ref(),
+            &state.shell_layout,
+            &state.match_state.session,
+            state.match_state.session_mode(),
+        );
         ensure!(
-            setup_input::open_list(&state.frontend, &state.match_state).map(|(id, _)| id)
-                == Some(control),
+            setup_input::open_list(dialog, &state.dialogs).map(|(id, _)| id) == Some(control),
             "actual setup combo arrow did not open"
         );
         self.popup = Some((control, index, value));

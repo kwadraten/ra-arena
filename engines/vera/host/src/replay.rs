@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Result, anyhow, ensure};
 use vera20k_core::sim::replay::{
-    REPLAY_VERSION, ReplayHeader, ReplayLaunchInput, ReplayLog, ReplayRunner, ReplayStartup,
+    REPLAY_VERSION, ReplayHeader, ReplayLaunchInput, ReplayLog, ReplayStartup,
 };
 
 use crate::{config::MatchConfig, launch::Match};
@@ -29,6 +29,7 @@ pub fn start(game: &mut Match, cfg: &MatchConfig) -> Result<ReplayLog> {
         rules_hash: scene.runtime.resources.rules.simulation_config_hash(),
         pixel_conversion_bounds: sim.session().pixel_conversion_bounds(),
     });
+    log.arena_engine = Some(ra_arena_live_replay::engine::IDENTITY.into());
     log.startup = Some(Box::new(ReplayStartup::capture(
         &scene.runtime,
         ReplayLaunchInput::Slots(&game.launch),
@@ -70,7 +71,7 @@ pub fn verify(retail: &Path, path: &Path) -> Result<()> {
             .and_then(|map| map.to_str().map(str::to_owned))
     };
     let result =
-        ReplayRunner::verify(retail, &log, map_beside.as_deref()).map_err(|e| anyhow!("{e}"))?;
+        vera20k_core::headless_scenario::verify_replay(retail, &log, map_beside.as_deref()).map_err(|e| anyhow!("{e}"))?;
     ensure!(
         result.checked_hashes == log.ticks.len(),
         "missing frame hashes"

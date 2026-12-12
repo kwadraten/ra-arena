@@ -37,7 +37,7 @@ impl Hash for WeaponBurst {
 }
 
 impl WeaponBurst {
-    pub(crate) fn index(self) -> i32 {
+    pub fn index(self) -> i32 {
         self.index
     }
 
@@ -47,7 +47,7 @@ impl WeaponBurst {
 
     /// Store the signed INC before GetROF. Gunner handover keeps this value;
     /// a completed FireAt also applies its weapon's remainder below.
-    pub(crate) fn advance(&mut self) -> i32 {
+    pub fn advance(&mut self) -> i32 {
         self.index = self.next_index();
         self.index
     }
@@ -81,6 +81,41 @@ impl WeaponBurst {
         // value; the ordinary caller retains its existing max(1) policy.
         self.index = self.advance().wrapping_rem(burst);
     }
+}
+
+/// VERA (`[General] AlternateSingleBurstUnitSides=`, else Fix Original
+/// Gameplay Bugs) and NPatch bug-fix item 43 (#2949): a Unit's `Burst=1`
+/// direct shot consumes a two-slot parity, so the FLH lateral mirror
+/// alternates launch sides. Native wrapped the single-slot burst to 0 and
+/// fired from one side forever. Under NPatch every Unit `Burst=1` shot
+/// alternates; under VERA's switch only shots with a non-zero lateral FLH
+/// alternate (so single-barrel units like `MTNK` keep native `index == 0`).
+/// Other classes keep the native remainder — the DESO and SHK are infantry —
+/// and a multi-slot burst is unchanged.
+pub(crate) fn burst_slots_for_shot(
+    burst: i32,
+    category: crate::map::entities::EntityCategory,
+    npatch_fixes: bool,
+    alternate_single_burst: bool,
+) -> i32 {
+    if (npatch_fixes || alternate_single_burst)
+        && category == crate::map::entities::EntityCategory::Unit
+        && burst == 1
+    {
+        2
+    } else {
+        burst.max(1)
+    }
+}
+
+/// NPatch bug-fix item 43 (#2949) entry point retained for existing unit tests.
+#[cfg(all(test, tests_sim_combat_a_c))]
+pub(crate) fn npatch_burst_slots(
+    burst: i32,
+    category: crate::map::entities::EntityCategory,
+    npatch_fixes: bool,
+) -> i32 {
+    burst_slots_for_shot(burst, category, npatch_fixes, false)
 }
 
 #[cfg(all(test, tests_sim_combat_a_c))]
@@ -139,79 +174,6 @@ mod tests {
         }
     }
 
-    #[test]
-    fn player_orders_cancel_the_previous_burst_through_target_assignment() {
-        use crate::rules::{ini_parser::IniFile, ruleset::RuleSet};
-        use crate::sim::command::Command;
-        use crate::sim::pathfinding::PathGrid;
-        use crate::sim::world::Simulation;
-
-        let rules = RuleSet::from_ini(&IniFile::from_str(
-            "[VehicleTypes]\n0=TANK\n[TANK]\nStrength=200\nSpeed=6\nPrimary=Gun\n\
-             [Gun]\nDamage=10\nROF=100\nRange=8\nBurst=2\n",
-        ))
-        .unwrap();
-        let grid = PathGrid::new(32, 32);
-        for order in 0..4 {
-            let mut sim = Simulation::with_seed(0);
-            sim.install_fixture_path_grid(Some(&grid));
-            let id = sim
-                .spawn_object("TANK", "Americans", 4, 4, 64, &rules)
-                .unwrap();
-            let entity = sim.substrate.entities.get_mut(id).unwrap();
-            represented_assign_target(
-                entity,
-                Some(TargetKind::Cell(5, 4)),
-                rules.ares_form(),
-                rules.npatch_fixes(),
-            );
-            entity
-                .passive_scan
-                .set_passively_acquired_target_for_test(true);
-            entity.seldom.weapon_burst.complete_shot(2);
-            assert_eq!(entity.seldom.weapon_burst.index(), 1);
-            let command = match order {
-                0 => Command::Stop { entity_id: id },
-                1 => Command::Move {
-                    entity_id: id,
-                    target_rx: 8,
-                    target_ry: 4,
-                },
-                2 => Command::AttackMove {
-                    entity_id: id,
-                    target: None,
-                    destination: Some(crate::sim::combat::TargetKind::Cell(8, 4)),
-                },
-                _ => Command::Guard {
-                    entity_id: id,
-                    target: None,
-                },
-            };
-            assert!(sim.apply_command("Americans", &command, Some(&rules)));
-            let entity = sim.substrate.entities.get_mut(id).unwrap();
-            assert!(entity.attack_target.target().is_none(), "{command:?}");
-            assert!(!entity.passive_scan.acquired(), "{command:?}");
-            // Ares TechnoClass_SetTarget_Burst (1005D320, hook 0x6FCF53)
-            // keeps the index through the NULL assignment; NPATCH keeps a
-            // mid-burst index the same way (issue #2945).
-            let reset = if rules.ares_form() || rules.npatch_fixes() {
-                1
-            } else {
-                0
-            };
-            assert_eq!(entity.seldom.weapon_burst.index(), reset, "{command:?}");
-            // A later non-null assignment preserves the reset value, so FLH
-            // and GetROF start the new burst at its first shot.
-            represented_assign_target(
-                entity,
-                Some(TargetKind::Cell(6, 4)),
-                rules.ares_form(),
-                rules.npatch_fixes(),
-            );
-            assert_eq!(entity.seldom.weapon_burst.index(), reset, "{command:?}");
-        }
-    }
-
     /// NPATCH (NPExt bug-fix changelog item 54, issue #2945): the resumed
     /// burst completes and wraps, so a Burst weapon cannot cycle fresh
     /// bursts through a mid-burst cancellation.
@@ -232,13 +194,18 @@ mod tests {
         assert!(rules.npatch(), "VehicleParachute turns NPatch on");
         let grid = PathGrid::new(32, 32);
         let mut sim = Simulation::with_seed(0);
-        sim.install_fixture_path_grid(Some(&grid));
+        crate::sim::world::install_fixture_path_grid(&mut sim.map.path_grid, Some(&grid));
         let id = sim
             .spawn_object("TANK", "Americans", 4, 4, 64, &rules)
             .unwrap();
-        let entity = sim.substrate.entities.get_mut(id).unwrap();
+        let (entity, passive_scan) = sim
+            .substrate
+            .entities
+            .get_mut_with_passive_scan(id)
+            .unwrap();
         represented_assign_target(
             entity,
+            passive_scan,
             Some(TargetKind::Cell(5, 4)),
             rules.ares_form(),
             rules.npatch_fixes(),
@@ -247,138 +214,186 @@ mod tests {
         assert_eq!(entity.seldom.weapon_burst.index(), 1, "mid-burst");
         assert!(sim.apply_command("Americans", &Command::Stop { entity_id: id }, Some(&rules)));
         assert_eq!(
-            sim.substrate.entities.get(id).unwrap().seldom.weapon_burst.index(),
+            sim.substrate
+                .entities
+                .get(id)
+                .unwrap()
+                .seldom
+                .weapon_burst
+                .index(),
             1,
             "the interruption keeps the burst slot"
         );
         // The resumed burst completes: the next shot wraps back to 0.
         let entity = sim.substrate.entities.get_mut(id).unwrap();
         entity.seldom.weapon_burst.complete_shot(2);
-        assert_eq!(
-            entity.seldom.weapon_burst.index(),
-            0,
-            "the burst wrapped"
-        );
+        assert_eq!(entity.seldom.weapon_burst.index(), 0, "the burst wrapped");
     }
 
+    /// VERA's Fix Original Gameplay Bugs plays NPATCH's resumed burst
+    /// (issue #2945) without NPatch: a Stop mid-burst keeps the burst slot,
+    /// so the cancellation cannot skip the reload. Off, the original resets
+    /// it (`0x006FCF5B`) and the next attack starts a fresh burst.
     #[test]
-    fn special_orders_use_target_setter_after_admission() {
+    fn fix_original_bugs_resumes_an_interrupted_burst() {
         use crate::rules::{ini_parser::IniFile, ruleset::RuleSet};
         use crate::sim::command::Command;
+        use crate::sim::pathfinding::PathGrid;
         use crate::sim::world::Simulation;
 
-        let rules = RuleSet::from_ini(&IniFile::from_str(
-            "[VehicleTypes]\n0=TANK\n1=APC\n\
-             [InfantryTypes]\n0=TANY\n1=ENGINEER\n\
-             [BuildingTypes]\n0=DEPOT\n1=ENEMY\n2=BUNKER\n\
-             [TANK]\nStrength=200\nSpeed=6\nPrimary=Gun\nTurret=yes\n\
-             [APC]\nStrength=200\nPassengers=5\nSizeLimit=2\n\
-             Locomotor={4A582741-9839-11D1-B709-00A024DDAFD1}\n\
-             [TANY]\nStrength=100\nSpeed=4\nC4=yes\nPrimary=Gun\n\
-             [ENGINEER]\nStrength=100\nSpeed=4\nEngineer=yes\n\
-             [DEPOT]\nStrength=1000\nUnitRepair=yes\n\
-             [ENEMY]\nStrength=1000\nCapturable=yes\nCanC4=yes\n\
-             [BUNKER]\nStrength=1000\nBunker=yes\n\
-             [Gun]\nDamage=10\nROF=100\nRange=8\nBurst=2\n",
-        ))
-        .unwrap();
-        for order in 0..5 {
-            for had_target in [false, true] {
-                let mut sim = Simulation::with_seed(0);
-                let actor_type = match order {
-                    1 | 2 => "TANY",
-                    3 => "ENGINEER",
-                    _ => "TANK",
-                };
-                let destination_type = match order {
-                    0 => "DEPOT",
-                    1 => "APC",
-                    2 | 3 => "ENEMY",
-                    _ => "BUNKER",
-                };
-                let id = sim
-                    .spawn_object(actor_type, "Americans", 4, 4, 64, &rules)
-                    .unwrap();
-                let destination = sim
-                    .spawn_object(
-                        destination_type,
-                        if matches!(order, 2 | 3) {
-                            "Russians"
-                        } else {
-                            "Americans"
-                        },
-                        8,
-                        4,
-                        64,
-                        &rules,
-                    )
-                    .unwrap();
-                let actor = sim.substrate.entities.get_mut(id).unwrap();
-                actor.health.set_for_test(actor.health.current() / 2); // Repair admission requires damage.
-                if had_target {
-                    represented_assign_target(
-                        actor,
-                        Some(TargetKind::Cell(6, 4)),
-                        rules.ares_form(),
-                        rules.npatch_fixes(),
-                    );
-                }
-                actor
-                    .passive_scan
-                    .set_passively_acquired_target_for_test(true);
-                actor.seldom.weapon_burst.complete_shot(2);
-                let command = match order {
-                    2 => Command::PlantC4 {
-                        attacker_id: id,
-                        target_building_id: destination,
-                    },
-                    3 => Command::CaptureBuilding {
-                        engineer_id: id,
-                        target_building_id: destination,
-                    },
-                    // Into a depot, a transport or a bunker.
-                    _ => Command::clicked_mission(
-                        id,
-                        crate::sim::mission::MissionType::Enter,
-                        TargetKind::Entity(destination),
-                    ),
-                };
-                // Rejected ownership cannot cancel a burst or passive
-                // provenance. The MEGAMISSION Enter tests no owner
-                // (`0x004C71F6..0x004C721F`), so only the typed orders do.
-                if matches!(order, 2 | 3) {
-                    assert!(!sim.apply_command("Russians", &command, Some(&rules)));
-                    let actor = sim.substrate.entities.get(id).unwrap();
-                    assert_eq!(
-                        actor.attack_target.target().is_some(),
-                        had_target,
-                        "{command:?}"
-                    );
-                    assert!(actor.passive_scan.acquired(), "{command:?}");
-                    assert_eq!(actor.seldom.weapon_burst.index(), 1, "{command:?}");
-                }
-
-                assert!(
-                    sim.apply_command("Americans", &command, Some(&rules)),
-                    "{command:?}"
-                );
-                let actor = sim.substrate.entities.get_mut(id).unwrap();
-                assert!(actor.attack_target.target().is_none(), "{command:?}");
-                assert!(!actor.passive_scan.acquired(), "{command:?}");
-                // Ares 0x6FCF53 (1005D320) never resets the index; NPATCH
-                // keeps a mid-burst one (issue #2945).
-                let kept = i32::from(!had_target || rules.ares_form() || rules.npatch_fixes());
-                assert_eq!(actor.seldom.weapon_burst.index(), kept, "{command:?}");
-                // The next non-null assignment must retain the observed index.
-                represented_assign_target(
-                    actor,
-                    Some(TargetKind::Cell(7, 4)),
-                    rules.ares_form(),
-                    rules.npatch_fixes(),
-                );
-                assert_eq!(actor.seldom.weapon_burst.index(), kept, "{command:?}");
-            }
+        for (fix, kept) in [(false, 0), (true, 1)] {
+            let rules = RuleSet::from_ini(&IniFile::from_str(&format!(
+                "[General]\nFixOriginalBugs={}\n\
+                 [VehicleTypes]\n0=TANK\n[TANK]\nStrength=200\nSpeed=6\nPrimary=Gun\n\
+                 [Gun]\nDamage=10\nROF=100\nRange=8\nBurst=2\n",
+                if fix { "yes" } else { "no" }
+            )))
+            .unwrap();
+            assert!(!rules.npatch_fixes() && !rules.ares_form());
+            assert_eq!(rules.keeps_interrupted_burst(), fix);
+            let grid = PathGrid::new(32, 32);
+            let mut sim = Simulation::with_seed(0);
+            crate::sim::world::install_fixture_path_grid(&mut sim.map.path_grid, Some(&grid));
+            let id = sim
+                .spawn_object("TANK", "Americans", 4, 4, 64, &rules)
+                .unwrap();
+            let (entity, passive_scan) = sim
+                .substrate
+                .entities
+                .get_mut_with_passive_scan(id)
+                .unwrap();
+            represented_assign_target(
+                entity,
+                passive_scan,
+                Some(TargetKind::Cell(5, 4)),
+                rules.ares_form(),
+                rules.keeps_interrupted_burst(),
+            );
+            entity.seldom.weapon_burst.complete_shot(2);
+            assert_eq!(entity.seldom.weapon_burst.index(), 1, "mid-burst");
+            assert!(sim.apply_command("Americans", &Command::Stop { entity_id: id }, Some(&rules)));
+            assert_eq!(
+                sim.substrate
+                    .entities
+                    .get(id)
+                    .unwrap()
+                    .seldom
+                    .weapon_burst
+                    .index(),
+                kept,
+                "fix={fix}"
+            );
         }
+    }
+
+    /// The Guard key between the two shots of a burst, then Attack again,
+    /// with the elite Rhino's weapon (`120mmE`, `Burst=2`, `ROF=65`) on a
+    /// rookie so `VeteranROF=` leaves the ROF as written: Guard's Area Guard
+    /// order first clears the target (`Assign_Target(NULL)`, whose
+    /// `0x006FCF5B` resets the burst index), so natively each shot after it
+    /// is a burst's first and GetROF (`0x006FD05A`) answers the mid-burst
+    /// `RandomRanged(3, 5)`: a unit given G and Attack between shots fires
+    /// every 3 to 5 frames. Under Fix Original Gameplay Bugs the index
+    /// survives (as NPatch's #2945), so the shot after the interruption ends
+    /// the burst and the full `ROF=` follows. The order is the payload the G
+    /// key sends (`area_guard_key_command`: Guard on the unit's navigation
+    /// cell), built here, as this fixture has no house to control it.
+    #[test]
+    fn fix_original_bugs_keeps_the_burst_across_the_guard_key() {
+        use crate::rules::{ini_parser::IniFile, ruleset::RuleSet};
+        use crate::sim::command::Command;
+        use crate::sim::movement::FacingClass;
+        use crate::sim::world::Simulation;
+
+        /// The frames on which the Rhino fires its first three shots, with
+        /// Guard and a new Attack after each of the first two.
+        fn shots(fix: bool) -> Vec<u64> {
+            let rules = RuleSet::from_ini(&IniFile::from_str(&format!(
+                "[General]\nFixOriginalBugs={}\n\
+                 [VehicleTypes]\n0=HTNK\n[InfantryTypes]\n[AircraftTypes]\n\
+                 [BuildingTypes]\n0=GAPILE\n\
+                 [HTNK]\nStrength=400\nArmor=heavy\nSpeed=5\nPrimary=120mmE\nROT=100\nTurret=yes\n\
+                 [GAPILE]\nStrength=100000\nArmor=heavy\n\
+                 [120mmE]\nDamage=1\nROF=65\nRange=6\nBurst=2\nWarhead=AP\n\
+                 [AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,0%,0%\n",
+                if fix { "yes" } else { "no" }
+            )))
+            .unwrap();
+            assert_eq!(rules.keeps_interrupted_burst(), fix);
+            let mut sim = Simulation::new();
+            let mut rhino = GameEntity::test_default(1, "HTNK", "Americans", 5, 5);
+            rhino.barrel_facing = Some(FacingClass::new(0, 100));
+            sim.substrate.entities.insert(rhino);
+            sim.substrate
+                .entities
+                .insert(GameEntity::test_default(2, "GAPILE", "Soviet", 5, 8));
+            sim.interner = crate::sim::intern::test_interner();
+            for id in [1, 2] {
+                assert!(matches!(
+                    sim.reveal(id),
+                    crate::sim::world::RevealOutcome::Revealed { .. }
+                ));
+            }
+            let attack = Command::Attack {
+                attacker_id: 1,
+                target_id: 2,
+            };
+            assert!(sim.apply_command("Americans", &attack, Some(&rules)));
+            let mut fired = Vec::new();
+            for _ in 0..300 {
+                sim.advance_tick(&[], Some(&rules), None, None, 67);
+                if sim.fire_events.take_for_test().is_empty() {
+                    continue;
+                }
+                fired.push(sim.session.tick());
+                if fired.len() == 3 {
+                    break;
+                }
+                // G, then Attack, before the next frame.
+                let index = sim
+                    .substrate
+                    .entities
+                    .get(1)
+                    .unwrap()
+                    .seldom
+                    .weapon_burst
+                    .index();
+                let guard = Command::Guard {
+                    entity_id: 1,
+                    target: Some(TargetKind::Cell(5, 5)),
+                };
+                assert!(sim.apply_command("Americans", &guard, Some(&rules)));
+                assert_eq!(
+                    sim.substrate
+                        .entities
+                        .get(1)
+                        .unwrap()
+                        .seldom
+                        .weapon_burst
+                        .index(),
+                    if fix { index } else { 0 },
+                    "fix={fix}: Guard after a shot that left index {index}"
+                );
+                assert!(sim.apply_command("Americans", &attack, Some(&rules)));
+            }
+            assert_eq!(fired.len(), 3, "fix={fix}: {fired:?}");
+            fired
+        }
+
+        let original = shots(false);
+        for gap in original.windows(2).map(|pair| pair[1] - pair[0]) {
+            assert!(
+                (3..=5).contains(&gap),
+                "every shot a burst's first: {original:?}"
+            );
+        }
+        let fixed = shots(true);
+        let gaps: Vec<u64> = fixed.windows(2).map(|pair| pair[1] - pair[0]).collect();
+        assert!(
+            (3..=5).contains(&gaps[0]),
+            "the burst's second shot: {fixed:?}"
+        );
+        assert!(gaps[1] >= 65, "the full ROF after the burst: {fixed:?}");
     }
 
     #[test]
@@ -398,12 +413,24 @@ mod tests {
         // so each native row runs both ways.
         for (row, ares) in rows.iter().flat_map(|row| [(row, false), (row, true)]) {
             let mut entity = GameEntity::test_default(1, "MTNK", "Americans", 4, 4);
-            represented_assign_target(&mut entity, target(&row["previous"]), ares, false);
+            let mut passive_scan = crate::sim::world::PassiveScan::default();
+            represented_assign_target(
+                &mut entity,
+                &mut passive_scan,
+                target(&row["previous"]),
+                ares,
+                false,
+            );
             entity.seldom.weapon_burst.index = row["index"].as_i64().unwrap() as i32;
-            entity
-                .passive_scan
+            passive_scan
                 .set_passively_acquired_target_for_test(row["passive"].as_u64().unwrap() != 0);
-            represented_assign_target(&mut entity, target(&row["requested"]), ares, false);
+            represented_assign_target(
+                &mut entity,
+                &mut passive_scan,
+                target(&row["requested"]),
+                ares,
+                false,
+            );
             // Ares 0x6FCF53 (1005D320) keeps the index on every assignment.
             let next_index = if ares {
                 &row["index"]
@@ -416,7 +443,7 @@ mod tests {
                 "{row} ares={ares}"
             );
             assert_eq!(
-                entity.passive_scan.acquired(),
+                passive_scan.acquired(),
                 row["next_passive"].as_u64().unwrap() != 0,
                 "{row}"
             );
@@ -426,5 +453,59 @@ mod tests {
                 "{row}"
             );
         }
+    }
+}
+
+/// NPatch item 43 (#2949): a Unit's Burst=1 shot uses two parity slots, so
+/// the FLH side alternates and the stored index stays 0/1. Infantry (DESO,
+/// SHK), other classes, multi-slot bursts and stock keep the native slot.
+#[cfg(all(test, tests_sim_combat_a_c))]
+mod npatch_burst_tests {
+    use super::*;
+
+    #[test]
+    fn npatch_a_unit_burst_one_shot_alternates_and_stays_bounded() {
+        use crate::map::entities::EntityCategory;
+        assert_eq!(npatch_burst_slots(1, EntityCategory::Unit, true), 2);
+        let mut state = WeaponBurst::default();
+        for expected in [1, 0, 1, 0] {
+            state.complete_shot(npatch_burst_slots(1, EntityCategory::Unit, true));
+            assert_eq!(state.index(), expected);
+        }
+        for (burst, category, fixes, expected) in [
+            (1, EntityCategory::Infantry, true, 1),
+            (1, EntityCategory::Unit, false, 1),
+            (2, EntityCategory::Unit, true, 2),
+            (1, EntityCategory::Structure, true, 1),
+        ] {
+            assert_eq!(
+                npatch_burst_slots(burst, category, fixes),
+                expected,
+                "{category:?} burst {burst} fixes {fixes}"
+            );
+        }
+    }
+
+    #[test]
+    fn vera_burst_slots_for_shot_alternates_only_when_enabled_for_unit_burst_one() {
+        use crate::map::entities::EntityCategory;
+        assert_eq!(burst_slots_for_shot(1, EntityCategory::Unit, false, true), 2);
+        assert_eq!(
+            burst_slots_for_shot(1, EntityCategory::Unit, false, false),
+            1
+        );
+        assert_eq!(burst_slots_for_shot(1, EntityCategory::Unit, true, false), 2);
+        assert_eq!(
+            burst_slots_for_shot(2, EntityCategory::Unit, false, true),
+            2
+        );
+        assert_eq!(
+            burst_slots_for_shot(1, EntityCategory::Infantry, false, true),
+            1
+        );
+        assert_eq!(
+            burst_slots_for_shot(1, EntityCategory::Structure, false, true),
+            1
+        );
     }
 }

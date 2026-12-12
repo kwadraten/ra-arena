@@ -26,7 +26,7 @@ fn weapon_wave_visible(
         return false;
     };
     wave.visible_through_fog(
-        sim.session().game_options().fog_of_war,
+        sim.effective_fog_of_war(Some(observer)),
         !sim.fog().is_cell_revealed(observer, sx, sy),
         !sim.fog().is_cell_revealed(observer, tx, ty),
     )
@@ -210,7 +210,10 @@ mod tests {
                 .spawn_object("NAPOWR", "Russians", 16, 12, 0, rules)
                 .unwrap();
             let facing = fire_coord::building_direction_to(
-                &sim,
+                sim.entities(),
+                sim.interner(),
+                sim.terrain_objects(),
+                sim.resolved_terrain(),
                 rules,
                 sim.entities().get(gun).unwrap(),
                 TargetKind::Entity(target),

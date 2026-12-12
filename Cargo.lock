@@ -36,6 +36,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bc62ac97cc33321f50863d514c3bc38a453947a8f9e781137e47c7401020aed"
 
 [[package]]
+name = "assert_matches"
+version = "1.5.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9b34d609dfbaf33d6889b2b7106d3ca345eacad44200913df5ba02bfd31d2ba9"
+
+[[package]]
 name = "async-trait"
 version = "0.1.92"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -44,6 +50,26 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 3.0.10",
+]
+
+[[package]]
+name = "atomig"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cd0f41f4bb89f5c6450325e283fb78c4a3d042181b54f3855ee2f872919f9863"
+dependencies = [
+ "atomig-macro",
+]
+
+[[package]]
+name = "atomig-macro"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "49c98dba06b920588de7d63f6acc23f1e6a9fade5fd6198e564506334fb5a4f5"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -89,6 +115,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95832e849adfb21180ccb6826a99da14e5d266ae5c2e668e1602cf234f153797"
 
 [[package]]
+name = "byteorder"
+version = "1.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "34fb07aac3b9f547c7af8dc897dfe73c10847b6c71130c364bdd7891d979c816"
+
+[[package]]
 name = "byteorder-lite"
 version = "0.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -101,6 +133,8 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "95e45cf2980b2d467be49a9ed942c9179b701063a7ca3d037de7ee9bd67f8d66"
 dependencies = [
  "find-msvc-tools",
+ "jobserver",
+ "libc",
  "shlex",
 ]
 
@@ -575,6 +609,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8babf46d4c1c9d92deac9f7be466f76dfc4482b6452fc5024b5e8daf6ffeb3ee"
 
 [[package]]
+name = "glob"
+version = "0.3.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e4eba85ea1d0a966a983acd07deee566e67395d2d96b6fb39e62b5a833f1eb0b"
+
+[[package]]
 name = "half"
 version = "2.7.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -582,7 +622,7 @@ checksum = "6ea2d84b969582b4b1864a92dc5d27cd2b77b622a8d79306834f1be5ba20d84b"
 dependencies = [
  "cfg-if",
  "crunchy",
- "zerocopy",
+ "zerocopy 0.8.64",
 ]
 
 [[package]]
@@ -669,6 +709,16 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
+name = "jobserver"
+version = "0.1.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1c00acbd29eabad4a2392fa0e921c874934dbbf4194312ad20f04a0ed67a3cb3"
+dependencies = [
+ "getrandom 0.4.3",
+ "libc",
+]
+
+[[package]]
 name = "js-sys"
 version = "0.3.107"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -698,10 +748,29 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b6d2cec3eae94f9f509c767b45932f1ada8350c4bdb85af2fcab4a3c14807981"
 
 [[package]]
+name = "libwebp-sys"
+version = "0.9.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "54cd30df7c7165ce74a456e4ca9732c603e8dc5e60784558c1c6dc047f876733"
+dependencies = [
+ "cc",
+ "glob",
+]
+
+[[package]]
 name = "linux-raw-sys"
 version = "0.12.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32a66949e030da00e8c7d4434b251670a91556f4144941d37452769c25d58a53"
+
+[[package]]
+name = "lock_api"
+version = "0.4.14"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "224399e74b87b5f3557511d98dff8b14089b3dadafcab6bb93eab67d3aace965"
+dependencies = [
+ "scopeguard",
+]
 
 [[package]]
 name = "log"
@@ -757,6 +826,16 @@ checksum = "b63fbc4a50860e98e7b2aa7804ded1db5cbc3aff9193adaff57a6931bf7c4b4c"
 dependencies = [
  "adler2",
  "simd-adler32",
+]
+
+[[package]]
+name = "nasm-rs"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "706bf8a5e8c8ddb99128c3291d31bd21f4bcde17f0f4c20ec678d85c74faa149"
+dependencies = [
+ "jobserver",
+ "log",
 ]
 
 [[package]]
@@ -822,6 +901,35 @@ name = "opus-pure"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5698f600b1e6ade6b0122e8de6f94c30cb2d15cd74df2e0e34ebaeca3c6ba7f7"
+
+[[package]]
+name = "parking_lot"
+version = "0.12.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93857453250e3077bd71ff98b6a65ea6621a19bb0f559a85248955ac12c45a1a"
+dependencies = [
+ "lock_api",
+ "parking_lot_core",
+]
+
+[[package]]
+name = "parking_lot_core"
+version = "0.9.12"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "2621685985a2ebf1c516881c026032ac7deafcda1a2c9b7850dc81e3dfcb64c1"
+dependencies = [
+ "cfg-if",
+ "libc",
+ "redox_syscall",
+ "smallvec",
+ "windows-link",
+]
+
+[[package]]
+name = "paste"
+version = "1.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
 
 [[package]]
 name = "pin-project-lite"
@@ -935,6 +1043,36 @@ dependencies = [
 ]
 
 [[package]]
+name = "rav1d"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1932f060d5e7bd49dc9f8b272c1dc5e9ce0ffe141c28be900265d3989b36c9ed"
+dependencies = [
+ "assert_matches",
+ "atomig",
+ "bitflags",
+ "cc",
+ "cfg-if",
+ "libc",
+ "nasm-rs",
+ "parking_lot",
+ "paste",
+ "raw-cpuid",
+ "strum",
+ "to_method",
+ "zerocopy 0.7.35",
+]
+
+[[package]]
+name = "raw-cpuid"
+version = "11.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "498cd0dc59d73224351ee52a95fee0f1a617a2eae0e7d9d720cc622c73a54186"
+dependencies = [
+ "bitflags",
+]
+
+[[package]]
 name = "rayon"
 version = "1.12.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -952,6 +1090,15 @@ checksum = "22e18b0f0062d30d4230b2e85ff77fdfe4326feb054b9783a3460d8435c8ab91"
 dependencies = [
  "crossbeam-deque",
  "crossbeam-utils",
+]
+
+[[package]]
+name = "redox_syscall"
+version = "0.5.18"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
+dependencies = [
+ "bitflags",
 ]
 
 [[package]]
@@ -999,6 +1146,21 @@ name = "rustversion"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cf54715a573b99ac80df0bc206da022bcd442c974952c7b9720069370852e21f"
+
+[[package]]
+name = "same-file"
+version = "1.0.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "93fc1dc3aaa9bfed95e02e6eadabb4baf7e3078b0bd1b4d7b6b0b68378900502"
+dependencies = [
+ "winapi-util",
+]
+
+[[package]]
+name = "scopeguard"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
 
 [[package]]
 name = "semver"
@@ -1114,6 +1276,28 @@ dependencies = [
 ]
 
 [[package]]
+name = "strum"
+version = "0.26.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "8fec0f0aef304996cf250b31b5a10dee7980c85da9d759361292b8bca5a18f06"
+dependencies = [
+ "strum_macros",
+]
+
+[[package]]
+name = "strum_macros"
+version = "0.26.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c6bee85a5a24955dc440386795aa378cd9cf82acd5f764469152d2270e581be"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "rustversion",
+ "syn 2.0.119",
+]
+
+[[package]]
 name = "subtle"
 version = "2.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1190,6 +1374,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "to_method"
+version = "1.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c7c4ceeeca15c8384bbc3e011dbd8fccb7f068a440b752b7d9b32ceb0ca0e2e8"
+
+[[package]]
 name = "typed-path"
 version = "0.13.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1215,29 +1405,116 @@ dependencies = [
 ]
 
 [[package]]
-name = "vera20k-core"
-version = "0.4.3"
+name = "vera20k-assets"
+version = "0.1.0"
 dependencies = [
- "anyhow",
- "fixed",
- "glam",
  "image-webp",
  "libc",
  "libm",
+ "libwebp-sys",
  "log",
  "memmap2",
  "num-bigint",
  "opus-pure",
  "png",
+ "rav1d",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "vera20k-util",
+]
+
+[[package]]
+name = "vera20k-core"
+version = "0.4.9"
+dependencies = [
+ "anyhow",
+ "libc",
+ "libm",
+ "log",
  "rayon",
  "serde",
  "serde_json",
  "syn 3.0.10",
- "tempfile",
+ "vera20k-assets",
+ "vera20k-headless",
+ "vera20k-map",
+ "vera20k-net",
+ "vera20k-play-cli",
+ "vera20k-rules",
+ "vera20k-sim",
+ "vera20k-sim-base",
+ "vera20k-sim-commander",
+ "vera20k-sim-ext",
+ "vera20k-skirmish-launch",
+ "vera20k-util",
+]
+
+[[package]]
+name = "vera20k-headless"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "vera20k-assets",
+ "vera20k-map",
+ "vera20k-rules",
+ "vera20k-sim",
+ "vera20k-sim-base",
+ "vera20k-sim-commander",
+ "vera20k-sim-ext",
+ "vera20k-sim-teams",
+ "vera20k-skirmish-launch",
+ "vera20k-util",
+]
+
+[[package]]
+name = "vera20k-map"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "glam",
+ "libc",
+ "libm",
+ "log",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "vera20k-rules",
+ "vera20k-util",
+]
+
+[[package]]
+name = "vera20k-net"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "log",
+ "serde",
+ "serde_json",
  "thiserror",
  "vera20k-relay-protocol",
- "vera20k-wasm-ext",
- "zip",
+ "vera20k-sim",
+ "vera20k-skirmish-launch",
+ "vera20k-util",
+]
+
+[[package]]
+name = "vera20k-play-cli"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
+ "serde_json",
+ "vera20k-headless",
+ "vera20k-map",
+ "vera20k-rules",
+ "vera20k-sim",
+ "vera20k-skirmish-launch",
+ "vera20k-util",
 ]
 
 [[package]]
@@ -1252,16 +1529,186 @@ dependencies = [
 ]
 
 [[package]]
+name = "vera20k-rules"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "flate2",
+ "glam",
+ "log",
+ "num-bigint",
+ "serde",
+ "serde_json",
+ "thiserror",
+ "vera20k-assets",
+ "vera20k-util",
+]
+
+[[package]]
+name = "vera20k-sim"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fixed",
+ "flate2",
+ "glam",
+ "libc",
+ "libm",
+ "log",
+ "rayon",
+ "same-file",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tempfile",
+ "thiserror",
+ "vera20k-assets",
+ "vera20k-map",
+ "vera20k-rules",
+ "vera20k-sim-base",
+ "vera20k-sim-bridge",
+ "vera20k-sim-pathfinding",
+ "vera20k-skirmish-launch",
+ "vera20k-util",
+ "vera20k-wasm-ext-abi",
+]
+
+[[package]]
+name = "vera20k-sim-base"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "rayon",
+ "serde",
+ "serde_json",
+ "vera20k-map",
+ "vera20k-rules",
+ "vera20k-util",
+]
+
+[[package]]
+name = "vera20k-sim-bridge"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "vera20k-map",
+ "vera20k-rules",
+ "vera20k-sim-base",
+ "vera20k-sim-pathfinding",
+ "vera20k-util",
+]
+
+[[package]]
+name = "vera20k-sim-commander"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "vera20k-map",
+ "vera20k-rules",
+ "vera20k-sim",
+ "vera20k-sim-base",
+ "vera20k-sim-bridge",
+ "vera20k-sim-pathfinding",
+ "vera20k-util",
+ "vera20k-wasm-ext-abi",
+]
+
+[[package]]
+name = "vera20k-sim-ext"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "vera20k-assets",
+ "vera20k-map",
+ "vera20k-rules",
+ "vera20k-sim",
+ "vera20k-sim-base",
+ "vera20k-sim-bridge",
+ "vera20k-sim-pathfinding",
+ "vera20k-skirmish-launch",
+ "vera20k-util",
+ "vera20k-wasm-ext",
+ "vera20k-wasm-ext-abi",
+]
+
+[[package]]
+name = "vera20k-sim-pathfinding"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "vera20k-map",
+ "vera20k-rules",
+ "vera20k-sim-base",
+ "vera20k-util",
+]
+
+[[package]]
+name = "vera20k-sim-teams"
+version = "0.1.0"
+dependencies = [
+ "log",
+ "serde",
+ "vera20k-map",
+ "vera20k-rules",
+ "vera20k-sim",
+ "vera20k-sim-base",
+ "vera20k-sim-bridge",
+ "vera20k-sim-pathfinding",
+ "vera20k-util",
+ "vera20k-wasm-ext-abi",
+]
+
+[[package]]
+name = "vera20k-skirmish-launch"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "vera20k-map",
+ "vera20k-relay-protocol",
+ "vera20k-rules",
+ "vera20k-sim-base",
+ "vera20k-util",
+]
+
+[[package]]
+name = "vera20k-util"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "fixed",
+ "flate2",
+ "glam",
+ "libc",
+ "log",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+ "zip",
+]
+
+[[package]]
 name = "vera20k-wasm-ext"
 version = "0.1.0"
 dependencies = [
  "js-sys",
  "serde",
+ "vera20k-wasm-ext-abi",
  "wasm-bindgen",
  "wasm-encoder 0.245.1",
  "wasmi",
  "wasmparser 0.245.1",
  "wasmtime",
+]
+
+[[package]]
+name = "vera20k-wasm-ext-abi"
+version = "0.1.0"
+dependencies = [
+ "serde",
 ]
 
 [[package]]
@@ -1630,11 +2077,32 @@ checksum = "1ebf944e87a7c253233ad6766e082e3cd714b5d03812acc24c318f549614536e"
 
 [[package]]
 name = "zerocopy"
+version = "0.7.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "1b9b4fd18abc82b8136838da5d50bae7bdea537c574d8dc1a34ed098d6c166f0"
+dependencies = [
+ "byteorder",
+ "zerocopy-derive 0.7.35",
+]
+
+[[package]]
+name = "zerocopy"
 version = "0.8.64"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed43f3060383c64b000f3c630550aebdfa9d3b76d48de32390483dd2cc7e0865"
 dependencies = [
- "zerocopy-derive",
+ "zerocopy-derive 0.8.64",
+]
+
+[[package]]
+name = "zerocopy-derive"
+version = "0.7.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fa4f8080344d4671fb4e831a13ad1e68092748387dfc4f55e356242fae12ce3e"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
 ]
 
 [[package]]

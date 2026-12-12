@@ -3,12 +3,13 @@
 //! Many simulation steps produce one frame's presentation facts (sounds, fire
 //! events, combat lights, lifecycle handoffs) in order, and the frame tail
 //! hands each batch to the app once (`Simulation::collect_frame_output`).
-//! Producers may append and read; only the world module takes or drops a
-//! batch, so no producer can remove, reorder or rewrite another's fact.
+//! Producers may append and read; only the world module takes, drops or
+//! consumes facts, so no producer can remove, reorder or rewrite another's
+//! fact.
 
 /// One frame's ordered facts of one kind.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct FrameChannel<T> {
+pub struct FrameChannel<T> {
     facts: Vec<T>,
 }
 
@@ -50,13 +51,18 @@ impl<T> FrameChannel<T> {
         self.facts.clear();
     }
 
+    /// Drop the facts `consumed` takes over, keeping the rest in order.
+    pub(super) fn consume(&mut self, mut consumed: impl FnMut(&T) -> bool) {
+        self.facts.retain(|fact| !consumed(fact));
+    }
+
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn clear_for_test(&mut self) {
+    pub fn clear_for_test(&mut self) {
         self.facts.clear();
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn take_for_test(&mut self) -> Vec<T> {
+    pub fn take_for_test(&mut self) -> Vec<T> {
         std::mem::take(&mut self.facts)
     }
 }

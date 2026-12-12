@@ -180,7 +180,7 @@ fn main() -> Result<()> {
                 if e.owner() != *id {
                     continue;
                 }
-                if let Some(ty) = sim.entity_object_type(e, &loaded.runtime.resources.rules) {
+                if let Some(ty) = vera20k_core::sim::world::entity_object_type(sim.interner(), e, &loaded.runtime.resources.rules) {
                     objects.push(serde_json::json!({"id":entity_id,"type":ty.id.as_str(),
                         "hp":e.health.current(),"active":e.is_active(),"limbo":e.in_limbo(),
                         "inWorld":ra_arena_vera::contacts::in_world(e)}));

@@ -115,7 +115,11 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
         .map(|seat| (LaunchCountry::ALL[seat.country], seat_ai_difficulty(seat)))
         .collect();
     let mut launch = battle_session(&cfg.map, &opponents);
-    for (ai, seat) in launch.opponents.iter_mut().zip(natives) {
+    // Arena's native baseline uses the pre-commander team AI. Adaptive
+    // commanders use player rules and skip the difficulty opening grant.
+    for (index, (ai, seat)) in launch.opponents.iter_mut().zip(natives).enumerate() {
+        ai.raw_slot_index = (controlled + index) as u8;
+        launch.previous_vera_slots.push(ai.raw_slot_index);
         ai.color_index = seat.color;
         ai.start_position = LaunchStartPosition::Position(seat.start_waypoint);
         ai.team = team(seat.team);

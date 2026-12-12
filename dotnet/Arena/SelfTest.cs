@@ -808,6 +808,14 @@ internal static class SelfTest
     private static void CheckMatchLimits()
     {
         var full = new ArenaConfig { Rules = "full" };
+        var metadata = new Dictionary<string, object?>();
+        const string commit = "0123456789abcdef0123456789abcdef01234567";
+        VeraBackend.RecordHostVersion(metadata, $"host (VR1 v6; vera=0.4.9 upstream={commit} patch=test; replay=7; startup=6)");
+        Require(Equals(metadata["veraSubtreeCommit"], commit) && Equals(metadata["veraPatch"], "test")
+            && Equals(metadata["veraReplayVersion"], 7) && Equals(metadata["veraStartupVersion"], 6),
+            "host provenance and independent format versions");
+        VeraBackend.RecordHostVersion(metadata, "host (VR1 v6)");
+        Require(metadata["veraSubtreeCommit"] is null, "legacy host has no reported baseline");
         using var vera = new VeraBackend("", "", "", null, "headless", "lockstep");
         using var yr = new CncnetBackend("headless", "", "", "");
         Require(vera.Limits(full with { GameSpeed = 0 }) == new MatchLimits(10, 27000, 1845, 45, null),

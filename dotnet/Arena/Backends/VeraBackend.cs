@@ -88,12 +88,25 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         ? Path.GetFullPath(path)
         : Path.Combine(root, "target", profile, name + (OperatingSystem.IsWindows() ? ".exe" : ""));
 
+    internal static void RecordHostVersion(Dictionary<string, object?> manifest, string? version)
+    {
+        manifest["hostVersion"] = version;
+        // Unversioned legacy hosts cannot establish an upstream commit.
+        var tokens = (version ?? "").Split([' ', ';', '(', ')'], StringSplitOptions.RemoveEmptyEntries);
+        string? Field(string key) => tokens.FirstOrDefault(t => t.StartsWith(key + "=", StringComparison.Ordinal))?[(key.Length + 1)..];
+        string? commit = Field("upstream");
+        manifest["veraSubtreeCommit"] = commit is { Length: 40 } && commit.All(Uri.IsHexDigit) ? commit : null;
+        manifest["veraVersion"] = Field("vera");
+        manifest["veraPatch"] = Field("patch");
+        manifest["veraReplayVersion"] = int.TryParse(Field("replay"), out int replay) ? replay : null;
+        manifest["veraStartupVersion"] = int.TryParse(Field("startup"), out int startup) ? startup : null;
+    }
+
     public async Task PrepareAsync(ArenaConfig cfg, string output, Dictionary<string, object?> manifest, CancellationToken ct)
     {
         if (Assets.IsWithin(game, output)) throw new ArgumentException("--out must be outside the retail game directory");
-        manifest["veraSubtreeCommit"] = "f0e5a0eb";
         string? hostVersion = await VersionAsync(host, ct);
-        manifest["hostVersion"] = hostVersion;
+        RecordHostVersion(manifest, hostVersion);
         _orderReceipts = hostVersion?.Contains("order-receipts", StringComparison.Ordinal) == true;
         _multiSeat = hostVersion?.Contains("multi-seat", StringComparison.Ordinal) == true;
         // Old hosts reject the unknown config key, so it is written only after

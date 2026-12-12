@@ -25,7 +25,11 @@ cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 - `mapKnowledge: true` 启用可见盟友 `L` 行和探索底图 `M`、`m` 行，并允许 `march` 与 `attack_march` 以有效地图地格为迷雾目的地。仅当主机的 `--version` 声明 `map-knowledge` 时写入。
 - 每个决策帧按席位顺序为每个受控席输出 `VIEW n`，`n` 为 0 起的席号。`RESULT` 的 `ordersSent`、`ordersPerStep` 每席一项（内置 AI 席为 0）；`winners` 列出全部获胜席（`p1`…`p8`，组队获胜时多于一项），`winner` 仅在唯一获胜席时给出，否则为 `null`。胜负：引擎宣布的胜者优先；否则存活者只剩一席或同一队时获胜，其余情况为平局。终局视图对获胜席为 `win`，其余为 `loss`，平局全为 `draw`。`--version` 含 `multi-seat` 表示支持本节。
 
-回放为 v6 JSON，包含帧 0 开局信息、每个提交帧的引擎接纳命令和状态哈希、独立末态。Arena 防滥用规则以 `startup.arena_effect_rules` 保存；旧回放缺省为关闭。终局尾步若有哈希也要记录，即使它未增加帧号。`verify` 使用相同零售素材重跑并核对全部帧哈希。文件地图需保留在回放旁（亦查找上一级目录并比对原始 SHA-256），或从游戏目录取得。无头自动交付移动单位也进入回放；拒绝的 bot 命令不进入回放。
+VERA20K v0.4.9 使用诊断回放 v7、开局格式 v6 和 VR1 v6。三个版本独立检查。`ra-arena-vera --version` 报告引擎版本、上游提交、补丁及两种回放版本。旧主机未报告的字段在 manifest 中为 null。
+
+完成文件由 `verify --replay` 或播放器启动参数 `--arena-replay` 分派。新文件的 `arena_engine` 记录实际构建标识，旧版 RA Arena 没有该字段，诊断 v6 文件交给[保留的 v0.4.3 工具](vera-patches.md#版本与回退)。直播和已打开的控制会话使用启动时的引擎。不同版本的回放需分别启动对应播放器。
+
+诊断回放为 JSON，包含帧 0 开局信息、每个提交帧的引擎接纳命令和状态哈希、独立末态。Arena 防滥用规则以 `startup.arena_effect_rules` 保存；旧回放缺省为关闭。终局尾步若有哈希也要记录，即使它未增加帧号。`verify` 使用相同零售素材重跑并核对全部帧哈希。文件地图需保留在回放旁（亦查找上一级目录并比对原始 SHA-256），或从游戏目录取得。无头自动交付移动单位也进入回放；拒绝的 bot 命令不进入回放。
 
 ### 实时回放流（P2a）
 

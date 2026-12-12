@@ -13,7 +13,6 @@
 //! - Part of sim/.
 //! - sim/ NEVER depends on render/, ui/, audio/, net/.
 
-use crate::sim::cell_kernel::{CellCoordinate, WorldCoordinate, cell_center};
 use crate::sim::intern::InternedId;
 use crate::util::fixed_math::SimFixed;
 
@@ -68,7 +67,7 @@ impl NavTargetRef {
     /// Compare retained Abstract pointers without querying or restamping Map.
     /// Distinct missing-coordinate tokens name the one CellClass Dummy;
     /// packed fixed-stride aliases also name the same allocated Cell.
-    pub(crate) fn same_pointer(
+    pub fn same_pointer(
         self,
         other: Self,
         terrain: Option<&crate::map::resolved_terrain::ResolvedTerrainGrid>,
@@ -162,12 +161,12 @@ impl FootPathRuntime {
     }
 
     /// `Foot+0x640`/`+0x648`, the movement timer.
-    pub(crate) const fn movement_timer(&self) -> crate::sim::timer::CdTimer {
+    pub const fn movement_timer(&self) -> crate::sim::timer::CdTimer {
         self.movement_timer
     }
 
     /// `Foot+0x668`/`+0x670`, the blockage timer.
-    pub(crate) const fn blocked_timer(&self) -> crate::sim::timer::CdTimer {
+    pub const fn blocked_timer(&self) -> crate::sim::timer::CdTimer {
         self.blocked_timer
     }
 
@@ -204,12 +203,12 @@ impl FootPathRuntime {
 
     /// A fixture's blockage latch.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_path_blocked_for_test(&mut self, blocked: bool) {
+    pub fn set_path_blocked_for_test(&mut self, blocked: bool) {
         self.path_blocked = blocked;
     }
 
     /// `Foot+0x64C`, the path retries left.
-    pub(crate) const fn retries_left(&self) -> u32 {
+    pub const fn retries_left(&self) -> u32 {
         self.retries_left
     }
 
@@ -222,7 +221,7 @@ impl FootPathRuntime {
 
     /// A fixture's path retries.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_retries_left_for_test(&mut self, retries: u32) {
+    pub fn set_retries_left_for_test(&mut self, retries: u32) {
         self.retries_left = retries;
     }
 
@@ -233,13 +232,13 @@ impl FootPathRuntime {
 
     /// A fixture's movement timer.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_movement_timer_for_test(&mut self, timer: crate::sim::timer::CdTimer) {
+    pub fn set_movement_timer_for_test(&mut self, timer: crate::sim::timer::CdTimer) {
         self.movement_timer = timer;
     }
 
     /// A fixture's blockage timer.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_blocked_timer_for_test(&mut self, timer: crate::sim::timer::CdTimer) {
+    pub fn set_blocked_timer_for_test(&mut self, timer: crate::sim::timer::CdTimer) {
         self.blocked_timer = timer;
     }
 
@@ -271,34 +270,7 @@ impl FootPathRuntime {
     }
 }
 
-/// Integer world coordinate triplet used by DriveLocomotion state.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Serialize, serde::Deserialize)]
-pub struct DriveCoord {
-    pub x: i32,
-    pub y: i32,
-    pub z: i32,
-}
-
-impl DriveCoord {
-    /// Cell (rx, ry)'s centre ([`cell_center`]) at height `z`.
-    pub fn cell(rx: u16, ry: u16, z: i32) -> Self {
-        let cell = CellCoordinate {
-            x: i32::from(rx),
-            y: i32::from(ry),
-        };
-        cell_center(cell, z).into()
-    }
-}
-
-impl From<WorldCoordinate> for DriveCoord {
-    fn from(point: WorldCoordinate) -> Self {
-        Self {
-            x: point.x,
-            y: point.y,
-            z: point.z,
-        }
-    }
-}
+pub use crate::sim::sim_geo::DriveCoord;
 
 /// The most direction words Find_Path's ordinary copy installs
 /// (`0x004D3E82..0x004D3EA1`): AStar returns the whole route, and a Foot
@@ -327,17 +299,17 @@ pub struct FootPathQueue {
 impl FootPathQueue {
     /// `Foot+0x5E0`, every direction word, consumed prefix included.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn directions(&self) -> &[u8] {
+    pub fn directions(&self) -> &[u8] {
         &self.directions
     }
 
     /// The index of the first unconsumed word.
-    pub(crate) fn cursor(&self) -> u16 {
+    pub fn cursor(&self) -> u16 {
         self.cursor
     }
 
     /// `Foot+0x558`, the reference cell.
-    pub(crate) fn reference_cell(&self) -> Option<(i16, i16)> {
+    pub fn reference_cell(&self) -> Option<(i16, i16)> {
         self.reference_cell
     }
 
@@ -361,7 +333,7 @@ impl FootPathQueue {
 
     /// Build a fixture's queue and reference from a coordinate path.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn install(
+    pub fn install(
         &mut self,
         reference: (u16, u16),
         path: &[(u16, u16)],
@@ -440,17 +412,13 @@ impl FootPathQueue {
 
     /// A fixture's direction words.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn set_directions_for_test(&mut self, directions: Vec<u8>) {
+    pub fn set_directions_for_test(&mut self, directions: Vec<u8>) {
         self.directions = directions;
     }
 
     /// A fixture's queue.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn for_test(
-        directions: Vec<u8>,
-        cursor: u16,
-        reference_cell: Option<(i16, i16)>,
-    ) -> Self {
+    pub fn for_test(directions: Vec<u8>, cursor: u16, reference_cell: Option<(i16, i16)>) -> Self {
         Self {
             directions,
             cursor,
@@ -500,7 +468,7 @@ impl FootPathQueue {
 
     /// The reference cell followed by the unpaid cells walked from it.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn route_cells(&self) -> Vec<(u16, u16)> {
+    pub fn route_cells(&self) -> Vec<(u16, u16)> {
         self.reference_cell
             .into_iter()
             .chain(self.remaining_cells_from(self.reference_cell.unwrap_or((0, 0))))
@@ -512,7 +480,7 @@ impl FootPathQueue {
     /// through from it: the route one Find_Path installed from `start`, while
     /// the queue still holds that install's words.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn installed_cells(&self, start: (u16, u16)) -> Vec<(u16, u16)> {
+    pub fn installed_cells(&self, start: (u16, u16)) -> Vec<(u16, u16)> {
         std::iter::once((start.0 as i16, start.1 as i16))
             .chain(Self::walk_words(
                 (start.0 as i16, start.1 as i16),
@@ -533,7 +501,7 @@ impl FootPathQueue {
 
     /// Drive4B224F/Ship6A1899 overwrites the live queue head with -1 after
     /// terminal PerCell2, preserving the backing suffix and reference cell.
-    pub(crate) fn clear_live_head(&mut self) {
+    pub fn clear_live_head(&mut self) {
         let cursor = usize::from(self.cursor).min(self.directions.len());
         if cursor == self.directions.len() {
             self.directions.push(u8::MAX);
@@ -680,7 +648,7 @@ impl FootSpeedState {
     /// `FootClass::SetSpeedFraction @ 0x004D3710` for a fixed-point request:
     /// at least 1 stores 1, at most 0 stores 0, and anything between is
     /// stored as given ([`Self::stored_speed_fraction`]).
-    pub(crate) fn set_speed_fraction(&mut self, fraction: SimFixed) {
+    pub fn set_speed_fraction(&mut self, fraction: SimFixed) {
         let fraction = fraction.clamp(
             crate::util::fixed_math::SIM_ZERO,
             crate::util::fixed_math::SIM_ONE,
@@ -746,6 +714,13 @@ impl FootSpeedState {
             X::load_f64(multiplier),
         ));
         true
+    }
+
+    /// VERA's Upgrade Crate Limit: one more Speed crate multiplies the crate
+    /// multiplier by `ratio` (`crates::effects::speed_level_ratio`).
+    pub fn stack_speed_crate(&mut self, ratio: f64) {
+        let value = f64::from_bits(self.crate_multiplier.bits()) * ratio;
+        self.crate_multiplier = crate::util::native_x87::NativeF64Bits::from_bits(value.to_bits());
     }
 }
 

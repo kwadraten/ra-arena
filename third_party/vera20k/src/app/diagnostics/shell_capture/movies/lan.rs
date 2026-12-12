@@ -5,6 +5,7 @@
 use super::*;
 use crate::app::frontend::skirmish_session::cooperative::encode_name;
 use crate::app::input::multiplayer_setup as setup_input;
+use crate::app::maps::Maps;
 use crate::app::match_runtime::session::{
     NetworkMapMetadata, NetworkSendRequest, NetworkVacancy, SessionMode,
 };
@@ -12,6 +13,9 @@ use crate::app::match_runtime::sim_host::SimWrite;
 use crate::app::shell_lan::{self as lobby, LanJoinAcceptance, LanServiceEvent, LanServiceRequest};
 use crate::app::shell_network_setup::{self as setup, NetworkSetupEvent, NetworkSetupRequest};
 use crate::app::shell_route::ShellRoute;
+use crate::app::shell_rules::{RulesSource, active_rules};
+use crate::app::strings::Strings;
+use crate::app::ui_sound::{UiSounds, play_ui_sounds};
 use crate::skirmish_launch::*;
 use crate::ui::lan_shell::{LanChatLine, LanGameRow, LanPlayerRow};
 use crate::ui::shell::geom::RectPx;
@@ -84,6 +88,14 @@ pub enum LanTarget {
     Kick,
     HostLeft,
     ModernHostLeft,
+    /// VERA's Create Game box over the lobby, its host room, and that
+    /// room's Choose Map, Create Random Map and, over a generated map,
+    /// Save Map, which saves nothing.
+    ModernCreate,
+    ModernHost,
+    ModernChooseMap,
+    ModernRandomMap,
+    ModernSeedBrowser,
     NoMap,
     TransferEligible,
     /// The guest's map is still missing at GO: map preparation fails and the
@@ -221,6 +233,11 @@ pub(crate) const LAN_CHECKPOINTS: &[(&str, LanTarget)] = &[
     ("lan-0xbd-kick", LanTarget::Kick),
     ("lan-0xbd-host-left", LanTarget::HostLeft),
     ("lan-host-close-notice", LanTarget::ModernHostLeft),
+    ("lan-modern-create", LanTarget::ModernCreate),
+    ("lan-modern-host", LanTarget::ModernHost),
+    ("lan-modern-choose-map", LanTarget::ModernChooseMap),
+    ("lan-modern-random-map", LanTarget::ModernRandomMap),
+    ("lan-modern-seed-browser", LanTarget::ModernSeedBrowser),
     ("lan-0xbd-no-map", LanTarget::NoMap),
     ("lan-0xbd-transfer-eligible", LanTarget::TransferEligible),
     ("lan-go-map-failure", LanTarget::GoMapFailure),
@@ -302,6 +319,18 @@ impl LanTarget {
                 | Self::LiveCoopFinalGuest
                 | Self::BattleHost
                 | Self::BattleGuest
+        )
+    }
+    /// Plays as players do, without a service.
+    pub(crate) fn modern(self) -> bool {
+        matches!(
+            self,
+            Self::ModernHostLeft
+                | Self::ModernCreate
+                | Self::ModernHost
+                | Self::ModernChooseMap
+                | Self::ModernRandomMap
+                | Self::ModernSeedBrowser
         )
     }
     pub(crate) fn live_cooperative(self) -> bool {
@@ -393,6 +422,8 @@ enum LanPhase {
     Accepted,
     HostReady,
     Chooser,
+    /// VERA's room's Create Random Map: settle, Generate, then Save Map.
+    ModernRandomMap(u8),
     ChooserReturn,
     Returned,
     MainReturn,
@@ -531,10 +562,10 @@ impl LanCapture {
     }
     fn settle(&mut self, state: &mut AppState) {
         MoviesCapture::restore_neutral_pointer(&state.renderer.gpu, &mut state.match_state.input);
-        if state.frontend.shell_route == ShellRoute::LanLobby {
-            lobby::cursor_moved(state);
-        } else if state.frontend.shell_route == ShellRoute::NetworkSetup {
-            setup_input::cursor_moved(state);
+        if state.frontend.chrome.shell_route() == ShellRoute::LanLobby {
+            crate::app::online_driver::lan::cursor_moved(state);
+        } else if state.frontend.chrome.shell_route() == ShellRoute::NetworkSetup {
+            crate::app::online_driver::setup::cursor_moved(state);
         }
         self.phase = LanPhase::Settle(SETTLE_FRAMES);
     }
@@ -577,7 +608,7 @@ impl LanCapture {
     }
     fn host_options(
         &self,
-        frontend: &FrontendState,
+        maps: &Maps,
         session: &MatchSession,
         process_assets: &ProcessAssets,
     ) -> Result<SkirmishLaunchSession> {
@@ -588,10 +619,9 @@ impl LanCapture {
         let values = &self.inputs["host_options"];
         let mode_id = values["mode_id"].as_i64().context("native mode")? as i32;
         let mode = if self.target == LanTarget::CoopGuest {
-            cooperative_mode(&frontend.skirmish_modes)?
+            cooperative_mode(maps.modes())?
         } else {
-            frontend
-                .skirmish_modes
+            maps.modes()
                 .iter()
                 .find(|m| m.id == mode_id)
                 .context("retail native mode")?
@@ -600,13 +630,12 @@ impl LanCapture {
         let file = if self.target == LanTarget::CoopGuest {
             COOP_MAP
         } else if self.target.missing_map() {
-            self.assert_map_absent(&frontend.scenario_catalog, process_assets)?;
+            self.assert_map_absent(maps.catalog(), process_assets)?;
             TRANSFER_FILE
         } else {
             let file = values["map"].as_str().context("native map")?;
             ensure!(
-                frontend
-                    .scenario_catalog
+                maps.catalog()
                     .shell_maps()
                     .iter()
                     .any(|m| m.file_name.eq_ignore_ascii_case(file)),
@@ -642,15 +671,15 @@ impl LanCapture {
         let mut vacancies =
             [NetworkVacancy::Open; crate::skirmish_launch::NETWORK_PLAYER_SLOT_COUNT];
         vacancies[7] = NetworkVacancy::Closed;
-        setup::service_event(
+        crate::app::online_driver::setup::service_event(
             state,
             NetworkSetupEvent::HostSetup(crate::app::shell_network_setup::HostOptions {
                 launch,
                 vacancies,
                 map_metadata: if self.target == LanTarget::CoopGuest {
                     setup::local_map_metadata(
-                        state.platform.game_config.as_ref(),
-                        &state.frontend.scenario_catalog,
+                        state.config.game_config(),
+                        state.maps.catalog(),
                         &state.process_assets,
                         COOP_MAP,
                     )?
@@ -711,7 +740,7 @@ impl LanCapture {
             .context("native zero-response timing control")?;
         let response = row["responses"][0].as_u64().context("native response")? as u32;
         let protocol = row["protocol"].as_i64().context("native protocol")? as i32;
-        setup::service_event(
+        crate::app::online_driver::setup::service_event(
             state,
             NetworkSetupEvent::Timing {
                 protocol,
@@ -800,11 +829,16 @@ impl LanCapture {
         &mut self,
         renderer: &RendererState,
         frontend: &mut FrontendState,
+        dialogs: &crate::ui::shell::controller::DialogController,
+        shell_layout: &crate::app::frontend::shell_layout::ShellLayout,
+        maps: &Maps,
         match_state: &MatchState,
+        rules: Option<&crate::rules::ruleset::RuleSet>,
         process_assets: &ProcessAssets,
+        strings: &Strings,
         frame: u32,
     ) -> Result<()> {
-        let mode_id = cooperative_mode(&frontend.skirmish_modes)?.id;
+        let mode_id = cooperative_mode(maps.modes())?.id;
         let launch = match_state.session.network_setup().context("BC")?;
         ensure!(launch.mode.id == mode_id, "Use Map left Cooperative");
         let file = launch.selected_map_file.clone().context("campaign map")?;
@@ -828,7 +862,12 @@ impl LanCapture {
             text.starts_with("C0,1,0,"),
             "C0 names another campaign: {text}"
         );
-        let view = setup::view(renderer, frontend, match_state, process_assets).context("BC")?;
+        let view = setup::view(renderer, &frontend.setup_view_ctx(&match_state.session, match_state.session_mode()), dialogs, shell_layout, maps,
+            rules,
+            process_assets,
+            strings,
+        )
+        .context("BC")?;
         ensure!(
             view.cooperative && view.cooperative_description.is_some(),
             "BC lacks the campaign description"
@@ -889,17 +928,19 @@ impl LanCapture {
             encode_name(self.human(true)?.name.as_bytes()),
             encode_name(self.human(false)?.name.as_bytes())
         );
-        setup::service_event(state, NetworkSetupEvent::CooperativeCampaign(text.clone()))?;
-        let view = setup::view(
-            &state.renderer,
-            &state.frontend,
-            &state.match_state,
+        crate::app::online_driver::setup::service_event(state, NetworkSetupEvent::CooperativeCampaign(text.clone()))?;
+        let rules = active_rules(
+            RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+            &state.shell_rules,
+            state.match_state.sim_runtime.rules(),
+        );
+        let view = setup::view(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+            rules,
             &state.process_assets,
+            &state.strings,
         )
         .context("BD")?;
-        let expected = state
-            .process_assets
-            .csf_label("NAME:COOPDESC21", "NAME:COOPDESC21");
+        let expected = state.strings.label("NAME:COOPDESC21", "NAME:COOPDESC21");
         ensure!(
             view.cooperative && view.cooperative_description.as_deref() == Some(expected.as_str()),
             "BD lacks the received campaign's description"
@@ -919,6 +960,48 @@ impl LanCapture {
         Ok(())
     }
 
+    /// Create Random Map once it has settled, or Save Map over the map it
+    /// then generates. Nothing presses Save Map's own Save.
+    fn modern_random_map(&mut self, state: &mut AppState, frame: u32, step: u8) -> Result<()> {
+        let shell = &state.frontend.skirmish_shell_state;
+        if step == 2 {
+            ensure!(
+                shell.saved_seed_browser().is_some(),
+                "Save Map opened no browser"
+            );
+            self.settle(state);
+            return Ok(());
+        }
+        let setup = shell.random_map_setup_modal();
+        if state.frontend.shell_exit.is_some()
+            || !MoviesCapture::slide_settled(&state.frontend, ShellSlideKind::RandomMap)
+            || !setup.is_some_and(|setup| setup.statics.is_terminal())
+        {
+            return Ok(());
+        }
+        if self.target == LanTarget::ModernRandomMap {
+            self.settle(state);
+            return Ok(());
+        }
+        let generated = setup.is_some_and(|setup| setup.generated && !setup.generating);
+        let layout = crate::app::frontend::shell_layout::random_map_setup_layout(
+            &state.renderer,
+            state.frontend.chrome.screen(),
+            state.frontend.chrome.shell_route(),
+            &state.frontend.skirmish_shell_state,
+        );
+        if step == 0 {
+            random_map_click(state, centre(layout.rect(0x620)), false);
+            self.event(frame, "0x105 Generate Map");
+            self.phase = LanPhase::ModernRandomMap(1);
+        } else if generated {
+            random_map_click(state, centre(layout.rect(0x6C3)), false);
+            self.event(frame, "0x105 Save Map");
+            self.phase = LanPhase::ModernRandomMap(2);
+        }
+        Ok(())
+    }
+
     pub(super) fn isolated_root(process_assets: &ProcessAssets) -> Result<PathBuf> {
         let assets = process_assets
             .manager()
@@ -926,8 +1009,8 @@ impl LanCapture {
         Self::marked_root(assets.ra2_dir())
     }
 
-    pub(super) fn isolated_settings_root(game_config: &Option<GameConfig>) -> Result<PathBuf> {
-        let config = game_config.as_ref().context("capture game config")?;
+    pub(super) fn isolated_settings_root(game_config: Option<&GameConfig>) -> Result<PathBuf> {
+        let config = game_config.context("capture game config")?;
         Self::marked_root(config.paths.settings_dir())
     }
 
@@ -970,31 +1053,38 @@ impl LanCapture {
                 .after_present(state, rendered, frame);
         }
         if frame % 120 == 0 {
+            let rules = active_rules(
+                RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                &state.shell_rules,
+                state.match_state.sim_runtime.rules(),
+            );
             log::debug!(
                 "LAN capture {:?} frame {frame}: phase={:?} rendered={rendered:?} route={:?} slide={:?} wave={} title_terminal={} main={:?}",
                 self.target,
                 self.phase,
-                state.frontend.shell_route,
-                state.frontend.shell_slide_active_shell,
-                state.frontend.shell_first_paint_slide.is_some(),
-                state.frontend.shell_page_title.is_terminal(),
+                state.frontend.chrome.shell_route(),
+                state.frontend.chrome.slide_active_shell(),
+                state.frontend.chrome.first_paint_slide().is_some(),
+                state.frontend.chrome.page_title().is_terminal(),
                 MainMenuCaptureSnapshot::from_state(
                     &state.platform,
                     &state.renderer,
+                    &state.shell_art,
                     &state.frontend,
                     &state.match_state,
-                    &state.persistence
+                    rules,
+                    &state.settings,
                 ),
             );
         }
         ensure!(
-            state.frontend.main_menu_shell_error.is_none(),
+            state.frontend.main_menu.shell_error().is_none(),
             "LAN capture encountered shell fallback"
         );
         if self.abort_return()
             && self.target != LanTarget::LoadingTimeoutReturn
             && self.phase == LanPhase::Loading
-            && state.frontend.screen == GameScreen::Loading
+            && *state.frontend.chrome.screen() == GameScreen::Loading
         {
             let reports = state
                 .match_state
@@ -1020,12 +1110,9 @@ impl LanCapture {
                     .collect::<Vec<_>>();
                 for index in &peers {
                     ensure!(
-                        crate::app::loading::pump::accept_network_loading_progress(
-                            &mut state.frontend,
-                            &state.match_state.session,
-                            *index,
-                            terminal,
-                        ),
+                        state
+                            .loading
+                            .accept_progress(&state.match_state.session, *index, terminal),
                         "controlled peer completion was refused"
                     );
                 }
@@ -1036,7 +1123,7 @@ impl LanCapture {
         }
         if self.target == LanTarget::LoadingTimeoutReturn
             && self.phase == LanPhase::Loading
-            && state.frontend.screen == GameScreen::Loading
+            && *state.frontend.chrome.screen() == GameScreen::Loading
         {
             let reports = state
                 .match_state
@@ -1062,13 +1149,22 @@ impl LanCapture {
         match self.phase {
             LanPhase::Main
                 if rendered == PresentedShell::MainMenu
-                    && steady_main_menu_capture_ready(MainMenuCaptureSnapshot::from_state(
-                        &state.platform,
-                        &state.renderer,
-                        &state.frontend,
-                        &state.match_state,
-                        &state.persistence,
-                    ))? =>
+                    && steady_main_menu_capture_ready(
+                        MainMenuCaptureSnapshot::from_state(
+                            &state.platform,
+                            &state.renderer,
+                            &state.shell_art,
+                            &state.frontend,
+                            &state.match_state,
+                            active_rules(
+                                RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                                &state.shell_rules,
+                                state.match_state.sim_runtime.rules(),
+                            ),
+                            &state.settings,
+                        )
+                        .scaled_as_reference(),
+                    )? =>
             {
                 App::leave_shell_dialog(
                     state,
@@ -1096,15 +1192,15 @@ impl LanCapture {
                     "BB acquired a competing setup"
                 );
                 let name = self.human(!self.target.guest())?.name;
-                let rect = lobby::layout(&state.renderer.gpu)
+                let rect = lobby::layout(&state.renderer.gpu, state.shell_layout.wide())
                     .rect(crate::ui::lan_shell::NAME)
                     .unwrap_or_default();
                 lobby_click(state, rect);
-                lobby::key_press(state, Some(KeyCode::Home), None);
+                crate::app::online_driver::lan::key_press(state, Some(KeyCode::Home), None);
                 for _ in 0..32 {
-                    lobby::key_press(state, Some(KeyCode::Delete), None);
+                    crate::app::online_driver::lan::key_press(state, Some(KeyCode::Delete), None);
                 }
-                lobby::key_press(state, None, Some(&name));
+                crate::app::online_driver::lan::key_press(state, None, Some(&name));
                 self.event(frame, "BB native-control name input");
                 // Set the real BB checkbox through its native icon hit owner.
                 // This also makes repeated captures independent of saved preference.
@@ -1117,7 +1213,7 @@ impl LanCapture {
                             .multiplayer_shell_runtime
                             .lan_create_observer())
                 {
-                    let rect = lobby::layout(&state.renderer.gpu)
+                    let rect = lobby::layout(&state.renderer.gpu, state.shell_layout.wide())
                         .rect(crate::ui::lan_shell::OBSERVER_TOGGLE)
                         .unwrap_or_default();
                     lobby_click(state, rect);
@@ -1127,7 +1223,7 @@ impl LanCapture {
                             .multiplayer_shell_runtime
                             .lan_create_observer()
                     {
-                        let rect = lobby::layout(&state.renderer.gpu)
+                        let rect = lobby::layout(&state.renderer.gpu, state.shell_layout.wide())
                             .rect(crate::ui::lan_shell::OBSERVER_TOGGLE)
                             .unwrap_or_default();
                         lobby_click(state, rect);
@@ -1147,12 +1243,12 @@ impl LanCapture {
                         self.phase = LanPhase::MainReturn;
                     }
                     LanTarget::Chat => {
-                        let rect = lobby::layout(&state.renderer.gpu)
+                        let rect = lobby::layout(&state.renderer.gpu, state.shell_layout.wide())
                             .rect(crate::ui::lan_shell::CHAT)
                             .unwrap_or_default();
                         lobby_click(state, rect);
-                        lobby::key_press(state, None, Some("Hello"));
-                        lobby::key_press(state, Some(KeyCode::Enter), None);
+                        crate::app::online_driver::lan::key_press(state, None, Some("Hello"));
+                        crate::app::online_driver::lan::key_press(state, Some(KeyCode::Enter), None);
                         let requests = state
                             .frontend
                             .lan
@@ -1163,23 +1259,19 @@ impl LanCapture {
                         let incoming = "[ControlledPeer] Hello back"
                             .encode_utf16()
                             .collect::<Vec<_>>();
-                        lobby::append_chat(
-                            &state.renderer,
-                            &mut state.frontend,
-                            &state.match_state,
-                            &state.process_assets,
+                        { let session_mode = state.match_state.session_mode(); let mut targets = state.frontend.chat_targets(); lobby::append_chat(&state.renderer, &mut targets, &mut state.dialogs, &state.shell_layout, &state.match_state.session, session_mode,
                             LanChatLine {
                                 text: incoming.clone(),
                                 color: 0x0000_F0F0,
                             },
-                        );
+                        ); }
                         ensure!(
                             state
                                 .frontend
                                 .lan
                                 .as_ref()
                                 .context("BB")?
-                                .lobby
+                                .lobby()
                                 .chat
                                 .lines
                                 .iter()
@@ -1189,28 +1281,31 @@ impl LanCapture {
                         self.settle(state);
                     }
                     target if target.guest() || target == LanTarget::Discovery => {
-                        lobby::service_event(
-                            &state.renderer,
-                            &mut state.frontend,
-                            &mut state.match_state,
-                            &state.process_assets,
-                            &mut state.audio.sfx_player,
+                        let mut sounds = UiSounds::default();
+                        { let session_mode = state.match_state.session_mode(); let route = state.frontend.chrome.shell_route(); let screen = state.frontend.chrome.screen().clone(); let mut targets = crate::app::shell_lan::ChatTargets { route, lan: Some(&mut state.frontend.lan), multiplayer_setup: &mut state.frontend.multiplayer_setup, wol: &mut state.frontend.wol }; lobby::service_event(&state.renderer, &screen, &mut targets, &state.frontend.multiplayer_shell_runtime, &state.frontend.mods, &mut state.dialogs, &state.shell_layout, &mut state.match_state.session, session_mode, &state.process_assets, &state.strings, &mut sounds,
                             LanServiceEvent::Games(vec![LanGameRow {
                                 id: 1,
                                 name: self.human(true)?.name,
                                 open: true,
                             }]),
-                        );
-                        let rect = lobby::layout(&state.renderer.gpu)
-                            .rect(crate::ui::lan_shell::GAMES)
-                            .unwrap_or_default();
-                        lobby_click(state, RectPx::new(rect.x + 8, rect.y + 26, 4, 4));
-                        lobby::service_event(
-                            &state.renderer,
-                            &mut state.frontend,
-                            &mut state.match_state,
-                            &state.process_assets,
+                        ); }
+                        play_ui_sounds(
+                            active_rules(
+                                RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                                &state.shell_rules,
+                                state.match_state.sim_runtime.rules(),
+                            ),
+                            state.process_assets.audio_catalog(),
                             &mut state.audio.sfx_player,
+                            sounds,
+                        );
+                        // The second row: 26 pixels down at 800x600.
+                        let layout = lobby::layout(&state.renderer.gpu, state.shell_layout.wide());
+                        let rect = layout.rect(crate::ui::lan_shell::GAMES).unwrap_or_default();
+                        let down = (26.0 * layout.page.scale.factor()).round() as i32;
+                        lobby_click(state, RectPx::new(rect.x + 8, rect.y + down, 4, 4));
+                        let mut sounds = UiSounds::default();
+                        { let session_mode = state.match_state.session_mode(); let route = state.frontend.chrome.shell_route(); let screen = state.frontend.chrome.screen().clone(); let mut targets = crate::app::shell_lan::ChatTargets { route, lan: Some(&mut state.frontend.lan), multiplayer_setup: &mut state.frontend.multiplayer_setup, wol: &mut state.frontend.wol }; lobby::service_event(&state.renderer, &screen, &mut targets, &state.frontend.multiplayer_shell_runtime, &state.frontend.mods, &mut state.dialogs, &state.shell_layout, &mut state.match_state.session, session_mode, &state.process_assets, &state.strings, &mut sounds,
                             LanServiceEvent::Players {
                                 game_id: Some(1),
                                 players: vec![LanPlayerRow {
@@ -1221,13 +1316,23 @@ impl LanCapture {
                                     accepted: true,
                                 }],
                             },
+                        ); }
+                        play_ui_sounds(
+                            active_rules(
+                                RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                                &state.shell_rules,
+                                state.match_state.sim_runtime.rules(),
+                            ),
+                            state.process_assets.audio_catalog(),
+                            &mut state.audio.sfx_player,
+                            sounds,
                         );
                         ensure!(
                             state
                                 .frontend
                                 .lan
                                 .as_ref()
-                                .and_then(|r| r.lobby.selected_game())
+                                .and_then(|r| r.lobby().selected_game())
                                 .is_some_and(|g| g.id == 1),
                             "real game row selection failed"
                         );
@@ -1238,6 +1343,18 @@ impl LanCapture {
                             lobby_button(state, crate::ui::lan_shell::JOIN)?;
                             self.phase = LanPhase::Join;
                         }
+                    }
+                    LanTarget::ModernCreate => {
+                        lobby_button(state, crate::ui::lan_shell::CREATE)?;
+                        ensure!(
+                            (state.frontend.lan.as_ref()).is_some_and(|lan| lan.creating()),
+                            "New did not open Create Game"
+                        );
+                        self.settle(state);
+                    }
+                    target if target.modern() => {
+                        create_lan_game(state)?;
+                        self.phase = LanPhase::Host;
                     }
                     _ => {
                         lobby_button(state, crate::ui::lan_shell::CREATE)?;
@@ -1268,23 +1385,30 @@ impl LanCapture {
                     self.target,
                     LanTarget::JoinDenied | LanTarget::JoinDeniedReturn
                 ) {
-                    lobby::service_event(
-                        &state.renderer,
-                        &mut state.frontend,
-                        &mut state.match_state,
-                        &state.process_assets,
-                        &mut state.audio.sfx_player,
+                    let mut sounds = UiSounds::default();
+                    { let session_mode = state.match_state.session_mode(); let route = state.frontend.chrome.shell_route(); let screen = state.frontend.chrome.screen().clone(); let mut targets = crate::app::shell_lan::ChatTargets { route, lan: Some(&mut state.frontend.lan), multiplayer_setup: &mut state.frontend.multiplayer_setup, wol: &mut state.frontend.wol }; lobby::service_event(&state.renderer, &screen, &mut targets, &state.frontend.multiplayer_shell_runtime, &state.frontend.mods, &mut state.dialogs, &state.shell_layout, &mut state.match_state.session, session_mode, &state.process_assets, &state.strings, &mut sounds,
                         LanServiceEvent::JoinDenied {
                             game_id: 1,
                             reason: 1,
                         },
+                    ); }
+                    play_ui_sounds(
+                        active_rules(
+                            RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                            &state.shell_rules,
+                            state.match_state.sim_runtime.rules(),
+                        ),
+                        state.process_assets.audio_catalog(),
+                        &mut state.audio.sfx_player,
+                        sounds,
                     );
                     self.event(frame, "controlled type8 reason1 after real Join");
                     self.phase = LanPhase::JoinDenied;
                     return Ok(());
                 }
                 let step = lobby::join_accepted(
-                    &mut state.frontend,
+                    state.frontend.chrome.shell_route(),
+                    &mut state.frontend.lan,
                     LanJoinAcceptance {
                         game_id: 1,
                         local: self.human(false)?,
@@ -1298,7 +1422,7 @@ impl LanCapture {
                     },
                 );
                 if let Some(step) = step {
-                    App::apply_step(state, step);
+                    crate::app::online_driver::lan::apply_step(state, step);
                 }
                 self.event(frame, "controlled type7 acceptance after real Join");
                 self.phase = LanPhase::Guest;
@@ -1307,15 +1431,15 @@ impl LanCapture {
                 let runtime = state.frontend.lan.as_ref().context("denied BB")?;
                 ensure!(
                     runtime.pending_game().is_none()
-                        && runtime.modal == Some("TXT_GAME_FULL")
-                        && runtime.lobby.enabled
-                        && runtime.lobby.selection_enabled,
+                        && runtime.modal() == Some("TXT_GAME_FULL")
+                        && runtime.lobby().enabled
+                        && runtime.lobby().selection_enabled,
                     "native join denial did not release pending request and open CE"
                 );
                 if self.target == LanTarget::JoinDenied {
                     self.settle(state);
                 } else {
-                    lobby::key_press(state, Some(KeyCode::Enter), None);
+                    crate::app::online_driver::lan::key_press(state, Some(KeyCode::Enter), None);
                     self.phase = LanPhase::JoinRecovered;
                 }
             }
@@ -1330,7 +1454,7 @@ impl LanCapture {
                         elapsed >= Duration::from_millis(600 * 16),
                         "join timer returned before its native interval"
                     );
-                    ensure!(runtime.modal.is_none(), "join timeout invented a modal");
+                    ensure!(runtime.modal().is_none(), "join timeout invented a modal");
                     self.route.push(json!({"frame":frame,"action":"actual join timeout elapsed","elapsed_ms":elapsed.as_millis()}));
                     self.phase = LanPhase::JoinRecovered;
                 }
@@ -1341,12 +1465,12 @@ impl LanCapture {
                 let runtime = state.frontend.lan.as_mut().context("recovered BB")?;
                 ensure!(
                     runtime.pending_game().is_none()
-                        && runtime.modal.is_none()
-                        && runtime.lobby.enabled
-                        && runtime.lobby.selection_enabled
-                        && !runtime.lobby.chat.lines.is_empty()
+                        && runtime.modal().is_none()
+                        && runtime.lobby().enabled
+                        && runtime.lobby().selection_enabled
+                        && !runtime.lobby().chat.lines.is_empty()
                         && runtime
-                            .lobby
+                            .lobby()
                             .selected_game()
                             .is_some_and(|game| game.id == 1),
                     "join return failed to restore the same active lobby"
@@ -1372,7 +1496,7 @@ impl LanCapture {
             }
             LanPhase::Host
                 if rendered == PresentedShell::NetworkSetup
-                    && setup_settled(&state.frontend, true) =>
+                    && setup_settled(&state.frontend, &state.shell_layout, true) =>
             {
                 self.event(frame, "BC steady");
                 if self.target.host_observer() {
@@ -1391,7 +1515,9 @@ impl LanCapture {
                 }
 
                 match self.target {
-                    LanTarget::Host | LanTarget::HostObserver => self.settle(state),
+                    LanTarget::Host | LanTarget::HostObserver | LanTarget::ModernHost => {
+                        self.settle(state)
+                    }
                     LanTarget::HostBack => {
                         setup_button(state, crate::ui::multiplayer_setup::BACK)?;
                         self.phase = LanPhase::Returned;
@@ -1408,7 +1534,11 @@ impl LanCapture {
                         self.phase = LanPhase::Chooser;
                     }
                     LanTarget::CoopHost => self.settle(state),
-                    LanTarget::ChooseMap | LanTarget::ChooseMapCancel => {
+                    LanTarget::ChooseMap
+                    | LanTarget::ChooseMapCancel
+                    | LanTarget::ModernChooseMap
+                    | LanTarget::ModernRandomMap
+                    | LanTarget::ModernSeedBrowser => {
                         self.offline_selection =
                             Some(offline_selection(&state.frontend.skirmish_shell_state));
                         setup_button(state, crate::ui::multiplayer_setup::CHOOSE_MAP)?;
@@ -1423,11 +1553,15 @@ impl LanCapture {
                             .context("BC")?
                             .options
                             .short_game;
-                        let layout = setup_input::layout(
-                            &state.renderer,
-                            &state.frontend,
-                            &state.match_state,
+                        let rules = active_rules(
+                            RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                            &state.shell_rules,
+                            state.match_state.sim_runtime.rules(),
+                        );
+                        let layout = setup_input::layout(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+                            rules,
                             &state.process_assets,
+                            &state.strings,
                         );
                         let icon = crate::ui::skirmish_shell::checkbox_icon_rect(
                             layout.checkboxes[0],
@@ -1491,21 +1625,17 @@ impl LanCapture {
                                 .mode
                                 .id;
                             let index = state
-                                .frontend
-                                .scenario_catalog
+                                .maps
+                                .catalog()
                                 .shell_maps()
                                 .iter()
                                 .position(|map| map.player_capacity >= 3)
                                 .context("a map for three players")?;
-                            crate::app::shell_network_setup::commit_map_selection(
-                                state.platform.game_config.as_ref(),
-                                &mut state.frontend,
-                                &mut state.match_state,
-                                &state.process_assets,
+                            { let session_mode = state.match_state.session_mode(); crate::app::shell_network_setup::commit_map_selection(state.config.game_config(), &mut state.shell_art, state.frontend.wol.as_ref(), &state.frontend.skirmish_shell_state, &mut state.frontend.skirmish_aux, &mut state.frontend.multiplayer_shell_runtime, &mut state.frontend.network_setup_protocol, &state.shell_layout, &state.maps, &mut state.match_state.session, session_mode, &state.process_assets,
                                 mode_id,
                                 index,
                                 None,
-                            )?;
+                            ) }?;
                             let file = state
                                 .match_state
                                 .session
@@ -1514,7 +1644,7 @@ impl LanCapture {
                             self.route.push(json!({"frame":frame,
                                 "action":"three-player map committed through Use Map","map":file}));
                         }
-                        setup::service_event(
+                        crate::app::online_driver::setup::service_event(
                             state,
                             NetworkSetupEvent::ParticipantJoined(self.human(false)?),
                         )?;
@@ -1545,11 +1675,11 @@ impl LanCapture {
                                 .as_u64()
                                 .context("declared peer color")?
                                 as u8;
-                            setup::service_event(
+                            crate::app::online_driver::setup::service_event(
                                 state,
                                 NetworkSetupEvent::ParticipantJoined(second),
                             )?;
-                            setup::service_event(
+                            crate::app::online_driver::setup::service_event(
                                 state,
                                 NetworkSetupEvent::MapStatus {
                                     index: 2,
@@ -1584,7 +1714,7 @@ impl LanCapture {
                         if self.target == LanTarget::ParticipantLeft {
                             // Original5E10F2 removes the admitted source node;
                             // its raw setup row does not renumber surviving peers.
-                            setup::service_event(
+                            crate::app::online_driver::setup::service_event(
                                 state,
                                 NetworkSetupEvent::PlayerReady {
                                     index: 2,
@@ -1599,7 +1729,7 @@ impl LanCapture {
                                 .context("three-node BC")?
                                 .humans[2]
                                 .clone();
-                            setup::service_event(
+                            crate::app::online_driver::setup::service_event(
                                 state,
                                 NetworkSetupEvent::ParticipantLeft { index: 1 },
                             )?;
@@ -1620,11 +1750,17 @@ impl LanCapture {
                                     && state.match_state.session.network_map_status(1) == Some(1),
                                 "departure lost surviving peer admission state"
                             );
-                            let view = setup::view(
-                                &state.renderer,
-                                &state.frontend,
-                                &state.match_state,
+                            let view = setup::view(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+                                active_rules(
+                                    RulesSource::of(
+                                        state.frontend.chrome.shell_route(),
+                                        state.frontend.chrome.screen(),
+                                    ),
+                                    &state.shell_rules,
+                                    state.match_state.sim_runtime.rules(),
+                                ),
                                 &state.process_assets,
+                                &state.strings,
                             )
                             .context("BC projection after departure")?;
                             ensure!(
@@ -1644,7 +1780,7 @@ impl LanCapture {
                                 "removed peer remains in the rendered BC projection"
                             );
                             ensure!(
-                                state.frontend.shell_route == ShellRoute::NetworkSetup
+                                state.frontend.chrome.shell_route() == ShellRoute::NetworkSetup
                                     && state
                                         .frontend
                                         .multiplayer_setup
@@ -1656,12 +1792,12 @@ impl LanCapture {
                             );
                             self.route.push(json!({"frame":frame,"action":"nonhost participant left",
                                 "removed_source":1,"survivor_source":1,"survivor_raw_row":2,
-                                "player_left_sound":crate::app::state::active_rules(&state.frontend, &state.match_state).and_then(|rules|rules.general.player_left_sound())}));
+                                "player_left_sound":active_rules(RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()), &state.shell_rules, state.match_state.sim_runtime.rules()).and_then(|rules|rules.general.player_left_sound())}));
                             self.settle(state);
                             return Ok(());
                         }
                         if self.target != LanTarget::HostMissingMap {
-                            setup::service_event(
+                            crate::app::online_driver::setup::service_event(
                                 state,
                                 NetworkSetupEvent::MapStatus {
                                     index: 1,
@@ -1695,7 +1831,7 @@ impl LanCapture {
             }
             LanPhase::HostReady => {
                 self.apply_timing(state, true)?;
-                setup::service_event(
+                crate::app::online_driver::setup::service_event(
                     state,
                     NetworkSetupEvent::PlayerReady {
                         index: 1,
@@ -1703,7 +1839,7 @@ impl LanCapture {
                     },
                 )?;
                 if self.target == LanTarget::HostObserverGo || self.observe() {
-                    setup::service_event(
+                    crate::app::online_driver::setup::service_event(
                         state,
                         NetworkSetupEvent::PlayerReady {
                             index: 2,
@@ -1712,7 +1848,7 @@ impl LanCapture {
                     )?;
                 }
                 ensure!(
-                    state.frontend.screen == GameScreen::MainMenu,
+                    *state.frontend.chrome.screen() == GameScreen::MainMenu,
                     "A1 must not auto start"
                 );
                 setup_button(state, crate::ui::multiplayer_setup::START)?;
@@ -1752,27 +1888,35 @@ impl LanCapture {
                         "host observer assignment differs from executed native special color"
                     );
                 }
-                self.admitted = Some(session_receipt(&state.frontend.screen, &state.match_state));
-                setup::service_event(state, NetworkSetupEvent::ControlledGoCompleted)?;
+                self.admitted = Some(session_receipt(state.frontend.chrome.screen(), &state.match_state));
+                crate::app::online_driver::setup::service_event(state, NetworkSetupEvent::ControlledGoCompleted)?;
                 self.phase = LanPhase::Loading;
             }
             LanPhase::SettingsControl(step)
                 if rendered == PresentedShell::NetworkSetup
-                    && setup_settled(&state.frontend, true) =>
+                    && setup_settled(&state.frontend, &state.shell_layout, true) =>
             {
                 use crate::ui::multiplayer_setup::{CREDITS, SPEED, SetupColumn, UNITS};
-                let view = setup::view(
-                    &state.renderer,
-                    &state.frontend,
-                    &state.match_state,
+                let rules = active_rules(
+                    RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                    &state.shell_rules,
+                    state.match_state.sim_runtime.rules(),
+                );
+                let view = setup::view(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+                    rules,
                     &state.process_assets,
+                    &state.strings,
                 )
                 .context("BC settings view")?;
-                let layout = setup_input::layout(
-                    &state.renderer,
-                    &state.frontend,
-                    &state.match_state,
+                let rules = active_rules(
+                    RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                    &state.shell_rules,
+                    state.match_state.sim_runtime.rules(),
+                );
+                let layout = setup_input::layout(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+                    rules,
                     &state.process_assets,
+                    &state.strings,
                 );
                 ensure!(!view.locked, "settings driver encountered locked BC");
                 if step <= 4 {
@@ -1851,8 +1995,8 @@ impl LanCapture {
                         );
                         setup_click(state, arrow);
                         ensure!(
-                            setup_input::open_list(&state.frontend, &state.match_state)
-                                .map(|(id, _)| id)
+                            setup_input::open_list(crate::app::shell_network_setup::dialog(state.frontend.wol.as_ref(), &state.shell_layout, &state.match_state.session, state.match_state.session_mode()), &state.dialogs)
+                            .map(|(id, _)| id)
                                 == Some(control),
                             "actual combo arrow did not open its popup"
                         );
@@ -1915,7 +2059,7 @@ impl LanCapture {
                         "trackbar did not change canonical options"
                     );
                     ensure!(
-                        !setup_input::slider_held(&state.frontend.shell_controller),
+                        !setup_input::slider_held(&state.dialogs),
                         "trackbar capture survived mouse release"
                     );
                     ensure!(
@@ -1930,8 +2074,8 @@ impl LanCapture {
                 } else {
                     self.drain_requests(&mut state.frontend.network_setup_protocol);
                     setup_click(state, layout.chat);
-                    setup_input::key_press(state, None, Some("Setup ready"));
-                    setup_input::key_press(state, Some(KeyCode::Enter), None);
+                    crate::app::online_driver::setup::key_press(state, None, Some("Setup ready"));
+                    crate::app::online_driver::setup::key_press(state, Some(KeyCode::Enter), None);
                     let expected = "Setup ready\r\n".encode_utf16().collect::<Vec<_>>();
                     ensure!(
                         self.drain_requests(&mut state.frontend.network_setup_protocol)
@@ -1945,10 +2089,7 @@ impl LanCapture {
                         .context("BC chat")?
                         .chat;
                     ensure!(
-                        crate::app::input::multiplayer_setup::chat_text(
-                            &state.frontend,
-                            &state.match_state
-                        )
+                        crate::app::input::multiplayer_setup::chat_text(crate::app::shell_network_setup::dialog(state.frontend.wol.as_ref(), &state.shell_layout, &state.match_state.session, state.match_state.session_mode()), &state.dialogs)
                         .is_empty(),
                         "chat Enter did not clear NewEdit"
                     );
@@ -1969,14 +2110,18 @@ impl LanCapture {
                 value,
             } if rendered == PresentedShell::NetworkSetup => {
                 use crate::ui::multiplayer_setup::SetupColumn;
-                let view = setup::view(
-                    &state.renderer,
-                    &state.frontend,
-                    &state.match_state,
+                let rules = active_rules(
+                    RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                    &state.shell_rules,
+                    state.match_state.sim_runtime.rules(),
+                );
+                let view = setup::view(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+                    rules,
                     &state.process_assets,
+                    &state.strings,
                 )
                 .context("presented settings popup")?;
-                let open = setup_input::open_list(&state.frontend, &state.match_state);
+                let open = setup_input::open_list(crate::app::shell_network_setup::dialog(state.frontend.wol.as_ref(), &state.shell_layout, &state.match_state.session, state.match_state.session_mode()), &state.dialogs);
                 ensure!(
                     open.map(|(id, _)| id) == Some(control),
                     "settings popup changed before presentation"
@@ -1992,7 +2137,8 @@ impl LanCapture {
                 let row_rect = popup.row_rect(index).context("visible popup choice")?;
                 setup_click(state, row_rect);
                 ensure!(
-                    setup_input::open_list(&state.frontend, &state.match_state).is_none(),
+                    setup_input::open_list(crate::app::shell_network_setup::dialog(state.frontend.wol.as_ref(), &state.shell_layout, &state.match_state.session, state.match_state.session_mode()), &state.dialogs)
+                    .is_none(),
                     "choice click did not close popup"
                 );
                 let (column, row) =
@@ -2057,7 +2203,7 @@ impl LanCapture {
             }
             LanPhase::Guest
                 if rendered == PresentedShell::NetworkSetup
-                    && setup_settled(&state.frontend, false) =>
+                    && setup_settled(&state.frontend, &state.shell_layout, false) =>
             {
                 self.assert_guest_order(&state.match_state.session, false)?;
                 ensure!(
@@ -2073,13 +2219,13 @@ impl LanCapture {
                 if self.target == LanTarget::GuestUnconfigured {
                     self.settle(state);
                 } else {
-                    setup::service_event(
+                    crate::app::online_driver::setup::service_event(
                         state,
                         NetworkSetupEvent::ParticipantJoined(self.human(true)?),
                     )?;
                     self.assert_guest_order(&state.match_state.session, true)?;
                     let launch = self.host_options(
-                        &state.frontend,
+                        &state.maps,
                         &state.match_state.session,
                         &state.process_assets,
                     )?;
@@ -2103,12 +2249,16 @@ impl LanCapture {
                         requests.contains(&NetworkSetupRequest::MapStatus(status)),
                         "production map availability did not publish K{status}"
                     );
+                    let rules = active_rules(
+                        RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                        &state.shell_rules,
+                        state.match_state.sim_runtime.rules(),
+                    );
                     ensure!(
-                        setup::view(
-                            &state.renderer,
-                            &state.frontend,
-                            &state.match_state,
-                            &state.process_assets
+                        setup::view(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+                            rules,
+                            &state.process_assets,
+                            &state.strings,
                         )
                         .context("configured guest view")?
                         .accept_enabled
@@ -2122,19 +2272,23 @@ impl LanCapture {
                     self.phase = LanPhase::Configured;
                 }
             }
-            LanPhase::Configured if setup_settled(&state.frontend, false) => match self.target {
+            LanPhase::Configured if setup_settled(&state.frontend, &state.shell_layout, false) => match self.target {
                 LanTarget::Guest
                 | LanTarget::CoopGuest
                 | LanTarget::NoMap
                 | LanTarget::TransferEligible => self.settle(state),
                 LanTarget::StartPrompt | LanTarget::StartPromptAccepted => {
                     self.drain_requests(&mut state.frontend.network_setup_protocol);
-                    setup::service_event(state, NetworkSetupEvent::StartPrompt)?;
-                    let view = setup::view(
-                        &state.renderer,
-                        &state.frontend,
-                        &state.match_state,
+                    crate::app::online_driver::setup::service_event(state, NetworkSetupEvent::StartPrompt)?;
+                    let rules = active_rules(
+                        RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                        &state.shell_rules,
+                        state.match_state.sim_runtime.rules(),
+                    );
+                    let view = setup::view(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+                        rules,
                         &state.process_assets,
+                        &state.strings,
                     )
                     .context("prompted BD")?;
                     ensure!(
@@ -2144,8 +2298,8 @@ impl LanCapture {
                         "host Start prompt changed readiness or omitted the eligible button prompt"
                     );
                     let expected = state
-                        .process_assets
-                        .csf_label("GUI:HostGameStartJoiner", "GUI:HostGameStartJoiner");
+                        .strings
+                        .label("GUI:HostGameStartJoiner", "GUI:HostGameStartJoiner");
                     let actual = state
                         .frontend
                         .multiplayer_setup
@@ -2177,7 +2331,7 @@ impl LanCapture {
                     self.phase = LanPhase::Prompt(Instant::now());
                 }
                 LanTarget::Kick | LanTarget::HostLeft | LanTarget::ModernHostLeft => {
-                    setup::service_event(
+                    crate::app::online_driver::setup::service_event(
                         state,
                         if self.target == LanTarget::Kick {
                             NetworkSetupEvent::Kicked
@@ -2200,16 +2354,20 @@ impl LanCapture {
             },
             LanPhase::Prompt(started)
                 if rendered == PresentedShell::NetworkSetup
-                    && setup_settled(&state.frontend, false)
+                    && setup_settled(&state.frontend, &state.shell_layout, false)
                     && started.elapsed() >= Duration::from_millis(1100) =>
             {
                 // Let the production renderer advance its own one-second
                 // native Accept flash timer; never set its private phase.
-                let view = setup::view(
-                    &state.renderer,
-                    &state.frontend,
-                    &state.match_state,
+                let rules = active_rules(
+                    RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                    &state.shell_rules,
+                    state.match_state.sim_runtime.rules(),
+                );
+                let view = setup::view(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+                    rules,
                     &state.process_assets,
+                    &state.strings,
                 )
                 .context("presented prompt")?;
                 ensure!(
@@ -2226,11 +2384,15 @@ impl LanCapture {
                         requests == vec![NetworkSetupRequest::Ready(true)],
                         "prompted real Accept must emit exactly one A1"
                     );
-                    let view = setup::view(
-                        &state.renderer,
-                        &state.frontend,
-                        &state.match_state,
+                    let rules = active_rules(
+                        RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                        &state.shell_rules,
+                        state.match_state.sim_runtime.rules(),
+                    );
+                    let view = setup::view(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+                        rules,
                         &state.process_assets,
+                        &state.strings,
                     )
                     .context("accepted BD")?;
                     ensure!(
@@ -2249,7 +2411,7 @@ impl LanCapture {
                     LanTarget::Accepted | LanTarget::StartPromptAccepted => self.settle(state),
                     LanTarget::ColorChange => {
                         let mut launch = self.host_options(
-                            &state.frontend,
+                            &state.maps,
                             &state.match_state.session,
                             &state.process_assets,
                         )?;
@@ -2269,7 +2431,7 @@ impl LanCapture {
                     }
                     LanTarget::HostChange => {
                         let mut launch = self.host_options(
-                            &state.frontend,
+                            &state.maps,
                             &state.match_state.session,
                             &state.process_assets,
                         )?;
@@ -2293,7 +2455,7 @@ impl LanCapture {
                         self.settle(state);
                     }
                     _ => {
-                        setup::service_event(
+                        crate::app::online_driver::setup::service_event(
                             state,
                             NetworkSetupEvent::HostGo {
                                 agreed_seed: self.seed()?,
@@ -2308,7 +2470,7 @@ impl LanCapture {
                             "GO bypassed map service"
                         );
                         self.admitted =
-                            Some(session_receipt(&state.frontend.screen, &state.match_state));
+                            Some(session_receipt(state.frontend.chrome.screen(), &state.match_state));
                         self.apply_timing(state, false)?;
                         if matches!(
                             self.target,
@@ -2316,13 +2478,13 @@ impl LanCapture {
                                 | LanTarget::GuestAbortReturn
                                 | LanTarget::RemoteLoadingProgress
                         ) {
-                            setup::service_event(state, NetworkSetupEvent::ControlledGoCompleted)?;
+                            crate::app::online_driver::setup::service_event(state, NetworkSetupEvent::ControlledGoCompleted)?;
                             self.phase = LanPhase::Loading;
                         } else {
                             // The transport's map preparation for GO: the map
                             // is still missing, so the handoff fails.
                             ensure!(
-                                setup::prepare_lan_guest_handoff(state).is_err(),
+                                crate::app::online_driver::setup::prepare_lan_guest_handoff(state).is_err(),
                                 "GO prepared a missing map"
                             );
                             self.phase = LanPhase::Notice;
@@ -2342,7 +2504,7 @@ impl LanCapture {
                     "failed GO map lacks CE notice"
                 );
                 if self.target == LanTarget::GoMapFailureReturn {
-                    setup_input::key_press(state, Some(KeyCode::Enter), None);
+                    crate::app::online_driver::setup::key_press(state, Some(KeyCode::Enter), None);
                     self.phase = LanPhase::Returned;
                 } else {
                     self.settle(state);
@@ -2354,7 +2516,7 @@ impl LanCapture {
                     && state
                         .frontend
                         .skirmish_shell_state
-                        .choose_map_modal
+                        .choose_map_modal()
                         .as_ref()
                         .is_some_and(|modal| modal.statics.is_terminal()) =>
             {
@@ -2362,7 +2524,7 @@ impl LanCapture {
                     state
                         .frontend
                         .skirmish_shell_state
-                        .choose_map_modal
+                        .choose_map_modal()
                         .is_some(),
                     "chooser not active"
                 );
@@ -2373,46 +2535,107 @@ impl LanCapture {
                 );
                 if self.target.cooperative_host() {
                     self.cooperative_chooser(state, frame)?;
-                } else if self.target == LanTarget::ChooseMap {
+                } else if matches!(
+                    self.target,
+                    LanTarget::ChooseMap | LanTarget::ModernChooseMap
+                ) {
                     self.settle(state);
-                } else {
-                    state.match_state.input.cursor_x = 720.;
-                    state.match_state.input.cursor_y = 556.;
-                    let (pressed, step) = App::handle_choose_map_modal_mouse_down(
-                        &state.platform,
+                } else if self.target.modern() {
+                    let layout = crate::app::frontend::shell_layout::choose_map_layout(
                         &state.renderer,
-                        &mut state.frontend,
-                        &state.match_state,
-                        &state.process_assets,
-                        &mut state.audio.sfx_player,
+                        state.frontend.chrome.screen(),
+                        state.frontend.chrome.shell_route(),
+                        &state.frontend.skirmish_shell_state,
                     );
-                    if let Some(step) = step {
-                        App::apply_step(state, step);
+                    random_map_click(state, centre(layout.rect(0x583)), true);
+                    ensure!(
+                        state.frontend.shell_exit.is_some(),
+                        "Create Random Map did not close the chooser"
+                    );
+                    self.event(frame, "chooser Create Random Map");
+                    self.phase = LanPhase::ModernRandomMap(0);
+                } else {
+                    state.match_state.input.set_cursor_position(720., 556.);
+                    let setup_open = crate::app::shell_network_setup::setup_dialog_open(
+                        state.frontend.network_setup_protocol.as_ref(),
+                    );
+                    let mut sounds = UiSounds::default();
+                    let (pressed, leave) = crate::app::shell_skirmish::handle_choose_map_modal_mouse_down(
+                        &state.platform,
+                        &state.config,
+                        &state.renderer,
+                        &state.shell_art,
+                        &state.frontend.chrome,
+                        &mut state.frontend.skirmish_shell_state,
+                        &mut state.frontend.skirmish_aux,
+                        &mut state.frontend.multiplayer_shell_runtime,
+                        &mut state.dialogs,
+                        &mut state.maps,
+                        &state.match_state.input,
+                        &state.match_state.session,
+                        setup_open,
+                        &state.strings,
+                        &mut sounds,
+                    );
+                    play_ui_sounds(
+                        active_rules(
+                            RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                            &state.shell_rules,
+                            state.match_state.sim_runtime.rules(),
+                        ),
+                        state.process_assets.audio_catalog(),
+                        &mut state.audio.sfx_player,
+                        sounds,
+                    );
+                    if let Some(leave) = leave {
+                        App::apply_choose_map_leave(state, leave);
                     }
                     ensure!(pressed, "chooser Cancel press rejected");
-                    let step = App::handle_choose_map_modal_mouse_up(
-                        &state.platform,
-                        &state.renderer,
-                        &mut state.frontend,
-                        &state.match_state,
-                        &state.process_assets,
-                        &mut state.audio.sfx_player,
+                    let setup_open = crate::app::shell_network_setup::setup_dialog_open(
+                        state.frontend.network_setup_protocol.as_ref(),
                     );
-                    if let Some(step) = step {
-                        App::apply_step(state, step);
+                    let mut sounds = UiSounds::default();
+                    let leave = crate::app::shell_skirmish::handle_choose_map_modal_mouse_up(
+                        &state.platform,
+                        &state.config,
+                        &state.renderer,
+                        &state.frontend.chrome,
+                        &mut state.frontend.skirmish_shell_state,
+                        &mut state.frontend.skirmish_aux,
+                        &mut state.frontend.multiplayer_shell_runtime,
+                        &mut state.dialogs,
+                        &mut state.maps,
+                        &state.match_state.input,
+                        &state.match_state.session,
+                        setup_open,
+                        &state.strings,
+                        &mut sounds,
+                    );
+                    play_ui_sounds(
+                        active_rules(
+                            RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                            &state.shell_rules,
+                            state.match_state.sim_runtime.rules(),
+                        ),
+                        state.process_assets.audio_catalog(),
+                        &mut state.audio.sfx_player,
+                        sounds,
+                    );
+                    if let Some(leave) = leave {
+                        App::apply_choose_map_leave(state, leave);
                     }
                     self.phase = LanPhase::ChooserReturn;
                 }
             }
             LanPhase::ChooserReturn
                 if rendered == PresentedShell::NetworkSetup
-                    && setup_settled(&state.frontend, true) =>
+                    && setup_settled(&state.frontend, &state.shell_layout, true) =>
             {
                 ensure!(
                     state
                         .frontend
                         .skirmish_shell_state
-                        .choose_map_modal
+                        .choose_map_modal()
                         .is_none(),
                     "chooser survived Cancel"
                 );
@@ -2422,11 +2645,21 @@ impl LanCapture {
                     "LAN Choose Map Cancel wrote the offline Skirmish selection"
                 );
                 if self.target.cooperative_host() {
+                    let rules = active_rules(
+                        RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                        &state.shell_rules,
+                        state.match_state.sim_runtime.rules(),
+                    );
                     self.assert_cooperative_campaign_used(
                         &state.renderer,
                         &mut state.frontend,
+                        &state.dialogs,
+                        &state.shell_layout,
+                        &state.maps,
                         &state.match_state,
+                        rules,
                         &state.process_assets,
+                        &state.strings,
                         frame,
                     )?;
                     self.cooperative_committed = true;
@@ -2444,11 +2677,11 @@ impl LanCapture {
                         && state.match_state.session.network_setup().is_none(),
                     "setup owner survived return"
                 );
-                let bb = &state.frontend.lan.as_ref().context("returned BB")?.lobby;
+                let bb = state.frontend.lan.as_ref().context("returned BB")?.lobby();
                 ensure!(bb.games.is_empty(), "returned BB retained old games");
                 if self.target == LanTarget::ModernHostLeft {
                     let key = "VERA:HostLeftRoomClosed";
-                    let expected = state.process_assets.csf_label(key, key);
+                    let expected = state.strings.label(key, key);
                     let text: Vec<_> = bb
                         .chat
                         .lines
@@ -2471,9 +2704,15 @@ impl LanCapture {
                     && steady_main_menu_capture_ready(MainMenuCaptureSnapshot::from_state(
                         &state.platform,
                         &state.renderer,
+                        &state.shell_art,
                         &state.frontend,
                         &state.match_state,
-                        &state.persistence,
+                        active_rules(
+                            RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                            &state.shell_rules,
+                            state.match_state.sim_runtime.rules(),
+                        ),
+                        &state.settings,
                     ))? =>
             {
                 ensure!(
@@ -2484,29 +2723,23 @@ impl LanCapture {
                 self.settle(state);
             }
             LanPhase::Loading
-                if state.frontend.screen == GameScreen::Loading
+                if *state.frontend.chrome.screen() == GameScreen::Loading
                     && self.target == LanTarget::RemoteLoadingProgress
-                    && crate::app::loading::pump::next_native_loading_frame(&state.frontend)
+                    && crate::app::loading::pump::next_native_loading_frame(&state.loading)
                         == Some(crate::app::loading::pump::NextLoadingFrame::First) =>
             {
                 // The original renderer has now created its immutable source
                 // rows. Supply only the remote service milestone, never local progress.
                 ensure!(
-                    crate::app::loading::pump::accept_network_loading_progress(
-                        &mut state.frontend,
-                        &state.match_state.session,
-                        1,
-                        50
-                    ),
+                    state
+                        .loading
+                        .accept_progress(&state.match_state.session, 1, 50),
                     "remote loading service input refused"
                 );
                 ensure!(
-                    !crate::app::loading::pump::accept_network_loading_progress(
-                        &mut state.frontend,
-                        &state.match_state.session,
-                        0,
-                        50
-                    ),
+                    !state
+                        .loading
+                        .accept_progress(&state.match_state.session, 0, 50),
                     "local loading progress accepted remote input"
                 );
                 self.event(
@@ -2516,7 +2749,7 @@ impl LanCapture {
                 self.phase = LanPhase::RemoteProgress;
             }
             LanPhase::Loading
-                if state.frontend.screen == GameScreen::InGame && self.abort_return() =>
+                if *state.frontend.chrome.screen() == GameScreen::InGame && self.abort_return() =>
             {
                 ensure!(
                     state.match_state.session_mode() == SessionMode::Lan,
@@ -2586,8 +2819,8 @@ impl LanCapture {
                         "timeout did not flag only the mapped remote House before first simulation tick"
                     );
                     let template = state
-                        .process_assets
-                        .csf_label("TXT_CONNECTION_LOST", "TXT_CONNECTION_LOST");
+                        .strings
+                        .label("TXT_CONNECTION_LOST", "TXT_CONNECTION_LOST");
                     let text = crate::assets::csf_file::format_csf(
                         &template,
                         &[crate::assets::csf_file::CsfArg::Str(
@@ -2598,8 +2831,8 @@ impl LanCapture {
                     ensure!(
                         state
                             .match_state
-                            .match_presentation
-                            .message_list
+                            .messages
+                            .list()
                             .messages()
                             .iter()
                             .any(|message| squash(&message.text) == squash(&text)),
@@ -2609,7 +2842,7 @@ impl LanCapture {
                         "elapsed_since_observed_local100_ms":elapsed.as_millis(),"historical_sources":launch.humans.len(),
                         "connected_sources":state.match_state.session.network_connected_source_indices(),
                         "disconnected_source":peer,"mapped_house":peer_slot.owner_name,"pending_flag_to_die":true,
-                        "message_rows":state.match_state.match_presentation.message_list.messages().iter().map(|message|&message.text).collect::<Vec<_>>()}));
+                        "message_rows":state.match_state.messages.list().messages().iter().map(|message|&message.text).collect::<Vec<_>>()}));
                 }
                 let sim = &state
                     .match_state
@@ -2719,11 +2952,13 @@ impl LanCapture {
                 }
                 if self.target == LanTarget::HostDiplomacy {
                     super::super::skirmish::press_diplomacy_tab(state)?;
-                    let view = crate::app::input::diplomacy::view(
-                        &state.frontend,
-                        &state.match_state,
-                        &state.process_assets,
-                    );
+                    let view = diplomacy_view_of(
+    &state.frontend,
+    &state.maps,
+    &state.match_state,
+    &state.shell_rules,
+    &state.strings,
+);
                     let names: Vec<String> = view
                         .rows
                         .iter()
@@ -2768,12 +3003,20 @@ impl LanCapture {
                     self.phase = match self.target {
                         LanTarget::HostObserve => LanPhase::Observing,
                         LanTarget::HostObserveOffered => {
+                            let rules = active_rules(
+                                RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                                &state.shell_rules,
+                                state.match_state.sim_runtime.rules(),
+                            );
                             let layout = crate::app::input::abort::current_abort_layout(
                                 &state.platform,
                                 &state.renderer,
-                                &state.frontend,
-                                &state.match_state,
-                                &state.persistence,
+                                state.frontend.chrome.screen(),
+                                &state.match_state.sim_runtime,
+                                &state.match_state.match_presentation,
+                                &state.match_state.menus,
+                                rules,
+                                &state.settings,
                             )
                             .context("B6 geometry")?;
                             ensure!(
@@ -2807,8 +3050,8 @@ impl LanCapture {
                     // MPlayer_Defeated's local line (4FC271..4FC2DB) names the
                     // House by its own +0x1602A, the host's handle.
                     let template = state
-                        .process_assets
-                        .csf_label("TXT_PLAYER_DEFEATED", "TXT_PLAYER_DEFEATED");
+                        .strings
+                        .label("TXT_PLAYER_DEFEATED", "TXT_PLAYER_DEFEATED");
                     let line = crate::assets::csf_file::format_csf(
                         &template,
                         &[crate::assets::csf_file::CsfArg::Str(
@@ -2817,8 +3060,8 @@ impl LanCapture {
                     );
                     let rows: Vec<String> = state
                         .match_state
-                        .match_presentation
-                        .message_list
+                        .messages
+                        .list()
                         .messages()
                         .iter()
                         .map(|message| message.text.clone())
@@ -2830,7 +3073,7 @@ impl LanCapture {
                     );
                     self.route.push(
                         json!({"frame":frame,"action":"local House defeated after DESTRUCT",
-                        "tick":tick,"latch":state.match_state.match_presentation.modal_latch,
+                        "tick":tick,"latch":state.match_state.menus.modal_latch(),
                         "message_rows":rows}),
                     );
                     self.abort_input = Some(abort_return::AbortReturnInput::begin(
@@ -2850,12 +3093,20 @@ impl LanCapture {
                     .context("LAN observed abort input")?
                     .after_present(state, &mut self.route, frame)?
                 {
+                    let rules = active_rules(
+                        RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                        &state.shell_rules,
+                        state.match_state.sim_runtime.rules(),
+                    );
                     let layout = crate::app::input::abort::current_abort_layout(
                         &state.platform,
                         &state.renderer,
-                        &state.frontend,
-                        &state.match_state,
-                        &state.persistence,
+                        state.frontend.chrome.screen(),
+                        &state.match_state.sim_runtime,
+                        &state.match_state.match_presentation,
+                        &state.match_state.menus,
+                        rules,
+                        &state.settings,
                     )
                     .context("B6 geometry after defeat")?;
                     ensure!(
@@ -2898,17 +3149,15 @@ impl LanCapture {
                     state.match_state.session.network_connected_source_indices() == [0],
                     "the peer's connection was not dropped"
                 );
-                let template = state
-                    .process_assets
-                    .csf_label("TXT_LEFT_GAME", "TXT_LEFT_GAME");
+                let template = state.strings.label("TXT_LEFT_GAME", "TXT_LEFT_GAME");
                 let line = crate::assets::csf_file::format_csf(
                     &template,
                     &[crate::assets::csf_file::CsfArg::Str(peer_name)],
                 );
                 let rows: Vec<String> = state
                     .match_state
-                    .match_presentation
-                    .message_list
+                    .messages
+                    .list()
                     .messages()
                     .iter()
                     .map(|message| message.text.clone())
@@ -2919,11 +3168,13 @@ impl LanCapture {
                 );
                 let ticked = sim.session().tick();
                 super::super::skirmish::press_diplomacy_tab(state)?;
-                let view = crate::app::input::diplomacy::view(
-                    &state.frontend,
-                    &state.match_state,
-                    &state.process_assets,
-                );
+                let view = diplomacy_view_of(
+    &state.frontend,
+    &state.maps,
+    &state.match_state,
+    &state.shell_rules,
+    &state.strings,
+);
                 let peer_row = view
                     .rows
                     .iter()
@@ -2940,17 +3191,19 @@ impl LanCapture {
                 self.phase = LanPhase::Settle(2);
             }
             LanPhase::CoopOutcome => {
-                if !crate::app::input::coop_score::active(&state.frontend) {
+                if !crate::app::input::coop_score::active(
+                    &state.frontend.chrome,
+                    &state.frontend.scores,
+                ) {
                     return Ok(());
                 }
                 ensure!(
-                    state.frontend.score_page.is_none(),
+                    state.frontend.scores.score_page().is_none(),
                     "the co-op exit opened the score dialog"
                 );
                 let page = state
                     .frontend
-                    .coop_score_page
-                    .as_ref()
+                    .scores.coop_score_page()
                     .context("BC6 page")?;
                 let rows: Vec<&str> = page
                     .model
@@ -3006,25 +3259,58 @@ impl LanCapture {
                 use crate::app::match_runtime::session::CooperativeRoundEvent;
                 match step {
                     0 => {
-                        let layout = crate::app::input::coop_score::layout(&state.renderer.gpu);
+                        let layout = crate::app::input::coop_score::layout(
+                            &state.renderer.gpu,
+                            state.shell_layout.wide(),
+                        );
                         let rect = layout
                             .control_rect(crate::ui::coop_score_shell::CONTINUE)
                             .context("Continue rect")?;
                         let point = set_window_pointer_to_rect_center(
                             &state.renderer,
-                            &state.frontend.screen,
+                            state.frontend.chrome.screen(),
                             &mut state.match_state.input,
                             rect,
                         );
+                        let mut sounds = UiSounds::default();
+                        let rules = active_rules(
+                            RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                            &state.shell_rules,
+                            state.match_state.sim_runtime.rules(),
+                        );
                         crate::app::input::coop_score::cursor_moved(
                             &state.renderer,
-                            &mut state.frontend,
-                            &state.match_state,
-                            &state.process_assets,
-                            &mut state.audio.sfx_player,
+                            &state.frontend.scores,
+                            &state.frontend.multiplayer_shell_runtime,
+                            &mut state.dialogs,
+                            &state.shell_layout,
+                            &state.match_state.session,
+                            &state.match_state.sim_runtime,
+                            &state.match_state.input,
+                            rules,
+                            &state.strings,
+                            &mut sounds,
                         );
-                        crate::app::input::coop_score::mouse(state, MouseButton::Left, true);
-                        crate::app::input::coop_score::mouse(state, MouseButton::Left, false);
+                        play_ui_sounds(
+                            active_rules(
+                                RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                                &state.shell_rules,
+                                state.match_state.sim_runtime.rules(),
+                            ),
+                            state.process_assets.audio_catalog(),
+                            &mut state.audio.sfx_player,
+                            sounds,
+                        );
+                        crate::app::online_driver::coop_score_mouse(
+                            state,
+                            MouseButton::Left,
+                            true,
+                        );
+                        crate::app::online_driver::coop_score_mouse(
+                            state,
+                            MouseButton::Left,
+                            false,
+                        );
                         let requests = state.match_state.session.take_network_send_requests();
                         ensure!(
                             matches!(
@@ -3047,7 +3333,7 @@ impl LanCapture {
                             "point":point,"requests":requests.iter().map(|r|format!("{r:?}")).collect::<Vec<_>>()}));
                     }
                     1 => {
-                        crate::app::cooperative_round::service_event(
+                        crate::app::online_driver::coop_service_event(
                             state,
                             CooperativeRoundEvent::PeerReady { source: 1 },
                         )?;
@@ -3073,7 +3359,7 @@ impl LanCapture {
                     }
                     _ => {
                         let seed = state.match_state.session.network_start_seed();
-                        crate::app::cooperative_round::service_event(
+                        crate::app::online_driver::coop_service_event(
                             state,
                             CooperativeRoundEvent::Ack { source: 1 },
                         )?;
@@ -3083,7 +3369,7 @@ impl LanCapture {
                             "the master's last ack sent {requests:?}"
                         );
                         ensure!(
-                            state.frontend.screen == GameScreen::Loading,
+                            *state.frontend.chrome.screen() == GameScreen::Loading,
                             "the go did not start loading"
                         );
                         ensure!(
@@ -3109,8 +3395,7 @@ impl LanCapture {
                 }
                 let page = state
                     .frontend
-                    .score_page
-                    .as_ref()
+                    .scores.score_page()
                     .context("the score dialog has no page")?;
                 ensure!(
                     page.model.title_key == "GUI:MultiplayerScore",
@@ -3168,10 +3453,9 @@ impl LanCapture {
                     );
                     ensure!(
                         state.match_state.session_mode() == SessionMode::Lan
-                            && state.frontend.loading_session.is_none()
+                            && !state.loading.is_loading()
                             && state.match_state.scenario_exit.is_none()
-                            && state.match_state.match_presentation.in_game_menu
-                                == crate::ui::pause_menu::InGameMenuState::Closed,
+                            && state.match_state.menus.in_game_menu() == crate::ui::pause_menu::InGameMenuState::Closed,
                         "LAN abort cleanup incomplete"
                     );
                     // Reuse the same fresh-BB cleanup checks as other session returns.
@@ -3200,9 +3484,8 @@ impl LanCapture {
                     .context("published map metadata")?
                     .clone();
                 let root = &state
-                    .platform
-                    .game_config
-                    .as_ref()
+                    .config
+                    .game_config()
                     .context("retail root")?
                     .paths
                     .ra2_dir;
@@ -3234,6 +3517,7 @@ impl LanCapture {
             LanPhase::Chat(step) => self.chat_step(state, frame, step)?,
             LanPhase::Ally(step) => self.ally_step(state, frame, step)?,
             LanPhase::Taunt(step) => self.taunt_step(state, frame, step)?,
+            LanPhase::ModernRandomMap(step) => self.modern_random_map(state, frame, step)?,
             LanPhase::Settle(n) if n > 0 => self.phase = LanPhase::Settle(n - 1),
             _ => {}
         }
@@ -3259,7 +3543,13 @@ impl LanCapture {
             ))
         };
         let row = |state: &AppState| {
-            diplomacy::view(&state.frontend, &state.match_state, &state.process_assets).rows[1]
+            diplomacy_view_of(
+    &state.frontend,
+    &state.maps,
+    &state.match_state,
+    &state.shell_rules,
+    &state.strings,
+).rows[1]
                 .as_ref()
                 .and_then(|row| row.allies)
         };
@@ -3269,12 +3559,20 @@ impl LanCapture {
                 self.phase = LanPhase::Ally(1);
             }
             1 => {
+                let rules = active_rules(
+                    RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                    &state.shell_rules,
+                    state.match_state.sim_runtime.rules(),
+                );
                 let layout = diplomacy::layout(
                     &state.platform,
                     &state.renderer,
-                    &state.frontend,
-                    &state.match_state,
-                    &state.persistence,
+                    state.frontend.chrome.screen(),
+                    &state.match_state.sim_runtime,
+                    &state.match_state.match_presentation,
+                    &state.match_state.menus,
+                    rules,
+                    &state.settings,
                 )
                 .context("0x73 has no hit geometry")?;
                 let before = row(state).context("no Allies box on the peer row")?;
@@ -3321,17 +3619,20 @@ impl LanCapture {
                     .simulation;
                 let order = sim.houses().order().to_vec();
                 let name = |index: usize| {
-                    crate::app::presentation::house_ui::house_ui_name(
-                        &state.frontend,
-                        &state.match_state,
-                        &state.process_assets,
+                    let rules = active_rules(
+                        RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                        &state.shell_rules,
+                        state.match_state.sim_runtime.rules(),
+                    );
+                    crate::app::match_protocol::house_ui::house_ui_name(
+                        &state.match_state.sim_runtime,
+                        rules,
+                        &state.strings,
                         order[index],
                     )
                     .unwrap_or_default()
                 };
-                let template = state
-                    .process_assets
-                    .csf_label("TXT_HAS_ALLIED", "TXT_HAS_ALLIED");
+                let template = state.strings.label("TXT_HAS_ALLIED", "TXT_HAS_ALLIED");
                 let line = |a: usize, b: usize| {
                     crate::assets::csf_file::format_csf(
                         &template,
@@ -3343,8 +3644,8 @@ impl LanCapture {
                 };
                 let rows: Vec<String> = state
                     .match_state
-                    .match_presentation
-                    .message_list
+                    .messages
+                    .list()
                     .messages()
                     .iter()
                     .map(|message| message.text.clone())
@@ -3388,8 +3689,8 @@ impl LanCapture {
         let rows = |state: &AppState| -> Vec<String> {
             state
                 .match_state
-                .match_presentation
-                .message_list
+                .messages
+                .list()
                 .messages()
                 .iter()
                 .map(|message| message.text.clone())
@@ -3404,18 +3705,32 @@ impl LanCapture {
                     .and_then(|launch| launch.humans.get(1))
                     .map(|human| i32::from(human.slot.color_index))
                     .context("the peer's colour")?;
-                crate::app::input::chat::receive_packet(
+                let mut sounds = UiSounds::default();
+                let rules_source =
+                    RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen());
+                crate::app::input_driver::chat_receive_packet(
                     &state.platform,
                     &state.renderer,
                     &state.diag,
                     &mut state.frontend,
                     &mut state.match_state,
-                    &state.process_assets,
-                    &mut state.audio.sfx_player,
-                    &state.persistence,
+                    rules_source,
+                    &state.shell_rules,
+                    &mut sounds,
+                    &state.settings,
                     &peer,
                     color,
                     "gg",
+                );
+                play_ui_sounds(
+                    active_rules(
+                        RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                        &state.shell_rules,
+                        state.match_state.sim_runtime.rules(),
+                    ),
+                    state.process_assets.audio_catalog(),
+                    &mut state.audio.sfx_player,
+                    sounds,
                 );
                 let received = format!("{peer}:gg");
                 ensure!(
@@ -3429,20 +3744,33 @@ impl LanCapture {
                 self.phase = LanPhase::Chat(1);
             }
             1 => {
+                let rules = active_rules(
+                    RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                    &state.shell_rules,
+                    state.match_state.sim_runtime.rules(),
+                );
                 let layout = diplomacy::layout(
                     &state.platform,
                     &state.renderer,
-                    &state.frontend,
-                    &state.match_state,
-                    &state.persistence,
+                    state.frontend.chrome.screen(),
+                    &state.match_state.sim_runtime,
+                    &state.match_state.match_presentation,
+                    &state.match_state.menus,
+                    rules,
+                    &state.settings,
                 )
                 .context("0x73 has no hit geometry")?;
                 let checked = |state: &AppState| {
-                    diplomacy::view(&state.frontend, &state.match_state, &state.process_assets).rows
-                        [1]
-                    .as_ref()
-                    .and_then(|row| row.chat)
-                    .map(|chat| chat.checked)
+                    diplomacy_view_of(
+    &state.frontend,
+    &state.maps,
+    &state.match_state,
+    &state.shell_rules,
+    &state.strings,
+).rows[1]
+                        .as_ref()
+                        .and_then(|row| row.chat)
+                        .map(|chat| chat.checked)
                 };
                 ensure!(checked(state) == Some(true), "peer chat box not checked");
                 let point = click_in_game(state, layout.control_rect(DiplomacyControl::Chat(1)));
@@ -3457,8 +3785,7 @@ impl LanCapture {
             }
             2 => {
                 ensure!(
-                    state.match_state.match_presentation.in_game_menu
-                        == crate::ui::pause_menu::InGameMenuState::Closed,
+                    state.match_state.menus.in_game_menu() == crate::ui::pause_menu::InGameMenuState::Closed,
                     "0x73 did not close"
                 );
                 let line = |state: &mut AppState, open: Key, text: &str, send: bool| {
@@ -3477,7 +3804,7 @@ impl LanCapture {
                     }
                 };
                 let prefix = crate::assets::csf_file::format_csf(
-                    &state.process_assets.csf_label("TXT_FROM", "TXT_FROM"),
+                    &state.strings.label("TXT_FROM", "TXT_FROM"),
                     &[crate::assets::csf_file::CsfArg::Str(&host)],
                 );
                 // Enter: the chat-mask set, now empty of connected peers.
@@ -3531,8 +3858,8 @@ impl LanCapture {
                 line(state, Key::Named(NamedKey::Backspace), "typing", false);
                 let edit = state
                     .match_state
-                    .match_presentation
-                    .message_list
+                    .messages
+                    .list()
                     .edit_line()
                     .context("no edit line")?;
                 ensure!(
@@ -3614,7 +3941,8 @@ impl LanCapture {
             1 => {
                 crate::app::input::taunt::receive(
                     &state.frontend.multiplayer_shell_runtime,
-                    &state.match_state,
+                    state.match_state.session_mode(),
+                    &state.match_state.sim_runtime,
                     &state.process_assets,
                     &mut state.audio,
                     0x82,
@@ -3629,26 +3957,42 @@ impl LanCapture {
             }
             2 => {
                 ensure!(
-                    diplomacy::view(&state.frontend, &state.match_state, &state.process_assets)
-                        .taunts
-                        == Some(true),
+                    diplomacy_view_of(
+    &state.frontend,
+    &state.maps,
+    &state.match_state,
+    &state.shell_rules,
+    &state.strings,
+).taunts == Some(true),
                     "TauntsOn is not shown checked"
+                );
+                let rules = active_rules(
+                    RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                    &state.shell_rules,
+                    state.match_state.sim_runtime.rules(),
                 );
                 let layout = diplomacy::layout(
                     &state.platform,
                     &state.renderer,
-                    &state.frontend,
-                    &state.match_state,
-                    &state.persistence,
+                    state.frontend.chrome.screen(),
+                    &state.match_state.sim_runtime,
+                    &state.match_state.match_presentation,
+                    &state.match_state.menus,
+                    rules,
+                    &state.settings,
                 )
                 .context("0x73 has no hit geometry")?;
                 // A press on the caption is outside the 18x18 icon.
                 let rect = layout.control_rect(DiplomacyControl::Taunts);
                 click_in_game(state, RectPx::new(rect.x + 40, rect.y, rect.w - 40, rect.h));
                 ensure!(
-                    diplomacy::view(&state.frontend, &state.match_state, &state.process_assets)
-                        .taunts
-                        == Some(true),
+                    diplomacy_view_of(
+    &state.frontend,
+    &state.maps,
+    &state.match_state,
+    &state.shell_rules,
+    &state.strings,
+).taunts == Some(true),
                     "a caption press toggled TauntsOn"
                 );
                 let point = click_in_game(
@@ -3659,8 +4003,13 @@ impl LanCapture {
                     ),
                 );
                 ensure!(
-                    diplomacy::view(&state.frontend, &state.match_state, &state.process_assets)
-                        .taunts
+                    diplomacy_view_of(
+    &state.frontend,
+    &state.maps,
+    &state.match_state,
+    &state.shell_rules,
+    &state.strings,
+).taunts
                         == Some(false),
                     "the TauntsOn icon press left it checked"
                 );
@@ -3669,7 +4018,8 @@ impl LanCapture {
                 }
                 crate::app::input::taunt::receive(
                     &state.frontend.multiplayer_shell_runtime,
-                    &state.match_state,
+                    state.match_state.session_mode(),
+                    &state.match_state.sim_runtime,
                     &state.process_assets,
                     &mut state.audio,
                     0x83,
@@ -3680,9 +4030,13 @@ impl LanCapture {
                 );
                 // A send past the 5 s clock is refused by the player's own
                 // TauntsOn.
+                let mode = state.match_state.session_mode();
                 crate::app::input::taunt::execute(
                     &mut state.frontend.multiplayer_shell_runtime,
-                    &mut state.match_state,
+                    mode,
+                    &mut state.match_state.session,
+                    &state.match_state.sim_runtime,
+                    state.match_state.messages.chat(),
                     &state.process_assets,
                     &mut state.audio,
                     2,
@@ -3739,18 +4093,23 @@ impl LanCapture {
         }
         self.abort_return() && self.phase == LanPhase::Loading && *screen == GameScreen::InGame
     }
-    pub(super) fn ready(&self, frontend: &FrontendState, match_state: &MatchState) -> Result<bool> {
+    pub(super) fn ready(
+        &self,
+        frontend: &FrontendState,
+        loading: &LoadingScreen,
+        match_state: &MatchState,
+    ) -> Result<bool> {
         if let Some(live) = &self.live {
             return Ok(live.ready());
         }
         if self.phase == LanPhase::CoopNextLoading {
-            return Ok(frontend.screen == GameScreen::Loading
-                && crate::app::loading::pump::next_native_loading_frame(frontend)
+            return Ok(*frontend.chrome.screen() == GameScreen::Loading
+                && crate::app::loading::pump::next_native_loading_frame(loading)
                     == Some(crate::app::loading::pump::NextLoadingFrame::First));
         }
         if self.phase == LanPhase::RemoteProgress {
             ensure!(
-                frontend.screen == GameScreen::Loading,
+                *frontend.chrome.screen() == GameScreen::Loading,
                 "remote-progress checkpoint missed loading"
             );
             return Ok(true);
@@ -3764,13 +4123,13 @@ impl LanCapture {
                 match_state.session_mode() == SessionMode::Lan,
                 "network handoff became offline"
             );
-            return Ok(frontend.screen == GameScreen::Loading
-                && crate::app::loading::pump::next_native_loading_frame(frontend)
+            return Ok(*frontend.chrome.screen() == GameScreen::Loading
+                && crate::app::loading::pump::next_native_loading_frame(loading)
                     == Some(crate::app::loading::pump::NextLoadingFrame::First));
         }
         Ok(self.phase == LanPhase::Settle(0)
             && frontend.shell_exit.is_none()
-            && frontend.shell_first_paint_slide.is_none())
+            && frontend.chrome.first_paint_slide().is_none())
     }
     pub(super) fn measurement_failure(&self) -> Option<String> {
         self.live.as_ref()?.measurement_failure()
@@ -3779,12 +4138,14 @@ impl LanCapture {
     pub(super) fn receipt(
         &self,
         frontend: &FrontendState,
+        loading: &LoadingScreen,
         match_state: &MatchState,
+        rules: Option<&crate::rules::ruleset::RuleSet>,
     ) -> Result<Value> {
         if let Some(live) = &self.live {
-            return live.receipt(frontend, match_state);
+            return live.receipt(frontend, match_state, rules);
         }
-        let presentation = crate::app::loading::pump::network_loading_presentation(frontend);
+        let presentation = crate::app::loading::pump::network_loading_presentation(loading);
         if self.target == LanTarget::HostObserverGo {
             use crate::render::loading_screen_chrome::LoadingArtVariant;
             let loading = presentation
@@ -3816,7 +4177,7 @@ impl LanCapture {
             "participants":loading.participants.iter().map(|row|json!({"label":row.label,"art":format!("{:?}",row.art)})).collect::<Vec<_>>()}));
         Ok(
             json!({"target":format!("{:?}",self.target),"route":self.route,
-            "service_boundary":"controlled decoded inputs; no transport/backend claim","session":session_receipt(&frontend.screen, match_state),"before_handoff":self.admitted,"installed_runtime":self.observed_runtime,"observed_exit_cascade":self.observed_exit_cascade,"loading_presentation":presentation}),
+            "service_boundary":"controlled decoded inputs; no transport/backend claim","session":session_receipt(frontend.chrome.screen(), match_state),"before_handoff":self.admitted,"installed_runtime":self.observed_runtime,"observed_exit_cascade":self.observed_exit_cascade,"loading_presentation":presentation}),
         )
     }
 }
@@ -3835,14 +4196,15 @@ fn cooperative_mode(
 fn click_cooperative_mode(state: &mut AppState) -> Result<Vec<String>> {
     let layout = crate::app::frontend::shell_layout::choose_map_layout(
         &state.renderer,
-        &state.frontend.screen,
+        state.frontend.chrome.screen(),
+        state.frontend.chrome.shell_route(),
+        &state.frontend.skirmish_shell_state,
     );
-    let mode_id = cooperative_mode(&state.frontend.skirmish_modes)?.id;
+    let mode_id = cooperative_mode(state.maps.modes())?.id;
     let modal = state
         .frontend
         .skirmish_shell_state
-        .choose_map_modal
-        .as_ref()
+        .choose_map_modal()
         .context("chooser")?;
     let row = modal
         .mode_rows()
@@ -3854,8 +4216,7 @@ fn click_cooperative_mode(state: &mut AppState) -> Result<Vec<String>> {
     let modal = state
         .frontend
         .skirmish_shell_state
-        .choose_map_modal
-        .as_ref()
+        .choose_map_modal()
         .context("chooser")?;
     ensure!(
         modal.selected_mode.id == mode_id,
@@ -3882,13 +4243,14 @@ fn use_soviet_campaign_row(state: &mut AppState, labels: &[String]) -> Result<()
 fn use_chooser_row(state: &mut AppState, row: usize) -> Result<()> {
     let layout = crate::app::frontend::shell_layout::choose_map_layout(
         &state.renderer,
-        &state.frontend.screen,
+        state.frontend.chrome.screen(),
+        state.frontend.chrome.shell_route(),
+        &state.frontend.skirmish_shell_state,
     );
     let modal = state
         .frontend
         .skirmish_shell_state
-        .choose_map_modal
-        .as_ref()
+        .choose_map_modal()
         .context("chooser")?;
     let point = list_row_point(modal.map_geometry(&layout), row, modal.map_top_index);
     super::super::skirmish::click_chooser(state, point);
@@ -3896,7 +4258,7 @@ fn use_chooser_row(state: &mut AppState, row: usize) -> Result<()> {
         state
             .frontend
             .skirmish_shell_state
-            .choose_map_modal
+            .choose_map_modal()
             .as_ref()
             .is_some_and(|modal| modal.highlighted_filtered_index == Some(row)),
         "chooser row {row} was not selected"
@@ -3931,7 +4293,7 @@ fn session_receipt(screen: &GameScreen, match_state: &MatchState) -> Value {
 }
 fn lobby_settled(frontend: &FrontendState) -> bool {
     MoviesCapture::slide_settled(frontend, ShellSlideKind::LanLobby)
-        && frontend.shell_page_title.is_terminal()
+        && frontend.chrome.page_title().is_terminal()
 }
 /// Shared production input sequence for both native LAN movies and real
 /// network runs. The generator and its accepted artifacts remain app-owned.
@@ -3954,7 +4316,7 @@ impl RandomMapInput {
                 && state
                     .frontend
                     .skirmish_shell_state
-                    .choose_map_modal
+                    .choose_map_modal()
                     .as_ref()
                     .is_some_and(|modal| modal.statics.is_terminal()) =>
             {
@@ -3967,14 +4329,14 @@ impl RandomMapInput {
                 self.phase = 1;
             }
             1 | 2
-                if state.frontend.shell_first_paint_slide.is_none()
+                if state.frontend.chrome.first_paint_slide().is_none()
                     && state.frontend.shell_exit.is_none()
-                    && state.frontend.shell_slide_active_shell
+                    && state.frontend.chrome.slide_active_shell()
                         == Some(ShellSlideKind::RandomMap)
                     && state
                         .frontend
                         .skirmish_shell_state
-                        .random_map_setup_modal
+                        .random_map_setup_modal()
                         .as_ref()
                         .is_some_and(|modal| modal.statics.is_terminal()) =>
             {
@@ -3986,7 +4348,9 @@ impl RandomMapInput {
                         );
                         let layout = crate::app::frontend::shell_layout::random_map_setup_layout(
                             &state.renderer,
-                            &state.frontend.screen,
+                            state.frontend.chrome.screen(),
+                            state.frontend.chrome.shell_route(),
+                            &state.frontend.skirmish_shell_state,
                         );
                         let slider = layout.control_rects[5];
                         let x = (slider.x..slider.x + slider.w)
@@ -4003,7 +4367,7 @@ impl RandomMapInput {
                             state
                                 .frontend
                                 .skirmish_shell_state
-                                .random_map_setup_modal
+                                .random_map_setup_modal()
                                 .as_ref()
                                 .is_some_and(|modal| modal.options.num_players == players as i32),
                             "Players slider did not select the configured count"
@@ -4019,7 +4383,7 @@ impl RandomMapInput {
                 } else if state
                     .frontend
                     .skirmish_shell_state
-                    .random_map_setup_modal
+                    .random_map_setup_modal()
                     .as_ref()
                     .is_some_and(|modal| modal.generated && !modal.generating)
                 {
@@ -4033,15 +4397,15 @@ impl RandomMapInput {
                 }
             }
             3 if matches!(
-                state.frontend.shell_slide_active_shell,
+                state.frontend.chrome.slide_active_shell(),
                 Some(ShellSlideKind::NetworkSetup(_))
             ) && state
                 .frontend
                 .skirmish_shell_state
-                .random_map_setup_modal
+                .random_map_setup_modal()
                 .is_none()
                 && state.frontend.shell_exit.is_none()
-                && state.frontend.shell_first_paint_slide.is_none()
+                && state.frontend.chrome.first_paint_slide().is_none()
                 && state
                     .frontend
                     .multiplayer_setup
@@ -4066,64 +4430,143 @@ impl RandomMapInput {
     }
 }
 
+fn centre(rect: RectPx) -> (i32, i32) {
+    (rect.x + rect.w / 2, rect.y + rect.h / 2)
+}
+
 /// A press and release at `point` through the chooser's (or `0x105`'s)
 /// production handlers, with the pointer moved there first; each step they
 /// return is applied at the call, as the routing applies it.
 fn random_map_click(state: &mut AppState, point: (i32, i32), chooser: bool) {
-    state.match_state.input.cursor_x = point.0 as f32;
-    state.match_state.input.cursor_y = point.1 as f32;
+    state.match_state.input.set_cursor_position(point.0 as f32, point.1 as f32);
     App::handle_skirmish_shell_mouse_move(state);
     if chooser {
-        let (_, step) = App::handle_choose_map_modal_mouse_down(
-            &state.platform,
-            &state.renderer,
-            &mut state.frontend,
-            &state.match_state,
-            &state.process_assets,
-            &mut state.audio.sfx_player,
+        let setup_open = crate::app::shell_network_setup::setup_dialog_open(
+            state.frontend.network_setup_protocol.as_ref(),
         );
-        if let Some(step) = step {
-            App::apply_step(state, step);
+        let mut sounds = UiSounds::default();
+        let (_, leave) = crate::app::shell_skirmish::handle_choose_map_modal_mouse_down(
+            &state.platform,
+            &state.config,
+            &state.renderer,
+            &state.shell_art,
+            &state.frontend.chrome,
+            &mut state.frontend.skirmish_shell_state,
+            &mut state.frontend.skirmish_aux,
+            &mut state.frontend.multiplayer_shell_runtime,
+            &mut state.dialogs,
+            &mut state.maps,
+            &state.match_state.input,
+            &state.match_state.session,
+            setup_open,
+            &state.strings,
+            &mut sounds,
+        );
+        play_ui_sounds(
+            active_rules(
+                RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                &state.shell_rules,
+                state.match_state.sim_runtime.rules(),
+            ),
+            state.process_assets.audio_catalog(),
+            &mut state.audio.sfx_player,
+            sounds,
+        );
+        if let Some(leave) = leave {
+            App::apply_choose_map_leave(state, leave);
         }
-        let step = App::handle_choose_map_modal_mouse_up(
-            &state.platform,
-            &state.renderer,
-            &mut state.frontend,
-            &state.match_state,
-            &state.process_assets,
-            &mut state.audio.sfx_player,
+        let setup_open = crate::app::shell_network_setup::setup_dialog_open(
+            state.frontend.network_setup_protocol.as_ref(),
         );
-        if let Some(step) = step {
-            App::apply_step(state, step);
+        let mut sounds = UiSounds::default();
+        let leave = crate::app::shell_skirmish::handle_choose_map_modal_mouse_up(
+            &state.platform,
+            &state.config,
+            &state.renderer,
+            &state.frontend.chrome,
+            &mut state.frontend.skirmish_shell_state,
+            &mut state.frontend.skirmish_aux,
+            &mut state.frontend.multiplayer_shell_runtime,
+            &mut state.dialogs,
+            &mut state.maps,
+            &state.match_state.input,
+            &state.match_state.session,
+            setup_open,
+            &state.strings,
+            &mut sounds,
+        );
+        play_ui_sounds(
+            active_rules(
+                RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                &state.shell_rules,
+                state.match_state.sim_runtime.rules(),
+            ),
+            state.process_assets.audio_catalog(),
+            &mut state.audio.sfx_player,
+            sounds,
+        );
+        if let Some(leave) = leave {
+            App::apply_choose_map_leave(state, leave);
         }
     } else {
-        App::handle_random_map_setup_mouse_down(
+        let mut sounds = UiSounds::default();
+        crate::app::shell_random_map::handle_random_map_setup_mouse_down(
             &state.platform.window,
             &state.renderer,
-            &mut state.frontend,
-            &state.match_state,
-            &state.process_assets,
-            &mut state.audio.sfx_player,
+            &state.shell_art,
+            &state.frontend.chrome,
+            &mut state.frontend.skirmish_shell_state,
+            &mut state.frontend.skirmish_aux,
+            &mut state.dialogs,
+            &state.match_state.input,
+            &mut sounds,
         );
-        let steps = App::handle_random_map_setup_mouse_up(
-            &state.platform,
+        let leave = crate::app::shell_random_map::handle_random_map_setup_mouse_up(
+            &mut state.platform,
+            &state.config,
             &state.renderer,
-            &mut state.frontend,
-            &mut state.match_state,
+            &mut state.shell_art,
+            &state.frontend.chrome,
+            &mut state.frontend.skirmish_shell_state,
+            &mut state.frontend.skirmish_aux,
+            &mut state.frontend.multiplayer_shell_runtime,
+            state.frontend.scores.coop_score_page_mut(),
+            &mut state.dialogs,
+            &mut state.maps,
+            &state.match_state.input,
+            &state.match_state.session,
+            &mut state.match_state.sim_runtime,
             &mut state.process_assets,
-            &mut state.audio.sfx_player,
+            &state.strings,
+            &state.random,
+            &mut sounds,
         );
-        for step in steps {
-            App::apply_step(state, step);
+        play_ui_sounds(
+            active_rules(
+                RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+                &state.shell_rules,
+                state.match_state.sim_runtime.rules(),
+            ),
+            state.process_assets.audio_catalog(),
+            &mut state.audio.sfx_player,
+            sounds,
+        );
+        if let Some(leave) = leave {
+            App::apply_random_map_leave(state, leave);
         }
     }
 }
 
-fn setup_settled(frontend: &FrontendState, host: bool) -> bool {
+fn setup_settled(
+    frontend: &FrontendState,
+    shell_layout: &crate::app::frontend::shell_layout::ShellLayout,
+    host: bool,
+) -> bool {
     MoviesCapture::slide_settled(
         frontend,
         ShellSlideKind::NetworkSetup(crate::app::shell_network_setup::setup_dialog(
-            frontend,
+            frontend.wol.as_ref(),
+            shell_layout,
             host,
             crate::ui::multiplayer_setup::SetupFlavor::Lan,
         )),
@@ -4135,13 +4578,13 @@ fn setup_settled(frontend: &FrontendState, host: bool) -> bool {
 fn lobby_click(state: &mut AppState, rect: RectPx) {
     set_window_pointer_to_rect_center(
         &state.renderer,
-        &state.frontend.screen,
+        state.frontend.chrome.screen(),
         &mut state.match_state.input,
         rect,
     );
-    lobby::cursor_moved(state);
-    lobby::mouse(state, MouseButton::Left, true);
-    lobby::mouse(state, MouseButton::Left, false);
+    crate::app::online_driver::lan::cursor_moved(state);
+    crate::app::online_driver::lan::mouse(state, MouseButton::Left, true);
+    crate::app::online_driver::lan::mouse(state, MouseButton::Left, false);
 }
 /// New, then OK in VERA's Create Game box, keeping the host's last limits.
 fn create_lan_game(state: &mut AppState) -> Result<()> {
@@ -4150,7 +4593,7 @@ fn create_lan_game(state: &mut AppState) -> Result<()> {
         .frontend
         .lan
         .as_ref()
-        .is_some_and(|runtime| runtime.creating)
+        .is_some_and(|runtime| runtime.creating())
     {
         let ok = lobby::create_box_layout(&state.renderer.gpu).ok;
         lobby_click(state, ok);
@@ -4158,7 +4601,7 @@ fn create_lan_game(state: &mut AppState) -> Result<()> {
     Ok(())
 }
 fn lobby_button(state: &mut AppState, id: u16) -> Result<()> {
-    let rect = lobby::layout(&state.renderer.gpu)
+    let rect = lobby::layout(&state.renderer.gpu, state.shell_layout.wide())
         .page
         .buttons
         .into_iter()
@@ -4169,11 +4612,15 @@ fn lobby_button(state: &mut AppState, id: u16) -> Result<()> {
     Ok(())
 }
 fn setup_button(state: &mut AppState, id: u16) -> Result<()> {
-    let rect = setup_input::layout(
-        &state.renderer,
-        &state.frontend,
-        &state.match_state,
+    let rules = active_rules(
+        RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()),
+        &state.shell_rules,
+        state.match_state.sim_runtime.rules(),
+    );
+    let rect = setup_input::layout(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+        rules,
         &state.process_assets,
+        &state.strings,
     )
     .control_rect(id)
     .context("setup button")?;
@@ -4183,7 +4630,7 @@ fn setup_button(state: &mut AppState, id: u16) -> Result<()> {
 
 fn offline_selection(skirmish_shell_state: &SkirmishShellState) -> (i32, usize) {
     let dialog = skirmish_shell_state;
-    (dialog.selected_mode.id, dialog.selected_map_idx)
+    (dialog.selected_mode().id, dialog.selected_map_idx())
 }
 
 #[cfg(all(test, tests_app))]
@@ -4293,9 +4740,9 @@ fn chat_key(
         winit::event::ElementState::Pressed,
         winit::event::ElementState::Released,
     ] {
-        crate::app::input::keyboard::in_game_key_edge(
+        crate::app::input_driver::in_game_key_edge(
             state,
-            crate::app::input::keyboard::InGameKeyEdge {
+            crate::app::types::InGameKeyEdge {
                 physical,
                 logical,
                 unmodified: logical,
@@ -4307,6 +4754,39 @@ fn chat_key(
             false,
         );
     }
+}
+
+fn diplomacy_view_of(
+    frontend: &crate::app::frontend::state::FrontendState,
+    maps: &crate::app::maps::Maps,
+    match_state: &MatchState,
+    shell_rules: &crate::app::shell_rules::ShellRules,
+    strings: &crate::app::strings::Strings,
+) -> crate::ui::shell::diplomacy::DiplomacyView {
+    let rules = active_rules(
+        RulesSource::of(frontend.chrome.shell_route(), frontend.chrome.screen()),
+        shell_rules,
+        match_state.sim_runtime.rules(),
+    );
+    let mode = match_state.session_mode();
+    let taunts_on = frontend.multiplayer_shell_runtime.taunts_on(mode);
+    let skirmish_map =
+        crate::app::frontend::skirmish_shell_render::skirmish_selected_map_name(
+            &frontend.skirmish_shell_state,
+            maps,
+        );
+    crate::app::input::diplomacy::view(
+        &match_state.session,
+        &match_state.sim_runtime,
+        &match_state.messages,
+        &match_state.match_presentation,
+        &match_state.menus,
+        maps,
+        rules,
+        strings,
+        taunts_on,
+        skirmish_map,
+    )
 }
 
 fn sim_tick(sim_runtime: &SimHost) -> Result<u64> {

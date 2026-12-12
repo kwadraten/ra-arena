@@ -32,8 +32,8 @@ fn main() -> Result<()> {
     let verb = args.next().context(HELP)?;
     if verb == "--version" {
         println!(
-            "ra-arena-vera {} (VR1 v6; order-receipts; multi-seat; terrain-gems; harvest-cargo; terrain-delta; map-objects; player-roster; strategic-movement; own-veterancy; map-knowledge; superweapon-timers)",
-            env!("CARGO_PKG_VERSION")
+            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; terrain-gems; harvest-cargo; terrain-delta; map-objects; player-roster; strategic-movement; own-veterancy; map-knowledge; superweapon-timers)",
+            env!("CARGO_PKG_VERSION"), ra_arena_live_replay::engine::IDENTITY
         );
         return Ok(());
     }
@@ -131,10 +131,11 @@ fn main() -> Result<()> {
         )?;
         writeln!(stdout, "RESULT {}", serde_json::to_string(&result)?)?;
     } else if verb == "verify" {
-        replay::verify(
-            &game_dir(retail)?,
-            &replay_path.context("--replay is required")?,
-        )?;
+        let path = replay_path.context("--replay is required")?;
+        if let Some(status) = ra_arena_live_replay::engine::dispatch(&path, "ra-arena-vera")? {
+            std::process::exit(status.code().unwrap_or(1));
+        }
+        replay::verify(&game_dir(retail)?, &path)?;
     } else if verb == "map-info" {
         let name = map_name.context("--name is required")?;
         let name = name.to_str().context("map name must be UTF-8")?;

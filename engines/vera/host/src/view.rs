@@ -308,7 +308,7 @@ impl<'a> Projection<'a> {
             if id == 0 || id > WIRE_MAX {
                 continue;
             }
-            let Some(ty) = checks.sim.entity_object_type(e, checks.rules) else {
+            let Some(ty) = vera20k_core::sim::world::entity_object_type(checks.sim.interner(), e, checks.rules) else {
                 continue;
             };
             let code = ty.id.as_str();
@@ -333,7 +333,7 @@ impl<'a> Projection<'a> {
                 // the object is a vehicle. A deployed Slave Miner retains
                 // its miner state, but the wire classifies it as a building.
                 let cargo_val = if self.harvest_cargo && matches!(category, "vehicle" | "naval") {
-                    e.miner.as_ref().map(|m| m.cargo().len() as i32)
+                    checks.sim.miner_of(e).map(|m| m.cargo().len() as i32)
                 } else {
                     None
                 };
@@ -395,7 +395,7 @@ impl<'a> Projection<'a> {
                         VeterancyRank::Rookie => 0, VeterancyRank::Veteran => 1, VeterancyRank::Elite => 3,
                     };
                     let mode = if checks.repair_mode(e, ty) { "repair" } else { "-" };
-                    let cargo = e.miner.as_ref().map_or(-1, |m| m.cargo().len() as i32);
+                    let cargo = checks.sim.miner_of(e).map_or(-1, |m| m.cargo().len() as i32);
                     let (occupants, capacity) = if ty.can_be_occupied && category == "building" {
                         (e.passenger_role().occupants().count() as i32, ty.max_number_occupants as i32)
                     } else { (-1, -1) };

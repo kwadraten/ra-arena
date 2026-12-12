@@ -3,6 +3,7 @@
 //! synchronized record, checksum or simulation step is injected here.
 
 use super::*;
+use crate::sim::replay::ReplayLog;
 
 /// Navigate with the normal buttons before resolving a resource control. Its
 /// visible slot is never the participant's absolute row on an extended roster.
@@ -17,11 +18,18 @@ fn setup_control_at_row(
     use crate::ui::multiplayer_setup::{NEXT_ROWS, PREVIOUS_ROWS, VISIBLE_SETUP_ROWS};
     let pages = crate::skirmish_launch::NETWORK_PLAYER_SLOT_COUNT / VISIBLE_SETUP_ROWS + 1;
     for _ in 0..pages {
-        if setup::view(
-            &state.renderer,
-            &state.frontend,
-            &state.match_state,
+        let rules = crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.chrome.shell_route(),
+                state.frontend.chrome.screen(),
+            ),
+            &state.shell_rules,
+            state.match_state.sim_runtime.rules(),
+        );
+        if setup::view(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+            rules,
             &state.process_assets,
+            &state.strings,
         )
         .context("setup view")?
         .first_row
@@ -32,11 +40,18 @@ fn setup_control_at_row(
         setup_button(state, PREVIOUS_ROWS)?;
     }
     for _ in 0..pages {
-        let view = setup::view(
-            &state.renderer,
-            &state.frontend,
-            &state.match_state,
+        let rules = crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.chrome.shell_route(),
+                state.frontend.chrome.screen(),
+            ),
+            &state.shell_rules,
+            state.match_state.sim_runtime.rules(),
+        );
+        let view = setup::view(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+            rules,
             &state.process_assets,
+            &state.strings,
         )
         .context("setup view")?;
         if let Some(combo) = view.combos.iter().find(|combo| {
@@ -569,11 +584,18 @@ impl LiveLanCapture {
         let control = setup_control_at_row(state, SetupColumn::Country, usize::from(row))?
             .context("visible local country row")?;
         if self.isolation_start().is_some() {
-            let view = setup::view(
-                &state.renderer,
-                &state.frontend,
-                &state.match_state,
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.chrome.shell_route(),
+                    state.frontend.chrome.screen(),
+                ),
+                &state.shell_rules,
+                state.match_state.sim_runtime.rules(),
+            );
+            let view = setup::view(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+                rules,
                 &state.process_assets,
+                &state.strings,
             )
             .context("isolation setup choices")?;
             let choices = &view.combo(control).context("local Country combo")?.choices;
@@ -581,10 +603,10 @@ impl LiveLanCapture {
                 "countries":choices.iter().filter(|choice| choice.value >= 0)
                     .map(|choice| json!({"value":choice.value,"text":choice.text}))
                     .collect::<Vec<_>>(),
-                "colors":crate::app::state::lobby_colors(&state.frontend, &state.match_state),
+                "colors":crate::app::shell_rules::lobby_colors(crate::app::shell_rules::active_rules(crate::app::shell_rules::RulesSource::of(state.frontend.chrome.shell_route(), state.frontend.chrome.screen()), &state.shell_rules, state.match_state.sim_runtime.rules())),
             }));
         }
-        setup::apply_action(
+        crate::app::online_driver::setup::apply_action(
             state,
             SetupAction::Select {
                 control,
@@ -594,7 +616,7 @@ impl LiveLanCapture {
         if let Some(color) = self.isolation_start() {
             let control = setup_control_at_row(state, SetupColumn::Color, usize::from(row))?
                 .context("visible local Color combo")?;
-            setup::apply_action(
+            crate::app::online_driver::setup::apply_action(
                 state,
                 SetupAction::Select {
                     control,
@@ -684,11 +706,18 @@ impl LiveLanCapture {
         }
         let control = setup_control_at_row(state, SetupColumn::Country, usize::from(row))?
             .context("visible local Side list")?;
-        let view = setup::view(
-            &state.renderer,
-            &state.frontend,
-            &state.match_state,
+        let rules = crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.chrome.shell_route(),
+                state.frontend.chrome.screen(),
+            ),
+            &state.shell_rules,
+            state.match_state.sim_runtime.rules(),
+        );
+        let view = setup::view(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+            rules,
             &state.process_assets,
+            &state.strings,
         )
         .context("Side list view")?;
         let value = view
@@ -716,7 +745,7 @@ impl LiveLanCapture {
                 && let Some(page_row) = join
             {
                 let control = crate::ui::multiplayer_setup::team_join(page_row);
-                setup::apply_action(state, SetupAction::Join { control });
+                crate::app::online_driver::setup::apply_action(state, SetupAction::Join { control });
                 self.sides += 1;
                 self.event(
                     frame,
@@ -725,7 +754,7 @@ impl LiveLanCapture {
             }
             return Ok(());
         };
-        setup::apply_action(state, SetupAction::Select { control, value });
+        crate::app::online_driver::setup::apply_action(state, SetupAction::Select { control, value });
         self.sides += 1;
         self.event(
             frame,
@@ -781,11 +810,18 @@ impl LiveLanCapture {
             .context("local start-choice row")?;
         let control = setup_control_at_row(state, SetupColumn::Start, usize::from(row))?
             .context("visible local Start combo")?;
-        let view = setup::view(
-            &state.renderer,
-            &state.frontend,
-            &state.match_state,
+        let rules = crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.chrome.shell_route(),
+                state.frontend.chrome.screen(),
+            ),
+            &state.shell_rules,
+            state.match_state.sim_runtime.rules(),
+        );
+        let view = setup::view(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+            rules,
             &state.process_assets,
+            &state.strings,
         )
         .context("start-choice view")?;
         let combo = view.combo(control).context("local Start combo")?;
@@ -797,7 +833,7 @@ impl LiveLanCapture {
                     .any(|choice| choice.value == i32::from(start)),
             "configured start is not available through the normal local combo"
         );
-        setup::apply_action(
+        crate::app::online_driver::setup::apply_action(
             state,
             SetupAction::Select {
                 control,
@@ -862,7 +898,7 @@ impl LiveLanCapture {
             latency.observe_setup(&state.match_state);
         }
         ensure!(
-            state.frontend.main_menu_shell_error.is_none(),
+            state.frontend.main_menu.shell_error().is_none(),
             "live LAN capture reached shell fallback"
         );
         // Only the explicitly armed external desync run accepts checksum CE.
@@ -922,7 +958,7 @@ impl LiveLanCapture {
                 "live LAN {:?} render {frame}: phase={:?}, screen={:?}, setup={}",
                 self.target,
                 self.phase,
-                state.frontend.screen,
+                state.frontend.chrome.screen(),
                 state
                     .match_state
                     .session
@@ -948,8 +984,8 @@ impl LiveLanCapture {
                 "live LAN admission stalled: phase={:?}, pending={:?}, modal={:?}, lobby={:?}",
                 self.phase,
                 lobby.and_then(|lobby| lobby.pending_game()),
-                lobby.and_then(|lobby| lobby.modal),
-                lobby.map(|lobby| &lobby.lobby)
+                lobby.and_then(|lobby| lobby.modal()),
+                lobby.map(|lobby| lobby.lobby())
             );
         }
         match self.phase {
@@ -959,9 +995,18 @@ impl LiveLanCapture {
                         MainMenuCaptureSnapshot::from_state(
                             &state.platform,
                             &state.renderer,
+                            &state.shell_art,
                             &state.frontend,
                             &state.match_state,
-                            &state.persistence,
+                            crate::app::shell_rules::active_rules(
+                                crate::app::shell_rules::RulesSource::of(
+                                    state.frontend.chrome.shell_route(),
+                                    state.frontend.chrome.screen(),
+                                ),
+                                &state.shell_rules,
+                                state.match_state.sim_runtime.rules(),
+                            ),
+                            &state.settings,
                         ),
                         self.latency.is_some(),
                     )? =>
@@ -975,9 +1020,10 @@ impl LiveLanCapture {
                     "LAN transport was already installed"
                 );
                 let config = self.config.as_ref().expect("LAN transport configuration");
+                let build_version = state.platform.network_build_version().to_owned();
                 let mut service = match config.transport {
                     LiveLanTransport::ProductionBroadcast => {
-                        crate::app::lan_service::LanService::open()?
+                        crate::app::lan_service::LanService::open(build_version)?
                     }
                     LiveLanTransport::Explicit { bind, peer } => {
                         let alternate = std::net::SocketAddrV4::new(*bind.ip(), bind.port() + 2);
@@ -987,6 +1033,7 @@ impl LiveLanCapture {
                                 alternate,
                             },
                             &[peer],
+                            build_version,
                         )?
                     }
                 };
@@ -1008,19 +1055,19 @@ impl LiveLanCapture {
                 let name = if self.host() { HOST_NAME } else { GUEST_NAME };
                 lobby_click(
                     state,
-                    lobby::layout(&state.renderer.gpu)
+                    lobby::layout(&state.renderer.gpu, state.shell_layout.wide())
                         .rect(crate::ui::lan_shell::NAME)
                         .unwrap_or_default(),
                 );
-                lobby::key_press(state, Some(KeyCode::Home), None);
+                crate::app::online_driver::lan::key_press(state, Some(KeyCode::Home), None);
                 for _ in 0..32 {
-                    lobby::key_press(state, Some(KeyCode::Delete), None);
+                    crate::app::online_driver::lan::key_press(state, Some(KeyCode::Delete), None);
                 }
-                lobby::key_press(state, None, Some(name));
+                crate::app::online_driver::lan::key_press(state, None, Some(name));
                 if state.frontend.multiplayer_shell_runtime.lan_observer() {
                     lobby_click(
                         state,
-                        lobby::layout(&state.renderer.gpu)
+                        lobby::layout(&state.renderer.gpu, state.shell_layout.wide())
                             .rect(crate::ui::lan_shell::OBSERVER_TOGGLE)
                             .unwrap_or_default(),
                     );
@@ -1041,19 +1088,16 @@ impl LiveLanCapture {
                     .lan
                     .as_ref()
                     .context("BB")?
-                    .lobby
+                    .lobby()
                     .games
                     .iter()
                     .position(|game| game.name == HOST_NAME && game.open);
                 if let Some(index) = found {
                     // Index0 is BB's synthetic no-game row. Drive its normal
                     // selection handler, which emits the real query packet.
-                    let layout = lobby::layout(&state.renderer.gpu);
-                    let lobby_state = &state.frontend.lan.as_ref().context("BB")?.lobby;
-                    let top = lobby::list_top(
-                        &state.frontend.shell_controller,
-                        crate::ui::lan_shell::GAMES,
-                    );
+                    let layout = lobby::layout(&state.renderer.gpu, state.shell_layout.wide());
+                    let lobby_state = state.frontend.lan.as_ref().context("BB")?.lobby();
+                    let top = lobby::list_top(&state.dialogs, crate::ui::lan_shell::GAMES);
                     let geometry = vera20k_gui::shell::list::ShellListGeometry::new(
                         layout.rect(crate::ui::lan_shell::GAMES).unwrap_or_default(),
                         lobby_state.game_count(),
@@ -1083,7 +1127,7 @@ impl LiveLanCapture {
                     self.rounds = Some(rounds);
                     result?
                 } else if rendered == PresentedShell::NetworkSetup
-                    && setup_settled(&state.frontend, true)
+                    && setup_settled(&state.frontend, &state.shell_layout, true)
                 {
                     self.prepare_host_setup(
                         state,
@@ -1106,7 +1150,7 @@ impl LiveLanCapture {
             }
             Phase::HostReady
                 if rendered == PresentedShell::NetworkSetup
-                    && setup_settled(&state.frontend, true) =>
+                    && setup_settled(&state.frontend, &state.shell_layout, true) =>
             {
                 if self.select_start(state, self.isolation_start())? {
                     return Ok(());
@@ -1135,7 +1179,7 @@ impl LiveLanCapture {
             }
             Phase::GuestSetup
                 if rendered == PresentedShell::NetworkSetup
-                    && setup_settled(&state.frontend, false) =>
+                    && setup_settled(&state.frontend, &state.shell_layout, false) =>
             {
                 // The guest's game accepts the received options and map by
                 // itself, and again after each host change, so the run stays
@@ -1144,7 +1188,7 @@ impl LiveLanCapture {
                 self.select_start(state, self.isolation_start())?;
                 self.switch_sides(state, frame)?;
             }
-            Phase::Loading | Phase::GuestSetup if state.frontend.screen == GameScreen::InGame => {
+            Phase::Loading | Phase::GuestSetup if *state.frontend.chrome.screen() == GameScreen::InGame => {
                 ensure!(
                     state.match_state.live_network.is_some(),
                     "loaded LAN match has no real command transport"
@@ -1251,8 +1295,8 @@ impl LiveLanCapture {
             state.match_state.session.set_network_start_seed(seed)?;
         }
         let mode = state
-            .frontend
-            .skirmish_modes
+            .maps
+            .modes()
             .iter()
             .find(|mode| {
                 mode_id.map_or(
@@ -1263,8 +1307,8 @@ impl LiveLanCapture {
             .context("requested retail network mode")?;
         let mode_id = mode.id;
         let map_index = state
-            .frontend
-            .scenario_catalog
+            .maps
+            .catalog()
             .records()
             .iter()
             .position(|map| {
@@ -1275,15 +1319,11 @@ impl LiveLanCapture {
                     && crate::map::skirmish_scenarios::is_valid_map(map, mode, false)
             })
             .context("retail network map with enough starts")?;
-        setup::commit_map_selection(
-            state.platform.game_config.as_ref(),
-            &mut state.frontend,
-            &mut state.match_state,
-            &state.process_assets,
+        { let session_mode = state.match_state.session_mode(); setup::commit_map_selection(state.config.game_config(), &mut state.shell_art, state.frontend.wol.as_ref(), &state.frontend.skirmish_shell_state, &mut state.frontend.skirmish_aux, &mut state.frontend.multiplayer_shell_runtime, &mut state.frontend.network_setup_protocol, &state.shell_layout, &state.maps, &mut state.match_state.session, session_mode, &state.process_assets,
             mode_id,
             map_index,
             None,
-        )?;
+        ) }?;
         self.select_country(state)?;
         self.open_human_rows(state, ai)
     }
@@ -1322,11 +1362,17 @@ impl LiveLanCapture {
             let Some(control) = setup_control_at_row(state, SetupColumn::Player, row)? else {
                 continue;
             };
-            if setup::view(
-                &state.renderer,
-                &state.frontend,
-                &state.match_state,
+            if setup::view(&state.renderer, &state.frontend.setup_view_ctx(&state.match_state.session, state.match_state.session_mode()), &state.dialogs, &state.shell_layout, &state.maps,
+                crate::app::shell_rules::active_rules(
+                    crate::app::shell_rules::RulesSource::of(
+                        state.frontend.chrome.shell_route(),
+                        state.frontend.chrome.screen(),
+                    ),
+                    &state.shell_rules,
+                    state.match_state.sim_runtime.rules(),
+                ),
                 &state.process_assets,
+                &state.strings,
             )
             .and_then(|view| view.combo(control).cloned())
             .is_some_and(|combo| {
@@ -1334,7 +1380,7 @@ impl LiveLanCapture {
                     && combo.enabled
                     && combo.choices.iter().any(|choice| choice.value == 2)
             }) {
-                setup::apply_action(state, SetupAction::Select { control, value: 2 });
+                crate::app::online_driver::setup::apply_action(state, SetupAction::Select { control, value: 2 });
             }
         }
         // Keep ordinary host input on its local page after visiting the roster.
@@ -1370,7 +1416,7 @@ impl LiveLanCapture {
             return Ok(());
         }
         ensure!(
-            state.frontend.screen == GameScreen::InGame,
+            *state.frontend.chrome.screen() == GameScreen::InGame,
             "live LAN match left gameplay before completion"
         );
         // Observe the frame this render admitted before another pass can
@@ -1379,7 +1425,7 @@ impl LiveLanCapture {
             if !state.match_state.sim_runtime.pass_may_run(true) {
                 return Ok(());
             }
-            crate::app::match_runtime::sim_tick::finish_threaded_frame(state);
+            crate::app::match_runtime::sim_tick_driver::finish_threaded_frame(state);
         }
         if self.battle.is_none() && self.mass.is_none() && self.latency.is_none() {
             let simulation = &state
@@ -1462,10 +1508,13 @@ impl LiveLanCapture {
             );
         }
         if committed >= required_frames && self.simulation_hashes.is_empty() {
-            self.simulation_hashes = recorded_simulation_hashes(
-                &state.match_state.match_diagnostics,
-                Some(u64::from(required_frames)),
-            )?;
+            let replay = state
+                .match_state
+                .match_diagnostics
+                .replay_log()
+                .context("running match diagnostic replay")?;
+            self.simulation_hashes =
+                recorded_simulation_hashes(replay, Some(u64::from(required_frames)))?;
         }
         let live = state
             .match_state
@@ -1638,7 +1687,15 @@ impl LiveLanCapture {
                 &mut state.match_state.input,
             );
             if let Some(failure) = self.failure.as_mut() {
-                failure.arm(&state.frontend, &state.match_state, &state.process_assets)?;
+                let rules = crate::app::shell_rules::active_rules(
+                    crate::app::shell_rules::RulesSource::of(
+                        state.frontend.chrome.shell_route(),
+                        state.frontend.chrome.screen(),
+                    ),
+                    &state.shell_rules,
+                    state.match_state.sim_runtime.rules(),
+                );
+                failure.arm(&state.match_state, rules, &state.strings)?;
                 self.event(
                     frame,
                     if self.target.desync_failure() {
@@ -1809,6 +1866,7 @@ impl LiveLanCapture {
         &self,
         frontend: &FrontendState,
         match_state: &MatchState,
+        rules: Option<&crate::rules::ruleset::RuleSet>,
     ) -> Result<Value> {
         if let Some(run) = &self.cooperative {
             if let Some(online) = &self.rounds {
@@ -1816,29 +1874,33 @@ impl LiveLanCapture {
                     "service_boundary":"two independent App processes; normal WOL UI, deployed HTTPS lobby, authenticated UDP relay; ordinary frame boundary",
                     "scope":"online Cooperative: C0 campaign in the room's options, the first stage won on both, BC6 Continue, the kept room on the next stage and its loading over the relay; bounded runtime validation, not native parity",
                     "process_id":std::process::id(),"startup":self.startup,
-                    "online":online.cooperative_receipt(),"cooperative":run.receipt(&frontend.screen, &match_state.sim_runtime)?}));
+                    "online":online.cooperative_receipt(),"cooperative":run.receipt(frontend.chrome.screen(), &match_state.sim_runtime)?}));
             }
             return Ok(json!({"target":format!("{:?}",self.target),
                 "service_boundary":"two independent App processes; real UDP/global/private queues; ordinary frame boundary",
                 "scope":"LAN Cooperative: C0 campaign, B6 Observe by both, BC6 records and the retried mission's loading over real UDP; bounded runtime validation, not native parity",
                 "process_id":std::process::id(),"startup":self.startup,"route":self.route,
-                "cooperative":run.receipt(&frontend.screen, &match_state.sim_runtime)?}));
+                "cooperative":run.receipt(frontend.chrome.screen(), &match_state.sim_runtime)?}));
         }
         if let Some(online) = &self.rounds {
             return online.receipt(&match_state.live_network);
         }
-        self.round_receipt(frontend, match_state)
+        self.round_receipt(match_state, rules)
     }
 
-    fn round_receipt(&self, frontend: &FrontendState, match_state: &MatchState) -> Result<Value> {
+    fn round_receipt(
+        &self,
+        match_state: &MatchState,
+        rules: Option<&crate::rules::ruleset::RuleSet>,
+    ) -> Result<Value> {
         ensure!(self.ready(), "live LAN capture has not finished");
-        self.observed_receipt(frontend, match_state)
+        self.observed_receipt(match_state, rules)
     }
 
     fn observed_receipt(
         &self,
-        frontend: &FrontendState,
         match_state: &MatchState,
+        rules: Option<&crate::rules::ruleset::RuleSet>,
     ) -> Result<Value> {
         ensure!(
             !self.simulation_hashes.is_empty(),
@@ -1864,7 +1926,7 @@ impl LiveLanCapture {
             "participant_count":self.startup.as_ref().and_then(|startup|startup["sources"].as_array()).map_or(self.expected_players,Vec::len),
             "configured_participant_count":self.expected_players,"active_participant_count":live.map(|live|live.peers().len()+1),"cpu_count":usize::from(self.ai.is_some()),
             "active_mobile_count":sim.entities().values_sorted().filter(|entity|entity.is_alive() && !entity.in_limbo() && matches!(entity.category(),crate::map::entities::EntityCategory::Infantry | crate::map::entities::EntityCategory::Unit)).count(),
-            "required_frames":self.required_frames(),"battle":self.battle.as_ref().map(|battle| battle.receipt(frontend, match_state)).transpose()?,
+            "required_frames":self.required_frames(),"battle":self.battle.as_ref().map(|battle| battle.receipt(match_state, rules)).transpose()?,
             "failure":self.failure.as_ref().map(|failure| failure.receipt()),"mass_input":self.mass.as_ref().map(mass::MassInput::receipt),
             "ai_activity":self.ai.as_ref().map(AiActivity::receipt).transpose()?,
             "solo_ai_input_bound_native_frames":self.ai.as_ref().map(|_| SOLO_AI_INPUT_BOUND_FRAMES),
@@ -1894,7 +1956,10 @@ fn click_main_menu(
     state: &mut AppState,
     control: crate::ui::main_menu_shell::MainMenuControlId,
 ) -> Result<()> {
-    let layout = crate::app::frontend::shell_layout::main_menu_layout(&state.renderer.gpu);
+    let layout = crate::app::frontend::shell_layout::main_menu_layout(
+        &state.renderer.gpu,
+        state.settings.wide_main_menu(),
+    );
     let rect = layout
         .buttons
         .iter()
@@ -1903,7 +1968,7 @@ fn click_main_menu(
         .rect;
     set_window_pointer_to_rect_center(
         &state.renderer,
-        &state.frontend.screen,
+        state.frontend.chrome.screen(),
         &mut state.match_state.input,
         rect,
     );
@@ -1917,13 +1982,9 @@ fn click_main_menu(
 /// Read committed observations from the one diagnostic replay owner. This
 /// capture neither computes another hash nor admits command journals as state.
 fn recorded_simulation_hashes(
-    match_diagnostics: &MatchDiagnosticsState,
+    replay: &ReplayLog,
     through_tick: Option<u64>,
 ) -> Result<Vec<(u64, u64)>> {
-    let replay = match_diagnostics
-        .replay_log
-        .as_ref()
-        .context("running match diagnostic replay")?;
     let hashes: Vec<_> = replay
         .ticks
         .iter()
@@ -1934,7 +1995,10 @@ fn recorded_simulation_hashes(
     Ok(hashes)
 }
 
-fn terminal_simulation_receipt(match_state: &MatchState) -> Result<Value> {
+fn terminal_simulation_receipt(
+    match_state: &MatchState,
+    replay_path: Option<&Path>,
+) -> Result<Value> {
     let sim = &match_state
         .sim_runtime
         .runtime()
@@ -1944,7 +2008,14 @@ fn terminal_simulation_receipt(match_state: &MatchState) -> Result<Value> {
         sim.terminal_score_snapshot().is_some(),
         "multiplayer result has no terminal score snapshot"
     );
-    let hashes = recorded_simulation_hashes(&match_state.match_diagnostics, None)?;
+    let saved_replay;
+    let replay = if let Some(replay) = match_state.match_diagnostics.replay_log() {
+        replay
+    } else {
+        saved_replay = ReplayLog::load(replay_path.context("saved match diagnostic replay")?)?;
+        &saved_replay
+    };
+    let hashes = recorded_simulation_hashes(replay, None)?;
     let (tick, hash) = hashes.last().copied().context("terminal replay hash")?;
     ensure!(
         tick == sim.session().tick(),

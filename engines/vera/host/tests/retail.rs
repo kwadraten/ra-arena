@@ -16,7 +16,7 @@ use ra_arena_vera::{
 use vera20k_core::sim::{
     combat::TargetKind,
     command::{Command, CommandEnvelope},
-    replay::{LiveReplayEvent, ReplayLog, ReplayPlayback, ReplayRunner},
+    replay::{LiveReplayEvent, ReplayLog, ReplayPlayback},
     world::{ArenaAction, FrameEffects, TickLane},
 };
 
@@ -684,7 +684,7 @@ mod extended {
             )],
         );
         wait(rt, &cfg, 120, "Ivan planted timed bomb", |s| {
-            s.entities().get(tank).unwrap().bomb.is_some()
+            s.has_bomb(tank)
         });
         let detonate = Order::actor(Kind::Detonate, 0, tank, 0);
         assert!(
@@ -704,7 +704,7 @@ mod extended {
             rt.simulation
                 .entities()
                 .get(tank)
-                .is_none_or(|e| e.bomb.is_none() && e.health.current() < hp)
+                .is_none_or(|e| !rt.simulation.has_bomb(tank) && e.health.current() < hp)
         );
         println!("Ivan manual detonation damaged carrier; archive flag was required");
     }
@@ -712,13 +712,19 @@ mod extended {
     #[test]
     #[ignore = "requires retail YR assets (RA2_DIR)"]
     fn stock_rules_do_not_activate_ares_orders() {
+        check_stock_rules(false);
+        check_stock_rules(true);
+    }
+
+    fn check_stock_rules(phobos_cost: bool) {
         use vera20k_core::sim::production::credits_for_owner;
         let mut cfg = fixture();
         cfg.superweapons = true;
-        let mut game = fixture_map(
-            &mut cfg,
-            "[General]\r\nTogglePowerAllowed=yes\r\n[GAWEAP]\r\nTogglePower=yes\r\n[AMRADR]\r\nPower=0\r\nSuperWeapon=SpyPlaneSpecial\r\n[SpyPlaneSpecial]\r\nRechargeTime=0.01\r\nMoney.Amount=-500\r\n",
-        );
+        let mut extra = String::from("[General]\r\nTogglePowerAllowed=yes\r\n[GAWEAP]\r\nTogglePower=yes\r\n[AMRADR]\r\nPower=0\r\nSuperWeapon=SpyPlaneSpecial\r\n[SpyPlaneSpecial]\r\nRechargeTime=0.01\r\n");
+        if phobos_cost {
+            extra.push_str("Money.Amount=-500\r\n");
+        }
+        let mut game = fixture_map(&mut cfg, &extra);
         let owner = game.owners[0];
         let (x, y) = game.starts[0];
         let rt = &mut game.scene.runtime;
@@ -729,7 +735,7 @@ mod extended {
         );
         assert_eq!(
             rules.super_weapon("SpyPlaneSpecial").unwrap().money_amount,
-            0
+            if phobos_cost { -500 } else { 0 }
         );
         let sim = &mut rt.simulation;
         let factory = sim
@@ -775,6 +781,17 @@ mod extended {
         );
         let credits = |s: &Simulation| credits_for_owner(s, s.resolve(owner));
         let before = credits(&rt.simulation);
+        if phobos_cost {
+            // v0.4.9 recognizes Money.Amount without Ares. Arena has no
+            // Phobos payment contract, even with the Ares extension enabled.
+            assert!(checks.rules.phobos());
+            for ext in [off, on] {
+                assert!(!observe_with(&checks, 0, ext).offers(&paid));
+                assert!(checks.validate_with(&paid, ext).is_none());
+            }
+            assert_eq!(credits(&rt.simulation), before);
+            return;
+        }
         issue(rt, &cfg, owner, paid, on);
         assert_eq!(credits(&rt.simulation), before);
         assert!(
@@ -783,7 +800,7 @@ mod extended {
                 .values()
                 .any(|e| e.owner() == owner && rt.simulation.resolve(e.type_ref()) == "SPYP")
         );
-        println!("stock launch: power remains unavailable and Ares Money.Amount is ignored");
+        println!("stock launch: power remains unavailable and the free launch is charged nothing");
     }
 
     #[test]
@@ -840,7 +857,7 @@ mod extended {
             &cfg,
             500,
             "no-target weather storm",
-            lightning_storm::raging,
+            |s| lightning_storm::raging(s.lightning_storm()),
         );
     }
 
@@ -871,7 +888,7 @@ mod extended {
         let ext = Extensions::default();
         let primary = [b, a]
             .into_iter()
-            .find(|&id| vera20k_core::sim::production::can_select_factory_primary(sim, rules, id))
+            .find(|&id| vera20k_core::sim::production::can_select_factory_primary(sim.entities(), sim.interner(), sim.production(), rules, id))
             .unwrap();
         let alternative = if primary == a { b } else { a };
         let origin = |s: &Simulation, id| {
@@ -1133,7 +1150,7 @@ mod extended {
             match code {
                 "IronCurtainSpecial" => wait(rt, &cfg, 3, code, |s| protected(s, tank)),
                 "ForceShieldSpecial" => wait(rt, &cfg, 3, code, |s| protected(s, shield)),
-                "LightningStormSpecial" => wait(rt, &cfg, 500, code, lightning_storm::raging),
+                "LightningStormSpecial" => wait(rt, &cfg, 500, code, |s| lightning_storm::raging(s.lightning_storm())),
                 "GeneticConverterSpecial" => wait(rt, &cfg, 350, code, |s| {
                     s.entities()
                         .values()
@@ -1481,7 +1498,7 @@ mod extended {
         let cargo = |s: &Simulation| {
             s.entities()
                 .get(miner)
-                .and_then(|e| e.miner.as_ref())
+                .and_then(|e| s.miner_of(e))
                 .map_or(0, |m| m.cargo().len())
         };
         // An idle miner wanders off on its own, so the lattice arithmetic
@@ -1799,14 +1816,14 @@ fn extended_factory_commands_change_archives_and_primary() {
         [a, b]
             .into_iter()
             .find(|&id| {
-                production::can_select_factory_primary(&rt.simulation, &rt.resources.rules, id)
+                production::can_select_factory_primary(rt.simulation.entities(), rt.simulation.interner(), rt.simulation.production(), &rt.resources.rules, id)
             })
             .unwrap()
     };
     let f = find_nonprimary(rt);
     issue(rt, Order::actor(Kind::PrimaryFactory, f, 0, 0));
     assert!(!production::can_select_factory_primary(
-        &rt.simulation,
+        rt.simulation.entities(), rt.simulation.interner(), rt.simulation.production(),
         &rt.resources.rules,
         f
     ));
@@ -1814,7 +1831,7 @@ fn extended_factory_commands_change_archives_and_primary() {
     assert_ne!(other, f);
     issue(rt, Order::actor(Kind::PrimaryFactory, other, 0, 0));
     assert!(production::can_select_factory_primary(
-        &rt.simulation,
+        rt.simulation.entities(), rt.simulation.interner(), rt.simulation.production(),
         &rt.resources.rules,
         f
     ));
@@ -2654,7 +2671,7 @@ fn contact_detection_uses_sensor_disguise_and_gap_state() {
             visible_contact(sim, rules, viewer, id).is_none(),
             "{} ({id}) exposed through cloak/disguise: cloak={:?}, disguise={:?}, sensed={}, detected={}",
             sim.resolve(e.type_ref()),
-            e.cloak.as_ref().map(|c| c.is_fully_cloaked()),
+            e.cloak().map(|c| c.is_fully_cloaked()),
             e.seldom.disguise.as_ref().map(|d| d.is_disguised()),
             sim.fog().senses_object_for_house(viewer, e),
             sim.fog()
@@ -2665,8 +2682,7 @@ fn contact_detection_uses_sensor_disguise_and_gap_state() {
         sim.entities()
             .get(cloak)
             .unwrap()
-            .cloak
-            .as_ref()
+            .cloak()
             .unwrap()
             .is_fully_cloaked()
     );
@@ -2768,7 +2784,7 @@ fn building_contact_requires_anchor_not_just_a_visible_foundation_edge() {
         .unwrap();
     let target = sim.entities().get(building).unwrap();
     let anchor = (target.position.rx(), target.position.ry());
-    let ty = sim.entity_object_type(target, rules).unwrap();
+    let ty = vera20k_core::sim::world::entity_object_type(sim.interner(), target, rules).unwrap();
     let any_visible_edge = ty
         .foundation
         .cell_offsets()
@@ -3030,13 +3046,14 @@ fn completed_victory_records_the_final_uncommitted_tail() {
     );
     assert!(result.native_ai_proof.is_some());
     assert_eq!(result.orders_sent, [1, 0]);
-    assert_eq!(result.frames, 692);
+    // VERA20K v0.4.9. The v0.4.3 fixture ended at frame 692.
+    assert_eq!(result.frames, 666);
     let replay = ReplayLog::load(&file.0).unwrap();
     assert_eq!(replay.ticks.len() as u64, result.frames + 1);
     assert_eq!(replay.ticks[replay.ticks.len() - 2].tick, result.frames);
     assert_eq!(replay.ticks.last().unwrap().tick, result.frames);
     assert!(replay.ticks.last().unwrap().arena_score_tail);
-    let verified = ReplayRunner::verify(&retail, &replay, map.0.to_str()).unwrap();
+    let verified = vera20k_core::headless_scenario::verify_replay(&retail, &replay, map.0.to_str()).unwrap();
     assert_eq!(verified.checked_hashes, replay.ticks.len());
     assert_eq!(verified.final_tick, result.frames);
     assert!(

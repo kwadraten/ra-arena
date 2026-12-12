@@ -43,6 +43,7 @@ impl TacticalCaptureSession {
     pub(in crate::app::diagnostics::tactical_capture::session) fn prepare_map_observation(
         &mut self,
         platform: &mut PlatformState,
+        config: &crate::app::config::Config,
         renderer: &mut RendererState,
         diag: &mut DiagnosticsState,
         match_state: &mut MatchState,
@@ -54,28 +55,27 @@ impl TacticalCaptureSession {
             .context("map profile missing")?
             .value;
         ensure!(
-            renderer.gpu.config.width == profile.width
-                && renderer.gpu.config.height == profile.height,
+            renderer.gpu.config().width == profile.width
+                && renderer.gpu.config().height == profile.height,
             "map observation surface extent differs from request"
         );
         ensure!(
             matches!(
-                renderer.gpu.config.format,
+                renderer.gpu.config().format,
                 wgpu::TextureFormat::Bgra8Unorm | wgpu::TextureFormat::Bgra8UnormSrgb
             ) && renderer
                 .gpu
-                .config
+                .config()
                 .usage
                 .contains(wgpu::TextureUsages::COPY_SRC),
             "map observation requires BGRA8 COPY_SRC surface"
         );
         ensure!(
-            match_state.configured_input_delay_ticks == u64::from(profile.input_delay_ticks),
+            match_state.control.configured_input_delay_ticks() == u64::from(profile.input_delay_ticks),
             "configured input delay differs from observation profile"
         );
-        platform
-            .game_config
-            .as_ref()
+        config
+            .game_config()
             .context("map observation requires config.toml")?;
         ensure!(
             renderer.upscale_pass.is_none(),
@@ -91,8 +91,7 @@ impl TacticalCaptureSession {
         });
         self.map_state_mut()?.inputs = Some(inputs);
         diag.use_map_presentation_clock()?;
-        match_state.input.cursor_x = 0.0;
-        match_state.input.cursor_y = 0.0;
+        match_state.input.set_cursor_position(0.0, 0.0);
         let now_ms = crate::app::match_runtime::frame_pacer::wall_clock_ms();
         platform.frame_pacer.reanchor(now_ms);
         Ok(())
@@ -144,7 +143,15 @@ impl TacticalCaptureSession {
                 state.match_state.local_player_owner() == Some(launch_slots[0].owner_name.as_str()),
                 "loaded local owner differs from requested launch"
             );
-            validate_loaded_resources(&state.frontend, &state.match_state, &state.process_assets)?;
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.chrome.shell_route(),
+                    state.frontend.chrome.screen(),
+                ),
+                &state.shell_rules,
+                state.match_state.sim_runtime.rules(),
+            );
+            validate_loaded_resources(&state.match_state, rules, &state.process_assets)?;
             let sim = &state
                 .match_state
                 .sim_runtime
@@ -198,8 +205,15 @@ impl TacticalCaptureSession {
             // Simulation::intern_rule_type_ids owns these handles. Observation
             // reads the rules-owned names and installed handles without adding
             // an interner entry or translating a production command.
-            let rules = crate::app::state::active_rules(&state.frontend, &state.match_state)
-                .context("loaded rules absent")?;
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.chrome.shell_route(),
+                    state.frontend.chrome.screen(),
+                ),
+                &state.shell_rules,
+                state.match_state.sim_runtime.rules(),
+            )
+            .context("loaded rules absent")?;
             let mut rule_types = Vec::new();
             for (category, names) in production_type_names(rules) {
                 for name in names {
@@ -248,7 +262,7 @@ impl TacticalCaptureSession {
                         first_key: state
                             .match_state
                             .input
-                            .hotkey_bindings
+                            .hotkey_bindings()
                             .first_key(metadata.command),
                     })
                     .collect()
@@ -257,8 +271,7 @@ impl TacticalCaptureSession {
             };
             let source = state
                 .match_state
-                .loaded_map_source
-                .as_ref()
+                .map_meta.source()
                 .context("loaded source absent")?;
             ensure!(
                 source.is_authored()
@@ -275,8 +288,7 @@ impl TacticalCaptureSession {
             // center. Apply an explicit diagnostic position once, before the
             // initial observation/commands; absent profiles keep that center.
             if let Some([x, y]) = cursor_position {
-                state.match_state.input.cursor_x = x as f32;
-                state.match_state.input.cursor_y = y as f32;
+                state.match_state.input.set_cursor_position(x as f32, y as f32);
             }
             self.map_state_mut()?.initial =
                 Some(self.map_fingerprint(&state.match_state.sim_runtime)?);
@@ -304,21 +316,27 @@ impl TacticalCaptureSession {
                 presentation.apply_wheel_zoom(state)?;
             }
             if let Some([rx, ry]) = camera_cell {
+                let (input, world) = state.match_state.camera_mut();
                 crate::app::input::camera::center_camera_on_cell(
                     &state.platform,
                     &state.renderer,
-                    &state.frontend.screen,
-                    &mut state.match_state,
-                    &state.persistence,
+                    state.frontend.chrome.screen(),
+                    input,
+                    world,
+                    &state.settings,
                     rx,
                     ry,
                 );
             }
-            self.record_map_frame(
-                &state.frontend,
-                &state.match_state,
-                state.audio.sfx_player.as_ref(),
-            )?;
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.chrome.shell_route(),
+                    state.frontend.chrome.screen(),
+                ),
+                &state.shell_rules,
+                state.match_state.sim_runtime.rules(),
+            );
+            self.record_map_frame(&state.match_state, rules, state.audio.sfx_player.as_ref())?;
             self.post_l0_started_at = Some(Instant::now());
             self.failure_stage = "exact-steps".to_owned();
         }
@@ -344,7 +362,11 @@ impl TacticalCaptureSession {
                 &state.match_state.sim_runtime,
                 state.audio.sfx_player.as_mut(),
             )?;
-            self.issue_map_commands(&state.frontend, &mut state.match_state)?;
+            let rules_source = crate::app::shell_rules::RulesSource::of(
+                state.frontend.chrome.shell_route(),
+                state.frontend.chrome.screen(),
+            );
+            self.issue_map_commands(&mut state.match_state, rules_source, &state.shell_rules)?;
             self.issue_map_gestures(state)?;
             self.set_map_audio_context(
                 &state.match_state.sim_runtime,
@@ -355,11 +377,15 @@ impl TacticalCaptureSession {
                 &state.match_state.sim_runtime,
                 state.audio.sfx_player.as_mut(),
             )?;
-            self.record_map_frame(
-                &state.frontend,
-                &state.match_state,
-                state.audio.sfx_player.as_ref(),
-            )?;
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.chrome.shell_route(),
+                    state.frontend.chrome.screen(),
+                ),
+                &state.shell_rules,
+                state.match_state.sim_runtime.rules(),
+            );
+            self.record_map_frame(&state.match_state, rules, state.audio.sfx_player.as_ref())?;
         }
         if self.exact_step_receipts.len() == requested {
             let tail_limit = self
@@ -408,8 +434,9 @@ impl TacticalCaptureSession {
 
     fn issue_map_commands(
         &mut self,
-        frontend: &FrontendState,
         match_state: &mut MatchState,
+        rules_source: crate::app::shell_rules::RulesSource,
+        shell_rules: &crate::app::shell_rules::ShellRules,
     ) -> Result<()> {
         let completed_steps = self.exact_step_receipts.len() as u64;
         loop {
@@ -443,8 +470,12 @@ impl TacticalCaptureSession {
                 .runtime()
                 .context("command simulation absent")?
                 .simulation;
-            let rules = crate::app::state::active_rules(frontend, match_state)
-                .context("command rules absent")?;
+            let rules = crate::app::shell_rules::active_rules(
+                rules_source,
+                shell_rules,
+                match_state.sim_runtime.rules(),
+            )
+            .context("command rules absent")?;
             let (payload, bindings) = command.resolve(sim, rules)?;
             let sample_count = self
                 .map_state()?
@@ -458,12 +489,9 @@ impl TacticalCaptureSession {
             // The sole ordinary input producer owns envelope encoding, stamping
             // and queuing. This diagnostic does not add the input-delay setting
             // or bypass ordinary House/actor admission in the next frame.
-            let execute_tick = crate::app::input::commands::try_schedule_command(
-                match_state,
-                &command.owner,
-                payload.clone(),
-            )
-            .context("ordinary command producer refused scheduled input")?;
+            let execute_tick = match_state
+                .try_schedule_command(&command.owner, payload.clone())
+                .context("ordinary command producer refused scheduled input")?;
             ensure!(
                 execute_tick == issued_tick,
                 "ordinary producer changed the issue stamp"
@@ -504,16 +532,16 @@ impl TacticalCaptureSession {
             ensure!(
                 crate::app::input::camera::camera_input_idle(
                     &state.renderer,
-                    &state.frontend.screen,
+                    state.frontend.chrome.screen(),
                     &state.match_state.input
-                ) && state.match_state.input.hotkey_modifiers.is_empty()
-                    && !state.match_state.input.selection_state.is_band_box_active(),
+                ) && state.match_state.input.hotkey_modifiers().is_empty()
+                    && !state.match_state.input.selection_state().is_band_box_active(),
                 "gesture requires idle ordinary input without modifiers or an active band box"
             );
             ensure!(
                 [
-                    state.match_state.input.cursor_x,
-                    state.match_state.input.cursor_y
+                    state.match_state.input.cursor_x(),
+                    state.match_state.input.cursor_y()
                 ] == neutral.map(|v| v as f32),
                 "gesture did not start at the sealed neutral cursor"
             );
@@ -533,8 +561,15 @@ impl TacticalCaptureSession {
             );
             let pending_before = sim.pending_command_snapshot();
             let local_input = profile.observes_local_input();
-            let before =
-                MapInputObservation::capture(&state.frontend, &state.match_state, local_input)?;
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.chrome.shell_route(),
+                    state.frontend.chrome.screen(),
+                ),
+                &state.shell_rules,
+                state.match_state.sim_runtime.rules(),
+            );
+            let before = MapInputObservation::capture(&state.match_state, rules, local_input)?;
             let right = scheduled.gesture.is_right_button();
             let mut minimap = None;
             let mut held_cursor = None;
@@ -575,20 +610,40 @@ impl TacticalCaptureSession {
                     MapGesture::CommandBar { command } => {
                         // The chrome places its nodes at a pointer message;
                         // the receipt reads them as they stand now.
+                        let rules_source = crate::app::shell_rules::RulesSource::of(
+                            state.frontend.chrome.shell_route(),
+                            state.frontend.chrome.screen(),
+                        );
+                        let frontend_view = state
+                            .frontend
+                            .presentation_view(state.match_state.session_mode());
                         crate::app::input::chrome_input::refresh(
                             &state.platform,
                             &state.renderer,
-                            &state.frontend,
-                            &mut state.match_state,
-                            &state.process_assets,
-                            &state.persistence,
+                            frontend_view,
+                            &mut state
+                                .match_state
+                                .presentation_mut_for_cursor(&state.renderer, state.frontend.chrome.screen()),
+                            rules_source,
+                            &state.shell_rules,
+                            &state.strings,
+                            &state.settings,
+                        );
+                        let rules = crate::app::shell_rules::active_rules(
+                            crate::app::shell_rules::RulesSource::of(
+                                state.frontend.chrome.shell_route(),
+                                state.frontend.chrome.screen(),
+                            ),
+                            &state.shell_rules,
+                            state.match_state.sim_runtime.rules(),
                         );
                         Some(MapCommandBarGestureReceipt::capture(
                             &state.platform,
                             &state.renderer,
                             &state.frontend,
                             &state.match_state,
-                            &state.persistence,
+                            rules,
+                            &state.settings,
                             command,
                         )?)
                     }
@@ -602,7 +657,24 @@ impl TacticalCaptureSession {
                 });
                 let (from, to, sidebar_slot) = match &scheduled.gesture {
                     MapGesture::MinimapObject { entity_id } => {
-                        let position = crate::app::presentation::sidebar_render::minimap_object_click_position(&state.platform, &state.renderer, &state.frontend, &state.match_state, &state.persistence, *entity_id)
+                        let rules = crate::app::shell_rules::active_rules(
+                            crate::app::shell_rules::RulesSource::of(
+                                state.frontend.chrome.shell_route(),
+                                state.frontend.chrome.screen(),
+                            ),
+                            &state.shell_rules,
+                            state.match_state.sim_runtime.rules(),
+                        );
+                        let position = crate::app::presentation::sidebar_render::minimap_object_click_position(
+                            &state.platform,
+                            &state.renderer,
+                            state.frontend.chrome.screen(),
+                            &state.match_state.sim_runtime,
+                            &state.match_state.match_presentation,
+                            rules,
+                            &state.settings,
+                            *entity_id,
+                        )
                             .context("requested object has no retained clickable radar pixel")?;
                         (position, position, None)
                     }
@@ -611,8 +683,8 @@ impl TacticalCaptureSession {
                             sidebar_before.as_ref().expect("sidebar captured").resolve(
                                 target,
                                 [
-                                    state.renderer.render_width(&state.frontend.screen),
-                                    state.renderer.render_height(&state.frontend.screen),
+                                    state.renderer.render_width(state.frontend.chrome.screen()),
+                                    state.renderer.render_height(state.frontend.chrome.screen()),
                                 ],
                             )?;
                         (position, position, Some(slot))
@@ -634,18 +706,27 @@ impl TacticalCaptureSession {
                 let move_cursor = |state: &mut AppState, [x, y]: [u32; 2]| {
                     // Profile coordinates are render-target pixels already. The
                     // OS window/upscale conversion is not a second input source.
-                    state.match_state.input.cursor_x = x as f32;
-                    state.match_state.input.cursor_y = y as f32;
+                    state.match_state.input.set_cursor_position(x as f32, y as f32);
+                    let rules_source = crate::app::shell_rules::RulesSource::of(
+                        state.frontend.chrome.shell_route(),
+                        state.frontend.chrome.screen(),
+                    );
+                    let frontend_view = state
+                        .frontend
+                        .presentation_view(state.match_state.session_mode());
                     crate::app::input::tooltips::on_mouse_move(
                         &state.platform,
+                        &state.config,
                         &state.renderer,
                         &state.diag,
-                        &state.frontend,
-                        &mut state.match_state,
-                        &state.process_assets,
-                        &state.persistence,
+                        frontend_view,
+                        &mut state.match_state.presentation_mut(),
+                        rules_source,
+                        &state.shell_rules,
+                        &state.strings,
+                        &state.settings,
                     );
-                    crate::app::input::dispatch::handle_cursor_moved_in_game(state);
+                    crate::app::input_driver::handle_cursor_moved_in_game(state);
                 };
                 let mouse_button = if right {
                     MouseButton::Right
@@ -655,9 +736,9 @@ impl TacticalCaptureSession {
                 let button = |state: &mut AppState, edge| {
                     crate::app::input::tooltips::on_button_event(
                         &state.diag,
-                        &mut state.match_state,
+                        &mut state.match_state.presentation_mut(),
                     );
-                    crate::app::input::dispatch::handle_mouse_input(state, mouse_button, edge);
+                    crate::app::input_driver::handle_mouse_input(state, mouse_button, edge);
                 };
                 let modifier_keys = literal_modifiers(scheduled.gesture.modifiers())?;
                 literal_modifier_edges(
@@ -668,12 +749,23 @@ impl TacticalCaptureSession {
                 );
                 move_cursor(state, from);
                 if scheduled.gesture.is_minimap() {
+                    let rules = crate::app::shell_rules::active_rules(
+                        crate::app::shell_rules::RulesSource::of(
+                            state.frontend.chrome.shell_route(),
+                            state.frontend.chrome.screen(),
+                        ),
+                        &state.shell_rules,
+                        state.match_state.sim_runtime.rules(),
+                    );
                     let target = crate::app::presentation::sidebar_render::minimap_camera_target(
                         &state.platform,
                         &state.renderer,
-                        &state.frontend,
-                        &state.match_state,
-                        &state.persistence,
+                        state.frontend.chrome.screen(),
+                        &state.match_state.sim_runtime,
+                        &state.match_state.input,
+                        &state.match_state.match_presentation,
+                        rules,
+                        &state.settings,
                     )
                     .context("minimap point has no current native camera target")?;
                     if let MapGesture::MinimapObject { entity_id } = scheduled.gesture {
@@ -702,13 +794,13 @@ impl TacticalCaptureSession {
                         *handle,
                     )?);
                 }
-                let mouse = &state.match_state.input.tactical_mouse;
+                let mouse = state.match_state.input.tactical_mouse();
                 let chrome =
                     crate::app::input::chrome_input::chrome(&state.match_state.match_presentation)
                         .map(|(_, nodes)| nodes);
                 // What the press reached: the node it fired, pressed or
                 // passed on, else the holder.
-                let routed = state.match_state.match_presentation.in_game_chrome.last_route;
+                let routed = state.match_state.match_presentation.sidebar().in_game_chrome().last_route;
                 // A consumed chrome press still reaches the shared physical
                 // button owner; only tactical capture depends on its route.
                 let physical_press_observed =
@@ -734,13 +826,13 @@ impl TacticalCaptureSession {
                         } else {
                             command_bar.as_ref().map(|(_, handle)| *handle)
                         };
-                        expected.is_some() && routed == expected && !mouse.captured
+                        expected.is_some() && routed == expected && !mouse.is_captured()
                     } else if scheduled.gesture.is_minimap() {
-                        state.match_state.input.minimap_press_active() && !mouse.captured
+                        state.match_state.input.minimap_press_active() && !mouse.is_captured()
                     } else {
                         // A plain click lands on the battlefield, or on a
                         // button the side's layout added.
-                        mouse.captured
+                        mouse.is_captured()
                             || routed.is_some_and(|node| {
                                 crate::app::input::chrome_input::is_layout_button(
                                     &state.match_state.match_presentation,
@@ -750,12 +842,21 @@ impl TacticalCaptureSession {
                     };
                 if matches!(scheduled.gesture, MapGesture::Drag { .. }) {
                     let shown = |state: &mut AppState| {
+                        let rules_source = crate::app::shell_rules::RulesSource::of(
+                            state.frontend.chrome.shell_route(),
+                            state.frontend.chrome.screen(),
+                        );
                         crate::app::presentation::ui_overlays::shown_cursor_id(
                             &state.platform,
+                            &state.config,
                             &state.renderer,
-                            &state.frontend,
-                            &mut state.match_state,
-                            &state.persistence,
+                            state.frontend.chrome.screen(),
+                            &mut state
+                                .match_state
+                                .presentation_mut_for_cursor(&state.renderer, state.frontend.chrome.screen()),
+                            rules_source,
+                            &state.shell_rules,
+                            &state.settings,
                         )
                         .map(|id| format!("{id:?}"))
                     };
@@ -767,7 +868,7 @@ impl TacticalCaptureSession {
                     });
                 }
                 let band_box_before_release =
-                    state.match_state.input.selection_state.is_band_box_active();
+                    state.match_state.input.selection_state().is_band_box_active();
                 button(state, ElementState::Released);
                 literal_modifier_edges(
                     &mut state.platform,
@@ -841,13 +942,13 @@ impl TacticalCaptureSession {
             }
             let neutral_input_restored = crate::app::input::camera::camera_input_idle(
                 &state.renderer,
-                &state.frontend.screen,
+                state.frontend.chrome.screen(),
                 &state.match_state.input,
-            ) && state.match_state.input.hotkey_modifiers.is_empty()
-                && !state.match_state.input.selection_state.is_band_box_active()
+            ) && state.match_state.input.hotkey_modifiers().is_empty()
+                && !state.match_state.input.selection_state().is_band_box_active()
                 && [
-                    state.match_state.input.cursor_x,
-                    state.match_state.input.cursor_y,
+                    state.match_state.input.cursor_x(),
+                    state.match_state.input.cursor_y(),
                 ] == neutral.map(|value| value as f32);
             ensure!(
                 band_box_before_release == matches!(scheduled.gesture, MapGesture::Drag { .. }),
@@ -857,8 +958,15 @@ impl TacticalCaptureSession {
                 neutral_input_restored,
                 "gesture left retained input active after release"
             );
-            let after =
-                MapInputObservation::capture(&state.frontend, &state.match_state, local_input)?;
+            let rules = crate::app::shell_rules::active_rules(
+                crate::app::shell_rules::RulesSource::of(
+                    state.frontend.chrome.shell_route(),
+                    state.frontend.chrome.screen(),
+                ),
+                &state.shell_rules,
+                state.match_state.sim_runtime.rules(),
+            );
+            let after = MapInputObservation::capture(&state.match_state, rules, local_input)?;
             let clock_after = MapClock::capture(&state.match_state.sim_runtime)?;
             if scheduled.gesture.is_quickload() {
                 ensure!(

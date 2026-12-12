@@ -18,7 +18,10 @@
 
 use super::*;
 use crate::app::diagnostics::shell_capture::movies::abort_return::{AbortGoal, AbortReturnInput};
+use crate::app::maps::Maps;
 use crate::app::match_runtime::sim_host::SimWrite;
+use crate::app::strings::Strings;
+use crate::app::ui_sound::{UiSounds, play_ui_sounds};
 
 /// Both players open the menu at this committed frame, so each B6 still
 /// counts two live humans and offers Observe.
@@ -110,11 +113,16 @@ impl CooperativeRun {
         self.ending != CoopEnding::Retry
     }
 
-    fn setup_settled(&self, frontend: &FrontendState, host: bool) -> bool {
+    fn setup_settled(
+        &self,
+        frontend: &FrontendState,
+        shell_layout: &crate::app::frontend::shell_layout::ShellLayout,
+        host: bool,
+    ) -> bool {
         if self.online {
-            super::online::online_setup_settled(frontend, host)
+            super::online::online_setup_settled(frontend, shell_layout, host)
         } else {
-            setup_settled(frontend, host)
+            setup_settled(frontend, shell_layout, host)
         }
     }
 
@@ -130,7 +138,7 @@ impl CooperativeRun {
         match self.phase {
             CoopPhase::OpenChooser
                 if rendered == PresentedShell::NetworkSetup
-                    && self.setup_settled(&state.frontend, true) =>
+                    && self.setup_settled(&state.frontend, &state.shell_layout, true) =>
             {
                 setup_button(state, crate::ui::multiplayer_setup::CHOOSE_MAP)?;
                 self.phase = CoopPhase::Chooser;
@@ -141,15 +149,15 @@ impl CooperativeRun {
                     && state
                         .frontend
                         .skirmish_shell_state
-                        .choose_map_modal
+                        .choose_map_modal()
                         .as_ref()
                         .is_some_and(|modal| modal.statics.is_terminal()) =>
             {
                 let labels = click_cooperative_mode(state)?;
                 if self.saved {
                     let label = state
-                        .process_assets
-                        .csf_label("TXT_COOP_USE_SAVE", "TXT_COOP_USE_SAVE");
+                        .strings
+                        .label("TXT_COOP_USE_SAVE", "TXT_COOP_USE_SAVE");
                     let row = labels
                         .iter()
                         .position(|row| *row == label)
@@ -163,11 +171,11 @@ impl CooperativeRun {
             }
             CoopPhase::ChooserReturn
                 if rendered == PresentedShell::NetworkSetup
-                    && self.setup_settled(&state.frontend, true) =>
+                    && self.setup_settled(&state.frontend, &state.shell_layout, true) =>
             {
                 let launch = state.match_state.session.network_setup().context("BC")?;
                 ensure!(
-                    launch.mode.id == cooperative_mode(&state.frontend.skirmish_modes)?.id,
+                    launch.mode.id == cooperative_mode(state.maps.modes())?.id,
                     "Use Map left Cooperative"
                 );
                 self.first_map = launch.selected_map_file.clone();
@@ -209,24 +217,25 @@ impl CooperativeRun {
     pub(super) fn room_returned(
         &mut self,
         frontend: &FrontendState,
+        shell_layout: &crate::app::frontend::shell_layout::ShellLayout,
+        maps: &Maps,
         session: &MatchSession,
-        process_assets: &ProcessAssets,
+        strings: &Strings,
         host: bool,
         route: &mut Vec<Value>,
         frame: u32,
     ) -> Result<bool> {
-        if self.phase != CoopPhase::AwaitRoom || !self.setup_settled(frontend, host) {
+        if self.phase != CoopPhase::AwaitRoom || !self.setup_settled(frontend, shell_layout, host) {
             return Ok(false);
         }
         let launch = session.network_setup().context("kept room")?;
         let next = launch.selected_map_file.clone();
         if launch.humans.len() == 2
-            && launch.mode.id == cooperative_mode(&frontend.skirmish_modes)?.id
+            && launch.mode.id == cooperative_mode(maps.modes())?.id
             && next.is_some()
             && next != self.first_map
         {
-            let notice =
-                process_assets.csf_label("TXT_SAVE_CAMP_AVAILABLE", "TXT_SAVE_CAMP_AVAILABLE");
+            let notice = strings.label("TXT_SAVE_CAMP_AVAILABLE", "TXT_SAVE_CAMP_AVAILABLE");
             let shown = frontend.multiplayer_setup.as_ref().is_some_and(|setup| {
                 setup
                     .chat
@@ -305,7 +314,10 @@ impl CooperativeRun {
                 }
             }
             CoopPhase::AwaitResult => {
-                if !crate::app::input::coop_score::active(&state.frontend) {
+                if !crate::app::input::coop_score::active(
+                    &state.frontend.chrome,
+                    &state.frontend.scores,
+                ) {
                     return Ok(());
                 }
                 let opened = *self.result_frame.get_or_insert(frame);
@@ -320,8 +332,7 @@ impl CooperativeRun {
                 );
                 let page = state
                     .frontend
-                    .coop_score_page
-                    .as_ref()
+                    .scores.coop_score_page()
                     .context("BC6 page")?;
                 let rows = page
                     .model
@@ -386,7 +397,7 @@ impl CooperativeRun {
                 }
             }
             CoopPhase::AwaitNext => {
-                if state.frontend.screen != GameScreen::InGame {
+                if *state.frontend.chrome.screen() != GameScreen::InGame {
                     return Ok(());
                 }
                 ensure!(
@@ -417,7 +428,7 @@ impl CooperativeRun {
             }
             CoopPhase::AwaitCampaignEnd => {
                 use crate::ui::campaign_score_shell::{CAMPAIGN_END_NAME, CampaignScoreDialog};
-                let Some(page) = state.frontend.campaign_score_page.as_ref() else {
+                let Some(page) = state.frontend.scores.campaign_score_page() else {
                     return Ok(());
                 };
                 ensure!(
@@ -431,7 +442,7 @@ impl CooperativeRun {
                 }
                 ensure!(
                     state.match_state.live_network.is_none()
-                        && state.frontend.coop_score_page.is_none(),
+                        && state.frontend.scores.coop_score_page().is_none(),
                     "0xBC7 opened while BC6 or the match was still open"
                 );
                 self.campaign_end = Some(json!({"render_frame":frame,
@@ -452,12 +463,12 @@ impl CooperativeRun {
                         crate::app::frontend::shell_layout::shell_screen_size(&state.renderer.gpu);
                     let fills =
                         crate::app::frontend::shell_layout::fills_window(&state.renderer.gpu);
-                    page.layout(width, height, fills)
+                    page.layout(width, height, fills, state.shell_layout.wide())
                 };
                 let continue_button = page_layout.control_rect(page.dialog.continue_button());
                 set_window_pointer_to_rect_center(
                     &state.renderer,
-                    &state.frontend.screen,
+                    state.frontend.chrome.screen(),
                     &mut state.match_state.input,
                     continue_button.unwrap_or_default(),
                 );
@@ -481,8 +492,8 @@ impl CooperativeRun {
                 self.phase = CoopPhase::AwaitShell;
             }
             CoopPhase::AwaitShell => {
-                if state.frontend.screen != GameScreen::MainMenu
-                    || state.frontend.campaign_score_page.is_some()
+                if *state.frontend.chrome.screen() != GameScreen::MainMenu
+                    || state.frontend.scores.campaign_score_page().is_some()
                 {
                     return Ok(());
                 }
@@ -491,7 +502,7 @@ impl CooperativeRun {
             }
             CoopPhase::Retry => {
                 ensure!(
-                    state.frontend.screen == GameScreen::InGame,
+                    *state.frontend.chrome.screen() == GameScreen::InGame,
                     "the mission after BC6 left gameplay"
                 );
                 if committed_frame(&state.match_state.sim_runtime)?
@@ -534,24 +545,53 @@ impl CooperativeRun {
 
 /// Clicks one of BC6's buttons through its ordinary mouse input.
 fn press_score_button(state: &mut AppState, control: u16) -> Result<()> {
-    let rect = crate::app::input::coop_score::layout(&state.renderer.gpu)
-        .control_rect(control)
-        .with_context(|| format!("BC6 control {control:#06x}"))?;
+    let rect =
+        crate::app::input::coop_score::layout(&state.renderer.gpu, state.shell_layout.wide())
+            .control_rect(control)
+            .with_context(|| format!("BC6 control {control:#06x}"))?;
     set_window_pointer_to_rect_center(
         &state.renderer,
-        &state.frontend.screen,
+        state.frontend.chrome.screen(),
         &mut state.match_state.input,
         rect,
     );
+    let mut sounds = UiSounds::default();
+    let rules = crate::app::shell_rules::active_rules(
+        crate::app::shell_rules::RulesSource::of(
+            state.frontend.chrome.shell_route(),
+            state.frontend.chrome.screen(),
+        ),
+        &state.shell_rules,
+        state.match_state.sim_runtime.rules(),
+    );
     crate::app::input::coop_score::cursor_moved(
         &state.renderer,
-        &mut state.frontend,
-        &state.match_state,
-        &state.process_assets,
-        &mut state.audio.sfx_player,
+        &state.frontend.scores,
+        &state.frontend.multiplayer_shell_runtime,
+        &mut state.dialogs,
+        &state.shell_layout,
+        &state.match_state.session,
+        &state.match_state.sim_runtime,
+        &state.match_state.input,
+        rules,
+        &state.strings,
+        &mut sounds,
     );
-    crate::app::input::coop_score::mouse(state, MouseButton::Left, true);
-    crate::app::input::coop_score::mouse(state, MouseButton::Left, false);
+    play_ui_sounds(
+        crate::app::shell_rules::active_rules(
+            crate::app::shell_rules::RulesSource::of(
+                state.frontend.chrome.shell_route(),
+                state.frontend.chrome.screen(),
+            ),
+            &state.shell_rules,
+            state.match_state.sim_runtime.rules(),
+        ),
+        state.process_assets.audio_catalog(),
+        &mut state.audio.sfx_player,
+        sounds,
+    );
+    crate::app::online_driver::coop_score_mouse(state, MouseButton::Left, true);
+    crate::app::online_driver::coop_score_mouse(state, MouseButton::Left, false);
     MoviesCapture::restore_neutral_pointer(&state.renderer.gpu, &mut state.match_state.input);
     Ok(())
 }

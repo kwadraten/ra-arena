@@ -289,7 +289,7 @@ impl<'a> Checks<'a> {
 
     pub fn actor(&self, id: u64) -> Option<(&'a GameEntity, &'a ObjectType)> {
         let e = self.sim.entities().get(id)?;
-        let ty = self.sim.entity_object_type(e, self.rules)?;
+        let ty = vera20k_core::sim::world::entity_object_type(self.sim.interner(), e, self.rules)?;
         (e.owner() == self.owner
             && in_world(e)
             && e.category() != EntityCategory::Structure
@@ -299,7 +299,7 @@ impl<'a> Checks<'a> {
             && !e.unit_deploying()
             && !e.is_mission_only()
             && !e.berserk.is_active()
-            && !e.is_under_emp()
+            && !self.sim.entities().is_under_emp(id)
             && !e.deactivated.is_offline()
             && !e.is_warped_out()
             && !e.is_warping_in()
@@ -325,7 +325,7 @@ impl<'a> Checks<'a> {
 
     fn own_building(&self, id: u64) -> Option<(&'a GameEntity, &'a ObjectType)> {
         let building = self.sim.entities().get(id)?;
-        let ty = self.sim.entity_object_type(building, self.rules)?;
+        let ty = vera20k_core::sim::world::entity_object_type(self.sim.interner(), building, self.rules)?;
         (building.category() == EntityCategory::Structure
             && building.owner() == self.owner
             && in_world(building)
@@ -348,7 +348,7 @@ impl<'a> Checks<'a> {
                             building.mission.queued().known(),
                         ]
                         .contains(&Some(MissionType::Construction))
-                }) && production::can_select_factory_primary(self.sim, self.rules, id)
+                }) && production::can_select_factory_primary(self.sim.entities(), self.sim.interner(), self.sim.production(), self.rules, id)
             }
             Kind::PowerToggle => {
                 self.rules.ares()
@@ -358,7 +358,7 @@ impl<'a> Checks<'a> {
                             && !ty.is_1x1_with_undeploy()
                             && ty.can_toggle_power()
                             && !building.is_warped_out()
-                            && !building.is_under_emp()
+                            && !self.sim.entities().is_under_emp(id)
                             && self.sim.object_is_selectable(id, self.rules)
                     })
             }
@@ -444,9 +444,7 @@ impl<'a> Checks<'a> {
                 .is_some_and(|rider| {
                     rider.owner() == e.owner()
                         && rider.category() == EntityCategory::Infantry
-                        && self
-                            .sim
-                            .entity_object_type(rider, self.rules)
+                        && vera20k_core::sim::world::entity_object_type(self.sim.interner(), rider, self.rules)
                             .is_some_and(|t| t.engineer)
                 })
     }
@@ -485,7 +483,7 @@ impl<'a> Checks<'a> {
             Kind::Repair
                 if !building.building.repairing.is_on()
                     && building.health.current() < ty.strength
-                    && production::can_repair_building(self.sim, self.rules, id) =>
+                    && production::can_repair_building(self.sim.entities(), self.sim.interner(), self.rules, id) =>
             {
                 Some(Command::ToggleRepair { entity_id: id })
             }
@@ -505,7 +503,7 @@ impl<'a> Checks<'a> {
             return None;
         }
         let object = self.sim.entities().get(target)?;
-        let kind = self.sim.entity_object_type(object, self.rules)?;
+        let kind = vera20k_core::sim::world::entity_object_type(self.sim.interner(), object, self.rules)?;
         let cell = (object.position.rx(), object.position.ry());
         if (order.kind == Kind::ForceTarget && !near(e, cell)) || !self.visible_cell(cell) {
             return None;
@@ -641,9 +639,7 @@ impl<'a> Checks<'a> {
                         && kind.can_be_occupied
                         && !Self::selling(object)
                         && self.sim.effective_shared_cell_dummy().detached(|| {
-                            vera20k_core::sim::passenger::can_enter_transport(
-                                self.sim, self.rules, actor, target,
-                            )
+                            self.sim.can_enter_transport(self.rules, actor, target)
                         }) =>
                 {
                     Some(Command::CaptureBuilding {
@@ -801,7 +797,18 @@ impl<'a> Checks<'a> {
         let cells = self.sim.resolved_terrain().map(NativeCellQuery::isolated);
         self.sim.effective_shared_cell_dummy().detached(|| {
             can_place_building_at(
-                self.sim,
+                self.sim.playfield_bounds(),
+                self.sim.object_placement_scope_depth(),
+                self.sim.occupancy(),
+                self.sim.raw_cell_occupation(),
+                self.sim.entities(),
+                self.sim.interner(),
+                self.sim.terrain_objects(),
+                self.sim.session(),
+                self.sim.debug_tools(),
+                self.sim.houses(),
+                self.sim.resolved_terrain(),
+                self.sim.overlay_grid(),
                 self.rules,
                 Some(self.rules.overlay_registry()),
                 ty,
@@ -829,12 +836,12 @@ impl<'a> Checks<'a> {
                 let origin = (x.checked_sub(1)?, y.checked_sub(1)?);
                 let inside =
                     policy::allows_move(x.into(), y.into(), true, |x, y| self.playfield(x, y));
-                (inside && self.can_place(yard, origin, Some(&LiftedUnit::read(self.sim, id))))
+                (inside && self.can_place(yard, origin, Some(&LiftedUnit::of(self.sim, id))))
                     .then_some(Command::DeployMcv { entity_id: id })
             }
             EntityCategory::Unit
                 if ty.is_simple_deployer
-                    || vera20k_core::sim::deploy::unit_fires_on_deploy(self.sim, e, self.rules) =>
+                    || vera20k_core::sim::deploy::unit_fires_on_deploy(self.sim.interner(), e, self.rules) =>
             {
                 Some(Command::DeployMcv { entity_id: id })
             }
@@ -868,7 +875,15 @@ impl<'a> Checks<'a> {
                     return None;
                 }
                 let buildable = production::can_build(
-                    self.sim,
+                    self.sim.entities(),
+                    self.sim.interner(),
+                    self.sim.type_tech_levels(),
+                    self.sim.production(),
+                    self.sim.session(),
+                    self.sim.debug_tools(),
+                    self.sim.houses(),
+                    self.sim.trigger_runtime(),
+                    self.sim.ext_modules(),
                     self.rules,
                     self.owner,
                     ty,
@@ -910,7 +925,7 @@ impl<'a> Checks<'a> {
                 (ready
                     && (rx, ry) != (0, 0)
                     && self.can_place(ty, (rx, ry), None)
-                    && production::is_within_build_area(self.sim, self.rules, name, ty, rx, ry))
+                    && self.sim.is_within_build_area(self.rules, name, ty, rx, ry))
                 .then_some(Command::PlaceReadyBuilding { type_id, rx, ry })
             }
             _ => None,

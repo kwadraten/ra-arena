@@ -20,6 +20,7 @@ impl RulesPassProcessor {
         fixed_sounds: &SoundRegistry,
     ) {
         let ares_way = crate::rules::ares_switch::ares_way();
+        let npatch_fixes = self.npatch_fixes;
         let mut index = 0;
         while index < self.family_len(family) {
             // `0x005240BD` clears +C8F on every pass, before the section
@@ -86,8 +87,8 @@ impl RulesPassProcessor {
                 // runs later in the same type read: `InsigniaType=` resolves
                 // against the `[InsigniaTypes]` state this pass allocated, and
                 // its weapon loop uses this pass's native `WeaponCount` and
-                // `Gunner` values.
-                #[cfg(feature = "phobos")]
+                // `Gunner` values. The readers open the per-game switch, so a
+                // retail type adds no name.
                 if self.phobos_insignia_types.is_some() {
                     let catalog = self.phobos_insignia_types.take();
                     let member = &self.families[&family][index];
@@ -108,7 +109,7 @@ impl RulesPassProcessor {
                 }
                 if family == RulesTypeFamily::Infantry {
                     let member = read_member(&mut self.families, family, index);
-                    member.infantry_pips.apply_pass(&raw);
+                    member.infantry_pips.apply_pass(&raw, npatch_fixes);
                     member.infantry_civilian = raw.read_bool("Civilian", member.infantry_civilian);
                     // `effective` holds every pass so far, so its `Cyborg` is
                     // the retained +EAC; `0x005243E5..0x005243E7` only sets.
@@ -122,6 +123,7 @@ impl RulesPassProcessor {
                 // visual asset loading.
                 let theater = self.image_theater;
                 let art_image_swap = self.rules_art_image_swap;
+                let phobos_art_image_swap = self.phobos_art_image_swap;
                 let member = &mut self.family_mut(family)[index];
                 if ares_way {
                     member.object_image.read_ares_alternate_theater_art(&raw);
@@ -131,7 +133,15 @@ impl RulesPassProcessor {
                     .read_ini(&raw, fixed_art, ObjectImageKind::Ordinary, theater);
                 // Phobos ArtImageSwap names a TechnoType's visuals from its
                 // own ART `Image=` while its flags stay on that section.
-                if art_image_swap && family != RulesTypeFamily::Building {
+                // ReplaceImageAircraft (hooks 0x41CD54/0x41CE7E) runs only
+                // when `Voxel=` is set; a non-voxel aircraft keeps its rules
+                // image, unlike an Infantry or Unit, which also swaps SHP.
+                let art_image_swap_family = match family {
+                    RulesTypeFamily::Infantry | RulesTypeFamily::Vehicle => true,
+                    RulesTypeFamily::Aircraft => member.object_image.voxel(),
+                    _ => false,
+                };
+                if art_image_swap && phobos_art_image_swap && art_image_swap_family {
                     member.object_image.apply_phobos_art_image_swap(fixed_art);
                 }
                 // TechnoRead7157B5..715825 loads current Image.SHP once
@@ -165,6 +175,13 @@ impl RulesPassProcessor {
                     slots.turret_count,
                     slots.weapon_count,
                 );
+                // Phobos `UnitTypeExt::LoadFromINIFile` reads the multi-turret
+                // ART fields at the end of the UnitType pass only.
+                if family == RulesTypeFamily::Vehicle {
+                    slots
+                        .offsets
+                        .read_unit_multi_turret(&fixed_art.section_or_empty(&image));
+                }
                 // TechnoRead716090..7160A4 reaches LoadVoxel5F8110 only
                 // with the retained Voxel byte. Later Image changes cannot
                 // rename a resource whose load was skipped.
@@ -635,14 +652,12 @@ impl RulesPassProcessor {
                         read_member(&mut self.families, family, index)
                             .unit_shp
                             .read_pass(fixed_art.section_or_empty(&image), has_turret);
-                        #[cfg(feature = "phobos")]
-                        {
-                            let _phobos = crate::rules::ares_switch::not_ares_reads();
-                            // `UnitTypeExt::LoadFromINI` reads the three
-                            // `OreGathering.*` vectors in this order at the end
-                            // of the UnitType body. An absent key retains the
-                            // whole list; a present one replaces it, dropping
-                            // any `Anims=` token the AnimType array lacks.
+                        // `UnitTypeExt::LoadFromINI` reads the three
+                        // `OreGathering.*` vectors in this order at the end
+                        // of the UnitType body. An absent key retains the
+                        // whole list; a present one replaces it, dropping
+                        // any `Anims=` token the AnimType array lacks.
+                        let gathering = crate::rules::phobos_switch::phobos_read(|| {
                             let mut gathering =
                                 self.family_mut(family)[index].ore_gathering.clone();
                             if let Some(anims) = self.resolve_existing_list_from(
@@ -654,17 +669,18 @@ impl RulesPassProcessor {
                                 gathering.anims = anims;
                             }
                             if let Some(tiberiums) =
-                                raw.read_ares_int_list("OreGathering.Tiberiums")
+                                raw.read_phobos_int_list("OreGathering.Tiberiums")
                             {
                                 gathering.tiberiums = tiberiums;
                             }
                             if let Some(frames) =
-                                raw.read_ares_int_list("OreGathering.FramesPerDir")
+                                raw.read_phobos_int_list("OreGathering.FramesPerDir")
                             {
                                 gathering.frames_per_dir = frames;
                             }
-                            self.family_mut(family)[index].ore_gathering = gathering;
-                        }
+                            gathering
+                        });
+                        self.family_mut(family)[index].ore_gathering = gathering;
                     }
                     RulesTypeFamily::Infantry => {
                         if let Some(weapon) = self.resolve_scalar_from(

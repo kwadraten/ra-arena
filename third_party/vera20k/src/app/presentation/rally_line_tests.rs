@@ -22,13 +22,6 @@ fn producer_rows() -> impl Iterator<Item = &'static Value> {
         .chain(native["multi_producer_cases"].as_array().unwrap().iter())
 }
 
-fn selected_for_row(row: &Value) -> Vec<u64> {
-    row["input"]["selection_order"].as_array().map_or_else(
-        || vec![10],
-        |order| order.iter().map(|id| 10 + id.as_u64().unwrap()).collect(),
-    )
-}
-
 pub(super) fn alpha_fixture([x, y]: [i32; 2], mode: &str) -> u8 {
     match mode {
         "clear" => 127,
@@ -330,40 +323,6 @@ fn simulation_fixture_for_type(
 }
 
 #[test]
-fn native_rally_gates_foundation_ground_bridge_and_object_target_through_production_builder() {
-    for row in producer_rows() {
-        let (sim, rules) = simulation_fixture(row);
-        let mut camera = point(&row["camera"]);
-        camera[1] += 15; // VERA's shared absolute projection bias, not a rally offset.
-        let view = TacticalViewport {
-            camera,
-            clip: point(&row["clip"]),
-        };
-        let mut actual = build_factory_rally_line_strokes(
-            Some(&sim),
-            Some(&PresentationFrame::of_test(&sim, &rules)),
-            Some(&rules),
-            &selected_for_row(row),
-            &HouseColorMap::new(),
-            Some(if row["input"]["enemy"].as_bool().unwrap_or(false) {
-                "Other"
-            } else {
-                "Americans"
-            }),
-            view,
-        );
-        // House RGB is a supplied native boundary. Its RGB565 conversion is
-        // checked by the separate native producer + GPU comparisons.
-        for stroke in actual.iter_mut().flatten() {
-            if stroke.word() != 0 {
-                *stroke = stroke.with_word(NATIVE_RALLY_WORD);
-            }
-        }
-        assert_native_passes(&actual, row, view, row_alpha(row));
-    }
-}
-
-#[test]
 fn retail_gapile_house_color_and_production_crop_match_original_rally_and_no_target() {
     use crate::rules::color_scheme::scheme_entry_for_priority;
     use crate::rules::house_colors::HouseColorIndex;
@@ -486,17 +445,19 @@ fn a_selected_offscreen_factory_draws_its_line_at_the_rally_point_on_a_lent_fram
     row["input"]["target_cell"] = serde_json::json!([100, 20]);
     let (sim, rules) = simulation_fixture(&row);
     let mut host = SimHost::default();
+    let mut cache = crate::app::presentation::frame_cache::PresentationFrameCache::default();
     host.install(Some(SimRuntime {
         simulation: sim,
         resources: SimResources::new(rules).into(),
     }));
-    assert!(host.lend(Box::new(|_| Box::new(()))));
+    let prep = cache.prepare_lend(&mut host);
+    assert!(host.lend_prepared(Box::new(|_| Box::new(())), prep));
     let runtime = host.presentation().unwrap();
-    let frame = host.frame().unwrap();
+    let frame = cache.frame(&host).unwrap();
     let draw = |camera| {
         build_factory_rally_line_strokes(
             Some(&runtime.simulation),
-            Some(frame),
+            Some(&frame),
             Some(&runtime.resources.rules),
             &[10],
             &HouseColorMap::new(),

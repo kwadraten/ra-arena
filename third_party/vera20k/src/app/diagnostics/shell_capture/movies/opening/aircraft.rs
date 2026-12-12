@@ -16,8 +16,9 @@ pub(super) fn observe(
     renderer: &RendererState,
     frontend: &FrontendState,
     match_state: &MatchState,
+    rules: Option<&crate::rules::ruleset::RuleSet>,
     process_assets: &ProcessAssets,
-    persistence: &PersistenceState,
+    settings: &RetailOptionsProfile,
     output_prefix: &Path,
 ) -> Result<Value> {
     let sim = &match_state
@@ -29,10 +30,11 @@ pub(super) fn observe(
     build_unit_instances(
         platform,
         renderer,
-        frontend,
-        match_state,
+        frontend.chrome.screen(),
+        match_state.presentation_view(),
+        rules,
         process_assets,
-        persistence,
+        settings,
         &mut objects,
         &NativeDisplayOrder::from_world(sim, None),
     );
@@ -41,7 +43,7 @@ pub(super) fn observe(
         .filter(|entity| entity.category() == crate::map::entities::EntityCategory::Aircraft)
         .map(|entity| {
             let name = sim.interner().resolve(entity.type_ref());
-            let frames = match_state.match_presentation.unit_atlas.as_ref()
+            let frames = match_state.match_presentation.atlases().unit_atlas()
                 .map(|atlas| atlas.frame_counts.iter().filter(|((model,_,_),_)| model == name)
                     .map(|((_,layer,turret),count)| json!({"layer": format!("{layer:?}"), "turret": turret, "frames": count}))
                     .collect::<Vec<_>>()).unwrap_or_default();
@@ -60,8 +62,8 @@ pub(super) fn observe(
         let mut pool = InstanceBufferPool::new();
         let instances: Vec<SpriteInstance> = pieces.iter().map(|piece| piece.instance).collect();
         pool.upload_on_device(
-            &renderer.gpu.device,
-            &renderer.gpu.queue,
+            renderer.gpu.device(),
+            renderer.gpu.queue(),
             "aircraft_probe",
             &instances,
         );
@@ -73,9 +75,9 @@ pub(super) fn observe(
             let pixels = raster(
                 platform,
                 renderer,
-                &frontend.screen,
+                frontend.chrome.screen(),
                 &match_state.match_presentation,
-                persistence,
+                settings,
                 &pool,
                 pieces,
                 policy,
@@ -102,8 +104,8 @@ pub(super) fn observe(
             image::save_buffer(
                 &path,
                 &rgba,
-                renderer.render_width(&frontend.screen),
-                renderer.render_height(&frontend.screen),
+                renderer.render_width(frontend.chrome.screen()),
+                renderer.render_height(frontend.chrome.screen()),
                 image::ColorType::Rgba8,
             )?;
             outputs.push(
@@ -111,7 +113,7 @@ pub(super) fn observe(
                 "image": path, "bgra_sha256": crate::util::sha256::sha256_hex(&pixels)}),
             );
         }
-        let shroud = match_state.match_presentation.shroud_buffer.as_ref();
+        let shroud = match_state.match_presentation.atlases().shroud_buffer();
         let input = &match_state.input;
         let gpu = &renderer.gpu;
         observations.push(json!({
@@ -123,7 +125,7 @@ pub(super) fn observe(
                 json!({"texture": format!("{:?}",piece.target), "position": sprite.position,
                     "size": sprite.size, "z_adjust": sprite.z_adjust, "z_gradient": sprite.z_gradient,
                     "z_rect": sprite.zshape_origin, "a_at_rect_center": shroud.and_then(|a|
-                        a.read_world(&gpu.device, &gpu.queue, x, y, input.camera_x, input.camera_y))})
+                        a.read_world(gpu.device(), gpu.queue(), x, y, input.camera_x(), input.camera_y()))})
             }).collect::<Vec<_>>(),
             "outputs": outputs,
         }));
@@ -139,7 +141,7 @@ fn raster(
     renderer: &RendererState,
     screen: &GameScreen,
     match_presentation: &MatchPresentationState,
-    persistence: &PersistenceState,
+    settings: &RetailOptionsProfile,
     pool: &InstanceBufferPool,
     pieces: &[crate::app::presentation::render::draw_plan_lowering::ObjectPieceInstance],
     policy: RenderZPolicy,
@@ -149,7 +151,8 @@ fn raster(
         renderer.render_width(screen),
         renderer.render_height(screen),
     ];
-    let texture = gpu.device.create_texture(&wgpu::TextureDescriptor {
+    let texture = gpu.device().create_texture(&wgpu::TextureDescriptor {
+        texture_binding_view_dimension: None,
         label: Some("Aircraft production-depth diagnostic"),
         size: wgpu::Extent3d {
             width,
@@ -159,16 +162,15 @@ fn raster(
         mip_level_count: 1,
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
-        format: gpu.config.format,
+        format: gpu.config().format,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
     });
     let view = texture.create_view(&Default::default());
-    let mut encoder = gpu.device.create_command_encoder(&Default::default());
-    let pose = renderer.vxl_pose_frame_cache.borrow();
+    let mut encoder = gpu.device().create_command_encoder(&Default::default());
+    let pose = renderer.unit_frame.poses().borrow();
     let palette = match_presentation
-        .palette_set
-        .as_ref()
+        .atlases().palette_set()
         .context("aircraft palette absent")?;
     {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -188,7 +190,7 @@ fn raster(
                 },
             })],
             depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                view: &renderer.depth_view,
+                view: renderer.depth_target.surface_view(),
                 stencil_ops: None,
                 depth_ops: Some(wgpu::Operations {
                     load: wgpu::LoadOp::Load,
@@ -203,15 +205,14 @@ fn raster(
             platform,
             renderer,
             screen,
-            match_presentation,
-            persistence,
+            match_presentation.sidebar_layout_spec(),
+            settings,
         );
         pass.set_scissor_rect(x, y, w, h);
         for (index, piece) in pieces.iter().enumerate() {
             let texture = match piece.target {
                 ObjectTexture::UnitAtlasPage(page) => match_presentation
-                    .unit_atlas
-                    .as_ref()
+                    .atlases().unit_atlas()
                     .and_then(|atlas| atlas.page_texture(page)),
                 ObjectTexture::UnitPosePage(page) => pose.page_texture(page),
                 _ => None,
@@ -231,13 +232,13 @@ fn raster(
         }
     }
     let read = crate::render::frame_readback::PendingTextureReadback::encode(
-        &gpu.device,
+        gpu.device(),
         &mut encoder,
         &texture,
-        gpu.config.format,
+        gpu.config().format,
         width,
         height,
     )?;
-    let submission = gpu.queue.submit([encoder.finish()]);
-    Ok(read.finish(&gpu.device, submission, Duration::from_secs(20))?)
+    let submission = gpu.queue().submit([encoder.finish()]);
+    Ok(read.finish(gpu.device(), submission, Duration::from_secs(20))?)
 }

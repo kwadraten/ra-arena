@@ -4,6 +4,7 @@ use super::*;
 use crate::rules::ini_parser::IniFile;
 use crate::sim::combat::TargetKind;
 use crate::sim::house_state::HouseState;
+use crate::sim::world::intern_rule_type_ids;
 
 /// NPatch (NPExt bug-fix changelog item 95, issue #2971): a tech building's
 /// active animations start once a non-passive house owns it. Native fills
@@ -73,7 +74,33 @@ fn npatch_tech_derrick_pump_starts_on_capture_not_placement() {
         .unwrap()
         .health
         .set_for_test(250);
-    sim.refresh_building_damage_state(derrick, &rules);
+    refresh_building_damage_state(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &sim.building_upgrade_art_names,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.fog,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.expiry_listeners,
+        &mut sim.map.resolved_terrain,
+        &sim.map.shared_cell_dummy,
+        &mut sim.map.overlay_grid,
+        &mut sim.map.smudge_grid,
+        &mut sim.dirty_cells,
+        &sim.power_states,
+        &mut sim.alpha_shapes,
+        derrick,
+        &rules,
+    );
     assert!(
         pump(&sim, derrick).is_none(),
         "damage alone does not start the pump"
@@ -84,7 +111,33 @@ fn npatch_tech_derrick_pump_starts_on_capture_not_placement() {
         .unwrap()
         .health
         .set_for_test(1000);
-    sim.refresh_building_damage_state(derrick, &rules);
+    refresh_building_damage_state(
+        sim.object_placement_scope_depth(),
+        &mut sim.substrate,
+        &mut sim.interner,
+        &sim.building_upgrade_art_names,
+        &mut sim.terrain_objects,
+        &sim.ore_growth_config,
+        &mut sim.ore_growth_state,
+        &sim.session,
+        &mut sim.scenario_rng,
+        &mut sim.native_unique_ids,
+        &mut sim.fog,
+        &mut sim.lifecycle_test_events,
+        &mut sim.sound_events,
+        &mut sim.projectiles,
+        &mut sim.waves,
+        &mut sim.expiry_listeners,
+        &mut sim.map.resolved_terrain,
+        &sim.map.shared_cell_dummy,
+        &mut sim.map.overlay_grid,
+        &mut sim.map.smudge_grid,
+        &mut sim.dirty_cells,
+        &sim.power_states,
+        &mut sim.alpha_shapes,
+        derrick,
+        &rules,
+    );
     // An engineer's capture through the ownership chokepoint starts it.
     sim.change_owner_with_rules(
         derrick,
@@ -121,7 +174,11 @@ fn npatch_tech_derrick_pump_starts_on_capture_not_placement() {
         None,
         &mut crate::sim::world::FrameEffects::default(),
     );
-    assert!(pump(&sim, owned).is_some(), "an owned derrick pumps");
+    let owned_anim = pump(&sim, owned).expect("an owned derrick pumps");
+    assert!(
+        !sim.anim(owned_anim).unwrap().runtime().paused,
+        "NPatch real-house derrick runs unpaused even with default PauseUncapturedTechAnims"
+    );
 
     // The gate is scoped to `NeedsEngineer=`: a non-tech building still
     // animates from its first opening while neutral-owned.
@@ -142,17 +199,17 @@ fn npatch_tech_derrick_pump_starts_on_capture_not_placement() {
 /// NPatch (NPExt item 30, #2973): an owner change clears every attacker
 /// whose Target still names the captured building, so the capture is not
 /// demolished by the capturing side's own Tanya.
-#[test]
-fn npatch_capture_drops_attackers_that_still_target_the_building() {
+fn npatch_capture_drops_attackers_that_still_target_the_building_with(npatch: bool, fix: bool) {
     let mut rules = RuleSet::from_ini(&crate::sim::arena_fixture::clear_ground_ini(
         "[InfantryTypes]\n0=E1\n[BuildingTypes]\n0=GAPILE\n\
          [E1]\nStrength=125\n[GAPILE]\nStrength=1000\nArmor=wood\n\
          [CombatDamage]\nC4Warhead=SA\n",
     ))
     .unwrap();
-    rules.set_npatch_for_test(true);
+    rules.set_npatch_for_test(npatch);
+    rules.general.fix_original_bugs = fix;
     let mut sim = crate::sim::arena_fixture::rival_arena(&rules, 41);
-    sim.intern_rule_type_ids(&rules);
+    intern_rule_type_ids(&mut sim.interner, &rules);
     sim.resolve_type_handles(&rules);
     let building = sim
         .spawn_object("GAPILE", "Russians", 10, 10, 0, &rules)
@@ -184,4 +241,15 @@ fn npatch_capture_drops_attackers_that_still_target_the_building() {
             .is_none(),
         "the stale attacker target was cleared"
     );
+}
+
+#[test]
+fn npatch_capture_drops_attackers_that_still_target_the_building() {
+    npatch_capture_drops_attackers_that_still_target_the_building_with(true, false);
+}
+
+/// Fix Original Gameplay Bugs plays the same fix without NPatch.
+#[test]
+fn fix_original_bugs_capture_drops_attackers_that_still_target_the_building() {
+    npatch_capture_drops_attackers_that_still_target_the_building_with(false, true);
 }

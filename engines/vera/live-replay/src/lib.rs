@@ -3,6 +3,7 @@
 
 #[path = "../../viewer/view.rs"]
 pub mod view;
+pub mod engine;
 
 use std::{
     fs::{File, OpenOptions},

@@ -76,7 +76,7 @@ pub fn visible_contact(
     id: u64,
 ) -> Option<(&'static str, Relation)> {
     let e = sim.entities().get(id)?;
-    let ty = sim.entity_object_type(e, rules)?;
+    let ty = vera20k_core::sim::world::entity_object_type(sim.interner(), e, rules)?;
     if !in_world(e) || ty.invisible || ty.invisible_in_game {
         return None;
     }
@@ -111,7 +111,7 @@ pub fn visible_contact(
         VisualCharacterQuery::screen(true, true, sensed, false, false, false),
     );
     visibility_gate(
-        e.cloak.as_ref().is_some_and(|c| c.is_fully_cloaked()),
+        e.cloak().is_some_and(|c| c.is_fully_cloaked()),
         sensed,
         disguised,
         fog.detects_disguise_for_house(viewer, x, y),

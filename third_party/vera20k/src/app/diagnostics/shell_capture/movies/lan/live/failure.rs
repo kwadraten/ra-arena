@@ -5,6 +5,8 @@
 use super::*;
 use crate::app::match_runtime::network_match;
 use crate::app::match_runtime::sim_host::SimWrite;
+use crate::app::strings::Strings;
+use crate::app::ui_sound::{UiSounds, play_ui_sounds};
 use crate::net::live_commands::{LiveWaitInfo, LiveWaitKind};
 use crate::sim::command::{Command, CommandRecord, EXIT_OPCODE, REMOVE_PLAYER_OPCODE};
 use crate::sim::rng::SimRngLogicalState;
@@ -100,9 +102,9 @@ impl FailureCapture {
 
     pub(super) fn arm(
         &mut self,
-        frontend: &FrontendState,
         match_state: &MatchState,
-        process_assets: &ProcessAssets,
+        rules: Option<&crate::rules::ruleset::RuleSet>,
+        strings: &Strings,
     ) -> Result<()> {
         let live = match_state
             .live_network
@@ -118,10 +120,10 @@ impl FailureCapture {
         let source = network_match::house_source(&match_state.session, sim, house)
             .context("failure peer source")?;
         let owner = sim.houses().order()[house as usize];
-        self.peer_name = crate::app::presentation::house_ui::house_ui_name(
-            frontend,
-            match_state,
-            process_assets,
+        self.peer_name = crate::app::match_protocol::house_ui::house_ui_name(
+            &match_state.sim_runtime,
+            rules,
+            strings,
             owner,
         )
         .context("failure peer UI name")?;
@@ -130,8 +132,7 @@ impl FailureCapture {
         self.sent_before = live.sent_commands();
         self.replay_cursor = match_state
             .match_diagnostics
-            .replay_log
-            .as_ref()
+            .replay_log()
             .context("failure capture requires production command recording")?
             .ticks
             .len();
@@ -153,20 +154,43 @@ impl FailureCapture {
         route: &mut Vec<Value>,
     ) -> Result<bool> {
         if self.mode == Mode::Desync {
-            return self.observe_checksum(
+            let mut sounds = UiSounds::default();
+            let observed = self.observe_checksum(
                 &state.platform,
                 &state.renderer,
-                &mut state.frontend,
+                &state.frontend,
+                &mut state.dialogs,
+                &state.loading,
                 &mut state.match_state,
-                &state.process_assets,
-                &mut state.audio.sfx_player,
+                &mut sounds,
                 render,
                 route,
             );
+            play_ui_sounds(
+                crate::app::shell_rules::active_rules(
+                    crate::app::shell_rules::RulesSource::of(
+                        state.frontend.chrome.shell_route(),
+                        state.frontend.chrome.screen(),
+                    ),
+                    &state.shell_rules,
+                    state.match_state.sim_runtime.rules(),
+                ),
+                state.process_assets.audio_catalog(),
+                &mut state.audio.sfx_player,
+                sounds,
+            );
+            return observed;
         }
         let now = (crate::app::match_runtime::frame_pacer::wall_clock_ms() as u32) >> 4;
         if self.quit.is_some() {
-            return self.observe_return(&state.frontend, &state.match_state, render, route);
+            return self.observe_return(
+                &state.frontend,
+                &state.shell_layout,
+                &state.loading,
+                &state.match_state,
+                render,
+                route,
+            );
         }
         self.observe_commands(&mut state.match_state)?;
         let sim = &state
@@ -195,14 +219,14 @@ impl FailureCapture {
             return self.observe_recovery(
                 &state.frontend,
                 &state.match_state,
-                &state.process_assets,
+                &state.strings,
                 render,
                 now,
                 route,
             );
         }
         ensure!(
-            state.frontend.screen == GameScreen::InGame,
+            *state.frontend.chrome.screen() == GameScreen::InGame,
             "failure survivor left gameplay before peer removal"
         );
         ensure!(
@@ -275,9 +299,19 @@ impl FailureCapture {
                     crate::app::frontend::skirmish_shell_render::current_in_game_shell_layout(
                         &state.platform,
                         &state.renderer,
-                        &state.frontend,
-                        &state.match_state,
-                        &state.persistence,
+                        state.frontend.chrome.screen(),
+                        &state.match_state.sim_runtime,
+                        &state.match_state.match_presentation,
+                        &state.match_state.menus,
+                        crate::app::shell_rules::active_rules(
+                            crate::app::shell_rules::RulesSource::of(
+                                state.frontend.chrome.shell_route(),
+                                state.frontend.chrome.screen(),
+                            ),
+                            &state.shell_rules,
+                            state.match_state.sim_runtime.rules(),
+                        ),
+                        &state.settings,
                     )
                     .map(|shell| {
                         crate::ui::shell::connection::connection_layout(
@@ -302,7 +336,7 @@ impl FailureCapture {
     }
 
     fn observe_commands(&mut self, match_state: &mut MatchState) -> Result<()> {
-        if let Some(log) = match_state.match_diagnostics.replay_log.as_ref() {
+        if let Some(log) = match_state.match_diagnostics.replay_log() {
             ensure!(
                 log.ticks.len() >= self.replay_cursor,
                 "failure replay prefix moved backwards"
@@ -393,7 +427,7 @@ impl FailureCapture {
         &mut self,
         frontend: &FrontendState,
         match_state: &MatchState,
-        process_assets: &ProcessAssets,
+        strings: &Strings,
         render: u32,
         now: u32,
         route: &mut Vec<Value>,
@@ -429,12 +463,12 @@ impl FailureCapture {
             "removed peer retains private connection"
         );
         let lost_line = crate::assets::csf_file::format_csf(
-            &process_assets.csf_label("TXT_CONNECTION_LOST", "TXT_CONNECTION_LOST"),
+            &strings.label("TXT_CONNECTION_LOST", "TXT_CONNECTION_LOST"),
             &[crate::assets::csf_file::CsfArg::Str(&self.peer_name)],
         );
         let lost_count = match_state
-            .match_presentation
-            .message_list
+            .messages
+            .list()
             .messages()
             .iter()
             .filter(|message| message.text == lost_line)
@@ -482,8 +516,8 @@ impl FailureCapture {
             route.push(json!({"render_frame":render,"native_frame":frame,"action":"ordinary REMOVEPLAYER House cleanup completed"}));
         }
         let recovered = frame.saturating_sub(self.removal_frame.context("removal frame")?);
-        let natural_result = frontend.score_page.is_some()
-            && matches!(frontend.screen, GameScreen::MissionResult { .. });
+        let natural_result = frontend.scores.score_page().is_some()
+            && matches!(frontend.chrome.screen(), GameScreen::MissionResult { .. });
         if self.death.is_some() && (recovered >= 50 || natural_result) {
             ensure!(
                 !match_state.network_wait.waiting() && !sim.pending_network_wait(),
@@ -507,10 +541,11 @@ impl FailureCapture {
         &mut self,
         platform: &PlatformState,
         renderer: &RendererState,
-        frontend: &mut FrontendState,
+        frontend: &FrontendState,
+        dialogs: &mut crate::ui::shell::controller::DialogController,
+        loading: &LoadingScreen,
         match_state: &mut MatchState,
-        process_assets: &ProcessAssets,
-        sfx_player: &mut Option<SfxPlayer>,
+        sounds: &mut UiSounds,
         render: u32,
         route: &mut Vec<Value>,
     ) -> Result<bool> {
@@ -541,7 +576,7 @@ impl FailureCapture {
             );
             ensure!(
                 match_state.network_failure.is_some()
-                    && frontend.shell_controller.top_id() == Some(network_failure::DIALOG),
+                    && dialogs.top_id() == Some(network_failure::DIALOG),
                 "real checksum CE dialog is absent"
             );
             let labels = network_failure::labels(&match_state.sim_runtime);
@@ -570,32 +605,38 @@ impl FailureCapture {
             }
             let rect = crate::ui::shell::modal::menu_message_box(
                 1,
-                renderer.render_width(&frontend.screen) as i32,
-                renderer.render_height(&frontend.screen) as i32,
+                renderer.render_width(frontend.chrome.screen()) as i32,
+                renderer.render_height(frontend.chrome.screen()) as i32,
             )
             .button(0);
             set_window_pointer_to_rect_center(
                 renderer,
-                &frontend.screen,
+                frontend.chrome.screen(),
                 &mut match_state.input,
                 rect,
             );
             network_failure::cursor_moved(
                 platform,
                 renderer,
-                frontend,
-                match_state,
-                process_assets,
-                sfx_player,
+                frontend.chrome.screen(),
+                dialogs,
+                &match_state.sim_runtime,
+                &mut match_state.input,
+                &mut match_state.match_presentation,
+                &mut match_state.network_failure,
+                sounds,
             );
             if held.pressed_render.is_none() {
                 network_failure::mouse(
                     platform,
                     renderer,
-                    frontend,
-                    match_state,
-                    process_assets,
-                    sfx_player,
+                    frontend.chrome.screen(),
+                    dialogs,
+                    &match_state.sim_runtime,
+                    &mut match_state.input,
+                    &mut match_state.match_presentation,
+                    &mut match_state.network_failure,
+                    sounds,
                     MouseButton::Left,
                     true,
                 );
@@ -605,10 +646,13 @@ impl FailureCapture {
                 network_failure::mouse(
                     platform,
                     renderer,
-                    frontend,
-                    match_state,
-                    process_assets,
-                    sfx_player,
+                    frontend.chrome.screen(),
+                    dialogs,
+                    &match_state.sim_runtime,
+                    &mut match_state.input,
+                    &mut match_state.match_presentation,
+                    &mut match_state.network_failure,
+                    sounds,
                     MouseButton::Left,
                     false,
                 );
@@ -625,7 +669,7 @@ impl FailureCapture {
             held.released_render.is_some(),
             "checksum continuation cleared without Stop acknowledgement"
         );
-        if frontend.screen != GameScreen::MainMenu || !lobby_settled(frontend) {
+        if *frontend.chrome.screen() != GameScreen::MainMenu || !lobby_settled(frontend) {
             return Ok(false);
         }
         ensure!(
@@ -637,9 +681,9 @@ impl FailureCapture {
                 && match_state.lan_service.is_some()
                 && !match_state.network_wait.waiting()
                 && match_state.network_failure.is_none()
-                && frontend.shell_controller.top_id() != Some(network_failure::DIALOG)
+                && dialogs.top_id() != Some(network_failure::DIALOG)
                 && match_state.session.network_setup().is_none()
-                && frontend.loading_session.is_none()
+                && !loading.is_loading()
                 && match_state.scenario_exit.is_none()
                 && !match_state
                     .sim_runtime
@@ -661,6 +705,8 @@ impl FailureCapture {
     fn observe_return(
         &mut self,
         frontend: &FrontendState,
+        shell_layout: &crate::app::frontend::shell_layout::ShellLayout,
+        loading: &LoadingScreen,
         match_state: &MatchState,
         render: u32,
         route: &mut Vec<Value>,
@@ -670,18 +716,18 @@ impl FailureCapture {
             "EA Quit started EXIT teardown"
         );
         ensure!(
-            matches!(frontend.screen, GameScreen::InGame | GameScreen::MainMenu),
+            matches!(frontend.chrome.screen(), GameScreen::InGame | GameScreen::MainMenu),
             "unexpected Quit destination"
         );
         let online = self.wait.as_ref().context("Quit held frame")?.info.mode
             == crate::net::live_commands::LiveCommandMode::Wol;
         // This host's VERA room comes back right after the match
         // (`return_after_match`), alone; the original-style room returns to BB.
-        let room = !online && !frontend.native_shell_ui;
+        let room = !online && !shell_layout.native_controls();
         let settled = if online {
             super::online::online_lobby_settled(frontend)
         } else if room {
-            setup_settled(frontend, true)
+            setup_settled(frontend, shell_layout, true)
                 && match_state
                     .session
                     .network_setup()
@@ -689,7 +735,7 @@ impl FailureCapture {
         } else {
             frontend.lan.is_some() && lobby_settled(frontend)
         };
-        if frontend.screen != GameScreen::MainMenu || !settled {
+        if *frontend.chrome.screen() != GameScreen::MainMenu || !settled {
             return Ok(false);
         }
         let sim = &match_state
@@ -715,8 +761,7 @@ impl FailureCapture {
             "EA Quit dropped the portable LAN service"
         );
         ensure!(
-            (room || match_state.session.network_setup().is_none())
-                && frontend.loading_session.is_none(),
+            (room || match_state.session.network_setup().is_none()) && !loading.is_loading(),
             "EA Quit retained setup/loading"
         );
         self.returned = Some(

@@ -69,11 +69,14 @@ impl SceneFrame {
             ui: crate::app::presentation::sidebar_render::UiFrame::capture(at),
             spotlights: spotlights(at),
             psi_warnings_detected: psi_warnings_detected(at),
-            // ARENA-PATCH(4): planning art belongs to the visual house, not PlayerPtr.
-            planning: at.observer_id.map(|viewer| PlanningGraph {
-                viewer,
-                graph: at.sim.planning_draw_graph(viewer, None, None),
-            }),
+            planning: at
+                .capture_planning
+                .then_some(at.observer_id)
+                .flatten()
+                .map(|viewer| PlanningGraph {
+                    viewer,
+                    graph: at.sim.planning_draw_graph(viewer, None, None),
+                }),
         }
     }
 }

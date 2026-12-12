@@ -7,7 +7,7 @@ use vera20k_core::{
         command::{Command, CommandEnvelope},
         intern::InternedId,
         replay::{
-            REPLAY_VERSION, ReplayHeader, ReplayLaunchInput, ReplayLog, ReplayRunner, ReplayStartup,
+            REPLAY_VERSION, ReplayHeader, ReplayLaunchInput, ReplayLog, ReplayStartup,
         },
         world::{FrameEffects, TickLane},
     },
@@ -174,7 +174,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     } else {
         replay
     };
-    let verified = ReplayRunner::verify(&retail, &replay, None)?;
+    let verified = vera20k_core::headless_scenario::verify_replay(&retail, &replay, None)?;
     assert_eq!(verified.checked_hashes, 421);
     assert_eq!(verified.final_state_hash, scene.sim().state_hash());
     println!(

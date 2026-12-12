@@ -124,7 +124,7 @@ impl MissionLeafState {
 
     /// Original Foot4D82D2 / FootAI4DA54E. The class idle tail still
     /// runs when the base receiver returns false for a nonzero latch.
-    pub(crate) fn set_foot_idle_entry_latch(&mut self, raw: u8) {
+    pub fn set_foot_idle_entry_latch(&mut self, raw: u8) {
         match self {
             Self::Unit(leaf) => leaf.idle_entry_latch = raw,
             Self::Infantry(leaf) => leaf.idle_entry_latch = raw,
@@ -135,7 +135,7 @@ impl MissionLeafState {
 
     /// Frame-zero constructor used by prepared test fixtures.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) const fn for_entity_category(category: EntityCategory) -> Self {
+    pub const fn for_entity_category(category: EntityCategory) -> Self {
         Self::constructed(category, 0)
     }
 
@@ -217,7 +217,7 @@ impl MissionLeafState {
     }
 
     /// Borrow the Building input without permitting mutation.
-    pub(crate) const fn as_building(&self) -> Option<&BuildingMissionLeaf> {
+    pub const fn as_building(&self) -> Option<&BuildingMissionLeaf> {
         match self {
             Self::Building(leaf) => Some(leaf),
             _ => None,
@@ -251,6 +251,11 @@ impl MissionLeafState {
             Self::Aircraft(leaf) => leaf.firing_sequence_latch,
             Self::Building(_) => 0,
         }
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn set_foot_firing_sequence_for_test(&mut self, raw: u8) {
+        self.set_foot_firing_sequence(raw)
     }
 
     /// Raw Foot+68D state. Its active nonzero producer is Infantry5206B0's
@@ -329,7 +334,7 @@ impl MissionLeafState {
     /// Building `+0x6DD`, written by Mission_Guard (`0x00449701`),
     /// Mission_Attack (`0x0044B008`), the first opening (`0x004467C9`) and
     /// cleared by Update's ready checks (`0x0043FE4D`, `0x0043FFAD`).
-    pub(crate) fn set_building_ready_latch(&mut self, raw: u8) {
+    pub fn set_building_ready_latch(&mut self, raw: u8) {
         self.expect_building_mut().ready_latch = raw;
     }
 
@@ -499,6 +504,11 @@ impl InfantryMissionLeaf {
         self.water_state
     }
 
+    #[cfg(any(test, feature = "test-support"))]
+    pub const fn pending_deploy_for_test(&self) -> u8 {
+        self.pending_deploy()
+    }
+
     pub(crate) const fn pending_deploy(&self) -> u8 {
         self.pending_deploy
     }
@@ -533,7 +543,7 @@ impl BuildingMissionLeaf {
         &self.repair_progress
     }
 
-    pub(crate) const fn ready_latch(&self) -> u8 {
+    pub const fn ready_latch(&self) -> u8 {
         self.ready_latch
     }
 

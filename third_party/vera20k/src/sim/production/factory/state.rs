@@ -1,5 +1,6 @@
 //! Production owns the global enqueue order and the factories it orders.
-use super::{EnqueueOutcome, FactoryEdit, FactoryRegistry, ProductionCategory};
+use super::super::per_factory::{Demand, DemandQueue};
+use super::{EnqueueOutcome, FactoryEdit, FactoryHolder, FactoryRegistry, ProductionCategory};
 use crate::sim::intern::InternedId;
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -19,6 +20,34 @@ pub struct ProductionState {
     /// factory retains its active product and ordered queue; the global
     /// factory update charges the owning House before the House update.
     factories: FactoryRegistry,
+    /// Rules a Wasm module changed during the match (`live_rules`).
+    #[serde(default)]
+    live_rules: crate::sim::production::LiveProductionRules,
+    /// VERA (`PerFactoryQueues=yes`): the orders waiting for a factory,
+    /// oldest first (`per_factory`). Empty in stock play.
+    #[serde(default)]
+    demand: DemandQueue,
+}
+
+impl crate::sim::world::Simulation {
+    /// The live rules' one writer, a Wasm module's `rules_set` during a
+    /// match: `value` (INI text) to an allowlisted production `key` of
+    /// `section` ([`crate::sim::production::LiveProductionRules::write`]).
+    /// Every house's builds take the new rate at the end of the module
+    /// phase, once however many writes there were.
+    pub fn write_live_rule(
+        &mut self,
+        rules: &crate::rules::ruleset::RuleSet,
+        section: &str,
+        key: &str,
+        value: &str,
+    ) -> crate::sim::production::LiveWrite {
+        let written = self.production.live_rules.write(rules, section, key, value);
+        if matches!(written, crate::sim::production::LiveWrite::Written) {
+            self.ext_modules.note_live_rule_write();
+        }
+        written
+    }
 }
 
 impl ProductionState {
@@ -31,8 +60,65 @@ impl ProductionState {
         &self.factories
     }
 
+    /// VERA (`PerFactoryQueues=yes`): every order waiting for a factory,
+    /// oldest first.
+    pub fn demands(&self) -> &[Demand] {
+        self.demand.entries()
+    }
+
+    pub(in crate::sim::production) fn demand_mut(&mut self) -> &mut DemandQueue {
+        &mut self.demand
+    }
+
+    /// The enqueue stamp a per-factory order takes when it is accepted.
+    pub(in crate::sim::production) fn take_enqueue_order(&mut self) -> u64 {
+        let order = self.next_enqueue_order;
+        self.next_enqueue_order = order.saturating_add(1);
+        order
+    }
+
+    /// What BuildLimit counts as in production (`FactoryRegistry::count_total`,
+    /// `FactoryClass::CountTotal @ 0x004CA670`), plus the per-factory orders
+    /// still waiting for a factory.
+    pub(crate) fn count_total(
+        &self,
+        owner: InternedId,
+        category: ProductionCategory,
+        type_id: InternedId,
+    ) -> i32 {
+        self.factories
+            .count_total(owner, category, type_id)
+            .wrapping_add(self.demand.count(owner, type_id))
+    }
+
+    /// The waiting per-factory orders; nothing while there are none.
+    pub(crate) fn hash_demands(&self, hasher: &mut impl std::hash::Hasher) {
+        self.demand.hash_state(hasher);
+    }
+
+    /// The production rules in force over the reader output.
+    pub fn live_rules(&self) -> &crate::sim::production::LiveProductionRules {
+        &self.live_rules
+    }
+
     pub(in crate::sim::production) fn edit_factories(&mut self) -> FactoryEdit<'_> {
         self.factories.edit()
+    }
+
+    /// The delete (`vt+0x20`) of `holder`'s factory: after
+    /// `FactoryClass::AbandonProduction @ 0x004C9FF0`
+    /// ([`crate::sim::world::CallFollowUp::DeleteFactory`]), or a House
+    /// factory's left with nothing to build (HouseAbandon `0x004FAC2D`,
+    /// `0x00509140`'s empty check).
+    pub(crate) fn delete_factory(&mut self, holder: FactoryHolder) {
+        self.edit_factories().remove_factory(holder);
+    }
+
+    /// AbandonProduction's held=NULL (`0x004CA0FF`) of `holder`'s factory,
+    /// after the held object's destructor
+    /// ([`crate::sim::world::CallFollowUp::AbandonTail`]).
+    pub(crate) fn finish_abandon(&mut self, holder: FactoryHolder) {
+        self.edit_factories().finish_abandon(holder);
     }
 
     /// House Begin_Production (0x004FA350) and forced StartNext (0x004CA60A).
@@ -48,7 +134,31 @@ impl ProductionState {
         at_build_limit: bool,
         force: bool,
     ) -> EnqueueOutcome {
-        let outcome = self.factories.enqueue(
+        self.enqueue_at(
+            FactoryHolder::House(owner, category),
+            owner,
+            category,
+            type_id,
+            cost,
+            max_queued,
+            at_build_limit,
+            force,
+        )
+    }
+
+    pub(in crate::sim::production) fn enqueue_at(
+        &mut self,
+        holder: FactoryHolder,
+        owner: InternedId,
+        category: ProductionCategory,
+        type_id: InternedId,
+        cost: i32,
+        max_queued: i32,
+        at_build_limit: bool,
+        force: bool,
+    ) -> EnqueueOutcome {
+        let outcome = self.factories.enqueue_at(
+            holder,
             owner,
             category,
             type_id,
@@ -86,7 +196,7 @@ impl ProductionState {
     }
 
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn factories_mut(&mut self) -> &mut FactoryRegistry {
+    pub fn factories_mut(&mut self) -> &mut FactoryRegistry {
         self.factories_mut_for_test()
     }
 
@@ -141,6 +251,8 @@ impl Default for ProductionState {
             primary_factories: BTreeSet::new(),
             next_enqueue_order: 1,
             factories: FactoryRegistry::default(),
+            live_rules: Default::default(),
+            demand: DemandQueue::default(),
         }
     }
 }

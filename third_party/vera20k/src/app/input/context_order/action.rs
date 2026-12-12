@@ -33,7 +33,7 @@ use crate::sim::world::ControlProjection;
 ///   ordinary immediate move that every Foot's Cell resolver receives. Retail
 ///   Planning Mode uses its existing shared path owner and separate event opcodes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum OrderModifier {
+pub enum OrderModifier {
     /// No modifier held — the object/cell context action stands.
     Normal,
     /// Ctrl — force fire.
@@ -56,7 +56,7 @@ pub(crate) enum OrderModifier {
 /// single-modifier branches. Shift outranks Alt because the cell path returns on
 /// Shift before it ever reaches the Alt test, and the object path returns the
 /// add-to-selection action before the Alt branch.
-pub(crate) fn resolve_order_modifiers(ctrl: bool, shift: bool, alt: bool) -> OrderModifier {
+pub fn resolve_order_modifiers(ctrl: bool, shift: bool, alt: bool) -> OrderModifier {
     if ctrl && shift {
         OrderModifier::AttackMove
     } else if ctrl && alt {
@@ -78,7 +78,7 @@ pub(crate) fn resolve_order_modifiers(ctrl: bool, shift: bool, alt: bool) -> Ord
 /// player may select and has not, select that object instead
 /// (`DisplayClass::BandBox_LeftUp` `0x004ABDD3..0x004ABE11`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum AttackAction {
+pub enum AttackAction {
     None,
     Select,
     Attack,
@@ -119,7 +119,9 @@ pub(super) fn object_attack_is_admitted(
         // returns false. Neither restriction applies to a real Terrain.
         return crate::sim::movement::ground_pose::target_get_coords(
             TargetKind::Entity(target_id),
-            sim,
+            sim.entities(),
+            sim.voxel_anims(),
+            sim.terrain_objects(),
             None,
         )
         .is_some();
@@ -173,7 +175,10 @@ pub(super) fn object_attack_is_admitted(
         kind,
         &combat_weapon::attacker_facts(actor, kind),
         Some(&TargetKind::Entity(target_id)),
-        sim,
+        sim.entities(),
+        sim.terrain_objects(),
+        sim.overlay_grid(),
+        sim.session().binary_frame(),
         sim.interner(),
         cells.as_ref(),
         Some(sim.house_alliances()),
@@ -268,7 +273,7 @@ fn object_target_is_legal(
 /// [`object_attack_is_admitted`]. Both cursor and click use that answer.
 ///
 /// [`Simulation::cell_attack_rung_admits`]: crate::sim::world::Simulation::cell_attack_rung_admits
-pub(crate) fn attack_action(
+pub fn attack_action(
     sim: &crate::sim::world::Simulation,
     rules: &crate::rules::ruleset::RuleSet,
     actor_id: u64,
@@ -287,7 +292,7 @@ pub(crate) fn attack_action(
     )
 }
 
-pub(super) fn attack_action_with(
+pub(in crate::app::input) fn attack_action_with(
     sim: &crate::sim::world::Simulation,
     control: &ControlProjection<'_>,
     rules: &crate::rules::ruleset::RuleSet,
@@ -530,9 +535,11 @@ pub(super) fn attack_action_with(
                 rules,
                 sim.interner(),
             )
-            && (rules
-                .weapon_projectile(weapon)
-                .is_some_and(|projectile| !projectile.ag)
+            // Retail tests AG even over aircraft (447394). Let the building
+            // use its AA projectile when the clicked object is in flight.
+            && (rules.weapon_projectile(weapon).is_some_and(|projectile| {
+                !projectile.ag && !(projectile.aa && airborne_object(sim, rules, target))
+            })
                 || kind.emp_pulse_cannon
                 || kind.is_limpet_mine
                 || actor.mission.current().known()
@@ -845,6 +852,26 @@ pub(in crate::app::input) fn object_action_answers_friendly(
     })
 }
 
+fn airborne_object(
+    sim: &crate::sim::world::Simulation,
+    rules: &crate::rules::ruleset::RuleSet,
+    target: &TargetKind,
+) -> bool {
+    let TargetKind::Entity(id) = *target else {
+        return false;
+    };
+    let Some(unit) = sim.entities().get(id) else {
+        return false;
+    };
+    sim.resolved_terrain().is_some_and(|terrain| {
+        crate::sim::movement::air_movement::is_high_flying_in_query(
+            unit,
+            &crate::map::resolved_terrain::NativeCellQuery::isolated(terrain),
+            Some((rules, sim.interner())),
+        )
+    })
+}
+
 /// The target is an object whose type (vt+0x88) is `Immune=` (`+0x233`),
 /// which every class's object action turns from Attack into NoMove: a
 /// Techno's, or a Terrain object's TerrainType.
@@ -875,7 +902,7 @@ pub(super) fn target_is_immune(
 /// ordinary action paths. Cell7008BD reads GetCurrentWeapon, which also
 /// resolves an occupied building's firing occupant; Object700468 asks
 /// virtual IsArmed.
-pub(crate) fn armed_action(
+pub fn armed_action(
     sim: &crate::sim::world::Simulation,
     rules: &crate::rules::ruleset::RuleSet,
     actor_id: u64,
@@ -939,7 +966,7 @@ pub(super) fn armed_action_with(
 /// either slot's longest range. The query domain is private to input, across
 /// target flight, fire source and InRange, so nested misses never stamp the
 /// simulation's canonical Dummy.
-pub(crate) fn resolved_unit_in_range(
+pub fn resolved_unit_in_range(
     sim: &crate::sim::world::Simulation,
     actor_id: u64,
     target: &TargetKind,
@@ -954,7 +981,10 @@ pub(crate) fn resolved_unit_in_range(
     if let Some(terrain) = terrain {
         let cells = crate::map::resolved_terrain::NativeCellQuery::isolated(terrain);
         return crate::sim::combat::can_fire_at_target_in_query(
-            sim,
+            sim.entities(),
+            sim.terrain_objects(),
+            sim.overlay_grid(),
+            sim.session().binary_frame(),
             rules,
             sim.interner(),
             actor_id,
@@ -965,7 +995,10 @@ pub(crate) fn resolved_unit_in_range(
                 overlay_grid: sim.overlay_grid(),
                 overlay_registry,
                 alliances: Some(sim.house_alliances()),
-                buildings: Some(crate::sim::combat::line_of_fire::CellBuildings::of(sim)),
+                buildings: Some(crate::sim::combat::line_of_fire::CellBuildings::of(
+                    sim.occupancy(),
+                    sim.entities(),
+                )),
             },
             selection_target,
         );
@@ -984,20 +1017,24 @@ pub(crate) fn resolved_unit_in_range(
         object,
         &crate::sim::combat::combat_weapon::attacker_facts(actor, object),
         selection_target,
-        sim,
+        sim.entities(),
+        sim.terrain_objects(),
+        sim.overlay_grid(),
+        sim.session().binary_frame(),
         sim.interner(),
         None,
         Some(sim.house_alliances()),
     ) else {
         return false;
     };
-    let Some(weapon) = crate::sim::combat::combat_weapon::get_weapon(
+    let Some(weapon) = crate::sim::combat::combat_weapon::get_weapon_against(
         actor,
         object,
         index,
         sim.entities(),
         rules,
         sim.interner(),
+        selection_target.copied(),
     ) else {
         return false;
     };
@@ -1007,7 +1044,13 @@ pub(crate) fn resolved_unit_in_range(
     };
     let target = match techno {
         Some(entity) => crate::sim::combat::MaplessTarget::Techno(entity),
-        None => match crate::sim::movement::ground_pose::target_get_coords(*target, sim, None) {
+        None => match crate::sim::movement::ground_pose::target_get_coords(
+            *target,
+            sim.entities(),
+            sim.voxel_anims(),
+            sim.terrain_objects(),
+            None,
+        ) {
             Some(point) => crate::sim::combat::MaplessTarget::Point(point),
             None => return false,
         },

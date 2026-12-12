@@ -10,11 +10,20 @@ Modified build, based on VERA20K";
 
 fn main() -> Result<ExitCode> {
     let first = std::env::args_os().nth(1);
+    let mut args = std::env::args_os().skip(1);
+    if args.any(|arg| arg == "--arena-replay")
+        && let Some(path) = args.next()
+        && let Some(status) = ra_arena_live_replay::engine::dispatch(
+            std::path::Path::new(&path), "ra-arena-viewer",
+        )?
+    {
+        return Ok(ExitCode::from(status.code().and_then(|n| n.try_into().ok()).unwrap_or(1)));
+    }
     match first.as_deref().and_then(OsStr::to_str) {
         Some("--version") => {
             println!(
-                "ra-arena-viewer {} — Modified build, based on VERA20K",
-                env!("CARGO_PKG_VERSION")
+                "ra-arena-viewer {} ({}) — Modified build, based on VERA20K",
+                env!("CARGO_PKG_VERSION"), ra_arena_live_replay::engine::IDENTITY
             );
             return Ok(ExitCode::SUCCESS);
         }
