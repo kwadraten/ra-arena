@@ -14,14 +14,15 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def run(elo, arena, host, game, cpp, toolchain):
+def run(elo, arena, host, game, cpp, toolchain, mode):
     with tempfile.TemporaryDirectory(dir=ROOT / "runtime") as tmp:
         work = Path(tmp)
         package = work / "moon"
         stage = [sys.executable, ROOT / "tools/stage-moonbit.py", "--toolchain", toolchain,
                  "--source", ROOT / "examples/moonbit-sdk/opening/bot.mbt", "--out", package]
         moon = json.loads(subprocess.check_output(stage, cwd=ROOT, timeout=180).splitlines()[-1])
-        room = dict(map="XMP02T2.MAP", rules="full", gameMode="yr:battle", unitCount=0,
+        filename = "XMP10S4.MAP" if mode == "navalwar" else "XMP02T2.MAP"
+        room = dict(map=filename, rules="full", gameMode="yr:" + mode, unitCount=0,
                     scenarioSeed=498121141, maxFrames=1024, intervalFrames=16, botMs=600, repeats=1,
                     mcvRedeploy=False, bots=dict(Moon=moon, Cpp=dict(kind="cpp", path=str(cpp))),
                     lineup=[dict(bot="Moon", side=0, waypoint=0), dict(bot="Cpp", side=0, waypoint=1)])
@@ -58,7 +59,7 @@ def run(elo, arena, host, game, cpp, toolchain):
                 assert a["bot"] == "Moon" and a["wins"] == b["losses"] == 2 and a["elo"] > 1500 > b["elo"]
             else:
                 assert not report["standings"]
-        print("Isolated mixed qualification and ranked pair passed")
+        print("Isolated mixed qualification and ranked pair passed", mode, policy["rulesHash"], flush=True)
         trial = work / "trial"
         first = trial / "match-0001"
         engine = first / "run/engine/round-1.json"
@@ -97,10 +98,12 @@ def run(elo, arena, host, game, cpp, toolchain):
             reject(name, [*basic, "--mixed-policy", config], "Mixed")
         config.write_text(json.dumps(policy | dict(maxFrames=30)), encoding="utf-8")
         reject("short", cmd[:-1], "requires a verified cross-language terminal")
-        for key in ("forcedOptionsSha256", "workerSha256", "rulesHash", "mapSha256"):
+        for key, reason in [("forcedOptionsSha256", "forced room options"), ("workerSha256", "prepared artifact"),
+                            ("rulesHash", "Mixed rules differ"), ("mapSha256", "Mixed map")]:
             config.write_text(json.dumps(policy | {key: "0"*len(policy[key])}), encoding="utf-8")
-            reject(key, cmd[:-1], "Mixed season rejected")
-        config.write_text(json.dumps(policy | dict(gameMode="yr:navalwar")), encoding="utf-8")
+            reject(key, cmd[:-1], reason)
+        changed = "yr:navalwar" if mode == "battle" else "yr:battle"
+        config.write_text(json.dumps(policy | dict(gameMode=changed)), encoding="utf-8")
         reject("stale", [*pinned, "--ranked-mixed", qualification], "another policy")
         config.write_bytes(original)
         raw = replay.read_bytes()
@@ -123,4 +126,9 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("elo", "arena", "host", "game", "cpp", "toolchain"):
         parser.add_argument("--" + key, type=Path, required=True)
-    run(**{k: v.resolve() for k, v in vars(parser.parse_args()).items()})
+    modes = ("battle", "navalwar", "duel", "meatgrind")
+    parser.add_argument("--mode", choices=(*modes, "all"), default="battle")
+    args = vars(parser.parse_args())
+    selected = args.pop("mode")
+    for mode in modes if selected == "all" else [selected]:
+        run(**{k: v.resolve() for k, v in args.items()}, mode=mode)

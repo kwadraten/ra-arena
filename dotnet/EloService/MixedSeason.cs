@@ -116,7 +116,10 @@ internal static class MixedSeason
             lineup = seats.Select((e, i) => new { bot = e.Name, e.Side, waypoint = p.Waypoints[i] })
         };
         File.WriteAllText(config, JsonSerializer.Serialize(room, Policy.Json));
-        var info = new ProcessStartInfo(p.Arena) { UseShellExecute = false, CreateNoWindow = true };
+        var info = new ProcessStartInfo(p.Arena)
+        {
+            UseShellExecute = false, CreateNoWindow = true, RedirectStandardError = true, RedirectStandardOutput = true
+        };
         foreach (var arg in new[] { "run", "--config", config, "--out", output, "--trace", "none",
             "--vera-host", p.Host, "--game", p.Game, "--bot-wall-ms", "4000", "--mixed-policy", policy })
             info.ArgumentList.Add(arg);
@@ -126,8 +129,13 @@ internal static class MixedSeason
             info.ArgumentList.Add(qualification);
         }
         using var process = Process.Start(info) ?? throw new InvalidDataException("Arena process failed");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
         await process.WaitForExitAsync();
-        if (process.ExitCode is not (0 or 2)) throw new InvalidDataException("Arena did not accept the mixed match");
+        await File.WriteAllTextAsync(Path.Combine(folder, "arena.stdout.log"), await stdout);
+        await File.WriteAllTextAsync(Path.Combine(folder, "arena.stderr.log"), await stderr);
+        if (process.ExitCode is not (0 or 2))
+            throw new InvalidDataException($"Arena rejected {Path.GetFileName(folder)}: {(await stderr).Trim()}");
         var row = JsonSerializer.Deserialize<JsonElement>(File.ReadLines(Path.Combine(output, "results.jsonl")).Single());
         var m = JsonSerializer.Deserialize<JsonElement>(File.ReadAllBytes(Path.Combine(output, "manifest.json")));
         if (m.GetProperty("mixedPolicySha256").GetString() != p.Id ||

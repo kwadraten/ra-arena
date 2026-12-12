@@ -28,3 +28,13 @@ python tests/wasm/check_modes.py --arena RaArena.exe --host ra-arena-vera.exe --
 同一命令加 `--variants` 可单独测试本机已安装的 `plot` 和 `plot-ore`。测试核对地图摘要、实际重部署设置、2 或 4 个参赛席加一个固定 AI、跨局轮换、积分排除及回放复算。
 
 使用与 `check_modes.py` 相同的五个路径参数运行 `tests/wasm/check_defense.py`。测试先独立加载地图及规则，再检查规则不匹配、直接坚守、分阶段坚守、角色互换，以及修改胜者或移除裁决记录后的验证失败。
+
+## 混排赛季回归
+
+用 `tools/build-cpp-bot.py` 构建 `tests/wasm/sell-cpp` 到本地新目录。夹具故意卖掉唯一基地，用于在短局内验证换位后胜方与积分方向。准备好 Windows Release 裁判、EloService、host、worker 和本机 MoonBit 工具链后运行以下命令。
+
+```powershell
+python tests/wasm/check_mixed.py --mode all --arena RaArena.exe --elo RaArenaElo.exe --host ra-arena-vera.exe --game GAME_DIR --cpp STAGED_SELL_CPP --toolchain MOON_HOME
+```
+
+该测试在临时目录分别运行 Battle、Naval War、Duel 和 Meat Grinder。每个模式覆盖不计分基准局、双向资格赛、独立计分和帧上限不足以授予资格的情形。拒绝测试包括构建不匹配、CPU 及隔离绕过、错位、资格记录跨模式复用、修改赛报和回放。最后删除临时模块后复核胜方。真实赛季与提交目录不参与测试。
