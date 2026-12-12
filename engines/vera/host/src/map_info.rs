@@ -139,13 +139,22 @@ fn external_catalog_numbers_do_not_select_stock_rows() {
     )))
     .unwrap();
     let map = &fixture["maps"][0];
-    let fixed = map["fixedAi"].as_array().unwrap();
-    let available = info["starts"]
+    // The catalog numbers slots from one. Engine waypoints start at zero.
+    let fixed: Vec<_> = map["fixedAi"]
         .as_array()
         .unwrap()
         .iter()
+        .map(|slot| slot.as_u64().unwrap().checked_sub(1).unwrap())
+        .collect();
+    assert_eq!(loaded["fixedStarts"], json!(fixed));
+    let available: Vec<_> = info["starts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_u64().unwrap())
         .filter(|s| !fixed.contains(s))
-        .count();
-    assert_eq!(loaded["competitorSeats"], available);
+        .collect();
+    assert_eq!(loaded["competitorStarts"], json!(available));
+    assert_eq!(loaded["competitorSeats"], available.len());
     assert!(info.get("extension").is_none());
 }

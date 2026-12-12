@@ -12,6 +12,31 @@ internal static class ProtocolTest
 
     public static async Task RunAsync(Action<bool, string> require)
     {
+        using var catalog = JsonDocument.Parse(Fixture("catalog.json"));
+        var loaded = catalog.RootElement.GetProperty("loaded");
+        var reservations = catalog.RootElement.GetProperty("maps")[0].GetProperty("fixedAi")
+            .EnumerateArray().Select(slot => new FixedAiSeat(slot.GetInt32(), 3)).ToArray();
+        var room = new ArenaConfig
+        {
+            Rules = "full", GameMode = "yr:navalwar", Players = JsonSerializer.SerializeToElement("max"),
+            Fill = "bot", Repeats = 3, FixedAi = reservations
+        };
+        var schedule = MatchPlan.Create(room, new Dictionary<string, string> { ["bot"] = "fixture" },
+            Directory.GetCurrentDirectory(), null).ResolveSeats(new MapSeats(4, [0, 1, 2, 3]));
+        int competitors = loaded.GetProperty("competitorSeats").GetInt32();
+        var starts = loaded.GetProperty("competitorStarts").Deserialize<int[]>()!;
+        var fixedStarts = loaded.GetProperty("fixedStarts").Deserialize<int[]>()!;
+        foreach (var round in schedule.Rounds)
+        {
+            var slots = round.Seats!;
+            require(round.CompetitorSeats(room) == competitors &&
+                slots.Take(competitors).Select(s => s.Waypoint).Order().SequenceEqual(starts) &&
+                slots.Skip(competitors).All(s => s.Native) &&
+                slots.Skip(competitors).Select(s => s.Waypoint).SequenceEqual(fixedStarts),
+                "catalog fixed slots convert to exact engine waypoints");
+        }
+        require(schedule.Rounds.Select(r => r.Seats![0].Waypoint).SequenceEqual(starts),
+            "competitors rotate over unreserved starts");
         var json = Fixture("view4.json");
         var view = JsonSerializer.Deserialize<BotView>(json, Program.Json)!;
         var expected = Convert.FromHexString(Fixture("view4.hex").Replace("\n", ""));

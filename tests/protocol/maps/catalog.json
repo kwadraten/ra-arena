@@ -4,5 +4,5 @@
     {"file":"plural.yrm","modes":[],"fixedAi":[]}
   ],
   "room":{"namespace":"example","id":"navalwar","listIndex":6,"originalRow":8,"superWeapons":false},
-  "loaded":{"originalRow":8,"class":"ManBattle","superWeapons":false,"competitorSeats":3}
+  "loaded":{"originalRow":8,"class":"ManBattle","superWeapons":false,"competitorSeats":3,"competitorStarts":[0,2,3],"fixedStarts":[1]}
 }

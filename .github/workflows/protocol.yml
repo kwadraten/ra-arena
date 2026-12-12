@@ -30,3 +30,17 @@ jobs:
       - run: python tests/protocol/check_package.py
       - run: clang++ -std=c++20 -I examples/cpp-sdk -fsyntax-only examples/ladder/minimal-cpp-bot/main.cpp
       - run: python tests/protocol/check_moonbit.py
+  referee:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: |
+            dotnet
+            tests/protocol
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "8.0.x"
+      - run: dotnet restore dotnet/Arena --locked-mode
+      - run: dotnet run --project dotnet/Arena --configuration Release --no-restore -- self-test
+      - run: dotnet run --project dotnet/EloService --configuration Release -- --self-test
