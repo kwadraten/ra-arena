@@ -6,7 +6,7 @@ use vera20k_core::{
     headless_scenario::{HeadlessScenario, battle_session, load_session},
     sim::{house_state::HouseDifficulty, intern::InternedId, world::Simulation},
     skirmish_launch::{
-        AiDifficulty, LaunchCountry, LaunchStartPosition, LaunchTeam, SkirmishLaunchSession,
+        AiDifficulty, LaunchCountry, LaunchStartPosition, LaunchTeam, SkirmishLaunchMode, SkirmishLaunchSession,
     },
 };
 
@@ -115,6 +115,10 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
         .map(|seat| (LaunchCountry::ALL[seat.country], seat_ai_difficulty(seat)))
         .collect();
     let mut launch = battle_session(&cfg.map, &opponents);
+    if let Some(row) = cfg.stock_mode {
+        launch.mode =
+            SkirmishLaunchMode::stock(row).ok_or_else(|| anyhow!("unknown stock mode"))?;
+    }
     // Arena's native baseline uses the pre-commander team AI. Adaptive
     // commanders use player rules and skip the difficulty opening grant.
     for (index, (ai, seat)) in launch.opponents.iter_mut().zip(natives).enumerate() {
@@ -151,6 +155,12 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
     scene.runtime.simulation.set_arena_effect_rules(true);
     scene.runtime.simulation.set_arena_no_brute_recycle(true);
     let sim = scene.sim();
+    if cfg.stock_mode.is_some() {
+        ensure!(
+            sim.session().multiplayer_mode_class() == Some(launch.mode.class),
+            "loaded multiplayer mode does not match the requested row"
+        );
+    }
     let owners = cfg
         .seats
         .iter()

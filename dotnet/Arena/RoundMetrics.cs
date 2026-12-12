@@ -6,6 +6,7 @@ internal sealed class RoundMetrics(int seats = 2)
     public int[] Frames { get; } = new int[seats];
     public int[] Sent { get; } = new int[seats];
     public int Decisions { get; set; }
+    public System.Text.Json.JsonElement? EffectiveMode { get; set; }
     public string? StateHash { get; set; }
     public string? RulesHash { get; set; }
     public string? MapHash { get; set; }
@@ -48,7 +49,7 @@ internal sealed class RoundMetrics(int seats = 2)
     public RoundObservation Wrap(Outcome result, int decisions, bool nativeBrutal = false, int gameTimeFrames = 0) =>
         new(result, decisions, Frames, Sent, _moved, _economy, _terrain, _orders,
             _buildings.Select(Sorted).ToArray(), _units.Select(Sorted).ToArray(), _production, _enemies,
-            nativeBrutal, StateHash, RulesHash, MapHash, OrdersPerStep: _steps, GameTimeFrames: gameTimeFrames);
+            nativeBrutal, StateHash, RulesHash, MapHash, OrdersPerStep: _steps, GameTimeFrames: gameTimeFrames, EffectiveMode: EffectiveMode);
 
     private static string[] Sorted(HashSet<string> values) => values.Order(StringComparer.Ordinal).ToArray();
 }

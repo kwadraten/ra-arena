@@ -75,3 +75,32 @@ internal static class RetailMap
         }
     }
 }
+
+// Stock row numbers are stable engine identifiers. External list indexes are unrelated.
+internal sealed record StockMode(string Id, int OriginalRow, string Class, string OverrideFile)
+{
+    public static StockMode Resolve(string id) => id switch
+    {
+        "yr:battle" => new(id, 1, "Battle", "MPBattleMD.ini"),
+        "yr:duel" => new(id, 6, "ManBattle", "MPDuelMD.ini"),
+        "yr:navalwar" => new(id, 8, "ManBattle", "MPNavalMD.ini"),
+        _ => throw new ArgumentException($"Unsupported gameMode '{id}'")
+    };
+
+    public void Verify(JsonElement? effective, ArenaConfig cfg)
+    {
+        if (effective is not { ValueKind: JsonValueKind.Object } v ||
+            v.GetProperty("namespace").GetString() != "yr" ||
+            v.GetProperty("originalRow").GetInt32() != OriginalRow ||
+            v.GetProperty("class").GetString() != Class || v.GetProperty("overrideFile").GetString() != OverrideFile ||
+            v.GetProperty("startingCredits").GetInt32() != cfg.StartingCredits ||
+            v.GetProperty("unitCount").GetInt32() != cfg.UnitCount ||
+            v.GetProperty("bases").GetBoolean() != cfg.FullGame ||
+            v.GetProperty("shortGame").GetBoolean() != (cfg.ShortGame ?? cfg.FullGame) ||
+            v.GetProperty("superWeapons").GetBoolean() != cfg.Superweapons ||
+            v.GetProperty("mcvRedeploy").GetBoolean() != (cfg.McvRedeploy ?? false) ||
+            v.GetProperty("fogOfWar").GetBoolean() != (cfg.FogOfWar ?? false) ||
+            !v.GetProperty("shroud").GetBoolean() || v.GetProperty("allyChangeAllowed").GetBoolean())
+            throw new InvalidDataException($"Loaded VERA mode or room options differ from {Id}");
+    }
+}

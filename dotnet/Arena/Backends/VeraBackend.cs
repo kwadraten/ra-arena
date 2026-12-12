@@ -12,6 +12,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     internal const int TickMs = 22;
     internal const int LogicFps = 1000 / TickMs; // Host MatchConfig::hz(): the integer replay clock.
     private string? _mapSnapshot;
+    private JsonElement? _mapInfo;
     private bool _orderReceipts;
     private bool _terrainGems;
     private bool _harvestCargo;
@@ -77,8 +78,12 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             var root = json.RootElement;
             int max = root.GetProperty("maxSeats").GetInt32();
             int[] starts = root.GetProperty("starts").EnumerateArray().Select(e => e.GetInt32()).ToArray();
-            if (max is < 0 or > MatchPlan.MaxSeats || starts.Any(s => s is < 0 or > 7))
+            if (max is < 0 or > MatchPlan.MaxSeats || starts.Any(s => s is < 0 or > 7) ||
+                starts.Distinct().Count() != starts.Length || max > starts.Length ||
+                root.TryGetProperty("capacity", out var capacity) &&
+                max != Math.Min(MatchPlan.MaxSeats, Math.Min(starts.Length, capacity.GetInt32())))
                 throw new InvalidDataException("Invalid map-info reply from VERA host");
+            _mapInfo = root.Clone();
             return new(max, starts);
         }
         finally { Stop(process); }
@@ -107,6 +112,16 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (Assets.IsWithin(game, output)) throw new ArgumentException("--out must be outside the retail game directory");
         string? hostVersion = await VersionAsync(host, ct);
         RecordHostVersion(manifest, hostVersion);
+        if (cfg.GameMode is { } selected)
+        {
+            if (hostVersion?.Contains("stock-mode-v1", StringComparison.Ordinal) != true)
+                throw new ArgumentException("VERA host lacks stock-mode-v1");
+            manifest["selectedMode"] = StockMode.Resolve(selected);
+            if (_mapInfo is null) await MapSeatsAsync(ct);
+            if (!cfg.Multi && cfg.Waypoints.Except(_mapInfo!.Value.GetProperty("starts").EnumerateArray()
+                .Select(s => s.GetInt32())).Any())
+                throw new ArgumentException("Requested waypoint is not a map start");
+        }
         _orderReceipts = hostVersion?.Contains("order-receipts", StringComparison.Ordinal) == true;
         _multiSeat = hostVersion?.Contains("multi-seat", StringComparison.Ordinal) == true;
         // Old hosts reject the unknown config key, so it is written only after
@@ -151,6 +166,16 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             if (catalog is not null && !Equals(manifest["mapSha256"], catalog.CommunitySha256))
                 throw new InvalidDataException("Community map changed while preparing the match");
         }
+        if (_mapInfo is { } meta && meta.TryGetProperty("sourceSha256", out var source) &&
+            source.GetString() is { } hash)
+        {
+            if (hash.Length != 64 || !hash.All(char.IsAsciiHexDigit) ||
+                manifest.TryGetValue("mapSha256", out var expected) &&
+                !hash.Equals(expected as string, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException("VERA map source changed after preflight");
+            manifest["mapSha256"] = hash;
+            manifest["mapInfo"] = meta;
+        }
         manifest["tickMs"] = TickMs;
         manifest["maxOrdersPerStep"] = cfg.MaxOrdersPerStep;
         manifest["hostPace"] = mode == "spectate" || timing == "realtime" ? "realtime" : "unpaced";
@@ -189,6 +214,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         };
         if (cfg.NativeAiSide is { } nativeAiSide)
             doc["nativeAiSide"] = nativeAiSide;
+        if (cfg.GameMode is { } selected)
+            doc["stockMode"] = StockMode.Resolve(selected).OriginalRow;
         if (cfg.McvRedeploy is { } redeploy)
             doc["mcvRedeploy"] = redeploy;
         doc["fogOfWar"] = cfg.FogOfWar == true;
@@ -361,6 +388,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 if (header.StartsWith("RESULT ", StringComparison.Ordinal))
                 {
                     var (result, proof) = ParseResult(header[7..], end, metrics, maxFrames, nativeSeats, expectedNativeDifficulty, seat);
+                    if (cfg.GameMode is { } selected)
+                        StockMode.Resolve(selected).Verify(metrics.EffectiveMode, cfg);
                     if (await bots.DrainAsync(ct) is { } lateFault) result = lateFault;
                     return Wrap(result, tick, proof);
                 }
@@ -438,7 +467,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private sealed record HostResult(string? Status, string? Winner, string? Reason, int Frames, int[]? OrdersSent,
         string? StateHash, string? RulesHash, string? MapHash, NativeAiProof? NativeAiProof,
         Dictionary<int, int>[]? OrdersPerStep, string[]? Winners = null,
-        Dictionary<string, string>? Faults = null, int? Decisions = null);
+        Dictionary<string, string>? Faults = null, int? Decisions = null, JsonElement? EffectiveMode = null);
 
     private static (Outcome, NativeAiProof?) ParseResult(string json, Phase?[] end, RoundMetrics metrics,
         int maxFrames, int nativeSeats, string? expectedNativeDifficulty, int seat)
@@ -469,6 +498,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         metrics.StateHash = result.StateHash;
         metrics.MapHash = result.MapHash;
         metrics.RulesHash = result.RulesHash;
+        metrics.EffectiveMode = result.EffectiveMode;
         return (new(result.Status, result.Winner, result.Reason, Winners: winners.Length > 1 ? winners : null), result.NativeAiProof);
 
         static bool ValidHash(string? hash) => hash is { Length: 16 } && hash.All(char.IsAsciiHexDigit);

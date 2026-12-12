@@ -44,6 +44,8 @@ pub struct MatchResult {
     pub orders_sent: Vec<u64>,
     pub orders_per_step: Vec<BTreeMap<usize, u64>>,
     pub state_hash: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effective_mode: Option<serde_json::Value>,
     pub rules_hash: String,
     pub map_hash: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -146,6 +148,20 @@ fn run_match(
         replay_out.display()
     );
     let mut game = launch::launch(retail, cfg)?;
+    let effective_mode = cfg.stock_mode.map(|_| {
+        let mode = &game.launch.mode;
+        let session = game.scene.sim().session();
+        let opts = session.game_options();
+        serde_json::json!({
+            "namespace": "yr", "originalRow": mode.id, "class": format!("{:?}", mode.class),
+            "overrideFile": mode.override_file,
+            "startingCredits": opts.starting_credits, "unitCount": opts.unit_count,
+            "shortGame": opts.short_game, "bases": opts.bases, "superWeapons": opts.super_weapons,
+            "mcvRedeploy": opts.mcv_redeploy, "fogOfWar": opts.fog_of_war, "shroud": opts.shroud,
+            "techLevel": opts.tech_level, "allyChangeAllowed": opts.ally_change_allowed,
+            "buildOffAlly": opts.build_off_ally
+        })
+    });
     let seats = cfg.seats.len();
     let native_ai_proof = (cfg.native_seats() > 0)
         .then(|| {
@@ -541,6 +557,7 @@ fn run_match(
         orders_sent,
         orders_per_step,
         state_hash,
+        effective_mode,
         rules_hash: format!("{:016x}", log.header.rules_hash),
         map_hash: format!("{:016x}", game.scene.map.ini.content_hash()),
         native_ai_proof,

@@ -1,0 +1,14 @@
+[Basic]
+Name=Example
+MinPlayer=2
+MaxPlayer=4
+GameMode=Battle, NavalWar, battle, ,Duel
+[Map]
+Size=0,0,60,64
+LocalSize=2,4,56,55
+Theater=SNOW
+[Waypoints]
+0=30040
+1=40030
+2=50060
+3=60050

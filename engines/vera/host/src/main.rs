@@ -1,3 +1,5 @@
+mod map_info;
+
 use std::{
     env,
     io::{self, Write},
@@ -14,7 +16,6 @@ use vera20k_core::{
     assets::asset_manager::{AssetManager, MediaArchiveMode},
     map::{
         source::{self, LoadedMapSource, TransferMapSource},
-        waypoints,
     },
 };
 
@@ -32,7 +33,7 @@ fn main() -> Result<()> {
     let verb = args.next().context(HELP)?;
     if verb == "--version" {
         println!(
-            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; terrain-gems; harvest-cargo; terrain-delta; map-objects; player-roster; strategic-movement; own-veterancy; map-knowledge; superweapon-timers)",
+            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; stock-mode-v1; terrain-gems; harvest-cargo; terrain-delta; map-objects; player-roster; strategic-movement; own-veterancy; map-knowledge; superweapon-timers)",
             env!("CARGO_PKG_VERSION"), ra_arena_live_replay::engine::IDENTITY
         );
         return Ok(());
@@ -141,18 +142,15 @@ fn main() -> Result<()> {
         let name = name.to_str().context("map name must be UTF-8")?;
         let retail = game_dir(retail)?;
         let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL)?;
-        let ini = source::load_map_ini_by_name_or_path_with_assets(&retail, name, &assets)?.ini;
-        let capacity = waypoints::skirmish_player_capacity(&ini).max(0) as usize;
-        let starts: Vec<u32> =
-            waypoints::multiplayer_start_waypoints(&waypoints::parse_waypoints(&ini))
-                .into_iter()
-                .map(|wp| wp.index)
-                .collect();
-        let max_seats = capacity.min(starts.len()).min(MAX_SEATS);
-        println!(
-            "{}",
-            serde_json::json!({ "capacity": capacity, "starts": starts, "maxSeats": max_seats })
-        );
+        let loaded = source::load_map_ini_by_name_or_path_with_assets(&retail, name, &assets)?;
+        let mut info = map_info::describe(&loaded.ini)?;
+        info["sourceSha256"] = match loaded.source {
+            LoadedMapSource::Loose { source_sha256, .. }
+            | LoadedMapSource::Mix { source_sha256, .. }
+            | LoadedMapSource::Bundled { source_sha256, .. } => source_sha256.into(),
+            _ => serde_json::Value::Null,
+        };
+        println!("{info}");
     } else if verb == "retail-map" {
         let name = map_name.context("--name is required")?;
         let name = name.to_str().context("map name must be UTF-8")?;

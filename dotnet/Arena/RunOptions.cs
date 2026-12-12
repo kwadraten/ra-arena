@@ -89,6 +89,12 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
 
     internal void ValidateCppRun(MatchPlan plan, bool allowExe, bool allowUnsandboxedCpp)
     {
+        if (plan.Settings.GameMode is { } id)
+        {
+            _ = StockMode.Resolve(id);
+            if (RankedCpp || Engine != "vera" || Mode != "headless" || !plan.Settings.FullGame)
+                throw new ArgumentException("Explicit gameMode requires an unranked headless VERA full game");
+        }
         bool useCpp = plan.Bots.Values.Any(bot => bot.Cpp);
         if (plan.Bots.Values.Any(bot => bot.Wasm) &&
             (Engine != "vera" || !OperatingSystem.IsWindows() || allowUnsandboxedCpp || allowExe ||

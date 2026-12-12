@@ -18,7 +18,8 @@ internal sealed record RoundObservation(Outcome Result, int Decisions, int[] Fra
     string[][] SeenBuildingTypes, string[][] SeenUnitTypes, int[] ProductionSlots, int[] VisibleEnemies,
     bool NativeBrutalVerified = false, string? StateHash = null, string? RulesHash = null, string? MapHash = null,
     NativeAiProof? NativeAiProof = null, Dictionary<int, int>[]? OrdersPerStep = null, string[]? TraceFiles = null,
-    int GameTimeFrames = 0, int[]? PlatformStalls = null, string? TimingFault = null, string[]? BotWorkers = null);
+    int GameTimeFrames = 0, int[]? PlatformStalls = null, string? TimingFault = null, string[]? BotWorkers = null,
+    JsonElement? EffectiveMode = null);
 
 internal sealed record NativeAiProof(int NonPassiveHouses, bool? Human, string? Difficulty, bool? CommandDriven);
 
@@ -188,7 +189,7 @@ internal static class Tournament
         var timing = options.Timing;
         string timingMode = backend.EffectiveTiming(timing.Mode);
         bool hasCpp = plan.Bots.Values.Any(bot => bot.Cpp);
-        bool ranked = timing.Ranked && (!hasCpp || options.RankedCpp) && !plan.Bots.Values.Any(b => b.Wasm);
+        bool ranked = plan.Settings.GameMode is null && timing.Ranked && (!hasCpp || options.RankedCpp) && !plan.Bots.Values.Any(b => b.Wasm);
         var limits = backend.Limits(plan.Settings);
         var manifest = new Dictionary<string, object?>
         {
@@ -263,7 +264,7 @@ internal static class Tournament
                 video,
             }, Program.Json));
             if (observed.RulesHash is not null || observed.MapHash is not null)
-                hashes[round.Id] = new { observed.RulesHash, observed.MapHash };
+                hashes[round.Id] = new { observed.RulesHash, observed.MapHash, observed.EffectiveMode };
             if (round.NativeSeats(plan.Settings) > 0)
                 skirmishProofs[round.Id] = new { observed.NativeBrutalVerified, observed.NativeAiProof };
             UpdateManifest(first: false);

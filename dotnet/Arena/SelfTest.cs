@@ -767,6 +767,14 @@ internal static class SelfTest
 
     private static void CheckMultiSeat()
     {
+        var sparse = new MapSeats(2, [2, 6]);
+        var auto = new ArenaConfig { Rules = "full", Lineup = [new("iron"), new("native-brutal")] };
+        RejectSeats(auto with { Lineup = [new("iron", Waypoint: 1), new("native-brutal")] }, sparse, "not a map start");
+        var scheduled = MatchPlan.Create(auto, new() { ["iron"] = "iron.cpp-artifact" },
+            Directory.GetCurrentDirectory(), null).ResolveSeats(sparse);
+        Require(scheduled.Rounds.Single().Seats!.Select(s => s.Waypoint).SequenceEqual([2, 6]), "sparse map starts");
+        Require(StockMode.Resolve("yr:navalwar").OriginalRow == 8 && StockMode.Resolve("yr:duel").OriginalRow == 6,
+            "stock rows must not use external list indexes");
         var plot = new MapSeats(8, [0, 1, 2, 3, 4, 5, 6, 7]);
         var bots = new Dictionary<string, string> { ["iron"] = "iron.cpp-artifact", ["rush"] = "rush.cpp-artifact" };
         var cfg = JsonSerializer.Deserialize<ArenaConfig>("""

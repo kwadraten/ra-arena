@@ -1,0 +1,8 @@
+{
+  "maps": [
+    {"file":"singular.yrm","modes":["battle","navalwar","duel"],"fixedAi":[2],"extension":"unknown.example"},
+    {"file":"plural.yrm","modes":[],"fixedAi":[]}
+  ],
+  "room":{"namespace":"example","id":"navalwar","listIndex":6,"originalRow":8,"superWeapons":false},
+  "loaded":{"originalRow":8,"class":"ManBattle","superWeapons":false,"competitorSeats":3}
+}

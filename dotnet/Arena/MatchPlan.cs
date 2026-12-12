@@ -20,6 +20,7 @@ internal sealed record ArenaConfig
     internal int[]? ExplicitWaypoints => _waypoints;
     internal int[]? ExplicitRally => _rally;
     public string Rules { get; init; } = "tactical";
+    public string? GameMode { get; init; }
     public string? Map { get; init; }
     public string VeraMap { get; init; } = "XMP02T2.MAP";
     public bool? McvRedeploy { get; init; }
@@ -181,7 +182,9 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         }
         var fixedStarts = lineup.Where(s => s.Waypoint is not null).Select(s => s.Waypoint!.Value).ToArray();
         if (fixedStarts.Distinct().Count() != fixedStarts.Length) throw new ArgumentException("lineup waypoints must be distinct");
-        int[] free = cfg.Waypoints.Concat(map.Starts).Distinct().Where(wp => !fixedStarts.Contains(wp)).ToArray();
+        if (fixedStarts.Except(map.Starts).Any()) throw new ArgumentException("lineup waypoint is not a map start");
+        int[] free = cfg.Waypoints.Concat(map.Starts).Distinct()
+            .Where(wp => map.Starts.Contains(wp) && !fixedStarts.Contains(wp)).ToArray();
         int open = lineup.Count(s => s.Waypoint is null);
         if (free.Length < open) throw new ArgumentException($"Map has {free.Length + fixedStarts.Length} start waypoints for {players} seats");
         string[] names = SeatNames(lineup.Select(s => s.Bot).ToArray());

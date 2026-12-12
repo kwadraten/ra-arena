@@ -40,6 +40,8 @@ pub struct SeatConfig {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct MatchConfig {
+    /// Stock MPModesMD row, never a lobby list index.
+    pub stock_mode: Option<i32>,
     pub map: String,
     pub seed: u32,
     pub seats: Vec<SeatConfig>,
@@ -196,6 +198,10 @@ impl MatchConfig {
             "maxOrdersPerStep out of range"
         );
         ensure!(!self.map.trim().is_empty(), "map is required");
+        if let Some(row) = self.stock_mode {
+            ensure!(matches!(row, 1 | 6 | 8), "unsupported stock mode");
+            ensure!(self.full(), "stock mode requires full rules");
+        }
         self.frame_cap()?;
         ensure!(
             (1..=i32::MAX as u64).contains(&self.interval_frames),

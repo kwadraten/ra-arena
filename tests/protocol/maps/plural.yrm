@@ -1,0 +1,12 @@
+[Basic]
+Name=Example
+MinPlayers=1
+MaxPlayer=3
+MaxPlayers=8
+GameMode=
+[Map]
+Size=0,0,60,64
+Theater=TEMPERATE
+[Waypoints]
+0=30040
+1=40030
