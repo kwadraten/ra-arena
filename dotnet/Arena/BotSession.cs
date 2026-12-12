@@ -222,7 +222,10 @@ internal sealed class BotSession : IDisposable
     private async Task<string[]> DecideWireAsync(BotView view, ReadOnlyMemory<byte> line, int timeoutMs, CancellationToken ct, TraceStep? trace,
         bool accountTimeout)
     {
-        if (line.Length > BotProtocol.ObservationBytes + 1) throw BotFault.Create("protocol_error");
+        // Arena owns the observation. An oversized snapshot cannot be
+        // attributed to a controller that has not received any of its bytes.
+        if (line.Length > BotProtocol.ObservationBytes + 1)
+            throw new InvalidDataException($"Arena observation exceeds {BotProtocol.ObservationBytes} bytes");
         ObservationWireBytes += line.Length;
         if (trace is not null) trace.Observation = line;
         var msg = await ExchangeAsync(line, TimeSpan.FromMilliseconds(timeoutMs), ct, trace: trace, accountTimeout: accountTimeout);

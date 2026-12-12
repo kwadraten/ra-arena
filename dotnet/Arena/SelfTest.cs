@@ -376,7 +376,18 @@ internal static class SelfTest
         await BotPackagingTest.ExpectFaultAsync("sparse", "invalid_action", vr, Require);
         await BotPackagingTest.ExpectFaultAsync("too-many", "invalid_action", yr, Require);
         using (var worker = await BotPackagingTest.Start("wait"))
+        {
+            var oversized = yr with
+            {
+                Terrain = Enumerable.Range(0, 50_000).Select(i => new TerrainCell(i % 512, i / 512, 5, true)).ToArray()
+            };
+            bool rejected = false;
+            try { await worker.DecideOrdersAsync(oversized, 2000, CancellationToken.None); }
+            catch (InvalidDataException e) when (e.Message.Contains("Arena observation")) { rejected = true; }
+            Require(rejected && worker.ObservationWireBytes == 0,
+                "referee rejects oversized public snapshots before delivery without forfeiting the bot");
             Require((await worker.DecideOrdersAsync(yr, 2000, CancellationToken.None)).Length == 0, "empty array waits");
+        }
     }
 
     private static void CheckYrBatch(string directory)
