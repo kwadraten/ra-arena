@@ -12,7 +12,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     internal const int TickMs = 22;
     internal const int LogicFps = 1000 / TickMs; // Host MatchConfig::hz(): the integer replay clock.
     private string? _mapSnapshot;
-    private string? _mixedMapHash;
+    private string? _verifiedMapHash;
     private JsonElement? _mapInfo;
     private bool _orderReceipts;
     private bool _ruleChunks;
@@ -78,15 +78,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             }
             using var json = JsonDocument.Parse(await stdout);
             var root = json.RootElement;
-            int max = root.GetProperty("maxSeats").GetInt32();
-            int[] starts = root.GetProperty("starts").EnumerateArray().Select(e => e.GetInt32()).ToArray();
-            if (max is < 0 or > MatchPlan.MaxSeats || starts.Any(s => s is < 0 or > 7) ||
-                starts.Distinct().Count() != starts.Length || max > starts.Length ||
-                root.TryGetProperty("capacity", out var capacity) &&
-                max != Math.Min(MatchPlan.MaxSeats, Math.Min(starts.Length, capacity.GetInt32())))
-                throw new InvalidDataException("Invalid map-info reply from VERA host");
+            var seats = MapSeats.FromHost(root);
             _mapInfo = root.Clone();
-            return new(max, starts);
+            return seats;
         }
         finally { Stop(process); }
     }
@@ -121,6 +115,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 !hostVersion.Contains("match-info-v1", StringComparison.Ordinal) ||
                 !hostVersion.Contains("public-rules-v3", StringComparison.Ordinal))
                 throw new ArgumentException("Explicit modes require stock-mode-v1, stock-layer-hash-v2, match-info-v1 and public-rules-v3");
+            if (cfg.UnverifiedObjective && !hostVersion.Contains("unverified-objective-v1", StringComparison.Ordinal))
+                throw new ArgumentException("Experimental objectives require unverified-objective-v1");
             manifest["selectedMode"] = StockMode.Resolve(selected);
             var forced = new
             {
@@ -225,7 +221,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 !hash.Equals(expected as string, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException("VERA map source changed after preflight");
             manifest["mapSha256"] = hash;
-            if (cfg.MixedRules is not null) _mixedMapHash = hash;
+            _verifiedMapHash = hash;
             manifest["mapInfo"] = meta;
         }
         manifest["tickMs"] = TickMs;
@@ -264,6 +260,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 : round.Bots.Select((bot, i) => SeatDoc(bot, round.Sides is { } rs && i < rs.Length ? rs[i] : (i == 1 ? cfg.NativeAiSide : null) ?? cfg.Side,
                     i, round.Waypoint(cfg, i), null, false, i == 1 ? Round.NativeDifficulty(bot) : null)).ToArray(),
         };
+        if (cfg.UnverifiedObjective) doc["unverifiedObjective"] = true;
         if (cfg.Defense is { } policy) doc["defense"] = policy;
         if (cfg.NativeAiSide is { } nativeAiSide)
             doc["nativeAiSide"] = nativeAiSide;
@@ -328,8 +325,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                         NativeBrutalVerified = false, NativeAiProof = null };
                 if (cfg.Defense is not null && result.Result.Decision is { } decision)
                     await VerifyReplayAsync(config, replay, result, decision, wall.Token);
-                if (cfg.MixedRules is not null)
-                    await VerifyReplayAsync(config, replay, result, null, wall.Token);
+                if (cfg.MixedRules is not null || cfg.UnverifiedObjective && result.Result.Status == "invalid")
+                    await VerifyReplayAsync(config, replay, result, null, wall.Token, cfg.UnverifiedObjective);
                 replayComplete = true;
                 return result;
             }
@@ -364,10 +361,10 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             Path.Combine(Directory.CreateDirectory(Path.Combine(output, directory)).FullName, name + extension);
     }
 
-    private sealed record StockResult(string Status, string[] Winners, string MapSha256, string RulesHash);
+    private sealed record ReplayResult(string Status, string[] Winners, string MapSha256, string RulesHash, string? Reason = null);
 
     private async Task VerifyReplayAsync(string config, string replay, RoundObservation result,
-        DefenseDecision? expected, CancellationToken ct)
+        DefenseDecision? expected, CancellationToken ct, bool unverified = false)
     {
         var info = StartInfo(host, "verify", "--ra2-dir", game, "--replay", replay, "--config", config);
         info.RedirectStandardError = true;
@@ -380,7 +377,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             if (verifier.ExitCode != 0)
                 throw new InvalidDataException($"Replay failed verification: {(await errors).Trim()}");
             string[] lines = (await output).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
-            string prefix = expected is null ? "verified stock " : "verified defense ";
+            string prefix = unverified ? "verified trial " :
+                expected is null ? "verified stock " : "verified defense ";
             if (lines.Length != 2 || !lines[0].StartsWith(prefix, StringComparison.Ordinal) ||
                 !lines[1].EndsWith($" final_tick={result.GameTimeFrames} hash={result.StateHash}", StringComparison.Ordinal))
                 throw new InvalidDataException("Replay frame or state hash differs from live match");
@@ -390,10 +388,11 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 if (JsonSerializer.Deserialize<DefenseDecision>(proof, Program.Json) != expected)
                     throw new InvalidDataException("Defense replay and live decision disagree");
             }
-            else if (JsonSerializer.Deserialize<StockResult>(proof, Program.Json) is not { Winners: not null } stock ||
-                stock.MapSha256 != _mixedMapHash || stock.RulesHash != result.RulesHash ||
+            else if (JsonSerializer.Deserialize<ReplayResult>(proof, Program.Json) is not { Winners: not null } stock ||
+                stock.MapSha256 != _verifiedMapHash || stock.RulesHash != result.RulesHash ||
+                unverified && stock.Reason != result.Result.Reason ||
                 stock.Status != result.Result.Status || !stock.Winners.SequenceEqual(result.Result.WinningSeats))
-                throw new InvalidDataException("Mixed replay and live result disagree");
+                throw new InvalidDataException("Replay and live result disagree");
         }
         finally { Stop(verifier); }
     }
@@ -492,7 +491,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 previousBatchSeat = null;
                 if (header.StartsWith("RESULT ", StringComparison.Ordinal))
                 {
-                    var (result, proof) = ParseResult(header[7..], end, metrics, maxFrames, nativeSeats, expectedNativeDifficulty, seat);
+                    var (result, proof) = ParseResult(header[7..], end, metrics, maxFrames, nativeSeats, expectedNativeDifficulty, seat, cfg.UnverifiedObjective);
                     if (cfg.GameMode is { } selected)
                     {
                         StockMode.Resolve(selected).Verify(metrics.EffectiveMode, cfg);
@@ -603,7 +602,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         Dictionary<string, string>? Faults = null, int? Decisions = null, JsonElement? EffectiveMode = null, DefenseDecision? Decision = null);
 
     private static (Outcome, NativeAiProof?) ParseResult(string json, Phase?[] end, RoundMetrics metrics,
-        int maxFrames, int nativeSeats, string? expectedNativeDifficulty, int seat)
+        int maxFrames, int nativeSeats, string? expectedNativeDifficulty, int seat, bool unverified)
     {
         var result = JsonSerializer.Deserialize<HostResult>(json, Program.Json);
         int all = metrics.Sent.Length;
@@ -615,7 +614,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         Phase?[] expected = known ? Enumerable.Range(0, all).Select(i => (Phase?)(winners.Length == 0 ? Phase.Draw :
             winners.Contains(Tournament.Seat(i)) ? Phase.Win : Phase.Loss)).ToArray() : [];
         if (result is null || seat != 0 || expected.Length == 0 || !end.SequenceEqual(expected.Take(end.Length)) ||
-            result.Status is not ("finished" or "timeout") || string.IsNullOrWhiteSpace(result.Reason) ||
+            (unverified
+                ? result.Status != "invalid" || result.Reason != Tournament.UnverifiedReason || winners.Length != 0
+                : result.Status is not ("finished" or "timeout")) || string.IsNullOrWhiteSpace(result.Reason) ||
             result.Status == "timeout" && (winners.Length != 0 || result.Frames != maxFrames) ||
             !metrics.Frames.Take(end.Length).All(frame => frame == result.Frames) || result.OrdersSent is null ||
             !result.OrdersSent.SequenceEqual(metrics.Sent) || !ValidHash(result.StateHash) ||

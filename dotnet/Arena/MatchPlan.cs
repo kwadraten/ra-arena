@@ -95,7 +95,41 @@ internal sealed record LineupSeat(string Bot, int? Side = null, int? Team = null
 internal sealed record RoundSeat(string Name, int Side, int? Team, int Waypoint, bool Native, string? Difficulty = null);
 
 /// Seats a map allows and its authored start waypoints.
-internal sealed record MapSeats(int Max, int[] Starts);
+internal sealed record MapSeats(int Max, int[] Starts)
+{
+    internal static MapSeats FromHost(JsonElement root)
+    {
+        int max = root.GetProperty("maxSeats").GetInt32();
+        int[] starts = root.GetProperty("starts").EnumerateArray().Select(e => e.GetInt32()).ToArray();
+        if (max is < 0 or > MatchPlan.MaxSeats || starts.Any(s => s is < 0 or > 7) ||
+            starts.Distinct().Count() != starts.Length || max > starts.Length ||
+            root.TryGetProperty("capacity", out var capacity) &&
+            max != Math.Min(MatchPlan.MaxSeats, Math.Min(starts.Length, capacity.GetInt32())))
+            throw new InvalidDataException("Invalid map-info reply from VERA host");
+        // Legacy readers expose only the indices. If coordinates are present,
+        // they must cover exactly the same waypoints, once each.
+        if (root.TryGetProperty("startCells", out var cells))
+        {
+            static bool Number(JsonElement row, string key, out int value)
+            {
+                value = 0;
+                return row.TryGetProperty(key, out var field) && field.ValueKind == JsonValueKind.Number &&
+                    field.TryGetInt32(out value) && value >= 0;
+            }
+
+            if (cells.ValueKind != JsonValueKind.Array || cells.GetArrayLength() != starts.Length)
+                throw new InvalidDataException("Map start count differs from the advertised waypoints");
+            var remaining = starts.ToHashSet();
+            var positions = new HashSet<(int, int)>();
+            foreach (var cell in cells.EnumerateArray())
+                if (cell.ValueKind != JsonValueKind.Object || !Number(cell, "waypoint", out int index) ||
+                    !remaining.Remove(index) || !Number(cell, "x", out int x) || !Number(cell, "y", out int y) ||
+                    !positions.Add((x, y)))
+                    throw new InvalidDataException("Missing, duplicate or invalid map start cell");
+        }
+        return new(max, starts);
+    }
+}
 
 internal sealed record MatchLimits(int? MaxGameMinutes, int MaxFrames, int MatchSeconds, int EngineFps, int? GameSpeed)
 {

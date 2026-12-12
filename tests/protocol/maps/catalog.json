@@ -1,8 +1,49 @@
 {
   "maps": [
-    {"file":"singular.yrm","modes":["battle","navalwar","duel"],"fixedAi":[2],"extension":"unknown.example"},
-    {"file":"plural.yrm","modes":[],"fixedAi":[]}
+    {
+      "file":"singular.yrm","name":"Example","modes":["battle","navalwar","duel"],
+      "fixedAi":[2],"extension":"unknown.example",
+      "info":{
+        "capacity":4,"maxSeats":4,"starts":[0,1,2,3],
+        "startCells":[{"waypoint":0,"x":40,"y":30},{"waypoint":1,"x":30,"y":40},
+                      {"waypoint":2,"x":60,"y":50},{"waypoint":3,"x":50,"y":60}],
+        "modeTags":["Battle","NavalWar","Duel"],
+        "declarations":{
+          "Basic":{"MinPlayer":"2","MinPlayers":null,"MaxPlayer":"4","MaxPlayers":null,
+                   "GameMode":"Battle, NavalWar, battle, ,Duel"},
+          "Map":{"Size":"0,0,60,64","LocalSize":"2,4,56,55","Theater":"SNOW"}
+        }
+      }
+    },
+    {
+      "file":"plural.yrm","name":"Example","modes":[],"fixedAi":[],
+      "info":{
+        "capacity":2,"maxSeats":2,"starts":[0,1],
+        "startCells":[{"waypoint":0,"x":40,"y":30},{"waypoint":1,"x":30,"y":40}],
+        "modeTags":[],
+        "declarations":{
+          "Basic":{"MinPlayer":null,"MinPlayers":"1","MaxPlayer":"3","MaxPlayers":"8","GameMode":null},
+          "Map":{"Size":"0,0,60,64","LocalSize":null,"Theater":"TEMPERATE"}
+        }
+      }
+    }
   ],
   "room":{"namespace":"example","id":"navalwar","listIndex":6,"originalRow":8,"superWeapons":false},
-  "loaded":{"originalRow":8,"class":"ManBattle","superWeapons":false,"competitorSeats":3,"competitorStarts":[0,2,3],"fixedStarts":[1]}
+  "loaded":{"originalRow":8,"class":"ManBattle","superWeapons":false,"competitorSeats":3,
+            "competitorStarts":[0,2,3],"fixedStarts":[1]},
+  "layers":[
+    {"id":"battle","originalRow":1,"class":"Battle","overrideFile":"MPBattleMD.ini"},
+    {"id":"navalwar","originalRow":8,"class":"ManBattle","overrideFile":"MPNavalMD.ini"},
+    {"id":"duel","originalRow":6,"class":"ManBattle","overrideFile":"MPDuelMD.ini"}
+  ],
+  "opening":{
+    "width":60,"height":64,"theater":"SNOW",
+    "mode":{
+      "namespace":"yr","originalRow":8,"class":"ManBattle","overrideFile":"MPNavalMD.ini",
+      "overrideSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","includeSha256":[],
+      "startingCredits":10000,"unitCount":0,"bases":true,"techLevel":10,"shortGame":true,
+      "superWeapons":false,"mcvRedeploy":false,"allyChangeAllowed":false,"buildOffAlly":true,
+      "shroud":true,"fogOfWar":false,"crates":false
+    }
+  }
 }

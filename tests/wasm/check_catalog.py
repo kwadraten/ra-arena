@@ -11,7 +11,7 @@ from check_worker import ROOT, CASES
 PREFIX = "Maps\\Yuri's Revenge\\"
 
 
-def run(arena, game, host, ini):
+def run(arena, game, host, ini, cpp=None):
     data = json.loads(subprocess.check_output([arena, "catalog", "--ini", ini], timeout=30))
     maps = {row["entry"]: row for row in data["maps"]}
     assert len(maps) == 581 and sum(row["listed"] for row in maps.values()) == 580
@@ -22,6 +22,8 @@ def run(arena, game, host, ini):
         assert info["fixedWaypoints"] == [count] and info["modes"][0]["spawnRow"] is None
     rows = {mode["tag"]: (mode["listIndex"], mode["spawnRow"]) for mode in data["modes"]}
     assert rows["Naval War"] == (6, 8) and rows["Megawealth"] == (8, 5) and rows["Oil In Centre"] == (16, 1)
+    land = next(mode for mode in data["modes"] if mode["tag"] == "Land Rush")
+    assert land["spawnRow"] == 6 and land["unverifiedObjective"]
     with tempfile.TemporaryDirectory(dir=ROOT / "runtime") as tmp:
         work = Path(tmp)
         (work / "idle.wasm").write_bytes(CASES["idle"][0])
@@ -57,11 +59,37 @@ def run(arena, game, host, ini):
             else:
                 assert opening["objectiveState"] == "none" and not opening["objectives"]
             assert all(key not in json.dumps(opening) for key in ("lobby", "Briefing", "sha256", ".ini", room["map"]))
-            verify = subprocess.check_output([host, "verify", "--ra2-dir", game, "--replay",
-                                              output / "replays/round-1.json", "--config",
-                                              output / "engine/round-1.json"], timeout=60, text=True)
-            assert f"final_tick=64 hash={result['stateHash']}" in verify, verify
-            print(label, loaded, result["stateHash"], flush=True)
+            replay = output / "replays/round-1.json"
+            engine = output / "engine/round-1.json"
+            verify = [host, "verify", "--ra2-dir", game, "--replay", replay]
+            report = subprocess.check_output([*verify, "--config", engine], timeout=60, text=True)
+            frame = result["gameTimeFrames"]
+            assert f"final_tick={frame} hash={result['stateHash']}" in report, report
+            if unknown:
+                assert report == subprocess.check_output(verify, timeout=60, text=True)
+                assert "verified stock " not in report
+                verdict = json.loads(report.split("verified trial ")[1].splitlines()[0])
+                assert verdict == dict(status="invalid", reason=result["reason"], winners=[],
+                                       mapSha256=manifest["mapSha256"],
+                                       rulesHash=manifest["roundHashes"]["1"]["rulesHash"])
+                data_in = json.loads(replay.read_bytes())
+                assert data_in.pop("arena_unverified_objective")
+                assert not any(t.get("arena_score_tail") for t in data_in["ticks"])
+                changed = json.loads(engine.read_bytes())
+                assert changed.pop("unverifiedObjective")
+                edited = work / "edited.json"
+                for doc, command in [(changed, [*verify, "--config", edited]),
+                                     (data_in, [*verify[:-1], edited, "--config", engine])]:
+                    edited.write_text(json.dumps(doc), encoding="utf-8")
+                    bad = subprocess.run(command, capture_output=True, timeout=60)
+                    assert bad.returncode and b"objective verification status" in bad.stderr, bad.stderr
+                if label == "elimination":
+                    assert 91 < frame < room["maxFrames"], frame
+                else:
+                    assert frame == 64
+            else:
+                assert "verified stock " in report and frame == 64
+            print(label, loaded, frame, result["status"], result["stateHash"], flush=True)
 
         for stem, tag, mode in [("xmp02t2", "Battle", "battle"), ("xmp02t2", "Meat Grinder", "meatgrind"),
                                 ("xmp10s4", "Naval War", "navalwar"), ("xmp14mw", "Megawealth", "megawealth")]:
@@ -92,6 +120,10 @@ def run(arena, game, host, ini):
         custom = lobby | dict(path=local.name, sha256=hashlib.sha256(local.read_bytes()).hexdigest(),
                               entry="Maps\\test", tag="CustomMission")
         play("unknown", room | dict(lobby=custom), unknown=True)
+        if cpp:
+            bots = room["bots"] | dict(Second=dict(kind="cpp", path=str(cpp)))
+            play("elimination", room | dict(lobby=custom, bots=bots, maxFrames=512,
+                                             shortGame=True, mcvRedeploy=False), unknown=True)
         print("Checked catalog pins, engine start cells, unsupported rules and reservations")
 
 
@@ -99,4 +131,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("arena", "host", "game", "ini"):
         parser.add_argument("--" + key, type=Path, required=True)
-    run(**{k: v.resolve() for k, v in vars(parser.parse_args()).items()})
+    parser.add_argument("--cpp", type=Path, help="stage tests/wasm/sell-cpp to check early elimination")
+    run(**{k: v.resolve() if v else None for k, v in vars(parser.parse_args()).items()})

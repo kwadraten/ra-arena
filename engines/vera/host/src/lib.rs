@@ -57,6 +57,8 @@ pub struct MatchResult {
     pub native_ai_proof: Option<NativeAiProof>,
 }
 
+const UNVERIFIED: &str = "Unverified external objective";
+
 pub fn run(
     cfg: &MatchConfig,
     retail: &Path,
@@ -492,7 +494,7 @@ fn run_match(
         if next.tick.terminal_score_finalized || !next.tick.frame_committed {
             break true;
         }
-        if elimination_complete(game.scene.sim(), &game.owners, cfg) {
+        if !cfg.unverified_objective && elimination_complete(game.scene.sim(), &game.owners, cfg) {
             let tail = log.record_arena_score_tail(&mut game.scene.runtime.simulation)?;
             if let Some(live) = live.as_mut() {
                 live.frame(tail)?;
@@ -506,7 +508,9 @@ fn run_match(
         launch::prove_native_ai(sim, &game.owners, cfg.controlled_seats(), &cfg.seats)?;
     }
     let frames = sim.session().tick();
-    let (status, winners, reason) = if let Some(result) = &decision {
+    let (status, winners, reason) = if cfg.unverified_objective {
+        ("invalid", Vec::new(), UNVERIFIED)
+    } else if let Some(result) = &decision {
         let seats: Vec<_> = teams.iter().enumerate()
             .filter_map(|(seat, &team)| (Some(team) == result.winning_team).then_some(seat))
             .collect();
@@ -527,7 +531,9 @@ fn run_match(
     log.finish(sim);
     if let (Some(policy), Some(result)) = (&cfg.defense, &decision) {
         let proof = defense::Proof { policy: policy.clone(), decision: result.clone() };
-        replay::write_defense(&log, replay_out, &proof)?;
+        replay::write_scenario(&log, replay_out, Some(&proof))?;
+    } else if cfg.unverified_objective {
+        replay::write_scenario(&log, replay_out, None)?;
     } else {
         ensure!(cfg.defense.is_none(), "missing defense decision");
         replay::write(&log, replay_out)?;

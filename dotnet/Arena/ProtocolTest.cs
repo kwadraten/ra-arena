@@ -39,6 +39,87 @@ internal static class ProtocolTest
         }
     }
 
+    private static void CheckMapSnapshots(Action<bool, string> require)
+    {
+        static void MustReject(Action read)
+        {
+            try { read(); }
+            catch (InvalidDataException) { return; }
+            throw new InvalidOperationException("Accepted inconsistent map or loaded room");
+        }
+
+        using var catalog = JsonDocument.Parse(Fixture("catalog.json"));
+        var loaded = catalog.RootElement.GetProperty("loaded");
+        var reservations = catalog.RootElement.GetProperty("maps")[0].GetProperty("fixedAi")
+            .EnumerateArray().Select(slot => new FixedAiSeat(slot.GetInt32(), 3)).ToArray();
+        var room = new ArenaConfig
+        {
+            Rules = "full", GameMode = "yr:navalwar", Players = JsonSerializer.SerializeToElement("max"),
+            Fill = "bot", Repeats = 3, FixedAi = reservations
+        };
+        var maps = catalog.RootElement.GetProperty("maps");
+        var first = maps[0].GetProperty("info");
+        var actual = MapSeats.FromHost(first);
+        var second = MapSeats.FromHost(maps[1].GetProperty("info"));
+        require(actual.Max == 4 && second.Max == 2 &&
+                MapSeats.FromHost(JsonSerializer.SerializeToElement(new { maxSeats = 2, starts = new[] { 0, 1 } })).Max == 2,
+                "same title, independent capacity and legacy map-info");
+        var schedule = MatchPlan.Create(room, new Dictionary<string, string> { ["bot"] = "fixture" },
+            Directory.GetCurrentDirectory(), null).ResolveSeats(actual);
+        int competitors = loaded.GetProperty("competitorSeats").GetInt32();
+        var starts = loaded.GetProperty("competitorStarts").Deserialize<int[]>()!;
+        var fixedStarts = loaded.GetProperty("fixedStarts").Deserialize<int[]>()!;
+        foreach (var round in schedule.Rounds)
+        {
+            var slots = round.Seats!;
+            require(round.CompetitorSeats(room) == competitors &&
+                slots.Take(competitors).Select(s => s.Waypoint).Order().SequenceEqual(starts) &&
+                slots.Skip(competitors).All(s => s.Native) &&
+                slots.Skip(competitors).Select(s => s.Waypoint).SequenceEqual(fixedStarts),
+                "catalog fixed slots convert to exact engine waypoints");
+        }
+        require(schedule.Rounds.Select(r => r.Seats![0].Waypoint).SequenceEqual(starts),
+            "competitors rotate over unreserved starts");
+
+        var edited = System.Text.Json.Nodes.JsonNode.Parse(first.GetRawText())!;
+        var cells = edited["startCells"]!.AsArray();
+        cells[1] = cells[0]!.DeepClone();
+        MustReject(() => MapSeats.FromHost(JsonSerializer.SerializeToElement(edited)));
+        cells[1]!["waypoint"] = 1;
+        MustReject(() => MapSeats.FromHost(JsonSerializer.SerializeToElement(edited)));
+        cells[1]!.AsObject().Remove("x");
+        MustReject(() => MapSeats.FromHost(JsonSerializer.SerializeToElement(edited)));
+        cells.RemoveAt(1);
+        MustReject(() => MapSeats.FromHost(JsonSerializer.SerializeToElement(edited)));
+
+        var opening = catalog.RootElement.GetProperty("opening");
+        var layers = catalog.RootElement.GetProperty("layers");
+        var modeIds = maps[0].GetProperty("modes").Deserialize<string[]>()!;
+        require(layers.GetArrayLength() == modeIds.Length, "all declared modes have loaded vectors");
+        foreach (var layer in layers.EnumerateArray())
+        {
+            string id = layer.GetProperty("id").GetString()!;
+            var mode = StockMode.Resolve("yr:" + id);
+            var packet = System.Text.Json.Nodes.JsonNode.Parse(opening.GetRawText())!;
+            foreach (string key in new[] { "class", "originalRow", "overrideFile" })
+                packet["mode"]![key] = System.Text.Json.Nodes.JsonNode.Parse(layer.GetProperty(key).GetRawText());
+            var selected = room with { GameMode = mode.Id };
+            MatchInfo Project() => mode.Opening(JsonSerializer.SerializeToElement(packet), selected, competitors);
+            var info = Project();
+            require(modeIds.Contains(info.Mode.Id) && info.Mode.Domain == "yr" && info.Mode.Id == id &&
+                    info.Mode.OriginalRow == mode.OriginalRow && info.CompetitorSeats == competitors &&
+                    info.Map == new MapInfo(60, 64, "rx-ry", "SNOW") && info.InitialOptions == info.CurrentOptions &&
+                    info.CurrentOptions is { StartingCredits: 10000, UnitCount: 0, SuperWeapons: false } &&
+                    !JsonSerializer.Serialize(info, Program.Json).Contains("unknown.example"),
+                    "loaded mode and public options remain separate from catalog extensions");
+            packet["mode"]!["superWeapons"] = true;
+            MustReject(() => Project());
+            packet["mode"]!["superWeapons"] = false;
+            packet["mode"]!["overrideFile"] = id == "duel" ? "MPNavalMD.ini" : "MPDuelMD.ini";
+            MustReject(() => Project());
+        }
+    }
+
     public static async Task RunAsync(Action<bool, string> require)
     {
         await CheckRuleParts(require);
@@ -68,31 +149,7 @@ internal static class ProtocolTest
                 { Tag: "MadeUp", ListIndex: null, SpawnRow: null, UnverifiedObjective: true }] &&
             external.Find(@"Maps\unlisted") is { Listed: false, Modes.Length: 0 },
             "lobby positions, tags and unverified text do not authorize starts or modes");
-        using var catalog = JsonDocument.Parse(Fixture("catalog.json"));
-        var loaded = catalog.RootElement.GetProperty("loaded");
-        var reservations = catalog.RootElement.GetProperty("maps")[0].GetProperty("fixedAi")
-            .EnumerateArray().Select(slot => new FixedAiSeat(slot.GetInt32(), 3)).ToArray();
-        var room = new ArenaConfig
-        {
-            Rules = "full", GameMode = "yr:navalwar", Players = JsonSerializer.SerializeToElement("max"),
-            Fill = "bot", Repeats = 3, FixedAi = reservations
-        };
-        var schedule = MatchPlan.Create(room, new Dictionary<string, string> { ["bot"] = "fixture" },
-            Directory.GetCurrentDirectory(), null).ResolveSeats(new MapSeats(4, [0, 1, 2, 3]));
-        int competitors = loaded.GetProperty("competitorSeats").GetInt32();
-        var starts = loaded.GetProperty("competitorStarts").Deserialize<int[]>()!;
-        var fixedStarts = loaded.GetProperty("fixedStarts").Deserialize<int[]>()!;
-        foreach (var round in schedule.Rounds)
-        {
-            var slots = round.Seats!;
-            require(round.CompetitorSeats(room) == competitors &&
-                slots.Take(competitors).Select(s => s.Waypoint).Order().SequenceEqual(starts) &&
-                slots.Skip(competitors).All(s => s.Native) &&
-                slots.Skip(competitors).Select(s => s.Waypoint).SequenceEqual(fixedStarts),
-                "catalog fixed slots convert to exact engine waypoints");
-        }
-        require(schedule.Rounds.Select(r => r.Seats![0].Waypoint).SequenceEqual(starts),
-            "competitors rotate over unreserved starts");
+        CheckMapSnapshots(require);
         var json = Fixture("view4.json");
         var view = JsonSerializer.Deserialize<BotView>(json, Program.Json)!;
         var expected = Convert.FromHexString(Fixture("view4.hex").Replace("\n", ""));

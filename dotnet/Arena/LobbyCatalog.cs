@@ -70,7 +70,7 @@ internal sealed record LobbyCatalog(string Sha256, LobbyMode[] Modes, LobbyMap[]
             string? spawn = Get(tag, "ForcedSpawnIniOptions");
             int? row = Number(Get(spawn, "GameMode"));
             bool known = (tag, row) is ("Battle", 1) or ("Free For All", 2) or ("Megawealth", 5)
-                or ("Land Rush", 6) or ("Meat Grinder", 7) or ("Naval War", 8) or ("Team Alliance", 9);
+                or ("Meat Grinder", 7) or ("Naval War", 8) or ("Team Alliance", 9);
             return new(tag, index, row, Get(tag, "MapCodeIniName"),
                 Get(tag, "ForcedOptions"), spawn, spawn is not null && (!sections.TryGetValue(spawn, out var fields) ||
                     fields.Keys.Any(k => !k.Equals("GameMode", StringComparison.OrdinalIgnoreCase))),
@@ -128,10 +128,12 @@ internal sealed record LobbySelection(string Path, string Sha256, string Entry, 
             actual.GetProperty("maxSeats").GetInt32() != map.MaxPlayers ||
             !actual.TryGetProperty("startCells", out var cells) || cells.GetArrayLength() != map.Waypoints.Count)
             throw new InvalidDataException("Catalog map, capacity or start count differs from loaded map");
+        var distinct = new HashSet<int>();
         foreach (var cell in cells.EnumerateArray())
         {
             int index = cell.GetProperty("waypoint").GetInt32();
-            if (!map.Waypoints.TryGetValue(index, out int packed) || packed % 1000 != cell.GetProperty("x").GetInt32() ||
+            if (!map.Waypoints.TryGetValue(index, out int packed) || !distinct.Add(packed) ||
+                packed % 1000 != cell.GetProperty("x").GetInt32() ||
                 packed / 1000 != cell.GetProperty("y").GetInt32())
                 throw new InvalidDataException("Catalog start cell differs from loaded map");
         }

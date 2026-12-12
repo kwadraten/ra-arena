@@ -13,6 +13,39 @@
 
 `ProtocolTest` 逐字节检查裁判编码和 JSON 回退。`check_sdk.py` 将五个固定二进制帧和带未知字段的 JSON 连续送入同一个 C++ 进程，检查握手、解码结果与请求串。
 
+在有本地 Git 历史、.NET 8 和 clang++ 的环境里运行 `python tests/protocol/check_legacy.py`。脚本从 `31235edd7` 导出旧裁判、共享代码和旧 C++ 头文件到临时目录，仅在旧版自测中加入五种编码的逐字节断言。旧 SDK 通过相同的字段探针读取五个二进制帧与带未知字段的 JSON。该检查需要旧提交，浅克隆的常规 CI 仍直接使用冻结样例。
+
+## 观测字段对照
+
+第一列逐项对照 [BotView 定义](../../protocol/types.toml)。表中行号标记来自 [VR1](../../docs/vera-protocol.md)，由 host 的 `view.rs` 输出、`NativeView.cs` 解析和投影。最后一列给出 [VIEW 布局](../../protocol/transport/view.toml) 的最低版本，`BinaryBotView` 写入，C++ 的 `ra_arena_bot.hpp` 读取。JSON 的字段名保持原样，GRID1 将实时地形另存为位图。
+
+| BotView 字段 | 来源与约束 | C++ 最早读取格式 |
+| --- | --- | --- |
+| `tick` | 裁判决策序号，act 必须回传本步值 | VIEW1 |
+| `frame` | VR1 表头的已推进逻辑帧数 | VIEW1 |
+| `rally` | 裁判给出的两个格坐标 | VIEW1 |
+| `units` | u、o、c 行，使用本方别名和本步能力。星级从 VIEW2 开始 | VIEW1 |
+| `economy` | p 行，资金、发电和用电。无记录时缺省 | VIEW1 |
+| `buildings` | o、c 行，本方建筑与可用的建筑能力 | VIEW1 |
+| `terrain` | t、r 行维护当前地形样本，位图无法表达时回退 JSON | VIEW1 |
+| `enemies` | e 行，可见敌方联系人，量化血量 | VIEW1 |
+| `actions` | a 行，本步候选。由裁判建立候选 ID 和原始命令的映射 | VIEW1 |
+| `production` | q 行，按生产类别和型号列出进度、状态及排队数 | VIEW1 |
+| `neutralBuildings` | n 行，可见的中立建筑使用独立别名 | VIEW1 |
+| `maxOrdersPerStep` | 裁判解析的本步指令上限，缺省为 1 | VIEW1 |
+| `superweapons` | w 行，只有当前可用的类型和目标形式可用于发射请求 | VIEW1 |
+| `players` | P 行，包含已败北席位，名册独立于当前联系人 | VIEW1 |
+| `allies` | L 行，随探索底图提供。无底图且有盟友行时拒绝输入 | VIEW3 |
+| `exploredTerrain` | M、m 行。仅有 M 时是空数组，仍可请求向未采样格行军 | VIEW3 |
+| `superweaponTimers` | W 行，仅表示计时。空数组允许旧版编码，非空且版本不足时回退 JSON | VIEW4 |
+| `matchInfo` | MATCH 与 RULES 或 RULESET 经裁判投影的公开快照或增量，出现时整帧使用 JSON | JSON |
+
+`BotSession.EncodeObservation` 处理版本协商与回退。`protocol.rs` 解码的订单仍须经 `View::offers` 与 `actions.rs` 复核。能力词表和行上限的独立约束见上表及 [VR1 定义](../../protocol/transport/vr1.toml)。
+
+## 地图与目录
+
+`maps/catalog.json` 手写两份同名合成地图的完整预期声明、起点和座位上限。Rust 测试用引擎读取两个 YRM 头，并逐字段核对结果。切换 Battle、Naval War、Duel 时，`layers` 提供三个不同规则包。`opening` 使用合成摘要，不含真实素材。目录保留位 2 对应起点 1。C# 自测直接用同一组快照验证队列轮换、公开投影和选项冲突，另测重复坐标、编号缺失与旧主机格式。
+
 ## 标准模式
 
 `modes.json` 是同一合成地图上的四份独立首帧。两个 SDK 包使用相同的数据。运行 `python tests/protocol/check_sdk.py` 检查 C++ 缓存。运行 `python tests/protocol/check_moonbit.py --worker WORKER.exe` 检查 MoonBit 生产选择及未知规则回退。

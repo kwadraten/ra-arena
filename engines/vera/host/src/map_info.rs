@@ -102,24 +102,26 @@ pub fn describe(ini: &IniFile) -> Result<Value> {
 
 #[test]
 fn map_headers_are_not_launch_settings() {
-    let first = describe(&IniFile::from_str(include_str!(
-        "../../../../tests/protocol/maps/singular.yrm"
-    )))
-    .unwrap();
-    let other = describe(&IniFile::from_str(include_str!(
-        "../../../../tests/protocol/maps/plural.yrm"
-    )))
-    .unwrap();
-    assert_eq!(first["modeTags"], json!(["Battle", "NavalWar", "Duel"]));
-    assert_eq!(first["declarations"]["Basic"]["MinPlayer"], "2");
-    assert_eq!(first["declarations"]["Map"]["Theater"], "SNOW");
-    assert_eq!(first["maxSeats"], 4);
-    assert_eq!(first["startCells"][0], json!({"waypoint":0,"x":40,"y":30}));
-    assert_eq!(other["modeTags"], json!([]));
-    assert_eq!(other["declarations"]["Basic"]["MaxPlayer"], "3");
-    assert_eq!(other["declarations"]["Basic"]["MaxPlayers"], "8");
-    assert_eq!(other["maxSeats"], 2);
-    assert_eq!(other["starts"], json!([0, 1]));
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../../tests/protocol/maps/catalog.json")).unwrap();
+    let maps = fixture["maps"].as_array().unwrap();
+    let headers = [
+        ("singular.yrm", include_str!("../../../../tests/protocol/maps/singular.yrm")),
+        ("plural.yrm", include_str!("../../../../tests/protocol/maps/plural.yrm")),
+    ];
+    assert_eq!(maps.len(), headers.len());
+    assert_eq!(maps[0]["name"], maps[1]["name"]);
+    assert_ne!(maps[0]["info"], maps[1]["info"]);
+    for ((file, source), expected) in headers.into_iter().zip(maps) {
+        let ini = IniFile::from_str(source);
+        assert_eq!(expected["file"], file);
+        assert_eq!(expected["name"], ini.section_or_empty("Basic").raw_value("Name").unwrap());
+        let info = describe(&ini).unwrap();
+        assert_eq!(info, expected["info"], "{file}");
+        let tags: Vec<_> = info["modeTags"].as_array().unwrap().iter()
+            .map(|tag| tag.as_str().unwrap().to_ascii_lowercase()).collect();
+        assert_eq!(expected["modes"], json!(tags));
+    }
 }
 
 #[test]
@@ -127,6 +129,11 @@ fn external_catalog_numbers_do_not_select_stock_rows() {
     use vera20k_core::skirmish_launch::SkirmishLaunchMode;
     let fixture: Value =
         serde_json::from_str(include_str!("../../../../tests/protocol/maps/catalog.json")).unwrap();
+    for layer in fixture["layers"].as_array().unwrap() {
+        let stock = SkirmishLaunchMode::stock(layer["originalRow"].as_i64().unwrap() as i32).unwrap();
+        assert_eq!(layer["class"], format!("{:?}", stock.class));
+        assert_eq!(layer["overrideFile"], stock.override_file);
+    }
     let room = &fixture["room"];
     let loaded = &fixture["loaded"];
     let row = SkirmishLaunchMode::stock(room["originalRow"].as_i64().unwrap() as i32).unwrap();

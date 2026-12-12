@@ -180,7 +180,9 @@ VERA 以 45 帧/游戏秒换算。`maxGameMinutes` 取 1–60，完整模式默�
 }
 ```
 
-开局前核对上架状态、标签、已知启动行、实图容量、全部起点坐标和经审核的固定 AI 位置。目录附带的地图代码和强制选项不执行，默认拒绝未支持的规则。显式设置 `allowUnsupported` 仅允许按配置指定的原版模式试跑，清单保留声明并标记 `lobbyRulesApplied=false`。外部目录禁入混排计分。无法确认目标且未绑定已核验防守规则时，选手只收到 unknown 和 custom，结果为 invalid，无胜方。
+开局前核对上架状态、标签、已知启动行、实图容量、全部起点坐标和经审核的固定 AI 位置。目录附带的地图代码和强制选项不执行，默认拒绝未支持的规则。显式设置 `allowUnsupported` 仅允许按配置指定的原版模式试跑，清单保留声明并标记 `lobbyRulesApplied=false`。外部目录禁入混排计分。无法确认目标且未绑定已核验防守规则时，选手只收到 unknown 和 custom，结果为 invalid，无胜方。Land Rush 的启动值虽为 6，仍需外部规则，按未核验任务处理。
+
+这类试跑要求主机声明 `unverified-objective-v1`。裁判将 `unverifiedObjective=true` 写入引擎配置，回放记录 `arena_unverified_objective=true`。即使一方提前出局，也不追加普通淘汰比分尾帧。模拟运行到引擎自行终止或帧数上限。用原配置复算时，`verified trial` 只确认试跑无效、无胜者及对应摘要。删除单方标记会导致复算失败。历史上没有记录该标记的外部任务回放不能单独证明目标已核验。
 
 ## 分阶段任务（实验版 2）
 

@@ -5,11 +5,38 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import tomllib
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = Path("tools/protocol-codegen/generate.py")
 SOURCE = Path("protocol/actions.toml")
 SDK = Path("examples/cpp-sdk/ra_arena_bot.hpp")
+
+
+class BaselineTests(unittest.TestCase):
+    def test_public_field_index(self):
+        def spec(name):
+            return tomllib.loads((ROOT / "protocol" / (name + ".toml")).read_text(encoding="utf-8"))
+
+        fields = spec("types")["types"]["BotView"]["fields"]
+        wire = spec("transport/view")
+        self.assertEqual(set(wire["layout"]["BotView"]), {f["name"] for f in fields} - {"matchInfo"})
+        rows = (ROOT / "tests/protocol/README.md").read_text(encoding="utf-8").split("## 观测字段对照")[1]
+        rows = [line.split("|") for line in rows.split("## ")[0].splitlines() if line.startswith("| `")]
+        self.assertEqual([row[1].strip().strip("`") for row in rows], [f["name"] for f in fields])
+        for row, field in zip(rows, fields):
+            key = field["name"]
+            minimum = "JSON" if key == "matchInfo" else "VIEW" + str(wire["since"].get(key, 1))
+            self.assertEqual(row[-2].strip(), minimum, key)
+
+    def test_actor_and_wire_limits_are_independent(self):
+        actions = tomllib.loads((ROOT / SOURCE).read_text(encoding="utf-8"))["parameterized"]
+        wire = tomllib.loads((ROOT / "protocol/transport/vr1.toml").read_text(encoding="utf-8"))
+        self.assertEqual(len({a["name"] for a in actions}), 19)
+        self.assertEqual(wire["capabilities_per_actor"], 17)
+        self.assertEqual([sum(a["actor"] == kind for a in actions) for kind in ("unit", "building")], [15, 4])
+        self.assertEqual({a["name"] for a in actions if a.get("terrain") == "sample_or_map"},
+                         {"march", "attack_march"})
 
 
 class CodegenTests(unittest.TestCase):

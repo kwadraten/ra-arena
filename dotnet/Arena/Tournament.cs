@@ -184,12 +184,14 @@ internal static class Tournament
     internal static int SeatIndex(string seat) => int.Parse(seat.AsSpan(1), CultureInfo.InvariantCulture) - 1;
 
     // Unverified scenarios may report faults but can never award a win.
+    internal const string UnverifiedReason = "Unverified external objective";
+
     internal static Outcome Unverified(Outcome result) =>
         new("invalid", null, result.Status switch
         {
             "invalid" or "forfeit" => result.Reason,
             "timeout" when result.Reason != "maxFrames reached" => result.Reason,
-            _ => "Unverified external objective"
+            _ => UnverifiedReason
         }, result.Faults);
 
     /// A failing bot forfeits its seat. In a duel the other seat wins; with more

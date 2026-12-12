@@ -169,6 +169,11 @@ def run(arena, host, game, cpp, module):
             assert bad.returncode and error.encode() in bad.stderr, (name, bad.stderr)
         base, trial = play("coop-trial", "invalid")
         assert trial["winner"] is None and trial["reason"] == "Unverified external objective"
+        trial_verify = [host, "verify", "--ra2-dir", game, "--replay", base / "replays/round-1.json",
+                        "--config", base / "engine/round-1.json"]
+        report = subprocess.check_output(trial_verify, cwd=work, text=True, timeout=60)
+        assert "verified stock " not in report and "verified trial " in report
+        assert f"final_tick=128 hash={trial['stateHash']}" in report
         meta = json.loads((base / "manifest.json").read_bytes())
         assert meta["unverifiedObjective"] and meta["maxCompetitorSeats"] == 2
         mode = meta["roundHashes"]["1"]["effectiveMode"]

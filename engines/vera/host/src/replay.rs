@@ -51,10 +51,13 @@ pub fn write(log: &ReplayLog, path: &Path) -> Result<()> {
 
 // Keep the upstream command log readable by the viewer. Only the Arena
 // verifier interprets the additional, typed top-level decision.
-pub fn write_defense(log: &ReplayLog, path: &Path, proof: &crate::defense::Proof) -> Result<()> {
+pub fn write_scenario(log: &ReplayLog, path: &Path, proof: Option<&crate::defense::Proof>) -> Result<()> {
     #[derive(serde::Serialize)]
     struct Envelope<'a> {
-        arena_defense: &'a crate::defense::Proof,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        arena_defense: Option<&'a crate::defense::Proof>,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        arena_unverified_objective: bool,
         #[serde(flatten)]
         log: &'a ReplayLog,
     }
@@ -64,6 +67,7 @@ pub fn write_defense(log: &ReplayLog, path: &Path, proof: &crate::defense::Proof
         &mut writer,
         &Envelope {
             arena_defense: proof,
+            arena_unverified_objective: proof.is_none(),
             log,
         },
     )?;
@@ -73,7 +77,7 @@ pub fn write_defense(log: &ReplayLog, path: &Path, proof: &crate::defense::Proof
 
 enum Adjudication<'a> {
     Defense(crate::defense::Proof, Option<&'a MatchConfig>),
-    Stock(&'a MatchConfig),
+    Room(&'a MatchConfig),
 }
 
 fn verify_seats(
@@ -96,9 +100,8 @@ fn verify_seats(
             proof.policy.check(start.map_sha256(), log.header.rules_hash, &seats.0)?;
             seats
         }
-        Adjudication::Stock(cfg) => {
-            ensure!(cfg.stock_mode.is_some() && cfg.stock_mode != Some(3),
-                "stock adjudication requires an explicit non-cooperative mode");
+        Adjudication::Room(cfg) => {
+            ensure!(cfg.stock_mode.is_some(), "room verification requires an explicit mode");
             (vec![], vec![])
         }
     };
@@ -121,7 +124,7 @@ fn verify_seats(
         game.map.ini.content_hash(),
     )?;
     let room = match &policy {
-        Adjudication::Stock(cfg) => Some(*cfg),
+        Adjudication::Room(cfg) => Some(*cfg),
         Adjudication::Defense(_, cfg) => *cfg,
     };
     let owners = if let Some(cfg) = room {
@@ -187,9 +190,10 @@ fn verify_seats(
             Adjudication::Defense(proof, _) => {
                 decision = proof.policy.evaluate(game.sim(), &owners, &teams, &mut progress)?;
             }
-            Adjudication::Stock(cfg) => {
+            Adjudication::Room(cfg) => {
                 // Live play records exactly one score-only row immediately after elimination.
-                pending_tail = !stopped && crate::elimination_complete(game.sim(), &owners, cfg);
+                pending_tail = !cfg.unverified_objective && !stopped
+                    && crate::elimination_complete(game.sim(), &owners, cfg);
             }
         }
     }
@@ -208,7 +212,12 @@ fn verify_seats(
                 serde_json::to_string(&proof.decision)?
             );
         }
-        Adjudication::Stock(cfg) => {
+        Adjudication::Room(cfg) if cfg.unverified_objective => {
+            let cap = cfg.frame_cap()?;
+            ensure!(verified.final_tick <= cap && (stopped || verified.final_tick == cap),
+                "incomplete experimental match");
+        }
+        Adjudication::Room(cfg) => {
             let cap = cfg.frame_cap()?;
             let ended = verified.terminal_score_snapshot.is_some();
             ensure!(
@@ -241,6 +250,8 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
     #[derive(serde::Deserialize)]
     struct Metadata {
         arena_defense: Option<crate::defense::Proof>,
+        #[serde(default)]
+        arena_unverified_objective: bool,
     }
     use std::io::Read;
     let mut bytes = vec![];
@@ -249,6 +260,9 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
     let meta: Metadata = serde_json::from_slice(&bytes)?;
     drop(bytes);
     let startup = log.standalone_startup()?;
+    ensure!(!meta.arena_unverified_objective || (meta.arena_defense.is_none()
+        && !log.ticks.iter().any(|tick| tick.arena_score_tail)),
+        "unverified objective cannot have a defense decision or elimination score tail");
     ensure!(!startup.arena_defense() || meta.arena_defense.is_some(),
         "missing Arena defense proof");
     if log.arena_engine.as_deref() == Some(ra_arena_live_replay::engine::IDENTITY) {
@@ -279,6 +293,8 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
         let expected: MatchConfig =
             serde_json::from_reader(std::io::BufReader::new(File::open(config)?))?;
         expected.validate()?;
+        ensure!(expected.unverified_objective == meta.arena_unverified_objective,
+            "replay does not match expected objective verification status");
         let descriptor = startup.launch_descriptor(map_beside.as_deref().unwrap_or(map_name))?;
         let session = descriptor.session();
         let planned = crate::launch::planned_session(&expected)?;
@@ -319,7 +335,7 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
             retail,
             &log,
             map_beside.as_deref().unwrap_or(map_name),
-            Adjudication::Stock(cfg),
+            Adjudication::Room(cfg),
             seek,
         )?
     } else if let Some(proof) = meta.arena_defense {
@@ -338,6 +354,13 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
         result.checked_hashes == log.ticks.len(),
         "missing frame hashes"
     );
+    if meta.arena_unverified_objective {
+        let invalid = serde_json::json!({
+            "status":"invalid", "reason":crate::UNVERIFIED, "winners":[],
+            "mapSha256":startup.map_sha256(), "rulesHash":format!("{:016x}", log.header.rules_hash)
+        });
+        println!("verified trial {invalid}");
+    }
     println!(
         "verified hashes={} final_tick={} hash={:016x}",
         result.checked_hashes, result.final_tick, result.final_state_hash

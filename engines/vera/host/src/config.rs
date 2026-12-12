@@ -45,6 +45,9 @@ pub struct MatchConfig {
     #[serde(default)]
     pub rule_chunks: bool,
     pub defense: Option<crate::defense::Defense>,
+    /// An experimental room with no authoritative victory conditions.
+    #[serde(default)]
+    pub unverified_objective: bool,
     pub map: String,
     pub seed: u32,
     pub seats: Vec<SeatConfig>,
@@ -201,9 +204,15 @@ impl MatchConfig {
             "maxOrdersPerStep out of range"
         );
         ensure!(!self.map.trim().is_empty(), "map is required");
+        if self.unverified_objective {
+            ensure!(self.stock_mode.is_some() && self.defense.is_none(),
+                "unverified objectives require an explicit mode without defense");
+        }
         if let Some(row) = self.stock_mode {
             ensure!(matches!(row, 1..=3 | 5..=9), "unsupported stock mode");
             if row == 3 {
+                ensure!(self.defense.is_some() || self.unverified_objective,
+                    "cooperative requires defense or an unverified objective");
                 ensure!(self.seats.len() == 4 && self.controlled_seats() == 2
                     && self.seats.iter().enumerate().all(|(i, s)| {
                         s.team == Some((i / 2) as u8) && (s.start_waypoint / 2) == (i / 2) as u8
@@ -361,7 +370,13 @@ mod tests {
             seat(3, r#","team":1,"nativeAi":true"#),
         ]
         .join(",");
-        let cfg = seats(&mixed)?;
+        let mut cfg = seats(&mixed)?;
+        cfg.unverified_objective = true;
+        assert!(cfg.validate().is_err());
+        cfg.stock_mode = Some(3);
+        cfg.validate()?;
+        cfg.unverified_objective = false;
+        assert!(cfg.validate().is_err());
         assert_eq!((cfg.controlled_seats(), cfg.native_seats()), (2, 2));
         let nine = (0..9)
             .map(|i| seat(i % 8, ""))

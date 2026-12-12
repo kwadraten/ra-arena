@@ -2,6 +2,7 @@
 
 int main(int argc, char** argv) {
     using namespace ra_arena;
+#ifndef RA_ARENA_LEGACY_PROBE
     if (request::superweapon(2, "S") != "r:2:superweapon:S" ||
         request::superweapon(2, "C", 9, 10) != "r:2:superweapon:C:9:10" ||
         request::stop(2, "u1") != "r:2:stop:u1" ||
@@ -15,6 +16,7 @@ int main(int argc, char** argv) {
              .binary_veterancy = bool(mask & 4), .binary_map_knowledge = bool(mask & 8),
              .binary_superweapon_timers = bool(mask & 16)});
     }
+#endif
     int frame = 0;
     return run([&](const Value& v) -> std::vector<std::string> {
         ++frame;
@@ -29,6 +31,10 @@ int main(int argc, char** argv) {
             v["exploredTerrain"][0]["cells"].string() != (frame < 3 ? "" : "lf2") || !v["terrain"][0]["gems"].boolean() ||
             v["superweaponTimers"][0]["framesRemaining"].integer(-1) != (frame < 4 ? -1 : 0))
             throw 1;
+#ifdef RA_ARENA_LEGACY_PROBE
+        return {"r:2:march:" + std::string(u["id"].string()) + ":9:10"};
+#else
         return {request::march(2, u["id"].string(), 9, 10)};
+#endif
     }, {.binary_superweapon_timers = true});
 }
