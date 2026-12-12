@@ -128,8 +128,8 @@ fn require_layer(retail: &Path, name: &str) -> Result<ModeLayer> {
     })
 }
 
-pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
-    cfg.validate()?;
+// Rebuild the same seat bindings and options during replay verification.
+pub(crate) fn planned_session(cfg: &MatchConfig) -> Result<SkirmishLaunchSession> {
     let controlled = cfg.controlled_seats();
     let natives = &cfg.seats[controlled..];
     let opponents: Vec<_> = natives
@@ -137,13 +137,10 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
         .map(|seat| (LaunchCountry::ALL[seat.country], seat_ai_difficulty(seat)))
         .collect();
     let mut launch = battle_session(&cfg.map, &opponents);
-    let layer = if let Some(row) = cfg.stock_mode {
+    if let Some(row) = cfg.stock_mode {
         launch.mode =
             SkirmishLaunchMode::stock(row).ok_or_else(|| anyhow!("unknown stock mode"))?;
-        Some(require_layer(retail, &launch.mode.override_file)?)
-    } else {
-        None
-    };
+    }
     // Arena's native baseline uses the pre-commander team AI. Adaptive
     // commanders use player rules and skip the difficulty opening grant.
     for (index, (ai, seat)) in launch.opponents.iter_mut().zip(natives).enumerate() {
@@ -175,6 +172,14 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
     options.shroud = true;
     options.crates = false;
     options.ally_change_allowed = false;
+    Ok(launch)
+}
+
+pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
+    cfg.validate()?;
+    let controlled = cfg.controlled_seats();
+    let launch = planned_session(cfg)?;
+    let layer = cfg.stock_mode.map(|_| require_layer(retail, &launch.mode.override_file)).transpose()?;
     let mut scene =
         load_session(retail, &cfg.map, cfg.seed, launch.clone()).map_err(|e| anyhow!("{e}"))?;
     scene.runtime.simulation.set_arena_effect_rules(true);

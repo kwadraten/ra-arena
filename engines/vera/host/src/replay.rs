@@ -98,33 +98,11 @@ fn verify_seats(
             seats
         }
         Adjudication::Stock(cfg) => {
-            use vera20k_core::skirmish_launch::{LaunchCountry, LaunchStartPosition, LaunchTeam};
-            let session = launch.session();
-            let opts = &session.options;
             ensure!(
-                cfg.stock_mode == Some(session.mode.id)
-                    && cfg.seed == start.seed()
+                cfg.stock_mode.is_some()
                     && cfg.seats.len() == 2
-                    && session.humans.len() == 2
-                    && session.opponents.is_empty()
-                    && opts.bases == cfg.full()
-                    && opts.unit_count == cfg.units()
-                    && opts.starting_credits == cfg.starting_credits
-                    && opts.short_game == cfg.short_game.unwrap_or(cfg.full())
-                    && opts.super_weapons == cfg.superweapons
-                    && opts.mcv_redeploy == cfg.mcv_redeploy.unwrap_or(false)
-                    && opts.fog_of_war == cfg.fog_of_war.unwrap_or(false)
-                    && cfg.seats.iter().zip(&session.humans).all(|(seat, h)| {
-                        !seat.native_ai
-                            && seat.team.is_none()
-                            && h.slot.team == LaunchTeam::None
-                            && h.name == seat.name
-                            && h.slot.country == LaunchCountry::ALL[seat.country]
-                            && h.slot.color_index == seat.color
-                            && h.slot.start_position
-                                == LaunchStartPosition::Position(seat.start_waypoint)
-                    }),
-                "replay does not match stock room or seats"
+                    && cfg.seats.iter().all(|seat| !seat.native_ai && seat.team.is_none()),
+                "stock adjudication requires two independent controllers"
             );
             (
                 vec![],
@@ -243,29 +221,34 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>) -> Res
         let expected: MatchConfig =
             serde_json::from_reader(std::io::BufReader::new(File::open(config)?))?;
         expected.validate()?;
-        if expected.defense.is_none() && meta.arena_defense.is_none() {
+        let descriptor = startup.launch_descriptor(map_beside.as_deref().unwrap_or(map_name))?;
+        let session = descriptor.session();
+        let planned = crate::launch::planned_session(&expected)?;
+        ensure!(
+            expected.seed == startup.seed()
+                && expected.hz() == Some(log.header.tick_hz)
+                // The replay blueprint drops mode menu text and random-map UI flags.
+                && planned.mode.id == session.mode.id
+                && planned.mode.class == session.mode.class
+                && planned.mode.override_file == session.mode.override_file
+                && planned.mode.allies_allowed == session.mode.allies_allowed
+                && planned.mode.must_ally == session.mode.must_ally
+                && planned.options == session.options
+                && planned.humans == session.humans
+                && planned.opponents == session.opponents
+                && planned.ai_player_count == session.ai_player_count
+                && planned.local_player_index == session.local_player_index
+                && planned.previous_vera_slots == session.previous_vera_slots,
+            "replay does not match expected room or seats (options={}, humans={}, AI={})",
+            planned.options == session.options, planned.humans == session.humans,
+            planned.opponents == session.opponents
+        );
+        ensure!(
+            expected.defense.as_ref() == meta.arena_defense.as_ref().map(|proof| &proof.policy),
+            "replay does not match expected defense policy"
+        );
+        if expected.defense.is_none() {
             stock = Some(expected);
-        } else {
-            let launch = startup.launch_descriptor(map_beside.as_deref().unwrap_or(map_name))?;
-            let (teams, starts) = crate::defense::teams_and_starts(launch.session())?;
-            ensure!(
-                expected.defense.is_some()
-                    && expected.defense.as_ref()
-                        == meta.arena_defense.as_ref().map(|proof| &proof.policy)
-                    && expected.seed == startup.seed()
-                    && expected.stock_mode == Some(launch.session().mode.id)
-                    && expected
-                        .seats
-                        .iter()
-                        .map(|seat| seat.team)
-                        .eq(teams.into_iter().map(Some))
-                    && expected
-                        .seats
-                        .iter()
-                        .map(|seat| seat.start_waypoint)
-                        .eq(starts),
-                "replay does not match expected defense policy or seats"
-            );
         }
     }
     let result = if let Some(cfg) = stock {

@@ -101,13 +101,44 @@ def run(arena, host, game, cpp, module):
                 assert updates[0]["kind"] == ("hold" if label == "hold" else "eliminate")
             cases.append((output / "replays/round-1.json", expected, result["stateHash"]))
 
+        room.update(map="XMP10S4.MAP", fixedAi=[dict(slot=3, side=4, team=1, difficulty="easy")])
+        base, _ = play("fixed-base", "timeout")
+        base_manifest = json.loads((base / "manifest.json").read_bytes())
+        room["defense"] = policy | dict(mapSha256=base_manifest["mapSha256"],
+                                        rulesHash=base_manifest["roundHashes"]["1"]["rulesHash"])
+        fixed, result = play("fixed", "finished")
+        assert result["nativeAiProof"]["difficulty"] == "easy"
+        assert result["winner"] == "p1" and result["waypoints"]["p3"] == 2
+        assert {s["bot"] for s in json.loads((fixed / "standings.json").read_bytes())} == {"Moon", "Cpp"}
+        cases.append((fixed / "replays/round-1.json", cases[0][1], result["stateHash"]))
+
         local.unlink()
         for replay, expected, state in cases:
-            verify = [host, "verify", "--ra2-dir", game, "--config",
-                      replay.parents[1] / "engine/round-1.json", "--replay"]
+            engine = replay.parents[1] / "engine/round-1.json"
+            command = [host, "verify", "--ra2-dir", game, "--config"]
+            verify = [*command, engine, "--replay"]
             report = subprocess.check_output([*verify, replay], text=True, cwd=work, timeout=60)
             assert json.loads(report.split("verified defense ")[1].splitlines()[0]) == expected
             assert f"final_tick={expected['frame']} hash={state}" in report
+            if replay == cases[0][0] or fixed in replay.parents:
+                keys = ("difficulty",) if fixed in replay.parents else (
+                    "side", "name", "nativeAi", "superweapons", "startingCredits")
+                config_copy = work / "changed-room.json"
+                for key in keys:
+                    changed = json.loads(engine.read_bytes())
+                    if key in ("side", "name", "nativeAi"):
+                        changed["seats"][1][key] = {"side": 2, "name": "Other", "nativeAi": True}[key]
+                    elif key == "difficulty":
+                        changed["seats"][2][key] = "hard"
+                    elif key == "startingCredits":
+                        changed[key] += 100
+                    else:
+                        changed[key] = not changed[key]
+                    config_copy.write_text(json.dumps(changed), encoding="utf-8")
+                    bad = subprocess.run([*command, config_copy, "--replay", replay],
+                                         capture_output=True, cwd=work, timeout=60)
+                    assert bad.returncode and b"expected room or seats" in bad.stderr, (key, bad.stderr)
+                print("Rejected changed", keys, flush=True)
             data = json.loads(replay.read_bytes())
             data["arena_defense"]["decision"]["winningTeam"] ^= 1
             altered = work / "altered.json"
