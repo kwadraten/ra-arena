@@ -244,6 +244,13 @@ def outputs(base):
             raise ValueError(sig)
         moon.append(f'extern "wasm" fn raw_{name}({", ".join(params)}) -> Int = "{table["module"]}" "{name}"')
     public = {k: table[k] for k in ("limits", "offsets", "sizes", "refs", "names", "factories", "status", "categories")}
+    ops = allowed.get("worker_ops", {})
+    if (set(ops) != {"standalone", "arena"} or any(type(n) is not int for n in ops.values())
+            or not table["limits"]["frame_ops"] < ops["standalone"] < ops["arena"] < 2**63):
+        raise ValueError("invalid worker operation limits")
+    public["worker_ops"] = ops
+    for profile, value in ops.items():
+        rust.append(f"pub const {profile.upper()}_OPS: u64 = {value};")
     public["match_info"] = extension
     public["type_strings"] = allowed.get("type_strings", {})
     cells = public["cell_strings"] = allowed["cell_strings"]

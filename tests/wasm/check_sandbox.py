@@ -16,14 +16,24 @@ def run(arena, host, game):
             ("idle", None, None), ("memory", None, None), ("trap", "runtime_error", "trap"),
             ("grow", None, None), ("property", "runtime_error", "invalid_import_call"),
             ("invalid", "protocol_error", "module_load"), ("busy", "cpu_limit", None),
-            ("missing", "missing", None)
+            ("missing", "missing", None), ("missing-cpp", "missing", None)
         ]:
-            if name != "missing":
+            kind = "cpp" if name == "missing-cpp" else "wasm"
+            if kind == "cpp":
+                # Keep valid metadata and receipt so the missing executable is
+                # detected during artifact preparation, after lineup validation.
+                stage = root / "incomplete"
+                stage.mkdir()
+                (stage / "bot.json").write_bytes(Path(__file__).with_name("limits-cpp").joinpath("bot.json").read_bytes())
+                receipt = dict(schemaVersion=1, target="win-x64", sourceSha256="1"*64,
+                               binarySha256="2"*64, toolchain="fixture")
+                (stage / "build.json").write_text(json.dumps(receipt), encoding="utf-8")
+            if category != "missing":
                 (root / f"{name}.wasm").write_bytes(CASES[name][0])
             config = root / "test.json"
             config.write_text(json.dumps(dict(
                 map="XMP02T2.MAP", rules="full", unitCount=0, scenarioSeed=498121141,
-                bots=dict(Probe=dict(kind="wasm", path=f"{name}.wasm"),
+                bots=dict(Probe=dict(kind=kind, path="incomplete" if kind == "cpp" else f"{name}.wasm"),
                           Idle=dict(kind="wasm", path="idle.wasm")),
                 lineup=[dict(bot="Probe", side=0, waypoint=0), dict(bot="Idle", side=1, waypoint=1)],
                 maxFrames=32, intervalFrames=16, botMs=600, repeats=1)), encoding="utf-8")
@@ -31,8 +41,10 @@ def run(arena, host, game):
             process = subprocess.run([arena, "run", "--config", config, "--out", output, "--game", game,
                                       "--vera-host", host, "--bot-wall-ms", "4000", "--trace", "none"],
                                      cwd=ROOT, capture_output=True, timeout=60)
-            if name == "missing":
-                assert process.returncode != 0 and not (output / "results.jsonl").exists(), process
+            if category == "missing":
+                assert process.returncode == 1 and f"validate the staged {kind} artifact for Probe".encode() in process.stderr, process
+                assert not (output / "results.jsonl").exists() and not (output / "manifest.json").exists()
+                print(name, "rejected before entering a round", flush=True)
                 continue
             assert (output / "results.jsonl").exists(), process
             result = json.loads((output / "results.jsonl").read_bytes())

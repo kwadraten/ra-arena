@@ -123,6 +123,8 @@ pub fn factory_field(id: i32) -> Option<(&'static str, FactoryField)> {
         _ => None,
     }
 }
+pub const STANDALONE_OPS: u64 = 4000000000;
+pub const ARENA_OPS: u64 = 4398046511104;
 pub const GRID_BASE: i32 = 100000;
 pub const GRID_SIDE: i32 = 512;
 pub const GRID_STRIDE: i32 = 3;

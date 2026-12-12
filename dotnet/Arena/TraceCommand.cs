@@ -126,7 +126,7 @@ internal static class TraceCommand
             timing.BotCpuBankSeconds is <= 0 or > 3600)
             throw new InvalidDataException("Invalid trace timing or worker memory settings");
         var bot = await PreparedBot.LoadAsync(spec, ct);
-        using var worker = await BotSession.StartAsync(bot, memory, ct);
+        using var worker = await BotSession.StartAsync(bot, memory, ct, timing);
         if (Optional(header, "botProtocolVersion") is { } version && version.GetInt32() != worker.ProtocolVersion)
             throw new ArgumentException("Rerun requires the same bot protocol version to preserve observation bytes");
         int compared = 0, divergence = 0, untested = 0;

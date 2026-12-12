@@ -70,6 +70,10 @@ Unit = 1
 Aircraft = 2
 Structure = 3
 
+[worker_ops]
+standalone = 4000000000
+arena = 4398046511104
+
 [match_info]
 capability = "match-info-v1"
 version = 1

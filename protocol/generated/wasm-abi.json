@@ -462,6 +462,10 @@
       "on_scenario_start",
       "on_frame"
     ],
+    "worker_ops": {
+      "standalone": 4000000000,
+      "arena": 4398046511104
+    },
     "room_strings": {
       "competitorSeats": 4200,
       "revision": 4201,

@@ -9,18 +9,25 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def module(body: bytes, *, pages=1):
-    """A no-import on_frame with one exported memory. All lengths fit one LEB byte."""
+def module(body: bytes, *, pages=1, callback=b"on_frame"):
+    """A no-import callback with one exported memory. All lengths fit one LEB byte."""
     def chunk(data):
         assert len(data) < 128
         return bytes([len(data)]) + data
 
+    functions = [(callback, body)]
+    if callback != b"on_frame":
+        functions.append((b"on_frame", b""))
+    count = len(functions)
+    exports = bytes([count + 1]) + b"\x06memory\x02\0" + b"".join(
+        chunk(name) + bytes([0, i]) for i, (name, _) in enumerate(functions))
+    code = bytes([count]) + b"".join(chunk(b"\0" + instructions + b"\x0b") for _, instructions in functions)
     return (b"\0asm\x01\0\0\0"
             + b"\x01" + chunk(b"\x01\x60\0\0")
-            + b"\x03" + chunk(b"\x01\0")
+            + b"\x03" + chunk(bytes([count]) + bytes(count))
             + b"\x05" + chunk(bytes([1, 0, pages]))
-            + b"\x07" + chunk(b"\x02\x06memory\x02\0\x08on_frame\0\0")
-            + b"\x0a" + chunk(b"\x01" + chunk(b"\0" + body + b"\x0b")))
+            + b"\x07" + chunk(exports)
+            + b"\x0a" + chunk(code))
 
 
 def bad_property():
@@ -37,7 +44,15 @@ def bad_property():
             section(10, b"\x01\x0b\0\x42\0\x41\x7f\x41\0\x10\0\x1a\x0b"))
 
 
+# Decrement memory[0] from 2**29 to zero at initialization. This finite job
+# crosses the standalone operation cap. on_frame itself performs no work.
+FINITE = module(b"\x41\0\x41\x80\x80\x80\x80\x02\x36\x02\0\x03\x40"
+                b"\x41\0\x41\0\x28\x02\0\x41\x01\x6b\x36\x02\0\x41\0\x28\x02\0\x0d\0\x0b",
+                callback=b"vera_init")
+
+
 CASES = {
+    "finite": (FINITE, "operation_limit"),
     "idle": (module(b""), None),
     "trap": (module(b"\0"), "trap"),
     # At one initial page a further 512 exceeds Limits::BOT. Trap if it succeeds.

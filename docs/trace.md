@@ -36,5 +36,5 @@ $trace = 'runs/debug/trace/round-1/p1-contestant.jsonl'
 - **summary**：按轮次或文件汇总资金、电力、动作接收及拒绝、时延和日志；`--json` 返回结构化数组。
 - **show**：查看步数、观测摘要、回复、回执与日志；`--full` 显示完整观测，`--context K` 查看附近步。
 - **query**：`--offered`（默认）查本步候选，`--chosen` 查回复，`--rejected` 查被拒绝或失效的指令；`--kind`、`--type` 区分大小写。
-- **rerun**：`--bot` 接受 staging 目录、内联 bot 配置对象或独立 JSON 配置文件（其中的相对路径按文件目录解析）。Windows C++ 仍经 AppContainer+Job，Linux 可信自测须加 `--allow-unsandboxed-cpp`；可信 `exe` 必须显式标成 `kind: "exe"` 并加 `--allow-exe-bots`。按原始观测、协议版本和预算比较有序指令或故障类别，`--diff` 输出差异。0 一致、2 有差异、1 未完成或出错。**开环复跑**不运行引擎，后续观测不随新指令变化，不能据此验证战果。
+- **rerun**：`--bot` 接受 staging 目录、内联 bot 配置对象或独立 JSON 配置文件（其中的相对路径按文件目录解析）。Windows C++ 仍经 AppContainer+Job，Linux 可信自测须加 `--allow-unsandboxed-cpp`；可信 `exe` 必须显式标成 `kind: "exe"` 并加 `--allow-exe-bots`。Wasm 复跑沿用 Windows 隔离。原轨迹启用 CPU 计时时使用裁判托管的操作数上限，关闭 CPU 计时时使用独立测试上限。按原始观测、协议版本和预算比较有序指令或故障类别，`--diff` 输出差异。0 一致、2 有差异、1 未完成或出错。**开环复跑**不运行引擎，后续观测不随新指令变化，不能据此验证战果。
 - **frame**：需要同目录树下封口的 VERA 回放，输出定位本席帧的 [viewer 控制命令](vera-viewer.md#脚本控制与离屏渲染p2b)。观测帧 `F` 对应 `seek F`，是决策前画面；不要加上下单后的模拟步。

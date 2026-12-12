@@ -11,6 +11,11 @@ orders = ["Move", "Stop", "Attack", "AttackMove", "DeployMcv", "QueueProduction"
 scopes = ["OBJECTS", "HOUSES", "CELLS"]
 callbacks = ["vera_init", "on_scenario_start", "on_frame"]
 
+# Independent per-decision backstops. Only Arena also enforces process CPU and wall time.
+[worker_ops]
+standalone = 4_000_000_000
+arena = 4_398_046_511_104
+
 # Stable NAME_STRING slots for the seat's public room snapshot.
 [room_strings]
 competitorSeats = 4200

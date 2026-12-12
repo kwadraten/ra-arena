@@ -31,6 +31,9 @@ internal sealed class BotFault : Exception
     // Only a category, never worker-supplied text or a local path, may enter a round result.
     private BotFault(string category, bool hostWall) : base(category) => (Category, HostWall) = (category, hostWall);
 
+    internal static BotFault CpuLimit(BotFault? replyFault = null) =>
+        new("cpu_limit", false) { WorkerReason = replyFault?.WorkerReason };
+
     public static BotFault Create(string category, bool hostWall = false) => new(category, hostWall);
 }
 
@@ -78,7 +81,8 @@ internal sealed class BotSession : IDisposable
         _output = new(_outputStream);
     }
 
-    public static async Task<BotSession> StartAsync(PreparedBot bot, int memoryMb, CancellationToken ct)
+    public static async Task<BotSession> StartAsync(PreparedBot bot, int memoryMb, CancellationToken ct,
+        TimingSettings? timing = null)
     {
         if (bot.LoadFault is { } fault) throw fault;
         var spec = bot.Spec;
@@ -108,7 +112,8 @@ internal sealed class BotSession : IDisposable
         {
             if (spec.UsesSandbox && OperatingSystem.IsWindows())
             {
-                var sandbox = WindowsCppSandbox.Start(path, memoryMb, bot.ExecutableHash, bot.Wasm);
+                var sandbox = WindowsCppSandbox.Start(path, memoryMb, bot.ExecutableHash, bot.Wasm,
+                    cpuMetered: timing is { NoCpuLimit: false });
                 limit = sandbox;
                 process = sandbox.Process;
                 session = new(process, limit, spec, sandbox.Input, sandbox.Output, sandbox.Error)
@@ -372,22 +377,25 @@ internal sealed class BotSession : IDisposable
                 if (TryCpuTime() is not { } now) break; // the worker may be exiting with a protocol error
                 TimeSpan elapsed = now - start!.Value;
                 if (trace is not null) trace.CpuMs = elapsed.TotalMilliseconds;
-                if (budget.Exceeded(elapsed)) throw CpuFault();
+                if (budget.Exceeded(elapsed)) throw BotFault.CpuLimit();
             }
             string[] actions;
-            bool hardTimeout = false;
+            BotFault? replyFault = null;
             try { actions = await reply; }
-            catch (BotFault fault) when (fault.HostWall) { actions = []; hardTimeout = true; }
+            catch (BotFault fault) { actions = []; replyFault = fault; }
             var wall = clock.Elapsed;
-            hardTimeout |= wall.TotalMilliseconds >= hardWallMs;
+            bool hardTimeout = replyFault?.HostWall == true || wall.TotalMilliseconds >= hardWallMs;
 
             TimeSpan? used = start is { } before && TryCpuTime() is { } after ? after - before : null;
             if (trace is not null) trace.CpuMs = used?.TotalMilliseconds;
             if (hardTimeout) Stop(_worker);
-            switch (DecisionLimits.Classify(_budget, used, wall, softWallMs, hardTimeout))
+            // Even an immediate error can follow substantial work between requests.
+            // Give measured CPU the same priority as in the polling loop.
+            var verdict = DecisionLimits.Classify(_budget, used, wall, softWallMs, hardTimeout);
+            if (verdict == DecisionBudget.CpuLimit) throw BotFault.CpuLimit(replyFault);
+            if (replyFault is { HostWall: false }) throw replyFault;
+            switch (verdict)
             {
-                case DecisionBudget.CpuLimit:
-                    throw CpuFault();
                 case DecisionBudget.HardPlatformStall:
                     if (realtime) throw BotFault.Create("timeout");
                     RecordStall(hard: true);
@@ -415,8 +423,6 @@ internal sealed class BotSession : IDisposable
             try { await reply; }
             catch (Exception e) when (e is BotFault or OperationCanceledException) { }
         }
-
-        BotFault CpuFault() => BotFault.Create("cpu_limit");
 
         void RecordStall(bool hard)
         {

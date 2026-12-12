@@ -117,10 +117,26 @@ fn observation(input: &mut impl BufRead, first: Vec<u8>) -> Result<Vec<u8>> {
 
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
-    let path = args
-        .next()
-        .map(std::path::PathBuf::from)
-        .unwrap_or(std::env::current_exe()?.with_file_name("bot.wasm"));
+    let first = args.next();
+    // Only the supervisor selects this profile. The guest never receives process arguments.
+    let supervised = first.as_deref() == Some(std::ffi::OsStr::new("--arena"));
+    let (path, operation_limit) = if supervised {
+        ensure!(
+            args.next().is_none(),
+            "--arena always loads the local snapshot"
+        );
+        (
+            std::env::current_exe()?.with_file_name("bot.wasm"),
+            abi::ARENA_OPS,
+        )
+    } else {
+        (
+            first
+                .map(std::path::PathBuf::from)
+                .unwrap_or(std::env::current_exe()?.with_file_name("bot.wasm")),
+            abi::STANDALONE_OPS,
+        )
+    };
     let bytes = read_module(&path)?;
 
     if let Some(flag) = args.next() {
@@ -177,8 +193,8 @@ fn main() -> Result<()> {
         let view: model::BotView = serde_json::from_slice(&bytes).context("invalid BotView")?;
         let tick = view.tick;
         seat.observe(view)?;
-        // Separate backstop for unmetered test hosts. Arena charges process CPU.
-        let mut remaining = 4_000_000_000u64;
+        // Initialization, scenario start and frame share one decision allowance.
+        let mut remaining = operation_limit;
         let calls = if initial {
             &[Export::Init, Export::ScenarioStart, Export::Frame][..]
         } else {

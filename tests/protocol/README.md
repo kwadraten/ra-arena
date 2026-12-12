@@ -76,3 +76,18 @@ python tests/wasm/check_access.py --arena ARENA_EXE --host HOST_EXE --game GAME_
 ```
 
 测试在临时目录用独立 SDK 包编译 `access.mbt`。双方以 1000 资金进入同图 Battle、Duel 和 Naval War，分别核对 MTNK 的科技限制、未满足的前置条件、足够支付 MTNK 但不足以支付 CARRIER 的余额，以及 ADOG 的开局资格。双方都通过检查后才会展开基地车。每种模式互换语言，固定玩家名和起点，比较同席首帧。
+
+### Windows 隔离进程的资源与裁决对照
+
+用本次 Release 构建的裁判、Wasm worker 和 host，在本机素材目录执行。先用标准构建工具将 `tests/wasm/limits-cpp` 编译到新的暂存目录。测试只使用临时对局目录。
+
+```powershell
+python tests/wasm/check_worker.py target/release/ra-arena-wasm-worker.exe
+python tests/wasm/check_sandbox.py --arena ARENA_EXE --host HOST_EXE --game GAME_DIR
+python tests/wasm/check_limits.py --arena ARENA_EXE --host HOST_EXE --game GAME_DIR --cpp STAGED_LIMITS_CPP --toolchain MOON_HOME
+```
+
+- C++ 夹具用开局资金选择用例。步间测试中，第一席先回复，第二席等待，第一席在下一份请求到达前额外使用 250 ms CPU。100 ms 的单步额度应导致超限。加一秒储备后，正常等待继续，错误回复仍判协议错误。
+- 双语言对照覆盖等待、忙循环、运行错误、协议错误、32 MiB 内存增长和分配失败。C++ 通过 Job 限制拒绝 300 MiB 分配，Wasm 另核对 32 MiB 线性内存边界。对三条命令分别用上限三和二运行，超限时整批丢弃。
+- 首步回调分别在 `vera_init`、`on_scenario_start` 忙循环，帧回调为空，仍应计入首步 CPU。另有一个有限次循环，独立进程触发操作保护，托管进程应能在 600 ms CPU 内完成。该项受机器性能影响，测试时不要禁用 CPU 限制。
+- 本地 worker 命令行显式指定模块时使用独立保护额度。裁判对隔离的 Wasm 进程传入固定的 `--arena` 并只加载同目录快照。此模式依赖进程 CPU 与墙钟监督。本机自测不要单独调用此模式。

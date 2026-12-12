@@ -70,7 +70,8 @@ internal sealed class WindowsCppSandbox : IDisposable
     /// scrubbed environment, suspended -> job (1 active process, commit limit,
     /// kill-on-close) -> resume. Throws on any failure after full cleanup.
     /// </summary>
-    public static WindowsCppSandbox Start(string executable, int memoryMb, string expectedSha256, WasmSnapshot? wasm = null)
+    public static WindowsCppSandbox Start(string executable, int memoryMb, string expectedSha256,
+        WasmSnapshot? wasm = null, bool cpuMetered = false)
     {
         if (!OperatingSystem.IsWindows())
             throw new PlatformNotSupportedException("the C++ sandbox requires Windows");
@@ -219,6 +220,7 @@ internal sealed class WindowsCppSandbox : IDisposable
                 startupInfoEx.lpAttributeList = attributeList;
 
                 var command = new StringBuilder("\"" + snapshot + "\"", snapshot.Length + 4);
+                if (wasm is not null && cpuMetered) command.Append(" --arena");
                 if (!SandboxNative.CreateProcessW(snapshot, command, IntPtr.Zero, IntPtr.Zero,
                         bInheritHandles: true,
                         // Use the explicit stdio pipes without a console. On

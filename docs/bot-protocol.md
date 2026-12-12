@@ -38,8 +38,8 @@ C++ 提交的正式赛道是 `kind: "cpp"`，`path` 指向预构建 staging 目�
 
 ## 计时、限制和弃权
 
-- **启动**使用独立的 10 秒墙钟预算，覆盖加载并验证构建产物或计算可执行文件指纹、创建进程和等待 `ready`。初始化不扣每步 CPU 银行。
-- **CPU** 在发出观测前、应答时及等待期间采样 bot 进程 CPU 时间，并限制单步或可选的超额储备。Windows 的进程周期数只用于诊断。预算包括进程的解析、策略与序列化（包括日志）。`--no-cpu-limit` 关闭 CPU 裁定并使比赛不计排名。
+- **启动**使用独立的 10 秒墙钟预算，覆盖加载并验证构建产物或计算可执行文件指纹、创建进程和等待 `ready`。启动窗口中的装载和握手不扣每步 CPU 银行。Wasm 的初始化和场景开始回调在首份观测送达后执行，计入首步。
+- **CPU** 在发出观测前、应答时及等待期间采样 bot 进程 CPU 时间，并限制单步或可选的超额储备。Windows 的进程周期数只用于诊断。预算包括进程的解析、策略与序列化（包括日志）。C++ 与 Wasm 以握手完成或上次应答时的进程 CPU 为基线，两次请求之间的计算计入下一步。若已测得 CPU 超限，即使同一步收到错误回复也按 `cpu_limit` 裁定。储备仍足够时保留原错误。`--no-cpu-limit` 关闭 CPU 裁定并使比赛不计排名。
 - **锁步墙钟** 默认软墙钟 2000 ms、首步 4000 ms、硬墙钟 10000 ms（CPU 限额或软墙钟提高时随之增长）。合法回复 CPU 合规但超过软墙钟时仍提交，裁判记录 `platform_stall`。超出整轮停顿容许次数或触及硬墙钟的 CPU 合规轮次判无效，独立于 bot 故障。可通过 `--bot-wall-ms`、`--bot-first-wall-ms`、`--bot-hard-wall-ms` 和 `--max-platform-stalls` 配置。
 - **即时期限** 为 VERA 的 `intervalFrames × 22 ms`。逾期为 `WAIT`，丢弃晚到回复或故障，忙时不给进程积压观测。CnCNet 不应用 VERA 即时决策期限。
 - **进程**：Windows 在 `BOOT` 前尽力装入 Job，限制 1 个活跃进程，默认每进程 256 MiB 提交内存（`workerMemoryMb` 可配），并在结束时清理；任意原生程序可以在启动握手前执行，Job 不隔离文件/网络。Linux/macOS 不设等效 Job 或 OS 内存/进程配额。Windows 的 `cpp` 席位固定走每席 AppContainer+Job 启动（席位开放验收清单见 [C++ Windows 部署](cpp-windows-deployment.md)）；非 Windows 仅能加 `--allow-unsandboxed-cpp` 做可信本机自测。Arena 为照此设置工作的 .NET 程序传入 `DOTNET_GCHeapHardLimit`（配置内存的一半），不是原生进程内存上限。

@@ -73,7 +73,7 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
         {
             try
             {
-                _sessions[seat] = await BotSession.StartAsync(scripts[round.Bots[seat]], cfg.WorkerMemoryMb, ct);
+                _sessions[seat] = await BotSession.StartAsync(scripts[round.Bots[seat]], cfg.WorkerMemoryMb, ct, timing);
                 return null;
             }
             catch (BotFault fault) { WorkerReasons[seat] = fault.WorkerReason; return fault.Message; }
