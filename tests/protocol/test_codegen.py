@@ -92,7 +92,8 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(self.generate("--check").returncode, 0)
         sdk = self.root / SDK
         original = sdk.read_bytes()
-        for token in (b":march:", b"revision() const"):
+        for token in (b":march:", b"revision() const", b"build_act(const", b"std::string ready =",
+                      b"inline int fail(", b"maxOrdersPerStep out of range", b"empty order string"):
             changed = original.replace(token, b":stale:")
             self.assertNotEqual(changed, original)
             sdk.write_bytes(changed)
@@ -208,6 +209,7 @@ class CodegenTests(unittest.TestCase):
             ("profiles/wasm", 'revision = 4201', 'revision = 4998'),
             ("profiles/cpp", '"binary_grid", "binary_view"', '"binary_view", "binary_grid"'),
             ("profiles/cpp", 'current_tick', 'entire_round'),
+            ("profiles/cpp", 'json_depth = 64', 'json_depth = 65'),
             ("profiles/cpp", 'actor_capabilities', 'all'),
             ("profiles/cpp", 'r:{tick}', 'r:0'),
             ("profiles/cpp", '"binary_grid", ', ''),

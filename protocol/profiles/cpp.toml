@@ -4,6 +4,7 @@ standard = "c++20"
 protocol = 2
 entry = "ra_arena_bot.hpp"
 input = "BotView"
+json_depth = 64
 visibility = "current_seat"
 candidate = "current_action_id"
 alias_lifetime = "current_tick"

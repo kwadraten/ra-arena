@@ -22,6 +22,23 @@ with tempfile.TemporaryDirectory() as tmp:
     act = {"type": "act", "tick": 2, "actionIds": ["r:2:march:u1:9:10"]}
     if [json.loads(line) for line in result.stdout.splitlines()] != [ready] + [act] * 6:
         raise SystemExit(f"unexpected SDK output {result.stdout!r}")
+    for count, token, patch, fault in [
+        (0, "", {}, None), (1, 'x"\\y', {}, None),
+        (1, "wait", {}, "runtime_error"), (1, "", {}, "runtime_error"),
+        (2, "id", {"maxOrdersPerStep": 1}, "runtime_error"),
+        (1, "x" * 16384, {}, "runtime_error"),
+        (1, "id", {"maxOrdersPerStep": 129}, "protocol_error"),
+        (1, "id", {"tick": -1}, "protocol_error"),
+    ]:
+        data = b"BOOT\n" + json.dumps(view | patch).encode() + b"\n"
+        probe = subprocess.run([exe, str(count), token], input=data, capture_output=True, timeout=10)
+        hello, reply = map(json.loads, probe.stdout.splitlines())
+        assert hello == {"type": "ready", "protocolVersion": 2}
+        if fault:
+            assert probe.returncode == 2 and reply["type"] == "error" and reply["category"] == fault
+        else:
+            action = dict(actionIds=[token]) if count else dict(actionId="wait")
+            assert probe.returncode == 0 and reply == dict(type="act", tick=2, **action)
     formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4"]
     for mask in range(32):
         top = mask.bit_length() - 1

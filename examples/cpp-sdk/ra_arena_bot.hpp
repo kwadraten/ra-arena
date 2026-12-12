@@ -53,6 +53,7 @@ namespace ra_arena {
 inline constexpr std::size_t kMaxObservationBytes = 1048576;
 inline constexpr std::size_t kMaxReplyBytes = 16384;
 inline constexpr int kMaxOrders = 128;
+inline constexpr int kMaxJsonDepth = 64;
 inline constexpr int kProtocolVersion = 2;
 inline constexpr std::string_view kBoot = "BOOT";
 inline constexpr std::string_view kStockTypes[] = {"ADOG", "CARRIER", "DEST", "DOG", "E1", "E2", "GGI", "HTNK", "INIT", "LTNK", "MTNK", "ORCA"};
@@ -308,9 +309,6 @@ inline std::string superweapon(int tick, std::string_view type, int x, int y) {
 }
 }  // namespace request
 // END generated parameterized requests
-
-// 本地 JSON 解析器的递归限制
-inline constexpr int         kMaxJsonDepth        = 64;           // JSON 嵌套深度限制
 
 namespace detail { class parser; struct grid_decoder; class view_decoder; }
 
@@ -816,6 +814,8 @@ inline void write_line(std::string_view s) {
 }
 
 // 写 {"type":"error",...} 并返回建议退出码。stdout 只写协议行。
+// BEGIN generated error message
+// Generated from protocol/messages.toml by tools/protocol-codegen/generate.py. Do not edit.
 inline int fail(std::string_view category, std::string_view message = {}) {
     std::string out = "{\"type\":\"error\",\"category\":";
     append_json_string(out, category);
@@ -827,6 +827,7 @@ inline int fail(std::string_view category, std::string_view message = {}) {
     write_line(out);
     return 2;
 }
+// END generated error message
 
 inline void platform_binary_stdio() {
 #ifdef _WIN32
@@ -845,6 +846,8 @@ inline void platform_binary_stdio() {
 // ---------------------------------------------------------------------------
 namespace detail {
 
+// BEGIN generated act message
+// Generated from protocol/messages.toml by tools/protocol-codegen/generate.py. Do not edit.
 inline std::string build_act(const Value& view,
                              const std::vector<std::string>& orders) {
     std::string out = "{\"type\":\"act\",\"tick\":";
@@ -865,6 +868,7 @@ inline std::string build_act(const Value& view,
     out += "]}";
     return out;
 }
+// END generated act message
 
 struct grid_decoder {
     // BEGIN generated GRID constants
@@ -1403,6 +1407,8 @@ int run(F&& decide, Options options = {}) {
     }
 
     // 2) ready
+    // BEGIN generated ready message
+    // Generated from protocol/messages.toml by tools/protocol-codegen/generate.py. Do not edit.
     const int format = binary_format(options);
     {
         std::string ready = "{\"type\":\"ready\",\"protocolVersion\":" + std::to_string(kProtocolVersion);
@@ -1426,6 +1432,7 @@ int run(F&& decide, Options options = {}) {
         ready += '}';
         detail::write_line(ready);
     }
+    // END generated ready message
 
     // 3) 决策循环：一行 BotView → 一行 act。行边界 EOF = 对局结束，正常 0 退出。
     for (;;) {
@@ -1460,8 +1467,8 @@ int run(F&& decide, Options options = {}) {
             return detail::fail("protocol_error", "invalid observation");
         }
 
-        // 观测前置校验：tick 必须是非负整数；maxOrdersPerStep 必须 1–128。
-        // 观测本身非法时静默兜底只会掩盖编排器 bug，直接 protocol_error。
+        // BEGIN generated input message
+        // Generated from protocol/messages.toml by tools/protocol-codegen/generate.py. Do not edit.
         const Value& tick_v = view["tick"];
         if (tick_v.kind() != Value::Kind::Int || tick_v.integer() < 0)
             return detail::fail("protocol_error", "tick is not a non-negative integer");
@@ -1469,6 +1476,7 @@ int run(F&& decide, Options options = {}) {
         if (max_orders < 1 || max_orders > kMaxOrders)
             return detail::fail("protocol_error",
                                 "maxOrdersPerStep out of range 1..128");
+        // END generated input message
 
         if (options.cache && !options.cache->apply(view))
             return detail::fail("protocol_error", "invalid match metadata revision");
@@ -1480,8 +1488,8 @@ int run(F&& decide, Options options = {}) {
             return detail::fail("runtime_error", "decide() threw");
         }
 
-        // 回调输出校验：业务错误显式 runtime_error，不过滤、不截断掩盖。
-        // 只有空向量才表示 wait；"wait"/空串混在数组里、条数超限都是 bug。
+        // BEGIN generated output message
+        // Generated from protocol/messages.toml by tools/protocol-codegen/generate.py. Do not edit.
         if (!orders.empty()) {
             if (orders.size() > static_cast<std::size_t>(max_orders))
                 return detail::fail("runtime_error",
@@ -1500,6 +1508,7 @@ int run(F&& decide, Options options = {}) {
         if (act.size() > kMaxReplyBytes)
             return detail::fail("runtime_error", "act reply exceeds 16 KiB");
         detail::write_line(act);
+        // END generated output message
     }
 }
 

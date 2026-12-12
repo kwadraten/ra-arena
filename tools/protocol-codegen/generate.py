@@ -6,6 +6,7 @@ import sys
 import tomllib
 
 import messages
+import cpp_messages
 import match_cache
 import scenario
 import transport
@@ -56,9 +57,12 @@ def generate(data, wire, header, types, msg, view, grid, profile):
     cs = [NOTICE, *csharp(data, wire, kinds, candidates, params)]
     rs = [NOTICE, *rust(data, wire, kinds, params)]
     limits = msg["limits"]
+    if type(profile.get("json_depth")) is not int or not 1 <= profile["json_depth"] <= 64:
+        raise ValueError("invalid C++ JSON recursion limit")
     cpp = [BEGIN, "// Generated from protocol/actions.toml. Do not edit.", messages.NOTICE, f'inline constexpr std::size_t kMaxObservationBytes = {limits["observation_bytes"]};',
            f'inline constexpr std::size_t kMaxReplyBytes = {limits["reply_bytes"]};',
            f'inline constexpr int kMaxOrders = {limits["max_orders"]};',
+           f'inline constexpr int kMaxJsonDepth = {profile["json_depth"]};',
            f'inline constexpr int kProtocolVersion = {msg["version"]};',
            f'inline constexpr std::string_view kBoot = "{msg["boot"]}";',
            'inline constexpr std::string_view kStockTypes[] = {' +
@@ -130,6 +134,7 @@ def main():
     visit("BotView")
     binary, outputs[sdk] = transport.generate(view, grid, legacy, outputs[sdk])
     outputs[sdk] = match_cache.cpp(outputs[sdk], msg["match_info"])
+    outputs[sdk] = cpp_messages.generate(outputs[sdk], msg)
     outputs.update({
         sdk.with_name("arena.toml"): package_cpp.definition(profile, model, msg, data, wire, view, grid),
         ROOT / "dotnet/Arena/BinaryBotView.g.cs": binary,

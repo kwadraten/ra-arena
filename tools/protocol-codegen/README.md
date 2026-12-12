@@ -21,7 +21,7 @@ moon -C examples/moonbit-sdk check --target wasm
 
 [场景定义](../../protocol/transport/scenario.toml) 与公开类型、协商版本及 WASM 目标槽位共同校验，生成 C# 裁判和 Rust 主机的版本、阶段上限和帧边界检查。中间阶段必须结束在决策帧，最终期限可以位于任意逻辑帧。选手包仅公开单位、状态等公开定义，不包含主办方场景配置。
 
-[messages.toml](../../protocol/messages.toml) 规定握手、状态、回复、错误类别和各项上限。`raw` 字段保留 JSON 的缺省和显式空值差别。生成器输出 C# 协商与回复校验、C++ `MatchCache` 和 WASM worker 的规则更新检查。全量快照替换当前席位的规则，增量只能从缓存的修订号增加 1，每种类型只能新增一次。校验失败时保留原有规则和修订号。C++ 的 `revision()` 返回当前修订号，首次收到快照前返回 0。`info()` 返回最近一次更新，跨增量查询单个类型时用 `type(code)`。
+[messages.toml](../../protocol/messages.toml) 规定握手、状态、回复、错误类别和各项上限。`raw` 字段保留 JSON 的缺省和显式空值差别。生成器输出 C# 协商与回复校验、C++ 的握手、动作与错误回复、回调输入和输出检查、`MatchCache` 以及 WASM worker 的规则更新检查。C++ 本地解析器的递归深度上限由 `profiles/cpp.toml` 的 `json_depth` 指定。全量快照替换当前席位的规则，增量只能从缓存的修订号增加 1，每种类型只能新增一次。校验失败时保留原有规则和修订号。C++ 的 `revision()` 返回当前修订号，首次收到快照前返回 0。`info()` 返回最近一次更新，跨增量查询单个类型时用 `type(code)`。
 
 新增 `MatchInfo` 字段时在 `messages.toml` 的 `match_delivery` 中指定唯一归属。固定字段在同一席位的一局中保持不变，可变字段按值比较，派生字段由裁判计算。若上一个增量未送达，下一次决策会按当前帧补发全量快照。没有变化且接收方已同步时省略更新。
 
