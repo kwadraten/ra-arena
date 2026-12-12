@@ -70,6 +70,8 @@ RA Arena 在 VERA 无头完整对局中支持下列 `gameMode` 值。
 
 自由混战不接受分队。团队模式要求每席有队伍，至少两个不同队伍。所有显式模式会在加载后核对实际的双向联盟。
 
+显式指定 `gameMode` 时，先重新构建支持 `stock-layer-pin-v1` 的 host。可用 `ra-arena-vera mode-info --stock-mode 5 --ra2-dir GAME_DIR` 检查巨富模式。裁判按引擎原始行号查询覆盖文件名、文件 SHA-256 和按加载顺序排列的包含文件摘要，将 `stockLayer` 写入 manifest 和每轮引擎配置。启动和带配置的回放验证都会重新核对，缺失、空规则层或摘要不符会导致失败。旧引擎配置缺少该字段时仍可读取，未选模式时使用 Battle。
+
 使用 `ra-arena-vera map-catalog --ra2-dir GAME_DIR` 查询本机 PKT 目录。用 `map-info --name NAME_OR_FILE --ra2-dir GAME_DIR` 查看地图原始声明、起点、容量和零售 MIX 对应的目录候选。同名独立文件不继承零售目录。目录行号和标签仅供查找，不会自动选择引擎模式。
 
 比赛清单分别记录 `mapSha256`、`forcedOptionsSha256`、`roundHashes` 下的合并规则哈希及 `effectiveMode` 中的覆盖文件与包含文件摘要。选手只接收按席投影的规则信息。

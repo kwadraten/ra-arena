@@ -10,6 +10,39 @@ ROOT = Path(__file__).resolve().parents[2]
 FRAMES = 2400
 
 
+def check_layer(host, game, work, engine, replay, manifest, mode, negative):
+    layer = manifest["stockLayer"]
+    cfg = json.loads(engine.read_bytes())
+    assert layer == cfg["stockLayer"] == {key: mode[key] for key in layer}
+    assert cfg["stockMode"] == layer["originalRow"] == manifest["selectedMode"]["originalRow"]
+    if not negative:
+        return
+    probe = [host, "mode-info", "--ra2-dir", game, "--stock-mode"]
+    assert json.loads(subprocess.check_output([*probe, str(cfg["stockMode"])], timeout=30)) == layer
+    for row in ("4", "0", "999", "MPBattleMD.ini"):
+        bad = subprocess.run([*probe, row], capture_output=True, timeout=30)
+        assert bad.returncode and not bad.stdout, (row, bad.stdout)
+    changed = work / "layer.json"
+    rejected = work / "rejected.json"
+    for patch in (dict(overrideSha256="0"*64), dict(includeSha256=["1"*64]),
+                  dict(overrideFile="MPDuelMD.ini"), dict(originalRow=6)):
+        changed.write_text(json.dumps(cfg | dict(stockLayer=layer | patch)), encoding="utf-8")
+        for command in (["run", "--controller", "idle", "--replay-out", rejected],
+                        ["verify", "--replay", replay]):
+            bad = subprocess.run([host, *command, "--config", changed, "--ra2-dir", game],
+                                 cwd=work, capture_output=True, timeout=60)
+            assert bad.returncode and b"layer" in bad.stderr.lower(), (patch, bad.stderr)
+            assert b"MATCH " not in bad.stdout and b"verified stock " not in bad.stdout
+            assert not rejected.exists()
+    # Legacy engine configs had no digest pin. Keep the mode/seat checks active.
+    del cfg["stockLayer"]
+    changed.write_text(json.dumps(cfg), encoding="utf-8")
+    old = subprocess.check_output([host, "verify", "--replay", replay, "--config", changed,
+                                   "--ra2-dir", game], cwd=work, timeout=120)
+    assert b"verified stock " in old
+    print("Mode selection, layer pins and legacy verification passed", flush=True)
+
+
 def check_output(output, mode, expected, digest, start, snapshots):
     manifest = json.loads((output / "manifest.json").read_bytes())
     metadata = manifest["roundHashes"]["1"]
@@ -175,6 +208,8 @@ def run(arena, host, game, cpp, module, variants, report_path):
             report = subprocess.check_output([*args, "--rules-at", seek], cwd=work, timeout=120, text=True)
             manifest = json.loads((output / "manifest.json").read_bytes())
             metadata = manifest["roundHashes"][replay.stem.removeprefix("round-")]
+            check_layer(host, game, work, engine, replay, manifest, metadata["effectiveMode"],
+                        not variants and replay == replays[0][0])
             stock = json.loads(report.split("verified stock ")[1].splitlines()[0])
             assert stock == dict(status="timeout", winners=[], mapSha256=manifest["mapSha256"],
                                  rulesHash=metadata["rulesHash"])

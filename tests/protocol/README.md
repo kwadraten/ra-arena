@@ -68,6 +68,8 @@ python tests/wasm/check_modes.py --arena RaArena.exe --host ra-arena-vera.exe --
 
 同一命令加 `--variants` 可单独测试本机已安装的 `plot` 和 `plot-ore`。测试核对地图摘要、实际重部署设置、2 或 4 个参赛席加一个固定 AI、跨局轮换、积分排除及回放复算。
 
+`check_modes.py` 还核对模式预检、manifest 和每轮配置的规则层。它分别篡改模式行、覆盖文件名、文件摘要及包含文件列表，检查启动与带配置回放验证均失败，并验证旧配置兼容性。
+
 使用与 `check_modes.py` 相同的五个路径参数运行 `tests/wasm/check_defense.py`。测试先独立加载地图及规则，再检查规则不匹配、直接坚守、分阶段坚守、角色互换，以及修改胜者或移除裁决记录后的验证失败。
 
 ## 混排赛季回归

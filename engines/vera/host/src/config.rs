@@ -42,6 +42,8 @@ pub struct SeatConfig {
 pub struct MatchConfig {
     /// Stock MPModesMD row, never a lobby list index.
     pub stock_mode: Option<i32>,
+    /// Optional for older rooms. New explicit launches pin the selected INI chain.
+    pub stock_layer: Option<crate::launch::ModeLayer>,
     #[serde(default)]
     pub rule_chunks: bool,
     pub defense: Option<crate::defense::Defense>,
@@ -131,6 +133,12 @@ fn interval_frames() -> u64 {
     16
 }
 
+pub fn stock_mode(row: i32) -> Result<vera20k_core::skirmish_launch::SkirmishLaunchMode> {
+    ensure!(matches!(row, 1..=3 | 5..=9), "unsupported stock mode {row}");
+    vera20k_core::skirmish_launch::SkirmishLaunchMode::stock(row)
+        .with_context(|| format!("missing stock mode row {row}"))
+}
+
 impl MatchConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let mut cfg: Self = serde_json::from_slice(&fs::read(path)?)
@@ -208,8 +216,13 @@ impl MatchConfig {
             ensure!(self.stock_mode.is_some() && self.defense.is_none(),
                 "unverified objectives require an explicit mode without defense");
         }
+        ensure!(self.stock_layer.is_none() || self.stock_mode.is_some(),
+            "stockLayer requires an explicit stockMode");
         if let Some(row) = self.stock_mode {
-            ensure!(matches!(row, 1..=3 | 5..=9), "unsupported stock mode");
+            let mode = stock_mode(row)?;
+            if let Some(layer) = &self.stock_layer {
+                layer.validate(&mode)?;
+            }
             if row == 3 {
                 ensure!(self.defense.is_some() || self.unverified_objective,
                     "cooperative requires defense or an unverified objective");

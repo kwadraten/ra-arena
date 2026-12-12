@@ -5,10 +5,11 @@ use serde::Serialize;
 use vera20k_core::{
     assets::asset_manager::{AssetManager, MediaArchiveMode},
     rules::retail_sources::select_ini,
-    headless_scenario::{HeadlessScenario, battle_session, load_session},
+    headless_scenario::{HeadlessScenario, load_session},
     sim::{house_state::HouseDifficulty, intern::InternedId, world::Simulation},
     skirmish_launch::{
-        AiDifficulty, LaunchCountry, LaunchStartPosition, LaunchTeam, SkirmishLaunchMode, SkirmishLaunchSession,
+        AiDifficulty, BATTLE_MODE_ID, LaunchCountry, LaunchHumanRole, LaunchStartPosition, LaunchTeam,
+        SkirmishAiSlot, SkirmishHumanSlot, SkirmishLaunchMode, SkirmishLaunchSession, SkirmishLocalSlot,
     },
 };
 
@@ -41,9 +42,25 @@ pub struct Match {
     pub layer: Option<ModeLayer>,
 }
 
+#[derive(Debug, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct ModeLayer {
+    pub original_row: i32,
+    pub override_file: String,
+    #[serde(rename = "overrideSha256")]
     pub sha256: String,
+    #[serde(rename = "includeSha256")]
     pub includes: Vec<String>,
+}
+
+impl ModeLayer {
+    pub fn validate(&self, mode: &SkirmishLaunchMode) -> Result<()> {
+        ensure!(self.original_row == mode.id && self.override_file == mode.override_file,
+            "stockLayer does not belong to requested mode");
+        let digest = |s: &String| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit());
+        ensure!(digest(&self.sha256) && self.includes.iter().all(digest), "invalid stockLayer digest");
+        Ok(())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -116,51 +133,66 @@ fn team(team: Option<u8>) -> LaunchTeam {
 
 // Upstream permits a missing mode INI as an empty layer. Explicit
 // Arena modes require the named layer before starting a simulation.
-fn require_layer(retail: &Path, name: &str) -> Result<ModeLayer> {
+fn require_layer(retail: &Path, mode: &SkirmishLaunchMode) -> Result<ModeLayer> {
+    let name = &mode.override_file;
     let assets = AssetManager::new(retail, MediaArchiveMode::STOCK_DIGITAL)?
         .with_ini_roots(&Default::default())?;
     let selected = select_ini(&assets, name)
         .map_err(|e| anyhow!("required mode layer {name} unavailable: {e}"))?;
     ensure!(!selected.ini.is_empty(), "empty mode layer {name}");
     Ok(ModeLayer {
+        original_row: mode.id,
+        override_file: name.clone(),
         sha256: selected.source.source_sha256,
         includes: selected.included_sources.into_iter().map(|i| i.source_sha256).collect(),
     })
+}
+
+pub fn mode_info(retail: &Path, row: i32) -> Result<ModeLayer> {
+    require_layer(retail, &crate::config::stock_mode(row)?)
+}
+
+pub(crate) fn checked_layer(retail: &Path, cfg: &MatchConfig) -> Result<Option<ModeLayer>> {
+    let layer = cfg.stock_mode.map(|row| mode_info(retail, row)).transpose()?;
+    if let Some(pin) = &cfg.stock_layer {
+        ensure!(Some(pin) == layer.as_ref(), "stock mode layer differs from preflight");
+    }
+    Ok(layer)
 }
 
 // Rebuild the same seat bindings and options during replay verification.
 pub(crate) fn planned_session(cfg: &MatchConfig) -> Result<SkirmishLaunchSession> {
     let controlled = cfg.controlled_seats();
     let natives = &cfg.seats[controlled..];
-    let opponents: Vec<_> = natives
-        .iter()
-        .map(|seat| (LaunchCountry::ALL[seat.country], seat_ai_difficulty(seat)))
-        .collect();
-    let mut launch = battle_session(&cfg.map, &opponents);
-    if let Some(row) = cfg.stock_mode {
-        launch.mode =
-            SkirmishLaunchMode::stock(row).ok_or_else(|| anyhow!("unknown stock mode"))?;
-    }
-    // Arena's native baseline uses the pre-commander team AI. Adaptive
-    // commanders use player rules and skip the difficulty opening grant.
-    for (index, (ai, seat)) in launch.opponents.iter_mut().zip(natives).enumerate() {
-        ai.raw_slot_index = (controlled + index) as u8;
-        launch.previous_vera_slots.push(ai.raw_slot_index);
-        ai.color_index = seat.color;
-        ai.start_position = LaunchStartPosition::Position(seat.start_waypoint);
-        ai.team = team(seat.team);
-    }
-    let template = launch.humans.remove(0);
-    for (i, seat) in cfg.seats[..controlled].iter().enumerate() {
-        let mut human = template.clone();
-        human.name.clone_from(&seat.name);
-        human.raw_slot_index = Some(i as u8);
-        human.slot.country = LaunchCountry::ALL[seat.country];
-        human.slot.color_index = seat.color;
-        human.slot.start_position = LaunchStartPosition::Position(seat.start_waypoint);
-        human.slot.team = team(seat.team);
-        launch.humans.push(human);
-    }
+    let mode = crate::config::stock_mode(cfg.stock_mode.unwrap_or(BATTLE_MODE_ID))?;
+    let humans = cfg.seats[..controlled].iter().enumerate().map(|(i, seat)| SkirmishHumanSlot {
+        name: seat.name.clone(),
+        raw_slot_index: Some(i as u8),
+        role: LaunchHumanRole::from_observer(false),
+        slot: SkirmishLocalSlot {
+            country: LaunchCountry::ALL[seat.country],
+            country_random: false,
+            color_index: seat.color,
+            color_random: false,
+            start_position: LaunchStartPosition::Position(seat.start_waypoint),
+            team: team(seat.team),
+        },
+    }).collect();
+    let opponents = natives.iter().enumerate().map(|(i, seat)| SkirmishAiSlot {
+        raw_slot_index: (controlled + i) as u8,
+        country: LaunchCountry::ALL[seat.country],
+        country_random: false,
+        color_index: seat.color,
+        color_random: false,
+        start_position: LaunchStartPosition::Position(seat.start_waypoint),
+        team: team(seat.team),
+        difficulty: seat_ai_difficulty(seat),
+    }).collect();
+    let mut launch = SkirmishLaunchSession::from_rows(
+        mode, Some(cfg.map.clone()), humans, 0, opponents, Default::default(),
+    );
+    // Preserve the native baseline's pre-commander team AI and its opening grant.
+    launch.previous_vera_slots = launch.opponents.iter().map(|ai| ai.raw_slot_index).collect();
     let options = &mut launch.options;
     options.bases = cfg.full();
     options.unit_count = cfg.units();
@@ -227,7 +259,7 @@ pub(crate) fn resolve_owners(sim: &Simulation, cfg: &MatchConfig) -> Result<Vec<
 pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
     cfg.validate()?;
     let launch = planned_session(cfg)?;
-    let layer = cfg.stock_mode.map(|_| require_layer(retail, &launch.mode.override_file)).transpose()?;
+    let layer = checked_layer(retail, cfg)?;
     let mut scene =
         load_session(retail, &cfg.map, cfg.seed, launch.clone()).map_err(|e| anyhow!("{e}"))?;
     scene.runtime.simulation.set_arena_effect_rules(true);
@@ -275,10 +307,30 @@ mod tests {
     use super::*;
 
     #[test]
+    fn default_session_matches_explicit_battle_and_keeps_native_slot() {
+        let mut cfg: MatchConfig = serde_json::from_str(include_str!(
+            "../../../../examples/vera-hard-match.json"
+        )).unwrap();
+        cfg.validate().unwrap();
+        let legacy = planned_session(&cfg).unwrap();
+        assert_eq!(legacy.mode.id, BATTLE_MODE_ID);
+        assert_eq!(legacy.previous_vera_slots, [1]);
+        assert_eq!(legacy.humans.len(), 1);
+        assert_eq!(legacy.opponents[0].raw_slot_index, 1);
+        cfg.stock_mode = Some(BATTLE_MODE_ID);
+        assert_eq!(planned_session(&cfg).unwrap(), legacy);
+        cfg.stock_mode = Some(4);
+        assert!(cfg.validate().is_err());
+        assert!(planned_session(&cfg).is_err());
+    }
+
+    #[test]
     #[ignore = "requires retail YR assets (RA2_DIR)"]
     fn missing_explicit_layer_is_an_error() {
         let dir = crate::config::game_dir(None).unwrap();
-        require_layer(&dir, "MPBattleMD.ini").unwrap();
-        assert!(require_layer(&dir, "RA_ARENA_NONEXISTENT_MODE.ini").is_err());
+        let mut mode = crate::config::stock_mode(BATTLE_MODE_ID).unwrap();
+        require_layer(&dir, &mode).unwrap();
+        mode.override_file = "RA_ARENA_NONEXISTENT_MODE.ini".into();
+        assert!(require_layer(&dir, &mode).is_err());
     }
 }

@@ -293,6 +293,7 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
         let expected: MatchConfig =
             serde_json::from_reader(std::io::BufReader::new(File::open(config)?))?;
         expected.validate()?;
+        crate::launch::checked_layer(retail, &expected)?;
         ensure!(expected.unverified_objective == meta.arena_unverified_objective,
             "replay does not match expected objective verification status");
         let descriptor = startup.launch_descriptor(map_beside.as_deref().unwrap_or(map_name))?;

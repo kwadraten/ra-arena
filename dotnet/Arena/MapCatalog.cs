@@ -76,6 +76,27 @@ internal static class RetailMap
     }
 }
 
+// Only the stock row is passed to the host. A room never supplies an INI path.
+internal sealed record StockLayer(int OriginalRow, string OverrideFile, string OverrideSha256, string[] IncludeSha256)
+{
+    internal static StockLayer Read(JsonElement data, StockMode selected)
+    {
+        var layer = data.Deserialize<StockLayer>(Program.Json);
+        static bool Digest(string? s) => s is { Length: 64 } && s.All(char.IsAsciiHexDigit);
+        if (layer is null || layer.OriginalRow != selected.OriginalRow || layer.OverrideFile != selected.OverrideFile ||
+            !Digest(layer.OverrideSha256) || layer.IncludeSha256 is null || !layer.IncludeSha256.All(Digest))
+            throw new InvalidDataException($"Invalid VERA stock layer for {selected.Id}");
+        return layer;
+    }
+
+    internal void Verify(JsonElement effective)
+    {
+        if (effective.GetProperty("overrideSha256").GetString() != OverrideSha256 ||
+            !effective.GetProperty("includeSha256").EnumerateArray().Select(h => h.GetString()).SequenceEqual(IncludeSha256))
+            throw new InvalidDataException("Loaded VERA mode layer differs from preflight");
+    }
+}
+
 // Stock row numbers are stable engine identifiers. External list indexes are unrelated.
 internal sealed record StockMode(string Id, int OriginalRow, string Class, string OverrideFile)
 {

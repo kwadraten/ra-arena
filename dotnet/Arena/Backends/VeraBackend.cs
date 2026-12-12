@@ -14,6 +14,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private string? _mapSnapshot;
     private string? _verifiedMapHash;
     private JsonElement? _mapInfo;
+    private StockLayer? _stockLayer;
     private bool _orderReceipts;
     private bool _ruleChunks;
     private bool _terrainGems;
@@ -61,9 +62,17 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     /// Seats and start waypoints the map allows, read by the host's own map loader.
     public async Task<MapSeats> MapSeatsAsync(CancellationToken ct)
     {
-        var info = StartInfo(host, "map-info", "--name", map, "--ra2-dir", game);
+        var root = await ReadInfoAsync("map-info", "--name", map, ct);
+        var seats = MapSeats.FromHost(root);
+        _mapInfo = root;
+        return seats;
+    }
+
+    private async Task<JsonElement> ReadInfoAsync(string verb, string option, string value, CancellationToken ct)
+    {
+        var info = StartInfo(host, verb, option, value, "--ra2-dir", game);
         info.RedirectStandardError = true;
-        using var process = Process.Start(info) ?? throw new InvalidOperationException("VERA map reader did not start");
+        using var process = Process.Start(info) ?? throw new InvalidOperationException($"VERA {verb} did not start");
         var stdout = process.StandardOutput.ReadToEndAsync(ct);
         var stderr = process.StandardError.ReadToEndAsync(ct);
         try
@@ -72,15 +81,13 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             if (process.ExitCode != 0)
             {
                 string error = (await stderr).Trim();
+                if (verb == "mode-info") throw new ArgumentException($"Could not load VERA mode {value}: {error}");
                 throw new ArgumentException(error.Contains("unknown option") || error.Contains("ra-arena-vera run")
                     ? "This VERA host predates multi-seat matches; rebuild ra-arena-vera"
                     : $"Could not read map seats for {map}: {error}");
             }
             using var json = JsonDocument.Parse(await stdout);
-            var root = json.RootElement;
-            var seats = MapSeats.FromHost(root);
-            _mapInfo = root.Clone();
-            return seats;
+            return json.RootElement.Clone();
         }
         finally { Stop(process); }
     }
@@ -117,7 +124,14 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 throw new ArgumentException("Explicit modes require stock-mode-v1, stock-layer-hash-v2, match-info-v1 and public-rules-v3");
             if (cfg.UnverifiedObjective && !hostVersion.Contains("unverified-objective-v1", StringComparison.Ordinal))
                 throw new ArgumentException("Experimental objectives require unverified-objective-v1");
-            manifest["selectedMode"] = StockMode.Resolve(selected);
+            if (!hostVersion.Contains("stock-layer-pin-v1", StringComparison.Ordinal))
+                throw new ArgumentException("Explicit modes require stock-layer-pin-v1 for preflight");
+            var stock = StockMode.Resolve(selected);
+            var layer = await ReadInfoAsync("mode-info", "--stock-mode",
+                stock.OriginalRow.ToString(System.Globalization.CultureInfo.InvariantCulture), ct);
+            _stockLayer = StockLayer.Read(layer, stock);
+            manifest["selectedMode"] = stock;
+            manifest["stockLayer"] = _stockLayer;
             var forced = new
             {
                 cfg.StartingCredits, cfg.UnitCount, bases = cfg.FullGame, shortGame = cfg.ShortGame ?? cfg.FullGame,
@@ -265,7 +279,10 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (cfg.NativeAiSide is { } nativeAiSide)
             doc["nativeAiSide"] = nativeAiSide;
         if (cfg.GameMode is { } selected)
+        {
             doc["stockMode"] = StockMode.Resolve(selected).OriginalRow;
+            doc["stockLayer"] = _stockLayer ?? throw new InvalidOperationException("Missing stock mode preflight");
+        }
         if (cfg.McvRedeploy is { } redeploy)
             doc["mcvRedeploy"] = redeploy;
         doc["fogOfWar"] = cfg.FogOfWar == true;
@@ -436,7 +453,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         return seat;
     }
 
-    private static async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg, Round round,
+    private async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg, Round round,
         int maxFrames, int seats, int nativeSeats, string? expectedNativeDifficulty, RoundBots bots, RoundMetrics metrics, string timing, bool receipts,
         bool ruleChunks, bool terrainGems, bool terrainDelta, bool mapObjects, Action ready, CancellationToken ct)
     {
@@ -466,7 +483,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     if (cfg.MixedRules is { } pin && (!start.RootElement.TryGetProperty("rulesHash", out var rules) ||
                         rules.GetString() != pin))
                         throw new InvalidDataException("Mixed rules differ from approved version");
-                    initialMode = start.RootElement.GetProperty("mode").GetRawText();
+                    var actualMode = start.RootElement.GetProperty("mode");
+                    _stockLayer!.Verify(actualMode);
+                    initialMode = actualMode.GetRawText();
                     bots.Opening = StockMode.Resolve(modeId).Opening(start.RootElement, cfg, bots.TotalSeats - cfg.FixedCount);
                     header = await lines.LineAsync(BotProtocol.MaxRuleBytes + 64, readTimeout.Token);
                 }
@@ -710,7 +729,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             if (process is null) return null;
             try
             {
-                string line = await new WireReader(process.StandardOutput).LineAsync(512, timeout.Token);
+                string line = await new WireReader(process.StandardOutput).LineAsync(2048, timeout.Token);
                 await process.WaitForExitAsync(timeout.Token);
                 return process.ExitCode == 0 ? line.Trim() : null;
             }

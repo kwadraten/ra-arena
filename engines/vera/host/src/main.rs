@@ -24,6 +24,7 @@ ra-arena-vera run --config FILE --replay-out FILE [--ra2-dir DIR] [--controller 
     [--live-out FILE_OR_PIPE] [--live-pace realtime] [--order-receipts SEAT]
 ra-arena-vera verify --replay FILE [--ra2-dir DIR] [--config MATCH_FILE [--rules-at SEAT,FRAME]]
 ra-arena-vera retail-map --name NAME [--out FILE] [--ra2-dir DIR]
+ra-arena-vera mode-info --stock-mode ROW [--ra2-dir DIR]
 ra-arena-vera map-catalog [--ra2-dir DIR]
 ra-arena-vera map-info --name NAME_OR_FILE [--ra2-dir DIR]
 MODE: stdio (default), idle, scripted; one per controlled seat, or one for all.
@@ -34,7 +35,7 @@ fn main() -> Result<()> {
     let verb = args.next().context(HELP)?;
     if verb == "--version" {
         println!(
-            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; stock-mode-v1; stock-layer-hash-v2; match-info-v1; public-rules-v3; production-lanes-v1; rule-chunks-v1; defense-v1; defense-v2; defense-clock-v1; unverified-objective-v1; coop-seats-v1; terrain-gems; harvest-cargo; terrain-delta; map-objects; player-roster; strategic-movement; own-veterancy; map-knowledge; superweapon-timers)",
+            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; stock-mode-v1; stock-layer-hash-v2; stock-layer-pin-v1; match-info-v1; public-rules-v3; production-lanes-v1; rule-chunks-v1; defense-v1; defense-v2; defense-clock-v1; unverified-objective-v1; coop-seats-v1; terrain-gems; harvest-cargo; terrain-delta; map-objects; player-roster; strategic-movement; own-veterancy; map-knowledge; superweapon-timers)",
             env!("CARGO_PKG_VERSION"), ra_arena_live_replay::engine::IDENTITY
         );
         return Ok(());
@@ -52,12 +53,18 @@ fn main() -> Result<()> {
     let mut receipt_seat = None;
     let mut retail = None;
     let mut map_name = None;
+    let mut stock_mode = None;
     let mut controllers = Vec::new();
     while let Some(flag) = args.next() {
         let value = args
             .next()
             .with_context(|| format!("missing value for {}", flag.to_string_lossy()))?;
         let slot = match flag.to_str() {
+            Some("--stock-mode") if verb == "mode-info" => {
+                ensure!(stock_mode.is_none(), "duplicate --stock-mode");
+                stock_mode = Some(value.to_str().context("invalid stock mode")?.parse::<i32>()?);
+                continue;
+            }
             Some("--config") if verb == "run" || verb == "verify" => &mut config,
             Some("--replay-out") if verb == "run" => &mut out,
             Some("--live-out") if verb == "run" => &mut live_out,
@@ -146,6 +153,10 @@ fn main() -> Result<()> {
             std::process::exit(status.code().unwrap_or(1));
         }
         replay::verify(&game_dir(retail)?, &path, config.as_deref(), rules_at)?;
+    } else if verb == "mode-info" {
+        let row = stock_mode.context("--stock-mode is required")?;
+        let layer = ra_arena_vera::launch::mode_info(&game_dir(retail)?, row)?;
+        println!("{}", serde_json::to_string(&layer)?);
     } else if verb == "map-catalog" {
         let retail = game_dir(retail)?;
         let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL)?;
