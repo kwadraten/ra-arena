@@ -17,7 +17,7 @@ class CodegenTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for file in [*Path("protocol").glob("*.toml"), SDK, Path("protocol/transport/vr1.toml"), *SCRIPT.parent.glob("*.py")]:
+        for file in [*Path("protocol").glob("*.toml"), SDK, *Path("protocol/transport").glob("*.toml"), *SCRIPT.parent.glob("*.py")]:
             (self.root / file).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / file, self.root / file)
         (self.root / "dotnet/Arena").mkdir(parents=True)
@@ -37,6 +37,10 @@ class CodegenTests(unittest.TestCase):
 
     def test_types_and_messages(self):
         for file, old, new in [
+            ("transport/view", 'human = 1', 'human = 2'),
+            ("transport/view", 'endian = "little"', 'endian = "big"'),
+            ("transport/view", '["tick", "frame"', '["tick", "tick"'),
+            ("transport/grid", 'mask = "row_major_lsb"', 'mask = "invalid"'),
             ("types", 'name = "powerDrain"', 'name = "powerOutput"'),
             ("types", 'type = "BotUnit[]"', 'type = "Unknown[]"'),
             ("types", 'type = "BotUnit[]"', 'type = "BotView[]"'),

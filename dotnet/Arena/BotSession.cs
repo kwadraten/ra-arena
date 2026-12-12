@@ -154,15 +154,15 @@ internal sealed class BotSession : IDisposable
     internal static ReadOnlyMemory<byte> EncodeObservation(BotView view, string? format, ref int capacity)
     {
         bool grid = format == "grid-v1";
-        bool timers = format == "view-v4";
-        bool map = timers || format == "view-v3";
-        bool binary = map || format is "view-v1" or "view-v2";
-        byte[]? terrain = (grid || binary) ? TerrainBitmap.TryEncode(view.Terrain) : null;
-        bool hasSuperweaponTimers = view.SuperweaponTimers is { Length: > 0 };
-        if (binary && (!hasSuperweaponTimers || timers) && terrain is not null &&
-            (view.ExploredTerrain is null || map))
+        int version = format switch
         {
-            var wire = BinaryBotView.Encode(view, terrain, format == "view-v2", map, timers);
+            "view-v1" => 1, "view-v2" => 2, "view-v3" => 3, "view-v4" => 4, _ => 0,
+        };
+        byte[]? terrain = grid || version > 0 && BinaryBotView.Supports(view, version)
+            ? TerrainBitmap.TryEncode(view.Terrain) : null;
+        if (version > 0 && terrain is not null)
+        {
+            var wire = BinaryBotView.EncodeVersion(view, terrain, version);
             if (wire.Length <= BotProtocol.ObservationBytes + 1)
                 return wire;
             terrain = null;

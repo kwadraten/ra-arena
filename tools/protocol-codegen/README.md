@@ -22,4 +22,4 @@ moon -C examples/moonbit-sdk check --target wasm
 
 `candidates` 列出可由 host 提供的普通候选，`public` 在内部和公开名称不同时指定公开名称。`batch` 声明批次互斥键。生成器为 C# 生成候选形状和请求目标检查，为 Rust 生成 Kind、顺序和生产类别映射，两端共同生成互斥键。
 
-本生成器暂不生成引擎动态合法性检查、观测编解码或 WASM 绑定。修改行为时先查阅[兼容性用例](../../tests/protocol/README.md)，不要从生成结果覆盖固定样例。
+[view.toml](../../protocol/transport/view.toml) 指定各版本的列顺序、标志位和回退条件。[grid.toml](../../protocol/transport/grid.toml) 定义地形载荷。生成器输出 C# VIEW 编码与 C++ 解码，共用 GRID 常量。基础整数、符号表和位图读写由各语言运行库实现。引擎动态合法性检查与上游 WASM 绑定独立维护。修改行为时先查阅[兼容性用例](../../tests/protocol/README.md)，不要从生成结果覆盖固定样例。

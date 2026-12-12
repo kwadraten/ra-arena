@@ -5,6 +5,7 @@ import sys
 import tomllib
 
 import messages
+import transport
 from types_model import declarations, fields_for
 from action_model import validate
 from render_actions import csharp, rust
@@ -59,7 +60,11 @@ def main():
     msg = tomllib.loads((ROOT / "protocol/messages.toml").read_text(encoding="utf-8"))
     messages.validate_messages(msg, types)
     outputs = dict(zip(paths, generate(data, wire, sdk.read_text(encoding="utf-8"), types, msg), strict=True))
+    view = tomllib.loads((ROOT / "protocol/transport/view.toml").read_text(encoding="utf-8"))
+    grid = tomllib.loads((ROOT / "protocol/transport/grid.toml").read_text(encoding="utf-8"))
+    binary, outputs[sdk] = transport.generate(view, grid, types, outputs[sdk])
     outputs.update({
+        ROOT / "dotnet/Arena/BinaryBotView.g.cs": binary,
         ROOT / "dotnet/Arena/BotTypes.g.cs": declarations(types, "cs"),
         ROOT / "dotnet/Arena/BotMessages.g.cs": messages.render(msg),
         ROOT / "protocol/generated/rust/model.rs": declarations(types, "rust"),

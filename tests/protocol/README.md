@@ -1,6 +1,6 @@
 # RA Arena 协议兼容性基线
 
-[运行命令](../../tools/protocol-codegen/README.md)覆盖 C# 裁判、Rust host、单头文件 SDK 和生成器。这里的样例均为合成数据。`view4.json` 为一行完整的 JSON 观测，`view4.hex` 为独立按小端布局构造的同一帧，含 ASCII 帧头和换行。两者不由生成器更新。
+[运行命令](../../tools/protocol-codegen/README.md)覆盖 C# 裁判、Rust host、单头文件 SDK 和生成器。这里的样例均为合成数据。`view4.json` 为一行完整的 JSON 观测，`view4.hex` 为独立按小端布局构造的同一帧，含 ASCII 帧头和换行。`view1.hex`、`view2.hex` 去掉地图、盟友和倒计时，VIEW1 还省略星级。`view3.hex` 不带倒计时。`grid1.hex` 用 JSON 元数据和位图表示完整观测。这些向量不由生成器更新。
 
 | 数据或规则 | host 与裁判 | 选手接口与检查 |
 | --- | --- | --- |
@@ -11,4 +11,4 @@
 | 执行 | `protocol.rs` 按 scope 解码数字参数，`View::offers` 和 `Checks` 复核 | SDK 构造器只拼接请求。候选和请求都不保证实际执行 |
 | 进程消息 | `BotProtocol` 限制 UTF-8 行长，`BotSession` 先发 BOOT 并要求 ready v2，随后接收 act 或 error | `SelfTestBot`、`BotPackagingTest` 和 `ProtocolTest` 覆盖 EOF、换行、握手、错误分类与批量互斥。SDK 忽略未知观测字段，裁判拒绝未知回复字段 |
 
-`ProtocolTest` 逐字节检查裁判编码和 JSON 回退。`check_sdk.py` 将固定二进制帧和带未知字段的 JSON 连续送入同一个 C++ 进程，检查握手、解码结果与请求串。
+`ProtocolTest` 逐字节检查裁判编码和 JSON 回退。`check_sdk.py` 将五个固定二进制帧和带未知字段的 JSON 连续送入同一个 C++ 进程，检查握手、解码结果与请求串。

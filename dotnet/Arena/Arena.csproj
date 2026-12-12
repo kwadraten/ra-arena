@@ -10,7 +10,7 @@
     <NuGetLockFilePath Condition="'$(RuntimeIdentifier)' != ''">$(BaseIntermediateOutputPath)packages.$(RuntimeIdentifier).lock.json</NuGetLockFilePath>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="../../tests/protocol/view4.*" LogicalName="%(Filename)%(Extension)" />
+    <EmbeddedResource Include="../../tests/protocol/view4.json;../../tests/protocol/*.hex" LogicalName="%(Filename)%(Extension)" />
     <Compile Include="../Shared/WinX64BotImage.cs" Link="WinX64BotImage.cs" />
   </ItemGroup>
 </Project>

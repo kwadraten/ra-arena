@@ -716,14 +716,26 @@ inline std::string build_act(const Value& view,
 }
 
 struct grid_decoder {
+    // BEGIN generated GRID constants
+    // Generated from protocol/transport/{view,grid}.toml and protocol/types.toml. Do not edit.
+    static constexpr int Side = 512;
+    static constexpr int MaxSamples = 4096;
+    static constexpr int TokenMax = 23;
+    static constexpr int MaxKind = 11;
+    static constexpr int Kind = 15;
+    static constexpr int HasGems = 16;
+    static constexpr int Gems = 32;
+    static constexpr int Object = 64;
+    static constexpr int Overlay = 128;
+    // END generated GRID constants
     static void from_json(const Value& view, TerrainGrid& grid) {
         grid.left_ = grid.top_ = 0;
-        grid.width_ = grid.height_ = 512;
-        grid.kinds_.assign(512 * 512, 255);
+        grid.width_ = grid.height_ = Side;
+        grid.kinds_.assign(Side * Side, 255);
         for (const auto& tile : view["terrain"].array()) {
             const auto x = tile["x"].integer(-1), y = tile["y"].integer(-1), kind = tile["kind"].integer(-1);
-            if (x < 0 || x >= 512 || y < 0 || y >= 512 || kind < 0 || kind > 11) throw parse_error{};
-            const auto at = static_cast<std::size_t>(y * 512 + x);
+            if (x < 0 || x >= Side || y < 0 || y >= Side || kind < 0 || kind > MaxKind) throw parse_error{};
+            const auto at = static_cast<std::size_t>(y * Side + x);
             if (grid.kinds_[at] == 255) grid.samples_.push_back(static_cast<std::uint32_t>(at));
             const auto& gems = tile["gems"];
             grid.store(at, static_cast<int>(kind), gems.is_boolean() ? gems.boolean() : -1,
@@ -766,7 +778,7 @@ private:
         const auto byte = [&](std::size_t n) { return static_cast<unsigned char>(payload[n]); };
         const auto u16 = [&](std::size_t n) { return byte(n) | (byte(n + 1) << 8); };
         const int left = u16(0), top = u16(2), width = u16(4), height = u16(6);
-        if (left >= 512 || top >= 512 || left + width > 512 || top + height > 512 ||
+        if (left >= Side || top >= Side || left + width > Side || top + height > Side ||
             ((width == 0 || height == 0) && (left != 0 || top != 0 || width != 0 || height != 0)))
             throw parse_error{};
         const int area = width * height;
@@ -778,33 +790,33 @@ private:
             grid->width_ = width;
             grid->height_ = height;
             grid->kinds_.assign(area, 255);
-            grid->samples_.reserve(4096);
+            grid->samples_.reserve(MaxSamples);
         }
         Value terrain;
         terrain.kind_ = Value::Kind::Array;
         for (int i = 0; i < area; ++i) {
             if (!(byte(8 + i / 8) & (1u << (i % 8)))) continue;
-            if (pos == payload.size() || terrain.arr_.size() >= 4096) throw parse_error{};
+            if (pos == payload.size() || terrain.arr_.size() >= MaxSamples) throw parse_error{};
             const unsigned flags = byte(pos++);
-            const int kind = flags & 15;
-            if (kind > 11 || ((flags & 32) && !(flags & 16))) throw parse_error{};
+            const int kind = flags & Kind;
+            if (kind > MaxKind || ((flags & Gems) && !(flags & HasGems))) throw parse_error{};
             std::string_view object, overlay;
             Value tile;
             tile.kind_ = Value::Kind::Object;
-            tile.obj_.reserve(3 + !!(flags & 16) + !!(flags & 64) + !!(flags & 128));
+            tile.obj_.reserve(3 + !!(flags & HasGems) + !!(flags & Object) + !!(flags & Overlay));
             tile.obj_.emplace_back("x", integer(left + i % width));
             tile.obj_.emplace_back("y", integer(top + i / width));
             tile.obj_.emplace_back("kind", integer(kind));
-            if (flags & 16) {
+            if (flags & HasGems) {
                 Value gems;
                 gems.kind_ = Value::Kind::Bool;
-                gems.bool_ = (flags & 32) != 0;
+                gems.bool_ = (flags & Gems) != 0;
                 tile.obj_.emplace_back("gems", std::move(gems));
             }
             const auto read_token = [&](const char* key) {
                 if (pos == payload.size()) throw parse_error{};
                 const auto n = byte(pos++);
-                if (n == 0 || n > 23 || pos + n > payload.size()) throw parse_error{};
+                if (n == 0 || n > TokenMax || pos + n > payload.size()) throw parse_error{};
                 auto token = payload.substr(pos, n);
                 for (unsigned char c : token) if (c < '!' || c > '~') throw parse_error{};
                 pos += n;
@@ -814,11 +826,11 @@ private:
                 tile.obj_.emplace_back(key, std::move(value));
                 return token;
             };
-            if (flags & 64) object = read_token("object");
-            if (flags & 128) overlay = read_token("overlay");
+            if (flags & Object) object = read_token("object");
+            if (flags & Overlay) overlay = read_token("overlay");
             if (grid) {
-                grid->store(i, kind, (flags & 16) ? (flags & 32) != 0 : -1, object, overlay);
-                grid->samples_.push_back(static_cast<std::uint32_t>((top + i / width) * 512 + left + i % width));
+                grid->store(i, kind, (flags & HasGems) ? (flags & Gems) != 0 : -1, object, overlay);
+                grid->samples_.push_back(static_cast<std::uint32_t>((top + i / width) * Side + left + i % width));
             }
             terrain.arr_.push_back(std::move(tile));
         }
@@ -881,21 +893,95 @@ private:
     Value rows(Read read) {
         const auto count = little(2);
         if (count == 65535) return {};
-        if (count > 8192 || count > remaining_.size()) throw parse_error{};
+        if (count > max_rows || count > remaining_.size()) throw parse_error{};
         auto v = value(Value::Kind::Array);
         v.arr_.reserve(count);
         for (std::uint32_t i = 0; i < count; ++i) v.arr_.push_back(read());
         return v;
     }
-    Value unit(bool veterancy) {
-        auto u = value(Value::Kind::Object);
-        for (const char* k : {"id", "category", "type", "mode", "owner"}) set(u, k, symbol());
-        set(u, "x", integer());
-        set(u, "y", integer());
-        for (const char* k : {"health", "cargo", "occupants", "capacity"}) set(u, k, integer(true));
-        set(u, "capabilities", rows([&] { return symbol(); }));
-        if (veterancy) set(u, "veterancy", integer(true));
-        return u;
+    // BEGIN generated VIEW layout
+    // Generated from protocol/transport/{view,grid}.toml and protocol/types.toml. Do not edit.
+    Value read_economy() {
+        auto row = value(Value::Kind::Object);
+        set(row, "credits", integer());
+        set(row, "powerOutput", integer());
+        set(row, "powerDrain", integer());
+        return row;
+    }
+    Value read_bot_unit(bool veterancy) {
+        auto row = value(Value::Kind::Object);
+        set(row, "id", symbol());
+        set(row, "category", symbol());
+        set(row, "type", symbol());
+        set(row, "mode", symbol());
+        set(row, "owner", symbol());
+        set(row, "x", integer());
+        set(row, "y", integer());
+        set(row, "health", integer(true));
+        set(row, "cargo", integer(true));
+        set(row, "occupants", integer(true));
+        set(row, "capacity", integer(true));
+        set(row, "capabilities", rows([&] { return symbol(); }));
+        if (veterancy) set(row, "veterancy", integer(true));
+        return row;
+    }
+    Value read_bot_action() {
+        auto row = value(Value::Kind::Object);
+        set(row, "id", symbol());
+        set(row, "kind", symbol());
+        set(row, "unit", symbol());
+        set(row, "type", symbol());
+        set(row, "category", symbol());
+        set(row, "target", symbol());
+        set(row, "x", integer(true));
+        set(row, "y", integer(true));
+        return row;
+    }
+    Value read_production() {
+        auto row = value(Value::Kind::Object);
+        set(row, "category", symbol());
+        set(row, "type", symbol());
+        set(row, "state", symbol());
+        set(row, "progress", integer());
+        set(row, "queued", integer());
+        return row;
+    }
+    Value read_bot_super_weapon() {
+        auto row = value(Value::Kind::Object);
+        set(row, "type", symbol());
+        set(row, "target", symbol());
+        return row;
+    }
+    Value read_bot_player() {
+        auto row = value(Value::Kind::Object);
+        set(row, "name", symbol());
+        set(row, "country", symbol());
+        const auto flags = little(1);
+        if (flags & ~7u) throw parse_error{};
+        auto human = value(Value::Kind::Bool);
+        human.bool_ = (flags & 1) != 0;
+        set(row, "human", std::move(human));
+        auto defeated = value(Value::Kind::Bool);
+        defeated.bool_ = (flags & 2) != 0;
+        set(row, "defeated", std::move(defeated));
+        auto own = value(Value::Kind::Bool);
+        own.bool_ = (flags & 4) != 0;
+        set(row, "own", std::move(own));
+        return row;
+    }
+    Value read_explored_row() {
+        auto row = value(Value::Kind::Object);
+        set(row, "y", integer());
+        set(row, "x", integer());
+        set(row, "cells", symbol());
+        return row;
+    }
+    Value read_bot_super_weapon_timer() {
+        auto row = value(Value::Kind::Object);
+        set(row, "type", symbol());
+        set(row, "state", symbol());
+        set(row, "framesRemaining", integer());
+        return row;
     }
     Value decode(TerrainGrid* grid, int version) {
         const auto count = little(2);
@@ -912,71 +998,25 @@ private:
         set(view, "rally", std::move(rally));
         const auto economy = little(1);
         if (economy > 1) throw parse_error{};
-        if (economy) {
-            auto row = value(Value::Kind::Object);
-            for (const char* k : {"credits", "powerOutput", "powerDrain"}) set(row, k, integer());
-            set(view, "economy", std::move(row));
-        }
-        for (const char* k : {"units", "buildings", "enemies", "neutralBuildings"})
-            set(view, k, rows([&] { return unit(version >= 2 && std::string_view(k) == "units"); }));
-        set(view, "actions", rows([&] {
-            auto a = value(Value::Kind::Object);
-            for (const char* k : {"id", "kind", "unit", "type", "category", "target"}) set(a, k, symbol());
-            set(a, "x", integer(true));
-            set(a, "y", integer(true));
-            return a;
-        }));
-        set(view, "production", rows([&] {
-            auto p = value(Value::Kind::Object);
-            for (const char* k : {"category", "type", "state"}) set(p, k, symbol());
-            set(p, "progress", integer());
-            set(p, "queued", integer());
-            return p;
-        }));
-        set(view, "superweapons", rows([&] {
-            auto s = value(Value::Kind::Object);
-            set(s, "type", symbol());
-            set(s, "target", symbol());
-            return s;
-        }));
-        set(view, "players", rows([&] {
-            auto p = value(Value::Kind::Object);
-            set(p, "name", symbol());
-            set(p, "country", symbol());
-            const auto flags = little(1);
-            if (flags > 7) throw parse_error{};
-            for (const char* k : {"human", "defeated", "own"}) {
-                auto b = value(Value::Kind::Bool);
-                const unsigned bit = k[0] == 'h' ? 1 : k[0] == 'd' ? 2 : 4;
-                b.bool_ = (flags & bit) != 0;
-                set(p, k, std::move(b));
-            }
-            return p;
-        }));
-        if (version >= 3) {
-            set(view, "allies", rows([&] { return unit(true); }));
-            set(view, "exploredTerrain", rows([&] {
-                auto row = value(Value::Kind::Object);
-                set(row, "y", integer());
-                set(row, "x", integer());
-                set(row, "cells", symbol());
-                return row;
-            }));
-        }
-        if (version >= 4) {
-            set(view, "superweaponTimers", rows([&] {
-                auto timer = value(Value::Kind::Object);
-                set(timer, "type", symbol());
-                set(timer, "state", symbol());
-                set(timer, "framesRemaining", integer());
-                return timer;
-            }));
-        }
+        if (economy) set(view, "economy", read_economy());
+        set(view, "units", rows([&] { return read_bot_unit(version >= 2); }));
+        set(view, "buildings", rows([&] { return read_bot_unit(false); }));
+        set(view, "enemies", rows([&] { return read_bot_unit(false); }));
+        set(view, "neutralBuildings", rows([&] { return read_bot_unit(false); }));
+        set(view, "actions", rows([&] { return read_bot_action(); }));
+        set(view, "production", rows([&] { return read_production(); }));
+        set(view, "superweapons", rows([&] { return read_bot_super_weapon(); }));
+        set(view, "players", rows([&] { return read_bot_player(); }));
+        if (version >= 3) set(view, "allies", rows([&] { return read_bot_unit(version >= 3); }));
+        if (version >= 3) set(view, "exploredTerrain", rows([&] { return read_explored_row(); }));
+        if (version >= 4) set(view, "superweaponTimers", rows([&] { return read_bot_super_weapon_timer(); }));
         const auto bytes = little(4);
         if (bytes < 8 || remaining_.size() != bytes) throw parse_error{};
         grid_decoder::unpack(view, remaining_, grid);
         return view;
     }
+    static constexpr unsigned max_rows = 8192;
+    // END generated VIEW layout
 };
 
 }  // namespace detail

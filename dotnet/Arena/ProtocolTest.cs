@@ -21,6 +21,15 @@ internal static class ProtocolTest
         foreach (var format in new[] { null, "view-v1", "view-v2", "view-v3" })
             require(Encode(view, format).SequenceEqual(BotProtocol.Utf8.GetBytes(json)), $"lossless JSON fallback {format}");
         var noTimers = view with { SuperweaponTimers = [] };
+        var old = noTimers with { ExploredTerrain = null, Allies = null };
+        foreach (var (file, format, input) in new[] {
+            ("view1", "view-v1", old), ("view2", "view-v2", old),
+            ("view3", "view-v3", noTimers), ("grid1", "grid-v1", view),
+        })
+        {
+            var bytes = Convert.FromHexString(Fixture(file + ".hex").Replace("\n", ""));
+            require(Encode(input, format).SequenceEqual(bytes), $"{format} frozen observation");
+        }
         require(Encode(noTimers, "view-v3").AsSpan().StartsWith("VIEW3 "u8) &&
                 Encode(noTimers, "view-v2")[0] == '{' &&
                 Encode(view with { Terrain = [.. view.Terrain, .. view.Terrain] }, "view-v4")[0] == '{',

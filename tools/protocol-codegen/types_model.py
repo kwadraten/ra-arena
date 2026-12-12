@@ -19,7 +19,7 @@ def upper(name):
 
 
 def snake(name):
-    name = re.sub(r"([A-Z])", r"_\1", name).lower()
+    name = re.sub(r"([A-Z])", r"_\1", name).lower().lstrip("_")
     return name + "_" if name in {"type", "object", "match", "ref", "self", "mod", "fn", "struct"} else name
 
 

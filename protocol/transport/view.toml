@@ -1,0 +1,45 @@
+schema = 1
+versions = [1, 2, 3, 4]
+header = "VIEW{version} {payload_bytes}\n"
+endian = "little"
+integer = "i32"
+optional_integer_null = -2147483648
+symbol = "u16"
+symbol_null = 0
+symbol_order = "first_use"
+symbol_table = "u16_count_u16_utf8_bytes"
+row_count = "u16"
+rows_null = 65535
+max_rows = 8192
+economy_presence = "u8"
+terrain = "i32_bytes_grid1"
+
+[layout]
+BotView = ["tick", "frame", "maxOrdersPerStep", "rally", "economy", "units", "buildings", "enemies", "neutralBuildings", "actions", "production", "superweapons", "players", "allies", "exploredTerrain", "superweaponTimers", "terrain"]
+Economy = ["credits", "powerOutput", "powerDrain"]
+BotUnit = ["id", "category", "type", "mode", "owner", "x", "y", "health", "cargo", "occupants", "capacity", "capabilities", "veterancy"]
+BotAction = ["id", "kind", "unit", "type", "category", "target", "x", "y"]
+Production = ["category", "type", "state", "progress", "queued"]
+BotSuperWeapon = ["type", "target"]
+BotPlayer = ["name", "country", "flags"]
+ExploredRow = ["y", "x", "cells"]
+BotSuperWeaponTimer = ["type", "state", "framesRemaining"]
+
+[player_flags]
+human = 1
+defeated = 2
+own = 4
+
+[since]
+allies = 3
+exploredTerrain = 3
+superweaponTimers = 4
+
+[veterancy_since]
+units = 2
+allies = 3
+
+[fallback]
+always = ["trace", "disabled", "unencodable_grid", "wire_too_large"]
+exploredTerrain = "present"
+superweaponTimers = "nonempty"

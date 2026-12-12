@@ -1,0 +1,120 @@
+// Generated from protocol/transport/{view,grid}.toml and protocol/types.toml. Do not edit.
+using System.Buffers;
+
+namespace RaArena;
+
+internal static partial class TerrainBitmap
+{
+    private const int Side = 512;
+    private const int MaxSamples = 4096;
+    private const int TokenMax = 23;
+    private const int MaxKind = 11;
+    private const int Kind = 15;
+    private const int HasGems = 16;
+    private const int Gems = 32;
+    private const int Object = 64;
+    private const int Overlay = 128;
+}
+
+internal sealed partial class BinaryBotView
+{
+    private void WriteEconomy(Economy row)
+    {
+        Int(row.Credits);
+        Int(row.PowerOutput);
+        Int(row.PowerDrain);
+    }
+
+    private void WriteBotUnit(BotUnit row, bool veterancy)
+    {
+        Symbol(row.Id);
+        Symbol(row.Category);
+        Symbol(row.Type);
+        Symbol(row.Mode);
+        Symbol(row.Owner);
+        Int(row.X);
+        Int(row.Y);
+        Optional(row.Health);
+        Optional(row.Cargo);
+        Optional(row.Occupants);
+        Optional(row.Capacity);
+        Rows(row.Capabilities, Symbol);
+        if (veterancy) Optional(row.Veterancy);
+    }
+
+    private void WriteBotAction(BotAction row)
+    {
+        Symbol(row.Id);
+        Symbol(row.Kind);
+        Symbol(row.Unit);
+        Symbol(row.Type);
+        Symbol(row.Category);
+        Symbol(row.Target);
+        Optional(row.X);
+        Optional(row.Y);
+    }
+
+    private void WriteProduction(Production row)
+    {
+        Symbol(row.Category);
+        Symbol(row.Type);
+        Symbol(row.State);
+        Int(row.Progress);
+        Int(row.Queued);
+    }
+
+    private void WriteBotSuperWeapon(BotSuperWeapon row)
+    {
+        Symbol(row.Type);
+        Symbol(row.Target);
+    }
+
+    private void WriteBotPlayer(BotPlayer row)
+    {
+        Symbol(row.Name);
+        Symbol(row.Country);
+        Byte((row.Human ? 1 : 0) | (row.Defeated ? 2 : 0) | (row.Own ? 4 : 0));
+    }
+
+    private void WriteExploredRow(ExploredRow row)
+    {
+        Int(row.Y);
+        Int(row.X);
+        Symbol(row.Cells);
+    }
+
+    private void WriteBotSuperWeaponTimer(BotSuperWeaponTimer row)
+    {
+        Symbol(row.Type);
+        Symbol(row.State);
+        Int(row.FramesRemaining);
+    }
+
+    internal static bool Supports(BotView view, int version) =>
+        (view.ExploredTerrain is null || version >= 3) &&
+        (view.SuperweaponTimers is not { Length: > 0 } || version >= 4);
+
+    private void WriteBody(BotView view, byte[] terrain, int version)
+    {
+        Int(view.Tick);
+        Int(view.Frame);
+        Int(view.MaxOrdersPerStep);
+        Int(view.Rally[0]);
+        Int(view.Rally[1]);
+        Byte(view.Economy is null ? 0 : 1);
+        if (view.Economy is { } eco) WriteEconomy(eco);
+        Rows(view.Units, row => WriteBotUnit(row, version >= 2));
+        Rows(view.Buildings, row => WriteBotUnit(row, false));
+        Rows(view.Enemies, row => WriteBotUnit(row, false));
+        Rows(view.NeutralBuildings, row => WriteBotUnit(row, false));
+        Rows(view.Actions, WriteBotAction);
+        Rows(view.Production, WriteProduction);
+        Rows(view.Superweapons, WriteBotSuperWeapon);
+        Rows(view.Players, WriteBotPlayer);
+        if (version >= 3) Rows(view.Allies, row => WriteBotUnit(row, version >= 3));
+        if (version >= 3) Rows(view.ExploredTerrain, WriteExploredRow);
+        if (version >= 4) Rows(view.SuperweaponTimers, WriteBotSuperWeaponTimer);
+        Int(terrain.Length);
+        _body.Write(terrain);
+    }
+}

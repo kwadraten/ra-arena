@@ -1,0 +1,20 @@
+schema = 1
+header = "GRID1 {json_bytes} {grid_bytes}\n"
+json_omit = "terrain"
+endian = "little"
+bounds = ["left", "top", "width", "height"]
+coordinate = "u16"
+side = 512
+max_samples = 4096
+mask = "row_major_lsb"
+payload = ["flags", "object", "overlay"]
+token = "u8_length_printable_ascii_nonspace"
+token_max = 23
+max_kind = 11
+
+[flags]
+kind = 15
+has_gems = 16
+gems = 32
+object = 64
+overlay = 128
