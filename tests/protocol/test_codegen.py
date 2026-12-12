@@ -24,7 +24,11 @@ class BaselineTests(unittest.TestCase):
             self.assertEqual(support[group].keys(), set(abi[group]))
         self.assertEqual(abi["orders"]["GuardArea"], abi["orders"]["Guard"])
         self.assertEqual(abi["orders"]["EjectBunker"], 15)
-        self.assertEqual(support["imports"]["action"]["status"], "blocked")
+        self.assertEqual({k for k, v in support["imports"].items() if v["status"] != "blocked"},
+                         {"frame", "get", "get_many", "find", "order", "random", "lookup", "name_of"})
+        self.assertEqual(support["properties"]["HealthPercent"]["source"], ["BotUnit.health"])
+        for name in ("Health", "Strength"):
+            self.assertEqual(support["properties"][name]["status"], "unsupported")
         self.assertEqual(support["callbacks"]["on_events"]["status"], "not_called")
         self.assertEqual(support["properties"]["GameMode"]["source"], ["GameModeInfo.modeClass"])
         self.assertEqual(support["properties"]["Placeable"]["status"], "filter_only")
@@ -190,6 +194,7 @@ class CodegenTests(unittest.TestCase):
 
     def test_types_and_messages(self):
         for file, old, new in [
+            ("wasm/arena", "BotUnit.health", "BotUnit.cargo"),
             ("wasm/arena", "GameModeInfo.modeClass", "GameModeInfo.id"),
             ("wasm/arena", "Economy.credits", "Economy.privateCredits"),
             ("wasm/arena", "automatic = true", "automatic = false"),

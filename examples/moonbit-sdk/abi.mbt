@@ -24,6 +24,7 @@ pub const CMD_TAKE_PRODUCT : Int = 27
 pub const PROP_TYPE : Int = 0
 pub const PROP_OWNER : Int = 1
 pub const PROP_CATEGORY : Int = 2
+pub const PROP_HEALTH_PERCENT : Int = 5
 pub const PROP_CELL : Int = 9
 pub const PROP_LAND_TYPE : Int = 11
 pub const PROP_MONEY : Int = 82

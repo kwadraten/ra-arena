@@ -79,3 +79,7 @@
 ### 随机数
 
 `random_between(lo, hi)` 返回包含两个端点的随机整数。下界大于上界时返回 `None`，不会消耗随机数。在 RA Arena 中，每席拥有独立的确定性随机流。原版宿主的随机序列可能不同。
+
+## 对象生命值
+
+`get(handle, PROP_HEALTH_PERCENT)` 读取本席已知的血量百分比。Arena 仅提供以 5% 为单位的公开数值，`Some(0L)` 也可能表示血量不足一档。缺少血条或句柄失效时返回 `None`。可用 `read_page(page, PROP_HEALTH_PERCENT)` 整页读取。原始 HP 和最大 HP 未开放。

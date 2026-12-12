@@ -71,13 +71,17 @@ def compile_support(base, table, model, caps, rust, moon):
         require(isinstance(rule, dict) and set(rule) <= {"reference", "source", "access"}
                 and rule.get("reference") in ("global", "object", "cell", "type", "house")
                 and rule.get("access") in (None, "seat_reference", "class_string_id", "own_only",
-                    "current_handle", "base_credits", "known_static_kind", "explored_not_current_sight",
+                    "current_handle", "quantized_percent", "base_credits", "known_static_kind", "explored_not_current_sight",
                     "positive_place_filter_only", "queue_total", "current_product")
                 and isinstance(rule.get("source"), list) and rule["source"], f"bad property {name}")
         for path in rule["source"]:
             require(isinstance(path, str), "invalid property source")
             record, _, field = path.partition(".")
             require(path == "BotView" or field in fields.get(record, {}), f"unknown property source {path}")
+    require(properties.get("HealthPercent") == dict(reference="object", source=["BotUnit.health"],
+                                                     access="quantized_percent")
+            and fields["BotUnit"].get("health", {}).get("unit") == "percent",
+            "invalid public health semantics")
     require(properties["GameMode"]["source"] == ["GameModeInfo.modeClass"]
             and properties["GameMode"].get("access") == "class_string_id"
             and properties["Placeable"].get("access") == "positive_place_filter_only",

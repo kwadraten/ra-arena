@@ -10,6 +10,8 @@ fn bit(value : Bool, flag : Int) -> Int {
 
 fn query() -> Int64 {
   guard @sdk.find(0L, 0L) is Some(objects) else { abort("objects") }
+  guard @sdk.read_page(objects, @sdk.PROP_HEALTH_PERCENT) is Some(bars) else { abort("health") }
+  guard bars[0] == 60L && (objects.count == 1 || bars[1] == 55L) else { abort("wrong public bar") }
   guard @sdk.revision() is Some(revision) else { abort("revision") }
   let tank = @sdk.tech_allowed(b"MTNK")
   let x = revision +

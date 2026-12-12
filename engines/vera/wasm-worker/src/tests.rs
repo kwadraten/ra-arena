@@ -81,6 +81,43 @@ fn unsupported_filters_are_not_empty_searches() {
 }
 
 #[test]
+fn health_reads_and_filters_only_use_the_projected_bar() {
+    let mut seat = Seat::default();
+    let mut v = view();
+    v.units[0].health = Some(60);
+    let mut contact = v.units[0].clone();
+    contact.id = "enemy".into();
+    contact.health = Some(55);
+    v.enemies.push(contact);
+    seat.observe(v.clone()).unwrap();
+    assert_eq!(seat.get(1, PROP_HEALTH_PERCENT).unwrap(), (60, Status::Ok));
+    assert_eq!(seat.get(2, PROP_HEALTH_PERCENT).unwrap(), (55, Status::Ok));
+    for name in ["Health", "Strength"] {
+        let id = upstream::PROPERTIES.iter().position(|&p| p == name).unwrap() as i32;
+        assert_eq!(seat.get(2, id).unwrap(), (0, Status::Unsupported));
+    }
+    let mut q = query();
+    q.clauses.push(upstream::Clause {
+        subject: upstream::ClauseSubject::Property(PROP_HEALTH_PERCENT),
+        op: upstream::Op::Eq,
+        value: 55,
+    });
+    assert_eq!(seat.find(&q, 32).unwrap().0.found, [(2, 2)]);
+    for bar in [None, Some(-5), Some(59), Some(105)] {
+        v.enemies[0].health = bar;
+        seat.observe(v.clone()).unwrap();
+        assert_eq!(seat.get(2, PROP_HEALTH_PERCENT).unwrap(), (0, Status::Unsupported));
+        assert!(seat.find(&q, 32).unwrap().0.found.is_empty());
+    }
+    v.enemies[0].health = Some(0);
+    seat.observe(v.clone()).unwrap();
+    assert_eq!(seat.get(2, PROP_HEALTH_PERCENT).unwrap(), (0, Status::Ok));
+    v.enemies.clear();
+    seat.observe(v).unwrap();
+    assert_eq!(seat.get(2, PROP_HEALTH_PERCENT).unwrap(), (0, Status::Gone));
+}
+
+#[test]
 fn visibility_and_ownership_invalidate_handles() {
     let mut seat = Seat::default();
     let mut visible = view();

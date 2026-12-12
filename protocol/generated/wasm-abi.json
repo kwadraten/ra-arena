@@ -437,6 +437,7 @@
       "Frame",
       "Owner",
       "Category",
+      "HealthPercent",
       "OnMap",
       "Cell",
       "LandType",
@@ -707,7 +708,12 @@
         "status": "unsupported"
       },
       "HealthPercent": {
-        "status": "unsupported"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.health"
+        ],
+        "access": "quantized_percent"
       },
       "X": {
         "status": "unsupported"

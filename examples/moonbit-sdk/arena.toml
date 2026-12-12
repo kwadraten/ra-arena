@@ -214,6 +214,7 @@ SeatHouse = 240
 Frame = 132
 Owner = 1
 Category = 2
+HealthPercent = 5
 OnMap = 239
 Cell = 9
 LandType = 11
@@ -357,6 +358,7 @@ properties = [
   { name = "Frame", status = "read", reference = "global", source = ["BotView.frame"] },
   { name = "Owner", status = "read", reference = "object", source = ["BotView.units", "BotView.buildings"], access = "own_only" },
   { name = "Category", status = "read", reference = "object", source = ["BotUnit.category"] },
+  { name = "HealthPercent", status = "read", reference = "object", source = ["BotUnit.health"], access = "quantized_percent" },
   { name = "OnMap", status = "read", reference = "object", source = ["BotUnit.id"], access = "current_handle" },
   { name = "Cell", status = "read", reference = "object", source = ["BotUnit.x", "BotUnit.y"] },
   { name = "LandType", status = "read", reference = "cell", source = ["ExploredRow.cells"], access = "known_static_kind" },

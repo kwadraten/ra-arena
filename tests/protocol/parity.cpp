@@ -6,6 +6,9 @@ using namespace ra_arena;
 
 // Return a compact observation through a synthetic move. No simulation is run.
 static std::pair<int, int> query(const Value& view, const MatchCache& cache) {
+    if (view["units"].array().at(0)["health"].integer() != 60 ||
+        (!view["enemies"].array().empty() && view["enemies"].array().at(0)["health"].integer() != 55))
+        throw 3;
     const auto tank = cache.tech_allowed("MTNK");
     const auto grid = explored_cell_at(view, 12, 9);
     const auto tile = cell_sample(view, 12, 9).value_or(CellSample{});

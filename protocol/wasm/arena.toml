@@ -27,6 +27,7 @@ SeatHouse = { reference = "global", source = ["BotView"], access = "seat_referen
 Frame = { reference = "global", source = ["BotView.frame"] }
 GameMode = { reference = "global", source = ["GameModeInfo.modeClass"], access = "class_string_id" }
 Owner = { reference = "object", source = ["BotView.units", "BotView.buildings"], access = "own_only" }
+HealthPercent = { reference = "object", source = ["BotUnit.health"], access = "quantized_percent" }
 OnMap = { reference = "object", source = ["BotUnit.id"], access = "current_handle" }
 Cell = { reference = "object", source = ["BotUnit.x", "BotUnit.y"] }
 Category = { reference = "object", source = ["BotUnit.category"] }

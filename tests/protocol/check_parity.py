@@ -21,7 +21,7 @@ def observations(repeats):
                  currentOptions=dict(info["currentOptions"], mcvRedeploy=True))
     restored = dict(opening, revision=4, currentOptions=delta["currentOptions"])
     tile = dict(x=12, y=9, kind=5, gems=True, object="TREE", overlay="BRIDGE")
-    contact = dict(id="e1", x=12, y=9, category="vehicle", type="MTNK")
+    contact = dict(id="e1", health=55, x=12, y=9, category="vehicle", type="MTNK")
     # Expected move coordinates independently encode rules/contact and terrain/sight.
     # A stale sample on the dark frame must be ignored. Unknown sight can still
     # accompany a live sample on transports without an exploration grid.
@@ -36,7 +36,7 @@ def observations(repeats):
     ]
     for tick, (update, symbol, samples, enemies, expected) in enumerate(cases):
         v = dict(battle, tick=tick, frame=tick * 16, terrain=samples, enemies=enemies, actions=[],
-                 units=[dict(battle["units"][0], capabilities=["move"])],
+                 units=[dict(battle["units"][0], health=60, capabilities=["move"])],
                  economy=dict(battle["economy"], credits=repeats))
         if symbol is not None:
             v["exploredTerrain"] = [dict(x=12, y=9, cells=symbol)]

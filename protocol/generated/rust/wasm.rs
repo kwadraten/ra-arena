@@ -19,7 +19,7 @@ pub const MAX_CLAUSES: u64 = 16;
 pub const MAX_SCAN: u64 = 16384;
 pub const IMPORTS: &[&str] = &["frame", "get", "get_many", "find", "order", "random", "lookup", "name_of"];
 pub const CALLBACKS: &[&str] = &["vera_init", "on_scenario_start", "on_frame"];
-pub const PROPERTIES: &[&str] = &["SeatHouse", "Frame", "Owner", "Category", "OnMap", "Cell", "LandType", "Revealed", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Factory.Building.Type", "Factory.Building.Progress", "Factory.Building.Ready", "Factory.Building.Queued", "Factory.Defense.Type", "Factory.Defense.Progress", "Factory.Defense.Ready", "Factory.Defense.Queued", "Factory.Infantry.Type", "Factory.Infantry.Progress", "Factory.Infantry.Ready", "Factory.Infantry.Queued", "Factory.Vehicle.Type", "Factory.Vehicle.Progress", "Factory.Vehicle.Ready", "Factory.Vehicle.Queued", "Factory.Naval.Type", "Factory.Naval.Progress", "Factory.Naval.Ready", "Factory.Naval.Queued", "Factory.Aircraft.Type", "Factory.Aircraft.Progress", "Factory.Aircraft.Ready", "Factory.Aircraft.Queued"];
+pub const PROPERTIES: &[&str] = &["SeatHouse", "Frame", "Owner", "Category", "HealthPercent", "OnMap", "Cell", "LandType", "Revealed", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Factory.Building.Type", "Factory.Building.Progress", "Factory.Building.Ready", "Factory.Building.Queued", "Factory.Defense.Type", "Factory.Defense.Progress", "Factory.Defense.Ready", "Factory.Defense.Queued", "Factory.Infantry.Type", "Factory.Infantry.Progress", "Factory.Infantry.Ready", "Factory.Infantry.Queued", "Factory.Vehicle.Type", "Factory.Vehicle.Progress", "Factory.Vehicle.Ready", "Factory.Vehicle.Queued", "Factory.Naval.Type", "Factory.Naval.Progress", "Factory.Naval.Ready", "Factory.Naval.Queued", "Factory.Aircraft.Type", "Factory.Aircraft.Progress", "Factory.Aircraft.Ready", "Factory.Aircraft.Queued"];
 pub const FACTORY_BUILDING: i32 = 0;
 pub const FACTORY_DEFENSE: i32 = 1;
 pub const FACTORY_INFANTRY: i32 = 2;
@@ -44,6 +44,7 @@ pub const CMD_TAKE_PRODUCT: i32 = 27;
 pub const PROP_TYPE: i32 = 0;
 pub const PROP_OWNER: i32 = 1;
 pub const PROP_CATEGORY: i32 = 2;
+pub const PROP_HEALTH_PERCENT: i32 = 5;
 pub const PROP_CELL: i32 = 9;
 pub const PROP_LAND_TYPE: i32 = 11;
 pub const PROP_MONEY: i32 = 82;
@@ -223,7 +224,7 @@ pub fn check_match_update(
 }
 // Generated from protocol/wasm/arena.toml. Do not edit.
 pub fn object_filter(id: i32) -> bool {
-    matches!(id, PROP_OWNER | PROP_ON_MAP | PROP_CELL | PROP_CATEGORY | PROP_TYPE)
+    matches!(id, PROP_OWNER | PROP_HEALTH_PERCENT | PROP_ON_MAP | PROP_CELL | PROP_CATEGORY | PROP_TYPE)
 }
 pub fn candidate_kind(id: i32) -> Option<&'static str> {
     match id {

@@ -367,6 +367,11 @@ impl Seat {
         };
         let value = match p {
             PROP_OWNER if *own => REF_HOUSE,
+            // Use the public bar as delivered. Never infer HP from a type or a missing bar.
+            PROP_HEALTH_PERCENT => match obj.health {
+                Some(h @ 0..=100) if h % 5 == 0 => i64::from(h),
+                _ => return unsupported,
+            },
             PROP_ON_MAP => 1,
             PROP_CELL => cell(obj.x, obj.y),
             PROP_TYPE => match obj.type_.as_ref().and_then(|s| self.types.get(s)) {
