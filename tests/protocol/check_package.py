@@ -27,6 +27,14 @@ def check(folder):
     data = b"BOOT\n" + (folder / "observation.json").read_bytes()
     result = subprocess.run([exe], input=data, cwd=folder, capture_output=True, timeout=10, check=True)
     ready, act = map(json.loads, result.stdout.splitlines())
+    # Several valid cells can place the same building. They share one production lane.
+    view = json.loads((folder / "observation.json").read_bytes())
+    view["maxOrdersPerStep"] = 128
+    view["actions"] = [dict(id=f"a2_{i}", kind="place", type="GAPOWR", category="building", x=i, y=4)
+                       for i in range(4)]
+    placement = subprocess.run([exe], input=b"BOOT\n" + json.dumps(view).encode() + b"\n",
+                               cwd=folder, capture_output=True, timeout=10, check=True)
+    assert json.loads(placement.stdout.splitlines()[1])["actionIds"] == ["a2_0"]
     if ready != dict(type="ready", protocolVersion=2, name=bot["name"], version=bot["version"]):
         raise ValueError(f"unexpected handshake: {ready}")
     if act != json.loads((folder / "expected.json").read_bytes()):

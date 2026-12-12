@@ -161,7 +161,7 @@ std::vector<std::string> decide(const Value& view) {
 
     // 2. 放置已就绪建筑（place 候选自带校验过的 type/x/y）。
     for (const Value& act : actions)
-        if (act["kind"].string() == "place") book.push(act, nullptr, nullptr);
+        if (act["kind"].string() == "place") book.push(act, nullptr, "category");
 
     // 3. 建筑生产：低电补电厂，否则按建造序列。
     //    building 生产线每步至多一令。
