@@ -142,6 +142,15 @@ internal static class SelfTest
             "P\tRussians\tRussians\tai\tdefeated\tother\n" +
             "e\t700\t13\t12\tvehicle\tMTNK\t80\towner\tArabs\nt\t13\t12\t0\n" +
             "n\t801\t11\t12\tbuilding\tCAOILD\t100\towner\tNeutral\nt\t11\t12\t0\n";
+        var transfers = new EnemyAliases();
+        BotView Contact(string raw) => Parse(raw).Filter(3, [10, 10], new(), transfers);
+        string transferred = roster.Replace("\towner\tArabs", "\towner\tRussians");
+        Require(Contact(roster).Enemies.Single().Id == "e1" &&
+                Contact(roster).Enemies.Single().Id == "e1" &&
+                Contact(transferred).Enemies.Single() is { Id: "e2", Owner: "Russians" } &&
+                Contact(transferred).NeutralBuildings.Single().Id == "n1" &&
+                Contact(roster).Enemies.Single().Id == "e3",
+            "visible ownership transfers invalidate only the transferred contact");
         var rosterView = Parse(roster).Filter(3, [10, 10], new());
         Require(rosterView.Players is { Length: 3 } &&
                 rosterView.Players[0] is { Name: "Arena1", Country: "Americans", Human: true, Defeated: false, Own: true } &&

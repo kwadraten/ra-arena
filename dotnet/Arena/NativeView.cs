@@ -50,7 +50,7 @@ internal sealed class TerrainMirror
 // may keep its last public observation but cannot track anything in the fog.
 internal sealed class EnemyAliases
 {
-    private readonly Dictionary<int, string> _live = new();
+    private readonly Dictionary<int, (string Alias, string? Owner)> _live = new();
     private int _next, _nextNeutral, _nextAlly;
 
     internal void Refresh(NativeEnemy[] enemies, NativeEnemy[] neutral, NativeEnemy[]? allies = null)
@@ -58,24 +58,23 @@ internal sealed class EnemyAliases
         var visibleIds = enemies.Concat(neutral).Concat(allies ?? []).Select(e => e.Id).ToHashSet();
         foreach (int id in _live.Keys.Where(id => !visibleIds.Contains(id)).ToArray())
             _live.Remove(id);
-        foreach (var enemy in enemies)
+        RefreshGroup(enemies, 'e', ref _next);
+        RefreshGroup(neutral, 'n', ref _nextNeutral);
+        RefreshGroup(allies ?? [], 'l', ref _nextAlly);
+    }
+
+    private void RefreshGroup(NativeEnemy[] contacts, char prefix, ref int counter)
+    {
+        foreach (var contact in contacts)
         {
-            if (!_live.TryGetValue(enemy.Id, out string? id) || id[0] != 'e')
-                _live[enemy.Id] = $"e{++_next}";
-        }
-        foreach (var building in neutral)
-        {
-            if (!_live.TryGetValue(building.Id, out string? id) || id[0] != 'n')
-                _live[building.Id] = $"n{++_nextNeutral}";
-        }
-        foreach (var ally in allies ?? [])
-        {
-            if (!_live.TryGetValue(ally.Id, out string? id) || id[0] != 'l')
-                _live[ally.Id] = $"l{++_nextAlly}";
+            // Only use the public owner. Legacy views without a roster retain null.
+            if (!_live.TryGetValue(contact.Id, out var previous) ||
+                previous.Alias[0] != prefix || previous.Owner != contact.Owner)
+                _live[contact.Id] = ($"{prefix}{++counter}", contact.Owner);
         }
     }
 
-    public string this[int id] => _live[id];
+    public string this[int id] => _live[id].Alias;
 }
 
 internal sealed record NativeView(int Frame, Phase Phase, int Ack,
