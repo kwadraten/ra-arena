@@ -32,7 +32,7 @@ pub enum Goal {
 }
 
 impl Goal {
-    fn cell(self) -> Option<(u16, u16)> {
+    pub(crate) fn cell(self) -> Option<(u16, u16)> {
         match self {
             Self::Capture { x, y } | Self::Protect { x, y } => Some((x, y)),
             _ => None,

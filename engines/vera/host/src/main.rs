@@ -22,7 +22,7 @@ use vera20k_core::{
 const HELP: &str = "\
 ra-arena-vera run --config FILE --replay-out FILE [--ra2-dir DIR] [--controller MODE [--controller MODE]]
     [--live-out FILE_OR_PIPE] [--live-pace realtime] [--order-receipts SEAT]
-ra-arena-vera verify --replay FILE [--ra2-dir DIR] [--config MATCH_FILE]
+ra-arena-vera verify --replay FILE [--ra2-dir DIR] [--config MATCH_FILE [--rules-at SEAT,FRAME]]
 ra-arena-vera retail-map --name NAME [--out FILE] [--ra2-dir DIR]
 ra-arena-vera map-catalog [--ra2-dir DIR]
 ra-arena-vera map-info --name NAME_OR_FILE [--ra2-dir DIR]
@@ -48,6 +48,7 @@ fn main() -> Result<()> {
     let mut replay_path = None;
     let mut live_out = None;
     let mut realtime = false;
+    let mut rules_at = None;
     let mut receipt_seat = None;
     let mut retail = None;
     let mut map_name = None;
@@ -79,6 +80,13 @@ fn main() -> Result<()> {
                             format!("--order-receipts requires a seat 0..{}", MAX_SEATS - 1)
                         })?,
                 );
+                continue;
+            }
+            Some("--rules-at") if verb == "verify" => {
+                ensure!(rules_at.is_none(), "duplicate --rules-at");
+                let (seat, frame) = value.to_str().and_then(|s| s.split_once(','))
+                    .context("--rules-at requires SEAT,FRAME (zero-based)")?;
+                rules_at = Some((seat.parse::<usize>()?, frame.parse::<u64>()?));
                 continue;
             }
             Some("--replay") if verb == "verify" => &mut replay_path,
@@ -137,7 +145,7 @@ fn main() -> Result<()> {
         if let Some(status) = ra_arena_live_replay::engine::dispatch(&path, "ra-arena-vera")? {
             std::process::exit(status.code().unwrap_or(1));
         }
-        replay::verify(&game_dir(retail)?, &path, config.as_deref())?;
+        replay::verify(&game_dir(retail)?, &path, config.as_deref(), rules_at)?;
     } else if verb == "map-catalog" {
         let retail = game_dir(retail)?;
         let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL)?;

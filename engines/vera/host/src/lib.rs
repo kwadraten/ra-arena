@@ -211,20 +211,7 @@ fn run_match(
     let mut ack = vec![0; controlled.len()];
     let mut admitted = vec![0; seats];
     let mut delivered = vec![0; controlled.len()];
-    let extensions = Extensions {
-        superweapons: cfg.superweapons,
-        paid_superweapons: cfg.allow_paid_superweapons,
-        power_toggle: cfg.allow_power_toggle,
-        set_archive: cfg.allow_set_archive,
-        terrain_gems: cfg.terrain_gems,
-        harvest_cargo: cfg.harvest_cargo,
-        map_objects: cfg.map_objects,
-        player_roster: cfg.player_roster,
-        own_veterancy: cfg.own_veterancy,
-        map_knowledge: cfg.map_knowledge,
-        strategic_movement: cfg.strategic_movement,
-        ..Extensions::default()
-    };
+    let extensions = view_extensions(cfg);
     let exploration = cfg.map_knowledge.then(|| view::ExplorationMap::capture(game.scene.sim()));
     let mut chrono = vec![None; controlled.len()];
     let mut peak_contacts = vec![0; controlled.len()];
@@ -722,5 +709,22 @@ fn winners(sim: &Simulation, owners: &[InternedId], cfg: &MatchConfig) -> Vec<us
         survivors
     } else {
         Vec::new()
+    }
+}
+
+fn view_extensions(cfg: &MatchConfig) -> Extensions {
+    Extensions {
+        superweapons: cfg.superweapons,
+        paid_superweapons: cfg.allow_paid_superweapons,
+        power_toggle: cfg.allow_power_toggle,
+        set_archive: cfg.allow_set_archive,
+        terrain_gems: cfg.terrain_gems,
+        harvest_cargo: cfg.harvest_cargo,
+        map_objects: cfg.map_objects,
+        player_roster: cfg.player_roster,
+        own_veterancy: cfg.own_veterancy,
+        map_knowledge: cfg.map_knowledge,
+        strategic_movement: cfg.strategic_movement,
+        ..Extensions::default()
     }
 }

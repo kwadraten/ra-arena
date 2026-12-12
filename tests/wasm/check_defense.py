@@ -188,7 +188,22 @@ def run(arena, host, game, cpp, module):
             engine = replay.parents[1] / "engine/round-1.json"
             command = [host, "verify", "--ra2-dir", game, "--config"]
             verify = [*command, engine, "--replay"]
-            report = subprocess.check_output([*verify, replay], text=True, cwd=work, timeout=60)
+            target = 48 if expected["frame"] > 48 else 16
+            report = subprocess.check_output([*verify, replay, "--rules-at", f"0,{target}"],
+                                             text=True, cwd=work, timeout=60)
+            snapshot = json.loads(report.split("verified rules ")[1].splitlines()[0])
+            output = replay.parents[1]
+            result = json.loads((output / "results.jsonl").read_bytes())
+            observations = [json.loads(line).get("observation", {}).get("matchInfo")
+                            for line in (output / result["traceFiles"][0]).read_bytes().splitlines()]
+            current = [info for info in observations if info and info["effectiveFrame"] <= target][-1]
+            assert snapshot["defense"] == {k: current[k] for k in ("role", "objectiveState", "objectives")}
+            if fixed in replay.parents:
+                for point in ("2,0", "0,1", "0,48"):
+                    bad = subprocess.run([*verify, replay, "--rules-at", point], cwd=work,
+                                         capture_output=True, timeout=60)
+                    assert bad.returncode and b"verified rules " not in bad.stdout
+
             assert json.loads(report.split("verified defense ")[1].splitlines()[0]) == expected
             assert f"final_tick={expected['frame']} hash={state}" in report
             if replay == cases[0][0] or fixed in replay.parents:

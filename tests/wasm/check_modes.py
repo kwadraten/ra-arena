@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 FRAMES = 2400
 
 
-def check_output(output, mode, expected, digest, start):
+def check_output(output, mode, expected, digest, start, snapshots):
     manifest = json.loads((output / "manifest.json").read_bytes())
     metadata = manifest["roundHashes"]["1"]
     assert len(metadata["effectiveMode"]["overrideSha256"]) == 64
@@ -48,6 +48,10 @@ def check_output(output, mode, expected, digest, start):
                 for rule in info["typeRules"]:
                     assert rule["code"] not in known
                     known[rule["code"]] = rule
+            if row["frame"] == FRAMES // 2:
+                assert revision > 1
+                snapshots[output] = dict(seat=start, effectiveFrame=row["frame"], ruleUpdates=revision,
+                                         typeRules=list(known.values()), stockPrerequisitesMet=sorted(prerequisites))
             if row["frame"] == 0:
                 assert not prerequisites
                 assert known["MTNK"]["access"] == ("banned" if mode == "navalwar" else "allowed")
@@ -116,6 +120,7 @@ def run(arena, host, game, cpp, module, variants, report_path):
         local = work / "opening.wasm"
         local.write_bytes(data)
         replays = []
+        snapshots = {}
         if variants:
             replays.extend(check_variants(work, arena, host, game, cpp, local))
         modes = [] if variants else [
@@ -140,7 +145,8 @@ def run(arena, host, game, cpp, module, variants, report_path):
                                 "--trace-bot", "Moon"], timeout=120, cwd=ROOT)
                 # The CLI returns 2 for the intentional frame cap.
                 assert run_result.returncode == 2
-                row = check_output(output, mode, expected, digest, start)
+                row = check_output(output, mode, expected, digest, start, snapshots)
+                assert output in snapshots
                 state = row["run"]["stateHash"]
                 trial = row.pop("run")
                 if start == 0:
@@ -153,8 +159,20 @@ def run(arena, host, game, cpp, module, variants, report_path):
         local.unlink()
         for replay, state, frames in replays:
             assert not list(work.rglob("*.wasm"))
-            report = subprocess.check_output([host, "verify", "--replay", replay, "--ra2-dir", game],
-                                             cwd=work, timeout=120, text=True)
+            args = [host, "verify", "--replay", replay, "--ra2-dir", game]
+            output = replay.parents[1]
+            target = snapshots.get(output)
+            if target:
+                args.extend(["--config", output / "engine/round-1.json", "--rules-at",
+                             f"{target['seat']},{target['effectiveFrame']}"])
+            report = subprocess.check_output(args, cwd=work, timeout=120, text=True)
+            if target:
+                line = next(line for line in report.splitlines() if line.startswith("verified rules "))
+                restored = json.loads(line.removeprefix("verified rules "))
+                restored["typeRules"] = [{k: v for k, v in row.items() if v is not None}
+                                         for row in restored["typeRules"]]
+                assert restored == target, (output, restored["ruleUpdates"], target["ruleUpdates"])
+                report = report.replace(line, "restored public rules at midpoint")
             assert f"verified hashes={frames} final_tick={frames} hash={state}" in report, report
             print(report.strip(), flush=True)
         if report_path:

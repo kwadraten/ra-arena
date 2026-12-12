@@ -81,6 +81,7 @@ fn verify_seats(
     log: &ReplayLog,
     map: &str,
     policy: Adjudication<'_>,
+    seek: Option<(&MatchConfig, usize, u64)>,
 ) -> Result<vera20k_core::sim::replay::ReplayVerification> {
     use vera20k_core::sim::{
         replay::{ReplayPlayback, prepare_authored_replay_world},
@@ -143,9 +144,37 @@ fn verify_seats(
         Adjudication::Defense(proof) => crate::stages::Progress::bind(&proof.policy.stages, game.sim())?,
         _ => crate::stages::Progress::default(),
     };
+    let mut history = crate::public_rules::RuleHistory::default();
+    let mut snapshot = None;
+    let exploration = seek.filter(|(cfg, _, _)| cfg.map_knowledge)
+        .map(|_| crate::view::ExplorationMap::capture(game.sim()));
     let mut decision = None;
     while cursor.can_advance() {
         ensure!(decision.is_none(), "replay continues past defense decision");
+        if let Some((cfg, seat, target)) = seek {
+            let frame = game.sim().session().tick();
+            if snapshot.is_none() && frame.is_multiple_of(cfg.interval_frames) && frame < cfg.frame_cap()?
+                && log.ticks.get(frame as usize).is_some_and(|tick| !tick.arena_score_tail) {
+                let checks = crate::actions::Checks {
+                    sim: game.sim(), rules: &game.runtime.resources.rules, owner: owners[seat],
+                };
+                let ext = crate::view_extensions(cfg);
+                let view = if let Some(map) = &exploration {
+                    crate::view::observe_map(&checks, 0, ext, None, map)
+                } else {
+                    crate::view::observe_with(&checks, 0, ext)
+                };
+                ensure!(!view.overflow, "replay projection overflow");
+                history.observe(&checks, &view.orders)?;
+                if frame == target {
+                    let mut result = history.snapshot(seat, frame);
+                    if let Adjudication::Defense(proof) = &policy {
+                        result["defense"] = proof.policy.public_goals(teams[seat], frame)?;
+                    }
+                    snapshot = Some(result);
+                }
+            }
+        }
         cursor.advance(&mut game.runtime, &mut FrameEffects::empty())?;
         if let Adjudication::Defense(proof) = &policy {
             decision = proof.policy.evaluate(game.sim(), &owners, &teams, &mut progress)?;
@@ -186,10 +215,14 @@ fn verify_seats(
             println!("verified stock {result}");
         }
     }
+    if seek.is_some() {
+        ensure!(verified.checked_hashes == log.ticks.len(), "missing frame hashes");
+        println!("verified rules {}", snapshot.ok_or_else(|| anyhow!("no decision at requested frame"))?);
+    }
     Ok(verified)
 }
 
-pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>) -> Result<()> {
+pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_at: Option<(usize, u64)>) -> Result<()> {
     #[derive(serde::Deserialize)]
     struct Metadata {
         arena_defense: Option<crate::defense::Proof>,
@@ -219,7 +252,7 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>) -> Res
             })
             .and_then(|map| map.to_str().map(str::to_owned))
     };
-    let mut stock = None;
+    let mut room = None;
     if let Some(config) = expected_config {
         // Do not resolve the original map path. The replay may have moved.
         let expected: MatchConfig =
@@ -251,16 +284,22 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>) -> Res
             expected.defense.as_ref() == meta.arena_defense.as_ref().map(|proof| &proof.policy),
             "replay does not match expected defense policy"
         );
-        if expected.defense.is_none() {
-            stock = Some(expected);
-        }
+        room = Some(expected);
     }
-    let result = if let Some(cfg) = stock {
+    let seek = if let Some((seat, target)) = rules_at {
+        let cfg = room.as_ref().ok_or_else(|| anyhow!("--rules-at requires --config"))?;
+        ensure!(cfg.stock_mode.is_some() && seat < cfg.controlled_seats(), "invalid rule perspective");
+        ensure!(target.is_multiple_of(cfg.interval_frames) && target < cfg.frame_cap()?,
+            "not a decision frame");
+        Some((cfg, seat, target))
+    } else { None };
+    let result = if let Some(cfg) = room.as_ref().filter(|cfg| cfg.defense.is_none()) {
         verify_seats(
             retail,
             &log,
             map_beside.as_deref().unwrap_or(map_name),
-            Adjudication::Stock(&cfg),
+            Adjudication::Stock(cfg),
+            seek,
         )?
     } else if let Some(proof) = meta.arena_defense {
         verify_seats(
@@ -268,6 +307,7 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>) -> Res
             &log,
             map_beside.as_deref().unwrap_or(map_name),
             Adjudication::Defense(proof),
+            seek,
         )?
     } else {
         vera20k_core::headless_scenario::verify_replay(retail, &log, map_beside.as_deref())

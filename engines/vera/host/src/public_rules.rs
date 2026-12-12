@@ -24,6 +24,18 @@ impl Published {
         orders: &[Order],
         chunks: bool,
     ) -> Result<()> {
+        if let Some((rows, mask)) = self.advance(checks, orders)? {
+            let data = serde_json::to_string(&json!({ "types": rows, "prerequisites": mask }))?;
+            write_packet(out, seat, &data, chunks)?;
+        }
+        Ok(())
+    }
+
+    fn advance(
+        &mut self,
+        checks: &Checks<'_>,
+        orders: &[Order],
+    ) -> Result<Option<(Vec<serde_json::Value>, u64)>> {
         // Check the seat's own buildings only. Engine rules, including group
         // alternatives, decide this independently from costs and tech level.
         let house = checks
@@ -111,14 +123,43 @@ impl Published {
         }
         if !rows.is_empty() || self.prerequisites != Some(mask) {
             self.prerequisites = Some(mask);
-            let data = serde_json::to_string(&json!({ "types": rows, "prerequisites": mask }))?;
             ensure!(
                 self.known.len() <= stock::MAX_TYPES,
                 "too many public types"
             );
-            write_packet(out, seat, &data, chunks)?;
+            return Ok(Some((rows, mask)));
+        }
+        Ok(None)
+    }
+}
+
+// Retain rows in first-disclosure order, including products no longer offered.
+// No per-seat history is retained by the ordinary verifier.
+#[derive(Default)]
+pub(crate) struct RuleHistory {
+    published: Published,
+    rows: Vec<serde_json::Value>,
+    revisions: usize,
+}
+
+impl RuleHistory {
+    pub fn observe(&mut self, checks: &Checks<'_>, orders: &[Order]) -> Result<()> {
+        if let Some((rows, _)) = self.published.advance(checks, orders)? {
+            self.rows.extend(rows);
+            self.revisions += 1;
         }
         Ok(())
+    }
+
+    pub fn snapshot(&self, seat: usize, frame: u64) -> serde_json::Value {
+        let mask = self.published.prerequisites.unwrap_or_default();
+        let met = stock::STOCK_TYPES
+            .iter()
+            .enumerate()
+            .filter_map(|(i, code)| (mask & (1 << i) != 0).then_some(code))
+            .collect::<Vec<_>>();
+        json!({"seat":seat,"effectiveFrame":frame,"ruleUpdates":self.revisions,
+            "typeRules":self.rows,"stockPrerequisitesMet":met})
     }
 }
 
