@@ -6,6 +6,7 @@ import tomllib
 
 import messages
 import transport
+import package_cpp
 from types_model import declarations, fields_for
 from action_model import validate
 from render_actions import csharp, rust
@@ -27,7 +28,7 @@ def generate(data, wire, header, types, msg):
     cs = [NOTICE, *csharp(data, wire, kinds, candidates, params)]
     rs = [NOTICE, *rust(data, wire, kinds, params)]
     limits = msg["limits"]
-    cpp = [BEGIN, NOTICE, messages.NOTICE, f'inline constexpr std::size_t kMaxObservationBytes = {limits["observation_bytes"]};',
+    cpp = [BEGIN, "// Generated from protocol/actions.toml. Do not edit.", messages.NOTICE, f'inline constexpr std::size_t kMaxObservationBytes = {limits["observation_bytes"]};',
            f'inline constexpr std::size_t kMaxReplyBytes = {limits["reply_bytes"]};',
            f'inline constexpr int kMaxOrders = {limits["max_orders"]};',
            f'inline constexpr int kProtocolVersion = {msg["version"]};',
@@ -51,12 +52,15 @@ def generate(data, wire, header, types, msg):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--check", action="store_true", help="fail on stale outputs without writing")
+    parser.add_argument("--package-cpp", type=Path, metavar="DIR", help="write the verified C++ kit to an empty folder")
     args = parser.parse_args()
     sdk = ROOT / "examples/cpp-sdk/ra_arena_bot.hpp"
     paths = [ROOT / "dotnet/Arena/BotProtocol.g.cs", HOST / "actions.gen.rs", sdk]
     data = tomllib.loads((ROOT / "protocol/actions.toml").read_text(encoding="utf-8"))
     wire = tomllib.loads((ROOT / "protocol/transport/vr1.toml").read_text(encoding="utf-8"))
-    types = fields_for(tomllib.loads((ROOT / "protocol/types.toml").read_text(encoding="utf-8")))
+    model = tomllib.loads((ROOT / "protocol/types.toml").read_text(encoding="utf-8"))
+    types = fields_for(model)
+    profile = tomllib.loads((ROOT / "protocol/profiles/cpp.toml").read_text(encoding="utf-8"))
     msg = tomllib.loads((ROOT / "protocol/messages.toml").read_text(encoding="utf-8"))
     messages.validate_messages(msg, types)
     outputs = dict(zip(paths, generate(data, wire, sdk.read_text(encoding="utf-8"), types, msg), strict=True))
@@ -64,6 +68,7 @@ def main():
     grid = tomllib.loads((ROOT / "protocol/transport/grid.toml").read_text(encoding="utf-8"))
     binary, outputs[sdk] = transport.generate(view, grid, types, outputs[sdk])
     outputs.update({
+        sdk.with_name("arena.toml"): package_cpp.definition(profile, model, msg, data, wire, view, grid),
         ROOT / "dotnet/Arena/BinaryBotView.g.cs": binary,
         ROOT / "dotnet/Arena/BotTypes.g.cs": declarations(types, "cs"),
         ROOT / "dotnet/Arena/BotMessages.g.cs": messages.render(msg),
@@ -75,10 +80,14 @@ def main():
         if not path.exists() or path.read_text(encoding="utf-8") != content:
             stale = True
             print(path.relative_to(ROOT))
-            if not args.check:
+            if not args.check and not args.package_cpp:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 path.write_text(content, encoding="utf-8", newline="\n")
-    return int(args.check and stale)
+    if stale and (args.check or args.package_cpp):
+        return 1
+    if args.package_cpp:
+        package_cpp.package(ROOT, args.package_cpp)
+    return 0
 
 
 if __name__ == "__main__":

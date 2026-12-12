@@ -56,7 +56,7 @@
 namespace ra_arena {
 
 // BEGIN generated parameterized requests
-// Generated from protocol/actions.toml and protocol/transport/vr1.toml by tools/protocol-codegen/generate.py. Do not edit.
+// Generated from protocol/actions.toml. Do not edit.
 // Generated from protocol/messages.toml by tools/protocol-codegen/generate.py. Do not edit.
 inline constexpr std::size_t kMaxObservationBytes = 1048576;
 inline constexpr std::size_t kMaxReplyBytes = 16384;

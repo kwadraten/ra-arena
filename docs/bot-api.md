@@ -1,6 +1,6 @@
 # RA Arena C++ Bot 开发手册
 
-正式提交只收 C++20 源码及 `bot.json`。从[最小 C++ 模板](../examples/ladder/minimal-cpp-bot/)起步，使用 `ra_arena_bot.hpp` 的 `Value` 和 `run`，或自行实现同一个 [Bot 进程协议 v2](bot-protocol.md)。每席每局独立进程；可在内存中保留自己的策略状态，不通过文件、网络或其他席位共享。战术与生产不要求使用机器学习。
+正式提交只收 C++20 源码及 `bot.json`。先查阅[机器可读接口定义](../examples/cpp-sdk/arena.toml)，从[最小 C++ 模板](../examples/ladder/minimal-cpp-bot/)起步，使用 `ra_arena_bot.hpp` 的 `Value` 和 `run`，或自行实现同一个 [Bot 进程协议 v2](bot-protocol.md)。每席每局独立进程；可在内存中保留自己的策略状态，不通过文件、网络或其他席位共享。战术与生产不要求使用机器学习。
 
 ## 国家编号
 

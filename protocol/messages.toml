@@ -21,6 +21,13 @@ request_chars = 96
 coordinate_min = 0
 coordinate_max = 511
 
+[metadata]
+name_pattern = "^[A-Za-z0-9_-]{1,32}$"
+version_utf16_min = 1
+version_utf16_max = 64
+version_utf8_max = 256
+version_control_chars = false
+
 [states]
 startup = { send = "boot", expect = ["ready", "error"] }
 decision = { send = "observation", expect = ["act", "error"] }
@@ -46,7 +53,7 @@ observationFormat = "string"
 [ready]
 allow = ["type", "protocolVersion", "name", "version", "observationFormat"]
 require = ["protocolVersion"]
-metadata = "BotMetadata"
+metadata = "metadata"
 format_gate = "cpp"
 
 [act]

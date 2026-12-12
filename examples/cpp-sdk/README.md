@@ -1,11 +1,13 @@
 # examples/cpp-sdk —— RA Arena C++ bot SDK（JSON Lines v2）
 
+字段、能力、消息和二进制布局见 [arena.toml](arena.toml)。
+
 单头文件 [`ra_arena_bot.hpp`](ra_arena_bot.hpp)，C++20、仅依赖标准库，实现
 [docs/bot-protocol.md](../../docs/bot-protocol.md) 的外部 bot 协议。统一构建工具会自动加入 SDK 头文件搜索路径。选手只提交源码和元数据，不提交可执行文件。
 
 ## 参数化动作
 
-已确认本步能力后，可用 `ra_arena::request::stop(tick, "u1")`、`ra_arena::request::move(tick, "u1", 30, 31)` 或 `ra_arena::request::guard_target(tick, "u1", "u2")` 构造请求串。实际别名取自本次观测。构造器只拼接字符串，调用方仍须检查能力、目标和同批互斥。已有候选 ID、手写请求串和超武语法继续可用。
+已确认本步能力后，可用 `ra_arena::request::stop(tick, "u1")`、`ra_arena::request::move(tick, "u1", 30, 31)` 或 `ra_arena::request::guard_target(tick, "u1", "u2")` 构造请求串。实际别名取自本次观测。构造器只拼接字符串，调用方仍须检查能力、目标和同批互斥。超武用 `ra_arena::request::superweapon(tick, type)` 或带坐标的重载。已有候选 ID 和手写请求串继续可用。
 
 ## 最小示例
 

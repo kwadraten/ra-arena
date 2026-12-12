@@ -1,0 +1,41 @@
+"""Compile and drive the unmodified C++ template from only the packaged files."""
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+import tomllib
+
+ROOT = Path(__file__).resolve().parents[2]
+
+
+def check(folder):
+    manifest = json.loads((folder / "sha256.json").read_bytes())
+    if set(manifest) != {"main.cpp", "bot.json", "ra_arena_bot.hpp", "arena.toml", "README.md",
+                         "observation.json", "expected.json"}:
+        raise ValueError("unexpected package contents")
+    for name, digest in manifest.items():
+        if hashlib.sha256((folder / name).read_bytes()).hexdigest() != digest:
+            raise ValueError(f"hash mismatch: {name}")
+    definition = tomllib.loads((folder / "arena.toml").read_text(encoding="utf-8"))
+    if set(definition) != {"profile", "observation", "messages", "actions", "view", "grid"}:
+        raise ValueError("incomplete or non-public definition")
+    bot = json.loads((folder / "bot.json").read_bytes())
+    exe = folder / "example.exe"
+    subprocess.run(["clang++", "-std=c++20", *bot["sources"], "-o", exe], check=True, cwd=folder)
+    data = b"BOOT\n" + (folder / "observation.json").read_bytes()
+    result = subprocess.run([exe], input=data, cwd=folder, capture_output=True, timeout=10, check=True)
+    ready, act = map(json.loads, result.stdout.splitlines())
+    if ready != dict(type="ready", protocolVersion=2, name=bot["name"], version=bot["version"]):
+        raise ValueError(f"unexpected handshake: {ready}")
+    if act != json.loads((folder / "expected.json").read_bytes()):
+        raise ValueError(f"unexpected action: {act}")
+
+
+with tempfile.TemporaryDirectory() as tmp:
+    package = Path(tmp) / "kit"
+    subprocess.run([sys.executable, ROOT / "tools/protocol-codegen/generate.py", "--package-cpp", package],
+                   cwd=tmp, check=True)
+    check(package)
+    print("Standalone C++ package passed")

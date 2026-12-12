@@ -23,4 +23,5 @@ jobs:
       - run: python tools/protocol-codegen/generate.py --check
       - run: python tests/protocol/test_codegen.py
       - run: python tests/protocol/check_sdk.py
+      - run: python tests/protocol/check_package.py
       - run: clang++ -std=c++20 -I examples/cpp-sdk -fsyntax-only examples/ladder/minimal-cpp-bot/main.cpp

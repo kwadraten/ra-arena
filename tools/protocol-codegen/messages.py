@@ -15,7 +15,7 @@ TYPES = {"i32": "int?", "string": "string?", "raw": "JsonElement"}
 def validate_messages(m, types):
     require(set(m) == {"schema", "version", "encoding", "send_delimiter", "accept_delimiters", "length_excludes",
                        "unknown_reply_fields", "eof_pending", "unterminated", "boot", "observation", "categories",
-                       "formats", "limits", "states", "reply_fields", "ready", "act", "error"},
+                       "formats", "metadata", "limits", "states", "reply_fields", "ready", "act", "error"},
             "unexpected or missing message section")
     require(type(m["schema"]) is int and m["schema"] == 1 and type(m["version"]) is int and m["version"] == 2
             and m["encoding"] == "utf8" and m["send_delimiter"] == m["length_excludes"] == "LF"
@@ -26,6 +26,9 @@ def validate_messages(m, types):
     require(m["states"] == {"startup": {"send": "boot", "expect": ["ready", "error"]},
                             "decision": {"send": "observation", "expect": ["act", "error"]},
                             "ready": "decision", "act": "decision", "error": "terminal"}, "invalid v2 lifecycle")
+    require(m["metadata"] == dict(name_pattern="^[A-Za-z0-9_-]{1,32}$", version_utf16_min=1,
+                                  version_utf16_max=64, version_utf8_max=256, version_control_chars=False),
+            "unsupported metadata constraints")
     limits = m["limits"]
     require(isinstance(limits, dict) and set(limits) == set(LIMITS) and
             all(type(v) is int and 0 <= v < 2**31 - 1 for v in limits.values()) and
@@ -53,7 +56,7 @@ def validate_messages(m, types):
                 and "type" in names and len(names) == len(set(names)), f"invalid {name} fields")
         allowed.update(names)
     require(allowed == set(fields), "unreachable reply field")
-    require(m["ready"]["require"] == ["protocolVersion"] and m["ready"]["metadata"] == "BotMetadata"
+    require(m["ready"]["require"] == ["protocolVersion"] and m["ready"]["metadata"] == "metadata"
             and m["ready"]["format_gate"] == "cpp" and m["error"]["default_category"] in categories,
             "invalid handshake or error rule")
     act = m["act"]

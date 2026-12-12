@@ -7,10 +7,13 @@ python tools/protocol-codegen/generate.py
 python tools/protocol-codegen/generate.py --check
 python tests/protocol/test_codegen.py
 python tests/protocol/check_sdk.py
+python tests/protocol/check_package.py
 dotnet run --project dotnet/Arena -- self-test
 cargo test --locked -p ra-arena-vera --lib --test public_model
 moon -C examples/moonbit-sdk check --target wasm
 ```
+
+用 `python tools/protocol-codegen/generate.py --package-cpp runtime/cpp-kit` 向新目录或空目录输出 C++ 选手包。生成物过期时打包会失败。包内只包含公开定义、单头文件、模板、合成输入与预期输出、说明及 SHA-256 清单。
 
 修改 [protocol](../../protocol) 下的定义后执行第一条命令。默认写入 C# 和 Rust 生成文件，并仅替换 C++ 单头文件中标记的生成区。`--check` 只比较，过期或定义错误时返回非零。C++ 测试默认用 clang++，可传入兼容的编译器路径作为首个参数。
 

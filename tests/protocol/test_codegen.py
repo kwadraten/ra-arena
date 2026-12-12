@@ -17,7 +17,7 @@ class CodegenTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        for file in [*Path("protocol").glob("*.toml"), SDK, *Path("protocol/transport").glob("*.toml"), *SCRIPT.parent.glob("*.py")]:
+        for file in [*Path("protocol").rglob("*.toml"), SDK, *SCRIPT.parent.glob("*.py")]:
             (self.root / file).parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(ROOT / file, self.root / file)
         (self.root / "dotnet/Arena").mkdir(parents=True)
