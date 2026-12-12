@@ -11,7 +11,7 @@ import tempfile
 from check_worker import ROOT, CASES
 
 
-def run(arena, host, game):
+def run(arena, host, game, cpp=None):
     with tempfile.TemporaryDirectory(dir=ROOT / "runtime") as tmp:
         work = Path(tmp)
         local = work / "LARGE.MAP"
@@ -62,15 +62,34 @@ def run(arena, host, game):
         assert json.loads((output / "manifest.json").read_bytes())["ruleChunks"]
         row = json.loads((output / "results.jsonl").read_bytes())
         assert row["status"] == "timeout" and not row["faults"], row
-        opening = json.loads((output / row["traceFiles"][0]).read_bytes().splitlines()[1])["observation"]
+        steps = [json.loads(line) for line in (output / row["traceFiles"][0]).read_bytes().splitlines()[1:3]]
+        assert steps[0]["observationParts"] == (steps[0]["observationBytes"] + 2047) // 2048 > 1
+        assert "observationParts" not in steps[1] and "matchInfo" not in steps[1]["observation"]
+        opening = steps[0]["observation"]
         projected = opening["matchInfo"]["typeRules"]
         expected = json.loads(packets[0])["types"]
         assert projected == [{k: v for k, v in record.items() if v is not None} for record in expected]
         print("Both seats reassembled exactly and Arena projected", len(projected), "public types")
+        if cpp:
+            bots["First"] = dict(kind="cpp", path=str(cpp))
+            config.write_text(json.dumps(room | dict(gameMode="yr:battle", scenarioSeed=12648430,
+                                                      bots=bots, lineup=lineup)), encoding="utf-8")
+            output = work / "cpp"
+            proc = subprocess.run([arena, "run", "--config", config, "--game", game, "--vera-host", host,
+                                   "--out", output, "--trace", "own", "--trace-bot", "First"],
+                                  cwd=ROOT, timeout=90, capture_output=True)
+            assert proc.returncode == 2, proc.stderr
+            row = json.loads((output / "results.jsonl").read_bytes())
+            assert row["status"] == "timeout" and not row["faults"], row
+            first = json.loads((output / row["traceFiles"][0]).read_bytes().splitlines()[1])
+            assert first["observationParts"] == steps[0]["observationParts"]
+            assert first["observation"] == opening
+            print("C++ and Wasm received identical opening observations in", first["observationParts"], "parts")
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("arena", "host", "game"):
         parser.add_argument("--" + key, required=True, type=Path)
-    run(**{key: value.resolve() for key, value in vars(parser.parse_args()).items()})
+    parser.add_argument("--cpp", type=Path, help="staged tests/wasm/sell-cpp with match_chunks enabled")
+    run(**{key: value.resolve() if value else None for key, value in vars(parser.parse_args()).items()})

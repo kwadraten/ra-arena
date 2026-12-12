@@ -1049,6 +1049,7 @@ dependencies = [
  "anyhow",
  "serde",
  "serde_json",
+ "sha2",
  "vera20k-wasm-ext",
  "wasmparser 0.245.1",
  "wat",

@@ -1,6 +1,6 @@
 #include "ra_arena_bot.hpp"
 
-int main() {
+int main(int argc, char**) {
     using namespace ra_arena;
     MatchCache cache;
     return run([&](const Value& v) -> std::vector<std::string> {
@@ -47,5 +47,5 @@ int main() {
                 (cache.type("FACT") != nullptr) != (tick == 2)) throw 1;
         } else if (rule || cache.type("FACT")) throw 2;
         return {};
-    }, {.binary_superweapon_timers=true, .cache=&cache});
+    }, {.binary_superweapon_timers=true, .cache=&cache, .match_chunks=argc>1});
 }

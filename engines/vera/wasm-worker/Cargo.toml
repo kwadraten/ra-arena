@@ -8,6 +8,7 @@ license = "GPL-3.0-only"
 [dependencies]
 anyhow.workspace = true
 serde.workspace = true
+sha2 = "0.10"
 serde_json.workspace = true
 wasmparser = "0.245"
 vera20k-wasm-ext = { path = "../../../third_party/vera20k/crates/wasm-ext" }

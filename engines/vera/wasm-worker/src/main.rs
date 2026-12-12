@@ -74,6 +74,47 @@ fn line(input: &mut impl BufRead, max: usize) -> Result<Option<Vec<u8>>> {
     Ok(Some(buf))
 }
 
+// A complete JSON body must validate before even the first guest callback.
+fn observation(input: &mut impl BufRead, first: Vec<u8>) -> Result<Vec<u8>> {
+    use sha2::{Digest, Sha256};
+    if !first.starts_with(b"OBS1 ") {
+        return Ok(first);
+    }
+    ensure!(first.len() <= 96, "invalid observation header");
+    let mut fields = std::str::from_utf8(&first[5..])?.split(' ');
+    let size = fields.next().context("missing size")?.parse::<usize>()?;
+    ensure!(
+        size > abi::PART_BYTES && size <= abi::OBSERVATION_BYTES,
+        "invalid size"
+    );
+    let count = size.div_ceil(abi::PART_BYTES);
+    let declared = fields.next().context("missing count")?;
+    let digest = fields.next().context("missing digest")?;
+    ensure!(
+        fields.next().is_none()
+            && declared == count.to_string()
+            && digest.len() == 64
+            && first == format!("OBS1 {size} {count} {digest}").as_bytes(),
+        "invalid frame header"
+    );
+    let mut body = Vec::with_capacity(size);
+    for index in 0..count {
+        let prefix = format!("PART1 {index} ");
+        let bytes = (size - body.len()).min(abi::PART_BYTES);
+        let part = line(input, prefix.len() + bytes)?.context("missing observation part")?;
+        ensure!(
+            part.len() == prefix.len() + bytes && part.starts_with(prefix.as_bytes()),
+            "invalid observation part"
+        );
+        body.extend_from_slice(&part[prefix.len()..]);
+    }
+    ensure!(
+        format!("{:x}", Sha256::digest(&body)) == digest,
+        "observation digest mismatch"
+    );
+    Ok(body)
+}
+
 fn main() -> Result<()> {
     let mut args = std::env::args_os().skip(1);
     let path = args
@@ -113,12 +154,26 @@ fn main() -> Result<()> {
     writeln!(
         output,
         "{}",
-        serde_json::json!({"type":"ready","protocolVersion":2,"name":"WasmBot","version":"1","capability":abi::MATCH_CAPABILITY})
+        serde_json::json!({"type":"ready","protocolVersion":2,"name":"WasmBot","version":"1","capability":abi::CHUNK_CAPABILITY})
     )?;
     output.flush()?;
     let mut seat = seat::Seat::default();
     let mut initial = true;
-    while let Some(bytes) = line(&mut input, 1_048_576)? {
+    while let Some(first) = line(&mut input, abi::OBSERVATION_BYTES)? {
+        let bytes = match observation(&mut input, first) {
+            Ok(body) => body,
+            Err(_) => {
+                writeln!(
+                    output,
+                    "{}",
+                    serde_json::json!({
+                        "type":"error", "category":"protocol_error", "message":"observation_chunks"
+                    })
+                )?;
+                output.flush()?;
+                return Ok(());
+            }
+        };
         let view: model::BotView = serde_json::from_slice(&bytes).context("invalid BotView")?;
         let tick = view.tick;
         seat.observe(view)?;

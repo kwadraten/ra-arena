@@ -179,9 +179,14 @@ def outputs(base):
     table = collect(base)
     allowed = table["allowed"]
     banner = "// Generated from VERA20K wasm-ext and protocol/profiles/wasm.toml. Do not edit."
-    extension = tomllib.loads((base / "protocol/messages.toml").read_text(encoding="utf-8"))["match_info"]
+    messages = tomllib.loads((base / "protocol/messages.toml").read_text(encoding="utf-8"))
+    extension = messages["match_info"]
+    framing = messages["observation_chunks"]
     rust = [banner, f'pub const MAX_PUBLIC_TYPES: usize = {extension["max_types"]};',
             f'pub const MATCH_CAPABILITY: &str = "{extension["capability"]}";']
+    rust.extend([f'pub const CHUNK_CAPABILITY: &str = "{framing["capability"]}";',
+                 f'pub const OBSERVATION_BYTES: usize = {messages["limits"]["observation_bytes"]};',
+                 f'pub const PART_BYTES: usize = {framing["chunk_bytes"]};'])
     rust.append(f'pub const STOCK_TYPES: &[&str] = &{json.dumps(extension["stock_types"])};')
     deadline = extension["objective_deadline_string"]
     rust.append(f"pub const OBJECTIVE_DEADLINE_STRING: i32 = {deadline};")

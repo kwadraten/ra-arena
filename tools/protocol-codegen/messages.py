@@ -15,7 +15,7 @@ TYPES = {"i32": "int?", "string": "string?", "raw": "JsonElement"}
 def validate_messages(m, types):
     require(set(m) == {"schema", "version", "encoding", "send_delimiter", "accept_delimiters", "length_excludes",
                        "unknown_reply_fields", "eof_pending", "unterminated", "boot", "observation", "categories",
-                       "formats", "metadata", "limits", "states", "reply_fields", "ready", "act", "error", "match_info"},
+                       "formats", "metadata", "limits", "states", "reply_fields", "ready", "act", "error", "match_info", "observation_chunks"},
             "unexpected or missing message section")
     require(type(m["schema"]) is int and m["schema"] == 1 and type(m["version"]) is int and m["version"] == 2
             and m["encoding"] == "utf8" and m["send_delimiter"] == m["length_excludes"] == "LF"
@@ -40,6 +40,11 @@ def validate_messages(m, types):
             reset="absent_base", type_rules="append_once", price="base_credits", build_frames="base_logic_frames",
             access=["allowed", "banned", "unknown"], rules_state=["unknown", "partial", "complete"],
             objective_state=["none", "unknown", "unpublished", "available"]), "invalid match metadata lifecycle")
+    transport = m["observation_chunks"]
+    require(transport == dict(capability="match-info-chunks-v1", header="OBS1 bytes count sha256",
+            part="PART1 index raw", chunk_bytes=2048, max_parts=512)
+            and transport["chunk_bytes"] * transport["max_parts"] == m["limits"]["observation_bytes"],
+            "invalid observation chunk framing")
     limits = m["limits"]
     require(isinstance(limits, dict) and set(limits) == set(LIMITS) and
             all(type(v) is int and 0 <= v < 2**31 - 1 for v in limits.values()) and
@@ -85,6 +90,9 @@ def render(m, chunks):
              f'    internal const string Boot = "{m["boot"]}\\n";',
              f'    internal const string DefaultError = "{m["error"]["default_category"]}";']
     ext = m["match_info"]
+    framing = m["observation_chunks"]
+    lines.extend([f'    internal const string ChunkCapability = "{framing["capability"]}";',
+                  f'    internal const int ObservationPartBytes = {framing["chunk_bytes"]};'])
     codes = ", ".join(f'"{code}"' for code in ext["stock_types"])
     lines.append(f'    internal static readonly string[] StockTypes = [{codes}];')
     lines.extend([f'    internal const string MatchCapability = "{ext["capability"]}";',
@@ -106,7 +114,7 @@ def render(m, chunks):
         if name == "ready":
             terms += ["ProtocolVersion == BotProtocol.Version", "(Name is null || BotMetadata.ValidName(Name))",
                       "BotMetadata.ValidVersion(Version)",
-                      f'(Capability is null || Capability == "{m["ready"]["capability"]}")',
+                      f'(Capability is null || Capability == BotProtocol.MatchCapability || Capability == BotProtocol.ChunkCapability)',
                       "(ObservationFormat is null || cpp && BotProtocol.IsFormat(ObservationFormat))"]
         elif name == "error":
             terms += ["(Category is null || BotProtocol.IsCategory(Category))"]

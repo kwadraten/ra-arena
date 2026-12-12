@@ -120,6 +120,13 @@ access_scope = "base_tech_vs_room_limit"
 objective_deadline_string = 4096
 prerequisites_scope = "stock_types_own_buildings"
 
+[messages.observation_chunks]
+capability = "match-info-chunks-v1"
+header = "OBS1 bytes count sha256"
+part = "PART1 index raw"
+chunk_bytes = 2048
+max_parts = 512
+
 [observation]
 schema = 1
 root = "BotView"

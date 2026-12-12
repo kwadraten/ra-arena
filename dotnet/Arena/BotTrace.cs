@@ -9,6 +9,7 @@ internal sealed class TraceStep(int step, int frame)
     internal int Step { get; } = step;
     internal int Frame { get; } = frame;
     internal ReadOnlyMemory<byte>? Observation;
+    internal int ObservationParts;
     internal JsonElement? Reply;
     internal string[] Chosen = [];
     internal string? Fault;
@@ -130,9 +131,10 @@ internal sealed class BotTrace : IDisposable
             w.WriteNumber("step", row.Step);
             w.WriteNumber("frame", row.Frame);
             w.WritePropertyName("observation");
-            // Embed the actual bot wire bytes, excluding only the JSONL delimiter.
+            // Keep the exact reassembled JSON, without framing or the line delimiter.
             w.WriteRawValue(observation.Span[..^1], skipInputValidation: true);
             w.WriteNumber("observationBytes", observation.Length - 1);
+            if (row.ObservationParts > 0) w.WriteNumber("observationParts", row.ObservationParts);
             if (row.View is { } view)
             {
                 w.WriteNumber("units", view.Units.Length);

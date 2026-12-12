@@ -831,6 +831,26 @@ internal static class SelfTest
             !wire.Contains("private-map") && !wire.Contains("MPNavalMD.ini"), "public match info projection");
         Require(!System.Text.Encoding.UTF8.GetString(BotSession.EncodeObservation(
             view with { MatchInfo = null }, null, ref size).Span).Contains("matchInfo"), "legacy JSON shape");
+        // Boundary vectors cover inline, partial, full and maximum length frames.
+        foreach (int length in new[] { 2048, 2049, 4096, BotProtocol.ObservationBytes })
+        {
+            byte[] body = Encoding.ASCII.GetBytes("{" + new string('x', length - 2) + "}\n");
+            Require(BotSession.FrameObservation(body, false).Span.SequenceEqual(body), "legacy wire unchanged");
+            var framed = BotSession.FrameObservation(body, true);
+            if (length == 2048)
+            {
+                Require(framed.Span.SequenceEqual(body), "inline boundary");
+                continue;
+            }
+            var parts = Encoding.ASCII.GetString(framed.Span).Split('\n');
+            int count = (length + 2047) / 2048;
+            string digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(body.AsSpan(0, length))).ToLowerInvariant();
+            Require(parts.Length == count + 2 && parts[^1] == "" && parts[0] == $"OBS1 {length} {count} {digest}",
+                "chunk byte and part declarations");
+            for (int i = 0; i < count; i++)
+                Require(parts[i+1] == $"PART1 {i} " + Encoding.ASCII.GetString(body, i * 2048, Math.Min(2048, length-i*2048)),
+                    "contiguous full and final observation parts");
+        }
         var cache = new PublicRuleCache();
         PublicTypeRule rule = new("PWR", "allowed", 500, 300, TechLevel: 1, StartingUnit: false);
         var stock = BotProtocol.StockTypes.Select(code => code == "MTNK"

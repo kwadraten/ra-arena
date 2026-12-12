@@ -11,5 +11,5 @@ std::vector<std::string> decide(const ra_arena::Value& view) {
 }
 
 int main() {
-    return ra_arena::run(decide, {"sell-cpp", "1.0.0"});
+    return ra_arena::run(decide, {.name="sell-cpp", .version="1.0.0", .match_chunks=true});
 }

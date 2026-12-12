@@ -26,6 +26,8 @@ with tempfile.TemporaryDirectory() as tmp:
 
     subprocess.run([compiler, "-std=c++20", "-I", SDK, HERE / "match_cache.cpp", "-o", exe],
                    cwd=tmp, check=True)
+    from observation_chunks import check_parts
+    check_parts([exe, "--chunks"], tmp)
     for sample in json.loads((HERE / "modes.json").read_bytes()):
         run = subprocess.run([exe], input=b"BOOT\n" + json.dumps(sample).encode() + b"\n",
                              check=True, capture_output=True, timeout=10)

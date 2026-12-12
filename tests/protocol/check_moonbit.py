@@ -33,6 +33,8 @@ with tempfile.TemporaryDirectory() as tmp:
         ready, act = map(json.loads, result.stdout.splitlines())
         assert ready["type"] == "ready" and ready["protocolVersion"] == 2
         assert act == json.loads((kit / "expected.json").read_bytes())
+        from observation_chunks import check_parts
+        check_parts([args.worker.resolve(), wasm], kit)
         sample = json.loads((kit / "observation.json").read_bytes())
         blocked = dict(sample, actions=[dict(kind="wait", id="wait")])
         data = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in [blocked, dict(sample, tick=1, frame=1, actions=[dict(kind="deploy", id="a1_0", unit="u1")])])
@@ -67,7 +69,7 @@ with tempfile.TemporaryDirectory() as tmp:
             run = subprocess.run([args.worker.resolve(), strategy], input=data, stdout=subprocess.PIPE,
                                  check=True, timeout=15, cwd=kit)
             ready, *replies = map(json.loads, run.stdout.splitlines())
-            assert ready["capability"] == "match-info-v1"
+            assert ready["capability"] == "match-info-chunks-v1"
             expected = ["a0_0", "a1_0", "a2_0", f"r:3:move:u2:{9+dx}:6"]
             assert replies == [dict(type="act", tick=i, actionIds=[a]) for i, a in enumerate(expected)], replies
             if mode == "navalwar":

@@ -39,3 +39,5 @@ clang++ -std=c++20 main.cpp -o bot.exe
 `sampled` 是已知格数，`water` 是已知水格数。`connected` 为真表示存在已确认的水路，为假表示即使把未知格当作水也无法在矩形内连通。其余情况返回未知。该结果不涉及动态障碍、矩形外路线或具体单位的通行能力。
 
 对已获知的类型，`MatchCache::type(code)` 返回当前缓存的规则行。`buildFrames` 为基础逻辑帧数，`buildLimit` 保留有符号上限，`techLevel` 为科技等级。`factories` 列出原版生产类别，`prerequisites` 仅在各项均可公开时提供，`capabilities` 是静态类型特性。数组缺省表示未知，空数组表示已知为空。实际生产和当前动作以本席本步观测为准。
+
+使用 `{.cache=&cache, .match_chunks=true}` 可协商分块传输。SDK 在回调前检查完整性并更新缓存。每个决策仍只触发一次回调。只给出 `.cache` 时保持原有单行 JSON 规则更新。

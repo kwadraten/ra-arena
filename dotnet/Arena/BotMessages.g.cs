@@ -9,6 +9,8 @@ internal static partial class BotProtocol
     public const int Version = 2;
     internal const string Boot = "BOOT\n";
     internal const string DefaultError = "runtime_error";
+    internal const string ChunkCapability = "match-info-chunks-v1";
+    internal const int ObservationPartBytes = 2048;
     internal static readonly string[] StockTypes = ["ADOG", "CARRIER", "DEST", "DOG", "E1", "E2", "GGI", "HTNK", "INIT", "LTNK", "MTNK", "ORCA"];
     internal const string MatchCapability = "match-info-v1";
     internal const int MaxPublicTypes = 1024;
@@ -55,7 +57,7 @@ internal sealed record BotReply(
         ProtocolVersion == BotProtocol.Version &&
         (Name is null || BotMetadata.ValidName(Name)) &&
         BotMetadata.ValidVersion(Version) &&
-        (Capability is null || Capability == "match-info-v1") &&
+        (Capability is null || Capability == BotProtocol.MatchCapability || Capability == BotProtocol.ChunkCapability) &&
         (ObservationFormat is null || cpp && BotProtocol.IsFormat(ObservationFormat));
 
     internal bool ValidAct() =>

@@ -1,6 +1,9 @@
 // Generated from VERA20K wasm-ext and protocol/profiles/wasm.toml. Do not edit.
 pub const MAX_PUBLIC_TYPES: usize = 1024;
 pub const MATCH_CAPABILITY: &str = "match-info-v1";
+pub const CHUNK_CAPABILITY: &str = "match-info-chunks-v1";
+pub const OBSERVATION_BYTES: usize = 1048576;
+pub const PART_BYTES: usize = 2048;
 pub const STOCK_TYPES: &[&str] = &["ADOG", "CARRIER", "DEST", "DOG", "E1", "E2", "GGI", "HTNK", "INIT", "LTNK", "MTNK", "ORCA"];
 pub const OBJECTIVE_DEADLINE_STRING: i32 = 4096;
 pub const FILE_BYTES: u64 = 8388608;

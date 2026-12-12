@@ -52,3 +52,7 @@ python tests/wasm/check_catalog.py --arena RaArena.exe --host ra-arena-vera.exe 
 `python tests/wasm/check_chunks.py --arena RaArena.exe --host ra-arena-vera.exe --game GAME_DIR` 仅在临时目录使用本机游戏数据。它逐席比较旧单行包、分块重组和裁判实际发送的公开类型。裁判自测另行拒绝跨席、缺块、错序、重复、错误长度、无效编码及摘要不匹配。
 
 `protocol/transport/rules.toml` 定义 host 到裁判的私有传输。显式模式下，host 声明 `rule-chunks-v1` 且配置启用 `ruleChunks` 后，超过 2048 字节的单次更新按原始 UTF-8 每块 2048 字节切分，最后一块可短。头行按席号、原始字节数、块数、SHA-256 依次声明，最多 128 块。块号从 0 连续递增，数据使用小写十六进制。整个更新复用该次观测的读取截止时间，验证完成后才更新本席缓存。未协商时保持原单行限制。此过程不触发选手回调，选手端仍按现有观测大小与计时限制处理。
+
+选手侧用 `tests/protocol/observation_chunks.py` 为 C++ 与 Wasm 构造同一批独立的分块向量。分别由 `check_sdk.py` 和带 `--worker` 的 `check_moonbit.py` 调用。覆盖跨 UTF-8 字符切分、摘要填充边界、正文上限、非规范数字、截断、乱序、重复、错误字节和缺块。错误用例要求在首次策略答复前直接返回协议错误。
+
+运行上面的 `check_chunks.py` 时增加 `--cpp STAGED_SELL_CPP`，使用本次 SDK 重新构建的 `tests/wasm/sell-cpp`。测试核对 Windows 隔离进程收到的首步 JSON 和块数，验证 Wasm 的下一次无更新决策不分块。

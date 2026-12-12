@@ -56,6 +56,7 @@ internal sealed class BotSession : IDisposable
     private string? _observationFormat;
     internal ulong? PeakCommitBytes => OperatingSystem.IsWindows() && _limit is WindowsCppSandbox sandbox
         ? sandbox.PeakCommitBytes : null;
+    private bool _chunkObservations;
     internal bool WantsMatchInfo { get; private set; }
 
     public int ProtocolVersion => BotProtocol.Version;
@@ -130,7 +131,8 @@ internal sealed class BotSession : IDisposable
                 throw BotFault.Create("protocol_error");
             if (Environment.GetEnvironmentVariable("RA_ARENA_NO_BINARY_GRID") != "1")
                 session._observationFormat = msg.ObservationFormat;
-            session.WantsMatchInfo = msg.Capability == BotProtocol.MatchCapability;
+            session._chunkObservations = msg.Capability == BotProtocol.ChunkCapability;
+            session.WantsMatchInfo = session._chunkObservations || msg.Capability == BotProtocol.MatchCapability;
             session.StartupMs = startup.Elapsed.TotalMilliseconds;
             if (spec.ChargeBetweenRequests)
                 session._lastProcessCpu = session.CpuTime();
@@ -219,16 +221,45 @@ internal sealed class BotSession : IDisposable
         MeasureAsync((wall, token) => DecideWireAsync(view, BotProtocol.Utf8.GetBytes(observation + "\n"), wall, token,
             null, accountTimeout: true), timing, ct, null);
 
+    internal static ReadOnlyMemory<byte> FrameObservation(ReadOnlyMemory<byte> line, bool chunks)
+    {
+        // MatchInfo always selects JSON. Split its containing observation as
+        // bytes, so UTF-8 need only be decoded after all parts are verified.
+        const int size = BotProtocol.ObservationPartBytes;
+        if (line.Length > BotProtocol.ObservationBytes + 1)
+            throw new InvalidDataException($"Arena observation exceeds {BotProtocol.ObservationBytes} bytes");
+        if (!chunks || line.Length <= size + 1) return line;
+        if (line.Span[^1] != (byte)'\n' || line.Span[0] != (byte)'{')
+            throw new InvalidDataException("Expected a JSON observation");
+        var body = line.Span[..^1];
+        int count = (body.Length + size - 1) / size;
+        string digest = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(body)).ToLowerInvariant();
+        var buffer = new ArrayBufferWriter<byte>(body.Length + 96 + 12 * count);
+        buffer.Write(Encoding.ASCII.GetBytes(FormattableString.Invariant($"OBS1 {body.Length} {count} {digest}\n")));
+        for (int index = 0; index < count; index++)
+        {
+            buffer.Write(Encoding.ASCII.GetBytes(FormattableString.Invariant($"PART1 {index} ")));
+            int offset = index * size;
+            buffer.Write(body.Slice(offset, Math.Min(size, body.Length - offset)));
+            buffer.Write("\n"u8);
+        }
+        return buffer.WrittenMemory;
+    }
+
     private async Task<string[]> DecideWireAsync(BotView view, ReadOnlyMemory<byte> line, int timeoutMs, CancellationToken ct, TraceStep? trace,
         bool accountTimeout)
     {
-        // Arena owns the observation. An oversized snapshot cannot be
-        // attributed to a controller that has not received any of its bytes.
-        if (line.Length > BotProtocol.ObservationBytes + 1)
-            throw new InvalidDataException($"Arena observation exceeds {BotProtocol.ObservationBytes} bytes");
-        ObservationWireBytes += line.Length;
-        if (trace is not null) trace.Observation = line;
-        var msg = await ExchangeAsync(line, TimeSpan.FromMilliseconds(timeoutMs), ct, trace: trace, accountTimeout: accountTimeout);
+        // Trace and rerun retain the original JSON. One exchange, deadline
+        // and CPU charge cover every part, including first-step initialization.
+        var wire = FrameObservation(line, _chunkObservations && view.MatchInfo is not null);
+        ObservationWireBytes += wire.Length;
+        if (trace is not null)
+        {
+            if (wire.Length != line.Length)
+                trace.ObservationParts = (line.Length - 2) / BotProtocol.ObservationPartBytes + 1;
+            trace.Observation = line;
+        }
+        var msg = await ExchangeAsync(wire, TimeSpan.FromMilliseconds(timeoutMs), ct, trace: trace, accountTimeout: accountTimeout);
         bool array = msg.ActionIds.ValueKind != JsonValueKind.Undefined;
         if (!msg.ValidAct())
             throw BotFault.Create("protocol_error");

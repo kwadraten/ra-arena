@@ -38,6 +38,8 @@ def generate(data, wire, header, types, msg):
            ', '.join(f'"{code}"' for code in msg["match_info"]["stock_types"]) + '};',
            f'inline constexpr std::size_t kMaxPublicTypes = {msg["match_info"]["max_types"]};',
            f'inline constexpr std::string_view kMatchCapability = "{msg["match_info"]["capability"]}";',
+           f'inline constexpr std::string_view kChunkCapability = "{msg["observation_chunks"]["capability"]}";',
+           f'inline constexpr std::size_t kObservationPartBytes = {msg["observation_chunks"]["chunk_bytes"]};',
            "", declarations(types, "cpp"), "", "namespace request {"]
     for name, row in params.items():
         args, tail = ARGS[row["shape"]]
