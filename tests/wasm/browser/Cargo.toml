@@ -13,3 +13,4 @@ crate-type = ["cdylib"]
 [dependencies]
 vera20k-core = { package = "vera20k", path = "../../../third_party/vera20k", default-features = false, features = ["wasm"] }
 wasm-bindgen = "0.2"
+serde_json = "1"

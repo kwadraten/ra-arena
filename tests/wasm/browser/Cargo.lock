@@ -127,6 +127,7 @@ dependencies = [
 name = "arena-browser-probe"
 version = "0.1.0"
 dependencies = [
+ "serde_json",
  "vera20k",
  "wasm-bindgen",
 ]

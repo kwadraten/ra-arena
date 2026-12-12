@@ -18,3 +18,23 @@ node tests/wasm/browser/check.cjs "$env:CARGO_TARGET_DIR/pkg" $env:RA2_DIR $env:
 ```
 
 Compare the printed SHA-256 with the worker result from `python tests/protocol/check_moonbit.py --worker target/release/ra-arena-wasm-worker.exe`. The browser test calls the engine's import and retail mount functions and runs a headless session inside the browser. It does not exercise menu navigation.
+
+## Separate opening compatibility reports
+
+Use the same `opening.wasm` for all three probes. After building the web engine above, point `$arena` and `$hostExe` to the Arena and VERA20K host binaries and `$cpp` to a staged build of the C++ minimal example. Use an empty directory for each run. These tests use trusted local builds.
+
+```powershell
+$module = (Resolve-Path examples/moonbit-sdk/_build/wasm/release/build/opening/opening.wasm).Path
+$reports = (New-Item -ItemType Directory runtime/opening-check).FullName
+$env:ARENA_TEST_BOT = $module
+$env:ARENA_TEST_REPORT = "$reports/desktop.json"
+cargo test --locked --release -p ra-arena-vera --test desktop_bot -- --ignored --nocapture
+Remove-Item Env:ARENA_TEST_REPORT
+node tests/wasm/browser/check.cjs "$env:CARGO_TARGET_DIR/pkg" $env:RA2_DIR $module $browser "$reports/browser.json"
+python tests/wasm/check_modes.py --arena $arena --host $hostExe --game $env:RA2_DIR --cpp $cpp --module $module --report "$reports/arena.json"
+python tools/wasm-compatibility.py --module $module --desktop "$reports/desktop.json" --browser "$reports/browser.json" --arena "$reports/arena.json" --out "$reports/summary.json"
+```
+
+The desktop and browser probes record maximum horizontal displacement from each infantry unit's own initial position, grouped by seat. The Arena report covers two maps and six mode/map pairs with reversed seats and replay verification after removing the temporary module. The summary records the source report hashes. Omit a target argument to mark it untested. A supplied report for a different module, a missing seat or an incomplete suite fails the command.
+
+These are local opening checks. They do not certify a terminal result, exercise the menu UI or authorize a rated season. Keep the original reports alongside the summary. They are unsigned and intended for the test operator.

@@ -26,6 +26,7 @@ def check_output(output, mode, expected, digest, start, snapshots):
                                     ["cpp-appcontainer", "wasmtime-appcontainer"]][start]
     assert expected in result["seenUnitTypes"][start]
     moves = result["ordersByKind"][start]
+    assert moves.get("produce", 0) > 0
     assert moves.get("move", 0) + moves.get("march", 0) >= 1
     assert result["movementSeen"][start], (mode, start, moves)
     with (output / result["traceFiles"][0]).open(encoding="utf-8") as stream:
@@ -75,6 +76,7 @@ def check_output(output, mode, expected, digest, start, snapshots):
                 bots=manifest["bots"], timing=manifest["timing"], trained=expected,
                 run=dict(moonSeat=start + 1, moonWaypoint=start, status=result["status"],
                          stateHash=result["stateHash"], frames=FRAMES, workers=result["botWorkers"],
+                         movementSeen=result["movementSeen"][start], trainedTypes=result["seenUnitTypes"][start],
                          orders=result["ordersByKind"], peakCommitBytes=result["peakCommitBytes"]))
 
 
@@ -181,7 +183,8 @@ def run(arena, host, game, cpp, module, variants, report_path):
             assert f"verified hashes={frames} final_tick={frames} hash={state}" in report, report
             print(report.strip(), flush=True)
         if report_path:
-            summary = dict(version=1, suite="mixed-opening", ranked=False, terminalVerified=False,
+            summary = dict(version=2, suite="mixed-opening", ranked=False, terminalVerified=False,
+                           moduleSha256=digest, hostSha256=hashlib.sha256(host.read_bytes()).hexdigest(),
                            replayVerifiedWithoutModule=True, cases=evidence)
             with report_path.open("x", encoding="utf-8") as stream:
                 json.dump(summary, stream, indent=2)

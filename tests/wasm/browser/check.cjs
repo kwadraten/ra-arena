@@ -1,13 +1,15 @@
-// node check.cjs <wasm-bindgen web output> <retail folder> <minimal.wasm|opening.wasm> [browser executable]
+// node check.cjs <wasm-bindgen web output> <retail folder> <minimal.wasm|opening.wasm> [browser executable] [new report.json]
 // An isolated browser context. Serve only compiled code on loopback.
 // Retail data is supplied by a file input and never served over HTTP.
 const {chromium} = require('playwright-core')
 const fs = require('node:fs')
 const path = require('node:path')
 const crypto = require('node:crypto')
-const [pkg, retail, moduleFile, executablePath] = process.argv.slice(2)
+const [pkg, retail, moduleFile, executablePath, report] = process.argv.slice(2)
 const sha = crypto.createHash('sha256').update(fs.readFileSync(moduleFile)).digest('hex')
 async function check() {
+  if (report && path.basename(moduleFile) !== 'opening.wasm')
+    throw Error('Only the full opening tests movement')
   const browser = await chromium.launch({executablePath, headless:true})
   const server = require('node:http').createServer((req, res) => {
     res.setHeader('Cross-Origin-Opener-Policy','same-origin')
@@ -47,9 +49,17 @@ async function check() {
       }
       await api.mount_retail(handles)
       api.import_bot_file(bot.name, new Uint8Array(await bot.arrayBuffer()))
-      return api.browser_bots_deploy(bot.name === 'opening.wasm')
+      return JSON.parse(api.browser_bots_deploy(bot.name === 'opening.wasm'))
     })
-    require('node:assert/strict').equal(actual,sha)
+    require('node:assert/strict').equal(actual.moduleSha256,sha)
+    if (report) {
+      const probe = fs.readFileSync(path.join(pkg,'arena_browser_probe_bg.wasm'))
+      const result = {
+        ...actual, suite: 'browser-opening', browserVersion: browser.version(),
+        probeSha256: crypto.createHash('sha256').update(probe).digest('hex'),
+      }
+      fs.writeFileSync(report, JSON.stringify(result) + '\n', {flag:'wx'})
+    }
     console.log('Both browser seats passed',sha)
   } finally { server.close(); await browser.close() }
 }

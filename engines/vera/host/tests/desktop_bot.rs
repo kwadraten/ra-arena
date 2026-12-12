@@ -17,6 +17,7 @@ pub fn browser_bots_deploy(strategy: bool) -> Result<String, String> {
             "minimal.wasm"
         },
     )
+    .map(|report| report.to_string())
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -29,11 +30,25 @@ fn desktop_bots_deploy() {
         .unwrap();
     let name = path.file_name().unwrap().to_str().unwrap();
     bot_files::set_bots_dir(Some(path.parent().unwrap().to_owned()));
-    let sha256 = deploy(&retail, name).unwrap();
-    println!("Both native bot seats passed, module {sha256}");
+    let mut report = deploy(&retail, name).unwrap();
+    if let Some(output) = std::env::var_os("ARENA_TEST_REPORT") {
+        use std::io::Write;
+        assert_eq!(name, "opening.wasm", "only the full opening tests movement");
+        let binary = std::fs::read(std::env::current_exe().unwrap()).unwrap();
+        report["suite"] = "desktop-opening".into();
+        report["probeSha256"] = vera20k_core::util::sha256::sha256_hex(&binary).into();
+        let mut file = std::fs::File::create_new(output).unwrap();
+        writeln!(file, "{report}").unwrap();
+    }
+    println!(
+        "Both native bot seats passed, module {}",
+        report["moduleSha256"]
+    );
 }
 
-fn deploy(retail: &std::path::Path, name: &str) -> Result<String, String> {
+const OPENING_FRAMES: usize = 1600;
+
+fn deploy(retail: &std::path::Path, name: &str) -> Result<serde_json::Value, String> {
     let sha256 = bot_files::digest_of(name).map_err(|e| e.to_string())?;
     let map = "XMP02T2.MAP";
     let mut launch = battle_session(map, &[(LaunchCountry::America, AiDifficulty::Easy); 2]);
@@ -52,12 +67,14 @@ fn deploy(retail: &std::path::Path, name: &str) -> Result<String, String> {
                 .collect(),
         )
         .unwrap();
-    let mut scene = load_session(retail, map, 498121141, launch)?;
+    let seed = 498121141;
+    let mut scene = load_session(retail, map, seed, launch)?;
     bot_files::set_bots_dir(None);
     let strategy = name == "opening.wasm";
-    let mut before = [None; 2];
-    let mut moved = [false; 2];
-    for frame in 0..if strategy { 1600 } else { 96 } {
+    let mut before = std::collections::BTreeMap::new();
+    let mut movement = [0; 2];
+    let frames = if strategy { OPENING_FRAMES } else { 96 };
+    for frame in 0..frames {
         scene.tick();
         if let Some((_, Some(reason))) = scene
             .sim()
@@ -72,12 +89,13 @@ fn deploy(retail: &std::path::Path, name: &str) -> Result<String, String> {
             let sim = scene.sim();
             for (index, house) in ["Computer1", "Computer2"].iter().enumerate() {
                 let owner = sim.interner().get(house).unwrap();
-                for e in sim.entities().values().filter(|e| {
+                for (id, e) in sim.entities().iter_sorted().filter(|(_, e)| {
                     !e.in_limbo() && e.owner() == owner && sim.resolve(e.type_ref()) == "E1"
                 }) {
-                    let pos = (e.position.rx(), e.position.ry());
-                    let start = before[index].get_or_insert(pos);
-                    moved[index] |= start.0.abs_diff(pos.0) >= 3;
+                    // A second unit spawning elsewhere is not movement of the first.
+                    let x = e.position.rx();
+                    let start = before.entry((index, id)).or_insert(x);
+                    movement[index] = movement[index].max(start.abs_diff(x));
                 }
             }
         }
@@ -100,10 +118,13 @@ fn deploy(retail: &std::path::Path, name: &str) -> Result<String, String> {
             return Err(format!("{name}: {roster:?}"));
         }
     }
-    if strategy && moved != [true, true] {
+    if strategy && movement.iter().any(|&dx| dx < 3) {
         return Err(format!(
-            "expected trained infantry to move: {before:?} {moved:?}"
+            "expected trained infantry to move: {before:?} {movement:?}"
         ));
     }
-    Ok(sha256)
+    Ok(serde_json::json!({
+        "version": 1, "moduleSha256": sha256, "frames": frames, "seats": movement.len(),
+        "map": map, "seed": seed, "maxDeltaX": movement, "trained": strategy.then_some("E1"),
+    }))
 }
