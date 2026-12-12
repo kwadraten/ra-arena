@@ -7,6 +7,8 @@ import subprocess
 import sys
 import tempfile
 
+from check_worker import CASES
+
 ROOT = Path(__file__).resolve().parents[2]
 
 
@@ -54,6 +56,29 @@ def run(arena, host, game, toolchain):
         file.unlink()
         play("missing")
         print("Validated pinned MoonBit mirror and rejected eight invalid receipts")
+        batch = [sys.executable, ROOT / "tools/stage-moonbit.py", "--toolchain", toolchain,
+                 "--source", ROOT / "tests/wasm/batch.mbt", "--out", work / "group"]
+        probe = json.loads(subprocess.check_output(batch, cwd=ROOT, timeout=180).splitlines()[-1])
+        (work / "idle.wasm").write_bytes(CASES["idle"][0])
+        del room["gameMode"]
+        room.update(rules="tactical", unitCount=4, maxFrames=32,
+                    bots=dict(Probe=probe, Idle=dict(kind="wasm", path="idle.wasm")))
+        room["lineup"][0]["bot"] = "Probe"
+        room["lineup"][1]["bot"] = "Idle"
+        for cap in [3, 2]:
+            output = work / f"limit-{cap}"
+            config.write_text(json.dumps(room | dict(maxOrdersPerStep=cap)), encoding="utf-8")
+            subprocess.run([arena, "run", "--config", config, "--out", output, "--game", game,
+                            "--vera-host", host, "--bot-wall-ms", "4000", "--trace", "none"],
+                           cwd=ROOT, timeout=90)
+            result = json.loads((output / "results.jsonl").read_bytes())
+            assert not result["ranked"]
+            if cap == 3:
+                assert result["status"] == "timeout" and result["ordersSent"][0] == 3, result
+            else:
+                assert result["status"] == "forfeit" and result["faults"] == {"p1": "invalid_action"}, result
+                assert result["workerReasons"] == ["order_batch", None] and result["ordersSent"][0] == 0, result
+        print("Group order accepted at three and rejected atomically at two")
 
 
 if __name__ == "__main__":
