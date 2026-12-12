@@ -183,6 +183,15 @@ internal static class Tournament
 
     internal static int SeatIndex(string seat) => int.Parse(seat.AsSpan(1), CultureInfo.InvariantCulture) - 1;
 
+    // Unverified scenarios may report faults but can never award a win.
+    internal static Outcome Unverified(Outcome result) =>
+        new("invalid", null, result.Status switch
+        {
+            "invalid" or "forfeit" => result.Reason,
+            "timeout" when result.Reason != "maxFrames reached" => result.Reason,
+            _ => "Unverified external objective"
+        }, result.Faults);
+
     /// A failing bot forfeits its seat. In a duel the other seat wins; with more
     /// seats the round has no winner and only the faulting seats lose.
     /// `seats` counts every seat of the round, native AI included (they follow the bot seats).
@@ -257,7 +266,7 @@ internal static class Tournament
             RoundObservation observed = await RunRoundAsync(plan.Settings, limits, round, scripts, backend, timing, output, ct,
                 options.Trace, options.TraceBot);
             Outcome outcome = plan.Settings.UnverifiedObjective
-                ? new("invalid", null, "Unverified external objective", observed.Result.Faults)
+                ? Unverified(observed.Result)
                 : observed.Result;
             if (options.MixedPolicy is { } mixed && (observed.TimingFault is not null ||
                 observed.StateHash is null || observed.RulesHash != mixed.RulesHash ||

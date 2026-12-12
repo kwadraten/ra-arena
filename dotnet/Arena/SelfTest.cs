@@ -180,6 +180,13 @@ internal static class SelfTest
         Require(Consensus(Phase.Win, Phase.Loss)?.Winner == "p1", "two matching native results");
         Require(Consensus(Phase.Win, null) is null, "no one-sided result");
         Require(Consensus(Phase.Win, Phase.Win)?.Status == "invalid", "conflicting results");
+        Require(Tournament.Unverified(new("finished", "p1", "victory", Winners: ["p1", "p2"])) is
+                { Status: "invalid", Reason: "Unverified external objective", Winner: null, Winners: null } &&
+                Tournament.Unverified(new("invalid", null, "engine failure")).Reason == "engine failure" &&
+                Tournament.Unverified(new("timeout", null, "VERA matchSeconds reached")).Reason == "VERA matchSeconds reached" &&
+                Tournament.Unverified(Tournament.BotForfeit(["cpu_limit", null])!) is
+                { Status: "invalid", Winner: null, Reason: "Bot failed", Faults.Count: 1 },
+                "unverified trials keep diagnostic failures without awarding a win");
         Require(Tournament.BotForfeit(["test", null])?.Winner == "p2", "one-sided forfeits");
         Require(Tournament.BotForfeit([null, "test", null], 3) is { Status: "forfeit", Winner: null, Faults.Count: 1 },
             "a forfeit among three seats names no winner");
