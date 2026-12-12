@@ -65,6 +65,20 @@ pub fn play() -> Unit {
   } else if frame % 1024 == 0 {
     let dx = if @sdk.has_public_string(b"ra-arena/match-info-v1/yr/navalwar") { -5 } else { 5 }
     guard @sdk.get(infantry, @sdk.PROP_CELL) is Some(position) else { return }
+    // With a public exploration grid, shorten a step near shore. Avoid
+    // treating a missing sample as dry ground. This is not a path proof.
+    if @sdk.get(position, @sdk.PROP_REVEALED) == Some(1L) {
+      for i in 0..<8 {
+        let step = (if dx < 0 { -1 } else { 1 }) * (if i < 4 { 5 - i } else { i - 9 })
+        guard @sdk.offset(position, step, 0) is Some(goal) else { continue }
+        guard @sdk.get(goal, @sdk.PROP_LAND_TYPE) is Some(land) else { continue }
+        if land == 0L || land == 1L || land == 7L {
+          ignore(@sdk.move_to(house, infantry, goal))
+          return
+        }
+      }
+      return
+    }
     guard @sdk.offset(position, dx, 0) is Some(target) else { return }
     ignore(@sdk.move_to(house, infantry, target))
   }

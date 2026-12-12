@@ -200,7 +200,13 @@ impl MatchConfig {
         );
         ensure!(!self.map.trim().is_empty(), "map is required");
         if let Some(row) = self.stock_mode {
-            ensure!(matches!(row, 1 | 6 | 8), "unsupported stock mode");
+            ensure!(matches!(row, 1 | 2 | 5..=9), "unsupported stock mode");
+            if row == 9 {
+                ensure!(self.seats.iter().all(|s| s.team.is_some()), "teamgame requires explicit teams");
+            }
+            if row == 2 {
+                ensure!(self.seats.iter().all(|s| s.team.is_none()), "freeforall prohibits teams");
+            }
             ensure!(self.full(), "stock mode requires full rules");
         }
         let cap = self.frame_cap()?;

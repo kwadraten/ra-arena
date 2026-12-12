@@ -64,6 +64,15 @@ with tempfile.TemporaryDirectory() as tmp:
             assert ready["capability"] == "match-info-v1"
             expected = ["a0_0", "a1_0", "a2_0", f"r:3:move:u2:{9+dx}:6"]
             assert replies == [dict(type="act", tick=i, actionIds=[a]) for i, a in enumerate(expected)], replies
+            if mode == "navalwar":
+                # The five-cell destination is beach. Step back to known land,
+                # or wait when the seat has no dry destination in either direction.
+                for cells, ids in [("mngggg", ["r:3:move:u2:5:6"]), ("mffffg", [])]:
+                    shore = dict(move, exploredTerrain=[dict(x=4, y=6, cells=cells)])
+                    data = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in [first, build, place, shore])
+                    run = subprocess.run([args.worker.resolve(), strategy], input=data, stdout=subprocess.PIPE,
+                                         check=True, timeout=15, cwd=kit)
+                    assert json.loads(run.stdout.splitlines()[-1])["actionIds"] == ids, run.stdout
         examples = json.loads((kit / "modes.json").read_bytes())
         assert len(examples) == 4
         for sample, choice in zip(examples, (0, 1, 2, 0), strict=True):

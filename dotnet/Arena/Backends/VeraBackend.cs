@@ -115,10 +115,21 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (cfg.GameMode is { } selected)
         {
             if (hostVersion?.Contains("stock-mode-v1", StringComparison.Ordinal) != true ||
+                !hostVersion.Contains("stock-layer-hash-v1", StringComparison.Ordinal) ||
                 !hostVersion.Contains("match-info-v1", StringComparison.Ordinal) ||
                 !hostVersion.Contains("public-rules-v2", StringComparison.Ordinal))
-                throw new ArgumentException("Explicit modes require stock-mode-v1, match-info-v1 and public-rules-v2");
+                throw new ArgumentException("Explicit modes require stock-mode-v1, stock-layer-hash-v1, match-info-v1 and public-rules-v2");
             manifest["selectedMode"] = StockMode.Resolve(selected);
+            var forced = new
+            {
+                cfg.StartingCredits, cfg.UnitCount, bases = cfg.FullGame, shortGame = cfg.ShortGame ?? cfg.FullGame,
+                cfg.Superweapons, mcvRedeploy = cfg.McvRedeploy ?? false, fogOfWar = cfg.FogOfWar ?? false,
+                shroud = true, crates = false, allyChangeAllowed = false,
+                cfg.AllowPowerToggle, cfg.AllowSetArchive, cfg.AllowPaidSuperweapons
+            };
+            manifest["forcedOptions"] = forced;
+            manifest["forcedOptionsSha256"] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+                JsonSerializer.SerializeToUtf8Bytes(forced, Program.Json))).ToLowerInvariant();
             if (_mapInfo is null) await MapSeatsAsync(ct);
             if (cfg.Defense is { } policy && (!hostVersion.Contains("defense-v1", StringComparison.Ordinal) ||
                 _mapInfo!.Value.GetProperty("sourceSha256").GetString() != policy.MapSha256))
@@ -389,6 +400,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         bool terrainGems, bool terrainDelta, bool mapObjects, Action ready, CancellationToken ct)
     {
         var lines = new WireReader(stdout);
+        string? initialMode = null;
         var mirrors = terrainDelta ? Enumerable.Range(0, seats).Select(_ => new TerrainMirror()).ToArray() : null;
         var profile = bots.Profile;
         var end = new Phase?[seats];
@@ -410,6 +422,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     if (!header.StartsWith("MATCH ", StringComparison.Ordinal))
                         throw new InvalidDataException("Missing VERA match-info-v1 opening");
                     using var start = JsonDocument.Parse(header[6..]);
+                    initialMode = start.RootElement.GetProperty("mode").GetRawText();
                     bots.Opening = StockMode.Resolve(modeId).Opening(start.RootElement, cfg, bots.TotalSeats - cfg.FixedCount);
                     header = await lines.LineAsync(BotProtocol.MaxRuleBytes + 64, readTimeout.Token);
                 }
@@ -436,7 +449,11 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 {
                     var (result, proof) = ParseResult(header[7..], end, metrics, maxFrames, nativeSeats, expectedNativeDifficulty, seat);
                     if (cfg.GameMode is { } selected)
+                    {
                         StockMode.Resolve(selected).Verify(metrics.EffectiveMode, cfg);
+                        if (metrics.EffectiveMode?.GetRawText() != initialMode)
+                            throw new InvalidDataException("VERA mode metadata changed during the match");
+                    }
                     if (cfg.Defense is { } defense)
                         defense.Verify(result, round, metrics.Frames[0], metrics.RulesHash);
                     else if (result.Decision is not null)

@@ -24,6 +24,7 @@ ra-arena-vera run --config FILE --replay-out FILE [--ra2-dir DIR] [--controller 
     [--live-out FILE_OR_PIPE] [--live-pace realtime] [--order-receipts SEAT]
 ra-arena-vera verify --replay FILE [--ra2-dir DIR] [--config DEFENSE_MATCH_FILE]
 ra-arena-vera retail-map --name NAME [--out FILE] [--ra2-dir DIR]
+ra-arena-vera map-catalog [--ra2-dir DIR]
 ra-arena-vera map-info --name NAME_OR_FILE [--ra2-dir DIR]
 MODE: stdio (default), idle, scripted; one per controlled seat, or one for all.
 Native AI seats take no controller.";
@@ -33,7 +34,7 @@ fn main() -> Result<()> {
     let verb = args.next().context(HELP)?;
     if verb == "--version" {
         println!(
-            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; stock-mode-v1; match-info-v1; public-rules-v2; defense-v1; terrain-gems; harvest-cargo; terrain-delta; map-objects; player-roster; strategic-movement; own-veterancy; map-knowledge; superweapon-timers)",
+            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; stock-mode-v1; stock-layer-hash-v1; match-info-v1; public-rules-v2; defense-v1; terrain-gems; harvest-cargo; terrain-delta; map-objects; player-roster; strategic-movement; own-veterancy; map-knowledge; superweapon-timers)",
             env!("CARGO_PKG_VERSION"), ra_arena_live_replay::engine::IDENTITY
         );
         return Ok(());
@@ -137,6 +138,10 @@ fn main() -> Result<()> {
             std::process::exit(status.code().unwrap_or(1));
         }
         replay::verify(&game_dir(retail)?, &path, config.as_deref())?;
+    } else if verb == "map-catalog" {
+        let retail = game_dir(retail)?;
+        let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL)?;
+        println!("{}", serde_json::to_string(&map_info::catalog(&assets, None)?)?);
     } else if verb == "map-info" {
         let name = map_name.context("--name is required")?;
         let name = name.to_str().context("map name must be UTF-8")?;
@@ -144,6 +149,9 @@ fn main() -> Result<()> {
         let assets = AssetManager::new(&retail, MediaArchiveMode::STOCK_DIGITAL)?;
         let loaded = source::load_map_ini_by_name_or_path_with_assets(&retail, name, &assets)?;
         let mut info = map_info::describe(&loaded.ini)?;
+        if let LoadedMapSource::Mix { logical_name, .. } = &loaded.source {
+            info["catalogCandidates"] = map_info::catalog(&assets, Some(logical_name))?.into();
+        }
         info["sourceSha256"] = match loaded.source {
             LoadedMapSource::Loose { source_sha256, .. }
             | LoadedMapSource::Mix { source_sha256, .. }

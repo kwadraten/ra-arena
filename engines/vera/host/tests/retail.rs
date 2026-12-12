@@ -3274,3 +3274,31 @@ fn stock_layers_change_loaded_technology() {
         assert_eq!(rules.object("ADOG").unwrap().allowed_to_start_in_multiplayer, row == 6);
     }
 }
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn additional_stock_modes_load_distinct_layers_and_rules() {
+    use std::collections::BTreeSet;
+    let dir = game_dir(None).unwrap();
+    let mut cfg = skirmish();
+    cfg.map = "XMP02T2.MAP".into();
+    let mut layers = BTreeSet::new();
+    let mut hashes = BTreeSet::new();
+    for row in [1, 2, 5, 6, 7, 8, 9] {
+        cfg.stock_mode = Some(row);
+        if row == 9 {
+            assert!(cfg.validate().is_err());
+            cfg.seats[0].team = Some(0);
+            cfg.seats[1].team = Some(1);
+        }
+        let game = launch(&dir, &cfg).unwrap();
+        let rules = &game.scene.runtime.resources.rules;
+        assert!(layers.insert(game.layer.unwrap().sha256));
+        assert!(hashes.insert(rules.simulation_config_hash()));
+        if row == 7 {
+            assert_eq!(rules.object("ORCA").unwrap().tech_level, 11);
+        }
+    }
+    cfg.stock_mode = Some(2);
+    assert!(cfg.validate().is_err());
+}

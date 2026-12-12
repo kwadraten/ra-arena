@@ -4,6 +4,62 @@ use ra_arena_vera::config::MAX_SEATS;
 use serde_json::{Value, json};
 use vera20k_core::{map::waypoints, rules::ini_parser::IniFile};
 
+// Only an actual MIX entry may inherit an official PKT recommendation.
+// A loose file with the same basename carries independent declarations.
+pub fn catalog(
+    assets: &vera20k_core::assets::asset_manager::AssetManager,
+    filter: Option<&str>,
+) -> Result<Vec<Value>> {
+    use vera20k_core::assets::csf_file::CsfFile;
+    let Some(bytes) = assets.get_ref(assets.ini_roots().map_catalog()) else {
+        return Ok(vec![]);
+    };
+    let pkt = IniFile::from_bytes(bytes)?;
+    let csf = if filter.is_none() {
+        CsfFile::load_active(assets.ships_ares(), |name| assets.get_ref(name))
+            .ok()
+            .map(|(table, _)| table)
+    } else {
+        None
+    };
+    Ok(pkt_entries(&pkt, filter, csf.as_ref()))
+}
+
+fn pkt_entries(
+    pkt: &IniFile,
+    filter: Option<&str>,
+    csf: Option<&vera20k_core::assets::csf_file::CsfFile>,
+) -> Vec<Value> {
+    use vera20k_core::map::skirmish_scenarios::{PKT_GAME_MODE_CAPACITY, read_game_modes};
+    let catalog = pkt.section_or_empty("MultiMaps");
+    catalog.keys().filter_map(|index|{
+        let stem = catalog.read_name(index,0x40)?;
+        let name = format!("{stem}.MAP");
+        if filter.is_some_and(|wanted| !wanted.eq_ignore_ascii_case(&name)) {return None;}
+        let section = pkt.section_or_empty(stem);
+        let label = section.read_name("Description",0x400);
+        let title = label.and_then(|key| csf.map(|table|table.text(key).into_owned()));
+        Some(json!({"source":"pkt","file":name,"index":index,"label":label,"title":title,
+            "minPlayers":section.raw_value("MinPlayers"),"maxPlayers":section.raw_value("MaxPlayers"),
+            "gameMode":section.raw_value("GameMode"),"modeTags":read_game_modes(section,PKT_GAME_MODE_CAPACITY)}))
+    }).collect()
+}
+
+#[test]
+fn pkt_candidates_are_independent_of_mode_selection() {
+    let pkt = IniFile::from_str(
+        "[MultiMaps]\n11=ISLAND\n2=OTHER\n[ISLAND]\nGameMode=standard,navalwar,custom\nMaxPlayers=4\n",
+    );
+    let rows = pkt_entries(&pkt, Some("island.map"), None);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["index"], "11");
+    assert_eq!(
+        rows[0]["modeTags"],
+        json!(["standard", "navalwar", "custom"])
+    );
+    assert!(pkt_entries(&pkt, Some("Maps/island.map"), None).is_empty());
+}
+
 pub fn describe(ini: &IniFile) -> Result<Value> {
     let capacity = waypoints::skirmish_player_capacity(ini).max(0) as usize;
     let starts: Vec<u32> = waypoints::multiplayer_start_waypoints(&waypoints::parse_waypoints(ini))

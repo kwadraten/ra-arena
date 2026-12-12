@@ -12,7 +12,25 @@ Arena（.NET 8）默认调用 `ra-arena-vera`，以一个无头 VERA20K 主机�
 
 ## 实验模式与固定 AI
 
-RA Arena 在 VERA 无头完整对局中接受 `gameMode` 为 `yr:battle`、`yr:duel` 或 `yr:navalwar`。对应引擎原版行号 1、6、8。显式模式仅供非排名试跑，缺少对应规则文件会中止。选手可协商 `match-info-v1` 接收本席公开信息。未指定模式时保持原有启动方式。
+RA Arena 在 VERA 无头完整对局中支持下列 `gameMode` 值。
+
+| 配置 | 引擎行号 | 模式类 |
+| --- | --- | --- |
+| `yr:battle` | 1 | Battle |
+| `yr:freeforall` | 2 | FreeForAll |
+| `yr:megawealth` | 5 | ManBattle |
+| `yr:duel` | 6 | ManBattle |
+| `yr:meatgrind` | 7 | ManBattle |
+| `yr:navalwar` | 8 | ManBattle |
+| `yr:teamgame` | 9 | Battle |
+
+自由混战不接受分队。团队模式要求每席有队伍，至少两个不同队伍。所有显式模式会在加载后核对实际的双向联盟。
+
+使用 `ra-arena-vera map-catalog --ra2-dir GAME_DIR` 查询本机 PKT 目录。用 `map-info --name NAME_OR_FILE --ra2-dir GAME_DIR` 查看地图原始声明、起点、容量和零售 MIX 对应的目录候选。同名独立文件不继承零售目录。目录行号和标签仅供查找，不会自动选择引擎模式。
+
+比赛清单分别记录 `mapSha256`、`forcedOptionsSha256`、`roundHashes` 下的合并规则哈希及 `effectiveMode` 中的覆盖文件与包含文件摘要。选手只接收按席投影的规则信息。
+
+显式模式仅供非排名试跑，缺少对应规则文件会中止。选手可协商 `match-info-v1` 接收本席公开信息。未指定模式时保持原有启动方式。
 
 以下配置片段为两名参赛者保留轮换起点，另设一个固定 AI。需要在同一配置中提供地图和 `bots`。
 

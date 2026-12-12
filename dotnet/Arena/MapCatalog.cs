@@ -82,8 +82,12 @@ internal sealed record StockMode(string Id, int OriginalRow, string Class, strin
     public static StockMode Resolve(string id) => id switch
     {
         "yr:battle" => new(id, 1, "Battle", "MPBattleMD.ini"),
+        "yr:freeforall" => new(id, 2, "FreeForAll", "MPFreeForAllMD.ini"),
+        "yr:megawealth" => new(id, 5, "ManBattle", "MPMWMD.ini"),
         "yr:duel" => new(id, 6, "ManBattle", "MPDuelMD.ini"),
+        "yr:meatgrind" => new(id, 7, "ManBattle", "MPMeatMD.ini"),
         "yr:navalwar" => new(id, 8, "ManBattle", "MPNavalMD.ini"),
+        "yr:teamgame" => new(id, 9, "Battle", "MPTeamMD.ini"),
         _ => throw new ArgumentException($"Unsupported gameMode '{id}'")
     };
 
@@ -112,6 +116,10 @@ internal sealed record StockMode(string Id, int OriginalRow, string Class, strin
             v.GetProperty("namespace").GetString() != "yr" ||
             v.GetProperty("originalRow").GetInt32() != OriginalRow ||
             v.GetProperty("class").GetString() != Class || v.GetProperty("overrideFile").GetString() != OverrideFile ||
+            !v.TryGetProperty("overrideSha256", out var layer) ||
+            layer.GetString() is not { Length: 64 } digest || !digest.All(char.IsAsciiHexDigit) ||
+            !v.TryGetProperty("includeSha256", out var includes) || includes.ValueKind != JsonValueKind.Array ||
+            includes.EnumerateArray().Any(item => item.GetString() is not { Length: 64 } h || !h.All(char.IsAsciiHexDigit)) ||
             v.GetProperty("startingCredits").GetInt32() != cfg.StartingCredits ||
             v.GetProperty("unitCount").GetInt32() != cfg.UnitCount ||
             v.GetProperty("bases").GetBoolean() != cfg.FullGame ||

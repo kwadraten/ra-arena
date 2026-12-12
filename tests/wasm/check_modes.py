@@ -11,6 +11,11 @@ FRAMES = 2400
 
 
 def check_output(output, mode, expected, digest, start):
+    manifest = json.loads((output / "manifest.json").read_bytes())
+    metadata = manifest["roundHashes"]["1"]
+    assert len(metadata["effectiveMode"]["overrideSha256"]) == 64
+    assert manifest["mapInfo"]["catalogCandidates"][0]["source"] == "pkt"
+    assert len(manifest["forcedOptionsSha256"]) == 64
     result = json.loads((output / "results.jsonl").read_bytes())
     assert result["ranked"] is False and result["faults"] is None, result
     assert result["status"] == "timeout" and result["frames"] == [FRAMES] * 2
@@ -38,6 +43,8 @@ def check_output(output, mode, expected, digest, start):
                     known[rule["code"]] = rule
             if row["frame"] == 0:
                 assert known["MTNK"]["access"] == ("banned" if mode == "navalwar" else "allowed")
+                if mode == "meatgrind":
+                    assert known["ORCA"]["access"] == "banned"
                 assert known["ADOG"]["startingUnit"] == (mode == "duel")
             assert all(item["status"] == "admitted" for item in row["outcomes"] or [])
         assert revision > 1 and known["GAPOWR"]["price"] > 0
@@ -92,13 +99,16 @@ def run(arena, host, game, cpp, module, variants):
         replays = []
         if variants:
             replays.extend(check_variants(work, arena, host, game, cpp, local))
-        modes = [] if variants else [("battle", "E1"), ("duel", "ADOG"), ("navalwar", "GGI")]
-        for mode, expected in modes:
+        modes = [] if variants else [
+            ("XMP02T2.MAP", "battle", "E1"), ("XMP02T2.MAP", "duel", "ADOG"),
+            ("XMP02T2.MAP", "navalwar", "GGI"), ("XMP02T2.MAP", "meatgrind", "E1"),
+            ("XMP10S4.MAP", "battle", "E1"), ("XMP10S4.MAP", "navalwar", "GGI")]
+        for filename, mode, expected in modes:
             for start in [0, 1]:
-                output = work / f"{mode}-{start}"
+                output = work / f"{filename}-{mode}-{start}"
                 config = work / "config.json"
                 config.write_text(json.dumps(dict(
-                    map="XMP02T2.MAP", rules="full", gameMode=f"yr:{mode}", unitCount=0,
+                    map=filename, rules="full", gameMode=f"yr:{mode}", unitCount=0,
                     scenarioSeed=498121141, maxFrames=FRAMES, intervalFrames=16, botMs=600, repeats=1,
                     bots=dict(Moon=dict(kind="wasm", path=local.name), Cpp=dict(kind="cpp", path=str(cpp))),
                     lineup=[dict(bot="Moon", side=0, waypoint=start),
@@ -110,7 +120,7 @@ def run(arena, host, game, cpp, module, variants):
                 assert run_result.returncode == 2
                 state = check_output(output, mode, expected, digest, start)
                 replays.append((output / "replays/round-1.json", state, FRAMES))
-                print(mode, start, expected, state, flush=True)
+                print(filename, mode, start, expected, state, flush=True)
         local.unlink()
         for replay, state, frames in replays:
             assert not list(work.rglob("*.wasm"))

@@ -38,6 +38,12 @@ pub struct Match {
     /// One house per configured seat, in seat order.
     pub owners: Vec<InternedId>,
     pub starts: Vec<Cell>,
+    pub layer: Option<ModeLayer>,
+}
+
+pub struct ModeLayer {
+    pub sha256: String,
+    pub includes: Vec<String>,
 }
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -110,13 +116,16 @@ fn team(team: Option<u8>) -> LaunchTeam {
 
 // Upstream permits a missing mode INI as an empty layer. Explicit
 // Arena modes require the named layer before starting a simulation.
-fn require_layer(retail: &Path, name: &str) -> Result<()> {
+fn require_layer(retail: &Path, name: &str) -> Result<ModeLayer> {
     let assets = AssetManager::new(retail, MediaArchiveMode::STOCK_DIGITAL)?
         .with_ini_roots(&Default::default())?;
     let selected = select_ini(&assets, name)
         .map_err(|e| anyhow!("required mode layer {name} unavailable: {e}"))?;
     ensure!(!selected.ini.is_empty(), "empty mode layer {name}");
-    Ok(())
+    Ok(ModeLayer {
+        sha256: selected.source.source_sha256,
+        includes: selected.included_sources.into_iter().map(|i| i.source_sha256).collect(),
+    })
 }
 
 pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
@@ -128,11 +137,13 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
         .map(|seat| (LaunchCountry::ALL[seat.country], seat_ai_difficulty(seat)))
         .collect();
     let mut launch = battle_session(&cfg.map, &opponents);
-    if let Some(row) = cfg.stock_mode {
+    let layer = if let Some(row) = cfg.stock_mode {
         launch.mode =
             SkirmishLaunchMode::stock(row).ok_or_else(|| anyhow!("unknown stock mode"))?;
-        require_layer(retail, &launch.mode.override_file)?;
-    }
+        Some(require_layer(retail, &launch.mode.override_file)?)
+    } else {
+        None
+    };
     // Arena's native baseline uses the pre-commander team AI. Adaptive
     // commanders use player rules and skip the difficulty opening grant.
     for (index, (ai, seat)) in launch.opponents.iter_mut().zip(natives).enumerate() {
@@ -207,6 +218,18 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
                 .all(|id| owners.contains(&id)),
         "expected one separate non-passive house per seat"
     );
+    if cfg.stock_mode.is_some() {
+        for (i, &a) in owners.iter().enumerate() {
+            for (j, &b) in owners.iter().enumerate() {
+                if i == j { continue; }
+                let same_team = cfg.seats[i].team.is_some() && cfg.seats[i].team == cfg.seats[j].team;
+                ensure!(
+                    sim.house_alliances().is_allied(sim.interner(), a, b) == same_team,
+                    "loaded alliances differ from requested teams at seats {i}, {j}"
+                );
+            }
+        }
+    }
     let starts = cfg
         .seats
         .iter()
@@ -232,6 +255,7 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
         launch,
         owners,
         starts,
+        layer,
     })
 }
 

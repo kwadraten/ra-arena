@@ -199,6 +199,10 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
             throw new ArgumentException("native AI seats require rules: full");
         if (cfg.Teams is { } teamCount && teamCount is < 2 or > 4) throw new ArgumentException("teams must be 2..4");
         int?[] teams = lineup.Select((s, i) => s.Team ?? (i < players && cfg.Teams is { } t ? i % t : (int?)null)).ToArray();
+        if (cfg.GameMode == "yr:teamgame" && teams.Any(t => t is null))
+            throw new ArgumentException("teamgame requires a team for every seat");
+        if (cfg.GameMode == "yr:freeforall" && teams.Any(t => t is not null))
+            throw new ArgumentException("freeforall prohibits teams");
         if (teams.Any(t => t is < 0 or > 3)) throw new ArgumentException("lineup team must be 0..3");
         if (teams[0] is { } only && teams.All(t => t == only)) throw new ArgumentException("every seat is on the same team");
         foreach (var seat in lineup)
@@ -282,6 +286,8 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
                                     string basePath, string? onlyRound, bool allowExe, bool allowUnsandboxedCpp,
                                     bool scheduleOnly)
     {
+        if (cfg.GameMode == "yr:teamgame" && !cfg.Multi)
+            throw new ArgumentException("teamgame requires lineup or players with teams");
         if (cfg.Defense is not null && (!cfg.Multi || !cfg.FullGame || cfg.GameMode is null))
             throw new ArgumentException("Defense requires explicit gameMode, full rules and multi-seat setup");
         if (cfg.FixedAi is { } fixedAi && (!cfg.Multi || !cfg.FullGame || cfg.GameMode is null ||

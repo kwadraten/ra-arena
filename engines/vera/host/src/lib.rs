@@ -163,11 +163,13 @@ fn run_match(
     }
     let effective_mode = cfg.stock_mode.map(|_| {
         let mode = &game.launch.mode;
+        let layer = game.layer.as_ref().expect("explicit stock mode layer");
         let session = game.scene.sim().session();
         let opts = session.game_options();
         serde_json::json!({
             "namespace": "yr", "originalRow": mode.id, "class": mode.class.section(),
-            "overrideFile": mode.override_file,
+            "overrideFile": mode.override_file, "overrideSha256": layer.sha256,
+            "includeSha256": layer.includes,
             "startingCredits": opts.starting_credits, "unitCount": opts.unit_count,
             "shortGame": opts.short_game, "bases": opts.bases, "superWeapons": opts.super_weapons,
             "mcvRedeploy": opts.mcv_redeploy, "fogOfWar": opts.fog_of_war, "shroud": opts.shroud,

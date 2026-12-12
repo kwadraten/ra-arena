@@ -775,7 +775,7 @@ internal static class SelfTest
             width = 72, height = 84, theater = "SNOW", secret = "private-map",
             mode = new
             {
-                @namespace = "yr", originalRow = 8, @class = "ManBattle", overrideFile = "MPNavalMD.ini",
+                @namespace = "yr", originalRow = 8, @class = "ManBattle", overrideFile = "MPNavalMD.ini", overrideSha256 = new string('a', 64), includeSha256 = Array.Empty<string>(),
                 startingCredits = 10000, unitCount = 0, bases = true, shortGame = true, superWeapons = false,
                 mcvRedeploy = false, fogOfWar = false, shroud = true, allyChangeAllowed = false,
                 techLevel = 10, buildOffAlly = true,
@@ -851,6 +851,8 @@ internal static class SelfTest
             RejectSeats(room with { Players = JsonSerializer.SerializeToElement(size) }, map, "at most");
             RejectSeats(room with { GameMode = null }, map, "explicit gameMode");
         }
+        RejectSeats(cfg with { GameMode = "yr:teamgame", Lineup = null }, plot, "team for every seat");
+        RejectSeats(cfg with { GameMode = "yr:freeforall", Lineup = null, Teams = 2 }, plot, "prohibits teams");
         var ffa = MatchPlan.Create(cfg, bots, Directory.GetCurrentDirectory(), null).ResolveSeats(plot);
         var first = ffa.Rounds[0];
         Require(ffa.Rounds.Length == 2 && first.Bots is ["rush", "iron", "iron", "iron", "iron", "iron", "iron", "native-brutal"] &&
