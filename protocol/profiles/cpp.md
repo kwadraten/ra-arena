@@ -31,3 +31,9 @@ clang++ -std=c++20 main.cpp -o bot.exe
 `cache.prerequisites_met("E1")` 和 `cache.covers_base_price(view, "E1")` 分别检查本席建筑能否满足公开清单中的前置条件，以及当前余额能否覆盖基础价格。前置条件会随建筑变化。余额检查不计折扣。缺少数据时返回 `std::nullopt`。本步能否下单以引擎为准。
 
 `defense.json` 展示同一局中的两次目标更新。按顺序将两帧交给同一个缓存。检查 `cache.objectives().array()` 中的 `kind`、`stage` 和 `deadlineFrame`。第一阶段为 `phase_transition`，到时只切换阶段。第二阶段为 `hold`。当 `objectiveState` 为 `unknown` 时，不应推断已经成功或失败。
+
+### 已探索水域
+
+`survey_water(view, x, y, width, height, ax, ay, bx, by)` 只查询本席已探索的静态地形。在以 (x, y) 为左上角的矩形内，检查两个绝对坐标间能否通过上下左右相邻的水格连通。面积上限为 4096 格。超限、端点在矩形外或缺少地形接口时不返回调查结果。
+
+`sampled` 是已知格数，`water` 是已知水格数。`connected` 为真表示存在已确认的水路，为假表示即使把未知格当作水也无法在矩形内连通。其余情况返回未知。该结果不涉及动态障碍、矩形外路线或具体单位的通行能力。

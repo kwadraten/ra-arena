@@ -43,6 +43,15 @@ pub fn play() -> Unit {
     return
   }
   guard @sdk.current_mcv_redeploy() is None && @sdk.map_width() is None else { return }
+  if @sdk.frame() == 640 {
+    guard @sdk.survey_water(2,5,3,1,2,5,4,5) is Some(a) && a.connected == Some(true) else { return }
+    guard @sdk.survey_water(6,5,3,1,6,5,8,5) is Some(b) && b.connected == Some(false) else { return }
+    guard @sdk.survey_water(10,5,3,1,10,5,12,5) is Some(c) && c.connected is None && c.sampled == 2 else { return }
+    guard @sdk.survey_water(6,5,3,2,6,5,8,5) is Some(d) && d.connected == Some(true) && d.water == 5 else { return }
+    guard @sdk.survey_water(0,0,512,512,0,0,1,1) is None else { return }
+    ignore(@sdk.deploy_mcv(house, own.objects[0]))
+    return
+  }
   guard @sdk.known_land(house, 2, 0L) is Some(water) else { return }
   guard water.count == 32 && water.next != 0L else { return }
   guard @sdk.read_page(water, @sdk.PROP_LAND_TYPE) is Some(kinds) else { return }

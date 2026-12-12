@@ -236,3 +236,71 @@ pub fn goal_points(index : Int) -> Int? {
   guard goal_kind_is(index, b"score") else { return None }
   room_number(OBJECTIVE_DEADLINE_STRING + 42 + index * 3, stage_path(index) + b"/target/")
 }
+
+pub(all) struct WaterSurvey {
+  sampled : Int
+  water : Int
+  connected : Bool?
+}
+
+fn water_route(cells : UninitializedArray[Byte], width : Int, start : Int, goal : Int, unknown : Bool) -> Bool {
+  let size = cells.length()
+  let seen : UninitializedArray[Byte] = UninitializedArray::make(size)
+  for i in 0..<size { seen[i] = b'\x00' }
+  let queue : UninitializedArray[Int] = UninitializedArray::make(size)
+  let mut count = 0
+  fn add(i : Int) -> Unit {
+    if seen[i] != b'\x00' || !(cells[i] == b'w' || (unknown && cells[i] == b'?')) { return }
+    seen[i] = b'y'
+    queue[count] = i
+    count = count + 1
+  }
+  add(start)
+  let mut n = 0
+  while n < count {
+    let i = queue[n]
+    if i == goal { return true }
+    if i % width > 0 { add(i - 1) }
+    if i % width + 1 < width { add(i + 1) }
+    if i >= width { add(i - width) }
+    if i + width < size { add(i + width) }
+    n = n + 1
+  }
+  false
+}
+
+/// Only the named rectangle is considered. Unknown samples are never treated as proof.
+pub fn survey_water(x : Int, y : Int, width : Int, height : Int,
+                    ax : Int, ay : Int, bx : Int, by : Int) -> WaterSurvey? {
+  guard x >= 0 && y >= 0 && x < 512 && y < 512 && width > 0 && height > 0 &&
+    width <= 512 - x && height <= 512 - y && width * height <= 4096 else { return None }
+  guard ax >= x && ax < x + width && ay >= y && ay < y + height &&
+    bx >= x && bx < x + width && by >= y && by < y + height else { return None }
+  let cells : UninitializedArray[Byte] = UninitializedArray::make(width * height)
+  let mut sampled = 0
+  let mut water = 0
+  for i in 0..<(width * height) {
+    cells[i] = b'?'
+    guard cell(x + i % width, y + i / width) is Some(point) else { return None }
+    guard get(point, PROP_REVEALED) is Some(explored) else { return None }
+    if explored == 0L { continue }
+    guard get(point, PROP_LAND_TYPE) is Some(land) else { return None }
+    sampled = sampled + 1
+    if land == 2L {
+      water = water + 1
+      cells[i] = b'w'
+    } else {
+      cells[i] = b'l'
+    }
+  }
+  let start = (ay - y) * width + ax - x
+  let goal = (by - y) * width + bx - x
+  let connected = if water_route(cells, width, start, goal, false) {
+    Some(true)
+  } else if water_route(cells, width, start, goal, true) {
+    None
+  } else {
+    Some(false)
+  }
+  Some({ sampled, water, connected })
+}

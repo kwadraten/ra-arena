@@ -111,7 +111,13 @@ with tempfile.TemporaryDirectory() as tmp:
             run = subprocess.run([args.worker.resolve(), explorer], input=data, stdout=subprocess.PIPE,
                                  check=True, timeout=15, cwd=kit)
             assert len(run.stdout.splitlines()) == 2 and json.loads(run.stdout.splitlines()[1]).get("actionIds") == expected, run.stdout
-        print("Known terrain pagination and batch reads passed")
+        sample.update(tick=40, frame=640, exploredTerrain=[dict(x=2, y=5, cells="i22f202f2fi"),
+                                                         dict(x=6, y=6, cells="222")],
+                      actions=[dict(id="a40_0", kind="deploy", unit="u1")])
+        run = subprocess.run([args.worker.resolve(), explorer], input=b"BOOT\n" + json.dumps(sample).encode() + b"\n",
+                             stdout=subprocess.PIPE, check=True, timeout=15, cwd=kit)
+        assert json.loads(run.stdout.splitlines()[1])["actionIds"] == ["a40_0"], run.stdout
+        print("Known terrain pagination, water connectivity and batch reads passed")
 
         for sample in examples:
             seq = [sample]

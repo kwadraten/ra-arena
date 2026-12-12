@@ -4,6 +4,14 @@ int main() {
     using namespace ra_arena;
     MatchCache cache;
     return run([&](const Value& v) -> std::vector<std::string> {
+        if (v["tick"].integer() == 40) {
+            auto route = [&](int x, int height) { return survey_water(v,x,5,3,height,x,5,x+2,5).value(); };
+            if (route(2,1).connected != true || route(6,1).connected != false ||
+                route(10,1).connected.has_value() || route(10,1).sampled != 2 ||
+                route(6,2).connected != true || route(6,2).water != 5 ||
+                survey_water(v,0,0,512,512,0,0,1,1)) throw 7;
+            return {};
+        }
         if (cache.info()["role"].string() == "defender") {
             const auto& obj = cache.objectives().array().at(0);
             const bool start = v["tick"].integer() == 0;

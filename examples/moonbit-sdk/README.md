@@ -35,3 +35,9 @@
 多目标阶段用 `objective_kind_is(b"all")` 或 `objective_kind_is(b"any")` 判断组合方式。条件序号从 0 起，最多 8 项。例如 `goal_kind_is(0, b"score")` 和 `goal_points(0)` 读取第一项的分数要求。`goal_target_is(1, b"site1")` 可核对第二项是否指向已公开的同一站点。条件均描述防守队的任务。
 
 `deploy_offered(actor)` 检查本步该对象的展开候选。RA Arena 支持此查询时，`deploy_mcv` 找不到候选会返回 false 并跳过提交。未提供候选查询的宿主返回 `None`，继续使用原有的展开请求。
+
+### 已探索水域
+
+`survey_water(x, y, width, height, ax, ay, bx, by)` 只查询本席已探索的静态地形。在以 (x, y) 为左上角的矩形内，检查两个绝对坐标间能否通过上下左右相邻的水格连通。面积上限为 4096 格。超限、端点在矩形外或缺少地形接口时不返回调查结果。
+
+`sampled` 是已知格数，`water` 是已知水格数。`connected` 为真表示存在已确认的水路，为假表示即使把未知格当作水也无法在矩形内连通。其余情况返回未知。该结果不涉及动态障碍、矩形外路线或具体单位的通行能力。

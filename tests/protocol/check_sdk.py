@@ -31,6 +31,11 @@ with tempfile.TemporaryDirectory() as tmp:
                              check=True, capture_output=True, timeout=10)
         assert json.loads(run.stdout.splitlines()[1])["actionId"] == "wait"
 
+    patch = dict(tick=40, frame=640, maxOrdersPerStep=1, exploredTerrain=[
+        dict(x=2, y=5, cells="i22f202f2fi"), dict(x=6, y=6, cells="222")])
+    water = subprocess.run([exe], input=b"BOOT\n" + json.dumps(patch).encode() + b"\n",
+                           check=True, capture_output=True, timeout=10)
+    assert json.loads(water.stdout.splitlines()[1])["actionId"] == "wait"
     stages = json.loads((HERE / "defense.json").read_bytes())
     stream = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in stages)
     run = subprocess.run([exe], input=stream, check=True, capture_output=True, timeout=10)

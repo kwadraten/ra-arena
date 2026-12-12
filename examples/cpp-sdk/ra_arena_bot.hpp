@@ -1124,6 +1124,65 @@ inline ExploredCell explored_cell_at(const Value& view, int x, int y) {
     return {};
 }
 
+// Four-neighbour connectivity within a bounded rectangle, independent of
+// dynamic blockers or unit movement. Coordinates of endpoints are absolute.
+struct WaterSurvey {
+    int sampled = 0;
+    int water = 0;
+    std::optional<bool> connected;
+};
+
+inline std::optional<WaterSurvey> survey_water(const Value& view, int x, int y, int width, int height,
+                                               int ax, int ay, int bx, int by) {
+    if (!view["exploredTerrain"].is_array() || x < 0 || y < 0 || x >= 512 || y >= 512 ||
+        width <= 0 || height <= 0 || width > 512 - x || height > 512 - y || width * height > 4096)
+        return std::nullopt;
+    const auto inside = [&](int px, int py) {
+        return px >= x && px < x + width && py >= y && py < y + height;
+    };
+    if (!inside(ax, ay) || !inside(bx, by)) return std::nullopt;
+    const int size = width * height;
+    std::vector<int> cells(size, -1);
+    WaterSurvey result;
+    for (const auto& row : view["exploredTerrain"].array()) {
+        const auto ry = row["y"].integer(-1), rx = row["x"].integer(-1);
+        if (ry < y || ry >= y + height || rx < 0 || rx >= x + width) continue;
+        const auto symbols = row["cells"].string();
+        for (std::size_t i = 0; i < symbols.size() && i < 512; ++i) {
+            const auto px = static_cast<int>(rx + i);
+            if (inside(px, static_cast<int>(ry)))
+                cells[(ry - y) * width + px - x] = decode_explored_cell(symbols[i]).kind;
+        }
+    }
+    for (int kind : cells) {
+        result.sampled += kind >= 0;
+        result.water += kind == 2;
+    }
+    const int start = (ay - y) * width + ax - x, goal = (by - y) * width + bx - x;
+    const auto route = [&](bool unknown) {
+        std::vector<unsigned char> seen(size);
+        std::vector<int> queue;
+        const auto add = [&](int i) {
+            if (seen[i] || !(cells[i] == 2 || (unknown && cells[i] < 0))) return;
+            seen[i] = 1;
+            queue.push_back(i);
+        };
+        add(start);
+        for (std::size_t n = 0; n < queue.size(); ++n) {
+            const int i = queue[n];
+            if (i == goal) return true;
+            if (i % width) add(i - 1);
+            if (i % width + 1 < width) add(i + 1);
+            if (i >= width) add(i - width);
+            if (i + width < size) add(i + width);
+        }
+        return false;
+    };
+    if (route(false)) result.connected = true;
+    else if (!route(true)) result.connected = false;
+    return result;
+}
+
 // Each run starts empty. A new complete snapshot replaces the whole cache.
 // Missing rules have unknown access. Current legality still comes from actions.
 class MatchCache {
