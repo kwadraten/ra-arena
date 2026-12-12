@@ -101,6 +101,48 @@ def run(arena, host, game, cpp, module):
                 assert updates[0]["kind"] == ("hold" if label == "hold" else "eliminate")
             cases.append((output / "replays/round-1.json", expected, result["stateHash"]))
 
+        # Stage one may pass by survival, but phase two has its own objective.
+        scenario = declaration | dict(version=2, stage1="any", stage1end=48,
+                                      stage1goal1="score:99999", stage1goal2="hold",
+                                      stage2="all", stage2end=96, stage2goal1="hold")
+        del scenario["phaseFrame"]
+        for key, changes, error in [
+                ("misaligned", dict(stage1end=47), "Invalid scenario stage"),
+                ("wrong-end", dict(stage2end=80), "Last stage"),
+                ("duplicate-goal", dict(stage2goal2="hold"), "Invalid scenario stage"),
+                ("out-of-bounds-site", dict(stage2goal2="capture:512:0"), "Invalid scenario stage"),
+                ("invalid-combiner", dict(stage1="other"), "Invalid scenario stage"),
+                ("invalid-score", dict(stage1goal1="score:0"), "Invalid scenario stage")]:
+            select(scenario | changes)
+            config.write_text(json.dumps(room), encoding="utf-8")
+            bad = subprocess.run([arena, "run", "--config", config, "--out", work / key,
+                                  "--game", game, "--vera-host", host], capture_output=True, timeout=60)
+            assert bad.returncode and error.encode() in bad.stderr, (key, bad.stderr)
+            assert not (work / key / "results.jsonl").exists()
+        print("Rejected six invalid timed groups before simulation", flush=True)
+        for label, last, expected_frame in [("complete", {}, 96),
+                                             ("fail", dict(stage2goal2="eliminate"), 96),
+                                             ("early", dict(stage1="all"), 48)]:
+            select(scenario | last)
+            output, result = play(label, "finished")
+            passed = label == "complete"
+            expected = dict(frame=expected_frame, stage=1 if label == "early" else 2,
+                            winningTeam=0 if passed else 1, reason="stages_completed" if passed else "stage_failed")
+            assert result["decision"] == expected and result["winner"] == ("p1" if passed else "p2")
+            observations = [json.loads(line).get("observation", {}).get("matchInfo")
+                            for line in (output / result["traceFiles"][0]).read_bytes().splitlines()]
+            updates = {info["effectiveFrame"]: info["objectives"] for info in observations if info}
+            assert [g["kind"] for g in updates[0]] == [last.get("stage1", "any"), "score", "hold"]
+            assert updates[0][1]["publicTarget"] == "99999" and updates[0][1]["id"] == "s1g1"
+            if not passed and expected_frame == 48:
+                assert 48 not in updates
+            else:
+                assert updates[48][0]["kind"] == "all" and updates[48][1]["id"] == "s2g1"
+            cases.append((output / "replays/round-1.json", expected, result["stateHash"]))
+        select(scenario | dict(stage1goal1="capture:0:0"))
+        unbound, _ = play("missing-site", "invalid")
+        assert not (unbound / "replays/round-1.json").exists()
+        del room["scenario"]
         room.update(map="XMP10S4.MAP", fixedAi=[dict(slot=3, side=4, team=1, difficulty="easy")])
         base, _ = play("fixed-base", "timeout")
         base_manifest = json.loads((base / "manifest.json").read_bytes())

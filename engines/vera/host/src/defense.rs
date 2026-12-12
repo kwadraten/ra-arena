@@ -1,5 +1,4 @@
-//! Experimental two-team, frame-based defense. The policy consumes only
-//! the simulation clock and actual defeat flags, never map script text.
+//! Two-team, frame-based objectives driven by the simulation, never map script text.
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 use vera20k_core::{
@@ -16,6 +15,8 @@ pub struct Defense {
     pub team: u8,
     pub phase_frame: Option<u64>,
     pub deadline_frame: u64,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub stages: Vec<crate::stages::Stage>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
@@ -37,7 +38,8 @@ pub struct Proof {
 impl Defense {
     pub fn check(&self, map: &str, rules: u64, teams: &[u8]) -> Result<()> {
         ensure!(
-            self.version == 1
+            ((self.version == 1 && self.stages.is_empty())
+                || (self.version == 2 && self.phase_frame.is_none()))
                 && self.map_sha256 == map
                 && self.rules_hash == format!("{rules:016x}"),
             "defense policy does not match map, rules or version"
@@ -56,6 +58,9 @@ impl Defense {
                     .is_none_or(|f| f > 0 && f < self.deadline_frame),
             "invalid defense clock"
         );
+        if self.version == 2 {
+            crate::stages::check(&self.stages, self.deadline_frame)?;
+        }
         Ok(())
     }
 
@@ -64,6 +69,7 @@ impl Defense {
         sim: &Simulation,
         owners: &[InternedId],
         teams: &[u8],
+        progress: &mut crate::stages::Progress,
     ) -> Result<Option<Decision>> {
         ensure!(owners.len() == teams.len(), "missing defense seats");
         let mut alive = [false; 2];
@@ -71,7 +77,36 @@ impl Defense {
             let house = sim.houses().get(owner).context("missing defense house")?;
             alive[team as usize] |= !house.is_defeated() && !house.has_lost();
         }
-        Ok(self.decide(sim.session().tick(), alive))
+        let frame = sim.session().tick();
+        if self.version == 1 {
+            return Ok(self.decide(frame, alive));
+        }
+        let stage = progress.stage();
+        if !alive[self.team as usize] {
+            let mut loss = self.decide(frame, alive).expect("defending team defeated");
+            loss.stage = stage;
+            return Ok(Some(loss));
+        }
+        Ok(progress
+            .advance(
+                &self.stages,
+                sim,
+                owners,
+                teams,
+                self.team,
+                alive[(1 - self.team) as usize],
+            )
+            .map(|passed| Decision {
+                frame,
+                stage,
+                winning_team: Some(if passed { self.team } else { 1 - self.team }),
+                reason: if passed {
+                    "stages_completed"
+                } else {
+                    "stage_failed"
+                }
+                .into(),
+            }))
     }
 
     fn decide(&self, frame: u64, alive: [bool; 2]) -> Option<Decision> {
@@ -123,6 +158,7 @@ fn same_frame_loss_precedes_deadline_and_phase_is_not_a_win() {
         team: 0,
         phase_frame: Some(32),
         deadline_frame: 64,
+        stages: vec![],
     };
     d.check("m", 1, &[0, 1]).unwrap();
     assert!(d.check("m", 2, &[0, 1]).is_err());

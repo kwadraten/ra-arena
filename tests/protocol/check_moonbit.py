@@ -141,4 +141,13 @@ with tempfile.TemporaryDirectory() as tmp:
                              check=True, timeout=15, cwd=kit)
         _, phase, hold = map(json.loads, run.stdout.splitlines())
         assert phase["actionIds"] == ["a0_0"] and hold["actionIds"] == ["a1_0"], run.stdout
-        print("Defense objective transition passed")
+        root = stages[0]["matchInfo"]["objectives"][0]
+        stages[0]["matchInfo"]["objectives"] = [
+            dict(root, id="s1", kind="any"), dict(root, id="s1g1", kind="score", publicTarget="150"),
+            dict(root, id="s1g2", kind="capture", publicTarget="site1")]
+        data = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in stages)
+        run = subprocess.run([args.worker.resolve(), explorer], input=data, stdout=subprocess.PIPE,
+                             check=True, timeout=15, cwd=kit)
+        _, phase, hold = map(json.loads, run.stdout.splitlines())
+        assert phase["actionIds"] == ["a0_0"] and hold["actionIds"] == ["a1_0"], run.stdout
+        print("Defense objective transition and compound goal reset passed")

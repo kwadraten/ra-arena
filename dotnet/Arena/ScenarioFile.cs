@@ -44,8 +44,33 @@ internal sealed record ScenarioFile(string Path, string Sha256)
             ReadString("visibility") != "public")
             throw new ArgumentException("Scenario requires public defense and matching gameMode");
         string hash = ReadString("forcedOptionsSha256");
-        var policy = new DefensePolicy(Number("version"), ReadString("mapSha256"), ReadString("rulesHash"),
-            Number("defendingTeam"), Number("deadlineFrame"), fields.ContainsKey("phaseFrame") ? Number("phaseFrame") : null);
+        int version = Number("version");
+        ScenarioStage[]? stages = null;
+        if (version == 2)
+        {
+            var groups = new List<ScenarioStage>();
+            while (groups.Count < 8 && fields.ContainsKey($"stage{groups.Count + 1}"))
+            {
+                string name = $"stage{groups.Count + 1}";
+                var goals = new List<ScenarioGoal>();
+                while (goals.Count < 8 && fields.ContainsKey($"{name}goal{goals.Count + 1}"))
+                {
+                    var parts = ReadString($"{name}goal{goals.Count + 1}").Split(':');
+                    goals.Add(parts switch
+                    {
+                        ["hold" or "eliminate"] => new(parts[0]),
+                        ["score", var points] when int.TryParse(points, out int p) => new("score", p),
+                        ["capture" or "protect", var x, var y] when int.TryParse(x, out int a)
+                            && int.TryParse(y, out int b) => new(parts[0], X: a, Y: b),
+                        _ => throw new ArgumentException("Invalid stage goal"),
+                    });
+                }
+                groups.Add(new(Number(name + "end"), ReadString(name), [.. goals]));
+            }
+            stages = [.. groups];
+        }
+        var policy = new DefensePolicy(version, ReadString("mapSha256"), ReadString("rulesHash"),
+            Number("defendingTeam"), Number("deadlineFrame"), fields.ContainsKey("phaseFrame") ? Number("phaseFrame") : null, stages);
         if (fields.Count != 0 || hash.Length != 64 || !hash.All(char.IsAsciiHexDigit))
             throw new ArgumentException("Unknown scenario field or invalid forced options digest");
         // Map, rules, clock and both actual teams use the same checks as inline policies.

@@ -142,9 +142,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 manifest["lobbyRulesApplied"] = false;
                 manifest["unverifiedObjective"] = cfg.UnverifiedObjective;
             }
-            if (cfg.Defense is { } policy && (!hostVersion.Contains("defense-v1", StringComparison.Ordinal) ||
+            if (cfg.Defense is { } policy && (!hostVersion.Contains($"defense-v{policy.Version}", StringComparison.Ordinal) ||
                 _mapInfo!.Value.GetProperty("sourceSha256").GetString() != policy.MapSha256))
-                throw new ArgumentException("Defense requires defense-v1 and the declared map digest");
+                throw new ArgumentException($"Defense requires defense-v{policy.Version} and the declared map digest");
             if (cfg.FixedAi is { } fixedAi)
             {
                 manifest["fixedAi"] = fixedAi.Select(ai => new

@@ -67,7 +67,17 @@ impl Seat {
                 key + 2,
                 format!("{prefix}/objectives/{}", info.objective_state),
             );
-            if let [objective] = info.objectives.as_slice() {
+            if let [objective, goals @ ..] = info.objectives.as_slice() {
+                anyhow::ensure!(goals.len() <= 8, "too many stage goals");
+                for (i, goal) in goals.iter().enumerate() {
+                    let base = key + 40 + i as i32 * 3;
+                    let path = format!("{prefix}/goal/{i}");
+                    names.insert(base, format!("{path}/kind/{}", goal.kind));
+                    names.insert(base + 1, format!("{path}/id/{}", goal.id));
+                    if let Some(target) = &goal.public_target {
+                        names.insert(base + 2, format!("{path}/target/{target}"));
+                    }
+                }
                 names.insert(key + 3, format!("{prefix}/objective/{}", objective.kind));
                 names.insert(key + 4, format!("{prefix}/stage/{}", objective.stage));
                 names.insert(key + 5, format!("{prefix}/status/{}", objective.status));

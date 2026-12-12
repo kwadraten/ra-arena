@@ -139,12 +139,16 @@ fn verify_seats(
                 .ok_or_else(|| anyhow!("missing replay seat"))
         })
         .collect::<Result<Vec<_>>>()?;
+    let mut progress = match &policy {
+        Adjudication::Defense(proof) => crate::stages::Progress::bind(&proof.policy.stages, game.sim())?,
+        _ => crate::stages::Progress::default(),
+    };
     let mut decision = None;
     while cursor.can_advance() {
         ensure!(decision.is_none(), "replay continues past defense decision");
         cursor.advance(&mut game.runtime, &mut FrameEffects::empty())?;
         if let Adjudication::Defense(proof) = &policy {
-            decision = proof.policy.evaluate(game.sim(), &owners, &teams)?;
+            decision = proof.policy.evaluate(game.sim(), &owners, &teams, &mut progress)?;
         }
     }
     let verified = cursor.verification(&game.runtime)?;

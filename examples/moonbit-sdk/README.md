@@ -31,3 +31,5 @@
 `initial_mcv_redeploy()` 读取开局重部署设置，`current_mcv_redeploy()` 读取最近一次公开更新的值。两组函数覆盖 `arena.toml` 中 `room_strings` 的全部房间选项。用 `revision()` 和 `effective_frame()` 查看最近更新的版本及生效帧。缺少快照、字段或宿主支持时，数值和开关返回 `None`，明确关闭才返回 `Some(false)`。
 
 `map_width()`、`map_height()` 以格为单位。用 `map_theater_is(b"SNOW")`、`map_coordinates_is(b"rx-ry")` 判断环境和坐标系。未匹配也可能是信息缺失。`competitor_seats()` 排除预留 AI，`mode_original_row()` 返回已知的原版启动行。
+
+多目标阶段用 `objective_kind_is(b"all")` 或 `objective_kind_is(b"any")` 判断组合方式。条件序号从 0 起，最多 8 项。例如 `goal_kind_is(0, b"score")` 和 `goal_points(0)` 读取第一项的分数要求。`goal_target_is(1, b"site1")` 可核对第二项是否指向已公开的同一站点。条件均描述防守队的任务。

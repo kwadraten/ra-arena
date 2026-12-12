@@ -5,6 +5,7 @@ pub mod config;
 pub mod contacts;
 pub mod controllers;
 pub mod defense;
+pub mod stages;
 pub mod launch;
 pub mod policy;
 pub mod protocol;
@@ -155,11 +156,13 @@ fn run_match(
     let mut log = replay::start(&mut game, cfg)?;
     let mut decision = None;
     let mut teams = vec![];
+    let mut progress = stages::Progress::default();
     if let Some(d) = &cfg.defense {
         ensure!(live.is_none(), "defense requires a headless match");
         teams = defense::teams_and_starts(&game.launch)?.0;
         let start = log.startup.as_ref().expect("captured Arena startup");
         d.check(start.map_sha256(), log.header.rules_hash, &teams)?;
+        progress = stages::Progress::bind(&d.stages, game.scene.sim())?;
     }
     let effective_mode = cfg.stock_mode.map(|_| {
         let mode = &game.launch.mode;
@@ -488,7 +491,7 @@ fn run_match(
             }
         }
         if let Some(d) = &cfg.defense {
-            decision = d.evaluate(game.scene.sim(), &game.owners, &teams)?;
+            decision = d.evaluate(game.scene.sim(), &game.owners, &teams, &mut progress)?;
             if decision.is_some() {
                 break true;
             }

@@ -29,11 +29,15 @@ pub fn play() -> Unit {
     return
   }
   if @sdk.has_public_string(b"ra-arena/match-info-v1/role/defender") {
-    if @sdk.frame() == 0 {
+    if @sdk.objective_kind_is(b"any") {
+      guard @sdk.goal_kind_is(0, b"score") && @sdk.goal_points(0) == Some(150) else { return }
+      guard @sdk.goal_target_is(1, b"site1") && @sdk.goal_kind_is(1, b"capture") else { return }
+      guard @sdk.goal_points(1) is None && @sdk.deadline_frame() == Some(16) else { return }
+    } else if @sdk.frame() == 0 {
       guard @sdk.objective_kind_is(b"phase_transition") && @sdk.deadline_frame() == Some(16) else { return }
     } else {
       guard @sdk.objective_kind_is(b"hold") && @sdk.deadline_frame() == Some(64) else { return }
-      guard !@sdk.objective_kind_is(b"phase_transition") else { return }
+      guard !@sdk.objective_kind_is(b"phase_transition") && @sdk.goal_points(0) is None else { return }
     }
     ignore(@sdk.deploy_mcv(house, own.objects[0]))
     return

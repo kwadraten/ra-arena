@@ -204,3 +204,23 @@ fn room_number(slot : Int, prefix : Bytes) -> Int? {
   }
   Some(value)
 }
+
+/// A stage has at most eight leaves. Indices are zero-based within the active group.
+fn stage_path(index : Int) -> Bytes {
+  b"ra-arena/match-info-v1/goal/" + Bytes::make(1, (48 + index).to_byte())
+}
+
+pub fn goal_kind_is(index : Int, kind : Bytes) -> Bool {
+  guard index >= 0 && index < 8 else { return false }
+  has_public_string(stage_path(index) + b"/kind/" + kind)
+}
+
+pub fn goal_target_is(index : Int, target : Bytes) -> Bool {
+  guard index >= 0 && index < 8 else { return false }
+  has_public_string(stage_path(index) + b"/target/" + target)
+}
+
+pub fn goal_points(index : Int) -> Int? {
+  guard goal_kind_is(index, b"score") else { return None }
+  room_number(OBJECTIVE_DEADLINE_STRING + 42 + index * 3, stage_path(index) + b"/target/")
+}
