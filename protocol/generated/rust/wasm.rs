@@ -66,3 +66,38 @@ pub const STATUS_UNSUPPORTED: i32 = 4;
 pub const SCOPE_OBJECTS: i32 = 0;
 pub const SCOPE_HOUSES: i32 = 1;
 pub const SCOPE_CELLS: i32 = 2;
+pub fn room_strings(info: &crate::model::MatchInfo, out: &mut std::collections::BTreeMap<i32, String>) {
+    out.insert(4200, format!("ra-arena/match-info-v1/competitorSeats/{}", info.competitor_seats));
+    out.insert(4201, format!("ra-arena/match-info-v1/revision/{}", info.revision));
+    out.insert(4202, format!("ra-arena/match-info-v1/effectiveFrame/{}", info.effective_frame));
+    out.insert(4203, format!("ra-arena/match-info-v1/map.width/{}", info.map.width));
+    out.insert(4204, format!("ra-arena/match-info-v1/map.height/{}", info.map.height));
+    out.insert(4205, format!("ra-arena/match-info-v1/map.theater/{}", info.map.theater));
+    out.insert(4206, format!("ra-arena/match-info-v1/map.coordinates/{}", info.map.coordinates));
+    if let Some(v) = info.mode.original_row {
+        out.insert(4207, format!("ra-arena/match-info-v1/mode.originalRow/{}", v));
+    }
+    out.insert(4208, format!("ra-arena/match-info-v1/rulesState/{}", info.rules_state));
+    out.insert(4210, format!("ra-arena/match-info-v1/initialOptions.startingCredits/{}", info.initial_options.starting_credits));
+    out.insert(4211, format!("ra-arena/match-info-v1/initialOptions.unitCount/{}", info.initial_options.unit_count));
+    out.insert(4212, format!("ra-arena/match-info-v1/initialOptions.bases/{}", info.initial_options.bases));
+    out.insert(4213, format!("ra-arena/match-info-v1/initialOptions.techLevel/{}", info.initial_options.tech_level));
+    out.insert(4214, format!("ra-arena/match-info-v1/initialOptions.shortGame/{}", info.initial_options.short_game));
+    out.insert(4215, format!("ra-arena/match-info-v1/initialOptions.superWeapons/{}", info.initial_options.super_weapons));
+    out.insert(4216, format!("ra-arena/match-info-v1/initialOptions.mcvRedeploy/{}", info.initial_options.mcv_redeploy));
+    out.insert(4217, format!("ra-arena/match-info-v1/initialOptions.allyChangeAllowed/{}", info.initial_options.ally_change_allowed));
+    out.insert(4218, format!("ra-arena/match-info-v1/initialOptions.buildOffAlly/{}", info.initial_options.build_off_ally));
+    out.insert(4219, format!("ra-arena/match-info-v1/initialOptions.shroud/{}", info.initial_options.shroud));
+    out.insert(4220, format!("ra-arena/match-info-v1/initialOptions.fogOfWar/{}", info.initial_options.fog_of_war));
+    out.insert(4230, format!("ra-arena/match-info-v1/currentOptions.startingCredits/{}", info.current_options.starting_credits));
+    out.insert(4231, format!("ra-arena/match-info-v1/currentOptions.unitCount/{}", info.current_options.unit_count));
+    out.insert(4232, format!("ra-arena/match-info-v1/currentOptions.bases/{}", info.current_options.bases));
+    out.insert(4233, format!("ra-arena/match-info-v1/currentOptions.techLevel/{}", info.current_options.tech_level));
+    out.insert(4234, format!("ra-arena/match-info-v1/currentOptions.shortGame/{}", info.current_options.short_game));
+    out.insert(4235, format!("ra-arena/match-info-v1/currentOptions.superWeapons/{}", info.current_options.super_weapons));
+    out.insert(4236, format!("ra-arena/match-info-v1/currentOptions.mcvRedeploy/{}", info.current_options.mcv_redeploy));
+    out.insert(4237, format!("ra-arena/match-info-v1/currentOptions.allyChangeAllowed/{}", info.current_options.ally_change_allowed));
+    out.insert(4238, format!("ra-arena/match-info-v1/currentOptions.buildOffAlly/{}", info.current_options.build_off_ally));
+    out.insert(4239, format!("ra-arena/match-info-v1/currentOptions.shroud/{}", info.current_options.shroud));
+    out.insert(4240, format!("ra-arena/match-info-v1/currentOptions.fogOfWar/{}", info.current_options.fog_of_war));
+}

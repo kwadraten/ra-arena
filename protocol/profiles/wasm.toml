@@ -4,3 +4,37 @@ properties = ["SeatHouse", "Frame", "Owner", "Category", "OnMap", "Cell", "LandT
 orders = ["Move", "Stop", "Attack", "AttackMove", "DeployMcv", "QueueProduction", "PlaceReadyBuilding", "TakeProduct"]
 scopes = ["OBJECTS", "HOUSES", "CELLS"]
 callbacks = ["vera_init", "on_scenario_start", "on_frame"]
+
+# Stable NAME_STRING slots for the seat's public room snapshot.
+[room_strings]
+competitorSeats = 4200
+revision = 4201
+effectiveFrame = 4202
+"map.width" = 4203
+"map.height" = 4204
+"map.theater" = 4205
+"map.coordinates" = 4206
+"mode.originalRow" = 4207
+rulesState = 4208
+"initialOptions.startingCredits" = 4210
+"initialOptions.unitCount" = 4211
+"initialOptions.bases" = 4212
+"initialOptions.techLevel" = 4213
+"initialOptions.shortGame" = 4214
+"initialOptions.superWeapons" = 4215
+"initialOptions.mcvRedeploy" = 4216
+"initialOptions.allyChangeAllowed" = 4217
+"initialOptions.buildOffAlly" = 4218
+"initialOptions.shroud" = 4219
+"initialOptions.fogOfWar" = 4220
+"currentOptions.startingCredits" = 4230
+"currentOptions.unitCount" = 4231
+"currentOptions.bases" = 4232
+"currentOptions.techLevel" = 4233
+"currentOptions.shortGame" = 4234
+"currentOptions.superWeapons" = 4235
+"currentOptions.mcvRedeploy" = 4236
+"currentOptions.allyChangeAllowed" = 4237
+"currentOptions.buildOffAlly" = 4238
+"currentOptions.shroud" = 4239
+"currentOptions.fogOfWar" = 4240

@@ -42,6 +42,10 @@ class CodegenTests(unittest.TestCase):
 
     def test_types_and_messages(self):
         for file, old, new in [
+            ("profiles/wasm", 'revision = 4201', 'revision = 4200'),
+            ("profiles/wasm", 'revision = 4201', 'revision = 4096'),
+            ("profiles/wasm", 'revision = 4201', 'otherField = 4201'),
+            ("profiles/wasm", '"currentOptions.bases" = 4232', ''),
             ("profiles/wasm", '"SeatHouse"', '"InvalidProperty"'),
             ("profiles/wasm", '"frame"', '"unknown_import"'),
             ("transport/view", 'human = 1', 'human = 2'),

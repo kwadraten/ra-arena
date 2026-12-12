@@ -73,6 +73,50 @@ def collect(base):
                 limits=limits, offsets=offsets, sizes=sizes, refs=refs, factories=dict(zip(factories, range(len(factories)))), names=names, allowed=policy)
 
 
+def room_accessors(base, slots, rust, moon, extension):
+    model = tomllib.loads((base / "protocol/types.toml").read_text(encoding="utf-8"))["types"]
+    fields = {name: {row["name"]: row for row in item["fields"]} for name, item in model.items()}
+    if not slots or any(type(n) is not int or not 0 < n <= 2147483647 for n in slots.values()):
+        raise ValueError("invalid room string slot")
+    if len(set(slots.values())) != len(slots) or min(slots.values()) <= max(
+            extension["objective_deadline_string"] + 10 + len(extension["stock_types"]),
+            2 + 2 * extension["max_types"]):
+        raise ValueError("overlapping public string slots")
+    for group in ("initialOptions", "currentOptions"):
+        if not all(f"{group}.{key}" in slots for key in fields["GameOptions"]):
+            raise ValueError("unmapped room option")
+    rust.append("pub fn room_strings(info: &crate::model::MatchInfo, out: &mut std::collections::BTreeMap<i32, String>) {")
+    for path, slot in slots.items():
+        kind = "MatchInfo"
+        for part in path.split("."):
+            if part not in fields.get(kind, {}):
+                raise ValueError(f"unknown room field {path}")
+            field = fields[kind][part]
+            kind = field["type"]
+        value = "info." + ".".join(caps(p).lower() for p in path.split("."))
+        fn = caps(path.replace("Options.", "_")).lower()
+        prefix = f"ra-arena/match-info-v1/{path}/"
+        expr = "v" if field.get("optional") else value
+        if field.get("optional"):
+            rust.append(f"    if let Some(v) = {value} {{")
+        indent = "        " if field.get("optional") else "    "
+        rust.append(f'{indent}out.insert({slot}, format!("{prefix}{{}}", {expr}));')
+        if field.get("optional"):
+            rust.append("    }")
+        if kind == "string":
+            moon.append(f'pub fn {fn}_is(value : Bytes) -> Bool {{ has_public_string(b"{prefix}" + value) }}')
+        elif kind == "bool":
+            moon.extend([f"pub fn {fn}() -> Bool? {{",
+                         f'  if has_public_string(b"{prefix}true") {{ return Some(true) }}',
+                         f'  if has_public_string(b"{prefix}false") {{ return Some(false) }}',
+                         "  None", "}"])
+        elif kind == "i32":
+            moon.append(f'pub fn {fn}() -> Int? {{ room_number({slot}, b"{prefix}") }}')
+        else:
+            raise ValueError(f"unsupported room field {path}")
+    rust.append("}")
+
+
 def outputs(base):
     table = collect(base)
     allowed = table["allowed"]
@@ -119,6 +163,8 @@ def outputs(base):
         moon.append(f'extern "wasm" fn raw_{name}({", ".join(params)}) -> Int = "{table["module"]}" "{name}"')
     public = {k: table[k] for k in ("limits", "offsets", "sizes", "refs", "names", "factories", "status", "categories")}
     public["match_info"] = extension
+    public["room_strings"] = allowed.get("room_strings", {})
+    room_accessors(base, public["room_strings"], rust, moon, extension)
     public["profile"] = dict(language="moonbit", module=table["module"], callbacks=allowed["callbacks"],
                              target="wasm", experimental=True)
     for group in ("imports", "properties", "orders", "scopes"):

@@ -111,6 +111,7 @@ with tempfile.TemporaryDirectory() as tmp:
             seq = [sample]
             if sample["matchInfo"]["rulesState"] == "partial":
                 unlocked = dict(sample["matchInfo"], revision=2, baseRevision=1, effectiveFrame=16,
+                                currentOptions=dict(sample["matchInfo"]["currentOptions"], mcvRedeploy=True),
                                 typeRules=[], stockPrerequisitesMet=["E1"])
                 seq.append(dict(sample, tick=1, frame=16, matchInfo=unlocked, buildings=[barracks],
                                 actions=[dict(id="a1_0", kind="deploy", unit="u1")]))
@@ -119,7 +120,7 @@ with tempfile.TemporaryDirectory() as tmp:
                                  check=True, timeout=15, cwd=kit)
             assert [json.loads(line)["actionIds"] for line in run.stdout.splitlines()[1:]] == [
                 [f"a{i}_0"] for i in range(len(seq))], run.stdout
-        print("Base price and live prerequisites passed")
+        print("Room options, base price and live prerequisites passed")
         stages = json.loads((kit / "defense.json").read_bytes())
         data = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in stages)
         run = subprocess.run([args.worker.resolve(), explorer], input=data, stdout=subprocess.PIPE,

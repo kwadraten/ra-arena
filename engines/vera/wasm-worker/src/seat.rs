@@ -59,6 +59,7 @@ impl Seat {
             self.mode = Some(info.mode.clone());
             self.metadata_strings.clear();
             let names = &mut self.metadata_strings;
+            room_strings(info, names);
             let key = OBJECTIVE_DEADLINE_STRING;
             let prefix = "ra-arena/match-info-v1";
             names.insert(key + 1, format!("{prefix}/role/{}", info.role));

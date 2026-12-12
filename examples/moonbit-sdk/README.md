@@ -25,3 +25,9 @@
 `read_page(page, property)` 一次读取页内全部引用的同一属性。仅使用结果前 `page.count` 项。空页或任一读取失败时返回 `None`。原版宿主的地形权限可能不同。
 
 `defense.json` 的两个连续决策帧演示单个公开目标如何切换。用 `objective_kind_is(b"phase_transition")` 判断当前倒计时是否仅切换阶段，`deadline_frame()` 返回当前目标的截止帧，未知时为 `None`。进入第二阶段后防守席看到 `hold`，进攻席看到 `eliminate`。
+
+### 房间公开快照
+
+`initial_mcv_redeploy()` 读取开局重部署设置，`current_mcv_redeploy()` 读取最近一次公开更新的值。两组函数覆盖 `arena.toml` 中 `room_strings` 的全部房间选项。用 `revision()` 和 `effective_frame()` 查看最近更新的版本及生效帧。缺少快照、字段或宿主支持时，数值和开关返回 `None`，明确关闭才返回 `Some(false)`。
+
+`map_width()`、`map_height()` 以格为单位。用 `map_theater_is(b"SNOW")`、`map_coordinates_is(b"rx-ry")` 判断环境和坐标系。未匹配也可能是信息缺失。`competitor_seats()` 排除预留 AI，`mode_original_row()` 返回已知的原版启动行。

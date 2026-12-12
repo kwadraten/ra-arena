@@ -9,10 +9,17 @@ pub fn play() -> Unit {
   guard @sdk.seat_house() is Some(house) else { return }
   guard @sdk.find(house, 0L) is Some(own) && own.count >= 1 else { return }
   if @sdk.has_public_string(b"ra-arena/match-info-v1/role/competitor") {
+    guard @sdk.competitor_seats() == Some(2) && @sdk.map_width() == Some(42) else { return }
+    guard @sdk.map_coordinates_is(b"rx-ry") && @sdk.map_theater_is(b"SNOW") else { return }
+    guard @sdk.initial_starting_credits() == Some(10000) && @sdk.current_unit_count() == Some(0) else { return }
+    guard @sdk.initial_mcv_redeploy() == Some(false) && @sdk.current_mcv_redeploy() == Some(@sdk.frame() > 0) else { return }
+    guard @sdk.effective_frame() == Some(@sdk.frame()) else { return }
     if @sdk.has_public_string(b"ra-arena/match-info-v1/objectives/unknown") {
+      guard @sdk.mode_original_row() is None else { return }
       guard @sdk.prerequisites_met(b"MTNK") is None else { return }
       guard @sdk.covers_base_price(house, b"MTNK") is None else { return }
     } else {
+      guard @sdk.mode_original_row() is Some(_) && @sdk.rules_state_is(b"partial") else { return }
       let battle = @sdk.has_public_string(b"ra-arena/match-info-v1/yr/battle")
       guard @sdk.covers_base_price(house, b"MTNK") == Some(!battle) else { return }
       guard @sdk.prerequisites_met(b"MTNK") == Some(false) else { return }
@@ -31,6 +38,7 @@ pub fn play() -> Unit {
     ignore(@sdk.deploy_mcv(house, own.objects[0]))
     return
   }
+  guard @sdk.current_mcv_redeploy() is None && @sdk.map_width() is None else { return }
   guard @sdk.known_land(house, 2, 0L) is Some(water) else { return }
   guard water.count == 32 && water.next != 0L else { return }
   guard @sdk.read_page(water, @sdk.PROP_LAND_TYPE) is Some(kinds) else { return }

@@ -73,3 +73,98 @@ extern "wasm" fn raw_lookup(a0 : Int, a1 : Bytes, a2 : Int, a3 : FixedArray[Int6
 #unsafe_skip_stub_check
 #borrow(a2, a4)
 extern "wasm" fn raw_name_of(a0 : Int, a1 : Int, a2 : Bytes, a3 : Int, a4 : FixedArray[Int64]) -> Int = "vera:sim@1.0" "name_of"
+pub fn competitor_seats() -> Int? { room_number(4200, b"ra-arena/match-info-v1/competitorSeats/") }
+pub fn revision() -> Int? { room_number(4201, b"ra-arena/match-info-v1/revision/") }
+pub fn effective_frame() -> Int? { room_number(4202, b"ra-arena/match-info-v1/effectiveFrame/") }
+pub fn map_width() -> Int? { room_number(4203, b"ra-arena/match-info-v1/map.width/") }
+pub fn map_height() -> Int? { room_number(4204, b"ra-arena/match-info-v1/map.height/") }
+pub fn map_theater_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/map.theater/" + value) }
+pub fn map_coordinates_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/map.coordinates/" + value) }
+pub fn mode_original_row() -> Int? { room_number(4207, b"ra-arena/match-info-v1/mode.originalRow/") }
+pub fn rules_state_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/rulesState/" + value) }
+pub fn initial_starting_credits() -> Int? { room_number(4210, b"ra-arena/match-info-v1/initialOptions.startingCredits/") }
+pub fn initial_unit_count() -> Int? { room_number(4211, b"ra-arena/match-info-v1/initialOptions.unitCount/") }
+pub fn initial_bases() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.bases/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.bases/false") { return Some(false) }
+  None
+}
+pub fn initial_tech_level() -> Int? { room_number(4213, b"ra-arena/match-info-v1/initialOptions.techLevel/") }
+pub fn initial_short_game() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.shortGame/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.shortGame/false") { return Some(false) }
+  None
+}
+pub fn initial_super_weapons() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.superWeapons/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.superWeapons/false") { return Some(false) }
+  None
+}
+pub fn initial_mcv_redeploy() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.mcvRedeploy/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.mcvRedeploy/false") { return Some(false) }
+  None
+}
+pub fn initial_ally_change_allowed() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.allyChangeAllowed/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.allyChangeAllowed/false") { return Some(false) }
+  None
+}
+pub fn initial_build_off_ally() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.buildOffAlly/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.buildOffAlly/false") { return Some(false) }
+  None
+}
+pub fn initial_shroud() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.shroud/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.shroud/false") { return Some(false) }
+  None
+}
+pub fn initial_fog_of_war() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.fogOfWar/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/initialOptions.fogOfWar/false") { return Some(false) }
+  None
+}
+pub fn current_starting_credits() -> Int? { room_number(4230, b"ra-arena/match-info-v1/currentOptions.startingCredits/") }
+pub fn current_unit_count() -> Int? { room_number(4231, b"ra-arena/match-info-v1/currentOptions.unitCount/") }
+pub fn current_bases() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.bases/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.bases/false") { return Some(false) }
+  None
+}
+pub fn current_tech_level() -> Int? { room_number(4233, b"ra-arena/match-info-v1/currentOptions.techLevel/") }
+pub fn current_short_game() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.shortGame/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.shortGame/false") { return Some(false) }
+  None
+}
+pub fn current_super_weapons() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.superWeapons/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.superWeapons/false") { return Some(false) }
+  None
+}
+pub fn current_mcv_redeploy() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.mcvRedeploy/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.mcvRedeploy/false") { return Some(false) }
+  None
+}
+pub fn current_ally_change_allowed() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.allyChangeAllowed/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.allyChangeAllowed/false") { return Some(false) }
+  None
+}
+pub fn current_build_off_ally() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.buildOffAlly/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.buildOffAlly/false") { return Some(false) }
+  None
+}
+pub fn current_shroud() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.shroud/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.shroud/false") { return Some(false) }
+  None
+}
+pub fn current_fog_of_war() -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.fogOfWar/true") { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/currentOptions.fogOfWar/false") { return Some(false) }
+  None
+}

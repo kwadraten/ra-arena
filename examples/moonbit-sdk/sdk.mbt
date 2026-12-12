@@ -188,3 +188,19 @@ pub fn covers_base_price(house : Int64, code : Bytes) -> Bool? {
   guard get(house, PROP_MONEY) is Some(credits) else { return None }
   Some(credits >= cost)
 }
+
+/// A foreign host may use the same numeric string slot for unrelated text.
+fn room_number(slot : Int, prefix : Bytes) -> Int? {
+  let text = Bytes::make(96, b'\x00')
+  guard read_name(NAME_STRING, slot, text) is Some(n) && n > prefix.length() else { return None }
+  for i in 0..<prefix.length() {
+    if text[i] != prefix[i] { return None }
+  }
+  let mut value = 0
+  for i in prefix.length()..<n {
+    let digit = text[i].to_int() - 48
+    guard digit >= 0 && digit <= 9 && value <= (2147483647 - digit) / 10 else { return None }
+    value = value * 10 + digit
+  }
+  Some(value)
+}
