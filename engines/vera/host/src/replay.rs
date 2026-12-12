@@ -49,8 +49,103 @@ pub fn write(log: &ReplayLog, path: &Path) -> Result<()> {
     Ok(())
 }
 
-pub fn verify(retail: &Path, path: &Path) -> Result<()> {
-    let log = ReplayLog::load(path)?;
+// Keep the upstream command log readable by the viewer. Only the Arena
+// verifier interprets the additional, typed top-level decision.
+pub fn write_defense(log: &ReplayLog, path: &Path, proof: &crate::defense::Proof) -> Result<()> {
+    #[derive(serde::Serialize)]
+    struct Envelope<'a> {
+        arena_defense: &'a crate::defense::Proof,
+        #[serde(flatten)]
+        log: &'a ReplayLog,
+    }
+    log.standalone_startup()?;
+    let mut writer = BufWriter::new(File::create_new(path)?);
+    serde_json::to_writer(
+        &mut writer,
+        &Envelope {
+            arena_defense: proof,
+            log,
+        },
+    )?;
+    writer.flush()?;
+    Ok(())
+}
+
+fn verify_defense(
+    retail: &Path,
+    log: &ReplayLog,
+    map: &str,
+    proof: crate::defense::Proof,
+) -> Result<vera20k_core::sim::replay::ReplayVerification> {
+    use vera20k_core::sim::{
+        replay::{ReplayPlayback, prepare_authored_replay_world},
+        world::FrameEffects,
+    };
+    let start = log.standalone_startup()?;
+    ensure!(start.room_inis.is_none(), "unsupported custom room INIs");
+    let launch = start.launch_descriptor(map)?;
+    let (teams, starts) = crate::defense::teams_and_starts(launch.session())?;
+    proof
+        .policy
+        .check(start.map_sha256(), log.header.rules_hash, &teams)?;
+    let mut game = vera20k_core::headless_scenario::load_with_launch_and_ini(
+        retail,
+        map,
+        start.seed(),
+        launch,
+        &Default::default(),
+        start.recorded_game_mode(),
+        Some(start.native_id_prefix()?),
+        None,
+    )
+    .map_err(|e| anyhow!("{e}"))?;
+    prepare_authored_replay_world(&mut game.runtime.simulation);
+    let mut cursor = ReplayPlayback::prepare(
+        &mut game.runtime,
+        std::sync::Arc::new(log.clone()),
+        &game.source,
+        game.map.ini.content_hash(),
+    )?;
+    let owners = starts
+        .iter()
+        .map(|&wp| {
+            game.sim()
+                .session()
+                .start_slot_houses()
+                .get(&u32::from(wp))
+                .copied()
+                .ok_or_else(|| anyhow!("missing replay defense seat"))
+        })
+        .collect::<Result<Vec<_>>>()?;
+    let mut decision = None;
+    while cursor.can_advance() {
+        ensure!(decision.is_none(), "replay continues past defense decision");
+        cursor.advance(&mut game.runtime, &mut FrameEffects::empty())?;
+        decision = proof.policy.evaluate(game.sim(), &owners, &teams)?;
+    }
+    let verified = cursor.verification(&game.runtime)?;
+    ensure!(
+        decision.as_ref() == Some(&proof.decision),
+        "defense result does not match playback"
+    );
+    println!(
+        "verified defense {}",
+        serde_json::to_string(&proof.decision)?
+    );
+    Ok(verified)
+}
+
+pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>) -> Result<()> {
+    #[derive(serde::Deserialize)]
+    struct Metadata {
+        arena_defense: Option<crate::defense::Proof>,
+    }
+    use std::io::Read;
+    let mut bytes = vec![];
+    vera20k_core::sim::replay::replay_reader(path)?.read_to_end(&mut bytes)?;
+    let log = ReplayLog::decode_json(&bytes)?;
+    let meta: Metadata = serde_json::from_slice(&bytes)?;
+    drop(bytes);
     let startup = log.standalone_startup()?;
     let map_name = &log.header.map_name;
     // As in the viewer, a loose map beside the replay (or one directory up)
@@ -70,8 +165,43 @@ pub fn verify(retail: &Path, path: &Path) -> Result<()> {
             })
             .and_then(|map| map.to_str().map(str::to_owned))
     };
-    let result =
-        vera20k_core::headless_scenario::verify_replay(retail, &log, map_beside.as_deref()).map_err(|e| anyhow!("{e}"))?;
+    if let Some(config) = expected_config {
+        // Do not resolve the original map path. The replay may have moved.
+        let expected: MatchConfig =
+            serde_json::from_reader(std::io::BufReader::new(File::open(config)?))?;
+        expected.validate()?;
+        let launch = startup.launch_descriptor(map_beside.as_deref().unwrap_or(map_name))?;
+        let (teams, starts) = crate::defense::teams_and_starts(launch.session())?;
+        ensure!(
+            expected.defense.is_some()
+                && expected.defense.as_ref()
+                    == meta.arena_defense.as_ref().map(|proof| &proof.policy)
+                && expected.seed == startup.seed()
+                && expected.stock_mode == Some(launch.session().mode.id)
+                && expected
+                    .seats
+                    .iter()
+                    .map(|seat| seat.team)
+                    .eq(teams.into_iter().map(Some))
+                && expected
+                    .seats
+                    .iter()
+                    .map(|seat| seat.start_waypoint)
+                    .eq(starts),
+            "replay does not match expected defense policy or seats"
+        );
+    }
+    let result = if let Some(proof) = meta.arena_defense {
+        verify_defense(
+            retail,
+            &log,
+            map_beside.as_deref().unwrap_or(map_name),
+            proof,
+        )?
+    } else {
+        vera20k_core::headless_scenario::verify_replay(retail, &log, map_beside.as_deref())
+            .map_err(|e| anyhow!("{e}"))?
+    };
     ensure!(
         result.checked_hashes == log.ticks.len(),
         "missing frame hashes"

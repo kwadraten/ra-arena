@@ -1,4 +1,5 @@
 // Generated from VERA20K wasm-ext and protocol/profiles/wasm.toml. Do not edit.
+pub const OBJECTIVE_DEADLINE_STRING : Int = 4096
 pub const FACTORY_BUILDING : Int = 0
 pub const FACTORY_DEFENSE : Int = 1
 pub const FACTORY_INFANTRY : Int = 2

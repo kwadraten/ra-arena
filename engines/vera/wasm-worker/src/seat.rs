@@ -18,6 +18,7 @@ pub struct Seat {
     mode: Option<crate::model::GameModeInfo>,
     revision: i32,
     public_strings: BTreeMap<String, i32>,
+    objective_strings: BTreeMap<i32, String>,
     rules: BTreeMap<i64, crate::model::PublicTypeRule>,
     serial: i64,
     type_serial: i64,
@@ -56,6 +57,23 @@ impl Seat {
             );
             self.revision = info.revision;
             self.mode = Some(info.mode.clone());
+            self.objective_strings.clear();
+            let names = &mut self.objective_strings;
+            let key = OBJECTIVE_DEADLINE_STRING;
+            let prefix = "ra-arena/match-info-v1";
+            names.insert(key + 1, format!("{prefix}/role/{}", info.role));
+            names.insert(
+                key + 2,
+                format!("{prefix}/objectives/{}", info.objective_state),
+            );
+            if let [objective] = info.objectives.as_slice() {
+                names.insert(key + 3, format!("{prefix}/objective/{}", objective.kind));
+                names.insert(key + 4, format!("{prefix}/stage/{}", objective.stage));
+                names.insert(key + 5, format!("{prefix}/status/{}", objective.status));
+                if let Some(frame) = objective.deadline_frame {
+                    names.insert(key, frame.to_string());
+                }
+            }
         }
         self.explored.clear();
         for row in view.explored_terrain.iter().flatten() {
@@ -426,6 +444,11 @@ impl SimHost for Seat {
                 .public_strings
                 .get(name)
                 .copied()
+                .or_else(|| {
+                    self.objective_strings
+                        .iter()
+                        .find_map(|(&id, value)| (value == name).then_some(id))
+                })
                 .or_else(|| (1..=2).find(|&id| self.mode_string(id).as_deref() == Some(name))),
             _ => return Result::Ok((-1, Unsupported)),
         };
@@ -437,11 +460,14 @@ impl SimHost for Seat {
                 .types
                 .iter()
                 .find_map(|(k, r)| (*r as i32 == id).then(|| k.clone())),
-            NAME_STRING => self.mode_string(id).or_else(|| {
-                self.public_strings
-                    .iter()
-                    .find_map(|(name, &n)| (n == id).then(|| name.clone()))
-            }),
+            NAME_STRING => self
+                .mode_string(id)
+                .or_else(|| self.objective_strings.get(&id).cloned())
+                .or_else(|| {
+                    self.public_strings
+                        .iter()
+                        .find_map(|(name, &n)| (n == id).then(|| name.clone()))
+                }),
             _ => return Result::Ok((String::new(), Unsupported)),
         };
         Result::Ok(name.map_or((String::new(), NotFound), |name| (name, Ok)))

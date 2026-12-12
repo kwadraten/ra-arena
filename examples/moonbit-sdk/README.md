@@ -19,3 +19,5 @@
 在 Arena 上用 `known_land(house, 2, after)` 分页查询已探索的基础水域。游标从 0 开始，即使空页也应跟随非零 `next`。用 `get(cell, PROP_LAND_TYPE)` 查询已知基础地形，缺样时返回 `None`。`PROP_REVEALED` 只代表已有探索记录。静态地形不能证明当前视野、可通行性或连通性。
 
 `read_page(page, property)` 一次读取页内全部引用的同一属性。仅使用结果前 `page.count` 项。空页或任一读取失败时返回 `None`。原版宿主的地形权限可能不同。
+
+`defense.json` 的两个连续决策帧演示单个公开目标如何切换。用 `objective_kind_is(b"phase_transition")` 判断当前倒计时是否仅切换阶段，`deadline_frame()` 返回当前目标的截止帧，未知时为 `None`。进入第二阶段后防守席看到 `hold`，进攻席看到 `eliminate`。

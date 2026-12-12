@@ -4,6 +4,7 @@ pub mod actions;
 pub mod config;
 pub mod contacts;
 pub mod controllers;
+pub mod defense;
 pub mod launch;
 pub mod policy;
 pub mod protocol;
@@ -47,6 +48,8 @@ pub struct MatchResult {
     pub state_hash: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub effective_mode: Option<serde_json::Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decision: Option<defense::Decision>,
     pub rules_hash: String,
     pub map_hash: String,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -149,6 +152,15 @@ fn run_match(
         replay_out.display()
     );
     let mut game = launch::launch(retail, cfg)?;
+    let mut log = replay::start(&mut game, cfg)?;
+    let mut decision = None;
+    let mut teams = vec![];
+    if let Some(d) = &cfg.defense {
+        ensure!(live.is_none(), "defense requires a headless match");
+        teams = defense::teams_and_starts(&game.launch)?.0;
+        let start = log.startup.as_ref().expect("captured Arena startup");
+        d.check(start.map_sha256(), log.header.rules_hash, &teams)?;
+    }
     let effective_mode = cfg.stock_mode.map(|_| {
         let mode = &game.launch.mode;
         let session = game.scene.sim().session();
@@ -184,7 +196,6 @@ fn run_match(
             )
         })
         .transpose()?;
-    let mut log = replay::start(&mut game, cfg)?;
     let controlled = game.owners[..cfg.controlled_seats()].to_vec();
     if let Some(live) = live.as_mut() {
         live.startup(&log)?;
@@ -474,6 +485,15 @@ fn run_match(
                 }
             }
         }
+        if let Some(d) = &cfg.defense {
+            decision = d.evaluate(game.scene.sim(), &game.owners, &teams)?;
+            if decision.is_some() {
+                break true;
+            }
+            ensure!(next.tick.frame_committed && !next.tick.terminal_score_finalized,
+                "engine stopped before defense could be adjudicated");
+            continue;
+        }
         // The client outcome timer can remain pending after every opposing
         // house has already been defeated. The arena's existing survivor
         // rule must end that match too; no surviving opponent is timed out.
@@ -494,7 +514,12 @@ fn run_match(
         launch::prove_native_ai(sim, &game.owners, cfg.controlled_seats(), &cfg.seats)?;
     }
     let frames = sim.session().tick();
-    let (status, winners, reason) = if ended {
+    let (status, winners, reason) = if let Some(result) = &decision {
+        let seats: Vec<_> = teams.iter().enumerate()
+            .filter_map(|(seat, &team)| (Some(team) == result.winning_team).then_some(seat))
+            .collect();
+        ("finished", seats, "Arena defense")
+    } else if ended {
         let winners = winners(sim, &game.owners, cfg);
         let reason = if winners.is_empty() {
             "VERA draw"
@@ -508,7 +533,13 @@ fn run_match(
     let state_hash = format!("{:016x}", sim.state_hash());
     let replay_started = profile.then(Instant::now);
     log.finish(sim);
-    replay::write(&log, replay_out)?;
+    if let (Some(policy), Some(result)) = (&cfg.defense, &decision) {
+        let proof = defense::Proof { policy: policy.clone(), decision: result.clone() };
+        replay::write_defense(&log, replay_out, &proof)?;
+    } else {
+        ensure!(cfg.defense.is_none(), "missing defense decision");
+        replay::write(&log, replay_out)?;
+    }
     let replay_time = replay_started.map_or(Duration::ZERO, |s| s.elapsed());
     for seat in 0..controlled.len() {
         if mode(modes, seat) == Mode::Stdio {
@@ -572,6 +603,7 @@ fn run_match(
         orders_per_step,
         state_hash,
         effective_mode,
+        decision,
         rules_hash: format!("{:016x}", log.header.rules_hash),
         map_hash: format!("{:016x}", game.scene.map.ini.content_hash()),
         native_ai_proof,

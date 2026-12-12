@@ -4,6 +4,14 @@ int main() {
     using namespace ra_arena;
     MatchCache cache;
     return run([&](const Value& v) -> std::vector<std::string> {
+        if (cache.info()["role"].string() == "defender") {
+            const auto& obj = cache.objectives().array().at(0);
+            const bool start = v["tick"].integer() == 0;
+            if (obj["kind"].string() != (start ? "phase_transition" : "hold") ||
+                obj["deadlineFrame"].integer() != (start ? 16 : 64) ||
+                obj["stage"].integer() != (start ? 1 : 2)) throw 5;
+            return {};
+        }
         if (!cache.info()["map"].is_null()) {
             const auto* tank = cache.type("MTNK");
             const auto* dog = cache.type("ADOG");

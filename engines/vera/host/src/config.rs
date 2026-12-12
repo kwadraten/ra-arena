@@ -42,6 +42,7 @@ pub struct SeatConfig {
 pub struct MatchConfig {
     /// Stock MPModesMD row, never a lobby list index.
     pub stock_mode: Option<i32>,
+    pub defense: Option<crate::defense::Defense>,
     pub map: String,
     pub seed: u32,
     pub seats: Vec<SeatConfig>,
@@ -202,7 +203,11 @@ impl MatchConfig {
             ensure!(matches!(row, 1 | 6 | 8), "unsupported stock mode");
             ensure!(self.full(), "stock mode requires full rules");
         }
-        self.frame_cap()?;
+        let cap = self.frame_cap()?;
+        if let Some(d) = &self.defense {
+            ensure!(self.stock_mode.is_some() && d.deadline_frame <= cap,
+                "defense requires an explicit stock mode and sufficient frames");
+        }
         ensure!(
             (1..=i32::MAX as u64).contains(&self.interval_frames),
             "intervalFrames out of range"

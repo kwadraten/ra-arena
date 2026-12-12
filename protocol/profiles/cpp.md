@@ -27,3 +27,5 @@ clang++ -std=c++20 main.cpp -o bot.exe
 直接处理 JSON 时，缺少 `matchInfo` 表示沿用缓存。有更新且缺少 `baseRevision` 时替换全部缓存。增量只追加新类型，基准版本须等于当前版本，新版本须加一。SDK 检出断档会终止本次读取。
 
 `access` 只比较基础 `techLevel` 与房间科技上限。`startingUnit` 表示开局配兵资格。两者都不保证本步能生产。用 `modes.json` 中的四份独立首帧测试同一合成地图上的三种模式及未知目标。每次试验重新初始化缓存。
+
+`defense.json` 展示同一局中的两次目标更新。按顺序将两帧交给同一个缓存。检查 `cache.objectives().array()` 中的 `kind`、`stage` 和 `deadlineFrame`。第一阶段为 `phase_transition`，到时只切换阶段。第二阶段为 `hold`。当 `objectiveState` 为 `unknown` 时，不应推断已经成功或失败。

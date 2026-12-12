@@ -21,6 +21,8 @@ internal sealed record ArenaConfig
     internal int[]? ExplicitRally => _rally;
     public string Rules { get; init; } = "tactical";
     public string? GameMode { get; init; }
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public DefensePolicy? Defense { get; init; }
     public string? Map { get; init; }
     public string VeraMap { get; init; } = "XMP02T2.MAP";
     public bool? McvRedeploy { get; init; }
@@ -238,6 +240,7 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
                 throw new ArgumentException($"--round must be 1..{rounds.Length}");
             rounds = [rounds[ordinal - 1]];
         }
+        foreach (var round in rounds) cfg.Defense?.Validate(cfg, round);
         return this with { Rounds = rounds, PendingRound = null };
     }
 
@@ -279,6 +282,8 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
                                     string basePath, string? onlyRound, bool allowExe, bool allowUnsandboxedCpp,
                                     bool scheduleOnly)
     {
+        if (cfg.Defense is not null && (!cfg.Multi || !cfg.FullGame || cfg.GameMode is null))
+            throw new ArgumentException("Defense requires explicit gameMode, full rules and multi-seat setup");
         if (cfg.FixedAi is { } fixedAi && (!cfg.Multi || !cfg.FullGame || cfg.GameMode is null ||
             fixedAi.Length is < 1 or > MaxSeats - 2 || fixedAi.Any(ai => ai is null)))
             throw new ArgumentException("fixedAi requires 1..6 entries, full rules, explicit gameMode and lineup or players");

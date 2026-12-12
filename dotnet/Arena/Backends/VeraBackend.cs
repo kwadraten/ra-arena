@@ -120,6 +120,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 throw new ArgumentException("Explicit modes require stock-mode-v1, match-info-v1 and public-rules-v2");
             manifest["selectedMode"] = StockMode.Resolve(selected);
             if (_mapInfo is null) await MapSeatsAsync(ct);
+            if (cfg.Defense is { } policy && (!hostVersion.Contains("defense-v1", StringComparison.Ordinal) ||
+                _mapInfo!.Value.GetProperty("sourceSha256").GetString() != policy.MapSha256))
+                throw new ArgumentException("Defense requires defense-v1 and the declared map digest");
             if (cfg.FixedAi is { } fixedAi)
             {
                 manifest["fixedAi"] = fixedAi.Select(ai => new
@@ -222,6 +225,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 : round.Bots.Select((bot, i) => SeatDoc(bot, round.Sides is { } rs && i < rs.Length ? rs[i] : (i == 1 ? cfg.NativeAiSide : null) ?? cfg.Side,
                     i, round.Waypoint(cfg, i), null, false, i == 1 ? Round.NativeDifficulty(bot) : null)).ToArray(),
         };
+        if (cfg.Defense is { } policy) doc["defense"] = policy;
         if (cfg.NativeAiSide is { } nativeAiSide)
             doc["nativeAiSide"] = nativeAiSide;
         if (cfg.GameMode is { } selected)
@@ -272,7 +276,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             var metrics = new RoundMetrics(round.Bots.Length);
             try
             {
-                var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, limits.MaxFrames,
+                var result = await DriveAsync(process.StandardOutput, process.StandardInput, cfg, round, limits.MaxFrames,
                     round.BotSeats(cfg), round.NativeSeats(cfg), round.ExpectedNativeDifficulty(cfg), bots, metrics, timing, receipts, _terrainGems, _terrainDelta, _mapObjects, () =>
                 {
                     if (live is not null) spectator = LaunchViewer(live, output);
@@ -282,6 +286,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 if (process.ExitCode != 0 || (testHost is null && !File.Exists(replay)))
                     return result with { Result = new("invalid", null, "VERA host did not complete; see engine stderr log"),
                         NativeBrutalVerified = false, NativeAiProof = null };
+                if (cfg.Defense is not null && result.Result.Decision is { } decision)
+                    await VerifyDefenseAsync(config, replay, decision, result.StateHash, wall.Token);
                 replayComplete = true;
                 return result;
             }
@@ -314,6 +320,29 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
 
         string InDirectory(string directory, string extension) =>
             Path.Combine(Directory.CreateDirectory(Path.Combine(output, directory)).FullName, name + extension);
+    }
+
+    private async Task VerifyDefenseAsync(string config, string replay, DefenseDecision expected,
+        string? hash, CancellationToken ct)
+    {
+        var info = StartInfo(host, "verify", "--ra2-dir", game, "--replay", replay, "--config", config);
+        info.RedirectStandardError = true;
+        using var verifier = Process.Start(info) ?? throw new InvalidDataException("Defense verifier did not start");
+        var errors = verifier.StandardError.ReadToEndAsync(ct);
+        var output = verifier.StandardOutput.ReadToEndAsync(ct);
+        try
+        {
+            await verifier.WaitForExitAsync(ct);
+            if (verifier.ExitCode != 0)
+                throw new InvalidDataException($"Defense replay failed verification: {(await errors).Trim()}");
+            string[] lines = (await output).Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries);
+            const string prefix = "verified defense ";
+            if (lines.Length != 2 || !lines[0].StartsWith(prefix, StringComparison.Ordinal) ||
+                JsonSerializer.Deserialize<DefenseDecision>(lines[0][prefix.Length..], Program.Json) != expected ||
+                !lines[1].EndsWith($" final_tick={expected.Frame} hash={hash}", StringComparison.Ordinal))
+                throw new InvalidDataException("Defense replay and live decision disagree");
+        }
+        finally { Stop(verifier); }
     }
 
     private Process? LaunchViewer(string live, string output)
@@ -355,7 +384,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         return seat;
     }
 
-    private static async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg,
+    private static async Task<RoundObservation> DriveAsync(StreamReader stdout, StreamWriter stdin, ArenaConfig cfg, Round round,
         int maxFrames, int seats, int nativeSeats, string? expectedNativeDifficulty, RoundBots bots, RoundMetrics metrics, string timing, bool receipts,
         bool terrainGems, bool terrainDelta, bool mapObjects, Action ready, CancellationToken ct)
     {
@@ -408,6 +437,10 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     var (result, proof) = ParseResult(header[7..], end, metrics, maxFrames, nativeSeats, expectedNativeDifficulty, seat);
                     if (cfg.GameMode is { } selected)
                         StockMode.Resolve(selected).Verify(metrics.EffectiveMode, cfg);
+                    if (cfg.Defense is { } defense)
+                        defense.Verify(result, round, metrics.Frames[0], metrics.RulesHash);
+                    else if (result.Decision is not null)
+                        throw new InvalidDataException("Unexpected defense result");
                     if (await bots.DrainAsync(ct) is { } lateFault) result = lateFault;
                     return Wrap(result, tick, proof);
                 }
@@ -426,7 +459,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 long parseStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
                 view = NativeView.ParseVera(snapshot.Span, terrainGems, mirrors?[seat], mapObjects);
                 if (cfg.GameMode is not null && view.Phase == Phase.Playing)
-                    bots.ProjectRules(seat, view, rules);
+                    bots.ProjectRules(seat, view, rules, cfg.Defense, round.Team(seat));
                 else if (rules.Length != 0)
                     throw new InvalidDataException("Unexpected public rules at game end");
                 if (profile is not null)
@@ -498,7 +531,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private sealed record HostResult(string? Status, string? Winner, string? Reason, int Frames, int[]? OrdersSent,
         string? StateHash, string? RulesHash, string? MapHash, NativeAiProof? NativeAiProof,
         Dictionary<int, int>[]? OrdersPerStep, string[]? Winners = null,
-        Dictionary<string, string>? Faults = null, int? Decisions = null, JsonElement? EffectiveMode = null);
+        Dictionary<string, string>? Faults = null, int? Decisions = null, JsonElement? EffectiveMode = null, DefenseDecision? Decision = null);
 
     private static (Outcome, NativeAiProof?) ParseResult(string json, Phase?[] end, RoundMetrics metrics,
         int maxFrames, int nativeSeats, string? expectedNativeDifficulty, int seat)
@@ -530,7 +563,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         metrics.MapHash = result.MapHash;
         metrics.RulesHash = result.RulesHash;
         metrics.EffectiveMode = result.EffectiveMode;
-        return (new(result.Status, result.Winner, result.Reason, Winners: winners.Length > 1 ? winners : null), result.NativeAiProof);
+        return (new(result.Status, result.Winner, result.Reason, Winners: winners.Length > 1 ? winners : null, Decision: result.Decision), result.NativeAiProof);
 
         static bool ValidHash(string? hash) => hash is { Length: 16 } && hash.All(char.IsAsciiHexDigit);
     }

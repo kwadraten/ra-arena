@@ -66,6 +66,7 @@ def package(root, folder: Path):
              "main.cpp": example / "main.cpp", "bot.json": example / "bot.json",
              "README.md": root / "protocol/profiles/cpp.md",
              "observation.json": root / "tests/protocol/view4.json",
+             "defense.json": root / "tests/protocol/defense.json",
              "modes.json": root / "tests/protocol/modes.json",
              "expected.json": root / "tests/protocol/minimal-act.json"}
     write_package(folder, files)

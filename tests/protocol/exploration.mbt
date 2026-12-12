@@ -8,6 +8,16 @@ pub fn start_match() -> Unit { () }
 pub fn play() -> Unit {
   guard @sdk.seat_house() is Some(house) else { return }
   guard @sdk.find(house, 0L) is Some(own) && own.count == 1 else { return }
+  if @sdk.has_public_string(b"ra-arena/match-info-v1/role/defender") {
+    if @sdk.frame() == 0 {
+      guard @sdk.objective_kind_is(b"phase_transition") && @sdk.deadline_frame() == Some(16) else { return }
+    } else {
+      guard @sdk.objective_kind_is(b"hold") && @sdk.deadline_frame() == Some(64) else { return }
+      guard !@sdk.objective_kind_is(b"phase_transition") else { return }
+    }
+    ignore(@sdk.deploy_mcv(house, own.objects[0]))
+    return
+  }
   guard @sdk.known_land(house, 2, 0L) is Some(water) else { return }
   guard water.count == 32 && water.next != 0L else { return }
   guard @sdk.read_page(water, @sdk.PROP_LAND_TYPE) is Some(kinds) else { return }

@@ -1,0 +1,185 @@
+[
+  {
+    "tick": 0,
+    "frame": 0,
+    "rally": [
+      12,
+      14
+    ],
+    "units": [
+      {
+        "id": "u1",
+        "x": 10,
+        "y": 9,
+        "type": "AMCV",
+        "category": "vehicle"
+      }
+    ],
+    "buildings": [],
+    "terrain": [],
+    "enemies": [],
+    "actions": [
+      {
+        "kind": "wait",
+        "id": "wait"
+      },
+      {
+        "kind": "deploy",
+        "id": "a0_0",
+        "unit": "u1"
+      }
+    ],
+    "production": [],
+    "neutralBuildings": [],
+    "maxOrdersPerStep": 128,
+    "matchInfo": {
+      "revision": 1,
+      "effectiveFrame": 0,
+      "competitorSeats": 2,
+      "role": "defender",
+      "map": {
+        "width": 42,
+        "height": 42,
+        "theater": "SNOW",
+        "coordinates": "rx-ry"
+      },
+      "mode": {
+        "domain": "yr",
+        "id": "battle",
+        "modeClass": "Battle",
+        "originalRow": 1
+      },
+      "initialOptions": {
+        "startingCredits": 10000,
+        "unitCount": 0,
+        "bases": true,
+        "techLevel": 10,
+        "shortGame": true,
+        "superWeapons": false,
+        "mcvRedeploy": false,
+        "allyChangeAllowed": false,
+        "buildOffAlly": true,
+        "shroud": true,
+        "fogOfWar": false
+      },
+      "currentOptions": {
+        "startingCredits": 10000,
+        "unitCount": 0,
+        "bases": true,
+        "techLevel": 10,
+        "shortGame": true,
+        "superWeapons": false,
+        "mcvRedeploy": false,
+        "allyChangeAllowed": false,
+        "buildOffAlly": true,
+        "shroud": true,
+        "fogOfWar": false
+      },
+      "rulesState": "partial",
+      "typeRules": [],
+      "objectiveState": "available",
+      "objectives": [
+        {
+          "id": "defense",
+          "kind": "phase_transition",
+          "stage": 1,
+          "deadlineFrame": 16,
+          "source": "arena",
+          "status": "active"
+        }
+      ]
+    }
+  },
+  {
+    "tick": 1,
+    "frame": 16,
+    "rally": [
+      12,
+      14
+    ],
+    "units": [
+      {
+        "id": "u1",
+        "x": 10,
+        "y": 9,
+        "type": "AMCV",
+        "category": "vehicle"
+      }
+    ],
+    "buildings": [],
+    "terrain": [],
+    "enemies": [],
+    "actions": [
+      {
+        "kind": "wait",
+        "id": "wait"
+      },
+      {
+        "kind": "deploy",
+        "id": "a1_0",
+        "unit": "u1"
+      }
+    ],
+    "production": [],
+    "neutralBuildings": [],
+    "maxOrdersPerStep": 128,
+    "matchInfo": {
+      "revision": 2,
+      "effectiveFrame": 16,
+      "competitorSeats": 2,
+      "role": "defender",
+      "map": {
+        "width": 42,
+        "height": 42,
+        "theater": "SNOW",
+        "coordinates": "rx-ry"
+      },
+      "mode": {
+        "domain": "yr",
+        "id": "battle",
+        "modeClass": "Battle",
+        "originalRow": 1
+      },
+      "initialOptions": {
+        "startingCredits": 10000,
+        "unitCount": 0,
+        "bases": true,
+        "techLevel": 10,
+        "shortGame": true,
+        "superWeapons": false,
+        "mcvRedeploy": false,
+        "allyChangeAllowed": false,
+        "buildOffAlly": true,
+        "shroud": true,
+        "fogOfWar": false
+      },
+      "currentOptions": {
+        "startingCredits": 10000,
+        "unitCount": 0,
+        "bases": true,
+        "techLevel": 10,
+        "shortGame": true,
+        "superWeapons": false,
+        "mcvRedeploy": false,
+        "allyChangeAllowed": false,
+        "buildOffAlly": true,
+        "shroud": true,
+        "fogOfWar": false
+      },
+      "rulesState": "partial",
+      "typeRules": [],
+      "objectiveState": "available",
+      "objectives": [
+        {
+          "id": "defense",
+          "kind": "hold",
+          "stage": 2,
+          "deadlineFrame": 64,
+          "source": "arena",
+          "status": "active"
+        }
+      ],
+      "baseRevision": 1
+    }
+  }
+]

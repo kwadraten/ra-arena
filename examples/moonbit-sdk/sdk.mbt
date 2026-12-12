@@ -155,3 +155,21 @@ pub fn known_land(house : Int64, kind : Int, after : Int64) -> Page? {
   guard count >= 0 && count <= out.length() else { return None }
   Some({ objects: out, count, next: result[1] })
 }
+
+/// The active objective may describe a phase transition or a terminal deadline.
+pub fn objective_kind_is(kind : Bytes) -> Bool {
+  has_public_string(b"ra-arena/match-info-v1/objective/" + kind)
+}
+
+pub fn deadline_frame() -> Int? {
+  guard has_public_string(b"ra-arena/match-info-v1/objectives/available") else { return None }
+  let digits = Bytes::make(10, b'\x00')
+  guard read_name(NAME_STRING, OBJECTIVE_DEADLINE_STRING, digits) is Some(n) && n > 0 && n <= 9 else { return None }
+  let mut frame = 0
+  for i in 0..<n {
+    let digit = digits[i].to_int() - 48
+    guard digit >= 0 && digit <= 9 else { return None }
+    frame = frame * 10 + digit
+  }
+  Some(frame)
+}

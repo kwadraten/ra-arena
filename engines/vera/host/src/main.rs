@@ -22,7 +22,7 @@ use vera20k_core::{
 const HELP: &str = "\
 ra-arena-vera run --config FILE --replay-out FILE [--ra2-dir DIR] [--controller MODE [--controller MODE]]
     [--live-out FILE_OR_PIPE] [--live-pace realtime] [--order-receipts SEAT]
-ra-arena-vera verify --replay FILE [--ra2-dir DIR]
+ra-arena-vera verify --replay FILE [--ra2-dir DIR] [--config DEFENSE_MATCH_FILE]
 ra-arena-vera retail-map --name NAME [--out FILE] [--ra2-dir DIR]
 ra-arena-vera map-info --name NAME_OR_FILE [--ra2-dir DIR]
 MODE: stdio (default), idle, scripted; one per controlled seat, or one for all.
@@ -33,7 +33,7 @@ fn main() -> Result<()> {
     let verb = args.next().context(HELP)?;
     if verb == "--version" {
         println!(
-            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; stock-mode-v1; match-info-v1; public-rules-v2; terrain-gems; harvest-cargo; terrain-delta; map-objects; player-roster; strategic-movement; own-veterancy; map-knowledge; superweapon-timers)",
+            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; stock-mode-v1; match-info-v1; public-rules-v2; defense-v1; terrain-gems; harvest-cargo; terrain-delta; map-objects; player-roster; strategic-movement; own-veterancy; map-knowledge; superweapon-timers)",
             env!("CARGO_PKG_VERSION"), ra_arena_live_replay::engine::IDENTITY
         );
         return Ok(());
@@ -56,7 +56,7 @@ fn main() -> Result<()> {
             .next()
             .with_context(|| format!("missing value for {}", flag.to_string_lossy()))?;
         let slot = match flag.to_str() {
-            Some("--config") if verb == "run" => &mut config,
+            Some("--config") if verb == "run" || verb == "verify" => &mut config,
             Some("--replay-out") if verb == "run" => &mut out,
             Some("--live-out") if verb == "run" => &mut live_out,
             Some("--live-pace") if verb == "run" => {
@@ -136,7 +136,7 @@ fn main() -> Result<()> {
         if let Some(status) = ra_arena_live_replay::engine::dispatch(&path, "ra-arena-vera")? {
             std::process::exit(status.code().unwrap_or(1));
         }
-        replay::verify(&game_dir(retail)?, &path)?;
+        replay::verify(&game_dir(retail)?, &path, config.as_deref())?;
     } else if verb == "map-info" {
         let name = map_name.context("--name is required")?;
         let name = name.to_str().context("map name must be UTF-8")?;

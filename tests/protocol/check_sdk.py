@@ -31,6 +31,11 @@ with tempfile.TemporaryDirectory() as tmp:
                              check=True, capture_output=True, timeout=10)
         assert json.loads(run.stdout.splitlines()[1])["actionId"] == "wait"
 
+    stages = json.loads((HERE / "defense.json").read_bytes())
+    stream = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in stages)
+    run = subprocess.run([exe], input=stream, check=True, capture_output=True, timeout=10)
+    assert len(run.stdout.splitlines()) == 3
+
     def update(tick, revision, codes, base=None):
         data = dict(tick=tick, frame=16*tick, maxOrdersPerStep=1)
         if revision is not None:

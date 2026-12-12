@@ -80,7 +80,9 @@ def outputs(base):
     extension = tomllib.loads((base / "protocol/messages.toml").read_text(encoding="utf-8"))["match_info"]
     rust = [banner, f'pub const MAX_PUBLIC_TYPES: usize = {extension["max_types"]};',
             f'pub const MATCH_CAPABILITY: &str = "{extension["capability"]}";']
-    moon = [banner]
+    deadline = extension["objective_deadline_string"]
+    rust.append(f"pub const OBJECTIVE_DEADLINE_STRING: i32 = {deadline};")
+    moon = [banner, f"pub const OBJECTIVE_DEADLINE_STRING : Int = {deadline}"]
     for name, value in table["limits"].items():
         rust.append(f"pub const {name.upper()}: u64 = {value};")
     for name in ("imports", "callbacks", "properties"):
@@ -136,6 +138,7 @@ def package(root, folder):
     files = {name: sdk / name for name in ("moon.mod", "moon.pkg", "abi.mbt", "sdk.mbt", "arena.toml",
                                           "minimal/moon.pkg", "minimal/bot.mbt", "opening/moon.pkg", "opening/bot.mbt", "bot.json", "README.md")}
     files["observation.json"] = root / "tests/protocol/moon-opening.json"
+    files["defense.json"] = root / "tests/protocol/defense.json"
     files["modes.json"] = root / "tests/protocol/modes.json"
     files["expected.json"] = root / "tests/protocol/moon-expected.json"
     package_cpp.write_package(folder, files)

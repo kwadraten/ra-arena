@@ -7,7 +7,7 @@ using System.Text.Json;
 namespace RaArena;
 
 internal sealed record Outcome(string Status, string? Winner, string Reason,
-                               Dictionary<string, string>? Faults = null, string[]? Winners = null)
+                               Dictionary<string, string>? Faults = null, string[]? Winners = null, DefenseDecision? Decision = null)
 {
     /// Winner seats: Winners for a team victory, else the lone Winner.
     public string[] WinningSeats => Winners ?? (Winner is { } one ? [one] : []);
@@ -42,9 +42,12 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
     internal MatchInfo? Opening { get; set; }
     private readonly PublicRuleCache[] _rules = Enumerable.Range(0, count).Select(_ => new PublicRuleCache()).ToArray();
 
-    internal void ProjectRules(int seat, NativeView view, PublicTypeRule[] rows) =>
-        _rules[seat].Advance(Opening ?? throw new InvalidDataException("Missing match opening"), view.Frame,
+    internal void ProjectRules(int seat, NativeView view, PublicTypeRule[] rows, DefensePolicy? defense, int? team)
+    {
+        var opening = Opening ?? throw new InvalidDataException("Missing match opening");
+        _rules[seat].Advance(defense?.Project(opening, team, view.Frame) ?? opening, view.Frame,
             view.Orders.Where(a => a.Kind == "produce").Select(a => a.Type!), rows);
+    }
 
     internal int? TraceSeat => trace?.Seat;
     internal PipelineProfile? Profile => profile;
@@ -265,7 +268,7 @@ internal static class Tournament
                 waypoints = Enumerable.Range(0, round.Bots.Length).ToDictionary(Seat, seat => round.Waypoint(plan.Settings, seat)),
                 teams = round.Seats?.Any(s => s.Team is not null) == true
                     ? Enumerable.Range(0, round.Bots.Length).ToDictionary(Seat, seat => round.Team(seat)) : null,
-                outcome.Status, outcome.Winner, winners = outcome.Winners, outcome.Reason, outcome.Faults,
+                outcome.Status, outcome.Winner, winners = outcome.Winners, outcome.Reason, outcome.Faults, outcome.Decision,
                 ranked = ranked && observed.TimingFault is null, timingMode, observed.StateHash,
                 observed.PlatformStalls, observed.TimingFault, observed.BotWorkers, observed.WorkerReasons, observed.PeakCommitBytes,
                 observed.Decisions, observed.Frames, observed.OrdersSent, observed.MovementSeen,

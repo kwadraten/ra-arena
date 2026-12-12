@@ -6,6 +6,7 @@ internal sealed class PublicRuleCache
 {
     private readonly HashSet<string> _known = new(StringComparer.Ordinal);
     private int _revision;
+    private Objective[] _objectives = [];
     private int _frame = -1;
     internal MatchInfo? Update { get; private set; }
 
@@ -23,7 +24,8 @@ internal sealed class PublicRuleCache
             throw new InvalidDataException("Public rules do not match the declared stock list and this seat's production candidates");
         _frame = frame;
         Update = null;
-        if (rows.Length == 0 && _revision != 0) return;
+        if (rows.Length == 0 && _revision != 0 && _objectives.SequenceEqual(opening.Objectives)) return;
+        _objectives = opening.Objectives;
         _known.UnionWith(expected);
         Update = opening with
         {

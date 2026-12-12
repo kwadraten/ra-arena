@@ -26,3 +26,5 @@ python tests/wasm/check_modes.py --arena RaArena.exe --host ra-arena-vera.exe --
 测试在临时目录运行六局非排名对局，固定种子，交换起点，分别检查生产、移动、按席增量及去除模块后的回放。每局主动限制到 2400 帧，预期返回码为 2。该用例不验证正常胜负。
 
 同一命令加 `--variants` 可单独测试本机已安装的 `plot` 和 `plot-ore`。测试核对地图摘要、实际重部署设置、2 或 4 个参赛席加一个固定 AI、跨局轮换、积分排除及回放复算。
+
+使用与 `check_modes.py` 相同的五个路径参数运行 `tests/wasm/check_defense.py`。测试先独立加载地图及规则，再检查规则不匹配、直接坚守、分阶段坚守、角色互换，以及修改胜者或移除裁决记录后的验证失败。
