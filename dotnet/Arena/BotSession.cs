@@ -130,7 +130,7 @@ internal sealed class BotSession : IDisposable
                 throw BotFault.Create("protocol_error");
             if (Environment.GetEnvironmentVariable("RA_ARENA_NO_BINARY_GRID") != "1")
                 session._observationFormat = msg.ObservationFormat;
-            session.WantsMatchInfo = msg.Capability == "match-info-v1";
+            session.WantsMatchInfo = msg.Capability == BotProtocol.MatchCapability;
             session.StartupMs = startup.Elapsed.TotalMilliseconds;
             if (spec.ChargeBetweenRequests)
                 session._lastProcessCpu = session.CpuTime();

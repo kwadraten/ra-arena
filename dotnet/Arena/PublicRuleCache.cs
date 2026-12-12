@@ -1,0 +1,33 @@
+namespace RaArena;
+
+// A fresh instance belongs to exactly one seat of one round. A rule records
+// public base values, not whether a command would still be legal this step.
+internal sealed class PublicRuleCache
+{
+    private readonly HashSet<string> _known = new(StringComparer.Ordinal);
+    private int _revision;
+    private int _frame = -1;
+    internal MatchInfo? Update { get; private set; }
+
+    internal void Advance(MatchInfo opening, int frame, IEnumerable<string> offered, PublicTypeRule[] rows)
+    {
+        if (frame <= _frame || _revision == 0 && frame != 0)
+            throw new InvalidDataException("Out-of-order public rule frame");
+        var expected = offered.Except(_known, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
+        if (rows.Any(row => row is null || row.Access != "allowed" || row.Price is null ||
+                row.BuildFrames is null || row.Prerequisites is { Length: > 64 }) ||
+            _known.Count + rows.Length > BotProtocol.MaxPublicTypes || !rows.Select(row => row.Code).SequenceEqual(expected))
+            throw new InvalidDataException("Public rules do not match the seat's new production candidates");
+        _frame = frame;
+        Update = null;
+        if (rows.Length == 0 && _revision != 0) return;
+        _known.UnionWith(expected);
+        Update = opening with
+        {
+            BaseRevision = _revision == 0 ? null : _revision,
+            Revision = _revision + 1, EffectiveFrame = frame,
+            RulesState = "partial", TypeRules = rows,
+        };
+        _revision++;
+    }
+}

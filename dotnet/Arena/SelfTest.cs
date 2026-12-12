@@ -790,6 +790,20 @@ internal static class SelfTest
             !wire.Contains("private-map") && !wire.Contains("MPNavalMD.ini"), "public match info projection");
         Require(!System.Text.Encoding.UTF8.GetString(BotSession.EncodeObservation(
             view with { MatchInfo = null }, null, ref size).Span).Contains("matchInfo"), "legacy JSON shape");
+        var cache = new PublicRuleCache();
+        PublicTypeRule rule = new("PWR", "allowed", 500, 300);
+        cache.Advance(info, 0, ["PWR"], [rule]);
+        Require(cache.Update is { Revision: 1, BaseRevision: null }, "public rule opening");
+        cache.Advance(info, 16, ["PWR"], []);
+        Require(cache.Update is null, "unchanged rules stay cached");
+        foreach (var rows in new PublicTypeRule[][] { [], [rule], [rule with { Code = "PRIVATE" }] })
+        {
+            try { cache.Advance(info, 32, ["FACT"], rows); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException("Accepted inconsistent public rules");
+        }
+        cache.Advance(info, 32, ["FACT"], [rule with { Code = "FACT" }]);
+        Require(cache.Update is { Revision: 2, BaseRevision: 1, EffectiveFrame: 32 }, "seat-local rule delta");
         try { StockMode.Resolve("yr:duel").Opening(data, cfg, 2); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("Accepted wrong stock row with same mode class");

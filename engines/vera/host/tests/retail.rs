@@ -3232,3 +3232,26 @@ fn live_gap_is_not_an_end_and_host_failure_stops_playback() {
     assert!(playback.failure().unwrap().contains(&error));
     assert!(!playback.can_advance() && !playback.is_finished() && !playback.waiting_for_frames());
 }
+
+#[test]
+#[ignore = "requires RA2_DIR"]
+fn hidden_reinforcements_do_not_change_the_opposing_seat_snapshot() {
+    let retail = game_dir(None).unwrap();
+    let cfg = fixture();
+    let mut game = launch(&retail, &cfg).unwrap();
+    let [viewer, enemy] = game.owners[..] else { unreachable!() };
+    let snapshot = |sim: &vera20k_core::sim::world::Simulation, owner| {
+        let checks = Checks { sim, rules: &game.scene.runtime.resources.rules, owner };
+        let view = observe(&checks, 0);
+        assert!(!view.overflow);
+        view.tsv.clone()
+    };
+    let sim = &mut game.scene.runtime.simulation;
+    let public = snapshot(sim, viewer);
+    let private = snapshot(sim, enemy);
+    let (x, y) = game.starts[1];
+    assert!(!sim.fog().is_cell_visible(viewer, x + 3, y + 1));
+    sim.spawn_object_at_height("E1", enemy, x + 3, y + 1, 0, 0, &game.scene.runtime.resources.rules).unwrap();
+    assert_ne!(private, snapshot(sim, enemy));
+    assert_eq!(public, snapshot(sim, viewer));
+}

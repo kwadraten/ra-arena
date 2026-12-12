@@ -9,6 +9,9 @@ internal static partial class BotProtocol
     public const int Version = 2;
     internal const string Boot = "BOOT\n";
     internal const string DefaultError = "runtime_error";
+    internal const string MatchCapability = "match-info-v1";
+    internal const int MaxPublicTypes = 1024;
+    internal const int MaxRuleBytes = 65536;
     public const int ObservationBytes = 1048576;
     public const int ReadyBytes = 4096;
     public const int ReplyBytesV2 = 16384;

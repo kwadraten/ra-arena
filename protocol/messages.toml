@@ -70,3 +70,20 @@ protocol_error = ["both_order_fields", "non_array_batch", "malformed_log"]
 [error]
 allow = ["type", "message", "category"]
 default_category = "runtime_error"
+
+[match_info]
+capability = "match-info-v1"
+version = 1
+field = "matchInfo"
+transport = "json"
+max_types = 1024
+max_update_bytes = 65536
+revision = "seat_local_contiguous"
+first_revision = 1
+reset = "absent_base"
+type_rules = "append_once"
+price = "base_credits"
+build_frames = "base_logic_frames"
+access = ["allowed", "banned", "unknown"]
+rules_state = ["unknown", "partial", "complete"]
+objective_state = ["none", "unknown", "unpublished", "available"]

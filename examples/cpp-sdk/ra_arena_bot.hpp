@@ -46,6 +46,7 @@
 #include <string_view>
 #include <type_traits>
 #include <utility>
+#include <map>
 #include <vector>
 
 #ifdef _WIN32
@@ -63,6 +64,8 @@ inline constexpr std::size_t kMaxReplyBytes = 16384;
 inline constexpr int kMaxOrders = 128;
 inline constexpr int kProtocolVersion = 2;
 inline constexpr std::string_view kBoot = "BOOT";
+inline constexpr std::size_t kMaxPublicTypes = 1024;
+inline constexpr std::string_view kMatchCapability = "match-info-v1";
 
 // Generated from protocol/types.toml by tools/protocol-codegen/generate.py. Do not edit.
 namespace model {
@@ -1117,6 +1120,46 @@ inline ExploredCell explored_cell_at(const Value& view, int x, int y) {
     return {};
 }
 
+// Each run starts empty. A new complete snapshot replaces the whole cache.
+// Missing rules have unknown access. Current legality still comes from actions.
+class MatchCache {
+    std::map<std::string, Value, std::less<>> types_;
+    Value info_;
+    std::int64_t revision_ = 0;
+public:
+    const Value& info() const { return info_; }
+    const Value& options() const { return info_["currentOptions"]; }
+    const Value& objectives() const { return info_["objectives"]; }
+    const Value* type(std::string_view code) const {
+        const auto it = types_.find(code);
+        return it == types_.end() ? nullptr : &it->second;
+    }
+    bool apply(const Value& view) {
+        const auto& update = view["matchInfo"];
+        if (update.is_null()) return true;
+        const auto& base = update["baseRevision"];
+        const auto& rev = update["revision"];
+        const auto& rows = update["typeRules"];
+        if (!rows.is_array() || rev.kind() != Value::Kind::Int || rev.integer() < 1 ||
+            update["effectiveFrame"].kind() != Value::Kind::Int ||
+            update["effectiveFrame"].integer() != view["frame"].integer(-1)) return false;
+        if (!base.is_null() && (base.kind() != Value::Kind::Int || revision_ == 0 ||
+            base.integer() != revision_ || rev.integer() - 1 != revision_)) return false;
+        if ((base.is_null() ? 0 : types_.size()) + rows.array().size() > kMaxPublicTypes) return false;
+        std::map<std::string, Value, std::less<>> next;
+        for (const auto& row : rows.array()) {
+            const auto code = row["code"].string();
+            if (code.empty() || (!base.is_null() && type(code)) ||
+                !next.emplace(std::string(code), row).second) return false;
+        }
+        if (base.is_null()) types_.clear();
+        types_.merge(next);
+        info_ = update;
+        revision_ = rev.integer();
+        return true;
+    }
+};
+
 struct Options {
     std::string_view name;     // 可选：写入 ready.name（[A-Za-z0-9_-]{1,32}）
     std::string_view version;  // 可选：写入 ready.version
@@ -1125,6 +1168,7 @@ struct Options {
     bool binary_veterancy = false;  // 接受 VIEW2，包含己方单位星级
     bool binary_map_knowledge = false;  // VIEW3 includes allies and explored terrain
     bool binary_superweapon_timers = false;  // VIEW4 includes own superweapon timers
+    MatchCache* cache = nullptr;  // Optional, maintained before each callback.
     bool match_info = false;  // Request the optional matchInfo snapshot on the first decision.
 };
 
@@ -1165,7 +1209,11 @@ int run(F&& decide, Options options = {}) {
             ready += ",\"version\":";
             detail::append_json_string(ready, options.version);
         }
-        if (options.match_info) ready += ",\"capability\":\"match-info-v1\"";
+        if (options.cache) *options.cache = MatchCache{};
+        if (options.cache || options.match_info) {
+            ready += ",\"capability\":";
+            detail::append_json_string(ready, kMatchCapability);
+        }
         if (options.binary_superweapon_timers) ready += ",\"observationFormat\":\"view-v4\"";
         else if (options.binary_map_knowledge) ready += ",\"observationFormat\":\"view-v3\"";
         else if (options.binary_veterancy) ready += ",\"observationFormat\":\"view-v2\"";
@@ -1217,6 +1265,8 @@ int run(F&& decide, Options options = {}) {
             return detail::fail("protocol_error",
                                 "maxOrdersPerStep out of range 1..128");
 
+        if (options.cache && !options.cache->apply(view))
+            return detail::fail("protocol_error", "invalid match metadata revision");
         std::vector<std::string> orders;
         try {
             if constexpr (with_grid) orders = decide(view, grid);

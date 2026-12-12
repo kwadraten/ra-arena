@@ -7,6 +7,7 @@ pub mod controllers;
 pub mod launch;
 pub mod policy;
 pub mod protocol;
+mod public_rules;
 pub mod replay;
 pub mod view;
 
@@ -172,6 +173,7 @@ fn run_match(
         writeln!(output, "MATCH {start}")?;
     }
     let seats = cfg.seats.len();
+    let mut published: Vec<_> = (0..seats).map(|_| public_rules::Published::default()).collect();
     let native_ai_proof = (cfg.native_seats() > 0)
         .then(|| {
             launch::prove_native_ai(
@@ -268,6 +270,9 @@ fn run_match(
                 let sent_before = orders_sent[seat];
                 let orders = if mode(modes, seat) == Mode::Stdio {
                     let write_started = profile.then(Instant::now);
+                    if cfg.stock_mode.is_some() {
+                        published[seat].write_new(output, seat, &checks, &view.orders)?;
+                    }
                     write_view(output, seat, &view.tsv)?;
                     if let Some(start) = write_started {
                         view_write_time += start.elapsed();

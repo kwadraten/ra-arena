@@ -1,6 +1,6 @@
 # The upstream tables own IDs. Names here are the experimental Arena allowlist.
 imports = ["frame", "get", "get_many", "find", "order", "random", "lookup", "name_of"]
-properties = ["SeatHouse", "Frame", "Owner", "Category", "OnMap", "Cell", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Factory.Building.Ready", "Factory.Building.Type", "Factory.Infantry.Type", "Factory.Infantry.Ready"]
+properties = ["SeatHouse", "Frame", "Owner", "Category", "OnMap", "Cell", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Factory.Building.Ready", "Factory.Building.Type", "Factory.Infantry.Type", "Factory.Infantry.Ready"]
 orders = ["Move", "Stop", "Attack", "AttackMove", "DeployMcv", "QueueProduction", "PlaceReadyBuilding", "TakeProduct"]
 scopes = ["OBJECTS", "HOUSES", "CELLS"]
 callbacks = ["vera_init", "on_scenario_start", "on_frame"]

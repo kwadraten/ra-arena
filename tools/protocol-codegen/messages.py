@@ -15,7 +15,7 @@ TYPES = {"i32": "int?", "string": "string?", "raw": "JsonElement"}
 def validate_messages(m, types):
     require(set(m) == {"schema", "version", "encoding", "send_delimiter", "accept_delimiters", "length_excludes",
                        "unknown_reply_fields", "eof_pending", "unterminated", "boot", "observation", "categories",
-                       "formats", "metadata", "limits", "states", "reply_fields", "ready", "act", "error"},
+                       "formats", "metadata", "limits", "states", "reply_fields", "ready", "act", "error", "match_info"},
             "unexpected or missing message section")
     require(type(m["schema"]) is int and m["schema"] == 1 and type(m["version"]) is int and m["version"] == 2
             and m["encoding"] == "utf8" and m["send_delimiter"] == m["length_excludes"] == "LF"
@@ -29,6 +29,12 @@ def validate_messages(m, types):
     require(m["metadata"] == dict(name_pattern="^[A-Za-z0-9_-]{1,32}$", version_utf16_min=1,
                                   version_utf16_max=64, version_utf8_max=256, version_control_chars=False),
             "unsupported metadata constraints")
+    extension = m["match_info"]
+    require(extension == dict(capability=m["ready"]["capability"], version=1, field="matchInfo", transport="json",
+            max_types=1024, max_update_bytes=65536, revision="seat_local_contiguous", first_revision=1,
+            reset="absent_base", type_rules="append_once", price="base_credits", build_frames="base_logic_frames",
+            access=["allowed", "banned", "unknown"], rules_state=["unknown", "partial", "complete"],
+            objective_state=["none", "unknown", "unpublished", "available"]), "invalid match metadata lifecycle")
     limits = m["limits"]
     require(isinstance(limits, dict) and set(limits) == set(LIMITS) and
             all(type(v) is int and 0 <= v < 2**31 - 1 for v in limits.values()) and
@@ -73,6 +79,10 @@ def render(m):
              "internal static partial class BotProtocol", "{", f'    public const int Version = {m["version"]};',
              f'    internal const string Boot = "{m["boot"]}\\n";',
              f'    internal const string DefaultError = "{m["error"]["default_category"]}";']
+    ext = m["match_info"]
+    lines.extend([f'    internal const string MatchCapability = "{ext["capability"]}";',
+                  f'    internal const int MaxPublicTypes = {ext["max_types"]};',
+                  f'    internal const int MaxRuleBytes = {ext["max_update_bytes"]};'])
     lines.extend(f'    public const int {n} = {m["limits"][k]};' for k, n in LIMITS.items())
     lines += ["", "    public static bool IsCategory(string? value) =>",
               f'        value is {alternatives(m["categories"])};', "",

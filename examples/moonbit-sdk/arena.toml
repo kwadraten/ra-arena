@@ -70,6 +70,23 @@ Unit = 1
 Aircraft = 2
 Structure = 3
 
+[match_info]
+capability = "match-info-v1"
+version = 1
+field = "matchInfo"
+transport = "json"
+max_types = 1024
+max_update_bytes = 65536
+revision = "seat_local_contiguous"
+first_revision = 1
+reset = "absent_base"
+type_rules = "append_once"
+price = "base_credits"
+build_frames = "base_logic_frames"
+access = ["allowed", "banned", "unknown"]
+rules_state = ["unknown", "partial", "complete"]
+objective_state = ["none", "unknown", "unpublished", "available"]
+
 [profile]
 language = "moonbit"
 module = "vera:sim@1.0"
@@ -94,6 +111,8 @@ Owner = 1
 Category = 2
 OnMap = 239
 Cell = 9
+Cost = 116
+Power = 124
 Money = 82
 PowerOutput = 83
 PowerDrain = 84

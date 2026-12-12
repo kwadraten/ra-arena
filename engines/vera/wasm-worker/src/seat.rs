@@ -14,7 +14,10 @@ pub struct Seat {
     objects: BTreeMap<i64, (bool, BotUnit)>,
     types: BTreeMap<String, i64>,
     mode: Option<crate::model::GameModeInfo>,
+    revision: i32,
+    rules: BTreeMap<i64, crate::model::PublicTypeRule>,
     serial: i64,
+    type_serial: i64,
     rng: u64,
     pub pending: Vec<String>,
     pub refused: bool,
@@ -25,8 +28,29 @@ fn cell(x: i32, y: i32) -> i64 {
 }
 
 impl Seat {
-    pub fn observe(&mut self, view: BotView) {
+    pub fn observe(&mut self, view: BotView) -> anyhow::Result<()> {
         if let Some(info) = &view.match_info {
+            anyhow::ensure!(
+                info.revision > 0 && info.effective_frame == view.frame,
+                "wrong public rule frame"
+            );
+            if let Some(base) = info.base_revision {
+                anyhow::ensure!(
+                    self.revision > 0 && self.revision == base && info.revision - 1 == base,
+                    "public rule revision gap"
+                );
+            } else {
+                // A full snapshot replaces all seat knowledge. Keep serials
+                // monotonic so stale references cannot alias new objects.
+                self.rules.clear();
+                self.types.clear();
+                self.objects.clear();
+            }
+            anyhow::ensure!(
+                self.rules.len() + info.type_rules.len() <= MAX_PUBLIC_TYPES,
+                "too many rules"
+            );
+            self.revision = info.revision;
             self.mode = Some(info.mode.clone());
         }
         self.pending.clear();
@@ -60,10 +84,25 @@ impl Seat {
             .chain(view.actions.iter().filter_map(|a| a.type_.as_ref()))
             .chain(view.production.iter().map(|p| &p.type_))
         {
-            let next = REF_TYPE + self.types.len() as i64 + 1;
-            self.types.entry(name.clone()).or_insert(next);
+            self.types.entry(name.clone()).or_insert_with(|| {
+                self.type_serial += 1;
+                REF_TYPE + self.type_serial
+            });
+        }
+        if let Some(info) = &view.match_info {
+            for rule in &info.type_rules {
+                let id = *self.types.entry(rule.code.clone()).or_insert_with(|| {
+                    self.type_serial += 1;
+                    REF_TYPE + self.type_serial
+                });
+                anyhow::ensure!(
+                    self.rules.insert(id, rule.clone()).is_none(),
+                    "duplicate public rule"
+                );
+            }
         }
         self.snapshot = Some(view);
+        Result::Ok(())
     }
 
     // Only strings already disclosed in the negotiated opening are interned.
@@ -136,6 +175,17 @@ impl Seat {
                 PROP_POWER_DRAIN => (e.power_drain as i64, Ok),
                 _ => unsupported,
             };
+        }
+        if r >> 32 == REF_TYPE >> 32 {
+            let Some(rule) = self.rules.get(&r) else {
+                return unsupported;
+            };
+            return match p {
+                PROP_COST => rule.price,
+                PROP_POWER => rule.power,
+                _ => None,
+            }
+            .map_or(unsupported, |value| (i64::from(value), Ok));
         }
         let Some((own, obj)) = self.objects.get(&r) else {
             return (0, Gone);

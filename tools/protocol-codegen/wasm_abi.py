@@ -77,7 +77,9 @@ def outputs(base):
     table = collect(base)
     allowed = table["allowed"]
     banner = "// Generated from VERA20K wasm-ext and protocol/profiles/wasm.toml. Do not edit."
-    rust = [banner]
+    extension = tomllib.loads((base / "protocol/messages.toml").read_text(encoding="utf-8"))["match_info"]
+    rust = [banner, f'pub const MAX_PUBLIC_TYPES: usize = {extension["max_types"]};',
+            f'pub const MATCH_CAPABILITY: &str = "{extension["capability"]}";']
     moon = [banner]
     for name, value in table["limits"].items():
         rust.append(f"pub const {name.upper()}: u64 = {value};")
@@ -111,6 +113,7 @@ def outputs(base):
             raise ValueError(sig)
         moon.append(f'extern "wasm" fn raw_{name}({", ".join(params)}) -> Int = "{table["module"]}" "{name}"')
     public = {k: table[k] for k in ("limits", "offsets", "sizes", "refs", "names", "factories", "status", "categories")}
+    public["match_info"] = extension
     public["profile"] = dict(language="moonbit", module=table["module"], callbacks=allowed["callbacks"],
                              target="wasm", experimental=True)
     for group in ("imports", "properties", "orders", "scopes"):

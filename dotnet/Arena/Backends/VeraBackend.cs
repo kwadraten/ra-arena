@@ -115,8 +115,9 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (cfg.GameMode is { } selected)
         {
             if (hostVersion?.Contains("stock-mode-v1", StringComparison.Ordinal) != true ||
-                !hostVersion.Contains("match-info-v1", StringComparison.Ordinal))
-                throw new ArgumentException("VERA host lacks stock-mode-v1");
+                !hostVersion.Contains("match-info-v1", StringComparison.Ordinal) ||
+                !hostVersion.Contains("public-rules-v1", StringComparison.Ordinal))
+                throw new ArgumentException("Explicit modes require stock-mode-v1, match-info-v1 and public-rules-v1");
             manifest["selectedMode"] = StockMode.Resolve(selected);
             if (_mapInfo is null) await MapSeatsAsync(ct);
             if (!cfg.Multi && cfg.Waypoints.Except(_mapInfo!.Value.GetProperty("starts").EnumerateArray()
@@ -366,14 +367,14 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             NativeView view;
             try
             {
-                string header = await lines.LineAsync(4096, readTimeout.Token);
+                string header = await lines.LineAsync(cfg.GameMode is null ? 4096 : BotProtocol.MaxRuleBytes + 64, readTimeout.Token);
                 if (first && cfg.GameMode is { } modeId && bots.Opening is null)
                 {
                     if (!header.StartsWith("MATCH ", StringComparison.Ordinal))
                         throw new InvalidDataException("Missing VERA match-info-v1 opening");
                     using var start = JsonDocument.Parse(header[6..]);
                     bots.Opening = StockMode.Resolve(modeId).Opening(start.RootElement, cfg, bots.TotalSeats);
-                    header = await lines.LineAsync(4096, readTimeout.Token);
+                    header = await lines.LineAsync(BotProtocol.MaxRuleBytes + 64, readTimeout.Token);
                 }
                 if (header.StartsWith("RECEIPT ", StringComparison.Ordinal))
                 {
@@ -402,11 +403,24 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     if (await bots.DrainAsync(ct) is { } lateFault) result = lateFault;
                     return Wrap(result, tick, proof);
                 }
+                PublicTypeRule[] rules = [];
+                if (cfg.GameMode is not null && header.StartsWith($"RULES {seat} ", StringComparison.Ordinal))
+                {
+                    rules = JsonSerializer.Deserialize<PublicTypeRule[]>(header[$"RULES {seat} ".Length..], Program.Json)
+                        ?? throw new InvalidDataException("Missing public rule records");
+                    if (rules.Length is 0 or > BotProtocol.MaxPublicTypes)
+                        throw new InvalidDataException("Invalid public rule count");
+                    header = await lines.LineAsync(4096, readTimeout.Token);
+                }
                 if (header != $"VIEW {seat}" || end[seat] is not null)
                     throw new InvalidDataException("Unexpected VERA seat or message");
                 var snapshot = await lines.ViewAsync(readTimeout.Token);
                 long parseStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
                 view = NativeView.ParseVera(snapshot.Span, terrainGems, mirrors?[seat], mapObjects);
+                if (cfg.GameMode is not null && view.Phase == Phase.Playing)
+                    bots.ProjectRules(seat, view, rules);
+                else if (rules.Length != 0)
+                    throw new InvalidDataException("Unexpected public rules at game end");
                 if (profile is not null)
                 {
                     profile.ParseMs += PipelineProfile.Elapsed(parseStarted);

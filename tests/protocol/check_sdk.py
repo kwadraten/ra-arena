@@ -23,3 +23,25 @@ with tempfile.TemporaryDirectory() as tmp:
     if [json.loads(line) for line in result.stdout.splitlines()] != [ready] + [act] * 6:
         raise SystemExit(f"unexpected SDK output {result.stdout!r}")
     print("VIEW1-4, GRID1 and JSON SDK checks passed")
+
+    subprocess.run([compiler, "-std=c++20", "-I", SDK, HERE / "match_cache.cpp", "-o", exe],
+                   cwd=tmp, check=True)
+    def update(tick, revision, codes, base=None):
+        data = dict(tick=tick, frame=16*tick, maxOrdersPerStep=1)
+        if revision is not None:
+            metadata = dict(revision=revision, effectiveFrame=16*tick, mode=dict(id="navalwar"),
+                            currentOptions=dict(techLevel=10), typeRules=[dict(code=c, price=500) for c in codes])
+            if base is not None:
+                metadata["baseRevision"] = base
+            data["matchInfo"] = metadata
+        return json.dumps(data).encode() + b"\n"
+
+    first = b"BOOT\n" + update(0, 1, ["PWR"])
+    stream = first + update(1, None, []) + update(2, 2, ["FACT"], 1) + update(3, 4, [])
+    ok = subprocess.run([exe], input=stream, capture_output=True, check=True, timeout=10)
+    hello, *actions = map(json.loads, ok.stdout.splitlines())
+    assert hello["capability"] == "match-info-v1" and len(actions) == 4
+    for bad in [update(1, 3, [], 1), update(1, 2, [], 0), update(1, 2, ["PWR"], 1)]:
+        failed = subprocess.run([exe], input=first+bad, capture_output=True, timeout=10)
+        assert failed.returncode == 2 and json.loads(failed.stdout.splitlines()[-1])["category"] == "protocol_error"
+    print("C++ match snapshot, delta, reset and rejection passed")

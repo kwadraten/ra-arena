@@ -113,7 +113,7 @@ fn main() -> Result<()> {
     writeln!(
         output,
         "{}",
-        serde_json::json!({"type":"ready","protocolVersion":2,"name":"WasmBot","version":"1","capability":"match-info-v1"})
+        serde_json::json!({"type":"ready","protocolVersion":2,"name":"WasmBot","version":"1","capability":abi::MATCH_CAPABILITY})
     )?;
     output.flush()?;
     let mut seat = seat::Seat::default();
@@ -121,7 +121,7 @@ fn main() -> Result<()> {
     while let Some(bytes) = line(&mut input, 1_048_576)? {
         let view: model::BotView = serde_json::from_slice(&bytes).context("invalid BotView")?;
         let tick = view.tick;
-        seat.observe(view);
+        seat.observe(view)?;
         // Separate backstop for unmetered test hosts. Arena charges process CPU.
         let mut remaining = 4_000_000_000u64;
         let calls = if initial {

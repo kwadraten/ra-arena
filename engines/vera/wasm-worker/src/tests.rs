@@ -48,7 +48,7 @@ fn visibility_and_ownership_invalidate_handles() {
     let mut contact = visible.units[0].clone();
     contact.id = "contact".into();
     visible.enemies.push(contact);
-    seat.observe(visible.clone());
+    seat.observe(visible.clone()).unwrap();
     let mut q = query();
     q.max_scan = 1;
     let (page, status) = seat.find(&q, 32).unwrap();
@@ -58,13 +58,13 @@ fn visibility_and_ownership_invalidate_handles() {
     assert_eq!(seat.find(&q, 32).unwrap().0.found, [(2, 2)]);
     q.viewpoint += 1;
     assert_eq!(seat.find(&q, 32).unwrap().1, Status::Refused);
-    seat.observe(view());
+    seat.observe(view()).unwrap();
     assert_eq!(seat.get(2, PROP_CELL).unwrap(), (0, Status::Gone));
     assert_eq!(seat.get(1, PROP_OWNER).unwrap(), (REF_HOUSE, Status::Ok));
-    seat.observe(visible.clone());
+    seat.observe(visible.clone()).unwrap();
     assert_eq!(seat.find(&query(), 32).unwrap().0.found, [(1, 1), (3, 3)]);
     visible.enemies[0].owner = Some("another".into());
-    seat.observe(visible);
+    seat.observe(visible).unwrap();
     assert_eq!(seat.get(3, PROP_TYPE).unwrap(), (0, Status::Gone));
 }
 
@@ -79,12 +79,12 @@ fn atomic_rejection_and_expanded_count() {
         value: 0,
         units: vec![1],
     };
-    seat.observe(v.clone());
+    seat.observe(v.clone()).unwrap();
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
     assert_eq!(seat.pending, ["a0_0"]);
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
     assert!(seat.pending.is_empty() && seat.refused);
-    seat.observe(v);
+    seat.observe(v).unwrap();
     order.units.push(2);
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
     assert!(seat.pending.is_empty() && seat.refused);
@@ -107,4 +107,55 @@ fn reject_start_imports_and_oversize_before_compilation() {
         );
     }
     assert!(super::load(&vec![0; FILE_BYTES as usize + 1]).is_err());
+}
+
+#[test]
+fn public_rules_are_seat_local_and_survive_quiet_frames() {
+    let mut seat = Seat::default();
+    let options = serde_json::json!({"startingCredits":10000,"unitCount":0,"bases":true,"techLevel":10,
+        "shortGame":true,"superWeapons":false,"mcvRedeploy":false,"allyChangeAllowed":false,
+        "buildOffAlly":true,"shroud":true,"fogOfWar":false});
+    let snapshot = |revision: i32, base: Option<i32>, code: &str| {
+        let mut v = view();
+        v.frame = 16 * (revision - 1);
+        v.match_info = Some(serde_json::from_value(serde_json::json!({
+            "revision":revision,"baseRevision":base,"effectiveFrame":v.frame,
+            "map":{"width":64,"height":64,"coordinates":"rx-ry","theater":"SNOW"},
+            "mode":{"domain":"yr","id":"duel","modeClass":"ManBattle","originalRow":6},
+            "competitorSeats":2,"role":"competitor","initialOptions":options,"currentOptions":options,
+            "rulesState":"partial","typeRules":[{"code":code,"price":500,"power":-10,"access":"allowed"}],
+            "objectiveState":"none","objectives":[]
+        })).unwrap());
+        v
+    };
+    seat.observe(snapshot(1, None, "PWR")).unwrap();
+    let (id, status) = seat.lookup(NAME_TECHNO_TYPE, "PWR").unwrap();
+    assert_eq!(status, Status::Ok);
+    let pwr = REF_TYPE | id as i64;
+    seat.observe(view()).unwrap();
+    assert_eq!(seat.get(pwr, PROP_COST).unwrap(), (500, Status::Ok));
+    assert_eq!(seat.get(pwr, PROP_POWER).unwrap(), (-10, Status::Ok));
+    assert_eq!(
+        seat.lookup(NAME_STRING, "ManBattle").unwrap(),
+        (1, Status::Ok)
+    );
+    assert_eq!(
+        seat.lookup(NAME_STRING, "ra-arena/match-info-v1/yr/navalwar")
+            .unwrap()
+            .1,
+        Status::NotFound
+    );
+    assert!(seat.observe(snapshot(3, Some(1), "FACT")).is_err());
+    seat.observe(snapshot(2, Some(1), "FACT")).unwrap();
+    assert_eq!(seat.get(pwr, PROP_COST).unwrap().1, Status::Ok);
+    seat.observe(snapshot(5, None, "FACT")).unwrap();
+    assert_eq!(seat.get(pwr, PROP_COST).unwrap().1, Status::Unsupported);
+    assert_eq!(seat.lookup(NAME_TECHNO_TYPE, "PWR").unwrap().1, Status::NotFound);
+    assert_ne!(seat.lookup(NAME_TECHNO_TYPE, "FACT").unwrap().0, id);
+    let mut other = Seat::default();
+    other.observe(view()).unwrap();
+    assert_eq!(
+        other.lookup(NAME_TECHNO_TYPE, "PWR").unwrap().1,
+        Status::NotFound
+    );
 }

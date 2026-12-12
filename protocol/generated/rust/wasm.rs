@@ -1,4 +1,6 @@
 // Generated from VERA20K wasm-ext and protocol/profiles/wasm.toml. Do not edit.
+pub const MAX_PUBLIC_TYPES: usize = 1024;
+pub const MATCH_CAPABILITY: &str = "match-info-v1";
 pub const FILE_BYTES: u64 = 8388608;
 pub const MEMORY_BYTES: u64 = 33554432;
 pub const FRAME_OPS: u64 = 500000;
@@ -7,7 +9,7 @@ pub const MAX_CLAUSES: u64 = 16;
 pub const MAX_SCAN: u64 = 16384;
 pub const IMPORTS: &[&str] = &["frame", "get", "get_many", "find", "order", "random", "lookup", "name_of"];
 pub const CALLBACKS: &[&str] = &["vera_init", "on_scenario_start", "on_frame"];
-pub const PROPERTIES: &[&str] = &["SeatHouse", "Frame", "Owner", "Category", "OnMap", "Cell", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Factory.Building.Ready", "Factory.Building.Type", "Factory.Infantry.Type", "Factory.Infantry.Ready"];
+pub const PROPERTIES: &[&str] = &["SeatHouse", "Frame", "Owner", "Category", "OnMap", "Cell", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Factory.Building.Ready", "Factory.Building.Type", "Factory.Infantry.Type", "Factory.Infantry.Ready"];
 pub const FACTORY_BUILDING: i32 = 0;
 pub const FACTORY_DEFENSE: i32 = 1;
 pub const FACTORY_INFANTRY: i32 = 2;
@@ -38,6 +40,8 @@ pub const PROP_POWER_OUTPUT: i32 = 83;
 pub const PROP_POWER_DRAIN: i32 = 84;
 pub const PROP_IS_DEFEATED: i32 = 87;
 pub const PROP_PLACEABLE: i32 = 97;
+pub const PROP_COST: i32 = 116;
+pub const PROP_POWER: i32 = 124;
 pub const PROP_FRAME: i32 = 132;
 pub const PROP_GAME_MODE: i32 = 134;
 pub const PROP_FACTORY_BUILDING_TYPE: i32 = 189;

@@ -17,3 +17,11 @@ clang++ -std=c++20 main.cpp -o bot.exe
 ```
 
 第一行应为 `ready`，第二行应与 `expected.json` 的内容一致。运行期间 stdout 只写协议。使用 `ra_arena::run` 时，返回空向量表示等待。只提交自己的 C++ 源码、必要头文件与 `bot.json`。
+
+## 按席公开规则
+
+在回调外创建 `ra_arena::MatchCache cache;`，向 `run` 的选项传入 `{.cache=&cache}`，即可协商 `match-info-v1`。回调开始前缓存已更新。用 `cache.info()["mode"]["id"]` 读取模式，用 `cache.options()` 和 `cache.objectives()` 读取当前选项和目标。没有开局信息时保持未知。
+
+`cache.type("GAPOWR")` 返回已公开规则的指针，未公开时返回空指针。只在当前回调内使用该指针。`price` 是基础价格，`buildFrames` 是基础逻辑帧数，`power` 是带符号的电力值。规则表为 partial 时，只能确认已经出现过的生产候选。未出现的类型可能尚未满足前置条件。是否能立即生产以本步候选为准。
+
+直接处理 JSON 时，缺少 `matchInfo` 表示沿用缓存。有更新且缺少 `baseRevision` 时替换全部缓存。增量只追加新类型，基准版本须等于当前版本，新版本须加一。SDK 检出断档会终止本次读取。

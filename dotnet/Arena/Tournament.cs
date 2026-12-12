@@ -40,6 +40,12 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
     private readonly Dictionary<int, string>[] _aliases = Enumerable.Range(0, count).Select(_ => new Dictionary<int, string>()).ToArray();
     private readonly EnemyAliases[] _visible = Enumerable.Range(0, count).Select(_ => new EnemyAliases()).ToArray();
     internal MatchInfo? Opening { get; set; }
+    private readonly PublicRuleCache[] _rules = Enumerable.Range(0, count).Select(_ => new PublicRuleCache()).ToArray();
+
+    internal void ProjectRules(int seat, NativeView view, PublicTypeRule[] rows) =>
+        _rules[seat].Advance(Opening ?? throw new InvalidDataException("Missing match opening"), view.Frame,
+            view.Orders.Where(a => a.Kind == "produce").Select(a => a.Type!), rows);
+
     internal int? TraceSeat => trace?.Seat;
     internal PipelineProfile? Profile => profile;
     internal long ObservationWireBytes => _sessions.Sum(session => session?.ObservationWireBytes ?? 0);
@@ -81,8 +87,8 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
             var contacts = visibleAliases ?? _visible[seat];
             long filterStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
             botView = view.Filter(tick, cfg.Rally, _aliases[seat], contacts, cfg.MaxOrdersPerStep);
-            if (tick == 0 && Opening is not null && _sessions[seat]!.WantsMatchInfo)
-                botView = botView with { MatchInfo = Opening };
+            if (_sessions[seat]!.WantsMatchInfo && _rules[seat].Update is { } update)
+                botView = botView with { MatchInfo = update };
             if (profile is not null) profile.FilterMs += PipelineProfile.Elapsed(filterStarted);
             string[] ids = await _sessions[seat]!.DecideAsync(botView, timing, deadline, ct,
                 trace?.Seat == seat ? Begin : null);

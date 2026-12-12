@@ -34,6 +34,8 @@ def generate(data, wire, header, types, msg):
            f'inline constexpr int kMaxOrders = {limits["max_orders"]};',
            f'inline constexpr int kProtocolVersion = {msg["version"]};',
            f'inline constexpr std::string_view kBoot = "{msg["boot"]}";',
+           f'inline constexpr std::size_t kMaxPublicTypes = {msg["match_info"]["max_types"]};',
+           f'inline constexpr std::string_view kMatchCapability = "{msg["match_info"]["capability"]}";',
            "", declarations(types, "cpp"), "", "namespace request {"]
     for name, row in params.items():
         args, tail = ARGS[row["shape"]]
