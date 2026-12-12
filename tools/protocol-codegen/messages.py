@@ -46,7 +46,7 @@ def validate_messages(m, types):
             all(fields.get(n) == "string" for n in ("type", "message", "category", "name", "version", "observationFormat")),
             "incompatible reply field types")
     allowed = set()
-    for name, properties in [("ready", {"require", "metadata", "format_gate"}),
+    for name, properties in [("ready", {"require", "metadata", "format_gate", "capability"}),
                              ("act", {"exclusive", "empty_array", "single_wait", "log", "invalid_action", "protocol_error"}),
                              ("error", {"default_category"})]:
         spec = m[name]
@@ -57,6 +57,7 @@ def validate_messages(m, types):
         allowed.update(names)
     require(allowed == set(fields), "unreachable reply field")
     require(m["ready"]["require"] == ["protocolVersion"] and m["ready"]["metadata"] == "metadata"
+            and m["ready"]["capability"] == "match-info-v1" and fields.get("capability") == "string"
             and m["ready"]["format_gate"] == "cpp" and m["error"]["default_category"] in categories,
             "invalid handshake or error rule")
     act = m["act"]
@@ -86,6 +87,7 @@ def render(m):
         if name == "ready":
             terms += ["ProtocolVersion == BotProtocol.Version", "(Name is null || BotMetadata.ValidName(Name))",
                       "BotMetadata.ValidVersion(Version)",
+                      f'(Capability is null || Capability == "{m["ready"]["capability"]}")',
                       "(ObservationFormat is null || cpp && BotProtocol.IsFormat(ObservationFormat))"]
         elif name == "error":
             terms += ["(Category is null || BotProtocol.IsCategory(Category))"]

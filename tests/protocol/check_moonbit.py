@@ -18,7 +18,7 @@ with tempfile.TemporaryDirectory() as tmp:
                     "--package-moonbit", kit], check=True)
     hashes = json.loads((kit / "sha256.json").read_bytes())
     assert set(hashes) == {"README.md", "moon.mod", "moon.pkg", "abi.mbt", "sdk.mbt", "arena.toml",
-                           "minimal/moon.pkg", "minimal/bot.mbt", "bot.json", "observation.json", "expected.json"}
+                           "minimal/moon.pkg", "minimal/bot.mbt", "opening/moon.pkg", "opening/bot.mbt", "bot.json", "observation.json", "expected.json"}
     for name, digest in hashes.items():
         assert hashlib.sha256((kit / name).read_bytes()).hexdigest() == digest
     api = tomllib.loads((kit / "arena.toml").read_text(encoding="utf-8"))
@@ -33,4 +33,35 @@ with tempfile.TemporaryDirectory() as tmp:
         ready, act = map(json.loads, result.stdout.splitlines())
         assert ready["type"] == "ready" and ready["protocolVersion"] == 2
         assert act == json.loads((kit / "expected.json").read_bytes())
-        print("Opening passed", hashlib.sha256(wasm.read_bytes()).hexdigest())
+        print("Deployment passed", hashlib.sha256(wasm.read_bytes()).hexdigest())
+
+        strategy = kit / "_build/wasm/release/build/opening/opening.wasm"
+        options = dict(startingCredits=10000, unitCount=0, bases=True, techLevel=10, shortGame=True,
+                       superWeapons=False, mcvRedeploy=False, allyChangeAllowed=False, buildOffAlly=True,
+                       shroud=True, fogOfWar=False)
+        for mode, row, dx in [("duel", 6, 5), ("navalwar", 8, -5), (None, None, 5)]:
+            first = json.loads((kit / "observation.json").read_bytes())
+            yard = dict(id="b1", x=10, y=10, type="GACNST", category="building")
+            power = dict(yard, id="b2", type="GAPOWR", x=7)
+            barracks = dict(yard, id="b3", type="GAPILE", y=6)
+            unit = dict(id="u2", x=9, y=6, type="E1", category="infantry", capabilities=["move"])
+            build = dict(first, tick=1, frame=16, units=[], buildings=[yard],
+                         actions=[dict(id="a1_0", kind="produce", type="GAPOWR", category="building")])
+            place = dict(build, tick=2, frame=528,
+                         production=[dict(type="GAPOWR", category="building", state="ready", progress=100, queued=0)],
+                         actions=[dict(id="a2_0", kind="place", type="GAPOWR", category="building", x=7, y=10)])
+            move = dict(first, tick=3, frame=1024, units=[unit], buildings=[yard, power, barracks], actions=[])
+            if mode:
+                first["matchInfo"] = dict(revision=1, effectiveFrame=0, competitorSeats=2, role="competitor",
+                    map=dict(width=42, height=42, theater="SNOW", coordinates="rx-ry"),
+                    mode=dict(domain="yr", id=mode, modeClass="ManBattle", originalRow=row),
+                    initialOptions=options, currentOptions=options, rulesState="unknown", typeRules=[],
+                    objectiveState="none", objectives=[])
+            data = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in [first, build, place, move])
+            run = subprocess.run([args.worker.resolve(), strategy], input=data, stdout=subprocess.PIPE,
+                                 check=True, timeout=15, cwd=kit)
+            ready, *replies = map(json.loads, run.stdout.splitlines())
+            assert ready["capability"] == "match-info-v1"
+            expected = ["a0_0", "a1_0", "a2_0", f"r:3:move:u2:{9+dx}:6"]
+            assert replies == [dict(type="act", tick=i, actionIds=[a]) for i, a in enumerate(expected)], replies
+        print("Strategy passed", hashlib.sha256(strategy.read_bytes()).hexdigest())

@@ -38,6 +38,7 @@ internal sealed class BotSession : IDisposable
     private bool _late, _unavailable;
     private int _lastObservationBytes = 4096;
     private string? _observationFormat;
+    internal bool WantsMatchInfo { get; private set; }
 
     public int ProtocolVersion => BotProtocol.Version;
     internal long ObservationWireBytes { get; private set; }
@@ -111,6 +112,7 @@ internal sealed class BotSession : IDisposable
                 throw BotFault.Create("protocol_error");
             if (Environment.GetEnvironmentVariable("RA_ARENA_NO_BINARY_GRID") != "1")
                 session._observationFormat = msg.ObservationFormat;
+            session.WantsMatchInfo = msg.Capability == "match-info-v1";
             session.StartupMs = startup.Elapsed.TotalMilliseconds;
             if (spec.ChargeBetweenRequests)
                 session._lastProcessCpu = session.CpuTime();
@@ -153,6 +155,8 @@ internal sealed class BotSession : IDisposable
 
     internal static ReadOnlyMemory<byte> EncodeObservation(BotView view, string? format, ref int capacity)
     {
+        // VIEW1-4 have no extension slot. Use the existing JSON fallback.
+        if (view.MatchInfo is not null) format = null;
         bool grid = format == "grid-v1";
         int version = format switch
         {

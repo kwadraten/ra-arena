@@ -84,6 +84,78 @@ pub(all) struct BotSuperWeaponTimer {
 }
 
 ///|
+pub(all) struct MapInfo {
+  width : Int
+  height : Int
+  coordinates : String
+  theater : String
+}
+
+///|
+pub(all) struct GameModeInfo {
+  domain : String
+  id : String
+  mode_class : String
+  original_row : Int?
+}
+
+///|
+pub(all) struct GameOptions {
+  starting_credits : Int
+  unit_count : Int
+  bases : Bool
+  tech_level : Int
+  short_game : Bool
+  super_weapons : Bool
+  mcv_redeploy : Bool
+  ally_change_allowed : Bool
+  build_off_ally : Bool
+  shroud : Bool
+  fog_of_war : Bool
+}
+
+///|
+pub(all) struct PublicTypeRule {
+  code : String
+  access : String
+  price : Int?
+  build_frames : Int?
+  prerequisites : Array[String]?
+  factories : Array[String]?
+  power : Int?
+  build_limit : Int?
+  capabilities : Array[String]?
+}
+
+///|
+pub(all) struct Objective {
+  id : String
+  kind : String
+  stage : Int
+  status : String
+  source : String
+  public_target : String?
+  deadline_frame : Int?
+}
+
+///|
+pub(all) struct MatchInfo {
+  revision : Int
+  effective_frame : Int
+  map : MapInfo
+  mode : GameModeInfo
+  competitor_seats : Int
+  role : String
+  initial_options : GameOptions
+  current_options : GameOptions
+  rules_state : String
+  type_rules : Array[PublicTypeRule]
+  objective_state : String
+  objectives : Array[Objective]
+  base_revision : Int?
+}
+
+///|
 pub(all) struct BotView {
   tick : Int
   frame : Int
@@ -102,4 +174,5 @@ pub(all) struct BotView {
   allies : Array[BotUnit]?
   explored_terrain : Array[ExploredRow]?
   superweapon_timers : Array[BotSuperWeaponTimer]?
+  match_info : MatchInfo?
 }

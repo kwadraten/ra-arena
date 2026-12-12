@@ -87,6 +87,25 @@ internal sealed record StockMode(string Id, int OriginalRow, string Class, strin
         _ => throw new ArgumentException($"Unsupported gameMode '{id}'")
     };
 
+    internal MatchInfo Opening(JsonElement root, ArenaConfig cfg, int seats)
+    {
+        var effective = root.GetProperty("mode");
+        Verify(effective, cfg);
+        int width = root.GetProperty("width").GetInt32(), height = root.GetProperty("height").GetInt32();
+        string theater = root.GetProperty("theater").GetString() ?? "";
+        if (width is < 1 or > 512 || height is < 1 or > 512 ||
+            theater.Length is < 1 or > 32 || !theater.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
+            throw new InvalidDataException("Invalid public map dimensions or theater");
+        var options = new GameOptions(effective.GetProperty("startingCredits").GetInt32(),
+            effective.GetProperty("unitCount").GetInt32(), effective.GetProperty("bases").GetBoolean(),
+            effective.GetProperty("techLevel").GetInt32(), effective.GetProperty("shortGame").GetBoolean(),
+            effective.GetProperty("superWeapons").GetBoolean(), effective.GetProperty("mcvRedeploy").GetBoolean(),
+            effective.GetProperty("allyChangeAllowed").GetBoolean(), effective.GetProperty("buildOffAlly").GetBoolean(),
+            effective.GetProperty("shroud").GetBoolean(), effective.GetProperty("fogOfWar").GetBoolean());
+        return new(1, 0, new(width, height, "rx-ry", theater), new("yr", Id[3..], Class, OriginalRow),
+            seats, "competitor", options, options, "unknown", [], "none", []);
+    }
+
     public void Verify(JsonElement? effective, ArenaConfig cfg)
     {
         if (effective is not { ValueKind: JsonValueKind.Object } v ||

@@ -153,7 +153,7 @@ fn run_match(
         let session = game.scene.sim().session();
         let opts = session.game_options();
         serde_json::json!({
-            "namespace": "yr", "originalRow": mode.id, "class": format!("{:?}", mode.class),
+            "namespace": "yr", "originalRow": mode.id, "class": mode.class.section(),
             "overrideFile": mode.override_file,
             "startingCredits": opts.starting_credits, "unitCount": opts.unit_count,
             "shortGame": opts.short_game, "bases": opts.bases, "superWeapons": opts.super_weapons,
@@ -162,6 +162,15 @@ fn run_match(
             "buildOffAlly": opts.build_off_ally
         })
     });
+    if let Some(mode) = &effective_mode {
+        let map = &game.scene.map.header;
+        // Internal preflight. Only the typed public projection reaches a bot.
+        let start = serde_json::json!({
+            "width": map.width, "height": map.height, "theater": map.theater,
+            "mode": mode
+        });
+        writeln!(output, "MATCH {start}")?;
+    }
     let seats = cfg.seats.len();
     let native_ai_proof = (cfg.native_seats() > 0)
         .then(|| {

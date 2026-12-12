@@ -26,6 +26,13 @@ kind = 0
 target = 8
 value = 16
 
+[offsets.clause]
+subject = 0
+op = 1
+scope = 2
+property = 4
+value = 8
+
 [sizes]
 query = 64
 clause = 16
@@ -36,6 +43,19 @@ GLOBAL = 1125899906842624
 CELL = 562949953421312
 TYPE = 281474976710656
 HOUSE = 140737488355328
+
+[names]
+STRING = 18
+TECHNO_TYPE = 0
+PROPERTY = 19
+
+[factories]
+Building = 0
+Defense = 1
+Infantry = 2
+Vehicle = 3
+Naval = 4
+Aircraft = 5
 
 [status]
 Ok = 0
@@ -64,18 +84,27 @@ get_many = "(refs: ptr, n: i32, props: ptr, m: i32, out: ptr, count_out: ptr) ->
 find = "(query: ptr, len: i32, out: ptr, cap: i32, res: ptr) -> status"
 order = "(house: i64, ptr, len: i32) -> status"
 random = "(lo: i32, hi: i32, out: ptr) -> status"
+lookup = "(kind: i32, ptr, len, out: ptr) -> status"
+name_of = "(kind: i32, id: i32, out: ptr, cap: i32, len_out: ptr) -> status"
 
 [properties]
 SeatHouse = 240
 Frame = 132
 Owner = 1
 Category = 2
+OnMap = 239
 Cell = 9
 Money = 82
 PowerOutput = 83
 PowerDrain = 84
 IsDefeated = 87
 Type = 0
+GameMode = 134
+Placeable = 97
+"Factory.Building.Ready" = 191
+"Factory.Building.Type" = 189
+"Factory.Infantry.Type" = 197
+"Factory.Infantry.Ready" = 199
 
 [orders]
 Move = 0
@@ -85,7 +114,9 @@ AttackMove = 4
 DeployMcv = 6
 QueueProduction = 9
 PlaceReadyBuilding = 12
+TakeProduct = 27
 
 [scopes]
 OBJECTS = 0
 HOUSES = 1
+CELLS = 2

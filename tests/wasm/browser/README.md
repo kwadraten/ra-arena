@@ -1,6 +1,6 @@
 # VERA20K browser opening test
 
-Build the example with `moon -C examples/moonbit-sdk build --target wasm --release`. The ignored desktop test and this isolated crate share one scenario and check both houses for a construction yard after 96 frames.
+Build the example with `moon -C examples/moonbit-sdk build --target wasm --release`. The ignored desktop test and this isolated crate share one scenario and check both houses for a construction yard after 96 frames. Use the sibling opening/opening.wasm file instead of minimal/minimal.wasm for a 1,600-frame production test. Both seats must place a power plant and barracks, train an infantry unit and move it at least three cells along the x axis.
 
 Run from the RA Arena root. Set `RA2_DIR` to a local retail installation. Install the Rust wasm32-unknown-unknown target, the wasm-bindgen CLI matching this crate's lockfile, and make playwright-core available to Node. Set `$browser` to a local Chromium or Edge executable. The browser test uses a clean, nonpersistent profile. Only the generated engine code is streamed over loopback. The retail archives enter the context via a local file input.
 

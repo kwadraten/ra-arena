@@ -49,12 +49,14 @@ name = "string"
 version = "string"
 log = "raw"
 observationFormat = "string"
+capability = "string"
 
 [ready]
-allow = ["type", "protocolVersion", "name", "version", "observationFormat"]
+allow = ["type", "protocolVersion", "name", "version", "observationFormat", "capability"]
 require = ["protocolVersion"]
 metadata = "metadata"
 format_gate = "cpp"
+capability = "match-info-v1"
 
 [act]
 allow = ["type", "tick", "actionId", "actionIds", "log"]

@@ -141,6 +141,72 @@ struct BotSuperWeaponTimer {
     std::int32_t frames_remaining{};
 };
 
+struct MapInfo {
+    std::int32_t width{};
+    std::int32_t height{};
+    std::string coordinates{};
+    std::string theater{};
+};
+
+struct GameModeInfo {
+    std::string domain{};
+    std::string id{};
+    std::string mode_class{};
+    std::optional<std::int32_t> original_row{};
+};
+
+struct GameOptions {
+    std::int32_t starting_credits{};
+    std::int32_t unit_count{};
+    bool bases{};
+    std::int32_t tech_level{};
+    bool short_game{};
+    bool super_weapons{};
+    bool mcv_redeploy{};
+    bool ally_change_allowed{};
+    bool build_off_ally{};
+    bool shroud{};
+    bool fog_of_war{};
+};
+
+struct PublicTypeRule {
+    std::string code{};
+    std::string access{};
+    std::optional<std::int32_t> price{};
+    std::optional<std::int32_t> build_frames{};
+    std::optional<std::vector<std::string>> prerequisites{};
+    std::optional<std::vector<std::string>> factories{};
+    std::optional<std::int32_t> power{};
+    std::optional<std::int32_t> build_limit{};
+    std::optional<std::vector<std::string>> capabilities{};
+};
+
+struct Objective {
+    std::string id{};
+    std::string kind{};
+    std::int32_t stage{};
+    std::string status{};
+    std::string source{};
+    std::optional<std::string> public_target{};
+    std::optional<std::int32_t> deadline_frame{};
+};
+
+struct MatchInfo {
+    std::int32_t revision{};
+    std::int32_t effective_frame{};
+    MapInfo map{};
+    GameModeInfo mode{};
+    std::int32_t competitor_seats{};
+    std::string role{};
+    GameOptions initial_options{};
+    GameOptions current_options{};
+    std::string rules_state{};
+    std::vector<PublicTypeRule> type_rules{};
+    std::string objective_state{};
+    std::vector<Objective> objectives{};
+    std::optional<std::int32_t> base_revision{};
+};
+
 struct BotView {
     std::int32_t tick{};
     std::int32_t frame{};
@@ -159,6 +225,7 @@ struct BotView {
     std::optional<std::vector<BotUnit>> allies{};
     std::optional<std::vector<ExploredRow>> explored_terrain{};
     std::optional<std::vector<BotSuperWeaponTimer>> superweapon_timers{};
+    std::optional<MatchInfo> match_info{};
 };
 
 }  // namespace model
@@ -1058,6 +1125,7 @@ struct Options {
     bool binary_veterancy = false;  // 接受 VIEW2，包含己方单位星级
     bool binary_map_knowledge = false;  // VIEW3 includes allies and explored terrain
     bool binary_superweapon_timers = false;  // VIEW4 includes own superweapon timers
+    bool match_info = false;  // Request the optional matchInfo snapshot on the first decision.
 };
 
 template <typename F>
@@ -1097,6 +1165,7 @@ int run(F&& decide, Options options = {}) {
             ready += ",\"version\":";
             detail::append_json_string(ready, options.version);
         }
+        if (options.match_info) ready += ",\"capability\":\"match-info-v1\"";
         if (options.binary_superweapon_timers) ready += ",\"observationFormat\":\"view-v4\"";
         else if (options.binary_map_knowledge) ready += ",\"observationFormat\":\"view-v3\"";
         else if (options.binary_veterancy) ready += ",\"observationFormat\":\"view-v2\"";

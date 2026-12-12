@@ -13,6 +13,7 @@ pub struct Seat {
     snapshot: Option<BotView>,
     objects: BTreeMap<i64, (bool, BotUnit)>,
     types: BTreeMap<String, i64>,
+    mode: Option<crate::model::GameModeInfo>,
     serial: i64,
     rng: u64,
     pub pending: Vec<String>,
@@ -25,6 +26,9 @@ fn cell(x: i32, y: i32) -> i64 {
 
 impl Seat {
     pub fn observe(&mut self, view: BotView) {
+        if let Some(info) = &view.match_info {
+            self.mode = Some(info.mode.clone());
+        }
         self.pending.clear();
         self.refused = false;
         let previous = std::mem::take(&mut self.objects)
@@ -54,11 +58,25 @@ impl Seat {
             .values()
             .filter_map(|(_, u)| u.type_.as_ref())
             .chain(view.actions.iter().filter_map(|a| a.type_.as_ref()))
+            .chain(view.production.iter().map(|p| &p.type_))
         {
             let next = REF_TYPE + self.types.len() as i64 + 1;
             self.types.entry(name.clone()).or_insert(next);
         }
         self.snapshot = Some(view);
+    }
+
+    // Only strings already disclosed in the negotiated opening are interned.
+    fn mode_string(&self, id: i32) -> Option<String> {
+        let mode = self.mode.as_ref()?;
+        match id {
+            1 => Some(mode.mode_class.clone()),
+            2 => Some(format!(
+                "ra-arena/match-info-v1/{}/{}",
+                mode.domain, mode.id
+            )),
+            _ => None,
+        }
     }
 
     fn read(&self, r: i64, p: i32) -> (i64, Status) {
@@ -67,6 +85,7 @@ impl Seat {
         if r == REF_GLOBAL {
             return match p {
                 PROP_SEAT_HOUSE => (REF_HOUSE, Ok),
+                PROP_GAME_MODE if self.mode.is_some() => (1, Ok),
                 PROP_FRAME => (v.frame as i64, Ok),
                 _ => unsupported,
             };
@@ -79,6 +98,34 @@ impl Seat {
                     .flatten()
                     .find(|h| h.own)
                     .map_or(unsupported, |h| (h.defeated as i64, Ok));
+            }
+            if matches!(
+                p,
+                PROP_FACTORY_BUILDING_READY
+                    | PROP_FACTORY_BUILDING_TYPE
+                    | PROP_FACTORY_INFANTRY_TYPE
+                    | PROP_FACTORY_INFANTRY_READY
+            ) {
+                let category =
+                    if matches!(p, PROP_FACTORY_INFANTRY_TYPE | PROP_FACTORY_INFANTRY_READY) {
+                        "infantry"
+                    } else {
+                        "building"
+                    };
+                let Some(head) = v
+                    .production
+                    .iter()
+                    .find(|q| q.category == category && q.state != "queued")
+                else {
+                    return (0, Ok);
+                };
+                if matches!(p, PROP_FACTORY_BUILDING_READY | PROP_FACTORY_INFANTRY_READY) {
+                    return ((head.state == "ready") as i64, Ok);
+                }
+                return self
+                    .types
+                    .get(&head.type_)
+                    .map_or(unsupported, |t| (*t, Ok));
             }
             let Some(e) = &v.economy else {
                 return unsupported;
@@ -95,6 +142,7 @@ impl Seat {
         };
         let value = match p {
             PROP_OWNER if *own => REF_HOUSE,
+            PROP_ON_MAP => 1,
             PROP_CELL => cell(obj.x, obj.y),
             PROP_TYPE => match obj.type_.as_ref().and_then(|s| self.types.get(s)) {
                 Some(&ty) => ty,
@@ -110,6 +158,62 @@ impl Seat {
             _ => return unsupported,
         };
         (value, Ok)
+    }
+
+    // Answer the positive Placeable query from this seat's filtered placement offers.
+    // Unlisted cells are unknown, so negative predicates cannot be answered.
+    fn placements(&self, q: &Query, cap: usize) -> HostResult<(FindPage, Status)> {
+        let mut page = FindPage::default();
+        if q.owner != 0
+            || q.viewpoint != REF_HOUSE
+            || q.clauses.len() != 1
+            || !matches!(
+                q.clauses[0].subject,
+                ClauseSubject::Property(PROP_PLACEABLE)
+            )
+            || !q.clauses[0].op.holds(1, q.clauses[0].value)
+            || q.clauses[0].op.holds(0, q.clauses[0].value)
+        {
+            return Result::Ok((page, Unsupported));
+        }
+        let bounds = match q.area {
+            Area::Map => (0, 0, 512, 512),
+            Area::Rect {
+                cell: c,
+                width,
+                height,
+            } if c >> 32 == REF_CELL >> 32 => (
+                ((c >> 16) & 65535) as i32,
+                (c & 65535) as i32,
+                width,
+                height,
+            ),
+            _ => return Result::Ok((page, Unsupported)),
+        };
+        let mut candidates = BTreeMap::new();
+        for a in &self.snapshot.as_ref().unwrap().actions {
+            if a.kind != "place"
+                || a.type_.as_ref().and_then(|s| self.types.get(s)) != Some(&q.type_ref)
+            {
+                continue;
+            }
+            if let (Some(x), Some(y)) = (a.x, a.y) {
+                let key = ((y as i64) << 16) | x as i64;
+                if key >= q.after
+                    && (0..bounds.2).contains(&(x - bounds.0))
+                    && (0..bounds.3).contains(&(y - bounds.1))
+                {
+                    candidates.insert(key, cell(x, y));
+                }
+            }
+        }
+        for (key, r) in candidates {
+            if page.found.len() == cap || !page.examine(key, q) {
+                break;
+            }
+            page.found.push((key, r));
+        }
+        Result::Ok((page, Ok))
     }
 
     fn translate(&self, house: i64, order: &Order) -> Option<Vec<String>> {
@@ -211,11 +315,24 @@ impl SimHost for Seat {
     fn has_kind(&mut self, _: i32, _: i32) -> bool {
         false
     }
-    fn lookup(&mut self, _: i32, _: &str) -> HostResult<(i32, Status)> {
-        Result::Ok((0, Unsupported))
+    fn lookup(&mut self, kind: i32, name: &str) -> HostResult<(i32, Status)> {
+        let id = match kind {
+            NAME_TECHNO_TYPE => self.types.get(name).map(|r| *r as i32),
+            NAME_STRING => (1..=2).find(|&id| self.mode_string(id).as_deref() == Some(name)),
+            _ => return Result::Ok((-1, Unsupported)),
+        };
+        Result::Ok(id.map_or((-1, NotFound), |id| (id, Ok)))
     }
-    fn name_of(&mut self, _: i32, _: i32) -> HostResult<(String, Status)> {
-        Result::Ok((String::new(), Unsupported))
+    fn name_of(&mut self, kind: i32, id: i32) -> HostResult<(String, Status)> {
+        let name = match kind {
+            NAME_TECHNO_TYPE => self
+                .types
+                .iter()
+                .find_map(|(k, r)| (*r as i32 == id).then(|| k.clone())),
+            NAME_STRING => self.mode_string(id),
+            _ => return Result::Ok((String::new(), Unsupported)),
+        };
+        Result::Ok(name.map_or((String::new(), NotFound), |name| (name, Ok)))
     }
     fn get(&mut self, r: i64, p: i32) -> HostResult<(i64, Status)> {
         Result::Ok(self.read(r, p))
@@ -236,6 +353,9 @@ impl SimHost for Seat {
         let mut page = FindPage::default();
         if !matches!(q.viewpoint, 0 | REF_HOUSE) || !matches!(q.owner, 0 | REF_HOUSE) {
             return Result::Ok((page, Refused));
+        }
+        if q.scope == SCOPE_CELLS {
+            return self.placements(q, cap);
         }
         if !matches!(q.area, Area::Map)
             || q.clauses
@@ -278,6 +398,16 @@ impl SimHost for Seat {
         Result::Ok((page, Ok))
     }
     fn order(&mut self, house: i64, order: &Order) -> HostResult<Status> {
+        // Human Arena seats collect products automatically. Never forge an order or receipt.
+        if order.kind == CMD_TAKE_PRODUCT
+            && house == REF_HOUSE
+            && order.units.is_empty()
+            && order.target == 0
+            && order.value == i64::from(FACTORY_INFANTRY)
+            && !self.refused
+        {
+            return Result::Ok(Unsupported);
+        }
         match self.translate(house, order) {
             Some(ids) => {
                 self.pending.extend(ids);

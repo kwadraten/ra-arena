@@ -114,7 +114,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         RecordHostVersion(manifest, hostVersion);
         if (cfg.GameMode is { } selected)
         {
-            if (hostVersion?.Contains("stock-mode-v1", StringComparison.Ordinal) != true)
+            if (hostVersion?.Contains("stock-mode-v1", StringComparison.Ordinal) != true ||
+                !hostVersion.Contains("match-info-v1", StringComparison.Ordinal))
                 throw new ArgumentException("VERA host lacks stock-mode-v1");
             manifest["selectedMode"] = StockMode.Resolve(selected);
             if (_mapInfo is null) await MapSeatsAsync(ct);
@@ -366,6 +367,14 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             try
             {
                 string header = await lines.LineAsync(4096, readTimeout.Token);
+                if (first && cfg.GameMode is { } modeId && bots.Opening is null)
+                {
+                    if (!header.StartsWith("MATCH ", StringComparison.Ordinal))
+                        throw new InvalidDataException("Missing VERA match-info-v1 opening");
+                    using var start = JsonDocument.Parse(header[6..]);
+                    bots.Opening = StockMode.Resolve(modeId).Opening(start.RootElement, cfg, bots.TotalSeats);
+                    header = await lines.LineAsync(4096, readTimeout.Token);
+                }
                 if (header.StartsWith("RECEIPT ", StringComparison.Ordinal))
                 {
                     if (!receipts || bots.TraceSeat is not { } receiptSeat ||

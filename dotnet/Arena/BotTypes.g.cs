@@ -68,6 +68,66 @@ internal sealed record BotSuperWeaponTimer(
     string State,
     int FramesRemaining);
 
+internal sealed record MapInfo(
+    int Width,
+    int Height,
+    string Coordinates,
+    string Theater);
+
+internal sealed record GameModeInfo(
+    string Domain,
+    string Id,
+    string ModeClass,
+    int? OriginalRow = null);
+
+internal sealed record GameOptions(
+    int StartingCredits,
+    int UnitCount,
+    bool Bases,
+    int TechLevel,
+    bool ShortGame,
+    bool SuperWeapons,
+    bool McvRedeploy,
+    bool AllyChangeAllowed,
+    bool BuildOffAlly,
+    bool Shroud,
+    bool FogOfWar);
+
+internal sealed record PublicTypeRule(
+    string Code,
+    string Access,
+    int? Price = null,
+    int? BuildFrames = null,
+    string[]? Prerequisites = null,
+    string[]? Factories = null,
+    int? Power = null,
+    int? BuildLimit = null,
+    string[]? Capabilities = null);
+
+internal sealed record Objective(
+    string Id,
+    string Kind,
+    int Stage,
+    string Status,
+    string Source,
+    string? PublicTarget = null,
+    int? DeadlineFrame = null);
+
+internal sealed record MatchInfo(
+    int Revision,
+    int EffectiveFrame,
+    MapInfo Map,
+    GameModeInfo Mode,
+    int CompetitorSeats,
+    string Role,
+    GameOptions InitialOptions,
+    GameOptions CurrentOptions,
+    string RulesState,
+    PublicTypeRule[] TypeRules,
+    string ObjectiveState,
+    Objective[] Objectives,
+    int? BaseRevision = null);
+
 internal sealed record BotView(
     int Tick,
     int Frame,
@@ -85,4 +145,5 @@ internal sealed record BotView(
     BotPlayer[]? Players = null,
     BotUnit[]? Allies = null,
     ExploredRow[]? ExploredTerrain = null,
-    BotSuperWeaponTimer[]? SuperweaponTimers = null);
+    BotSuperWeaponTimer[]? SuperweaponTimers = null,
+    MatchInfo? MatchInfo = null);

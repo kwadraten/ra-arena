@@ -70,7 +70,20 @@ def main():
     outputs = dict(zip(paths, generate(data, wire, sdk.read_text(encoding="utf-8"), types, msg), strict=True))
     view = tomllib.loads((ROOT / "protocol/transport/view.toml").read_text(encoding="utf-8"))
     grid = tomllib.loads((ROOT / "protocol/transport/grid.toml").read_text(encoding="utf-8"))
-    binary, outputs[sdk] = transport.generate(view, grid, types, outputs[sdk])
+    # VIEW1-4 predate the negotiated match-info-v1 JSON extension.
+    legacy = {}
+    def visit(name):
+        if name not in types or name in legacy:
+            return
+        fields = dict(types[name])
+        if name == "BotView":
+            if fields.pop("matchInfo", None) != dict(name="matchInfo", type="MatchInfo", optional=True, default="null"):
+                raise ValueError("invalid match-info-v1 envelope")
+        legacy[name] = fields
+        for field in fields.values():
+            visit(field["type"].removesuffix("[]"))
+    visit("BotView")
+    binary, outputs[sdk] = transport.generate(view, grid, legacy, outputs[sdk])
     outputs.update({
         sdk.with_name("arena.toml"): package_cpp.definition(profile, model, msg, data, wire, view, grid),
         ROOT / "dotnet/Arena/BinaryBotView.g.cs": binary,

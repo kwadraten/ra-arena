@@ -98,7 +98,7 @@ fn main() -> Result<()> {
     writeln!(
         output,
         "{}",
-        serde_json::json!({"type":"ready","protocolVersion":2,"name":"WasmBot","version":"1"})
+        serde_json::json!({"type":"ready","protocolVersion":2,"name":"WasmBot","version":"1","capability":"match-info-v1"})
     )?;
     output.flush()?;
     let mut seat = seat::Seat::default();

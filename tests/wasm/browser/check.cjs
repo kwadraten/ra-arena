@@ -1,4 +1,4 @@
-// node check.cjs <wasm-bindgen web output> <retail folder> <minimal.wasm> [browser executable]
+// node check.cjs <wasm-bindgen web output> <retail folder> <minimal.wasm|opening.wasm> [browser executable]
 // An isolated browser context. Serve only compiled code on loopback.
 // Retail data is supplied by a file input and never served over HTTP.
 const {chromium} = require('playwright-core')
@@ -36,6 +36,7 @@ async function check() {
       const api = await import('/arena_browser_probe.js')
       await api.default()
       const [bot,...mixes] = document.querySelector('input').files
+      if (!['minimal.wasm','opening.wasm'].includes(bot.name)) throw Error('unknown fixture')
       const root = await navigator.storage.getDirectory()
       const handles = []
       for (const file of mixes) {
@@ -45,11 +46,11 @@ async function check() {
         handles.push([file.name,h])
       }
       await api.mount_retail(handles)
-      api.import_bot_file('minimal.wasm', new Uint8Array(await bot.arrayBuffer()))
-      return api.browser_bots_deploy()
+      api.import_bot_file(bot.name, new Uint8Array(await bot.arrayBuffer()))
+      return api.browser_bots_deploy(bot.name === 'opening.wasm')
     })
     require('node:assert/strict').equal(actual,sha)
-    console.log('Both browser seats deployed',sha)
+    console.log('Both browser seats passed',sha)
   } finally { server.close(); await browser.close() }
 }
 check().catch(err => { console.error(err); process.exitCode = 1 })

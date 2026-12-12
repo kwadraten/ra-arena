@@ -355,6 +355,13 @@
       "kind": 0,
       "target": 8,
       "value": 16
+    },
+    "clause": {
+      "subject": 0,
+      "op": 1,
+      "scope": 2,
+      "property": 4,
+      "value": 8
     }
   },
   "sizes": {
@@ -368,6 +375,19 @@
     "TYPE": 281474976710656,
     "HOUSE": 140737488355328
   },
+  "factories": {
+    "Building": 0,
+    "Defense": 1,
+    "Infantry": 2,
+    "Vehicle": 3,
+    "Naval": 4,
+    "Aircraft": 5
+  },
+  "names": {
+    "STRING": 18,
+    "TECHNO_TYPE": 0,
+    "PROPERTY": 19
+  },
   "allowed": {
     "imports": [
       "frame",
@@ -375,19 +395,28 @@
       "get_many",
       "find",
       "order",
-      "random"
+      "random",
+      "lookup",
+      "name_of"
     ],
     "properties": [
       "SeatHouse",
       "Frame",
       "Owner",
       "Category",
+      "OnMap",
       "Cell",
       "Money",
       "PowerOutput",
       "PowerDrain",
       "IsDefeated",
-      "Type"
+      "Type",
+      "GameMode",
+      "Placeable",
+      "Factory.Building.Ready",
+      "Factory.Building.Type",
+      "Factory.Infantry.Type",
+      "Factory.Infantry.Ready"
     ],
     "orders": [
       "Move",
@@ -396,11 +425,13 @@
       "AttackMove",
       "DeployMcv",
       "QueueProduction",
-      "PlaceReadyBuilding"
+      "PlaceReadyBuilding",
+      "TakeProduct"
     ],
     "scopes": [
       "OBJECTS",
-      "HOUSES"
+      "HOUSES",
+      "CELLS"
     ],
     "callbacks": [
       "vera_init",

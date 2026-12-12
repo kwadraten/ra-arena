@@ -33,7 +33,7 @@ fn main() -> Result<()> {
     let verb = args.next().context(HELP)?;
     if verb == "--version" {
         println!(
-            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; stock-mode-v1; terrain-gems; harvest-cargo; terrain-delta; map-objects; player-roster; strategic-movement; own-veterancy; map-knowledge; superweapon-timers)",
+            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; stock-mode-v1; match-info-v1; terrain-gems; harvest-cargo; terrain-delta; map-objects; player-roster; strategic-movement; own-veterancy; map-knowledge; superweapon-timers)",
             env!("CARGO_PKG_VERSION"), ra_arena_live_replay::engine::IDENTITY
         );
         return Ok(());

@@ -35,7 +35,8 @@ internal sealed record BotReply(
     string? Name,
     string? Version,
     JsonElement Log,
-    string? ObservationFormat)
+    string? ObservationFormat,
+    string? Capability)
 {
     internal bool ValidReady(bool cpp) =>
         Type == "ready" &&
@@ -48,6 +49,7 @@ internal sealed record BotReply(
         ProtocolVersion == BotProtocol.Version &&
         (Name is null || BotMetadata.ValidName(Name)) &&
         BotMetadata.ValidVersion(Version) &&
+        (Capability is null || Capability == "match-info-v1") &&
         (ObservationFormat is null || cpp && BotProtocol.IsFormat(ObservationFormat));
 
     internal bool ValidAct() =>
@@ -58,6 +60,7 @@ internal sealed record BotReply(
         Name is null &&
         Version is null &&
         ObservationFormat is null &&
+        Capability is null &&
         (ActionIds.ValueKind == JsonValueKind.Undefined ||
          ActionId.ValueKind == JsonValueKind.Undefined && ActionIds.ValueKind == JsonValueKind.Array);
 
@@ -71,6 +74,7 @@ internal sealed record BotReply(
         Version is null &&
         Log.ValueKind == JsonValueKind.Undefined &&
         ObservationFormat is null &&
+        Capability is null &&
         (Category is null || BotProtocol.IsCategory(Category));
 
     internal bool ValidLog() => Log.ValueKind == JsonValueKind.Undefined ||

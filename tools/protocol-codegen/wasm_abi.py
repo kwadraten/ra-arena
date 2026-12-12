@@ -19,6 +19,7 @@ def number(source, name):
 
 
 def caps(name):
+    name = name.replace(".", "_")
     return re.sub(r"(?<=[a-z0-9])(?=[A-Z])", "_", name).upper()
 
 
@@ -49,19 +50,27 @@ def collect(base):
     offsets = {"query": fields(query), "order": fields(layout)}
     if offsets["query"] != dict(scope=0, area=4, cell=8, radius=16, height=20, type_ref=24, owner=32, viewpoint=40, after=48, clause_count=56) or offsets["order"] != dict(kind=0, count=4, target=8, value=16):
         raise ValueError(f"review changed query or order layouts: {offsets}")
+    if not all(check in abi for check in ("let prop = le_i32(bytes, 4);", "value: le_i64(bytes, 8)",
+                                            "0 => Self::Eq", "2 if radius >= 0 && height >= 0 => Area::Rect")):
+        raise ValueError("review filter clause and rectangle ABI")
+    offsets["clause"] = dict(subject=0, op=1, scope=2, property=4, value=8)
     module = one(r'SIM_IMPORT_MODULE: &str = "(.*?)"', abi)
     limits = dict(file_bytes=number(read("src/skirmish_launch/bot_files.rs"), "MAX_BOT_BYTES"),
                   memory_bytes=number(one(r"pub const BOT: Self = Self \{(.*?)\}", abi).replace("memory_bytes:", "const MEMORY: usize =").replace(",", ";"), "MEMORY"),
                   frame_ops=number(state, "BOT_FRAME_BUDGET"), max_units=number(layout, "MAX_UNITS"),
                   max_clauses=number(query, "MAX_CLAUSES"), max_scan=number(abi, "MAX_SCAN"))
     refs = {key: number(state, "REF_"+key) << number(state, "REF_KIND_SHIFT") for key in ("GLOBAL", "CELL", "TYPE")}
+    factories = re.findall(r'"(\w+)"', one(r"pub const FACTORY_KINDS: .*?= \[(.*?)\];", abi))
+    if len(factories) != 6 or "Infantry" not in factories:
+        raise ValueError("review factory kinds")
+    names = {key: number(abi, "NAME_"+key) for key in ("STRING", "TECHNO_TYPE", "PROPERTY")}
     refs["HOUSE"] = number(state, "HOUSE_REF_BIT")
     sizes = {"query": number(query, "HEADER"), "clause": number(query, "CLAUSE"), "order": number(layout, "HEADER")}
     if sizes != {"query": 64, "clause": 16, "order": 24}:
         raise ValueError("review changed ABI sizes")
     return dict(module=module, imports=imports, properties=dict(zip(props, range(len(props)))),
                 callbacks=callbacks, status=status, orders=order, scopes=scopes, categories=kinds,
-                limits=limits, offsets=offsets, sizes=sizes, refs=refs, allowed=policy)
+                limits=limits, offsets=offsets, sizes=sizes, refs=refs, factories=dict(zip(factories, range(len(factories)))), names=names, allowed=policy)
 
 
 def outputs(base):
@@ -74,7 +83,7 @@ def outputs(base):
         rust.append(f"pub const {name.upper()}: u64 = {value};")
     for name in ("imports", "callbacks", "properties"):
         rust.append(f'pub const {name.upper()}: &[&str] = &{json.dumps(allowed[name])};')
-    for group, prefix in [("refs", "REF"), ("orders", "CMD"), ("properties", "PROP"), ("categories", "CATEGORY"), ("status", "STATUS"), ("scopes", "SCOPE")]:
+    for group, prefix in [("factories", "FACTORY"), ("names", "NAME"), ("refs", "REF"), ("orders", "CMD"), ("properties", "PROP"), ("categories", "CATEGORY"), ("status", "STATUS"), ("scopes", "SCOPE")]:
         for name, value in table[group].items():
             if group in allowed and name not in allowed[group]:
                 continue
@@ -82,7 +91,7 @@ def outputs(base):
             wide = group in ("refs", "categories")
             rust.append(f'pub const {key}: {"i64" if wide else "i32"} = {value};')
             moon.append(f'pub const {key} : {"Int64" if wide else "Int"} = {value}{"L" if wide else ""}')
-    for name in ("frame", "get", "find", "order"):
+    for name in ("frame", "get", "find", "order", "lookup", "name_of"):
         sig = table["imports"][name]
         args = one(r"^\((.*?)\)", sig)
         params = []
@@ -92,7 +101,7 @@ def outputs(base):
             kind = arg.split(": ")[-1]
             if kind == "ptr":
                 borrowed.append(param)
-                typ = "FixedArray[Int64]"
+                typ = "Bytes" if name == "lookup" and index == 1 or name == "name_of" and index == 2 else "FixedArray[Int64]"
             else:
                 typ = {"len": "Int", "i32": "Int", "i64": "Int64"}[kind]
             params.append(f"{param} : {typ}")
@@ -101,7 +110,7 @@ def outputs(base):
         if not sig.endswith((" -> status", " -> i32")):
             raise ValueError(sig)
         moon.append(f'extern "wasm" fn raw_{name}({", ".join(params)}) -> Int = "{table["module"]}" "{name}"')
-    public = {k: table[k] for k in ("limits", "offsets", "sizes", "refs", "status", "categories")}
+    public = {k: table[k] for k in ("limits", "offsets", "sizes", "refs", "names", "factories", "status", "categories")}
     public["profile"] = dict(language="moonbit", module=table["module"], callbacks=allowed["callbacks"],
                              target="wasm", experimental=True)
     for group in ("imports", "properties", "orders", "scopes"):
@@ -120,7 +129,7 @@ def outputs(base):
 def package(root, folder):
     sdk = root / "examples/moonbit-sdk"
     files = {name: sdk / name for name in ("moon.mod", "moon.pkg", "abi.mbt", "sdk.mbt", "arena.toml",
-                                          "minimal/moon.pkg", "minimal/bot.mbt", "bot.json", "README.md")}
+                                          "minimal/moon.pkg", "minimal/bot.mbt", "opening/moon.pkg", "opening/bot.mbt", "bot.json", "README.md")}
     files["observation.json"] = root / "tests/protocol/moon-opening.json"
     files["expected.json"] = root / "tests/protocol/moon-expected.json"
     package_cpp.write_package(folder, files)

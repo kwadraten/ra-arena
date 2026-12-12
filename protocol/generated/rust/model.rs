@@ -132,6 +132,126 @@ pub struct BotSuperWeaponTimer {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MapInfo {
+    #[serde(rename = "width")]
+    pub width: i32,
+    #[serde(rename = "height")]
+    pub height: i32,
+    #[serde(rename = "coordinates")]
+    pub coordinates: String,
+    #[serde(rename = "theater")]
+    pub theater: String,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct GameModeInfo {
+    #[serde(rename = "domain")]
+    pub domain: String,
+    #[serde(rename = "id")]
+    pub id: String,
+    #[serde(rename = "modeClass")]
+    pub mode_class: String,
+    #[serde(rename = "originalRow", skip_serializing_if = "Option::is_none")]
+    pub original_row: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct GameOptions {
+    #[serde(rename = "startingCredits")]
+    pub starting_credits: i32,
+    #[serde(rename = "unitCount")]
+    pub unit_count: i32,
+    #[serde(rename = "bases")]
+    pub bases: bool,
+    #[serde(rename = "techLevel")]
+    pub tech_level: i32,
+    #[serde(rename = "shortGame")]
+    pub short_game: bool,
+    #[serde(rename = "superWeapons")]
+    pub super_weapons: bool,
+    #[serde(rename = "mcvRedeploy")]
+    pub mcv_redeploy: bool,
+    #[serde(rename = "allyChangeAllowed")]
+    pub ally_change_allowed: bool,
+    #[serde(rename = "buildOffAlly")]
+    pub build_off_ally: bool,
+    #[serde(rename = "shroud")]
+    pub shroud: bool,
+    #[serde(rename = "fogOfWar")]
+    pub fog_of_war: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PublicTypeRule {
+    #[serde(rename = "code")]
+    pub code: String,
+    #[serde(rename = "access")]
+    pub access: String,
+    #[serde(rename = "price", skip_serializing_if = "Option::is_none")]
+    pub price: Option<i32>,
+    #[serde(rename = "buildFrames", skip_serializing_if = "Option::is_none")]
+    pub build_frames: Option<i32>,
+    #[serde(rename = "prerequisites", skip_serializing_if = "Option::is_none")]
+    pub prerequisites: Option<Vec<String>>,
+    #[serde(rename = "factories", skip_serializing_if = "Option::is_none")]
+    pub factories: Option<Vec<String>>,
+    #[serde(rename = "power", skip_serializing_if = "Option::is_none")]
+    pub power: Option<i32>,
+    #[serde(rename = "buildLimit", skip_serializing_if = "Option::is_none")]
+    pub build_limit: Option<i32>,
+    #[serde(rename = "capabilities", skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<Vec<String>>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct Objective {
+    #[serde(rename = "id")]
+    pub id: String,
+    #[serde(rename = "kind")]
+    pub kind: String,
+    #[serde(rename = "stage")]
+    pub stage: i32,
+    #[serde(rename = "status")]
+    pub status: String,
+    #[serde(rename = "source")]
+    pub source: String,
+    #[serde(rename = "publicTarget", skip_serializing_if = "Option::is_none")]
+    pub public_target: Option<String>,
+    #[serde(rename = "deadlineFrame", skip_serializing_if = "Option::is_none")]
+    pub deadline_frame: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct MatchInfo {
+    #[serde(rename = "revision")]
+    pub revision: i32,
+    #[serde(rename = "effectiveFrame")]
+    pub effective_frame: i32,
+    #[serde(rename = "map")]
+    pub map: MapInfo,
+    #[serde(rename = "mode")]
+    pub mode: GameModeInfo,
+    #[serde(rename = "competitorSeats")]
+    pub competitor_seats: i32,
+    #[serde(rename = "role")]
+    pub role: String,
+    #[serde(rename = "initialOptions")]
+    pub initial_options: GameOptions,
+    #[serde(rename = "currentOptions")]
+    pub current_options: GameOptions,
+    #[serde(rename = "rulesState")]
+    pub rules_state: String,
+    #[serde(rename = "typeRules")]
+    pub type_rules: Vec<PublicTypeRule>,
+    #[serde(rename = "objectiveState")]
+    pub objective_state: String,
+    #[serde(rename = "objectives")]
+    pub objectives: Vec<Objective>,
+    #[serde(rename = "baseRevision", skip_serializing_if = "Option::is_none")]
+    pub base_revision: Option<i32>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BotView {
     #[serde(rename = "tick")]
     pub tick: i32,
@@ -167,4 +287,6 @@ pub struct BotView {
     pub explored_terrain: Option<Vec<ExploredRow>>,
     #[serde(rename = "superweaponTimers", skip_serializing_if = "Option::is_none")]
     pub superweapon_timers: Option<Vec<BotSuperWeaponTimer>>,
+    #[serde(rename = "matchInfo", skip_serializing_if = "Option::is_none")]
+    pub match_info: Option<MatchInfo>,
 }

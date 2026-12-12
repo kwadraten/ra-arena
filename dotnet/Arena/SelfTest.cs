@@ -175,6 +175,7 @@ internal static class SelfTest
         Require(Tournament.BotForfeit([null, "test", null], 3) is { Status: "forfeit", Winner: null, Faults.Count: 1 },
             "a forfeit among three seats names no winner");
         CheckMultiSeat();
+        CheckMatchInfo();
 
         const string sdkHeader = "YR1\t46\tplaying\t0\nv\t2\nu\t1\t10\t10\n";
         const string sharing =
@@ -763,6 +764,35 @@ internal static class SelfTest
         var spawn = Assets.SpawnText(plot, new(1, 1, 1, ["one", "two"]), [1, 2], 0);
         Require(spawn.Contains("FogOfWar=No") && spawn.Contains("MCVRedeploy=Yes") && spawn.Contains("Multi2=4"),
             "plot defaults reach the original engine launch settings");
+    }
+
+    private static void CheckMatchInfo()
+    {
+        var cfg = new ArenaConfig { Rules = "full", GameMode = "yr:navalwar" };
+        var selected = StockMode.Resolve(cfg.GameMode);
+        var data = JsonSerializer.SerializeToElement(new
+        {
+            width = 72, height = 84, theater = "SNOW", secret = "private-map",
+            mode = new
+            {
+                @namespace = "yr", originalRow = 8, @class = "ManBattle", overrideFile = "MPNavalMD.ini",
+                startingCredits = 10000, unitCount = 0, bases = true, shortGame = true, superWeapons = false,
+                mcvRedeploy = false, fogOfWar = false, shroud = true, allyChangeAllowed = false,
+                techLevel = 10, buildOffAlly = true,
+            },
+        });
+        MatchInfo info = selected.Opening(data, cfg, 2);
+        var view = new BotView(0, 0, [9, 10], [], null, [], [], [], [], [], [], MatchInfo: info);
+        int size = 1024;
+        var bytes = BotSession.EncodeObservation(view, "view-v4", ref size);
+        string wire = System.Text.Encoding.UTF8.GetString(bytes.Span);
+        Require(wire.StartsWith('{') && wire.Contains("\"matchInfo\"") && wire.Contains("\"navalwar\"") &&
+            !wire.Contains("private-map") && !wire.Contains("MPNavalMD.ini"), "public match info projection");
+        Require(!System.Text.Encoding.UTF8.GetString(BotSession.EncodeObservation(
+            view with { MatchInfo = null }, null, ref size).Span).Contains("matchInfo"), "legacy JSON shape");
+        try { StockMode.Resolve("yr:duel").Opening(data, cfg, 2); }
+        catch (InvalidDataException) { return; }
+        throw new InvalidOperationException("Accepted wrong stock row with same mode class");
     }
 
     private static void CheckMultiSeat()

@@ -19,7 +19,9 @@ def literal(value):
 def table(path, data):
     lines = [f"[{path}]"]
     for key, val in data.items():
-        require(re.fullmatch("[A-Za-z][A-Za-z0-9_]*", key), "unsupported public key")
+        require(re.fullmatch("[A-Za-z][A-Za-z0-9_.]*", key), "unsupported public key")
+        if "." in key:
+            key = json.dumps(key)
         if isinstance(val, dict):
             continue
         if isinstance(val, list) and val and isinstance(val[0], dict):

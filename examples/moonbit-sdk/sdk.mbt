@@ -55,3 +55,58 @@ pub fn order(house : Int64, kind : Int, actor : Int64, target : Int64, value : I
 pub fn deploy_mcv(house : Int64, actor : Int64) -> Bool {
   order(house, CMD_DEPLOY_MCV, actor, 0L, 0L) == STATUS_OK
 }
+
+/// Resolve a technology already known to this seat.
+pub fn technology(code : Bytes) -> Int64? {
+  let out : FixedArray[Int64] = [0L]
+  guard raw_lookup(NAME_TECHNO_TYPE, code, code.length(), out) == STATUS_OK else { return None }
+  Some(REF_TYPE | out[0])
+}
+
+/// A lookup miss does not establish a different game mode.
+pub fn has_public_string(name : Bytes) -> Bool {
+  let out : FixedArray[Int64] = [0L]
+  raw_lookup(NAME_STRING, name, name.length(), out) == STATUS_OK
+}
+
+pub fn queue(house : Int64, product : Int64) -> Bool {
+  order(house, CMD_QUEUE_PRODUCTION, 0L, 0L, product) == STATUS_OK
+}
+
+pub fn move_to(house : Int64, actor : Int64, target : Int64) -> Bool {
+  order(house, CMD_MOVE, actor, target, 0L) == STATUS_OK
+}
+
+pub fn offset(origin : Int64, dx : Int, dy : Int) -> Int64? {
+  guard (origin >> 32) == (REF_CELL >> 32) else { return None }
+  cell(((origin >> 16) & 65535L).to_int() + dx, (origin & 65535L).to_int() + dy)
+}
+
+/// Request a placeable cell in a bounded square around a known building.
+pub fn place_near(house : Int64, product : Int64, origin : Int64) -> Bool {
+  guard offset(origin, -6, -6) is Some(start) else { return false }
+  let query : FixedArray[Int64] = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 1L, 0L, 1L]
+  query[0] = SCOPE_CELLS.to_int64() | (2L << 32)
+  query[1] = start
+  query[2] = 15L | (15L << 32)
+  query[3] = product
+  query[5] = house
+  query[8] = PROP_PLACEABLE.to_int64() << 32
+  let out : FixedArray[Int64] = [0L]
+  let result : FixedArray[Int64] = [0L, 0L]
+  guard raw_find(query, 80, out, 1, result) == STATUS_OK && result[0] == 1L else { return false }
+  order(house, CMD_PLACE_READY_BUILDING, 0L, out[0], product) == STATUS_OK
+}
+
+/// Native computer seats explicitly collect the finished unit.
+pub fn take_infantry(house : Int64) -> Bool {
+  order(house, CMD_TAKE_PRODUCT, 0L, 0L, FACTORY_INFANTRY.to_int64()) == STATUS_OK
+}
+
+/// The caller owns the output buffer. Only the first returned bytes are valid.
+pub fn read_name(kind : Int, id : Int, out : Bytes) -> Int? {
+  let written : FixedArray[Int64] = [0L]
+  guard raw_name_of(kind, id, out, out.length(), written) == STATUS_OK else { return None }
+  let size = written[0].to_int()
+  if size < 0 || size > out.length() { None } else { Some(size) }
+}

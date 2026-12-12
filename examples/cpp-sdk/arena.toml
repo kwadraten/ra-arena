@@ -77,12 +77,14 @@ name = "string"
 version = "string"
 log = "raw"
 observationFormat = "string"
+capability = "string"
 
 [messages.ready]
-allow = ["type", "protocolVersion", "name", "version", "observationFormat"]
+allow = ["type", "protocolVersion", "name", "version", "observationFormat", "capability"]
 require = ["protocolVersion"]
 metadata = "metadata"
 format_gate = "cpp"
+capability = "match-info-v1"
 
 [messages.act]
 allow = ["type", "tick", "actionId", "actionIds", "log"]
@@ -195,6 +197,7 @@ fields = [
   { name = "allies", type = "BotUnit[]", optional = true, default = "null" },
   { name = "exploredTerrain", type = "ExploredRow[]", optional = true, default = "null" },
   { name = "superweaponTimers", type = "BotSuperWeaponTimer[]", optional = true, default = "null" },
+  { name = "matchInfo", type = "MatchInfo", optional = true, default = "null" },
 ]
 
 [observation.types.BotSuperWeapon]
@@ -208,6 +211,78 @@ fields = [
   { name = "type", type = "string" },
   { name = "state", type = "string" },
   { name = "framesRemaining", type = "i32", unit = "frame" },
+]
+
+[observation.types.MapInfo]
+fields = [
+  { name = "width", type = "i32", unit = "cell" },
+  { name = "height", type = "i32", unit = "cell" },
+  { name = "coordinates", type = "string" },
+  { name = "theater", type = "string" },
+]
+
+[observation.types.GameModeInfo]
+fields = [
+  { name = "domain", type = "string" },
+  { name = "id", type = "string" },
+  { name = "modeClass", type = "string" },
+  { name = "originalRow", type = "i32", optional = true, default = "null" },
+]
+
+[observation.types.GameOptions]
+fields = [
+  { name = "startingCredits", type = "i32", unit = "credit" },
+  { name = "unitCount", type = "i32", unit = "unit" },
+  { name = "bases", type = "bool" },
+  { name = "techLevel", type = "i32" },
+  { name = "shortGame", type = "bool" },
+  { name = "superWeapons", type = "bool" },
+  { name = "mcvRedeploy", type = "bool" },
+  { name = "allyChangeAllowed", type = "bool" },
+  { name = "buildOffAlly", type = "bool" },
+  { name = "shroud", type = "bool" },
+  { name = "fogOfWar", type = "bool" },
+]
+
+[observation.types.PublicTypeRule]
+fields = [
+  { name = "code", type = "string" },
+  { name = "access", type = "string" },
+  { name = "price", type = "i32", optional = true, default = "null", unit = "credit" },
+  { name = "buildFrames", type = "i32", optional = true, default = "null", unit = "frame" },
+  { name = "prerequisites", type = "string[]", optional = true, default = "null" },
+  { name = "factories", type = "string[]", optional = true, default = "null" },
+  { name = "power", type = "i32", optional = true, default = "null", unit = "power" },
+  { name = "buildLimit", type = "i32", optional = true, default = "null" },
+  { name = "capabilities", type = "string[]", optional = true, default = "null" },
+]
+
+[observation.types.Objective]
+fields = [
+  { name = "id", type = "string" },
+  { name = "kind", type = "string" },
+  { name = "stage", type = "i32" },
+  { name = "status", type = "string" },
+  { name = "source", type = "string" },
+  { name = "publicTarget", type = "string", optional = true, default = "null" },
+  { name = "deadlineFrame", type = "i32", optional = true, default = "null", unit = "frame" },
+]
+
+[observation.types.MatchInfo]
+fields = [
+  { name = "revision", type = "i32" },
+  { name = "effectiveFrame", type = "i32", unit = "frame" },
+  { name = "map", type = "MapInfo" },
+  { name = "mode", type = "GameModeInfo" },
+  { name = "competitorSeats", type = "i32" },
+  { name = "role", type = "string" },
+  { name = "initialOptions", type = "GameOptions" },
+  { name = "currentOptions", type = "GameOptions" },
+  { name = "rulesState", type = "string" },
+  { name = "typeRules", type = "PublicTypeRule[]" },
+  { name = "objectiveState", type = "string" },
+  { name = "objectives", type = "Objective[]" },
+  { name = "baseRevision", type = "i32", optional = true, default = "null" },
 ]
 
 [actions]
