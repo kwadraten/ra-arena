@@ -8,12 +8,20 @@ import tempfile
 from check_worker import ROOT, CASES
 
 
-def check_viewer(viewer, game, replay, ticks):
+def check_viewer(viewer, game, replay, ticks, hz):
     # Cross the old local GameExit timer in both directions.
     frames = [256, 16, 128, 256]
     commands = [dict(cmd="open", replay=str(replay))]
     commands.extend(dict(cmd="seek", frame=f) for f in frames)
-    commands.append(dict(cmd="quit"))
+    commands.extend([
+        dict(cmd="seek", frame=16),
+        dict(cmd="view", player=2),
+        dict(cmd="render", format="raw", path="seat.bgra"),
+        dict(cmd="view", player="observer"),
+        dict(cmd="render", format="raw", path="observer.bgra"),
+        dict(cmd="play", fps=hz, until_frame=19, out="clip.bgra"),
+        dict(cmd="quit"),
+    ])
     script = "".join(json.dumps(command | dict(id=i)) + "\n" for i, command in enumerate(commands))
     proc = subprocess.run([viewer, "--arena-control", "stdin", "--offscreen", "--resolution", "1280x720",
                            "--ra2-dir", game], input=script.encode(), cwd=replay.parent,
@@ -22,10 +30,19 @@ def check_viewer(viewer, game, replay, ticks):
     assert proc.returncode == 0 and len(replies) == len(commands), (replies, proc.stderr[-500:])
     for i, reply in enumerate(replies):
         assert reply["id"] == i and reply["ok"], reply
-    for frame, reply in zip(frames, replies[1:-1], strict=True):
+    for frame, reply in zip(frames, replies[1:1 + len(frames)], strict=True):
         status = reply["result"]
         assert status["state_hash"] == status["recorded_hash"] == f"{ticks[frame-1]['state_hash']:016x}"
-    print("Viewer verified", frames, flush=True)
+    for reply in (replies[-7], replies[-6], replies[-4]):
+        assert reply["result"]["state_hash"] == f"{ticks[15]['state_hash']:016x}", reply
+    clip = replies[-2]["result"]
+    assert clip["frames_written"] == 3 and clip["end"]["state_hash"] == f"{ticks[18]['state_hash']:016x}"
+    size = 1280 * 720 * 4
+    seat, observer, video = [(replay.parent / f"{stem}.bgra").read_bytes()
+                             for stem in ("seat", "observer", "clip")]
+    assert len(seat) == len(observer) == size and seat != observer
+    assert len(video) == 3 * size and video[:size] == observer
+    print("Viewer verified", frames, "seat and observer views, three video frames", flush=True)
 
 
 def run(arena, host, game, cpp, viewer):
@@ -133,7 +150,7 @@ def run(arena, host, game, cpp, viewer):
                 assert proc.returncode and b"missing Arena defense proof" in proc.stderr
                 if output.name == "wait":
                     if viewer:
-                        check_viewer(viewer, game, replay, ticks)
+                        check_viewer(viewer, game, replay, ticks, data["header"]["tick_hz"])
                     assert subprocess.check_output([*plain, replay], cwd=work, text=True, timeout=60) == report
                 reject(data | dict(arena_engine=data["arena_engine"].replace("arena-2", "arena-1")))
                 reject(data | dict(startup=data["startup"] | dict(arena_defense=False)))

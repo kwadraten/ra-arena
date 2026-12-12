@@ -1984,6 +1984,26 @@ fn extended_factory_commands_change_archives_and_primary() {
         assert_eq!(tick.take_admitted_commands().len(), 1);
     };
     let rally = Order::actor(Kind::SetRally, a, (x - 1).into(), y.into());
+    // Bypass the host filter. The simulation must reject a stale issuer too.
+    let command = Checks {
+        sim: &rt.simulation,
+        rules: &rt.resources.rules,
+        owner,
+    }
+    .validate(&rally)
+    .unwrap();
+    let stale = CommandEnvelope::new(foe, rt.simulation.session().tick() + 1, command);
+    let mut tick = rt
+        .advance_frame(
+            &[stale],
+            cfg.tick_ms,
+            TickLane::Ordinary,
+            &mut FrameEffects::empty(),
+        )
+        .unwrap();
+    // The replay records the admitted envelope even when execution refuses it.
+    assert_eq!(tick.take_admitted_commands().len(), 1);
+    assert!(rt.simulation.entities().get(a).unwrap().archive_target().is_none());
     issue(rt, rally);
     assert!(matches!(
         rt.simulation.entities().get(a).unwrap().archive_target(),
@@ -2354,6 +2374,27 @@ fn extended_stock_chronosphere_transaction() {
         landed.0.abs_diff(dest.0).max(landed.1.abs_diff(dest.1)) <= 1,
         "stock Chronosphere landed at {landed:?}, away from destination {dest:?}"
     );
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
+fn arena_startup_flags_have_independent_hashes() {
+    let retail = game_dir(None).unwrap();
+    let cfg = fixture();
+    let mut game = launch(&retail, &cfg).unwrap();
+    let original = game.scene.runtime.simulation.state_hash();
+    let mut hashes = std::collections::HashSet::new();
+    for mask in 0u8..8 {
+        let sim = &mut game.scene.runtime.simulation;
+        sim.set_arena_effect_rules(mask & 1 != 0);
+        sim.set_arena_no_brute_recycle(mask & 2 != 0);
+        sim.set_arena_defense(mask & 4 != 0);
+        let hash = sim.state_hash();
+        assert!(hashes.insert(hash), "startup flags alias at mask {mask}");
+        assert_eq!(hash == original, mask == 3, "unexpected host defaults");
+    }
+    let fresh = launch(&retail, &cfg).unwrap();
+    assert_eq!(fresh.scene.runtime.simulation.state_hash(), original);
 }
 
 #[test]

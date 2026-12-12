@@ -72,6 +72,21 @@ python tests/wasm/check_modes.py --arena RaArena.exe --host ra-arena-vera.exe --
 
 使用与 `check_modes.py` 相同的五个路径参数运行 `tests/wasm/check_defense.py`。测试先独立加载地图及规则，再检查规则不匹配、直接坚守、分阶段坚守、角色互换，以及修改胜者或移除裁决记录后的验证失败。
 
+## 引擎与回放回归
+
+设置 `RA2_DIR` 指向本机零售游戏目录后运行以下测试。spike 在 15 Hz 和 45 Hz 下分别复算 421 帧。host 测试还检查规则开关的状态哈希、指令归属复核和增长流结束状态。
+
+```powershell
+cargo test --release --locked -p vera-p0-spike --test retail -- --ignored
+cargo test --release --locked -p ra-arena-vera --test retail -- --ignored --test-threads=2
+```
+
+在 Windows 上准备 `tests/wasm/sell-cpp` 的本地构建，使用支持离屏渲染的播放器检查终局回放。测试切换席位和观察者视角，核对哈希、画面差异、三帧 BGRA 长度以及视频首帧与单张截图是否一致。省略 `--viewer` 时只检查裁判与 host。
+
+```powershell
+python tests/wasm/check_terminals.py --arena RaArena.exe --host ra-arena-vera.exe --game GAME_DIR --cpp STAGED_SELL_CPP_DIR --viewer ra-arena-viewer.exe
+```
+
 ## 混排赛季回归
 
 用 `tools/build-cpp-bot.py` 构建 `tests/wasm/sell-cpp` 到本地新目录。夹具故意卖掉唯一基地，用于在短局内验证换位后胜方与积分方向。准备好 Windows Release 裁判、EloService、host、worker 和本机 MoonBit 工具链后运行以下命令。
