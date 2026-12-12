@@ -1,6 +1,8 @@
 using System.Buffers.Binary;
 using System.Globalization;
 using System.Text;
+using CandidateGuard = RaArena.BotProtocol.CandidateGuard;
+using CandidateShape = RaArena.BotProtocol.CandidateShape;
 
 namespace RaArena;
 
@@ -425,37 +427,37 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         {
             int actor = order.Subject, target = order.Arg1;
             bool infantry = controllable.ContainsKey(actor) && detailed[actor].Category == "infantry";
-            bool allowed = order.Kind switch
+            bool allowed = BotProtocol.GuardFor(order.Kind) switch
             {
-                "harvest" when vera => controllable.ContainsKey(actor) && land.ContainsKey((order.Arg1, order.Arg2)),
-                "move" or "attack_move" or "harvest" or "deploy" =>
-                    controllable.ContainsKey(actor),
-                "attack" => controllable.ContainsKey(actor) && enemy.ContainsKey(target),
-                "force_attack" => controllable.ContainsKey(actor) && land.ContainsKey((order.Arg1, order.Arg2)),
-                "force_attack_target" => controllable.ContainsKey(actor) && actor != target &&
+                CandidateGuard.Mobile => controllable.ContainsKey(actor),
+                CandidateGuard.MobileEnemy => controllable.ContainsKey(actor) && enemy.ContainsKey(target),
+                CandidateGuard.MobileSample => controllable.ContainsKey(actor) &&
+                    (!vera && order.Kind == "harvest" || land.ContainsKey((order.Arg1, order.Arg2))),
+                CandidateGuard.MobileVisible => controllable.ContainsKey(actor) && actor != target &&
                     (enemy.ContainsKey(target) || neutral.ContainsKey(target) || OwnBuilding(target)
                      || controllable.ContainsKey(target)),
-                "capture" => infantry && (EnemyBuilding(target) || neutral.ContainsKey(target)),
-                "engineer_repair" => infantry && OwnBuilding(target) &&
+                CandidateGuard.InfantryCapture => infantry && (EnemyBuilding(target) || neutral.ContainsKey(target)),
+                CandidateGuard.InfantryRepair => infantry && OwnBuilding(target) &&
                     (!vera || detailed[target].Hp < detailed[target].MaxHp),
-                "board" => actor != target && controllable.ContainsKey(actor) && controllable.ContainsKey(target)
+                CandidateGuard.MobileTransport => actor != target && controllable.ContainsKey(actor) && controllable.ContainsKey(target)
                     && detailed[target].Category is "vehicle" or "naval" or "aircraft",
-                "unload" => sdk == 6 && OwnBuilding(actor) || controllable.ContainsKey(actor) && detailed[actor].Category is "vehicle" or "naval" or "aircraft",
-                "sell_wall" => land.ContainsKey((order.Arg1, order.Arg2)),
-                "detonate" => TargetSight(target),
-                "repair_vehicle" => actor != target && controllable.ContainsKey(actor)
+                CandidateGuard.Transport => sdk == 6 && OwnBuilding(actor) || controllable.ContainsKey(actor) && detailed[actor].Category is "vehicle" or "naval" or "aircraft",
+                CandidateGuard.Sample => land.ContainsKey((order.Arg1, order.Arg2)),
+                CandidateGuard.Visible => TargetSight(target),
+                CandidateGuard.RepairDamagedVehicle => actor != target && controllable.ContainsKey(actor)
                     && detailed[actor].Mode == "repair" && detailed.TryGetValue(target, out var damaged)
                     && damaged.Category is "vehicle" or "naval" && damaged.Hp < damaged.MaxHp,
-                "infiltrate" => infantry && EnemyBuilding(target),
-                "disguise" => infantry && enemy.TryGetValue(target, out var inf) && inf.Category == "infantry",
-                "repair" when vera => OwnBuilding(actor) && detailed[actor].Hp < detailed[actor].MaxHp,
-                "repair" or "sell" => OwnBuilding(actor),
-                "place" => production.Any(q => q.State == "ready" && q.Type == order.Type &&
+                CandidateGuard.InfantryEnemyBuilding => infantry && EnemyBuilding(target),
+                CandidateGuard.InfantryEnemyInfantry => infantry && enemy.TryGetValue(target, out var inf) && inf.Category == "infantry",
+                CandidateGuard.DamagedBuilding when vera => OwnBuilding(actor) && detailed[actor].Hp < detailed[actor].MaxHp,
+                CandidateGuard.DamagedBuilding or CandidateGuard.OwnBuilding => OwnBuilding(actor),
+                CandidateGuard.QueueReady => production.Any(q => q.State == "ready" && q.Type == order.Type &&
                                                 q.Category == order.Category),
-                "hold" when vera => production.Any(q => q.Type == order.Type && q.Category == order.Category && q.State is "building" or "paused"),
-                "resume" when vera => production.Any(q => q.Type == order.Type && q.Category == order.Category && q.State == "paused"),
-                "cancel" when vera => productionKeys.Contains((order.Category!, order.Type!)),
-                "produce" or "hold" or "resume" or "cancel" => true,
+                CandidateGuard.QueueActive when vera => production.Any(q => q.Type == order.Type && q.Category == order.Category && q.State is "building" or "paused"),
+                CandidateGuard.QueuePaused when vera => production.Any(q => q.Type == order.Type && q.Category == order.Category && q.State == "paused"),
+                CandidateGuard.QueuePresent when vera => productionKeys.Contains((order.Category!, order.Type!)),
+                CandidateGuard.Offer or CandidateGuard.QueueActive or CandidateGuard.QueuePaused or
+                    CandidateGuard.QueuePresent => true,
                 _ => false,
             };
             if (!allowed || strict && BotProtocol.IsObjectCandidate(order.Kind) && !TargetSight(target))
@@ -498,44 +500,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
 
     internal static string? ParameterShape(string kind) => BotProtocol.ParameterShape(kind);
 
-    // Request tokens carry only public aliases. Resolve against this exact view,
-    // never the seat's historical alias map; actual cell legality belongs to core.
-    internal static BotAction? ResolveRequest(BotView view, string token)
-    {
-        if (token.Length > BotProtocol.RequestChars) return null;
-        string[] f = token.Split(':');
-        if (f.Length < 4 || f[0] != "r" || f[1] != view.Tick.ToString(CultureInfo.InvariantCulture)) return null;
-        string kind = f[2], actor = f[3];
-        bool Cell(string n, out int value) => int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out value) && value is >= BotProtocol.MinCoordinate and <= BotProtocol.MaxCoordinate;
-        if (kind == "superweapon")
-        {
-            var sw = view.Superweapons?.FirstOrDefault(w => w.Type == actor);
-            if (sw?.Target == "none" && f.Length == 4) return new(token, kind, Type: actor);
-            if (sw?.Target == "cell" && f.Length == 6 && Cell(f[4], out int x) && Cell(f[5], out int y))
-                return new(token, kind, X: x, Y: y, Type: actor);
-            return null;
-        }
-        var own = view.Units.Concat(view.Buildings).FirstOrDefault(u => u.Id == actor);
-        if (own?.Capabilities?.Contains(kind) != true) return null;
-        return ParameterShape(kind) switch
-        {
-            "self" when f.Length == 4 => new(token, kind, actor),
-            "cell" when f.Length == 6 && Cell(f[4], out int x) && Cell(f[5], out int y) &&
-                (!BotProtocol.RequiresTerrain(kind) || view.ExploredTerrain is not null ||
-                 view.Terrain.Any(t => t.X == x && t.Y == y))
-                => new(token, kind, actor, x, y),
-            "object" when f.Length == 5 && f[4] != actor && TargetAllowed(f[4]) => new(token, kind, actor, Target: f[4]),
-            _ => null,
-        };
-
-        bool TargetAllowed(string alias)
-        {
-            var friendly = view.Units.Concat(view.Buildings).FirstOrDefault(u => u.Id == alias);
-            var enemy = view.Enemies.FirstOrDefault(u => u.Id == alias);
-            var neutral = view.NeutralBuildings.FirstOrDefault(u => u.Id == alias);
-            return BotProtocol.TargetAllowed(kind, friendly, enemy, neutral);
-        }
-    }
+    internal static BotAction? ResolveRequest(BotView view, string token) => BotProtocol.ResolveRequest(view, token);
 
     private static NativeOrder ParseOrder(string[] fields, bool vera, int sdk)
     {
@@ -643,17 +608,18 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         BotAction Project(NativeOrder o, int i)
         {
             string id = $"a{tick}_{i}";
-            return o.Kind switch
+            return BotProtocol.ShapeFor(o.Kind) switch
             {
-                "produce" or "hold" or "resume" or "cancel" => new(id, o.Kind, Type: o.Type, Category: o.Category),
-                "place" => new(id, o.Kind, X: o.Arg1, Y: o.Arg2, Type: o.Type, Category: o.Category),
-                "sell_wall" => new(id, o.Kind, X: o.Arg1, Y: o.Arg2),
-                _ when BotProtocol.IsObjectCandidate(o.Kind) => TargetAction(id, o),
-                "deploy" or "unload" or "repair" or "sell" =>
+                CandidateShape.Product => new(id, o.Kind, Type: o.Type, Category: o.Category),
+                CandidateShape.Placement => new(id, o.Kind, X: o.Arg1, Y: o.Arg2, Type: o.Type, Category: o.Category),
+                CandidateShape.WorldCell => new(id, o.Kind, X: o.Arg1, Y: o.Arg2),
+                CandidateShape.Object or CandidateShape.WorldTarget => TargetAction(id, o),
+                CandidateShape.Self =>
                     new(id, o.Kind, seatAliases[o.Subject],
                          Type: o.Type ?? (SdkVersion >= 5 ? ownById[o.Subject].Type : null),
                          Category: o.Category ?? (SdkVersion >= 5 ? ownById[o.Subject].Category : null)),
-                _ => new(id, o.Kind, seatAliases[o.Subject], o.Arg1, o.Arg2),
+                CandidateShape.Cell => new(id, o.Kind, seatAliases[o.Subject], o.Arg1, o.Arg2),
+                _ => throw new InvalidDataException("Unknown candidate projection"),
             };
         }
         BotAction TargetAction(string id, NativeOrder order)

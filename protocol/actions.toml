@@ -3,29 +3,29 @@ categories = ["building", "defense", "infantry", "vehicle", "aircraft", "naval"]
 
 # Public candidates use the current tick and the supplied opaque id.
 candidates = [
-  { name = "move" },
-  { name = "attack_move" },
-  { name = "harvest" },
-  { name = "force_attack" },
-  { name = "attack" },
-  { name = "force_attack_target", public = "force_attack" },
-  { name = "capture" },
-  { name = "infiltrate" },
-  { name = "engineer_repair" },
-  { name = "disguise" },
-  { name = "board" },
-  { name = "repair_vehicle" },
-  { name = "sell_wall" },
-  { name = "detonate" },
-  { name = "deploy" },
-  { name = "unload" },
-  { name = "repair" },
-  { name = "sell" },
-  { name = "produce" },
-  { name = "hold" },
-  { name = "resume" },
-  { name = "cancel" },
-  { name = "place" },
+  { name = "move", guard = "mobile" },
+  { name = "attack_move", guard = "mobile" },
+  { name = "harvest", guard = "mobile_sample" },
+  { name = "force_attack", guard = "mobile_sample" },
+  { name = "attack", guard = "mobile_enemy" },
+  { name = "force_attack_target", guard = "mobile_visible", public = "force_attack" },
+  { name = "capture", guard = "infantry_capture" },
+  { name = "infiltrate", guard = "infantry_enemy_building" },
+  { name = "engineer_repair", guard = "infantry_repair" },
+  { name = "disguise", guard = "infantry_enemy_infantry" },
+  { name = "board", guard = "mobile_transport" },
+  { name = "repair_vehicle", guard = "repair_damaged_vehicle" },
+  { name = "sell_wall", guard = "sample" },
+  { name = "detonate", guard = "visible" },
+  { name = "deploy", guard = "mobile" },
+  { name = "unload", guard = "transport" },
+  { name = "repair", guard = "damaged_building" },
+  { name = "sell", guard = "own_building" },
+  { name = "produce", guard = "offer" },
+  { name = "hold", guard = "queue_active" },
+  { name = "resume", guard = "queue_paused" },
+  { name = "cancel", guard = "queue_present" },
+  { name = "place", guard = "queue_ready" },
 ]
 
 parameterized = [
@@ -49,6 +49,14 @@ parameterized = [
   { name = "power_toggle", shape = "self", actor = "building" },
   { name = "set_archive", shape = "object", actor = "building", target = "visible" },
 ]
+
+[authorization]
+visibility = "current_seat"
+alias_lifetime = "current_tick"
+candidate = "current_action_id"
+parameterized = "actor_capabilities"
+superweapon = "superweapons"
+coordinates = "message_limits"
 
 [superweapon]
 name = "superweapon"

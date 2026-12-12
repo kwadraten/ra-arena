@@ -502,6 +502,8 @@ internal static class SelfTest
         const string contacts = "e\t6\t14\t12\tbuilding\tGAPILE\t80\nn\t7\t15\t12\tbuilding\tCAOILD\t100\n" +
             "e\t8\t16\t12\tinfantry\tE1\t100\n";
         const string cells = "t\t10\t10\t0\nt\t12\t12\t0\nt\t13\t12\t0\nt\t14\t12\t0\nt\t15\t12\t0\nt\t16\t12\t0\n";
+        ProtocolTest.CheckCandidates(gemHeader + own + actors + cells + contacts +
+            macro[..macro.IndexOf("a\tproduce", StringComparison.Ordinal)], Require);
         string fixture = header + own + actors + cells + contacts;
         string[] special = ["harvest\t1\t13\t12", "force_attack\t1\t13\t12", "force_attack_target\t1\t5\t0",
             "capture\t3\t7\t0", "capture\t3\t6\t0", "engineer_repair\t3\t5\t0", "infiltrate\t2\t6\t0",

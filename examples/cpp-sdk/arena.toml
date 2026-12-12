@@ -90,6 +90,10 @@ capability = "match-info-v1"
 [messages.act]
 allow = ["type", "tick", "actionId", "actionIds", "log"]
 exclusive = ["actionId", "actionIds"]
+tick = "current_observation"
+order_limit = "maxOrdersPerStep"
+single_null = "invalid_action"
+batch_null = "protocol_error"
 empty_array = "wait"
 single_wait = "wait"
 log = "string[]"
@@ -349,29 +353,29 @@ schema = 1
 categories = ["building", "defense", "infantry", "vehicle", "aircraft", "naval"]
 candidates = [
   { name = "wait", shape = "none", channel = "none" },
-  { name = "move", shape = "cell", channel = "object" },
-  { name = "attack_move", shape = "cell", channel = "object" },
-  { name = "harvest", shape = "cell", channel = "object" },
-  { name = "force_attack", shape = "cell", channel = "object" },
-  { name = "attack", shape = "object", channel = "object" },
-  { name = "force_attack", shape = "object", channel = "object" },
-  { name = "capture", shape = "object", channel = "object" },
-  { name = "infiltrate", shape = "object", channel = "object" },
-  { name = "engineer_repair", shape = "object", channel = "object" },
-  { name = "disguise", shape = "object", channel = "object" },
-  { name = "board", shape = "object", channel = "object" },
-  { name = "repair_vehicle", shape = "object", channel = "object" },
-  { name = "sell_wall", shape = "world_cell", channel = "wall" },
-  { name = "detonate", shape = "world_target", channel = "target" },
-  { name = "deploy", shape = "self", channel = "object" },
-  { name = "unload", shape = "self", channel = "object" },
-  { name = "repair", shape = "self", channel = "object" },
-  { name = "sell", shape = "self", channel = "object" },
-  { name = "produce", shape = "product", channel = "category" },
-  { name = "hold", shape = "product", channel = "category" },
-  { name = "resume", shape = "product", channel = "category" },
-  { name = "cancel", shape = "product", channel = "category" },
-  { name = "place", shape = "placement", channel = "category" },
+  { name = "move", shape = "cell", guard = "mobile", channel = "object" },
+  { name = "attack_move", shape = "cell", guard = "mobile", channel = "object" },
+  { name = "harvest", shape = "cell", guard = "mobile_sample", channel = "object" },
+  { name = "force_attack", shape = "cell", guard = "mobile_sample", channel = "object" },
+  { name = "attack", shape = "object", guard = "mobile_enemy", channel = "object" },
+  { name = "force_attack", shape = "object", guard = "mobile_visible", channel = "object" },
+  { name = "capture", shape = "object", guard = "infantry_capture", channel = "object" },
+  { name = "infiltrate", shape = "object", guard = "infantry_enemy_building", channel = "object" },
+  { name = "engineer_repair", shape = "object", guard = "infantry_repair", channel = "object" },
+  { name = "disguise", shape = "object", guard = "infantry_enemy_infantry", channel = "object" },
+  { name = "board", shape = "object", guard = "mobile_transport", channel = "object" },
+  { name = "repair_vehicle", shape = "object", guard = "repair_damaged_vehicle", channel = "object" },
+  { name = "sell_wall", shape = "world_cell", guard = "sample", channel = "wall" },
+  { name = "detonate", shape = "world_target", guard = "visible", channel = "target" },
+  { name = "deploy", shape = "self", guard = "mobile", channel = "object" },
+  { name = "unload", shape = "self", guard = "transport", channel = "object" },
+  { name = "repair", shape = "self", guard = "damaged_building", channel = "object" },
+  { name = "sell", shape = "self", guard = "own_building", channel = "object" },
+  { name = "produce", shape = "product", guard = "offer", channel = "category" },
+  { name = "hold", shape = "product", guard = "queue_active", channel = "category" },
+  { name = "resume", shape = "product", guard = "queue_paused", channel = "category" },
+  { name = "cancel", shape = "product", guard = "queue_present", channel = "category" },
+  { name = "place", shape = "placement", guard = "queue_ready", channel = "category" },
 ]
 parameterized = [
   { name = "stop", shape = "self", actor = "unit" },
@@ -394,6 +398,14 @@ parameterized = [
   { name = "power_toggle", shape = "self", actor = "building" },
   { name = "set_archive", shape = "object", actor = "building", target = "visible" },
 ]
+
+[actions.authorization]
+visibility = "current_seat"
+alias_lifetime = "current_tick"
+candidate = "current_action_id"
+parameterized = "actor_capabilities"
+superweapon = "superweapons"
+coordinates = "message_limits"
 
 [actions.superweapon]
 name = "superweapon"

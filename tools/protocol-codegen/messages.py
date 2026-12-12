@@ -63,7 +63,7 @@ def validate_messages(m, types):
             "incompatible reply field types")
     allowed = set()
     for name, properties in [("ready", {"require", "metadata", "format_gate", "capability"}),
-                             ("act", {"exclusive", "empty_array", "single_wait", "log", "invalid_action", "protocol_error"}),
+                             ("act", {"exclusive", "tick", "order_limit", "single_null", "batch_null", "empty_array", "single_wait", "log", "invalid_action", "protocol_error"}),
                              ("error", {"default_category"})]:
         spec = m[name]
         require(isinstance(spec, dict) and set(spec) == {"allow"} | properties, f"unexpected {name} rule")
@@ -77,6 +77,10 @@ def validate_messages(m, types):
             and m["ready"]["format_gate"] == "cpp" and m["error"]["default_category"] in categories,
             "invalid handshake or error rule")
     act = m["act"]
+    require(act["tick"] == "current_observation" and act["order_limit"] == "maxOrdersPerStep"
+            and types["BotView"].get(act["order_limit"], {}).get("type") == "i32"
+            and act["single_null"] == "invalid_action" and act["batch_null"] == "protocol_error",
+            "unsupported order envelope")
     require(act["exclusive"] == ["actionId", "actionIds"] and act["log"] == "string[]"
             and act["empty_array"] == act["single_wait"] == "wait" and act["invalid_action"] ==
             ["missing_order", "single_null", "non_string_order", "array_wait", "wrong_tick", "too_many",
@@ -134,6 +138,7 @@ def render(m, chunks):
                       "         ActionId.ValueKind == JsonValueKind.Undefined && ActionIds.ValueKind == JsonValueKind.Array)"]
         arg = "bool cpp" if name == "ready" else ""
         lines += [f"    internal bool Valid{upper(name)}({arg}) =>", "        " + " &&\n        ".join(terms) + ";", ""]
+    lines += [ORDERS.replace("@LIMIT@", upper(m["act"]["order_limit"])).replace("@WAIT@", m["act"]["single_wait"]), ""]
     lines += ["    internal bool ValidLog() => Log.ValueKind == JsonValueKind.Undefined ||",
               '        Type == "act" && Log.ValueKind == JsonValueKind.Array &&',
               "        Log.EnumerateArray().All(l => l.ValueKind == JsonValueKind.String);", "}", ""]
@@ -149,3 +154,24 @@ def render_stock(m, chunks):
             f'pub const RULE_CHUNK_BYTES: usize = {chunks["chunk_bytes"]};\n'
             f'pub const MAX_RULE_PARTS: usize = {chunks["max_parts"]};\n'
             f'pub const MAX_RULE_BYTES: usize = {ext["max_update_bytes"]};\n')
+
+
+ORDERS = """    internal string[] ResolveOrders(BotView view)
+    {
+        if (!ValidAct()) throw BotFault.Create("protocol_error");
+        bool batch = ActionIds.ValueKind != JsonValueKind.Undefined;
+        if (Tick != view.Tick || batch && ActionIds.GetArrayLength() > view.@LIMIT@)
+            throw BotFault.Create("invalid_action");
+
+        string ReadId(JsonElement value) => value.ValueKind == JsonValueKind.String
+            ? value.GetString()! : throw BotFault.Create("invalid_action");
+        string[] ids = batch ? ActionIds.EnumerateArray().Select(ReadId).ToArray() : [ReadId(ActionId)];
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in ids)
+        {
+            var action = view.Actions.FirstOrDefault(a => a.Id == id) ?? BotProtocol.ResolveRequest(view, id);
+            if (action is null || batch && action.Kind == "@WAIT@" || !keys.Add(BotProtocol.BatchKey(action)))
+                throw BotFault.Create("invalid_action");
+        }
+        return ids is ["@WAIT@"] ? [] : ids;
+    }"""

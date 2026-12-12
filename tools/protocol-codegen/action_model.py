@@ -9,16 +9,31 @@ TARGETS = {
     "own_or_neutral_building": '(friendly ?? neutral)?.Category == "building"',
     "visible": "(friendly ?? enemy ?? neutral) is not null",
 }
-CELL = "subject > 0 && a <= 511 && b <= 511 && fields == 5"
+CELL = "subject > 0 && ValidCell(a, b) && fields == 5"
 OBJECT = "subject > 0 && a > 0 && subject != a && b == 0 && fields == 5"
 SELF = "subject > 0 && a == 0 && b == 0 && fields == 5"
 CANDIDATE = {
     "Cell": CELL, "ForceCell": CELL, "Target": OBJECT, "TransportTarget": OBJECT,
     "Unit": SELF, "Building": SELF,
-    "WorldCell": "sdk == 6 && subject == 0 && a <= 511 && b <= 511 && fields == 5",
+    "WorldCell": "sdk == 6 && subject == 0 && ValidCell(a, b) && fields == 5",
     "WorldTarget": "sdk == 6 && subject == 0 && a > 0 && b == 0 && fields == 5",
-    "Product": "subject == 0 && a == 0 && b == 0 && fields == 7",
-    "Placement": 'subject == 0 && a <= 511 && b <= 511 && (a != 0 || b != 0) && fields == 7 && category is "building" or "defense"',
+    "Product": "subject == 0 && a == 0 && b == 0 && fields == 7 && category is not null && ProductionCategory(category)",
+    "Placement": 'subject == 0 && ValidCell(a, b) && (a != 0 || b != 0) && fields == 7 && category is "building" or "defense"',
+}
+SHAPES = {"Target": "object", "TransportTarget": "object", "Cell": "cell", "ForceCell": "cell",
+          "Building": "self", "Unit": "self", "Product": "product", "Placement": "placement",
+          "WorldCell": "world_cell", "WorldTarget": "world_target"}
+GUARDS = {
+    "Cell": {"mobile", "mobile_sample"},
+    "ForceCell": {"mobile_sample"},
+    "Target": {"infantry_capture", "infantry_enemy_building", "infantry_enemy_infantry", "infantry_repair", "mobile_enemy", "mobile_visible"},
+    "TransportTarget": {"mobile_transport", "repair_damaged_vehicle"},
+    "WorldCell": {"sample"},
+    "WorldTarget": {"visible"},
+    "Unit": {"mobile", "transport"},
+    "Building": {"damaged_building", "own_building"},
+    "Product": {"offer", "queue_active", "queue_paused", "queue_present"},
+    "Placement": {"queue_ready"},
 }
 CHANNEL = {"Product": "product", "Placement": "product", "WorldCell": "world_cell",
            "WorldTarget": "world_target", "SuperWeapon": "superweapon"}
@@ -48,8 +63,11 @@ def unique(rows, key):
 
 
 def validate(data, wire):
-    require(set(data) == {"schema", "categories", "parameterized", "candidates", "superweapon", "batch"}
+    require(set(data) == {"schema", "categories", "parameterized", "candidates", "superweapon", "batch", "authorization"}
             and type(data["schema"]) is int and data["schema"] == 1, "invalid actions schema")
+    require(data["authorization"] == dict(visibility="current_seat", alias_lifetime="current_tick",
+            candidate="current_action_id", parameterized="actor_capabilities", superweapon="superweapons",
+            coordinates="message_limits"), "incompatible action authorization")
     require(set(wire) == {"schema", "version", "lane_variants", "kinds", "capabilities_per_actor"}
             and type(wire["schema"]) is int and wire["schema"] == 1 and type(wire["version"]) is int
             and wire["version"] == 6, "expected VR1 v6")
@@ -75,7 +93,8 @@ def validate(data, wire):
     require(set(kinds) == set(candidates) | set(params) | {"superweapon"}
             and kinds["superweapon"]["scope"] == "SuperWeapon", "unresolved action or VR1 binding")
     for name, row in candidates.items():
-        require(set(row) <= {"name", "public"} and kinds[name]["scope"] in CANDIDATE and
+        require(set(row) <= {"name", "public", "guard"} and kinds[name]["scope"] in CANDIDATE
+                and isinstance(row.get("guard"), str) and row["guard"] in GUARDS[kinds[name]["scope"]] and
                 ("public" not in row or (name == "force_attack_target" and row["public"] == "force_attack"
                                          and row["public"] in candidates)), f"invalid candidate {name}")
     for name, row in params.items():

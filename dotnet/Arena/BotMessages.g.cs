@@ -98,6 +98,26 @@ internal sealed record BotReply(
         Capability is null &&
         (Category is null || BotProtocol.IsCategory(Category));
 
+    internal string[] ResolveOrders(BotView view)
+    {
+        if (!ValidAct()) throw BotFault.Create("protocol_error");
+        bool batch = ActionIds.ValueKind != JsonValueKind.Undefined;
+        if (Tick != view.Tick || batch && ActionIds.GetArrayLength() > view.MaxOrdersPerStep)
+            throw BotFault.Create("invalid_action");
+
+        string ReadId(JsonElement value) => value.ValueKind == JsonValueKind.String
+            ? value.GetString()! : throw BotFault.Create("invalid_action");
+        string[] ids = batch ? ActionIds.EnumerateArray().Select(ReadId).ToArray() : [ReadId(ActionId)];
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var id in ids)
+        {
+            var action = view.Actions.FirstOrDefault(a => a.Id == id) ?? BotProtocol.ResolveRequest(view, id);
+            if (action is null || batch && action.Kind == "wait" || !keys.Add(BotProtocol.BatchKey(action)))
+                throw BotFault.Create("invalid_action");
+        }
+        return ids is ["wait"] ? [] : ids;
+    }
+
     internal bool ValidLog() => Log.ValueKind == JsonValueKind.Undefined ||
         Type == "act" && Log.ValueKind == JsonValueKind.Array &&
         Log.EnumerateArray().All(l => l.ValueKind == JsonValueKind.String);

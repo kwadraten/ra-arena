@@ -61,6 +61,10 @@ capability = "match-info-v1"
 [act]
 allow = ["type", "tick", "actionId", "actionIds", "log"]
 exclusive = ["actionId", "actionIds"]
+tick = "current_observation"
+order_limit = "maxOrdersPerStep"
+single_null = "invalid_action"
+batch_null = "protocol_error"
 empty_array = "wait"
 single_wait = "wait"
 log = "string[]"

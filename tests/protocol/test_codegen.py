@@ -1,4 +1,5 @@
 """Check malformed definitions and output drift without writing into the checkout."""
+import json
 from pathlib import Path
 import shutil
 import subprocess
@@ -32,6 +33,9 @@ class BaselineTests(unittest.TestCase):
     def test_actor_and_wire_limits_are_independent(self):
         actions = tomllib.loads((ROOT / SOURCE).read_text(encoding="utf-8"))["parameterized"]
         wire = tomllib.loads((ROOT / "protocol/transport/vr1.toml").read_text(encoding="utf-8"))
+        vectors = json.loads((ROOT / "tests/protocol/candidates.json").read_bytes())
+        candidates = tomllib.loads((ROOT / SOURCE).read_text(encoding="utf-8"))["candidates"]
+        self.assertCountEqual([row[0] for row in vectors], [row["name"] for row in candidates])
         self.assertEqual(len({a["name"] for a in actions}), 19)
         self.assertEqual(wire["capabilities_per_actor"], 17)
         self.assertEqual([sum(a["actor"] == kind for a in actions) for kind in ("unit", "building")], [15, 4])
@@ -127,6 +131,9 @@ class CodegenTests(unittest.TestCase):
             ("profiles/wasm", 'standalone = 4_000_000_000', 'standalone = -1'),
             ("profiles/wasm", 'revision = 4201', 'revision = 4998'),
             ("profiles/cpp", '"binary_grid", "binary_view"', '"binary_view", "binary_grid"'),
+            ("profiles/cpp", 'current_tick', 'entire_round'),
+            ("profiles/cpp", 'actor_capabilities', 'all'),
+            ("profiles/cpp", 'r:{tick}', 'r:0'),
             ("profiles/cpp", '"binary_grid", ', ''),
             ("profiles/wasm", 'revision = 4201', 'revision = 4400'),
             ("profiles/wasm", 'base = 100000\n', 'base = 500000\n'),
@@ -163,6 +170,9 @@ class CodegenTests(unittest.TestCase):
             ("types", 'type = "BotUnit[]"', 'type = "BotView[]"'),
             ("types", 'default = 1', 'default = "null"'),
             ("messages", 'expect = ["act", "error"]', 'expect = ["ready"]'),
+            ("messages", 'tick = "current_observation"', 'tick = "last_completed"'),
+            ("messages", 'batch_null = "protocol_error"', 'batch_null = "wait"'),
+            ("messages", 'single_null = "invalid_action"', 'single_null = "wait"'),
             ("messages", 'empty_array = "wait"', 'empty_array = "invalid"'),
             ("messages", '"ADOG", "CARRIER"', '"ADOG", "ADOG"'),
             ("messages", '"role", "currentOptions"', '"role", "role", "currentOptions"'),
@@ -199,6 +209,7 @@ class CodegenTests(unittest.TestCase):
                          ('"stop"', '"superweapon"'), ('"stop"', '"missing"'),
                          ('"self"', '"cell"'), ('"self"', '"unknown"'), ('actor =', 'other ='),
                          ('"own_building"', '"any"'), ('"sample_or_map"', '"unknown"'),
+                         ('guard = "mobile"', 'guard = "offer"'), ('"current_tick"', '"any_tick"'),
                          ('"seat"', '"object"'), ('public = "force_attack"', 'public = "missing"')]:
             with self.subTest(new=new):
                 (self.root / SOURCE).write_text(original.replace(old, new, 1), encoding="utf-8")

@@ -1,5 +1,6 @@
 // Generated from protocol/actions.toml and protocol/transport/vr1.toml by tools/protocol-codegen/generate.py. Do not edit.
 #nullable enable
+using System.Globalization;
 namespace RaArena;
 
 internal static partial class BotProtocol
@@ -15,8 +16,82 @@ internal static partial class BotProtocol
     internal static bool RequiresTerrain(string kind) =>
         kind is "march" or "attack_march";
 
+    internal enum CandidateGuard
+    {
+        Unknown,
+        DamagedBuilding,
+        InfantryCapture,
+        InfantryEnemyBuilding,
+        InfantryEnemyInfantry,
+        InfantryRepair,
+        Mobile,
+        MobileEnemy,
+        MobileSample,
+        MobileTransport,
+        MobileVisible,
+        Offer,
+        OwnBuilding,
+        QueueActive,
+        QueuePaused,
+        QueuePresent,
+        QueueReady,
+        RepairDamagedVehicle,
+        Sample,
+        Transport,
+        Visible,
+    }
+
+    internal static CandidateGuard GuardFor(string kind) => kind switch
+    {
+        "move" or "attack_move" or "deploy" => CandidateGuard.Mobile,
+        "harvest" or "force_attack" => CandidateGuard.MobileSample,
+        "attack" => CandidateGuard.MobileEnemy,
+        "force_attack_target" => CandidateGuard.MobileVisible,
+        "capture" => CandidateGuard.InfantryCapture,
+        "infiltrate" => CandidateGuard.InfantryEnemyBuilding,
+        "engineer_repair" => CandidateGuard.InfantryRepair,
+        "disguise" => CandidateGuard.InfantryEnemyInfantry,
+        "board" => CandidateGuard.MobileTransport,
+        "repair_vehicle" => CandidateGuard.RepairDamagedVehicle,
+        "sell_wall" => CandidateGuard.Sample,
+        "detonate" => CandidateGuard.Visible,
+        "unload" => CandidateGuard.Transport,
+        "repair" => CandidateGuard.DamagedBuilding,
+        "sell" => CandidateGuard.OwnBuilding,
+        "produce" => CandidateGuard.Offer,
+        "hold" => CandidateGuard.QueueActive,
+        "resume" => CandidateGuard.QueuePaused,
+        "cancel" => CandidateGuard.QueuePresent,
+        "place" => CandidateGuard.QueueReady,
+        _ => CandidateGuard.Unknown,
+    };
+
+    internal enum CandidateShape
+    {
+        Unknown,
+        Cell,
+        Object,
+        Placement,
+        Product,
+        Self,
+        WorldCell,
+        WorldTarget,
+    }
+
+    internal static CandidateShape ShapeFor(string kind) => kind switch
+    {
+        "move" or "attack_move" or "harvest" or "force_attack" => CandidateShape.Cell,
+        "attack" or "force_attack_target" or "capture" or "infiltrate" or "engineer_repair" or "disguise" or "board" or "repair_vehicle" => CandidateShape.Object,
+        "sell_wall" => CandidateShape.WorldCell,
+        "detonate" => CandidateShape.WorldTarget,
+        "deploy" or "unload" or "repair" or "sell" => CandidateShape.Self,
+        "produce" or "hold" or "resume" or "cancel" => CandidateShape.Product,
+        "place" => CandidateShape.Placement,
+        _ => CandidateShape.Unknown,
+    };
+
     internal static bool IsObjectCandidate(string kind) =>
-        kind is "attack" or "force_attack_target" or "capture" or "infiltrate" or "engineer_repair" or "disguise" or "board" or "repair_vehicle" or "detonate";
+        ShapeFor(kind) is CandidateShape.Object or CandidateShape.WorldTarget;
 
     internal static string? ParameterShape(string kind) => kind switch
     {
@@ -43,15 +118,60 @@ internal static partial class BotProtocol
         _ => false,
     };
 
+    private static bool ValidCell(int x, int y) =>
+        x is >= MinCoordinate and <= MaxCoordinate && y is >= MinCoordinate and <= MaxCoordinate;
+
+    // Request tokens carry only public aliases. Resolve against this exact view,
+    // never the seat's historical alias map; actual cell legality belongs to core.
+    internal static BotAction? ResolveRequest(BotView view, string token)
+    {
+        if (token.Length > BotProtocol.RequestChars) return null;
+        string[] f = token.Split(':');
+        if (f.Length < 4 || f[0] != "r" || f[1] != view.Tick.ToString(CultureInfo.InvariantCulture)) return null;
+        string kind = f[2], actor = f[3];
+        static bool Cell(string n, out int value) =>
+            int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out value) &&
+            value is >= MinCoordinate and <= MaxCoordinate;
+        if (kind == "superweapon")
+        {
+            var sw = view.Superweapons?.FirstOrDefault(w => w.Type == actor);
+            if (sw?.Target == "none" && f.Length == 4) return new(token, kind, Type: actor);
+            if (sw?.Target == "cell" && f.Length == 6 && Cell(f[4], out int x) && Cell(f[5], out int y))
+                return new(token, kind, X: x, Y: y, Type: actor);
+            return null;
+        }
+        var actors = BuildingParameter(kind) ? view.Buildings : view.Units;
+        var own = actors.FirstOrDefault(u => u.Id == actor);
+        if (own?.Capabilities?.Contains(kind) != true) return null;
+        return ParameterShape(kind) switch
+        {
+            "self" when f.Length == 4 => new(token, kind, actor),
+            "cell" when f.Length == 6 && Cell(f[4], out int x) && Cell(f[5], out int y) &&
+                (!BotProtocol.RequiresTerrain(kind) || view.ExploredTerrain is not null ||
+                 view.Terrain.Any(t => t.X == x && t.Y == y))
+                => new(token, kind, actor, x, y),
+            "object" when f.Length == 5 && f[4] != actor && AllowsAlias(f[4]) => new(token, kind, actor, Target: f[4]),
+            _ => null,
+        };
+
+        bool AllowsAlias(string alias)
+        {
+            var friendly = view.Units.Concat(view.Buildings).FirstOrDefault(u => u.Id == alias);
+            var enemy = view.Enemies.FirstOrDefault(u => u.Id == alias);
+            var neutral = view.NeutralBuildings.FirstOrDefault(u => u.Id == alias);
+            return BotProtocol.TargetAllowed(kind, friendly, enemy, neutral);
+        }
+    }
+
     internal static bool ValidCandidate(string kind, int subject, int a, int b, string? category, int fields, int sdk) => kind switch
     {
-        "move" or "attack_move" or "harvest" or "force_attack" => subject > 0 && a <= 511 && b <= 511 && fields == 5,
+        "move" or "attack_move" or "harvest" or "force_attack" => subject > 0 && ValidCell(a, b) && fields == 5,
         "attack" or "force_attack_target" or "capture" or "infiltrate" or "engineer_repair" or "disguise" or "board" or "repair_vehicle" => subject > 0 && a > 0 && subject != a && b == 0 && fields == 5,
-        "sell_wall" => sdk == 6 && subject == 0 && a <= 511 && b <= 511 && fields == 5,
+        "sell_wall" => sdk == 6 && subject == 0 && ValidCell(a, b) && fields == 5,
         "detonate" => sdk == 6 && subject == 0 && a > 0 && b == 0 && fields == 5,
         "deploy" or "unload" or "repair" or "sell" => subject > 0 && a == 0 && b == 0 && fields == 5,
-        "produce" or "hold" or "resume" or "cancel" => subject == 0 && a == 0 && b == 0 && fields == 7,
-        "place" => subject == 0 && a <= 511 && b <= 511 && (a != 0 || b != 0) && fields == 7 && category is "building" or "defense",
+        "produce" or "hold" or "resume" or "cancel" => subject == 0 && a == 0 && b == 0 && fields == 7 && category is not null && ProductionCategory(category),
+        "place" => subject == 0 && ValidCell(a, b) && (a != 0 || b != 0) && fields == 7 && category is "building" or "defense",
         _ => false,
     };
 

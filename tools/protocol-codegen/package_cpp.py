@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import tomllib
 
-from action_model import require, CHANNEL
+from action_model import require, CHANNEL, SHAPES
 
 
 def literal(value):
@@ -39,15 +39,22 @@ def definition(profile, model, messages, actions, wire, view, grid):
     require(profile.get("language") == "cpp" and profile.get("protocol") == messages["version"]
             and profile.get("input") == model["root"] and profile.get("entry") == "ra_arena_bot.hpp",
             "invalid C++ profile")
+    auth = actions["authorization"]
+    require(all(profile.get(key) == auth[key] for key in ("visibility", "alias_lifetime", "candidate"))
+            and profile.get("authorization") == auth["parameterized"]
+            and profile.get("superweapon_authorization") == auth["superweapon"]
+            and profile.get("superweapon_actor") == "type"
+            and profile.get("request") == "r:{tick}:{kind}:{actor}"
+            and profile.get("cell_suffix") == ":{x}:{y}" and profile.get("object_suffix") == ":{target}"
+            and profile.get("map_rule") == "sample_or_map" and profile.get("map_presence") == "exploredTerrain"
+            and profile.get("map_absent") == "require_terrain_sample" and profile.get("map_present") == "defer_to_engine",
+            "C++ request profile disagrees with action authorization")
     # Internal host names and order payloads are deliberately absent from the public package.
     scopes = {k["name"]: k["scope"] for k in wire["kinds"]}
-    shapes = {"Target": "object", "TransportTarget": "object", "Cell": "cell", "ForceCell": "cell",
-              "Building": "self", "Unit": "self", "Product": "product", "Placement": "placement",
-              "WorldCell": "world_cell", "WorldTarget": "world_target"}
     public = [{"name": "wait", "shape": "none", "channel": "none"}]
     for c in actions["candidates"]:
         scope = scopes[c["name"]]
-        public.append(dict(name=c.get("public", c["name"]), shape=shapes[scope],
+        public.append(dict(name=c.get("public", c["name"]), shape=SHAPES[scope], guard=c["guard"],
                            channel=actions["batch"][CHANNEL.get(scope, "actor")]))
     sections = dict(profile=profile, messages=messages, observation=model,
                     actions={**actions, "candidates": public}, view=view, grid=grid)

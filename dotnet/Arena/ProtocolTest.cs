@@ -10,6 +10,23 @@ internal static class ProtocolTest
         return reader.ReadToEnd().ReplaceLineEndings("\n");
     }
 
+    internal static void CheckCandidates(string snapshot, Action<bool, string> require)
+    {
+        var vectors = JsonSerializer.Deserialize<string[][]>(Fixture("candidates.json"))!;
+        foreach (var row in vectors)
+        {
+            string kind = row[0];
+            string Wire(string args) => snapshot + $"a\t{kind}\t{args.Replace(' ', '\t')}\n";
+            var view = NativeView.ParseVera(Wire(row[1])).Filter(2, [10, 10], new());
+            string expected = kind == "force_attack_target" ? "force_attack" : kind;
+            require(view.Actions is [{ Kind: "wait" }, { Id: "a2_0" } action] && action.Kind == expected,
+                $"unexpected VR1 candidate projection for {kind}");
+            try { NativeView.ParseVera(Wire(row[2])); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException($"Accepted invalid VR1 candidate {kind}");
+        }
+    }
+
     private static async Task CheckRuleParts(Action<bool, string> require)
     {
         byte[] data = Enumerable.Repeat((byte)'a', BotProtocol.RuleChunkBytes).Append((byte)'b').ToArray();
@@ -246,6 +263,11 @@ internal static class ProtocolTest
         }) await BotPackagingTest.ExpectFaultAsync("ids", "invalid_action", batch, require, ids);
         foreach (var (raw, category) in new[] {
             ("""{"type":"act","tick":2,"actionIds":[],"actionId":"wait"}""", "protocol_error"),
+            ("""{"type":"act","tick":2,"actionIds":[],"actionId":null}""", "protocol_error"),
+            ("""{"type":"act","tick":2,"actionIds":[null]}""", "invalid_action"),
+            ("""{"type":"act","tick":2,"actionIds":["wait"]}""", "invalid_action"),
+            ("""{"type":"act","tick":2,"actionIds":[],"log":null}""", "protocol_error"),
+            ("""{"type":"act","tick":1,"actionIds":[]}""", "invalid_action"),
             ("""{"type":"act","tick":2,"actionIds":null}""", "protocol_error"),
             ("""{"type":"act","tick":2,"actionId":null}""", "invalid_action"),
             ("""{"type":"act","tick":2}""", "invalid_action"),
@@ -292,12 +314,24 @@ internal static class ProtocolTest
                 require((result is not null) == targets.Contains(id), $"scope of {kind} for {id}");
             }
         }
+        var mismatched = authorized with
+        {
+            Units = [authorized.Units[0] with { Capabilities = ["power_toggle"] }],
+            Buildings = [authorized.Buildings[0] with { Capabilities = ["stop"] }],
+        };
+        require(NativeView.ResolveRequest(mismatched, "r:2:power_toggle:u1") is null &&
+                NativeView.ResolveRequest(mismatched, "r:2:stop:b1") is null, "capability must match actor class");
         require(BotProtocol.PublicKind("force_attack_target") == "force_attack" &&
                 BotProtocol.PublicKind("attack") == "attack", "candidate projection");
         require(BotProtocol.BatchKey(new("a", "detonate", Target: "u1")) ==
                 BotProtocol.BatchKey(new("b", "stop", "u1")) &&
                 BotProtocol.BatchKey(new("c", "sell_wall", X: 9, Y: 10)) !=
                 BotProtocol.BatchKey(new("d", "sell_wall", X: 10, Y: 9)), "world orders share the correct channels");
+        require(!BotProtocol.ValidCandidate("move", 1, -1, 0, null, 5, 6) &&
+                !BotProtocol.ValidCandidate("move", 1, 0, 512, null, 5, 6) &&
+                BotProtocol.ValidCandidate("move", 1, 0, 511, null, 5, 6) &&
+                !BotProtocol.ValidCandidate("produce", 0, 0, 0, "unknown", 7, 6) &&
+                BotProtocol.ValidCandidate("produce", 0, 0, 0, "vehicle", 7, 6), "candidate range and category");
         require(!BotProtocol.ValidCandidate("march", 1, 10, 10, null, 5, 6) &&
                 !BotProtocol.ValidCandidate("guard_target", 1, 2, 0, null, 5, 6) &&
                 !BotProtocol.ValidCandidate("superweapon", 0, 10, 10, null, 5, 6) &&

@@ -27,6 +27,6 @@ moon -C examples/moonbit-sdk check --target wasm
 
 [actions.toml](../../protocol/actions.toml) 中 `schema = 1` 的 `parameterized` 是有序数组。每个条目有三个必填字段。名称 `name` 必须对应 [VR1 绑定](../../protocol/transport/vr1.toml) 中的动作，`actor` 取 `unit` 或 `building`，`shape` 取 `self`、`cell` 或 `object`。顺序决定 VR1 能力行的输出顺序。对象请求还须指定 `target`，远程行军用 `terrain` 声明探索地图规则。超武由独立的类型和目标模式授权，不能写入此数组。
 
-`candidates` 列出可由 host 提供的普通候选，`public` 在内部和公开名称不同时指定公开名称。`batch` 声明批次互斥键。生成器为 C# 生成候选形状和请求目标检查，为 Rust 生成 Kind、顺序和生产类别映射，两端共同生成互斥键。
+`candidates` 列出可由 host 提供的普通候选，`guard` 选择该候选的动态授权检查，`public` 在内部和公开名称不同时指定公开名称。`batch` 声明批次互斥键。生成器为 C# 生成候选形状、授权分派、请求目标检查和回复解析，为 Rust 生成 Kind、顺序和生产类别映射，两端共同生成互斥键。
 
 [view.toml](../../protocol/transport/view.toml) 指定各版本的列顺序、标志位和回退条件。[grid.toml](../../protocol/transport/grid.toml) 定义地形载荷。生成器输出 C# VIEW 编码与 C++ 解码，共用 GRID 常量。基础整数、符号表和位图读写由各语言运行库实现。引擎动态合法性检查与上游 WASM 绑定独立维护。修改行为时先查阅[兼容性用例](../../tests/protocol/README.md)，不要从生成结果覆盖固定样例。

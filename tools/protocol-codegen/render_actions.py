@@ -1,7 +1,7 @@
 """Render validated action definitions into production code."""
 from collections import defaultdict
 
-from action_model import BATCH, CANDIDATE, CHANNEL, TARGETS
+from action_model import BATCH, CANDIDATE, CHANNEL, GUARDS, SHAPES, TARGETS
 
 
 def alternatives(names):
@@ -20,21 +20,38 @@ def switch(signature, pairs, fallback):
 
 
 def csharp(data, wire, kinds, candidates, params):
-    lines = ["#nullable enable", "namespace RaArena;", "", "internal static partial class BotProtocol", "{",
+    lines = ["#nullable enable", "using System.Globalization;", "namespace RaArena;", "", "internal static partial class BotProtocol", "{",
              f'    internal const int CapabilitiesPerActor = {wire["capabilities_per_actor"]};', ""]
     for label, names in [
         ("ProductionCategory", data["categories"]),
         ("BuildingParameter", [n for n, p in params.items() if p["actor"] == "building"]),
         ("RequiresTerrain", [n for n, p in params.items() if "terrain" in p]),
-        ("IsObjectCandidate", [n for n in candidates if kinds[n]["scope"] in ("Target", "TransportTarget", "WorldTarget")]),
     ]:
         condition = "kind is " + alternatives(names) if names else "false"
         lines.extend([f"    internal static bool {label}(string kind) =>", f"        {condition};", ""])
+
+    def variant(name):
+        return "".join(part.title() for part in name.split("_"))
+
+    def candidate_enum(label, values, selected):
+        enum = "Candidate" + label
+        lines.extend([f"    internal enum {enum}", "    {", "        Unknown,",
+                      *(f"        {variant(v)}," for v in sorted(values)), "    }", ""])
+        lines.extend(switch(f"{enum} {label}For(string kind)",
+                            [(n, f"{enum}.{variant(selected(n))}") for n in candidates], f"{enum}.Unknown"))
+
+    candidate_enum("Guard", set().union(*GUARDS.values()), lambda n: candidates[n]["guard"])
+    candidate_enum("Shape", set(SHAPES.values()), lambda n: SHAPES[kinds[n]["scope"]])
+    lines += ["    internal static bool IsObjectCandidate(string kind) =>",
+              "        ShapeFor(kind) is CandidateShape.Object or CandidateShape.WorldTarget;", ""]
     lines += switch("string? ParameterShape(string kind)", [(n, f'"{p["shape"]}"') for n, p in params.items()], "null")
     lines += switch("string PublicKind(string kind)",
                     [(n, f'"{c["public"]}"') for n, c in candidates.items() if "public" in c], "kind")
     lines += switch("bool TargetAllowed(string kind, BotUnit? friendly, BotUnit? enemy, BotUnit? neutral)",
                     [(n, TARGETS[p["target"]]) for n, p in params.items() if "target" in p], "false")
+    lines += ["    private static bool ValidCell(int x, int y) =>",
+              "        x is >= MinCoordinate and <= MaxCoordinate && y is >= MinCoordinate and <= MaxCoordinate;", "",
+              REQUEST.replace("@SPECIAL@", data["superweapon"]["name"]), ""]
     lines += switch("bool ValidCandidate(string kind, int subject, int a, int b, string? category, int fields, int sdk)",
                     [(n, CANDIDATE[kinds[n]["scope"]]) for n in candidates], "false")
     lines += ["    internal static string BatchKey(BotAction action) => action.Kind switch", "    {"]
@@ -73,3 +90,46 @@ def rust(data, wire, kinds, params):
             lines.append(f'            Kind::{k["variant"]} => {BATCH[data["batch"][channel]][1]},')
     lines += [f'            _ => {BATCH[data["batch"]["actor"]][1]},', "        }", "    }", "}", ""]
     return lines
+
+
+REQUEST = """    // Request tokens carry only public aliases. Resolve against this exact view,
+    // never the seat's historical alias map; actual cell legality belongs to core.
+    internal static BotAction? ResolveRequest(BotView view, string token)
+    {
+        if (token.Length > BotProtocol.RequestChars) return null;
+        string[] f = token.Split(':');
+        if (f.Length < 4 || f[0] != "r" || f[1] != view.Tick.ToString(CultureInfo.InvariantCulture)) return null;
+        string kind = f[2], actor = f[3];
+        static bool Cell(string n, out int value) =>
+            int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out value) &&
+            value is >= MinCoordinate and <= MaxCoordinate;
+        if (kind == "@SPECIAL@")
+        {
+            var sw = view.Superweapons?.FirstOrDefault(w => w.Type == actor);
+            if (sw?.Target == "none" && f.Length == 4) return new(token, kind, Type: actor);
+            if (sw?.Target == "cell" && f.Length == 6 && Cell(f[4], out int x) && Cell(f[5], out int y))
+                return new(token, kind, X: x, Y: y, Type: actor);
+            return null;
+        }
+        var actors = BuildingParameter(kind) ? view.Buildings : view.Units;
+        var own = actors.FirstOrDefault(u => u.Id == actor);
+        if (own?.Capabilities?.Contains(kind) != true) return null;
+        return ParameterShape(kind) switch
+        {
+            "self" when f.Length == 4 => new(token, kind, actor),
+            "cell" when f.Length == 6 && Cell(f[4], out int x) && Cell(f[5], out int y) &&
+                (!BotProtocol.RequiresTerrain(kind) || view.ExploredTerrain is not null ||
+                 view.Terrain.Any(t => t.X == x && t.Y == y))
+                => new(token, kind, actor, x, y),
+            "object" when f.Length == 5 && f[4] != actor && AllowsAlias(f[4]) => new(token, kind, actor, Target: f[4]),
+            _ => null,
+        };
+
+        bool AllowsAlias(string alias)
+        {
+            var friendly = view.Units.Concat(view.Buildings).FirstOrDefault(u => u.Id == alias);
+            var enemy = view.Enemies.FirstOrDefault(u => u.Id == alias);
+            var neutral = view.NeutralBuildings.FirstOrDefault(u => u.Id == alias);
+            return BotProtocol.TargetAllowed(kind, friendly, enemy, neutral);
+        }
+    }"""

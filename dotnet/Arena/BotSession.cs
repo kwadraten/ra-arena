@@ -261,24 +261,7 @@ internal sealed class BotSession : IDisposable
             trace.Observation = line;
         }
         var msg = await ExchangeAsync(wire, TimeSpan.FromMilliseconds(timeoutMs), ct, trace: trace, accountTimeout: accountTimeout);
-        bool array = msg.ActionIds.ValueKind != JsonValueKind.Undefined;
-        if (!msg.ValidAct())
-            throw BotFault.Create("protocol_error");
-        if (msg.Tick != view.Tick || array && msg.ActionIds.GetArrayLength() > view.MaxOrdersPerStep)
-            throw BotFault.Create("invalid_action");
-        var ids = array ? msg.ActionIds.EnumerateArray().Select(e => e.ValueKind == JsonValueKind.String ? e.GetString() : null).ToArray() :
-            [msg.ActionId.ValueKind == JsonValueKind.String ? msg.ActionId.GetString() : null];
-        var keys = new HashSet<string>(StringComparer.Ordinal);
-        foreach (string? id in ids)
-        {
-            var action = id is null ? null : view.Actions.FirstOrDefault(a => a.Id == id) ??
-                NativeView.ResolveRequest(view, id);
-            if (action is null || action.Kind == "wait" && array)
-                throw BotFault.Create("invalid_action");
-            string key = BotProtocol.BatchKey(action);
-            if (!keys.Add(key)) throw BotFault.Create("invalid_action");
-        }
-        string[] selected = ids is ["wait"] ? [] : ids.Select(id => id!).ToArray();
+        var selected = msg.ResolveOrders(view);
         if (trace is not null) trace.Chosen = selected;
         return selected;
     }
