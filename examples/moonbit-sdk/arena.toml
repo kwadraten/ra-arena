@@ -95,6 +95,13 @@ access_scope = "base_tech_vs_room_limit"
 objective_deadline_string = 4096
 prerequisites_scope = "stock_types_own_buildings"
 
+[match_delivery]
+fixed = ["map", "mode", "competitorSeats", "initialOptions"]
+live = ["role", "currentOptions", "objectiveState", "objectives"]
+derived = ["revision", "baseRevision", "effectiveFrame", "rulesState", "typeRules", "stockPrerequisitesMet"]
+missed_update = "full_snapshot"
+unchanged = "omit"
+
 [units]
 frame = "logic_frame"
 decision = "decision_index"

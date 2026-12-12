@@ -96,6 +96,19 @@ class CodegenTests(unittest.TestCase):
         for file, expected in by_file.items():
             self.assertIn(expected, (self.root / file).read_bytes(), file)
 
+    def test_match_fields_need_delivery_rules(self):
+        path = self.root / "protocol/types.toml"
+        field = '  { name = "role", type = "string" },'
+        path.write_text(path.read_text(encoding="utf-8").replace(field, field + '\n  { name = "weather", type = "string" },'), encoding="utf-8")
+        missing = self.generate()
+        self.assertNotEqual(missing.returncode, 0)
+        self.assertIn(b"MatchInfo delivery rule", missing.stderr)
+        policy = self.root / "protocol/messages.toml"
+        policy.write_text(policy.read_text(encoding="utf-8").replace('live = ["role"', 'live = ["weather", "role"'), encoding="utf-8")
+        self.assertEqual(self.generate().returncode, 0)
+        sender = self.root / "dotnet/Arena/PublicRuleCache.g.cs"
+        self.assertIn("last.Weather == next.Weather", sender.read_text())
+
     def test_scenario_bounds_rebuild_both_readers(self):
         self.assertEqual(self.generate().returncode, 0)
         path = self.root / "protocol/transport/scenario.toml"
@@ -152,6 +165,9 @@ class CodegenTests(unittest.TestCase):
             ("messages", 'expect = ["act", "error"]', 'expect = ["ready"]'),
             ("messages", 'empty_array = "wait"', 'empty_array = "invalid"'),
             ("messages", '"ADOG", "CARRIER"', '"ADOG", "ADOG"'),
+            ("messages", '"role", "currentOptions"', '"role", "role", "currentOptions"'),
+            ("messages", '"map", "mode", "competitorSeats"', '"map", "mode"'),
+            ("messages", 'missed_update = "full_snapshot"', 'missed_update = "delta"'),
             ("messages", 'first_revision = 1', 'first_revision = true'),
             ("messages", 'type_rules = "append_once"', 'type_rules = "replace"'),
             ("messages", 'chunk_bytes = 2048', 'chunk_bytes = 2049'),

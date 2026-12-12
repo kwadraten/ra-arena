@@ -128,6 +128,7 @@ def main():
         sdk.with_name("arena.toml"): package_cpp.definition(profile, model, msg, data, wire, view, grid),
         ROOT / "dotnet/Arena/BinaryBotView.g.cs": binary,
         ROOT / "dotnet/Arena/BotTypes.g.cs": declarations(types, "cs"),
+        ROOT / "dotnet/Arena/PublicRuleCache.g.cs": match_cache.sender(msg, types),
         ROOT / "dotnet/Arena/BotMessages.g.cs": messages.render(msg, chunks),
         ROOT / "protocol/generated/rust/stock.rs": messages.render_stock(msg, chunks),
         ROOT / "protocol/generated/rust/model.rs": declarations(types, "rust"),

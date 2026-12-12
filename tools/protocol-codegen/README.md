@@ -23,6 +23,8 @@ moon -C examples/moonbit-sdk check --target wasm
 
 [messages.toml](../../protocol/messages.toml) 规定握手、状态、回复、错误类别和各项上限。`raw` 字段保留 JSON 的缺省和显式空值差别。生成器输出 C# 协商与回复校验、C++ `MatchCache` 和 WASM worker 的规则更新检查。全量快照替换当前席位的规则，增量只能从缓存的修订号增加 1，每种类型只能新增一次。校验失败时保留原有规则和修订号。C++ 的 `revision()` 返回当前修订号，首次收到快照前返回 0。`info()` 返回最近一次更新，跨增量查询单个类型时用 `type(code)`。
 
+新增 `MatchInfo` 字段时在 `messages.toml` 的 `match_delivery` 中指定唯一归属。固定字段在同一席位的一局中保持不变，可变字段按值比较，派生字段由裁判计算。若上一个增量未送达，下一次决策会按当前帧补发全量快照。没有变化且接收方已同步时省略更新。
+
 [actions.toml](../../protocol/actions.toml) 中 `schema = 1` 的 `parameterized` 是有序数组。每个条目有三个必填字段。名称 `name` 必须对应 [VR1 绑定](../../protocol/transport/vr1.toml) 中的动作，`actor` 取 `unit` 或 `building`，`shape` 取 `self`、`cell` 或 `object`。顺序决定 VR1 能力行的输出顺序。对象请求还须指定 `target`，远程行军用 `terrain` 声明探索地图规则。超武由独立的类型和目标模式授权，不能写入此数组。
 
 `candidates` 列出可由 host 提供的普通候选，`public` 在内部和公开名称不同时指定公开名称。`batch` 声明批次互斥键。生成器为 C# 生成候选形状和请求目标检查，为 Rust 生成 Kind、顺序和生产类别映射，两端共同生成互斥键。

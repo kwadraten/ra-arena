@@ -253,6 +253,7 @@ def outputs(base):
     for profile, value in ops.items():
         rust.append(f"pub const {profile.upper()}_OPS: u64 = {value};")
     public["match_info"] = extension
+    public["match_delivery"] = messages["match_delivery"]
     model = tomllib.loads((base / "protocol/types.toml").read_text(encoding="utf-8"))
     public["units"] = model["units"]
     public["states"] = model["states"]

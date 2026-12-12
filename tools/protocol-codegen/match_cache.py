@@ -1,8 +1,65 @@
 """Emit the validated match-info-v1 append-only cache contract."""
 
+from action_model import require
+from types_model import upper
+
 BEGIN = "// BEGIN generated match cache"
 END = "// END generated match cache"
 NOTICE = "// Generated from protocol/messages.toml and protocol/types.toml. Do not edit."
+
+
+def sender(messages, types):
+    policy = messages["match_delivery"]
+    fields = types["MatchInfo"]
+    require(isinstance(policy, dict) and set(policy) == {"fixed", "live", "derived", "missed_update", "unchanged"}
+            and policy["missed_update"] == "full_snapshot" and policy["unchanged"] == "omit"
+            and policy["derived"] == ["revision", "baseRevision", "effectiveFrame", "rulesState",
+                                      "typeRules", "stockPrerequisitesMet"], "unsupported match delivery")
+    for key, required in (("fixed", {"map", "mode", "competitorSeats", "initialOptions"}),
+                          ("live", {"role", "currentOptions", "objectiveState", "objectives"})):
+        names = policy[key]
+        require(isinstance(names, list) and all(isinstance(n, str) for n in names)
+                and required <= set(names), f"invalid {key} match fields")
+    names = policy["fixed"] + policy["live"] + policy["derived"]
+    require(len(names) == len(fields) and set(names) == set(fields), "missing or repeated MatchInfo delivery rule")
+
+    def compare(name):
+        col = upper(name)
+        if fields[name]["type"].endswith("[]"):
+            require(not fields[name].get("optional"), f"review nullable array comparison for {name}")
+            return f"last.{col}.SequenceEqual(next.{col})"
+        return f"last.{col} == next.{col}"
+
+    lines = [NOTICE, "#nullable enable", "namespace RaArena;", "", "internal sealed partial class PublicRuleCache", "{"]
+    for key, method in (("fixed", "SameMatch"), ("live", "SameLiveFields")):
+        lines += [f"    private static bool {method}(MatchInfo last, MatchInfo next) =>",
+                  "        " + " &&\n        ".join(map(compare, policy[key])) + ";", ""]
+    return "\n".join(lines) + SENDER.replace("@FIRST@", str(messages["match_info"]["first_revision"]))
+
+
+SENDER = """
+    private MatchInfo CreateUpdate(MatchInfo opening, int frame, PublicTypeRule[] rows, ulong mask) =>
+        opening with
+        {
+            BaseRevision = _revision == 0 ? null : _revision,
+            Revision = _revision == 0 ? @FIRST@ : checked(_revision + 1),
+            EffectiveFrame = frame,
+            RulesState = "partial",
+            TypeRules = rows,
+            StockPrerequisitesMet = BotProtocol.StockTypes.Where((_, i) => (mask & (1UL << i)) != 0).ToArray(),
+        };
+
+    // The cursor advances only when this seat actually starts a request.
+    internal MatchInfo? ForDelivery()
+    {
+        if (_latest is null || _sent == _revision) return null;
+        if (Update is not null && (Update.BaseRevision ?? 0) == _sent) return Update;
+        return _latest with { EffectiveFrame = _frame, BaseRevision = null, TypeRules = [.. _rows] };
+    }
+
+    internal void Dispatched() => _sent = _revision;
+}
+"""
 
 
 def cpp(header, extension):

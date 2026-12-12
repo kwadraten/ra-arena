@@ -71,6 +71,14 @@ protocol_error = ["both_order_fields", "non_array_batch", "malformed_log"]
 allow = ["type", "message", "category"]
 default_category = "runtime_error"
 
+# Every MatchInfo field belongs to exactly one delivery policy.
+[match_delivery]
+fixed = ["map", "mode", "competitorSeats", "initialOptions"]
+live = ["role", "currentOptions", "objectiveState", "objectives"]
+derived = ["revision", "baseRevision", "effectiveFrame", "rulesState", "typeRules", "stockPrerequisitesMet"]
+missed_update = "full_snapshot"
+unchanged = "omit"
+
 [match_info]
 capability = "match-info-v1"
 version = 1

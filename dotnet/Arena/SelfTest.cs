@@ -896,6 +896,29 @@ internal static class SelfTest
         Require(cache.ForDelivery() is { Revision: 5, EffectiveFrame: 96, BaseRevision: null } current &&
             current.InitialOptions == info.InitialOptions && current.CurrentOptions == changed.CurrentOptions,
             "recover directly on a new option change without altering initial options");
+        cache.Dispatched();
+        foreach (var other in new[] {
+            changed with { Mode = changed.Mode with { Id = "future" } },
+            changed with { Map = changed.Map with { Width = changed.Map.Width + 1 } },
+            changed with { CompetitorSeats = changed.CompetitorSeats + 1 },
+            changed with { InitialOptions = changed.CurrentOptions },
+        })
+        {
+            try { cache.Advance(other, 112, [], []); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException("Accepted a different match in a live rule cache");
+        }
+        var active = changed with { Role = "defender", ObjectiveState = "available",
+            Objectives = [new("stage", "hold", 1, "active", "arena", DeadlineFrame: 256)] };
+        cache.Advance(active, 112, [], []);
+        Require(cache.ForDelivery() is { Revision: 6, BaseRevision: 5, Role: "defender", TypeRules.Length: 0 },
+            "rejected match cannot consume a frame or revision");
+        cache.Dispatched();
+        cache.Advance(active with { Objectives = [active.Objectives[0] with { }] }, 128, [], []);
+        Require(cache.ForDelivery() is null, "equivalent objective arrays stay cached");
+        cache.Advance(active with { Objectives = [active.Objectives[0] with { DeadlineFrame = 512 }] }, 144, [], []);
+        Require(cache.ForDelivery() is { Revision: 7, BaseRevision: 6, Objectives: [{ DeadlineFrame: 512 }] },
+            "objective-only change advances the seat revision");
         try { StockMode.Resolve("yr:duel").Opening(data, cfg, 2); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("Accepted wrong stock row with same mode class");

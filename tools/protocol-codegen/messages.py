@@ -15,7 +15,7 @@ TYPES = {"i32": "int?", "string": "string?", "raw": "JsonElement"}
 def validate_messages(m, types):
     require(set(m) == {"schema", "version", "encoding", "send_delimiter", "accept_delimiters", "length_excludes",
                        "unknown_reply_fields", "eof_pending", "unterminated", "boot", "observation", "categories",
-                       "formats", "metadata", "limits", "states", "reply_fields", "ready", "act", "error", "match_info", "observation_chunks"},
+                       "formats", "metadata", "limits", "states", "reply_fields", "ready", "act", "error", "match_info", "match_delivery", "observation_chunks"},
             "unexpected or missing message section")
     require(type(m["schema"]) is int and m["schema"] == 1 and type(m["version"]) is int and m["version"] == 2
             and m["encoding"] == "utf8" and m["send_delimiter"] == m["length_excludes"] == "LF"
