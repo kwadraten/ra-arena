@@ -154,6 +154,7 @@ pub(all) struct MatchInfo {
   type_rules : Array[PublicTypeRule]
   objective_state : String
   objectives : Array[Objective]
+  stock_prerequisites_met : Array[String]?
   base_revision : Int?
 }
 

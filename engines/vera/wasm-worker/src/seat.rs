@@ -18,7 +18,7 @@ pub struct Seat {
     mode: Option<crate::model::GameModeInfo>,
     revision: i32,
     public_strings: BTreeMap<String, i32>,
-    objective_strings: BTreeMap<i32, String>,
+    metadata_strings: BTreeMap<i32, String>,
     rules: BTreeMap<i64, crate::model::PublicTypeRule>,
     serial: i64,
     type_serial: i64,
@@ -57,8 +57,8 @@ impl Seat {
             );
             self.revision = info.revision;
             self.mode = Some(info.mode.clone());
-            self.objective_strings.clear();
-            let names = &mut self.objective_strings;
+            self.metadata_strings.clear();
+            let names = &mut self.metadata_strings;
             let key = OBJECTIVE_DEADLINE_STRING;
             let prefix = "ra-arena/match-info-v1";
             names.insert(key + 1, format!("{prefix}/role/{}", info.role));
@@ -136,6 +136,24 @@ impl Seat {
             });
         }
         if let Some(info) = &view.match_info {
+            if let Some(met) = &info.stock_prerequisites_met {
+                for (index, code) in STOCK_TYPES.iter().enumerate() {
+                    if !self.types.contains_key(*code)
+                        && !info.type_rules.iter().any(|row| row.code == *code)
+                    {
+                        continue;
+                    }
+                    let state = if met.iter().any(|name| name == code) {
+                        "met"
+                    } else {
+                        "missing"
+                    };
+                    self.metadata_strings.insert(
+                        OBJECTIVE_DEADLINE_STRING + 10 + index as i32,
+                        format!("ra-arena/match-info-v1/prerequisites/{state}/{code}"),
+                    );
+                }
+            }
             for rule in &info.type_rules {
                 // String IDs 1 and 2 describe the mode. Keep new IDs stable
                 // when later updates append more types.
@@ -445,7 +463,7 @@ impl SimHost for Seat {
                 .get(name)
                 .copied()
                 .or_else(|| {
-                    self.objective_strings
+                    self.metadata_strings
                         .iter()
                         .find_map(|(&id, value)| (value == name).then_some(id))
                 })
@@ -462,7 +480,7 @@ impl SimHost for Seat {
                 .find_map(|(k, r)| (*r as i32 == id).then(|| k.clone())),
             NAME_STRING => self
                 .mode_string(id)
-                .or_else(|| self.objective_strings.get(&id).cloned())
+                .or_else(|| self.metadata_strings.get(&id).cloned())
                 .or_else(|| {
                     self.public_strings
                         .iter()

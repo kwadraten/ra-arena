@@ -89,6 +89,7 @@ objective_state = ["none", "unknown", "unpublished", "available"]
 stock_types = ["ADOG", "CARRIER", "DEST", "DOG", "E1", "E2", "GGI", "HTNK", "INIT", "LTNK", "MTNK", "ORCA"]
 access_scope = "base_tech_vs_room_limit"
 objective_deadline_string = 4096
+prerequisites_scope = "stock_types_own_buildings"
 
 [profile]
 language = "moonbit"

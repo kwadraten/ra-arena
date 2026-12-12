@@ -27,6 +27,7 @@ def check_output(output, mode, expected, digest, start):
         assert json.loads(next(stream))["bot"]["sha256"] == digest
         revision = 0
         known = {}
+        prerequisites = set()
         for line in stream:
             row = json.loads(line)
             if row["type"] != "step":
@@ -38,15 +39,18 @@ def check_output(output, mode, expected, digest, start):
                 assert info["revision"] == revision and info["effectiveFrame"] == row["frame"]
                 assert set(info["map"]) == {"width", "height", "theater", "coordinates"}
                 assert info["mode"]["id"] == mode
+                prerequisites = set(info["stockPrerequisitesMet"])
                 for rule in info["typeRules"]:
                     assert rule["code"] not in known
                     known[rule["code"]] = rule
             if row["frame"] == 0:
+                assert not prerequisites
                 assert known["MTNK"]["access"] == ("banned" if mode == "navalwar" else "allowed")
                 if mode == "meatgrind":
                     assert known["ORCA"]["access"] == "banned"
                 assert known["ADOG"]["startingUnit"] == (mode == "duel")
             assert all(item["status"] == "admitted" for item in row["outcomes"] or [])
+        assert expected in prerequisites and "MTNK" not in prerequisites
         assert revision > 1 and known["GAPOWR"]["price"] > 0
     return result["stateHash"]
 

@@ -251,6 +251,8 @@ pub struct MatchInfo {
     pub objective_state: String,
     #[serde(rename = "objectives")]
     pub objectives: Vec<Objective>,
+    #[serde(rename = "stockPrerequisitesMet", skip_serializing_if = "Option::is_none")]
+    pub stock_prerequisites_met: Option<Vec<String>>,
     #[serde(rename = "baseRevision", skip_serializing_if = "Option::is_none")]
     pub base_revision: Option<i32>,
 }

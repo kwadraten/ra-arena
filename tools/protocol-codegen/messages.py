@@ -34,7 +34,8 @@ def validate_messages(m, types):
     require(isinstance(stock, list) and 0 < len(stock) <= 64 and
             all(isinstance(code, str) and re.fullmatch("[A-Z0-9_]{1,24}", code) for code in stock) and
             stock == sorted(set(stock)), "invalid stock type list")
-    require(extension == dict(stock_types=stock, objective_deadline_string=4096, access_scope="base_tech_vs_room_limit", capability=m["ready"]["capability"], version=1, field="matchInfo", transport="json",
+    require(extension == dict(stock_types=stock, prerequisites_scope="stock_types_own_buildings",
+            objective_deadline_string=4096, access_scope="base_tech_vs_room_limit", capability=m["ready"]["capability"], version=1, field="matchInfo", transport="json",
             max_types=1024, max_update_bytes=65536, revision="seat_local_contiguous", first_revision=1,
             reset="absent_base", type_rules="append_once", price="base_credits", build_frames="base_logic_frames",
             access=["allowed", "banned", "unknown"], rules_state=["unknown", "partial", "complete"],

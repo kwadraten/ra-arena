@@ -797,22 +797,27 @@ internal static class SelfTest
             : rule with { Code = code }).Append(rule).OrderBy(r => r.Code, StringComparer.Ordinal).ToArray();
         foreach (var invalid in new[] { new[] { rule }, stock.Select(r => r with { Access = "allowed" }).ToArray() })
         {
-            try { cache.Advance(info, 0, ["PWR"], invalid); }
+            try { cache.Advance(info, 0, ["PWR"], invalid, 0); }
             catch (InvalidDataException) { continue; }
             throw new InvalidOperationException("Accepted missing or contradictory public technology");
         }
-        cache.Advance(info, 0, ["PWR"], stock);
+        cache.Advance(info, 0, ["PWR"], stock, 0);
         Require(cache.Update is { Revision: 1, BaseRevision: null }, "public rule opening");
         cache.Advance(info, 16, ["PWR"], []);
         Require(cache.Update is null, "unchanged rules stay cached");
         foreach (var rows in new PublicTypeRule[][] { [], [rule], [rule with { Code = "PRIVATE" }] })
         {
-            try { cache.Advance(info, 32, ["FACT"], rows); }
+            try { cache.Advance(info, 32, ["FACT"], rows, 0); }
             catch (InvalidDataException) { continue; }
             throw new InvalidOperationException("Accepted inconsistent public rules");
         }
-        cache.Advance(info, 32, ["FACT"], [rule with { Code = "FACT" }]);
+        cache.Advance(info, 32, ["FACT"], [rule with { Code = "FACT" }], 0);
         Require(cache.Update is { Revision: 2, BaseRevision: 1, EffectiveFrame: 32 }, "seat-local rule delta");
+        cache.Advance(info, 48, [], [], 1);
+        Require(cache.Update is { Revision: 3, TypeRules.Length: 0, StockPrerequisitesMet: ["ADOG"] },
+            "prerequisites change without new offers");
+        cache.Advance(info, 64, [], [], 0);
+        Require(cache.Update is { Revision: 4, StockPrerequisitesMet.Length: 0 }, "prerequisite lost");
         try { StockMode.Resolve("yr:duel").Opening(data, cfg, 2); }
         catch (InvalidDataException) { return; }
         throw new InvalidOperationException("Accepted wrong stock row with same mode class");

@@ -117,8 +117,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             if (hostVersion?.Contains("stock-mode-v1", StringComparison.Ordinal) != true ||
                 !hostVersion.Contains("stock-layer-hash-v1", StringComparison.Ordinal) ||
                 !hostVersion.Contains("match-info-v1", StringComparison.Ordinal) ||
-                !hostVersion.Contains("public-rules-v2", StringComparison.Ordinal))
-                throw new ArgumentException("Explicit modes require stock-mode-v1, stock-layer-hash-v1, match-info-v1 and public-rules-v2");
+                !hostVersion.Contains("public-rules-v3", StringComparison.Ordinal))
+                throw new ArgumentException("Explicit modes require stock-mode-v1, stock-layer-hash-v1, match-info-v1 and public-rules-v3");
             manifest["selectedMode"] = StockMode.Resolve(selected);
             var forced = new
             {
@@ -461,12 +461,12 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                     if (await bots.DrainAsync(ct) is { } lateFault) result = lateFault;
                     return Wrap(result, tick, proof);
                 }
-                PublicTypeRule[] rules = [];
+                RulePacket? packet = null;
                 if (cfg.GameMode is not null && header.StartsWith($"RULES {seat} ", StringComparison.Ordinal))
                 {
-                    rules = JsonSerializer.Deserialize<PublicTypeRule[]>(header[$"RULES {seat} ".Length..], Program.Json)
+                    packet = JsonSerializer.Deserialize<RulePacket>(header[$"RULES {seat} ".Length..], Program.Json)
                         ?? throw new InvalidDataException("Missing public rule records");
-                    if (rules.Length is 0 or > BotProtocol.MaxPublicTypes)
+                    if (packet.Types is null or { Length: > BotProtocol.MaxPublicTypes } || packet.Prerequisites is null)
                         throw new InvalidDataException("Invalid public rule count");
                     header = await lines.LineAsync(4096, readTimeout.Token);
                 }
@@ -476,8 +476,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 long parseStarted = profile is null ? 0 : Stopwatch.GetTimestamp();
                 view = NativeView.ParseVera(snapshot.Span, terrainGems, mirrors?[seat], mapObjects);
                 if (cfg.GameMode is not null && view.Phase == Phase.Playing)
-                    bots.ProjectRules(seat, view, rules, cfg.Defense, round.Team(seat));
-                else if (rules.Length != 0)
+                    bots.ProjectRules(seat, view, packet?.Types ?? [], packet?.Prerequisites, cfg.Defense, round.Team(seat));
+                else if (packet is not null)
                     throw new InvalidDataException("Unexpected public rules at game end");
                 if (profile is not null)
                 {
@@ -544,6 +544,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         RoundObservation Wrap(Outcome result, int decisions, NativeAiProof? proof = null) =>
             metrics.Wrap(result, decisions, proof is { Difficulty: "hard" }, metrics.Frames.Max()) with { NativeAiProof = proof };
     }
+
+    private sealed record RulePacket(PublicTypeRule[] Types, ulong? Prerequisites);
 
     private sealed record HostResult(string? Status, string? Winner, string? Reason, int Frames, int[]? OrdersSent,
         string? StateHash, string? RulesHash, string? MapHash, NativeAiProof? NativeAiProof,

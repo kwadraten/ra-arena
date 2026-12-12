@@ -80,6 +80,7 @@ def outputs(base):
     extension = tomllib.loads((base / "protocol/messages.toml").read_text(encoding="utf-8"))["match_info"]
     rust = [banner, f'pub const MAX_PUBLIC_TYPES: usize = {extension["max_types"]};',
             f'pub const MATCH_CAPABILITY: &str = "{extension["capability"]}";']
+    rust.append(f'pub const STOCK_TYPES: &[&str] = &{json.dumps(extension["stock_types"])};')
     deadline = extension["objective_deadline_string"]
     rust.append(f"pub const OBJECTIVE_DEADLINE_STRING: i32 = {deadline};")
     moon = [banner, f"pub const OBJECTIVE_DEADLINE_STRING : Int = {deadline}"]

@@ -118,6 +118,7 @@ objective_state = ["none", "unknown", "unpublished", "available"]
 stock_types = ["ADOG", "CARRIER", "DEST", "DOG", "E1", "E2", "GGI", "HTNK", "INIT", "LTNK", "MTNK", "ORCA"]
 access_scope = "base_tech_vs_room_limit"
 objective_deadline_string = 4096
+prerequisites_scope = "stock_types_own_buildings"
 
 [observation]
 schema = 1
@@ -304,6 +305,7 @@ fields = [
   { name = "typeRules", type = "PublicTypeRule[]" },
   { name = "objectiveState", type = "string" },
   { name = "objectives", type = "Objective[]" },
+  { name = "stockPrerequisitesMet", type = "string[]", optional = true, default = "null" },
   { name = "baseRevision", type = "i32", optional = true, default = "null" },
 ]
 

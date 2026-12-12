@@ -128,6 +128,7 @@ internal sealed record MatchInfo(
     PublicTypeRule[] TypeRules,
     string ObjectiveState,
     Objective[] Objectives,
+    string[]? StockPrerequisitesMet = null,
     int? BaseRevision = null);
 
 internal sealed record BotView(

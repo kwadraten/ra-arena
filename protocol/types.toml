@@ -180,5 +180,6 @@ fields = [
   { name = "typeRules", type = "PublicTypeRule[]" },
   { name = "objectiveState", type = "string" },
   { name = "objectives", type = "Objective[]" },
+  { name = "stockPrerequisitesMet", type = "string[]", optional = true, default = "null" },
   { name = "baseRevision", type = "i32", optional = true, default = "null" },
 ]

@@ -17,8 +17,11 @@ int main() {
             const auto* dog = cache.type("ADOG");
             auto mode = cache.info()["mode"]["id"].string();
             if (mode == "custom") {
+                if (cache.covers_base_price(v, "MTNK") || cache.prerequisites_met("MTNK")) throw 6;
                 if (tank || dog || cache.info()["objectiveState"].string() != "unknown") throw 3;
             } else if (!tank || !dog ||
+                cache.prerequisites_met("MTNK") != false ||
+                cache.covers_base_price(v, "MTNK") != (mode != "battle") ||
                 (*tank)["access"].string() != (mode == "navalwar" ? "banned" : "allowed") ||
                 (*dog)["startingUnit"].boolean() != (mode == "duel")) throw 4;
             return {};

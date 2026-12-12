@@ -173,3 +173,18 @@ pub fn deadline_frame() -> Int? {
   }
   Some(frame)
 }
+
+/// Only the stock list has live prerequisite information.
+pub fn prerequisites_met(code : Bytes) -> Bool? {
+  if has_public_string(b"ra-arena/match-info-v1/prerequisites/met/" + code) { return Some(true) }
+  if has_public_string(b"ra-arena/match-info-v1/prerequisites/missing/" + code) { return Some(false) }
+  None
+}
+
+/// Compare the current balance with the public base cost, ignoring discounts.
+pub fn covers_base_price(house : Int64, code : Bytes) -> Bool? {
+  guard technology(code) is Some(product) else { return None }
+  guard get(product, PROP_COST) is Some(cost) else { return None }
+  guard get(house, PROP_MONEY) is Some(credits) else { return None }
+  Some(credits >= cost)
+}

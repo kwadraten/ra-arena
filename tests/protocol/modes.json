@@ -111,7 +111,13 @@
         }
       ],
       "objectiveState": "none",
-      "objectives": []
+      "objectives": [],
+      "stockPrerequisitesMet": []
+    },
+    "economy": {
+      "credits": 100,
+      "powerOutput": 0,
+      "powerDrain": 0
     }
   },
   {
@@ -226,7 +232,13 @@
         }
       ],
       "objectiveState": "none",
-      "objectives": []
+      "objectives": [],
+      "stockPrerequisitesMet": []
+    },
+    "economy": {
+      "credits": 1000,
+      "powerOutput": 0,
+      "powerDrain": 0
     }
   },
   {
@@ -341,7 +353,13 @@
         }
       ],
       "objectiveState": "none",
-      "objectives": []
+      "objectives": [],
+      "stockPrerequisitesMet": []
+    },
+    "economy": {
+      "credits": 1000,
+      "powerOutput": 0,
+      "powerDrain": 0
     }
   },
   {

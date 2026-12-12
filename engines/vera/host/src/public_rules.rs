@@ -10,7 +10,10 @@ use vera20k_core::{rules::prerequisite::Prerequisite, sim::production};
 mod stock;
 
 #[derive(Default)]
-pub(crate) struct Published(BTreeSet<String>);
+pub(crate) struct Published {
+    known: BTreeSet<String>,
+    prerequisites: Option<u64>,
+}
 
 impl Published {
     pub fn write_new(
@@ -20,18 +23,40 @@ impl Published {
         checks: &Checks<'_>,
         orders: &[Order],
     ) -> Result<()> {
+        // Check the seat's own buildings only. Engine rules, including group
+        // alternatives, decide this independently from costs and tech level.
+        let house = checks
+            .sim
+            .houses()
+            .get(&checks.owner)
+            .ok_or_else(|| anyhow::anyhow!("missing seat house"))?;
+        let mut mask = 0u64;
+        for (bit, code) in stock::STOCK_TYPES.iter().enumerate() {
+            let Some(obj) = checks.rules.object(code) else {
+                anyhow::bail!("missing stock product {code}");
+            };
+            if production::owns_prerequisites(
+                checks.sim.entities(),
+                checks.sim.interner(),
+                checks.rules,
+                house,
+                obj,
+            ) {
+                mask |= 1u64 << bit;
+            }
+        }
         let mut codes: BTreeSet<_> = orders
             .iter()
             .filter(|o| o.kind == Kind::Produce)
             .filter_map(|o| o.product.as_ref().map(|(code, _)| code.as_str()))
             .collect();
-        if self.0.is_empty() {
+        if self.known.is_empty() {
             codes.extend(stock::STOCK_TYPES.iter().copied());
         }
         let limit = checks.sim.session().game_options().tech_level as i32;
         let mut rows = vec![];
         for code in codes {
-            if !self.0.insert(code.to_owned()) {
+            if !self.known.insert(code.to_owned()) {
                 continue;
             }
             let Some(obj) = checks.rules.object(code) else {
@@ -49,7 +74,7 @@ impl Published {
                             .building_ids
                             .get(*index as usize)
                             .filter(|id| {
-                                self.0.contains(id.as_str())
+                                self.known.contains(id.as_str())
                                     || stock::STOCK_TYPES.contains(&id.as_str())
                             })
                             .cloned(),
@@ -67,10 +92,11 @@ impl Published {
                 "prerequisites":prerequisites
             }));
         }
-        if !rows.is_empty() {
-            let data = serde_json::to_string(&rows)?;
+        if !rows.is_empty() || self.prerequisites != Some(mask) {
+            self.prerequisites = Some(mask);
+            let data = serde_json::to_string(&json!({ "types": rows, "prerequisites": mask }))?;
             ensure!(
-                data.len() <= stock::MAX_RULE_BYTES && self.0.len() <= stock::MAX_TYPES,
+                data.len() <= stock::MAX_RULE_BYTES && self.known.len() <= stock::MAX_TYPES,
                 "public type metadata exceeds limits"
             );
             writeln!(out, "RULES {seat} {data}")?;

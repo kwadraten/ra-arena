@@ -79,7 +79,11 @@ with tempfile.TemporaryDirectory() as tmp:
             train = dict(sample, tick=1, frame=832, buildings=[yard, power, barracks], units=[],
                          actions=[dict(id=f"a1_{i}", kind="produce", type=code, category="infantry")
                                   for i, code in enumerate(("E1", "ADOG", "GGI"))])
-            del train["matchInfo"]
+            if sample["matchInfo"]["rulesState"] == "partial":
+                train["matchInfo"] = dict(sample["matchInfo"], revision=2, baseRevision=1,
+                                          effectiveFrame=832, typeRules=[], stockPrerequisitesMet=["ADOG", "E1", "GGI"])
+            else:
+                del train["matchInfo"]
             data = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in [sample, train])
             run = subprocess.run([args.worker.resolve(), strategy], input=data, stdout=subprocess.PIPE,
                                  check=True, timeout=15, cwd=kit)
@@ -103,6 +107,19 @@ with tempfile.TemporaryDirectory() as tmp:
             assert len(run.stdout.splitlines()) == 2 and json.loads(run.stdout.splitlines()[1]).get("actionIds") == expected, run.stdout
         print("Known terrain pagination and batch reads passed")
 
+        for sample in examples:
+            seq = [sample]
+            if sample["matchInfo"]["rulesState"] == "partial":
+                unlocked = dict(sample["matchInfo"], revision=2, baseRevision=1, effectiveFrame=16,
+                                typeRules=[], stockPrerequisitesMet=["E1"])
+                seq.append(dict(sample, tick=1, frame=16, matchInfo=unlocked, buildings=[barracks],
+                                actions=[dict(id="a1_0", kind="deploy", unit="u1")]))
+            data = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in seq)
+            run = subprocess.run([args.worker.resolve(), explorer], input=data, stdout=subprocess.PIPE,
+                                 check=True, timeout=15, cwd=kit)
+            assert [json.loads(line)["actionIds"] for line in run.stdout.splitlines()[1:]] == [
+                [f"a{i}_0"] for i in range(len(seq))], run.stdout
+        print("Base price and live prerequisites passed")
         stages = json.loads((kit / "defense.json").read_bytes())
         data = b"BOOT\n" + b"".join(json.dumps(v).encode() + b"\n" for v in stages)
         run = subprocess.run([args.worker.resolve(), explorer], input=data, stdout=subprocess.PIPE,

@@ -42,11 +42,11 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
     internal MatchInfo? Opening { get; set; }
     private readonly PublicRuleCache[] _rules = Enumerable.Range(0, count).Select(_ => new PublicRuleCache()).ToArray();
 
-    internal void ProjectRules(int seat, NativeView view, PublicTypeRule[] rows, DefensePolicy? defense, int? team)
+    internal void ProjectRules(int seat, NativeView view, PublicTypeRule[] rows, ulong? prerequisites, DefensePolicy? defense, int? team)
     {
         var opening = Opening ?? throw new InvalidDataException("Missing match opening");
         _rules[seat].Advance(defense?.Project(opening, team, view.Frame) ?? opening, view.Frame,
-            view.Orders.Where(a => a.Kind == "produce").Select(a => a.Type!), rows);
+            view.Orders.Where(a => a.Kind == "produce").Select(a => a.Type!), rows, prerequisites);
     }
 
     internal int? TraceSeat => trace?.Seat;

@@ -64,6 +64,7 @@ inline constexpr std::size_t kMaxReplyBytes = 16384;
 inline constexpr int kMaxOrders = 128;
 inline constexpr int kProtocolVersion = 2;
 inline constexpr std::string_view kBoot = "BOOT";
+inline constexpr std::string_view kStockTypes[] = {"ADOG", "CARRIER", "DEST", "DOG", "E1", "E2", "GGI", "HTNK", "INIT", "LTNK", "MTNK", "ORCA"};
 inline constexpr std::size_t kMaxPublicTypes = 1024;
 inline constexpr std::string_view kMatchCapability = "match-info-v1";
 
@@ -209,6 +210,7 @@ struct MatchInfo {
     std::vector<PublicTypeRule> type_rules{};
     std::string objective_state{};
     std::vector<Objective> objectives{};
+    std::optional<std::vector<std::string>> stock_prerequisites_met{};
     std::optional<std::int32_t> base_revision{};
 };
 
@@ -1135,6 +1137,23 @@ public:
     const Value* type(std::string_view code) const {
         const auto it = types_.find(code);
         return it == types_.end() ? nullptr : &it->second;
+    }
+    std::optional<bool> prerequisites_met(std::string_view code) const {
+        const auto& met = info_["stockPrerequisitesMet"];
+        if (!met.is_array() || !type(code)) return std::nullopt;
+        for (auto stock : kStockTypes) {
+            if (stock != code) continue;
+            for (const auto& name : met.array()) if (name.string() == code) return true;
+            return false;
+        }
+        return std::nullopt;
+    }
+    std::optional<bool> covers_base_price(const Value& view, std::string_view code) const {
+        const auto* rule = type(code);
+        const auto& credits = view["economy"]["credits"];
+        if (!rule || (*rule)["price"].kind() != Value::Kind::Int || credits.kind() != Value::Kind::Int)
+            return std::nullopt;
+        return credits.integer() >= (*rule)["price"].integer();
     }
     bool apply(const Value& view) {
         const auto& update = view["matchInfo"];

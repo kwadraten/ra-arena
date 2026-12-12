@@ -7,7 +7,20 @@ pub fn start_match() -> Unit { () }
 #export_name("on_frame")
 pub fn play() -> Unit {
   guard @sdk.seat_house() is Some(house) else { return }
-  guard @sdk.find(house, 0L) is Some(own) && own.count == 1 else { return }
+  guard @sdk.find(house, 0L) is Some(own) && own.count >= 1 else { return }
+  if @sdk.has_public_string(b"ra-arena/match-info-v1/role/competitor") {
+    if @sdk.has_public_string(b"ra-arena/match-info-v1/objectives/unknown") {
+      guard @sdk.prerequisites_met(b"MTNK") is None else { return }
+      guard @sdk.covers_base_price(house, b"MTNK") is None else { return }
+    } else {
+      let battle = @sdk.has_public_string(b"ra-arena/match-info-v1/yr/battle")
+      guard @sdk.covers_base_price(house, b"MTNK") == Some(!battle) else { return }
+      guard @sdk.prerequisites_met(b"MTNK") == Some(false) else { return }
+      guard @sdk.prerequisites_met(b"E1") == Some(@sdk.frame() > 0) else { return }
+    }
+    ignore(@sdk.deploy_mcv(house, own.objects[0]))
+    return
+  }
   if @sdk.has_public_string(b"ra-arena/match-info-v1/role/defender") {
     if @sdk.frame() == 0 {
       guard @sdk.objective_kind_is(b"phase_transition") && @sdk.deadline_frame() == Some(16) else { return }
