@@ -1,0 +1,22 @@
+#export_name("vera_init")
+pub fn load_bot() -> Unit { () }
+
+#export_name("on_scenario_start")
+pub fn start_match() -> Unit { () }
+
+#export_name("on_frame")
+pub fn play() -> Unit {
+  guard @sdk.seat_house() is Some(house) else { return }
+  guard @sdk.find(house, 0L) is Some(own) && own.count == 1 else { return }
+  guard @sdk.known_land(house, 2, 0L) is Some(water) else { return }
+  guard water.count == 32 && water.next != 0L else { return }
+  guard @sdk.read_page(water, @sdk.PROP_LAND_TYPE) is Some(kinds) else { return }
+  for i in 0..<water.count {
+    if kinds[i] != 2L || @sdk.get(water.objects[i], @sdk.PROP_LAND_TYPE) != Some(kinds[i]) { return }
+  }
+  guard @sdk.known_land(house, 2, water.next) is Some(tail) else { return }
+  guard tail.count == 1 && tail.next == 0L && Some(tail.objects[0]) == @sdk.cell(36, 5) else { return }
+  guard @sdk.cell(35, 5) is Some(unknown) else { return }
+  guard @sdk.get(unknown, @sdk.PROP_LAND_TYPE) is None else { return }
+  ignore(@sdk.deploy_mcv(house, own.objects[0]))
+}

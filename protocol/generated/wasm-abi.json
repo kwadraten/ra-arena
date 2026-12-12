@@ -406,6 +406,8 @@
       "Category",
       "OnMap",
       "Cell",
+      "LandType",
+      "Revealed",
       "Cost",
       "Power",
       "Money",

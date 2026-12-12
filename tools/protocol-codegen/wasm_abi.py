@@ -93,7 +93,7 @@ def outputs(base):
             wide = group in ("refs", "categories")
             rust.append(f'pub const {key}: {"i64" if wide else "i32"} = {value};')
             moon.append(f'pub const {key} : {"Int64" if wide else "Int"} = {value}{"L" if wide else ""}')
-    for name in ("frame", "get", "find", "order", "lookup", "name_of"):
+    for name in ("frame", "get", "get_many", "find", "order", "lookup", "name_of"):
         sig = table["imports"][name]
         args = one(r"^\((.*?)\)", sig)
         params = []
@@ -104,6 +104,8 @@ def outputs(base):
             if kind == "ptr":
                 borrowed.append(param)
                 typ = "Bytes" if name == "lookup" and index == 1 or name == "name_of" and index == 2 else "FixedArray[Int64]"
+                if name == "get_many" and index in (2, 5):
+                    typ = "FixedArray[Int]"
             else:
                 typ = {"len": "Int", "i32": "Int", "i64": "Int64"}[kind]
             params.append(f"{param} : {typ}")

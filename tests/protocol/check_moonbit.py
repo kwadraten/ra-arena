@@ -77,3 +77,19 @@ with tempfile.TemporaryDirectory() as tmp:
             _, deploy, trained = map(json.loads, run.stdout.splitlines())
             assert deploy["actionIds"] == ["a0_0"] and trained["actionIds"] == [f"a1_{choice}"], trained
         print("Strategy passed", hashlib.sha256(strategy.read_bytes()).hexdigest())
+
+        probe = kit / "exploration"
+        probe.mkdir()
+        (probe / "moon.pkg").write_bytes((kit / "minimal/moon.pkg").read_bytes())
+        (probe / "bot.mbt").write_bytes(Path(__file__).with_name("exploration.mbt").read_bytes())
+        subprocess.run(["moon", "build", "--target", "wasm", "--release"], cwd=kit, check=True)
+        explorer = kit / "_build/wasm/release/build/exploration/exploration.wasm"
+        subprocess.run([args.worker.resolve(), explorer, "--check"], check=True)
+        for cells, expected in [("i"*32 + "0fi", ["a0_0"]), ("2"*32 + "0f2", ["a0_0"]), ("f"*35, [])]:
+            sample = json.loads((kit / "observation.json").read_bytes())
+            sample["exploredTerrain"] = [dict(x=2, y=5, cells=cells)]
+            data = b"BOOT\n" + json.dumps(sample).encode() + b"\n"
+            run = subprocess.run([args.worker.resolve(), explorer], input=data, stdout=subprocess.PIPE,
+                                 check=True, timeout=15, cwd=kit)
+            assert len(run.stdout.splitlines()) == 2 and json.loads(run.stdout.splitlines()[1]).get("actionIds") == expected, run.stdout
+        print("Known terrain pagination and batch reads passed")

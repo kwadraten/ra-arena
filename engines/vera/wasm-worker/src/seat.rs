@@ -11,6 +11,8 @@ use vera20k_wasm_ext::{
 #[derive(Default)]
 pub struct Seat {
     snapshot: Option<BotView>,
+    // Packed (row, column) keys in the same order as the C++ explored grid.
+    explored: Vec<(i64, u8)>,
     objects: BTreeMap<i64, (bool, BotUnit)>,
     types: BTreeMap<String, i64>,
     mode: Option<crate::model::GameModeInfo>,
@@ -54,6 +56,30 @@ impl Seat {
             );
             self.revision = info.revision;
             self.mode = Some(info.mode.clone());
+        }
+        self.explored.clear();
+        for row in view.explored_terrain.iter().flatten() {
+            anyhow::ensure!(
+                (0..512).contains(&row.y)
+                    && (0..512).contains(&row.x)
+                    && row.cells.len() <= 512 - row.x as usize,
+                "invalid explored row"
+            );
+            for (dx, symbol) in row.cells.bytes().enumerate() {
+                let kind = match symbol {
+                    b'0'..=b'9' => symbol - b'0',
+                    b'a'..=b'b' => symbol - b'a' + 10,
+                    b'g'..=b'r' => symbol - b'g',
+                    b'f' => continue,
+                    _ => anyhow::bail!("invalid explored terrain"),
+                };
+                let key = ((row.y as i64) << 16) | (row.x as i64 + dx as i64);
+                anyhow::ensure!(
+                    self.explored.last().is_none_or(|&(k, _)| k < key),
+                    "unordered explored terrain"
+                );
+                self.explored.push((key, kind));
+            }
         }
         self.pending.clear();
         self.refused = false;
@@ -137,6 +163,18 @@ impl Seat {
     fn read(&self, r: i64, p: i32) -> (i64, Status) {
         let v = self.snapshot.as_ref().unwrap();
         let unsupported = (0, Unsupported);
+        if r >> 32 == REF_CELL >> 32 {
+            if v.explored_terrain.is_none() {
+                return unsupported;
+            }
+            let key = ((r & 65535) << 16) | ((r >> 16) & 65535);
+            let sample = self.explored.binary_search_by_key(&key, |&(k, _)| k);
+            return match p {
+                PROP_REVEALED => (i64::from(sample.is_ok()), Ok),
+                PROP_LAND_TYPE => sample.map_or((0, NotFound), |i| (self.explored[i].1 as i64, Ok)),
+                _ => unsupported,
+            };
+        }
         if r == REF_GLOBAL {
             return match p {
                 PROP_SEAT_HOUSE => (REF_HOUSE, Ok),
@@ -429,7 +467,40 @@ impl SimHost for Seat {
             return Result::Ok((page, Refused));
         }
         if q.scope == SCOPE_CELLS {
-            return self.placements(q, cap);
+            if q.type_ref != 0 {
+                return self.placements(q, cap);
+            }
+            if q.viewpoint != REF_HOUSE
+                || q.owner != 0
+                || !matches!(q.area, Area::Map)
+                || self.snapshot.as_ref().unwrap().explored_terrain.is_none()
+                || q.clauses.iter().any(|c| {
+                    !matches!(
+                        c.subject,
+                        ClauseSubject::Property(PROP_LAND_TYPE | PROP_REVEALED)
+                    )
+                })
+            {
+                return Result::Ok((page, Unsupported));
+            }
+            let start = self.explored.partition_point(|&(key, _)| key < q.after);
+            for &(key, kind) in &self.explored[start..] {
+                if page.found.len() == cap || !page.examine(key, q) {
+                    break;
+                }
+                if q.clauses.iter().all(|c| {
+                    let value = if matches!(c.subject, ClauseSubject::Property(PROP_LAND_TYPE)) {
+                        kind as i64
+                    } else {
+                        1
+                    };
+                    c.op.holds(value, c.value)
+                }) {
+                    page.found
+                        .push((key, cell((key & 65535) as i32, (key >> 16) as i32)));
+                }
+            }
+            return Result::Ok((page, Ok));
         }
         if !matches!(q.area, Area::Map)
             || q.clauses

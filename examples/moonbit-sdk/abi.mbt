@@ -24,10 +24,12 @@ pub const PROP_TYPE : Int = 0
 pub const PROP_OWNER : Int = 1
 pub const PROP_CATEGORY : Int = 2
 pub const PROP_CELL : Int = 9
+pub const PROP_LAND_TYPE : Int = 11
 pub const PROP_MONEY : Int = 82
 pub const PROP_POWER_OUTPUT : Int = 83
 pub const PROP_POWER_DRAIN : Int = 84
 pub const PROP_IS_DEFEATED : Int = 87
+pub const PROP_REVEALED : Int = 96
 pub const PROP_PLACEABLE : Int = 97
 pub const PROP_COST : Int = 116
 pub const PROP_POWER : Int = 124
@@ -55,6 +57,9 @@ extern "wasm" fn raw_frame() -> Int = "vera:sim@1.0" "frame"
 #unsafe_skip_stub_check
 #borrow(a2)
 extern "wasm" fn raw_get(a0 : Int64, a1 : Int, a2 : FixedArray[Int64]) -> Int = "vera:sim@1.0" "get"
+#unsafe_skip_stub_check
+#borrow(a0, a2, a4, a5)
+extern "wasm" fn raw_get_many(a0 : FixedArray[Int64], a1 : Int, a2 : FixedArray[Int], a3 : Int, a4 : FixedArray[Int64], a5 : FixedArray[Int]) -> Int = "vera:sim@1.0" "get_many"
 #unsafe_skip_stub_check
 #borrow(a0, a2, a4)
 extern "wasm" fn raw_find(a0 : FixedArray[Int64], a1 : Int, a2 : FixedArray[Int64], a3 : Int, a4 : FixedArray[Int64]) -> Int = "vera:sim@1.0" "find"

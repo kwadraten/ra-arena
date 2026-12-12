@@ -124,3 +124,34 @@ pub fn read_name(kind : Int, id : Int, out : Bytes) -> Int? {
   let size = written[0].to_int()
   if size < 0 || size > out.length() { None } else { Some(size) }
 }
+
+/// Fetch a single property for every reference on a page. A failed
+/// element invalidates the batch, since zero can be a real value.
+/// Only the first page.count entries are valid. Explicit buffers avoid
+/// SIMD instructions emitted by some MoonBit array initializers.
+pub fn read_page(page : Page, property : Int) -> FixedArray[Int64]? {
+  guard page.count > 0 && page.count <= 32 && page.count <= page.objects.length() else { return None }
+  let props : FixedArray[Int] = [property]
+  let count : FixedArray[Int] = [0]
+  let out : FixedArray[Int64] = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L]
+  guard raw_get_many(page.objects, page.count, props, 1, out, count) == STATUS_OK else { return None }
+  if count[0] == page.count { Some(out) } else { None }
+}
+
+/// Arena only. Return known cells of a base land kind, e.g. water (2).
+/// Follow next even if the scan limit produced an empty page.
+pub fn known_land(house : Int64, kind : Int, after : Int64) -> Page? {
+  guard kind >= 0 && kind <= 11 else { return None }
+  let query : FixedArray[Int64] = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 1L, 0L, 0L]
+  query[0] = SCOPE_CELLS.to_int64()
+  query[5] = house
+  query[6] = after
+  query[8] = PROP_LAND_TYPE.to_int64() << 32
+  query[9] = kind.to_int64()
+  let out : FixedArray[Int64] = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L]
+  let result : FixedArray[Int64] = [0L, 0L]
+  guard raw_find(query, 80, out, 32, result) == STATUS_OK else { return None }
+  let count = result[0].to_int()
+  guard count >= 0 && count <= out.length() else { return None }
+  Some({ objects: out, count, next: result[1] })
+}

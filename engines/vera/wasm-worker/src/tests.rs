@@ -165,3 +165,36 @@ fn public_rules_are_seat_local_and_survive_quiet_frames() {
         Status::NotFound
     );
 }
+
+#[test]
+fn explored_cells_skip_unknowns_before_paging_and_charging() {
+    let mut seat = Seat::default();
+    let mut v = view();
+    let cell = |x: i64| REF_CELL | (x << 16) | 3i64;
+    let mut q = query();
+    q.scope = SCOPE_CELLS;
+    seat.observe(v.clone()).unwrap();
+    assert_eq!(seat.get(cell(7i64), PROP_LAND_TYPE).unwrap().1, Status::Unsupported);
+    assert_eq!(seat.find(&q, 8).unwrap().1, Status::Unsupported);
+    for row in ["iffr", "2ffb"] {
+        v.explored_terrain = Some(vec![super::model::ExploredRow {x:7,y:3,cells:row.into()}]);
+        seat.observe(v.clone()).unwrap();
+        assert_eq!(seat.get(cell(7), PROP_LAND_TYPE).unwrap(), (2, Status::Ok));
+        assert_eq!(seat.get(cell(8), PROP_LAND_TYPE).unwrap(), (0, Status::NotFound));
+        assert_eq!(seat.get(cell(8), PROP_REVEALED).unwrap(), (0, Status::Ok));
+        assert_eq!(seat.get(cell(10), PROP_LAND_TYPE).unwrap(), (11, Status::Ok));
+        q.max_scan = 1;
+        q.after = 0;
+        let first = seat.find(&q, 8).unwrap().0;
+        assert_eq!(first, seat.find(&q, 8).unwrap().0);
+        assert_eq!((first.scanned,first.skipped,first.found[0].1),(1,0,cell(7)));
+        q.after = first.resume.unwrap();
+        let second = seat.find(&q, 8).unwrap().0;
+        assert_eq!((second.scanned,second.skipped,second.found[0].1),(1,0,cell(10)));
+        assert_eq!(second.resume,None);
+    }
+    v.explored_terrain = Some(vec![]);
+    seat.observe(v).unwrap();
+    assert_eq!(seat.get(cell(7), PROP_LAND_TYPE).unwrap().1, Status::NotFound);
+    assert_eq!(seat.find(&q, 8).unwrap().0.scanned, 0);
+}
