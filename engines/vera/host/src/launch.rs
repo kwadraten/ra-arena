@@ -202,7 +202,7 @@ pub(crate) fn planned_session(cfg: &MatchConfig) -> Result<SkirmishLaunchSession
     options.mcv_redeploy = cfg.full() && cfg.mcv_redeploy.unwrap_or(false);
     options.fog_of_war = cfg.fog_of_war.unwrap_or(false);
     options.shroud = true;
-    options.crates = false;
+    options.crates = cfg.crates.unwrap_or(false);
     options.ally_change_allowed = false;
     Ok(launch)
 }
@@ -322,6 +322,20 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn crates_are_opt_in_for_legacy_and_explicit_rooms() {
+        let mut cfg: MatchConfig = serde_json::from_str(include_str!(
+            "../../../../examples/vera-hard-match.json"
+        )).unwrap();
+        for mode in [None, Some(BATTLE_MODE_ID)] {
+            cfg.stock_mode = mode;
+            for flag in [None, Some(false), Some(true)] {
+                cfg.crates = flag;
+                assert_eq!(planned_session(&cfg).unwrap().options.crates, flag == Some(true));
+            }
+        }
+    }
 
     #[test]
     fn default_session_matches_explicit_battle_and_keeps_native_slot() {

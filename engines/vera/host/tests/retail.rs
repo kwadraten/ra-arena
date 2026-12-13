@@ -3162,6 +3162,13 @@ fn map_knowledge_shows_allies_and_admits_blind_march() {
         Some(Command::Move { entity_id, target_rx, target_ry })
         if entity_id == unit.id && target_rx == rx && target_ry == ry));
     assert!(checks.validate_with(&Order::actor(Kind::March, scout, rx.into(), ry.into()), ext).is_none());
+
+    // A map script can ally a passive house with the player. It is not a teammate.
+    assert!(rt.simulation.make_house_multiplay_passive(ally));
+    assert!(rt.simulation.house_alliances().is_allied(rt.simulation.interner(), owner, ally));
+    let checks = Checks { sim: &rt.simulation, rules: &rt.resources.rules, owner };
+    let view = observe_map(&checks, 0, ext, None, &map);
+    assert!(!view.tsv.lines().any(|r| r.starts_with(&format!("L\t{scout}\t"))));
 }
 
 #[test]

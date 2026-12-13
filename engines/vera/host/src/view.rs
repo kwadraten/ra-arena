@@ -385,6 +385,10 @@ impl<'a> Projection<'a> {
                     });
                 }
             } else if self.map_knowledge && relation(checks.sim, checks.owner, e.owner()) == Relation::Ally {
+                // Script houses such as Special can be allied but have no seat in the P roster.
+                if !checks.sim.houses().get(&e.owner()).is_some_and(|h| !h.multiplay_passive()) {
+                    continue;
+                }
                 // Team telemetry shares ally state without revealing terrain or other contacts.
                 if !self.writer.full(Budget::Ally) && in_world(e) && !ty.invisible && !ty.invisible_in_game &&
                     checks.playfield(x.into(), y.into()) {

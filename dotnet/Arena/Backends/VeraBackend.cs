@@ -116,6 +116,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (Assets.IsWithin(game, output)) throw new ArgumentException("--out must be outside the retail game directory");
         string? hostVersion = await VersionAsync(host, ct);
         RecordHostVersion(manifest, hostVersion);
+        if (cfg.Crates && hostVersion?.Contains("crates-v1", StringComparison.Ordinal) != true)
+            throw new ArgumentException("crates: true requires a VERA host with crates-v1");
         if (cfg.GameMode is { } selected)
         {
             if (hostVersion?.Contains("stock-mode-v1", StringComparison.Ordinal) != true ||
@@ -139,7 +141,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             {
                 cfg.StartingCredits, cfg.UnitCount, bases = cfg.FullGame, shortGame = cfg.ShortGame ?? cfg.FullGame,
                 cfg.Superweapons, mcvRedeploy = cfg.McvRedeploy ?? false, fogOfWar = cfg.FogOfWar ?? false,
-                shroud = true, crates = false, allyChangeAllowed = false,
+                shroud = true, crates = cfg.Crates, allyChangeAllowed = false,
                 cfg.AllowPowerToggle, cfg.AllowSetArchive, cfg.AllowPaidSuperweapons
             };
             manifest["forcedOptions"] = forced;
@@ -299,6 +301,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         }
         if (cfg.McvRedeploy is { } redeploy)
             doc["mcvRedeploy"] = redeploy;
+        if (cfg.Crates) doc["crates"] = true;
         doc["fogOfWar"] = cfg.FogOfWar == true;
         if (_ruleChunks) doc["ruleChunks"] = true;
         if (_terrainGems)

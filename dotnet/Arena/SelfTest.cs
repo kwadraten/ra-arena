@@ -288,9 +288,12 @@ internal static class SelfTest
             string full = Assets.SpawnText(new ArenaConfig { Rules = "full" },
                 plan.Rounds[0], [31000, 31001], 0);
             Require(full.Contains("Bases=Yes\r\nShortGame=Yes", StringComparison.Ordinal) &&
+                    full.Contains("Crates=No", StringComparison.Ordinal) &&
                     full.Contains("UnitCount=0", StringComparison.Ordinal) &&
                     full.Contains("MCVRedeploy=No", StringComparison.Ordinal),
                     "full YR economy starts with native bases but cannot pack a yard up during a sale");
+            Require(Assets.SpawnText(new ArenaConfig { Rules = "full", Crates = true },
+                plan.Rounds[0], [31000, 31001], 0).Contains("Crates=Yes"), "enable crates in native rooms");
             var challenge = MatchPlan.Create(new ArenaConfig { Rules = "full", NativeAiSide = 8, Side = 6, Repeats = 2 },
                 new() { ["iron"] = "iron.cpp-artifact" }, tests, null);
             string vsAi = Assets.SpawnText(challenge.Settings, challenge.Rounds[1], [31000, 31001], 0);
@@ -824,6 +827,12 @@ internal static class SelfTest
             try { selected.Opening(altered.RootElement, cfg, 2); }
             catch (InvalidDataException) { rejected = true; }
             Require(rejected, "reject unexpected crates in effective options");
+            var withCrates = cfg with { Crates = true };
+            selected.Opening(altered.RootElement, withCrates, 2);
+            rejected = false;
+            try { selected.Opening(data, withCrates, 2); }
+            catch (InvalidDataException) { rejected = true; }
+            Require(rejected, "reject silently disabled crates in effective options");
         }
         var view = new BotView(0, 0, [9, 10], [], null, [], [], [], [], [], [], MatchInfo: info);
         int size = 1024;

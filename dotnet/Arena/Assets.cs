@@ -230,7 +230,7 @@ internal static class Assets
         DisableChat=Yes
         Ra2Mode=No
         AlliesAllowed=No
-        Crates=No
+        Crates={(cfg.Crates ? "Yes" : "No")}
         Superweapons={(cfg.FullGame && cfg.Superweapons ? "Yes" : "No")}
         MCVRedeploy={(cfg.FullGame && cfg.McvRedeploy == true ? "Yes" : "No")}
         Protocol=2
