@@ -723,9 +723,12 @@ fn winners(sim: &Simulation, owners: &[InternedId], cfg: &MatchConfig) -> Vec<us
     }
 }
 
-fn view_extensions(cfg: &MatchConfig) -> Extensions {
+/// Controller capabilities are distinct from the room's technology switches.
+pub fn view_extensions(cfg: &MatchConfig) -> Extensions {
     Extensions {
-        superweapons: cfg.superweapons,
+        // The engine applies SuperWeapons to DisableableFromShell types.
+        // Other granted abilities (e.g. paradrops) share the same order path.
+        superweapons: cfg.full() || cfg.superweapons,
         paid_superweapons: cfg.allow_paid_superweapons,
         power_toggle: cfg.allow_power_toggle,
         set_archive: cfg.allow_set_archive,

@@ -254,6 +254,19 @@ internal static class ProtocolTest
                     NativeView.ResolveRequest(view, token + "512:0") is null, $"map presence gates {kind}");
         }
 
+        // A targeted grant is independent of the local terrain sample and the
+        // optional exploration grid. The host checks the actual map and rules.
+        foreach (var sample in new[] { view, view with { ExploredTerrain = null } })
+        {
+            var drop = sample with { Terrain = [], Superweapons = [new("AmericanParaDropSpecial", "cell")] };
+            const string token = "r:2:superweapon:AmericanParaDropSpecial";
+            require(NativeView.ResolveRequest(drop, token + ":100:101") is { X: 100, Y: 101 } &&
+                    NativeView.ResolveRequest(drop, token) is null &&
+                    NativeView.ResolveRequest(drop, token + ":512:101") is null &&
+                    NativeView.ResolveRequest(drop, "r:2:superweapon:NukeSpecial:100:101") is null,
+                    "unseen superweapon cells still require a current grant and valid coordinates");
+        }
+
         string[] vocabulary = [
             "stop", "scatter", "guard", "guard_cell", "guard_target", "move", "attack_move", "march",
             "attack_march", "move_target", "attack_move_target", "set_rally", "primary_factory", "enter",

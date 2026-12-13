@@ -1188,6 +1188,54 @@ mod extended {
 
     #[test]
     #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn paradrop_visibility_and_room_switch() {
+        for (code, satellite) in [("AmericanParaDropSpecial", false), ("ParaDropSpecial", true)] {
+            let mut cfg = fixture();
+            cfg.superweapons = false;
+            cfg.fog_of_war = Some(true);
+            let producer = if satellite { "CAAIRP" } else { "AMRADR" };
+            let mut game = fixture_map(&mut cfg, &format!(
+                "[{producer}]\r\nPower=0\r\n[{code}]\r\nRechargeTime=0.01\r\n\
+                 [NAMISL]\r\nPower=0\r\n[NukeSpecial]\r\nRechargeTime=0.01\r\n"
+            ));
+            let owner = game.owners[0];
+            let [(x, y), target] = game.starts[..] else { unreachable!() };
+            let rt = &mut game.scene.runtime;
+            let rules = &rt.resources.rules;
+            let sim = &mut rt.simulation;
+            sim.spawn_object_at_height(producer, owner, x - 4, y + 2, 0, 0, rules).unwrap();
+            sim.spawn_object_at_height("NAMISL", owner, x + 4, y - 4, 0, 0, rules).unwrap();
+            if satellite {
+                sim.spawn_object_at_height("NANRCT", owner, x + 3, y + 1, 0, 0, rules).unwrap();
+                sim.spawn_object_at_height("GASPYSAT", owner, x - 5, y - 3, 0, 0, rules).unwrap();
+            }
+            for _ in 0..150 { advance(rt, &cfg, &[]); }
+            let checks = Checks { sim: &rt.simulation, rules: &rt.resources.rules, owner };
+            assert!(!checks.visible_cell(target));
+            assert_eq!(checks.sim.fog().is_cell_revealed(owner, target.0, target.1), satellite);
+            let ext = ra_arena_vera::view_extensions(&cfg);
+            let options = checks.superweapon_options(ext);
+            assert!(options.contains(&(code, false)), "{code} engine grants: {options:?}");
+            assert!(!options.iter().any(|(name, _)| *name == "NukeSpecial"));
+            let mut order = Order::actor(Kind::SuperWeapon, 0, target.0.into(), target.1.into());
+            order.superweapon = Some(code.into());
+            let observed = observe_with(&checks, 0, ext);
+            assert!(observed.offers(&order), "{code} missing in Arena despite grant: {options:?}");
+            assert!(observed.tsv.contains(&format!("W\t{code}\tready\t0\n")));
+            assert!(!observed.tsv.contains("NukeSpecial"));
+            let mut denied = order.clone();
+            denied.superweapon = Some("NukeSpecial".into());
+            assert!(!observed.offers(&denied) && checks.validate_with(&denied, ext).is_none());
+            assert!(matches!(issue(rt, &cfg, owner, order, ext), Command::LaunchSuperWeapon { .. }));
+            wait(rt, &cfg, 1200, code, |s| s.entities().values().any(|e| {
+                e.owner() == owner && matches!(s.resolve(e.type_ref()), "E1" | "E2" | "INIT")
+                    && ra_arena_vera::contacts::in_world(e)
+            }));
+        }
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
     fn stock_superweapon_effects() {
         use vera20k_core::sim::superweapon::{invulnerability::is_invulnerable, lightning_storm};
         for (code, producer) in [

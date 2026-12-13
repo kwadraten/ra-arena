@@ -13,6 +13,8 @@
 
 已确认本步能力后，可用 `ra_arena::request::stop(tick, "u1")`、`ra_arena::request::move(tick, "u1", 30, 31)` 或 `ra_arena::request::guard_target(tick, "u1", "u2")` 构造请求串。实际别名取自本次观测。构造器只拼接字符串，调用方仍须检查能力、目标和同批互斥。超武用 `ra_arena::request::superweapon(tick, type)` 或带坐标的重载。已有候选 ID 和手写请求串继续可用。
 
+在完整对局中，即使房间关闭超级武器，伞兵仍可能出现在本步 `view.superweapons` 中。以列表里的类型和目标形式为准。原版伞兵可指定可玩区域内未探索或当前不可见的坐标，无须先在地形样本中找到该格。力场护盾需选择当前可见的有效建筑。
+
 ## 最小示例
 
 ```cpp
