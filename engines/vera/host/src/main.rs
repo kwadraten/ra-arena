@@ -10,7 +10,7 @@ use anyhow::{Context, Result, bail, ensure};
 use ra_arena_vera::{
     config::{MAX_SEATS, MatchConfig, game_dir},
     controllers::Mode,
-    replay, run_live_with_receipts,
+    replay, run_reviewable,
 };
 use vera20k_core::{
     assets::asset_manager::{AssetManager, MediaArchiveMode},
@@ -20,9 +20,9 @@ use vera20k_core::{
 };
 
 const HELP: &str = "\
-ra-arena-vera run --config FILE --replay-out FILE [--ra2-dir DIR] [--controller MODE [--controller MODE]]
+ra-arena-vera run --config FILE --replay-out FILE [--review-orders FILE] [--ra2-dir DIR] [--controller MODE [--controller MODE]]
     [--live-out FILE_OR_PIPE] [--live-pace realtime] [--order-receipts SEAT]
-ra-arena-vera verify --replay FILE [--ra2-dir DIR] [--config MATCH_FILE [--rules-at SEAT,FRAME]]
+ra-arena-vera verify --replay FILE [--ra2-dir DIR] [--config MATCH_FILE [--rules-at SEAT,FRAME] [--review-snapshots FILE]]
 ra-arena-vera retail-map --name NAME [--out FILE] [--ra2-dir DIR]
 ra-arena-vera mode-info --stock-mode ROW [--ra2-dir DIR]
 ra-arena-vera map-catalog [--ra2-dir DIR]
@@ -46,6 +46,7 @@ fn main() -> Result<()> {
     }
     let mut config = None;
     let mut out = None;
+    let mut review_path = None;
     let mut replay_path = None;
     let mut live_out = None;
     let mut realtime = false;
@@ -66,6 +67,8 @@ fn main() -> Result<()> {
                 continue;
             }
             Some("--config") if verb == "run" || verb == "verify" => &mut config,
+            Some("--review-orders") if verb == "run" => &mut review_path,
+            Some("--review-snapshots") if verb == "verify" => &mut review_path,
             Some("--replay-out") if verb == "run" => &mut out,
             Some("--live-out") if verb == "run" => &mut live_out,
             Some("--live-pace") if verb == "run" => {
@@ -135,7 +138,7 @@ fn main() -> Result<()> {
         };
         let retail = game_dir(retail)?;
         let mut stdout = io::stdout().lock();
-        let result = run_live_with_receipts(
+        let result = run_reviewable(
             &cfg,
             &retail,
             &out.context("--replay-out is required")?,
@@ -145,6 +148,7 @@ fn main() -> Result<()> {
             live_out.as_deref(),
             realtime,
             receipt_seat,
+            review_path.as_deref(),
         )?;
         writeln!(stdout, "RESULT {}", serde_json::to_string(&result)?)?;
     } else if verb == "verify" {
@@ -152,7 +156,7 @@ fn main() -> Result<()> {
         if let Some(status) = ra_arena_live_replay::engine::dispatch(&path, "ra-arena-vera")? {
             std::process::exit(status.code().unwrap_or(1));
         }
-        replay::verify(&game_dir(retail)?, &path, config.as_deref(), rules_at)?;
+        replay::verify_with_review(&game_dir(retail)?, &path, config.as_deref(), rules_at, review_path.as_deref())?;
     } else if verb == "mode-info" {
         let row = stock_mode.context("--stock-mode is required")?;
         let layer = ra_arena_vera::launch::mode_info(&game_dir(retail)?, row)?;

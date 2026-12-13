@@ -63,7 +63,7 @@ internal readonly record struct CpuBudget(TimeSpan PerStep, TimeSpan? Remaining)
 internal sealed record RunOptions(string Engine, string Mode, string? Runtime, string? Bridge, string? Map,
     string? Game, string? VeraHost, string? VeraViewer, string Output, TimingSettings Timing,
     string Trace = "own", string? TraceBot = null, RoundVideo? Video = null,
-    bool RankedCpp = false, Mixed.Policy? MixedPolicy = null)
+    bool RankedCpp = false, Mixed.Policy? MixedPolicy = null, bool Review = false)
 {
     public static RunOptions Parse(Options opts, ArenaConfig cfg)
     {
@@ -86,7 +86,7 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
         var result = new RunOptions(engine, mode, runtime, bridge, map, game, host, viewer,
             Path.GetFullPath(opts.Required("out")), TimingSettings.Parse(opts, cfg.BotMs), trace,
             opts.Optional("trace-bot") ?? cfg.TraceBot, RoundVideo.Parse(opts, viewer), opts.Flag("ranked-cpp"),
-            mixed is null ? null : Mixed.Policy.Load(mixed, qualification));
+            mixed is null ? null : Mixed.Policy.Load(mixed, qualification), opts.Flag("review"));
         opts.CheckUnused();
         return result;
     }
@@ -97,6 +97,10 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
 
     internal void ValidateCppRun(MatchPlan plan, bool allowExe, bool allowUnsandboxedCpp)
     {
+        if (Review && (Engine != "vera" || RankedCpp || MixedPolicy is not null || IsRanked(plan) ||
+            plan.Settings.TrustedBots || plan.Settings.UnverifiedObjective ||
+            plan.Bots.Values.Any(bot => bot.Redact)))
+            throw new ArgumentException("--review requires a public, unranked VERA self-test without hidden or trusted bots");
         if (MixedPolicy is { } policy) MixedGate.Validate(policy, this, plan, allowExe, allowUnsandboxedCpp);
         if (plan.Settings.GameMode is { } id)
         {

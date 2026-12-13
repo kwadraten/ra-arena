@@ -232,6 +232,7 @@ internal static class Tournament
             ["timing"] = timing, ["timingMode"] = timingMode, ["ranked"] = ranked,
             ["cppMode"] = !hasCpp ? null : ranked ? "win-x64-ranked" : "development",
             ["trace"] = options.Trace, ["traceBot"] = options.TraceBot,
+            ["review"] = options.Review,
             ["video"] = options.Video is null ? "none" : options.Video.Mode == "auto" ? "auto" : "director",
             ["videoView"] = options.Video?.View,
         };
@@ -294,6 +295,8 @@ internal static class Tournament
                 string.Join("+", outcome.WinningSeats.Select(seat => round.Bots[SeatIndex(seat)]).Distinct());
             string faults = outcome.Faults is null ? "" : " (" + string.Join(", ", outcome.Faults.Select(p => $"{p.Key}: {p.Value}")) + ")";
             Console.WriteLine($"{round.Id}: {round.Matchup()} -> {outcome.Status} ({winner}) - {outcome.Reason}{faults}");
+            if (options.Review && !ranked && backend is VeraBackend vera && observed.TimingFault is null)
+                await vera.PublishReviewAsync(output, round.Id, observed, ct);
             string? video = options.Video is { } settings ? await MakeVideoAsync(round, outcome, settings) : null;
             report.WriteLine(JsonSerializer.Serialize(new
             {

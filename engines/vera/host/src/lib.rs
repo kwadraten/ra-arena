@@ -13,6 +13,7 @@ pub mod policy;
 pub mod protocol;
 mod public_rules;
 pub mod replay;
+mod review;
 pub mod view;
 
 use std::{
@@ -98,6 +99,21 @@ pub fn run_live_with_receipts(
     realtime: bool,
     receipt_seat: Option<usize>,
 ) -> Result<MatchResult> {
+    run_reviewable(cfg, retail, replay_out, modes, input, output, live_out, realtime, receipt_seat, None)
+}
+
+pub fn run_reviewable(
+    cfg: &MatchConfig,
+    retail: &Path,
+    replay_out: &Path,
+    modes: &[Mode],
+    input: &mut impl BufRead,
+    output: &mut impl Write,
+    live_out: Option<&Path>,
+    realtime: bool,
+    receipt_seat: Option<usize>,
+    review_orders: Option<&Path>,
+) -> Result<MatchResult> {
     ensure!(!modes.is_empty(), "specify at least one controller mode");
     ensure!(
         receipt_seat
@@ -121,6 +137,7 @@ pub fn run_live_with_receipts(
         live.as_mut(),
         realtime,
         receipt_seat,
+        review_orders.map(review::Rows::create).transpose()?,
     );
     if let Err(error) = &result
         && let Some(live) = live.as_mut()
@@ -141,7 +158,9 @@ fn run_match(
     mut live: Option<&mut ra_arena_live_replay::Writer>,
     realtime: bool,
     receipt_seat: Option<usize>,
+    mut review: Option<review::Rows>,
 ) -> Result<MatchResult> {
+    let mut review_pending = Vec::new();
     let started = Instant::now();
     let profile = std::env::var_os("RA_ARENA_PROFILE").is_some_and(|v| v == "1");
     let mut view_time = Duration::ZERO;
@@ -240,6 +259,7 @@ fn run_match(
             break false;
         }
         commands.clear();
+        review_pending.clear();
         deliveries.clear();
         let mut receipt = None;
         if frame.is_multiple_of(cfg.interval_frames) {
@@ -324,7 +344,8 @@ fn run_match(
                 let mut rejected = !batch_shape_valid(&orders, cfg.max_orders_per_step);
                 let mut positions = (receipt_seat == Some(seat) && !orders.is_empty())
                     .then(|| Vec::with_capacity(orders.len()));
-                for order in orders {
+                let review_start = review_pending.len();
+                for (batch_index, order) in orders.into_iter().enumerate() {
                     if !rejected
                         && view.offers(&order)
                         && (!matches!(
@@ -335,6 +356,11 @@ fn run_match(
                     {
                         if let Some(command) = checks.validate_with(&order, ext) {
                             if let Some(rows) = positions.as_mut() { rows.push(Some(commands.len())); }
+                            if review.is_some() {
+                                review_pending.push((commands.len(), review::describe(
+                                    &checks, &game.owners, ext, batch_index, &order, &command,
+                                )));
+                            }
                             commands.push(CommandEnvelope::new(owner, frame + 1, command));
                         } else if checks.march_request(&order, ext) {
                             if let Some(rows) = positions.as_mut() { rows.push(None); }
@@ -347,6 +373,7 @@ fn run_match(
                 }
                 if rejected {
                     commands.truncate(start);
+                    review_pending.truncate(review_start);
                     if let Some(seq) = strict {
                         writeln!(output, "REJECT {seat} {seq}")?;
                         output.flush()?;
@@ -399,6 +426,9 @@ fn run_match(
         );
         if hash.is_some() {
             let accepted = next.take_admitted_commands();
+            if let Some(out) = review.as_mut() {
+                review::admitted(out, &mut review_pending, &commands, &accepted)?;
+            }
             if let Some((seat, seq, positions)) = receipt {
                 // Report just the ordered admission bits for this seat. Never emit
                 // engine IDs, target state, or other seats' commands in a receipt.
@@ -533,6 +563,7 @@ fn run_match(
         ("timeout", Vec::new(), "maxFrames reached")
     };
     let state_hash = format!("{:016x}", sim.state_hash());
+    if let Some(out) = review.as_mut() { out.flush()?; }
     let replay_started = profile.then(Instant::now);
     log.finish(sim);
     if let (Some(policy), Some(result)) = (&cfg.defense, &decision) {

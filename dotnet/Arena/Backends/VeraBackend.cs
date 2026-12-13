@@ -7,7 +7,7 @@ using System.Text.Json;
 namespace RaArena;
 
 internal sealed class VeraBackend(string map, string game, string host, string? viewer, string mode, string timing,
-    Func<ProcessStartInfo>? testHost = null, MapCatalog? catalog = null) : IEngineBackend
+    Func<ProcessStartInfo>? testHost = null, MapCatalog? catalog = null, bool review = false) : IEngineBackend
 {
     internal const int TickMs = 22;
     internal const int LogicFps = 1000 / TickMs; // Host MatchConfig::hz(): the integer replay clock.
@@ -57,7 +57,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
                 map = candidate;
             }
         }
-        return new(map, GameDir.Resolve(options.Game, root), host, viewer, options.Mode, options.Timing.Mode, catalog: catalog);
+        return new(map, GameDir.Resolve(options.Game, root), host, viewer, options.Mode, options.Timing.Mode, catalog: catalog, review: options.Review);
     }
 
     /// Seats and start waypoints the map allows, read by the host's own map loader.
@@ -229,7 +229,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         {
             // Both the verifier and follower can resolve loose maps one directory above the replay.
             string name = Path.GetFileName(map);
-            if (new[] { "manifest.json", "standings.json", "qualification-table.json", "results.jsonl", "engine", "replays", "live", "bots", "logs", "trace", "videos" }
+            if (new[] { "manifest.json", "standings.json", "qualification-table.json", "results.jsonl", "engine", "replays", "live", "bots", "logs", "trace", "videos", "review" }
                 .Contains(name, StringComparer.OrdinalIgnoreCase))
                 throw new ArgumentException("VERA map filename conflicts with an output artifact; rename it first");
             Directory.CreateDirectory(output);
@@ -239,6 +239,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             if (catalog is not null && !Equals(manifest["mapSha256"], catalog.CommunitySha256))
                 throw new InvalidDataException("Community map changed while preparing the match");
         }
+        if (review && _mapInfo is null) await MapSeatsAsync(ct);
         if (_mapInfo is { } meta && meta.TryGetProperty("sourceSha256", out var source) &&
             source.GetString() is { } hash)
         {
@@ -250,8 +251,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             _verifiedMapHash = hash;
             manifest["mapInfo"] = meta;
         }
-        if (cfg.GameMode is not null && _verifiedMapHash is null)
-            throw new InvalidDataException("Explicit modes require map-info sourceSha256");
+        if ((review || cfg.GameMode is not null) && _verifiedMapHash is null)
+            throw new InvalidDataException("Explicit modes and review require map-info sourceSha256");
         manifest["tickMs"] = TickMs;
         manifest["maxOrdersPerStep"] = cfg.MaxOrdersPerStep;
         manifest["hostPace"] = mode == "spectate" || timing == "realtime" ? "realtime" : "unpaced";
@@ -324,6 +325,11 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         Assets.WriteJson(config, doc);
         ProcessStartInfo info = StartInfo(host, "run", "--config", config, "--ra2-dir", game,
             "--replay-out", replay, "--controller", "stdio");
+        if (review)
+        {
+            info.ArgumentList.Add("--review-orders");
+            info.ArgumentList.Add(InDirectory("engine", ".orders.jsonl"));
+        }
         bool receipts = (_orderReceipts || testHost is not null) && bots.TraceSeat is not null;
         if (receipts) { info.ArgumentList.Add("--order-receipts"); info.ArgumentList.Add(bots.TraceSeat!.Value.ToString()); }
         if (live is not null) { info.ArgumentList.Add("--live-out"); info.ArgumentList.Add(live); }
@@ -396,12 +402,31 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             Path.Combine(Directory.CreateDirectory(Path.Combine(output, directory)).FullName, name + extension);
     }
 
+    // Run after the round has ended and all bot workers have exited.
+    internal async Task PublishReviewAsync(string output, int round, RoundObservation result, CancellationToken ct)
+    {
+        if (!review || result.StateHash is null || result.Result.Status is not ("finished" or "timeout")) return;
+        string name = $"round-{round}";
+        string replay = Path.Combine(output, "replays", name + ".json");
+        string config = Path.Combine(output, "engine", name + ".json");
+        string snapshots = Path.Combine(output, "engine", name + ".snapshots.jsonl");
+        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        timeout.CancelAfter(TimeSpan.FromMinutes(10));
+        await VerifyReplayAsync(config, replay, result, result.Result.Decision, timeout.Token, snapshots: snapshots);
+        ReviewCommand.Publish(output, round, result, replay, snapshots, Path.Combine(output, "engine", name + ".orders.jsonl"));
+    }
+
     private sealed record ReplayResult(string Status, string[] Winners, string MapSha256, string RulesHash, string? Reason = null);
 
     private async Task VerifyReplayAsync(string config, string replay, RoundObservation result,
-        DefenseDecision? expected, CancellationToken ct, bool unverified = false)
+        DefenseDecision? expected, CancellationToken ct, bool unverified = false, string? snapshots = null)
     {
         var info = StartInfo(host, "verify", "--ra2-dir", game, "--replay", replay, "--config", config);
+        if (snapshots is not null)
+        {
+            info.ArgumentList.Add("--review-snapshots");
+            info.ArgumentList.Add(snapshots);
+        }
         info.RedirectStandardError = true;
         using var verifier = Process.Start(info) ?? throw new InvalidDataException("Replay verifier did not start");
         var errors = verifier.StandardError.ReadToEndAsync(ct);

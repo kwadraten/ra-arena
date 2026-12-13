@@ -53,4 +53,4 @@
 | 常见载具 | `MTNK`、`FV`、`MGTK`、`SREF` | `HTNK`、`HTK`、`APOC`、`V3` | `LTNK`、`YTNK`、`MIND` |
 | 常见空军 | `ORCA` | `ZEP` | `DISK` |
 
-可从最小模板的「展开 → 建造、放置 → 出兵 → 接战」闭环扩展。先确认不弃权且能在两图运营，再优化经济、侦察和目标选择；开 `--trace own --trace-bot contestant` 对照候选与实际选择。正式预算、地图与自测见[评测规范](evaluation.md)。
+可从最小模板的「展开 → 建造、放置 → 出兵 → 接战」闭环扩展。先确认不弃权且能在两图运营，再优化经济、侦察和目标选择；开 `--trace own --trace-bot contestant` 对照候选与实际选择。公开自测可加 `--review`，在赛后查询[全图 JSON 快照、双方操作与基础统计](agent-review.md)。正式预算、地图与自测见[评测规范](evaluation.md)。

@@ -102,6 +102,7 @@ fn verify_seats(
     map: &str,
     policy: Option<Adjudication<'_>>,
     seek: Option<(&MatchConfig, usize, u64)>,
+    review_path: Option<&Path>,
 ) -> Result<vera20k_core::sim::replay::ReplayVerification> {
     use vera20k_core::sim::{
         replay::{ReplayPlayback, prepare_authored_replay_world},
@@ -118,7 +119,7 @@ fn verify_seats(
         }
         None => (vec![], vec![]),
         Some(Adjudication::Room(cfg)) => {
-            ensure!(cfg.stock_mode.is_some(), "room verification requires an explicit mode");
+            ensure!(cfg.stock_mode.is_some() || review_path.is_some(), "room verification requires an explicit mode");
             (vec![], vec![])
         }
     };
@@ -185,7 +186,16 @@ fn verify_seats(
     let mut decision = None;
     let mut pending_tail = false;
     let mut stopped = false;
+    let mut review = review_path.map(crate::review::Rows::create).transpose()?;
+    let hz = u64::from(log.header.tick_hz);
+    let mut sampled = None;
     for entry in &log.ticks {
+        let frame = game.sim().session().tick();
+        if let (Some(out), Some(cfg)) = (&mut review, room)
+            && !entry.arena_score_tail && frame.is_multiple_of(10 * hz) && sampled != Some(frame) {
+            out.snapshot(game.sim(), &game.runtime.resources.rules, &owners, cfg.controlled_seats(), hz)?;
+            sampled = Some(frame);
+        }
         ensure!(decision.is_none() && !stopped, "replay continues past match decision");
         ensure!(entry.arena_score_tail == pending_tail, "unexpected or missing Arena score tail");
         if let Some((cfg, seat, target)) = seek {
@@ -230,6 +240,12 @@ fn verify_seats(
     let verified = cursor.verification(&game.runtime)?;
     ensure!(verified.checked_hashes == log.ticks.len(), "missing frame hashes");
     check_ai(game.sim())?;
+    if let (Some(out), Some(cfg)) = (&mut review, room) {
+        if sampled != Some(game.sim().session().tick()) {
+            out.snapshot(game.sim(), &game.runtime.resources.rules, &owners, cfg.controlled_seats(), hz)?;
+        }
+        out.flush()?;
+    }
     match policy {
         Adjudication::Defense(proof, _) => {
             ensure!(
@@ -276,6 +292,12 @@ fn verify_seats(
 }
 
 pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_at: Option<(usize, u64)>) -> Result<()> {
+    verify_with_review(retail, path, expected_config, rules_at, None)
+}
+
+pub fn verify_with_review(retail: &Path, path: &Path, expected_config: Option<&Path>,
+    rules_at: Option<(usize, u64)>, review_path: Option<&Path>) -> Result<()> {
+    ensure!(review_path.is_none() || expected_config.is_some(), "review requires --config");
     #[derive(serde::Deserialize)]
     struct Metadata {
         arena_defense: Option<crate::defense::Proof>,
@@ -377,6 +399,7 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
             map_beside.as_deref().unwrap_or(map_name),
             Some(Adjudication::Room(cfg)),
             seek,
+            review_path,
         )?
     } else if let Some(proof) = meta.arena_defense {
         verify_seats(
@@ -385,9 +408,10 @@ pub fn verify(retail: &Path, path: &Path, expected_config: Option<&Path>, rules_
             map_beside.as_deref().unwrap_or(map_name),
             Some(Adjudication::Defense(proof, room.as_ref())),
             seek,
+            review_path,
         )?
     } else if meta.arena_land_rush_sha256.is_some() {
-        verify_seats(retail, &log, map_beside.as_deref().unwrap_or(map_name), None, None)?
+        verify_seats(retail, &log, map_beside.as_deref().unwrap_or(map_name), None, None, None)?
     } else {
         vera20k_core::headless_scenario::verify_replay(retail, &log, map_beside.as_deref())
             .map_err(|e| anyhow!("{e}"))?

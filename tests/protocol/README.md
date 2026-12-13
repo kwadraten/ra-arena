@@ -125,6 +125,14 @@ python tests/wasm/check_grants.py --arena ARENA_EXE --host HOST_EXE --game GAME_
 
 `protocol/generated/wasm-abi.json` 的 `support` 逐项记录上游编号的支持状态和未启用原因。修改映射后运行 `python tools/protocol-codegen/generate.py --check`、`python tests/protocol/test_codegen.py` 和 `cargo test --release --locked -p ra-arena-wasm-worker`。
 
+### 赛后 JSON 复盘
+
+使用和 check_modes.py 相同的五个路径参数运行 tests/wasm/check_review.py。测试对比开启与关闭复盘的最终哈希和逐步观测，核对显式与默认模式、内置 AI、快照与指令分页、统计、独立复盘包，以及排名、隐藏席、篡改和未完成局的拒绝路径。
+
+~~~powershell
+python tests/wasm/check_review.py --arena ARENA_EXE --host HOST_EXE --game GAME_DIR --cpp STAGED_CPP_DIR --module OPENING_WASM
+~~~
+
 ### 双席迷雾差分
 
 在 Windows 上用当前 C++ SDK 构建 `tests/wasm/fog-cpp`，用 MoonBit SDK 构建 `minimal.wasm`，再运行以下命令。
