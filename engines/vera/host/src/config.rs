@@ -101,6 +101,9 @@ pub struct MatchConfig {
     pub map_knowledge: bool,
     #[serde(default)]
     pub strategic_movement: bool,
+    /// Only project the new VR1 candidate to controllers that can parse it.
+    #[serde(default)]
+    pub undeploy: bool,
     #[serde(default = "tick_ms")]
     pub tick_ms: u32,
     #[serde(default = "interval_frames")]

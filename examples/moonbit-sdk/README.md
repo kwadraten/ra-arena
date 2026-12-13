@@ -83,3 +83,28 @@
 ## 对象生命值
 
 `get(handle, PROP_HEALTH_PERCENT)` 读取本席已知的血量百分比。Arena 仅提供以 5% 为单位的公开数值，`Some(0L)` 也可能表示血量不足一档。缺少血条或句柄失效时返回 `None`。可用 `read_page(page, PROP_HEALTH_PERCENT)` 整页读取。原始 HP 和最大 HP 未开放。
+
+## 查询与下单
+
+`find(house, after)` 查询己方对象，`find_visible` 查询本席当前可见的对象，`find_players` 查询公开名册，`find_types` 查询本席已知的类型。各函数都返回分页结果。玩家索引由本席分配。用 `get(obj, PROP_OWNER)` 关联名册，用 `country(code)` 比对公开国家。其他玩家的引用不能用来切换视角、查资金或发令。`PROP_STORAGE` 只在观测提供矿车载量时返回矿捆数。
+
+`find_equal(house, SCOPE_OBJECTS, PROP_RELATION, RELATION_ENEMY, after)` 只返回当前可见的敌人。`Relation`、`Visible` 和类型查询里的 `ProductionQueued` 仅用于本席筛选。`find_rect(house, scope, origin, width, height, after)` 以格为单位查询矩形内的对象或已探索地格。`known_circle(house, origin, radius, after)` 查询已探索地格，半径以 lepton 为单位，每格 256。
+
+`has_kind(table, id)` 检查宿主支持的类别。`order_offered(kind, actor, target, value)` 检查本步候选、能力和批次冲突，不消耗下单名额。未使用的参数填 `0L`。参数化请求还要经过裁判和引擎的目标检查。使用 `log_line` 可将诊断写入标准错误，每条最多 512 字节，每进程转义后的总输出最多 4096 字节。
+
+`capture_building` 可匹配占领、渗透、工程师维修和驻军。`enter` 可匹配登车或进入建筑。`attack` 按当前对象候选匹配攻击、伪装、维修载具或对指定对象强攻。`guard_target` 传零表示原地警戒，传己方对象表示保护目标，`guard_area` 接受地格。收起建筑用 `undeploy_building`。`EjectBunker` 在上游没有可执行的指令定义，有卸载候选时用 `unload_passengers`。
+
+### 伞兵与超武
+
+用 `find_supers(house, 0L)` 枚举本席授权，`super_remaining(grant)` 读取剩余逻辑帧。`super_target(grant)` 返回 0 表示当前不可提交，1 表示需要地格，2 表示无目标，此时传 `cell(0, 0)`。充能期间没有公开总时长，`PROP_CHARGE_PERCENT` 仅在已知就绪时返回 100。以下代码在帧回调中尝试向指定坐标投放伞兵。
+
+```moonbit
+guard @sdk.seat_house() is Some(house) else { return }
+guard @sdk.super_weapon(b"AmericanParaDropSpecial") is Some(sw) else { return }
+guard @sdk.cell(71, 118) is Some(target) else { return }
+if @sdk.order_offered(@sdk.CMD_LAUNCH_SUPER_WEAPON, 0L, target, sw) == Some(true) {
+  ignore(@sdk.launch_super_weapon(house, target, sw))
+}
+```
+
+坐标可以在黑幕或迷雾里。每种能力仍遵守引擎自身的目标规则，提交不会揭开该格。每个决策步最多提交一次超武请求。

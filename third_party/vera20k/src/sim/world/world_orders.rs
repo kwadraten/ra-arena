@@ -2282,6 +2282,13 @@ impl Simulation {
         })
     }
 
+    // ARENA-PATCH(8): use the same manual redeploy gate as the command receiver.
+    pub fn arena_can_undeploy(&self, id: u64, rules: &RuleSet) -> bool {
+        super::world_spawn::can_undeploy_building_runtime(
+            self.entities(), self.interner(), self.session(), self.houses(), id, false, rules,
+        )
+    }
+
     // ARENA-PATCH(8): project a cell click onto the building under that cell.
     pub fn arena_force_shield_cell(&self, viewer: InternedId, (x, y): (u16, u16)) -> bool {
         self.occupancy()

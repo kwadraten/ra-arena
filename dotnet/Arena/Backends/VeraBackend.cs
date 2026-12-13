@@ -28,6 +28,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private bool _mapObjects;
     private bool _playerRoster;
     private bool _ownVeterancy;
+    private bool _undeploy;
     private bool _mapKnowledge;
     private bool _strategicMovement;
 
@@ -211,6 +212,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         manifest["ownVeterancy"] = _ownVeterancy;
         _mapKnowledge = hostVersion?.Contains("map-knowledge", StringComparison.Ordinal) == true;
         manifest["mapKnowledge"] = _mapKnowledge;
+        _undeploy = hostVersion?.TrimEnd(')').Split(';', StringSplitOptions.TrimEntries).Contains("undeploy", StringComparer.Ordinal) == true;
+        manifest["undeploy"] = _undeploy;
         _strategicMovement = hostVersion?.Contains("strategic-movement", StringComparison.Ordinal) == true;
         manifest["strategicMovement"] = _strategicMovement;
         if (cfg.Multi && !_multiSeat && testHost is null)
@@ -310,6 +313,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             doc["playerRoster"] = true;
         if (_ownVeterancy)
             doc["ownVeterancy"] = true;
+        if (_undeploy) doc["undeploy"] = true;
         if (_mapKnowledge)
             doc["mapKnowledge"] = true;
         if (_strategicMovement)

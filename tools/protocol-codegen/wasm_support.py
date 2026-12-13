@@ -5,6 +5,30 @@ import tomllib
 from action_model import require
 
 
+def unavailable_reason(group, name):
+    if group == "orders":
+        return "no_upstream_command_spec"
+    if group == "imports":
+        if name in {"rules_get", "rules_set", "ini_register"}:
+            return "no_rules_phase"
+        if name in {"var_get", "var_set"}:
+            return "no_scenario_variable_access"
+        if name == "send_notify":
+            return "no_client_channel"
+        return "outside_player_order_api"
+    if group == "callbacks":
+        return {"on_rules": "no_rules_phase", "on_events": "no_event_stream",
+                "on_decide": "decision_uses_on_frame", "on_message": "no_client_channel"}[name]
+    if group == "properties":
+        if name in {"Health", "Strength"}:
+            return "public_health_bar_only"
+        if name in {"X", "Y", "Z"}:
+            return "cell_precision_only"
+        if name in {"Buildable", "Engage", "LowPower"}:
+            return "no_exact_public_predicate"
+    return "not_in_seat_projection"
+
+
 def load(base, name):
     return tomllib.loads((base / "protocol" / name).read_text(encoding="utf-8"))
 
@@ -69,9 +93,9 @@ def compile_support(base, table, model, caps, rust, moon):
                                   "on_frame": "required_each_decision"}, "invalid worker lifecycle")
     for name, rule in properties.items():
         require(isinstance(rule, dict) and set(rule) <= {"reference", "source", "access"}
-                and rule.get("reference") in ("global", "object", "cell", "type", "house")
+                and rule.get("reference") in ("global", "object", "cell", "type", "house", "super")
                 and rule.get("access") in (None, "seat_reference", "class_string_id", "own_only",
-                    "current_handle", "quantized_percent", "base_credits", "known_static_kind", "explored_not_current_sight",
+                    "public_roster", "seat_filter", "current_handle", "quantized_percent", "base_credits", "fully_charged_only", "known_static_kind", "explored_not_current_sight",
                     "positive_place_filter_only", "queue_total", "current_product")
                 and isinstance(rule.get("source"), list) and rule["source"], f"bad property {name}")
         for path in rule["source"]:
@@ -86,24 +110,45 @@ def compile_support(base, table, model, caps, rust, moon):
             and properties["GameMode"].get("access") == "class_string_id"
             and properties["Placeable"].get("access") == "positive_place_filter_only",
             "invalid mode or placement semantics")
-    candidates = {row["name"] for row in actions["candidates"]}
+    candidates = {row["name"]: row.get("public", row["name"]) for row in actions["candidates"]}
+    alternatives = {}
     requests = {row["name"] for row in actions["parameterized"]}
+    requests.add(actions["superweapon"]["name"])
+    require(set(table["orders"]) - set(spec["orders"]) == {"GuardArea", "EjectBunker"}
+            and table["orders"]["Guard"] == table["orders"]["GuardArea"], "review unbound WASM orders")
     for name, rule in spec["orders"].items():
         require(isinstance(rule, dict) and rule, f"missing order mapping {name}")
         if name == "TakeProduct":
             require(rule.get("automatic") is True and len(rule) == 1, "invalid product collection")
             continue
-        require(set(rule) <= {"candidate", "request", "strategic"}
+        require(set(rule) <= {"candidate", "request", "strategic", "cell", "object", "resume", "alternatives"}
                 and ("candidate" in rule or "request" in rule), f"invalid order {name}")
         for key, value in rule.items():
-            require(isinstance(value, str) and value in (candidates if key == "candidate" else requests),
+            if key == "alternatives":
+                require(isinstance(value, list) and value and "candidate" in rule and
+                        all(isinstance(v, str) and v in candidates for v in value),
+                        f"invalid candidate alternatives {name}")
+                alternatives[name] = [candidates[v] for v in value]
+                continue
+            require(isinstance(value, str) and value in (candidates if key in ("candidate", "resume") else requests),
                     f"unknown order binding {name}.{key}")
     require(len({table["orders"][k] for k in spec["orders"]}) == len(spec["orders"]),
             "duplicate active order number")
     rust.append("// Generated from protocol/wasm/arena.toml. Do not edit.")
+    rust.extend(["pub fn supports_kind(table: i32, id: i32) -> bool {", "    match table {"])
+    for kind, names in [("PROPERTY", ["PROP_"+caps(p) for p in profile["properties"]]),
+                        ("SCOPE", ["SCOPE_"+s for s in profile["scopes"]]),
+                        ("NAME_KIND", ["NAME_"+n for n in table["names"]])]:
+        rust.append(f"        TABLE_{kind} => matches!(id, " + " | ".join(names) + "),")
+    rust.extend(["        _ => false,", "    }", "}"])
     obj = [f"PROP_{caps(n)}" for n, rule in properties.items() if rule["reference"] == "object"]
     rust.extend(["pub fn object_filter(id: i32) -> bool {", "    matches!(id, " + " | ".join(obj) + ")", "}"])
-    for label in ("candidate", "request", "strategic"):
+    rust.extend(["pub fn alternate_candidate(id: i32, kind: &str) -> bool {", "    match id {"])
+    for name, kinds in alternatives.items():
+        options = " | ".join(f'"{k}"' for k in kinds)
+        rust.append(f"        CMD_{caps(name)} => matches!(kind, {options}),")
+    rust.extend(["        _ => false,", "    }", "}"])
+    for label in ("candidate", "request", "strategic", "cell", "object", "resume"):
         rust.extend([f"pub fn {label}_kind(id: i32) -> Option<&'static str> {{", "    match id {"])
         for name, rule in spec["orders"].items():
             if label in rule:
@@ -117,19 +162,22 @@ def compile_support(base, table, model, caps, rust, moon):
         rows = {}
         for name in table[group]:
             rule = spec[group].get(name)
-            if rule is None:
-                rows[name] = dict(status=inactive[group])
+            if group == "orders" and name == "GuardArea":
+                rows[name] = dict(status="alias", alias="Guard", request="guard_cell")
+            elif rule is None:
+                rows[name] = dict(status=inactive[group], reason=unavailable_reason(group, name))
             elif group == "properties":
-                rows[name] = dict(status="filter_only" if name == "Placeable" else "read", **rule)
+                rows[name] = dict(status="filter_only" if name == "Placeable" or rule.get("access") == "seat_filter" else "read", **rule)
             elif group == "orders":
                 rows[name] = dict(status="automatic" if name == "TakeProduct" else "conditional", **rule)
             else:
                 rows[name] = dict(status="enabled", binding=rule)
         support[group] = rows
-    name_source = {"STRING": "seat_public", "TECHNO_TYPE": "seat_public", "PROPERTY": "abi",
+    name_source = {"COUNTRY": "public_roster", "SUPER_WEAPON": "own_grants", "STRING": "seat_public", "TECHNO_TYPE": "seat_public", "PROPERTY": "abi",
                    "ACTION_KIND": "abi", "NOTIFY": "module_section", "MODULE_ACTION": "module_section"}
     require(name_source.keys() <= table["name_kinds"].keys(), "missing upstream name kinds")
-    support["name_kinds"] = {name: dict(status=name_source.get(name, "unsupported"))
+    support["name_kinds"] = {name: dict(status=name_source[name]) if name in name_source else
+                                    dict(status="unsupported", reason=unavailable_reason("name_kinds", name))
                              for name in table["name_kinds"]}
     table["support"] = support
     queries = query_map(profile, fields, caps)

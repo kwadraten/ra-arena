@@ -29,16 +29,89 @@ pub(all) struct Page {
   next : Int64
 }
 
-/// Page through the visible objects of one house. Cursor zero ends a scan.
+/// Query the host's ABI, independent of current offers.
+pub fn has_kind(table : Int, id : Int) -> Bool {
+  raw_has_kind(table, id) != 0
+}
+
+pub fn log_line(text : Bytes) -> Unit {
+  raw_log(text, text.length())
+}
+
+/// Page through own objects. Cursor zero ends a scan.
 pub fn find(house : Int64, after : Int64) -> Page? {
+  read_scope(house, house, SCOPE_OBJECTS, after)
+}
+
+/// Includes only contacts in the current public view.
+pub fn find_visible(house : Int64, after : Int64) -> Page? {
+  read_scope(house, 0L, SCOPE_OBJECTS, after)
+}
+
+pub fn find_players(house : Int64, after : Int64) -> Page? {
+  read_scope(house, 0L, SCOPE_HOUSES, after)
+}
+
+pub fn find_types(house : Int64, after : Int64) -> Page? {
+  read_scope(house, 0L, SCOPE_TYPES, after)
+}
+
+pub fn find_supers(house : Int64, after : Int64) -> Page? {
+  read_scope(house, house, SCOPE_SUPER_WEAPONS, after)
+}
+
+fn read_scope(house : Int64, owner : Int64, scope : Int, after : Int64) -> Page? {
   let query : FixedArray[Int64] = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L]
-  query[0] = SCOPE_OBJECTS.to_int64()
-  query[4] = house
+  query[0] = scope.to_int64()
+  if scope == SCOPE_TYPES { query[3] = REF_TYPE | 4294967295L }
+  query[4] = owner
   query[5] = house
   query[6] = after
+  page_from(query)
+}
+
+/// One equality clause, always evaluated from this seat.
+pub fn find_equal(house : Int64, scope : Int, property : Int, value : Int64, after : Int64) -> Page? {
+  guard scope >= 0 && scope <= 8 && property >= 0 && property <= 240 else { return None }
+  let query : FixedArray[Int64] = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 1L, 0L, 0L]
+  query[0] = scope.to_int64()
+  if scope == SCOPE_TYPES { query[3] = REF_TYPE | 4294967295L }
+  query[5] = house
+  query[6] = after
+  query[8] = property.to_int64() << 32
+  query[9] = value
+  page_from(query)
+}
+
+/// A rectangle of visible objects or explored cells, in whole cells.
+pub fn find_rect(house : Int64, scope : Int, origin : Int64, width : Int, height : Int, after : Int64) -> Page? {
+  guard (scope == SCOPE_OBJECTS || scope == SCOPE_CELLS) && width >= 0 && height >= 0 else { return None }
+  let query : FixedArray[Int64] = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L]
+  query[0] = scope.to_int64() | (2L << 32)
+  query[1] = origin
+  query[2] = width.to_int64() | (height.to_int64() << 32)
+  query[5] = house
+  query[6] = after
+  page_from(query)
+}
+
+/// Explored cells within a radius in leptons (256 per cell).
+pub fn known_circle(house : Int64, origin : Int64, radius : Int, after : Int64) -> Page? {
+  guard radius >= 0 else { return None }
+  let query : FixedArray[Int64] = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L]
+  query[0] = SCOPE_CELLS.to_int64() | (1L << 32)
+  query[1] = origin
+  query[2] = radius.to_int64()
+  query[5] = house
+  query[6] = after
+  page_from(query)
+}
+
+fn page_from(query : FixedArray[Int64]) -> Page? {
+  guard query[6] >= 0L else { return None }
   let out : FixedArray[Int64] = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L]
   let result : FixedArray[Int64] = [0L, 0L]
-  guard raw_find(query, 64, out, 32, result) == STATUS_OK else { return None }
+  guard raw_find(query, query.length() * 8, out, 32, result) == STATUS_OK else { return None }
   let count = result[0].to_int()
   guard count >= 0 && count <= out.length() else { return None }
   Some({ objects: out, count, next: result[1] })
@@ -65,6 +138,16 @@ fn decimal_id(value : Int64) -> Bytes {
   if value < 10L { last } else { decimal_id(value / 10L) + last }
 }
 
+/// Read-only check against the current public candidates and batch reservations.
+/// This does not predict simulation effects or expose hidden targets.
+pub fn order_offered(kind : Int, actor : Int64, target : Int64, value : Int64) -> Bool? {
+  guard has_public_string(b"ra-arena/order-v1") else { return None }
+  guard kind >= 0 && actor >= 0L && target >= 0L && value >= 0L else { return Some(false) }
+  let query = b"ra-arena/order-v1/" + decimal_id(kind.to_int64()) + b"/" +
+    decimal_id(actor) + b"/" + decimal_id(target) + b"/" + decimal_id(value)
+  Some(has_public_string(query))
+}
+
 /// None on a host without Arena action offers.
 pub fn deploy_offered(actor : Int64) -> Bool? {
   guard has_public_string(b"ra-arena/offers-v1") else { return None }
@@ -74,6 +157,37 @@ pub fn deploy_offered(actor : Int64) -> Bool? {
 pub fn deploy_mcv(house : Int64, actor : Int64) -> Bool {
   guard deploy_offered(actor) != Some(false) else { return false }
   order(house, CMD_DEPLOY_MCV, actor, 0L, 0L) == STATUS_OK
+}
+
+pub fn country(code : Bytes) -> Int64? {
+  let out : FixedArray[Int64] = [0L]
+  guard raw_lookup(NAME_COUNTRY, code, code.length(), out) == STATUS_OK else { return None }
+  Some(REF_COUNTRY_TYPE | out[0])
+}
+
+/// Resolve a superweapon type in its own namespace. Use the current grant.
+pub fn super_weapon(code : Bytes) -> Int64? {
+  let out : FixedArray[Int64] = [0L]
+  guard raw_lookup(NAME_SUPER_WEAPON, code, code.length(), out) == STATUS_OK else { return None }
+  Some(REF_SUPER_TYPE | out[0])
+}
+
+/// 0 = no current offer, 1 = cell, 2 = no target. None on an older host.
+pub fn super_target(grant : Int64) -> Int? {
+  super_field(grant, 0)
+}
+
+pub fn super_remaining(grant : Int64) -> Int? {
+  super_field(grant, 1)
+}
+
+fn super_field(grant : Int64, field : Int) -> Int? {
+  guard (grant >> 16) == (REF_SUPER >> 16) else { return None }
+  room_number(SUPER_BASE + (grant & 65535L).to_int() * SUPER_STRIDE + field, b"ra-arena/super-v1/")
+}
+
+pub fn guard_area(house : Int64, actor : Int64, target : Int64) -> Bool {
+  order(house, CMD_GUARD, actor, target, 0L) == STATUS_OK
 }
 
 /// Resolve a technology already known to this seat.
@@ -162,18 +276,7 @@ pub fn read_page(page : Page, property : Int) -> FixedArray[Int64]? {
 /// Follow next even if the scan limit produced an empty page.
 pub fn known_land(house : Int64, kind : Int, after : Int64) -> Page? {
   guard kind >= 0 && kind <= 11 else { return None }
-  let query : FixedArray[Int64] = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 1L, 0L, 0L]
-  query[0] = SCOPE_CELLS.to_int64()
-  query[5] = house
-  query[6] = after
-  query[8] = PROP_LAND_TYPE.to_int64() << 32
-  query[9] = kind.to_int64()
-  let out : FixedArray[Int64] = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L]
-  let result : FixedArray[Int64] = [0L, 0L]
-  guard raw_find(query, 80, out, 32, result) == STATUS_OK else { return None }
-  let count = result[0].to_int()
-  guard count >= 0 && count <= out.length() else { return None }
-  Some({ objects: out, count, next: result[1] })
+  find_equal(house, SCOPE_CELLS, PROP_LAND_TYPE, kind.to_int64(), after)
 }
 
 /// The active objective may describe a phase transition or a terminal deadline.
@@ -389,4 +492,129 @@ pub fn role() -> Bytes? {
 pub fn game_mode_class() -> Bytes? {
   guard get(REF_GLOBAL, PROP_GAME_MODE) is Some(id) && id > 0L && id <= 2147483647L else { return None }
   named_bytes(id.to_int(), b"")
+}
+
+/// Target Cell, value None.
+pub fn attack_move(house : Int64, actor : Int64, target : Int64) -> Bool {
+  order(house, CMD_ATTACK_MOVE, actor, target, 0L) == STATUS_OK
+}
+
+/// Target Object, value None.
+pub fn attack(house : Int64, actor : Int64, target : Int64) -> Bool {
+  order(house, CMD_ATTACK, actor, target, 0L) == STATUS_OK
+}
+
+/// Target None, value None.
+pub fn stop(house : Int64, actor : Int64) -> Bool {
+  order(house, CMD_STOP, actor, 0L, 0L) == STATUS_OK
+}
+
+/// Target None, value Techno.
+pub fn queue_production(house : Int64, value : Int64) -> Bool {
+  order(house, CMD_QUEUE_PRODUCTION, 0L, 0L, value) == STATUS_OK
+}
+
+/// Target Cell, value Building.
+pub fn place_ready_building(house : Int64, target : Int64, value : Int64) -> Bool {
+  order(house, CMD_PLACE_READY_BUILDING, 0L, target, value) == STATUS_OK
+}
+
+/// Target None, value FactoryKind.
+pub fn take_product(house : Int64, value : Int64) -> Bool {
+  order(house, CMD_TAKE_PRODUCT, 0L, 0L, value) == STATUS_OK
+}
+
+/// Target Object, value None.
+pub fn move_to_object(house : Int64, actor : Int64, target : Int64) -> Bool {
+  order(house, CMD_MOVE_TO_OBJECT, actor, target, 0L) == STATUS_OK
+}
+
+/// Target Any, value None.
+pub fn guard_target(house : Int64, actor : Int64, target : Int64) -> Bool {
+  order(house, CMD_GUARD, actor, target, 0L) == STATUS_OK
+}
+
+/// Target None, value None.
+pub fn undeploy_building(house : Int64, actor : Int64) -> Bool {
+  order(house, CMD_UNDEPLOY_BUILDING, actor, 0L, 0L) == STATUS_OK
+}
+
+/// Target Cell, value None.
+pub fn set_rally(house : Int64, actor : Int64, target : Int64) -> Bool {
+  order(house, CMD_SET_RALLY, actor, target, 0L) == STATUS_OK
+}
+
+/// Target None, value Techno.
+pub fn suspend_production(house : Int64, value : Int64) -> Bool {
+  order(house, CMD_SUSPEND_PRODUCTION, 0L, 0L, value) == STATUS_OK
+}
+
+/// Target None, value Techno.
+pub fn cancel_production_by_type(house : Int64, value : Int64) -> Bool {
+  order(house, CMD_CANCEL_PRODUCTION_BY_TYPE, 0L, 0L, value) == STATUS_OK
+}
+
+/// Target None, value None.
+pub fn sell_building(house : Int64, actor : Int64) -> Bool {
+  order(house, CMD_SELL_BUILDING, actor, 0L, 0L) == STATUS_OK
+}
+
+/// Target None, value None.
+pub fn toggle_repair(house : Int64, actor : Int64) -> Bool {
+  order(house, CMD_TOGGLE_REPAIR, actor, 0L, 0L) == STATUS_OK
+}
+
+/// Target None, value None.
+pub fn unload_passengers(house : Int64, actor : Int64) -> Bool {
+  order(house, CMD_UNLOAD_PASSENGERS, actor, 0L, 0L) == STATUS_OK
+}
+
+/// Target Object, value None.
+pub fn capture_building(house : Int64, actor : Int64, target : Int64) -> Bool {
+  order(house, CMD_CAPTURE_BUILDING, actor, target, 0L) == STATUS_OK
+}
+
+/// Target Object, value None.
+pub fn plant_c4(house : Int64, actor : Int64, target : Int64) -> Bool {
+  order(house, CMD_PLANT_C4, actor, target, 0L) == STATUS_OK
+}
+
+/// Target Cell, value SuperWeapon.
+pub fn launch_super_weapon(house : Int64, target : Int64, value : Int64) -> Bool {
+  order(house, CMD_LAUNCH_SUPER_WEAPON, 0L, target, value) == STATUS_OK
+}
+
+/// Target None, value None.
+pub fn toggle_infantry_deploy(house : Int64, actor : Int64) -> Bool {
+  order(house, CMD_TOGGLE_INFANTRY_DEPLOY, actor, 0L, 0L) == STATUS_OK
+}
+
+/// Target Cell, value None.
+pub fn force_attack_cell(house : Int64, actor : Int64, target : Int64) -> Bool {
+  order(house, CMD_FORCE_ATTACK_CELL, actor, target, 0L) == STATUS_OK
+}
+
+/// Target Cell, value None.
+pub fn sell_wall_at_cell(house : Int64, target : Int64) -> Bool {
+  order(house, CMD_SELL_WALL_AT_CELL, 0L, target, 0L) == STATUS_OK
+}
+
+/// Target None, value None.
+pub fn scatter(house : Int64, actor : Int64) -> Bool {
+  order(house, CMD_SCATTER, actor, 0L, 0L) == STATUS_OK
+}
+
+/// Target None, value None.
+pub fn toggle_primary_factory(house : Int64, actor : Int64) -> Bool {
+  order(house, CMD_TOGGLE_PRIMARY_FACTORY, actor, 0L, 0L) == STATUS_OK
+}
+
+/// Target Object, value None.
+pub fn enter(house : Int64, actor : Int64, target : Int64) -> Bool {
+  order(house, CMD_ENTER, actor, target, 0L) == STATUS_OK
+}
+
+/// Target Cell, value None.
+pub fn harvest(house : Int64, actor : Int64, target : Int64) -> Bool {
+  order(house, CMD_HARVEST, actor, target, 0L) == STATUS_OK
 }

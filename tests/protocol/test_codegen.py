@@ -46,7 +46,7 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(abi["orders"]["GuardArea"], abi["orders"]["Guard"])
         self.assertEqual(abi["orders"]["EjectBunker"], 15)
         self.assertEqual({k for k, v in support["imports"].items() if v["status"] != "blocked"},
-                         {"frame", "get", "get_many", "find", "order", "random", "lookup", "name_of"})
+                         {"frame", "get", "get_many", "find", "order", "random", "lookup", "name_of", "has_kind", "log"})
         self.assertEqual(support["properties"]["HealthPercent"]["source"], ["BotUnit.health"])
         for name in ("Health", "Strength"):
             self.assertEqual(support["properties"][name]["status"], "unsupported")
@@ -56,7 +56,17 @@ class BaselineTests(unittest.TestCase):
         self.assertEqual(support["orders"]["TakeProduct"]["status"], "automatic")
         active = {abi["orders"][k]: (v.get("candidate"), v.get("request"), v.get("strategic"))
                   for k, v in support["orders"].items() if v["status"] == "conditional"}
-        self.assertEqual(active, {
+        self.assertEqual(set(active), set(range(27)) - {15})
+        self.assertEqual(support["orders"]["GuardArea"]["alias"], "Guard")
+        self.assertEqual(support["orders"]["EjectBunker"]["status"], "refused")
+        for group, rows in support.items():
+            for name, row in rows.items():
+                if row["status"] in {"blocked", "not_called", "unsupported", "refused"}:
+                    self.assertTrue(row.get("reason"), (group, name))
+        for name in ("Relation", "Visible", "ProductionQueued"):
+            self.assertEqual(support["properties"][name]["status"], "filter_only")
+        self.assertEqual(active[19], (None, "superweapon", None))
+        self.assertEqual({n: active[n] for n in (0, 2, 3, 4, 6, 9, 12)}, {
             0: ("move", "move", "march"), 2: (None, "stop", None), 3: ("attack", None, None),
             4: ("attack_move", "attack_move", "attack_march"), 6: ("deploy", None, None),
             9: ("produce", None, None), 12: ("place", None, None),
@@ -99,7 +109,7 @@ class CodegenTests(unittest.TestCase):
         abi = [vendor / file for file in (
             "crates/wasm-ext/abi/src/triggers.rs", "crates/wasm-ext/src/host.rs", "crates/wasm-ext/abi/src/lib.rs", "crates/wasm-ext/src/module.rs",
             "src/sim/ext_state/mod.rs", "src/sim/ext_modules/mod.rs",
-            "src/sim/ext_modules/orders.rs", "src/skirmish_launch/bot_files.rs")]
+            "src/sim/ext_modules/props.rs", "src/sim/ext_modules/orders.rs", "src/skirmish_launch/bot_files.rs")]
         for file in [*abi, Path("engines/vera/host/src/view.rs"), Path("dotnet/Arena/NativeView.cs"),
                      Path("engines/vera/live-replay/src/engine.rs"), *Path("protocol").rglob("*.toml"), SDK, *SCRIPT.parent.glob("*.py"), SCRIPT.parent / "sdk.mbt.in"]:
             (self.root / file).parent.mkdir(parents=True, exist_ok=True)
@@ -181,10 +191,15 @@ class CodegenTests(unittest.TestCase):
             Path("protocol/generated/wasm-abi.json")})
         self.assertEqual(self.generate().returncode, 0)
         sdk = (self.root / "examples/moonbit-sdk/sdk.mbt").read_text(encoding="utf-8")
-        self.assertEqual(sdk.count("[" + ", ".join(["0L"] * 17) + "]"), 3)
+        self.assertEqual(sdk.count("[" + ", ".join(["0L"] * 17) + "]"), 2)
         self.assertIn("page.count <= 17", sdk)
-        self.assertIn("raw_find(query, 64, out, 17, result)", sdk)
-        self.assertIn("raw_find(query, 80, out, 17, result)", sdk)
+        # Unfiltered (64 bytes) and one-clause (80 bytes) queries share one output buffer.
+        for name, words in (("read_scope", 8), ("find_equal", 10), ("find_rect", 8), ("known_circle", 8)):
+            body = sdk.split(f"fn {name}(", 1)[1].split("\n}", 1)[0]
+            array = body.split("let query : FixedArray[Int64] = [", 1)[1].split("]", 1)[0]
+            self.assertEqual(len(array.split(",")), words)
+            self.assertIn("page_from(query)", body)
+        self.assertIn("raw_find(query, query.length() * 8, out, 17, result)", sdk)
         self.assertIn("raw_find(query, 80, out, 1, result)", sdk)
         self.assertEqual(self.generate("--check").returncode, 0)
 

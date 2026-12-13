@@ -1,4 +1,10 @@
 {
+  "relations": {
+    "SELF": 0,
+    "ALLY": 1,
+    "ENEMY": 2,
+    "NEUTRAL": 3
+  },
   "source": {
     "vera": "0.4.9",
     "upstream": "f46268e28d6e987c5215e007f5135b5a49f8d723",
@@ -25,6 +31,12 @@
     "HOTKEY": 22,
     "MODULE_EVENT": 24,
     "MODULE_ACTION": 17
+  },
+  "tables": {
+    "ACTION": 1,
+    "PROPERTY": 2,
+    "NAME_KIND": 3,
+    "SCOPE": 4
   },
   "imports": {
     "frame": "() -> i32",
@@ -405,6 +417,9 @@
     "GLOBAL": 1125899906842624,
     "CELL": 562949953421312,
     "TYPE": 281474976710656,
+    "SUPER": 70368744177664,
+    "COUNTRY_TYPE": 281522221350912,
+    "SUPER_TYPE": 281505041481728,
     "HOUSE": 140737488355328
   },
   "factories": {
@@ -418,7 +433,12 @@
   "names": {
     "STRING": 18,
     "TECHNO_TYPE": 0,
-    "PROPERTY": 19
+    "PROPERTY": 19,
+    "SUPER_WEAPON": 7,
+    "COUNTRY": 11,
+    "ACTION_KIND": 21,
+    "NOTIFY": 16,
+    "MODULE_ACTION": 17
   },
   "allowed": {
     "page_capacity": 32,
@@ -430,11 +450,21 @@
       "order",
       "random",
       "lookup",
-      "name_of"
+      "name_of",
+      "has_kind",
+      "log"
     ],
     "properties": [
       "SeatHouse",
       "Frame",
+      "IsHuman",
+      "PlayerCount",
+      "Name",
+      "Country",
+      "Index",
+      "Relation",
+      "Visible",
+      "ProductionQueued",
       "Owner",
       "Category",
       "HealthPercent",
@@ -451,6 +481,13 @@
       "Type",
       "GameMode",
       "Placeable",
+      "Ready",
+      "ChargePercent",
+      "Rank",
+      "Storage",
+      "PassengerCount",
+      "TransportSpaceLeft",
+      "TechLevel",
       "Factory.Building.Type",
       "Factory.Building.Progress",
       "Factory.Building.Ready",
@@ -478,18 +515,39 @@
     ],
     "orders": [
       "Move",
-      "Stop",
-      "Attack",
       "AttackMove",
+      "Attack",
+      "Stop",
       "DeployMcv",
       "QueueProduction",
       "PlaceReadyBuilding",
-      "TakeProduct"
+      "TakeProduct",
+      "MoveToObject",
+      "Guard",
+      "UndeployBuilding",
+      "SetRally",
+      "SuspendProduction",
+      "CancelProductionByType",
+      "SellBuilding",
+      "ToggleRepair",
+      "UnloadPassengers",
+      "CaptureBuilding",
+      "PlantC4",
+      "LaunchSuperWeapon",
+      "ToggleInfantryDeploy",
+      "ForceAttackCell",
+      "SellWallAtCell",
+      "Scatter",
+      "TogglePrimaryFactory",
+      "Enter",
+      "Harvest"
     ],
     "scopes": [
       "OBJECTS",
       "HOUSES",
-      "CELLS"
+      "CELLS",
+      "SUPER_WEAPONS",
+      "TYPES"
     ],
     "callbacks": [
       "vera_init",
@@ -566,6 +624,10 @@
       "source": 4,
       "publicTarget": 5,
       "deadlineFrame": 6
+    },
+    "super_strings": {
+      "base": 1000000000,
+      "stride": 2
     }
   },
   "support": {
@@ -579,10 +641,12 @@
         "binding": "seat_stream"
       },
       "log": {
-        "status": "blocked"
+        "status": "enabled",
+        "binding": "bounded_stderr"
       },
       "has_kind": {
-        "status": "blocked"
+        "status": "enabled",
+        "binding": "reviewed_abi_tables"
       },
       "lookup": {
         "status": "enabled",
@@ -601,54 +665,68 @@
         "binding": "seat_properties_row_major"
       },
       "set": {
-        "status": "blocked"
+        "status": "blocked",
+        "reason": "outside_player_order_api"
       },
       "modify": {
-        "status": "blocked"
+        "status": "blocked",
+        "reason": "outside_player_order_api"
       },
       "unmodify": {
-        "status": "blocked"
+        "status": "blocked",
+        "reason": "outside_player_order_api"
       },
       "var_get": {
-        "status": "blocked"
+        "status": "blocked",
+        "reason": "no_scenario_variable_access"
       },
       "var_set": {
-        "status": "blocked"
+        "status": "blocked",
+        "reason": "no_scenario_variable_access"
       },
       "find": {
         "status": "enabled",
         "binding": "seat_page"
       },
       "action": {
-        "status": "blocked"
+        "status": "blocked",
+        "reason": "outside_player_order_api"
       },
       "trigger_create": {
-        "status": "blocked"
+        "status": "blocked",
+        "reason": "outside_player_order_api"
       },
       "trigger_remove": {
-        "status": "blocked"
+        "status": "blocked",
+        "reason": "outside_player_order_api"
       },
       "trigger_bind": {
-        "status": "blocked"
+        "status": "blocked",
+        "reason": "outside_player_order_api"
       },
       "trigger_unbind": {
-        "status": "blocked"
+        "status": "blocked",
+        "reason": "outside_player_order_api"
       },
       "rules_get": {
-        "status": "blocked"
+        "status": "blocked",
+        "reason": "no_rules_phase"
       },
       "rules_set": {
-        "status": "blocked"
+        "status": "blocked",
+        "reason": "no_rules_phase"
       },
       "send_notify": {
-        "status": "blocked"
+        "status": "blocked",
+        "reason": "no_client_channel"
       },
       "order": {
         "status": "enabled",
         "binding": "decision_batch"
       },
       "ini_register": {
-        "status": "blocked"
+        "status": "blocked",
+        "reason": "no_rules_phase"
       }
     },
     "callbacks": {
@@ -665,16 +743,20 @@
         "binding": "required_each_decision"
       },
       "on_rules": {
-        "status": "not_called"
+        "status": "not_called",
+        "reason": "no_rules_phase"
       },
       "on_events": {
-        "status": "not_called"
+        "status": "not_called",
+        "reason": "no_event_stream"
       },
       "on_decide": {
-        "status": "not_called"
+        "status": "not_called",
+        "reason": "decision_uses_on_frame"
       },
       "on_message": {
-        "status": "not_called"
+        "status": "not_called",
+        "reason": "no_client_channel"
       }
     },
     "properties": {
@@ -690,9 +772,11 @@
         "reference": "object",
         "source": [
           "BotView.units",
-          "BotView.buildings"
+          "BotView.buildings",
+          "BotUnit.owner",
+          "BotPlayer.name"
         ],
-        "access": "own_only"
+        "access": "public_roster"
       },
       "Category": {
         "status": "read",
@@ -702,10 +786,12 @@
         ]
       },
       "Health": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "public_health_bar_only"
       },
       "Strength": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "public_health_bar_only"
       },
       "HealthPercent": {
         "status": "read",
@@ -716,13 +802,16 @@
         "access": "quantized_percent"
       },
       "X": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "cell_precision_only"
       },
       "Y": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "cell_precision_only"
       },
       "Z": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "cell_precision_only"
       },
       "Cell": {
         "status": "read",
@@ -733,7 +822,8 @@
         ]
       },
       "Layer": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "LandType": {
         "status": "read",
@@ -744,214 +834,319 @@
         "access": "known_static_kind"
       },
       "Mission": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Target": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Rank": {
-        "status": "unsupported"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.veterancy"
+        ]
       },
       "Experience": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Ammo": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Storage": {
-        "status": "unsupported"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.cargo"
+        ]
       },
       "Transport": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "PassengerCount": {
-        "status": "unsupported"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.occupants"
+        ]
       },
       "TransportSpaceLeft": {
-        "status": "unsupported"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.occupants",
+          "BotUnit.capacity"
+        ]
       },
       "Team": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Tag": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "DisguiseType": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "DisguiseOwner": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Cloaked": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Moving": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Facing": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "TurretFacing": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Armor": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Online": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Selected": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Relation": {
-        "status": "unsupported"
+        "status": "filter_only",
+        "reference": "object",
+        "source": [
+          "BotView.units",
+          "BotView.buildings",
+          "BotView.enemies",
+          "BotView.allies",
+          "BotView.neutralBuildings"
+        ],
+        "access": "seat_filter"
       },
       "NearbyEnemyCount": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "TargetInRange": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "CanFireAtTarget": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "DoorOpen": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Animating": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ArmorMultiplier": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "FirepowerMultiplier": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "SpeedMultiplier": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ROFMultiplier": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "WeaponRangeMultiplier": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "WeaponRangeExtra": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "TargetPriorityMultiplier": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "CritMultiplier": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "CritExtraChance": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "DamageReceivedExtra": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ReflectDamagePercent": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "RevengeWeapon": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "PrimaryWeapon": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "SecondaryWeapon": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Unkillable": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Cloakable": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ForceDecloak": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "DisableWeapons": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "DisableTargeting": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Selectable": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "IgnoreOrders": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Targetable": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "PenetratesForceShield": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ImmunityFlags": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "TintColor": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "TintIntensity": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "LaserTrailType": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "PowerOutage": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Property": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Op": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Value": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Remaining": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Source": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Group": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Origin": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "VX": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "VY": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "VZ": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Data0": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Data1": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Name": {
-        "status": "unsupported"
+        "status": "read",
+        "reference": "type",
+        "source": [
+          "PublicTypeRule.code",
+          "BotUnit.type",
+          "BotAction.type",
+          "Production.type"
+        ]
       },
       "Country": {
-        "status": "unsupported"
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "BotPlayer.country"
+        ],
+        "access": "public_roster"
       },
       "Side": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Index": {
-        "status": "unsupported"
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "BotPlayer.name"
+        ],
+        "access": "seat_reference"
       },
       "Money": {
         "status": "read",
@@ -975,10 +1170,15 @@
         ]
       },
       "LowPower": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "no_exact_public_predicate"
       },
       "TechLevel": {
-        "status": "unsupported"
+        "status": "read",
+        "reference": "type",
+        "source": [
+          "PublicTypeRule.techLevel"
+        ]
       },
       "IsDefeated": {
         "status": "read",
@@ -987,31 +1187,44 @@
           "BotPlayer.own",
           "BotPlayer.defeated"
         ],
-        "access": "own_only"
+        "access": "public_roster"
       },
       "IsHuman": {
-        "status": "unsupported"
+        "status": "read",
+        "reference": "house",
+        "source": [
+          "BotPlayer.own",
+          "BotPlayer.human"
+        ],
+        "access": "public_roster"
       },
       "IsCivilian": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Kills": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Losses": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "AiTriggersActive": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Height": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Overlay": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Ore": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Revealed": {
         "status": "read",
@@ -1030,58 +1243,76 @@
         "access": "positive_place_filter_only"
       },
       "CellTag": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Waypoint": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Buildable": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "no_exact_public_predicate"
       },
       "Enabled": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Damage": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ROF": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Burst": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "MinimumRange": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Range": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "CellSpread": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "PercentAtMax": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Wall": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Wood": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Sparky": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Fire": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Conventional": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Rocker": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "InfDeath": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Cost": {
         "status": "read",
@@ -1092,25 +1323,32 @@
         "access": "base_credits"
       },
       "Speed": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ROT": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Points": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Soylent": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Crushable": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Selfhealing": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Explodes": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Power": {
         "status": "read",
@@ -1120,25 +1358,32 @@
         ]
       },
       "Inaccurate": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Arcing": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Shadow": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Sight": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "InitialAmmo": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Passengers": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "SizeLimit": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Frame": {
         "status": "read",
@@ -1148,7 +1393,8 @@
         ]
       },
       "Difficulty": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "GameMode": {
         "status": "read",
@@ -1159,166 +1405,236 @@
         "access": "class_string_id"
       },
       "PlayerCount": {
-        "status": "unsupported"
+        "status": "read",
+        "reference": "global",
+        "source": [
+          "BotView.players",
+          "BotPlayer.human"
+        ]
       },
       "MissionTimer": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "MissionTimerRunning": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "AmbientLight": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "IonStormActive": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "GameSpeed": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "House": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Repeat": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "MapId": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Script": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Cursor": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Succeeded": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "MemberCount": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Ready": {
-        "status": "unsupported"
+        "status": "read",
+        "reference": "super",
+        "source": [
+          "BotSuperWeaponTimer.state",
+          "BotView.superweapons"
+        ]
       },
       "ChargePercent": {
-        "status": "unsupported"
+        "status": "read",
+        "reference": "super",
+        "source": [
+          "BotSuperWeaponTimer.state"
+        ],
+        "access": "fully_charged_only"
       },
       "RechargeTime": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Label": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Art": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Width": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Hold": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Gap": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Visible": {
-        "status": "unsupported"
+        "status": "filter_only",
+        "reference": "object",
+        "source": [
+          "BotUnit.id"
+        ],
+        "access": "seat_filter"
       },
       "Dismissable": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Clickable": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Hoverable": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Items": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ItemProgress": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ItemTooltips": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Fill": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Anchor": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Palette": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Tint": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Anim": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "HideAnchor": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Number": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Viewer": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "IsSpectator": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "CaptureMapClick": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Passable.Foot": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Passable.Track": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Passable.Wheel": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Passable.Hover": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Passable.Winged": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Passable.Float": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Passable.Amphibious": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Passable.FloatBeach": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Destination": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "WeaponReady": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Deployed": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "UnderConstruction": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Parasite": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ControlGroup": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Engage": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "no_exact_public_predicate"
       },
       "ControlDomains": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Factory.Building.Type": {
         "status": "read",
@@ -1543,82 +1859,114 @@
         "access": "queue_total"
       },
       "Zone.Normal": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Zone.Crusher": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Zone.Destroyer": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Zone.AmphibiousDestroyer": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Zone.AmphibiousCrusher": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Zone.Amphibious": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Zone.Subterrannean": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Zone.Infantry": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Zone.InfantryDestroyer": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Zone.Fly": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Zone.Water": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Zone.WaterBeach": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Zone.CrusherAll": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Obstructed": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "AutomationAllowed": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ROTMultiplier": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "Backdrop": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ImageOverride": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "BuildTimeMultiplier": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "IgnorePrerequisites": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "InstantProduction": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ProductionQueued": {
-        "status": "unsupported"
+        "status": "filter_only",
+        "reference": "type",
+        "source": [
+          "Production.type",
+          "Production.state",
+          "Production.queued"
+        ],
+        "access": "seat_filter"
       },
       "ArtFrame": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ArtFrames": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ArtSpeed": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ArtLoop": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "OnMap": {
         "status": "read",
@@ -1645,7 +1993,8 @@
         "strategic": "march"
       },
       "MoveToObject": {
-        "status": "refused"
+        "status": "conditional",
+        "request": "move_target"
       },
       "Stop": {
         "status": "conditional",
@@ -1653,7 +2002,12 @@
       },
       "Attack": {
         "status": "conditional",
-        "candidate": "attack"
+        "candidate": "attack",
+        "alternatives": [
+          "disguise",
+          "repair_vehicle",
+          "force_attack_target"
+        ]
       },
       "AttackMove": {
         "status": "conditional",
@@ -1662,103 +2016,136 @@
         "strategic": "attack_march"
       },
       "Guard": {
-        "status": "refused"
+        "status": "conditional",
+        "request": "guard",
+        "cell": "guard_cell",
+        "object": "guard_target"
       },
       "GuardArea": {
-        "status": "refused"
+        "status": "alias",
+        "alias": "Guard",
+        "request": "guard_cell"
       },
       "DeployMcv": {
         "status": "conditional",
         "candidate": "deploy"
       },
       "UndeployBuilding": {
-        "status": "refused"
+        "status": "conditional",
+        "candidate": "undeploy"
       },
       "SetRally": {
-        "status": "refused"
+        "status": "conditional",
+        "request": "set_rally"
       },
       "QueueProduction": {
         "status": "conditional",
-        "candidate": "produce"
+        "candidate": "produce",
+        "resume": "resume"
       },
       "SuspendProduction": {
-        "status": "refused"
+        "status": "conditional",
+        "candidate": "hold"
       },
       "CancelProductionByType": {
-        "status": "refused"
+        "status": "conditional",
+        "candidate": "cancel"
       },
       "PlaceReadyBuilding": {
         "status": "conditional",
         "candidate": "place"
       },
       "SellBuilding": {
-        "status": "refused"
+        "status": "conditional",
+        "candidate": "sell"
       },
       "ToggleRepair": {
-        "status": "refused"
+        "status": "conditional",
+        "candidate": "repair"
       },
       "UnloadPassengers": {
-        "status": "refused"
+        "status": "conditional",
+        "candidate": "unload"
       },
       "CaptureBuilding": {
-        "status": "refused"
+        "status": "conditional",
+        "candidate": "capture",
+        "alternatives": [
+          "infiltrate",
+          "engineer_repair"
+        ],
+        "request": "garrison"
       },
       "PlantC4": {
-        "status": "refused"
+        "status": "conditional",
+        "request": "plant_c4"
       },
       "LaunchSuperWeapon": {
-        "status": "refused"
+        "status": "conditional",
+        "request": "superweapon"
       },
       "ToggleInfantryDeploy": {
-        "status": "refused"
+        "status": "conditional",
+        "candidate": "deploy"
       },
       "ForceAttackCell": {
-        "status": "refused"
+        "status": "conditional",
+        "candidate": "force_attack"
       },
       "SellWallAtCell": {
-        "status": "refused"
+        "status": "conditional",
+        "candidate": "sell_wall"
       },
       "Scatter": {
-        "status": "refused"
+        "status": "conditional",
+        "request": "scatter"
       },
       "TogglePrimaryFactory": {
-        "status": "refused"
+        "status": "conditional",
+        "request": "primary_factory"
       },
       "Enter": {
-        "status": "refused"
+        "status": "conditional",
+        "candidate": "board",
+        "request": "enter"
       },
       "Harvest": {
-        "status": "refused"
+        "status": "conditional",
+        "candidate": "harvest"
       },
       "TakeProduct": {
         "status": "automatic",
         "automatic": true
       },
       "EjectBunker": {
-        "status": "refused"
+        "status": "refused",
+        "reason": "no_upstream_command_spec"
       }
     },
     "scopes": {
       "OBJECTS": {
         "status": "enabled",
-        "binding": "projected_objects_map_only"
+        "binding": "projected_objects_map_or_rect"
       },
       "HOUSES": {
         "status": "enabled",
-        "binding": "own_house_only"
+        "binding": "public_roster_or_self"
       },
       "CELLS": {
         "status": "enabled",
         "binding": "explored_map_or_place_offers"
       },
       "TYPES": {
-        "status": "unsupported"
+        "status": "enabled",
+        "binding": "public_techno_types"
       },
       "MODIFIERS": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "SUPER_WEAPONS": {
-        "status": "unsupported"
+        "status": "enabled",
+        "binding": "own_grants_only"
       }
     },
     "name_kinds": {
@@ -1766,37 +2153,46 @@
         "status": "seat_public"
       },
       "WEAPON": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "WARHEAD": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "PROJECTILE": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "ANIM": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "VOXEL_ANIM": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "PARTICLE_SYSTEM": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "SUPER_WEAPON": {
-        "status": "unsupported"
+        "status": "own_grants"
       },
       "OVERLAY": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "COUNTRY": {
-        "status": "unsupported"
+        "status": "public_roster"
       },
       "TEAM_TYPE": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "VARIABLE": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "STRING": {
         "status": "seat_public"
@@ -1811,10 +2207,12 @@
         "status": "module_section"
       },
       "HOTKEY": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "MODULE_EVENT": {
-        "status": "unsupported"
+        "status": "unsupported",
+        "reason": "not_in_seat_projection"
       },
       "MODULE_ACTION": {
         "status": "module_section"

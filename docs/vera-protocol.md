@@ -133,6 +133,7 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 - `repair_vehicle` 对应 `Attack`；维修 IFV 对己方受损载具
 - `unload` 对应 `UnloadPassengers`
 - `deploy` 对应 `DeployMcv` 或 `ToggleInfantryDeploy`
+- `undeploy` 对应 `UndeployBuilding`。主机在 `--version` 声明 `undeploy` 后，控制器写入 `undeploy: true` 才启用候选。候选只针对本席当前允许收起的建筑，提交时复查引擎条件。基地车仍受 `mcvRedeploy` 限制
 - `repair` / `sell` 对应 `ToggleRepair`（只开始维修）/ `SellBuilding`
 - `produce` 对应 `QueueProduction`
 - `hold` / `resume` 对应 `SuspendProduction` / `QueueProduction`，仅类别队列头允许，且只能恢复手动暂停

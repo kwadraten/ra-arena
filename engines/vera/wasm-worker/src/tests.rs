@@ -484,3 +484,302 @@ fn guest_reads_metering_and_receipts_follow_only_visible_history() {
     };
     assert_eq!(run("e8"), run("e193"));
 }
+
+#[test]
+fn player_order_matrix_resolves_only_current_seat_offers() {
+    let mut v = view();
+    v.units[0].capabilities = Some(
+        [
+            "move_target",
+            "guard",
+            "guard_cell",
+            "guard_target",
+            "scatter",
+            "plant_c4",
+            "garrison",
+            "enter",
+        ]
+        .map(str::to_owned)
+        .to_vec(),
+    );
+    v.units[0].veterancy = Some(3);
+    v.units[0].cargo = Some(6);
+    v.buildings = serde_json::from_value(serde_json::json!([{
+        "id":"u2", "category":"building", "x":5,"y":6,"occupants":2,"capacity":5,
+        "capabilities":["set_rally","primary_factory"]
+    }]))
+    .unwrap();
+    v.enemies = serde_json::from_value(serde_json::json!([
+        {"id":"e1","category":"building","x":7,"y":8}
+    ]))
+    .unwrap();
+    v.actions = serde_json::from_value(serde_json::json!([
+        {"id":"attack","kind":"attack","unit":"u1","target":"e1"},
+        {"id":"capture","kind":"capture","unit":"u1","target":"e1"},
+        {"id":"hold","kind":"hold","type":"ABC","category":"vehicle"},
+        {"id":"resume","kind":"resume","type":"ABC","category":"vehicle"},
+        {"id":"cancel","kind":"cancel","type":"ABC","category":"vehicle"},
+        {"id":"undeploy","kind":"undeploy","unit":"u2"},
+        {"id":"repair","kind":"repair","unit":"u2"},
+        {"id":"sell","kind":"sell","unit":"u2"},
+        {"id":"unload","kind":"unload","unit":"u1"},
+        {"id":"wall","kind":"sell_wall","x":7,"y":8},
+        {"id":"wrong","kind":"force_attack","unit":"u1","x":7,"y":8,"target":"e1"},
+        {"id":"force","kind":"force_attack","unit":"u1","x":7,"y":8},
+        {"id":"ore","kind":"harvest","unit":"u1","x":7,"y":8},
+        {"id":"deploy","kind":"deploy","unit":"u1"}
+    ]))
+    .unwrap();
+    let mut seat = Seat::default();
+    seat.observe(v.clone()).unwrap();
+    let ty = REF_TYPE | i64::from(seat.lookup(NAME_TECHNO_TYPE, "ABC").unwrap().0);
+    assert_eq!(seat.get(1, PROP_STORAGE).unwrap(), (6, Status::Ok));
+    assert_eq!(seat.get(1, PROP_RANK).unwrap(), (2, Status::Ok));
+    assert_eq!(seat.get(2, PROP_PASSENGER_COUNT).unwrap(), (2, Status::Ok));
+    assert_eq!(
+        seat.get(2, PROP_TRANSPORT_SPACE_LEFT).unwrap(),
+        (3, Status::Ok)
+    );
+    let cell = REF_CELL | (7 << 16) | 8;
+    for (kind, actor, target, value, expected) in [
+        (1, 1, 3, 0, "r:0:move_target:u1:e1"),
+        (3, 1, 3, 0, "attack"),
+        (5, 1, 0, 0, "r:0:guard:u1"),
+        (5, 1, cell, 0, "r:0:guard_cell:u1:7:8"),
+        (5, 1, 2, 0, "r:0:guard_target:u1:u2"),
+        (7, 2, 0, 0, "undeploy"),
+        (8, 2, cell, 0, "r:0:set_rally:u2:7:8"),
+        (9, 0, 0, ty, "resume"),
+        (10, 0, 0, ty, "hold"),
+        (11, 0, 0, ty, "cancel"),
+        (13, 2, 0, 0, "sell"),
+        (14, 2, 0, 0, "repair"),
+        (16, 1, 0, 0, "unload"),
+        (17, 1, 3, 0, "capture"),
+        (17, 1, 2, 0, "r:0:garrison:u1:u2"),
+        (18, 1, 3, 0, "r:0:plant_c4:u1:e1"),
+        (21, 1, cell, 0, "force"),
+        (22, 0, cell, 0, "wall"),
+        (23, 1, 0, 0, "r:0:scatter:u1"),
+        (24, 2, 0, 0, "r:0:primary_factory:u2"),
+        (25, 1, 2, 0, "r:0:enter:u1:u2"),
+        (26, 1, cell, 0, "ore"),
+        (20, 1, 0, 0, "deploy"),
+        (15, 2, 0, 0, ""),
+        (5, 1, 3, 0, ""),
+        (25, 1, 3, 0, ""),
+        (18, 1, 2, 0, ""),
+        (21, 1, 3, 0, ""),
+        (22, 1, cell, 0, ""),
+        (13, 3, 0, 0, ""),
+        (10, 0, 0, 0, ""),
+        (23, 1, cell, 0, ""),
+        (3, 1, 2, 0, ""),
+        (1, 1, 1, 0, ""),
+        (7, 2, cell, 0, ""),
+    ] {
+        if kind == 20 {
+            v.units[0].category = Some("infantry".into());
+        }
+        seat.observe(v.clone()).unwrap();
+        let order = Order {
+            kind,
+            target,
+            value,
+            units: if actor == 0 { vec![] } else { vec![actor] },
+        };
+        let status = seat.order(REF_HOUSE, &order).unwrap();
+        if expected.is_empty() {
+            assert_eq!(status, Status::Refused, "{kind}");
+            assert!(seat.pending.is_empty());
+        } else {
+            assert_eq!(status, Status::Ok, "{kind}");
+            assert_eq!(seat.pending, [expected]);
+        }
+    }
+    for (kind, candidate) in [
+        (CMD_CAPTURE_BUILDING, "infiltrate"),
+        (CMD_CAPTURE_BUILDING, "engineer_repair"),
+        (CMD_ATTACK, "disguise"),
+        (CMD_ATTACK, "repair_vehicle"),
+        (CMD_ATTACK, "force_attack"),
+        (CMD_ENTER, "board"),
+    ] {
+        v.actions = serde_json::from_value(serde_json::json!([{
+            "id":"offered","kind":candidate,"unit":"u1","target":"u2"
+        }])).unwrap();
+        seat.observe(v.clone()).unwrap();
+        let order = Order { kind, units: vec![1], target: 2, value: 0 };
+        assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
+        assert_eq!(seat.pending, ["offered"]);
+    }
+}
+
+#[test]
+fn own_super_handles_survive_cooldown_but_not_revocation() {
+    let mut v = view();
+    v.superweapons = serde_json::from_value(serde_json::json!([
+        {"type":"Drop","target":"cell"},{"type":"Storm","target":"none"}
+    ]))
+    .unwrap();
+    let mut seat = Seat::default();
+    seat.observe(v.clone()).unwrap();
+    let mut q = query();
+    q.scope = SCOPE_SUPER_WEAPONS;
+    let (page, status) = seat.find(&q, 1).unwrap();
+    assert_eq!(status, Status::Ok);
+    assert_eq!(page.found, [(1, REF_SUPER | 1)]);
+    q.after = 2;
+    assert_eq!(seat.find(&q, 2).unwrap().0.found, [(2, REF_SUPER | 2)]);
+    q.owner = REF_HOUSE | 1;
+    assert_eq!(seat.find(&q, 2).unwrap().1, Status::Refused);
+    let drop = REF_SUPER_TYPE | 1;
+    let grant = REF_SUPER | 1;
+    assert_eq!(seat.get(grant, PROP_TYPE).unwrap(), (drop, Status::Ok));
+    assert_eq!(
+        seat.get(grant, PROP_OWNER).unwrap(),
+        (REF_HOUSE, Status::Ok)
+    );
+    assert_eq!(
+        seat.lookup(NAME_SUPER_WEAPON, "Drop").unwrap(),
+        (1, Status::Ok)
+    );
+    assert_eq!(seat.name_of(NAME_SUPER_WEAPON, 1).unwrap().0, "Drop");
+    let order = Order {
+        kind: 19,
+        units: vec![],
+        target: REF_CELL | (509 << 16) | 3,
+        value: drop,
+    };
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
+    assert_eq!(seat.pending, ["r:0:superweapon:Drop:509:3"]);
+    let storm = Order {
+        kind: 19,
+        units: vec![],
+        target: REF_CELL,
+        value: REF_SUPER_TYPE | 2,
+    };
+    assert_eq!(seat.order(REF_HOUSE, &storm).unwrap(), Status::Refused);
+    assert!(seat.pending.is_empty());
+    seat.observe(v.clone()).unwrap();
+    assert_eq!(seat.order(REF_HOUSE, &storm).unwrap(), Status::Ok);
+    assert_eq!(seat.pending, ["r:0:superweapon:Storm"]);
+    for (target, value) in [
+        (0, drop),
+        (REF_CELL | 512, drop),
+        (REF_CELL, REF_TYPE | 1),
+        (REF_CELL, grant),
+        (REF_CELL | 1, REF_SUPER_TYPE | 2),
+    ] {
+        seat.observe(v.clone()).unwrap();
+        assert_eq!(
+            seat.order(
+                REF_HOUSE,
+                &Order {
+                    kind: 19,
+                    units: vec![],
+                    target,
+                    value
+                }
+            )
+            .unwrap(),
+            Status::Refused
+        );
+    }
+    v.superweapons = None;
+    v.superweapon_timers = serde_json::from_value(serde_json::json!([
+        {"type":"Drop","state":"charging","framesRemaining":57}
+    ]))
+    .unwrap();
+    seat.observe(v.clone()).unwrap();
+    assert_eq!(seat.get(grant, PROP_READY).unwrap(), (0, Status::Ok));
+    assert_eq!(
+        seat.get(grant, PROP_CHARGE_PERCENT).unwrap().1,
+        Status::Unsupported
+    );
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
+    v.superweapon_timers = None;
+    seat.observe(v).unwrap();
+    assert_eq!(seat.get(grant, PROP_READY).unwrap().1, Status::Gone);
+    assert_eq!(
+        seat.lookup(NAME_SUPER_WEAPON, "Drop").unwrap().1,
+        Status::NotFound
+    );
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
+}
+
+#[test]
+fn public_roster_and_filters_do_not_grant_another_viewpoint() {
+    let mut seat = Seat::default();
+    let mut v = view();
+    let mut contact = v.units[0].clone();
+    contact.id = "enemy".into();
+    contact.owner = Some("B".into());
+    v.enemies.push(contact);
+    v.players = serde_json::from_value(serde_json::json!([
+        {"name":"A","country":"Americans","human":false,"own":true,"defeated":false},
+        {"name":"B","country":"British","human":true,"own":false,"defeated":false}
+    ]))
+    .unwrap();
+    v.production.push(crate::model::Production {
+        category: "vehicle".into(),
+        type_: "AMCV".into(),
+        queued: 2,
+        state: "building".into(),
+        progress: 5,
+    });
+    seat.observe(v.clone()).unwrap();
+    let mut q = query();
+    q.scope = SCOPE_HOUSES;
+    let rival = REF_HOUSE | 1;
+    assert_eq!(seat.find(&q, 1).unwrap().0.found, [(0, REF_HOUSE)]);
+    q.after = 1;
+    assert_eq!(seat.find(&q, 1).unwrap().0.found, [(1, rival)]);
+    assert_eq!(
+        seat.get(rival, PROP_COUNTRY).unwrap(),
+        (REF_COUNTRY_TYPE | 2, Status::Ok)
+    );
+    assert_eq!(seat.name_of(NAME_COUNTRY, 2).unwrap().0, "British");
+    assert_eq!(seat.get(rival, PROP_MONEY).unwrap().1, Status::Unsupported);
+    assert!(seat.has_kind(TABLE_NAME_KIND, NAME_COUNTRY));
+    assert!(!seat.has_kind(TABLE_ACTION, 1));
+    let eq = |prop, value| upstream::Clause {
+        subject: upstream::ClauseSubject::Property(prop),
+        op: upstream::Op::Eq,
+        value,
+    };
+    q = query();
+    q.owner = rival;
+    q.area = Area::Rect {
+        cell: REF_CELL | (10 << 16) | 9,
+        width: 1,
+        height: 1,
+    };
+    q.clauses = vec![eq(PROP_RELATION, RELATION_ENEMY), eq(PROP_VISIBLE, 1)];
+    assert_eq!(seat.find(&q, 4).unwrap().0.found, [(2, 2)]);
+    q.area = Area::Rect {
+        cell: REF_CELL | (9 << 16) | 9,
+        width: 1,
+        height: 1,
+    };
+    assert!(seat.find(&q, 4).unwrap().0.found.is_empty());
+    q.viewpoint = rival;
+    assert_eq!(seat.find(&q, 4).unwrap().1, Status::Refused);
+    q.viewpoint = 0;
+    assert_eq!(seat.find(&q, 4).unwrap().1, Status::Unsupported);
+    q = query();
+    q.scope = SCOPE_TYPES;
+    q.type_ref = REF_TYPE | i64::from(u32::MAX);
+    q.clauses = vec![eq(PROP_PRODUCTION_QUEUED, 3)];
+    assert_eq!(seat.find(&q, 4).unwrap().0.found, [(1, REF_TYPE | 1)]);
+    q.viewpoint = 0;
+    assert_eq!(seat.find(&q, 4).unwrap().1, Status::Unsupported);
+    v.players = None;
+    v.enemies.clear();
+    seat.observe(v).unwrap();
+    assert_eq!(seat.get(rival, PROP_COUNTRY).unwrap().1, Status::Gone);
+    assert_eq!(seat.get(2, PROP_OWNER).unwrap().1, Status::Gone);
+    q = query();
+    q.owner = rival;
+    assert_eq!(seat.find(&q, 4).unwrap().1, Status::Refused);
+}

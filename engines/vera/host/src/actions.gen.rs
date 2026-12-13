@@ -63,6 +63,7 @@ action_kinds! {
     Deploy: "deploy" => Unit,
     Unload: "unload" => Unit,
     Repair: "repair" => Building,
+    Undeploy: "undeploy" => Building,
     Sell: "sell" => Building,
     Produce: "produce" => Product,
     Hold: "hold" => Product,

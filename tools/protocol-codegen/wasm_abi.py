@@ -39,7 +39,7 @@ def collect(base):
     source = one(r'pub const IDENTITY: &str =\s*"(vera=[\d.]+ upstream=[0-9a-f]{40} patch=[\w.-]+)"', identity)
     source = dict(part.split("=") for part in source.split())
     if set(policy) != {"imports", "properties", "orders", "scopes", "callbacks", "worker_ops", "page_capacity",
-                       "room_strings", "type_strings", "cell_strings", "objective_strings"}:
+                       "room_strings", "type_strings", "cell_strings", "objective_strings", "super_strings"}:
         raise ValueError("unknown or missing WASM profile section")
     imports = re.findall(r'\(\s*"(\w+)",\s*"([^"]+)",?\s*\)', one(r"pub const IMPORTS: .*?= &\[(.*?)\];", abi))
     if len(dict(imports)) != len(imports):
@@ -99,11 +99,16 @@ def collect(base):
     factories = re.findall(r'"(\w+)"', one(r"pub const FACTORY_KINDS: .*?= \[(.*?)\];", abi))
     if len(factories) != 6 or "Infantry" not in factories:
         raise ValueError("review factory kinds")
-    names = {key: number(abi, "NAME_"+key) for key in ("STRING", "TECHNO_TYPE", "PROPERTY")}
+    names = {key: number(abi, "NAME_"+key) for key in ("STRING", "TECHNO_TYPE", "PROPERTY", "SUPER_WEAPON", "COUNTRY")}
     all_names = {k: int(v) for k, v in re.findall(r"pub const NAME_(\w+): i32 = (\d+);",
                  abi + read("crates/wasm-ext/abi/src/triggers.rs")) if k != "KINDS"}
+    names.update({k: all_names[k] for k in ("ACTION_KIND", "NOTIFY", "MODULE_ACTION")})
     if len(set(all_names.values())) != len(all_names):
         raise ValueError("duplicate WASM name ID")
+    tables = {key: number(abi, "TABLE_"+key) for key in ("ACTION", "PROPERTY", "NAME_KIND", "SCOPE")}
+    refs["SUPER"] = number(state, "SUPER_REF_BIT")
+    refs["COUNTRY_TYPE"] = refs["TYPE"] | (names["COUNTRY"] << 32)
+    refs["SUPER_TYPE"] = refs["TYPE"] | (names["SUPER_WEAPON"] << 32)
     refs["HOUSE"] = number(state, "HOUSE_REF_BIT")
     sizes = {"query": number(query, "HEADER"), "clause": number(query, "CLAUSE"), "order": number(layout, "HEADER")}
     if sizes != {"query": 64, "clause": 16, "order": 24}:
@@ -116,7 +121,9 @@ def collect(base):
             or "write(g, len_out, &(name.len() as i32).to_le_bytes())" not in bridge):
         raise ValueError("review WASM result lengths")
     offsets["find_result"] = dict(count=0, next=int(one(r"bytes\[(\d+)\.\.\].copy_from_slice\(&next.to_le_bytes\(\)\)", result)))
-    return dict(source=source, module=module, name_kinds=all_names, imports=imports, properties=dict(zip(props, range(len(props)))),
+    relation = {key: number(read("src/sim/ext_modules/props.rs"), "RELATION_"+key)
+                for key in ("SELF", "ALLY", "ENEMY", "NEUTRAL")}
+    return dict(relations=relation, source=source, module=module, name_kinds=all_names, tables=tables, imports=imports, properties=dict(zip(props, range(len(props)))),
                 callbacks=callbacks, status=status, orders=order, scopes=scopes, categories=kinds,
                 limits=limits, offsets=offsets, sizes=sizes, refs=refs, factories=dict(zip(factories, range(len(factories)))), names=names, allowed=policy)
 
@@ -249,12 +256,12 @@ def outputs(base):
         rust.append(f"pub const {name.upper()}: u64 = {value};")
     for name in ("imports", "callbacks", "properties"):
         rust.append(f'pub const {name.upper()}: &[&str] = &{json.dumps(allowed[name])};')
-    for group, prefix in [("factories", "FACTORY"), ("names", "NAME"), ("refs", "REF"), ("orders", "CMD"), ("properties", "PROP"), ("categories", "CATEGORY"), ("status", "STATUS"), ("scopes", "SCOPE")]:
+    for group, prefix in [("relations", "RELATION"), ("tables", "TABLE"), ("factories", "FACTORY"), ("names", "NAME"), ("refs", "REF"), ("orders", "CMD"), ("properties", "PROP"), ("categories", "CATEGORY"), ("status", "STATUS"), ("scopes", "SCOPE")]:
         for name, value in table[group].items():
             if group in allowed and name not in allowed[group]:
                 continue
             key = f"{prefix}_{caps(name)}"
-            wide = group in ("refs", "categories")
+            wide = group in ("refs", "categories", "relations")
             rust.append(f'pub const {key}: {"i64" if wide else "i32"} = {value};')
             moon.append(f'pub const {key} : {"Int64" if wide else "Int"} = {value}{"L" if wide else ""}')
     # Use named properties, so a changed upstream layout cannot silently
@@ -279,7 +286,7 @@ def outputs(base):
             kind = arg.split(": ")[-1]
             if kind == "ptr":
                 borrowed.append(param)
-                typ = "Bytes" if name == "lookup" and index == 1 or name == "name_of" and index == 2 else "FixedArray[Int64]"
+                typ = "Bytes" if name == "log" or name == "lookup" and index == 1 or name == "name_of" and index == 2 else "FixedArray[Int64]"
                 if name == "random" or (name == "get_many" and index in (2, 5)):
                     typ = "FixedArray[Int]"
             else:
@@ -287,10 +294,10 @@ def outputs(base):
             params.append(f"{param} : {typ}")
         if borrowed:
             moon.extend(["#unsafe_skip_stub_check", f'#borrow({", ".join(borrowed)})'])
-        if not sig.endswith((" -> status", " -> i32")):
+        if name != "log" and not sig.endswith((" -> status", " -> i32")):
             raise ValueError(sig)
-        moon.append(f'extern "wasm" fn raw_{name}({", ".join(params)}) -> Int = "{table["module"]}" "{name}"')
-    public = {k: table[k] for k in ("limits", "offsets", "sizes", "refs", "names", "factories", "status", "categories")}
+        moon.append(f'extern "wasm" fn raw_{name}({", ".join(params)}) -> {"Unit" if name == "log" else "Int"} = "{table["module"]}" "{name}"')
+    public = {k: table[k] for k in ("limits", "offsets", "sizes", "relations", "tables", "refs", "names", "factories", "status", "categories")}
     ops = allowed.get("worker_ops", {})
     if (set(ops) != {"standalone", "arena"} or any(type(n) is not int for n in ops.values())
             or not table["limits"]["frame_ops"] < ops["standalone"] < ops["arena"] < 2**63):
@@ -312,6 +319,12 @@ def outputs(base):
         rust.append(f"pub const GRID_{caps(name)}: i32 = {value};")
         moon.append(f"pub const GRID_{caps(name)} : Int = {value}")
     rule_accessors(base, public["type_strings"], rust, moon)
+    public["super_strings"] = allowed["super_strings"]
+    if public["super_strings"] != dict(base=1000000000, stride=2):
+        raise ValueError("review superweapon string range")
+    for key, value in public["super_strings"].items():
+        rust.append(f"pub const SUPER_{key.upper()}: i32 = {value};")
+        moon.append(f"pub const SUPER_{key.upper()} : Int = {value}")
     public["room_strings"] = allowed.get("room_strings", {})
     room_accessors(base, public["room_strings"], rust, moon, extension)
     public["objective_strings"] = allowed["objective_strings"]
@@ -324,6 +337,32 @@ def outputs(base):
     for group in ("imports", "properties", "orders", "scopes"):
         public[group] = {key: table[group][key] for key in allowed[group]}
     sdk = moon_bindings.render(base, table, grid)
+    # Derive argument positions from the engine decoder. Reserved commands
+    # never receive a constructor. Keep the original SDK helpers as aliases.
+    commands = (base / "third_party/vera20k/src/sim/ext_modules/orders.rs").read_text(encoding="utf-8")
+    shapes = {}
+    for codes, target, value, units in re.findall(
+            r"([\d |]+) => \(T::(\w+), V::(\w+), (true|false)\)", commands):
+        for code in codes.split("|"):
+            shapes[int(code)] = (target, value, units == "true")
+    if set(shapes) != set(public["orders"].values()):
+        raise ValueError("review upstream order shapes")
+    for name, code in public["orders"].items():
+        target, value, units = shapes[code]
+        fn = caps(name).lower()
+        if fn in ("deploy_mcv", "move"):
+            continue
+        if fn == "guard":
+            fn = "guard_target"
+        args = ["house : Int64"]
+        values = []
+        for param, include in [("actor", units), ("target", target != "None"), ("value", value != "None")]:
+            if include:
+                args.append(param + " : Int64")
+            values.append(param if include else "0L")
+        sdk += (f"\n/// Target {target}, value {value}.\n"
+                f"pub fn {fn}({', '.join(args)}) -> Bool {{\n"
+                f"  order(house, CMD_{caps(name)}, {', '.join(values)}) == STATUS_OK\n}}\n")
     bindings, public["queries"] = wasm_support.compile_support(base, table, model, caps, rust, [*moon, sdk])
     public["support"] = {group: [dict(name=name, **row) for name, row in items.items()]
                          for group, items in bindings.items()}

@@ -1,5 +1,13 @@
 // Generated from VERA20K wasm-ext and protocol/profiles/wasm.toml. Do not edit.
 pub const OBJECTIVE_DEADLINE_STRING : Int = 4096
+pub const RELATION_SELF : Int64 = 0L
+pub const RELATION_ALLY : Int64 = 1L
+pub const RELATION_ENEMY : Int64 = 2L
+pub const RELATION_NEUTRAL : Int64 = 3L
+pub const TABLE_ACTION : Int = 1
+pub const TABLE_PROPERTY : Int = 2
+pub const TABLE_NAME_KIND : Int = 3
+pub const TABLE_SCOPE : Int = 4
 pub const FACTORY_BUILDING : Int = 0
 pub const FACTORY_DEFENSE : Int = 1
 pub const FACTORY_INFANTRY : Int = 2
@@ -9,17 +17,44 @@ pub const FACTORY_AIRCRAFT : Int = 5
 pub const NAME_STRING : Int = 18
 pub const NAME_TECHNO_TYPE : Int = 0
 pub const NAME_PROPERTY : Int = 19
+pub const NAME_SUPER_WEAPON : Int = 7
+pub const NAME_COUNTRY : Int = 11
+pub const NAME_ACTION_KIND : Int = 21
+pub const NAME_NOTIFY : Int = 16
+pub const NAME_MODULE_ACTION : Int = 17
 pub const REF_GLOBAL : Int64 = 1125899906842624L
 pub const REF_CELL : Int64 = 562949953421312L
 pub const REF_TYPE : Int64 = 281474976710656L
+pub const REF_SUPER : Int64 = 70368744177664L
+pub const REF_COUNTRY_TYPE : Int64 = 281522221350912L
+pub const REF_SUPER_TYPE : Int64 = 281505041481728L
 pub const REF_HOUSE : Int64 = 140737488355328L
 pub const CMD_MOVE : Int = 0
+pub const CMD_MOVE_TO_OBJECT : Int = 1
 pub const CMD_STOP : Int = 2
 pub const CMD_ATTACK : Int = 3
 pub const CMD_ATTACK_MOVE : Int = 4
+pub const CMD_GUARD : Int = 5
 pub const CMD_DEPLOY_MCV : Int = 6
+pub const CMD_UNDEPLOY_BUILDING : Int = 7
+pub const CMD_SET_RALLY : Int = 8
 pub const CMD_QUEUE_PRODUCTION : Int = 9
+pub const CMD_SUSPEND_PRODUCTION : Int = 10
+pub const CMD_CANCEL_PRODUCTION_BY_TYPE : Int = 11
 pub const CMD_PLACE_READY_BUILDING : Int = 12
+pub const CMD_SELL_BUILDING : Int = 13
+pub const CMD_TOGGLE_REPAIR : Int = 14
+pub const CMD_UNLOAD_PASSENGERS : Int = 16
+pub const CMD_CAPTURE_BUILDING : Int = 17
+pub const CMD_PLANT_C4 : Int = 18
+pub const CMD_LAUNCH_SUPER_WEAPON : Int = 19
+pub const CMD_TOGGLE_INFANTRY_DEPLOY : Int = 20
+pub const CMD_FORCE_ATTACK_CELL : Int = 21
+pub const CMD_SELL_WALL_AT_CELL : Int = 22
+pub const CMD_SCATTER : Int = 23
+pub const CMD_TOGGLE_PRIMARY_FACTORY : Int = 24
+pub const CMD_ENTER : Int = 25
+pub const CMD_HARVEST : Int = 26
 pub const CMD_TAKE_PRODUCT : Int = 27
 pub const PROP_TYPE : Int = 0
 pub const PROP_OWNER : Int = 1
@@ -27,16 +62,30 @@ pub const PROP_CATEGORY : Int = 2
 pub const PROP_HEALTH_PERCENT : Int = 5
 pub const PROP_CELL : Int = 9
 pub const PROP_LAND_TYPE : Int = 11
+pub const PROP_RANK : Int = 14
+pub const PROP_STORAGE : Int = 17
+pub const PROP_PASSENGER_COUNT : Int = 19
+pub const PROP_TRANSPORT_SPACE_LEFT : Int = 20
+pub const PROP_RELATION : Int = 32
+pub const PROP_NAME : Int = 78
+pub const PROP_COUNTRY : Int = 79
+pub const PROP_INDEX : Int = 81
 pub const PROP_MONEY : Int = 82
 pub const PROP_POWER_OUTPUT : Int = 83
 pub const PROP_POWER_DRAIN : Int = 84
+pub const PROP_TECH_LEVEL : Int = 86
 pub const PROP_IS_DEFEATED : Int = 87
+pub const PROP_IS_HUMAN : Int = 88
 pub const PROP_REVEALED : Int = 96
 pub const PROP_PLACEABLE : Int = 97
 pub const PROP_COST : Int = 116
 pub const PROP_POWER : Int = 124
 pub const PROP_FRAME : Int = 132
 pub const PROP_GAME_MODE : Int = 134
+pub const PROP_PLAYER_COUNT : Int = 135
+pub const PROP_READY : Int = 148
+pub const PROP_CHARGE_PERCENT : Int = 149
+pub const PROP_VISIBLE : Int = 156
 pub const PROP_FACTORY_BUILDING_TYPE : Int = 189
 pub const PROP_FACTORY_BUILDING_PROGRESS : Int = 190
 pub const PROP_FACTORY_BUILDING_READY : Int = 191
@@ -61,6 +110,7 @@ pub const PROP_FACTORY_AIRCRAFT_TYPE : Int = 209
 pub const PROP_FACTORY_AIRCRAFT_PROGRESS : Int = 210
 pub const PROP_FACTORY_AIRCRAFT_READY : Int = 211
 pub const PROP_FACTORY_AIRCRAFT_QUEUED : Int = 212
+pub const PROP_PRODUCTION_QUEUED : Int = 234
 pub const PROP_ON_MAP : Int = 239
 pub const PROP_SEAT_HOUSE : Int = 240
 pub const CATEGORY_INFANTRY : Int64 = 0L
@@ -75,6 +125,12 @@ pub const STATUS_UNSUPPORTED : Int = 4
 pub const SCOPE_OBJECTS : Int = 0
 pub const SCOPE_HOUSES : Int = 1
 pub const SCOPE_CELLS : Int = 2
+pub const SCOPE_TYPES : Int = 3
+pub const SCOPE_SUPER_WEAPONS : Int = 8
+#unsafe_skip_stub_check
+#borrow(a0)
+extern "wasm" fn raw_log(a0 : Bytes, a1 : Int) -> Unit = "vera:sim@1.0" "log"
+extern "wasm" fn raw_has_kind(a0 : Int, a1 : Int) -> Int = "vera:sim@1.0" "has_kind"
 extern "wasm" fn raw_frame() -> Int = "vera:sim@1.0" "frame"
 #unsafe_skip_stub_check
 #borrow(a2)
@@ -120,6 +176,8 @@ pub fn rule_factories_at(code : Bytes, index : Int) -> Bytes? { rule_element(cod
 pub const RULE_CAPABILITIES : Int = 77
 pub fn rule_capabilities_count(code : Bytes) -> Int? { rule_number(code, RULE_CAPABILITIES) }
 pub fn rule_capabilities_at(code : Bytes, index : Int) -> Bytes? { rule_element(code, RULE_CAPABILITIES, index) }
+pub const SUPER_BASE : Int = 1000000000
+pub const SUPER_STRIDE : Int = 2
 pub fn competitor_seats() -> Int? { room_number(4200, b"ra-arena/match-info-v1/competitorSeats/") }
 pub fn revision() -> Int? { room_number(4201, b"ra-arena/match-info-v1/revision/") }
 pub fn effective_frame() -> Int? { room_number(4202, b"ra-arena/match-info-v1/effectiveFrame/") }

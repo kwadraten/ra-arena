@@ -120,6 +120,7 @@ pub struct Checks<'a> {
 
 #[derive(Clone, Copy, Default)]
 pub struct Extensions {
+    pub undeploy: bool,
     pub superweapons: bool,
     pub paid_superweapons: bool,
     pub power_toggle: bool,
@@ -486,6 +487,9 @@ impl<'a> Checks<'a> {
                     && production::can_repair_building(self.sim.entities(), self.sim.interner(), self.rules, id) =>
             {
                 Some(Command::ToggleRepair { entity_id: id })
+            }
+            Kind::Undeploy if self.sim.arena_can_undeploy(id, self.rules) => {
+                Some(Command::UndeployBuilding { entity_id: id })
             }
             Kind::Sell
                 if policy::allows_sale(true, ty.unsellable, false)

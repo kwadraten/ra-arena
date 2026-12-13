@@ -43,16 +43,36 @@ clause = 16
 order = 24
 find_result = 16
 
+[relations]
+SELF = 0
+ALLY = 1
+ENEMY = 2
+NEUTRAL = 3
+
+[tables]
+ACTION = 1
+PROPERTY = 2
+NAME_KIND = 3
+SCOPE = 4
+
 [refs]
 GLOBAL = 1125899906842624
 CELL = 562949953421312
 TYPE = 281474976710656
+SUPER = 70368744177664
+COUNTRY_TYPE = 281522221350912
+SUPER_TYPE = 281505041481728
 HOUSE = 140737488355328
 
 [names]
 STRING = 18
 TECHNO_TYPE = 0
 PROPERTY = 19
+SUPER_WEAPON = 7
+COUNTRY = 11
+ACTION_KIND = 21
+NOTIFY = 16
+MODULE_ACTION = 17
 
 [factories]
 Building = 0
@@ -142,6 +162,10 @@ explored = 16
 visible = 32
 gems = 64
 
+[super_strings]
+base = 1000000000
+stride = 2
+
 [room_strings]
 competitorSeats = 4200
 revision = 4201
@@ -208,10 +232,20 @@ order = "(house: i64, ptr, len: i32) -> status"
 random = "(lo: i32, hi: i32, out: ptr) -> status"
 lookup = "(kind: i32, ptr, len, out: ptr) -> status"
 name_of = "(kind: i32, id: i32, out: ptr, cap: i32, len_out: ptr) -> status"
+has_kind = "(table: i32, id: i32) -> i32"
+log = "(ptr, len)"
 
 [properties]
 SeatHouse = 240
 Frame = 132
+IsHuman = 88
+PlayerCount = 135
+Name = 78
+Country = 79
+Index = 81
+Relation = 32
+Visible = 156
+ProductionQueued = 234
 Owner = 1
 Category = 2
 HealthPercent = 5
@@ -228,6 +262,13 @@ IsDefeated = 87
 Type = 0
 GameMode = 134
 Placeable = 97
+Ready = 148
+ChargePercent = 149
+Rank = 14
+Storage = 17
+PassengerCount = 19
+TransportSpaceLeft = 20
+TechLevel = 86
 "Factory.Building.Type" = 189
 "Factory.Building.Progress" = 190
 "Factory.Building.Ready" = 191
@@ -255,18 +296,39 @@ Placeable = 97
 
 [orders]
 Move = 0
-Stop = 2
-Attack = 3
 AttackMove = 4
+Attack = 3
+Stop = 2
 DeployMcv = 6
 QueueProduction = 9
 PlaceReadyBuilding = 12
 TakeProduct = 27
+MoveToObject = 1
+Guard = 5
+UndeployBuilding = 7
+SetRally = 8
+SuspendProduction = 10
+CancelProductionByType = 11
+SellBuilding = 13
+ToggleRepair = 14
+UnloadPassengers = 16
+CaptureBuilding = 17
+PlantC4 = 18
+LaunchSuperWeapon = 19
+ToggleInfantryDeploy = 20
+ForceAttackCell = 21
+SellWallAtCell = 22
+Scatter = 23
+TogglePrimaryFactory = 24
+Enter = 25
+Harvest = 26
 
 [scopes]
 OBJECTS = 0
 HOUSES = 1
 CELLS = 2
+SUPER_WEAPONS = 8
+TYPES = 3
 
 [queries]
 
@@ -347,6 +409,8 @@ imports = [
   { name = "random", status = "enabled", binding = "seat_stream" },
   { name = "lookup", status = "enabled", binding = "public_name" },
   { name = "name_of", status = "enabled", binding = "public_name" },
+  { name = "has_kind", status = "enabled", binding = "reviewed_abi_tables" },
+  { name = "log", status = "enabled", binding = "bounded_stderr" },
 ]
 callbacks = [
   { name = "vera_init", status = "enabled", binding = "optional_first_snapshot" },
@@ -356,7 +420,15 @@ callbacks = [
 properties = [
   { name = "SeatHouse", status = "read", reference = "global", source = ["BotView"], access = "seat_reference" },
   { name = "Frame", status = "read", reference = "global", source = ["BotView.frame"] },
-  { name = "Owner", status = "read", reference = "object", source = ["BotView.units", "BotView.buildings"], access = "own_only" },
+  { name = "IsHuman", status = "read", reference = "house", source = ["BotPlayer.own", "BotPlayer.human"], access = "public_roster" },
+  { name = "PlayerCount", status = "read", reference = "global", source = ["BotView.players", "BotPlayer.human"] },
+  { name = "Name", status = "read", reference = "type", source = ["PublicTypeRule.code", "BotUnit.type", "BotAction.type", "Production.type"] },
+  { name = "Country", status = "read", reference = "house", source = ["BotPlayer.country"], access = "public_roster" },
+  { name = "Index", status = "read", reference = "house", source = ["BotPlayer.name"], access = "seat_reference" },
+  { name = "Relation", status = "filter_only", reference = "object", source = ["BotView.units", "BotView.buildings", "BotView.enemies", "BotView.allies", "BotView.neutralBuildings"], access = "seat_filter" },
+  { name = "Visible", status = "filter_only", reference = "object", source = ["BotUnit.id"], access = "seat_filter" },
+  { name = "ProductionQueued", status = "filter_only", reference = "type", source = ["Production.type", "Production.state", "Production.queued"], access = "seat_filter" },
+  { name = "Owner", status = "read", reference = "object", source = ["BotView.units", "BotView.buildings", "BotUnit.owner", "BotPlayer.name"], access = "public_roster" },
   { name = "Category", status = "read", reference = "object", source = ["BotUnit.category"] },
   { name = "HealthPercent", status = "read", reference = "object", source = ["BotUnit.health"], access = "quantized_percent" },
   { name = "OnMap", status = "read", reference = "object", source = ["BotUnit.id"], access = "current_handle" },
@@ -368,10 +440,17 @@ properties = [
   { name = "Money", status = "read", reference = "house", source = ["Economy.credits"] },
   { name = "PowerOutput", status = "read", reference = "house", source = ["Economy.powerOutput"] },
   { name = "PowerDrain", status = "read", reference = "house", source = ["Economy.powerDrain"] },
-  { name = "IsDefeated", status = "read", reference = "house", source = ["BotPlayer.own", "BotPlayer.defeated"], access = "own_only" },
+  { name = "IsDefeated", status = "read", reference = "house", source = ["BotPlayer.own", "BotPlayer.defeated"], access = "public_roster" },
   { name = "Type", status = "read", reference = "object", source = ["BotUnit.type"] },
   { name = "GameMode", status = "read", reference = "global", source = ["GameModeInfo.modeClass"], access = "class_string_id" },
   { name = "Placeable", status = "filter_only", reference = "cell", source = ["BotView.actions"], access = "positive_place_filter_only" },
+  { name = "Ready", status = "read", reference = "super", source = ["BotSuperWeaponTimer.state", "BotView.superweapons"] },
+  { name = "ChargePercent", status = "read", reference = "super", source = ["BotSuperWeaponTimer.state"], access = "fully_charged_only" },
+  { name = "Rank", status = "read", reference = "object", source = ["BotUnit.veterancy"] },
+  { name = "Storage", status = "read", reference = "object", source = ["BotUnit.cargo"] },
+  { name = "PassengerCount", status = "read", reference = "object", source = ["BotUnit.occupants"] },
+  { name = "TransportSpaceLeft", status = "read", reference = "object", source = ["BotUnit.occupants", "BotUnit.capacity"] },
+  { name = "TechLevel", status = "read", reference = "type", source = ["PublicTypeRule.techLevel"] },
   { name = "Factory.Building.Type", status = "read", reference = "house", source = ["Production.category", "Production.type"], access = "current_product" },
   { name = "Factory.Building.Progress", status = "read", reference = "house", source = ["Production.category", "Production.progress"], access = "current_product" },
   { name = "Factory.Building.Ready", status = "read", reference = "house", source = ["Production.category", "Production.state"], access = "current_product" },
@@ -399,21 +478,47 @@ properties = [
 ]
 orders = [
   { name = "Move", status = "conditional", candidate = "move", request = "move", strategic = "march" },
-  { name = "Stop", status = "conditional", request = "stop" },
-  { name = "Attack", status = "conditional", candidate = "attack" },
   { name = "AttackMove", status = "conditional", candidate = "attack_move", request = "attack_move", strategic = "attack_march" },
+  { name = "Attack", status = "conditional", candidate = "attack", alternatives = ["disguise", "repair_vehicle", "force_attack_target"] },
+  { name = "Stop", status = "conditional", request = "stop" },
   { name = "DeployMcv", status = "conditional", candidate = "deploy" },
-  { name = "QueueProduction", status = "conditional", candidate = "produce" },
+  { name = "QueueProduction", status = "conditional", candidate = "produce", resume = "resume" },
   { name = "PlaceReadyBuilding", status = "conditional", candidate = "place" },
   { name = "TakeProduct", status = "automatic", automatic = true },
+  { name = "MoveToObject", status = "conditional", request = "move_target" },
+  { name = "Guard", status = "conditional", request = "guard", cell = "guard_cell", object = "guard_target" },
+  { name = "UndeployBuilding", status = "conditional", candidate = "undeploy" },
+  { name = "SetRally", status = "conditional", request = "set_rally" },
+  { name = "SuspendProduction", status = "conditional", candidate = "hold" },
+  { name = "CancelProductionByType", status = "conditional", candidate = "cancel" },
+  { name = "SellBuilding", status = "conditional", candidate = "sell" },
+  { name = "ToggleRepair", status = "conditional", candidate = "repair" },
+  { name = "UnloadPassengers", status = "conditional", candidate = "unload" },
+  { name = "CaptureBuilding", status = "conditional", candidate = "capture", alternatives = ["infiltrate", "engineer_repair"], request = "garrison" },
+  { name = "PlantC4", status = "conditional", request = "plant_c4" },
+  { name = "LaunchSuperWeapon", status = "conditional", request = "superweapon" },
+  { name = "ToggleInfantryDeploy", status = "conditional", candidate = "deploy" },
+  { name = "ForceAttackCell", status = "conditional", candidate = "force_attack" },
+  { name = "SellWallAtCell", status = "conditional", candidate = "sell_wall" },
+  { name = "Scatter", status = "conditional", request = "scatter" },
+  { name = "TogglePrimaryFactory", status = "conditional", request = "primary_factory" },
+  { name = "Enter", status = "conditional", candidate = "board", request = "enter" },
+  { name = "Harvest", status = "conditional", candidate = "harvest" },
 ]
 scopes = [
-  { name = "OBJECTS", status = "enabled", binding = "projected_objects_map_only" },
-  { name = "HOUSES", status = "enabled", binding = "own_house_only" },
+  { name = "OBJECTS", status = "enabled", binding = "projected_objects_map_or_rect" },
+  { name = "HOUSES", status = "enabled", binding = "public_roster_or_self" },
   { name = "CELLS", status = "enabled", binding = "explored_map_or_place_offers" },
+  { name = "SUPER_WEAPONS", status = "enabled", binding = "own_grants_only" },
+  { name = "TYPES", status = "enabled", binding = "public_techno_types" },
 ]
 name_kinds = [
   { name = "STRING", status = "seat_public" },
   { name = "TECHNO_TYPE", status = "seat_public" },
   { name = "PROPERTY", status = "abi" },
+  { name = "SUPER_WEAPON", status = "own_grants" },
+  { name = "COUNTRY", status = "public_roster" },
+  { name = "ACTION_KIND", status = "abi" },
+  { name = "NOTIFY", status = "module_section" },
+  { name = "MODULE_ACTION", status = "module_section" },
 ]

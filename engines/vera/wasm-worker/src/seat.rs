@@ -3,6 +3,13 @@ use crate::{
     model::{BotUnit, BotView},
 };
 use Status::*;
+
+const ORDER_QUERY_SLOT: i32 = 4997;
+const TYPE_NAME_BASE: i32 = 1_100_000_000;
+mod orders;
+mod queries;
+mod roster;
+mod supers;
 use std::collections::{BTreeMap, BTreeSet};
 use vera20k_wasm_ext::{
     ActionParams, Area, ClauseSubject, FindPage, Invalid, Order, Query, SimHost, Status,
@@ -10,6 +17,8 @@ use vera20k_wasm_ext::{
 
 #[derive(Default)]
 pub struct Seat {
+    roster: roster::Roster,
+    relations: BTreeMap<i64, i64>,
     snapshot: Option<BotView>,
     // Packed (row, column) keys in the same order as the C++ explored grid.
     explored: Vec<(i64, u8, bool)>,
@@ -20,8 +29,15 @@ pub struct Seat {
     public_strings: BTreeMap<String, i32>,
     metadata_strings: BTreeMap<i32, String>,
     rules: BTreeMap<i64, crate::model::PublicTypeRule>,
+    // Super type indices are stable seat-local IDs, never engine-global indices.
+    super_ids: BTreeMap<String, i32>,
+    grants: BTreeMap<i64, supers::Grant>,
+    super_serial: i32,
+    launched: bool,
     serial: i64,
     type_serial: i64,
+    type_names: BTreeMap<i64, String>,
+    logged: usize,
     rng: u64,
     // Same channels as BotProtocol.BatchKey for the admitted WASM orders.
     actors: BTreeSet<i64>,
@@ -38,7 +54,9 @@ impl Seat {
     pub fn observe(&mut self, mut view: BotView) -> anyhow::Result<()> {
         if let Some(info) = &view.match_info {
             check_match_update(info, view.frame, self.revision, self.rules.len(), |code| {
-                self.types.get(code).is_some_and(|id| self.rules.contains_key(id))
+                self.types
+                    .get(code)
+                    .is_some_and(|id| self.rules.contains_key(id))
             })?;
             if info.base_revision.is_none() {
                 // A full snapshot replaces all seat knowledge. Keep serials
@@ -46,6 +64,8 @@ impl Seat {
                 self.rules.clear();
                 self.public_strings.clear();
                 self.types.clear();
+                self.type_names.clear();
+                self.super_ids.clear();
                 self.objects.clear();
             }
             self.revision = info.revision;
@@ -112,13 +132,15 @@ impl Seat {
             .into_iter()
             .map(|(handle, (own, u))| ((own, u.id, u.owner), handle))
             .collect::<BTreeMap<_, _>>();
-        for (own, units) in [
-            (true, view.units.as_slice()),
-            (true, &view.buildings),
-            (false, &view.enemies),
-            (false, &view.neutral_buildings),
-            (false, view.allies.as_deref().unwrap_or_default()),
+        self.relations.clear();
+        for (relation, units) in [
+            (RELATION_SELF, view.units.as_slice()),
+            (RELATION_SELF, &view.buildings),
+            (RELATION_ENEMY, &view.enemies),
+            (RELATION_NEUTRAL, &view.neutral_buildings),
+            (RELATION_ALLY, view.allies.as_deref().unwrap_or_default()),
         ] {
+            let own = relation == RELATION_SELF;
             for unit in units {
                 let id = previous
                     .get(&(own, unit.id.clone(), unit.owner.clone()))
@@ -127,11 +149,14 @@ impl Seat {
                         self.serial += 1;
                         self.serial
                     });
+                self.relations.insert(id, relation);
                 self.objects.insert(id, (own, unit.clone()));
             }
         }
         // This is a decision-local action offer, independent of static rules.
         self.metadata_strings.retain(|id, _| *id < 5000);
+        self.metadata_strings
+            .insert(ORDER_QUERY_SLOT, "ra-arena/order-v1".into());
         self.metadata_strings
             .insert(4999, "ra-arena/offers-v1".into());
         let offered: std::collections::BTreeSet<_> = view
@@ -159,6 +184,8 @@ impl Seat {
         {
             self.types.entry(name.clone()).or_insert_with(|| {
                 self.type_serial += 1;
+                self.type_names
+                    .insert(REF_TYPE + self.type_serial, name.clone());
                 REF_TYPE + self.type_serial
             });
         }
@@ -198,11 +225,15 @@ impl Seat {
                 }
                 let id = *self.types.entry(rule.code.clone()).or_insert_with(|| {
                     self.type_serial += 1;
+                    self.type_names
+                        .insert(REF_TYPE + self.type_serial, rule.code.clone());
                     REF_TYPE + self.type_serial
                 });
                 self.rules.insert(id, rule.clone());
             }
         }
+        self.roster.project(&view);
+        self.project_supers(&view)?;
         self.snapshot = Some(view);
         Result::Ok(())
     }
@@ -297,6 +328,7 @@ impl Seat {
             let key = ((r & 65535) << 16) | ((r >> 16) & 65535);
             let sample = self.explored.binary_search_by_key(&key, |&(k, _, _)| k);
             return match p {
+                PROP_CELL => sample.map_or((0, NotFound), |_| (r, Ok)),
                 PROP_REVEALED => (i64::from(sample.is_ok()), Ok),
                 PROP_LAND_TYPE => sample.map_or((0, NotFound), |i| (self.explored[i].1 as i64, Ok)),
                 _ => unsupported,
@@ -306,19 +338,24 @@ impl Seat {
             return match p {
                 PROP_SEAT_HOUSE => (REF_HOUSE, Ok),
                 PROP_GAME_MODE if self.mode.is_some() => (1, Ok),
+                PROP_PLAYER_COUNT => v.players.as_ref().map_or(unsupported, |players| {
+                    (players.iter().filter(|p| p.human).count() as i64, Ok)
+                }),
                 PROP_FRAME => (v.frame as i64, Ok),
                 _ => unsupported,
             };
         }
+        if r & REF_HOUSE != 0
+            && r >> 48 == 0
+            && (r != REF_HOUSE
+                || matches!(
+                    p,
+                    PROP_COUNTRY | PROP_INDEX | PROP_IS_DEFEATED | PROP_IS_HUMAN
+                ))
+        {
+            return self.roster.read(r, p);
+        }
         if r == REF_HOUSE {
-            if p == PROP_IS_DEFEATED {
-                return v
-                    .players
-                    .iter()
-                    .flatten()
-                    .find(|h| h.own)
-                    .map_or(unsupported, |h| (h.defeated as i64, Ok));
-            }
             if let Some((category, field)) = factory_field(p) {
                 let mut rows = v.production.iter().filter(|q| q.category == category);
                 if matches!(field, FactoryField::Queued) {
@@ -352,24 +389,52 @@ impl Seat {
             };
         }
         if r >> 32 == REF_TYPE >> 32 {
+            if p == PROP_NAME && self.type_names.contains_key(&r) {
+                return (i64::from(TYPE_NAME_BASE) + (r & 0xffff_ffff), Ok);
+            }
             let Some(rule) = self.rules.get(&r) else {
                 return unsupported;
             };
             return match p {
+                PROP_TECH_LEVEL => rule.tech_level,
                 PROP_COST => rule.price,
                 PROP_POWER => rule.power,
                 _ => None,
             }
             .map_or(unsupported, |value| (i64::from(value), Ok));
         }
+        if let Some(grant) = self.grants.get(&r) {
+            return grant.read(r, p);
+        }
         let Some((own, obj)) = self.objects.get(&r) else {
             return (0, Gone);
         };
         let value = match p {
             PROP_OWNER if *own => REF_HOUSE,
+            PROP_OWNER => {
+                return self
+                    .roster
+                    .owner(obj)
+                    .map_or(unsupported, |owner| (owner, Ok));
+            }
             // Use the public bar as delivered. Never infer HP from a type or a missing bar.
             PROP_HEALTH_PERCENT => match obj.health {
                 Some(h @ 0..=100) if h % 5 == 0 => i64::from(h),
+                _ => return unsupported,
+            },
+            PROP_RANK => match obj.veterancy {
+                Some(0) => 0,
+                Some(1) => 1,
+                Some(3) => 2,
+                _ => return unsupported,
+            },
+            PROP_STORAGE => return obj.cargo.map_or(unsupported, |n| (i64::from(n), Ok)),
+            PROP_PASSENGER_COUNT => match obj.occupants {
+                Some(count) => i64::from(count),
+                None => return unsupported,
+            },
+            PROP_TRANSPORT_SPACE_LEFT => match obj.capacity.zip(obj.occupants) {
+                Some((max, n)) if max >= n => i64::from(max - n),
                 _ => return unsupported,
             },
             PROP_ON_MAP => 1,
@@ -406,20 +471,9 @@ impl Seat {
         {
             return Result::Ok((page, Unsupported));
         }
-        let bounds = match q.area {
-            Area::Map => (0, 0, 512, 512),
-            Area::Rect {
-                cell: c,
-                width,
-                height,
-            } if c >> 32 == REF_CELL >> 32 => (
-                ((c >> 16) & 65535) as i32,
-                (c & 65535) as i32,
-                width,
-                height,
-            ),
-            _ => return Result::Ok((page, Unsupported)),
-        };
+        if !queries::valid_area(q.area, true) {
+            return Result::Ok((page, Unsupported));
+        }
         let mut candidates = BTreeMap::new();
         for a in &self.snapshot.as_ref().unwrap().actions {
             if a.kind != "place"
@@ -429,10 +483,7 @@ impl Seat {
             }
             if let (Some(x), Some(y)) = (a.x, a.y) {
                 let key = ((y as i64) << 16) | x as i64;
-                if key >= q.after
-                    && (0..bounds.2).contains(&(x - bounds.0))
-                    && (0..bounds.3).contains(&(y - bounds.1))
-                {
+                if key >= q.after && queries::contains(q.area, x, y) {
                     candidates.insert(key, cell(x, y));
                 }
             }
@@ -450,105 +501,7 @@ impl Seat {
         self.pending.clear();
         self.actors.clear();
         self.products.clear();
-    }
-
-    // The caller discards the entire batch, including reservations, on failure.
-    fn translate(&mut self, house: i64, order: &Order) -> Option<Vec<String>> {
-        let view = self.snapshot.as_ref()?;
-        if house != REF_HOUSE || self.refused {
-            return None;
-        }
-        let n = order.units.len().max(1);
-        if self.pending.len() + n > view.max_orders_per_step.clamp(0, MAX_DECISION_ORDERS) as usize {
-            return None;
-        }
-        let target = order.target;
-        let is_cell =
-            |x: Option<i32>, y: Option<i32>| x.zip(y).is_some_and(|(x, y)| cell(x, y) == target);
-        let mut ids = Vec::new();
-        if matches!(order.kind, CMD_QUEUE_PRODUCTION | CMD_PLACE_READY_BUILDING) {
-            if !order.units.is_empty() {
-                return None;
-            }
-            let expected = candidate_kind(order.kind)?;
-            let a = view.actions.iter().find(|a| {
-                a.kind == expected
-                    && a.type_.as_ref().and_then(|s| self.types.get(s)) == Some(&order.value)
-                    && if order.kind == CMD_QUEUE_PRODUCTION {
-                        target == 0
-                    } else {
-                        is_cell(a.x, a.y)
-                    }
-            })?;
-            if !self.products.insert(a.category.clone()?) || self.pending.contains(&a.id) {
-                return None;
-            }
-            return Some(vec![a.id.clone()]);
-        }
-        if order.units.is_empty() || order.value != 0 {
-            return None;
-        }
-        for unit in &order.units {
-            if !self.actors.insert(*unit) {
-                return None;
-            }
-            let (true, obj) = self.objects.get(unit)? else {
-                return None;
-            };
-            if matches!(order.kind, CMD_DEPLOY_MCV | CMD_STOP) && target != 0 {
-                return None;
-            }
-            let expected = candidate_kind(order.kind);
-            let candidate = view.actions.iter().find(|a| {
-                a.unit.as_ref() == Some(&obj.id)
-                    && Some(a.kind.as_str()) == expected
-                    && match order.kind {
-                        CMD_ATTACK => self
-                            .objects
-                            .get(&target)
-                            .is_some_and(|(own, o)| !*own && a.target.as_ref() == Some(&o.id)),
-                        CMD_MOVE | CMD_ATTACK_MOVE => is_cell(a.x, a.y),
-                        _ => true,
-                    }
-            });
-            let id = if let Some(a) = candidate {
-                a.id.clone()
-            } else {
-                let capabilities = obj.capabilities.as_ref()?;
-                let supports = |name: &str| capabilities.iter().any(|s| s == name);
-                let kind = request_kind(order.kind)?;
-                if !supports(kind) {
-                    return None;
-                }
-                // Prefer exact candidates. For other cells request strategic
-                // movement only when the seat has that capability.
-                let kind = strategic_kind(order.kind)
-                    .filter(|k| supports(k))
-                    .filter(|_| {
-                        view.explored_terrain.is_some()
-                            || view.terrain.iter().any(|tile| cell(tile.x, tile.y) == target)
-                    })
-                    .unwrap_or(kind);
-                let prefix = format!("r:{}:{kind}:{}", view.tick, obj.id);
-                match order.kind {
-                    CMD_STOP => prefix,
-                    CMD_MOVE | CMD_ATTACK_MOVE if target >> 32 == REF_CELL >> 32 => {
-                        let x = (target >> 16) & 65535;
-                        let y = target & 65535;
-                        if x > 511 || y > 511 {
-                            return None;
-                        }
-                        format!("{prefix}:{x}:{y}")
-                    }
-                    _ => return None,
-                }
-            };
-            if self.pending.contains(&id) || ids.contains(&id) {
-                return None;
-            }
-            ids.push(id)
-        }
-        Some(ids)
+        self.launched = false;
     }
 }
 
@@ -564,13 +517,32 @@ impl SimHost for Seat {
             .wrapping_add(1442695040888963407);
         (lo as i64 + (self.rng % (hi as i64 - lo as i64 + 1) as u64) as i64) as i32
     }
-    fn log(&mut self, _: &str) {}
-    fn has_kind(&mut self, _: i32, _: i32) -> bool {
-        false
+    fn log(&mut self, line: &str) {
+        // Keep guest text off the control stream. Bound escaped output per process.
+        if self.logged < 4096 && line.len() <= 512 {
+            use std::io::Write;
+            let message = format!("wasm: {line:?}\n");
+            if self.logged + message.len() <= 4096 {
+                self.logged += message.len();
+                let _ = std::io::stderr().write_all(message.as_bytes());
+            }
+        }
+    }
+    fn has_kind(&mut self, table: i32, id: i32) -> bool {
+        supports_kind(table, id)
     }
     fn lookup(&mut self, kind: i32, name: &str) -> HostResult<(i32, Status)> {
         let id = match kind {
+            NAME_COUNTRY => self.roster.countries.get(name).copied(),
+            NAME_SUPER_WEAPON => self
+                .super_ids
+                .get(name)
+                .copied()
+                .filter(|&id| self.grants.contains_key(&(REF_SUPER | i64::from(id)))),
             NAME_TECHNO_TYPE => self.types.get(name).map(|r| *r as i32),
+            NAME_STRING if name.starts_with("ra-arena/order-v1/") => {
+                self.order_offer(&name["ra-arena/order-v1/".len()..])
+            }
             NAME_STRING => self
                 .public_strings
                 .get(name)
@@ -580,6 +552,7 @@ impl SimHost for Seat {
                         .iter()
                         .find_map(|(&id, value)| (value == name).then_some(id))
                 })
+                .or_else(|| self.types.get(name).map(|id| TYPE_NAME_BASE + *id as i32))
                 .or_else(|| (1..=2).find(|&id| self.mode_string(id).as_deref() == Some(name))),
             _ => return Result::Ok((-1, Unsupported)),
         };
@@ -587,10 +560,27 @@ impl SimHost for Seat {
     }
     fn name_of(&mut self, kind: i32, id: i32) -> HostResult<(String, Status)> {
         let name = match kind {
+            NAME_COUNTRY => self
+                .roster
+                .countries
+                .iter()
+                .find_map(|(name, &key)| (key == id).then(|| name.clone())),
+            NAME_SUPER_WEAPON if (1..=65535).contains(&id) => self
+                .grants
+                .get(&(REF_SUPER | i64::from(id)))
+                .map(|g| g.code.clone()),
+            NAME_SUPER_WEAPON => None,
             NAME_TECHNO_TYPE => self
                 .types
                 .iter()
                 .find_map(|(k, r)| (*r as i32 == id).then(|| k.clone())),
+            NAME_STRING if id >= TYPE_NAME_BASE => self
+                .type_names
+                .get(&(REF_TYPE | i64::from(id - TYPE_NAME_BASE)))
+                .cloned(),
+            NAME_STRING if (SUPER_BASE..SUPER_BASE + 65536 * SUPER_STRIDE).contains(&id) => {
+                self.super_string(id)
+            }
             NAME_STRING
                 if (GRID_BASE..GRID_BASE + GRID_SIDE * GRID_SIDE * GRID_STRIDE).contains(&id) =>
             {
@@ -626,8 +616,20 @@ impl SimHost for Seat {
     }
     fn find(&mut self, q: &Query, cap: usize) -> HostResult<(FindPage, Status)> {
         let mut page = FindPage::default();
-        if !matches!(q.viewpoint, 0 | REF_HOUSE) || !matches!(q.owner, 0 | REF_HOUSE) {
+        if !matches!(q.viewpoint, 0 | REF_HOUSE)
+            || (!matches!(q.owner, 0 | REF_HOUSE)
+                && !(q.scope == SCOPE_OBJECTS && self.roster.players.contains_key(&q.owner)))
+        {
             return Result::Ok((page, Refused));
+        }
+        if q.scope == SCOPE_HOUSES {
+            return self.roster.find(q, cap);
+        }
+        if q.scope == SCOPE_TYPES {
+            return self.find_types(q, cap);
+        }
+        if q.scope == SCOPE_SUPER_WEAPONS {
+            return self.find_supers(q, cap);
         }
         if q.scope == SCOPE_CELLS {
             if q.type_ref != 0 {
@@ -635,7 +637,7 @@ impl SimHost for Seat {
             }
             if q.viewpoint != REF_HOUSE
                 || q.owner != 0
-                || !matches!(q.area, Area::Map)
+                || !queries::valid_area(q.area, true)
                 || self.snapshot.as_ref().unwrap().explored_terrain.is_none()
                 || q.clauses.iter().any(|c| {
                     !matches!(
@@ -648,6 +650,12 @@ impl SimHost for Seat {
             }
             let start = self.explored.partition_point(|&(key, _, _)| key < q.after);
             for &(key, kind, _) in &self.explored[start..] {
+                if !queries::contains(q.area, (key & 65535) as i32, (key >> 16) as i32) {
+                    if !page.skip(key) {
+                        break;
+                    }
+                    continue;
+                }
                 if page.found.len() == cap || !page.examine(key, q) {
                     break;
                 }
@@ -665,23 +673,25 @@ impl SimHost for Seat {
             }
             return Result::Ok((page, Ok));
         }
-        if !matches!(q.area, Area::Map)
+        if !queries::valid_area(q.area, false)
             || q.clauses
                 .iter()
-                .any(|c| !matches!(c.subject, ClauseSubject::Property(p) if object_filter(p)))
+                .any(|c| !matches!(c.subject, ClauseSubject::Property(p) if object_filter(p) && (q.viewpoint==REF_HOUSE || !matches!(p,PROP_VISIBLE|PROP_RELATION))))
         {
             return Result::Ok((page, Unsupported));
         }
-        if q.scope == SCOPE_HOUSES && q.type_ref == 0 && q.owner == 0 && q.clauses.is_empty() {
-            if q.after <= REF_HOUSE && page.examine(REF_HOUSE, q) {
-                page.found.push((REF_HOUSE, REF_HOUSE))
-            }
-        } else if q.scope == SCOPE_OBJECTS {
-            for (&r, (own, _)) in self.objects.range(q.after..) {
+        if q.scope == SCOPE_OBJECTS {
+            for (&r, (_, obj)) in self.objects.range(q.after..) {
+                if !queries::contains(q.area, obj.x, obj.y) {
+                    if !page.skip(r) {
+                        break;
+                    }
+                    continue;
+                }
                 if !page.examine(r, q) {
                     break;
                 }
-                if q.owner != 0 && !own
+                if q.owner != 0 && self.read(r, PROP_OWNER) != (q.owner, Ok)
                     || q.type_ref != 0 && self.read(r, PROP_TYPE) != (q.type_ref, Ok)
                 {
                     continue;
@@ -690,7 +700,11 @@ impl SimHost for Seat {
                     let ClauseSubject::Property(id) = c.subject else {
                         return false;
                     };
-                    let (val, status) = self.read(r, id);
+                    let (val, status) = match id {
+                        PROP_VISIBLE => (1, Ok),
+                        PROP_RELATION => (self.relations[&r], Ok),
+                        _ => self.read(r, id),
+                    };
                     status == Ok && c.op.holds(val, c.value)
                 }) {
                     continue;

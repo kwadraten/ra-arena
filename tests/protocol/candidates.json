@@ -16,6 +16,7 @@
   ["deploy", "1 0 0", "5 0 0"],
   ["unload", "4 0 0", "2 0 0"],
   ["repair", "5 0 0", "6 0 0"],
+  ["undeploy", "5 0 0", "6 0 0"],
   ["sell", "5 0 0", "6 0 0"],
   ["produce", "0 0 0 E1 infantry", "0 0 0 E1 invalid"],
   ["hold", "0 0 0 FV vehicle", "0 0 0 GAPOWR building"],

@@ -17,9 +17,17 @@ pub const FRAME_OPS: u64 = 500000;
 pub const MAX_UNITS: u64 = 1024;
 pub const MAX_CLAUSES: u64 = 16;
 pub const MAX_SCAN: u64 = 16384;
-pub const IMPORTS: &[&str] = &["frame", "get", "get_many", "find", "order", "random", "lookup", "name_of"];
+pub const IMPORTS: &[&str] = &["frame", "get", "get_many", "find", "order", "random", "lookup", "name_of", "has_kind", "log"];
 pub const CALLBACKS: &[&str] = &["vera_init", "on_scenario_start", "on_frame"];
-pub const PROPERTIES: &[&str] = &["SeatHouse", "Frame", "Owner", "Category", "HealthPercent", "OnMap", "Cell", "LandType", "Revealed", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Factory.Building.Type", "Factory.Building.Progress", "Factory.Building.Ready", "Factory.Building.Queued", "Factory.Defense.Type", "Factory.Defense.Progress", "Factory.Defense.Ready", "Factory.Defense.Queued", "Factory.Infantry.Type", "Factory.Infantry.Progress", "Factory.Infantry.Ready", "Factory.Infantry.Queued", "Factory.Vehicle.Type", "Factory.Vehicle.Progress", "Factory.Vehicle.Ready", "Factory.Vehicle.Queued", "Factory.Naval.Type", "Factory.Naval.Progress", "Factory.Naval.Ready", "Factory.Naval.Queued", "Factory.Aircraft.Type", "Factory.Aircraft.Progress", "Factory.Aircraft.Ready", "Factory.Aircraft.Queued"];
+pub const PROPERTIES: &[&str] = &["SeatHouse", "Frame", "IsHuman", "PlayerCount", "Name", "Country", "Index", "Relation", "Visible", "ProductionQueued", "Owner", "Category", "HealthPercent", "OnMap", "Cell", "LandType", "Revealed", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Ready", "ChargePercent", "Rank", "Storage", "PassengerCount", "TransportSpaceLeft", "TechLevel", "Factory.Building.Type", "Factory.Building.Progress", "Factory.Building.Ready", "Factory.Building.Queued", "Factory.Defense.Type", "Factory.Defense.Progress", "Factory.Defense.Ready", "Factory.Defense.Queued", "Factory.Infantry.Type", "Factory.Infantry.Progress", "Factory.Infantry.Ready", "Factory.Infantry.Queued", "Factory.Vehicle.Type", "Factory.Vehicle.Progress", "Factory.Vehicle.Ready", "Factory.Vehicle.Queued", "Factory.Naval.Type", "Factory.Naval.Progress", "Factory.Naval.Ready", "Factory.Naval.Queued", "Factory.Aircraft.Type", "Factory.Aircraft.Progress", "Factory.Aircraft.Ready", "Factory.Aircraft.Queued"];
+pub const RELATION_SELF: i64 = 0;
+pub const RELATION_ALLY: i64 = 1;
+pub const RELATION_ENEMY: i64 = 2;
+pub const RELATION_NEUTRAL: i64 = 3;
+pub const TABLE_ACTION: i32 = 1;
+pub const TABLE_PROPERTY: i32 = 2;
+pub const TABLE_NAME_KIND: i32 = 3;
+pub const TABLE_SCOPE: i32 = 4;
 pub const FACTORY_BUILDING: i32 = 0;
 pub const FACTORY_DEFENSE: i32 = 1;
 pub const FACTORY_INFANTRY: i32 = 2;
@@ -29,17 +37,44 @@ pub const FACTORY_AIRCRAFT: i32 = 5;
 pub const NAME_STRING: i32 = 18;
 pub const NAME_TECHNO_TYPE: i32 = 0;
 pub const NAME_PROPERTY: i32 = 19;
+pub const NAME_SUPER_WEAPON: i32 = 7;
+pub const NAME_COUNTRY: i32 = 11;
+pub const NAME_ACTION_KIND: i32 = 21;
+pub const NAME_NOTIFY: i32 = 16;
+pub const NAME_MODULE_ACTION: i32 = 17;
 pub const REF_GLOBAL: i64 = 1125899906842624;
 pub const REF_CELL: i64 = 562949953421312;
 pub const REF_TYPE: i64 = 281474976710656;
+pub const REF_SUPER: i64 = 70368744177664;
+pub const REF_COUNTRY_TYPE: i64 = 281522221350912;
+pub const REF_SUPER_TYPE: i64 = 281505041481728;
 pub const REF_HOUSE: i64 = 140737488355328;
 pub const CMD_MOVE: i32 = 0;
+pub const CMD_MOVE_TO_OBJECT: i32 = 1;
 pub const CMD_STOP: i32 = 2;
 pub const CMD_ATTACK: i32 = 3;
 pub const CMD_ATTACK_MOVE: i32 = 4;
+pub const CMD_GUARD: i32 = 5;
 pub const CMD_DEPLOY_MCV: i32 = 6;
+pub const CMD_UNDEPLOY_BUILDING: i32 = 7;
+pub const CMD_SET_RALLY: i32 = 8;
 pub const CMD_QUEUE_PRODUCTION: i32 = 9;
+pub const CMD_SUSPEND_PRODUCTION: i32 = 10;
+pub const CMD_CANCEL_PRODUCTION_BY_TYPE: i32 = 11;
 pub const CMD_PLACE_READY_BUILDING: i32 = 12;
+pub const CMD_SELL_BUILDING: i32 = 13;
+pub const CMD_TOGGLE_REPAIR: i32 = 14;
+pub const CMD_UNLOAD_PASSENGERS: i32 = 16;
+pub const CMD_CAPTURE_BUILDING: i32 = 17;
+pub const CMD_PLANT_C4: i32 = 18;
+pub const CMD_LAUNCH_SUPER_WEAPON: i32 = 19;
+pub const CMD_TOGGLE_INFANTRY_DEPLOY: i32 = 20;
+pub const CMD_FORCE_ATTACK_CELL: i32 = 21;
+pub const CMD_SELL_WALL_AT_CELL: i32 = 22;
+pub const CMD_SCATTER: i32 = 23;
+pub const CMD_TOGGLE_PRIMARY_FACTORY: i32 = 24;
+pub const CMD_ENTER: i32 = 25;
+pub const CMD_HARVEST: i32 = 26;
 pub const CMD_TAKE_PRODUCT: i32 = 27;
 pub const PROP_TYPE: i32 = 0;
 pub const PROP_OWNER: i32 = 1;
@@ -47,16 +82,30 @@ pub const PROP_CATEGORY: i32 = 2;
 pub const PROP_HEALTH_PERCENT: i32 = 5;
 pub const PROP_CELL: i32 = 9;
 pub const PROP_LAND_TYPE: i32 = 11;
+pub const PROP_RANK: i32 = 14;
+pub const PROP_STORAGE: i32 = 17;
+pub const PROP_PASSENGER_COUNT: i32 = 19;
+pub const PROP_TRANSPORT_SPACE_LEFT: i32 = 20;
+pub const PROP_RELATION: i32 = 32;
+pub const PROP_NAME: i32 = 78;
+pub const PROP_COUNTRY: i32 = 79;
+pub const PROP_INDEX: i32 = 81;
 pub const PROP_MONEY: i32 = 82;
 pub const PROP_POWER_OUTPUT: i32 = 83;
 pub const PROP_POWER_DRAIN: i32 = 84;
+pub const PROP_TECH_LEVEL: i32 = 86;
 pub const PROP_IS_DEFEATED: i32 = 87;
+pub const PROP_IS_HUMAN: i32 = 88;
 pub const PROP_REVEALED: i32 = 96;
 pub const PROP_PLACEABLE: i32 = 97;
 pub const PROP_COST: i32 = 116;
 pub const PROP_POWER: i32 = 124;
 pub const PROP_FRAME: i32 = 132;
 pub const PROP_GAME_MODE: i32 = 134;
+pub const PROP_PLAYER_COUNT: i32 = 135;
+pub const PROP_READY: i32 = 148;
+pub const PROP_CHARGE_PERCENT: i32 = 149;
+pub const PROP_VISIBLE: i32 = 156;
 pub const PROP_FACTORY_BUILDING_TYPE: i32 = 189;
 pub const PROP_FACTORY_BUILDING_PROGRESS: i32 = 190;
 pub const PROP_FACTORY_BUILDING_READY: i32 = 191;
@@ -81,6 +130,7 @@ pub const PROP_FACTORY_AIRCRAFT_TYPE: i32 = 209;
 pub const PROP_FACTORY_AIRCRAFT_PROGRESS: i32 = 210;
 pub const PROP_FACTORY_AIRCRAFT_READY: i32 = 211;
 pub const PROP_FACTORY_AIRCRAFT_QUEUED: i32 = 212;
+pub const PROP_PRODUCTION_QUEUED: i32 = 234;
 pub const PROP_ON_MAP: i32 = 239;
 pub const PROP_SEAT_HOUSE: i32 = 240;
 pub const CATEGORY_INFANTRY: i64 = 0;
@@ -95,6 +145,8 @@ pub const STATUS_UNSUPPORTED: i32 = 4;
 pub const SCOPE_OBJECTS: i32 = 0;
 pub const SCOPE_HOUSES: i32 = 1;
 pub const SCOPE_CELLS: i32 = 2;
+pub const SCOPE_TYPES: i32 = 3;
+pub const SCOPE_SUPER_WEAPONS: i32 = 8;
 pub enum FactoryField { Type, Progress, Ready, Queued }
 pub fn factory_field(id: i32) -> Option<(&'static str, FactoryField)> {
     match id {
@@ -141,6 +193,8 @@ pub const RULE_TECH_LEVEL: i32 = 2;
 pub const RULE_PREREQUISITES: i32 = 3;
 pub const RULE_FACTORIES: i32 = 68;
 pub const RULE_CAPABILITIES: i32 = 77;
+pub const SUPER_BASE: i32 = 1000000000;
+pub const SUPER_STRIDE: i32 = 2;
 pub fn room_strings(info: &crate::model::MatchInfo, out: &mut std::collections::BTreeMap<i32, String>) {
     out.insert(4200, format!("ra-arena/match-info-v1/competitorSeats/{}", info.competitor_seats));
     out.insert(4201, format!("ra-arena/match-info-v1/revision/{}", info.revision));
@@ -223,8 +277,23 @@ pub fn check_match_update(
     Ok(())
 }
 // Generated from protocol/wasm/arena.toml. Do not edit.
+pub fn supports_kind(table: i32, id: i32) -> bool {
+    match table {
+        TABLE_PROPERTY => matches!(id, PROP_SEAT_HOUSE | PROP_FRAME | PROP_IS_HUMAN | PROP_PLAYER_COUNT | PROP_NAME | PROP_COUNTRY | PROP_INDEX | PROP_RELATION | PROP_VISIBLE | PROP_PRODUCTION_QUEUED | PROP_OWNER | PROP_CATEGORY | PROP_HEALTH_PERCENT | PROP_ON_MAP | PROP_CELL | PROP_LAND_TYPE | PROP_REVEALED | PROP_COST | PROP_POWER | PROP_MONEY | PROP_POWER_OUTPUT | PROP_POWER_DRAIN | PROP_IS_DEFEATED | PROP_TYPE | PROP_GAME_MODE | PROP_PLACEABLE | PROP_READY | PROP_CHARGE_PERCENT | PROP_RANK | PROP_STORAGE | PROP_PASSENGER_COUNT | PROP_TRANSPORT_SPACE_LEFT | PROP_TECH_LEVEL | PROP_FACTORY_BUILDING_TYPE | PROP_FACTORY_BUILDING_PROGRESS | PROP_FACTORY_BUILDING_READY | PROP_FACTORY_BUILDING_QUEUED | PROP_FACTORY_DEFENSE_TYPE | PROP_FACTORY_DEFENSE_PROGRESS | PROP_FACTORY_DEFENSE_READY | PROP_FACTORY_DEFENSE_QUEUED | PROP_FACTORY_INFANTRY_TYPE | PROP_FACTORY_INFANTRY_PROGRESS | PROP_FACTORY_INFANTRY_READY | PROP_FACTORY_INFANTRY_QUEUED | PROP_FACTORY_VEHICLE_TYPE | PROP_FACTORY_VEHICLE_PROGRESS | PROP_FACTORY_VEHICLE_READY | PROP_FACTORY_VEHICLE_QUEUED | PROP_FACTORY_NAVAL_TYPE | PROP_FACTORY_NAVAL_PROGRESS | PROP_FACTORY_NAVAL_READY | PROP_FACTORY_NAVAL_QUEUED | PROP_FACTORY_AIRCRAFT_TYPE | PROP_FACTORY_AIRCRAFT_PROGRESS | PROP_FACTORY_AIRCRAFT_READY | PROP_FACTORY_AIRCRAFT_QUEUED),
+        TABLE_SCOPE => matches!(id, SCOPE_OBJECTS | SCOPE_HOUSES | SCOPE_CELLS | SCOPE_SUPER_WEAPONS | SCOPE_TYPES),
+        TABLE_NAME_KIND => matches!(id, NAME_STRING | NAME_TECHNO_TYPE | NAME_PROPERTY | NAME_SUPER_WEAPON | NAME_COUNTRY | NAME_ACTION_KIND | NAME_NOTIFY | NAME_MODULE_ACTION),
+        _ => false,
+    }
+}
 pub fn object_filter(id: i32) -> bool {
-    matches!(id, PROP_OWNER | PROP_HEALTH_PERCENT | PROP_ON_MAP | PROP_CELL | PROP_CATEGORY | PROP_TYPE)
+    matches!(id, PROP_RANK | PROP_STORAGE | PROP_PASSENGER_COUNT | PROP_TRANSPORT_SPACE_LEFT | PROP_OWNER | PROP_RELATION | PROP_VISIBLE | PROP_HEALTH_PERCENT | PROP_ON_MAP | PROP_CELL | PROP_CATEGORY | PROP_TYPE)
+}
+pub fn alternate_candidate(id: i32, kind: &str) -> bool {
+    match id {
+        CMD_ATTACK => matches!(kind, "disguise" | "repair_vehicle" | "force_attack"),
+        CMD_CAPTURE_BUILDING => matches!(kind, "infiltrate" | "engineer_repair"),
+        _ => false,
+    }
 }
 pub fn candidate_kind(id: i32) -> Option<&'static str> {
     match id {
@@ -234,6 +303,18 @@ pub fn candidate_kind(id: i32) -> Option<&'static str> {
         CMD_DEPLOY_MCV => Some("deploy"),
         CMD_QUEUE_PRODUCTION => Some("produce"),
         CMD_PLACE_READY_BUILDING => Some("place"),
+        CMD_UNDEPLOY_BUILDING => Some("undeploy"),
+        CMD_SUSPEND_PRODUCTION => Some("hold"),
+        CMD_CANCEL_PRODUCTION_BY_TYPE => Some("cancel"),
+        CMD_SELL_BUILDING => Some("sell"),
+        CMD_TOGGLE_REPAIR => Some("repair"),
+        CMD_UNLOAD_PASSENGERS => Some("unload"),
+        CMD_CAPTURE_BUILDING => Some("capture"),
+        CMD_TOGGLE_INFANTRY_DEPLOY => Some("deploy"),
+        CMD_FORCE_ATTACK_CELL => Some("force_attack"),
+        CMD_SELL_WALL_AT_CELL => Some("sell_wall"),
+        CMD_ENTER => Some("board"),
+        CMD_HARVEST => Some("harvest"),
         _ => None,
     }
 }
@@ -242,6 +323,15 @@ pub fn request_kind(id: i32) -> Option<&'static str> {
         CMD_MOVE => Some("move"),
         CMD_ATTACK_MOVE => Some("attack_move"),
         CMD_STOP => Some("stop"),
+        CMD_MOVE_TO_OBJECT => Some("move_target"),
+        CMD_GUARD => Some("guard"),
+        CMD_SET_RALLY => Some("set_rally"),
+        CMD_CAPTURE_BUILDING => Some("garrison"),
+        CMD_PLANT_C4 => Some("plant_c4"),
+        CMD_LAUNCH_SUPER_WEAPON => Some("superweapon"),
+        CMD_SCATTER => Some("scatter"),
+        CMD_TOGGLE_PRIMARY_FACTORY => Some("primary_factory"),
+        CMD_ENTER => Some("enter"),
         _ => None,
     }
 }
@@ -249,6 +339,24 @@ pub fn strategic_kind(id: i32) -> Option<&'static str> {
     match id {
         CMD_MOVE => Some("march"),
         CMD_ATTACK_MOVE => Some("attack_march"),
+        _ => None,
+    }
+}
+pub fn cell_kind(id: i32) -> Option<&'static str> {
+    match id {
+        CMD_GUARD => Some("guard_cell"),
+        _ => None,
+    }
+}
+pub fn object_kind(id: i32) -> Option<&'static str> {
+    match id {
+        CMD_GUARD => Some("guard_target"),
+        _ => None,
+    }
+}
+pub fn resume_kind(id: i32) -> Option<&'static str> {
+    match id {
+        CMD_QUEUE_PRODUCTION => Some("resume"),
         _ => None,
     }
 }

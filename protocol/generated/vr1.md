@@ -82,6 +82,7 @@
 | `deploy` | `a` | `self` | — |
 | `unload` | `a` | `self` | — |
 | `repair` | `a` | `self` | — |
+| `undeploy` | `a` | `self` | — |
 | `sell` | `a` | `self` | — |
 | `produce` | `a` | `product` | type category |
 | `hold` | `a` | `product` | type category |

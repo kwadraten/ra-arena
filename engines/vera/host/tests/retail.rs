@@ -616,17 +616,11 @@ mod extended {
         for _ in 0..90 {
             advance(rt, &cfg, &[]);
         }
-        // Use the same engine undeploy receiver as a human with MCVRedeploy;
-        // the public Arena `sell` order deliberately doesn't mean repack.
-        let tick = rt.simulation.session().tick() + 1;
-        let envelope = CommandEnvelope::new(
-            left,
-            tick,
-            Command::UndeployBuilding {
-                entity_id: yards[0],
-            },
-        );
-        assert!(advance(rt, &cfg, &[envelope]).tick.executed_commands > 0);
+        // Repack through the same own-building candidate used by both SDKs.
+        let repack = Order::actor(Kind::Undeploy, yards[0], 0, 0);
+        let checks = Checks { sim: &rt.simulation, rules: &rt.resources.rules, owner: left };
+        assert!(!observe(&checks, 0).offers(&repack));
+        issue(rt, &cfg, left, repack, Extensions { undeploy: true, ..Extensions::default() });
         wait(
             rt,
             &cfg,

@@ -739,6 +739,7 @@ pub fn view_extensions(cfg: &MatchConfig) -> Extensions {
         own_veterancy: cfg.own_veterancy,
         map_knowledge: cfg.map_knowledge,
         strategic_movement: cfg.strategic_movement,
+        undeploy: cfg.undeploy,
         ..Extensions::default()
     }
 }

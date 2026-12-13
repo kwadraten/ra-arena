@@ -588,7 +588,7 @@ impl<'a> Projection<'a> {
         }
     }
 
-    fn unit_actions(&mut self) {
+    fn unit_actions(&mut self, undeploy: bool) {
         let actors: Vec<_> = self
             .view
             .own
@@ -616,6 +616,9 @@ impl<'a> Projection<'a> {
                 .take(actors.len())
         };
         for &id in &buildings {
+            if undeploy {
+                self.offer_checked(Order::actor(Kind::Undeploy, id, 0, 0));
+            }
             for kind in [Kind::Repair, Kind::Sell, Kind::Unload] {
                 self.offer_checked(Order::actor(kind, id, 0, 0));
             }
@@ -920,7 +923,7 @@ fn project<'a>(
         }
     }
     p.production();
-    p.unit_actions();
+    p.unit_actions(ext.undeploy);
     if let Some(grid) = sim.resolved_terrain() {
         for c in grid.iter() {
             if p.terrain_full() {
@@ -1042,6 +1045,7 @@ mod tests {
             own_veterancy: false,
             map_knowledge: false,
             strategic_movement: false,
+            undeploy: false,
         };
         let view = observe_with(&checks, 0, ext);
         let mut orders: Vec<_> = Kind::PARAMETERIZED

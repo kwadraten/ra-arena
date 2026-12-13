@@ -2,6 +2,8 @@
 schema = 1
 
 [imports]
+has_kind = "reviewed_abi_tables"
+log = "bounded_stderr"
 frame = "decision_logic_frame"
 random = "seat_stream"
 get = "seat_property"
@@ -17,22 +19,39 @@ on_scenario_start = "optional_first_snapshot"
 on_frame = "required_each_decision"
 
 [scopes]
-OBJECTS = "projected_objects_map_only"
-HOUSES = "own_house_only"
+TYPES = "public_techno_types"
+OBJECTS = "projected_objects_map_or_rect"
+HOUSES = "public_roster_or_self"
+SUPER_WEAPONS = "own_grants_only"
 CELLS = "explored_map_or_place_offers"
 
 # Source paths are checked against protocol/types.toml.
 [properties]
+Name = { reference = "type", source = ["PublicTypeRule.code", "BotUnit.type", "BotAction.type", "Production.type"] }
+IsHuman = { reference = "house", source = ["BotPlayer.own", "BotPlayer.human"], access = "public_roster" }
+PlayerCount = { reference = "global", source = ["BotView.players", "BotPlayer.human"] }
+ChargePercent = { reference = "super", source = ["BotSuperWeaponTimer.state"], access = "fully_charged_only" }
+Ready = { reference = "super", source = ["BotSuperWeaponTimer.state", "BotView.superweapons"] }
+Rank = { reference = "object", source = ["BotUnit.veterancy"] }
+Storage = { reference = "object", source = ["BotUnit.cargo"] }
+PassengerCount = { reference = "object", source = ["BotUnit.occupants"] }
+TransportSpaceLeft = { reference = "object", source = ["BotUnit.occupants", "BotUnit.capacity"] }
+TechLevel = { reference = "type", source = ["PublicTypeRule.techLevel"] }
 SeatHouse = { reference = "global", source = ["BotView"], access = "seat_reference" }
 Frame = { reference = "global", source = ["BotView.frame"] }
 GameMode = { reference = "global", source = ["GameModeInfo.modeClass"], access = "class_string_id" }
-Owner = { reference = "object", source = ["BotView.units", "BotView.buildings"], access = "own_only" }
+Owner = { reference = "object", source = ["BotView.units", "BotView.buildings", "BotUnit.owner", "BotPlayer.name"], access = "public_roster" }
+Country = { reference = "house", source = ["BotPlayer.country"], access = "public_roster" }
+Index = { reference = "house", source = ["BotPlayer.name"], access = "seat_reference" }
+Relation = { reference = "object", source = ["BotView.units", "BotView.buildings", "BotView.enemies", "BotView.allies", "BotView.neutralBuildings"], access = "seat_filter" }
+Visible = { reference = "object", source = ["BotUnit.id"], access = "seat_filter" }
+ProductionQueued = { reference = "type", source = ["Production.type", "Production.state", "Production.queued"], access = "seat_filter" }
 HealthPercent = { reference = "object", source = ["BotUnit.health"], access = "quantized_percent" }
 OnMap = { reference = "object", source = ["BotUnit.id"], access = "current_handle" }
 Cell = { reference = "object", source = ["BotUnit.x", "BotUnit.y"] }
 Category = { reference = "object", source = ["BotUnit.category"] }
 Type = { reference = "object", source = ["BotUnit.type"] }
-IsDefeated = { reference = "house", source = ["BotPlayer.own", "BotPlayer.defeated"], access = "own_only" }
+IsDefeated = { reference = "house", source = ["BotPlayer.own", "BotPlayer.defeated"], access = "public_roster" }
 Money = { reference = "house", source = ["Economy.credits"] }
 PowerOutput = { reference = "house", source = ["Economy.powerOutput"] }
 PowerDrain = { reference = "house", source = ["Economy.powerDrain"] }
@@ -51,9 +70,29 @@ Queued = ["Production.queued", "Production.state"]
 [orders]
 Move = { candidate = "move", request = "move", strategic = "march" }
 AttackMove = { candidate = "attack_move", request = "attack_move", strategic = "attack_march" }
-Attack = { candidate = "attack" }
+Attack = { candidate = "attack", alternatives = ["disguise", "repair_vehicle", "force_attack_target"] }
 Stop = { request = "stop" }
 DeployMcv = { candidate = "deploy" }
-QueueProduction = { candidate = "produce" }
+QueueProduction = { candidate = "produce", resume = "resume" }
 PlaceReadyBuilding = { candidate = "place" }
 TakeProduct = { automatic = true }
+
+MoveToObject = { request = "move_target" }
+Guard = { request = "guard", cell = "guard_cell", object = "guard_target" }
+UndeployBuilding = { candidate = "undeploy" }
+SetRally = { request = "set_rally" }
+SuspendProduction = { candidate = "hold" }
+CancelProductionByType = { candidate = "cancel" }
+SellBuilding = { candidate = "sell" }
+ToggleRepair = { candidate = "repair" }
+UnloadPassengers = { candidate = "unload" }
+CaptureBuilding = { candidate = "capture", alternatives = ["infiltrate", "engineer_repair"], request = "garrison" }
+PlantC4 = { request = "plant_c4" }
+LaunchSuperWeapon = { request = "superweapon" }
+ToggleInfantryDeploy = { candidate = "deploy" }
+ForceAttackCell = { candidate = "force_attack" }
+SellWallAtCell = { candidate = "sell_wall" }
+Scatter = { request = "scatter" }
+TogglePrimaryFactory = { request = "primary_factory" }
+Enter = { candidate = "board", request = "enter" }
+Harvest = { candidate = "harvest" }

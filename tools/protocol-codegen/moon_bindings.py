@@ -3,6 +3,8 @@ import re
 
 # A change to the order or width of any argument requires a new buffer binding.
 SIGNATURES = {
+    "log": "(ptr, len)",
+    "has_kind": "(table: i32, id: i32) -> i32",
     "frame": "() -> i32",
     "get": "(ref: i64, prop: i32, out: ptr) -> status",
     "get_many": "(refs: ptr, n: i32, props: ptr, m: i32, out: ptr, count_out: ptr) -> status",
@@ -44,6 +46,7 @@ def render(base, table, grid):
     count = words["clause_count"]
     values = dict(words, RESULT_ZERO=buffer(sizes["find_result"]), QUERY=query, FILTERED=filtered, ORDER=order, PAGE=page,
                   MAX_KIND=grid["max_kind"], PAGE_ZERO=buffer(page * 8), QUERY_ZERO=buffer(query),
+                  LAST_SCOPE=max(table["scopes"].values()), LAST_PROPERTY=max(table["properties"].values()),
                   ORDER_ZERO=buffer(order + 8), FILTERED_ZERO=buffer(filtered, (count,)),
                   PLACE_ZERO=buffer(filtered, (count, words["clause_value"])))
     template = (base / "tools/protocol-codegen/sdk.mbt.in").read_text(encoding="utf-8")

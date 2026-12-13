@@ -8,6 +8,38 @@ pub fn start_match() -> Unit { () }
 pub fn play() -> Unit {
   guard @sdk.seat_house() is Some(house) else { return }
   guard @sdk.find(house, 0L) is Some(own) && own.count >= 1 else { return }
+  if @sdk.frame() == 808 {
+    guard @sdk.has_kind(@sdk.TABLE_PROPERTY, @sdk.PROP_READY) &&
+      @sdk.has_kind(@sdk.TABLE_SCOPE, @sdk.SCOPE_TYPES) else { return }
+    guard @sdk.find_types(house, 0L) is Some(types) && types.count >= 1 else { return }
+    guard @sdk.find_visible(house, 0L) is Some(objects) && objects.count == 2 else { return }
+    guard @sdk.find_players(house, 0L) is Some(players) && players.count == 2 else { return }
+    let rival = players.objects[1]
+    guard @sdk.find_equal(house, @sdk.SCOPE_OBJECTS, @sdk.PROP_RELATION,
+      @sdk.RELATION_ENEMY, 0L) is Some(enemies) && enemies.count == 1 else { return }
+    guard @sdk.cell(1, 1) is Some(origin) else { return }
+    guard @sdk.find_rect(house, @sdk.SCOPE_OBJECTS, origin, 1, 1, 0L) is Some(area) &&
+      area.count == 1 && area.objects[0] == enemies.objects[0] else { return }
+    guard @sdk.country(b"British") is Some(country) &&
+      @sdk.get(rival, @sdk.PROP_COUNTRY) == Some(country) &&
+      @sdk.get(objects.objects[1], @sdk.PROP_OWNER) == Some(rival) &&
+      @sdk.get(rival, @sdk.PROP_MONEY) == None else { return }
+    guard @sdk.find_supers(house, 0L) is Some(grants) && grants.count == 1 else { return }
+    let grant = grants.objects[0]
+    guard @sdk.super_weapon(b"AmericanParaDropSpecial") is Some(sw) &&
+      @sdk.get(grant, @sdk.PROP_TYPE) == Some(sw) &&
+      @sdk.get(grant, @sdk.PROP_OWNER) == Some(house) &&
+      @sdk.get(grant, @sdk.PROP_READY) == Some(1L) &&
+      @sdk.super_remaining(grant) == Some(0) && @sdk.super_target(grant) == Some(1) else { return }
+    guard @sdk.cell(110, 73) is Some(target) else { return }
+    for _ in 0..<2 {
+      guard @sdk.order_offered(@sdk.CMD_LAUNCH_SUPER_WEAPON, 0L, target, sw) == Some(true) else { return }
+    }
+    guard @sdk.launch_super_weapon(house, target, sw) else { return }
+    guard @sdk.order_offered(@sdk.CMD_LAUNCH_SUPER_WEAPON, 0L, target, sw) == Some(false) else { return }
+    ignore(@sdk.scatter(house, own.objects[0]))
+    return
+  }
   if @sdk.frame() == 806 || @sdk.frame() == 807 {
     if @sdk.frame() == 806 {
       guard @sdk.deploy_mcv(house, own.objects[0]) else { return }
@@ -128,6 +160,8 @@ pub fn play() -> Unit {
   for i in 0..<water.count {
     if kinds[i] != 2L || @sdk.get(water.objects[i], @sdk.PROP_LAND_TYPE) != Some(kinds[i]) { return }
   }
+  guard @sdk.known_circle(house, water.objects[0], 0, 0L) is Some(center) &&
+    center.count == 1 && center.objects[0] == water.objects[0] else { return }
   guard @sdk.known_land(house, 2, water.next) is Some(tail) else { return }
   guard tail.count == 1 && tail.next == 0L && Some(tail.objects[0]) == @sdk.cell(36, 5) else { return }
   guard @sdk.cell(35, 5) is Some(unknown) else { return }

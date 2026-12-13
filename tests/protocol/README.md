@@ -115,6 +115,16 @@ python tests/wasm/check_catalog.py --arena RaArena.exe --host ra-arena-vera.exe 
 
 运行上面的 `check_chunks.py` 时增加 `--cpp STAGED_SELL_CPP`，使用本次 SDK 重新构建的 `tests/wasm/sell-cpp`。测试核对 Windows 隔离进程收到的首步 JSON 和块数，验证 Wasm 的下一次无更新决策不分块。
 
+### WASM 本席授权与重新部署
+
+使用本机游戏资源、当前 Release 裁判和 worker 运行。测试从本机提取地图，在临时副本给基地添加快速充能的伞兵能力。两局均关闭房间超武并开启迷雾，分别关闭和开启重新部署。模块只在目标尚未探索时发令。测试检查回执、收起建筑的条件和回放复算。
+
+```powershell
+python tests/wasm/check_grants.py --arena ARENA_EXE --host HOST_EXE --game GAME_DIR --toolchain MOONBIT_HOME
+```
+
+`protocol/generated/wasm-abi.json` 的 `support` 逐项记录上游编号的支持状态和未启用原因。修改映射后运行 `python tools/protocol-codegen/generate.py --check`、`python tests/protocol/test_codegen.py` 和 `cargo test --release --locked -p ra-arena-wasm-worker`。
+
 ### 双席迷雾差分
 
 在 Windows 上用当前 C++ SDK 构建 `tests/wasm/fog-cpp`，用 MoonBit SDK 构建 `minimal.wasm`，再运行以下命令。

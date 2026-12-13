@@ -371,6 +371,7 @@ candidates = [
   { name = "deploy", shape = "self", guard = "mobile", channel = "object" },
   { name = "unload", shape = "self", guard = "transport", channel = "object" },
   { name = "repair", shape = "self", guard = "damaged_building", channel = "object" },
+  { name = "undeploy", shape = "self", guard = "own_building", channel = "object" },
   { name = "sell", shape = "self", guard = "own_building", channel = "object" },
   { name = "produce", shape = "product", guard = "offer", channel = "category" },
   { name = "hold", shape = "product", guard = "queue_active", channel = "category" },

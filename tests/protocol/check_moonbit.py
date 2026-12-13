@@ -146,6 +146,18 @@ with tempfile.TemporaryDirectory() as tmp:
         assert conflict == dict(type="error", category="invalid_action", message="order_batch"), conflict
         assert recovered == dict(type="act", tick=1, actionIds=["r:1:stop:u1"]), recovered
         print("Conflicting actor batch rejected and next decision reset passed")
+        sw = dict(sample, frame=808, tick=9, terrain=[], enemies=[dict(id="e1", x=1, y=1, owner="B")],
+                  players=[dict(name="A", own=True, defeated=False, human=False, country="Americans"),
+                           dict(name="B", own=False, defeated=False, human=True, country="British")],
+                  superweapons=[dict(type="AmericanParaDropSpecial", target="cell")],
+                  superweaponTimers=[dict(type="AmericanParaDropSpecial", state="ready", framesRemaining=0)])
+        sw["units"][0]["capabilities"] = ["scatter"]
+        data = b"BOOT\n" + json.dumps(sw).encode() + b"\n"
+        run = subprocess.run([args.worker.resolve(), explorer], input=data, stdout=subprocess.PIPE,
+                             check=True, timeout=15, cwd=kit)
+        assert json.loads(run.stdout.splitlines()[1])["actionIds"] == [
+            "r:9:superweapon:AmericanParaDropSpecial:110:73", "r:9:scatter:u1"], run.stdout
+        print("Own grant lookup, timer, unseen destination and scatter passed")
         for cells, expected in [("i"*32 + "0fi", ["a0_0"]), ("2"*32 + "0f2", ["a0_0"]), ("f"*35, [])]:
             sample = json.loads((kit / "observation.json").read_bytes())
             sample["exploredTerrain"] = [dict(x=2, y=5, cells=cells)]

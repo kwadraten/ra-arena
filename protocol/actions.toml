@@ -20,6 +20,7 @@ candidates = [
   { name = "deploy", guard = "mobile" },
   { name = "unload", guard = "transport" },
   { name = "repair", guard = "damaged_building" },
+  { name = "undeploy", guard = "own_building" },
   { name = "sell", guard = "own_building" },
   { name = "produce", guard = "offer" },
   { name = "hold", guard = "queue_active" },

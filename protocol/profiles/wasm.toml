@@ -1,15 +1,15 @@
 # The upstream tables own IDs. Names here are the experimental Arena allowlist.
 page_capacity = 32
-imports = ["frame", "get", "get_many", "find", "order", "random", "lookup", "name_of"]
-properties = ["SeatHouse", "Frame", "Owner", "Category", "HealthPercent", "OnMap", "Cell", "LandType", "Revealed", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable",
+imports = ["frame", "get", "get_many", "find", "order", "random", "lookup", "name_of", "has_kind", "log"]
+properties = ["SeatHouse", "Frame", "IsHuman", "PlayerCount", "Name", "Country", "Index", "Relation", "Visible", "ProductionQueued", "Owner", "Category", "HealthPercent", "OnMap", "Cell", "LandType", "Revealed", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Ready", "ChargePercent", "Rank", "Storage", "PassengerCount", "TransportSpaceLeft", "TechLevel",
     "Factory.Building.Type", "Factory.Building.Progress", "Factory.Building.Ready", "Factory.Building.Queued",
     "Factory.Defense.Type", "Factory.Defense.Progress", "Factory.Defense.Ready", "Factory.Defense.Queued",
     "Factory.Infantry.Type", "Factory.Infantry.Progress", "Factory.Infantry.Ready", "Factory.Infantry.Queued",
     "Factory.Vehicle.Type", "Factory.Vehicle.Progress", "Factory.Vehicle.Ready", "Factory.Vehicle.Queued",
     "Factory.Naval.Type", "Factory.Naval.Progress", "Factory.Naval.Ready", "Factory.Naval.Queued",
     "Factory.Aircraft.Type", "Factory.Aircraft.Progress", "Factory.Aircraft.Ready", "Factory.Aircraft.Queued"]
-orders = ["Move", "Stop", "Attack", "AttackMove", "DeployMcv", "QueueProduction", "PlaceReadyBuilding", "TakeProduct"]
-scopes = ["OBJECTS", "HOUSES", "CELLS"]
+orders = ["Move", "AttackMove", "Attack", "Stop", "DeployMcv", "QueueProduction", "PlaceReadyBuilding", "TakeProduct", "MoveToObject", "Guard", "UndeployBuilding", "SetRally", "SuspendProduction", "CancelProductionByType", "SellBuilding", "ToggleRepair", "UnloadPassengers", "CaptureBuilding", "PlantC4", "LaunchSuperWeapon", "ToggleInfantryDeploy", "ForceAttackCell", "SellWallAtCell", "Scatter", "TogglePrimaryFactory", "Enter", "Harvest"]
+scopes = ["OBJECTS", "HOUSES", "CELLS", "SUPER_WEAPONS", "TYPES"]
 callbacks = ["vera_init", "on_scenario_start", "on_frame"]
 
 # Independent per-decision backstops. Only Arena also enforces process CPU and wall time.
@@ -88,3 +88,8 @@ status = 3
 source = 4
 publicTarget = 5
 deadlineFrame = 6
+
+# NAME_STRING entries indexed by the low 16 bits of an own Super handle.
+[super_strings]
+base = 1000000000
+stride = 2
