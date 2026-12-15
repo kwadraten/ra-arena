@@ -16,7 +16,7 @@ use vera20k_core::sim::{
 
 use crate::{
     actions::{Checks, Extensions, Kind, LANES, Order, Scope, factory, is_building, lane_name},
-    contacts::{category, health5, in_world, relation, visible_contact},
+    contacts::{category, health5, in_world, relation, visible_contact, visible_ground},
     launch::Cell,
     policy::{Relation, Role, in_wire_bounds},
 };
@@ -904,7 +904,7 @@ fn project<'a>(
         gem_terrain: ext.terrain_gems,
         harvest_cargo: ext.harvest_cargo,
         map_objects: ext.map_objects,
-        player_roster: ext.player_roster || map.is_some(),
+        player_roster: ext.player_roster || ext.public_visuals || map.is_some(),
         own_veterancy: ext.own_veterancy,
         map_knowledge: map.is_some() && live_seat,
     };
@@ -945,8 +945,77 @@ fn project<'a>(
     if ext.superweapons {
         write_superweapon_timers(&mut p.writer, checks);
     }
+    if ext.public_visuals && live_seat {
+        p.view.overflow |= !write_visuals(&mut p.writer, checks);
+    }
     p.view.tsv = p.writer.bytes;
     p.view
+}
+
+// Coordinates are 1/256 cell, rounded down to 1/16 cell. Never expose
+// object handles, target data, velocity, or the engine iteration order.
+pub(crate) fn projectile_points(
+    sim: &vera20k_core::sim::world::Simulation,
+    rules: &vera20k_core::rules::ruleset::RuleSet,
+    viewer: Option<vera20k_core::sim::intern::InternedId>,
+) -> Vec<(i32,i32,i32)> {
+    let mut points = Vec::new();
+    visit_projectiles(sim, rules, viewer, |_, point| points.push(point));
+    points.sort_unstable();
+    points
+}
+
+fn visit_projectiles(
+    sim: &vera20k_core::sim::world::Simulation,
+    rules: &vera20k_core::rules::ruleset::RuleSet,
+    viewer: Option<vera20k_core::sim::intern::InternedId>,
+    mut visit: impl FnMut(u64, (i32, i32, i32)),
+) {
+    for (&id, bullet) in sim.projectiles().iter() {
+        let Some(kind) = bullet.payload().projectile_type()
+            .and_then(|id| sim.interner().projectile_type(id, rules)) else { continue };
+        if kind.inviso || bullet.awaiting_anim()
+            || (if kind.voxel { kind.voxel_image_load().is_none() } else { kind.image_loads.is_empty() }) {
+            continue;
+        }
+        let pos = bullet.position();
+        if !(0..512*256).contains(&pos.x) || !(0..512*256).contains(&pos.y) { continue; }
+        let (x,y) = ((pos.x / 256) as u16, (pos.y / 256) as u16);
+        if let Some(owner) = viewer {
+            if !visible_ground(sim, owner, x, y) { continue; }
+            let source = bullet.payload().source_house().or(bullet.phobos_firer_house())
+                .or_else(|| sim.entities().get(bullet.source_id()).map(|e| e.owner()));
+            // Unknown launches are retained as anonymous hazards.
+            if source.is_some_and(|h| matches!(relation(sim, owner, h), Relation::Own | Relation::Ally)) { continue; }
+        }
+        visit(id, (pos.x & !15, pos.y & !15, pos.z & !15));
+    }
+}
+
+fn write_visuals(writer: &mut Writer, checks: &Checks<'_>) -> bool {
+    use vera20k_core::rules::superweapon_targeting::HouseMask;
+    let (sim, rules) = (checks.sim, checks.rules);
+    let mut timers = Vec::new();
+    for line in vera20k_core::sim::superweapon::super_timer_views(sim, rules) {
+        if relation(sim, checks.owner, line.owner()) != Relation::Enemy { continue; }
+        let sw = sim.resolve(line.sw_type());
+        if !type_token(sw) || (rules.ares_form() && rules.super_weapon(sw)
+            .is_some_and(|rule| !rule.presentation.timer_visibility.intersects(HouseMask::ENEMIES))) {
+            continue;
+        }
+        timers.push((house_token(sim.resolve(line.owner())), sw, line.frames_left().max(0)/15));
+    }
+    timers.sort_unstable();
+    if timers.len() > 1024 { return false; }
+    for (house, sw, seconds) in timers {
+        if !writer.append(&[], format_args!(/* VR1:publicTimer */ "S\t{house}\t{sw}\t{seconds}\n")) { return false; }
+    }
+    let points = projectile_points(sim, rules, Some(checks.owner));
+    if points.len() > 8192 { return false; }
+    for (px,py,pz) in points {
+        if !writer.append(&[], format_args!(/* VR1:projectile */ "J\t{px}\t{py}\t{pz}\n")) { return false; }
+    }
+    true
 }
 
 fn write_superweapon_timers(writer: &mut Writer, checks: &Checks<'_>) {
@@ -1048,6 +1117,7 @@ mod tests {
             player_roster: false,
             own_veterancy: false,
             map_knowledge: false,
+            public_visuals: false,
             strategic_movement: false,
             undeploy: false,
         };
@@ -1153,6 +1223,65 @@ mod tests {
         );
         assert_eq!(rows(&mut memory, &[]), "r\t1\t1\nr\t3\t3\n");
         assert!(memory.is_empty());
+    }
+
+    // Run with RA_ARENA_SAMPLE_RUN set to a --battle output from
+    // tests/check-observations.py. Only aggregate counts leave this test.
+    #[test]
+    #[ignore = "requires retail assets and an uncompressed combat replay"]
+    fn visible_projectile_sampling_by_phase() -> anyhow::Result<()> {
+        use crate::config::{MatchConfig, game_dir};
+        use vera20k_core::sim::{
+            replay::{ReplayLog, ReplayPlayback, prepare_authored_replay_world},
+            world::FrameEffects,
+        };
+        let root = std::path::PathBuf::from(std::env::var("RA_ARENA_SAMPLE_RUN")?);
+        let cfg = MatchConfig::load(&root.join("engine/round-1.json"))?;
+        let log = ReplayLog::decode_json(&std::fs::read(root.join("replays/round-1.json"))?)?;
+        let start = log.standalone_startup()?;
+        let map = &log.header.map_name;
+        let mut game = vera20k_core::headless_scenario::load_with_launch_and_ini(
+            &game_dir(None)?, map, start.seed(), start.launch_descriptor(map)?, &Default::default(),
+            start.recorded_game_mode(), Some(start.native_id_prefix()?), None,
+        ).map_err(|e| anyhow::anyhow!("{e}"))?;
+        prepare_authored_replay_world(&mut game.runtime.simulation);
+        let mut cursor = ReplayPlayback::prepare(&mut game.runtime, std::sync::Arc::new(log),
+            &game.source, game.map.ini.content_hash())?;
+        let owners = crate::launch::resolve_owners(game.sim(), &cfg)?;
+        let mut exposures = BTreeMap::new();
+        while cursor.can_advance() {
+            let sim = game.sim();
+            let frame = sim.session().tick();
+            for (seat, &owner) in owners.iter().enumerate() {
+                visit_projectiles(sim, &game.runtime.resources.rules, Some(owner), |id, _| {
+                    exposures.entry((seat,id)).or_insert_with(Vec::new).push(frame);
+                });
+            }
+            cursor.advance(&mut game.runtime, &mut FrameEffects::empty())?;
+        }
+        cursor.verification(&game.runtime)?;
+        assert!(!exposures.is_empty(), "fixture did not exercise projectile visibility");
+        for interval in [16, 8, 6, 4] {
+            let (mut seen, mut consecutive, mut lead) = (0, 0, 0);
+            for frames in exposures.values() {
+                for phase in 0..interval {
+                    let mut samples = frames.iter().copied().filter(|f| f % interval == phase);
+                    if let Some(first) = samples.next() {
+                        seen += 1;
+                        lead += frames.last().unwrap() - first;
+                        let mut previous = first;
+                        consecutive += usize::from(samples.any(|f| {
+                            let pair = f == previous + interval;
+                            previous = f;
+                            pair
+                        }));
+                    }
+                }
+            }
+            println!("interval {interval} total {} seen {seen} consecutive {consecutive} lead {lead}",
+                exposures.len() as u64 * interval);
+        }
+        Ok(())
     }
 
     #[test]

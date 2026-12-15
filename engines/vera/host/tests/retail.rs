@@ -36,6 +36,31 @@ fn skirmish() -> MatchConfig {
 
 #[test]
 #[ignore = "requires retail YR assets (RA2_DIR)"]
+fn launch_shroud_is_symmetric_and_independent_of_current_sight() {
+    let dir = game_dir(None).unwrap();
+    for shroud in [false, true] {
+        for fog in [false, true] {
+            let mut cfg = fixture();
+            cfg.shroud = Some(shroud);
+            cfg.fog_of_war = Some(fog);
+            let game = launch(&dir, &cfg).unwrap();
+            let sim = game.scene.sim();
+            assert_eq!(sim.session().game_options().shroud, shroud);
+            assert_eq!(sim.session().game_options().fog_of_war, fog);
+            for seat in 0..2 {
+                let viewer = game.owners[seat];
+                let (x,y) = game.starts[1-seat];
+                assert_eq!(sim.fog().is_cell_revealed(viewer,x,y), !shroud);
+                if fog {
+                    assert!(!sim.fog().is_cell_visible(viewer,x,y));
+                }
+            }
+        }
+    }
+}
+
+#[test]
+#[ignore = "requires retail YR assets (RA2_DIR)"]
 fn catalog_retail_maps_load_from_multimd_with_default_starts() {
     use vera20k_core::map::source::LoadedMapSource;
     let dir = game_dir(None).unwrap();
@@ -1165,6 +1190,12 @@ mod extended {
                     .ok()
             }).filter(|&frames| frames > 0) {
                 assert!(!view.tsv.contains(OFFER));
+                let opponent = Checks { owner: foe, ..checks };
+                let hud = ra_arena_vera::view::observe_with(&opponent, 0,
+                    Extensions { public_visuals: true, ..ext });
+                assert!(hud.tsv.lines().any(|l| l.starts_with("S\t") &&
+                    l.ends_with(&format!("\tIronCurtainSpecial\t{}", frames / 15))));
+                assert!(!hud.tsv.contains(TIMER) && !hud.tsv.contains(OFFER));
                 saw_countdown |= previous.is_some_and(|last| frames < last);
                 previous = Some(frames);
             }

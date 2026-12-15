@@ -21,7 +21,7 @@ map_rule = "sample_or_map"
 map_presence = "exploredTerrain"
 map_absent = "require_terrain_sample"
 map_present = "defer_to_engine"
-binary_options = ["binary_grid", "binary_view", "binary_veterancy", "binary_map_knowledge", "binary_superweapon_timers"]
+binary_options = ["binary_grid", "binary_view", "binary_veterancy", "binary_map_knowledge", "binary_superweapon_timers", "binary_visuals"]
 
 [messages]
 schema = 1
@@ -36,7 +36,7 @@ unterminated = "protocol_error"
 boot = "BOOT"
 observation = "BotView"
 categories = ["runtime_error", "timeout", "cpu_limit", "invalid_action", "protocol_error", "crashed"]
-formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4"]
+formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5"]
 
 [messages.limits]
 observation_bytes = 1048576
@@ -259,6 +259,22 @@ fields = [
   { name = "exploredTerrain", type = "ExploredRow[]", optional = true, default = "null" },
   { name = "superweaponTimers", type = "BotSuperWeaponTimer[]", optional = true, default = "null" },
   { name = "matchInfo", type = "MatchInfo", optional = true, default = "null" },
+  { name = "enemySuperweaponTimers", type = "PublicTimer[]", optional = true, default = "null" },
+  { name = "enemyProjectiles", type = "VisibleProjectile[]", optional = true, default = "null" },
+]
+
+[observation.types.PublicTimer]
+fields = [
+  { name = "player", type = "string" },
+  { name = "type", type = "string" },
+  { name = "displaySecondsRemaining", type = "i32" },
+]
+
+[observation.types.VisibleProjectile]
+fields = [
+  { name = "x", type = "i32" },
+  { name = "y", type = "i32" },
+  { name = "z", type = "i32" },
 ]
 
 [observation.types.BotSuperWeapon]
@@ -422,7 +438,7 @@ product = "category"
 
 [view]
 schema = 1
-versions = [1, 2, 3, 4]
+versions = [1, 2, 3, 4, 5]
 header = "VIEW{version} {payload_bytes}\n"
 endian = "little"
 integer = "i32"
@@ -438,7 +454,9 @@ economy_presence = "u8"
 terrain = "i32_bytes_grid1"
 
 [view.layout]
-BotView = ["tick", "frame", "maxOrdersPerStep", "rally", "economy", "units", "buildings", "enemies", "neutralBuildings", "actions", "production", "superweapons", "players", "allies", "exploredTerrain", "superweaponTimers", "terrain"]
+BotView = ["tick", "frame", "maxOrdersPerStep", "rally", "economy", "units", "buildings", "enemies", "neutralBuildings", "actions", "production", "superweapons", "players", "allies", "exploredTerrain", "superweaponTimers", "enemySuperweaponTimers", "enemyProjectiles", "terrain"]
+PublicTimer = ["player", "type", "displaySecondsRemaining"]
+VisibleProjectile = ["x", "y", "z"]
 Economy = ["credits", "powerOutput", "powerDrain"]
 BotUnit = ["id", "category", "type", "mode", "owner", "x", "y", "health", "cargo", "occupants", "capacity", "capabilities", "veterancy"]
 BotAction = ["id", "kind", "unit", "type", "category", "target", "x", "y"]
@@ -457,6 +475,8 @@ own = 4
 allies = 3
 exploredTerrain = 3
 superweaponTimers = 4
+enemySuperweaponTimers = 5
+enemyProjectiles = 5
 
 [view.veterancy_since]
 units = 2
@@ -467,6 +487,8 @@ matchInfo = "present"
 always = ["trace", "disabled", "unencodable_grid", "wire_too_large"]
 exploredTerrain = "present"
 superweaponTimers = "nonempty"
+enemySuperweaponTimers = "nonempty"
+enemyProjectiles = "nonempty"
 
 [grid]
 schema = 1

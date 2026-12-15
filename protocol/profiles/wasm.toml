@@ -90,6 +90,10 @@ publicTarget = 5
 deadlineFrame = 6
 
 # NAME_STRING entries indexed by the low 16 bits of an own Super handle.
+[visual_strings]
+projectile = 1000200000
+timer = 1000210000
+
 [super_strings]
 base = 1000000000
 stride = 2

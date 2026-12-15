@@ -5,7 +5,7 @@ import re
 from action_model import SHAPES, require
 
 BUDGETS = "own terrain contact production order target transport place force_cell ally".split()
-NAMES = set("unit own economy terrain remove production ally explored span enemy neutral player action capabilities request timer".split())
+NAMES = set("unit own economy terrain remove production ally explored span enemy neutral player action capabilities request timer projectile publicTimer".split())
 NOTICE = "// VR1 fields generated from protocol/transport/vr1.toml. Do not edit marked fields."
 RS = {"production": {"category": "name", "queued": "count"}, "span": {"x": "start"},
       "terrain": {"kind": "row"}, "capabilities": {"id": ""}}

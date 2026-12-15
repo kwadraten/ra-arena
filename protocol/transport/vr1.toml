@@ -77,6 +77,8 @@ player = ["P", "name", "country", "kind", "state", "own"]
 action = ["a", "kind", "id", "a", "b"]
 capabilities = ["c", "id", "names"]
 request = ["w", "code", "shape"]
+projectile = ["J", "px", "py", "pz"]
+publicTimer = ["S", "house", "sw", "seconds"]
 timer = ["W", "code", "state", "frames"]
 
 [tails]

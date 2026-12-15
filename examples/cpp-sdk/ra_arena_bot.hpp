@@ -63,9 +63,10 @@ inline constexpr std::string_view kChunkCapability = "match-info-chunks-v1";
 inline constexpr std::size_t kObservationPartBytes = 2048;
 inline constexpr std::string_view kObservationPrefix = "OBS1 ";
 inline constexpr std::string_view kPartPrefix = "PART1 ";
-inline constexpr std::string_view kBinaryNames[] = {"grid-v1", "view-v1", "view-v2", "view-v3", "view-v4"};
-inline constexpr std::string_view kBinaryPrefixes[] = {"GRID1 ", "VIEW1 ", "VIEW2 ", "VIEW3 ", "VIEW4 "};
+inline constexpr std::string_view kBinaryNames[] = {"grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5"};
+inline constexpr std::string_view kBinaryPrefixes[] = {"GRID1 ", "VIEW1 ", "VIEW2 ", "VIEW3 ", "VIEW4 ", "VIEW5 "};
 inline constexpr int binary_format(const auto& options) {
+    if (options.binary_visuals) return 5;
     if (options.binary_superweapon_timers) return 4;
     if (options.binary_map_knowledge) return 3;
     if (options.binary_veterancy) return 2;
@@ -220,6 +221,18 @@ struct MatchInfo {
     std::optional<std::int32_t> base_revision{};
 };
 
+struct PublicTimer {
+    std::string player{};
+    std::string type_{};
+    std::int32_t display_seconds_remaining{};
+};
+
+struct VisibleProjectile {
+    std::int32_t x{};
+    std::int32_t y{};
+    std::int32_t z{};
+};
+
 struct BotView {
     std::int32_t tick{};
     std::int32_t frame{};
@@ -239,6 +252,8 @@ struct BotView {
     std::optional<std::vector<ExploredRow>> explored_terrain{};
     std::optional<std::vector<BotSuperWeaponTimer>> superweapon_timers{};
     std::optional<MatchInfo> match_info{};
+    std::optional<std::vector<PublicTimer>> enemy_superweapon_timers{};
+    std::optional<std::vector<VisibleProjectile>> enemy_projectiles{};
 };
 
 }  // namespace model
@@ -1056,6 +1071,20 @@ private:
     }
     // BEGIN generated VIEW layout
     // Generated from protocol/transport/{view,grid}.toml and protocol/types.toml. Do not edit.
+    Value read_public_timer() {
+        auto row = value(Value::Kind::Object);
+        set(row, "player", symbol());
+        set(row, "type", symbol());
+        set(row, "displaySecondsRemaining", integer());
+        return row;
+    }
+    Value read_visible_projectile() {
+        auto row = value(Value::Kind::Object);
+        set(row, "x", integer());
+        set(row, "y", integer());
+        set(row, "z", integer());
+        return row;
+    }
     Value read_economy() {
         auto row = value(Value::Kind::Object);
         set(row, "credits", integer());
@@ -1165,6 +1194,8 @@ private:
         if (version >= 3) set(view, "allies", rows([&] { return read_bot_unit(version >= 3); }));
         if (version >= 3) set(view, "exploredTerrain", rows([&] { return read_explored_row(); }));
         if (version >= 4) set(view, "superweaponTimers", rows([&] { return read_bot_super_weapon_timer(); }));
+        if (version >= 5) set(view, "enemySuperweaponTimers", rows([&] { return read_public_timer(); }));
+        if (version >= 5) set(view, "enemyProjectiles", rows([&] { return read_visible_projectile(); }));
         const auto bytes = little(4);
         if (bytes < 8 || remaining_.size() != bytes) throw parse_error{};
         grid_decoder::unpack(view, remaining_, grid);
@@ -1378,6 +1409,7 @@ struct Options {
     MatchCache* cache = nullptr;  // Optional, maintained before each callback.
     bool match_info = false;  // Request the optional matchInfo snapshot on the first decision.
     bool match_chunks = false;  // Opt in to bounded JSON parts for match metadata.
+    bool binary_visuals = false;  // VIEW5: public HUD and visible projectile samples
 };
 
 template <typename F>

@@ -74,6 +74,8 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
             try
             {
                 _sessions[seat] = await BotSession.StartAsync(scripts[round.Bots[seat]], cfg.WorkerMemoryMb, ct, timing);
+                _sessions[seat]!.Profile = profile;
+                _sessions[seat]!.Seat = seat;
                 return null;
             }
             catch (BotFault fault) { WorkerReasons[seat] = fault.WorkerReason; return fault.Message; }
@@ -225,7 +227,7 @@ internal static class Tournament
             ["botProtocolVersion"] = BotProtocol.Version,
             ["mode"] = options.Mode, ["settings"] = plan.Settings with
             {
-                FogOfWar = plan.Settings.FogOfWar == true,
+                Shroud = plan.Settings.Shroud, FogOfWar = plan.Settings.FogOfWar == true,
                 MaxFrames = limits.MaxFrames, MatchSeconds = limits.MatchSeconds, MaxGameMinutes = limits.MaxGameMinutes,
             },
             ["matchLimits"] = limits, ["rounds"] = plan.Rounds,
@@ -468,7 +470,7 @@ internal static class Tournament
         BotTrace? OpenTrace()
         {
             if (BotTrace.OwnSeat(traceMode ?? cfg.Trace, traceBot ?? cfg.TraceBot, round, seats, scripts) is not { } seat) return null;
-            try { return new(output, seat, round, profile); }
+            try { return new(output, seat, round, profile, (traceMode ?? cfg.Trace) == "compact"); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
                 Console.Error.WriteLine($"Could not open round-{round.Id} bot trace; scoring continues.");

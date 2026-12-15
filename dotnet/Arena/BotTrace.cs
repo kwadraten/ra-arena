@@ -9,6 +9,8 @@ internal sealed class TraceStep(int step, int frame)
     internal int Step { get; } = step;
     internal int Frame { get; } = frame;
     internal ReadOnlyMemory<byte>? Observation;
+    internal bool Compact;
+    internal string? Format;
     internal int ObservationParts;
     internal JsonElement? Reply;
     internal string[] Chosen = [];
@@ -53,9 +55,17 @@ internal sealed class BotTrace : IDisposable
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
     };
     private readonly FileStream file;
+    private readonly bool compact;
+    private readonly string replayPath, roomPath;
+    internal static string Digest(string path)
+    {
+        using var input = File.OpenRead(path);
+        return Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(input));
+    }
     private readonly PipelineProfile? profile;
     private TraceStep? current;
     private bool failed;
+    private int sentSteps;
     private Action<int?>? header;
     internal string RelativePath { get; }
     internal int Seat { get; }
@@ -63,14 +73,17 @@ internal sealed class BotTrace : IDisposable
     internal static int? OwnSeat(string mode, string? name, Round round, int botSeats,
         Dictionary<string, PreparedBot> scripts)
     {
-        if (mode != "own") return null;
+        if (mode is not ("own" or "compact")) return null;
         int seat = name is null ? 0 : Array.IndexOf(round.Bots, name);
         return seat >= 0 && seat < botSeats && !scripts[round.Bots[seat]].Spec.Redact ? seat : null;
     }
 
-    internal BotTrace(string output, int seat, Round round, PipelineProfile? profile = null)
+    internal BotTrace(string output, int seat, Round round, PipelineProfile? profile = null, bool compact = false)
     {
         Seat = seat;
+        this.compact = compact;
+        roomPath = Path.Combine(output, "engine", $"round-{round.Id}.json");
+        replayPath = Path.Combine(output, "replays", $"round-{round.Id}.json");
         this.profile = profile;
         RelativePath = $"trace/round-{round.Id}/{Tournament.Seat(seat)}-{round.Bots[seat]}.jsonl";
         string path = Path.Combine(output, RelativePath);
@@ -82,7 +95,7 @@ internal sealed class BotTrace : IDisposable
         string engine, string effectiveTiming, string map, int maxOrders, int? tickMs, string? botWorker = null) => header = sdk => Write(w =>
         JsonSerializer.Serialize(w, new
         {
-            type = "header", traceVersion = Version, round = round.Id, seat = Tournament.Seat(Seat), engine, map, round.Seed,
+            type = "header", traceVersion = compact ? 2 : Version, projectionVersion = compact ? 1 : (int?)null, rally = compact ? cfg.Rally : null, round = round.Id, seat = Tournament.Seat(Seat), engine, map, round.Seed,
             bot = new { name = round.Bots[Seat], bot.DisplayName, bot.Spec.Kind, bot.Sha256, bot.Version,
                 sourceSha256 = bot.CppArtifact?.Build.SourceSha256 },
             botProtocolVersion = protocol, arenaBotProtocolVersion = BotProtocol.Version, engineProtocolVersion = sdk,
@@ -98,7 +111,7 @@ internal sealed class BotTrace : IDisposable
         Flush();
         // Realtime: an outstanding observation is the only observation in flight.
         // A scheduler step that sends nothing has no observation to record.
-        return failed || current is not null ? null : current = new(step, frame);
+        return failed || current is not null ? null : current = new(step, frame) { Compact = compact };
     }
 
     internal void DiscardUnsent(TraceStep? step)
@@ -127,15 +140,45 @@ internal sealed class BotTrace : IDisposable
         Write(w =>
         {
             w.WriteStartObject();
+            sentSteps++;
             w.WriteString("type", "step");
             w.WriteNumber("step", row.Step);
             w.WriteNumber("frame", row.Frame);
-            w.WritePropertyName("observation");
-            // Keep the exact reassembled JSON, without framing or the line delimiter.
-            w.WriteRawValue(observation.Span[..^1], skipInputValidation: true);
-            w.WriteNumber("observationBytes", observation.Length - 1);
+            if (compact)
+            {
+                long start = Stopwatch.GetTimestamp();
+                var hash = System.Security.Cryptography.SHA256.HashData(observation.Span);
+                if (profile != null) profile.HashMs += PipelineProfile.Elapsed(start);
+                w.WriteString("sha256", Convert.ToHexString(hash));
+                w.WriteString("format", row.Format ?? "json");
+                w.WriteNumber("observationBytes", observation.Length);
+                if (row.View?.MatchInfo is { } update)
+                {
+                    w.WritePropertyName("matchInfo");
+                    JsonSerializer.Serialize(w, update, Json);
+                }
+                w.WritePropertyName("economy");
+                JsonSerializer.Serialize(w, row.View?.Economy, Json);
+            }
+            else
+            {
+                w.WritePropertyName("observation");
+                w.WriteRawValue(observation.Span[..^1], skipInputValidation: true);
+                w.WriteNumber("observationBytes", observation.Length - 1);
+            }
             if (row.ObservationParts > 0) w.WriteNumber("observationParts", row.ObservationParts);
-            if (row.View is { } view)
+            if (compact && row.View is { } sample)
+            {
+                // v2 count order is fixed. Keep this summary usable without a replay.
+                w.WriteStartArray("counts");
+                w.WriteNumberValue(sample.Units.Length);
+                w.WriteNumberValue(sample.Buildings.Length);
+                w.WriteNumberValue(sample.Enemies.Length);
+                w.WriteNumberValue(sample.Terrain.Length);
+                w.WriteNumberValue(sample.Actions.Length);
+                w.WriteEndArray();
+            }
+            else if (row.View is { } view)
             {
                 w.WriteNumber("units", view.Units.Length);
                 w.WriteNumber("buildings", view.Buildings.Length);
@@ -172,6 +215,9 @@ internal sealed class BotTrace : IDisposable
         Write(w => JsonSerializer.Serialize(w, new
         {
             type = "result", observed.Result.Status, observed.Result.Winner,
+            sentSteps = compact ? sentSteps : (int?)null,
+            replaySha256 = compact && File.Exists(replayPath) ? Digest(replayPath) : null,
+            roomSha256 = compact && File.Exists(roomPath) ? Digest(roomPath) : null,
             outcome = observed.Result.WinningSeats is { Length: > 0 } winners
                 ? (winners.Contains(Tournament.Seat(Seat)) ? "win" : "loss") :
                 observed.Result.Status == "finished" ? "draw" : observed.Result.Status,
@@ -180,7 +226,7 @@ internal sealed class BotTrace : IDisposable
         }, Json));
         long started = profile is null ? 0 : Stopwatch.GetTimestamp();
         try { file.Flush(); }
-        catch (IOException) { Disable(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Disable(); }
         finally { if (profile is not null) profile.TraceMs += PipelineProfile.Elapsed(started); }
         Dispose();
         return !failed;
@@ -203,7 +249,7 @@ internal sealed class BotTrace : IDisposable
             writer.Flush();
             file.WriteByte((byte)'\n');
         }
-        catch (IOException) { Disable(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Disable(); }
         finally { if (profile is not null) profile.TraceMs += PipelineProfile.Elapsed(started); }
     }
 
@@ -216,6 +262,6 @@ internal sealed class BotTrace : IDisposable
     public void Dispose()
     {
         try { file.Dispose(); }
-        catch (IOException) { Disable(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException) { Disable(); }
     }
 }

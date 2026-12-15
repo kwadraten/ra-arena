@@ -2,13 +2,13 @@ using System.Text.Json;
 
 namespace RaArena;
 
-internal static class TraceCommand
+internal static partial class TraceCommand
 {
     private static readonly JsonSerializerOptions Pretty = new(BotTrace.Json) { WriteIndented = true };
 
     internal static async Task<int> RunAsync(string[] args, TextWriter output, CancellationToken ct)
     {
-        if (args.Length < 2) throw new ArgumentException("Usage: trace summary|show|query|rerun|frame FILE [options]");
+        if (args.Length < 2) throw new ArgumentException("Usage: trace summary|show|query|rerun|frame|export FILE [options]");
         string path = Path.GetFullPath(args[1]);
         var opts = new Options(args[2..]);
         switch (args[0])
@@ -39,7 +39,7 @@ internal static class TraceCommand
                 bool full = opts.Flag("full") | opts.Flag("json");
                 opts.CheckUnused();
                 bool found = false;
-                foreach (var row in Steps(path))
+                foreach (var row in Observations(path, full))
                 {
                     int n = Int(row, "step");
                     if (n < (long)step - context) continue;
@@ -48,7 +48,7 @@ internal static class TraceCommand
                     if (full) Print(output, row);
                     else
                     {
-                        var obs = row.GetProperty("observation");
+                        var obs = Optional(row, "observation") ?? row;
                         Print(output, new
                         {
                             step = n, frame = Int(row, "frame"), economy = Optional(obs, "economy"),
@@ -61,6 +61,9 @@ internal static class TraceCommand
                     }
                 }
                 if (!found) throw new ArgumentException($"Step {step} has no recorded observation");
+                break;
+            case "export":
+                Export(path, opts, ct);
                 break;
             case "query":
                 Query(path, opts, output);
@@ -75,6 +78,33 @@ internal static class TraceCommand
         return 0;
     }
 
+    // Publish only after every requested step and the replay tail have verified.
+    private static void Export(string path, Options opts, CancellationToken ct)
+    {
+        string destination = Path.GetFullPath(opts.Required("out"));
+        int from = Number(opts.Optional("from") ?? "0", "from");
+        int to = Number(opts.Optional("to") ?? "2147483647", "to");
+        opts.CheckUnused();
+        if (from > to || File.Exists(destination)) throw new ArgumentException("Expected --from <= --to and a new output file");
+        string pending = destination + "." + Guid.NewGuid().ToString("N") + ".tmp";
+        try
+        {
+            using (var stream = new FileStream(pending, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
+                foreach (var row in Observations(path, true))
+                {
+                    ct.ThrowIfCancellationRequested();
+                    int i = Int(row, "step");
+                    if (i < from || i > to) continue;
+                    JsonSerializer.Serialize(stream, row.GetProperty("observation"), BotTrace.Json);
+                    stream.WriteByte(10);
+                }
+            }
+            File.Move(pending, destination);
+        }
+        finally { File.Delete(pending); }
+    }
+
     private static void Query(string path, Options opts, TextWriter output)
     {
         string? kind = opts.Optional("kind"), type = opts.Optional("type");
@@ -85,7 +115,7 @@ internal static class TraceCommand
             throw new ArgumentException("Choose one of --offered, --chosen, --rejected and use --from <= --to");
         var types = new SortedSet<string>(StringComparer.Ordinal);
         int matches = 0;
-        foreach (var row in Steps(path))
+        foreach (var row in Observations(path, !chosen && !rejected))
         {
             int n = Int(row, "step");
             if (n < from) continue;
@@ -132,7 +162,7 @@ internal static class TraceCommand
         int compared = 0, divergence = 0, untested = 0;
         int? first = null;
         bool stopped = false;
-        foreach (var row in Steps(path))
+        foreach (var row in Observations(path, true))
         {
             ct.ThrowIfCancellationRequested();
             if (stopped) { untested++; continue; }
@@ -147,7 +177,7 @@ internal static class TraceCommand
                 view.NeutralBuildings is null || view.MaxOrdersPerStep is < 1 or > 128 || view.Tick != n ||
                 view.Frame != Int(row, "frame"))
                 throw new InvalidDataException($"Invalid observation in trace step {n}");
-            try { actual = await worker.RerunAsync(obs.GetRawText(), view, timing, ct); }
+            try { actual = await worker.RerunAsync(obs.GetRawText(), view, timing, ct, Text(row, "format")); }
             catch (BotFault e) { fault = e.Category; stopped = true; }
             if (!comparable && fault is null) { untested++; continue; }
             compared++;
@@ -206,7 +236,7 @@ internal static class TraceCommand
             if (Text(row, "type") == "result") { result = row.Clone(); break; }
             if (Text(row, "type") != "step") throw new InvalidDataException("Unexpected trace record type");
             steps++;
-            if (Optional(row.GetProperty("observation"), "economy") is { ValueKind: JsonValueKind.Object } economy)
+            if (Optional(Optional(row, "observation") ?? row, "economy") is { ValueKind: JsonValueKind.Object } economy)
                 foreach (var name in new[] { "credits", "powerOutput", "powerDrain" }) Sample(eco, economy, name);
             foreach (var name in new[] { "wallMs", "cpuMs", "serializeMs", "startupMs" }) Sample(timing, row, name);
             if (Text(row, "fault") is { } fault)
@@ -315,13 +345,23 @@ internal static class TraceCommand
     }
 
     private static JsonElement Header(IEnumerator<JsonElement> rows, string path) =>
-        rows.MoveNext() && Text(rows.Current, "type") == "header" && Optional(rows.Current, "traceVersion")?.GetInt32() == BotTrace.Version
+        rows.MoveNext() && Text(rows.Current, "type") == "header" && Optional(rows.Current, "traceVersion")?.GetInt32() is BotTrace.Version or 2
             ? rows.Current : throw new InvalidDataException($"Missing or unsupported trace header: {path}");
 
     private static JsonElement? Optional(JsonElement row, string name) => row.TryGetProperty(name, out var value) ? value : null;
     private static string? Text(JsonElement row, string name) => Optional(row, name)?.GetString();
     private static int Int(JsonElement row, string name) => row.GetProperty(name).GetInt32();
-    private static int Count(JsonElement row, string name) => Optional(row, name)?.GetArrayLength() ?? 0;
+    private static int Count(JsonElement row, string name)
+    {
+        if (Optional(row, "counts") is {} counts)
+        {
+            int index = name switch { "units" => 0, "buildings" => 1, "enemies" => 2,
+                                      "terrain" => 3, "actions" => 4, _ => -1 };
+            if (index >= 0) return counts[index].GetInt32();
+        }
+        var value = Optional(row, name) ?? Optional(row, name switch { "terrain" => "terrainCells", "enemies" => "contacts", _ => name });
+        return value?.ValueKind == JsonValueKind.Number ? value.Value.GetInt32() : value?.GetArrayLength() ?? 0;
+    }
     private static int Number(string raw, string name) => int.TryParse(raw, out int result) && result >= 0 ? result :
         throw new ArgumentException($"--{name} must be a nonnegative integer");
     private static void Print(TextWriter output, object value) => output.WriteLine(JsonSerializer.Serialize(value, Pretty));

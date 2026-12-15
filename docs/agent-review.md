@@ -4,6 +4,8 @@ C++ 和 WASM 自测共用同一条命令。用当前版本的 RaArena 和 ra-are
 
 ~~~powershell
 RaArena run --config examples/cpp-vs-brutal.json --out runs/practice --review
+RaArena review --run runs/practice --round 1 --frame 317 --area 40,40,80,80
+RaArena review --run runs/practice --round 1 --events --from 00:00 --to 02:00 --player p1 --limit 64
 RaArena review --run runs/practice --round 1 --stats
 RaArena review --run runs/practice --round 1 --charts
 RaArena review --run runs/practice --round 1 --time 00:20
@@ -21,6 +23,16 @@ RaArena review --run runs/practice --round 1 --orders --from 00:00 --to 00:20 --
 - `players` 按席位列出资金 `credits`、电力 `power`（供给、消耗）、生产队列 `production`（类别、类型、状态、进度百分比）、超武剩余逻辑帧 `superweaponFrames` 与场上对象 `objects`。队列中排队的每一件产品占一行。
 - `objects` 每行是 `[类型,x,y,血量百分比,等级,类别]`。血量以 5% 为一档，等级 0、1、3 分别为新兵、老兵、精英。只列出各席在场对象，不展开运输载荷、地下单位和内部占位对象。对象没有跨快照编号，数组顺序也不表示身份。
 - `resources` 每行是 `[x,y,ore或gems]`。`--area x1,y1,x2,y2` 按格筛选对象和资源，包含边界。`--category infantry|vehicle|naval|aircraft|building` 只列相应类别的对象，省略资源。`--player p2` 只返回指定席位的状态。
+
+## 精确帧与击毁事件
+
+v2 快照的 `projectiles` 是该帧全图可绘制投射体的 `[x,y,z]` 数组，每格 256 个坐标单位，精度为 16 个单位。每帧独立排序，不保存身份、弹道或目标。`--area` 使用格坐标，`--category` 省略投射体。`--player` 只筛选有归属的玩家数据，资源和匿名点仍按全图处理。
+
+`--frame N` 精确读取决策前的状态。如果不是已有采样点，需要同轮原始回放、房间配置、游戏资源和匹配的主机，可通过 `RA_ARENA_GAME_DIR` 与 `RA_ARENA_VERA_HOST` 指定。旧版包仍能查询原采样点，缺失帧不会取整。
+
+`--events` 读取由索引摘要校验的 `events.jsonl`。按 `frame` 和帧内 `sequence` 排序。帧 F 的事件发生在快照 F 之后、下一帧快照之前。`player`、`type`、`category`、`cell` 描述受害者。原因 `cause` 仅含关系、当时能识别的来源类型和效果类别。隐藏或无法确认的来源用 `unknown`，不提供攻击者编号、位置或内部伤害参数。允许根据全图快照自行推断。出售建筑和换主回调不算击毁。
+
+`--from` 包含起点，`--to` 排除终点，省略时覆盖全局。按受害者使用 `--player`、`--category` 和 `--area`。每页默认 128 条，`--limit` 最大 512，下一页使用返回的 `nextOffset` 作为 `--offset`。
 
 ## 操作
 

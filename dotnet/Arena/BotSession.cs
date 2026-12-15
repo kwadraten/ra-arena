@@ -55,6 +55,8 @@ internal sealed class BotSession : IDisposable
     private CpuBudget? _budget;
     private bool _firstDecision = true;
     private bool _late, _unavailable;
+    internal PipelineProfile? Profile;
+    internal int Seat;
     private int _lastObservationBytes = 4096;
     private string? _observationFormat;
     internal ulong? PeakCommitBytes => OperatingSystem.IsWindows() && _limit is WindowsCppSandbox sandbox
@@ -169,15 +171,18 @@ internal sealed class BotSession : IDisposable
         bool accountTimeout = false)
     {
         long started = Stopwatch.GetTimestamp();
-        // Trace reruns require the exact JSON observation.
-        var wire = EncodeObservation(view, trace is null ? _observationFormat : null, ref _lastObservationBytes);
+        // Only v1 forces JSON. Record the actual format after any lossless fallback.
+        var wire = EncodeObservation(view, trace is { Compact: false } ? null : _observationFormat, ref _lastObservationBytes);
+        if (trace is { Compact: true })
+            trace.Format = wire.Span[0] == (byte)'{' ? "json" : _observationFormat;
+        Profile?.Record(Seat, wire.Length, PipelineProfile.Elapsed(started));
         if (trace is not null) trace.SerializeMs = Stopwatch.GetElapsedTime(started).TotalMilliseconds;
         return DecideWireAsync(view, wire, timeoutMs, ct, trace, accountTimeout);
     }
 
     internal static ReadOnlyMemory<byte> EncodeObservation(BotView view, string? format, ref int capacity)
     {
-        // VIEW1-4 have no extension slot. Use the existing JSON fallback.
+        // VIEW1-5 have no extension slot. Use the existing JSON fallback.
         if (BinaryBotView.RequiresJson(view)) format = null;
         bool grid = format == BotProtocol.GridFormat;
         int version = BotProtocol.ViewVersion(format);
@@ -216,9 +221,14 @@ internal sealed class BotSession : IDisposable
         return buffer.WrittenMemory;
     }
 
-    internal Task<string[]> RerunAsync(string observation, BotView view, TimingSettings timing, CancellationToken ct) =>
-        MeasureAsync((wall, token) => DecideWireAsync(view, BotProtocol.Utf8.GetBytes(observation + "\n"), wall, token,
+    internal Task<string[]> RerunAsync(string observation, BotView view, TimingSettings timing, CancellationToken ct,
+        string? format = null)
+    {
+        var bytes = format is null ? BotProtocol.Utf8.GetBytes(observation + "\n")
+            : EncodeObservation(view, format, ref _lastObservationBytes);
+        return MeasureAsync((wall, token) => DecideWireAsync(view, bytes, wall, token,
             null, accountTimeout: true), timing, ct, null);
+    }
 
     internal static ReadOnlyMemory<byte> FrameObservation(ReadOnlyMemory<byte> line, bool chunks)
     {

@@ -1,4 +1,4 @@
-"""Compile and exercise the standalone C++20 SDK against frozen VIEW1-4, GRID1 and JSON."""
+"""Compile and exercise the standalone C++20 SDK against frozen VIEW1-5, GRID1 and JSON."""
 import json
 from pathlib import Path
 import subprocess
@@ -13,14 +13,14 @@ with tempfile.TemporaryDirectory() as tmp:
     subprocess.run([compiler, "-std=c++20", "-I", SDK, HERE / "sdk.cpp", "-o", exe],
                    cwd=tmp, check=True)
     frames = [bytes.fromhex((HERE / f"{name}.hex").read_text())
-              for name in ("view1", "view2", "view3", "view4", "grid1")]
+              for name in ("view1", "view2", "view3", "view4", "view5", "grid1")]
     view = json.loads((HERE / "view4.json").read_text())
     view["future"] = {"ignored": [1, 2]}
     data = b"BOOT\n" + b"".join(frames) + json.dumps(view).encode() + b"\n"
     result = subprocess.run([exe], input=data, capture_output=True, timeout=10, check=True)
-    ready = {"type": "ready", "protocolVersion": 2, "observationFormat": "view-v4"}
+    ready = {"type": "ready", "protocolVersion": 2, "observationFormat": "view-v5"}
     act = {"type": "act", "tick": 2, "actionIds": ["r:2:march:u1:9:10"]}
-    if [json.loads(line) for line in result.stdout.splitlines()] != [ready] + [act] * 6:
+    if [json.loads(line) for line in result.stdout.splitlines()] != [ready] + [act] * 7:
         raise SystemExit(f"unexpected SDK output {result.stdout!r}")
     for count, token, patch, fault in [
         (0, "", {}, None), (1, 'x"\\y', {}, None),
@@ -39,20 +39,20 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             action = dict(actionIds=[token]) if count else dict(actionId="wait")
             assert probe.returncode == 0 and reply == dict(type="act", tick=2, **action)
-    formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4"]
-    for mask in range(32):
+    formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5"]
+    for mask in range(64):
         top = mask.bit_length() - 1
         accepted = [frames[-1], *frames[:-1]][:top+1]
         rejected = frames[top] if top >= 0 else frames[-1]
-        payload = b"BOOT\n" + b"".join(accepted) + (rejected if top < 4 else b"")
+        payload = b"BOOT\n" + b"".join(accepted) + (rejected if top < 5 else b"")
         probe = subprocess.run([exe, str(mask)], input=payload, capture_output=True, timeout=10)
         hello, *rows = map(json.loads, probe.stdout.splitlines())
         assert hello.get("observationFormat") == (formats[top] if mask else None)
-        assert probe.returncode == (2 if top < 4 else 0)
-        if top < 4:
+        assert probe.returncode == (2 if top < 5 else 0)
+        if top < 5:
             assert rows.pop()["category"] == "protocol_error"
         assert len(rows) == len(accepted) and all(r["actionId"] == "wait" for r in rows)
-    print("All 32 format combinations, VIEW1-4, GRID1 and JSON SDK checks passed")
+    print("All 64 format combinations, VIEW1-5, GRID1 and JSON SDK checks passed")
 
     subprocess.run([compiler, "-std=c++20", "-I", SDK, HERE / "match_cache.cpp", "-o", exe],
                    cwd=tmp, check=True)

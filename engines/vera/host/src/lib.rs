@@ -279,16 +279,11 @@ fn run_match(
                     rules: &game.scene.runtime.resources.rules,
                     owner,
                 };
-                let view = if let Some(map) = exploration.as_ref() {
-                    view::observe_map(&checks, ack[seat], ext, cfg.terrain_delta.then(|| &mut terrain[seat]), map)
-                } else if cfg.terrain_delta {
-                    view::observe_delta(&checks, ack[seat], ext, &mut terrain[seat])
-                } else {
-                    view::observe_with(&checks, ack[seat], ext)
-                };
+                let view = project_seat(&checks, ack[seat], ext,
+                    cfg.terrain_delta.then(|| &mut terrain[seat]), exploration.as_ref());
                 ensure!(
                     !view.overflow,
-                    "seat {seat} terrain delta exceeds the view byte cap"
+                    "seat {seat} terrain or visual observations exceed the view cap"
                 );
                 peak_contacts[seat] = peak_contacts[seat].max(view.enemies.len());
                 history[seat].rotate_right(1);
@@ -769,8 +764,18 @@ pub fn view_extensions(cfg: &MatchConfig) -> Extensions {
         player_roster: cfg.player_roster,
         own_veterancy: cfg.own_veterancy,
         map_knowledge: cfg.map_knowledge,
+        public_visuals: cfg.public_visuals,
         strategic_movement: cfg.strategic_movement,
         undeploy: cfg.undeploy,
         ..Extensions::default()
+    }
+}
+
+fn project_seat<'a>(checks: &'a actions::Checks<'a>, ack: u64, ext: actions::Extensions,
+    memory: Option<&mut view::TerrainMemory>, map: Option<&view::ExplorationMap>) -> view::View<'a> {
+    match (map, memory) {
+        (Some(m), mem) => view::observe_map(checks, ack, ext, mem, m),
+        (None, Some(mem)) => view::observe_delta(checks, ack, ext, mem),
+        _ => view::observe_with(checks, ack, ext),
     }
 }

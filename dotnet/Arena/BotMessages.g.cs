@@ -16,6 +16,7 @@ internal static partial class BotProtocol
         "view-v2" => 2,
         "view-v3" => 3,
         "view-v4" => 4,
+        "view-v5" => 5,
         _ => 0,
     };
     internal const string ObservationPrefix = "OBS1 ";
@@ -42,7 +43,7 @@ internal static partial class BotProtocol
         value is "runtime_error" or "timeout" or "cpu_limit" or "invalid_action" or "protocol_error" or "crashed";
 
     internal static bool IsFormat(string value) =>
-        value is "grid-v1" or "view-v1" or "view-v2" or "view-v3" or "view-v4";
+        value is "grid-v1" or "view-v1" or "view-v2" or "view-v3" or "view-v4" or "view-v5";
 }
 
 internal sealed record BotReply(

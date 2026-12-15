@@ -574,6 +574,15 @@ impl SimHost for Seat {
                 .types
                 .iter()
                 .find_map(|(k, r)| (*r as i32 == id).then(|| k.clone())),
+            // Snapshot-local indices, never object references or order targets.
+            NAME_STRING if (VISUAL_PROJECTILE..VISUAL_PROJECTILE + 8192).contains(&id) => self.snapshot
+                .as_ref().and_then(|s| s.enemy_projectiles.as_ref())
+                .and_then(|rows| rows.get((id - VISUAL_PROJECTILE) as usize))
+                .map(|p| format!("{}\t{}\t{}", p.x, p.y, p.z)),
+            NAME_STRING if (VISUAL_TIMER..VISUAL_TIMER + 1024).contains(&id) => self.snapshot
+                .as_ref().and_then(|s| s.enemy_superweapon_timers.as_ref())
+                .and_then(|rows| rows.get((id - VISUAL_TIMER) as usize))
+                .map(|t| format!("{}\t{}\t{}", t.player, t.type_, t.display_seconds_remaining)),
             NAME_STRING if id >= TYPE_NAME_BASE => self
                 .type_names
                 .get(&(REF_TYPE | i64::from(id - TYPE_NAME_BASE)))

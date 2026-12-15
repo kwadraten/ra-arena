@@ -159,6 +159,20 @@ pub(all) struct MatchInfo {
 }
 
 ///|
+pub(all) struct PublicTimer {
+  player : String
+  type_ : String
+  display_seconds_remaining : Int
+}
+
+///|
+pub(all) struct VisibleProjectile {
+  x : Int
+  y : Int
+  z : Int
+}
+
+///|
 pub(all) struct BotView {
   tick : Int
   frame : Int
@@ -178,6 +192,8 @@ pub(all) struct BotView {
   explored_terrain : Array[ExploredRow]?
   superweapon_timers : Array[BotSuperWeaponTimer]?
   match_info : MatchInfo?
+  enemy_superweapon_timers : Array[PublicTimer]?
+  enemy_projectiles : Array[VisibleProjectile]?
 }
 
 ///|

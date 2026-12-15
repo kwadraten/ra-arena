@@ -37,6 +37,7 @@ internal sealed record ArenaConfig
     public string VeraMap { get; init; } = "XMP02T2.MAP";
     public bool? McvRedeploy { get; init; }
     public bool Crates { get; init; }
+    public bool Shroud { get; init; } = true;
     public bool? FogOfWar { get; init; } = false;
     public bool? ShortGame { get; init; }
     public int Side { get; init; }
@@ -392,7 +393,7 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
             throw new ArgumentException("rules must be full or tactical");
         if (cfg.ShortGame == true && !cfg.FullGame)
             throw new ArgumentException("shortGame requires rules: full");
-        if (cfg.Trace is not ("own" or "none")) throw new ArgumentException("trace must be own or none");
+        if (cfg.Trace is not ("own" or "compact" or "none")) throw new ArgumentException("trace must be own, compact or none");
         if (cfg.TraceBot is { } own && !paths.ContainsKey(own)) throw new ArgumentException("traceBot must name a configured bot");
         Check(cfg.UnitCount, cfg.FullGame ? 0 : 1, 10, "unitCount");
         Check(cfg.StartingCredits, 1000, 100_000, "startingCredits");

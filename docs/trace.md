@@ -1,8 +1,20 @@
 # Bot Trace：看候选、复跑决策、定位回放
 
-VERA 的 trace 只记录每轮至多一个非隐藏 `cpp` 席位。默认 `own`，不指定名称取 P1；换边时建议 `--trace-bot contestant` 跟随所选 bot。没有该 bot，或该席是隐藏 bot、可信 `exe` 或引擎内置 AI 时，该轮不记，不回退到另一席。`--trace own|none` 覆盖配置；正式排名必须 `--trace none`。CnCNet 本机兼容后端不产生逐步 trace。
+VERA 的 trace 只记录每轮至多一个非隐藏 `cpp` 席位。默认 `own`，不指定名称取 P1；换边时建议 `--trace-bot contestant` 跟随所选 bot。没有该 bot，或该席是隐藏 bot、可信 `exe` 或引擎内置 AI 时，该轮不记，不回退到另一席。`--trace own|compact|none` 覆盖配置；正式排名必须 `--trace none`。CnCNet 本机兼容后端不产生逐步 trace。
 
 **不记录对手视角、回复或日志。** 观测仍含本席本来就能看见的敌人；`players` 与 `owner` 若提供，也与 bot 收到的内容相同。trace 不是访问权限机制，不要将回放或运行目录当作选手调试材料。
+
+## 轻量格式 v2
+
+`--trace compact` 沿用实战的编码协商。每个实际下发步保留步号、帧、编码、字节数、SHA-256、当步公开的 matchInfo 更新、经济与对象数量、回复、日志、用时和回执。`counts` 的顺序为己方单位、建筑、敌方接触、地形格和候选数。封口时另记实际下发步数 `sentSteps`。摘要覆盖分片前载荷，包括 JSON 结尾的换行。未发送的决策没有观测记录。结尾绑定同轮 `engine/round-N.json` 和 `replays/round-N.json` 的 SHA-256。没有完整结尾时仍可读取已有摘要。
+
+`summary`、普通 `show`、`query --chosen`、`query --rejected` 和 `frame` 直接读日志。`show --full`、`query --offered`、`export` 与 `rerun` 需要匹配的 VERA 主机及游戏资源，可设置 `RA_ARENA_VERA_HOST` 和 `RA_ARENA_GAME_DIR`。从开局依次恢复席位视野、地形差量和别名，按发送时的编码逐步比对长度与摘要。缺少原件或校验失败会报错。
+
+```powershell
+RaArena trace export $trace --from 10 --to 80 --out observations.jsonl
+```
+
+导出步号包含两端，只写实际发送的观测。目标文件必须不存在。整局校验成功才发布。要保留脱离引擎的复跑能力，请选 `own`。
 
 ## 文件格式 v1
 
@@ -36,5 +48,5 @@ $trace = 'runs/debug/trace/round-1/p1-contestant.jsonl'
 - **summary**：按轮次或文件汇总资金、电力、动作接收及拒绝、时延和日志；`--json` 返回结构化数组。
 - **show**：查看步数、观测摘要、回复、回执与日志；`--full` 显示完整观测，`--context K` 查看附近步。
 - **query**：`--offered`（默认）查本步候选，`--chosen` 查回复，`--rejected` 查被拒绝或失效的指令；`--kind`、`--type` 区分大小写。
-- **rerun**：`--bot` 接受 staging 目录、内联 bot 配置对象或独立 JSON 配置文件（其中的相对路径按文件目录解析）。Windows C++ 仍经 AppContainer+Job，Linux 可信自测须加 `--allow-unsandboxed-cpp`；可信 `exe` 必须显式标成 `kind: "exe"` 并加 `--allow-exe-bots`。Wasm 复跑沿用 Windows 隔离。原轨迹启用 CPU 计时时使用裁判托管的操作数上限，关闭 CPU 计时时使用独立测试上限。按原始观测、协议版本和预算比较有序指令或故障类别，`--diff` 输出差异。0 一致、2 有差异、1 未完成或出错。**开环复跑**不运行引擎，后续观测不随新指令变化，不能据此验证战果。
+- **rerun**：`--bot` 接受 staging 目录、内联 bot 配置对象或独立 JSON 配置文件（其中的相对路径按文件目录解析）。Windows C++ 仍经 AppContainer+Job，Linux 可信自测须加 `--allow-unsandboxed-cpp`；可信 `exe` 必须显式标成 `kind: "exe"` 并加 `--allow-exe-bots`。Wasm 复跑沿用 Windows 隔离。原轨迹启用 CPU 计时时使用裁判托管的操作数上限，关闭 CPU 计时时使用独立测试上限。按原始观测、协议版本和预算比较有序指令或故障类别，`--diff` 输出差异。0 一致、2 有差异、1 未完成或出错。**开环复跑**使用原有观测，v2 按原回放重建，后续观测不随新指令变化，不能据此验证战果。
 - **frame**：需要同目录树下封口的 VERA 回放，输出定位本席帧的 [viewer 控制命令](vera-viewer.md#脚本控制与离屏渲染p2b)。观测帧 `F` 对应 `seek F`，是决策前画面；不要加上下单后的模拟步。

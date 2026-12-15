@@ -2,6 +2,10 @@
 
 Arena（.NET 8）默认调用 `ra-arena-vera`，以一个无头 VERA20K 主机推进 2–8 席。正式复测只采用 Windows x64 的 staged C++ 和 VERA 无头锁步；本地 [CnCNet 兼容后端](cncnet.md) 不参与排名。布置与启动见[项目入口](../README.md)。
 
+## 黑幕和当前视野
+
+VERA 的 `shroud` 默认 `true`，`fogOfWar` 默认 `false`。两项独立设置。常规房间按真人开局保留黑幕。娱乐自测可将两项设为 `false`，让每个受控席位开场已探索地图。开启战争迷雾仍按当前视线显示接触。初始揭图不会取消裂缝、伪装、隐形、探测和战败后的视野限制。旧主机和 CnCNet 后端不支持显式关闭黑幕。正式决策间隔维持 16 帧。
+
 ## MoonBit 本地构建与复现
 
 Windows x64 下先用 `cargo build --release --locked -p ra-arena-wasm-worker` 准备 worker。对主办方已审核的本地单文件策略，可在仓库根目录运行以下命令。编译器在当前用户权限下运行，两个临时目录只用于检查可复现性。不要对未审核的外部提交运行此命令。

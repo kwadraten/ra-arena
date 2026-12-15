@@ -131,6 +131,16 @@ internal sealed record MatchInfo(
     string[]? StockPrerequisitesMet = null,
     int? BaseRevision = null);
 
+internal sealed record PublicTimer(
+    string Player,
+    string Type,
+    int DisplaySecondsRemaining);
+
+internal sealed record VisibleProjectile(
+    int X,
+    int Y,
+    int Z);
+
 internal sealed record BotView(
     int Tick,
     int Frame,
@@ -149,4 +159,6 @@ internal sealed record BotView(
     BotUnit[]? Allies = null,
     ExploredRow[]? ExploredTerrain = null,
     BotSuperWeaponTimer[]? SuperweaponTimers = null,
-    MatchInfo? MatchInfo = null);
+    MatchInfo? MatchInfo = null,
+    PublicTimer[]? EnemySuperweaponTimers = null,
+    VisibleProjectile[]? EnemyProjectiles = null);

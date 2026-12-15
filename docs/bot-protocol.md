@@ -28,7 +28,7 @@ C++ 提交的正式赛道是 `kind: "cpp"`，`path` 指向预构建 staging 目�
 
 ### 完整二进制观测
 
-启用 `binary_superweapon_timers` 可协商 VIEW4，SDK 同时接受先前版本和普通 JSON。各版本顺序、缺省值和回退条件见 `view`。本席启用 trace、设置 `RA_ARENA_NO_BINARY_GRID=1` 或编码无法承载观测时会收到完整 JSON。二进制观测后没有额外的分隔符，按帧头给出的长度读完后继续读下一帧。
+启用 `binary_visuals` 可协商 VIEW5，在本席计时器之后、地形之前依次编码公开敌方计时器和可见投射体。旧版 VIEW 无法承载非空新字段时回退 JSON。启用 `binary_superweapon_timers` 可协商 VIEW4，SDK 同时接受先前版本和普通 JSON。各版本顺序、缺省值和回退条件见 `view`。本席启用 `--trace own`、设置 `RA_ARENA_NO_BINARY_GRID=1` 或编码无法承载观测时会收到完整 JSON。二进制观测后没有额外的分隔符，按帧头给出的长度读完后继续读下一帧。
 
 ## 观测 `BotView`
 

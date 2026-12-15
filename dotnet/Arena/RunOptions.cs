@@ -79,7 +79,8 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
             host is not null && MapCatalog.Find(map ?? cfg.Map ?? cfg.VeraMap) is not { IsRetail: true }))
             throw new ArgumentException("--vera-viewer and run --game require VERA; CnCNet uses --vera-host only for retail map aliases");
         string trace = opts.Optional("trace") ?? cfg.Trace;
-        if (trace is not ("own" or "none")) throw new ArgumentException("--trace must be own or none");
+        if (trace is not ("own" or "compact" or "none")) throw new ArgumentException("--trace must be own, compact or none");
+        if (engine != "vera" && trace == "compact") throw new ArgumentException("compact requires VERA");
         string? mixed = opts.Optional("mixed-policy"), qualification = opts.Optional("ranked-mixed");
         if (qualification is not null && mixed is null)
             throw new ArgumentException("--ranked-mixed requires --mixed-policy");
@@ -141,6 +142,7 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
         string path = entry is { IsRetail: true } ? entry.Filename
             : entry?.CommunityPath(root) ?? (name is not null ? Path.GetFullPath(name, basePath)
                 : Path.GetFullPath(cfg.FullGame ? "runtime/reference-map.dat" : "runtime/native-duel.dat"));
+        if (!cfg.Shroud) throw new ArgumentException("shroud: false requires VERA");
         return new CncnetBackend(Mode, runtime, Path.GetFullPath(Bridge ?? "runtime/native/ArenaBridge.dll"), path,
             entry is { IsRetail: true } ? VeraBackend.RequireHost(VeraHost, root) : null, entry);
     }

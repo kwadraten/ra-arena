@@ -258,6 +258,18 @@ pub fn read_name(kind : Int, id : Int, out : Bytes) -> Int? {
   if size < 0 || size > out.length() { None } else { Some(size) }
 }
 
+/// Current visible x, y, z (decimal integers separated by tabs). Stop at None.
+pub fn visible_projectile(index : Int, out : Bytes) -> Int? {
+  guard index >= 0 && index < 8192 else { return None }
+  read_name(NAME_STRING, VISUAL_PROJECTILE + index, out)
+}
+
+/// Current HUD player, type, displayed seconds, separated by tabs.
+pub fn enemy_timer(index : Int, out : Bytes) -> Int? {
+  guard index >= 0 && index < 1024 else { return None }
+  read_name(NAME_STRING, VISUAL_TIMER + index, out)
+}
+
 /// Fetch a single property for every reference on a page. A failed
 /// element invalidates the batch, since zero can be a real value.
 /// Only the first page.count entries are valid. Explicit buffers avoid

@@ -201,7 +201,7 @@ pub(crate) fn planned_session(cfg: &MatchConfig) -> Result<SkirmishLaunchSession
     options.super_weapons = cfg.superweapons;
     options.mcv_redeploy = cfg.full() && cfg.mcv_redeploy.unwrap_or(false);
     options.fog_of_war = cfg.fog_of_war.unwrap_or(false);
-    options.shroud = true;
+    options.shroud = cfg.shroud.unwrap_or(true);
     options.crates = cfg.crates.unwrap_or(false);
     options.ally_change_allowed = false;
     Ok(launch)
@@ -279,6 +279,7 @@ pub fn launch(retail: &Path, cfg: &MatchConfig) -> Result<Match> {
     if cfg.land_rush_sha256.is_some() {
         check_land_rush(&scene)?;
     }
+    scene.runtime.simulation.arena_reveal_remaining(&scene.runtime.resources.rules);
     scene.runtime.simulation.set_arena_effect_rules(true);
     scene.runtime.simulation.set_arena_no_brute_recycle(true);
     scene.runtime.simulation.set_arena_defense(cfg.defense.is_some());

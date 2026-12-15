@@ -8,7 +8,7 @@ END = "    // END generated VIEW layout"
 
 
 def validate(v, grid, types):
-    fixed = dict(schema=1, versions=[1, 2, 3, 4], header="VIEW{version} {payload_bytes}\n", endian="little",
+    fixed = dict(schema=1, versions=[1, 2, 3, 4, 5], header="VIEW{version} {payload_bytes}\n", endian="little",
                  integer="i32", optional_integer_null=-2147483648, symbol="u16", symbol_null=0,
                  symbol_order="first_use", symbol_table="u16_count_u16_utf8_bytes", row_count="u16",
                  rows_null=65535, economy_presence="u8", terrain="i32_bytes_grid1")
@@ -22,7 +22,8 @@ def validate(v, grid, types):
                          token="u8_length_printable_ascii_nonspace", token_max=23, max_kind=11,
                          flags=dict(kind=15, has_gems=16, gems=32, object=64, overlay=128)), "unsupported GRID1 layout")
     require(v["fallback"] == dict(always=["trace", "disabled", "unencodable_grid", "wire_too_large"],
-                                  matchInfo="present", exploredTerrain="present", superweaponTimers="nonempty"), "unknown VIEW fallback")
+                                  matchInfo="present", exploredTerrain="present", superweaponTimers="nonempty",
+                                  enemySuperweaponTimers="nonempty", enemyProjectiles="nonempty"), "unknown VIEW fallback")
     layouts = v["layout"]
     require(isinstance(layouts, dict) and set(layouts) == set(types) - {"TerrainCell"}, "missing VIEW layout")
     flags = v["player_flags"]
@@ -42,7 +43,7 @@ def validate(v, grid, types):
         require(isinstance(v[table], dict), f"invalid {table}")
         for name, version in v[table].items():
             field = types["BotView"].get(name)
-            require(field and type(version) is int and 2 <= version <= 4 and
+            require(field and type(version) is int and 2 <= version <= 5 and
                     (field.get("optional") if table == "since" else field["type"] == "BotUnit[]"),
                     f"invalid versioned field {name}")
     require(set(v["since"]) >= {"exploredTerrain", "superweaponTimers"}, "missing version gates")
@@ -147,6 +148,8 @@ def generate(v, grid, types, header):
     cs += ["    internal static bool RequiresJson(BotView view) => view.MatchInfo is not null;", "",
            "    internal static bool Supports(BotView view, int version) =>",
            f'        (view.ExploredTerrain is null || version >= {v["since"]["exploredTerrain"]}) &&',
+           f'        (view.EnemyProjectiles is not {{ Length: > 0 }} || version >= {v["since"]["enemyProjectiles"]}) &&',
+           f'        (view.EnemySuperweaponTimers is not {{ Length: > 0 }} || version >= {v["since"]["enemySuperweaponTimers"]}) &&',
            f'        (view.SuperweaponTimers is not {{ Length: > 0 }} || version >= {v["since"]["superweaponTimers"]});', "",
            "    private void WriteBody(BotView view, byte[] terrain, int version)", "    {",
            *["        " + s for s in left], "    }", "}", ""]

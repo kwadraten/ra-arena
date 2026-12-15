@@ -108,3 +108,7 @@ if @sdk.order_offered(@sdk.CMD_LAUNCH_SUPER_WEAPON, 0L, target, sw) == Some(true
 ```
 
 坐标可以在黑幕或迷雾里。每种能力仍遵守引擎自身的目标规则，提交不会揭开该格。每个决策步最多提交一次超武请求。
+
+## 可见投射体和公开倒计时
+
+在每次观测中从 0 开始调用 `visible_projectile(index, out)` 或 `enemy_timer(index, out)`，遇到 `None` 停止。成功时返回写入字节数。使用制表符分隔的三列分别为 x、y、z（每格 256 个单位）或玩家、超武类型、显示秒数。下标只在当前快照有效。

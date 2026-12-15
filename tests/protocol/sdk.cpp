@@ -20,12 +20,16 @@ int main(int argc, char** argv) {
         return run([](const Value&) -> std::vector<std::string> { return {}; },
             {.binary_grid = bool(mask & 1), .binary_view = bool(mask & 2),
              .binary_veterancy = bool(mask & 4), .binary_map_knowledge = bool(mask & 8),
-             .binary_superweapon_timers = bool(mask & 16)});
+             .binary_superweapon_timers = bool(mask & 16), .binary_visuals = bool(mask & 32)});
     }
 #endif
     int frame = 0;
     return run([&](const Value& v) -> std::vector<std::string> {
         ++frame;
+#ifndef RA_ARENA_LEGACY_PROBE
+        if (frame == 5 && (v["enemySuperweaponTimers"][0]["displaySecondsRemaining"].integer() != 17 ||
+                v["enemyProjectiles"][0]["y"].integer() != 240)) throw 1;
+#endif
         const auto& u = v["units"][0];
         if (v["frame"].integer() != 32 || v["rally"][1].integer() != 10 ||
             v["economy"]["credits"].integer() != 500 || u["veterancy"].integer(-1) != (frame == 1 ? -1 : 3) ||
@@ -42,5 +46,9 @@ int main(int argc, char** argv) {
 #else
         return {request::march(2, u["id"].string(), 9, 10)};
 #endif
+#ifdef RA_ARENA_LEGACY_PROBE
     }, {.binary_superweapon_timers = true});
+#else
+    }, {.binary_visuals = true});
+#endif
 }

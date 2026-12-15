@@ -9,7 +9,7 @@
 | 数据或规则 | host 与裁判 | 选手接口与检查 |
 | --- | --- | --- |
 | 席位与时钟 | `view.rs` 输出本席 VR1，`NativeView.Filter` 投影 `players`、`frame`、`rally`，裁判提供 `tick`、`maxOrdersPerStep` | `BinaryBotView` 与 SDK `view_decoder` 按 tick、frame、上限、集结点、经济、各行数组、位图读写 |
-| 对象与地形 | `NativeView` 分开本方单位、建筑、敌军、中立建筑、盟友和地形。别名只按当步快照授权 | VIEW2 追加己方单位星级，VIEW3 追加盟友和探索地图，VIEW4 追加本席超武计时。旧格式无法承载探索地图或非空计时器时回退到 JSON |
+| 对象与地形 | `NativeView` 分开本方单位、建筑、敌军、中立建筑、盟友和地形。别名只按当步快照授权 | VIEW2 追加己方单位星级，VIEW3 追加盟友和探索地图，VIEW4 追加本席超武计时，VIEW5 追加敌方公开计时和投射体。旧格式无法承载探索地图或非空计时器时回退到 JSON |
 | 生产与候选 | host 发布订单，裁判提供 `production`、`actions` 和当步 ID | `BotReply.ResolveOrders` 按生产类别、对象、墙格或本席超武通道去重。空数组与单个 wait 等价 |
 | 参数化请求 | `actions.rs` 计算能力，`view.rs` 输出 c 行。全局 19 种，单行上限 17，之后再检查执行者类型。当前单位有 15 种潜在能力，建筑有 4 种 | `NativeView.ResolveRequest` 检查 tick、能力、对象和坐标。march 系列仅在缺少探索地图时要求实时地形样本。超武看 `superweapons`，计时器不授权 |
 | 执行 | `protocol.rs` 按 scope 解码数字参数，`View::offers` 和 `Checks` 复核 | SDK 构造器只拼接请求。候选和请求都不保证实际执行 |
@@ -177,3 +177,27 @@ python tests/wasm/check_limits.py --arena ARENA_EXE --host HOST_EXE --game GAME_
 运行 `python tests/protocol/check_parity.py --worker WORKER.exe` 需要 clang++ 和 MoonBit。CI 的 `--cpp-only` 分支只核对 C++ 结果。两个探针把规则、可见对象及格子查询的结果编码为合成移动坐标，逐步对照独立预期，不执行移动。用例覆盖首帧、安静帧、增量、失视、恢复、完整替换和切换模式。每步重复查询 1 次和 8 次，检查结果、帧号、回调顺序以及重复运行的操作数。
 
 独立运行 `ra-arena-wasm-worker bot.wasm --measure` 会向标准错误逐步输出成功回调的名称和操作数。正常协议输出不变，托管入口不接受这个选项。C++ 记录查询区间的耗时，WASM 记录整个回调的操作数。两种量纲不可直接换算，正式裁判仍使用进程 CPU 计费。
+
+VIEW5 在 VIEW4 的计时器与地形之间增加敌方公开计时和投射体。冻结向量见 `view5.hex`。运行 `python tests/protocol/check_sdk.py` 检查六项开关的全部组合。
+
+
+## 实战重建和容量回归
+
+在仓库根目录准备好 Windows x64 的裁判、VERA 主机、零售素材及 `runtime/cpp-sparring` 下的陪练。每次使用新的输出目录。脚本比较每帧状态哈希、观测摘要、容量告警和篡改检测。使用 `--review` 时还检查精确帧、事件顺序和分页筛选。
+
+```powershell
+$common = @('--arena', $arena, '--host', $hostExe, '--game', 'runtime/yr')
+python tests/check-observations.py @common --out runs/compare --modes none compact own --repeat 3
+python tests/check-observations.py @common --out runs/battle --modes compact --vision 00 --battle --review --frames 3600
+python tests/check-observations.py @common --out runs/teams --eight teams --vision 00 --modes compact --frames 320
+python tests/check-observations.py @common --out runs/frequency --intervals 16 8 6 4 --frames 480 --fixed-budget --modes none
+```
+
+`--vision` 第一位是黑幕，第二位是战争迷雾。`--eight ffa` 使用八人混战。`--fixed-budget` 随间隔按比例调整每步 CPU 额度和下单数。要测不同采样相位的捕获率，把 `RA_ARENA_SAMPLE_RUN` 设为上述 `runs/battle/16-compact-0` 的绝对路径，在主机测试中单独运行忽略的 `visible_projectile_sampling_by_phase`。只输出汇总计数。
+
+在 MSVC 开发环境中，使用延迟首步的测试 Bot 核对分片、VIEW5 切换、跳步和复跑。
+
+```powershell
+python tools/build-cpp-bot.py --bot tests/protocol/visuals --out runtime/probe
+python tests/check-observations.py @common --out runs/probe --probe runtime/probe --vision 00 --intervals 8 --frames 320 --modes compact --realtime --review
+```

@@ -258,6 +258,26 @@ pub struct MatchInfo {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PublicTimer {
+    #[serde(rename = "player")]
+    pub player: String,
+    #[serde(rename = "type")]
+    pub type_: String,
+    #[serde(rename = "displaySecondsRemaining")]
+    pub display_seconds_remaining: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct VisibleProjectile {
+    #[serde(rename = "x")]
+    pub x: i32,
+    #[serde(rename = "y")]
+    pub y: i32,
+    #[serde(rename = "z")]
+    pub z: i32,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BotView {
     #[serde(rename = "tick")]
     pub tick: i32,
@@ -295,6 +315,10 @@ pub struct BotView {
     pub superweapon_timers: Option<Vec<BotSuperWeaponTimer>>,
     #[serde(rename = "matchInfo", skip_serializing_if = "Option::is_none")]
     pub match_info: Option<MatchInfo>,
+    #[serde(rename = "enemySuperweaponTimers", skip_serializing_if = "Option::is_none")]
+    pub enemy_superweapon_timers: Option<Vec<PublicTimer>>,
+    #[serde(rename = "enemyProjectiles", skip_serializing_if = "Option::is_none")]
+    pub enemy_projectiles: Option<Vec<VisibleProjectile>>,
 }
 
 #[allow(dead_code)]

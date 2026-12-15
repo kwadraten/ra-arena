@@ -173,7 +173,7 @@ internal static class Program
                         [--ranked-cpp | --allow-unsandboxed-cpp | --mixed-policy FILE [--ranked-mixed QUALIFICATION]]
                         [--bot-cpu-ms N] [--bot-cpu-bank SECONDS] [--bot-wall-ms N] [--no-cpu-limit]
                         [--bot-first-wall-ms N] [--bot-hard-wall-ms N] [--max-platform-stalls N]
-                        [--trace own|none] [--trace-bot NAME]
+                        [--trace own|compact|none] [--trace-bot NAME]
                         [--review] [--video auto|none|DIRECTOR] [--video-view observer|own] [--video-bot NAME]
               vera (default): [--game DIR] [--vera-host FILE] [--vera-viewer FILE]
               cncnet (Windows): [--runtime DIR] [--bridge FILE] [--vera-host FILE for retail map aliases]
@@ -185,8 +185,10 @@ internal static class Program
           trace query FILE [--kind K] [--type T] [--from N] [--to N] [--offered|--chosen|--rejected]
           trace rerun FILE --bot PATH_OR_SPEC [--diff] [--allow-exe-bots | --allow-unsandboxed-cpp]
           trace frame FILE --step N
+          trace export FILE --out FILE [--from N] [--to N]
           review [--run DIR] --round N [--player pN]
-                 (--time MM:SS|end [--area X1,Y1,X2,Y2] [--category KIND]
+                 ((--time MM:SS|end | --frame N) [--area X1,Y1,X2,Y2] [--category KIND]
+                  | --events [--from MM:SS] [--to MM:SS] [--area X1,Y1,X2,Y2] [--category KIND] [--offset N] [--limit N]
                   | --orders --from MM:SS [--to MM:SS] [--kind KIND] [--offset N] [--limit N]
                   | --stats | --charts)
           video --replay FILE (--auto | --director FILE) --out FILE.mp4 [--lock-seat 1|2]
@@ -209,7 +211,7 @@ internal sealed class Options
     {
         for (int i = 0; i < args.Length;)
         {
-            if (args[i] is "--review" or "--orders" or "--stats" or "--charts" or "--no-cpu-limit" or "--allow-exe-bots" or "--allow-unsandboxed-cpp" or "--ranked-cpp" or "--json" or "--full" or
+            if (args[i] is "--review" or "--events" or "--orders" or "--stats" or "--charts" or "--no-cpu-limit" or "--allow-exe-bots" or "--allow-unsandboxed-cpp" or "--ranked-cpp" or "--json" or "--full" or
                 "--offered" or "--chosen" or "--rejected" or "--diff" or "--auto" or "--raw-hash")
             {
                 if (!_flags.Add(args[i][2..])) throw new ArgumentException($"Repeated option: {args[i]}");

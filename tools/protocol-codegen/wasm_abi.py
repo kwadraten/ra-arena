@@ -39,7 +39,7 @@ def collect(base):
     source = one(r'pub const IDENTITY: &str =\s*"(vera=[\d.]+ upstream=[0-9a-f]{40} patch=[\w.-]+)"', identity)
     source = dict(part.split("=") for part in source.split())
     if set(policy) != {"imports", "properties", "orders", "scopes", "callbacks", "worker_ops", "page_capacity",
-                       "room_strings", "type_strings", "cell_strings", "objective_strings", "super_strings"}:
+                       "room_strings", "type_strings", "cell_strings", "objective_strings", "super_strings", "visual_strings"}:
         raise ValueError("unknown or missing WASM profile section")
     imports = re.findall(r'\(\s*"(\w+)",\s*"([^"]+)",?\s*\)', one(r"pub const IMPORTS: .*?= &\[(.*?)\];", abi))
     if len(dict(imports)) != len(imports):
@@ -319,6 +319,12 @@ def outputs(base):
         rust.append(f"pub const GRID_{caps(name)}: i32 = {value};")
         moon.append(f"pub const GRID_{caps(name)} : Int = {value}")
     rule_accessors(base, public["type_strings"], rust, moon)
+    public["visual_strings"] = allowed["visual_strings"]
+    if public["visual_strings"] != dict(projectile=1000200000, timer=1000210000):
+        raise ValueError("review visible sample ranges")
+    for key, value in public["visual_strings"].items():
+        rust.append(f"pub const VISUAL_{key.upper()}: i32 = {value};")
+        moon.append(f"pub const VISUAL_{key.upper()} : Int = {value}")
     public["super_strings"] = allowed["super_strings"]
     if public["super_strings"] != dict(base=1000000000, stride=2):
         raise ValueError("review superweapon string range")

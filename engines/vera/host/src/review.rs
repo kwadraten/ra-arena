@@ -15,7 +15,7 @@ use std::{
 use vera20k_core::{
     rules::{object_type::ObjectCategory, ruleset::RuleSet},
     sim::{
-        combat::{TargetKind, veterancy::VeterancyRank},
+        combat::{KillSource, TargetKind, veterancy::VeterancyRank},
         command::{Command, CommandEnvelope},
         intern::InternedId,
         miner::ResourceType,
@@ -24,6 +24,49 @@ use vera20k_core::{
         world::{Simulation, entity_object_type},
     },
 };
+
+// Only the replay verifier installs this observer, one committed step at a time.
+// Discard attacker handles immediately, before the victim loses its sight.
+thread_local! {
+    static DEATHS: std::cell::RefCell<Vec<(InternedId, Value)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+fn death(sim: &Simulation, rules: &RuleSet, id: u64, source: KillSource, warhead: i32) {
+    use crate::{contacts::visible_contact, policy::Relation};
+    let Some(victim) = sim.entities().get(id) else { return };
+    let Some(ty) = entity_object_type(sim.interner(), victim, rules) else { return };
+    if ty.invisible_in_game || ty.strength <= 0 { return; }
+    let owner = victim.owner();
+    let visible = match source {
+        KillSource::Techno(Some(attacker)) => sim.entities().get(attacker).and_then(|e| {
+            let side = if attacker == id { "self" }
+                else if owner == e.owner() { "own" }
+                else if matches!(visible_contact(sim, rules, owner, attacker), Some((_, Relation::Enemy))) {
+                    "enemy"
+                } else { return None };
+            let kind = entity_object_type(sim.interner(), e, rules)?;
+            (!kind.invisible && !kind.invisible_in_game).then_some((side, kind.id.as_str()))
+        }),
+        _ => None,
+    };
+    let (side, code) = visible.unwrap_or(("unknown", "unknown"));
+    // Only recognizable effects have a public name. No raw damage indices,
+    // launcher references, invisible firer types or source positions.
+    let effect = if warhead >= 0 && rules.radiation_site_warhead()
+        .is_some_and(|w| rules.warhead_index(&w.id) == Some(warhead as u32)) { "radiation" }
+        else if warhead >= 0 && rules.warhead_index("NUKE") == Some(warhead as u32) { "nuclear" }
+        else if visible.is_some() && warhead >= 0 { "damage" }
+        else { "unknown" };
+    let row = json!({"kind":"destroyed","category":category(victim,ty),"type":ty.id,
+        "cell":[victim.position.rx(),victim.position.ry()],
+        "cause":{"relation":side,"type":code,"effect":effect}});
+    DEATHS.with_borrow_mut(|rows| rows.push((owner, row)));
+}
+
+pub fn capture<T>(run: impl FnOnce() -> T) -> T {
+    DEATHS.with_borrow_mut(Vec::clear);
+    Simulation::arena_observe_deaths(death, run)
+}
 
 pub struct Rows(BufWriter<File>);
 impl Rows {
@@ -267,14 +310,30 @@ fn player(sim: &Simulation, rules: &RuleSet, owner: InternedId, orders: bool) ->
 }
 
 impl Rows {
-    pub fn snapshot(
-        &mut self,
+    pub fn deaths(&mut self, owners: &[InternedId], frame: u64) -> Result<()> {
+        DEATHS.with_borrow_mut(|rows| {
+            for (sequence, (owner, mut row)) in rows.drain(..).enumerate() {
+                row["frame"] = json!(frame);
+                row["sequence"] = json!(sequence);
+                row["player"] = json!(owners.iter().position(|&o| o == owner).map(seat_label));
+                self.write(&row)?;
+            }
+            Ok(())
+        })
+    }
+
+    pub fn snapshot(&mut self, sim: &Simulation, rules: &RuleSet, owners: &[InternedId],
+                    controlled: usize, hz: u64) -> Result<()> {
+        self.write(&Self::sample(sim, rules, owners, controlled, hz))
+    }
+
+    pub fn sample(
         sim: &Simulation,
         rules: &RuleSet,
         owners: &[InternedId],
         controlled: usize,
         hz: u64,
-    ) -> Result<()> {
+    ) -> Value {
         let mut players = BTreeMap::new();
         for (i, &owner) in owners.iter().enumerate() {
             players.insert(seat_label(i), player(sim, rules, owner, i < controlled));
@@ -304,9 +363,8 @@ impl Rows {
                 }
             }
         }
-        self.write(
-            &json!({"frame":sim.session().tick(),"hz":hz,"players":players,"resources":resources}),
-        )
+        json!({"frame":sim.session().tick(),"hz":hz,"players":players,"resources":resources,
+               "projectiles":crate::view::projectile_points(sim, rules, None)})
     }
 }
 
@@ -365,6 +423,44 @@ mod tests {
         assert_eq!(march["target"]["cell"], json!([15, 0]));
         assert_eq!(march["commandCell"], json!([9, 2]));
         assert!(march.get("waypoints").is_none());
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets"]
+    fn lethal_observer_filters_hidden_sources_and_duplicates() -> Result<()> {
+        use crate::config::{MatchConfig, game_dir};
+        use vera20k_core::sim::{combat::KillCallback, world::UninitContext};
+        let cfg = MatchConfig::load(&Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../examples/vera-match.json"))?;
+        let mut game = crate::launch::launch(&game_dir(None)?, &cfg)?;
+        let (x,y) = game.starts[0];
+        let (ex,ey) = game.starts[1];
+        let (owner,foe) = (game.owners[0], game.owners[1]);
+        let rt = &mut game.scene.runtime;
+        let rules = &rt.resources.rules;
+        let sim = &mut rt.simulation;
+        let building = sim.spawn_object_with_map_overlays("GAPOWR", owner, x-4, y+2, 0, rules).unwrap();
+        let hidden = sim.spawn_object_at_height("MGTK", foe, ex-2, ey, 0, 0, rules).unwrap();
+        let other = sim.spawn_object_at_height("HTNK", foe, ex+2, ey, 0, 0, rules).unwrap();
+        let reason = |attacker| {
+            capture(|| death(sim, rules, building, KillSource::Techno(Some(attacker)), -1));
+            DEATHS.with_borrow(|rows| rows[0].1.clone())
+        };
+        let row = reason(hidden);
+        assert_eq!(row, reason(other));
+        assert_eq!(row["cause"]["type"], "unknown");
+        assert_eq!(row["category"], "building");
+        capture(|| {
+            for _ in 0..2 {
+                sim.record_the_kill(building, KillSource::Techno(Some(hidden)),
+                    KillCallback::Terminal, UninitContext::new(rules));
+            }
+        });
+        DEATHS.with_borrow(|rows| {
+            assert_eq!(rows.len(), 1);
+            assert_eq!(rows[0].1, row);
+        });
+        Ok(())
     }
 
     #[test]

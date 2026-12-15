@@ -18,6 +18,20 @@ internal static partial class TerrainBitmap
 
 internal sealed partial class BinaryBotView
 {
+    private void WritePublicTimer(PublicTimer row)
+    {
+        Symbol(row.Player);
+        Symbol(row.Type);
+        Int(row.DisplaySecondsRemaining);
+    }
+
+    private void WriteVisibleProjectile(VisibleProjectile row)
+    {
+        Int(row.X);
+        Int(row.Y);
+        Int(row.Z);
+    }
+
     private void WriteEconomy(Economy row)
     {
         Int(row.Credits);
@@ -94,6 +108,8 @@ internal sealed partial class BinaryBotView
 
     internal static bool Supports(BotView view, int version) =>
         (view.ExploredTerrain is null || version >= 3) &&
+        (view.EnemyProjectiles is not { Length: > 0 } || version >= 5) &&
+        (view.EnemySuperweaponTimers is not { Length: > 0 } || version >= 5) &&
         (view.SuperweaponTimers is not { Length: > 0 } || version >= 4);
 
     private void WriteBody(BotView view, byte[] terrain, int version)
@@ -116,6 +132,8 @@ internal sealed partial class BinaryBotView
         if (version >= 3) Rows(view.Allies, row => WriteBotUnit(row, version >= 3));
         if (version >= 3) Rows(view.ExploredTerrain, WriteExploredRow);
         if (version >= 4) Rows(view.SuperweaponTimers, WriteBotSuperWeaponTimer);
+        if (version >= 5) Rows(view.EnemySuperweaponTimers, WritePublicTimer);
+        if (version >= 5) Rows(view.EnemyProjectiles, WriteVisibleProjectile);
         Int(terrain.Length);
         _body.Write(terrain);
     }

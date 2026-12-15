@@ -176,6 +176,8 @@ pub fn rule_factories_at(code : Bytes, index : Int) -> Bytes? { rule_element(cod
 pub const RULE_CAPABILITIES : Int = 77
 pub fn rule_capabilities_count(code : Bytes) -> Int? { rule_number(code, RULE_CAPABILITIES) }
 pub fn rule_capabilities_at(code : Bytes, index : Int) -> Bytes? { rule_element(code, RULE_CAPABILITIES, index) }
+pub const VISUAL_PROJECTILE : Int = 1000200000
+pub const VISUAL_TIMER : Int = 1000210000
 pub const SUPER_BASE : Int = 1000000000
 pub const SUPER_STRIDE : Int = 2
 pub fn competitor_seats() -> Int? { room_number(4200, b"ra-arena/match-info-v1/competitorSeats/") }

@@ -140,6 +140,7 @@ pub struct Extensions {
     pub player_roster: bool,
     pub own_veterancy: bool,
     pub map_knowledge: bool,
+    pub public_visuals: bool,
     pub strategic_movement: bool,
 }
 

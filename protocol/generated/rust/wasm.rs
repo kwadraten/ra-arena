@@ -193,6 +193,8 @@ pub const RULE_TECH_LEVEL: i32 = 2;
 pub const RULE_PREREQUISITES: i32 = 3;
 pub const RULE_FACTORIES: i32 = 68;
 pub const RULE_CAPABILITIES: i32 = 77;
+pub const VISUAL_PROJECTILE: i32 = 1000200000;
+pub const VISUAL_TIMER: i32 = 1000210000;
 pub const SUPER_BASE: i32 = 1000000000;
 pub const SUPER_STRIDE: i32 = 2;
 pub fn room_strings(info: &crate::model::MatchInfo, out: &mut std::collections::BTreeMap<i32, String>) {

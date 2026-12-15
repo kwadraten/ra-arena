@@ -9,6 +9,25 @@ internal sealed class PipelineProfile
 
     internal double ParseMs, FilterMs, DecideMs, HostReplyMs, TraceMs;
     internal int ParsedViews;
+    internal double EncodeMs, HashMs;
+    private readonly Dictionary<int, List<int>> _sizes = [];
+    internal void Record(int seat, int bytes, double elapsed)
+    {
+        lock (_sizes)
+        {
+            EncodeMs += elapsed;
+            if (!_sizes.TryGetValue(seat, out var list)) _sizes.Add(seat, list = []);
+            list.Add(bytes);
+        }
+    }
+
+    private static object Distribution(List<int> sizes)
+    {
+        sizes.Sort();
+        int At(double q) => sizes[(int)Math.Ceiling(q * sizes.Count) - 1];
+        return new { count = sizes.Count, p50 = At(.5), p95 = At(.95), p99 = At(.99), max = sizes[^1],
+            warnings = sizes.Count(n => n >= BotProtocol.ObservationBytes * .8) };
+    }
     internal long ViewBytes, BotObservationBytes;
 
     internal static double Elapsed(long started) => Stopwatch.GetElapsedTime(started).TotalMilliseconds;
@@ -20,7 +39,8 @@ internal sealed class PipelineProfile
             Assets.WriteJson(Path.Combine(output, $"pipeline-{round}.json"), new
             {
                 round, decisions, ParsedViews, ViewBytes, wallMs = Elapsed(_started),
-                ParseMs, FilterMs, DecideMs, HostReplyMs, TraceMs, BotObservationBytes,
+                ParseMs, FilterMs, DecideMs, HostReplyMs, TraceMs, BotObservationBytes, EncodeMs, HashMs,
+                bySeat = _sizes.ToDictionary(p => Tournament.Seat(p.Key), p => Distribution(p.Value)),
             });
         }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)

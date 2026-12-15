@@ -28,6 +28,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private bool _mapObjects;
     private bool _playerRoster;
     private bool _ownVeterancy;
+    private bool _publicVisuals;
     private bool _undeploy;
     private bool _mapKnowledge;
     private bool _strategicMovement;
@@ -116,6 +117,11 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (Assets.IsWithin(game, output)) throw new ArgumentException("--out must be outside the retail game directory");
         string? hostVersion = await VersionAsync(host, ct);
         RecordHostVersion(manifest, hostVersion);
+        if (manifest.GetValueOrDefault("trace") is "compact" &&
+            hostVersion?.Contains("trace-views-v1", StringComparison.Ordinal) != true)
+            throw new ArgumentException("compact requires a VERA host with trace-views-v1");
+        if (!cfg.Shroud && hostVersion?.Contains("shroud-v1", StringComparison.Ordinal) != true)
+            throw new ArgumentException("shroud: false requires a VERA host with shroud-v1");
         if (cfg.Crates && hostVersion?.Contains("crates-v1", StringComparison.Ordinal) != true)
             throw new ArgumentException("crates: true requires a VERA host with crates-v1");
         if (cfg.GameMode is { } selected)
@@ -141,7 +147,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             {
                 cfg.StartingCredits, cfg.UnitCount, bases = cfg.FullGame, shortGame = cfg.ShortGame ?? cfg.FullGame,
                 cfg.Superweapons, mcvRedeploy = cfg.McvRedeploy ?? false, fogOfWar = cfg.FogOfWar ?? false,
-                shroud = true, crates = cfg.Crates, allyChangeAllowed = false,
+                shroud = cfg.Shroud, crates = cfg.Crates, allyChangeAllowed = false,
                 cfg.AllowPowerToggle, cfg.AllowSetArchive, cfg.AllowPaidSuperweapons
             };
             manifest["forcedOptions"] = forced;
@@ -212,6 +218,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         manifest["playerRoster"] = _playerRoster;
         _ownVeterancy = hostVersion?.Contains("own-veterancy", StringComparison.Ordinal) == true;
         manifest["ownVeterancy"] = _ownVeterancy;
+        _publicVisuals = hostVersion?.Contains("public-visuals-v1", StringComparison.Ordinal) == true;
+        manifest["publicVisuals"] = _publicVisuals;
         _mapKnowledge = hostVersion?.Contains("map-knowledge", StringComparison.Ordinal) == true;
         manifest["mapKnowledge"] = _mapKnowledge;
         _undeploy = hostVersion?.TrimEnd(')').Split(';', StringSplitOptions.TrimEntries).Contains("undeploy", StringComparer.Ordinal) == true;
@@ -303,6 +311,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (cfg.McvRedeploy is { } redeploy)
             doc["mcvRedeploy"] = redeploy;
         if (cfg.Crates) doc["crates"] = true;
+        if (!cfg.Shroud) doc["shroud"] = false;
         doc["fogOfWar"] = cfg.FogOfWar == true;
         if (_ruleChunks) doc["ruleChunks"] = true;
         if (_terrainGems)
@@ -317,6 +326,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             doc["playerRoster"] = true;
         if (_ownVeterancy)
             doc["ownVeterancy"] = true;
+        if (_publicVisuals) doc["publicVisuals"] = true;
         if (_undeploy) doc["undeploy"] = true;
         if (_mapKnowledge)
             doc["mapKnowledge"] = true;

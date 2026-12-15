@@ -149,3 +149,9 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 Stock 超时空先提交 `ChronoSphereSpecial` 的源格；主机必须先看到其命令被引擎接纳并确认精确源格，之后才公布 `ChronoWarpSpecial` 的目标能力。每席仅保留一个待完成的源；引擎清除选择或完成后即不能重复提交目标。Ares 付费两段则使用引擎的单次事务票据，收到已保存的票据后才公布目的类型。两步不能放在同一批。
 
 外部 bot 启动、预算和赛事计分由 [.NET 编排器](matches.md) 负责，不在主机内执行。若因弃权提前停止主机，不会收到正常 `RESULT` 或完整回放。
+
+## 可见信息和离线投影
+
+主机能力 `shroud-v1` 支持房间开关 `shroud`。默认开启，与 `fogOfWar` 相互独立。`public-visuals-v1` 和房间 `publicVisuals` 启用 VR1 v6 的 S 与 J 行。S 行给公开敌方玩家、类型和显示秒数。J 行给量化后的 x、y、z。每个视图最多 1,024 条 S、8,192 条 J，仍受 500,000 字节总上限约束。超出容量终止投影并报错，不截掉候选或按命中概率筛选。字段见 [VR1](../protocol/generated/vr1.md)。
+
+`trace-views-v1` 提供 `verify --config FILE --replay FILE --trace-views SEAT`，座位从 0 计数。每个决策前状态以 `VR FRAME LENGTH` 行和 LENGTH 字节的 VR1 数据输出。`review-v2` 提供 `--review-frame N` 的精确快照和 `--review-snapshots FILE` 的配套事件文件。所有输出在校验通过后使用，详见 [trace](trace.md) 和 [复盘](agent-review.md)。

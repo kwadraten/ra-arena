@@ -100,6 +100,8 @@ pub struct MatchConfig {
     #[serde(default)]
     pub map_knowledge: bool,
     #[serde(default)]
+    pub public_visuals: bool,
+    #[serde(default)]
     pub strategic_movement: bool,
     /// Only project the new VR1 candidate to controllers that can parse it.
     #[serde(default)]
@@ -114,6 +116,7 @@ pub struct MatchConfig {
     pub max_orders_per_step: usize,
     pub game_speed: Option<i32>,
     pub mcv_redeploy: Option<bool>,
+    pub shroud: Option<bool>,
     pub fog_of_war: Option<bool>,
     pub crates: Option<bool>,
     /// Legacy launch field accepted for compatibility with external controllers.

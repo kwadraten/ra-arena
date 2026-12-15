@@ -1,5 +1,5 @@
 schema = 1
-versions = [1, 2, 3, 4]
+versions = [1, 2, 3, 4, 5]
 header = "VIEW{version} {payload_bytes}\n"
 endian = "little"
 integer = "i32"
@@ -15,7 +15,9 @@ economy_presence = "u8"
 terrain = "i32_bytes_grid1"
 
 [layout]
-BotView = ["tick", "frame", "maxOrdersPerStep", "rally", "economy", "units", "buildings", "enemies", "neutralBuildings", "actions", "production", "superweapons", "players", "allies", "exploredTerrain", "superweaponTimers", "terrain"]
+BotView = ["tick", "frame", "maxOrdersPerStep", "rally", "economy", "units", "buildings", "enemies", "neutralBuildings", "actions", "production", "superweapons", "players", "allies", "exploredTerrain", "superweaponTimers", "enemySuperweaponTimers", "enemyProjectiles", "terrain"]
+PublicTimer = ["player", "type", "displaySecondsRemaining"]
+VisibleProjectile = ["x", "y", "z"]
 Economy = ["credits", "powerOutput", "powerDrain"]
 BotUnit = ["id", "category", "type", "mode", "owner", "x", "y", "health", "cargo", "occupants", "capacity", "capabilities", "veterancy"]
 BotAction = ["id", "kind", "unit", "type", "category", "target", "x", "y"]
@@ -34,6 +36,8 @@ own = 4
 allies = 3
 exploredTerrain = 3
 superweaponTimers = 4
+enemySuperweaponTimers = 5
+enemyProjectiles = 5
 
 [veterancy_since]
 units = 2
@@ -44,3 +48,5 @@ matchInfo = "present"
 always = ["trace", "disabled", "unencodable_grid", "wire_too_large"]
 exploredTerrain = "present"
 superweaponTimers = "nonempty"
+enemySuperweaponTimers = "nonempty"
+enemyProjectiles = "nonempty"

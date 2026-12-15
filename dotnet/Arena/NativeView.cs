@@ -86,7 +86,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                                     SkirmishProof? Skirmish, Dictionary<int, string[]>? Capabilities = null,
                                     BotSuperWeapon[]? Superweapons = null, NativePlayer[]? Players = null,
                                     NativeEnemy[]? Allies = null, ExploredRow[]? ExploredTerrain = null,
-                                    BotSuperWeaponTimer[]? SuperweaponTimers = null)
+                                    BotSuperWeaponTimer[]? SuperweaponTimers = null,
+                                    PublicTimer[]? EnemySuperweaponTimers = null, VisibleProjectile[]? EnemyProjectiles = null)
 {
     // VR1 fields generated from protocol/transport/vr1.toml. Do not edit marked fields.
     internal const int FileCap = Vr1Limits.Bytes;
@@ -153,6 +154,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         bool gemRows = yr6 || vera && terrainGems && sdk == 6;
         var capabilities = new Dictionary<int, string[]>();
         var superweapons = new Dictionary<string, BotSuperWeapon>(StringComparer.Ordinal);
+        List<PublicTimer>? publicTimers = null;
+        List<VisibleProjectile>? projectiles = null;
         var superweaponTimers = new Dictionary<string, BotSuperWeaponTimer>(StringComparer.Ordinal);
         Phase phase = phaseRaw switch
         {
@@ -360,6 +363,16 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                         !superweapons.TryAdd(code, new(code, fields[2])))
                         throw new InvalidDataException("Invalid superweapon capability");
                     break;
+                case /* VR1:projectile */ ["J", var px, var py, var pz] when vera && sdk == 6:
+                    if ((projectiles ??= []).Count >= 8192) throw new InvalidDataException("Projectile row limit");
+                    projectiles.Add(new(Natural(px, 131071), Natural(py, 131071), Integer(pz)));
+                    break;
+                case /* VR1:publicTimer */ ["S", var house, var sw, var seconds] when vera && sdk == 6:
+                    if (!TypeToken(sw) || (publicTimers ??= []).Count >= 1024 ||
+                        !players.Any(p => p.Name == house && !p.Own))
+                        throw new InvalidDataException("Invalid public timer");
+                    publicTimers.Add(new(house, sw, Natural(seconds)));
+                    break;
                 case /* VR1:timer */ ["W", var timerCode, "charging" or "paused" or "ready" or "idle" or "draining", var frames]
                     when vera && sdk == 6:
                     if (!TypeToken(timerCode) || timerCode.Contains(':') || superweaponTimers.Count >= 128 ||
@@ -483,7 +496,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                      capabilities, sdk == 6 ? superweapons.Values.ToArray() : null,
                      players.Count > 0 ? players.ToArray() : null,
                      explored is null ? null : allies.Values.ToArray(), explored?.Values.ToArray(),
-                     superweaponTimers.Count == 0 ? null : superweaponTimers.Values.ToArray());
+                     superweaponTimers.Count == 0 ? null : superweaponTimers.Values.ToArray(), publicTimers?.ToArray(), projectiles?.ToArray());
     }
 
     private static string[] Fields(string row) => row.TrimEnd('\r').Split('\t');
@@ -604,7 +617,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         return new(tick, Frame, rally, unitViews.ToArray(), Economy, buildingViews.ToArray(),
                      Terrain, visible, actions, Production, neutral, SdkVersion == 6 ? maxOrdersPerStep : 1, Superweapons,
                      Players?.Select(p => new BotPlayer(p.Name, p.Country, p.Human, p.Defeated, p.Own)).ToArray(),
-                     Allies?.Select(ProjectContact).ToArray(), ExploredTerrain, SuperweaponTimers);
+                     Allies?.Select(ProjectContact).ToArray(), ExploredTerrain, SuperweaponTimers, null, EnemySuperweaponTimers, EnemyProjectiles);
 
         BotAction Project(NativeOrder o, int i)
         {

@@ -32,6 +32,8 @@
 | 14 | `src/sim/building_entry.rs`、`src/sim/world/{mod,sim_construction,world_hash}.rs`、`src/sim/replay.rs` | Arena 对局禁止回收狂兽人，包括运输载具中的乘员。规则随回放开局记录，旧回放默认关闭 | 否：比赛规则 |
 | 15 | `src/sim/world/master_frame.rs`、`src/sim/replay.rs` | Arena 按存活方结束时，在当前帧生成终局比分。文件与实时回放复算这一尾步并校验哈希 | 否：Arena 终局规则 |
 | 16 | `src/sim/world/{mod,sim_construction,world_hash,house_defeat}.rs`、`src/sim/replay.rs` | 防守场景保留各方淘汰状态，跳过本地胜负音频等待和退出请求。开关进入初始哈希，随回放恢复，缺省关闭 | 否，场景裁决规则 |
+| 17 | `src/sim/world/shroud_refresh.rs`、`src/sim/replay.rs` | 关闭初始黑幕时让所有受控人类席位执行相同揭图。回放启动信息使用可选标记，旧回放保留原路径 | 否，Arena 多席开局 |
+| 18 | `src/sim/combat/record_kill.rs` | 复盘专用线程观察器在终结记账前读取死亡，过滤重复、换主和出售回调 | 否，无持久状态 |
 
 地图 `plot` 不需要新增 vendored 补丁：`src/rules/object_type/reader.rs` 已读取 `SpySat`，`src/sim/world/sim_frame_upkeep.rs` 的 `assess_house_spy_sat` 已处理卫星启停、揭图和重置本席黑幕。Arena 只在自己的 host 投影（`engines/vera/host/src/contacts.rs`、`actions.rs`、`view.rs`）按会话 `FogOfWar` 选择当前视线或已揭开格；敌方裂缝、隐形与无效对象过滤保持有效，不改模拟状态。
 
@@ -48,6 +50,9 @@
 仓库根目录以 Rust 1.98.0 和根锁文件构建 host。播放器使用 vendored 锁文件和 `arena` feature。覆盖旧程序之前，保留 v0.4.3 的 `ra-arena-vera`、`ra-arena-viewer` 和对应锁文件于 `runtime/vera-legacy/0.4.3/`。旧版源码可从升级前的提交 `72529902e` 重新构建。运行时仅从可执行程序所属的 `target` 同级目录查找这组文件。版本不匹配时停止，不要改写回放版本。分派范围见[回放协议](vera-protocol.md)。
 
 ## 完整文件清单
+
+- `src/sim/combat/record_kill.rs`
+- `src/sim/world/shroud_refresh.rs`
 
 比较正式的 v0.4.9 树与已提交的 vendored 树可用 `git diff --name-only f46268e28d6e987c5215e007f5135b5a49f8d723 HEAD:third_party/vera20k`。再用 `git status --short -- third_party/vera20k` 检查其上的本地修改。下列路径均相对于 `third_party/vera20k`：
 

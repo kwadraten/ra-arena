@@ -17,7 +17,9 @@ internal static class TraceSelfTest
         };
         var round = new Round(17, 42, 0, ["own", "spar"]);
         var swap = round with { Bots = ["spar", "own"] };
-        Require(BotTrace.OwnSeat("own", null, round, 2, scripts) == 0 && BotTrace.OwnSeat("own", "own", swap, 2, scripts) == 1 &&
+        Require(BotTrace.OwnSeat("compact", null, round, 2, scripts) == 0 &&
+            BotTrace.OwnSeat("compact", "spar", round, 2, scripts) == null &&
+            BotTrace.OwnSeat("own", null, round, 2, scripts) == 0 && BotTrace.OwnSeat("own", "own", swap, 2, scripts) == 1 &&
             BotTrace.OwnSeat("none", "own", round, 2, scripts) is null && BotTrace.OwnSeat("own", "spar", round, 2, scripts) is null &&
             BotTrace.OwnSeat("own", null, swap, 2, scripts) is null &&
             BotTrace.OwnSeat("own", "exe", round with { Bots = ["exe", "own"] }, 2, scripts) is null &&

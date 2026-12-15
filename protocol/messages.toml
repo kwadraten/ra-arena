@@ -10,7 +10,7 @@ unterminated = "protocol_error"
 boot = "BOOT"
 observation = "BotView"
 categories = ["runtime_error", "timeout", "cpu_limit", "invalid_action", "protocol_error", "crashed"]
-formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4"]
+formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5"]
 
 [limits]
 observation_bytes = 1048576

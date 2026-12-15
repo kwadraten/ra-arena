@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Security.Cryptography;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -10,7 +11,7 @@ internal static class ReviewCommand
 {
     private sealed record Index(int Version, int Round, string StateHash, string ReplaySha256,
         string SnapshotsSha256, string OrdersSha256, int Frames, int Hz, string Status, string[] Winners,
-        Dictionary<string, string> Coverage);
+        Dictionary<string, string> Coverage, string? EventsSha256 = null, string? RoomSha256 = null);
 
     private static string Digest(Stream input) => Convert.ToHexString(SHA256.HashData(input));
     private static string Digest(string path)
@@ -33,8 +34,13 @@ internal static class ReviewCommand
         if (hz <= 0 || opening["frame"]!.GetValue<int>() != 0 ||
             Parse(File.ReadLines(snapshots).Last())["frame"]!.GetValue<int>() != result.GameTimeFrames)
             throw new InvalidDataException("Incomplete review snapshots");
-        var index = new Index(1, round, result.StateHash!, Digest(replay), Digest(snapshots), Digest(orders),
-            result.GameTimeFrames, hz, result.Result.Status, result.Result.WinningSeats, coverage);
+        var events = Path.ChangeExtension(snapshots, "events.jsonl");
+        bool visuals = opening["projectiles"] is JsonArray;
+        var index = new Index(visuals ? 2 : 1, round, result.StateHash!, Digest(replay), Digest(snapshots), Digest(orders),
+            result.GameTimeFrames, hz, result.Result.Status, result.Result.WinningSeats, coverage,
+            visuals ? Digest(events) : null,
+            visuals ? Digest(Path.Combine(output, "engine", $"round-{round}.json")) : null);
+        if (visuals) File.Move(events, Path.Combine(dir, "events.jsonl"));
         File.Move(snapshots, Path.Combine(dir, "snapshots.jsonl"));
         File.Move(orders, Path.Combine(dir, "orders.jsonl"));
         // Publish the completion marker last.
@@ -72,7 +78,7 @@ internal static class ReviewCommand
         if (!File.Exists(marker))
             throw new ArgumentException("No verified review available. Use run --review on a public self-test.");
         var index = JsonSerializer.Deserialize<Index>(File.ReadAllBytes(marker), Program.Json);
-        if (index is not { Version: 1, Hz: > 0, Status: "finished" or "timeout" } || index.Round != round)
+        if (index is not { Version: 1 or 2, Hz: > 0, Status: "finished" or "timeout" } || index.Round != round)
             throw new InvalidDataException("Invalid review index");
         // A detached review bundle is sufficient. If the original match is still
         // present, reject a bundle accidentally copied from another round.
@@ -84,14 +90,17 @@ internal static class ReviewCommand
         var snapshots = Rows(dir, "snapshots", index.SnapshotsSha256);
         var orders = Rows(dir, "orders", index.OrdersSha256);
         object result;
-        if (opts.Flag("orders"))
+        if (opts.Flag("events"))
+            result = Events(index, Rows(dir, "events", index.EventsSha256 ??
+                throw new ArgumentException("This review predates destruction events")), player, opts);
+        else if (opts.Flag("orders"))
             result = Orders(index, orders, player, opts);
         else if (opts.Flag("stats"))
             result = Statistics(index, snapshots, orders, player);
         else if (opts.Flag("charts"))
             result = Charts(index, snapshots, player);
         else
-            result = Snapshot(index, snapshots, player, opts);
+            result = Snapshot(index, snapshots, player, opts, replay, Path.Combine(root, "engine", $"round-{round}.json"));
         opts.CheckUnused();
         Console.WriteLine(JsonSerializer.Serialize(result, Program.Json));
     }
@@ -113,20 +122,80 @@ internal static class ReviewCommand
             orders = rows.Take(limit), nextOffset = rows.Count > limit ? (int?)(offset + limit) : null };
     }
 
-    private static JsonObject Snapshot(Index index, IEnumerable<JsonObject> snapshots, string? player, Options opts)
+    private static (int[]? Area, string? Category) Filters(Options opts)
     {
-        string time = opts.Required("time");
-        long target = time == "end" ? index.Frames : Frame(time, index.Hz);
-        if (target > index.Frames) throw new ArgumentException("Time exceeds round duration. Use --time end.");
-        var row = snapshots.TakeWhile(s => (long)s["frame"]! <= target).Last();
         var area = opts.Optional("area")?.Split(',').Select(s => Number(s, 65535)).ToArray();
         if (area != null && (area.Length != 4 || area[0] > area[2] || area[1] > area[3]))
             throw new ArgumentException("Expected --area x1,y1,x2,y2");
         string? category = opts.Optional("category");
         if (category is not (null or "vehicle" or "naval" or "infantry" or "aircraft" or "building"))
             throw new ArgumentException("Unknown category");
-        bool Inside(JsonNode o, int pos) => area == null ||
-            (int)o[pos]! >= area[0] && (int)o[pos]! <= area[2] && (int)o[pos+1]! >= area[1] && (int)o[pos+1]! <= area[3];
+        return (area, category);
+    }
+
+    private static bool Inside(int[]? area, JsonNode o, int pos, int shift = 0) =>
+        area == null || (int)o[pos]! >> shift >= area[0] && (int)o[pos]! >> shift <= area[2] &&
+            (int)o[pos+1]! >> shift >= area[1] && (int)o[pos+1]! >> shift <= area[3];
+
+    private static object Events(Index index, IEnumerable<JsonObject> events, string? player, Options opts)
+    {
+        long from = opts.Optional("from") is { } start ? Frame(start, index.Hz) : 0;
+        long to = opts.Optional("to") is { } end ? Frame(end, index.Hz) : index.Frames + 1L;
+        if (to <= from) throw new ArgumentException("--to must be later than --from");
+        var (area, category) = Filters(opts);
+        int offset = Number(opts.Optional("offset") ?? "0", int.MaxValue - 512);
+        int limit = Number(opts.Optional("limit") ?? "128", 512);
+        if (limit == 0) throw new ArgumentException("--limit must be positive");
+        var rows = events.TakeWhile(o => (long)o["frame"]! < to)
+            .Where(o => (long)o["frame"]! >= from && (player == null || (string?)o["player"] == player) &&
+                (category == null || (string?)o["category"] == category) && Inside(area, o["cell"]!, 0))
+            .Skip(offset).Take(limit + 1).ToList();
+        return new { fromFrame = from, toFrameExclusive = to, index.Hz, index.Frames,
+            events = rows.Take(limit), nextOffset = rows.Count > limit ? (int?)(offset + limit) : null };
+    }
+
+    private static JsonObject Exact(Index index, string replay, string room, long frame)
+    {
+        if (!File.Exists(replay) || !File.Exists(room) || index.RoomSha256 != Digest(room))
+            throw new InvalidDataException("Unsampled frame requires the original v2 replay, room and matching host");
+        var info = ProjectionHost.Start(replay, room);
+        info.ArgumentList.Add("--review-frame");
+        info.ArgumentList.Add(frame.ToString(System.Globalization.CultureInfo.InvariantCulture));
+        using var process = Process.Start(info) ?? throw new InvalidDataException("Cannot start review host");
+        var output = process.StandardOutput.ReadToEndAsync();
+        if (!process.WaitForExit(600000))
+        {
+            process.Kill(entireProcessTree: true);
+            throw new TimeoutException("Review verification timed out");
+        }
+        var lines = output.GetAwaiter().GetResult().Split(['\r','\n'], StringSplitOptions.RemoveEmptyEntries);
+        string? sample = lines.SingleOrDefault(s => s.StartsWith("SNAPSHOT ", StringComparison.Ordinal));
+        if (process.ExitCode != 0 || sample == null ||
+            !lines[^1].EndsWith($" final_tick={index.Frames} hash={index.StateHash}", StringComparison.Ordinal))
+            throw new InvalidDataException("Failed to verify the exact frame");
+        var row = Parse(sample[9..]);
+        if ((long)row["frame"]! != frame) throw new InvalidDataException("Unexpected snapshot frame");
+        return row;
+    }
+
+    private static JsonObject Snapshot(Index index, IEnumerable<JsonObject> snapshots, string? player, Options opts,
+                                       string replay, string room)
+    {
+        string? exact = opts.Optional("frame");
+        string? time = exact == null ? opts.Required("time") : null;
+        long target = exact != null ? Number(exact) : time == "end" ? index.Frames : Frame(time!, index.Hz);
+        if (target > index.Frames) throw new ArgumentException("Time exceeds round duration. Use --time end.");
+        var row = snapshots.TakeWhile(s => (long)s["frame"]! <= target).Last();
+        if (exact != null && (long)row["frame"]! != target)
+            row = Exact(index, replay, room, target);
+        var (area, category) = Filters(opts);
+        if (category != null) row.Remove("projectiles");
+        else if (row["projectiles"] is JsonArray points)
+        {
+            for (int i = points.Count - 1; i >= 0; i--)
+                if (!Inside(area, points[i]!, 0, 8)) points.RemoveAt(i);
+            row["projectileUnitsPerCell"] = 256;
+        }
         var players = row["players"]!.AsObject();
         foreach (var (key, data) in players.ToArray())
         {
@@ -135,14 +204,14 @@ internal static class ReviewCommand
             p.Remove("stats");
             var objects = p["objects"]!.AsArray();
             for (int i = objects.Count - 1; i >= 0; i--)
-                if (!Inside(objects[i]!, 1) || category != null && (string?)objects[i]![5] != category)
+                if (!Inside(area, objects[i]!, 1) || category != null && (string?)objects[i]![5] != category)
                     objects.RemoveAt(i);
         }
         var resources = row["resources"]!.AsArray();
         if (category != null) row.Remove("resources");
         else if (area != null)
             for (int i = resources.Count - 1; i >= 0; i--)
-                if (!Inside(resources[i]!, 0)) resources.RemoveAt(i);
+                if (!Inside(area, resources[i]!, 0)) resources.RemoveAt(i);
         row["objectFields"] = new JsonArray("type", "x", "y", "healthPercent", "veterancy", "category");
         row["requestedFrame"] = target;
         return row;

@@ -6,6 +6,21 @@ fn view() -> BotView {
 }
 
 #[test]
+fn visible_samples_are_snapshot_local() {
+    let mut seat = Seat::default();
+    let mut v = view();
+    v.enemy_projectiles = Some(vec![super::model::VisibleProjectile { x:128, y:240, z:32 }]);
+    v.enemy_superweapon_timers = Some(vec![super::model::PublicTimer {
+        player:"red".into(), type_:"SW".into(), display_seconds_remaining:17,
+    }]);
+    seat.observe(v).unwrap();
+    assert_eq!(seat.name_of(NAME_STRING, VISUAL_PROJECTILE).unwrap().0, "128\t240\t32");
+    assert_eq!(seat.name_of(NAME_STRING, VISUAL_TIMER).unwrap().0, "red\tSW\t17");
+    seat.observe(view()).unwrap();
+    assert!(seat.name_of(NAME_STRING, VISUAL_PROJECTILE).unwrap().0.is_empty());
+}
+
+#[test]
 fn generated_ids_match_compiled_abi() {
     let table: serde_json::Value =
         serde_json::from_str(include_str!("../../../../protocol/generated/wasm-abi.json")).unwrap();

@@ -75,3 +75,7 @@ cl /std:c++20 /O2 /EHsc main.cpp /Fe:bot.exe
 - 响应里不要使用 `actionId`+`actionIds` 混合、不要给 `error` 加额外字段。
 - 时间预算：决策含解析序列化共享 CPU/墙钟预算（默认 CPU 600 ms、软墙钟 2000 ms、
   硬墙钟 10000 ms），`decide` 内避免 O(n²) 全量枚举。
+
+## 可见投射体和公开倒计时
+
+设置 `.binary_visuals = true` 请求 VIEW5。读取 `view["enemyProjectiles"][i]["x"]`、`y`、`z`，每格 256 个单位。数组下标每步重新排序。`enemySuperweaponTimers` 每项含 `player`、`type` 和 `displaySecondsRemaining`。两个数组缺省时视为空。

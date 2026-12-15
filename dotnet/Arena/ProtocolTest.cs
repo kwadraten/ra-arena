@@ -129,11 +129,13 @@ internal static class ProtocolTest
             var extended = JsonSerializer.Deserialize<BotView>(Fixture("view4.json"), Program.Json)! with
             {
                 ExploredTerrain = null, Allies = null, SuperweaponTimers = [],
+                EnemySuperweaponTimers = [new("red", "SW", 17)],
+                EnemyProjectiles = [new(128, 240, 32)],
                 MatchInfo = info with { Mode = info.Mode with { Id = "unknown.example" } }
             };
             int capacity = 4096;
             var json = BotSession.EncodeObservation(extended, null, ref capacity);
-            foreach (var format in new[] { "view-v1", "view-v2", "view-v3", "view-v4", "grid-v1" })
+            foreach (var format in new[] { "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "grid-v1" })
                 require(json.Span.IndexOf("unknown.example"u8) >= 0 &&
                         BotSession.EncodeObservation(extended, format, ref capacity).Span.SequenceEqual(json.Span),
                         $"match metadata requires lossless JSON even with {format}");
@@ -228,6 +230,46 @@ internal static class ProtocolTest
         require(Encode(view, "view-v4").SequenceEqual(expected), "VIEW4 complete wire vector");
         foreach (var format in new[] { null, "view-v1", "view-v2", "view-v3" })
             require(Encode(view, format).SequenceEqual(BotProtocol.Utf8.GetBytes(json)), $"lossless JSON fallback {format}");
+        const string roster = "VR1\t0\tplaying\t0\nv\t6\np\t1\t1\t1\nP\tMe\t-\thuman\talive\town\nP\tred\t-\thuman\talive\tother\n";
+        var observed = NativeView.ParseVera(roster + "S\tred\tSW\t17\nJ\t128\t240\t32\n").Filter(0, [9,10], new());
+        require(observed.EnemySuperweaponTimers is [{ Player:"red", Type:"SW", DisplaySecondsRemaining:17 }] &&
+            observed.EnemyProjectiles is [{ X:128, Y:240, Z:32 }], "visual rows survive native projection");
+        var visuals = view with { EnemySuperweaponTimers = observed.EnemySuperweaponTimers,
+                                  EnemyProjectiles = observed.EnemyProjectiles };
+        require(Encode(visuals, "view-v5").SequenceEqual(Convert.FromHexString(Fixture("view5.hex").Replace("\n",""))) &&
+                Encode(visuals, "view-v4")[0] == '{', "VIEW5 and lossless legacy fallback");
+        var dense = NativeView.ParseVera(roster + string.Concat(Enumerable.Repeat("J\t131056\t131056\t-160\n",1024)))
+            .Filter(0, [9,10], new());
+        require(dense.EnemyProjectiles?.Length == 1024 && Encode(dense,"view-v5").Length < 14000 &&
+                Encode(dense,null).Length < 45000, "dense visual sample budget");
+        // Exercise independent row budgets together. Alias numbers and locations
+        // are synthetic, no match data is needed to stress both wire encodings.
+        var stress = visuals with
+        {
+            Units = Enumerable.Range(0,1024).Select(i => view.Units[0] with { Id = $"u{i}" }).ToArray(),
+            Buildings = [],
+            Enemies = Enumerable.Range(0,512).Select(i => view.Enemies[0] with { Id = $"e{i}" }).ToArray(),
+            Allies = Enumerable.Range(0,1024).Select(i => view.Allies![0] with { Id = $"l{i}" }).ToArray(),
+            Actions = Enumerable.Range(0,1800).Select(i => view.Actions[1] with { Id = $"a2_{i}" }).ToArray(),
+            Production = Enumerable.Repeat(view.Production[0],1024).ToArray(),
+            Terrain = Enumerable.Range(0,4096).Select(i => new TerrainCell(i % 64, i / 64, 5, true)).ToArray(),
+            EnemySuperweaponTimers = Enumerable.Range(0,8).Select(i => new PublicTimer($"p{i}", "SW", 17)).ToArray(),
+            EnemyProjectiles = dense.EnemyProjectiles,
+        };
+        var fallback = Encode(stress, "view-v4");
+        var packed = Encode(stress, "view-v5");
+        require(fallback[0] == '{' && fallback.Length <= BotProtocol.ObservationBytes &&
+            packed.AsSpan().StartsWith("VIEW5 "u8) && packed.Length < fallback.Length &&
+            JsonSerializer.Deserialize<BotView>(fallback, Program.Json) is
+                { Actions.Length: 1800, Terrain.Length: 4096, EnemyProjectiles.Length: 1024,
+                  EnemySuperweaponTimers.Length: 8, Units.Length: 1024, Allies.Length: 1024, Enemies.Length: 512 },
+            "dense legacy and VIEW5 views preserve complete observations");
+        try
+        {
+            BotSession.FrameObservation(Encode(stress with { Actions = Enumerable.Repeat(view.Actions[1],20000).ToArray() }, null), true);
+            throw new InvalidOperationException("Oversized observation accepted");
+        }
+        catch (InvalidDataException) { }
         var noTimers = view with { SuperweaponTimers = [] };
         var old = noTimers with { ExploredTerrain = null, Allies = null };
         foreach (var (file, format, input) in new[] {

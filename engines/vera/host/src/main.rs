@@ -22,7 +22,7 @@ use vera20k_core::{
 const HELP: &str = "\
 ra-arena-vera run --config FILE --replay-out FILE [--review-orders FILE] [--ra2-dir DIR] [--controller MODE [--controller MODE]]
     [--live-out FILE_OR_PIPE] [--live-pace realtime] [--order-receipts SEAT]
-ra-arena-vera verify --replay FILE [--ra2-dir DIR] [--config MATCH_FILE [--rules-at SEAT,FRAME] [--review-snapshots FILE]]
+ra-arena-vera verify --replay FILE [--ra2-dir DIR] [--config MATCH_FILE [--rules-at SEAT,FRAME] [--review-snapshots FILE] [--review-frame FRAME] [--trace-views SEAT]]
 ra-arena-vera retail-map --name NAME [--out FILE] [--ra2-dir DIR]
 ra-arena-vera mode-info --stock-mode ROW [--ra2-dir DIR]
 ra-arena-vera map-catalog [--ra2-dir DIR]
@@ -35,7 +35,7 @@ fn main() -> Result<()> {
     let verb = args.next().context(HELP)?;
     if verb == "--version" {
         println!(
-            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; stock-mode-v1; crates-v1; stock-layer-hash-v2; stock-layer-pin-v1; map-pin; match-info-v1; public-rules-v3; production-lanes-v1; rule-chunks-v1; defense-v1; defense-v2; defense-clock-v1; unverified-objective-v1; coop-seats-v1;terrain-gems;harvest-cargo;terrain-delta;map-objects;player-roster;strategic-movement;own-veterancy;map-knowledge;superweapon-timers;undeploy)",
+            "ra-arena-vera {} (VR1 v6; {}; replay=7; startup=6; order-receipts; multi-seat; stock-mode-v1; crates-v1; shroud-v1; trace-views-v1; public-visuals-v1; review-v2; stock-layer-hash-v2; stock-layer-pin-v1; map-pin; match-info-v1; public-rules-v3; production-lanes-v1; rule-chunks-v1; defense-v1; defense-v2; defense-clock-v1; unverified-objective-v1; coop-seats-v1;terrain-gems;harvest-cargo;terrain-delta;map-objects;player-roster;strategic-movement;own-veterancy;map-knowledge;superweapon-timers;undeploy)",
             env!("CARGO_PKG_VERSION"), ra_arena_live_replay::engine::IDENTITY
         );
         return Ok(());
@@ -51,6 +51,8 @@ fn main() -> Result<()> {
     let mut live_out = None;
     let mut realtime = false;
     let mut rules_at = None;
+    let mut trace_seat = None;
+    let mut review_frame = None;
     let mut receipt_seat = None;
     let mut retail = None;
     let mut map_name = None;
@@ -90,6 +92,16 @@ fn main() -> Result<()> {
                             format!("--order-receipts requires a seat 0..{}", MAX_SEATS - 1)
                         })?,
                 );
+                continue;
+            }
+            Some("--review-frame") if verb == "verify" => {
+                ensure!(review_frame.is_none(), "duplicate review frame");
+                review_frame = Some(value.to_str().context("frame")?.parse::<u64>()?);
+                continue;
+            }
+            Some("--trace-views") if verb == "verify" => {
+                ensure!(trace_seat.is_none(), "duplicate trace seat");
+                trace_seat = Some(value.to_str().context("seat")?.parse::<usize>()?);
                 continue;
             }
             Some("--rules-at") if verb == "verify" => {
@@ -156,7 +168,7 @@ fn main() -> Result<()> {
         if let Some(status) = ra_arena_live_replay::engine::dispatch(&path, "ra-arena-vera")? {
             std::process::exit(status.code().unwrap_or(1));
         }
-        replay::verify_with_review(&game_dir(retail)?, &path, config.as_deref(), rules_at, review_path.as_deref())?;
+        replay::verify_projected(&game_dir(retail)?, &path, config.as_deref(), rules_at, review_path.as_deref(), trace_seat, review_frame)?;
     } else if verb == "mode-info" {
         let row = stock_mode.context("--stock-mode is required")?;
         let layer = ra_arena_vera::launch::mode_info(&game_dir(retail)?, row)?;

@@ -116,6 +116,22 @@ fields = [
   { name = "exploredTerrain", type = "ExploredRow[]", optional = true, default = "null" },
   { name = "superweaponTimers", type = "BotSuperWeaponTimer[]", optional = true, default = "null" },
   { name = "matchInfo", type = "MatchInfo", optional = true, default = "null" },
+  { name = "enemySuperweaponTimers", type = "PublicTimer[]", optional = true, default = "null" },
+  { name = "enemyProjectiles", type = "VisibleProjectile[]", optional = true, default = "null" },
+]
+
+[types.PublicTimer]
+fields = [
+  { name = "player", type = "string" },
+  { name = "type", type = "string" },
+  { name = "displaySecondsRemaining", type = "i32" },
+]
+
+[types.VisibleProjectile]
+fields = [
+  { name = "x", type = "i32" },
+  { name = "y", type = "i32" },
+  { name = "z", type = "i32" },
 ]
 
 [types.BotSuperWeapon]

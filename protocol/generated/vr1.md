@@ -23,6 +23,8 @@
 | `a` | kind id a b | ty category |
 | `c` | id names | — |
 | `w` | code shape | — |
+| `J` | px py pz | — |
+| `S` | house sw seconds | — |
 | `W` | code state frames | — |
 
 ## 每席观测上限
