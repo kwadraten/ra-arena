@@ -907,6 +907,9 @@ pub struct ReplayStartup {
     // ARENA-PATCH(2): the same switch enables the Temporal guard.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     arena_effect_rules: bool,
+    // ARENA-PATCH(17): pre-extension replays retain their original reveal.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    arena_reveal_seats: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     arena_no_brute_recycle: bool,
     // ARENA-PATCH(16): shared by file playback, live playback and verification.
@@ -1084,6 +1087,7 @@ impl ReplayStartup {
             mapgen_rng: sim.mapgen_rng().clone(),
             initial_hash: sim.state_hash(),
             arena_effect_rules: sim.arena_effect_rules,
+            arena_reveal_seats: sim.arena_effect_rules && !sim.session().game_options().shroud,
             arena_no_brute_recycle: sim.arena_no_brute_recycle,
             arena_defense: sim.arena_defense,
             every_frame_network,
@@ -1584,6 +1588,9 @@ impl ReplayPlayback {
             startup.validate_header(&replay.header)?;
             // ARENA-PATCH(1): common path for verifier, file and live viewer.
             // ARENA-PATCH(2): apply both guards before verifying frame zero.
+            if startup.arena_reveal_seats {
+                runtime.simulation.arena_reveal_remaining(&runtime.resources.rules);
+            }
             runtime.simulation.set_arena_effect_rules(startup.arena_effect_rules);
             runtime.simulation.set_arena_no_brute_recycle(startup.arena_no_brute_recycle);
             runtime.simulation.set_arena_defense(startup.arena_defense);

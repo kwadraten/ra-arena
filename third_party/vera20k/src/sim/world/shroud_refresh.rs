@@ -1694,6 +1694,44 @@ impl Simulation {
             context,
         )
     }
+
+    // ARENA-PATCH(17): offline startup only reveals PlayerPtr. Other human
+    // seats need the same allocated-cell pass, without granting current sight.
+    pub fn arena_reveal_remaining(&mut self, rules: &RuleSet) {
+        if self.session.game_options().shroud || self.session.execution_topology().is_lockstep() {
+            return;
+        }
+        let viewers = self.houses.order().to_vec();
+        for viewer in viewers {
+            if Some(viewer) == self.session.current_house()
+                || !self.houses.get(&viewer).is_some_and(|h| h.is_human())
+                || !self.fog.admit_whole_map_reveal(viewer)
+            {
+                continue;
+            }
+            reveal_allocated_map_cells(
+                self.playfield_bounds(),
+                self.playfield_size_height(),
+                self.object_placement_scope_depth(),
+                &self.substrate.occupancy,
+                &mut self.substrate.entities,
+                &mut self.substrate.discovery_follow_ups,
+                &self.interner,
+                &self.session,
+                &mut self.fog,
+                &mut self.houses,
+                self.map.resolved_terrain.as_ref(),
+                &mut self.map.native_allocated_cell_cursor,
+                &mut self.dirty_cells,
+                &mut self.power_states,
+                &self.trigger_runtime,
+                false,
+                Some(viewer),
+                UninitContext::new(rules),
+            );
+            self.fog.refresh_radar(viewer);
+        }
+    }
 }
 
 /// `MapClass::RevealEntireMap @ 0x00577F30` for `house`. `None` is the

@@ -382,6 +382,29 @@ pub enum KillSource {
     House(Option<InternedId>),
 }
 
+// ARENA-PATCH(18): offline, thread-scoped observer. No serialized state,
+// pending event queue, or handles retained by the simulation.
+type ArenaObserver = fn(&Simulation, &RuleSet, u64, KillSource, i32);
+thread_local! {
+    static ARENA_OBSERVER: std::cell::Cell<Option<ArenaObserver>> = const { std::cell::Cell::new(None) };
+}
+
+impl Simulation {
+    pub fn arena_observe_deaths<R>(
+        observer: fn(&Simulation, &RuleSet, u64, KillSource, i32),
+        run: impl FnOnce() -> R,
+    ) -> R {
+        struct Restore(Option<ArenaObserver>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                ARENA_OBSERVER.set(self.0);
+            }
+        }
+        let _restore = Restore(ARENA_OBSERVER.replace(Some(observer)));
+        run()
+    }
+}
+
 impl KillSource {
     fn is_present(self) -> bool {
         match self {
@@ -688,6 +711,16 @@ impl crate::sim::world::Simulation {
                 .entities
                 .get(victim_id)
                 .is_some_and(|victim| !victim.seldom.kill_record.is_recorded());
+        // ARENA-PATCH(18): exclude the sale sentinel, owner transfers and
+        // duplicate callbacks. Inspect the world before terminal accounting.
+        if witness_terminal
+            && let Some(observe) = ARENA_OBSERVER.get()
+            && self.substrate.entities.get(victim_id).is_some_and(|victim| {
+                victim.category() != EntityCategory::Structure || victim.building_loss_index() != -1
+            })
+        {
+            observe(self, rules, victim_id, source, lethal_warhead);
+        }
         // The experience each recipient gained, for the Wasm module
         // `ExperienceGained`; nothing is collected without a listener.
         let mut gained = self
