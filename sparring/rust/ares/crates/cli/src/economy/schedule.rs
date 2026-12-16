@@ -53,7 +53,21 @@ fn price(
     let op = &t.intel.directive.operation;
     let worker = MINER.contains(&code);
     let refinery = REFINERY.contains(&code);
-    let combat = TANK.contains(&code) || matches!(code, "FV" | "HTK" | "YTNK");
+    let combat = TANK.contains(&code)
+        || matches!(
+            code,
+            "FV" | "HTK"
+                | "YTNK"
+                | "SREF"
+                | "TELE"
+                | "V3"
+                | "BFRT"
+                | "MIND"
+                | "DISK"
+                | "ZEP"
+                | "ORCA"
+                | "BEAG"
+        );
     let expansion = m.request.is_some_and(|(_, c)| code == c);
     let replacement = combat && op.required > op.available && !op.assault;
     let restore =

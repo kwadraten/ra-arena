@@ -167,6 +167,8 @@ impl Bot {
         let mut intel = strategic::Intel::read(&w, &self.book, self.policy);
         self.memory
             .observe(&w, &self.map, &self.book, &mut intel, self.policy);
+        self.posture
+            .mark_fields(w.frame, &mut intel.knowledge.hazards);
         mark("intel");
         let mut tasks = combat::Activity::default();
         let observation = combat::Turn {
@@ -271,6 +273,10 @@ impl Bot {
         intel.directive.operation = self
             .operations
             .plan(&turn, &self.investment, &tasks.outlook);
+        if self.policy.knobs.on("amphibious") && intel.directive.operation.cut_off() {
+            self.director.island = Some(true);
+            intel.directive.opening = campaign::Opening::Island;
+        }
         let turn = combat::Turn {
             w: &w,
             map: &self.map,
@@ -410,6 +416,8 @@ impl Bot {
         let mut orders = r.resolve(&w, plan);
         let paths = candidates.apply(&turn, &mut orders);
         let dispatched = execute::dispatched(&turn, &orders);
+        self.investment
+            .traffic_receipts(&turn, &tasks, &dispatched, &paths);
         mark("resolve");
         self.intercept.submitted(&turn, &orders);
         if coordinated {

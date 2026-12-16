@@ -28,6 +28,9 @@ pub struct Decision {
     pub failed: bool,
     pub tracked: Option<&'static str>,
     pub admission: bool,
+    pub allocation: ares_strategy::director::StrategicAllocation,
+    pub reaction: ares_strategy::reactions::ReactionReport,
+    pub pomcp: ares_strategy::pomcp::PomcpPlan,
 }
 impl Decision {
     pub fn diagnostic(&self, submitted: Option<&str>) -> Option<Value> {
@@ -39,6 +42,11 @@ impl Decision {
           "weights":self.weights,"nodes":plan.nodes,"pruned":plan.pruned,"proposedProject":self.order,"submittedProject":submitted,"trackedProject":self.tracked,"queueObserved":self.admission,
           "post":self.post.map(|p|[p.0,p.1]),"changed":self.changed,"stalled":self.stalled,
           "pressure":self.pressure,"field":self.field,"observedDelivery":self.completed,"proposalLapsed":self.failed,
+          "directorPosture":format!("{:?}",self.allocation.posture),
+          "reactionPloy":format!("{:?}",self.reaction.recommended_ploy),
+          "evpi":self.reaction.evpi,
+          "pomcpRoot":format!("{:?}",self.pomcp.best_root),
+          "pomcpSims":self.pomcp.simulations,
           "candidates":plan.roots.iter().map(|r|json!([format!("{:?}",r.path[0]),r.value,r.low,r.outcomes,format!("{:?}",r.maneuvers[0])])).collect::<Vec<_>>()}),
         )
     }
@@ -57,6 +65,7 @@ pub struct Planner {
     progress: u32,
     request: Option<Request>,
     avoid: Option<(&'static str, u32)>,
+    pomcp: ares_strategy::pomcp::RollingPlanner,
 }
 fn cap(x: i64) -> i32 {
     x.clamp(0, 1_000_000) as i32
@@ -101,7 +110,7 @@ fn quote(t: &Turn, p: &Production, code: &str, cat: &str) -> Option<Project> {
 // becomes possible does not put any unit into the production queue.
 const COUNTERS: &[&str] = &[
     "FV", "JUMPJET", "BEAG", "ORCA", "YTNK", "MGTK", "SREF", "APOC", "TELE", "MIND", "DISK", "ZEP",
-    "SCHP", "DESO", "DTRUCK",
+    "SCHP", "DESO", "DTRUCK", "V3", "BFRT", "CARRIER", "DRED",
 ];
 
 fn match_confidence(t: &Turn, code: &str) -> i32 {
@@ -302,10 +311,18 @@ impl Projects {
             }
         }
         let counter = t.intel.directive.counter;
+        let siege = t.policy.knobs.on("siege-shift")
+            && (t.intel.directive.operation.siege_pressure()
+                || t.intel
+                    .targets
+                    .iter()
+                    .filter(|e| e.enemy && e.stats.building && e.stats.primary.base > 0)
+                    .count()
+                    >= 2);
         let need = matches!(
             counter,
             Strategy::Air | Strategy::Superweapon | Strategy::MassArmor | Strategy::Technology
-        );
+        ) || siege;
         if w.count(FACTORY) > 0 && (need || t.intel.directive.core >= 3) {
             let choices = if w.count(RADAR) == 0 {
                 RADAR
@@ -330,7 +347,7 @@ impl Projects {
                 // contain a path to it and observed targets can be affected.
                 let unlocked = [
                     "FV", "JUMPJET", "HARV", "BEAG", "ORCA", "YTNK", "MGTK", "SREF", "APOC",
-                    "TELE", "MIND", "DISK", "ZEP", "DTRUCK",
+                    "TELE", "MIND", "DISK", "ZEP", "DTRUCK", "V3", "BFRT", "CARRIER", "DRED",
                 ]
                 .into_iter()
                 .filter(|k| t.book.requires(k, code))
@@ -569,9 +586,18 @@ impl Planner {
         };
         a.pressure = cap(d.local_pressure);
         a.enemy_field = cap(pro.map_or(0, |p| p.field)).max(a.pressure);
-        a.enemy_reserve = cap(pro.map_or(0, |p| p.plausible_reserve + p.hidden / 4));
-        a.enemy_capacity = cap(pro.map_or(0, |p| p.production900 * 4 / 3));
-        a.enemy_income = cap(pro.map_or(0, |p| p.income900 * 4 / 3));
+        if flags.on("bayesian-intel")
+            && let Some(p) = pro
+            && !p.belief.hypotheses.is_empty()
+        {
+            a.enemy_reserve = cap(p.belief.expected_hidden_army + p.hidden / 4);
+            a.enemy_capacity = cap(p.belief.expected_capacity900.max(p.production900));
+            a.enemy_income = cap(p.belief.expected_income900.max(p.income900));
+        } else {
+            a.enemy_reserve = cap(pro.map_or(0, |p| p.plausible_reserve + p.hidden / 4));
+            a.enemy_capacity = cap(pro.map_or(0, |p| p.production900 * 4 / 3));
+            a.enemy_income = cap(pro.map_or(0, |p| p.income900 * 4 / 3));
+        }
         a.third_party = cap(contacts
             .enemies
             .values()
@@ -673,17 +699,147 @@ impl Planner {
             40
         };
         a.stalled = self.stalled(t, goal) || budget.stalled > 0 || d.losses > d.field.max(1000) / 2;
-        a.weights = match d.counter {
-            Strategy::Rush | Strategy::MassArmor => [2, 7, 2],
-            Strategy::Air => [3, 5, 2],
-            Strategy::Expansion | Strategy::Technology | Strategy::Superweapon => [3, 2, 6],
-            Strategy::Unknown => [4, 3, 3],
+        a.weights = if flags.on("bayesian-intel")
+            && let Some(p) = pro
+            && !p.belief.hypotheses.is_empty()
+        {
+            p.belief.world_weights
+        } else {
+            match d.counter {
+                Strategy::Rush | Strategy::MassArmor => [2, 7, 2],
+                Strategy::Air => [3, 5, 2],
+                Strategy::Expansion | Strategy::Technology | Strategy::Superweapon => [3, 2, 6],
+                Strategy::Unknown => [4, 3, 3],
+            }
         };
         if market.imminent {
             a.weights[1] = 10;
         }
+        if flags.on("timing-windows") && d.operation.timing.urgency_bps > 0 {
+            a.urgency = a
+                .urgency
+                .max((i64::from(d.operation.timing.urgency_bps) / 3).min(4000) as i32);
+        }
         let Some(report) = outlook::plan(&a) else {
             return Decision::default();
+        };
+        let cvar_risk = t.policy.knobs.cvar_risk.unwrap_or(40).clamp(0, 100) as u32 * 100;
+        let timing_cap = t.policy.knobs.timing_discount.unwrap_or(28).clamp(0, 30) as u32 * 100;
+        let aggression_scale = t.policy.knobs.aggression.unwrap_or(100).clamp(50, 150) as i64;
+        let mut timing_for_director = operation.timing.clone();
+        timing_for_director.gate_discount_bps =
+            timing_for_director.gate_discount_bps.min(timing_cap);
+        let allocation = if flags.on("macro-director") {
+            use ares_strategy::director::{
+                CampaignProposal, DirectorInput, EconomyProposal, decide,
+            };
+            let expand_proj = projects.items[0];
+            let tech_proj = projects.items[2];
+            let home_threat = i64::from(a.pressure) + i64::from(a.enemy_reserve) / 3;
+            let home_defense = i64::from(a.protected) + i64::from(a.field) / 2;
+            decide(&DirectorInput {
+                frame: w.frame,
+                campaign: CampaignProposal {
+                    can_attack: a.can_attack,
+                    can_harass: a.can_contain,
+                    can_base_trade: a.can_attack && a.target_value > 0,
+                    required_force: i64::from(operation.gate()),
+                    available_force: i64::from(a.field) * aggression_scale / 100,
+                    home_threat,
+                    home_defense,
+                    target_value: i64::from(a.target_value) * aggression_scale / 100,
+                    travel_frames: a.travel.max(0) as u32,
+                },
+                economy: EconomyProposal {
+                    can_expand: expand_proj.is_some(),
+                    expand_cost: expand_proj.map_or(0, |p| p.cost),
+                    expand_income_gain: expand_proj.map_or(0, |p| i64::from(p.extra_income)),
+                    can_develop_tech: tech_proj.is_some(),
+                    tech_cost: tech_proj.map_or(0, |p| p.cost),
+                    tech_counter_gain: tech_proj.map_or(0, |p| i64::from(p.counter) * 10),
+                    free_cash: a.cash.max(0),
+                },
+                belief: pro.map(|p| p.belief.clone()).unwrap_or_default(),
+                prediction: operation.prediction,
+                timing: timing_for_director,
+            })
+        } else {
+            Default::default()
+        };
+        let reaction = if flags.on("reaction-evpi") {
+            use ares_strategy::reactions::{ReconCandidate, ReconTargetKind, analyze};
+            let belief = pro.map(|p| &p.belief).cloned().unwrap_or_default();
+            let enemy_knows_push = t
+                .intel
+                .knowledge
+                .contacts
+                .iter()
+                .any(|c| c.quality == 100 && !c.fixed && c.cell.d(w.rally) <= 400);
+            let enemy_army_far = a.travel > 300 && a.pressure == 0;
+            let candidates = [
+                ReconCandidate {
+                    kind: ReconTargetKind::TechSite,
+                    scout_cost: 200,
+                    survival_prob_bps: 6_500,
+                    info_gain_bps: 6_000,
+                },
+                ReconCandidate {
+                    kind: ReconTargetKind::ExpansionSite,
+                    scout_cost: 200,
+                    survival_prob_bps: 7_500,
+                    info_gain_bps: 5_000,
+                },
+                ReconCandidate {
+                    kind: ReconTargetKind::ApproachLane,
+                    scout_cost: 200,
+                    survival_prob_bps: 8_000,
+                    info_gain_bps: 4_000,
+                },
+            ];
+            let mut rep = analyze(
+                allocation.posture,
+                &belief,
+                enemy_knows_push,
+                enemy_army_far,
+                &candidates,
+            );
+            rep.cvar_penalty =
+                ares_strategy::reactions::cvar_tail_penalty(allocation.posture, &belief, cvar_risk);
+            rep
+        } else {
+            Default::default()
+        };
+        let pomcp = if flags.on("strategic-pomcp") {
+            use ares_strategy::pomcp::{EventTrigger, SearchInput};
+            let trigger = if a.pressure > 0 {
+                EventTrigger::BaseUnderAttack
+            } else if a.stalled {
+                EventTrigger::MajorBattleLoss
+            } else if operation.timing.urgency_bps >= 7_000 {
+                EventTrigger::WindowOpened
+            } else if pro.is_some_and(|p| p.observed_labs > 0) {
+                EventTrigger::NewEnemyTech
+            } else {
+                EventTrigger::None
+            };
+            let belief = pro.map(|p| &p.belief).cloned().unwrap_or_default();
+            self.pomcp.search(
+                &SearchInput {
+                    frame: w.frame,
+                    seed: 0xA2E5_0001,
+                    simulations: 64,
+                    own_field: i64::from(a.field),
+                    own_cash: a.cash,
+                    own_income900: i64::from(a.mining) * 3,
+                    enemy_field: i64::from(a.enemy_field),
+                    home_threat: i64::from(a.pressure),
+                    urgency_bps: operation.timing.urgency_bps,
+                    trigger,
+                },
+                &belief,
+            )
+        } else {
+            Default::default()
         };
         let goal = report.best.maneuvers[0];
         let changed = self.active != Some(goal);
@@ -707,6 +863,9 @@ impl Planner {
             stalled: a.stalled,
             weights: a.weights,
             field: a.field,
+            allocation,
+            reaction,
+            pomcp,
             ..feedback
         }
     }

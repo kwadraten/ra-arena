@@ -94,6 +94,7 @@ Passengers=5
 [DISK]
 Primary=B
 Speed=12
+Cost=1750
 BalloonHover=yes
 [DRED]
 Primary=Launcher
@@ -745,4 +746,337 @@ fn shared_power_for_multiple_aa_positions_and_alias_refresh() {
     let r = s.advance(v);
     assert!(r.tasks.air_targets.is_empty());
     assert_eq!(r.orders.len(), 2);
+}
+#[test]
+fn siege_shift_requests_heavy_air_during_stall_and_allows_single_aa_for_zep() {
+    let mut v = base(0, 1);
+    v["units"][0]["type"] = json!("DISK");
+    v["units"][0]["category"] = json!("vehicle");
+    add(
+        &mut v,
+        "enemies",
+        json!({"id":"aa1","type":"NASAM","category":"building","x":15,"y":7,"owner":"foe","health":100}),
+    );
+    offer(&mut v, "DISK");
+    let w = World::read(&v).unwrap();
+    let map = Geography::default();
+    let mut reg = Registry::default();
+    let ids = reg.advance(&w, &book());
+    let b = book();
+    let mut intel = Intel::read(&w, &b, Default::default());
+    intel.directive.development.stalled = true;
+    let t = Turn {
+        w: &w,
+        ids: &ids,
+        intel: &intel,
+        map: &map,
+        book: &b,
+        policy: Default::default(),
+    };
+    assert!(needs(&t).contains(&(228, "DISK")));
+    let mut air = AirSea::default();
+    let mut tasks = Activity::default();
+    let mut out = vec![];
+    air.plan(&t, &mut tasks, &mut out);
+    assert_eq!(resolve(&w, out), ["strike0_0"]);
+
+    // Counterexample: ablating siege-shift blocks DISK both in needs and against single AA.
+    let policy = crate::options::Options::parse(["--ablate", "siege-shift"].map(Into::into))
+        .unwrap()
+        .policy;
+    let t_off = Turn { policy, ..t };
+    assert!(!needs(&t_off).contains(&(228, "DISK")));
+    let mut air_off = AirSea::default();
+    let mut tasks_off = Activity::default();
+    let mut out_off = vec![];
+    air_off.plan(&t_off, &mut tasks_off, &mut out_off);
+    assert!(resolve(&w, out_off).is_empty());
+}
+
+fn amphibious_book() -> Book {
+    compile(
+        r#"
+[VehicleTypes]
+1=MTNK
+2=DEST
+3=LCRF
+[BuildingTypes]
+1=GAYARD
+2=GAREFN
+3=GAWEAP
+[MTNK]
+Primary=Gun
+Cost=700
+Strength=300
+Speed=7
+Size=2
+[Gun]
+Damage=90
+ROF=45
+Range=5
+[DEST]
+Primary=Gun
+Naval=yes
+Cost=1000
+Strength=600
+Speed=7
+[LCRF]
+Naval=yes
+SpeedType=Hover
+MovementZone=Amphibious
+Passengers=12
+SizeLimit=6
+Cost=600
+Strength=300
+Speed=6
+[GAYARD]
+Cost=1000
+Power=-25
+[GAREFN]
+Cost=2000
+[GAWEAP]
+Cost=2000
+"#,
+    )
+}
+
+#[test]
+fn cut_off_switches_needs_to_amphibious_and_naval_maneuvers_into_range() {
+    let b = amphibious_book();
+    let mut v = base(0, 0);
+    v["buildings"] = json!([
+        {"id":"ref","x":6,"y":6,"type":"GAREFN","category":"building"},
+        {"id":"yard","x":7,"y":8,"type":"GAYARD","category":"building"}
+    ]);
+    v["units"] = json!([
+        {"id":"s1","x":8,"y":8,"type":"DEST","category":"naval","health":100,"capabilities":["march","attack_march"]}
+    ]);
+    v["enemies"] = json!([
+        {"id":"es","x":20,"y":8,"type":"DEST","category":"naval","owner":"foe","health":100}
+    ]);
+    water_rect(&mut v, 16, 6);
+    offer(&mut v, "LCRF");
+    let w = World::read(&v).unwrap();
+    let mut map = Geography::default();
+    map.update(&w);
+    let mut reg = Registry::default();
+    let ids = reg.advance(&w, &b);
+    let mut intel = Intel::read(&w, &b, Default::default());
+    intel.directive.operation.blocked = true;
+    let t = Turn {
+        w: &w,
+        ids: &ids,
+        intel: &intel,
+        map: &map,
+        book: &b,
+        policy: Default::default(),
+    };
+    assert!(needs(&t).contains(&(227, "LCRF")));
+    let mut air = AirSea::default();
+    let mut tasks = Activity::default();
+    let mut out = vec![];
+    air.plan(&t, &mut tasks, &mut out);
+    let orders = resolve(&w, out);
+    assert!(
+        orders.iter().any(|o| o.starts_with("r:0:attack_march:s1:")),
+        "{orders:?}"
+    );
+    assert!(tasks.events.contains(&"naval_advance"));
+
+    // Counterexample: ablating amphibious disables both cut_off transport request and maneuver
+    let policy = crate::options::Options::parse(["--ablate", "amphibious"].map(Into::into))
+        .unwrap()
+        .policy;
+    let t_off = Turn { policy, ..t };
+    assert!(!needs(&t_off).contains(&(227, "LCRF")));
+    let mut air_off = AirSea::default();
+    let mut tasks_off = Activity::default();
+    let mut out_off = vec![];
+    air_off.plan(&t_off, &mut tasks_off, &mut out_off);
+    assert!(resolve(&w, out_off).is_empty());
+}
+
+#[test]
+fn multi_hovercraft_convoy_boards_crosses_beaches_and_unloads() {
+    let b = amphibious_book();
+    let mut reg = Registry::default();
+    let mut map = Geography::default();
+    let mut air = AirSea::default();
+
+    let mut terrain = vec![];
+    for x in 4..=34 {
+        for y in 4..=12 {
+            let kind = if (8..=28).contains(&x) { 2 } else { 0 };
+            terrain.push(json!({"x":x,"y":y,"kind":kind}));
+        }
+    }
+    let step = |reg: &mut Registry,
+                map: &mut Geography,
+                air: &mut AirSea,
+                frame: u32,
+                units: Value,
+                actions: Value,
+                island: bool| {
+        let v = json!({
+            "tick": frame / 16, "frame": frame, "maxOrdersPerStep": 8, "rally": [6, 7],
+            "units": units,
+            "buildings": [{"id":"ref","x":5,"y":6,"type":"GAREFN","category":"building"}],
+            "enemies": [{"id":"e0","x":31,"y":7,"type":"GAWEAP","category":"building","owner":"foe","health":100}],
+            "neutralBuildings": [],
+            "actions": actions,
+            "terrain": terrain,
+            "exploredTerrain": [],
+            "production": [],
+            "economy": {"credits": 3000, "powerOutput": 200, "powerDrain": 100}
+        });
+        let w = World::read(&v).unwrap();
+        map.update(&w);
+        let ids = reg.advance(&w, &b);
+        let mut intel = Intel::read(&w, &b, Default::default());
+        if island {
+            intel.directive.opening = Opening::Island;
+        }
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map,
+            book: &b,
+            policy: Default::default(),
+        };
+        let mut tasks = Activity::default();
+        let mut out = vec![];
+        air.plan(&t, &mut tasks, &mut out);
+        let orders = resolve(&w, out);
+        air.submitted(&t, &orders);
+        (orders, tasks.events)
+    };
+
+    // Counterexample: on normal connected land map, ferry stays completely silent
+    let (land_o, land_e) = step(
+        &mut Registry::default(),
+        &mut Geography::default(),
+        &mut AirSea::default(),
+        0,
+        json!([
+            {"id":"h1","x":9,"y":7,"type":"LCRF","category":"naval","health":100,"capabilities":["march","stop"]},
+            {"id":"t1","x":7,"y":7,"type":"MTNK","category":"vehicle","health":100,"capabilities":["march"]}
+        ]),
+        json!([{"id":"b1","kind":"board","unit":"t1","target":"h1"}]),
+        false,
+    );
+    assert!(land_o.is_empty() && !land_e.contains(&"ferry_claim"));
+
+    // 1) Staging & boarding 2 hovercraft at home shore (never emits enter)
+    let (o0, e0) = step(
+        &mut reg,
+        &mut map,
+        &mut air,
+        0,
+        json!([
+            {"id":"h1","x":8,"y":7,"type":"LCRF","category":"naval","health":100,"capabilities":["march","stop"]},
+            {"id":"h2","x":8,"y":8,"type":"LCRF","category":"naval","health":100,"capabilities":["march","stop"]},
+            {"id":"t1","x":7,"y":7,"type":"MTNK","category":"vehicle","health":100,"capabilities":["march"]},
+            {"id":"t2","x":7,"y":8,"type":"MTNK","category":"vehicle","health":100,"capabilities":["march"]}
+        ]),
+        json!([]),
+        true,
+    );
+    assert!(e0.contains(&"ferry_claim"));
+    assert!(o0.iter().all(|o| !o.contains(":enter:")));
+
+    // Step 2: board offers appear -> both board
+    let (o1, _) = step(
+        &mut reg,
+        &mut map,
+        &mut air,
+        16,
+        json!([
+            {"id":"h1","x":8,"y":7,"type":"LCRF","category":"naval","health":100,"capabilities":["march","stop"]},
+            {"id":"h2","x":8,"y":8,"type":"LCRF","category":"naval","health":100,"capabilities":["march","stop"]},
+            {"id":"t1","x":7,"y":7,"type":"MTNK","category":"vehicle","health":100,"capabilities":["march"]},
+            {"id":"t2","x":7,"y":8,"type":"MTNK","category":"vehicle","health":100,"capabilities":["march"]}
+        ]),
+        json!([
+            {"id":"b1","kind":"board","unit":"t1","target":"h1"},
+            {"id":"b2","kind":"board","unit":"t2","target":"h2"}
+        ]),
+        true,
+    );
+    assert!(
+        o1.contains(&"b1".to_string()) && o1.contains(&"b2".to_string()),
+        "{o1:?}"
+    );
+
+    // Step 3: tanks vanished -> boarded; no more idle tanks -> convoy WaitingConvoy -> Crossing
+    let (o2, e2) = step(
+        &mut reg,
+        &mut map,
+        &mut air,
+        32,
+        json!([
+            {"id":"h1","x":8,"y":7,"type":"LCRF","category":"naval","health":100,"capabilities":["march","stop"]},
+            {"id":"h2","x":8,"y":8,"type":"LCRF","category":"naval","health":100,"capabilities":["march","stop"]}
+        ]),
+        json!([]),
+        true,
+    );
+    assert!(e2.contains(&"ferry_boarded"));
+    assert!(o2.is_empty()); // entered WaitingConvoy on frame 32
+
+    let (o3, e3) = step(
+        &mut reg,
+        &mut map,
+        &mut air,
+        48,
+        json!([
+            {"id":"h1","x":8,"y":7,"type":"LCRF","category":"naval","health":100,"capabilities":["march","stop"]},
+            {"id":"h2","x":8,"y":8,"type":"LCRF","category":"naval","health":100,"capabilities":["march","stop"]}
+        ]),
+        json!([]),
+        true,
+    );
+    assert!(e3.contains(&"ferry_launch"));
+    assert!(o3.iter().any(|o| o.starts_with("r:3:march:h1:")), "{o3:?}");
+    assert!(o3.iter().any(|o| o.starts_with("r:3:march:h2:")), "{o3:?}");
+
+    // Step 4: cross at realistic speed (<= 3 cells / 16 frames for Speed=6), then on water near enemy shore without unload offer
+    let mut f = 64;
+    for x in [11, 14, 17, 20, 23, 26, 28] {
+        let (ox, _) = step(
+            &mut reg,
+            &mut map,
+            &mut air,
+            f,
+            json!([
+                {"id":"h1","x":x,"y":7,"type":"LCRF","category":"naval","health":100,"capabilities":["march","stop"]},
+                {"id":"h2","x":x,"y":8,"type":"LCRF","category":"naval","health":100,"capabilities":["march","stop"]}
+            ]),
+            json!([]),
+            true,
+        );
+        assert!(ox.iter().all(|o| !o.contains("unload")), "x={x} {ox:?}");
+        f += 16;
+    }
+
+    // Step 5: beached on dry shore with unload offer -> unloads!
+    let (o5, _) = step(
+        &mut reg,
+        &mut map,
+        &mut air,
+        f,
+        json!([
+            {"id":"h1","x":29,"y":7,"type":"LCRF","category":"naval","health":100,"capabilities":["march","stop"]},
+            {"id":"h2","x":29,"y":8,"type":"LCRF","category":"naval","health":100,"capabilities":["march","stop"]}
+        ]),
+        json!([
+            {"id":"u1","kind":"unload","unit":"h1"},
+            {"id":"u2","kind":"unload","unit":"h2"}
+        ]),
+        true,
+    );
+    assert!(
+        o5.contains(&"u1".to_string()) && o5.contains(&"u2".to_string()),
+        "{o5:?}"
+    );
 }

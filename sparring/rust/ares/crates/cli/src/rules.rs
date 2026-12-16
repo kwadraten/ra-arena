@@ -471,6 +471,9 @@ impl Stats {
                     && s.damage(d) > 0
             })
     }
+    pub fn open_topped(&self) -> bool {
+        self.mode.open
+    }
     pub fn may_board(&self, p: &Stats) -> bool {
         self.seats > 0
             && p.size > 0
@@ -481,6 +484,64 @@ impl Stats {
     }
     pub fn hp(&self, o: Object) -> i32 {
         (self.full * o.hp.unwrap_or(100).max(1) / 100).max(1)
+    }
+    pub fn lanchester_profile(&self, id: u16) -> ares_strategy::lanchester::UnitProfile {
+        use ares_strategy::lanchester::{ARMOR_COUNT, UnitProfile};
+        let mut vs_ground_dps = [0_i32; ARMOR_COUNT];
+        let mut vs_air_dps = [0_i32; ARMOR_COUNT];
+        let mut can_hit_ground = false;
+        let mut can_hit_air = false;
+        let mut max_range = 0_i32;
+        let mut max_splash = 0_i32;
+        let mut dummy = *self;
+        dummy.building = false;
+        dummy.immune = 0;
+        for armor in 0..ARMOR_COUNT {
+            dummy.armor = armor;
+            dummy.air = false;
+            let hg = self.hit(&dummy);
+            if hg.damage > 0 && hg.reload > 0 {
+                can_hit_ground = true;
+                max_range = max_range.max(hg.range / SCALE);
+                max_splash = max_splash.max(hg.splash);
+                let shots = i64::from(hg.burst.max(1));
+                let cycle = i64::from(hg.reload.max(1)) + (shots - 1) * 4;
+                vs_ground_dps[armor] =
+                    (i64::from(hg.damage) * shots * 1000 / cycle).clamp(0, 100_000) as i32;
+            }
+            dummy.air = true;
+            let ha = self.hit(&dummy);
+            if ha.damage > 0 && ha.reload > 0 {
+                can_hit_air = true;
+                max_range = max_range.max(ha.range / SCALE);
+                let shots = i64::from(ha.burst.max(1));
+                let cycle = i64::from(ha.reload.max(1)) + (shots - 1) * 4;
+                vs_air_dps[armor] =
+                    (i64::from(ha.damage) * shots * 1000 / cycle).clamp(0, 100_000) as i32;
+            }
+        }
+        UnitProfile {
+            id,
+            cost: self.price.max(1),
+            hp: self.full.max(1),
+            armor: self.armor.min(ARMOR_COUNT - 1),
+            range_cells: max_range.max((self.primary.range / SCALE).clamp(1, 24)),
+            speed: self.speed.max(1),
+            air: self.air,
+            naval: self.naval,
+            building: self.building,
+            can_hit_ground,
+            can_hit_air,
+            vs_ground_dps,
+            vs_air_dps,
+            control_slots: i32::from(self.control_slots),
+            immune_psionics: self.immune_to_control(),
+            parasite: self.primary.effect == Effect::Parasite
+                || self.secondary.effect == Effect::Parasite,
+            crusher: self.crush,
+            crushable: self.crushable,
+            splash_bps: (max_splash * 10).clamp(0, 4_000),
+        }
     }
 }
 #[derive(Clone)]
@@ -1349,6 +1410,14 @@ impl Book {
             {
                 s.death = s.primary;
                 s.death.base = scaled(s.death.base, factor);
+            }
+        } else if s.mode.open
+            && let Some(rider) = rider
+            && let Some(armed) = self.rider(s, self.raw(rider, "infantry", rank, None))
+        {
+            s.primary = armed.primary;
+            if s.secondary.base <= 0 {
+                s.secondary = armed.secondary;
             }
         }
         s

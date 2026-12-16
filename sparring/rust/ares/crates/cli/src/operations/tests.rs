@@ -1642,3 +1642,35 @@ fn an_established_escort_holds_a_new_yard_until_real_defenses_take_over() {
         }
     }
 }
+#[test]
+fn ground_spawner_counts_toward_assault_power() {
+    let book = crate::rules::tests::compile(
+        "[VehicleTypes]\n5=HTNK\n6=V3\n[HTNK]\nCost=900\nArmor=heavy\nStrength=400\nSpeed=6\nPrimary=Gun\n[Gun]\nDamage=90\nROF=45\nRange=5\n[V3]\nCost=800\nArmor=light\nStrength=150\nSpeed=4\nPrimary=Launch\nSpawns=V3ROCKET\nSpawnsNumber=1\n[Launch]\nDamage=1\nSpawner=yes\nRange=18\nMinimumRange=5\nROF=150\n[Splash]\nVerses=1,1,1,1,1,1,1,1,1,1,0",
+    );
+    let v = json!({
+        "tick": 16, "frame": 16, "rally": [10, 10],
+        "units": [
+            {"id": "v1", "type": "V3", "category": "vehicle", "x": 10, "y": 10, "health": 100, "capabilities": ["march"]},
+            {"id": "v2", "type": "V3", "category": "vehicle", "x": 11, "y": 10, "health": 20, "capabilities": ["march"]}
+        ],
+        "buildings": [], "enemies": [], "neutralBuildings": [], "actions": [], "terrain": [], "production": [],
+        "economy": {"credits": 1000, "powerOutput": 100, "powerDrain": 20}
+    });
+    let w = World::read(&v).unwrap();
+    let mut reg = Registry::default();
+    let ids = reg.advance(&w, &book);
+    let map = Geography::default();
+    let intel = Intel::read(&w, &book, Default::default());
+    let turn = Turn {
+        w: &w,
+        map: &map,
+        book: &book,
+        intel: &intel,
+        ids: &ids,
+        policy: Default::default(),
+    };
+    let ref_tank = book.get("HTNK", "vehicle", 0, None);
+    assert!(power(w.units[0], book.profile(w.units[0]), ref_tank) > 0);
+    assert_eq!(power(w.units[1], book.profile(w.units[1]), ref_tank), 0);
+    let _ = turn;
+}

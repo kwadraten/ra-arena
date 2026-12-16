@@ -35,6 +35,9 @@ pub struct Turn<'w, 'a> {
 }
 #[derive(Default)]
 pub struct Activity {
+    pub transit: BTreeMap<Actor, Cell>,
+    pub braced: BTreeSet<Actor>,
+    pub race: Option<crate::investment::RaceOrders>,
     /// Regroup coordinates requested by the local controller for current squads.
     pub breaks: BTreeMap<u32, Cell>,
     pub breaking: BTreeSet<Actor>,
@@ -438,6 +441,7 @@ fn menu<'a>(
     indices: &BTreeMap<&str, usize>,
     duty: Option<pursuit::Duty>,
     counts: &mut pursuit::Counts,
+    braced: bool,
 ) -> Option<(Menu, Bindings<'a>)> {
     let options = f
         .targets
@@ -488,15 +492,16 @@ fn menu<'a>(
                 || e.stats.can_control(&f.stats)
                 || e.stats.can_parasite(&f.stats)
         });
-    let mut moves = if holding {
+    let mut moves = if holding || braced {
         vec![]
     } else {
         move_options(turn, f)
     };
-    if f.stats.primary.effect == Effect::Control
-        || f.targets
-            .iter()
-            .any(|c| c.t.danger > 0 && !c.t.stats.building)
+    if !braced
+        && (f.stats.primary.effect == Effect::Control
+            || f.targets
+                .iter()
+                .any(|c| c.t.danger > 0 && !c.t.stats.building))
     {
         tactical::rank_steps(turn, f, &mut moves);
     }
@@ -510,12 +515,29 @@ fn menu<'a>(
             0
         }
     };
+    let can_kite = !braced && crate::kiting::advantage(turn, f.stats, best.t.stats);
+    // The expanded search can select a raw Move even when the kite script
+    // is absent. A healthy tank exchanging fire must not drift backwards
+    // on equal terms. Emergency moves and group disengagement run earlier.
+    if !can_kite
+        && TANK.contains(&f.u.code)
+        && f.u.hp.unwrap_or(100) > 35
+        && best.t.enemy
+        && !best.t.stats.building
+        && best.t.stats.speed > 0
+        && best.h.damage > 0
+        && (best.h.min..=best.h.range).contains(&best.d)
+        && best.t.stats.hit(&f.stats).damage > 0
+    {
+        moves.retain(|(a, _)| dist(*a) <= best.d);
+    }
     moves.sort_by_key(|(act, _)| Reverse(dist(*act)));
     let retreat = moves
         .first()
         .filter(|(a, _)| dist(*a) > best.d)
         .map(|(a, _)| *a);
-    let kite = if best.d < best.h.range + SCALE
+    let kite = if can_kite
+        && best.d < best.h.range + SCALE
         && (f.ready > 0 || best.h.moving || f.u.hp.unwrap_or(100) < 40)
     {
         retreat.unwrap_or(script)
@@ -523,7 +545,7 @@ fn menu<'a>(
         script
     };
     bindings.append(&mut moves);
-    if !holding && f.u.can("guard") {
+    if !holding && !braced && f.u.can("guard") {
         bindings.push((Act::Guard, Intent::Stance(f.u, "guard")));
     }
     Some((
@@ -761,8 +783,14 @@ fn simulate_scene<'a>(
         .map(|(_, k)| k);
     for (i, f) in slots.iter().enumerate() {
         let duty = pursuit::Duty::for_actor(turn, tasks, f.id, f.stats);
-        let Some((mut m, mut bind)) = menu(turn, f, &indices, duty, &mut report.forecast.pursuit)
-        else {
+        let Some((mut m, mut bind)) = menu(
+            turn,
+            f,
+            &indices,
+            duty,
+            &mut report.forecast.pursuit,
+            tasks.braced.contains(&f.id),
+        ) else {
             report.reason = Some("omitted_target");
             return result;
         };
@@ -930,10 +958,17 @@ impl Combat {
                 .get(&id)
                 .filter(|c| c.rider.as_ref() == tasks.riders.get(&id))
                 .map_or(0, |c| c.ready.saturating_sub(w.frame).min(10000) as i32);
-            if hold
-                || returning
-                || assignment.is_some_and(|q| q.awaiting_main())
-                || self.windows.0.contains_key(&id)
+            let braced = tasks.braced.contains(&id);
+            if braced {
+                // No pursuit of a decoy out of the assembled line. Only real
+                // firing solutions interrupt movement to a support slot.
+                choices.retain(|c| (c.h.min..=c.h.range).contains(&c.d));
+            }
+            if !braced
+                && (hold
+                    || returning
+                    || assignment.is_some_and(|q| q.awaiting_main())
+                    || self.windows.0.contains_key(&id))
             {
                 let candidate = Fighter {
                     id,
@@ -1022,7 +1057,7 @@ impl Combat {
                 stats: s,
                 targets: choices,
                 ready,
-                cross: self.passes.is_empty() && !self.rests.contains_key(&id),
+                cross: !braced && self.passes.is_empty() && !self.rests.contains_key(&id),
             });
         }
         pursuit::limit(turn, tasks, &mut fighters, &mut report.forecast.pursuit);
@@ -1067,7 +1102,9 @@ impl Combat {
             });
             // A firing window includes reacquiring the same opponent. Do not
             // let repeated long Move options carry a kiting unit out of range.
-            let micro = turn.policy.knobs.on("micro") && turn.policy.knobs.on("kiting");
+            let micro = !tasks.braced.contains(&f.id)
+                && turn.policy.knobs.on("micro")
+                && turn.policy.knobs.on("kiting");
             let moving = matches!(selected, Intent::Route(..))
                 || matches!(selected,Intent::Offered(o) if o["kind"]=="move");
             if moving
@@ -1085,8 +1122,7 @@ impl Combat {
                         && !c.t.stats.building
                         && c.t.enemy
                         && c.h.damage > 0
-                        && c.h.range > reply.range
-                        && f.stats.speed > c.t.stats.speed
+                        && crate::kiting::advantage(turn, f.stats, c.t.stats)
                         && c.d <= c.h.range
                         && c.d >= c.h.min
                         && (c.d > reply.range || reply.damage < f.stats.hp(f.u))
@@ -1338,6 +1374,71 @@ impl Combat {
                 self.last.remove(&id);
                 report.actions.push(format!("{}:{kind}", u.code));
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod kite_menu_tests {
+    use super::*;
+    use crate::{options::Options, rules::tests::compile, tracking::Registry};
+    #[test]
+    fn search_gates_the_script_and_expanded_moves_by_both_advantages() {
+        let v = serde_json::json!({"tick":1,"frame":16,"rally":[10,7],"maxOrdersPerStep":5,"units":[{"id":"tank","type":"APOC","category":"vehicle","x":10,"y":7,"health":100}],
+        "enemies":[{"id":"foe","type":"FV","category":"vehicle","x":15,"y":7,"health":100}],
+        "actions":[{"id":"shoot","kind":"attack","unit":"tank","target":"foe"},{"id":"back","kind":"move","unit":"tank","x":9,"y":7}],"exploredTerrain":[{"x":6,"y":7,"cells":"gggggggggggg"}],"terrain":[],"buildings":[],"neutralBuildings":[],"production":[]});
+        for (speed, range, tune, braced, permitted) in [
+            (8, 5, "", false, false),
+            (7, 6, "", false, false),
+            (7, 5, "", false, true),
+            (7, 5, "--tune kite_speed=50", false, false),
+            (7, 5, "--tune kite_range=50", false, false),
+            (7, 5, "", true, false),
+        ] {
+            let b = compile(&format!(
+                "[APOC]\nSpeed=8\n[FV]\nSpeed={speed}\nGunner=no\nPrimary=Reply\nWeapon1=Reply\n[Reply]\nRange={range}\nDamage=50\nROF=50"
+            ));
+            let w = World::read(&v).unwrap();
+            let mut map = Geography::default();
+            map.update(&w);
+            let ids = Registry::default().advance(&w, &b);
+            let policy = Options::parse(tune.split_whitespace().map(std::ffi::OsString::from))
+                .unwrap()
+                .policy;
+            let intel = Intel::read(&w, &b, policy);
+            let t = Turn {
+                w: &w,
+                book: &b,
+                map: &map,
+                ids: &ids,
+                intel: &intel,
+                policy,
+            };
+            let u = w.units[0];
+            let stats = b.profile(u);
+            let f = Fighter {
+                id: ids.id(u),
+                u,
+                stats,
+                targets: attack(u, stats, &w, &intel, policy),
+                ready: 16,
+                cross: false,
+            };
+            let (m, _) = menu(
+                &t,
+                &f,
+                &BTreeMap::from([("foe", 1)]),
+                None,
+                &mut Default::default(),
+                braced,
+            )
+            .unwrap();
+            assert_eq!(
+                matches!(m.scripts[4], Act::Move(_)),
+                permitted,
+                "{speed}/{range}/{tune}/{braced}"
+            );
+            assert_eq!(m.legal.iter().any(|v| matches!(v, Act::Move(_))), permitted);
         }
     }
 }

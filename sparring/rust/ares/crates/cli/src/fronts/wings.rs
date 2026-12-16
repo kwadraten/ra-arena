@@ -237,7 +237,7 @@ impl Commander {
         let w = t.w;
         let d = &t.intel.directive;
         let now = w.frame;
-        let long = w.home.d(objective) > 2500;
+        let long = self.origins.main.unwrap_or(w.home).d(objective) > 2500;
         let exhausted = d.phase == Phase::Finish
             || w.count(YARD) == 0
                 && w.frame > 128
@@ -265,10 +265,16 @@ impl Commander {
         let routes = self.posts(t, a, objective, home, hubs, lanes);
         // Fast armor should not stop at a median occupied by slow foot units.
         // Foot soldiers are useful along the approach to a mine or producer.
-        if long && core >= 3 && !exhausted {
+        if core >= 3 && !exhausted {
+            let armor_eta = free
+                .iter()
+                .filter(|m| m.core())
+                .map(|m| contact(m, objective))
+                .min()
+                .unwrap_or(0);
             let mut foot = 0;
             free.retain(|m| {
-                if !rear(m) {
+                if !rear(m) || (!long && contact(m, objective) <= armor_eta + 320) {
                     return true;
                 }
                 let lane = (foot / 3) % lanes;
@@ -438,7 +444,7 @@ impl Commander {
                     || close)
                 && (core >= 3 || close && unit.core >= 2)
                 && (!long || core >= target.min(5) || now > 6400 || near && close)
-                && w.home.d(objective) >= 784
+                && self.origins.main.unwrap_or(w.home).d(objective) >= 784
                 && safe;
             for (column, m) in groups[lane].iter().enumerate() {
                 let fallback = hubs

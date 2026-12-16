@@ -145,3 +145,29 @@ fn stop_time_depends_on_passive_gate() {
         assert_eq!(run(&v, &rules, None, 34), ["back"]);
     }
 }
+
+#[test]
+fn equal_speed_duel_cannot_choose_a_retreat_script_or_a_solo_backstep() {
+    use crate::combat::{Activity, Combat};
+    let mut v = view();
+    v["units"][0]["type"] = json!("APOC");
+    v["units"][0]["capabilities"] = json!(["march"]);
+    let b = compile("[APOC]\nSpeed=8\nOpportunityFire=yes\nTurret=yes");
+    let w = World::read(&v).unwrap();
+    let mut map = Geography::default();
+    map.update(&w);
+    let ids = Registry::default().advance(&w, &b);
+    let intel = Intel::read(&w, &b, Default::default());
+    let t = Turn {
+        w: &w,
+        book: &b,
+        map: &map,
+        ids: &ids,
+        intel: &intel,
+        policy: Default::default(),
+    };
+    let mut plan = vec![];
+    let mut tasks = Activity::default();
+    let _ = Combat::default().plan(&t, &mut tasks, &mut plan);
+    assert_eq!(resolve(&w, plan), ["a"]);
+}

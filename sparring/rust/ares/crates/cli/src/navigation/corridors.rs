@@ -82,7 +82,8 @@ impl Network {
     ) -> bool {
         if self.endpoints.is_some_and(|(a, b)| {
             a.d(home) < 100 && b.d(target) < 196 && self.perimeter == perimeter
-        }) || (self.endpoints.is_some() && now.saturating_sub(self.at) < 384)
+        }) || (self.endpoints.is_some_and(|(a, _)| a.d(home) < 256)
+            && now.saturating_sub(self.at) < 384)
         {
             return false;
         }

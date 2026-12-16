@@ -123,7 +123,7 @@ impl Geography {
     pub fn has_terrain(&self) -> bool {
         self.imported
     }
-    fn buildable(&self, w: &World, p: Cell, shape: (i32, i32)) -> bool {
+    pub(crate) fn buildable(&self, w: &World, p: Cell, shape: (i32, i32)) -> bool {
         let Some(i) = idx(p) else {
             return false;
         };
@@ -149,12 +149,23 @@ impl Geography {
         })
     }
     pub fn landing(&self, w: &World, target: Cell, shape: (i32, i32), from: Cell) -> Option<Cell> {
+        self.landing_for(w, target, shape, from, None)
+    }
+    pub(crate) fn landing_for(
+        &self,
+        w: &World,
+        target: Cell,
+        shape: (i32, i32),
+        from: Cell,
+        expansion: Option<&dyn Fn(Cell) -> bool>,
+    ) -> Option<Cell> {
         if !(2..=8).contains(&shape.0) || !(2..=8).contains(&shape.1) {
             return None;
         }
-        let mut sites = (-9..=9)
-            .flat_map(|x| (-9..=9).map(move |y| Cell(target.0 + x, target.1 + y)))
-            .filter(|p| (25..=100).contains(&target.d(*p)))
+        let radius = if expansion.is_some() { 14 } else { 9 };
+        let mut sites = (-radius..=radius)
+            .flat_map(|x| (-radius..=radius).map(move |y| Cell(target.0 + x, target.1 + y)))
+            .filter(|p| (25..=if expansion.is_some() { 196 } else { 100 }).contains(&target.d(*p)))
             .collect::<Vec<_>>();
         sites.sort_by_key(|p| from.d(*p) + target.d(*p) * 2);
         for m in sites {
@@ -171,9 +182,14 @@ impl Geography {
                 Cell(yard.0, yard.1 + shape.1 + 1),
                 Cell(yard.0, yard.1 - 5),
             ];
-            if next
-                .into_iter()
-                .any(|p| p.d(target) <= 64 && self.buildable(w, p, (4, 4)))
+            if next.into_iter().any(|p| {
+                let close = if expansion.is_some() {
+                    Cell(p.0 + 1, p.1 + 1).d(target) <= 144
+                } else {
+                    p.d(target) <= 64
+                };
+                close && self.buildable(w, p, (4, 4))
+            }) && expansion.is_none_or(|ok| ok(m))
             {
                 return Some(m);
             }

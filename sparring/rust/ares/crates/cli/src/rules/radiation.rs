@@ -50,6 +50,13 @@ impl Radiation {
         })
     }
 
+    pub(crate) fn persistence(&self, slot: Slot) -> u32 {
+        slot.rad_level
+            .min(self.max)
+            .saturating_mul(self.duration)
+            .clamp(0, 3600) as u32
+    }
+
     /// Count only full intervals before the first decay or 48 frames.
     /// The initial burst uses a different armor table and is not credited here.
     pub fn exposure(&self, slot: Slot, target: &Stats, distance_squared: i32) -> i32 {

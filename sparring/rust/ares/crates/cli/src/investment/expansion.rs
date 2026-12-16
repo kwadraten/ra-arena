@@ -188,7 +188,7 @@ pub(super) fn approach(
 // Project a production exit on the nearest walkable perimeter square
 // instead of starting the planning leg at a remote miner or a trapped
 // dock occupant. The delivered vehicle will be rechecked at its true cell.
-fn exit(t: &Turn, source: Object, to: Cell) -> Option<Cell> {
+pub(super) fn exit(t: &Turn, source: Object, to: Cell) -> Option<Cell> {
     let (x, y) = t.book.profile(source).footprint;
     let (dx, dy) = (x.clamp(1, 10), y.clamp(1, 10));
     (-1..=dx)
@@ -318,7 +318,10 @@ impl Investment {
                 "expectedNet":self.convoy.assessment.margin,"required":self.convoy.assessment.safety,"local":self.convoy.support,
                 "free":self.convoy.committed,"capital":self.convoy.capital},
             "routeLegs":r.legs,"routeStatus":r.route_status,
-            "focusStock":local,"mobile":self.transfer.is_some(),
+            "focusStock":local,"mobile":self.transfer.is_some(),"race":self.race.diagnostic(),
+            "productionHub":self.hub.map(|p|[p.0,p.1]),"depotGoal":self.depot_goal.map(|p|[p.0,p.1]),
+            "allocation":self.dispatch.iter().map(|(p,n)|(p.0,p.1,n)).collect::<Vec<_>>(),
+            "unloadSlots":self.ports,
             "bridgehead":self.bridgehead().map(|p|[p.0,p.1]), "ready":self.bridgehead_ready(),"crush":self.bridgehead_crush()})
     }
     pub fn refinery_bias(&self, gate: Cell) -> i32 {
@@ -864,6 +867,7 @@ impl Investment {
                 .saturating_add((trip as u32 * 2 + 800).min(if assisted { 7800 } else { 4000 })),
             mobile: existing.is_some(),
             issued: None,
+            coast: false,
         });
         self.convoy.escort = None;
         tasks.events.push("mcv_transfer");

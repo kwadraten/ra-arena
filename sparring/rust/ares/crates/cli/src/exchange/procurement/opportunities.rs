@@ -26,9 +26,12 @@ fn reach(t: &Turn, e: &Target, min: i32, range: i32) -> bool {
 }
 
 fn rack(t: &Turn, code: &str, s: Stats, enemies: &[Target], r: &mut Review) {
-    if t.w.count(TANK) < 3
-        || t.w.count(&[code]) > 0
-        || t.w.cash.unwrap_or(0) < r.cost.saturating_mul(3)
+    let siege = t.policy.knobs.on("siege-shift") && t.intel.directive.operation.siege_pressure();
+    let max_count = if siege { 3 } else { 1 };
+    let cash_mult = if siege { 2 } else { 3 };
+    if t.w.count(TANK) < if siege { 2 } else { 3 }
+        || t.w.count(&[code]) >= max_count
+        || t.w.cash.unwrap_or(0) < r.cost.saturating_mul(cash_mult)
     {
         return;
     }
@@ -42,6 +45,7 @@ fn rack(t: &Turn, code: &str, s: Stats, enemies: &[Target], r: &mut Review) {
     air.air = true;
     let mut best = 0;
     let mut exposed = 0;
+    let max_waves = if siege { 4 } else { 2 };
     for e in enemies
         .iter()
         .filter(|e| e.stats.building && !e.stats.naval)
@@ -49,7 +53,20 @@ fn rack(t: &Turn, code: &str, s: Stats, enemies: &[Target], r: &mut Review) {
         let Some(slot) = s.selected(&e.stats) else {
             continue;
         };
-        if !slot.spawner || !s.naval && !reach(t, e, slot.min, slot.range) {
+        let reachable = if s.naval {
+            true
+        } else if siege {
+            t.w.bases
+                .iter()
+                .filter(|b| FACTORY.contains(&b.code))
+                .any(|b| {
+                    point(b.pos).distance(point(e.center())) >= slot.min
+                        && t.intel.directive.operation.connected(b.pos, e.center())
+                })
+        } else {
+            reach(t, e, slot.min, slot.range)
+        };
+        if !slot.spawner || !reachable {
             continue;
         }
         let Some(plan) = t.book.sortie(code, &s, &e.stats) else {
@@ -65,7 +82,7 @@ fn rack(t: &Turn, code: &str, s: Stats, enemies: &[Target], r: &mut Review) {
             continue;
         }
         let waves = (hp - 1) / bound + 1;
-        if waves > 2 {
+        if waves > max_waves {
             continue;
         }
         // A visible unprotected target and a short cycle. No value for
@@ -245,6 +262,68 @@ fn special(t: &Turn, s: Stats, enemies: &[Target], r: &mut Review) {
     }
 }
 
+fn siege_break(t: &Turn, code: &str, s: Stats, enemies: &[Target], r: &mut Review) {
+    if !t.policy.knobs.on("siege-shift")
+        || !matches!(
+            code,
+            "SREF" | "TELE" | "V3" | "DISK" | "DRED" | "CARRIER" | "BSUB"
+        )
+    {
+        return;
+    }
+    let defense_count = enemies
+        .iter()
+        .filter(|e| e.stats.building && e.stats.primary.base > 0)
+        .count();
+    if !t.intel.directive.operation.siege_pressure()
+        && t.intel.directive.operation.fortification() < 2000
+        && defense_count < 2
+    {
+        return;
+    }
+    let mut best = 0;
+    let mut count = 0;
+    for e in enemies
+        .iter()
+        .filter(|e| e.stats.building && (e.stats.primary.base > 0 || defense_count >= 2))
+    {
+        let outranged = if s.primary.spawner || s.secondary.spawner {
+            let Some(slot) = s.selected(&e.stats).filter(|slot| slot.spawner) else {
+                continue;
+            };
+            let connected = s.naval
+                || t.w
+                    .bases
+                    .iter()
+                    .filter(|b| FACTORY.contains(&b.code))
+                    .any(|b| t.intel.directive.operation.connected(b.pos, e.center()));
+            let Some(child) = t.book.child_type(code) else {
+                continue;
+            };
+            let mut air = t.book.get(child, "aircraft", 0, None);
+            air.air = true;
+            connected
+                && air.body_known
+                && t.book.sortie(code, &s, &e.stats).is_some_and(|p| {
+                    p.child_hp > 0 && p.delivered(p.passes, e.stats.hp(e.object)) > 0
+                })
+                && !anti_air(t, e.center(), air)
+                && slot.range > e.stats.hit(&s).range
+        } else {
+            let hit = s.hit(&e.stats);
+            let opp = e.stats.hit(&s);
+            (hit.damage > 0 && hit.range > opp.range)
+                || (s.channel(&e.stats).is_some() && (!s.air || !anti_air(t, e.center(), s)))
+        };
+        if outranged {
+            count += 1;
+            let val = (asset(e) + 500).min(5000) / 2;
+            best = best.max(val);
+        }
+    }
+    r.conditional("siege_break", best, count);
+}
+
 pub(super) fn assess(t: &Turn, code: &str, s: Stats, enemies: &[Target], r: &mut Review) {
     if s.primary.spawner || s.secondary.spawner {
         rack(t, code, s, enemies, r);
@@ -256,4 +335,5 @@ pub(super) fn assess(t: &Turn, code: &str, s: Stats, enemies: &[Target], r: &mut
         conventional(t, code, &s, enemies, r);
         special(t, s, enemies, r);
     }
+    siege_break(t, code, s, enemies, r);
 }

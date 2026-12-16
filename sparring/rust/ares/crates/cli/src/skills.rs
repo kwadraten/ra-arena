@@ -9,14 +9,17 @@ use crate::{
 };
 use ares_tasks::Actor;
 use std::collections::{BTreeMap, BTreeSet};
+mod crew;
 mod field;
 #[cfg(test)]
 mod tests;
+pub(crate) use crew::open_seats;
 
 #[derive(Default)]
 pub struct Manager {
     pub cover: crate::shelters::Shelters,
     field: Option<field::Visit>,
+    crew: crew::Crew,
     rides: BTreeMap<Actor, Ride>,
     healing: BTreeMap<Actor, Service>,
     risk: BTreeMap<Actor, Damage>,
@@ -644,12 +647,14 @@ impl Manager {
     }
     pub fn plan<'a>(&mut self, turn: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
         self.observe(turn, tasks);
+        self.crew.observe(turn, tasks);
         if turn.policy.knobs.on("field-repair") {
             self.field_plan(turn, tasks, out);
         } else {
             self.field = None;
         }
         self.rides(turn, tasks, out);
+        self.crew.plan(turn, tasks, out);
         self.service(turn, tasks, out);
         self.quarantine(turn, tasks, out);
         self.cover
@@ -661,6 +666,7 @@ impl Manager {
         if let Some(m) = &mut self.field {
             m.submitted(turn, orders);
         }
+        self.crew.submitted(turn, orders);
         let w = turn.w;
         for (&id, m) in &mut self.rides {
             if let Some(r) = turn.ids.get(m.rider)

@@ -279,12 +279,14 @@ impl Investment {
                 Some((
                     d,
                     ore * i64::from(t.book.ore) + gems * i64::from(t.book.gems),
+                    ore + gems,
                 ))
             })
-            .reduce(|(x, a), (y, b)| (x.min(y), a.saturating_add(b)));
+            .reduce(|(x, a, n), (y, b, m)| (x.min(y), a.saturating_add(b), n + m));
         // The nearest meaningful patch can be beyond the local radius even
         // for the first refinery. Never charge its ore to a second route.
-        let (primary, period, service, payload, stock) = if let Some((distance, local)) = close
+        let (primary, period, service, payload, stock) = if let Some((distance, local, bales)) =
+            close
             && a.outlook.local > 0
         {
             let Some((load, period, service)) = mine(t.book, i, distance) else {
@@ -296,7 +298,7 @@ impl Investment {
                     .map(|x| x.0)
                     .unwrap_or_else(|| load.saturating_mul(t.book.ore))
             } else {
-                load.saturating_mul(t.book.ore)
+                load.saturating_mul((local / bales.max(1)) as i32)
             }
             .clamp(1, 1_000_000);
             let stock = local.min(a.outlook.local).min(a.outlook.claim).max(0);

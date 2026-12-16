@@ -15,18 +15,21 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod cover;
+mod ferry;
+mod naval;
 #[cfg(test)]
 mod tests;
 
 const DECK: &[&str] = &["AMRADR", "GAAIRC"];
 const PORT: &[&str] = &["GAYARD", "NAYARD", "YAYARD"];
 const PLANES: &[&str] = &["BEAG", "ORCA"];
+pub(crate) const TRANSPORT: &[&str] = &["LCRF", "SAPC", "YHVR"];
 const FLEET: &[&str] = &[
     "DEST", "AEGIS", "DLPH", "CARRIER", "SUB", "HYD", "SQD", "DRED", "BSUB",
 ];
 const AA: &[&str] = &["FV", "HTK", "YTNK", "GGI", "FLAKT"];
 
-fn water(map: &Geography, p: Cell) -> bool {
+pub(crate) fn water(map: &Geography, p: Cell) -> bool {
     map.surface(p).is_some_and(|(flags, _, land)| {
         flags & (8 | 16 | 32) == 0
             && match land {
@@ -37,11 +40,11 @@ fn water(map: &Geography, p: Cell) -> bool {
 }
 
 // Reject isolated puddles and narrow strips. A yard still needs a legal placement.
-fn coast(map: &Geography, home: Cell) -> bool {
+fn coast_radius(map: &Geography, center: Cell, radius: i32) -> bool {
     let mut seen = BTreeSet::new();
-    for dx in -7..=7 {
-        for dy in -7..=7 {
-            let start = Cell(home.0 + dx, home.1 + dy);
+    for dx in -radius..=radius {
+        for dy in -radius..=radius {
+            let start = Cell(center.0 + dx, center.1 + dy);
             if !water(map, start) || !seen.insert(start) {
                 continue;
             }
@@ -71,6 +74,19 @@ fn coast(map: &Geography, home: Cell) -> bool {
         }
     }
     false
+}
+
+pub(crate) fn has_coast(t: &Turn) -> bool {
+    let radius = if t.policy.knobs.on("amphibious") {
+        14
+    } else {
+        7
+    };
+    if t.w.bases.is_empty() {
+        return coast_radius(t.map, t.w.home, radius);
+    }
+    t.w.bases.iter().any(|b| coast_radius(t.map, b.pos, radius))
+        || coast_radius(t.map, t.w.home, radius)
 }
 
 fn air_defence(s: Stats) -> i32 {
@@ -147,9 +163,12 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
         .iter()
         .filter(|e| e.enemy && air_defence(e.stats) > 0)
         .count();
-    if (island || korea || count(TANK) >= 2) && defended < 3 {
+    let siege = t.policy.knobs.on("siege-shift")
+        && (t.intel.directive.operation.siege_pressure() || t.intel.directive.development.stalled);
+    let max_aa = if island || korea || siege { 5 } else { 3 };
+    if (island || korea || siege || count(TANK) >= 2) && defended < max_aa {
         if airport == 0 {
-            ask(if island || korea { 230 } else { 211 }, DECK);
+            ask(if island || korea || siege { 230 } else { 211 }, DECK);
         } else {
             let docks = w
                 .bases
@@ -157,29 +176,44 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
                 .filter(|o| DECK.contains(&o.code))
                 .map(|b| t.book.profile(*b).docks.clamp(0, 32) as usize)
                 .sum::<usize>()
-                .min(4);
+                .min(8);
             if count(PLANES) < docks && (count(TANK) >= 1 || island) {
                 ask(
-                    if korea || island { 232 } else { 215 },
+                    if korea || island || siege { 232 } else { 215 },
                     if korea { &["BEAG"] } else { &["ORCA"] },
                 );
             }
         }
-        if (island || t.intel.directive.change) && count(&["DISK", "ZEP", "JUMPJET"]) < 2 {
-            ask(218, &["DISK", "ZEP", "JUMPJET"]);
+        if (island || siege || t.intel.directive.change)
+            && count(&["DISK", "ZEP", "JUMPJET"]) < if siege { 3 } else { 2 }
+        {
+            ask(if siege { 228 } else { 218 }, &["DISK", "ZEP", "JUMPJET"]);
         }
     }
-    if island || sea {
-        if count(PORT) == 0 && PORT.iter().any(|c| offered(c)) && coast(t.map, w.home) {
+    let cut_off = t.policy.knobs.on("amphibious") && t.intel.directive.operation.cut_off();
+    if island || cut_off || sea {
+        let fleet_cap = if (island || cut_off) && t.policy.knobs.on("amphibious") {
+            10
+        } else {
+            6
+        };
+        if count(PORT) == 0 && PORT.iter().any(|c| offered(c)) && has_coast(t) {
             ask(if sea { 231 } else { 225 }, PORT);
-        } else if count(PORT) > 0 && count(FLEET) < 6 {
+        } else if count(PORT) > 0 && count(FLEET) < fleet_cap {
+            if t.policy.knobs.on("amphibious")
+                && (island || cut_off)
+                && count(TRANSPORT) < 2
+                && count(&["DEST", "SUB", "BSUB", "CARRIER", "DRED"]) + count(TRANSPORT) < fleet_cap
+            {
+                ask(227, TRANSPORT);
+            }
             if sky && count(&["AEGIS", "HYD"]) == 0 {
                 ask(233, &["AEGIS", "HYD"]);
             }
             if sea || count(&["DEST", "SUB", "BSUB"]) < 2 {
                 ask(224, &["DEST", "SUB", "BSUB"]);
             }
-            if island
+            if (island || cut_off)
                 && count(&["DEST", "SUB", "BSUB"]) >= 1
                 && count(&["CARRIER", "DRED", "BSUB"]) < 2
             {
@@ -223,11 +257,19 @@ fn distance_to_path(p: Cell, a: Cell, b: Cell, r: i32) -> bool {
     let dy = i64::from(p.1 - a.1) * i64::from(len) - i64::from(q) * i64::from(v.1);
     dx * dx + dy * dy <= (i64::from(len) * i64::from(r)).pow(2)
 }
+fn aa_along_path(t: &Turn, from: Cell, to: Cell) -> usize {
+    t.intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy)
+        .filter(|e| {
+            let r = air_defence(e.stats);
+            r > 0 && distance_to_path(e.center(), from, to, r)
+        })
+        .count()
+}
 fn threatened(t: &Turn, from: Cell, to: Cell) -> bool {
-    t.intel.targets.iter().filter(|e| e.enemy).any(|e| {
-        let r = air_defence(e.stats);
-        r > 0 && distance_to_path(e.center(), from, to, r)
-    })
+    aa_along_path(t, from, to) > 0
 }
 fn coast_target(t: &Turn, p: Cell) -> bool {
     (-3..=3).any(|x| (-3..=3).any(|y| water(t.map, Cell(p.0 + x, p.1 + y))))
@@ -239,7 +281,14 @@ fn strike(t: &Turn, o: Object, s: Stats, role: Role, e: Target) -> Option<i32> {
     }
     let afloat = e.stats.naval || e.object.category == "naval";
     if role != Role::Ship {
-        if threatened(t, o.pos, e.center()) {
+        let heavy_siege = t.policy.knobs.on("siege-shift")
+            && role == Role::Air
+            && matches!(o.code, "ZEP" | "DISK")
+            && o.hp.is_some_and(|h| h >= 70)
+            && (t.intel.directive.operation.siege_pressure()
+                || t.intel.directive.development.stalled);
+        let limit = if heavy_siege { 1 } else { 0 };
+        if aa_along_path(t, o.pos, e.center()) > limit {
             return None;
         }
     } else {
@@ -302,6 +351,7 @@ struct Mission {
 #[derive(Default)]
 pub struct AirSea {
     cover: cover::Cover,
+    ferry: ferry::Ferry,
     frame: Option<u32>,
     live: BTreeMap<Actor, Mission>,
     cool: BTreeMap<Actor, u32>,
@@ -455,7 +505,17 @@ impl AirSea {
     }
 
     pub fn plan<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
+        let island = t.intel.directive.opening == Opening::Island;
+        let cut_off = t.policy.knobs.on("amphibious") && t.intel.directive.operation.cut_off();
+        self.ferry.plan(t, tasks, out, island, cut_off);
         self.assign(t, tasks, out);
+        naval::reveal_shore(t, tasks, out, island, cut_off);
+        let active_ships: BTreeSet<Actor> = self
+            .live
+            .iter()
+            .filter_map(|(&id, m)| (m.role == Role::Ship).then_some(id))
+            .collect();
+        naval::maneuver(t, tasks, out, &active_ships, island, cut_off);
         if t.policy.knobs.on("air-cover") {
             // A grounded, rearming or returning plane must not be relaunched by
             // the generic attack planner after the flight controller held it.
@@ -635,6 +695,7 @@ impl AirSea {
         }
     }
     pub fn submitted(&mut self, t: &Turn, orders: &[String]) {
+        self.ferry.submitted(t, orders);
         for (id, m) in self.requests.drain(..) {
             if m.at != t.w.frame {
                 continue;

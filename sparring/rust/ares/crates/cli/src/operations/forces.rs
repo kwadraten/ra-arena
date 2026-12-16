@@ -75,8 +75,15 @@ pub(crate) fn power(u: Object, s: Stats, unit: Stats) -> i32 {
         || text(u.raw, "mode") == "repair"
         || !s.cost_known
         || u.hp.is_some_and(|v| v < 30)
-        || s.hit(&unit).damage <= 0
     {
+        return 0;
+    }
+    if s.hit(&unit).damage <= 0 {
+        if (s.primary.spawner || s.secondary.spawner) && s.body_known {
+            let cost = i64::from(price(s).min(6500));
+            let health = i64::from(u.hp.unwrap_or(100).clamp(0, 100));
+            return (cost * 3 / 4 * health / 100).min(10000) as i32;
+        }
         return 0;
     }
     against(s, unit, u.hp.unwrap_or(100))
@@ -200,6 +207,7 @@ pub(super) struct Enemy {
     pub coverage: i32,
     pub persistence: i32,
     pub input: Stronghold,
+    pub prediction: ares_strategy::lanchester::BattlePrediction,
     pub capital: Option<Cell>,
     pub alternatives: usize,
     pub capital_requirement: usize,
@@ -339,8 +347,16 @@ pub(super) fn estimate(
         // p.field already contains the observed contacts in purchase
         // credits. A unit with poor anti-armor output is not evidence for
         // buying an additional hidden defender.
-        siege.hidden = (p.plausible_reserve.max(0) / 4).min(i64::from(tank.price) * 4) as i32;
-        siege.output900 = p.production900.clamp(0, 50000) as i32;
+        if t.policy.knobs.on("bayesian-intel") && !p.belief.hypotheses.is_empty() {
+            siege.hidden = p
+                .belief
+                .expected_hidden_army
+                .clamp(0, i64::from(tank.price) * 6) as i32;
+            siege.output900 = p.belief.expected_capacity900.clamp(0, 50000) as i32;
+        } else {
+            siege.hidden = (p.plausible_reserve.max(0) / 4).min(i64::from(tank.price) * 4) as i32;
+            siege.output900 = p.production900.clamp(0, 50000) as i32;
+        }
     }
     siege.hidden += (age_base / 4).min(tank.price * 2);
     // A glimpse of one edge producer is not an observed empty capital.
@@ -376,5 +392,49 @@ pub(super) fn estimate(
         && (high_value || target.is_some_and(|e| e.seen))
         && (result.recent || !t.map.visible(center));
     result.input = siege;
+    if t.policy.knobs.on("lanchester-power") {
+        use ares_strategy::lanchester::{EngagementContext, ForceEntry, evaluate};
+        let mut own_entries = Vec::new();
+        for &u in t.w.units.iter().filter(|u| is_ours(t, **u)).take(48) {
+            let s = t.book.profile(u);
+            if !s.body_known {
+                continue;
+            }
+            let dist = u.pos.d(center).isqrt();
+            let arrival = ((dist - approach).max(0) * SCALE / s.speed.max(1)).clamp(0, 1800) as u32;
+            own_entries.push(ForceEntry {
+                profile: s.lanchester_profile(0),
+                count_hundredths: 100,
+                arrival_frame: arrival,
+                hp_pct: u.hp.unwrap_or(100).clamp(1, 100),
+            });
+        }
+        let mut enemy_entries = Vec::new();
+        for (idx, e) in foes.iter().take(48).enumerate() {
+            if !e.stats.body_known || e.pos.d(center) > 625 {
+                continue;
+            }
+            enemy_entries.push(ForceEntry {
+                profile: e.stats.lanchester_profile((idx + 1) as u16),
+                count_hundredths: e.quality.clamp(10, 100),
+                arrival_frame: 0,
+                hp_pct: e.hp.clamp(1, 100),
+            });
+        }
+        if siege.hidden > 0 && tank.body_known && tank.price > 0 {
+            let reserve_count = (siege.hidden * 100 / tank.price.max(100)).clamp(50, 800);
+            enemy_entries.push(ForceEntry {
+                profile: tank.lanchester_profile(999),
+                count_hundredths: reserve_count,
+                arrival_frame: 240,
+                hp_pct: 100,
+            });
+        }
+        let ctx = EngagementContext {
+            chokepoint_width: if result.alternatives <= 1 { 4 } else { 12 },
+            ..Default::default()
+        };
+        result.prediction = evaluate(&own_entries, &enemy_entries, &ctx);
+    }
     result
 }

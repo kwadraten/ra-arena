@@ -456,3 +456,52 @@ fn scout_unused_fast_units_through_distinct_stale_entries() {
         assert_eq!(wings::count_for(26, 6), 6);
     });
 }
+
+#[test]
+fn compact_push_draws_local_reserves_and_infantry_to_a_supported_line() {
+    let mut v = troops(6);
+    v["units"]
+        .as_array_mut()
+        .unwrap()
+        .extend((6..10).map(|i| unit(i, "E2", 8, 16 + i as i32)));
+    v["buildings"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"gun","type":"NALASR","category":"building","health":100,"x":14,"y":19}));
+    for (spacing, expected) in [(1, true), (6, false)] {
+        v["enemies"] = json!(
+            (0..4)
+                .map(|i| enemy(i, 31, 17 + spacing * i as i32))
+                .collect::<Vec<_>>()
+        );
+        with_map(&v, &[], |t| {
+            let mut a = Activity::default();
+            let reserved = t.ids.id(t.w.units[0]);
+            a.occupied.insert(reserved);
+            Commander::default().plan(t, &mut a);
+            assert!(!a.assignments.contains_key(&reserved));
+            assert_eq!(a.events.contains(&"armor_line"), expected);
+            if expected {
+                let line = a
+                    .assignments
+                    .values()
+                    .filter(|o| o.lane == line::LINE && o.goal.d(Cell(14, 19)) <= 9)
+                    .collect::<Vec<_>>();
+                assert!(line.len() >= 4);
+                assert_eq!(
+                    line.iter()
+                        .filter_map(|o| o.station)
+                        .collect::<BTreeSet<_>>()
+                        .len(),
+                    line.len()
+                );
+                assert!(line.iter().all(|o| o.station.unwrap().d(o.goal) <= 25));
+                assert!(
+                    t.w.units[6..]
+                        .iter()
+                        .any(|u| a.braced.contains(&t.ids.id(*u)))
+                );
+            }
+        })
+    }
+}

@@ -24,12 +24,12 @@
 |战略|对手经济|memory、strategic、operations/forces|按对手分别估算可见投入与后续产能，用赛后观测核对偏差。估计不等于真实余额|
 |战略|战略识别|memory、grand、intercept|对照快攻、扩矿、科技、空军、超武证据和失视后的撤销时机|
 |战略|侦察与反侦察|fronts/scouting、provenance、watch|复查价值、低价侦察损耗及误报。不能从“没见过”推得敌对身份|
-|战略|开局和阶段|campaign、grand、openings.py|十国、地图及出生方向、开局投资顺序、失败回退、攻防切换。持续核验跨地图收益|
+|战略|开局和阶段|campaign、grand、economy、openings.py|十国、地图及出生方向、开局投资顺序、破防科技转型（`siege-shift`）、攻防切换。持续核验跨地图收益|
 |战略|换家与避险|grand/trade、strategy/race|同时考虑被拆时间、敌我残存产能和返程路径，记录错误放弃防守|
 |战略|跨局适应|offline.py、evolution.py|只允许赛后冻结参数，在未参与选择的地图和对手上复核。正式进程不读历史对局|
 |经济|现金流与生产规划|production、macro_budget、strategy/production|跟踪可用余额、排队负担、到账延迟和断电。分别验证预留、购买、被迫停产和解锁|
 |经济|采矿与回矿|investment、investment/safety、production/haul|比较矿场配送、负载、空驶、遭袭撤回、重新开工与堵塞。矿车数量增加不保证到账增加|
-|经济|长期投资|investment/expansion、strategy/outlook、strategy/expansion|评估远矿储量、扩建、增产、卖基地和迁移的现金回收期。失去矿场须重估|
+|经济|长期投资|investment/expansion、investment/coast、strategy/outlook|评估远矿储量、扩建、增产、卖基地、海岸 MCV 搬迁（二车或合法 `undeploy`）与迁移回本。失去矿场须重估|
 |经济|动态组合和交付|grand/development、production、investment/expansion/delivery|新产能是否改变可用组合，订单是否出现于队列、完成并到岗。新车与捡箱子的车不能混认|
 |地图|拓扑和战略地点|atlas、geography、operations/regions|验证海陆分量、桥、高差、窄口、矿区和中立建筑可达性。分量相通仍可能被建筑阻塞|
 |地图|建筑布局与延伸|construction、extension、outpost|生产出口、矿道、延伸空间、防御范围、清障与基地车展开。地图覆写须参与校验|
@@ -43,10 +43,10 @@
 |搜索|计算预算|skirmishes、search/planning、options|各局部战斗的节点、剪枝和尾延迟。在同预算下消融和回放|
 |搜索|误差校准|calibration、calibration/clock、calibration_fixture.py|追踪相容样本数、命中误差和无法归因的样本。校准诊断本身不改变作战规则|
 |微操|队形与集火|fronts/formation、combat、check_volley.py|窄口和横向展开、遮挡、均摊、溢伤、失去射界与切换时机|
-|微操|兵种与特殊组合|psychic、shelters、takeover、skills、launchers|控制、寄生、部署、驻军、维修、占领和运输，验证动态免疫、控制释放、拦截与失败路径|
+|微操|兵种与特殊组合|psychic、shelters、takeover、skills、skills/crew、launchers|控制、寄生、部署、驻军、维修、占领、`BFRT`/`FV` 乘员协同装填（仅用 `board`）和运输，验证动态免疫、控制释放与失败路径|
 |微操|渗透与反制|infiltration、watch、provenance、spy_trial.py|同一轮核对偷钱、电力、科技和后续交付的星级。分别控制揭露、打断与误判|
 |微操|投射体与保星|evasion、kiting、emergency、intercept|只用公开投射体，核对剩余生命、撤出、维修、归队、命中及坠落损失|
-|微操|海陆空与超武|airsea、support、blackout、tower|水域目标可达、联合火力、空降点、公开计时、断电和塔的合法点杀。海战完整生产链仍需验证|
+|微操|海陆空与超武|airsea、airsea/naval、airsea/ferry、support、support/chrono、blackout、tower|水域主动航行、多气垫船协同渡海、两步超时空传送（`chrono`）、断桥切两栖自救、空降、断电与点杀；宿主已屏蔽 `CABHUT` 修桥小屋，无法下发修桥指令|
 |微操|十国特色|rules、exchange、research/rules|分国家统计机会、可造、生产、使用、效果和反例。单一阵营的胜利不能代表同阵营所有国家|
 |工程|数据与规则|rules、atlas、research/rules、research/human|核对版本、地图覆盖、规则变体、证据来源和实际引擎差异|
 |工程|解释与回归|ledger、diagnostics、research/verification|记录预测、实际动作、失败和后续结果，维持合成正常、边界、失败和恢复用例|

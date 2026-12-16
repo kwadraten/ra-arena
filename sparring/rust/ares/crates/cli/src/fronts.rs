@@ -15,6 +15,9 @@ use serde_json::{Value, json};
 mod continuity;
 mod expedition;
 mod formation;
+mod line;
+mod origins;
+pub(crate) use origins::reinforcement_origin;
 mod rear;
 mod reinforcements;
 mod relief;
@@ -143,6 +146,7 @@ pub struct Commander {
     next_survey: u32,
     last_siege: Option<u32>,
     pub(crate) network: Network,
+    origins: origins::Origins,
     peak: i32,
     waves: Vec<wings::Wave>,
     next: BTreeMap<Actor, Assignment>,
@@ -647,9 +651,10 @@ impl Commander {
         for i in 0..fronts {
             let lane = self.network.lanes.get(i);
             let local = lane.map_or(home, |l| l.home_edge(13));
+            let root = self.origins.main.unwrap_or(home);
             let fallback = Cell(
-                (objective.0 * 2 + t.w.home.0) / 3,
-                (objective.1 * 2 + t.w.home.1) / 3,
+                (objective.0 * 2 + root.0) / 3,
+                (objective.1 * 2 + root.1) / 3,
             );
             let shift = (((now / 280 + i as u32) % 3) * 3) as i32;
             let mut post = lane.map_or(fallback, |l| l.outside(objective, 15 + shift));
@@ -742,9 +747,10 @@ impl Commander {
         };
         self.stats.objective = Some(objective);
         if t.policy.knobs.on("lanes") {
+            let origin = self.origins.refresh(t, anchor);
             self.stats.replanned = self.network.update(
                 t.map,
-                w.home,
+                origin,
                 anchor,
                 w.frame,
                 crate::navigation::corridors::Perimeter::observe(t, anchor),
@@ -862,6 +868,45 @@ impl Commander {
         // An unleased drone may scout but never counts as line armor.
         members.truncate(regular);
         self.mission(t, a, &members, objective, &hubs);
+        if let Some(r) = a.race {
+            let guard = r.escort.and_then(|p| {
+                members
+                    .iter()
+                    .filter(|m| TANK.contains(&m.u.code))
+                    .min_by_key(|m| m.u.pos.d(p))
+                    .map(|m| (m.id, p))
+            });
+            if r.scout {
+                if let Some(m) = members
+                    .iter()
+                    .filter(|m| {
+                        SCOUT.contains(&m.u.code) || matches!(m.u.code, "FV" | "E2" | "INIT" | "E1")
+                    })
+                    .min_by_key(|m| m.u.pos.d(r.goal).isqrt() * 256 / m.s.speed.max(1))
+                {
+                    a.assignments
+                        .insert(m.id, Assignment::new(Role::Scout, r.goal, 0, 0));
+                }
+            } else {
+                for (i, m) in members
+                    .iter()
+                    .filter(|m| {
+                        m.core()
+                            || r.all_in
+                                && matches!(m.u.code, "E1" | "E2" | "INIT" | "GGI" | "FLAKT")
+                    })
+                    .enumerate()
+                {
+                    let mut order = Assignment::new(Role::Advance, r.goal, i, 0);
+                    if let Some((_, p)) = guard.filter(|(id, _)| *id == m.id) {
+                        order = Assignment::new(Role::Cover, p, 0, 0);
+                    } else {
+                        order.focus = r.focus;
+                    }
+                    a.assignments.insert(m.id, order);
+                }
+            }
+        }
         if t.policy.knobs.on("squads") {
             self.roster.plan(t, &members, a);
         } else {
@@ -877,6 +922,7 @@ impl Commander {
         if d.operation.required > 0 {
             self.stats.advance = a.assignments.values().any(|o| o.role == Role::Advance);
         }
+        line::assign(t, &members, a);
         formation::place(self, t, &members, &mut a.assignments, anchor);
         self.stable.retain(|id, _| t.ids.get(*id).is_some());
         for (&id, &o) in &a.assignments {
@@ -992,7 +1038,7 @@ impl Commander {
             } else {
                 t.intel.directive.operation.waypoint(o.lane, u.pos, target)
             };
-            if let Some(lane) = self.network.lanes.get(o.lane)
+            if let Some(lane) = self.origins.lane(&self.network, u.pos, o.lane)
                 && !self.retreat.active(id)
                 && (matches!(o.role, Role::Advance | Role::Blockade | Role::Scout)
                     || o.role == Role::Withdraw && t.intel.directive.operation.required == 0)
@@ -1011,7 +1057,11 @@ impl Commander {
             }
             let assault = matches!(o.role, Role::Advance | Role::Intercept | Role::Raid)
                 && u.can("attack_march");
-            let priority = priority_of_role(o.role);
+            let priority = if a.braced.contains(&id) {
+                158
+            } else {
+                priority_of_role(o.role)
+            };
             let elapsed = prior.map_or(10000, |r| w.frame.saturating_sub(r.sent).min(10000));
             todo.push((priority, elapsed, id, Intent::Route(u, at, assault), o))
         }
@@ -1147,6 +1197,9 @@ impl Commander {
             "threats":s.threats,"sent":s.sent,"kept":s.kept,"power":s.strength,"resistance":s.resistance,
             "gate":s.gate,"objective":s.objective.map(|p|[p.0,p.1]),"advance":s.advance,
             "concentrated":s.mustering,"fire48":s.in_reach,"spread":s.spread,"lanes":s.lanes});
+        if s.replanned || show {
+            v["origins"] = self.origins.report();
+        }
         if s.replanned {
             v["network"] = self.network.diagnostic();
         }

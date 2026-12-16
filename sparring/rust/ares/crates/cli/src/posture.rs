@@ -51,6 +51,7 @@ pub struct Posture {
     frame: Option<u32>,
     states: BTreeMap<Actor, State>,
     requests: Vec<Attempt>,
+    fields: BTreeMap<Cell, (u32, u32, i32)>,
 }
 
 fn reserved(id: Actor, u: Object, tasks: &Activity, out: &Plan) -> bool {
@@ -73,7 +74,7 @@ fn within(a: Cell, b: Cell, r: i32) -> bool {
     i64::from(a.d(b)) * 256 * 256 <= i64::from(r) * i64::from(r)
 }
 
-fn clear_zone(t: &Turn, u: Object, s: Stats, field: bool) -> bool {
+fn clear_zone(t: &Turn, u: Object, s: Stats, field: bool, evacuate: bool) -> bool {
     let r = if field {
         s.deployed.radius / 256 + 1
     } else {
@@ -87,6 +88,7 @@ fn clear_zone(t: &Turn, u: Object, s: Stats, field: bool) -> bool {
         && !w.units.iter().any(|o| {
             o.id != u.id
                 && affected(o.pos)
+                && !(field && evacuate && crate::economy::TANK.contains(&o.code))
                 && !(field && t.book.known(o.code) && t.book.profile(*o).rad_immune())
         })
         && !w.bases.iter().any(|b| affected(b.pos))
@@ -97,7 +99,7 @@ fn clear_zone(t: &Turn, u: Object, s: Stats, field: bool) -> bool {
         && !w.ores.iter().any(|(p, _)| affected(*p))
 }
 
-fn wants(t: &Turn, u: Object, s: Stats) -> bool {
+fn wants(t: &Turn, u: Object, s: Stats, evacuate: bool) -> bool {
     let slot = s.deployed;
     if !s.deployer
         || !s.deploy_fire
@@ -116,7 +118,10 @@ fn wants(t: &Turn, u: Object, s: Stats) -> bool {
     } else {
         None
     };
-    if area && (slot.rad_level <= 0 || slot.radius == 0 || !clear_zone(t, u, s, field.is_some()))
+    if area
+        && (slot.rad_level <= 0
+            || slot.radius == 0
+            || !clear_zone(t, u, s, field.is_some(), evacuate))
         || !area && (slot.rad_level > 0 || slot.radius > 128)
     {
         return false;
@@ -124,6 +129,7 @@ fn wants(t: &Turn, u: Object, s: Stats) -> bool {
     let mut count = 0;
     let mut exposure = 0i64;
     let mut infantry = 0;
+    let mut armor = 0;
     for e in t.intel.targets.iter().filter(|e| e.enemy) {
         let d = u.pos.d(e.object.pos);
         if e.stats.crush
@@ -143,6 +149,7 @@ fn wants(t: &Turn, u: Object, s: Stats) -> bool {
                 continue;
             }
             count += 1;
+            armor += usize::from(crate::economy::TANK.contains(&e.object.code));
             if e.object.category == "infantry" && within(u.pos, e.object.pos, slot.range) {
                 infantry += 1;
             }
@@ -191,11 +198,15 @@ fn wants(t: &Turn, u: Object, s: Stats) -> bool {
     }
     if field.is_some() {
         // Avoid wasting a stance change on incidental damage to passing armor.
+        if evacuate && armor < 3 {
+            return false;
+        }
         return infantry >= 3
             || count >= 3
                 && s.cost_known
                 && s.price > 0
-                && exposure * 100 >= i64::from(s.price) * 15;
+                && exposure * 100
+                    >= i64::from(s.price) * i64::from(t.policy.knobs.rad_return.unwrap_or(15));
     }
     count >= if area { 3 } else { 1 }
 }
@@ -287,7 +298,95 @@ fn wait(frame: u32) -> State {
     }
 }
 
+/// Do not commit a field based on *planned* departures. Every exposed tank
+/// needs a distinct safe outward move, then a later observation must show
+/// that every non-immune ally has actually left.
+fn make_room<'a>(
+    t: &Turn<'_, 'a>,
+    u: Object,
+    s: Stats,
+    tasks: &mut Activity,
+    out: &mut Plan<'a>,
+) -> bool {
+    if u.code != "DESO"
+        || !t.policy.knobs.on("field-exposure")
+        || !s.deployed.radiates()
+        || t.book.radiation.is_none()
+        || !mobile(t, u)
+        || !t.w.actions(u).any(|a| a["kind"] == "deploy")
+        || !wants(t, u, s, true)
+    {
+        return false;
+    }
+    let r = s.deployed.radius / 256 + 1;
+    let mut exits = Vec::new();
+    for (&id, &ally) in &t.ids.units {
+        if ally.id == u.id || ally.pos.d(u.pos) > r * r {
+            continue;
+        }
+        let profile = t.book.profile(ally);
+        if t.book.known(ally.code) && profile.rad_immune() {
+            continue;
+        }
+        if !crate::economy::TANK.contains(&ally.code)
+            || reserved(id, ally, tasks, out)
+            || exits.len() >= t.w.limit.min(6)
+            || profile.speed <= 0
+            || tasks.psychic.contains_key(&id)
+            || t.intel.directive.trade.force.contains(&id)
+        {
+            return false;
+        }
+        let here = danger(t, &profile, ally.pos);
+        let choice =
+            t.w.actions(ally)
+                .filter(|a| a["kind"] == "move")
+                .take(32)
+                .filter_map(|a| Some((a, Cell::at(a)?)))
+                .filter(|&(_, p)| {
+                    p.d(u.pos) > r * r
+                        && p.d(ally.pos) <= 16
+                        && t.map.can_cross(ally.pos, p)
+                        && !t.map.obstruction(p)
+                        && !t.intel.knowledge.avoid(ally.pos, p)
+                        && !t.w.units.iter().any(|o| o.pos == p)
+                        && !t.w.targets.values().any(|o| o.pos == p)
+                        && !exits.iter().any(|&(_, q, _)| q == p)
+                        && danger(t, &profile, p) <= here
+                })
+                .min_by_key(|&(_, p)| (p.d(ally.pos), p.d(t.w.home), p));
+        let Some((action, p)) = choice else {
+            return false;
+        };
+        exits.push((id, p, action));
+    }
+    if exits.is_empty() {
+        return false;
+    }
+    for (id, _, action) in exits {
+        tasks.occupied.insert(id);
+        out.push((184, Intent::Offered(action)));
+    }
+    tasks.events.push("radiation_clearance");
+    true
+}
+
 impl Posture {
+    /// A submitted toggle is a potential hazard, not proof of radiation.
+    /// Reuse the existing avoidance map even after the actor is gone.
+    pub fn mark_fields(&mut self, now: u32, hazards: &mut Vec<crate::memory::Hazard>) {
+        self.fields
+            .retain(|_, (start, end, _)| *start <= now && now < *end);
+        for (&center, &(start, _, reach)) in &self.fields {
+            hazards.push(crate::memory::Hazard {
+                center,
+                reach,
+                age: now - start,
+                visible: false,
+            });
+        }
+    }
+
     pub fn plan<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
         let w = t.w;
         let now = w.frame;
@@ -368,6 +467,10 @@ impl Posture {
                 tasks.events.push("preserve_moved");
             }
             let toggle = || w.actions(u).find(|a| a["kind"] == "deploy");
+            if prior.is_none() && make_room(t, u, s, tasks, out) {
+                tasks.occupied.insert(id);
+                continue;
+            }
             let mut claim =
                 |action: &'a Value, next: State, goal: Option<Cell>, tag: &'static str| {
                     if w.limit == 0 {
@@ -409,7 +512,7 @@ impl Posture {
                                 "preserve_claim",
                             );
                         }
-                    } else if wants(t, u, s)
+                    } else if wants(t, u, s, false)
                         && mobile(t, u)
                         && let Some(a) = toggle()
                     {
@@ -453,7 +556,7 @@ impl Posture {
                     );
                     if missing == 2
                         && age >= DELAY
-                        && (save(u) || !wants(t, u, s) || age >= 240)
+                        && (save(u) || !wants(t, u, s, false) || age >= 240)
                         && let Some(a) = toggle()
                     {
                         claim(a, State::Releasing { at: now }, None, "release_claim");
@@ -535,6 +638,22 @@ impl Posture {
                 };
                 valid && orders.iter().any(|id| id == text(a, "id"))
             }) {
+                if let State::Setting { at, pos, .. } = r.next
+                    && u.code == "DESO"
+                    && let Some(rad) = &t.book.radiation
+                {
+                    let slot = t.book.profile(u).deployed;
+                    if slot.radiates() && self.fields.len() < 32 {
+                        self.fields.insert(
+                            pos,
+                            (
+                                at,
+                                at.saturating_add(rad.persistence(slot)),
+                                slot.radius / 256 + 1,
+                            ),
+                        );
+                    }
+                }
                 self.states.insert(r.actor, r.next);
             }
         }

@@ -83,6 +83,7 @@ pub struct Estimate {
     pub invested_tech: i64,
     pub observed_labs: usize,
     pub capital: Option<Cell>,
+    pub belief: ares_strategy::belief::BeliefSummary,
 }
 #[derive(Default)]
 pub struct Knowledge {
@@ -151,7 +152,13 @@ impl Knowledge {
             "owner":name,"strategy":format!("{:?}",e.strategy),"assets":e.assets,"field":e.field,
             "hidden":e.hidden,"workers":e.workers,"factories":e.factories,"income900":e.income900,
             "capacity900":e.production900,"unseenReserve":e.plausible_reserve,"local":e.pressure,"tech":e.invested_tech,
-            "air":e.air,"armor":e.grounds,"foot":e.foot
+            "air":e.air,"armor":e.grounds,"foot":e.foot,
+            "beliefTier":format!("{:?}",e.belief.dominant_tier),
+            "beliefPosture":format!("{:?}",e.belief.dominant_posture),
+            "beliefHidden":e.belief.expected_hidden_army,
+            "beliefP90Hidden":e.belief.p90_hidden_army,
+            "beliefEconomyScale":e.belief.economy_scale_bps,
+            "beliefEntropy":e.belief.entropy_bps
         })).collect::<Vec<_>>();
         serde_json::json!({"owners":owners,"contacts":self.contacts.len(),"conversions":self.converted,"retired":self.verified_empty,
           "linked":self.linked,"ambiguous":self.ambiguous,"reacquired":self.regained,"treeChanges":self.suspicious.len(),
@@ -162,6 +169,8 @@ impl Knowledge {
 #[derive(Default)]
 pub struct Memory {
     last: Vec<Contact>,
+    filters: BTreeMap<String, ares_strategy::belief::BeliefFilter>,
+    last_frame: u32,
 }
 
 fn lifetime(c: &Contact, s: Stats) -> u32 {
@@ -197,12 +206,16 @@ impl Memory {
         let now = w.frame;
         if !policy.knobs.on("memory") {
             self.last.clear();
+            self.filters.clear();
         }
         let defeated = list(w.view, "players")
             .iter()
             .filter(|p| p["defeated"] == true)
             .map(|p| text(p, "name"))
             .collect::<BTreeSet<_>>();
+        for name in &defeated {
+            self.filters.remove(*name);
+        }
         let mut used = if policy.knobs.on("association") {
             association::associate(&self.last, i, &mut k, now)
         } else {
@@ -212,6 +225,7 @@ impl Memory {
             k.converted = deployment::reconcile(&self.last, &k.contacts, &mut used, now, b, policy);
         }
         let shown = k.contacts.len();
+        let mut destroyed_by_owner: BTreeMap<String, i64> = BTreeMap::new();
         for (j, p) in self.last.iter().enumerate() {
             if used.contains(&j) || defeated.contains(p.owner.as_str()) || k.contacts.len() == LIMIT
             {
@@ -235,6 +249,8 @@ impl Memory {
                             .any(|v| Cell::at(v) == Some(p.cell)))
             {
                 k.verified_empty += 1;
+                *destroyed_by_owner.entry(p.owner.clone()).or_default() +=
+                    i64::from(p.value.max(0));
                 continue;
             }
             if !p.fixed
@@ -243,6 +259,10 @@ impl Memory {
                     .any(|c| c.code == p.code && c.owner == p.owner && p.cell.d(c.cell) <= 4)
             {
                 continue;
+            }
+            if !p.fixed && g.visible(p.cell) && !stats.disguised_still {
+                *destroyed_by_owner.entry(p.owner.clone()).or_default() +=
+                    i64::from(p.value.max(0)) * i64::from(p.health.clamp(0, 100)) / 100;
             }
             let mut old = p.clone();
             old.quality = (100 - (age * 100 / max) as i32).clamp(1, 99);
@@ -302,9 +322,94 @@ impl Memory {
             .map(|c| c.cell);
         if policy.knobs.on("opponent") {
             k.infer(w, g, b);
+            if policy.knobs.on("bayesian-intel") {
+                self.update_beliefs(w, g, &mut k, &destroyed_by_owner);
+            }
         }
+        self.last_frame = now;
         self.last = k.contacts.clone();
         i.knowledge = k;
+    }
+
+    fn update_beliefs(
+        &mut self,
+        w: &World,
+        g: &Geography,
+        k: &mut Knowledge,
+        destroyed_by_owner: &BTreeMap<String, i64>,
+    ) {
+        use ares_strategy::belief::{BeliefFilter, Observation, SCALE_BPS};
+        let dt = w.frame.saturating_sub(self.last_frame);
+        let checkpoints: Vec<Cell> = g
+            .atlas
+            .objectives
+            .iter()
+            .chain(g.atlas.opposite.iter())
+            .chain(g.atlas.fields.iter().map(|f| &f.pos))
+            .copied()
+            .collect();
+        let total_pts = checkpoints.len().max(1);
+        let seen_pts = checkpoints
+            .iter()
+            .filter(|&&pt| g.visible(pt) || g.age(pt, w.frame).is_some_and(|age| age <= 900))
+            .count();
+        let global_coverage_bps = ((seen_pts * usize::from(SCALE_BPS as u16)) / total_pts) as u32;
+
+        let mut supers_by_owner: BTreeMap<&str, usize> = BTreeMap::new();
+        let mut hidden_bldg_by_owner: BTreeMap<&str, i64> = BTreeMap::new();
+        for c in &k.contacts {
+            if c.fixed {
+                if SUPER.contains(&c.code.as_str()) {
+                    *supers_by_owner.entry(&c.owner).or_default() += 1;
+                }
+                if c.quality < 100 {
+                    *hidden_bldg_by_owner.entry(&c.owner).or_default() += i64::from(c.value.max(0));
+                }
+            }
+        }
+
+        for (owner, est) in &mut k.enemies {
+            let is_computer = list(w.view, "players")
+                .iter()
+                .any(|v| text(v, "name") == owner && v["human"] == false);
+            let base_seen_recently = est
+                .capital
+                .or(g.atlas.opposite)
+                .is_some_and(|c| g.visible(c) || g.age(c, w.frame).is_some_and(|age| age <= 900));
+            let observed_buildings = (est.assets - est.field - est.hidden).max(0);
+            let obs = Observation {
+                frame: w.frame,
+                dt,
+                observed_buildings,
+                observed_tech: est.invested_tech,
+                observed_field: est.field,
+                observed_pressure: est.pressure,
+                observed_factories: est.factories,
+                observed_workers: est.workers,
+                observed_labs: est.observed_labs,
+                observed_air: est.air,
+                observed_supers: supers_by_owner.get(owner.as_str()).copied().unwrap_or(0),
+                raw_income900: est.income900,
+                raw_production900: est.production900,
+                destroyed_value_delta: destroyed_by_owner.get(owner).copied().unwrap_or(0),
+                hidden_building_value: hidden_bldg_by_owner
+                    .get(owner.as_str())
+                    .copied()
+                    .unwrap_or(0),
+                scout_coverage_bps: if base_seen_recently {
+                    global_coverage_bps.max(5_000)
+                } else {
+                    global_coverage_bps
+                },
+                base_seen_recently,
+                is_computer,
+            };
+            let filter = self
+                .filters
+                .entry(owner.clone())
+                .or_insert_with(|| BeliefFilter::new(is_computer));
+            est.belief = filter.update(&obs);
+        }
     }
 }
 impl Knowledge {

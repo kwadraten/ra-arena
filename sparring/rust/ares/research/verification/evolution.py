@@ -29,14 +29,30 @@ BASE = Arm(nodes=96)
 # Never make an ablation, opponent ID, map name, budget or seed a gene.
 GENES = {
     "style": STYLES,
+    "kite_speed": (None, 5, 10, 20, 30, 50),
+    "kite_range": (None, 5, 10, 15, 25, 50),
+    "pack_count": (3, None, 5, 6, 8),
+    "pack_radius": (2, 3, None, 5, 6, 7),
+    "support_radius": (8, 12, 16, 20, None, 24, 28, 32),
+    "rad_return": (5, 10, None, 25, 40, 60),
     "push": (None, 3, 4, 5, 6, 7, 8),
     "reserve": (None, 600, 900, 1200, 1500, 1800, 2200),
     "raid": (0, 10, 15, 20, 25, 30, 35, 40),
     "risk": (40, 65, 85, 100, 115, 140, 165, 190),
     "screen": (1, 2, 3, 4),
+    "timing_discount": (None, 10, 18, 24, 28, 30),
+    "cvar_risk": (None, 10, 25, 40, 60, 80),
+    "aggression": (None, 75, 90, 100, 115, 130),
 }
 DEFAULT = {"style": "balanced", "push": None, "reserve": None,
-           "raid": None, "risk": 100, "screen": 2}
+           "raid": None, "risk": 100, "screen": 2,
+           "timing_discount": None, "cvar_risk": None, "aggression": None,
+           "kite_speed": None,
+           "kite_range": None,
+           "pack_count": None,
+           "pack_radius": None,
+           "support_radius": None,
+           "rad_return": None}
 
 
 def digest(obj):

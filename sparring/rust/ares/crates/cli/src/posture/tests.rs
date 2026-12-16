@@ -388,3 +388,57 @@ fn preserve_observe_then_rejoin_and_release() {
     }
     assert!(s.play(low(3, 45, 3)).is_empty());
 }
+
+#[test]
+fn armor_clears_an_economic_radiation_field_before_deploy_and_can_cancel() {
+    for (case, lock, allow) in [
+        ("open", false, true),
+        ("busy", true, false),
+        ("blocked", false, false),
+        ("aborted", false, true),
+    ] {
+        let mut s = Test {
+            book: book(RAD_RULES),
+            ..Default::default()
+        };
+        let scene = |i: u32, x: i32| {
+            let mut obs = v("DESO", i, true);
+            obs["enemies"] = json!([
+                enemy("APOC", "vehicle", 12),
+                enemy("APOC", "vehicle", 13),
+                enemy("APOC", "vehicle", 14)
+            ]);
+            obs["units"].as_array_mut().unwrap().push(
+                json!({"id":"tank","type":"APOC","category":"vehicle","health":90,"x":x,"y":10}),
+            );
+            obs["exploredTerrain"] = json!([{"x":16,"y":10,"cells":"ggggggggg"}]);
+            if case != "blocked" {
+                obs["actions"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id":"exit","unit":"tank","kind":"move","x":22,"y":10}));
+            }
+            obs
+        };
+        let (orders, _) = s.step(scene(0, 19), lock, true);
+        assert_eq!(orders == ["exit"], allow, "{case}");
+        if !allow {
+            assert!(orders.is_empty());
+            continue;
+        }
+        let mut after = scene(1, 22);
+        if case == "aborted" {
+            after["enemies"] = json!([]);
+        }
+        assert_eq!(s.play(after) == ["d1"], case != "aborted", "{case}");
+        let mut hazards = vec![];
+        s.state.mark_fields(32, &mut hazards);
+        assert_eq!(
+            hazards.iter().any(|h| h.contains(Cell(10, 10))),
+            case != "aborted"
+        );
+        hazards.clear();
+        s.state.mark_fields(516, &mut hazards);
+        assert!(hazards.is_empty());
+    }
+}

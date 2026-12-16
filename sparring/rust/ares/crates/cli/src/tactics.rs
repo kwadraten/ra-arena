@@ -204,14 +204,29 @@ impl Tactics {
                         if !stats.capturable && !offered("capture") {
                             return None;
                         }
+                        let bridge_hut =
+                            t.code == "CABHUT" && turn.policy.knobs.on("bridge-repair");
+                        if bridge_hut
+                            && !turn.intel.directive.operation.cut_off()
+                            && !offered("capture")
+                        {
+                            return None;
+                        }
                         if !enemy
+                            && !bridge_hut
                             && !TECH.contains(&t.code)
                             && stats.startup == 0
                             && (stats.income == 0 || stats.frequency == 0)
                         {
                             return None;
                         }
-                        if !enemy {
+                        if bridge_hut {
+                            worth = if turn.intel.directive.operation.cut_off() {
+                                8500
+                            } else {
+                                3400
+                            };
+                        } else if !enemy {
                             worth = match t.code {
                                 "CAOILD" => 4900,
                                 "CAAIRP" => 3500,
@@ -324,6 +339,8 @@ impl Tactics {
                     "drone_claim"
                 } else if spy {
                     "spy_claim"
+                } else if t.code == "CABHUT" {
+                    "engineer_bridge_repair"
                 } else {
                     "engineer_claim"
                 });

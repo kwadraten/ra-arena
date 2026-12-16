@@ -3,6 +3,91 @@ use crate::{options::Policy, rules::Book, strategic::Intel, tracking::Registry, 
 use serde_json::{Value, json};
 
 mod return_route;
+
+#[test]
+fn occupied_convoy_queues_bends_and_old_protocol_keeps_destination() {
+    use crate::{
+        combat::Activity,
+        execute::{Intent, resolve},
+        fronts::Commander,
+        steer,
+    };
+    let rows = (0..32)
+        .flat_map(|y| {
+            if y < 13 {
+                vec![[y, 0, 13, 65, 0], [y, 14, 25, 65, 0]]
+            } else {
+                vec![[y, 0, 39, 65, 0]]
+            }
+        })
+        .collect::<Vec<_>>();
+    let goal = Cell(30, 5);
+    let mut map = grid(json!(rows), goal);
+    for paths in [true, false] {
+        let mut v = view();
+        v["exploredTerrain"] = json!([]);
+        v["units"][0]["type"] = json!("SMCV");
+        v["units"][0]["capabilities"] = if paths {
+            json!(["march", "march_path"])
+        } else {
+            json!(["march"])
+        };
+        with(&mut map, &v, |t| {
+            let mut nav = Navigation::default();
+            nav.update(t);
+            let u = t.w.units[0];
+            let id = t.ids.id(u);
+            let mut a = Activity::default();
+            a.occupied.insert(id);
+            a.transit.insert(id, goal);
+            let mut plan = vec![(249, Intent::Route(u, goal, false))];
+            let candidates = steer::adjust(&mut nav, t, &mut a, &mut plan, &Commander::default());
+            let mut orders = resolve(t.w, plan);
+            let sent = candidates.apply(t, &mut orders);
+            if paths {
+                assert!(orders[0].contains(":march_path:"), "{orders:?}");
+                assert!(sent[&id].iter().any(|p| p.1 >= 13));
+                assert_eq!(sent[&id].last(), Some(&goal));
+            } else {
+                assert!(orders[0].ends_with(":march:u:30:5"));
+            }
+        });
+    }
+}
+
+#[test]
+fn lane_roots_follow_factory_and_armor_not_yard() {
+    let mut map = grid(
+        json!((0..80).map(|y| [y, 0, 96, 67, 0]).collect::<Vec<_>>()),
+        Cell(88, 30),
+    );
+    let mut v = view();
+    v["buildings"] = json!([
+        {"id":"yard","type":"NACNST","category":"building","x":2,"y":5},
+        {"id":"old","type":"NAWEAP","category":"building","x":5,"y":9,"capabilities":["primary_factory"]},
+        {"id":"new","type":"NAWEAP","category":"building","x":47,"y":32}]);
+    v["units"] = json!(
+        (0..3)
+            .map(
+                |i| json!({"id":format!("t{i}"),"type":"HTNK","category":"vehicle","x":62+i,"y":59})
+            )
+            .collect::<Vec<_>>()
+    );
+    with(&mut map, &v, |t| {
+        let mut c = crate::fronts::Commander::default();
+        c.plan(t, &mut Default::default());
+        let j = c.diagnostic(true);
+        assert_eq!(j["origins"]["main"], json!([47, 32]));
+        assert_eq!(j["origins"]["others"].as_array().unwrap().len(), 2);
+    });
+    v["buildings"].as_array_mut().unwrap().truncate(1);
+    with(&mut map, &v, |t| {
+        assert_eq!(
+            crate::fronts::reinforcement_origin(t, Cell(88, 30)),
+            Cell(62, 59)
+        )
+    });
+}
 fn view() -> Value {
     json!({"tick":0,"frame":0,"rally":[2,5],"units":[{"id":"u","type":"HTNK","category":"vehicle","x":2,"y":5}],
  "buildings":[],"actions":[],"production":[],"terrain":[],"enemies":[],"neutralBuildings":[]})

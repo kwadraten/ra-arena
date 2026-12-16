@@ -146,7 +146,8 @@ pub(super) fn place(
     for &m in members {
         if let Some(o) = orders.get(&m.id)
             && o.station.is_none()
-            && (o.group.is_some() && o.role == Role::Intercept
+            && (o.lane == super::line::LINE
+                || o.group.is_some() && o.role == Role::Intercept
                 || matches!(
                     o.role,
                     Role::Rally | Role::Cover | Role::Blockade | Role::Patrol | Role::Withdraw
@@ -168,12 +169,16 @@ pub(super) fn place(
                     0
                 };
             groups
-                .entry((
-                    tier,
-                    o.role,
-                    o.goal,
-                    o.group.map_or(o.lane as u64, |i| u64::from(i) + (1 << 32)),
-                ))
+                .entry(if o.lane == super::line::LINE {
+                    (0, Role::Cover, o.goal, o.lane as u64)
+                } else {
+                    (
+                        tier,
+                        o.role,
+                        o.goal,
+                        o.group.map_or(o.lane as u64, |i| u64::from(i) + (1 << 32)),
+                    )
+                })
                 .or_default()
                 .push(m);
         }
@@ -184,13 +189,17 @@ pub(super) fn place(
     let mut taken = occupied(t);
     let mut assigned = 0;
     for ((_, role, center, _), mut group) in groups {
-        let towards = t
-            .intel
-            .targets
-            .iter()
-            .filter(|e| e.enemy && e.danger > 0 && !e.stats.air && e.center().d(center) < 256)
-            .min_by_key(|g| g.center().d(center))
-            .map_or(threat, |e| e.center());
+        let line = orders[&group[0].id].lane == super::line::LINE;
+        let towards = if line {
+            orders[&group[0].id].focus.unwrap_or(threat)
+        } else {
+            t.intel
+                .targets
+                .iter()
+                .filter(|e| e.enemy && e.danger > 0 && !e.stats.air && e.center().d(center) < 256)
+                .min_by_key(|g| g.center().d(center))
+                .map_or(threat, |e| e.center())
+        };
         let direction = axis(center, towards);
         let keep = t.intel.directive.operation.required > 0
             && t.policy.knobs.on("steady-posts")
@@ -199,20 +208,31 @@ pub(super) fn place(
                 .targets
                 .iter()
                 .any(|e| e.enemy && e.danger > 0 && e.center().d(center) < 16 * 16);
-        let width = (group.len().min(11) as i32).max(1);
+        let width = if line {
+            6
+        } else {
+            (group.len().min(11) as i32).max(1)
+        };
+        let row = |m: &Member| {
+            if line {
+                i32::from(m.u.category != "infantry")
+            } else {
+                rear(m)
+            }
+        };
         // Keeping lateral order prevents units on opposite flanks from crossing.
         group.sort_by_key(|m| {
             let lateral =
                 (m.u.pos.1 - center.1) * direction.0 - (m.u.pos.0 - center.0) * direction.1;
-            (rear(m), lateral, m.id)
+            (row(m), lateral, m.id)
         });
         let mut start = 0;
         while start < group.len() {
-            let rank = rear(&group[start]);
+            let rank = row(&group[start]);
             let count = group[start..]
                 .iter()
                 .take(width as usize)
-                .take_while(|m| rear(m) == rank)
+                .take_while(|m| row(m) == rank)
                 .count();
             for (j, m) in group[start..start + count].iter().enumerate() {
                 if assigned >= 128 {
@@ -220,7 +240,17 @@ pub(super) fn place(
                 }
                 let x = 2 * j as i32 + 1 - count as i32;
                 let depth = rank + 2 * (start as i32 / width) + x.abs() / 7;
-                let ideal = offset(center, direction, x, depth);
+                let ideal = if line {
+                    // Infantry screen first, then contiguous ranks of armor.
+                    offset(
+                        center,
+                        direction,
+                        j as i32 - count as i32 / 2,
+                        rank + start as i32 / width,
+                    )
+                } else {
+                    offset(center, direction, x, depth)
+                };
                 if keep
                     && let Some((p, reason)) = incumbent(t, c, m, orders[&m.id], ideal)
                     && !taken.contains(&p)
@@ -242,6 +272,10 @@ pub(super) fn place(
                     for dy in -2..=2 {
                         let p = Cell(ideal.0 + dx, ideal.1 + dy);
                         if taken.contains(&p)
+                            || line
+                                && (t.map.obstruction(p)
+                                    || p.d(center) > 25
+                                    || t.map.surface(p).is_some_and(|(f, _, _)| f & 8 != 0))
                             || !t.map.atlas.inside(p)
                             || !t.map.walk(p)
                             || t.intel.knowledge.hazards.iter().any(|h| h.contains(p))

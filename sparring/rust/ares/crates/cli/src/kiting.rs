@@ -31,6 +31,26 @@ fn response(mut opponent: Stats, ours: &Stats) -> Hit {
     normal
 }
 
+/// Both margins are relative percentages of the opponent's capability.
+/// Compare the selected weapons, including the most dangerous deployed reply.
+pub(crate) fn advantage(t: &Turn, ours: Stats, foe: Stats) -> bool {
+    let knobs = t.policy.knobs;
+    let hit = ours.hit(&foe);
+    let reply = response(foe, &ours);
+    let exceeds = |a: i32, b: i32, margin: Option<i32>| {
+        a > b && i64::from(a) * 100 >= i64::from(b) * i64::from(100 + margin.unwrap_or(1))
+    };
+    knobs.on("micro")
+        && knobs.on("kiting")
+        && foe.speed > 0
+        && !foe.building
+        && hit.damage > 0
+        && !hit.suicide
+        && reply.damage > 0
+        && exceeds(ours.speed, foe.speed, knobs.kite_speed)
+        && exceeds(hit.range, reply.range, knobs.kite_range)
+}
+
 /// Local conservative threat envelope, including a short pursuit.
 #[derive(Clone, Copy)]
 struct Threat {
@@ -87,7 +107,7 @@ pub fn kite<'a>(
         || stats.building
         || !stats.turret
         || stats.speed < 16
-        || stats.speed <= foe.speed
+        || !advantage(turn, stats, foe)
         || foe.air
         || foe.building
         || foe.speed <= 0
@@ -109,7 +129,6 @@ pub fn kite<'a>(
         || hit.suicide
         || hit.burst > 2
         || reply.damage <= 0
-        || hit.range <= reply.range
         || !(hit.min..=hit.range).contains(&d)
         || d < reply.min
         || hit.reload - ready < STEP

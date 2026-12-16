@@ -337,6 +337,7 @@ impl Investment {
             until: t.w.frame.saturating_add(limit),
             mobile: true,
             issued: None,
+            coast: false,
         });
     }
 }

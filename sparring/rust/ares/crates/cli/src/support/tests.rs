@@ -562,7 +562,7 @@ fn original_support_profiles() {
     )
     .unwrap();
     let set = &book.support;
-    assert_eq!(set.effects.len(), 10);
+    assert_eq!(set.effects.len(), 12);
     let m = set.get(Kind::Mutation).unwrap();
     assert_eq!(
         (m.radius, m.damage, m.versus[0], m.versus[3]),
@@ -577,4 +577,152 @@ fn original_support_profiles() {
     let p = set.get(Kind::Mind).unwrap();
     assert_eq!((p.damage, p.radius, p.capture), (1000, 7, 1));
     assert_eq!(set.get(Kind::Shield).unwrap().blackout, 1000);
+}
+
+fn chrono_book() -> Book {
+    data(
+        r#"
+[InfantryTypes]
+2=E1
+[E1]
+Cost=100
+Strength=100
+Speed=4
+[ChronoSphereSpecial]
+Type=ChronoSphere
+Action=ChronoSphere
+PreClick=yes
+[ChronoWarpSpecial]
+Type=ChronoWarp
+Action=ChronoWarp
+PostClick=yes
+PreDependent=ChronoSphere
+Range=1.4
+"#,
+    )
+}
+
+#[test]
+fn chronosphere_water_kill_armor_drop_safety_and_recovery() {
+    let mut s = Scene {
+        book: chrono_book(),
+        ..Default::default()
+    };
+    // 1) Water kill two-step transaction
+    let mut v = world(1, "ChronoSphereSpecial");
+    v["players"] = json!([{"own":true},{"own":false}]);
+    v["enemies"] = json!([
+        {"id":"e1","x":25,"y":25,"owner":"other","category":"vehicle","type":"MTNK","health":100},
+        {"id":"e2","x":26,"y":25,"owner":"other","category":"vehicle","type":"MTNK","health":100},
+        {"id":"e3","x":25,"y":26,"owner":"other","category":"vehicle","type":"MTNK","health":100}
+    ]);
+    let mut water = vec![];
+    for x in 15..=19 {
+        for y in 15..=19 {
+            water.push(json!({"x":x,"y":y,"kind":2}));
+        }
+    }
+    v["terrain"] = json!(water);
+    let (orders1, tasks1) = s.step(v.clone(), false, true);
+    assert!(
+        orders1.iter().any(
+            |o| o.starts_with("r:1:superweapon:ChronoSphereSpecial:25:25")
+                || o.starts_with("r:1:superweapon:ChronoSphereSpecial:26:25")
+                || o.starts_with("r:1:superweapon:ChronoSphereSpecial:25:26")
+        ),
+        "{orders1:?}"
+    );
+    assert!(tasks1.events.contains(&"chrono_sphere_claim"));
+
+    let mut v2 = world(2, "ChronoWarpSpecial");
+    v2["players"] = v["players"].clone();
+    v2["terrain"] = v["terrain"].clone();
+    let (orders2, tasks2) = s.step(v2, false, true);
+    assert_eq!(orders2.len(), 1);
+    assert!(
+        orders2[0].starts_with("r:2:superweapon:ChronoWarpSpecial:1"),
+        "{orders2:?}"
+    );
+    assert!(tasks2.events.contains(&"chrono_warp_claim"));
+
+    // 2) Counterexample: infantry inside 3x3 vetoes own-armor drop
+    let mut s_drop = Scene {
+        book: chrono_book(),
+        ..Default::default()
+    };
+    let mut vd = world(1, "ChronoSphereSpecial");
+    vd["players"] = json!([{"own":true},{"own":false}]);
+    vd["units"] = json!([
+        {"id":"t1","x":10,"y":10,"category":"vehicle","type":"MTNK","health":100},
+        {"id":"t2","x":11,"y":10,"category":"vehicle","type":"MTNK","health":100},
+        {"id":"t3","x":10,"y":11,"category":"vehicle","type":"MTNK","health":100},
+        {"id":"gi","x":11,"y":11,"category":"infantry","type":"E1","health":100}
+    ]);
+    let mut land = vec![];
+    for x in 32..=45 {
+        for y in 32..=45 {
+            land.push(json!({"x":x,"y":y,"kind":0}));
+        }
+    }
+    vd["terrain"] = json!(land);
+    assert!(s_drop.step(vd.clone(), false, true).0.is_empty());
+
+    // Without infantry, own-armor drop succeeds in two steps
+    vd["units"].as_array_mut().unwrap().pop();
+    vd["tick"] = json!(2);
+    vd["frame"] = json!(32);
+    let (drop1, _) = s_drop.step(vd.clone(), false, true);
+    assert!(
+        drop1[0].starts_with("r:2:superweapon:ChronoSphereSpecial:10:10")
+            || drop1[0].starts_with("r:2:superweapon:ChronoSphereSpecial:11:10")
+            || drop1[0].starts_with("r:2:superweapon:ChronoSphereSpecial:10:11"),
+        "{drop1:?}"
+    );
+    // Recovery if ChronoWarp disappears on later frame
+    let mut v_lost = world(4, "NukeSpecial");
+    v_lost["players"] = vd["players"].clone();
+    let _ = s_drop.step(v_lost, false, true);
+    assert!(
+        s_drop
+            .support
+            .chrono_ready("ChronoSphereSpecial", Kind::ChronoSphere)
+    );
+
+    // 3) Edge-of-map rejection & ablation counterexample
+    let mut s_edge = Scene {
+        book: chrono_book(),
+        ..Default::default()
+    };
+    let mut ve = world(1, "ChronoSphereSpecial");
+    ve["players"] = json!([{"own":true},{"own":false}]);
+    ve["enemies"] = json!([
+        {"id":"e1","x":0,"y":0,"owner":"other","category":"vehicle","type":"MTNK","health":100},
+        {"id":"e2","x":1,"y":0,"owner":"other","category":"vehicle","type":"MTNK","health":100},
+        {"id":"e3","x":0,"y":1,"owner":"other","category":"vehicle","type":"MTNK","health":100}
+    ]);
+    ve["terrain"] = v["terrain"].clone();
+    assert!(s_edge.step(ve, false, true).0.is_empty());
+
+    let w = World::read(&v).unwrap();
+    let mut reg = Registry::default();
+    let ids = reg.advance(&w, &s.book);
+    let mut map = Geography::default();
+    map.update(&w);
+    let policy = crate::options::Options::parse(["--ablate", "chrono"].map(Into::into))
+        .unwrap()
+        .policy;
+    let intel = Intel::read(&w, &s.book, policy);
+    let t = Turn {
+        w: &w,
+        map: &map,
+        book: &s.book,
+        intel: &intel,
+        ids: &ids,
+        policy,
+    };
+    let mut sup = Support::default();
+    let mut tasks = Activity::default();
+    let mut out = vec![];
+    sup.plan(&t, &mut tasks, &mut out);
+    assert!(out.is_empty());
 }

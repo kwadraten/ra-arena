@@ -138,6 +138,35 @@ fn economic_signal_and_strategy_are_per_owner_and_switch_on_new_evidence() {
 }
 
 #[test]
+fn bayesian_intel_populates_12_hypotheses_and_respects_ablation() {
+    let mut v = view();
+    let mut m = Memory::default();
+    let mut g = geography::Geography::default();
+    let b = compile(
+        "[BuildingTypes]\n3=NAWEAP\n4=GATECH\n[NAWEAP]\nFactory=UnitType\nCost=2000\n[GATECH]\nCost=2000\n[VehicleTypes]\n4=HTNK\n[HTNK]\nStrength=400\nCost=900\nSpeed=6\nPrimary=Gun",
+    );
+    v["enemies"] = json!([asset("f", "NAWEAP", 23), asset("l", "GATECH", 24)]);
+    let k = observe(&mut m, &b, &v, &mut g, Default::default());
+    let alpha = &k.enemies["alpha"];
+    assert_eq!(alpha.belief.hypotheses.len(), 12);
+    assert_eq!(
+        alpha
+            .belief
+            .hypotheses
+            .iter()
+            .map(|h| h.prob_bps)
+            .sum::<u32>(),
+        10_000
+    );
+
+    let ablated = options::Options::parse(["--ablate", "bayesian-intel"].map(Into::into))
+        .unwrap()
+        .policy;
+    let k_off = observe(&mut m, &b, &v, &mut g, ablated);
+    assert!(k_off.enemies["alpha"].belief.hypotheses.is_empty());
+}
+
+#[test]
 fn diagonal_motion_does_not_create_a_chain_of_hidden_vehicles() {
     let b = compile("[APOC]\nSpeed=7\nCanDisguise=yes\nDisguiseWhenStill=yes");
     for modern in [true, false] {

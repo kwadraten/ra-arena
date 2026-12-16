@@ -66,6 +66,8 @@ pub struct Directive {
     nearest: i32,
     army: i32,
     enemy: Enemy,
+    pub prediction: ares_strategy::lanchester::BattlePrediction,
+    pub timing: ares_strategy::timing::TimingReport,
     requirement: Requirement,
     board: Option<Rc<View>>,
     report: Option<Distribution>,
@@ -105,14 +107,34 @@ impl Directive {
         next.filter(|q| q.d(to) < from.d(to) + 121).unwrap_or(to)
     }
     pub fn gate(&self) -> i32 {
-        if self.engaged {
+        let base = if self.engaged {
             (self.requirement.cost * 2 / 3).max(self.unit_price() * 2)
         } else {
             self.requirement.cost
+        };
+        if self.timing.gate_discount_bps > 0 {
+            let discounted = i64::from(base)
+                * i64::from(10_000 - self.timing.gate_discount_bps.min(2_800))
+                / 10_000;
+            (discounted as i32).max(self.unit_price() * 2)
+        } else {
+            base
         }
     }
     pub fn unit_price(&self) -> i32 {
         self.tank.map_or(0, |s| s.price)
+    }
+    pub fn fortification(&self) -> i32 {
+        self.enemy.input.fixed
+    }
+    pub fn cut_off(&self) -> bool {
+        self.blocked
+    }
+    pub fn siege_pressure(&self) -> bool {
+        self.losses > 0
+            || self.enemy.input.fixed >= 2400
+            || (self.goal.is_some() && !self.requirement.sufficient)
+            || self.blocked
     }
     pub fn diagnostic(&self) -> Option<Value> {
         let plan = self.report.as_ref()?;
@@ -391,7 +413,99 @@ impl Commander {
         // to wait for this extra force or displace the home / MCV guard.
         let free = available.saturating_sub(guard + escort_need);
         let rapid = authorized && nearest <= 20 && enemy.goal != enemy.capital;
-        let preferred = if rapid {
+        let timing = if t.policy.knobs.on("timing-windows") {
+            let pro = t
+                .intel
+                .knowledge
+                .enemies
+                .get(&enemy.owner)
+                .or_else(|| t.intel.knowledge.primary());
+            let travel = enemy
+                .goal
+                .map(|p| {
+                    (crate::fronts::reinforcement_origin(t, p).d(p).isqrt() * SCALE
+                        / tank.speed.max(1))
+                    .clamp(60, 2400) as u32
+                })
+                .unwrap_or(600);
+            let enemy_return = foes
+                .iter()
+                .filter(|e| !e.fixed && e.owner == enemy.owner)
+                .map(|e| {
+                    enemy.goal.map_or(0, |g| {
+                        (e.pos.d(g).isqrt() * SCALE / e.stats.speed.max(1)).clamp(0, 2400) as u32
+                    })
+                })
+                .max()
+                .unwrap_or(0);
+            let own_spike = w
+                .units
+                .iter()
+                .filter(|u| matches!(u.code, "SREF" | "APOC" | "MGTK" | "TELE" | "BEAG" | "ZEP"))
+                .map(|u| i64::from(t.book.profile(*u).price))
+                .sum::<i64>();
+            let enemy_outage = t
+                .intel
+                .knowledge
+                .enemies
+                .get(&enemy.owner)
+                .is_some_and(|e| e.strategy == crate::memory::Strategy::Unknown && e.pressure == 0)
+                && t.intel.targets.iter().any(|x| x.enemy && x.outage);
+            let enemy_relocating = t
+                .intel
+                .targets
+                .iter()
+                .any(|x| x.enemy && t.book.yard_for(x.object.code).is_some());
+            let own_income900 = b.income.max(0) / 4;
+            let enemy_income900 = pro.map_or(0, |p| {
+                if p.belief.expected_income900 > 0 {
+                    p.belief.expected_income900
+                } else {
+                    p.income900
+                }
+            });
+            let enemy_capacity900 = pro.map_or(0, |p| {
+                if p.belief.expected_capacity900 > 0 {
+                    p.belief.expected_capacity900
+                } else {
+                    p.production900
+                }
+            });
+            let enemy_hidden = pro.map_or(0, |p| {
+                if !p.belief.hypotheses.is_empty() {
+                    p.belief.expected_hidden_army
+                } else {
+                    p.plausible_reserve
+                }
+            });
+            let ore_rem = if b.income > 0 && b.claim > 0 {
+                ((b.claim * 3600 / b.income.max(1)).clamp(0, 12000)) as u32
+            } else {
+                0
+            };
+            ares_strategy::timing::analyze(&ares_strategy::timing::TimingInput {
+                frame: w.frame,
+                travel_frames: travel,
+                own_field: i64::from(army),
+                own_income900,
+                own_capacity900: b.queue_limit.max(0) / 4,
+                own_tech_spike_value: own_spike,
+                own_ore_remaining_frames: ore_rem,
+                enemy_field: pro.map_or(0, |p| p.field),
+                enemy_hidden,
+                enemy_income900,
+                enemy_capacity900,
+                enemy_tech_invested: pro.map_or(0, |p| p.invested_tech),
+                enemy_workers: pro.map_or(0, |p| p.workers),
+                enemy_return_frames: enemy_return,
+                enemy_power_outage: enemy_outage,
+                enemy_relocating,
+                enemy_has_counter_tech: pro.is_some_and(|p| p.observed_labs > 0),
+            })
+        } else {
+            Default::default()
+        };
+        let mut preferred = if rapid {
             let work = (enemy.input.work as usize).div_ceil(16 * 16);
             // Damage shrinks the remaining workload. Keep the original
             // detachment until the producer actually falls or the effort
@@ -399,7 +513,36 @@ impl Commander {
             // patrol slots just as its repairs start to matter.
             need.max(work.max(retry.launched).min(free).min(128))
         } else {
-            need
+            let mut gated = need;
+            if t.policy.knobs.on("timing-windows") && timing.gate_discount_bps > 0 {
+                let cap = t.policy.knobs.timing_discount.unwrap_or(28).clamp(0, 30) as u32 * 100;
+                let disc = timing.gate_discount_bps.min(cap).min(3_000);
+                gated = (gated * (10_000 - disc as usize) / 10_000).max(2);
+            }
+            if t.policy.knobs.on("lanchester-power") {
+                use ares_strategy::lanchester::Outcome;
+                if enemy.prediction.outcome == Outcome::Win
+                    && enemy.prediction.win_prob_bps >= 7_000
+                {
+                    gated = (gated * 85 / 100).max(2);
+                } else if enemy.prediction.outcome == Outcome::Loss
+                    && enemy.prediction.win_prob_bps <= 3_000
+                {
+                    gated = (gated * 125 / 100).min(128);
+                }
+            }
+            if t.policy.knobs.on("macro-director")
+                && d.development.allocation.muster_gate_scale_bps > 0
+                && d.development.allocation.muster_gate_scale_bps != 10_000
+            {
+                let scale = d
+                    .development
+                    .allocation
+                    .muster_gate_scale_bps
+                    .clamp(7_000, 12_500);
+                gated = (gated * scale as usize / 10_000).max(2).min(128);
+            }
+            gated
         };
         let (escort_power, near) = self
             .cover
@@ -523,6 +666,7 @@ impl Commander {
         self.stage = staging;
         self.previous = sector;
         let committed = (escort_power / unit) as usize;
+        let enemy_prediction = enemy.prediction;
         Directive {
             sector,
             escort,
@@ -553,6 +697,8 @@ impl Commander {
             nearest,
             army,
             enemy,
+            prediction: enemy_prediction,
+            timing,
             requirement,
             board,
             roads,

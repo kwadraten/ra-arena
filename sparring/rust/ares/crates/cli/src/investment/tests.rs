@@ -1,4 +1,5 @@
 use super::*;
+use serde_json::{Value, json};
 mod mobile;
 mod unload;
 #[test]
@@ -136,4 +137,125 @@ fn middle_requires_both_sites_and_safe_window() {
     ] {
         assert!(!case.worthwhile());
     }
+}
+
+#[test]
+fn coastal_mcv_relocation_requests_second_mcv_or_legal_undeploy() {
+    let book = crate::rules::tests::compile(
+        r#"
+[BuildingTypes]
+1=GACNST
+2=GAWEAP
+3=GAREFN
+[VehicleTypes]
+1=AMCV
+2=CMIN
+[GACNST]
+Cost=3000
+Strength=1000
+UndeploysInto=AMCV
+[GAWEAP]
+Cost=2000
+[GAREFN]
+Cost=2000
+[AMCV]
+Cost=3000
+Speed=4
+DeploysInto=GACNST
+[CMIN]
+Cost=1400
+Speed=4
+"#,
+    );
+    let mut terrain = vec![];
+    for x in 0..=40 {
+        for y in 0..=14 {
+            let kind = if x >= 32 { 2 } else { 0 };
+            terrain.push(json!({"x":x,"y":y,"kind":kind}));
+        }
+    }
+    let make_view = |cash: i32, with_undeploy: bool| {
+        let mut actions =
+            vec![json!({"id":"p_mcv","kind":"produce","category":"vehicle","type":"AMCV"})];
+        if with_undeploy {
+            actions.push(json!({"id":"un","kind":"undeploy","unit":"y"}));
+        }
+        json!({
+            "tick": 16, "frame": 256, "rally": [8, 7], "maxOrdersPerStep": 4,
+            "units": [{"id":"m1","type":"CMIN","category":"vehicle","x":9,"y":7,"health":100}],
+            "buildings": [
+                {"id":"y","type":"GACNST","category":"building","x":6,"y":7,"health":100},
+                {"id":"w","type":"GAWEAP","category":"building","x":8,"y":7,"health":100},
+                {"id":"r","type":"GAREFN","category":"building","x":10,"y":7,"health":100}
+            ],
+            "enemies": [], "neutralBuildings": [], "actions": actions, "terrain": terrain, "production": [],
+            "economy": {"credits": cash, "powerOutput": 200, "powerDrain": 50}
+        })
+    };
+    let run = |v: &Value, cut_off: bool, ablate: bool| {
+        let w = World::read(v).unwrap();
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        let mut reg = crate::tracking::Registry::default();
+        let ids = reg.advance(&w, &book);
+        let policy = if ablate {
+            crate::options::Options::parse(["--ablate", "amphibious"].map(Into::into))
+                .unwrap()
+                .policy
+        } else {
+            Default::default()
+        };
+        let mut intel = Intel::read(&w, &book, policy);
+        intel.directive.operation.blocked = cut_off;
+        let t = Turn {
+            w: &w,
+            map: &map,
+            book: &book,
+            intel: &intel,
+            ids: &ids,
+            policy,
+        };
+        let mut inv = Investment::default();
+        inv.observe(&t, &mut Activity::default());
+        let mut tasks = Activity::default();
+        let mut out = vec![];
+        let mut nav = crate::navigation::Navigation::default();
+        inv.plan(&t, &mut tasks, &mut out, &Default::default(), &mut nav);
+        (inv.request, crate::execute::resolve(&w, out), tasks.events)
+    };
+
+    // 1) Rich: requests second MCV
+    let (req_rich, _, ev_rich) = run(&make_view(2500, true), true, false);
+    assert_eq!(req_rich, Some((236, "AMCV")));
+    assert!(ev_rich.contains(&"coast_mcv_request"));
+
+    // 2) Low cash + legal undeploy -> undeploys sole yard safely
+    let (_, ord_low, ev_low) = run(&make_view(1200, true), true, false);
+    assert!(ev_low.contains(&"coast_yard_undeploy"));
+    assert!(!ev_low.contains(&"mcv_abort"));
+    assert_eq!(ord_low, ["un"]);
+
+    // 3) Counterexamples: no undeploy offer, connected land map, and --ablate amphibious
+    let (_, ord_no_offer, ev_no_offer) = run(&make_view(1200, false), true, false);
+    assert!(ord_no_offer.is_empty() && !ev_no_offer.contains(&"coast_yard_undeploy"));
+
+    let (req_land, ord_land, _) = run(&make_view(2500, true), false, false);
+    assert!(req_land.is_none() && ord_land.is_empty());
+
+    let (req_off, ord_off, _) = run(&make_view(2500, true), true, true);
+    assert!(req_off.is_none() && ord_off.is_empty());
+}
+#[test]
+fn unloading_capacity_is_parallel_but_bales_are_shared() {
+    let p = Patch {
+        trip: 20,
+        dock: 10,
+        loads: 3,
+        payout: 500,
+        opens: 0,
+    };
+    assert_eq!(p.service(3, 30, 1), 500);
+    assert_eq!(p.service(3, 30, 2), 1000);
+    assert_eq!(p.service(3, 300, 2), 1500);
+    assert_eq!(p.service(1, 30, 2), 500);
 }

@@ -70,7 +70,7 @@ pub struct Outlook {
     pub(crate) unit_price: i32,
     reserve: i64,
     purchase_limit: i64,
-    queue_limit: i64,
+    pub(crate) queue_limit: i64,
     produced: i64,
     pub(crate) income: i64,
     pub(crate) oils: i64,

@@ -1,4 +1,9 @@
 //! Finite delivery horizons and counterfactuals for expansion and base liquidation.
+mod coast;
+mod districts;
+mod race;
+mod transit;
+pub(crate) use race::RaceOrders;
 mod convoy;
 mod expansion;
 mod forward;
@@ -33,6 +38,9 @@ pub struct Patch {
 impl Patch {
     /// Serial service at one depot. No fractional trips are credited.
     pub fn income(self, workers: usize, horizon: i32) -> i64 {
+        self.service(workers, horizon, 1)
+    }
+    fn service(self, workers: usize, horizon: i32, ports: usize) -> i64 {
         if workers == 0
             || workers > 12
             || self.trip <= 0
@@ -43,29 +51,41 @@ impl Patch {
             return 0;
         }
         let mut fleet = [self.opens; 12];
-        let mut free = self.opens;
+        let mut docks = [self.opens; 12];
         let mut earned = 0;
         for i in 0..self.loads.clamp(0, 128) as usize {
             let car = &mut fleet[i % workers];
-            free = free
+            let free = &mut docks[i % ports.clamp(1, 12)];
+            *free = (*free)
                 .max(car.saturating_add(self.trip))
                 .saturating_add(self.dock);
-            if free > horizon {
+            if *free > horizon {
                 break;
             }
-            *car = free;
+            *car = *free;
             earned += i64::from(self.payout);
         }
         earned
     }
 }
-/// Dynamic program over distinct depots. A worker has one assignment, or stays idle.
+#[cfg(test)]
 pub fn allocation(patches: &[Patch], workers: usize, horizon: i32) -> (i64, Vec<usize>) {
+    allocate_fields(patches, &[], workers, horizon)
+}
+/// Each field has one finite stock, even when multiple docks serve it.
+fn allocate_fields(
+    patches: &[Patch],
+    ports: &[usize],
+    workers: usize,
+    horizon: i32,
+) -> (i64, Vec<usize>) {
     let n = workers.min(12);
     let mut best = vec![0i64; n + 1];
     let mut back = vec![vec![0; n + 1]; patches.len()];
     for (i, p) in patches.iter().enumerate() {
-        let incomes = (0..=n).map(|k| p.income(k, horizon)).collect::<Vec<_>>();
+        let incomes = (0..=n)
+            .map(|k| p.service(k, horizon, ports.get(i).copied().unwrap_or(1)))
+            .collect::<Vec<_>>();
         let prev = best.clone();
         for count in 0..=n {
             for j in 1..=count {
@@ -160,6 +180,12 @@ impl MoveCase {
 }
 #[derive(Default)]
 pub struct Investment {
+    pub hub: Option<Cell>,
+    pub depot_goal: Option<Cell>,
+    rebalance: districts::Relocations,
+    ports: Vec<usize>,
+    traffic: transit::Traffic,
+    race: race::Race,
     recovery: recovery::Recovery,
     berth: unload::Berth,
     safety: safety::Safety,
@@ -194,6 +220,7 @@ struct Journey {
     until: u32,
     mobile: bool,
     issued: Option<u32>,
+    coast: bool,
 }
 struct Miner {
     // A gap or a new actor must earn its own evidence of idleness.
@@ -299,6 +326,9 @@ impl Investment {
             4
         };
         self.dispatch.clear();
+        self.ports.clear();
+        self.hub = None;
+        self.depot_goal = None;
         if let Some((start, cell, credit)) = self.sale {
             if w.bases
                 .iter()
@@ -351,7 +381,14 @@ impl Investment {
         if turn.policy.knobs.on("expansion") {
             self.reserve.update(turn, &mut fields);
         }
-        fields.sort_by_key(|f| w.home.d(f.pos));
+        self.districts(turn, &fields);
+        fields.sort_by_key(|f| {
+            mines
+                .iter()
+                .map(|&m| dock(m).d(f.pos))
+                .min()
+                .unwrap_or_else(|| w.home.d(f.pos))
+        });
         fields.truncate(24);
         for refinery in mines
             .iter()
@@ -368,15 +405,35 @@ impl Investment {
             let gate = dock(*refinery);
             let available = fields
                 .iter()
-                .filter(|f| !served.contains(&f.pos) && gate.d(f.pos) < 324)
+                .filter(|f| {
+                    !served.contains(&f.pos)
+                        && gate.d(f.pos) < 324
+                        && !self.safety.unsafe_field(f.pos)
+                        && danger(turn, f.pos) == 0
+                })
                 .max_by_key(|f| patch(turn, miner, gate, **f, 0).income(1, horizon));
             if let Some(p) = available {
                 now.push(patch(turn, miner, gate, *p, 0));
                 served.push(p.pos);
+                self.ports.push(1);
+            } else if refinery.code != "YAREFN"
+                && let Some((i, &p)) = served
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, p)| gate.d(**p) < 324)
+                    .min_by_key(|(_, p)| gate.d(**p))
+            {
+                self.ports[i] += 1;
+                if let Some(f) = fields.iter().find(|f| f.pos == p) {
+                    let closer = patch(turn, miner, gate, *f, 0);
+                    if closer.trip < now[i].trip {
+                        now[i] = closer;
+                    }
+                }
             }
         }
         let workers = self.active.saturating_sub(self.mines.installed).min(12);
-        let (initial, assignment) = allocation(&now, workers, horizon);
+        let (initial, assignment) = allocate_fields(&now, &self.ports, workers, horizon);
         self.dispatch = served.iter().copied().zip(assignment).collect();
         if self.mines.enabled {
             self.mines.chart(turn, &fields, &mut served);
@@ -384,7 +441,7 @@ impl Investment {
         if self.mines.installed == 0
             && !now.is_empty()
             && workers > 1
-            && initial == allocation(&now, workers + 1, horizon).0
+            && initial == allocate_fields(&now, &self.ports, workers + 1, horizon).0
         {
             self.desired = workers;
         }
@@ -424,7 +481,13 @@ impl Investment {
                 let expansion = patch(turn, miner, f.pos, f, delay);
                 let mut candidate = now.clone();
                 candidate.push(expansion);
-                allocation(&candidate, workers + usize::from(cost.free_unit), horizon).0
+                allocate_fields(
+                    &candidate,
+                    &self.ports,
+                    workers + usize::from(cost.free_unit),
+                    horizon,
+                )
+                .0
             };
             let gain = sum - initial - i64::from(cost.price + 150 * hops);
             let value = turn
@@ -648,12 +711,22 @@ impl Investment {
         {
             return;
         }
+        let enemy_moving_mcv = turn.policy.knobs.on("opening-mcv")
+            && w.frame < 4500
+            && turn
+                .intel
+                .targets
+                .iter()
+                .any(|t| t.enemy && turn.book.yard_for(t.object.code).is_some());
         let Some(target) = turn
             .intel
             .targets
             .iter()
             .filter(|t| {
-                t.enemy && (FACTORY.contains(&t.object.code) || YARD.contains(&t.object.code))
+                t.enemy
+                    && (FACTORY.contains(&t.object.code)
+                        || YARD.contains(&t.object.code)
+                        || (enemy_moving_mcv && turn.book.yard_for(t.object.code).is_some()))
             })
             .min_by_key(|t| w.home.d(t.center()))
         else {
@@ -682,8 +755,7 @@ impl Investment {
         let s = turn.book.get(code, "vehicle", 0, None);
         if turn.book.requires(code, yard.code)
             || s.price <= 0
-            || s.hit(&target.stats).damage == 0
-            || w.count(&[code]) < 2
+            || (!enemy_moving_mcv && (s.hit(&target.stats).damage == 0 || w.count(&[code]) < 2))
         {
             return;
         }
@@ -707,7 +779,7 @@ impl Investment {
             .filter(|t| t.enemy && t.danger > 0 && t.center().d(target.center()) < 256)
             .map(|t| t.stats.hit(&s).damage.min(400))
             .sum();
-        if own < 200 || enemy > own || enemy == 0 {
+        if !enemy_moving_mcv && (own < 200 || enemy > own || enemy == 0) {
             return;
         }
         let horizon = if turn.policy.style == Style::Pressure {
@@ -770,19 +842,44 @@ impl Investment {
                 .find(|o| turn.book.yard_for(o.code).is_some())
                 .copied(),
         };
+        let center_gem_opening = turn.policy.knobs.on("opening-mcv")
+            && turn.policy.redeploy == Some(true)
+            && w.count(FACTORY) > 0
+            && w.count(YARD) == 1
+            && w.count(TANK) >= 1
+            && w.frame < 4800
+            && turn
+                .map
+                .atlas
+                .fields
+                .iter()
+                .any(|f| f.gems >= 16 && w.home.d(f.pos) > 196);
         if self.transfer.is_none()
-            && !turn.policy.knobs.on("expansion")
+            && (!turn.policy.knobs.on("expansion") || center_gem_opening)
             && w.frame >= self.cooldown
             && !self.imminent
             && !self.selling
             && w.frame % 128 < 16
         {
+            let enemy_at_center = |pos: Cell| {
+                turn.intel.targets.iter().any(|t| {
+                    t.enemy
+                        && (YARD.contains(&t.object.code)
+                            || turn.book.yard_for(t.object.code).is_some())
+                        && t.center().d(pos) <= 400
+                })
+            };
             let Some(ore) = turn
                 .map
                 .atlas
                 .fields
                 .iter()
-                .filter(|f| f.gems >= 16 && w.home.d(f.pos) > 196 && safe_field(turn, f.pos))
+                .filter(|f| {
+                    f.gems >= 16
+                        && w.home.d(f.pos) > 196
+                        && (safe_field(turn, f.pos)
+                            || (center_gem_opening && enemy_at_center(f.pos) && w.count(TANK) >= 2))
+                })
                 .max_by_key(|f| {
                     turn.intel
                         .directive
@@ -796,6 +893,7 @@ impl Investment {
             let extra = mobile.is_some() && existing.is_some();
             if !extra
                 && !at_start
+                && !center_gem_opening
                 && (w.frame < 3300
                     || w.count(FACTORY) == 0
                     || w.count(TANK) < 3
@@ -803,6 +901,17 @@ impl Investment {
                     || turn.policy.redeploy != Some(true)
                     || self.active < 2
                     || w.cash.unwrap_or(0) < 2100
+                    || list(w.view, "production")
+                        .iter()
+                        .any(|q| q["category"] == "building" || q["category"] == "defense"))
+            {
+                return;
+            }
+            if !extra
+                && !at_start
+                && center_gem_opening
+                && (self.active < 1
+                    || w.cash.unwrap_or(0) < 900
                     || list(w.view, "production")
                         .iter()
                         .any(|q| q["category"] == "building" || q["category"] == "defense"))
@@ -892,6 +1001,7 @@ impl Investment {
                     until: w.frame + (trip as u32 * 2 + 800).min(4000),
                     mobile: mobile.is_some(),
                     issued: None,
+                    coast: false,
                 });
                 tasks.events.push("mcv_transfer");
             }
@@ -905,14 +1015,30 @@ impl Investment {
             self.convoy
                 .update(w.frame, turn.ids.id(u), u.pos, j.goal, &mut j.until);
         }
+        let first = self.race.moving;
+        if first {
+            self.destination = Some(j.goal);
+        }
         if w.frame >= j.until
-            || (!turn.policy.knobs.on("expansion") || mobile.is_none() && !j.mobile)
+            || !first
+                && (!turn.policy.knobs.on("expansion") || mobile.is_none() && !j.mobile)
                 && (danger(turn, j.goal) > 0 || self.imminent)
-            || turn.policy.knobs.on("expansion")
+            || !first
+                && turn.policy.knobs.on("expansion")
+                && !j.coast
                 && (w.count(YARD) == 0
                     || !j.mobile && mobile.is_none() && existing.is_some() && w.count(YARD) <= 1)
+            || (j.coast || first)
+                && !j.mobile
+                && mobile.is_none()
+                && existing.is_none()
+                && j.issued.is_some_and(|f| w.frame.saturating_sub(f) >= 128)
         {
             self.transfer = None;
+            if first {
+                self.race.finish(w.frame, false);
+                self.destination = None;
+            }
             self.cooldown = w.frame + 1280;
             tasks.interrupted += 1;
             tasks.events.push("mcv_abort");
@@ -948,10 +1074,11 @@ impl Investment {
                 {
                     out.push((245, Intent::Offered(a)));
                 }
-            } else if j.issued.is_none_or(|t| w.frame.saturating_sub(t) >= 160) {
-                out.push((249, Intent::Route(u, j.goal, false)));
+            } else {
+                self.traffic.drive(turn, u, j.goal, 249, tasks, out);
             }
-            if w.frame % 128 < 16
+            if !first
+                && w.frame % 128 < 16
                 && (!convoy::enabled(turn) || turn.intel.directive.operation.required == 0)
                 && let Some(guard) = w
                     .units
@@ -967,10 +1094,15 @@ impl Investment {
                 out.push((185, Intent::Interact(*guard, "guard_target", u)));
             }
         } else if j.mobile {
-            if w.bases
+            let arrived = w
+                .bases
                 .iter()
-                .any(|b| YARD.contains(&b.code) && b.pos.d(j.goal) <= 16)
-            {
+                .any(|b| YARD.contains(&b.code) && b.pos.d(j.goal) <= 16);
+            if first {
+                self.race.finish(w.frame, arrived);
+                self.destination = None;
+            }
+            if arrived {
                 tasks.verified += 1;
                 tasks.events.push("mcv_redeployed");
             } else {
@@ -1005,21 +1137,33 @@ impl Investment {
         self.growth = Default::default();
         self.recovery.plan(turn, tasks, out, production);
         if self.recovery.lock.is_none() {
-            self.expand(turn, tasks, production, nav);
+            self.plan_race(turn, tasks, out, nav);
+            if self.race.committed() {
+                self.request = None;
+                self.release_fund();
+            } else {
+                self.expand(turn, tasks, production, nav);
+                self.plan_coast(turn, tasks);
+            }
         } else {
             self.request = None;
             self.convoy.reset();
             self.release_fund();
             self.destination = None;
         }
-        self.protect(turn, tasks, out, production, nav);
+        if !self.race.moving {
+            self.protect(turn, tasks, out, production, nav);
+        }
         self.safety.plan(turn, tasks, out);
         self.mobile_fields(turn, tasks, out, nav, production);
+        self.rebalance_mines(turn, tasks, out, nav);
         self.redirect(turn, tasks, out, nav);
         self.distribute(turn, tasks, out);
         if self.recovery.lock.is_none() {
             self.stage(turn, tasks, out);
-            self.consider_sale(turn, tasks, out);
+            if !self.race.committed() {
+                self.consider_sale(turn, tasks, out);
+            }
             self.review_income(turn, tasks, production);
         }
     }

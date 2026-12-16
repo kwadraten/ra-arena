@@ -51,6 +51,16 @@ class TestEvolution(unittest.TestCase):
         with self.assertRaises(ValueError):
             ev.policy(dict(ev.DEFAULT, reserve=7000))
 
+    def test_local_contact_genes_reach_binary_without_zero_margins(self):
+        changes = dict(kite_speed=10, kite_range=15, pack_count=6,
+                       pack_radius=5, support_radius=20, rad_return=25)
+        arm = ev.policy(dict(ev.DEFAULT, **changes))
+        for name, value in changes.items():
+            self.assertIn(f"{name}={value}", arm.flags())
+            with self.assertRaises(ValueError):
+                ev.policy(dict(ev.DEFAULT, **{name: 0}))
+        self.assertEqual(ev.genome(arm), dict(ev.DEFAULT, **changes))
+
     def test_no_partial_pair_invalid_or_duplicate_can_be_selected(self):
         cases = self.cases[:1]
         rows = list(simulated(self.arms, cases))

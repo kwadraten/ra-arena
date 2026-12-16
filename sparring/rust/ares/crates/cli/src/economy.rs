@@ -9,6 +9,7 @@ use crate::{
     world::*,
 };
 
+mod district;
 mod schedule;
 
 pub const YARD: &[&str] = &["GACNST", "NACNST", "YACNST"];
@@ -90,7 +91,14 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
                     .min()
                     .unwrap_or_else(|| at.d(w.home))
             });
-        return score + penalty + threat * 3 + market.refinery_bias(gate);
+        return score
+            + penalty
+            + threat * 3
+            + market.refinery_bias(gate)
+            + market
+                .depot_goal
+                .or(market.field_depot())
+                .map_or(0, |p| gate.d(p).min(1600) * 3);
     }
     let front = map.atlas.opposite.unwrap_or(w.rally);
     if s.primary.base > 0 || matches!(code, "GTGCAN" | "GAPILL" | "NALASR" | "YAGGUN") {
@@ -151,6 +159,24 @@ fn choose_tank<'a>(turn: &Turn<'_, 'a>, codes: &[&'static str]) -> Option<&'stat
     };
     let w = turn.w;
     let reference = turn.book.get("HTNK", "vehicle", 0, None);
+    let enemy_entries: Vec<ares_strategy::lanchester::ForceEntry> =
+        if turn.policy.knobs.on("lanchester-power") {
+            turn.intel
+                .targets
+                .iter()
+                .filter(|t| t.enemy && t.stats.body_known && t.danger > 0)
+                .take(16)
+                .enumerate()
+                .map(|(i, t)| ares_strategy::lanchester::ForceEntry {
+                    profile: t.stats.lanchester_profile(i as u16),
+                    count_hundredths: 100,
+                    arrival_frame: 0,
+                    hp_pct: t.object.hp.unwrap_or(100).clamp(1, 100),
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
     let best = codes
         .iter()
         .filter(|&&code| {
@@ -178,7 +204,15 @@ fn choose_tank<'a>(turn: &Turn<'_, 'a>, codes: &[&'static str]) -> Option<&'stat
             let damage = (rate(hit) + output) / (count + 1);
             let factor = (s.speed + 8).clamp(8, 40) as i64;
             let efficiency = damage * (s.full as i64) * factor / (s.price.max(1) as i64);
-            efficiency * 1000 / i64::from(time.max(1))
+            let base_score = efficiency * 1000 / i64::from(time.max(1));
+            if turn.policy.knobs.on("lanchester-power") && !enemy_entries.is_empty() {
+                let cand = s.lanchester_profile(0);
+                let counter =
+                    ares_strategy::lanchester::marginal_counter_score(&cand, &enemy_entries);
+                base_score + counter / 4
+            } else {
+                base_score
+            }
         });
     best.copied()
 }
@@ -255,6 +289,7 @@ pub fn plan<'a>(
     let n = |codes: &[&str]| w.count(codes);
     let cash = w.cash.unwrap_or(0);
     let slack = w.surplus.unwrap_or(0);
+    district::select(turn, market, relay, tasks, out);
     for &b in &w.bases {
         if tasks.retiring.contains(&b.pos) || market.recovering().is_some() {
             continue;
@@ -291,7 +326,7 @@ pub fn plan<'a>(
             out.push((250, Offered(a)));
             continue;
         }
-        if cat == "defense" && tasks.reserve {
+        if cat == "defense" && tasks.reserve && !market.field_staging() {
             continue;
         }
         if let Some(a) = w
@@ -304,6 +339,7 @@ pub fn plan<'a>(
                 let p = Cell::at(a).expect("placement");
                 let code = text(a, "type");
                 placement(turn, market, code, p)
+                    + district::bias(turn, market, code, p)
                     + tasks.screen.bias(turn, code, p)
                     + crate::outpost::bias(turn, market, code, p)
                     + tasks.extension.bias(code, p)
@@ -447,6 +483,19 @@ pub fn plan<'a>(
         .iter()
         .any(|(code, p)| matches!(code.as_str(), "CAOILD" | "CAAIRP") && p.d(w.home) <= 900);
     let pressure = turn.policy.style == Style::Pressure;
+    let defense_buildings = turn
+        .intel
+        .targets
+        .iter()
+        .filter(|t| t.enemy && t.stats.building && t.stats.primary.base > 0)
+        .count();
+    let heavy_defense =
+        defense_buildings >= 2
+            || turn.intel.targets.iter().any(|t| {
+                t.enemy && matches!(t.object.code, "ATESLA" | "GTGCAN" | "TESLA" | "YAPSYT")
+            });
+    let siege = turn.policy.knobs.on("siege-shift")
+        && (directive.operation.siege_pressure() || directive.development.stalled || heavy_defense);
     let reserve = turn.policy.knobs.reserve.unwrap_or(if danger {
         2200
     } else if pressure {
@@ -464,12 +513,29 @@ pub fn plan<'a>(
         } else {
             crate::capacity::Advice::default()
         };
+    if turn.policy.knobs.on("lanchester-power") {
+        let deficits = directive.operation.prediction.deficits;
+        if deficits.anti_air_gap > 400 && factories > 0 {
+            want(222, &["FV", "HTK", "YTNK"]);
+        }
+        if deficits.siege_gap > 500 && factories > 0 {
+            want(221, &["SREF", "V3", "APOC", "MGTK"]);
+        }
+    }
+    if turn.policy.knobs.on("macro-director") {
+        use ares_strategy::director::StrategicPosture;
+        match directive.development.allocation.posture {
+            StrategicPosture::Expand if refs < 4 && !danger => want(220, REFINERY),
+            StrategicPosture::Develop if n(LAB) == 0 && n(RADAR) > 0 => want(219, LAB),
+            _ => {}
+        }
+    }
     if !market.selling && market.destination.is_none() {
         let power_target = if factories == 0 && refs > 0 {
             FACTORY
-        } else if n(RADAR) == 0 && tanks >= 2 {
+        } else if n(RADAR) == 0 && (tanks >= 2 || siege && tanks >= 1) {
             RADAR
-        } else if tanks >= 4 && n(LAB) == 0 {
+        } else if (tanks >= 4 || siege && tanks >= 2) && n(LAB) == 0 {
             LAB
         } else if refs == 1 && tanks > 0 {
             REFINERY
@@ -568,7 +634,14 @@ pub fn plan<'a>(
                 .targets
                 .iter()
                 .any(|t| t.enemy && t.stats.primary.range >= 9 * 256);
-            let needs_change = w.frame > 7400 || ranged;
+            let director_pivot = turn.policy.knobs.on("macro-director")
+                && directive.development.allocation.tech_pivot
+                    != ares_strategy::director::TechPivot::None;
+            let needs_change = if turn.policy.knobs.on("macro-director") {
+                director_pivot || ranged || siege
+            } else {
+                w.frame > 7400 || ranged || siege
+            };
             if !danger
                 && cash >= reserve
                 && (refs == 1
@@ -685,7 +758,11 @@ pub fn plan<'a>(
             {
                 want(189, &["GADEPT", "NADEPT", "YAGRND"]);
             }
-            if turn.policy.superweapons && cash >= 3500 && n(LAB) > 0 && n(SUPER) == 0 {
+            if turn.policy.superweapons
+                && cash >= if siege { 2800 } else { 3500 }
+                && n(LAB) > 0
+                && n(SUPER) == 0
+            {
                 if slack >= 200 {
                     want(200, &["NAMISL", "GAWEAT", "YAPPET"]);
                 } else {
@@ -751,18 +828,28 @@ pub fn plan<'a>(
         if tanks >= 3 && n(&["TTNK", "TNKD"]) < 1 + tanks / 6 && cash > 1300 {
             want(227, &["TTNK", "TNKD"]);
         }
-        if tanks >= 2 && n(&["SREF", "TELE"]) < 1 + tanks / 2 && cash > 500 {
-            want(231, &["SREF", "TELE"]);
+        if tanks >= 2 && n(&["SREF", "TELE"]) < if siege { 2 } else { 1 } + tanks / 2 && cash > 500
+        {
+            want(if siege { 233 } else { 231 }, &["SREF", "TELE"]);
         }
         // The old fixed quota remains available only to paired ablations.
         // The trigger slot has no direct damage evidence. A stationary
         // target's nominal ceiling cannot justify buying a replacement.
-        if (prices.proven("V3") && !danger || !turn.policy.knobs.on("exchange"))
-            && tanks >= 3
-            && n(&["V3"]) < 2
+        if (prices.proven("V3") && (!danger || siege) || !turn.policy.knobs.on("exchange"))
+            && tanks >= if siege { 2 } else { 3 }
+            && n(&["V3"]) < if siege { 3 } else { 2 }
             && cash > 900
         {
-            want(226, &["V3"]);
+            want(if siege { 231 } else { 226 }, &["V3"]);
+        }
+        if (turn.policy.knobs.on("carrier-crew") || siege)
+            && !danger
+            && n(LAB) > 0
+            && tanks >= 2
+            && n(&["BFRT"]) < 2
+            && cash >= 1600
+        {
+            want(227, &["BFRT"]);
         }
         if tanks >= 2
             && !danger
@@ -915,6 +1002,9 @@ pub fn plan<'a>(
         {
             want(205, &["GHOST", "TANY", "BORIS", "IVAN", "TERROR"]);
         }
+        if !danger && n(BARRACKS) > 0 && cash >= 600 && crate::skills::open_seats(turn) > 0 {
+            want(224, &["GGI", "FLAKT", "E1", "E2", "INIT"]);
+        }
         let foot = &["GGI", "E1", "FLAKT", "E2", "INIT"];
         if n(foot) < 2 + tanks / 2 + if danger { 3 } else { 0 }
             && (!advice.strained || danger || n(foot) == 0)
@@ -927,6 +1017,21 @@ pub fn plan<'a>(
             };
             want(if danger { 218 } else { 200 }, basic);
         }
+    }
+    if market.field_staging() || market.field_rush() {
+        want(250, &["HTNK", "MTNK", "LTNK"]);
+        if market.field_rush() {
+            want(241, &["E2", "E1", "INIT"]);
+        }
+        requests.retain(|r| {
+            w.offers.iter().any(|a| {
+                a["kind"] == "produce"
+                    && a["type"] == r.code
+                    && matches!(text(a, "category"), "vehicle" | "infantry")
+            })
+        });
+    } else if let Some((priority, codes)) = district::order(turn, market) {
+        want(priority, codes);
     }
     if let Some(single) = market.mine_choice(turn, requests.iter().map(|r| (r.priority, r.code))) {
         requests.retain(|r| !matches!(r.code, "YAREFN" | "SMIN") || r.code == single);

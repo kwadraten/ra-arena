@@ -587,7 +587,11 @@ impl Sim {
                 && next[i] != p.at
             {
                 let answer = e.b.hit(j, i);
-                if e.b.payload(j, i, answer, d) > 0 && (answer.min..=answer.range).contains(&d) {
+                if e.b.actors[i].speed > e.b.actors[j].speed
+                    && h.range > answer.range
+                    && e.b.payload(j, i, answer, d) > 0
+                    && (answer.min..=answer.range).contains(&d)
+                {
                     kites[i] = j as u8;
                 }
             }

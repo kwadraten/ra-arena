@@ -262,10 +262,12 @@ class Run:
         tasks = [(arm, c, swap) for c in cases for swap in (False, True) for arm in arms]
         seal(root / "plan.json", dict(arms=list(map(asdict, arms)), cases=list(map(asdict, cases)),
                                       games=len(tasks)))
+        shard_k, shard_n = getattr(self.a, "shard_pair", (0, 1))
+        active = [(i, t) for i, t in enumerate(tasks) if i % shard_n == shard_k]
         rows = {}
         started = time.monotonic()
         with ThreadPoolExecutor(max_workers=self.a.jobs) as group:
-            jobs = {group.submit(self.one, root, i, t): i for i, t in enumerate(tasks)}
+            jobs = {group.submit(self.one, root, i, t): i for i, t in active}
             try:
                 for fut in as_completed(jobs):
                     rows[jobs[fut]] = fut.result()
@@ -273,6 +275,9 @@ class Run:
                 for fut in jobs:
                     fut.cancel()
                 raise
+        if shard_n > 1:
+            print(name, f"shard {shard_k}/{shard_n} done ({len(rows)} games)", round(time.monotonic() - started, 1), flush=True)
+            return [rows[i] for i, _ in active]
         data = [rows[i] for i in range(len(tasks))]
         seal(root / "results.json", data)
         print(name, "verified", sum(r["verified"] for r in data), "of", len(data), "seconds", round(time.monotonic() - started, 1), flush=True)
@@ -369,6 +374,7 @@ def parse(argv=None):
     parser.add_argument("--allow-training", action="store_true")
     parser.add_argument("--resume", action="store_true")
     parser.add_argument("--jobs", type=int, default=1, choices=range(1, 49))
+    parser.add_argument("--shard", default="0/1", help="multi-VPS shard k/N (0 <= k < N)")
     parser.add_argument("--timeout", type=int, default=1200)
     parser.add_argument("--minutes", type=int, default=180)
     a = parser.parse_args(argv)
@@ -377,6 +383,11 @@ def parse(argv=None):
             setattr(a, k, v.resolve())
     check(0 < a.seed <= 100_000_000 and 0 < a.minutes <= 1440
           and 30 <= a.timeout <= 3600, "invalid run limits")
+    parts = a.shard.split("/")
+    check(len(parts) == 2 and parts[0].isdigit() and parts[1].isdigit(), "bad --shard k/N")
+    sk, sn = int(parts[0]), int(parts[1])
+    check(sn >= 1 and 0 <= sk < sn, "invalid --shard bounds")
+    a.shard_pair = (sk, sn)
     check(not a.screen or a.command == "run" and a.size == "long" and a.screen.is_dir(),
           "screen requires long training and an existing screen directory")
     if a.command != "plan":

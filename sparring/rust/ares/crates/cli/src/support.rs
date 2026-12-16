@@ -8,6 +8,7 @@ use crate::{
 use std::collections::BTreeMap;
 
 mod airdrop;
+mod chrono;
 mod mutation;
 mod recon;
 
@@ -28,6 +29,8 @@ enum Kind {
     SpyPlane,
     Reveal,
     Mutation,
+    ChronoSphere,
+    ChronoWarp,
 }
 impl Kind {
     fn parse(code: &str) -> Option<Self> {
@@ -42,6 +45,8 @@ impl Kind {
             "SpyPlaneSpecial" => Self::SpyPlane,
             "PsychicRevealSpecial" => Self::Reveal,
             "GeneticConverterSpecial" => Self::Mutation,
+            "ChronoSphereSpecial" => Self::ChronoSphere,
+            "ChronoWarpSpecial" => Self::ChronoWarp,
             _ => return None,
         })
     }
@@ -57,6 +62,8 @@ impl Kind {
             Self::SpyPlane => ("SpyPlane", "SpyPlane"),
             Self::Reveal => ("PsychicReveal", "PsychicReveal"),
             Self::Mutation => ("GeneticConverter", "GeneticConverter"),
+            Self::ChronoSphere => ("ChronoSphere", "ChronoSphere"),
+            Self::ChronoWarp => ("ChronoWarp", "ChronoWarp"),
         }
     }
 }
@@ -85,6 +92,12 @@ fn number(s: &str, max: i32) -> Option<i32> {
 fn effect(ini: &Ini, code: &str, k: Kind) -> Option<Effect> {
     let row = ini.get(code)?;
     let pair = k.types();
+    let pre_flag = row
+        .get("PreClick")
+        .is_some_and(|v| !v.eq_ignore_ascii_case("no"));
+    let post_flag = row
+        .get("PostClick")
+        .is_some_and(|v| !v.eq_ignore_ascii_case("no"));
     if row.get("Type")? != pair.0
         || row.get("Action")? != pair.1
         || row.keys().any(|key| {
@@ -93,9 +106,8 @@ fn effect(ini: &Ini, code: &str, k: Kind) -> Option<Effect> {
                 || key.starts_with("Requires")
                 || key.starts_with("Money.")
         })
-        || ["PreClick", "PostClick"]
-            .iter()
-            .any(|&key| row.get(key).is_some_and(|v| !v.eq_ignore_ascii_case("no")))
+        || pre_flag && k != Kind::ChronoSphere
+        || post_flag && k != Kind::ChronoWarp
     {
         return None;
     }
@@ -104,6 +116,10 @@ fn effect(ini: &Ini, code: &str, k: Kind) -> Option<Effect> {
     let mut e = Effect::default();
     let warhead = match k {
         Kind::Drop | Kind::American => return Some(e),
+        Kind::ChronoSphere | Kind::ChronoWarp => {
+            e.radius = 1;
+            return Some(e);
+        }
         Kind::SpyPlane | Kind::Reveal => {
             let r = if k == Kind::SpyPlane {
                 if row.keys().any(|key| key.starts_with("SpyPlane.")) {
@@ -227,6 +243,7 @@ pub struct Support {
     flight: Option<airdrop::Flight>,
     probe: Option<recon::Probe>,
     conversion: Option<mutation::Watch>,
+    chrono: chrono::State,
     pending: Option<(u32, Kind, Cell)>,
     cooling: BTreeMap<Kind, u32>,
 }
@@ -606,6 +623,10 @@ impl Support {
         if self.flight.as_mut().is_some_and(|f| !f.observe(t, tasks)) {
             self.flight = None;
         }
+        let has_warp = list(w.view, "superweapons")
+            .iter()
+            .any(|item| text(item, "type") == "ChronoWarpSpecial");
+        self.chrono.observe(w.frame, has_warp);
         if !had_cohort && self.landing(w.frame).is_some() {
             tasks.events.push("drop_cohort");
         }
@@ -633,7 +654,7 @@ impl Support {
             };
             if text(item, "target") != "cell"
                 || !checked.insert(k)
-                || self.cooling.get(&k).is_some_and(|end| w.frame < *end)
+                || k != Kind::ChronoWarp && self.cooling.get(&k).is_some_and(|end| w.frame < *end)
             {
                 continue;
             }
@@ -641,6 +662,18 @@ impl Support {
                 continue;
             };
             let choice = match k {
+                Kind::ChronoWarp => {
+                    if !t.policy.knobs.on("chrono") {
+                        continue;
+                    }
+                    chrono::warp_destination(&self.chrono, t, out).map(|p| (1_000_000, p))
+                }
+                Kind::ChronoSphere => {
+                    if !t.policy.knobs.on("chrono") || !self.chrono_ready(code, k) {
+                        continue;
+                    }
+                    chrono::choose(&mut self.chrono, t, out)
+                }
                 Kind::SpyPlane | Kind::Reveal => {
                     if !t.policy.knobs.on("recon-support") || self.probe.is_some() {
                         continue;
@@ -678,6 +711,8 @@ impl Support {
         }
         if let Some((code, k, p)) = best {
             let (tag, priority) = match k {
+                Kind::ChronoWarp => ("chrono_warp_claim", 245),
+                Kind::ChronoSphere => ("chrono_sphere_claim", 238),
                 Kind::Drop | Kind::American => ("drop_claim", 233),
                 Kind::SpyPlane | Kind::Reveal => ("recon_claim", 212),
                 Kind::Storm | Kind::Mind | Kind::Nuke => ("support_attack_claim", 236),
@@ -728,7 +763,14 @@ impl Support {
                     && fields.next().is_none()
             })
         {
-            self.cooling.insert(k, frame.saturating_add(240));
+            if k == Kind::ChronoSphere {
+                self.chrono.confirm_sphere(frame);
+            } else if k == Kind::ChronoWarp {
+                self.chrono.confirm_warp();
+            }
+            if k != Kind::ChronoWarp {
+                self.cooling.insert(k, frame.saturating_add(240));
+            }
             if k == Kind::Mutation
                 && let Some(e) = t.book.support.get(k)
             {

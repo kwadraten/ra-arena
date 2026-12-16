@@ -147,3 +147,44 @@ fn enemy_self_destruction_does_not_create_a_favorable_purchase() {
     );
     assert!(review.benefit < 50, "{review:?}");
 }
+
+#[test]
+fn siege_pressure_admits_distant_v3_and_respects_ablation() {
+    let b = rules::tests::compile(RACK);
+    let assess_with = |v: &Value, losses: usize, ablate: bool| {
+        let w = world::World::read(v).unwrap();
+        let mut r = tracking::Registry::default();
+        let ids = r.advance(&w, &b);
+        let map = geography::Geography::default();
+        let policy = if ablate {
+            options::Options::parse(["--ablate", "siege-shift"].into_iter().map(Into::into))
+                .unwrap()
+                .policy
+        } else {
+            Default::default()
+        };
+        let mut intel = strategic::Intel::read(&w, &b, policy);
+        intel.directive.operation.losses = losses;
+        let t = combat::Turn {
+            w: &w,
+            map: &map,
+            book: &b,
+            intel: &intel,
+            ids: &ids,
+            policy,
+        };
+        crate::exchange::procurement::Table::assess(&t, &Default::default()).rows["V3"].clone()
+    };
+    let mut v = scenario("V3", "vehicle");
+    let mut site = enemy("BASE", "building", 64);
+    site["health"] = json!(80);
+    v["enemies"] = json!([site]);
+    v["units"].as_array_mut().unwrap().push(obj("v1", "V3", 9));
+    // Under siege pressure, distant reachable site admits a second V3.
+    let on = assess_with(&v, 1, false);
+    assert!(on.admitted, "{on:?}");
+    // Counterexample 1: no siege pressure keeps far/existing V3 un-admitted.
+    assert!(!assess_with(&v, 0, false).admitted);
+    // Counterexample 2: ablating siege-shift restores conservative block.
+    assert!(!assess_with(&v, 1, true).admitted);
+}

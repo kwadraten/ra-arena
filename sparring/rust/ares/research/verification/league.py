@@ -25,12 +25,22 @@ STYLES=("balanced","pressure","economy","control")
 ABLATIONS=("memory","opponent","disruption","scouting","security","fronts","economy","micro","specials",
            "projectiles","routing","superweapons","formation","crates","emergency","captured","reserve-defense","breach","escort","maintain-fire","maintain-move","steady-posts","district-cover","relay-pace","relay-screen","barracks-door",
            "field-repair","infiltration","spy-raids","spy-entry","counterespionage","income-search","oil-race","direct-approach","oil-escort","engineer-survey","miner-safety","miner-restart","miner-cycle","mining-range","raid-intercept","raid-spacing","tech-path","expansion-cash","early-fund","long-haul","spy-grid","guard-network","mcv-handoff","convoy-strength","empty-miner","factory-exit","slave-mining","search-scale","search-pool","campaign-muster","recon-support","veteran-evasion","slave-capacity","field-exposure","column-memory","mutation","kiting","ferry-crush","volley","air-cover",
-           "expansion","containment","lanes","pickets","map-budget","outpost","air-priority","squads","towers","extension",
+           "expansion","field-race","containment","lanes","pickets","map-budget","outpost","air-priority","squads","towers","extension",
            "airdrop","association","provenance","descent","exchange","spawn-control",
            "mind","mind-follow","planning","rotation","doctrine","multistep","joint","adversarial","reuse","adaptive","timing",
            "shift","support-window","procurement","strategy-search","campaign-search","campaign-pressure","campaign-follow","campaign-gains","native-paths","missile-defense","production-search","recovery","unload","haul","expansion-fund",
-           "base-trade","directions","development","pursuit","disengage","strike-exit","cover-exit","safe-return","exit-corridor","sentry-route","outnumbered","motion-track","wounded-rear","peel","fragments","cadence","convoy","clearance")
-KNOBS={"push":(2,12),"reserve":(0,6000),"raid":(0,50),"risk":(0,200),"screen":(1,4)}
+           "base-trade","directions","development","pursuit","disengage","strike-exit","cover-exit","safe-return","exit-corridor","sentry-route","outnumbered","motion-track","wounded-rear","peel","fragments","cadence","convoy","clearance",
+           "technology","opportunity","siege-shift","chrono","carrier-crew","amphibious",
+           "bayesian-intel","lanchester-power","timing-windows","macro-director",
+           "reaction-evpi","strategic-pomcp","bridge-repair","opening-mcv","armor-line")
+KNOBS={"push":(2,12),"reserve":(0,6000),"raid":(0,50),"risk":(0,200),"screen":(1,4),
+       "timing_discount":(0,30),"cvar_risk":(0,100),"aggression":(50,150),
+       "kite_speed":(1,50),
+       "kite_range":(1,50),
+       "pack_count":(3,8),
+       "pack_radius":(2,7),
+       "support_radius":(8,32),
+       "rad_return":(5,60)}
 
 
 def sha(path):
@@ -48,7 +58,7 @@ def fixture_snapshot(source, destination, pool):
         raise FileExistsError(destination)
     digest = sha(source)
     pool.mkdir(exist_ok=True, parents=True)
-    cached = pool / (digest + ".exe")
+    cached = pool / (digest + source.suffix)
     if not cached.exists():
         with tempfile.TemporaryDirectory(dir=pool) as scratch:
             draft = Path(scratch) / "snapshot"
@@ -252,7 +262,7 @@ def cli():
         p.add_argument("--"+k,type=Path,default=default)
     p.add_argument("--layer",action="append",type=Path,default=[])
     p.add_argument("--entrants",type=Path,help="verified local stage from entrants.py")
-    p.add_argument("--jobs",type=int,default=2,choices=range(1,9))
+    p.add_argument("--jobs",type=int,default=2,choices=range(1,33))
     p.add_argument("--frames",type=int,default=27008)
     p.add_argument("--timeout",type=int,default=600)
     p.add_argument("--map",nargs="+",choices=MAPS,default=["PCOFDUNE.MAP"])

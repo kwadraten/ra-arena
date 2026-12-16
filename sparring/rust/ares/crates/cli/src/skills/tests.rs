@@ -184,3 +184,203 @@ fn no_unload_offer_expires_and_vehicle_becomes_available_again() {
     assert!(b.manager.field.is_none());
     assert_eq!(b.step(&scene(528, false, 40)), ["ride"]);
 }
+
+#[test]
+fn bfrt_and_fv_board_combat_crew_via_board_only_and_recover() {
+    let book = compile(
+        r#"
+[VehicleTypes]
+1=BFRT
+2=FV
+[InfantryTypes]
+1=GGI
+2=E1
+[BFRT]
+Cost=2000
+Strength=600
+Speed=6
+Passengers=5
+SizeLimit=2
+OpenTopped=yes
+[FV]
+Cost=600
+Strength=200
+Speed=8
+Passengers=1
+SizeLimit=1
+Gunner=yes
+WeaponCount=3
+Weapon1=Basic
+Weapon2=Fix
+Weapon3=Missiles
+[GGI]
+Cost=400
+Strength=130
+Speed=4
+Size=1
+IFVMode=2
+Primary=Rocket
+[Rocket]
+Damage=35
+ROF=40
+Range=5
+[Missiles]
+Damage=45
+ROF=40
+Range=6
+[Basic]
+Damage=20
+ROF=30
+Range=4
+[Fix]
+Damage=-50
+ROF=80
+Range=2
+[E1]
+Cost=100
+Strength=125
+Speed=4
+Size=1
+Primary=Basic
+"#,
+    );
+
+    let mut reg = Registry::default();
+    let mut mgr = Manager::default();
+    let map = Geography::default();
+
+    let run = |reg: &mut Registry, mgr: &mut Manager, v: &Value, ablate: bool| {
+        let w = World::read(v).unwrap();
+        let ids = reg.advance(&w, &book);
+        let intel = Intel::read(&w, &book, Default::default());
+        let policy = if ablate {
+            Options::parse(["--ablate".into(), "carrier-crew".into()])
+                .unwrap()
+                .policy
+        } else {
+            Default::default()
+        };
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            book: &book,
+            intel: &intel,
+            policy,
+            map: &map,
+        };
+        let mut tasks = Activity::default();
+        let mut plan = vec![];
+        mgr.plan(&t, &mut tasks, &mut plan);
+        let orders = resolve(&w, plan);
+        mgr.submitted(&t, &orders);
+        (
+            orders,
+            tasks.events,
+            tasks.riders.clone(),
+            tasks.occupied.clone(),
+            open_seats(&t),
+            ids.id(w.units[0]),
+        )
+    };
+
+    // Multi-step BFRT loading of 3 GGIs via offered `board`
+    let step_json = |frame: u32, units: Value, actions: Value| {
+        json!({
+            "frame": frame, "tick": frame / 16, "rally": [10, 7], "maxOrdersPerStep": 4,
+            "units": units, "actions": actions,
+            "enemies": [], "exploredTerrain": [], "terrain": [], "buildings": [], "neutralBuildings": [], "production": []
+        })
+    };
+
+    let v0 = step_json(
+        0,
+        json!([
+            {"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"]},
+            {"id":"g1","type":"GGI","category":"infantry","x":11,"y":7,"capabilities":["march"]},
+            {"id":"g2","type":"GGI","category":"infantry","x":12,"y":7,"capabilities":["march"]},
+            {"id":"g3","type":"GGI","category":"infantry","x":14,"y":7,"capabilities":["march"]}
+        ]),
+        json!([{"id":"b1","kind":"board","unit":"g1","target":"bf"}]),
+    );
+    let (o0, e0, _, _, open0, bf_actor) = run(&mut reg, &mut mgr, &v0, false);
+    assert_eq!(o0, ["b1"]);
+    assert!(e0.contains(&"crew_claim"));
+    assert!(open0 > 0);
+    assert!(o0.iter().all(|s| !s.contains(":enter:")));
+
+    // g1 vanished -> confirmed boarded; board g2
+    let v1 = step_json(
+        16,
+        json!([
+            {"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"]},
+            {"id":"g2","type":"GGI","category":"infantry","x":12,"y":7,"capabilities":["march"]},
+            {"id":"g3","type":"GGI","category":"infantry","x":14,"y":7,"capabilities":["march"]}
+        ]),
+        json!([{"id":"b2","kind":"board","unit":"g2","target":"bf"}]),
+    );
+    let (o1, e1, riders1, _, _, _) = run(&mut reg, &mut mgr, &v1, false);
+    assert_eq!(o1, ["b2"]);
+    assert!(e1.contains(&"crew_boarded"));
+    assert_eq!(riders1.get(&bf_actor).map(String::as_str), Some("GGI"));
+
+    // g2 vanished -> board g3 without board offer yet (must issue stop + march, never enter)
+    let v2 = step_json(
+        32,
+        json!([
+            {"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"]},
+            {"id":"g3","type":"GGI","category":"infantry","x":14,"y":7,"capabilities":["march"]}
+        ]),
+        json!([]),
+    );
+    let (o2, e2, _, _, _, _) = run(&mut reg, &mut mgr, &v2, false);
+    assert!(e2.contains(&"crew_boarded"));
+    assert!(o2.iter().any(|s| s.contains(":stop:bf")));
+    assert!(o2.iter().any(|s| s.contains(":march:g3:")));
+    assert!(o2.iter().all(|s| !s.contains(":enter:")));
+
+    // g3 boards and then no more nearby infantry -> BFRT released from occupied while keeping riders
+    let v3 = step_json(
+        48,
+        json!([
+            {"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"]},
+            {"id":"g3","type":"GGI","category":"infantry","x":11,"y":7,"capabilities":["march"]}
+        ]),
+        json!([{"id":"b3","kind":"board","unit":"g3","target":"bf"}]),
+    );
+    let (o3, _, _, _, _, _) = run(&mut reg, &mut mgr, &v3, false);
+    assert_eq!(o3, ["b3"]);
+    let v4 = step_json(
+        64,
+        json!([{"id":"bf","type":"BFRT","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["stop"]}]),
+        json!([{"id":"u","kind":"unload","unit":"bf"}]),
+    );
+    let (o4, e4, riders4, occ4, _, _) = run(&mut reg, &mut mgr, &v4, false);
+    assert!(o4.is_empty());
+    assert!(e4.contains(&"crew_boarded"));
+    assert_eq!(riders4.get(&bf_actor).map(String::as_str), Some("GGI"));
+    assert!(!occ4.contains(&bf_actor));
+
+    // FV + GGI boarding + ablation counterexample
+    let fv_json = step_json(
+        0,
+        json!([
+            {"id":"fv","type":"FV","category":"vehicle","x":10,"y":7,"health":100},
+            {"id":"g1","type":"GGI","category":"infantry","x":11,"y":7}
+        ]),
+        json!([{"id":"b_fv","kind":"board","unit":"g1","target":"fv"}]),
+    );
+    let (o_off, _, _, _, open_off, _) = run(
+        &mut Registry::default(),
+        &mut Manager::default(),
+        &fv_json,
+        true,
+    );
+    assert!(o_off.is_empty() && open_off == 0);
+    let (o_fv, _, _, _, _, _) = run(
+        &mut Registry::default(),
+        &mut Manager::default(),
+        &fv_json,
+        false,
+    );
+    assert_eq!(o_fv, ["b_fv"]);
+}

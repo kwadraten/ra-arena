@@ -88,6 +88,9 @@ pub fn adjust(
         } else {
             RouteKind::Fast
         };
+        let convoy = t.ids.current(*u).filter(|id| {
+            !(*attack || withdrawing || retreat) && tasks.transit.get(id) == Some(dest)
+        });
         let goal = match nav.route(t, *u, *dest, style) {
             Some(p) if p != u.pos && t.map.in_playfield(p) => p,
             _ if matches!(nav.last, RouteStatus::Blocked | RouteStatus::Arrived) => {
@@ -108,6 +111,22 @@ pub fn adjust(
             }
             _ => continue,
         };
+        if let Some(id) = convoy {
+            if t.policy.knobs.on("native-paths") && u.can("march_path") {
+                let route = nav.convoy_line(t, *u);
+                if route.len() >= 2 {
+                    *dest = route[0];
+                    candidates.propose(id, *dest, false, route);
+                    continue;
+                }
+            }
+            // A clear straight or an older client needs one final click.
+            // Keep A*'s evasive step when a known firing zone intervenes.
+            if !t.intel.knowledge.avoid(u.pos, *dest) {
+                tasks.events.push("convoy_direct");
+                continue;
+            }
+        }
         if style != RouteKind::Retreat
             && t.policy.knobs.on("native-paths")
             && u.hp.is_none_or(|hp| hp > 35)

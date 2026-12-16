@@ -90,7 +90,7 @@ def parse(argv):
     p.add_argument("--opponent", nargs="+", choices=[*league.DIFFICULTY, *league.PLANNERS],
                    default=["native-brutal"])
     p.add_argument("--frames", type=int, default=27008)
-    p.add_argument("--jobs", type=int, choices=range(1, 9), default=1)
+    p.add_argument("--jobs", type=int, choices=range(1, 33), default=1)
     p.add_argument("--timeout", type=int, default=600)
     for k in ("host", "judge", "game", "bot", "terrain", "rules", "art"):
         p.add_argument("--" + k, type=Path)
@@ -170,7 +170,8 @@ def digest_manifest(info, a, shroud):
     hashes = info["sha256"]
     check(isinstance(hashes, dict) and 3 <= len(hashes) <= 128 and
           all(re.fullmatch("[0-9a-f]{64}", h) for h in hashes.values()), "bad input hashes")
-    return sha256(json.dumps(hashes, sort_keys=True).encode()).hexdigest()
+    normalized = {Path(k).name: v for k, v in hashes.items()}
+    return sha256(json.dumps(normalized, sort_keys=True).encode()).hexdigest()
 
 
 def provenance(out, a, shroud, arm):

@@ -193,6 +193,7 @@ impl Table {
                     "reversible_control" => 800,
                     "attachment" | "erase" | "lift_with_aa" | "confusion" | "demolition"
                     | "airstrike" | "power_drain" => 600,
+                    "siege_break" => 450,
                     "exchange" => 160,
                     _ => i32::MAX,
                 };

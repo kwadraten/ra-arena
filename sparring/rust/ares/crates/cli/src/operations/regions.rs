@@ -213,7 +213,7 @@ impl Board {
             };
             let major =
                 YARD.contains(&b.code) || REFINERY.contains(&b.code) || FACTORY.contains(&b.code);
-            if major {
+            if major || BARRACKS.contains(&b.code) {
                 source(b.pos);
             }
             let weight = if major {
@@ -239,7 +239,7 @@ impl Board {
                 });
             }
         }
-        if t.w.count(YARD) + t.w.count(REFINERY) + t.w.count(FACTORY) == 0 {
+        if t.w.count(YARD) + t.w.count(REFINERY) + t.w.count(FACTORY) + t.w.count(BARRACKS) == 0 {
             source(t.w.home);
         }
         for &u in t.w.units.iter().take(512) {
