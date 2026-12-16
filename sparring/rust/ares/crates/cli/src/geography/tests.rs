@@ -1,0 +1,72 @@
+use super::*;
+use serde_json::{Value, json};
+
+fn view(frame: u32, cells: &str) -> Value {
+    json!({"tick":frame/16,"frame":frame,"rally":[8,7],"units":[],"buildings":[],"actions":[],"production":[],"terrain":[],"enemies":[],"neutralBuildings":[],
+    "exploredTerrain":[{"x":8,"y":7,"cells":cells}]})
+}
+
+fn corridor() -> Geography {
+    let mut g = Geography::default();
+    g.atlas.map_hash = "geometry".into();
+    g.atlas.rules_hash = "rules".into();
+    g.import(&json!({"schema":1,"source":"geometry","rules":"rules","theater":"test","rows":[[7,8,12,3,0]]})).unwrap();
+    g
+}
+
+#[test]
+fn static_geometry_allows_route_estimates_but_is_not_observation() {
+    let mut g = corridor();
+    let v = view(16, "gggggg");
+    g.update(&World::read(&v).unwrap());
+    assert_eq!(g.front, [Cell(13, 7)]);
+    assert_eq!(g.dist[idx(Cell(19, 7)).unwrap()], 11);
+    assert!(!g.visible(Cell(14, 7)));
+    assert_eq!(g.age(Cell(14, 7), 16), None);
+    let v = view(144, "000000gggggg");
+    g.update(&World::read(&v).unwrap());
+    assert!(g.front.is_empty());
+    assert_eq!(g.age(Cell(13, 7), 144), Some(128));
+}
+
+#[test]
+fn empty_frontier_is_cached_until_walkability_or_origin_changes() {
+    let mut g = corridor();
+    for f in (0..=640).step_by(16) {
+        let v = view(f, "gggggggggggg");
+        g.update(&World::read(&v).unwrap());
+    }
+    assert!(g.front.is_empty());
+    assert_eq!(g.flood_origin, Some((Cell(8, 7), 0)));
+    let v = view(656, "ggggiggggggg");
+    g.update(&World::read(&v).unwrap());
+    assert_eq!(g.flood_origin, Some((Cell(8, 7), 656)));
+    assert_eq!(g.dist[idx(Cell(19, 7)).unwrap()], u16::MAX);
+    let mut v = view(672, "ggggiggggggg");
+    v["rally"] = json!([19, 7]);
+    g.update(&World::read(&v).unwrap());
+    assert_eq!(g.flood_origin, Some((Cell(19, 7), 672)));
+    assert_eq!(g.dist[idx(Cell(8, 7)).unwrap()], u16::MAX);
+}
+
+#[test]
+fn an_ore_sample_after_the_first_512_can_block_a_site_and_fund_a_harvest() {
+    let mut v = view(0, "gggggggggggg");
+    let mut rows: Vec<_> = (0..640)
+        .map(|i| json!({"kind":5,"x":16+i%32,"y":30+i/32}))
+        .collect();
+    rows.push(json!({"kind":5,"x":11,"y":7,"gems":true}));
+    v["terrain"] = Value::Array(rows);
+    let mut g = corridor();
+    for _ in 0..2 {
+        let w = World::read(&v).unwrap();
+        g.update(&w);
+        assert_eq!(w.ore_at(Cell(11, 7)), Some(true));
+        assert_eq!(w.ore_at(Cell(16, 30)), Some(false));
+        assert_eq!(w.ore_at(Cell(12, 7)), None);
+        assert_eq!(w.ores.len(), 641);
+        assert!(!g.buildable(&w, Cell(10, 7), (2, 1)));
+        assert!(g.buildable(&w, Cell(12, 7), (2, 1)));
+        v["terrain"].as_array_mut().unwrap().reverse();
+    }
+}

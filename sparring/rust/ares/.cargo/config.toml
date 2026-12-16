@@ -1,0 +1,3 @@
+[build]
+# Relative to the workspace containing .cargo. Run Cargo from this directory.
+target-dir = "../../../runtime/ares/target"

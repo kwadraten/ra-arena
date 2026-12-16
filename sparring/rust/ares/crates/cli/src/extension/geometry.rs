@@ -1,0 +1,253 @@
+use super::*;
+
+/// Inclusive rectangles are an approximation for custom/non-solid foundations.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Rect {
+    pub at: Cell,
+    pub size: (i32, i32),
+}
+
+impl Rect {
+    pub fn end(self) -> Cell {
+        Cell(self.at.0 + self.size.0 - 1, self.at.1 + self.size.1 - 1)
+    }
+    pub fn gap(self, other: Self) -> i32 {
+        let a = self.end();
+        let b = other.end();
+        0.max(self.at.0 - b.0)
+            .max(other.at.0 - a.0)
+            .max(self.at.1 - b.1)
+            .max(other.at.1 - a.1)
+    }
+    pub fn ring(self, site: Self, adjacent: i32) -> bool {
+        let gap = self.gap(site);
+        adjacent >= 0 && gap > 0 && gap <= adjacent + 1
+    }
+    pub fn dist(self, to: Cell) -> i32 {
+        let end = self.end();
+        Cell(to.0.clamp(self.at.0, end.0), to.1.clamp(self.at.1, end.1)).d(to)
+    }
+    pub(super) fn cells(self) -> impl Iterator<Item = Cell> {
+        (0..self.size.0)
+            .flat_map(move |i| (0..self.size.1).map(move |j| Cell(self.at.0 + i, self.at.1 + j)))
+    }
+    fn exit(self, code: &str) -> Cell {
+        if REFINERY.contains(&code) && code != "YAREFN" {
+            crate::economy::unloading_pad(code, self.at)
+        } else {
+            Cell(self.at.0 + self.size.0 / 2, self.at.1 + self.size.1)
+        }
+    }
+    fn door(self, code: &str) -> impl Iterator<Item = Cell> {
+        let p = self.exit(code);
+        (-1..=1).map(move |dx| Cell(p.0 + dx, p.1))
+    }
+    pub fn location(self, code: &str, goal: Cell) -> i32 {
+        if REFINERY.contains(&code) {
+            self.exit(code).d(goal)
+        } else {
+            self.dist(goal)
+        }
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Layout {
+    pub anchors: Vec<Rect>,
+    pub occupied: BTreeSet<Cell>,
+    pub ore: BTreeSet<Cell>,
+    pub exits: BTreeSet<Cell>,
+    pub hazards: Vec<Cell>,
+}
+pub(super) fn shape(size: (i32, i32)) -> bool {
+    (1..=8).contains(&size.0) && (1..=8).contains(&size.1)
+}
+fn factory(code: &str) -> bool {
+    FACTORY.contains(&code) || BARRACKS.contains(&code) || REFINERY.contains(&code)
+}
+impl Layout {
+    pub fn read(t: &Turn, goal: Cell) -> Self {
+        let mut l = Self::default();
+        for &b in &t.w.bases {
+            let s = t.book.profile(b);
+            if !shape(s.footprint) {
+                continue;
+            }
+            let r = Rect {
+                at: b.pos,
+                size: s.footprint,
+            };
+            l.occupied.extend(r.cells());
+            if s.base_normal && b.hp.is_none_or(|x| x > 0) {
+                l.anchors.push(r);
+            }
+            if factory(b.code) {
+                l.exits.extend(r.door(b.code));
+            }
+        }
+        for e in &t.intel.targets {
+            if e.stats.building && shape(e.stats.footprint) {
+                l.occupied.extend(
+                    Rect {
+                        at: e.center(),
+                        size: e.stats.footprint,
+                    }
+                    .cells(),
+                );
+            }
+            if e.enemy && e.danger > 0 && e.center().d(goal) <= 40 * 40 {
+                l.hazards.push(e.center());
+            }
+        }
+        for &u in &t.w.units {
+            if MINER.contains(&u.code) {
+                l.exits.insert(u.pos);
+            }
+        }
+        l.ore.extend(t.w.ores.iter().map(|v| v.0));
+        l.anchors.sort_by_key(|r| (r.dist(goal), r.at));
+        l.hazards.sort_by_key(|p| p.d(goal));
+        l.hazards.truncate(32);
+        l
+    }
+    fn ok(&self, t: &Turn, r: Rect, code: &str, path: &[(Build, Rect)], offered: bool) -> bool {
+        self.available(t, r, code, path, offered, None)
+    }
+    pub(super) fn available(
+        &self,
+        t: &Turn,
+        r: Rect,
+        code: &str,
+        path: &[(Build, Rect)],
+        offered: bool,
+        cleared: Option<Cell>,
+    ) -> bool {
+        if path.iter().any(|(b, prev)| {
+            prev.gap(r) == 0 || factory(b.code) && prev.door(b.code).any(|p| r.dist(p) == 0)
+        }) {
+            return false;
+        }
+        let height = t.map.surface(r.at).map(|v| v.1);
+        if !r.cells().all(|p| {
+            if self.exits.contains(&p)
+                || self.occupied.contains(&p)
+                || (Some(p) != cleared && self.ore.contains(&p))
+            {
+                return false;
+            }
+            if offered {
+                return true;
+            }
+            t.map.atlas.inside(p)
+                && t.map.surface(p).is_some_and(|(mask, z, land)| {
+                    Some(z) == height
+                        && (land != Some(5) || Some(p) == cleared)
+                        && (if mask == 0 {
+                            t.map.visible(p)
+                                && (land.is_some_and(|k| t.book.buildable_land(k))
+                                    || Some(p) == cleared)
+                        } else {
+                            // Imported pregame terrain marks deposits as
+                            // non-buildable even once the overlay is gone.
+                            mask & 62 == 2
+                                || mask & 63 == 1
+                                    && t.map.visible(p)
+                                    && (Some(p) == cleared
+                                        || land.is_some_and(|k| t.book.buildable_land(k)))
+                        })
+                })
+        }) {
+            return false;
+        }
+        if REFINERY.contains(&code) && code != "YAREFN" {
+            let p = r.exit(code);
+            if t.map.obstruction(p)
+                || !t.map.walk(p)
+                || self.occupied.contains(&p)
+                || path.iter().any(|(_, a)| a.dist(p) == 0)
+            {
+                return false;
+            }
+        }
+        if factory(code)
+            && r.door(code)
+                .filter(|p| {
+                    t.map.walk(*p)
+                        && !self.occupied.contains(p)
+                        && !self.ore.contains(p)
+                        && !path.iter().any(|(_, a)| a.dist(*p) == 0)
+                })
+                .count()
+                < 2
+        {
+            return false;
+        }
+        !self.hazards.iter().any(|p| r.dist(*p) <= 64)
+    }
+    pub fn project(
+        &self,
+        t: &Turn,
+        b: Build,
+        from: Rect,
+        path: &[(Build, Rect)],
+        goal: Cell,
+        x: &mut Extension,
+    ) -> Option<Rect> {
+        // Sample the advancing edge and offset alternatives, including shorter hops.
+        let (w, h) = b.size;
+        let end = from.end();
+        let aim = if REFINERY.contains(&b.code) {
+            Cell(goal.0 - 3, goal.1)
+        } else {
+            goal
+        };
+        let mut best = None;
+        for shrink in 0..=b.adj.min(2) {
+            let a = b.adj - shrink;
+            let side = |at: i32, lo: i32, hi: i32, size: i32| at.clamp(lo - size - a, hi + a + 1);
+            let u = side(aim.0, from.at.0, end.0, w);
+            let v = side(aim.1, from.at.1, end.1, h);
+            for (i, j) in [
+                (0, 0),
+                (0, -2),
+                (0, 2),
+                (-2, 0),
+                (2, 0),
+                (-1, 1),
+                (1, -1),
+                (-4, 0),
+                (0, -4),
+                (4, 0),
+                (0, 4),
+            ] {
+                if x.trials >= 2048 {
+                    return best.map(|(_, r)| r);
+                }
+                x.trials += 1;
+                let r = Rect {
+                    at: Cell(u + i, v + j),
+                    size: b.size,
+                };
+                if !from.ring(r, b.adj)
+                    || r.dist(goal) >= from.dist(goal)
+                    || !self.ok(t, r, b.code, path, false)
+                {
+                    x.blocked += 1;
+                    continue;
+                }
+                let score = r.location(b.code, goal);
+                if REFINERY.contains(&b.code) && x.proximity.is_none_or(|(d, _, _, _)| score < d) {
+                    x.proximity = Some((score, r.at.0, r.at.1, path.len()));
+                }
+                if best.is_none_or(|(old, _)| score < old) {
+                    best = Some((score, r));
+                }
+            }
+        }
+        best.map(|(_, r)| r)
+    }
+    pub fn place(&self, t: &Turn, b: Build, at: Cell) -> bool {
+        let r = Rect { at, size: b.size };
+        self.anchors.iter().any(|from| from.ring(r, b.adj)) && self.ok(t, r, b.code, &[], true)
+    }
+}

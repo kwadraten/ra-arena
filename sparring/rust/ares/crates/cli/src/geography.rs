@@ -1,0 +1,347 @@
+//! Seat-local known terrain. A route cost is a proxy, not an engine admission.
+use crate::world::*;
+use std::collections::VecDeque;
+mod landing;
+#[cfg(test)]
+mod tests;
+const WIDTH: usize = 512;
+const UNKNOWN: u8 = 255;
+fn idx(Cell(x, y): Cell) -> Option<usize> {
+    ((0..512).contains(&x) && (0..512).contains(&y)).then(|| y as usize * WIDTH + x as usize)
+}
+fn passable(k: u8) -> bool {
+    matches!(k, 0 | 1 | 5..=9)
+}
+fn neighbors(Cell(x, y): Cell) -> [Cell; 4] {
+    [
+        Cell(x - 1, y),
+        Cell(x, y - 1),
+        Cell(x + 1, y),
+        Cell(x, y + 1),
+    ]
+}
+pub struct Geography {
+    imported: bool,
+    flags: Vec<u8>,
+    height: Vec<i8>,
+    pub atlas: crate::atlas::Atlas,
+    land: Vec<u8>,
+    visible_at: Vec<u32>,
+    last_seen: Vec<u32>,
+    objects: std::collections::BTreeSet<Cell>,
+    revision: u32,
+    flood_origin: Option<(Cell, u32)>,
+    dirty: bool,
+    dist: Vec<u16>,
+    pub front: Vec<Cell>,
+}
+impl Default for Geography {
+    fn default() -> Self {
+        Self {
+            imported: false,
+            flags: vec![0; WIDTH * WIDTH],
+            height: vec![0; WIDTH * WIDTH],
+            atlas: Default::default(),
+            land: vec![UNKNOWN; WIDTH * WIDTH],
+            visible_at: vec![0; WIDTH * WIDTH],
+            last_seen: vec![0; WIDTH * WIDTH],
+            objects: Default::default(),
+            revision: 0,
+            flood_origin: None,
+            dirty: true,
+            dist: vec![u16::MAX; WIDTH * WIDTH],
+            front: vec![],
+        }
+    }
+}
+impl Geography {
+    pub fn load_terrain(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Read;
+        let mut bytes = vec![];
+        std::fs::File::open(path)?
+            .take(8 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() > 8 * 1024 * 1024 {
+            return Err(bad("terrain input limit"));
+        }
+        self.import(&serde_json::from_slice(&bytes)?)
+    }
+    pub fn import(&mut self, v: &serde_json::Value) -> std::io::Result<()> {
+        if v["schema"] != 1
+            || text(v, "source") != self.atlas.map_hash
+            || self.atlas.map_hash.is_empty()
+            || text(v, "rules") != self.atlas.rules_hash
+            || text(v, "theater").is_empty()
+        {
+            return Err(bad("terrain fingerprint"));
+        }
+        let rows = v["rows"]
+            .as_array()
+            .filter(|v| !v.is_empty() && v.len() <= WIDTH * WIDTH)
+            .ok_or_else(|| bad("terrain rows"))?;
+        let mut data = Vec::new();
+        let mut last = 0;
+        for r in rows {
+            let [y, x, len, flags, z]: [i32; 5] = serde_json::from_value(r.clone())?;
+            let i = idx(Cell(x, y)).ok_or_else(|| bad("invalid terrain start"))?;
+            if i < last
+                || len < 1
+                || len > 512 - x
+                || !(0..=127).contains(&flags)
+                || !(-128..=127).contains(&z)
+            {
+                return Err(bad("invalid terrain run"));
+            }
+            last = i + len as usize;
+            data.push((i, last, flags as u8, z as i8));
+        }
+        for (i, j, flags, z) in data {
+            self.flags[i..j].fill(flags);
+            self.height[i..j].fill(z);
+        }
+        self.imported = true;
+        self.flood_origin = None;
+        Ok(())
+    }
+    pub fn surface(&self, p: Cell) -> Option<(u8, i8, Option<u8>)> {
+        let i = idx(p)?;
+        Some((
+            self.flags[i],
+            self.height[i],
+            (self.land[i] != UNKNOWN).then_some(self.land[i]),
+        ))
+    }
+    /// Only use organizer-supplied heights. A flat buildable tile rules
+    /// out a ramp. For ambiguous imported tiles leave a one-row margin.
+    pub fn in_playfield(&self, p: Cell) -> bool {
+        let Some(i) = idx(p) else {
+            return false;
+        };
+        self.atlas
+            .at_height(p, self.height[i], self.imported && self.flags[i] & 2 == 0)
+    }
+    pub fn has_terrain(&self) -> bool {
+        self.imported
+    }
+    fn buildable(&self, w: &World, p: Cell, shape: (i32, i32)) -> bool {
+        let Some(i) = idx(p) else {
+            return false;
+        };
+        let z = self.height[i];
+        (0..shape.0).all(|x| {
+            (0..shape.1).all(|y| {
+                let c = Cell(p.0 + x, p.1 + y);
+                let Some(n) = idx(c) else {
+                    return false;
+                };
+                self.atlas.inside(c)
+                    && self.height[n] == z
+                    && (if self.flags[n] != 0 {
+                        self.flags[n] & (2 | 4 | 8 | 16 | 32) == 2
+                    } else {
+                        matches!(self.land[n], 0 | 1)
+                    })
+                    && self.land[n] != 5
+                    && w.ore_at(c).is_none()
+                    && !w.bases.iter().any(|b| b.pos.d(c) <= 5)
+                    && !w.targets.values().any(|o| o.pos == c)
+            })
+        })
+    }
+    pub fn landing(&self, w: &World, target: Cell, shape: (i32, i32), from: Cell) -> Option<Cell> {
+        if !(2..=8).contains(&shape.0) || !(2..=8).contains(&shape.1) {
+            return None;
+        }
+        let mut sites = (-9..=9)
+            .flat_map(|x| (-9..=9).map(move |y| Cell(target.0 + x, target.1 + y)))
+            .filter(|p| (25..=100).contains(&target.d(*p)))
+            .collect::<Vec<_>>();
+        sites.sort_by_key(|p| from.d(*p) + target.d(*p) * 2);
+        for m in sites {
+            if !self.walk(m) || self.dist[idx(m)?] == u16::MAX {
+                continue;
+            }
+            let yard = crate::construction::origin(m, shape);
+            if !self.buildable(w, yard, shape) {
+                continue;
+            }
+            let next = [
+                Cell(yard.0 + shape.0 + 1, yard.1),
+                Cell(yard.0 - 5, yard.1),
+                Cell(yard.0, yard.1 + shape.1 + 1),
+                Cell(yard.0, yard.1 - 5),
+            ];
+            if next
+                .into_iter()
+                .any(|p| p.d(target) <= 64 && self.buildable(w, p, (4, 4)))
+            {
+                return Some(m);
+            }
+        }
+        None
+    }
+    pub fn scout_goal(&self, w: &World) -> Option<Cell> {
+        self.atlas
+            .objectives
+            .iter()
+            .chain(&self.atlas.deposits)
+            .copied()
+            .filter(|p| self.land[idx(*p).unwrap()] == UNKNOWN)
+            .min_by_key(|p| w.home.d(*p))
+            .or(self.atlas.opposite)
+    }
+    pub fn slot(&self, from: Cell, to: Cell, n: usize) -> Cell {
+        let offset = [0, 1, -1, 2, -2][n % 5];
+        let p = if (to.0 - from.0).abs() >= (to.1 - from.1).abs() {
+            Cell(to.0, to.1 + offset)
+        } else {
+            Cell(to.0 + offset, to.1)
+        };
+        if self.walk(p) { p } else { to }
+    }
+    pub fn walk(&self, p: Cell) -> bool {
+        idx(p).is_some_and(|i| {
+            if self.land[i] == UNKNOWN {
+                self.flags[i] & 1 == 1
+            } else {
+                passable(self.land[i])
+            }
+        })
+    }
+    /// Even a tile with normal ground can have a visible terrain object.
+    pub fn obstruction(&self, p: Cell) -> bool {
+        self.objects.contains(&p)
+    }
+    pub fn visible(&self, p: Cell) -> bool {
+        self.revision > 0 && idx(p).is_some_and(|i| self.visible_at[i] == self.revision)
+    }
+    pub fn age(&self, p: Cell, now: u32) -> Option<u32> {
+        let seen = self.last_seen[idx(p)?].checked_sub(1)?;
+        Some(now.saturating_sub(seen))
+    }
+    pub fn can_cross(&self, a: Cell, b: Cell) -> bool {
+        let (Some(i), Some(j)) = (idx(a), idx(b)) else {
+            return false;
+        };
+        self.visible(b)
+            && self.walk(b)
+            && self.atlas.inside(b)
+            && self.height[i] == self.height[j]
+            && (self.flags[i] | self.flags[j]) & (4 | 8 | 16 | 32) == 0
+    }
+    pub fn update(&mut self, w: &World) {
+        self.revision += 1;
+        for row in list(w.view, "exploredTerrain") {
+            let Some(Cell(x, y)) = Cell::at(row) else {
+                continue;
+            };
+            for (i, b) in text(row, "cells")
+                .bytes()
+                .take((512 - x) as usize)
+                .enumerate()
+            {
+                let k = match b {
+                    b'0'..=b'9' => b - b'0',
+                    b'a'..=b'b' => 10 + b - b'a',
+                    b'g'..=b'r' => b - b'g',
+                    _ => continue,
+                };
+                self.learn(y as usize * WIDTH + x as usize + i, k);
+                if b >= b'g' {
+                    self.visible_at[y as usize * WIDTH + x as usize + i] = self.revision;
+                    self.last_seen[y as usize * WIDTH + x as usize + i] = w.frame.saturating_add(1);
+                }
+            }
+        }
+        self.objects.clear();
+        for c in list(w.view, "terrain") {
+            if let (Some(p), Some(k @ 0..=11)) = (Cell::at(c), num(c, "kind")) {
+                if !text(c, "object").is_empty() {
+                    self.objects.insert(p);
+                }
+                self.learn(idx(p).unwrap(), k as u8);
+                self.visible_at[idx(p).unwrap()] = self.revision;
+                self.last_seen[idx(p).unwrap()] = w.frame.saturating_add(1);
+            }
+        }
+        // A fully explored map legitimately has no frontier. Invalidate
+        // by a change of start, exploration or traversability, not emptiness.
+        if self.flood_origin.is_none_or(|(home, frame)| {
+            w.frame < frame
+                || (home != w.home && self.dist[idx(w.home).unwrap()] == u16::MAX)
+                || (self.dirty || home != w.home) && w.frame.saturating_sub(frame) >= 128
+        }) {
+            self.flood(w.home);
+            self.flood_origin = Some((w.home, w.frame));
+            self.dirty = false;
+        }
+    }
+    fn learn(&mut self, i: usize, k: u8) {
+        let was = self.land[i];
+        self.dirty |= was == UNKNOWN || passable(was) != passable(k);
+        self.land[i] = k;
+    }
+    fn flood(&mut self, start: Cell) {
+        self.front.clear();
+        self.dist.fill(u16::MAX);
+        let mut q = VecDeque::from([start]);
+        self.dist[idx(start).unwrap()] = 0;
+        while let Some(p) = q.pop_front() {
+            let d = self.dist[idx(p).unwrap()];
+            let mut edge = false;
+            for n in neighbors(p) {
+                let Some(i) = idx(n) else { continue };
+                if self.land[i] == UNKNOWN
+                    && self.land[idx(p).unwrap()] != UNKNOWN
+                    && (!self.imported || self.walk(n))
+                    && self.in_playfield(n)
+                {
+                    edge = true;
+                }
+                if self.walk(n)
+                    && self.dist[i] == u16::MAX
+                    && d < 4096
+                    && (self.height[idx(p).unwrap()].abs_diff(self.height[i]) <= 1
+                        || self.flags[i] & 8 != 0)
+                {
+                    self.dist[i] = d + 1;
+                    q.push_back(n);
+                }
+            }
+            if edge && d > 2 {
+                self.front.push(p);
+            }
+        }
+    }
+    pub fn frontier(&self, from: Cell, toward: Cell) -> Option<Cell> {
+        self.front
+            .iter()
+            .copied()
+            .filter(|p| p.d(from) > 4)
+            .min_by_key(|p| p.d(toward) + p.d(from) / 3)
+    }
+    pub fn deploy_move<'a>(
+        &self,
+        w: &World<'a>,
+        u: Object,
+        shape: (i32, i32),
+    ) -> Option<&'a serde_json::Value> {
+        w.actions(u)
+            .filter(|a| a["kind"] == "move" && Cell::at(a).is_some_and(|p| p != u.pos))
+            .min_by_key(|a| {
+                let p = Cell::at(a).unwrap();
+                let o = crate::construction::origin(p, shape);
+                let flat = self.buildable(w, o, shape);
+                let blocked = w
+                    .units
+                    .iter()
+                    .filter(|other| {
+                        other.id != u.id
+                            && (0..shape.0).contains(&(other.pos.0 - o.0))
+                            && (0..shape.1).contains(&(other.pos.1 - o.1))
+                    })
+                    .count();
+                (!flat, blocked, p.d(u.pos), p.d(w.rally))
+            })
+    }
+}

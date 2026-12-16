@@ -1,0 +1,580 @@
+use super::*;
+use crate::{
+    execute::resolve,
+    geography::Geography,
+    rules::{Book, Sources, tests::compile},
+    strategic::Intel,
+    tracking::Registry,
+    world::World,
+};
+use serde_json::{Value, json};
+
+fn data(extra: &str) -> Book {
+    compile(&format!(
+        r#"
+[General]
+LightningCellSpread=10
+LightningWarhead=Weather
+LightningDamage=250
+DominatorDamage=1000
+DominatorCaptureRange=1
+DominatorWarhead=Psi
+ForceShieldRadius=4
+ForceShieldDuration=500
+ForceShieldBlackoutDuration=1000
+[CombatDamage]
+IronCurtainDuration=750
+[BuildingTypes]
+8=GACNST
+9=NAMISL
+[GACNST]
+Strength=1000
+Armor=steel
+Cost=3000
+[NAMISL]
+Strength=800
+Cost=5000
+SuperWeapon=NukeSpecial
+[VehicleTypes]
+8=MTNK
+[MTNK]
+Cost=700
+Strength=300
+Primary=Gun
+[ParaDropSpecial]
+Type=ParaDrop
+Action=ParaDrop
+[AmericanParaDropSpecial]
+Type=AmerParaDrop
+Action=AmerParaDrop
+[ForceShieldSpecial]
+Type=ForceShield
+Action=ForceShield
+[IronCurtainSpecial]
+Type=IronCurtain
+Action=IronCurtain
+Range=1.4
+[NukeSpecial]
+Type=MultiMissile
+Action=Nuke
+WeaponType=NukeCarrier
+[NukePayload]
+Damage=600
+Warhead=NUKE
+[NUKE]
+CellSpread=10
+Verses=100%,100%,100%,200%,100%,100%,60%,100%,8%,100%,100%
+[LightningStormSpecial]
+Type=LightningStorm
+Action=LightningStorm
+[Weather]
+CellSpread=2
+Verses=1,1,1,1,1,1,1,1,.5,1,1
+[PsychicDominatorSpecial]
+Type=PsychicDominator
+Action=PsychicDominator
+[Psi]
+CellSpread=7
+Verses=0%,0%,0%,0%,0%,0%,100%,100%,6%,0%,0%
+{extra}"#
+    ))
+}
+struct Scene {
+    book: Book,
+    reg: Registry,
+    map: Geography,
+    support: Support,
+}
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            book: data(""),
+            reg: Default::default(),
+            map: Default::default(),
+            support: Default::default(),
+        }
+    }
+}
+fn world(i: u32, code: &str) -> Value {
+    json!({"frame":16*i,"tick":i,"rally":[8,7],"maxOrdersPerStep":5,"units":[],"buildings":[],"allies":[],
+        "enemies":[{"id":"enemy","x":40,"y":40,"owner":"other","category":"building","type":"GACNST","health":100}],
+        "superweapons":[{"type":code,"target":"cell"}],
+        "economy":{"credits":4000,"powerOutput":200,"powerDrain":100},
+        "neutralBuildings":[],"actions":[],"terrain":[],"exploredTerrain":[],"production":[]})
+}
+impl Scene {
+    fn step(&mut self, v: Value, locked: bool, sent: bool) -> (Vec<String>, Activity) {
+        let w = World::read(&v).unwrap();
+        self.map.update(&w);
+        let ids = self.reg.advance(&w, &self.book);
+        let intel = Intel::read(&w, &self.book, Default::default());
+        let t = Turn {
+            w: &w,
+            map: &self.map,
+            book: &self.book,
+            intel: &intel,
+            ids: &ids,
+            policy: Default::default(),
+        };
+        let mut tasks = Activity::default();
+        if locked {
+            tasks.occupied.insert(ids.id(w.units[0]));
+        }
+        let mut out = vec![];
+        self.support.plan(&t, &mut tasks, &mut out);
+        let orders = resolve(&w, out);
+        self.support.submitted(&t, if sent { &orders } else { &[] });
+        (orders, tasks)
+    }
+    fn play(&mut self, v: Value) -> Vec<String> {
+        self.step(v, false, true).0
+    }
+}
+
+#[test]
+fn three_offensive_types_require_current_offer_and_exclude_friends() {
+    for code in [
+        "NukeSpecial",
+        "LightningStormSpecial",
+        "PsychicDominatorSpecial",
+    ] {
+        let v = world(0, code);
+        assert_eq!(
+            Scene::default().play(v.clone()),
+            [format!("r:0:superweapon:{code}:40:40")]
+        );
+        for group in ["units", "allies", "buildings", "neutralBuildings"] {
+            let mut nearby = v.clone();
+            nearby[group] =
+                json!([{"id":"friendly","x":42,"y":40,"type":"MTNK","category":"vehicle"}]);
+            assert!(Scene::default().play(nearby).is_empty(), "{code} {group}");
+        }
+        let mut missing = v.clone();
+        missing["allies"] = Value::Null;
+        assert!(Scene::default().play(missing).is_empty());
+        let mut hidden = v.clone();
+        hidden["enemies"] = json!([]);
+        assert!(Scene::default().play(hidden).is_empty());
+        let mut timer_only = v;
+        timer_only["superweapons"] = json!([]);
+        timer_only["superweaponTimers"] =
+            json!([{"type":code,"state":"ready","framesRemaining":0}]);
+        assert!(Scene::default().play(timer_only).is_empty());
+    }
+}
+
+#[test]
+fn blast_size_and_map_overrides_change_choice() {
+    let mut v = world(0, "LightningStormSpecial");
+    v["units"] = json!([{"id":"m","type":"MTNK","x":55,"y":40}]);
+    assert!(Scene::default().play(v.clone()).is_empty());
+    v["units"][0]["x"] = json!(56);
+    assert_eq!(Scene::default().play(v.clone()).len(), 1);
+    let mut s = Scene {
+        book: data("[General]\nLightningCellSpread=12"),
+        ..Default::default()
+    };
+    assert!(s.play(v).is_empty());
+    assert_eq!(s.book.support.get(Kind::Storm).unwrap().versus[8], 50);
+    for extra in [
+        "[NukeSpecial]\nWeaponType=Unknown",
+        "[NukeSpecial]\nType=ChronoWarp",
+        "[NUKE]\nVerses=1,2,3",
+        "[NUKE]\nCellSpread=NaN",
+        "[NukeSpecial]\nSW.RequiresTarget=all",
+    ] {
+        assert!(data(extra).support.get(Kind::Nuke).is_none(), "{extra}");
+    }
+}
+
+#[test]
+fn unsupported_click_types_and_cooldown_only_after_submission() {
+    for code in [
+        "Unknown",
+        "ChronoSphereSpecial",
+        "ChronoWarpSpecial",
+        "SpyPlaneSpecial",
+    ] {
+        assert!(Scene::default().play(world(0, code)).is_empty(), "{code}");
+    }
+    let mut s = Scene::default();
+    let mut v = world(0, "NukeSpecial");
+    v["superweapons"][0]["target"] = json!("none");
+    assert!(s.play(v).is_empty());
+    assert_eq!(s.step(world(1, "NukeSpecial"), false, false).0.len(), 1);
+    assert!(s.support.cooling.is_empty());
+    assert_eq!(s.play(world(2, "NukeSpecial")).len(), 1);
+    assert!(s.play(world(3, "NukeSpecial")).is_empty());
+    assert_eq!(s.play(world(17, "NukeSpecial")).len(), 1);
+}
+
+const GEN: &str = "GeneticConverterSpecial";
+const CONVERT: &str = r#"[General]
+MutateExplosion=yes
+InfantryMutate=GENDEATH
+AnimToInfantry=BRUTE
+[SpecialWeapons]
+MutateExplosionWarhead=Cloud
+[GeneticConverterSpecial]
+Type=GeneticConverter
+Action=GeneticConverter
+Range=5
+[Cloud]
+CellSpread=5
+PercentAtMax=1
+InfDeath=9
+Verses=100%,100%,100%,0%,0%,0%,0%,0%,0%,0%,0%
+[InfantryTypes]
+1=E1
+2=BRUTE
+3=ADOG
+[E1]
+Strength=125
+Armor=none
+Cost=200
+[BRUTE]
+Strength=200
+Armor=plate
+Cost=500
+[ADOG]
+NotHuman=yes
+Strength=100
+Armor=none
+Cost=200
+"#;
+
+fn mutants(extra: &str) -> Scene {
+    Scene {
+        book: data(&format!("{CONVERT}{extra}")),
+        ..Default::default()
+    }
+}
+
+fn crowd(i: u32) -> Value {
+    let mut v = world(i, GEN);
+    v["enemies"] = json!([
+        {"id":"l","x":36,"y":40,"owner":"other","category":"infantry","type":"E1","health":100},
+        {"id":"r","x":44,"y":40,"owner":"other","category":"infantry","type":"E1","health":100},
+        {"id":"c","x":40,"y":40,"owner":"other","category":"infantry","type":"E1","health":100}
+    ]);
+    v
+}
+
+#[test]
+fn converter_uses_the_actual_cloud_and_limits_exposure_to_friends() {
+    let v = crowd(0);
+    assert_eq!(
+        mutants("").play(v.clone()),
+        ["r:0:superweapon:GeneticConverterSpecial:40:40"]
+    );
+    for extra in [
+        "[General]\nMutateExplosion=no",
+        "[General]\nAnimToInfantry=E1",
+        "[Cloud]\nPercentAtMax=0",
+        "[Cloud]\nCellSpread=2",
+        "[Cloud]\nVerses=0,1,1,0,0,0,0,0,0,0,0",
+        "[Cloud]\nInfDeath=3",
+        "[GeneticConverterSpecial]\nSW.RequiresTarget=all",
+    ] {
+        assert!(mutants(extra).play(v.clone()).is_empty(), "{extra}");
+    }
+    for group in ["units", "buildings", "allies", "neutralBuildings"] {
+        let mut jam = v.clone();
+        jam[group] =
+            json!([{"id":"own","type":"E1","x":40,"y":44,"category":"infantry","health":100}]);
+        assert!(mutants("").play(jam).is_empty(), "{group}");
+    }
+    for (code, cat) in [
+        ("E1", "aircraft"),
+        ("MTNK", "vehicle"),
+        ("UNKNOWN", "infantry"),
+    ] {
+        let mut wrong = v.clone();
+        wrong["enemies"][1]["type"] = json!(code);
+        wrong["enemies"][1]["category"] = json!(cat);
+        assert!(mutants("").play(wrong).is_empty(), "{code}");
+    }
+    let mut absent = v;
+    absent["superweapons"] = json!([]);
+    assert!(mutants("").play(absent).is_empty());
+}
+
+#[test]
+fn converter_only_tracks_delivered_orders_and_releases_missing_effects() {
+    let mut s = mutants("");
+    let (d, a) = s.step(crowd(0), false, false);
+    assert_eq!(d.len(), 1);
+    assert!(a.events.contains(&"mutation_claim"));
+    assert!(s.support.cooling.is_empty());
+    assert_eq!(s.play(crowd(1)).len(), 1);
+    let mut next = world(2, GEN);
+    next["units"] =
+        json!([{"id":"b","type":"BRUTE","category":"infantry","x":71,"y":40,"health":100}]);
+    assert!(
+        !s.step(next.clone(), false, true)
+            .1
+            .events
+            .contains(&"mutation_arrival")
+    );
+    next["frame"] = json!(48);
+    next["tick"] = json!(3);
+    next["units"][0]["x"] = json!(42);
+    assert!(
+        s.step(next, false, true)
+            .1
+            .events
+            .contains(&"mutation_arrival")
+    );
+    assert!(s.play(crowd(4)).is_empty());
+    assert_eq!(s.play(crowd(16)).len(), 1);
+    let (r, a) = s.step(crowd(32), false, true);
+    assert!(a.events.contains(&"mutation_unconfirmed"));
+    assert_eq!(r.len(), 1);
+}
+
+const SCAN: &str = "[SpyPlaneSpecial]\nType=SpyPlane\nAction=SpyPlane\n[SPYP]\nPrimary=Camera\n[Camera]\nDamage=6\n[PsychicRevealSpecial]\nType=PsychicReveal\nAction=PsychicReveal\n[CombatDamage]\nPsychicRevealRadius=15";
+
+fn scan_scene() -> Scene {
+    let mut s = Scene {
+        book: data(SCAN),
+        ..Default::default()
+    };
+    s.map.atlas.starts = vec![Cell(8, 7), Cell(71, 70)];
+    s.map.atlas.opposite = Some(Cell(71, 70));
+    s
+}
+
+fn request(i: u32, code: &str) -> Value {
+    let mut v = world(i, code);
+    v["enemies"] = json!([]);
+    v
+}
+
+#[test]
+fn reconnaissance_retries_unsubmitted_and_observes_information_separately() {
+    for code in ["PsychicRevealSpecial", "SpyPlaneSpecial"] {
+        let mut s = scan_scene();
+        let (order, a) = s.step(request(1, code), false, false);
+        assert_eq!(order, [format!("r:1:superweapon:{code}:71:70")]);
+        assert!(a.events.contains(&"recon_claim"));
+        assert_eq!(s.play(request(2, code)).len(), 1);
+        assert!(s.play(request(3, code)).is_empty());
+        let mut v = request(4, code);
+        v["exploredTerrain"] = json!([{"x":71,"y":70,"cells":"g"}]);
+        v["superweapons"] = json!([]);
+        let (_, a) = s.step(v.clone(), false, false);
+        assert!(a.events.contains(&"recon_view"), "{code}");
+        assert!(!s.step(v, false, false).1.events.contains(&"recon_view"));
+    }
+}
+
+#[test]
+fn reconnaissance_respects_authority_visibility_and_interrupted_flights() {
+    let code = "SpyPlaneSpecial";
+    let mut s = scan_scene();
+    let mut v = request(0, code);
+    v["superweapons"][0]["target"] = json!("none");
+    assert!(s.play(v).is_empty());
+    assert_eq!(s.play(request(1, code)).len(), 1);
+    let (again, a) = s.step(request(106, code), false, true);
+    assert!(a.events.contains(&"recon_unconfirmed"));
+    assert!(!a.events.contains(&"recon_view"));
+    assert_eq!(again.len(), 1);
+    // An observation from a different game must not confirm the old order.
+    let mut v = request(0, code);
+    v["exploredTerrain"] = json!(
+        (50..90)
+            .map(|y| json!({"x":50,"y":y,"cells":"g".repeat(40)}))
+            .collect::<Vec<_>>()
+    );
+    let (orders, a) = s.step(v, false, true);
+    assert!(orders.is_empty());
+    assert!(!a.events.contains(&"recon_view"));
+    assert!(s.play(request(1, code)).is_empty());
+    assert_eq!(s.play(request(110, code)).len(), 1);
+}
+
+#[test]
+fn reconnaissance_never_assumes_unsupported_rule_or_own_start_is_hostile() {
+    for bad in ["Damage=0", "Damage=-4", "Damage=9999", "Damage=oops"] {
+        let mut s = scan_scene();
+        s.book = data(&SCAN.replace("Damage=6", bad));
+        assert!(s.play(request(2, "SpyPlaneSpecial")).is_empty(), "{bad}");
+    }
+    let mut s = scan_scene();
+    s.map.atlas.starts.truncate(1);
+    s.map.atlas.opposite = None;
+    assert!(s.play(request(0, "PsychicRevealSpecial")).is_empty());
+    s.book = data(&SCAN.replace("Action=PsychicReveal", "Action=PsychicReveal\nPreClick=yes"));
+    s.map.atlas.starts.push(Cell(80, 90));
+    assert!(s.play(request(1, "PsychicRevealSpecial")).is_empty());
+}
+
+fn tank(id: &str, x: i32) -> Value {
+    json!({"id":id,"type":"MTNK","category":"vehicle","x":x,"y":10,"health":100})
+}
+fn yard() -> Value {
+    json!({"id":"base","type":"GACNST","x":10,"y":10,"category":"building","health":25})
+}
+#[test]
+fn shield_requires_threatened_visible_owned_structure_and_blackout_budget() {
+    let mut v = world(0, "ForceShieldSpecial");
+    v["buildings"] = json!([yard()]);
+    v["enemies"] = json!([tank("enemy", 15)]);
+    assert!(Scene::default().play(v.clone()).is_empty());
+    v["terrain"] = json!([{"x":10,"y":10,"kind":0}]);
+    assert_eq!(
+        Scene::default().play(v.clone()),
+        ["r:0:superweapon:ForceShieldSpecial:10:10"]
+    );
+    let mut costly = Scene {
+        book: data("[General]\nForceShieldBlackoutDuration=9000"),
+        ..Default::default()
+    };
+    assert!(costly.play(v.clone()).is_empty());
+    v["buildings"][0]["health"] = json!(80);
+    assert!(Scene::default().play(v).is_empty());
+}
+
+#[test]
+fn iron_curtain_never_targets_nearby_infantry() {
+    let mut v = world(0, "IronCurtainSpecial");
+    v["units"] = json!([tank("a", 10), tank("b", 11)]);
+    v["enemies"] = json!([tank("e", 16)]);
+    assert_eq!(Scene::default().play(v.clone()).len(), 1);
+    v["units"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"f","type":"I","category":"infantry","x":10,"y":11}));
+    assert!(Scene::default().play(v).is_empty());
+}
+
+fn warning(i: u32, sec: i32, owner: &str) -> Value {
+    let mut v = world(i, "unknown");
+    v["enemies"][0]["type"] = json!("NAMISL");
+    v["enemySuperweaponTimers"] =
+        json!([{"player":owner,"type":"NukeSpecial","displaySecondsRemaining":sec}]);
+    v["buildings"] = json!([yard()]);
+    v["units"] = json!([tank("a", 12), tank("b", 11), tank("c", 9)]);
+    v["terrain"] = json!([{"x":17,"y":10,"kind":0}]);
+    v["actions"] = json!([{"kind":"move","id":"offset","unit":"a","x":17,"y":10}]);
+    v
+}
+#[test]
+fn display_bucket_requires_matching_owner_clock_and_free_step() {
+    for (a, b, owner, locked, trigger) in [
+        (7, 6, "other", false, true),
+        (7, 6, "wrong", false, false),
+        (0, 0, "other", false, false),
+        (7, 6, "other", true, false),
+        (2, 5, "other", false, false),
+    ] {
+        let mut s = Scene::default();
+        assert!(s.play(warning(0, a, owner)).is_empty());
+        let (orders, activity) = s.step(warning(1, b, owner), locked, true);
+        assert_eq!(orders == ["offset"], trigger, "{a} {b} {owner} {locked}");
+        assert_eq!(activity.verified, 0);
+        assert!(s.play(warning(2, b - 1, owner)).is_empty() || !trigger);
+    }
+}
+
+#[test]
+fn paradrop_requires_height_adjusted_playfield_even_on_explored_walkable_ground() {
+    let id = "1".repeat(64);
+    let mut s = Scene::default();
+    s.map.atlas = crate::atlas::Atlas::parse(
+        &json!({"schema":1, "source":id,"rules":id,
+ "size":"0,0,90,110","local":"3,5,84,90","starts":{"0":[40,82],"1":[146,77]},
+ "tech":[],"regions":[]}),
+        &format!("{id}-{id}"),
+    )
+    .unwrap();
+    s.map
+        .import(&json!({"schema":1,"source":id,"rules":id,"theater":"SNOW",
+ "rows":[[81,28,2,67,10],[81,30,1,65,10],[81,31,1,67,10]]}))
+        .unwrap();
+    for (i, x) in [28, 29, 30, 31].into_iter().enumerate() {
+        let mut v = world(i as u32, "AmericanParaDropSpecial");
+        v["rally"] = json!([x, 81]);
+        v["enemies"] = json!([]);
+        v["terrain"] = json!([{"x":x,"y":81,"kind":0}]);
+        let orders = s.play(v);
+        assert_eq!(orders.len(), usize::from(x == 31), "{x} {orders:?}");
+    }
+}
+
+#[test]
+fn parachute_fallback_and_water_rejection() {
+    let mut v = world(0, "ParaDropSpecial");
+    assert_eq!(
+        Scene::default().play(v.clone()),
+        ["r:0:superweapon:ParaDropSpecial:8:7"]
+    );
+    v["terrain"] = json!([{"x":8,"y":7,"kind":2}]);
+    assert!(Scene::default().play(v).is_empty());
+}
+
+#[test]
+fn protect_planned_entries_and_reject_yard_sale_conflict() {
+    let mut s = Scene::default();
+    let mut v = world(0, "NukeSpecial");
+    v["buildings"] = json!([yard()]);
+    v["units"] = json!([tank("a", 9)]);
+    v["terrain"] = json!([{"x":10,"y":10,"kind":0}]);
+    v["enemies"].as_array_mut().unwrap().push(tank("e", 16));
+    v["actions"] = json!([{"kind":"sell","id":"sale","unit":"base"}]);
+    let w = World::read(&v).unwrap();
+    s.map.update(&w);
+    let ids = s.reg.advance(&w, &s.book);
+    let intel = Intel::read(&w, &s.book, Default::default());
+    let t = Turn {
+        w: &w,
+        ids: &ids,
+        intel: &intel,
+        book: &s.book,
+        map: &s.map,
+        policy: Default::default(),
+    };
+    let blast = s.book.support.get(Kind::Nuke).unwrap();
+    let shield = s.book.support.get(Kind::Shield).unwrap();
+    let empty = vec![];
+    assert!(offensive(&t, blast, &empty).is_some());
+    assert!(defensive(&t, Kind::Shield, shield, &empty).is_some());
+    let march = vec![(90, Intent::Route(w.units[0], Cell(40, 39), true))];
+    assert!(offensive(&t, blast, &march).is_none());
+    let sale = vec![(95, Intent::Offered(&v["actions"][0]))];
+    assert!(defensive(&t, Kind::Shield, shield, &sale).is_none());
+}
+
+#[test]
+#[ignore = "set ARES_RULES_INI to stock rulesmd.ini"]
+fn original_support_profiles() {
+    let Some(path) = std::env::var_os("ARES_RULES_INI") else {
+        eprintln!("SKIP ARES_RULES_INI missing");
+        return;
+    };
+    let book = Book::load(
+        &Sources {
+            base: Some(path.into()),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    let set = &book.support;
+    assert_eq!(set.effects.len(), 10);
+    let m = set.get(Kind::Mutation).unwrap();
+    assert_eq!(
+        (m.radius, m.damage, m.versus[0], m.versus[3]),
+        (5, 10000, 100, 0)
+    );
+    assert_eq!(set.get(Kind::SpyPlane).unwrap().radius, 6);
+    assert_eq!(set.get(Kind::Reveal).unwrap().radius, 10);
+    let n = set.get(Kind::Nuke).unwrap();
+    assert_eq!((n.damage, n.radius, n.versus[8]), (600, 10, 8));
+    let s = set.get(Kind::Storm).unwrap();
+    assert_eq!((s.damage, s.scatter, s.radius), (250, 10, 2));
+    let p = set.get(Kind::Mind).unwrap();
+    assert_eq!((p.damage, p.radius, p.capture), (1000, 7, 1));
+    assert_eq!(set.get(Kind::Shield).unwrap().blackout, 1000);
+}

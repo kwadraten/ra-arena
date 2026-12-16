@@ -1,0 +1,269 @@
+//! Continue a previously submitted route only while a live track, a
+//! compatible assignment and observed progress still support it.
+use super::*;
+use crate::{
+    execute::{Dispatch, Issued, paths::Sent},
+    navigation::Navigation,
+};
+use std::collections::BTreeSet;
+
+struct Journey {
+    mission: Assignment,
+    assigned: Cell,
+    points: Vec<Cell>,
+    cursor: usize,
+    attack: bool,
+    sent: u32,
+    progress: u32,
+    closest: i32,
+}
+impl Journey {
+    fn native(&self) -> bool {
+        self.points.len() > 1
+    }
+
+    fn update(&mut self, pos: Cell, was: Cell, now: u32) -> Option<&'static str> {
+        while self.cursor + 1 < self.points.len() {
+            let p = self.points[self.cursor];
+            let next = self.points[self.cursor + 1];
+            // A fast actor can round a turn between two observations.
+            let v = (next.0 - p.0, next.1 - p.1);
+            let offset = (pos.0 - p.0, pos.1 - p.1);
+            let passed = was.d(p) <= 9
+                && pos.d(p) <= 9
+                && pos.d(next) < was.d(next)
+                && v.0 * offset.0 + v.1 * offset.1 > 0
+                && (v.0 * offset.1 - v.1 * offset.0).pow(2) <= next.d(p);
+            if p != pos && !passed {
+                break;
+            }
+            self.cursor += 1;
+            self.closest = next.d(pos);
+            self.progress = now;
+        }
+        let d = self.points[self.cursor].d(pos);
+        if self.cursor + 1 == self.points.len() && (d == 0 || !self.native() && d <= 1) {
+            return Some("reached");
+        }
+        if d < self.closest {
+            self.progress = now;
+            self.closest = d;
+        }
+        if now.saturating_sub(self.progress) >= 80 {
+            return Some("stalled");
+        }
+        if now.saturating_sub(self.sent) >= if self.native() { 512 } else { 240 } {
+            return Some("expired");
+        }
+        if d > self.closest && (d.isqrt() - self.closest.isqrt()) >= 3 {
+            return Some("diverged");
+        }
+        None
+    }
+    fn check(
+        &mut self,
+        t: &Turn,
+        id: Actor,
+        a: &Activity,
+        nav: &Navigation,
+    ) -> Option<&'static str> {
+        let (Some(u), Some(&(prior, hp, _))) = (t.ids.get(id), t.ids.previous.get(&id)) else {
+            return Some("track");
+        };
+        if t.ids.elapsed != 16 {
+            return Some("interval");
+        }
+        if a.occupied.contains(&id)
+            || a.site_defense.contains_key(&id)
+            || a.breaking.contains(&id)
+            || a.riders.contains_key(&id)
+            || a.psychic.contains_key(&id)
+        {
+            return Some("preempted");
+        }
+        let Some(&job) = a.assignments.get(&id) else {
+            return Some("released");
+        };
+        if !self.mission_matches(t, job) {
+            return Some("changed");
+        }
+        if !u.can(if self.attack { "attack_march" } else { "march" }) {
+            return Some("capability");
+        }
+        if hp.zip(u.hp).is_some_and(|(old, new)| new < old) || u.hp.is_some_and(|p| p <= 35) {
+            return Some("hurt");
+        }
+        if let Some(reason) = self.update(u.pos, prior, t.w.frame) {
+            return Some(reason);
+        }
+        let mut from = u.pos;
+        for &p in &self.points[self.cursor..] {
+            if !nav.clear_leg(t, u, from, p)
+                || a.paths.iter().any(|v| v.crossing(from, p).is_some())
+            {
+                return Some("hazard");
+            }
+            from = p;
+        }
+        None
+    }
+    fn mission_matches(&self, t: &Turn, job: Assignment) -> bool {
+        self.mission.role == job.role
+            && self.mission.lane == job.lane
+            && self.mission.group == job.group
+            && self.mission.gather == job.gather
+            && self.mission.focus == job.focus
+            && self.mission.goal.d(job.goal) <= 9
+            && self.assigned.d(slot(t, job)) <= 4
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Continuity {
+    journeys: BTreeMap<Actor, Journey>,
+    held: BTreeSet<Actor>,
+    ended: Vec<(u64, &'static str)>,
+}
+
+impl Continuity {
+    pub(super) fn continues(&mut self, id: Actor) -> bool {
+        if !self.journeys.contains_key(&id) {
+            return false;
+        }
+        self.held.insert(id);
+        true
+    }
+}
+
+impl Commander {
+    pub(crate) fn path_candidate(&self, a: &Activity, id: Actor, priority: u8) -> bool {
+        !a.occupied.contains(&id)
+            && !a.breaking.contains(&id)
+            && !a.riders.contains_key(&id)
+            && !a.psychic.contains_key(&id)
+            && !a.site_defense.contains_key(&id)
+            && self.next.get(&id).is_some_and(|job| {
+                priority_of_role(job.role) == priority
+                    && !matches!(job.role, Role::Withdraw | Role::Intercept)
+                    && !job.escort()
+            })
+    }
+
+    pub(crate) fn follow<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        a: &Activity,
+        nav: &Navigation,
+        plan: &mut Plan<'a>,
+    ) {
+        let state = &mut self.continuity;
+        state.held.clear();
+        state.ended.clear();
+        state.journeys.retain(|&id, trip| {
+            if let Some(reason) = trip.check(t, id, a, nav) {
+                if t.policy.record_economy {
+                    state.ended.push((id.0, reason));
+                }
+                if trip.native() && !matches!(reason, "preempted" | "track" | "interval") {
+                    self.routes.remove(&id);
+                }
+                // Never let an unsafe native tail continue solely because
+                // rerouting found no legal alternative. Real orders win.
+                if trip.native()
+                    && matches!(reason, "hazard" | "hurt" | "released" | "changed")
+                    && let Some(u) = t.ids.get(id)
+                    && u.can("stop")
+                {
+                    plan.push((1, Intent::Stance(u, "stop")));
+                }
+                return false;
+            }
+            if let Some(r) = self.routes.get_mut(&id) {
+                r.next = Some(trip.points[trip.cursor]);
+                r.progress = r.progress.max(trip.progress);
+            }
+            true
+        });
+    }
+
+    pub(crate) fn remember(
+        &mut self,
+        t: &Turn,
+        a: &Activity,
+        issued: &Dispatch,
+        paths: &Sent,
+        nav: &Navigation,
+    ) {
+        let retain = t.policy.knobs.on("maintain-move") && t.policy.knobs.on("routing");
+        for (&id, &command) in issued {
+            self.continuity.journeys.remove(&id);
+            self.continuity.held.remove(&id);
+            let Issued::March(first, attack) = command else {
+                continue;
+            };
+            let (Some(&job), Some(u)) = (self.next.get(&id), t.ids.get(id)) else {
+                continue;
+            };
+            if !self.path_candidate(a, id, priority_of_role(job.role))
+                || !paths.contains_key(&id)
+                    && (!retain
+                        || first.d(u.pos) <= 1
+                        || first.d(u.pos) > 24 * 24
+                        || !nav.clear_leg(t, u, u.pos, first))
+                || u.hp.is_some_and(|p| p <= 35)
+            {
+                continue;
+            }
+            let points = paths.get(&id).cloned().unwrap_or_else(|| vec![first]);
+            self.continuity.journeys.insert(
+                id,
+                Journey {
+                    mission: job,
+                    assigned: slot(t, job),
+                    points,
+                    cursor: 0,
+                    attack,
+                    sent: t.w.frame,
+                    progress: t.w.frame,
+                    closest: first.d(u.pos),
+                },
+            );
+        }
+    }
+
+    pub(crate) fn journey_report(
+        &self,
+        t: &Turn,
+        orders: usize,
+        issued: &Dispatch,
+        paths: &Sent,
+    ) -> Value {
+        let kept = self
+            .continuity
+            .held
+            .iter()
+            .filter_map(|id| {
+                let j = self.continuity.journeys.get(id)?;
+                let u = t.ids.get(*id)?;
+                let step = j.points[j.cursor];
+                Some(
+                    json!({"actor":id.0,"at":[u.pos.0,u.pos.1],"next":[step.0,step.1],
+                "sent":j.sent,"age":t.w.frame-j.sent,"leg":j.cursor,"legs":j.points.len(),
+                "idle":t.w.frame.saturating_sub(j.progress)}),
+                )
+            })
+            .collect::<Vec<_>>();
+        let routes = paths
+            .iter()
+            .map(|(id, points)| {
+                let cells = points.iter().map(|p| [p.0, p.1]).collect::<Vec<_>>();
+                (id.0, cells)
+            })
+            .collect::<Vec<_>>();
+        json!({"orderCount":orders,"actors":issued.keys().map(|id|id.0).collect::<Vec<_>>(),
+            "paths":routes,"kept":kept,"ended":self.continuity.ended})
+    }
+}
+
+#[cfg(test)]
+mod tests;

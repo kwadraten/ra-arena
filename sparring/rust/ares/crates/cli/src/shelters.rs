@@ -1,0 +1,421 @@
+//! Separate lifecycles for occupiable houses, vehicle bunkers, and mobile cover.
+use crate::{
+    combat::{Activity, Turn},
+    economy::*,
+    execute::{Intent, Plan},
+    rules::Stats,
+    strategic::{point, price},
+    world::*,
+};
+use ares_tasks::Actor;
+use std::collections::{BTreeMap, BTreeSet};
+#[derive(Default)]
+pub struct Shelters {
+    controllers_seen: bool,
+    sites: BTreeMap<Cell, Post>,
+    attempts: BTreeMap<Actor, Transfer>,
+    pub shelters: u32,
+    pub returns: u32,
+}
+struct Post {
+    code: String,
+    since: u32,
+    count: i32,
+    first_occupied: Option<u32>,
+    last_danger: u32,
+    unload: Option<u32>,
+    locked: bool,
+    footprint: (i32, i32),
+    delay: u32,
+    gun: Option<Stats>,
+    crew: Option<String>,
+}
+struct Transfer {
+    to: Cell,
+    until: u32,
+    issued: Option<u32>,
+    stats: Stats,
+    code: String,
+    tank: bool,
+}
+
+// A tank still overlapping the footprint after an exit can advertise
+// Enter and fail this particular interaction. Another vehicle outside
+// the foundation can still enter. A delayed request must pass this test
+// again on the frame where it is actually submitted.
+fn overlaps(pos: Cell, base: Cell, footprint: (i32, i32)) -> bool {
+    (0..footprint.0).contains(&(pos.0 - base.0)) && (0..footprint.1).contains(&(pos.1 - base.1))
+}
+
+fn present(turn: &Turn, b: Object, s: Stats) -> Option<i32> {
+    if s.bunker {
+        return Some(i32::from(turn.w.actions(b).any(|a| a["kind"] == "unload")));
+    }
+    num(b.raw, "occupants").filter(|&n| n >= 0 && n <= s.capacity)
+}
+fn exposure(turn: &Turn, p: Cell, s: Stats, horizon: i32) -> i32 {
+    turn.intel
+        .targets
+        .iter()
+        .filter(|t| t.enemy)
+        .map(|t| {
+            let h = t.stats.hit(&s);
+            let d = point(p).distance(point(t.center()));
+            if h.damage == 0 || d > h.range + t.stats.speed * horizon {
+                return 0;
+            }
+            h.damage.min(10000) * (1 + horizon / h.reload.max(1))
+        })
+        .sum::<i32>()
+}
+impl Shelters {
+    fn update<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
+        let w = t.w;
+        let frame = w.frame;
+        let mut seen = BTreeSet::new();
+        for &b in w
+            .bases
+            .iter()
+            .chain(w.targets.values().filter(|o| !w.enemy(o.id)))
+        {
+            let s = t.book.profile(b);
+            if (!s.can_occupy && !s.bunker) || b.category != "building" {
+                continue;
+            }
+            let neutral = w.targets.contains_key(b.id);
+            if neutral && s.bunker {
+                continue;
+            }
+            let Some(n) = (if neutral {
+                num(b.raw, "capacity").map(|_| 0)
+            } else {
+                present(t, b, s)
+            }) else {
+                continue;
+            };
+            seen.insert(b.pos);
+            let post = self.sites.entry(b.pos).or_insert_with(|| Post {
+                code: b.code.to_owned(),
+                since: frame,
+                count: 0,
+                first_occupied: None,
+                last_danger: frame,
+                unload: None,
+                locked: false,
+                footprint: s.footprint,
+                delay: 0,
+                gun: None,
+                crew: None,
+            });
+            if post.code != b.code {
+                post.locked = true;
+                continue;
+            }
+            let danger = t
+                .intel
+                .targets
+                .iter()
+                .any(|x| x.enemy && x.danger > 0 && x.center().d(b.pos) <= 169);
+            if danger {
+                post.last_danger = frame;
+            }
+            if n > post.count {
+                post.first_occupied.get_or_insert(frame);
+                for _ in 0..n - post.count {
+                    let admitted = self
+                        .attempts
+                        .iter()
+                        .filter(|(_, m)| m.to == b.pos && m.issued.is_some())
+                        .min_by_key(|(id, m)| (t.ids.get(**id).is_some(), m.issued))
+                        .map(|(&k, _)| k);
+                    if let Some(id) = admitted
+                        && let Some(m) = self.attempts.remove(&id)
+                    {
+                        post.gun = Some(m.stats);
+                        post.crew = Some(m.code);
+                        self.shelters += 1;
+                        tasks.verified += 1;
+                        tasks.events.push(if s.bunker {
+                            "tank_sheltered"
+                        } else {
+                            "garrison_added"
+                        });
+                    }
+                }
+            } else if n < post.count && s.bunker {
+                if let Some(at) = post.unload
+                    && frame - at <= 160
+                    && w.units
+                        .iter()
+                        .any(|o| post.crew.as_deref() == Some(o.code) && o.pos.d(b.pos) <= 25)
+                {
+                    self.returns += 1;
+                    tasks.verified += 1;
+                    tasks.events.push("bunker_return_nearby");
+                } else {
+                    tasks.interrupted += 1;
+                    tasks.events.push("bunker_empty");
+                }
+                post.first_occupied = None;
+                post.delay = frame + 256;
+                post.unload = None;
+                post.gun = None;
+                post.locked = false;
+            }
+            post.count = n;
+            if n == 0 {
+                continue;
+            }
+            if let Some(crew) = post.gun {
+                tasks
+                    .positions
+                    .insert(b.pos, t.book.shelter.manned(s, crew, n));
+            }
+            if !s.bunker {
+                continue;
+            }
+            let risk = exposure(t, b.pos, s, 64);
+            let time = frame.saturating_sub(post.first_occupied.unwrap_or(frame));
+            let about_to_fall = b.hp.is_some_and(|p| p <= 35) || risk >= s.hp(b);
+            let ready = frame.saturating_sub(post.last_danger) >= 144 && time >= 128;
+            let out_of_range = time > 384
+                && t.intel
+                    .targets
+                    .iter()
+                    .filter(|x| x.enemy && x.danger > 0)
+                    .all(|x| x.center().d(b.pos) > 100);
+            if (about_to_fall || ready || out_of_range)
+                && post.unload.is_none_or(|at| frame - at >= 96)
+                && let Some(a) = w.actions(b).find(|a| a["kind"] == "unload")
+            {
+                out.push((248, Intent::Offered(a)));
+                tasks.events.push("bunker_release_order");
+            }
+        }
+        self.sites.retain(|p, _| seen.contains(p));
+        self.attempts.retain(|&id, m| {
+            let valid = self.sites.get(&m.to).is_some_and(|p| {
+                p.delay <= frame
+                    && (!m.tank
+                        || m.issued.is_some()
+                        || t.ids
+                            .get(id)
+                            .is_some_and(|u| !overlaps(u.pos, m.to, p.footprint)))
+            }) && frame < m.until
+                && (t.ids.get(id).is_some() || m.issued.is_some_and(|f| frame - f <= 80));
+            if !valid {
+                if m.tank
+                    && m.issued.is_some()
+                    && let Some(site) = self.sites.get_mut(&m.to)
+                {
+                    site.locked = true;
+                }
+                tasks.interrupted += 1;
+                tasks.events.push("cover_interrupted");
+            }
+            valid
+        });
+    }
+    pub fn plan<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        risks: &BTreeSet<Actor>,
+        tasks: &mut Activity,
+        out: &mut Plan<'a>,
+    ) {
+        self.update(t, tasks, out);
+        let w = t.w;
+        self.controllers_seen |= w
+            .units
+            .iter()
+            .chain(&w.bases)
+            .any(|&o| t.book.profile(o).primary.effect == crate::rules::Effect::Control);
+        let mut slots: BTreeMap<_, i32> = BTreeMap::new();
+        for m in self.attempts.values() {
+            *slots.entry(m.to).or_default() += 1;
+        }
+        for &b in w
+            .bases
+            .iter()
+            .chain(w.targets.values().filter(|o| !w.enemy(o.id)))
+        {
+            let Some(site) = self.sites.get(&b.pos) else {
+                continue;
+            };
+            let s = t.book.profile(b);
+            let n = site.count + slots.get(&b.pos).copied().unwrap_or(0);
+            let protected = b.hp.is_some_and(|v| v > t.book.building_red + 5 && v > 45)
+                && t.map.visible(b.pos)
+                && t.map.atlas.inside(b.pos);
+            if site.locked
+                || !protected
+                || site.delay > w.frame
+                || s.bunker && (n != 0 || w.frame - site.since < 192)
+                || !s.bunker
+                    && (!s.occupy_fire
+                        || n >= s.capacity
+                        || num(b.raw, "capacity").is_none_or(|c| n >= c))
+            {
+                continue;
+            }
+            let neutral = w.targets.contains_key(b.id);
+            if neutral && (w.frame < 300 || n > 0 || !s.can_occupy) {
+                continue;
+            }
+            let engaged = t
+                .intel
+                .targets
+                .iter()
+                .any(|x| x.enemy && x.center().d(b.pos) < 169 && x.danger > 0);
+            if neutral && !engaged && w.home.d(b.pos) > 169 {
+                continue;
+            }
+            let choice = t
+                .ids
+                .units
+                .iter()
+                .filter_map(|(&id, &u)| {
+                    if tasks.occupied.contains(&id)
+                        || self.attempts.contains_key(&id)
+                        || risks.contains(&id)
+                        || u.pos.d(b.pos) > 144
+                    {
+                        return None;
+                    }
+                    let a = t.book.profile(u);
+                    if s.bunker {
+                        if !u.can("enter")
+                            || !a.bunker_fit
+                            || overlaps(u.pos, b.pos, s.footprint)
+                            || u.category != "vehicle"
+                            || MINER.contains(&u.code)
+                            || a.primary.suicide
+                            || a.gunner && t.w.actions(u).any(|x| x["kind"] == "unload")
+                            || u.pos.d(b.pos) > 64
+                        {
+                            return None;
+                        }
+                        let threatened = exposure(t, u.pos, a, 64);
+                        if threatened == 0 && !engaged || exposure(t, b.pos, s, 64) >= s.hp(b) {
+                            return None;
+                        }
+                        if a.veteran == 0
+                            && u.hp.unwrap_or(100) > 65
+                            && threatened * 3 < a.hp(u)
+                            && w.count(TANK) < 2
+                        {
+                            return None;
+                        }
+                    } else {
+                        if !a.occupier
+                            || !u.can("garrison")
+                            || u.category != "infantry"
+                            || a.veteran > 0 && !engaged
+                        {
+                            return None;
+                        }
+                        // The projected owner and garrison capability also occur on controlled infantry.
+                        // Never infer origin just from an alias, a uniform or a captured barracks.
+                        if self.controllers_seen
+                            && !(u.code == "INIT"
+                                && w.count(&["YACNST"]) > 0
+                                && !t
+                                    .intel
+                                    .targets
+                                    .iter()
+                                    .any(|x| x.enemy && x.object.code == "INIT"))
+                        {
+                            return None;
+                        }
+                        if neutral && n > 0 {
+                            return None;
+                        }
+                        if !engaged && n >= 2 {
+                            return None;
+                        }
+                    }
+                    let covered = t.book.shelter.manned(s, a, n + 1);
+                    let gain = t
+                        .intel
+                        .targets
+                        .iter()
+                        .filter(|x| x.enemy && x.center().d(b.pos) < 100)
+                        .map(|x| {
+                            let h = covered.hit(&x.stats);
+                            h.damage * 100 / h.reload.max(1)
+                        })
+                        .max()
+                        .unwrap_or(0);
+                    let priority = i64::from(price(a)) * i64::from(105 - u.hp.unwrap_or(100)) / 100
+                        + 1000 * i64::from(a.veteran)
+                        + i64::from(gain)
+                        - i64::from(u.pos.d(b.pos));
+                    Some((priority, id, u, a))
+                })
+                .max_by_key(|x| x.0);
+            if let Some((_, id, o, stats)) = choice {
+                self.attempts.insert(
+                    id,
+                    Transfer {
+                        to: b.pos,
+                        until: w.frame + 480,
+                        issued: None,
+                        stats,
+                        code: o.code.to_owned(),
+                        tank: s.bunker,
+                    },
+                );
+                tasks.opportunities += 1;
+                tasks.events.push(if s.bunker {
+                    "tank_cover_claim"
+                } else {
+                    "garrison_claim"
+                });
+            }
+        }
+
+        for (&id, m) in &self.attempts {
+            let Some(o) = t.ids.get(id) else {
+                continue;
+            };
+            if !tasks.occupied.insert(id) || m.issued.is_some() {
+                continue;
+            }
+            let Some(&b) = w
+                .bases
+                .iter()
+                .chain(w.targets.values().filter(|o| !w.enemy(o.id)))
+                .find(|o| o.pos == m.to)
+            else {
+                continue;
+            };
+            if !t.map.visible(b.pos) || b.hp.unwrap_or(0) <= t.book.building_red + 5 {
+                continue;
+            }
+            let k = if m.tank { "enter" } else { "garrison" };
+            out.push((229, Intent::Interact(o, k, b)));
+        }
+    }
+    pub fn submitted(&mut self, t: &Turn, orders: &[String]) {
+        let w = t.w;
+        for (&id, m) in &mut self.attempts {
+            if let Some(u) = t.ids.get(id)
+                && orders.iter().any(|o| {
+                    o.starts_with("r:")
+                        && matches!(o.split(':').nth(2), Some("enter") | Some("garrison"))
+                        && o.split(':').nth(3) == Some(u.id)
+                })
+            {
+                m.issued = Some(w.frame);
+            }
+        }
+        for &b in &w.bases {
+            if let Some(post) = self.sites.get_mut(&b.pos)
+                && w.actions(b)
+                    .any(|a| a["kind"] == "unload" && orders.iter().any(|s| a["id"] == *s))
+            {
+                post.unload = Some(w.frame);
+            }
+        }
+    }
+}

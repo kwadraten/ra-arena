@@ -1,0 +1,1200 @@
+//! Assign objectives without carrying a turn-local command or alias across observations.
+//! A current, legal shot always belongs to the combat controller.
+use crate::navigation::corridors::Network;
+use crate::{
+    campaign::Phase,
+    combat::{Activity, Turn, combatant},
+    economy::*,
+    execute::{Intent, Plan},
+    rules::Stats,
+    strategic::{Target, building, point, price},
+    world::*,
+};
+use ares_tasks::Actor;
+use serde_json::{Value, json};
+mod continuity;
+mod expedition;
+mod formation;
+mod rear;
+mod reinforcements;
+mod relief;
+mod response;
+mod scouting;
+mod squads;
+#[cfg(test)]
+mod tests;
+mod wings;
+mod withdraw;
+use ares_search::SCALE;
+use std::{cmp::Reverse, collections::BTreeMap};
+pub(crate) use withdraw::site_response;
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub enum Role {
+    Intercept,
+    Cover,
+    Patrol,
+    Blockade,
+    Raid,
+    Advance,
+    Rally,
+    Scout,
+    Sweep,
+    Withdraw,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Assignment {
+    pub(crate) group: Option<u32>,
+    gather: bool,
+    pub role: Role,
+    pub goal: Cell,
+    pub focus: Option<Cell>,
+    column: usize,
+    lane: usize,
+    station: Option<Cell>,
+}
+impl Assignment {
+    // Only give pursuit rights on the relevant front. Avoid moving a whole
+    // army to an isolated visible target on the far side of the map.
+    pub fn priority(self, target: Target, d: i32, range: i32) -> Option<i32> {
+        let p = target.center();
+        let focus = self.focus == Some(p);
+        let nearby = d <= range + 2 * SCALE;
+        let in_sector = p.d(self.goal) <= 81;
+        let immediate = d <= range.max(3 * SCALE);
+        let permitted = match self.role {
+            Role::Withdraw => false,
+            Role::Blockade => {
+                immediate || nearby && (target.danger > 0 || MINER.contains(&target.object.code))
+            }
+            Role::Patrol => nearby || in_sector && d <= range + 5 * SCALE,
+            Role::Intercept => focus && !self.gather || immediate || nearby && target.danger > 0,
+            Role::Cover | Role::Rally => immediate || nearby && in_sector,
+            Role::Scout => {
+                immediate
+                    && target.object.category == "infantry"
+                    && !matches!(target.object.code, "MGTK")
+            }
+            Role::Raid => focus || nearby || in_sector && d <= range + 7 * SCALE,
+            Role::Sweep => nearby || in_sector,
+            Role::Advance => {
+                nearby
+                    || in_sector
+                    || building(target.object) && d <= range + 10 * SCALE
+                    || target.danger > 0 && d <= range + 5 * SCALE
+            }
+        };
+        if !permitted {
+            return None;
+        }
+        let siege = matches!(
+            target.object.code,
+            "SREF" | "V3" | "TELE" | "ZEP" | "DRED" | "CARRIER"
+        );
+        Some(match self.role {
+            Role::Intercept if focus && siege => 13000,
+            Role::Intercept if focus => 5200,
+            Role::Raid if focus => 4200,
+            Role::Advance if focus => 5300,
+            _ if siege && target.enemy && nearby => 3100,
+            _ if focus => 600,
+            _ => 0,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Member<'a> {
+    id: Actor,
+    u: Object<'a>,
+    s: Stats,
+}
+impl Member<'_> {
+    fn core(&self) -> bool {
+        TANK.contains(&self.u.code)
+            || matches!(
+                self.u.code,
+                "V3" | "SREF" | "YTNK" | "HTK" | "MIND" | "TELE" | "FV" | "BFRT"
+            )
+    }
+    fn strength(&self) -> i32 {
+        price(self.s).min(10000) * self.u.hp.unwrap_or(100) / 100
+    }
+}
+
+#[derive(Clone, Copy)]
+struct Route {
+    mission: Assignment,
+    next: Option<Cell>,
+    sent: u32,
+    progress: u32,
+    closest: i32,
+}
+#[derive(Default)]
+pub struct Commander {
+    continuity: continuity::Continuity,
+    retreat: withdraw::Retreat,
+    roster: squads::Roster,
+    routes: BTreeMap<Actor, Route>,
+    last_contact: Option<u32>,
+    retry: BTreeMap<Cell, u32>,
+    surveys: Vec<Cell>,
+    next_survey: u32,
+    last_siege: Option<u32>,
+    pub(crate) network: Network,
+    peak: i32,
+    waves: Vec<wings::Wave>,
+    next: BTreeMap<Actor, Assignment>,
+    stable: BTreeMap<Actor, (Role, usize, Cell, u32)>,
+    pub stats: StatsReport,
+    patrol: BTreeMap<usize, (Cell, u32)>,
+    shortfall: Option<(Cell, u32)>,
+    camp: Option<(Cell, Cell, u32)>,
+    launched: BTreeMap<Actor, (Cell, u32)>,
+}
+
+fn lead(t: &Turn, enemy: Target) -> Cell {
+    let p = enemy.center();
+    if enemy.stats.building {
+        return p;
+    }
+    let Some(track) = t.intel.knowledge.contacts.iter().find(|c| {
+        c.cell == p
+            && c.code == enemy.object.code
+            && c.owner == text(enemy.object.raw, "owner")
+            && c.seen == t.w.frame
+            && !c.fixed
+            && c.previous.is_some()
+    }) else {
+        return p;
+    };
+    let Cell(x, y) = track.heading();
+    let horizon = (enemy.stats.speed * 32 / 256).clamp(1, 3);
+    let dest = Cell(p.0 + x * horizon, p.1 + y * horizon);
+    if t.map.atlas.inside(dest) && t.map.walk(dest) {
+        dest
+    } else {
+        p
+    }
+}
+fn defense_line(t: &Turn, enemy: Cell) -> Cell {
+    let home = t.w.home;
+    let factory =
+        t.w.bases
+            .iter()
+            .filter(|u| FACTORY.contains(&u.code))
+            .min_by_key(|u| u.pos.d(home))
+            .map_or(home, |u| u.pos);
+    let dock =
+        t.w.bases
+            .iter()
+            .filter(|u| REFINERY.contains(&u.code) && u.pos.d(factory) <= 256)
+            .min_by_key(|u| u.pos.d(factory))
+            .map_or(home, |u| u.pos);
+    let anchor = Cell((factory.0 + dock.0) / 2, (factory.1 + dock.1) / 2);
+    let towards = Cell((enemy.0 - anchor.0).signum(), (enemy.1 - anchor.1).signum());
+    for len in [5, 4, 6, 3, 2] {
+        let p = Cell(anchor.0 + towards.0 * len, anchor.1 + towards.1 * len);
+        if t.map.walk(p)
+            && t.map.atlas.inside(p)
+            && !t.w.bases.iter().any(|b| b.pos.d(p) < 6)
+            && !t.intel.knowledge.avoid(anchor, p)
+        {
+            return p;
+        }
+    }
+    t.w.rally
+}
+fn assets(t: &Turn) -> Vec<Cell> {
+    let mut sites = vec![t.w.home];
+    sites.extend(
+        t.w.bases
+            .iter()
+            .filter(|b| {
+                YARD.contains(&b.code)
+                    || FACTORY.contains(&b.code)
+                    || TECH.contains(&b.code)
+                    || REFINERY.contains(&b.code)
+                    || POWER.contains(&b.code)
+                    || LAB.contains(&b.code)
+            })
+            .take(48)
+            .map(|b| b.pos),
+    );
+    sites.extend(
+        t.w.units
+            .iter()
+            .filter(|u| MINER.contains(&u.code))
+            .take(16)
+            .map(|u| u.pos),
+    );
+    sites
+}
+
+// Select by time to inflict useful damage, then preserve an assignment if
+// the current front is still close. Never commit a unit unable to hit the target.
+fn send(
+    t: &Turn,
+    members: &[Member],
+    orders: &mut BTreeMap<Actor, Assignment>,
+    role: Role,
+    enemy: Target,
+    count: usize,
+    previous: &BTreeMap<Actor, Route>,
+) {
+    let goal = lead(t, enemy);
+    let mut available = members
+        .iter()
+        .filter_map(|m| {
+            if orders.contains_key(&m.id) || m.s.speed <= 0 {
+                return None;
+            }
+            let hit = m.s.hit(&enemy.stats);
+            if hit.damage <= 0 || hit.reload <= 0 || t.intel.knowledge.avoid(m.u.pos, goal) {
+                return None;
+            }
+            let dist = point(m.u.pos).distance(point(goal));
+            let eta = (dist - hit.range).max(0) / m.s.speed.max(1);
+            if role == Role::Intercept && eta > 560
+                || role == Role::Raid && (!m.core() || eta > 360)
+            {
+                return None;
+            }
+            let rate = i64::from(hit.damage) * i64::from(hit.burst.max(1)) * 32
+                / i64::from(hit.reload.max(1));
+            let old = previous
+                .get(&m.id)
+                .is_some_and(|r| r.mission.role == role && r.mission.goal.d(goal) <= 36);
+            let score = eta - (rate.min(120) as i32) - i32::from(old) * 48
+                + i32::from(m.u.hp.is_some_and(|p| p < 45)) * 75;
+            Some((score, m.id))
+        })
+        .collect::<Vec<_>>();
+    available.sort_unstable();
+    for (column, (_, id)) in available.into_iter().take(count).enumerate() {
+        orders.insert(
+            id,
+            Assignment {
+                group: None,
+                gather: false,
+                role,
+                goal,
+                focus: Some(enemy.center()),
+                column,
+                lane: 0,
+                station: None,
+            },
+        );
+    }
+}
+// A second Allied factory can precede a visible lab. This is a soft
+// warning, scoped to one owner. We never infer a unit from a prerequisite.
+fn siege_risk(t: &Turn) -> bool {
+    let mut works = BTreeMap::new();
+    for c in &t.intel.knowledge.contacts {
+        if !c.fixed || c.code != "GAWEAP" || c.quality < 45 || c.owner.is_empty() {
+            continue;
+        }
+        let count = works.entry(&c.owner).or_insert(0);
+        *count += 1;
+        if *count >= 2 {
+            return true;
+        }
+    }
+    false
+}
+
+fn nearby_value(t: &Turn, at: Cell) -> (i32, usize) {
+    let mut defense = 0;
+    let mut escorts = 0;
+    for e in t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && e.danger > 0)
+        .take(128)
+    {
+        let r = (e.stats.primary.range.max(e.stats.secondary.range) / SCALE + 2).clamp(6, 16);
+        if at.d(e.center()) > r * r {
+            continue;
+        }
+        let health = e.object.hp.unwrap_or(100).max(20);
+        let cost = price(e.stats).clamp(150, 6500);
+        defense += cost * health / 100 + if e.stats.building { 500 } else { 0 };
+        escorts += 1;
+    }
+    (defense, escorts)
+}
+
+fn swipe<'a>(t: &Turn<'_, 'a>, objective: Cell) -> Option<Target<'a>> {
+    t.intel
+        .targets
+        .iter()
+        .filter(|e| {
+            e.enemy
+                && e.center().d(objective) > 100
+                && e.center().d(t.w.home) > 144
+                && !e.stats.air
+                && !e.stats.naval
+                && (e.stats.building
+                    || e.object.category == "vehicle"
+                    || MINER.contains(&e.object.code))
+        })
+        .take(64)
+        .filter_map(|&e| {
+            let p = e.center();
+            let (strength, count) = nearby_value(t, p);
+            if count > 1 || strength > 2000 || t.intel.knowledge.avoid(t.w.home, p) {
+                return None;
+            }
+            let payoff = if MINER.contains(&e.object.code) {
+                4200
+            } else if e.object.code == "CAOILD" || REFINERY.contains(&e.object.code) {
+                3900
+            } else if e.stats.building {
+                1900
+            } else {
+                1200
+            };
+            let weight =
+                payoff + e.priority().min(5200) / 2 - strength / 2 - p.d(t.w.home).isqrt() * 20;
+            (weight > 0).then_some((weight, e))
+        })
+        .max_by_key(|(v, e)| (*v, Reverse(e.center())))
+        .map(|a| a.1)
+}
+
+fn slot(t: &Turn, o: Assignment) -> Cell {
+    if let Some(p) = o.station {
+        return p;
+    }
+    let p = o.goal;
+    if !t.policy.knobs.on("formation") || o.column == 0 || o.role == Role::Scout {
+        return p;
+    }
+    let home = t.w.home;
+    let offset = ((o.column / 5) % 4) as i32;
+    let dx = (p.0 - home.0).signum();
+    let dy = (p.1 - home.1).signum();
+    let row = Cell(p.0 - offset * dx, p.1 - offset * dy);
+    let q = t.map.slot(home, row, o.column);
+    if t.map.atlas.inside(q) && t.map.walk(q) && !t.w.bases.iter().any(|b| b.pos.d(q) < 4) {
+        q
+    } else {
+        p
+    }
+}
+fn priority_of_role(role: Role) -> u8 {
+    match role {
+        Role::Intercept => 166,
+        Role::Withdraw => 160,
+        Role::Scout => 127,
+        Role::Raid => 124,
+        Role::Advance => 115,
+        Role::Sweep => 110,
+        Role::Cover | Role::Rally => 103,
+        Role::Patrol => 118,
+        Role::Blockade => 121,
+    }
+}
+
+impl Commander {
+    pub fn groups(&self) -> Value {
+        self.roster.report()
+    }
+    pub fn assigned(&self, id: Actor) -> bool {
+        self.stable.contains_key(&id)
+    }
+    fn progress(&mut self, t: &Turn, a: &mut Activity) {
+        let now = t.w.frame;
+        self.retry.retain(|_, until| *until > now);
+        self.routes.retain(|&id, r| {
+            let Some(u) = t.ids.get(id) else {
+                return false;
+            };
+            if a.occupied.contains(&id) {
+                return false;
+            }
+            let d = u.pos.d(r.mission.goal);
+            if d < r.closest || u.pos.d(slot(t, r.mission)) <= 4 {
+                r.progress = now;
+                r.closest = d;
+            }
+            let exploration = matches!(r.mission.role, Role::Scout | Role::Sweep);
+            if exploration && (d <= 4 || t.map.visible(r.mission.goal)) {
+                a.events.push("front_survey_reached");
+                self.retry.insert(r.mission.goal, now.saturating_add(384));
+                return false;
+            }
+            if now.saturating_sub(r.progress) >= 192 {
+                if exploration {
+                    self.retry.insert(r.mission.goal, now.saturating_add(768));
+                    self.next_survey = now;
+                }
+                a.events.push("front_stalled");
+                return false;
+            }
+            true
+        });
+    }
+
+    fn survey(&mut self, t: &Turn) {
+        let g = t.map;
+        let w = t.w;
+        self.surveys.retain(|&p| {
+            !self.retry.contains_key(&p)
+                && !g.visible(p)
+                && g.age(p, w.frame).is_none_or(|dt| dt > 448)
+        });
+        if self.next_survey > w.frame && self.surveys.len() >= 3 {
+            return;
+        }
+        self.next_survey = w.frame.saturating_add(224);
+        let mut points = Vec::new();
+        let mut offer = |p: Cell, base: i32| {
+            if !g.atlas.inside(p)
+                || g.visible(p)
+                || self.retry.contains_key(&p)
+                || !g.walk(p) && g.has_terrain()
+                || p.d(w.home) < 64
+                || t.intel.knowledge.hazards.iter().any(|h| h.contains(p))
+            {
+                return;
+            }
+            let age = g.age(p, w.frame);
+            if age.is_some_and(|x| x < 448) {
+                return;
+            }
+            let priority =
+                base + age.map_or(3900, |dt| dt.min(3000) as i32) - p.d(w.home).isqrt() * 10;
+            points.push((Reverse(priority), p));
+        };
+        for p in g.atlas.starts.iter().chain(&g.atlas.objectives).take(96) {
+            offer(*p, 2400);
+        }
+        if let Some(approach) = t.intel.knowledge.provenance.scout {
+            offer(approach, 5400);
+        }
+        for (_, p) in g.atlas.sites.iter().take(128) {
+            offer(*p, 1850);
+        }
+        for f in g.atlas.fields.iter().take(128) {
+            offer(f.pos, 1400);
+        }
+        for c in t
+            .intel
+            .knowledge
+            .contacts
+            .iter()
+            .filter(|c| c.fixed)
+            .take(64)
+        {
+            offer(c.cell, 3300);
+        }
+        if let Some(dest) = t.intel.directive.objective {
+            offer(dest, 1200)
+        }
+        // Explore past the visible frontier. A static snapshot may suggest
+        // geometry but never whether a cell is occupied.
+        for &p in g
+            .front
+            .iter()
+            .step_by((g.front.len() / 128).max(1))
+            .take(128)
+        {
+            let dx = (p.0 - w.home.0).signum();
+            let dy = (p.1 - w.home.1).signum();
+            offer(Cell(p.0 + dx * 6, p.1 + dy * 6), 900);
+        }
+        if g.has_terrain() {
+            let shift = ((w.frame / 640) % 5) as i32;
+            for x in (3 + shift..512).step_by(10) {
+                for y in (6 - shift..512).step_by(10) {
+                    let p = Cell(x, y);
+                    if g.walk(p) {
+                        offer(p, 380);
+                    }
+                }
+            }
+        }
+        points.sort_unstable();
+        for (_, p) in points {
+            if self.surveys.len() >= 8 {
+                break;
+            }
+            if self.surveys.iter().all(|q| p.d(*q) >= 144) {
+                self.surveys.push(p);
+            }
+        }
+    }
+
+    fn mission(
+        &mut self,
+        t: &Turn,
+        a: &mut Activity,
+        troops: &[Member],
+        objective: Cell,
+        hubs: &[response::Hub],
+    ) {
+        let w = t.w;
+        let now = w.frame;
+        let d = &t.intel.directive;
+        let mut free = troops
+            .iter()
+            .copied()
+            .filter(|m| !a.assignments.contains_key(&m.id))
+            .collect::<Vec<_>>();
+        let home = defense_line(t, objective);
+        // Losing the yard can end construction without ending production.
+        // A funded factory still has time to reinforce and rebuild the army.
+        let last_force = d.phase == Phase::Finish
+            && (w.count(FACTORY) == 0
+                || w.count(REFINERY) == 0
+                    && w.count(MINER) == 0
+                    && w.cash.is_some_and(|x| x < d.operation.unit_price()));
+        if d.operation.required > 0 && !last_force && !d.trade.active() {
+            self.expedition(t, a, free, hubs, home);
+            return;
+        }
+        let mut core = free.iter().filter(|m| m.core()).count();
+        // Reserve only the uncovered response. Choose the closest local
+        // responders, leaving a mobile patrol between separated clusters.
+        let alert = a.rear_alarm.is_some() || self.stats.threats > 0;
+        let warning = self
+            .last_siege
+            .is_some_and(|f| now.saturating_sub(f) < 1200);
+        let max_guards = if alert {
+            (free.len() / 2).max(1)
+        } else if d.phase == Phase::Finish {
+            0
+        } else {
+            free.len() / 4
+        };
+        let mut committed = 0;
+        for hub in hubs.iter().take(5) {
+            let urgency = hub.value.saturating_sub(hub.support);
+            let nearby = troops
+                .iter()
+                .filter(|m| {
+                    m.u.pos.d(hub.pos) < 196
+                        && a.assignments
+                            .get(&m.id)
+                            .is_some_and(|o| o.role == Role::Intercept)
+                })
+                .count();
+            if committed >= max_guards || urgency < 1500 || nearby > 0 {
+                continue;
+            }
+            let need = if urgency > 5000 && (warning || alert) {
+                2
+            } else {
+                1
+            };
+            let post = if hub.pos.d(w.home) < 100 {
+                home
+            } else {
+                hub.pos
+            };
+            for _ in 0..need {
+                if committed >= max_guards {
+                    break;
+                }
+                let Some(index) = free
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, m)| m.s.primary.ground && m.s.primary.base > 0)
+                    .min_by_key(|(_, m)| {
+                        (
+                            m.u.pos.d(post).isqrt() + if m.core() && core <= 4 { 15 } else { 0 }
+                                - if self
+                                    .stable
+                                    .get(&m.id)
+                                    .is_some_and(|r| r.0 == Role::Cover && r.2.d(post) < 36)
+                                {
+                                    9
+                                } else {
+                                    0
+                                },
+                            m.id,
+                        )
+                    })
+                    .map(|(i, _)| i)
+                else {
+                    break;
+                };
+                let guard = free.remove(index);
+                core = core.saturating_sub(usize::from(guard.core()));
+                a.assignments
+                    .insert(guard.id, Assignment::new(Role::Cover, post, committed, 0));
+                committed += 1;
+            }
+        }
+        self.deploy_columns(t, a, free, objective, hubs, home);
+    }
+
+    fn posts(
+        &mut self,
+        t: &Turn,
+        a: &Activity,
+        objective: Cell,
+        home: Cell,
+        hubs: &[response::Hub],
+        fronts: usize,
+    ) -> Vec<(Cell, Cell)> {
+        let mut result = Vec::new();
+        let now = t.w.frame;
+        for i in 0..fronts {
+            let lane = self.network.lanes.get(i);
+            let local = lane.map_or(home, |l| l.home_edge(13));
+            let fallback = Cell(
+                (objective.0 * 2 + t.w.home.0) / 3,
+                (objective.1 * 2 + t.w.home.1) / 3,
+            );
+            let shift = (((now / 280 + i as u32) % 3) * 3) as i32;
+            let mut post = lane.map_or(fallback, |l| l.outside(objective, 15 + shift));
+            let development = &t.intel.directive.development;
+            if i == 0
+                && development.goal == Some(ares_strategy::outlook::Goal::Contain)
+                && let Some(p) = development.post
+                && p.d(objective) > 169
+                && p.d(home) > 144
+                && !t.intel.knowledge.avoid(post, p)
+            {
+                post = p;
+            } else if let Some(p) = a.outlook.blockade
+                && !t.map.visible(p)
+                && p.d(post) <= 196
+                && p.d(objective) > 169
+                && !t.intel.knowledge.avoid(post, p)
+            {
+                post = p;
+            }
+            for r in [18, 21, 25] {
+                if nearby_value(t, post).0 <= 1200
+                    && !t.intel.knowledge.hazards.iter().any(|h| h.contains(post))
+                {
+                    break;
+                }
+                post = lane.map_or(local, |l| l.outside(objective, r));
+            }
+            let corridor = if hubs.len() > 1 {
+                let second = hubs[1 + (i % (hubs.len() - 1))].pos;
+                let from = hubs[0].pos;
+                let gap = (from.d(second).isqrt() / 3).clamp(3, 14);
+                Cell(
+                    second.0 + (from.0 - second.0).signum() * gap,
+                    second.1 + (from.1 - second.1).signum() * gap,
+                )
+            } else {
+                a.expansion
+                    .or(a.outlook.support)
+                    .or(a.outlook.frontier)
+                    .filter(|p| p.d(t.w.home) < 1024 && p.d(t.w.home) > 121)
+                    .unwrap_or(local)
+            };
+            let old = self.patrol.entry(i).or_insert((local, now));
+            let urgent = a
+                .rear_alarm
+                .or(a.bridgehead)
+                .filter(|p| p.d(t.w.home) <= 3600);
+            if let Some(at) = urgent {
+                *old = (at, now)
+            } else if now.saturating_sub(old.1) >= 400 {
+                let end = if old.0.d(corridor) > 25 {
+                    corridor
+                } else {
+                    local
+                };
+                *old = (
+                    if t.map.atlas.inside(end) && (t.map.walk(end) || !t.map.has_terrain()) {
+                        end
+                    } else {
+                        home
+                    },
+                    now,
+                )
+            }
+            result.push((post, old.0));
+        }
+        result
+    }
+    pub fn plan(&mut self, t: &Turn, a: &mut Activity) {
+        let w = t.w;
+        self.stats = StatsReport::default();
+        self.next.clear();
+        self.progress(t, a);
+        let d = &t.intel.directive;
+        let base = d.home.unwrap_or(w.home);
+        let anchor = t
+            .intel
+            .knowledge
+            .primary()
+            .and_then(|p| p.capital)
+            .or(t.map.atlas.opposite)
+            .or(d.objective)
+            .unwrap_or(w.rally);
+        let goal = d.operation.goal.or(d.objective).unwrap_or(anchor);
+        let objective = if goal.d(base) < 144 && anchor.d(base) > 256 {
+            anchor
+        } else {
+            goal
+        };
+        self.stats.objective = Some(objective);
+        if t.policy.knobs.on("lanes") {
+            self.stats.replanned = self.network.update(
+                t.map,
+                w.home,
+                anchor,
+                w.frame,
+                crate::navigation::corridors::Perimeter::observe(t, anchor),
+            );
+            if self.stats.replanned {
+                self.waves.clear();
+                self.patrol.clear();
+                self.stable.retain(|_, r| r.1 >= expedition::ESCORT);
+            }
+        }
+        self.stats.lanes = self.network.lanes.len();
+        let field = t
+            .intel
+            .knowledge
+            .primary()
+            .map_or(0, |p| p.field.clamp(0, 200000) as i32);
+        self.peak = field.max(self.peak * 997 / 1000);
+        if t.intel
+            .targets
+            .iter()
+            .any(|e| e.enemy && building(e.object))
+        {
+            self.last_contact = Some(w.frame)
+        }
+        if siege_risk(t)
+            || t.intel
+                .targets
+                .iter()
+                .any(|e| e.enemy && matches!(e.object.code, "SREF" | "TELE" | "V3" | "ZEP"))
+        {
+            self.last_siege = Some(w.frame)
+        }
+        let members = t
+            .ids
+            .units
+            .iter()
+            .filter_map(|(&id, &u)| {
+                if a.occupied.contains(&id)
+                    || a.psychic.contains_key(&id)
+                    || !combatant(u.code)
+                    || u.code == "DRON" && !t.policy.knobs.on("scouting")
+                    || !u.can("march")
+                    || text(u.raw, "mode") == "repair"
+                    || !w.view["exploredTerrain"].is_array()
+                    || t.book.yard_for(u.code).is_some()
+                {
+                    return None;
+                }
+                let s = t.book.get(
+                    u.code,
+                    u.category,
+                    num(u.raw, "veterancy").unwrap_or(0),
+                    a.riders.get(&id).map(String::as_str),
+                );
+                if s.speed <= 0
+                    || s.aircraft
+                    || s.air
+                    || s.naval
+                    || s.spy
+                    || s.engineer
+                    || s.building
+                {
+                    return None;
+                }
+                Some(Member { id, u, s })
+            })
+            .take(384);
+        let (drones, mut members): (Vec<_>, Vec<_>) = members.partition(|m| m.u.code == "DRON");
+        let sheltered = self.shelter(t, a, &mut members);
+        let mut returning = Vec::new();
+        if d.operation.required > 0 {
+            // Settle the previous disengagement before reserving patrols,
+            // escorts, and responders. Overwriting their orders *after*
+            // the strength gate would leave the attack underfunded.
+            self.retreat.apply(t, &members, a);
+            members.retain(|m| {
+                if self.retreat.reserved(m.id) {
+                    returning.push(*m);
+                    false
+                } else {
+                    true
+                }
+            });
+        }
+        self.survey(t);
+        let hubs = response::districts(t, a);
+        self.stats.hubs = hubs.iter().map(|h| (h.pos, h.value, h.support)).collect();
+        if t.policy.knobs.on("squads") {
+            self.roster.reserve(t, &members, a);
+        }
+        // A base trade only commits the force already near the selected
+        // objective. Home defenders and urgent local tasks retain ownership.
+        if d.trade.active()
+            && let Some(p) = d.trade.goal
+        {
+            let mut next = 0;
+            for m in &members {
+                if !d.trade.force.contains(&m.id) || a.assignments.contains_key(&m.id) {
+                    continue;
+                }
+                let mut attack = Assignment::new(Role::Advance, p, next, 0);
+                attack.focus = Some(p);
+                a.assignments.insert(m.id, attack);
+                next += 1;
+            }
+            if next > 0 {
+                a.events.push("base_trade_committed");
+            }
+        }
+        self.stats.threats = response::needed(t, a, &members, &self.routes);
+        reinforcements::deploy(t, &members, a);
+        let regular = members.len();
+        members.extend(drones);
+        self.scout(t, &members, a);
+        // An unleased drone may scout but never counts as line armor.
+        members.truncate(regular);
+        self.mission(t, a, &members, objective, &hubs);
+        if t.policy.knobs.on("squads") {
+            self.roster.plan(t, &members, a);
+        } else {
+            self.cohesion(t, &members, a);
+        }
+        if d.operation.required == 0 {
+            self.retreat.apply(t, &members, a);
+        } else if !returning.is_empty() {
+            members.extend(returning);
+            members.sort_unstable_by_key(|m| m.id);
+        }
+        a.assignments.extend(sheltered);
+        if d.operation.required > 0 {
+            self.stats.advance = a.assignments.values().any(|o| o.role == Role::Advance);
+        }
+        formation::place(self, t, &members, &mut a.assignments, anchor);
+        self.stable.retain(|id, _| t.ids.get(*id).is_some());
+        for (&id, &o) in &a.assignments {
+            let since = self
+                .stable
+                .get(&id)
+                .filter(|r| r.0 == o.role && r.1 == o.lane)
+                .map_or(w.frame, |r| r.3);
+            self.stable.insert(id, (o.role, o.lane, o.goal, since));
+        }
+    }
+    fn cohesion(&self, t: &Turn, members: &[Member], a: &mut Activity) {
+        if !t.policy.knobs.on("formation") {
+            return;
+        }
+        let mut groups: BTreeMap<(Role, usize), Vec<Member>> = BTreeMap::new();
+        for &m in members {
+            if let Some(o) = a.assignments.get(&m.id)
+                && matches!(o.role, Role::Advance | Role::Blockade)
+            {
+                groups.entry((o.role, o.lane)).or_default().push(m)
+            }
+        }
+        for group in groups.values().filter(|g| g.len() >= 3) {
+            let center = formation::center(group);
+            let slow = group
+                .iter()
+                .filter(|m| m.core())
+                .map(|m| m.s.speed)
+                .min()
+                .unwrap_or(10)
+                .max(1);
+            let limit = (slow * 72 / SCALE).clamp(3, 7);
+            let to = a.assignments[&group[0].id].goal;
+            let leader = point(center).distance(point(to));
+            let (_, spread, soon) = formation::fit(group, to);
+            if soon * 2 >= group.len() || leader < 7 * SCALE {
+                continue;
+            }
+            let joint = spread > 8 && leader > 15 * SCALE;
+            let dx = (to.0 - center.0).signum();
+            let dy = (to.1 - center.1).signum();
+            for m in group {
+                let d = point(m.u.pos).distance(point(to));
+                let ahead = d + limit * SCALE < leader;
+                if (joint || ahead)
+                    && self
+                        .stable
+                        .get(&m.id)
+                        .is_none_or(|r| t.w.frame.saturating_sub(r.3) < 1024)
+                {
+                    let pos = Cell(center.0 + dx * 2, center.1 + dy * 2);
+                    let goal = if t.map.walk(pos) { pos } else { center };
+                    let o = a.assignments.get_mut(&m.id).unwrap();
+                    o.station = Some(t.map.slot(t.w.home, goal, o.column));
+                    a.events.push("front_cohesion");
+                }
+            }
+        }
+    }
+
+    pub fn march<'a>(&mut self, t: &Turn<'_, 'a>, a: &Activity, out: &mut Plan<'a>) {
+        let w = t.w;
+        let mut todo = Vec::new();
+        for (&id, &o) in &a.assignments {
+            if a.occupied.contains(&id) {
+                continue;
+            }
+            let Some(u) = t.ids.get(id) else { continue };
+            let target = slot(t, o);
+            let distance = u.pos.d(target);
+            let hold = matches!(
+                o.role,
+                Role::Cover | Role::Rally | Role::Patrol | Role::Blockade
+            );
+            let prior = self.routes.get(&id);
+            let changed = prior.is_none_or(|r| {
+                r.mission.role != o.role
+                    || r.mission.lane != o.lane
+                    || r.mission.goal.d(o.goal) > 16
+                    || r.mission
+                        .station
+                        .zip(o.station)
+                        .is_some_and(|(x, y)| x.d(y) > 9)
+            });
+            if distance <= if o.station.is_some() { 1 } else { 4 } {
+                if hold
+                    && changed
+                    && u.can("guard")
+                    && prior.is_some_and(|r| r.mission.role != o.role)
+                {
+                    todo.push((95, 0, id, Intent::Stance(u, "guard"), o))
+                }
+                continue;
+            }
+            // The terrain router often replaces a long move with one or
+            // two cells before a corner. Reissue after actually reaching it.
+            let delay = if prior.is_some_and(|r| r.next.is_some_and(|p| p.d(u.pos) <= 1)) {
+                16
+            } else if o.role == Role::Intercept {
+                48
+            } else {
+                96
+            };
+            if !changed && prior.is_some_and(|r| w.frame.saturating_sub(r.sent) < delay) {
+                continue;
+            }
+            if self.continuity.continues(id) {
+                continue;
+            }
+            let mut at = if o.role == Role::Withdraw {
+                target
+            } else {
+                t.intel.directive.operation.waypoint(o.lane, u.pos, target)
+            };
+            if let Some(lane) = self.network.lanes.get(o.lane)
+                && !self.retreat.active(id)
+                && (matches!(o.role, Role::Advance | Role::Blockade | Role::Scout)
+                    || o.role == Role::Withdraw && t.intel.directive.operation.required == 0)
+            {
+                at = lane.leg(u.pos, target);
+            }
+            if !t.map.atlas.inside(at) {
+                continue;
+            }
+            if !t.map.has_terrain()
+                && !t.map.walk(at)
+                && let Some(p) = t.map.frontier(u.pos, at)
+                && u.pos.d(p) > 4
+            {
+                at = p;
+            }
+            let assault = matches!(o.role, Role::Advance | Role::Intercept | Role::Raid)
+                && u.can("attack_march");
+            let priority = priority_of_role(o.role);
+            let elapsed = prior.map_or(10000, |r| w.frame.saturating_sub(r.sent).min(10000));
+            todo.push((priority, elapsed, id, Intent::Route(u, at, assault), o))
+        }
+        todo.sort_by_key(|(p, age, id, _, _)| (Reverse(*p), Reverse(*age), *id));
+        for (priority, _, id, cmd, o) in todo.into_iter().take(w.limit.saturating_add(8)) {
+            self.next.insert(id, o);
+            out.push((priority, cmd));
+        }
+    }
+    pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &[String]) {
+        self.retreat.submitted(t, a, orders);
+        for s in orders {
+            let mut parts = s.split(':');
+            if parts.next() != Some("r")
+                || !matches!(
+                    parts.nth(1),
+                    Some("march" | "attack_march" | "march_path" | "attack_march_path" | "guard")
+                )
+            {
+                continue;
+            }
+            let Some(name) = parts.next() else { continue };
+            let Some(&u) = t.w.units.iter().find(|u| u.id == name) else {
+                continue;
+            };
+            let id = t.ids.id(u);
+            let Some(&o) = self.next.get(&id) else {
+                continue;
+            };
+            let distance = u.pos.d(o.goal);
+            let previous = self
+                .routes
+                .get(&id)
+                .filter(|r| r.mission.goal.d(o.goal) <= 9 && r.mission.role == o.role);
+            let progress = previous.map_or(t.w.frame, |r| r.progress);
+            let closest = previous.map_or(distance, |r| r.closest.min(distance));
+            self.routes.insert(
+                id,
+                Route {
+                    mission: o,
+                    next: parts
+                        .next()
+                        .and_then(|x| x.parse().ok())
+                        .zip(parts.next().and_then(|y| y.parse().ok()))
+                        .map(|(x, y)| Cell(x, y)),
+                    sent: t.w.frame,
+                    progress,
+                    closest,
+                },
+            );
+            self.stats.sent += 1;
+        }
+        // A short assembly can interrupt a valid march. Keep provenance
+        // only for the actual accepted members of this operation. Rallying
+        // alone must never start or extend the lease.
+        let op = &t.intel.directive.operation;
+        if t.policy.knobs.on("column-memory")
+            && op.assault
+            && !op.recall
+            && let Some(goal) = op.goal
+        {
+            self.launched.retain(|id, (target, at)| {
+                op.advancing
+                    && t.w.frame > *at
+                    && t.w.frame - *at <= 112
+                    && target.d(goal) <= 324
+                    && t.ids.get(*id).is_some()
+                    && !a.breaking.contains(id)
+                    && a.assignments
+                        .get(id)
+                        .is_some_and(|o| o.awaiting_main() || o.role == Role::Advance)
+            });
+            for (&id, route) in &self.routes {
+                if route.sent == t.w.frame
+                    && route.mission.role == Role::Advance
+                    && route.mission.goal.d(goal) <= 324
+                    && !a.breaking.contains(&id)
+                    && a.assignments
+                        .get(&id)
+                        .is_some_and(|o| o.role == Role::Advance)
+                {
+                    self.launched.insert(id, (goal, t.w.frame));
+                }
+            }
+        } else {
+            self.launched.clear();
+        }
+        // A covering shot replaces the accepted march in the engine. Release
+        // the 96-frame deduplication only for the shooters who actually got
+        // one, otherwise the whole column may be interrupted by one volley.
+        if a.events.contains(&"standoff_cover") {
+            for &id in a.breaking_goals.keys() {
+                if a.assignments
+                    .get(&id)
+                    .is_some_and(|o| o.role == Role::Withdraw)
+                    && let Some(u) = t.ids.get(id)
+                    && t.w.actions(u).any(|o| {
+                        matches!(text(o, "kind"), "attack" | "force_attack")
+                            && orders.iter().any(|s| s == text(o, "id"))
+                    })
+                {
+                    self.routes.remove(&id);
+                }
+            }
+        }
+        for (&id, o) in &a.assignments {
+            *self.stats.groups.entry((o.role, o.lane)).or_default() += 1;
+            if t.policy.record_economy
+                && let Some(u) = t.ids.get(id)
+                && self.stats.sample.len() < 128
+            {
+                let active = self.routes.get(&id).is_some_and(|r| r.sent == t.w.frame);
+                self.stats.sample.push(json!([
+                    id.0,
+                    u.code,
+                    u.pos.0,
+                    u.pos.1,
+                    u.hp,
+                    format!("{:?}", o.role),
+                    o.lane,
+                    o.goal.0,
+                    o.goal.1,
+                    o.station.map(|p| [p.0, p.1]),
+                    active
+                ]));
+            }
+        }
+    }
+    pub fn diagnostic(&self, show: bool) -> Value {
+        let s = &self.stats;
+        let mut v = json!({"groups":s.groups.iter().map(|((r,k),n)|(format!("{r:?}"),k,n)).collect::<Vec<_>>(),
+            "hubs":s.hubs.iter().map(|(p,v,d)|(p.0,p.1,v,d)).collect::<Vec<_>>(),
+            "threats":s.threats,"sent":s.sent,"kept":s.kept,"power":s.strength,"resistance":s.resistance,
+            "gate":s.gate,"objective":s.objective.map(|p|[p.0,p.1]),"advance":s.advance,
+            "concentrated":s.mustering,"fire48":s.in_reach,"spread":s.spread,"lanes":s.lanes});
+        if s.replanned {
+            v["network"] = self.network.diagnostic();
+        }
+        if show {
+            v["units"] = Value::Array(s.sample.clone());
+            v["columns"]=json!(s.wings.iter().map(|g|json!({"pos":g.center.map(|p|[p.0,p.1]),"value":g.value,"core":g.core,"fit":g.fit,"fire48":g.shots,"eta":g.eta,"joint":g.joint,"advance":g.attack,"ready":g.ready})).collect::<Vec<_>>());
+        }
+        v
+    }
+}
+impl Assignment {
+    fn new(role: Role, goal: Cell, column: usize, lane: usize) -> Self {
+        Self {
+            group: None,
+            gather: false,
+            role,
+            goal,
+            focus: None,
+            column,
+            lane,
+            station: None,
+        }
+    }
+    pub(crate) fn escort(&self) -> bool {
+        self.lane == expedition::ESCORT && self.role == Role::Patrol
+    }
+    pub fn intercept(&self) -> bool {
+        matches!(self.role, Role::Intercept | Role::Raid)
+    }
+}
+#[derive(Default)]
+pub struct StatsReport {
+    pub replanned: bool,
+    pub threats: usize,
+    pub lanes: usize,
+    pub sent: usize,
+    pub advance: bool,
+    kept: [usize; 2],
+    mustering: usize,
+    in_reach: usize,
+    spread: i32,
+    strength: i32,
+    resistance: i32,
+    gate: i32,
+    objective: Option<Cell>,
+    hubs: Vec<(Cell, i32, i32)>,
+    groups: BTreeMap<(Role, usize), usize>,
+    sample: Vec<Value>,
+    wings: Vec<wings::Force>,
+}
+pub(crate) use scouting::request;

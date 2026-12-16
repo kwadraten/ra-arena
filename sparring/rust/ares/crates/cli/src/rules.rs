@@ -1,0 +1,1434 @@
+//! Independent stock-rule adapter. Only the subset used by planners is compiled.
+//! Never infer a build right or target permission from a rule entry.
+use crate::world::*;
+use ares_search::{Blast, Hit, SCALE};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use std::{
+    collections::BTreeMap,
+    io::{self, Read},
+    path::{Path, PathBuf},
+};
+type Section = BTreeMap<String, String>;
+type Ini = BTreeMap<String, Section>;
+mod clearance;
+mod utility;
+pub use utility::{Channel, Service};
+mod crew;
+mod flight;
+mod modes;
+mod prerequisites;
+mod technology;
+pub(crate) use technology::{Industry, PublicTech};
+mod radiation;
+mod spawn;
+pub use spawn::{Sortie, Spawn};
+const ARMORS: [&str; 11] = [
+    "none",
+    "flak",
+    "plate",
+    "light",
+    "medium",
+    "heavy",
+    "wood",
+    "steel",
+    "concrete",
+    "special_1",
+    "special_2",
+];
+const CAP: usize = 8 * 1024 * 1024;
+
+fn read(path: &Path) -> io::Result<Vec<u8>> {
+    let mut data = vec![];
+    std::fs::File::open(path)?
+        .take(CAP as u64 + 1)
+        .read_to_end(&mut data)?;
+    if data.len() > CAP {
+        return Err(bad("rules file too large"));
+    }
+    Ok(data)
+}
+fn merge(ini: &mut Ini, data: &[u8]) -> io::Result<()> {
+    if data.len() > CAP || data.contains(&0) {
+        return Err(bad("expected single-byte or UTF-8 INI"));
+    }
+    let text = String::from_utf8_lossy(data);
+    let mut section = None;
+    let mut keys = 0;
+    for raw in text.trim_start_matches('\u{feff}').lines() {
+        let line = raw.split(';').next().unwrap_or_default().trim();
+        if line.starts_with('[') {
+            let name = line
+                .split_once(']')
+                .ok_or_else(|| bad("unclosed INI section"))?
+                .0[1..]
+                .trim();
+            if name.len() > 180 || name.is_empty() {
+                return Err(bad("invalid INI section"));
+            }
+            if name.eq_ignore_ascii_case("#include") {
+                return Err(bad("flatten INI includes before use"));
+            }
+            section = Some(ini.entry(name.to_owned()).or_default());
+        } else if let (Some(s), Some((k, v))) = (section.as_deref_mut(), line.split_once('=')) {
+            keys += 1;
+            if keys > 131072 || k.len() > 256 || v.len() > 65536 {
+                return Err(bad("INI key limit"));
+            }
+            s.insert(k.trim().to_owned(), v.trim().to_owned());
+        }
+    }
+    if ini.len() > 16384 {
+        return Err(bad("INI section limit"));
+    }
+    Ok(())
+}
+fn field<'a>(s: &'a Section, k: &str) -> &'a str {
+    s.get(k).map_or("", String::as_str)
+}
+fn yes(s: &Section, k: &str, default: bool) -> bool {
+    match field(s, k).to_ascii_lowercase().as_str() {
+        "yes" | "1" | "true" => true,
+        "no" | "0" | "false" => false,
+        _ => default,
+    }
+}
+fn real(v: &str) -> Option<f64> {
+    let num = v
+        .trim()
+        .trim_end_matches('%')
+        .parse::<f64>()
+        .ok()
+        .filter(|x| x.is_finite())?;
+    Some(if v.trim().ends_with('%') {
+        num / 100.
+    } else {
+        num
+    })
+}
+fn value(s: &Section, k: &str, default: i32) -> i32 {
+    field(s, k)
+        .parse::<i32>()
+        .unwrap_or(default)
+        .clamp(-100000, 100000)
+}
+fn fixed(s: &Section, k: &str, scale: i32, default: i32) -> i32 {
+    real(field(s, k))
+        .map(|v| (v * f64::from(scale)).round() as i32)
+        .unwrap_or(default)
+}
+fn has(s: &Section, k: &str, tag: &str) -> bool {
+    field(s, k)
+        .split(',')
+        .any(|v| v.trim().eq_ignore_ascii_case(tag))
+}
+fn scaled(x: i32, factor: i32) -> i32 {
+    ((x as i64 * factor as i64) / 1000).clamp(0, 100000) as i32
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Effect {
+    #[default]
+    Damage,
+    Control,
+    Parasite,
+    Repair,
+    Other,
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
+pub enum Status {
+    #[default]
+    None,
+    Frenzy,
+    Lift,
+    Erase,
+    Charge,
+    Strike,
+    Drain,
+}
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Slot {
+    pub status: Status,
+    pub infinite: bool,
+    pub grapple: bool,
+    pub spawner: bool,
+    pub shot_speed: i32,
+    flight_model: flight::Flight,
+    pub inviso: bool,
+    pub arcing: bool,
+    pub inaccurate: bool,
+    pub rad_level: i32,
+    pub sonic: bool,
+    pub base: i32,
+    pub burst: i32,
+    pub range: i32,
+    pub min: i32,
+    pub reload: i32,
+    pub radius: i32,
+    pub edge: i32,
+    pub air: bool,
+    pub ground: bool,
+    pub while_moving: bool,
+    pub suicide: bool,
+    pub effect: Effect,
+    unused: bool,
+    no_transport: bool,
+    flags: u8,
+    verses: [i32; 11],
+}
+const RAD: u8 = 1;
+const PSY: u8 = 2;
+const POISON: u8 = 4;
+const CONTROL: u8 = 8;
+const DRONE: u8 = 16;
+impl Slot {
+    fn parse(ini: &Ini, name: &str) -> Self {
+        let Some(s) = ini.get(name) else {
+            return Self::default();
+        };
+        let empty = Section::new();
+        let wh = ini.get(field(s, "Warhead")).unwrap_or(&empty);
+        let id = field(s, "Projectile");
+        let p = ini
+            .get(id)
+            .or_else(|| {
+                if id.is_empty() {
+                    return None;
+                }
+                let mut matches = ini.iter().filter(|(k, _)| k.eq_ignore_ascii_case(id));
+                let (_, p) = matches.next()?;
+                matches.next().is_none().then_some(p)
+            })
+            .unwrap_or(&empty);
+        let mut verses = [1000; 11];
+        for (factor, v) in verses.iter_mut().zip(
+            field(wh, "Verses")
+                .split(',')
+                .filter(|_| wh.contains_key("Verses")),
+        ) {
+            *factor = real(v)
+                .map(|x| (1000. * x).round() as i32)
+                .unwrap_or(0)
+                .clamp(0, 10000);
+        }
+        let base = value(s, "Damage", 0);
+        let flag = |k| yes(s, k, false) || yes(wh, k, false);
+        let status = if flag("Psychedelic") {
+            Status::Frenzy
+        } else if flag("IsLocomotor") {
+            Status::Lift
+        } else if flag("Temporal") {
+            Status::Erase
+        } else if flag("IvanBomb") {
+            Status::Charge
+        } else if flag("Airstrike") {
+            Status::Strike
+        } else if flag("DrainWeapon") {
+            Status::Drain
+        } else {
+            Status::None
+        };
+        let effect = if yes(wh, "MindControl", false) {
+            Effect::Control
+        } else if yes(wh, "Parasite", false) {
+            Effect::Parasite
+        } else if base < 0 {
+            Effect::Repair
+        } else if status != Status::None
+            || [
+                "Temporal",
+                "IvanBomb",
+                "IsLocomotor",
+                "Spawner",
+                "DrainWeapon",
+                "ElectricAssault",
+                "MakesDisguise",
+                "BombDisarm",
+                "LimboLaunch",
+                "Airstrike",
+            ]
+            .iter()
+            .any(|k| yes(s, k, false) || yes(wh, k, false))
+        {
+            Effect::Other
+        } else {
+            Effect::Damage
+        };
+        let mut flags = 0;
+        for (k, mask) in [
+            ("Radiation", RAD),
+            ("PsychicDamage", PSY),
+            ("Poison", POISON),
+        ] {
+            if yes(wh, k, false) {
+                flags |= mask;
+            }
+        }
+        if effect == Effect::Control {
+            flags |= CONTROL;
+        }
+        if effect == Effect::Parasite {
+            flags |= DRONE;
+        }
+        let range = fixed(s, "Range", SCALE, 0).clamp(0, 128 * SCALE);
+        Self {
+            status,
+            unused: yes(s, "NeverUse", false),
+            no_transport: !yes(s, "FireInTransport", true),
+            infinite: yes(s, "InfiniteMindControl", false),
+            grapple: yes(wh, "Parasite", false) && value(wh, "Paralyzes", 0) > 0,
+            spawner: yes(s, "Spawner", false),
+            shot_speed: (value(s, "Speed", 0).clamp(0, 100) * SCALE / 100).min(255),
+            flight_model: flight::Flight::parse(ini, s, p),
+            rad_level: value(s, "RadLevel", 0).clamp(0, 100000),
+            inviso: yes(p, "Inviso", false) && value(p, "ROT", 0) == 0 && value(s, "Arm", 0) == 0,
+            arcing: yes(p, "Arcing", false) && value(p, "ROT", 0) == 0 && value(s, "Arm", 0) == 0,
+            inaccurate: yes(p, "Inaccurate", false),
+            base,
+            range,
+            sonic: yes(s, "Sonic", false) || yes(wh, "Sonic", false),
+            min: fixed(s, "MinimumRange", SCALE, 0).clamp(0, range),
+            reload: value(s, "ROF", 0).clamp(0, 10000),
+            burst: value(s, "Burst", 1).clamp(1, 64),
+            radius: fixed(wh, "CellSpread", SCALE, 0).clamp(0, 32 * SCALE),
+            edge: fixed(wh, "PercentAtMax", 100, 100).clamp(0, 100),
+            air: yes(p, "AA", false),
+            ground: yes(p, "AG", true),
+            while_moving: yes(s, "FireWhileMoving", true)
+                && !yes(s, "UseSparkParticles", false)
+                && !yes(s, "UseFireParticles", false)
+                && !yes(wh, "Temporal", false),
+            suicide: yes(s, "Suicide", false),
+            verses,
+            flags,
+            effect,
+        }
+    }
+    pub fn damage(self, d: &Stats) -> i32 {
+        if self.flags & d.immune != 0 {
+            return 0;
+        }
+        scaled(self.base, self.verses.get(d.armor).copied().unwrap_or(0))
+    }
+    fn hit(self, a: &Stats, d: &Stats) -> Hit {
+        if self.effect != Effect::Damage
+            || self.range <= 0
+            || self.reload == 0
+            || if d.air { !self.air } else { !self.ground }
+        {
+            return Hit::default();
+        }
+        let damage = scaled(self.damage(d), a.firepower);
+        if damage <= 0 {
+            return Hit::default();
+        }
+        Hit {
+            damage,
+            burst: self.burst as u8,
+            locked: a.mobile(self, true),
+            no_auto: !a.passive,
+            range: self.range,
+            min: self.min,
+            reload: scaled(self.reload, a.rof).clamp(1, 10000),
+            moving: a.mobile(self, false),
+            suicide: self.suicide,
+            splash: self.radius,
+            edge: self.edge,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct Stats {
+    mode: modes::Selection,
+    pub control_slots: u8,
+    pub control_limit: i32,
+    pub body_known: bool,
+    pub docks: i32,
+    pub ammo: i32,
+    pub deployer: bool,
+    pub deploy_fire: bool,
+    pub deployed: Slot,
+    pub income: i32,
+    pub startup: i32,
+    pub frequency: i32,
+    pub factory: &'static str,
+    pub vehicle_bay: bool,
+    pub units_cost: i32,
+    pub detector: bool,
+    pub detect_range: i32,
+    pub disguised_still: bool,
+    pub engineer: bool,
+    pub spy: bool,
+    pub spyable: bool,
+    pub demolition: bool,
+    pub naval: bool,
+    pub organic: bool,
+    pub amphibious: bool,
+    pub aircraft: bool,
+    pub occupier: bool,
+    pub can_occupy: bool,
+    pub occupy_fire: bool,
+    pub capacity: i32,
+    pub occupy: Slot,
+    pub bunker: bool,
+    pub bunker_fit: bool,
+    pub turret: bool,
+    /// Animated chassis turn rate, in 1/256 revolution per frame. A zero
+    /// estimate means unknown or instantaneous. It is not projectile ROT.
+    pub rot: i32,
+    /// Vehicle-type overrides before shots 2..5. A negative one leaves
+    /// the engine's 3..5-frame interval unknown to the controller.
+    pub burst_delays: [i32; 4],
+    pub suppression: i32,
+    pub refund_base: i32,
+    pub crewed: bool,
+    pub multiplier: i32,
+    pub storage: i32,
+    pub unsellable: bool,
+    pub free_unit: bool,
+    pub train_time: Option<i32>,
+    pub grinder: bool,
+    pub crush: bool,
+    pub crushable: bool,
+    pub deployed_crushable: bool,
+    pub price: i32,
+    pub full: i32,
+    pub speed: i32,
+    pub sight: i32,
+    pub power: i32,
+    pub powered: bool,
+    pub air: bool,
+    pub missile_spawn: bool,
+    pub mobile_fire: bool,
+    pub opportunity: bool,
+    pub passive: bool,
+    pub trainable: bool,
+    pub size: i32,
+    pub seats: i32,
+    pub size_limit: i32,
+    pub ifv_mode: i32,
+    pub gunner: bool,
+    pub adjacent: i32,
+    pub base_normal: bool,
+    pub footprint: (i32, i32),
+    pub building: bool,
+    pub explodes: bool,
+    pub repair: bool,
+    pub click_repair: bool,
+    pub capturable: bool,
+    pub gate: bool,
+    pub critical: bool,
+    dont_score: bool,
+    unit_like_building: bool,
+    pub cost_known: bool,
+    pub primary: Slot,
+    pub secondary: Slot,
+    pub death: Slot,
+    pub veteran: u8,
+    pub(crate) armor: usize,
+    immune: u8,
+    firepower: i32,
+    rof: i32,
+}
+impl Stats {
+    /// Stock short-game count eligibility, not proof of a house's elimination.
+    pub fn counts_as_building(&self) -> bool {
+        self.building && self.critical && !self.dont_score && !self.unit_like_building
+    }
+    /// A necessary static gate. Existing targets and passive scans differ.
+    /// A new travel order is not evidence of a retained lock, facing or locomotion.
+    pub fn mobile(&self, slot: Slot, locked: bool) -> bool {
+        self.mobile_fire && slot.while_moving && (locked || self.opportunity && self.passive)
+    }
+    pub fn hit(&self, d: &Stats) -> Hit {
+        self.selected(d)
+            .map_or_else(Hit::default, |s| s.hit(self, d))
+    }
+    pub fn blast(&self, d: &Stats) -> Blast {
+        if !self.explodes || self.death.radius == 0 {
+            return Blast::default();
+        }
+        Blast {
+            radius: self.death.radius,
+            damage: self.death.damage(d),
+            edge: self.death.edge,
+        }
+    }
+    pub fn can_control(&self, d: &Stats) -> bool {
+        self.control_slots > 0
+            && !d.immune_to_control()
+            && self.selected(d).is_some_and(|s| {
+                s.effect == Effect::Control && s.verses.get(d.armor).is_some_and(|v| *v > 0)
+            })
+    }
+    pub fn can_parasite(&self, d: &Stats) -> bool {
+        !d.building
+            && !d.immune_to_parasite()
+            && self.selected(d).is_some_and(|s| {
+                s.effect == Effect::Parasite
+                    && (!s.grapple || (d.naval && !d.organic))
+                    && s.damage(d) > 0
+            })
+    }
+    pub fn may_board(&self, p: &Stats) -> bool {
+        self.seats > 0
+            && p.size > 0
+            && self.size_limit >= p.size
+            && self.seats >= p.size
+            && !p.air
+            && !p.building
+    }
+    pub fn hp(&self, o: Object) -> i32 {
+        (self.full * o.hp.unwrap_or(100).max(1) / 100).max(1)
+    }
+}
+#[derive(Clone)]
+struct Entry {
+    craters: [u8; 3],
+    fallback_death: Option<i32>,
+    free_unit: Option<String>,
+    accepts_cargo: bool,
+    can_teleport: bool,
+    deposit_at: Vec<String>,
+    levels: [Stats; 3],
+    modes: Vec<[Slot; 2]>,
+    required: Vec<String>,
+    access: prerequisites::Access,
+    specials: Vec<String>,
+}
+
+#[derive(Default)]
+pub struct Book {
+    groups: prerequisites::Groups,
+    pub(crate) tech: PublicTech,
+    modes: technology::Modes,
+    products: Vec<String>,
+    pub registered: BTreeMap<String, &'static str>,
+    ground_for_building: [bool; 12],
+    spawns: BTreeMap<String, Spawn>,
+    fleets: BTreeMap<String, spawn::Fleet>,
+    fragments: BTreeMap<String, modes::Fragments>,
+    yards: BTreeMap<String, String>,
+    base_units: Vec<String>,
+    crates: BTreeMap<String, bool>,
+    pub support: crate::support::SupportRules,
+    pub low_power: [i32; 3],
+    pub disguises: Vec<String>,
+    pub building_red: i32,
+    pub shelter: Fortification,
+    pub refund_rate: i32,
+    pub spy_percent: i32,
+    pub survivors: [i32; 3],
+    pub crew: [String; 3],
+    pub ore: i32,
+    pub gems: i32,
+    rider_bonus: i32,
+    rider_power: i32,
+    pub multi: i32,
+    pub gather: i32,
+    pub harvesters_per_refinery: [usize; 3],
+    crews: BTreeMap<String, crew::Crew>,
+    pub mines: crew::MineRules,
+    pub radiation: Option<radiation::Radiation>,
+    pub builds: i32,
+    pub live: BTreeMap<String, Quote>,
+    entries: BTreeMap<String, Entry>,
+    pub digest: String,
+    pub source: String,
+    pub veteran_ratio: i32,
+    pub build_speed: i32,
+    /// General passive acquisition delay in frames, unknown in fallback mode.
+    pub normal_targeting_delay: i32,
+    pub repair_step: i32,
+    pub spy_blackout: u32,
+    pub shield_blackout: u32,
+    pub repair_period: i32,
+    pub repair_percent: i32,
+}
+
+#[derive(Default)]
+pub struct Fortification {
+    pub infantry_rof: f32,
+    pub tank_rof: f32,
+    infantry_damage: i32,
+    tank_damage: i32,
+    range: i32,
+    bonus: i32,
+}
+impl Fortification {
+    pub fn adjust(&self, mut gun: Slot, tank: bool, people: i32) -> Slot {
+        if people <= 0 {
+            return Slot::default();
+        }
+        let (tof, power) = if tank {
+            (self.tank_rof, self.tank_damage)
+        } else {
+            (self.infantry_rof, self.infantry_damage)
+        };
+        if gun.reload > 0 {
+            let grouped = if tank {
+                gun.reload
+            } else {
+                gun.reload / people
+            };
+            gun.reload = if tof > 0. {
+                (f64::from(grouped) / f64::from(tof)) as i32
+            } else {
+                grouped
+            };
+            gun.reload = gun.reload.clamp(1, 10000);
+        }
+        gun.base = scaled(gun.base, power);
+        gun.range = if tank {
+            (gun.range + self.bonus).clamp(0, 128 * SCALE)
+        } else {
+            self.range
+        };
+        gun.min = gun.min.min(gun.range);
+        gun
+    }
+    /// Homogeneous crew proxy. One effective shooter, no second multiplication by headcount.
+    pub fn manned(&self, mut site: Stats, crew: Stats, people: i32) -> Stats {
+        if site.bunker && crew.bunker_fit && people == 1 {
+            site.primary = self.adjust(crew.primary, true, 1);
+            site.secondary = self.adjust(crew.secondary, true, 1);
+        } else if site.can_occupy
+            && site.occupy_fire
+            && crew.occupier
+            && people > 0
+            && people <= site.capacity
+        {
+            site.primary = self.adjust(crew.occupy, false, people);
+            site.secondary = Slot::default();
+        } else {
+            return site;
+        }
+        site.price = site
+            .price
+            .saturating_add(crew.price * people.clamp(1, 64))
+            .min(100000);
+        site.cost_known = true;
+        site
+    }
+}
+
+#[derive(Default, Clone, Copy)]
+pub struct Quote {
+    pub price: Option<i32>,
+    pub power: Option<i32>,
+    pub frames: Option<i32>,
+}
+#[derive(Default)]
+pub struct Sources {
+    pub base: Option<PathBuf>,
+    pub art: Option<PathBuf>,
+    pub layers: Vec<PathBuf>,
+}
+fn base_stats(s: &Section, building: bool, air: bool) -> Stats {
+    let mut immune = 0;
+    for (k, mask, default) in [
+        ("ImmuneToRadiation", RAD, false),
+        ("ImmuneToPsionicWeapons", PSY, building),
+        ("ImmuneToPoison", POISON, false),
+        ("ImmuneToPsionics", CONTROL, building),
+    ] {
+        if yes(s, k, default) {
+            immune |= mask;
+        }
+    }
+    if !yes(s, "Parasiteable", !building) {
+        immune |= DRONE;
+    }
+    Stats {
+        mode: modes::Selection::parse(s, building),
+        control_slots: 0,
+        organic: yes(s, "Organic", false) || yes(s, "Unnatural", false),
+        control_limit: fixed(s, "MindControlRangeLimit", SCALE, 0).clamp(0, 128 * SCALE),
+        body_known: value(s, "Strength", 0) > 0
+            && ARMORS
+                .iter()
+                .any(|a| a.eq_ignore_ascii_case(field(s, "Armor"))),
+        price: value(s, "Cost", 0).max(0),
+        cost_known: s.contains_key("Cost"),
+        full: value(s, "Strength", 1).max(1),
+        speed: (value(s, "Speed", 0).clamp(0, 100) * 256 / 100).min(255),
+        suppression: value(s, "SuppressionThreshold", 0).max(0),
+        occupier: yes(s, "Occupier", false)
+            && !yes(s, "Engineer", false)
+            && !yes(s, "Agent", false),
+        can_occupy: yes(s, "CanBeOccupied", false),
+        occupy_fire: yes(s, "CanOccupyFire", false),
+        capacity: value(s, "MaxNumberOccupants", 0).clamp(0, 255),
+        occupy: Slot::default(),
+        bunker: yes(s, "Bunker", false),
+        bunker_fit: false,
+        turret: yes(s, "Turret", false),
+        // FacingClass clamps above 127 and interprets the shifted low byte
+        // as signed. A non-positive rate has no animated turning phase.
+        rot: i32::from((value(s, "ROT", 0).min(127) as i8).max(0)),
+        burst_delays: [-1; 4],
+        refund_base: value(s, "Soylent", 0).max(0),
+        multiplier: fixed(s, "BuildTimeMultiplier", 1000, 1000).clamp(1, 100000),
+        storage: value(s, "Storage", 0).clamp(0, 1000),
+        unsellable: yes(s, "Unsellable", false),
+        free_unit: !matches!(field(s, "FreeUnit"), "" | "none" | "<none>"),
+        train_time: None,
+        grinder: yes(s, "Grinding", false),
+        crush: yes(s, "Crusher", false),
+        crushable: yes(s, "Crushable", false),
+        deployed_crushable: yes(s, "DeployedCrushable", true),
+        vehicle_bay: yes(s, "WeaponsFactory", false),
+        factory: match field(s, "Factory") {
+            "BuildingType" => "building",
+            "InfantryType" => "infantry",
+            "UnitType" if yes(s, "Naval", false) => "naval",
+            "UnitType" => "vehicle",
+            "AircraftType" => "aircraft",
+            _ => "",
+        },
+        units_cost: fixed(s, "UnitsCostBonus", 1000, 1000).clamp(0, 10000),
+        detector: yes(s, "DetectDisguise", false),
+        docks: value(s, "NumberOfDocks", 0).clamp(0, 32),
+        ammo: value(s, "Ammo", -1).clamp(-1, 128),
+        deployer: yes(s, "Deployer", false) || yes(s, "IsSimpleDeployer", false),
+        deploy_fire: (yes(s, "Deployer", false) || yes(s, "IsSimpleDeployer", false))
+            && yes(s, "DeployFire", false),
+        deployed: Slot::default(),
+        income: value(s, "ProduceCashAmount", 0).clamp(0, 100000),
+        startup: value(s, "ProduceCashStartup", 0).clamp(0, 100000),
+        crewed: yes(s, "Crewed", false),
+        frequency: value(s, "ProduceCashDelay", 0).clamp(0, 100000),
+        detect_range: value(s, "DetectDisguiseRange", 0).clamp(0, 255),
+        disguised_still: yes(s, "DisguiseWhenStill", false) && yes(s, "CanDisguise", false),
+        engineer: yes(s, "Engineer", false),
+        spy: yes(s, "Agent", false) && yes(s, "Infiltrate", false),
+        spyable: yes(s, "Spyable", false),
+        demolition: yes(s, "C4", false),
+        naval: yes(s, "Naval", false),
+        amphibious: matches!(
+            field(s, "MovementZone"),
+            "Amphibious" | "AmphibiousCrusher" | "AmphibiousDestroyer"
+        ) || field(s, "SpeedType") == "Hover",
+        aircraft: air,
+        sight: value(s, "Sight", 5).clamp(0, 100),
+        power: value(s, "Power", 0),
+        powered: yes(s, "Powered", false),
+        air: air || yes(s, "BalloonHover", false) || yes(s, "HoverAttack", false),
+        missile_spawn: air && yes(s, "MissileSpawn", false) && yes(s, "Spawned", false),
+        mobile_fire: yes(s, "MobileFire", true),
+        opportunity: yes(s, "OpportunityFire", false),
+        passive: yes(s, "CanPassiveAquire", true),
+        trainable: yes(s, "Trainable", !building),
+        size: value(s, "Size", 1).max(0),
+        seats: value(s, "Passengers", 0).max(0),
+        size_limit: value(s, "SizeLimit", 1).max(0),
+        ifv_mode: value(s, "IFVMode", 0).clamp(0, 63),
+        gunner: yes(s, "Gunner", false),
+        adjacent: value(s, "Adjacent", 1).clamp(-1, 64),
+        base_normal: yes(s, "BaseNormal", true),
+        footprint: (1, 1),
+        building,
+        explodes: yes(s, "Explodes", false),
+        repair: yes(s, "UnitRepair", false),
+        click_repair: building && yes(s, "Repairable", true) && yes(s, "ClickRepairable", true),
+        capturable: yes(s, "Capturable", false),
+        gate: building && yes(s, "Gate", false),
+        critical: !yes(s, "Insignificant", false),
+        dont_score: yes(s, "DontScore", false),
+        unit_like_building: false,
+        primary: Slot::default(),
+        secondary: Slot::default(),
+        death: Slot::default(),
+        veteran: 0,
+        armor: ARMORS
+            .iter()
+            .position(|&a| a.eq_ignore_ascii_case(field(s, "Armor")))
+            .unwrap_or(0),
+        immune,
+        firepower: 1000,
+        rof: 1000,
+    }
+}
+
+impl Book {
+    pub fn load(src: &Sources, overlay: Option<&Value>) -> io::Result<Self> {
+        let Some(file) = &src.base else {
+            if src.art.is_some() || !src.layers.is_empty() {
+                return Err(bad("rule layers need --rules"));
+            }
+            return Ok(Self::default());
+        };
+        if src.layers.len() > 8 {
+            return Err(bad("too many layers"));
+        }
+        let mut ini = Ini::new();
+        let mut art = Ini::new();
+        let mut hash = Sha256::new();
+        let data = read(file)?;
+        merge(&mut ini, &data)?;
+        let source = format!("{:x}", Sha256::digest(&data));
+        hash.update(source.as_bytes());
+        for path in &src.layers {
+            let bytes = read(path)?;
+            hash.update(Sha256::digest(&bytes));
+            merge(&mut ini, &bytes)?;
+        }
+        if let Some(layer) = overlay {
+            for (name, keys) in layer.as_object().ok_or_else(|| bad("map overrides"))? {
+                let s = ini.entry(name.to_owned()).or_default();
+                for (key, value) in keys.as_object().ok_or_else(|| bad("map keys"))? {
+                    s.insert(
+                        key.to_owned(),
+                        value.as_str().ok_or_else(|| bad("map value"))?.to_owned(),
+                    );
+                }
+            }
+            hash.update(serde_json::to_vec(layer)?);
+        }
+        if let Some(path) = &src.art {
+            let bytes = read(path)?;
+            hash.update(Sha256::digest(&bytes));
+            merge(&mut art, &bytes)?;
+        }
+        let mut book = Self::compile(&ini, &art)?;
+        book.source = source;
+        book.digest = format!("{:x}", hash.finalize());
+        Ok(book)
+    }
+    fn compile(ini: &Ini, art: &Ini) -> io::Result<Self> {
+        let g = ini.get("General").ok_or_else(|| bad("missing General"))?;
+        let mut book = Self {
+            groups: prerequisites::Groups::read(g),
+            radiation: radiation::Radiation::read(ini),
+            support: crate::support::SupportRules::read(ini),
+            base_units: field(g, "BaseUnit")
+                .split(',')
+                .take(3)
+                .map(str::trim)
+                .filter(|c| !c.is_empty())
+                .map(str::to_owned)
+                .collect(),
+            veteran_ratio: fixed(g, "VeteranRatio", 1000, 3000).clamp(0, 100000),
+            build_speed: fixed(g, "BuildSpeed", 1000, 700).clamp(1, 100000),
+            normal_targeting_delay: value(g, "NormalTargetingDelay", 27).clamp(0, 10_000),
+            repair_step: value(g, "RepairStep", 8).max(0),
+            spy_blackout: value(g, "SpyPowerBlackout", 0).clamp(0, 200000) as u32,
+            shield_blackout: value(g, "ForceShieldBlackoutDuration", 0).clamp(0, 200000) as u32,
+            repair_period: ((real(field(g, "RepairRate")).unwrap_or(0.016) * 900.) as i32)
+                .clamp(1, 100000),
+            repair_percent: fixed(g, "RepairPercent", 1000, 150).clamp(0, 100000),
+            ..Self::default()
+        };
+        book.refund_rate = fixed(g, "RefundPercent", 1000, 500).clamp(0, 1000);
+        book.spy_percent = fixed(g, "SpyMoneyStealPercent", 100, 0).clamp(0, 100);
+        book.survivors = [
+            ("AlliedSurvivorDivisor", 500),
+            ("SovietSurvivorDivisor", 250),
+            ("ThirdSurvivorDivisor", 750),
+        ]
+        .map(|(key, default)| value(g, key, default).clamp(0, 1000000));
+        book.crew = ["AlliedCrew", "SovietCrew", "ThirdCrew"].map(|key| field(g, key).to_owned());
+        book.building_red = fixed(g, "ConditionRed", 100, 25).clamp(0, 100);
+        let empty = Section::new();
+        let combat = ini.get("CombatDamage").unwrap_or(&empty);
+        let rate = |k| real(field(combat, k)).unwrap_or(1.).clamp(0., 100.) as f32;
+        book.rider_bonus = value(combat, "OpenToppedRangeBonus", 0).clamp(-64, 64) * SCALE;
+        book.rider_power = fixed(combat, "OpenToppedDamageMultiplier", 1000, 1000).clamp(0, 10000);
+        book.shelter = Fortification {
+            infantry_rof: rate("OccupyROFMultiplier"),
+            tank_rof: rate("BunkerROFMultiplier"),
+            infantry_damage: fixed(combat, "OccupyDamageMultiplier", 1000, 1000).clamp(0, 10000),
+            tank_damage: fixed(combat, "BunkerDamageMultiplier", 1000, 1000).clamp(0, 10000),
+            range: fixed(combat, "OccupyWeaponRange", SCALE, 5 * SCALE).clamp(0, 128 * SCALE),
+            bonus: fixed(combat, "BunkerWeaponRangeBonus", SCALE, 0).clamp(-64 * SCALE, 64 * SCALE),
+        };
+        book.multi = fixed(g, "MultipleFactory", 1000, 1000).clamp(10, 10000);
+        book.low_power = [
+            fixed(g, "LowPowerPenaltyModifier", 1000, 1000).clamp(0, 10000),
+            fixed(g, "MinLowPowerProductionSpeed", 1000, 500).clamp(1, 1000),
+            fixed(g, "MaxLowPowerProductionSpeed", 1000, 800).clamp(1, 1000),
+        ];
+        book.disguises = field(g, "DefaultMirageDisguises")
+            .split(',')
+            .map(str::trim)
+            .filter(|k| !k.is_empty())
+            .take(128)
+            .map(str::to_owned)
+            .collect();
+        book.gather = value(g, "HarvesterLoadRate", 2).clamp(1, 100) * 9 + 1;
+        // Official AI staffing is a prior, not a production constraint.
+        for (rate, item) in book
+            .harvesters_per_refinery
+            .iter_mut()
+            .zip(field(g, "HarvestersPerRefinery").split(','))
+        {
+            *rate = item
+                .trim()
+                .parse::<usize>()
+                .ok()
+                .filter(|n| *n <= 12)
+                .unwrap_or(0);
+        }
+        book.builds = fixed(g, "BuildupTime", 900, 54).clamp(0, 5000);
+        book.ore = ini
+            .get("Riparius")
+            .map_or(25, |s| value(s, "Value", 25))
+            .clamp(0, 10000);
+        book.gems = ini
+            .get("Cruentus")
+            .map_or(50, |s| value(s, "Value", 50))
+            .clamp(0, 10000);
+        for (k, label) in [
+            "Clear", "Road", "Water", "Rock", "Wall", "Tiberium", "Beach", "Rough", "Ice",
+            "Railroad", "Tunnel", "Weeds",
+        ]
+        .iter()
+        .enumerate()
+        {
+            book.ground_for_building[k] = ini
+                .get(*label)
+                .map_or(k < 2, |s| yes(s, "Buildable", false));
+        }
+        for reg in [
+            "InfantryTypes",
+            "VehicleTypes",
+            "AircraftTypes",
+            "BuildingTypes",
+        ] {
+            let codes = ini.get(reg).ok_or_else(|| bad("missing type register"))?;
+            for code in codes.values() {
+                book.registered.entry(code.clone()).or_insert(reg);
+                if book.registered.len() > 4096 {
+                    return Err(bad("type limit"));
+                }
+                if book.entries.contains_key(code) {
+                    continue;
+                }
+                if book.entries.len() >= 4096 {
+                    return Err(bad("type limit"));
+                }
+                let Some(s) = ini.get(code) else { continue };
+                let mut a = base_stats(s, reg == "BuildingTypes", reg == "AircraftTypes");
+                a.mode.infantry = reg == "InfantryTypes";
+                if let Some(crew) = crew::Crew::read(s, ini) {
+                    book.crews.insert(code.clone(), crew);
+                }
+                if reg == "VehicleTypes" {
+                    a.burst_delays = std::array::from_fn(|i| {
+                        value(s, &format!("BurstDelay{i}"), -1).clamp(-1, 100000)
+                    });
+                }
+                a.mode.delay = value(combat, "IvanTimedDelay", 0).clamp(0, 100000);
+                a.mode.spy_special = ini
+                    .get("AI")
+                    .is_some_and(|section| has(section, "BuildTech", code))
+                    || s.get("SuperWeapon").is_some_and(|k| {
+                        ini.get("SuperWeaponTypes")
+                            .is_some_and(|list| list.values().any(|id| id == k))
+                    });
+                a.crushable = yes(s, "Crushable", reg == "InfantryTypes");
+                if let Some(image) = art.get(s.get("Image").unwrap_or(code)) {
+                    let shape = field(image, "Foundation").to_ascii_lowercase();
+                    if let Some((x, y)) = shape.trim_end_matches("refinery").split_once('x') {
+                        // Do not mistake the 1x1 missing-art fallback for a
+                        // confirmed undeployer. Stock construction yards are 4x4.
+                        a.unit_like_building = x == "1"
+                            && y == "1"
+                            && !matches!(field(s, "UndeploysInto"), "" | "none" | "<none>");
+                        a.footprint = (
+                            x.parse::<i32>().unwrap_or(1).clamp(1, 32),
+                            y.parse::<i32>().unwrap_or(1).clamp(1, 32),
+                        );
+                    }
+                }
+                // Stock tracking counts e.g. an unpacked slave miner as a
+                // vehicle even at 2x2. Its special long-game gate is separate.
+                if a.building
+                    && let Some(vehicle) = s.get("UndeploysInto")
+                {
+                    let known = book.registered.get(vehicle) == Some(&"VehicleTypes");
+                    a.unit_like_building = known
+                        && (a.unit_like_building
+                            || ini
+                                .get(vehicle)
+                                .is_some_and(|v| yes(v, "ResourceGatherer", false)));
+                }
+                let slot = |key: &str, alternate: &str| {
+                    Slot::parse(
+                        ini,
+                        s.get(key)
+                            .or_else(|| s.get(alternate))
+                            .map_or("", String::as_str),
+                    )
+                };
+                let turret = value(s, "TurretCount", 0) > 0;
+                let (first, second, ef, es) = if turret {
+                    ("Weapon1", "Weapon2", "EliteWeapon1", "EliteWeapon2")
+                } else {
+                    ("Primary", "Secondary", "ElitePrimary", "EliteSecondary")
+                };
+                let empty = yes(s, "ClearAllWeapons", false);
+                if !empty
+                    && let Some(f) = modes::Fragments::parse(
+                        ini,
+                        field(s, first),
+                        s.get(ef).map_or(field(s, first), String::as_str),
+                    )
+                {
+                    book.fragments.insert(code.clone(), f);
+                }
+                if !empty {
+                    a.primary = slot(first, first);
+                }
+                // Capacity belongs to the rookie host's capture manager.
+                // A new passenger/elite slot does not create another manager.
+                if a.primary.effect == Effect::Control {
+                    a.control_slots = a.primary.base.clamp(0, 32) as u8;
+                }
+                a.occupy = if s.contains_key("OccupyWeapon") {
+                    slot("OccupyWeapon", first)
+                } else {
+                    a.primary
+                };
+                a.bunker_fit = reg == "VehicleTypes"
+                    && yes(s, "Bunkerable", true)
+                    && a.turret
+                    && !field(s, "SpeedType").eq_ignore_ascii_case("Hover")
+                    && a.primary.range > 0
+                    && !a.air;
+                let deploy_index = value(s, "DeployFireWeapon", 1);
+                if a.deployer && !empty {
+                    a.deployed = match deploy_index {
+                        0 => a.primary,
+                        1 => slot(second, second),
+                        _ => Slot::default(),
+                    };
+                }
+                if !empty && !a.gunner && !yes(s, "Deployer", false) && !yes(s, "DeployFire", false)
+                {
+                    a.secondary = slot(second, second);
+                }
+                a.death = Slot::parse(ini, field(s, "DeathWeapon"));
+                if (a.primary.spawner || a.secondary.spawner)
+                    && let Some(spawn) = Spawn::parse(ini, s)
+                {
+                    book.spawns.insert(code.clone(), spawn);
+                }
+                if let Some(f) = spawn::Fleet::parse(ini, s) {
+                    book.fleets.insert(code.clone(), f);
+                }
+                let death_scale = fixed(s, "DeathWeaponDamageModifier", 1000, 1000);
+                let fallback_death =
+                    (!ini.contains_key(field(s, "DeathWeapon"))).then_some(death_scale);
+                a.death.base = scaled(a.death.base, death_scale);
+                let mut levels = [a; 3];
+                for (idx, key) in [(1, "VeteranAbilities"), (2, "EliteAbilities")] {
+                    let mut level = a;
+                    level.veteran = if idx == 1 { 1 } else { 3 };
+                    if idx == 2 {
+                        if a.deployer && !empty {
+                            level.deployed = match deploy_index {
+                                0 => slot(ef, first),
+                                1 => slot(es, second),
+                                _ => Slot::default(),
+                            };
+                        }
+                        if !empty && s.contains_key(ef) {
+                            level.primary = slot(ef, first);
+                        }
+                        level.occupy = if s.contains_key("EliteOccupyWeapon") {
+                            slot("EliteOccupyWeapon", ef)
+                        } else {
+                            level.primary
+                        };
+                        if !empty
+                            && !a.gunner
+                            && !yes(s, "Deployer", false)
+                            && !yes(s, "DeployFire", false)
+                            && s.contains_key(es)
+                        {
+                            level.secondary = slot(es, second);
+                        }
+                    }
+                    let active = |tag: &str| has(s, key, tag) || has(s, "VeteranAbilities", tag);
+                    if active("STRONGER") {
+                        level.full = scaled(a.full, fixed(g, "VeteranArmor", 1000, 1000)).max(1);
+                    }
+                    if active("FASTER") {
+                        level.speed =
+                            scaled(a.speed, fixed(g, "VeteranSpeed", 1000, 1000)).min(255);
+                    }
+                    if active("FIREPOWER") {
+                        level.firepower = fixed(g, "VeteranCombat", 1000, 1000).clamp(0, 10000);
+                    }
+                    if active("ROF") {
+                        level.rof = fixed(g, "VeteranROF", 1000, 1000).clamp(1, 10000);
+                    }
+                    if active("RADIMMUNE") {
+                        level.immune |= RAD;
+                    }
+                    level.explodes |= active("EXPLODES");
+                    levels[idx] = level;
+                }
+                // Suicide short-circuits ordinary fire. DeathWeapon overrides
+                // the currently numbered slot, with the global half-Strength
+                // fallback only for confirmed unarmed types.
+                for level in &mut levels {
+                    level.explodes |= level.primary.suicide;
+                    if level.explodes
+                        && let Some(factor) = fallback_death
+                    {
+                        if level.primary.ground || level.primary.air {
+                            level.death = level.primary;
+                            level.death.base = scaled(level.primary.base, factor);
+                        } else if empty || matches!(field(s, first), "" | "none" | "<none>") {
+                            level.death = Slot::parse(ini, field(combat, "DeathWeapon"));
+                            level.death.base = a.full / 2;
+                        }
+                    }
+                }
+                let mut modes = vec![];
+                if !empty && (a.gunner || a.mode.gattling) {
+                    let slots = value(s, "WeaponCount", 0).clamp(0, 64);
+                    let limit = if a.mode.gattling {
+                        slots.min(2 * value(s, "WeaponStages", 1).clamp(0, 32))
+                    } else {
+                        slots
+                    };
+                    for i in 1..=limit {
+                        let k = format!("Weapon{i}");
+                        let e = format!("EliteWeapon{i}");
+                        modes.push([slot(&k, &k), slot(&e, &k)]);
+                    }
+                }
+                let required = field(s, "Prerequisite")
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|x| !x.is_empty())
+                    .take(64)
+                    .map(str::to_ascii_uppercase)
+                    .collect();
+                let specials = ["SuperWeapon", "SuperWeapon2"]
+                    .into_iter()
+                    .filter_map(|k| s.get(k))
+                    .filter(|v| !v.is_empty() && v.as_str() != "none")
+                    .cloned()
+                    .collect();
+                book.entries.insert(
+                    code.clone(),
+                    Entry {
+                        fallback_death,
+                        free_unit: a.free_unit.then(|| field(s, "FreeUnit").to_owned()),
+                        can_teleport: yes(s, "Teleporter", false),
+                        accepts_cargo: yes(s, "DockUnload", false) && a.docks == 1,
+                        deposit_at: if yes(s, "Harvester", false) {
+                            field(s, "Dock")
+                                .split(',')
+                                .map(str::trim)
+                                .filter(|x| !x.is_empty())
+                                .take(32)
+                                .map(str::to_owned)
+                                .collect()
+                        } else {
+                            Vec::new()
+                        },
+                        craters: std::array::from_fn(|i| {
+                            let key = if i == 2 && s.contains_key(ef) {
+                                ef
+                            } else {
+                                first
+                            };
+                            clearance::expected(ini, art, field(s, key), levels[i])
+                        }),
+                        levels,
+                        modes,
+                        required,
+                        access: prerequisites::Access::read(s),
+                        specials,
+                    },
+                );
+            }
+        }
+        if let Some(types) = ini.get("OverlayTypes") {
+            for code in types.values().take(4096) {
+                if let Some(row) = ini.get(code)
+                    && yes(row, "Crate", false)
+                {
+                    book.crates.insert(
+                        code.clone(),
+                        field(row, "Land").eq_ignore_ascii_case("water"),
+                    );
+                }
+            }
+        }
+        for code in field(g, "BaseUnit").split(',').map(str::trim).take(128) {
+            let Some(entry) = ini.get(code) else { continue };
+            let yard = field(entry, "DeploysInto");
+            if book.known(code)
+                && book.known(yard)
+                && ini
+                    .get(yard)
+                    .is_some_and(|s| yes(s, "ConstructionYard", false))
+            {
+                book.yards.insert(code.to_owned(), yard.to_owned());
+            }
+        }
+        if book.entries.is_empty() {
+            return Err(bad("no registered types"));
+        }
+        book.mines = crew::MineRules::read(ini, g, &book);
+        book.products = book
+            .entries
+            .iter()
+            .filter(|(_, e)| {
+                !e.required.is_empty() || e.access.level >= 0 && e.levels[0].cost_known
+            })
+            .map(|(k, _)| k.clone())
+            .collect();
+        Ok(book)
+    }
+    /// Only the first three slots count in stock short games, including
+    /// base units whose deployment action is currently unavailable.
+    pub fn base_unit(&self, code: &str) -> bool {
+        if self.entries.is_empty() {
+            matches!(code, "AMCV" | "SMCV" | "PCV")
+        } else {
+            self.base_units.iter().any(|id| id == code)
+        }
+    }
+    pub fn buildable_land(&self, k: u8) -> bool {
+        if self.entries.is_empty() {
+            k < 2
+        } else {
+            self.ground_for_building
+                .get(k as usize)
+                .copied()
+                .unwrap_or(false)
+        }
+    }
+    pub fn known(&self, code: &str) -> bool {
+        self.entries.contains_key(code)
+    }
+    pub fn spawn(&self, code: &str) -> Option<&Spawn> {
+        self.spawns.get(code)
+    }
+    pub fn teleporter(&self, code: &str) -> bool {
+        self.entries.get(code).is_some_and(|v| v.can_teleport)
+    }
+    /// A single unloading point listed by the harvester. Radio reservations
+    /// and observation of a clear pad must still be checked by the caller.
+    pub fn deposits_at(&self, unit: &str, depot: &str) -> bool {
+        self.entries.get(depot).is_some_and(|e| e.accepts_cargo)
+            && self
+                .entries
+                .get(unit)
+                .is_some_and(|e| e.deposit_at.iter().any(|d| d == depot))
+    }
+    pub fn free_unit(&self, code: &str) -> Option<&str> {
+        let gift = self.entries.get(code)?.free_unit.as_deref()?;
+        self.known(gift).then_some(gift)
+    }
+    pub fn yard_for(&self, code: &str) -> Option<&str> {
+        if self.entries.is_empty() {
+            return crate::strategic::REBUILD
+                .iter()
+                .find_map(|&(yard, _, _, mcv)| (code == mcv).then_some(yard));
+        }
+        self.yards.get(code).map(String::as_str)
+    }
+    pub fn water_crate(&self, overlay: &str) -> Option<bool> {
+        if self.entries.is_empty() {
+            return match overlay {
+                "CRATE" => Some(false),
+                "WCRATE" => Some(true),
+                _ => None,
+            };
+        }
+        self.crates.get(overlay).copied()
+    }
+    pub fn supports(&self, code: &str, timer: &str) -> bool {
+        if let Some(e) = self.entries.get(code) {
+            return e.specials.iter().any(|s| s == timer);
+        }
+        self.entries.is_empty()
+            && matches!(
+                (code, timer),
+                ("NAMISL", "NukeSpecial")
+                    | ("NAIRON", "IronCurtainSpecial")
+                    | ("GAWEAT", "LightningStormSpecial")
+                    | ("GACSPH", "ChronoSphereSpecial")
+                    | ("YAPPET", "PsychicDominatorSpecial")
+                    | ("YAGNTC", "GeneticConverterSpecial")
+            )
+    }
+    pub fn duration(&self, s: Stats, facilities: usize) -> Option<i32> {
+        if facilities == 0 || s.train_time.is_none() && (!s.cost_known || self.build_speed == 0) {
+            return None;
+        }
+        let raw = s
+            .train_time
+            .map(i64::from)
+            .unwrap_or_else(|| i64::from(s.price) * i64::from(self.build_speed) * 9 / 10000);
+        let mut t = raw * i64::from(s.multiplier) / 1000;
+        for _ in 1..facilities.min(16) {
+            t = (t * i64::from(self.multi) / 1000).min(10000000);
+        }
+        Some((t / 54).clamp(1, 255) as i32 * 54)
+    }
+    pub fn refund(&self, s: Stats) -> Option<i32> {
+        if s.unsellable || !s.cost_known || self.refund_rate == 0 {
+            return None;
+        }
+        Some(if s.refund_base > 0 {
+            s.refund_base
+        } else {
+            s.price * self.refund_rate / 1000
+        })
+    }
+    pub fn requires(&self, code: &str, other: &str) -> bool {
+        self.entries.get(code).is_some_and(|e| {
+            self.requirements(code, e)
+                .iter()
+                .any(|k| k.eq_ignore_ascii_case(other))
+        })
+    }
+    pub fn profile(&self, o: Object) -> Stats {
+        self.get(
+            o.code,
+            o.category,
+            num(o.raw, "veterancy").unwrap_or(0),
+            None,
+        )
+    }
+    pub fn get(&self, code: &str, category: &str, rank: i32, rider: Option<&str>) -> Stats {
+        let mut s = self.raw(code, category, rank, rider);
+        if let Some(q) = self.live.get(code) {
+            if let Some(price) = q.price {
+                s.cost_known = true;
+                s.price = price;
+            }
+            if let Some(p) = q.power {
+                s.power = p;
+            }
+            s.train_time = q.frames;
+        }
+        s
+    }
+    fn raw(&self, code: &str, category: &str, rank: i32, rider: Option<&str>) -> Stats {
+        let Some(entry) = self.entries.get(code) else {
+            if self.entries.is_empty() {
+                return fallback(code, category);
+            }
+            let mut unknown = base_stats(
+                &Section::new(),
+                category == "building",
+                category == "aircraft",
+            );
+            unknown.full = 100;
+            unknown.trainable = false;
+            unknown.base_normal = false;
+            return unknown;
+        };
+        let mut s = entry.levels[match rank {
+            3 => 2,
+            1 => 1,
+            _ => 0,
+        }];
+        if s.gunner
+            && let Some(rider) = rider
+        {
+            s.primary = self
+                .entries
+                .get(rider)
+                .and_then(|g| entry.modes.get(g.levels[0].ifv_mode as usize))
+                .map_or_else(Slot::default, |pair| pair[usize::from(rank == 3)]);
+            s.explodes |= s.primary.suicide;
+            if let Some(factor) = entry.fallback_death
+                && s.explodes
+            {
+                s.death = s.primary;
+                s.death.base = scaled(s.death.base, factor);
+            }
+        }
+        s
+    }
+}
+
+// Unconfigured public play only. These coarse category priors are never used
+// to override an explicit profile or to grant an order.
+fn fallback(code: &str, category: &str) -> Stats {
+    use crate::economy::*;
+    let building = category == "building"
+        || [POWER, REFINERY, TECH, LAB, YARD, BARRACKS, FACTORY, RADAR]
+            .iter()
+            .any(|k| k.contains(&code));
+    let infantry = category == "infantry";
+    let mut s = base_stats(
+        &Section::new(),
+        building,
+        category == "aircraft" || code == "JUMPJET",
+    );
+    s.mode.infantry = infantry;
+    (s.price, s.full, s.armor, s.speed) = if building {
+        (1000, 900, 7, 0)
+    } else if infantry {
+        (200, 110, 0, 10)
+    } else {
+        (800, 350, 6, 14)
+    };
+    if MINER.contains(&code) || code == "DRON" || code == "YAREFN" {
+        s.immune |= CONTROL | RAD;
+    }
+    s.repair = matches!(code, "GADEPT" | "NADEPT" | "CAOUTP");
+    s.capturable = building;
+    if code == "CAOILD" {
+        s.startup = 1000;
+        s.income = 20;
+        s.frequency = 100;
+    }
+    s.engineer = ENGINEER.contains(&code);
+    s.spy = code == "SPY";
+    s.detector = SCOUT.contains(&code) || matches!(code, "YURI" | "NAPSIS");
+    s.disguised_still = code == "MGTK";
+    s.spyable = building && !TECH.contains(&code);
+    s.demolition = matches!(code, "GHOST" | "TANY");
+    s.power = if POWER.contains(&code) {
+        150
+    } else if building {
+        -30
+    } else {
+        0
+    };
+    s.powered = matches!(code, "GTGCAN" | "ATESLA" | "TESLA" | "YAPSYT");
+    if building && !s.powered && !matches!(code, "GAPILL" | "NALASR" | "YAGGUN") {
+        return s;
+    }
+    let (effect, flags) = match code {
+        "DRON" => (Effect::Parasite, DRONE),
+        "YURI" | "YURIPR" | "MIND" => (Effect::Control, CONTROL),
+        "DESO" => (Effect::Damage, RAD),
+        _ => (Effect::Damage, 0),
+    };
+    s.primary = Slot {
+        base: if infantry { 18 } else { 58 },
+        burst: 1,
+        range: 5 * SCALE,
+        reload: 50,
+        ground: true,
+        air: matches!(code, "HTK" | "FV" | "YTNK" | "GGI" | "FLAKT" | "APOC"),
+        flags,
+        effect,
+        verses: [1000; 11],
+        ..Slot::default()
+    };
+    if effect == Effect::Control {
+        s.control_slots = if code == "MIND" { 3 } else { 1 };
+    }
+    s
+}
+
+#[cfg(test)]
+mod scenarios;
+#[cfg(test)]
+pub(crate) mod tests;

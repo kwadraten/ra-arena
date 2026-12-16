@@ -1,0 +1,389 @@
+//! Distinct strategic ground approaches, using the organizer's static
+//! topography. The tactical router checks changing obstacles at execution.
+use super::*;
+mod entrances;
+pub use entrances::Perimeter;
+// Operational escort, control and staging routes have a separate namespace.
+pub const TASK_ROUTE: usize = 1 << 16;
+
+const LIMIT: usize = 36000;
+const MAX_PATH: usize = 1536;
+#[derive(Debug)]
+pub struct Lane {
+    pub entry: Option<Cell>,
+    pub cells: Vec<Cell>,
+    pub length: u32,
+    pub bridges: usize,
+}
+impl Lane {
+    pub fn nearest(&self, p: Cell) -> usize {
+        self.cells
+            .iter()
+            .enumerate()
+            .min_by_key(|(_, q)| q.d(p))
+            .map_or(0, |(i, _)| i)
+    }
+    pub fn home_edge(&self, distance: usize) -> Cell {
+        self.cells[distance.min(self.cells.len() / 3)]
+    }
+    pub fn outside(&self, center: Cell, radius: i32) -> Cell {
+        let n = self.nearest(center);
+        self.cells[..=n]
+            .iter()
+            .rev()
+            .copied()
+            .find(|p| p.d(center) >= radius * radius)
+            .unwrap_or(self.cells[0])
+    }
+    /// Stay on the assigned side through the contested part of the map.
+    pub fn leg(&self, from: Cell, dest: Cell) -> Cell {
+        if from.d(dest) <= 144 {
+            return dest;
+        }
+        let end = self.nearest(dest);
+        let start = self.nearest(from);
+        if end.abs_diff(start) <= 12 {
+            return dest;
+        }
+        let n = if end > start {
+            (start + 13).min(end)
+        } else {
+            start.saturating_sub(13).max(end)
+        };
+        let pick = self.cells[n];
+        if from.d(pick) > from.d(dest) * 2 || self.cells[start].d(from) > 32 * 32 {
+            dest
+        } else {
+            pick
+        }
+    }
+    fn diagnostic(&self) -> serde_json::Value {
+        serde_json::json!({"length10":self.length,"bridges":self.bridges,"entry":self.entry.map(|p| [p.0,p.1]),
+            "path":self.cells.iter().enumerate().filter(|(i,_)| i%6==0 || i+1==self.cells.len())
+            .map(|(_,p)|[p.0,p.1]).collect::<Vec<_>>()})
+    }
+}
+#[derive(Default)]
+pub struct Network {
+    perimeter: Perimeter,
+    endpoints: Option<(Cell, Cell)>,
+    pub lanes: Vec<Lane>,
+    pub expanded: usize,
+    at: u32,
+}
+impl Network {
+    pub fn update(
+        &mut self,
+        g: &Geography,
+        home: Cell,
+        target: Cell,
+        now: u32,
+        perimeter: Perimeter,
+    ) -> bool {
+        if self.endpoints.is_some_and(|(a, b)| {
+            a.d(home) < 100 && b.d(target) < 196 && self.perimeter == perimeter
+        }) || (self.endpoints.is_some() && now.saturating_sub(self.at) < 384)
+        {
+            return false;
+        }
+        self.at = now;
+        self.perimeter = perimeter;
+        self.endpoints = Some((home, target));
+        self.lanes.clear();
+        self.expanded = 0;
+        if !g.has_terrain() || home.d(target) < 225 {
+            return true;
+        }
+        let mut solver = Solver::new(g);
+        let (Some(src), Some(goal)) = (solver.anchor(home), solver.anchor(target)) else {
+            return true;
+        };
+        if src.d(goal) >= 36 * 36 {
+            let routes = solver.entrances(src, goal, &self.perimeter);
+            if routes.len() >= 2 {
+                self.lanes = routes;
+                self.expanded = solver.expanded;
+                return true;
+            }
+            // Open plains still benefit from separated flanks.
+        }
+        let Some(first) = solver.search(src, goal, LIMIT / 2 + solver.expanded) else {
+            self.expanded = solver.expanded;
+            return true;
+        };
+        let length = first.length;
+        let spread = (first.cells.len() / 9).clamp(5, 13) as i32;
+        self.lanes.push(first);
+        while solver.expanded < LIMIT {
+            solver.penalize(self.lanes.last().unwrap(), spread);
+            let Some(next) = solver.search(src, goal, LIMIT) else {
+                break;
+            };
+            if next.length * 10 > length * 17
+                || !self.lanes.iter().all(|prev| separate(prev, &next, spread))
+            {
+                break;
+            }
+            self.lanes.push(next);
+        }
+        self.expanded = solver.expanded;
+        true
+    }
+    pub fn diagnostic(&self) -> serde_json::Value {
+        serde_json::json!({"expanded":self.expanded,"radius":self.perimeter.radius,"lanes":self.lanes.iter().map(Lane::diagnostic).collect::<Vec<_>>()})
+    }
+}
+fn separate(prev: &Lane, other: &Lane, spread: i32) -> bool {
+    let radius = (spread * 2 / 3).max(3);
+    let mut count = 0;
+    for p in other
+        .cells
+        .iter()
+        .skip(4)
+        .take(other.cells.len().saturating_sub(8))
+        .step_by(2)
+    {
+        if prev.cells.iter().all(|q| q.d(*p) >= radius * radius) {
+            count += 2;
+        }
+    }
+    count >= other.cells.len().div_ceil(5).max(6)
+}
+
+struct Solver<'a> {
+    map: &'a Geography,
+    costs: Vec<u32>,
+    via: Vec<u8>,
+    bias: Vec<u8>,
+    expanded: usize,
+}
+impl<'a> Solver<'a> {
+    fn new(map: &'a Geography) -> Self {
+        Self {
+            map,
+            costs: vec![u32::MAX; N],
+            via: vec![0; N],
+            bias: vec![0; N],
+            expanded: 0,
+        }
+    }
+    fn open(&self, p: Cell) -> Option<(u8, i8, u32)> {
+        if !self.map.atlas.inside(p) {
+            return None;
+        }
+        let (flags, z, _) = self.map.surface(p)?;
+        let Pass::Open(w) = pass(Mode::Track, flags, None, true) else {
+            return None;
+        };
+        Some((flags, z, w))
+    }
+    fn anchor(&self, a: Cell) -> Option<Cell> {
+        (-4..=4)
+            .flat_map(|x| (-4..=4).map(move |y| shift(a, (x, y))))
+            .filter(|&p| self.open(p).is_some())
+            .min_by_key(|p| (a.d(*p), *p))
+    }
+    fn penalize(&mut self, lane: &Lane, radius: i32) {
+        let mut this = vec![0; N];
+        let end = (lane.cells.len() / 8).clamp(3, 10);
+        for &p in lane
+            .cells
+            .iter()
+            .skip(end)
+            .take(lane.cells.len().saturating_sub(2 * end))
+            .step_by(2)
+        {
+            for x in -radius..=radius {
+                for y in -radius..=radius {
+                    let Some(i) = index(shift(p, (x, y))) else {
+                        continue;
+                    };
+                    let v =
+                        ((radius * radius - x * x - y * y).max(0) * 28 / (radius * radius)) as u8;
+                    this[i] = this[i].max(v);
+                }
+            }
+        }
+        for (old, w) in self.bias.iter_mut().zip(this) {
+            *old = old.saturating_add(w)
+        }
+    }
+
+    fn search(&mut self, src: Cell, goal: Cell, limit: usize) -> Option<Lane> {
+        self.search_outside(src, goal, limit, None)
+    }
+    fn search_outside(
+        &mut self,
+        src: Cell,
+        goal: Cell,
+        limit: usize,
+        exclude: Option<(Cell, i32)>,
+    ) -> Option<Lane> {
+        self.costs.fill(u32::MAX);
+        self.costs[index(src)?] = 0;
+        let mut queue = BinaryHeap::from([Reverse((octile(src, goal), 0, src, 0))]);
+        while self.expanded < limit {
+            let Reverse((_, _, p, g)) = queue.pop()?;
+            if self.costs[index(p)?] != g {
+                continue;
+            }
+            self.expanded += 1;
+            if p == goal {
+                return self.trace(src, goal);
+            }
+            for (q, i, cost) in self.steps(p).into_iter().flatten() {
+                if exclude.is_some_and(|(center, r2)| q.d(center) < r2) {
+                    continue;
+                }
+                let j = index(q)?;
+                let value = g + cost + u32::from(self.bias[j]);
+                if value >= self.costs[j] {
+                    continue;
+                }
+                self.costs[j] = value;
+                self.via[j] = i as u8;
+                let h = octile(q, goal);
+                queue.push(Reverse((value + h, h, q, value)));
+            }
+        }
+        None
+    }
+    fn trace(&self, src: Cell, mut p: Cell) -> Option<Lane> {
+        let mut cells = Vec::new();
+        let mut length = 0;
+        let mut bridges = 0;
+        while cells.len() < MAX_PATH {
+            cells.push(p);
+            if p == src {
+                cells.reverse();
+                return Some(Lane {
+                    entry: None,
+                    cells,
+                    length,
+                    bridges,
+                });
+            }
+            let k = self.via[index(p)?] as usize;
+            let (dx, dy) = DIRS[k];
+            let (flags, _, factor) = self.open(p)?;
+            bridges += usize::from(flags & 8 != 0);
+            length += factor * if k < 4 { 10 } else { 14 } / 10;
+            p = shift(p, (-dx, -dy));
+        }
+        None
+    }
+}
+
+/// A simultaneous start-to-field race uses resolved terrain only, never
+/// current opponents. Unknown terrain stays uncertain in the budget.
+pub fn distances(map: &Geography, starts: &[Cell], fields: &[Cell]) -> Vec<Option<u32>> {
+    if !map.has_terrain() {
+        return fields
+            .iter()
+            .map(|&p| starts.iter().map(|&s| octile(s, p)).min())
+            .collect();
+    }
+    let mut distance = vec![u32::MAX; N];
+    let mut open = BinaryHeap::new();
+    let step = |p: Cell| {
+        if !map.atlas.inside(p) {
+            return None;
+        }
+        let (f, z, _) = map.surface(p)?;
+        let Pass::Open(k) = pass(Mode::Track, f, None, true) else {
+            return None;
+        };
+        Some((f, z, k))
+    };
+    for &p in starts {
+        for dx in -1..=1 {
+            for dy in -1..=1 {
+                let q = shift(p, (dx, dy));
+                if let Some(i) = index(q)
+                    && step(q).is_some()
+                {
+                    distance[i] = octile(q, p);
+                    open.push(Reverse((distance[i], q)));
+                }
+            }
+        }
+    }
+    let mut count = 0;
+    while let Some(Reverse((d, p))) = open.pop() {
+        if count >= LIMIT {
+            break;
+        }
+        if index(p).is_none_or(|i| distance[i] != d) {
+            continue;
+        }
+        let Some((here, z, _)) = step(p) else {
+            continue;
+        };
+        count += 1;
+        let mut open_side = [false; 4];
+        for (k, &(x, y)) in DIRS.iter().enumerate() {
+            let q = shift(p, (x, y));
+            let Some((flags, h, w)) = step(q) else {
+                continue;
+            };
+            if (here | flags) & 8 == 0 && z.abs_diff(h) > 1 {
+                continue;
+            }
+            if k < 4 {
+                open_side[k] = true
+            } else if !open_side[usize::from(x < 0) * 2] || !open_side[1 + usize::from(y < 0) * 2] {
+                continue;
+            }
+            let Some(i) = index(q) else { continue };
+            let next = d + w * if k < 4 { 10 } else { 14 } / 10;
+            if next < distance[i] {
+                distance[i] = next;
+                open.push(Reverse((next, q)))
+            }
+        }
+    }
+    fields
+        .iter()
+        .map(|&p| index(p).map(|i| distance[i]).filter(|&d| d != u32::MAX))
+        .collect()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    fn board(rows: Vec<[i32; 5]>) -> Geography {
+        let mut map = Geography::default();
+        map.atlas.map_hash = "m".repeat(64);
+        map.atlas.rules_hash = "b".repeat(64);
+        let value = json!({"schema":1,"source":map.atlas.map_hash,"rules":map.atlas.rules_hash,"theater":"TEST","rows":rows});
+        map.import(&value).unwrap();
+        map
+    }
+    #[test]
+    fn single_corridor_has_no_parallel_lane() {
+        let map = board(vec![[16, 5, 58, 65, 0]]);
+        let mut n = Network::default();
+        assert!(n.update(&map, Cell(5, 16), Cell(62, 16), 0, Default::default()));
+        assert_eq!(n.lanes.len(), 1);
+        assert!(!n.update(&map, Cell(5, 16), Cell(62, 16), 640, Default::default()));
+    }
+    #[test]
+    fn open_flanks_are_distinct_and_have_forward_waypoints() {
+        let map = board((1..36).map(|y| [y, 1, 68, 65, 0]).collect());
+        let mut n = Network::default();
+        let (a, b) = (Cell(5, 18), Cell(62, 18));
+        n.update(&map, a, b, 0, Default::default());
+        assert!(n.lanes.len() >= 3);
+        let ys = n
+            .lanes
+            .iter()
+            .map(|l| l.leg(a, b).1)
+            .collect::<std::collections::BTreeSet<_>>();
+        assert!(ys.len() >= 3);
+        for lane in &n.lanes {
+            assert!(lane.cells.windows(2).all(|p| p[0].d(p[1]) <= 2));
+            assert!(lane.outside(b, 15).d(b) >= 225);
+            assert!(lane.home_edge(6).d(a) <= 72);
+        }
+    }
+}

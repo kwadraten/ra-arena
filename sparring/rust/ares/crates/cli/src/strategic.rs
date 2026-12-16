@@ -1,0 +1,337 @@
+//! Marginal targets under partial observability. All power totals are for one visible owner.
+//! Unobserved buildings can overturn a projected outage, so do not count it as a kill.
+use crate::{
+    economy::*,
+    options::{Policy, Style},
+    rules::{Book, Stats},
+    world::*,
+};
+use ares_search::{Point, SCALE};
+mod technology;
+use std::collections::BTreeMap;
+
+pub const REBUILD: &[(&str, &str, &str, &str)] = &[
+    ("GACNST", "GAWEAP", "GADEPT", "AMCV"),
+    ("NACNST", "NAWEAP", "NADEPT", "SMCV"),
+    ("YACNST", "YAWEAP", "YAGRND", "PCV"),
+];
+pub const SUPER: &[&str] = &["NAMISL", "NAIRON", "GAWEAT", "GACSPH", "YAPPET", "YAGNTC"];
+pub fn building(o: Object) -> bool {
+    matches!(o.category, "building" | "defense")
+}
+pub fn point(Cell(x, y): Cell) -> Point {
+    Point(x * SCALE, y * SCALE)
+}
+pub fn output(s: Stats, u: Object) -> i32 {
+    if s.power <= 0 {
+        s.power
+    } else {
+        s.power * u.hp.unwrap_or(100) / 100
+    }
+}
+pub fn price(s: Stats) -> i32 {
+    if s.cost_known {
+        s.price.max(1)
+    } else if s.building {
+        650
+    } else {
+        s.price.max(200)
+    }
+}
+pub fn threat(s: Stats) -> i32 {
+    [s.primary, s.secondary]
+        .iter()
+        .map(|p| {
+            if p.reload <= 0 || p.effect != crate::rules::Effect::Damage {
+                return 0;
+            }
+            (p.base.max(0) as i64 * p.burst as i64 * 100 / p.reload as i64).min(5000) as i32
+        })
+        .max()
+        .unwrap_or(0)
+}
+fn owner(o: Object<'_>) -> &str {
+    text(o.raw, "owner")
+}
+
+#[derive(Clone, Copy)]
+pub struct Target<'a> {
+    pub disruption: crate::disruption::Loss,
+    pub technology: i32,
+    pub object: Object<'a>,
+    pub stats: Stats,
+    pub enemy: bool,
+    pub value: i32,
+    pub chain: i32,
+    pub danger: i32,
+    pub outage: bool,
+}
+impl Target<'_> {
+    pub fn priority(self) -> i32 {
+        let fraction = self.object.hp.unwrap_or(100).max(5);
+        ((self.value + self.chain).clamp(-20000, 100000) * 125 / (fraction + 25) + self.danger * 3)
+            .clamp(-100000, 500000)
+    }
+    pub fn center(self) -> Cell {
+        self.object.pos
+    }
+}
+#[derive(Default)]
+struct Grid {
+    supply: i32,
+    consumption: i32,
+    defense: i32,
+    names: BTreeMap<String, usize>,
+    capacity: i32,
+}
+impl Grid {
+    fn has(&self, c: &str) -> bool {
+        self.names.contains_key(c)
+    }
+    fn margin(&self) -> i32 {
+        (self.supply - self.consumption).clamp(-1000000, 1000000)
+    }
+    fn cut(&self, generation: i32) -> bool {
+        self.supply > 0
+            && self.consumption > 0
+            && self.margin() >= 0
+            && self.margin() < generation
+            && self.defense > 0
+    }
+    fn rebuilding(&self, c: &str, b: &Book) -> bool {
+        REBUILD.iter().any(|&(yard, factory, depot, mcv)| {
+            if !b.permitted(mcv)
+                || !b.requires(mcv, depot)
+                || !b.requires(mcv, factory)
+                || !self.has(factory)
+            {
+                return false;
+            }
+            if c == depot {
+                return !self.has(yard) && !self.has(mcv) && self.names[c] == 1;
+            }
+            c == factory && !self.has(yard) && self.has(depot) && self.names[c] == 1
+        })
+    }
+}
+pub struct Intel<'a> {
+    pub directive: crate::campaign::Directive,
+    pub knowledge: crate::memory::Knowledge,
+    /// Quantized, unlabelled points. Nearby points influence search order only.
+    pub projectiles: Vec<Cell>,
+    pub timers: usize,
+    pub targets: Vec<Target<'a>>,
+    index: BTreeMap<&'a str, usize>,
+    grids: BTreeMap<&'a str, Grid>,
+    pub objective: Option<Cell>,
+}
+impl<'a> Intel<'a> {
+    pub fn pressure(&self, p: Cell) -> i32 {
+        self.projectiles
+            .iter()
+            .filter(|q| p.d(**q) <= 4)
+            .take(4)
+            .count() as i32
+    }
+    pub fn by_id(&self, id: &str) -> Option<Target<'a>> {
+        self.index.get(id).map(|&i| self.targets[i])
+    }
+    pub fn margin(&self, t: Target) -> i32 {
+        self.grids
+            .get(owner(t.object))
+            .map_or(0, |g| g.margin().max(0))
+    }
+    pub fn read(w: &World<'a>, book: &Book, policy: Policy) -> Self {
+        let projectiles = list(w.view, "enemyProjectiles")
+            .iter()
+            .take(2048)
+            .filter_map(|v| {
+                let coord = |k| {
+                    num(v, k)
+                        .filter(|x| (0..512 * SCALE).contains(x) && x % 16 == 0)
+                        .map(|x| x / SCALE)
+                };
+                if num(v, "z")? % 16 != 0 {
+                    return None;
+                }
+                Some(Cell(coord("x")?, coord("y")?))
+            })
+            .collect();
+        let timers = list(w.view, "enemySuperweaponTimers")
+            .iter()
+            .take(128)
+            .filter_map(|v| {
+                let player = text(v, "player");
+                let code = text(v, "type");
+                let seconds = num(v, "displaySecondsRemaining")?;
+                (!player.is_empty() && valid(code) && seconds >= 0)
+                    .then_some((player, code, seconds))
+            })
+            .collect::<Vec<_>>();
+        let mut targets = Vec::new();
+        let mut index = BTreeMap::new();
+        let mut grids: BTreeMap<&str, Grid> = BTreeMap::new();
+        for &o in w.targets.values() {
+            let enemy = w.enemy(o.id);
+            if !enemy && !TECH.contains(&o.code) {
+                continue;
+            }
+            let s = book.profile(o);
+            let danger = threat(s);
+            let grid = grids.entry(owner(o)).or_default();
+            if enemy {
+                *grid.names.entry(o.code.to_owned()).or_default() += 1;
+                if building(o) || s.building {
+                    grid.supply += output(s, o).max(0);
+                    grid.consumption += (-s.power).max(0);
+                    if s.powered {
+                        grid.defense = (grid.defense + price(s)).min(100000);
+                    }
+                    if FACTORY.contains(&o.code) {
+                        grid.capacity += 1;
+                    }
+                }
+            }
+            index.insert(o.id, targets.len());
+            targets.push(Target {
+                disruption: Default::default(),
+                technology: 0,
+                object: o,
+                stats: s,
+                enemy,
+                danger,
+                value: price(s),
+                outage: false,
+                chain: 0,
+            });
+        }
+        let allies = w
+            .bases
+            .iter()
+            .chain(&w.units)
+            .map(|&o| (o, book.profile(o)))
+            .collect::<Vec<_>>();
+        for i in 0..targets.len() {
+            let t = targets[i];
+            let o = t.object;
+            let c = o.code;
+            let g = &grids[owner(o)];
+            let mut extra = 0;
+            if t.enemy {
+                if g.rebuilding(c, book) {
+                    extra += 2050;
+                }
+                if SUPER.contains(&c) {
+                    extra += if policy.superweapons { 2100 } else { 700 };
+                }
+                // Zero is a display bucket, never a readiness signal. Do not transfer a
+                // countdown to another owner, a hidden structure or an unrelated launcher.
+                if (building(o) || t.stats.building)
+                    && let Some(left) = timers
+                        .iter()
+                        .filter(|&&(p, k, _)| p == owner(o) && book.supports(c, k))
+                        .map(|x| x.2)
+                        .min()
+                {
+                    extra += (120 - left.min(120)) * 25;
+                }
+                if YARD.contains(&c) {
+                    let can_rebuild = REBUILD.iter().any(|&(y, f, d, m)| {
+                        c == y
+                            && (g.has(m)
+                                || g.has(f)
+                                    && g.has(d)
+                                    && book.permitted(m)
+                                    && book.requires(m, f)
+                                    && book.requires(m, d))
+                    });
+                    extra += if can_rebuild { -850 } else { 250 };
+                }
+                if !policy.knobs.on("technology")
+                    && LAB.contains(&c)
+                    && policy.superweapons
+                    && !SUPER.iter().any(|k| g.has(k))
+                {
+                    extra += 1850;
+                }
+                if FACTORY.contains(&c) {
+                    extra += 1550 / g.capacity.max(1);
+                }
+                use crate::options::Focus;
+                let prefer = match policy.focus {
+                    Focus::Power => t.stats.power > 0,
+                    Focus::Oil => c == "CAOILD",
+                    Focus::Factory => FACTORY.contains(&c),
+                    Focus::Yard => YARD.contains(&c),
+                    Focus::Refinery => REFINERY.contains(&c),
+                    Focus::Adaptive => false,
+                };
+                if prefer {
+                    extra += 4800;
+                }
+                if BARRACKS.contains(&c) {
+                    extra += if g.capacity == 0 { 850 } else { 350 };
+                }
+                if REFINERY.contains(&c) || MINER.contains(&c) || c == "CAOILD" {
+                    extra += match policy.style {
+                        Style::Economy | Style::Control => 1250,
+                        _ => 760,
+                    };
+                }
+                if t.stats.power > 0 && g.cut(output(t.stats, o)) {
+                    extra += g.defense.min(6500) * 3 / 4;
+                    targets[i].outage = true;
+                }
+                if !building(o) && o.pos.d(w.home) < 225 {
+                    extra += 1100;
+                }
+                if t.danger > 0 && o.pos.d(w.home) < 81 {
+                    extra += 750;
+                }
+            } else {
+                extra = -t.value;
+            }
+            if t.stats.explodes && t.stats.death.radius > 0 {
+                let collateral = |a: Object, s: Stats| {
+                    let d = point(o.pos).distance(point(a.pos));
+                    let damage = t.stats.blast(&s).at(d);
+                    let hp = s.hp(a);
+                    ((i64::from(price(s)) * i64::from(damage.min(hp))) / i64::from(s.full)) as i32
+                };
+                let mut chain = 0i64;
+                for (j, other) in targets.iter().enumerate() {
+                    if i != j && other.enemy {
+                        chain += i64::from(collateral(other.object, other.stats));
+                    }
+                }
+                for &(a, s) in &allies {
+                    chain -= 2 * i64::from(collateral(a, s));
+                }
+                for o in list(w.view, "allies") {
+                    if let Some(p) = Cell::at(o)
+                        && point(p).distance(point(t.center())) <= t.stats.death.radius
+                    {
+                        chain -= 1000;
+                    }
+                }
+                targets[i].chain = chain.clamp(-20000, 20000) as i32;
+            }
+            targets[i].value = (t.value + extra).clamp(0, 100000);
+        }
+        let objective = targets
+            .iter()
+            .filter(|t| t.enemy && (building(t.object) || t.stats.building))
+            .max_by_key(|t| t.priority())
+            .map(|t| t.center());
+        Self {
+            targets,
+            index,
+            grids,
+            objective,
+            knowledge: Default::default(),
+            directive: Default::default(),
+            projectiles,
+            timers: timers.len(),
+        }
+    }
+}

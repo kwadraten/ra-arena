@@ -1,0 +1,748 @@
+use super::*;
+use crate::{
+    execute::resolve,
+    rules::{Book, tests::compile},
+    strategic::Intel,
+    tracking::Registry,
+    world::World,
+};
+use serde_json::json;
+
+fn book() -> Book {
+    compile(
+        r#"
+[AircraftTypes]
+2=BEAG
+3=ORCA
+4=FALC
+5=HORNET
+[VehicleTypes]
+5=MTNK
+6=DEST
+7=AEGIS
+8=SHAD
+9=DRED
+10=DISK
+[BuildingTypes]
+4=GAAIRC
+5=GAWEAP
+6=GAREFN
+7=GAYARD
+8=NASAM
+[GAAIRC]
+NumberOfDocks=4
+Power=-50
+Cost=1000
+[BEAG]
+Primary=B
+Cost=1200
+Speed=14
+Ammo=1
+Strength=200
+[ORCA]
+Primary=H
+Cost=1200
+Speed=14
+Ammo=1
+Strength=200
+[HORNET]
+Primary=B
+Speed=14
+Ammo=1
+Strength=200
+[FALC]
+Primary=H
+Speed=14
+Ammo=1
+Strength=200
+[B]
+Damage=200
+Range=6
+ROF=20
+[H]
+Damage=150
+Range=6
+ROF=20
+[GAWEAP]
+Strength=380
+Cost=2000
+[GAREFN]
+Strength=1000
+Cost=2000
+[MTNK]
+Primary=Gun
+Speed=7
+Strength=300
+Cost=700
+[DEST]
+Primary=B
+Naval=yes
+Speed=7
+Strength=600
+Cost=1000
+[AEGIS]
+Primary=Flak
+Naval=yes
+Speed=7
+Strength=600
+Cost=1200
+[SHAD]
+Primary=B
+Speed=10
+BalloonHover=yes
+Passengers=5
+[DISK]
+Primary=B
+Speed=12
+BalloonHover=yes
+[DRED]
+Primary=Launcher
+Naval=yes
+Speed=5
+[Launcher]
+Damage=1
+Range=25
+ROF=80
+Spawner=yes
+[NASAM]
+Primary=Flak
+Power=-50
+Powered=yes
+[BuildingTypes]
+11=GAPOWR
+12=FREEAA
+13=YAPOWR
+[YAPOWR]
+Power=150
+Strength=700
+[GAPOWR]
+Power=200
+Strength=750
+[FREEAA]
+Primary=Flak
+Power=0
+Powered=yes
+[VehicleTypes]
+11=ROVER
+[ROVER]
+Primary=Flak
+Strength=175
+Speed=7
+[GAYARD]
+Cost=1000
+Power=-25
+[FV]
+Cost=600
+"#,
+    )
+}
+fn base(i: u32, n: usize) -> Value {
+    let mut units = vec![];
+    let mut actions = vec![];
+    for j in 0..n {
+        let id = format!("a{i}_{j}");
+        units.push(json!({"id":id,"x":6,"y":7+j,"category":"aircraft","type":"BEAG","health":100}));
+        actions.push(json!({"kind":"attack","id":format!("strike{i}_{j}"),"unit":id,"target":format!("e{i}")}));
+    }
+    json!({"tick":i,"frame":16*i,"maxOrdersPerStep":5,"rally":[5,7],"units":units,
+        "buildings":[{"id":"pad","x":5,"y":7,"type":"GAAIRC","category":"building"},
+         {"id":"ref","x":6,"y":6,"type":"GAREFN","category":"building"}],
+        "production":[],"neutralBuildings":[],"actions":actions,"terrain":[],"exploredTerrain":[],
+        "players":[{"own":true,"country":"Alliance"}],
+        "enemies":[{"id":format!("e{i}"),"x":22,"y":7,"type":"GAWEAP","category":"building","owner":"foe","health":100}],
+        "economy":{"credits":5000,"powerOutput":200,"powerDrain":100}})
+}
+
+fn add(v: &mut Value, k: &str, item: Value) {
+    v[k].as_array_mut().unwrap().push(item);
+}
+fn offer(v: &mut Value, code: &str) {
+    add(
+        v,
+        "actions",
+        json!({"id":format!("p{code}"),"kind":"produce","type":code}),
+    );
+}
+fn tank(v: &mut Value, x: i32) {
+    add(
+        v,
+        "units",
+        json!({"id":format!("u{x}"),"x":x,"y":7,"category":"vehicle","type":"MTNK","health":100}),
+    );
+}
+fn water_rect(v: &mut Value, width: i32, height: i32) {
+    for x in 6..6 + width {
+        for y in 7..7 + height {
+            add(v, "terrain", json!({"x":x,"y":y,"kind":2}));
+        }
+    }
+}
+
+struct Scene {
+    state: AirSea,
+    book: Book,
+    reg: Registry,
+    map: Geography,
+    no_cover: bool,
+    no_priority: bool,
+}
+impl Default for Scene {
+    fn default() -> Self {
+        Self {
+            state: Default::default(),
+            book: book(),
+            no_cover: false,
+            no_priority: false,
+            reg: Default::default(),
+            map: Default::default(),
+        }
+    }
+}
+struct ResultView {
+    orders: Vec<String>,
+    tasks: Activity,
+    needs: Vec<(u8, &'static str)>,
+}
+impl Scene {
+    fn step(&mut self, v: Value, island: bool, lock: bool, send: bool) -> ResultView {
+        let w = World::read(&v).unwrap();
+        self.map.update(&w);
+        let ids = self.reg.advance(&w, &self.book);
+        let mut intel = Intel::read(&w, &self.book, Default::default());
+        if island {
+            intel.directive.opening = Opening::Island;
+        }
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &self.map,
+            book: &self.book,
+            policy: if self.no_cover || self.no_priority {
+                let flag = if self.no_cover {
+                    "air-cover"
+                } else {
+                    "air-priority"
+                };
+                crate::options::Options::parse(["--ablate".into(), flag.into()])
+                    .unwrap()
+                    .policy
+            } else {
+                Default::default()
+            },
+        };
+        let mut tasks = Activity::default();
+        if lock {
+            tasks.occupied.insert(ids.id(w.units[0]));
+        }
+        let mut out = vec![];
+        self.state.plan(&t, &mut tasks, &mut out);
+        let orders = resolve(&w, out);
+        self.state.submitted(&t, if send { &orders } else { &[] });
+        ResultView {
+            orders,
+            tasks,
+            needs: needs(&t),
+        }
+    }
+    fn advance(&mut self, v: Value) -> ResultView {
+        self.step(v, false, false, true)
+    }
+}
+
+#[test]
+fn a_joint_sortie_survives_duplicate_queue_bids_and_a_full_column() {
+    for (limit, expected) in [(16, 2), (3, 2), (2, 0)] {
+        let mut v = base(0, 2);
+        v["maxOrdersPerStep"] = json!(limit);
+        add(
+            &mut v,
+            "actions",
+            json!({"id":"produce","kind":"produce","type":"MTNK","category":"vehicle"}),
+        );
+        for i in 0..20 {
+            add(
+                &mut v,
+                "units",
+                json!({"id":format!("m{i}"),"type":"MTNK","category":"vehicle","x":2,"y":20+i,"health":100,"capabilities":["march"]}),
+            );
+        }
+        let mut s = Scene::default();
+        let w = World::read(&v).unwrap();
+        s.map.update(&w);
+        let ids = Registry::default().advance(&w, &s.book);
+        let intel = Intel::read(&w, &s.book, Default::default());
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &s.map,
+            book: &s.book,
+            policy: Default::default(),
+        };
+        let mut a = Activity::default();
+        let mut plan = vec![(231, Intent::Offered(&v["actions"][2])); 24];
+        s.state.plan(&t, &mut a, &mut plan);
+        plan.extend(
+            w.units
+                .iter()
+                .skip(2)
+                .map(|&u| (166, Intent::Route(u, Cell(12, 10), false))),
+        );
+        let sent = resolve(&w, plan);
+        s.state.submitted(&t, &sent);
+        assert_eq!(sent.len(), limit);
+        assert_eq!(sent[0], "produce");
+        assert_eq!(
+            sent.iter().filter(|s| s.starts_with("strike")).count(),
+            expected
+        );
+        assert_eq!(s.state.live.len(), expected);
+    }
+}
+
+#[test]
+fn joint_wing_and_ground_support() {
+    let mut s = Scene::default();
+    let first = s.advance(base(0, 3));
+    assert_eq!(first.orders, ["strike0_0", "strike0_1"]);
+    assert_eq!(first.tasks.events, ["wing_claim", "wing_claim"]);
+    assert_eq!(s.state.live.len(), 2);
+    let mut next = base(1, 2);
+    next["enemies"][0]["health"] = json!(60);
+    let state = s.advance(next);
+    assert!(state.orders.is_empty());
+    assert_eq!(state.tasks.verified, 0);
+    assert!(state.tasks.events.contains(&"sortie_target_hp_down"));
+    let mut lone = base(0, 1);
+    assert!(Scene::default().advance(lone.clone()).orders.is_empty());
+    tank(&mut lone, 16);
+    assert_eq!(Scene::default().advance(lone).orders, ["strike0_0"]);
+}
+
+#[test]
+fn conserve_aircraft_around_known_aa() {
+    for (x, y, expected) in [(14, 7, 0), (15, 16, 0), (14, 18, 2), (39, 7, 2)] {
+        let mut v = base(0, 2);
+        add(
+            &mut v,
+            "enemies",
+            json!({"id":"aa","x":x,"y":y,"type":"NASAM","category":"building"}),
+        );
+        assert_eq!(
+            Scene::default().advance(v).orders.len(),
+            expected,
+            "{x} {y}"
+        );
+    }
+    assert!(distance_to_path(Cell(0, 0), Cell(0, 0), Cell(0, 0), 3));
+    assert!(!distance_to_path(Cell(511, 511), Cell(0, 0), Cell(0, 0), 3));
+}
+
+#[test]
+fn no_alias_reuse_or_assumed_kill() {
+    let mut s = Scene::default();
+    assert_eq!(s.advance(base(0, 2)).orders.len(), 2);
+    let mut v = base(1, 2);
+    v["enemies"][0]["owner"] = json!("other");
+    let changed = s.advance(v);
+    assert_eq!(changed.tasks.interrupted, 2);
+    assert!(s.state.live.is_empty() && changed.orders.is_empty());
+    assert_eq!(changed.tasks.verified, 0);
+    assert_eq!(s.advance(base(8, 2)).orders.len(), 2);
+    let mut absent = base(9, 0);
+    absent["enemies"] = json!([]);
+    let gone = s.advance(absent);
+    assert_eq!(gone.tasks.interrupted, 2);
+    assert!(s.state.live.is_empty());
+}
+
+#[test]
+fn expired_near_pad_is_not_proof_of_rearm() {
+    let mut s = Scene::default();
+    s.advance(base(0, 2));
+    let step = s.advance(base(3, 2));
+    assert_eq!(step.tasks.events, ["sortie_near_pad", "sortie_near_pad"]);
+    assert!(s.state.live.is_empty() && step.orders.is_empty());
+    assert!(s.advance(base(4, 2)).orders.is_empty());
+    assert_eq!(s.advance(base(6, 2)).orders.len(), 2);
+}
+
+#[test]
+fn no_specialist_transport_or_missile_orders() {
+    for code in ["HORNET", "FALC", "SHAD", "V3ROCKET", "unknown"] {
+        let mut v = base(0, 2);
+        for u in v["units"].as_array_mut().unwrap() {
+            u["type"] = json!(code);
+        }
+        assert!(Scene::default().advance(v).orders.is_empty(), "{code}");
+    }
+    let mut s = Scene::default();
+    assert!(s.step(base(0, 2), false, true, true).orders.is_empty());
+    assert_eq!(s.step(base(1, 2), false, false, false).orders.len(), 2);
+    assert!(s.state.live.is_empty());
+    let mut v = base(2, 2);
+    v["actions"] = json!([]);
+    assert!(s.advance(v).orders.is_empty());
+}
+
+#[test]
+fn dock_budget_country_and_power() {
+    let mut v = base(0, 0);
+    for code in ["BEAG", "ORCA"] {
+        offer(&mut v, code);
+    }
+    tank(&mut v, 7);
+    assert_eq!(Scene::default().advance(v.clone()).needs, [(232, "BEAG")]);
+    for cash in [2299, 2300] {
+        let mut row = v.clone();
+        row["economy"]["credits"] = json!(cash);
+        assert_eq!(
+            Scene::default().advance(row).needs.len(),
+            usize::from(cash == 2300)
+        );
+    }
+    v["players"][0]["country"] = json!("Americans");
+    tank(&mut v, 8);
+    assert_eq!(Scene::default().advance(v.clone()).needs, [(215, "ORCA")]);
+    v["economy"]["powerOutput"] = json!(1);
+    assert!(Scene::default().advance(v).needs.is_empty());
+    let mut full = base(0, 4);
+    tank(&mut full, 8);
+    offer(&mut full, "BEAG");
+    assert!(Scene::default().advance(full).needs.is_empty());
+}
+
+#[test]
+fn connected_water_and_shipyard_request() {
+    for (width, height, island, expected) in [
+        (0, 0, true, false),
+        (32, 1, true, false),
+        (4, 7, true, false),
+        (4, 8, true, true),
+        (4, 8, false, false),
+    ] {
+        let mut v = base(0, 0);
+        water_rect(&mut v, width, height);
+        offer(&mut v, "GAYARD");
+        let result = Scene::default().step(v, island, false, true);
+        assert_eq!(
+            result.needs.contains(&(225, "GAYARD")),
+            expected,
+            "{width} {height} {island}"
+        );
+    }
+}
+
+#[test]
+fn coast_standoff_and_inland_rejection() {
+    for (code, x, expected) in [
+        ("DEST", 11, true),
+        ("DEST", 15, false),
+        ("DRED", 22, true),
+        ("DRED", 33, false),
+    ] {
+        let mut v = base(0, 1);
+        v["units"][0]["type"] = json!(code);
+        v["units"][0]["category"] = json!("naval");
+        v["enemies"][0]["x"] = json!(x);
+        water_rect(&mut v, 4, 4);
+        assert_eq!(
+            !Scene::default().advance(v).orders.is_empty(),
+            expected,
+            "{code} {x}"
+        );
+    }
+}
+
+#[test]
+fn anti_air_and_island_escort_never_bypass_offers() {
+    let mut v = base(0, 0);
+    add(
+        &mut v,
+        "buildings",
+        json!({"id":"yard","x":6,"y":7,"category":"building","type":"GAYARD"}),
+    );
+    add(
+        &mut v,
+        "enemies",
+        json!({"id":"sky","x":8,"y":12,"category":"aircraft","type":"BEAG"}),
+    );
+    assert!(
+        Scene::default()
+            .step(v.clone(), true, false, true)
+            .needs
+            .is_empty()
+    );
+    for c in ["FV", "DEST", "AEGIS"] {
+        offer(&mut v, c);
+    }
+    let r = Scene::default().step(v, true, false, true);
+    assert_eq!(r.needs, [(234, "FV"), (233, "AEGIS"), (224, "DEST")]);
+}
+
+#[test]
+fn return_only_uses_a_current_move_candidate() {
+    let mut s = Scene::default();
+    let mut first = base(0, 1);
+    first["enemies"][0]["health"] = json!(35);
+    assert_eq!(s.advance(first).orders, ["strike0_0"]);
+    let mut airborne = base(1, 1);
+    airborne["units"][0]["x"] = json!(10);
+    airborne["enemies"][0]["health"] = json!(35);
+    assert!(s.advance(airborne).orders.is_empty());
+    let mut danger = base(2, 1);
+    danger["units"][0]["x"] = json!(13);
+    danger["units"][0]["health"] = json!(33);
+    danger["units"][0]["capabilities"] = json!(["enter"]);
+    danger["terrain"] = json!([{"x":10,"y":7,"kind":0}]);
+    danger["actions"] = json!([{"id":"near","kind":"move","unit":"a2_0","x":10,"y":7}]);
+    let diverted = s.advance(danger);
+    assert_eq!(diverted.orders, ["near"]);
+    assert_eq!(diverted.tasks.events, ["sortie_return_attempt"]);
+    let mut near = base(3, 1);
+    near["units"][0]["x"] = json!(10);
+    let back = s.advance(near);
+    assert_eq!(back.tasks.events, ["sortie_return_offset"]);
+    assert!(s.state.live.is_empty());
+    assert_eq!(back.tasks.verified, 0);
+}
+
+#[test]
+fn unconfirmed_order_expires_and_can_be_reassigned() {
+    let mut s = Scene::default();
+    let make = |i| {
+        let mut row = base(i, 1);
+        row["units"][0]["type"] = json!("DISK");
+        row["units"][0]["category"] = json!("vehicle");
+        row
+    };
+    assert_eq!(s.advance(make(0)).orders, ["strike0_0"]);
+    assert!(s.advance(make(4)).orders.is_empty());
+    let expired = s.advance(make(5));
+    assert_eq!(expired.tasks.events, ["sortie_expired"]);
+    assert_eq!(expired.tasks.interrupted, 1);
+    assert_eq!(s.advance(make(7)).orders, ["strike7_0"]);
+}
+fn protected(i: u32) -> Value {
+    let mut v = base(i, 2);
+    add(
+        &mut v,
+        "enemies",
+        json!({"id":format!("aa{i}"),"type":"NASAM","category":"building","x":16,"y":8,"owner":"foe","health":100}),
+    );
+    add(
+        &mut v,
+        "enemies",
+        json!({"id":format!("grid{i}"),"type":"GAPOWR","category":"building","x":28,"y":5,"owner":"foe","health":100}),
+    );
+    v
+}
+#[test]
+fn nearby_suppression_requires_a_usable_low_risk_offer_and_claims_no_tank() {
+    for (mode, boost) in [
+        ("aligned", true),
+        ("locked", false),
+        ("unoffered", false),
+        ("far", false),
+        ("injured", false),
+        ("risk", false),
+        ("off", false),
+        ("wing-hurt", false),
+    ] {
+        let mut s = Scene {
+            no_priority: mode == "off",
+            ..Default::default()
+        };
+        let mut v = protected(0);
+        let x = if mode == "far" { 5 } else { 13 };
+        tank(&mut v, x);
+        if mode != "unoffered" {
+            add(
+                &mut v,
+                "actions",
+                json!({"id":"help","unit":format!("u{x}"),"target":"aa0","kind":"attack"}),
+            );
+        }
+        if mode == "injured" {
+            v["units"][2]["health"] = json!(35);
+        }
+        if mode == "wing-hurt" {
+            v["units"][0]["health"] = json!(35);
+            v["units"][1]["health"] = json!(35);
+        }
+        if mode == "risk" {
+            add(
+                &mut v,
+                "enemies",
+                json!({"id":"enemy","type":"MTNK","category":"vehicle","x":15,"y":7,"owner":"foe","health":100}),
+            );
+        }
+        if mode == "locked" {
+            v["units"].as_array_mut().unwrap().swap(0, 2);
+        }
+        let r = s.step(v, false, mode == "locked", true);
+        assert_eq!(
+            r.tasks.events.contains(&"wing_local_priority"),
+            boost,
+            "{mode}"
+        );
+        assert_eq!(r.tasks.air_targets["aa0"] > 1650, boost, "{mode}");
+        assert_eq!(
+            r.tasks.occupied.len(),
+            2 + usize::from(mode == "locked"),
+            "{mode}"
+        );
+        assert!(r.orders.is_empty(), "{mode}");
+        assert!(
+            !s.advance(base(1, 0))
+                .tasks
+                .events
+                .contains(&"wing_local_priority")
+        );
+    }
+}
+
+#[test]
+fn ground_priority_only_for_same_owner_decisive_power() {
+    let mut s = Scene::default();
+    let r = s.advance(protected(0));
+    assert!(r.orders.is_empty());
+    assert_eq!(r.tasks.occupied.len(), 2);
+    assert_eq!(r.tasks.air_targets["aa0"], 1650);
+    assert_eq!(r.tasks.air_targets["grid0"], 1450);
+    let mut v = protected(1);
+    v["enemies"][2]["owner"] = json!("other");
+    let a = s.advance(v).tasks;
+    assert_eq!(a.air_targets.len(), 1);
+    assert!(a.air_targets.contains_key("aa1"));
+    let mut v = protected(2);
+    add(
+        &mut v,
+        "enemies",
+        json!({"id":"other","type":"GAPOWR","owner":"foe","category":"building","x":25,"y":12,"health":100}),
+    );
+    let a = s.advance(v).tasks;
+    assert_eq!(a.air_targets.len(), 1);
+    let mut v = protected(3);
+    v["enemies"].as_array_mut().unwrap().pop();
+    let r = s.advance(v);
+    assert!(r.orders.is_empty());
+    assert!(r.tasks.air_targets.contains_key("aa3"));
+}
+#[test]
+fn mobile_unpowered_and_other_sides_prevent_grid_shortcut() {
+    for (kind, owner, category) in [
+        ("ROVER", "foe", "vehicle"),
+        ("FREEAA", "foe", "building"),
+        ("NASAM", "other", "building"),
+    ] {
+        let mut v = protected(0);
+        add(
+            &mut v,
+            "enemies",
+            json!({"id":"extra","type":kind,"category":category,"x":17,"y":9,"owner":owner,"health":100}),
+        );
+        let r = Scene::default().advance(v);
+        assert!(r.orders.is_empty());
+        assert!(r.tasks.air_targets.contains_key("extra"), "{kind}");
+        assert!(!r.tasks.air_targets.contains_key("grid0"));
+    }
+}
+#[test]
+fn stale_aa_only_blocks_and_expires() {
+    let mut s = Scene::default();
+    s.advance(protected(0));
+    for i in 1..20 {
+        let r = s.advance(base(i, 2));
+        assert!(r.orders.is_empty());
+        assert!(r.tasks.air_targets.is_empty());
+    }
+    assert_eq!(s.advance(base(20, 2)).orders.len(), 2);
+    let mut s = Scene::default();
+    s.advance(protected(0));
+    let mut v = base(1, 2);
+    add(
+        &mut v,
+        "buildings",
+        json!({"id":"ours","x":16,"y":8,"type":"NASAM","category":"building","health":100}),
+    );
+    assert_eq!(s.advance(v).orders.len(), 2);
+}
+#[test]
+fn mobile_aa_shorter_window_and_cell_refresh() {
+    let mut s = Scene::default();
+    let mut v = protected(0);
+    v["enemies"][1]["type"] = json!("ROVER");
+    v["enemies"][1]["category"] = json!("vehicle");
+    assert!(s.advance(v).orders.is_empty());
+    assert!(s.advance(base(1, 2)).orders.is_empty());
+    assert_eq!(s.advance(base(4, 2)).orders.len(), 2);
+    let mut s = Scene::default();
+    s.advance(protected(0));
+    let mut v = base(1, 2);
+    add(&mut v, "terrain", json!({"x":16,"y":8,"kind":0}));
+    assert_eq!(s.advance(v).orders.len(), 2);
+}
+#[test]
+fn air_cover_ablation_preserves_old_hard_veto() {
+    let mut s = Scene {
+        no_cover: true,
+        ..Default::default()
+    };
+    let r = s.advance(protected(0));
+    assert!(r.tasks.air_targets.is_empty() && r.orders.is_empty());
+    assert_eq!(s.advance(base(1, 2)).orders.len(), 2);
+}
+#[test]
+fn attrition_requires_confirmed_sortie_and_aggregate_decrease() {
+    let mut s = Scene::default();
+    s.advance(base(0, 2));
+    let r = s.advance(base(1, 0));
+    assert!(r.tasks.events.contains(&"wing_attrition_pause"));
+    for i in 2..=16 {
+        assert!(s.advance(base(i, 2)).orders.is_empty());
+    }
+    assert_eq!(s.advance(base(17, 2)).orders.len(), 2);
+    let mut s = Scene::default();
+    s.step(base(0, 2), false, false, false);
+    assert!(s.advance(base(1, 0)).tasks.events.is_empty());
+    assert_eq!(s.advance(base(2, 2)).orders.len(), 2);
+    let mut v = base(0, 2);
+    v["units"][0]["health"] = json!(60);
+    assert!(Scene::default().advance(v).orders.is_empty());
+}
+#[test]
+fn uncertain_second_producer_prevents_power_bonus() {
+    for (code, hp) in [("GAPOWR", 24), ("YAPOWR", 20)] {
+        let mut v = protected(0);
+        add(
+            &mut v,
+            "enemies",
+            json!({"id":"other","x":30,"y":6,"type":code,"owner":"foe","health":hp,"category":"building"}),
+        );
+        let r = Scene::default().advance(v);
+        assert!(!r.tasks.air_targets.contains_key("grid0"), "{code}");
+        assert!(r.tasks.air_targets.contains_key("aa0"));
+        assert!(r.orders.is_empty());
+    }
+}
+#[test]
+fn shared_power_for_multiple_aa_positions_and_alias_refresh() {
+    let mut s = Scene::default();
+    let mut v = protected(0);
+    add(
+        &mut v,
+        "enemies",
+        json!({"id":"two","x":12,"y":7,"type":"NASAM","owner":"foe","health":100,"category":"building"}),
+    );
+    let r = s.advance(v);
+    assert_eq!(r.tasks.air_targets["grid0"], 2500);
+    let mut v = protected(1);
+    v["enemies"][1]["x"] = json!(39);
+    add(&mut v, "terrain", json!({"x":12,"y":7,"kind":0}));
+    add(&mut v, "terrain", json!({"x":16,"y":8,"kind":0}));
+    let r = s.advance(v);
+    assert!(r.tasks.air_targets.is_empty());
+    assert_eq!(r.orders.len(), 2);
+}

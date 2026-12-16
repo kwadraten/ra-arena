@@ -1,0 +1,390 @@
+use super::*;
+use crate::{
+    execute::resolve,
+    geography::Geography,
+    rules::{Book, tests::compile},
+    strategic::Intel,
+    tracking::Registry,
+    world::World,
+};
+use serde_json::json;
+
+fn book(extra: &str) -> Book {
+    compile(&format!(
+        r#"
+[InfantryTypes]
+4=E1
+5=GGI
+6=DESO
+[E1]
+Strength=120
+Speed=5
+Cost=200
+Primary=Base
+Secondary=Strong
+DeployFire=yes
+Deployer=yes
+Crushable=yes
+[GGI]
+Strength=150
+Speed=4
+Cost=400
+Primary=Base
+Secondary=Guard
+DeployFire=yes
+Deployer=yes
+Crushable=yes
+DeployedCrushable=no
+[DESO]
+Strength=150
+Speed=4
+Cost=600
+Primary=Base
+Secondary=Zone
+DeployFire=yes
+Deployer=yes
+Crushable=no
+[Base]
+Damage=15
+Range=4
+ROF=20
+[Strong]
+Damage=25
+Range=5
+ROF=15
+[Guard]
+Damage=40
+Range=8
+ROF=40
+Warhead=Small
+Projectile=Both
+[Both]
+AA=yes
+AG=yes
+[Small]
+CellSpread=.5
+[Zone]
+Damage=1
+Range=4
+ROF=60
+RadLevel=500
+Warhead=Field
+[Field]
+CellSpread=10
+[APOC]
+Speed=6
+Crusher=yes
+{extra}"#
+    ))
+}
+
+struct Test {
+    book: Book,
+    reg: Registry,
+    map: Geography,
+    state: Posture,
+}
+impl Default for Test {
+    fn default() -> Self {
+        Self {
+            book: book(""),
+            reg: Default::default(),
+            map: Default::default(),
+            state: Default::default(),
+        }
+    }
+}
+fn enemy(code: &str, category: &str, x: i32) -> Value {
+    json!({"id":format!("foe{x}"),"type":code,"x":x,"y":10,"category":category,"health":100})
+}
+fn v(code: &str, i: u32, mobile: bool) -> Value {
+    let id = format!("u{i}");
+    let mut actions = vec![json!({"id":format!("d{i}"),"kind":"deploy","unit":id})];
+    if mobile {
+        actions.push(json!({"id":format!("m{i}"),"kind":"move","unit":id,"x":9,"y":10}));
+    }
+    let enemies = match code {
+        "GGI" => vec![enemy("APOC", "vehicle", 17)],
+        "DESO" => vec![
+            enemy("I", "infantry", 12),
+            enemy("I", "infantry", 13),
+            enemy("I", "infantry", 14),
+        ],
+        _ => vec![enemy("I", "infantry", 15)],
+    };
+    json!({"tick":i,"frame":i*16,"maxOrdersPerStep":4,"rally":[4,10],"units":[{"id":id,"type":code,
+        "x":10,"y":10,"category":"infantry","health":100,"veterancy":0}],"allies":[],
+        "buildings":[],"actions":actions,"enemies":enemies,"neutralBuildings":[],"production":[],
+        "terrain":[{"x":9,"y":10,"kind":0}],"exploredTerrain":[]})
+}
+impl Test {
+    fn step(&mut self, v: Value, lock: bool, send: bool) -> (Vec<String>, Activity) {
+        let w = World::read(&v).unwrap();
+        self.map.update(&w);
+        let ids = self.reg.advance(&w, &self.book);
+        let intel = Intel::read(&w, &self.book, Default::default());
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            book: &self.book,
+            map: &self.map,
+            policy: Default::default(),
+        };
+        let mut tasks = Activity::default();
+        if lock {
+            tasks.occupied.insert(ids.id(w.units[0]));
+        }
+        let mut plan = w
+            .offers
+            .iter()
+            .filter(|a| a["kind"] == "produce")
+            .flat_map(|&a| vec![(160, Intent::Offered(a)); 8])
+            .collect();
+        self.state.plan(&t, &mut tasks, &mut plan);
+        let orders = resolve(&w, plan);
+        self.state.submitted(&t, if send { &orders } else { &[] });
+        (orders, tasks)
+    }
+    fn play(&mut self, v: Value) -> Vec<String> {
+        self.step(v, false, true).0
+    }
+}
+
+#[test]
+fn roles_and_deploy_fire_rules() {
+    for code in ["E1", "GGI", "DESO"] {
+        assert_eq!(Test::default().play(v(code, 0, true)), ["d0"], "{code}");
+        assert!(Test::default().play(v(code, 0, false)).is_empty(), "{code}");
+        let mut s = Test {
+            book: book(&format!("[{code}]\nDeployFire=no")),
+            ..Default::default()
+        };
+        assert!(s.play(v(code, 0, true)).is_empty(), "{code}");
+    }
+    let mut air = v("GGI", 0, true);
+    air["enemies"] = json!([enemy("A", "aircraft", 18)]);
+    assert_eq!(Test::default().play(air), ["d0"]);
+    let mut wrong = v("GGI", 0, true);
+    wrong["enemies"] = json!([enemy("I", "infantry", 14)]);
+    assert!(Test::default().play(wrong).is_empty());
+}
+
+#[test]
+fn one_toggle_then_release_once_and_confirm_mobility() {
+    let mut s = Test::default();
+    assert_eq!(s.play(v("GGI", 0, true)), ["d0"]);
+    for i in 1..=3 {
+        let (orders, a) = s.step(v("GGI", i, false), false, true);
+        assert!(
+            orders.is_empty() && a.occupied.len() == 1 && a.verified == 0,
+            "i={i}"
+        );
+    }
+    let mut empty = v("GGI", 4, false);
+    empty["enemies"] = json!([]);
+    assert_eq!(s.play(empty), ["d4"]);
+    assert!(s.play(v("GGI", 5, false)).is_empty());
+    let (orders, activity) = s.step(v("GGI", 6, true), false, true);
+    assert!(orders.is_empty() && activity.occupied.is_empty());
+    assert_eq!(activity.events, ["mobility_offer_returned"]);
+    assert!(s.play(v("GGI", 7, true)).is_empty());
+}
+
+#[test]
+fn ordinary_crush_window_differs_by_posture() {
+    for (code, x, should) in [
+        ("E1", 14, false),
+        ("GGI", 14, true),
+        ("GGI", 12, false),
+        ("GGI", 19, false),
+    ] {
+        let mut obs = v(code, 0, true);
+        obs["enemies"] = json!([enemy("APOC", "vehicle", x)]);
+        assert_eq!(!Test::default().play(obs).is_empty(), should, "{code} {x}");
+    }
+}
+
+#[test]
+fn crowd_and_field_counterexamples() {
+    for k in [
+        "friend", "ally", "ore", "base", "neutral", "few", "missing", "no-rad",
+    ] {
+        let mut obs = v("DESO", 0, true);
+        let mut s = Test::default();
+        match k {
+            "friend" => obs["units"]
+                .as_array_mut()
+                .unwrap()
+                .push(enemy("I", "infantry", 20)),
+            "ally" => obs["allies"] = json!([enemy("I", "infantry", 20)]),
+            "ore" => obs["terrain"][0]["kind"] = json!(5),
+            "base" => obs["buildings"] = json!([enemy("BASE", "building", 20)]),
+            "neutral" => obs["neutralBuildings"] = json!([enemy("BASE", "building", 20)]),
+            "few" => obs["enemies"].as_array_mut().unwrap().truncate(2),
+            "missing" => obs["allies"] = Value::Null,
+            "no-rad" => s.book = book("[Zone]\nRadLevel=0"),
+            _ => unreachable!(),
+        }
+        assert!(s.play(obs).is_empty(), "{k}");
+    }
+    let mut danger = v("GGI", 0, true);
+    danger["units"]
+        .as_array_mut()
+        .unwrap()
+        .push(enemy("I", "infantry", 16));
+    assert!(Test::default().play(danger).is_empty());
+}
+
+const RAD_RULES: &str = "[Radiation]\nRadLevelMax=500\nRadLevelDelay=90\nRadDurationMultiple=1\nRadLevelFactor=0.2\nRadApplicationDelay=16\nRadSiteWarhead=Site\n[Site]\nRadiation=yes\nVerses=100%,100%,100%,50%,10%,10%,0%,0%,0%,100%,100%\n[Field]\nRadiation=yes\nVerses=100%,100%,100%,20%,10%,10%,0%,0%,0%,100%,100%\n[DESO]\nImmuneToRadiation=yes\nDeployedCrushable=no";
+
+#[test]
+fn deployed_field_accounts_for_persistent_damage_friendly_immunity_and_rereading_the_rules() {
+    for (case, change, active) in [
+        ("heavy column", "", true),
+        (
+            "slow pulses",
+            "\n[Radiation]\nRadApplicationDelay=120",
+            false,
+        ),
+        ("immune vehicles", "\n[APOC]\nImmuneToRadiation=yes", false),
+        (
+            "zero versus",
+            "\n[Site]\nVerses=1,1,1,1,1,0,0,0,0,1,1",
+            false,
+        ),
+        (
+            "missing site",
+            "\n[Radiation]\nRadSiteWarhead=Absent",
+            false,
+        ),
+        ("vulnerable escort", "\n[DESO]\nImmuneToRadiation=no", false),
+        ("changed blast", "\n[Field]\nRadiation=no", false),
+        ("friendly in field", "", false),
+        ("outside field", "", true),
+        ("no value", "\n[Radiation]\nRadLevelFactor=0", false),
+        ("danger", "", false),
+    ] {
+        let mut s = Test {
+            book: book(&format!("{RAD_RULES}{change}")),
+            ..Default::default()
+        };
+        let mut obs = v("DESO", 0, true);
+        let mut escort = enemy("DESO", "infantry", 7);
+        escort["id"] = json!("partner");
+        obs["units"].as_array_mut().unwrap().push(escort);
+        if matches!(case, "friendly in field" | "outside field") {
+            obs["units"].as_array_mut().unwrap().push(enemy(
+                "I",
+                "infantry",
+                if active { 22 } else { 20 },
+            ));
+        }
+        obs["enemies"] = json!([
+            enemy("APOC", "vehicle", if case == "danger" { 11 } else { 12 }),
+            enemy("APOC", "vehicle", 13),
+            enemy("APOC", "vehicle", 14)
+        ]);
+        if case == "danger" {
+            s.book = book(&format!("{RAD_RULES}\n[DESO]\nCrushable=yes"));
+        }
+        assert_eq!(s.play(obs) == ["d0"], active, "{case}");
+    }
+}
+
+#[test]
+fn broken_observations_no_repeat_or_stale_toggle() {
+    let mut s = Test::default();
+    assert_eq!(s.play(v("E1", 0, true)), ["d0"]);
+    assert!(s.play(v("E1", 1, true)).is_empty());
+    let (_, a) = s.step(v("E1", 2, true), false, true);
+    assert_eq!(a.events, ["deploy_unconfirmed"]);
+    assert!(s.play(v("E1", 3, true)).is_empty());
+    assert!(s.play(v("E1", 18, false)).is_empty());
+    assert_eq!(s.play(v("E1", 19, true)), ["d19"]);
+    let mut gone = v("E1", 20, true);
+    gone["units"] = json!([]);
+    gone["actions"] = json!([]);
+    let (_, a) = s.step(gone, false, true);
+    assert_eq!(a.events, ["posture_lost"]);
+    assert!(s.state.states.is_empty());
+}
+
+#[test]
+fn zero_budget_lost_budget_and_conflict() {
+    let mut s = Test::default();
+    let mut blocked = v("E1", 0, true);
+    blocked["maxOrdersPerStep"] = json!(0);
+    assert!(s.play(blocked).is_empty());
+    assert!(s.step(v("E1", 1, true), true, true).0.is_empty());
+    assert_eq!(s.step(v("E1", 2, true), false, false).0, ["d2"]);
+    assert!(s.state.states.is_empty());
+    assert_eq!(s.play(v("E1", 3, true)), ["d3"]);
+    let (orders, tasks) = s.step(v("E1", 4, false), true, true);
+    assert!(orders.is_empty());
+    assert_eq!(tasks.events, ["posture_interrupted"]);
+}
+
+fn low(i: u32, hp: i32, rank: i32) -> Value {
+    let mut obs = v("E1", i, true);
+    obs["units"][0]["health"] = json!(hp);
+    obs["units"][0]["veterancy"] = json!(rank);
+    obs["enemies"] = json!([enemy("APOC", "vehicle", 16)]);
+    obs
+}
+
+#[test]
+fn retreat_only_improves_exposure_and_does_not_compete_with_service() {
+    for (hp, rank, lock, expect) in [
+        (18, 0, false, true),
+        (19, 0, false, false),
+        (50, 3, false, true),
+        (51, 3, false, false),
+        (30, 1, true, false),
+    ] {
+        let (orders, _) = Test::default().step(low(0, hp, rank), lock, true);
+        assert_eq!(orders == ["m0"], expect, "{hp} {rank} {lock}");
+    }
+    let mut unsafe_goal = low(0, 15, 3);
+    unsafe_goal["actions"][1]["x"] = json!(11);
+    unsafe_goal["terrain"][0]["x"] = json!(11);
+    assert!(Test::default().play(unsafe_goal).is_empty());
+}
+
+#[test]
+fn saving_a_veteran_or_deploying_can_displace_lower_priority_duplicate_bids() {
+    for (mut obs, expected) in [(low(0, 45, 3), "m0"), (v("E1", 0, true), "d0")] {
+        obs["maxOrdersPerStep"] = json!(1);
+        obs["actions"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"id":"p","kind":"produce","category":"infantry","type":"E1"}));
+        assert_eq!(Test::default().play(obs), [expected]);
+    }
+}
+
+#[test]
+fn preserve_observe_then_rejoin_and_release() {
+    let mut s = Test::default();
+    assert_eq!(s.play(low(0, 45, 3)), ["m0"]);
+    for i in 1..=2 {
+        let mut obs = low(i, 45, 3);
+        obs["units"][0]["x"] = json!(9);
+        obs["units"]
+            .as_array_mut()
+            .unwrap()
+            .push(enemy("I", "infantry", 5));
+        obs["enemies"] = json!([]);
+        obs["actions"][1]["x"] = json!(8);
+        obs["terrain"][0]["x"] = json!(8);
+        let (orders, a) = s.step(obs, false, true);
+        if i == 1 {
+            assert!(orders.is_empty() && a.occupied.len() == 1);
+            assert_eq!(a.events, ["preserve_moved"]);
+        } else {
+            assert_eq!(orders, ["m2"]);
+            assert_eq!(a.events, ["rejoin_claim"]);
+        }
+    }
+    assert!(s.play(low(3, 45, 3)).is_empty());
+}

@@ -1,0 +1,763 @@
+mod airsea;
+mod atlas;
+mod blackout;
+mod breach;
+mod calibration;
+mod campaign;
+mod capacity;
+mod combat;
+mod construction;
+mod disruption;
+mod economy;
+mod emergency;
+mod evasion;
+mod exchange;
+mod execute;
+mod extension;
+mod fronts;
+mod geography;
+mod grand;
+mod infiltration;
+mod intercept;
+mod investment;
+mod kiting;
+mod launchers;
+mod ledger;
+mod macro_budget;
+mod memory;
+mod navigation;
+mod operations;
+mod options;
+mod outpost;
+mod posture;
+#[cfg(any(test, feature = "fixture"))]
+mod prelude;
+mod production;
+mod provenance;
+mod psychic;
+mod relay;
+mod room;
+mod rules;
+mod salvage;
+mod shelters;
+mod skills;
+mod skirmishes;
+mod steer;
+mod strategic;
+mod support;
+mod tactics;
+mod takeover;
+mod territory;
+mod tower;
+mod tracking;
+mod watch;
+mod world;
+use serde_json::Value;
+use std::io::{self, Write};
+use world::*;
+#[derive(Default)]
+struct Bot {
+    clearance: extension::clearance::Manager,
+    operations: operations::Commander,
+    strategist: grand::development::Planner,
+    fronts: fronts::Commander,
+    home: Option<Cell>,
+    acquired: takeover::Manager,
+    relay: relay::Relay,
+    blackout: blackout::Blackout,
+    salvage: salvage::Salvage,
+    construction: construction::Construction,
+    emergency: emergency::Emergency,
+    support: support::Support,
+    airsea: airsea::AirSea,
+    navigation: navigation::Navigation,
+    posture: posture::Posture,
+    director: campaign::Director,
+    evasion: evasion::Evasion,
+    watch: watch::Watch,
+    intercept: intercept::Controller,
+    towers: tower::Defense,
+    memory: memory::Memory,
+    production: production::Production,
+    skills: skills::Manager,
+    spies: infiltration::CellTeam,
+    investment: investment::Investment,
+    outpost: outpost::Outpost,
+    resources: macro_budget::Ledger,
+    territory: territory::Survey,
+    room: room::Room,
+    registry: tracking::Registry,
+    origins: provenance::Census,
+    psychic: psychic::Command,
+    descent: provenance::Descent,
+    combat: combat::Combat,
+    launchers: launchers::Launchers,
+    book: rules::Book,
+    policy: options::Policy,
+    diagnostics: Option<std::fs::File>,
+    clock: Option<(u32, u32)>,
+    tactics: tactics::Tactics,
+    map: geography::Geography,
+    metrics: Option<std::fs::File>,
+}
+impl Bot {
+    fn decide(&mut self, v: &Value) -> io::Result<Vec<String>> {
+        let start = std::time::Instant::now();
+        // Wall time is diagnostic only. No budget, action or tie break can
+        // consult these marks. Store small deltas before formatting the log.
+        let mut timings = self.diagnostics.as_ref().map(|_| Vec::with_capacity(20));
+        let mut previous = start;
+        let mut mark = |name: &'static str| {
+            if let Some(samples) = &mut timings {
+                let now = std::time::Instant::now();
+                samples.push((name, now.duration_since(previous).as_micros()));
+                previous = now;
+            }
+        };
+        let mut w = World::read(v)?;
+        if self.clock.is_some_and(|(t, f)| w.tick <= t || w.frame < f) {
+            return Ok(vec![]);
+        }
+        if let Some(update) = v.get("matchInfo").filter(|v| !v.is_null()) {
+            self.room
+                .apply(update, w.frame, &mut self.book, &mut self.policy)?;
+        }
+        if self.clock.is_none() {
+            let start = w
+                .units
+                .iter()
+                .find(|u| {
+                    self.book.yard_for(u.code).is_some() && self.map.atlas.starts.contains(&u.pos)
+                })
+                .map_or(w.home, |u| u.pos);
+            self.map.atlas.bind(start)?;
+            self.home = Some(start);
+        }
+        // The first building in a fresh view can be a captured satellite.
+        // Keep the established yard while it survives, including alias churn.
+        if let Some(anchor) = self.home
+            && let Some(base) = w
+                .bases
+                .iter()
+                .filter(|u| economy::YARD.contains(&u.code))
+                .min_by_key(|u| (anchor.d(u.pos), u.pos))
+        {
+            self.home = Some(base.pos);
+            w.home = base.pos;
+        } else if let Some(mcv) = w
+            .units
+            .iter()
+            .filter(|u| self.book.yard_for(u.code).is_some())
+            .min_by_key(|u| (u.pos.d(self.home.unwrap_or(w.home)), u.pos))
+        {
+            w.home = mcv.pos;
+        }
+        if let Some(other) = self.map.atlas.opposite {
+            w.rally = Cell((w.home.0 + other.0) / 2, (w.home.1 + other.1) / 2);
+        } else if !w.bases.is_empty() && !self.map.walk(w.rally) && w.ore_at(w.rally).is_none() {
+            w.rally = w.home;
+        }
+        self.clock = Some((w.tick, w.frame));
+        let mut plan = vec![];
+        self.map.update(&w);
+        self.registry.disable_motion = !self.policy.knobs.on("motion-track");
+        mark("view");
+        let tracks = self.registry.advance(&w, &self.book);
+        mark("tracking");
+        let mut intel = strategic::Intel::read(&w, &self.book, self.policy);
+        self.memory
+            .observe(&w, &self.map, &self.book, &mut intel, self.policy);
+        mark("intel");
+        let mut tasks = combat::Activity::default();
+        let observation = combat::Turn {
+            w: &w,
+            map: &self.map,
+            book: &self.book,
+            ids: &tracks,
+            intel: &intel,
+            policy: self.policy,
+        };
+        construction::protect_products(&observation, &mut tasks);
+        if self.policy.knobs.on("superweapons") {
+            self.support.observe_flight(&observation, &mut tasks);
+            if self.policy.knobs.on("descent") {
+                self.descent.observe(
+                    &observation,
+                    self.support.landing(w.frame),
+                    self.support.landing_count(w.frame),
+                    &mut tasks,
+                );
+            }
+        }
+        let links = self
+            .policy
+            .knobs
+            .on("mind")
+            .then(|| self.psychic.observe(&observation));
+        intel.knowledge.provenance =
+            self.origins
+                .observe(&observation, self.support.landing(w.frame), |id| {
+                    self.fronts.assigned(id)
+                });
+        if let Some(links) = links {
+            intel.knowledge.links = links;
+        }
+        if self.policy.knobs.on("disruption") && self.policy.knobs.on("opponent") {
+            disruption::apply(&w, &self.book, &mut intel, self.policy);
+        }
+        intel.technology(&w, &self.book, self.policy);
+        intel.directive = self
+            .director
+            .decide(&w, &self.map, &self.book, &intel, self.policy);
+        intel.directive.position = self.territory.update(
+            &combat::Turn {
+                w: &w,
+                map: &self.map,
+                book: &self.book,
+                ids: &tracks,
+                intel: &intel,
+                policy: self.policy,
+            },
+            &self.investment,
+            &self.fronts.network,
+        );
+        intel.directive.trade = grand::trade::search(&combat::Turn {
+            w: &w,
+            map: &self.map,
+            book: &self.book,
+            ids: &tracks,
+            intel: &intel,
+            policy: self.policy,
+        });
+        if intel.directive.trade.active() {
+            intel.directive.objective = intel.directive.trade.goal;
+            intel.directive.raids = 0;
+        }
+        if !self.policy.knobs.on("projectiles") {
+            intel.projectiles.clear();
+        }
+        let turn = combat::Turn {
+            w: &w,
+            map: &self.map,
+            book: &self.book,
+            ids: &tracks,
+            intel: &intel,
+            policy: self.policy,
+        };
+        if self.diagnostics.is_some() || self.policy.knobs.on("timing") {
+            self.combat.calibration.observe(&turn);
+        }
+        mark("strategy");
+        if self.policy.knobs.on("routing") {
+            self.navigation.update(&turn);
+            self.director.island = self.navigation.report.island;
+        }
+        mark("navigation");
+        self.production.observe(&turn);
+        let grid = if self.policy.knobs.on("security") {
+            self.blackout.observe(&turn, &mut tasks)
+        } else {
+            Default::default()
+        };
+        self.outpost
+            .observe(&turn, &self.investment, &mut tasks, &mut plan);
+        self.investment.observe(&turn, &mut tasks);
+        if self.policy.knobs.on("map-budget") {
+            tasks.outlook = self
+                .resources
+                .estimate(&turn, &self.investment, &self.production);
+        }
+        mark("outlook");
+        intel.directive.operation = self
+            .operations
+            .plan(&turn, &self.investment, &tasks.outlook);
+        let turn = combat::Turn {
+            w: &w,
+            map: &self.map,
+            book: &self.book,
+            ids: &tracks,
+            intel: &intel,
+            policy: self.policy,
+        };
+        mark("campaign");
+        self.investment.plan(
+            &turn,
+            &mut tasks,
+            &mut plan,
+            &self.production,
+            &mut self.navigation,
+        );
+        mark("investment");
+        intel.directive.development =
+            self.strategist
+                .choose(&turn, &self.investment, &tasks.outlook, &self.production);
+        let turn = combat::Turn {
+            w: &w,
+            map: &self.map,
+            book: &self.book,
+            ids: &tracks,
+            intel: &intel,
+            policy: self.policy,
+        };
+        mark("development");
+        tasks.expansion = self.investment.destination.or(self.investment.next_field);
+        tasks.bridgehead = self.investment.bridgehead();
+        self.construction.plan(&turn, &mut tasks, &mut plan);
+        mark("construction");
+        self.acquired.plan(&turn, &mut tasks, &mut plan);
+        if self.policy.knobs.on("specials") && self.policy.knobs.on("emergency") {
+            self.emergency.plan(&turn, &mut tasks, &mut plan);
+        }
+        if self.policy.knobs.on("security") {
+            self.watch.protect_posts(&turn, &mut tasks);
+        }
+        let relay = self.relay.plan(
+            &turn,
+            &mut tasks,
+            &self.production,
+            &mut self.navigation,
+            &mut plan,
+        );
+        self.intercept.plan(&turn, &mut tasks, &mut plan);
+        tasks.extension = extension::assess(&turn, &self.investment, &self.production);
+        self.clearance.plan(
+            &turn,
+            &self.investment,
+            &self.production,
+            &mut tasks,
+            &mut plan,
+        );
+        tasks.raid_rest = self.spies.resting(&turn);
+        self.tactics.plan_income(&turn, &mut tasks, &mut plan);
+        let capacity = economy::plan(
+            &turn,
+            &self.investment,
+            &self.production,
+            grid,
+            &relay,
+            &mut tasks,
+            &mut plan,
+        );
+        if self.policy.knobs.on("specials") {
+            self.skills.plan(&turn, &mut tasks, &mut plan);
+            self.airsea.plan(&turn, &mut tasks, &mut plan);
+        }
+        if self.policy.knobs.on("towers") {
+            self.towers.plan(&turn, &mut tasks, &mut plan);
+        }
+        if self.policy.knobs.on("security") {
+            self.watch.plan(&turn, &mut tasks, &mut plan);
+        }
+        if self.policy.knobs.on("crates") {
+            self.salvage.plan(&turn, &mut tasks, &mut plan);
+        }
+        if self.policy.knobs.on("specials") && self.policy.knobs.on("infiltration") {
+            self.spies.plan(&turn, &mut tasks, &mut plan);
+        }
+        self.tactics.plan(&turn, &mut tasks, &mut plan);
+        if self.policy.knobs.on("superweapons") {
+            self.support.plan(&turn, &mut tasks, &mut plan);
+        }
+        if self.policy.knobs.on("projectiles") {
+            self.evasion.plan(&turn, &mut tasks, &mut plan);
+        }
+        if self.policy.knobs.on("mind") {
+            self.psychic.plan(&turn, &mut tasks, &mut plan);
+        }
+        if self.policy.knobs.on("micro") {
+            self.posture.plan(&turn, &mut tasks, &mut plan);
+        }
+        if self.policy.knobs.on("spawn-control") {
+            self.launchers.plan(&turn, &mut tasks, &mut plan);
+        }
+        mark("skills");
+        let coordinated = self.policy.knobs.on("fronts");
+        if coordinated {
+            self.fronts.plan(&turn, &mut tasks);
+        }
+        mark("fronts");
+        let mut r = self.combat.plan(&turn, &mut tasks, &mut plan);
+        mark("combat");
+        if coordinated {
+            self.fronts
+                .follow(&turn, &tasks, &self.navigation, &mut plan);
+            self.fronts.march(&turn, &tasks, &mut plan);
+        } else {
+            self.tactics.march(&turn, &tasks, &mut plan);
+        }
+        construction::preserve_unload(&turn, &mut plan);
+        mark("march");
+        let candidates = if self.policy.knobs.on("routing") {
+            steer::adjust(
+                &mut self.navigation,
+                &turn,
+                &mut tasks,
+                &mut plan,
+                &self.fronts,
+            )
+        } else {
+            execute::paths::Candidates::default()
+        };
+        watch::screen(&turn, &mut tasks, &mut plan);
+        // Diagnostic intervention on the last step only. A legacy tactics
+        // fallback can still propose entry when the raid planner is disabled.
+        if !turn.policy.knobs.on("spy-entry") {
+            execute::withhold_entry(&mut plan);
+        }
+        self.watch.routed(&turn, &plan);
+        self.intercept.routed(&turn, &plan);
+        mark("routes");
+        let mut orders = r.resolve(&w, plan);
+        let paths = candidates.apply(&turn, &mut orders);
+        let dispatched = execute::dispatched(&turn, &orders);
+        mark("resolve");
+        self.intercept.submitted(&turn, &orders);
+        if coordinated {
+            self.fronts.submitted(&turn, &tasks, &orders);
+            self.fronts
+                .remember(&turn, &tasks, &dispatched, &paths, &self.navigation);
+            self.operations.submitted(&turn, &tasks, &orders);
+        }
+        self.blackout.submitted(&turn, &orders);
+        self.relay
+            .submitted(&turn, &orders, &dispatched, &mut tasks);
+        self.acquired.submitted(&turn, &orders, &mut tasks);
+        if self.policy.knobs.on("mind") {
+            self.psychic.submitted(&turn, &orders);
+        }
+        if self.diagnostics.is_some() || self.policy.knobs.on("timing") {
+            self.combat.calibration.submitted(&turn, &orders);
+        }
+        self.support.submitted(&turn, &orders);
+        self.emergency.submitted(&turn, &orders);
+        self.airsea.submitted(&turn, &orders);
+        self.posture.submitted(&turn, &orders);
+        self.evasion.submitted(&turn, &orders);
+        self.watch.submitted(&w, &orders);
+        self.towers.submitted(&orders, &mut tasks);
+        self.launchers.submitted(&orders, &mut tasks);
+        self.clearance.submitted(&turn, &orders, &mut tasks);
+        self.production.submitted(&turn, &orders);
+        let project = self.strategist.submitted(&turn, &self.production);
+        for id in self.production.deliveries.clone() {
+            let Some(u) = turn.ids.get(id) else {
+                continue;
+            };
+            if w.actions(u).any(|a| orders.iter().any(|o| a["id"] == *o))
+                || orders
+                    .iter()
+                    .any(|o| o.starts_with("r:") && o.split(':').nth(3) == Some(u.id))
+            {
+                self.production.assigned(id);
+            }
+        }
+        self.combat.submitted(&turn, &orders, &mut r);
+        self.outpost
+            .submitted(&turn, &self.investment, &orders, &mut tasks);
+        self.investment.submitted(&turn, &orders);
+        self.investment.mining_receipts(&turn, &dispatched);
+        self.construction.submitted(&turn, &orders);
+        self.salvage.submitted(&turn, &orders);
+        self.tactics.submitted(&turn, &orders, &dispatched);
+        self.spies.submitted(&turn, &orders, &dispatched);
+        self.skills.submitted(&turn, &orders);
+        mark("receipts");
+        if let Some(file) = &mut self.diagnostics {
+            let forecast = self.production.forecast(&turn, 384);
+            let n = &self.navigation.report;
+            let mut data = serde_json::json!({"frame":w.frame,"micros":start.elapsed().as_micros(),
+             "production":self.production.counts(),"forecast":{"committed":forecast.committed,"due":forecast.due,"income":forecast.income,
+             "free":forecast.free,"shortfall":forecast.shortfall,"stalled":forecast.stalled},
+             "visibleProjectiles":intel.projectiles.len(),"stableTrajectories":tasks.paths.len(),"publicTimers":intel.timers,
+             "selected":r.selected,"fallback":r.fallback,"scene":r.scene,"scenes":r.scenes,"free":r.free,"nodes":r.nodes,"responses":r.responses,"expanded":r.expanded,
+             "changed":r.changed,"gain":r.gain,"improved":usize::from(r.gain>0),"reason":r.reason,
+             "submitted":r.actions.len(),"combat":r.actions,"skills":tasks.events,
+             "opportunities":tasks.opportunities,"interrupted":tasks.interrupted,"verified":tasks.verified});
+            if self.policy.record_economy {
+                data["forecast"]["arrivals"] = serde_json::json!(self.production.arrivals());
+                data["continuity"] =
+                    self.fronts
+                        .journey_report(&turn, orders.len(), &dispatched, &paths);
+            }
+            if let Some(detail) = r.forecast.diagnostic() {
+                data["planning"] = detail;
+            }
+            if w.frame % 128 == 0 || intel.directive.change {
+                data["position"] = intel.directive.position.diagnostic();
+            }
+            if (w.frame % 128 == 0
+                || self.policy.record_economy
+                || intel.directive.operation.assault)
+                && let Some(detail) = intel.directive.operation.diagnostic()
+            {
+                data["operation"] = detail;
+            }
+            if let Some(work) = self.clearance.report.take() {
+                data["clearance"] = work;
+            }
+            let development = &intel.directive.development;
+            if (w.frame % 128 == 0
+                || development.changed
+                || development.order.is_some()
+                || development.admission
+                || development.completed
+                || development.failed)
+                && let Some(detail) = development.diagnostic(project)
+            {
+                data["strategicSearch"] = detail;
+            }
+            if intel.directive.trade.trials > 0 {
+                data["baseTrade"] = intel.directive.trade.diagnostic();
+            }
+            if let Some(table) = tasks.procurement.take() {
+                data["procurement"] = table;
+            }
+            if let Some(travel) = tasks.travel.take() {
+                data["travel"] = travel;
+            }
+            if !r.breach.is_empty() {
+                data["breach"] = serde_json::Value::Array(r.breach);
+            }
+            if !self.towers.log.is_empty() {
+                data["towers"] = serde_json::Value::Array(std::mem::take(&mut self.towers.log));
+            }
+            if !r.volleys.is_empty() {
+                data["volley"] = serde_json::Value::Array(r.volleys);
+            }
+            if coordinated
+                && (w.frame % 128 == 0 || self.fronts.stats.replanned || self.policy.record_economy)
+            {
+                data["fronts"] = self.fronts.diagnostic(self.policy.record_economy);
+                if self.policy.knobs.on("squads") && self.policy.record_economy {
+                    data["squads"] = self.fronts.groups();
+                }
+            }
+            if r.kite_orders > 0 {
+                data["kiteOrders"] = r.kite_orders.into();
+                data["kites"] = serde_json::Value::Array(r.kites);
+            }
+            if w.frame == 0 {
+                data["focus"] = format!("{:?}", self.policy.focus).into();
+                data["terrain"] = serde_json::json!({"island":n.island,"bridges":n.bridges,"chokes":n.chokes,"high":n.high});
+                data["roster"] = serde_json::json!(
+                    list(v, "players")
+                        .iter()
+                        .map(|p| (text(p, "country"), p["own"] == true))
+                        .collect::<Vec<_>>()
+                );
+                data["publicTypes"] = self.book.live.len().into();
+                data["room"] = serde_json::json!({"super":self.policy.superweapons,"redeploy":self.policy.redeploy,"short":self.policy.short_game,"crates":self.policy.crates});
+                data["rules"] = self.book.digest.clone().into();
+                data["settings"] = format!(
+                    "{:?} {:?} {:?}",
+                    self.policy.style, self.policy.budget, self.policy.knobs
+                )
+                .into();
+            }
+            if self.policy.record_economy {
+                if let Some(report) = tasks.screen.report() {
+                    data["interception"] = report;
+                }
+                data["technology"] = serde_json::json!(
+                    intel
+                        .targets
+                        .iter()
+                        .filter(|e| e.technology > 0)
+                        .take(64)
+                        .map(|e| (
+                            e.object.code,
+                            e.center().0,
+                            e.center().1,
+                            e.technology,
+                            e.value
+                        ))
+                        .collect::<Vec<_>>()
+                );
+                data["acquired"] = serde_json::json!(self.acquired.records);
+                data["sources"] = intel.knowledge.provenance.diagnostic();
+                if let Some(info) = self.spies.diagnostic() {
+                    data["espionage"] = info;
+                }
+                data["mind"] = intel.knowledge.links.diagnostic();
+                data["dropStatus"] = tasks.drops.diagnostic();
+                data["association"] = serde_json::json!([
+                    intel.knowledge.linked,
+                    intel.knowledge.ambiguous,
+                    intel.knowledge.regained,
+                    intel.knowledge.contacts.len(),
+                    intel.knowledge.hazards.len()
+                ]);
+                data["entry"] = format!("{:?}", self.policy.entry).into();
+                data["ledger"] = ledger::snapshot(&turn, &orders);
+                if let Some(rescue) = self.investment.restoration() {
+                    data["recovery"] = rescue.clone();
+                }
+                if !data["reserveFields"].is_object() {
+                    data["reserveFields"] = self.investment.diagnostic();
+                }
+                data["matching"] = serde_json::json!(self.registry.matching);
+                data["capacity"] = capacity.diagnostic();
+                if let Some(mut search) = capacity.schedule {
+                    for entry in search["picks"].as_array_mut().into_iter().flatten() {
+                        entry["submitted"] = orders.iter().any(|s| entry["id"] == *s).into();
+                    }
+                    data["productionSearch"] = search;
+                }
+                data["extension"] = tasks.extension.diagnostic();
+            }
+            data["calibration"] = self.combat.calibration.diagnostics();
+            if w.frame % 256 < 16 {
+                data["inference"] = intel.knowledge.diagnostic();
+                data["impact"] = serde_json::json!(
+                    intel
+                        .targets
+                        .iter()
+                        .filter(|t| t.disruption.confidence > 0)
+                        .map(|t| (
+                            t.object.code,
+                            t.center().0,
+                            t.center().1,
+                            t.disruption.scenario,
+                            t.disruption.confidence,
+                            t.disruption.adjustment,
+                            t.disruption.eta,
+                            t.disruption.sources,
+                            t.disruption.denial,
+                            t.disruption.switch
+                        ))
+                        .collect::<Vec<_>>()
+                );
+                data["own"] = serde_json::json!(
+                    w.units
+                        .iter()
+                        .chain(&w.bases)
+                        .map(|o| (
+                            o.code,
+                            o.pos.0,
+                            o.pos.1,
+                            o.hp,
+                            num(o.raw, "cargo"),
+                            num(o.raw, "veterancy")
+                        ))
+                        .collect::<Vec<_>>()
+                );
+                data["visible"] = serde_json::json!(
+                    intel
+                        .targets
+                        .iter()
+                        .map(|t| (
+                            t.object.code,
+                            t.center().0,
+                            t.center().1,
+                            t.object.hp,
+                            t.enemy,
+                            t.value,
+                            t.chain,
+                            t.outage
+                        ))
+                        .collect::<Vec<_>>()
+                );
+                data["power"] = w.surplus.into();
+                data["expansion"] = self.investment.extension_gain.into();
+                data["reserveFields"] = self.investment.diagnostic();
+                data["mapBudget"] = tasks.outlook.diagnostic();
+                data["miners"] = self.investment.desired.into();
+            }
+            if intel.directive.change || w.frame % 256 < 16 {
+                data["strategy"] = intel.directive.diagnostic();
+            }
+            if n.calls > 0 {
+                data["navigation"] = serde_json::json!({"calls":n.calls,"expanded":n.expanded,"found":n.found,"partial":n.partial,"blocked":n.blocked,"unknown":n.unknown,"exhausted":n.exhausted});
+            }
+            data["requests"] = serde_json::json!(
+                orders
+                    .iter()
+                    .filter(|s| s.starts_with("r:"))
+                    .collect::<Vec<_>>()
+            );
+            mark("diagnostics");
+            data["phaseUs"] = serde_json::json!(timings);
+            writeln!(file, "{data}")?;
+        }
+        if let Some(file) = &mut self.metrics {
+            let keys = |objs: &[Object]| objs.iter().map(|o| o.code).collect::<Vec<_>>().join(" ");
+            let selected = list(v, "actions")
+                .iter()
+                .filter(|a| orders.iter().any(|s| a["id"] == *s))
+                .map(|a| format!("{}-{}", text(a, "kind"), text(a, "type")))
+                .collect::<Vec<_>>();
+            writeln!(
+                file,
+                "{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
+                w.frame,
+                w.cash.unwrap_or(-1),
+                keys(&w.bases),
+                keys(&w.units),
+                selected.join(" "),
+                orders.len(),
+                list(v, "enemies").len(),
+                w.ores.len(),
+                list(v, "production")
+                    .iter()
+                    .map(|q| format!("{}-{}", text(q, "type"), q["progress"]))
+                    .collect::<Vec<_>>()
+                    .join(" "),
+                self.tactics.captures
+            )?;
+        }
+        Ok(orders)
+    }
+}
+fn main() -> io::Result<()> {
+    let args = std::env::args_os().skip(1).collect::<Vec<_>>();
+    if matches!(args.as_slice(),[flag] if flag=="--wait") {
+        return ares_protocol::run_waiting(io::stdin().lock(), io::stdout().lock());
+    }
+    let o = options::Options::parse(args)?;
+    let (atlas, book) = o.load()?;
+    if let Some(path) = o.exchange_audit {
+        return exchange::export(&book, &path);
+    }
+    if let Some(code) = o.inspect {
+        let (code, rider) = code
+            .split_once('/')
+            .map_or((code.as_str(), None), |(k, r)| (k, Some(r)));
+        if !book.known(code) || rider.is_some_and(|k| !book.known(k)) {
+            return Err(bad("inspect requires a known type from --rules"));
+        }
+        let s = book.get(code, "", 0, rider);
+        let slot = |p: rules::Slot| serde_json::json!({"damage":p.base,"burst":p.burst,"range256":p.range,"rof":p.reload,"effect":format!("{:?}",p.effect),"fireWhileMoving":p.while_moving,"movingLocked":s.mobile(p,true),"movingAuto":s.mobile(p,false),"aa":p.air,"ag":p.ground});
+        let data = serde_json::json!({"type":code,"passenger":rider,"source":book.source,"model":book.digest,
+            "hp":s.full,"cost":s.cost_known.then_some(s.price),"speed256":s.speed,"power":s.power,"foundation":s.footprint,
+            "mobileFire":s.mobile_fire,"opportunityFire":s.opportunity,"passive":s.passive,"primary":slot(s.primary),"secondary":slot(s.secondary),
+            "deathDamage":s.death.base,"explodes":s.explodes,"buildSpeed1000":book.build_speed,"veteranRatio1000":book.veteran_ratio});
+        writeln!(io::stdout().lock(), "{data}")?;
+        return Ok(());
+    }
+    let mut bot = Bot {
+        book,
+        policy: o.policy,
+        metrics: o.metrics.map(std::fs::File::create_new).transpose()?,
+        diagnostics: o.diagnostics.map(std::fs::File::create_new).transpose()?,
+        ..Default::default()
+    };
+    bot.map.atlas = atlas;
+    if let Some(path) = o.terrain {
+        bot.map.load_terrain(&path)?;
+    }
+    #[cfg(feature = "fixture")]
+    let mut setup = o.prelude;
+    ares_protocol::run_mode(io::stdin().lock(), io::stdout().lock(), o.match_info, |v| {
+        #[cfg(feature = "fixture")]
+        if let Some(p) = &mut setup {
+            if let Some(orders) = p.step(v)? {
+                return Ok(orders);
+            }
+            setup = None;
+        }
+        bot.decide(v)
+    })
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,391 @@
+//! Static cash sites are scouting destinations. The original map says
+//! nothing about current ownership, whether a grant is still available, or
+//! which capture token is legal. Confirm each of those from a new view.
+use super::*;
+use crate::execute::{Dispatch, Issued};
+use crate::rules::Stats;
+use std::collections::BTreeSet;
+mod escort;
+
+const HORIZON: i64 = 10800;
+const LIMIT: usize = 2;
+const WALK: u8 = 185;
+
+#[derive(Default)]
+pub(super) struct Claims {
+    running: BTreeMap<Actor, Job>,
+    escort: escort::Escort,
+    rest: BTreeMap<Cell, u32>,
+    spent: BTreeSet<Cell>,
+    confirmed: BTreeMap<Cell, u32>,
+}
+
+struct Job {
+    site: Cell,
+    started: u32,
+    last_step: u32,
+    pos: Cell,
+    via: Option<(Cell, u32)>,
+    capture: Option<u32>,
+    walking: bool,
+}
+
+#[derive(Clone, Copy)]
+struct Lot {
+    site: Cell,
+    net: i64,
+    door: Cell,
+}
+
+fn revenue(building: Stats, engineer: Stats, distance: i32, grant: bool) -> i64 {
+    if !building.capturable || !engineer.engineer || engineer.speed <= 0 || engineer.price <= 0 {
+        return 0;
+    }
+    let eta = i64::from(distance) * 256 / i64::from(engineer.speed);
+    let remaining = (HORIZON - eta).max(0);
+    let deposits = remaining
+        .checked_div(i64::from(building.frequency))
+        .unwrap_or(0);
+    let income = deposits * i64::from(building.income);
+    let startup = if grant && remaining > 0 {
+        building.startup
+    } else {
+        0
+    };
+    income + i64::from(startup) - i64::from(engineer.price)
+}
+
+// Aim outside the footprint. A visible oil derrick itself is an obstacle,
+// and issuing a raw click on it through fog cannot capture it.
+pub(super) fn approach(t: &Turn, from: Cell, site: Cell, building: Stats) -> Option<Cell> {
+    let (width, height) = building.footprint;
+    let mut points = [
+        Cell(site.0 - 1, site.1),
+        Cell(site.0, site.1 - 1),
+        Cell(site.0 + width.clamp(1, 12), site.1),
+        Cell(site.0, site.1 + height.clamp(1, 12)),
+    ];
+    points.sort_by_key(|p| p.d(from));
+    points.into_iter().find(|&p| {
+        t.map.in_playfield(p)
+            && !t.map.obstruction(p)
+            && (!t.map.has_terrain()
+                || t.map.walk(p) && t.intel.directive.operation.connected(from, p))
+            && !t.intel.knowledge.avoid(from, p)
+    })
+}
+
+pub(super) fn danger(t: &Turn, site: Cell, engineer: &Stats) -> bool {
+    t.intel.targets.iter().any(|e| {
+        e.enemy
+            && e.center().d(site) <= 81
+            && (e.stats.hit(engineer).damage > 0 || e.stats.detector)
+    }) || t.intel.knowledge.hazards.iter().any(|h| h.contains(site))
+}
+
+fn prospect(t: &Turn, site: Cell, engineer: Stats, grant: bool) -> Option<Lot> {
+    let w = t.w;
+    let home = w.home;
+    let distance = home.d(site).isqrt();
+    let visible = w
+        .targets
+        .values()
+        .any(|e| e.pos == site && e.code == "CAOILD" && !w.enemy(e.id));
+    if !t.map.in_playfield(site)
+        || distance > 96
+        || !visible && t.map.visible(site)
+        || w.bases.iter().any(|b| b.pos == site)
+        || w.targets
+            .values()
+            .any(|e| e.pos == site && e.category == "building" && w.enemy(e.id))
+        || t.intel
+            .knowledge
+            .contacts
+            .iter()
+            .any(|c| c.fixed && c.cell == site)
+        || danger(t, site, &engineer)
+    {
+        return None;
+    }
+    let controlled = t
+        .intel
+        .directive
+        .operation
+        .ownership(site)
+        .is_some_and(|(ours, _)| ours);
+    let nearest = t
+        .map
+        .atlas
+        .starts
+        .iter()
+        .copied()
+        .filter(|s| s.d(home) > 144)
+        .map(|s| s.d(site).isqrt())
+        .min();
+    if !controlled && distance > 25 && nearest.is_some_and(|them| them + 6 < distance) {
+        return None;
+    }
+    let b = t.book.get("CAOILD", "building", 0, None);
+    let mut net = revenue(b, engineer, distance, grant && visible);
+    // Do not budget the startup grant until the neutral owner is visible.
+    // A long approach needs recurring revenue even if the grant is gone.
+    net -= i64::from(distance) * (if controlled || visible { 2 } else { 5 });
+    if net <= 0 {
+        return None;
+    }
+    Some(Lot {
+        site,
+        net,
+        door: approach(t, home, site, b)?,
+    })
+}
+
+impl Claims {
+    pub(super) fn resting(&self, p: Cell) -> bool {
+        self.rest.contains_key(&p) || self.running.values().any(|r| r.site == p)
+    }
+
+    fn advance(&mut self, t: &Turn, a: &mut Activity) -> u32 {
+        let now = t.w.frame;
+        self.rest.retain(|_, end| now < *end);
+        let mut captured = 0;
+        self.confirmed.retain(|&p, until| {
+            if t.w.bases.iter().any(|b| b.code == "CAOILD" && b.pos == p) {
+                a.events.push("oil_acquired");
+                a.verified += 1;
+                captured += 1;
+                false
+            } else {
+                now < *until
+            }
+        });
+        self.running.retain(|id, job| {
+            job.walking = false;
+            let p = job.site;
+            if t.w.bases.iter().any(|b| b.pos == p) || a.occupied.contains(id) {
+                return false;
+            }
+            let Some(u) = t.ids.get(*id).filter(|u| ENGINEER.contains(&u.code)) else {
+                self.rest.insert(p, now.saturating_add(1600));
+                return false;
+            };
+            if job.pos != u.pos {
+                job.last_step = now;
+                job.pos = u.pos;
+            }
+            if now.saturating_sub(job.started) > 8000 || now.saturating_sub(job.last_step) > 640 {
+                a.events.push("oil_stalled");
+                self.rest.insert(p, now.saturating_add(1600));
+                return false;
+            }
+            true
+        });
+        captured
+    }
+
+    pub(super) fn plan<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        a: &mut Activity,
+        missions: &BTreeMap<Actor, Mission>,
+        out: &mut Plan<'a>,
+    ) -> u32 {
+        let w = t.w;
+        if !["specials", "economy", "oil-race"]
+            .iter()
+            .all(|k| t.policy.knobs.on(k))
+            || t.map.atlas.sites.is_empty()
+            || !t.book.known("CAOILD")
+        {
+            return 0;
+        }
+        let captured = self.advance(t, a);
+        if w.frame > 28000 && self.running.is_empty()
+            || w.units.len() > 512
+            || w.bases.len() > 256
+            || t.intel.directive.trade.active()
+        {
+            self.running.clear();
+            return captured;
+        }
+        let engineer = w
+            .units
+            .iter()
+            .find(|u| ENGINEER.contains(&u.code))
+            .map(|&u| t.book.profile(u))
+            .or_else(|| {
+                w.offers.iter().find_map(|q| {
+                    let code = text(q, "type");
+                    (q["kind"] == "produce" && ENGINEER.contains(&code))
+                        .then(|| t.book.get(code, "infantry", 0, None))
+                })
+            });
+        let Some(stats) = engineer else {
+            return captured;
+        };
+        let mut lots = Vec::new();
+        for (_, site) in t
+            .map
+            .atlas
+            .sites
+            .iter()
+            .filter(|(k, _)| k == "CAOILD")
+            .take(32)
+        {
+            if w.bases.iter().any(|b| b.pos == *site && b.code == "CAOILD")
+                || w.targets
+                    .values()
+                    .any(|e| e.pos == *site && e.code == "CAOILD" && w.enemy(e.id))
+            {
+                self.spent.insert(*site);
+            }
+            if self.rest.contains_key(site)
+                || a.assault_sites.contains(site)
+                || missions.values().any(|m| m.destination == *site)
+            {
+                continue;
+            }
+            if let Some(lot) = prospect(t, *site, stats, !self.spent.contains(site)) {
+                lots.push(lot);
+            }
+        }
+        self.running
+            .retain(|_, j| lots.iter().any(|l| l.site == j.site));
+        if lots.is_empty() {
+            self.escort = Default::default();
+            return captured;
+        }
+        lots.sort_by_key(|l| (std::cmp::Reverse(l.net), l.site.d(w.home), l.site));
+        if w.frame <= 28000
+            && a.forward.is_none()
+            && w.count(YARD) > 0
+            && w.count(REFINERY) > 0
+            && a.rear_alarm.is_none()
+        {
+            a.oil_jobs = lots.len().min(LIMIT);
+        }
+        for (&id, &u) in &t.ids.units {
+            if !ENGINEER.contains(&u.code)
+                || !t.book.profile(u).engineer
+                || a.occupied.contains(&id)
+                || missions.contains_key(&id)
+                || a.deploying.iter().any(|p| p.d(u.pos) <= 25)
+                || a.forward.is_some() && !self.running.contains_key(&id)
+            {
+                continue;
+            }
+            if !self.running.contains_key(&id)
+                && (self.running.len() >= LIMIT
+                    || w.frame > 28000
+                    || w.actions(u).any(|q| {
+                        q["kind"] == "capture"
+                            && w.targets.get(text(q, "target")).is_some_and(|e| {
+                                w.enemy(e.id)
+                                    && (YARD.contains(&e.code) || FACTORY.contains(&e.code))
+                                    && e.pos.d(u.pos) <= 25
+                            })
+                    }))
+            {
+                continue;
+            }
+            let choose = lots
+                .iter()
+                .filter(|l| {
+                    !self
+                        .running
+                        .iter()
+                        .any(|(other, j)| *other != id && j.site == l.site)
+                })
+                .filter(|l| !t.intel.knowledge.avoid(u.pos, l.door))
+                .min_by_key(|l| {
+                    (
+                        self.running.get(&id).is_none_or(|j| j.site != l.site),
+                        -l.net + 5 * i64::from(l.site.d(u.pos).isqrt()),
+                        l.site,
+                    )
+                });
+            let Some(&lot) = choose else { continue };
+            let site = lot.site;
+            let capture = w.actions(u).find(|q| {
+                q["kind"] == "capture"
+                    && w.targets
+                        .get(text(q, "target"))
+                        .is_some_and(|e| !w.enemy(e.id) && e.code == "CAOILD" && e.pos == site)
+            });
+            if capture.is_none() && (!u.can("march") || !w.view["exploredTerrain"].is_array()) {
+                continue;
+            }
+            if self.running.get(&id).is_none_or(|j| j.site != site) {
+                self.running.insert(
+                    id,
+                    Job {
+                        site,
+                        started: w.frame,
+                        last_step: w.frame,
+                        pos: u.pos,
+                        via: None,
+                        capture: None,
+                        walking: false,
+                    },
+                );
+                a.events.push("oil_survey");
+                a.opportunities += 1;
+            }
+            let job = self.running.get_mut(&id).unwrap();
+            a.occupied.insert(id);
+            a.assault_sites.insert(site);
+            if job.capture.is_some_and(|f| w.frame.saturating_sub(f) < 256) {
+                continue;
+            }
+            if let Some(q) = capture {
+                out.push((238, Offered(q)));
+                a.events.push("oil_capture");
+            } else if u.pos != lot.door
+                && job.via.is_none_or(|(p, at)| {
+                    p == u.pos || w.frame.saturating_sub(job.last_step.max(at)) >= 160
+                })
+            {
+                // The command pathfinder can search beyond a local A* prefix.
+                // Keep its accepted destination until new danger or a stall.
+                if job.via.is_none()
+                    && t.policy.knobs.on("direct-approach")
+                    && !danger(t, u.pos, &stats)
+                    && t.intel.directive.operation.connected(u.pos, lot.door)
+                {
+                    a.direct_legs.insert(id, lot.door);
+                }
+                out.push((WALK, Route(u, lot.door, false)));
+                job.walking = true;
+                a.events.push("oil_route");
+            }
+        }
+        self.escort.plan(t, a, out, &lots, &self.running);
+        captured
+    }
+    pub(super) fn submitted(&mut self, t: &Turn, sent: &[String], dispatch: &Dispatch) {
+        self.escort.submitted(t, dispatch);
+        for (&id, j) in &mut self.running {
+            if j.walking
+                && let Some(Issued::March(p, false)) = dispatch.get(&id)
+            {
+                j.via = Some((*p, t.w.frame));
+            }
+            if let Some(u) = t.ids.get(id)
+                && t.w.actions(u).any(|q| {
+                    q["kind"] == "capture"
+                        && sent.iter().any(|o| q["id"] == *o)
+                        && t.w
+                            .targets
+                            .get(text(q, "target"))
+                            .is_some_and(|e| e.pos == j.site && e.code == "CAOILD")
+                })
+            {
+                j.capture = Some(t.w.frame);
+                self.confirmed.insert(j.site, t.w.frame.saturating_add(512));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,582 @@
+use crate::{
+    combat::{Activity, Turn, combatant},
+    economy::*,
+    execute::{Intent::*, Plan},
+    world::*,
+};
+use ares_tasks::{Actor, Leases, Task};
+use std::collections::BTreeMap;
+mod oil;
+pub(crate) mod survey;
+
+#[derive(Default)]
+pub struct Tactics {
+    leases: Leases,
+    serial: u64,
+    oil: oil::Claims,
+    surveys: survey::Surveys,
+    missions: BTreeMap<Actor, Mission>,
+    pub last_base: Option<(u32, Cell)>,
+    pub captures: u32,
+    cooling: BTreeMap<(String, Cell), u32>,
+}
+struct Mission {
+    role: String,
+    owner: String,
+    actor: Actor,
+    task: Task,
+    until: u32,
+    destination: Cell,
+    code: String,
+    sent: Option<u32>,
+    disguised: bool,
+}
+fn raid_value(u: Object) -> i32 {
+    if REFINERY.contains(&u.code) {
+        8
+    } else if FACTORY.contains(&u.code) {
+        7
+    } else if YARD.contains(&u.code) {
+        6
+    } else if POWER.contains(&u.code) {
+        5
+    } else if BARRACKS.contains(&u.code) || LAB.contains(&u.code) || RADAR.contains(&u.code) {
+        4
+    } else {
+        1
+    }
+}
+fn explore(w: &World, lane: i32) -> Cell {
+    let Cell(x, y) = w.home;
+    let Cell(a, b) = w.rally;
+    let dx = a - x;
+    let dy = b - y;
+    let (p, q) = match (w.frame / 640 + lane as u32) % 6 {
+        0 => (dx - dy, dy + dx),
+        1 => (dx + dy, dy - dx),
+        2 => (2 * dx, 2 * dy),
+        3 => (-dy, dx),
+        4 => (dy, -dx),
+        _ => (dx, dy),
+    };
+    Cell((x + p).clamp(0, 511), (y + q).clamp(0, 511))
+}
+impl Tactics {
+    pub fn plan_income<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
+        self.captures += self.oil.plan(t, a, &self.missions, out);
+    }
+    // Only committed actions start the retry clock. Resolve aliases before dropping this view.
+    pub fn submitted(
+        &mut self,
+        turn: &Turn,
+        orders: &[String],
+        dispatch: &crate::execute::Dispatch,
+    ) {
+        self.oil.submitted(turn, orders, dispatch);
+        self.surveys.submitted(turn.w.frame, dispatch);
+        let w = turn.w;
+        for u in &w.units {
+            let Some(m) = self.missions.get_mut(&turn.ids.id(*u)) else {
+                continue;
+            };
+            for a in w.actions(*u) {
+                if orders.iter().any(|id| a["id"] == *id) {
+                    if a["kind"] == "disguise" {
+                        m.disguised = true;
+                    } else if matches!(text(a, "kind"), "capture" | "infiltrate" | "attack") {
+                        m.sent = Some(w.frame);
+                    }
+                }
+            }
+        }
+    }
+    // Reserve an actor and a destination. Neither action IDs nor aliases outlive this view.
+    fn specialist<'a>(
+        &mut self,
+        turn: &Turn<'_, 'a>,
+        activity: &mut Activity,
+        u: Object<'a>,
+        out: &mut Plan<'a>,
+    ) {
+        let w = turn.w;
+        let map = turn.map;
+        let id = turn.ids.id(u);
+        let role = u.code;
+        let drone = role == "DRON";
+        let s = turn.book.profile(u);
+        let spy = role == "SPY";
+        let assault = turn.intel.directive.early_entry(w.frame);
+        let economic_opening = !spy && !drone && w.frame < 3800 && turn.policy.knobs.on("economy");
+        let quota = if turn.policy.style == crate::options::Style::Economy
+            || w.cash.is_some_and(|v| v < 1600)
+        {
+            2
+        } else {
+            1
+        };
+        let income_claims = w.count(&["CAOILD"])
+            + self
+                .missions
+                .values()
+                .filter(|m| m.code == "CAOILD" && ENGINEER.contains(&m.role.as_str()))
+                .count();
+        let candidate =
+            w.targets
+                .values()
+                .copied()
+                .filter_map(|t| {
+                    let stats = turn.book.profile(t);
+                    let enemy = w.enemy(t.id);
+                    if !spy
+                        && !drone
+                        && (self.oil.resting(t.pos)
+                            || activity.assault_sites.contains(&t.pos)
+                            || enemy && activity.forward.is_some() && u.pos.d(t.pos) > 256)
+                    {
+                        return None;
+                    }
+                    if self
+                        .cooling
+                        .keys()
+                        .any(|(code, pos)| code == t.code && *pos == t.pos)
+                    {
+                        return None;
+                    }
+                    let distance = u.pos.d(t.pos).isqrt();
+                    if self.missions.iter().any(|(other, m)| {
+                        *other != id && m.code == t.code && m.destination == t.pos
+                    }) {
+                        return None;
+                    }
+                    if turn
+                        .intel
+                        .knowledge
+                        .hazards
+                        .iter()
+                        .any(|h| h.contains(t.pos))
+                    {
+                        return None;
+                    }
+                    let offered = |kind| {
+                        w.actions(u)
+                            .any(|a| a["kind"] == kind && a["target"] == t.id)
+                    };
+                    let mut worth = raid_value(t) * 330;
+                    let mut tier = 0;
+                    if drone {
+                        if !enemy
+                            || !s.can_parasite(&stats)
+                            || !(MINER.contains(&t.code)
+                                || TANK.contains(&t.code)
+                                || t.category == "vehicle")
+                        {
+                            return None;
+                        }
+                        worth = if MINER.contains(&t.code) {
+                            4100
+                        } else {
+                            stats.price.clamp(350, 2300) * 2
+                        };
+                    } else if spy {
+                        if !enemy
+                            || t.category != "building"
+                            || !stats.spyable && !offered("infiltrate")
+                        {
+                            return None;
+                        }
+                        if REFINERY.contains(&t.code) {
+                            worth += if w.cash.unwrap_or(0) < 2200 {
+                                2100
+                            } else {
+                                900
+                            };
+                        }
+                        if FACTORY.contains(&t.code) || BARRACKS.contains(&t.code) {
+                            worth += 1300;
+                        }
+                        if t.code == "YAREFN" {
+                            return None;
+                        }
+                        if POWER.contains(&t.code) && turn.intel.directive.attack() {
+                            worth += 2500;
+                        }
+                    } else {
+                        if !stats.capturable && !offered("capture") {
+                            return None;
+                        }
+                        if !enemy
+                            && !TECH.contains(&t.code)
+                            && stats.startup == 0
+                            && (stats.income == 0 || stats.frequency == 0)
+                        {
+                            return None;
+                        }
+                        if !enemy {
+                            worth = match t.code {
+                                "CAOILD" => 4900,
+                                "CAAIRP" => 3500,
+                                "CAMACH" | "CAHOSP" | "CATHOSP" | "CAOUTP" => 2400,
+                                _ => 1650,
+                            };
+                        } else if YARD.contains(&t.code) {
+                            worth = if assault { 14400 } else { 6600 };
+                        } else if FACTORY.contains(&t.code) {
+                            worth = if assault { 9000 } else { 4900 };
+                        } else if REFINERY.contains(&t.code) {
+                            worth = if assault { 7800 } else { 4000 };
+                        } else if t.code == "CAOILD" {
+                            worth = 6500;
+                        } else if BARRACKS.contains(&t.code) && assault {
+                            worth = 7400;
+                        } else if !TECH.contains(&t.code) && !offered("capture") && distance > 35 {
+                            return None;
+                        }
+                        if !offered("capture") && distance >= 50 {
+                            return None;
+                        }
+                    }
+                    let escorts = turn
+                        .intel
+                        .targets
+                        .iter()
+                        .filter(|q| {
+                            q.enemy
+                                && q.object.id != t.id
+                                && q.center().d(t.pos) <= 49
+                                && (q.stats.detector || !spy && q.stats.hit(&s).damage > 0)
+                        })
+                        .take(8)
+                        .count() as i32;
+                    if economic_opening {
+                        // Only a neutral owner can pay the startup grant. Occupied
+                        // derricks still deny recurring income to their former owner.
+                        let cycles = 2200_i64
+                            .checked_div(i64::from(stats.frequency))
+                            .unwrap_or(0);
+                        let recurring = cycles * i64::from(stats.income);
+                        let reward = if enemy {
+                            2 * recurring
+                        } else {
+                            i64::from(stats.startup) + recurring
+                        };
+                        if (reward > 0 || t.code == "CAOILD") && !YARD.contains(&t.code) {
+                            worth = 1900 + reward.min(3000) as i32 * 2;
+                            if !enemy
+                                && income_claims < quota
+                                && distance <= 27
+                                && escorts == 0
+                                && reward >= i64::from(s.price.max(1))
+                                && !turn.intel.knowledge.avoid(u.pos, t.pos)
+                            {
+                                tier = 1;
+                            }
+                        }
+                        if enemy
+                            && (YARD.contains(&t.code) || FACTORY.contains(&t.code))
+                            && offered("capture")
+                            && (distance <= 5
+                                || (assault
+                                    && escorts < 3
+                                    && turn.policy.style == crate::options::Style::Pressure
+                                    && w.units
+                                        .iter()
+                                        .filter(|f| {
+                                            TANK.contains(&f.code)
+                                                && f.hp.unwrap_or(100) >= 50
+                                                && f.pos.d(t.pos) < u.pos.d(t.pos)
+                                        })
+                                        .take(2)
+                                        .count()
+                                        >= 2))
+                        {
+                            tier = 2;
+                        }
+                    }
+                    let benefit = worth
+                        - distance * if drone { 32 } else { 55 }
+                        - escorts
+                            * if spy {
+                                1700
+                            } else if assault {
+                                800
+                            } else {
+                                1350
+                            };
+                    (benefit > 0).then_some(((tier, benefit), t))
+                })
+                .max_by_key(|(gain, t)| (*gain, std::cmp::Reverse(t.pos)))
+                .map(|(_, t)| t);
+        if !self.missions.contains_key(&id)
+            && let Some(t) = candidate
+        {
+            self.serial += 1;
+            let actor = id;
+            activity.opportunities += 1;
+            let task = Task(self.serial);
+            let duration = (crate::strategic::point(u.pos)
+                .distance(crate::strategic::point(t.pos))
+                / s.speed.max(1)
+                + 480)
+                .clamp(960, 3200);
+            let until = w.frame.saturating_add(duration as u32);
+            if self.leases.claim(actor, task, until).is_ok() {
+                activity.events.push(if drone {
+                    "drone_claim"
+                } else if spy {
+                    "spy_claim"
+                } else {
+                    "engineer_claim"
+                });
+                self.missions.insert(
+                    id,
+                    Mission {
+                        role: role.to_owned(),
+                        owner: text(t.raw, "owner").to_owned(),
+                        actor,
+                        task,
+                        until,
+                        destination: t.pos,
+                        code: t.code.to_owned(),
+                        sent: None,
+                        disguised: false,
+                    },
+                );
+            }
+        }
+        if self.missions.contains_key(&id) {
+            self.surveys.release(id);
+        }
+        let Some(m) = self.missions.get_mut(&id) else {
+            if !drone && !spy && turn.policy.knobs.on("engineer-survey") {
+                self.surveys.walk(turn, activity, u, &self.oil, out);
+                return;
+            }
+            // An uncommitted engineer may step onto a turning MCV's
+            // footprint on the way to a distant objective. Keep rescue
+            // and already allocated tasks independent of this short hold.
+            if !drone
+                && activity.forward.is_none()
+                && !spy
+                && w.frame % 64 < 16
+                && u.can("march")
+                && !activity.deploying.iter().any(|p| p.d(u.pos) <= 25)
+            {
+                let goal = if assault { map.atlas.opposite } else { None }.or_else(|| {
+                    map.atlas
+                        .sites
+                        .iter()
+                        .filter(|(_, p)| {
+                            !self.oil.resting(*p)
+                                && !map.visible(*p)
+                                && map.age(*p, w.frame).is_none()
+                                && !w.bases.iter().any(|b| b.pos == *p)
+                        })
+                        .min_by_key(|(_, p)| p.d(u.pos))
+                        .map(|(_, p)| *p)
+                });
+                if let Some(p) = goal
+                    && map.atlas.inside(p)
+                {
+                    activity.occupied.insert(id);
+                    activity.events.push("engineer_explore");
+                    out.push((151, Route(u, p, false)));
+                }
+            }
+            if drone
+                && !(turn.policy.knobs.on("fronts")
+                    && turn.policy.knobs.on("scouting")
+                    && turn.policy.knobs.on("pickets"))
+                && w.frame % 128 < 16
+                && let Some(p) =
+                    map.frontier(u.pos, map.atlas.opposite.unwrap_or_else(|| explore(w, 1)))
+            {
+                out.push((130, Route(u, p, false)));
+            }
+            return;
+        };
+        if self.leases.owner(m.actor) != Some(m.task) || m.actor != id {
+            return;
+        }
+        activity.occupied.insert(id);
+        if m.sent
+            .is_some_and(|t| w.frame - t < if drone { 64 } else { 192 })
+        {
+            return;
+        }
+        if spy
+            && !m.disguised
+            && let Some(a) = w.actions(u).find(|a| a["kind"] == "disguise")
+        {
+            out.push((239, Offered(a)));
+            return;
+        }
+        let current = w
+            .targets
+            .values()
+            .filter(|t| {
+                t.code == m.code
+                    && text(t.raw, "owner") == m.owner
+                    && t.pos.d(m.destination) <= if drone { 100 } else { 0 }
+            })
+            .min_by_key(|t| t.pos.d(m.destination));
+        if let Some(t) = current {
+            m.destination = t.pos;
+            let kind = if drone {
+                "attack"
+            } else if spy {
+                "infiltrate"
+            } else {
+                "capture"
+            };
+            let danger = turn.intel.targets.iter().any(|q| {
+                q.enemy
+                    && q.object.id != t.id
+                    && (q.stats.detector || !spy && q.stats.hit(&s).damage > 0)
+                    && q.center().d(u.pos) < 144
+            });
+            if danger
+                && turn.policy.knobs.on("routing")
+                && u.can("march")
+                && map.has_terrain()
+                && u.pos.d(t.pos) > 64
+                && (spy || drone || !assault)
+            {
+                if w.frame % 48 < 16 {
+                    out.push((165, Route(u, t.pos, false)));
+                }
+                return;
+            }
+            if let Some(a) = w
+                .actions(u)
+                .find(|a| a["kind"] == kind && a["target"] == t.id)
+            {
+                out.push((238, Offered(a)));
+                return;
+            }
+        }
+        if w.frame % 96 < 16 {
+            out.push((155, Route(u, m.destination, false)));
+        }
+    }
+    pub fn plan<'a>(&mut self, turn: &Turn<'_, 'a>, activity: &mut Activity, out: &mut Plan<'a>) {
+        let w = turn.w;
+        self.leases.advance(w.frame);
+        self.surveys.advance(turn, activity);
+        self.cooling.retain(|_, until| w.frame < *until);
+        self.missions.retain(|_, m| {
+            let acquired = w
+                .bases
+                .iter()
+                .any(|b| b.code == m.code && b.pos == m.destination);
+            let confirmed = acquired && m.sent.is_some() && ENGINEER.contains(&m.role.as_str());
+            if confirmed {
+                self.captures += 1;
+                activity.verified += 1;
+                activity.events.push("capture_observed");
+            }
+            let keep = m.until > w.frame
+                && turn.ids.get(m.actor).is_some_and(|o| o.code == m.role)
+                && !activity.occupied.contains(&m.actor)
+                && !acquired;
+            if !keep {
+                self.leases.release(m.actor, m.task);
+                if !confirmed {
+                    activity.interrupted += 1;
+                }
+                if m.until <= w.frame {
+                    self.cooling
+                        .insert((m.code.clone(), m.destination), w.frame.saturating_add(160));
+                }
+            }
+            keep
+        });
+        self.last_base = turn
+            .intel
+            .objective
+            .or(turn.intel.knowledge.stale_goal)
+            .map(|p| (w.frame, p));
+        for &u in &w.units {
+            if activity.occupied.contains(&turn.ids.id(u)) {
+                continue;
+            }
+            if turn.policy.knobs.on("specials")
+                && (matches!(u.code, "DRON" | "SPY") || ENGINEER.contains(&u.code))
+            {
+                self.specialist(turn, activity, u, out);
+            }
+        }
+    }
+    fn goal(&self, turn: &Turn) -> Option<Cell> {
+        self.last_base
+            .filter(|(f, _)| turn.w.frame.saturating_sub(*f) < 2300)
+            .map(|(_, p)| p)
+    }
+    pub fn march<'a>(&self, turn: &Turn<'_, 'a>, activity: &Activity, out: &mut Plan<'a>) {
+        let w = turn.w;
+        let map = turn.map;
+        if w.frame % 96 >= 16 {
+            return;
+        }
+        let base = self.goal(turn);
+        let army = w.count(TANK) + w.count(&["SREF", "YTNK", "DISK"]);
+        let threshold = match turn.policy.style {
+            crate::options::Style::Pressure => 3,
+            crate::options::Style::Control => 5,
+            crate::options::Style::Economy => 8,
+            _ => 5,
+        };
+        let intercept = turn
+            .intel
+            .targets
+            .iter()
+            .filter(|t| t.enemy && t.center().d(w.home) <= 256 && t.danger > 0)
+            .min_by_key(|t| t.center().d(w.home))
+            .map(|t| t.center());
+        let mut line = 0;
+        for &u in &w.units {
+            if activity.occupied.contains(&turn.ids.id(u))
+                || activity.psychic.contains_key(&turn.ids.id(u))
+                || !combatant(u.code)
+                || u.code == "DRON"
+            {
+                continue;
+            }
+            let scout = SCOUT.contains(&u.code);
+            let goal = if scout {
+                map.scout_goal(w).unwrap_or_else(|| explore(w, 0))
+            } else if let Some(p) = intercept {
+                p
+            } else if army >= threshold || w.frame >= 12500 || w.count(YARD) == 0 {
+                base.or(map.atlas.opposite)
+                    .unwrap_or_else(|| explore(w, line % 3))
+            } else {
+                Cell(
+                    (w.home.0 * 3 + w.rally.0) / 4,
+                    (w.home.1 * 3 + w.rally.1) / 4,
+                )
+            };
+            let p = if base == Some(goal)
+                || map.atlas.opposite == Some(goal)
+                || map.walk(goal)
+                || map.atlas.objectives.contains(&goal)
+                || map.atlas.deposits.contains(&goal)
+            {
+                Some(goal)
+            } else {
+                map.frontier(u.pos, goal)
+            };
+            if let Some(p) = p
+                && u.pos.d(p) > 4
+                && map.atlas.inside(p)
+            {
+                let target = if scout {
+                    p
+                } else {
+                    map.slot(w.home, p, line as usize)
+                };
+                out.push((100, Route(u, target, !scout && u.can("attack_march"))));
+            }
+            line += 1;
+        }
+    }
+}

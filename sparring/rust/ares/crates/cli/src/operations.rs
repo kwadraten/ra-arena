@@ -1,0 +1,564 @@
+//! Persistent campaign estimates. See research/verification/CAMPAIGN.md.
+use crate::{
+    combat::{Activity, Turn},
+    economy::*,
+    fronts::Role,
+    investment::Investment,
+    macro_budget::Outlook,
+    rules::Stats,
+    strategic::{SUPER, building, point, price},
+    world::*,
+};
+use ares_search::SCALE;
+use ares_strategy::campaign::{
+    Distribution, District, Requirement, Resources, Split, Stronghold, allocate,
+};
+use serde_json::{Value, json};
+use std::{cmp::Reverse, rc::Rc};
+mod approach;
+mod escort;
+mod forces;
+mod history;
+mod pressure;
+mod regions;
+mod targets;
+#[cfg(test)]
+mod tests;
+use forces::{Enemy, Sighting, against};
+pub(crate) use forces::{is_ours, power};
+use regions::{Board, Survey, View};
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct Return {
+    pub step: Cell,
+    pub target: Cell,
+    pub distance: u32,
+    pub detour: bool,
+}
+#[derive(Clone, Debug, Default)]
+pub struct Directive {
+    pub sector: Option<Cell>,
+    pub escort: Option<Cell>,
+    pub required: usize,
+    pub available: usize,
+    pub ready: bool,
+    pub clear: bool,
+    pub staging: Option<Cell>,
+    pub(crate) pressure: Option<pressure::Post>,
+    pub losses: usize,
+    pub assault: bool,
+    pub committed: usize,
+    pub nearby: usize,
+    pub escort_value: i32,
+    pub goal: Option<Cell>,
+    pub advancing: bool,
+    pub(crate) engaged: bool,
+    impact: history::Impact,
+    gains: history::Gains,
+    pub screened: bool,
+    pub tank: Option<Stats>,
+    pub split: Split,
+    pub pause: bool,
+    pub recall: bool,
+    pub reserve: i32,
+    pub risk: i32,
+    pub blocked: bool,
+    roads: [Vec<Cell>; 3],
+    nearest: i32,
+    army: i32,
+    enemy: Enemy,
+    requirement: Requirement,
+    board: Option<Rc<View>>,
+    report: Option<Distribution>,
+    points: Vec<Cell>,
+    event: Option<&'static str>,
+}
+impl Directive {
+    pub(crate) fn homeward(&self, from: Cell) -> Option<Return> {
+        self.board.as_ref()?.homeward(from)
+    }
+    pub fn ownership(&self, at: Cell) -> Option<(bool, i32)> {
+        self.board.as_ref()?.ownership(at)
+    }
+    pub fn connected(&self, a: Cell, b: Cell) -> bool {
+        self.board.as_ref().is_none_or(|x| x.connected(a, b))
+    }
+    pub fn waypoint(&self, lane: usize, from: Cell, to: Cell) -> Cell {
+        let Some(path) = lane
+            .checked_sub(crate::navigation::corridors::TASK_ROUTE)
+            .and_then(|j| self.roads.get(j))
+        else {
+            return to;
+        };
+        if from.d(to) <= 196 || path.is_empty() {
+            return to;
+        }
+        let Some((i, &p)) = path.iter().enumerate().min_by_key(|(_, q)| from.d(**q)) else {
+            return to;
+        };
+        if p.d(from) > 576 {
+            return to;
+        }
+        let next = path[i..]
+            .iter()
+            .copied()
+            .find(|q| q.d(from) > 64 && q.d(from) <= 784);
+        next.filter(|q| q.d(to) < from.d(to) + 121).unwrap_or(to)
+    }
+    pub fn gate(&self) -> i32 {
+        if self.engaged {
+            (self.requirement.cost * 2 / 3).max(self.unit_price() * 2)
+        } else {
+            self.requirement.cost
+        }
+    }
+    pub fn unit_price(&self) -> i32 {
+        self.tank.map_or(0, |s| s.price)
+    }
+    pub fn diagnostic(&self) -> Option<Value> {
+        let plan = self.report.as_ref()?;
+        let site = |p: Option<Cell>| p.map(|p| [p.0, p.1]);
+        let b = &self.enemy.input;
+        let splits = |s: Split| [s.home, s.escort, s.capture, s.primary];
+        let supply = &self.enemy.relief;
+        let movement = json!({"local":supply.local,"returning":supply.reinforce,"fromMemory":supply.memory,
+            "disconnected":supply.cut_off,"onOtherFront":supply.other_front,"delivery":b.delivery});
+        let impact = json!({"deployed":self.impact.peak,"observed":self.impact.checked,"lost":self.impact.lost});
+        let changed = json!({"sites":self.gains.sites,"major":self.gains.major,"replacement":self.gains.replacement});
+        let defense = json!({"movement":movement,"impact":impact,"capacityChange":changed,
+            "owner":self.enemy.owner,"known":self.enemy.count,
+            "preferred":site(self.enemy.capital),"preferredNeed":self.enemy.capital_requirement,"otherBases":self.enemy.alternatives,
+            "fortification":b.fixed,"mobile":b.mobile,"unseen":b.hidden,"work":b.work,
+            "output900":b.output900,"travel":b.travel,"reinforcements":self.requirement.reinforcements,
+            "siege":self.requirement.siege,"gate":self.requirement.cost,"retryMin":b.retry_min,
+            "samples":self.enemy.coverage,"persistence":self.enemy.persistence,"engaged":self.engaged,
+        });
+        let choices = plan
+            .ranked
+            .iter()
+            .take(5)
+            .map(|m| {
+                (
+                    site(self.points.get(m.index).copied()),
+                    m.value,
+                    m.need,
+                    m.risk,
+                    m.cost,
+                )
+            })
+            .collect::<Vec<_>>();
+        Some(json!({
+            "objective":site(self.goal),"sector":site(self.sector),"staging":site(self.staging),"escort":site(self.escort),
+            "ready":self.ready,"assault":self.assault,"active":self.advancing,"pause":self.pause,
+            "blocked":self.blocked,"clear":self.clear,"retreat":self.recall,"failures":self.losses,
+            "event":self.event,"required":self.required,"available":self.available,"reference":self.unit_price(),
+            "power":self.army,"reserve":self.reserve,"nearest":self.nearest,"nearby":self.nearby,"escortValue":self.escort_value,"committed":self.committed,
+            "risk":self.risk,"screened":self.screened,"resistance":defense,
+            "escortOption":plan.escort_option,"escortDelayed":plan.escort_option && plan.now.escort==0,
+            "nodes":plan.nodes,"score":plan.score,"allocation":splits(plan.now),"later":splits(plan.later),
+            "pressure":self.pressure.map(|p|p.diagnostic()),
+            "districts":self.board.as_ref().map(|v|v.diagnostic()),"choices":choices
+        }))
+    }
+}
+#[derive(Default)]
+pub struct Commander {
+    board: Board,
+    history: history::Record,
+    pressure: pressure::Memory,
+    last: Option<u32>,
+    stage: Option<Cell>,
+    stage_goal: Option<Cell>,
+    stage_ready: Option<u32>,
+    previous: Option<Cell>,
+    cover: Option<escort::Detail>,
+}
+
+// The resolver returns opaque IDs for offered attacks, request strings for
+// routes. Only count current, submitted orders belonging to this column.
+fn advance_order(w: &World, u: Object, goal: Cell, orders: &[String]) -> bool {
+    let near = |id: &str| {
+        w.targets
+            .get(id)
+            .is_some_and(|o| w.enemy(o.id) && o.pos.d(goal) <= 22 * 22)
+    };
+    if orders.iter().any(|s| {
+        let mut p = s.split(':');
+        if p.next() != Some("r") || p.next().and_then(|v| v.parse::<u32>().ok()) != Some(w.tick) {
+            return false;
+        }
+        let kind = p.next();
+        if p.next() != Some(u.id) {
+            return false;
+        }
+        match kind {
+            Some("march" | "attack_march" | "march_path" | "attack_march_path") => true,
+            Some("attack_move_target") => p.next().is_some_and(near),
+            _ => false,
+        }
+    }) {
+        return true;
+    }
+    w.actions(u).any(|o| {
+        let ok = match text(o, "kind") {
+            "attack" => near(text(o, "target")),
+            "force_attack" => {
+                near(text(o, "target")) || Cell::at(o).is_some_and(|p| p.d(goal) <= 22 * 22)
+            }
+            _ => false,
+        };
+        ok && orders.iter().any(|s| s == text(o, "id"))
+    })
+}
+impl Commander {
+    pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &[String]) {
+        self.cover = None;
+        self.pressure.submitted(t, a, orders);
+        let d = &t.intel.directive.operation;
+        let Some(tank) = d.tank else {
+            return;
+        };
+        let mut cover = d.escort.map(escort::Detail::new);
+        let mut primary = 0;
+        let mut line = history::Line::default();
+        let mut arrivals = Vec::new();
+        let mut sent = 0;
+        let marching = a
+            .events
+            .iter()
+            .any(|e| matches!(*e, "campaign_launch" | "campaign_sustain"));
+        for (&id, job) in &a.assignments {
+            if !job.escort() && job.role != Role::Advance {
+                continue;
+            }
+            let Some(u) = t.ids.get(id) else {
+                continue;
+            };
+            if !is_ours(t, u) {
+                continue;
+            }
+            let k = power(u, t.book.profile(u), tank);
+            if k <= 0 {
+                continue;
+            }
+            if job.escort() {
+                if !a.breaking.contains(&id)
+                    && let Some(active) = &mut cover
+                {
+                    active.allocate(id, u);
+                }
+            } else if marching
+                && !a.breaking.contains(&id)
+                && d.goal.is_some_and(|p| job.goal.d(p) <= 324)
+            {
+                primary += k;
+                line.note(t, u, k, job.goal);
+                arrivals.push((job.goal.d(u.pos).isqrt(), k));
+                if advance_order(t.w, u, job.goal, orders) {
+                    sent += 1;
+                }
+            }
+        }
+        self.cover = cover;
+        // Detached patrols and the scout that revealed a base are not
+        // evidence of a launched column having reached it. Locate the
+        // leading third of the *assigned* strength, irrespective of aliases.
+        arrivals.sort_unstable();
+        let mut accumulated = 0;
+        let distance = arrivals
+            .into_iter()
+            .find_map(|(p, k)| {
+                accumulated += k;
+                (3 * accumulated >= primary).then_some(p)
+            })
+            .unwrap_or(1000);
+        if d.advancing
+            && a.events.contains(&"campaign_join")
+            && a.assignments.iter().any(|(id, o)| {
+                o.awaiting_main() && !a.occupied.contains(id) && !a.breaking.contains(id)
+            })
+        {
+            self.history.assembling(t.w.frame);
+        }
+        self.history
+            .issued(t.w.frame, d, sent, primary, distance, line);
+    }
+    pub fn plan(&mut self, t: &Turn, m: &Investment, b: &Outlook) -> Directive {
+        let d = &t.intel.directive;
+        let w = t.w;
+        let now = w.frame;
+        if self.last.is_some_and(|f| now <= f || now - f > 192) {
+            *self = Self::default();
+        }
+        self.last = Some(now);
+        if !t.policy.knobs.on("campaign-search") || !t.policy.knobs.on("fronts") || d.trade.active()
+        {
+            self.history = Default::default();
+            self.pressure = Default::default();
+            self.cover = None;
+            return Directive::default();
+        }
+        let Some(tank) = forces::reference(t) else {
+            return Directive::default();
+        };
+        let unit = tank.price;
+        let foes = forces::scan(t, tank);
+        let survey = self.board.survey(t, &foes, tank);
+        let (escort, requested) = targets::escort_request(t, m);
+        let mut army = 0;
+        let mut positions = Vec::new();
+        for &u in w.units.iter().filter(|&&u| is_ours(t, u)).take(384) {
+            let value = power(u, t.book.profile(u), tank);
+            if value == 0 {
+                continue;
+            }
+            army += value;
+            positions.push(u.pos);
+        }
+        let available = (army / unit) as usize;
+        let (mut enemy, nearest, blocked) = approach::Approach {
+            tank,
+            army: &positions,
+            survey: survey.as_ref(),
+            foes: &foes,
+        }
+        .choose(t, available, self.history.focus());
+        self.history.stabilize(now, &mut enemy);
+        let retry = self
+            .history
+            .reconcile(t, &enemy, enemy.goal.is_some_and(|p| t.map.visible(p)));
+        enemy.input.prior_failures = retry.failures;
+        enemy.input.retry_min = retry.minimum;
+        let Some(requirement) = enemy.input.with_caution(t.policy.knobs.risk.unwrap_or(100)) else {
+            return Directive::default();
+        };
+        let required = requirement.units;
+        let ready = requirement.sufficient && available >= required;
+        let risks = |p| survey.as_ref().map_or(0, |s| s.risk(p));
+        let support = escort.map_or(0, |p| risks(p).max(requested.map_or(0, risks)));
+        let escort_need = if let Some(at) = escort {
+            (1 + (support / unit) as usize)
+                .clamp(1, 3)
+                .max(m.convoy_strength(t, at, unit))
+        } else {
+            0
+        };
+        let second_base = w.count(YARD) > 1
+            || w.bases.iter().any(|v| {
+                (FACTORY.contains(&v.code) || REFINERY.contains(&v.code))
+                    && v.pos.d(w.home) > 28 * 28
+            });
+        let defence = if available >= 6 {
+            1 + usize::from(second_base && available >= 9) + usize::from(available >= 16)
+        } else {
+            0
+        };
+        let urgent = if d.local_pressure > 0 {
+            (d.local_pressure / i64::from(unit)).clamp(1, 4) as usize
+        } else {
+            0
+        };
+        // Do not pull the entire home reserve into a launched column. A
+        // second front may be opened just as the main force departs.
+        let guard = defence.max(urgent);
+        let fields = survey.as_ref().map(|s| {
+            targets::Context {
+                goal: enemy.goal,
+                requested,
+                previous: self.previous,
+                market: m,
+                survey: s,
+                foes: &foes,
+            }
+            .candidates(t)
+        });
+        let emergency = d.local_pressure > d.field.max(1800) / 2;
+        let recruits = if b.replacement > 0 && w.count(FACTORY) > 0 {
+            (960 / b.replacement).clamp(0, 16) as usize
+        } else {
+            0
+        };
+        let stageable =
+            enemy.open && !blocked && requirement.sufficient && !retry.withdraw && !emergency;
+        let authorized = stageable && !retry.pause;
+        let need = if retry.entered {
+            (required * 2 / 3).max(2)
+        } else {
+            required
+        };
+        // Exposed outposts buy only a brief window until the capital's
+        // defenders arrive. Reserve enough *spare* vehicles to try reducing
+        // it within 16 decisions. Never postpone an otherwise viable attack
+        // to wait for this extra force or displace the home / MCV guard.
+        let free = available.saturating_sub(guard + escort_need);
+        let rapid = authorized && nearest <= 20 && enemy.goal != enemy.capital;
+        let preferred = if rapid {
+            let work = (enemy.input.work as usize).div_ceil(16 * 16);
+            // Damage shrinks the remaining workload. Keep the original
+            // detachment until the producer actually falls or the effort
+            // is preempted; otherwise a half-dead refinery frees two
+            // patrol slots just as its repairs start to matter.
+            need.max(work.max(retry.launched).min(free).min(128))
+        } else {
+            need
+        };
+        let (escort_power, near) = self
+            .cover
+            .as_ref()
+            .zip(escort)
+            .map_or((0, 0), |(team, p)| team.present(t, p, tank));
+        // Do not dissolve a paid-for assault when the *first* prospective
+        // escort is requested for a still unfunded mine. Keep the request in
+        // the next stage and recheck actual production and threat every tick.
+        let prospective = authorized
+            && retry.accepted
+            && escort_need == 1
+            && support == 0
+            && escort_power == 0
+            && available == guard + preferred
+            && d.local_pressure == 0
+            && t.policy.knobs.on("campaign-pressure")
+            && t.policy.knobs.on("campaign-follow")
+            && w.count(YARD) == 1
+            && escort.is_some_and(|p| {
+                m.funding_only(now) == Some(p) && w.bases.iter().all(|v| v.pos.d(p) > 144)
+            })
+            && !w.units.iter().any(|u| t.book.yard_for(u.code).is_some())
+            && !list(w.view, "production")
+                .iter()
+                .any(|q| t.book.yard_for(text(q, "type")).is_some());
+        let params = Resources {
+            force: available.min(512),
+            reference: unit,
+            required: preferred,
+            guard,
+            escort: escort_need,
+            prospective,
+            recruits,
+            target: enemy.value.min(12000),
+            permit: authorized,
+            fighting: retry.accepted,
+        };
+        let Some(report) = allocate(params, fields.as_ref().map_or(&[], |s| s.data.as_slice()))
+        else {
+            return Directive::default();
+        };
+        let split = report.now;
+        // An underfunded siege can still keep an assembled column on a
+        // separate economic front. Tactical reservations are checked again
+        // before a single vehicle can receive this task.
+        let pressure = if t.policy.knobs.on("campaign-pressure")
+            && !retry.accepted
+            && !retry.pause
+            && !retry.withdraw
+            && !emergency
+            && available >= 7
+            && split.primary >= 4
+            && let (Some(goal), Some(survey), Some(fields)) =
+                (enemy.goal, survey.as_ref(), fields.as_ref())
+            && let Some(&origin) = positions.iter().take(64).max_by_key(|&&at| {
+                (
+                    positions.iter().filter(|&&p| p.d(at) <= 144).count(),
+                    Reverse(at.d(goal)),
+                    Reverse(at),
+                )
+            }) {
+            self.pressure.choose(
+                t,
+                &pressure::Front {
+                    goal,
+                    origin,
+                    budget: split.primary as i32 * unit,
+                    tank,
+                    foes: &foes,
+                    fields,
+                    survey,
+                },
+            )
+        } else {
+            None
+        };
+        let points = fields.map_or_else(Vec::new, |s| s.points);
+        let sector = split.sector.and_then(|i| points.get(i).copied());
+        let board = survey.as_ref().map(|s| s.view.clone());
+        let clear = sector.is_some_and(|p| {
+            board
+                .as_ref()
+                .and_then(|b| b.ownership(p))
+                .is_some_and(|(q, _)| q)
+        });
+        let prepared = split.assault || (stageable && retry.pause && split.primary >= required);
+        let previous = self.stage.filter(|_| {
+            self.stage_goal
+                .zip(enemy.goal)
+                .is_some_and(|(a, b)| a.d(b) <= 324)
+        });
+        // Preserve an established camp through a short funding interruption.
+        // This exception changes only the rally point, never the gate.
+        let hold = !prepared
+            && stageable
+            && split.primary * 3 >= required * 2
+            && previous.is_some()
+            && self
+                .stage_ready
+                .is_some_and(|f| now.saturating_sub(f) <= 320);
+        let staging = enemy
+            .goal
+            .map(|p| targets::stage(t, survey.as_ref(), p, &foes, prepared, previous, hold));
+        let roads = [escort, sector, staging].map(|p| {
+            let mut way = survey
+                .as_ref()
+                .zip(p)
+                .map_or_else(Vec::new, |(s, q)| s.route(q).take(128).collect::<Vec<_>>());
+            way.reverse();
+            way
+        });
+        self.stage_ready = if prepared {
+            Some(now)
+        } else if hold && staging == previous {
+            self.stage_ready
+        } else {
+            None
+        };
+        self.stage_goal = enemy.goal;
+        self.stage = staging;
+        self.previous = sector;
+        let committed = (escort_power / unit) as usize;
+        Directive {
+            sector,
+            escort,
+            required,
+            available,
+            ready,
+            clear,
+            staging,
+            pressure,
+            losses: retry.failures,
+            assault: split.assault,
+            committed,
+            nearby: (near / unit) as usize,
+            escort_value: near,
+            goal: enemy.goal,
+            advancing: retry.accepted,
+            engaged: retry.entered,
+            impact: retry.impact,
+            gains: retry.gains,
+            screened: split.escort > 0 && near >= unit * split.escort as i32,
+            tank: Some(tank),
+            split,
+            pause: retry.pause,
+            recall: emergency || retry.withdraw,
+            reserve: (guard + split.escort + split.capture) as i32 * unit,
+            risk: sector.map_or(0, risks),
+            blocked,
+            nearest,
+            army,
+            enemy,
+            requirement,
+            board,
+            roads,
+            report: Some(report),
+            points,
+            event: self.history.event,
+        }
+    }
+}

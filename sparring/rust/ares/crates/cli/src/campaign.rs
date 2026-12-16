@@ -1,0 +1,428 @@
+//! A strategic directive survives a tactical target switch. Country IDs are
+//! roster information. All build requests remain conditional on current offers.
+use crate::{
+    combat::combatant,
+    economy::*,
+    geography::Geography,
+    memory::Strategy,
+    options::{Policy, Style},
+    rules::Book,
+    strategic::{Intel, price, threat},
+    world::*,
+};
+use serde_json::{Value, json};
+use std::collections::VecDeque;
+
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub enum Opening {
+    #[default]
+    Factory,
+    Oil,
+    Infiltration,
+    Airfield,
+    Strongpoint,
+    Industry,
+    Island,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Phase {
+    #[default]
+    Establish,
+    Secure,
+    Contain,
+    Advance,
+    Recover,
+    Regroup,
+    Rebuild,
+    Finish,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Country {
+    America,
+    Korea,
+    France,
+    Germany,
+    Britain,
+    Libya,
+    Iraq,
+    Cuba,
+    Russia,
+    Yuri,
+    #[default]
+    Unknown,
+}
+impl Country {
+    pub fn read(w: &World) -> Self {
+        let own = list(w.view, "players").iter().find(|v| v["own"] == true);
+        match own.map(|v| text(v, "country")).unwrap_or_default() {
+            "Americans" => Self::America,
+            "Alliance" => Self::Korea,
+            "French" => Self::France,
+            "Germans" => Self::Germany,
+            "British" => Self::Britain,
+            "Africans" => Self::Libya,
+            "Arabs" => Self::Iraq,
+            "Confederation" => Self::Cuba,
+            "Russians" => Self::Russia,
+            "YuriCountry" => Self::Yuri,
+            _ => Self::Unknown,
+        }
+    }
+    pub fn signature(self) -> Option<&'static str> {
+        match self {
+            Self::America => Some("AMRADR"),
+            Self::Korea => Some("BEAG"),
+            Self::France => Some("GTGCAN"),
+            Self::Germany => Some("TNKD"),
+            Self::Britain => Some("SNIPE"),
+            Self::Libya => Some("DTRUCK"),
+            Self::Iraq => Some("DESO"),
+            Self::Cuba => Some("TERROR"),
+            Self::Russia => Some("TTNK"),
+            Self::Yuri => Some("YURI"),
+            Self::Unknown => None,
+        }
+    }
+}
+#[derive(Default, Clone, Debug)]
+pub struct Directive {
+    pub operation: crate::operations::Directive,
+    pub development: crate::grand::development::Decision,
+    pub trade: crate::grand::trade::Proposal,
+    pub position: std::rc::Rc<crate::territory::Picture>,
+    pub opening: Opening,
+    pub phase: Phase,
+    pub country: Country,
+    pub objective: Option<Cell>,
+    pub scout: Option<Cell>,
+    pub reason: &'static str,
+    pub age: u32,
+    pub core: usize,
+    pub push: usize,
+    pub local_pressure: i64,
+    pub field: i64,
+    pub change: bool,
+    pub losses: i64,
+    pub raids: usize,
+    pub counter: Strategy,
+    pub home: Option<Cell>,
+}
+impl Directive {
+    pub fn diagnostic(&self) -> Value {
+        let pos = |x: Option<Cell>| x.map(|p| [p.0, p.1]);
+        json!({"phase":format!("{:?}",self.phase),"opening":format!("{:?}",self.opening),"country":format!("{:?}",self.country),
+ "age":self.age,"changed":self.change,"why":self.reason,"objective":pos(self.objective),"scout":pos(self.scout),
+ "core":self.core,"threshold":self.push,"reserveLoss":self.losses,"field":self.field,"local":self.local_pressure,
+ "raids":self.raids,"counter":format!("{:?}",self.counter)})
+    }
+    pub fn attack(&self) -> bool {
+        self.trade.active()
+            || self.development.goal.map_or_else(
+                || matches!(self.phase, Phase::Advance | Phase::Finish),
+                |g| g == ares_strategy::outlook::Goal::Attack,
+            )
+    }
+    pub fn early_entry(&self, frame: u32) -> bool {
+        self.opening == Opening::Infiltration && frame < 3000
+    }
+}
+#[derive(Default)]
+pub struct Director {
+    initial: Option<Cell>,
+    chosen: Option<Opening>,
+    phase: Phase,
+    changed: u32,
+    why: &'static str,
+    recent: VecDeque<(u32, i64)>,
+    scout: Option<(Cell, u32)>,
+    pub island: Option<bool>,
+}
+fn opening(w: &World, g: &Geography, policy: Policy, nation: Country) -> Opening {
+    let distance = g.atlas.opposite.map(|p| p.d(w.home));
+    let oil = g
+        .atlas
+        .sites
+        .iter()
+        .filter(|(k, p)| k == "CAOILD" && p.d(w.home) <= 900)
+        .count();
+    let opponent = list(w.view, "players")
+        .iter()
+        .find(|v| v["own"] == false)
+        .map(|v| text(v, "country"))
+        .unwrap_or_default();
+    if policy.style == Style::Pressure && distance.is_some_and(|d| d <= 3600) {
+        return Opening::Infiltration;
+    }
+    if policy.style == Style::Economy {
+        return if oil > 0 {
+            Opening::Oil
+        } else {
+            Opening::Industry
+        };
+    }
+    if policy.style == Style::Control
+        || nation == Country::France && distance.is_some_and(|d| d < 2500)
+    {
+        return Opening::Strongpoint;
+    }
+    if nation == Country::Korea && distance.is_none_or(|d| d >= 1600) {
+        return Opening::Airfield;
+    }
+    if distance.is_some_and(|d| d < 2100) && opponent != "YuriCountry" && nation != Country::Britain
+    {
+        return Opening::Infiltration;
+    }
+    if oil >= 1 {
+        return Opening::Oil;
+    }
+    if distance.is_some_and(|d| d >= 5184) {
+        return Opening::Industry;
+    }
+    Opening::Factory
+}
+fn choose_scout(w: &World, g: &Geography, i: &Intel, home: Cell, kind: Opening) -> Option<Cell> {
+    let mut sites = Vec::new();
+    if let Some(p) = g.atlas.opposite {
+        sites.push((
+            p,
+            if kind == Opening::Infiltration {
+                6500
+            } else {
+                3600
+            },
+        ));
+    }
+    for &(ref code, p) in &g.atlas.sites {
+        if w.bases.iter().any(|b| b.pos == p) {
+            continue;
+        }
+        sites.push((
+            p,
+            if code == "CAOILD" {
+                2800
+            } else if code == "CAAIRP" {
+                2200
+            } else {
+                1800
+            },
+        ));
+    }
+    for f in &g.atlas.fields {
+        sites.push((f.pos, 600 + f.gems.min(40) * 26 + f.cells.min(80) * 5));
+    }
+    for contact in &i.knowledge.contacts {
+        if contact.fixed && contact.quality < 100 {
+            sites.push((contact.cell, contact.value.min(4300) + 1300));
+        }
+    }
+    sites
+        .into_iter()
+        .filter(|(p, _)| {
+            g.atlas.inside(*p)
+                && !g.visible(*p)
+                && g.age(*p, w.frame).is_none_or(|dt| dt > 512)
+                && !i.knowledge.hazards.iter().any(|h| h.contains(*p))
+        })
+        .max_by_key(|(p, v)| {
+            let age = g.age(*p, w.frame).unwrap_or(4000).min(4000) as i32;
+            *v + age / 2 - home.d(*p).isqrt() * 17
+        })
+        .map(|x| x.0)
+}
+impl Director {
+    pub fn decide(
+        &mut self,
+        w: &World,
+        g: &Geography,
+        b: &Book,
+        i: &Intel,
+        policy: Policy,
+    ) -> Directive {
+        let home = *self.initial.get_or_insert(w.home);
+        let country = Country::read(w);
+        let choice = *self
+            .chosen
+            .get_or_insert_with(|| opening(w, g, policy, country));
+        let kind = if self.island == Some(true) {
+            Opening::Island
+        } else {
+            choice
+        };
+        let own = w
+            .units
+            .iter()
+            .filter(|u| combatant(u.code))
+            .filter(|u| {
+                i.knowledge.links.reversible_cells.is_empty()
+                    || !i
+                        .knowledge
+                        .links
+                        .reversible_cells
+                        .contains(&(u.pos, u.code.to_owned()))
+            })
+            .map(|&u| (u, b.profile(u)))
+            .collect::<Vec<_>>();
+        let core = own
+            .iter()
+            .filter(|(u, s)| {
+                !s.air
+                    && s.speed > 0
+                    && (TANK.contains(&u.code)
+                        || matches!(u.code, "SREF" | "YTNK" | "BFRT" | "HTK"))
+            })
+            .count();
+        let field = own
+            .iter()
+            .filter(|(_, s)| {
+                threat(*s) > 0
+                    || s.primary.effect == crate::rules::Effect::Control && s.control_slots > 0
+            })
+            .map(|(u, s)| i64::from(price(*s)) * i64::from(u.hp.unwrap_or(100)) / 100)
+            .sum::<i64>();
+        self.recent.push_back((w.frame, field));
+        while self.recent.len() > 48
+            || self
+                .recent
+                .front()
+                .is_some_and(|(at, _)| w.frame.saturating_sub(*at) > 640)
+        {
+            self.recent.pop_front();
+        }
+        let losses = self
+            .recent
+            .iter()
+            .map(|p| p.1)
+            .max()
+            .unwrap_or(field)
+            .saturating_sub(field);
+        let opponent = i.knowledge.primary();
+        let counter = opponent.map_or(Strategy::Unknown, |p| p.strategy);
+        let local_pressure = i
+            .knowledge
+            .enemies
+            .values()
+            .map(|p| p.pressure)
+            .sum::<i64>();
+        let base = match policy.style {
+            Style::Balanced => 4,
+            Style::Pressure => 3,
+            Style::Control => 5,
+            Style::Economy => 6,
+        };
+        let adjustment = match counter {
+            Strategy::Expansion | Strategy::Superweapon => -1,
+            Strategy::MassArmor => 1,
+            _ => 0,
+        };
+        let push = policy.knobs.push.unwrap_or((base + adjustment).clamp(2, 9)) as usize;
+        let yard = w.count(YARD) > 0;
+        let attacked = w.bases.iter().any(|o| {
+            (YARD.contains(&o.code) || REFINERY.contains(&o.code) || FACTORY.contains(&o.code))
+                && o.hp.is_some_and(|hp| hp < 65)
+        });
+        let objective = i.objective.or(i.knowledge.stale_goal).or(g.atlas.opposite);
+        let rebuilding = !yard
+            && (w.count(&["AMCV", "SMCV", "PCV"]) > 0
+                || w.count(FACTORY) > 0 && w.count(&["GADEPT", "NADEPT", "YAGRND"]) > 0);
+        let funded = w.count(&["CAOILD"]) > 0
+            || w.count(REFINERY) > 0 && (w.count(MINER) > 0 || w.count(&["YAREFN"]) > 0)
+            || w.cash.is_some_and(|v| v >= 650);
+        let reinforcing = funded
+            && (w.count(FACTORY) > 0
+                || w.count(BARRACKS) > 0
+                || list(w.view, "production").iter().any(|q| {
+                    matches!(
+                        text(q, "category"),
+                        "vehicle" | "infantry" | "aircraft" | "naval"
+                    )
+                }));
+        let (desired, reason, urgent) = if rebuilding && w.frame > 128 {
+            (Phase::Rebuild, "restore construction", true)
+        } else if !yard && w.frame > 128 && reinforcing {
+            if local_pressure > 0 || attacked {
+                (Phase::Contain, "protect last production", true)
+            } else if losses > field / 2 || core < push {
+                (Phase::Regroup, "rebuild field army", true)
+            } else {
+                (Phase::Advance, "replacement line alive", false)
+            }
+        } else if !yard && w.frame > 128 && (core > 0 || field >= 400) {
+            (Phase::Finish, "limited replacements", true)
+        } else if local_pressure >= (field / 3).max(550) || attacked && local_pressure > 0 {
+            (Phase::Contain, "threat near home", true)
+        } else if losses >= 1500 && losses > field / 2 && yard {
+            (Phase::Regroup, "recent force loss", true)
+        } else if w.frame > 3200
+            && yard
+            && (w.count(REFINERY) == 0 || w.count(FACTORY) == 0 && core == 0 && w.frame > 5400)
+        {
+            (Phase::Recover, "missing infrastructure", true)
+        } else if w.count(FACTORY) == 0 && w.frame < 4700 {
+            (Phase::Establish, "opening prerequisites", false)
+        } else if core >= push
+            || !yard
+            || counter == Strategy::Superweapon && core >= 2
+            || field > 8000
+            || w.frame > 16000 && core >= 2
+        {
+            (Phase::Advance, "strike window", false)
+        } else {
+            (Phase::Secure, "build local advantage", false)
+        };
+        let age = w.frame.saturating_sub(self.changed);
+        let change = self.why.is_empty() || self.phase != desired && (urgent || age >= 224);
+        if change {
+            self.changed = w.frame;
+            self.why = reason;
+            self.phase = desired;
+        }
+        if !policy.knobs.on("scouting") {
+            self.scout = None;
+        } else if self.scout.is_none_or(|(p, at)| {
+            g.visible(p) || w.frame.saturating_sub(at) >= 512 || w.frame % 256 < 16
+        }) {
+            self.scout = choose_scout(w, g, i, home, kind).map(|p| (p, w.frame));
+        }
+        let share = policy
+            .knobs
+            .raid
+            .unwrap_or(if policy.style == Style::Control {
+                35
+            } else {
+                25
+            }) as usize;
+        let raids = if matches!(
+            self.phase,
+            Phase::Contain | Phase::Regroup | Phase::Recover | Phase::Rebuild
+        ) || core < 4
+        {
+            0
+        } else {
+            (core * share / 100).min(5).min(core.saturating_sub(3))
+        };
+        Directive {
+            position: Default::default(),
+            operation: Default::default(),
+            trade: Default::default(),
+            development: Default::default(),
+            country,
+            phase: self.phase,
+            reason: self.why,
+            change,
+            core,
+            push,
+            field,
+            losses,
+            local_pressure,
+            counter,
+            objective,
+            raids,
+            opening: kind,
+            home: Some(home),
+            scout: self.scout.map(|v| v.0),
+            age: w.frame.saturating_sub(self.changed),
+        }
+    }
+}
+#[cfg(test)]
+mod tests;

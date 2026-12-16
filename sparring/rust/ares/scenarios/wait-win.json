@@ -1,0 +1,18 @@
+{
+  "rules": "full",
+  "map": "PCOFDUNE.MAP",
+  "bots": {
+    "ares": { "kind": "exe", "path": "../../../../runtime/ares/target/fast/ares-bot.exe", "args": ["--wait"] }
+  },
+  "lineup": [
+    { "bot": "ares", "side": 2, "waypoint": 0 },
+    { "bot": "ares", "side": 3, "waypoint": 1 }
+  ],
+  "intervalFrames": 16,
+  "maxFrames": 160,
+  "scenarioSeed": 42,
+  "botMs": 600,
+  "unitCount": 0,
+  "repeats": 1,
+  "trace": "none"
+}

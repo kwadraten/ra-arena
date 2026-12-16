@@ -1,0 +1,979 @@
+//! Forward production is verified at the door. Order capabilities, producer
+//! selection and unit delivery belong to different decision frames.
+use crate::{
+    combat::{Activity, Turn},
+    economy::*,
+    execute::{Intent, Plan},
+    options::Entry,
+    strategic::{Target, point},
+    world::*,
+};
+use ares_search::SCALE;
+use ares_tasks::Actor;
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+pub struct Requests {
+    pub escort: bool,
+    pub engineer: bool,
+    pub carrier: Option<&'static str>,
+    pub staging: bool,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+struct Site {
+    at: Cell,
+    code: String,
+    owner: String,
+}
+impl Site {
+    fn new(u: Object) -> Self {
+        Self {
+            at: u.pos,
+            code: u.code.to_owned(),
+            owner: text(u.raw, "owner").to_owned(),
+        }
+    }
+    fn matches(&self, u: Object) -> bool {
+        self.at == u.pos && self.code == u.code
+    }
+    fn held(&self, t: &Turn) -> bool {
+        t.w.bases.iter().any(|&b| self.matches(b))
+    }
+}
+struct Attempt {
+    target: Site,
+    actor: Actor,
+    at: u32,
+    progress: u32,
+    best: i32,
+}
+impl Attempt {
+    fn ongoing(&self, t: &Turn) -> bool {
+        let now = t.w.frame;
+        now.saturating_sub(self.at) < 192
+            || t.policy.knobs.on("relay-pace") && now.saturating_sub(self.progress) < 96
+    }
+}
+struct Post {
+    site: Site,
+    since: u32,
+    primary: Option<u32>,
+    requested: usize,
+    delivered: usize,
+    last_delivery: u32,
+    blocked: u32,
+}
+struct Courier {
+    // current engineer track and final objective
+    actor: Actor,
+    target: Cell,
+    start: u32,
+    last_order: Option<u32>,
+    waypoint: Option<Cell>,
+    shield: Option<Actor>,
+    arrived: Option<u32>,
+    last_progress: u32,
+    best: i32,
+}
+impl Courier {
+    fn needs_step(&self, now: u32, pos: Cell, pace: bool) -> bool {
+        let Some(sent) = self.last_order else {
+            return true;
+        };
+        let age = now.saturating_sub(sent);
+        let Some(next) = self.waypoint.filter(|_| pace) else {
+            return age >= 80;
+        };
+        // Separate arrival at a short routed leg from a stalled journey.
+        if next == pos {
+            return next != self.target;
+        }
+        age >= 80
+            && (self.last_progress <= sent
+                || now.saturating_sub(self.last_progress) >= 64
+                || age >= 240)
+    }
+}
+#[derive(Default)]
+pub struct Relay {
+    initial: Option<Cell>,
+    previous: BTreeSet<Cell>,
+    watched: BTreeMap<Cell, (String, u32)>,
+    post: Option<Post>,
+    active: Option<Courier>,
+    ride: Option<ride::Ride>,
+    attempts: Vec<Attempt>,
+    blocked: BTreeMap<Cell, u32>,
+    next: u32,
+    restore: Option<(Cell, u32)>,
+    issued: BTreeMap<Actor, Site>,
+    primary: Option<Cell>,
+    bookings: usize,
+}
+mod ride;
+mod travel;
+
+fn cover<'a>(t: &Turn<'_, 'a>, a: &mut Activity, p: Cell, out: &mut Plan<'a>) -> bool {
+    let w = t.w;
+    if !t.policy.knobs.on("escort")
+        || t.policy.entry == Entry::Direct
+        || w.frame > 3600
+        || defended(t, p)
+        || t.intel
+            .targets
+            .iter()
+            .any(|e| e.enemy && (e.stats.spy || e.stats.engineer) && e.center().d(w.home) < 256)
+    {
+        return false;
+    }
+    let mut used = BTreeSet::new();
+    let mut count = 0;
+    for (&id, &u) in &t.ids.units {
+        if count >= 2
+            || a.occupied.contains(&id)
+            || !SCOUT.contains(&u.code)
+            || !u.can("march")
+            || t.intel.knowledge.avoid(u.pos, p)
+        {
+            continue;
+        }
+        count += 1;
+        a.occupied.insert(id);
+        if w.frame % 48 >= 16 {
+            continue;
+        }
+        let target = w
+            .actions(u)
+            .filter(|v| v["kind"] == "attack")
+            .filter_map(|v| Some((v, t.intel.by_id(text(v, "target"))?)))
+            .filter(|(_, e)| {
+                e.enemy
+                    && e.object.category == "infantry"
+                    && e.center().d(p) < 144
+                    && !used.contains(e.object.id)
+            })
+            .min_by_key(|(_, e)| u.pos.d(e.center()));
+        if let Some((order, e)) = target {
+            used.insert(e.object.id);
+            out.push((200, Intent::Offered(order)));
+            a.events.push("relay_screen_target");
+        } else if u.pos.d(p) > 9
+            && let Some(cmd) = command(t, u, p)
+        {
+            out.push((176, cmd));
+            a.events.push("relay_escort");
+        }
+    }
+    count < 2 && w.frame < 1744
+}
+fn offered_engineer(t: &Turn) -> Option<&'static str> {
+    ENGINEER.iter().copied().find(|&code| {
+        t.w.offers
+            .iter()
+            .any(|a| a["kind"] == "produce" && a["type"] == code)
+    })
+}
+fn soldier(t: &Turn, u: Object) -> bool {
+    ENGINEER.contains(&u.code) && t.book.profile(u).engineer
+}
+
+fn defended(t: &Turn, at: Cell) -> bool {
+    let sample = t.book.get("ENGINEER", "infantry", 0, None);
+    t.intel.targets.iter().any(|e| {
+        if !e.enemy || !e.stats.building {
+            return false;
+        }
+        let h = e.stats.hit(&sample);
+        h.damage > 0 && h.range > 0 && at.d(e.center()) <= (h.range / SCALE + 3).clamp(3, 22).pow(2)
+    }) || t.intel.knowledge.hazards.iter().any(|h| h.contains(at))
+}
+fn asset(t: &Turn, o: Target) -> bool {
+    o.enemy
+        && (o.stats.building || crate::strategic::building(o.object))
+        && (o.stats.capturable
+            || t.w.view["actions"].as_array().is_some_and(|a| {
+                a.iter()
+                    .any(|x| x["kind"] == "capture" && x["target"] == o.object.id)
+            }))
+}
+// An early arrival can precede the first production building. Give the
+// observed owner a short construction window only when waiting is safe.
+fn near_opening(t: &Turn, u: Object, e: Target) -> bool {
+    if !YARD.contains(&e.object.code)
+        || u.hp.unwrap_or(0) < 80
+        || t.w.frame > 1800
+        || e.center().d(u.pos) <= 4
+        || t.w.cash.unwrap_or(0) < 250
+    {
+        return false;
+    }
+    let owner = text(e.object.raw, "owner");
+    let foot = t.book.profile(u);
+    if t.intel.targets.iter().any(|g| {
+        if !g.enemy {
+            return false;
+        }
+        let h = g.stats.hit(&foot);
+        h.damage > 0
+            && point(g.center()).distance(point(u.pos)) <= h.range + g.stats.speed * 64 + SCALE
+            || text(g.object.raw, "owner") == owner
+                && (BARRACKS.contains(&g.object.code) || FACTORY.contains(&g.object.code))
+    }) {
+        return false;
+    }
+    let barracks = match e.object.code {
+        "GACNST" => "GAPILE",
+        "NACNST" => "NAHAND",
+        "YACNST" => "YABRCK",
+        _ => return false,
+    };
+    let s = t.book.get(barracks, "building", 0, None);
+    let period = crate::production::period_for(t.book, s, 1, (1, 0));
+    if period == 0 {
+        return false;
+    }
+    t.intel.knowledge.contacts.iter().any(|g| {
+        g.owner == owner
+            && POWER.contains(&g.code.as_str())
+            && g.cell.d(e.center()) < 256
+            && t.w.frame.saturating_sub(g.seen) <= 64
+            && t.w.frame.saturating_sub(g.first) <= period * 54 + t.book.builds as u32 + 176
+    })
+}
+fn value(code: &str) -> i32 {
+    if YARD.contains(&code) {
+        10000
+    } else if FACTORY.contains(&code) {
+        7300
+    } else if REFINERY.contains(&code) {
+        6500
+    } else if POWER.contains(&code) {
+        5700
+    } else if BARRACKS.contains(&code) {
+        5200
+    } else if LAB.contains(&code) {
+        4800
+    } else if RADAR.contains(&code) {
+        3900
+    } else if code == "CAOILD" {
+        3300
+    } else {
+        1600
+    }
+}
+
+fn command<'a>(t: &Turn<'_, 'a>, u: Object<'a>, target: Cell) -> Option<Intent<'a>> {
+    if !t.map.atlas.inside(target) || t.intel.knowledge.avoid(u.pos, target) {
+        return None;
+    }
+    if u.can("march") && t.w.view["exploredTerrain"].is_array() {
+        return Some(Intent::Route(u, target, false));
+    }
+    t.w.actions(u)
+        .filter(|a| a["kind"] == "move")
+        .filter_map(|a| Some((Cell::at(a)?, a)))
+        .filter(|(p, _)| p.d(target) < u.pos.d(target))
+        .min_by_key(|(p, _)| p.d(target))
+        .map(|(_, a)| Intent::Offered(a))
+}
+
+impl Relay {
+    fn observe(&mut self, t: &Turn, a: &mut Activity, deliveries: &[Actor]) {
+        let w = t.w;
+        self.issued.clear();
+        self.primary = None;
+        self.blocked.retain(|_, until| w.frame < *until);
+        self.watched
+            .retain(|_, r| w.frame.saturating_sub(r.1) < 640);
+        for e in &t.intel.targets {
+            if e.enemy && BARRACKS.contains(&e.object.code) {
+                self.watched
+                    .insert(e.center(), (e.object.code.to_owned(), w.frame));
+            }
+        }
+        self.attempts.retain_mut(|q| {
+            if q.target.held(t) {
+                a.verified += 1;
+                a.events
+                    .push(if BARRACKS.contains(&q.target.code.as_str()) {
+                        "relay_barracks_owned"
+                    } else {
+                        "relay_capture_observed"
+                    });
+                return false;
+            }
+            if let Some(u) = t.ids.get(q.actor) {
+                let d = u.pos.d(q.target.at);
+                if d < q.best {
+                    q.best = d;
+                    q.progress = w.frame
+                }
+            }
+            let changed = t.intel.targets.iter().any(|e| {
+                e.center() == q.target.at && e.stats.building && Site::new(e.object) != q.target
+            });
+            if changed
+                || w.frame.saturating_sub(q.at) > 1600
+                || w.frame.saturating_sub(q.progress) > 208
+                || t.ids.get(q.actor).is_none() && w.frame.saturating_sub(q.at) > 64
+            {
+                a.interrupted += 1;
+                a.events.push("relay_capture_unconfirmed");
+                return false;
+            }
+            // A submitted capture can outlive the barracks which delivered
+            // the engineer. Prevent march, ordinary capture and friendly fire
+            // from changing the objective until it stalls or changes owner.
+            if !defended(t, q.target.at) || q.best <= 9 {
+                a.assault_sites.insert(q.target.at);
+                if self.active.as_ref().is_none_or(|c| c.actor != q.actor) && q.ongoing(t) {
+                    a.occupied.insert(q.actor);
+                }
+            }
+            true
+        });
+        let home = *self.initial.get_or_insert(w.home);
+        let mut owned = BTreeSet::new();
+        for &b in &w.bases {
+            if !BARRACKS.contains(&b.code) {
+                continue;
+            }
+            owned.insert(b.pos);
+            if self.previous.contains(&b.pos)
+                || b.pos.d(home) < 81
+                || self.watched.get(&b.pos).is_none_or(|(k, _)| k != b.code)
+            {
+                continue;
+            }
+            if self.post.is_none() {
+                self.post = Some(Post {
+                    site: Site::new(b),
+                    since: w.frame,
+                    primary: None,
+                    requested: 0,
+                    delivered: 0,
+                    last_delivery: w.frame,
+                    blocked: 0,
+                });
+                self.active = None;
+                self.restore = None;
+                a.events.push("relay_post_open");
+            }
+        }
+        self.previous = owned;
+        if let Some(post) = &mut self.post {
+            for &id in deliveries {
+                let Some(u) = t.ids.get(id) else {
+                    continue;
+                };
+                if !soldier(t, u) {
+                    continue;
+                }
+                if u.pos.d(post.site.at) <= 49 {
+                    post.delivered += 1;
+                    post.last_delivery = w.frame;
+                    a.events.push("relay_local_delivery");
+                    a.verified += 1;
+                } else {
+                    a.events.push("relay_remote_delivery");
+                }
+            }
+            let now = w.frame;
+            let lost = !post.site.held(t);
+            let threat = defended(t, post.site.at);
+            post.blocked = if threat { post.blocked + 1 } else { 0 };
+            let exhausted = post.requested >= 4 && now.saturating_sub(post.last_delivery) > 384;
+            let empty = !t
+                .intel
+                .targets
+                .iter()
+                .any(|&e| asset(t, e) && e.center().d(post.site.at) <= 400);
+            if lost
+                || post.blocked >= 4
+                || exhausted
+                || now.saturating_sub(post.since) > 2400
+                || now.saturating_sub(post.last_delivery) > 880
+                || empty && now.saturating_sub(post.since) > 144
+            {
+                if lost {
+                    a.interrupted += 1;
+                }
+                a.events.push(if lost {
+                    "relay_post_lost"
+                } else {
+                    "relay_return_home"
+                });
+                if let Some(b) = w
+                    .bases
+                    .iter()
+                    .filter(|b| BARRACKS.contains(&b.code) && b.pos != post.site.at)
+                    .min_by_key(|b| b.pos.d(home))
+                {
+                    self.restore = Some((b.pos, now.saturating_add(224)));
+                }
+                self.post = None;
+                self.next = now.saturating_add(480);
+            }
+        }
+    }
+
+    fn select<'a>(
+        &self,
+        t: &Turn<'_, 'a>,
+        u: Object<'a>,
+        first: bool,
+        a: &Activity,
+    ) -> Option<Target<'a>> {
+        let id = t.ids.id(u);
+        t.intel
+            .targets
+            .iter()
+            .filter(|&&e| {
+                asset(t, e)
+                    && (!a.assault_sites.contains(&e.center())
+                        || self
+                            .attempts
+                            .iter()
+                            .any(|q| q.actor == id && q.target == Site::new(e.object)))
+                    && !self.blocked.contains_key(&e.center())
+                    && !self
+                        .attempts
+                        .iter()
+                        .any(|q| q.actor != t.ids.id(u) && q.target.matches(e.object))
+            })
+            .filter_map(|&e| {
+                let p = e.center();
+                let d = p.d(u.pos).isqrt();
+                let barracks = BARRACKS.contains(&e.object.code);
+                if first && !barracks || !first && d > 19 || d > 64 || defended(t, p) && d > 3 {
+                    return None;
+                }
+                let guards = t
+                    .intel
+                    .targets
+                    .iter()
+                    .filter(|g| {
+                        g.enemy
+                            && !g.stats.building
+                            && g.center().d(p) < 36
+                            && g.stats.hit(&t.book.profile(u)).damage > 0
+                    })
+                    .take(6)
+                    .count() as i32;
+                let mut score = value(e.object.code) - d * 135 - guards * 1050;
+                if self.attempts.iter().any(|q| {
+                    q.actor == id
+                        && q.target == Site::new(e.object)
+                        && t.w.frame.saturating_sub(q.progress) < 160
+                }) {
+                    score += 14000;
+                }
+                if first {
+                    score += 6500;
+                }
+                if d < 4 {
+                    score += 2300;
+                }
+                (score > 0).then_some((score, e))
+            })
+            .max_by_key(|(s, e)| (*s, std::cmp::Reverse(e.center())))
+            .map(|v| v.1)
+    }
+
+    fn send<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        u: Object<'a>,
+        target: Target<'a>,
+        a: &mut Activity,
+        out: &mut Plan<'a>,
+    ) -> bool {
+        let id = t.ids.id(u);
+        let place = Site::new(target.object);
+        if let Some(old) = self
+            .attempts
+            .iter()
+            .find(|q| q.actor == id && q.target == place)
+            && old.ongoing(t)
+        {
+            a.occupied.insert(id);
+            a.events.push("relay_capture_continued");
+            a.assault_sites.insert(place.at);
+            return true;
+        }
+        let cmd = if let Some(order) =
+            t.w.actions(u)
+                .find(|v| v["kind"] == "capture" && v["target"] == target.object.id)
+        {
+            self.issued.insert(id, place.clone());
+            a.events.push("relay_capture_candidate");
+            Intent::Offered(order)
+        } else if let Some(cmd) = command(t, u, place.at) {
+            cmd
+        } else {
+            return false;
+        };
+        a.occupied.insert(id);
+        a.assault_sites.insert(place.at);
+        out.push((246, cmd));
+        true
+    }
+
+    fn forward<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) -> Requests {
+        let Some(post) = &self.post else {
+            return Requests::default();
+        };
+        let now = t.w.frame;
+        let at = post.site.at;
+        if a.retiring.contains(&at) {
+            return Requests {
+                staging: true,
+                ..Default::default()
+            };
+        }
+        a.forward = Some(at);
+        let room = post.requested < 4;
+        let mut demand = 0;
+        for &e in &t.intel.targets {
+            if asset(t, e) && e.center().d(at) <= 361 && !defended(t, e.center()) {
+                demand += 1;
+            }
+        }
+        let ready = now.saturating_sub(post.since) < 1760
+            && room
+            && post.blocked == 0
+            && t.w
+                .bases
+                .iter()
+                .any(|b| b.pos == at && b.hp.is_none_or(|hp| hp >= 30));
+        if ready
+            && demand > 0
+            && post.primary.is_none_or(|f| now.saturating_sub(f) > 96)
+            && let Some(&b) =
+                t.w.bases
+                    .iter()
+                    .find(|b| b.pos == at && b.can("primary_factory"))
+        {
+            self.primary = Some(at);
+            out.push((251, Intent::Stance(b, "primary_factory")));
+        }
+        // Reserve local engineers for objectives in the immediate vicinity.
+        // A repair or a different high-priority task may already own an actor.
+        let mut present = 0;
+        for (&id, &u) in &t.ids.units {
+            if !soldier(t, u) || a.occupied.contains(&id) || u.pos.d(at) > 256 {
+                continue;
+            }
+            present += 1;
+            if let Some(e) = self.select(t, u, false, a) {
+                self.send(t, u, e, a, out);
+            }
+        }
+        let affordable =
+            t.w.cash
+                .is_some_and(|cash| cash >= 500 || demand > 0 && cash >= 200);
+        Requests {
+            engineer: ready
+                && demand > present
+                && present < 2
+                && affordable
+                && offered_engineer(t).is_some(),
+            staging: true,
+            escort: false,
+            carrier: None,
+        }
+    }
+
+    fn recruit<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        a: &mut Activity,
+        goal: Cell,
+        preferred: Actor,
+    ) -> bool {
+        if self.active.is_some() {
+            return true;
+        }
+        let w = t.w;
+        let candidate = t
+            .ids
+            .units
+            .iter()
+            .filter(|(id, u)| {
+                !a.occupied.contains(id)
+                    && soldier(t, **u)
+                    && !a.deploying.iter().any(|p| p.d(u.pos) <= 25)
+                    && u.hp.unwrap_or(100) >= 30
+                    && u.pos.d(goal) <= 64 * 64
+            })
+            .min_by_key(|(id, u)| (**id != preferred, u.pos.d(goal)));
+        if let Some((&id, &u)) = candidate {
+            a.events.push("relay_runner");
+            a.opportunities += 1;
+            self.active = Some(Courier {
+                actor: id,
+                target: goal,
+                start: w.frame,
+                last_order: None,
+                waypoint: None,
+                shield: None,
+                arrived: None,
+                last_progress: w.frame,
+                best: u.pos.d(goal),
+            });
+            return true;
+        }
+        false
+    }
+
+    fn run<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
+        let Some(mut c) = self.active.take() else {
+            return;
+        };
+        let now = t.w.frame;
+        let Some(u) = t.ids.get(c.actor) else {
+            self.next = now.saturating_add(288);
+            a.interrupted += 1;
+            a.events.push("relay_runner_lost");
+            return;
+        };
+        let d = u.pos.d(c.target);
+        if d < c.best {
+            c.last_progress = now;
+            c.best = d;
+        }
+        if a.occupied.contains(&c.actor)
+            || now.saturating_sub(c.start) > 1792
+            || now.saturating_sub(c.last_progress) > 272
+            || defended(t, c.target) && d > 9
+        {
+            self.blocked.insert(c.target, now.saturating_add(384));
+            self.next = now.saturating_add(384);
+            a.interrupted += 1;
+            a.events.push("relay_abort");
+            return;
+        }
+        if let Some(e) = self.select(t, u, true, a) {
+            if c.target != e.center() {
+                c.target = e.center();
+                c.last_progress = now;
+                c.best = c.target.d(u.pos);
+            }
+            if !self.send(t, u, e, a, out) {
+                return;
+            }
+        } else if d <= 36
+            && let Some(e) = self.select(t, u, false, a)
+        {
+            let elapsed = now.saturating_sub(*c.arrived.get_or_insert(now));
+            if elapsed < 112 && near_opening(t, u, e) {
+                a.events.push("relay_watch_door");
+                a.assault_sites.insert(e.center());
+            } else {
+                self.send(t, u, e, a, out);
+                self.next = now.saturating_add(288);
+                return;
+            }
+        } else if c.needs_step(now, u.pos, t.policy.knobs.on("relay-pace")) {
+            if let Some(cmd) = command(t, u, c.target) {
+                out.push((203, cmd));
+                a.events.push("relay_approach");
+            } else {
+                return;
+            }
+        }
+        a.occupied.insert(c.actor);
+        self.active = Some(c);
+    }
+
+    pub fn plan<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        a: &mut Activity,
+        production: &crate::production::Production,
+        nav: &mut crate::navigation::Navigation,
+        out: &mut Plan<'a>,
+    ) -> Requests {
+        let w = t.w;
+        let mode = t.policy.entry;
+        if mode == Entry::Direct || !t.policy.knobs.on("specials") {
+            return Requests::default();
+        }
+        self.observe(t, a, &production.deliveries);
+        if self.post.is_some() {
+            return self.forward(t, a, out);
+        }
+        if let Some((at, until)) = self.restore {
+            if w.frame >= until {
+                self.restore = None;
+            } else if let Some(&o) = w
+                .bases
+                .iter()
+                .find(|b| b.pos == at && b.can("primary_factory"))
+            {
+                self.primary = Some(at);
+                out.push((244, Intent::Stance(o, "primary_factory")));
+            }
+        }
+        let live = t
+            .intel
+            .targets
+            .iter()
+            .filter(|&&e| {
+                e.enemy
+                    && BARRACKS.contains(&e.object.code)
+                    && e.center().d(w.home) >= 81
+                    && asset(t, e)
+                    && !self.blocked.contains_key(&e.center())
+            })
+            .min_by_key(|e| w.home.d(e.center()))
+            .map(|e| e.center());
+        let home = self.initial.unwrap_or(w.home);
+        let objective = live
+            .or(t.map.atlas.opposite)
+            .or(t.intel.knowledge.stale_goal);
+        let forced = matches!(mode, Entry::Relay | Entry::Ride);
+        if mode == Entry::Ride
+            && self.ride.is_none()
+            && self.active.is_none()
+            && w.frame < 5350
+            && self.bookings == 0
+            && objective.is_some()
+            && !w
+                .units
+                .iter()
+                .any(|&u| soldier(t, u) && u.pos.d(home) < 196)
+            && let Some((&id, _)) = t.ids.units.iter().find(|(_, v)| {
+                matches!(v.code, "FV" | "HTK" | "BFRT")
+                    && v.pos.d(home) < 225
+                    && !w.actions(**v).any(|x| x["kind"] == "unload")
+            })
+        {
+            a.occupied.insert(id);
+        }
+        let ready_pair = w.count(ENGINEER) > 0 && w.count(&["HTK", "FV", "BFRT"]) > 0;
+        let early_pair = ready_pair
+            && w.frame < 800
+            && w.cash.unwrap_or(0) >= 1200
+            && t.policy.style != crate::options::Style::Economy
+            && t.map.atlas.starts.len() == 2
+            && t.map.atlas.opposite.is_some_and(|p| {
+                !t.map.visible(p)
+                    || t.intel.targets.iter().any(|e| {
+                        e.enemy
+                            && e.center().d(p) <= 36
+                            && (YARD.contains(&e.object.code)
+                                || t.book.yard_for(e.object.code).is_some())
+                    })
+            });
+        let open = forced
+            || early_pair
+            || ready_pair && w.frame < 5000 && live.is_some()
+            || t.intel.directive.early_entry(w.frame)
+            || live.is_some_and(|p| {
+                w.frame < 8000
+                    && t.w
+                        .units
+                        .iter()
+                        .any(|&u| soldier(t, u) && p.d(u.pos) <= 169)
+            });
+        if let Some(p) = objective
+            && w.frame >= self.next
+            && open
+            && w.frame < 7500
+            && home.d(p) <= 64 * 64
+            && (mode == Entry::Ride || !defended(t, p))
+            && self.active.is_none()
+            && self.ride.is_none()
+            && self.bookings < 2
+            && (live.is_some()
+                || early_pair
+                || !t.map.visible(p)
+                || forced && w.frame < 1400
+                || mode == Entry::Ride)
+            && (w.count(BARRACKS) > 0 || ready_pair)
+            && (ready_pair || !a.deploying.iter().any(|b| b.d(w.home) <= 36))
+        {
+            let pick = travel::choose(t, a, p, production, nav);
+            let carrier = ride::order(t);
+            let prefer = mode == Entry::Ride
+                && w.frame < 5350
+                && (carrier.is_some()
+                    || w.count(&["FV", "HTK", "BFRT"]) > 0
+                    || w.count(FACTORY) == 0 && w.frame < 3800 && w.count(&["YACNST"]) == 0);
+            if let travel::Pick::Go(r) = pick {
+                self.ride = Some(r);
+                self.bookings += 1;
+                a.opportunities += 1;
+                a.events.push("relay_ride_claim");
+            } else if let travel::Pick::Wait { rider, order, meet } = pick {
+                a.occupied.insert(rider);
+                a.forward = Some(p);
+                a.events.push("relay_wait_car");
+                if let Some(u) = t.ids.get(rider)
+                    && u.pos.d(meet) > 4
+                    && w.frame % 64 < 16
+                    && let Some(cmd) = command(t, u, meet)
+                {
+                    out.push((221, cmd))
+                }
+                return Requests {
+                    staging: true,
+                    carrier: order,
+                    ..Default::default()
+                };
+            } else if prefer && w.frame < 5350 {
+                a.forward = Some(p);
+                let has_car = w.count(&["FV", "HTK", "BFRT"]) > 0;
+                let soon = has_car
+                    || carrier.is_some()
+                    || list(w.view, "production")
+                        .iter()
+                        .any(|q| matches!(text(q, "type"), "HTK" | "FV" | "BFRT"));
+                if soon
+                    && let Some((&id, _)) = t.ids.units.iter().find(|(id, u)| {
+                        !a.occupied.contains(id) && soldier(t, **u) && u.pos.d(home) < 196
+                    })
+                {
+                    a.occupied.insert(id);
+                    a.events.push("relay_wait_car");
+                }
+                return Requests {
+                    staging: true,
+                    engineer: soon
+                        && !w
+                            .units
+                            .iter()
+                            .any(|&u| soldier(t, u) && u.pos.d(home) < 196),
+                    escort: false,
+                    carrier: if has_car { None } else { carrier },
+                };
+            } else if let travel::Pick::Walk(id) = pick
+                && self.recruit(t, a, p, id)
+            {
+                self.bookings += 1;
+            }
+        }
+        if let Some(mut ride) = self.ride.take() {
+            a.forward = Some(ride.goal);
+            match ride.advance(t, a, out, live) {
+                ride::Status::Working => self.ride = Some(ride),
+                ride::Status::Passenger(id) => {
+                    self.active = Some(Courier {
+                        actor: id,
+                        target: live.unwrap_or(ride.goal),
+                        start: w.frame,
+                        last_order: None,
+                        waypoint: None,
+                        shield: ride.screen(t),
+                        arrived: None,
+                        last_progress: w.frame,
+                        best: i32::MAX,
+                    });
+                    self.run(t, a, out);
+                }
+                ride::Status::Failed => {
+                    a.events.push("relay_ride_interrupted");
+                    a.interrupted += 1;
+                    self.next = w.frame.saturating_add(320);
+                }
+            }
+            return Requests {
+                staging: true,
+                ..Default::default()
+            };
+        }
+        if let Some(c) = &self.active {
+            a.forward = Some(c.target);
+            let screened = c
+                .shield
+                .is_some_and(|id| ride::screen_after(t, a, out, id, c.target));
+            let escort = !screened && cover(t, a, c.target, out);
+            self.run(t, a, out);
+            return Requests {
+                staging: true,
+                escort,
+                ..Default::default()
+            };
+        }
+        let eligible = forced
+            && self.bookings == 0
+            && w.frame < 3600
+            && objective.is_some()
+            && w.count(BARRACKS) > 0
+            && w.count(ENGINEER) == 0;
+        Requests {
+            engineer: eligible,
+            ..Default::default()
+        }
+    }
+    pub fn submitted(
+        &mut self,
+        t: &Turn,
+        orders: &[String],
+        dispatched: &crate::execute::Dispatch,
+        a: &mut Activity,
+    ) {
+        let w = t.w;
+        let sent = |id: &str| orders.iter().any(|s| s == id);
+        if let Some(pos) = self.primary.take()
+            && let Some(b) = w.bases.iter().find(|b| b.pos == pos)
+            && orders.iter().any(|s| {
+                s.starts_with("r:")
+                    && s.split(':').nth(2) == Some("primary_factory")
+                    && s.split(':').nth(3) == Some(b.id)
+            })
+        {
+            if let Some(post) = &mut self.post
+                && post.site.at == pos
+            {
+                post.primary = Some(w.frame);
+                a.events.push("relay_primary_sent");
+            } else {
+                self.restore = None;
+                a.events.push("relay_primary_restored");
+            }
+        }
+        if let Some(p) = &mut self.post
+            && w.offers.iter().any(|o| {
+                o["kind"] == "produce" && ENGINEER.contains(&text(o, "type")) && sent(text(o, "id"))
+            })
+        {
+            p.requested += 1;
+            a.events.push("relay_train_sent");
+        }
+        if let Some(c) = &mut self.active
+            && let Some(&cmd) = dispatched.get(&c.actor)
+        {
+            c.last_order = Some(w.frame);
+            c.waypoint = match cmd {
+                crate::execute::Issued::Move(p) | crate::execute::Issued::March(p, false) => {
+                    Some(p)
+                }
+                _ => None,
+            };
+        }
+        // A different actual order supersedes even a still-progressing capture.
+        self.attempts.retain(|q| !dispatched.contains_key(&q.actor));
+        for (id, site) in std::mem::take(&mut self.issued) {
+            if let Some(u) = t.ids.get(id)
+                && w.actions(u)
+                    .any(|x| x["kind"] == "capture" && sent(text(x, "id")))
+            {
+                self.attempts.retain(|q| q.actor != id);
+                self.attempts.push(Attempt {
+                    actor: id,
+                    best: u.pos.d(site.at),
+                    progress: w.frame,
+                    target: site,
+                    at: w.frame,
+                });
+                a.events.push("relay_capture_sent");
+            }
+        }
+        if let Some(r) = &mut self.ride {
+            r.submitted(t, orders, a);
+        }
+    }
+}

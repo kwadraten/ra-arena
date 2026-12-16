@@ -1,0 +1,208 @@
+use serde_json::Value;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    io,
+};
+
+pub fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+    v[key].as_str().unwrap_or_default()
+}
+pub fn list<'a>(v: &'a Value, key: &str) -> &'a [Value] {
+    v[key].as_array().map_or(&[], Vec::as_slice)
+}
+pub fn num(v: &Value, key: &str) -> Option<i32> {
+    i32::try_from(v[key].as_i64()?).ok()
+}
+fn coord(v: &Value) -> Option<i32> {
+    v.as_i64()
+        .filter(|x| (0..512).contains(x))
+        .map(|x| x as i32)
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Cell(pub i32, pub i32);
+impl Cell {
+    pub fn at(v: &Value) -> Option<Self> {
+        Some(Self(coord(&v["x"])?, coord(&v["y"])?))
+    }
+    pub fn d(self, b: Self) -> i32 {
+        (self.0 - b.0).pow(2) + (self.1 - b.1).pow(2)
+    }
+}
+pub fn valid(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 96
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+#[derive(Clone, Copy)]
+pub struct Object<'a> {
+    pub id: &'a str,
+    pub code: &'a str,
+    pub pos: Cell,
+    pub category: &'a str,
+    pub hp: Option<i32>,
+    pub raw: &'a Value,
+}
+impl Object<'_> {
+    pub fn can(self, kind: &str) -> bool {
+        list(self.raw, "capabilities").iter().any(|s| s == kind)
+    }
+}
+pub struct World<'a> {
+    pub tick: u32,
+    pub frame: u32,
+    pub rally: Cell,
+    pub home: Cell,
+    pub cash: Option<i32>,
+    pub surplus: Option<i32>,
+    pub units: Vec<Object<'a>>,
+    pub bases: Vec<Object<'a>>,
+    pub targets: BTreeMap<&'a str, Object<'a>>,
+    pub hostile: BTreeSet<&'a str>,
+    pub offers: Vec<&'a Value>,
+    pub by_actor: BTreeMap<&'a str, Vec<&'a Value>>,
+    pub ores: Vec<(Cell, bool)>,
+    pub view: &'a Value,
+    pub limit: usize,
+}
+pub fn bad(s: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, s)
+}
+impl<'a> World<'a> {
+    pub fn read(v: &'a Value) -> io::Result<Self> {
+        let number = |k| {
+            num(v, k)
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| bad("invalid clock or limit"))
+        };
+        let tick = number("tick")?;
+        let frame = number("frame")?;
+        let limit = if v.get("maxOrdersPerStep").is_none() {
+            1
+        } else {
+            number("maxOrdersPerStep")?.min(128) as usize
+        };
+        let r = &v["rally"];
+        let rally = coord(&r[0])
+            .zip(coord(&r[1]))
+            .map(|(x, y)| Cell(x, y))
+            .ok_or_else(|| bad("invalid rally"))?;
+        for key in [
+            "units",
+            "buildings",
+            "actions",
+            "enemies",
+            "neutralBuildings",
+            "production",
+            "terrain",
+        ] {
+            if !v[key].is_array() {
+                return Err(bad("missing observation array"));
+            }
+        }
+        let mut seen = BTreeSet::new();
+        let mut objects = |key| -> io::Result<Vec<Object<'a>>> {
+            list(v, key)
+                .iter()
+                .map(|raw| {
+                    let id = text(raw, "id");
+                    if !valid(id) || !seen.insert(id) {
+                        return Err(bad("invalid object alias"));
+                    }
+                    Ok(Object {
+                        id,
+                        code: text(raw, "type"),
+                        pos: Cell::at(raw).ok_or_else(|| bad("invalid cell"))?,
+                        category: text(raw, "category"),
+                        hp: num(raw, "health").filter(|n| (0..=100).contains(n)),
+                        raw,
+                    })
+                })
+                .collect()
+        };
+        let units = objects("units")?;
+        let bases = objects("buildings")?;
+        let enemies = objects("enemies")?;
+        let hostile = enemies.iter().map(|o| o.id).collect();
+        let targets = enemies
+            .into_iter()
+            .chain(objects("neutralBuildings")?)
+            .map(|o| (o.id, o))
+            .collect();
+        let home = bases
+            .iter()
+            .find(|u| matches!(u.code, "GACNST" | "NACNST" | "YACNST"))
+            .or(bases.first())
+            .or_else(|| {
+                units
+                    .iter()
+                    .find(|u| matches!(u.code, "AMCV" | "SMCV" | "PCV"))
+            })
+            .or(units.first())
+            .map_or(rally, |b| b.pos);
+        let mut by_actor: BTreeMap<_, Vec<_>> = BTreeMap::new();
+        let mut offers = vec![];
+        let mut ids = BTreeSet::new();
+        for a in list(v, "actions") {
+            let id = text(a, "id");
+            if !valid(id) || !ids.insert(id) {
+                return Err(bad("invalid action ID"));
+            }
+            let actor = text(a, "unit");
+            if actor.is_empty() {
+                offers.push(a);
+            } else {
+                by_actor.entry(actor).or_default().push(a);
+            }
+        }
+        let mut ores: Vec<_> = list(v, "terrain")
+            .iter()
+            .filter(|c| c["kind"] == 5)
+            .filter_map(|c| Some((Cell::at(c)?, c["gems"] == true)))
+            .collect();
+        // A legal nearby harvest may be the final sample in a crowded view.
+        // Keep the full public observation, with logarithmic point queries.
+        ores.sort_unstable();
+        ores.dedup_by_key(|p| p.0);
+        let e = &v["economy"];
+        Ok(Self {
+            frame,
+            tick,
+            rally,
+            home,
+            cash: num(e, "credits"),
+            surplus: num(e, "powerOutput")
+                .zip(num(e, "powerDrain"))
+                .and_then(|(a, b)| a.checked_sub(b)),
+            units,
+            bases,
+            targets,
+            hostile,
+            offers,
+            by_actor,
+            ores,
+            view: v,
+            limit,
+        })
+    }
+    pub fn actions(&self, u: Object) -> impl Iterator<Item = &'a Value> + '_ {
+        self.by_actor.get(u.id).into_iter().flatten().copied()
+    }
+    pub fn ore_at(&self, p: Cell) -> Option<bool> {
+        self.ores
+            .binary_search_by_key(&p, |e| e.0)
+            .ok()
+            .map(|i| self.ores[i].1)
+    }
+    pub fn count(&self, codes: &[&str]) -> usize {
+        self.bases
+            .iter()
+            .chain(&self.units)
+            .filter(|u| codes.contains(&u.code))
+            .count()
+    }
+    pub fn enemy(&self, id: &str) -> bool {
+        self.hostile.contains(id)
+    }
+}

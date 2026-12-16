@@ -1,0 +1,628 @@
+//! Compare the *future* uses of a newly acquired asset. The enemy's loss
+//! belongs to the capture decision and cannot be credited again to sale.
+//! Only commands in the current observation can realize any valuation.
+use crate::{
+    campaign::Country,
+    combat::{Activity, Turn},
+    economy::*,
+    execute::{Intent, Plan},
+    rules::Stats,
+    strategic::{output, point, price},
+    world::*,
+};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+
+#[derive(Default)]
+pub struct Manager {
+    attempts: BTreeMap<Cell, (String, u32)>,
+    sites: BTreeMap<Cell, Site>,
+    previous: BTreeSet<Cell>,
+    reserve_ready: Option<(String, u32)>,
+    placing: Option<(String, Cell, u32)>,
+    pub records: Vec<Value>,
+}
+struct Site {
+    code: String,
+    first: u32,
+    health: Option<i32>,
+    at: u32,
+    net: i64,
+    hits: u32,
+    sell: Option<u32>,
+    cooldown: u32,
+}
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Use {
+    Keep,
+    Produce,
+    Extend,
+    Sell,
+}
+#[derive(Clone, Copy)]
+struct Offer {
+    sell: Option<i32>,
+    refund: Option<i32>,
+    crew: i32,
+    life: i32,
+    train_in: Option<i32>,
+    keep: i32,
+    produce: Option<i32>,
+    extend: Option<i32>,
+}
+impl Offer {
+    fn best(&self) -> Use {
+        let mut pick = (self.keep, Use::Keep);
+        for (value, reason) in [(self.produce, Use::Produce), (self.extend, Use::Extend)] {
+            if let Some(v) = value
+                && v > pick.0
+            {
+                pick = (v, reason);
+            }
+        }
+        if self.sell.is_some_and(|s| s > pick.0 + 65) {
+            Use::Sell
+        } else {
+            pick.1
+        }
+    }
+}
+pub fn enabled(t: &Turn) -> bool {
+    t.policy.knobs.on("captured")
+}
+fn unique(t: &Turn, b: Object) -> bool {
+    let w = t.w;
+    for group in [YARD, BARRACKS, FACTORY, REFINERY] {
+        if group.contains(&b.code) && w.count(group) <= 1 {
+            return true;
+        }
+    }
+    false
+}
+
+// An owned oil derrick, an unfinished item in a production queue or a
+// merely suspected survivor is not a reliable short-game fallback.
+fn can_sell(t: &Turn, b: Object, s: Stats) -> bool {
+    if s.unsellable || unique(t, b) || s.power > 0 && t.w.surplus.is_none_or(|x| x < output(s, b)) {
+        return false;
+    }
+    let home = t.w.bases.iter().any(|&o| {
+        o.id != b.id
+            && (YARD.contains(&o.code)
+                || BARRACKS.contains(&o.code)
+                || FACTORY.contains(&o.code)
+                || POWER.contains(&o.code))
+            && t.book.profile(o).critical
+            && o.hp.unwrap_or(0) > 15
+    });
+    home && t.w.actions(b).any(|x| x["kind"] == "sell")
+}
+
+fn crew(t: &Turn, s: Stats, refund: i32) -> (i32, i32) {
+    if !s.crewed || refund <= 0 {
+        return (0, 0);
+    }
+    let side = match t.intel.directive.country {
+        Country::Yuri => 2,
+        Country::Libya | Country::Iraq | Country::Cuba | Country::Russia => 1,
+        Country::Unknown => return (0, 0),
+        _ => 0,
+    };
+    let div = t.book.survivors[side].saturating_mul(2);
+    if div <= 0 {
+        return (0, 0);
+    }
+    let n = (refund / div).clamp(1, 5);
+    // Captured yards have no engineer draw. Placement, unit mix and survival
+    // are uncertain, so do not add the nominal infantry price to cash.
+    let code = &t.book.crew[side];
+    let price = t.book.get(code, "infantry", 0, None).price;
+    (n, n * price.clamp(0, 500) / 4)
+}
+fn loss_rate(t: &Turn, b: Object, s: Stats) -> i64 {
+    let mut loss = 0;
+    for e in t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && e.danger > 0)
+        .take(96)
+    {
+        let h = e.stats.hit(&s);
+        if h.damage <= 0 || h.reload <= 0 {
+            continue;
+        }
+        let distance = point(e.center()).distance(point(b.pos));
+        let extra = (distance - h.range).max(0);
+        if extra > 0 && (e.stats.speed <= 0 || extra / e.stats.speed > 80) {
+            continue;
+        }
+        // Enemy aim is unknown. Current damage supersedes the proxy.
+        let weight = if extra == 0 { 630 } else { 245 };
+        loss += i64::from(h.damage) * i64::from(h.burst.max(1)) * weight / i64::from(h.reload);
+    }
+    loss
+}
+fn lifetime(t: &Turn, b: Object, site: &mut Site, s: Stats) -> i32 {
+    let now = t.w.frame;
+    let elapsed = now.saturating_sub(site.at);
+    if let Some((start, end)) = site.health.zip(b.hp)
+        && (1..=64).contains(&elapsed)
+    {
+        let loss = i64::from((start - end).max(0)) * i64::from(s.full) * 10 / i64::from(elapsed);
+        if loss > 0 {
+            site.hits += 1;
+        }
+        site.net = if site.net == 0 {
+            loss
+        } else {
+            (site.net * 2 + loss) / 3
+        };
+    }
+    site.at = now;
+    site.health = b.hp;
+    let rate = site.net.max(loss_rate(t, b, s));
+    if rate <= 0 {
+        2400
+    } else {
+        (i64::from(s.hp(b)) * 1000 / rate).clamp(1, 2400) as i32
+    }
+}
+
+fn next_unit(t: &Turn, b: Object, s: Stats) -> Option<(i32, i32)> {
+    let group = if BARRACKS.contains(&b.code) {
+        BARRACKS
+    } else if FACTORY.contains(&b.code) {
+        FACTORY
+    } else {
+        return None;
+    };
+    let cat = if group == BARRACKS {
+        "infantry"
+    } else {
+        "vehicle"
+    };
+    let q = list(t.w.view, "production")
+        .iter()
+        .find(|r| r["category"] == cat);
+    let requested = q.map(|r| text(r, "type")).or_else(|| {
+        t.w.offers
+            .iter()
+            .filter(|a| a["kind"] == "produce" && a["category"] == cat)
+            .map(|a| text(a, "type"))
+            .max_by_key(|c| {
+                if ENGINEER.contains(c) {
+                    3
+                } else if TANK.contains(c) {
+                    2
+                } else {
+                    1
+                }
+            })
+    })?;
+    let product = t.book.get(requested, cat, 0, None);
+    if q.is_none() && t.w.cash.unwrap_or(0) < product.price.min(400) {
+        return None;
+    }
+    let remaining = 100
+        - q.and_then(|r| num(r, "progress"))
+            .unwrap_or(0)
+            .clamp(0, 100);
+    let delay = if t.w.surplus.is_some_and(|p| p < 0) {
+        16
+    } else {
+        10
+    };
+    let eta = t
+        .book
+        .duration(product, t.w.count(group))
+        .unwrap_or(324)
+        .saturating_mul(remaining)
+        .saturating_mul(delay)
+        / 1000
+        + 16;
+    let nearby = t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && e.stats.building && e.center().d(b.pos) < 225)
+        .take(5)
+        .count() as i32;
+    let followup = if product.engineer && nearby > 0 {
+        350 + 310 * nearby
+    } else if group == FACTORY && !s.factory.is_empty() {
+        475
+    } else {
+        210
+    };
+    Some((eta, followup))
+}
+
+fn offered<'a>(t: &Turn<'_, 'a>, b: Object, kind: &str) -> Option<&'a Value> {
+    t.w.actions(b).find(|a| a["kind"] == kind)
+}
+fn value(t: &Turn, b: Object, site: &mut Site, position: Option<Cell>, eco: bool) -> Offer {
+    let s = t.book.profile(b);
+    let life = lifetime(t, b, site, s);
+    let refund = t.book.refund(s);
+    let (crew, infantry) = crew(t, s, refund.unwrap_or(0));
+    let sell = refund.filter(|_| eco && can_sell(t, b, s)).map(|cash| {
+        let liquidity = if t.w.cash.unwrap_or(0) < 550 {
+            125
+        } else {
+            100
+        };
+        let risk = if life < 48 {
+            50
+        } else if life < 96 {
+            80
+        } else {
+            100
+        };
+        (cash * liquidity / 100 + infantry) * risk / 100
+    });
+    let installed = if YARD.contains(&b.code) {
+        1150
+    } else if FACTORY.contains(&b.code) {
+        780
+    } else if !s.factory.is_empty() {
+        360
+    } else if s.power > 0 {
+        output(s, b).clamp(0, 500) * 5
+    } else if s.primary.base > 0 {
+        price(s).min(3000)
+    } else if LAB.contains(&b.code) || RADAR.contains(&b.code) {
+        700
+    } else {
+        180
+    };
+    let stream = life
+        .checked_div(s.frequency)
+        .unwrap_or(0)
+        .saturating_mul(s.income)
+        .clamp(0, 4000);
+    let keep = (installed + price(s).min(10000) / 3) * life.min(800) / 800 + stream;
+    let train = next_unit(t, b, s);
+    let produce = train.filter(|(eta, _)| life >= *eta).map(|(eta, benefit)| {
+        let retained = (life - eta).clamp(0, 384);
+        keep + benefit * (192 + retained) / 576
+    });
+    let extend = if s.base_normal && position.is_some_and(|p| p.d(b.pos) < 100) && life >= 16 {
+        Some(keep + 1000 + if train.is_some() { 350 } else { 0 })
+    } else {
+        None
+    };
+    Offer {
+        sell,
+        refund,
+        crew,
+        life,
+        train_in: train.map(|x| x.0),
+        keep,
+        produce,
+        extend,
+    }
+}
+
+// A completed defense remains on its own lane until a useful currently
+// offered placement appears. A value is never attached to an invented cell.
+const RESERVE: &[&str] = &["GAPILL", "NALASR"];
+fn ready<'a>(t: &Turn<'_, 'a>) -> Option<&'a str> {
+    list(t.w.view, "production")
+        .iter()
+        .find(|q| {
+            q["category"] == "defense"
+                && q["state"] == "ready"
+                && RESERVE.contains(&text(q, "type"))
+        })
+        .map(|q| text(q, "type"))
+}
+fn defense<'a>(
+    t: &Turn<'_, 'a>,
+    sites: &BTreeMap<Cell, Site>,
+    bridgehead: Option<Cell>,
+) -> Option<(&'a Value, Cell)> {
+    let w = t.w;
+    let mut best = 0;
+    let mut action = None;
+    for &v in w
+        .offers
+        .iter()
+        .filter(|v| {
+            v["kind"] == "place" && v["category"] == "defense" && RESERVE.contains(&text(v, "type"))
+        })
+        .take(256)
+    {
+        let Some(p) = Cell::at(v) else { continue };
+        let s = t.book.get(text(v, "type"), "building", 0, None);
+        if s.powered && s.power < 0 && w.surplus.is_none_or(|x| x + s.power < 0) {
+            continue;
+        }
+        let advance = bridgehead.is_some_and(|q| {
+            q.d(p) <= 144 && w.bases.iter().any(|b| b.pos == q && YARD.contains(&b.code))
+        }) || sites.iter().any(|(at, b)| {
+            at.d(p) < 100
+                && b.sell.is_none()
+                && w.bases
+                    .iter()
+                    .any(|o| o.pos == *at && t.book.profile(*o).base_normal)
+        });
+        let mut score = 0;
+        for e in t.intel.targets.iter().filter(|e| e.enemy).take(112) {
+            let h = s.hit(&e.stats);
+            let distance = point(e.center()).distance(point(p));
+            if h.damage <= 0 || distance > h.range + if e.stats.building { 0 } else { 256 } {
+                continue;
+            }
+            let payoff = if e.stats.engineer || e.stats.demolition || e.stats.spy {
+                6200
+            } else if e.object.category == "infantry" {
+                1700
+            } else if e.stats.building && advance {
+                if BARRACKS.contains(&e.object.code) {
+                    870
+                } else {
+                    680
+                }
+            } else if !e.stats.building && e.danger > 0 {
+                650
+            } else {
+                0
+            };
+            score += payoff * (if distance > h.range { 1 } else { 2 }) / 2;
+        }
+        if score == 0 {
+            continue;
+        }
+        if advance {
+            score += 900;
+        }
+        for &b in w.bases.iter().take(96) {
+            let d = b.pos.d(p);
+            if REFINERY.contains(&b.code) && d < 20
+                || (FACTORY.contains(&b.code) || BARRACKS.contains(&b.code)) && d < 9
+            {
+                score -= 1300;
+            }
+            if d < 36
+                && t.book
+                    .profile(b)
+                    .blast(&s)
+                    .at(point(p).distance(point(b.pos)))
+                    > s.full / 2
+            {
+                score -= 650;
+            }
+        }
+        if score > best {
+            best = score;
+            action = Some((v, p));
+        }
+    }
+    action
+}
+pub fn buy(t: &Turn, relay: bool) -> Option<&'static str> {
+    let w = t.w;
+    if !t.policy.knobs.on("reserve-defense")
+        || w.count(BARRACKS) == 0
+        || w.count(RESERVE) >= if relay { 3 } else { 1 }
+        || w.cash.unwrap_or(0) < if relay { 1350 } else { 2750 }
+        || (w.frame > 6200
+            && !relay
+            && t.intel
+                .knowledge
+                .contacts
+                .iter()
+                .all(|c| c.category != "infantry"))
+        || list(w.view, "production")
+            .iter()
+            .any(|q| q["category"] == "defense")
+    {
+        return None;
+    }
+    RESERVE
+        .iter()
+        .copied()
+        .filter(|&code| {
+            w.offers
+                .iter()
+                .any(|x| x["kind"] == "produce" && x["category"] == "defense" && x["type"] == code)
+        })
+        .filter_map(|c| {
+            let s = t.book.get(c, "building", 0, None);
+            let h = s.hit(&t.book.get("ENGINEER", "infantry", 0, None));
+            if h.damage <= 0
+                || h.range <= 0
+                || s.powered && s.power < 0 && w.surplus.is_none_or(|x| x + s.power < 0)
+            {
+                return None;
+            }
+            Some((
+                i64::from(h.damage) * i64::from(h.range)
+                    / (i64::from(h.reload.max(1)) * i64::from(price(s).max(1))),
+                c,
+            ))
+        })
+        .max()
+        .map(|p| p.1)
+}
+
+impl Manager {
+    fn track(&mut self, t: &Turn, a: &mut Activity) {
+        let w = t.w;
+        self.records.clear();
+        self.attempts
+            .retain(|_, x| w.frame.saturating_sub(x.1) < 2600);
+        self.sites.retain(|at, s| {
+            let held = w.bases.iter().any(|b| b.pos == *at && s.code == b.code);
+            if !held {
+                a.events.push(if s.sell.is_some() {
+                    "sale_site_vacated"
+                } else {
+                    "acquired_site_lost"
+                });
+                return false;
+            }
+            if let Some(now) = s.sell {
+                if w.frame.saturating_sub(now) < 384 {
+                    a.retiring.insert(*at);
+                } else {
+                    s.sell = None;
+                    s.cooldown = w.frame.saturating_add(240);
+                    a.events.push("sale_unconfirmed");
+                    a.interrupted += 1;
+                }
+            }
+            true
+        });
+        for &b in &w.bases {
+            if self.previous.contains(&b.pos) || self.sites.len() >= 32 {
+                continue;
+            }
+            if self.attempts.get(&b.pos).is_some_and(|x| x.0 == b.code) {
+                self.attempts.remove(&b.pos);
+                self.sites.insert(
+                    b.pos,
+                    Site {
+                        code: b.code.to_owned(),
+                        first: w.frame,
+                        health: b.hp,
+                        at: w.frame,
+                        net: 0,
+                        hits: 0,
+                        sell: None,
+                        cooldown: 0,
+                    },
+                );
+                a.events.push("acquired_site_observed");
+            }
+        }
+        self.previous = w.bases.iter().map(|o| o.pos).collect();
+        if let Some((code, at, frame)) = &self.placing {
+            if w.bases.iter().any(|b| b.code == code && b.pos == *at) {
+                a.verified += 1;
+                a.events.push("reserve_observed");
+                self.placing = None;
+            } else if w.frame.saturating_sub(*frame) > 96 {
+                a.events.push("reserve_unconfirmed");
+                a.interrupted += 1;
+                self.placing = None;
+            }
+        }
+    }
+
+    pub fn plan<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
+        self.track(t, a);
+        let w = t.w;
+        let mut at = None;
+        if t.policy.knobs.on("reserve-defense")
+            && let Some(code) = ready(t)
+        {
+            if self.reserve_ready.as_ref().is_none_or(|(k, _)| k != code) {
+                self.reserve_ready = Some((code.to_owned(), w.frame));
+            }
+            let age = w
+                .frame
+                .saturating_sub(self.reserve_ready.as_ref().expect("recorded").1);
+            let emergency = t.policy.short_game == Some(true)
+                && w.bases
+                    .iter()
+                    .filter(|&&o| t.book.profile(o).critical && !TECH.contains(&o.code))
+                    .count()
+                    <= 1;
+            if let Some((action, p)) = defense(
+                t,
+                &self.sites,
+                a.bridgehead.filter(|_| t.policy.knobs.on("outpost")),
+            ) {
+                at = Some(p);
+                a.events.push("reserve_intercept");
+                a.reserve = true;
+                out.push((252, Intent::Offered(action)));
+            } else if !emergency
+                && age < 1408
+                && !t
+                    .intel
+                    .targets
+                    .iter()
+                    .any(|e| e.enemy && e.stats.air && e.danger > 0)
+            {
+                a.reserve = true;
+                a.events.push("reserve_held");
+            }
+        } else {
+            self.reserve_ready = None;
+        }
+        if !enabled(t) {
+            return;
+        }
+        let mut sale = None;
+        for &b in &w.bases {
+            let Some(site) = self.sites.get_mut(&b.pos) else {
+                continue;
+            };
+            if site.sell.is_some() {
+                continue;
+            }
+            let rating = value(t, b, site, at, w.frame >= site.cooldown);
+            let best = rating.best();
+            if t.policy.record_economy {
+                self.records.push(json!({"site":[b.code,b.pos.0,b.pos.1],"age":w.frame.saturating_sub(site.first),
+                    "life":rating.life,"eta":rating.train_in,"use":format!("{best:?}"),
+                    "keep":rating.keep,"produce":rating.produce,"extend":rating.extend,
+                    "sell":rating.sell,"refund":rating.refund,"crewAttempts":rating.crew,"damageSteps":site.hits}));
+            }
+            if best == Use::Sell
+                && a.retiring.is_empty()
+                && let Some(order) = offered(t, b, "sell")
+            {
+                let gain = rating.sell.unwrap_or(0) - rating.keep;
+                if sale.is_none_or(|(score, _, _)| gain > score) {
+                    sale = Some((gain, b.pos, order));
+                }
+            }
+        }
+        if let Some((_, p, order)) = sale {
+            a.retiring.insert(p);
+            out.push((253, Intent::Offered(order)));
+            a.events.push("sale_preferred");
+        }
+    }
+    pub fn submitted(&mut self, t: &Turn, orders: &[String], a: &mut Activity) {
+        let w = t.w;
+        for v in list(w.view, "actions")
+            .iter()
+            .filter(|v| orders.iter().any(|s| v["id"] == *s))
+        {
+            match text(v, "kind") {
+                "capture" => {
+                    if let Some(&b) = w.targets.get(text(v, "target"))
+                        && (self.attempts.len() < 128 || self.attempts.contains_key(&b.pos))
+                    {
+                        self.attempts.insert(b.pos, (b.code.to_owned(), w.frame));
+                    }
+                }
+                "sell" => {
+                    if let Some(b) = w.bases.iter().find(|o| o.id == text(v, "unit"))
+                        && let Some(s) = self.sites.get_mut(&b.pos)
+                    {
+                        s.sell = Some(w.frame);
+                        a.events.push("sale_submitted");
+                    }
+                }
+                "place" => {
+                    if let Some(p) = Cell::at(v) {
+                        self.attempts.remove(&p);
+                        let code = text(v, "type");
+                        if RESERVE.contains(&code) {
+                            a.events.push("reserve_placed_order");
+                            self.placing = Some((code.to_owned(), p, w.frame));
+                            self.reserve_ready = None;
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}

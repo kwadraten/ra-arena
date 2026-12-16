@@ -1,0 +1,273 @@
+use super::*;
+use crate::{
+    execute::{dispatched, resolve},
+    geography::Geography,
+    rules::tests::compile,
+    strategic::Intel,
+    tracking::Registry,
+};
+use serde_json::{Value, json};
+
+const RULES: &str = r#"
+[BuildingTypes]
+5=CAOILD
+6=NACNST
+7=NAREFN
+[InfantryTypes]
+4=SENGINEER
+[SENGINEER]
+Cost=500
+Engineer=yes
+Speed=4
+[CAOILD]
+Capturable=yes
+ProduceCashStartup=1000
+ProduceCashDelay=100
+ProduceCashAmount=20
+"#;
+fn view(tick: u32, count: usize) -> Value {
+    let mut v = json!({"tick":tick,"frame":tick*16,"maxOrdersPerStep":8,"rally":[61,65],
+        "units":[],"buildings":[{"id":"yard","type":"NACNST","category":"building","x":10,"y":10},{"id":"ref","type":"NAREFN","category":"building","x":15,"y":10}],
+        "production":[],"neutralBuildings":[],"enemies":[],"terrain":[],"exploredTerrain":[],
+        "actions":[{"id":"train","kind":"produce","category":"infantry","type":"SENGINEER"}]});
+    v["units"]=Value::Array((0..count).map(|i|json!({"id":format!("u{tick}_{i}"),"type":"SENGINEER","category":"infantry","x":12+i*4,"y":10,"capabilities":["march"]})).collect());
+    v
+}
+#[derive(Default)]
+struct Scene {
+    state: Claims,
+    registry: Registry,
+    map: Geography,
+    change: &'static str,
+    off: bool,
+}
+impl Scene {
+    fn step(&mut self, v: Value) -> (Vec<String>, Activity) {
+        let b = compile(&format!("{RULES}\n{}", self.change));
+        let w = World::read(&v).unwrap();
+        self.map.atlas.sites = [Cell(68, 10), Cell(76, 16), Cell(138, 12)]
+            .map(|p| ("CAOILD".into(), p))
+            .into();
+        self.map.atlas.starts = vec![Cell(10, 10), Cell(160, 10)];
+        self.map.update(&w);
+        let policy = if self.off {
+            crate::options::Options::parse(["--ablate", "oil-race"].map(Into::into))
+                .unwrap()
+                .policy
+        } else {
+            Default::default()
+        };
+        let intel = Intel::read(&w, &b, policy);
+        let ids = self.registry.advance(&w, &b);
+        let t = Turn {
+            w: &w,
+            book: &b,
+            ids: &ids,
+            map: &self.map,
+            intel: &intel,
+            policy,
+        };
+        let (mut plan, mut a) = (vec![], Activity::default());
+        self.state.plan(&t, &mut a, &BTreeMap::new(), &mut plan);
+        let sent = resolve(&w, plan);
+        self.state.submitted(&t, &sent, &dispatched(&t, &sent));
+        (sent, a)
+    }
+}
+#[test]
+fn map_sites_buy_only_survey_orders_and_two_workers_do_not_share_a_lease() {
+    let mut s = Scene::default();
+    assert_eq!(s.step(view(0, 0)).1.oil_jobs, 2);
+    let (o, a) = s.step(view(1, 2));
+    assert_eq!(o.len(), 2);
+    assert_eq!(
+        a.assault_sites,
+        BTreeSet::from([Cell(68, 10), Cell(76, 16)])
+    );
+    assert!(o.iter().all(|x| x.starts_with("r:1:march:")));
+    assert!(s.step(view(2, 2)).0.is_empty());
+    assert!(s.step(view(10, 2)).0.is_empty());
+    assert_eq!(s.step(view(11, 2)).0.len(), 2);
+    assert!(s.step(view(12, 2)).0.is_empty());
+    assert!(s.step(view(43, 2)).0.is_empty());
+    assert!(s.state.running.is_empty());
+    assert_eq!(s.state.rest.len(), 2);
+}
+#[test]
+fn no_order_receipt_means_no_retry_delay_and_capture_requires_a_current_token() {
+    let mut s = Scene::default();
+    let mut v = view(0, 1);
+    v["maxOrdersPerStep"] = json!(0);
+    assert!(s.step(v).0.is_empty());
+    assert_eq!(s.step(view(1, 1)).0, ["r:1:march:u1_0:67:10"]);
+    let site = json!({"id":"oil","type":"CAOILD","category":"building","x":68,"y":10});
+    let mut observed = view(2, 1);
+    observed["neutralBuildings"] = json!([site]);
+    observed["actions"] = json!([{"id":"enter","kind":"capture","unit":"u2_0","target":"oil"}]);
+    let (o, a) = s.step(observed);
+    assert_eq!(o, ["enter"]);
+    assert_eq!(a.verified, 0);
+    assert!(s.step(view(3, 1)).0.is_empty());
+    let mut got = view(4, 0);
+    got["buildings"].as_array_mut().unwrap().push(site);
+    let (_, a) = s.step(got);
+    assert_eq!(a.verified, 1);
+    assert!(a.events.contains(&"oil_acquired"));
+    assert_eq!(a.oil_jobs, 1);
+    assert!(s.state.running.is_empty());
+}
+#[test]
+fn two_crossing_sites_share_one_armed_escort_and_a_dropped_move_is_retried() {
+    let mut s = Scene {
+        change: "[InfantryTypes]\n5=E2\n[E2]\nPrimary=Gun\nStrength=125\nCost=100\nSpeed=4",
+        ..Default::default()
+    };
+    let squad = |i, n| {
+        let mut v = view(i, 2);
+        for j in 0..n {
+            v["units"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":format!("rifle{i}_{j}"),"x":15,"y":4+j,
+                 "type":"E2","health":100,"category":"infantry","capabilities":["march"]}));
+        }
+        v
+    };
+    assert_eq!(s.step(squad(0, 2)).0.len(), 2);
+    let mut blocked = squad(1, 4);
+    blocked["maxOrdersPerStep"] = json!(0);
+    let (orders, a) = s.step(blocked);
+    assert!(orders.is_empty());
+    assert!(a.events.contains(&"oil_escort_claim"));
+    let (o, a) = s.step(squad(2, 4));
+    assert_eq!(o.len(), 1);
+    assert!(o[0].starts_with("r:2:march:rifle2_"));
+    assert_eq!(a.occupied.len(), 3);
+    assert!(s.step(squad(3, 4)).0.is_empty());
+    let mut danger = squad(4, 4);
+    danger["enemies"] =
+        json!([{"id":"e","type":"APOC","category":"vehicle","health":100,"x":14,"y":8}]);
+    assert_eq!(s.step(danger).1.occupied.len(), 2);
+}
+
+#[test]
+fn altered_rules_a_cleared_or_enemy_site_and_ablation_change_the_bid() {
+    for change in [
+        "[CAOILD]\nCapturable=no",
+        "[CAOILD]\nProduceCashDelay=0",
+        "[CAOILD]\nProduceCashAmount=1",
+        "[SENGINEER]\nEngineer=no",
+        "[SENGINEER]\nCost=6000",
+    ] {
+        let mut s = Scene {
+            change,
+            ..Default::default()
+        };
+        assert_eq!(s.step(view(1, 1)).1.oil_jobs, 0, "{change}");
+    }
+    let mut s = Scene {
+        off: true,
+        ..Default::default()
+    };
+    assert!(s.step(view(1, 1)).0.is_empty());
+    let mut s = Scene::default();
+    let mut v = view(0, 1);
+    v["terrain"] = json!([{"x":68,"y":10,"kind":0}]);
+    v["enemies"] =
+        json!([{"id":"oil","owner":"p2","category":"building","type":"CAOILD","x":76,"y":16}]);
+    let (o, a) = s.step(v);
+    assert!(o.is_empty());
+    assert_eq!(a.oil_jobs, 0);
+}
+#[derive(Default)]
+struct District {
+    tactics: Tactics,
+    registry: Registry,
+    map: Geography,
+}
+impl District {
+    fn step(&mut self, v: Value, code: &str, p: Cell) -> (Vec<String>, Activity, bool) {
+        let b = compile(&format!(
+            "{RULES}\n[BuildingTypes]\n8=CAAIRP\n[CAAIRP]\nCapturable=yes\n"
+        ));
+        let w = World::read(&v).unwrap();
+        self.map.atlas.sites = vec![(code.into(), p)];
+        self.map.atlas.starts = vec![Cell(10, 10), Cell(160, 10)];
+        self.map.update(&w);
+        let policy = Default::default();
+        let intel = Intel::read(&w, &b, policy);
+        let ids = self.registry.advance(&w, &b);
+        let turn = Turn {
+            w: &w,
+            book: &b,
+            ids: &ids,
+            map: &self.map,
+            intel: &intel,
+            policy,
+        };
+        let mut a = Activity::default();
+        let mut plan = vec![];
+        let fund = survey::needs_survey(&turn);
+        self.tactics.plan_income(&turn, &mut a, &mut plan);
+        self.tactics.plan(&turn, &mut a, &mut plan);
+        let sent = resolve(&w, plan);
+        self.tactics
+            .submitted(&turn, &sent, &dispatched(&turn, &sent));
+        (sent, a, fund)
+    }
+}
+#[test]
+fn an_unfunded_distant_derrick_cannot_reappear_as_an_exploration_order() {
+    let mut scene = District::default();
+    let (o, a, fund) = scene.step(view(4, 2), "CAOILD", Cell(94, 10));
+    assert_eq!(a.oil_jobs, 0);
+    assert!(!fund && o.is_empty());
+    let (o, a, _) = scene.step(view(8, 2), "CAOILD", Cell(36, 10));
+    assert_eq!(o.len(), 1);
+    assert_eq!(a.oil_jobs, 1);
+    assert!(!a.events.contains(&"engineer_survey"));
+}
+#[test]
+fn an_airfield_gets_one_surveyor_and_only_a_receipt_starts_the_clock() {
+    let mut d = District::default();
+    let p = Cell(34, 10);
+    let mut blocked = view(0, 2);
+    blocked["maxOrdersPerStep"] = json!(0);
+    let (o, a, fund) = d.step(blocked, "CAAIRP", p);
+    assert!(fund && o.is_empty());
+    assert_eq!(a.occupied.len(), 1);
+    let (o, _, _) = d.step(view(1, 2), "CAAIRP", p);
+    assert_eq!(o, ["r:1:march:u1_0:33:10"]);
+    for i in [2, 4, 8, 12] {
+        assert!(d.step(view(i, 2), "CAAIRP", p).0.is_empty());
+    }
+    assert_eq!(d.step(view(13, 2), "CAAIRP", p).0.len(), 1);
+    let mut enter = view(14, 1);
+    enter["neutralBuildings"] =
+        json!([{"id":"airport","type":"CAAIRP","category":"building","x":34,"y":10}]);
+    enter["actions"] = json!([{"id":"enter","unit":"u14_0","target":"airport","kind":"capture"}]);
+    let (o, a, fund) = d.step(enter, "CAAIRP", p);
+    assert_eq!(o, ["enter"]);
+    assert!(!fund && a.events.contains(&"engineer_claim"));
+    let mut done = view(15, 0);
+    done["buildings"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"new","type":"CAAIRP","category":"building","x":34,"y":10}));
+    let (o, a, fund) = d.step(done, "CAAIRP", p);
+    assert!(o.is_empty() && !fund);
+    assert_eq!(a.verified, 1);
+}
+#[test]
+fn a_stalled_survey_releases_its_worker_and_recovers_after_a_rest() {
+    let mut d = District::default();
+    let p = Cell(28, 10);
+    assert_eq!(d.step(view(0, 1), "CAAIRP", p).0.len(), 1);
+    for i in 1..40 {
+        d.step(view(i, 1), "CAAIRP", p);
+    }
+    let (o, a, _) = d.step(view(40, 1), "CAAIRP", p);
+    assert!(o.is_empty() && a.occupied.is_empty());
+    assert!(d.step(view(128, 1), "CAAIRP", p).0.is_empty());
+    assert_eq!(d.step(view(140, 1), "CAAIRP", p).0.len(), 1);
+}

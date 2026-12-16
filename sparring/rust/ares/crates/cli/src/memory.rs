@@ -1,0 +1,439 @@
+//! Owner-scoped contact memory. Only a current, visible alias may authorize an order.
+//! All inferred quantities are replacement-value or production scenarios, never balances.
+use crate::{
+    economy::*,
+    geography::Geography,
+    options::Policy,
+    rules::{Book, Stats},
+    strategic::{Intel, SUPER, Target, building, point, price, threat},
+    world::*,
+};
+use ares_search::SCALE;
+use std::collections::{BTreeMap, BTreeSet};
+mod association;
+mod deployment;
+use association::Trail;
+const LIMIT: usize = 512;
+
+#[derive(Clone, Debug)]
+pub struct Contact {
+    pub trail: Trail,
+    pub owner: String,
+    pub code: String,
+    pub cell: Cell,
+    pub previous: Option<Cell>,
+    pub seen: u32,
+    pub first: u32,
+    pub fixed: bool,
+    pub quality: i32,
+    pub health: i32,
+    pub value: i32,
+    pub category: String,
+}
+impl Contact {
+    fn live(t: Target, frame: u32) -> Self {
+        let o = t.object;
+        Self {
+            trail: Trail::fresh(t.center()),
+            owner: text(o.raw, "owner").to_owned(),
+            code: o.code.to_owned(),
+            cell: t.center(),
+            previous: None,
+            seen: frame,
+            first: frame,
+            fixed: building(o) || t.stats.building,
+            quality: 100,
+            health: o.hp.unwrap_or(100),
+            value: t.value,
+            category: o.category.to_owned(),
+        }
+    }
+    pub fn heading(&self) -> Cell {
+        let p = self.previous.unwrap_or(self.cell);
+        Cell((self.cell.0 - p.0).signum(), (self.cell.1 - p.1).signum())
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
+pub enum Strategy {
+    #[default]
+    Unknown,
+    Rush,
+    Expansion,
+    Technology,
+    Air,
+    Superweapon,
+    MassArmor,
+}
+#[derive(Default, Debug)]
+pub struct Estimate {
+    pub strategy: Strategy,
+    pub assets: i64,
+    pub field: i64,
+    pub hidden: i64,
+    pub workers: usize,
+    pub income900: i64,
+    pub factories: usize,
+    pub grounds: usize,
+    pub air: usize,
+    pub foot: usize,
+    pub production900: i64,
+    pub plausible_reserve: i64,
+    pub pressure: i64,
+    pub invested_tech: i64,
+    pub observed_labs: usize,
+    pub capital: Option<Cell>,
+}
+#[derive(Default)]
+pub struct Knowledge {
+    pub links: crate::psychic::Links,
+    pub provenance: crate::provenance::Report,
+    pub linked: usize,
+    pub converted: usize,
+    pub ambiguous: usize,
+    pub contacts: Vec<Contact>,
+    pub enemies: BTreeMap<String, Estimate>,
+    pub suspicious: Vec<Cell>,
+    pub hazards: Vec<Hazard>,
+    /// Recently hidden detectors. Only operatives treat these as route exclusions.
+    pub hidden_detectors: Vec<Hazard>,
+    pub verified_empty: usize,
+    pub regained: usize,
+    pub stale_goal: Option<Cell>,
+}
+#[derive(Clone, Copy, Debug)]
+pub struct Hazard {
+    pub center: Cell,
+    pub reach: i32,
+    pub age: u32,
+    pub visible: bool,
+}
+impl Hazard {
+    pub fn contains(&self, p: Cell) -> bool {
+        self.center.d(p) <= self.reach * self.reach
+    }
+    pub fn blocks(&self, from: Cell, to: Cell) -> bool {
+        if self.contains(from) {
+            // A destination on the far side is still an approach, even if
+            // the final cell is farther away. Only permit outward motion.
+            return (to.0 - from.0) * (self.center.0 - from.0)
+                + (to.1 - from.1) * (self.center.1 - from.1)
+                > 0
+                || self.center.d(to) <= self.center.d(from);
+        }
+        let dx = to.0 - from.0;
+        let dy = to.1 - from.1;
+        let len = dx * dx + dy * dy;
+        if len == 0 {
+            return false;
+        }
+        let along = ((self.center.0 - from.0) * dx + (self.center.1 - from.1) * dy).clamp(0, len);
+        // Fixed-point projection onto the segment. The one-cell margin is applied at construction.
+        let x =
+            i64::from(self.center.0 - from.0) * i64::from(len) - i64::from(dx) * i64::from(along);
+        let y =
+            i64::from(self.center.1 - from.1) * i64::from(len) - i64::from(dy) * i64::from(along);
+        let r = i64::from(self.reach) * i64::from(len);
+        x * x + y * y <= r * r
+    }
+}
+impl Knowledge {
+    pub fn primary(&self) -> Option<&Estimate> {
+        self.enemies
+            .values()
+            .max_by_key(|x| x.pressure + x.field + x.assets / 5)
+    }
+    pub fn avoid(&self, a: Cell, b: Cell) -> bool {
+        self.hazards.iter().any(|h| h.blocks(a, b))
+    }
+    pub fn diagnostic(&self) -> serde_json::Value {
+        let owners=self.enemies.iter().map(|(name,e)|serde_json::json!({
+            "owner":name,"strategy":format!("{:?}",e.strategy),"assets":e.assets,"field":e.field,
+            "hidden":e.hidden,"workers":e.workers,"factories":e.factories,"income900":e.income900,
+            "capacity900":e.production900,"unseenReserve":e.plausible_reserve,"local":e.pressure,"tech":e.invested_tech,
+            "air":e.air,"armor":e.grounds,"foot":e.foot
+        })).collect::<Vec<_>>();
+        serde_json::json!({"owners":owners,"contacts":self.contacts.len(),"conversions":self.converted,"retired":self.verified_empty,
+          "linked":self.linked,"ambiguous":self.ambiguous,"reacquired":self.regained,"treeChanges":self.suspicious.len(),
+          "ambush":self.hazards.iter().map(|h|(h.center.0,h.center.1,h.reach,h.age,h.visible)).collect::<Vec<_>>()})
+    }
+}
+
+#[derive(Default)]
+pub struct Memory {
+    last: Vec<Contact>,
+}
+
+fn lifetime(c: &Contact, s: Stats) -> u32 {
+    if c.fixed {
+        7200
+    } else if s.disguised_still {
+        448
+    } else if s.air {
+        144
+    } else if s.speed > 22 {
+        240
+    } else {
+        480
+    }
+}
+fn mineral_yield(s: Stats, c: &Contact, b: &Book, g: &Geography) -> i64 {
+    let size = s.storage.clamp(1, 100);
+    let travel = g
+        .atlas
+        .fields
+        .iter()
+        .map(|f| point(f.pos).distance(point(c.cell)) / s.speed.max(1))
+        .min()
+        .unwrap_or(150)
+        .max(48);
+    let time = size * b.gather.max(1) + 2 * travel + 96;
+    i64::from(size) * i64::from(b.ore) * 900 / i64::from(time.max(1))
+}
+
+impl Memory {
+    pub fn observe(&mut self, w: &World, g: &Geography, b: &Book, i: &mut Intel, policy: Policy) {
+        let mut k = Knowledge::default();
+        let now = w.frame;
+        if !policy.knobs.on("memory") {
+            self.last.clear();
+        }
+        let defeated = list(w.view, "players")
+            .iter()
+            .filter(|p| p["defeated"] == true)
+            .map(|p| text(p, "name"))
+            .collect::<BTreeSet<_>>();
+        let mut used = if policy.knobs.on("association") {
+            association::associate(&self.last, i, &mut k, now)
+        } else {
+            association::nearest(&self.last, i, &mut k, now)
+        };
+        if policy.knobs.on("association") {
+            k.converted = deployment::reconcile(&self.last, &k.contacts, &mut used, now, b, policy);
+        }
+        let shown = k.contacts.len();
+        for (j, p) in self.last.iter().enumerate() {
+            if used.contains(&j) || defeated.contains(p.owner.as_str()) || k.contacts.len() == LIMIT
+            {
+                continue;
+            }
+            let stats = b.get(&p.code, &p.category, 0, None);
+            let age = now.saturating_sub(p.seen);
+            let max = lifetime(p, stats);
+            if age >= max {
+                continue;
+            }
+            // A sampled empty anchor is negative evidence for a fixed object.
+            // A visible tile by itself cannot disprove a disguised or mobile contact.
+            if p.fixed
+                && (w.bases.iter().any(|o| o.pos == p.cell)
+                    || w.targets.values().any(|o| o.pos == p.cell && building(*o))
+                    || g.visible(p.cell)
+                        && w.hostile.len() < 128
+                        && list(w.view, "terrain")
+                            .iter()
+                            .any(|v| Cell::at(v) == Some(p.cell)))
+            {
+                k.verified_empty += 1;
+                continue;
+            }
+            if !p.fixed
+                && k.contacts[..shown]
+                    .iter()
+                    .any(|c| c.code == p.code && c.owner == p.owner && p.cell.d(c.cell) <= 4)
+            {
+                continue;
+            }
+            let mut old = p.clone();
+            old.quality = (100 - (age * 100 / max) as i32).clamp(1, 99);
+            k.contacts.push(old);
+        }
+        if policy.knobs.on("security") {
+            if let Some(furniture) = &g.atlas.furniture {
+                for v in list(w.view, "terrain") {
+                    let key = text(v, "object");
+                    if let Some(p) = Cell::at(v)
+                        && g.visible(p)
+                        && b.disguises.iter().any(|k| k == key)
+                        && furniture.get(&p).is_none_or(|k| k != key)
+                    {
+                        k.suspicious.push(p);
+                    }
+                }
+            }
+            // No tree mismatch can become an enemy. Only a prior enemy contact can.
+            for c in &k.contacts {
+                let s = b.get(&c.code, &c.category, 0, None);
+                if !s.disguised_still || c.fixed {
+                    continue;
+                }
+                let elite = b.get(&c.code, &c.category, 3, None);
+                let reach = (s.primary.range.max(elite.primary.range) + SCALE - 1) / SCALE + 1;
+                k.hazards.push(Hazard {
+                    center: c.cell,
+                    reach: reach.clamp(1, 65),
+                    age: now.saturating_sub(c.seen),
+                    visible: c.quality == 100,
+                });
+            }
+        }
+        if policy.knobs.on("spy-raids") {
+            for c in k.contacts.iter().skip(shown) {
+                let age = now.saturating_sub(c.seen);
+                if c.health <= 0 || c.quality < 40 || age > if c.fixed { 2700 } else { 192 } {
+                    continue;
+                }
+                let stats = b.get(&c.code, &c.category, 0, None);
+                if stats.detector {
+                    k.hidden_detectors.push(Hazard {
+                        center: c.cell,
+                        reach: stats.detect_range.clamp(4, 64) + 2,
+                        age,
+                        visible: false,
+                    });
+                }
+            }
+        }
+        k.stale_goal = k
+            .contacts
+            .iter()
+            .filter(|c| c.fixed && c.quality < 100 && c.quality >= 30)
+            .max_by_key(|c| c.value * c.quality)
+            .map(|c| c.cell);
+        if policy.knobs.on("opponent") {
+            k.infer(w, g, b);
+        }
+        self.last = k.contacts.clone();
+        i.knowledge = k;
+    }
+}
+impl Knowledge {
+    fn infer(&mut self, w: &World, g: &Geography, b: &Book) {
+        let mut industry: BTreeMap<(&str, &str), Vec<&Contact>> = BTreeMap::new();
+        let mut supers = BTreeSet::new();
+        for c in &self.contacts {
+            let s = b.get(&c.code, &c.category, 0, None);
+            let p = self.enemies.entry(c.owner.clone()).or_default();
+            let amount = i64::from(price(s)) * i64::from(c.quality) / 100;
+            p.assets += amount;
+            if c.quality < 100 {
+                p.hidden += amount;
+            }
+            let name = c.code.as_str();
+            if c.fixed {
+                if YARD.contains(&name) {
+                    p.capital = Some(c.cell);
+                }
+                if !s.factory.is_empty() {
+                    industry.entry((&c.owner, s.factory)).or_default().push(c);
+                    if s.factory == "vehicle" {
+                        p.factories += 1;
+                    }
+                }
+                if LAB.contains(&name) {
+                    p.observed_labs += 1;
+                }
+                if LAB.contains(&name) || RADAR.contains(&name) || SUPER.contains(&name) {
+                    p.invested_tech += amount;
+                }
+                if SUPER.contains(&name) {
+                    supers.insert(c.owner.clone());
+                }
+                if s.frequency > 0 {
+                    p.income900 += i64::from(s.income) * 900 / i64::from(s.frequency)
+                        * i64::from(c.quality)
+                        / 100;
+                }
+                if name == "YAREFN" {
+                    p.workers += 1;
+                    p.income900 += i64::from(b.ore) * 18;
+                }
+            } else if MINER.contains(&name) {
+                p.workers += 1;
+                p.income900 += mineral_yield(s, c, b, g) * i64::from(c.quality) / 100;
+            } else if threat(s) > 0 || s.spy || s.engineer || s.demolition {
+                let field = amount * i64::from(c.health.max(5)) / 100;
+                p.field += field;
+                if w.home.d(c.cell) <= 400 {
+                    p.pressure += field;
+                }
+                if s.air {
+                    p.air += 1;
+                } else if TANK.contains(&name) {
+                    p.grounds += 1;
+                } else if c.category == "infantry" {
+                    p.foot += 1;
+                }
+            }
+        }
+        // A scenario derived from the lane and one representative legal archetype.
+        // Command-driven seats share a lane. A computer house can operate
+        // parallel building queues, subject to money, ownership and output access.
+        for ((owner, lane), sites) in industry {
+            let Some(p) = self.enemies.get_mut(owner) else {
+                continue;
+            };
+            let product = match (lane, sites[0].code.as_str()) {
+                ("vehicle", "NAWEAP") => "HTNK",
+                ("vehicle", "YAWEAP") => "LTNK",
+                ("vehicle", _) => "MTNK",
+                ("infantry", "NAHAND") => "E2",
+                ("infantry", "YABRCK") => "INIT",
+                ("infantry", _) => "E1",
+                ("aircraft", _) => "ORCA",
+                _ => continue,
+            };
+            if !b.known(product) {
+                continue;
+            }
+            let item = b.get(product, lane, 0, None);
+            let Some(period) = b.duration(item, sites.len()) else {
+                continue;
+            };
+            let computer = list(w.view, "players")
+                .iter()
+                .any(|v| text(v, "name") == owner && v["human"] == false);
+            let lanes = if computer {
+                sites.len().clamp(1, 16) as i64
+            } else {
+                1
+            };
+            let rate = i64::from(item.price) * lanes * 900 / i64::from(period.max(1));
+            let covered = sites
+                .iter()
+                .map(|c| w.frame.saturating_sub(c.seen))
+                .min()
+                .unwrap_or(0)
+                .min(2700);
+            p.production900 += rate;
+            p.plausible_reserve += rate * i64::from(covered) / 900;
+        }
+        for t in list(w.view, "enemySuperweaponTimers") {
+            let name = text(t, "player");
+            if !name.is_empty()
+                && num(t, "displaySecondsRemaining").is_some_and(|x| x >= 0)
+                && SUPER.iter().any(|code| b.supports(code, text(t, "type")))
+            {
+                supers.insert(name.to_owned());
+                self.enemies.entry(name.to_owned()).or_default();
+            }
+        }
+        for (name, p) in &mut self.enemies {
+            p.strategy = if supers.contains(name) {
+                Strategy::Superweapon
+            } else if w.frame < 8500 && p.pressure >= 700 {
+                Strategy::Rush
+            } else if p.air >= 2 {
+                Strategy::Air
+            } else if p.observed_labs > 0 {
+                Strategy::Technology
+            } else if p.grounds >= 4 || p.factories >= 2 {
+                Strategy::MassArmor
+            } else if p.workers >= 3 {
+                Strategy::Expansion
+            } else {
+                Strategy::Unknown
+            };
+        }
+    }
+}

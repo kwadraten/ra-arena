@@ -1,0 +1,78 @@
+# Ares 证据与复验入口
+
+以下命令从 RA Arena 根目录执行。运行时数据、比赛输出和二进制不提交。所有示例均限主办方自己的可信程序。使用 Python 3.11+。新一轮选择新输出目录。
+
+- [区分对手、引擎版本与行动频率](COMMANDERS.md)
+- [冻结参数、换边与独立留出](OFFLINE.md)
+
+## 证据分层
+
+| 层 | 能回答的问题 | 不能推断 |
+|---|---|---|
+| 玩家资料 | 该测什么，有哪些反例 | 当前版本一定可行 |
+| 配置与源码 | 原始值、默认值、引用链、代码路径 | 对局中一定触发 |
+| 条件模型 | 给定假设可推导哪些结果 | 假设在实局一定成立 |
+| 原生对照 | 离线公式能否重现特定参考输入输出 | 其他状态或地图也正确 |
+| 模拟层测试 | 当前构建能否完成被断言的状态变化 | 陪练可下令、操作有收益 |
+| 裁判配对 | 同条件下改变一项决策的实际差异 | 跨国家、地图、版本和对手的普遍胜率 |
+
+每条记录至少保留 ID、规则和地图版本、预测量、控制变量、正反例、判据、未建模条件。匹配数是检查项数，同一轨迹内的记录不独立。重复使用同一原生样本不能当作新增证据。原版文件哈希与实际对局的合并规则哈希分开记录。
+
+## 从知识到可检验命题
+
+- [规则目录](../rules/README.md) 追踪全部登记和静态交换。按相同 SHA-256 关联[生产、经济、资产](../rules/ECONOMY.md)、[速度、部署、移动攻击](../rules/MOBILITY.md)和[碾压、控制链接、过载时钟](../rules/INTERACTIONS.md)。字段缺失要核对引擎默认值。缺少整节仍保留未知。
+- [玩家调查](../human/README.md)与[九项复核](../human/VALIDATION.md)保留原始出处、对照和适用版本。H01 的未满载回矿必须额外验证是否能通过接口主动实现。H02 的动态多线需要相同资源的整局对照。H03 驻员存活和通用地堡避免损失分别验收。H04 停电开始与恢复分开。H05 不能由观察间隔推出实际冷却。H06–09 要区分现金、资产、临时使用权和机会成本。
+- 对反例先构造最小失败输入，标明推翻的是公式、动作资格、触发时机还是收益外推。修订模型后保留旧预测对照，再使用未参与修订的地图或种子复测。
+
+## 开工时机对照
+
+[实验脚本](cash_probe.py)以 Python 独立实现受控 v2 测量席，只向裁判提交本步候选。双方均展开、建本国电厂和矿场，选择第一合法位置，之后等待。两局保持另一席的策略不变，只改变第 0 出生点的矿场申请延迟。检查帧序列完整、开局相同、地图及规则哈希一致、实际申请帧差、矿场落点、总支付与故障。没有收入或样本不全时拒绝生成结论。只比较同侧跨局数据。
+
+```powershell
+$base = "runs/ares-pair-$(Get-Date -Format yyyyMMdd-HHmmss)"
+foreach ($side in 0,5) {
+  foreach ($seed in 42,73) {
+    python -B sparring/rust/ares/research/verification/cash_probe.py --out "$base/train" --side $side --seed $seed
+  }
+  python -B sparring/rust/ares/research/verification/cash_probe.py --out "$base/check" --side $side --seed 119 --map XHAILMARY.MAP --delay 224 --frames 6400
+}
+python -B sparring/rust/ares/research/rules/check_curve.py ini/rulesmd.ini "$base/train"
+python -B sparring/rust/ares/research/rules/check_curve.py ini/rulesmd.ini "$base/check"
+```
+
+默认从 dotnet/Arena/bin/Release/net8.0/RaArena.exe、target/release/ra-arena-vera.exe 和 runtime/yr 读取，使用 --arena、--host、--game 覆盖。正常到帧上限也可能返回 2，按实际结果确认。用 prebuilt 主机实测，不将其与重新编译的模拟层测试二进制混同。
+
+### 可回归的观测边界
+
+[曲线验证器](../rules/check_curve.py)读取开工帧和当时余额，以原价和固定单产线周期预测每次扣款，不从后续余额拟合金额。观测时刻 d 只累计相对开工时刻严格小于 d 的付款。相等时仍看到旧余额。每 16 帧观察，若周期为 p，则首次放置预测为开工后 16 × (floor(54p/16) + 1) 帧。仅适用于本实验资金充足、持续生产、落点可用的条件。
+
+沙丘一角的八局共 848 个电厂和矿场生产样本。把同帧扣款计入会错 60 项，严格小于时全匹配。万福玛利亚四局留出测试 424 个样本，对应 30 项和 0 项错误。合计 24 次首次放置时刻均匹配。仅验证观测投影，不代表已识别引擎内部所有执行先后。
+
+| 地图 / 国家 | 申请延迟 | 首次回款观测帧，早 / 晚 | 早开最大现金领先 | 截止余额，早 / 晚 |
+|---|---:|---:|---:|---:|
+| 沙丘一角 / 美国 | 480 | 2752 / 3232 | 500 | 8700 / 8200 |
+| 沙丘一角 / 利比亚 | 480 | 3616 / 4096 | 1000 | 8400 / 8400 |
+| 万福玛利亚 / 美国 | 224 | 2864 / 3120 | 1000 | 11200 / 11200 |
+| 万福玛利亚 / 利比亚 | 224 | 3728 / 3968 | 2000 | 11400 / 11400 |
+
+沙丘两种子在上述指标一致，最后观测 5392 帧。万福最后观测 6384 帧。沙丘地图和规则哈希为 65ca54122cbc7d8f、328c2c84b6541838，万福为 124a7b8a73e1911b、d251c62375470a03。反例推翻“早开多少帧就早回多少帧”和“期末同余额等于中途无收益”。该实验没有测提前卸矿、再投资或胜率。观测帧有 16 帧采样粒度。
+
+## 直接复核当前模拟层
+
+此项显式运行，不属于 Ares 的 Cargo 图。需要本机原版素材、引擎测试依赖缓存和可用的 Windows Rust 环境。引擎的零售夹具要求第三方检出树下 ini/ 中存在匹配的本机原版 rulesmd.ini 和 artmd.ini，部分还使用原版 Hills.mmx。缺少时不要替换成其他地图或取消检查。
+
+```powershell
+$env:CARGO_TARGET_DIR = Join-Path $PWD "runtime/ares/engine-check"
+$env:CARGO_PROFILE_TEST_DEBUG = "0"
+cargo test --manifest-path third_party/vera20k/Cargo.toml --locked --offline -j 5 -p vera20k-sim --lib --no-run
+# 使用上条命令实际打印的测试二进制路径。如果有多个构建，显式指定刚刚生成的那个。
+$sim = (Get-Item runtime/ares/engine-check/debug/deps/vera20k_sim-*.exe).FullName
+python -B sparring/rust/ares/research/verification/engine_check.py $sim --game runtime/yr --out "runtime/ares/check-$(Get-Date -Format yyyyMMdd-HHmmss)"
+```
+
+在单独终端执行以免影响后续构建目录。脚本逐个启动指定测试，强制开启零售资源检查并记录二进制哈希。缺选择器、缺夹具、超时、未运行、断言失败均返回非零。inspect_fixture 是待人工核读的错误，不属于通过。
+
+当前基准为 c1eb7877ccc218c4c60fd7ebd07f349d3fecbac8 的模拟层。38 项中首次 31 项通过，5 项用与资源包哈希相符的本机 INI 复验后通过。另有两项无法确认。
+
+- retail_rules_name_the_spy_and_what_it_enters 需要 Hills.mmx，当前资源未提供。
+- [停电恢复测试](../../../../../third_party/vera20k/src/sim/scenario_tests/spy_infiltration_retail_tests.rs#L199)在恢复前要求旧生产步进计时器仍有剩余，但实测未满足。当前源码和旧测试程序均复现，尚未判定是测试场景时相变化还是模拟问题。不能从这里推广出断电一定重置或暂停生产。

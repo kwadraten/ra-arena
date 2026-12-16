@@ -1,0 +1,458 @@
+use super::*;
+mod paths;
+mod squads;
+mod withdraw;
+use crate::{
+    campaign::Directive, execute::resolve, geography::Geography, options::Options,
+    rules::tests::compile, strategic::Intel, tracking::Registry,
+};
+use std::collections::BTreeSet;
+const HOME: Cell = Cell(5, 19);
+const TARGET: Cell = Cell(91, 19);
+fn unit(i: usize, code: &str, x: i32, y: i32) -> Value {
+    json!({"id":format!("u{i}"),"type":code,"category":if matches!(code,"DOG"|"E2"){"infantry"}else{"vehicle"},"x":x,"y":y,"health":100,"capabilities":["march","guard","attack_march"]})
+}
+fn base() -> Value {
+    json!({"tick":300,"frame":4800,"rally":[50,19],"units":[],"buildings":[{"id":"yard","type":"NACNST","category":"building","x":5,"y":19,"health":100}],"actions":[],"production":[],"terrain":[],"enemies":[],"neutralBuildings":[],"maxOrdersPerStep":64,"exploredTerrain":[],"economy":{"credits":5000,"powerOutput":200,"powerDrain":30}})
+}
+fn troops(n: usize) -> Value {
+    let mut v = base();
+    v["units"] = json!(
+        (0..n)
+            .map(|i| unit(i, "APOC", 8 + (i % 3) as i32, 17 + (i / 3) as i32))
+            .collect::<Vec<_>>()
+    );
+    v
+}
+fn enemy(i: usize, x: i32, y: i32) -> Value {
+    json!({"id":format!("e{i}"),"type":"APOC","category":"vehicle","x":x,"y":y,"owner":"P2","health":100})
+}
+fn with_map(v: &Value, options: &[&str], test: impl FnOnce(&Turn)) {
+    let book = compile(
+        "[BuildingTypes]\n4=NACNST\n5=NAWEAP\n6=NAREFN\n7=NALASR\n8=NADEPT\n[NADEPT]\nCost=800\nStrength=500\nUnitRepair=yes\n[NACNST]\nCost=3000\nStrength=1000\n[NALASR]\nCost=500\nPrimary=Gun\nStrength=400\n[NAWEAP]\nCost=2000\n[NAREFN]\nCost=2000\n[APOC]\nSpeed=8\n[InfantryTypes]\n4=DOG\n5=E2\n[DOG]\nSpeed=10\nSight=9\nCost=200\n[E2]\nCost=100\nSpeed=4\nPrimary=Gun",
+    );
+    let w = World::read(v).unwrap();
+    let mut g = Geography::default();
+    g.atlas.map_hash = "m".repeat(64);
+    g.atlas.rules_hash = "b".repeat(64);
+    g.atlas.opposite = Some(TARGET);
+    let rows = (1..46).map(|y| [y, 1, 102, 65, 0]).collect::<Vec<_>>();
+    g.import(&json!({"schema":1,"source":g.atlas.map_hash,"rules":g.atlas.rules_hash,"theater":"TEST","rows":rows})).unwrap();
+    g.update(&w);
+    let frame = Registry::default().advance(&w, &book);
+    let policy = Options::parse(options.iter().map(std::ffi::OsString::from))
+        .unwrap()
+        .policy;
+    let mut intel = Intel::read(&w, &book, policy);
+    intel.directive = Directive {
+        phase: Phase::Advance,
+        push: 4,
+        objective: Some(TARGET),
+        home: Some(HOME),
+        field: 12000,
+        ..Default::default()
+    };
+    let t = Turn {
+        w: &w,
+        map: &g,
+        ids: &frame,
+        book: &book,
+        intel: &intel,
+        policy,
+    };
+    test(&t)
+}
+
+#[test]
+fn several_ready_columns_advance_on_distinct_legs_and_exclude_reserved_actors() {
+    let v = troops(14);
+    with_map(&v, &[], |t| {
+        let mut c = Commander::default();
+        let mut a = Activity::default();
+        let reserved = t.ids.id(t.w.units[1]);
+        a.occupied.insert(reserved);
+        c.plan(t, &mut a);
+        assert!(!a.assignments.contains_key(&reserved));
+        let adv = a
+            .assignments
+            .values()
+            .filter(|x| x.role == Role::Advance)
+            .map(|x| x.lane)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(adv.len(), 3);
+        let mut out = vec![];
+        c.march(t, &a, &mut out);
+        let orders = resolve(t.w, out);
+        c.submitted(t, &a, &orders);
+        let destinations = orders
+            .iter()
+            .filter(|o| o.contains("attack_march"))
+            .map(|s| s.split(':').skip(4).collect::<Vec<_>>())
+            .collect::<BTreeSet<_>>();
+        assert!(destinations.len() >= 3);
+        assert!(c.stats.sent >= 9);
+        assert!(c.routes.values().all(|r| r.next.is_some()));
+    });
+    with_map(&v, &["--ablate", "lanes"], |t| {
+        let mut c = Commander::default();
+        let mut a = Activity::default();
+        c.plan(t, &mut a);
+        assert!(a.assignments.values().all(|x| x.lane == 0));
+    });
+}
+
+#[test]
+fn distant_slow_foot_are_not_a_quorum_for_the_armored_column() {
+    let mut v = troops(8);
+    for m in v["units"].as_array_mut().unwrap() {
+        m["x"] = json!(m["x"].as_i64().unwrap() + 46);
+    }
+    for j in 0..12 {
+        v["units"]
+            .as_array_mut()
+            .unwrap()
+            .push(unit(8 + j, "E2", 5 + (j as i32) / 3, 20))
+    }
+    with_map(&v, &[], |t| {
+        let mut c = Commander::default();
+        let mut a = Activity::default();
+        c.plan(t, &mut a);
+        let moving = a
+            .assignments
+            .iter()
+            .filter(|(id, o)| o.role == Role::Advance && t.ids.get(**id).unwrap().code == "APOC")
+            .count();
+        assert!(moving >= 6, "{moving}");
+        assert!(
+            !a.assignments
+                .iter()
+                .any(|(id, o)| o.role == Role::Advance && t.ids.get(*id).unwrap().code == "E2")
+        );
+    })
+}
+
+#[test]
+fn reserve_for_separated_production_clusters_without_recalling_the_whole_column() {
+    let mut v = troops(14);
+    v["buildings"].as_array_mut().unwrap().push(
+        json!({"id":"prod","type":"NAWEAP","category":"building","x":55,"y":17,"health":100}),
+    );
+    v["units"][3] = unit(3, "APOC", 54, 20);
+    v["units"][4] = unit(4, "APOC", 56, 20);
+    v["enemies"] = json!([enemy(1, 9, 19), enemy(2, 59, 21)]);
+    with_map(&v, &[], |t| {
+        let mut c = Commander::default();
+        let mut a = Activity::default();
+        c.plan(t, &mut a);
+        assert_eq!(c.stats.threats, 2);
+        assert_eq!(c.stats.hubs.len(), 2);
+        let focus = a
+            .assignments
+            .values()
+            .filter(|o| o.role == Role::Intercept)
+            .filter_map(|o| o.focus)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(focus, BTreeSet::from([Cell(9, 19), Cell(59, 21)]));
+        assert!(
+            a.assignments
+                .values()
+                .any(|o| matches!(o.role, Role::Advance | Role::Blockade))
+        );
+    });
+}
+
+#[test]
+fn rich_long_map_keeps_a_small_opening_force_in_supporting_range() {
+    let v = troops(4);
+    with_map(&v, &[], |t| {
+        let mut c = Commander::default();
+        let mut a = Activity::default();
+        a.outlook.rich = true;
+        a.outlook.army_target = 7;
+        c.plan(t, &mut a);
+        assert!(!c.stats.advance);
+        assert!(
+            a.assignments.values().all(|o| o.goal.d(HOME) < 576
+                && matches!(o.role, Role::Cover | Role::Rally | Role::Patrol))
+        );
+    });
+    with_map(&v, &["--tune", "push=2"], |t| {
+        let mut c = Commander::default();
+        let mut a = Activity::default();
+        a.outlook.rich = true;
+        a.outlook.army_target = 7;
+        c.plan(t, &mut a);
+        assert!(c.stats.advance);
+    });
+}
+#[test]
+fn a_dog_claims_a_survey_before_a_tank() {
+    let mut v = troops(2);
+    v["units"]
+        .as_array_mut()
+        .unwrap()
+        .push(unit(2, "DOG", 7, 14));
+    with_map(&v, &[], |t| {
+        let mut c = Commander::default();
+        let mut a = Activity::default();
+        c.plan(t, &mut a);
+        assert_eq!(a.assignments[&t.ids.id(t.w.units[2])].role, Role::Scout);
+        assert!(
+            a.assignments
+                .values()
+                .filter(|o| o.role == Role::Scout)
+                .count()
+                == 1
+        );
+    });
+}
+
+#[test]
+fn arrival_at_a_router_corner_reopens_an_order_before_the_cooldown() {
+    let v = troops(1);
+    with_map(&v, &[], |t| {
+        let mut c = Commander::default();
+        let mut a = Activity::default();
+        let u = t.w.units[0];
+        let id = t.ids.id(u);
+        let role = Assignment::new(Role::Advance, TARGET, 0, 0);
+        a.assignments.insert(id, role);
+        c.routes.insert(
+            id,
+            Route {
+                mission: role,
+                next: Some(Cell(15, 19)),
+                sent: 4784,
+                progress: 4768,
+                closest: 10000,
+            },
+        );
+        let mut out = vec![];
+        c.march(t, &a, &mut out);
+        assert!(out.is_empty());
+        c.routes.get_mut(&id).unwrap().next = Some(u.pos);
+        c.march(t, &a, &mut out);
+        assert!(!out.is_empty());
+    });
+}
+
+#[test]
+fn formation_uses_distinct_walkable_cells_away_from_factory_exits_and_protects_damage() {
+    let mut v = troops(6);
+    v["buildings"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"maker","type":"NAWEAP","category":"building","x":14,"y":17}));
+    v["units"][2]["health"] = json!(40);
+    with_map(&v, &[], |t| {
+        let group = t
+            .ids
+            .units
+            .iter()
+            .map(|(&id, &u)| Member {
+                id,
+                u,
+                s: t.book.profile(u),
+            })
+            .collect::<Vec<_>>();
+        let mut orders = group
+            .iter()
+            .enumerate()
+            .map(|(i, m)| (m.id, Assignment::new(Role::Rally, Cell(17, 19), i, 0)))
+            .collect::<BTreeMap<_, _>>();
+        formation::place(&mut Commander::default(), t, &group, &mut orders, TARGET);
+        let spots = orders
+            .values()
+            .filter_map(|o| o.station)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(spots.len(), 6);
+        let (width, height) = t.book.profile(t.w.bases[1]).footprint;
+        for p in spots {
+            assert!(t.map.walk(p));
+            assert!(
+                !((13..=14 + width).contains(&p.0) && (17 + height..20 + height).contains(&p.1))
+            );
+        }
+        let rear = orders[&t.ids.id(t.w.units[2])].station.unwrap();
+        let lead = orders[&t.ids.id(t.w.units[0])].station.unwrap();
+        assert!(rear.0 <= lead.0);
+    });
+}
+
+#[test]
+fn a_hold_order_allows_an_immediate_shot_but_does_not_chase_a_fog_contact() {
+    let mut v = troops(1);
+    v["enemies"] = json!([enemy(1, 28, 19)]);
+    with_map(&v, &[], |t| {
+        let a = Assignment::new(Role::Blockade, Cell(18, 19), 0, 1);
+        let e = t.intel.targets[0];
+        assert_eq!(a.priority(e, 4 * SCALE, 5 * SCALE), Some(0));
+        assert!(a.priority(e, 12 * SCALE, 5 * SCALE).is_none());
+    })
+}
+
+#[test]
+fn settled_and_progressing_slots_remain_only_for_the_same_quiet_assignment() {
+    for (position, previous, age, alarm, disabled, reason) in [
+        (18, 18, 16, false, false, Some(0)),
+        (11, 18, 48, false, false, Some(1)),
+        (11, 18, 80, false, false, None),
+        (18, 18, 16, true, false, None),
+        (18, 18, 16, false, true, None),
+        (11, 27, 16, false, false, None),
+    ] {
+        let mut v = troops(1);
+        v["units"][0] = unit(0, "APOC", position, 19);
+        if alarm {
+            v["enemies"] = json!([enemy(1, 24, 19)]);
+        }
+        let opts = if disabled {
+            &["--ablate", "steady-posts"][..]
+        } else {
+            &[]
+        };
+        with_map(&v, opts, |initial| {
+            let mut intel = Intel::read(initial.w, initial.book, initial.policy);
+            intel.directive.operation.required = 7;
+            let t = Turn {
+                intel: &intel,
+                ..*initial
+            };
+            let u = t.w.units[0];
+            let id = t.ids.id(u);
+            let mut c = Commander::default();
+            let mut job = Assignment::new(Role::Rally, Cell(20, 19), 0, 5);
+            let mut orders = BTreeMap::from([(id, job)]);
+            c.stable.insert(id, (job.role, job.lane, job.goal, 4500));
+            job.station = Some(Cell(previous, 19));
+            c.routes.insert(
+                id,
+                Route {
+                    mission: job,
+                    next: job.station,
+                    sent: 4600,
+                    progress: 4800 - age,
+                    closest: 4,
+                },
+            );
+            let group = [Member {
+                id,
+                u,
+                s: t.book.profile(u),
+            }];
+            formation::place(&mut c, &t, &group, &mut orders, TARGET);
+            let mut expected = [0, 0];
+            if let Some(i) = reason {
+                expected[i] = 1;
+            }
+            assert_eq!(
+                c.stats.kept, expected,
+                "{position} {previous} {age} {alarm} {disabled}"
+            );
+            if reason.is_some() {
+                assert_eq!(orders[&id].station, Some(Cell(previous, 19)));
+            }
+        });
+    }
+}
+
+#[test]
+fn a_straggler_needs_two_actual_leaders_in_reach_to_continue() {
+    let mut state = troops(3);
+    for (i, (x, y)) in [(72, 19), (72, 20), (63, 19)].into_iter().enumerate() {
+        state["units"][i] = unit(i, "APOC", x, y);
+    }
+    with_map(&state, &[], |t| {
+        let team =
+            t.w.units
+                .iter()
+                .map(|&u| {
+                    let mut s = t.book.profile(u);
+                    s.speed = 14;
+                    s.primary.range = 5 * SCALE;
+                    Member {
+                        id: t.ids.id(u),
+                        u,
+                        s,
+                    }
+                })
+                .collect::<Vec<_>>();
+        let front = &team[..2];
+        let mut rear = team[2];
+        let close = |m: &Member, leaders: &[Member], prior| {
+            expedition::can_follow(t, m, leaders, TARGET, prior)
+        };
+        assert!(close(&rear, front, true));
+        assert!(!close(&rear, front, false));
+        assert!(!close(&rear, &front[..1], true));
+        rear.u.pos = Cell(68, 19);
+        assert!(close(&rear, front, false));
+        rear.u.hp = Some(40);
+        assert!(!close(&rear, front, true));
+        rear.u.hp = Some(100);
+        rear.u.pos = Cell(50, 19);
+        assert!(!close(&rear, front, true));
+        rear.u.pos = Cell(77, 19);
+        assert!(!close(&rear, front, true));
+    });
+}
+
+#[test]
+fn scout_unused_fast_units_through_distinct_stale_entries() {
+    use crate::navigation::corridors::Lane;
+    let mut v = troops(12);
+    for (i, code) in ["DOG", "DRON", "FV"].into_iter().enumerate() {
+        v["units"]
+            .as_array_mut()
+            .unwrap()
+            .push(unit(12 + i, code, 9, 20));
+    }
+    with_map(&v, &[], |t| {
+        let book = compile(
+            "[InfantryTypes]\n0=DOG\n[VehicleTypes]\n0=DRON\n1=FV\n2=APOC\n[DOG]\nSpeed=10\nCost=200\n[DRON]\nSpeed=16\nCost=500\n[FV]\nSpeed=15\nCost=600\n[APOC]\nCost=1750\nSpeed=4",
+        );
+        let t = Turn { book: &book, ..*t };
+        let members = t
+            .ids
+            .units
+            .iter()
+            .map(|(&id, &u)| Member {
+                id,
+                u,
+                s: book.profile(u),
+            })
+            .collect::<Vec<_>>();
+        let mut c = Commander::default();
+        for y in [4, 14, 24, 34] {
+            let p = Cell(64, y);
+            c.network.lanes.push(Lane {
+                entry: Some(p),
+                cells: vec![HOME, p, TARGET],
+                length: 860,
+                bridges: 0,
+            });
+        }
+        c.retry.insert(Cell(64, 4), 5100);
+        let mut a = Activity::default();
+        c.scout(&t, &members, &mut a);
+        let goals = a
+            .assignments
+            .values()
+            .map(|x| x.goal)
+            .collect::<BTreeSet<_>>();
+        assert_eq!(
+            goals,
+            BTreeSet::from([Cell(64, 14), Cell(64, 24), Cell(64, 34)])
+        );
+        for m in &members {
+            assert_eq!(
+                a.assignments.contains_key(&m.id),
+                matches!(m.u.code, "DOG" | "DRON" | "FV"),
+                "{}",
+                m.u.code
+            );
+        }
+        assert_eq!(wings::count_for(16, 6), 4);
+        assert_eq!(wings::count_for(26, 6), 6);
+    });
+}

@@ -1,0 +1,150 @@
+use super::*;
+use crate::rules::tests::compile;
+
+fn oil_or_yard() -> (Bot, Value) {
+    let mut b = Bot::default();
+    b.map.atlas.starts = vec![Cell(5, 7), Cell(36, 7)];
+    let mut v = view();
+    advance(&mut v, 60);
+    v["buildings"] = json!([obj("own", "NACNST", 5)]);
+    v["units"] = json!([obj("u", "SENGINEER", 6)]);
+    v["neutralBuildings"] = json!([obj("well", "CAOILD", 16)]);
+    v["enemies"] = json!([{"id":"enemy","type":"GACNST","category":"building","x":36,"y":7}]);
+    v["actions"] = json!([
+        {"id":"oil","kind":"capture","unit":"u","target":"well"},
+        {"id":"base","kind":"capture","unit":"u","target":"enemy"}]);
+    (b, v)
+}
+#[test]
+fn opening_prefers_nearby_neutral_income_but_preserves_feasible_theft() {
+    for (variant, expected) in [
+        ("empty", "oil"),
+        ("secured", "base"),
+        ("close", "base"),
+        ("pressure", "base"),
+        ("guarded", "oil"),
+        ("distant", "base"),
+        ("hostile", "base"),
+    ] {
+        let (mut bot, mut v) = oil_or_yard();
+        match variant {
+            "secured" => v["buildings"]
+                .as_array_mut()
+                .unwrap()
+                .extend([obj("a", "CAOILD", 9), obj("b", "CAOILD", 11)]),
+            "close" => v["enemies"][0]["x"] = json!(9),
+            "distant" => v["neutralBuildings"][0]["x"] = json!(72),
+            "hostile" => {
+                v["neutralBuildings"] = json!([]);
+                v["enemies"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(obj("well", "CAOILD", 16));
+            }
+            "pressure" | "guarded" => {
+                bot.policy.style = crate::options::Style::Pressure;
+                v["units"].as_array_mut().unwrap().extend([
+                    obj("m1", "HTNK", 21),
+                    obj("m2", "HTNK", 23),
+                    obj("m3", "HTNK", 25),
+                ]);
+                if variant == "guarded" {
+                    v["enemies"].as_array_mut().unwrap().extend([
+                        obj("a", "MTNK", 33),
+                        obj("b", "MTNK", 34),
+                        obj("c", "MTNK", 35),
+                    ]);
+                }
+            }
+            _ => {}
+        }
+        let orders = bot.decide(&v).unwrap();
+        assert!(orders.iter().any(|a| a == expected), "{variant} {orders:?}");
+    }
+}
+fn carrier() -> Bot {
+    Bot {
+        book: compile(
+            "[FV]\nPrimary=Gun\nWeapon2=Fix\nStrength=200\n[Fix]\nDamage=-50\nROF=80\nRange=2\n[InfantryTypes]\n3=ENGINEER\n[ENGINEER]\nSize=1\nIFVMode=1\n[APOC]\nTurret=yes",
+        ),
+        ..Default::default()
+    }
+}
+fn boarding() -> Value {
+    let mut v = view();
+    v["units"] = json!([obj("car","FV",2),obj("r","ENGINEER",3),
+ {"id":"t","type":"APOC","category":"vehicle","x":4,"y":7,"health":40,"veterancy":1}]);
+    v["actions"] = json!([{"id":"board","kind":"board","unit":"r","target":"car"}]);
+    v
+}
+#[test]
+fn empty_limits_renamed_carrier_heals_then_releases() {
+    let mut b = carrier();
+    let mut v = boarding();
+    v["maxOrdersPerStep"] = json!(0);
+    assert!(b.decide(&v).unwrap().is_empty());
+    v["maxOrdersPerStep"] = json!(4);
+    advance(&mut v, 1);
+    assert_eq!(b.decide(&v).unwrap(), ["board"]);
+    advance(&mut v, 2);
+    v["units"].as_array_mut().unwrap().remove(1);
+    v["units"][0]["id"] = json!("fresh");
+    v["units"][0]["mode"] = json!("repair");
+    v["actions"] = json!([{"id":"fix","kind":"repair_vehicle","unit":"fresh","target":"t"}]);
+    assert_eq!(b.decide(&v).unwrap(), ["fix"]);
+    advance(&mut v, 3);
+    assert!(b.decide(&v).unwrap().is_empty());
+    advance(&mut v, 4);
+    v["units"][1]["health"] = json!(100);
+    v["enemies"] = json!([obj("e", "HARV", 6)]);
+    v["actions"] = json!([{"id":"shoot","unit":"t","kind":"attack","target":"e"}]);
+    assert_eq!(b.decide(&v).unwrap(), ["shoot"]);
+}
+#[test]
+fn interrupted_ride_does_not_tie_up_engineer() {
+    let mut b = carrier();
+    let mut v = boarding();
+    assert_eq!(b.decide(&v).unwrap(), ["board"]);
+    advance(&mut v, 1);
+    v["units"].as_array_mut().unwrap().remove(0);
+    v["neutralBuildings"] = json!([obj("oil", "CAOILD", 6)]);
+    v["actions"] = json!([{"id":"retry","kind":"capture","unit":"r","target":"oil"}]);
+    assert_eq!(b.decide(&v).unwrap(), ["retry"]);
+}
+#[test]
+fn missing_board_or_bad_carrier_cannot_fake_a_rider() {
+    let mut b = carrier();
+    let mut v = boarding();
+    v["actions"] = json!([]);
+    assert!(b.decide(&v).unwrap().is_empty());
+    advance(&mut v, 1);
+    v["units"][0]["type"] = json!("APOC");
+    v["actions"] = boarding()["actions"].clone();
+    assert!(b.decide(&v).unwrap().is_empty());
+}
+#[test]
+fn forced_attack_requires_multiple_distinct_damage_events() {
+    let mut b = Bot {
+        book: compile(
+            "[VehicleTypes]\n5=HTNK\n[HTNK]\nArmor=heavy\nStrength=400\nCost=900\nPrimary=Gun\n[Gun]\nDamage=110\n[DRON]\nSuppressionThreshold=5\n[Jump]\nROF=60",
+        ),
+        ..Default::default()
+    };
+    let mut v = view();
+    v["units"] = json!([{"id":"t","type":"HTNK","category":"vehicle","x":3,"y":7,"health":45},obj("a","HTNK",5),obj("b","HTNK",6)]);
+    v["enemies"] = json!([obj("d", "DRON", 4)]);
+    v["actions"] = json!([{"id":"own","unit":"a","kind":"force_attack","target":"t"}]);
+    assert!(b.decide(&v).unwrap().is_empty());
+    v["enemies"] = json!([]);
+    for t in 1..=9 {
+        let hp = 35 - 10 * ((t - 1) / 4);
+        advance(&mut v, t);
+        v["units"][0]["health"] = json!(hp);
+        let orders = b.decide(&v).unwrap();
+        if t == 9 {
+            assert_eq!(orders, ["own"]);
+        } else {
+            assert!(orders.is_empty());
+        }
+    }
+}

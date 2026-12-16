@@ -1,0 +1,380 @@
+//! Compare observed forces through their effective fire against a reference
+//! chassis. Unknown, reversible, unarmed and air-only units cannot satisfy
+//! the assault gate simply by inflating the number of owned vehicles.
+use super::*;
+mod relief;
+
+pub(super) fn reference(t: &Turn) -> Option<Stats> {
+    let canonical = ["MTNK", "HTNK", "LTNK"];
+    let family = (0..3).max_by_key(|&i| {
+        t.w.count(&[FACTORY[i]]) * 2 + t.w.count(&[YARD[i]]) + t.w.count(&[canonical[i]])
+    });
+    family
+        .map(|i| canonical[i])
+        .into_iter()
+        .chain(TANK.iter().copied().filter(|c| t.w.count(&[c]) > 0))
+        .map(|c| t.book.get(c, "vehicle", 0, None))
+        .find(|s| {
+            s.cost_known
+                && s.body_known
+                && s.speed > 0
+                && (100..=50000).contains(&s.price)
+                && s.hit(s).damage > 0
+        })
+}
+pub(crate) fn is_ours(t: &Turn, u: Object) -> bool {
+    let borrowed = &t.intel.knowledge.links.reversible_cells;
+    (!t.policy.knobs.on("factory-exit") || !t.ids.unloading.contains(u.id))
+        && (borrowed.is_empty() || !borrowed.contains(&(u.pos, u.code.to_owned())))
+        && crate::combat::combatant(u.code)
+        && t.book.yard_for(u.code).is_none()
+}
+fn output(s: Stats, d: Stats) -> i64 {
+    let h = s.hit(&d);
+    if h.damage <= 0 || h.reload <= 0 {
+        return 0;
+    }
+    (i64::from(h.damage) * i64::from(h.burst.max(1)) * 100 / i64::from(h.reload)).clamp(1, 10000)
+}
+pub(super) fn against(s: Stats, unit: Stats, hp: i32) -> i32 {
+    let health = i64::from(hp.clamp(0, 100));
+    if !s.body_known || health == 0 {
+        return 0;
+    }
+    let reference = i64::from(unit.price.clamp(100, 50000));
+    let cost = i64::from(price(s).min(6500));
+    let fire = output(s, unit);
+    if fire == 0 {
+        let special = if s.can_control(&unit) {
+            reference * i64::from(s.control_slots.min(3))
+        } else if s.can_parasite(&unit) {
+            reference * 2 / 3
+        } else if s.channel(&unit).is_some() {
+            cost / 2
+        } else {
+            0
+        };
+        return (special.min(10000) * health / 100) as i32;
+    }
+    let index = fire * i64::from(s.full.clamp(1, 20000)) * 10000
+        / (output(unit, unit).max(1) * i64::from(unit.full.max(1)));
+    let weight = (reference * index.isqrt() / 100).clamp(cost / 3, cost * 2);
+    (((weight * 3 + cost) / 4) * health / 100).min(10000) as i32
+}
+pub(crate) fn power(u: Object, s: Stats, unit: Stats) -> i32 {
+    if s.speed <= 0
+        || s.air
+        || s.aircraft
+        || s.naval
+        || s.building
+        || s.spy
+        || s.engineer
+        || s.control_slots > 0
+        || u.category == "infantry"
+        || !u.can("march")
+        || text(u.raw, "mode") == "repair"
+        || !s.cost_known
+        || u.hp.is_some_and(|v| v < 30)
+        || s.hit(&unit).damage <= 0
+    {
+        return 0;
+    }
+    against(s, unit, u.hp.unwrap_or(100))
+}
+
+#[derive(Clone)]
+pub(super) struct Sighting<'a> {
+    pub name: &'a str,
+    pub owner: &'a str,
+    pub pos: Cell,
+    pub stats: Stats,
+    pub fixed: bool,
+    pub quality: i32,
+    pub hp: i32,
+    pub seen: bool,
+    pub radius: i32,
+    heading: Cell,
+    value: i32,
+    objective: Option<i32>,
+}
+impl Sighting<'_> {
+    pub fn force(&self) -> i32 {
+        self.value
+    }
+}
+pub(super) fn scan<'a>(t: &'a Turn, tank: Stats) -> Vec<Sighting<'a>> {
+    let mut foes = Vec::with_capacity(t.intel.knowledge.contacts.len().min(512));
+    let visible = t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && building(e.object))
+        .map(|e| {
+            (
+                (text(e.object.raw, "owner"), e.center()),
+                e.priority().clamp(0, 10000),
+            )
+        })
+        .collect::<std::collections::BTreeMap<_, _>>();
+    let mut add = |name, owner, pos, stats: Stats, fixed, quality: i32, hp, seen, heading| {
+        let q = quality.clamp(0, 100);
+        if q < 10 {
+            return;
+        }
+        let mut strength = against(stats, tank, hp);
+        if stats.engineer || stats.demolition || stats.spy {
+            strength = strength.max(350);
+        }
+        let radius = (stats.primary.range.max(stats.secondary.range) / SCALE).clamp(3, 24);
+        foes.push(Sighting {
+            name,
+            owner,
+            pos,
+            stats,
+            fixed,
+            quality: q,
+            hp,
+            seen,
+            radius,
+            heading,
+            value: strength * q / 100,
+            objective: visible.get(&(owner, pos)).copied(),
+        });
+    };
+    if t.intel.knowledge.contacts.is_empty() {
+        for e in t.intel.targets.iter().filter(|e| e.enemy).take(512) {
+            let o = e.object;
+            add(
+                o.code,
+                text(o.raw, "owner"),
+                e.center(),
+                e.stats,
+                e.stats.building || building(o),
+                100,
+                o.hp.unwrap_or(100),
+                true,
+                Cell(0, 0),
+            );
+        }
+    } else {
+        for e in t.intel.knowledge.contacts.iter().take(512) {
+            let stats = t.book.get(&e.code, &e.category, 0, None);
+            add(
+                &e.code,
+                &e.owner,
+                e.cell,
+                stats,
+                e.fixed,
+                e.quality,
+                e.health,
+                e.seen == t.w.frame,
+                if e.seen == t.w.frame {
+                    e.heading()
+                } else {
+                    Cell(0, 0)
+                },
+            );
+        }
+    }
+    foes
+}
+
+#[derive(Default, Debug, Clone)]
+pub(super) struct Relief {
+    pub local: i32,
+    pub reinforce: i32,
+    pub memory: i32,
+    pub cut_off: i32,
+    pub other_front: i32,
+}
+
+#[derive(Default, Debug, Clone)]
+pub(super) struct Enemy {
+    pub relief: Relief,
+    pub goal: Option<Cell>,
+    pub owner: String,
+    pub value: i32,
+    pub count: usize,
+    pub recent: bool,
+    pub open: bool,
+    pub coverage: i32,
+    pub persistence: i32,
+    pub input: Stronghold,
+    pub capital: Option<Cell>,
+    pub alternatives: usize,
+    pub capital_requirement: usize,
+}
+pub(super) fn objective<'a>(
+    t: &Turn,
+    foes: &'a [Sighting],
+    last: Option<Cell>,
+) -> Option<&'a Sighting<'a>> {
+    let fallback = t.intel.directive.objective;
+    foes.iter()
+        .filter(|e| e.fixed && !e.stats.naval && e.quality >= 25 && e.pos.d(t.w.home) > 100)
+        .max_by_key(|e| {
+            let local = i32::from(last.is_some_and(|p| p.d(e.pos) < 324)) * 12000;
+            let base = if t.policy.knobs.on("technology")
+                && let Some(v) = e.objective
+            {
+                v
+            } else if YARD.contains(&e.name) {
+                if t.policy.knobs.on("technology") {
+                    3250
+                } else {
+                    6000
+                }
+            } else if FACTORY.contains(&e.name) {
+                4200
+            } else if BARRACKS.contains(&e.name) || LAB.contains(&e.name) || SUPER.contains(&e.name)
+            {
+                3500
+            } else if REFINERY.contains(&e.name) {
+                2400
+            } else {
+                900
+            };
+            // Prefer the current sector over an isolated contact on the
+            // way there. All neighbours share this bonus, so it cannot
+            // impose a construction-yard preference within the sector.
+            let active = i32::from(fallback.is_some_and(|p| p.d(e.pos) <= 256))
+                * if t.policy.knobs.on("technology") {
+                    1300
+                } else {
+                    700
+                };
+            (
+                base * e.quality / 100 + local + active - e.pos.d(t.w.home).isqrt() * 14,
+                Reverse(e.pos),
+            )
+        })
+}
+
+pub(super) fn estimate(
+    t: &Turn,
+    foes: &[Sighting],
+    tank: Stats,
+    target: Option<&Sighting>,
+    approach: i32,
+    survey: Option<&Survey>,
+) -> Enemy {
+    let goal = target
+        .map(|e| e.pos)
+        .or(t.intel.directive.objective)
+        .or(t.map.atlas.opposite)
+        .filter(|p| t.map.atlas.inside(*p) && p.d(t.w.home) > 100);
+    let Some(center) = goal else {
+        return Enemy::default();
+    };
+    let mut result = Enemy {
+        goal,
+        owner: target.map_or_else(String::new, |e| e.owner.to_owned()),
+        open: true,
+        ..Default::default()
+    };
+    let mut siege = Stronghold {
+        reference: tank.price,
+        travel: approach.max(0),
+        known: target.is_some(),
+        ..Default::default()
+    };
+    let guard = |p: Cell| p.d(center).isqrt();
+    let mut high_value = false;
+    let mut structures = 0;
+    let mut age_base = 0;
+    let window = relief::Window {
+        survey,
+        tank,
+        center,
+        arrival: approach,
+    };
+    let mut delivery = None::<i32>;
+    for e in foes {
+        let d = guard(e.pos);
+        if e.fixed {
+            if e.owner == result.owner
+                && let Some(delay) = window.delivery(t, e)
+            {
+                delivery = Some(delivery.map_or(delay, |x| x.min(delay)));
+            }
+            if d > 22 {
+                continue;
+            }
+            // A third party can interfere but its industry is not counted as
+            // belonging to the capital currently being evaluated.
+            if d <= e.radius + 10 {
+                siege.fixed += e.force();
+            }
+            if e.owner != result.owner {
+                continue;
+            }
+            if e.quality >= 40 {
+                result.count += 1;
+                result.value += price(e.stats).min(5000) * e.quality / 100;
+                result.recent |= e.seen;
+                high_value |= YARD.contains(&e.name)
+                    || FACTORY.contains(&e.name)
+                    || BARRACKS.contains(&e.name)
+                    || e.stats.counts_as_building();
+                if !e.seen {
+                    age_base += price(e.stats).min(3000) * (100 - e.quality) / 100;
+                }
+                let damage = output(tank, e.stats);
+                if damage > 0 {
+                    let hp = i64::from(e.stats.full.clamp(1, 100000))
+                        * i64::from(e.hp.clamp(1, 100))
+                        / 100;
+                    siege.work += (hp * 100 / damage).min(10000) as i32;
+                    structures += 1;
+                } else if e.stats.counts_as_building() {
+                    result.open = false;
+                }
+            }
+        } else {
+            siege.mobile += window.credit(t, e, &mut result.relief);
+        }
+    }
+    siege.delivery = delivery.unwrap_or(0);
+    if let Some(p) = t.intel.knowledge.enemies.get(&result.owner) {
+        // p.field already contains the observed contacts in purchase
+        // credits. A unit with poor anti-armor output is not evidence for
+        // buying an additional hidden defender.
+        siege.hidden = (p.plausible_reserve.max(0) / 4).min(i64::from(tank.price) * 4) as i32;
+        siege.output900 = p.production900.clamp(0, 50000) as i32;
+    }
+    siege.hidden += (age_base / 4).min(tank.price * 2);
+    // A glimpse of one edge producer is not an observed empty capital.
+    // Sample the recent public vision ring without consulting raw map assets.
+    for reach in [7, 13] {
+        for (x, y) in [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (1, -1),
+            (-1, 1),
+            (-1, -1),
+        ] {
+            let p = Cell(center.0 + reach * x, center.1 + reach * y);
+            if !t.map.atlas.inside(p) || t.map.age(p, t.w.frame).is_some_and(|v| v <= 256) {
+                result.coverage += 1;
+            }
+        }
+    }
+    if siege.known {
+        let unseen = (16 - result.coverage).max(0);
+        let unknown = if result.count < 4 { 4 } else { 2 };
+        siege.hidden = siege.hidden.max(tank.price * unseen * unknown / 16);
+    }
+    siege.fixed = siege.fixed.min(300000);
+    siege.mobile = siege.mobile.min(300000);
+    siege.work = siege.work.min(500000);
+    // A stale record can justify staging, not a blind assault into an empty
+    // area verified in the meantime.
+    result.open &= structures > 0
+        && (high_value || target.is_some_and(|e| e.seen))
+        && (result.recent || !t.map.visible(center));
+    result.input = siege;
+    result
+}

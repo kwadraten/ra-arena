@@ -1,0 +1,601 @@
+//! Commit one spy to an existing assault or a separate economic raid.
+//! Cover troops keep their own assignments. Only current offers can enter buildings.
+mod grid;
+mod raid;
+use crate::{
+    combat::{Activity, Turn},
+    economy::{BARRACKS, FACTORY, LAB, POWER, REFINERY},
+    execute::{Intent, Plan},
+    memory::Hazard,
+    strategic::Target,
+    world::{Cell, Object, list, text},
+};
+use ares_tasks::Actor;
+use std::collections::BTreeSet;
+
+const SCREEN: &[&str] = &["E1", "E2", "GGI", "FLAKT", "YURI", "INIT"];
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Benefit {
+    Cash,
+    Power,
+    Tech,
+    Vehicles,
+    Infantry,
+}
+fn benefit(t: &Turn, x: Target) -> Option<Benefit> {
+    let s = x.stats;
+    let c = x.object.code;
+    if !x.enemy
+        || x.object.category != "building"
+        || !t.book.known(c)
+        || !s.spyable
+        || x.object.hp == Some(0)
+    {
+        return None;
+    }
+    classify(t, c, s)
+}
+
+fn classify(t: &Turn, c: &str, s: crate::rules::Stats) -> Option<Benefit> {
+    if !s.spy_site() || !t.book.known(c) {
+        return None;
+    }
+    if POWER.contains(&c) && s.power > 0 && t.book.spy_blackout > 0 {
+        Some(Benefit::Power)
+    } else if LAB.contains(&c) {
+        Some(Benefit::Tech)
+    } else if REFINERY.contains(&c) && s.storage > 0 && t.book.spy_percent > 0 {
+        Some(Benefit::Cash)
+    } else if FACTORY.contains(&c) && s.factory == "vehicle" {
+        Some(Benefit::Vehicles)
+    } else if BARRACKS.contains(&c) && s.factory == "infantry" {
+        Some(Benefit::Infantry)
+    } else {
+        None
+    }
+}
+
+fn screen(u: Object) -> bool {
+    u.category == "infantry" && SCREEN.contains(&u.code) && u.hp.is_some_and(|h| h >= 40)
+}
+pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
+    let w = t.w;
+    if w.units.len() > 512
+        || t.intel.targets.len() > 256
+        || w.count(&["SPY"]) > 0
+        || w.bases.len() > 256
+        || !w
+            .offers
+            .iter()
+            .any(|x| x["kind"] == "produce" && x["type"] == "SPY")
+        || list(w.view, "production")
+            .iter()
+            .any(|x| x["type"] == "SPY")
+    {
+        return vec![];
+    }
+    let s = t.book.get("SPY", "infantry", 0, None);
+    if !s.spy || !s.cost_known || s.price <= 0 || w.cash.unwrap_or(0) < s.price.saturating_add(350)
+    {
+        return vec![];
+    }
+    let covered = w
+        .units
+        .iter()
+        .copied()
+        .filter(|&u| screen(u))
+        .take(3)
+        .count()
+        >= 3;
+    if !covered
+        || w.cash.unwrap_or(0) < s.price.saturating_add(1200)
+        || !t
+            .intel
+            .targets
+            .iter()
+            .any(|&x| benefit(t, x).is_some() && !blocked(t, x.center(), x.center()))
+    {
+        return raid::recruit(t);
+    }
+    vec![(225, "SPY")]
+}
+
+fn blocked(t: &Turn, from: Cell, to: Cell) -> bool {
+    t.intel.knowledge.avoid(from, to)
+        || t.intel
+            .knowledge
+            .hidden_detectors
+            .iter()
+            .any(|h| h.contains(to) || h.blocks(from, to))
+        || t.intel.targets.iter().any(|q| {
+            if !q.enemy || !q.stats.detector {
+                return false;
+            }
+            // A safety margin for moving detectors, not an inferred engine radius.
+            let zone = Hazard {
+                center: q.center(),
+                reach: q.stats.detect_range.max(4).saturating_add(2),
+                age: 0,
+                visible: true,
+            };
+            zone.contains(to) || zone.blocks(from, to)
+        })
+}
+#[derive(Clone, PartialEq, Eq)]
+struct Site {
+    code: String,
+    pos: Cell,
+    owner: String,
+}
+impl Site {
+    fn from(o: Object) -> Self {
+        Self {
+            code: o.code.to_owned(),
+            pos: o.pos,
+            owner: text(o.raw, "owner").to_owned(),
+        }
+    }
+    fn matches(&self, o: Object) -> bool {
+        self.pos == o.pos && self.code == o.code && self.owner == text(o.raw, "owner")
+    }
+}
+
+struct Mask {
+    code: String,
+    owner: String,
+    at: u32,
+}
+struct Run {
+    id: Actor,
+    since: u32,
+    mask: Option<Mask>,
+    site: Site,
+    progress: u32,
+    best: i32,
+    sent: Option<u32>,
+    last_cash: Option<i32>,
+    last_pos: Cell,
+}
+enum Action {
+    Mask(Mask),
+    Enter,
+    Join,
+}
+#[derive(Default)]
+pub struct CellTeam {
+    expedition: raid::Expedition,
+    run: Option<Run>,
+    pending: Option<(String, Action)>,
+    last: Option<u32>,
+    cooldown: u32,
+    fighting: BTreeSet<Actor>,
+    screen_contact: Option<(Cell, u32)>,
+}
+
+fn utility(t: &Turn, kind: Benefit, owner: &str, pos: Cell, close: usize, remote: bool) -> i32 {
+    let w = t.w;
+    match kind {
+        Benefit::Cash => {
+            (if w.cash.unwrap_or(i32::MAX) < 1600 {
+                2600
+            } else {
+                1300
+            }) * t.book.spy_percent.clamp(1, 100)
+                / 50
+        }
+        Benefit::Power => {
+            let affected = t.intel.targets.iter().any(|b| {
+                b.enemy
+                    && text(b.object.raw, "owner") == owner
+                    && b.stats.powered
+                    && b.stats.power < 0
+                    && b.center().d(pos) <= 400
+            });
+            (if remote || affected && close >= 2 {
+                3200
+            } else {
+                850
+            }) * t.book.spy_blackout.min(1000) as i32
+                / 1000
+        }
+        Benefit::Tech => {
+            if w.count(BARRACKS) > 0 && w.cash.unwrap_or(0) >= 1600 {
+                2200
+            } else {
+                950
+            }
+        }
+        Benefit::Vehicles => {
+            if w.count(FACTORY) > 0 {
+                1950
+            } else {
+                600
+            }
+        }
+        Benefit::Infantry => {
+            if w.count(BARRACKS) > 0 {
+                1550
+            } else {
+                500
+            }
+        }
+    }
+}
+
+impl CellTeam {
+    fn end(&mut self, now: u32, a: &mut Activity, reason: &'static str) {
+        self.run = None;
+        self.cooldown = now.saturating_add(144);
+        a.interrupted += 1;
+        a.events.push(reason);
+    }
+
+    pub fn plan<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
+        let w = t.w;
+        let now = w.frame;
+        if self.last.is_some_and(|f| now < f || now - f > 32) {
+            *self = Self::default();
+        }
+        self.last = Some(now);
+        self.pending = None;
+        if w.units.len() > 512 || t.intel.targets.len() > 256 {
+            return;
+        }
+        if !self.expedition.active() {
+            self.covered(t, a, out);
+        }
+        if t.policy.knobs.on("spy-raids") && self.run.is_none() && now >= self.cooldown {
+            self.expedition.plan(t, a, out);
+        }
+    }
+    pub fn diagnostic(&self) -> Option<serde_json::Value> {
+        self.expedition.diagnostic()
+    }
+    pub fn resting(&self, t: &Turn) -> bool {
+        t.policy.knobs.on("spy-raids")
+            && self
+                .last
+                .is_some_and(|f| f <= t.w.frame && t.w.frame - f <= 32)
+            && self.expedition.resting(t.w.frame)
+    }
+    fn covered<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
+        let w = t.w;
+        let now = w.frame;
+        let selected = if let Some(r) = &self.run {
+            let Some(u) = t.ids.get(r.id).filter(|u| u.code == "SPY") else {
+                // Even a plausible cash increase could be passive income, a crate or a sale.
+                let near = r.sent.is_some() && r.last_pos.d(r.site.pos) <= 25;
+                if near
+                    && matches!((r.last_cash,w.cash),(Some(old),Some(new)) if new.saturating_sub(old)>=500)
+                    && REFINERY.contains(&r.site.code.as_str())
+                {
+                    a.events.push("cell_cash_coincidence");
+                }
+                self.end(
+                    now,
+                    a,
+                    if near {
+                        "cell_entry_unconfirmed"
+                    } else {
+                        "cell_missing"
+                    },
+                );
+                return;
+            };
+            if a.occupied.contains(&r.id) || a.riders.contains_key(&r.id) {
+                self.end(now, a, "cell_preempted");
+                return;
+            }
+            Some((r.id, u))
+        } else {
+            t.ids
+                .units
+                .iter()
+                .find(|(id, u)| {
+                    u.code == "SPY" && !a.occupied.contains(id) && !a.riders.contains_key(id)
+                })
+                .map(|(&id, &u)| (id, u))
+        };
+        let Some((id, u)) = selected else {
+            return;
+        };
+        if !t.book.known(u.code) || !t.book.profile(u).spy {
+            return;
+        }
+        let guards = t
+            .ids
+            .units
+            .iter()
+            .filter(|(k, v)| screen(**v) && v.pos.d(u.pos) <= 100 && !a.riders.contains_key(k))
+            .map(|(&k, &v)| (k, v))
+            .collect::<Vec<_>>();
+        // A defender leaving sight can also end the visible contact that
+        // justified the original distraction. Reuse that opportunity briefly,
+        // not the defender's identity or an assumed kill.
+        if guards.len() >= 2
+            && t.intel.targets.iter().any(|q| {
+                q.enemy
+                    && q.object.category == "infantry"
+                    && guards.iter().any(|(_, v)| v.pos.d(q.center()) <= 49)
+            })
+        {
+            self.screen_contact = Some((u.pos, now));
+        }
+        if self.run.is_none() {
+            if now < self.cooldown {
+                if guards.len() >= 2
+                    && t.intel.targets.iter().any(|x| {
+                        benefit(t, *x).is_some()
+                            && x.center().d(u.pos) <= 225
+                            && blocked(t, u.pos, x.center())
+                    })
+                {
+                    a.occupied.insert(id);
+                }
+                return;
+            }
+            if guards.len() < 2 || u.hp.unwrap_or(0) < 50 {
+                return;
+            }
+            let grid = grid::Windows::read(t);
+            let speed = t.book.profile(u).speed.max(1);
+            let best = t
+                .intel
+                .targets
+                .iter()
+                .copied()
+                .filter_map(|x| {
+                    let kind = benefit(t, x)?;
+                    let goal = x.center();
+                    let gap = u.pos.d(goal);
+                    if gap > 1600 || blocked(t, u.pos, goal) {
+                        return None;
+                    }
+                    let forward = guards
+                        .iter()
+                        .filter(|(k, g)| {
+                            g.pos.d(goal) < gap || self.fighting.contains(k) || g.pos.d(goal) <= 144
+                        })
+                        .count();
+                    if forward < 2 {
+                        return None;
+                    }
+                    let close = guards.iter().filter(|(_, g)| g.pos.d(goal) <= 225).count();
+                    let owner = text(x.object.raw, "owner");
+                    let eta = gap.isqrt() * ares_search::SCALE / speed;
+                    let remote = grid.remote(kind, owner, goal, eta);
+                    let value = utility(t, kind, owner, goal, close, remote) - gap / 2;
+                    (value > 0).then_some((value, x, kind, remote))
+                })
+                .max_by_key(|(v, x, _, _)| (*v, x.center()));
+            let Some((_, x, kind, remote)) = best else {
+                // Do not hand the same blocked offer to the fallback while a
+                // local group is facing a detector. No command is fabricated.
+                if t.intel.targets.iter().any(|x| {
+                    benefit(t, *x).is_some()
+                        && x.center().d(u.pos) <= 225
+                        && blocked(t, u.pos, x.center())
+                        && w.actions(u)
+                            .any(|o| o["kind"] == "infiltrate" && o["target"] == x.object.id)
+                }) {
+                    a.occupied.insert(id);
+                    a.events.push("cell_wait_detector");
+                }
+                return;
+            };
+            if remote {
+                a.events.push("cell_remote_power");
+            }
+            self.run = Some(Run {
+                id,
+                since: now,
+                mask: None,
+                site: Site::from(x.object),
+                progress: now,
+                best: u.pos.d(x.center()),
+                sent: None,
+                last_cash: w.cash,
+                last_pos: u.pos,
+            });
+            a.opportunities += 1;
+            a.events.push(match kind {
+                Benefit::Cash => "cell_cash",
+                Benefit::Power => "cell_power",
+                Benefit::Tech => "cell_tech",
+                Benefit::Vehicles => "cell_vehicles",
+                Benefit::Infantry => "cell_infantry",
+            });
+        }
+        let Some(r) = self.run.as_mut() else {
+            return;
+        };
+        let dest = r.site.pos;
+        let target = t
+            .intel
+            .targets
+            .iter()
+            .find(|x| r.site.matches(x.object) && benefit(t, **x).is_some());
+        let gap = u.pos.d(dest);
+        if gap < r.best {
+            r.progress = now;
+            r.best = gap;
+        }
+        r.last_pos = u.pos;
+        r.last_cash = w.cash;
+        if target.is_none()
+            || blocked(t, u.pos, dest)
+            || u.hp.unwrap_or(0) < 35
+            || now - r.since > 768
+            || now - r.progress > 144
+        {
+            a.occupied.insert(id);
+            if u.can("stop") {
+                out.push((239, Intent::Stance(u, "stop")));
+            }
+            self.end(
+                now,
+                a,
+                if target.is_none() {
+                    "cell_target_lost"
+                } else {
+                    "cell_break"
+                },
+            );
+            return;
+        }
+        let target = target.unwrap().object;
+        a.occupied.insert(id);
+        if r.sent.is_some_and(|f| now - f < 160) {
+            return;
+        }
+        if guards.len() < 2 && !(r.sent.is_some() && gap <= 36) {
+            if u.can("stop") {
+                out.push((239, Intent::Stance(u, "stop")));
+            }
+            self.end(now, a, "cell_screen_lost");
+            return;
+        }
+        if let Some(m) = &r.mask {
+            if now - m.at < 16 {
+                return;
+            }
+            let same = t.intel.targets.iter().any(|e| {
+                e.enemy
+                    && e.object.code == m.code
+                    && text(e.object.raw, "owner") == m.owner
+                    && w.actions(u)
+                        .any(|o| o["kind"] == "disguise" && o["target"] == e.object.id)
+            });
+            if same && now - m.at < 48 {
+                return;
+            }
+            if same {
+                self.end(now, a, "cell_mask_unconfirmed");
+                return;
+            }
+        }
+        if r.mask.is_none()
+            && let Some((order, model)) = w
+                .actions(u)
+                .filter(|o| o["kind"] == "disguise")
+                .filter_map(|o| {
+                    let target = *w.targets.get(text(o, "target"))?;
+                    (w.enemy(target.id)
+                        && target.category == "infantry"
+                        && target.code != "SPY"
+                        && !t.book.profile(target).detector)
+                        .then_some((o, target))
+                })
+                .min_by_key(|(_, o)| {
+                    (
+                        text(o.raw, "owner") != r.site.owner,
+                        !SCREEN.contains(&o.code),
+                        o.pos.d(u.pos),
+                    )
+                })
+        {
+            self.pending = Some((
+                text(order, "id").to_owned(),
+                Action::Mask(Mask {
+                    code: model.code.to_owned(),
+                    owner: text(model.raw, "owner").to_owned(),
+                    at: now,
+                }),
+            ));
+            out.push((237, Intent::Offered(order)));
+            a.events.push("cell_disguise");
+            return;
+        }
+        let nearby = guards
+            .iter()
+            .filter(|(_, v)| v.pos.d(dest) <= 196 && v.pos.d(u.pos) <= 36)
+            .count();
+        let engaged = guards
+            .iter()
+            .any(|(k, v)| self.fighting.contains(k) && v.pos.d(dest) <= 256);
+        let mixed = nearby >= 2
+            && (engaged
+                || t.intel.targets.iter().any(|q| {
+                    q.enemy
+                        && q.object.category != "building"
+                        && q.center().d(dest) <= 100
+                        && guards.iter().any(|(_, v)| v.pos.d(q.center()) <= 49)
+                }));
+        let recent = nearby >= 2
+            && gap <= 36
+            && r.mask.is_some()
+            && self
+                .screen_contact
+                .is_some_and(|(p, f)| now - f <= 96 && u.pos.d(p) <= 16);
+        let go = recent
+            || (mixed && gap <= 225 && (r.mask.is_some() || gap <= 36))
+            || (r.sent.is_some() && gap <= 36);
+        if go
+            && let Some(o) = w
+                .actions(u)
+                .find(|o| o["kind"] == "infiltrate" && o["target"] == target.id)
+        {
+            self.pending = Some((text(o, "id").to_owned(), Action::Enter));
+            out.push((239, Intent::Offered(o)));
+            a.events.push("cell_infiltrate");
+            return;
+        }
+        // Follow a legal, visible empty flank beside existing infantry, never send the infantry.
+        if !u.can("march") || gap <= 36 || now % 48 >= 16 {
+            return;
+        }
+        if let Some(p) = guards
+            .iter()
+            .flat_map(|(_, v)| {
+                [(0, 1), (0, -1), (-1, 0), (1, 0)].map(|(x, y)| Cell(v.pos.0 + x, v.pos.1 + y))
+            })
+            .filter(|&p| {
+                p.d(dest) < gap
+                    && p.d(u.pos) > 1
+                    && t.map.atlas.inside(p)
+                    && t.map.visible(p)
+                    && t.map.walk(p)
+                    && !w.units.iter().chain(&w.bases).any(|v| v.pos == p)
+                    && !blocked(t, u.pos, p)
+            })
+            .min_by_key(|&p| p.d(u.pos) + p.d(dest))
+        {
+            out.push((171, Intent::Route(u, p, false)));
+            self.pending = Some((
+                format!("r:{}:march:{}:{}:{}", w.tick, u.id, p.0, p.1),
+                Action::Join,
+            ));
+            a.events.push("cell_follow");
+        }
+    }
+
+    pub fn submitted(&mut self, t: &Turn, orders: &[String], dispatch: &crate::execute::Dispatch) {
+        self.expedition.submitted(t, orders, dispatch);
+        self.fighting.clear();
+        if t.w.units.len() <= 512 && t.w.units.iter().any(|u| u.code == "SPY") {
+            for (&id, &u) in &t.ids.units {
+                if screen(u)
+                    && t.w.actions(u).any(|o| {
+                        o["kind"] == "attack"
+                            && t.w.enemy(text(o, "target"))
+                            && orders.iter().any(|x| x == text(o, "id"))
+                    })
+                {
+                    self.fighting.insert(id);
+                }
+            }
+        }
+        if let Some((key, action)) = self.pending.take()
+            && orders.contains(&key)
+            && let Some(r) = &mut self.run
+        {
+            match action {
+                Action::Mask(mask) => r.mask = Some(mask),
+                Action::Enter => r.sent = Some(t.w.frame),
+                Action::Join => {}
+            }
+        }
+    }
+}
+#[cfg(test)]
+mod tests;
