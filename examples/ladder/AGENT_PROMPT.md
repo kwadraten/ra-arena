@@ -29,7 +29,7 @@
 - 从 examples/ladder/minimal-cpp-bot/ 起步，使用 examples/cpp-sdk/ 的标准库 SDK；可自行实现同一协议。stdout 只写协议。
 - 1v1 陪练基准为四支 C++ 陪练 bot（themelios、stardust、iron、turtle），不再以内置 AI 作为陪练基准；参考 examples/ladder/sparring-cpp-1v1-{ice,hail-mary,egypt,dune}.json 模板，使用提供的构建工具生成暂存产物后在四张地图上分别自测，并覆盖不同的初始资金、初始部队数与超武开关组合。
 - 该自测模板使用首轮帧上限。从第二轮起，在自测配置中将 maxGameMinutes 设为 40，以与正式复测的 108,000 帧对齐。
-- 本地开发调试时，允许自行使用 VERA 内置 AI（native-easy、native-medium、native-brutal）进行对练；只调试本席，发布前确认无弃权。Linux 可做功能自测，性能最终以 Windows 复测为准。
+- 本地开发调试时，允许自行使用 VERA 内置 AI（native-easy、native-medium、native-brutal）进行对练，也可用已安装的 native-vera 做自适应对练或一对多战术训练（见 examples/cpp-vs-vera.json 和 examples/cpp-vs-vera-team.json）；只调试本席，发布前确认无弃权。Linux 可做功能自测，性能最终以 Windows 复测为准。
 
 ## 3. 提交
 - 在 bots/<你的bot名>/ 留下 bot.json、C++20 源文件与必要的本地头文件，bot.json 包含 language、sources 和 sides。

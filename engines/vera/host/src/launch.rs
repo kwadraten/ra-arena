@@ -19,6 +19,8 @@ pub fn seat_ai_difficulty(seat: &SeatConfig) -> AiDifficulty {
     match seat.difficulty.as_deref() {
         Some("easy") => AiDifficulty::Easy,
         Some("normal" | "medium") => AiDifficulty::Normal,
+        #[cfg(vera_adaptive)]
+        Some("vera") => AiDifficulty::Vera,
         _ => AiDifficulty::Hard,
     }
 }
@@ -109,8 +111,19 @@ pub fn prove_native_ai(
                 }),
         "expected only built-in AI opponents with configured difficulty after the controlled seats"
     );
+    // The engine's numeric handicap for Adaptive is Hard. Verify the actual
+    // commander before attesting "vera", even if a map overrides the profile.
+    #[cfg(vera_adaptive)]
+    for (id, seat) in owners[controlled..].iter().zip(&seats[controlled..]) {
+        let h = house(id).unwrap();
+        ensure!(seat.difficulty.as_deref() == Some("vera")
+            && h.ai_profile() == vera20k_core::rules::vera_ai::AiProfile::Adaptive
+            && h.plays_commander(), "adaptive VERA commander not active");
+    }
     let first = expected[0];
-    let difficulty = if expected.iter().all(|&d| d == first) {
+    let difficulty = if cfg!(vera_adaptive) {
+        "vera"
+    } else if expected.iter().all(|&d| d == first) {
         match first {
             HouseDifficulty::Easy => "easy",
             HouseDifficulty::Normal => "normal",
@@ -192,7 +205,9 @@ pub(crate) fn planned_session(cfg: &MatchConfig) -> Result<SkirmishLaunchSession
         mode, Some(cfg.map.clone()), humans, 0, opponents, Default::default(),
     );
     // Preserve the native baseline's pre-commander team AI and its opening grant.
-    launch.previous_vera_slots = launch.opponents.iter().map(|ai| ai.raw_slot_index).collect();
+    launch.previous_vera_slots = launch.opponents.iter().zip(natives)
+        .filter(|(_, seat)| seat.difficulty.as_deref() != Some("vera"))
+        .map(|(ai, _)| ai.raw_slot_index).collect();
     let options = &mut launch.options;
     options.bases = cfg.full();
     options.unit_count = cfg.units();
@@ -344,6 +359,17 @@ mod tests {
             "../../../../examples/vera-hard-match.json"
         )).unwrap();
         cfg.validate().unwrap();
+        let mut adaptive: MatchConfig = serde_json::from_str(include_str!(
+            "../../../../examples/vera-hard-match.json"
+        )).unwrap();
+        adaptive.seats[1].difficulty = Some("vera".into());
+        assert_eq!(adaptive.validate().is_ok(), cfg!(vera_adaptive));
+        #[cfg(vera_adaptive)]
+        {
+            let session = planned_session(&adaptive).unwrap();
+            assert!(session.previous_vera_slots.is_empty());
+            assert_eq!(session.opponents[0].difficulty, AiDifficulty::Vera);
+        }
         let legacy = planned_session(&cfg).unwrap();
         assert_eq!(legacy.mode.id, BATTLE_MODE_ID);
         assert_eq!(legacy.previous_vera_slots, [1]);

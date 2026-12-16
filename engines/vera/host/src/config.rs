@@ -305,8 +305,8 @@ impl MatchConfig {
                 seat.difficulty.as_deref().is_none_or(|d| matches!(
                     d,
                     "easy" | "normal" | "medium" | "hard" | "brutal"
-                )),
-                "seat difficulty must be easy, normal, medium, hard, or brutal"
+                ) || (cfg!(vera_adaptive) && d == "vera")),
+                "unsupported native AI difficulty for this host"
             );
         }
         for (i, a) in self.seats.iter().enumerate() {
@@ -328,6 +328,12 @@ impl MatchConfig {
         );
         let controlled = self.controlled_seats();
         ensure!(controlled >= 1, "a match needs a controlled seat");
+        ensure!(self.seats[..controlled].iter().all(|s| s.difficulty.as_deref() != Some("vera")),
+            "vera requires a native seat");
+        if self.seats[controlled..].iter().any(|s| s.difficulty.as_deref() == Some("vera")) {
+            ensure!(self.seats[controlled..].iter().all(|s| s.difficulty.as_deref() == Some("vera")),
+                "cannot mix adaptive and classic AI");
+        }
         ensure!(
             (controlled..self.seats.len()).all(|seat| self.native_seat(seat)),
             "native AI seats must follow every controlled seat"

@@ -1,0 +1,1456 @@
+--- a/src/headless_scenario/ext_module_tests/ext_modules_control_tests.rs
++++ b/src/headless_scenario/ext_module_tests/ext_modules_control_tests.rs
+@@ -283 +282,0 @@
+-
+--- a/src/sim/ai_build_need.rs
++++ b/src/sim/ai_build_need.rs
+@@ -857 +856,0 @@
+-
+--- a/src/sim/building_entry.rs
++++ b/src/sim/building_entry.rs
+@@ -223,0 +224,26 @@
++impl Simulation {
++    // ARENA-PATCH(14): opt in before the first frame and persist in replay startup.
++    pub fn set_arena_no_brute_recycle(&mut self, enabled: bool) {
++        assert_eq!(self.session.tick(), 0, "Arena rules are fixed at startup");
++        self.arena_no_brute_recycle = enabled;
++    }
++
++    pub fn arena_recycle_allowed(&self, id: u64) -> bool {
++        // Unit PerCell73A0BC..73A13C consumes up to two levels of cargo.
++        !self.arena_no_brute_recycle || !self.grinder_payload_has_brute(id, 2)
++    }
++
++    fn grinder_payload_has_brute(&self, id: u64, cargo_depth: u8) -> bool {
++        self.entities().get(id).is_some_and(|entity| {
++            self.resolve(entity.type_ref()).eq_ignore_ascii_case("BRUTE")
++                || (cargo_depth > 0
++                    && entity.passenger_role().cargo().is_some_and(|cargo| {
++                        cargo.passengers().iter().any(|&passenger| {
++                            self.grinder_payload_has_brute(passenger, cargo_depth - 1)
++                        })
++                    }))
++        })
++    }
++
++}
++
+@@ -319,0 +346,5 @@
++        if !self.arena_recycle_allowed(id) {
++            self.assign_null_destination(id, rules);
++            crate::sim::world::enter_idle_mode(self, id, rules, registry, effects);
++            return true;
++        }
+@@ -353,0 +385 @@
++            self.arena_no_brute_recycle,
+@@ -373,0 +406 @@
++                    self.arena_no_brute_recycle,
+@@ -501,0 +535 @@
++    no_brute_recycle: bool,
+@@ -509,0 +544,3 @@
++    if no_brute_recycle && entities.get(victim).is_some_and(|e| interner.resolve(e.type_ref()).eq_ignore_ascii_case("BRUTE")) {
++        return;
++    }
+@@ -545,0 +583 @@
++                        sim.arena_no_brute_recycle,
+--- a/src/sim/combat/base_defense_response.rs
++++ b/src/sim/combat/base_defense_response.rs
+@@ -850 +849,0 @@
+-
+--- a/src/sim/combat/record_kill.rs
++++ b/src/sim/combat/record_kill.rs
+@@ -384,0 +385,23 @@
++// ARENA-PATCH(18): offline, thread-scoped observer. No serialized state,
++// pending event queue, or handles retained by the simulation.
++type ArenaObserver = fn(&Simulation, &RuleSet, u64, KillSource, i32);
++thread_local! {
++    static ARENA_OBSERVER: std::cell::Cell<Option<ArenaObserver>> = const { std::cell::Cell::new(None) };
++}
++
++impl Simulation {
++    pub fn arena_observe_deaths<R>(
++        observer: fn(&Simulation, &RuleSet, u64, KillSource, i32),
++        run: impl FnOnce() -> R,
++    ) -> R {
++        struct Restore(Option<ArenaObserver>);
++        impl Drop for Restore {
++            fn drop(&mut self) {
++                ARENA_OBSERVER.set(self.0);
++            }
++        }
++        let _restore = Restore(ARENA_OBSERVER.replace(Some(observer)));
++        run()
++    }
++}
++
+@@ -690,0 +714,10 @@
++        // ARENA-PATCH(18): exclude the sale sentinel, owner transfers and
++        // duplicate callbacks. Inspect the world before terminal accounting.
++        if witness_terminal
++            && let Some(observe) = ARENA_OBSERVER.get()
++            && self.substrate.entities.get(victim_id).is_some_and(|victim| {
++                victim.category() != EntityCategory::Structure || victim.building_loss_index() != -1
++            })
++        {
++            observe(self, rules, victim_id, source, lethal_warhead);
++        }
+--- a/src/sim/pathfinding/bridge_repair_zones.rs
++++ b/src/sim/pathfinding/bridge_repair_zones.rs
+@@ -182,2 +181,0 @@
+-
+-
+--- a/src/sim/pathfinding/core.rs
++++ b/src/sim/pathfinding/core.rs
+@@ -2790,2 +2789,0 @@
+-
+-
+--- a/src/sim/pathfinding/zone_search.rs
++++ b/src/sim/pathfinding/zone_search.rs
+@@ -684,2 +683,0 @@
+-
+-
+--- a/src/sim/production/factory.rs
++++ b/src/sim/production/factory.rs
+@@ -338,0 +339,2 @@
++            // ARENA-PATCH(10): retain the private latch in the read-only view.
++            auto_resume_blocked: self.auto_resume_blocked,
+@@ -856,0 +859 @@
++    auto_resume_blocked: bool, // ARENA-PATCH(10)
+@@ -860,0 +864,9 @@
++// ARENA-PATCH(10): distinguish a user hold from system stalls and completion.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum FactoryPauseReason {
++    Manual,
++    Automatic,
++    OutOfFunds,
++    Done,
++}
++
+@@ -861,0 +874,17 @@
++    // ARENA-PATCH(10): projection only; does not alter factory state.
++    pub fn pause_reason(&self) -> Option<FactoryPauseReason> {
++        self.object?;
++        if self.complete_object().is_some() {
++            Some(FactoryPauseReason::Done)
++        } else if self.suspended {
++            Some(if self.auto_resume_blocked {
++                FactoryPauseReason::Manual
++            } else {
++                FactoryPauseReason::Automatic
++            })
++        } else if self.on_hold {
++            Some(FactoryPauseReason::OutOfFunds)
++        } else {
++            None
++        }
++    }
+--- a/src/sim/production/mod.rs
++++ b/src/sim/production/mod.rs
+@@ -41,0 +42,2 @@
++// ARENA-PATCH(10): read-only factory pause classification.
++pub use self::factory::FactoryPauseReason;
+--- a/src/sim/replay/mod.rs
++++ b/src/sim/replay/mod.rs
+@@ -49 +49 @@
+-fn replay_reader(path: &Path) -> Result<Box<dyn std::io::Read>> {
++pub fn replay_reader(path: &Path) -> Result<Box<dyn std::io::Read>> {
+--- a/src/sim/replay/player.rs
++++ b/src/sim/replay/player.rs
+@@ -68,0 +69,3 @@
++    /// Arena finalized the score at this tick without running another simulation frame.
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    pub arena_score_tail: bool,
+@@ -76,0 +80,3 @@
++    // ARENA-PATCH(3): engine provenance is independent of all wire versions.
++    #[serde(default, skip_serializing_if = "Option::is_none")]
++    pub arena_engine: Option<String>,
+@@ -100 +106,2 @@
+-struct ReplayEnding {
++// ARENA-PATCH(3): share the exact endpoint schema with the live transport.
++pub struct ReplayEnding {
+@@ -102,0 +110,12 @@
++}
++
++// ARENA-PATCH(5): expose the recorded endpoint for seek receipts.
++impl ReplayEnding {
++    pub fn state_hash(&self) -> u64 {
++        self.state_hash
++    }
++
++    // ARENA-PATCH(13): post-production may label a recorded terminal result without seeking.
++    pub fn terminal_score(&self) -> Option<&crate::sim::score::TerminalScoreSnapshot> {
++        self.terminal_score_snapshot.as_ref()
++    }
+@@ -145,0 +165,12 @@
++    // ARENA-PATCH(1): absent in stock and pre-P5 replays.
++    // ARENA-PATCH(2): the same switch enables the Temporal guard.
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    arena_effect_rules: bool,
++    // ARENA-PATCH(17): pre-extension replays retain their original reveal.
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    arena_reveal_seats: bool,
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    arena_no_brute_recycle: bool,
++    // ARENA-PATCH(16): shared by file playback, live playback and verification.
++    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
++    arena_defense: bool,
+@@ -148,0 +180,9 @@
++    pub fn arena_defense(&self) -> bool {
++        self.arena_defense
++    }
++
++    // ARENA-PATCH(5): a seek to zero verifies the independently recorded startup.
++    pub fn initial_hash(&self) -> u64 {
++        self.initial_hash
++    }
++
+@@ -304,0 +345,4 @@
++            arena_effect_rules: sim.arena_replay_flags().0,
++            arena_reveal_seats: sim.arena_replay_flags().0 && !sim.session().game_options().shroud,
++            arena_no_brute_recycle: sim.arena_replay_flags().1,
++            arena_defense: sim.arena_replay_flags().2,
+@@ -357,0 +402,9 @@
++        let startup = self.startup_projection()?;
++        self.ending
++            .as_ref()
++            .context("diagnostic replay has no completed endpoint")?;
++        Ok(startup)
++    }
++
++    // ARENA-PATCH(3): a live replay can validate startup before it has an endpoint.
++    pub fn startup_projection(&self) -> Result<&ReplayStartup> {
+@@ -363,3 +415,0 @@
+-        self.ending
+-            .as_ref()
+-            .context("diagnostic replay has no completed endpoint")?;
+@@ -366,0 +417,5 @@
++    }
++
++    // ARENA-PATCH(3): transport the same endpoint written to the complete file.
++    pub fn ending(&self) -> Option<&ReplayEnding> {
++        self.ending.as_ref()
+@@ -370,0 +426 @@
++            arena_engine: None,
+@@ -388,12 +444,19 @@
+-        if let Some(ending) = &self.ending {
+-            let state_hash = sim.state_hash();
+-            anyhow::ensure!(
+-                state_hash == ending.state_hash,
+-                "replay final state hash mismatch: recorded {:#018x}, replayed {state_hash:#018x}",
+-                ending.state_hash
+-            );
+-            anyhow::ensure!(
+-                sim.terminal_score_snapshot() == ending.terminal_score_snapshot.as_ref(),
+-                "replay terminal score snapshot differs"
+-            );
+-        }
++        self.ending
++            .as_ref()
++            .map_or(Ok(()), |ending| ending.validate(sim))
++    }
++}
++
++// ARENA-PATCH(3): check a live seal with the same endpoint validation as file playback.
++impl ReplayEnding {
++    fn validate(&self, sim: &Simulation) -> Result<()> {
++        let state_hash = sim.state_hash();
++        anyhow::ensure!(
++            state_hash == self.state_hash,
++            "replay final state hash mismatch: recorded {:#018x}, replayed {state_hash:#018x}",
++            self.state_hash
++        );
++        anyhow::ensure!(
++            sim.terminal_score_snapshot() == self.terminal_score_snapshot.as_ref(),
++            "replay terminal score snapshot differs"
++        );
+@@ -402 +465,3 @@
+-
++}
++
++impl ReplayLog {
+@@ -413,0 +479 @@
++            arena_score_tail: false,
+@@ -415,0 +482,14 @@
++    }
++
++    pub fn record_arena_score_tail(&mut self, sim: &mut Simulation) -> Result<&ReplayTick> {
++        anyhow::ensure!(
++            self.ticks.last().is_some_and(|previous| previous.tick == sim.session().tick()),
++            "Arena score tail requires a recorded final simulation frame"
++        );
++        let tail = sim
++            .arena_finalize_score_tail()
++            .context("cannot finalize Arena score at this boundary")?;
++        self.record_tick(tail.tick.tick, Vec::new(), tail.tick.state_hash);
++        let entry = self.ticks.last_mut().expect("just recorded the Arena score tail");
++        entry.arena_score_tail = true;
++        Ok(entry)
+@@ -558,0 +639,21 @@
++    // ARENA-PATCH(3): hold at most one live record ahead of the cursor.
++    live: Option<LiveReplay>,
++}
++
++// ARENA-PATCH(3): live input distinguishes a temporary gap from end and failure.
++pub enum LiveReplayEvent {
++    Frame(ReplayTick),
++    Seal(ReplayEnding),
++    Failure(String),
++}
++
++struct LiveReplay {
++    input: Option<std::sync::mpsc::Receiver<LiveReplayEvent>>,
++    state: LiveReplayState,
++}
++
++enum LiveReplayState {
++    WaitingForFrames,
++    Ready(ReplayTick),
++    Sealed(ReplayEnding),
++    Failed,
+@@ -570 +671,30 @@
+-        let startup = replay.standalone_startup()?;
++        Self::prepare_source(runtime, replay, source, map_hash, None)
++    }
++
++    // ARENA-PATCH(3): live and file playback reconstruct and verify through the same path.
++    pub fn prepare_live(
++        runtime: &mut crate::sim::runtime::SimRuntime,
++        replay: std::sync::Arc<ReplayLog>,
++        source: &crate::map::source::LoadedMapSource,
++        map_hash: u64,
++        input: std::sync::mpsc::Receiver<LiveReplayEvent>,
++    ) -> Result<Self> {
++        Self::prepare_source(runtime, replay, source, map_hash, Some(input))
++    }
++
++    fn prepare_source(
++        runtime: &mut crate::sim::runtime::SimRuntime,
++        replay: std::sync::Arc<ReplayLog>,
++        source: &crate::map::source::LoadedMapSource,
++        map_hash: u64,
++        live: Option<std::sync::mpsc::Receiver<LiveReplayEvent>>,
++    ) -> Result<Self> {
++        let startup = if live.is_some() {
++            anyhow::ensure!(
++                replay.ticks.is_empty() && replay.ending.is_none(),
++                "live startup contains frames or an endpoint"
++            );
++            replay.startup_projection()?
++        } else {
++            replay.standalone_startup()?
++        };
+@@ -616 +746,6 @@
+-        Self::from_runtime(runtime, replay, tick_ms)
++        let mut playback = Self::from_runtime(runtime, replay, tick_ms)?;
++        playback.live = live.map(|input| LiveReplay {
++            input: Some(input),
++            state: LiveReplayState::WaitingForFrames,
++        });
++        Ok(playback)
+@@ -651,0 +787,8 @@
++            // ARENA-PATCH(1): common path for verifier, file and live viewer.
++            // ARENA-PATCH(2): apply both guards before verifying frame zero.
++            if startup.arena_reveal_seats {
++                runtime.simulation.arena_reveal_remaining(&runtime.resources.rules);
++            }
++            runtime.simulation.set_arena_effect_rules(startup.arena_effect_rules);
++            runtime.simulation.set_arena_no_brute_recycle(startup.arena_no_brute_recycle);
++            runtime.simulation.set_arena_defense(startup.arena_defense);
+@@ -680,0 +824 @@
++            live: None, // ARENA-PATCH(3): ordinary file playback stays sealed.
+@@ -688,0 +833,4 @@
++        // ARENA-PATCH(3): exhaustion only ends a live replay after an explicit validated seal.
++        if let Some(live) = &self.live {
++            return matches!(live.state, LiveReplayState::Sealed(_));
++        }
+@@ -694,0 +843,4 @@
++        // ARENA-PATCH(3): wait without stepping an empty source.
++        if let Some(live) = &self.live {
++            return self.failure.is_none() && matches!(live.state, LiveReplayState::Ready(_));
++        }
+@@ -695,0 +848,43 @@
++    }
++
++    // ARENA-PATCH(3): poll on the playback thread; never block UI or advance simulation here.
++    pub fn poll_live(&mut self, sim: &Simulation) {
++        use std::sync::mpsc::TryRecvError;
++        let Some(live) = &mut self.live else { return };
++        if self.failure.is_some() || !matches!(live.state, LiveReplayState::WaitingForFrames) {
++            return;
++        }
++        let Some(input) = &live.input else { return };
++        let error = match input.try_recv() {
++            Err(TryRecvError::Empty) => return,
++            Err(TryRecvError::Disconnected) => "live replay disconnected before seal".into(),
++            Ok(LiveReplayEvent::Failure(error)) => error,
++            Ok(LiveReplayEvent::Frame(frame)) if frame.state_hash.is_some() => {
++                live.state = LiveReplayState::Ready(frame);
++                return;
++            }
++            Ok(LiveReplayEvent::Frame(_)) => "live replay frame has no state hash".into(),
++            Ok(LiveReplayEvent::Seal(ending)) => match ending.validate(sim) {
++                Ok(()) => {
++                    live.state = LiveReplayState::Sealed(ending);
++                    live.input = None;
++                    return;
++                }
++                Err(error) => format!("{error:#}"),
++            },
++        };
++        live.state = LiveReplayState::Failed;
++        live.input = None;
++        self.failure = Some(error);
++    }
++
++    pub fn waiting_for_frames(&self) -> bool {
++        self.failure.is_none()
++            && self
++                .live
++                .as_ref()
++                .is_some_and(|live| matches!(live.state, LiveReplayState::WaitingForFrames))
++    }
++
++    pub fn tick_hz(&self) -> u32 {
++        self.replay.header.tick_hz
+@@ -704,0 +900,6 @@
++        // ARENA-PATCH(3): the live endpoint is read only once the source seals.
++        if let Some(live) = &self.live
++            && let LiveReplayState::Sealed(ending) = &live.state
++        {
++            return Some(ending.state_hash);
++        }
+@@ -718,0 +920,2 @@
++        // ARENA-PATCH(3): process live status even when no frame is available.
++        self.poll_live(&runtime.simulation);
+@@ -724,0 +928,10 @@
++        }
++        // ARENA-PATCH(3): consume in stream order, including repeated terminal tick numbers.
++        if let Some(live) = &mut self.live {
++            live.state = if result.is_ok() {
++                LiveReplayState::WaitingForFrames
++            } else {
++                // A decoder blocked on the bounded channel must stop after a mismatch.
++                live.input = None;
++                LiveReplayState::Failed
++            };
+@@ -734 +947,8 @@
+-        let entry = &self.replay.ticks[self.index];
++        // ARENA-PATCH(3): reuse all frame checks with the selected source.
++        let entry = match &self.live {
++            Some(LiveReplay {
++                state: LiveReplayState::Ready(entry),
++                ..
++            }) => entry,
++            _ => &self.replay.ticks[self.index],
++        };
+@@ -751,9 +971,26 @@
+-        let commands = runtime
+-            .simulation
+-            .take_due_replay_commands(entry.commands.iter().cloned());
+-        let mut output = runtime.advance_frame(
+-            &commands,
+-            self.tick_ms,
+-            crate::sim::world::TickLane::Ordinary,
+-            &mut effects.reborrow().with_network_commands(&mut self.network),
+-        )?;
++        let mut output = if entry.arena_score_tail {
++            anyhow::ensure!(
++                self.index > 0
++                    && entry.tick == runtime.simulation.session().tick()
++                    && entry.commands.is_empty()
++                    && entry.scenario_services.is_empty()
++                    && entry.state_hash.is_some()
++                    && (self.live.is_some() || self.index + 1 == self.replay.ticks.len()),
++                "invalid Arena score tail at replay record {}",
++                self.index
++            );
++            runtime
++                .simulation
++                .arena_finalize_score_tail()
++                .context("cannot finalize Arena score during replay")?
++        } else {
++            let commands = runtime
++                .simulation
++                .take_due_replay_commands(entry.commands.iter().cloned());
++            runtime.advance_frame(
++                &commands,
++                self.tick_ms,
++                crate::sim::world::TickLane::Ordinary,
++                &mut effects.reborrow().with_network_commands(&mut self.network),
++            )?
++        };
+@@ -762 +999 @@
+-                self.index + 1 == self.replay.ticks.len(),
++                self.live.is_none() && self.index + 1 == self.replay.ticks.len(),
+@@ -816,8 +1053,12 @@
+-        let checked_hashes = self
+-            .replay
+-            .ticks
+-            .iter()
+-            .filter(|tick| tick.state_hash.is_some())
+-            .count();
+-        anyhow::ensure!(
+-            checked_hashes > 0 || self.replay.ending.is_some(),
++        // ARENA-PATCH(3): live frames are required to carry a hash before admission.
++        let checked_hashes = if self.live.is_some() {
++            self.index
++        } else {
++            self.replay
++                .ticks
++                .iter()
++                .filter(|tick| tick.state_hash.is_some())
++                .count()
++        };
++        anyhow::ensure!(
++            checked_hashes > 0 || self.replay.ending.is_some() || self.live.is_some(),
+--- a/src/sim/scenario_tests/world/jumpjet_cruise_retail_tests.rs
++++ b/src/sim/scenario_tests/world/jumpjet_cruise_retail_tests.rs
+@@ -314 +313,0 @@
+-
+--- a/src/sim/temporal.rs
++++ b/src/sim/temporal.rs
+@@ -412,0 +413,8 @@
++                        // ARENA-PATCH(2): do not reassign the firer's target or
++                        // tear down fire state on a now-friendly bunker.
++                        if self.arena_effect_rules
++                            && (!self.arena_hostile_effect(firer, id, true)
++                                || !self.arena_hostile_effect(firer, bunker, true))
++                        {
++                            return;
++                        }
+@@ -500,0 +509,6 @@
++        // ARENA-PATCH(2): 0x71AF20, before freeing spawns, captives or links.
++        if self.arena_effect_rules
++            && target.is_some_and(|target| !self.arena_hostile_effect(attacker, target, true))
++        {
++            return;
++        }
+--- a/src/sim/temporal_tests.rs
++++ b/src/sim/temporal_tests.rs
+@@ -247,0 +248,23 @@
++// ARENA-PATCH(2): a shot aimed at an enemy can arrive after a capture.
++#[test]
++fn arena_temporal_detonation_rechecks_ownership_before_releasing_previous_victim() {
++    let rules = rules();
++    for enabled in [false, true] {
++        let (mut sim, _) = arena(12, &rules);
++        sim.set_arena_effect_rules(enabled);
++        let cleg = spawn(&mut sim, &rules, "CLEG", "Russians", 10, 10);
++        let old = spawn(&mut sim, &rules, "HTNK", "Americans", 11, 10);
++        let shot_target = spawn(&mut sim, &rules, "HTNK", "Americans", 13, 10);
++        let mut effects = crate::sim::world::FrameEffects::empty();
++        sim.temporal_initiate_warp(cleg, Some(old), &rules, None, &mut effects);
++        assert_eq!(head_of(&sim, old), Some(cleg));
++        // The projectile already holds the object's ID, not its old owner.
++        let projectile = TemporalShotTarget::Object(shot_target);
++        let new_owner = sim.interner.get("Russians").unwrap();
++        sim.change_owner(shot_target, new_owner);
++        sim.temporal_detonation(cleg, projectile, &rules, None, &mut effects);
++        assert_eq!(head_of(&sim, shot_target), (!enabled).then_some(cleg));
++        assert_eq!(head_of(&sim, old), enabled.then_some(cleg));
++    }
++}
++
+--- a/src/sim/trigger_runtime.rs
++++ b/src/sim/trigger_runtime.rs
+@@ -1782 +1781,0 @@
+-
+--- a/src/sim/vision/mod.rs
++++ b/src/sim/vision/mod.rs
+@@ -2214,0 +2215,9 @@
++    // ARENA-PATCH(8): conservative contact proof must distinguish an active
++    // hostile gap from its rendering state (which local sight may reopen).
++    pub fn arena_cell_has_hostile_gap(&self, owner: InternedId, rx: u16, ry: u16) -> bool {
++        self.by_owner.get(&owner).is_some_and(|s| {
++            s.index(rx, ry)
++                .is_some_and(|i| s.cells[i] & FLAG_HOSTILE_GAP_PRESENT != 0)
++        })
++    }
++
+--- a/src/sim/world/bridge_ordinary_publication.rs
++++ b/src/sim/world/bridge_ordinary_publication.rs
+@@ -327 +326,0 @@
+-
+--- a/src/sim/world/house_defeat.rs
++++ b/src/sim/world/house_defeat.rs
+@@ -206,0 +207,6 @@
++    // ARENA-PATCH(16): retain house results, but let the host resolve the match.
++    pub fn set_arena_defense(&mut self, enabled: bool) {
++        assert_eq!(self.session.tick(), 0, "Arena rules are fixed at startup");
++        self.arena_defense = enabled;
++    }
++
+@@ -409 +415 @@
+-                if handles_house_outcome_locally(&self.session, owner) {
++                if !self.arena_defense && handles_house_outcome_locally(&self.session, owner) {
+@@ -423,8 +429,11 @@
+-                admit_house_outcome(
+-                    &self.interner,
+-                    &mut self.session,
+-                    &self.house_alliances,
+-                    &self.houses,
+-                    owner,
+-                    kind,
+-                );
++                // ARENA-PATCH(16): no local GameExit request during timed objectives.
++                if !self.arena_defense {
++                    admit_house_outcome(
++                        &self.interner,
++                        &mut self.session,
++                        &self.house_alliances,
++                        &self.houses,
++                        owner,
++                        kind,
++                    );
++                }
+--- a/src/sim/world/ice.rs
++++ b/src/sim/world/ice.rs
+@@ -1142 +1141,0 @@
+-
+--- a/src/sim/world/master_frame.rs
++++ b/src/sim/world/master_frame.rs
+@@ -1974,0 +1975,52 @@
++impl Simulation {
++    // ARENA-PATCH(15): score the last committed Arena state without another Logic tick.
++    pub fn arena_finalize_score_tail(&mut self) -> Option<SimFrameOutput> {
++        if self.has_suspended_frame() || !self.latch_terminal_score() {
++            return None;
++        }
++        let frame = MasterFrameOutput {
++            trigger_movie_waiting: false,
++            network_failure: None,
++            network_waiting: false,
++            outcome_waiting: false,
++            admitted_commands: Vec::new(),
++            tick: TickResult {
++                tick: self.session.tick(),
++                frame_committed: false,
++                executed_commands: 0,
++                state_hash: Some(self.state_hash()),
++                terminal_score_finalized: true,
++                spawned_entities: false,
++                destroyed_structure: false,
++                ownership_changed: false,
++                bridge_state_changed: false,
++            },
++        };
++        Some(collect_frame_output(
++            &mut self.lifecycle_outputs,
++            &mut self.frame_overlay_updates,
++            &mut self.frame_overlay_removals,
++            &mut self.trigger_effects,
++            &mut self.sound_events,
++            &mut self.lighting_sources,
++            &mut self.fire_events,
++            &mut self.combat_light_requests,
++            &mut self.screen_shake_updates,
++            &mut self.frame_sync_checksum,
++            frame,
++            &mut FrameEffects::empty(),
++        ))
++    }
++
++    fn latch_terminal_score(&mut self) -> bool {
++        !self.session.uses_campaign_world()
++            && Self::finalize_terminal_score_snapshot(
++                &self.session,
++                &mut self.scenario_rng,
++                &mut self.terminal_score_snapshot,
++                &self.houses,
++            )
++    }
++
++}
++
+@@ -2291,8 +2343 @@
+-        let terminal_score_finalized = !self.session.uses_campaign_world()
+-            && natural_outcome_exit_ready(&self.session)
+-            && Self::finalize_terminal_score_snapshot(
+-                &self.session,
+-                &mut self.scenario_rng,
+-                &mut self.terminal_score_snapshot,
+-                &self.houses,
+-            );
++        let terminal_score_finalized = natural_outcome_exit_ready(&self.session) && self.latch_terminal_score();
+@@ -2335,0 +2381,4 @@
++
++impl Simulation {
++    pub fn arena_replay_flags(&self) -> (bool,bool,bool) { (self.arena_effect_rules, self.arena_no_brute_recycle, self.arena_defense) }
++}
+--- a/src/sim/world/mod.rs
++++ b/src/sim/world/mod.rs
+@@ -175,0 +176,2 @@
++// ARENA-PATCH(8): read-only Arena click adjudication result.
++pub use world_orders::ArenaAction;
+@@ -1004,0 +1007,9 @@
++    // ARENA-PATCH(1): Arena persists this in ReplayStartup, not the stock
++    // positional save-game format. Cloning the runtime retains the flag.
++    // ARENA-PATCH(2): shared by the Temporal guard.
++    #[serde(skip)]
++    pub(crate) arena_effect_rules: bool,
++    #[serde(skip)]
++    pub(crate) arena_no_brute_recycle: bool,
++    // ARENA-PATCH(16): the room policy owns termination.
++    pub(crate) arena_defense: bool,
+--- a/src/sim/world/object_entry.rs
++++ b/src/sim/world/object_entry.rs
+@@ -3438 +3437,0 @@
+-
+--- a/src/sim/world/operations.rs
++++ b/src/sim/world/operations.rs
+@@ -186,0 +187,3 @@
++        if !self.arena_recycle_allowed(id) {
++            return false;
++        }
+--- a/src/sim/world/shroud_refresh.rs
++++ b/src/sim/world/shroud_refresh.rs
+@@ -1696,0 +1697,38 @@
++
++    // ARENA-PATCH(17): offline startup only reveals PlayerPtr. Other human
++    // seats need the same allocated-cell pass, without granting current sight.
++    pub fn arena_reveal_remaining(&mut self, rules: &RuleSet) {
++        if self.session.game_options().shroud || self.session.execution_topology().is_lockstep() {
++            return;
++        }
++        let viewers = self.houses.order().to_vec();
++        for viewer in viewers {
++            if Some(viewer) == self.session.current_house()
++                || !self.houses.get(&viewer).is_some_and(|h| h.is_human())
++                || !self.fog.admit_whole_map_reveal(viewer)
++            {
++                continue;
++            }
++            reveal_allocated_map_cells(
++                self.playfield_bounds(),
++                self.playfield_size_height(),
++                self.object_placement_scope_depth(),
++                &self.substrate.occupancy,
++                &mut self.substrate.entities,
++                &mut self.substrate.discovery_follow_ups,
++                &self.interner,
++                &self.session,
++                &mut self.fog,
++                &mut self.houses,
++                self.map.resolved_terrain.as_ref(),
++                &mut self.map.native_allocated_cell_cursor,
++                &mut self.dirty_cells,
++                &mut self.power_states,
++                &self.trigger_runtime,
++                false,
++                Some(viewer),
++                UninitContext::new(rules),
++            );
++            self.fog.refresh_radar(viewer);
++        }
++    }
+--- a/src/sim/world/sim_construction.rs
++++ b/src/sim/world/sim_construction.rs
+@@ -264,0 +265,6 @@
++            // ARENA-PATCH(1): upstream games keep their original effect rules.
++            // ARENA-PATCH(2): also keeps the original Temporal behavior.
++            arena_effect_rules: false,
++            arena_no_brute_recycle: false,
++            // ARENA-PATCH(16)
++            arena_defense: false,
+--- a/src/sim/world/world_commands.rs
++++ b/src/sim/world/world_commands.rs
+@@ -625,0 +626,30 @@
++        // ARENA-PATCH(11): unlike native, a same-frame Arena order must not
++        // control a unit whose ownership changed earlier in that frame.
++        if self.arena_effect_rules
++            && ordinary_actor.is_some_and(|id| !self.arena_owns_command_actor(command_owner, id))
++        {
++            return Err(CommandRefusal::Other);
++        }
++        // ARENA-PATCH(11): Guard's object post must still be friendly;
++        // an earlier command may have changed its House this frame.
++        if self.arena_effect_rules
++            && let Command::Guard {
++                target: Some(combat::TargetKind::Entity(id)),
++                ..
++            } = cmd
++            && self
++                .interner
++                .key_id(command_owner)
++                .zip(self.entities().get(*id))
++                .is_none_or(|(issuer, target)| {
++                    !order_object_token_admits(&self.substrate.entities, &self.terrain_objects, *id)
++                        || !(issuer == target.owner()
++                            || self.house_alliances.is_allied(
++                                &self.interner,
++                                issuer,
++                                target.owner(),
++                            ))
++                })
++        {
++            return Err(CommandRefusal::Other);
++        }
+@@ -754,0 +785,8 @@
++                    // ARENA-PATCH(11): another order can replace a bomb in the same frame.
++                    if self.arena_effect_rules
++                        && self.interner.key_id(command_owner).is_none_or(|owner| {
++                            self.arena_detonate_record(owner, carrier).is_none()
++                        })
++                    {
++                        return Err(CommandRefusal::Other);
++                    }
+@@ -1295 +1333,10 @@
+-            } => CommandRefusal::Other.unless(set_rally_point_for_producers(
++            } => {
++                // ARENA-PATCH(11): recheck ownership at batch execution.
++                if self.arena_effect_rules
++                    && !producer_ids
++                        .iter()
++                        .all(|&id| self.arena_owns_command_actor(command_owner, id))
++                {
++                    return Err(CommandRefusal::Other);
++                }
++                CommandRefusal::Other.unless(set_rally_point_for_producers(
+@@ -1306 +1353,2 @@
+-            )),
++            ))
++            }
+@@ -1310 +1358,12 @@
+-            } => CommandRefusal::Other.unless(execute_archive_event(
++            } => {
++                // ARENA-PATCH(11): do not archive a missing entity or write to a captured building.
++                if self.arena_effect_rules
++                    && (!self.arena_owns_command_actor(command_owner, *entity_id)
++                        || self
++                            .entities()
++                            .get(*target_id)
++                            .is_none_or(|e| !e.is_alive() || e.in_limbo()))
++                {
++                    return Err(CommandRefusal::Other);
++                }
++                CommandRefusal::Other.unless(execute_archive_event(
+@@ -1320 +1379,2 @@
+-            )),
++            ))
++            }
+@@ -1409,0 +1470,7 @@
++                // ARENA-PATCH(11): PRIMARY has no native owner check.
++                if self.arena_effect_rules
++                    && (!self.arena_owns_command_actor(command_owner, *entity_id)
++                        || !production::can_select_factory_primary(self.entities(), &self.interner, self.production(), rules, *entity_id))
++                {
++                    return Err(CommandRefusal::Other);
++                }
+@@ -1632,0 +1700,7 @@
++                // ARENA-PATCH(11): verify the wall is still owned by the issuer.
++                if self.arena_effect_rules && !wall_sale::wall_sale_cell(
++                    self.playfield_bounds(), self.playfield_size_height(),
++                    self.map.resolved_terrain.as_ref(), self.map.overlay_grid.as_ref(), *x, *y,
++                ).is_some_and(|(_, _, cell)| cell.wall_owner.is_some() && cell.wall_owner == self.interner.key_id(command_owner)) {
++                    return Err(CommandRefusal::Other);
++                }
+@@ -1671,0 +1746,6 @@
++                // ARENA-PATCH(11): power events may otherwise operate on a captured building.
++                if self.arena_effect_rules
++                    && !self.arena_owns_command_actor(command_owner, *entity_id)
++                {
++                    return Err(CommandRefusal::Other);
++                }
+@@ -2409,0 +2490,7 @@
++                // ARENA-PATCH(11): both halves of the bunker link must still belong to the issuer.
++                if self.arena_effect_rules
++                    && (!self.arena_owns_command_actor(command_owner, *bunker_id)
++                        || !self.arena_owns_command_actor(command_owner, unit_id))
++                {
++                    return Err(CommandRefusal::Other);
++                }
+@@ -2460,0 +2548,7 @@
++    }
++
++    // ARENA-PATCH(11): exact issuer ownership, independent of PlayerPtr/control grants.
++    fn arena_owns_command_actor(&self, owner: crate::sim::intern::InternKey<'_>, id: u64) -> bool {
++        self.entities().get(id).is_some_and(|e| {
++            self.interner.key_id(owner) == Some(e.owner()) && e.is_alive() && !e.in_limbo()
++        })
+--- a/src/sim/world/world_hash.rs
++++ b/src/sim/world/world_hash.rs
+@@ -478,0 +479,12 @@
++        // ARENA-PATCH(1): retain stock hashes when the rules are disabled.
++        // ARENA-PATCH(2): the same domain marker covers the Temporal guard.
++        if self.arena_effect_rules {
++            "arena_effect_rules_v1".hash(hasher);
++        }
++        if self.arena_no_brute_recycle {
++            "arena_no_brute_recycle".hash(hasher);
++        }
++        // ARENA-PATCH(16): preserve hashes for stock and older recordings.
++        if self.arena_defense {
++            "arena_defense_v1".hash(hasher);
++        }
+--- a/src/sim/world/world_orders.rs
++++ b/src/sim/world/world_orders.rs
+@@ -46,0 +47,15 @@
++// ARENA-PATCH(8): single-object What_Action answers used by the Arena host.
++#[derive(Debug, Clone, Copy, PartialEq, Eq)]
++pub enum ArenaAction {
++    None,
++    Move,
++    Harvest,
++    Attack { temporal: bool },
++    Capture,
++    Infiltrate,
++    EngineerRepair,
++    Disguise,
++    Board,
++    RepairVehicle,
++}
++
+@@ -55,0 +71,2 @@
++    // ARENA-PATCH(8): virtual issuing house for read-only queries, not PlayerPtr.
++    arena_house: Option<InternedId>,
+@@ -64,0 +82 @@
++            arena_house: None,
+@@ -89,0 +108,3 @@
++        if self.arena_house.is_some() {
++            return self.arena_house;
++        }
+@@ -127,0 +149,3 @@
++        if let Some(house) = self.arena_house {
++            return Some(house == owner);
++        }
+@@ -321,0 +346,271 @@
++    // ARENA-PATCH(1): launch/replay opts in before the first frame.
++    // ARENA-PATCH(2): the same startup switch enables the Temporal guard.
++    pub fn set_arena_effect_rules(&mut self, enabled: bool) {
++        assert_eq!(self.session.tick(), 0, "Arena rules are fixed at startup");
++        self.arena_effect_rules = enabled;
++    }
++
++    // ARENA-PATCH(1)(2): resolve live ownership and directional alliance.
++    // Temporal allows passive houses; infiltration does not.
++    pub(crate) fn arena_hostile_effect(
++        &self,
++        actor: u64,
++        target: u64,
++        allow_neutral: bool,
++    ) -> bool {
++        let (Some(actor), Some(target)) = (self.entities().get(actor), self.entities().get(target))
++        else {
++            return false;
++        };
++        let (source, victim) = (actor.owner(), target.owner());
++        source != victim
++            && self.houses.contains_key(&source)
++            && self
++                .houses
++                .get(&victim)
++                .is_some_and(|house| allow_neutral || !house.multiplay_passive())
++            && !self
++                .house_alliances
++                .is_allied(&self.interner, source, victim)
++    }
++
++    // ARENA-PATCH(8): reuse control-aware click rungs without switching the
++    // local player. Arena supplies contact visibility and tournament policy.
++    pub fn arena_action_for(
++        &self,
++        house: InternedId,
++        actor_id: u64,
++        target: combat::TargetKind,
++        force: bool,
++        rules: &RuleSet,
++    ) -> ArenaAction {
++        // SelectWeapon/GetFireError can stamp the native fallback cell. Keep
++        // even that scratch state out of the match's canonical simulation.
++        self.effective_shared_cell_dummy().detached(|| {
++            self.arena_action_detached(house, actor_id, target, force, rules)
++                .unwrap_or(ArenaAction::None)
++        })
++    }
++
++    fn arena_action_detached(
++        &self,
++        house: InternedId,
++        actor_id: u64,
++        target: combat::TargetKind,
++        force: bool,
++        rules: &RuleSet,
++    ) -> Option<ArenaAction> {
++        use combat::{TargetKind, combat_weapon, fire_error::FireError};
++        let control = self.arena_control_projection(house);
++        let actor = self.entities().get(actor_id)?;
++        let kind = entity_object_type(&self.interner, actor, rules)?;
++        if actor.owner() != house
++            || !self.houses.contains_key(&house)
++            || !actor.is_active()
++            || !actor.is_alive()
++            || actor.in_limbo()
++            || actor.berserk.is_active()
++            || actor.is_warped_out()
++            || actor.is_warping_in()
++            || !self.local_techno_controllable_with(&control, actor_id, rules)
++        {
++            return None;
++        }
++        let select_weapon = || {
++            let cells = self
++                .resolved_terrain()
++                .map(crate::map::resolved_terrain::NativeCellQuery::canonical);
++            combat_weapon::select_weapon_against_in_query(
++                rules,
++                actor,
++                kind,
++                &combat_weapon::attacker_facts(actor, kind),
++                Some(&target),
++                self.entities(),
++                &self.terrain_objects,
++                self.map.overlay_grid.as_ref(),
++                self.session.binary_frame(),
++                self.interner(),
++                cells.as_ref(),
++                Some(self.house_alliances()),
++            )?
++            .1
++        };
++        let shot = || {
++            let shot = select_weapon()?;
++            if kind.no_manual_fire() || shot.weapon.damage < 0 {
++                return None;
++            }
++            if matches!(target, TargetKind::Cell(..))
++                && !rules.weapon_projectile(shot.weapon).is_some_and(|p| p.ag)
++            {
++                return None;
++            }
++            let error = self.selected_weapon_fire_error(rules, actor_id, target, true);
++            // A deployed firer cannot move into range. For mobile units,
++            // transient range, facing and ammo errors do not forbid an order.
++            if matches!(error, FireError::Illegal | FireError::Cant)
++                || ((actor.is_fully_deployed() && kind.is_simple_deployer
++                    || actor.infantry_deploy_doing() && kind.deployer)
++                    && (!kind.deploy_fire || error == FireError::Range))
++            {
++                return None;
++            }
++            Some(shot)
++        };
++        match target {
++            TargetKind::Cell(x, y) => {
++                use super::{CellActionQuery, MoveAction};
++                if x > 511
++                    || y > 511
++                    || !crate::sim::cell_rect::cell_is_in_playfield_height_aware(
++                        (x.into(), y.into()),
++                        self.playfield_bounds(),
++                        self.resolved_terrain(),
++                    )
++                {
++                    return None;
++                }
++                if force
++                    || self.cell_attack_rung_admits_with(
++                        &control,
++                        actor_id,
++                        (x, y),
++                        rules,
++                        Some(rules.overlay_registry()),
++                    )
++                {
++                    if let Some(weapon) = shot() {
++                        if !matches!(
++                            self.foot_cell_shroud_action(house, actor_id, (x, y), rules),
++                            Some(MoveAction::Move | MoveAction::NoMove)
++                        ) {
++                            return Some(ArenaAction::Attack {
++                                temporal: weapon.warhead.temporal,
++                            });
++                        }
++                    }
++                    if force {
++                        return None;
++                    }
++                }
++                match self
++                    .cell_move_action_with(
++                        &control,
++                        house,
++                        actor_id,
++                        (x, y),
++                        CellActionQuery {
++                            mouse_over: false,
++                            shift: false,
++                        },
++                        rules,
++                    )
++                    .ok()?
++                {
++                    MoveAction::Move => Some(ArenaAction::Move),
++                    MoveAction::Harvest => Some(ArenaAction::Harvest),
++                    _ => None,
++                }
++            }
++            TargetKind::Entity(target_id) => {
++                let object = self.entities().get(target_id)?;
++                let object_type = entity_object_type(&self.interner, object, rules)?;
++                if actor_id == target_id
++                    || !object.is_active()
++                    || !object.is_alive()
++                    || object.in_limbo()
++                {
++                    return None;
++                }
++                let allied = self
++                    .house_alliances
++                    .is_allied(&self.interner, house, object.owner());
++                if !force {
++                    if object.category() == EntityCategory::Structure
++                        && !object_type.bridge_repair_hut
++                    {
++                        match self
++                            .engineer_building_action_with(&control, actor_id, target_id, rules)
++                        {
++                            Some(EngineerBuildingAction::Capture) => {
++                                return Some(ArenaAction::Capture);
++                            }
++                            Some(EngineerBuildingAction::Repair(true)) => {
++                                return Some(ArenaAction::EngineerRepair);
++                            }
++                            _ => {}
++                        }
++                        if self
++                            .infiltrator_building_action_with(&control, actor_id, target_id, rules)
++                        {
++                            return Some(ArenaAction::Infiltrate);
++                        }
++                    }
++                    if allied
++                        && self.unit_repair_action_with(
++                            &control,
++                            actor_id,
++                            target_id,
++                            house,
++                            HealArmKeys::default(),
++                            rules,
++                        ) == Some(UnitRepairAction::Repair)
++                    {
++                        return select_weapon()
++                            .filter(|w| w.weapon.damage < 0)
++                            .map(|_| ArenaAction::RepairVehicle);
++                    }
++                    if allied
++                        && object_type.passengers > 0
++                        && object.category() != EntityCategory::Structure
++                        && self.entry_click_action_with(
++                            &control,
++                            actor_id,
++                            target_id,
++                            EntryBaseAction::Select,
++                            rules,
++                        ) == Some(EntryClickAction::Enter)
++                    {
++                        return Some(ArenaAction::Board);
++                    }
++                    if allied
++                        || !object_type.legal_target
++                            && !self.fires_at_terrain(
++                                actor_id,
++                                &target,
++                                rules,
++                                Some(rules.overlay_registry()),
++                            )
++                    {
++                        return None;
++                    }
++                }
++                if object_type.immune
++                    || combat_weapon::weapon_damage_value(
++                        actor,
++                        kind,
++                        self.entities(),
++                        rules,
++                        self.interner(),
++                    ) < 0
++                {
++                    return None;
++                }
++                let weapon = shot()?;
++                if !force
++                    && kind.agent
++                    && kind.infiltrate
++                    && weapon.warhead.makes_disguise
++                    && object.category() == EntityCategory::Infantry
++                {
++                    Some(ArenaAction::Disguise)
++                } else {
++                    Some(ArenaAction::Attack {
++                        temporal: weapon.warhead.temporal,
++                    })
++                }
++            }
++        }
++    }
++
+@@ -1959,0 +2255,87 @@
++    // ARENA-PATCH(8): reuse read-only input queries for either Arena seat.
++    pub fn arena_control_projection(&self, house: InternedId) -> ControlProjection<'_> {
++        ControlProjection {
++            arena_house: Some(house),
++            ..ControlProjection::for_native_view(&self.session, &self.houses)
++        }
++    }
++
++    // ARENA-PATCH(8): Foot4D75F4 stamps the bomb's House, not the carrier's.
++    pub fn arena_detonate_record(
++        &self,
++        owner: InternedId,
++        carrier: u64,
++    ) -> Option<crate::sim::command::CommandRecord> {
++        (self.bomb_record(carrier)?.house() == owner)
++            .then(|| self.encode_detonate_record(carrier))?
++    }
++
++    // ARENA-PATCH(8): SuperWeaponType6CEF80's Force Shield object gate.
++    pub fn force_shield_accepts_object(&self, viewer: InternedId, id: u64) -> bool {
++        self.entities().get(id).is_some_and(|target| {
++            target.category() == EntityCategory::Structure
++                && crate::map::houses::is_allied_with(
++                    self.house_alliances().as_map(),
++                    self.resolve(target.owner()),
++                    self.resolve(viewer),
++                )
++        })
++    }
++
++    // ARENA-PATCH(8): use the same manual redeploy gate as the command receiver.
++    pub fn arena_can_undeploy(&self, id: u64, rules: &RuleSet) -> bool {
++        super::world_spawn::can_undeploy_building_runtime(
++            self.entities(), self.interner(), self.session(), self.houses(), id, false, rules,
++        )
++    }
++
++    // ARENA-PATCH(8): project a cell click onto the building under that cell.
++    pub fn arena_force_shield_cell(&self, viewer: InternedId, (x, y): (u16, u16)) -> bool {
++        self.occupancy()
++            .first_category_on_layer(
++                x,
++                y,
++                crate::sim::movement::locomotor::MovementLayer::Ground,
++                EntityCategory::Structure,
++                self.entities(),
++            )
++            .is_some_and(|id| self.force_shield_accepts_object(viewer, id))
++    }
++
++    // ARENA-PATCH(8): Chronosphere 6CC3B9 retains the source on this exact
++    // Super instance. The placement animation is also retired when the
++    // pending click is consumed or the owning instance is reset.
++    pub fn arena_confirmed_chrono_source(
++        &self,
++        owner: InternedId,
++        source: InternedId,
++    ) -> Option<(u16, u16)> {
++        let instance = self.super_weapons().get(&owner)?.get(&source)?;
++        (instance.is_active() && !instance.is_suspended() && instance.placement_anim().is_some())
++            .then(|| instance.chrono_cell())
++    }
++
++    // ARENA-PATCH(8): explicit return-to-dock orders use the native radio
++    // CAN_LOAD query, including pad availability. Stock Aircraft's depot
++    // cursor row does not cover its normal airfield (Aircraft417E16).
++    pub fn arena_aircraft_can_return(&self, actor: u64, dock: u64, rules: &RuleSet) -> bool {
++        self.entities()
++            .get(actor)
++            .zip(self.entities().get(dock))
++            .is_some_and(|(aircraft, building)| {
++                aircraft.category() == EntityCategory::Aircraft
++                    && building.category() == EntityCategory::Structure
++                    && aircraft.owner() == building.owner()
++                    && entity_object_type(&self.interner, aircraft, rules)
++                        .zip(entity_object_type(&self.interner, building, rules))
++                        .is_some_and(|(air, pad)| {
++                            air.dock
++                                .iter()
++                                .any(|kind| kind.eq_ignore_ascii_case(&pad.id))
++                        })
++                    && building.seldom.radio_contacts.has_free_or(actor)
++                    && crate::sim::radio::receive::can_load_query(self.occupancy(), self.entities(), &self.interner, &self.house_alliances, &self.ares_tunnels, dock, actor, rules)
++                        == crate::sim::radio::RadioResponse::Roger
++            })
++    }
++
+@@ -1976,0 +2359 @@
++        arena_house: None,
+@@ -2201 +2584 @@
+-    if !session.has_custom_control_grants() {
++    if control.arena_house.is_none() && !session.has_custom_control_grants() {
+@@ -3535,0 +3919,15 @@
++        // ARENA-PATCH(1): 0x51A002, after the Building Entered event. Refuse
++        // before consuming the spy, and take the ordinary turn-away path.
++        let agent = agent
++            && (!self.arena_effect_rules
++                || (self.arena_hostile_effect(infantry_id, building_id, false)
++                    && self
++                        .entities()
++                        .get(infantry_id)
++                        .and_then(|e| entity_object_type(&self.interner, e, rules))
++                        .is_some_and(|t| !t.engineer && t.agent && t.infiltrate)
++                    && self
++                        .entities()
++                        .get(building_id)
++                        .and_then(|e| entity_object_type(&self.interner, e, rules))
++                        .is_some_and(|t| t.spyable)));
+@@ -3926 +4323,0 @@
+-
+--- a/src/app/loading/transitions.rs
++++ b/src/app/loading/transitions.rs
+@@ -1157 +1157,2 @@
+-            if state.frontend.replays.playing() {
++            // Arena CLI playback uses the same full-map presentation as the replay menu.
++            if state.frontend.replays.playing() || state.match_state.match_diagnostics.is_replay_playback() {
+--- a/src/app/handler.rs
++++ b/src/app/handler.rs
+@@ -32,0 +33,75 @@
++
++
++// Windows desktop playback menu. TrackPopupMenu returns the selection directly,
++// so the winit event loop never needs a second command handler.
++#[cfg(windows)]
++fn arena_replay_menu(state: &AppState) -> Option<KeyCode> {
++    use raw_window_handle::RawWindowHandle;
++    use windows_sys::Win32::Foundation::POINT;
++    use windows_sys::Win32::UI::WindowsAndMessaging::*;
++    let RawWindowHandle::Win32(handle) = state.platform.window.window_handle().ok()?.as_raw() else {
++        return None;
++    };
++    let paused = state.match_state.control.spectate_pause();
++    let speed = state.match_state.match_diagnostics.arena_speed;
++    let items = [
++        if paused { "继续播放\tSpace" } else { "暂停播放\tSpace" },
++        "0.25×", "0.5×", "1×   原速", "2×", "4×", "退出回放",
++    ];
++    // SAFETY: winit owns the live window on this thread. AppendMenuW copies
++    // each NUL-terminated label. We release the popup after the modal call.
++    unsafe {
++        let menu = CreatePopupMenu();
++        if menu.is_null() { return None; }
++        for (i, item) in items.iter().enumerate() {
++            let label: Vec<u16> = item.encode_utf16().chain([0]).collect();
++            let flags = if i == speed + 1 { MF_CHECKED } else { MF_STRING };
++            AppendMenuW(menu, flags, i + 1, label.as_ptr());
++        }
++        let mut pos = POINT { x: 0, y: 0 };
++        GetCursorPos(&mut pos);
++        let id = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, pos.x, pos.y,
++            0, handle.hwnd.get() as _, std::ptr::null());
++        DestroyMenu(menu);
++        match id {
++            1 => Some(KeyCode::Space),
++            2 => Some(KeyCode::F1),
++            3 => Some(KeyCode::F2),
++            4 => Some(KeyCode::F3),
++            5 => Some(KeyCode::F4),
++            6 => Some(KeyCode::F5),
++            7 => Some(KeyCode::Escape),
++            _ => None,
++        }
++    }
++}
++
++fn arena_replay_key(state: &mut AppState, code: KeyCode, event_loop: &ActiveEventLoop) -> bool {
++    #[cfg(windows)]
++    let code = if matches!(code, KeyCode::Escape | KeyCode::F10) {
++        let choice = arena_replay_menu(state);
++        state.platform.frame_pacer.reset_for_immediate_frame();
++        let Some(choice) = choice else { return true };
++        choice
++    } else { code };
++    let control = &mut state.match_state.control;
++    let speed = &mut state.match_state.match_diagnostics.arena_speed;
++    match code {
++        KeyCode::Space | KeyCode::Pause => control.set_spectate_pause(!control.spectate_pause()),
++        KeyCode::Minus | KeyCode::NumpadSubtract => *speed = speed.saturating_sub(1),
++        KeyCode::Equal | KeyCode::NumpadAdd => *speed = (*speed + 1).min(4),
++        KeyCode::F1 => *speed = 0,
++        KeyCode::F2 => *speed = 1,
++        KeyCode::F3 => *speed = 2,
++        KeyCode::F4 => *speed = 3,
++        KeyCode::F5 => *speed = 4,
++        KeyCode::Escape => event_loop.exit(),
++        _ => return false,
++    }
++    log::info!("Arena playback paused={} speed_index={} frame={:?}",
++        control.spectate_pause(), *speed,
++        state.match_state.sim_runtime.runtime().map(|rt| rt.simulation.session().binary_frame()));
++    state.platform.frame_pacer.reset_for_immediate_frame();
++    state.platform.window.request_redraw();
++    true
++}
+@@ -3226 +3301 @@
+-        let replay_observer = replay && in_game && state.frontend.replays.playing();
++        let replay_observer = replay && in_game;
+@@ -3236,0 +3312,19 @@
++                        if replay_observer && !state.frontend.replays.playing()
++                            && !state.match_state.match_diagnostics.playback_capture_requested()
++                        {
++                            // A pending Windows ESC character would dismiss the
++                            // popup immediately. Open only on a paired release.
++                            #[cfg(windows)]
++                            if code == KeyCode::Escape {
++                                let armed = &mut state.match_state.match_diagnostics.arena_escape;
++                                if pressed {
++                                    *armed = true;
++                                } else if std::mem::take(armed) {
++                                    arena_replay_key(state, code, event_loop);
++                                }
++                                return;
++                            }
++                            if pressed && !event.repeat && arena_replay_key(state, code, event_loop) {
++                                return;
++                            }
++                        }
+--- a/src/app/match_diagnostics.rs
++++ b/src/app/match_diagnostics.rs
+@@ -36,0 +37,3 @@
++    pub arena_escape: bool,
++    pub arena_speed: usize,
++    arena_hz: u32,
+@@ -55,0 +59,3 @@
++            arena_escape: false,
++            arena_speed: 2,
++            arena_hz: 0,
+@@ -404,0 +411,3 @@
++        self.arena_hz = replay.header.tick_hz;
++        self.arena_escape = false;
++        self.arena_speed = 2;
+@@ -448,0 +458,6 @@
++    pub fn arena_playback_rate(&self) -> Option<u16> {
++        self.is_replay_playback().then(|| {
++            (self.arena_hz.saturating_mul(1 << self.arena_speed) / 4).clamp(1, 1000) as u16
++        })
++    }
++
+@@ -458 +473,2 @@
+-                None => crate::i18n::tr("VERA:ReplayPlaying"),
++                None => format!("{}  {}x   Space: Pause   +/-: Speed   Esc: Menu",
++                    crate::i18n::tr("VERA:ReplayPlaying"), ["0.25", "0.5", "1", "2", "4"][self.arena_speed]),
+--- a/src/app/match_runtime/sim_tick.rs
++++ b/src/app/match_runtime/sim_tick.rs
+@@ -615,0 +616 @@
++    diagnostics: &MatchDiagnosticsState,
+@@ -619,0 +621,3 @@
++    if let Some(hz) = diagnostics.arena_playback_rate() {
++        return (0, Some(hz));
++    }
+--- a/src/app/match_runtime/sim_tick_driver.rs
++++ b/src/app/match_runtime/sim_tick_driver.rs
+@@ -1095,0 +1096 @@
++            &state.match_state.match_diagnostics,
+@@ -1238 +1239,2 @@
+-        let can_advance = state.match_state.match_diagnostics.playback_can_advance();
++        let can_advance = state.match_state.match_diagnostics.playback_can_advance()
++            && !state.match_state.control.spectate_pause();
+@@ -1306,0 +1309 @@
++            &state.match_state.match_diagnostics,
+@@ -3626,0 +3630 @@
++            &state.match_state.match_diagnostics,
+--- a/src/app/frame.rs
++++ b/src/app/frame.rs
+@@ -235,0 +236 @@
++            &match_state.match_diagnostics,
+@@ -440,0 +442 @@
++                        &state.match_state.match_diagnostics,

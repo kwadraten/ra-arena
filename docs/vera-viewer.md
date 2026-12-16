@@ -44,6 +44,10 @@ cargo +1.98.0 build --manifest-path third_party/vera20k/Cargo.toml --locked --pr
 
 可用 `--arena-replay` 的 `--replay-capture <绝对路径.png>` 诊断末帧。路径须在源码仓库外且文件（包括同名 `.json`）均不存在。观战器用隐藏窗口和 GPU 渲染，写出 1280×960 PNG 与同名 JSON 哈希校验回执后退出。需要指定帧或录制视频时，改用下文的控制模式。
 
+## 自适应 VERA 陪练回放
+
+[安装专用播放器](../engines/vera/adaptive/README.md) 后，新版 `--arena-replay` 根据引擎标记自动转入 `native-vera` 的全图观战。Windows 下按 Esc 或 F10 打开菜单，空格暂停或继续，减号和加号调速。F1 到 F5 分别选择 0.25×、0.5×、1×、2×、4×。该播放器只支持完成后的桌面回放，不支持下方常规播放器的席位切换、配色、实时跟随或脚本控制。
+
 ## 操作及限制
 
 | 操作 | 按键 |

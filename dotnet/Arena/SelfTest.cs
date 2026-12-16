@@ -962,6 +962,26 @@ internal static class SelfTest
     private static void CheckMultiSeat()
     {
         var sparse = new MapSeats(2, [2, 6]);
+        var practice = new ArenaConfig { Rules = "full", Lineup = [new("native-vera"), new("iron")] };
+        var adaptive = MatchPlan.Create(practice, new() { ["iron"] = "iron.cpp-artifact" },
+            Directory.GetCurrentDirectory(), null).ResolveSeats(sparse);
+        Require(practice.Adaptive && adaptive.Rounds[0].Bots is ["iron", "native-vera"] &&
+            adaptive.Rounds[0].ExpectedNativeDifficulty(practice) == "vera", "adaptive seat projection");
+        var duel = practice with { Lineup = null, NativeAiSide = 2, NativeAiDifficulty = "Vera" };
+        var duelPlan = MatchPlan.Create(duel, new() { ["iron"] = "iron.cpp-artifact" },
+            Directory.GetCurrentDirectory(), null);
+        Require(duel.Adaptive && duelPlan.Rounds[0].ExpectedNativeDifficulty(duel) == "vera",
+            "adaptive nativeAiSide projection");
+        RejectSeats(practice with { Players = JsonSerializer.SerializeToElement(3), Fill = "native-brutal" },
+            new MapSeats(3, [0, 1, 2]), "cannot share");
+        var practiceRun = RunOptions.Parse(new(["--out", "unused"]), practice);
+        practiceRun.ValidateCppRun(adaptive, false, false);
+        var rankedPractice = practiceRun with { RankedCpp = true };
+        Require(!rankedPractice.IsRanked(adaptive), "adaptive practice cannot rank");
+        bool refused = false;
+        try { rankedPractice.ValidateCppRun(adaptive, false, false); }
+        catch (ArgumentException ex) when (ex.Message.Contains("native-vera")) { refused = true; }
+        Require(refused, "reject ranked adaptive practice");
         var auto = new ArenaConfig { Rules = "full", Lineup = [new("iron"), new("native-brutal")] };
         RejectSeats(auto with { Lineup = [new("iron", Waypoint: 1), new("native-brutal")] }, sparse, "not a map start");
         var scheduled = MatchPlan.Create(auto, new() { ["iron"] = "iron.cpp-artifact" },

@@ -42,7 +42,7 @@ internal sealed record ArenaConfig
     public bool? ShortGame { get; init; }
     public int Side { get; init; }
     public int? NativeAiSide { get; init; }
-    /// Optional difficulty for 1v1 nativeAiSide skirmish: "easy", "normal"/"medium", or "hard"/"brutal" (default).
+    /// Optional difficulty for 1v1 nativeAiSide skirmish: "easy", "normal"/"medium", or "hard"/"brutal" (default), or "vera".
     public string? NativeAiDifficulty { get; init; }
     public int UnitCount { get => _unitCount ?? (FullGame ? 0 : 4); init => _unitCount = value; }
     public int StartingCredits { get; init; } = 10000;
@@ -64,6 +64,11 @@ internal sealed record ArenaConfig
     public LineupSeat[]? Lineup { get; init; }
     [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
     public FixedAiSeat[]? FixedAi { get; init; }
+    // Select the engine before requesting the map's available seats.
+    internal bool Adaptive => Skirmish && string.Equals(NativeAiDifficulty, "vera", StringComparison.OrdinalIgnoreCase)
+        || Multi && (Lineup?.Any(s => s.Bot == Round.NativeVera) == true
+            || FixedAi?.Any(s => string.Equals(s.Difficulty, "vera", StringComparison.OrdinalIgnoreCase)) == true
+            || Fill == Round.NativeVera);
     internal int FixedCount => FixedAi?.Length ?? 0;
     /// Seat count: 2..8, or "max" for every start the map allows. Missing seats use fill.
     public JsonElement? Players { get; init; }
@@ -154,26 +159,29 @@ internal sealed record MatchLimits(int? MaxGameMinutes, int MaxFrames, int Match
 internal sealed record Round(int Id, int Seed, int GameId, string[] Bots, RoundSeat[]? Seats = null, int[]? Sides = null)
 {
     public const string NativeBot = "native-brutal";
+    public const string NativeVera = "native-vera";
     public const string NativeEasy = "native-easy";
     public const string NativeMedium = "native-medium";
     public const string NativeNormal = "native-normal";
 
-    public static bool IsNativeBot(string name) => name is NativeBot or NativeEasy or NativeMedium or NativeNormal;
+    public static bool IsNativeBot(string name) => name is NativeBot or NativeVera or NativeEasy or NativeMedium or NativeNormal;
 
     public static string? NativeDifficulty(string name) => name switch
     {
         NativeEasy => "easy",
         NativeMedium or NativeNormal => "normal",
         NativeBot => "hard",
+        NativeVera => "vera",
         _ => null,
     };
 
     public static string NativeBotForDifficulty(string? difficulty) => difficulty?.ToLowerInvariant() switch
     {
+        "vera" => NativeVera,
         "easy" => NativeEasy,
         "normal" or "medium" => NativeMedium,
         null or "hard" or "brutal" => NativeBot,
-        _ => throw new ArgumentException("nativeAiDifficulty must be easy, normal, medium, hard, or brutal"),
+        _ => throw new ArgumentException("nativeAiDifficulty must be easy, normal, medium, hard, brutal, or vera"),
     };
 
     public int Waypoint(ArenaConfig cfg, int seat) => Seats is { } seats ? seats[seat].Waypoint :
@@ -241,11 +249,14 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         {
             string fill = cfg.Fill ?? (Bots.Count == 1 ? Bots.Keys.Single() :
                 throw new ArgumentException("Set fill to the bot that takes the remaining seats"));
-            if (!Round.IsNativeBot(fill) && !Bots.ContainsKey(fill)) throw new ArgumentException("fill must name a configured bot or native-{easy,medium,normal,brutal}");
+            if (!Round.IsNativeBot(fill) && !Bots.ContainsKey(fill)) throw new ArgumentException("fill must name a configured bot or native-{easy,medium,normal,brutal,vera}");
             while (lineup.Count < players) lineup.Add(new(fill));
         }
         // Keep these last, even if competitors include ordinary native seats.
         foreach (var ai in cfg.FixedAi ?? []) lineup.Add(ai.Resolve());
+        if (cfg.Adaptive && (!lineup.Any(s => s.Bot == Round.NativeVera)
+            || lineup.Any(s => Round.IsNativeBot(s.Bot) && s.Bot != Round.NativeVera)))
+            throw new ArgumentException("native-vera needs an active seat and cannot share a match with classic AI");
         // Stable: native seats are numbered after every bot seat.
         lineup = [.. lineup.Where(s => !Round.IsNativeBot(s.Bot)), .. lineup.Where(s => Round.IsNativeBot(s.Bot))];
         if (Round.IsNativeBot(lineup[0].Bot)) throw new ArgumentException("lineup needs at least one bot seat");
@@ -359,7 +370,7 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
         if (cfg.Multi ? bots.Count is < 1 or > 32 : cfg.Skirmish ? bots.Count != 1 : bots.Count is < 2 or > 32)
             throw new ArgumentException(cfg.Multi ? "Specify 1–32 bots" : cfg.Skirmish ? "Skirmish requires exactly one bot" : "Specify 2–32 bots");
         if (cfg.Multi && cfg.Lineup?.Any(s => s is null || !Round.IsNativeBot(s.Bot) && !bots.ContainsKey(s.Bot)) == true)
-            throw new ArgumentException("Every lineup seat must name a configured bot or native-{easy,medium,normal,brutal}");
+            throw new ArgumentException("Every lineup seat must name a configured bot or native-{easy,medium,normal,brutal,vera}");
         var paths = new Dictionary<string, BotSpec>(StringComparer.Ordinal);
         foreach (var (key, value) in bots)
         {

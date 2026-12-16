@@ -93,11 +93,14 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
     }
 
     internal bool IsRanked(MatchPlan plan) =>
-        Timing.Ranked && !plan.Settings.TrustedBots && (MixedPolicy?.Ranked ??
+        !plan.Settings.Adaptive && Timing.Ranked && !plan.Settings.TrustedBots && (MixedPolicy?.Ranked ??
             (RankedCpp && plan.Settings.GameMode is null && plan.Bots.Count > 0 && plan.Bots.Values.All(b => b.Cpp)));
 
     internal void ValidateCppRun(MatchPlan plan, bool allowExe, bool allowUnsandboxedCpp)
     {
+        if (plan.Settings.Adaptive && (Engine != "vera" || RankedCpp || MixedPolicy is not null ||
+            Mode != "headless" || Video is not null))
+            throw new ArgumentException("native-vera is for unranked headless VERA practice only. Use the completed replay for playback.");
         if (Review && (Engine != "vera" || RankedCpp || MixedPolicy is not null || IsRanked(plan) ||
             plan.Settings.TrustedBots || plan.Settings.UnverifiedObjective ||
             plan.Bots.Values.Any(bot => bot.Redact)))
@@ -137,7 +140,7 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
         string basePath = Map is null && configPath is not null
             ? Path.GetDirectoryName(Path.GetFullPath(configPath))! : Directory.GetCurrentDirectory();
         if (Engine == "vera")
-            return VeraBackend.Create(this, root, name!, basePath, entry);
+            return VeraBackend.Create(this, root, name!, basePath, entry, cfg.Adaptive);
         string runtime = Path.GetFullPath(Runtime ?? "runtime/yr");
         string path = entry is { IsRetail: true } ? entry.Filename
             : entry?.CommunityPath(root) ?? (name is not null ? Path.GetFullPath(name, basePath)

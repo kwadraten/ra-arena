@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["live-replay"]
+
+[workspace.dependencies]
+anyhow = "1.0.104"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+vera20k-core = { path = "../../../runtime/vera-adaptive/source/src" }
+
+[package]
+name = "ra-arena-vera-adaptive"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+build = "../build.rs"
+
+[lib]
+name = "ra_arena_vera"
+path = "../host/src/lib.rs"
+
+[[bin]]
+name = "ra-arena-vera-adaptive"
+path = "../host/src/main.rs"
+
+[dependencies]
+ra-arena-live-replay = { package = "ra-arena-live-replay-adaptive", path = "live-replay" }
+anyhow.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+vera20k-core.workspace = true
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+opt-level = 1

@@ -388,7 +388,11 @@ impl<'a> Checks<'a> {
         match kind {
             Kind::Stop | Kind::Move | Kind::March | Kind::MoveTarget | Kind::Enter => true,
             Kind::MarchPath | Kind::AttackMarchPath => {
-                self.sim.planning_selection_refusal(&[id]).is_none()
+                #[cfg(vera_adaptive)]
+                let refusal = self.sim.planning_selection_refusal(&[id], Some(self.rules));
+                #[cfg(not(vera_adaptive))]
+                let refusal = self.sim.planning_selection_refusal(&[id]);
+                refusal.is_none()
                     && self.sim.planning_selection_has_capacity(self.owner, &[id])
                     && (kind == Kind::MarchPath || self.can_attack_move(id))
             }

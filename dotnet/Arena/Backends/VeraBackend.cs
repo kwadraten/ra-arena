@@ -42,9 +42,13 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         return host;
     }
 
-    public static VeraBackend Create(RunOptions options, string root, string map, string basePath, MapCatalog? catalog)
+    public static VeraBackend Create(RunOptions options, string root, string map, string basePath, MapCatalog? catalog, bool adaptive = false)
     {
-        string host = RequireHost(options.VeraHost, root);
+        string host = adaptive
+            ? Executable(options.VeraHost, root, "release", "ra-arena-vera-adaptive")
+            : RequireHost(options.VeraHost, root);
+        if (!File.Exists(host))
+            throw new ArgumentException($"Missing native-vera host {host}. Run python tools/build-native-vera.py or supply --vera-host FILE.");
         string? viewer = options.Mode == "spectate"
             ? Executable(options.VeraViewer, root, "fast", "ra-arena-viewer") : null;
         if (string.IsNullOrWhiteSpace(map)) throw new ArgumentException("Specify a VERA map name or file");
@@ -118,6 +122,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (Assets.IsWithin(game, output)) throw new ArgumentException("--out must be outside the retail game directory");
         string? hostVersion = await VersionAsync(host, ct);
         RecordHostVersion(manifest, hostVersion);
+        if (cfg.Adaptive != (hostVersion?.Contains("native-vera-v1", StringComparison.Ordinal) == true))
+            throw new ArgumentException("Host and native-vera configuration disagree. Use the matching host or omit --vera-host.");
         if (manifest.GetValueOrDefault("trace") is "compact" &&
             hostVersion?.Contains("trace-views-v1", StringComparison.Ordinal) != true)
             throw new ArgumentException("compact requires a VERA host with trace-views-v1");

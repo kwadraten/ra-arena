@@ -1,0 +1,20 @@
+{
+  "rules": "full",
+  "map": "ice",
+  "bots": { "contestant": { "kind": "cpp", "path": "../runtime/cpp-bots/contestant" } },
+  "lineup": [
+    { "bot": "contestant", "team": 0, "side": 6 },
+    { "bot": "native-vera", "team": 1, "side": 0 },
+    { "bot": "native-vera", "team": 1, "side": 3 }
+  ],
+  "shroud": true,
+  "unitCount": 0,
+  "startingCredits": 10000,
+  "superweapons": false,
+  "scenarioSeed": 498121141,
+  "intervalFrames": 16,
+  "botMs": 600,
+  "maxGameMinutes": 20,
+  "repeats": 1,
+  "trace": "none"
+}
