@@ -53,7 +53,8 @@ internal static class Program
         }
 
         int executed = 0;
-        Console.WriteLine($"EloService started: mode={config.Mode}, maps=[{config.MapSummary()}], seats={config.SeatsPerMatch}, dataDir={storage.DataDir}");
+        int parallel = Math.Max(1, config.ParallelMatches);
+        Console.WriteLine($"EloService started: mode={config.Mode}, maps=[{config.MapSummary()}], seats={config.SeatsPerMatch}, parallelMatches={parallel}, dataDir={storage.DataDir}");
         while (!cts.IsCancellationRequested)
         {
             if (drainFile is not null && File.Exists(drainFile))
@@ -64,30 +65,56 @@ internal static class Program
             if (maxMatches is not null && executed >= maxMatches.Value)
                 break;
 
+            int batchSize = maxMatches is int limit ? Math.Min(parallel, limit - executed) : parallel;
+            List<List<(string Name, string Dir)>> lineups;
             try
             {
-                var record = await runner.RunMatchAsync(state, storage, cts.Token);
-                executed++;
-                string winners = record.Winners.Count > 0 ? string.Join(",", record.Winners) : "draw";
-                Console.WriteLine($"[{executed}] {record.MatchId} map={record.Map} sw={record.Superweapons} units={record.UnitCount} credits={record.StartingCredits} status={record.Status} ranked={record.Ranked} winners=[{winners}] wall={record.WallSeconds}s replay={record.ReplayBytes}B");
-
-                bool dueByCount = config.SnapshotEveryMatches > 0 && state.MatchesSinceSnapshot >= config.SnapshotEveryMatches;
-                bool dueByTime = config.SnapshotIntervalMinutes > 0 &&
-                                 (DateTimeOffset.UtcNow - state.LastSnapshotAt).TotalMinutes >= config.SnapshotIntervalMinutes;
-
-                if (dueByCount || dueByTime || (once && executed == 1))
-                {
-                    var snap = storage.CreateSnapshot(state, config);
-                    Console.WriteLine($"==> Snapshot epoch {snap.Epoch} saved ({snap.Rankings.Count} bots, periodMatches={snap.PeriodMatchCount})");
-                }
-            }
-            catch (OperationCanceledException)
-            {
-                break;
+                lineups = runner.PlanLineups(state, batchSize);
             }
             catch (Exception ex)
             {
                 Console.Error.WriteLine($"Match error: {ex.Message}");
+                if (maxMatches is not null) return 1;
+                try { await Task.Delay(TimeSpan.FromSeconds(10), cts.Token); } catch (OperationCanceledException) { break; }
+                continue;
+            }
+
+            // Run independent simulations concurrently and commit in lineup order.
+            // The next recorder stays blocked until the previous snapshot is saved.
+            var batch = lineups.Select(lineup =>
+            {
+                var turn = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+                return (turn, match: runner.RunMatchAsync(state, storage, cts.Token, lineup, turn.Task));
+            }).ToList();
+            bool failed = false;
+            foreach (var (turn, match) in batch)
+            {
+                turn.SetResult();
+                try
+                {
+                    var record = await match;
+                    executed++;
+                    string winners = record.Winners.Count > 0 ? string.Join(",", record.Winners) : "draw";
+                    Console.WriteLine($"[{executed}] {record.MatchId} map={record.Map} sw={record.Superweapons} units={record.UnitCount} credits={record.StartingCredits} status={record.Status} ranked={record.Ranked} winners=[{winners}] wall={record.WallSeconds}s replay={record.ReplayBytes}B");
+
+                    bool dueByCount = config.SnapshotEveryMatches > 0 && state.MatchesSinceSnapshot >= config.SnapshotEveryMatches;
+                    bool dueByTime = config.SnapshotIntervalMinutes > 0 &&
+                                     (DateTimeOffset.UtcNow - state.LastSnapshotAt).TotalMinutes >= config.SnapshotIntervalMinutes;
+                    if (dueByCount || dueByTime || (once && executed == 1))
+                    {
+                        var snap = storage.CreateSnapshot(state, config);
+                        Console.WriteLine($"==> Snapshot epoch {snap.Epoch} saved ({snap.Rankings.Count} bots, periodMatches={snap.PeriodMatchCount})");
+                    }
+                }
+                catch (OperationCanceledException) when (cts.IsCancellationRequested) { }
+                catch (Exception ex)
+                {
+                    failed = true;
+                    Console.Error.WriteLine($"Match error: {ex.Message}");
+                }
+            }
+            if (failed)
+            {
                 if (maxMatches is not null) return 1;
                 try { await Task.Delay(TimeSpan.FromSeconds(10), cts.Token); } catch (OperationCanceledException) { break; }
             }

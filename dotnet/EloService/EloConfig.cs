@@ -35,6 +35,7 @@ public sealed class EloConfig
     public int BotWallMs { get; set; } = 4000;
     public int WorkerMemoryMb { get; set; } = 256;
     public int RayonThreads { get; set; } = 2;
+    public int ParallelMatches { get; set; } = 1;
     public double InitialElo { get; set; } = 1500.0;
     public double KFactor { get; set; } = 32.0;
     public int SnapshotIntervalMinutes { get; set; } = 60;

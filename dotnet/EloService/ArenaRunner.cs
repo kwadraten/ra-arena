@@ -140,13 +140,49 @@ public sealed class ArenaRunner
         return (map, superweapons, unitCount, startingCredits);
     }
 
+    internal List<List<(string Name, string Dir)>> PlanLineups(EloState state, int count)
+    {
+        var available = DiscoverBots();
+        if (count == 1)
+            return [SelectLineup(state, available)];
+
+        // Reserve each lineup in a scheduling copy. Elo and durable counts
+        // change only after the corresponding result is recorded.
+        var scheduled = new EloState
+        {
+            PairCounts = new(state.PairCounts, StringComparer.Ordinal),
+            Bots = state.Bots.ToDictionary(pair => pair.Key,
+                pair => new BotRating { Bot = pair.Key, Matches = pair.Value.Matches },
+                StringComparer.Ordinal),
+        };
+        var lineups = new List<List<(string Name, string Dir)>>(count);
+        for (int i = 0; i < count; i++)
+        {
+            var lineup = SelectLineup(scheduled, available);
+            lineups.Add(lineup);
+            foreach (var (name, _) in lineup)
+            {
+                if (!scheduled.Bots.TryGetValue(name, out var bot))
+                    scheduled.Bots[name] = bot = new BotRating { Bot = name };
+                bot.Matches++;
+            }
+            if (lineup.Count == 2)
+            {
+                string pair = EloState.PairKey(lineup[0].Name, lineup[1].Name);
+                scheduled.PairCounts[pair] = scheduled.PairCounts.GetValueOrDefault(pair) + 1;
+            }
+        }
+        return lineups;
+    }
+
     public async Task<MatchRecord> RunMatchAsync(
         EloState state,
         EloStorage storage,
-        CancellationToken ct)
+        CancellationToken ct,
+        List<(string Name, string Dir)>? lineup = null,
+        Task? recordingTurn = null)
     {
-        var available = DiscoverBots();
-        var lineup = SelectLineup(state, available);
+        lineup ??= SelectLineup(state, DiscoverBots());
         var (selectedMap, superweapons, unitCount, startingCredits) = SampleMatchSettings();
 
         string matchId = $"{DateTimeOffset.UtcNow:yyyyMMddTHHmmss}-{Guid.NewGuid().ToString("N")[..6]}";
@@ -253,6 +289,11 @@ public sealed class ArenaRunner
                 }
             }
 
+            if (recordingTurn is not null)
+                await recordingTurn.WaitAsync(ct);
+            string rawReplay = Path.Combine(outDir, "replays", "round-1.json");
+            var (replayRel, replayBytes) = storage.ArchiveReplayGzip(matchId, rawReplay);
+
             var eloUpdate = EloCalculator.ApplyMatch(
                 state,
                 participants,
@@ -263,9 +304,6 @@ public sealed class ArenaRunner
                 ranked,
                 _config.InitialElo,
                 _config.KFactor);
-
-            string rawReplay = Path.Combine(outDir, "replays", "round-1.json");
-            var (replayRel, replayBytes) = storage.ArchiveReplayGzip(matchId, rawReplay);
 
             var record = new MatchRecord
             {
