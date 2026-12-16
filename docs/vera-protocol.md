@@ -24,6 +24,7 @@ cargo run --release --locked -p ra-arena-vera -- verify --replay match.json
 - `playerRoster: true` 启用公开席位名册及可见对象归属；仅当主机的 `--version` 声明 `player-roster` 时写入。未协商的 stdio 视图不变。
 - `ownVeterancy: true` 在本方非建筑的 `o` 行追加 `veterancy 0|1|3`。仅当主机的 `--version` 声明 `own-veterancy` 时写入。
 - `mapKnowledge: true` 启用可见盟友 `L` 行和探索底图 `M`、`m` 行，并允许 `march` 与 `attack_march` 以有效地图地格为迷雾目的地。仅当主机的 `--version` 声明 `map-knowledge` 时写入。
+- `nativePaths: true` 需要 `strategic-movement` 及 `native-paths-v1`。编排器将协商结果写入 manifest。缺省关闭，旧主机和只使用单点请求的客户端保留原行为。
 - 每个决策帧按席位顺序为每个受控席输出 `VIEW n`，`n` 为 0 起的席号。`RESULT` 的 `ordersSent`、`ordersPerStep` 每席一项（内置 AI 席为 0）；`winners` 列出全部获胜席（`p1`…`p8`，组队获胜时多于一项），`winner` 仅在唯一获胜席时给出，否则为 `null`。胜负：引擎宣布的胜者优先；否则存活者只剩一席或同一队时获胜，其余情况为平局。终局视图对获胜席为 `win`，其余为 `loss`，平局全为 `draw`。`--version` 含 `multi-seat` 表示支持本节。
 
 VERA20K v0.4.9 使用诊断回放 v7、开局格式 v6 和 VR1 v6。三个版本独立检查。`ra-arena-vera --version` 报告引擎版本、上游提交、补丁及两种回放版本。旧主机未报告的字段在 manifest 中为 null。
@@ -86,6 +87,12 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 
 协商 `strategic-movement` 时，主机可向己方对象公布 `march` 和 `attack_march` 能力。对当前可见的目标格，主机按正常移动规则验证，也可检查目标旁两格内的可见落点。协商 `mapKnowledge` 后，迷雾或黑幕中的有效地图地格可作为原样移动目标，由仿真负责寻路。未启用 `mapKnowledge` 的移动请求继续要求目标当前可见。其他批次冲突和校验规则照旧。
 
+### 原生路径点
+
+只有本步 `c` 行明确包含对应能力时，单位才可使用 `march_path` 或 `attack_march_path`。VR1 在 `kind subject x₁ y₁` 后再追加 1 至 5 对坐标，字段沿用制表符。进程请求示例为 `r:38:march_path:u3:41:82:46:84:48:85`。每条路径消耗一个批次位置，独占执行者。各地格须互异，坐标分量在 0 至 511 之间，适用同类单点行军的可见性、地图和通行校验。未授权点会使请求非法。已授权但没有可执行落点时，整条路线不执行。
+
+对于帧 F 下达的有效请求，主机安排 F+1 的普通首点移动和后续原生 `PlanningRecord`，F+2 每个有路径的席位合并提交一次计划。首点可替换已有计划。各单位的首点独立，排队部分在同席同帧共用节点。当两条排队路径经过同一节点时，须同时结束，或以相同的行军方式继续到相同的下一点。拒绝会分叉的批次。回放保留各原生命令，逻辑请求只计一次。到达、转向、阻塞和中途改令由仿真决定。
+
 ## v6 视图行
 
 字段顺序、行数上限和授权来源见[自动生成的 VR1 速查](../protocol/generated/vr1.md)。`id` 是稳定引擎实体 ID，直接传输，**正 int32**；不截断也不回绕，不可表示的对象不广播亦不提供动作。帧、`ack` 和非坐标数字参数均限非负 int32；`x`、`y` 限 0–511；`type` 是 1–23 个可打印非空格 ASCII 字符，大小写必须与广播一致。
@@ -127,11 +134,14 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 - `attack` 对应 `Attack`，仅当前可辨认敌人
 - `harvest` 对应 `MegaMission(Harvest)`，传目的格
 - `force_attack` 对应 `ForceAttackCell`，不允许时空武器
-- `force_attack_target` 对应 `Attack`，仅近距离、不重复普通敌方攻击；禁止对己方出售中建筑或用时空武器对己方强攻
+- `force_attack_target` 对应 `Attack`，限近距离。可伪装的类型在当前已被识别时可同时提供普通攻击和强攻。禁止对己方出售中的建筑强攻，禁止用时空武器对己方强攻
 - `capture` / `infiltrate` / `engineer_repair` 对应 `CaptureBuilding`；分别为占领敌方或中立建筑、渗透敌方建筑、维修己方建筑；不含修桥小屋
 - `disguise` 对应 `Attack`；间谍用伪装武器对敌方步兵下令
 - `board` 对应 `MegaMission(Enter)`，传己方运输载具为目的对象
 - `repair_vehicle` 对应 `Attack`；维修 IFV 对己方受损载具
+
+VR1 v6 中，可手动开火的本方建筑也可以作为 `attack`、`force_attack_target` 与 `force_attack` 的执行者。执行者来自 `o` 建筑行，无需 `u` 行。建筑对象攻击必须引用有本步地格视野证明的敌方联系人。地格强攻只接受本步提供的地格候选。两种强攻均限横纵坐标各相距至多 5 格。主机检查归属、当前可操作状态、供电、武器选择、射程和射线阻挡。蓄能、转向、装填期间仍需独立验证射程。候选轮换与每类预算可能省略合法选择。建筑不因此获得移动、采矿或任意指定目标的权限。动作与同一建筑的维修、出售等命令互斥。没有下令时继续按引擎原有逻辑索敌。
+
 - `unload` 对应 `UnloadPassengers`
 - `deploy` 对应 `DeployMcv` 或 `ToggleInfantryDeploy`
 - `undeploy` 对应 `UndeployBuilding`。主机在 `--version` 声明 `undeploy` 后，控制器写入 `undeploy: true` 才启用候选。候选只针对本席当前允许收起的建筑，提交时复查引擎条件。基地车仍受 `mcvRedeploy` 限制
@@ -144,7 +154,7 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 
 坦克碉堡弹出复用 `unload`，此时执行者为本方建筑。
 
-每条提交重新检查本方归属、目标、视野和合法性。对象须出现在本步。移动候选仍采样半径 5/3/1，但参数坐标不受该半径或 `t` 行数限制。移动、警戒等地格指令要求当前可见且位于可玩区域。超武的地格目标可位于可玩区域内的迷雾、黑幕或敌方裂缝产生器覆盖下。力场护盾仍要求可见的有效建筑目标，超时空传送仍要求两次点击各自的 3×3 区域在可玩范围内。引擎继续应用各超武自身的目标限制，包括 Ares 规则中的 `SW.FireIntoShroud`。集结请求坐标必须在可玩区域内，实际落点由引擎按地形通行性和移动区域搜索。请求与实际落点均可位于不可见区域。基地车仍有 3×3 边界限制。采矿和格子强攻仍使用附近采样。两席复用只读 core 查询，不更换 PlayerPtr。`allowPowerToggle`、`allowSetArchive`、`allowPaidSuperweapons` 默认关闭。断电和付费要求 Ares，断电还需规则的 `TogglePowerAllowed`。计划模式不提供。
+每条提交重新检查本方归属、目标、视野和合法性。对象须出现在本步。移动候选仍采样半径 5/3/1，但参数坐标不受该半径或 `t` 行数限制。普通移动与警戒地格要求当前可见且位于可玩区域。战略行军与多点行军适用上文的地图授权。超武的地格目标可位于可玩区域内的迷雾、黑幕或敌方裂缝产生器覆盖下。力场护盾仍要求可见的有效建筑目标，超时空传送仍要求两次点击各自的 3×3 区域在可玩范围内。引擎继续应用各超武自身的目标限制，包括 Ares 规则中的 `SW.FireIntoShroud`。集结请求坐标必须在可玩区域内，实际落点由引擎按地形通行性和移动区域搜索。请求与实际落点均可位于不可见区域。基地车仍有 3×3 边界限制。采矿和格子强攻仍使用附近采样。两席复用只读 core 查询，不更换 PlayerPtr。`allowPowerToggle`、`allowSetArchive`、`allowPaidSuperweapons` 默认关闭。断电和付费要求 Ares，断电还需规则的 `TogglePowerAllowed`。计划模式不提供。
 
 Stock 超时空先提交 `ChronoSphereSpecial` 的源格；主机必须先看到其命令被引擎接纳并确认精确源格，之后才公布 `ChronoWarpSpecial` 的目标能力。每席仅保留一个待完成的源；引擎清除选择或完成后即不能重复提交目标。Ares 付费两段则使用引擎的单次事务票据，收到已保存的票据后才公布目的类型。两步不能放在同一批。
 

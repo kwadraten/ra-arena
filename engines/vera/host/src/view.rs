@@ -688,7 +688,16 @@ impl<'a> Projection<'a> {
                 }
             }
         }
+        let mut fixed = buildings.iter().copied()
+            .filter(|&id| checks.offers_static_fire(id)).collect::<Vec<_>>();
+        if !fixed.is_empty() {
+            let offset = (checks.sim.session().tick()/16) as usize % fixed.len();
+            fixed.rotate_left(offset);
+        }
         for role in [Role::Engineer, Role::Spy, Role::Combat] {
+            if role == Role::Combat {
+                self.static_targets(&fixed, &enemies);
+            }
             for id in ids() {
                 if self.target_full() {
                     break;
@@ -742,6 +751,7 @@ impl<'a> Projection<'a> {
                 }
             }
         }
+        self.static_cells(&fixed);
         'moves: for id in ids() {
             let Some((e, ty)) = checks.actor(id) else {
                 continue;
@@ -760,6 +770,46 @@ impl<'a> Projection<'a> {
                     if !matches!(kind, Kind::ForceCell | Kind::Harvest) || self.terrain(cell) {
                         self.offer(Order::actor(kind, id, x.into(), y.into()));
                     }
+                }
+            }
+        }
+    }
+
+    fn static_targets(&mut self, fixed: &[u64], enemies: &[u64]) {
+        // Leave space for unit orders even on densely fortified maps.
+        let cap=self.writer.counts[Budget::Target as usize]+80;
+        for &id in fixed.iter().take(16) {
+            let Some(b)=self.checks.sim.entities().get(id) else {continue};
+            let mut peers=enemies.iter().filter_map(|&other|{
+                let u=self.checks.sim.entities().get(other)?;
+                let d=b.position.rx().abs_diff(u.position.rx()).max(b.position.ry().abs_diff(u.position.ry()));
+                Some((d,other))
+            }).collect::<Vec<_>>();
+            peers.sort_unstable_by_key(|x| x.0);
+            for (_,target) in peers.into_iter().take(32) {
+                for k in [Kind::Attack,Kind::ForceTarget] {
+                    if self.target_full() || self.writer.counts[Budget::Target as usize]>=cap{return}
+                    self.offer_target(k,id,target);
+                }
+            }
+        }
+    }
+
+    fn static_cells(&mut self, fixed:&[u64]){
+        // A deterministic rotating sample. Selection never consults the
+        // occupants of a cell, including any spies and disguised vehicles.
+        let step=(self.checks.sim.session().tick()/16) as usize;
+        let width=(64 / fixed.len().max(1)).clamp(4,32);
+        for &id in fixed.iter().take(16){
+            let Some(b)=self.checks.sim.entities().get(id) else {continue};
+            let (x,y)=(b.position.rx(),b.position.ry());
+            for i in 0..width{
+                if self.writer.full(Budget::ForceCell)||self.writer.full(Budget::Order){return}
+                let ix=((step*width+i)*37%121) as i16;
+                let Some(p)=x.checked_add_signed(ix%11-5).zip(y.checked_add_signed(ix/11-5)) else {continue};
+                let order=Order::actor(Kind::ForceCell,id,p.0.into(),p.1.into());
+                if self.checks.validate(&order).is_some()&&self.terrain(p){
+                    self.offer(order);
                 }
             }
         }
@@ -845,20 +895,23 @@ impl ExplorationMap {
         if !writer.append(&[], format_args!(/* VR1:explored */ "M\n")) { return false; }
         if !live_seat { return true; }
         for row in self.0.chunk_by(|a, b| a.0 == b.0) {
-            let mut known = row.iter().filter(|&&(y, x, _)| checks.sim.fog().is_cell_revealed(checks.owner, x, y));
-            let Some(&(y, start, land)) = known.next() else { continue; };
-            let symbol = |x, kind| {
-                let table = if crate::contacts::visible_ground(checks.sim, checks.owner, x, y) {
+            let mut known = row.iter().filter_map(|&(y, x, land)| {
+                let sight = crate::contacts::ground_sight(checks.sim, checks.owner, x, y);
+                sight.explored.then_some((y, x, land, sight.visible))
+            });
+            let Some((y, start, land, visible)) = known.next() else { continue; };
+            let symbol = |visible, kind| {
+                let table = if visible {
                     b"ghijklmnopqr"
                 } else {
                     b"0123456789ab"
                 };
                 char::from(table[kind as usize])
             };
-            let mut cells = String::from(symbol(start, land));
-            for &(_, x, land) in known {
+            let mut cells = String::from(symbol(visible, land));
+            for (_, x, land, visible) in known {
                 cells.extend(std::iter::repeat_n('f', x as usize - start as usize - cells.len()));
-                cells.push(symbol(x, land));
+                cells.push(symbol(visible, land));
             }
             if !writer.append(&[], format_args!(/* VR1:span */ "m\t{y}\t{start}\t{cells}\n")) { return false; }
         }
@@ -1119,6 +1172,7 @@ mod tests {
             map_knowledge: false,
             public_visuals: false,
             strategic_movement: false,
+            native_paths: false,
             undeploy: false,
         };
         let view = observe_with(&checks, 0, ext);

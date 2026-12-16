@@ -21,6 +21,8 @@
 - `allies` 共享盟友的在场单位和建筑，支持在本席迷雾中查阅，包含归属、位置、类型、血量以及可用的星级、维修模式、装载量和驻军信息。盟友别名以 `l` 开头，不能用来指挥盟军。
 - `exploredTerrain` 是探索底图。每行 `{y,x,cells}` 从 `x` 开始连续编码。`0–9`、`a–b` 表示已探索但当前不可见的 0–11 类基础地形，`g–r` 表示当前可见的同类地形，`f` 或缺失格表示尚无探索数据。SDK 的 `explored_cell_at` 可查询格子的 `kind` 和 `visible`。用 `cell_sample(view, x, y)` 读取本步视野与实时地形。格子已失视时只保留视野状态，缺少探索数据时视野为未知，仍可读取本步提供的采样。返回的物件和覆盖物名称只在本次回调内有效。
 - 有 `exploredTerrain` 时，具有相应能力的己方单位可以用 `march` 或 `attack_march` 向迷雾或黑幕内的地格下令。引擎按单位移动规则寻路；目标格的障碍和对象需要实际探索才会出现在观测里。
+- 本步能力含 `march_path` 或 `attack_march_path` 时，可一次提交 2 至 6 个互不重复的地格。例如 `ra_arena::request::march_path(tick, actor, {{41, 82}, {46, 84}, {48, 85}})` 生成一条请求，只占一个单位的一个操作名额。坐标分量均在 0 至 511 之间，每个地格须满足同类单点行军的地图和视野要求。未提供路径能力时继续用原单点接口。
+- 首点开始行军，后续地格交给原生计划模式。任务未变且仍在前进时，可省略该单位的新命令。重发会替换原路线。新目标、受阻或危险出现时可另行改令。一个批次中，多个单位的排队节点一旦重合，从那里起的后续地格和动作须一致，包含同时结束。首点不参与这个限制。
 - `economy`（若提供）含 `credits`、`powerOutput`、`powerDrain`；供电不足会影响建造与部分设施。`production` 列出生产类别、规则 `type`、`progress`（0–100）、`state`（`building`、`paused`、`ready`、`queued`）及 `queued`（该型号额外排队数，不含在制件）。
 - `terrain` 为可见格采样，不是整张地图；`kind == 5` 是资源格，`gems: true` 标示彩矿，`object` 可报告树木或矿柱（如 `TIBTRE01`），`overlay` 可报告墙、桥面、岩石或箱子。若提供 `cargo`，它是本方矿车装载量；`occupants` / `capacity` 是可驻军建筑的现员 / 容量，不报告敌方驻军现员。缺可选字段不是协议错误。
 
@@ -31,6 +33,7 @@
 - 不超过本步 `maxOrdersPerStep`；每单位或建筑每步最多一令；`produce`、`hold`、`resume`、`cancel` 每生产类别每步合计最多一令。生产类别为 `building`、`defense`、`infantry`、`vehicle`、`aircraft`、`naval`。同一步只可操作一次超武，同一墙格只卖一次。
 - 当前步的动作 ID、执行者/目标别名不能跨步使用；过期、非法、重复或超限的回复可能导致弃权。合法批内按序提交，较早的命令改变局面后，较晚的命令也可能失效。
 - 完整模式从基地车开局：先找 `deploy`，再从 `produce` 选当前科技允许的型号，及时用 `place` 安放就绪建筑（候选不是格子的穷举）。`repair` 是建筑扳手，`sell` 是出售，不是收车。矿车用 `harvest`；战斗优先用 `attack` 对可见对象，或 `attack_move` 前往候选格。额外能力（如 `stop`、`scatter`、`guard`、`force_attack`、`set_rally`、`primary_factory`）仅在本步提供时使用。
+- 在 VERA20K 对局中，`attack` 和 `force_attack` 的 `unit` 也可能来自 `buildings`。有 `target` 的建筑攻击只指向当前可辨认的敌人。没有 `target` 的 `force_attack` 只能使用当步提供的地格候选。历史位置和已探索地形不能替代候选。防御建筑仍可自动索敌，未列出手动候选也可能开火。
 - 工程师的 `capture` 与 `engineer_repair` 分别用于占领和进入受损己方建筑维修。上运输载具用 `board` 候选，不用 `enter`；运输车持续接收移动指令可能一直不产生登车候选。`unload` 按引擎条件执行；`enter` / `garrison` 作用于符合条件的建筑。维修 IFV 可报告 `mode: "repair"`，并提供 `repair_vehicle`。
 - `disguise`、`infiltrate`、`plant_c4`、`detonate` 等特殊动作以本步候选或能力为准。超武开启时，从 `superweapons` 读取可发射的武器和 `cell` / `none` 目标形状。
 - `enemySuperweaponTimers` 提供敌方界面公开的 `player`、`type` 和 `displaySecondsRemaining`。显示秒数按界面规则取剩余帧数除以 15 的整数部分。显示 0 不保证已经就绪。没有敌方可执行请求或精确帧数。

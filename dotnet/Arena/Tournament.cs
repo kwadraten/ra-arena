@@ -108,7 +108,7 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
                     .Concat(view.Enemies.Concat(view.NeutralBuildings).Select(e => (contacts[e.Id], e.Id)))
                     .ToDictionary(pair => pair.Item1, pair => pair.Id, StringComparer.Ordinal);
                 return new(request.Kind, currentAliases[request.Unit!], request.Target is { } target ? currentAliases[target] : request.X ?? 0,
-                    request.Y ?? 0);
+                    request.Y ?? 0, Waypoints: BotProtocol.PathTail(request));
             }).ToArray(), null);
         }
         catch (BotFault fault)

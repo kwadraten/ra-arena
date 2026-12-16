@@ -53,6 +53,8 @@
 | `attack_move` | `a` / `c` | `cell` | — |
 | `march` | `c` | `cell` | — |
 | `attack_march` | `c` | `cell` | — |
+| `march_path` | `c` | `cell` | 追加 1–5 组 x y |
+| `attack_march_path` | `c` | `cell` | 追加 1–5 组 x y |
 | `harvest` | `a` | `cell` | — |
 | `force_attack` | `a` | `cell` | — |
 | `attack` | `a` | `object` | — |

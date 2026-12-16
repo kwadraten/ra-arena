@@ -142,6 +142,27 @@ internal static class SelfTest
             "P\tRussians\tRussians\tai\tdefeated\tother\n" +
             "e\t700\t13\t12\tvehicle\tMTNK\t80\towner\tArabs\nt\t13\t12\t0\n" +
             "n\t801\t11\t12\tbuilding\tCAOILD\t100\towner\tNeutral\nt\t11\t12\t0\n";
+        // A static gun has only an 'o' record. A fire offer must never turn
+        // the building into a mobile actor or bypass current sight proof.
+        string towerView = roster.Replace("MTNK", "MGTK") +
+            "o\t2\t12\t10\tbuilding\tNALASR\t400\t400\nt\t14\t12\t0\n";
+        const string towerFire = "a\tattack\t2\t700\t0\na\tforce_attack_target\t2\t700\t0\na\tforce_attack\t2\t14\t12\n";
+        var battery = NativeView.ParseVera(towerView + towerFire).Filter(3, [10, 10], new());
+        Require(battery.Units.Length == 0 && battery.Actions.Length == 4 &&
+                battery.Actions.Count(a => a.Unit == battery.Buildings.Single().Id) == 3 &&
+                battery.Actions.Count(a => a.Kind == "force_attack") == 2 &&
+                battery.Actions.Count(a => a.Target == battery.Enemies.Single().Id) == 2 &&
+                battery.Actions.Any(a => a is { Kind: "force_attack", Target: null, X: 14, Y: 12 }),
+                "VR1 structure fire preserves public aliases and the ground/target distinction");
+        foreach (string invalid in new[]
+        {
+            "move\t2\t14\t12", "harvest\t2\t14\t12", "capture\t2\t801\t0",
+            "force_attack\t2\t14\t13", "force_attack_target\t2\t801\t0",
+            "force_attack_target\t2\t2\t0", "force_attack_target\t2\t703\t0",
+            "attack\t2\t703\t0", "attack\t99\t700\t0", "attack\t2\t801\t0"
+        })
+            RejectVera(towerView + "a\t" + invalid + "\n", false);
+        RejectVera(towerView.Replace("t\t13\t12\t0\n", "") + towerFire, false);
         var transfers = new EnemyAliases();
         BotView Contact(string raw) => Parse(raw).Filter(3, [10, 10], new(), transfers);
         string transferred = roster.Replace("\towner\tArabs", "\towner\tRussians");
@@ -238,6 +259,9 @@ internal static class SelfTest
         Reject(policy + "a\tforce_attack\t13\t13\t11\n"); // no sight proof
         Reject(policy + "a\tforce_attack\t13\t512\t12\n");
         Reject(policy + "a\tforce_attack_target\t13\t13\t0\n");
+        Reject(policy + "a\tattack\t20\t701\t0\n");
+        Reject(policy + "a\tforce_attack\t20\t13\t12\n");
+        Reject(policy + "a\tforce_attack_target\t20\t701\t0\n");
         Reject(policy.Replace("v\t3", "v\t2") + permitted);
         Require(Parse((policy + permitted).Replace("t\t11\t12\t0\n", ""))
             .Filter(13, [20, 23], new()).Actions.Count(a => a.Kind == "capture") == 1,

@@ -245,6 +245,7 @@ fn run_match(
     let mut terrain = vec![view::TerrainMemory::new(); controlled.len()];
     let mut history: Vec<[HashSet<u64>; 2]> = vec![Default::default(); controlled.len()];
     let mut commands = Vec::with_capacity(10);
+    let mut pending_commits = Vec::with_capacity(seats);
     let mut deliveries = Vec::with_capacity(8);
     let max_frames = cfg.frame_cap()?;
     let sim_started = Instant::now();
@@ -259,6 +260,14 @@ fn run_match(
             break false;
         }
         commands.clear();
+        let mut links = actions::paths::Links::default();
+        // PlanMgr dispatches a commit before processing edits from the same
+        // frame. Queue just one commit per seat in the following frame.
+        for owner in pending_commits.drain(..) {
+            if let Some(record) = sim.encode_plan_commit_record(owner) {
+                commands.push(CommandEnvelope::new(owner, frame + 1, Command::PlanningRecord { record }));
+            }
+        }
         review_pending.clear();
         deliveries.clear();
         let mut receipt = None;
@@ -336,7 +345,10 @@ fn run_match(
                     .entry((orders_sent[seat] - sent_before) as usize)
                     .or_default() += 1;
                 let start = commands.len();
-                let mut rejected = !batch_shape_valid(&orders, cfg.max_orders_per_step);
+                let mut paths = actions::paths::Batch::default();
+                let planned: Vec<_> = orders.iter().filter(|o| o.kind.path()).map(|o| o.subject).collect();
+                let mut rejected = !batch_shape_valid(&orders, cfg.max_orders_per_step)
+                    || !planned.is_empty() && !sim.planning_selection_has_capacity(owner, &planned);
                 let mut positions = (receipt_seat == Some(seat) && !orders.is_empty())
                     .then(|| Vec::with_capacity(orders.len()));
                 let review_start = review_pending.len();
@@ -349,7 +361,13 @@ fn run_match(
                         ) || view.own.iter().any(|o| o.id == order.arg1)
                             || history[seat].iter().any(|ids| ids.contains(&order.arg1)))
                     {
-                        if let Some(command) = checks.validate_with(&order, ext) {
+                        let request = if order.kind.path() {
+                            paths.prepare(&checks, ext, &order, commands.len())
+                        } else {
+                            checks.validate_with(&order, ext).map(Some)
+                                .or_else(|| checks.march_request(&order, ext).then_some(None))
+                        };
+                        if let Some(Some(command)) = request {
                             if let Some(rows) = positions.as_mut() { rows.push(Some(commands.len())); }
                             if review.is_some() {
                                 review_pending.push((commands.len(), review::describe(
@@ -357,7 +375,7 @@ fn run_match(
                                 )));
                             }
                             commands.push(CommandEnvelope::new(owner, frame + 1, command));
-                        } else if checks.march_request(&order, ext) {
+                        } else if request.is_some() {
                             if let Some(rows) = positions.as_mut() { rows.push(None); }
                         } else {
                             rejected = true;
@@ -373,8 +391,13 @@ fn run_match(
                         writeln!(output, "REJECT {seat} {seq}")?;
                         output.flush()?;
                     }
-                } else if let Some(rows) = positions {
-                    receipt = Some((seat, ack[seat], rows));
+                } else {
+                    if paths.stage(owner, frame + 1, &mut commands, &mut links) {
+                        pending_commits.push(owner);
+                    }
+                    if let Some(rows) = positions {
+                        receipt = Some((seat, ack[seat], rows));
+                    }
                 }
             }
         }
@@ -422,6 +445,7 @@ fn run_match(
         if hash.is_some() {
             let accepted = next.take_admitted_commands();
             if let Some(out) = review.as_mut() {
+                review_pending.retain(|(i, _)| links.complete(*i, &commands, &accepted));
                 review::admitted(out, &mut review_pending, &commands, &accepted)?;
             }
             if let Some((seat, seq, positions)) = receipt {
@@ -432,7 +456,8 @@ fn run_match(
                     .filter(|cmd| cmd.owner == game.owners[seat])
                     .collect();
                 let bits: String = positions.into_iter().map(|position| {
-                        let Some(command) = position.map(|i| &commands[i]) else { return '0'; };
+                        let Some(command) = position.filter(|&i| links.complete(i, &commands, &accepted))
+                            .map(|i| &commands[i]) else { return '0'; };
                         if let Some(index) =
                             available.iter().position(|candidate| *candidate == command)
                         {
@@ -447,7 +472,7 @@ fn run_match(
                 output.flush()?;
             }
             for cmd in &accepted {
-                if !matches!(cmd.payload, Command::PlaceProducedMobile { .. })
+                if !matches!(cmd.payload, Command::PlaceProducedMobile { .. } | Command::PlanningRecord { .. })
                     && let Some(seat) = game.owners.iter().position(|&id| id == cmd.owner)
                 {
                     admitted[seat] += 1;
@@ -643,6 +668,7 @@ fn run_match(
 fn batch_shape_valid(orders: &[actions::Order], limit: usize) -> bool {
     let mut keys = HashSet::with_capacity(orders.len());
     orders.len() <= limit && orders.iter().all(|order| keys.insert(order.key()))
+        && actions::paths::compatible(orders)
 }
 
 #[cfg(test)]
@@ -766,6 +792,7 @@ pub fn view_extensions(cfg: &MatchConfig) -> Extensions {
         map_knowledge: cfg.map_knowledge,
         public_visuals: cfg.public_visuals,
         strategic_movement: cfg.strategic_movement,
+        native_paths: cfg.native_paths && cfg.strategic_movement,
         undeploy: cfg.undeploy,
         ..Extensions::default()
     }

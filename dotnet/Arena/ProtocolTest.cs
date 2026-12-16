@@ -296,6 +296,34 @@ internal static class ProtocolTest
                     NativeView.ResolveRequest(view, token + "512:0") is null, $"map presence gates {kind}");
         }
 
+        var routing = view with
+        {
+            Units = [view.Units[0] with { Id = "u1", Capabilities = ["march", "march_path", "stop"] },
+                     view.Units[0] with { Id = "u2", Capabilities = ["march_path", "attack_march_path"] }]
+        };
+        const string route = "r:2:march_path:u1:9:10:25:36:50:49";
+        var move = NativeView.ResolveRequest(routing, route)!;
+        require(move is { X: 9, Y: 10 } && BotProtocol.PathTail(move) is [(25, 36), (50, 49)] &&
+                Vr1Orders.Encode(new(move.Kind, 7, 9, 10, Waypoints: BotProtocol.PathTail(move))) ==
+                    "march_path\t7\t9\t10\t25\t36\t50\t49" &&
+                NativeView.ResolveRequest(view, route) is null &&
+                NativeView.ResolveRequest(routing with { ExploredTerrain = null }, route) is null &&
+                NativeView.ResolveRequest(routing, "r:2:attack_march_path:u2:0:0:511:0") is not null,
+                "only negotiated paths. Recheck every cell, preserve the exact sequence");
+        foreach (string token in new[] {
+            "r:2:march_path:u1:1:2", "r:2:march_path:u1:1:2:3", "r:2:march_path:u1:1:2:3:512",
+            "r:2:march_path:u1:1:2:3:-1", "r:2:march_path:u1:1:2:3:4:1:2",
+            "r:2:march_path:u1:1:2:3:4:5:6:7:8:9:10:11:12:13:14", "r:2:march:u1:9:10:11:12",
+            "r:2:attack_march_path:u1:1:2:3:4", "r:2:march_path:e1:1:2:3:4", "r:1:march_path:u1:1:2:3:4",
+        }) require(NativeView.ResolveRequest(routing, token) is null, $"invalid path {token}");
+        foreach (string other in new[] { "r:2:stop:u1", "r:2:march_path:u2:7:11:25:36:60:59",
+                                         "r:2:march_path:u2:7:11:25:36", "r:2:attack_march_path:u2:7:11:25:36:50:49" })
+            await BotPackagingTest.ExpectFaultAsync("ids", "invalid_action", routing, require, route, other);
+        const string follower = "r:2:march_path:u2:8:11:25:36:50:49";
+        using (var worker = await BotPackagingTest.Start("ids", route, follower))
+            require((await worker.DecideOrdersAsync(routing, 2000, default)) is [route, follower],
+                    "two independent leads may converge on a common suffix");
+
         // A targeted grant is independent of the local terrain sample and the
         // optional exploration grid. The host checks the actual map and rules.
         foreach (var sample in new[] { view, view with { ExploredTerrain = null } })

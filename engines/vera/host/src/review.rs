@@ -109,6 +109,12 @@ pub fn describe(
         o.kind.name()
     };
     let mut row = json!({"player":seat_label(seat),"issuedFrame":frame,"executeFrame":frame+1,"batchIndex":index,"kind":name,"status":"admitted"});
+    if o.kind.path() {
+        // The click sequence is public input. Never log positions fetched
+        // from the live planning graph or infer which nodes were reached.
+        row["waypoints"] = json!(o.cell().into_iter().chain(o.waypoints.iter().copied()).collect::<Vec<_>>());
+        row["scheduledCommitFrame"] = json!(frame + 2);
+    }
     if o.subject != 0 {
         row["actor"] = json!(object(checks, owners, o.subject));
     }

@@ -6,6 +6,7 @@ namespace RaArena;
 internal static partial class BotProtocol
 {
     internal const int CapabilitiesPerActor = 17;
+    internal const int MaxPathPoints = 6;
 
     internal static bool ProductionCategory(string kind) =>
         kind is "building" or "defense" or "infantry" or "vehicle" or "aircraft" or "naval";
@@ -14,21 +15,22 @@ internal static partial class BotProtocol
         kind is "set_rally" or "primary_factory" or "power_toggle" or "set_archive";
 
     internal static bool RequiresTerrain(string kind) =>
-        kind is "march" or "attack_march";
+        kind is "march" or "attack_march" or "march_path" or "attack_march_path";
 
     internal enum CandidateGuard
     {
         Unknown,
         DamagedBuilding,
+        FireEnemy,
+        FireSample,
+        FireVisible,
         InfantryCapture,
         InfantryEnemyBuilding,
         InfantryEnemyInfantry,
         InfantryRepair,
         Mobile,
-        MobileEnemy,
         MobileSample,
         MobileTransport,
-        MobileVisible,
         Offer,
         OwnBuilding,
         QueueActive,
@@ -44,9 +46,10 @@ internal static partial class BotProtocol
     internal static CandidateGuard GuardFor(string kind) => kind switch
     {
         "move" or "attack_move" or "deploy" => CandidateGuard.Mobile,
-        "harvest" or "force_attack" => CandidateGuard.MobileSample,
-        "attack" => CandidateGuard.MobileEnemy,
-        "force_attack_target" => CandidateGuard.MobileVisible,
+        "harvest" => CandidateGuard.MobileSample,
+        "force_attack" => CandidateGuard.FireSample,
+        "attack" => CandidateGuard.FireEnemy,
+        "force_attack_target" => CandidateGuard.FireVisible,
         "capture" => CandidateGuard.InfantryCapture,
         "infiltrate" => CandidateGuard.InfantryEnemyBuilding,
         "engineer_repair" => CandidateGuard.InfantryRepair,
@@ -98,6 +101,7 @@ internal static partial class BotProtocol
         "stop" or "scatter" or "guard" or "primary_factory" or "power_toggle" => "self",
         "guard_cell" or "move" or "attack_move" or "march" or "attack_march" or "set_rally" => "cell",
         "guard_target" or "move_target" or "attack_move_target" or "enter" or "garrison" or "plant_c4" or "recycle" or "set_archive" => "object",
+        "march_path" or "attack_march_path" => "path",
         _ => null,
     };
 
@@ -146,6 +150,7 @@ internal static partial class BotProtocol
         return ParameterShape(kind) switch
         {
             "self" when f.Length == 4 => new(token, kind, actor),
+            "path" => ResolvePath(view, token, f),
             "cell" when f.Length == 6 && Cell(f[4], out int x) && Cell(f[5], out int y) &&
                 (!BotProtocol.RequiresTerrain(kind) || view.ExploredTerrain is not null ||
                  view.Terrain.Any(t => t.X == x && t.Y == y))
@@ -212,6 +217,8 @@ internal static class Vr1Orders
         var text = FormattableString.Invariant($"{order.Kind}\t{order.Subject}\t{order.Arg1}\t{order.Arg2}");
         if (order.Type is not null) text += $"\t{order.Type}";
         if (order.Category is not null) text += $"\t{order.Category}";
+        if (order.Waypoints is { } points)
+            foreach (var (x, y) in points) text += FormattableString.Invariant($"\t{x}\t{y}");
         return text;
     }
 }

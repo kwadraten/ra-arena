@@ -19,7 +19,8 @@ internal sealed record NativeEnemy(int Id, int X, int Y, string Category, string
 /// country, human/AI driver, defeat state, and the observing seat itself.
 internal sealed record NativePlayer(string Name, string? Country, bool Human, bool Defeated, bool Own);
 internal sealed record NativeOrder(string Kind, int Subject, int Arg1, int Arg2,
-                                  string? Type = null, string? Category = null);
+                                  string? Type = null, string? Category = null,
+                                  (int X, int Y)[]? Waypoints = null);
 
 /// A controller's copy of one seat's visible terrain for VERA `terrainDelta`
 /// views: `t` rows add or change a cell, `r` rows remove one. The parser
@@ -441,15 +442,21 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         {
             int actor = order.Subject, target = order.Arg1;
             bool infantry = controllable.ContainsKey(actor) && detailed[actor].Category == "infantry";
+            // A VR1 static gun receives only host-validated fire candidates.
+            // It never joins the controllable (mobile) set. Preserve YR1.
+            bool staticFire = vera && sdk == 6 && OwnBuilding(actor);
+            bool enemyShot = enemy.ContainsKey(target) && (controllable.ContainsKey(actor) ||
+                staticFire && TargetSight(target));
             bool allowed = BotProtocol.GuardFor(order.Kind) switch
             {
                 CandidateGuard.Mobile => controllable.ContainsKey(actor),
-                CandidateGuard.MobileEnemy => controllable.ContainsKey(actor) && enemy.ContainsKey(target),
+                CandidateGuard.FireEnemy => enemyShot,
                 CandidateGuard.MobileSample => controllable.ContainsKey(actor) &&
                     (!vera && order.Kind == "harvest" || land.ContainsKey((order.Arg1, order.Arg2))),
-                CandidateGuard.MobileVisible => controllable.ContainsKey(actor) && actor != target &&
-                    (enemy.ContainsKey(target) || neutral.ContainsKey(target) || OwnBuilding(target)
-                     || controllable.ContainsKey(target)),
+                CandidateGuard.FireSample => (controllable.ContainsKey(actor) || staticFire) &&
+                    land.ContainsKey((order.Arg1, order.Arg2)),
+                CandidateGuard.FireVisible => enemyShot || controllable.ContainsKey(actor) && actor != target &&
+                    (neutral.ContainsKey(target) || OwnBuilding(target) || controllable.ContainsKey(target)),
                 CandidateGuard.InfantryCapture => infantry && (EnemyBuilding(target) || neutral.ContainsKey(target)),
                 CandidateGuard.InfantryRepair => infantry && OwnBuilding(target) &&
                     (!vera || detailed[target].Hp < detailed[target].MaxHp),

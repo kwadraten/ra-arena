@@ -7,6 +7,8 @@ kinds = [
   { name = "attack_move", variant = "AttackMove", scope = "Cell" },
   { name = "march", variant = "March", scope = "Cell" },
   { name = "attack_march", variant = "AttackMarch", scope = "Cell" },
+  { name = "march_path", variant = "MarchPath", scope = "Cell" },
+  { name = "attack_march_path", variant = "AttackMarchPath", scope = "Cell" },
   { name = "harvest", variant = "Harvest", scope = "Cell" },
   { name = "force_attack", variant = "ForceCell", scope = "ForceCell" },
   { name = "attack", variant = "Attack", scope = "Target" },
@@ -98,4 +100,6 @@ commands = ["WAIT", "ORDER", "BATCH"]
 fields = ["kind", "subject", "arg1", "arg2"]
 product_tail = ["type", "category"]
 special_tail = ["type"]
+# A path has the immediate click followed by bounded native planning nodes.
+max_path_points = 6
 separator = "\t\t"

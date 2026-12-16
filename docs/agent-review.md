@@ -40,7 +40,7 @@ v2 快照的 `projectiles` 是该帧全图可绘制投射体的 `[x,y,z]` 数组
 
 记录包含 `issuedFrame`、`executeFrame`、`player`、从零开始的 `batchIndex`、`kind` 和 `status`。按指令需要给出 `actor`、`target`、产品或超武 `type`。对象仅描述下单时的所属席位、类型和坐标。战略移动目标经过调整时，`target.cell` 仍是请求坐标，`commandCell` 为提交给引擎的坐标。`admitted` 表示引擎已接纳，不能据此断定操作成功、单位到达或发生伤害。同帧不同席位的显示次序没有先后手含义。
 
-只显示实际接纳的玩家指令。内置 AI 的自主行为没有对应的 Arena 下单流，`coverage` 显示 `unavailable`。连续移动保持为独立操作。当前 VR1 没有计划模式入口，不推测路径点、单位实际路线或战术意图。
+只显示实际接纳的玩家指令。内置 AI 的自主行为没有对应的 Arena 下单流，`coverage` 显示 `unavailable`。多次单点移动保持为独立操作。`march_path` 和 `attack_march_path` 各记一条，`waypoints` 按提交顺序包含首点及全部计划点。`executeFrame` 为首点执行帧，`scheduledCommitFrame` 是计划提交的预定帧。对局可能在提交前结束。判断实际转向或抵达需要结合后续观测。
 
 ## 统计
 

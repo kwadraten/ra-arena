@@ -103,6 +103,9 @@ pub struct MatchConfig {
     pub public_visuals: bool,
     #[serde(default)]
     pub strategic_movement: bool,
+    /// Opt in only when the VR1 controller negotiates native-paths-v1.
+    #[serde(default)]
+    pub native_paths: bool,
     /// Only project the new VR1 candidate to controllers that can parse it.
     #[serde(default)]
     pub undeploy: bool,

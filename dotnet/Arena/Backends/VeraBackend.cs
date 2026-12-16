@@ -32,6 +32,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private bool _undeploy;
     private bool _mapKnowledge;
     private bool _strategicMovement;
+    private bool _nativePaths;
 
     internal static string RequireHost(string? overridePath, string root)
     {
@@ -226,6 +227,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         manifest["undeploy"] = _undeploy;
         _strategicMovement = hostVersion?.Contains("strategic-movement", StringComparison.Ordinal) == true;
         manifest["strategicMovement"] = _strategicMovement;
+        _nativePaths = _strategicMovement && hostVersion!.Contains("native-paths-v1", StringComparison.Ordinal);
+        manifest["nativePaths"] = _nativePaths;
         if (cfg.Multi && !_multiSeat && testHost is null)
             throw new ArgumentException("This VERA host predates multi-seat matches; rebuild ra-arena-vera (cargo build --release --locked -p ra-arena-vera)");
         manifest["viewerVersion"] = viewer is not null ? await VersionAsync(viewer, ct) : null;
@@ -332,6 +335,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
             doc["mapKnowledge"] = true;
         if (_strategicMovement)
             doc["strategicMovement"] = true;
+        if (_nativePaths)
+            doc["nativePaths"] = true;
         Assets.WriteJson(config, doc);
         ProcessStartInfo info = StartInfo(host, "run", "--config", config, "--ra2-dir", game,
             "--replay-out", replay, "--controller", "stdio");

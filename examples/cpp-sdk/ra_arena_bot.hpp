@@ -286,6 +286,16 @@ inline std::string march(int tick, std::string_view actor, int x, int y) {
 inline std::string attack_march(int tick, std::string_view actor, int x, int y) {
     return "r:" + std::to_string(tick) + ":attack_march:" + std::string(actor) + ":" + std::to_string(x) + ":" + std::to_string(y);
 }
+inline std::string march_path(int tick, std::string_view actor, const std::vector<std::pair<int, int>>& points) {
+    std::string out = "r:" + std::to_string(tick) + ":march_path:" + std::string(actor);
+    for (auto [x, y] : points) out += ":" + std::to_string(x) + ":" + std::to_string(y);
+    return out;
+}
+inline std::string attack_march_path(int tick, std::string_view actor, const std::vector<std::pair<int, int>>& points) {
+    std::string out = "r:" + std::to_string(tick) + ":attack_march_path:" + std::string(actor);
+    for (auto [x, y] : points) out += ":" + std::to_string(x) + ":" + std::to_string(y);
+    return out;
+}
 inline std::string move_target(int tick, std::string_view actor, std::string_view target) {
     return "r:" + std::to_string(tick) + ":move_target:" + std::string(actor) + ":" + std::string(target);
 }

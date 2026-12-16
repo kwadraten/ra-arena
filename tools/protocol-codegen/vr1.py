@@ -174,7 +174,25 @@ fn parse_order(payload: &str) -> Option<Order> {
     } else {
         None
     };
+    let mut waypoints = Vec::new();
+    if kind.path() {
+        while let Some(field) = fields.next() {
+            if waypoints.len() + 1 >= MAX_PATH_POINTS {
+                return None;
+            }
+            let point = (parse_unsigned(field, @COORD@)? as u16,
+                         parse_unsigned(fields.next()?, @COORD@)? as u16);
+            if point == (arg1 as u16, arg2 as u16) || waypoints.contains(&point) {
+                return None;
+            }
+            waypoints.push(point);
+        }
+        if waypoints.is_empty() {
+            return None;
+        }
+    }
     fields.next().is_none().then_some(Order {
+        waypoints,
         kind,
         subject,
         arg1,
@@ -189,7 +207,8 @@ fn parse_order(payload: &str) -> Option<Order> {
 def replies(wire, limits):
     spec = wire["reply"]
     require(type(spec) is dict and set(spec) == {"input_bytes", "commands", "fields", "product_tail",
-                                                  "special_tail", "separator"}
+                                                  "special_tail", "separator", "max_path_points"}
+            and type(spec["max_path_points"]) is int and 2 <= spec["max_path_points"] <= 6
             and type(spec["input_bytes"]) is int and 1 <= spec["input_bytes"] <= 2**31 - 1
             and spec["commands"] == ["WAIT", "ORDER", "BATCH"] and spec["separator"] == "\t\t"
             and spec["fields"] == ["kind", "subject", "arg1", "arg2"]
@@ -208,7 +227,9 @@ def replies(wire, limits):
     for field in spec["product_tail"]:
         prop = "order." + field.title()
         cs.append(f'        if ({prop} is not null) text += $"\\t{{{prop}}}";')
-    cs += ["        return text;", "    }", "}", ""]
+    cs += ['        if (order.Waypoints is { } points)',
+           '            foreach (var (x, y) in points) text += FormattableString.Invariant($"\\t{x}\\t{y}");',
+           "        return text;", "    }", "}", ""]
 
     cells = " && ".join(f'{k} <= {limits["coordinate_max"]}' for k in ("arg1", "arg2"))
     gates = {
@@ -229,8 +250,10 @@ def replies(wire, limits):
     read = "\n".join(f"    let {k} = parse_unsigned(fields.next()?, WIRE_MAX)?;" for k in spec["fields"][1:])
     rust = ("// Generated from protocol/transport/vr1.toml and protocol/messages.toml. Do not edit.\n"
             f'pub const MAX_ORDERS_PER_STEP: usize = {limits["max_orders"]};\n'
+            f'pub const MAX_PATH_POINTS: usize = {spec["max_path_points"]};\n'
             f'const INPUT_CAP: u64 = {spec["input_bytes"]};\n')
     rust += (REPLY.replace("@WAIT@", wait).replace("@ORDER@", single).replace("@BATCH@", batch)
+             .replace("@COORD@", str(limits["coordinate_max"]))
              .replace("@SEP@", sep).replace("@READ@", read).replace("@RULES@", "\n".join(rules)))
     return "\n".join(cs), rust
 
@@ -262,5 +285,7 @@ def reference(wire, actions):
         shape = SHAPES.get(scope, "special")
         suffix = "product_tail" if shape in ("placement", "product") else "special_tail" if shape == "special" else None
         tail = " ".join(wire["reply"][suffix]) if suffix else "—"
+        if any(p["name"] == name and p["shape"] == "path" for p in actions["parameterized"]):
+            tail = f'追加 1–{wire["reply"]["max_path_points"] - 1} 组 x y'
         lines.append(f"| `{name}` | {tags} | `{shape}` | {tail} |")
     return "\n".join(lines) + "\n"

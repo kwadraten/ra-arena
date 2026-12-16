@@ -25,8 +25,8 @@ SHAPES = {"Target": "object", "TransportTarget": "object", "Cell": "cell", "Forc
           "WorldCell": "world_cell", "WorldTarget": "world_target"}
 GUARDS = {
     "Cell": {"mobile", "mobile_sample"},
-    "ForceCell": {"mobile_sample"},
-    "Target": {"infantry_capture", "infantry_enemy_building", "infantry_enemy_infantry", "infantry_repair", "mobile_enemy", "mobile_visible"},
+    "ForceCell": {"fire_sample"},
+    "Target": {"infantry_capture", "infantry_enemy_building", "infantry_enemy_infantry", "infantry_repair", "fire_enemy", "fire_visible"},
     "TransportTarget": {"mobile_transport", "repair_damaged_vehicle"},
     "WorldCell": {"sample"},
     "WorldTarget": {"visible"},
@@ -101,12 +101,13 @@ def validate(data, wire):
         require(set(row) >= {"name", "shape", "actor"} and
                 set(row) <= {"name", "shape", "actor", "target", "terrain"}, f"invalid parameter {name}")
         actor, shape = row["actor"], row["shape"]
-        require(actor in ("unit", "building") and shape in ("self", "object", "cell")
-                and kinds[name]["scope"] == {"self": actor.title(), "object": "Target", "cell": "Cell"}[shape],
+        require(actor in ("unit", "building") and shape in ("self", "object", "cell", "path")
+                and kinds[name]["scope"] == {"self": actor.title(), "object": "Target", "cell": "Cell", "path": "Cell"}[shape],
                 f"inconsistent shape for {name}")
         require(("target" in row) == (shape == "object") and
                 (shape != "object" or isinstance(row["target"], str) and row["target"] in TARGETS),
                 f"invalid target for {name}")
-        require("terrain" not in row or shape == "cell" and row["terrain"] == "sample_or_map",
+        require((shape != "path" or actor == "unit" and "terrain" in row) and
+                ("terrain" not in row or shape in ("cell", "path") and row["terrain"] == "sample_or_map"),
                 f"invalid terrain rule for {name}")
     return kinds, candidates, params

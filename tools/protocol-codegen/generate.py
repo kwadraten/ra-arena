@@ -76,6 +76,12 @@ def generate(data, wire, header, types, msg, view, grid, profile):
            *binary_formats(msg, view, grid, profile),
            "", declarations(types, "cpp"), "", "namespace request {"]
     for name, row in params.items():
+        if row["shape"] == "path":
+            cpp.extend([f"inline std::string {name}(int tick, std::string_view actor, const std::vector<std::pair<int, int>>& points) {{",
+                        f'    std::string out = "r:" + std::to_string(tick) + ":{name}:" + std::string(actor);',
+                        '    for (auto [x, y] : points) out += ":" + std::to_string(x) + ":" + std::to_string(y);',
+                        '    return out;', "}"])
+            continue
         args, tail = ARGS[row["shape"]]
         cpp.extend([f"inline std::string {name}(int tick, std::string_view actor{args}) {{",
                     f'    return "r:" + std::to_string(tick) + ":{name}:" + std::string(actor){tail};', "}"])

@@ -21,7 +21,8 @@ def switch(signature, pairs, fallback):
 
 def csharp(data, wire, kinds, candidates, params):
     lines = ["#nullable enable", "using System.Globalization;", "namespace RaArena;", "", "internal static partial class BotProtocol", "{",
-             f'    internal const int CapabilitiesPerActor = {wire["capabilities_per_actor"]};', ""]
+             f'    internal const int CapabilitiesPerActor = {wire["capabilities_per_actor"]};',
+             f'    internal const int MaxPathPoints = {wire["reply"]["max_path_points"]};', ""]
     for label, names in [
         ("ProductionCategory", data["categories"]),
         ("BuildingParameter", [n for n, p in params.items() if p["actor"] == "building"]),
@@ -79,6 +80,9 @@ def rust(data, wire, kinds, params):
         lines.append(f"    pub const {label}: &[Self] = &[")
         lines.extend(f'        Self::{kinds[n]["variant"]},' for n, p in params.items() if not actor or p["actor"] == actor)
         lines.append("    ];")
+    paths = " | ".join(f'Self::{kinds[n]["variant"]}' for n, p in params.items() if p["shape"] == "path")
+    lines += ["", "    pub fn path(self) -> bool {", f"        matches!(self, {paths})" if paths else "        false",
+              "    }"]
     march = " | ".join(f'Self::{kinds[n]["variant"]}' for n, p in params.items() if "terrain" in p)
     lines += ["", "    pub fn march(self) -> bool {", f"        matches!(self, {march})" if march else "        false",
               "    }", "}", "", "impl Order {", "    pub fn key(&self) -> OrderKey {",
@@ -117,6 +121,7 @@ REQUEST = """    // Request tokens carry only public aliases. Resolve against th
         return ParameterShape(kind) switch
         {
             "self" when f.Length == 4 => new(token, kind, actor),
+            "path" => ResolvePath(view, token, f),
             "cell" when f.Length == 6 && Cell(f[4], out int x) && Cell(f[5], out int y) &&
                 (!BotProtocol.RequiresTerrain(kind) || view.ExploredTerrain is not null ||
                  view.Terrain.Any(t => t.X == x && t.Y == y))

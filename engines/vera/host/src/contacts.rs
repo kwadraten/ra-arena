@@ -1,9 +1,10 @@
 use vera20k_core::{
-    map::entities::EntityCategory,
+    map::{cell_index::NativeCellIdentity, entities::EntityCategory},
     rules::{object_type::ObjectType, ruleset::RuleSet},
     sim::{
         cell_rect::cell_is_in_playfield_height_aware, cloak_disguise::VisualCharacterQuery,
         game_entity::GameEntity, intern::InternedId, movement::locomotor::MovementLayer,
+        vision::cell_shroud_lattice,
         world::Simulation,
     },
 };
@@ -48,6 +49,46 @@ pub fn category(e: &GameEntity, ty: &ObjectType) -> &'static str {
     }
 }
 
+/// State of a world cell on a live seat's flat shroud lattice. Sight and gap
+/// flags are stored at the projected location, not at the world coordinates.
+/// As in FogState::shows_objects_to, either sample can show an odd-height cell.
+/// An absent native slot never proves sight or prior exploration to Arena.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct GroundSight {
+    pub explored: bool,
+    pub visible: bool,
+}
+
+pub(crate) fn ground_sight(sim: &Simulation, viewer: InternedId, x: u16, y: u16) -> GroundSight {
+    let fog = sim.fog();
+    let current = sim.session().game_options().fog_of_war;
+    let mut result = GroundSight::default();
+    let mut sample = |x, y| {
+        let known = fog.is_cell_revealed(viewer, x, y);
+        result.explored |= known;
+        let lit = if current {
+            fog.is_cell_visible(viewer, x, y)
+        } else {
+            known
+        };
+        result.visible |= lit
+            && !fog.is_cell_gap_covered(viewer, x, y)
+            && !fog.arena_cell_has_hostile_gap(viewer, x, y);
+    };
+    if let Some(terrain) = sim.resolved_terrain() {
+        let (first, next) = cell_shroud_lattice(terrain, (x, y));
+        for slot in [Some(first), next].into_iter().flatten() {
+            if let NativeCellIdentity::Real(index) = slot {
+                let cell = &terrain.cells()[index];
+                sample(cell.rx, cell.ry);
+            }
+        }
+    } else {
+        sample(x, y);
+    }
+    result
+}
+
 pub(crate) fn visible_ground(sim: &Simulation, viewer: InternedId, x: u16, y: u16) -> bool {
     // The engine can reveal a defeated house's map for post-defeat viewing.
     // Arena never grants that observer view to a bot during the outcome delay.
@@ -58,15 +99,7 @@ pub(crate) fn visible_ground(sim: &Simulation, viewer: InternedId, x: u16, y: u1
     {
         return false;
     }
-    let fog = sim.fog();
-    // With legacy fog disabled, YR shows explored cells; shroud and hostile
-    // gaps still hide them. Full-map reveal (e.g. SpySat) is not current sight.
-    let lit = if sim.session().game_options().fog_of_war {
-        fog.is_cell_visible(viewer, x, y)
-    } else {
-        fog.is_cell_revealed(viewer, x, y)
-    };
-    lit && !fog.arena_cell_has_hostile_gap(viewer, x, y)
+    ground_sight(sim, viewer, x, y).visible
 }
 
 pub fn visible_contact(

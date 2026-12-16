@@ -1,3 +1,5 @@
+mod static_fire;
+pub(crate) mod paths;
 use vera20k_core::{
     map::{entities::EntityCategory, resolved_terrain::NativeCellQuery},
     rules::{object_type::ObjectType, ruleset::RuleSet},
@@ -72,6 +74,8 @@ pub struct Order {
     pub arg2: u64,
     pub product: Option<(String, ProductionCategory)>,
     pub superweapon: Option<String>,
+    /// Additional planning nodes after the ordinary first click.
+    pub waypoints: Vec<Cell>,
 }
 
 impl Order {
@@ -83,6 +87,7 @@ impl Order {
             arg2,
             product: None,
             superweapon: None,
+            waypoints: Vec::new(),
         }
     }
 
@@ -94,6 +99,7 @@ impl Order {
             arg2: y.into(),
             product: Some((ty.into(), lane)),
             superweapon: None,
+            waypoints: Vec::new(),
         }
     }
 
@@ -142,6 +148,7 @@ pub struct Extensions {
     pub map_knowledge: bool,
     pub public_visuals: bool,
     pub strategic_movement: bool,
+    pub native_paths: bool,
 }
 
 fn near(e: &GameEntity, (x, y): Cell) -> bool {
@@ -380,6 +387,11 @@ impl<'a> Checks<'a> {
     fn actor_supports(&self, id: u64, e: &GameEntity, ty: &ObjectType, kind: Kind) -> bool {
         match kind {
             Kind::Stop | Kind::Move | Kind::March | Kind::MoveTarget | Kind::Enter => true,
+            Kind::MarchPath | Kind::AttackMarchPath => {
+                self.sim.planning_selection_refusal(&[id]).is_none()
+                    && self.sim.planning_selection_has_capacity(self.owner, &[id])
+                    && (kind == Kind::MarchPath || self.can_attack_move(id))
+            }
             Kind::Recycle => self.sim.arena_recycle_allowed(id),
             Kind::Scatter => e.seldom.tether.partner().is_none(),
             Kind::Guard | Kind::GuardCell | Kind::GuardTarget => {
@@ -404,7 +416,9 @@ impl<'a> Checks<'a> {
             Kind::PARAMETERIZED
                 .iter()
                 .copied()
-                .filter(|&kind| (!kind.march() || ext.strategic_movement) && self.actor_supports(id, e, ty, kind))
+                .filter(|&kind| (!kind.march() || ext.strategic_movement)
+                    && (!kind.path() || ext.native_paths)
+                    && self.actor_supports(id, e, ty, kind))
                 .collect()
         } else {
             Kind::BUILDING_PARAMETERS
@@ -751,6 +765,7 @@ impl<'a> Checks<'a> {
             || (force
                 && (relation == Relation::Own && !building && self.actor(target).is_none()
                     || relation == Relation::Enemy
+                        && !static_fire::disguise_capable(kind)
                         && matches!(
                             self.action(actor, object_target, false),
                             ArenaAction::Attack { .. }
@@ -796,7 +811,10 @@ impl<'a> Checks<'a> {
     }
 
     fn can_place(&self, ty: &ObjectType, (x, y): Cell, lifted: Option<&LiftedUnit>) -> bool {
-        if !self.foundation_visible(ty, (x, y)) {
+        // Remote placement needs sight. A self-deployer has no selectable
+        // destination: the engine lifts it from its own site and checks the
+        // actual foundation, including slopes, overlays and other occupants.
+        if lifted.is_none() && !self.foundation_visible(ty, (x, y)) {
             return false;
         }
         let cells = self.sim.resolved_terrain().map(NativeCellQuery::isolated);
@@ -838,7 +856,11 @@ impl<'a> Checks<'a> {
         match e.category() {
             EntityCategory::Unit if ty.deploys_into.is_some() => {
                 let yard = self.rules.object(ty.deploys_into.as_deref()?)?;
-                let origin = (x.checked_sub(1)?, y.checked_sub(1)?);
+                // Match VERA's deploy_origin_from_unit_cell, including small
+                // DeploysInto foundations that stay at the unit's own cell.
+                let (width, height) = yard.foundation.dimensions();
+                let shift = u16::from(width > 2 || height > 2);
+                let origin = (x.checked_sub(shift)?, y.checked_sub(shift)?);
                 let inside =
                     policy::allows_move(x.into(), y.into(), true, |x, y| self.playfield(x, y));
                 (inside && self.can_place(yard, origin, Some(&LiftedUnit::of(self.sim, id))))
@@ -942,6 +964,10 @@ impl<'a> Checks<'a> {
     }
 
     pub fn validate_with(&self, order: &Order, ext: Extensions) -> Option<Command> {
+        // A multi-leg request may never silently shrink into a single click.
+        if order.kind.path() || !order.waypoints.is_empty() {
+            return None;
+        }
         let scope = order.kind.scope();
         if scope == Scope::SuperWeapon {
             return self.superweapon_command(order, ext);
@@ -972,6 +998,11 @@ impl<'a> Checks<'a> {
         }
         if order.product.is_some() {
             return None;
+        }
+        if matches!(order.kind, Kind::Attack | Kind::ForceTarget | Kind::ForceCell)
+            && self.sim.entities().get(order.subject).is_some_and(|e| e.category() == EntityCategory::Structure)
+        {
+            return self.static_fire(order);
         }
         if scope == Scope::Building
             || order.kind == Kind::Unload && self.own_building(order.subject).is_some()
@@ -1129,7 +1160,8 @@ impl<'a> Checks<'a> {
     }
 
     pub fn march_request(&self, order: &Order, ext: Extensions) -> bool {
-        ext.strategic_movement && order.kind.march() && self.capability(order.subject, order.kind)
+        ext.strategic_movement && order.kind.march() && !order.kind.path()
+            && order.waypoints.is_empty() && self.capability(order.subject, order.kind)
             && order.cell().is_some_and(|cell| self.visible_cell(cell) ||
                 (ext.map_knowledge && self.sim.playfield_bounds().is_some_and(|bounds|
                     bounds.contains_geometry_packed(cell.0.into(), cell.1.into()))))

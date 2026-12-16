@@ -32,6 +32,8 @@ action_kinds! {
     AttackMove: "attack_move" => Cell,
     March: "march" => Cell,
     AttackMarch: "attack_march" => Cell,
+    MarchPath: "march_path" => Cell,
+    AttackMarchPath: "attack_march_path" => Cell,
     Harvest: "harvest" => Cell,
     ForceCell: "force_attack" => ForceCell,
     Attack: "attack" => Target,
@@ -83,6 +85,8 @@ impl Kind {
         Self::AttackMove,
         Self::March,
         Self::AttackMarch,
+        Self::MarchPath,
+        Self::AttackMarchPath,
         Self::MoveTarget,
         Self::AttackMoveTarget,
         Self::SetRally,
@@ -101,8 +105,12 @@ impl Kind {
         Self::SetArchive,
     ];
 
+    pub fn path(self) -> bool {
+        matches!(self, Self::MarchPath | Self::AttackMarchPath)
+    }
+
     pub fn march(self) -> bool {
-        matches!(self, Self::March | Self::AttackMarch)
+        matches!(self, Self::March | Self::AttackMarch | Self::MarchPath | Self::AttackMarchPath)
     }
 }
 

@@ -7,6 +7,8 @@ int main(int argc, char** argv) {
     if (request::superweapon(2, "S") != "r:2:superweapon:S" ||
         request::superweapon(2, "C", 9, 10) != "r:2:superweapon:C:9:10" ||
         request::stop(2, "u1") != "r:2:stop:u1" ||
+        request::march_path(2, "u1", {{3, 4}, {10, 12}}) != "r:2:march_path:u1:3:4:10:12" ||
+        request::attack_march_path(2, "u1", {{0, 7}, {511, 10}, {8, 6}}) != "r:2:attack_march_path:u1:0:7:511:10:8:6" ||
         request::guard_target(2, "u1", "u2") != "r:2:guard_target:u1:u2" ||
         request::set_rally(2, "b1", 0, 511) != "r:2:set_rally:b1:0:511")
         return 2;

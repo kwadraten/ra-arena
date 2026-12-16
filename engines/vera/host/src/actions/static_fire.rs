@@ -1,0 +1,156 @@
+//! Static gun orders are candidates only. Keep structures out of the mobile
+//! actor list and the movement/transport/capability path. The engine's mobile
+//! click projection tests rally/undeploy permissions for a building, so a gun
+//! uses the engine's own power, selection, weapon and range queries directly.
+use super::*;
+use vera20k_core::sim::combat::{
+    can_fire_at_target_in_query,
+    fire_error::FireError,
+    line_of_fire::{CellBuildings, LineOfFireInputs},
+};
+
+impl<'a> Checks<'a> {
+    pub(super) fn manual_turret(&self, id: u64) -> Option<(&'a GameEntity, &'a ObjectType)> {
+        let (e, ty) = self.own_building(id)?;
+        let sim = self.sim;
+        if !ty.selectable
+            || ty.no_manual_fire()
+            || ty.spawned
+            || e.in_construction_bstate()
+            || [e.mission.current().known(), e.mission.queued().known()]
+                .contains(&Some(MissionType::Construction))
+            || e.berserk.is_active()
+            || e.is_warped_out()
+            || e.is_warping_in()
+            || e.deactivated.is_offline()
+            || sim.entities().is_under_emp(id)
+            // Same gate as power_system::is_building_powered. PowerStates
+            // exposes a public per-house read, not its backing map.
+            || ty.powered
+                && ty.power_drain() > 0
+                && sim.power_states().get(&e.owner()).is_some_and(|p| !p.has_full_power())
+            || !sim.object_is_selectable(id, self.rules)
+            || self.role(e, ty) != Role::Combat
+        {
+            return None;
+        }
+        Some((e, ty))
+    }
+    pub(crate) fn offers_static_fire(&self, id: u64) -> bool {
+        self.manual_turret(id).is_some()
+    }
+    pub(super) fn static_fire(&self, o: &Order) -> Option<Command> {
+        let id = o.subject;
+        let (e, ty) = self.manual_turret(id)?;
+        let sim = self.sim;
+        let target = match o.kind {
+            Kind::Attack | Kind::ForceTarget if o.arg2 == 0 && o.arg1 != id => {
+                let other = sim.entities().get(o.arg1)?;
+                let p = (other.position.rx(), other.position.ry());
+                if !self.visible_cell(p)
+                    || visible_contact(sim, self.rules, self.owner, o.arg1)?.1 != Relation::Enemy
+                {
+                    return None;
+                }
+                let obj = vera20k_core::sim::world::entity_object_type(
+                    sim.interner(),
+                    other,
+                    self.rules,
+                )?;
+                if obj.immune {
+                    return None;
+                }
+                if o.kind == Kind::Attack {
+                    if !obj.legal_target || sim.selected_warhead_type_immune(self.rules, id, o.arg1)
+                    {
+                        return None;
+                    }
+                } else if !near(e, p) || obj.legal_target && !disguise_capable(obj) {
+                    return None;
+                }
+                TargetKind::Entity(o.arg1)
+            }
+            Kind::ForceCell => {
+                let p = o.cell()?;
+                if p == (e.position.rx(), e.position.ry()) || !near(e, p) || !self.visible_cell(p) {
+                    return None;
+                }
+                TargetKind::Cell(p.0, p.1)
+            }
+            _ => return None,
+        };
+        sim.effective_shared_cell_dummy().detached(|| {
+            let cells = NativeCellQuery::canonical(sim.resolved_terrain()?);
+            let shot = combat_weapon::select_weapon_against_in_query(
+                self.rules,
+                e,
+                ty,
+                &combat_weapon::attacker_facts(e, ty),
+                Some(&target),
+                sim.entities(),
+                sim.terrain_objects(),
+                sim.overlay_grid(),
+                sim.session().binary_frame(),
+                sim.interner(),
+                Some(&cells),
+                Some(sim.house_alliances()),
+            )?
+            .1?;
+            // GetFireError can return Rearm before reaching the distance test
+            // (especially for a charging prism). Query CanFireAt separately,
+            // including the live firing position, foundations and walls.
+            if shot.weapon.damage < 0
+                || !can_fire_at_target_in_query(
+                    sim.entities(),
+                    sim.terrain_objects(),
+                    sim.overlay_grid(),
+                    sim.session().binary_frame(),
+                    self.rules,
+                    sim.interner(),
+                    id,
+                    &target,
+                    &cells,
+                    Some(sim.house_alliances()),
+                    &LineOfFireInputs {
+                        overlay_grid: sim.overlay_grid(),
+                        overlay_registry: Some(self.rules.overlay_registry()),
+                        alliances: Some(sim.house_alliances()),
+                        buildings: Some(CellBuildings::of(sim.occupancy(), sim.entities())),
+                    },
+                    Some(&target),
+                )
+                || !matches!(
+                    sim.selected_weapon_fire_error(self.rules, id, target, true),
+                    FireError::Ok | FireError::Facing | FireError::Rotating | FireError::Rearm
+                )
+            {
+                return None;
+            }
+            match target {
+                TargetKind::Cell(x, y)
+                    if !shot.warhead.temporal
+                        && self
+                            .rules
+                            .weapon_projectile(shot.weapon)
+                            .is_some_and(|p| p.ag) =>
+                {
+                    Some(Command::ForceAttackCell {
+                        attacker_id: id,
+                        target_rx: x,
+                        target_ry: y,
+                    })
+                }
+                TargetKind::Entity(target_id) => Some(Command::Attack {
+                    attacker_id: id,
+                    target_id,
+                }),
+                _ => None,
+            }
+        })
+    }
+}
+
+/// Type data only. Never expose whether a disguise currently exists.
+pub(super) fn disguise_capable(obj: &ObjectType) -> bool {
+    obj.agent || obj.perma_disguise || obj.disguise_when_still
+}

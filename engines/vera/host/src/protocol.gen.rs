@@ -1,5 +1,6 @@
 // Generated from protocol/transport/vr1.toml and protocol/messages.toml. Do not edit.
 pub const MAX_ORDERS_PER_STEP: usize = 128;
+pub const MAX_PATH_POINTS: usize = 6;
 const INPUT_CAP: u64 = 16384;
 
 fn parse_reply(line: &str, seat: usize) -> Result<Reply> {
@@ -78,7 +79,25 @@ fn parse_order(payload: &str) -> Option<Order> {
     } else {
         None
     };
+    let mut waypoints = Vec::new();
+    if kind.path() {
+        while let Some(field) = fields.next() {
+            if waypoints.len() + 1 >= MAX_PATH_POINTS {
+                return None;
+            }
+            let point = (parse_unsigned(field, 511)? as u16,
+                         parse_unsigned(fields.next()?, 511)? as u16);
+            if point == (arg1 as u16, arg2 as u16) || waypoints.contains(&point) {
+                return None;
+            }
+            waypoints.push(point);
+        }
+        if waypoints.is_empty() {
+            return None;
+        }
+    }
     fields.next().is_none().then_some(Order {
+        waypoints,
         kind,
         subject,
         arg1,

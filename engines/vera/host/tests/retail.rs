@@ -20,6 +20,13 @@ use vera20k_core::sim::{
     world::{ArenaAction, FrameEffects, TickLane},
 };
 
+#[path = "retail/ground.rs"]
+mod ground;
+#[path = "retail/paths.rs"]
+mod paths;
+#[path = "retail/tower.rs"]
+mod tower;
+
 fn fixture() -> MatchConfig {
     MatchConfig::load(
         &Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../examples/vera-match.json"),

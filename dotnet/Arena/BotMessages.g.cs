@@ -110,10 +110,12 @@ internal sealed record BotReply(
             ? value.GetString()! : throw BotFault.Create("invalid_action");
         string[] ids = batch ? ActionIds.EnumerateArray().Select(ReadId).ToArray() : [ReadId(ActionId)];
         var keys = new HashSet<string>(StringComparer.Ordinal);
+        BotProtocol.PathBatch? paths = null;
         foreach (var id in ids)
         {
             var action = view.Actions.FirstOrDefault(a => a.Id == id) ?? BotProtocol.ResolveRequest(view, id);
-            if (action is null || batch && action.Kind == "wait" || !keys.Add(BotProtocol.BatchKey(action)))
+            if (action is null || batch && action.Kind == "wait" || !keys.Add(BotProtocol.BatchKey(action)) ||
+                BotProtocol.ParameterShape(action.Kind) == "path" && !(paths ??= new()).Include(action))
                 throw BotFault.Create("invalid_action");
         }
         return ids is ["wait"] ? [] : ids;

@@ -45,10 +45,9 @@ mod tests {
 
     #[test]
     fn candidate_vectors_decode_as_controller_orders() {
-        let vectors: Vec<[String; 3]> = serde_json::from_str(include_str!(
-            "../../../../tests/protocol/candidates.json"
-        ))
-        .unwrap();
+        let vectors: Vec<[String; 3]> =
+            serde_json::from_str(include_str!("../../../../tests/protocol/candidates.json"))
+                .unwrap();
         for [kind, args, _] in vectors {
             let payload = format!("{kind}\t{}", args.replace(' ', "\t"));
             let order = parse_order(&payload).unwrap_or_else(|| panic!("{payload}"));
@@ -125,6 +124,45 @@ mod tests {
         );
         assert!(parse_reply(&format!("BATCH 1 129\t{body}\t\tstop\t200\t0\t0"), 1).is_err());
         assert!(parse_reply("BATCH 1 2\tstop\t1\t0\t0\t\tunknown\t2\t0\t0", 1).is_err());
+    }
+
+    #[test]
+    fn bounded_path_pairs_need_a_distinct_authorized_verb() {
+        for name in ["march_path", "attack_march_path"] {
+            let body = format!("{name}\t1\t0\t1\t511\t0");
+            let order = parse_order(&body).unwrap();
+            assert!(order.kind.path());
+            assert_eq!(order.waypoints, [(511, 0)]);
+            for suffix in [
+                "",
+                "\t1",
+                "\t0\t1",
+                "\t0\t511\t0\t511",
+                "\t512\t0",
+                "\t-1\t4",
+                "\t1\t2\t3\t4\t5\t6\t7\t8\t9\t10\t11\t12",
+            ] {
+                let invalid = format!("{name}\t1\t0\t1{suffix}");
+                assert!(parse_order(&invalid).is_none(), "{invalid}");
+            }
+        }
+        for wire in [
+            "march\t1\t0\t1\t0\t2",
+            "attack_move\t1\t0\t1\t0\t2",
+            "march_path\t0\t0\t1\t0\t2",
+        ] {
+            assert!(parse_order(wire).is_none(), "{wire}");
+        }
+        let Reply::Batch { orders, .. } = parse_reply(
+            "BATCH 0 2\tattack_march_path\t1\t0\t1\t0\t2\t0\t3\t\tstop\t2\t0\t0",
+            0,
+        )
+        .unwrap() else {
+            panic!("path is a single actor order")
+        };
+        assert_eq!(orders.len(), 2);
+        assert_eq!(orders[0].waypoints, [(0, 2), (0, 3)]);
+        assert_eq!(orders[1].kind, Kind::Stop);
     }
 
     #[test]
