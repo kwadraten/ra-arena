@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use anyhow::Result;
 
 use crate::app::frontend::skirmish::{
-    build_overlay_presentation, house_color_map_for_launch_session,
+    build_overlay_presentation, house_color_map_for_launch_session, override_replay_house_colors,
 };
 use crate::app::loading::fresh_scenario::{
     FreshMapMaterialization, FreshScenarioLoadContextDescriptor, FreshScenarioParts,
@@ -3359,7 +3359,7 @@ fn load_map_first_step(
                                     // Campaigns retain authored house colors. Skirmish CreateHouses supplies
                                     // player priorities and the Neutral/Special LightGrey schemes, even when
                                     // the multiplayer map has no [Houses] section.
-                                    let house_color_map: HouseColorMap = skirmish_launch_session
+                                    let mut house_color_map: HouseColorMap = skirmish_launch_session
                                         .map(|launch| {
                                             house_color_map_for_launch_session(
                                                 launch,
@@ -3369,6 +3369,17 @@ fn load_map_first_step(
                                             )
                                         })
                                         .unwrap_or_else(|| house_roster.color_map());
+                                    if let LoadingStartup::Replay { display_colors, .. } = &startup
+                                        && !display_colors.is_empty()
+                                        && let Some(launch) = skirmish_launch_session
+                                    {
+                                        override_replay_house_colors(
+                                            &mut house_color_map,
+                                            launch,
+                                            &rules.color_schemes,
+                                            display_colors,
+                                        )?;
+                                    }
                                     let bridge_destroyability_mode = skirmish_launch_session
                                         .map(|launch| {
                                             BridgeDestroyabilityMode::SkirmishOrMultiplayer {

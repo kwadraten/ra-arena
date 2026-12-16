@@ -65,6 +65,7 @@ fn replay_install_uses_recorded_rules_and_keeps_skirmish_map_construction() {
             launch = launch.with_rule_policy(policy);
         }
         let startup = LoadingStartup::Replay {
+            display_colors: Vec::new(),
             launch: Box::new(launch),
             seed: crate::app::match_bootstrap::MatchSeed {
                 value: 73,

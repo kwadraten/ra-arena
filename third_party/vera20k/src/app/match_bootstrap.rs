@@ -589,6 +589,8 @@ pub enum LoadingStartup {
     /// validates its log; this variant never installs a live network service.
     Replay {
         launch: Box<crate::sim::scenario_bootstrap::MatchLaunchDescriptor>,
+        /// Rendering overrides for the immutable recorded launch.
+        display_colors: Vec<(String, String)>,
         seed: MatchSeed,
         game_mode: ScenarioGameMode,
         native_id_prefix: u32,
@@ -1228,6 +1230,7 @@ mod tests {
 
         let mut session = explicit_session();
         let replay = |game_mode| LoadingStartup::Replay {
+            display_colors: Vec::new(),
             launch: Box::new(
                 crate::sim::scenario_bootstrap::MatchLaunchDescriptor::from_resolved(
                     session.clone(),

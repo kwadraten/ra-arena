@@ -64,6 +64,28 @@ pub fn house_color_map_for_launch_session(
     colors
 }
 
+pub fn override_replay_house_colors(
+    colors: &mut HouseColorMap,
+    session: &SkirmishLaunchSession,
+    schemes: &[ColorSchemeEntry],
+    overrides: &[(String, String)],
+) -> anyhow::Result<()> {
+    let slots = normalized_launch_slots(session);
+    for (player, scheme) in overrides {
+        let slot = slots
+            .iter()
+            .find(|slot| slot.owner_name.eq_ignore_ascii_case(player))
+            .ok_or_else(|| anyhow::anyhow!("unknown replay player {player:?}"))?;
+        let entry = scheme_entry_by_name(schemes, scheme)
+            .and_then(|entry| u8::try_from(entry).ok())
+            .map(HouseColorIndex)
+            .filter(|&entry| entry != crate::rules::house_colors::NO_REMAP)
+            .ok_or_else(|| anyhow::anyhow!("unknown replay color scheme {scheme:?}"))?;
+        colors.insert(slot.owner_name.clone(), entry);
+    }
+    Ok(())
+}
+
 /// Resident overlay, bridge and radar presentation derived from already-bound
 /// registries and explicit display descriptors. It owns no gameplay frames.
 pub struct OverlayPresentationAssets {

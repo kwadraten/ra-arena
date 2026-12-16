@@ -2535,6 +2535,7 @@ impl App {
                         crate::app::loading::pump::LoadingRequest::replay(
                             startup,
                             request.map_beside.as_deref(),
+                            &request.display_colors,
                         )
                     });
                     match loading {

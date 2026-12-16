@@ -33,6 +33,7 @@ pub struct Options {
     pub offscreen: bool,
     pub resolution: Resolution,
     pub lock_view: Option<usize>,
+    pub display_colors: Vec<(String, String)>,
 }
 
 impl Options {
@@ -43,6 +44,7 @@ impl Options {
         let (mut retail, mut replay, mut resolution) = (None, None, None);
         let mut offscreen = false;
         let mut lock_view = None;
+        let mut display_colors: Vec<(String, String)> = Vec::new();
         while let Some(flag) = args.next() {
             match flag.to_str() {
                 Some("--ra2-dir") if retail.is_none() => {
@@ -56,6 +58,23 @@ impl Options {
                     ));
                 }
                 Some("--offscreen") if !offscreen => offscreen = true,
+                Some("--replay-color") => {
+                    let value = args.next().context("--replay-color needs PLAYER=COLOR")?;
+                    let (player, color) = value
+                        .to_str()
+                        .and_then(|value| value.rsplit_once('='))
+                        .context("--replay-color needs PLAYER=COLOR")?;
+                    let (player, color) = (player.trim(), color.trim());
+                    ensure!(
+                        !player.is_empty() && !color.is_empty(),
+                        "--replay-color needs PLAYER=COLOR"
+                    );
+                    ensure!(
+                        !display_colors.iter().any(|(name, _)| name.eq_ignore_ascii_case(player)),
+                        "duplicate --replay-color player {player:?}"
+                    );
+                    display_colors.push((player.to_owned(), color.to_owned()));
+                }
                 Some("--lock-view") if lock_view.is_none() => {
                     lock_view = Some(
                         args.next()
@@ -82,6 +101,7 @@ impl Options {
             offscreen,
             resolution: resolution.unwrap_or(Resolution::DEFAULT),
             lock_view,
+            display_colors,
         })
     }
 }
@@ -112,6 +132,12 @@ pub enum Command {
     },
     VideoMeta {},
     VideoProbe {},
+    VideoProject {
+        #[serde(default)]
+        points: Vec<[i32; 3]>,
+        #[serde(default)]
+        units: Vec<u64>,
+    },
     Overlay {
         info: Option<bool>,
         sidebar: Option<bool>,
@@ -186,6 +212,37 @@ pub fn sample_frames(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn parses_replay_colors_and_rejects_duplicate_players() {
+        let parse = |first, second| {
+            Options::parse(
+                [
+                    "stdin",
+                    "--ra2-dir",
+                    "retail",
+                    "--replay-color",
+                    first,
+                    "--replay-color",
+                    second,
+                ]
+                .into_iter()
+                .map(OsString::from),
+            )
+        };
+        assert_eq!(
+            parse(" Bot=One = Green ", "Bot Two=Orange").unwrap().display_colors,
+            [
+                ("Bot=One".to_owned(), "Green".to_owned()),
+                ("Bot Two".to_owned(), "Orange".to_owned()),
+            ]
+        );
+        assert!(matches!(
+            parse("Bot=Green", " bOT =Orange"),
+            Err(error) if error.to_string().contains("duplicate")
+        ));
+        assert!(parse("Bot=Green", "Other= ").is_err());
+    }
 
     #[test]
     fn preserves_id_on_typed_error_and_parses_valid_command() {

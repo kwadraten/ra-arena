@@ -211,7 +211,7 @@ impl ReplayLaunch {
             startup.map_name(),
             startup.map_sha256(),
         )?;
-        let loading = LoadingRequest::replay(startup, map.as_deref())?;
+        let loading = LoadingRequest::replay(startup, map.as_deref(), &[])?;
         Ok(Self {
             from,
             replay: std::sync::Arc::new(replay),
@@ -245,6 +245,7 @@ impl LoadingRequest {
     pub(crate) fn replay(
         startup: &crate::sim::replay::ReplayStartup,
         map_beside: Option<&str>,
+        display_colors: &[(String, String)],
     ) -> anyhow::Result<Self> {
         let map_file = map_beside.unwrap_or(startup.map_name());
         let seed = crate::app::match_bootstrap::MatchSeed {
@@ -255,6 +256,7 @@ impl LoadingRequest {
         let game_mode = startup.recorded_game_mode();
         let native_id_prefix = startup.native_id_prefix()?;
         let loading_startup = if let Some(start) = startup.authored_campaign() {
+            anyhow::ensure!(display_colors.is_empty(), "--replay-color requires a multiplayer replay");
             LoadingStartup::AuthoredCampaignReplay {
                 start: Box::new(start.clone()),
                 logical_map: startup.map_name().to_owned(),
@@ -268,6 +270,7 @@ impl LoadingRequest {
         } else {
             LoadingStartup::Replay {
                 launch: Box::new(startup.launch_descriptor(map_file)?),
+                display_colors: display_colors.to_vec(),
                 game_mode,
                 native_id_prefix,
                 seed,

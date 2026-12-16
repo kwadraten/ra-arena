@@ -97,6 +97,7 @@ fn network_replays_skip_outgoing_country_prefix_rules() {
         let mut request =
             LoadingRequest::unverified_legacy_skirmish(launch.clone(), tests::unverified_seed(77));
         request.startup = LoadingStartup::Replay {
+            display_colors: Vec::new(),
             launch: Box::new(
                 crate::sim::scenario_bootstrap::MatchLaunchDescriptor::from_resolved(launch)
                     .unwrap(),

@@ -2,8 +2,12 @@
 
 use super::{Loaded, Simulation};
 use crate::{
+    app::{AppState, input::camera},
+    map::entities::EntityCategory,
+    render::locomotor_visual,
     sim::intern::InternedId,
     skirmish_launch::{LaunchHumanRole, LaunchStartPosition},
+    util::lepton::absolute_leptons_to_screen,
 };
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -100,12 +104,99 @@ pub(super) fn probe(sim: &Simulation, seats: &[Seat]) -> Value {
                 if hp <= 0
                     || !entity.lifecycle.object_alive()
                     || entity.in_limbo()
+                {
+                    return None;
+                }
+                let seat = seats.iter().position(|seat| seat.owner == entity.owner())? + 1;
+                Some(json!([id, entity.position.rx(), entity.position.ry(), hp, seat]))
+            })
+            .collect(),
+    )
+}
+
+pub(super) struct Projection {
+    camera: [f32; 2],
+    zoom: f32,
+    origin: [f32; 2],
+    viewport: [u32; 4],
+}
+
+impl Projection {
+    pub(super) fn current(state: &AppState) -> Self {
+        let renderer = &state.renderer;
+        let screen = state.frontend.chrome.screen();
+        let input = &state.match_state.input;
+        let rect = camera::tactical_viewport_px(
+            &state.platform,
+            renderer,
+            screen,
+            state.match_state.match_presentation.sidebar_layout_spec(),
+            &state.settings,
+        );
+        let (x, y) = renderer.tactical_zoom(screen).map_or((0, 0), |view| view.origin);
+        Self {
+            // BatchRenderer::update_cameras snaps the world camera before drawing.
+            camera: [input.camera_x().round(), input.camera_y().round()],
+            zoom: input.zoom_level() * renderer.frame_scale(screen),
+            origin: [x as f32, y as f32],
+            viewport: renderer.frame_to_composition(screen, rect),
+        }
+    }
+
+    fn screen(&self, (x, y): (f32, f32)) -> [f32; 2] {
+        [
+            (x - self.camera[0]) * self.zoom + self.origin[0],
+            (y - self.camera[1]) * self.zoom + self.origin[1],
+        ]
+    }
+
+    pub(super) fn project(
+        &self,
+        sim: &Simulation,
+        seats: &[Seat],
+        points: &[[i32; 3]],
+        units: &[u64],
+    ) -> Value {
+        let [x, y, w, h] = self.viewport.map(|value| value as f32);
+        let bounds = [
+            self.camera[0] + x / self.zoom,
+            self.camera[1] + y / self.zoom,
+            self.camera[0] + (x + w) / self.zoom,
+            self.camera[1] + (y + h) / self.zoom,
+        ];
+        let projected: Vec<_> = points
+            .iter()
+            .map(|&[x, y, z]| self.screen(absolute_leptons_to_screen(x, y, z)))
+            .collect();
+        let entities: Vec<_> = units
+            .iter()
+            .filter_map(|&id| {
+                let entity = sim.entities().get(id)?;
+                if !entity.lifecycle.object_alive()
+                    || entity.in_limbo()
                     || !seats.iter().any(|seat| seat.owner == entity.owner())
                 {
                     return None;
                 }
-                Some(json!([id, entity.position.rx(), entity.position.ry(), hp]))
+                let (x, y) = locomotor_visual::screen_position(entity, locomotor_visual::HighTerrainLift::Native);
+                let y = y - f32::from(sim.entities().ion_blast_lift_pixels(entity.stable_id()));
+                let screen = self.screen((x, y));
+                let visible = bounds[0] <= x && x < bounds[2] && bounds[1] <= y && y < bounds[3];
+                Some(json!({
+                    "id": id,
+                    "leptons": camera::entity_lepton_coord(sim, entity),
+                    "screen": screen,
+                    "visible": visible,
+                    "mobile": entity.category() != EntityCategory::Structure,
+                }))
             })
-            .collect(),
-    )
+            .collect();
+        json!({
+            // Isometric world pixels, in [left, top, right, bottom) order.
+            "world_bounds": bounds,
+            "viewport": [x + self.origin[0], y + self.origin[1], w, h],
+            "points": projected,
+            "units": entities,
+        })
+    }
 }

@@ -421,6 +421,7 @@ pub struct ReplayLaunchRequest {
     pub(crate) live: Option<std::sync::mpsc::Receiver<crate::sim::replay::LiveReplayEvent>>,
     // ARENA-PATCH(4): only the Arena entry activates free spectating.
     pub(crate) arena: bool,
+    pub(crate) display_colors: Vec<(String, String)>,
 }
 
 // ARENA-PATCH(3): load both request kinds through the existing scenario loader.
@@ -512,13 +513,23 @@ pub(crate) fn parse_replay_args(args: Vec<OsString>) -> Result<AppLaunchMode> {
         .canonicalize()
         .context("replay retail directory")?;
     ensure!(retail_dir.is_dir(), "replay retail path is not a directory");
-    let capture_output = match args.next() {
-        None => None,
-        Some(flag) => {
+    let mut capture_output = None;
+    let mut display_colors: Vec<(String, String)> = Vec::new();
+    while let Some(flag) = args.next() {
+        if flag == OsStr::new("--replay-color") && arena && !follow {
+            let value = args.next().context("--replay-color needs PLAYER=COLOR")?;
+            let (player, color) = value
+                .to_str()
+                .and_then(|value| value.rsplit_once('='))
+                .map(|(player, color)| (player.trim(), color.trim()))
+                .filter(|(player, color)| !player.is_empty() && !color.is_empty())
+                .context("--replay-color needs PLAYER=COLOR")?;
             ensure!(
-                flag == OsStr::new("--replay-capture"),
-                "unexpected replay argument"
+                !display_colors.iter().any(|(name, _)| name.eq_ignore_ascii_case(player)),
+                "duplicate --replay-color for {player}"
             );
+            display_colors.push((player.to_owned(), color.to_owned()));
+        } else if flag == OsStr::new("--replay-capture") && capture_output.is_none() {
             let output = PathBuf::from(
                 args.next()
                     .context("--replay-capture needs a new PNG path")?,
@@ -540,10 +551,11 @@ pub(crate) fn parse_replay_args(args: Vec<OsString>) -> Result<AppLaunchMode> {
                 !output.exists() && !output.with_extension("json").exists(),
                 "replay capture output already exists"
             );
-            Some(output)
+            capture_output = Some(output);
+        } else {
+            bail!("unexpected replay argument: {}", flag.to_string_lossy());
         }
-    };
-    ensure!(args.next().is_none(), "unexpected replay argument");
+    }
     // ARENA-PATCH(3): following reads the startup once and streams future records off-thread.
     let (replay, replay_sha256, live) = if follow {
         #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
@@ -571,6 +583,7 @@ pub(crate) fn parse_replay_args(args: Vec<OsString>) -> Result<AppLaunchMode> {
         video: None,
         live,
         arena,
+        display_colors,
     };
     if !follow || path.is_file() {
         request.map_beside = map_beside_replay(

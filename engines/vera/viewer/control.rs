@@ -141,9 +141,9 @@ impl Loaded {
         Ok(Self { replay, map_beside })
     }
 
-    fn begin(&self, state: &mut AppState) -> Result<()> {
+    fn begin(&self, state: &mut AppState, display_colors: &[(String, String)]) -> Result<()> {
         let startup = self.replay.standalone_startup()?;
-        let loading = LoadingRequest::replay(startup, self.map_beside.as_deref())?;
+        let loading = LoadingRequest::replay(startup, self.map_beside.as_deref(), display_colors)?;
         state.external_launch.clear_replay_error();
         state
             .diag
@@ -338,7 +338,7 @@ impl Control {
             .unwrap_or(self.options.resolution);
         let replay = Loaded::new(replay, &self.options.retail)?;
         self.resize(state, size)?;
-        replay.begin(state)?;
+        replay.begin(state, &self.options.display_colors)?;
         self.loaded = Some(replay);
         self.player = self.options.lock_view.map(Player::Seat);
         self.camera = Camera::default();
@@ -545,6 +545,23 @@ impl Control {
                 );
                 Ok(video::probe(simulation(state)?, &self.seats))
             }
+            Command::VideoProject { points, units } => {
+                ensure!(
+                    self.options.lock_view.is_none() && state.match_state.watching_whole_map(),
+                    "video_project needs unlocked observer view"
+                );
+                let input = &mut state.match_state.input;
+                let saved = (input.camera_x(), input.camera_y(), input.zoom_level(), input.zoom_target());
+                let scroll = std::mem::take(input.pending_camera_scroll_mut());
+                self.apply_camera(state);
+                let projection = video::Projection::current(state);
+                let input = &mut state.match_state.input;
+                input.set_camera_position(saved.0, saved.1);
+                input.set_zoom_level(saved.2);
+                input.set_zoom_target(saved.3);
+                *input.pending_camera_scroll_mut() = scroll;
+                Ok(projection.project(simulation(state)?, &self.seats, &points, &units))
+            }
             Command::Overlay { info, sidebar } => {
                 ensure!(
                     info.is_some() || sidebar.is_some(),
@@ -644,7 +661,7 @@ impl Control {
         );
         loaded.hash(frame)?;
         if frame < simulation(state)?.session().tick() {
-            loaded.begin(state)?;
+            loaded.begin(state, &self.options.display_colors)?;
             self.pending = Some(Pending { id, frame, started });
             return Ok(Value::Null);
         }
@@ -796,30 +813,8 @@ impl Control {
         Ok(())
     }
 
-    fn render(&self, state: &mut AppState, event_loop: &ActiveEventLoop) -> Result<Image> {
+    fn apply_camera(&self, state: &mut AppState) {
         let Resolution(w, h) = self.options.resolution;
-        // Stock RA2/VERA can reveal the map on defeat. A locked export has no
-        // spectator phase: once the seat is defeated, emit black instead.
-        if let Some(i) = self.options.lock_view {
-            let owner = self
-                .seats
-                .get(i - 1)
-                .context("locked seat is not available")?
-                .owner;
-            let sim = simulation(state)?;
-            if sim.houses().get(&owner).is_none_or(|h| h.is_defeated()) {
-                return Ok(Image {
-                    w,
-                    h,
-                    pixels: vec![0; w as usize * h as usize * 4],
-                });
-            }
-            ensure!(
-                state.match_state.sim_runtime.replay_view() == Some(Some(owner))
-                    && !state.match_state.control.sandbox_full_visibility(),
-                "locked seat lost its presentation view"
-            );
-        }
         state.match_state.input.set_zoom_immediate(self.camera.zoom);
         camera::set_camera_position(&mut state.match_state.input, self.home);
         let (input, world) = state.match_state.camera_mut();
@@ -886,6 +881,33 @@ impl Control {
             &state.platform, &state.renderer, input, world, &state.settings,
             w as f32, h as f32,
         );
+    }
+
+    fn render(&self, state: &mut AppState, event_loop: &ActiveEventLoop) -> Result<Image> {
+        let Resolution(w, h) = self.options.resolution;
+        // Stock RA2/VERA can reveal the map on defeat. A locked export has no
+        // spectator phase: once the seat is defeated, emit black instead.
+        if let Some(i) = self.options.lock_view {
+            let owner = self
+                .seats
+                .get(i - 1)
+                .context("locked seat is not available")?
+                .owner;
+            let sim = simulation(state)?;
+            if sim.houses().get(&owner).is_none_or(|h| h.is_defeated()) {
+                return Ok(Image {
+                    w,
+                    h,
+                    pixels: vec![0; w as usize * h as usize * 4],
+                });
+            }
+            ensure!(
+                state.match_state.sim_runtime.replay_view() == Some(Some(owner))
+                    && !state.match_state.control.sandbox_full_visibility(),
+                "locked seat lost its presentation view"
+            );
+        }
+        self.apply_camera(state);
         let ms = state.radar_presentation_ms();
         let rules_source = state.frontend.chrome.rules_source();
         sidebar_render::advance_sidebar_credits(&mut state.match_state.presentation_mut(),
