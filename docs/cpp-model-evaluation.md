@@ -49,7 +49,7 @@
 四张官方地图均采用 1v1 自测模板，`contestant` 使用暂存的 `cpp` 产物，对手为四支 C++ 陪练（`themelios`、`stardust`、`iron`、`turtle`，不使用内置 AI）。[冰天雪地](../examples/ladder/sparring-cpp-1v1-ice.json) · [万福玛利亚](../examples/ladder/sparring-cpp-1v1-hail-mary.json) · [埃及之旅](../examples/ladder/sparring-cpp-1v1-egypt.json) · [沙丘一角](../examples/ladder/sparring-cpp-1v1-dune.json)
 
 - **地图池**：四张正版零售地图 `ice`（`XMP32S8.MAP`）、`hail-mary`（`XHAILMARY.MAP`）、`egypt`（`TOUROFEGYPT.MAP`）、`dune`（`PCOFDUNE.MAP`）均衡分布；逐案记录实际地图哈希。不再使用《每人一小块地》。
-- **对局参数**（与正式评测一致）：`rules: "full"`、`shortGame: true`、`mcvRedeploy: true`、`buildOffAlly: true`（VERA 默认开启）、`intervalFrames: 16`、`botMs: 600`、`maxGameMinutes: 35`（45 Hz 下 94,500 帧上限）、`trace: "none"`；每案显式固定从官方随机池中抽取的 `superweapons`（`false`/`true`）、`unitCount`（`0`/`10`）与 `startingCredits`（`5000`/`10000`/`20000`）。
+- **对局参数**（与正式评测一致）：`rules: "full"`、`shortGame: true`、`mcvRedeploy: true`、`buildOffAlly: true`（VERA 默认开启）、`intervalFrames: 16`、`botMs: 600`、`trace: "none"`。单局上限首轮为 94,500 帧（`maxGameMinutes: 35`），从第二轮起为 108,000 帧（`maxGameMinutes: 40`），两档均按 VERA 的 45 Hz 计时换算。每案显式固定从官方随机池中抽取的 `superweapons`（`false`/`true`）、`unitCount`（`0`/`10`）与 `startingCredits`（`5000`/`10000`/`20000`）。
 - **对手构成**：`--ranked-cpp` 下每个对手席均为 **staged C++ 陪练**（`themelios`、`stardust`、`iron`、`turtle`，不再使用内置 AI）；可信 `exe` 席位不进正式对子。每名对手在四张地图上的出场次数均衡，不允许对手池被某几名 dominate 而其余缺席。
 - 逐案固定地图、双方 waypoint、双方国家、随机规则参数组合以及 `seed` 和 `scenarioSeed`，写入 `configs/` 与结果表。默认每图 8 案（覆盖四名陪练与换边），共 **32 对子**。扩充按 8 案一组，每图追加 2 案。
 
@@ -103,7 +103,7 @@
 | --- | --- | --- |
 | 开局 | 0–24,000 | 基地落地、矿场/矿车上轨、首个交战指令帧；ramp 失败（卖厂、无收入）单列 |
 | 中局 | 24,000–64,000 | 产能维持、主攻任务推进、兵力峰值；生产崩溃或被迫防守单列 |
-| 残局 | 64,000–94,500 | 收尾能力：残敌清除、隐形/间谍搜捕、经济是否早已死亡 |
+| 残局 | 64,000 至当轮帧上限 | 收尾能力：残敌清除、隐形/间谍搜捕、经济是否早已死亡 |
 
 判读规则：
 

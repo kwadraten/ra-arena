@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Continue a Grok CLI evaluation on Linux until the agent confirms submission.
+"""Continue a Grok evaluation until explicit submission or the wake-up limit.
 
-Run with --root SEAT_DIR --previous SEGMENT_DIR --launcher RESUME_SCRIPT.
+Run with --root SEAT_DIR --previous SEGMENT_DIR --launcher RESUME_SCRIPT
+and --bot-dir BOT_DIR. Use --prior-wakes for counted wake-ups before SEGMENT_DIR.
 The launcher is copied into each new segment alongside the original session ID.
 It must resume that ID with only “继续”, use GROK_EVALUATION_RULE as an appended
 rule, and write session-output.log, ended-at.txt and exit-code.txt in its folder.
@@ -16,6 +17,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import tempfile
 import time
 
 
@@ -25,6 +27,7 @@ RULE = (
 )
 MARKERS = {"提交", "submission"}
 SEGMENT_PREFIX = "segment-auto-resume-"
+MAX_WAKES = 10
 
 
 def submitted(log: Path) -> bool:
@@ -62,13 +65,26 @@ def completed_status(segment: Path) -> int:
     return int((segment / "exit-code.txt").read_text(encoding="utf-8").strip())
 
 
-def latest_segment(root: Path, previous: Path) -> Path:
+def save_at_limit(root: Path, segment: Path, bot_dir: Path) -> None:
+    target = root / "submission-wake-limit"
+    if not target.exists():
+        if not (bot_dir / "bot.json").is_file():
+            raise RuntimeError(f"No bot manifest to submit: {bot_dir}")
+        with tempfile.TemporaryDirectory(prefix=".submission-", dir=root) as temporary:
+            snapshot = Path(temporary) / "submission"
+            snapshot.mkdir()
+            shutil.copytree(bot_dir, snapshot / "bot", symlinks=True)
+            manifest = {"reason": "wake_limit", "wakes": MAX_WAKES, "segment": segment.name}
+            (snapshot / "submission.json").write_text(json.dumps(manifest) + "\n", encoding="utf-8")
+            snapshot.rename(target)
+    print(f"Wake-up limit reached after {segment.name}; organizer submission saved to {target}", flush=True)
+
+
+def run(root: Path, previous: Path, launcher: Path, bot_dir: Path, prior_wakes: int, check_only: bool) -> None:
     recorded = sorted(path for path in root.glob(f"{SEGMENT_PREFIX}*") if path.is_dir())
-    return recorded[-1] if recorded else previous
-
-
-def run(root: Path, previous: Path, launcher: Path, check_only: bool) -> None:
-    segment = latest_segment(root, previous)
+    history = [previous, *recorded]
+    segment = history[-1]
+    wakes = prior_wakes + sum(completed_status(path) == 0 for path in history[:-1])
     retry_delay = 15
     while True:
         status = completed_status(segment)
@@ -78,10 +94,24 @@ def run(root: Path, previous: Path, launcher: Path, check_only: bool) -> None:
         if (root / "pause-auto-resume").exists():
             print(f"Paused after {segment.name}", flush=True)
             return
+        if status == 0 and wakes >= MAX_WAKES:
+            if check_only:
+                print(f"Wake-up limit reached after {segment.name}; would save organizer submission", flush=True)
+            else:
+                save_at_limit(root, segment, bot_dir)
+            return
         if check_only:
-            print(f"No submission confirmed in {segment.name}; would resume", flush=True)
+            print(f"No submission confirmed in {segment.name}; {wakes}/{MAX_WAKES} wake-ups used", flush=True)
             return
         if status:
+            stderr = segment / "session-stderr.log"
+            detail = stderr.read_text(encoding="utf-8", errors="replace").casefold() if stderr.is_file() else ""
+            if not any(marker in detail for marker in (
+                "connection reset", "connection refused", "econnreset", "network error",
+                "stream error", "stream interrupted", "stream ended prematurely", "fetch failed",
+            )):
+                print(f"Segment exited {status} in {segment.name}; paused for operator review", flush=True)
+                return
             print(f"Segment exited {status}; retrying in {retry_delay}s", flush=True)
             time.sleep(retry_delay)
             retry_delay = min(retry_delay * 2, 300)
@@ -89,6 +119,7 @@ def run(root: Path, previous: Path, launcher: Path, check_only: bool) -> None:
                 return
         else:
             retry_delay = 15
+            wakes += 1
         stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
         segment = root / f"{SEGMENT_PREFIX}{stamp}"
         segment.mkdir(mode=0o700)
@@ -113,13 +144,20 @@ def main() -> None:
     parser.add_argument("--root", required=True, type=Path, help="Seat log directory")
     parser.add_argument("--previous", required=True, type=Path, help="Last manually run segment")
     parser.add_argument("--launcher", required=True, type=Path, help="Seat launcher template")
+    parser.add_argument("--bot-dir", required=True, type=Path, help="Bot source directory to snapshot at the limit")
+    parser.add_argument("--prior-wakes", type=int, default=0, help="Counted wake-ups before --previous")
     parser.add_argument("--check-only", action="store_true", help="Inspect without launching")
     args = parser.parse_args()
     root, previous, launcher = (path.resolve(strict=True) for path in (args.root, args.previous, args.launcher))
+    bot_dir = args.bot_dir.resolve(strict=True)
+    if not 0 <= args.prior_wakes <= MAX_WAKES:
+        parser.error(f"--prior-wakes must be between 0 and {MAX_WAKES}")
+    if not bot_dir.is_dir() or root.is_relative_to(bot_dir) or bot_dir.is_relative_to(root):
+        parser.error("--bot-dir must be a source directory separate from --root")
     if previous.parent != root or not (previous / "resume-session-id.txt").is_file():
         parser.error("--previous must be a segment in --root with a recorded session ID")
     if args.check_only:
-        run(root, previous, launcher, True)
+        run(root, previous, launcher, bot_dir, args.prior_wakes, True)
         return
 
     import fcntl
@@ -130,7 +168,7 @@ def main() -> None:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
             parser.exit(1, "An automatic continuation supervisor is already running.\n")
-        run(root, previous, launcher, False)
+        run(root, previous, launcher, bot_dir, args.prior_wakes, False)
 
 
 if __name__ == "__main__":
