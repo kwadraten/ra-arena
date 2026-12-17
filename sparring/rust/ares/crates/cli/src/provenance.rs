@@ -1,13 +1,7 @@
 //! Account for infantry appearances before interpreting motion towards our sites.
 //! A missing explanation only requests observation. It can never change a unit's
 //! owner, target permissions, detector state or eligibility for friendly fire.
-use crate::{
-    combat::Turn,
-    economy::{BARRACKS, FACTORY, REFINERY},
-    memory::Knowledge,
-    strategic::price,
-    world::*,
-};
+use crate::{combat::Turn, memory::Knowledge, rules::Kind, strategic::price, world::*};
 use ares_search::SCALE;
 use ares_tasks::Actor;
 use std::collections::BTreeMap;
@@ -80,7 +74,7 @@ fn exits<'a>(t: &'a Turn) -> impl Iterator<Item = Cell> + 'a {
         .filter(|c| {
             c.fixed
                 && c.quality >= 60
-                && (BARRACKS.contains(&c.code.as_str())
+                && (t.book.kind(&c.code) == Kind::Barracks
                     || t.book.get(&c.code, &c.category, 0, None).factory == "infantry")
         })
         .map(|c| c.cell)
@@ -104,16 +98,18 @@ impl Census {
             return Origin::Landing;
         }
         if self.transports.iter().any(|q| q.d(p) <= 25)
-            || t.w
-                .units
-                .iter()
-                .any(|&q| q.code != "PDPLANE" && q.pos.d(p) <= 16 && t.book.profile(q).seats > 0)
+            || t.w.units.iter().any(|&q| {
+                q.code != crate::knowledge::PARADROP_CODE
+                    && q.pos.d(p) <= 16
+                    && t.book.profile(q).seats > 0
+            })
         {
             return Origin::Convoy;
         }
         if t.w.bases.iter().any(|&q| {
             q.pos.d(p) <= 49
-                && (t.book.profile(q).factory == "infantry" || BARRACKS.contains(&q.code))
+                && (t.book.profile(q).factory == "infantry"
+                    || t.book.kind(q.code) == Kind::Barracks)
         }) {
             return Origin::Production;
         }
@@ -238,7 +234,7 @@ impl Census {
         self.transports = w
             .units
             .iter()
-            .filter(|&&u| u.code != "PDPLANE" && t.book.profile(u).seats > 0)
+            .filter(|&&u| u.code != crate::knowledge::PARADROP_CODE && t.book.profile(u).seats > 0)
             .take(64)
             .map(|u| u.pos)
             .collect();
@@ -296,9 +292,9 @@ fn ingress(t: &Turn, sites: &[Object], out: &mut Report, k: &Knowledge) {
                 continue;
             }
             let stats = t.book.profile(b);
-            let asset = if FACTORY.contains(&b.code) {
+            let asset = if t.book.kind(b.code) == Kind::Factory {
                 2600
-            } else if REFINERY.contains(&b.code) {
+            } else if t.book.kind(b.code) == Kind::Refinery {
                 1600 + w.cash.unwrap_or(0).clamp(0, 6000) / 3
             } else if stats.power > w.surplus.unwrap_or(0).max(0) {
                 2000

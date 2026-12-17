@@ -1,26 +1,26 @@
 use super::*;
 
-fn cheap(t: &Turn, code: &str, category: &str) -> Option<i32> {
+pub(super) fn score(t: &Turn, code: &str, category: &str) -> Option<i32> {
     let s = t.book.get(code, category, 0, None);
     if s.engineer
         || s.spy
-        || s.air
         || s.naval
         || s.explodes
         || s.demolition
+        || s.primary.suicide
+        || s.secondary.suicide
         || s.speed <= 0
         || !s.cost_known
-        || s.price > 650
-        || MINER.contains(&code)
-        || matches!(code, "SLAV" | "JUMPJET")
+        || t.book.has_role(code, UnitRole::Miner)
+        || s.building
+        || s.armor >= 5
+        || s.air && s.seats > 0
     {
         return None;
     }
-    let useful = s.speed >= 14 || SCOUT.contains(&code) || s.speed >= 10 && s.price <= 220;
-    if !useful {
-        return None;
-    }
-    Some((s.speed * 100 + s.sight.clamp(0, 14) * 60) * 100 / s.price.max(100))
+    // Speed must dominate: any speed point outweighs every possible sight
+    // difference, while sight only breaks ties between equally fast units.
+    s.sight.clamp(0, 14).checked_add(s.speed.checked_mul(100)?)
 }
 
 fn demand(t: &Turn) -> usize {
@@ -42,7 +42,7 @@ fn demand(t: &Turn) -> usize {
     }
 }
 
-pub(crate) fn request(t: &Turn) -> Option<(u8, &'static str)> {
+pub(crate) fn request(t: &Turn) -> Option<(u8, String)> {
     let w = t.w;
     let required = demand(t);
     if required == 0
@@ -54,34 +54,36 @@ pub(crate) fn request(t: &Turn) -> Option<(u8, &'static str)> {
     let current = w
         .units
         .iter()
-        .filter(|u| cheap(t, u.code, u.category).is_some())
+        .filter(|u| score(t, u.code, u.category).is_some())
         .count();
-    let spares =
-        usize::from(w.count(FACTORY) > 0 && t.policy.knobs.on("security") && w.frame > 1400);
+    let spares = usize::from(
+        w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0
+            && t.policy.knobs.on("security")
+            && w.frame > 1400,
+    );
     if current >= required + spares
         || list(w.view, "production")
             .iter()
-            .any(|q| cheap(t, text(q, "type"), text(q, "category")).is_some())
+            .any(|q| score(t, text(q, "type"), text(q, "category")).is_some())
     {
         return None;
     }
-    ["DOG", "ADOG", "INIT", "E2", "E1", "YTNK", "HTK", "FV"]
-        .into_iter()
-        .filter_map(|code| {
-            let order = w
-                .offers
-                .iter()
-                .find(|x| x["kind"] == "produce" && x["type"] == code)?;
+    w.offers
+        .iter()
+        .take(256)
+        .filter(|x| x["kind"] == "produce")
+        .filter_map(|order| {
+            let code = text(order, "type");
             let cat = text(order, "category");
-            let rank = cheap(t, code, cat)?;
+            let rank = score(t, code, cat)?;
             let s = t.book.get(code, cat, 0, None);
-            if s.price > 350 && (w.count(TANK) < 4 || w.cash.unwrap_or(0) < 3500) {
+            if s.price > w.cash.unwrap_or(0) {
                 return None;
             }
             Some((rank, code))
         })
-        .max()
-        .map(|(_, code)| (if current == 0 { 236 } else { 217 }, code))
+        .max_by_key(|(rank, code)| (*rank, std::cmp::Reverse(*code)))
+        .map(|(_, code)| (if current == 0 { 236 } else { 217 }, code.to_owned()))
 }
 impl Commander {
     pub(super) fn scout(&self, t: &Turn, members: &[Member], a: &mut Activity) {
@@ -115,7 +117,7 @@ impl Commander {
                 if a.assignments.contains_key(&m.id) || u.hp.is_some_and(|hp| hp <= 30) {
                     return None;
                 }
-                let score = cheap(t, u.code, u.category)?;
+                let score = score(t, u.code, u.category)?;
                 let already = self
                     .routes
                     .get(&m.id)

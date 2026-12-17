@@ -6,7 +6,7 @@ pub(super) fn bias(t: &Turn, m: &Investment, code: &str, p: Cell) -> i32 {
     let Some(hub) = m.hub else {
         return 0;
     };
-    if !FACTORY.contains(&code) && !BARRACKS.contains(&code) {
+    if !matches!(t.book.kind(code), Kind::Factory | Kind::Barracks) {
         return 0;
     }
     let size = t.book.get(code, "building", 0, None).footprint;
@@ -14,59 +14,64 @@ pub(super) fn bias(t: &Turn, m: &Investment, code: &str, p: Cell) -> i32 {
     let exits = (-1..=1)
         .filter(|x| t.map.walk(Cell(exit.0 + x, exit.1)))
         .count();
-    let blocked =
-        t.w.bases
-            .iter()
-            .any(|b| REFINERY.contains(&b.code) && exit.d(unloading_pad(b.code, b.pos)) < 16);
+    let blocked = t.w.bases.iter().any(|b| {
+        t.book.kind(b.code) == Kind::Refinery
+            && exit.d(crate::knowledge::unloading_pad(t.book, b.code, b.pos)) < 16
+    });
     if exits == 0 || blocked {
         return 20000;
     }
     10 * hub.d(p).min(1600)
 }
 
-pub(super) fn order(t: &Turn, m: &Investment) -> Option<(u8, &'static [&'static str])> {
+pub(super) fn order(t: &Turn, m: &Investment) -> Option<(u8, Kind)> {
     let w = t.w;
     if m.selling || m.destination.is_some() || m.recovering().is_some() {
         return None;
     }
     if let Some(p) = m.field_depot().or(m.depot_goal)
-        && !w
-            .bases
-            .iter()
-            .any(|b| REFINERY.contains(&b.code) && unloading_pad(b.code, b.pos).d(p) < 324)
+        && !w.bases.iter().any(|b| {
+            t.book.kind(b.code) == Kind::Refinery
+                && crate::knowledge::unloading_pad(t.book, b.code, b.pos).d(p) < 324
+        })
         && (m.field_depot().is_some() || m.hub.is_some() && !m.imminent && w.count(TANK) >= 2)
     {
-        return Some((244, REFINERY));
+        return Some((244, Kind::Refinery));
     }
     let hub = m.hub?;
-    let near = |codes: &[&str]| {
+    let near = |kind: Kind| {
         w.bases
             .iter()
-            .any(|b| codes.contains(&b.code) && hub.d(b.pos) <= 18 * 18)
+            .any(|b| t.book.kind(b.code) == kind && hub.d(b.pos) <= 18 * 18)
     };
-    if !near(REFINERY) || m.active < 2 || w.count(TANK) < 2 || t.intel.directive.trade.active() {
+    if !near(Kind::Refinery)
+        || m.active < 2
+        || w.count(TANK) < 2
+        || t.intel.directive.trade.active()
+    {
         return None;
     }
-    let codes = if !near(FACTORY) {
-        FACTORY
-    } else if !near(BARRACKS) {
-        BARRACKS
+    let kind = if !near(Kind::Factory) {
+        Kind::Factory
+    } else if !near(Kind::Barracks) {
+        Kind::Barracks
     } else {
         return None;
     };
-    let code = codes.iter().find(|&&code| {
+    let codes = kind_codes(t.book, kind);
+    let code = codes.iter().copied().find(|&code| {
         w.offers
             .iter()
             .any(|a| a["kind"] == "produce" && a["type"] == code)
     })?;
     let s = t.book.get(code, "building", 0, None);
     if w.surplus.unwrap_or_default() + s.power < 0 {
-        return Some((246, POWER));
+        return Some((246, Kind::Power));
     }
     if w.cash.unwrap_or(0) < s.price / 3 && m.imminent {
         return None;
     }
-    Some((241, codes))
+    Some((241, kind))
 }
 
 pub(super) fn select<'a>(
@@ -82,9 +87,9 @@ pub(super) fn select<'a>(
     if t.w.frame % 128 >= 16 || m.recovering().is_some() {
         return;
     }
-    for codes in [FACTORY, BARRACKS] {
-        if t.w.count(codes) < 2
-            || codes == BARRACKS
+    for (kind, is_barracks) in [(Kind::Factory, false), (Kind::Barracks, true)] {
+        if count_kind(t.w, t.book, kind) < 2
+            || is_barracks
                 && (relay.staging
                     || relay.engineer
                     || out
@@ -97,7 +102,7 @@ pub(super) fn select<'a>(
             t.w.bases
                 .iter()
                 .filter(|b| {
-                    codes.contains(&b.code)
+                    t.book.kind(b.code) == kind
                         && b.hp.unwrap_or(100) > 35
                         && b.pos.d(hub) <= 18 * 18
                         && !a.retiring.contains(&b.pos)
@@ -156,8 +161,8 @@ mod tests {
                 policy,
             };
             let expected = match stage {
-                0 => Some(FACTORY),
-                1 => Some(BARRACKS),
+                0 => Some(Kind::Factory),
+                1 => Some(Kind::Barracks),
                 _ => None,
             };
             assert_eq!(order(&t, &m).map(|x| x.1), expected);

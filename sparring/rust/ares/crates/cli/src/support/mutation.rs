@@ -115,6 +115,9 @@ impl Watch {
 fn brutes<'a>(t: &'a Turn) -> impl Iterator<Item = Cell> + 'a {
     t.w.units
         .iter()
-        .filter(|u| u.code == "BRUTE" && u.category == "infantry")
+        .filter(|u| {
+            crate::knowledge::contains_code(crate::knowledge::CodeSet::Brute, u.code)
+                && u.category == "infantry"
+        })
         .map(|u| u.pos)
 }

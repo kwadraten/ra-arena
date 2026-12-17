@@ -45,6 +45,8 @@ Power=-25
 Factory=UnitType
 [GAREFN]
 Cost=2000
+DockUnload=yes
+NumberOfDocks=1
 [NAYARD]
 Factory=UnitType
 Naval=yes
@@ -157,7 +159,7 @@ fn explicit_building_offers_without_private_rules_or_vehicle_offer() {
     ] {
         let v = view(&["GACNST", "NACNST", "GAWEAP", "GAPILE"], &actions, cash);
         let a = run(&b, &v, &mut Production::default());
-        assert_eq!(a.extension, expected, "{v} {a:?}");
+        assert_eq!(a.extension.as_deref(), expected, "{v} {a:?}");
         assert_eq!(a.expand, None);
     }
 }
@@ -180,7 +182,7 @@ fn only_live_foreign_line_and_cash_recovery() {
         }
         let v = view(&assets, &offers, cash);
         let a = run(&b, &v, &mut Production::default());
-        assert_eq!(a.extension, expected, "{v} {a:?}");
+        assert_eq!(a.extension.as_deref(), expected, "{v} {a:?}");
     }
 }
 
@@ -190,7 +192,7 @@ fn power_and_economy_gate_expansion() {
     let mut v = view(&["GACNST", "GAWEAP"], &["MTNK", "GAWEAP"], 25000);
     let mut p = Production::default();
     let a = run(&b, &v, &mut p);
-    assert_eq!(a.expand, Some("GAWEAP"), "{a:?}");
+    assert_eq!(a.expand.as_deref(), Some("GAWEAP"), "{a:?}");
     assert_eq!(a.output[0], [14, 18]);
     for (frame, out, cash, expected) in [
         (16, 110, 25000, false),
@@ -207,7 +209,7 @@ fn power_and_economy_gate_expansion() {
     }
     v["frame"] = json!(80);
     v["economy"]["credits"] = json!(25000);
-    assert_eq!(run(&b, &v, &mut p).expand, Some("GAWEAP"));
+    assert_eq!(run(&b, &v, &mut p).expand.as_deref(), Some("GAWEAP"));
 }
 
 #[test]
@@ -229,6 +231,21 @@ fn no_extra_production_on_commitments_pause_or_missing_data() {
             .expand
             .is_none()
     );
+}
+
+#[test]
+fn surplus_can_extend_past_four_production_lines() {
+    let b = book();
+    let mut v = view(
+        &["GACNST", "GAWEAP", "GAWEAP", "GAWEAP", "GAWEAP"],
+        &["MTNK", "GAWEAP"],
+        50000,
+    );
+    v["economy"]["powerOutput"] = json!(400);
+    v["economy"]["powerDrain"] = json!(100);
+    let a = run(&b, &v, &mut Production::default());
+    assert_eq!(a.expand.as_deref(), Some("GAWEAP"), "{a:?}");
+    assert_eq!(a.clocks[2][0], 4);
 }
 
 #[test]
@@ -273,7 +290,7 @@ fn infantry_expansion_requires_real_demand_and_vehicle_funding() {
         v["production"][0]["progress"] = json!((i % 6 * 8) * 100 / 54);
         a = run(&b, &v, &mut p);
     }
-    assert_eq!(a.expand, Some("GAPILE"), "{a:?}");
+    assert_eq!(a.expand.as_deref(), Some("GAPILE"), "{a:?}");
     v["frame"] = json!(272);
     v["production"] = json!([]);
     assert_eq!(run(&b, &v, &mut p).expand, None);

@@ -33,7 +33,7 @@ impl Rect {
     }
     fn exit(self, code: &str) -> Cell {
         if REFINERY.contains(&code) && code != "YAREFN" {
-            crate::economy::unloading_pad(code, self.at)
+            crate::knowledge::unloading_pad_stock(code, self.at)
         } else {
             Cell(self.at.0 + self.size.0 / 2, self.at.1 + self.size.1)
         }

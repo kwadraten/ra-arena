@@ -19,6 +19,11 @@ const RULES: &str = r#"
 Cost=500
 Engineer=yes
 Speed=4
+[NACNST]
+ConstructionYard=yes
+[NAREFN]
+DockUnload=yes
+NumberOfDocks=1
 [CAOILD]
 Capturable=yes
 ProduceCashStartup=1000

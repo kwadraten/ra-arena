@@ -1,7 +1,6 @@
 //! Finite, offered-action-only estimate. Does not reserve or redirect units.
 use super::*;
 use crate::{
-    economy::{LAB, YARD},
     strategic::{REBUILD, price},
     world::Object,
 };
@@ -102,16 +101,19 @@ fn gate(b: &Book, names: &Inventory, t: Target, g: Industry, window: i32) -> i32
     if count(key) != 1 || g.sites == 0 {
         return 0;
     }
-    let Some((product, producer, base)) = (match key {
-        "GATECH" => Some(("SREF", "GAWEAP", "MTNK")),
-        "NATECH" => Some(("APOC", "NAWEAP", "HTNK")),
-        "YATECH" => Some(("MIND", "YAWEAP", "LTNK")),
-        _ => REBUILD.iter().find_map(|&(_, factory, depot, mcv)| {
+    let Some((product, producer, base)) = (if let Some(product) = crate::knowledge::lab_product(key)
+    {
+        crate::knowledge::yard_links_by_lab(key).map(|links| (product, links.factory, links.tank))
+    } else {
+        REBUILD.iter().find_map(|&(_, factory, depot, mcv)| {
             (key == depot
-                && !YARD.iter().any(|y| count(y) > 0)
+                && !b
+                    .codes_of_kind(Kind::ConYard)
+                    .iter()
+                    .any(|y| count(y.as_str()) > 0)
                 && !REBUILD.iter().any(|q| count(q.3) > 0))
             .then_some((mcv, factory, ""))
-        }),
+        })
     }) else {
         return 0;
     };
@@ -141,14 +143,14 @@ fn gate(b: &Book, names: &Inventory, t: Target, g: Industry, window: i32) -> i32
     premium * window.min(period * 54) / (period * 54)
 }
 
-fn important(t: Target) -> bool {
+fn important(b: &Book, t: Target) -> bool {
     let c = t.object.code;
     t.enemy
         && (building(t.object) || t.stats.building)
         && (t.stats.power > 0
             || t.stats.factory == "vehicle"
             || t.stats.income > 0
-            || LAB.contains(&c)
+            || b.kind(c) == Kind::Lab
             || REBUILD.iter().any(|q| q.2 == c))
 }
 
@@ -182,7 +184,7 @@ pub(super) fn rank(
         .take(4096)
         .filter(|a| a["kind"] == "attack")
     {
-        let Some(t) = intel.by_id(text(a, "target")).filter(|t| important(*t)) else {
+        let Some(t) = intel.by_id(text(a, "target")).filter(|t| important(b, *t)) else {
             continue;
         };
         let id = t.object.id;
@@ -202,7 +204,7 @@ pub(super) fn rank(
         }
     }
     let mut changed = false;
-    for t in intel.targets.iter_mut().filter(|t| important(**t)) {
+    for t in intel.targets.iter_mut().filter(|t| important(b, **t)) {
         let Some(&g) = owners.get(text(t.object.raw, "owner")) else {
             continue;
         };
@@ -216,11 +218,12 @@ pub(super) fn rank(
         let Some((eta, n)) = finish(streams, hp) else {
             continue;
         };
-        let yards = YARD
+        let yards = b
+            .codes_of_kind(Kind::ConYard)
             .iter()
             .map(|c| {
                 names
-                    .get(&(text(t.object.raw, "owner"), *c))
+                    .get(&(text(t.object.raw, "owner"), c.as_str()))
                     .copied()
                     .unwrap_or(0)
             })
@@ -299,7 +302,7 @@ mod tests {
     }
     fn score(v: &Value) -> Loss {
         let b = compile(
-            "[General]\nBuildSpeed=.7\n[VehicleTypes]\n8=MTNK\n9=SREF\n10=AMCV\n[BuildingTypes]\n3=GAWEAP\n4=GATECH\n5=GADEPT\n6=GACNST\n[GAWEAP]\nFactory=UnitType\nCost=2000\nPower=-25\n[GATECH]\nCost=2000\nArmor=heavy\nStrength=100\n[GADEPT]\nCost=800\nArmor=heavy\nStrength=100\n[AMCV]\nCost=3000\nPrerequisite=GADEPT,GAWEAP\n[SREF]\nCost=1200\nPrerequisite=GAWEAP,GATECH\n[MTNK]\nCost=700\n[P]\nInviso=yes\n[APOC]\nSpeed=6",
+            "[General]\nBuildSpeed=.7\nPrerequisiteTech=GATECH\n[VehicleTypes]\n8=MTNK\n9=SREF\n10=AMCV\n[BuildingTypes]\n3=GAWEAP\n4=GATECH\n5=GADEPT\n6=GACNST\n[GACNST]\nConstructionYard=yes\n[GAWEAP]\nFactory=UnitType\nCost=2000\nPower=-25\n[GATECH]\nCost=2000\nArmor=heavy\nStrength=100\n[GADEPT]\nCost=800\nArmor=heavy\nStrength=100\n[AMCV]\nCost=3000\nPrerequisite=GADEPT,GAWEAP\n[SREF]\nCost=1200\nPrerequisite=GAWEAP,GATECH\n[MTNK]\nCost=700\n[P]\nInviso=yes\n[APOC]\nSpeed=6",
         );
         let w = World::read(v).unwrap();
         let policy = Policy::default();

@@ -5,7 +5,7 @@ use super::*;
 mod relief;
 
 pub(super) fn reference(t: &Turn) -> Option<Stats> {
-    let canonical = ["MTNK", "HTNK", "LTNK"];
+    let canonical = crate::knowledge::FACTION_TANKS;
     let family = (0..3).max_by_key(|&i| {
         t.w.count(&[FACTORY[i]]) * 2 + t.w.count(&[YARD[i]]) + t.w.count(&[canonical[i]])
     });
@@ -26,7 +26,7 @@ pub(crate) fn is_ours(t: &Turn, u: Object) -> bool {
     let borrowed = &t.intel.knowledge.links.reversible_cells;
     (!t.policy.knobs.on("factory-exit") || !t.ids.unloading.contains(u.id))
         && (borrowed.is_empty() || !borrowed.contains(&(u.pos, u.code.to_owned())))
-        && crate::combat::combatant(u.code)
+        && crate::combat::combatant(t.book, u.code)
         && t.book.yard_for(u.code).is_none()
 }
 fn output(s: Stats, d: Stats) -> i64 {
@@ -41,8 +41,7 @@ pub(super) fn against(s: Stats, unit: Stats, hp: i32) -> i32 {
     if !s.body_known || health == 0 {
         return 0;
     }
-    let reference = i64::from(unit.price.clamp(100, 50000));
-    let cost = i64::from(price(s).min(6500));
+    let reference = i64::from(price(unit).clamp(100, 50000));
     let fire = output(s, unit);
     if fire == 0 {
         let special = if s.can_control(&unit) {
@@ -50,27 +49,25 @@ pub(super) fn against(s: Stats, unit: Stats, hp: i32) -> i32 {
         } else if s.can_parasite(&unit) {
             reference * 2 / 3
         } else if s.channel(&unit).is_some() {
-            cost / 2
+            reference / 2
         } else {
             0
         };
         return (special.min(10000) * health / 100) as i32;
     }
+    // Capability relative to the reference chassis: geometric mean of
+    // anti-reference fire and durability, independent of the unit's price.
     let index = fire * i64::from(s.full.clamp(1, 20000)) * 10000
         / (output(unit, unit).max(1) * i64::from(unit.full.max(1)));
-    let weight = (reference * index.isqrt() / 100).clamp(cost / 3, cost * 2);
-    (((weight * 3 + cost) / 4) * health / 100).min(10000) as i32
+    let weight = (reference * index.isqrt() / 100).clamp(1, reference * 4);
+    (weight * health / 100).min(10000) as i32
 }
 pub(crate) fn power(u: Object, s: Stats, unit: Stats) -> i32 {
     if s.speed <= 0
-        || s.air
-        || s.aircraft
-        || s.naval
+        || s.naval && !s.amphibious
         || s.building
         || s.spy
         || s.engineer
-        || s.control_slots > 0
-        || u.category == "infantry"
         || !u.can("march")
         || text(u.raw, "mode") == "repair"
         || !s.cost_known
@@ -78,13 +75,10 @@ pub(crate) fn power(u: Object, s: Stats, unit: Stats) -> i32 {
     {
         return 0;
     }
-    if s.hit(&unit).damage <= 0 {
-        if (s.primary.spawner || s.secondary.spawner) && s.body_known {
-            let cost = i64::from(price(s).min(6500));
-            let health = i64::from(u.hp.unwrap_or(100).clamp(0, 100));
-            return (cost * 3 / 4 * health / 100).min(10000) as i32;
-        }
-        return 0;
+    let health = i64::from(u.hp.unwrap_or(100).clamp(0, 100));
+    if (s.primary.spawner || s.secondary.spawner) && s.body_known {
+        let cost = i64::from(price(s).min(6500));
+        return (cost * 3 / 4 * health / 100).min(10000) as i32;
     }
     against(s, unit, u.hp.unwrap_or(100))
 }
@@ -222,25 +216,17 @@ pub(super) fn objective<'a>(
         .filter(|e| e.fixed && !e.stats.naval && e.quality >= 25 && e.pos.d(t.w.home) > 100)
         .max_by_key(|e| {
             let local = i32::from(last.is_some_and(|p| p.d(e.pos) < 324)) * 12000;
+            let kind = t.book.kind(e.name);
             let base = if t.policy.knobs.on("technology")
                 && let Some(v) = e.objective
             {
                 v
-            } else if YARD.contains(&e.name) {
-                if t.policy.knobs.on("technology") {
-                    3250
-                } else {
-                    6000
-                }
-            } else if FACTORY.contains(&e.name) {
-                4200
-            } else if BARRACKS.contains(&e.name) || LAB.contains(&e.name) || SUPER.contains(&e.name)
+            } else if SUPER.contains(&e.name)
+                && !matches!(kind, Kind::ConYard | Kind::Factory | Kind::Refinery)
             {
-                3500
-            } else if REFINERY.contains(&e.name) {
-                2400
+                crate::knowledge::OBJECTIVE_SUPER
             } else {
-                900
+                crate::knowledge::objective_value(kind, t.policy.knobs.on("technology"))
             };
             // Prefer the current sector over an isolated contact on the
             // way there. All neighbours share this bonus, so it cannot
@@ -318,14 +304,17 @@ pub(super) fn estimate(
             }
             if e.quality >= 40 {
                 result.count += 1;
-                result.value += price(e.stats).min(5000) * e.quality / 100;
+                result.value +=
+                    crate::valuation::strength(e.stats, e.quality.clamp(1, 100)).min(5000);
                 result.recent |= e.seen;
-                high_value |= YARD.contains(&e.name)
-                    || FACTORY.contains(&e.name)
-                    || BARRACKS.contains(&e.name)
-                    || e.stats.counts_as_building();
+                high_value |= matches!(
+                    t.book.kind(e.name),
+                    Kind::ConYard | Kind::Factory | Kind::Barracks
+                ) || e.stats.counts_as_building();
                 if !e.seen {
-                    age_base += price(e.stats).min(3000) * (100 - e.quality) / 100;
+                    age_base += crate::valuation::strength(e.stats, 100).min(3000)
+                        * (100 - e.quality)
+                        / 100;
                 }
                 let damage = output(tank, e.stats);
                 if damage > 0 {

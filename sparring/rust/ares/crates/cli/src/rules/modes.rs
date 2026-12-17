@@ -55,6 +55,12 @@ impl Stats {
     pub fn gattling(&self) -> bool {
         self.mode.gattling
     }
+    pub fn strikeable(&self) -> bool {
+        self.mode.strikeable
+    }
+    pub fn drainable(&self) -> bool {
+        self.mode.drainable
+    }
     pub fn immune_to_control(&self) -> bool {
         self.immune & CONTROL != 0
     }

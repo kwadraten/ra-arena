@@ -57,7 +57,7 @@ pub(super) fn join<'a>(
         let Some(u) = t.ids.get(id) else {
             continue;
         };
-        if !combatant(u.code) || u.category != "vehicle" || a.riders.contains_key(&id) {
+        if !combatant(t.book, u.code) || u.category != "vehicle" || a.riders.contains_key(&id) {
             continue;
         }
         let stats = t.book.get(
@@ -141,7 +141,7 @@ pub(super) fn extend<'a>(
             h.range,
         );
         if d < h.min
-            || !near(class(e), e.object.hp, gap, f.stats.speed)
+            || !near(class(t.book, e), e.object.hp, gap, f.stats.speed)
             || gap > 0 && t.intel.knowledge.avoid(f.u.pos, e.center())
         {
             continue;

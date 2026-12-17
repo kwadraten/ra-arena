@@ -18,7 +18,7 @@ fn anti_air(t: &Turn, at: Cell, child: Stats) -> bool {
 fn reach(t: &Turn, e: &Target, min: i32, range: i32) -> bool {
     t.w.bases
         .iter()
-        .filter(|b| FACTORY.contains(&b.code))
+        .filter(|b| t.book.kind(b.code) == Kind::Factory)
         .any(|b| {
             let d = point(b.pos).distance(point(e.center()));
             d >= min && d <= range - SCALE
@@ -58,7 +58,7 @@ fn rack(t: &Turn, code: &str, s: Stats, enemies: &[Target], r: &mut Review) {
         } else if siege {
             t.w.bases
                 .iter()
-                .filter(|b| FACTORY.contains(&b.code))
+                .filter(|b| t.book.kind(b.code) == Kind::Factory)
                 .any(|b| {
                     point(b.pos).distance(point(e.center())) >= slot.min
                         && t.intel.directive.operation.connected(b.pos, e.center())
@@ -88,7 +88,7 @@ fn rack(t: &Turn, code: &str, s: Stats, enemies: &[Target], r: &mut Review) {
         // A visible unprotected target and a short cycle. No value for
         // speculative future anti-air investments or lost vision.
         exposed += 1;
-        let denial = if !e.stats.factory.is_empty() || YARD.contains(&e.object.code) {
+        let denial = if !e.stats.factory.is_empty() || t.book.kind(e.object.code) == Kind::ConYard {
             e.value.clamp(0, 2500) / 3
         } else {
             0
@@ -100,11 +100,14 @@ fn rack(t: &Turn, code: &str, s: Stats, enemies: &[Target], r: &mut Review) {
 }
 
 fn control(t: &Turn, s: Stats, enemies: &[Target], r: &mut Review) {
-    let escorts =
-        t.w.units
-            .iter()
-            .filter(|u| TANK.contains(&u.code) && u.hp.is_some_and(|h| h >= 50))
-            .count();
+    let escorts = t
+        .w
+        .units
+        .iter()
+        .filter(|u| {
+            u.hp.is_some_and(|h| h >= 50) && crate::valuation::line(t.book.profile(**u), u.category)
+        })
+        .count();
     if escorts == 0 {
         return;
     }
@@ -215,7 +218,7 @@ fn special(t: &Turn, s: Stats, enemies: &[Target], r: &mut Review) {
                     let pressure =
                         t.w.units
                             .iter()
-                            .filter(|u| !MINER.contains(&u.code))
+                            .filter(|u| !t.book.has_role(u.code, Role::Miner))
                             .take(64)
                             .map(|&u| t.book.profile(u).hit(&air))
                             .filter(|h| h.damage > 0)
@@ -295,7 +298,7 @@ fn siege_break(t: &Turn, code: &str, s: Stats, enemies: &[Target], r: &mut Revie
                 || t.w
                     .bases
                     .iter()
-                    .filter(|b| FACTORY.contains(&b.code))
+                    .filter(|b| t.book.kind(b.code) == Kind::Factory)
                     .any(|b| t.intel.directive.operation.connected(b.pos, e.center()));
             let Some(child) = t.book.child_type(code) else {
                 continue;

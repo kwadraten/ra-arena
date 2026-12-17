@@ -19,7 +19,7 @@ fn scene() -> Value {
 fn proposal(v: &Value, short: Option<bool>, rivals: usize, forgotten: bool) -> Proposal {
     let w = World::read(v).unwrap();
     let b = compile(
-        "[General]\nBaseUnit=AMCV,SMCV,PCV\n[BuildingTypes]\n10=NACNST\n11=GACNST\n12=CAOILD\n[NACNST]\nArmor=wood\nStrength=750\nCost=3000\n[GACNST]\nArmor=wood\nStrength=750\nCost=3000\n[CAOILD]\nArmor=wood\nStrength=1000\nCost=1500\nInsignificant=yes\n[VehicleTypes]\n10=SMCV\n[SMCV]\nCost=3000\nArmor=heavy\nStrength=1000\nSpeed=5\n[APOC]\nSpeed=6\n[Gun]\nDamage=75\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1",
+        "[General]\nBaseUnit=AMCV,SMCV,PCV\n[BuildingTypes]\n10=NACNST\n11=GACNST\n12=CAOILD\n[NACNST]\nConstructionYard=yes\nArmor=wood\nStrength=750\nCost=3000\n[GACNST]\nConstructionYard=yes\nArmor=wood\nStrength=750\nCost=3000\n[CAOILD]\nArmor=wood\nStrength=1000\nCost=1500\nInsignificant=yes\n[VehicleTypes]\n10=SMCV\n[SMCV]\nCost=3000\nArmor=heavy\nStrength=1000\nSpeed=5\n[APOC]\nSpeed=6\n[Gun]\nDamage=75\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1",
     );
     let ids = Registry::default().advance(&w, &b);
     let g = Geography::default();

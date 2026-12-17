@@ -90,13 +90,7 @@ fn support(t: &Turn, p: Cell, hubs: &[response::Hub]) -> Cell {
 }
 
 fn air_range(s: Stats) -> i32 {
-    [s.primary, s.secondary]
-        .iter()
-        .filter(|w| w.air && w.base > 0 && !w.suicide)
-        .map(|w| w.range / SCALE)
-        .max()
-        .unwrap_or(0)
-        .clamp(0, 32)
+    crate::valuation::range(s, true).clamp(0, 32)
 }
 fn near_yard(t: &Turn, site: Cell, target: Cell) -> Cell {
     let dx = (target.0 - site.0).signum();
@@ -374,9 +368,11 @@ impl Commander {
                         .stable
                         .get(&m.id)
                         .is_some_and(|r| r.0 == Role::Cover && r.2.d(site) <= 49);
+                    let (aa, reach) = crate::valuation::anti_air(m.s);
+                    let capable = (aa / 80).clamp(0, 24);
+                    let line = i32::from(weight(m, op) * 2 >= op.unit_price()) * 8;
                     (
-                        m.u.pos.d(site).isqrt() - i32::from(same) * 10 - air_range(m.s)
-                            + weight(m, op) * 14 / op.unit_price().max(1),
+                        m.u.pos.d(site).isqrt() - i32::from(same) * 10 - reach * 2 - capable + line,
                         m.id,
                     )
                 })
@@ -476,12 +472,12 @@ impl Commander {
                 .w
                 .bases
                 .iter()
-                .any(|b| YARD.contains(&b.code) && b.pos.d(p) <= 25)
+                .any(|b| t.book.kind(b.code) == Kind::ConYard && b.pos.d(p) <= 25)
             || !t
                 .w
                 .bases
                 .iter()
-                .any(|b| YARD.contains(&b.code) && b.pos.d(p) > 196)
+                .any(|b| t.book.kind(b.code) == Kind::ConYard && b.pos.d(p) > 196)
         {
             return;
         }
@@ -691,8 +687,7 @@ impl Commander {
             && op.assault
             && !op.recall
             && active_power >= costs;
-        let follow = op.advancing
-            && op.assault
+        let follow = op.assault
             && !op.recall
             && t.policy.knobs.on("campaign-pressure")
             && t.policy.knobs.on("campaign-follow");
@@ -727,7 +722,6 @@ impl Commander {
             }
         }
         let supported = muster
-            && op.advancing
             && !op.engaged
             && joint < costs
             && joint * 4 >= costs * 3

@@ -8,7 +8,7 @@ use crate::{
     options::{Policy, Style},
     params::P,
     rules::Book,
-    strategic::{Intel, price, threat},
+    strategic::{Intel, threat},
     world::*,
 };
 use serde_json::{Value, json};
@@ -69,20 +69,23 @@ impl Country {
             _ => Self::Unknown,
         }
     }
-    pub fn signature(self) -> Option<&'static str> {
+    fn key(self) -> Option<&'static str> {
         match self {
-            Self::America => Some("AMRADR"),
-            Self::Korea => Some("BEAG"),
-            Self::France => Some("GTGCAN"),
-            Self::Germany => Some("TNKD"),
-            Self::Britain => Some("SNIPE"),
-            Self::Libya => Some("DTRUCK"),
-            Self::Iraq => Some("DESO"),
-            Self::Cuba => Some("TERROR"),
-            Self::Russia => Some("TTNK"),
-            Self::Yuri => Some("YURI"),
+            Self::America => Some("America"),
+            Self::Korea => Some("Korea"),
+            Self::France => Some("France"),
+            Self::Germany => Some("Germany"),
+            Self::Britain => Some("Britain"),
+            Self::Libya => Some("Libya"),
+            Self::Iraq => Some("Iraq"),
+            Self::Cuba => Some("Cuba"),
+            Self::Russia => Some("Russia"),
+            Self::Yuri => Some("Yuri"),
             Self::Unknown => None,
         }
+    }
+    pub fn signature(self) -> Option<&'static str> {
+        crate::knowledge::country_signature(self.key()?)
     }
 }
 #[derive(Default, Clone, Debug)]
@@ -139,19 +142,23 @@ pub struct Director {
     pub island: Option<bool>,
 }
 fn opening(w: &World, g: &Geography, policy: Policy, nation: Country) -> Opening {
+    let threshold = |p: P| policy.knobs.get(p);
     let distance = g.atlas.opposite.map(|p| p.d(w.home));
+    let oil_radius = threshold(P::CampaignOpeningOilRadius);
     let oil = g
         .atlas
         .sites
         .iter()
-        .filter(|(k, p)| k == "CAOILD" && p.d(w.home) <= 900)
+        .filter(|(k, p)| *k == crate::knowledge::OIL_DEFAULT && p.d(w.home) <= oil_radius)
         .count();
     let opponent = list(w.view, "players")
         .iter()
         .find(|v| v["own"] == false)
         .map(|v| text(v, "country"))
         .unwrap_or_default();
-    if policy.style == Style::Pressure && distance.is_some_and(|d| d <= 3600) {
+    if policy.style == Style::Pressure
+        && distance.is_some_and(|d| d <= threshold(P::CampaignOpeningPressureDistance))
+    {
         return Opening::Infiltration;
     }
     if policy.style == Style::Economy {
@@ -162,21 +169,26 @@ fn opening(w: &World, g: &Geography, policy: Policy, nation: Country) -> Opening
         };
     }
     if policy.style == Style::Control
-        || nation == Country::France && distance.is_some_and(|d| d < 2500)
+        || nation == Country::France
+            && distance.is_some_and(|d| d < threshold(P::CampaignOpeningFranceStrongpointDistance))
     {
         return Opening::Strongpoint;
     }
-    if nation == Country::Korea && distance.is_none_or(|d| d >= 1600) {
+    if nation == Country::Korea
+        && distance.is_none_or(|d| d >= threshold(P::CampaignOpeningKoreaAirfieldDistance))
+    {
         return Opening::Airfield;
     }
-    if distance.is_some_and(|d| d < 2100) && opponent != "YuriCountry" && nation != Country::Britain
+    if distance.is_some_and(|d| d < threshold(P::CampaignOpeningCloseInfiltrationDistance))
+        && opponent != "YuriCountry"
+        && nation != Country::Britain
     {
         return Opening::Infiltration;
     }
     if oil >= 1 {
         return Opening::Oil;
     }
-    if distance.is_some_and(|d| d >= 5184) {
+    if distance.is_some_and(|d| d >= threshold(P::CampaignOpeningFarIndustryDistance)) {
         return Opening::Industry;
     }
     Opening::Factory
@@ -197,16 +209,7 @@ fn choose_scout(w: &World, g: &Geography, i: &Intel, home: Cell, kind: Opening) 
         if w.bases.iter().any(|b| b.pos == p) {
             continue;
         }
-        sites.push((
-            p,
-            if code == "CAOILD" {
-                2800
-            } else if code == "CAAIRP" {
-                2200
-            } else {
-                1800
-            },
-        ));
+        sites.push((p, crate::knowledge::scout_site_priority(code)));
     }
     for f in &g.atlas.fields {
         sites.push((f.pos, 600 + f.gems.min(40) * 26 + f.cells.min(80) * 5));
@@ -252,7 +255,7 @@ impl Director {
         let own = w
             .units
             .iter()
-            .filter(|u| combatant(u.code))
+            .filter(|u| combatant(b, u.code))
             .filter(|u| {
                 i.knowledge.links.reversible_cells.is_empty()
                     || !i
@@ -268,8 +271,9 @@ impl Director {
             .filter(|(u, s)| {
                 !s.air
                     && s.speed > 0
-                    && (TANK.contains(&u.code)
-                        || matches!(u.code, "SREF" | "YTNK" | "BFRT" | "HTK"))
+                    && (crate::valuation::line(*s, u.category)
+                        || s.control_slots > 0
+                        || s.primary.spawner)
             })
             .count();
         let field = own
@@ -278,7 +282,7 @@ impl Director {
                 threat(*s) > 0
                     || s.primary.effect == crate::rules::Effect::Control && s.control_slots > 0
             })
-            .map(|(u, s)| i64::from(price(*s)) * i64::from(u.hp.unwrap_or(100)) / 100)
+            .map(|(u, s)| i64::from(crate::valuation::strength(*s, u.hp.unwrap_or(100))))
             .sum::<i64>();
         self.recent.push_back((w.frame, field));
         while self.recent.len() > 48
@@ -324,10 +328,16 @@ impl Director {
         });
         let objective = i.objective.or(i.knowledge.stale_goal).or(g.atlas.opposite);
         let rebuilding = !yard
-            && (w.count(&["AMCV", "SMCV", "PCV"]) > 0
-                || w.count(FACTORY) > 0 && w.count(&["GADEPT", "NADEPT", "YAGRND"]) > 0);
-        let funded = w.count(&["CAOILD"]) > 0
-            || w.count(REFINERY) > 0 && (w.count(MINER) > 0 || w.count(&["YAREFN"]) > 0)
+            && (w.count(crate::knowledge::MCV_CODES) > 0
+                || w.count(FACTORY) > 0 && w.count(crate::knowledge::REPAIR_CODES) > 0);
+        let funded = w.count(&[crate::knowledge::OIL_DEFAULT]) > 0
+            || w.count(REFINERY) > 0
+                && (w.count(MINER) > 0
+                    || w.count(&[crate::knowledge::yard_links_for(
+                        crate::knowledge::Faction::Yuri,
+                    )
+                    .refinery])
+                        > 0)
             || w.cash.is_some_and(|v| v >= 650);
         let reinforcing = funded
             && (w.count(FACTORY) > 0

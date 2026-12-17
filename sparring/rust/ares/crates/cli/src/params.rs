@@ -5,16 +5,13 @@ use sha2::{Digest, Sha256};
 use std::io;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)]
 pub enum Scale {
     Linear,
-    Log,
 }
 impl Scale {
-    fn tag(self) -> &'static str {
+    pub fn tag(self) -> &'static str {
         match self {
             Self::Linear => "linear",
-            Self::Log => "log",
         }
     }
 }
@@ -55,6 +52,74 @@ registry! {
     (EconomyReserveCalm, "economy.reserve_calm", None, 1200, 0, 6000, "credits", "cash floor under normal pressure");
     (EconomyReservePressure, "economy.reserve_pressure", None, 1800, 0, 6000, "credits", "cash floor with pressure style");
     (EconomyReserveDanger, "economy.reserve_danger", None, 2200, 0, 6000, "credits", "cash floor when the base is in danger");
+    (EconomyRepairHpCritical, "economy.repair_hp_critical", None, 100, 0, 100, "pct", "health below which a critical building is repaired immediately");
+    (EconomyRepairHpNormal, "economy.repair_hp_normal", None, 85, 0, 100, "pct", "health below which a normal building is repaired");
+    (EconomyRepairInstallmentsCritical, "economy.repair_installments_critical", None, 2, 0, 10, "count", "repair installments held for a critical building");
+    (EconomyRepairInstallmentsNormal, "economy.repair_installments_normal", None, 4, 0, 10, "count", "repair installments held for a normal building");
+    (EconomyRepairInstallmentFloor, "economy.repair_installment_floor", None, 100, 0, 2000, "credits", "minimum cash held for a normal building repair");
+    (EconomyAllocateWindow, "economy.allocate_window", None, 384, 0, 3600, "frames", "forecast window for production allocation");
+    (EconomyUrgentPriority, "economy.allocate_urgent_priority", None, 235, 0, 255, "priority", "priority at or above which a request ignores available cash");
+    (EconomyUrgentVehiclePriority, "economy.allocate_urgent_vehicle_priority", None, 220, 0, 255, "priority", "vehicle priority at or above which a request ignores available cash");
+    (EconomyPowerCashGate, "economy.power_cash_gate", None, 600, 0, 6000, "credits", "cash gate on an uncovered power shortage");
+    (EconomyNuclearCashGate, "economy.nuclear_cash_gate", None, 2200, 0, 6000, "credits", "cash above which the nuclear reactor is preferred");
+    (EconomyPowerRadarTanks, "economy.power_radar_tanks", None, 2, 0, 12, "count", "tanks that make a radar the next power target");
+    (EconomyPowerRadarSiegeTanks, "economy.power_radar_siege_tanks", None, 1, 0, 12, "count", "siege tanks that make a radar the next power target");
+    (EconomyPowerLabTanks, "economy.power_lab_tanks", None, 4, 0, 12, "count", "tanks that make a lab the next power target");
+    (EconomyPowerLabSiegeTanks, "economy.power_lab_siege_tanks", None, 2, 0, 12, "count", "siege tanks that make a lab the next power target");
+    (EconomyPowerSiegeCash, "economy.power_siege_cash", None, 2000, 0, 6000, "credits", "cash above which the siege cannon becomes a power target");
+    (EconomyAirfieldRadarCash, "economy.airfield_radar_cash", None, 1800, 0, 6000, "credits", "cash gate for radar under the airfield opening");
+    (EconomyIndustryRefineryCash, "economy.industry_refinery_cash", None, 1800, 0, 6000, "credits", "cash gate for refinery under the industry opening");
+    (EconomyRefineryGainMin, "economy.refinery_gain_min", None, 800, 0, 5000, "credits", "minimum extension income gain for another refinery");
+    (EconomyRefineryExpandCash, "economy.refinery_expand_cash", None, 3400, 0, 6000, "credits", "cash gate for a refinery justified by extension gain");
+    (EconomyRefineryExpandMiners, "economy.refinery_expand_miners", None, 9, 0, 12, "count", "worker count below which the extension-gain refinery is bought");
+    (EconomyRefineryMaxRefs, "economy.refinery_max_refs", None, 6, 1, 12, "count", "refinery count below which expansion still adds one");
+    (EconomyRadarCashGate, "economy.radar_cash_gate", None, 900, 0, 6000, "credits", "cash gate for a first radar");
+    (EconomyRadarTanks, "economy.radar_tanks", None, 2, 0, 12, "count", "tanks that justify a radar without pressure");
+    (EconomyRadarPressureTanks, "economy.radar_pressure_tanks", None, 4, 0, 12, "count", "tanks that justify a radar under pressure");
+    (EconomyLabCashGate, "economy.lab_cash_gate", None, 1800, 0, 6000, "credits", "cash gate for a first lab");
+    (EconomyLabMiners, "economy.lab_miners", None, 2, 0, 12, "count", "workers required for the standard lab cash gate");
+    (EconomyLabTanks, "economy.lab_tanks", None, 3, 0, 12, "count", "tanks required for the standard lab cash gate");
+    (EconomyLabShiftCash, "economy.lab_shift_cash", None, 1450, 0, 6000, "credits", "cash gate for a lab when the counter needs to change");
+    (EconomyLabShiftTanks, "economy.lab_shift_tanks", None, 2, 0, 12, "count", "tanks required for a counter-shift lab");
+    (EconomyLabSuperTanks, "economy.lab_super_tanks", None, 2, 0, 12, "count", "tanks required to pair superweapons with a lab");
+    (EconomyLabSuperCash, "economy.lab_super_cash", None, 2500, 0, 6000, "credits", "cash gate for a superweapon lab");
+    (EconomyExpandCashGate, "economy.expand_cash_gate", None, 2100, 0, 6000, "credits", "cash gate for another factory line or expansion");
+    (EconomyExpandMiners, "economy.expand_miners", None, 2, 0, 12, "count", "workers required before expanding production");
+    (EconomyExpandTanks, "economy.expand_tanks", None, 2, 0, 12, "count", "tanks required before expanding production");
+    (EconomyTankUtilityScaleBps, "economy.tank_utility_scale_bps", None, 14000, 0, 100000, "bps", "scale on the square-law tank utility");
+    (EconomyTankSpawnerUtility, "economy.tank_spawner_utility", None, 900, 0, 10000, "score", "utility of a spawner or controller vehicle without offense");
+    (EconomyTankFallbackUtility, "economy.tank_fallback_utility", None, 400, 0, 10000, "score", "utility of an unarmed vehicle without offense");
+    (EconomyTankSpeedOffset, "economy.tank_speed_offset", None, 8, 0, 40, "speed", "speed offset in the tank selection factor");
+    (EconomyTankCounterDivisor, "economy.tank_counter_divisor", None, 4, 1, 20, "divisor", "divisor on the Lanchester counter score");
+    (EconomyAaAirTankDivisor, "economy.aa_air_tank_divisor", None, 5, 1, 20, "divisor", "tank divisor for anti-air under enemy air");
+    (EconomyAaTankThreshold, "economy.aa_tank_threshold", None, 5, 0, 12, "count", "tank count that starts generic anti-air production");
+    (EconomyAaTankDivisor, "economy.aa_tank_divisor", None, 6, 1, 20, "divisor", "tank divisor for generic anti-air production");
+    (CampaignOpeningPressureDistance, "campaign.opening_pressure_distance", None, 3600, 0, 20000, "dist2", "pressure-style distance to the enemy start for an infiltration opening");
+    (CampaignOpeningOilRadius, "campaign.opening_oil_radius", None, 900, 0, 20000, "dist2", "squared radius for counting nearby oil sites in the opening");
+    (CampaignOpeningFranceStrongpointDistance, "campaign.opening_france_strongpoint_distance", None, 2500, 0, 20000, "dist2", "France distance below which the opening is a strongpoint");
+    (CampaignOpeningKoreaAirfieldDistance, "campaign.opening_korea_airfield_distance", None, 1600, 0, 20000, "dist2", "Korea distance at or beyond which the opening is an airfield");
+    (CampaignOpeningCloseInfiltrationDistance, "campaign.opening_close_infiltration_distance", None, 2100, 0, 20000, "dist2", "distance below which a close infiltration opening is chosen");
+    (CampaignOpeningFarIndustryDistance, "campaign.opening_far_industry_distance", None, 5184, 0, 20000, "dist2", "distance at or beyond which a distant industry opening is chosen");
+    (BeliefWeightLab, "belief.weight_lab", None, 800, 0, 5000, "score", "log-likelihood weight per observed lab");
+    (BeliefWeightSuper, "belief.weight_super", None, 800, 0, 5000, "score", "log-likelihood weight per observed superweapon");
+    (BeliefWeightTechValue, "belief.weight_tech_value", None, 400, 0, 5000, "score", "log-likelihood weight for scouted tech spend");
+    (BeliefWeightBoom, "belief.weight_boom", None, 640, 0, 5000, "score", "log-likelihood weight for worker boom evidence");
+    (BeliefWeightMass, "belief.weight_mass", None, 560, 0, 5000, "score", "log-likelihood weight for mass army evidence");
+    (BeliefWeightRush, "belief.weight_rush", None, 800, 0, 5000, "score", "log-likelihood weight for early rush evidence");
+    (BeliefWeightTechAbsent, "belief.weight_tech_absent", None, 320, 0, 5000, "score", "log-likelihood penalty for missing tech evidence");
+    (BeliefWeightBoomAbsent, "belief.weight_boom_absent", None, 280, 0, 5000, "score", "log-likelihood penalty for missing boom evidence");
+    (BeliefWeightRushAbsent, "belief.weight_rush_absent", None, 360, 0, 5000, "score", "log-likelihood penalty for missing rush evidence");
+    (BeliefWeightMassAbsent, "belief.weight_mass_absent", None, 200, 0, 5000, "score", "log-likelihood penalty for missing mass evidence");
+    (BeliefWeightRushConflict, "belief.weight_rush_conflict", None, 560, 0, 5000, "score", "log-likelihood penalty for a rush conflicting with boom");
+    (BeliefTechValueThreshold, "belief.tech_value_threshold", None, 1500, 0, 20000, "value", "observed tech spend that counts as tech evidence");
+    (BeliefBoomWorkers, "belief.boom_workers", None, 3, 0, 32, "count", "observed workers that count as boom evidence");
+    (BeliefRushFrame, "belief.rush_frame", None, 7200, 0, 100000, "frames", "last frame for crediting early rush pressure");
+    (BeliefRushPressure, "belief.rush_pressure", None, 700, 0, 10000, "value", "observed pressure that counts as an early rush");
+    (BeliefDefaultIncome900, "belief.default_income900", None, 700, 0, 10000, "credits", "unscouted baseline income per 900 frames");
+    (BeliefDefaultProductionEarly900, "belief.default_production_early900", None, 900, 0, 20000, "credits", "unscouted production per 900 frames before the split frame");
+    (BeliefDefaultProductionLate900, "belief.default_production_late900", None, 1400, 0, 20000, "credits", "unscouted production per 900 frames after the split frame");
+    (BeliefProductionSplitFrame, "belief.production_split_frame", None, 1800, 0, 100000, "frames", "frame after which the higher default production is assumed");
+    (BeliefCoverageDarkPct, "belief.coverage_dark_pct", None, 70, 0, 100, "pct", "unobserved share of the dark budget under full scout coverage");
     (NavalReserve, "naval.reserve", Some("specials"), 1100, 0, 6000, "credits", "cash floor before naval or air requests");
     (EmergencyEngineerReserve, "emergency.engineer_reserve", Some("emergency"), 1000, 0, 6000, "credits", "cash floor before emergency engineer training");
     (CampaignPushOffset, "campaign.push_offset", None, 0, -3, 6, "count", "offset on the style push target before clamping");
@@ -126,22 +191,33 @@ registry! {
     (DirectorGatePressingBps, "director.gate_pressing_bps", Some("macro-director"), 8800, 7200, 12000, "bps", "muster gate under moderate urgency");
     (DirectorGateCautiousGrowth, "director.gate_cautious_growth", Some("macro-director"), 300, -1000, 1000, "growth", "growth plus a predicted loss that raises the muster gate");
     (DirectorGateCautiousBps, "director.gate_cautious_bps", Some("macro-director"), 11200, 7200, 12000, "bps", "muster gate while growing despite a predicted loss");
-    (DirectorShareAttackBps, "director.share_attack_bps", Some("macro-director"), 8200, 0, 10000, "bps", "assault force share under attack and trade");
-    (DirectorShareHarassBps, "director.share_harass_bps", Some("macro-director"), 4000, 0, 10000, "bps", "assault force share under harass");
-    (DirectorShareDefendBps, "director.share_defend_bps", Some("macro-director"), 1500, 0, 10000, "bps", "assault force share under defend");
-    (DirectorShareIdleBps, "director.share_idle_bps", Some("macro-director"), 2500, 0, 10000, "bps", "assault force share under expand, develop and wait");
-    (DirectorCashCombatN60, "director.cash_combat_n60", Some("macro-director"), 20, 0, 60, "n60", "free cash share for combat postures");
-    (DirectorCashIdleN60, "director.cash_idle_n60", Some("macro-director"), 40, 0, 60, "n60", "free cash share for noncombat postures");
-    (DirectorPaceExpandBps, "director.pace_expand_bps", Some("macro-director"), 12500, 5000, 20000, "bps", "expansion pace while expanding");
-    (DirectorPaceSlowBps, "director.pace_slow_bps", Some("macro-director"), 6500, 2000, 10000, "bps", "expansion pace while declining or defending");
-    (DirectorPaceDeclineGrowth, "director.pace_decline_growth", Some("macro-director"), -400, -2000, 0, "growth", "growth threshold that slows expansion");
-    (DirectorDeadlineMinFrames, "director.deadline_min_frames", Some("macro-director"), 900, 160, 3600, "frames", "minimum task deadline from travel time");
+    (CrushCrowdMin, "crush.crowd_min", Some("micro"), 4, 2, 12, "count", "minimum nearby enemy infantry before multiple crushers are admitted");
+    (CrushOverloadPct, "crush.overload_pct", Some("micro"), 200, 100, 600, "pct", "enemy infantry health relative to one firing interval that counts as swamped");
+    (CrushCrowdRadius, "crush.crowd_radius", Some("micro"), 12, 4, 24, "cells", "search radius for nearby crushable infantry density");
+    (CrushReachCells, "crush.reach_cells", Some("micro"), 10, 1, 20, "cells", "maximum visible distance for a direct crossing candidate");
+    (CrushMinHp, "crush.min_hp", Some("micro"), 55, 0, 100, "pct", "minimum health before issuing a crush move");
+    (SpecialAirstrikeRange, "specials.airstrike_range", Some("specials"), 18, 4, 40, "cells", "maximum distance for issuing the Boris airstrike targeting attack");
+    (SpecialAirstrikeClearance, "specials.airstrike_clearance", Some("specials"), 4, 0, 12, "cells", "minimum friendly distance from an airstrike target");
+    (SpecialAirstrikeCooldown, "specials.airstrike_cooldown", Some("specials"), 384, 0, 2000, "frames", "cooldown after an airstrike targeting attack");
+    (SpecialDeployMargin, "specials.deploy_margin", Some("specials"), 1, 0, 6, "cells", "extra reach beyond the deployed weapon range");
+    (SpecialDeployCooldown, "specials.deploy_cooldown", Some("specials"), 96, 0, 600, "frames", "cooldown between deploy toggles or deployed attacks");
+    (SpecialChargeClearance, "specials.charge_clearance", Some("specials"), 5, 0, 16, "cells", "enemy-free radius before charging a friendly Tesla defense");
+    (SpecialChargeCooldown, "specials.charge_cooldown", Some("specials"), 64, 0, 600, "frames", "cooldown between recharge orders");
+    (SpecialDrainRange, "specials.drain_range", Some("specials"), 16, 1, 32, "cells", "maximum approach distance for a drain weapon target");
+    (SpecialDrainMargin, "specials.drain_margin", Some("specials"), 1, 0, 6, "cells", "extra reach beyond the drain weapon range");
+    (SpecialDrainCooldown, "specials.drain_cooldown", Some("specials"), 128, 0, 1200, "frames", "cooldown between drain attack orders");
+    (SpecialDisarmMargin, "specials.disarm_margin", Some("specials"), 1, 0, 6, "cells", "extra reach for a bomb disarm order");
+    (SpecialDisarmCooldown, "specials.disarm_cooldown", Some("specials"), 48, 0, 600, "frames", "cooldown between bomb disarm orders");
+    (SpecialSensorLead, "specials.sensor_lead", Some("specials"), 2, 0, 8, "cells", "margin inside the SensorsSight radius for ASW escort");
+    (SpecialSensorCooldown, "specials.sensor_cooldown", Some("specials"), 96, 0, 600, "frames", "route refresh interval for sensor escort");
 }
 
 /// Pairs where the first parameter must not exceed the second.
 pub const CONSTRAINTS: &[(P, P)] = &[
     (P::FrontsPushMin, P::FrontsPushMax),
     (P::FrontsPushRichMin, P::FrontsPushRichMax),
+    (P::EconomyRepairHpNormal, P::EconomyRepairHpCritical),
+    (P::EconomyRadarTanks, P::EconomyRadarPressureTanks),
 ];
 
 const N: usize = SPECS.len();

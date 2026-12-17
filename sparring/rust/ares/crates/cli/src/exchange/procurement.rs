@@ -3,23 +3,17 @@
 use super::*;
 use crate::{
     combat::Turn,
-    economy::{FACTORY, MINER, TANK, YARD},
+    economy::TANK,
     production::Production,
-    rules::Status,
+    rules::{Kind, Role, Status},
     strategic::{Target, point, price},
-    world::{Cell, list, text},
+    world::{Cell, text},
 };
 use serde_json::{Value, json};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 mod opportunities;
 const CAP: usize = 16;
-const LINE: &[&str] = &["MTNK", "HTNK", "LTNK", "APOC", "MGTK", "TTNK", "TNKD"];
-const SPECIAL: &[&str] = &[
-    "V3", "DRED", "CARRIER", "BSUB", "SQD", "DRON", "TELE", "MIND", "YURI", "YURIPR", "PTROOP",
-    "SREF", "DISK", "CLEG", "CAOS", "DTRUCK", "SHK", "IVAN", "CIVAN", "TERROR", "DESO", "JUMPJET",
-    "VIRUS", "SNIPE", "BORIS", "TANY", "GHOST", "CCOMAND",
-];
 #[derive(Default, Clone, Debug)]
 pub struct Review {
     pub reason: &'static str,
@@ -56,7 +50,7 @@ fn relevant<'a>(t: &Turn<'_, 'a>) -> Vec<Target<'a>> {
         .iter()
         .copied()
         .filter(|c| c.enemy && c.stats.body_known && c.stats.cost_known && price(c.stats) > 0)
-        .filter(|c| !matches!(c.object.code, "PDPLANE" | "V3ROCKET" | "CMISL" | "DMISL"))
+        .filter(|c| !crate::knowledge::transient(c.object.code))
         .take(256)
         .collect::<Vec<_>>();
     candidates.sort_by_cached_key(|e| {
@@ -158,21 +152,24 @@ impl Table {
             active: true,
             ..Default::default()
         };
-        let busy = list(t.w.view, "production")
-            .iter()
-            .map(|a| text(a, "category"))
-            .collect::<BTreeSet<_>>();
         let mut observed = None;
         for a in &t.w.offers {
             if a["kind"] != "produce" {
                 continue;
             }
             let code = text(a, "type");
-            if !(SPECIAL.contains(&code) || LINE.contains(&code)) || table.rows.contains_key(code) {
+            if !(crate::knowledge::contains_code(
+                crate::knowledge::CodeSet::ProcurementSpecial,
+                code,
+            ) || crate::knowledge::contains_code(
+                crate::knowledge::CodeSet::ProcurementLine,
+                code,
+            )) || table.rows.contains_key(code)
+            {
                 continue;
             }
             let cat = text(a, "category");
-            if busy.contains(cat) || !prod.can_request(cat) {
+            if !prod.can_request(cat) {
                 continue;
             }
             let s = t.book.get(code, cat, 0, None);
@@ -207,7 +204,9 @@ impl Table {
     /// Requiring evidence is limited to specialty purchases. Line units,
     /// situational services and emergency production keep their own gates.
     pub fn permit(&self, code: &str) -> bool {
-        !self.active || !SPECIAL.contains(&code) || self.proven(code)
+        !self.active
+            || !crate::knowledge::contains_code(crate::knowledge::CodeSet::ProcurementSpecial, code)
+            || self.proven(code)
     }
     pub fn proven(&self, code: &str) -> bool {
         self.rows.get(code).is_some_and(|r| r.admitted)
@@ -230,7 +229,9 @@ impl Table {
             .map(|(_, code)| code)
     }
     pub fn best_line(&self) -> Option<&'static str> {
-        self.best(LINE)
+        self.best(crate::knowledge::code_set(
+            crate::knowledge::CodeSet::ProcurementLine,
+        ))
     }
     pub fn diagnostic(&self) -> Option<Value> {
         if self.rows.is_empty() {

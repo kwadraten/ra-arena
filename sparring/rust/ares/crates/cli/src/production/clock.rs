@@ -1,6 +1,5 @@
 use super::*;
-use crate::economy::{BARRACKS, FACTORY, YARD};
-use crate::rules::Stats;
+use crate::rules::{Book, Kind, Stats};
 
 pub(super) fn stage(percent: i32) -> Option<u32> {
     let pct = u32::try_from(percent).ok().filter(|&v| v <= 100)?;
@@ -37,29 +36,26 @@ pub(super) fn lane(category: &str) -> &str {
     }
 }
 
-pub(super) fn factory(book: &crate::rules::Book, code: &str) -> &'static str {
+pub(super) fn factory(book: &Book, code: &str) -> &'static str {
     let s = book.get(code, "building", 0, None);
     if book.known(code) {
         return s.factory;
     }
-    if YARD.contains(&code) {
-        "building"
-    } else if FACTORY.contains(&code) {
-        "vehicle"
-    } else if BARRACKS.contains(&code) {
-        "infantry"
-    } else if matches!(code, "GAYARD" | "NAYARD" | "YAYARD") {
-        "naval"
-    } else if matches!(code, "GAAIRC" | "AMRADR") {
-        "aircraft"
-    } else {
-        ""
+    match book.kind(code) {
+        Kind::ConYard => "building",
+        Kind::Factory => "vehicle",
+        Kind::Barracks => "infantry",
+        // The fallback catalog does not yet carry dock or aircraft producer
+        // lanes; these code priors stay until that catalog refinement lands.
+        _ => crate::knowledge::fallback_lane(code).unwrap_or(""),
     }
 }
 
 pub(super) fn benefit(turn: &Turn, code: &str) -> i32 {
-    if !turn.book.known(code) && code == "NAINDP" {
-        750
+    if !turn.book.known(code)
+        && let Some(benefit) = crate::knowledge::fallback_benefit(code)
+    {
+        benefit
     } else {
         turn.book
             .get(code, "building", 0, None)

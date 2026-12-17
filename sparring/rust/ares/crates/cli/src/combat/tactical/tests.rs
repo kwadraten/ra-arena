@@ -200,7 +200,7 @@ fn support_window_requires_a_reachable_threat_to_a_real_squadmate() {
             };
             let u = t.ids.get(rear).unwrap();
             let order = tasks.assignments[&rear];
-            let c = attack(u, t.book.profile(u), t.w, t.intel, t.policy)[0];
+            let c = attack(t.book, u, t.book.profile(u), t.w, t.intel, t.policy)[0];
             assert!(order.priority(c.t, c.d, c.h.range).is_none(), "{case}");
             assert_eq!(
                 cover(t, tasks, rear, u, order, c).is_some(),
@@ -236,7 +236,7 @@ fn only_an_accepted_local_attack_can_survive_a_short_reserve_regroup() {
         let v = support_roster();
         support_setup(&v, 7, &[], |t, tasks, front, rear| {
             let u = t.ids.get(rear).unwrap();
-            let choice = attack(u, t.book.profile(u), t.w, t.intel, t.policy)[0];
+            let choice = attack(t.book, u, t.book.profile(u), t.w, t.intel, t.policy)[0];
             let s = cover(t, tasks, rear, u, tasks.assignments[&rear], choice).unwrap();
             let mut report = Report::default();
             let key = if case == "mismatched" {
@@ -291,7 +291,7 @@ fn only_an_accepted_local_attack_can_survive_a_short_reserve_regroup() {
                 ..*t
             };
             let u = ids.get(rear).unwrap();
-            let choice = attack(u, t.book.profile(u), &w, &intel, t.policy)[0];
+            let choice = attack(t.book, u, t.book.profile(u), &w, &intel, t.policy)[0];
             assert_eq!(
                 maintain(&combat, &turn, tasks, rear, u, order, choice),
                 expected,
@@ -314,7 +314,7 @@ fn suicide_order_rank_uses_only_the_blast_at_expected_contact() {
         let s = book.profile(u);
         let nominal = s.hit(&s);
         assert!(nominal.suicide && nominal.damage == 900);
-        let orders = attack(u, s, &w, &intel, Default::default());
+        let orders = attack(&book, u, s, &w, &intel, Default::default());
         if expected == 0 {
             assert!(orders.is_empty());
         } else {
@@ -359,7 +359,7 @@ fn never_suppress_switching_to_the_adjacent_same_owner_vehicle() {
             id: front,
             u,
             stats: t.book.profile(u),
-            targets: attack(u, t.book.profile(u), t.w, t.intel, t.policy),
+            targets: attack(t.book, u, t.book.profile(u), t.w, t.intel, t.policy),
             ready: 0,
             cross: false,
         };
@@ -389,7 +389,7 @@ fn a_paired_reserve_books_its_own_actual_shot_before_allocating_another_target()
                     id,
                     u,
                     stats,
-                    targets: attack(u, stats, t.w, t.intel, t.policy),
+                    targets: attack(t.book, u, stats, t.w, t.intel, t.policy),
                     ready: 0,
                     cross: false,
                 }
@@ -461,7 +461,7 @@ fn deployment<'a>(t: &Turn<'_, 'a>, id: Actor) -> Fighter<'a> {
         id,
         u,
         stats,
-        targets: attack(u, stats, t.w, t.intel, t.policy),
+        targets: attack(t.book, u, stats, t.w, t.intel, t.policy),
         ready: 0,
         cross: false,
     }

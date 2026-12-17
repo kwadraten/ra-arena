@@ -1,5 +1,5 @@
-//! Conditional opponent reaction prediction, EVPI/EVSI scouting valuation,
-//! tactical ploys (feint, hidden expansion, multi-prong, draw-recall), and CVaR risk bounds.
+//! Opponent reaction classification, EVPI valuation, tactical ploy advice,
+//! and CVaR risk bounds.
 
 use crate::belief::{BeliefSummary, EconomyTier, Posture, SCALE_BPS};
 use crate::director::StrategicPosture;
@@ -23,38 +23,11 @@ pub enum TacticalPloy {
     MultiProngHarass,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum ReconTargetKind {
-    TechSite,
-    ExpansionSite,
-    ApproachLane,
-    RearBase,
-}
-
-#[derive(Debug, Clone, Copy)]
-pub struct ReconCandidate {
-    pub kind: ReconTargetKind,
-    pub scout_cost: i64,
-    pub survival_prob_bps: u32,
-    pub info_gain_bps: u32,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ReconValuation {
-    pub kind: ReconTargetKind,
-    pub evsi: i64,
-    pub expected_cost: i64,
-    pub net_value: i64,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ReactionReport {
-    pub predicted_reaction: OpponentReaction,
     pub recommended_ploy: TacticalPloy,
     pub evpi: i64,
-    pub best_recon: Option<ReconValuation>,
     pub cvar_penalty: i64,
-    pub safe_exploitation_bonus: i64,
 }
 
 /// Predicts how the opponent will react to our current posture given what they likely know.
@@ -180,36 +153,17 @@ pub fn cvar_tail_penalty(
     cvar * i64::from(risk_lambda_bps) / i64::from(SCALE_BPS)
 }
 
-/// Evaluates candidate reconnaissance tasks using EVSI minus expected scout loss.
-pub fn evaluate_recon_tasks(evpi: i64, candidates: &[ReconCandidate]) -> Option<ReconValuation> {
-    candidates
-        .iter()
-        .map(|c| {
-            let evsi = evpi * i64::from(c.info_gain_bps.min(SCALE_BPS)) / i64::from(SCALE_BPS);
-            let loss_prob = i64::from(SCALE_BPS.saturating_sub(c.survival_prob_bps.min(SCALE_BPS)));
-            let expected_cost = c.scout_cost.max(0) * loss_prob / i64::from(SCALE_BPS);
-            ReconValuation {
-                kind: c.kind,
-                evsi,
-                expected_cost,
-                net_value: evsi - expected_cost,
-            }
-        })
-        .max_by_key(|v| v.net_value)
-}
-
 pub fn analyze(
     our_posture: StrategicPosture,
     belief: &BeliefSummary,
     enemy_knows_our_push: bool,
     enemy_army_far: bool,
-    candidates: &[ReconCandidate],
+    risk_lambda_bps: u32,
 ) -> ReactionReport {
     let predicted_reaction =
         predict_reaction(our_posture, belief, enemy_knows_our_push, enemy_army_far);
     let evpi = compute_evpi(belief);
-    let best_recon = evaluate_recon_tasks(evpi, candidates).filter(|v| v.net_value > 0);
-    let cvar_penalty = cvar_tail_penalty(our_posture, belief, 4_000);
+    let cvar_penalty = cvar_tail_penalty(our_posture, belief, risk_lambda_bps);
 
     let recommended_ploy = match (our_posture, predicted_reaction) {
         (StrategicPosture::Attack, OpponentReaction::FullRecall)
@@ -223,17 +177,10 @@ pub fn analyze(
         _ => TacticalPloy::Standard,
     };
 
-    // Exploitation bonus is high only when posterior uncertainty (entropy) is low and CVaR is small.
-    let confidence = i64::from(SCALE_BPS.saturating_sub(belief.entropy_bps));
-    let safe_exploitation_bonus = (confidence / 4 - cvar_penalty).max(0);
-
     ReactionReport {
-        predicted_reaction,
         recommended_ploy,
         evpi,
-        best_recon,
         cvar_penalty,
-        safe_exploitation_bonus,
     }
 }
 
@@ -243,32 +190,11 @@ mod tests {
     use crate::belief::{BeliefFilter, Observation};
 
     #[test]
-    fn high_uncertainty_yields_positive_evpi_and_positive_net_evsi_for_cheap_scout() {
+    fn high_uncertainty_yields_positive_evpi() {
         let filter = BeliefFilter::new(true);
         let uncertain = filter.summarize();
         let evpi = compute_evpi(&uncertain);
         assert!(evpi > 200);
-
-        let best = evaluate_recon_tasks(
-            evpi,
-            &[
-                ReconCandidate {
-                    kind: ReconTargetKind::TechSite,
-                    scout_cost: 200,
-                    survival_prob_bps: 7_000,
-                    info_gain_bps: 6_500,
-                },
-                ReconCandidate {
-                    kind: ReconTargetKind::RearBase,
-                    scout_cost: 1_500,
-                    survival_prob_bps: 2_000,
-                    info_gain_bps: 8_000,
-                },
-            ],
-        )
-        .unwrap();
-        assert_eq!(best.kind, ReconTargetKind::TechSite);
-        assert!(best.net_value > 0);
     }
 
     #[test]
@@ -290,9 +216,8 @@ mod tests {
             });
         }
         let uncertain = BeliefFilter::new(true).summarize();
-        let uncertain_rep = analyze(StrategicPosture::Attack, &uncertain, true, false, &[]);
-        let rep = analyze(StrategicPosture::Attack, &belief, true, false, &[]);
-        assert_eq!(rep.predicted_reaction, OpponentReaction::FullRecall);
+        let uncertain_rep = analyze(StrategicPosture::Attack, &uncertain, true, false, 4_000);
+        let rep = analyze(StrategicPosture::Attack, &belief, true, false, 4_000);
         assert_eq!(rep.recommended_ploy, TacticalPloy::FeintAndDrawRecall);
         assert!(rep.cvar_penalty < uncertain_rep.cvar_penalty);
     }

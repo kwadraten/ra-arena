@@ -27,6 +27,9 @@ struct Flight {
     refuge: Option<Cell>,
     independent: bool,
 }
+fn valuation_fire(s: Stats) -> bool {
+    (s.primary.ground && s.primary.base > 0) || (s.secondary.ground && s.secondary.base > 0)
+}
 fn shield(t: &Turn, p: Cell) -> i32 {
     t.w.bases
         .iter()
@@ -34,11 +37,8 @@ fn shield(t: &Turn, p: Cell) -> i32 {
         .take(24)
         .map(|&o| {
             let s = t.book.profile(o);
-            if s.primary.ground
-                && s.primary.base > 0
-                && (!s.powered || t.w.surplus.is_some_and(|z| z >= 0))
-            {
-                price(s).min(2500) * o.hp.unwrap_or(100) / 100
+            if valuation_fire(s) && (!s.powered || t.w.surplus.is_some_and(|z| z >= 0)) {
+                crate::valuation::strength(s, o.hp.unwrap_or(100)).min(2500)
             } else {
                 0
             }
@@ -56,7 +56,7 @@ pub(super) fn exposed(t: &Turn, p: Cell, subject: Stats) -> i32 {
             if h.damage <= 0 || point(e.center()).distance(point(p)) > h.range + 3 * SCALE {
                 return 0;
             }
-            price(e.stats).clamp(100, 6000) * e.object.hp.unwrap_or(100) / 100
+            crate::valuation::strength(e.stats, e.object.hp.unwrap_or(100)).clamp(100, 6000)
         })
         .sum()
 }
@@ -72,12 +72,10 @@ pub(crate) fn site_response(t: &Turn, u: Object, s: Stats) -> Option<(Cell, Cell
             .iter()
             .filter(|o| {
                 o.pos.d(u.pos) <= 169
-                    && (YARD.contains(&o.code)
-                        || FACTORY.contains(&o.code)
-                        || REFINERY.contains(&o.code)
-                        || BARRACKS.contains(&o.code)
-                        || LAB.contains(&o.code)
-                        || TECH.contains(&o.code))
+                    && (matches!(
+                        t.book.kind(o.code),
+                        Kind::ConYard | Kind::Factory | Kind::Refinery | Kind::Barracks | Kind::Lab
+                    ) || TECH.contains(&o.code))
             })
             .take(24)
     {
@@ -103,7 +101,7 @@ pub(crate) fn site_response(t: &Turn, u: Object, s: Stats) -> Option<(Cell, Cell
                 continue;
             }
             let key = (
-                !YARD.contains(&b.code),
+                t.book.kind(b.code) != Kind::ConYard,
                 b.hp.unwrap_or(100),
                 u.pos.d(p),
                 b.pos,
@@ -121,7 +119,10 @@ fn safe_leg(t: &Turn, from: Cell, to: Cell, subject: Stats) -> Cell {
         t.w.bases
             .iter()
             .filter(|b| {
-                YARD.contains(&b.code) || REFINERY.contains(&b.code) || FACTORY.contains(&b.code)
+                matches!(
+                    t.book.kind(b.code),
+                    Kind::ConYard | Kind::Refinery | Kind::Factory
+                )
             })
             .min_by_key(|b| b.pos.d(from))
             .map_or(t.w.home, |o| o.pos);
@@ -177,7 +178,8 @@ impl Retreat {
             };
             sum.0 += u.pos.0;
             sum.1 += u.pos.1;
-            strength += price(t.book.profile(u)).min(10000) * u.hp.unwrap_or(100) / 100;
+            strength +=
+                crate::valuation::strength(t.book.profile(u), u.hp.unwrap_or(100)).min(10000);
             roster.insert(actor, (u.code.to_owned(), u.pos));
         }
         let n = roster.len() as i32;
@@ -198,8 +200,8 @@ impl Retreat {
             .filter(|u| u.pos.d(center) <= 144 && crate::operations::is_ours(t, **u))
             .filter_map(|&u| {
                 let s = t.book.profile(u);
-                (s.primary.ground && s.primary.base > 0 && !s.air && !s.aircraft && !s.naval)
-                    .then(|| price(s).min(10000) * u.hp.unwrap_or(100) / 100)
+                (valuation_fire(s) && !s.air && !s.aircraft && !s.naval)
+                    .then(|| crate::valuation::strength(s, u.hp.unwrap_or(100)).min(10000))
             })
             .sum::<i32>();
         self.flights.push(Flight {
@@ -331,7 +333,8 @@ impl Retreat {
                     || step == u.pos
                     || !t.map.atlas.inside(step)
                     || !crate::operations::is_ours(t, u)
-                    || exposed(t, u.pos, profile) < price(profile).min(400)
+                    || exposed(t, u.pos, profile)
+                        < crate::valuation::strength(profile, 100).min(400)
                     || t.w
                         .units
                         .iter()
@@ -488,10 +491,10 @@ impl Retreat {
                     t.w.bases
                         .iter()
                         .filter(|b| {
-                            (YARD.contains(&b.code)
-                                || FACTORY.contains(&b.code)
-                                || REFINERY.contains(&b.code))
-                                && (!t.map.has_terrain() || op.connected(at, b.pos))
+                            (matches!(
+                                t.book.kind(b.code),
+                                Kind::ConYard | Kind::Factory | Kind::Refinery
+                            )) && (!t.map.has_terrain() || op.connected(at, b.pos))
                         })
                         .min_by_key(|b| (b.pos.d(at), b.pos))?
                         .pos;
@@ -541,8 +544,7 @@ impl Retreat {
                 .iter()
                 .filter(|m| {
                     m.u.pos.d(at) <= 64
-                        && m.s.primary.ground
-                        && m.s.primary.base > 0
+                        && valuation_fire(m.s)
                         && (!returning.contains(&m.id) || f.roster.contains_key(&m.id))
                         && crate::operations::is_ours(t, m.u)
                 })

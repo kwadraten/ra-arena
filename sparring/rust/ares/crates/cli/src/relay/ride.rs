@@ -27,7 +27,7 @@ pub(super) fn car(t: &Turn, u: Object) -> bool {
         && s.speed > 0
         && s.seats > 0
         && !s.explodes
-        && !MINER.contains(&u.code)
+        && !t.book.has_role(u.code, Role::Miner)
         && t.book.yard_for(u.code).is_none()
         && u.can("march")
         && u.hp.unwrap_or(100) >= 55
@@ -36,20 +36,26 @@ pub(super) fn car(t: &Turn, u: Object) -> bool {
 }
 pub(super) fn order(t: &Turn) -> Option<&'static str> {
     let s = t.book.get("ENGINEER", "infantry", 0, None);
-    ["FV", "HTK", "BFRT"].into_iter().find(|&k| {
-        let c = t.book.get(k, "vehicle", 0, None);
-        c.may_board(&s)
-            && c.speed > s.speed
-            && !c.explodes
-            && t.w
-                .offers
-                .iter()
-                .any(|v| v["kind"] == "produce" && v["type"] == k)
-    })
+    crate::knowledge::group_codes(crate::knowledge::Group::CrewCarrier)
+        .iter()
+        .copied()
+        .find(|&k| {
+            let facts = t.book.facts(k);
+            let c = t.book.get(k, "vehicle", 0, None);
+            t.book.known(k)
+                && crate::knowledge::group(facts, crate::knowledge::Group::CrewCarrier)
+                && c.may_board(&s)
+                && c.speed > s.speed
+                && !c.explodes
+                && t.w
+                    .offers
+                    .iter()
+                    .any(|v| v["kind"] == "produce" && v["type"] == k)
+        })
 }
 fn can_screen(t: &Turn, v: Object) -> bool {
     let s = t.book.profile(v);
-    s.crush
+    s.crusher()
         && !s.air
         && !s.naval
         && s.speed > 0
@@ -74,11 +80,9 @@ fn obstruction<'a>(t: &Turn<'_, 'a>, v: Object<'a>, dest: Cell) -> Option<Object
         .filter(|g| {
             let p = g.center();
             g.enemy
-                && g.object.category == "infantry"
                 && !g.stats.air
                 && !g.stats.explodes
-                && g.stats.crushable
-                && g.stats.deployed_crushable
+                && car.definitely_crushes(&g.stats)
                 && (1..=16).contains(&at.d(p))
                 && t.map.can_cross(at, p)
                 && (p.d(dest) < at.d(dest) || p.d(dest) <= 4)

@@ -45,7 +45,10 @@ impl Fleet {
         for o in expansions {
             let time = end.saturating_sub(o.ready);
             loads += trips(time, o.period);
-            if o.depot || o.code == "SMIN" {
+            if o.depot
+                || o.code
+                    == crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri).worker
+            {
                 unloads += trips(time, self.service);
             }
         }
@@ -61,10 +64,10 @@ impl Fleet {
         available: i32,
         replacement: i32,
     ) -> Option<Offer> {
-        if !matches!(
-            (first.code, other.code),
-            ("YAREFN", "SMIN") | ("SMIN", "YAREFN")
-        ) || first.depot == other.depot
+        let yuri = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
+        let pair = (first.code, other.code);
+        if !(pair == (yuri.refinery, yuri.worker) || pair == (yuri.worker, yuri.refinery))
+            || first.depot == other.depot
             || self.target < self.workers + 2
             || replacement <= 0
             || i64::from(available)
@@ -252,7 +255,7 @@ impl Investment {
             || self.active >= 10
             || list(w.view, "production").iter().any(|q| {
                 let item = text(q, "type");
-                MINER.contains(&item) || REFINERY.contains(&item)
+                t.book.has_role(item, Role::Miner) || t.book.kind(item) == Kind::Refinery
             })
         {
             return;
@@ -353,9 +356,6 @@ impl Investment {
                 || !w.offers.iter().any(|a| {
                     a["kind"] == "produce" && a["type"] == code && a["category"] == category
                 })
-                || list(w.view, "production")
-                    .iter()
-                    .any(|q| q["category"] == category)
                 || refine && (docks >= 5 || i != 2 && t.book.free_unit(depot) != Some(worker))
                 || !refine && !independent && (i == 2 || self.active >= docks * per)
                 || refine && w.surplus.unwrap_or(0) + t.book.get(code, category, 0, None).power < 0

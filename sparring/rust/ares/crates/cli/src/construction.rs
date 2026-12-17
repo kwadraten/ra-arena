@@ -2,8 +2,8 @@
 //! reserves the footprint until the vehicle is replaced by the expected yard.
 use crate::{
     combat::{Activity, Turn},
-    economy::YARD,
     execute::{Intent, Plan},
+    rules::Kind,
     world::*,
 };
 use ares_tasks::Actor;
@@ -121,7 +121,7 @@ impl Construction {
         });
         self.stepped
             .retain(|&actor, f| turn.ids.get(actor).is_some() && w.frame.saturating_sub(*f) < 96);
-        let first = w.count(YARD) == 0;
+        let first = w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 0;
         for (&actor, &u) in &turn.ids.units {
             let Some(yard) = turn.book.yard_for(u.code) else {
                 continue;

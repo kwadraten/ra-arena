@@ -43,7 +43,7 @@ pub(super) fn count_for(core: usize, capacity: usize) -> usize {
 }
 
 fn strength(d: Stats, health: i32) -> i32 {
-    price(d).min(8500) * health.clamp(0, 100) / 100
+    crate::valuation::strength(d, health).min(8500)
 }
 /// Project the defensive force that can meet this wave. A remote unit
 /// harassing our base should not also defend its own factory at full value.
@@ -240,9 +240,9 @@ impl Commander {
         let now = w.frame;
         let long = self.origins.main.unwrap_or(w.home).d(objective) > 2500;
         let exhausted = d.phase == Phase::Finish
-            || w.count(YARD) == 0
+            || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
                 && w.frame > 128
-                && w.count(&["AMCV", "SMCV", "PCV"]) == 0
+                && w.count_codes(t.book.codes_of_role(UnitRole::Mcv)) == 0
                 && d.phase != Phase::Rebuild;
         let core = free.iter().filter(|m| m.core()).count();
         let alert = a.rear_alarm.is_some() || self.stats.threats > 0;
@@ -251,7 +251,7 @@ impl Commander {
                 || d.local_pressure > 1400
                     && w.bases
                         .iter()
-                        .any(|b| b.hp.unwrap_or(100) < 55 && YARD.contains(&b.code)));
+                        .any(|b| b.hp.unwrap_or(100) < 55 && t.book.kind(b.code) == Kind::ConYard));
         let mut strength = free.iter().map(Member::strength).sum::<i32>();
         let refill = !exhausted
             && (matches!(d.phase, Phase::Rebuild | Phase::Recover | Phase::Regroup)
@@ -280,7 +280,14 @@ impl Commander {
                 }
                 let lane = (foot / 3) % lanes;
                 let (role, p) = if foot % 4 == 0 {
-                    (Role::Cover, home)
+                    (
+                        if t.policy.knobs.on("squads") {
+                            Role::Patrol
+                        } else {
+                            Role::Cover
+                        },
+                        home,
+                    )
                 } else if let Some(k) = a.bridgehead.filter(|p| p.d(m.u.pos) < 900) {
                     (Role::Patrol, k)
                 } else {
@@ -336,6 +343,7 @@ impl Commander {
             .max_by_key(|m| m.strength())
             .unwrap_or(&free[0])
             .s;
+        let reference = t.intel.directive.operation.tank.unwrap_or(leader);
         strength = free.iter().map(Member::strength).sum();
         let groups = divide(self, free, n, objective);
         let mut status = groups
@@ -348,7 +356,7 @@ impl Commander {
             .primary()
             .map_or(0, |p| p.field.clamp(0, 200000) as i32);
         let uncertainty = known.max(self.peak * 2 / 3);
-        let risk = resistance(t, objective, leader, status[0].eta, uncertainty);
+        let risk = resistance(t, objective, reference, status[0].eta, uncertainty);
         let safety = if long && !t.map.visible(objective) {
             750
         } else {
@@ -386,9 +394,12 @@ impl Commander {
             unit.joint = weight;
             let foes = nearby_value(t, center).0;
             let safe = foes <= unit.value * 3 / 2 || foes <= 650;
-            let siege = groups[lane]
-                .iter()
-                .any(|m| matches!(m.u.code, "SREF" | "V3" | "TELE"));
+            let siege = groups[lane].iter().any(|m| {
+                m.s.primary.range >= 10 * SCALE
+                    || m.s.secondary.range >= 10 * SCALE
+                    || m.s.primary.spawner
+                    || m.s.secondary.spawner
+            });
             let enough = weight >= gate || (siege && unit.shots >= 1 && weight >= risk * 4 / 5);
             use ares_strategy::outlook::Goal;
             let holding = matches!(

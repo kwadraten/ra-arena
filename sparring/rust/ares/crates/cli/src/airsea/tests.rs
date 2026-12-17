@@ -67,6 +67,8 @@ ROF=20
 Strength=380
 Cost=2000
 [GAREFN]
+DockUnload=yes
+NumberOfDocks=1
 Strength=1000
 Cost=2000
 [MTNK]
@@ -833,6 +835,8 @@ Speed=6
 Cost=1000
 Power=-25
 [GAREFN]
+DockUnload=yes
+NumberOfDocks=1
 Cost=2000
 [GAWEAP]
 Cost=2000

@@ -70,7 +70,7 @@ fn member<'a>(combat: &Combat, t: &Turn<'_, 'a>, id: Actor) -> Option<Member<'a>
     let u = t
         .ids
         .get(id)
-        .filter(|u| u.category == "vehicle" && combatant(u.code))?;
+        .filter(|u| u.category == "vehicle" && combatant(t.book, u.code))?;
     let s = t.book.profile(u);
     if s.speed <= 0
         || s.air
@@ -342,9 +342,14 @@ fn protect(t: &Turn, a: &Activity, g: &Group) -> bool {
         // threatened now or two decisions ahead. Do not extend this veto
         // to a remote post or a harmless unit behind the line.
         if !intercept
-            && ![YARD, FACTORY, BARRACKS, REFINERY, LAB]
-                .iter()
-                .any(|codes| codes.contains(&u.code))
+            && !matches!(
+                t.book.kind(u.code),
+                crate::rules::Kind::ConYard
+                    | crate::rules::Kind::Factory
+                    | crate::rules::Kind::Barracks
+                    | crate::rules::Kind::Refinery
+                    | crate::rules::Kind::Lab
+            )
             && base.factory.is_empty()
             && base.income <= 0
             && base.storage <= 0

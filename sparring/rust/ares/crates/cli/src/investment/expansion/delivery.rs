@@ -21,17 +21,17 @@ impl Delivery {
             return None;
         }
         if pending(w, &[self.vehicle]) {
-            if self.driver.is_some() || w.count(MOBILE) > 0 {
+            if self.driver.is_some() || w.count_codes(t.book.codes_of_role(Role::Mcv)) > 0 {
                 return None;
             }
             self.queued = true;
             self.seen = w.frame;
             return Some(self);
         }
-        if self.driver.is_none() && w.count(MOBILE) == 0 {
+        if self.driver.is_none() && w.count_codes(t.book.codes_of_role(Role::Mcv)) == 0 {
             return Some(self);
         }
-        if !self.queued || w.count(MOBILE) != 1 {
+        if !self.queued || w.count_codes(t.book.codes_of_role(Role::Mcv)) != 1 {
             return None;
         }
         let u = *w.units.iter().find(|o| o.code == self.vehicle)?;
@@ -46,7 +46,7 @@ impl Delivery {
                 && !w
                     .bases
                     .iter()
-                    .any(|b| FACTORY.contains(&b.code) && b.pos.d(u.pos) <= 64)
+                    .any(|b| t.book.kind(b.code) == Kind::Factory && b.pos.d(u.pos) <= 64)
         {
             return None;
         }
@@ -66,7 +66,7 @@ impl Delivery {
             return false;
         }
         t.w.bases.iter().copied().any(|b| {
-            if !FACTORY.contains(&b.code) {
+            if t.book.kind(b.code) != Kind::Factory {
                 return false;
             }
             let (x, y) = t.book.profile(b).footprint;
@@ -81,7 +81,7 @@ impl Investment {
         if !convoy::enabled(t) || !t.policy.knobs.on("mcv-handoff") {
             return;
         }
-        let Some((_, vehicle)) = self.request.filter(|q| MOBILE.contains(&q.1)) else {
+        let Some((_, vehicle)) = self.request.filter(|q| t.book.has_role(q.1, Role::Mcv)) else {
             return;
         };
         let Some(site) = self.reserve.planned else {
@@ -111,8 +111,8 @@ impl Investment {
             || !t.policy.knobs.on("economy")
             || !t.policy.knobs.on("mcv-handoff")
             || self.selling
-            || t.w.count(YARD) == 0
-            || t.w.count(REFINERY) == 0
+            || t.w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
+            || t.w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0
             || self.transfer.is_some()
             || t.intel.directive.trade.active()
             || !self

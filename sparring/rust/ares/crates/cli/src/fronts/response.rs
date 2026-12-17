@@ -32,18 +32,13 @@ pub(super) fn districts(t: &Turn, a: &Activity) -> Vec<Hub> {
             .iter()
             .filter_map(|&b| {
                 let code = b.code;
-                let value = if YARD.contains(&code) {
-                    3600
-                } else if FACTORY.contains(&code) || LAB.contains(&code) {
-                    2750
-                } else if REFINERY.contains(&code) {
-                    2450
-                } else if TECH.contains(&code) {
-                    1550
-                } else if POWER.contains(&code) || BARRACKS.contains(&code) {
-                    780
-                } else {
-                    return None;
+                let value = match t.book.kind(code) {
+                    Kind::ConYard => 3600,
+                    Kind::Factory | Kind::Lab => 2750,
+                    Kind::Refinery => 2450,
+                    Kind::Power | Kind::Barracks => 780,
+                    _ if TECH.contains(&code) => 1550,
+                    _ => return None,
                 };
                 Some((Reverse(value), b.pos))
             })
@@ -69,7 +64,7 @@ pub(super) fn districts(t: &Turn, a: &Activity) -> Vec<Hub> {
                 && stats.primary.base > 0
                 && (!stats.powered || t.w.surplus.is_some_and(|v| v >= 0))
             {
-                h.support += price(stats).min(2400) * b.hp.unwrap_or(100) / 100;
+                h.support += crate::valuation::strength(stats, b.hp.unwrap_or(100)).min(2400);
             }
         }
     }
@@ -80,23 +75,22 @@ pub(super) fn districts(t: &Turn, a: &Activity) -> Vec<Hub> {
     hubs
 }
 pub(super) fn vulnerable(e: Target) -> bool {
-    e.stats.engineer
-        || e.stats.spy
-        || e.stats.demolition
-        || e.stats.seats > 0 && e.stats.air
-        || matches!(
-            e.object.code,
-            "TANY"
-                | "GHOST"
-                | "SREF"
-                | "TELE"
-                | "ZEP"
-                | "V3"
-                | "DRED"
-                | "CARRIER"
-                | "DRON"
-                | "MIND"
-        )
+    let s = e.stats;
+    s.engineer
+        || s.spy
+        || s.demolition
+        || s.seats > 0 && s.air
+        || s.control_slots > 0
+        || s.primary.spawner
+        || s.secondary.spawner
+        || s.primary.suicide
+        || s.secondary.suicide
+        || s.primary.effect == crate::rules::Effect::Parasite
+        || s.secondary.effect == crate::rules::Effect::Parasite
+        || s.air
+        || s.naval
+        || (s.organic && crate::valuation::range(s, false) >= 5)
+        || (s.full <= 220 && s.primary.base >= 100)
 }
 pub(super) fn needed(
     t: &Turn,
@@ -114,7 +108,7 @@ pub(super) fn needed(
         .take(256)
     {
         let special = vulnerable(e);
-        if !special && (e.danger <= 0 || MINER.contains(&e.object.code)) {
+        if !special && (e.danger <= 0 || e.miner) {
             continue;
         }
         let p = e.center();
@@ -135,7 +129,7 @@ pub(super) fn needed(
         let weight = i32::from(special) * 5200
             + i32::from(d < 49) * 4000
             + e.danger.min(1200)
-            + price(e.stats).min(3000)
+            + crate::valuation::strength(e.stats, e.object.hp.unwrap_or(100)).min(3000)
             + i32::from(toward) * 420
             - eta.min(800);
         danger.push((Reverse(weight), p, site, e));
@@ -172,7 +166,7 @@ pub(super) fn needed(
             .take(24)
         {
             hp += f.stats.hp(f.object).min(10000);
-            value += price(f.stats).min(6000) * f.object.hp.unwrap_or(100) / 100;
+            value += crate::valuation::strength(f.stats, f.object.hp.unwrap_or(100)).min(6000);
             count += 1;
         }
         let mut need = ((value + 749) / 750).max((hp + 399) / 400).clamp(1, 14) as usize;
@@ -198,7 +192,7 @@ pub(super) fn needed(
                         && h.range + SCALE * 4 >= point(b.pos).distance(point(p))
                         && (!s.powered || t.w.surplus.is_some_and(|v| v >= 0))
                     {
-                        price(s)
+                        crate::valuation::strength(s, b.hp.unwrap_or(100)).min(6000)
                     } else {
                         0
                     }

@@ -4,6 +4,25 @@ use super::*;
 use crate::planning::menu::{Book, Codes, movement};
 
 impl Sim {
+    fn infantry_crowd(&self, e: &Evidence, side: usize, at: Point) -> (i64, i64) {
+        let mut count = 0i64;
+        let mut health = 0i64;
+        for k in 0..e.n {
+            if self.side(k) == side
+                || self.alive & bit(k) == 0
+                || self.hidden & bit(k) != 0
+                || !e.b.actors[k].infantry
+            {
+                continue;
+            }
+            if self.pieces[k].at.distance(at) <= e.c.crush_radius.max(SCALE) {
+                count += 1;
+                health += i64::from(self.pieces[k].hp);
+            }
+        }
+        (count, health)
+    }
+
     pub(in crate::planning) fn assign(
         &self,
         e: &Evidence,
@@ -64,7 +83,8 @@ impl Sim {
                 }
                 let pending = self.pending_loss(j, now + frames);
                 let hp = (target.hp - reserved[j] - pending).max(0);
-                let useful = if ability.is_some() || matches!(act, Act::Cross(..)) {
+                let crossing = matches!(act, Act::Cross(..));
+                let useful = if ability.is_some() || crossing {
                     hp
                 } else {
                     e.b.payload(i, j, h, d).min(hp)
@@ -77,6 +97,31 @@ impl Sim {
                         / (i64::from(t.full) * i64::from(16 + frames));
                 if useful >= hp {
                     v += i64::from(t.threat + t.value / 2);
+                }
+                if crossing {
+                    let (crowd, health) = self.infantry_crowd(e, self.side(i), target.at);
+                    if crowd >= i64::from(e.c.crush_crowd_min.max(1)) {
+                        let mut output = 0i64;
+                        for f in 0..e.b.menus.len() {
+                            if self.side(f) != self.side(i)
+                                || self.alive & bit(f) == 0
+                                || self.hidden & bit(f) != 0
+                            {
+                                continue;
+                            }
+                            let h = e.b.hit(f, j);
+                            if h.damage > 0 && h.reload > 0 {
+                                let shots = 1 + 16 / h.reload.max(1);
+                                output += i64::from(h.damage)
+                                    * i64::from(h.burst.max(1))
+                                    * i64::from(shots);
+                            }
+                        }
+                        let overload =
+                            health * 100 > output.max(1) * i64::from(e.c.crush_overload_pct.max(1));
+                        let pressure = (crowd - 2).min(6);
+                        v = v.saturating_mul(10 + pressure * if overload { 4 } else { 1 }) / 10;
+                    }
                 }
                 if v > utility {
                     utility = v;

@@ -43,12 +43,15 @@ impl Investment {
         convoy::enabled(t)
             && t.policy.knobs.on("expansion-cash")
             && t.policy.knobs.on("economy")
-            && w.count(YARD) > 0
+            && w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 0
             && !self.selling
             && !t.intel.directive.trade.active()
             && self.reserve.planned.is_some()
             && w.frame < self.reserve.until
-            && (pending(w, MOBILE) || self.request.is_some_and(|r| MOBILE.contains(&r.1)))
+            && (pending_role(w, t.book, Role::Mcv)
+                || self
+                    .request
+                    .is_some_and(|r| t.book.has_role(r.1, Role::Mcv)))
     }
 
     pub(super) fn early_fund(
@@ -95,12 +98,12 @@ impl Investment {
             || self.selling
             || self.transfer.is_some()
             || t.intel.directive.trade.active()
-            || w.count(YARD) != 1
-            || w.count(MOBILE) > 0
-            || pending(w, MOBILE)
+            || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) != 1
+            || w.count_codes(t.book.codes_of_role(Role::Mcv)) > 0
+            || pending_role(w, t.book, Role::Mcv)
             || w.count(TANK) < 4
             || self.active < 2
-            || w.count(REFINERY) == 0
+            || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0
             || w.surplus.is_none_or(|x| x < 0)
             || w.cash.is_none_or(|x| x < 500)
         {
@@ -128,7 +131,7 @@ impl Investment {
                 || t.intel.knowledge.avoid(w.home, old.pos)
                 || w.bases
                     .iter()
-                    .any(|&b| REFINERY.contains(&b.code) && dock(b).d(old.pos) <= 100);
+                    .any(|&b| t.book.kind(b.code) == Kind::Refinery && dock(b).d(old.pos) <= 100);
             if absent
                 || blocked
                 || !flag(factory)

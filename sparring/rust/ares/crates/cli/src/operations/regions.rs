@@ -211,9 +211,9 @@ impl Board {
             let Some(k) = anchor(b.pos, s.naval) else {
                 continue;
             };
-            let major =
-                YARD.contains(&b.code) || REFINERY.contains(&b.code) || FACTORY.contains(&b.code);
-            if major || BARRACKS.contains(&b.code) {
+            let kind = t.book.kind(b.code);
+            let major = matches!(kind, Kind::ConYard | Kind::Refinery | Kind::Factory);
+            if major || kind == Kind::Barracks {
                 source(b.pos);
             }
             let weight = if major {
@@ -239,7 +239,12 @@ impl Board {
                 });
             }
         }
-        if t.w.count(YARD) + t.w.count(REFINERY) + t.w.count(FACTORY) + t.w.count(BARRACKS) == 0 {
+        if t.w.count_codes(t.book.codes_of_kind(Kind::ConYard))
+            + t.w.count_codes(t.book.codes_of_kind(Kind::Refinery))
+            + t.w.count_codes(t.book.codes_of_kind(Kind::Factory))
+            + t.w.count_codes(t.book.codes_of_kind(Kind::Barracks))
+            == 0
+        {
             source(t.w.home);
         }
         for &u in t.w.units.iter().take(512) {

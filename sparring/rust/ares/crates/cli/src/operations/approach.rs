@@ -82,12 +82,17 @@ impl Approach<'_> {
                     && t.map.atlas.inside(e.pos)
             })
             .filter_map(|e| {
-                let bonus = if FACTORY.contains(&e.name) || SUPER.contains(&e.name) {
+                let kind = t.book.kind(e.name);
+                let bonus = if matches!(kind, Kind::Factory | Kind::Superweapon)
+                    || SUPER.contains(&e.name)
+                {
                     2400
-                } else if REFINERY.contains(&e.name) || TECH.contains(&e.name) || e.stats.income > 0
+                } else if matches!(kind, Kind::Refinery)
+                    || TECH.contains(&e.name)
+                    || e.stats.income > 0
                 {
                     1800
-                } else if BARRACKS.contains(&e.name) || LAB.contains(&e.name) || e.stats.power > 0 {
+                } else if matches!(kind, Kind::Barracks | Kind::Lab) || e.stats.power > 0 {
                     1100
                 } else {
                     return None;

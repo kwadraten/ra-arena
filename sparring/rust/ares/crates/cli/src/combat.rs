@@ -5,7 +5,8 @@ use crate::{
     execute::{Intent, Plan},
     geography::Geography,
     options::{Policy, Style},
-    rules::{Book, Effect, Stats},
+    params::P,
+    rules::{Book, Effect, Kind, Role as UnitRole, Stats},
     strategic::*,
     tracking::Frame,
     world::*,
@@ -106,10 +107,12 @@ pub struct Report {
     pub actions: Vec<String>,
     pub reason: Option<&'static str>,
 }
-pub fn combatant(code: &str) -> bool {
-    !MINER.contains(&code)
-        && !ENGINEER.contains(&code)
-        && !matches!(code, "AMCV" | "SMCV" | "PCV" | "SLAV" | "SPY")
+pub fn combatant(book: &Book, code: &str) -> bool {
+    !book.has_role(code, UnitRole::Miner)
+        && !book.has_role(code, UnitRole::Engineer)
+        && !book.has_role(code, UnitRole::Mcv)
+        && !book.has_role(code, UnitRole::Spy)
+        && code != "SLAV"
 }
 #[derive(Default)]
 pub struct Combat {
@@ -199,6 +202,7 @@ struct Fighter<'a> {
 }
 
 fn attack<'a>(
+    book: &Book,
     u: Object<'a>,
     s: Stats,
     w: &World<'a>,
@@ -225,7 +229,8 @@ fn attack<'a>(
         if prefer_force != (kind == "force_attack") {
             continue;
         }
-        if !t.enemy && (t.chain < 600 || w.count(ENGINEER) > 0) {
+        if !t.enemy && (t.chain < 600 || w.count_codes(book.codes_of_role(UnitRole::Engineer)) > 0)
+        {
             continue;
         }
         if t.chain < -t.value {
@@ -269,13 +274,24 @@ fn attack<'a>(
             };
         }
         let eta = (d - h.range).max(0) / s.speed.max(1);
-        let dangerous = if t.danger > 0 && d <= t.stats.hit(&s).range + 2 * SCALE {
-            1350
+        let incoming = t.stats.hit(&s);
+        let dangerous = if t.danger > 0 && d <= incoming.range + 2 * SCALE {
+            let pressure =
+                crate::valuation::output(t.stats, &s) * 100 / (i64::from(s.hp(u).max(1)) * 10);
+            (1000 + pressure.clamp(0, 800)) as i32
         } else {
             0
         };
-        let kill = if h.damage > 0 && h.damage >= t.stats.hp(t.object) {
-            1100
+        let hp = i64::from(t.stats.hp(t.object));
+        let volley = i64::from(h.damage) * i64::from(h.burst.max(1));
+        let kill = if h.damage > 0 && volley >= hp {
+            let worth = i64::from(crate::valuation::strength(
+                t.stats,
+                t.object.hp.unwrap_or(100),
+            ))
+            .clamp(100, 4000);
+            let over = (volley - hp) * 100 / volley.max(1);
+            ((600 + worth / 2) * (100 - over / 2) / 100).clamp(450, 2600) as i32
         } else {
             0
         };
@@ -286,12 +302,12 @@ fn attack<'a>(
             && t.object.category == "infantry"
             && t.stats.hit(&s).damage == 0
         {
-            1050
+            600 + (t.value.clamp(50, 600) * 3 / 4)
         } else {
             0
         };
         let focus = match policy.style {
-            Style::Pressure if building(t.object) => 510,
+            Style::Pressure if building(t.object) => 300 + t.value.clamp(100, 1600) / 4,
             Style::Control if TECH.contains(&t.object.code) => 650,
             _ => 0,
         };
@@ -328,9 +344,11 @@ fn group(s: Stats, o: Object) -> u16 {
 fn body(o: Object, s: Stats) -> Body {
     Body {
         pos: point(o.pos),
+        infantry: o.category == "infantry",
         hp: s.hp(o),
         full: s.full,
-        value: (price(s) * (100 + s.veteran as i32 * 12) / 100).min(100000),
+        value: (crate::valuation::strength(s, 100) * (100 + s.veteran as i32 * 12) / 100)
+            .min(100000),
         threat: threat(s),
         speed: s.speed,
         group: group(s, o),
@@ -392,7 +410,11 @@ fn crossing<'a>(
     f: &Fighter<'a>,
     ids: &BTreeMap<&str, usize>,
 ) -> Option<(Act, Intent<'a>)> {
-    if !f.cross || !f.stats.crush || f.stats.air || f.stats.speed == 0 || f.u.hp.unwrap_or(0) <= 55
+    if !f.cross
+        || !f.stats.crusher()
+        || f.stats.air
+        || f.stats.speed == 0
+        || f.u.hp.unwrap_or(0) <= turn.policy.knobs.get(P::CrushMinHp)
     {
         return None;
     }
@@ -406,12 +428,10 @@ fn crossing<'a>(
             // The enemy API omits deployment state. Require both states to be crushable.
             t.enemy
                 && ids.contains_key(t.object.id)
-                && t.object.category == "infantry"
-                && t.stats.crushable
-                && t.stats.deployed_crushable
-                && !t.stats.air
+                && !t.stats.building
+                && f.stats.definitely_crushes(&t.stats)
                 && !t.stats.explodes
-                && (1..=10).contains(&d)
+                && (1..=turn.policy.knobs.get(P::CrushReachCells)).contains(&d)
                 && turn.map.can_cross(from, t.center())
         })
         .min_by_key(|t| (from.d(t.center()), Reverse(t.danger), t.center()))?;
@@ -574,10 +594,10 @@ fn local<'a>(
             let reach = (best.t.stats.primary.range / 256 + 4).clamp(6, 24);
             let protect = best.t.danger > 0
                 && turn.w.bases.iter().any(|building| {
-                    (YARD.contains(&building.code)
-                        || FACTORY.contains(&building.code)
-                        || REFINERY.contains(&building.code)
-                        || TECH.contains(&building.code))
+                    (matches!(
+                        turn.book.kind(building.code),
+                        Kind::ConYard | Kind::Factory | Kind::Refinery
+                    ) || TECH.contains(&building.code))
                         && aim.d(building.pos) <= reach * reach
                 });
             Contact {
@@ -635,6 +655,48 @@ fn local<'a>(
     debug_assert!(report.nodes <= turn.policy.budget.nodes);
     debug_assert!(report.free <= turn.policy.budget.free);
     result
+}
+
+fn infantry_swamped(
+    t: &Turn<'_, '_>,
+    slots: &[&Fighter<'_>],
+    hostiles: &[Target<'_>],
+    center: Cell,
+) -> bool {
+    let radius = t.policy.knobs.get(P::CrushCrowdRadius).max(1);
+    let infantry = hostiles
+        .iter()
+        .filter(|t| {
+            t.enemy
+                && t.object.category == "infantry"
+                && !t.stats.building
+                && !t.stats.air
+                && t.center().d(center) <= radius * radius
+        })
+        .collect::<Vec<_>>();
+    if infantry.len() < t.policy.knobs.get(P::CrushCrowdMin).max(1) as usize {
+        return false;
+    }
+    let hp = infantry
+        .iter()
+        .map(|t| i64::from(t.stats.hp(t.object)))
+        .sum::<i64>();
+    let mut output = 0i64;
+    for f in slots {
+        let mut best = 0i64;
+        for t in &infantry {
+            let h = f.stats.hit(&t.stats);
+            if h.damage <= 0 || h.reload <= 0 {
+                continue;
+            }
+            let shots = 1 + 16 / h.reload.max(1);
+            let damage = i64::from(h.damage) * i64::from(h.burst.max(1)) * i64::from(shots);
+            best = best.max(damage.min(i64::from(t.stats.hp(t.object))));
+        }
+        output += best;
+    }
+    let overload = i64::from(t.policy.knobs.get(P::CrushOverloadPct).max(1));
+    hp * 100 > output.max(1) * overload || infantry.len() as i64 > slots.len() as i64 * 2
 }
 
 fn simulate_scene<'a>(
@@ -767,10 +829,23 @@ fn simulate_scene<'a>(
             b.blasts.push(s.blast(d));
         }
     }
+    let count = b.actors.len();
+    let mut crush = vec![false; count * count];
+    for i in 0..count {
+        for j in 0..count {
+            if (i < b.friendly) != (j < b.friendly) && profiles[i].definitely_crushes(&profiles[j])
+            {
+                crush[i * count + j] = true;
+            }
+        }
+    }
+    b.crush = crush;
     let mut bindings = Vec::new();
-    // Only one diversion in a local siege. Prefer a nearby fast vehicle on
-    // cooldown. All other vehicles retain the complete normal attack menu.
-    let chosen = slots
+    // A sparse enemy line keeps a single diversion, preferring a nearby fast
+    // vehicle on cooldown. Dense infantry that outruns our fire opens crossing
+    // to every eligible crusher so the search can compare it directly.
+    let swamped = infantry_swamped(turn, &slots, &hostiles, center);
+    let mut crossing_slots = slots
         .iter()
         .filter_map(|f| {
             if let (Act::Cross(j, _), _) = crossing(turn, f, &indices)? {
@@ -779,8 +854,20 @@ fn simulate_scene<'a>(
             }
             None
         })
-        .min()
-        .map(|(_, k)| k);
+        .collect::<Vec<_>>();
+    crossing_slots.sort_unstable();
+    let chosen = if swamped {
+        crossing_slots
+            .into_iter()
+            .map(|(_, k)| k)
+            .collect::<BTreeSet<_>>()
+    } else {
+        crossing_slots
+            .into_iter()
+            .take(1)
+            .map(|(_, k)| k)
+            .collect::<BTreeSet<_>>()
+    };
     for (i, f) in slots.iter().enumerate() {
         let duty = pursuit::Duty::for_actor(turn, tasks, f.id, f.stats);
         let Some((mut m, mut bind)) = menu(
@@ -794,8 +881,8 @@ fn simulate_scene<'a>(
             report.reason = Some("omitted_target");
             return result;
         };
-        if chosen == Some(f.id) && m.legal.iter().any(|a| matches!(a, Act::Cross(..))) {
-            b.actors[i].urgency += 900;
+        if chosen.contains(&f.id) && m.legal.iter().any(|a| matches!(a, Act::Cross(..))) {
+            b.actors[i].urgency += if swamped { 1400 } else { 900 };
         } else {
             m.legal.retain(|a| !matches!(a, Act::Cross(..)));
             bind.retain(|(a, _)| !matches!(a, Act::Cross(..)));
@@ -917,21 +1004,24 @@ impl Combat {
         });
         self.last
             .retain(|k, c| turn.ids.get(*k).is_some() && w.frame.saturating_sub(c.frame) < 512);
-        let core = w.count(TANK) + w.count(&["SREF", "YTNK", "DISK"]);
+        let core =
+            w.count(TANK) + w.count(crate::knowledge::code_set(crate::knowledge::CodeSet::Army));
         let threshold = match turn.policy.style {
             Style::Pressure => 3,
             Style::Control => 5,
             Style::Economy => 7,
             Style::Balanced => 5,
         };
-        let hold = core < threshold && w.frame < 12500 && w.count(YARD) > 0;
+        let hold = core < threshold
+            && w.frame < 12500
+            && w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) > 0;
         self.relief.continue_motion(turn, tasks, out);
         let mut fighters = vec![];
         for (&id, &u) in &turn.ids.units {
             let assignment = tasks.assignments.get(&id);
             let returning = assignment.is_some_and(|q| q.returning_to_muster());
             if tasks.occupied.contains(&id)
-                || !combatant(u.code)
+                || !combatant(turn.book, u.code)
                 || assignment.is_some_and(|o| o.role == crate::fronts::Role::Withdraw) && !returning
             {
                 continue;
@@ -949,7 +1039,7 @@ impl Combat {
             {
                 continue;
             }
-            let mut choices = attack(u, s, w, turn.intel, turn.policy);
+            let mut choices = attack(turn.book, u, s, w, turn.intel, turn.policy);
             if let Some(key) = tasks.psychic.get(&id) {
                 choices.retain(|c| c.t.object.id == key && c.d <= c.h.range && c.d >= c.h.min);
             }
@@ -1420,7 +1510,7 @@ mod kite_menu_tests {
                 id: ids.id(u),
                 u,
                 stats,
-                targets: attack(u, stats, &w, &intel, policy),
+                targets: attack(&b, u, stats, &w, &intel, policy),
                 ready: 16,
                 cross: false,
             };
@@ -1439,6 +1529,37 @@ mod kite_menu_tests {
                 "{speed}/{range}/{tune}/{braced}"
             );
             assert_eq!(m.legal.iter().any(|v| matches!(v, Act::Move(_))), permitted);
+        }
+    }
+
+    #[test]
+    fn combatant_follows_catalog_roles_for_rules_and_fallback_books() {
+        let b = compile(
+            "[General]\nBaseUnit=MCVX\n[VehicleTypes]\n20=MINERX\n21=ENGX\n22=MCVX\n23=TANKX\n\
+             [InfantryTypes]\n20=AGENTX\n21=SLAV\n[MINERX]\nHarvester=yes\n[ENGX]\nEngineer=yes\n\
+             [MCVX]\nDeploysInto=BASE\n[TANKX]\nPrimary=Gun\n\
+             [SLAV]\nSpeed=4\n[AGENTX]\nAgent=yes\nInfiltrate=yes",
+        );
+        for (id, code, expected) in [
+            ("miner", "MINERX", false),
+            ("engineer", "ENGX", false),
+            ("mcv", "MCVX", false),
+            ("spy", "AGENTX", false),
+            ("slave", "SLAV", false),
+            ("tank", "TANKX", true),
+        ] {
+            assert_eq!(combatant(&b, code), expected, "{id}/{code}");
+        }
+        let fallback = Book::default();
+        for (id, code, expected) in [
+            ("miner", "HARV", false),
+            ("engineer", "ENGINEER", false),
+            ("mcv", "SMCV", false),
+            ("spy", "SPY", false),
+            ("slave", "SLAV", false),
+            ("tank", "APOC", true),
+        ] {
+            assert_eq!(combatant(&fallback, code), expected, "{id}/{code}");
         }
     }
 }

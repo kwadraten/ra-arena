@@ -6,7 +6,7 @@ use crate::{
     investment::Investment,
     macro_budget::Outlook,
     params::P,
-    rules::Stats,
+    rules::{Kind, Role as UnitRole, Stats},
     strategic::{SUPER, building, point, price},
     world::*,
 };
@@ -117,7 +117,7 @@ impl Directive {
         // so this gate and the muster count cannot disagree.
         if self.timing.gate_discount_bps > 0 {
             let discounted = i64::from(base)
-                * i64::from(10_000 - self.timing.gate_discount_bps.min(3_000))
+                * i64::from(10_000 - self.timing.gate_discount_bps.min(10_000))
                 / 10_000;
             (discounted as i32).max(self.unit_price() * 2)
         } else {
@@ -370,9 +370,9 @@ impl Commander {
         } else {
             0
         };
-        let second_base = w.count(YARD) > 1
+        let second_base = w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 1
             || w.bases.iter().any(|v| {
-                (FACTORY.contains(&v.code) || REFINERY.contains(&v.code))
+                matches!(t.book.kind(v.code), Kind::Factory | Kind::Refinery)
                     && v.pos.d(w.home) > 28 * 28
             });
         let defence = if available >= 6 {
@@ -400,11 +400,12 @@ impl Commander {
             .candidates(t)
         });
         let emergency = d.local_pressure > d.field.max(1800) / 2;
-        let recruits = if b.replacement > 0 && w.count(FACTORY) > 0 {
-            (960 / b.replacement).clamp(0, 16) as usize
-        } else {
-            0
-        };
+        let recruits =
+            if b.replacement > 0 && w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0 {
+                (960 / b.replacement).clamp(0, 16) as usize
+            } else {
+                0
+            };
         let stageable =
             enemy.open && !blocked && requirement.sufficient && !retry.withdraw && !emergency;
         let authorized = stageable && !retry.pause;
@@ -447,7 +448,9 @@ impl Commander {
             let own_spike = w
                 .units
                 .iter()
-                .filter(|u| matches!(u.code, "SREF" | "APOC" | "MGTK" | "TELE" | "BEAG" | "ZEP"))
+                .filter(|u| {
+                    crate::knowledge::contains_code(crate::knowledge::CodeSet::TimingSpike, u.code)
+                })
                 .map(|u| i64::from(t.book.profile(*u).price))
                 .sum::<i64>();
             let enemy_outage = t
@@ -540,7 +543,7 @@ impl Commander {
             && d.local_pressure == 0
             && t.policy.knobs.on("campaign-pressure")
             && t.policy.knobs.on("campaign-follow")
-            && w.count(YARD) == 1
+            && w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 1
             && escort.is_some_and(|p| {
                 m.funding_only(now) == Some(p) && w.bases.iter().all(|v| v.pos.d(p) > 144)
             })
@@ -754,7 +757,6 @@ fn scale_muster_gate(
                     EventTrigger::BaseUnderAttack
                         | EventTrigger::MajorBattleLoss
                         | EventTrigger::NewEnemyTech
-                        | EventTrigger::BeliefShift
                 ) =>
             {
                 gated = (gated * 115 / 100).clamp(2, 128);

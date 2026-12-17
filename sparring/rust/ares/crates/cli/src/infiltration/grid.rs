@@ -41,23 +41,24 @@ impl Windows {
                 continue;
             }
             let at = x.center();
-            let exposed =
-                t.w.units
-                    .iter()
-                    .filter(|u| {
-                        let distance = u.pos.d(at);
-                        if distance > 20 * 20 || !combatant(u.code) || u.hp.unwrap_or(0) < 35 {
-                            return false;
-                        }
-                        let unit = t.book.profile(**u);
-                        let hit = x.stats.hit(&unit);
-                        let reach = (hit.range / SCALE + 4).clamp(1, 20);
-                        hit.damage > 0
-                            && distance <= reach * reach
-                            && (unit.hit(&x.stats).damage > 0 || crate::strategic::threat(unit) > 0)
-                    })
-                    .take(2)
-                    .count();
+            let exposed = t
+                .w
+                .units
+                .iter()
+                .filter(|u| {
+                    let distance = u.pos.d(at);
+                    if distance > 20 * 20 || !combatant(t.book, u.code) || u.hp.unwrap_or(0) < 35 {
+                        return false;
+                    }
+                    let unit = t.book.profile(**u);
+                    let hit = x.stats.hit(&unit);
+                    let reach = (hit.range / SCALE + 4).clamp(1, 20);
+                    hit.damage > 0
+                        && distance <= reach * reach
+                        && (unit.hit(&x.stats).damage > 0 || crate::strategic::threat(unit) > 0)
+                })
+                .take(2)
+                .count();
             if exposed == 2 {
                 fights.push((owner.to_owned(), at));
             }

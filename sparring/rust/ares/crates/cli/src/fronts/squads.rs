@@ -125,7 +125,7 @@ impl Roster {
             .intel
             .targets
             .iter()
-            .filter(|e| e.enemy && !e.stats.building && !MINER.contains(&e.object.code))
+            .filter(|e| e.enemy && !e.stats.building && !e.miner)
             .take(256)
         {
             let p = e.center();
@@ -144,7 +144,9 @@ impl Roster {
             let Some(anchor) = site.or(harmed) else {
                 continue;
             };
-            let value = (price(e.stats) * e.object.hp.unwrap_or(100).max(20) / 100).min(10000);
+            let value =
+                crate::valuation::strength(e.stats, e.object.hp.unwrap_or(100).clamp(20, 100))
+                    .min(10000);
             hits.push((
                 Reverse((
                     i32::from(special),
@@ -234,10 +236,18 @@ impl Roster {
         Some(g)
     }
 
-    /// Select only nearby capable responders. A garrison in another district
-    /// keeps its own alert, even if this one appeared first in the view.
+    /// Select only nearby capable responders. Prefer pulling a coherent
+    /// existing task group instead of peeling one unit from several squads.
     fn rally(&self, t: &Turn, members: &[Member], a: &Activity) -> BTreeMap<Actor, Incident> {
         let mut local = BTreeMap::new();
+        let mut teams: BTreeMap<u32, Vec<&Member>> = BTreeMap::new();
+        for m in members {
+            if let Some(seat) = self.seats.get(&m.id)
+                && seat.temporary.is_none()
+            {
+                teams.entry(seat.home).or_default().push(m);
+            }
+        }
         for g in &self.alarms {
             let nearby = g
                 .threat
@@ -250,69 +260,62 @@ impl Roster {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let mut pool = members
-                .iter()
-                .filter_map(|m| {
-                    let p = m.u.pos;
-                    let last = self.seats.get(&m.id).and_then(|x| x.temporary);
-                    let retained = last == Some(g.id);
-                    let dist = p.d(g.rally).isqrt();
-                    if local.contains_key(&m.id)
-                        || dist
-                            > if retained {
-                                22
-                            } else if g.hurt || g.count >= 3 {
-                                18
-                            } else {
-                                13
-                            }
-                        || t.intel.knowledge.avoid(p, g.rally) && dist > 3
-                        || a.assignments
-                            .get(&m.id)
-                            .is_some_and(|o| o.role == Role::Scout && dist > 7)
-                        || m.u.hp.is_some_and(|hp| hp < 25) && !retained && dist > 5
-                        || self.alarms.iter().any(|h| {
-                            h.id != g.id
-                                && h.observed == t.w.frame
-                                && h.anchor.d(p) + 16 < g.anchor.d(p)
-                        })
-                    {
-                        return None;
+            let retained =
+                |m: &Member| self.seats.get(&m.id).and_then(|x| x.temporary) == Some(g.id);
+            let candidate = |m: &Member, limit: i32| -> Option<(i32, i32)> {
+                let p = m.u.pos;
+                let kept = retained(m);
+                let dist = p.d(g.rally).isqrt();
+                if dist > limit
+                    || t.intel.knowledge.avoid(p, g.rally) && dist > 3
+                    || a.assignments
+                        .get(&m.id)
+                        .is_some_and(|o| o.role == Role::Scout && dist > 7)
+                    || m.u.hp.is_some_and(|hp| hp < 25) && !kept && dist > 5
+                    || self.alarms.iter().any(|h| {
+                        h.id != g.id
+                            && h.observed == t.w.frame
+                            && h.anchor.d(p) + 16 < g.anchor.d(p)
+                    })
+                {
+                    return None;
+                }
+                let mut eta = i32::MAX;
+                let mut max_rate = 0;
+                for e in &nearby {
+                    let hit = m.s.hit(&e.stats);
+                    if hit.damage <= 0 && !m.s.can_control(&e.stats) {
+                        continue;
                     }
-                    let mut eta = i32::MAX;
-                    let mut max_rate = 0;
-                    for e in &nearby {
-                        let hit = m.s.hit(&e.stats);
-                        if hit.damage <= 0 && !m.s.can_control(&e.stats) {
-                            continue;
-                        }
-                        let gap = (point(p).distance(point(e.center()))
-                            - hit.range.max(m.s.primary.range))
-                        .max(0);
-                        let time = gap / m.s.speed.max(1);
-                        eta = eta.min(time);
-                        max_rate = max_rate.max((hit.damage * 100 / hit.reload.max(1)).min(500));
-                    }
-                    if !nearby.is_empty() && eta == i32::MAX {
-                        return None;
-                    }
-                    if nearby.is_empty() && !retained && !g.hurt {
-                        return None;
-                    }
-                    if nearby.is_empty() && m.s.primary.base <= 0 {
-                        return None;
-                    }
-                    let defended = a.assignments.get(&m.id).is_some_and(|o| {
-                        o.role == Role::Intercept && o.focus.is_some_and(|q| q.d(g.rally) <= 196)
-                    });
-                    let cost = eta.min(240) + dist * 3
-                        - max_rate / 10
-                        - 80 * i32::from(retained)
-                        - 36 * i32::from(defended);
-                    Some((cost, m.id, m.strength()))
-                })
-                .collect::<Vec<_>>();
-            pool.sort_unstable();
+                    let reach = hit.range.max(m.s.primary.range).max(m.s.secondary.range);
+                    let gap = (point(p).distance(point(e.center())) - reach).max(0);
+                    let time = gap / m.s.speed.max(1);
+                    eta = eta.min(time);
+                    let rate = if hit.damage > 0 {
+                        crate::valuation::output(m.s, &e.stats) / 10
+                    } else {
+                        250
+                    };
+                    max_rate = max_rate.max(rate.clamp(0, 500) as i32);
+                }
+                if !nearby.is_empty() && eta == i32::MAX {
+                    return None;
+                }
+                if nearby.is_empty() && !kept && !g.hurt {
+                    return None;
+                }
+                if nearby.is_empty() && m.s.primary.base <= 0 {
+                    return None;
+                }
+                let defended = a.assignments.get(&m.id).is_some_and(|o| {
+                    o.role == Role::Intercept && o.focus.is_some_and(|q| q.d(g.rally) <= 196)
+                });
+                let cost = eta.min(240) + dist * 3
+                    - max_rate / 10
+                    - 80 * i32::from(kept)
+                    - 36 * i32::from(defended);
+                Some((cost, m.strength()))
+            };
             let minimum = if g.count >= 3 {
                 (g.count + 3).min(12)
             } else if g.hurt || g.count == 2 {
@@ -326,11 +329,72 @@ impl Roster {
                 (2 * g.count + 5).min(24)
             };
             let mut total = 0;
-            for (n, (_, id, value)) in pool.into_iter().take(maximum).enumerate() {
-                if n >= minimum && total >= g.weight * 13 / 10 && g.observed == t.w.frame {
+            let mut selected = 0;
+            let mut squads = Vec::new();
+            for (&team, ms) in &teams {
+                let mut group = Vec::new();
+                let mut score = 0;
+                for &m in ms {
+                    if local.contains_key(&m.id) {
+                        continue;
+                    }
+                    let limit = if retained(m) {
+                        28
+                    } else if g.hurt || g.count >= 3 {
+                        24
+                    } else {
+                        19
+                    };
+                    if let Some((cost, strength)) = candidate(m, limit) {
+                        score += cost;
+                        group.push((m, strength));
+                    }
+                }
+                if group.len() >= 2 {
+                    squads.push((score / group.len() as i32, team, group));
+                }
+            }
+            squads.sort_by_key(|x| (x.0, x.1));
+            for (_, _, group) in squads {
+                if selected >= maximum {
+                    break;
+                }
+                if selected >= minimum && total >= g.weight * 13 / 10 && g.observed == t.w.frame {
+                    break;
+                }
+                for (m, strength) in group.into_iter().take(maximum - selected) {
+                    local.insert(m.id, *g);
+                    total += strength;
+                    selected += 1;
+                }
+            }
+            let mut pool = members
+                .iter()
+                .filter_map(|m| {
+                    if local.contains_key(&m.id) {
+                        return None;
+                    }
+                    let limit = if retained(m) {
+                        22
+                    } else if g.hurt || g.count >= 3 {
+                        18
+                    } else {
+                        13
+                    };
+                    let (cost, strength) = candidate(m, limit)?;
+                    Some((cost, m.id, strength))
+                })
+                .collect::<Vec<_>>();
+            pool.sort_unstable();
+            for (_, id, value) in pool {
+                if selected >= maximum {
+                    break;
+                }
+                if selected >= minimum && total >= g.weight * 13 / 10 && g.observed == t.w.frame {
                     break;
                 }
                 total += value;
+                selected += 1;
                 local.insert(id, *g);
             }
         }
@@ -382,7 +446,8 @@ impl Roster {
                     || a.assignments.contains_key(id)
                     || t.w.units.iter().any(|v| {
                         v.pos.d(g.anchor) <= 121
-                            && (t.book.yard_for(v.code).is_some() || MINER.contains(&v.code))
+                            && (t.book.yard_for(v.code).is_some()
+                                || t.book.has_role(v.code, UnitRole::Miner))
                     })
                 {
                     return true;

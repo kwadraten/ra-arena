@@ -29,7 +29,7 @@ fn enemy(i: usize, x: i32, y: i32) -> Value {
 }
 fn with_map(v: &Value, options: &[&str], test: impl FnOnce(&Turn)) {
     let book = compile(
-        "[BuildingTypes]\n4=NACNST\n5=NAWEAP\n6=NAREFN\n7=NALASR\n8=NADEPT\n[NADEPT]\nCost=800\nStrength=500\nUnitRepair=yes\n[NACNST]\nCost=3000\nStrength=1000\n[NALASR]\nCost=500\nPrimary=Gun\nStrength=400\n[NAWEAP]\nCost=2000\n[NAREFN]\nCost=2000\n[APOC]\nSpeed=8\n[InfantryTypes]\n4=DOG\n5=E2\n[DOG]\nSpeed=10\nSight=9\nCost=200\n[E2]\nCost=100\nSpeed=4\nPrimary=Gun",
+        "[BuildingTypes]\n4=NACNST\n5=NAWEAP\n6=NAREFN\n7=NALASR\n8=NADEPT\n[NADEPT]\nCost=800\nStrength=500\nUnitRepair=yes\n[NACNST]\nCost=3000\nStrength=1000\nConstructionYard=yes\n[NALASR]\nCost=500\nPrimary=Gun\nStrength=400\n[NAWEAP]\nCost=2000\nFactory=UnitType\n[NAREFN]\nCost=2000\nDockUnload=yes\nNumberOfDocks=1\n[APOC]\nSpeed=8\n[InfantryTypes]\n4=DOG\n5=E2\n[DOG]\nSpeed=10\nSight=9\nCost=200\n[E2]\nCost=100\nSpeed=4\nPrimary=Gun",
     );
     let w = World::read(v).unwrap();
     let mut g = Geography::default();
@@ -403,6 +403,80 @@ fn a_straggler_needs_two_actual_leaders_in_reach_to_continue() {
         assert!(!close(&rear, front, true));
         rear.u.pos = Cell(77, 19);
         assert!(!close(&rear, front, true));
+    });
+}
+
+#[test]
+fn field_scout_score_prioritizes_speed_over_price() {
+    let v = troops(0);
+    with_map(&v, &[], |t| {
+        let book = compile(
+            "[InfantryTypes]\n0=DOG\n1=E2\n2=JUMPJET\n[VehicleTypes]\n0=DRON\n1=HTK\n2=FV\n3=YTNK\n4=DISK\n[DOG]\nSpeed=8\nSight=9\nCost=200\n[E2]\nSpeed=4\nSight=5\nCost=100\n[DRON]\nSpeed=10\nSight=4\nCost=500\n[HTK]\nSpeed=8\nSight=8\nCost=500\n[FV]\nSpeed=10\nSight=8\nCost=600\n[YTNK]\nSpeed=6\nSight=10\nCost=600\n[JUMPJET]\nSpeed=9\nSight=8\nCost=600\n[DISK]\nSpeed=15\nSight=9\nCost=1750",
+        );
+        let t = Turn { book: &book, ..*t };
+        let rank = |code: &str, category: &str| {
+            super::scouting::score(&t, code, category).unwrap_or_else(|| panic!("{code}"))
+        };
+        let order = [
+            ("DISK", "vehicle"),
+            ("FV", "vehicle"),
+            ("DRON", "vehicle"),
+            ("JUMPJET", "infantry"),
+            ("DOG", "infantry"),
+            ("HTK", "vehicle"),
+            ("YTNK", "vehicle"),
+            ("E2", "infantry"),
+        ];
+        for pair in order.windows(2) {
+            let left = rank(pair[0].0, pair[0].1);
+            let right = rank(pair[1].0, pair[1].1);
+            assert!(
+                left > right,
+                "{}: {left} <= {}: {right}",
+                pair[0].0,
+                pair[1].0
+            );
+        }
+    });
+}
+
+#[test]
+fn field_scout_assignment_takes_the_fastest_unit() {
+    let mut v = troops(0);
+    for (i, code) in ["E2", "DOG", "HTK", "YTNK", "FV", "DRON", "JUMPJET", "DISK"]
+        .into_iter()
+        .enumerate()
+    {
+        v["units"]
+            .as_array_mut()
+            .unwrap()
+            .push(unit(i, code, 9, 20));
+    }
+    with_map(&v, &[], |t| {
+        let book = compile(
+            "[InfantryTypes]\n0=DOG\n1=E2\n2=JUMPJET\n[VehicleTypes]\n0=DRON\n1=HTK\n2=FV\n3=YTNK\n4=DISK\n[DOG]\nSpeed=8\nSight=9\nCost=200\n[E2]\nSpeed=4\nSight=5\nCost=100\n[DRON]\nSpeed=10\nSight=4\nCost=500\n[HTK]\nSpeed=8\nSight=8\nCost=500\n[FV]\nSpeed=10\nSight=8\nCost=600\n[YTNK]\nSpeed=6\nSight=10\nCost=600\n[JUMPJET]\nSpeed=9\nSight=8\nCost=600\n[DISK]\nSpeed=15\nSight=9\nCost=1750",
+        );
+        let t = Turn { book: &book, ..*t };
+        let members = t
+            .ids
+            .units
+            .iter()
+            .map(|(&id, &u)| Member {
+                id,
+                u,
+                s: book.profile(u),
+            })
+            .collect::<Vec<_>>();
+        let c = Commander::default();
+        let mut a = Activity::default();
+        c.scout(&t, &members, &mut a);
+        let picked = a
+            .assignments
+            .iter()
+            .filter(|(_, o)| o.role == Role::Scout)
+            .filter_map(|(id, _)| t.ids.get(*id).map(|u| u.code))
+            .collect::<Vec<_>>();
+        assert_eq!(picked, vec!["DISK"]);
     });
 }
 

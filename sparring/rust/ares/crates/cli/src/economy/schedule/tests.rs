@@ -71,7 +71,10 @@ fn select(
     market.desired = 5;
     let mut requests = offers
         .iter()
-        .map(|&(priority, code)| Request { priority, code })
+        .map(|&(priority, code)| Request {
+            priority,
+            code: code.to_owned(),
+        })
         .collect::<Vec<_>>();
     let mut out = vec![];
     let x = suggest(t, &market, p, &Activity::default(), &mut requests, &mut out);
@@ -129,13 +132,16 @@ fn tactical_shortage_can_draw_on_expansion_savings_but_not_on_future_cash() {
                 intel: &intel,
                 ..*t
             };
-            let get = |priority, code, lane| {
+            let get = |priority: u8, code: &str, lane: usize| {
                 price(
                     &turn,
                     &m,
                     &Production::default(),
                     &Activity::default(),
-                    Request { priority, code },
+                    &Request {
+                        priority,
+                        code: code.to_owned(),
+                    },
                     lane,
                 )
                 .unwrap()

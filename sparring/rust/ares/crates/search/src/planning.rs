@@ -233,6 +233,13 @@ pub struct Context {
     /// Units which may leave danger but should never be used as a shield.
     pub protected: Vec<usize>,
     pub formation: bool,
+    /// Nearby hostile infantry count that opens multiple crush candidates.
+    pub crush_crowd_min: i32,
+    /// Enemy infantry health ratio over one friendly firing interval that
+    /// marks the crowd as too dense to shoot down efficiently.
+    pub crush_overload_pct: i32,
+    /// Local radius in internal distance units for counting the infantry crowd.
+    pub crush_radius: i32,
     pub multistep: bool,
     pub joint: bool,
     pub adversarial: bool,
@@ -275,6 +282,9 @@ impl Default for Context {
             squads: vec![],
             protected: vec![],
             formation: true,
+            crush_crowd_min: 4,
+            crush_overload_pct: 200,
+            crush_radius: 12 * crate::SCALE,
             multistep: true,
             joint: true,
             adversarial: true,

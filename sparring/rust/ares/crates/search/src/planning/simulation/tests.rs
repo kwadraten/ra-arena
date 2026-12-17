@@ -5,6 +5,59 @@ use crate::planning::{
     tests::{battle, cc, contact, weapon},
 };
 
+#[test]
+fn enemy_omni_crusher_contact_kills_adjacent_tank() {
+    let mut b = battle(1, 1);
+    b.actors[0].speed = 0;
+    b.actors[0].mobile = false;
+    b.actors[1].pos = Point(11 * SCALE, 10 * SCALE);
+    b.actors[1].speed = 64;
+    b.actors[1].mobile = true;
+    b.crush = vec![false, false, true, false];
+    let c = Context::default();
+    let e = Evidence::new(&b, &c).unwrap();
+    let mut s = Sim::new(&e, Reply::Nearest);
+    s.orders(&e, &[0], None);
+    s.step(&e, Reply::Nearest, 0);
+    assert_eq!(s.pieces[0].hp, 0, "BFRT should crush the adjacent tank");
+}
+
+#[test]
+fn crossing_crushes_every_crushable_infantry_on_the_contact_path() {
+    let mut b = battle(1, 3);
+    b.actors[0].pos = Point(10 * SCALE, 10 * SCALE);
+    b.actors[0].speed = 64;
+    for j in 1..4 {
+        b.actors[j].pos = Point(11 * SCALE, 10 * SCALE);
+        b.actors[j].speed = 0;
+        b.actors[j].mobile = false;
+        b.actors[j].infantry = true;
+    }
+    b.menus[0]
+        .legal
+        .push(Act::Cross(1, Point(12 * SCALE, 10 * SCALE)));
+    b.crush = vec![
+        false, true, true, true, false, false, false, false, false, false, false, false, false,
+        false, false, false,
+    ];
+    let slot = b.menus[0]
+        .legal
+        .iter()
+        .position(|a| matches!(a, Act::Cross(..)))
+        .unwrap() as u8;
+    let c = Context::default();
+    let e = Evidence::new(&b, &c).unwrap();
+    let mut s = Sim::new(&e, Reply::Nearest);
+    s.orders(&e, &[slot], None);
+    s.step(&e, Reply::Nearest, 0);
+    for j in 1..4 {
+        assert_eq!(
+            s.pieces[j].hp, 0,
+            "infantry {j} on the path should be crushed"
+        );
+    }
+}
+
 fn scene(e: &Evidence, m: Reply) -> Sim {
     let mut s = Sim::new(e, m);
     s.orders(e, &[0; crate::MAX_FRIENDS], None);

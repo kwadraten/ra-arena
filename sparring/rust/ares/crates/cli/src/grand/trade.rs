@@ -2,9 +2,8 @@
 //! Rebind every attacker each cycle. Never target a remembered object by ID.
 use crate::{
     combat::{Turn, combatant},
-    economy::{FACTORY, REFINERY, YARD},
-    rules::Stats,
-    strategic::{REBUILD, SUPER, point, price},
+    rules::{Book, Kind, Stats},
+    strategic::{REBUILD, point, price},
     world::*,
 };
 use ares_search::SCALE;
@@ -52,10 +51,10 @@ struct Piece<'a> {
     orders: Option<Actor>,
 }
 impl Piece<'_> {
-    fn combat(self) -> bool {
+    fn combat(self, book: &Book) -> bool {
         let s = self.stats;
         !self.base
-            && combatant(self.unit.code)
+            && combatant(book, self.unit.code)
             && s.body_known
             && s.speed > 0
             && !s.air
@@ -67,7 +66,7 @@ impl Piece<'_> {
             && self.unit.hp.unwrap_or(100) >= 25
     }
     fn value(self) -> i32 {
-        price(self.stats).min(100_000) * self.unit.hp.unwrap_or(100).clamp(1, 100) / 100
+        crate::valuation::strength(self.stats, self.unit.hp.unwrap_or(100).clamp(1, 100))
     }
     fn dist(self, o: Piece) -> i32 {
         let (a, b) = o.stats.footprint;
@@ -115,12 +114,11 @@ impl Piece<'_> {
     fn site(self) -> bool {
         self.stats.counts_as_building() || self.base
     }
-    fn productive(self) -> bool {
-        YARD.contains(&self.unit.code)
-            || FACTORY.contains(&self.unit.code)
-            || REFINERY.contains(&self.unit.code)
-            || SUPER.contains(&self.unit.code)
-            || self.base
+    fn productive(self, book: &Book) -> bool {
+        matches!(
+            book.kind(self.unit.code),
+            Kind::ConYard | Kind::Factory | Kind::Refinery | Kind::Superweapon
+        ) || self.base
     }
 }
 fn at_site(u: Piece, sites: &[Piece], radius: i32) -> bool {
@@ -128,12 +126,12 @@ fn at_site(u: Piece, sites: &[Piece], radius: i32) -> bool {
         .iter()
         .any(|o| u.unit.pos.d(o.unit.pos) <= radius * radius)
 }
-fn raiders<'a>(army: &[Piece<'a>], sites: &[Piece], ours: bool) -> Vec<Piece<'a>> {
+fn raiders<'a>(book: &Book, army: &[Piece<'a>], sites: &[Piece], ours: bool) -> Vec<Piece<'a>> {
     let mut v = army
         .iter()
         .copied()
         .filter(|u| {
-            u.combat()
+            u.combat(book)
                 && (!ours || u.orders.is_some())
                 && at_site(*u, sites, 17)
                 && sites
@@ -145,7 +143,13 @@ fn raiders<'a>(army: &[Piece<'a>], sites: &[Piece], ours: bool) -> Vec<Piece<'a>
     v.truncate(24);
     v
 }
-fn siege(sites: &[Piece], assault: &[Piece], defense: &[Piece], incomplete: bool) -> Siege {
+fn siege(
+    book: &Book,
+    sites: &[Piece],
+    assault: &[Piece],
+    defense: &[Piece],
+    incomplete: bool,
+) -> Siege {
     let mut s = Siege {
         incomplete,
         ..Default::default()
@@ -179,11 +183,14 @@ fn siege(sites: &[Piece], assault: &[Piece], defense: &[Piece], incomplete: bool
             0
         };
         let value = price(target.stats).clamp(1, 100000);
-        let denial =
-            target
-                .denial
-                .clamp(0, 4000)
-                .max(if target.productive() { value / 3 } else { 0 });
+        let denial = target
+            .denial
+            .clamp(0, 4000)
+            .max(if target.productive(book) {
+                value / 3
+            } else {
+                0
+            });
         s.sites.push(Site {
             hp,
             value,
@@ -224,7 +231,7 @@ fn home_relief(force: &[Piece], opposing: &[Piece]) -> Option<u32> {
     }
     None
 }
-fn trimmed<'a>(all: &[Piece<'a>], opponents: &[Piece]) -> (Vec<Piece<'a>>, bool) {
+fn trimmed<'a>(book: &Book, all: &[Piece<'a>], opponents: &[Piece]) -> (Vec<Piece<'a>>, bool) {
     let mut sites = all
         .iter()
         .copied()
@@ -237,10 +244,10 @@ fn trimmed<'a>(all: &[Piece<'a>], opponents: &[Piece]) -> (Vec<Piece<'a>>, bool)
     if sites.len() > race::LIMIT {
         sites.sort_by_cached_key(|p| {
             (
-                !p.productive(),
+                !p.productive(book),
                 opponents
                     .iter()
-                    .filter(|o| o.combat())
+                    .filter(|o| o.combat(book))
                     .map(|o| o.unit.pos.d(p.unit.pos))
                     .min(),
                 p.unit.pos,
@@ -275,11 +282,14 @@ fn unresolved(t: &Turn, owner: &str, away: &[Piece]) -> (bool, bool, u32) {
         }
     }
     let has = |id: &str| away.iter().any(|p| p.unit.code == id);
-    if !away.iter().any(|p| YARD.contains(&p.unit.code) || p.base) {
+    if !away
+        .iter()
+        .any(|p| t.book.kind(p.unit.code) == Kind::ConYard || p.base)
+    {
         // No sighting of an actual hub. One outer structure is poor evidence
         // of a house's last base, especially during the opening.
         uncertain = uncertain.saturating_add(160);
-        missed |= t.w.frame < 4000 || !away.iter().any(|x| x.productive());
+        missed |= t.w.frame < 4000 || !away.iter().any(|x| x.productive(t.book));
     }
     if REBUILD.iter().any(|&(_, f, dep, _)| has(f) && has(dep)) {
         rebuilding = true;
@@ -311,12 +321,9 @@ pub fn search(t: &Turn) -> Proposal {
                 .iter()
                 .any(|u| t.book.base_unit(u.code) && u.pos.d(pos) <= 289)
     };
-    if !t
-        .intel
-        .targets
-        .iter()
-        .any(|e| e.enemy && !e.stats.building && combatant(e.object.code) && exposed(e.center()))
-    {
+    if !t.intel.targets.iter().any(|e| {
+        e.enemy && !e.stats.building && combatant(t.book, e.object.code) && exposed(e.center())
+    }) {
         return out;
     }
     let reversible = &t.intel.knowledge.links.reversible_cells;
@@ -361,12 +368,12 @@ pub fn search(t: &Turn) -> Proposal {
         });
     }
     let all = by_house.values().flatten().copied().collect::<Vec<_>>();
-    let (home, partial_home) = trimmed(&ours, &all);
-    let invaders = raiders(&all, &home, false);
+    let (home, partial_home) = trimmed(t.book, &ours, &all);
+    let invaders = raiders(t.book, &all, &home, false);
     if home.is_empty() || invaders.is_empty() {
         return out;
     }
-    let threat = siege(&home, &invaders, &ours, partial_home).estimate(false);
+    let threat = siege(t.book, &home, &invaders, &ours, partial_home).estimate(false);
     if threat.first_at.is_none() {
         return out;
     }
@@ -382,11 +389,11 @@ pub fn search(t: &Turn) -> Proposal {
     });
     let mut best = None;
     for (name, enemy) in by_house.into_iter().take(8) {
-        let (sites, partial) = trimmed(&enemy, &ours);
+        let (sites, partial) = trimmed(t.book, &enemy, &ours);
         if sites.is_empty() {
             continue;
         }
-        let assault = raiders(&ours, &sites, true)
+        let assault = raiders(t.book, &ours, &sites, true)
             .into_iter()
             .filter(|u| !at_site(*u, &home, 12) && !at_site(*u, &invaders, 10))
             .collect::<Vec<_>>();
@@ -394,7 +401,7 @@ pub fn search(t: &Turn) -> Proposal {
             continue;
         }
         let (incomplete, rebuilding, uncertainty) = unresolved(t, name, &enemy);
-        let attack = siege(&sites, &assault, &enemy, incomplete || partial).estimate(true);
+        let attack = siege(t.book, &sites, &assault, &enemy, incomplete || partial).estimate(true);
         let reserve = t
             .intel
             .knowledge

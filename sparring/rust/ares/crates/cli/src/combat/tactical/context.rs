@@ -1,7 +1,7 @@
 //! Scene-local evidence only. The opponent response weights are small priors
 //! from visible movement and public assets, never an inferred hidden order.
 use super::*;
-use crate::{memory::Strategy, psychic::Host, rules::Status};
+use crate::{memory::Strategy, params::P, psychic::Host, rules::Status};
 use p::{Control, EffectKind as Kind, ObjectiveKind, Track};
 mod projectiles;
 
@@ -43,16 +43,16 @@ pub(in crate::combat) fn special(s: Stats, t: Target, policy: Policy, dist: i32)
             || condition(s, t.stats, t.object, dist).is_some())
 }
 
-fn objective(s: Stats, u: Object) -> Option<ObjectiveKind> {
-    if MINER.contains(&u.code) {
+fn objective(book: &crate::rules::Book, s: Stats, u: Object) -> Option<ObjectiveKind> {
+    if book.has_role(u.code, crate::rules::Role::Miner) {
         Some(ObjectiveKind::Miner)
-    } else if !s.factory.is_empty() || FACTORY.contains(&u.code) {
+    } else if !s.factory.is_empty() || book.kind(u.code) == crate::rules::Kind::Factory {
         Some(ObjectiveKind::Factory)
     } else if s.power > 0 {
         Some(ObjectiveKind::Generator)
     } else if s.building && (threat(s) > 0 || s.control_slots > 0) {
         Some(ObjectiveKind::Defense)
-    } else if s.building || s.engineer || s.spy || !combatant(u.code) {
+    } else if s.building || s.engineer || s.spy || !combatant(book, u.code) {
         Some(ObjectiveKind::Asset)
     } else {
         None
@@ -322,6 +322,9 @@ pub(super) fn evidence(combat: &Combat, b: &Battle, input: &Inputs) -> p::Contex
     let mut c = p::Context {
         frame: t.w.frame,
         weights: weights(t, &input.objects[b.friendly..]),
+        crush_crowd_min: t.policy.knobs.get(P::CrushCrowdMin),
+        crush_overload_pct: t.policy.knobs.get(P::CrushOverloadPct),
+        crush_radius: t.policy.knobs.get(P::CrushCrowdRadius) * SCALE,
         doctrine: flags.on("doctrine"),
         multistep: flags.on("multistep"),
         joint: flags.on("joint"),
@@ -397,7 +400,7 @@ pub(super) fn evidence(combat: &Combat, b: &Battle, input: &Inputs) -> p::Contex
         {
             c.protected.push(i);
         }
-        if let Some(kind) = objective(s, u) {
+        if let Some(kind) = objective(t.book, s, u) {
             c.objectives.push(p::Objective { actor: i, kind });
         }
         if repairable(input, b, i) {

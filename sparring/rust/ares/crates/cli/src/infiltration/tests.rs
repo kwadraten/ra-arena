@@ -1,7 +1,9 @@
 use super::*;
 use crate::{
+    economy::{FACTORY, REFINERY},
     execute::resolve,
     geography::Geography,
+    knowledge::LAB_CODES,
     rules::{Book, Sources, tests::compile},
     strategic::Intel,
     tracking::Registry,
@@ -16,6 +18,7 @@ fn rules() -> Book {
 [General]
 SpyPowerBlackout=1000
 SpyMoneyStealPercent=.5
+PrerequisiteTech=NATECH
 [InfantryTypes]
 4=SPY
 5=E1
@@ -52,6 +55,8 @@ Speed=8
 Spyable=yes
 Storage=200
 Strength=1000
+DockUnload=yes
+NumberOfDocks=1
 [NAPOWR]
 Spyable=yes
 Power=150
@@ -384,7 +389,7 @@ fn stock_spy_fields() {
         let s = b.get(c, "building", 0, None);
         assert!(s.spyable && s.storage > 0);
     }
-    for &c in LAB {
+    for &c in LAB_CODES {
         assert!(b.get(c, "building", 0, None).spyable);
     }
     for &c in FACTORY {

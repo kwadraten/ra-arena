@@ -4,9 +4,9 @@
 use crate::{
     campaign::Country,
     combat::{Activity, Turn},
-    economy::*,
+    economy::{TANK, TECH},
     execute::{Intent, Plan},
-    rules::Stats,
+    rules::{Kind, Role, Stats},
     strategic::{output, point, price},
     world::*,
 };
@@ -71,13 +71,11 @@ pub fn enabled(t: &Turn) -> bool {
     t.policy.knobs.on("captured")
 }
 fn unique(t: &Turn, b: Object) -> bool {
-    let w = t.w;
-    for group in [YARD, BARRACKS, FACTORY, REFINERY] {
-        if group.contains(&b.code) && w.count(group) <= 1 {
-            return true;
-        }
-    }
-    false
+    let kind = t.book.kind(b.code);
+    matches!(
+        kind,
+        Kind::ConYard | Kind::Barracks | Kind::Factory | Kind::Refinery
+    ) && t.w.count_codes(t.book.codes_of_kind(kind)) <= 1
 }
 
 // An owned oil derrick, an unfinished item in a production queue or a
@@ -88,10 +86,10 @@ fn can_sell(t: &Turn, b: Object, s: Stats) -> bool {
     }
     let home = t.w.bases.iter().any(|&o| {
         o.id != b.id
-            && (YARD.contains(&o.code)
-                || BARRACKS.contains(&o.code)
-                || FACTORY.contains(&o.code)
-                || POWER.contains(&o.code))
+            && matches!(
+                t.book.kind(o.code),
+                Kind::ConYard | Kind::Barracks | Kind::Factory | Kind::Power
+            )
             && t.book.profile(o).critical
             && o.hp.unwrap_or(0) > 15
     });
@@ -170,17 +168,11 @@ fn lifetime(t: &Turn, b: Object, site: &mut Site, s: Stats) -> i32 {
 }
 
 fn next_unit(t: &Turn, b: Object, s: Stats) -> Option<(i32, i32)> {
-    let group = if BARRACKS.contains(&b.code) {
-        BARRACKS
-    } else if FACTORY.contains(&b.code) {
-        FACTORY
-    } else {
-        return None;
-    };
-    let cat = if group == BARRACKS {
-        "infantry"
-    } else {
-        "vehicle"
+    let kind = t.book.kind(b.code);
+    let cat = match kind {
+        Kind::Barracks => "infantry",
+        Kind::Factory => "vehicle",
+        _ => return None,
     };
     let q = list(t.w.view, "production")
         .iter()
@@ -191,7 +183,7 @@ fn next_unit(t: &Turn, b: Object, s: Stats) -> Option<(i32, i32)> {
             .filter(|a| a["kind"] == "produce" && a["category"] == cat)
             .map(|a| text(a, "type"))
             .max_by_key(|c| {
-                if ENGINEER.contains(c) {
+                if t.book.has_role(c, Role::Engineer) {
                     3
                 } else if TANK.contains(c) {
                     2
@@ -215,7 +207,7 @@ fn next_unit(t: &Turn, b: Object, s: Stats) -> Option<(i32, i32)> {
     };
     let eta = t
         .book
-        .duration(product, t.w.count(group))
+        .duration(product, t.w.count_codes(t.book.codes_of_kind(kind)))
         .unwrap_or(324)
         .saturating_mul(remaining)
         .saturating_mul(delay)
@@ -230,7 +222,7 @@ fn next_unit(t: &Turn, b: Object, s: Stats) -> Option<(i32, i32)> {
         .count() as i32;
     let followup = if product.engineer && nearby > 0 {
         350 + 310 * nearby
-    } else if group == FACTORY && !s.factory.is_empty() {
+    } else if kind == Kind::Factory && !s.factory.is_empty() {
         475
     } else {
         210
@@ -261,9 +253,10 @@ fn value(t: &Turn, b: Object, site: &mut Site, position: Option<Cell>, eco: bool
         };
         (cash * liquidity / 100 + infantry) * risk / 100
     });
-    let installed = if YARD.contains(&b.code) {
+    let kind = t.book.kind(b.code);
+    let installed = if kind == Kind::ConYard {
         1150
-    } else if FACTORY.contains(&b.code) {
+    } else if kind == Kind::Factory {
         780
     } else if !s.factory.is_empty() {
         360
@@ -271,7 +264,7 @@ fn value(t: &Turn, b: Object, site: &mut Site, position: Option<Cell>, eco: bool
         output(s, b).clamp(0, 500) * 5
     } else if s.primary.base > 0 {
         price(s).min(3000)
-    } else if LAB.contains(&b.code) || RADAR.contains(&b.code) {
+    } else if matches!(kind, Kind::Lab | Kind::Radar) {
         700
     } else {
         180
@@ -306,15 +299,10 @@ fn value(t: &Turn, b: Object, site: &mut Site, position: Option<Cell>, eco: bool
 
 // A completed defense remains on its own lane until a useful currently
 // offered placement appears. A value is never attached to an invented cell.
-const RESERVE: &[&str] = &["GAPILL", "NALASR"];
 fn ready<'a>(t: &Turn<'_, 'a>) -> Option<&'a str> {
     list(t.w.view, "production")
         .iter()
-        .find(|q| {
-            q["category"] == "defense"
-                && q["state"] == "ready"
-                && RESERVE.contains(&text(q, "type"))
-        })
+        .find(|q| q["category"] == "defense" && q["state"] == "ready")
         .map(|q| text(q, "type"))
 }
 fn defense<'a>(
@@ -328,9 +316,7 @@ fn defense<'a>(
     for &v in w
         .offers
         .iter()
-        .filter(|v| {
-            v["kind"] == "place" && v["category"] == "defense" && RESERVE.contains(&text(v, "type"))
-        })
+        .filter(|v| v["kind"] == "place" && v["category"] == "defense")
         .take(256)
     {
         let Some(p) = Cell::at(v) else { continue };
@@ -339,7 +325,10 @@ fn defense<'a>(
             continue;
         }
         let advance = bridgehead.is_some_and(|q| {
-            q.d(p) <= 144 && w.bases.iter().any(|b| b.pos == q && YARD.contains(&b.code))
+            q.d(p) <= 144
+                && w.bases
+                    .iter()
+                    .any(|b| b.pos == q && t.book.kind(b.code) == Kind::ConYard)
         }) || sites.iter().any(|(at, b)| {
             at.d(p) < 100
                 && b.sell.is_none()
@@ -354,18 +343,24 @@ fn defense<'a>(
             if h.damage <= 0 || distance > h.range + if e.stats.building { 0 } else { 256 } {
                 continue;
             }
+            let hp = i64::from(e.stats.hp(e.object));
+            let volley = i64::from(h.damage) * i64::from(h.burst.max(1));
+            let useful = volley.min(hp);
+            let worth = i64::from(crate::valuation::strength(
+                e.stats,
+                e.object.hp.unwrap_or(100),
+            ))
+            .clamp(120, 4000);
             let payoff = if e.stats.engineer || e.stats.demolition || e.stats.spy {
                 6200
+            } else if e.stats.building && !advance {
+                0
             } else if e.object.category == "infantry" {
-                1700
-            } else if e.stats.building && advance {
-                if BARRACKS.contains(&e.object.code) {
-                    870
-                } else {
-                    680
-                }
+                900 + worth * useful / hp.max(1)
+            } else if e.stats.building {
+                650 + worth * useful / hp.max(1)
             } else if !e.stats.building && e.danger > 0 {
-                650
+                500 + worth * useful / hp.max(1)
             } else {
                 0
             };
@@ -379,8 +374,8 @@ fn defense<'a>(
         }
         for &b in w.bases.iter().take(96) {
             let d = b.pos.d(p);
-            if REFINERY.contains(&b.code) && d < 20
-                || (FACTORY.contains(&b.code) || BARRACKS.contains(&b.code)) && d < 9
+            if t.book.kind(b.code) == Kind::Refinery && d < 20
+                || matches!(t.book.kind(b.code), Kind::Factory | Kind::Barracks) && d < 9
             {
                 score -= 1300;
             }
@@ -401,11 +396,19 @@ fn defense<'a>(
     }
     action
 }
-pub fn buy(t: &Turn, relay: bool) -> Option<&'static str> {
+pub fn buy<'a>(t: &Turn<'_, 'a>, relay: bool) -> Option<&'a str> {
     let w = t.w;
+    let owned_defense = w
+        .bases
+        .iter()
+        .filter(|&&b| {
+            let s = t.book.profile(b);
+            s.building && s.primary.base > 0
+        })
+        .count();
     if !t.policy.knobs.on("reserve-defense")
-        || w.count(BARRACKS) == 0
-        || w.count(RESERVE) >= if relay { 3 } else { 1 }
+        || w.count_codes(t.book.codes_of_kind(Kind::Barracks)) == 0
+        || owned_defense >= if relay { 3 } else { 1 }
         || w.cash.unwrap_or(0) < if relay { 1350 } else { 2750 }
         || (w.frame > 6200
             && !relay
@@ -420,30 +423,50 @@ pub fn buy(t: &Turn, relay: bool) -> Option<&'static str> {
     {
         return None;
     }
-    RESERVE
+    let probe = t.book.get("ENGINEER", "infantry", 0, None);
+    let threats = t
+        .intel
+        .targets
         .iter()
-        .copied()
-        .filter(|&code| {
-            w.offers
-                .iter()
-                .any(|x| x["kind"] == "produce" && x["category"] == "defense" && x["type"] == code)
-        })
-        .filter_map(|c| {
+        .filter(|e| e.enemy && e.danger > 0)
+        .take(16)
+        .collect::<Vec<_>>();
+    w.offers
+        .iter()
+        .take(256)
+        .filter(|x| x["kind"] == "produce" && x["category"] == "defense")
+        .filter_map(|x| {
+            let c = text(x, "type");
             let s = t.book.get(c, "building", 0, None);
-            let h = s.hit(&t.book.get("ENGINEER", "infantry", 0, None));
-            if h.damage <= 0
-                || h.range <= 0
-                || s.powered && s.power < 0 && w.surplus.is_none_or(|x| x + s.power < 0)
-            {
+            if s.powered && s.power < 0 && w.surplus.is_none_or(|x| x + s.power < 0) {
                 return None;
             }
-            Some((
-                i64::from(h.damage) * i64::from(h.range)
-                    / (i64::from(h.reload.max(1)) * i64::from(price(s).max(1))),
-                c,
-            ))
+            let mut score = 0i64;
+            for e in &threats {
+                let h = s.hit(&e.stats);
+                if h.damage <= 0 || h.range <= 0 || h.reload <= 0 {
+                    continue;
+                }
+                let hp = i64::from(e.stats.hp(e.object)).max(1);
+                let volley = i64::from(h.damage) * i64::from(h.burst.max(1));
+                let worth = i64::from(crate::valuation::strength(
+                    e.stats,
+                    e.object.hp.unwrap_or(100),
+                ))
+                .clamp(120, 4000);
+                score += worth * volley.min(hp) / hp * i64::from((h.range / 256).clamp(1, 12))
+                    / i64::from(h.reload);
+            }
+            if score == 0 {
+                let h = s.hit(&probe);
+                if h.damage <= 0 || h.range <= 0 || h.reload <= 0 {
+                    return None;
+                }
+                score = i64::from(h.damage) * i64::from(h.range.max(1));
+            }
+            Some((score / i64::from(price(s).max(1)), c))
         })
-        .max()
+        .max_by_key(|(score, code)| (*score, std::cmp::Reverse(*code)))
         .map(|p| p.1)
 }
 
@@ -614,7 +637,8 @@ impl Manager {
                     if let Some(p) = Cell::at(v) {
                         self.attempts.remove(&p);
                         let code = text(v, "type");
-                        if RESERVE.contains(&code) {
+                        let s = t.book.get(code, "building", 0, None);
+                        if s.building && s.primary.base > 0 {
                             a.events.push("reserve_placed_order");
                             self.placing = Some((code.to_owned(), p, w.frame));
                             self.reserve_ready = None;

@@ -2,9 +2,10 @@
 //! selection and unit delivery belong to different decision frames.
 use crate::{
     combat::{Activity, Turn},
-    economy::*,
+    economy::SCOUT,
     execute::{Intent, Plan},
     options::Entry,
+    rules::{Book, Kind, Role},
     strategic::{Target, point},
     world::*,
 };
@@ -167,15 +168,15 @@ fn cover<'a>(t: &Turn<'_, 'a>, a: &mut Activity, p: Cell, out: &mut Plan<'a>) ->
     }
     count < 2 && w.frame < 1744
 }
-fn offered_engineer(t: &Turn) -> Option<&'static str> {
-    ENGINEER.iter().copied().find(|&code| {
+fn offered_engineer(t: &Turn) -> bool {
+    t.book.codes_of_role(Role::Engineer).iter().any(|code| {
         t.w.offers
             .iter()
-            .any(|a| a["kind"] == "produce" && a["type"] == code)
+            .any(|a| a["kind"] == "produce" && a["type"] == code.as_str())
     })
 }
 fn soldier(t: &Turn, u: Object) -> bool {
-    ENGINEER.contains(&u.code) && t.book.profile(u).engineer
+    t.book.has_role(u.code, Role::Engineer) && t.book.profile(u).engineer
 }
 
 fn defended(t: &Turn, at: Cell) -> bool {
@@ -200,7 +201,7 @@ fn asset(t: &Turn, o: Target) -> bool {
 // An early arrival can precede the first production building. Give the
 // observed owner a short construction window only when waiting is safe.
 fn near_opening(t: &Turn, u: Object, e: Target) -> bool {
-    if !YARD.contains(&e.object.code)
+    if t.book.kind(e.object.code) != Kind::ConYard
         || u.hp.unwrap_or(0) < 80
         || t.w.frame > 1800
         || e.center().d(u.pos) <= 4
@@ -218,7 +219,7 @@ fn near_opening(t: &Turn, u: Object, e: Target) -> bool {
         h.damage > 0
             && point(g.center()).distance(point(u.pos)) <= h.range + g.stats.speed * 64 + SCALE
             || text(g.object.raw, "owner") == owner
-                && (BARRACKS.contains(&g.object.code) || FACTORY.contains(&g.object.code))
+                && matches!(t.book.kind(g.object.code), Kind::Barracks | Kind::Factory)
     }) {
         return false;
     }
@@ -235,31 +236,23 @@ fn near_opening(t: &Turn, u: Object, e: Target) -> bool {
     }
     t.intel.knowledge.contacts.iter().any(|g| {
         g.owner == owner
-            && POWER.contains(&g.code.as_str())
+            && t.book.kind(&g.code) == Kind::Power
             && g.cell.d(e.center()) < 256
             && t.w.frame.saturating_sub(g.seen) <= 64
             && t.w.frame.saturating_sub(g.first) <= period * 54 + t.book.builds as u32 + 176
     })
 }
-fn value(code: &str) -> i32 {
-    if YARD.contains(&code) {
-        10000
-    } else if FACTORY.contains(&code) {
-        7300
-    } else if REFINERY.contains(&code) {
-        6500
-    } else if POWER.contains(&code) {
-        5700
-    } else if BARRACKS.contains(&code) {
-        5200
-    } else if LAB.contains(&code) {
-        4800
-    } else if RADAR.contains(&code) {
-        3900
-    } else if code == "CAOILD" {
-        3300
-    } else {
-        1600
+fn value(b: &Book, code: &str) -> i32 {
+    match b.kind(code) {
+        Kind::ConYard => 10000,
+        Kind::Factory => 7300,
+        Kind::Refinery => 6500,
+        Kind::Power => 5700,
+        Kind::Barracks => 5200,
+        Kind::Lab => 4800,
+        Kind::Radar => 3900,
+        Kind::Oil => 3300,
+        _ => 1600,
     }
 }
 
@@ -287,7 +280,7 @@ impl Relay {
         self.watched
             .retain(|_, r| w.frame.saturating_sub(r.1) < 640);
         for e in &t.intel.targets {
-            if e.enemy && BARRACKS.contains(&e.object.code) {
+            if e.enemy && t.book.kind(e.object.code) == Kind::Barracks {
                 self.watched
                     .insert(e.center(), (e.object.code.to_owned(), w.frame));
             }
@@ -296,7 +289,7 @@ impl Relay {
             if q.target.held(t) {
                 a.verified += 1;
                 a.events
-                    .push(if BARRACKS.contains(&q.target.code.as_str()) {
+                    .push(if t.book.kind(&q.target.code) == Kind::Barracks {
                         "relay_barracks_owned"
                     } else {
                         "relay_capture_observed"
@@ -336,7 +329,7 @@ impl Relay {
         let home = *self.initial.get_or_insert(w.home);
         let mut owned = BTreeSet::new();
         for &b in &w.bases {
-            if !BARRACKS.contains(&b.code) {
+            if t.book.kind(b.code) != Kind::Barracks {
                 continue;
             }
             owned.insert(b.pos);
@@ -407,7 +400,7 @@ impl Relay {
                 if let Some(b) = w
                     .bases
                     .iter()
-                    .filter(|b| BARRACKS.contains(&b.code) && b.pos != post.site.at)
+                    .filter(|b| t.book.kind(b.code) == Kind::Barracks && b.pos != post.site.at)
                     .min_by_key(|b| b.pos.d(home))
                 {
                     self.restore = Some((b.pos, now.saturating_add(224)));
@@ -445,7 +438,7 @@ impl Relay {
             .filter_map(|&e| {
                 let p = e.center();
                 let d = p.d(u.pos).isqrt();
-                let barracks = BARRACKS.contains(&e.object.code);
+                let barracks = t.book.kind(e.object.code) == Kind::Barracks;
                 if first && !barracks || !first && d > 19 || d > 64 || defended(t, p) && d > 3 {
                     return None;
                 }
@@ -461,7 +454,7 @@ impl Relay {
                     })
                     .take(6)
                     .count() as i32;
-                let mut score = value(e.object.code) - d * 135 - guards * 1050;
+                let mut score = value(t.book, e.object.code) - d * 135 - guards * 1050;
                 if self.attempts.iter().any(|q| {
                     q.actor == id
                         && q.target == Site::new(e.object)
@@ -574,11 +567,7 @@ impl Relay {
             t.w.cash
                 .is_some_and(|cash| cash >= 500 || demand > 0 && cash >= 200);
         Requests {
-            engineer: ready
-                && demand > present
-                && present < 2
-                && affordable
-                && offered_engineer(t).is_some(),
+            engineer: ready && demand > present && present < 2 && affordable && offered_engineer(t),
             staging: true,
             escort: false,
             carrier: None,
@@ -722,7 +711,7 @@ impl Relay {
             .iter()
             .filter(|&&e| {
                 e.enemy
-                    && BARRACKS.contains(&e.object.code)
+                    && t.book.kind(e.object.code) == Kind::Barracks
                     && e.center().d(w.home) >= 81
                     && asset(t, e)
                     && !self.blocked.contains_key(&e.center())
@@ -745,14 +734,15 @@ impl Relay {
                 .iter()
                 .any(|&u| soldier(t, u) && u.pos.d(home) < 196)
             && let Some((&id, _)) = t.ids.units.iter().find(|(_, v)| {
-                matches!(v.code, "FV" | "HTK" | "BFRT")
+                t.book.facts(v.code).is_crew_carrier
                     && v.pos.d(home) < 225
                     && !w.actions(**v).any(|x| x["kind"] == "unload")
             })
         {
             a.occupied.insert(id);
         }
-        let ready_pair = w.count(ENGINEER) > 0 && w.count(&["HTK", "FV", "BFRT"]) > 0;
+        let ready_pair = w.count_codes(t.book.codes_of_role(Role::Engineer)) > 0
+            && w.units.iter().any(|u| t.book.facts(u.code).is_crew_carrier);
         let early_pair = ready_pair
             && w.frame < 800
             && w.cash.unwrap_or(0) >= 1200
@@ -763,7 +753,7 @@ impl Relay {
                     || t.intel.targets.iter().any(|e| {
                         e.enemy
                             && e.center().d(p) <= 36
-                            && (YARD.contains(&e.object.code)
+                            && (t.book.kind(e.object.code) == Kind::ConYard
                                 || t.book.yard_for(e.object.code).is_some())
                     })
             });
@@ -792,7 +782,7 @@ impl Relay {
                 || !t.map.visible(p)
                 || forced && w.frame < 1400
                 || mode == Entry::Ride)
-            && (w.count(BARRACKS) > 0 || ready_pair)
+            && (w.count_codes(t.book.codes_of_kind(Kind::Barracks)) > 0 || ready_pair)
             && (ready_pair || !a.deploying.iter().any(|b| b.d(w.home) <= 36))
         {
             let pick = travel::choose(t, a, p, production, nav);
@@ -800,8 +790,14 @@ impl Relay {
             let prefer = mode == Entry::Ride
                 && w.frame < 5350
                 && (carrier.is_some()
-                    || w.count(&["FV", "HTK", "BFRT"]) > 0
-                    || w.count(FACTORY) == 0 && w.frame < 3800 && w.count(&["YACNST"]) == 0);
+                    || w.units.iter().any(|u| t.book.facts(u.code).is_crew_carrier)
+                    || w.count_codes(t.book.codes_of_kind(Kind::Factory)) == 0
+                        && w.frame < 3800
+                        && w.count(&[crate::knowledge::yard_links_for(
+                            crate::knowledge::Faction::Yuri,
+                        )
+                        .yard])
+                            == 0);
             if let travel::Pick::Go(r) = pick {
                 self.ride = Some(r);
                 self.bookings += 1;
@@ -825,12 +821,12 @@ impl Relay {
                 };
             } else if prefer && w.frame < 5350 {
                 a.forward = Some(p);
-                let has_car = w.count(&["FV", "HTK", "BFRT"]) > 0;
+                let has_car = w.units.iter().any(|u| t.book.facts(u.code).is_crew_carrier);
                 let soon = has_car
                     || carrier.is_some()
                     || list(w.view, "production")
                         .iter()
-                        .any(|q| matches!(text(q, "type"), "HTK" | "FV" | "BFRT"));
+                        .any(|q| t.book.facts(text(q, "type")).is_crew_carrier);
                 if soon
                     && let Some((&id, _)) = t.ids.units.iter().find(|(id, u)| {
                         !a.occupied.contains(id) && soldier(t, **u) && u.pos.d(home) < 196
@@ -901,8 +897,8 @@ impl Relay {
             && self.bookings == 0
             && w.frame < 3600
             && objective.is_some()
-            && w.count(BARRACKS) > 0
-            && w.count(ENGINEER) == 0;
+            && w.count_codes(t.book.codes_of_kind(Kind::Barracks)) > 0
+            && w.count_codes(t.book.codes_of_role(Role::Engineer)) == 0;
         Requests {
             engineer: eligible,
             ..Default::default()
@@ -937,7 +933,9 @@ impl Relay {
         }
         if let Some(p) = &mut self.post
             && w.offers.iter().any(|o| {
-                o["kind"] == "produce" && ENGINEER.contains(&text(o, "type")) && sent(text(o, "id"))
+                o["kind"] == "produce"
+                    && t.book.has_role(text(o, "type"), Role::Engineer)
+                    && sent(text(o, "id"))
             })
         {
             p.requested += 1;

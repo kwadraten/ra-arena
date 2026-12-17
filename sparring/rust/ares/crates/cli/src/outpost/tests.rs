@@ -17,7 +17,7 @@ struct WorldTest {
 impl WorldTest {
     fn new(change: &str) -> Self {
         let book = compile(&format!(
-            "[BuildingTypes]\n3=NACNST\n4=NAREFN\n[NAREFN]\nFreeUnit=HARV\nStrength=1000\nPower=-50\nCost=2000\n[HARV]\nCrusher=yes\nStrength=1000\nSpeed=4\nStorage=40\n[InfantryTypes]\n3=E1\n4=GGI\n5=ENGINEER\n[E1]\nStrength=125\nCrushable=yes\n[GGI]\nCrushable=yes\nDeployedCrushable=no\n[ENGINEER]\nCrushable=yes\nEngineer=yes\n{change}"
+            "[BuildingTypes]\n3=NACNST\n4=NAREFN\n[NACNST]\nConstructionYard=yes\n[NAREFN]\nDockUnload=yes\nNumberOfDocks=1\nFreeUnit=HARV\nStrength=1000\nPower=-50\nCost=2000\n[HARV]\nCrusher=yes\nHarvester=yes\nDock=NAREFN\nStrength=1000\nSpeed=4\nStorage=40\n[InfantryTypes]\n3=E1\n4=GGI\n5=ENGINEER\n[E1]\nStrength=125\nCrushable=yes\n[GGI]\nCrushable=yes\nDeployedCrushable=no\n[ENGINEER]\nCrushable=yes\nEngineer=yes\n{change}"
         ));
         Self {
             book,
@@ -167,7 +167,7 @@ fn a_returning_miner_or_stale_structure_never_counts_as_a_free_unit() {
 #[test]
 fn forward_cannon_needs_a_powered_offer_and_a_target_outside_the_blind_spot() {
     let book = compile(
-        "[BuildingTypes]\n4=GACNST\n5=GAREFN\n6=GTGCAN\n7=NAWEAP\n[GTGCAN]\nCost=2000\nPower=-100\nPowered=yes\nPrimary=Gun\n[Gun]\nRange=15\nMinimumRange=3\n[NAWEAP]\nArmor=heavy\nStrength=1000\nCost=2000",
+        "[BuildingTypes]\n4=GACNST\n5=GAREFN\n6=GTGCAN\n7=NAWEAP\n[GACNST]\nConstructionYard=yes\n[GAREFN]\nDockUnload=yes\nNumberOfDocks=1\n[GTGCAN]\nCost=2000\nPower=-100\nPowered=yes\nPrimary=Gun\n[Gun]\nRange=15\nMinimumRange=3\n[NAWEAP]\nFactory=UnitType\nArmor=heavy\nStrength=1000\nCost=2000",
     );
     let map = Geography::default();
     for (name, power, credits, enemy, offer, expect) in [
@@ -218,7 +218,7 @@ fn forward_cannon_needs_a_powered_offer_and_a_target_outside_the_blind_spot() {
 #[test]
 fn advance_cannon_beyond_a_covered_crossing_only_from_a_true_build_anchor() {
     let book = compile(
-        "[BuildingTypes]\n4=GACNST\n5=GAREFN\n6=GTGCAN\n7=YAREFN\n[GTGCAN]\nCost=2000\nPower=-100\nPowered=yes\nPrimary=Gun\nBaseNormal=no\n[Gun]\nRange=15\nMinimumRange=3\n[YAREFN]\nBaseNormal=yes",
+        "[BuildingTypes]\n4=GACNST\n5=GAREFN\n6=GTGCAN\n7=YAREFN\n[GACNST]\nConstructionYard=yes\n[GAREFN]\nDockUnload=yes\nNumberOfDocks=1\n[GTGCAN]\nCost=2000\nPower=-100\nPowered=yes\nPrimary=Gun\nBaseNormal=no\n[Gun]\nRange=15\nMinimumRange=3\n[YAREFN]\nBaseNormal=yes",
     );
     let map = Geography::default();
     for (anchor, direction, expected) in [

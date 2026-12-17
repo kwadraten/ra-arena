@@ -26,8 +26,13 @@ impl Investment {
             .or(t.map.atlas.opposite);
         let mut best = None;
         let mut project = None;
-        for &b in w.bases.iter().filter(|b| YARD.contains(&b.code)).take(8) {
-            let Some(i) = YARD.iter().position(|&c| c == b.code) else {
+        for &b in w
+            .bases
+            .iter()
+            .filter(|b| t.book.kind(b.code) == Kind::ConYard)
+            .take(8)
+        {
+            let Some(links) = crate::knowledge::yard_links(b.code) else {
                 continue;
             };
             let mut capital = 0;
@@ -44,15 +49,21 @@ impl Investment {
                 let docks = w
                     .bases
                     .iter()
-                    .filter(|o| o.code == REFINERY[i] && dock(**o).d(f.pos) < 324)
+                    .filter(|o| {
+                        o.code == links.refinery
+                            && crate::knowledge::unloading_pad(t.book, o.code, o.pos).d(f.pos) < 324
+                    })
                     .count();
-                if docks > 0 || i == 2 && self.mines.enabled || b.pos.d(f.pos) > 18 * 18 {
+                if docks > 0
+                    || links.faction == crate::knowledge::Faction::Yuri && self.mines.enabled
+                    || b.pos.d(f.pos) > 18 * 18
+                {
                     continue;
                 }
-                let stats = t.book.get(REFINERY[i], "building", 0, None);
+                let stats = t.book.get(links.refinery, "building", 0, None);
                 let bid = patch(
                     t,
-                    MINER[i],
+                    links.worker,
                     f.pos,
                     f,
                     t.book.builds + t.book.duration(stats, 1).unwrap_or(1200),
@@ -66,10 +77,11 @@ impl Investment {
             let remote = w
                 .bases
                 .iter()
-                .any(|p| FACTORY.contains(&p.code) && p.pos.d(b.pos) > 24 * 24);
+                .any(|p| t.book.kind(p.code) == Kind::Factory && p.pos.d(b.pos) > 24 * 24);
             let closer = target.is_none_or(|goal| {
                 w.bases.iter().any(|p| {
-                    FACTORY.contains(&p.code) && cells(p.pos, goal) > cells(b.pos, goal) + 6
+                    t.book.kind(p.code) == Kind::Factory
+                        && cells(p.pos, goal) > cells(b.pos, goal) + 6
                 })
             });
             if remote && closer && capital > 0 {
@@ -111,7 +123,7 @@ impl Investment {
                 && self.dispatch.iter().any(|(q, n)| p == q && *n > 0)
         });
         for (&id, &u) in &t.ids.units {
-            if !matches!(u.code, "HARV" | "CMIN") {
+            if !t.book.has_role(u.code, Role::Miner) || t.book.mine_crew(u.code).is_some() {
                 continue;
             }
             if let Some(&(p, goal, _)) = self.rebalance.moving.get(&id) {
@@ -179,7 +191,13 @@ impl Investment {
                 {
                     continue;
                 }
-                let depot = if u.code == "CMIN" { "GAREFN" } else { "NAREFN" };
+                let depot = crate::knowledge::yard_links_by_worker(u.code)
+                    .filter(|links| links.faction == crate::knowledge::Faction::Alliance)
+                    .map_or(
+                        crate::knowledge::yard_links_for(crate::knowledge::Faction::Soviet)
+                            .refinery,
+                        |links| links.refinery,
+                    );
                 let gate = |q: Cell| {
                     w.bases
                         .iter()

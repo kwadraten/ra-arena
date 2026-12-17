@@ -1,9 +1,9 @@
 //! Structured per-step learning log and prediction ledger (`--learn-log`).
 use crate::{
-    economy::{MINER, TANK, YARD},
+    economy::TANK,
     options::Policy,
     params::Params,
-    rules::Book,
+    rules::{Book, Kind, Role},
     strategic::{Intel, building, price},
     world::{World, num},
 };
@@ -310,13 +310,13 @@ pub fn build_step(
             "power_use": num(&w.view["economy"], "powerDrain").unwrap_or(0),
             "own_units": w.units.len(),
             "own_buildings": w.bases.len(),
-            "own_harvesters": w.units.iter().filter(|u| MINER.contains(&u.code)).count(),
+            "own_harvesters": w.units.iter().filter(|u| book.has_role(u.code, Role::Miner)).count(),
             "own_tanks": w.units.iter().filter(|u| TANK.contains(&u.code)).count(),
             "own_infantry": w.units.iter().filter(|u| u.category == "infantry").count(),
             "own_aircraft": w.units.iter().filter(|u| u.category == "aircraft" || book.profile(**u).aircraft).count(),
             "own_unit_value": own_unit_value,
             "own_building_value": own_building_value,
-            "own_bases": w.count(YARD),
+            "own_bases": w.count_codes(book.codes_of_kind(Kind::ConYard)),
             "vis_enemy_units": vis_enemy_units,
             "vis_enemy_buildings": vis_enemy_buildings,
             "vis_enemy_value": vis_enemy_value,

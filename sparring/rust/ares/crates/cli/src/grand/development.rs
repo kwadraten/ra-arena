@@ -4,11 +4,13 @@ use crate::{
     combat::Turn,
     economy::*,
     investment::Investment,
+    knowledge::{self, CodeSet, ShareStance, TechLadder},
     macro_budget::Outlook,
     memory::Strategy,
     params::P,
     production::Production,
-    strategic::{SUPER, point, price, threat},
+    rules::Kind,
+    strategic::{point, threat},
     world::*,
 };
 use ares_strategy::outlook::{self, Goal, Input, PERIOD, Plan, Project};
@@ -139,11 +141,6 @@ fn quote(t: &Turn, p: &Production, code: &str, cat: &str) -> Option<Project> {
 }
 // Search only projects with a public root offer. A forecast of what
 // becomes possible does not put any unit into the production queue.
-const COUNTERS: &[&str] = &[
-    "FV", "JUMPJET", "BEAG", "ORCA", "YTNK", "MGTK", "SREF", "APOC", "TELE", "MIND", "DISK", "ZEP",
-    "SCHP", "DESO", "DTRUCK", "V3", "BFRT", "CARRIER", "DRED",
-];
-
 fn match_confidence(t: &Turn, code: &str) -> i32 {
     let unit = t.book.get(code, "", 0, None);
     if !unit.cost_known || !unit.body_known || unit.price <= 0 {
@@ -185,13 +182,15 @@ fn preview(t: &Turn, root: &str, mut q: Project, need: bool) -> Option<Project> 
     let mut owned =
         t.w.bases
             .iter()
-            .chain(t.w.units.iter().filter(|u| u.code == "SMIN"))
+            .chain(t.w.units.iter().filter(|u| {
+                u.code == crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri).worker
+            }))
             .map(|u| u.code)
             .collect::<Vec<_>>();
     owned.sort_unstable();
     owned.dedup();
     let potential = |current: &[&str], addon: &str| {
-        COUNTERS
+        knowledge::code_set(CodeSet::Counters)
             .iter()
             .filter(|k| t.book.opens(k, addon, current, seat))
             .map(|k| match_confidence(t, k))
@@ -204,15 +203,16 @@ fn preview(t: &Turn, root: &str, mut q: Project, need: bool) -> Option<Project> 
         q.counter = base * direct / 100;
         return Some(q);
     }
-    if !RADAR.contains(&root) {
+    if t.book.kind(root) != Kind::Radar {
         return None;
     }
     // A radar can be an intermediate condition for the laboratory.
     // Price both structures and their time and power; issue only the radar.
-    let next = LAB
+    let next = t
+        .book
+        .codes_of_kind(Kind::Lab)
         .iter()
         .filter(|lab| t.book.opens(lab, root, &owned, seat))
-        .copied()
         .collect::<Vec<_>>();
     owned.push(root);
     next.into_iter()
@@ -232,7 +232,10 @@ fn preview(t: &Turn, root: &str, mut q: Project, need: bool) -> Option<Project> 
             let cost = q.cost.checked_add(spec.price)?;
             let build = q
                 .build
-                .checked_add(t.book.duration(spec, t.w.count(YARD))?)?
+                .checked_add(
+                    t.book
+                        .duration(spec, t.w.count_codes(t.book.codes_of_kind(Kind::ConYard)))?,
+                )?
                 .checked_add(t.book.builds.max(0))?;
             if cost > 50000 || build > 3 * PERIOD {
                 return None;
@@ -260,7 +263,7 @@ impl Projects {
         let Some(family) = YARD.iter().position(|&y| w.count(&[y]) > 0) else {
             return x;
         };
-        let vehicle = ["MTNK", "HTNK", "LTNK"][family];
+        let vehicle = knowledge::FACTION_TANKS[family];
         let unit = t.book.get(vehicle, "vehicle", 0, None);
         let price = if unit.cost_known {
             unit.price.clamp(0, 100000)
@@ -286,7 +289,11 @@ impl Projects {
         let remaining = far
             .and_then(|q| m.remaining(q))
             .is_none_or(|(n, _, _)| n >= 8);
-        if w.count(REFINERY) > 0 && w.count(FACTORY) > 0 && m.active > 0 && b.claim > 0 {
+        if w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0
+            && w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0
+            && m.active > 0
+            && b.claim > 0
+        {
             let refinery = REFINERY[family];
             let worker = MINER[family];
             let resource = if m.active < b.workers.min(m.desired) && family != 2 {
@@ -301,7 +308,7 @@ impl Projects {
                 (m.extension_gain > 0
                     && remaining
                     && far.is_some()
-                    && w.count(REFINERY) < 5
+                    && w.count_codes(t.book.codes_of_kind(Kind::Refinery)) < 5
                     && t.policy.knobs.on("expansion")
                     && m.stretch.is_some())
                 .then(|| quote(t, p, refinery, "building").map(|z| (refinery, z)))
@@ -330,8 +337,8 @@ impl Projects {
                 }
             }
         }
-        if w.count(FACTORY) > 0
-            && w.count(FACTORY) < 6
+        if w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0
+            && w.count_codes(t.book.codes_of_kind(Kind::Factory)) < 6
             && (m.capital() == 0 || w.cash.unwrap_or(0) >= m.capital() + 6500)
             && let Some(mut q) = quote(t, p, FACTORY[family], "building")
         {
@@ -354,11 +361,13 @@ impl Projects {
             counter,
             Strategy::Air | Strategy::Superweapon | Strategy::MassArmor | Strategy::Technology
         ) || siege;
-        if w.count(FACTORY) > 0 && (need || t.intel.directive.core >= 3) {
-            let choices = if w.count(RADAR) == 0 {
-                RADAR
-            } else if w.count(LAB) == 0 {
-                LAB
+        if w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0
+            && (need || t.intel.directive.core >= 3)
+        {
+            let choices = if w.count_codes(t.book.codes_of_kind(Kind::Radar)) == 0 {
+                knowledge::tech_ladder(TechLadder::Radar)
+            } else if w.count_codes(t.book.codes_of_kind(Kind::Lab)) == 0 {
+                knowledge::tech_ladder(TechLadder::Lab)
             } else {
                 &[]
             };
@@ -376,23 +385,21 @@ impl Projects {
                 }
                 // Only value a compatible counter when the rules actually
                 // contain a path to it and observed targets can be affected.
-                let unlocked = [
-                    "FV", "JUMPJET", "HARV", "BEAG", "ORCA", "YTNK", "MGTK", "SREF", "APOC",
-                    "TELE", "MIND", "DISK", "ZEP", "DTRUCK", "V3", "BFRT", "CARRIER", "DRED",
-                ]
-                .into_iter()
-                .filter(|k| t.book.requires(k, code))
-                .any(|k| {
-                    let s = t.book.get(k, "", 0, None);
-                    s.cost_known
-                        && s.body_known
-                        && t.intel.targets.iter().any(|d| {
-                            d.enemy
-                                && (s.hit(&d.stats).damage > 0
-                                    || s.can_control(&d.stats)
-                                    || s.channel(&d.stats).is_some())
-                        })
-                });
+                let unlocked = knowledge::code_set(CodeSet::Unlocks)
+                    .iter()
+                    .copied()
+                    .filter(|k| t.book.requires(k, code))
+                    .any(|k| {
+                        let s = t.book.get(k, "", 0, None);
+                        s.cost_known
+                            && s.body_known
+                            && t.intel.targets.iter().any(|d| {
+                                d.enemy
+                                    && (s.hit(&d.stats).damage > 0
+                                        || s.can_control(&d.stats)
+                                        || s.channel(&d.stats).is_some())
+                            })
+                    });
                 if !unlocked {
                     continue;
                 }
@@ -421,7 +428,7 @@ pub fn field(t: &Turn) -> i32 {
     for &u in
         t.w.units
             .iter()
-            .filter(|u| crate::combat::combatant(u.code))
+            .filter(|u| crate::combat::combatant(t.book, u.code))
             .take(384)
     {
         let links = &t.intel.knowledge.links;
@@ -434,7 +441,7 @@ pub fn field(t: &Turn) -> i32 {
         if !s.cost_known {
             continue;
         }
-        let cost = i64::from(price(s).min(100000)) * i64::from(u.hp.unwrap_or(100)) / 100;
+        let cost = i64::from(crate::valuation::strength(s, u.hp.unwrap_or(100)));
         let worth = if s.control_slots > 0 {
             let held = links
                 .held
@@ -541,7 +548,7 @@ impl Planner {
         let distance =
             t.w.units
                 .iter()
-                .filter(|u| TANK.contains(&u.code))
+                .filter(|u| crate::valuation::line(t.book.profile(**u), u.category))
                 .map(|u| p.d(u.pos).isqrt())
                 .min()
                 .unwrap_or(999);
@@ -577,9 +584,9 @@ impl Planner {
             || !flags.on("development")
             || t.book.registered.is_empty()
             || d.trade.active()
-            || w.count(FACTORY) == 0
-            || w.count(YARD) == 0
-            || w.count(REFINERY) == 0
+            || w.count_codes(t.book.codes_of_kind(Kind::Factory)) == 0
+            || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
+            || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0
             || market.selling
         {
             self.active = None;
@@ -672,9 +679,9 @@ impl Planner {
                 visible = true;
                 a.target_value = (a.target_value + e.value.clamp(0, 6000)).min(30000);
                 if threat(e.stats) > 0 || e.stats.control_slots > 0 {
-                    a.enemy_guard += price(e.stats).min(5000);
+                    a.enemy_guard += crate::valuation::strength(e.stats, 100).min(5000);
                 }
-                if SUPER.contains(&e.object.code) {
+                if t.book.kind(e.object.code) == Kind::Superweapon {
                     a.urgency = 3000;
                 }
             }
@@ -682,7 +689,7 @@ impl Planner {
             let mut times = w
                 .units
                 .iter()
-                .filter(|o| TANK.contains(&o.code))
+                .filter(|o| crate::valuation::line(t.book.profile(**o), o.category))
                 .map(|&o| {
                     let s = t.book.profile(o);
                     (point(o.pos).distance(point(pos)) - s.primary.range).max(0) / s.speed.max(1)
@@ -707,7 +714,7 @@ impl Planner {
         a.control_travel = fronts.and_then(|q| {
             w.units
                 .iter()
-                .filter(|u| TANK.contains(&u.code))
+                .filter(|u| crate::valuation::line(t.book.profile(**u), u.category))
                 .map(|&u| {
                     let speed = t.book.profile(u).speed.max(1);
                     point(u.pos).distance(point(q)) / speed
@@ -735,7 +742,7 @@ impl Planner {
                 (!s.powered || w.surplus.is_some_and(|p| p >= 0))
                     && (threat(*s) > 0 || s.control_slots > 0)
             })
-            .map(|s| i64::from(price(s)))
+            .map(|s| i64::from(crate::valuation::strength(s, 100)))
             .sum());
         a.projects = projects.items;
         a.prior = self.active;
@@ -752,10 +759,14 @@ impl Planner {
             p.belief.world_weights
         } else {
             match d.counter {
-                Strategy::Rush | Strategy::MassArmor => [2, 7, 2],
-                Strategy::Air => [3, 5, 2],
-                Strategy::Expansion | Strategy::Technology | Strategy::Superweapon => [3, 2, 6],
-                Strategy::Unknown => [4, 3, 3],
+                Strategy::Rush | Strategy::MassArmor => {
+                    knowledge::share_weights(ShareStance::RushArmor)
+                }
+                Strategy::Air => knowledge::share_weights(ShareStance::Air),
+                Strategy::Expansion | Strategy::Technology | Strategy::Superweapon => {
+                    knowledge::share_weights(ShareStance::Boom)
+                }
+                Strategy::Unknown => knowledge::share_weights(ShareStance::Unknown),
             }
         };
         if market.imminent {
@@ -770,7 +781,13 @@ impl Planner {
             self.last_allocation = Default::default();
             self.last_reaction = Default::default();
             self.last_pomcp = Default::default();
-            return Decision::default();
+            return Decision {
+                tracked: feedback.tracked,
+                admission: feedback.admission,
+                completed: feedback.completed,
+                failed: feedback.failed,
+                ..Default::default()
+            };
         };
         let cvar_risk = t.policy.knobs.get(P::ReactionsCvarRiskPct) as u32 * 100;
         let aggression_scale = i64::from(t.policy.knobs.get(P::DirectorAggressionPct));
@@ -791,12 +808,10 @@ impl Planner {
                     can_attack: a.can_attack,
                     can_harass: a.can_contain,
                     can_base_trade: a.can_attack && a.target_value > 0,
-                    required_force: i64::from(operation.gate()),
                     available_force: i64::from(a.field) * aggression_scale / 100,
                     home_threat,
                     home_defense,
                     target_value: i64::from(a.target_value) * aggression_scale / 100,
-                    travel_frames: a.travel.max(0) as u32,
                 },
                 economy: EconomyProposal {
                     can_expand: expand_proj.is_some(),
@@ -822,7 +837,7 @@ impl Planner {
             (Default::default(), 1.0, Default::default())
         };
         let reaction = if flags.on("reaction-evpi") {
-            use ares_strategy::reactions::{ReconCandidate, ReconTargetKind, analyze};
+            use ares_strategy::reactions::analyze;
             let belief = pro.map(|p| &p.belief).cloned().unwrap_or_default();
             let enemy_knows_push = t
                 .intel
@@ -831,36 +846,13 @@ impl Planner {
                 .iter()
                 .any(|c| c.quality == 100 && !c.fixed && c.cell.d(w.rally) <= 400);
             let enemy_army_far = a.travel > 300 && a.pressure == 0;
-            let candidates = [
-                ReconCandidate {
-                    kind: ReconTargetKind::TechSite,
-                    scout_cost: 200,
-                    survival_prob_bps: 6_500,
-                    info_gain_bps: 6_000,
-                },
-                ReconCandidate {
-                    kind: ReconTargetKind::ExpansionSite,
-                    scout_cost: 200,
-                    survival_prob_bps: 7_500,
-                    info_gain_bps: 5_000,
-                },
-                ReconCandidate {
-                    kind: ReconTargetKind::ApproachLane,
-                    scout_cost: 200,
-                    survival_prob_bps: 8_000,
-                    info_gain_bps: 4_000,
-                },
-            ];
-            let mut rep = analyze(
+            analyze(
                 allocation.posture,
                 &belief,
                 enemy_knows_push,
                 enemy_army_far,
-                &candidates,
-            );
-            rep.cvar_penalty =
-                ares_strategy::reactions::cvar_tail_penalty(allocation.posture, &belief, cvar_risk);
-            rep
+                cvar_risk,
+            )
         } else {
             Default::default()
         };
@@ -999,16 +991,6 @@ fn director_weights(k: &crate::options::Overrides) -> ares_strategy::director::W
         gate_pressing_bps: v(P::DirectorGatePressingBps),
         gate_cautious_growth: v(P::DirectorGateCautiousGrowth),
         gate_cautious_bps: v(P::DirectorGateCautiousBps),
-        share_attack_bps: v(P::DirectorShareAttackBps),
-        share_harass_bps: v(P::DirectorShareHarassBps),
-        share_defend_bps: v(P::DirectorShareDefendBps),
-        share_idle_bps: v(P::DirectorShareIdleBps),
-        cash_combat_n60: v(P::DirectorCashCombatN60),
-        cash_idle_n60: v(P::DirectorCashIdleN60),
-        pace_expand_bps: v(P::DirectorPaceExpandBps),
-        pace_slow_bps: v(P::DirectorPaceSlowBps),
-        pace_decline_growth: v(P::DirectorPaceDeclineGrowth),
-        deadline_min_frames: v(P::DirectorDeadlineMinFrames),
     }
 }
 

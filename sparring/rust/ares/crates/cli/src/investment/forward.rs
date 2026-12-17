@@ -34,7 +34,9 @@ impl Investment {
             .map_or(self.front.crush, |s| s.3)
     }
     pub(super) fn record_front(&mut self, t: &Turn, orders: &[String]) {
-        if t.w.count(YARD) == 0 || !t.policy.knobs.on("expansion") {
+        if t.w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
+            || !t.policy.knobs.on("expansion")
+        {
             return;
         }
         // Construction may finish the job after route expiry or a safe
@@ -54,7 +56,7 @@ impl Investment {
             if t.w
                 .bases
                 .iter()
-                .any(|b| YARD.contains(&b.code) && b.pos.d(at) <= 100)
+                .any(|b| t.book.kind(b.code) == Kind::ConYard && b.pos.d(at) <= 100)
             {
                 continue;
             }
@@ -89,7 +91,7 @@ impl Investment {
             return;
         }
         self.front.refresh(w, tasks);
-        if w.count(YARD) == 0 {
+        if w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0 {
             self.front = Front::default();
             return;
         }
@@ -101,7 +103,7 @@ impl Investment {
             let p = origin(j.goal, shape(t, code));
             if w.bases
                 .iter()
-                .filter(|b| YARD.contains(&b.code))
+                .filter(|b| t.book.kind(b.code) == Kind::ConYard)
                 .all(|b| p.d(b.pos) > 100)
             {
                 self.front.planned = Some(p);
@@ -189,10 +191,9 @@ impl Investment {
                                 n >= 8 && w.frame.saturating_sub(last) <= 384
                             })
                             && safe_field(t, f.pos)
-                            && !w
-                                .bases
-                                .iter()
-                                .any(|&b| REFINERY.contains(&b.code) && dock(b).d(f.pos) < 196)
+                            && !w.bases.iter().any(|&b| {
+                                t.book.kind(b.code) == Kind::Refinery && dock(b).d(f.pos) < 196
+                            })
                     })
                     .min_by_key(|f| f.pos.d(current))
                 && super::expansion::connected(t, nav, u, current, f.pos)
@@ -320,7 +321,7 @@ impl Investment {
             if let Some(home) = w
                 .bases
                 .iter()
-                .filter(|a| YARD.contains(&a.code))
+                .filter(|a| t.book.kind(a.code) == Kind::ConYard)
                 .min_by_key(|a| a.pos.d(current))
             {
                 out.push((249, Intent::Route(u, home.pos, false)));
@@ -390,7 +391,7 @@ pub(super) fn interceptor(t: &Turn, p: Cell, m: Stats) -> Option<(String, i32)> 
 /// for travel planning only. Actual placement still needs the host offer.
 pub(super) fn landing_shape(t: &Turn, yard: &str) -> (i32, i32) {
     match shape(t, yard) {
-        (1, 1) if YARD.contains(&yard) => (4, 4),
+        (1, 1) if t.book.kind(yard) == Kind::ConYard => (4, 4),
         other => other,
     }
 }
@@ -470,15 +471,14 @@ fn ready(t: &Turn, code: &str) -> bool {
             .any(|a| a["kind"] == "place" && a["type"] == code)
 }
 fn refinery(t: &Turn, yard: &str, cash: i32) -> Option<i32> {
-    let code = match yard {
-        "NACNST" => "NAREFN",
-        "GACNST" => "GAREFN",
-        _ => return None,
-    };
+    let code = crate::knowledge::yard_links(yard)
+        .filter(|links| links.faction != crate::knowledge::Faction::Yuri)
+        .map(|links| links.refinery)?;
     let gift = t.book.free_unit(code)?;
     let s = t.book.get(code, "building", 0, None);
-    if !matches!(gift, "HARV" | "CMIN")
-        || !t.book.get(gift, "vehicle", 0, None).crush
+    if !t.book.has_role(gift, Role::Miner)
+        || t.book.mine_crew(gift).is_some()
+        || !t.book.get(gift, "vehicle", 0, None).crusher()
         || t.w.surplus?.saturating_add(s.power) < 0
     {
         return None;
@@ -496,7 +496,11 @@ fn refinery(t: &Turn, yard: &str, cash: i32) -> Option<i32> {
         if !s.cost_known || i64::from(t.w.cash?) * 100 < due {
             return None;
         }
-        t.book.duration(s, t.w.count(YARD))? * remaining / 100 + 54
+        t.book
+            .duration(s, t.w.count_codes(t.book.codes_of_kind(Kind::ConYard)))?
+            * remaining
+            / 100
+            + 54
     } else {
         if !s.cost_known
             || cash < s.price
@@ -511,7 +515,8 @@ fn refinery(t: &Turn, yard: &str, cash: i32) -> Option<i32> {
         {
             return None;
         }
-        t.book.duration(s, t.w.count(YARD))?
+        t.book
+            .duration(s, t.w.count_codes(t.book.codes_of_kind(Kind::ConYard)))?
     };
     // Two decision windows for actual placement and gift contact.
     Some(delay + t.book.builds + 32)
@@ -545,7 +550,7 @@ fn stocked(t: &Turn, p: Cell, cash: i32, support: usize) -> Option<i32> {
         {
             t.book.builds + 48
         } else if support > 0
-            && (FACTORY.contains(&code) || BARRACKS.contains(&code))
+            && matches!(t.book.kind(code), Kind::Factory | Kind::Barracks)
             && cash >= 1000
         {
             t.book.builds + 384

@@ -1,12 +1,12 @@
 //! Multi-hovercraft coordinated amphibious ferry (LCRF / SAPC / YHVR).
 //! Boarding uses offered `board` actions after stopping the transport;
 //! unloading only issues offered `unload` actions once beached on dry land/shore.
-use super::{TRANSPORT, water};
+use super::{FERRY_ARMOR, FERRY_SUPPORT, TRANSPORT, water};
 use crate::{
     combat::{Activity, Turn},
-    economy::{ENGINEER, MINER, SCOUT, TANK, YARD},
+    economy::{SCOUT, TANK},
     execute::{Intent, Plan},
-    rules::Stats,
+    rules::{Kind, Stats},
     world::{Cell, Object, text},
 };
 use ares_tasks::Actor;
@@ -149,23 +149,24 @@ fn find_target_beach(t: &Turn, boat_pos: Cell) -> Option<Cell> {
     best.map(|x| x.1)
 }
 
-fn cargo_priority(u: Object, s: Stats) -> Option<i32> {
+fn cargo_priority(t: &Turn, u: Object, s: Stats) -> Option<i32> {
     if s.building
         || s.air
         || s.aircraft
         || s.naval
         || s.engineer
         || s.spy
-        || MINER.contains(&u.code)
+        || t.book.has_role(u.code, crate::rules::Role::Miner)
         || SCOUT.contains(&u.code)
-        || YARD.contains(&u.code)
+        || t.book.kind(u.code) == Kind::ConYard
         || s.speed <= 0
     {
         return None;
     }
-    if TANK.contains(&u.code) || matches!(u.code, "SREF" | "BFRT" | "TELE") {
+    let facts = t.book.facts(u.code);
+    if TANK.contains(&u.code) || facts.is_crew_carrier || FERRY_ARMOR.contains(&u.code) {
         Some(100)
-    } else if matches!(u.code, "FV" | "HTK" | "YTNK" | "V3" | "MIND") {
+    } else if FERRY_SUPPORT.contains(&u.code) {
         Some(85)
     } else if u.category == "infantry" && s.primary.base > 0 {
         Some(65)
@@ -371,7 +372,7 @@ impl Ferry {
                                         || tasks.occupied.contains(&rid)
                                         || tasks.riders.contains_key(&rid)
                                         || boat.failed_riders.contains(&rid)
-                                        || ENGINEER.contains(&rider.code)
+                                        || t.book.has_role(rider.code, crate::rules::Role::Engineer)
                                         || rider.pos.d(u.pos) > 400
                                     {
                                         return None;
@@ -380,7 +381,7 @@ impl Ferry {
                                     if !s.may_board(&rs) || rs.size > remaining {
                                         return None;
                                     }
-                                    let prio = cargo_priority(rider, rs)?;
+                                    let prio = cargo_priority(t, rider, rs)?;
                                     let offer = w
                                         .actions(rider)
                                         .any(|a| a["kind"] == "board" && a["target"] == u.id);

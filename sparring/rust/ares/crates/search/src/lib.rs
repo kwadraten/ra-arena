@@ -49,6 +49,8 @@ pub struct Body {
     pub powered: bool,
     /// Only normal vehicle/infantry targets are eligible for scripted pursuit.
     pub mobile: bool,
+    /// Infantry targets contribute to local crush density.
+    pub infantry: bool,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -128,6 +130,8 @@ pub struct Battle {
     pub friendly: usize,
     pub hits: Vec<Hit>,
     pub blasts: Vec<Blast>,
+    /// Flattened attacker/target pairs which may crush on contact.
+    pub crush: Vec<bool>,
     /// One per controllable actor in the prefix of the friendly slice.
     pub menus: Vec<Menu>,
     /// Estimated power margins, including contributors outside the local scene.
@@ -141,6 +145,14 @@ impl Battle {
     }
     pub fn blast(&self, a: usize, b: usize) -> Blast {
         self.blasts[a * self.actors.len() + b]
+    }
+    pub fn can_crush(&self, a: usize, b: usize) -> bool {
+        let n = self.actors.len();
+        a < n
+            && b < n
+            && a != b
+            && (a < self.friendly) != (b < self.friendly)
+            && self.crush.get(a * n + b).copied().unwrap_or(false)
     }
     /// Central damage estimate for candidate selection, assuming an
     /// approach stops at trigger range. Never add this to the death queue.
@@ -160,6 +172,7 @@ impl Battle {
             || self.menus.len() > self.friendly
             || self.hits.len() != n * n
             || self.blasts.len() != n * n
+            || (!self.crush.is_empty() && self.crush.len() != n * n)
         {
             return Err("shape");
         }

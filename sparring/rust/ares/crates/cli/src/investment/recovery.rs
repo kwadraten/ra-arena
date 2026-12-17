@@ -31,12 +31,17 @@ pub(super) struct Recovery {
     pub(super) report: Option<Value>,
 }
 fn refinery(w: &World) -> Option<&'static str> {
-    ["NAREFN", "GAREFN"]
-        .into_iter()
-        .find(|&r| w.count(&[r]) > 0)
+    [
+        crate::knowledge::yard_links_for(crate::knowledge::Faction::Soviet).refinery,
+        crate::knowledge::yard_links_for(crate::knowledge::Faction::Alliance).refinery,
+    ]
+    .into_iter()
+    .find(|&r| w.count(&[r]) > 0)
 }
 fn compatible(unit: &str, depot: &str) -> bool {
-    matches!((unit, depot), ("HARV", "NAREFN") | ("CMIN", "GAREFN"))
+    crate::knowledge::yard_links_by_worker(unit)
+        .filter(|links| links.faction != crate::knowledge::Faction::Yuri)
+        .is_some_and(|links| links.refinery == depot)
 }
 fn buildings(q: &Value) -> bool {
     q["category"] == "building" && q["state"] != "queued"
@@ -132,12 +137,16 @@ impl Recovery {
         });
         // A second customer may already have reserved this new depot, even
         // if its load is later empty or the customer leaves our observation.
-        let miners = t.ids.units.iter().filter(|(_, u)| MINER.contains(&u.code));
+        let miners = t
+            .ids
+            .units
+            .iter()
+            .filter(|(_, u)| t.book.has_role(u.code, Role::Miner));
         let mut other = None;
         self.disputed |= self.loads.len() != 1
-            || w.count(REFINERY) != 1
-            || w.count(MINER) > 2
-            || miners.clone().count() != w.count(MINER);
+            || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) != 1
+            || w.count_codes(t.book.codes_of_role(Role::Miner)) > 2
+            || miners.clone().count() != w.count_codes(t.book.codes_of_role(Role::Miner));
         for (&id, &u) in miners {
             if !self.loads.contains_key(&id) {
                 self.disputed |= num(u.raw, "cargo") != Some(0);
@@ -176,8 +185,8 @@ impl Recovery {
             || self.disputed
             || !((80_u32.max(t.book.builds as u32 + 16))..=192)
                 .contains(&w.frame.saturating_sub(opened))
-            || w.count(REFINERY) != 1
-            || w.count(MINER) > 2
+            || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) != 1
+            || w.count_codes(t.book.codes_of_role(Role::Miner)) > 2
             || w.surplus.is_none_or(|p| p < 0)
         {
             return;
@@ -212,10 +221,11 @@ impl Recovery {
             .min();
         if let Some((_, id)) = nearest
             && let Some(u) = t.ids.get(id)
-            && !w
-                .units
-                .iter()
-                .any(|v| v.id != u.id && MINER.contains(&v.code) && num(v.raw, "cargo") != Some(0))
+            && !w.units.iter().any(|v| {
+                v.id != u.id
+                    && t.book.has_role(v.code, Role::Miner)
+                    && num(v.raw, "cargo") != Some(0)
+            })
         {
             out.push((224, Intent::Interact(u, "enter", home)));
             a.occupied.insert(id);
@@ -250,17 +260,18 @@ impl Recovery {
         // the current full load and compatible yard alone. A starting MCV or
         // an empty crate miner is insufficient evidence for selling anything.
         let inferred = || {
-            let mut kinds = [("CMIN", "GACNST", "GAREFN"), ("HARV", "NACNST", "NAREFN")]
-                .into_iter()
-                .filter(|&(unit, yard, _)| {
-                    w.count(&[yard]) > 0
+            let mut kinds = crate::knowledge::YARD_LINKS
+                .iter()
+                .filter(|links| links.faction != crate::knowledge::Faction::Yuri)
+                .filter(|links| {
+                    w.count(&[links.yard]) > 0
                         && w.units.iter().any(|&u| {
-                            u.code == unit
+                            u.code == links.worker
                                 && t.book.profile(u).storage > 0
                                 && num(u.raw, "cargo") == Some(t.book.profile(u).storage)
                         })
                 });
-            let candidate = kinds.next()?.2;
+            let candidate = kinds.next()?.refinery;
             kinds.next().is_none().then_some(candidate)
         };
         let Some(last) = self.depot.or_else(inferred) else {
@@ -270,11 +281,11 @@ impl Recovery {
         let Some(cash) = w.cash else {
             return;
         };
-        if w.count(YARD) == 0
-            || w.count(REFINERY) > 0
-            || w.count(&["CAOILD"]) > 0
-            || w.count(POWER) == 0
-            || w.count(MINER) == 0
+        if w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
+            || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0
+            || w.count(&[crate::knowledge::OIL_DEFAULT]) > 0
+            || w.count_codes(t.book.codes_of_kind(Kind::Power)) == 0
+            || w.count_codes(t.book.codes_of_role(Role::Miner)) == 0
         {
             self.stop();
             return;
@@ -292,8 +303,9 @@ impl Recovery {
             .offers
             .iter()
             .any(|o| o["kind"] == "produce" && o["type"] == last && o["category"] == "building");
-        let direct = matches!(last, "NAREFN") && w.count(&["NACNST"]) > 0
-            || last == "GAREFN" && w.count(&["GACNST"]) > 0;
+        let direct = crate::knowledge::yard_links_by_refinery(last)
+            .filter(|links| links.faction != crate::knowledge::Faction::Yuri)
+            .is_some_and(|links| w.count(&[links.yard]) > 0);
         if !pending && !offered && !(direct && top.is_some()) {
             return;
         }
@@ -351,8 +363,7 @@ impl Recovery {
             .filter(|q| {
                 !pending
                     && num(q, "queued").unwrap_or(0) == 0
-                    && !POWER.contains(&text(q, "type"))
-                    && !REFINERY.contains(&text(q, "type"))
+                    && !matches!(t.book.kind(text(q, "type")), Kind::Power | Kind::Refinery)
                     && !queue
                         .iter()
                         .any(|o| o["category"] == "building" && o["state"] == "queued")

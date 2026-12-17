@@ -1,8 +1,8 @@
 //! Active naval maneuver, shore bombardment approach, and shoreline vision reveal.
-use super::{FLEET, PORT, Role, coast_target, pad, role, water};
+use super::{CAPITAL, FLEET, PORT, Role, coast_target, pad, role, water};
 use crate::{
     combat::{Activity, Turn},
-    economy::{MINER, SCOUT, TANK},
+    economy::{SCOUT, TANK},
     execute::{Intent, Plan},
     world::{Cell, Object, text},
 };
@@ -111,7 +111,7 @@ pub(super) fn reveal_shore<'a>(
                 && !tasks.riders.contains_key(id)
                 && !already_ordered(**u, out)
                 && u.can("march")
-                && !MINER.contains(&u.code)
+                && !t.book.has_role(u.code, crate::rules::Role::Miner)
                 && !t.book.profile(**u).naval
                 && !t.book.profile(**u).air
                 && (SCOUT.contains(&u.code) || u.category == "infantry" || !TANK.contains(&u.code))
@@ -151,7 +151,7 @@ pub(super) fn maneuver<'a>(
         if role(u, s) != Some(Role::Ship) || (!u.can("attack_march") && !u.can("march")) {
             continue;
         }
-        let launcher = matches!(u.code, "DRED" | "CARRIER" | "BSUB");
+        let launcher = CAPITAL.contains(&u.code);
         let target = t
             .intel
             .targets

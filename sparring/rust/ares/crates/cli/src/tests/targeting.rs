@@ -89,10 +89,12 @@ Cost=300
 Prerequisite=NAHAND,NARADR
 Secondary=Flak
 [NARADR]
+Radar=yes
 Cost=1000
 Strength=1000
 Armor=wood
 [GAAIRC]
+Radar=yes
 Cost=1000
 Strength=600
 Factory=AircraftType

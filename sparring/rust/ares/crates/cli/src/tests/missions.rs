@@ -65,7 +65,7 @@ fn opening_prefers_nearby_neutral_income_but_preserves_feasible_theft() {
 fn carrier() -> Bot {
     Bot {
         book: compile(
-            "[FV]\nPrimary=Gun\nWeapon2=Fix\nStrength=200\n[Fix]\nDamage=-50\nROF=80\nRange=2\n[InfantryTypes]\n3=ENGINEER\n[ENGINEER]\nSize=1\nIFVMode=1\n[APOC]\nTurret=yes",
+            "[FV]\nPrimary=Gun\nWeapon2=Fix\nStrength=200\n[Fix]\nDamage=-50\nROF=80\nRange=2\n[InfantryTypes]\n3=ENGINEER\n[ENGINEER]\nSize=1\nIFVMode=1\nEngineer=yes\n[APOC]\nTurret=yes",
         ),
         ..Default::default()
     }

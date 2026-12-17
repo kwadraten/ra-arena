@@ -3,7 +3,6 @@
 //! A planned shot is only a placement preference, never a targeting order.
 use super::*;
 
-const EMPLACEMENTS: [&str; 5] = ["GTGCAN", "GAPILL", "NALASR", "YAGGUN", "TESLA"];
 #[derive(Default)]
 pub(crate) struct Battery<'a> {
     pub order: Option<(u8, &'static str)>,
@@ -23,7 +22,7 @@ pub(crate) fn plan<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &Activity, free: i32
         || m.recovering().is_some()
         || a.rear_alarm.is_some()
         || t.intel.directive.trade.active()
-        || w.count(REFINERY) == 0
+        || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0
     {
         return result;
     }
@@ -33,8 +32,7 @@ pub(crate) fn plan<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &Activity, free: i32
         .filter(|b| {
             b.hp.unwrap_or(100) >= 50
                 && b.code != "YAREFN"
-                && (YARD.contains(&b.code)
-                    || REFINERY.contains(&b.code)
+                && (matches!(t.book.kind(b.code), Kind::ConYard | Kind::Refinery)
                     || t.book.profile(**b).base_normal)
         })
         .filter(|b| b.pos.d(w.home) >= 7 * 7)
@@ -62,7 +60,8 @@ pub(crate) fn plan<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &Activity, free: i32
     }
     let mut score = 0;
     let mut placed = 0;
-    for code in EMPLACEMENTS {
+    for emplacement in crate::knowledge::EMPLACEMENTS {
+        let code = emplacement.code;
         let s = t.book.get(code, "building", 0, None);
         let gun = s.primary;
         if !s.cost_known
@@ -80,7 +79,7 @@ pub(crate) fn plan<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &Activity, free: i32
             .any(|o| o["kind"] == "produce" && o["type"] == code)
             && !list(w.view, "production").iter().any(|o| o["type"] == code)
             && free >= s.price + 500 + m.capital();
-        let siege = code == "GTGCAN";
+        let siege = emplacement.siege;
         let mut targets = Vec::new();
         if siege {
             for &q in &ahead {
@@ -97,10 +96,10 @@ pub(crate) fn plan<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &Activity, free: i32
                 if h.damage <= 0 {
                     continue;
                 }
-                let value = if YARD.contains(&e.object.code)
-                    || FACTORY.contains(&e.object.code)
-                    || REFINERY.contains(&e.object.code)
-                {
+                let value = if matches!(
+                    t.book.kind(e.object.code),
+                    Kind::ConYard | Kind::Factory | Kind::Refinery
+                ) {
                     5200
                 } else {
                     3400
@@ -151,9 +150,10 @@ pub(crate) fn plan<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &Activity, free: i32
             if !active_sites.iter().any(|p| at.d(*p) <= 144)
                 || at.d(w.home) < 7 * 7
                 || !a.extension.accepts(t, v)
-                || w.bases
-                    .iter()
-                    .any(|b| REFINERY.contains(&b.code) && unloading_pad(b.code, b.pos).d(at) < 9)
+                || w.bases.iter().any(|b| {
+                    t.book.kind(b.code) == Kind::Refinery
+                        && crate::knowledge::unloading_pad(t.book, b.code, b.pos).d(at) < 9
+                })
                 || t.intel.knowledge.hazards.iter().any(|h| h.contains(at))
             {
                 continue;

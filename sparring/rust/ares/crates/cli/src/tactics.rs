@@ -2,6 +2,8 @@ use crate::{
     combat::{Activity, Turn, combatant},
     economy::*,
     execute::{Intent::*, Plan},
+    knowledge::{self, CodeSet, TargetValue},
+    rules::{Kind, Role as UnitRole},
     world::*,
 };
 use ares_tasks::{Actor, Leases, Task};
@@ -30,21 +32,6 @@ struct Mission {
     code: String,
     sent: Option<u32>,
     disguised: bool,
-}
-fn raid_value(u: Object) -> i32 {
-    if REFINERY.contains(&u.code) {
-        8
-    } else if FACTORY.contains(&u.code) {
-        7
-    } else if YARD.contains(&u.code) {
-        6
-    } else if POWER.contains(&u.code) {
-        5
-    } else if BARRACKS.contains(&u.code) || LAB.contains(&u.code) || RADAR.contains(&u.code) {
-        4
-    } else {
-        1
-    }
 }
 fn explore(w: &World, lane: i32) -> Cell {
     let Cell(x, y) = w.home;
@@ -102,9 +89,9 @@ impl Tactics {
         let map = turn.map;
         let id = turn.ids.id(u);
         let role = u.code;
-        let drone = role == "DRON";
+        let drone = role == knowledge::DRONE_CODE;
         let s = turn.book.profile(u);
-        let spy = role == "SPY";
+        let spy = turn.book.has_role(role, UnitRole::Spy);
         let assault = turn.intel.directive.early_entry(w.frame);
         let economic_opening = !spy && !drone && w.frame < 3800 && turn.policy.knobs.on("economy");
         let quota = if turn.policy.style == crate::options::Style::Economy
@@ -114,11 +101,14 @@ impl Tactics {
         } else {
             1
         };
-        let income_claims = w.count(&["CAOILD"])
+        let income_claims = w.count_codes(turn.book.codes_of_kind(Kind::Oil))
             + self
                 .missions
                 .values()
-                .filter(|m| m.code == "CAOILD" && ENGINEER.contains(&m.role.as_str()))
+                .filter(|m| {
+                    turn.book.kind(&m.code) == Kind::Oil
+                        && turn.book.has_role(&m.role, UnitRole::Engineer)
+                })
                 .count();
         let candidate =
             w.targets
@@ -161,21 +151,25 @@ impl Tactics {
                         w.actions(u)
                             .any(|a| a["kind"] == kind && a["target"] == t.id)
                     };
-                    let mut worth = raid_value(t) * 330;
+                    let mut worth = knowledge::raid_value(turn.book.kind(t.code))
+                        * knowledge::target_value(TargetValue::RaidScale);
                     let mut tier = 0;
                     if drone {
                         if !enemy
                             || !s.can_parasite(&stats)
-                            || !(MINER.contains(&t.code)
+                            || !(turn.book.has_role(t.code, UnitRole::Miner)
                                 || TANK.contains(&t.code)
                                 || t.category == "vehicle")
                         {
                             return None;
                         }
-                        worth = if MINER.contains(&t.code) {
-                            4100
+                        worth = if turn.book.has_role(t.code, UnitRole::Miner) {
+                            knowledge::target_value(TargetValue::DroneMiner)
                         } else {
-                            stats.price.clamp(350, 2300) * 2
+                            stats.price.clamp(
+                                knowledge::target_value(TargetValue::DronePriceMin),
+                                knowledge::target_value(TargetValue::DronePriceMax),
+                            ) * 2
                         };
                     } else if spy {
                         if !enemy
@@ -184,28 +178,28 @@ impl Tactics {
                         {
                             return None;
                         }
-                        if REFINERY.contains(&t.code) {
+                        if turn.book.kind(t.code) == Kind::Refinery {
                             worth += if w.cash.unwrap_or(0) < 2200 {
-                                2100
+                                knowledge::target_value(TargetValue::SpyRefineryLowCash)
                             } else {
-                                900
+                                knowledge::target_value(TargetValue::SpyRefineryHighCash)
                             };
                         }
-                        if FACTORY.contains(&t.code) || BARRACKS.contains(&t.code) {
-                            worth += 1300;
+                        if matches!(turn.book.kind(t.code), Kind::Factory | Kind::Barracks) {
+                            worth += knowledge::target_value(TargetValue::SpyProducerBonus);
                         }
-                        if t.code == "YAREFN" {
+                        if t.code == knowledge::SPY_EXCLUDED_CODE {
                             return None;
                         }
-                        if POWER.contains(&t.code) && turn.intel.directive.attack() {
-                            worth += 2500;
+                        if turn.book.kind(t.code) == Kind::Power && turn.intel.directive.attack() {
+                            worth += knowledge::target_value(TargetValue::SpyPowerAttackBonus);
                         }
                     } else {
                         if !stats.capturable && !offered("capture") {
                             return None;
                         }
-                        let bridge_hut =
-                            t.code == "CABHUT" && turn.policy.knobs.on("bridge-repair");
+                        let bridge_hut = knowledge::bridge_hut(t.code).is_some()
+                            && turn.policy.knobs.on("bridge-repair");
                         if bridge_hut
                             && !turn.intel.directive.operation.cut_off()
                             && !offered("capture")
@@ -221,28 +215,18 @@ impl Tactics {
                             return None;
                         }
                         if bridge_hut {
+                            let hut = knowledge::bridge_hut(t.code);
                             worth = if turn.intel.directive.operation.cut_off() {
-                                8500
+                                hut.map_or(0, |row| row.cut_off)
                             } else {
-                                3400
+                                hut.map_or(0, |row| row.normal)
                             };
                         } else if !enemy {
-                            worth = match t.code {
-                                "CAOILD" => 4900,
-                                "CAAIRP" => 3500,
-                                "CAMACH" | "CAHOSP" | "CATHOSP" | "CAOUTP" => 2400,
-                                _ => 1650,
-                            };
-                        } else if YARD.contains(&t.code) {
-                            worth = if assault { 14400 } else { 6600 };
-                        } else if FACTORY.contains(&t.code) {
-                            worth = if assault { 9000 } else { 4900 };
-                        } else if REFINERY.contains(&t.code) {
-                            worth = if assault { 7800 } else { 4000 };
-                        } else if t.code == "CAOILD" {
-                            worth = 6500;
-                        } else if BARRACKS.contains(&t.code) && assault {
-                            worth = 7400;
+                            worth = knowledge::site_capture_worth(turn.book, t.code);
+                        } else if let Some(v) =
+                            knowledge::enemy_capture_worth(turn.book.kind(t.code), assault)
+                        {
+                            worth = v;
                         } else if !TECH.contains(&t.code) && !offered("capture") && distance > 35 {
                             return None;
                         }
@@ -274,7 +258,9 @@ impl Tactics {
                         } else {
                             i64::from(stats.startup) + recurring
                         };
-                        if (reward > 0 || t.code == "CAOILD") && !YARD.contains(&t.code) {
+                        if (reward > 0 || turn.book.kind(t.code) == Kind::Oil)
+                            && turn.book.kind(t.code) != Kind::ConYard
+                        {
                             worth = 1900 + reward.min(3000) as i32 * 2;
                             if !enemy
                                 && income_claims < quota
@@ -287,7 +273,7 @@ impl Tactics {
                             }
                         }
                         if enemy
-                            && (YARD.contains(&t.code) || FACTORY.contains(&t.code))
+                            && matches!(turn.book.kind(t.code), Kind::ConYard | Kind::Factory)
                             && offered("capture")
                             && (distance <= 5
                                 || (assault
@@ -339,7 +325,7 @@ impl Tactics {
                     "drone_claim"
                 } else if spy {
                     "spy_claim"
-                } else if t.code == "CABHUT" {
+                } else if knowledge::bridge_hut(t.code).is_some() {
                     "engineer_bridge_repair"
                 } else {
                     "engineer_claim"
@@ -485,7 +471,8 @@ impl Tactics {
                 .bases
                 .iter()
                 .any(|b| b.code == m.code && b.pos == m.destination);
-            let confirmed = acquired && m.sent.is_some() && ENGINEER.contains(&m.role.as_str());
+            let confirmed =
+                acquired && m.sent.is_some() && turn.book.has_role(&m.role, UnitRole::Engineer);
             if confirmed {
                 self.captures += 1;
                 activity.verified += 1;
@@ -517,7 +504,9 @@ impl Tactics {
                 continue;
             }
             if turn.policy.knobs.on("specials")
-                && (matches!(u.code, "DRON" | "SPY") || ENGINEER.contains(&u.code))
+                && (u.code == knowledge::DRONE_CODE
+                    || turn.book.has_role(u.code, UnitRole::Spy)
+                    || turn.book.has_role(u.code, UnitRole::Engineer))
             {
                 self.specialist(turn, activity, u, out);
             }
@@ -535,7 +524,7 @@ impl Tactics {
             return;
         }
         let base = self.goal(turn);
-        let army = w.count(TANK) + w.count(&["SREF", "YTNK", "DISK"]);
+        let army = w.count(TANK) + w.count(knowledge::code_set(CodeSet::Army));
         let threshold = match turn.policy.style {
             crate::options::Style::Pressure => 3,
             crate::options::Style::Control => 5,
@@ -553,8 +542,8 @@ impl Tactics {
         for &u in &w.units {
             if activity.occupied.contains(&turn.ids.id(u))
                 || activity.psychic.contains_key(&turn.ids.id(u))
-                || !combatant(u.code)
-                || u.code == "DRON"
+                || !combatant(turn.book, u.code)
+                || u.code == knowledge::DRONE_CODE
             {
                 continue;
             }
@@ -563,7 +552,10 @@ impl Tactics {
                 map.scout_goal(w).unwrap_or_else(|| explore(w, 0))
             } else if let Some(p) = intercept {
                 p
-            } else if army >= threshold || w.frame >= 12500 || w.count(YARD) == 0 {
+            } else if army >= threshold
+                || w.frame >= 12500
+                || w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 0
+            {
                 base.or(map.atlas.opposite)
                     .unwrap_or_else(|| explore(w, line % 3))
             } else {

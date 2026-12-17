@@ -413,7 +413,9 @@ impl Navigation {
         let safe = style != RouteKind::Fast;
         let risk = |c: Cover| {
             let weight = if mode == Mode::Air { c.sky } else { c.ground };
-            let detector = if stats.spy || u.code == "SPY" {
+            let detector = if stats.spy
+                || crate::knowledge::contains_code(crate::knowledge::CodeSet::Spy, u.code)
+            {
                 c.detector
             } else {
                 0

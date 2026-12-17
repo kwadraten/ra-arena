@@ -209,13 +209,14 @@ impl Front<'_> {
             .iter()
             .filter(|e| e.seen && !e.stats.naval && e.pos.d(t.w.home) > 144)
         {
-            let (base, kind) = if e.fixed && (REFINERY.contains(&e.name) || e.stats.income > 0) {
-                (7800, "producer")
-            } else if !e.fixed && MINER.contains(&e.name) {
-                (6800, "miner")
-            } else {
-                continue;
-            };
+            let (base, kind) =
+                if e.fixed && (t.book.kind(e.name) == Kind::Refinery || e.stats.income > 0) {
+                    (7800, "producer")
+                } else if !e.fixed && t.book.has_role(e.name, UnitRole::Miner) {
+                    (6800, "miner")
+                } else {
+                    continue;
+                };
             if e.pos.d(self.goal) >= 14 * 14 {
                 out.push((e.pos, base - self.origin.d(e.pos).isqrt() * 16, kind));
             }
@@ -265,7 +266,7 @@ impl Front<'_> {
                 e.fixed
                     && e.quality >= 25
                     && (e.force() > 0 && e.pos.d(p) <= (e.radius + 4).pow(2)
-                        || (YARD.contains(&e.name) || FACTORY.contains(&e.name))
+                        || matches!(t.book.kind(e.name), Kind::ConYard | Kind::Factory)
                             && e.pos.d(p) < 14 * 14)
             })
     }

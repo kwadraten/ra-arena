@@ -3,11 +3,11 @@
 use crate::{
     campaign::{Country, Opening},
     combat::{Activity, Turn},
-    economy::{FACTORY, MINER, REFINERY, TANK, YARD},
+    economy::TANK,
     execute::{Intent, Plan},
     geography::Geography,
     params::P,
-    rules::Stats,
+    rules::{Kind, Stats},
     strategic::Target,
     world::{Cell, Object, text},
 };
@@ -21,14 +21,22 @@ mod naval;
 #[cfg(test)]
 mod tests;
 
-const DECK: &[&str] = &["AMRADR", "GAAIRC"];
-const PORT: &[&str] = &["GAYARD", "NAYARD", "YAYARD"];
-const PLANES: &[&str] = &["BEAG", "ORCA"];
-pub(crate) const TRANSPORT: &[&str] = &["LCRF", "SAPC", "YHVR"];
-const FLEET: &[&str] = &[
-    "DEST", "AEGIS", "DLPH", "CARRIER", "SUB", "HYD", "SQD", "DRED", "BSUB",
-];
-const AA: &[&str] = &["FV", "HTK", "YTNK", "GGI", "FLAKT"];
+const DECK: &[&str] = crate::knowledge::DECK_CODES;
+const PORT: &[&str] = crate::knowledge::PORT_CODES;
+const PLANES: &[&str] = crate::knowledge::PLANE_CODES;
+pub(crate) const TRANSPORT: &[&str] = crate::knowledge::TRANSPORT_CODES;
+const FLEET: &[&str] = crate::knowledge::FLEET_CODES;
+const AA: &[&str] = crate::knowledge::ANTI_AIR_CODES;
+const AIR_RAID: &[&str] = crate::knowledge::AIR_RAID_CODES;
+const AIR_THREAT: &[&str] = crate::knowledge::AIR_THREAT_CODES;
+const ESCORT: &[&str] = crate::knowledge::SEA_ESCORT_CODES;
+const SCREEN: &[&str] = crate::knowledge::SEA_SCREEN_CODES;
+const CAPITAL: &[&str] = crate::knowledge::SEA_CAPITAL_CODES;
+const WARSHIPS: &[&str] = crate::knowledge::SEA_WARSHIPS_CODES;
+const SORTIE: &[&str] = crate::knowledge::SEA_SORTIE_CODES;
+const HEAVY_AIR: &[&str] = crate::knowledge::HEAVY_AIR_CODES;
+pub(crate) const FERRY_ARMOR: &[&str] = crate::knowledge::FERRY_ARMOR_CODES;
+pub(crate) const FERRY_SUPPORT: &[&str] = crate::knowledge::FERRY_SUPPORT_CODES;
 
 pub(crate) fn water(map: &Geography, p: Cell) -> bool {
     map.surface(p).is_some_and(|(flags, _, land)| {
@@ -104,7 +112,7 @@ fn enemy_air(t: &Turn) -> bool {
         e.enemy
             && (e.stats.air
                 || e.object.category == "aircraft"
-                || matches!(e.object.code, "JUMPJET" | "DISK" | "SCHP"))
+                || AIR_THREAT.contains(&e.object.code))
     })
 }
 
@@ -133,7 +141,10 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
             result.push((priority, code));
         }
     };
-    if count(REFINERY) == 0 || cash < reserve || w.surplus.is_none_or(|x| x < 0) {
+    if w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0
+        || cash < reserve
+        || w.surplus.is_none_or(|x| x < 0)
+    {
         return result;
     }
     let sky = enemy_air(t);
@@ -186,9 +197,9 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
             }
         }
         if (island || siege || t.intel.directive.change)
-            && count(&["DISK", "ZEP", "JUMPJET"]) < if siege { 3 } else { 2 }
+            && count(AIR_RAID) < if siege { 3 } else { 2 }
         {
-            ask(if siege { 228 } else { 218 }, &["DISK", "ZEP", "JUMPJET"]);
+            ask(if siege { 228 } else { 218 }, AIR_RAID);
         }
     }
     let cut_off = t.policy.knobs.on("amphibious") && t.intel.directive.operation.cut_off();
@@ -204,21 +215,18 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
             if t.policy.knobs.on("amphibious")
                 && (island || cut_off)
                 && count(TRANSPORT) < 2
-                && count(&["DEST", "SUB", "BSUB", "CARRIER", "DRED"]) + count(TRANSPORT) < fleet_cap
+                && count(WARSHIPS) + count(TRANSPORT) < fleet_cap
             {
                 ask(227, TRANSPORT);
             }
-            if sky && count(&["AEGIS", "HYD"]) == 0 {
-                ask(233, &["AEGIS", "HYD"]);
+            if sky && count(ESCORT) == 0 {
+                ask(233, ESCORT);
             }
-            if sea || count(&["DEST", "SUB", "BSUB"]) < 2 {
-                ask(224, &["DEST", "SUB", "BSUB"]);
+            if sea || count(SCREEN) < 2 {
+                ask(224, SCREEN);
             }
-            if (island || cut_off)
-                && count(&["DEST", "SUB", "BSUB"]) >= 1
-                && count(&["CARRIER", "DRED", "BSUB"]) < 2
-            {
-                ask(228, &["CARRIER", "DRED", "BSUB"]);
+            if (island || cut_off) && count(SCREEN) >= 1 && count(CAPITAL) < 2 {
+                ask(228, CAPITAL);
             }
         }
     }
@@ -243,7 +251,7 @@ fn role(o: Object, s: Stats) -> Option<Role> {
         Some(Role::Plane)
     } else if FLEET.contains(&o.code) && s.naval && o.category == "naval" {
         Some(Role::Ship)
-    } else if matches!(o.code, "JUMPJET" | "DISK" | "ZEP") && s.air {
+    } else if AIR_RAID.contains(&o.code) && s.air {
         Some(Role::Air)
     } else {
         None
@@ -284,7 +292,7 @@ fn strike(t: &Turn, o: Object, s: Stats, role: Role, e: Target) -> Option<i32> {
     if role != Role::Ship {
         let heavy_siege = t.policy.knobs.on("siege-shift")
             && role == Role::Air
-            && matches!(o.code, "ZEP" | "DISK")
+            && HEAVY_AIR.contains(&o.code)
             && o.hp.is_some_and(|h| h >= 70)
             && (t.intel.directive.operation.siege_pressure()
                 || t.intel.directive.development.stalled);
@@ -297,7 +305,7 @@ fn strike(t: &Turn, o: Object, s: Stats, role: Role, e: Target) -> Option<i32> {
             return None;
         }
         let inland = !afloat && !e.stats.air;
-        let launcher = matches!(o.code, "DRED" | "CARRIER" | "BSUB");
+        let launcher = CAPITAL.contains(&o.code);
         if inland && !(launcher || o.code == "DEST" && coast_target(t, e.center())) {
             return None;
         }
@@ -570,9 +578,7 @@ impl AirSea {
         let mut groups: BTreeMap<&str, Vec<Pick<'a>>> = BTreeMap::new();
         let mut tested = 0;
         for (&id, &u) in &t.ids.units {
-            if !matches!(u.code, "BEAG" | "ORCA" | "JUMPJET" | "DISK" | "ZEP")
-                && !FLEET.contains(&u.code)
-            {
+            if !SORTIE.contains(&u.code) && !FLEET.contains(&u.code) {
                 continue;
             }
             if busy(id, u, tasks, out)
@@ -628,10 +634,10 @@ impl AirSea {
             let p = object.pos;
             let ground = support(t, p);
             let urgent = p.d(t.w.home) <= 100 && target.stats.primary.base > 0;
-            let key = FACTORY.contains(&object.code)
-                || REFINERY.contains(&object.code)
-                || YARD.contains(&object.code)
-                || MINER.contains(&object.code);
+            let key = matches!(
+                t.book.kind(object.code),
+                Kind::Factory | Kind::Refinery | Kind::ConYard
+            ) || t.book.has_role(object.code, crate::rules::Role::Miner);
             let missing = object.hp.unwrap_or(100);
             let remaining =
                 (i64::from(target.stats.full) * i64::from((missing + 5).min(100)) + 99) / 100;

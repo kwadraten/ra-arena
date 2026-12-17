@@ -28,6 +28,7 @@ IronCurtainDuration=750
 8=GACNST
 9=NAMISL
 [GACNST]
+ConstructionYard=yes
 Strength=1000
 Armor=steel
 Cost=3000
@@ -725,4 +726,14 @@ fn chronosphere_water_kill_armor_drop_safety_and_recovery() {
     let mut out = vec![];
     sup.plan(&t, &mut tasks, &mut out);
     assert!(out.is_empty());
+}
+
+#[test]
+fn superweapon_kind_table_round_trips_and_rejects_unknown_codes() {
+    for &(code, ty, action, kind) in KINDS {
+        assert_eq!(Kind::parse(code), Some(kind), "{code}");
+        assert_eq!(kind.types(), (ty, action), "{code}");
+    }
+    assert_eq!(Kind::parse("UnknownSpecial"), None);
+    assert_eq!(Kind::parse(""), None);
 }

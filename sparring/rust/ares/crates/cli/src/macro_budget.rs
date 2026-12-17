@@ -8,6 +8,7 @@ use crate::{
     investment::Investment,
     navigation::corridors::distances,
     production::{Production, period_for},
+    rules::Kind,
     world::*,
 };
 use serde_json::{Value, json};
@@ -93,9 +94,12 @@ impl Outlook {
 const HORIZON: i64 = 3600;
 fn family(t: &Turn) -> usize {
     use Country::*;
-    if let Some(n) = crate::economy::YARD
+    if let Some(n) = t
+        .book
+        .codes_of_kind(Kind::ConYard)
         .iter()
-        .position(|&k| t.w.count(&[k]) > 0)
+        .position(|k| t.w.count(&[k.as_str()]) > 0)
+        && n < 3
     {
         return n;
     }
@@ -162,10 +166,10 @@ impl Ledger {
         let mut local = 0;
         let mut docks = Vec::new();
         for b in &w.bases {
-            if REFINERY.contains(&b.code) {
+            if t.book.kind(b.code) == Kind::Refinery {
                 docks.push(b.pos)
             }
-            if b.code == "CAOILD" {
+            if t.book.kind(b.code) == Kind::Oil {
                 let stats = t.book.profile(*b);
                 if stats.frequency > 0 {
                     o.oils += i64::from(stats.income) * HORIZON / i64::from(stats.frequency);
@@ -247,7 +251,7 @@ impl Ledger {
         o.frontier = richest(frontier);
         o.blockade = richest(enemy);
         let i = family(t);
-        o.unit = ["MTNK", "HTNK", "LTNK"][i];
+        o.unit = crate::knowledge::FACTION_TANKS[i];
         let sample = t.book.get(o.unit, "vehicle", 0, None);
         let miner = t.book.get(MINER[i], "vehicle", 0, None);
         if !sample.cost_known || sample.price <= 0 {
@@ -273,7 +277,7 @@ impl Ledger {
                 yield_per_mine
             })
             .max(1);
-        let factories = w.count(FACTORY);
+        let factories = w.count_codes(t.book.codes_of_kind(Kind::Factory));
         let installed = num(&w.view["economy"], "powerOutput").unwrap_or(0).max(0);
         let drain = num(&w.view["economy"], "powerDrain").unwrap_or(0).max(0);
         let period = i64::from(period_for(
@@ -291,13 +295,16 @@ impl Ledger {
             .min(required)
             .max(if o.rich && local > per_car * 3 { 3 } else { 0 }) as usize;
         let mut setup = 0i64;
-        for (group, k) in [
-            (REFINERY, REFINERY[i]),
-            (FACTORY, FACTORY[i]),
-            (crate::economy::BARRACKS, crate::economy::BARRACKS[i]),
-            (crate::economy::POWER, ["GAPOWR", "NAPOWR", "YAPOWR"][i]),
+        for (kind, k) in [
+            (Kind::Refinery, REFINERY[i]),
+            (Kind::Factory, FACTORY[i]),
+            (Kind::Barracks, crate::economy::BARRACKS[i]),
+            (Kind::Power, crate::knowledge::POWER_CODES[i]),
         ] {
-            if w.count(group) > 0 || k == "YAREFN" && market.procurement_sites(t) > 0 {
+            if w.count_codes(t.book.codes_of_kind(kind)) > 0
+                || k == crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri).refinery
+                    && market.procurement_sites(t) > 0
+            {
                 continue;
             }
             let s = t.book.get(k, "building", 0, None);

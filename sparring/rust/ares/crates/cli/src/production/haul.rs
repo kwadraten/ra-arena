@@ -2,7 +2,7 @@
 //! a sale or a hard reservation on the strength of a future delivery.
 //! Calibration and restrictions: research/rules/SETTLEMENT.md.
 use super::*;
-use crate::economy::{MINER, REFINERY, unloading_pad};
+use crate::rules::{Kind, Role};
 use crate::world::{Cell, Object};
 use ares_search::SCALE;
 
@@ -75,13 +75,14 @@ fn delay(t: &Turn, u: Object, gate: Cell, moving: bool, new_full: bool) -> Optio
         return Some(144);
     }
     let s = t.book.profile(u);
-    if u.code == "CMIN" && t.book.teleporter(u.code) {
+    let links = crate::knowledge::yard_links_for;
+    if u.code == links(crate::knowledge::Faction::Alliance).worker && t.book.teleporter(u.code) {
         return (new_full
             && u.pos.d(gate) <= 45 * 45
             && t.map.surface(u.pos)?.1.abs_diff(t.map.surface(gate)?.1) <= 1)
             .then_some(192);
     }
-    if !moving || s.speed <= 0 || u.code != "HARV" {
+    if !moving || s.speed <= 0 || u.code != links(crate::knowledge::Faction::Soviet).worker {
         return None;
     }
     let trip = road(t, u.pos, gate)?.div_ceil(s.speed as u32).div_ceil(16) * 16;
@@ -96,8 +97,8 @@ impl Hauls {
         if !t.policy.knobs.on("economy")
             || !t.policy.knobs.on("haul")
             || w.cash.is_none()
-            || w.count(MINER) > 32
-            || w.count(REFINERY) > 12
+            || w.count_codes(t.book.codes_of_role(Role::Miner)) > 32
+            || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 12
         {
             *self = Self::default();
             return;
@@ -108,13 +109,16 @@ impl Hauls {
         }
         self.seen = Some(now);
         let old = std::mem::take(&mut self.depots);
+        let allied_links = crate::knowledge::yard_links_for(crate::knowledge::Faction::Alliance);
+        let soviet_links = crate::knowledge::yard_links_for(crate::knowledge::Faction::Soviet);
+        let refineries = [allied_links.refinery, soviet_links.refinery];
         for b in w
             .bases
             .iter()
-            .filter(|b| matches!(b.code, "NAREFN" | "GAREFN") && b.hp == Some(100))
+            .filter(|b| refineries.contains(&b.code) && b.hp == Some(100))
         {
-            let gate = unloading_pad(b.code, b.pos);
-            let allied = b.code == "GAREFN";
+            let gate = crate::knowledge::unloading_pad(t.book, b.code, b.pos);
+            let allied = b.code == allied_links.refinery;
             let since = old
                 .get(&gate)
                 .filter(|k| k.1 == allied)
@@ -124,7 +128,7 @@ impl Hauls {
         let prev = std::mem::take(&mut self.track);
         let mut demand = BTreeMap::<Cell, u32>::new();
         for (&id, &u) in &t.ids.units {
-            if !matches!(u.code, "CMIN" | "HARV") {
+            if !t.book.has_role(u.code, Role::Miner) || t.book.mine_crew(u.code).is_some() {
                 continue;
             }
             let s = t.book.profile(u);
@@ -134,9 +138,9 @@ impl Hauls {
             let mut closest = None;
             for &gate in self.depots.keys() {
                 let depot = if self.depots[&gate].1 {
-                    "GAREFN"
+                    allied_links.refinery
                 } else {
-                    "NAREFN"
+                    soviet_links.refinery
                 };
                 if !t.book.deposits_at(u.code, depot) {
                     continue;

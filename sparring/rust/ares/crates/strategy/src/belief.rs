@@ -6,17 +6,63 @@ pub const SCALE_BPS: u32 = 10_000;
 const HYPOTHESIS_COUNT: usize = 24;
 const MIN_LOG_SCORE: i64 = -12_000;
 const MAX_LOG_SCORE: i64 = 12_000;
-const W_LAB: i64 = 800;
-const W_SUPER: i64 = 800;
-const W_TECH_VALUE: i64 = 400;
-const W_BOOM: i64 = 640;
-const W_MASS: i64 = 560;
-const W_RUSH: i64 = 800;
-const W_TECH_ABSENT: i64 = 320;
-const W_BOOM_ABSENT: i64 = 280;
-const W_RUSH_ABSENT: i64 = 360;
-const W_MASS_ABSENT: i64 = 200;
-const W_RUSH_CONFLICT: i64 = 560;
+
+/// Tunable weights, thresholds and unscouted priors for the belief filter.
+/// Defaults reproduce the original hand-tuned constants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BeliefConfig {
+    pub w_lab: i64,
+    pub w_super: i64,
+    pub w_tech_value: i64,
+    pub w_boom: i64,
+    pub w_mass: i64,
+    pub w_rush: i64,
+    pub w_tech_absent: i64,
+    pub w_boom_absent: i64,
+    pub w_rush_absent: i64,
+    pub w_mass_absent: i64,
+    pub w_rush_conflict: i64,
+    pub tech_value_threshold: i64,
+    pub boom_workers: usize,
+    pub early_rush_frame: u32,
+    pub early_rush_pressure: i64,
+    pub default_income900: i64,
+    pub default_production_early900: i64,
+    pub default_production_late900: i64,
+    pub production_split_frame: u32,
+    pub coverage_dark_pct: u32,
+}
+
+impl BeliefConfig {
+    pub const DEFAULT: Self = Self {
+        w_lab: 800,
+        w_super: 800,
+        w_tech_value: 400,
+        w_boom: 640,
+        w_mass: 560,
+        w_rush: 800,
+        w_tech_absent: 320,
+        w_boom_absent: 280,
+        w_rush_absent: 360,
+        w_mass_absent: 200,
+        w_rush_conflict: 560,
+        tech_value_threshold: 1_500,
+        boom_workers: 3,
+        early_rush_frame: 7_200,
+        early_rush_pressure: 700,
+        default_income900: 700,
+        default_production_early900: 900,
+        default_production_late900: 1_400,
+        production_split_frame: 1_800,
+        coverage_dark_pct: 70,
+    };
+}
+
+impl Default for BeliefConfig {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
 
 /// Income axis. Starting funds are a separate axis (see [`Funding`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
@@ -225,6 +271,7 @@ pub struct BeliefFilter {
     peak_observed_total: i64,
     credited: Credited,
     initialized: bool,
+    config: BeliefConfig,
 }
 
 impl Default for BeliefFilter {
@@ -235,6 +282,10 @@ impl Default for BeliefFilter {
 
 impl BeliefFilter {
     pub fn new(is_computer: bool) -> Self {
+        Self::with_config(is_computer, BeliefConfig::default())
+    }
+
+    pub fn with_config(is_computer: bool, config: BeliefConfig) -> Self {
         let mut hypotheses = [Hypothesis {
             tier: EconomyTier::Standard,
             funding: Funding::Standard,
@@ -292,6 +343,7 @@ impl BeliefFilter {
             peak_observed_total: 0,
             credited: Credited::default(),
             initialized: false,
+            config,
         };
         filter.normalize();
         filter
@@ -299,10 +351,12 @@ impl BeliefFilter {
 
     pub fn update(&mut self, obs: &Observation) -> BeliefSummary {
         if !self.initialized {
-            *self = Self::new(obs.is_computer);
+            let config = self.config;
+            *self = Self::with_config(obs.is_computer, config);
             self.initialized = true;
             self.last_frame = obs.frame;
         }
+        let config = self.config;
         let dt = if obs.dt > 0 {
             obs.dt.min(900)
         } else {
@@ -326,21 +380,21 @@ impl BeliefFilter {
             obs.raw_income900
         } else {
             // Unscouted baseline: assume at least ~1 refinery/harvester equivalence.
-            700
+            config.default_income900
         }
         .clamp(300, 15_000);
 
         let base_prod900 = if obs.raw_production900 > 0 {
             obs.raw_production900
-        } else if obs.frame > 1800 {
-            1_400
+        } else if obs.frame > config.production_split_frame {
+            config.default_production_late900
         } else {
-            900
+            config.default_production_early900
         }
         .clamp(400, 20_000);
 
         let coverage = obs.scout_coverage_bps.min(SCALE_BPS);
-        let dark_share_bps = i64::from(SCALE_BPS - coverage * 70 / 100);
+        let dark_share_bps = i64::from(SCALE_BPS - coverage * config.coverage_dark_pct / 100);
 
         let fresh = if dt > 0 {
             self.credit_evidence(obs)
@@ -392,7 +446,7 @@ impl BeliefFilter {
             // Likelihood update (only when dt > 0 so repeated calls on same frame stay idempotent).
             if dt > 0 {
                 let delta_ll =
-                    Self::step_log_likelihood(h, obs, total_budget, accounted, &fresh, dt);
+                    Self::step_log_likelihood(h, obs, total_budget, accounted, &fresh, dt, &config);
                 h.log_score = (h.log_score + delta_ll).clamp(MIN_LOG_SCORE, MAX_LOG_SCORE);
             }
         }
@@ -402,42 +456,45 @@ impl BeliefFilter {
     }
 
     fn credit_evidence(&mut self, obs: &Observation) -> Fresh {
+        let config = self.config;
         let mut fresh = Fresh::default();
         if obs.observed_labs > self.credited.labs {
             let gain = obs.observed_labs - self.credited.labs;
             self.credited.labs = obs.observed_labs;
-            fresh.tech += W_LAB * gain as i64;
+            fresh.tech += config.w_lab * gain as i64;
         }
         if obs.observed_supers > self.credited.supers {
             let gain = obs.observed_supers - self.credited.supers;
             self.credited.supers = obs.observed_supers;
-            fresh.tech += W_SUPER * gain as i64;
+            fresh.tech += config.w_super * gain as i64;
         }
-        if !self.credited.tech_value && obs.observed_tech >= 1_500 {
+        if !self.credited.tech_value && obs.observed_tech >= config.tech_value_threshold {
             self.credited.tech_value = true;
             // A visible lab already carries its own price inside observed_tech;
             // credit the spend only when it is the sole tech evidence.
             if fresh.tech == 0 {
-                fresh.tech += W_TECH_VALUE;
+                fresh.tech += config.w_tech_value;
             }
         }
-        if !self.credited.boom && obs.observed_workers >= 3 {
+        if !self.credited.boom && obs.observed_workers >= config.boom_workers {
             self.credited.boom = true;
-            fresh.boom += W_BOOM;
+            fresh.boom += config.w_boom;
         }
         if !self.credited.mass && (obs.observed_factories >= 2 || obs.observed_field >= 4_500) {
             self.credited.mass = true;
-            fresh.mass += W_MASS;
+            fresh.mass += config.w_mass;
         }
-        let has_tech =
-            obs.observed_labs > 0 || obs.observed_supers > 0 || obs.observed_tech >= 1_500;
-        let has_boom = obs.observed_workers >= 3;
-        let has_early_rush = obs.frame <= 7_200
-            && (obs.observed_pressure >= 700 || self.first_pressure_frame.is_some());
+        let has_tech = obs.observed_labs > 0
+            || obs.observed_supers > 0
+            || obs.observed_tech >= config.tech_value_threshold;
+        let has_boom = obs.observed_workers >= config.boom_workers;
+        let has_early_rush = obs.frame <= config.early_rush_frame
+            && (obs.observed_pressure >= config.early_rush_pressure
+                || self.first_pressure_frame.is_some());
         let coverage = obs.scout_coverage_bps.min(SCALE_BPS);
         if !self.credited.rush && has_early_rush {
             self.credited.rush = true;
-            fresh.rush += W_RUSH;
+            fresh.rush += config.w_rush;
         }
         if !self.credited.rush_conflict && has_early_rush {
             self.credited.rush_conflict = true;
@@ -477,6 +534,7 @@ impl BeliefFilter {
         accounted: i64,
         fresh: &Fresh,
         dt: u32,
+        config: &BeliefConfig,
     ) -> i64 {
         let step_scale = i64::from(dt).clamp(1, 64);
         let mut ll = 0_i64;
@@ -495,28 +553,28 @@ impl BeliefFilter {
             Posture::TechPush => {
                 ll += fresh.tech;
                 if fresh.tech_absent {
-                    ll -= W_TECH_ABSENT;
+                    ll -= config.w_tech_absent;
                 }
             }
             Posture::BoomExpand => {
                 ll += fresh.boom;
                 if fresh.boom_absent {
-                    ll -= W_BOOM_ABSENT;
+                    ll -= config.w_boom_absent;
                 }
                 if fresh.rush_conflict {
-                    ll -= W_RUSH_CONFLICT;
+                    ll -= config.w_rush_conflict;
                 }
             }
             Posture::EarlyRush => {
                 ll += fresh.rush;
                 if fresh.rush_absent {
-                    ll -= W_RUSH_ABSENT;
+                    ll -= config.w_rush_absent;
                 }
             }
             Posture::MassMacro => {
                 ll += fresh.mass;
                 if fresh.mass_absent {
-                    ll -= W_MASS_ABSENT;
+                    ll -= config.w_mass_absent;
                 }
             }
         }
@@ -864,5 +922,86 @@ mod tests {
         assert_ne!(summary.dominant_posture, Posture::EarlyRush);
         assert_eq!(summary.dominant_posture, Posture::BoomExpand);
         assert!(summary.inferred_expansion_bps > summary.inferred_aggression_bps);
+    }
+
+    #[test]
+    fn belief_config_defaults_match_original_knobs() {
+        let c = BeliefConfig::default();
+        assert_eq!(c.w_lab, 800);
+        assert_eq!(c.w_super, 800);
+        assert_eq!(c.w_tech_value, 400);
+        assert_eq!(c.w_boom, 640);
+        assert_eq!(c.w_mass, 560);
+        assert_eq!(c.w_rush, 800);
+        assert_eq!(c.early_rush_frame, 7_200);
+        assert_eq!(c.early_rush_pressure, 700);
+        assert_eq!(c.boom_workers, 3);
+        assert_eq!(c.default_income900, 700);
+        assert_eq!(c.default_production_early900, 900);
+        assert_eq!(c.default_production_late900, 1_400);
+        assert_eq!(c.production_split_frame, 1_800);
+        assert_eq!(c.coverage_dark_pct, 70);
+    }
+
+    fn tech_scenario(cfg: BeliefConfig) -> BeliefSummary {
+        let mut filter = BeliefFilter::with_config(false, cfg);
+        let mut summary = BeliefSummary::default();
+        for step in 1..=30 {
+            summary = filter.update(&Observation {
+                frame: 3000 + step * 16,
+                dt: 16,
+                observed_buildings: 8_000,
+                observed_tech: 4_500,
+                observed_field: 900,
+                observed_labs: 1,
+                observed_factories: 1,
+                observed_workers: 2,
+                raw_income900: 1_000,
+                raw_production900: 1_200,
+                base_seen_recently: true,
+                scout_coverage_bps: 7_500,
+                is_computer: false,
+                ..Default::default()
+            });
+        }
+        summary
+    }
+
+    #[test]
+    fn default_belief_config_reproduces_new_filter_outcomes() {
+        let mut legacy = BeliefFilter::new(false);
+        let mut configured = BeliefFilter::with_config(false, BeliefConfig::default());
+        for step in 1..=30 {
+            let obs = Observation {
+                frame: 3000 + step * 16,
+                dt: 16,
+                observed_buildings: 8_000,
+                observed_tech: 4_500,
+                observed_field: 900,
+                observed_labs: 1,
+                observed_factories: 1,
+                observed_workers: 2,
+                raw_income900: 1_000,
+                raw_production900: 1_200,
+                base_seen_recently: true,
+                scout_coverage_bps: 7_500,
+                is_computer: false,
+                ..Default::default()
+            };
+            assert_eq!(legacy.update(&obs), configured.update(&obs), "step {step}");
+        }
+    }
+
+    #[test]
+    fn belief_config_weights_drive_tech_inference() {
+        let default = tech_scenario(BeliefConfig::default());
+        let muted = tech_scenario(BeliefConfig {
+            w_lab: 0,
+            w_super: 0,
+            w_tech_value: 0,
+            ..Default::default()
+        });
+        assert_eq!(default.dominant_posture, Posture::TechPush);
+        assert!(default.inferred_tech_bps > muted.inferred_tech_bps);
     }
 }

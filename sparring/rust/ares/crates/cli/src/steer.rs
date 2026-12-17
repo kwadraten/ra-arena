@@ -3,6 +3,7 @@ use crate::{
     economy::*,
     execute::{Intent, Plan},
     navigation::{Navigation, RouteKind, RouteStatus},
+    rules::Role,
 };
 /// Limit waypoint work to strategic moves. A set of short tactical moves,
 /// current movement candidates and precise specialist requests retain their contracts.
@@ -77,10 +78,11 @@ pub fn adjust(
         {
             continue;
         }
-        let specialist = ENGINEER.contains(&u.code)
-            || MINER.contains(&u.code)
+        let specialist = t.book.has_role(u.code, Role::Engineer)
+            || t.book.has_role(u.code, Role::Miner)
             || SCOUT.contains(&u.code)
-            || matches!(u.code, "DRON" | "SPY");
+            || u.code == crate::knowledge::DRONE_CODE
+            || crate::knowledge::contains_code(crate::knowledge::CodeSet::Spy, u.code);
         let style = if retreat || withdrawing {
             RouteKind::Retreat
         } else if specialist || !*attack && *priority >= 140 {

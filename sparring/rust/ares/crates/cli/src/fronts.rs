@@ -6,8 +6,9 @@ use crate::{
     combat::{Activity, Turn, combatant},
     economy::*,
     execute::{Intent, Plan},
-    rules::Stats,
-    strategic::{Target, building, point, price},
+    knowledge::{self, CodeSet},
+    rules::{Kind, Role as UnitRole, Stats},
+    strategic::{Target, building, point},
     world::*,
 };
 use ares_tasks::Actor;
@@ -68,16 +69,14 @@ impl Assignment {
         let immediate = d <= range.max(3 * SCALE);
         let permitted = match self.role {
             Role::Withdraw => false,
-            Role::Blockade => {
-                immediate || nearby && (target.danger > 0 || MINER.contains(&target.object.code))
-            }
+            Role::Blockade => immediate || nearby && (target.danger > 0 || target.miner),
             Role::Patrol => nearby || in_sector && d <= range + 5 * SCALE,
             Role::Intercept => focus && !self.gather || immediate || nearby && target.danger > 0,
             Role::Cover | Role::Rally => immediate || nearby && in_sector,
             Role::Scout => {
                 immediate
                     && target.object.category == "infantry"
-                    && !matches!(target.object.code, "MGTK")
+                    && !knowledge::contains_code(CodeSet::ScoutExclude, target.object.code)
             }
             Role::Raid => focus || nearby || in_sector && d <= range + 7 * SCALE,
             Role::Sweep => nearby || in_sector,
@@ -91,10 +90,11 @@ impl Assignment {
         if !permitted {
             return None;
         }
-        let siege = matches!(
-            target.object.code,
-            "SREF" | "V3" | "TELE" | "ZEP" | "DRED" | "CARRIER"
-        );
+        let siege = target.enemy
+            && (target.stats.primary.range >= 10 * SCALE
+                || target.stats.secondary.range >= 10 * SCALE
+                || target.stats.primary.spawner
+                || target.stats.secondary.spawner);
         Some(match self.role {
             Role::Intercept if focus && siege => 13000,
             Role::Intercept if focus => 5200,
@@ -115,14 +115,13 @@ struct Member<'a> {
 }
 impl Member<'_> {
     fn core(&self) -> bool {
-        TANK.contains(&self.u.code)
-            || matches!(
-                self.u.code,
-                "V3" | "SREF" | "YTNK" | "HTK" | "MIND" | "TELE" | "FV" | "BFRT"
-            )
+        crate::valuation::line(self.s, self.u.category)
+            || self.s.control_slots > 0
+            || self.s.primary.spawner
+            || self.s.secondary.spawner
     }
     fn strength(&self) -> i32 {
-        price(self.s).min(10000) * self.u.hp.unwrap_or(100) / 100
+        crate::valuation::strength(self.s, self.u.hp.unwrap_or(100)).min(10000)
     }
 }
 
@@ -187,13 +186,13 @@ fn defense_line(t: &Turn, enemy: Cell) -> Cell {
     let factory =
         t.w.bases
             .iter()
-            .filter(|u| FACTORY.contains(&u.code))
+            .filter(|u| t.book.kind(u.code) == Kind::Factory)
             .min_by_key(|u| u.pos.d(home))
             .map_or(home, |u| u.pos);
     let dock =
         t.w.bases
             .iter()
-            .filter(|u| REFINERY.contains(&u.code) && u.pos.d(factory) <= 256)
+            .filter(|u| t.book.kind(u.code) == Kind::Refinery && u.pos.d(factory) <= 256)
             .min_by_key(|u| u.pos.d(factory))
             .map_or(home, |u| u.pos);
     let anchor = Cell((factory.0 + dock.0) / 2, (factory.1 + dock.1) / 2);
@@ -216,12 +215,10 @@ fn assets(t: &Turn) -> Vec<Cell> {
         t.w.bases
             .iter()
             .filter(|b| {
-                YARD.contains(&b.code)
-                    || FACTORY.contains(&b.code)
-                    || TECH.contains(&b.code)
-                    || REFINERY.contains(&b.code)
-                    || POWER.contains(&b.code)
-                    || LAB.contains(&b.code)
+                matches!(
+                    t.book.kind(b.code),
+                    Kind::ConYard | Kind::Factory | Kind::Refinery | Kind::Power | Kind::Lab
+                ) || TECH.contains(&b.code)
             })
             .take(48)
             .map(|b| b.pos),
@@ -229,7 +226,7 @@ fn assets(t: &Turn) -> Vec<Cell> {
     sites.extend(
         t.w.units
             .iter()
-            .filter(|u| MINER.contains(&u.code))
+            .filter(|u| t.book.has_role(u.code, UnitRole::Miner))
             .take(16)
             .map(|u| u.pos),
     );
@@ -265,13 +262,17 @@ fn send(
             {
                 return None;
             }
-            let rate = i64::from(hit.damage) * i64::from(hit.burst.max(1)) * 32
-                / i64::from(hit.reload.max(1));
+            let shots = i64::from(hit.burst.max(1));
+            let cycle = i64::from(hit.reload.max(1)) + (shots - 1) * 4;
+            let hp = i64::from(enemy.stats.hp(enemy.object).max(1));
+            let volley = i64::from(hit.damage) * shots;
+            let kill = (hp * cycle / volley.max(1)).clamp(0, 600);
+            let bonus = ((600 - kill) * 120 / 600) as i32;
             let old = previous
                 .get(&m.id)
                 .is_some_and(|r| r.mission.role == role && r.mission.goal.d(goal) <= 36);
-            let score = eta - (rate.min(120) as i32) - i32::from(old) * 48
-                + i32::from(m.u.hp.is_some_and(|p| p < 45)) * 75;
+            let score =
+                eta - bonus - i32::from(old) * 48 + i32::from(m.u.hp.is_some_and(|p| p < 45)) * 75;
             Some((score, m.id))
         })
         .collect::<Vec<_>>();
@@ -297,7 +298,10 @@ fn send(
 fn siege_risk(t: &Turn) -> bool {
     let mut works = BTreeMap::new();
     for c in &t.intel.knowledge.contacts {
-        if !c.fixed || c.code != "GAWEAP" || c.quality < 45 || c.owner.is_empty() {
+        if !c.fixed || c.quality < 45 || c.owner.is_empty() {
+            continue;
+        }
+        if t.book.get(&c.code, &c.category, 0, None).factory.is_empty() {
             continue;
         }
         let count = works.entry(&c.owner).or_insert(0);
@@ -323,9 +327,9 @@ fn nearby_value(t: &Turn, at: Cell) -> (i32, usize) {
         if at.d(e.center()) > r * r {
             continue;
         }
-        let health = e.object.hp.unwrap_or(100).max(20);
-        let cost = price(e.stats).clamp(150, 6500);
-        defense += cost * health / 100 + if e.stats.building { 500 } else { 0 };
+        let health = e.object.hp.unwrap_or(100).clamp(20, 100);
+        let strength = crate::valuation::strength(e.stats, health).clamp(150, 6500);
+        defense += strength + if e.stats.building { 500 } else { 0 };
         escorts += 1;
     }
     (defense, escorts)
@@ -341,9 +345,7 @@ fn swipe<'a>(t: &Turn<'_, 'a>, objective: Cell) -> Option<Target<'a>> {
                 && e.center().d(t.w.home) > 144
                 && !e.stats.air
                 && !e.stats.naval
-                && (e.stats.building
-                    || e.object.category == "vehicle"
-                    || MINER.contains(&e.object.code))
+                && (e.stats.building || e.object.category == "vehicle" || e.miner)
         })
         .take(64)
         .filter_map(|&e| {
@@ -352,9 +354,11 @@ fn swipe<'a>(t: &Turn<'_, 'a>, objective: Cell) -> Option<Target<'a>> {
             if count > 1 || strength > 2000 || t.intel.knowledge.avoid(t.w.home, p) {
                 return None;
             }
-            let payoff = if MINER.contains(&e.object.code) {
+            let payoff = if e.miner {
                 4200
-            } else if e.object.code == "CAOILD" || REFINERY.contains(&e.object.code) {
+            } else if t.book.kind(e.object.code) == Kind::Oil
+                || t.book.kind(e.object.code) == Kind::Refinery
+            {
                 3900
             } else if e.stats.building {
                 1900
@@ -553,9 +557,9 @@ impl Commander {
         // Losing the yard can end construction without ending production.
         // A funded factory still has time to reinforce and rebuild the army.
         let last_force = d.phase == Phase::Finish
-            && (w.count(FACTORY) == 0
-                || w.count(REFINERY) == 0
-                    && w.count(MINER) == 0
+            && (w.count_codes(t.book.codes_of_kind(Kind::Factory)) == 0
+                || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0
+                    && w.count_codes(t.book.codes_of_role(UnitRole::Miner)) == 0
                     && w.cash.is_some_and(|x| x < d.operation.unit_price()));
         if d.operation.required > 0 && !last_force && !d.trade.active() {
             self.expedition(t, a, free, hubs, home);
@@ -576,7 +580,7 @@ impl Commander {
             free.len() / 4
         };
         let mut committed = 0;
-        for hub in hubs.iter().take(5) {
+        for hub in hubs.iter().take(5).filter(|_| !t.policy.knobs.on("squads")) {
             let urgency = hub.value.saturating_sub(hub.support);
             let nearby = troops
                 .iter()
@@ -776,10 +780,13 @@ impl Commander {
             self.last_contact = Some(w.frame)
         }
         if siege_risk(t)
-            || t.intel
-                .targets
-                .iter()
-                .any(|e| e.enemy && matches!(e.object.code, "SREF" | "TELE" | "V3" | "ZEP"))
+            || t.intel.targets.iter().any(|e| {
+                e.enemy
+                    && (e.stats.primary.range >= 10 * SCALE
+                        || e.stats.secondary.range >= 10 * SCALE
+                        || e.stats.primary.spawner
+                        || e.stats.secondary.spawner)
+            })
         {
             self.last_siege = Some(w.frame)
         }
@@ -790,8 +797,8 @@ impl Commander {
             .filter_map(|(&id, &u)| {
                 if a.occupied.contains(&id)
                     || a.psychic.contains_key(&id)
-                    || !combatant(u.code)
-                    || u.code == "DRON" && !t.policy.knobs.on("scouting")
+                    || !combatant(t.book, u.code)
+                    || u.code == knowledge::DRONE_CODE && !t.policy.knobs.on("scouting")
                     || !u.can("march")
                     || text(u.raw, "mode") == "repair"
                     || !w.view["exploredTerrain"].is_array()
@@ -818,7 +825,31 @@ impl Commander {
                 Some(Member { id, u, s })
             })
             .take(384);
-        let (drones, mut members): (Vec<_>, Vec<_>) = members.partition(|m| m.u.code == "DRON");
+        let (drones, mut members): (Vec<_>, Vec<_>) =
+            members.partition(|m| m.u.code == knowledge::DRONE_CODE);
+        let air_scouts = t
+            .ids
+            .units
+            .iter()
+            .filter_map(|(&id, &u)| {
+                let s = t.book.get(
+                    u.code,
+                    u.category,
+                    num(u.raw, "veterancy").unwrap_or(0),
+                    a.riders.get(&id).map(String::as_str),
+                );
+                if !(s.air || s.aircraft)
+                    || a.occupied.contains(&id)
+                    || a.psychic.contains_key(&id)
+                    || !u.can("march")
+                    || scouting::score(t, u.code, u.category).is_none()
+                {
+                    return None;
+                }
+                Some(Member { id, u, s })
+            })
+            .take(32)
+            .collect::<Vec<_>>();
         let sheltered = self.shelter(t, a, &mut members);
         let mut returning = Vec::new();
         if d.operation.required > 0 {
@@ -864,24 +895,23 @@ impl Commander {
         reinforcements::deploy(t, &members, a);
         let regular = members.len();
         members.extend(drones);
+        members.extend(air_scouts);
         self.scout(t, &members, a);
-        // An unleased drone may scout but never counts as line armor.
+        // Unleased drones and air scouts never count as line armor.
         members.truncate(regular);
         self.mission(t, a, &members, objective, &hubs);
         if let Some(r) = a.race {
             let guard = r.escort.and_then(|p| {
                 members
                     .iter()
-                    .filter(|m| TANK.contains(&m.u.code))
+                    .filter(|m| m.core())
                     .min_by_key(|m| m.u.pos.d(p))
                     .map(|m| (m.id, p))
             });
             if r.scout {
                 if let Some(m) = members
                     .iter()
-                    .filter(|m| {
-                        SCOUT.contains(&m.u.code) || matches!(m.u.code, "FV" | "E2" | "INIT" | "E1")
-                    })
+                    .filter(|m| scouting::score(t, m.u.code, m.u.category).is_some())
                     .min_by_key(|m| m.u.pos.d(r.goal).isqrt() * 256 / m.s.speed.max(1))
                 {
                     a.assignments
@@ -893,7 +923,9 @@ impl Commander {
                     .filter(|m| {
                         m.core()
                             || r.all_in
-                                && matches!(m.u.code, "E1" | "E2" | "INIT" | "GGI" | "FLAKT")
+                                && m.u.category == "infantry"
+                                && combatant(t.book, m.u.code)
+                                && m.s.primary.base > 0
                     })
                     .enumerate()
                 {

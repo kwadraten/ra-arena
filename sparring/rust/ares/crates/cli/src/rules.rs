@@ -11,10 +11,15 @@ use std::{
 };
 type Section = BTreeMap<String, String>;
 type Ini = BTreeMap<String, Section>;
+mod catalog;
 mod clearance;
 mod utility;
+#[cfg(test)]
+pub use catalog::Lane;
+pub use catalog::{Catalog, Kind, Role, TypeFacts};
 pub use utility::{Channel, Service};
 mod crew;
+mod fallback;
 mod flight;
 mod modes;
 mod prerequisites;
@@ -37,6 +42,33 @@ const ARMORS: [&str; 11] = [
     "special_2",
 ];
 const CAP: usize = 8 * 1024 * 1024;
+
+// Stock-rule fallbacks used only when the corresponding `[General]` or
+// `[CombatDamage]` key is absent from the loaded layers. A present key always
+// wins. These are Ares's dependency-free defaults for partial synthetic rule
+// fixtures, not an independent retail rule table.
+/// `NormalTargetingDelay` when absent.
+const FALLBACK_NORMAL_TARGETING_DELAY: i32 = 27;
+/// `RepairRate` per frame when absent; converted to a period below.
+const FALLBACK_REPAIR_RATE: f64 = 0.016;
+/// `BuildSpeed` at the 1000 scale when absent.
+const FALLBACK_BUILD_SPEED: i32 = 700;
+/// `RefundPercent` at the 1000 scale when absent.
+const FALLBACK_REFUND_PERCENT: i32 = 500;
+/// `RepairPercent` at the 1000 scale when absent.
+const FALLBACK_REPAIR_PERCENT: i32 = 150;
+/// `ConditionRed` at the 100 scale when absent.
+const FALLBACK_CONDITION_RED: i32 = 25;
+/// `HarvesterLoadRate` when absent, before the per-tick gather conversion.
+const FALLBACK_HARVESTER_LOAD_RATE: i32 = 2;
+/// `BuildupTime` at the 900 scale when absent.
+const FALLBACK_BUILDUP_TIME: i32 = 54;
+/// `[Riparius] Value` when the section or key is absent.
+const FALLBACK_ORE_VALUE: i32 = 25;
+/// `[Cruentus] Value` when the section or key is absent.
+const FALLBACK_GEM_VALUE: i32 = 50;
+/// `OccupyWeaponRange` when absent.
+const FALLBACK_OCCUPY_WEAPON_RANGE: i32 = 5 * SCALE;
 
 fn read(path: &Path) -> io::Result<Vec<u8>> {
     let mut data = vec![];
@@ -151,6 +183,10 @@ pub struct Slot {
     pub status: Status,
     pub infinite: bool,
     pub grapple: bool,
+    pub electric_assault: bool,
+    pub bomb_disarm: bool,
+    pub makes_disguise: bool,
+    pub limbo_launch: bool,
     pub spawner: bool,
     pub shot_speed: i32,
     flight_model: flight::Flight,
@@ -277,6 +313,10 @@ impl Slot {
             no_transport: !yes(s, "FireInTransport", true),
             infinite: yes(s, "InfiniteMindControl", false),
             grapple: yes(wh, "Parasite", false) && value(wh, "Paralyzes", 0) > 0,
+            electric_assault: flag("ElectricAssault"),
+            bomb_disarm: flag("BombDisarm"),
+            makes_disguise: flag("MakesDisguise"),
+            limbo_launch: flag("LimboLaunch"),
             spawner: yes(s, "Spawner", false),
             shot_speed: (value(s, "Speed", 0).clamp(0, 100) * SCALE / 100).min(255),
             flight_model: flight::Flight::parse(ini, s, p),
@@ -390,6 +430,8 @@ pub struct Stats {
     pub train_time: Option<i32>,
     pub grinder: bool,
     pub crush: bool,
+    pub omni_crush: bool,
+    pub omni_crush_resistant: bool,
     pub crushable: bool,
     pub deployed_crushable: bool,
     pub price: i32,
@@ -409,10 +451,14 @@ pub struct Stats {
     pub size_limit: i32,
     pub ifv_mode: i32,
     pub gunner: bool,
+    pub sensors_sight: i32,
+    pub airstrike_team: i32,
+    pub airstrike_recharge: i32,
     pub adjacent: i32,
     pub base_normal: bool,
     pub footprint: (i32, i32),
     pub building: bool,
+    pub construction_yard: bool,
     pub explodes: bool,
     pub repair: bool,
     pub click_repair: bool,
@@ -440,6 +486,59 @@ impl Stats {
     /// A new travel order is not evidence of a retained lock, facing or locomotion.
     pub fn mobile(&self, slot: Slot, locked: bool) -> bool {
         self.mobile_fire && slot.while_moving && (locked || self.opportunity && self.passive)
+    }
+    /// Whether this unit can crush the target in the given deployment state.
+    /// Ordinary crushers need a crushable target without deployed protection;
+    /// OmniCrusher units also crush non-buildings without OmniCrushResistant.
+    pub fn crushes(&self, target: &Stats, deployed: bool) -> bool {
+        if target.building || target.air || self.air {
+            return false;
+        }
+        let ordinary = self.crush && target.crushable && !(deployed && !target.deployed_crushable);
+        let omni = self.omni_crush && !target.omni_crush_resistant;
+        ordinary || omni
+    }
+    /// Conservative check when the target's deployment state is unobserved.
+    pub fn definitely_crushes(&self, target: &Stats) -> bool {
+        if target.building || target.air || self.air {
+            return false;
+        }
+        let ordinary = self.crush && target.crushable && target.deployed_crushable;
+        let omni = self.omni_crush && !target.omni_crush_resistant;
+        ordinary || omni
+    }
+    pub fn crusher(&self) -> bool {
+        self.crush || self.omni_crush
+    }
+    pub fn airstrike(&self) -> bool {
+        [self.primary, self.secondary, self.deployed]
+            .into_iter()
+            .any(|s| !s.unused && s.status == Status::Strike)
+    }
+    pub fn electric_assault(&self) -> bool {
+        [self.primary, self.secondary, self.deployed]
+            .into_iter()
+            .any(|s| !s.unused && s.electric_assault)
+    }
+    pub fn drain(&self) -> bool {
+        [self.primary, self.secondary, self.deployed]
+            .into_iter()
+            .any(|s| !s.unused && s.status == Status::Drain)
+    }
+    pub fn bomb_disarm(&self) -> bool {
+        [self.primary, self.secondary, self.deployed]
+            .into_iter()
+            .any(|s| !s.unused && s.bomb_disarm)
+    }
+    pub fn makes_disguise(&self) -> bool {
+        [self.primary, self.secondary, self.deployed]
+            .into_iter()
+            .any(|s| !s.unused && s.makes_disguise)
+    }
+    pub fn limbo_launch(&self) -> bool {
+        [self.primary, self.secondary, self.deployed]
+            .into_iter()
+            .any(|s| !s.unused && s.limbo_launch)
     }
     pub fn hit(&self, d: &Stats) -> Hit {
         self.selected(d)
@@ -539,7 +638,9 @@ impl Stats {
             parasite: self.primary.effect == Effect::Parasite
                 || self.secondary.effect == Effect::Parasite,
             crusher: self.crush,
+            omni_crusher: self.omni_crush,
             crushable: self.crushable,
+            omni_resistant: self.omni_crush_resistant,
             splash_bps: (max_splash * 10).clamp(0, 4_000),
         }
     }
@@ -552,6 +653,9 @@ struct Entry {
     accepts_cargo: bool,
     can_teleport: bool,
     deposit_at: Vec<String>,
+    /// Uppercased `Owner=` list, checked by the catalog parsing tests.
+    #[cfg(test)]
+    pub(crate) owners: Vec<String>,
     levels: [Stats; 3],
     modes: Vec<[Slot; 2]>,
     required: Vec<String>,
@@ -606,6 +710,7 @@ pub struct Book {
     pub shield_blackout: u32,
     pub repair_period: i32,
     pub repair_percent: i32,
+    catalog: Catalog,
 }
 
 #[derive(Default)]
@@ -737,6 +842,8 @@ fn base_stats(s: &Section, building: bool, air: bool) -> Stats {
         train_time: None,
         grinder: yes(s, "Grinding", false),
         crush: yes(s, "Crusher", false),
+        omni_crush: yes(s, "OmniCrusher", false),
+        omni_crush_resistant: yes(s, "OmniCrushResistant", false),
         crushable: yes(s, "Crushable", false),
         deployed_crushable: yes(s, "DeployedCrushable", true),
         vehicle_bay: yes(s, "WeaponsFactory", false),
@@ -786,10 +893,14 @@ fn base_stats(s: &Section, building: bool, air: bool) -> Stats {
         size_limit: value(s, "SizeLimit", 1).max(0),
         ifv_mode: value(s, "IFVMode", 0).clamp(0, 63),
         gunner: yes(s, "Gunner", false),
+        sensors_sight: value(s, "SensorsSight", 0).clamp(0, 255),
+        airstrike_team: value(s, "AirstrikeTeam", 0).clamp(0, 32),
+        airstrike_recharge: value(s, "AirstrikeRechargeTime", 0).clamp(0, 100_000),
         adjacent: value(s, "Adjacent", 1).clamp(-1, 64),
         base_normal: yes(s, "BaseNormal", true),
         footprint: (1, 1),
         building,
+        construction_yard: yes(s, "ConstructionYard", false),
         explodes: yes(s, "Explodes", false),
         repair: yes(s, "UnitRepair", false),
         click_repair: building && yes(s, "Repairable", true) && yes(s, "ClickRepairable", true),
@@ -871,17 +982,24 @@ impl Book {
                 .map(str::to_owned)
                 .collect(),
             veteran_ratio: fixed(g, "VeteranRatio", 1000, 3000).clamp(0, 100000),
-            build_speed: fixed(g, "BuildSpeed", 1000, 700).clamp(1, 100000),
-            normal_targeting_delay: value(g, "NormalTargetingDelay", 27).clamp(0, 10_000),
+            build_speed: fixed(g, "BuildSpeed", 1000, FALLBACK_BUILD_SPEED).clamp(1, 100000),
+            normal_targeting_delay: value(
+                g,
+                "NormalTargetingDelay",
+                FALLBACK_NORMAL_TARGETING_DELAY,
+            )
+            .clamp(0, 10_000),
             repair_step: value(g, "RepairStep", 8).max(0),
             spy_blackout: value(g, "SpyPowerBlackout", 0).clamp(0, 200000) as u32,
             shield_blackout: value(g, "ForceShieldBlackoutDuration", 0).clamp(0, 200000) as u32,
-            repair_period: ((real(field(g, "RepairRate")).unwrap_or(0.016) * 900.) as i32)
+            repair_period: ((real(field(g, "RepairRate")).unwrap_or(FALLBACK_REPAIR_RATE) * 900.)
+                as i32)
                 .clamp(1, 100000),
-            repair_percent: fixed(g, "RepairPercent", 1000, 150).clamp(0, 100000),
+            repair_percent: fixed(g, "RepairPercent", 1000, FALLBACK_REPAIR_PERCENT)
+                .clamp(0, 100000),
             ..Self::default()
         };
-        book.refund_rate = fixed(g, "RefundPercent", 1000, 500).clamp(0, 1000);
+        book.refund_rate = fixed(g, "RefundPercent", 1000, FALLBACK_REFUND_PERCENT).clamp(0, 1000);
         book.spy_percent = fixed(g, "SpyMoneyStealPercent", 100, 0).clamp(0, 100);
         book.survivors = [
             ("AlliedSurvivorDivisor", 500),
@@ -890,7 +1008,7 @@ impl Book {
         ]
         .map(|(key, default)| value(g, key, default).clamp(0, 1000000));
         book.crew = ["AlliedCrew", "SovietCrew", "ThirdCrew"].map(|key| field(g, key).to_owned());
-        book.building_red = fixed(g, "ConditionRed", 100, 25).clamp(0, 100);
+        book.building_red = fixed(g, "ConditionRed", 100, FALLBACK_CONDITION_RED).clamp(0, 100);
         let empty = Section::new();
         let combat = ini.get("CombatDamage").unwrap_or(&empty);
         let rate = |k| real(field(combat, k)).unwrap_or(1.).clamp(0., 100.) as f32;
@@ -901,7 +1019,13 @@ impl Book {
             tank_rof: rate("BunkerROFMultiplier"),
             infantry_damage: fixed(combat, "OccupyDamageMultiplier", 1000, 1000).clamp(0, 10000),
             tank_damage: fixed(combat, "BunkerDamageMultiplier", 1000, 1000).clamp(0, 10000),
-            range: fixed(combat, "OccupyWeaponRange", SCALE, 5 * SCALE).clamp(0, 128 * SCALE),
+            range: fixed(
+                combat,
+                "OccupyWeaponRange",
+                SCALE,
+                FALLBACK_OCCUPY_WEAPON_RANGE,
+            )
+            .clamp(0, 128 * SCALE),
             bonus: fixed(combat, "BunkerWeaponRangeBonus", SCALE, 0).clamp(-64 * SCALE, 64 * SCALE),
         };
         book.multi = fixed(g, "MultipleFactory", 1000, 1000).clamp(10, 10000);
@@ -917,7 +1041,8 @@ impl Book {
             .take(128)
             .map(str::to_owned)
             .collect();
-        book.gather = value(g, "HarvesterLoadRate", 2).clamp(1, 100) * 9 + 1;
+        book.gather =
+            value(g, "HarvesterLoadRate", FALLBACK_HARVESTER_LOAD_RATE).clamp(1, 100) * 9 + 1;
         // Official AI staffing is a prior, not a production constraint.
         for (rate, item) in book
             .harvesters_per_refinery
@@ -931,14 +1056,18 @@ impl Book {
                 .filter(|n| *n <= 12)
                 .unwrap_or(0);
         }
-        book.builds = fixed(g, "BuildupTime", 900, 54).clamp(0, 5000);
+        book.builds = fixed(g, "BuildupTime", 900, FALLBACK_BUILDUP_TIME).clamp(0, 5000);
         book.ore = ini
             .get("Riparius")
-            .map_or(25, |s| value(s, "Value", 25))
+            .map_or(FALLBACK_ORE_VALUE, |s| {
+                value(s, "Value", FALLBACK_ORE_VALUE)
+            })
             .clamp(0, 10000);
         book.gems = ini
             .get("Cruentus")
-            .map_or(50, |s| value(s, "Value", 50))
+            .map_or(FALLBACK_GEM_VALUE, |s| {
+                value(s, "Value", FALLBACK_GEM_VALUE)
+            })
             .clamp(0, 10000);
         for (k, label) in [
             "Clear", "Road", "Water", "Rock", "Wall", "Tiberium", "Beach", "Rough", "Ice",
@@ -1176,6 +1305,14 @@ impl Book {
                     .filter(|v| !v.is_empty() && v.as_str() != "none")
                     .cloned()
                     .collect();
+                #[cfg(test)]
+                let owners = field(s, "Owner")
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|x| !x.is_empty())
+                    .take(64)
+                    .map(str::to_ascii_uppercase)
+                    .collect();
                 book.entries.insert(
                     code.clone(),
                     Entry {
@@ -1205,6 +1342,8 @@ impl Book {
                         levels,
                         modes,
                         required,
+                        #[cfg(test)]
+                        owners,
                         access: prerequisites::Access::read(s),
                         specials,
                     },
@@ -1247,20 +1386,22 @@ impl Book {
             })
             .map(|(k, _)| k.clone())
             .collect();
+        let catalog = Catalog::build(&book);
+        book.catalog = catalog;
         Ok(book)
     }
     /// Only the first three slots count in stock short games, including
     /// base units whose deployment action is currently unavailable.
     pub fn base_unit(&self, code: &str) -> bool {
         if self.entries.is_empty() {
-            matches!(code, "AMCV" | "SMCV" | "PCV")
+            fallback::base_unit(code)
         } else {
             self.base_units.iter().any(|id| id == code)
         }
     }
     pub fn buildable_land(&self, k: u8) -> bool {
         if self.entries.is_empty() {
-            k < 2
+            fallback::buildable_land(k)
         } else {
             self.ground_for_building
                 .get(k as usize)
@@ -1292,19 +1433,13 @@ impl Book {
     }
     pub fn yard_for(&self, code: &str) -> Option<&str> {
         if self.entries.is_empty() {
-            return crate::strategic::REBUILD
-                .iter()
-                .find_map(|&(yard, _, _, mcv)| (code == mcv).then_some(yard));
+            return fallback::yard_for(code);
         }
         self.yards.get(code).map(String::as_str)
     }
     pub fn water_crate(&self, overlay: &str) -> Option<bool> {
         if self.entries.is_empty() {
-            return match overlay {
-                "CRATE" => Some(false),
-                "WCRATE" => Some(true),
-                _ => None,
-            };
+            return fallback::water_crate(overlay);
         }
         self.crates.get(overlay).copied()
     }
@@ -1312,16 +1447,16 @@ impl Book {
         if let Some(e) = self.entries.get(code) {
             return e.specials.iter().any(|s| s == timer);
         }
-        self.entries.is_empty()
-            && matches!(
-                (code, timer),
-                ("NAMISL", "NukeSpecial")
-                    | ("NAIRON", "IronCurtainSpecial")
-                    | ("GAWEAT", "LightningStormSpecial")
-                    | ("GACSPH", "ChronoSphereSpecial")
-                    | ("YAPPET", "PsychicDominatorSpecial")
-                    | ("YAGNTC", "GeneticConverterSpecial")
-            )
+        self.entries.is_empty() && fallback::supports(code, timer)
+    }
+    /// Deployed crew mine host: discovered from the loaded rules, or the
+    /// documented fallback prior when no rules are loaded.
+    pub fn mine_host(&self, code: &str) -> bool {
+        if self.entries.is_empty() {
+            fallback::mine_host(code)
+        } else {
+            self.mines.host.as_deref() == Some(code)
+        }
     }
     pub fn duration(&self, s: Stats, facilities: usize) -> Option<i32> {
         if facilities == 0 || s.train_time.is_none() && (!s.cost_known || self.build_speed == 0) {
@@ -1425,76 +1560,10 @@ impl Book {
 }
 
 // Unconfigured public play only. These coarse category priors are never used
-// to override an explicit profile or to grant an order.
+// to override an explicit profile or to grant an order. They live in the
+// documented fallback prior table shared with `Catalog::fallback()`.
 fn fallback(code: &str, category: &str) -> Stats {
-    use crate::economy::*;
-    let building = category == "building"
-        || [POWER, REFINERY, TECH, LAB, YARD, BARRACKS, FACTORY, RADAR]
-            .iter()
-            .any(|k| k.contains(&code));
-    let infantry = category == "infantry";
-    let mut s = base_stats(
-        &Section::new(),
-        building,
-        category == "aircraft" || code == "JUMPJET",
-    );
-    s.mode.infantry = infantry;
-    (s.price, s.full, s.armor, s.speed) = if building {
-        (1000, 900, 7, 0)
-    } else if infantry {
-        (200, 110, 0, 10)
-    } else {
-        (800, 350, 6, 14)
-    };
-    if MINER.contains(&code) || code == "DRON" || code == "YAREFN" {
-        s.immune |= CONTROL | RAD;
-    }
-    s.repair = matches!(code, "GADEPT" | "NADEPT" | "CAOUTP");
-    s.capturable = building;
-    if code == "CAOILD" {
-        s.startup = 1000;
-        s.income = 20;
-        s.frequency = 100;
-    }
-    s.engineer = ENGINEER.contains(&code);
-    s.spy = code == "SPY";
-    s.detector = SCOUT.contains(&code) || matches!(code, "YURI" | "NAPSIS");
-    s.disguised_still = code == "MGTK";
-    s.spyable = building && !TECH.contains(&code);
-    s.demolition = matches!(code, "GHOST" | "TANY");
-    s.power = if POWER.contains(&code) {
-        150
-    } else if building {
-        -30
-    } else {
-        0
-    };
-    s.powered = matches!(code, "GTGCAN" | "ATESLA" | "TESLA" | "YAPSYT");
-    if building && !s.powered && !matches!(code, "GAPILL" | "NALASR" | "YAGGUN") {
-        return s;
-    }
-    let (effect, flags) = match code {
-        "DRON" => (Effect::Parasite, DRONE),
-        "YURI" | "YURIPR" | "MIND" => (Effect::Control, CONTROL),
-        "DESO" => (Effect::Damage, RAD),
-        _ => (Effect::Damage, 0),
-    };
-    s.primary = Slot {
-        base: if infantry { 18 } else { 58 },
-        burst: 1,
-        range: 5 * SCALE,
-        reload: 50,
-        ground: true,
-        air: matches!(code, "HTK" | "FV" | "YTNK" | "GGI" | "FLAKT" | "APOC"),
-        flags,
-        effect,
-        verses: [1000; 11],
-        ..Slot::default()
-    };
-    if effect == Effect::Control {
-        s.control_slots = if code == "MIND" { 3 } else { 1 };
-    }
-    s
+    fallback::stats(code, category)
 }
 
 #[cfg(test)]

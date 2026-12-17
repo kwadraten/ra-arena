@@ -22,9 +22,9 @@ fn anchor(t: &Turn, m: &Member) -> Option<(Cell, bool)> {
         let service = s.repair && (!s.powered || t.w.surplus.is_some_and(|v| v >= 0));
         let worth = if service {
             16
-        } else if YARD.contains(&b.code) {
+        } else if t.book.kind(b.code) == Kind::ConYard {
             9
-        } else if FACTORY.contains(&b.code) || REFINERY.contains(&b.code) {
+        } else if matches!(t.book.kind(b.code), Kind::Factory | Kind::Refinery) {
             4
         } else {
             continue;

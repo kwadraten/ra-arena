@@ -3,12 +3,12 @@
 use crate::{
     atlas::Field,
     combat::Turn,
-    economy::{FACTORY, REFINERY, YARD},
     investment::Investment,
     navigation::{
         access::{self, Access, bearing},
         corridors::{Network, distances},
     },
+    rules::Kind,
     world::*,
 };
 use ares_strategy::position::{Approach, Position, Rating, assess};
@@ -124,7 +124,8 @@ impl Survey {
             let name = text(obj, "owner");
             if !name.is_empty() && self.allies.len() < 16 {
                 self.allies.insert(name.to_owned());
-                if (YARD.contains(&text(obj, "type")) || t.book.base_unit(text(obj, "type")))
+                if (t.book.kind(text(obj, "type")) == Kind::ConYard
+                    || t.book.base_unit(text(obj, "type")))
                     && let Some(p) = Cell::at(obj)
                 {
                     self.ally_seats.entry(name.to_owned()).or_insert(p);
@@ -171,8 +172,7 @@ impl Survey {
                     c.fixed
                         && c.owner == *name
                         && c.quality >= 60
-                        && (FACTORY.contains(&c.code.as_str())
-                            || REFINERY.contains(&c.code.as_str()))
+                        && matches!(t.book.kind(&c.code), Kind::Factory | Kind::Refinery)
                 })
                 .max_by_key(|c| (c.quality, c.seen, c.value))
                 .map(|c| c.cell);
@@ -231,7 +231,7 @@ impl Survey {
         let home = w
             .bases
             .iter()
-            .filter(|b| YARD.contains(&b.code))
+            .filter(|b| t.book.kind(b.code) == Kind::ConYard)
             .min_by_key(|b| b.pos.d(w.home))
             .map_or(w.home, |b| b.pos);
         if g.atlas.fields.is_empty()
@@ -310,14 +310,15 @@ impl Survey {
                 result.approaches_to_guard.push((target, post));
             }
         }
-        let cannon = t.book.get("GTGCAN", "building", 0, None);
+        let cannon_code = crate::knowledge::siege_code();
+        let cannon = t.book.get(cannon_code, "building", 0, None);
         let push = t.policy.knobs.on("outpost")
             && cannon.cost_known
             && cannon.primary.ground
             && cannon.primary.base > 0
             && w.surplus.is_some_and(|p| p + cannon.power >= 0)
             && w.offers.iter().any(|o| {
-                o["type"] == "GTGCAN"
+                o["type"] == cannon_code
                     && (o["kind"] == "place"
                         || o["kind"] == "produce"
                             && w.cash.is_some_and(|m| m >= cannon.price + 500))
@@ -332,7 +333,10 @@ impl Survey {
             .bases
             .iter()
             .filter(|o| {
-                YARD.contains(&o.code) || REFINERY.contains(&o.code) || FACTORY.contains(&o.code)
+                matches!(
+                    t.book.kind(o.code),
+                    Kind::ConYard | Kind::Refinery | Kind::Factory
+                )
             })
             .map(|o| o.pos)
             .take(24)

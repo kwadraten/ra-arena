@@ -137,6 +137,35 @@ fn damage_without_contact_draws_a_local_screen_then_restores_the_previous_job() 
     });
 }
 #[test]
+fn local_alarm_prefers_one_coherent_squad() {
+    with_map(&base(), &[], |t| {
+        let mut c = Commander::default();
+        let (_, initial) = frame(&mut c, t, districts(false, false, 100), 0, None);
+        let team = list(&initial, "units")
+            .iter()
+            .map(|v| {
+                (
+                    v[0].as_u64().unwrap(),
+                    (v[5].as_u64().unwrap(), v[2].as_i64().unwrap()),
+                )
+            })
+            .collect::<BTreeMap<_, _>>();
+        let (_, alert) = frame(&mut c, t, districts(false, false, 85), 16, None);
+        let rows = local(&alert);
+        assert!(!rows.is_empty(), "{alert}");
+        let homes = rows
+            .iter()
+            .map(|r| {
+                let actor = r[0].as_u64().unwrap();
+                assert_eq!(r[2].as_i64().unwrap(), team[&actor].1, "{r}");
+                team[&actor].0
+            })
+            .collect::<BTreeSet<_>>();
+        assert_eq!(homes.len(), 1, "alarm split across squads: {alert}");
+    });
+}
+
+#[test]
 fn no_cross_district_pull_after_relief_and_stale_orders_fall_out() {
     with_map(&base(), &[], |t| {
         let mut c = Commander::default();

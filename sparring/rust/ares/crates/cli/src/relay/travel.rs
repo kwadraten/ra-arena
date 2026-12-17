@@ -78,7 +78,7 @@ fn garage<'a>(t: &Turn<'_, 'a>, prod: &Production, code: &'static str) -> Option
     let factory = w
         .bases
         .iter()
-        .filter(|u| FACTORY.contains(&u.code))
+        .filter(|u| t.book.kind(u.code) == Kind::Factory)
         .min_by_key(|u| (u.can("primary_factory"), u.pos.d(w.home)))?;
     let wait = prod.ready_in(t, code, "vehicle")?;
     // A factory still holding the unit or a stalled queue gives no reliable ETA.
@@ -232,8 +232,11 @@ pub(super) fn choose(
             order: None,
         })
         .collect();
-    for code in ["FV", "HTK", "BFRT"] {
-        if let Some(c) = garage(t, prod, code) {
+    for &code in crate::knowledge::group_codes(crate::knowledge::Group::CrewCarrier) {
+        if t.book.known(code)
+            && crate::knowledge::group(t.book.facts(code), crate::knowledge::Group::CrewCarrier)
+            && let Some(c) = garage(t, prod, code)
+        {
             cars.push(c)
         }
     }
@@ -249,7 +252,7 @@ pub(super) fn choose(
             let d = point(r.pos).distance(point(v.pos));
             let fast = c.s.speed.max(1);
             let rough = (d / (fast + speed)).max(c.wait) + point(v.pos).distance(point(p)) / fast;
-            pairs.push((rough, Reverse(c.s.crush), rider, j, r));
+            pairs.push((rough, Reverse(c.s.crusher()), rider, j, r));
         }
     }
     pairs.sort_by_key(|&(dt, crush, rider, j, _)| (dt, crush, rider, j));

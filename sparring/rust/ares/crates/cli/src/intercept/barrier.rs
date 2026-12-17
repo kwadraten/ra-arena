@@ -40,8 +40,8 @@ pub(super) fn safe(t: &Turn, base: Cell, p: Cell) -> bool {
         && !t.intel.knowledge.avoid(base, p)
         && !t.w.bases.iter().any(|b| {
             b.pos.d(p) <= 4
-                || REFINERY.contains(&b.code)
-                    && crate::economy::unloading_pad(b.code, b.pos).d(p) < 9
+                || t.book.kind(b.code) == Kind::Refinery
+                    && crate::knowledge::unloading_pad(t.book, b.code, b.pos).d(p) < 9
         })
         && !t
             .intel
@@ -105,18 +105,22 @@ pub(super) fn assess(t: &Turn, alarm: &Alarm, x: &Stats, goal: Cell) -> Barrier 
                 (r > 0 && powered(t, s) && b.pos.d(goal) <= r * r).then(|| budget(s, x, 0))
             })
             .sum::<i64>();
-    let each = MOBILE
-        .iter()
-        .filter(|&&code| {
-            t.w.count(&[code]) > 0
-                || t.w
-                    .offers
-                    .iter()
-                    .any(|q| q["kind"] == "produce" && q["type"] == code)
-        })
-        .map(|code| budget(t.book.get(code, "", 0, None), x, 8))
-        .max()
-        .unwrap_or(0);
+    let mut each = 0i64;
+    for u in t.ids.units.values() {
+        let s = t.book.profile(*u);
+        if !s.building && radius(s, x) > 0 {
+            each = each.max(budget(s, x, 8));
+        }
+    }
+    for q in t.w.offers.iter().take(256) {
+        if q["kind"] != "produce" {
+            continue;
+        }
+        let s = t.book.get(text(q, "type"), "", 0, None);
+        if !s.building && radius(s, x) > 0 {
+            each = each.max(budget(s, x, 8));
+        }
+    }
     let mobile = if each == 0 {
         0
     } else {

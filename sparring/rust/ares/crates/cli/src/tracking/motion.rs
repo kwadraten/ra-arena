@@ -13,7 +13,7 @@ pub(super) struct Edges {
 }
 fn armor(s: &str) -> bool {
     crate::economy::TANK.contains(&s)
-        || matches!(s, "SREF" | "TELE" | "YTNK" | "MIND" | "FV" | "HTK" | "BFRT")
+        || crate::knowledge::contains_code(crate::knowledge::CodeSet::MotionArmor, s)
 }
 impl Edges {
     pub(super) fn observe(&mut self, old: &[Seen], w: &World, i: usize, j: usize, d: i32) {

@@ -73,7 +73,7 @@ impl Bench {
     fn step(&mut self, g: &mut Geography, v: &Value) -> ResultRow {
         let w = World::read(v).unwrap();
         let mut b = compile(
-            "[General]\nBaseUnit=RIG\n[VehicleTypes]\n12=HTNK\n13=HTK\n14=RIG\n[RIG]\nCost=3000\nDeploysInto=GACNST\n[HTK]\nSpeed=8\nCost=500\nStrength=180\nArmor=light\nPrimary=Gun\nSecondary=Flak\n[HTNK]\nSpeed=6\nCost=900\nStrength=400\nArmor=heavy\nPrimary=Gun\n[BuildingTypes]\n10=NACNST\n11=GACNST\n12=NASAM\n13=NAWEAP\n14=NAREFN\n15=POST\n[POST]\nCost=500\nStrength=400\nPrimary=Gun\n[NASAM]\nCost=900\nStrength=400\nPrimary=Flak\n[NAWEAP]\nCost=2000\nStrength=1000\nFactory=UnitType\n[NAREFN]\nCost=2000\nStrength=800\n[NACNST]\nArmor=wood\nStrength=1000\nCost=3000\n[GACNST]\nConstructionYard=yes\nArmor=wood\nStrength=1000\nCost=3000\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1",
+            "[General]\nBaseUnit=RIG\n[VehicleTypes]\n12=HTNK\n13=HTK\n14=RIG\n[RIG]\nCost=3000\nDeploysInto=GACNST\n[HTK]\nSpeed=8\nCost=500\nStrength=180\nArmor=light\nPrimary=Gun\nSecondary=Flak\n[HTNK]\nSpeed=6\nCost=900\nStrength=400\nArmor=heavy\nPrimary=Gun\n[BuildingTypes]\n10=NACNST\n11=GACNST\n12=NASAM\n13=NAWEAP\n14=NAREFN\n15=POST\n[POST]\nCost=500\nStrength=400\nPrimary=Gun\n[NASAM]\nCost=900\nStrength=400\nPrimary=Flak\n[NAWEAP]\nCost=2000\nStrength=1000\nFactory=UnitType\n[NAREFN]\nDockUnload=yes\nNumberOfDocks=1\nCost=2000\nStrength=800\n[NACNST]\nConstructionYard=yes\nArmor=wood\nStrength=1000\nCost=3000\n[GACNST]\nConstructionYard=yes\nArmor=wood\nStrength=1000\nCost=3000\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1",
         );
         b.ore = 25;
         let ids = self.registry.advance(&w, &b);
@@ -431,8 +431,10 @@ fn protect_unguarded_yard_with_free_flak_then_release_after_static_coverage() {
     let first = bench.step(&mut g, &v);
     assert!(
         first.events.contains(&"campaign_air_guard"),
-        "{:?}",
-        first.events
+        "events {:?} roles {:?} {:?}",
+        first.events,
+        first.roles,
+        first.op.diagnostic()
     );
     v["buildings"]
         .as_array_mut()
@@ -792,8 +794,9 @@ fn rejoin_a_committed_front_without_waiving_the_assault_gate() {
         let split = b.step(&mut g, &v);
         assert!(
             split.op.advancing && split.events.contains(&"campaign_join"),
-            "{dt} {:?} {:?}",
+            "{dt} {:?} {:?} {:?}",
             split.events,
+            split.roles,
             split.op.diagnostic()
         );
         assert!(!split.roles.contains(&Role::Advance));
@@ -1250,7 +1253,13 @@ fn funded_wave_recalls_the_pressure_line_until_a_real_muster() {
         ..Default::default()
     };
     let legacy = old.step(&mut board(false), &v);
-    assert!(legacy.roles.contains(&Role::Blockade));
+    assert!(
+        legacy.roles.contains(&Role::Blockade),
+        "events {:?} roles {:?} {:?}",
+        legacy.events,
+        legacy.roles,
+        legacy.op.diagnostic()
+    );
     let first = b.step(&mut g, &v);
     assert!(first.events.contains(&"campaign_assemble"));
     assert!(
@@ -1315,7 +1324,13 @@ fn pressure_is_a_separate_bounded_task_and_never_waives_the_siege_gate() {
             assert_eq!(post.focus, "producer");
             assert!(post.step.0 > 18 && post.step.0 < 34);
             assert!(r.orders.iter().any(|s| s.contains(":march:")));
-            assert!(r.roles.contains(&Role::Cover));
+            assert!(
+                r.roles.contains(&Role::Cover),
+                "events {:?} roles {:?} {:?}",
+                r.events,
+                r.roles,
+                r.op.diagnostic()
+            );
         }
     }
 }
@@ -1954,7 +1969,7 @@ fn scale_muster_gate_applies_and_gates_director_reaction_and_pomcp() {
             pomcp_root: StrategicPosture::Defend,
             pomcp_value: 200,
             pomcp_sims: 64,
-            pomcp_trigger: Some(EventTrigger::BeliefShift),
+            pomcp_trigger: Some(EventTrigger::BaseUnderAttack),
             expected: 10,
         },
         Case {
@@ -2003,7 +2018,6 @@ fn scale_muster_gate_applies_and_gates_director_reaction_and_pomcp() {
             root_value: c.pomcp_value,
             simulations: c.pomcp_sims,
             trigger: c.pomcp_trigger,
-            ..Default::default()
         };
         let t = Turn {
             w: &w,
@@ -2100,7 +2114,6 @@ fn operations_plan_assault_respects_director_reaction_and_pomcp_gates() {
         root_value: 250,
         simulations: 64,
         trigger: Some(EventTrigger::BaseUnderAttack),
-        ..Default::default()
     };
     let cautious_pomcp = run(&[], 10_000, 0, pomcp_defend.clone());
     assert!(!cautious_pomcp.assault, "{:?}", cautious_pomcp.diagnostic());

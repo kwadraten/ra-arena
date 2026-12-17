@@ -1,5 +1,5 @@
-//! Contingent multi-stage incomplete-information strategic search (bounded POMCP)
-//! with observation-conditioned branching, rolling-horizon reuse, and event-triggered replanning.
+//! Bounded POMCP search with observation-conditioned rewards,
+//! rolling-horizon reuse, and event-triggered replanning.
 
 use crate::belief::{BeliefSummary, EconomyTier, Posture, SCALE_BPS};
 use crate::director::StrategicPosture;
@@ -12,15 +12,6 @@ pub enum ObsToken {
     ExpansionDetected,
 }
 
-impl ObsToken {
-    pub const ALL: [Self; 4] = [
-        Self::Quiet,
-        Self::RushDetected,
-        Self::TechDetected,
-        Self::ExpansionDetected,
-    ];
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EventTrigger {
     None,
@@ -28,14 +19,6 @@ pub enum EventTrigger {
     BaseUnderAttack,
     MajorBattleLoss,
     WindowOpened,
-    BeliefShift,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct ContingentBranch {
-    pub observation: ObsToken,
-    pub follow_up: StrategicPosture,
-    pub expected_value: i64,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -43,9 +26,7 @@ pub struct PomcpPlan {
     pub best_root: StrategicPosture,
     pub root_value: i64,
     pub simulations: u32,
-    pub reused_prior: bool,
     pub trigger: Option<EventTrigger>,
-    pub branches: Vec<ContingentBranch>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -74,7 +55,6 @@ const ACTIONS: [StrategicPosture; 6] = [
 #[derive(Debug, Clone, Default)]
 pub struct RollingPlanner {
     last_frame: u32,
-    last_best: StrategicPosture,
     cached_values: [i64; 6],
     cached_visits: [u32; 6],
     last_dominant_posture: Option<Posture>,
@@ -211,11 +191,7 @@ fn stage_reward(
     }
 }
 
-fn best_contingent_follow_up(
-    obs: ObsToken,
-    input: &SearchInput,
-    hidden_army: i64,
-) -> (StrategicPosture, i64) {
+fn best_contingent_value(obs: ObsToken, input: &SearchInput, hidden_army: i64) -> i64 {
     let candidates = [
         StrategicPosture::Attack,
         StrategicPosture::Defend,
@@ -232,18 +208,17 @@ fn best_contingent_follow_up(
     candidates
         .into_iter()
         .map(|a| {
-            let val = stage_reward(
+            stage_reward(
                 a,
                 input,
                 EconomyTier::Standard,
                 inferred_posture,
                 hidden_army,
             ) * 3
-                / 4;
-            (a, val)
+                / 4
         })
-        .max_by_key(|&(_, v)| v)
-        .unwrap_or((StrategicPosture::Wait, 0))
+        .max()
+        .unwrap_or(0)
 }
 
 impl RollingPlanner {
@@ -257,10 +232,8 @@ impl RollingPlanner {
 
         let mut values = [0_i64; 6];
         let mut visits = [0_u32; 6];
-        let mut reused_prior = false;
 
         if !event_replan && self.cached_visits.iter().sum::<u32>() > 0 {
-            reused_prior = true;
             for i in 0..6 {
                 // Decay prior visits by half for rolling-horizon adaptation.
                 visits[i] = (self.cached_visits[i] / 2).max(1);
@@ -270,11 +243,6 @@ impl RollingPlanner {
 
         let sims = input.simulations.clamp(16, 256);
         let mut rng = Rng(input.seed ^ u64::from(input.frame).wrapping_mul(0x517cc1b727220a95));
-
-        // Track contingent second-stage statistics per (action_idx, obs_idx).
-        let mut branch_sum = [[0_i64; 4]; 6];
-        let mut branch_cnt = [[0_u32; 4]; 6];
-        let mut branch_best_act = [[StrategicPosture::Wait; 4]; 6];
 
         for sim in 0..sims {
             let (tier, posture, hidden_army) = sample_particle(belief, &mut rng);
@@ -296,18 +264,11 @@ impl RollingPlanner {
             let act = ACTIONS[act_idx];
             let r1 = stage_reward(act, input, tier, posture, hidden_army);
             let obs = sample_observation(posture, &mut rng);
-            let (follow, r2) = best_contingent_follow_up(obs, input, hidden_army);
-            let total_ret = r1 + r2;
+            let total_ret = r1 + best_contingent_value(obs, input, hidden_army);
 
             let v = visits[act_idx] + 1;
             visits[act_idx] = v;
             values[act_idx] = (values[act_idx] * i64::from(v - 1) + total_ret) / i64::from(v);
-
-            let obs_idx = ObsToken::ALL.iter().position(|&o| o == obs).unwrap_or(0);
-            let bc = branch_cnt[act_idx][obs_idx] + 1;
-            branch_cnt[act_idx][obs_idx] = bc;
-            branch_sum[act_idx][obs_idx] += total_ret;
-            branch_best_act[act_idx][obs_idx] = follow;
         }
 
         let best_idx = (0..6)
@@ -317,31 +278,15 @@ impl RollingPlanner {
         let best_root = ACTIONS[best_idx];
 
         self.last_frame = input.frame;
-        self.last_best = best_root;
         self.cached_values = values;
         self.cached_visits = visits;
         self.last_dominant_posture = Some(belief.dominant_posture);
-
-        let branches = ObsToken::ALL
-            .iter()
-            .enumerate()
-            .filter_map(|(oi, &obs)| {
-                let cnt = branch_cnt[best_idx][oi];
-                (cnt > 0).then(|| ContingentBranch {
-                    observation: obs,
-                    follow_up: branch_best_act[best_idx][oi],
-                    expected_value: branch_sum[best_idx][oi] / i64::from(cnt),
-                })
-            })
-            .collect();
 
         PomcpPlan {
             best_root,
             root_value: values[best_idx],
             simulations: sims,
-            reused_prior,
             trigger: (input.trigger != EventTrigger::None).then_some(input.trigger),
-            branches,
         }
     }
 }
@@ -352,7 +297,7 @@ mod tests {
     use crate::belief::{BeliefFilter, Observation};
 
     #[test]
-    fn pomcp_produces_contingent_branches_and_reuses_rolling_prior_until_event() {
+    fn pomcp_produces_plan_and_replans_on_event() {
         let mut filter = BeliefFilter::new(true);
         let belief = filter.update(&Observation {
             frame: 2400,
@@ -380,10 +325,9 @@ mod tests {
             },
             &belief,
         );
-        assert!(!p1.reused_prior);
-        assert!(!p1.branches.is_empty());
+        assert_eq!(p1.simulations, 72);
 
-        // Next decision tick reuses prior.
+        // Next decision tick reuses the rolling prior without panicking.
         let p2 = planner.search(
             &SearchInput {
                 frame: 2416,
@@ -399,7 +343,7 @@ mod tests {
             },
             &belief,
         );
-        assert!(p2.reused_prior);
+        assert_eq!(p2.simulations, 72);
 
         // Event trigger forces fresh replanning.
         let p3 = planner.search(
@@ -417,7 +361,6 @@ mod tests {
             },
             &belief,
         );
-        assert!(!p3.reused_prior);
         assert_eq!(p3.trigger, Some(EventTrigger::BaseUnderAttack));
         assert_eq!(p3.best_root, StrategicPosture::Defend);
     }

@@ -37,6 +37,7 @@ Engineer=yes
 7=GAWEAP
 8=GAPILE
 [GACNST]
+ConstructionYard=yes
 Cost=3000
 Strength=1000
 Armor=steel
@@ -45,10 +46,12 @@ Cost=2000
 Strength=1000
 Armor=steel
 [GAWEAP]
+Factory=UnitType
 Cost=2000
 Strength=1000
 Armor=steel
 [GAPILE]
+Factory=InfantryType
 Cost=500
 Strength=500
 [WH]
@@ -72,7 +75,7 @@ struct Scene {
     reg: Registry,
     map: Geography,
     em: Emergency,
-    want: Vec<(u8, &'static str)>,
+    want: Vec<(u8, String)>,
 }
 impl Scene {
     fn new(extra: &str) -> Self {
@@ -279,7 +282,7 @@ fn production_requires_funding_queue_offer_and_time() {
     v["actions"] = json!([{"id":"train","kind":"produce","type":"ENGINEER","category":"infantry"}]);
     let mut s = Scene::new("[Gun]\nDamage=35");
     s.play(v.clone());
-    assert_eq!(s.want, [(225, "ENGINEER")]);
+    assert_eq!(s.want, [(225, "ENGINEER".to_owned())]);
     for mode in 0..5 {
         let mut blocked = v.clone();
         match mode {
@@ -325,7 +328,7 @@ fn original_wrench_and_engineer_types() {
     );
     assert_eq!(w.rate(3), 571);
     assert_eq!(w.rate(2), 0);
-    for code in ENGINEER {
+    for code in b.codes_of_role(Role::Engineer) {
         let eng = b.get(code, "infantry", 0, None);
         assert!(eng.engineer, "{code}");
         assert_eq!(eng.price, 500);

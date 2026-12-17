@@ -24,7 +24,9 @@ pub struct UnitProfile {
     pub immune_psionics: bool,
     pub parasite: bool,
     pub crusher: bool,
+    pub omni_crusher: bool,
     pub crushable: bool,
+    pub omni_resistant: bool,
     pub splash_bps: i32,
 }
 
@@ -48,7 +50,9 @@ impl Default for UnitProfile {
             immune_psionics: false,
             parasite: false,
             crusher: false,
+            omni_crusher: false,
             crushable: false,
+            omni_resistant: false,
             splash_bps: 0,
         }
     }
@@ -148,7 +152,9 @@ pub fn pairwise_dps(attacker: &UnitProfile, defender: &UnitProfile) -> i64 {
     if attacker.parasite && !defender.building && !defender.air {
         base = base.max(i64::from(defender.hp.max(100)) / 3);
     }
-    if attacker.crusher && defender.crushable && !defender.air && !defender.building {
+    let crush =
+        attacker.crusher && defender.crushable || attacker.omni_crusher && !defender.omni_resistant;
+    if crush && !defender.air && !defender.building {
         base = base.max(i64::from(defender.hp.max(50)) * 2);
     }
     if base <= 0 {

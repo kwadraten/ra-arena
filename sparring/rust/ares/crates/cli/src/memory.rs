@@ -4,8 +4,8 @@ use crate::{
     economy::*,
     geography::Geography,
     options::Policy,
-    rules::{Book, Stats},
-    strategic::{Intel, SUPER, Target, building, point, price, threat},
+    rules::{Book, Kind, Role, Stats},
+    strategic::{Intel, Target, building, point, price, threat},
     world::*,
 };
 use ares_search::SCALE;
@@ -324,7 +324,7 @@ impl Memory {
         if policy.knobs.on("opponent") {
             k.infer(w, g, b);
             if policy.knobs.on("bayesian-intel") {
-                self.update_beliefs(w, g, &mut k, &destroyed_by_owner);
+                self.update_beliefs(w, g, &mut k, &destroyed_by_owner, b, policy);
             }
         }
         self.last_frame = now;
@@ -338,8 +338,11 @@ impl Memory {
         g: &Geography,
         k: &mut Knowledge,
         destroyed_by_owner: &BTreeMap<String, i64>,
+        b: &Book,
+        policy: Policy,
     ) {
         use ares_strategy::belief::{BeliefFilter, Observation, SCALE_BPS};
+        let config = belief_config(&policy.knobs);
         let dt = w.frame.saturating_sub(self.last_frame);
         let checkpoints: Vec<Cell> = g
             .atlas
@@ -360,7 +363,7 @@ impl Memory {
         let mut hidden_bldg_by_owner: BTreeMap<&str, i64> = BTreeMap::new();
         for c in &k.contacts {
             if c.fixed {
-                if SUPER.contains(&c.code.as_str()) {
+                if b.kind(&c.code) == Kind::Superweapon {
                     *supers_by_owner.entry(&c.owner).or_default() += 1;
                 }
                 if c.quality < 100 {
@@ -408,9 +411,39 @@ impl Memory {
             let filter = self
                 .filters
                 .entry(owner.clone())
-                .or_insert_with(|| BeliefFilter::new(is_computer));
+                .or_insert_with(|| BeliefFilter::with_config(is_computer, config));
             est.belief = filter.update(&obs);
         }
+    }
+}
+
+fn belief_config(knobs: &crate::options::Overrides) -> ares_strategy::belief::BeliefConfig {
+    use crate::params::P;
+    let v = |p: P| i64::from(knobs.get(p));
+    let count = |p: P| knobs.get(p).max(0) as usize;
+    let frame = |p: P| knobs.get(p).max(0) as u32;
+    let pct = |p: P| knobs.get(p).clamp(0, 100) as u32;
+    ares_strategy::belief::BeliefConfig {
+        w_lab: v(P::BeliefWeightLab),
+        w_super: v(P::BeliefWeightSuper),
+        w_tech_value: v(P::BeliefWeightTechValue),
+        w_boom: v(P::BeliefWeightBoom),
+        w_mass: v(P::BeliefWeightMass),
+        w_rush: v(P::BeliefWeightRush),
+        w_tech_absent: v(P::BeliefWeightTechAbsent),
+        w_boom_absent: v(P::BeliefWeightBoomAbsent),
+        w_rush_absent: v(P::BeliefWeightRushAbsent),
+        w_mass_absent: v(P::BeliefWeightMassAbsent),
+        w_rush_conflict: v(P::BeliefWeightRushConflict),
+        tech_value_threshold: v(P::BeliefTechValueThreshold),
+        boom_workers: count(P::BeliefBoomWorkers),
+        early_rush_frame: frame(P::BeliefRushFrame),
+        early_rush_pressure: v(P::BeliefRushPressure),
+        default_income900: v(P::BeliefDefaultIncome900),
+        default_production_early900: v(P::BeliefDefaultProductionEarly900),
+        default_production_late900: v(P::BeliefDefaultProductionLate900),
+        production_split_frame: frame(P::BeliefProductionSplitFrame),
+        coverage_dark_pct: pct(P::BeliefCoverageDarkPct),
     }
 }
 impl Knowledge {
@@ -427,7 +460,7 @@ impl Knowledge {
             }
             let name = c.code.as_str();
             if c.fixed {
-                if YARD.contains(&name) {
+                if b.kind(name) == Kind::ConYard {
                     p.capital = Some(c.cell);
                 }
                 if !s.factory.is_empty() {
@@ -436,13 +469,13 @@ impl Knowledge {
                         p.factories += 1;
                     }
                 }
-                if LAB.contains(&name) {
+                if b.kind(name) == Kind::Lab {
                     p.observed_labs += 1;
                 }
-                if LAB.contains(&name) || RADAR.contains(&name) || SUPER.contains(&name) {
+                if matches!(b.kind(name), Kind::Lab | Kind::Radar | Kind::Superweapon) {
                     p.invested_tech += full;
                 }
-                if SUPER.contains(&name) {
+                if b.kind(name) == Kind::Superweapon {
                     supers.insert(c.owner.clone());
                 }
                 if s.frequency > 0 {
@@ -450,11 +483,11 @@ impl Knowledge {
                         * i64::from(c.quality)
                         / 100;
                 }
-                if name == "YAREFN" {
+                if b.mine_host(name) {
                     p.workers += 1;
                     p.income900 += i64::from(b.ore) * 18;
                 }
-            } else if MINER.contains(&name) {
+            } else if b.has_role(name, Role::Miner) {
                 p.workers += 1;
                 p.income900 += mineral_yield(s, c, b, g) * i64::from(c.quality) / 100;
             } else if threat(s) > 0 || s.spy || s.engineer || s.demolition {
@@ -479,15 +512,9 @@ impl Knowledge {
             let Some(p) = self.enemies.get_mut(owner) else {
                 continue;
             };
-            let product = match (lane, sites[0].code.as_str()) {
-                ("vehicle", "NAWEAP") => "HTNK",
-                ("vehicle", "YAWEAP") => "LTNK",
-                ("vehicle", _) => "MTNK",
-                ("infantry", "NAHAND") => "E2",
-                ("infantry", "YABRCK") => "INIT",
-                ("infantry", _) => "E1",
-                ("aircraft", _) => "ORCA",
-                _ => continue,
+            let Some(product) = crate::knowledge::factory_product(lane, sites[0].code.as_str())
+            else {
+                continue;
             };
             if !b.known(product) {
                 continue;
@@ -518,7 +545,9 @@ impl Knowledge {
             let name = text(t, "player");
             if !name.is_empty()
                 && num(t, "displaySecondsRemaining").is_some_and(|x| x >= 0)
-                && SUPER.iter().any(|code| b.supports(code, text(t, "type")))
+                && b.codes_of_kind(Kind::Superweapon)
+                    .iter()
+                    .any(|code| b.supports(code, text(t, "type")))
             {
                 supers.insert(name.to_owned());
                 self.enemies.entry(name.to_owned()).or_default();
@@ -582,7 +611,9 @@ mod tests {
         });
         let w = World::read(&v).unwrap();
         let g = Geography::default();
-        let b = crate::rules::tests::compile("[BuildingTypes]\n3=NATECH\n[NATECH]\nCost=2000\n");
+        let b = crate::rules::tests::compile(
+            "[General]\nPrerequisiteTech=NATECH\n[BuildingTypes]\n3=NATECH\n[NATECH]\nCost=2000\n",
+        );
         let mut k = Knowledge {
             contacts: vec![
                 contact("APOC", "vehicle", false, 60, 50),
@@ -596,5 +627,68 @@ mod tests {
         assert_eq!(e.hidden, 1_750 + 2_000);
         assert_eq!(e.invested_tech, 2_000);
         assert_eq!(e.field, 1_750 * 50 / 100);
+    }
+
+    #[test]
+    fn superweapon_timers_match_catalog_superweapon_codes_and_supports() {
+        let mut v = json!({
+            "tick": 0,
+            "frame": 100,
+            "rally": [5, 5],
+            "units": [],
+            "buildings": [],
+            "actions": [],
+            "enemies": [],
+            "neutralBuildings": [],
+            "production": [],
+            "terrain": [],
+            "enemySuperweaponTimers": [
+                {"player": "alpha", "type": "NukeSpecial", "displaySecondsRemaining": 30},
+                {"player": "beta", "type": "UnknownSpecial", "displaySecondsRemaining": 30}
+            ]
+        });
+        let w = World::read(&v).unwrap();
+        let g = Geography::default();
+        let fallback = Book::default();
+        let mut k = Knowledge::default();
+        k.infer(&w, &g, &fallback);
+        assert_eq!(k.enemies["alpha"].strategy, Strategy::Superweapon);
+        assert!(!k.enemies.contains_key("beta"));
+
+        let b = crate::rules::tests::compile(
+            "[BuildingTypes]\n3=SUPERX\n[SUPERX]\nSuperWeapon=NukeSpecial\n",
+        );
+        let mut k = Knowledge::default();
+        k.infer(&w, &g, &b);
+        assert_eq!(k.enemies["alpha"].strategy, Strategy::Superweapon);
+        assert!(!k.enemies.contains_key("beta"));
+
+        v["enemySuperweaponTimers"][0]["type"] = json!("OtherSpecial");
+        let w = World::read(&v).unwrap();
+        let mut k = Knowledge::default();
+        k.infer(&w, &g, &b);
+        assert!(k.enemies.is_empty());
+    }
+
+    #[test]
+    fn default_belief_parameters_match_strategy_defaults() {
+        let config = belief_config(&crate::options::Overrides::default());
+        assert_eq!(config, ares_strategy::belief::BeliefConfig::default());
+    }
+
+    #[test]
+    fn tuned_belief_parameters_reach_the_filter_config() {
+        let mut knobs = crate::options::Overrides::default();
+        knobs.params.set("belief.weight_lab", 900).unwrap();
+        knobs.params.set("belief.boom_workers", 5).unwrap();
+        knobs.params.set("belief.rush_frame", 6000).unwrap();
+        knobs.params.set("belief.default_income900", 750).unwrap();
+        knobs.params.set("belief.coverage_dark_pct", 50).unwrap();
+        let config = belief_config(&knobs);
+        assert_eq!(config.w_lab, 900);
+        assert_eq!(config.boom_workers, 5);
+        assert_eq!(config.early_rush_frame, 6000);
+        assert_eq!(config.default_income900, 750);
+        assert_eq!(config.coverage_dark_pct, 50);
     }
 }

@@ -18,17 +18,22 @@ struct Track {
 }
 
 fn high_value(t: &Turn, b: Object) -> bool {
-    YARD.contains(&b.code)
-        || FACTORY.contains(&b.code)
-        || LAB.contains(&b.code)
-        || BARRACKS.contains(&b.code)
-        || REFINERY.contains(&b.code)
-        || TECH.contains(&b.code)
-        || crate::strategic::SUPER.contains(&b.code)
+    matches!(
+        t.book.kind(b.code),
+        Kind::ConYard
+            | Kind::Factory
+            | Kind::Lab
+            | Kind::Barracks
+            | Kind::Refinery
+            | Kind::Superweapon
+    ) || TECH.contains(&b.code)
         || t.book.profile(b).power > 0
 }
-pub(super) fn production(b: Object) -> bool {
-    FACTORY.contains(&b.code) || BARRACKS.contains(&b.code) || LAB.contains(&b.code)
+pub(super) fn production(t: &Turn, b: Object) -> bool {
+    matches!(
+        t.book.kind(b.code),
+        Kind::Factory | Kind::Barracks | Kind::Lab
+    )
 }
 fn transport(t: &Turn, x: Target) -> bool {
     // Enemy health is floored to buckets of five. A live carrier can still
@@ -38,10 +43,16 @@ fn transport(t: &Turn, x: Target) -> bool {
     }
     // SHAD is an airborne VehicleType in stock rules. A PDPLANE is
     // non-selectable by its owner but can be a legal enemy target.
-    (x.object.code == "PDPLANE" && (x.stats.aircraft || x.object.category == "aircraft"))
+    (crate::knowledge::contains_code(crate::knowledge::CodeSet::Paradrop, x.object.code)
+        && (x.stats.aircraft || x.object.category == "aircraft"))
         || (x.stats.seats > 0
             && x.stats.size_limit >= 1
-            && (x.stats.air || x.object.code == "SHAD" || x.object.category == "aircraft"))
+            && (x.stats.air
+                || crate::knowledge::contains_code(
+                    crate::knowledge::CodeSet::AirTransport,
+                    x.object.code,
+                )
+                || x.object.category == "aircraft"))
 }
 pub(super) fn near_site<'a>(t: &Turn<'_, 'a>, x: Target) -> Option<(i32, Object<'a>)> {
     if !transport(t, x) {
@@ -124,8 +135,9 @@ pub fn rear_needs(t: &Turn) -> Vec<(u8, &'static str)> {
             })
             .count();
         if covered < 2
-            && let Some(code) = ["FLAKT", "FV", "YTNK", "HTK", "NASAM", "NAFLAK", "YAGGUN"]
-                .into_iter()
+            && let Some(code) = crate::knowledge::code_set(crate::knowledge::CodeSet::RearAntiAir)
+                .iter()
+                .copied()
                 .find(|&c| {
                     w.count(&[c]) < 4 && affordable(c) && aa_range(t.book.get(c, "", 0, None)) > 0
                 })
@@ -139,11 +151,10 @@ pub fn rear_needs(t: &Turn) -> Vec<(u8, &'static str)> {
         });
         if !x.stats.spy
             && (!dog_near || x.stats.demolition)
-            && !w
-                .bases
-                .iter()
-                .any(|o| matches!(o.code, "GAPILL" | "NALASR") && o.pos.d(b.pos) <= 36)
-            && let Some(code) = ["GAPILL", "NALASR"].into_iter().find(|&c| affordable(c))
+            && !w.bases.iter().any(|o| {
+                crate::knowledge::rear_emplacements().any(|c| c == o.code) && o.pos.d(b.pos) <= 36
+            })
+            && let Some(code) = crate::knowledge::rear_emplacements().find(|&c| affordable(c))
         {
             result.push((237, code));
         }
@@ -193,9 +204,9 @@ impl Rear {
                     if a.occupied.contains(&id)
                         || a.riders.contains_key(&id)
                         || u.pos.d(x.center()) > 64
-                        || !matches!(
+                        || !crate::knowledge::contains_code(
+                            crate::knowledge::CodeSet::RearResponders,
                             u.code,
-                            "E1" | "E2" | "INIT" | "FLAKT" | "FV" | "YTNK" | "HTK"
                         )
                         || t.book.profile(u).hit(&x.stats).damage <= 0
                     {
@@ -284,7 +295,7 @@ impl Rear {
                     if id.is_some_and(|k| a.occupied.contains(&k) || a.riders.contains_key(&k))
                         || firing.contains(u.id)
                         || u.hp == Some(0)
-                        || !base && !combatant(u.code)
+                        || !base && !combatant(t.book, u.code)
                     {
                         return None;
                     }

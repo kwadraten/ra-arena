@@ -97,10 +97,11 @@ fn reinforcement(e: &crate::memory::Estimate, frames: i32) -> i64 {
         / 10000
 }
 
-fn opposition(t: &Turn, ore: Cell, eta: i32, speed: i32) -> (i64, i32) {
+fn opposition(t: &Turn, ore: Cell, eta: i32, speed: i32) -> (i64, i32, i64) {
     let intel = &t.intel.knowledge;
     let mut arrival = i32::MAX;
     let mut power = 0;
+    let mut prior = 0;
     for (owner, e) in &intel.enemies {
         let origin = intel
             .contacts
@@ -108,7 +109,7 @@ fn opposition(t: &Turn, ore: Cell, eta: i32, speed: i32) -> (i64, i32) {
             .filter(|c| {
                 c.owner == *owner
                     && c.fixed
-                    && FACTORY.contains(&c.code.as_str())
+                    && t.book.kind(&c.code) == Kind::Factory
                     && c.quality >= 40
             })
             .min_by_key(|c| c.cell.d(ore))
@@ -117,7 +118,7 @@ fn opposition(t: &Turn, ore: Cell, eta: i32, speed: i32) -> (i64, i32) {
             .or(t.map.atlas.opposite);
         let trip = origin.map_or(eta, |p| travel(p, ore, speed));
         arrival = arrival.min(trip);
-        // Only a fraction of unseen forces is likely to be committed here.
+        // Unseen reinforcements are uncertainty, not observed combat power.
         let share = if trip > eta {
             1
         } else if e.belief.inferred_aggression_bps >= 6000 {
@@ -125,21 +126,33 @@ fn opposition(t: &Turn, ore: Cell, eta: i32, speed: i32) -> (i64, i32) {
         } else {
             2
         };
-        power += reinforcement(e, eta - trip) * share / 10;
+        prior += reinforcement(e, eta - trip) * share / 10;
         for c in intel.contacts.iter().filter(|c| c.owner == *owner) {
             let s = t.book.get(&c.code, &c.category, 0, None);
-            if threat(s) > 0
-                && (c.cell.d(ore) <= 196 || !c.fixed && travel(c.cell, ore, s.speed) <= eta)
-            {
-                power += i64::from(c.value) * i64::from(c.quality) / 100;
+            let near = c.cell.d(ore) <= 196 || !c.fixed && travel(c.cell, ore, s.speed) <= eta;
+            if !near {
+                continue;
             }
+            let observed = if threat(s) > 0 {
+                i64::from(crate::valuation::strength(s, c.health))
+            } else if c.fixed
+                && (matches!(t.book.kind(&c.code), Kind::ConYard | Kind::Factory)
+                    || !s.factory.is_empty())
+            {
+                // A foothold yard or production building implies defenders
+                // even when its own weapons are not the threat.
+                i64::from(price(s)) / 2
+            } else {
+                0
+            };
+            power += observed * i64::from(c.quality) / 100;
         }
     }
     if intel.enemies.is_empty() {
         // A start is a travel-time prior only. It cannot authorize a sale.
         arrival = t.map.atlas.opposite.map_or(eta, |p| travel(p, ore, speed));
     }
-    (power, arrival)
+    (power, arrival, prior)
 }
 
 // Require space beyond a single yard slot. Evaluate disjoint plots on the
@@ -165,21 +178,13 @@ impl Investment {
     fn field_bid(&self, t: &Turn, yard: Object, nav: &mut Navigation) -> Option<Site> {
         let w = t.w;
         let atlas = &t.map.atlas;
-        let &(_, _, _, vehicle) = REBUILD.iter().find(|r| r.0 == yard.code)?;
+        let links = crate::knowledge::yard_links(yard.code)?;
+        let vehicle = links.mcv;
         let speed = t.book.get(vehicle, "vehicle", 0, None).speed;
         if speed <= 0 || t.book.yard_for(vehicle) != Some(yard.code) {
             return None;
         }
-        let tank = t.book.get(
-            match vehicle {
-                "SMCV" => "HTNK",
-                "AMCV" => "MTNK",
-                _ => "LTNK",
-            },
-            "vehicle",
-            0,
-            None,
-        );
+        let tank = t.book.get(links.tank, "vehicle", 0, None);
         let value = |f: Field| {
             let (o, g) = volume(atlas, f);
             o * i64::from(t.book.ore) + g * i64::from(t.book.gems)
@@ -200,7 +205,7 @@ impl Investment {
                 || yard.pos.d(f.pos) < 18 * 18
                 || w.bases
                     .iter()
-                    .any(|b| REFINERY.contains(&b.code) && b.pos.d(f.pos) <= 144)
+                    .any(|b| t.book.kind(b.code) == Kind::Refinery && b.pos.d(f.pos) <= 144)
             {
                 continue;
             }
@@ -236,11 +241,15 @@ impl Investment {
             // acceleration, turns and queuing in the escorted column. Keep
             // the enemy's fastest response as the conservative bound.
             let eta = trip.saturating_mul(2) + 2 * t.book.builds + if certain { 0 } else { 320 };
-            let (enemy, enemy_eta) = opposition(t, f.pos, eta, tank.speed.max(speed));
+            let (enemy, enemy_eta, prior) = opposition(t, f.pos, eta, tank.speed.max(speed));
             let escort = 1 + (enemy / i64::from(price(tank).max(500))) as usize;
-            // Discount the portion we cannot exploit before a response.
-            let score =
-                v * 900 / (900 + i64::from(eta)) - enemy - i64::from((eta - enemy_eta).max(0)) * 2;
+            // Discount the portion we cannot exploit before a response. The
+            // unseen-force prior only adds risk when an enemy is actually seen.
+            let risk = if enemy > 0 { prior / 20 } else { 0 };
+            let score = v * 900 / (900 + i64::from(eta))
+                - enemy
+                - risk
+                - i64::from((eta - enemy_eta).max(0)) * 2;
             crate::learn::record_field_race(
                 eta.max(0) as u32,
                 enemy_eta.max(0) as u32,
@@ -301,7 +310,7 @@ impl Investment {
         }
         if self.race.pending && self.sale.is_none() {
             self.race.pending = false;
-            if w.count(YARD) == 0
+            if w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
                 && a.events
                     .iter()
                     .any(|s| matches!(*s, "yard_absent" | "yard_absent_cash_up"))
@@ -311,17 +320,21 @@ impl Investment {
                 a.events.push("field_rush_confirmed");
             }
         }
-        let yard = w.bases.iter().find(|u| YARD.contains(&u.code)).copied();
+        let yard = w
+            .bases
+            .iter()
+            .find(|u| t.book.kind(u.code) == Kind::ConYard)
+            .copied();
         if self.race.reconcile(now, yard.map(|b| b.pos)) {
             a.events.push("field_late_deployment");
             a.verified += 1;
         }
         if !self.race.moving && !self.race.done && !self.race.pending {
             if now > 6400
-                || w.count(YARD) != 1
+                || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) != 1
                 || self.transfer.is_some()
                 || self.imminent
-                || w.count(&["AMCV", "SMCV", "PCV"]) > 0
+                || w.count_codes(t.book.codes_of_role(Role::Mcv)) > 0
                 || now < self.cooldown
                 || t.intel.directive.trade.active()
                 || t.intel.directive.operation.cut_off()
@@ -347,7 +360,7 @@ impl Investment {
             .iter()
             .filter(|c| {
                 c.fixed
-                    && YARD.contains(&c.code.as_str())
+                    && t.book.kind(&c.code) == Kind::ConYard
                     && c.quality >= 40
                     && c.cell.d(s.ore) <= 18 * 18
             })
@@ -369,7 +382,7 @@ impl Investment {
                 && !knowledge.contacts.iter().any(|b| {
                     b.fixed
                         && b.owner == c.owner
-                        && YARD.contains(&b.code.as_str())
+                        && t.book.kind(&b.code) == Kind::ConYard
                         && b.quality >= 60
                         && now.saturating_sub(b.seen) <= 96
                 })
@@ -388,7 +401,9 @@ impl Investment {
             let Some(yard) = yard else {
                 return;
             };
-            let ready = w.count(FACTORY) > 0 && w.count(REFINERY) > 0 && self.active > 0;
+            let ready = w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0
+                && w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0
+                && self.active > 0;
             if !ready {
                 orders.scout = true;
                 orders.goal = s.ore;
@@ -404,7 +419,7 @@ impl Investment {
             if post.is_none()
                 && let Some(c) = incoming
                 && power
-                && w.count(BARRACKS) > 0
+                && w.count_codes(t.book.codes_of_kind(Kind::Barracks)) > 0
                 && t.book.refund(t.book.profile(yard)).is_some_and(|v| v > 0)
                 && let Some(sell) = w.actions(yard).find(|a| a["kind"] == "sell")
                 && intercept(t, c, s, yard)
@@ -455,9 +470,7 @@ impl Investment {
                         .contacts
                         .iter()
                         .filter(|c| {
-                            c.fixed
-                                && (YARD.contains(&c.code.as_str())
-                                    || FACTORY.contains(&c.code.as_str()))
+                            c.fixed && matches!(t.book.kind(&c.code), Kind::ConYard | Kind::Factory)
                         })
                         .min_by_key(|c| c.cell.d(s.ore))
                         .map(|c| c.cell)
@@ -493,11 +506,8 @@ fn approaching(prev: Cell, now: Cell, goal: Cell) -> bool {
 }
 
 fn intercept(t: &Turn, c: &crate::memory::Contact, s: Site, yard: Object) -> bool {
-    let tank = match s.vehicle {
-        "SMCV" => "HTNK",
-        "AMCV" => "MTNK",
-        _ => "LTNK",
-    };
+    let tank = crate::knowledge::mcv_tank(s.vehicle)
+        .unwrap_or_else(|| crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri).tank);
     let stats = t.book.get(tank, "vehicle", 0, None);
     if t.book.requires(tank, yard.code) || stats.speed <= 0 || stats.price <= 0 {
         return false;
@@ -513,13 +523,13 @@ fn intercept(t: &Turn, c: &crate::memory::Contact, s: Site, yard: Object) -> boo
     let Some(factory) =
         t.w.bases
             .iter()
-            .filter(|b| FACTORY.contains(&b.code))
+            .filter(|b| t.book.kind(b.code) == Kind::Factory)
             .min_by_key(|b| b.pos.d(s.ore))
     else {
         return false;
     };
     let eta = first.unwrap_or_else(|| build + travel(factory.pos, s.pad, stats.speed));
-    let (screen, _) = opposition(t, s.ore, eta, stats.speed);
+    let (screen, _, _) = opposition(t, s.ore, eta, stats.speed);
     // The first wave can also catch a yard during its build-up and
     // initial refinery cycle. Do not sell into an established screen.
     eta <= moving + 2 * build + t.book.builds && screen <= i64::from(stats.price) * 2

@@ -46,6 +46,7 @@ impl Scene {
 [General]
 SpyPowerBlackout=1000
 ForceShieldBlackoutDuration=480
+PrerequisiteTech=NATECH
 [InfantryTypes]
 4=DOG
 5=SPY
@@ -126,15 +127,20 @@ Strength=75
 13=NAFLAK
 14=NALASR
 [NAWEAP]
+Factory=UnitType
 Cost=2000
 Spyable=yes
 Capturable=yes
 Strength=1000
 [NAHAND]
+Factory=InfantryType
 Cost=500
 Spyable=yes
 Capturable=yes
 Strength=600
+[NAREFN]
+DockUnload=yes
+NumberOfDocks=1
 [CAOILD]
 Capturable=yes
 Strength=1000
@@ -167,6 +173,7 @@ InfantryAbsorb=yes
 Spyable=yes
 Strength=700
 [NACNST]
+ConstructionYard=yes
 Capturable=yes
 Cost=3000
 Strength=1000

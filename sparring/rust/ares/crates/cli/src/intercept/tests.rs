@@ -20,6 +20,7 @@ Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%
 4=NAFLAK
 5=NAREFN
 [NACNST]
+ConstructionYard=yes
 Strength=1000
 [NAFLAK]
 Primary=Flak
@@ -28,6 +29,8 @@ Power=-50
 Powered=yes
 Cost=1000
 [NAREFN]
+DockUnload=yes
+NumberOfDocks=1
 Power=-50
 Strength=750
 [VehicleTypes]
@@ -138,7 +141,7 @@ fn launcher_tracks_configured_child_and_ages_out_without_reusing_an_alias() {
     let mut s = Case::default();
     let (v, _) = s.tick(view(16, &["LAUNCHER"]), true);
     assert_eq!(v.payload, "CHILD");
-    assert_eq!(v.needs, [(242, "NAFLAK")]);
+    assert_eq!(v.needs, [(242, "NAFLAK".to_owned())]);
     let (v, o) = s.tick(view(32, &[]), true);
     assert_eq!(v.age, 16);
     assert!(o.is_empty());
@@ -158,12 +161,12 @@ fn response_respects_pending_power_and_forbids_empty_or_immune_aa() {
     let mut s = Case::default();
     let mut v = view(16, &["CHILD"]);
     v["production"] = json!([{"category":"building","type":"NAREFN"}]);
-    assert_eq!(s.tick(v.clone(), true).0.needs, [(241, "HTK")]);
+    assert_eq!(s.tick(v.clone(), true).0.needs, [(241, "HTK".to_owned())]);
     v["production"] = json!([{"category":"vehicle","type":"HTK"}]);
     assert!(s.tick(v.clone(), true).0.needs.is_empty());
     v["production"] = json!([]);
     v["economy"]["credits"] = json!(70);
-    assert_eq!(s.tick(v.clone(), true).0.needs, [(241, "HTK")]);
+    assert_eq!(s.tick(v.clone(), true).0.needs, [(241, "HTK".to_owned())]);
     for patch in [
         "[AA]\nAA=no",
         "[Flak]\nWarhead=Blocked\n[Blocked]\nVerses=0%,0%,0%,0%,0%,0%,0%,0%,0%,0%,0%",
@@ -379,4 +382,26 @@ fn a_shooter_with_no_walkable_escape_keeps_its_visible_shot() {
         .push(json!({"id":"shoot","kind":"attack","unit":"truck","target":"x0"}));
     let (_, o) = s.tick(v, true);
     assert_eq!(o, ["shoot"]);
+}
+
+#[test]
+fn catalog_kinds_drive_screen_value_weights() {
+    let book = compile(
+        "[General]\nPrerequisiteTech=LABK\n[BuildingTypes]\n30=YARDK\n31=FACTK\n32=REFK\n33=BARRK\n34=LABK\n35=POWRK\n36=RADARK\n\
+         [YARDK]\nConstructionYard=yes\n[FACTK]\nFactory=UnitType\n[REFK]\nDockUnload=yes\nNumberOfDocks=1\n\
+         [BARRK]\nFactory=InfantryType\n[LABK]\nCost=100\n[POWRK]\nPower=100\n[RADARK]\nRadar=yes\nPower=-10\n",
+    );
+    let cases: &[(&str, i32)] = &[
+        ("YARDK", 6),
+        ("FACTK", 4),
+        ("REFK", 4),
+        ("BARRK", 3),
+        ("LABK", 3),
+        ("POWRK", 2),
+        ("RADARK", 0),
+        ("UNKNOWN", 0),
+    ];
+    for &(code, expected) in cases {
+        assert_eq!(value(&book, code), expected, "{code}");
+    }
 }

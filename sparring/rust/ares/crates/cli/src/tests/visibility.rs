@@ -33,7 +33,9 @@ fn public_timer_is_owner_and_configuration_specific_and_does_not_authorize_actio
         intel.by_id("b").unwrap().value
     };
     let base = read(&v);
-    assert_eq!(base, 1000);
+    // BASE is a superweapon structure by rule fact (`SuperWeapon2=Storm`),
+    // so it also carries the non-superweapons target bonus of 700.
+    assert_eq!(base, 1000 + 700);
     v["enemySuperweaponTimers"][0]["player"] = json!("Alpha");
     assert_eq!(read(&v), base + 3000);
     v["enemySuperweaponTimers"][0]["displaySecondsRemaining"] = json!(61);

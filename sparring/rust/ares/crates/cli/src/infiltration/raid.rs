@@ -68,7 +68,7 @@ fn observed(t: &Turn, site: &Site) -> bool {
 }
 
 fn targets<'w>(t: &'w Turn, from: Cell) -> impl Iterator<Item = Prospect> + 'w {
-    let speed = t.book.get("SPY", "infantry", 0, None).speed.max(1);
+    let speed = spy_profile(t).speed.max(1);
     let now = t.w.frame;
     let grid = grid::Windows::read(t);
     let visible = t.intel.targets.iter().filter_map(|&x| {
@@ -140,7 +140,11 @@ pub(super) fn recruit(t: &Turn) -> Vec<(u8, &'static str)> {
     if !t.policy.knobs.on("spy-raids") {
         return vec![];
     }
-    let Some(origin) = t.w.bases.iter().find(|b| BARRACKS.contains(&b.code)) else {
+    let Some(origin) =
+        t.w.bases
+            .iter()
+            .find(|b| t.book.kind(b.code) == Kind::Barracks)
+    else {
         return vec![];
     };
     let value = targets(t, origin.pos)
@@ -148,7 +152,7 @@ pub(super) fn recruit(t: &Turn) -> Vec<(u8, &'static str)> {
         .map(|p| p.value)
         .max()
         .unwrap_or_default();
-    let cost = t.book.get("SPY", "infantry", 0, None).price;
+    let cost = spy_profile(t).price;
     if value >= cost.saturating_mul(3) / 4 {
         vec![(if value >= 1600 { 228 } else { 222 }, "SPY")]
     } else {
@@ -282,7 +286,10 @@ impl Expedition {
         let now = w.frame;
         self.defer.retain(|q| q.2 > now);
         if let Some(q) = &self.trip {
-            if t.ids.get(q.id).is_none_or(|u| u.code != "SPY") {
+            if t.ids
+                .get(q.id)
+                .is_none_or(|u| !t.book.has_role(u.code, UnitRole::Spy))
+            {
                 let near = q.sent.is_some_and(|f| now - f <= 240) && q.last.d(q.site.pos) <= 36;
                 self.cancel(
                     now,
@@ -311,7 +318,7 @@ impl Expedition {
             }
             self.retreat = None;
             let Some((&id, &u)) = t.ids.units.iter().find(|(k, u)| {
-                u.code == "SPY"
+                t.book.has_role(u.code, UnitRole::Spy)
                     && u.hp.unwrap_or_default() >= 50
                     && !a.occupied.contains(k)
                     && !a.riders.contains_key(k)
@@ -446,7 +453,7 @@ impl Expedition {
                     let x = *w.targets.get(text(o, "target"))?;
                     (w.enemy(x.id)
                         && x.category == "infantry"
-                        && x.code != "SPY"
+                        && !t.book.has_role(x.code, UnitRole::Spy)
                         && !t.book.profile(x).detector)
                         .then_some((o, x))
                 })

@@ -3,9 +3,9 @@
 use super::{Support, allied_clear, commitments_clear};
 use crate::{
     combat::Turn,
-    economy::{FACTORY, LAB, POWER, REFINERY, TANK, YARD},
+    economy::TANK,
     execute::Plan,
-    strategic::SUPER,
+    rules::Kind as TypeKind,
     world::{Cell, Object},
 };
 
@@ -132,8 +132,10 @@ fn find_water_3x3(t: &Turn) -> Option<Cell> {
     None
 }
 
-fn is_armored_chrono(u: Object) -> bool {
-    TANK.contains(&u.code) || matches!(u.code, "SREF" | "BFRT" | "TELE")
+fn is_armored_chrono(t: &Turn, u: Object) -> bool {
+    TANK.contains(&u.code)
+        || t.book.facts(u.code).is_crew_carrier
+        || crate::knowledge::contains_code(crate::knowledge::CodeSet::ChronoArmor, u.code)
 }
 
 fn water_kill(t: &Turn, out: &Plan) -> Option<(i64, Cell, Cell)> {
@@ -184,7 +186,7 @@ fn armor_drop(t: &Turn, out: &Plan) -> Option<(i64, Cell, Cell)> {
     let src_pick =
         t.w.units
             .iter()
-            .filter(|u| is_armored_chrono(**u))
+            .filter(|u| is_armored_chrono(t, **u))
             .take(64)
             .filter_map(|u| {
                 let src = u.pos;
@@ -207,7 +209,7 @@ fn armor_drop(t: &Turn, out: &Plan) -> Option<(i64, Cell, Cell)> {
                 for v in
                     t.w.units
                         .iter()
-                        .filter(|v| is_armored_chrono(**v) && in_3x3(v.pos, src))
+                        .filter(|v| is_armored_chrono(t, **v) && in_3x3(v.pos, src))
                 {
                     count += 1;
                     value += i64::from(t.book.profile(*v).price.clamp(0, 100000));
@@ -224,12 +226,15 @@ fn armor_drop(t: &Turn, out: &Plan) -> Option<(i64, Cell, Cell)> {
             e.enemy
                 && e.stats.building
                 && !e.stats.naval
-                && (YARD.contains(&e.object.code)
-                    || SUPER.contains(&e.object.code)
-                    || LAB.contains(&e.object.code)
-                    || FACTORY.contains(&e.object.code)
-                    || REFINERY.contains(&e.object.code)
-                    || POWER.contains(&e.object.code))
+                && matches!(
+                    t.book.kind(e.object.code),
+                    TypeKind::ConYard
+                        | TypeKind::Superweapon
+                        | TypeKind::Lab
+                        | TypeKind::Factory
+                        | TypeKind::Refinery
+                        | TypeKind::Power
+                )
         })
         .collect();
     targets.sort_by_key(|e| std::cmp::Reverse(e.priority()));

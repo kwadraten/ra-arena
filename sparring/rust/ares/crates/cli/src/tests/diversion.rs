@@ -29,6 +29,107 @@ fn situation(overrides: &str) -> (Bot, Value) {
     );
     (b, v)
 }
+
+fn bfrt_situation(overrides: &str) -> (Bot, Value) {
+    let cfg = format!(
+        "[VehicleTypes]
+4=BFRT
+5=HTNK
+[BFRT]
+OmniCrusher=yes
+Speed=4
+Strength=900
+Cost=2000
+Primary=Gun
+[HTNK]
+Strength=400
+Armor=heavy
+Speed=8
+[Gun]
+Damage=50
+Range=6
+ROF=70
+Warhead=WH
+Projectile=P
+[WH]
+Verses=25%,0%,100%,100%,100%,100%,100%
+[P]
+AA=no
+[BASE]
+Cost=1000
+Strength=5000
+{overrides}"
+    );
+    let b = Bot {
+        book: compile(&cfg),
+        ..Bot::default()
+    };
+    let mut v = view();
+    v["units"] = json!([obj("bf", "BFRT", 4)]);
+    v["units"][0]["category"] = json!("vehicle");
+    v["units"][0]["health"] = json!(100);
+    v["units"][0]["capabilities"] = json!(["move_target", "march"]);
+    v["enemies"] = json!([obj("structure", "BASE", 10), obj("tank", "HTNK", 7)]);
+    v["enemies"][0]["category"] = json!("building");
+    v["enemies"][1]["category"] = json!("vehicle");
+    v["exploredTerrain"] = json!([{"x":2,"y":7,"cells":"gggggggggggg"}]);
+    v["actions"] = json!([{"id":"hitstructure","unit":"bf","kind":"attack","target":"structure"}]);
+    (b, v)
+}
+
+#[test]
+fn omni_crusher_vehicle_targets_can_be_crossed_but_resistants_cannot() {
+    let (mut bot, v) = bfrt_situation("");
+    let actions = bot.decide(&v).unwrap();
+    assert!(
+        actions.iter().any(|s| s.contains("move_target:bf:tank")),
+        "{actions:?}"
+    );
+    let (mut bot, v) = bfrt_situation(
+        "[HTNK]
+OmniCrushResistant=yes",
+    );
+    let actions = bot.decide(&v).unwrap();
+    assert!(
+        !actions.iter().any(|s| s.contains("move_target:")),
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn dense_infantry_opens_crossing_for_multiple_armor() {
+    let (mut bot, mut v) = situation("");
+    for (i, u) in v["units"].as_array_mut().unwrap().iter_mut().enumerate() {
+        u["y"] = json!(5 + i);
+    }
+    v["enemies"] = json!([
+        obj("structure", "BASE", 10),
+        obj("f0", "I", 7),
+        obj("f1", "I", 7),
+        obj("f2", "I", 7),
+        obj("f3", "I", 8),
+        obj("f4", "I", 8),
+        obj("f5", "I", 8)
+    ]);
+    v["enemies"][0]["category"] = json!("building");
+    v["enemies"][0]["y"] = json!(7);
+    for j in 1..7 {
+        v["enemies"][j]["category"] = json!("infantry");
+        v["enemies"][j]["y"] = json!(5 + (j - 1) % 3);
+    }
+    v["exploredTerrain"] = json!([
+        {"x":2,"y":5,"cells":"gggggggggggg"},
+        {"x":2,"y":6,"cells":"gggggggggggg"},
+        {"x":2,"y":7,"cells":"gggggggggggg"}
+    ]);
+    let actions = bot.decide(&v).unwrap();
+    let crosses = actions
+        .iter()
+        .filter(|s| s.contains("move_target:"))
+        .count();
+    assert!(crosses >= 2, "{actions:?}");
+}
+
 #[test]
 fn temporary_one_vehicle_diversion_uses_current_object_then_rejoins() {
     let (mut bot, mut v) = situation("");

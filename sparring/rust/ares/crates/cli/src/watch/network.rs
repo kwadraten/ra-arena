@@ -48,11 +48,11 @@ impl Network {
                 2700 + t.book.spy_blackout.min(1600) as i32
             } else if s.storage > 0 && t.book.spy_percent > 0 {
                 1100 + t.w.cash.unwrap_or(0).clamp(0, 14000) * t.book.spy_percent.min(100) / 100
-            } else if FACTORY.contains(&b.code) {
+            } else if t.book.kind(b.code) == Kind::Factory {
                 4000
-            } else if LAB.contains(&b.code) {
+            } else if t.book.kind(b.code) == Kind::Lab {
                 3600
-            } else if BARRACKS.contains(&b.code) {
+            } else if t.book.kind(b.code) == Kind::Barracks {
                 2300
             } else {
                 continue;

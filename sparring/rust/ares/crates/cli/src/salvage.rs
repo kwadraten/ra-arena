@@ -2,8 +2,8 @@
 //! A missing row or a movement order is not evidence of a reward.
 use crate::{
     combat::{Activity, Turn},
-    economy::{ENGINEER, MINER, SCOUT},
     execute::{Intent, Plan},
+    rules::Role,
     world::*,
 };
 use ares_tasks::Actor;
@@ -38,8 +38,8 @@ fn danger(t: &Turn, u: Object, dest: Cell) -> bool {
 fn eligible(t: &Turn, u: Object, at: Cell, water: bool, emergency: bool) -> Option<i32> {
     let s = t.book.profile(u);
     if t.book.yard_for(u.code).is_some()
-        || ENGINEER.contains(&u.code)
-        || MINER.contains(&u.code)
+        || t.book.has_role(u.code, Role::Engineer)
+        || t.book.has_role(u.code, Role::Miner)
         || s.air
         || s.aircraft
         || s.spy
@@ -50,7 +50,6 @@ fn eligible(t: &Turn, u: Object, at: Cell, water: bool, emergency: bool) -> Opti
         || (!s.amphibious && s.naval != water)
         || u.hp.is_some_and(|hp| hp < 50)
         || num(u.raw, "veterancy") == Some(3)
-        || (!emergency && s.price > 1100)
         || !matches!(u.category, "vehicle" | "infantry" | "naval")
     {
         return None;
@@ -58,18 +57,15 @@ fn eligible(t: &Turn, u: Object, at: Cell, water: bool, emergency: bool) -> Opti
     let d = u.pos.d(at);
     let radius = if emergency {
         54
-    } else if SCOUT.contains(&u.code) {
-        25
-    } else if s.price > 600 {
-        10
     } else {
-        16
+        (14 + s.speed.clamp(0, 12) * 2).clamp(14, 38)
     };
     if d == 0 || d > radius * radius || danger(t, u, at) {
         return None;
     }
-    let cost = (d as u32).isqrt() as i32 * 100 / s.speed.clamp(3, 50);
-    Some(cost + s.price.clamp(0, 5000) / 40 - i32::from(SCOUT.contains(&u.code)) * 10)
+    let cost = (d as u32).isqrt() as i32 * 100 / s.speed.clamp(1, 50);
+    let risk = crate::valuation::strength(s, u.hp.unwrap_or(100)) / 180;
+    Some(cost + risk - i32::from(emergency) * 10)
 }
 fn go<'a>(t: &Turn<'_, 'a>, u: Object<'a>, p: Cell) -> Option<Intent<'a>> {
     t.w.actions(u)

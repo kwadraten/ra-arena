@@ -279,10 +279,7 @@ pub fn describe() -> serde_json::Value {
             "default": s.default,
             "min": s.min,
             "max": s.max,
-            "scale": match s.scale {
-                crate::params::Scale::Linear => "linear",
-                crate::params::Scale::Log => "log",
-            },
+            "scale": s.scale.tag(),
             "unit": s.unit,
             "doc": s.doc,
         })).collect::<Vec<_>>(),

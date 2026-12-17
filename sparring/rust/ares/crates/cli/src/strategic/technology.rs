@@ -1,5 +1,6 @@
 //! Revalue only capabilities the owner would lose with this specific structure.
 use super::*;
+use crate::knowledge::{self, CodeSet, TechContext, TechPremium};
 use crate::rules::Industry;
 use std::collections::BTreeSet;
 
@@ -27,7 +28,7 @@ impl<'a> Enemy<'a> {
         }
         self.stock.add(code);
         self.aircraft += usize::from(s.air || s.aircraft);
-        self.bombers += usize::from(matches!(code, "BEAG" | "ORCA"));
+        self.bombers += usize::from(knowledge::contains_code(CodeSet::TechBombers, code));
         self.armor += usize::from(TANK.contains(&code));
         self.ships += usize::from(s.naval && !fixed);
         self.pads += usize::from(s.factory == "aircraft");
@@ -42,41 +43,41 @@ struct Force {
     naval: usize,
 }
 impl Force {
-    fn need(&self, enemy: &Enemy, site: &str, product: &str, s: Stats) -> i32 {
-        let gate = LAB.contains(&site);
-        let radar = RADAR.contains(&site);
+    fn need(&self, b: &Book, enemy: &Enemy, site: &str, product: &str, s: Stats) -> i32 {
+        let gate = b.kind(site) == Kind::Lab;
+        let radar = b.kind(site) == Kind::Radar;
         let exposed = self.aa <= enemy.aircraft;
-        let mut weight = match product {
-            // Removing a lab cuts all compatible production lines, even
-            // when the opponent can keep making ordinary tanks.
-            "ZEP" if gate => 4900 + 700 * i32::from(exposed),
-            "SREF" if gate => 4900 + 600 * i32::from(self.ground >= 3),
-            "MIND" | "DISK" if gate => 4400 + 400 * i32::from(exposed),
-            "MGTK" | "BFRT" | "APOC" | "SCHP" if gate && enemy.stock.count(product) > 0 => 2350,
-            "CARRIER" | "DRED" | "BSUB" if self.naval + enemy.ships > 0 => 3200,
-            "ZEP" | "SREF" | "MIND" | "DISK" => 1850,
-            "AMCV" | "SMCV" | "PCV" if !YARD.iter().any(|k| enemy.stock.count(k) > 0) => 2550,
-            "FLAKT" if self.air > 0 => {
-                if radar {
-                    4150
-                } else {
-                    3250
-                }
-            }
-            "ORCA" | "BEAG" if enemy.bombers > 0 => 4700,
-            "JUMPJET" if enemy.stock.count(product) > 0 => 3050,
-            _ if SUPER.contains(&product) => 2000,
-            _ if s.building || gate => price(s).clamp(100, 1600) / 3,
-            _ => price(s).clamp(150, 1600) * 2 / 3,
+        let enemy_yard = b
+            .codes_of_kind(Kind::ConYard)
+            .iter()
+            .any(|k| enemy.stock.count(k.as_str()) > 0);
+        let owned = enemy.stock.count(product) > 0;
+        let ctx = TechContext {
+            lab: gate,
+            radar,
+            air: self.air,
+            aa: self.aa,
+            ground: self.ground,
+            naval: self.naval,
+            enemy_ships: enemy.ships,
+            enemy_aircraft: enemy.aircraft,
+            enemy_bombers: enemy.bombers,
+            enemy_yard,
+            owned,
         };
-        if self.air > 0 && aa(s) && !s.building {
-            weight = weight.max(if enemy.stock.count(product) > 0 {
-                3000
+        let mut weight = knowledge::tech_weight(product, &ctx).unwrap_or_else(|| {
+            if b.kind(product) == Kind::Superweapon {
+                2000
+            } else if s.building || gate {
+                price(s).clamp(100, 1600) / 3
             } else {
-                1650
-            });
+                price(s).clamp(150, 1600) * 2 / 3
+            }
+        });
+        if self.air > 0 && aa(s) && !s.building {
+            weight = weight.max(if owned { 3000 } else { 1650 });
         }
-        if enemy.aircraft > 0 && (s.air || s.aircraft) && enemy.stock.count(product) > 0 {
+        if enemy.aircraft > 0 && (s.air || s.aircraft) && owned {
             weight = weight.max(if exposed { 3700 } else { 3000 });
         }
         if enemy.armor >= 3 && TANK.contains(&product) {
@@ -84,7 +85,7 @@ impl Force {
         }
         // All structures need a construction lane. Do not attribute the
         // full value of every future unlock to the same construction yard.
-        if YARD.contains(&site) {
+        if b.kind(site) == Kind::ConYard {
             weight.min(250)
         } else {
             weight
@@ -102,7 +103,7 @@ impl Intel<'_> {
         for &u in w.units.iter().chain(&w.bases).take(512) {
             let s = b.profile(u);
             own.air += usize::from(
-                s.air || s.aircraft || matches!(u.code, "ZEP" | "DISK" | "JUMPJET" | "CARRIER"),
+                s.air || s.aircraft || knowledge::contains_code(CodeSet::TechAir, u.code),
             );
             own.aa += usize::from(aa(s));
             own.ground += usize::from(TANK.contains(&u.code) || u.category == "infantry");
@@ -145,10 +146,10 @@ impl Intel<'_> {
                 country,
                 p.superweapons,
                 |site, k, via, depth| {
-                    if YARD.contains(&site) {
+                    if b.kind(site) == Kind::ConYard {
                         return;
                     }
-                    let score = own.need(&enemy, via, k, b.get(k, "", 0, None)) >> depth;
+                    let score = own.need(b, &enemy, via, k, b.get(k, "", 0, None)) >> depth;
                     // Different possible purchases compete for the same funds.
                     let gain = premiums.entry(site.to_owned()).or_default();
                     *gain = (*gain).max(score);
@@ -162,20 +163,31 @@ impl Intel<'_> {
                 let c = target.object.code;
                 let s = target.stats;
                 let mut gain = premiums.get(c).copied().unwrap_or(0);
-                if FACTORY.contains(&c) && enemy.stock.count(c) == 1 {
-                    gain = gain.max(1750);
+                if b.kind(c) == Kind::Factory && enemy.stock.count(c) == 1 {
+                    gain = gain.max(knowledge::tech_premium(TechPremium::SingleFactory));
                 }
                 if s.factory == "aircraft" && enemy.bombers > 0 {
                     // Capacity is still lost when a second airfield remains.
-                    gain = gain.max(if enemy.pads == 1 { 4900 } else { 2300 });
+                    gain = gain.max(if enemy.pads == 1 {
+                        knowledge::tech_premium(TechPremium::SinglePad)
+                    } else {
+                        knowledge::tech_premium(TechPremium::ExtraPad)
+                    });
                 }
                 if own.air > 0 && enemy.blockers > 0 && (aa(s) || target.outage) {
-                    gain = gain.max(if target.outage { 4200 } else { 3200 });
+                    gain = gain.max(if target.outage {
+                        knowledge::tech_premium(TechPremium::AirBlockerOutage)
+                    } else {
+                        knowledge::tech_premium(TechPremium::AirBlocker)
+                    });
                 }
-                if c == "GAROBO" && enemy.stock.count("ROBO") > 0 && enemy.stock.count(c) == 1 {
-                    gain = gain.max(3000)
+                if c == knowledge::ROBO_CONTROL.0
+                    && enemy.stock.count(knowledge::ROBO_CONTROL.1) > 0
+                    && enemy.stock.count(c) == 1
+                {
+                    gain = gain.max(knowledge::tech_premium(TechPremium::RoboControl))
                 }
-                if YARD.contains(&c) {
+                if b.kind(c) == Kind::ConYard {
                     continue;
                 }
                 let old = target.value;

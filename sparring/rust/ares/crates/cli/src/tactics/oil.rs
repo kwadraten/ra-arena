@@ -83,6 +83,14 @@ pub(super) fn danger(t: &Turn, site: Cell, engineer: &Stats) -> bool {
     }) || t.intel.knowledge.hazards.iter().any(|h| h.contains(site))
 }
 
+fn oil_code(t: &Turn) -> String {
+    t.book
+        .codes_of_kind(Kind::Oil)
+        .first()
+        .cloned()
+        .unwrap_or_else(|| crate::knowledge::OIL_DEFAULT.to_owned())
+}
+
 fn prospect(t: &Turn, site: Cell, engineer: Stats, grant: bool) -> Option<Lot> {
     let w = t.w;
     let home = w.home;
@@ -90,7 +98,7 @@ fn prospect(t: &Turn, site: Cell, engineer: Stats, grant: bool) -> Option<Lot> {
     let visible = w
         .targets
         .values()
-        .any(|e| e.pos == site && e.code == "CAOILD" && !w.enemy(e.id));
+        .any(|e| e.pos == site && t.book.kind(e.code) == Kind::Oil && !w.enemy(e.id));
     if !t.map.in_playfield(site)
         || distance > 96
         || !visible && t.map.visible(site)
@@ -125,7 +133,7 @@ fn prospect(t: &Turn, site: Cell, engineer: Stats, grant: bool) -> Option<Lot> {
     if !controlled && distance > 25 && nearest.is_some_and(|them| them + 6 < distance) {
         return None;
     }
-    let b = t.book.get("CAOILD", "building", 0, None);
+    let b = t.book.get(&oil_code(t), "building", 0, None);
     let mut net = revenue(b, engineer, distance, grant && visible);
     // Do not budget the startup grant until the neutral owner is visible.
     // A long approach needs recurring revenue even if the grant is gone.
@@ -150,7 +158,11 @@ impl Claims {
         self.rest.retain(|_, end| now < *end);
         let mut captured = 0;
         self.confirmed.retain(|&p, until| {
-            if t.w.bases.iter().any(|b| b.code == "CAOILD" && b.pos == p) {
+            if t.w
+                .bases
+                .iter()
+                .any(|b| t.book.kind(b.code) == Kind::Oil && b.pos == p)
+            {
                 a.events.push("oil_acquired");
                 a.verified += 1;
                 captured += 1;
@@ -165,7 +177,11 @@ impl Claims {
             if t.w.bases.iter().any(|b| b.pos == p) || a.occupied.contains(id) {
                 return false;
             }
-            let Some(u) = t.ids.get(*id).filter(|u| ENGINEER.contains(&u.code)) else {
+            let Some(u) = t
+                .ids
+                .get(*id)
+                .filter(|u| t.book.has_role(u.code, UnitRole::Engineer))
+            else {
                 self.rest.insert(p, now.saturating_add(1600));
                 return false;
             };
@@ -195,7 +211,7 @@ impl Claims {
             .iter()
             .all(|k| t.policy.knobs.on(k))
             || t.map.atlas.sites.is_empty()
-            || !t.book.known("CAOILD")
+            || t.book.codes_of_kind(Kind::Oil).is_empty()
         {
             return 0;
         }
@@ -211,12 +227,12 @@ impl Claims {
         let engineer = w
             .units
             .iter()
-            .find(|u| ENGINEER.contains(&u.code))
+            .find(|u| t.book.has_role(u.code, UnitRole::Engineer))
             .map(|&u| t.book.profile(u))
             .or_else(|| {
                 w.offers.iter().find_map(|q| {
                     let code = text(q, "type");
-                    (q["kind"] == "produce" && ENGINEER.contains(&code))
+                    (q["kind"] == "produce" && t.book.has_role(code, UnitRole::Engineer))
                         .then(|| t.book.get(code, "infantry", 0, None))
                 })
             });
@@ -229,13 +245,15 @@ impl Claims {
             .atlas
             .sites
             .iter()
-            .filter(|(k, _)| k == "CAOILD")
+            .filter(|(k, _)| t.book.kind(k) == Kind::Oil)
             .take(32)
         {
-            if w.bases.iter().any(|b| b.pos == *site && b.code == "CAOILD")
+            if w.bases
+                .iter()
+                .any(|b| b.pos == *site && t.book.kind(b.code) == Kind::Oil)
                 || w.targets
                     .values()
-                    .any(|e| e.pos == *site && e.code == "CAOILD" && w.enemy(e.id))
+                    .any(|e| e.pos == *site && t.book.kind(e.code) == Kind::Oil && w.enemy(e.id))
             {
                 self.spent.insert(*site);
             }
@@ -258,14 +276,14 @@ impl Claims {
         lots.sort_by_key(|l| (std::cmp::Reverse(l.net), l.site.d(w.home), l.site));
         if w.frame <= 28000
             && a.forward.is_none()
-            && w.count(YARD) > 0
-            && w.count(REFINERY) > 0
+            && w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 0
+            && w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0
             && a.rear_alarm.is_none()
         {
             a.oil_jobs = lots.len().min(LIMIT);
         }
         for (&id, &u) in &t.ids.units {
-            if !ENGINEER.contains(&u.code)
+            if !t.book.has_role(u.code, UnitRole::Engineer)
                 || !t.book.profile(u).engineer
                 || a.occupied.contains(&id)
                 || missions.contains_key(&id)
@@ -281,7 +299,7 @@ impl Claims {
                         q["kind"] == "capture"
                             && w.targets.get(text(q, "target")).is_some_and(|e| {
                                 w.enemy(e.id)
-                                    && (YARD.contains(&e.code) || FACTORY.contains(&e.code))
+                                    && matches!(t.book.kind(e.code), Kind::ConYard | Kind::Factory)
                                     && e.pos.d(u.pos) <= 25
                             })
                     }))
@@ -308,9 +326,9 @@ impl Claims {
             let site = lot.site;
             let capture = w.actions(u).find(|q| {
                 q["kind"] == "capture"
-                    && w.targets
-                        .get(text(q, "target"))
-                        .is_some_and(|e| !w.enemy(e.id) && e.code == "CAOILD" && e.pos == site)
+                    && w.targets.get(text(q, "target")).is_some_and(|e| {
+                        !w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil && e.pos == site
+                    })
             });
             if capture.is_none() && (!u.can("march") || !w.view["exploredTerrain"].is_array()) {
                 continue;
@@ -377,7 +395,7 @@ impl Claims {
                         && t.w
                             .targets
                             .get(text(q, "target"))
-                            .is_some_and(|e| e.pos == j.site && e.code == "CAOILD")
+                            .is_some_and(|e| e.pos == j.site && t.book.kind(e.code) == Kind::Oil)
                 })
             {
                 j.capture = Some(t.w.frame);

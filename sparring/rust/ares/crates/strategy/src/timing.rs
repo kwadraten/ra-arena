@@ -51,13 +51,6 @@ pub struct TimingReport {
     pub gate_discount_bps: u32,
     pub wait_cost_per_900: i64,
     pub earliest_close_frame: Option<u32>,
-    pub latest_departure_frame: Option<u32>,
-}
-
-impl TimingReport {
-    pub fn primary(&self) -> Option<&TimingWindow> {
-        self.windows.first()
-    }
 }
 
 pub fn analyze(input: &TimingInput) -> TimingReport {
@@ -163,8 +156,7 @@ pub fn analyze(input: &TimingInput) -> TimingReport {
         .iter()
         .map(|w| w.gate_discount_bps)
         .max()
-        .unwrap_or(0)
-        .min(2_800);
+        .unwrap_or(0);
     let wait_cost_per_900 = windows
         .iter()
         .map(|w| w.wait_cost_per_900)
@@ -173,7 +165,6 @@ pub fn analyze(input: &TimingInput) -> TimingReport {
 
     TimingReport {
         earliest_close_frame: windows.iter().map(|w| w.closes_at_frame).min(),
-        latest_departure_frame: windows.iter().map(|w| w.latest_departure_frame).min(),
         windows,
         net_growth_delta_900,
         urgency_bps,
@@ -197,9 +188,9 @@ mod tests {
             enemy_tech_invested: 3000,
             ..Default::default()
         });
-        assert_eq!(r.primary().unwrap().kind, WindowKind::InvestmentVacuum);
-        assert_eq!(r.primary().unwrap().closes_at_frame, 4500);
-        assert_eq!(r.primary().unwrap().latest_departure_frame, 4100);
+        assert_eq!(r.windows[0].kind, WindowKind::InvestmentVacuum);
+        assert_eq!(r.windows[0].closes_at_frame, 4500);
+        assert_eq!(r.windows[0].latest_departure_frame, 4100);
         assert!(r.gate_discount_bps > 0);
     }
 
@@ -236,7 +227,7 @@ mod tests {
             ..Default::default()
         });
         assert!(r.windows.len() >= 2);
-        assert_eq!(r.primary().unwrap().kind, WindowKind::PowerOrRelocation);
+        assert_eq!(r.windows[0].kind, WindowKind::PowerOrRelocation);
         assert!(r.gate_discount_bps >= 2200);
     }
 }

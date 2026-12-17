@@ -107,7 +107,7 @@ fn controller_needs_a_viable_patient_screen_and_unclaimed_target() {
     assert!(!review(&b, &v, "YURI").admitted, "very low HP");
 }
 
-const RACK: &str = "[General]\nV3RocketType=CHILD\nV3RocketDamage=200\nV3RocketEliteDamage=400\nV3RocketTiltFrames=60\nV3RocketPauseFrames=0\n[CombatDamage]\nV3Warhead=Splash\nV3EliteWarhead=Splash\n[VehicleTypes]\n10=V3\n[V3]\nCost=800\nStrength=150\nArmor=light\nSpeed=4\nPrimary=Launch\nSpawns=CHILD\nSpawnsNumber=1\nSpawnRegenRate=400\n[Launch]\nDamage=1\nSpawner=yes\nRange=18\nMinimumRange=5\nROF=150\n[AircraftTypes]\n2=CHILD\n[CHILD]\nSpawned=yes\nMissileSpawn=yes\nArmor=light\nStrength=50\nSpeed=15\n[Splash]\nVerses=1,1,1,1,1,.7,1,1,.5,1,0\nCellSpread=1\nPercentAtMax=.25\n[BASE]\nCost=6000\nStrength=1000\n[APOC]\nSpeed=6\n";
+const RACK: &str = "[General]\nV3RocketType=CHILD\nV3RocketDamage=200\nV3RocketEliteDamage=400\nV3RocketTiltFrames=60\nV3RocketPauseFrames=0\n[CombatDamage]\nV3Warhead=Splash\nV3EliteWarhead=Splash\n[VehicleTypes]\n10=V3\n[V3]\nCost=800\nStrength=150\nArmor=light\nSpeed=4\nPrimary=Launch\nSpawns=CHILD\nSpawnsNumber=1\nSpawnRegenRate=400\n[Launch]\nDamage=1\nSpawner=yes\nRange=18\nMinimumRange=5\nROF=150\n[AircraftTypes]\n2=CHILD\n[CHILD]\nSpawned=yes\nMissileSpawn=yes\nArmor=light\nStrength=50\nSpeed=15\n[Splash]\nVerses=1,1,1,1,1,.7,1,1,.5,1,0\nCellSpread=1\nPercentAtMax=.25\n[BASE]\nCost=6000\nStrength=1000\n[APOC]\nSpeed=6\n[BuildingTypes]\n20=NACNST\n21=NAREFN\n22=NAWEAP\n[NACNST]\nConstructionYard=yes\n[NAREFN]\nDockUnload=yes\nNumberOfDocks=1\n[NAWEAP]\nFactory=UnitType\n";
 #[test]
 fn launcher_quote_requires_a_finishable_site_and_no_observed_screen() {
     let mut v = scenario("V3", "vehicle");

@@ -40,7 +40,11 @@ fn choose_barracks_then_change_producer_before_local_capture() {
     v["buildings"][2]["id"] = json!("rekey");
     v["production"] =
         json!([{"category":"infantry","state":"building","type":"SENGINEER","progress":98}]);
-    assert!(bot.decide(&v).unwrap().is_empty());
+    assert_eq!(
+        bot.decide(&v).unwrap(),
+        Vec::<String>::new(),
+        "tick 61 duplicate or repeated primary order"
+    );
     advance(&mut v, 62);
     v["production"] = json!([]);
     v["units"] = json!([obj("second", "SENGINEER", 34)]);
@@ -134,9 +138,11 @@ Factory=InfantryType
 [NACNST]
 Factory=BuildingType
 [GAPILE]
+Factory=InfantryType
 Capturable=yes
 Cost=500
 [GACNST]
+ConstructionYard=yes
 Capturable=yes
 [GAPOWR]
 Power=200

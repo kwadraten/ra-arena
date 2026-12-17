@@ -67,22 +67,15 @@ fn attack_time(f: &Fighter, c: OptionHit) -> Fire {
     let aim = if f.stats.primary.inviso { 16 } else { 32 };
     salvo(c.h, approach.max(f.ready) + aim)
 }
-fn class(t: Target) -> Kind {
-    let code = t.object.code;
-    if YARD.contains(&code) {
-        Kind::Yard
-    } else if FACTORY.contains(&code) {
-        Kind::Factory
-    } else if BARRACKS.contains(&code) {
-        Kind::Barracks
-    } else if t.stats.income > 0 {
-        Kind::Oil
-    } else if t.stats.power > 0 {
-        Kind::Power
-    } else if t.danger > 0 {
-        Kind::Defense
-    } else {
-        Kind::Other
+fn class(book: &Book, t: Target) -> Kind {
+    match book.kind(t.object.code) {
+        crate::rules::Kind::ConYard => Kind::Yard,
+        crate::rules::Kind::Factory => Kind::Factory,
+        crate::rules::Kind::Barracks => Kind::Barracks,
+        _ if t.stats.income > 0 => Kind::Oil,
+        _ if t.stats.power > 0 => Kind::Power,
+        _ if t.danger > 0 => Kind::Defense,
+        _ => Kind::Other,
     }
 }
 
@@ -107,6 +100,29 @@ fn count(t: &Turn, e: Target, group: &[&str]) -> usize {
                 && f.quality >= 35
                 && f.owner == text(e.object.raw, "owner")
                 && group.contains(&f.code.as_str())
+        })
+        .count();
+    visible.max(known)
+}
+
+fn count_kind(t: &Turn, e: Target, kind: crate::rules::Kind) -> usize {
+    let codes = t.book.codes_of_kind(kind);
+    let visible = t
+        .intel
+        .targets
+        .iter()
+        .filter(|f| same_owner(**f, e) && codes.iter().any(|c| c.as_str() == f.object.code))
+        .count();
+    let known = t
+        .intel
+        .knowledge
+        .contacts
+        .iter()
+        .filter(|f| {
+            f.fixed
+                && f.quality >= 35
+                && f.owner == text(e.object.raw, "owner")
+                && codes.iter().any(|c| c == &f.code)
         })
         .count();
     visible.max(known)
@@ -142,11 +158,7 @@ fn reserve(t: &Turn, e: Target, group: &[&Fighter]) -> Option<Fire> {
     }
     let mut best = None;
     let mut rate = 0;
-    for (barracks, code) in [
-        ("GAPILE", "GAPILL"),
-        ("NAHAND", "NALASR"),
-        ("YABRCK", "YAGGUN"),
-    ] {
+    for (barracks, code) in crate::knowledge::barracks_emplacements() {
         if count(t, e, &[barracks]) == 0 || !t.book.known(code) || !t.book.permitted(code) {
             continue;
         }
@@ -171,14 +183,13 @@ fn reserve(t: &Turn, e: Target, group: &[&Fighter]) -> Option<Fire> {
 }
 
 fn material(t: &Turn, a: &Activity, e: Target, team: &[&Fighter]) -> Site {
-    let kind = class(e);
-    let group = match kind {
-        Kind::Factory => FACTORY,
-        Kind::Barracks => BARRACKS,
-        Kind::Yard => YARD,
-        _ => &[],
+    let kind = class(t.book, e);
+    let last = match kind {
+        Kind::Factory => count_kind(t, e, crate::rules::Kind::Factory) == 1,
+        Kind::Barracks => count_kind(t, e, crate::rules::Kind::Barracks) == 1,
+        Kind::Yard => count_kind(t, e, crate::rules::Kind::ConYard) == 1,
+        _ => false,
     };
-    let last = !group.is_empty() && count(t, e, group) == 1;
     let price = price(e.stats);
     let repair = if e.stats.click_repair && t.book.repair_period > 0 {
         t.book.repair_step.saturating_mul(100) / t.book.repair_period
@@ -215,20 +226,12 @@ fn material(t: &Turn, a: &Activity, e: Target, team: &[&Fighter]) -> Site {
 }
 
 pub(super) fn producer(t: &Turn, e: Target) -> Option<(Stats, i32)> {
-    let (code, category, producers) = match e.object.code {
-        "NAHAND" => ("E2", "infantry", BARRACKS),
-        "GAPILE" => ("E1", "infantry", BARRACKS),
-        "YABRCK" => ("INIT", "infantry", BARRACKS),
-        "NAWEAP" => ("HTNK", "vehicle", FACTORY),
-        "GAWEAP" => ("MTNK", "vehicle", FACTORY),
-        "YAWEAP" => ("LTNK", "vehicle", FACTORY),
-        _ => return None,
-    };
+    let (code, category, producers) = crate::knowledge::producer(e.object.code)?;
     if !t.book.known(code) || !t.book.permitted(code) {
         return None;
     }
     let s = t.book.get(code, category, 0, None);
-    let period = period_for(t.book, s, count(t, e, producers).min(8), (1, 0));
+    let period = period_for(t.book, s, count_kind(t, e, producers).min(8), (1, 0));
     if period == 0 || !s.cost_known || s.speed <= 0 {
         return None;
     }

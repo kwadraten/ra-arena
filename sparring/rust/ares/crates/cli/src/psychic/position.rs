@@ -43,7 +43,7 @@ pub(super) fn withdraw<'a>(
         .filter(|e| e.enemy && u.pos.d(e.center()) <= 400)
         .filter_map(|e| {
             let hit = e.stats.hit(&s);
-            let crush = s.crushable && e.stats.crush;
+            let crush = e.stats.definitely_crushes(&s);
             // Parasite contact has no ordinary hit entry. A bite can
             // still kill infantry outright, or threaten a vehicle's
             // protection plan. Rate exposure without crediting damage.

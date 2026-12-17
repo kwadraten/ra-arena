@@ -37,7 +37,7 @@ impl Investment {
             || self.escort_goal(t.w.frame) != Some(q.site)
             || t.w.frame < q.checked
             || t.w.frame - q.checked > 32
-            || t.w.count(YARD) == 0
+            || t.w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
             || self
                 .transfer
                 .as_ref()
@@ -153,7 +153,7 @@ impl Convoy {
             exposed: !owned && (risk > 0 || d.losses > 0),
             corridor: !t.intel.knowledge.avoid(src, goal),
             urgent: t.intel.directive.trade.active(),
-            reserve: w.count(YARD) > 0,
+            reserve: w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 0,
             danger: hostile > 0
                 || t.intel
                     .targets
@@ -211,7 +211,10 @@ pub(super) fn score(t: &Turn, q: Cell, net: i64, fresh: bool, spare: bool) -> i6
         t.w.bases
             .iter()
             .filter(|b| {
-                YARD.contains(&b.code) || REFINERY.contains(&b.code) || FACTORY.contains(&b.code)
+                matches!(
+                    t.book.kind(b.code),
+                    Kind::ConYard | Kind::Refinery | Kind::Factory
+                )
             })
             .map(|b| cells(q, b.pos))
             .min()
@@ -227,12 +230,12 @@ pub(super) fn source<'a>(
     to: Cell,
 ) -> Option<(Object<'a>, &'static str, &'static str)> {
     let w = t.w;
-    if !enabled(t) || w.count(YARD) == 0 {
+    if !enabled(t) || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0 {
         return None;
     }
     let driver = w.units.iter().filter(|u| u.can("march"));
     let structures = w.bases.iter().filter(|b| {
-        w.count(YARD) > 1
+        w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 1
             && t.policy.redeploy == Some(true)
             && w.actions(**b).any(|q| q["kind"] == "undeploy")
     });
@@ -254,7 +257,7 @@ pub(super) fn source<'a>(
                 && b.pos == w.home
                 && w.bases.iter().any(|x| {
                     x.pos != b.pos
-                        && YARD.contains(&x.code)
+                        && t.book.kind(x.code) == Kind::ConYard
                         && x.hp.is_none_or(|hp| hp >= 65)
                         && x.pos.d(b.pos) > 100
                 })

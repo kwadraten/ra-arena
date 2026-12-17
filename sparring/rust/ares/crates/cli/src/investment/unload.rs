@@ -29,24 +29,35 @@ impl Berth {
         let w = t.w;
         if !t.policy.knobs.on("unload")
             || !t.policy.knobs.on("economy")
-            || w.count(MINER) != 1
-            || w.count(REFINERY) != 1
+            || w.count_codes(t.book.codes_of_role(Role::Miner)) != 1
+            || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) != 1
         {
             return None;
         }
-        let (&id, &u) = t.ids.units.iter().find(|(_, u)| MINER.contains(&u.code))?;
-        let &home = w.bases.iter().find(|o| REFINERY.contains(&o.code))?;
+        let (&id, &u) = t
+            .ids
+            .units
+            .iter()
+            .find(|(_, u)| t.book.has_role(u.code, Role::Miner))?;
+        let &home = w
+            .bases
+            .iter()
+            .find(|o| t.book.kind(o.code) == Kind::Refinery)?;
         let cap = t.book.profile(u).storage;
-        if !matches!(
-            (u.code, home.code, cap),
-            ("CMIN", "GAREFN", 20) | ("HARV", "NAREFN", 40)
-        ) || !(0..=cap).contains(&num(u.raw, "cargo")?)
+        if cap <= 0
+            || !(0..=cap).contains(&num(u.raw, "cargo")?)
             || !t.book.deposits_at(u.code, home.code)
+            || t.book.free_unit(home.code) != Some(u.code)
+            || t.book.kind(home.code) != Kind::Refinery
             || home.hp != Some(100)
         {
             return None;
         }
-        let allied = u.code == "CMIN";
+        let allied = t
+            .book
+            .codes_of_kind(Kind::Refinery)
+            .first()
+            .is_some_and(|code| code == home.code);
         let since = match old {
             Some((last, pos, kind, first, f))
                 if last == id

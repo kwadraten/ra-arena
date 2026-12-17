@@ -108,12 +108,12 @@ fn wants(t: &Turn, u: Object, s: Stats, evacuate: bool) -> bool {
         || slot.base <= 0
         || slot.reload <= 0
         || !matches!(u.hp, Some(40..=100))
-        || !matches!(u.code, "GGI" | "E1" | "DESO")
+        || crate::knowledge::posture_unit(u.code).is_none()
         || u.category != "infantry"
     {
         return false;
     }
-    let area = u.code == "DESO";
+    let area = crate::knowledge::posture_unit(u.code) == Some(crate::knowledge::PostureUnit::Deso);
     let field = if area && slot.radiates() && t.policy.knobs.on("field-exposure") {
         t.book.radiation.as_ref()
     } else {
@@ -133,10 +133,9 @@ fn wants(t: &Turn, u: Object, s: Stats, evacuate: bool) -> bool {
     let mut armor = 0;
     for e in t.intel.targets.iter().filter(|e| e.enemy) {
         let d = u.pos.d(e.object.pos);
-        if e.stats.crush
-            && !e.stats.air
+        if !e.stats.air
             && d <= 16
-            && (s.deployed_crushable || d <= 4 && s.crushable || e.object.code == "BFRT")
+            && (e.stats.crushes(&s, true) || d <= 4 && e.stats.crushes(&s, false))
         {
             return false;
         }
@@ -183,17 +182,19 @@ fn wants(t: &Turn, u: Object, s: Stats, evacuate: bool) -> bool {
         {
             continue;
         }
-        let target = match u.code {
-            "GGI" => e.stats.air || matches!(e.object.category, "vehicle" | "aircraft"),
-            "E1" => {
+        let target = match crate::knowledge::posture_unit(u.code) {
+            Some(crate::knowledge::PostureUnit::Ggi) => {
+                e.stats.air || matches!(e.object.category, "vehicle" | "aircraft")
+            }
+            Some(crate::knowledge::PostureUnit::Rifle) => {
                 !e.stats.air
                     && (s.primary.range < slot.range
                         && !within(u.pos, e.object.pos, s.primary.range)
                         || i64::from(slot.damage(&e.stats)) * i64::from(s.primary.reload)
                             > i64::from(s.primary.damage(&e.stats)) * i64::from(slot.reload))
             }
-            "DESO" => e.object.category == "infantry",
-            _ => false,
+            Some(crate::knowledge::PostureUnit::Deso) => e.object.category == "infantry",
+            None => false,
         };
         count += usize::from(target);
     }
@@ -245,7 +246,7 @@ fn shift<'a>(t: &Turn<'_, 'a>, u: Object, s: &Stats, rejoin: bool) -> Option<(&'
             .filter(|o| {
                 o.id != u.id
                     && o.category == u.category
-                    && combatant(o.code)
+                    && combatant(t.book, o.code)
                     && o.hp.is_some_and(|hp| hp >= 60)
                     && o.pos.d(u.pos) <= 100
             })
@@ -309,7 +310,7 @@ fn make_room<'a>(
     tasks: &mut Activity,
     out: &mut Plan<'a>,
 ) -> bool {
-    if u.code != "DESO"
+    if crate::knowledge::posture_unit(u.code) != Some(crate::knowledge::PostureUnit::Deso)
         || !t.policy.knobs.on("field-exposure")
         || !s.deployed.radiates()
         || t.book.radiation.is_none()
@@ -431,9 +432,9 @@ impl Posture {
                     || self.states.len() >= 128
                     || w.limit == 0
                     || !matches!(u.category, "vehicle" | "infantry")
-                    || !combatant(u.code)
+                    || !combatant(t.book, u.code)
                     || !t.book.known(u.code)
-                    || (!save(u) && !matches!(u.code, "GGI" | "E1" | "DESO")))
+                    || (!save(u) && crate::knowledge::posture_unit(u.code).is_none()))
             {
                 continue;
             }
@@ -640,7 +641,8 @@ impl Posture {
                 valid && orders.iter().any(|id| id == text(a, "id"))
             }) {
                 if let State::Setting { at, pos, .. } = r.next
-                    && u.code == "DESO"
+                    && crate::knowledge::posture_unit(u.code)
+                        == Some(crate::knowledge::PostureUnit::Deso)
                     && let Some(rad) = &t.book.radiation
                 {
                     let slot = t.book.profile(u).deployed;

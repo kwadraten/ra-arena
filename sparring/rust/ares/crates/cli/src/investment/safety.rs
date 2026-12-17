@@ -73,7 +73,7 @@ fn refuge(t: &Turn, u: Object, used: &std::collections::BTreeSet<Cell>) -> Optio
     for &b in
         t.w.bases
             .iter()
-            .filter(|b| REFINERY.contains(&b.code) && t.book.deposits_at(u.code, b.code))
+            .filter(|b| t.book.kind(b.code) == Kind::Refinery && t.book.deposits_at(u.code, b.code))
             .take(12)
     {
         let gate = dock(b);
@@ -122,7 +122,8 @@ impl Safety {
             now.saturating_sub(j.start) < if j.released { 5400 } else { 2400 }
                 && !a.occupied.contains(id)
                 && t.ids.get(*id).is_some_and(|u| {
-                    matches!(u.code, "HARV" | "CMIN")
+                    t.book.has_role(u.code, Role::Miner)
+                        && t.book.mine_crew(u.code).is_none()
                         && u.can("march")
                         && num(u.raw, "cargo").is_some()
                 })
@@ -132,7 +133,9 @@ impl Safety {
             .ids
             .units
             .iter()
-            .filter(|(_, u)| matches!(u.code, "HARV" | "CMIN"))
+            .filter(|(_, u)| {
+                t.book.has_role(u.code, Role::Miner) && t.book.mine_crew(u.code).is_none()
+            })
             .take(32)
         {
             if a.occupied.contains(&id) || !u.can("march") || !t.book.known(u.code) {
@@ -327,7 +330,7 @@ impl Safety {
             t.w.bases
                 .iter()
                 .filter(|b| {
-                    REFINERY.contains(&b.code)
+                    t.book.kind(b.code) == Kind::Refinery
                         && t.book.deposits_at(u.code, b.code)
                         && danger(t, dock(**b)) == 0
                 })

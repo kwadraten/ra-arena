@@ -1,7 +1,7 @@
 //! Information gain for one-click reconnaissance in public observations.
 //! A static deposit or starting cell says nothing about who occupies it.
 use super::{Activity, Cell, Kind, Turn};
-use crate::economy::{FACTORY, LAB, REFINERY, YARD};
+use crate::rules::Kind as TypeKind;
 use std::cmp::Reverse;
 
 fn stencil(p: Cell, r: i32) -> [Cell; 9] {
@@ -56,9 +56,10 @@ pub(super) fn choose(t: &Turn, r: i32) -> Option<Cell> {
         .filter(|c| c.fixed && c.quality < 100)
         .take(128)
     {
-        let key = [YARD, FACTORY, REFINERY, LAB]
-            .iter()
-            .any(|codes| codes.contains(&contact.code.as_str()));
+        let key = matches!(
+            t.book.kind(&contact.code),
+            TypeKind::ConYard | TypeKind::Factory | TypeKind::Refinery | TypeKind::Lab
+        );
         offer(contact.cell, if key { 16 } else { 9 });
     }
     if let Some(goal) = k.stale_goal {

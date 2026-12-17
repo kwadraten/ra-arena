@@ -91,7 +91,7 @@ fn with(v: &Value, f: impl FnOnce(&Turn, &mut Investment, &mut Activity)) {
 fn scenario(v: &Value, extra: &str, f: impl FnOnce(&Turn, &mut Investment, &mut Activity)) {
     let book = compile(&format!(
         "{}{}",
-        "[VehicleTypes]\n5=HTNK\n6=SMCV\n[BuildingTypes]\n3=NAWEAP\n4=NAREFN\n5=NADEPT\n[NACNST]\nCost=3000\nUndeploysInto=SMCV\n[NAWEAP]\nCost=2000\n[NAREFN]\nCost=2000\nFreeUnit=HARV\n[NADEPT]\nCost=800\n[HARV]\nSpeed=4\nCost=1400\nStorage=40\n[HTNK]\nSpeed=6\n[SMCV]\nCost=3000\nSpeed=4\nDeploysInto=NACNST",
+        "[General]\nBaseUnit=SMCV\n[VehicleTypes]\n5=HTNK\n6=SMCV\n[BuildingTypes]\n3=NAWEAP\n4=NAREFN\n5=NADEPT\n6=NACNST\n[NACNST]\nConstructionYard=yes\nCost=3000\nUndeploysInto=SMCV\n[NAWEAP]\nFactory=UnitType\nCost=2000\n[NAREFN]\nDockUnload=yes\nNumberOfDocks=1\nCost=2000\nFreeUnit=HARV\n[NADEPT]\nCost=800\n[HARV]\nHarvester=yes\nDock=NAREFN\nSpeed=4\nCost=1400\nStorage=40\n[HTNK]\nSpeed=6\n[SMCV]\nCost=3000\nSpeed=4\nDeploysInto=NACNST",
         extra
     ));
     let mut map = Geography::default();

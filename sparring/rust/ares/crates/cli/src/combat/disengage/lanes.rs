@@ -46,7 +46,12 @@ pub(super) fn goal(t: &Turn, g: &Group, threat: Cell) -> Cell {
     let base =
         t.w.bases
             .iter()
-            .filter(|o| YARD.contains(&o.code) || REFINERY.contains(&o.code))
+            .filter(|o| {
+                matches!(
+                    t.book.kind(o.code),
+                    crate::rules::Kind::ConYard | crate::rules::Kind::Refinery
+                )
+            })
             .min_by_key(|o| o.pos.d(g.at))
             .map_or(t.w.home, |b| b.pos);
     let mut best = None;

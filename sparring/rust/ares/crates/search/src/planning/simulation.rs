@@ -327,6 +327,12 @@ impl Sim {
         }
         let mobile = self.mobile(e, i) && !e.controller(i);
         let hold = !mobile || model == Reply::Hold;
+        if mobile
+            && !hold
+            && let Some(j) = self.crush_contact(e, i)
+        {
+            return Act::Cross(j, self.pieces[j].at);
+        }
         let old = self.pieces[i].order;
         if !mobile && self.pieces[i].ready > now {
             return old;
@@ -377,6 +383,29 @@ impl Sim {
     }
     /// The initial choice is binding. Later orders are considered only if
     /// this unit and its intended target still have compatible ownership.
+    fn crush_contact(&self, e: &Evidence, i: usize) -> Option<usize> {
+        if e.b.crush.is_empty() || e.b.actors[i].speed <= 0 {
+            return None;
+        }
+        let reach = e.b.actors[i].speed * STEP + SCALE / 2;
+        let from = self.pieces[i].at;
+        let mut candidates = self.alive & !self.hidden & !(self.warped | self.aloft);
+        let mut best = None;
+        let mut distance = i32::MAX;
+        while candidates != 0 {
+            let j = candidates.trailing_zeros() as usize;
+            candidates &= candidates - 1;
+            if self.same(i, j) || !e.b.can_crush(i, j) || self.pieces[j].hp <= 0 {
+                continue;
+            }
+            let d = from.distance(self.pieces[j].at);
+            if d <= reach && d < distance {
+                distance = d;
+                best = Some(j);
+            }
+        }
+        best
+    }
     pub fn orders(&mut self, e: &Evidence, actions: &[u8], previous: Option<&[u8]>) {
         for (i, &slot) in actions.iter().take(e.b.menus.len()).enumerate() {
             if previous.is_some_and(|p| p[i] == slot)
@@ -416,6 +445,7 @@ impl Sim {
         let mut cast = [None; MAX_ACTORS];
         let mut attackers = [0u64; MAX_ACTORS];
         let mut kites = [u8::MAX; crate::MAX_FRIENDS];
+        let mut crossings = [None; MAX_ACTORS];
         self.release(e);
         if !self.pending.is_empty() {
             self.arrivals(e, now, tick, &mut loss, &mut attackers);
@@ -443,6 +473,13 @@ impl Sim {
             } else {
                 p.order
             };
+            if let Act::Cross(j, end) = order {
+                if e.b.can_crush(i, j) {
+                    crossings[i] = Some((j, end));
+                } else {
+                    order = Act::Guard;
+                }
+            }
             let auto = if enemy { model } else { Reply::Nearest };
             let scan = if model.adverse() {
                 e.drives[i].latest
@@ -607,20 +644,33 @@ impl Sim {
                 (&mut loss, &mut attackers),
             );
         }
-        for i in 0..e.b.menus.len() {
-            if let Act::Cross(j, end) = self.pieces[i].order
-                && self.alive & bit(i) != 0
-                && !self.same(i, j)
-            {
-                if self.alive & !untouchable & bit(j) != 0
-                    && next[i] != self.pieces[i].at
-                    && contact(self.pieces[i].at, next[i], self.pieces[j].at, next[j])
+        for i in 0..e.n {
+            let Some((j, end)) = crossings[i] else {
+                continue;
+            };
+            if self.alive & bit(i) == 0 {
+                continue;
+            }
+            let side = self.side(i);
+            let from = self.pieces[i].at;
+            let to = next[i];
+            if from == to {
+                continue;
+            }
+            for k in 0..e.n {
+                if self.side(k) == side
+                    || self.alive & bit(k) == 0
+                    || untouchable & bit(k) != 0
+                    || !e.b.can_crush(i, k)
                 {
-                    loss[j] = loss[j].max(self.pieces[j].hp);
+                    continue;
                 }
-                if self.pieces[j].hp <= loss[j] || next[i] == end {
-                    self.pieces[i].order = Act::Guard;
+                if contact(from, to, self.pieces[k].at, next[k]) {
+                    loss[k] = loss[k].max(self.pieces[k].hp);
                 }
+            }
+            if i < e.b.menus.len() && (self.pieces[j].hp <= loss[j] || to == end) {
+                self.pieces[i].order = Act::Guard;
             }
         }
         if (1..=7).contains(&tick) && !e.c.squads.is_empty() {

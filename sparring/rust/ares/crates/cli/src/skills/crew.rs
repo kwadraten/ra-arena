@@ -4,7 +4,6 @@
 use super::{away_from_fire, loaded, vehicle};
 use crate::{
     combat::{Activity, Turn},
-    economy::MINER,
     execute::{Intent, Plan},
     world::{Cell, Object, text},
 };
@@ -35,25 +34,13 @@ struct Pending {
 }
 
 fn crew_priority(code: &str) -> Option<i32> {
-    Some(match code {
-        "GGI" => 100,
-        "CLEG" => 95,
-        "DESO" => 90,
-        "SHK" => 85,
-        "YURI" | "YURIPR" => 82,
-        "TANY" | "BORIS" | "GHOST" | "SNIPE" | "VIRUS" => 78,
-        "FLAKT" => 72,
-        "INIT" => 70,
-        "E1" => 68,
-        "E2" => 62,
-        _ => return None,
-    })
+    crate::knowledge::crew_priority(code)
 }
 
 fn is_crew_carrier(turn: &Turn, u: Object) -> bool {
     let s = turn.book.profile(u);
-    vehicle(u)
-        && !MINER.contains(&u.code)
+    vehicle(turn.book, u)
+        && !turn.book.has_role(u.code, crate::rules::Role::Miner)
         && !s.naval
         && !s.air
         && s.seats > 0
@@ -278,18 +265,26 @@ pub(crate) fn open_seats(turn: &Turn) -> usize {
     if !turn.policy.knobs.on("carrier-crew") {
         return 0;
     }
-    let bfrt = turn.w.count(&["BFRT"]);
+    let open_crew = turn
+        .w
+        .units
+        .iter()
+        .filter_map(|u| {
+            let facts = turn.book.facts(u.code);
+            (facts.open_top && facts.seats > 0).then_some(facts.seats.clamp(1, 4) as usize)
+        })
+        .sum::<usize>();
     let empty_fv = turn
         .w
         .units
         .iter()
         .filter(|u| {
-            u.code == "FV"
+            crate::knowledge::contains_code(crate::knowledge::CodeSet::Ifv, u.code)
                 && !turn.w.actions(**u).any(|a| a["kind"] == "unload")
                 && text(u.raw, "mode") != "repair"
         })
         .count();
-    let desired = bfrt * 4 + empty_fv.min(2);
+    let desired = open_crew + empty_fv.min(2);
     let current = turn
         .w
         .units

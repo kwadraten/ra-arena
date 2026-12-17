@@ -120,6 +120,72 @@ fn unit(b: &Book, k: &str) -> Stats {
 }
 
 #[test]
+fn omni_crusher_and_resistance_follow_interaction_predicate() {
+    let b = compile(
+        "[FV]
+OmniCrusher=yes
+[APOC]
+Crushable=no",
+    );
+    let omni = unit(&b, "FV");
+    let tank = unit(&b, "APOC");
+    let plant = b.get("PLANT", "building", 0, None);
+    assert!(omni.omni_crush && !omni.crush);
+    assert!(omni.crushes(&tank, true));
+    assert!(omni.definitely_crushes(&tank));
+    assert!(!omni.crushes(&plant, false));
+    let ordinary = unit(
+        &compile(
+            "[APOC]
+Crusher=yes
+[FV]
+Crushable=no",
+        ),
+        "APOC",
+    );
+    assert!(!ordinary.crushes(&tank, false));
+
+    let resistant = compile(
+        "[FV]
+OmniCrusher=yes
+[APOC]
+Crushable=no
+OmniCrushResistant=yes",
+    );
+    let protected = unit(&resistant, "APOC");
+    assert!(!unit(&resistant, "FV").crushes(&protected, false));
+    assert!(!unit(&resistant, "FV").definitely_crushes(&protected));
+
+    let posture = compile(
+        "[APOC]
+Crusher=yes
+[I]
+Crushable=yes
+[YURI]
+Crushable=yes
+DeployedCrushable=no",
+    );
+    let apoc = unit(&posture, "APOC");
+    let e1 = posture.get("I", "infantry", 0, None);
+    let ggi = posture.get("YURI", "infantry", 0, None);
+    assert!(apoc.crushes(&e1, false) && apoc.crushes(&e1, true));
+    assert!(apoc.definitely_crushes(&e1));
+    assert!(apoc.crushes(&ggi, false) && !apoc.crushes(&ggi, true));
+    assert!(!apoc.definitely_crushes(&ggi));
+    let bf = unit(
+        &compile(
+            "[FV]
+OmniCrusher=yes
+[YURI]
+Crushable=yes
+DeployedCrushable=no",
+        ),
+        "FV",
+    );
+    assert!(bf.definitely_crushes(&ggi));
+}
+
+#[test]
 fn motion_and_target_lock_gates_vary_independently() {
     for (ini, locked, auto) in [
         ("", true, false),
@@ -263,4 +329,95 @@ fn vehicle_turn_rate_and_scan_delay_follow_effective_rules_independently_of_rank
         }
         assert_eq!(b.get("UNKNOWN", "vehicle", 0, None).rot, 0);
     }
+}
+
+#[test]
+fn special_ability_facts_follow_the_rule_slots() {
+    let b = compile(
+        "[VehicleTypes]
+10=BFRT
+11=DISK
+12=DLPH
+[AircraftTypes]
+10=SCHP
+[InfantryTypes]
+10=BORIS
+11=SHK
+12=ENGINEER
+[BFRT]
+Passengers=5
+OpenTopped=yes
+OmniCrusher=yes
+OmniCrushResistant=yes
+[SCHP]
+IsSimpleDeployer=yes
+DeployFire=yes
+Primary=Gun
+Secondary=Gun
+[BORIS]
+Primary=Gun
+Secondary=Flare
+AirstrikeTeam=2
+[Flare]
+Damage=1
+Range=12
+Warhead=AirstrikeFlare
+[AirstrikeFlare]
+Airstrike=yes
+[SHK]
+Primary=Gun
+Secondary=AssaultBolt
+[AssaultBolt]
+Damage=10
+Range=1
+Warhead=ElectricAssault
+[ElectricAssault]
+ElectricAssault=yes
+[DISK]
+Primary=Gun
+Secondary=DiskDrain
+[DiskDrain]
+Damage=1
+Range=2
+DrainWeapon=yes
+[ENGINEER]
+Primary=DefuseKit
+[DefuseKit]
+Damage=1
+Range=1
+Warhead=BombDisarm
+[BombDisarm]
+BombDisarm=yes
+[DLPH]
+Naval=yes
+SensorsSight=8
+",
+    );
+    let bfrt = b.facts("BFRT");
+    assert!(bfrt.omni_crush && bfrt.omni_resistant);
+    assert!(bfrt.open_top && bfrt.is_crew_carrier);
+    assert!(bfrt.seats == 5);
+    let schp = b.facts("SCHP");
+    assert!(schp.deployer && schp.deployed_fire);
+    let boris = b.facts("BORIS");
+    assert!(boris.airstrike && boris.airstrike_team == 2);
+    assert!(b.facts("SHK").electric_assault);
+    assert!(b.facts("DISK").drain);
+    assert!(b.facts("ENGINEER").bomb_disarm);
+    assert_eq!(b.facts("DLPH").sensors_sight, 8);
+}
+
+#[test]
+fn absent_general_keys_use_documented_stock_fallbacks() {
+    let b = compile("");
+    assert_eq!(b.build_speed, 700);
+    assert_eq!(b.normal_targeting_delay, 27);
+    assert_eq!(b.repair_period, 14); // 0.016 * 900 frames truncated
+    assert_eq!(b.repair_percent, 150);
+    assert_eq!(b.refund_rate, 500);
+    assert_eq!(b.building_red, 25);
+    assert_eq!(b.gather, 19); // HarvesterLoadRate=2 -> 2 * 9 + 1
+    assert_eq!(b.builds, 54);
+    assert_eq!((b.ore, b.gems), (25, 50));
+    assert_eq!(b.shelter.range, 5 * SCALE);
 }

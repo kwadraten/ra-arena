@@ -15,11 +15,8 @@ pub(super) fn known(t: &Turn, code: &str, category: &str) -> Option<(i32, i32)> 
 pub(super) fn mobile(t: &Turn, goal: Cell) -> Option<(i32, i32)> {
     let w = t.w;
     let mut best = None;
-    for (i, (mcv, depot)) in [("AMCV", "GADEPT"), ("SMCV", "NADEPT"), ("PCV", "YAGRND")]
-        .iter()
-        .copied()
-        .enumerate()
-    {
+    for links in crate::knowledge::YARD_LINKS {
+        let (mcv, depot) = (links.mcv, links.repair);
         let offered = w
             .offers
             .iter()
@@ -27,7 +24,7 @@ pub(super) fn mobile(t: &Turn, goal: Cell) -> Option<(i32, i32)> {
         let extra = w.count(&[mcv]) > 0
             || list(w.view, "production").iter().any(|q| q["type"] == mcv)
             || w.count(YARD) > 1 && t.policy.redeploy == Some(true);
-        if !offered && w.count(&[YARD[i]]) == 0 && !extra {
+        if !offered && w.count(&[links.yard]) == 0 && !extra {
             continue;
         }
         let speed = t.book.get(mcv, "vehicle", 0, None).speed;

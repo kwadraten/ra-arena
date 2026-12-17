@@ -42,8 +42,8 @@ impl Escort {
             || a.rear_alarm.is_some()
             || a.forward.is_some()
             || now > 16000
-            || w.count(YARD) == 0
-            || w.count(REFINERY) == 0
+            || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
+            || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0
         {
             self.lead = None;
             return;
@@ -51,7 +51,7 @@ impl Escort {
         let funded = !running.is_empty()
             || list(w.view, "production")
                 .iter()
-                .any(|q| ENGINEER.contains(&text(q, "type")));
+                .any(|q| t.book.has_role(text(q, "type"), UnitRole::Engineer));
         let Some(lot) = lots
             .iter()
             .find(|l| self.lead.as_ref().is_some_and(|j| j.site == l.site))

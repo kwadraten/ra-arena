@@ -1,11 +1,20 @@
 use super::*;
 use crate::{
     geography::Geography,
-    options::{Options, Policy},
+    options::{Options, Overrides, Policy},
     rules::tests::compile,
     strategic::Intel,
     tracking::Registry,
 };
+
+#[test]
+fn director_registry_defaults_match_strategy_weights() {
+    // `Weights` derives PartialEq over every field, so this catches any drift
+    // between the `director.*` registry defaults and `Weights::default()`.
+    let registry = director_weights(&Overrides::default());
+    let legacy = ares_strategy::director::Weights::default();
+    assert_eq!(registry, legacy, "director parameter defaults drifted");
+}
 fn view() -> Value {
     json!({"tick":400,"frame":6400,"rally":[12,14],"units":[{"id":"a","type":"HTNK","category":"vehicle","x":12,"y":10,"health":100}],
         "buildings":[{"id":"q","type":"NACNST","category":"building","x":12,"y":14},{"id":"w","type":"NAWEAP","category":"building","x":15,"y":14},
@@ -16,7 +25,7 @@ fn view() -> Value {
 }
 fn fixture(v: &Value, policy: Policy, f: impl FnOnce(&Turn)) {
     let book = compile(
-        "[General]\nBuildSpeed=.7\nMultipleFactory=.6\n[VehicleTypes]\n9=HTNK\n[BuildingTypes]\n3=NACNST\n4=NAWEAP\n5=NAREFN\n[NACNST]\nCost=3000\nFactory=BuildingType\n[NAWEAP]\nCost=1800\nPower=-20\nFactory=UnitType\n[NAREFN]\nCost=2000\n[HTNK]\nPrimary=Gun\nCost=900\nArmor=heavy\nStrength=440\nSpeed=6\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1\n[YURI]\nArmor=none\nStrength=125\nCost=800\n[HARV]\nArmor=heavy\nStrength=800\nCost=1400\n[Mind]\nRange=7\nROF=40",
+        "[General]\nBuildSpeed=.7\nMultipleFactory=.6\n[VehicleTypes]\n9=HTNK\n[BuildingTypes]\n3=NACNST\n4=NAWEAP\n5=NAREFN\n[NACNST]\nCost=3000\nFactory=BuildingType\n[NAWEAP]\nCost=1800\nPower=-20\nFactory=UnitType\n[NAREFN]\nDockUnload=yes\nNumberOfDocks=1\nCost=2000\n[HTNK]\nPrimary=Gun\nCost=900\nArmor=heavy\nStrength=440\nSpeed=6\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1\n[YURI]\nArmor=none\nStrength=125\nCost=800\n[HARV]\nHarvester=yes\nDock=NAREFN\nArmor=heavy\nStrength=800\nCost=1400\n[Mind]\nRange=7\nROF=40",
     );
     let w = World::read(v).unwrap();
     let g = Geography::default();
@@ -133,9 +142,15 @@ fn tactical_opportunity_for_a_controller_requires_screen_and_susceptible_target(
         .unwrap()
         .push(json!({"id":"y","type":"YURI","category":"infantry","x":12,"y":11,"health":100}));
     v["enemies"] = json!([{"id":"e","type":"HARV","category":"vehicle","x":17,"y":12,"owner":"r","health":100}]);
-    fixture(&v, Policy::default(), |t| assert_eq!(field(t), 900 + 200));
+    fixture(&v, Policy::default(), |t| {
+        let tank = crate::valuation::strength(t.book.get("HTNK", "vehicle", 0, None), 100);
+        assert_eq!(field(t), tank + 200)
+    });
     v["enemies"][0]["type"] = json!("HTNK");
-    fixture(&v, Policy::default(), |t| assert_eq!(field(t), 900 + 600));
+    fixture(&v, Policy::default(), |t| {
+        let tank = crate::valuation::strength(t.book.get("HTNK", "vehicle", 0, None), 100);
+        assert_eq!(field(t), tank + 600)
+    });
     v["units"].as_array_mut().unwrap().remove(0);
     fixture(&v, Policy::default(), |t| assert_eq!(field(t), 120));
 }
@@ -167,7 +182,7 @@ fn no_progress_decays_and_retreat_or_a_new_axis_can_reset_it() {
 
 fn radar_project(age: u32, offer: bool, power: i32, ablate: bool) -> Option<Project> {
     let book = compile(
-        "[General]\nPrerequisiteRadar=NARADR,GAAIRC\nPrerequisiteTech=NATECH\n[BuildingTypes]\n3=NACNST\n4=NAWEAP\n5=NAREFN\n6=NARADR\n7=NATECH\n[NACNST]\nCost=3000\nFactory=BuildingType\n[NAWEAP]\nCost=1800\nFactory=UnitType\n[NARADR]\nCost=1000\nPower=-50\n[NATECH]\nCost=2000\nPower=-100\nPrerequisite=NAWEAP,RADAR,NACNST\n[APOC]\nPrerequisite=NAWEAP,TECH\n[HARV]\nStrength=790\nCost=1400\nArmor=heavy",
+        "[General]\nPrerequisiteRadar=NARADR,GAAIRC\nPrerequisiteTech=NATECH\n[BuildingTypes]\n3=NACNST\n4=NAWEAP\n5=NAREFN\n6=NARADR\n7=NATECH\n[NACNST]\nCost=3000\nFactory=BuildingType\n[NAWEAP]\nCost=1800\nFactory=UnitType\n[NAREFN]\nDockUnload=yes\nNumberOfDocks=1\nCost=2000\n[NARADR]\nRadar=yes\nCost=1000\nPower=-50\n[NATECH]\nCost=2000\nPower=-100\nPrerequisite=NAWEAP,RADAR,NACNST\n[APOC]\nPrerequisite=NAWEAP,TECH\n[HARV]\nHarvester=yes\nDock=NAREFN\nStrength=790\nCost=1400\nArmor=heavy",
     );
     let policy = if ablate {
         Options::parse(["--ablate", "tech-path"].map(Into::into))
@@ -236,7 +251,7 @@ fn planner_persists_last_strategy_outputs_and_resets_when_ablated() {
         {"id":"eb","type":"GACNST","owner":"p2","category":"building","x":80,"y":14,"health":100}
     ]);
     let book = compile(
-        "[General]\nBuildSpeed=.7\nMultipleFactory=.6\n[VehicleTypes]\n9=HTNK\n[BuildingTypes]\n3=NACNST\n4=NAWEAP\n5=NAREFN\n6=GACNST\n[NACNST]\nCost=3000\nFactory=BuildingType\n[GACNST]\nCost=3000\nFactory=BuildingType\n[NAWEAP]\nCost=1800\nPower=-20\nFactory=UnitType\n[NAREFN]\nCost=2000\n[HTNK]\nPrimary=Gun\nCost=900\nArmor=heavy\nStrength=440\nSpeed=6\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1",
+        "[General]\nBuildSpeed=.7\nMultipleFactory=.6\n[VehicleTypes]\n9=HTNK\n[BuildingTypes]\n3=NACNST\n4=NAWEAP\n5=NAREFN\n6=GACNST\n[NACNST]\nCost=3000\nFactory=BuildingType\n[GACNST]\nCost=3000\nFactory=BuildingType\n[NAWEAP]\nCost=1800\nPower=-20\nFactory=UnitType\n[NAREFN]\nDockUnload=yes\nNumberOfDocks=1\nCost=2000\n[HTNK]\nPrimary=Gun\nCost=900\nArmor=heavy\nStrength=440\nSpeed=6\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1",
     );
     let run_with_args = |plan: &mut Planner, v: &Value, args: &[&str]| {
         let policy = Options::parse(args.iter().map(std::ffi::OsString::from))

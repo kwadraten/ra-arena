@@ -73,7 +73,10 @@ fn occupied(t: &Turn) -> BTreeSet<Cell> {
                 taken.insert(Cell(b.pos.0 + i, b.pos.1 + j));
             }
         }
-        if FACTORY.contains(&b.code) || REFINERY.contains(&b.code) || BARRACKS.contains(&b.code) {
+        if matches!(
+            t.book.kind(b.code),
+            Kind::Factory | Kind::Refinery | Kind::Barracks
+        ) {
             for i in -1..=x.clamp(1, 12) {
                 for j in 0..3 {
                     taken.insert(Cell(b.pos.0 + i, b.pos.1 + y + j));
@@ -82,9 +85,9 @@ fn occupied(t: &Turn) -> BTreeSet<Cell> {
         }
     }
     for u in
-        t.w.units
-            .iter()
-            .filter(|u| MINER.contains(&u.code) || t.book.yard_for(u.code).is_some())
+        t.w.units.iter().filter(|u| {
+            t.book.has_role(u.code, UnitRole::Miner) || t.book.yard_for(u.code).is_some()
+        })
     {
         taken.insert(u.pos);
     }

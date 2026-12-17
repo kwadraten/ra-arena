@@ -13,7 +13,9 @@ pub(super) fn repair_reserve(turn: &Turn) -> i32 {
     turn.w
         .bases
         .iter()
-        .filter(|b| b.hp.is_some_and(|hp| hp < 95) && crate::emergency::importance(b.code) >= 3)
+        .filter(|b| {
+            b.hp.is_some_and(|hp| hp < 95) && crate::emergency::importance(turn.book, b.code) >= 3
+        })
         .map(|&b| {
             let s = turn.book.profile(b);
             if !s.click_repair {
@@ -38,10 +40,10 @@ fn price(
     m: &Investment,
     p: &Production,
     a: &Activity,
-    r: Request,
+    r: &Request,
     lane: usize,
 ) -> Option<Item> {
-    let code = r.code;
+    let code = r.code.as_str();
     let category = CATEGORIES[lane];
     let cost = p.quote(t, code, category)?;
     let (cycle, real) = p.billing(t, code, category);
@@ -51,27 +53,30 @@ fn price(
     }
     let w = t.w;
     let op = &t.intel.directive.operation;
-    let worker = MINER.contains(&code);
-    let refinery = REFINERY.contains(&code);
-    let combat = TANK.contains(&code)
-        || matches!(
-            code,
-            "FV" | "HTK"
-                | "YTNK"
-                | "SREF"
-                | "TELE"
-                | "V3"
-                | "BFRT"
-                | "MIND"
-                | "DISK"
-                | "ZEP"
-                | "ORCA"
-                | "BEAG"
-        );
+    let worker = t.book.role(code) == Role::Miner;
+    let refinery = t.book.kind(code) == Kind::Refinery;
+    let stats = t.book.get(code, category, 0, None);
+    let profile = stats.lanchester_profile(0);
+    let combat = !stats.building
+        && !matches!(category, "building" | "defense")
+        && !t.book.has_role(code, Role::Miner)
+        && !t.book.has_role(code, Role::Engineer)
+        && !stats.spy
+        && !stats.engineer
+        && !stats.repair
+        && (profile.can_hit_ground
+            || profile.can_hit_air
+            || profile.control_slots > 0
+            || profile.parasite
+            || stats.primary.spawner
+            || stats.secondary.spawner
+            || stats.demolition
+            || (!stats.body_known && stats.primary.range == 0 && stats.secondary.range == 0));
     let expansion = m.request.is_some_and(|(_, c)| code == c);
     let replacement = combat && op.required > op.available && !op.assault;
-    let restore =
-        worker && m.active == 0 && w.count(REFINERY) > 0 || code == "YAREFN" && m.active == 0;
+    let restore = worker && m.active == 0 && count_kind(w, t.book, Kind::Refinery) > 0
+        || code == crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri).refinery
+            && m.active == 0;
     let mut worth = (i32::from(r.priority) - 170) * 20;
     // Credit the incremental, time-weighted operating surplus only.
     // Queue billing still gates starts. Do not borrow hypothetical deposits.
@@ -92,9 +97,9 @@ fn price(
     };
     // A redundant production line needs positive *funded* throughput.
     // A new country's unlock or an explicit walking-base request has other value.
-    if FACTORY.contains(&code) && w.count(&[code]) > 0 && !expansion {
-        let extra = w.count(FACTORY);
-        let worker_shortage = m.active < extra + 1 && w.count(&["CAOILD"]) == 0;
+    if t.book.kind(code) == Kind::Factory && w.count(&[code]) > 0 && !expansion {
+        let extra = count_kind(w, t.book, Kind::Factory);
+        let worker_shortage = m.active < extra + 1 && count_kind(w, t.book, Kind::Oil) == 0;
         let extension = a.extension.request.is_some_and(|(_, c)| c == code);
         if !extension {
             let v = a.outlook.unit_price.max(450);
@@ -130,10 +135,8 @@ fn price(
         || combat && (m.imminent || w.count(TANK) < 2) && r.priority >= 220;
     let release = if expansion
         && m.funded_unlock() != Some(code)
-        && matches!(
-            code,
-            "AMCV" | "SMCV" | "PCV" | "NADEPT" | "GADEPT" | "YAGRND"
-        ) {
+        && (t.book.role(code) == Role::Mcv || crate::knowledge::is_repair_depot(code))
+    {
         cost
     } else {
         0
@@ -172,26 +175,29 @@ pub(super) fn suggest<'a>(
     let mut blocked = [false; LANES];
     let mut choices: Vec<Candidate> = Vec::new();
     requests.sort_by_key(|r| Reverse(r.priority));
-    for &r in requests.iter() {
+    for r in requests.iter() {
         let Some(&action) = w
             .offers
             .iter()
-            .find(|q| q["kind"] == "produce" && q["type"] == r.code)
+            .find(|q| q["kind"] == "produce" && q["type"] == r.code.as_str())
         else {
             continue;
         };
         let cat = text(action, "category");
         if !p.can_request(cat)
+            || p.queued_this_frame(cat, t.w.frame)
             || list(w.view, "production")
                 .iter()
-                .any(|q| q["category"] == cat)
+                .any(|q| text(q, "category") == cat && text(q, "state") == "paused")
         {
             continue;
         }
         let Some(lane) = CATEGORIES.iter().position(|&c| c == cat) else {
             continue;
         };
-        if blocked[lane] || counts[lane] >= 4 || choices.iter().any(|c| c.action["type"] == r.code)
+        if blocked[lane]
+            || counts[lane] >= 4
+            || choices.iter().any(|c| c.action["type"] == r.code.as_str())
         {
             continue;
         }
@@ -200,7 +206,11 @@ pub(super) fn suggest<'a>(
             // purchase on the same production line. Keep other lanes alive.
             blocked[lane] = r.priority >= 235
                 || m.active == 0
-                    && (MINER.contains(&r.code) && w.count(REFINERY) > 0 || r.code == "YAREFN");
+                    && (t.book.role(r.code.as_str()) == Role::Miner
+                        && count_kind(w, t.book, Kind::Refinery) > 0
+                        || r.code
+                            == crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri)
+                                .refinery);
             continue;
         };
         // An urgent defensive response must not push a higher-priority

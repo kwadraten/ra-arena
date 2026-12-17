@@ -1,9 +1,8 @@
 //! Opportunity loss in three funding scenarios, not an enemy balance estimate.
 use crate::{
-    economy::FACTORY,
     options::{Policy, Style},
     production::period_for,
-    rules::{Book, Stats},
+    rules::{Book, Kind, Stats},
     strategic::{Intel, Target, building, output},
     world::{World, list, text, valid},
 };
@@ -52,7 +51,7 @@ fn periodic(s: Stats) -> i32 {
 }
 
 impl Industry {
-    fn add(&mut self, code: &str, s: Stats, power: i32, visible: bool) {
+    fn add(&mut self, code: &str, s: Stats, power: i32, visible: bool, kind: Kind) {
         if visible {
             self.known += 1;
         } else {
@@ -71,16 +70,12 @@ impl Industry {
         }
         if s.factory == "vehicle" {
             self.sites += 1;
-            if visible && FACTORY.contains(&code) {
+            if visible && kind == Kind::Factory {
                 self.visible_factories += 1;
             }
             if self.product.is_empty() {
-                self.product = match code {
-                    "GAWEAP" => "MTNK",
-                    "NAWEAP" => "HTNK",
-                    "YAWEAP" => "LTNK",
-                    _ => "",
-                };
+                self.product =
+                    crate::knowledge::yard_links_by_factory(code).map_or("", |links| links.tank);
             }
         }
     }
@@ -159,12 +154,13 @@ fn evaluate(b: &Book, industry: Industry, item: Stats, base: [i32; 3], d: Delta)
     }
 }
 
-fn correct(t: &mut Target, industry: Industry, mut loss: Loss, style: Style) {
+fn correct(b: &Book, t: &mut Target, industry: Industry, mut loss: Loss, style: Style) {
     // Replace only the corresponding heuristic component, not the entire target
     // price. Existing blackout scores represent disabled defenses, not production.
-    let previous = if FACTORY.contains(&t.object.code) {
+    let kind = b.kind(t.object.code);
+    let previous = if kind == Kind::Factory {
         1550 / industry.visible_factories.max(1)
-    } else if t.object.code == "CAOILD" {
+    } else if kind == Kind::Oil {
         if matches!(style, Style::Economy | Style::Control) {
             1250
         } else {
@@ -207,6 +203,7 @@ pub fn apply(w: &World, b: &Book, intel: &mut Intel, policy: Policy) {
             t.stats,
             output(t.stats, t.object),
             true,
+            b.kind(t.object.code),
         );
     }
     for c in intel.knowledge.contacts.iter().take(512) {
@@ -227,7 +224,7 @@ pub fn apply(w: &World, b: &Book, intel: &mut Intel, policy: Policy) {
         } else {
             s.power
         };
-        g.add(&c.code, s, generation, false);
+        g.add(&c.code, s, generation, false, b.kind(&c.code));
     }
     let mut scenarios = BTreeMap::new();
     for (owner, g) in &mut owners {
@@ -268,7 +265,7 @@ pub fn apply(w: &World, b: &Book, intel: &mut Intel, policy: Policy) {
             .entry((owner, d))
             .or_insert_with(|| evaluate(b, g, item, base, d));
 
-        correct(t, g, loss, policy.style);
+        correct(b, t, g, loss, policy.style);
     }
     if siege::rank(w, b, intel, &owners) || !cache.is_empty() {
         intel.objective = intel
@@ -288,7 +285,7 @@ mod tests {
 
     fn rules() -> Book {
         compile(
-            "[General]\nBuildSpeed=.7\nMultipleFactory=.8\n[BuildingTypes]\n3=GAWEAP\n4=GAPOWR\n5=CAOILD\n6=DRAIN\n[VehicleTypes]\n8=MTNK\n[MTNK]\nCost=700\nBuildTimeMultiplier=1.5\n[GAWEAP]\nCost=2000\nPower=-25\nFactory=UnitType\n[GAPOWR]\nCost=800\nPower=200\n[CAOILD]\nProduceCashDelay=100\nProduceCashAmount=20\n[DRAIN]\nPower=-305\n",
+            "[General]\nBuildSpeed=.7\nMultipleFactory=.8\n[BuildingTypes]\n3=GAWEAP\n4=GAPOWR\n5=CAOILD\n6=DRAIN\n[VehicleTypes]\n8=MTNK\n[MTNK]\nCost=700\nBuildTimeMultiplier=1.5\n[GAWEAP]\nCost=2000\nPower=-25\nFactory=UnitType\n[GAPOWR]\nCost=800\nPower=200\n[CAOILD]\nProduceCashDelay=100\nProduceCashAmount=20\nCapturable=yes\n[DRAIN]\nPower=-305\n",
         )
     }
     fn view() -> Value {

@@ -98,7 +98,7 @@ fn write(book: &Book, mut dest: impl Write) -> io::Result<()> {
               "fragments":([1,2].map(|depth|book.fragments(code,0,depth).map(|(count,p)|(count,p.base,p.range)))),
               "control":s.primary.effect==Effect::Control,"parasite":s.primary.effect==Effect::Parasite,
               "rack":book.spawn(code).map(|r|r.kind.as_str()),"air":s.air,"naval":s.naval,
-              "crush":s.crush,"building":s.building,"retailBuilding":s.counts_as_building(),"baseUnit":book.base_unit(code),"stationaryDefense":s.powered,
+              "crush":s.crush,"omniCrush":s.omni_crush,"omniResistant":s.omni_crush_resistant,"building":s.building,"retailBuilding":s.counts_as_building(),"baseUnit":book.base_unit(code),"stationaryDefense":s.powered,
               "immuneToControl":s.immune_to_control(),"immuneToParasite":s.immune_to_parasite(),
               "suicideSlots":[s.primary.suicide,s.secondary.suicide],"capacity":s.control_slots,"leash":s.control_limit,"passive":s.passive,
               "primary":format!("{:?}",s.primary.status),"secondary":format!("{:?}",s.secondary.status)})

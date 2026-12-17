@@ -21,6 +21,7 @@ mod infiltration;
 mod intercept;
 mod investment;
 mod kiting;
+mod knowledge;
 mod launchers;
 mod learn;
 mod ledger;
@@ -44,6 +45,7 @@ mod salvage;
 mod shelters;
 mod skills;
 mod skirmishes;
+mod special;
 mod steer;
 mod strategic;
 mod support;
@@ -53,6 +55,7 @@ mod tap;
 mod territory;
 mod tower;
 mod tracking;
+mod valuation;
 mod watch;
 mod world;
 use serde_json::Value;
@@ -83,6 +86,7 @@ struct Bot {
     memory: memory::Memory,
     production: production::Production,
     skills: skills::Manager,
+    special: special::Special,
     spies: infiltration::CellTeam,
     investment: investment::Investment,
     outpost: outpost::Outpost,
@@ -169,7 +173,7 @@ impl Bot {
             && let Some(base) = w
                 .bases
                 .iter()
-                .filter(|u| economy::YARD.contains(&u.code))
+                .filter(|u| self.book.kind(u.code) == rules::Kind::ConYard)
                 .min_by_key(|u| (anchor.d(u.pos), u.pos))
         {
             self.home = Some(base.pos);
@@ -276,7 +280,7 @@ impl Bot {
             intel: &intel,
             policy: self.policy,
         };
-        if self.diagnostics.is_some() || self.policy.knobs.on("timing") {
+        if self.policy.knobs.on("timing") {
             self.combat.calibration.observe(&turn);
         }
         mark("strategy");
@@ -400,6 +404,7 @@ impl Bot {
         if self.policy.knobs.on("specials") {
             self.skills.plan(&turn, &mut tasks, &mut plan);
             self.airsea.plan(&turn, &mut tasks, &mut plan);
+            self.special.plan(&turn, &mut tasks, &mut plan);
         }
         if self.policy.knobs.on("towers") {
             self.towers.plan(&turn, &mut tasks, &mut plan);
@@ -486,7 +491,7 @@ impl Bot {
         if self.policy.knobs.on("mind") {
             self.psychic.submitted(&turn, &orders);
         }
-        if self.diagnostics.is_some() || self.policy.knobs.on("timing") {
+        if self.policy.knobs.on("timing") {
             self.combat.calibration.submitted(&turn, &orders);
         }
         self.support.submitted(&turn, &orders);
@@ -522,6 +527,7 @@ impl Bot {
         self.tactics.submitted(&turn, &orders, &dispatched);
         self.spies.submitted(&turn, &orders, &dispatched);
         self.skills.submitted(&turn, &orders);
+        self.special.submitted(&turn, &orders);
         mark("receipts");
         if let Some(file) = &mut self.diagnostics {
             let forecast = self.production.forecast(&turn, 384);

@@ -16,10 +16,9 @@
 //! Recheck next view. A disappearing engineer alone never earns repair credit.
 use crate::{
     combat::{Activity, Turn},
-    economy::{BARRACKS, ENGINEER, FACTORY, LAB, REFINERY, YARD},
     execute::{Intent, Plan},
     params::P,
-    rules::{Book, Stats},
+    rules::{Book, Kind, Role, Stats},
     world::{Cell, Object, list, text},
 };
 use ares_tasks::Actor;
@@ -68,21 +67,8 @@ pub struct Emergency {
     hold: BTreeMap<Place, u32>,
 }
 
-pub(crate) fn importance(code: &str) -> i64 {
-    if YARD.contains(&code) {
-        5
-    } else if code == "GTGCAN" || FACTORY.contains(&code) {
-        4
-    } else if REFINERY.contains(&code)
-        || LAB.contains(&code)
-        || matches!(code, "NANRCT" | "GAWEAT" | "NAMISL" | "YAPPET")
-    {
-        3
-    } else if matches!(code, "TESLA" | "ATESLA" | "YAPSYT" | "GAAIRC" | "AMRADR") {
-        2
-    } else {
-        0
-    }
+pub(crate) fn importance(book: &Book, code: &str) -> i64 {
+    crate::knowledge::importance(book, code)
 }
 
 // Fixed point HP/1000 per frame. Cost mirrors the native sequence of integer divisions,
@@ -315,13 +301,13 @@ fn assess(t: &Turn, b: Object, st: Stats, eta: u32, cost: i64, loss: i64) -> Opt
         net,
         cost,
         value: i64::from(st.price),
-        priority: importance(b.code),
+        priority: importance(t.book, b.code),
         full: st.full,
     }
     .score()
 }
 
-pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
+pub fn needs(t: &Turn) -> Vec<(u8, String)> {
     let w = t.w;
     if w.cash.unwrap_or(0) < 1400
         || w.surplus.is_none_or(|x| x < 0)
@@ -334,15 +320,16 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
     {
         return vec![];
     }
-    let Some(&code) = ENGINEER.iter().find(|&&c| {
+    let Some(code) = t.book.codes_of_role(Role::Engineer).iter().find_map(|c| {
         w.offers
             .iter()
-            .any(|a| a["kind"] == "produce" && a["type"] == c)
+            .any(|a| a["kind"] == "produce" && a["type"] == c.as_str())
+            .then(|| c.clone())
     }) else {
         return vec![];
     };
-    let engineer = t.book.get(code, "infantry", 0, None);
-    let count = w.count(BARRACKS);
+    let engineer = t.book.get(&code, "infantry", 0, None);
+    let count = w.count_codes(t.book.codes_of_kind(Kind::Barracks));
     let Some(train) = t.book.duration(engineer, count) else {
         return vec![];
     };
@@ -359,14 +346,14 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
     for &b in w
         .bases
         .iter()
-        .filter(|b| importance(b.code) >= 4 && b.hp.is_some_and(|hp| hp <= 45))
+        .filter(|b| importance(t.book, b.code) >= 4 && b.hp.is_some_and(|hp| hp <= 45))
         .take(8)
     {
         let stats = t.book.profile(b);
         for &r in w
             .bases
             .iter()
-            .filter(|r| BARRACKS.contains(&r.code))
+            .filter(|r| t.book.kind(r.code) == Kind::Barracks)
             .take(4)
         {
             let Some(hops) = gate_walk(t, r.pos, b, stats) else {
@@ -419,7 +406,7 @@ fn exposed(t: &Turn, u: Object, s: Stats) -> bool {
                 return false;
             }
             let h = e.stats.hit(&s);
-            (d <= 2 && e.stats.crush && s.crushable)
+            (d <= 2 && e.stats.definitely_crushes(&s))
                 || (h.damage > 0
                     && d <= (h.range / 256).clamp(0, 32).pow(2)
                     && d >= (h.min / 256).clamp(0, 32).pow(2)
@@ -540,7 +527,7 @@ impl Emergency {
             let Some(hp) = b.hp else {
                 continue;
             };
-            if importance(b.code) == 0 || !t.book.known(b.code) {
+            if importance(t.book, b.code) == 0 || !t.book.known(b.code) {
                 continue;
             }
             let st = t.book.profile(b);
@@ -580,9 +567,9 @@ impl Emergency {
             }
             let oil = w.actions(u).any(|a| {
                 a["kind"] == "capture"
-                    && w.targets
-                        .get(text(a, "target"))
-                        .is_some_and(|o| o.code == "CAOILD" && u.pos.d(o.pos) <= 4)
+                    && w.targets.get(text(a, "target")).is_some_and(|o| {
+                        o.code == crate::knowledge::OIL_DEFAULT && u.pos.d(o.pos) <= 4
+                    })
             });
             for a in w.actions(u).filter(|a| a["kind"] == "engineer_repair") {
                 let Some(&(b, st, loss, hp)) = sites.get(text(a, "target")) else {
@@ -602,7 +589,7 @@ impl Emergency {
                     continue;
                 };
                 let cost = i64::from(es.price)
-                    + if oil && !YARD.contains(&b.code) {
+                    + if oil && t.book.kind(b.code) != Kind::ConYard {
                         700
                     } else {
                         0

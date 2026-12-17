@@ -3,8 +3,8 @@ use crate::{
     combat::{Activity, Turn},
     economy::*,
     execute::{Intent, Plan},
-    rules::{Effect, Stats},
-    strategic::{point, price},
+    rules::{Book, Effect, Kind, Role as UnitRole, Stats},
+    strategic::point,
     world::*,
 };
 use ares_tasks::Actor;
@@ -49,14 +49,14 @@ struct Damage {
     hits: u8,
     last: Option<u32>,
 }
-fn vehicle(o: Object) -> bool {
-    o.category == "vehicle" || TANK.contains(&o.code) || MINER.contains(&o.code)
+fn vehicle(book: &Book, o: Object) -> bool {
+    o.category == "vehicle" || TANK.contains(&o.code) || book.has_role(o.code, UnitRole::Miner)
 }
 fn bomb(code: &str) -> bool {
-    matches!(code, "IVAN" | "TERROR" | "DTRUCK")
+    crate::knowledge::contains_code(crate::knowledge::CodeSet::Bomb, code)
 }
 fn marksman(code: &str) -> bool {
-    matches!(code, "SNIPE" | "GHOST" | "TANY" | "BORIS" | "VIRUS")
+    crate::knowledge::contains_code(crate::knowledge::CodeSet::Marksman, code)
 }
 fn loaded(turn: &Turn, o: Object) -> bool {
     turn.w.actions(o).any(|a| a["kind"] == "unload") || text(o.raw, "mode") == "repair"
@@ -91,7 +91,8 @@ fn pay_gain(turn: &Turn, p: Cell, weapon: Stats) -> i64 {
     for &u in turn.w.units.iter().chain(&turn.w.bases) {
         let s = turn.book.profile(u);
         let blast = weapon.blast(&s).at(point(p).distance(point(u.pos)));
-        gain -= i64::from(price(s)) * i64::from(blast.min(s.hp(u))) / i64::from(s.full);
+        gain -= i64::from(crate::valuation::strength(s, 100)) * i64::from(blast.min(s.hp(u)))
+            / i64::from(s.full.max(1));
     }
     gain
 }
@@ -109,7 +110,9 @@ impl Manager {
                 found.push(t.center());
             }
         }
-        let drone = turn.book.get("DRON", "vehicle", 0, None);
+        let drone = turn
+            .book
+            .get(crate::knowledge::DRONE_CODE, "vehicle", 0, None);
         for (&id, &o) in &turn.ids.units {
             let s = turn.book.profile(o);
             if let Some(&(old, hp, rank)) = turn.ids.previous.get(&id) {
@@ -117,7 +120,7 @@ impl Manager {
                     tasks.events.push("rank_increased");
                     tasks.verified += 1;
                 }
-                if !vehicle(o) || turn.ids.elapsed > 48 || !drone.can_parasite(&s) {
+                if !vehicle(turn.book, o) || turn.ids.elapsed > 48 || !drone.can_parasite(&s) {
                     continue;
                 }
                 if self
@@ -418,7 +421,7 @@ impl Manager {
             .filter_map(|(&id, &o)| {
                 let hp = o.hp?;
                 if hp >= 100
-                    || !vehicle(o)
+                    || !vehicle(turn.book, o)
                     || self.cool.contains_key(&id)
                     || self.healing.contains_key(&id)
                     || tasks.occupied.contains(&id)
@@ -450,25 +453,24 @@ impl Manager {
                 })
                 .min_by_key(|(_, u)| o.pos.d(u.pos))
                 .map(|(&k, _)| k);
-            let base = w
-                .bases
-                .iter()
-                .filter(|&&b| {
-                    turn.policy.experimental_entry
-                        && b.category == "building"
-                        && turn.book.profile(b).repair
-                        && b.hp.is_some_and(|h| h > 50)
-                        && o.pos.d(b.pos) <= 625
-                        && w.cash.unwrap_or(0) > 150
-                        && self.healing.values().all(|m| m.station != Some(b.pos))
-                        && o.can("enter")
-                        && !w
-                            .units
-                            .iter()
-                            .any(|u| u.id != o.id && vehicle(*u) && u.pos.d(b.pos) <= 9)
-                })
-                .min_by_key(|u| u.pos.d(o.pos))
-                .map(|u| u.pos);
+            let base =
+                w.bases
+                    .iter()
+                    .filter(|&&b| {
+                        turn.policy.experimental_entry
+                            && b.category == "building"
+                            && turn.book.profile(b).repair
+                            && b.hp.is_some_and(|h| h > 50)
+                            && o.pos.d(b.pos) <= 625
+                            && w.cash.unwrap_or(0) > 150
+                            && self.healing.values().all(|m| m.station != Some(b.pos))
+                            && o.can("enter")
+                            && !w.units.iter().any(|u| {
+                                u.id != o.id && vehicle(turn.book, *u) && u.pos.d(b.pos) <= 9
+                            })
+                    })
+                    .min_by_key(|u| u.pos.d(o.pos))
+                    .map(|u| u.pos);
             if doctor.is_none() && base.is_none() {
                 continue;
             }
@@ -520,7 +522,7 @@ impl Manager {
                     && turn.map.visible(b.pos)
                     && w.units
                         .iter()
-                        .all(|x| x.id == u.id || !vehicle(*x) || x.pos.d(b.pos) > 16)
+                        .all(|x| x.id == u.id || !vehicle(turn.book, *x) || x.pos.d(b.pos) > 16)
                 {
                     out.push((239, Intent::Interact(u, "enter", *b)));
                 }
@@ -528,7 +530,9 @@ impl Manager {
         }
     }
     fn quarantine<'a>(&self, turn: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
-        let drone = turn.book.get("DRON", "vehicle", 0, None);
+        let drone = turn
+            .book
+            .get(crate::knowledge::DRONE_CODE, "vehicle", 0, None);
         let w = turn.w;
         for (&id, d) in &self.risk {
             let Some(u) = turn.ids.get(id) else {
@@ -542,7 +546,7 @@ impl Manager {
             let neighbors = w
                 .units
                 .iter()
-                .filter(|v| v.id != u.id && vehicle(**v) && u.pos.d(v.pos) < 36)
+                .filter(|v| v.id != u.id && vehicle(turn.book, **v) && u.pos.d(v.pos) < 36)
                 .count();
             if neighbors == 0 {
                 continue;
@@ -556,11 +560,13 @@ impl Manager {
                 && neighbors >= 2
                 && no_support
                 && s.veteran == 0
-                && !MINER.contains(&u.code)
+                && !turn.book.has_role(u.code, UnitRole::Miner)
                 && !s.explodes
             {
                 for (&shooter, &a) in &turn.ids.units {
-                    if shooter == id || tasks.occupied.contains(&shooter) || MINER.contains(&a.code)
+                    if shooter == id
+                        || tasks.occupied.contains(&shooter)
+                        || turn.book.has_role(a.code, UnitRole::Miner)
                     {
                         continue;
                     }
@@ -596,7 +602,7 @@ impl Manager {
                     .max_by_key(|(_, p)| {
                         w.units
                             .iter()
-                            .filter(|v| v.id != u.id && vehicle(**v))
+                            .filter(|v| v.id != u.id && vehicle(turn.book, **v))
                             .map(|v| p.d(v.pos))
                             .min()
                     });
@@ -623,7 +629,7 @@ impl Manager {
                 && u.can("recycle")
                 && self.risk.get(&k).is_some_and(|d| d.hits >= 2)
                 && u.hp.is_some_and(|v| v < 20)
-                && !MINER.contains(&u.code)
+                && !turn.book.has_role(u.code, UnitRole::Miner)
                 && let Some(&b) = w.bases.iter().find(|&&o| {
                     turn.book.profile(o).grinder
                         && o.category == "building"
@@ -710,7 +716,7 @@ impl Manager {
             }
         }
         for &u in &w.units {
-            if u.code != "SPY" {
+            if !turn.book.has_role(u.code, UnitRole::Spy) {
                 continue;
             }
             for a in w
@@ -718,9 +724,10 @@ impl Manager {
                 .filter(|a| a["kind"] == "infiltrate" && orders.iter().any(|s| a["id"] == *s))
             {
                 if let Some(t) = w.targets.get(text(a, "target")) {
-                    let category = if BARRACKS.contains(&t.code) {
+                    let kind = turn.book.kind(t.code);
+                    let category = if kind == Kind::Barracks {
                         "infantry"
-                    } else if FACTORY.contains(&t.code) {
+                    } else if kind == Kind::Factory {
                         "vehicle"
                     } else {
                         continue;

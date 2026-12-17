@@ -33,6 +33,8 @@ Enslaves=CREW
 SlavesNumber=5
 SlaveReloadRate=25
 [YAREFN]
+DockUnload=yes
+NumberOfDocks=1
 Cost=1750
 BuildTimeMultiplier=1.15
 UndeploysInto=SMIN

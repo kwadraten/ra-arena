@@ -3,11 +3,10 @@
 use super::*;
 mod delivery;
 mod finance;
-use crate::{navigation::Navigation, production::Production};
+use crate::{navigation::Navigation, production::Production, rules::Book};
 
 const HORIZON: i32 = 9600;
 const SAMPLE: u32 = 128;
-const MOBILE: &[&str] = &["AMCV", "SMCV", "PCV"];
 
 #[derive(Default, Clone, Copy)]
 struct Stock {
@@ -149,6 +148,18 @@ fn pending(w: &World, types: &[&str]) -> bool {
         .iter()
         .any(|q| types.contains(&text(q, "type")))
 }
+fn pending_kind(w: &World, book: &Book, kind: Kind) -> bool {
+    list(w.view, "production").iter().any(|q| {
+        let code = text(q, "type");
+        book.codes_of_kind(kind).iter().any(|c| c.as_str() == code)
+    })
+}
+fn pending_role(w: &World, book: &Book, role: Role) -> bool {
+    list(w.view, "production").iter().any(|q| {
+        let code = text(q, "type");
+        book.codes_of_role(role).iter().any(|c| c.as_str() == code)
+    })
+}
 
 /// Both legs must finish on known ground. A partial A* result by itself
 /// is never sufficient evidence for ordering the spare MCV. At most two
@@ -228,7 +239,12 @@ pub(super) fn connected(
     let Some(dest) = near else {
         return false;
     };
-    let worker = if u.code == "AMCV" { "CMIN" } else { "HARV" };
+    let worker =
+        if u.code == crate::knowledge::yard_links_for(crate::knowledge::Faction::Alliance).mcv {
+            crate::knowledge::yard_links_for(crate::knowledge::Faction::Alliance).worker
+        } else {
+            crate::knowledge::yard_links_for(crate::knowledge::Faction::Soviet).worker
+        };
     let car = Object {
         pos: goal,
         code: worker,
@@ -241,9 +257,9 @@ pub(super) fn connected(
 fn cost(t: &Turn, code: &str, category: &str) -> Option<(i32, i32)> {
     let s = t.book.get(code, category, 0, None);
     let n = if category == "building" {
-        t.w.count(YARD)
+        t.w.count_codes(t.book.codes_of_kind(Kind::ConYard))
     } else {
-        t.w.count(FACTORY)
+        t.w.count_codes(t.book.codes_of_kind(Kind::Factory))
     };
     (s.cost_known && s.price > 0).then_some((s.price, t.book.duration(s, n.max(1))?))
 }
@@ -345,15 +361,16 @@ impl Investment {
         let mut best = None;
         let assisted = convoy::enabled(t);
         let reuse = assisted
-            && (w.count(MOBILE) > 0 || w.count(YARD) > 1 && t.policy.redeploy == Some(true));
+            && (w.count_codes(t.book.codes_of_role(Role::Mcv)) > 0
+                || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 1
+                    && t.policy.redeploy == Some(true));
         for &f in &self.reserve.live {
             if f.cells < 12
                 || w.home.d(f.pos) > 64 * 64
                     && (!reuse
-                        || !w
-                            .bases
-                            .iter()
-                            .any(|b| YARD.contains(&b.code) && b.pos.d(f.pos) <= 64 * 64))
+                        || !w.bases.iter().any(|b| {
+                            t.book.kind(b.code) == Kind::ConYard && b.pos.d(f.pos) <= 64 * 64
+                        }))
                 || self
                     .reserve
                     .retry
@@ -374,7 +391,7 @@ impl Investment {
             let gate = w
                 .bases
                 .iter()
-                .filter(|b| REFINERY.contains(&b.code))
+                .filter(|b| t.book.kind(b.code) == Kind::Refinery)
                 .map(|&b| dock(b))
                 .min_by_key(|p| p.d(f.pos))?;
             let d = cells(gate, f.pos);
@@ -384,7 +401,7 @@ impl Investment {
             let Some(base) = w
                 .bases
                 .iter()
-                .filter(|&&b| t.book.profile(b).base_normal || YARD.contains(&b.code))
+                .filter(|&&b| t.book.profile(b).base_normal || t.book.kind(b.code) == Kind::ConYard)
                 .min_by_key(|b| b.pos.d(f.pos))
             else {
                 continue;
@@ -397,7 +414,8 @@ impl Investment {
                 };
                 let extra = w.count(&[mcv]) > 0
                     || pending(w, &[mcv])
-                    || w.count(YARD) > 1 && t.policy.redeploy == Some(true);
+                    || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 1
+                        && t.policy.redeploy == Some(true);
                 if !extra {
                     delay += tm;
                     price += cm;
@@ -523,11 +541,13 @@ impl Investment {
         }
         let assisted = convoy::enabled(t);
         let reuse = assisted
-            && w.count(YARD) > 0
-            && (w.count(MOBILE) > 0 || w.count(YARD) > 1 && t.policy.redeploy == Some(true));
+            && w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 0
+            && (w.count_codes(t.book.codes_of_role(Role::Mcv)) > 0
+                || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 1
+                    && t.policy.redeploy == Some(true));
         if w.frame < (if reuse { 640 } else { 3100 })
             || self.reserve.live.is_empty()
-            || w.count(REFINERY) == 0
+            || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0
             || self.selling
         {
             return;
@@ -538,11 +558,10 @@ impl Investment {
         else {
             return;
         };
-        let (worker, refine) = match yard {
-            "GACNST" => ("CMIN", "GAREFN"),
-            "NACNST" => ("HARV", "NAREFN"),
-            _ => ("SMIN", "YAREFN"),
+        let Some(links) = crate::knowledge::yard_links(yard) else {
+            return;
         };
+        let (worker, refine) = (links.worker, links.refinery);
         self.reserve.near = self
             .reserve
             .live
@@ -551,13 +570,12 @@ impl Investment {
                 f.cells >= 10
                     && w.bases
                         .iter()
-                        .any(|&b| REFINERY.contains(&b.code) && dock(b).d(f.pos) <= 100)
+                        .any(|&b| t.book.kind(b.code) == Kind::Refinery && dock(b).d(f.pos) <= 100)
             })
             .count();
         self.reserve.phase = "hold";
         let cash = production.forecast(t, 384).free.min(w.cash.unwrap_or(0));
-        if self.imminent
-            || w.surplus.is_some_and(|p| p < 0)
+        if w.surplus.is_some_and(|p| p < 0)
             || w.count(TANK) == 0
             || t.intel.directive.trade.active()
         {
@@ -569,11 +587,11 @@ impl Investment {
             .live
             .iter()
             .any(|f| f.cells >= 12 && f.pos.d(w.home) < 45 * 45 && safe_field(t, f.pos));
-        if viable && w.count(REFINERY) >= 2 {
+        if viable && w.count_codes(t.book.codes_of_kind(Kind::Refinery)) >= 2 {
             let need = if self.reserve.near >= 2 { 5 } else { 4 };
             self.desired = self.desired.max(need);
             if self.active < need
-                && !pending(w, MINER)
+                && !pending_role(w, t.book, Role::Miner)
                 && offered(t, worker)
                 && let Some((price, _)) = cost(t, worker, "vehicle")
                 && cash >= price + 400
@@ -588,7 +606,7 @@ impl Investment {
             self.reserve.phase = "transfer";
             return;
         }
-        if worker == "SMIN" || self.active < 2 {
+        if self.active == 0 {
             return;
         }
         let Some(goal) = self.prospect(t, worker, refine, mcv, depot) else {
@@ -607,11 +625,11 @@ impl Investment {
             return;
         }
         if !goal.remote {
-            if !pending(w, REFINERY)
+            if !pending_kind(w, t.book, Kind::Refinery)
                 && offered(t, refine)
                 && let Some((price, _)) = cost(t, refine, "building")
                 && cash >= price + 300
-                && w.count(REFINERY) < 6
+                && w.count_codes(t.book.codes_of_kind(Kind::Refinery)) < 6
                 && (self.active >= 3 || self.reserve.near == 0)
             {
                 self.request = Some((234, refine));
@@ -622,7 +640,7 @@ impl Investment {
         if w.frame < (if reuse { 640 } else { 3900 })
             || self.cooldown > w.frame
             || w.count(TANK) < 2
-            || w.count(YARD) == 0
+            || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
         {
             return;
         }
@@ -632,14 +650,18 @@ impl Investment {
             .map(|a| a.0)
             .filter(|b| b.code == mcv)
             .or_else(|| w.units.iter().copied().find(|u| u.code == mcv));
-        if existing.is_none() && (w.count(MOBILE) > 0 || pending(w, MOBILE)) {
+        if existing.is_none()
+            && (w.count_codes(t.book.codes_of_role(Role::Mcv)) > 0
+                || pending_role(w, t.book, Role::Mcv))
+        {
             if assisted {
                 self.convoy.ask(w.frame, p, 800);
             }
             self.reserve.phase = "en-route";
             return;
         }
-        let spare = w.count(YARD) >= 2 && t.policy.redeploy == Some(true);
+        let spare = w.count_codes(t.book.codes_of_kind(Kind::ConYard)) >= 2
+            && t.policy.redeploy == Some(true);
         let Some(source) = existing.or_else(|| available.map(|a| a.0)).or_else(|| {
             w.bases
                 .iter()
@@ -650,7 +672,7 @@ impl Investment {
                             && b.code == yard
                             && w.actions(*b).any(|a| a["kind"] == "undeploy")
                     } else {
-                        FACTORY.contains(&b.code) && !t.book.profile(*b).naval
+                        t.book.kind(b.code) == Kind::Factory && !t.book.profile(*b).naval
                     }
                 })
                 .min_by_key(|b| b.pos.d(p))
@@ -785,7 +807,7 @@ impl Investment {
             if (!installment && !unlock && cash < price + 1000)
                 || self.active < 3 && !early
                 || w.frame < 4200
-                || w.count(YARD) > 1
+                || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 1
             {
                 self.reserve.phase = "funding";
                 return;
@@ -810,8 +832,8 @@ impl Investment {
         }
         if existing.is_none()
             && (cash < (if assisted { 1200 } else { 2200 })
-                || w.count(YARD) < 2
-                || pending(w, REFINERY))
+                || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) < 2
+                || pending_kind(w, t.book, Kind::Refinery))
         {
             return;
         }
@@ -896,13 +918,14 @@ impl Investment {
             || w.frame < 3200
             || w.frame < self.reserve.redirect
             || w.frame % 64 >= 16
-            || w.count(REFINERY) == 0
+            || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0
             || !w.view["exploredTerrain"].is_array()
         {
             return;
         }
         for (&id, &u) in &t.ids.units {
-            if !matches!(u.code, "HARV" | "CMIN")
+            if !t.book.has_role(u.code, Role::Miner)
+                || t.book.mine_crew(u.code).is_some()
                 || num(u.raw, "cargo") != Some(0)
                 || tasks.occupied.contains(&id)
                 || !u.can("march")
@@ -936,7 +959,7 @@ impl Investment {
                     let return_trip = w
                         .bases
                         .iter()
-                        .filter(|b| REFINERY.contains(&b.code))
+                        .filter(|b| t.book.kind(b.code) == Kind::Refinery)
                         .map(|&b| cells(dock(b), f.pos))
                         .min()
                         .unwrap_or(100);

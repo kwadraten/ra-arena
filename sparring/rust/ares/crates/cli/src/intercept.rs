@@ -2,10 +2,9 @@
 //! rules type and an approach, never a target handle or a guessed kill.
 use crate::{
     combat::{Activity, Turn},
-    economy::{BARRACKS, FACTORY, LAB, POWER, REFINERY, TANK, YARD},
     execute::{Intent, Plan},
     params::P,
-    rules::Stats,
+    rules::{Book, Kind, Stats},
     world::*,
 };
 use ares_search::SCALE;
@@ -17,9 +16,7 @@ mod spacing;
 #[cfg(test)]
 mod tests;
 
-const TOWERS: &[&str] = &["NAFLAK", "NASAM", "YAGGUN"];
 const POST_PRIORITY: u8 = 224;
-const MOBILE: &[&str] = &["HTK", "FV", "YTNK", "FLAKT"];
 
 #[derive(Default)]
 pub struct Controller {
@@ -59,7 +56,7 @@ struct Alarm {
 }
 #[derive(Default)]
 pub struct Screen {
-    pub needs: Vec<(u8, &'static str)>,
+    pub needs: Vec<(u8, String)>,
     goal: Option<Cell>,
     payload: String,
     age: u32,
@@ -69,17 +66,13 @@ pub struct Screen {
     barrier: barrier::Barrier,
 }
 
-fn value(code: &str) -> i32 {
-    if YARD.contains(&code) {
-        6
-    } else if FACTORY.contains(&code) || REFINERY.contains(&code) {
-        4
-    } else if LAB.contains(&code) || BARRACKS.contains(&code) {
-        3
-    } else if POWER.contains(&code) {
-        2
-    } else {
-        0
+fn value(book: &Book, code: &str) -> i32 {
+    match book.kind(code) {
+        Kind::ConYard => 6,
+        Kind::Factory | Kind::Refinery => 4,
+        Kind::Lab | Kind::Barracks => 3,
+        Kind::Power => 2,
+        _ => 0,
     }
 }
 fn radius(s: Stats, x: &Stats) -> i32 {
@@ -109,7 +102,7 @@ fn alarm(t: &Turn) -> Option<Alarm> {
         } else if e.stats.air
             && e.stats.primary.base > 0
             && !e.stats.primary.suicide
-            && !matches!(code, "PDPLANE" | "SPYP")
+            && !crate::knowledge::contains_code(crate::knowledge::CodeSet::NonCombatAir, code)
         {
             (code, false, 36)
         } else {
@@ -120,7 +113,7 @@ fn alarm(t: &Turn) -> Option<Alarm> {
             .bases
             .iter()
             .take(128)
-            .filter(|b| value(b.code) > 0)
+            .filter(|b| value(t.book, b.code) > 0)
             .map(|b| b.pos.d(from))
             .min()
         else {
@@ -168,21 +161,20 @@ impl Screen {
     }
 
     pub fn bias(&self, t: &Turn, code: &str, at: Cell) -> i32 {
-        let Some(goal) = self.goal.filter(|_| TOWERS.contains(&code)) else {
-            return 0;
-        };
+        let Some(goal) = self.goal else { return 0 };
         let x = t.book.get(&self.payload, "aircraft", 0, None);
-        let r = radius(t.book.get(code, "building", 0, None), &x);
-        if r == 0 {
+        let s = t.book.get(code, "building", 0, None);
+        let r = radius(s, &x);
+        if !s.building || r == 0 {
             return 0;
         }
         let mut score = at.d(goal).min(500) * 4;
         for b in t.w.bases.iter().take(128) {
             if at.d(b.pos) <= r * r {
-                score -= 40 * value(b.code);
+                score -= 40 * value(t.book, b.code);
             }
-            if TOWERS.contains(&b.code) && at.d(b.pos) < 9 {
-                score += 240
+            if radius(t.book.profile(*b), &x) > 0 && at.d(b.pos) < 9 {
+                score += 240;
             }
         }
         score
@@ -194,16 +186,26 @@ impl Screen {
         if cash <= 0 || self.fixed + self.guards >= self.wanted {
             return;
         }
-        let allowed = |code: &str| {
-            w.offers
-                .iter()
-                .any(|q| q["kind"] == "produce" && q["type"] == code)
-        };
-        let pending = |codes: &[&str]| {
-            list(w.view, "production")
-                .iter()
-                .any(|q| codes.contains(&text(q, "type")))
-        };
+        let mut offered: Vec<String> = Vec::new();
+        for q in w.offers.iter().take(256) {
+            if q["kind"] == "produce" {
+                let code = text(q, "type");
+                if !offered.iter().any(|c| c == code) {
+                    offered.push(code.to_owned());
+                }
+            }
+        }
+        let mut pending_fixed = false;
+        let mut pending_mobile = false;
+        for q in list(w.view, "production").iter().take(16) {
+            let code = text(q, "type");
+            if radius(t.book.get(code, "building", 0, None), x) > 0 {
+                pending_fixed = true;
+            }
+            if radius(t.book.get(code, "", 0, None), x) > 0 {
+                pending_mobile = true;
+            }
+        }
         let building_drain: i32 = list(w.view, "production")
             .iter()
             .take(8)
@@ -215,58 +217,105 @@ impl Screen {
                     .clamp(-2000, 0)
             })
             .sum();
-        let mobile_ready = MOBILE
-            .iter()
-            .any(|&c| allowed(c) && radius(t.book.get(c, "", 0, None), x) > 0);
+        let mobile_ready = offered.iter().any(|code| {
+            let s = t.book.get(code, "", 0, None);
+            !s.building && radius(s, x) > 0
+        });
         // Do not count a single deposit twice across reinforcement lanes.
         let available =
-            self.fixed + self.guards + usize::from(pending(TOWERS)) + usize::from(pending(MOBILE));
-        let thin = w.count(TANK) < 4 && cash < 1650;
+            self.fixed + self.guards + usize::from(pending_fixed) + usize::from(pending_mobile);
+        let army = t
+            .ids
+            .units
+            .values()
+            .filter(|u| {
+                let s = t.book.profile(**u);
+                !s.building && crate::valuation::line(s, u.category)
+            })
+            .count();
+        let thin = army < 4 && cash < 1650;
         if available >= self.wanted
             || (available > 0 && thin && x.missile_spawn && cash < 750)
-            || (pending(TOWERS) || pending(MOBILE)) && (x.missile_spawn || cash < 1000)
+            || (pending_fixed || pending_mobile) && (x.missile_spawn || cash < 1000)
         {
             return;
         }
+        let existing_fixed = w
+            .bases
+            .iter()
+            .take(128)
+            .filter(|&&b| {
+                let s = t.book.profile(b);
+                radius(s, x) > 0 && powered(t, s)
+            })
+            .count();
         let fixed = (!mobile_ready || cash >= 850 || self.guards > 0)
             && self.fixed < self.wanted.div_ceil(2)
-            && w.count(TOWERS) < 4
-            && !pending(TOWERS);
-        if fixed
-            && let Some(&code) = TOWERS.iter().find(|&&code| {
-                let s = t.book.get(code, "building", 0, None);
-                radius(s, x) > 0
-                    && allowed(code)
-                    && (s.power >= 0
-                        || w.surplus.is_some_and(|p| {
-                            p.saturating_add(building_drain).saturating_add(s.power) >= 0
-                        }))
+            && existing_fixed < 4
+            && !pending_fixed;
+        let fixed_candidate = fixed
+            .then(|| {
+                offered
+                    .iter()
+                    .filter_map(|code| {
+                        let s = t.book.get(code, "building", 0, None);
+                        (s.building
+                            && radius(s, x) > 0
+                            && (s.power >= 0
+                                || w.surplus.is_some_and(|p| {
+                                    p.saturating_add(building_drain).saturating_add(s.power) >= 0
+                                })))
+                        .then_some((code, s))
+                    })
+                    .max_by_key(|(code, s)| {
+                        let cost = i64::from(crate::strategic::price(*s).max(1));
+                        let power =
+                            crate::valuation::output(*s, x) * i64::from(radius(*s, x).max(1) + 4);
+                        (power * 1000 / cost, std::cmp::Reverse(code.as_str()))
+                    })
+                    .map(|(code, _)| code.clone())
             })
-        {
+            .flatten();
+        if let Some(code) = fixed_candidate {
             self.needs.push((242, code));
             if x.missile_spawn || thin {
                 return;
             }
         }
+        let guarding = t
+            .ids
+            .units
+            .values()
+            .filter(|u| {
+                let s = t.book.profile(**u);
+                !s.building && radius(s, x) > 0
+            })
+            .count();
         if self.guards + self.fixed + self.needs.len() >= self.wanted
-            || pending(MOBILE)
-            || w.count(MOBILE) > self.wanted + if self.barrier.lead.is_some() { 3 } else { 0 }
+            || pending_mobile
+            || guarding > self.wanted + if self.barrier.lead.is_some() { 3 } else { 0 }
         {
             return;
         }
-        if let Some(code) = MOBILE
+        if let Some(code) = offered
             .iter()
-            .copied()
-            .filter(|&code| {
+            .filter(|code| {
                 let s = t.book.get(code, "", 0, None);
-                allowed(code) && radius(s, x) > 0
+                !s.building && radius(s, x) > 0
             })
-            .min_by_key(|&code| {
+            .min_by_key(|code| {
                 let s = t.book.get(code, "", 0, None);
-                (s.price > cash, code == "FLAKT" && self.guards == 0, s.price)
+                let cost = i64::from(crate::strategic::price(s).max(1));
+                let power = crate::valuation::output(s, x) * i64::from(radius(s, x).max(1) + 4);
+                (
+                    s.price > cash,
+                    -(power * 1000 / cost),
+                    s.price,
+                    code.as_str(),
+                )
             })
         {
-            self.needs.push((241, code));
+            self.needs.push((241, code.clone()));
         }
     }
 }
@@ -278,7 +327,7 @@ fn post(t: &Turn, from: Cell) -> Option<Cell> {
         t.w.bases
             .iter()
             .take(128)
-            .filter(|b| value(b.code) > 0)
+            .filter(|b| value(t.book, b.code) > 0)
             .collect();
     let b = sites
         .iter()
@@ -287,9 +336,9 @@ fn post(t: &Turn, from: Cell) -> Option<Cell> {
             let cover: i32 = sites
                 .iter()
                 .filter(|q| q.pos.d(b.pos) <= 81)
-                .map(|q| value(q.code))
+                .map(|q| value(t.book, q.code))
                 .sum();
-            cover * 6 + value(b.code) * 3 - from.d(b.pos).isqrt() * 3
+            cover * 6 + value(t.book, b.code) * 3 - from.d(b.pos).isqrt() * 3
         })?;
     let n = from.d(b.pos).isqrt().max(1);
     let dest = Cell(
@@ -301,8 +350,8 @@ fn post(t: &Turn, from: Cell) -> Option<Cell> {
             && !t.map.obstruction(p)
             && sites.iter().all(|q| {
                 p.d(q.pos) > 2
-                    && (!REFINERY.contains(&q.code)
-                        || p.d(crate::economy::unloading_pad(q.code, q.pos)) >= 9)
+                    && (t.book.kind(q.code) != Kind::Refinery
+                        || p.d(crate::knowledge::unloading_pad(t.book, q.code, q.pos)) >= 9)
             })
     };
     (-3..=3)
@@ -374,7 +423,6 @@ impl Controller {
         for (&id, &u) in t.ids.units.iter().take(512) {
             if a.occupied.contains(&id)
                 || a.riders.contains_key(&id)
-                || !MOBILE.contains(&u.code)
                 || u.hp.is_some_and(|v| v < 30)
                 || u.pos.d(goal) > if forward { 36 * 36 } else { 18 * 18 }
             {
@@ -382,7 +430,7 @@ impl Controller {
             }
             let s = t.book.profile(u);
             let r = radius(s, &x);
-            if r == 0 || !powered(t, s) {
+            if s.building || r == 0 || !powered(t, s) {
                 continue;
             }
             let shooting = forward && u.pos.d(signal.approach) <= r * r && signal.seen == w.frame;

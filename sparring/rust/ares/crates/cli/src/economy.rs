@@ -3,7 +3,8 @@ use crate::{
     investment::Investment,
     options::Style,
     params::P,
-    strategic::{SUPER, point},
+    rules::{Book, Kind, Role},
+    strategic::point,
 };
 use crate::{
     execute::{Intent::Offered, Plan},
@@ -13,29 +14,133 @@ use crate::{
 mod district;
 mod schedule;
 
-pub const YARD: &[&str] = &["GACNST", "NACNST", "YACNST"];
-pub const POWER: &[&str] = &["GAPOWR", "NAPOWR", "YAPOWR", "NANRCT"];
-pub const REFINERY: &[&str] = &["GAREFN", "NAREFN", "YAREFN"];
-pub const MINER: &[&str] = &["CMIN", "HARV", "SMIN"];
-pub const FACTORY: &[&str] = &["GAWEAP", "NAWEAP", "YAWEAP"];
-pub const BARRACKS: &[&str] = &["GAPILE", "NAHAND", "YABRCK"];
-pub const RADAR: &[&str] = &["GAAIRC", "AMRADR", "NARADR", "NAPSIS"];
-pub const LAB: &[&str] = &["GATECH", "NATECH", "YATECH"];
-pub const ENGINEER: &[&str] = &["ENGINEER", "SENGINEER", "YENGINEER"];
-pub const TANK: &[&str] = &["HTNK", "MTNK", "LTNK", "TTNK", "TNKD", "MGTK", "APOC"];
-pub const SCOUT: &[&str] = &["ADOG", "DOG"];
-pub const TECH: &[&str] = &[
-    "CAOILD", "CAAIRP", "CAPOWR", "CAMACH", "CATHOSP", "CAHOSP", "CAOUTP", "CASLAB",
-];
+pub const YARD: &[&str] = crate::knowledge::YARD_CODES;
+pub const POWER: &[&str] = crate::knowledge::ECONOMY_POWER_CODES;
+pub const REFINERY: &[&str] = crate::knowledge::REFINERY_CODES;
+pub const MINER: &[&str] = crate::knowledge::WORKER_CODES;
+pub const FACTORY: &[&str] = crate::knowledge::FACTORY_CODES;
+pub const BARRACKS: &[&str] = crate::knowledge::BARRACKS_CODES;
+pub const TANK: &[&str] = crate::knowledge::TANK_CODES;
+pub const SCOUT: &[&str] = crate::knowledge::SCOUT_CODES;
+pub const TECH: &[&str] = crate::knowledge::TECH_CODES;
 
-/// Retail GAREFN/NAREFN unloading point, not the center or the factory exit.
-pub fn unloading_pad(code: &str, at: Cell) -> Cell {
-    if code == "YAREFN" {
-        at
-    } else {
-        Cell(at.0 + 3, at.1 + 1)
+/// Borrow a catalog kind as legacy code-name candidates.
+fn kind_codes(book: &Book, kind: Kind) -> Vec<&str> {
+    book.codes_of_kind(kind)
+        .iter()
+        .map(String::as_str)
+        .collect()
+}
+/// Borrow a catalog role as legacy code-name candidates.
+fn role_codes(book: &Book, role: Role) -> Vec<&str> {
+    book.codes_of_role(role)
+        .iter()
+        .map(String::as_str)
+        .collect()
+}
+fn count_kind(w: &World, book: &Book, kind: Kind) -> usize {
+    w.count_codes(book.codes_of_kind(kind))
+}
+
+/// Policy thresholds that the registry can tune. Algorithm clamps and
+/// per-frame steps stay as literals in the planning code below.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct EconomyPolicy {
+    repair_hp_critical: i32,
+    repair_hp_normal: i32,
+    repair_installments_critical: i32,
+    repair_installments_normal: i32,
+    repair_installment_floor: i32,
+    allocate_window: u32,
+    urgent_priority: i32,
+    urgent_vehicle_priority: i32,
+    power_cash_gate: i32,
+    nuclear_cash_gate: i32,
+    power_radar_tanks: usize,
+    power_radar_siege_tanks: usize,
+    power_lab_tanks: usize,
+    power_lab_siege_tanks: usize,
+    power_siege_cash: i32,
+    airfield_radar_cash: i32,
+    industry_refinery_cash: i32,
+    refinery_gain_min: i64,
+    refinery_expand_cash: i32,
+    refinery_expand_miners: usize,
+    refinery_max_refs: usize,
+    radar_cash_gate: i32,
+    radar_tanks: usize,
+    radar_pressure_tanks: usize,
+    lab_cash_gate: i32,
+    lab_miners: usize,
+    lab_tanks: usize,
+    lab_shift_cash: i32,
+    lab_shift_tanks: usize,
+    lab_super_tanks: usize,
+    lab_super_cash: i32,
+    expand_cash_gate: i32,
+    expand_miners: usize,
+    expand_tanks: usize,
+    tank_utility_scale_bps: i32,
+    tank_spawner_utility: i64,
+    tank_fallback_utility: i64,
+    tank_speed_offset: i32,
+    tank_counter_divisor: i64,
+    aa_air_tank_divisor: usize,
+    aa_tank_threshold: usize,
+    aa_tank_divisor: usize,
+}
+
+impl EconomyPolicy {
+    fn read(k: &crate::options::Overrides) -> Self {
+        let v = |p: P| k.get(p);
+        let count = |p: P| v(p).max(0) as usize;
+        Self {
+            repair_hp_critical: v(P::EconomyRepairHpCritical),
+            repair_hp_normal: v(P::EconomyRepairHpNormal),
+            repair_installments_critical: v(P::EconomyRepairInstallmentsCritical),
+            repair_installments_normal: v(P::EconomyRepairInstallmentsNormal),
+            repair_installment_floor: v(P::EconomyRepairInstallmentFloor),
+            allocate_window: v(P::EconomyAllocateWindow).max(0) as u32,
+            urgent_priority: v(P::EconomyUrgentPriority),
+            urgent_vehicle_priority: v(P::EconomyUrgentVehiclePriority),
+            power_cash_gate: v(P::EconomyPowerCashGate),
+            nuclear_cash_gate: v(P::EconomyNuclearCashGate),
+            power_radar_tanks: count(P::EconomyPowerRadarTanks),
+            power_radar_siege_tanks: count(P::EconomyPowerRadarSiegeTanks),
+            power_lab_tanks: count(P::EconomyPowerLabTanks),
+            power_lab_siege_tanks: count(P::EconomyPowerLabSiegeTanks),
+            power_siege_cash: v(P::EconomyPowerSiegeCash),
+            airfield_radar_cash: v(P::EconomyAirfieldRadarCash),
+            industry_refinery_cash: v(P::EconomyIndustryRefineryCash),
+            refinery_gain_min: i64::from(v(P::EconomyRefineryGainMin)),
+            refinery_expand_cash: v(P::EconomyRefineryExpandCash),
+            refinery_expand_miners: count(P::EconomyRefineryExpandMiners),
+            refinery_max_refs: count(P::EconomyRefineryMaxRefs),
+            radar_cash_gate: v(P::EconomyRadarCashGate),
+            radar_tanks: count(P::EconomyRadarTanks),
+            radar_pressure_tanks: count(P::EconomyRadarPressureTanks),
+            lab_cash_gate: v(P::EconomyLabCashGate),
+            lab_miners: count(P::EconomyLabMiners),
+            lab_tanks: count(P::EconomyLabTanks),
+            lab_shift_cash: v(P::EconomyLabShiftCash),
+            lab_shift_tanks: count(P::EconomyLabShiftTanks),
+            lab_super_tanks: count(P::EconomyLabSuperTanks),
+            lab_super_cash: v(P::EconomyLabSuperCash),
+            expand_cash_gate: v(P::EconomyExpandCashGate),
+            expand_miners: count(P::EconomyExpandMiners),
+            expand_tanks: count(P::EconomyExpandTanks),
+            tank_utility_scale_bps: v(P::EconomyTankUtilityScaleBps),
+            tank_spawner_utility: i64::from(v(P::EconomyTankSpawnerUtility)),
+            tank_fallback_utility: i64::from(v(P::EconomyTankFallbackUtility)),
+            tank_speed_offset: v(P::EconomyTankSpeedOffset),
+            tank_counter_divisor: i64::from(v(P::EconomyTankCounterDivisor).max(1)),
+            aa_air_tank_divisor: count(P::EconomyAaAirTankDivisor).max(1),
+            aa_tank_threshold: count(P::EconomyAaTankThreshold),
+            aa_tank_divisor: count(P::EconomyAaTankDivisor).max(1),
+        }
     }
 }
+
 fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
     let w = turn.w;
     let map = turn.map;
@@ -56,23 +161,26 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
             if splash > 0 {
                 penalty += splash.min(3000) / 2;
             }
-            if REFINERY.contains(&o.code)
-                && o.code != "YAREFN"
-                && at.d(unloading_pad(o.code, o.pos)) < 9
+            if turn.book.kind(o.code) == Kind::Refinery
+                && o.code
+                    != crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri).refinery
+                && at.d(crate::knowledge::unloading_pad(turn.book, o.code, o.pos)) < 9
             {
                 penalty += 420;
             }
         }
     }
-    if REFINERY.contains(&code) {
-        let gate = unloading_pad(code, at);
-        if code != "YAREFN" && (map.obstruction(gate) || map.visible(gate) && !map.walk(gate)) {
+    if turn.book.kind(code) == Kind::Refinery {
+        let gate = crate::knowledge::unloading_pad(turn.book, code, at);
+        if code != crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri).refinery
+            && (map.obstruction(gate) || map.visible(gate) && !map.walk(gate))
+        {
             penalty += 100_000;
         }
         let nearer = |p: Cell| {
             w.bases
                 .iter()
-                .filter(|o| REFINERY.contains(&o.code))
+                .filter(|o| turn.book.kind(o.code) == Kind::Refinery)
                 .map(|o| o.pos.d(p))
                 .min()
         };
@@ -102,7 +210,7 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
                 .map_or(0, |p| gate.d(p).min(1600) * 3);
     }
     let front = map.atlas.opposite.unwrap_or(w.rally);
-    if s.primary.base > 0 || matches!(code, "GTGCAN" | "GAPILL" | "NALASR" | "YAGGUN") {
+    if s.primary.base > 0 || turn.book.facts(code).is_defense {
         let focus = turn
             .intel
             .targets
@@ -113,7 +221,7 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
         let dist = at.d(focus).min(2000);
         return penalty + dist + at.d(w.home) / 3;
     }
-    if FACTORY.contains(&code) && turn.policy.knobs.on("economy") {
+    if turn.book.kind(code) == Kind::Factory && turn.policy.knobs.on("economy") {
         // Preserve a rear production line when the front is exposed. Distance
         // to the yard and nearby exits limit the extra reinforcement time.
         let approach = turn
@@ -131,7 +239,11 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
         let exits = (-1..=1)
             .filter(|x| map.walk(Cell(door.0 + x, door.1)))
             .count() as i32;
-        let rail = if w.count(FACTORY) == 0 { 3 } else { 1 };
+        let rail = if count_kind(w, turn.book, Kind::Factory) == 0 {
+            3
+        } else {
+            1
+        };
         return penalty + at.d(w.home) * 3 + projection * rail + threat * 9 + (3 - exits) * 70;
     }
     if s.base_normal
@@ -140,25 +252,43 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
         && s.adjacent > 0
     {
         let on_path = at.d(p).min(1000);
-        if FACTORY.contains(&code) || BARRACKS.contains(&code) {
+        if matches!(turn.book.kind(code), Kind::Factory | Kind::Barracks) {
             return penalty + on_path / 2 + at.d(front).min(3000) / 3 + threat * 4;
         }
         if s.power > 0 && !s.explodes {
             return penalty + on_path + at.d(w.home) / 2 + threat * 8;
         }
     }
-    if FACTORY.contains(&code) || BARRACKS.contains(&code) {
+    if matches!(turn.book.kind(code), Kind::Factory | Kind::Barracks) {
         return at.d(front) + penalty + threat * 5;
     }
     at.d(w.home) + penalty + threat * 6
 }
 
 fn choose_tank<'a>(turn: &Turn<'_, 'a>, codes: &[&'static str]) -> Option<&'static str> {
-    let rate = |h: ares_search::Hit| {
-        let shots = i64::from(h.burst.max(1));
-        i64::from(h.damage) * shots * 100 / (i64::from(h.reload.max(1)) + (shots - 1) * 4)
-    };
     let w = turn.w;
+    let econ = EconomyPolicy::read(&turn.policy.knobs);
+    let offered: Vec<&'static str> = codes
+        .iter()
+        .copied()
+        .filter(|&code| {
+            w.offers
+                .iter()
+                .any(|a| a["kind"] == "produce" && a["type"] == code)
+        })
+        .collect();
+    if offered.is_empty() {
+        return None;
+    }
+    let known: Vec<&'static str> = offered
+        .iter()
+        .copied()
+        .filter(|code| {
+            let s = turn.book.get(code, "vehicle", 0, None);
+            s.cost_known && s.body_known && s.price > 0
+        })
+        .collect();
+    let pool = if known.is_empty() { offered } else { known };
     let reference = turn.book.get("HTNK", "vehicle", 0, None);
     let enemy_entries: Vec<ares_strategy::lanchester::ForceEntry> =
         if turn.policy.knobs.on("lanchester-power") {
@@ -178,49 +308,60 @@ fn choose_tank<'a>(turn: &Turn<'_, 'a>, codes: &[&'static str]) -> Option<&'stat
         } else {
             Vec::new()
         };
-    let best = codes
+    let targets: Vec<_> = turn
+        .intel
+        .targets
         .iter()
-        .filter(|&&code| {
-            w.offers
-                .iter()
-                .any(|a| a["kind"] == "produce" && a["type"] == code)
-        })
-        .max_by_key(|&&code| {
-            let s = turn.book.get(code, "vehicle", 0, None);
-            let time = turn.book.duration(s, w.count(FACTORY)).unwrap_or(600);
-            let hit = s.hit(&reference);
-            let mut output = 0i64;
-            let mut count = 0;
-            for t in turn
-                .intel
-                .targets
-                .iter()
-                .filter(|t| t.enemy && !t.stats.building && t.danger > 0)
-                .take(12)
-            {
-                let h = s.hit(&t.stats);
-                output += rate(h);
-                count += 1;
-            }
-            let damage = (rate(hit) + output) / (count + 1);
-            let factor = (s.speed + 8).clamp(8, 40) as i64;
-            let efficiency = damage * (s.full as i64) * factor / (s.price.max(1) as i64);
-            let base_score = efficiency * 1000 / i64::from(time.max(1));
-            if turn.policy.knobs.on("lanchester-power") && !enemy_entries.is_empty() {
-                let cand = s.lanchester_profile(0);
-                let counter =
-                    ares_strategy::lanchester::marginal_counter_score(&cand, &enemy_entries);
-                base_score + counter / 4
-            } else {
-                base_score
-            }
-        });
-    best.copied()
+        .filter(|t| t.enemy && t.danger > 0)
+        .take(16)
+        .collect();
+    pool.into_iter().max_by_key(|&code| {
+        let s = turn.book.get(code, "vehicle", 0, None);
+        let time = turn
+            .book
+            .duration(s, count_kind(w, turn.book, Kind::Factory))
+            .unwrap_or(600)
+            .max(1);
+        let price = crate::strategic::price(s).max(1);
+        let base = crate::valuation::output(s, &reference).max(0);
+        let mut weighted = 0i64;
+        let mut weights = 0i64;
+        for t in &targets {
+            let wt = i64::from(t.danger.clamp(1, 400));
+            weighted += crate::valuation::output(s, &t.stats) * wt;
+            weights += wt;
+        }
+        let offense = if weights > 0 {
+            (weighted / weights + base) / 2
+        } else {
+            base
+        };
+        // Lanchester square-law utility: sqrt(output * durability).
+        let utility = if offense > 0 {
+            ((offense as f64 * s.full.max(1) as f64).sqrt()
+                * f64::from(econ.tank_utility_scale_bps)
+                / 10_000.0)
+                .round() as i64
+        } else if s.primary.spawner || s.secondary.spawner || s.control_slots > 0 {
+            econ.tank_spawner_utility
+        } else {
+            econ.tank_fallback_utility
+        };
+        let factor = i64::from((s.speed + econ.tank_speed_offset).clamp(8, 40));
+        let base_score = utility * factor * 10_000 / (i64::from(price) * i64::from(time));
+        if turn.policy.knobs.on("lanchester-power") && !enemy_entries.is_empty() {
+            let cand = s.lanchester_profile(0);
+            let counter = ares_strategy::lanchester::marginal_counter_score(&cand, &enemy_entries);
+            base_score + counter / econ.tank_counter_divisor
+        } else {
+            base_score
+        }
+    })
 }
-#[derive(Clone, Copy)]
-struct Request<'a> {
+#[derive(Clone)]
+struct Request {
     priority: u8,
-    code: &'a str,
+    code: String,
 }
 fn allocate<'a>(
     turn: &Turn<'_, 'a>,
@@ -229,9 +370,10 @@ fn allocate<'a>(
     out: &mut Plan<'a>,
 ) {
     let w = turn.w;
+    let econ = EconomyPolicy::read(&turn.policy.knobs);
     let mut channels = std::collections::BTreeSet::new();
     let enabled = turn.policy.knobs.on("economy");
-    let window = 384;
+    let window = econ.allocate_window;
     let forecast = production.forecast(turn, window);
     let mut cash = if enabled {
         forecast.free
@@ -244,16 +386,12 @@ fn allocate<'a>(
         let repair_reserve = schedule::repair_reserve(turn);
         cash = (cash - repair_reserve).max(0);
     }
-    for q in list(w.view, "production") {
-        let cat = text(q, "category");
-        channels.insert(cat);
-    }
     requests.sort_by_key(|r| std::cmp::Reverse(r.priority));
     for r in requests {
         let Some(&a) = w
             .offers
             .iter()
-            .find(|a| a["kind"] == "produce" && a["type"] == r.code)
+            .find(|a| a["kind"] == "produce" && a["type"] == r.code.as_str())
         else {
             continue;
         };
@@ -262,11 +400,12 @@ fn allocate<'a>(
             continue;
         }
         let installment = if enabled {
-            (production.reserve(turn, r.code, cat, window) - debt).max(0)
+            (production.reserve(turn, &r.code, cat, window) - debt).max(0)
         } else {
-            turn.book.get(r.code, cat, 0, None).price / 2
+            turn.book.get(&r.code, cat, 0, None).price / 2
         };
-        let urgent = r.priority >= 235 || cat == "vehicle" && r.priority >= 220;
+        let urgent = i32::from(r.priority) >= econ.urgent_priority
+            || cat == "vehicle" && i32::from(r.priority) >= econ.urgent_vehicle_priority;
         if !urgent && cash < installment {
             continue;
         }
@@ -287,26 +426,45 @@ pub fn plan<'a>(
 ) -> crate::capacity::Advice {
     let w = turn.w;
     let map = turn.map;
+    let book = turn.book;
     let n = |codes: &[&str]| w.count(codes);
+    let yard = kind_codes(book, Kind::ConYard);
+    let power = kind_codes(book, Kind::Power);
+    let refinery = kind_codes(book, Kind::Refinery);
+    let factory = kind_codes(book, Kind::Factory);
+    let barracks = kind_codes(book, Kind::Barracks);
+    let radar = kind_codes(book, Kind::Radar);
+    let lab = kind_codes(book, Kind::Lab);
+    let miner = role_codes(book, Role::Miner);
+    let engineer = role_codes(book, Role::Engineer);
+    let superweapon = kind_codes(book, Kind::Superweapon);
+    let oil = kind_codes(book, Kind::Oil);
     let cash = w.cash.unwrap_or(0);
     let slack = w.surplus.unwrap_or(0);
+    let econ = EconomyPolicy::read(&turn.policy.knobs);
     district::select(turn, market, relay, tasks, out);
     for &b in &w.bases {
         if tasks.retiring.contains(&b.pos) || market.recovering().is_some() {
             continue;
         }
-        let critical =
-            crate::emergency::importance(b.code) >= 3 || POWER.contains(&b.code) && slack < 80;
+        let critical = crate::emergency::importance(book, b.code) >= 3
+            || book.kind(b.code) == Kind::Power && slack < 80;
         // The current host only offers repair when the wrench is off.
         let step = crate::emergency::installment(turn.book, turn.book.profile(b));
-        if b.hp.is_some_and(|hp| hp < if critical { 100 } else { 85 })
-            && cash
-                >= if critical {
-                    step * 2
-                } else {
-                    (step * 4).max(100)
-                }
-            && !(YARD.contains(&b.code) && (market.selling || market.destination.is_some()))
+        if b.hp.is_some_and(|hp| {
+            hp < if critical {
+                econ.repair_hp_critical
+            } else {
+                econ.repair_hp_normal
+            }
+        }) && cash
+            >= if critical {
+                step * econ.repair_installments_critical
+            } else {
+                (step * econ.repair_installments_normal).max(econ.repair_installment_floor)
+            }
+            && !(book.kind(b.code) == Kind::ConYard
+                && (market.selling || market.destination.is_some()))
             && let Some(a) = w.actions(b).find(|a| a["kind"] == "repair")
         {
             out.push((if critical { 248 } else { 178 }, Offered(a)));
@@ -365,47 +523,116 @@ pub fn plan<'a>(
     let mut requests = vec![];
     if let Some((priority, code)) = battery.order {
         tasks.events.push("outpost_lane_request");
-        requests.push(Request { priority, code });
+        requests.push(Request {
+            priority,
+            code: code.to_owned(),
+        });
     }
-    for &(priority, code) in &tasks.screen.needs {
-        requests.push(Request { priority, code });
+    for (priority, code) in &tasks.screen.needs {
+        requests.push(Request {
+            priority: *priority,
+            code: code.clone(),
+        });
     }
     for (priority, code) in crate::outpost::requests(turn, market) {
         requests.push(Request { priority, code });
     }
     if turn.policy.knobs.on("security") {
         for (priority, code) in crate::watch::rear_needs(turn) {
-            requests.push(Request { priority, code });
+            requests.push(Request {
+                priority,
+                code: code.to_owned(),
+            });
         }
     }
     if turn.policy.knobs.on("specials") {
         if turn.policy.knobs.on("emergency") && !market.selling && market.destination.is_none() {
             for (priority, code) in crate::emergency::needs(turn) {
-                requests.push(Request { priority, code });
+                requests.push(Request {
+                    priority,
+                    code: code.to_owned(),
+                });
             }
         }
         for (priority, code) in crate::airsea::needs(turn) {
             if prices.permit(code) {
-                requests.push(Request { priority, code });
+                requests.push(Request {
+                    priority,
+                    code: code.to_owned(),
+                });
             }
         }
         if turn.policy.knobs.on("infiltration") && !tasks.raid_rest {
             for (priority, code) in crate::infiltration::needs(turn) {
-                requests.push(Request { priority, code });
+                requests.push(Request {
+                    priority,
+                    code: code.to_owned(),
+                });
             }
         }
     }
-    let mut want = |priority, codes: &[&'static str]| {
+    let mut want = |priority, codes: &[&str]| {
+        let mut choices: Vec<(&str, &str)> = Vec::new();
         for &code in codes {
-            if prices.permit(code)
-                && w.offers
-                    .iter()
-                    .any(|a| a["kind"] == "produce" && a["type"] == code)
+            if !prices.permit(code) {
+                continue;
+            }
+            if let Some(a) = w
+                .offers
+                .iter()
+                .find(|a| a["kind"] == "produce" && a["type"] == code)
+                && !choices.iter().any(|(c, _)| *c == code)
             {
-                requests.push(Request { priority, code });
-                break;
+                choices.push((code, text(a, "category")));
             }
         }
+        if choices.is_empty() {
+            return;
+        }
+        let chosen = if choices.len() == 1
+            || !choices
+                .iter()
+                .any(|&(code, cat)| turn.book.get(code, cat, 0, None).body_known)
+        {
+            choices[0].0
+        } else {
+            let targets: Vec<_> = turn
+                .intel
+                .targets
+                .iter()
+                .filter(|t| t.enemy && t.danger > 0)
+                .take(16)
+                .collect();
+            let mut best = choices[0].0;
+            let mut best_key = (i64::MIN, i64::MIN);
+            for (idx, &(code, cat)) in choices.iter().enumerate() {
+                let s = turn.book.get(code, cat, 0, None);
+                let price = crate::strategic::price(s).max(1);
+                let mut weighted = 0i64;
+                let mut weights = 0i64;
+                for t in &targets {
+                    let wt = i64::from(t.danger.clamp(1, 400));
+                    weighted += crate::valuation::output(s, &t.stats) * wt;
+                    weights += wt;
+                }
+                let value = if weights > 0 {
+                    weighted / weights
+                } else {
+                    crate::valuation::intrinsic(s)
+                };
+                let score = (value * 1000 / i64::from(price)).clamp(0, 1_000_000);
+                let key = (score, (choices.len() - idx) as i64);
+                if key > best_key {
+                    best_key = key;
+                    best = code;
+                }
+            }
+            best
+        };
+        requests.push(Request {
+            priority,
+            code: chosen.to_owned(),
+        });
     };
     let refs = market.procurement_sites(turn);
     if let Some(code) = market.income_order() {
@@ -419,15 +646,12 @@ pub fn plan<'a>(
     }
     if let Some((priority, code)) = market.request
         && !(tasks.extension.prefer_chain
-            && n(YARD) > 0
-            && matches!(
-                code,
-                "NADEPT" | "GADEPT" | "YAGRND" | "AMCV" | "SMCV" | "PCV"
-            ))
+            && n(&yard) > 0
+            && (book.role(code) == Role::Mcv || crate::knowledge::is_repair_depot(code)))
     {
         want(priority, &[code]);
     }
-    let factories = n(FACTORY);
+    let factories = n(&factory);
     let miners = market.active;
     let tanks = n(TANK);
     let danger = market.imminent;
@@ -435,18 +659,18 @@ pub fn plan<'a>(
         want(233, &[code]);
     }
     if relay.engineer {
-        want(243, ENGINEER);
+        want(243, &engineer);
     }
-    if tasks.oil_jobs > n(ENGINEER)
-        && cash >= if n(ENGINEER) == 0 { 1000 } else { 2000 }
+    if tasks.oil_jobs > n(&engineer)
+        && cash >= if n(&engineer) == 0 { 1000 } else { 2000 }
         && !danger
         && !relay.staging
         && !market.selling
         && !list(w.view, "production")
             .iter()
-            .any(|q| ENGINEER.contains(&text(q, "type")))
+            .any(|q| book.has_role(text(q, "type"), Role::Engineer))
     {
-        want(236, ENGINEER);
+        want(236, &engineer);
     }
     if relay.escort && !danger && cash >= 650 {
         want(239, SCOUT);
@@ -470,19 +694,24 @@ pub fn plan<'a>(
             t.enemy
                 && t.stats.air
                 && (t.stats.primary.base > 0 || t.stats.seats > 0)
-                && !matches!(t.object.code, "PDPLANE" | "V3ROCKET" | "DMISL" | "CMISL")
+                && !crate::knowledge::transient(t.object.code)
         });
-    let yuri = n(&["YACNST", "YABRCK", "YAWEAP", "YAREFN"]) > 0;
+    let yuri_links = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
+    let yuri = n(&[
+        yuri_links.yard,
+        yuri_links.barracks,
+        yuri_links.factory,
+        yuri_links.refinery,
+    ]) > 0;
     let useful_tech = turn
         .intel
         .targets
         .iter()
         .any(|t| !t.enemy && TECH.contains(&t.object.code) && t.center().d(w.home) < 1024);
-    let early = map
-        .atlas
-        .sites
-        .iter()
-        .any(|(code, p)| matches!(code.as_str(), "CAOILD" | "CAAIRP") && p.d(w.home) <= 900);
+    let early = map.atlas.sites.iter().any(|(code, p)| {
+        (book.kind(code) == Kind::Oil || code == crate::knowledge::AIRPORT_CODE)
+            && p.d(w.home) <= 900
+    });
     let pressure = turn.policy.style == Style::Pressure;
     let defense_buildings = turn
         .intel
@@ -490,11 +719,12 @@ pub fn plan<'a>(
         .iter()
         .filter(|t| t.enemy && t.stats.building && t.stats.primary.base > 0)
         .count();
-    let heavy_defense =
-        defense_buildings >= 2
-            || turn.intel.targets.iter().any(|t| {
-                t.enemy && matches!(t.object.code, "ATESLA" | "GTGCAN" | "TESLA" | "YAPSYT")
-            });
+    let heavy_defense = defense_buildings >= 2
+        || turn
+            .intel
+            .targets
+            .iter()
+            .any(|t| t.enemy && book.facts(t.object.code).is_powered_defense);
     let siege = turn.policy.knobs.on("siege-shift")
         && (directive.operation.siege_pressure() || directive.development.stalled || heavy_defense);
     let reserve = turn.policy.knobs.get(if danger {
@@ -508,12 +738,11 @@ pub fn plan<'a>(
     let primary = prices
         .best_line()
         .or_else(|| choose_tank(turn, &["HTNK", "MTNK", "LTNK", "TTNK", "TNKD", "APOC"]));
-    let mut advice =
-        if turn.policy.knobs.on("economy") && !market.selling && market.destination.is_none() {
-            crate::capacity::assess(turn, production, primary, reserve)
-        } else {
-            crate::capacity::Advice::default()
-        };
+    let mut advice = if turn.policy.knobs.on("economy") && !market.selling {
+        crate::capacity::assess(turn, production, primary, reserve)
+    } else {
+        crate::capacity::Advice::default()
+    };
     if turn.policy.knobs.on("lanchester-power") {
         let deficits = directive.operation.prediction.deficits;
         if deficits.anti_air_gap > 400 && factories > 0 {
@@ -526,22 +755,29 @@ pub fn plan<'a>(
     if turn.policy.knobs.on("macro-director") {
         use ares_strategy::director::StrategicPosture;
         match directive.development.allocation.posture {
-            StrategicPosture::Expand if refs < 4 && !danger => want(220, REFINERY),
-            StrategicPosture::Develop if n(LAB) == 0 && n(RADAR) > 0 => want(219, LAB),
+            StrategicPosture::Expand if refs < 4 && !danger => want(220, &refinery),
+            StrategicPosture::Develop if n(&lab) == 0 && n(&radar) > 0 => want(219, &lab),
             _ => {}
         }
     }
-    if !market.selling && market.destination.is_none() {
-        let power_target = if factories == 0 && refs > 0 {
-            FACTORY
-        } else if n(RADAR) == 0 && (tanks >= 2 || siege && tanks >= 1) {
-            RADAR
-        } else if (tanks >= 4 || siege && tanks >= 2) && n(LAB) == 0 {
-            LAB
+    if !market.selling {
+        let power_target: &[&str] = if factories == 0 && refs > 0 {
+            &factory
+        } else if n(&radar) == 0
+            && (tanks >= econ.power_radar_tanks || siege && tanks >= econ.power_radar_siege_tanks)
+        {
+            &radar
+        } else if (tanks >= econ.power_lab_tanks || siege && tanks >= econ.power_lab_siege_tanks)
+            && n(&lab) == 0
+        {
+            &lab
         } else if refs == 1 && tanks > 0 {
-            REFINERY
-        } else if n(&["GTGCAN"]) == 0 && n(RADAR) > 0 && cash > 2000 {
-            &["GTGCAN"][..]
+            &refinery
+        } else if n(&[crate::knowledge::siege_code()]) == 0
+            && n(&radar) > 0
+            && cash > econ.power_siege_cash
+        {
+            &[crate::knowledge::siege_code()][..]
         } else {
             &[]
         };
@@ -565,43 +801,45 @@ pub fn plan<'a>(
                 (-turn.book.get(c, "building", 0, None).power).max(0)
             });
         let installed_slack = grid.expansion_slack(slack);
-        if n(POWER) == 0 || installed_slack < 0 || installed_slack < need && cash >= 600 {
-            if n(POWER) >= 2
-                && cash > 2200
+        if n(&power) == 0
+            || installed_slack < 0
+            || installed_slack < need && cash >= econ.power_cash_gate
+        {
+            if n(&power) >= 2
+                && cash > econ.nuclear_cash_gate
                 && turn.book.get("NANRCT", "building", 0, None).power > 500
             {
                 want(247, &["NANRCT"]);
             }
-            want(246, POWER);
+            want(246, &power);
         }
-        if n(BARRACKS) == 0 && (early || useful_tech || directive.early_entry(w.frame)) {
-            want(245, BARRACKS);
+        if n(&barracks) == 0 && (early || useful_tech || directive.early_entry(w.frame)) {
+            want(245, &barracks);
         }
         if refs == 0 {
-            want(244, REFINERY);
+            want(244, &refinery);
         }
-        if n(BARRACKS) == 0 {
-            want(242, BARRACKS);
+        if n(&barracks) == 0 {
+            want(242, &barracks);
         }
         if factories == 0 {
-            want(240, FACTORY);
+            want(240, &factory);
         }
         // A captured or crate-supplied yard unlocks its own barracks/factory.
         // The house's national restrictions still apply to every offered item.
-        if !danger
-            && (miners > 0 || n(&["CAOILD"]) > 0)
-            && let Some(extra) = advice.extension
+        if (miners > 0 || n(&oil) > 0)
+            && let Some(extra) = advice.extension.as_deref()
         {
-            want(if BARRACKS.contains(&extra) { 224 } else { 223 }, &[extra]);
+            want(
+                if book.kind(extra) == Kind::Barracks {
+                    224
+                } else {
+                    223
+                },
+                &[extra],
+            );
         }
-        if n(YARD) >= 2
-            && refs > 0
-            && !danger
-            && !advice.strained
-            && cash >= reserve + 2000
-            && miners >= 1
-            && tanks >= 3
-        {
+        if n(&yard) >= 2 && refs > 0 && cash >= reserve + 2000 && miners >= 1 && tanks >= 3 {
             for (yard, factory, radar, lab) in [
                 ("GACNST", "GAWEAP", "GAAIRC", "GATECH"),
                 ("NACNST", "NAWEAP", "NARADR", "NATECH"),
@@ -619,16 +857,18 @@ pub fn plan<'a>(
             }
         }
         if factories > 0 {
-            if directive.opening == Opening::Airfield && n(RADAR) == 0 && cash >= 1800 {
-                want(222, RADAR);
+            if directive.opening == Opening::Airfield
+                && n(&radar) == 0
+                && cash >= econ.airfield_radar_cash
+            {
+                want(222, &radar);
             }
             if directive.opening == Opening::Industry
                 && miners < 3
-                && cash >= 1800
+                && cash >= econ.industry_refinery_cash
                 && refs <= 2
-                && !danger
             {
-                want(221, REFINERY);
+                want(221, &refinery);
             }
             let ranged = turn
                 .intel
@@ -636,37 +876,38 @@ pub fn plan<'a>(
                 .iter()
                 .any(|t| t.enemy && t.stats.primary.range >= 9 * 256);
             let director_pivot = turn.policy.knobs.on("macro-director")
-                && directive.development.allocation.tech_pivot
-                    != ares_strategy::director::TechPivot::None;
+                && directive.development.allocation.tech_pivot;
             let needs_change = if turn.policy.knobs.on("macro-director") {
                 director_pivot || ranged || siege
             } else {
                 w.frame > 7400 || ranged || siege
             };
-            if !danger
-                && cash >= reserve
+            if cash >= reserve
                 && (refs == 1
                     || yuri && refs < 3
-                    || refs < 4
-                        && market.extension_gain > 1200
-                        && cash > 3400
-                        && miners < 7
-                        && n(RADAR) > 0)
+                    || refs < econ.refinery_max_refs
+                        && market.extension_gain > econ.refinery_gain_min
+                        && cash > econ.refinery_expand_cash
+                        && miners < econ.refinery_expand_miners
+                        && n(&radar) > 0)
             {
-                want(217, REFINERY);
+                want(217, &refinery);
             }
-            if n(RADAR) == 0
-                && cash >= 900
-                && ((tanks >= 2 && !pressure) || tanks >= 4 || air || yuri || needs_change)
+            if n(&radar) == 0
+                && cash >= econ.radar_cash_gate
+                && ((tanks >= econ.radar_tanks && !pressure)
+                    || tanks >= econ.radar_pressure_tanks
+                    || air
+                    || yuri
+                    || needs_change)
             {
-                want(218, RADAR);
+                want(218, &radar);
             }
-            if !danger
-                && (miners > 0 || n(&["CAOILD"]) > 0)
-                && let Some(extra) = advice.expand
+            if (miners > 0 || n(&oil) > 0)
+                && let Some(extra) = advice.expand.as_deref()
             {
                 want(
-                    if BARRACKS.contains(&extra) {
+                    if book.kind(extra) == Kind::Barracks {
                         201
                     } else if factories == 1 {
                         216
@@ -677,9 +918,9 @@ pub fn plan<'a>(
                 );
             }
             if !advice.strained
-                && miners >= 2
-                && tanks >= 2
-                && cash >= 2100
+                && miners >= econ.expand_miners
+                && tanks >= econ.expand_tanks
+                && cash >= econ.expand_cash_gate
                 && let Some(product) = primary
             {
                 if turn.policy.knobs.on("economy") {
@@ -693,39 +934,49 @@ pub fn plan<'a>(
                         )
                     };
                     if n(&["NAINDP"]) == 0
-                        && n(LAB) > 0
+                        && n(&lab) > 0
                         && slack >= 200
                         && gain("NAINDP")
                             > advice
                                 .expand
-                                .filter(|c| FACTORY.contains(c))
-                                .map_or(0, gain)
+                                .as_deref()
+                                .filter(|c| book.kind(c) == Kind::Factory)
+                                .map(gain)
+                                .unwrap_or(0)
                                 .max(0)
                     {
                         want(218, &["NAINDP"]);
                     }
                 } else if factories == 1 && miners >= 3 {
-                    want(210, FACTORY);
+                    want(210, &factory);
                 }
             }
-            if n(LAB) == 0
+            if n(&lab) == 0
                 && (!advice.strained || needs_change)
-                && ((cash >= 1800 && miners >= 2 && tanks >= 3 && !danger)
-                    || (needs_change && cash >= 1450 && tanks >= 2)
-                    || turn.policy.superweapons && tanks >= 2 && cash >= 2500)
+                && ((cash >= econ.lab_cash_gate
+                    && miners >= econ.lab_miners
+                    && tanks >= econ.lab_tanks
+                    && !danger)
+                    || (needs_change
+                        && cash >= econ.lab_shift_cash
+                        && tanks >= econ.lab_shift_tanks)
+                    || turn.policy.superweapons
+                        && tanks >= econ.lab_super_tanks
+                        && cash >= econ.lab_super_cash)
             {
-                want(219, LAB);
+                want(219, &lab);
             }
             if cash > 3500 && slack >= 200 && n(&["NAINDP", "GAOREP"]) == 0 {
                 want(188, &["GAOREP"]);
             }
-            let cannon = turn.book.get("GTGCAN", "building", 0, None);
+            let cannon_code = crate::knowledge::siege_code();
+            let cannon = turn.book.get(cannon_code, "building", 0, None);
             if cannon.cost_known
                 && cash >= cannon.price + 500
                 && slack + cannon.power >= 0
-                && (n(&["GTGCAN"]) == 0 || danger && n(&["GTGCAN"]) < 2)
+                && (n(&[cannon_code]) == 0 || danger && n(&[cannon_code]) < 2)
             {
-                want(219, &["GTGCAN"]);
+                want(219, &[cannon_code]);
             }
             if n(&["NABNKR"]) == 0
                 && n(&["E2"]) >= 2
@@ -742,32 +993,36 @@ pub fn plan<'a>(
             {
                 want(219, &["NATBNK"]);
             }
-            if yuri && n(&["YAPSYT"]) == 0 && tanks >= 2 && cash >= 1500 && n(RADAR) > 0 {
+            if yuri && n(&["YAPSYT"]) == 0 && tanks >= 2 && cash >= 1500 && n(&radar) > 0 {
                 if installed_slack < 100 {
-                    want(221, POWER);
+                    want(221, &power);
                 } else {
                     want(220, &["YAPSYT"]);
                 }
             }
             if cash >= 1800
-                && n(&["GADEPT", "NADEPT", "YAGRND"]) == 0
-                && (n(&["DRON"]) > 0
-                    || turn.intel.targets.iter().any(|t| t.object.code == "DRON")
+                && n(crate::knowledge::REPAIR_CODES) == 0
+                && (n(&[crate::knowledge::DRONE_CODE]) > 0
+                    || turn
+                        .intel
+                        .targets
+                        .iter()
+                        .any(|t| t.object.code == crate::knowledge::DRONE_CODE)
                     || w.units
                         .iter()
                         .any(|u| TANK.contains(&u.code) && u.hp.is_some_and(|hp| hp < 45)))
             {
-                want(189, &["GADEPT", "NADEPT", "YAGRND"]);
+                want(189, crate::knowledge::REPAIR_CODES);
             }
             if turn.policy.superweapons
                 && cash >= if siege { 2800 } else { 3500 }
-                && n(LAB) > 0
-                && n(SUPER) == 0
+                && n(&lab) > 0
+                && n(&superweapon) == 0
             {
                 if slack >= 200 {
                     want(200, &["NAMISL", "GAWEAT", "YAPPET"]);
                 } else {
-                    want(200, POWER);
+                    want(200, &power);
                 }
             }
             if danger && cash >= 320 && n(&["GAPILL", "NALASR", "YAGGUN", "YAPSYT"]) < 2 {
@@ -779,24 +1034,27 @@ pub fn plan<'a>(
         }
     }
     if cash > 0 || miners == 0 || market.selling {
-        if n(YARD) == 0
-            && n(&["AMCV", "SMCV", "PCV"]) == 0
+        if n(&yard) == 0
+            && !w
+                .bases
+                .iter()
+                .chain(&w.units)
+                .any(|u| book.role(u.code) == Role::Mcv)
             && cash >= 3000
             && !market.selling
-            && !danger
             && n(TANK) >= 3
         {
-            want(233, &["AMCV", "SMCV", "PCV"]);
+            let mcv = role_codes(book, Role::Mcv);
+            want(233, &mcv);
         }
         if miners == 0
             || miners < market.desired
-                && !danger
                 && !pressure
                 && tanks >= 3
                 && cash > 1500
                 && (refs > 1 && miners < 3 || tanks >= 5 && miners < 6)
         {
-            want(232, &["CMIN", "HARV", "SMIN"]);
+            want(232, &miner);
         }
         let aa = &["FV", "HTK", "YTNK"];
         if tasks.outlook.rich
@@ -808,23 +1066,30 @@ pub fn plan<'a>(
             && tanks >= 3
             && miners < tasks.outlook.workers.min(market.desired)
             && miners < 2 * refs
-            && w.count(&["YACNST"]) == 0
+            && w.count(&[yuri_links.yard]) == 0
         {
             want(233, &["CMIN", "HARV"]);
         }
-        if air && n(aa) < 1 + tanks / 5 || tanks >= 5 && n(aa) < 1 + tanks / 6 {
+        if air && n(aa) < 1 + tanks / econ.aa_air_tank_divisor
+            || tanks >= econ.aa_tank_threshold && n(aa) < 1 + tanks / econ.aa_tank_divisor
+        {
             want(230, aa);
         }
         let vulnerable = turn.intel.targets.iter().any(|t| {
             t.enemy
-                && (TANK.contains(&t.object.code) || MINER.contains(&t.object.code))
+                && (TANK.contains(&t.object.code) || book.has_role(t.object.code, Role::Miner))
                 && turn
                     .book
-                    .get("DRON", "vehicle", 0, None)
+                    .get(crate::knowledge::DRONE_CODE, "vehicle", 0, None)
                     .can_parasite(&t.stats)
         });
-        if !danger && vulnerable && tanks >= 2 && n(&["DRON"]) == 0 && cash >= 800 {
-            want(229, &["DRON"]);
+        if !danger
+            && vulnerable
+            && tanks >= 2
+            && n(&[crate::knowledge::DRONE_CODE]) == 0
+            && cash >= 800
+        {
+            want(229, &[crate::knowledge::DRONE_CODE]);
         }
         if tanks >= 3 && n(&["TTNK", "TNKD"]) < 1 + tanks / 6 && cash > 1300 {
             want(227, &["TTNK", "TNKD"]);
@@ -843,14 +1108,18 @@ pub fn plan<'a>(
         {
             want(if siege { 231 } else { 226 }, &["V3"]);
         }
+        let open_top = turn.book.codes_where(|facts| {
+            crate::knowledge::group(facts, crate::knowledge::Group::OpenTopCarrier)
+        });
         if (turn.policy.knobs.on("carrier-crew") || siege)
             && !danger
-            && n(LAB) > 0
+            && n(&lab) > 0
             && tanks >= 2
-            && n(&["BFRT"]) < 2
+            && !open_top.is_empty()
+            && n(&open_top) < 2
             && cash >= 1600
         {
-            want(227, &["BFRT"]);
+            want(227, &open_top);
         }
         if tanks >= 2
             && !danger
@@ -884,7 +1153,7 @@ pub fn plan<'a>(
         if turn.policy.knobs.on("fronts")
             && let Some((priority, code)) = crate::fronts::request(turn)
         {
-            want(priority, &[code]);
+            want(priority, &[code.as_str()]);
         }
         if n(SCOUT) == 0
             && (w.frame < 1800
@@ -901,31 +1170,33 @@ pub fn plan<'a>(
             && !relay.staging
             && cash > 750
             && !danger
-            && n(ENGINEER) < if w.frame < 1550 { 2 } else { 1 }
-            && n(YARD) == 1
+            && n(&engineer) < if w.frame < 1550 { 2 } else { 1 }
+            && n(&yard) == 1
             && turn.policy.knobs.on("specials")
         {
-            want(237, ENGINEER);
+            want(237, &engineer);
         }
         if directive.opening == Opening::Oil
             && !(turn.policy.knobs.on("engineer-survey")
                 && turn.policy.knobs.on("oil-race")
-                && turn.book.known("CAOILD"))
+                && turn.book.known(crate::knowledge::OIL_DEFAULT))
             && w.frame < 3000
             && cash > 1500
-            && n(ENGINEER) < 2
+            && n(&engineer) < 2
             && turn
                 .map
                 .atlas
                 .sites
                 .iter()
                 .filter(|(k, p)| {
-                    k == "CAOILD" && w.home.d(*p) < 1024 && !w.bases.iter().any(|b| b.pos == *p)
+                    book.kind(k) == Kind::Oil
+                        && w.home.d(*p) < 1024
+                        && !w.bases.iter().any(|b| b.pos == *p)
                 })
                 .count()
                 >= 2
         {
-            want(234, ENGINEER);
+            want(234, &engineer);
         }
         if let Some(signature) = directive.country.signature()
             && n(&[signature]) == 0
@@ -943,11 +1214,11 @@ pub fn plan<'a>(
                             .any(|t| t.enemy && TANK.contains(&t.object.code))
                 }
                 Country::France => {
-                    n(RADAR) > 0
+                    n(&radar) > 0
                         && slack >= 100
                         && (danger || directive.opening == Opening::Strongpoint)
                 }
-                Country::America => n(RADAR) == 0,
+                Country::America => n(&radar) == 0,
                 Country::Libya | Country::Cuba => {
                     directive.attack() && profile.explodes && cash >= 2000
                 }
@@ -966,7 +1237,7 @@ pub fn plan<'a>(
             }
         }
         if !danger
-            && n(ENGINEER) == 0
+            && n(&engineer) == 0
             && !relay.staging
             && cash > 550
             && (useful_tech
@@ -976,19 +1247,22 @@ pub fn plan<'a>(
                     (early && w.frame < 2600) || (tanks > 3 && w.frame % 512 < 64 && cash > 1700)
                 })
         {
-            want(231, ENGINEER);
+            want(231, &engineer);
         }
         if cash >= 1900
             && tanks >= 2
             && !(turn.policy.knobs.on("infiltration")
                 && turn.policy.knobs.on("spy-raids")
                 && turn.policy.knobs.on("specials"))
-            && n(&["SPY"]) == 0
+            && n(crate::knowledge::code_set(crate::knowledge::CodeSet::Spy)) == 0
             && turn.intel.targets.iter().any(|t| {
-                t.enemy && (REFINERY.contains(&t.object.code) || FACTORY.contains(&t.object.code))
+                t.enemy && matches!(book.kind(t.object.code), Kind::Refinery | Kind::Factory)
             })
         {
-            want(211, &["SPY"]);
+            want(
+                211,
+                crate::knowledge::code_set(crate::knowledge::CodeSet::Spy),
+            );
         }
         if cash >= 900 && tanks >= 1 && n(&["SNIPE", "DESO", "YURI", "VIRUS"]) < 2 {
             want(214, &["SNIPE", "DESO", "YURI", "VIRUS"]);
@@ -1003,7 +1277,7 @@ pub fn plan<'a>(
         {
             want(205, &["GHOST", "TANY", "BORIS", "IVAN", "TERROR"]);
         }
-        if !danger && n(BARRACKS) > 0 && cash >= 600 && crate::skills::open_seats(turn) > 0 {
+        if !danger && n(&barracks) > 0 && cash >= 600 && crate::skills::open_seats(turn) > 0 {
             want(224, &["GGI", "FLAKT", "E1", "E2", "INIT"]);
         }
         let foot = &["GGI", "E1", "FLAKT", "E2", "INIT"];
@@ -1027,23 +1301,30 @@ pub fn plan<'a>(
         requests.retain(|r| {
             w.offers.iter().any(|a| {
                 a["kind"] == "produce"
-                    && a["type"] == r.code
+                    && a["type"] == r.code.as_str()
                     && matches!(text(a, "category"), "vehicle" | "infantry")
             })
         });
-    } else if let Some((priority, codes)) = district::order(turn, market) {
-        want(priority, codes);
+    } else if let Some((priority, kind)) = district::order(turn, market) {
+        want(priority, &kind_codes(book, kind));
     }
-    if let Some(single) = market.mine_choice(turn, requests.iter().map(|r| (r.priority, r.code))) {
-        requests.retain(|r| !matches!(r.code, "YAREFN" | "SMIN") || r.code == single);
+    let single = market
+        .mine_choice(turn, requests.iter().map(|r| (r.priority, r.code.as_str())))
+        .map(str::to_owned);
+    if let Some(single) = single {
+        let mine = |code: &str| code == yuri_links.refinery || code == yuri_links.worker;
+        requests.retain(|r| !mine(r.code.as_str()) || r.code == single);
     }
     if let Some(code) = market.recovering() {
         requests.clear();
         requests.push(Request {
             priority: 252,
-            code,
+            code: code.to_owned(),
         });
     }
+    // A deeper queue lets different items overlap, but a need already covered
+    // by the observed head or a submitted request must not be queued repeatedly.
+    requests.retain(|r| !production.requested(&r.code));
     if let Some(choice) = schedule::suggest(turn, market, production, tasks, &mut requests, out) {
         advice.schedule = Some(choice);
     } else {
@@ -1051,3 +1332,6 @@ pub fn plan<'a>(
     }
     advice
 }
+
+#[cfg(test)]
+mod tests;

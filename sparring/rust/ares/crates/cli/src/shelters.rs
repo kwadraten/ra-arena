@@ -3,8 +3,8 @@ use crate::{
     combat::{Activity, Turn},
     economy::*,
     execute::{Intent, Plan},
-    rules::Stats,
-    strategic::{point, price},
+    rules::{Role, Stats},
+    strategic::point,
     world::*,
 };
 use ares_tasks::Actor;
@@ -288,7 +288,7 @@ impl Shelters {
                             || !a.bunker_fit
                             || overlaps(u.pos, b.pos, s.footprint)
                             || u.category != "vehicle"
-                            || MINER.contains(&u.code)
+                            || t.book.has_role(u.code, Role::Miner)
                             || a.primary.suicide
                             || a.gunner && t.w.actions(u).any(|x| x["kind"] == "unload")
                             || u.pos.d(b.pos) > 64
@@ -317,13 +317,21 @@ impl Shelters {
                         // The projected owner and garrison capability also occur on controlled infantry.
                         // Never infer origin just from an alias, a uniform or a captured barracks.
                         if self.controllers_seen
-                            && !(u.code == "INIT"
-                                && w.count(&["YACNST"]) > 0
-                                && !t
-                                    .intel
-                                    .targets
-                                    .iter()
-                                    .any(|x| x.enemy && x.object.code == "INIT"))
+                            && !(crate::knowledge::contains_code(
+                                crate::knowledge::CodeSet::Init,
+                                u.code,
+                            ) && w.count(&[crate::knowledge::yard_links_for(
+                                crate::knowledge::Faction::Yuri,
+                            )
+                            .yard])
+                                > 0
+                                && !t.intel.targets.iter().any(|x| {
+                                    x.enemy
+                                        && crate::knowledge::contains_code(
+                                            crate::knowledge::CodeSet::Init,
+                                            x.object.code,
+                                        )
+                                }))
                         {
                             return None;
                         }
@@ -346,8 +354,10 @@ impl Shelters {
                         })
                         .max()
                         .unwrap_or(0);
-                    let priority = i64::from(price(a)) * i64::from(105 - u.hp.unwrap_or(100)) / 100
-                        + 1000 * i64::from(a.veteran)
+                    let priority = i64::from(crate::valuation::strength(
+                        a,
+                        (105 - u.hp.unwrap_or(100)).clamp(1, 100),
+                    )) + 1000 * i64::from(a.veteran)
                         + i64::from(gain)
                         - i64::from(u.pos.d(b.pos));
                     Some((priority, id, u, a))

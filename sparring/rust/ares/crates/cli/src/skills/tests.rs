@@ -37,7 +37,7 @@ fn scene(frame: u32, seated: bool, health: i32) -> Value {
 impl Test {
     fn step(&mut self, v: &Value) -> Vec<String> {
         let b = compile(
-            "[FV]\nWeapon2=Fix\nStrength=200\n[Fix]\nDamage=-50\nROF=80\nRange=2\n[InfantryTypes]\n3=ENGINEER\n[ENGINEER]\nEngineer=yes\nSize=1\nIFVMode=1",
+            "[FV]\nWeapon2=Fix\nStrength=200\n[Fix]\nDamage=-50\nROF=80\nRange=2\n[InfantryTypes]\n3=ENGINEER\n[ENGINEER]\nEngineer=yes\nSize=1\nIFVMode=1\n[BuildingTypes]\n1=GACNST\n2=GAWEAP\n3=CAOILD\n[GACNST]\nConstructionYard=yes\n[GAWEAP]\nFactory=UnitType\n[CAOILD]\nCapturable=yes\nProduceCashAmount=20",
         );
         let w = World::read(v).unwrap();
         let ids = self.ids.advance(&w, &b);

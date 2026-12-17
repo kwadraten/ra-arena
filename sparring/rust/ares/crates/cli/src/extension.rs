@@ -76,7 +76,7 @@ impl Extension {
             .map_or(0, |(_, v)| -*v)
     }
 }
-const DEFENSE: &[&str] = &["GAPILL", "NALASR", "YAGGUN", "TESLA", "ATESLA", "GTGCAN"];
+const DEFENSE: &[&str] = crate::knowledge::EXTENSION_DEFENSE_CODES;
 fn better_mobile(mobile: Option<(i32, i32)>, cost: i32, frames: i32) -> bool {
     mobile.is_some_and(|(c, f)| c <= cost || f <= frames)
 }
@@ -200,7 +200,7 @@ impl Extension {
         }
         types.retain(|b| available.contains(b.code));
         self.reason = "wait";
-        if !p.can_request("building") || t.w.count(FACTORY) == 0 || market.active < 2 {
+        if !p.can_request("building") {
             return;
         }
         let Some(&refine) = types
@@ -213,12 +213,7 @@ impl Extension {
         };
         let budget = p.forecast(t, 1800);
         self.reason = "budget";
-        if !self.fresh
-            || budget.shortfall > 0
-            || budget.stalled > 0
-            || w.surplus.unwrap_or(-1) < 0
-            || self.stock < i64::from(refine.price) * 2
-        {
+        if !self.fresh || w.surplus.unwrap_or(-1) < 0 || self.stock < i64::from(refine.price) * 2 {
             return;
         }
         let cash = w.cash.unwrap_or_default();
@@ -332,7 +327,6 @@ pub(crate) fn assess(t: &Turn, market: &Investment, production: &Production) -> 
     let mut x = Extension::default();
     if t.policy.knobs.on("extension")
         && t.policy.knobs.on("economy")
-        && !market.imminent
         && !market.selling
         && market.destination.is_none()
         && market.bridgehead().is_none()

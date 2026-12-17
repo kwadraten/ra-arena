@@ -18,7 +18,7 @@ pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity) {
         .iter()
         .filter(|e| {
             e.enemy
-                && TANK.contains(&e.object.code)
+                && crate::valuation::line(e.stats, e.object.category)
                 && !e.stats.air
                 && !e.stats.naval
                 && e.stats.speed > 0
@@ -67,9 +67,10 @@ pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity) {
                         && (!s.powered || t.w.surplus.is_some_and(|p| p >= 0));
                     let cover = gun || s.can_occupy && s.occupy_fire || s.bunker;
                     (cover
-                        || YARD.contains(&b.code)
-                        || FACTORY.contains(&b.code)
-                        || REFINERY.contains(&b.code))
+                        || matches!(
+                            t.book.kind(b.code),
+                            Kind::ConYard | Kind::Factory | Kind::Refinery
+                        ))
                     .then_some((b.pos.d(enemy).isqrt() - if cover { 6 } else { 0 }, b.pos))
                 });
         let post = posts.min().map(|(_, p)| p);
@@ -94,7 +95,7 @@ pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity) {
             .iter()
             .copied()
             .filter(|m| {
-                TANK.contains(&m.u.code)
+                crate::valuation::line(m.s, m.u.category)
                     && m.s.primary.base > 0
                     && (m.u.pos.d(enemy) <= support * support
                         || post.is_some_and(|p| m.u.pos.d(p) <= support * support))
@@ -129,7 +130,10 @@ pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity) {
         let screens = candidates
             .iter()
             .filter(|m| {
-                matches!(m.u.code, "E1" | "E2" | "INIT" | "FLAKT" | "GGI")
+                m.u.category == "infantry"
+                    && combatant(t.book, m.u.code)
+                    && m.s.primary.base > 0
+                    && m.s.speed > 0
                     && m.u.pos.d(center) <= support.min(14).pow(2)
             })
             .take(6);

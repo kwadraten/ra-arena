@@ -17,6 +17,7 @@ pub(super) struct Mines {
 impl Mines {
     pub(super) fn observe(&mut self, t: &Turn, a: &mut Activity) {
         let b = &t.book.mines;
+        let yuri = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
         self.enabled = t.policy.knobs.on("slave-mining") && b.convertible;
         self.ready = 0;
         self.installed = 0;
@@ -37,14 +38,14 @@ impl Mines {
         self.orders.retain(|id, j| {
             if t.ids
                 .get(*id)
-                .is_some_and(|u| u.code == "SMIN" && u.hp != Some(0))
+                .is_some_and(|u| u.code == yuri.worker && u.hp != Some(0))
             {
                 return true;
             }
             if t.w
                 .bases
                 .iter()
-                .any(|b| b.code == "YAREFN" && b.pos.d(j.site) <= 100)
+                .any(|b| b.code == yuri.refinery && b.pos.d(j.site) <= 100)
             {
                 a.events.push("slave_mine_site_observed");
             }
@@ -53,7 +54,7 @@ impl Mines {
         self.transit.retain(|id, _| {
             t.ids
                 .get(*id)
-                .is_some_and(|u| u.code == "SMIN" && u.hp != Some(0))
+                .is_some_and(|u| u.code == yuri.worker && u.hp != Some(0))
         });
         // A fresh deployment may sit still during a recall/kick. Never give a
         // stopped mobile mine an indefinite lease on an emergency replacement.
@@ -65,7 +66,7 @@ impl Mines {
             .ids
             .units
             .iter()
-            .filter(|(_, u)| u.code == "SMIN" && u.hp != Some(0))
+            .filter(|(_, u)| u.code == yuri.worker && u.hp != Some(0))
         {
             let track = self.transit.entry(id).or_insert((u.pos, now));
             if track.0 != u.pos {
@@ -78,7 +79,7 @@ impl Mines {
         self.deployed =
             t.w.bases
                 .iter()
-                .filter(|u| u.code == "YAREFN" && u.hp != Some(0))
+                .filter(|u| u.code == yuri.refinery && u.hp != Some(0))
                 .count();
         self.installed = self.deployed + self.transit.len();
         if self.ready > 0 {
@@ -101,10 +102,11 @@ impl Mines {
     pub(super) fn chart(&mut self, t: &Turn, fields: &[Field], served: &mut Vec<Cell>) {
         let scan = t.book.mines.work_radius;
         let mut periods = Vec::new();
+        let yuri = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
         for b in
             t.w.bases
                 .iter()
-                .filter(|b| b.code == "YAREFN" && b.hp != Some(0))
+                .filter(|b| b.code == yuri.refinery && b.hp != Some(0))
                 .take(12)
         {
             let Some((d, _, f)) = fields
@@ -136,14 +138,15 @@ impl Mines {
 impl Investment {
     /// A factory-built mine must leave the bay, travel, then deploy.
     pub(super) fn mobile_delay(&self, t: &Turn) -> Option<i32> {
-        let speed = t.book.get("SMIN", "vehicle", 0, None).speed;
+        let yuri = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
+        let speed = t.book.get(yuri.worker, "vehicle", 0, None).speed;
         if !self.mines.enabled || speed <= 0 || t.book.mines.long_scan <= 0 {
             return None;
         }
         let first =
             t.w.bases
                 .iter()
-                .filter(|b| b.code == "YAWEAP" && b.hp != Some(0))
+                .filter(|b| b.code == yuri.factory && b.hp != Some(0))
                 .take(8)
                 .filter_map(|b| {
                     self.reserve
@@ -168,7 +171,7 @@ impl Investment {
 
     /// The alternate PROC prerequisite is separate from eventual earnings.
     pub fn procurement_sites(&self, t: &Turn) -> usize {
-        t.w.count(REFINERY)
+        t.w.count_codes(t.book.codes_of_kind(Kind::Refinery))
             + if t.book.mines.alternate {
                 self.mines.ready
             } else {
@@ -201,9 +204,11 @@ impl Investment {
         if !self.mines.enabled {
             return None;
         }
+        let yuri = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
+        let mine = |code: &str| code == yuri.worker || code == yuri.refinery;
         if list(t.w.view, "production")
             .iter()
-            .any(|q| matches!(text(q, "type"), "SMIN" | "YAREFN"))
+            .any(|q| mine(text(q, "type")))
             || self.mines.ready > 0 && self.mines.deployed == 0 && t.book.mines.alternate
         {
             return Some("");
@@ -213,13 +218,13 @@ impl Investment {
         }
         let chosen = self.income_order();
         offers
-            .filter(|&(_, code)| matches!(code, "YAREFN" | "SMIN"))
+            .filter(|&(_, code)| mine(code))
             .max_by_key(|&(priority, code)| {
                 (
                     priority >= 240,
                     chosen == Some(code),
                     priority,
-                    code == "YAREFN",
+                    code == yuri.refinery,
                 )
             })
             .map(|(_, code)| code)
@@ -280,7 +285,8 @@ impl Investment {
         actor: Option<Actor>,
         delay: i32,
     ) -> Vec<(i64, Cell)> {
-        let speed = t.book.get("SMIN", "vehicle", 0, None).speed;
+        let yuri = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
+        let speed = t.book.get(yuri.worker, "vehicle", 0, None).speed;
         let Some((payload, period)) = t.book.mine_cycle(2) else {
             return vec![];
         };
@@ -299,7 +305,7 @@ impl Investment {
                     .iter()
                     .any(|(id, j)| Some(*id) != actor && j.site.d(q) < 64)
                 || t.w.bases.iter().any(|b| {
-                    b.code == "YAREFN" && b.pos.d(q) <= t.book.mines.short_scan.max(3).pow(2)
+                    b.code == yuri.refinery && b.pos.d(q) <= t.book.mines.short_scan.max(3).pow(2)
                 })
                 || t.intel.knowledge.avoid(from, q)
                 || danger(t, q) > 0
@@ -350,7 +356,8 @@ impl Investment {
             return;
         }
         let now = w.frame;
-        let speed = t.book.get("SMIN", "vehicle", 0, None).speed;
+        let yuri = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
+        let speed = t.book.get(yuri.worker, "vehicle", 0, None).speed;
         if speed <= 0 {
             return;
         }
@@ -367,30 +374,33 @@ impl Investment {
             && !t.intel.directive.trade.active()
             && w.count(TANK) >= 2
             && w.surplus.is_some_and(|s| s >= 0)
-            && !list(w.view, "production")
-                .iter()
-                .any(|o| matches!(text(o, "type"), "SMIN" | "YAREFN"))
+            && !list(w.view, "production").iter().any(|o| {
+                let code = text(o, "type");
+                code == yuri.worker || code == yuri.refinery
+            })
             && w.offers
                 .iter()
-                .any(|o| o["kind"] == "produce" && o["type"] == "SMIN")
-            && let Some(price) = production.quote(t, "SMIN", "vehicle")
+                .any(|o| o["kind"] == "produce" && o["type"] == yuri.worker)
+            && let Some(price) = production.quote(t, yuri.worker, "vehicle")
             && production.forecast(t, 384).free.min(w.cash.unwrap_or(0)) >= price + 900
-            && let Some(build) = t.book.duration(t.book.get("SMIN", "vehicle", 0, None), 1)
-            && let Some(factory) = w.bases.iter().find(|b| b.code == "YAWEAP")
+            && let Some(build) = t
+                .book
+                .duration(t.book.get(yuri.worker, "vehicle", 0, None), 1)
+            && let Some(factory) = w.bases.iter().find(|b| b.code == yuri.factory)
             && let Some(&(gain, p)) = self
                 .mine_destinations(t, factory.pos, None, build + 128)
                 .first()
             && gain > i64::from(price + 400)
             && (t.map.visible(p) || t.map.has_terrain())
         {
-            self.request = Some((235, "SMIN"));
+            self.request = Some((235, yuri.worker));
             a.events.push("slave_mine_invest");
         }
         for (&id, &u) in t
             .ids
             .units
             .iter()
-            .filter(|(_, u)| u.code == "SMIN")
+            .filter(|(_, u)| u.code == yuri.worker)
             .take(12)
         {
             if a.occupied.contains(&id) {

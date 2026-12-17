@@ -2,8 +2,8 @@
 //! tech access requires an actual current offer. See research/rules/CAPACITY.md.
 use crate::{
     combat::Turn,
-    economy::{BARRACKS, FACTORY, YARD},
     production::{Production, period_for},
+    rules::Kind,
     world::{list, num, text},
 };
 use serde_json::{Value, json};
@@ -15,8 +15,8 @@ const WATCH: u32 = 384;
 #[derive(Default, Debug)]
 pub struct Advice {
     pub schedule: Option<Value>,
-    pub extension: Option<&'static str>,
-    pub expand: Option<&'static str>,
+    pub extension: Option<String>,
+    pub expand: Option<String>,
     pub strained: bool,
     // Per family [yard, barracks, factory, offered barracks/works/infantry/vehicle bits].
     lines: [[usize; 4]; 3],
@@ -77,32 +77,41 @@ impl Flow {
     }
 }
 
-const INF: [&str; 3] = ["E1", "E2", "INIT"];
-const VEH: [&str; 3] = ["MTNK", "HTNK", "LTNK"];
-
 fn line_counts(turn: &Turn, offers: &BTreeSet<&str>) -> [[usize; 4]; 3] {
+    // Catalog kind lists are sorted; the knowledge family order supplies INF/VEH.
+    let yards = turn.book.codes_of_kind(Kind::ConYard);
+    let barracks = turn.book.codes_of_kind(Kind::Barracks);
+    let factories = turn.book.codes_of_kind(Kind::Factory);
     std::array::from_fn(|i| {
-        let fields = [BARRACKS[i], FACTORY[i], INF[i], VEH[i]];
+        let yard = yards.get(i).map_or("", String::as_str);
+        let bar = barracks.get(i).map_or("", String::as_str);
+        let fac = factories.get(i).map_or("", String::as_str);
+        let fields = [
+            bar,
+            fac,
+            crate::knowledge::code_set(crate::knowledge::CodeSet::BasicInfantry)[i],
+            crate::knowledge::FACTION_TANKS[i],
+        ];
         let bits = fields.iter().enumerate().fold(0, |v, (bit, code)| {
             v | (usize::from(offers.contains(code)) << bit)
         });
         [
-            turn.w.count(&[YARD[i]]),
-            turn.w.count(&[BARRACKS[i]]),
-            turn.w.count(&[FACTORY[i]]),
+            turn.w.count(&[yard]),
+            turn.w.count(&[bar]),
+            turn.w.count(&[fac]),
             bits,
         ]
     })
 }
 
-fn lane_count(t: &Turn, category: &str, fallback: &[&str]) -> usize {
+fn lane_count(t: &Turn, category: &str, kind: Kind) -> usize {
     t.w.bases
         .iter()
         .filter(|o| {
             if t.book.known(o.code) {
                 t.book.profile(**o).factory == category
             } else {
-                fallback.contains(&o.code)
+                t.book.kind(o.code) == kind
             }
         })
         .count()
@@ -117,7 +126,10 @@ fn held(turn: &Turn, production: &Production, category: &str) -> (&'static str, 
     {
         let code = text(q, "type");
         if category == "infantry"
-            && let Some(&name) = INF.iter().find(|&&u| u == code)
+            && let Some(&name) =
+                crate::knowledge::code_set(crate::knowledge::CodeSet::BasicInfantry)
+                    .iter()
+                    .find(|&&u| u == code)
         {
             sample = name;
         }
@@ -142,25 +154,33 @@ fn new_price(t: &Turn, p: &Production, code: &str, category: &str) -> i32 {
         .saturating_sub(p.reserve(t, "", "", 54 * 255))
 }
 
-fn extension(t: &Turn, a: &Advice, reserve: i64, budget: i64, slack: i32) -> Option<&'static str> {
+fn extension(t: &Turn, a: &Advice, reserve: i64, budget: i64, slack: i32) -> Option<String> {
     // At least one works already exists. A captured plant can outlive its
     // original yard. A remaining foreign yard can therefore still add a line.
     let funds = budget - reserve;
+    let factories = t.book.codes_of_kind(Kind::Factory);
+    let barracks_codes = t.book.codes_of_kind(Kind::Barracks);
     let mut best = None;
-    for (i, [yard, barracks, works, bits]) in a.lines.iter().copied().enumerate() {
+    for (i, [yard, infantry, works, bits]) in a.lines.iter().copied().enumerate() {
         if yard == 0 || works != 0 || bits & 8 != 0 {
             continue;
         }
         let direct = bits & 2 != 0;
         let next = if direct {
-            FACTORY[i]
-        } else if barracks == 0 && bits & 1 != 0 {
-            BARRACKS[i]
+            factories.get(i).map(String::as_str)
+        } else if infantry == 0 && bits & 1 != 0 {
+            barracks_codes.get(i).map(String::as_str)
         } else {
+            None
+        };
+        let Some(next) = next else {
+            continue;
+        };
+        let Some(works_code) = factories.get(i).map(String::as_str) else {
             continue;
         };
         let item = t.book.get(next, "building", 0, None);
-        let factory = t.book.get(FACTORY[i], "building", 0, None);
+        let factory = t.book.get(works_code, "building", 0, None);
         // A legal building offer can survive omission of both private rules
         // and vehicle offers. Stock reserves are used only for liquidity,
         // never for tech rights or a quantified gain from a duplicate plant.
@@ -181,7 +201,7 @@ fn extension(t: &Turn, a: &Advice, reserve: i64, budget: i64, slack: i32) -> Opt
             best = Some((score, next));
         }
     }
-    best.map(|(_, code)| code)
+    best.map(|(_, code)| code.to_owned())
 }
 
 pub fn assess(t: &Turn, p: &Production, primary: Option<&str>, reserve: i32) -> Advice {
@@ -197,9 +217,9 @@ pub fn assess(t: &Turn, p: &Production, primary: Option<&str>, reserve: i32) -> 
         ..Advice::default()
     };
     let counts = [
-        lane_count(t, "building", YARD),
-        lane_count(t, "infantry", BARRACKS),
-        lane_count(t, "vehicle", FACTORY),
+        lane_count(t, "building", Kind::ConYard),
+        lane_count(t, "infantry", Kind::Barracks),
+        lane_count(t, "vehicle", Kind::Factory),
     ];
     let e = &w.view["economy"];
     let power = (
@@ -223,9 +243,11 @@ pub fn assess(t: &Turn, p: &Production, primary: Option<&str>, reserve: i32) -> 
     };
     let unit = primary
         .filter(|u| offers.contains(u))
-        .unwrap_or_else(|| preferred(&VEH));
+        .unwrap_or_else(|| preferred(crate::knowledge::FACTION_TANKS));
     let foot = if soldier.is_empty() {
-        preferred(&INF)
+        preferred(crate::knowledge::code_set(
+            crate::knowledge::CodeSet::BasicInfantry,
+        ))
     } else {
         soldier
     };
@@ -233,7 +255,15 @@ pub fn assess(t: &Turn, p: &Production, primary: Option<&str>, reserve: i32) -> 
         .iter()
         .find(|q| q["category"] == "building" && q["state"] != "queued")
         .map_or_else(
-            || preferred(&["GAREFN", "NAREFN", "YAREFN", "GAWEAP", "NAWEAP", "YAWEAP"]),
+            || {
+                t.book
+                    .codes_of_kind(Kind::Refinery)
+                    .iter()
+                    .chain(t.book.codes_of_kind(Kind::Factory))
+                    .map(String::as_str)
+                    .find(|u| offers.contains(u))
+                    .unwrap_or("")
+            },
             |q| text(q, "type"),
         );
     let floor = if unit.is_empty() {
@@ -291,9 +321,15 @@ pub fn assess(t: &Turn, p: &Production, primary: Option<&str>, reserve: i32) -> 
         }
         let demand = (i64::from(price) * 1024 / (54 * i64::from(now))) as i32;
         a.clocks[i] = [n as i32, now, period(n - 1), period(n + 1), demand];
-        let group = [YARD, BARRACKS, FACTORY][i];
-        for (j, &site) in group.iter().enumerate() {
-            let copies = a.lines[j][i];
+        let group = t.book.codes_of_kind(match i {
+            0 => Kind::ConYard,
+            1 => Kind::Barracks,
+            _ => Kind::Factory,
+        });
+        for (j, site) in group.iter().enumerate() {
+            let Some(copies) = a.lines.get(j).map(|row| row[i]) else {
+                continue;
+            };
             if copies == 0 || !t.book.known(site) || !t.book.known(code) {
                 continue;
             }
@@ -311,13 +347,12 @@ pub fn assess(t: &Turn, p: &Production, primary: Option<&str>, reserve: i32) -> 
                 period_for(t.book, s, n - 1, (out, drain))
             });
         }
-        if i == 0 || !admitted || !offers.contains(code) || n >= 4 || period(n + 1) >= now {
+        if i == 0 || !admitted || !offers.contains(code) || n >= 8 || period(n + 1) >= now {
             continue;
         }
         let Some(building) = group
             .iter()
-            .copied()
-            .find(|u| w.count(&[u]) > 0 && offers.contains(u))
+            .find(|u| w.count(&[u.as_str()]) > 0 && offers.contains(u.as_str()))
         else {
             continue;
         };
@@ -362,7 +397,7 @@ pub fn assess(t: &Turn, p: &Production, primary: Option<&str>, reserve: i32) -> 
         a.output[2 - i] = [before, after];
         let gain = i64::from(after - before) * flow.price - setup;
         if gain > max_gain && flow.bank >= setup {
-            a.expand = Some(building);
+            a.expand = Some(building.clone());
             max_gain = gain;
         }
     }

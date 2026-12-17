@@ -7,6 +7,10 @@ use crate::{
 };
 
 const RULES: &str = r#"
+[BuildingTypes]
+20=NACNST
+[NACNST]
+ConstructionYard=yes
 [VehicleTypes]
 10=LINE
 11=BACK
@@ -727,7 +731,7 @@ fn home_intercept_and_local_search_share_the_same_alert_without_a_long_chase() {
                 id,
                 u,
                 stats,
-                targets: attack(u, stats, t.w, t.intel, t.policy),
+                targets: attack(t.book, u, stats, t.w, t.intel, t.policy),
                 ready: 0,
                 cross: false,
             };
@@ -806,7 +810,7 @@ fn a_real_shot_on_the_yard_allows_a_bounded_counter_by_a_healthy_tank() {
                 id,
                 u,
                 stats,
-                targets: attack(u, stats, t.w, t.intel, t.policy),
+                targets: attack(t.book, u, stats, t.w, t.intel, t.policy),
                 ready: 0,
                 cross: false,
             };

@@ -63,16 +63,6 @@ DEFAULT_SPECS = {
     "director.gate_pressing_bps": (8800, 7200, 12000),
     "director.gate_cautious_growth": (300, -1000, 1000),
     "director.gate_cautious_bps": (11200, 7200, 12000),
-    "director.share_attack_bps": (8200, 0, 10000),
-    "director.share_harass_bps": (4000, 0, 10000),
-    "director.share_defend_bps": (1500, 0, 10000),
-    "director.share_idle_bps": (2500, 0, 10000),
-    "director.cash_combat_n60": (20, 0, 60),
-    "director.cash_idle_n60": (40, 0, 60),
-    "director.pace_expand_bps": (12500, 5000, 20000),
-    "director.pace_slow_bps": (6500, 2000, 10000),
-    "director.pace_decline_growth": (-400, -2000, 0),
-    "director.deadline_min_frames": (900, 160, 3600),
 }
 DEFAULT_WEIGHTS = {k: v[0] for k, v in DEFAULT_SPECS.items()}
 DEFAULT_BOUNDS = {k: (v[1], v[2]) for k, v in DEFAULT_SPECS.items()}

@@ -32,26 +32,15 @@ impl StrategicPosture {
     ];
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub enum TechPivot {
-    #[default]
-    None,
-    AntiAir,
-    Siege,
-    HeavyArmor,
-}
-
 #[derive(Debug, Clone, Copy, Default)]
 pub struct CampaignProposal {
     pub can_attack: bool,
     pub can_harass: bool,
     pub can_base_trade: bool,
-    pub required_force: i64,
     pub available_force: i64,
     pub home_threat: i64,
     pub home_defense: i64,
     pub target_value: i64,
-    pub travel_frames: u32,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -84,13 +73,8 @@ pub struct PostureScore {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct StrategicAllocation {
     pub posture: StrategicPosture,
-    pub economy_cash_budget: i32,
-    pub assault_force_share_bps: u32,
-    pub reserve_force_share_bps: u32,
-    pub task_deadline_frame: u32,
     pub muster_gate_scale_bps: u32,
-    pub expansion_pace_bps: u32,
-    pub tech_pivot: TechPivot,
+    pub tech_pivot: bool,
     pub scores: Vec<PostureScore>,
 }
 
@@ -148,19 +132,11 @@ pub struct Weights {
     pub gate_pressing_bps: i64,
     pub gate_cautious_growth: i64,
     pub gate_cautious_bps: i64,
-    pub share_attack_bps: i64,
-    pub share_harass_bps: i64,
-    pub share_defend_bps: i64,
-    pub share_idle_bps: i64,
-    pub cash_combat_n60: i64,
-    pub cash_idle_n60: i64,
-    pub pace_expand_bps: i64,
-    pub pace_slow_bps: i64,
-    pub pace_decline_growth: i64,
-    pub deadline_min_frames: i64,
 }
 
 impl Default for Weights {
+    /// Legacy/test fixture values matching the `director.*` parameter registry
+    /// defaults. Production code builds `Weights` from the registry.
     fn default() -> Self {
         Self {
             attack_odds_pivot_bps: 5_000,
@@ -213,16 +189,6 @@ impl Default for Weights {
             gate_pressing_bps: 8_800,
             gate_cautious_growth: 300,
             gate_cautious_bps: 11_200,
-            share_attack_bps: 8_200,
-            share_harass_bps: 4_000,
-            share_defend_bps: 1_500,
-            share_idle_bps: 2_500,
-            cash_combat_n60: 20,
-            cash_idle_n60: 40,
-            pace_expand_bps: 12_500,
-            pace_slow_bps: 6_500,
-            pace_decline_growth: -400,
-            deadline_min_frames: 900,
         }
     }
 }
@@ -338,25 +304,16 @@ fn build_allocation(
     best: StrategicPosture,
     scores: Vec<PostureScore>,
 ) -> StrategicAllocation {
-    let c = &input.campaign;
-    let e = &input.economy;
     let p = &input.prediction;
     let t = &input.timing;
     let net_growth = t.net_growth_delta_900;
 
-    // Dynamic tech pivot driven by Lanchester deficits & enemy posture, replacing fixed frame thresholds.
-    let tech_pivot = if p.deficits.anti_air_gap > w.pivot_aa_gap
+    let tech_pivot = (p.deficits.anti_air_gap > w.pivot_aa_gap
         || i64::from(input.belief.inferred_tech_bps) > w.pivot_tech_bps
-            && p.deficits.anti_air_gap > 0
-    {
-        TechPivot::AntiAir
-    } else if p.deficits.siege_gap > w.pivot_siege_gap || p.outcome == Outcome::Stalemate {
-        TechPivot::Siege
-    } else if i64::from(input.belief.inferred_aggression_bps) > w.pivot_armor_aggression_bps {
-        TechPivot::HeavyArmor
-    } else {
-        TechPivot::None
-    };
+            && p.deficits.anti_air_gap > 0)
+        || p.deficits.siege_gap > w.pivot_siege_gap
+        || p.outcome == Outcome::Stalemate
+        || i64::from(input.belief.inferred_aggression_bps) > w.pivot_armor_aggression_bps;
 
     // Dynamic muster gate scaling: lower when timing urgency or economic deficit demands action,
     // raise when recent battle prediction is unfavorable and growth is positive.
@@ -371,47 +328,9 @@ fn build_allocation(
     };
     let muster_gate_scale_bps = base_gate.clamp(7_200, 12_000) as u32;
 
-    let assault_share = match best {
-        StrategicPosture::Attack | StrategicPosture::BaseTrade => w.share_attack_bps,
-        StrategicPosture::Harass => w.share_harass_bps,
-        StrategicPosture::Defend => w.share_defend_bps,
-        StrategicPosture::Expand | StrategicPosture::Develop | StrategicPosture::Wait => {
-            w.share_idle_bps
-        }
-    };
-    let reserve_share = 10_000 - assault_share;
-
-    let economy_cash_budget = match best {
-        StrategicPosture::Expand => e.expand_cost.min(e.free_cash).max(0),
-        StrategicPosture::Develop => e.tech_cost.min(e.free_cash).max(0),
-        StrategicPosture::Defend | StrategicPosture::Attack => {
-            (i64::from(e.free_cash) * w.cash_combat_n60 / 60).max(0) as i32
-        }
-        _ => (i64::from(e.free_cash) * w.cash_idle_n60 / 60).max(0) as i32,
-    };
-
-    let expansion_pace_bps = if matches!(best, StrategicPosture::Expand) {
-        w.pace_expand_bps
-    } else if net_growth < w.pace_decline_growth || matches!(best, StrategicPosture::Defend) {
-        w.pace_slow_bps
-    } else {
-        10_000
-    } as u32;
-
-    let task_deadline_frame = t.earliest_close_frame.unwrap_or_else(|| {
-        input
-            .frame
-            .saturating_add(c.travel_frames.max(w.deadline_min_frames as u32))
-    });
-
     StrategicAllocation {
         posture: best,
-        economy_cash_budget,
-        assault_force_share_bps: assault_share as u32,
-        reserve_force_share_bps: reserve_share as u32,
-        task_deadline_frame,
         muster_gate_scale_bps,
-        expansion_pace_bps,
         tech_pivot,
         scores,
     }
@@ -512,7 +431,6 @@ mod tests {
                     can_harass: true,
                     available_force: 5000,
                     target_value: 6000,
-                    travel_frames: 400,
                     ..Default::default()
                 },
                 economy: EconomyProposal {
@@ -561,7 +479,7 @@ mod tests {
             &Weights::default(),
         );
         assert_eq!(alloc.posture, StrategicPosture::Develop);
-        assert_eq!(alloc.tech_pivot, TechPivot::AntiAir);
+        assert!(alloc.tech_pivot);
     }
 
     /// Pre-registry implementation, kept verbatim as an independent oracle.
@@ -660,17 +578,11 @@ mod tests {
             .max_by_key(|s| s.score)
             .map_or(StrategicPosture::Wait, |s| s.posture);
 
-        let tech_pivot = if p.deficits.anti_air_gap > 400
-            || input.belief.inferred_tech_bps > 7_000 && p.deficits.anti_air_gap > 0
-        {
-            TechPivot::AntiAir
-        } else if p.deficits.siege_gap > 600 || p.outcome == Outcome::Stalemate {
-            TechPivot::Siege
-        } else if input.belief.inferred_aggression_bps > 6_500 {
-            TechPivot::HeavyArmor
-        } else {
-            TechPivot::None
-        };
+        let tech_pivot = (p.deficits.anti_air_gap > 400
+            || input.belief.inferred_tech_bps > 7_000 && p.deficits.anti_air_gap > 0)
+            || p.deficits.siege_gap > 600
+            || p.outcome == Outcome::Stalemate
+            || input.belief.inferred_aggression_bps > 6_500;
 
         let base_gate = if t.urgency_bps >= 7_000 {
             7_800
@@ -683,42 +595,9 @@ mod tests {
         };
         let muster_gate_scale_bps = base_gate.clamp(7_200, 12_000);
 
-        let (assault_share, reserve_share) = match best {
-            StrategicPosture::Attack | StrategicPosture::BaseTrade => (8_200, 1_800),
-            StrategicPosture::Harass => (4_000, 6_000),
-            StrategicPosture::Defend => (1_500, 8_500),
-            StrategicPosture::Expand | StrategicPosture::Develop | StrategicPosture::Wait => {
-                (2_500, 7_500)
-            }
-        };
-
-        let economy_cash_budget = match best {
-            StrategicPosture::Expand => e.expand_cost.min(e.free_cash).max(0),
-            StrategicPosture::Develop => e.tech_cost.min(e.free_cash).max(0),
-            StrategicPosture::Defend | StrategicPosture::Attack => (e.free_cash / 3).max(0),
-            _ => (e.free_cash * 2 / 3).max(0),
-        };
-
-        let expansion_pace_bps = if matches!(best, StrategicPosture::Expand) {
-            12_500
-        } else if net_growth < -400 || matches!(best, StrategicPosture::Defend) {
-            6_500
-        } else {
-            10_000
-        };
-
-        let task_deadline_frame = t
-            .earliest_close_frame
-            .unwrap_or_else(|| input.frame.saturating_add(c.travel_frames.max(900)));
-
         StrategicAllocation {
             posture: best,
-            economy_cash_budget,
-            assault_force_share_bps: assault_share,
-            reserve_force_share_bps: reserve_share,
-            task_deadline_frame,
             muster_gate_scale_bps,
-            expansion_pace_bps,
             tech_pivot,
             scores,
         }
@@ -741,12 +620,10 @@ mod tests {
                 can_attack: i.is_multiple_of(2),
                 can_harass: i.is_multiple_of(3),
                 can_base_trade: i.is_multiple_of(5),
-                required_force: pick(9_000),
                 available_force: [0, 500, 999, 1_000, 2_500, 6_000, 60_000][pick(7) as usize],
                 home_threat: [0, 200, 800, 3_000, 40_000][pick(5) as usize],
                 home_defense: [0, 300, 1_200, 5_000][pick(4) as usize],
                 target_value: [0, 900, 6_000, 18_000, 120_000][pick(5) as usize],
-                travel_frames: pick(6_000) as u32,
             },
             economy: EconomyProposal {
                 can_expand: i.is_multiple_of(4),

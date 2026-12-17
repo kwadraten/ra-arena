@@ -168,11 +168,7 @@ fn lost_request_then_pause_resume_ready_delivery_and_assignment() {
         }
         at(&book, &v, |t| {
             p.observe(t);
-            assert_eq!(
-                p.can_request("vehicle"),
-                matches!(frame, 0 | 32 | 816),
-                "frame {frame}"
-            );
+            assert!(p.can_request("vehicle"), "frame {frame}");
             if matches!(frame, 0 | 32) {
                 p.submitted(t, &["invalid".into(), "buy".into()]);
             }
@@ -191,6 +187,47 @@ fn lost_request_then_pause_resume_ready_delivery_and_assignment() {
     p.assigned(actor);
     p.assigned(actor);
     assert_eq!(p.counts(), [2, 1, 1, 1, 1]);
+}
+
+#[test]
+fn queued_orders_can_overlap_and_depth_is_capped() {
+    let (book, mut v) = fixture();
+    let mut p = Production::default();
+    v["production"] = json!([
+        {"type":"HTNK","category":"vehicle","state":"building","progress":10,"queued":0}
+    ]);
+    at(&book, &v, |t| {
+        p.observe(t);
+        assert!(p.can_request("vehicle"));
+        p.submitted(t, &["buy".into()]);
+        assert!(p.submitted_at("HTNK", 0));
+        // At most one order per category is accepted in the same frame.
+        p.submitted(t, &["buy".into()]);
+        assert_eq!(p.counts()[0], 1);
+        assert!(p.can_request("vehicle"));
+    });
+    v["production"] = json!([
+        {"type":"HTNK","category":"vehicle","state":"building","progress":20,"queued":0},
+        {"type":"MTNK","category":"vehicle","state":"queued","queued":1,"progress":0}
+    ]);
+    v["frame"] = json!(16);
+    at(&book, &v, |t| {
+        p.observe(t);
+        assert!(p.accepted_at("HTNK", 0));
+        assert!(p.forecast(t, 13).committed > 0);
+        // A queue row with head + queued item still leaves room for another order.
+        assert!(p.can_request("vehicle"));
+    });
+    v["production"] = json!([
+        {"type":"HTNK","category":"vehicle","state":"building","progress":20,"queued":2},
+        {"type":"MTNK","category":"vehicle","state":"queued","queued":1,"progress":0}
+    ]);
+    v["frame"] = json!(32);
+    at(&book, &v, |t| {
+        p.observe(t);
+        // Observed depth is four (head + two HTNK queued + one MTNK queued).
+        assert!(!p.can_request("vehicle"));
+    });
 }
 
 #[test]

@@ -3,9 +3,9 @@
 //! are independent observations, with a short lease for a confirmed miner.
 use crate::{
     combat::{Activity, Turn},
-    economy::*,
     execute::{Intent, Plan},
     investment::Investment,
+    rules::{Kind, Role},
     strategic::{point, price},
     world::*,
 };
@@ -53,11 +53,11 @@ pub fn close(t: &Turn, p: Cell) -> bool {
 fn has_gift(t: &Turn, code: &str) -> bool {
     t.book.free_unit(code).is_some_and(|key| {
         let s = t.book.get(key, "vehicle", 0, None);
-        s.crush && s.speed > 0 && !s.explodes && MINER.contains(&key)
+        s.crusher() && s.speed > 0 && !s.explodes && t.book.has_role(key, Role::Miner)
     })
 }
 
-pub fn requests(t: &Turn, m: &Investment) -> Vec<(u8, &'static str)> {
+pub fn requests(t: &Turn, m: &Investment) -> Vec<(u8, String)> {
     let mut r = Vec::new();
     let Some(p) = m.bridgehead().filter(|_| active(t)) else {
         return r;
@@ -88,48 +88,55 @@ pub fn requests(t: &Turn, m: &Investment) -> Vec<(u8, &'static str)> {
     if !w
         .bases
         .iter()
-        .any(|b| REFINERY.contains(&b.code) && b.pos.d(p) < 225)
-        && let Some(&code) = REFINERY
+        .any(|b| t.book.kind(b.code) == Kind::Refinery && b.pos.d(p) < 225)
+        && let Some(code) = t
+            .book
+            .codes_of_kind(Kind::Refinery)
             .iter()
-            .find(|&&code| viable(code) && (!crushing || has_gift(t, code)))
+            .find(|code| viable(code) && (!crushing || has_gift(t, code)))
     {
         let nearby = t.map.atlas.deposits.iter().any(|q| q.d(p) < 256)
             || w.ores.iter().any(|(q, _)| q.d(p) < 169);
         if nearby {
-            r.push((if crushing { 249 } else { 239 }, code))
+            r.push((if crushing { 249 } else { 239 }, code.to_owned()))
         }
     }
     if need && cash > 300 {
         let mut best = None;
-        for code in [
-            "GAPILL", "NALASR", "YAGGUN", "ATESLA", "TESLA", "GTGCAN", "NASAM", "NAFLAK",
-        ] {
-            if !viable(code) {
+        for q in w.offers.iter().take(256) {
+            if q["kind"] != "produce" {
                 continue;
             }
+            let code = text(q, "type");
             let s = t.book.get(code, "building", 0, None);
+            if !s.building || !viable(code) {
+                continue;
+            }
             let score = exposed
                 .iter()
                 .map(|e| {
                     let h = s.hit(&e.stats);
-                    if h.damage == 0 || h.range <= 0 {
-                        return 0;
+                    if h.damage <= 0 || h.range <= 0 || h.reload <= 0 {
+                        return 0i64;
                     }
+                    let hp = i64::from(e.stats.hp(e.object));
+                    let volley = i64::from(h.damage) * i64::from(h.burst.max(1));
+                    let useful = volley.min(hp);
                     let weight = if e.stats.engineer || e.stats.demolition {
                         4
+                    } else if e.danger > 0 {
+                        2
                     } else {
                         1
                     };
-                    i64::from(h.damage.min(e.stats.hp(e.object)))
-                        * i64::from(h.range.min(10 * SCALE))
-                        * weight
-                        / i64::from(h.reload.max(1))
+                    useful * i64::from((h.range / SCALE).clamp(1, 12)) * weight
+                        / i64::from(h.reload)
                 })
                 .sum::<i64>()
                 * 100
                 / i64::from(price(s).max(1));
-            if score > 0 && best.is_none_or(|(v, _)| score > v) {
-                best = Some((score, code))
+            if score > 0 && best.as_ref().is_none_or(|(v, _)| score > *v) {
+                best = Some((score, code.to_owned()))
             }
         }
         if let Some((_, code)) = best {
@@ -142,14 +149,18 @@ pub fn requests(t: &Turn, m: &Investment) -> Vec<(u8, &'static str)> {
         && cash >= 1400
         && w.bases
             .iter()
-            .any(|b| REFINERY.contains(&b.code) && b.pos.d(p) < 225)
+            .any(|b| t.book.kind(b.code) == Kind::Refinery && b.pos.d(p) < 225)
         && !w
             .bases
             .iter()
-            .any(|b| BARRACKS.contains(&b.code) && b.pos.d(p) < 256)
-        && let Some(&code) = BARRACKS.iter().find(|&&code| viable(code))
+            .any(|b| t.book.kind(b.code) == Kind::Barracks && b.pos.d(p) < 256)
+        && let Some(code) = t
+            .book
+            .codes_of_kind(Kind::Barracks)
+            .iter()
+            .find(|code| viable(code))
     {
-        r.push((232, code))
+        r.push((232, code.to_owned()))
     }
     r
 }
@@ -162,12 +173,12 @@ pub fn bias(t: &Turn, m: &Investment, code: &str, at: Cell) -> i32 {
     if at.d(p) > 196 {
         return 0;
     }
-    if REFINERY.contains(&code)
+    if t.book.kind(code) == Kind::Refinery
         && !t
             .w
             .bases
             .iter()
-            .any(|b| REFINERY.contains(&b.code) && b.pos.d(p) <= 196)
+            .any(|b| t.book.kind(b.code) == Kind::Refinery && b.pos.d(p) <= 196)
     {
         if m.bridgehead_crush() && has_gift(t, code) {
             // The engine tries a cell just south of the foundation centre,
@@ -202,7 +213,7 @@ pub fn bias(t: &Turn, m: &Investment, code: &str, at: Cell) -> i32 {
             return -780;
         }
     }
-    if (BARRACKS.contains(&code) || FACTORY.contains(&code))
+    if matches!(t.book.kind(code), Kind::Barracks | Kind::Factory)
         && close(t, p)
         && !t.w.bases.iter().any(|b| b.code == code && b.pos.d(p) < 196)
     {
@@ -237,7 +248,7 @@ pub fn bias(t: &Turn, m: &Investment, code: &str, at: Cell) -> i32 {
 
 fn blocker<'a>(t: &Turn<'_, 'a>, u: Object, home: Cell, crossed: &[Cell]) -> Option<Object<'a>> {
     let s = t.book.profile(u);
-    if !s.crush
+    if !s.crusher()
         || s.speed <= 0
         || s.air
         || s.naval
@@ -268,13 +279,11 @@ fn blocker<'a>(t: &Turn<'_, 'a>, u: Object, home: Cell, crossed: &[Cell]) -> Opt
         }
         count += 1;
         if count > 3
-            || e.object.category != "infantry"
             || e.stats.engineer
             || e.stats.demolition
             || e.stats.explodes
             || e.stats.air
-            || !e.stats.crushable
-            || !e.stats.deployed_crushable
+            || !s.definitely_crushes(&e.stats)
         {
             return None;
         }
@@ -334,14 +343,14 @@ impl Outpost {
                 return true;
             }
             if here.is_some_and(|q| p.d(q) <= 196) && !self.last.contains(&(code.clone(), *p)) {
-                if REFINERY.contains(&code.as_str()) {
+                if t.book.kind(code) == Kind::Refinery {
                     a.events.push("outpost_refinery_observed");
                     if has_gift(t, code)
                         && let Some(gift) = t.book.free_unit(code)
                     {
                         self.expecting = Some((*p, gift.into(), now));
                     }
-                } else if BARRACKS.contains(&code.as_str()) || FACTORY.contains(&code.as_str()) {
+                } else if matches!(t.book.kind(code), Kind::Barracks | Kind::Factory) {
                     a.events.push("outpost_producer_observed");
                 } else {
                     a.events.push("outpost_defense_observed");
@@ -406,7 +415,7 @@ impl Outpost {
                 && t.w
                     .bases
                     .iter()
-                    .any(|b| b.pos == *p && YARD.contains(&b.code))
+                    .any(|b| b.pos == *p && t.book.kind(b.code) == Kind::ConYard)
         });
         self.step(t, here, a, out);
     }
@@ -426,7 +435,7 @@ impl Outpost {
         self.prior_miners =
             t.w.units
                 .iter()
-                .filter(|u| MINER.contains(&u.code))
+                .filter(|u| t.book.has_role(u.code, Role::Miner))
                 .map(|u| (u.code.into(), u.pos))
                 .collect();
         let Some(mut g) = self.guard.take() else {
@@ -524,9 +533,10 @@ impl Outpost {
                 };
                 let c = text(o, "type");
                 if !(o["category"] == "defense"
-                    || REFINERY.contains(&c)
-                    || BARRACKS.contains(&c)
-                    || FACTORY.contains(&c))
+                    || matches!(
+                        t.book.kind(c),
+                        Kind::Refinery | Kind::Barracks | Kind::Factory
+                    ))
                 {
                     continue;
                 }
@@ -534,7 +544,7 @@ impl Outpost {
                     continue;
                 }
                 self.placements.push((c.into(), q, t.w.frame));
-                a.events.push(if REFINERY.contains(&c) {
+                a.events.push(if t.book.kind(c) == Kind::Refinery {
                     "outpost_refinery_sent"
                 } else if o["category"] == "defense" {
                     "outpost_defense_sent"

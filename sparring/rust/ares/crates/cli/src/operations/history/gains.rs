@@ -21,11 +21,12 @@ struct Observation {
     absent: Option<u32>,
 }
 
-fn producer(name: &str) -> bool {
-    YARD.contains(&name)
-        || FACTORY.contains(&name)
-        || REFINERY.contains(&name)
-        || BARRACKS.contains(&name)
+fn producer(book: &crate::rules::Book, name: &str) -> bool {
+    use crate::rules::Kind;
+    matches!(
+        book.kind(name),
+        Kind::ConYard | Kind::Factory | Kind::Refinery | Kind::Barracks
+    )
 }
 
 impl Facilities {
@@ -44,7 +45,9 @@ impl Facilities {
             .targets
             .values()
             .copied()
-            .filter(|u| center.d(u.pos) <= 24 * 24 && producer(u.code) && building(*u) && theirs(u))
+            .filter(|u| {
+                center.d(u.pos) <= 24 * 24 && producer(t.book, u.code) && building(*u) && theirs(u)
+            })
             .take(25)
             .collect::<Vec<_>>();
         if known.len() > 24 {
@@ -93,7 +96,7 @@ impl Facilities {
         }
         for e in &mut self.0 {
             let name = e.code.as_str();
-            let yard = YARD.contains(&name);
+            let yard = t.book.kind(name) == crate::rules::Kind::ConYard;
             if e.seen == now
                 || e.hp > 30
                 || e.best - e.hp < 20
@@ -112,7 +115,7 @@ impl Facilities {
             }
             if e.absent.is_some() {
                 loss.sites += 1;
-                loss.major += usize::from(yard || FACTORY.contains(&name));
+                loss.major += usize::from(yard || t.book.kind(name) == crate::rules::Kind::Factory);
                 loss.replacement += e.cost;
             }
             e.absent = Some(now);

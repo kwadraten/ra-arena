@@ -132,12 +132,12 @@ impl<'a> World<'a> {
             .collect();
         let home = bases
             .iter()
-            .find(|u| matches!(u.code, "GACNST" | "NACNST" | "YACNST"))
+            .find(|u| crate::knowledge::YARD_CODES.contains(&u.code))
             .or(bases.first())
             .or_else(|| {
                 units
                     .iter()
-                    .find(|u| matches!(u.code, "AMCV" | "SMCV" | "PCV"))
+                    .find(|u| crate::knowledge::MCV_CODES.contains(&u.code))
             })
             .or(units.first())
             .map_or(rally, |b| b.pos);
@@ -200,6 +200,15 @@ impl<'a> World<'a> {
             .iter()
             .chain(&self.units)
             .filter(|u| codes.contains(&u.code))
+            .count()
+    }
+    /// Count owned objects whose codes are in an owned catalog list. Used to
+    /// query a borrowed [`crate::rules::Catalog`] slice without copying.
+    pub fn count_codes(&self, codes: &[String]) -> usize {
+        self.bases
+            .iter()
+            .chain(&self.units)
+            .filter(|u| codes.iter().any(|c| c.as_str() == u.code))
             .count()
     }
     pub fn enemy(&self, id: &str) -> bool {

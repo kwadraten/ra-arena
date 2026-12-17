@@ -23,6 +23,9 @@ fn view() -> Value {
 }
 
 fn scenario(v: Value, ini: &str, disabled: bool) -> Extension {
+    scenario_with(v, ini, disabled, false)
+}
+fn scenario_with(v: Value, ini: &str, disabled: bool, imminent: bool) -> Extension {
     let mut book = compile(&format!("{INI}\n{ini}"));
     book.ore = 25;
     let mut map = Geography::default();
@@ -65,6 +68,7 @@ fn scenario(v: Value, ini: &str, disabled: bool) -> Extension {
     inv.observe(&t, &mut Activity::default());
     inv.next_field = Some(GOAL);
     inv.extension_gain = 4000;
+    inv.imminent = imminent;
     assess(&t, &inv, &prod)
 }
 
@@ -167,6 +171,12 @@ fn guard_tower_is_an_endpoint_not_a_provider() {
         endpoint.diagnostic()
     );
     assert!(!endpoint.prefer_chain);
+}
+
+#[test]
+fn threat_does_not_freeze_a_surplus_forward_dock() {
+    let x = scenario_with(view(), "", false, true);
+    assert_eq!(x.request, Some((220, "NAPOWR")), "{}", x.diagnostic());
 }
 
 #[test]

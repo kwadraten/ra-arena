@@ -3,6 +3,7 @@
 use crate::{
     combat::{Activity, Turn},
     execute::{Intent, Plan},
+    rules::Kind as TypeKind,
     world::{Cell, list, num, text},
 };
 use std::collections::BTreeMap;
@@ -17,7 +18,7 @@ mod tests;
 
 type Ini = BTreeMap<String, BTreeMap<String, String>>;
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Kind {
     Drop,
     American,
@@ -32,39 +33,81 @@ enum Kind {
     ChronoSphere,
     ChronoWarp,
 }
+/// Static superweapon protocol table: support code, the `Type`/`Action` pair
+/// a `[SuperWeaponTypes]` row must match, and the internal planning kind.
+/// This is a protocol/rule-kind mapping, not a per-map roster; unknown codes
+/// are rejected by `Kind::parse`.
+const KINDS: &[(&str, &str, &str, Kind)] = &[
+    ("ParaDropSpecial", "ParaDrop", "ParaDrop", Kind::Drop),
+    (
+        "AmericanParaDropSpecial",
+        "AmerParaDrop",
+        "AmerParaDrop",
+        Kind::American,
+    ),
+    ("NukeSpecial", "MultiMissile", "Nuke", Kind::Nuke),
+    (
+        "LightningStormSpecial",
+        "LightningStorm",
+        "LightningStorm",
+        Kind::Storm,
+    ),
+    (
+        "PsychicDominatorSpecial",
+        "PsychicDominator",
+        "PsychicDominator",
+        Kind::Mind,
+    ),
+    (
+        "ForceShieldSpecial",
+        "ForceShield",
+        "ForceShield",
+        Kind::Shield,
+    ),
+    (
+        "IronCurtainSpecial",
+        "IronCurtain",
+        "IronCurtain",
+        Kind::Iron,
+    ),
+    ("SpyPlaneSpecial", "SpyPlane", "SpyPlane", Kind::SpyPlane),
+    (
+        "PsychicRevealSpecial",
+        "PsychicReveal",
+        "PsychicReveal",
+        Kind::Reveal,
+    ),
+    (
+        "GeneticConverterSpecial",
+        "GeneticConverter",
+        "GeneticConverter",
+        Kind::Mutation,
+    ),
+    (
+        "ChronoSphereSpecial",
+        "ChronoSphere",
+        "ChronoSphere",
+        Kind::ChronoSphere,
+    ),
+    (
+        "ChronoWarpSpecial",
+        "ChronoWarp",
+        "ChronoWarp",
+        Kind::ChronoWarp,
+    ),
+];
+
 impl Kind {
     fn parse(code: &str) -> Option<Self> {
-        Some(match code {
-            "ParaDropSpecial" => Self::Drop,
-            "AmericanParaDropSpecial" => Self::American,
-            "NukeSpecial" => Self::Nuke,
-            "LightningStormSpecial" => Self::Storm,
-            "PsychicDominatorSpecial" => Self::Mind,
-            "ForceShieldSpecial" => Self::Shield,
-            "IronCurtainSpecial" => Self::Iron,
-            "SpyPlaneSpecial" => Self::SpyPlane,
-            "PsychicRevealSpecial" => Self::Reveal,
-            "GeneticConverterSpecial" => Self::Mutation,
-            "ChronoSphereSpecial" => Self::ChronoSphere,
-            "ChronoWarpSpecial" => Self::ChronoWarp,
-            _ => return None,
-        })
+        KINDS
+            .iter()
+            .find_map(|&(id, _, _, kind)| (id == code).then_some(kind))
     }
     fn types(self) -> (&'static str, &'static str) {
-        match self {
-            Self::Drop => ("ParaDrop", "ParaDrop"),
-            Self::American => ("AmerParaDrop", "AmerParaDrop"),
-            Self::Nuke => ("MultiMissile", "Nuke"),
-            Self::Storm => ("LightningStorm", "LightningStorm"),
-            Self::Mind => ("PsychicDominator", "PsychicDominator"),
-            Self::Shield => ("ForceShield", "ForceShield"),
-            Self::Iron => ("IronCurtain", "IronCurtain"),
-            Self::SpyPlane => ("SpyPlane", "SpyPlane"),
-            Self::Reveal => ("PsychicReveal", "PsychicReveal"),
-            Self::Mutation => ("GeneticConverter", "GeneticConverter"),
-            Self::ChronoSphere => ("ChronoSphere", "ChronoSphere"),
-            Self::ChronoWarp => ("ChronoWarp", "ChronoWarp"),
-        }
+        KINDS
+            .iter()
+            .find_map(|&(_, ty, action, kind)| (kind == self).then_some((ty, action)))
+            .expect("every support kind has a protocol row")
     }
 }
 
@@ -153,7 +196,7 @@ fn effect(ini: &Ini, code: &str, k: Kind) -> Option<Effect> {
             // The alternate 3x3 receiver walk has different immunity rules.
             if !g.get("MutateExplosion")?.eq_ignore_ascii_case("yes")
                 || g.get("InfantryMutate")? != "GENDEATH"
-                || g.get("AnimToInfantry")? != "BRUTE"
+                || g.get("AnimToInfantry")? != crate::knowledge::BRUTE_CODE
                 || row.keys().any(|key| key.starts_with("Mutate."))
             {
                 return None;
@@ -450,9 +493,7 @@ fn defensive(t: &Turn, k: Kind, e: Effect, plan: &Plan) -> Option<(i64, Cell)> {
     }
     w.bases
         .iter()
-        .filter(|b| {
-            crate::economy::YARD.contains(&b.code) || crate::economy::FACTORY.contains(&b.code)
-        })
+        .filter(|b| matches!(t.book.kind(b.code), TypeKind::ConYard | TypeKind::Factory))
         .filter_map(|b| {
             let p = b.pos;
             if !matches!(b.hp, Some(1..=35))
@@ -540,7 +581,7 @@ impl Support {
         let Some(yard) = w
             .bases
             .iter()
-            .find(|o| crate::economy::YARD.contains(&o.code))
+            .find(|o| t.book.kind(o.code) == TypeKind::ConYard)
         else {
             return;
         };

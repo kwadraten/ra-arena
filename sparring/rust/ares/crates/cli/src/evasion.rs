@@ -238,7 +238,7 @@ impl Evasion {
                 continue;
             };
             if u.category != "vehicle"
-                || !combatant(u.code)
+                || !combatant(turn.book, u.code)
                 || !turn.book.known(u.code)
                 || !matches!(u.hp, Some(30..=100))
                 || tasks.occupied.contains(&actor)

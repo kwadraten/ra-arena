@@ -4,9 +4,9 @@ mod grid;
 mod raid;
 use crate::{
     combat::{Activity, Turn},
-    economy::{BARRACKS, FACTORY, LAB, POWER, REFINERY},
     execute::{Intent, Plan},
     memory::Hazard,
+    rules::{Kind, Role as UnitRole},
     strategic::Target,
     world::{Cell, Object, list, text},
 };
@@ -40,19 +40,29 @@ fn classify(t: &Turn, c: &str, s: crate::rules::Stats) -> Option<Benefit> {
     if !s.spy_site() || !t.book.known(c) {
         return None;
     }
-    if POWER.contains(&c) && s.power > 0 && t.book.spy_blackout > 0 {
+    let kind = t.book.kind(c);
+    if kind == Kind::Power && s.power > 0 && t.book.spy_blackout > 0 {
         Some(Benefit::Power)
-    } else if LAB.contains(&c) {
+    } else if kind == Kind::Lab {
         Some(Benefit::Tech)
-    } else if REFINERY.contains(&c) && s.storage > 0 && t.book.spy_percent > 0 {
+    } else if kind == Kind::Refinery && s.storage > 0 && t.book.spy_percent > 0 {
         Some(Benefit::Cash)
-    } else if FACTORY.contains(&c) && s.factory == "vehicle" {
+    } else if kind == Kind::Factory && s.factory == "vehicle" {
         Some(Benefit::Vehicles)
-    } else if BARRACKS.contains(&c) && s.factory == "infantry" {
+    } else if kind == Kind::Barracks && s.factory == "infantry" {
         Some(Benefit::Infantry)
     } else {
         None
     }
+}
+
+fn spy_profile(t: &Turn) -> crate::rules::Stats {
+    let code = t
+        .book
+        .codes_of_role(UnitRole::Spy)
+        .first()
+        .map_or("SPY", String::as_str);
+    t.book.get(code, "infantry", 0, None)
 }
 
 fn screen(u: Object) -> bool {
@@ -62,19 +72,19 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
     let w = t.w;
     if w.units.len() > 512
         || t.intel.targets.len() > 256
-        || w.count(&["SPY"]) > 0
+        || w.count_codes(t.book.codes_of_role(UnitRole::Spy)) > 0
         || w.bases.len() > 256
         || !w
             .offers
             .iter()
-            .any(|x| x["kind"] == "produce" && x["type"] == "SPY")
+            .any(|x| x["kind"] == "produce" && t.book.has_role(text(x, "type"), UnitRole::Spy))
         || list(w.view, "production")
             .iter()
-            .any(|x| x["type"] == "SPY")
+            .any(|x| t.book.has_role(text(x, "type"), UnitRole::Spy))
     {
         return vec![];
     }
-    let s = t.book.get("SPY", "infantry", 0, None);
+    let s = spy_profile(t);
     if !s.spy || !s.cost_known || s.price <= 0 || w.cash.unwrap_or(0) < s.price.saturating_add(350)
     {
         return vec![];
@@ -199,21 +209,23 @@ fn utility(t: &Turn, kind: Benefit, owner: &str, pos: Cell, close: usize, remote
                 / 1000
         }
         Benefit::Tech => {
-            if w.count(BARRACKS) > 0 && w.cash.unwrap_or(0) >= 1600 {
+            if w.count_codes(t.book.codes_of_kind(Kind::Barracks)) > 0
+                && w.cash.unwrap_or(0) >= 1600
+            {
                 2200
             } else {
                 950
             }
         }
         Benefit::Vehicles => {
-            if w.count(FACTORY) > 0 {
+            if w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0 {
                 1950
             } else {
                 600
             }
         }
         Benefit::Infantry => {
-            if w.count(BARRACKS) > 0 {
+            if w.count_codes(t.book.codes_of_kind(Kind::Barracks)) > 0 {
                 1550
             } else {
                 500
@@ -262,12 +274,16 @@ impl CellTeam {
         let w = t.w;
         let now = w.frame;
         let selected = if let Some(r) = &self.run {
-            let Some(u) = t.ids.get(r.id).filter(|u| u.code == "SPY") else {
+            let Some(u) = t
+                .ids
+                .get(r.id)
+                .filter(|u| t.book.has_role(u.code, UnitRole::Spy))
+            else {
                 // Even a plausible cash increase could be passive income, a crate or a sale.
                 let near = r.sent.is_some() && r.last_pos.d(r.site.pos) <= 25;
                 if near
                     && matches!((r.last_cash,w.cash),(Some(old),Some(new)) if new.saturating_sub(old)>=500)
-                    && REFINERY.contains(&r.site.code.as_str())
+                    && t.book.kind(&r.site.code) == Kind::Refinery
                 {
                     a.events.push("cell_cash_coincidence");
                 }
@@ -292,7 +308,9 @@ impl CellTeam {
                 .units
                 .iter()
                 .find(|(id, u)| {
-                    u.code == "SPY" && !a.occupied.contains(id) && !a.riders.contains_key(id)
+                    t.book.has_role(u.code, UnitRole::Spy)
+                        && !a.occupied.contains(id)
+                        && !a.riders.contains_key(id)
                 })
                 .map(|(&id, &u)| (id, u))
         };
@@ -482,7 +500,7 @@ impl CellTeam {
                     let target = *w.targets.get(text(o, "target"))?;
                     (w.enemy(target.id)
                         && target.category == "infantry"
-                        && target.code != "SPY"
+                        && !t.book.has_role(target.code, UnitRole::Spy)
                         && !t.book.profile(target).detector)
                         .then_some((o, target))
                 })
@@ -572,7 +590,12 @@ impl CellTeam {
     pub fn submitted(&mut self, t: &Turn, orders: &[String], dispatch: &crate::execute::Dispatch) {
         self.expedition.submitted(t, orders, dispatch);
         self.fighting.clear();
-        if t.w.units.len() <= 512 && t.w.units.iter().any(|u| u.code == "SPY") {
+        if t.w.units.len() <= 512
+            && t.w
+                .units
+                .iter()
+                .any(|u| t.book.has_role(u.code, UnitRole::Spy))
+        {
             for (&id, &u) in &t.ids.units {
                 if screen(u)
                     && t.w.actions(u).any(|o| {

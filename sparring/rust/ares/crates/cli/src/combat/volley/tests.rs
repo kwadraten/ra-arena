@@ -15,7 +15,7 @@ fn exercise(override_rules: &str, test: impl FnOnce(Fighter, OptionHit)) {
     let intel = Intel::read(&w, &book, policy);
     let u = w.units[0];
     let stats = book.profile(u);
-    let targets = attack(u, stats, &w, &intel, policy);
+    let targets = attack(&book, u, stats, &w, &intel, policy);
     let chosen = targets[0];
     test(
         Fighter {

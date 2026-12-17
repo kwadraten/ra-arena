@@ -10,6 +10,7 @@ mod clock;
 mod haul;
 pub(crate) use clock::period_for;
 use clock::*;
+const QUEUE_LIMIT: usize = 4;
 #[cfg(test)]
 mod tests;
 
@@ -24,7 +25,8 @@ pub struct Forecast {
 }
 #[derive(Default)]
 pub struct Production {
-    pending: BTreeMap<String, Request>,
+    pending: BTreeMap<String, VecDeque<Request>>,
+    depth: BTreeMap<String, usize>,
     // Events are tied to one submitted request, even if another player
     // gives us the same type, or a ready queue disappears on capture.
     finished: Vec<(String, u32, bool)>,
@@ -43,6 +45,7 @@ struct Request {
     price: Option<i32>,
     count: usize,
 }
+#[derive(Clone)]
 struct Head {
     code: String,
     price: Option<i32>,
@@ -66,11 +69,13 @@ impl Production {
     pub fn submitted_at(&self, code: &str, frame: u32) -> bool {
         self.pending
             .values()
+            .flatten()
             .any(|r| r.code == code && r.sent == frame)
     }
     pub fn accepted_at(&self, code: &str, start: u32) -> bool {
         self.pending
             .values()
+            .flatten()
             .any(|r| r.code == code && r.sent == start && r.accepted)
     }
     pub fn receipt(&self, code: &str, start: u32) -> Option<bool> {
@@ -82,8 +87,26 @@ impl Production {
     pub fn counts(&self) -> [u32; 5] {
         self.counts
     }
+    pub fn queued_this_frame(&self, category: &str, frame: u32) -> bool {
+        self.pending
+            .get(category)
+            .is_some_and(|q| q.iter().any(|r| r.sent == frame))
+    }
+
+    /// True when the code is already observed as the current head or has a
+    /// submitted request waiting in its category queue.
+    pub fn requested(&self, code: &str) -> bool {
+        self.heads.values().any(|h| h.code == code)
+            || self.pending.values().flatten().any(|r| r.code == code)
+    }
+
     pub fn can_request(&self, category: &str) -> bool {
-        !self.pending.contains_key(category) && !self.heads.contains_key(category)
+        let observed = self.depth.get(category).copied().unwrap_or(0);
+        let waiting = self
+            .pending
+            .get(category)
+            .map_or(0, |q| q.iter().filter(|r| !r.accepted).count());
+        observed + waiting < QUEUE_LIMIT
     }
     pub fn ready_in(&self, turn: &Turn, code: &str, category: &str) -> Option<u32> {
         if let Some(h) = self.heads.get(category) {
@@ -97,7 +120,12 @@ impl Production {
             }
             return Some((54 - h.step) * h.period);
         }
-        if self.pending.get(category).is_some_and(|q| q.code != code) {
+        if self
+            .pending
+            .get(category)
+            .and_then(|q| q.front())
+            .is_some_and(|q| q.code != code)
+        {
             return None;
         }
         let period = self.period(turn, code, category, 0);
@@ -146,19 +174,23 @@ impl Production {
                     "building" | "vehicle" | "naval" | "aircraft" | "defense" | "infantry"
                 )
                 || !self.can_request(cat)
+                || self
+                    .pending
+                    .get(cat)
+                    .is_some_and(|q| q.iter().any(|r| r.sent == turn.w.frame))
             {
                 continue;
             }
-            self.pending.insert(
-                cat.to_owned(),
-                Request {
+            self.pending
+                .entry(cat.to_owned())
+                .or_default()
+                .push_back(Request {
                     code: code.to_owned(),
                     sent: turn.w.frame,
                     accepted: false,
                     price: quote(turn, code, cat),
                     count: owned(turn, code),
-                },
-            );
+                });
             self.counts[0] += 1;
         }
     }
@@ -234,9 +266,25 @@ impl Production {
         self.finished.clear();
         let old = std::mem::take(&mut self.heads);
         let mut spent = 0i32;
+        let mut depth: BTreeMap<String, usize> = BTreeMap::new();
+        let mut seen_counts: BTreeMap<String, BTreeMap<String, usize>> = BTreeMap::new();
         for row in list(w.view, "production") {
             let cat = text(row, "category");
             let code = text(row, "type");
+            if valid(code) && valid(cat) {
+                let n = num(row, "queued").unwrap_or(0).clamp(0, 8192) as usize;
+                let count = if row["state"] == "queued" {
+                    n.max(1)
+                } else {
+                    1 + n
+                };
+                *depth.entry(cat.to_owned()).or_insert(0) += count;
+                *seen_counts
+                    .entry(cat.to_owned())
+                    .or_default()
+                    .entry(code.to_owned())
+                    .or_insert(0) += count;
+            }
             if !valid(code) || !valid(cat) || row["state"] == "queued" {
                 continue;
             }
@@ -246,7 +294,10 @@ impl Production {
             let period = self.period(turn, code, cat, 0);
             let pressure = self.payment_period(turn, code, cat, period);
             let prior = old.get(cat).filter(|h| h.code == code && h.step <= step);
-            let same = self.pending.get(cat).filter(|req| req.code == code);
+            let same = self
+                .pending
+                .get(cat)
+                .and_then(|q| q.iter().find(|req| req.code == code));
             let price = prior
                 .and_then(|h| h.price)
                 .or_else(|| same.and_then(|r| r.price))
@@ -271,50 +322,102 @@ impl Production {
                 },
             );
         }
-        self.pending.retain(|cat, r| {
-            if let Some(head) = self.heads.get(cat) {
-                if head.code == r.code {
-                    if !r.accepted {
-                        r.accepted = true;
-                        self.counts[1] += 1;
+        self.depth = depth;
+        let elapsed = self
+            .previous
+            .map_or(u32::MAX, |(t, _)| now.saturating_sub(t));
+        let mut accepted_new = 0u32;
+        let mut delivered_count = 0u32;
+        let mut lost_count = 0u32;
+        let mut finished_new = Vec::new();
+        let mut deliveries_new = Vec::new();
+        let cats: Vec<String> = self.pending.keys().cloned().collect();
+        for cat in cats {
+            let old_h = old.get(&cat).cloned();
+            let new_h = self.heads.get(&cat).cloned();
+            let seen = seen_counts.remove(&cat).unwrap_or_default();
+            let Some(queue) = self.pending.get_mut(&cat) else {
+                continue;
+            };
+            if let Some(oh) = &old_h {
+                let ended = new_h
+                    .as_ref()
+                    .is_none_or(|nh| nh.code != oh.code || nh.step < oh.step);
+                if ended && !queue.is_empty() {
+                    let pos = queue.iter().position(|r| r.code == oh.code).unwrap_or(0);
+                    let r = queue.remove(pos).unwrap();
+                    let steps = 54 - oh.step;
+                    let plausible =
+                        steps == 0 || (!oh.paused && (steps - 1) * oh.period.max(1) < elapsed);
+                    let delivered =
+                        r.accepted && elapsed <= 32 && plausible && owned(turn, &r.code) > r.count;
+                    if delivered {
+                        delivered_count += 1;
+                        let mut fresh = turn.ids.units.iter().filter(|(id, o)| {
+                            o.code == r.code && !turn.ids.previous.contains_key(id)
+                        });
+                        if let Some((&id, _)) = fresh.next()
+                            && fresh.next().is_none()
+                        {
+                            deliveries_new.push(id);
+                        }
+                    } else {
+                        lost_count += 1;
                     }
-                    r.count = owned(turn, &r.code);
-                    return true;
+                    finished_new.push((r.code, r.sent, delivered));
                 }
-            } else if !r.accepted && now.saturating_sub(r.sent) < 32 {
-                return true;
             }
-            // A disappearing queue alone is insufficient evidence. Require a recent,
-            // near-complete or ready head and an increase in owned count.
-            let elapsed = self
-                .previous
-                .map_or(u32::MAX, |(t, _)| now.saturating_sub(t));
-            let plausible = old.get(cat).is_some_and(|h| {
-                let steps = 54 - h.step;
-                h.code == r.code
-                    && (steps == 0 || (!h.paused && (steps - 1) * h.period.max(1) < elapsed))
-            });
-            let delivered =
-                r.accepted && elapsed <= 32 && plausible && owned(turn, &r.code) > r.count;
-            if delivered {
-                self.counts[2] += 1;
-                let mut fresh = turn
-                    .ids
-                    .units
-                    .iter()
-                    .filter(|(id, o)| o.code == r.code && !turn.ids.previous.contains_key(id));
-                if let Some((&id, _)) = fresh.next()
-                    && fresh.next().is_none()
+            let mut seen_rem = seen;
+            for r in queue.iter() {
+                if r.accepted
+                    && let Some(n) = seen_rem.get_mut(&r.code)
+                    && *n > 0
                 {
-                    self.deliveries.push(id);
+                    *n -= 1;
                 }
-            } else {
-                self.counts[4] += 1;
             }
-            self.finished
-                .push((std::mem::take(&mut r.code), r.sent, delivered));
-            false
-        });
+            let mut i = 0;
+            while i < queue.len() {
+                if !queue[i].accepted {
+                    let available = seen_rem.get(&queue[i].code).copied().unwrap_or(0);
+                    if available > 0 {
+                        if let Some(n) = seen_rem.get_mut(&queue[i].code) {
+                            *n -= 1;
+                        }
+                        queue[i].accepted = true;
+                        queue[i].count = owned(turn, &queue[i].code);
+                        accepted_new += 1;
+                        i += 1;
+                    } else if now.saturating_sub(queue[i].sent) >= 32 {
+                        let r = queue.remove(i).unwrap();
+                        lost_count += 1;
+                        finished_new.push((r.code, r.sent, false));
+                    } else {
+                        i += 1;
+                    }
+                } else {
+                    queue[i].count = owned(turn, &queue[i].code);
+                    i += 1;
+                }
+            }
+            if new_h.is_none() {
+                let mut i = 0;
+                while i < queue.len() {
+                    if queue[i].accepted || now.saturating_sub(queue[i].sent) >= 32 {
+                        let r = queue.remove(i).unwrap();
+                        lost_count += 1;
+                        finished_new.push((r.code, r.sent, false));
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+        }
+        self.counts[1] += accepted_new;
+        self.counts[2] += delivered_count;
+        self.counts[4] += lost_count;
+        self.finished.extend(finished_new);
+        self.deliveries.extend(deliveries_new);
         let cash = w.cash.unwrap_or(-1);
         if let Some((t, last)) = self.previous {
             let dt = now - t;
@@ -406,8 +509,11 @@ impl Production {
                 owed = owed.saturating_add(fresh.saturating_mul(n));
             }
         }
-        for (cat, request) in &self.pending {
-            if !request.accepted && !self.heads.contains_key(cat) {
+        for (cat, queue) in &self.pending {
+            for request in queue {
+                if request.accepted {
+                    continue;
+                }
                 let c = request
                     .price
                     .unwrap_or_else(|| self.estimate(turn, &request.code, cat));

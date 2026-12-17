@@ -1,6 +1,7 @@
 //! Optional private log of the current seat's public observation. The bot has no
 //! reader for this format. Cross-seat comparison is an offline experiment.
-use crate::{combat::Turn, strategic::building, world::*};
+use crate::knowledge::{self, CodeSet};
+use crate::{combat::Turn, rules::Role, strategic::building, world::*};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -32,7 +33,7 @@ pub fn snapshot(turn: &Turn, orders: &[String]) -> Value {
         .iter()
         .filter(|a| a["kind"] == "produce")
         .map(|a| text(a, "type"))
-        .filter(|code| matches!(*code, "CCOMAND" | "PTROOP" | "CIVAN"))
+        .filter(|code| knowledge::contains_code(CodeSet::LedgerUnlocks, code))
         .take(3)
         .collect::<Vec<_>>();
     let queues = list(w.view, "production")
@@ -75,18 +76,8 @@ pub fn snapshot(turn: &Turn, orders: &[String]) -> Value {
     }
     let mut attacks = Vec::new();
     let interesting = |code: &str| {
-        matches!(
-            code,
-            "SPY"
-                | "SHAD"
-                | "PDPLANE"
-                | "GHOST"
-                | "TANY"
-                | "BORA"
-                | "ENGINEER"
-                | "SENGINEER"
-                | "YENGINEER"
-        )
+        knowledge::contains_code(CodeSet::WatchContacts, code)
+            || turn.book.has_role(code, Role::Engineer)
     };
     let contacts = turn
         .intel
@@ -107,14 +98,14 @@ pub fn snapshot(turn: &Turn, orders: &[String]) -> Value {
     let sentries = w
         .units
         .iter()
-        .filter(|u| matches!(u.code, "DOG" | "ADOG" | "FLAKT" | "HTK" | "FV"))
+        .filter(|u| knowledge::contains_code(CodeSet::Sentries, u.code))
         .take(48)
         .map(|o| (o.code, o.pos.0, o.pos.1, o.hp))
         .collect::<Vec<_>>();
     let harvest = w
         .units
         .iter()
-        .filter(|u| crate::economy::MINER.contains(&u.code))
+        .filter(|u| turn.book.has_role(u.code, Role::Miner))
         .take(64)
         .map(|u| {
             (
@@ -130,7 +121,7 @@ pub fn snapshot(turn: &Turn, orders: &[String]) -> Value {
     let wings = w
         .units
         .iter()
-        .filter(|u| matches!(u.code, "ORCA" | "BEAG"))
+        .filter(|u| knowledge::contains_code(CodeSet::TechBombers, u.code))
         .take(48)
         .map(|o| (o.code, o.pos.0, o.pos.1, o.hp))
         .collect::<Vec<_>>();
@@ -154,10 +145,8 @@ pub fn snapshot(turn: &Turn, orders: &[String]) -> Value {
         .units
         .iter()
         .filter(|u| {
-            matches!(
-                u.code,
-                "FV" | "HTK" | "BFRT" | "HARV" | "CMIN" | "SMCV" | "AMCV" | "PCV" | "MTNK" | "HTNK"
-            )
+            turn.book.facts(u.code).is_crew_carrier
+                || knowledge::contains_code(CodeSet::TrackedCarriers, u.code)
         })
         .take(36)
         .collect::<Vec<_>>();
@@ -167,7 +156,8 @@ pub fn snapshot(turn: &Turn, orders: &[String]) -> Value {
         .iter()
         .filter(|e| {
             e.enemy
-                && (e.object.category == "infantry" || matches!(e.object.code, "MTNK" | "HTNK"))
+                && (e.object.category == "infantry"
+                    || knowledge::contains_code(CodeSet::MainTanks, e.object.code))
                 && carriers.iter().any(|v| v.pos.d(e.center()) <= 100)
         })
         .take(48)
@@ -205,8 +195,10 @@ pub fn snapshot(turn: &Turn, orders: &[String]) -> Value {
         .units
         .iter()
         .filter(|u| {
-            crate::economy::ENGINEER.contains(&u.code)
-                || matches!(u.code, "FV" | "HTK" | "BFRT" | "MTNK" | "HTNK" | "SPY")
+            turn.book.has_role(u.code, Role::Engineer)
+                || turn.book.facts(u.code).is_crew_carrier
+                || knowledge::contains_code(CodeSet::MainTanks, u.code)
+                || knowledge::contains_code(CodeSet::Spy, u.code)
         })
         .map(|u| {
             (
@@ -301,7 +293,7 @@ pub fn snapshot(turn: &Turn, orders: &[String]) -> Value {
             && (building(o)
                 || kind == "attack"
                     && (interesting(o.code)
-                        || matches!(o.code, "MTNK" | "HTNK")
+                        || knowledge::contains_code(CodeSet::MainTanks, o.code)
                         || o.category == "infantry"))
         {
             let who = w.units.iter().find(|u| u.id == code).map_or("", |u| u.code);
@@ -349,7 +341,7 @@ pub fn snapshot(turn: &Turn, orders: &[String]) -> Value {
         .ids
         .units
         .iter()
-        .filter(|(_, u)| crate::combat::combatant(u.code))
+        .filter(|(_, u)| crate::combat::combatant(turn.book, u.code))
         .take(128)
         .map(|(id, u)| (id.0, u.code, u.pos.0, u.pos.1, u.hp))
         .collect::<Vec<_>>();
@@ -389,7 +381,8 @@ pub fn snapshot(turn: &Turn, orders: &[String]) -> Value {
         .units
         .iter()
         .filter(|u| {
-            turn.book.spawn(u.code).is_some() || matches!(u.code, "V3ROCKET" | "DMISL" | "CMISL")
+            turn.book.spawn(u.code).is_some()
+                || knowledge::contains_code(CodeSet::Projectiles, u.code)
         })
         .take(96)
         .map(|u| {

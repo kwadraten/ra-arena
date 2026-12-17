@@ -99,7 +99,7 @@ fn economic_signal_and_strategy_are_per_owner_and_switch_on_new_evidence() {
     let mut m = Memory::default();
     let mut g = geography::Geography::default();
     let b = compile(
-        "[BuildingTypes]\n3=NAWEAP\n4=GATECH\n5=NAMISL\n[NAWEAP]\nFactory=UnitType\nCost=2000\n[VehicleTypes]\n4=HTNK\n[HTNK]\nStrength=400\nCost=900\nSpeed=6\nPrimary=Gun\n[HARV]\nCost=1400\nStrength=500\nStorage=40\nSpeed=4\n[General]\nBuildSpeed=.8\nMultipleFactory=.8\n[BASE]\nProduceCashAmount=20\nProduceCashDelay=100\n[NAMISL]\nSuperWeapon=NukeSpecial",
+        "[BuildingTypes]\n3=NAWEAP\n4=GATECH\n5=NAMISL\n[NAWEAP]\nFactory=UnitType\nCost=2000\n[GATECH]\nCost=2000\n[VehicleTypes]\n4=HTNK\n[HTNK]\nStrength=400\nCost=900\nSpeed=6\nPrimary=Gun\n[HARV]\nHarvester=yes\nCost=1400\nStrength=500\nStorage=40\nSpeed=4\n[General]\nPrerequisiteTech=GATECH\nBuildSpeed=.8\nMultipleFactory=.8\n[BASE]\nProduceCashAmount=20\nProduceCashDelay=100\n[NAMISL]\nSuperWeapon=NukeSpecial",
     );
     v["enemies"] = json!([
         asset("f", "NAWEAP", 23),
@@ -370,4 +370,26 @@ fn protect_each_capturable_site_and_only_spyable_sites_from_spies() {
         );
         assert_eq!(tasks.verified, 0);
     }
+}
+
+#[test]
+fn crew_mine_host_income_follows_rules_not_the_yarefn_name() {
+    let mut v = view();
+    v["enemies"] = json!([asset("h", "HOSTX", 22), asset("y", "YAREFN", 24)]);
+    let rules = compile(
+        "[BuildingTypes]\n3=HOSTX\n4=YAREFN\n\
+         [HOSTX]\nEnslaves=SLAVE\nSlavesNumber=4\nSlaveReloadRate=24\n\
+         [YAREFN]\nPower=-30\n\
+         [InfantryTypes]\n3=SLAVE\n[SLAVE]\nSlaved=yes\nStorage=3\nSpeed=4\nHarvestRate=150",
+    );
+    let mut m = Memory::default();
+    let mut g = geography::Geography::default();
+    let k = observe(&mut m, &rules, &v, &mut g, Default::default());
+    let e = &k.enemies["alpha"];
+    assert_eq!((e.workers, e.income900), (1, 25 * 18));
+    let plain = compile("[BuildingTypes]\n4=YAREFN\n[YAREFN]\nPower=-30");
+    let mut m = Memory::default();
+    let k = observe(&mut m, &plain, &v, &mut g, Default::default());
+    let e = &k.enemies["alpha"];
+    assert_eq!((e.workers, e.income900), (0, 0));
 }

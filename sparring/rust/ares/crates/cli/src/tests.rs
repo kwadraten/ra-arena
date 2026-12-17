@@ -48,7 +48,15 @@ fn queue_conflicts_and_budget() {
         v["maxOrdersPerStep"] = json!(limit);
         assert_eq!(Bot::default().decide(&v).unwrap(), expected);
     }
-    v["production"] = json!([{"category":"building","state":"building"}]);
+    // A queue with spare depth accepts a different building alongside a
+    // vehicle, but not a duplicate of the building already observed.
+    v["production"] =
+        json!([{"type":"NAPOWR","category":"building","state":"building","progress":0,"queued":0}]);
+    assert_eq!(Bot::default().decide(&v).unwrap(), ["b", "t"]);
+    // The observed queue depth is capped at four, so a full building queue
+    // blocks further building orders while leaving the vehicle lane free.
+    v["production"] =
+        json!([{"type":"NAPOWR","category":"building","state":"building","progress":0,"queued":3}]);
     assert_eq!(Bot::default().decide(&v).unwrap(), ["t"]);
 }
 #[test]
@@ -228,7 +236,7 @@ fn learn_log_does_not_alter_decisions_and_records_modules() {
 
 #[test]
 fn bot_decide_seeds_operations_with_previous_tick_strategist_outputs() {
-    let book_cfg = "[General]\nBuildSpeed=.7\nMultipleFactory=.6\n[VehicleTypes]\n9=HTNK\n[BuildingTypes]\n3=NACNST\n4=NAWEAP\n5=NAREFN\n6=GACNST\n[NACNST]\nCost=3000\nFactory=BuildingType\n[GACNST]\nConstructionYard=yes\nCost=3000\nArmor=wood\nStrength=1000\nFactory=BuildingType\n[NAWEAP]\nCost=1800\nPower=-20\nFactory=UnitType\n[NAREFN]\nCost=2000\n[HTNK]\nPrimary=Gun\nCost=900\nArmor=heavy\nStrength=440\nSpeed=6\n[Gun]\nDamage=90\nROF=45\nRange=5\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1";
+    let book_cfg = "[General]\nBuildSpeed=.7\nMultipleFactory=.6\n[VehicleTypes]\n9=HTNK\n[BuildingTypes]\n3=NACNST\n4=NAWEAP\n5=NAREFN\n6=GACNST\n[NACNST]\nCost=3000\nFactory=BuildingType\n[GACNST]\nConstructionYard=yes\nCost=3000\nArmor=wood\nStrength=1000\nFactory=BuildingType\n[NAWEAP]\nCost=1800\nPower=-20\nFactory=UnitType\n[NAREFN]\nDockUnload=yes\nNumberOfDocks=1\nCost=2000\n[HTNK]\nPrimary=Gun\nCost=900\nArmor=heavy\nStrength=440\nSpeed=6\n[Gun]\nDamage=90\nROF=45\nRange=5\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1";
 
     let mut frame0 = view();
     frame0["frame"] = json!(6400);

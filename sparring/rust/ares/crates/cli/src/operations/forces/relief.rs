@@ -53,9 +53,10 @@ impl Window<'_> {
             && e.seen
             && t.w.bases.iter().any(|b| {
                 b.pos.d(e.pos) <= (e.radius + 3).pow(2)
-                    && (YARD.contains(&b.code)
-                        || REFINERY.contains(&b.code)
-                        || FACTORY.contains(&b.code))
+                    && matches!(
+                        t.book.kind(b.code),
+                        Kind::ConYard | Kind::Refinery | Kind::Factory
+                    )
             });
         let delta = Cell(self.center.0 - e.pos.0, self.center.1 - e.pos.1);
         let direction = delta.0 * e.heading.0 + delta.1 * e.heading.1;

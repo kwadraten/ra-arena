@@ -1,0 +1,108 @@
+use super::*;
+use crate::{options::Overrides, params::P};
+
+fn legacy_policy() -> EconomyPolicy {
+    EconomyPolicy {
+        repair_hp_critical: 100,
+        repair_hp_normal: 85,
+        repair_installments_critical: 2,
+        repair_installments_normal: 4,
+        repair_installment_floor: 100,
+        allocate_window: 384,
+        urgent_priority: 235,
+        urgent_vehicle_priority: 220,
+        power_cash_gate: 600,
+        nuclear_cash_gate: 2200,
+        power_radar_tanks: 2,
+        power_radar_siege_tanks: 1,
+        power_lab_tanks: 4,
+        power_lab_siege_tanks: 2,
+        power_siege_cash: 2000,
+        airfield_radar_cash: 1800,
+        industry_refinery_cash: 1800,
+        refinery_gain_min: 800,
+        refinery_expand_cash: 3400,
+        refinery_expand_miners: 9,
+        refinery_max_refs: 6,
+        radar_cash_gate: 900,
+        radar_tanks: 2,
+        radar_pressure_tanks: 4,
+        lab_cash_gate: 1800,
+        lab_miners: 2,
+        lab_tanks: 3,
+        lab_shift_cash: 1450,
+        lab_shift_tanks: 2,
+        lab_super_tanks: 2,
+        lab_super_cash: 2500,
+        expand_cash_gate: 2100,
+        expand_miners: 2,
+        expand_tanks: 2,
+        tank_utility_scale_bps: 14000,
+        tank_spawner_utility: 900,
+        tank_fallback_utility: 400,
+        tank_speed_offset: 8,
+        tank_counter_divisor: 4,
+        aa_air_tank_divisor: 5,
+        aa_tank_threshold: 5,
+        aa_tank_divisor: 6,
+    }
+}
+
+#[test]
+fn economy_policy_defaults_match_legacy_literals() {
+    assert_eq!(EconomyPolicy::read(&Overrides::default()), legacy_policy());
+}
+
+#[test]
+fn economy_policy_reads_tuned_parameters() {
+    let mut overrides = Overrides::default();
+    for (name, value) in [
+        ("economy.repair_hp_normal", 70),
+        ("economy.allocate_window", 512),
+        ("economy.allocate_urgent_priority", 240),
+        ("economy.lab_cash_gate", 2000),
+        ("economy.tank_utility_scale_bps", 15000),
+        ("economy.aa_tank_threshold", 6),
+    ] {
+        overrides.params.set(name, value).unwrap();
+    }
+    let tuned = EconomyPolicy::read(&overrides);
+    let mut expected = legacy_policy();
+    expected.repair_hp_normal = 70;
+    expected.allocate_window = 512;
+    expected.urgent_priority = 240;
+    expected.lab_cash_gate = 2000;
+    expected.tank_utility_scale_bps = 15000;
+    expected.aa_tank_threshold = 6;
+    assert_eq!(tuned, expected);
+}
+
+#[test]
+fn cli_tune_accepts_economy_campaign_and_belief_parameters() {
+    let opts = crate::options::Options::parse(
+        [
+            "--tune",
+            "economy.repair_hp_normal=70",
+            "--tune",
+            "campaign.opening_oil_radius=500",
+            "--tune",
+            "belief.weight_lab=900",
+        ]
+        .map(std::ffi::OsString::from),
+    )
+    .unwrap();
+    assert_eq!(opts.policy.knobs.get(P::EconomyRepairHpNormal), 70);
+    assert_eq!(opts.policy.knobs.get(P::CampaignOpeningOilRadius), 500);
+    assert_eq!(opts.policy.knobs.get(P::BeliefWeightLab), 900);
+    for bad in [
+        "economy.repair_hp_critical=101",
+        "campaign.opening_oil_radius=20001",
+        "belief.coverage_dark_pct=101",
+        "no.such=1",
+    ] {
+        assert!(
+            crate::options::Options::parse(["--tune", bad].map(std::ffi::OsString::from)).is_err(),
+            "{bad}"
+        );
+    }
+}

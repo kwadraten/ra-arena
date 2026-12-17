@@ -4,12 +4,10 @@ use crate::{
     airsea::water,
     campaign::Opening,
     combat::{Activity, Turn},
-    economy::{FACTORY, REFINERY, YARD},
+    rules::Kind,
     strategic::REBUILD,
     world::{Cell, list},
 };
-
-const PORT: &[&str] = &["GAYARD", "NAYARD", "YAYARD"];
 
 fn wide_water_seed(t: &Turn, p: Cell) -> bool {
     if !t.map.in_playfield(p) || !water(t.map, p) {
@@ -95,18 +93,22 @@ impl Investment {
         if !turn.policy.knobs.on("amphibious")
             || !(turn.intel.directive.opening == Opening::Island
                 || turn.intel.directive.operation.cut_off())
-            || w.count(PORT) > 0
+            || w.count(crate::knowledge::PORT_CODES) > 0
             || crate::airsea::has_coast(turn)
             || self.transfer.is_some()
             || self.cooldown > w.frame
             || self.imminent
             || self.selling
-            || w.count(YARD) == 0
-            || w.count(FACTORY) == 0
+            || w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 0
+            || w.count_codes(turn.book.codes_of_kind(Kind::Factory)) == 0
         {
             return;
         }
-        let Some(&existing) = w.bases.iter().find(|b| YARD.contains(&b.code)) else {
+        let Some(&existing) = w
+            .bases
+            .iter()
+            .find(|b| turn.book.kind(b.code) == Kind::ConYard)
+        else {
             return;
         };
         let Some(&(yard, _, _, mcv)) = REBUILD.iter().find(|&&(y, _, _, _)| y == existing.code)
@@ -143,8 +145,8 @@ impl Investment {
             return;
         }
         if cash < 2500
-            && w.count(YARD) == 1
-            && w.count(REFINERY) > 0
+            && w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 1
+            && w.count_codes(turn.book.codes_of_kind(Kind::Refinery)) > 0
             && self.active >= 1
             && !list(w.view, "production")
                 .iter()

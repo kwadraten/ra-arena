@@ -118,7 +118,10 @@ impl super::Support {
 impl Flight {
     pub(super) fn launch(t: &Turn, k: Kind, cell: Cell) -> Option<Self> {
         let load = load(t, k)?;
-        if t.w.count(&["PDPLANE"]) > 0 {
+        if t.w.count(crate::knowledge::code_set(
+            crate::knowledge::CodeSet::Paradrop,
+        )) > 0
+        {
             return None;
         }
         Some(Self {
@@ -150,7 +153,9 @@ impl Flight {
         if now <= self.last || now - self.last > 32 || now.saturating_sub(self.sent) > 2400 {
             return false;
         }
-        let mut planes = t.w.units.iter().filter(|u| u.code == "PDPLANE");
+        let mut planes = t.w.units.iter().filter(|u| {
+            crate::knowledge::contains_code(crate::knowledge::CodeSet::Paradrop, u.code)
+        });
         if let Some(u) = planes.next() {
             if planes.next().is_some()
                 || self.aircraft.is_none() && now - self.sent > 64
@@ -374,7 +379,7 @@ pub(super) fn choose(t: &Turn, k: Kind, tasks: &Activity) -> Option<(&'static st
                 pos: e.center(),
                 air: 0,
                 ground: 0,
-                crush: e.stats.crush,
+                crush: e.stats.crusher(),
                 spread: false,
             };
             for gun in [e.stats.primary, e.stats.secondary, e.stats.deployed] {

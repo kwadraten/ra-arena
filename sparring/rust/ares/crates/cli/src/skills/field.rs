@@ -19,13 +19,13 @@ pub(super) struct Visit {
 fn near_priority_job(t: &Turn, p: Cell) -> bool {
     t.w.bases.iter().any(|b| {
         b.hp.is_some_and(|hp| hp <= 35)
-            && (YARD.contains(&b.code) || FACTORY.contains(&b.code))
+            && matches!(t.book.kind(b.code), Kind::ConYard | Kind::Factory)
             && p.d(b.pos) <= 144
     }) || t
         .intel
         .targets
         .iter()
-        .any(|s| !s.enemy && s.object.code == "CAOILD" && s.center().d(p) < 144)
+        .any(|s| !s.enemy && t.book.kind(s.object.code) == Kind::Oil && s.center().d(p) < 144)
 }
 
 impl Manager {
@@ -47,7 +47,7 @@ impl Manager {
             .iter()
             .filter_map(|(&id, &u)| {
                 let hp = u.hp?;
-                if hp == 0 || hp >= 100 || !vehicle(u) || !free(&id) {
+                if hp == 0 || hp >= 100 || !vehicle(t.book, u) || !free(&id) {
                     return None;
                 }
                 let s = t.book.profile(u);
@@ -55,7 +55,7 @@ impl Manager {
                 if hp > 60 && !urgent && s.veteran == 0 || !away_from_fire(t, u.pos) {
                     return None;
                 }
-                let gain = (100 - hp) * (price(s).clamp(100, 5000)) / 100
+                let gain = crate::valuation::strength(s, 100 - hp)
                     + 350 * i32::from(s.veteran)
                     + if urgent { 1500 } else { 0 };
                 Some((gain, id, u.pos))
@@ -72,12 +72,10 @@ impl Manager {
             .filter(|a| a["kind"] == "board")
             .take(64)
         {
-            let Some(car) =
-                t.w.units
-                    .iter()
-                    .copied()
-                    .find(|o| o.id == text(a, "target") && o.code == "FV")
-            else {
+            let Some(car) = t.w.units.iter().copied().find(|o| {
+                o.id == text(a, "target")
+                    && crate::knowledge::contains_code(crate::knowledge::CodeSet::Ifv, o.code)
+            }) else {
                 continue;
             };
             let Some(rider) = t.w.units.iter().copied().find(|o| o.id == text(a, "unit")) else {
@@ -85,7 +83,7 @@ impl Manager {
             };
             let (cid, rid) = (t.ids.id(car), t.ids.id(rider));
             let rs = t.book.profile(rider);
-            if !(rs.engineer || ENGINEER.contains(&rider.code))
+            if !t.book.has_role(rider.code, UnitRole::Engineer)
                 || !free(&cid)
                 || !free(&rid)
                 || car.hp.is_some_and(|hp| hp <= 35)

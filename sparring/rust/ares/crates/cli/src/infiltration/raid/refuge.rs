@@ -48,7 +48,7 @@ impl Expedition {
         let Some(u) = t
             .ids
             .get(r.id)
-            .filter(|u| u.code == "SPY" && u.can("march"))
+            .filter(|u| t.book.has_role(u.code, UnitRole::Spy) && u.can("march"))
         else {
             self.retreat = None;
             return;

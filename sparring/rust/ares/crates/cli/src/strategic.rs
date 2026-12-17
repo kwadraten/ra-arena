@@ -1,21 +1,19 @@
 //! Marginal targets under partial observability. All power totals are for one visible owner.
 //! Unobserved buildings can overturn a projected outage, so do not count it as a kill.
 use crate::{
+    // Child modules still consume the legacy economy tables until later
+    // migration batches; this module itself uses catalog queries below.
     economy::*,
     options::{Policy, Style},
-    rules::{Book, Stats},
+    rules::{Book, Kind, Role, Stats},
     world::*,
 };
 use ares_search::{Point, SCALE};
 mod technology;
 use std::collections::BTreeMap;
 
-pub const REBUILD: &[(&str, &str, &str, &str)] = &[
-    ("GACNST", "GAWEAP", "GADEPT", "AMCV"),
-    ("NACNST", "NAWEAP", "NADEPT", "SMCV"),
-    ("YACNST", "YAWEAP", "YAGRND", "PCV"),
-];
-pub const SUPER: &[&str] = &["NAMISL", "NAIRON", "GAWEAT", "GACSPH", "YAPPET", "YAGNTC"];
+pub const REBUILD: &[(&str, &str, &str, &str)] = crate::knowledge::REBUILD_ROWS;
+pub const SUPER: &[&str] = crate::knowledge::SUPERWEAPON_CODES;
 pub fn building(o: Object) -> bool {
     matches!(o.category, "building" | "defense")
 }
@@ -65,6 +63,8 @@ pub struct Target<'a> {
     pub chain: i32,
     pub danger: i32,
     pub outage: bool,
+    /// Catalog role prior for the target type, in the rules-filtered form.
+    pub miner: bool,
 }
 impl Target<'_> {
     pub fn priority(self) -> i32 {
@@ -99,6 +99,8 @@ impl Grid {
             && self.defense > 0
     }
     fn rebuilding(&self, c: &str, b: &Book) -> bool {
+        // Faction rebuild rows stay curated in this batch: the depot partner
+        // is not derivable from Kind/requires when a fixture omits UnitRepair.
         REBUILD.iter().any(|&(yard, factory, depot, mcv)| {
             if !b.permitted(mcv)
                 || !b.requires(mcv, depot)
@@ -187,7 +189,7 @@ impl<'a> Intel<'a> {
                     if s.powered {
                         grid.defense = (grid.defense + price(s)).min(100000);
                     }
-                    if FACTORY.contains(&o.code) {
+                    if book.kind(o.code) == Kind::Factory {
                         grid.capacity += 1;
                     }
                 }
@@ -200,9 +202,14 @@ impl<'a> Intel<'a> {
                 stats: s,
                 enemy,
                 danger,
-                value: price(s),
+                value: if s.building {
+                    price(s)
+                } else {
+                    crate::valuation::strength(s, 100)
+                },
                 outage: false,
                 chain: 0,
+                miner: book.has_role(o.code, Role::Miner),
             });
         }
         let allies = w
@@ -221,7 +228,7 @@ impl<'a> Intel<'a> {
                 if g.rebuilding(c, book) {
                     extra += 2050;
                 }
-                if SUPER.contains(&c) {
+                if book.kind(c) == Kind::Superweapon {
                     extra += if policy.superweapons { 2100 } else { 700 };
                 }
                 // Zero is a display bucket, never a readiness signal. Do not transfer a
@@ -235,7 +242,7 @@ impl<'a> Intel<'a> {
                 {
                     extra += (120 - left.min(120)) * 25;
                 }
-                if YARD.contains(&c) {
+                if book.kind(c) == Kind::ConYard {
                     let can_rebuild = REBUILD.iter().any(|&(y, f, d, m)| {
                         c == y
                             && (g.has(m)
@@ -248,31 +255,36 @@ impl<'a> Intel<'a> {
                     extra += if can_rebuild { -850 } else { 250 };
                 }
                 if !policy.knobs.on("technology")
-                    && LAB.contains(&c)
+                    && book.kind(c) == Kind::Lab
                     && policy.superweapons
-                    && !SUPER.iter().any(|k| g.has(k))
+                    && !book
+                        .codes_of_kind(Kind::Superweapon)
+                        .iter()
+                        .any(|k| g.has(k))
                 {
                     extra += 1850;
                 }
-                if FACTORY.contains(&c) {
+                if book.kind(c) == Kind::Factory {
                     extra += 1550 / g.capacity.max(1);
                 }
                 use crate::options::Focus;
                 let prefer = match policy.focus {
                     Focus::Power => t.stats.power > 0,
-                    Focus::Oil => c == "CAOILD",
-                    Focus::Factory => FACTORY.contains(&c),
-                    Focus::Yard => YARD.contains(&c),
-                    Focus::Refinery => REFINERY.contains(&c),
+                    Focus::Oil => book.kind(c) == Kind::Oil,
+                    Focus::Factory => book.kind(c) == Kind::Factory,
+                    Focus::Yard => book.kind(c) == Kind::ConYard,
+                    Focus::Refinery => book.kind(c) == Kind::Refinery,
                     Focus::Adaptive => false,
                 };
                 if prefer {
                     extra += 4800;
                 }
-                if BARRACKS.contains(&c) {
+                if book.kind(c) == Kind::Barracks {
                     extra += if g.capacity == 0 { 850 } else { 350 };
                 }
-                if REFINERY.contains(&c) || MINER.contains(&c) || c == "CAOILD" {
+                if matches!(book.kind(c), Kind::Refinery | Kind::Oil)
+                    || book.has_role(c, Role::Miner)
+                {
                     extra += match policy.style {
                         Style::Economy | Style::Control => 1250,
                         _ => 760,
@@ -296,7 +308,9 @@ impl<'a> Intel<'a> {
                     let d = point(o.pos).distance(point(a.pos));
                     let damage = t.stats.blast(&s).at(d);
                     let hp = s.hp(a);
-                    ((i64::from(price(s)) * i64::from(damage.min(hp))) / i64::from(s.full)) as i32
+                    let lost = i64::from(damage.min(hp));
+                    let value = i64::from(crate::valuation::strength(s, 100));
+                    (value * lost / i64::from(s.full.max(1))) as i32
                 };
                 let mut chain = 0i64;
                 for (j, other) in targets.iter().enumerate() {

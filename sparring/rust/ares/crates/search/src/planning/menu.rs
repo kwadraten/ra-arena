@@ -291,6 +291,17 @@ impl Book {
             if free.len() == free_count {
                 break;
             }
+            if extra[i].is_empty() || free.contains(&i) {
+                continue;
+            }
+            if b.menus[i].legal.iter().any(|a| matches!(a, Act::Cross(..))) {
+                free.push(i);
+            }
+        }
+        for &i in &rank {
+            if free.len() == free_count {
+                break;
+            }
             if !extra[i].is_empty() && !free.contains(&i) {
                 free.push(i);
             }

@@ -82,8 +82,7 @@ impl<'a> Profile<'a> {
             };
         }
         let cross_domain = a.naval != b.naval && !a.amphibious && !b.amphibious;
-        actor.crush = a.crush
-            && b.crushable
+        actor.crush = a.definitely_crushes(b)
             && !cross_domain
             && !a.air
             && !b.air

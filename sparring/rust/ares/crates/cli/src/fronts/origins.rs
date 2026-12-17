@@ -11,9 +11,9 @@ pub(super) struct Origins {
 fn roots(t: &Turn, goal: Cell) -> Vec<Cell> {
     let mut candidates = Vec::new();
     for b in &t.w.bases {
-        let rank = if FACTORY.contains(&b.code) {
+        let rank = if t.book.kind(b.code) == Kind::Factory {
             0
-        } else if BARRACKS.contains(&b.code) {
+        } else if t.book.kind(b.code) == Kind::Barracks {
             2
         } else {
             continue;
@@ -32,12 +32,15 @@ fn roots(t: &Turn, goal: Cell) -> Vec<Cell> {
         t.w.units
             .iter()
             .filter(|u| {
-                TANK.contains(&u.code)
-                    || matches!(u.code, "FV" | "SREF" | "YTNK" | "HTK")
+                let s = t.book.profile(**u);
+                crate::valuation::line(s, u.category)
                     || u.category == "infantry"
-                        && combatant(u.code)
-                        && !SCOUT.contains(&u.code)
-                        && !t.book.profile(**u).air
+                        && combatant(t.book, u.code)
+                        && !s.air
+                        && !s.spy
+                        && !s.engineer
+                        && !s.primary.suicide
+                        && s.primary.base > 0
             })
             .take(256)
     {
@@ -67,7 +70,7 @@ fn roots(t: &Turn, goal: Cell) -> Vec<Cell> {
         sites.push(
             t.w.bases
                 .iter()
-                .filter(|b| YARD.contains(&b.code))
+                .filter(|b| t.book.kind(b.code) == Kind::ConYard)
                 .min_by_key(|b| b.pos.d(goal))
                 .map_or(t.w.home, |b| b.pos),
         );

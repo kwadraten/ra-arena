@@ -15,6 +15,10 @@ mod position;
 #[cfg(test)]
 mod tests;
 
+fn worth(s: Stats, health: i32) -> i32 {
+    let h = health.clamp(1, 100);
+    crate::valuation::strength(s, h).min(price(s) * h / 100)
+}
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd)]
 pub enum Host {
     Unit(Actor),
@@ -156,7 +160,7 @@ impl Command {
             || !(h.min..=h.range).contains(&d)
             || e.stats.building
             || e.stats.air
-            || price(e.stats) * e.object.hp.unwrap_or(0) / 100 < price(s) / 3
+            || worth(e.stats, e.object.hp.unwrap_or(100)) < worth(s, 100) / 3
         {
             return false;
         }
@@ -424,7 +428,7 @@ impl Command {
                         continue;
                     }
                     let r = e.stats.hit(&s);
-                    let value = price(e.stats) * e.object.hp.unwrap_or(100).max(10) / 100;
+                    let value = worth(e.stats, e.object.hp.unwrap_or(100).max(10));
                     let score = value
                         + e.danger.min(1000)
                         + i32::from(r.damage > 0) * 250

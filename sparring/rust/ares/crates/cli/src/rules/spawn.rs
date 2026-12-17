@@ -20,77 +20,103 @@ impl Spawn {
         if !yes(child, "MissileSpawn", false) || !yes(child, "Spawned", false) {
             return None;
         }
-        let (prefix, wh) = [("V3Rocket", "V3"), ("DMisl", "DMisl"), ("CMisl", "CMisl")]
-            .into_iter()
-            .find(|(p, _)| general.get(&format!("{p}Type")) == Some(name))?;
-        let read = |k: &str| {
-            general
-                .get(&format!("{prefix}{k}"))?
-                .parse::<i32>()
-                .ok()
-                .filter(|n| (0..=10000).contains(n))
-        };
         let speed = value(child, "Speed", 0).clamp(0, 100) * SCALE / 100;
         let simultaneous = value(owner, "SpawnsNumber", 0);
         let refill = value(owner, "SpawnRegenRate", -1);
-        let prep = read("PauseFrames")? + read("TiltFrames")?;
         if speed == 0 || !(1..=16).contains(&simultaneous) || !(1..=10000).contains(&refill) {
             return None;
         }
-        let load = |elite: &str| -> Option<Slot> {
-            let src = ini.get(
-                ini.get("CombatDamage")?
-                    .get(&format!("{wh}{elite}Warhead"))?,
-            )?;
-            let base = read(&format!("{elite}Damage"))?;
-            let fields = src
-                .get("Verses")?
-                .split(',')
-                .map(real)
-                .collect::<Option<Vec<_>>>()?;
-            let mut verses = [0; 11];
-            if fields.len() != 11 || base <= 0 {
-                return None;
+        // Launch pacing and blast settings live in `General` as
+        // `<prefix>Type=<child>` with sibling `<prefix>{PauseFrames,TiltFrames,
+        // Damage,EliteDamage}` keys. Discover the prefix from the rule layer in
+        // sorted key order instead of naming stock launchers. Warhead rows in
+        // `CombatDamage` use a possibly shorter prefix (`V3Rocket` -> `V3Warhead`),
+        // so accept the longest prefix of it that names a present warhead row.
+        let combat = ini.get("CombatDamage");
+        for (key, typed) in general {
+            if typed != name {
+                continue;
             }
-            for (dst, v) in verses.iter_mut().zip(fields) {
-                if !(0.0..=10.0).contains(&v) {
+            let Some(prefix) = key.strip_suffix("Type").filter(|p| !p.is_empty()) else {
+                continue;
+            };
+            let read = |k: &str| {
+                general
+                    .get(&format!("{prefix}{k}"))?
+                    .parse::<i32>()
+                    .ok()
+                    .filter(|n| (0..=10000).contains(n))
+            };
+            let (Some(pause), Some(tilt)) = (read("PauseFrames"), read("TiltFrames")) else {
+                continue;
+            };
+            let warhead = combat.and_then(|combat| {
+                (1..=prefix.len())
+                    .rev()
+                    .filter(|&n| prefix.is_char_boundary(n))
+                    .map(|n| &prefix[..n])
+                    .find(|w| {
+                        combat.contains_key(&format!("{w}Warhead"))
+                            || combat.contains_key(&format!("{w}EliteWarhead"))
+                    })
+            });
+            let load = |elite: &str| -> Option<Slot> {
+                let wh = warhead?;
+                let src = ini.get(
+                    ini.get("CombatDamage")?
+                        .get(&format!("{wh}{elite}Warhead"))?,
+                )?;
+                let base = read(&format!("{elite}Damage"))?;
+                let fields = src
+                    .get("Verses")?
+                    .split(',')
+                    .map(real)
+                    .collect::<Option<Vec<_>>>()?;
+                let mut verses = [0; 11];
+                if fields.len() != 11 || base <= 0 {
                     return None;
                 }
-                *dst = (1000.0 * v).round() as i32;
-            }
-            let radius = fixed(src, "CellSpread", SCALE, 0);
-            let edge = fixed(src, "PercentAtMax", 100, 100);
-            if !(0..=32 * SCALE).contains(&radius) || !(0..=100).contains(&edge) {
-                return None;
-            }
-            let mut flags = 0;
-            for (key, bit) in [
-                ("Radiation", RAD),
-                ("PsychicDamage", PSY),
-                ("Poison", POISON),
-            ] {
-                if yes(src, key, false) {
-                    flags |= bit;
+                for (dst, v) in verses.iter_mut().zip(fields) {
+                    if !(0.0..=10.0).contains(&v) {
+                        return None;
+                    }
+                    *dst = (1000.0 * v).round() as i32;
                 }
-            }
-            Some(Slot {
-                base,
-                radius,
-                edge,
-                ground: true,
-                flags,
-                verses,
-                ..Default::default()
-            })
-        };
-        Some(Self {
-            kind: name.clone(),
-            speed,
-            simultaneous,
-            prep,
-            refill,
-            warheads: [load(""), load("Elite")],
-        })
+                let radius = fixed(src, "CellSpread", SCALE, 0);
+                let edge = fixed(src, "PercentAtMax", 100, 100);
+                if !(0..=32 * SCALE).contains(&radius) || !(0..=100).contains(&edge) {
+                    return None;
+                }
+                let mut flags = 0;
+                for (key, bit) in [
+                    ("Radiation", RAD),
+                    ("PsychicDamage", PSY),
+                    ("Poison", POISON),
+                ] {
+                    if yes(src, key, false) {
+                        flags |= bit;
+                    }
+                }
+                Some(Slot {
+                    base,
+                    radius,
+                    edge,
+                    ground: true,
+                    flags,
+                    verses,
+                    ..Default::default()
+                })
+            };
+            return Some(Self {
+                kind: name.clone(),
+                speed,
+                simultaneous,
+                prep: pause + tilt,
+                refill,
+                warheads: [load(""), load("Elite")],
+            });
+        }
+        None
     }
     pub fn blast(&self, veteran: u8, target: &Stats) -> Option<Blast> {
         let slot = self.warheads[usize::from(veteran == 3)]?;
@@ -223,6 +249,67 @@ impl Book {
 mod tests {
     use super::*;
     const VEHICLE: &str = "[General]\nV3RocketType=CHILD\nV3RocketDamage=200\nV3RocketEliteDamage=400\nV3RocketTiltFrames=60\nV3RocketPauseFrames=0\n[CombatDamage]\nV3Warhead=Splash\nV3EliteWarhead=Big\n[VehicleTypes]\n10=SUPPORT\n[SUPPORT]\nPrimary=Launch\nSpawns=CHILD\nSpawnsNumber=1\nSpawnRegenRate=400\n[Launch]\nDamage=1\nSpawner=yes\nRange=18\nROF=150\n[AircraftTypes]\n2=CHILD\n[CHILD]\nSpawned=yes\nMissileSpawn=yes\nSpeed=15\n[Big]\nVerses=1,1,1,1,1,.7,1,.75,.5,1,0\nCellSpread=2\nPercentAtMax=.5\n[Splash]\nVerses=1,1,1,1,1,.7,1,1,.5,1,0\nCellSpread=1\nPercentAtMax=.25\n";
+    #[test]
+    fn renamed_spawn_prefix_and_shorter_warhead_prefix_are_derived() {
+        let original = crate::rules::tests::compile(VEHICLE);
+        let renamed = VEHICLE
+            .replace("V3Rocket", "Banana")
+            .replace("V3Warhead", "BananaWarhead")
+            .replace("V3EliteWarhead", "BananaEliteWarhead");
+        let book = crate::rules::tests::compile(&renamed);
+        let a = original.spawn("SUPPORT").unwrap();
+        let b = book.spawn("SUPPORT").unwrap();
+        assert_eq!(b.kind, "CHILD");
+        assert_eq!(
+            (b.speed, b.simultaneous, b.prep, b.refill),
+            (a.speed, a.simultaneous, a.prep, a.refill)
+        );
+        let tank = book.get("APOC", "vehicle", 0, None);
+        assert_eq!(
+            b.blast(0, &tank).unwrap().damage,
+            a.blast(0, &original.get("APOC", "vehicle", 0, None))
+                .unwrap()
+                .damage
+        );
+        // A renamed prefix longer than its `CombatDamage` warhead prefix
+        // still resolves to the longest present warhead key prefix.
+        let split = crate::rules::tests::compile(&VEHICLE.replace("V3Rocket", "V3RocketMk2"));
+        assert_eq!(
+            split
+                .spawn("SUPPORT")
+                .unwrap()
+                .blast(0, &tank)
+                .unwrap()
+                .damage,
+            a.blast(0, &original.get("APOC", "vehicle", 0, None))
+                .unwrap()
+                .damage
+        );
+    }
+
+    #[test]
+    fn missing_spawn_general_keys_produce_no_payload_estimate() {
+        for missing in [
+            "V3RocketType=CHILD\n",
+            "V3RocketPauseFrames=0\n",
+            "V3RocketTiltFrames=60\n",
+        ] {
+            let book = crate::rules::tests::compile(&VEHICLE.replace(missing, ""));
+            assert!(
+                book.spawn("SUPPORT").is_none(),
+                "missing {missing:?} should not parse"
+            );
+        }
+        // Damage keys are optional per warhead slot; removing both still keeps
+        // the launcher but yields no payload estimate.
+        let bare = VEHICLE
+            .replace("V3RocketDamage=200\n", "")
+            .replace("V3RocketEliteDamage=400\n", "");
+        let book = crate::rules::tests::compile(&bare);
+        let rack = book.spawn("SUPPORT").unwrap();
+        assert!(rack.blast(0, &book.get("APOC", "", 0, None)).is_none());
+    }
+
     #[test]
     fn launcher_and_payload_are_separate_and_overrideable() {
         let book = crate::rules::tests::compile(VEHICLE);

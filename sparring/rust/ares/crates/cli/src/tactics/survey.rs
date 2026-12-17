@@ -28,7 +28,7 @@ fn landmark(t: &Turn, from: Cell, code: &str, p: Cell) -> Option<(i32, Cell)> {
     if !TECH.contains(&code)
         || !scout && !t.book.known(code)
         || !scout
-            && code == "CAOILD"
+            && t.book.kind(code) == Kind::Oil
             && t.policy.knobs.on("oil-race")
             && t.policy.knobs.on("economy")
         || !t.map.in_playfield(p)
@@ -72,12 +72,9 @@ fn landmark(t: &Turn, from: Cell, code: &str, p: Cell) -> Option<(i32, Cell)> {
     {
         return None;
     }
-    let bonus = match code {
-        "CAAIRP" | "CAOILD" => 12,
-        "CAPOWR" if w.surplus.is_some_and(|pw| pw < 40) && s.power > 0 => 10,
-        "CAMACH" | "CAOUTP" => 6,
-        _ => 0,
-    };
+    let bonus = crate::knowledge::survey_bonus(t.book.kind(code), code)
+        .filter(|row| !row.requires_power || w.surplus.is_some_and(|pw| pw < 40) && s.power > 0)
+        .map_or(0, |row| row.bonus);
     let door = oil::approach(t, from, p, s)?;
     Some((dist - bonus, door))
 }
@@ -98,7 +95,11 @@ impl Surveys {
         let now = t.w.frame;
         self.rest.retain(|_, end| now < *end);
         self.pending.retain(|id, j| {
-            let Some(u) = t.ids.get(*id).filter(|u| ENGINEER.contains(&u.code)) else {
+            let Some(u) = t
+                .ids
+                .get(*id)
+                .filter(|u| t.book.has_role(u.code, UnitRole::Engineer))
+            else {
                 return false;
             };
             j.offered = false;

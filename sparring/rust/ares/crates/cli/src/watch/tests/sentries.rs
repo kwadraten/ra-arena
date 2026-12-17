@@ -107,6 +107,7 @@ fn guard_network_protects_both_exits_and_yields_to_a_live_alarm() {
         r#"
 [General]
 SpyPowerBlackout=1200
+PrerequisiteTech=NATECH
 [InfantryTypes]
 0=DOG
 [DOG]
@@ -129,6 +130,7 @@ Cost=600
 Spyable=yes
 Strength=750
 [NAWEAP]
+Factory=UnitType
 Spyable=yes
 Cost=2000
 Strength=1000

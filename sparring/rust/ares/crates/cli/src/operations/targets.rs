@@ -13,7 +13,11 @@ pub(super) fn escort_request(t: &Turn, m: &Investment) -> (Option<Cell>, Option<
         t.w.units
             .iter()
             .filter(|u| t.book.yard_for(u.code).is_some())
-            .filter(|u| request.is_some() || t.w.count(YARD) > 0 && u.pos.d(t.w.home) > 100)
+            .filter(|u| {
+                request.is_some()
+                    || t.w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 0
+                        && u.pos.d(t.w.home) > 100
+            })
             .min_by_key(|u| request.map_or(u.pos.d(t.w.home), |p| p.d(u.pos)))
             .map(|o| o.pos);
     (vehicle.or(request), request)
@@ -47,7 +51,8 @@ fn zones(
 ) -> BTreeMap<Cell, Site> {
     let mut sites = BTreeMap::<Cell, Site>::new();
     if let Some(p) = requested {
-        sites.entry(p).or_default().asset = 900;
+        sites.entry(p).or_default().asset =
+            crate::knowledge::site_asset(crate::knowledge::SiteAsset::Requested);
     }
     for f in t.map.atlas.fields.iter().filter(|f| f.cells > 0).take(96) {
         let left = m
@@ -68,7 +73,7 @@ fn zones(
         let held =
             t.w.bases
                 .iter()
-                .any(|o| REFINERY.contains(&o.code) && f.pos.d(o.pos) <= 169);
+                .any(|o| t.book.kind(o.code) == Kind::Refinery && f.pos.d(o.pos) <= 169);
         let rated = t.intel.directive.position.control(f.pos, i64::from(stock));
         sites.entry(f.pos).or_default().stock = if held {
             0
@@ -80,12 +85,7 @@ fn zones(
         if t.w.bases.iter().any(|b| b.pos == *p) {
             continue;
         }
-        let worth = match name.as_str() {
-            "CAOILD" => 2300,
-            "CAAIRP" => 1600,
-            "CAHOSP" | "CAOUTP" => 950,
-            _ => 700,
-        };
+        let worth = crate::knowledge::site_worth(name.as_str());
         sites.entry(*p).or_default().asset = worth;
     }
     if let Some(g) = goal {
@@ -93,7 +93,9 @@ fn zones(
             if target.d(g) < 196 && p.d(g) >= 24 * 24 {
                 let site = sites.entry(p).or_default();
                 site.gate = true;
-                site.asset = site.asset.max(1800);
+                site.asset = site.asset.max(crate::knowledge::site_asset(
+                    crate::knowledge::SiteAsset::ApproachGate,
+                ));
             }
         }
         let mut gates = s
@@ -105,7 +107,9 @@ fn zones(
         for (_, p) in gates.into_iter().take(16) {
             let item = sites.entry(p).or_default();
             item.gate = true;
-            item.asset = item.asset.max(1200);
+            item.asset = item.asset.max(crate::knowledge::site_asset(
+                crate::knowledge::SiteAsset::CrossingGate,
+            ));
         }
     }
     sites
@@ -134,7 +138,7 @@ impl Context<'_> {
             let requested = self.requested.is_some_and(|q| p.d(q) <= 49);
             let avoid = self.foes.iter().any(|e| {
                 e.fixed
-                    && (YARD.contains(&e.name) || FACTORY.contains(&e.name))
+                    && matches!(t.book.kind(e.name), Kind::ConYard | Kind::Factory)
                     && e.pos.d(p) <= 400
                     && e.quality >= 35
             });

@@ -20,7 +20,7 @@ use crate::{
     economy::*,
     execute::{Intent, Plan},
     options::Style,
-    rules::Stats,
+    rules::{Kind, Role, Stats},
     strategic::*,
     world::*,
 };
@@ -231,7 +231,7 @@ struct Miner {
     last_field: Option<Cell>,
 }
 fn dock(o: Object) -> Cell {
-    unloading_pad(o.code, o.pos)
+    crate::knowledge::unloading_pad_stock(o.code, o.pos)
 }
 pub fn cells(a: Cell, b: Cell) -> i32 {
     a.d(b).isqrt()
@@ -289,6 +289,9 @@ fn safe_field(turn: &Turn, p: Cell) -> bool {
 impl Investment {
     pub fn observe(&mut self, turn: &Turn, tasks: &mut Activity) {
         let w = turn.w;
+        let alliance = crate::knowledge::yard_links_for(crate::knowledge::Faction::Alliance);
+        let soviet = crate::knowledge::yard_links_for(crate::knowledge::Faction::Soviet);
+        let yuri = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
         self.selling = false;
         if let Some(cash) = w.cash
             && let Some(last) = self.last_cash.replace(cash)
@@ -311,9 +314,16 @@ impl Investment {
         });
         self.mines.observe(turn, tasks);
         self.active = if self.mines.enabled {
-            w.count(&MINER[..2]) + self.mines.installed
+            w.bases
+                .iter()
+                .chain(&w.units)
+                .filter(|o| {
+                    turn.book.has_role(o.code, Role::Miner) && turn.book.mine_crew(o.code).is_none()
+                })
+                .count()
+                + self.mines.installed
         } else {
-            w.count(MINER) + w.count(&["YAREFN"])
+            w.count_codes(turn.book.codes_of_role(Role::Miner)) + w.count(&[yuri.refinery])
         };
         self.stretch = None;
         self.next_field = None;
@@ -332,7 +342,7 @@ impl Investment {
         if let Some((start, cell, credit)) = self.sale {
             if w.bases
                 .iter()
-                .all(|u| u.pos != cell || !YARD.contains(&u.code))
+                .all(|u| u.pos != cell || turn.book.kind(u.code) != Kind::ConYard)
             {
                 tasks.events.push(if cash > credit {
                     "yard_absent_cash_up"
@@ -354,18 +364,18 @@ impl Investment {
         let mines = w
             .bases
             .iter()
-            .filter(|o| REFINERY.contains(&o.code))
+            .filter(|o| turn.book.kind(o.code) == Kind::Refinery)
             .copied()
             .collect::<Vec<_>>();
         let miner = if self.mines.enabled
-            && w.count(&["YACNST"]) > 0
-            && w.count(&["GACNST", "NACNST"]) == 0
+            && w.count(&[yuri.yard]) > 0
+            && w.count(&[alliance.yard, soviet.yard]) == 0
         {
-            "SMIN"
-        } else if w.count(&["GACNST", "GAREFN", "CMIN"]) > 0 {
-            "CMIN"
+            yuri.worker
+        } else if w.count(&[alliance.yard, alliance.refinery, alliance.worker]) > 0 {
+            alliance.worker
         } else {
-            "HARV"
+            soviet.worker
         };
         let horizon = if self.imminent { 1600 } else { 4000 };
         let mut now = Vec::new();
@@ -392,13 +402,13 @@ impl Investment {
         fields.truncate(24);
         for refinery in mines
             .iter()
-            .filter(|m| !self.mines.enabled || m.code != "YAREFN")
+            .filter(|m| !self.mines.enabled || m.code != yuri.refinery)
             .take(8)
         {
-            let miner = if self.mines.enabled && refinery.code == "NAREFN" {
-                "HARV"
-            } else if self.mines.enabled && refinery.code == "GAREFN" {
-                "CMIN"
+            let miner = if self.mines.enabled {
+                crate::knowledge::yard_links_by_refinery(refinery.code)
+                    .filter(|links| links.faction != crate::knowledge::Faction::Yuri)
+                    .map_or(miner, |links| links.worker)
             } else {
                 miner
             };
@@ -416,7 +426,7 @@ impl Investment {
                 now.push(patch(turn, miner, gate, *p, 0));
                 served.push(p.pos);
                 self.ports.push(1);
-            } else if refinery.code != "YAREFN"
+            } else if refinery.code != yuri.refinery
                 && let Some((i, &p)) = served
                     .iter()
                     .enumerate()
@@ -461,14 +471,11 @@ impl Investment {
                 .filter(|&&o| turn.book.profile(o).base_normal)
                 .map(|o| cells(o.pos, f.pos));
             let hops = (anchors.min().unwrap_or_else(|| cells(w.home, f.pos)) - 5).max(0) / 5;
-            let refine = match miner {
-                "CMIN" => "GAREFN",
-                "SMIN" => "YAREFN",
-                _ => "NAREFN",
-            };
+            let refine = crate::knowledge::yard_links_by_worker(miner)
+                .map_or(soviet.refinery, |links| links.refinery);
             let cost = turn.book.get(refine, "building", 0, None);
             let delay = turn.book.duration(cost, 1).unwrap_or(1242) + turn.book.builds + 320 * hops;
-            let sum = if miner == "SMIN" {
+            let sum = if miner == yuri.worker {
                 let range = (turn.book.mines.short_scan / 2).max(1);
                 let Some((payload, period)) = turn.book.mine_cycle(range) else {
                     continue;
@@ -510,12 +517,15 @@ impl Investment {
 
     fn distribute<'a>(&mut self, turn: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
         let w = turn.w;
+        let alliance = crate::knowledge::yard_links_for(crate::knowledge::Faction::Alliance);
+        let soviet = crate::knowledge::yard_links_for(crate::knowledge::Faction::Soviet);
+        let yuri = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
         let admitted = self.berth.sample(turn);
         self.miners.retain(|id, _| turn.ids.get(*id).is_some());
         let mut unfilled = self.dispatch.clone();
         let mut used = std::collections::BTreeSet::new();
         for (&id, &u) in &turn.ids.units {
-            if !matches!(u.code, "HARV" | "CMIN") {
+            if u.code != alliance.worker && u.code != soviet.worker {
                 continue;
             }
             let Some(cargo) = num(u.raw, "cargo") else {
@@ -568,7 +578,7 @@ impl Investment {
             let nearest = w
                 .bases
                 .iter()
-                .filter(|o| REFINERY.contains(&o.code) && o.code != "YAREFN")
+                .filter(|o| turn.book.kind(o.code) == Kind::Refinery && o.code != yuri.refinery)
                 .min_by_key(|o| u.pos.d(dock(**o)));
             let Some(&home) = nearest else {
                 continue;
@@ -600,15 +610,15 @@ impl Investment {
                     && danger(turn, home.pos) == 0
                     && w.surplus.is_some_and(|p| p >= 0)
                     && cargo < cap
-                    && w.count(MINER) == 1
-                    && w.count(REFINERY) == 1
+                    && w.count_codes(turn.book.codes_of_role(Role::Miner)) == 1
+                    && w.count_codes(turn.book.codes_of_kind(Kind::Refinery)) == 1
                     && home.category == "building"
                     && w.frame > 2800
                     && turn.map.visible(home.pos)
                     && w.units
                         .iter()
                         .all(|other| other.id == u.id || other.pos.d(dock(home)) > 16)
-                    && matches!((u.code, home.code), ("HARV", "NAREFN") | ("CMIN", "GAREFN"))
+                    && turn.book.free_unit(home.code) == Some(u.code)
                 {
                     out.push((194, Intent::Interact(u, "enter", home)));
                     tasks.events.push("miner_return_attempt");
@@ -665,19 +675,23 @@ impl Investment {
         if w.frame < 3000
             || self.imminent
             || turn.policy.knobs.on("expansion")
-                && (self.request.is_some() || w.count(&["AMCV", "SMCV", "PCV"]) == 0)
+                && (self.request.is_some() || w.count(crate::knowledge::MCV_CODES) == 0)
             || w.frame < self.cooldown
             || self.sale.is_some()
             || self.transfer.is_some()
-            || w.count(YARD) != 1
-            || w.count(FACTORY) == 0
+            || w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) != 1
+            || w.count_codes(turn.book.codes_of_kind(Kind::Factory)) == 0
             || w.count(TANK) < 3
             || turn.policy.style == Style::Economy
             || w.surplus.is_none_or(|p| p < 0)
         {
             return;
         }
-        let Some(&yard) = w.bases.iter().find(|b| YARD.contains(&b.code)) else {
+        let Some(&yard) = w
+            .bases
+            .iter()
+            .find(|b| turn.book.kind(b.code) == Kind::ConYard)
+        else {
             return;
         };
         let Some(sell) = w.actions(yard).find(|a| a["kind"] == "sell") else {
@@ -688,7 +702,7 @@ impl Investment {
         };
         if w.bases
             .iter()
-            .any(|b| matches!(b.code, "NAINDP" | "CATECH01"))
+            .any(|b| crate::knowledge::contains_code(crate::knowledge::CodeSet::NoSale, b.code))
         {
             return;
         }
@@ -704,7 +718,7 @@ impl Investment {
             })
             .count();
         if kept < 3
-            || w.count(POWER) == 0
+            || w.count_codes(turn.book.codes_of_kind(Kind::Power)) == 0
             || list(w.view, "production")
                 .iter()
                 .any(|q| q["category"] == "building")
@@ -724,8 +738,7 @@ impl Investment {
             .iter()
             .filter(|t| {
                 t.enemy
-                    && (FACTORY.contains(&t.object.code)
-                        || YARD.contains(&t.object.code)
+                    && (matches!(turn.book.kind(t.object.code), Kind::Factory | Kind::ConYard)
                         || (enemy_moving_mcv && turn.book.yard_for(t.object.code).is_some()))
             })
             .min_by_key(|t| w.home.d(t.center()))
@@ -735,7 +748,7 @@ impl Investment {
         let Some(&factory) = w
             .bases
             .iter()
-            .filter(|o| FACTORY.contains(&o.code))
+            .filter(|o| turn.book.kind(o.code) == Kind::Factory)
             .min_by_key(|o| o.pos.d(target.center()))
         else {
             return;
@@ -746,7 +759,7 @@ impl Investment {
             .find(|a| {
                 a["kind"] == "produce"
                     && a["category"] == "vehicle"
-                    && matches!(text(a, "type"), "HTNK" | "MTNK" | "LTNK")
+                    && crate::knowledge::FACTION_TANKS.contains(&text(a, "type"))
             })
             .map(|a| text(a, "type"))
         else {
@@ -798,7 +811,7 @@ impl Investment {
             refund,
             delay: turn.book.builds.max(54),
             queue: 0,
-            lost: if w.count(&["GADEPT", "NADEPT", "YAGRND"]) > 0 {
+            lost: if w.count(crate::knowledge::REPAIR_CODES) > 0 {
                 850
             } else {
                 1400
@@ -825,7 +838,8 @@ impl Investment {
             .bases
             .iter()
             .find(|o| {
-                YARD.contains(&o.code) && self.transfer.as_ref().is_none_or(|j| j.yard == o.pos)
+                turn.book.kind(o.code) == Kind::ConYard
+                    && self.transfer.as_ref().is_none_or(|j| j.yard == o.pos)
             })
             .copied();
         let mobile = match &self.transfer {
@@ -844,8 +858,8 @@ impl Investment {
         };
         let center_gem_opening = turn.policy.knobs.on("opening-mcv")
             && turn.policy.redeploy == Some(true)
-            && w.count(FACTORY) > 0
-            && w.count(YARD) == 1
+            && w.count_codes(turn.book.codes_of_kind(Kind::Factory)) > 0
+            && w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 1
             && w.count(TANK) >= 1
             && w.frame < 4800
             && turn
@@ -864,7 +878,7 @@ impl Investment {
             let enemy_at_center = |pos: Cell| {
                 turn.intel.targets.iter().any(|t| {
                     t.enemy
-                        && (YARD.contains(&t.object.code)
+                        && (turn.book.kind(t.object.code) == Kind::ConYard
                             || turn.book.yard_for(t.object.code).is_some())
                         && t.center().d(pos) <= 400
                 })
@@ -895,9 +909,9 @@ impl Investment {
                 && !at_start
                 && !center_gem_opening
                 && (w.frame < 3300
-                    || w.count(FACTORY) == 0
+                    || w.count_codes(turn.book.codes_of_kind(Kind::Factory)) == 0
                     || w.count(TANK) < 3
-                    || w.count(YARD) != 1
+                    || w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) != 1
                     || turn.policy.redeploy != Some(true)
                     || self.active < 2
                     || w.cash.unwrap_or(0) < 2100
@@ -932,7 +946,7 @@ impl Investment {
             if !at_start && !extra && turn.policy.style == Style::Pressure {
                 return;
             }
-            if w.count(&["AMCV", "SMCV", "PCV"]) > 1 {
+            if w.count(crate::knowledge::MCV_CODES) > 1 {
                 return;
             }
             let Some(base) = mobile.or(existing) else {
@@ -1026,8 +1040,11 @@ impl Investment {
             || !first
                 && turn.policy.knobs.on("expansion")
                 && !j.coast
-                && (w.count(YARD) == 0
-                    || !j.mobile && mobile.is_none() && existing.is_some() && w.count(YARD) <= 1)
+                && (w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 0
+                    || !j.mobile
+                        && mobile.is_none()
+                        && existing.is_some()
+                        && w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) <= 1)
             || (j.coast || first)
                 && !j.mobile
                 && mobile.is_none()
@@ -1048,7 +1065,7 @@ impl Investment {
             j.mobile = true;
             j.actor = Some(turn.ids.id(u));
             tasks.occupied.insert(turn.ids.id(u));
-            if w.count(YARD) == 0 {
+            if w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 0 {
                 self.destination = Some(j.goal);
             }
             if u.pos.d(j.goal) <= 4 {
@@ -1097,7 +1114,7 @@ impl Investment {
             let arrived = w
                 .bases
                 .iter()
-                .any(|b| YARD.contains(&b.code) && b.pos.d(j.goal) <= 16);
+                .any(|b| turn.book.kind(b.code) == Kind::ConYard && b.pos.d(j.goal) <= 16);
             if first {
                 self.race.finish(w.frame, arrived);
                 self.destination = None;
@@ -1121,7 +1138,7 @@ impl Investment {
             && let Some(a) = w.actions(b).find(|a| a["kind"] == "undeploy")
         {
             out.push((251, Intent::Offered(a)));
-            if w.count(YARD) <= 1 {
+            if w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) <= 1 {
                 self.destination = Some(j.goal);
             }
         }
@@ -1184,7 +1201,7 @@ impl Investment {
         self.record_delivery(turn, orders);
         let w = turn.w;
         for &b in &w.bases {
-            if !YARD.contains(&b.code) {
+            if turn.book.kind(b.code) != Kind::ConYard {
                 continue;
             }
             for a in w

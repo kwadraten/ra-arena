@@ -91,6 +91,22 @@ fn two_real_families_get_one_first_full_request_and_confirmation_in_separate_tur
     }
 }
 #[test]
+fn parsed_storage_and_free_unit_pairing_replace_the_fixed_capacity_table() {
+    let mut s = Trial::new("CMIN", "GAREFN");
+    s.book = crate::rules::tests::compile(&RULES.replace("Storage=20", "Storage=30"));
+    s.prime(30);
+    s.v["units"][0]["id"] = "fresh".into();
+    s.v["buildings"][0]["id"] = "current".into();
+    assert_eq!(s.step(224, 30).0, ["r:14:enter:fresh:current"]);
+
+    let mut wrong = Trial::new("CMIN", "GAREFN");
+    wrong.book = crate::rules::tests::compile(&RULES.replace("FreeUnit=CMIN", "FreeUnit=HARV"));
+    for f in (16..=208).step_by(16) {
+        assert!(wrong.step(f, 19).0.is_empty(), "{f}");
+    }
+    assert!(wrong.step(224, 20).0.is_empty());
+}
+#[test]
 fn missed_deadline_ambiguous_reservation_or_unavailable_pad_use_automatic_service() {
     for case in [
         "occupied",

@@ -100,7 +100,9 @@ fn exposed(t: &Turn, b: Object) -> bool {
     let s = t.book.profile(b);
     s.spyable
         && b.hp != Some(0)
-        && (s.power > 0 || s.storage > 0 || FACTORY.contains(&b.code) || LAB.contains(&b.code))
+        && (s.power > 0
+            || s.storage > 0
+            || matches!(t.book.kind(b.code), Kind::Factory | Kind::Lab))
 }
 
 pub(super) fn vacancy(t: &Turn, staff: usize, emergency: bool) -> bool {
@@ -133,12 +135,10 @@ pub(super) fn vacancy(t: &Turn, staff: usize, emergency: bool) -> bool {
     if local >= 2
         && !emergency
         && w.cash.unwrap_or(0) < 3500
-        && !t
-            .intel
-            .knowledge
-            .contacts
-            .iter()
-            .any(|c| c.quality >= 50 && (c.code == "SPY" || c.code == "GATECH"))
+        && !t.intel.knowledge.contacts.iter().any(|c| {
+            c.quality >= 50
+                && crate::knowledge::contains_code(crate::knowledge::CodeSet::TechContact, &c.code)
+        })
     {
         return false;
     }
@@ -187,9 +187,9 @@ pub(super) fn priority(t: &Turn, b: Object, built: bool, covered: &BTreeSet<Cell
             }
     } else if s.storage > 0 && t.book.spy_percent > 0 {
         1300 + t.w.cash.unwrap_or(0).clamp(0, 16000) * t.book.spy_percent.clamp(0, 100) / 100
-    } else if FACTORY.contains(&b.code) {
+    } else if t.book.kind(b.code) == Kind::Factory {
         4000
-    } else if LAB.contains(&b.code) {
+    } else if t.book.kind(b.code) == Kind::Lab {
         3300
     } else {
         0

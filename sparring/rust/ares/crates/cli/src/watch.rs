@@ -4,7 +4,7 @@ use crate::{
     combat::{Activity, Turn, combatant},
     economy::*,
     execute::{Intent, Plan},
-    rules::Stats,
+    rules::{Kind, Role as UnitRole, Stats},
     strategic::{Target, point, price},
     world::*,
 };
@@ -71,22 +71,15 @@ fn alarm_value(turn: &Turn, b: Object) -> i32 {
     let s = turn.book.profile(b);
     let value = price(s);
     value
-        + if YARD.contains(&b.code) {
-            4000
-        } else if FACTORY.contains(&b.code) || LAB.contains(&b.code) {
-            2800
-        } else if BARRACKS.contains(&b.code) {
-            2200
-        } else if REFINERY.contains(&b.code) {
-            1800 + turn.w.cash.unwrap_or(0).clamp(0, 6000) / 2
-        } else if b.code == "CAOILD" {
-            2400
-        } else if TECH.contains(&b.code) {
-            1500
-        } else if s.power > 0 && s.power > turn.w.surplus.unwrap_or(0) {
-            2000
-        } else {
-            400
+        + match turn.book.kind(b.code) {
+            Kind::ConYard => 4000,
+            Kind::Factory | Kind::Lab => 2800,
+            Kind::Barracks => 2200,
+            Kind::Refinery => 1800 + turn.w.cash.unwrap_or(0).clamp(0, 6000) / 2,
+            Kind::Oil => 2400,
+            _ if TECH.contains(&b.code) => 1500,
+            _ if s.power > 0 && s.power > turn.w.surplus.unwrap_or(0) => 2000,
+            _ => 400,
         }
 }
 pub(crate) fn threat<'a>(turn: &Turn<'_, 'a>, t: Target<'a>) -> Option<(i32, Object<'a>)> {
@@ -162,7 +155,7 @@ fn vantage(
                     .w
                     .units
                     .iter()
-                    .any(|o| MINER.contains(&o.code) && o.pos.d(p) <= 2)
+                    .any(|o| turn.book.has_role(o.code, UnitRole::Miner) && o.pos.d(p) <= 2)
                 && !turn.intel.knowledge.hazards.iter().any(|h| h.contains(p))
         })
         .min_by_key(|&p| {
@@ -193,7 +186,7 @@ const WATCH_PRIORITY: u8 = 152;
 pub fn sentry_priority(t: &Turn, grid: crate::blackout::Grid) -> Option<u8> {
     let w = t.w;
     let cash = w.cash?;
-    if w.count(BARRACKS) == 0
+    if w.count_codes(t.book.codes_of_kind(Kind::Barracks)) == 0
         || w.bases.len() > 256
         || w.units.len() > 512
         || t.intel.targets.len() > 256
@@ -208,9 +201,11 @@ pub fn sentry_priority(t: &Turn, grid: crate::blackout::Grid) -> Option<u8> {
             .is_some_and(|w| w.score >= 2200);
     let home = w.bases.iter().copied().any(|o| {
         let s = t.book.profile(o);
-        (s.power > 0 || rear::production(o)) && s.spyable && o.hp.is_some_and(|hp| hp > 0)
+        (s.power > 0 || rear::production(t, o)) && s.spyable && o.hp.is_some_and(|hp| hp > 0)
     });
-    if !emergency && (!home || w.frame < 3000 || w.count(REFINERY) == 0) {
+    if !emergency
+        && (!home || w.frame < 3000 || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0)
+    {
         return None;
     }
     let dogs = w
@@ -220,7 +215,7 @@ pub fn sentry_priority(t: &Turn, grid: crate::blackout::Grid) -> Option<u8> {
     let exposed_factory = w.frame >= 4000
         && cash >= 700
         && w.bases.iter().any(|&b| {
-            rear::production(b)
+            rear::production(t, b)
                 && t.book.profile(b).spyable
                 && !dogs.clone().any(|u| u.pos.d(b.pos) <= 36)
         });
@@ -285,7 +280,7 @@ impl Watch {
                 .iter()
                 .copied()
                 .filter(|&b| {
-                    (FACTORY.contains(&b.code) || LAB.contains(&b.code))
+                    matches!(t.book.kind(b.code), Kind::Factory | Kind::Lab)
                         && t.book.profile(b).spyable
                         && b.pos.d(t.w.home) <= 400
                 })
@@ -556,7 +551,7 @@ impl Watch {
                 .filter_map(|(&id, &u)| {
                     if a.occupied.contains(&id)
                         || a.riders.contains_key(&id)
-                        || !combatant(u.code)
+                        || !combatant(turn.book, u.code)
                         || u.pos.d(t.center()) > 324
                     {
                         return None;
@@ -791,7 +786,7 @@ impl Watch {
                     Reverse(sentries::priority(turn, *b, built, &covered)),
                     Reverse(insurance == Some(b.pos) && staff == 2),
                     Reverse(home_power),
-                    Reverse(rear::production(*b) && s.spyable),
+                    Reverse(rear::production(turn, *b) && s.spyable),
                     Reverse(
                         alarm_value(turn, *b)
                             .saturating_sub(u.pos.d(b.pos) * 2)
@@ -860,7 +855,7 @@ impl Watch {
         for (&id, &u) in &turn.ids.units {
             if tasks.occupied.contains(&id)
                 || u.category != "vehicle"
-                || !combatant(u.code)
+                || !combatant(turn.book, u.code)
                 || u.hp.unwrap_or(0) < 65
             {
                 continue;
@@ -986,7 +981,7 @@ pub fn screen(turn: &Turn, tasks: &mut Activity, orders: &mut Plan) {
         }
         // Do not sacrifice infantry, support, harvesters or a fragile scout to force a reveal.
         if u.category == "infantry"
-            || MINER.contains(&u.code)
+            || turn.book.has_role(u.code, UnitRole::Miner)
             || SCOUT.contains(&u.code)
             || stats.primary.range == 0
             || k.hazards.iter().any(|h| !h.visible && h.blocks(u.pos, to))
