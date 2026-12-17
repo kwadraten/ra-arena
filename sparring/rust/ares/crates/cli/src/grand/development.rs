@@ -773,12 +773,10 @@ impl Planner {
             return Decision::default();
         };
         let cvar_risk = t.policy.knobs.get(P::ReactionsCvarRiskPct) as u32 * 100;
-        let timing_cap = t.policy.knobs.get(P::TimingGateDiscountCapPct) as u32 * 100;
         let aggression_scale = i64::from(t.policy.knobs.get(P::DirectorAggressionPct));
         let weights = director_weights(&t.policy.knobs);
-        let mut timing_for_director = operation.timing.clone();
-        timing_for_director.gate_discount_bps =
-            timing_for_director.gate_discount_bps.min(timing_cap);
+        // The operation already capped the gate discount with the same knob.
+        let timing_for_director = operation.timing.clone();
         let (allocation, propensity, director_input) = if flags.on("macro-director") {
             use ares_strategy::director::{
                 CampaignProposal, DirectorInput, EconomyProposal, decide_with_exploration,

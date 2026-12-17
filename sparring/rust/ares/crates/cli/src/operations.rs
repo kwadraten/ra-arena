@@ -113,9 +113,11 @@ impl Directive {
         } else {
             self.requirement.cost
         };
+        // `timing` already carries the capped discount (see `gate_discount_bps`),
+        // so this gate and the muster count cannot disagree.
         if self.timing.gate_discount_bps > 0 {
             let discounted = i64::from(base)
-                * i64::from(10_000 - self.timing.gate_discount_bps.min(2_800))
+                * i64::from(10_000 - self.timing.gate_discount_bps.min(3_000))
                 / 10_000;
             (discounted as i32).max(self.unit_price() * 2)
         } else {
@@ -509,6 +511,8 @@ impl Commander {
         } else {
             Default::default()
         };
+        let mut timing = timing;
+        timing.gate_discount_bps = gate_discount_bps(&t.policy, &timing);
         let preferred = if rapid {
             let work = (enemy.input.work as usize).div_ceil(16 * 16);
             // Damage shrinks the remaining workload. Keep the original
@@ -684,6 +688,20 @@ impl Commander {
     }
 }
 
+/// The timing-window gate discount every consumer applies. The report stored on
+/// the operation directive already carries this value, so the muster count, the
+/// operation gate and the director input share one cap.
+fn gate_discount_bps(
+    policy: &crate::options::Policy,
+    timing: &ares_strategy::timing::TimingReport,
+) -> u32 {
+    if !policy.knobs.on("timing-windows") || timing.gate_discount_bps == 0 {
+        return 0;
+    }
+    let cap = policy.knobs.get(P::TimingGateDiscountCapPct).clamp(0, 30) as u32 * 100;
+    timing.gate_discount_bps.min(cap)
+}
+
 fn scale_muster_gate(
     need: usize,
     t: &Turn,
@@ -692,9 +710,8 @@ fn scale_muster_gate(
 ) -> usize {
     let d = &t.intel.directive;
     let mut gated = need;
-    if t.policy.knobs.on("timing-windows") && timing.gate_discount_bps > 0 {
-        let cap = t.policy.knobs.get(P::TimingGateDiscountCapPct) as u32 * 100;
-        let disc = timing.gate_discount_bps.min(cap).min(3_000);
+    let disc = gate_discount_bps(&t.policy, timing);
+    if disc > 0 {
         gated = (gated * (10_000 - disc as usize) / 10_000).max(2);
     }
     if t.policy.knobs.on("lanchester-power") {

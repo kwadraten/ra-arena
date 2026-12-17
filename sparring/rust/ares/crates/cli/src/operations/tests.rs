@@ -1676,6 +1676,73 @@ fn ground_spawner_counts_toward_assault_power() {
 }
 
 #[test]
+fn gate_discount_has_one_cap_for_muster_count_and_operation_gate() {
+    use crate::options::Options;
+    use ares_strategy::campaign::Requirement;
+    use ares_strategy::timing::TimingReport;
+
+    let policy = |args: &[&str]| {
+        Options::parse(args.iter().map(std::ffi::OsString::from))
+            .unwrap()
+            .policy
+    };
+    let stored = |p: &crate::options::Policy, window| Directive {
+        timing: TimingReport {
+            gate_discount_bps: super::gate_discount_bps(p, &window),
+            ..Default::default()
+        },
+        requirement: Requirement {
+            cost: 10_000,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // Windows the analyzer can produce against caps below, at and above them.
+    for window in [1_200_u32, 1_800, 2_200, 2_500] {
+        for (cap, knob) in [
+            (0, "0"),
+            (1_000, "10"),
+            (2_000, "20"),
+            (2_500, "25"),
+            (2_800, "28"),
+            (3_000, "30"),
+        ] {
+            let p = policy(&["--tune", &format!("timing.gate_discount_cap_pct={knob}")]);
+            let report = TimingReport {
+                gate_discount_bps: window,
+                ..Default::default()
+            };
+            let expected = window.min(cap);
+            assert_eq!(
+                super::gate_discount_bps(&p, &report),
+                expected,
+                "window {window} cap {knob}"
+            );
+            // The stored report, the muster count and the operation gate use the same value.
+            let directive = stored(&p, report);
+            assert_eq!(directive.timing.gate_discount_bps, expected);
+            assert_eq!(
+                directive.gate(),
+                10_000 - expected as i32,
+                "window {window} cap {knob}"
+            );
+        }
+    }
+    // Cap zero and an ablated timing module both disable the discount.
+    for p in [
+        policy(&["--tune", "timing.gate_discount_cap_pct=0"]),
+        policy(&["--ablate", "timing-windows"]),
+    ] {
+        let report = TimingReport {
+            gate_discount_bps: 2_500,
+            ..Default::default()
+        };
+        assert_eq!(super::gate_discount_bps(&p, &report), 0);
+        assert_eq!(stored(&p, report).gate(), 10_000);
+    }
+}
+
+#[test]
 fn scale_muster_gate_applies_and_gates_director_reaction_and_pomcp() {
     use ares_strategy::{
         director::{StrategicAllocation, StrategicPosture},
