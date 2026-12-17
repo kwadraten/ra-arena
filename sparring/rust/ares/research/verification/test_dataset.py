@@ -395,5 +395,56 @@ class HiddenLabelTests(unittest.TestCase):
         self.assertIsNone(self._build(1400, enemies, obs_frame=432))
 
 
+class IncomeLabelTests(unittest.TestCase):
+    """true_income900 is the cash that arrived over the window, not what the opponent spent."""
+
+    def _belief_rows(self, p2_credits, p2_spent):
+        """One step at frame 450 and two snapshots 900 frames apart for the foe (p2)."""
+        with TemporaryDirectory() as tmp:
+            game = Path(tmp) / "0000"
+            game.mkdir(parents=True)
+            _write_jsonl(game / "ares.learn.jsonl", [_make_step(0, 450)])
+            _write_jsonl(game / "positions.jsonl", [
+                _make_snap(450, 1000, 3000, 4000, 500, p2_credits[0], 2800, 4000, p2_spent[0]),
+                _make_snap(1350, 1000, 3000, 4000, 500, p2_credits[1], 2800, 4000, p2_spent[1]),
+            ])
+            out = dataset.build_game(game, {"id": "0000", "map": "PCOFDUNE.MAP", "side": 6,
+                                            "enemy_side": 0, "opponent": "native-brutal",
+                                            "seed": 1, "swap": False, "outcome": "loss"})
+            return out["belief_rows"]
+
+    def test_banking_opponent_earns_without_spending(self):
+        # Credits 1000 -> 3000, spent unchanged: 2000 arrived and none of it was spent.
+        row = self._belief_rows((1000, 3000), (500, 500))[0]
+        self.assertEqual(row["true_spend900"], 0)
+        self.assertEqual(row["true_income900"], 2000)
+        self.assertEqual(row["pred_income900"], 1800)
+
+    def test_spending_opponent_earns_the_same_amount(self):
+        # Credits flat, spent 500 -> 2500: the same 2000 arrived and all of it was spent.
+        row = self._belief_rows((1000, 1000), (500, 2500))[0]
+        self.assertEqual(row["true_spend900"], 2000)
+        self.assertEqual(row["true_income900"], 2000)
+
+    def test_drained_credits_are_not_negative_income(self):
+        # Credits 1000 -> 0 with no spending: the balance left without being income.
+        row = self._belief_rows((1000, 0), (500, 500))[0]
+        self.assertEqual(row["true_income900"], 0)
+
+    def test_window_without_a_later_snapshot_has_no_income_label(self):
+        with TemporaryDirectory() as tmp:
+            game = Path(tmp) / "0000"
+            game.mkdir(parents=True)
+            _write_jsonl(game / "ares.learn.jsonl", [_make_step(0, 450)])
+            _write_jsonl(game / "positions.jsonl",
+                         [_make_snap(450, 1000, 3000, 4000, 500, 1000, 2800, 4000, 500)])
+            out = dataset.build_game(game, {"id": "0000", "map": "PCOFDUNE.MAP", "side": 6,
+                                            "enemy_side": 0, "opponent": "native-brutal",
+                                            "seed": 1, "swap": False, "outcome": "loss"})
+            row = out["belief_rows"][0]
+            self.assertIsNone(row["true_income900"])
+            self.assertIsNone(row["true_spend900"])
+
+
 if __name__ == "__main__":
     unittest.main()

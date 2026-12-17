@@ -484,8 +484,16 @@ def _quantile(sorted_vals, q):
 
 
 def evaluate_offpolicy(rows, candidate_weights, default_weights=None, eval_tau=0.0,
-                       clip_w=10.0, reward_key="reward_asset_delta_900", bootstrap=200, seed=42):
-    """Evaluate candidate director weights with IPS, SNIPS, cross-fitted DR, ESS, and bootstrap CIs."""
+                       clip_w=10.0, reward_key="reward_asset_delta_900", bootstrap=200, seed=42,
+                       bootstrap_by="game"):
+    """Evaluate candidate director weights with IPS, SNIPS, cross-fitted DR, ESS, and bootstrap CIs.
+
+    ``bootstrap_by="game"`` is a cluster bootstrap: each replicate draws as many game ids as
+    there are games and keeps every row of each drawn game, because rows of one game are
+    correlated and an iid row bootstrap understates the CI width. It falls back to rows when
+    ``game_id`` is missing; the mode actually used is reported as ``bootstrap_by``.
+    """
+    check(bootstrap_by in ("game", "row"), "bootstrap_by must be 'game' or 'row'")
     filtered = _filter_rows(rows, reward_key)
     weights = merge_weights(candidate_weights, defaults=default_weights)
     r_hat = _cross_fit_rewards(filtered, reward_key)
@@ -494,9 +502,21 @@ def evaluate_offpolicy(rows, candidate_weights, default_weights=None, eval_tau=0
     rs = res.pop("_rs")
     drs = res.pop("_drs")
 
+    game_ids = [str(r["game_id"]) if r.get("game_id") is not None else None for r in filtered]
+    by_game = bootstrap_by == "game" and all(g is not None for g in game_ids)
+    if by_game:
+        members = defaultdict(list)
+        for g, triple in zip(game_ids, zip(ws, rs, drs)):
+            members[g].append(triple)
+        clusters = [members[g] for g in sorted(members)]
+    else:
+        clusters = [[(ws[i], rs[i], drs[i])] for i in range(len(filtered))]
+    res["bootstrap_by"] = "game" if by_game else "row"
+    res["n_games"] = len(clusters) if by_game else None
+
     if bootstrap > 0:
         rng = random.Random(seed)
-        n = len(filtered)
+        n_clusters = len(clusters)
         b_snips = []
         b_dr = []
         b_delta_dr = []
@@ -505,14 +525,15 @@ def evaluate_offpolicy(rows, candidate_weights, default_weights=None, eval_tau=0
             swr = 0.0
             sdr = 0.0
             sr = 0.0
-            for _ in range(n):
-                j = rng.randrange(n)
-                wj = ws[j]
-                rj = rs[j]
-                sw += wj
-                swr += wj * rj
-                sdr += drs[j]
-                sr += rj
+            n = 0
+            for _ in range(n_clusters):
+                cluster = clusters[rng.randrange(n_clusters)]
+                n += len(cluster)
+                for wj, rj, dj in cluster:
+                    sw += wj
+                    swr += wj * rj
+                    sdr += dj
+                    sr += rj
             sn = (swr / sw) if sw > 1e-15 else 0.0
             dm = sdr / n
             bm = sr / n
@@ -535,7 +556,7 @@ def evaluate_offpolicy(rows, candidate_weights, default_weights=None, eval_tau=0
 
 def optimize_weights(rows, init_weights=None, reg_bounds=None, eval_tau=0.0, clip_w=10.0,
                      reward_key="reward_asset_delta_900", min_ess_frac=0.25, max_iters=60,
-                     bootstrap=200, seed=42):
+                     bootstrap=200, seed=42, bootstrap_by="game"):
     """Deterministic coordinate and random perturbation search maximizing DR subject to ESS."""
     filtered = _filter_rows(rows, reward_key)
     bounds = dict(DEFAULT_BOUNDS)
@@ -599,6 +620,7 @@ def optimize_weights(rows, init_weights=None, reg_bounds=None, eval_tau=0.0, cli
         reward_key=reward_key,
         bootstrap=bootstrap,
         seed=seed,
+        bootstrap_by=bootstrap_by,
     )
     cand_eval = evaluate_offpolicy(
         filtered,
@@ -608,6 +630,7 @@ def optimize_weights(rows, init_weights=None, reg_bounds=None, eval_tau=0.0, cli
         reward_key=reward_key,
         bootstrap=bootstrap,
         seed=seed,
+        bootstrap_by=bootstrap_by,
     )
     return {
         "params": changed,
@@ -650,6 +673,8 @@ def parse_args(argv):
     ev.add_argument("--clip-w", type=float, default=10.0)
     ev.add_argument("--reward", default="reward_asset_delta_900")
     ev.add_argument("--bootstrap", type=int, default=200)
+    ev.add_argument("--bootstrap-by", choices=["game", "row"], default="game",
+                    help="Resample whole games (default) or rows independently for CIs")
     ev.add_argument("--seed", type=int, default=42)
     ev.add_argument("--out", type=Path)
 
@@ -661,6 +686,8 @@ def parse_args(argv):
     opt.add_argument("--reward", default="reward_asset_delta_900")
     opt.add_argument("--min-ess-frac", type=float, default=0.25)
     opt.add_argument("--bootstrap", type=int, default=200)
+    opt.add_argument("--bootstrap-by", choices=["game", "row"], default="game",
+                     help="Resample whole games (default) or rows independently for CIs")
     opt.add_argument("--seed", type=int, default=42)
     opt.add_argument("--out", type=Path)
 
@@ -680,6 +707,7 @@ def main(argv=None):
             reward_key=args.reward,
             bootstrap=args.bootstrap,
             seed=args.seed,
+            bootstrap_by=args.bootstrap_by,
         )
     else:
         init = _load_params_arg(args.init)
@@ -692,6 +720,7 @@ def main(argv=None):
             min_ess_frac=args.min_ess_frac,
             bootstrap=args.bootstrap,
             seed=args.seed,
+            bootstrap_by=args.bootstrap_by,
         )
     text = json.dumps(report, indent=2) + "\n"
     if args.out:

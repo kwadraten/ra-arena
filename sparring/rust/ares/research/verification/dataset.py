@@ -306,12 +306,20 @@ def build_game(game_dir, meta_row, horizons=(450, 900, 1800), stride=1, snap_tol
                     true_hidden = max(0, foe_unit_val - vis_unit_val)
                 true_cash = int(foe_p.get("credits", 0))
                 true_spend900 = None
+                true_income900 = None
                 if snap_900 is not None:
                     foe_p900 = (snap_900.get("players") or {}).get(foe_seat)
                     if foe_p900 is not None:
                         s_t = int(foe_stats.get("spent", 0))
                         s_900 = int((foe_p900.get("stats") or {}).get("spent", 0))
                         true_spend900 = s_900 - s_t
+                        # Income is the cash that actually arrived over the window: the credit
+                        # delta plus what was spent out of it. Spending is not income, so an
+                        # opponent that banks its money must not read as earning nothing.
+                        # A balance drained by a money drainer is not negative income.
+                        c_t = int(foe_p.get("credits", 0))
+                        c_900 = int(foe_p900.get("credits", 0))
+                        true_income900 = max(0, (c_900 - c_t) + true_spend900)
                 belief_rows.append({
                     "game_id": game_id,
                     "side": side,
@@ -322,6 +330,7 @@ def build_game(game_dir, meta_row, horizons=(450, 900, 1800), stride=1, snap_tol
                     "pred_cash": belief.get("expected_cash"),
                     "true_cash": true_cash,
                     "pred_income900": belief.get("expected_income900"),
+                    "true_income900": true_income900,
                     "true_spend900": true_spend900,
                 })
 

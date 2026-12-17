@@ -7,6 +7,7 @@ from pathlib import Path
 import shutil
 import sys
 from tempfile import TemporaryDirectory
+from dataclasses import replace
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -202,7 +203,12 @@ class OptimizationTests(unittest.TestCase):
 
     def test_run_cli_layer_frame_and_timeout_defaults(self):
         out = str(spsa.ROOT / "runs/spsa-defaults-check")
-        a_full = spsa.parse_args(["run", "--out", out])
+        # The parameter set is never implied: without --layer the frames stay open.
+        a_none = spsa.parse_args(["run", "--out", out])
+        self.assertEqual((a_none.layer, a_none.frames), (None, None))
+        with self.assertRaises(ValueError):
+            spsa.cmd_run(a_none)
+        a_full = spsa.parse_args(["run", "--layer", "full", "--out", out])
         self.assertEqual((a_full.layer, a_full.frames, a_full.timeout), ("full", 60000, 1200))
         a_macro = spsa.parse_args(["run", "--layer", "macro", "--out", out])
         self.assertEqual((a_macro.layer, a_macro.frames, a_macro.timeout), ("macro", 30000, 1200))
@@ -434,6 +440,341 @@ class SequentialAndHalvingTests(unittest.TestCase):
         self.assertEqual(rc, 0)
         plan = json.loads(buf.getvalue())
         self.assertEqual(len(plan["rounds"]), 3)
+
+
+class GradientEvidenceTests(unittest.TestCase):
+    """A score difference is attributed only to parameters that changed the orders."""
+
+    def _state(self, names, seed=5):
+        reg = _make_registry()
+        return reg, names, spsa.init_state(reg, names, spsa.SpsaConfig(a=0.5, c=0.2, A=1.0, iterations=1, seed=seed))
+
+    def test_same_orders_zeroes_the_whole_gradient(self):
+        reg, names, state = self._state(["economy.reserve_calm", "fronts.push_min"])
+        before = state.theta
+        seen = {}
+
+        def same_orders(k, plus, minus):
+            seen["differ"] = plus != minus
+            return 1.0, -1.0, {"action_divergence": {n: False for n in names}}
+
+        after = spsa.spsa_step(state, same_orders, reg, names)
+        # Integer values differ (the legacy check would attribute the gap) yet nothing moves.
+        self.assertTrue(seen["differ"])
+        self.assertEqual(after.theta, before)
+        self.assertEqual(after.history[0]["gradient_terms"], [])
+        self.assertEqual(after.history[0]["theta_moved"], 0.0)
+        self.assertEqual(after.history[0]["zero_terms"], names)
+
+    def test_divergent_pair_attributes_only_measured_parameters(self):
+        reg, names, state = self._state(["economy.reserve_calm", "fronts.push_min", "kiting.speed_pct"])
+        legacy = spsa.spsa_step(
+            state, lambda k, p, m: (1.0, -1.0, None), reg, names)
+        measured = spsa.spsa_step(
+            state,
+            lambda k, p, m: (1.0, -1.0, {"action_divergence": {
+                n: n != "kiting.speed_pct" and p[n] != m[n] for n in names}}),
+            reg, names)
+        self.assertEqual(measured.history[0]["gradient_terms"],
+                         ["economy.reserve_calm", "fronts.push_min"])
+        self.assertEqual(measured.history[0]["zero_terms"], ["kiting.speed_pct"])
+        # The active coordinate moves as in the legacy update; the inactive one does not.
+        self.assertEqual(measured.theta[0], legacy.theta[0])
+        self.assertEqual(measured.theta[2], state.theta[2])
+        self.assertNotEqual(measured.theta[0], state.theta[0])
+
+    def test_activity_mask_restricts_the_fallback(self):
+        reg, names, state = self._state(["economy.reserve_calm", "fronts.push_min"])
+        masked = spsa.spsa_step(state, lambda k, p, m: (1.0, -1.0, None), reg, names,
+                                active={"fronts.push_min"})
+        self.assertEqual(masked.history[0]["gradient_terms"], ["fronts.push_min"])
+        self.assertEqual(masked.theta[0], state.theta[0])
+        self.assertEqual(
+            spsa.gradient_terms(["a", "b"], {"a": 1, "b": 1}, {"a": 2, "b": 1}, None, None), ["a"])
+        self.assertEqual(spsa.gradient_terms(["a", "b"], {"a": 1, "b": 1}, {"a": 2, "b": 1}, 7, None), ["a"])
+
+
+class CheckpointAndSelectionTests(unittest.TestCase):
+    def _eval(self, k, plus, minus):
+        s = lambda p: -abs(p["economy.reserve_calm"] - 3000) / 1000.0
+        return s(plus), s(minus), {"iter": k}
+
+    def test_history_and_state_are_written_after_every_iteration_and_resume(self):
+        reg = _make_registry()
+        names = ["economy.reserve_calm", "fronts.push_min"]
+        cfg = spsa.SpsaConfig(a=0.3, c=0.2, A=1.0, iterations=4, seed=3)
+
+        class Stop(Exception):
+            pass
+
+        real = spsa.checkpoint
+
+        def stop_after_three(state, r, n, out_dir):
+            real(state, r, n, out_dir)
+            if state.k == 3:
+                raise Stop
+
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            with patch.object(spsa, "checkpoint", side_effect=stop_after_three), self.assertRaises(Stop):
+                spsa.run_spsa(reg, names, cfg, out, eval_pair_fn=self._eval)
+            lines = (out / "history.jsonl").read_text(encoding="utf-8").splitlines()
+            self.assertEqual([json.loads(x)["iter"] for x in lines], [0, 1, 2])
+            saved = json.loads((out / "state.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved["k"], 3)
+            self.assertFalse((out / "best-params.json").exists())
+            self.assertFalse(list(out.glob("*.tmp")))
+            self.assertEqual(sorted(p.name for p in out.iterdir()),
+                             sorted(["history.jsonl", "state.json"] +
+                                    [f"iter-{i:03d}-{sign}.json" for i in range(3)
+                                     for sign in ("minus", "plus")]))
+
+            # Resume continues from the saved center and keeps the earlier history.
+            resumed, best = spsa.run_spsa(reg, names, cfg, Path(tmp) / "resumed", eval_pair_fn=self._eval,
+                                          resume_state=out / "state.json")
+            self.assertEqual(resumed.k, 7)
+            self.assertEqual([e["iter"] for e in resumed.history], list(range(7)))
+            self.assertEqual(resumed.history[2], json.loads(lines[2]))
+            # The first resumed step starts from the saved center, not from the registry defaults.
+            self.assertEqual(resumed.history[3]["center_before"], saved["center_params"])
+            # The gain schedule and the parameters are part of the checkpoint contract.
+            with self.assertRaises(ValueError):
+                spsa.run_spsa(reg, names, replace(cfg, a=0.9), Path(tmp) / "other", eval_pair_fn=self._eval,
+                              resume_state=out / "state.json")
+            with self.assertRaises(ValueError):
+                spsa.run_spsa(reg, names[:1], cfg, Path(tmp) / "other2", eval_pair_fn=self._eval,
+                              resume_state=out / "state.json")
+
+    def test_injected_evaluator_labels_the_probe_arm_as_unvalidated(self):
+        reg = _make_registry()
+        names = ["economy.reserve_calm"]
+        with TemporaryDirectory() as tmp:
+            out = Path(tmp) / "probe"
+            state, best = spsa.run_spsa(reg, names, spsa.SpsaConfig(iterations=2, seed=1), out,
+                                        eval_pair_fn=self._eval)
+            selection = json.loads((out / "selection.json").read_text(encoding="utf-8"))
+            self.assertEqual(selection["method"], "probe_arm")
+            self.assertFalse(selection["held_out"])
+            # best-params.json stays a strict --params document.
+            self.assertEqual(league.read_params(out / "best-params.json"), best["params"])
+
+    def test_panel_scenarios_candidates_and_tie_breaking(self):
+        args = SimpleNamespace(maps=["A", "B"], side=6, enemy_side=0, opponent="native-brutal")
+        sc = spsa.panel_scenarios(args, 5, 700)
+        self.assertEqual([(s["map"], s["seed"], s["swap"], s["shroud"]) for s in sc],
+                         [("A", 700, False, False), ("B", 701, True, False),
+                          ("A", 702, False, True), ("B", 703, True, True), ("A", 704, False, False)])
+        entries = [
+            {"k": 0, "score_plus": -0.2, "score_minus": 0.9, "params_plus": {"x": 1}, "params_minus": {"x": 9}},
+            {"k": 1, "skipped": "opponent_forfeit"},
+            {"k": 2, "score_plus": 0.5, "score_minus": -1.0, "params_plus": {"x": 5}, "params_minus": {"x": 3}},
+        ]
+        cands = spsa.panel_candidates(entries, {"x": 0}, {"x": 5}, 3)
+        # Start, final, then probe arms by score; an arm equal to an earlier candidate is dropped.
+        self.assertEqual([t for t, _ in cands], ["start", "final", "iter-000-minus"])
+        self.assertEqual(len(spsa.panel_candidates(entries, {"x": 0}, {"x": 0}, 3)), 3)
+        self.assertEqual([t for t, _ in spsa.panel_candidates(entries, {"x": 0}, {"x": 0}, 1)],
+                         ["start", "iter-000-minus", "iter-002-plus"])
+        self.assertEqual(dict(cands)["iter-000-minus"], {"x": 9})
+        table = {"start": {"paired_diff": 0.5, "score": 0.1}, "final": {"paired_diff": 0.5, "score": 0.1}}
+        self.assertEqual(spsa.select_candidate(table), "start")
+        table["final"]["score"] = 0.9
+        self.assertEqual(spsa.select_candidate(table), "final")
+        table["final"]["paired_diff"] = 0.4
+        self.assertEqual(spsa.select_candidate(table), "start")
+        self.assertEqual(spsa.select_candidate({}), None)
+
+    def test_evaluate_panel_pairs_against_the_baseline_and_fails_closed(self):
+        # Scenario difficulty varies; only the paired difference may pick a winner.
+        truth = {"base": [-1.0, -1.0, -1.0], "steady": [0.1, 0.1, 0.1], "spike": [-1.0, 1.0, -1.0]}
+
+        def play_one(params, sc):
+            return truth[params["who"]][sc["seed"]]
+        scenarios = [dict(seed=i) for i in range(3)]
+        table = spsa.evaluate_panel(scenarios, [("steady", {"who": "steady"}), ("spike", {"who": "spike"})],
+                                    {"who": "base"}, play_one)
+        self.assertEqual(table["steady"]["paired_diff"], 1.1)
+        self.assertEqual(table["spike"]["paired_diff"], 2.0 / 3)
+        self.assertEqual(spsa.select_candidate(table), "steady")
+        # A baseline forfeit drops the scenario for every arm.
+        truth["base"][2] = None
+        table = spsa.evaluate_panel(scenarios, [("steady", {"who": "steady"})], {"who": "base"}, play_one)
+        self.assertEqual(table["steady"]["games"], 2)
+        self.assertEqual(table["steady"]["paired_diff"], 1.1)
+        # A candidate forfeit on a kept scenario is not a free pass.
+        truth["steady"][1] = None
+        with self.assertRaises(ValueError):
+            spsa.evaluate_panel(scenarios, [("steady", {"who": "steady"})], {"who": "base"}, play_one)
+
+    def test_real_game_run_selects_on_the_fixed_panel(self):
+        reg = _make_registry()
+        names = ["economy.reserve_calm", "fronts.push_min"]
+        cfg = spsa.SpsaConfig(a=0.5, c=0.3, A=1.0, iterations=2, seed=8)
+        with TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            league_args = SimpleNamespace(
+                maps=["PCOFDUNE.MAP"], side=6, enemy_side=0, opponent="stardust", seed_base=100,
+                frames=160, timeout=10, select_panels=4, select_seed_base=900, select_candidates=2,
+            )
+            env = {"bot": root / "bot", "judge": root / "j", "host": root / "h", "game": root / "g",
+                   "rules": root / "r", "art": root / "a", "terrain": None,
+                   "maps": {"PCOFDUNE.MAP": {}}, "atlas_dir": root}
+            calls = []
+
+            def fake_play(ns, task):
+                calls.append((ns.out, task))
+                # Only a calm reserve of at least 3000 wins; the registry default (1200) loses.
+                win = spsa.league.read_params(ns.params)["economy.reserve_calm"] >= 3000
+                return {"outcome": "win" if win else "loss", "opponent_forfeit": False}
+
+            with patch.object(spsa, "_build_league_env", return_value=env), \
+                    patch.object(league, "play", side_effect=fake_play), \
+                    patch.object(spsa, "checkpoint"):
+                state, best = spsa.run_spsa(reg, names, cfg, root / "run", allow_training=True,
+                                            league_args=league_args,
+                                            initial_params={"economy.reserve_calm": 3000,
+                                                            "fronts.push_min": 2})
+            selection = json.loads((root / "run" / "selection.json").read_text(encoding="utf-8"))
+            self.assertEqual(selection["method"], "fixed_panel")
+            self.assertTrue(selection["held_out"])
+            self.assertEqual(selection["selected"], "start")
+            self.assertEqual(best["params"], spsa.project({"economy.reserve_calm": 3000,
+                                                           "fronts.push_min": 2}, reg))
+            self.assertEqual(selection["candidates"]["start"]["paired_diff"], 2.0)
+            self.assertEqual(len(selection["scenarios"]), 4)
+            # 2 iterations x (plus + minus), then one game per scenario per candidate (max 2 + 2 + baseline).
+            panel = [c for c in calls if "panel" in c[0].parts]
+            self.assertEqual(len(panel), 4 * (1 + len(selection["candidates"])))
+            # The panel is identical for every candidate: same map, side, seed and swap.
+            self.assertEqual(len({c[0].name for c in panel}), len(panel))
+            seeds = {c[1][1][4] for c in panel}
+            self.assertEqual(seeds, {900, 901, 902, 903})
+
+
+class ActivityAndScoringTests(unittest.TestCase):
+    def test_activity_variants_and_summary(self):
+        reg = _make_registry()
+        center = spsa.project({"kiting.speed_pct": 20, "kiting.range_pct": 15}, reg)
+        center = {**{k: reg.default(k) for k in reg.params}, **center}
+        names = ["kiting.speed_pct", "kiting.range_pct", "economy.reserve_calm"]
+        variants = spsa.activity_variants(reg, names, center, 0.12)
+        # 0.12 of the [1, 50] span is 5.88: 20 +- 5.88 rounds to 26 and 14.
+        self.assertEqual(variants["kiting.speed_pct"], (26, 14))
+        self.assertEqual(variants["economy.reserve_calm"], (1920, 480))
+        # A step too small to change the integer cannot be probed.
+        tiny = spsa.activity_variants(reg, names, center, 1e-9)
+        self.assertIsNone(tiny["kiting.speed_pct"])
+
+        def probe(name, value):
+            return {0} if name == "kiting.speed_pct" and value == 26 else set()
+
+        doc = spsa.summarize_activity(variants, probe, games=2)
+        self.assertEqual(doc["active"], ["kiting.speed_pct"])
+        self.assertEqual(doc["inactive"], ["kiting.range_pct", "economy.reserve_calm"])
+        self.assertEqual(doc["params"]["kiting.speed_pct"]["divergent_games"], 1)
+        strict = spsa.summarize_activity(variants, probe, games=2, min_games=2)
+        self.assertEqual(strict["active"], [])
+        gone = spsa.summarize_activity(tiny, probe, games=2)
+        self.assertTrue(gone["params"]["kiting.speed_pct"]["rounded_away"])
+
+    def test_pair_diverges_replays_recorded_inputs_with_the_other_params(self):
+        with TemporaryDirectory() as tmp:
+            game = Path(tmp) / "0000"
+            game.mkdir()
+            args = ["--atlas", "a.json", "k", "--params", "plus.json", "--planner", "asymmetric"]
+            seen = []
+
+            def fake_divergence(binary, replay_args, in_bytes, expected, full, timeout):
+                seen.append((list(replay_args), full))
+                return {"first_divergence": {"frame": 64} if "minus.json" in replay_args else None}
+
+            with patch.object(spsa.replay, "load", return_value=(Path("bot"), args, b"in", b"out")), \
+                    patch.object(spsa.replay, "divergence", side_effect=fake_divergence):
+                self.assertTrue(spsa.pair_diverges(game, Path("bot"), "minus.json"))
+                self.assertFalse(spsa.pair_diverges(game, Path("bot"), "plus.json"))
+            self.assertEqual(seen[0][0], args[:4] + ["minus.json"] + args[5:])
+            self.assertEqual(seen[1][0], args)
+            self.assertFalse(seen[0][1] or seen[1][1])
+            self.assertEqual(spsa._replace_flag(["--x", "1"], "--y", 2), ["--x", "1", "--y", "2"])
+            with self.assertRaises(ValueError):
+                spsa._replace_flag(["--x"], "--x", 2)
+
+    def test_recorded_params_come_from_the_game_config(self):
+        with TemporaryDirectory() as tmp:
+            game = Path(tmp) / "0000"
+            game.mkdir()
+            (game / "config.json").write_text(json.dumps({"bots": {"ares": {"args": ["--planner", "x"]}}}),
+                                              encoding="utf-8")
+            self.assertEqual(spsa._recorded_params(game), {})
+            (Path(tmp) / "p.json").write_text(json.dumps({"params": {"economy.reserve_calm": 7}}),
+                                              encoding="utf-8")
+            (game / "config.json").write_text(json.dumps(
+                {"bots": {"ares": {"args": ["--params", str(Path(tmp) / "p.json")]}}}), encoding="utf-8")
+            self.assertEqual(spsa._recorded_params(game), {"economy.reserve_calm": 7})
+
+    def test_activity_command_measures_each_parameter_on_the_recordings(self):
+        reg = _make_registry()
+        with TemporaryDirectory(dir=spsa.ROOT / "runs", prefix="spsa-act-") as tmp:
+            root = Path(tmp)
+            for i in range(2):
+                game = root / f"00{i:02d}"
+                game.mkdir()
+                (game / "config.json").write_text(json.dumps({"bots": {"ares": {"args": ["--rules", "r.ini"]}}}),
+                                                  encoding="utf-8")
+            probed = []
+
+            def fake_divergence(binary, args, in_bytes, expected, full, timeout):
+                name, value = args[-1].split("=")
+                probed.append((name, int(value)))
+                # Only a larger speed margin changes orders, and only on the second recording.
+                return {"first_divergence": {"frame": 16} if name == "kiting.speed_pct" and
+                        int(value) > 10 and b"game-1" in in_bytes else None}
+
+            with patch.object(spsa, "_load_registry", return_value=reg), \
+                    patch.object(spsa.replay, "load",
+                                 side_effect=lambda g, b: (Path("bot"), ["--rules", "r.ini"],
+                                                           f"game-{g.name[-1]}".encode(), b"out")), \
+                    patch.object(spsa.replay, "divergence", side_effect=fake_divergence), \
+                    contextlib.redirect_stdout(io.StringIO()) as buf:
+                rc = spsa.main([
+                    "activity", "--layer", "micro", "--tap-game", str(root / "0000"),
+                    "--tap-game", str(root / "0001"), "--jobs", "2", "--out", str(root / "activity.json"),
+                ])
+            self.assertEqual(rc, 0)
+            doc = json.loads((root / "activity.json").read_text(encoding="utf-8"))
+            self.assertEqual(doc["active"], ["kiting.speed_pct"])
+            self.assertEqual(doc["params"]["kiting.speed_pct"]["divergent_games"], 1)
+            self.assertEqual(doc["params"]["kiting.range_pct"]["games_tested"], 2)
+            self.assertEqual(doc["registry"], reg.digest)
+            self.assertEqual(sorted(set(probed)), [("kiting.range_pct", 9), ("kiting.range_pct", 21),
+                                                   ("kiting.speed_pct", 4), ("kiting.speed_pct", 16)])
+            # A recording made at other parameters is refused instead of measured against the wrong center.
+            with patch.object(spsa, "_load_registry", return_value=reg), \
+                    self.assertRaises(ValueError):
+                spsa.main(["activity", "--layer", "micro", "--tap-game", str(root / "0000"),
+                           "--initial-params", str(self._params(root)), "--out", str(root / "x.json")])
+
+    @staticmethod
+    def _params(root):
+        path = root / "center.json"
+        path.write_text(json.dumps({"params": {"kiting.speed_pct": 30}}), encoding="utf-8")
+        return path
+
+    def test_timeout_scoring(self):
+        with TemporaryDirectory() as tmp:
+            game = Path(tmp) / "0000"
+            game.mkdir()
+            self.assertEqual(spsa.row_score({"outcome": "timeout"}, game), 0.0)
+            self.assertEqual(spsa.row_score({"outcome": "timeout"}, game, timeout_score="zero"), 0.0)
+            self.assertEqual(spsa.row_score({"outcome": "win"}, game, timeout_score="asset"), 1.0)
+            # Without snapshots the host must be supplied; an unverifiable timeout is an error.
+            with self.assertRaises(ValueError):
+                spsa.timeout_reward(game)
+            snap = {"players": {"p1": {"stats": {"unitValue": 6000, "buildingValue": 4000}, "objects": []},
+                                "p2": {"stats": {"unitValue": 1000, "buildingValue": 4000}, "objects": []}}}
+            (game / "positions.jsonl").write_text(json.dumps(snap) + "\n", encoding="utf-8")
+            self.assertAlmostEqual(spsa.row_score({"outcome": "timeout"}, game, timeout_score="asset"),
+                                   0.2 * (5000 / 14600))
 
 
 if __name__ == "__main__":
