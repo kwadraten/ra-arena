@@ -25,10 +25,11 @@ python -B sparring/rust/ares/research/verification/replay.py summarize runs/<run
 
 - [ablation.py](ablation.py)：先 `design --out runs/<d>.json`（可用 `--diverge-summary` 跳过零触发模块、`--deps` 传播依赖）生成随机分组消融设计，再 `run --design runs/<d>.json --out runs/<out> --allow-training`（默认 60000 帧 / 1200 秒）运行配对并做岭回归（`--ridge`）与配对自助法（`--bootstrap`）；`analyze` 对 `--results` 或 `--results-dir` 离线重算。
 - [spsa.py](spsa.py)：`run --out runs/<out> --allow-training` 在归一化空间（`scale=log` 且 `min>0` 用对数尺度）执行配对 SPSA；可用 `--layer micro|macro|full`（未传 `--frames` 时分别默认 6000 / 30000 / 60000 帧）或 `--params-prefix`/`--param` 选参，输出 `best-params.json`。`halving-plan` 计算连续减半预算表。
-- [dataset.py](dataset.py)：`build <run_dirs...> --out runs/<ds>` 关联 `summary.json`、`ares.learn.jsonl(.gz)` 与 `positions.jsonl(.gz)`，生成 `value.jsonl`、`belief.jsonl`、`lanchester.jsonl`、`director.jsonl` 与 `manifest.json`。
+- [dataset.py](dataset.py)：`build <run_dirs...> --out runs/<ds>` 关联 `summary.json`、`ares.learn.jsonl(.gz)` 与 `positions.jsonl(.gz)`，生成 `value.jsonl`、`belief.jsonl`、`lanchester.jsonl`、`director.jsonl` 与 `manifest.json`。`belief.jsonl` 的 `true_hidden_army` 与 `belief_audit.py` 的 `hidden_now` 同口径：对手全价非建筑单位总值（裁判快照 `stats.unitValue`）减当前学习步同帧 `ares.tap.in(.gz)` 中可见的全价非建筑敌军单位（跳过建筑、防御与 `Neutral`，未知类型记 0），不受血量加权影响。`--rules` 指定规则 INI，未传时使用仓库 `ini/rulesmd.ini`（若存在）；缺少规则表或该帧观测流时标签为 `null`，不回退到旧的健康加权视野值。合成夹具测试见 `python -B -m unittest test_dataset`。
 - [value.py](value.py)：`train <value.jsonl> --out runs/<val>.json` 拟合状态价值模型 $V(s)\in(0,1)$（默认仅用可观测量，`--include-snap` 纳入快照）；`eval` 评估已有模型；`validate-truncation` 校验截断局与完整局的 Spearman/Kendall 秩相关。
 - [calibrate.py](calibrate.py)：`belief <belief.jsonl>` 与 `lanchester <lanchester.jsonl>` 计算原始预测及 Platt / Isotonic 校准指标（Brier、ECE、RMSE）。
 - [offpolicy.py](offpolicy.py)：`eval <director.jsonl> --params ...` 以 IPS / SNIPS / DR 与 ESS 评估 Director 权重；`optimize <director.jsonl>` 在 `--min-ess-frac` 约束下离线搜索权重，候选仍须经 [experiment.py](experiment.py) 配对复核。
+- [belief_audit.py](belief_audit.py)：`audit <run 或对局目录...>` 用规则表全价（非建筑单位、按类型 Cost，未知类型记 0）、裁判快照 `positions.jsonl` 与 Ares 观测流 `ares.tap.in.gz` 重算敌情模型标签，再与 `ares.learn.jsonl(.gz)` 的预测逐项比较：`hidden_now`（对手全价非建筑单位总值减当前可见敌方单位总值）、`hidden_never`（截至该帧从未见过的兵种价值）、`capacity900`（此后 900 帧 `producedByType` 差量按全价计）、`income900`（同窗 `credits` 差加 `spent` 差，负值记 0）、`cash` 与主导经济档位轨迹。步对齐沿用 `dataset.py`：取帧号不早于学习步且相差不超过 `--tolerance` 的首个快照；900 帧窗口要求恰在快照后 900 帧还有快照。`pricing` 先逐快照核对规则计价与裁判 `stats.unitValue` 是否一致，不一致或含未知类型时列出。合成夹具测试见 `python -B -m unittest test_belief_audit`。
 
 ## 证据分层
 

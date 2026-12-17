@@ -154,6 +154,7 @@ impl Knowledge {
             "capacity900":e.production900,"unseenReserve":e.plausible_reserve,"local":e.pressure,"tech":e.invested_tech,
             "air":e.air,"armor":e.grounds,"foot":e.foot,
             "beliefTier":format!("{:?}",e.belief.dominant_tier),
+            "beliefFunding":format!("{:?}",e.belief.dominant_funding),
             "beliefPosture":format!("{:?}",e.belief.dominant_posture),
             "beliefHidden":e.belief.expected_hidden_army,
             "beliefP90Hidden":e.belief.p90_hidden_army,
@@ -419,10 +420,10 @@ impl Knowledge {
         for c in &self.contacts {
             let s = b.get(&c.code, &c.category, 0, None);
             let p = self.enemies.entry(c.owner.clone()).or_default();
-            let amount = i64::from(price(s)) * i64::from(c.quality) / 100;
-            p.assets += amount;
+            let full = i64::from(price(s));
+            p.assets += full;
             if c.quality < 100 {
-                p.hidden += amount;
+                p.hidden += full;
             }
             let name = c.code.as_str();
             if c.fixed {
@@ -439,7 +440,7 @@ impl Knowledge {
                     p.observed_labs += 1;
                 }
                 if LAB.contains(&name) || RADAR.contains(&name) || SUPER.contains(&name) {
-                    p.invested_tech += amount;
+                    p.invested_tech += full;
                 }
                 if SUPER.contains(&name) {
                     supers.insert(c.owner.clone());
@@ -457,7 +458,7 @@ impl Knowledge {
                 p.workers += 1;
                 p.income900 += mineral_yield(s, c, b, g) * i64::from(c.quality) / 100;
             } else if threat(s) > 0 || s.spy || s.engineer || s.demolition {
-                let field = amount * i64::from(c.health.max(5)) / 100;
+                let field = full * i64::from(c.health.max(5)) / 100;
                 p.field += field;
                 if w.home.d(c.cell) <= 400 {
                     p.pressure += field;
@@ -540,5 +541,60 @@ impl Knowledge {
                 Strategy::Unknown
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn contact(code: &str, category: &str, fixed: bool, quality: i32, health: i32) -> Contact {
+        Contact {
+            trail: Trail::fresh(Cell(1, 1)),
+            owner: "foe".to_owned(),
+            code: code.to_owned(),
+            cell: Cell(1, 1),
+            previous: None,
+            seen: 0,
+            first: 0,
+            fixed,
+            quality,
+            health,
+            value: 0,
+            category: category.to_owned(),
+        }
+    }
+
+    #[test]
+    fn remembered_assets_are_booked_at_full_rules_price() {
+        let v = json!({
+            "tick": 0,
+            "frame": 100,
+            "rally": [5, 5],
+            "units": [],
+            "buildings": [],
+            "actions": [],
+            "enemies": [],
+            "neutralBuildings": [],
+            "production": [],
+            "terrain": [],
+        });
+        let w = World::read(&v).unwrap();
+        let g = Geography::default();
+        let b = crate::rules::tests::compile("[BuildingTypes]\n3=NATECH\n[NATECH]\nCost=2000\n");
+        let mut k = Knowledge {
+            contacts: vec![
+                contact("APOC", "vehicle", false, 60, 50),
+                contact("NATECH", "building", true, 50, 100),
+            ],
+            ..Default::default()
+        };
+        k.infer(&w, &g, &b);
+        let e = &k.enemies["foe"];
+        assert_eq!(e.assets, 1_750 + 2_000);
+        assert_eq!(e.hidden, 1_750 + 2_000);
+        assert_eq!(e.invested_tech, 2_000);
+        assert_eq!(e.field, 1_750 * 50 / 100);
     }
 }

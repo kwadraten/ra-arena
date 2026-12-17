@@ -1,20 +1,32 @@
 //! Bayesian opponent state inference and resource-conserving economy ledger.
-//! Maintains a discrete posterior over (EconomyTier x Posture) hypotheses using
-//! resource/production conservation, negative evidence, and behavioral signals.
+//! Maintains a discrete posterior over (EconomyTier x Funding x Posture) hypotheses
+//! using resource/production conservation, negative evidence, and behavioral signals.
 
 pub const SCALE_BPS: u32 = 10_000;
-const HYPOTHESIS_COUNT: usize = 12;
+const HYPOTHESIS_COUNT: usize = 24;
 const MIN_LOG_SCORE: i64 = -12_000;
 const MAX_LOG_SCORE: i64 = 12_000;
+const W_LAB: i64 = 800;
+const W_SUPER: i64 = 800;
+const W_TECH_VALUE: i64 = 400;
+const W_BOOM: i64 = 640;
+const W_MASS: i64 = 560;
+const W_RUSH: i64 = 800;
+const W_TECH_ABSENT: i64 = 320;
+const W_BOOM_ABSENT: i64 = 280;
+const W_RUSH_ABSENT: i64 = 360;
+const W_MASS_ABSENT: i64 = 200;
+const W_RUSH_CONFLICT: i64 = 560;
 
+/// Income axis. Starting funds are a separate axis (see [`Funding`]).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EconomyTier {
-    /// Human-like starting funds and 1.0x mining multiplier.
+    /// Human-like 1.0x mining multiplier.
     #[default]
     Standard,
     /// Moderate bonus (e.g. VERA AI +25% virtual purifier).
     Boosted,
-    /// Large starting grant and ~2.0x+ mining / near-infinite cash (e.g. Brutal).
+    /// ~2.0x mining multiplier.
     Abundant,
 }
 
@@ -28,20 +40,25 @@ impl EconomyTier {
             Self::Abundant => 20_000,
         }
     }
+}
+
+/// Initial-funds axis, independent of the income multiplier.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Funding {
+    /// Human-like starting funds.
+    #[default]
+    Standard,
+    /// Large starting grant (e.g. VERA native/bonus start), normal income.
+    Grant,
+}
+
+impl Funding {
+    pub const ALL: [Self; 2] = [Self::Standard, Self::Grant];
 
     pub const fn starting_cash(self) -> i64 {
         match self {
             Self::Standard => 10_000,
-            Self::Boosted => 10_000,
-            Self::Abundant => 45_000,
-        }
-    }
-
-    pub const fn max_parallel_lanes(self) -> i64 {
-        match self {
-            Self::Standard => 1,
-            Self::Boosted => 1,
-            Self::Abundant => 4,
+            Self::Grant => 45_000,
         }
     }
 }
@@ -125,6 +142,7 @@ pub struct Observation {
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct HypothesisSnapshot {
     pub tier: EconomyTier,
+    pub funding: Funding,
     pub posture: Posture,
     pub prob_bps: u32,
     pub estimated_cash: i64,
@@ -140,7 +158,9 @@ pub struct BeliefSummary {
     pub expected_income900: i64,
     pub expected_capacity900: i64,
     pub expected_cash: i64,
+    pub expected_unspent: i64,
     pub dominant_tier: EconomyTier,
+    pub dominant_funding: Funding,
     pub dominant_posture: Posture,
     pub economy_scale_bps: u32,
     pub inferred_aggression_bps: u32,
@@ -154,14 +174,46 @@ pub struct BeliefSummary {
 #[derive(Debug, Clone, Copy)]
 struct Hypothesis {
     tier: EconomyTier,
+    funding: Funding,
     posture: Posture,
     log_score: i64,
     prob_bps: u32,
     cum_income: i64,
+    raw_unspent: i64,
     estimated_cash: i64,
     constrained_hidden_army: i64,
     income900: i64,
     capacity900: i64,
+}
+
+// Evidence already credited to the posterior, so remembered or repeated
+// signals are scored once instead of once per step.
+#[derive(Debug, Clone, Copy, Default)]
+struct Credited {
+    labs: usize,
+    supers: usize,
+    tech_value: bool,
+    boom: bool,
+    mass: bool,
+    rush: bool,
+    rush_conflict: bool,
+    tech_absent: bool,
+    boom_absent: bool,
+    rush_absent: bool,
+    mass_absent: bool,
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+struct Fresh {
+    tech: i64,
+    boom: i64,
+    mass: i64,
+    rush: i64,
+    rush_conflict: bool,
+    tech_absent: bool,
+    boom_absent: bool,
+    rush_absent: bool,
+    mass_absent: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -171,6 +223,7 @@ pub struct BeliefFilter {
     last_frame: u32,
     first_pressure_frame: Option<u32>,
     peak_observed_total: i64,
+    credited: Credited,
     initialized: bool,
 }
 
@@ -184,10 +237,12 @@ impl BeliefFilter {
     pub fn new(is_computer: bool) -> Self {
         let mut hypotheses = [Hypothesis {
             tier: EconomyTier::Standard,
+            funding: Funding::Standard,
             posture: Posture::EarlyRush,
             log_score: 0,
             prob_bps: 0,
             cum_income: 0,
+            raw_unspent: 0,
             estimated_cash: 0,
             constrained_hidden_army: 0,
             income900: 0,
@@ -196,28 +251,36 @@ impl BeliefFilter {
 
         let mut idx = 0;
         for tier in EconomyTier::ALL {
-            for posture in Posture::ALL {
-                let prior = match (is_computer, tier, posture) {
-                    (false, EconomyTier::Standard, _) => 1_200,
-                    (false, EconomyTier::Boosted, _) => -400,
-                    (false, EconomyTier::Abundant, _) => -1_400,
-                    (true, EconomyTier::Standard, Posture::MassMacro) => 300,
-                    (true, EconomyTier::Boosted, Posture::MassMacro) => 250,
-                    (true, EconomyTier::Abundant, _) => -100,
-                    _ => 0,
-                };
-                hypotheses[idx] = Hypothesis {
-                    tier,
-                    posture,
-                    log_score: prior,
-                    prob_bps: SCALE_BPS / HYPOTHESIS_COUNT as u32,
-                    cum_income: 0,
-                    estimated_cash: tier.starting_cash(),
-                    constrained_hidden_army: 0,
-                    income900: 0,
-                    capacity900: 0,
-                };
-                idx += 1;
+            for funding in Funding::ALL {
+                for posture in Posture::ALL {
+                    let prior = match (is_computer, tier, posture) {
+                        (false, EconomyTier::Standard, _) => 1_200,
+                        (false, EconomyTier::Boosted, _) => -400,
+                        (false, EconomyTier::Abundant, _) => -1_400,
+                        (true, EconomyTier::Standard, Posture::MassMacro) => 300,
+                        (true, EconomyTier::Boosted, Posture::MassMacro) => 250,
+                        (true, EconomyTier::Abundant, _) => -100,
+                        _ => 0,
+                    } + match (is_computer, funding) {
+                        (true, Funding::Grant) => -300,
+                        (false, Funding::Grant) => -2_400,
+                        _ => 0,
+                    };
+                    hypotheses[idx] = Hypothesis {
+                        tier,
+                        funding,
+                        posture,
+                        log_score: prior,
+                        prob_bps: SCALE_BPS / HYPOTHESIS_COUNT as u32,
+                        cum_income: 0,
+                        raw_unspent: 0,
+                        estimated_cash: funding.starting_cash(),
+                        constrained_hidden_army: 0,
+                        income900: 0,
+                        capacity900: 0,
+                    };
+                    idx += 1;
+                }
             }
         }
 
@@ -227,6 +290,7 @@ impl BeliefFilter {
             last_frame: 0,
             first_pressure_frame: None,
             peak_observed_total: 0,
+            credited: Credited::default(),
             initialized: false,
         };
         filter.normalize();
@@ -278,6 +342,12 @@ impl BeliefFilter {
         let coverage = obs.scout_coverage_bps.min(SCALE_BPS);
         let dark_share_bps = i64::from(SCALE_BPS - coverage * 70 / 100);
 
+        let fresh = if dt > 0 {
+            self.credit_evidence(obs)
+        } else {
+            Fresh::default()
+        };
+
         for h in &mut self.hypotheses {
             let tier_income = (base_income900 * h.tier.income_mult_bps() / i64::from(SCALE_BPS))
                 .clamp(200, 30_000);
@@ -292,24 +362,18 @@ impl BeliefFilter {
                 h.cum_income = (h.cum_income + est_income900 * i64::from(dt) / 900).min(10_000_000);
             }
 
-            let total_budget = h.tier.starting_cash() + h.cum_income;
+            let total_budget = h.funding.starting_cash() + h.cum_income;
             let accounted = observed_total + self.cum_losses;
             let raw_unspent = (total_budget - accounted).max(0);
-            h.estimated_cash = raw_unspent;
+            h.raw_unspent = raw_unspent;
             h.income900 = est_income900;
 
-            let lanes = if obs.is_computer {
-                h.tier
-                    .max_parallel_lanes()
-                    .max(obs.observed_factories.min(4) as i64)
+            // raw_production900 already reflects the observed parallel lanes, so it is a cap.
+            let prod_cap = base_prod900.clamp(400, 40_000);
+            h.capacity900 = if h.funding == Funding::Standard {
+                prod_cap.min(est_income900.max(600) * 3 / 2)
             } else {
-                1
-            };
-            let tier_prod_cap = (base_prod900 * lanes).clamp(400, 40_000);
-            h.capacity900 = if h.tier == EconomyTier::Abundant {
-                tier_prod_cap
-            } else {
-                tier_prod_cap.min(est_income900.max(600) * 3 / 2)
+                prod_cap
             };
 
             // Constrain hidden army by BOTH remaining unspent cash AND feasible production time.
@@ -320,19 +384,15 @@ impl BeliefFilter {
                 - self.cum_losses / 2)
                 .max(0);
             let raw_hidden = cash_cap.min(time_prod_cap);
-            h.constrained_hidden_army = (raw_hidden * dark_share_bps / i64::from(SCALE_BPS)).max(0);
+            let hidden = (raw_hidden * dark_share_bps / i64::from(SCALE_BPS)).max(0);
+            h.constrained_hidden_army = hidden;
+            // Hidden army and liquid cash are drawn from the same unexplained budget.
+            h.estimated_cash = (raw_unspent - hidden).max(0);
 
             // Likelihood update (only when dt > 0 so repeated calls on same frame stay idempotent).
             if dt > 0 {
-                let delta_ll = Self::step_log_likelihood(
-                    h,
-                    obs,
-                    total_budget,
-                    accounted,
-                    coverage,
-                    dt,
-                    self.first_pressure_frame,
-                );
+                let delta_ll =
+                    Self::step_log_likelihood(h, obs, total_budget, accounted, &fresh, dt);
                 h.log_score = (h.log_score + delta_ll).clamp(MIN_LOG_SCORE, MAX_LOG_SCORE);
             }
         }
@@ -341,77 +401,131 @@ impl BeliefFilter {
         self.summarize()
     }
 
+    fn credit_evidence(&mut self, obs: &Observation) -> Fresh {
+        let mut fresh = Fresh::default();
+        if obs.observed_labs > self.credited.labs {
+            let gain = obs.observed_labs - self.credited.labs;
+            self.credited.labs = obs.observed_labs;
+            fresh.tech += W_LAB * gain as i64;
+        }
+        if obs.observed_supers > self.credited.supers {
+            let gain = obs.observed_supers - self.credited.supers;
+            self.credited.supers = obs.observed_supers;
+            fresh.tech += W_SUPER * gain as i64;
+        }
+        if !self.credited.tech_value && obs.observed_tech >= 1_500 {
+            self.credited.tech_value = true;
+            // A visible lab already carries its own price inside observed_tech;
+            // credit the spend only when it is the sole tech evidence.
+            if fresh.tech == 0 {
+                fresh.tech += W_TECH_VALUE;
+            }
+        }
+        if !self.credited.boom && obs.observed_workers >= 3 {
+            self.credited.boom = true;
+            fresh.boom += W_BOOM;
+        }
+        if !self.credited.mass && (obs.observed_factories >= 2 || obs.observed_field >= 4_500) {
+            self.credited.mass = true;
+            fresh.mass += W_MASS;
+        }
+        let has_tech =
+            obs.observed_labs > 0 || obs.observed_supers > 0 || obs.observed_tech >= 1_500;
+        let has_boom = obs.observed_workers >= 3;
+        let has_early_rush = obs.frame <= 7_200
+            && (obs.observed_pressure >= 700 || self.first_pressure_frame.is_some());
+        let coverage = obs.scout_coverage_bps.min(SCALE_BPS);
+        if !self.credited.rush && has_early_rush {
+            self.credited.rush = true;
+            fresh.rush += W_RUSH;
+        }
+        if !self.credited.rush_conflict && has_early_rush {
+            self.credited.rush_conflict = true;
+            fresh.rush_conflict = true;
+        }
+        if !self.credited.tech_absent && !has_tech && obs.base_seen_recently && obs.frame > 6_500 {
+            self.credited.tech_absent = true;
+            fresh.tech_absent = true;
+        }
+        if !self.credited.boom_absent && !has_boom && obs.base_seen_recently && obs.frame > 5_500 {
+            self.credited.boom_absent = true;
+            fresh.boom_absent = true;
+        }
+        if !self.credited.rush_absent
+            && obs.frame > 7_200
+            && coverage >= 5_000
+            && obs.observed_pressure == 0
+        {
+            self.credited.rush_absent = true;
+            fresh.rush_absent = true;
+        }
+        if !self.credited.mass_absent
+            && obs.base_seen_recently
+            && obs.frame > 8_000
+            && obs.observed_factories <= 1
+        {
+            self.credited.mass_absent = true;
+            fresh.mass_absent = true;
+        }
+        fresh
+    }
+
     fn step_log_likelihood(
         h: &Hypothesis,
         obs: &Observation,
         total_budget: i64,
         accounted: i64,
-        coverage: u32,
+        fresh: &Fresh,
         dt: u32,
-        first_pressure_frame: Option<u32>,
     ) -> i64 {
         let step_scale = i64::from(dt).clamp(1, 64);
         let mut ll = 0_i64;
 
-        // 1. Resource conservation: if observed spending + losses exceed a tier's budget,
-        //    sharply penalize that tier; if it fits comfortably under Standard, mildly favor Standard.
+        // 1. Resource conservation: if observed spending + losses exceed a hypothesis's budget,
+        //    sharply penalize it; if it fits comfortably under a standard economy, mildly favor it.
         let deficit = accounted - total_budget;
         if deficit > 1_500 {
             ll -= (deficit / 400).min(180) * step_scale / 16;
-        } else if h.tier == EconomyTier::Standard && obs.frame > 3000 && deficit < 0 {
+        } else if h.tier == EconomyTier::Standard && obs.frame > 3_000 && deficit < 0 {
             ll += 4 * step_scale / 16;
         }
 
-        // 2. Tech & Expansion signals vs Posture.
-        let has_tech =
-            obs.observed_labs > 0 || obs.observed_supers > 0 || obs.observed_tech >= 1500;
-        let has_boom = obs.observed_workers >= 3;
-        let has_early_rush =
-            obs.frame <= 7200 && (obs.observed_pressure >= 700 || first_pressure_frame.is_some());
-        let has_mass = obs.observed_factories >= 2 || obs.observed_field >= 4_500;
-
+        // 2. Tech & expansion signals vs Posture, each credited once per novel event.
         match h.posture {
             Posture::TechPush => {
-                if has_tech {
-                    ll += 28 * step_scale / 16;
-                } else if obs.base_seen_recently && obs.frame > 6500 {
-                    // Negative evidence: we saw their base late and no tech exists.
-                    ll -= 14 * step_scale / 16;
+                ll += fresh.tech;
+                if fresh.tech_absent {
+                    ll -= W_TECH_ABSENT;
                 }
             }
             Posture::BoomExpand => {
-                if has_boom {
-                    ll += 22 * step_scale / 16;
-                } else if obs.base_seen_recently && obs.frame > 5500 {
-                    ll -= 12 * step_scale / 16;
+                ll += fresh.boom;
+                if fresh.boom_absent {
+                    ll -= W_BOOM_ABSENT;
                 }
-                if has_early_rush {
-                    ll -= 14 * step_scale / 16;
+                if fresh.rush_conflict {
+                    ll -= W_RUSH_CONFLICT;
                 }
             }
             Posture::EarlyRush => {
-                if has_early_rush {
-                    ll += 26 * step_scale / 16;
-                } else if obs.frame > 7200 && coverage >= 5_000 && obs.observed_pressure == 0 {
-                    // Negative evidence: scouted well and no rush arrived on time.
-                    ll -= 16 * step_scale / 16;
+                ll += fresh.rush;
+                if fresh.rush_absent {
+                    ll -= W_RUSH_ABSENT;
                 }
             }
             Posture::MassMacro => {
-                if has_mass {
-                    ll += 20 * step_scale / 16;
-                } else if obs.base_seen_recently && obs.frame > 8000 && obs.observed_factories <= 1
-                {
-                    ll -= 8 * step_scale / 16;
+                ll += fresh.mass;
+                if fresh.mass_absent {
+                    ll -= W_MASS_ABSENT;
                 }
             }
         }
 
         // 3. Negative evidence on hidden army under high scout coverage:
-        //    if we have high coverage and see very little field army, penalize abundant/high-army hypotheses.
-        if coverage >= 6_500 && obs.frame > 4000 {
+        //    if we have high coverage and see very little field army, penalize high-resource hypotheses.
+        if obs.scout_coverage_bps.min(SCALE_BPS) >= 6_500 && obs.frame > 4_000 {
             let gap = h.constrained_hidden_army - obs.observed_field;
-            if gap > 3_500 && h.tier == EconomyTier::Abundant {
+            if gap > 3_500 && (h.tier == EconomyTier::Abundant || h.funding == Funding::Grant) {
                 ll -= 10 * step_scale / 16;
             }
         }
@@ -466,6 +580,7 @@ impl BeliefFilter {
         let mut expected_income = 0_i64;
         let mut expected_cap = 0_i64;
         let mut expected_cash = 0_i64;
+        let mut expected_unspent = 0_i64;
         let mut scale_acc = 0_u64;
         let mut aggr_acc = 0_u64;
         let mut tech_acc = 0_u64;
@@ -485,6 +600,7 @@ impl BeliefFilter {
             expected_income += h.income900 * p / i64::from(SCALE_BPS);
             expected_cap += h.capacity900 * p / i64::from(SCALE_BPS);
             expected_cash += h.estimated_cash * p / i64::from(SCALE_BPS);
+            expected_unspent += h.raw_unspent * p / i64::from(SCALE_BPS);
 
             let pu = u64::from(h.prob_bps);
             scale_acc += pu * (h.tier.income_mult_bps() as u64);
@@ -497,11 +613,13 @@ impl BeliefFilter {
             }
             sorted_hidden.push((h.constrained_hidden_army, h.prob_bps));
 
-            match (h.tier, h.posture) {
-                (EconomyTier::Abundant, _) | (_, Posture::EarlyRush) => w_high += h.prob_bps,
-                (EconomyTier::Standard, Posture::BoomExpand | Posture::TechPush) => {
-                    w_opt += h.prob_bps
-                }
+            match (h.tier, h.funding, h.posture) {
+                (_, Funding::Grant, _) | (_, _, Posture::EarlyRush) => w_high += h.prob_bps,
+                (
+                    EconomyTier::Standard,
+                    Funding::Standard,
+                    Posture::BoomExpand | Posture::TechPush,
+                ) => w_opt += h.prob_bps,
                 _ => w_nom += h.prob_bps,
             }
         }
@@ -537,7 +655,9 @@ impl BeliefFilter {
             expected_income900: expected_income.max(0),
             expected_capacity900: expected_cap.max(0),
             expected_cash: expected_cash.max(0),
+            expected_unspent: expected_unspent.max(0),
             dominant_tier: best.tier,
+            dominant_funding: best.funding,
             dominant_posture: best.posture,
             economy_scale_bps: (scale_acc / u64::from(SCALE_BPS)) as u32,
             inferred_aggression_bps: (aggr_acc / u64::from(SCALE_BPS)) as u32,
@@ -550,6 +670,7 @@ impl BeliefFilter {
                 .iter()
                 .map(|h| HypothesisSnapshot {
                     tier: h.tier,
+                    funding: h.funding,
                     posture: h.posture,
                     prob_bps: h.prob_bps,
                     estimated_cash: h.estimated_cash,
@@ -567,16 +688,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn maintains_12_normalized_hypotheses_and_distinguishes_economy_tiers() {
+    fn computer_capacity_does_not_multiply_observed_lanes_twice() {
         let mut filter = BeliefFilter::new(true);
         let mut summary = filter.summarize();
-        assert_eq!(summary.hypotheses.len(), 12);
-        assert_eq!(
-            summary.hypotheses.iter().map(|h| h.prob_bps).sum::<u32>(),
-            SCALE_BPS
-        );
-
-        // Simulate an abundant opponent that already fielded 38,000 in assets+losses by frame 1600.
         for step in 1..=20 {
             summary = filter.update(&Observation {
                 frame: step * 16,
@@ -592,12 +706,109 @@ mod tests {
                 ..Default::default()
             });
         }
-        assert_eq!(summary.dominant_tier, EconomyTier::Abundant);
-        assert!(summary.economy_scale_bps > 15_000);
+        // raw_production900 already reflects the observed parallel lanes.
+        assert!(
+            summary.expected_capacity900 <= 2_000,
+            "capacity {} multiplied observed lanes twice",
+            summary.expected_capacity900
+        );
+    }
+
+    #[test]
+    fn stale_remembered_tech_evidence_is_credited_once() {
+        let mut filter = BeliefFilter::new(false);
+        let mut summary = BeliefSummary::default();
+        for step in 1..=100 {
+            summary = filter.update(&Observation {
+                frame: 3000 + step * 16,
+                dt: 16,
+                observed_buildings: 8_000,
+                observed_tech: 0,
+                observed_field: 900,
+                observed_labs: 1,
+                observed_factories: 1,
+                observed_workers: 2,
+                raw_income900: 1_000,
+                raw_production900: 1_200,
+                is_computer: false,
+                ..Default::default()
+            });
+        }
+        assert!(
+            summary.inferred_tech_bps < 7_500,
+            "stale tech evidence accumulated to {}",
+            summary.inferred_tech_bps
+        );
+    }
+
+    #[test]
+    fn maintains_24_normalized_hypotheses_and_separates_funding_from_income() {
+        let mut filter = BeliefFilter::new(true);
+        let mut summary = filter.summarize();
+        assert_eq!(summary.hypotheses.len(), 24);
         assert_eq!(
             summary.hypotheses.iter().map(|h| h.prob_bps).sum::<u32>(),
             SCALE_BPS
         );
+        assert!(
+            summary
+                .hypotheses
+                .iter()
+                .any(|h| h.funding == Funding::Grant && h.tier == EconomyTier::Standard)
+        );
+        assert!(
+            summary
+                .hypotheses
+                .iter()
+                .any(|h| h.funding == Funding::Standard && h.tier == EconomyTier::Abundant)
+        );
+
+        // Simulate an opponent that already fielded 38,000 in assets+losses by frame 1600
+        // without boosted mining income.
+        for step in 1..=20 {
+            summary = filter.update(&Observation {
+                frame: step * 16,
+                dt: 16,
+                observed_buildings: 12_000,
+                observed_field: 22_000,
+                observed_factories: 3,
+                observed_workers: 2,
+                raw_income900: 1_200,
+                raw_production900: 2_000,
+                destroyed_value_delta: if step == 1 { 6_000 } else { 0 },
+                is_computer: true,
+                ..Default::default()
+            });
+        }
+        assert_eq!(summary.dominant_funding, Funding::Grant);
+        assert_eq!(
+            summary.hypotheses.iter().map(|h| h.prob_bps).sum::<u32>(),
+            SCALE_BPS
+        );
+    }
+
+    #[test]
+    fn hidden_army_and_cash_share_the_same_unexplained_budget() {
+        let mut filter = BeliefFilter::new(false);
+        let summary = filter.update(&Observation {
+            frame: 3_600,
+            dt: 0,
+            observed_buildings: 0,
+            observed_field: 0,
+            raw_income900: 1_000,
+            raw_production900: 1_000,
+            is_computer: false,
+            ..Default::default()
+        });
+        for h in &summary.hypotheses {
+            assert!(
+                h.estimated_cash + h.constrained_hidden_army <= h.funding.starting_cash(),
+                "cash {} + hidden {} exceeds {} starting cash",
+                h.estimated_cash,
+                h.constrained_hidden_army,
+                h.funding.starting_cash()
+            );
+        }
     }
 
     #[test]

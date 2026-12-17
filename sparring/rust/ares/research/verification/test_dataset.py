@@ -145,6 +145,27 @@ def _write_jsonl(path, objs, gz=False):
         path.write_text(text, encoding="utf-8")
 
 
+def _write_observations(path, observations, gz=False):
+    text = "\n".join(["BOOT"] + [json.dumps(o) for o in observations]) + "\n"
+    if gz:
+        with gzip.open(path, "wb") as f:
+            f.write(text.encode("utf-8"))
+    else:
+        path.write_text(text, encoding="utf-8")
+
+
+RULES = """
+[HTNK]
+Cost=900
+[E1]
+Cost=200
+[NAWEAP]
+Cost=2000
+[GHOST]
+Cost=500
+"""
+
+
 class DatasetTests(unittest.TestCase):
     def test_swap_alignment_gz_and_sentinel(self):
         with TemporaryDirectory() as tmp:
@@ -158,6 +179,8 @@ class DatasetTests(unittest.TestCase):
                 d.mkdir(parents=True)
 
             # Game 0000: swap=False (Ares is p1, foe is p2), plain jsonl + truncated sentinel
+            rules = Path(tmp) / "rulesmd.ini"
+            rules.write_text(RULES, encoding="ascii")
             steps0 = [
                 _make_step(0, 448, cash=1000, own_unit_val=3000, vis_enemy_val=1200),
                 _make_step(1, 896, cash=1200, own_unit_val=3400, vis_enemy_val=1000),
@@ -177,6 +200,17 @@ class DatasetTests(unittest.TestCase):
             ]
             _write_jsonl(g0 / "ares.learn.jsonl", steps0, gz=False)
             _write_jsonl(g0 / "positions.jsonl", snaps0, gz=False)
+            _write_observations(g0 / "ares.tap.in.gz", [
+                {"frame": 448, "enemies": [
+                    {"type": "HTNK", "category": "vehicle", "health": 50, "owner": "p2"},
+                    {"type": "E1", "category": "infantry", "health": 100, "owner": "p2"},
+                    {"type": "NAWEAP", "category": "building", "health": 100, "owner": "p2"},
+                    {"type": "GHOST", "category": "vehicle", "health": 100, "owner": "Neutral"},
+                ]},
+                {"frame": 896, "enemies": [
+                    {"type": "HTNK", "category": "vehicle", "health": 25, "owner": "p2"},
+                ]},
+            ], gz=True)
 
             # Game 0001: swap=True (Ares is STILL p1, foe is STILL p2; swap only swaps waypoints), .gz for both!
             steps1 = [_make_step(0, 450, cash=500, own_unit_val=2000, vis_enemy_val=500)]
@@ -187,6 +221,12 @@ class DatasetTests(unittest.TestCase):
             ]
             _write_jsonl(g1 / "ares.learn.jsonl.gz", steps1, gz=True)
             _write_jsonl(g1 / "positions.jsonl.gz", snaps1, gz=True)
+            _write_observations(g1 / "ares.tap.in", [
+                {"frame": 450, "enemies": [
+                    {"type": "HTNK", "category": "vehicle", "health": 100, "owner": "p2"},
+                    {"type": "NAWEAP", "category": "building", "health": 100, "owner": "p2"},
+                ]},
+            ], gz=False)
 
             # Game 0002: timeout, no positions.jsonl
             _write_jsonl(g2 / "ares.learn.jsonl", [_make_step(0, 16), _make_step(1, 32)], gz=False)
@@ -215,7 +255,8 @@ class DatasetTests(unittest.TestCase):
             (run_dir / "summary.json").write_text(json.dumps(summary), encoding="utf-8")
 
             out_dir = Path(tmp) / "out_ds"
-            manifest = dataset.build_dataset([run_dir], out_dir, stride=1)
+            costs = dataset.load_costs(rules)
+            manifest = dataset.build_dataset([run_dir], out_dir, stride=1, costs=costs)
             self.assertEqual(manifest["games_processed"], 3)
             self.assertEqual(manifest["games_skipped"], 2)
             self.assertEqual(manifest["opponent_forfeits_skipped"], 1)
@@ -236,12 +277,15 @@ class DatasetTests(unittest.TestCase):
             self.assertEqual(val_rows[2]["features"]["snap_foe_credits"], 999)
             self.assertEqual(bel_rows[2]["game_id"], "0001")
             self.assertEqual(bel_rows[2]["true_cash"], 999)
-            self.assertEqual(bel_rows[2]["true_hidden_army"], 2500 - 500)
+            # Full-price visible units only: HTNK=900, building and neutral excluded.
+            self.assertEqual(bel_rows[2]["true_hidden_army"], 2500 - 900)
             self.assertEqual(bel_rows[2]["true_spend900"], 2200 - 1000)
 
-            # Verify game 0000 belief at frame 448
-            self.assertEqual(bel_rows[0]["true_hidden_army"], 2800 - 1200)
+            # Verify game 0000 belief at frame 448: HTNK 900 + E1 200 visible.
+            self.assertEqual(bel_rows[0]["true_hidden_army"], 2800 - 1100)
             self.assertEqual(bel_rows[0]["true_cash"], 750)
+            # Half-health HTNK still counts at full rules cost, so only 100 is hidden.
+            self.assertEqual(bel_rows[1]["true_hidden_army"], 1000 - 900)
             self.assertEqual(bel_rows[0]["true_spend900"], 3200 - 1500)
 
             # Verify lanchester game 0000 step 0 (450->900): own_loss=500, enemy_loss=1800 -> won_trade=1
@@ -304,6 +348,51 @@ class DatasetTests(unittest.TestCase):
             self.assertEqual(m["counts"]["value"], 3)
             with self.assertRaises(ValueError):
                 dataset.build_dataset([run_dir], out_dir, stride=1)
+
+
+class HiddenLabelTests(unittest.TestCase):
+    """true_hidden_army uses full prices and non-building visible units only."""
+
+    def _build(self, snap_unit_val, enemies, with_tap=True, with_costs=True, obs_frame=448):
+        with TemporaryDirectory() as tmp:
+            game = Path(tmp) / "0000"
+            game.mkdir(parents=True)
+            _write_jsonl(game / "ares.learn.jsonl", [_make_step(0, 448)])
+            _write_jsonl(game / "positions.jsonl", [
+                _make_snap(450, 1000, 3000, 4000, 500, 1000, snap_unit_val, 4000, 500),
+            ])
+            if with_tap:
+                _write_observations(game / "ares.tap.in.gz",
+                                    [{"frame": obs_frame, "enemies": enemies}], gz=True)
+            rules = Path(tmp) / "rulesmd.ini"
+            rules.write_text(RULES, encoding="ascii")
+            costs = dataset.load_costs(rules) if with_costs else None
+            out = dataset.build_game(game, {"id": "0000", "map": "PCOFDUNE.MAP", "side": 6,
+                                            "enemy_side": 0, "opponent": "native-brutal",
+                                            "seed": 1, "swap": False, "outcome": "loss"},
+                                     costs=costs)
+            return out["belief_rows"][0]["true_hidden_army"]
+
+    def test_damaged_visible_unit_is_not_hidden(self):
+        hidden = self._build(900, [{"type": "HTNK", "category": "vehicle",
+                                    "health": 25, "owner": "p2"}])
+        self.assertEqual(hidden, 0)
+
+    def test_buildings_defenses_neutral_and_unknown_types_are_not_subtracted(self):
+        enemies = [
+            {"type": "HTNK", "category": "vehicle", "health": 100, "owner": "p2"},
+            {"type": "NAWEAP", "category": "building", "health": 100, "owner": "p2"},
+            {"type": "HTNK", "category": "defense", "health": 100, "owner": "p2"},
+            {"type": "GHOST", "category": "vehicle", "health": 100, "owner": "Neutral"},
+            {"type": "UNKN", "category": "vehicle", "health": 100, "owner": "p2"},
+        ]
+        self.assertEqual(self._build(1400, enemies), 500)
+
+    def test_missing_tap_or_rules_or_frame_leaves_label_unknown(self):
+        enemies = [{"type": "HTNK", "category": "vehicle", "health": 100, "owner": "p2"}]
+        self.assertIsNone(self._build(1400, enemies, with_tap=False))
+        self.assertIsNone(self._build(1400, enemies, with_costs=False))
+        self.assertIsNone(self._build(1400, enemies, obs_frame=432))
 
 
 if __name__ == "__main__":

@@ -8,7 +8,7 @@ use crate::{
     world::{World, num},
 };
 use ares_strategy::{
-    belief::{BeliefSummary, EconomyTier},
+    belief::{BeliefSummary, EconomyTier, Funding},
     director::StrategicPosture,
     lanchester::BattlePrediction,
 };
@@ -211,6 +211,13 @@ fn tier_code(tier: EconomyTier) -> u8 {
     }
 }
 
+fn funding_code(funding: Funding) -> u8 {
+    match funding {
+        Funding::Standard => 0,
+        Funding::Grant => 1,
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn build_step(
     w: &World,
@@ -368,7 +375,9 @@ pub fn build_step(
                 "expected_income900": belief.expected_income900,
                 "expected_capacity900": belief.expected_capacity900,
                 "expected_cash": belief.expected_cash,
+                "expected_unspent": belief.expected_unspent,
                 "dominant_tier": tier_code(belief.dominant_tier),
+                "dominant_funding": funding_code(belief.dominant_funding),
                 "dominant_posture": format!("{:?}", belief.dominant_posture),
                 "economy_scale_bps": belief.economy_scale_bps,
                 "entropy_bps": belief.entropy_bps,

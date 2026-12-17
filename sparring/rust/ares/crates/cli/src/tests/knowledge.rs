@@ -138,7 +138,7 @@ fn economic_signal_and_strategy_are_per_owner_and_switch_on_new_evidence() {
 }
 
 #[test]
-fn bayesian_intel_populates_12_hypotheses_and_respects_ablation() {
+fn bayesian_intel_populates_24_hypotheses_and_respects_ablation() {
     let mut v = view();
     let mut m = Memory::default();
     let mut g = geography::Geography::default();
@@ -148,7 +148,7 @@ fn bayesian_intel_populates_12_hypotheses_and_respects_ablation() {
     v["enemies"] = json!([asset("f", "NAWEAP", 23), asset("l", "GATECH", 24)]);
     let k = observe(&mut m, &b, &v, &mut g, Default::default());
     let alpha = &k.enemies["alpha"];
-    assert_eq!(alpha.belief.hypotheses.len(), 12);
+    assert_eq!(alpha.belief.hypotheses.len(), 24);
     assert_eq!(
         alpha
             .belief

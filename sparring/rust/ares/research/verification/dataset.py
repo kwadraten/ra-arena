@@ -29,6 +29,9 @@ STATE_KEYS = (
     "orders_count",
 )
 DEFAULT_SNAP_TOLERANCE = 64
+ROOT = Path(__file__).resolve().parents[5]
+DEFAULT_RULES_PATH = ROOT / "ini" / "rulesmd.ini"
+BUILDING_CATEGORIES = ("building", "defense")
 
 
 def check(ok, msg):
@@ -68,6 +71,64 @@ def write_jsonl(path, rows):
     with path.open("w", encoding="utf-8", newline="\n") as f:
         for row in rows:
             f.write(json.dumps(row, separators=(",", ":")) + "\n")
+
+
+def load_costs(path):
+    """Parse section Cost= values from a rules INI. Section names keep their case."""
+    costs = {}
+    section = None
+    with Path(path).open(encoding="latin-1") as stream:
+        for raw in stream:
+            line = raw.split(";", 1)[0].strip()
+            if not line:
+                continue
+            if line.startswith("[") and line.endswith("]"):
+                section = line[1:-1].strip()
+                continue
+            if section is None or "=" not in line:
+                continue
+            key, value = line.split("=", 1)
+            if key.strip().lower() != "cost":
+                continue
+            try:
+                costs[section] = int(value.strip())
+            except ValueError:
+                continue
+    return costs
+
+
+def read_observations(game_dir):
+    """Read Ares tick observations keyed by frame; None when the tap stream is absent."""
+    game_dir = Path(game_dir)
+    path = None
+    for name in ("ares.tap.in.gz", "ares.tap.in"):
+        if (game_dir / name).is_file():
+            path = game_dir / name
+            break
+    if path is None:
+        return None
+    opener = gzip.open if path.suffix == ".gz" else Path.open
+    by_frame = {}
+    with opener(path, "rb") as stream:
+        for raw in stream:
+            line = raw.decode("utf-8-sig").strip()
+            if not line or line == "BOOT":
+                continue
+            observation = json.loads(line)
+            if isinstance(observation, dict) and observation.get("truncated") is True:
+                continue
+            if isinstance(observation, dict) and "frame" in observation:
+                by_frame[int(observation["frame"])] = observation
+    return by_frame
+
+
+def visible_enemy_unit_value(observation, costs):
+    """Full rules Cost of visible non-building enemy objects (same scope as the referee)."""
+    return sum(
+        costs.get(e.get("type"), 0)
+        for e in observation.get("enemies") or []
+        if e.get("category") not in BUILDING_CATEGORIES and e.get("owner") != "Neutral"
+    )
 
 
 def _find_snap_at_or_after(snaps, snap_frames, target_frame, tolerance):
@@ -134,7 +195,7 @@ def _game_id_from_meta(game_dir, meta_row):
     return game_dir.name
 
 
-def build_game(game_dir, meta_row, horizons=(450, 900, 1800), stride=1, snap_tolerance=DEFAULT_SNAP_TOLERANCE):
+def build_game(game_dir, meta_row, horizons=(450, 900, 1800), stride=1, snap_tolerance=DEFAULT_SNAP_TOLERANCE, costs=None):
     """Build value, belief, lanchester, and director records for a single game directory."""
     check(stride >= 1, "stride must be >= 1")
     game_dir = Path(game_dir)
@@ -152,6 +213,7 @@ def build_game(game_dir, meta_row, horizons=(450, 900, 1800), stride=1, snap_tol
     snaps = read_jsonl(pos_path) if pos_path is not None else []
     snaps.sort(key=lambda s: int(s["frame"]))
     snap_frames = [int(s["frame"]) for s in snaps]
+    observations = read_observations(game_dir)
 
     own_seat = "p1"
     foe_seat = "p2"
@@ -237,8 +299,11 @@ def build_game(game_dir, meta_row, horizons=(450, 900, 1800), stride=1, snap_tol
             if foe_p is not None and isinstance(belief, dict):
                 foe_stats = foe_p.get("stats") or {}
                 foe_unit_val = int(foe_stats.get("unitValue", 0))
-                vis_enemy_val = int(state.get("vis_enemy_value", 0))
-                true_hidden = max(0, foe_unit_val - vis_enemy_val)
+                observation = observations.get(frame) if observations is not None else None
+                true_hidden = None
+                if costs is not None and observation is not None:
+                    vis_unit_val = visible_enemy_unit_value(observation, costs)
+                    true_hidden = max(0, foe_unit_val - vis_unit_val)
                 true_cash = int(foe_p.get("credits", 0))
                 true_spend900 = None
                 if snap_900 is not None:
@@ -315,7 +380,7 @@ def build_game(game_dir, meta_row, horizons=(450, 900, 1800), stride=1, snap_tol
     }
 
 
-def build_dataset(run_dirs, out_dir, horizons=(450, 900, 1800), stride=1, snap_tolerance=DEFAULT_SNAP_TOLERANCE):
+def build_dataset(run_dirs, out_dir, horizons=(450, 900, 1800), stride=1, snap_tolerance=DEFAULT_SNAP_TOLERANCE, costs=None):
     """Build combined dataset tables from one or more league run directories."""
     run_dirs = [Path(d) for d in run_dirs]
     out_dir = Path(out_dir)
@@ -363,6 +428,7 @@ def build_dataset(run_dirs, out_dir, horizons=(450, 900, 1800), stride=1, snap_t
                 horizons=horizons,
                 stride=stride,
                 snap_tolerance=snap_tolerance,
+                costs=costs,
             )
             if not built["value_rows"]:
                 games_skipped += 1
@@ -407,18 +473,25 @@ def parse_args(argv):
     b.add_argument("--stride", type=int, default=1)
     b.add_argument("--horizons", type=int, nargs="+", default=[450, 900, 1800])
     b.add_argument("--snap-tolerance", type=int, default=DEFAULT_SNAP_TOLERANCE)
+    b.add_argument("--rules", type=Path, default=None,
+                   help="Rules INI used to price visible enemy units for true_hidden_army")
     return p.parse_args(argv)
 
 
 def main(argv=None):
     args = parse_args(sys.argv[1:] if argv is None else argv)
     if args.cmd == "build":
+        rules = args.rules
+        if rules is None and DEFAULT_RULES_PATH.is_file():
+            rules = DEFAULT_RULES_PATH
+        costs = load_costs(rules) if rules is not None else None
         manifest = build_dataset(
             args.run_dirs,
             args.out,
             horizons=tuple(args.horizons),
             stride=args.stride,
             snap_tolerance=args.snap_tolerance,
+            costs=costs,
         )
         print(json.dumps(manifest, indent=2))
 
