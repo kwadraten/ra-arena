@@ -269,26 +269,38 @@ internal static class Program
             var replayResp = await http.GetAsync($"http://127.0.0.1:{port}/api/replays/m-001");
             Require(replayResp.IsSuccessStatusCode, "HTTP replay download check failed");
 
-            // 6. Staged C++ bot discovery: only a fully validated win-x64
-            // artifact (bot.json + schemaVersion 1 build.json + matching
-            // native bot.exe) may enter the lineup.
+            // 6. Staged C++ bot discovery: only a fully validated host-target
+            // artifact (bot.json + schemaVersion 1 build.json + matching native
+            // executable) may enter the lineup.
             Require(new EloConfig().BotsDir == "runtime/cpp-bots", "Default BotsDir must be runtime/cpp-bots");
             string cppRoot = Path.Combine(tmp, "cpp-bots");
-            byte[] image = FakeWinX64Image();
+            string target = CppStaging.Target;
+            byte[] image = target == "win-x64" ? FakeWinX64Image() : FakeLinuxX64Image();
             string imageSha = Convert.ToHexString(
                 System.Security.Cryptography.SHA256.HashData(image)).ToLowerInvariant();
             StageBot(cppRoot, "goodbot", image, imageSha);
-            byte[] excessiveStack = (byte[])image.Clone();
-            excessiveStack[0xE0] = 1; // 8 MiB + 1 byte in SizeOfStackReserve
-            string excessiveStackSha = Convert.ToHexString(
-                System.Security.Cryptography.SHA256.HashData(excessiveStack)).ToLowerInvariant();
-            StageBot(cppRoot, "oversized-stack", excessiveStack, excessiveStackSha);
+            if (target == "win-x64")
+            {
+                byte[] excessiveStack = (byte[])image.Clone();
+                excessiveStack[0xE0] = 1; // 8 MiB + 1 byte in SizeOfStackReserve
+                string excessiveStackSha = Convert.ToHexString(
+                    System.Security.Cryptography.SHA256.HashData(excessiveStack)).ToLowerInvariant();
+                StageBot(cppRoot, "oversized-stack", excessiveStack, excessiveStackSha);
+            }
+            else
+            {
+                // Foreign PE image must be rejected on linux-x64 even with matching hash.
+                byte[] foreignPe = FakeWinX64Image();
+                string foreignSha = Convert.ToHexString(
+                    System.Security.Cryptography.SHA256.HashData(foreignPe)).ToLowerInvariant();
+                StageBot(cppRoot, "foreign-image", foreignPe, foreignSha);
+            }
             // Unbuilt source directories are not official input.
             Directory.CreateDirectory(Path.Combine(cppRoot, "source-bot"));
             File.WriteAllText(Path.Combine(cppRoot, "source-bot", "main.cpp"), "int main() { return 0; }", new UTF8Encoding(false));
             // Bare executables are not official input.
             Directory.CreateDirectory(Path.Combine(cppRoot, "bare-exe"));
-            File.WriteAllBytes(Path.Combine(cppRoot, "bare-exe", "bot.exe"), image);
+            File.WriteAllBytes(Path.Combine(cppRoot, "bare-exe", CppStaging.ExecutableName), image);
             // Receipt hash must match the staged executable.
             StageBot(cppRoot, "bad-hash", image, new string('0', 64));
 
@@ -379,15 +391,27 @@ internal static class Program
         return bytes;
     }
 
+    /// Minimal fake ELF64 x86-64 image that satisfies the native linux-x64 header gate.
+    private static byte[] FakeLinuxX64Image()
+    {
+        var bytes = new byte[128];
+        "\u007fELF\u0002\u0001"u8.CopyTo(bytes);
+        bytes[16] = 2;    // ET_EXEC
+        bytes[18] = 0x3e; // EM_X86_64
+        return bytes;
+    }
+
     private static void StageBot(string root, string name, byte[] image, string binarySha)
     {
+        string target = CppStaging.Target;
+        string toolchain = target == "win-x64" ? "msvc-self-test" : "g++-13";
         string dir = Path.Combine(root, name);
         Directory.CreateDirectory(dir);
-        File.WriteAllBytes(Path.Combine(dir, "bot.exe"), image);
+        File.WriteAllBytes(Path.Combine(dir, CppStaging.ExecutableName), image);
         File.WriteAllText(Path.Combine(dir, "bot.json"),
             """{"language":"cpp","sides":[1],"sources":["main.cpp"],"name":"fixture","version":"1.0"}""", new UTF8Encoding(false));
         File.WriteAllText(Path.Combine(dir, "build.json"),
-            $$"""{"schemaVersion":1,"target":"win-x64","sourceSha256":"{{new string('a', 64)}}","binarySha256":"{{binarySha}}","toolchain":"msvc-self-test"}""",
+            $$"""{"schemaVersion":1,"target":"{{target}}","sourceSha256":"{{new string('a', 64)}}","binarySha256":"{{binarySha}}","toolchain":"{{toolchain}}"}""",
             new UTF8Encoding(false));
     }
 

@@ -21,22 +21,22 @@
 
 候选排序模型只能**给裁判当步给出的合法候选排序**，不能创造动作。
 
-- **赛道与构建**：两臂均为 `kind: "cpp"`，`path` 指向 `python tools/build-cpp-bot.py` 产出的预构建 staging 目录（`bot.json` + `build.json` + `bot.exe`）；不用 `kind: "exe"`、不直接指 `.exe`、不指源码目录。见 [C++ 提交规范](cpp-submission.md)。
+- **赛道与构建**：两臂均为 `kind: "cpp"`，`path` 指向 `python3 tools/build-cpp-bot.py` 产出的预构建 staging 目录（`bot.json` + `build.json` + `bot` ELF，Windows 本地开发为 `bot.exe`）；不用 `kind: "exe"`、不直接指可执行文件、不指源码目录。见 [C++ 提交规范](cpp-submission.md)。
 - **协议**：`kind: "cpp"` 必须使用 v2——`ready` 报 `protocolVersion: 2`，返回侧用 `actionIds` 数组、`r:` 参数化请求或 `"wait"`；`actionIds` 不得超过 `maxOrdersPerStep`，同一执行者/同一生产类别每步最多一条。模型的输出即候选 id 的**有序列表或单选**，全部取自当步 `actions`。
 - **可观测边界**：特征只能取自本席当步 `BotView`（v2 公开字段全集）与本席自身维护的状态；不得读取裁判核对信息、其他席位观测、回放或对手私有实现。
-- **沙箱边界**：每席在 Windows Job + AppContainer 下运行，256 MiB `workerMemoryMb` 默认；进程不得依赖读取 bot 目录外的文件、网络、注册表或创建子进程——**模型权重只能以 `constexpr` 表等形式内嵌进源码**（与提交规范"不允许二进制文件"一致），不得外置权重文件在运行时加载。本约束针对主办方自研 bot；选手提交同样只接受源码内嵌参数，主办方不得向选手额外索取权重/训练文件。
+- **沙箱边界**：每席在 Linux cgroups 轻量隔离下运行，256 MiB `workerMemoryMb` 默认；进程不得依赖读取 bot 目录外的文件、网络或创建子进程——**模型权重只能以 `constexpr` 表等形式内嵌进源码**（与提交规范"不允许二进制文件"一致），不得外置权重文件在运行时加载。本约束针对主办方自研 bot；选手提交同样只接受源码内嵌参数，主办方不得向选手额外索取权重/训练文件。
 - **确定性**：同一输入必须得到同一排序；含采样的实现必须以固定种子运行并在载荷清单中记录。回放校验不通过的对局整批作废。
 - **失败兜底**：模型缺失、初始化失败或单步推理异常时，必须回退到与 R 相同的兜底规则并返回合法应答（空 `actionIds` 即等待，或 `actionId:"wait"`），不得弃答、崩溃或进入 `crashed`/`runtime_error` 类别。兜底触发的步数应可统计并在报告中披露。
 
 ## 3. 正式复测环境与门控
 
-正式复测**只认本机 Windows x64**；非 Windows 运行必须加 `--allow-unsandboxed-cpp`（无沙箱、永不排名），其结果一律不构成验收证据。
+正式复测**只认 Linux x64（cgroups 轻量隔离）**；未启用隔离的自测运行（含 `--allow-unsandboxed-cpp`）或非正式平台运行一律不构成验收证据。
 
 | 项 | 要求 |
 | --- | --- |
-| 构建 | `tools/build-cpp-bot.py` 统一构建（MSVC `cl`、C++20、`/O2 /MT`、win-x64）；两臂各留 staging 回执 `build.json`（`sourceSha256`/`binarySha256`） |
-| 正式门控 | 所有计入验收的对局必须显式 **`--ranked-cpp` + `--trace none`**：该开关要求 Win64 VERA headless lockstep、只有 staged C++ 或 native AI 席位、CPU 限额生效且无任何 trust 旁路；正式配置不得设 `trustedBots`，不得加 `--allow-exe-bots`，凡含 `exe` 陪练的桌一律不进验收 |
-| 无头主机 | 本仓库 `target/release/ra-arena-vera.exe`，记录 SHA-256；不混用其他检出 |
+| 构建 | `tools/build-cpp-bot.py` 统一构建（固定版本 `g++` / `clang++`、C++20、`-O2`、`linux-x64`）；两臂各留 staging 回执 `build.json`（`sourceSha256`/`binarySha256`） |
+| 正式门控 | 所有计入验收的对局必须显式 **`--ranked-cpp` + `--trace none`**：该开关要求 Linux x64 VERA headless lockstep（cgroups 轻量隔离）、只有 staged C++ 或 native AI 席位、CPU 限额生效且无任何 trust 旁路；正式配置不得设 `trustedBots`，不得加 `--allow-exe-bots`，凡含 `exe` 陪练的桌一律不进验收 |
+| 无头主机 | 本仓库 `target/release/ra-arena-vera`，记录 SHA-256；不混用其他检出 |
 | 游戏素材 | `runtime/yr` 完整 YR 素材，经 `RA_ARENA_GAME_DIR` 指定 |
 | 运行方式 | `--engine vera --mode headless --timing lockstep`，不加 `--no-cpu-limit`（否则整局不计排名） |
 | 回放完整性 | 至少全部非胜局用 `ra-arena-vera verify --replay` 校验状态哈希 |
@@ -90,10 +90,10 @@
 - **有效性**：`invalid` = 0 计入目标（发生则须查明并披露原因）；`timingFault` = 0。
 - **平台停顿**：`platformStalls` 逐席 ≤ 轮次容许（默认 3）；超容许即整轮无效，与弃权同等对待。
 - **CPU/墙钟**：单步含模型推理 ≤ `botMs`（600 ms CPU），软墙钟 2000/首步 4000/硬墙钟 10000 ms 不变；正式批不得加 `--no-cpu-limit`。
-- **沙箱**：全程在 `--ranked-cpp` 门控下运行，每席 Job + AppContainer，无网络、无 bot 目录外文件读取；评测机断网重放不影响结果。
+- **沙箱**：全程在 `--ranked-cpp` 门控下运行，每席 Linux cgroups 轻量隔离，无网络、无 bot 目录外文件读取；评测机断网重放不影响结果。
 - **回放可校验**：抽样局（含全部非胜局）`verify --replay` 通过；两臂各至少一局完整哈希验证。
 
-**另行剖析（非验收门槛）**：正式批关闭 trace。需要逐步耗时分布时，在同一 Windows 裁判、同一配置下单独运行合成 C++ 规则/模型基线，加 `--trace own --trace-bot <所测名称>` 测 p95/p99；剖析局不排名、不计胜率。
+**另行剖析（非验收门槛）**：正式批关闭 trace。需要逐步耗时分布时，在同一 Linux 裁判、同一配置下单独运行合成 C++ 规则/模型基线，加 `--trace own --trace-bot <所测名称>` 测 p95/p99；剖析局不排名、不计胜率。
 
 ## 8. 地图与阶段判据
 
@@ -131,17 +131,17 @@
 4. §6 的配对统计与判定结论（采纳/不弃用/不采纳/证据不足）。
 5. §8 的阶段诊断与非胜局逐案说明。
 6. §7 的硬门槛逐项结果；如做过 §7 另行剖析，附合成基线 p95/p99 并注明其 unranked 属性。
-7. 复现命令（PowerShell，仓库根目录，`--out` 新目录）。
+7. 复现命令（bash，仓库根目录，`--out` 新目录）。
 
 ## 11. 外推边界
 
 - 本规范下的结论只覆盖 §4 矩阵：**四张官方正版地图（`ice`、`hail-mary`、`egypt`、`dune`）、1v1（1 待评 + 1 C++ 陪练）、VERA 无头 lockstep、`--ranked-cpp` 门控**。不得把任何单机遭遇战 `iron-vs-brutal` 或多人混战批次直接外推为 1v1 验收结论；不同赛制在目标选择、第三方干扰与收尾判据上都不同。
 - 反向同样成立：1v1 验收结论不构成对多人混战、组队或在线对局的承诺；需要时另立矩阵。
-- 非 `--ranked-cpp` 的对局（unranked 开发自测、非 Windows `--allow-unsandboxed-cpp` 本机跑、合成基线剖析批）只能作为探索性参考并注明来源与局限，不进入判定。
+- 非 `--ranked-cpp` 的对局（unranked 开发自测、无沙箱 `--allow-unsandboxed-cpp` 本机跑、合成基线剖析批）只能作为探索性参考并注明来源与局限，不进入判定。
 
 ## 12. 参考
 
-- [C++ 提交规范](cpp-submission.md)（bot.json、统一构建 CLI、staging、`kind: "cpp"` 门控）· [C++ Windows 部署](cpp-windows-deployment.md)（AppContainer+Job）
+- [C++ 提交规范](cpp-submission.md)（bot.json、统一构建 CLI、staging、`kind: "cpp"` 门控）· [C++ Linux 部署](cpp-linux-deployment.md)（cgroups 轻量隔离）
 - [标准化评测规范](evaluation.md)（1v1 参数、统一 Elo 算分）· [外部 bot 协议 v2](bot-protocol.md)
 - [1v1 自测模板](../examples/ladder/) · [起点 bot](../examples/ladder/minimal-cpp-bot/) · [SDK](../examples/cpp-sdk/)
 - 构建工具：`tools/build-cpp-bot.py`；Trace/计时剖析：[Trace 指南](trace.md)

@@ -59,8 +59,10 @@ internal sealed class BotSession : IDisposable
     internal int Seat;
     private int _lastObservationBytes = 4096;
     private string? _observationFormat;
-    internal ulong? PeakCommitBytes => OperatingSystem.IsWindows() && _limit is WindowsCppSandbox sandbox
-        ? sandbox.PeakCommitBytes : null;
+    internal ulong? PeakCommitBytes =>
+        OperatingSystem.IsWindows() && _limit is WindowsCppSandbox winSandbox ? winSandbox.PeakCommitBytes :
+        OperatingSystem.IsLinux() && _limit is LinuxCppSandbox linuxSandbox ? linuxSandbox.PeakCommitBytes :
+        null;
     private bool _chunkObservations;
     internal bool WantsMatchInfo { get; private set; }
 
@@ -120,6 +122,14 @@ internal sealed class BotSession : IDisposable
                 process = sandbox.Process;
                 session = new(process, limit, launch, sandbox.Input, sandbox.Output, sandbox.Error);
             }
+            else if (launch.LinuxCgroup)
+            {
+                if (!OperatingSystem.IsLinux()) throw new PlatformNotSupportedException("Linux cgroups sandbox requires Linux");
+                var sandbox = LinuxCppSandbox.Start(path, memoryMb, bot.ExecutableHash);
+                limit = sandbox;
+                process = sandbox.Process;
+                session = new(process, limit, launch, sandbox.Input, sandbox.Output, sandbox.Error);
+            }
             else
             {
                 process = Process.Start(info) ?? throw new InvalidOperationException("Worker did not start");
@@ -134,6 +144,8 @@ internal sealed class BotSession : IDisposable
                 PreparedBot.StartupLimit - bot.LoadTime - startup.Elapsed, ct, maxReplyBytes: BotProtocol.ReadyBytes);
             if (!msg.ValidReady(launch.CanNegotiateBinary))
                 throw BotFault.Create("protocol_error");
+            if (OperatingSystem.IsLinux() && limit is LinuxCppSandbox linuxCgroup)
+                linuxCgroup.VerifyConfined();
             if (Environment.GetEnvironmentVariable("RA_ARENA_NO_BINARY_GRID") != "1")
                 session._observationFormat = msg.ObservationFormat;
             (session.WantsMatchInfo, session._chunkObservations) = BotProtocol.NegotiateMatch(msg.Capability);
@@ -150,13 +162,16 @@ internal sealed class BotSession : IDisposable
         catch (Exception e)
         {
             if (session is not null)
+            {
                 session.Dispose();
+                if (e is SandboxHostException) throw;
+            }
             else
             {
                 limit?.Dispose();
                 if (process is not null) { Stop(process); process.Dispose(); }
-                if (launch.AppContainer && e is not OperationCanceledException)
-                    throw new InvalidOperationException($"AppContainer launch failed: {e.Message}", e);
+                if (launch.Isolated && e is not OperationCanceledException)
+                    throw new InvalidOperationException($"{launch.WorkerKind} launch failed: {e.Message}", e);
             }
             if (e is IOException or UnauthorizedAccessException or InvalidOperationException or System.ComponentModel.Win32Exception)
                 throw BotFault.Create("crashed");
@@ -424,6 +439,9 @@ internal sealed class BotSession : IDisposable
 
     private TimeSpan CpuTime()
     {
+        if (OperatingSystem.IsLinux() && _limit is LinuxCppSandbox linuxSandbox &&
+            linuxSandbox.TryCpuTime() is { } cgroupCpu)
+            return cgroupCpu;
         try { _worker.Refresh(); return _worker.TotalProcessorTime; }
         catch (Exception e) when (e is InvalidOperationException or System.ComponentModel.Win32Exception)
         {
@@ -529,9 +547,9 @@ internal sealed class BotSession : IDisposable
         if (_pending is { } pending)
             _ = pending.ContinueWith(t => _ = t.Exception, TaskContinuationOptions.OnlyOnFaulted |
                 TaskContinuationOptions.ExecuteSynchronously);
-        if (_launch.AppContainer)
+        if (_launch.Isolated)
         {
-            _limit!.Dispose(); // the AppContainer launcher owns both the process and all three pipes
+            _limit!.Dispose(); // the sandbox launcher owns both the process and all three pipes
             return;
         }
         _limit?.Dispose();

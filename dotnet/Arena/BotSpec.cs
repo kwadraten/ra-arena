@@ -5,17 +5,29 @@ using System.Text.Json.Serialization;
 
 namespace RaArena;
 
-internal readonly record struct BotLaunch(string WorkerKind, bool AppContainer,
+internal enum BotSandbox { None, WindowsAppContainer, LinuxCgroup }
+
+internal readonly record struct BotLaunch(string WorkerKind, BotSandbox Sandbox,
     bool ChargeBetweenRequests, bool CanNegotiateBinary, bool WorkerErrors)
 {
+    internal bool AppContainer => Sandbox == BotSandbox.WindowsAppContainer;
+    internal bool LinuxCgroup => Sandbox == BotSandbox.LinuxCgroup;
+    internal bool Isolated => Sandbox != BotSandbox.None;
+
     public static BotLaunch Resolve(BotSpec spec, bool windows, bool linux) => spec.Kind switch
     {
-        "exe" => new("external", AppContainer: false, ChargeBetweenRequests: false,
+        "exe" => new("external", BotSandbox.None, ChargeBetweenRequests: false,
             CanNegotiateBinary: false, WorkerErrors: false),
-        "cpp" when windows || (linux && spec.AllowUnsandboxedCpp) =>
-            new(windows ? "cpp-appcontainer" : "cpp-unsandboxed", AppContainer: windows,
+        "cpp" when windows =>
+            new("cpp-appcontainer", BotSandbox.WindowsAppContainer,
                 ChargeBetweenRequests: true, CanNegotiateBinary: true, WorkerErrors: false),
-        "wasm" when windows => new("wasmtime-appcontainer", AppContainer: true,
+        "cpp" when linux && spec.AllowUnsandboxedCpp =>
+            new("cpp-unsandboxed", BotSandbox.None,
+                ChargeBetweenRequests: true, CanNegotiateBinary: true, WorkerErrors: false),
+        "cpp" when linux =>
+            new("cpp-cgroup", BotSandbox.LinuxCgroup,
+                ChargeBetweenRequests: true, CanNegotiateBinary: true, WorkerErrors: false),
+        "wasm" when windows => new("wasmtime-appcontainer", BotSandbox.WindowsAppContainer,
             ChargeBetweenRequests: true, CanNegotiateBinary: false, WorkerErrors: true),
         _ => throw new InvalidOperationException("This platform has no compatible sandbox"),
     };

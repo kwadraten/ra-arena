@@ -121,11 +121,13 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
         if (allowUnsandboxedCpp && (!OperatingSystem.IsLinux() || !useCpp))
             throw new ArgumentException("--allow-unsandboxed-cpp is for trusted, unranked Linux C++ development only");
         if (!RankedCpp) return;
-        if (!OperatingSystem.IsWindows() || CppBotArtifact.Target != "win-x64" ||
+        bool supportedRankedTarget = (OperatingSystem.IsLinux() && CppBotArtifact.Target == "linux-x64") ||
+            (OperatingSystem.IsWindows() && CppBotArtifact.Target == "win-x64");
+        if (!supportedRankedTarget ||
             !useCpp || plan.Bots.Values.Any(bot => !bot.Cpp) || allowExe || allowUnsandboxedCpp ||
             plan.Settings.TrustedBots || Mode != "headless" || Timing.Mode != "lockstep" ||
             !Timing.Ranked || Trace != "none")
-            throw new ArgumentException("--ranked-cpp requires Win64 VERA headless lockstep, only staged C++ bots (or native AI seats), CPU limits, --trace none and no trust bypass");
+            throw new ArgumentException("--ranked-cpp requires Linux x64 (cgroups) or Win64 VERA headless lockstep, only staged C++ bots (or native AI seats), CPU limits, --trace none and no trust bypass");
     }
 
     private string? MapChoice(ArenaConfig cfg) => Map ?? cfg.Map ??

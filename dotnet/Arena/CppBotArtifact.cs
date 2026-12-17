@@ -24,6 +24,14 @@ internal sealed record CppBotArtifact(string Executable, CppBuildReceipt Build, 
         _ => throw new PlatformNotSupportedException("C++ bot artifacts require Windows x64 or Linux x64"),
     };
 
+    internal static bool IsRankedToolchain(string target, string toolchain) => target switch
+    {
+        "linux-x64" => toolchain.StartsWith("g++-", StringComparison.Ordinal) ||
+                       toolchain.StartsWith("clang++-", StringComparison.Ordinal),
+        "win-x64" => toolchain.StartsWith("msvc-", StringComparison.Ordinal),
+        _ => false,
+    };
+
     internal static CppSubmissionMetadata LoadMetadata(string directory)
     {
         RequirePlainDirectory(directory);

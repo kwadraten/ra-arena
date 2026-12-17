@@ -14,7 +14,7 @@
 
 相对 `path` 以配置文件目录为基准；`args` 可省略，由 Arena 直接传给进程，不经 shell。**只允许执行可信的程序**：使用可信配置里的 `trustedBots: true`，或 `run --allow-exe-bots`。原生程序与 Arena 同账号运行，可访问该账号能访问的文件、环境和网络；协议及计时限制不构成沙箱。不要把源码路径、源码或秘密放进 `args`；它们在系统进程列表里可见。
 
-C++ 提交的正式赛道是 `kind: "cpp"`，`path` 指向预构建 staging 目录（含 `bot.json`、`build.json` 回执与 `bot.exe`），构建、门控和复测要求见 [C++ 提交规范](cpp-submission.md) 与 [C++ Windows 部署](cpp-windows-deployment.md)。`cpp` 与 `exe` 同为外部进程：源码不复制进输出、错误只报类别；`cpp` 不接受 `args`，`trustedBots`/`--allow-exe-bots` 与 `cpp` 无关，排名对局要求显式 `--ranked-cpp` 与 `--trace none`。非隐藏的 `cpp` 席位可以作为 trace 目标记录 `act.log`。
+C++ 提交的正式赛道是 `kind: "cpp"`，`path` 指向预构建 staging 目录（含 `bot.json`、`build.json` 回执与 `bot` ELF，Windows 本地开发为 `bot.exe`），构建、门控和复测要求见 [C++ 提交规范](cpp-submission.md) 与 [C++ Linux 部署](cpp-linux-deployment.md)。`cpp` 与 `exe` 同为外部进程：源码不复制进输出、错误只报类别；`cpp` 不接受 `args`，`trustedBots`/`--allow-exe-bots` 与 `cpp` 无关，排名对局要求显式 `--ranked-cpp` 与 `--trace none`。非隐藏的 `cpp` 席位可以作为 trace 目标记录 `act.log`。
 
 ## 握手与帧格式
 
@@ -42,7 +42,7 @@ C++ 提交的正式赛道是 `kind: "cpp"`，`path` 指向预构建 staging 目�
 - **CPU** 在发出观测前、应答时及等待期间采样 bot 进程 CPU 时间，并限制单步或可选的超额储备。Windows 的进程周期数只用于诊断。预算包括进程的解析、策略与序列化（包括日志）。C++ 与 Wasm 以握手完成或上次应答时的进程 CPU 为基线，两次请求之间的计算计入下一步。若已测得 CPU 超限，即使同一步收到错误回复也按 `cpu_limit` 裁定。储备仍足够时保留原错误。`--no-cpu-limit` 关闭 CPU 裁定并使比赛不计排名。
 - **锁步墙钟** 默认软墙钟 2000 ms、首步 4000 ms、硬墙钟 10000 ms（CPU 限额或软墙钟提高时随之增长）。合法回复 CPU 合规但超过软墙钟时仍提交，裁判记录 `platform_stall`。超出整轮停顿容许次数或触及硬墙钟的 CPU 合规轮次判无效，独立于 bot 故障。可通过 `--bot-wall-ms`、`--bot-first-wall-ms`、`--bot-hard-wall-ms` 和 `--max-platform-stalls` 配置。
 - **即时期限** 为 VERA 的 `intervalFrames × 22 ms`。逾期为 `WAIT`，丢弃晚到回复或故障，忙时不给进程积压观测。CnCNet 不应用 VERA 即时决策期限。
-- **进程**：Windows 在 `BOOT` 前尽力装入 Job，限制 1 个活跃进程，默认每进程 256 MiB 提交内存（`workerMemoryMb` 可配），并在结束时清理；任意原生程序可以在启动握手前执行，Job 不隔离文件/网络。Linux/macOS 不设等效 Job 或 OS 内存/进程配额。Windows 的 `cpp` 席位固定走每席 AppContainer+Job 启动（席位开放验收清单见 [C++ Windows 部署](cpp-windows-deployment.md)）；非 Windows 仅能加 `--allow-unsandboxed-cpp` 做可信本机自测。Arena 为照此设置工作的 .NET 程序传入 `DOTNET_GCHeapHardLimit`（配置内存的一半），不是原生进程内存上限。
+- **进程**：Linux x64 的 `cpp` 席位默认采用每席 **cgroups 轻量隔离**（`cpp-cgroup`），限制 1 个活跃进程（`pids.max=1`）、默认每进程 256 MiB 内存上限（`memory.max`，`workerMemoryMb` 可配，禁用 swap 逃逸）、`RLIMIT_CORE=0` / `RLIMIT_STACK=8 MiB` / `RLIMIT_FSIZE=0`、只读席位目录、可选空网络命名空间并在结束时整组清理（验收清单见 [C++ Linux 部署](cpp-linux-deployment.md)）；无 cgroups v2 写权限的受限 Linux 本机自测可显式加 `--allow-unsandboxed-cpp`（无沙箱）。Windows 保留 AppContainer+Job 用于本地开发或历史兼容（见 [Windows 部署规范（历史）](cpp-windows-deployment.md)）；任意原生程序可以在启动握手前执行，单独的 Job/计时不构成完整沙箱；macOS 不设等效 OS 内存/进程配额。Arena 为照此设置工作的 .NET 程序传入 `DOTNET_GCHeapHardLimit`（配置内存的一半），不是原生进程内存上限。
 
 错误类别见[公开定义](../examples/cpp-sdk/arena.toml)的 `messages.categories`。遇到回复错误，先核对 `messages.act.protocol_error` 与 `messages.act.invalid_action`。前者用于检查字段组合、数组和日志格式，后者用于检查本步授权、重复通道与指令数量。进程故障和超时请结合裁判记录排查。
 

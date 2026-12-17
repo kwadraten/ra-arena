@@ -4,7 +4,7 @@
 
 以《红色警戒2：尤里的复仇》真实即时战略对抗评估参赛 Agent 的算法设计和工程实现。同一轮所有 Agent 使用同一份完整的[参赛提示词](../examples/ladder/AGENT_PROMPT.md)。启动者必须按本轮评测计划将全部特殊要求填入模板的 `{ADDITIONAL_CONDITIONS}`，核对国家选择、`sides` 声明和子代理规则后再启动。不得留空或直接发送未替换的模板。开发过程不限 Token、不限时间；正式对局的运行预算一致。因额度中断而恢复时，仅向选手发送「继续」。不接触隐藏评测材料。
 
-正式提交只收 C++20 源码（含本地 C++ 头文件、可选的源码内嵌权重和 `bot.json`），见[参赛规范](cpp-submission.md)。正式复测使用 Windows x64 上的 VERA 无头裁判；Linux 功能自测不计排名。本地兼容对局不计排名。
+正式提交只收 C++20 源码（含本地 C++ 头文件、可选的源码内嵌权重和 `bot.json`），见[参赛规范](cpp-submission.md)。正式复测使用 Linux x64 上的 VERA 无头裁判与 cgroups 轻量隔离（见[Linux 部署规范](cpp-linux-deployment.md)）；本地开发自测与 Windows 兼容对局均不计排名。
 
 ## 2. 四张地图、1v1 循环评测
 

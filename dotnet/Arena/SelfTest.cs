@@ -69,6 +69,7 @@ internal static class SelfTest
     public static async Task RunAsync()
     {
         CheckMatchLimits();
+        CheckLinuxCgroupSupport();
         CheckMapCatalog();
         CheckOnlineSpawn();
         CheckTerrainBitmap();
@@ -603,6 +604,65 @@ internal static class SelfTest
             catch (ArgumentException) { return; }
             throw new InvalidOperationException("Self-test accepted invalid run options");
         }
+    }
+
+    private static void CheckLinuxCgroupSupport()
+    {
+        var cppSpec = new BotSpec("cpp", "staged");
+        var linuxCgroup = BotLaunch.Resolve(cppSpec, windows: false, linux: true);
+        Require(linuxCgroup is { WorkerKind: "cpp-cgroup", Sandbox: BotSandbox.LinuxCgroup, LinuxCgroup: true, Isolated: true, AppContainer: false, ChargeBetweenRequests: true, CanNegotiateBinary: true },
+            "Linux C++ bots default to cgroups isolation");
+        var linuxUnsandboxed = BotLaunch.Resolve(cppSpec with { AllowUnsandboxedCpp = true }, windows: false, linux: true);
+        Require(linuxUnsandboxed is { WorkerKind: "cpp-unsandboxed", Sandbox: BotSandbox.None, Isolated: false },
+            "Linux --allow-unsandboxed-cpp selects unsandboxed dev worker");
+        var winAppContainer = BotLaunch.Resolve(cppSpec, windows: true, linux: false);
+        Require(winAppContainer is { WorkerKind: "cpp-appcontainer", Sandbox: BotSandbox.WindowsAppContainer, AppContainer: true, Isolated: true },
+            "Windows C++ bots keep AppContainer isolation");
+
+        Require(CppBotArtifact.IsRankedToolchain("linux-x64", "g++-13") &&
+                CppBotArtifact.IsRankedToolchain("linux-x64", "clang++-18") &&
+                !CppBotArtifact.IsRankedToolchain("linux-x64", "msvc-19.44") &&
+                !CppBotArtifact.IsRankedToolchain("linux-x64", "fixture") &&
+                CppBotArtifact.IsRankedToolchain("win-x64", "msvc-19.44") &&
+                !CppBotArtifact.IsRankedToolchain("win-x64", "g++-13"),
+            "ranked toolchain check enforces platform-appropriate pinned compilers");
+
+        Require(LinuxCppSandbox.ParseCgroupV2Path("0::/system.slice/ra-arena-elo.service\n") == "/system.slice/ra-arena-elo.service",
+            "parse cgroups v2 path from /proc/self/cgroup");
+        Require(LinuxCppSandbox.ParseCgroupV2Path("12:memory:/legacy\n0::/\n") == "/",
+            "parse unified root cgroup alongside hybrid lines");
+        Require(LinuxCppSandbox.ParseCgroupV2Path("1:name=systemd:/foo\n") is null,
+            "reject cgroups v1-only /proc/self/cgroup");
+        Require(LinuxCppSandbox.HasControllers("cpuset cpu io memory pids", "memory", "pids") &&
+                !LinuxCppSandbox.HasControllers("cpu io memory", "memory", "pids"),
+            "controller membership parsing");
+        Require(LinuxCppSandbox.ParseCpuUsageUsec("usage_usec 123456\nuser_usec 100000\nsystem_usec 23456\n") == 123456UL &&
+                LinuxCppSandbox.ParseCpuUsageUsec("user_usec 100\n") is null,
+            "parse usage_usec from cgroups v2 cpu.stat");
+        Require(LinuxCppSandbox.ParseNetnsMode(null) == LinuxNetnsMode.Auto &&
+                LinuxCppSandbox.ParseNetnsMode("required") == LinuxNetnsMode.Required &&
+                LinuxCppSandbox.ParseNetnsMode("off") == LinuxNetnsMode.Off,
+            "parse RA_ARENA_LINUX_NETNS modes");
+        bool badNetns = false;
+        try { _ = LinuxCppSandbox.ParseNetnsMode("bogus"); }
+        catch (SandboxHostException) { badNetns = true; }
+        Require(badNetns, "reject unknown RA_ARENA_LINUX_NETNS values");
+
+        string plainCmd = LinuxCppSandbox.BuildShellCommand(null);
+        Require(plainCmd.Contains("echo \"$$\" > \"$1\"", StringComparison.Ordinal) &&
+                plainCmd.Contains("ulimit -c 0", StringComparison.Ordinal) &&
+                plainCmd.Contains("ulimit -s 8192", StringComparison.Ordinal) &&
+                plainCmd.Contains("ulimit -f 0", StringComparison.Ordinal) &&
+                plainCmd.EndsWith("exec \"$2\"", StringComparison.Ordinal),
+            "cgroups shell bootstrap confines before exec without interpolating paths");
+        string netnsCmd = LinuxCppSandbox.BuildShellCommand("--user --map-root-user --net");
+        Require(netnsCmd.EndsWith("exec unshare --user --map-root-user --net -- \"$2\"", StringComparison.Ordinal),
+            "cgroups shell bootstrap chains unshare via exec");
+
+        bool badPath = false;
+        try { _ = LinuxCppSandbox.CombineCgroupPath("/sys/fs/cgroup", "/a/../b"); }
+        catch (SandboxHostException) { badPath = true; }
+        Require(badPath, "reject parent traversal in cgroup path");
     }
 
     private static void CheckOnlineSpawn()

@@ -1,6 +1,6 @@
 # 对局配置与输出
 
-Arena（.NET 8）默认调用 `ra-arena-vera`，以一个无头 VERA20K 主机推进 2–8 席。正式复测只采用 Windows x64 的 staged C++ 和 VERA 无头锁步；本地 [CnCNet 兼容后端](cncnet.md) 不参与排名。布置与启动见[项目入口](../README.md)。
+Arena（.NET 8）默认调用 `ra-arena-vera`，以一个无头 VERA20K 主机推进 2–8 席。正式复测只采用 Linux x64（cgroups 轻量隔离）的 staged C++ 和 VERA 无头锁步；本地 [CnCNet 兼容后端](cncnet.md) 不参与排名。布置与启动见[项目入口](../README.md)。
 
 ## 黑幕和当前视野
 

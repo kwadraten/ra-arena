@@ -176,17 +176,24 @@ internal static class ProtocolTest
     {
         var cpp = new BotSpec("cpp", "stage");
         var wasm = new BotSpec("wasm", "bot.wasm");
-        require(BotLaunch.Resolve(cpp, true, false) == new BotLaunch("cpp-appcontainer", true, true, true, false)
-            && BotLaunch.Resolve(wasm, true, false) == new BotLaunch("wasmtime-appcontainer", true, true, false, true)
-            && BotLaunch.Resolve(new("exe", "test"), true, false) == new BotLaunch("external", false, false, false, false)
+        require(BotLaunch.Resolve(cpp, true, false) == new BotLaunch("cpp-appcontainer", BotSandbox.WindowsAppContainer, true, true, false)
+            && BotLaunch.Resolve(cpp, false, true) == new BotLaunch("cpp-cgroup", BotSandbox.LinuxCgroup, true, true, false)
+            && BotLaunch.Resolve(wasm, true, false) == new BotLaunch("wasmtime-appcontainer", BotSandbox.WindowsAppContainer, true, false, true)
+            && BotLaunch.Resolve(new("exe", "test"), true, false) == new BotLaunch("external", BotSandbox.None, false, false, false)
             && BotLaunch.Resolve(cpp with { AllowUnsandboxedCpp = true }, false, true) ==
-                new BotLaunch("cpp-unsandboxed", false, true, true, false), "worker launch capabilities");
-        foreach (var bot in new[] { cpp, wasm, wasm with { AllowUnsandboxedCpp = true } })
+                new BotLaunch("cpp-unsandboxed", BotSandbox.None, true, true, false), "worker launch capabilities");
+        foreach (var bot in new[] { wasm, wasm with { AllowUnsandboxedCpp = true } })
         {
             try { BotLaunch.Resolve(bot, false, true); }
             catch (InvalidOperationException) { continue; }
             throw new InvalidOperationException($"Unexpected Linux fallback for {bot.Kind}");
         }
+        try
+        {
+            BotLaunch.Resolve(cpp, false, false);
+            throw new InvalidOperationException("Unexpected fallback for cpp on unsupported OS");
+        }
+        catch (InvalidOperationException) { }
 
         await CheckRuleParts(require);
         var external = LobbyCatalog.Parse("""

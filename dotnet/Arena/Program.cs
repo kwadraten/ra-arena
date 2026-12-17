@@ -105,10 +105,17 @@ internal static class Program
                 }
                 case "self-test-cpp-sandbox":
                 {
-                    if (!OperatingSystem.IsWindows()) throw new PlatformNotSupportedException("C++ sandbox self-test requires Windows x64");
+                    if (!OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+                        throw new PlatformNotSupportedException("C++ sandbox self-test requires Linux x64 or Windows x64");
                     string sandboxProbe = Path.GetFullPath(opts.Required("fixture"));
                     opts.CheckUnused();
-                    try { await WindowsCppSandboxTest.RunAsync(sandboxProbe); }
+                    try
+                    {
+                        if (OperatingSystem.IsLinux())
+                            await LinuxCppSandboxTest.RunAsync(sandboxProbe);
+                        else if (OperatingSystem.IsWindows())
+                            await WindowsCppSandboxTest.RunAsync(sandboxProbe);
+                    }
                     catch (Exception e)
                     {
                         Console.Error.WriteLine(e); // organizer-only synthetic fixture diagnostics

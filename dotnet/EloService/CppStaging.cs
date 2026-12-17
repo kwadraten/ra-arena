@@ -1,3 +1,5 @@
+using System.Buffers.Binary;
+using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -9,15 +11,24 @@ namespace RaArenaElo;
 /// Gate for the organizer-controlled C++ staging root. A directory only counts
 /// as an official Elo bot when it carries a parseable <c>bot.json</c> declaring
 /// <c>language: "cpp"</c>, a <c>schemaVersion: 1</c> build receipt targeting
-/// <c>win-x64</c>, and a native Windows x64 <c>bot.exe</c> whose SHA-256 matches
-/// the receipt. Unbuilt source directories and bare executables are never official input.
+/// the host x64 platform (<c>linux-x64</c> or <c>win-x64</c>), and a matching
+/// native executable (<c>bot</c> ELF on Linux, <c>bot.exe</c> PE on Windows)
+/// whose SHA-256 matches the receipt. Unbuilt source directories and bare
+/// executables are never official input.
 /// The checks mirror RaArena's CppBotArtifact so discovery never admits a bot
 /// that the arena itself would refuse to stage.
 /// </summary>
 public static class CppStaging
 {
-    public const string Target = "win-x64";
-    public const string ExecutableName = "bot.exe";
+    public static string Target => (OperatingSystem.IsWindows(), OperatingSystem.IsLinux(),
+        RuntimeInformation.ProcessArchitecture) switch
+    {
+        (true, _, Architecture.X64) => "win-x64",
+        (_, true, Architecture.X64) => "linux-x64",
+        _ => throw new PlatformNotSupportedException("C++ bot staging requires Linux x64 or Windows x64"),
+    };
+
+    public static string ExecutableName => Target == "win-x64" ? "bot.exe" : "bot";
 
     public sealed record CppBuildReceipt(int SchemaVersion, string Target, string SourceSha256,
         string BinarySha256, string Toolchain, string? SdkSha256 = null, string? DefinitionSha256 = null);
@@ -74,24 +85,45 @@ public static class CppStaging
             !ValidVersion(metadata.Version))
             throw new InvalidDataException("bot.json must declare a staged cpp bot (language, sides, sources)");
 
+        string target = Target;
+        string executableName = ExecutableName;
         var build = ReadJson<CppBuildReceipt>(Path.Combine(directory, "build.json"), 4096);
-        if (build.SchemaVersion != 1 || build.Target != Target || !IsHash(build.SourceSha256) ||
+        if (build.SchemaVersion != 1 || build.Target != target || !IsHash(build.SourceSha256) ||
             ((build.SdkSha256 is not null || build.DefinitionSha256 is not null) &&
                 (!IsHash(build.SdkSha256) || !IsHash(build.DefinitionSha256))) ||
             !IsHash(build.BinarySha256) || string.IsNullOrWhiteSpace(build.Toolchain) ||
             build.Toolchain.Length > 256 || build.Toolchain.Any(char.IsControl) ||
-            !build.Toolchain.StartsWith("msvc-", StringComparison.Ordinal))
-            throw new InvalidDataException($"build.json must be a schemaVersion 1 build receipt for {Target}");
+            !IsOfficialToolchain(target, build.Toolchain))
+            throw new InvalidDataException($"build.json must be a schemaVersion 1 build receipt for {target}");
 
-        string executable = Path.Combine(directory, ExecutableName);
+        string executable = Path.Combine(directory, executableName);
         RequirePlainFile(executable);
         using var input = File.OpenRead(executable);
-        if (input.Length > 128 * 1024 * 1024 || !RaArena.Build.WinX64BotImage.IsNative(input))
-            throw new InvalidDataException("bot.exe is not a supported win-x64 native image");
+        if (input.Length > 128 * 1024 * 1024 || !IsNativeX64Image(input, target))
+            throw new InvalidDataException($"{executableName} is not a supported {target} native image");
         input.Position = 0;
         string actual = Convert.ToHexString(SHA256.HashData(input)).ToLowerInvariant();
         if (!actual.Equals(build.BinarySha256, StringComparison.OrdinalIgnoreCase))
-            throw new InvalidDataException("bot.exe hash does not match build.json binarySha256");
+            throw new InvalidDataException($"{executableName} hash does not match build.json binarySha256");
+    }
+
+    private static bool IsOfficialToolchain(string target, string toolchain) => target switch
+    {
+        "linux-x64" => toolchain.StartsWith("g++-", StringComparison.Ordinal) ||
+                       toolchain.StartsWith("clang++-", StringComparison.Ordinal),
+        "win-x64" => toolchain.StartsWith("msvc-", StringComparison.Ordinal),
+        _ => false,
+    };
+
+    private static bool IsNativeX64Image(Stream file, string target)
+    {
+        if (target == "win-x64") return RaArena.Build.WinX64BotImage.IsNative(file);
+        Span<byte> start = stackalloc byte[64];
+        if (file.Length < start.Length) return false;
+        file.ReadExactly(start);
+        return start[..6].SequenceEqual("\u007fELF\u0002\u0001"u8) &&
+            BinaryPrimitives.ReadUInt16LittleEndian(start[16..]) is 2 or 3 &&
+            BinaryPrimitives.ReadUInt16LittleEndian(start[18..]) == 0x3e;
     }
 
     private static T ReadJson<T>(string path, int maxBytes) where T : class

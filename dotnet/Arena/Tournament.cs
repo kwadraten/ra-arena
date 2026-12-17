@@ -232,7 +232,7 @@ internal static class Tournament
             },
             ["matchLimits"] = limits, ["rounds"] = plan.Rounds,
             ["timing"] = timing, ["timingMode"] = timingMode, ["ranked"] = ranked,
-            ["cppMode"] = !hasCpp ? null : ranked ? "win-x64-ranked" : "development",
+            ["cppMode"] = !hasCpp ? null : ranked ? $"{CppBotArtifact.Target}-ranked" : "development",
             ["trace"] = options.Trace, ["traceBot"] = options.TraceBot,
             ["review"] = options.Review,
             ["video"] = options.Video is null ? "none" : options.Video.Mode == "auto" ? "auto" : "director",
@@ -247,8 +247,8 @@ internal static class Tournament
         if (options.MixedPolicy is { } policy) MixedGate.CheckPrepared(policy, scripts, manifest);
         if (options.RankedCpp && (scripts.Values.Select(bot => bot.CppArtifact!.Build.Toolchain)
                 .Distinct(StringComparer.Ordinal).ToArray() is not [var toolchain] ||
-                !toolchain.StartsWith("msvc-", StringComparison.Ordinal)))
-            throw new InvalidDataException("Ranked C++ artifacts must come from the same pinned MSVC toolchain");
+                !CppBotArtifact.IsRankedToolchain(CppBotArtifact.Target, toolchain)))
+            throw new InvalidDataException($"Ranked C++ artifacts must come from the same pinned {CppBotArtifact.Target} toolchain");
         string? videoBotName = options.Video is { View: "own" } ownVideo
             ? RoundVideo.ResolveBot(ownVideo.Bot ?? options.TraceBot, scripts) : null;
         manifest["videoBot"] = videoBotName;

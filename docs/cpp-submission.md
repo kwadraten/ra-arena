@@ -1,6 +1,6 @@
 # C++ bot 提交与构建规范
 
-C++ 提交是**源码赛制**：选手在 `bots/<提交名>/` 交付 C++20 源码与元数据，主办方用统一构建 CLI 编译为预构建 staging 目录，比赛只加载构建产物。**Windows x64 + VERA 是正式复测平台**，正式计分必须显式加 `--ranked-cpp`；除此之外的所有 C++ 对局（Windows 自测、Linux `--allow-unsandboxed-cpp` 本机跑）一律不排名。运行时协议为 [Bot 进程协议](bot-protocol.md) v2。
+C++ 提交是**源码赛制**：选手在 `bots/<提交名>/` 交付 C++20 源码与元数据，主办方用统一构建 CLI 编译为预构建 staging 目录，比赛只加载构建产物。**Linux x64 + VERA（cgroups 轻量隔离）是标准正式复测平台**，正式计分必须显式加 `--ranked-cpp`；除此之外的所有 C++ 对局（开发自测、无沙箱本机跑、Windows 本地兼容跑）一律不排名。运行时协议为 [Bot 进程协议](bot-protocol.md) v2。
 
 ## 1. 提交目录
 
@@ -45,26 +45,25 @@ bots/<提交名>/
 
 ## 2. 统一构建 CLI
 
-```powershell
-python tools/build-cpp-bot.py --bot bots/<提交名> --out <新目录> [--compiler PATH_OR_NAME]
+```bash
+python3 tools/build-cpp-bot.py --bot bots/<提交名> --out <新目录> [--compiler PATH_OR_NAME]
 ```
 
-- `--bot` 为源码提交目录；`--out` 必须是**尚不存在**的新目录；`--compiler` 覆盖编译器（绝对路径或 PATH 名），Windows 默认 `cl`（需要已激活含 INCLUDE/LIB 的 MSVC 环境），Linux 默认先试 `g++` 再试 `clang++`；`--self-test` 编译并运行内置探针验证工具链。
-- Windows 构建固定为 MSVC `cl`、目标 `win-x64`、固定选项 `/nologo /std:c++20 /O2 /MT /EHsc /utf-8 /Zc:__cplusplus`；`/MT` 静态链接 CRT，产物不依赖 VC++ 可再发行包。Linux 构建用 `g++`/`clang++ -std=c++20 -O2` 产 `linux-x64` 回执与 `bot` ELF，仅供可信本机自测。
-- Windows 正式构建统一使用 `/STACK:8388608`，主线程栈预留为 8 MiB。PE 声明的主线程栈预留或初始提交量超过 8 MiB 即不合格，裁判和 Elo 均拒绝加载。每席仍受进程内存上限约束。
-- 构建在输出树内的字节级快照里进行：参数列表不经 shell、flags 固定、每次调用有超时、环境白名单剔除 `CL`/`_CL_`/`LINK`/`CFLAGS` 等注入变量。**构建脚本本身不做沙箱**；正式 Windows 构建由主办方指定的外部环境完成，裁判机只接收暂存成品。Linux 产物由 RunPod 实例构建，单独流转，不参与 Windows 排名。见 [部署文档](cpp-windows-deployment.md)。
-- 产出的 staging 目录（快照编译完成后即删除，不留 `.obj`/中间文件）：
+- `--bot` 为源码提交目录；`--out` 必须是**尚不存在**的新目录；`--compiler` 覆盖编译器（绝对路径或 PATH 名），Linux 默认先试 `g++` 再试 `clang++`，Windows 本地开发默认 `cl`（需要已激活含 INCLUDE/LIB 的 MSVC 环境）；`--self-test` 编译并运行内置探针验证工具链。
+- Linux 正式构建使用 `g++` / `clang++`（`-std=c++20 -O2`），产出目标为 `linux-x64` 的回执与 `bot` ELF 可执行文件。Windows 本地开发或历史兼容构建固定为 MSVC `cl`、目标 `win-x64`、固定选项 `/nologo /std:c++20 /O2 /MT /EHsc /utf-8 /Zc:__cplusplus`（静态链接 CRT，并统一以 `/STACK:8388608` 限制主线程栈预留与初始提交量 ≤ 8 MiB）。
+- 构建在输出树内的字节级快照里进行：参数列表不经 shell、flags 固定、每次调用有超时、环境白名单剔除 `CL`/`_CL_`/`LINK`/`CFLAGS`/`CXXFLAGS` 等注入变量。**构建脚本本身不做沙箱**；正式 Linux 构建由主办方指定的独立构建环境完成，裁判机只接收 `linux-x64` 暂存成品。见 [Linux 部署文档](cpp-linux-deployment.md)。
+- 产出的 staging 目录（快照编译完成后即删除，不留 `.obj`/`.o` 等中间文件）：
 
 ```
 <out>/
   bot.json      与输入字节一致的元数据副本
-  build.json    构建回执 {"schemaVersion":1,"target":"win-x64","sourceSha256":"…","binarySha256":"…","toolchain":"…","sdkSha256":"…","definitionSha256":"…"}
-  bot.exe       win-x64 PE 映像（linux-x64 目标为 bot ELF）
+  build.json    构建回执 {"schemaVersion":1,"target":"linux-x64","sourceSha256":"…","binarySha256":"…","toolchain":"…","sdkSha256":"…","definitionSha256":"…"}
+  bot           linux-x64 ELF 映像（win-x64 本地开发目标为 bot.exe PE）
 ```
 
-- `build.json` 是构建记录，不能证明来源。`sourceSha256` 回指源码快照，`binarySha256` 必须与 `bot.exe` 的实际 SHA-256 一致。`toolchain` 形如 `msvc-19.44`。
+- `build.json` 是构建记录，不能证明来源。`sourceSha256` 回指源码快照，`binarySha256` 必须与 `bot`（Windows 下为 `bot.exe`）的实际 SHA-256 一致。`toolchain` 形如 `g++-13`、`clang++-18`（Windows 下形如 `msvc-19.44`）。
 - `sdkSha256` 记录构建工具提供给编译器的 `ra_arena_bot.hpp` 快照摘要，`definitionSha256` 记录同批 `arena.toml` 的摘要。两者均按文件原始字节计算 SHA-256，不能证明选手代码实际调用了哪些接口。旧版回执可同时省略这两个字段。
-- 加载校验要求：staging 是普通目录（各级无符号链接/目录联接点），成员是普通文件；`bot.exe` ≤128 MiB 且为合法 `win-x64` PE（或 `linux-x64` ELF）映像。staging 产物放在 `runtime/` 一类的本地产物目录，不提交进 Git。
+- 加载校验要求：staging 是普通目录（各级无符号链接/目录联接点），成员是普通文件；`bot`（或 `bot.exe`）≤128 MiB 且为合法 `linux-x64` ELF（或 `win-x64` PE）映像。staging 产物放在 `runtime/` 一类的本地产物目录，不提交进 Git。
 
 ## 3. 比赛配置与门控
 
@@ -77,8 +76,8 @@ python tools/build-cpp-bot.py --bot bots/<提交名> --out <新目录> [--compil
 ```
 
 - `kind: "cpp"` 的 `path` 指向**预构建 staging 目录**（不是 `.exe` 路径，也不是源码目录）；相对路径以配置文件目录为基准。可附 `sha256` 钉住二进制（64 位十六进制）。`entry`、`args`、`trustedBots`、`--allow-exe-bots` 都与 `cpp` 无关——`cpp` 席位不需要也不接受信任旁路，正式桌不得设 `trustedBots`、不得含 `kind: "exe"` 席位。
-- **排名门控**：含 `cpp` 席位的对局默认 `manifest.cppMode: "development"`、不计排名（`ranked: false`）。计入验收的对局必须显式加 `--ranked-cpp`，它要求全部条件同时成立：Windows x64、由同一固定版本 MSVC 构建的 `win-x64` staging、VERA 后端（`--engine vera`）、`--mode headless --timing lockstep`、CPU 限额生效、**`--trace none`**、全部外部参赛席为 staged `cpp`（允许 `native-easy`/`native-medium`/`native-brutal` 引擎内置 AI 席），且没有 `trustedBots`/`--allow-exe-bots`/未沙箱旁路；违反任一条件直接拒绝运行。
-- **平台门控**：Windows 上 `cpp` 席位经每席 AppContainer+Job 启动（验收门槛见 [部署文档](cpp-windows-deployment.md)）；Linux 上必须显式加 `--allow-unsandboxed-cpp`——Linux 专用、无沙箱、可信本机功能自测、永不排名，不在提交机器上运行陌生人的二进制；其他平台没有 C++ runner。
+- **排名门控**：含 `cpp` 席位的对局默认 `manifest.cppMode: "development"`、不计排名（`ranked: false`）。计入验收的对局必须显式加 `--ranked-cpp`，它要求全部条件同时成立：Linux x64（cgroups 轻量隔离）、由同一固定版本 Linux C++20 工具链构建的 `linux-x64` staging、VERA 后端（`--engine vera`）、`--mode headless --timing lockstep`、CPU 限额生效、**`--trace none`**、全部外部参赛席为 staged `cpp`（允许 `native-easy`/`native-medium`/`native-brutal` 引擎内置 AI 席），且没有 `trustedBots`/`--allow-exe-bots`/未沙箱旁路；违反任一条件直接拒绝运行。
+- **平台门控**：Linux x64 上 `cpp` 席位默认经每席 cgroups 轻量隔离（`cpp-cgroup`）启动（验收门槛见 [Linux 部署文档](cpp-linux-deployment.md)）；在无 cgroups v2 写权限的受限 Linux 开发环境，可显式加 `--allow-unsandboxed-cpp` 做可信本机功能自测（无沙箱、永不排名，不在提交机器上运行陌生人的二进制）。Windows 保留 AppContainer+Job 供本地开发或历史复核（见 [Windows 部署文档（历史）](cpp-windows-deployment.md)）；其他平台没有 C++ runner。
 - **trace 与诊断**：公开 `cpp` 席位支持本席 [trace](trace.md)（`trace: "own"` + `--trace-bot <名>`），`act.log` 记入步日志、stderr 丢弃、错误只报类别、源码不复制进比赛输出；`hidden` 保留给调试限制，正式桌不开。
 
 ## 4. 运行时协议（v2）
@@ -90,13 +89,13 @@ python tools/build-cpp-bot.py --bot bots/<提交名> --out <新目录> [--compil
 
 ## 5. 自测与验收
 
-- 1v1 自测模板用 `kind: "cpp"` 的 `contestant` 席指向暂存目录，对手为四支暂存 C++ 陪练（`themelios`、`stardust`、`iron`、`turtle`，不使用内置 AI）。模板使用 Windows 沙箱并保持 `trustedBots` 关闭；本地开发调试也可自行使用内置 AI 对练。[冰天雪地](../examples/ladder/sparring-cpp-1v1-ice.json) · [万福玛利亚](../examples/ladder/sparring-cpp-1v1-hail-mary.json) · [埃及之旅](../examples/ladder/sparring-cpp-1v1-egypt.json) · [沙丘一角](../examples/ladder/sparring-cpp-1v1-dune.json) · [复现指南](sparring-deployment.md)
+- 1v1 自测模板用 `kind: "cpp"` 的 `contestant` 席指向暂存目录，对手为四支暂存 C++ 陪练（`themelios`、`stardust`、`iron`、`turtle`，不使用内置 AI）。模板保持 `trustedBots` 关闭；本地开发调试也可自行使用内置 AI 对练。[冰天雪地](../examples/ladder/sparring-cpp-1v1-ice.json) · [万福玛利亚](../examples/ladder/sparring-cpp-1v1-hail-mary.json) · [埃及之旅](../examples/ladder/sparring-cpp-1v1-egypt.json) · [沙丘一角](../examples/ladder/sparring-cpp-1v1-dune.json) · [复现指南](sparring-deployment.md)
 
-```powershell
-dotnet run --project dotnet/Arena -c Release -- run --engine vera --mode headless --timing lockstep `
+```bash
+dotnet run --project dotnet/Arena -c Release -- run --engine vera --mode headless --timing lockstep \
   --config examples/ladder/sparring-cpp-1v1-ice.json --out runs/<新目录>
 ```
 
-- 该命令在 Windows 上跑通即本席 trace 自测（模板已置 `trace: "own"`、`traceBot: "contestant"`），可用 `trace summary`/`show` 检查决策与 `log`；一切未加 `--ranked-cpp` 的运行都不计排名。
-- Linux 可信本机自测加 `--allow-unsandboxed-cpp`（永不排名）。
+- 该命令跑通即本席 trace 自测（模板已置 `trace: "own"`、`traceBot: "contestant"`），可用 `trace summary`/`show` 检查决策与 `log`；一切未加 `--ranked-cpp` 的运行都不计排名。
+- 无 cgroups v2 写权限的受限 Linux 环境（如无特权容器）本机可信自测可加 `--allow-unsandboxed-cpp`（永不排名）。
 - 机器学习不是参赛要求；[模型验收规范](cpp-model-evaluation.md)只适用主办方自研模型。

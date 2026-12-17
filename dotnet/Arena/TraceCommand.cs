@@ -144,8 +144,8 @@ internal static partial class TraceCommand
         if (spec.Kind == "exe" && !allowExe) throw new ArgumentException("Rerun of a trusted executable requires --allow-exe-bots");
         if (allowUnsandboxedCpp && (!OperatingSystem.IsLinux() || !spec.Cpp))
             throw new ArgumentException("--allow-unsandboxed-cpp is for trusted Linux C++ development only");
-        if (spec.Cpp && !OperatingSystem.IsWindows() && !allowUnsandboxedCpp)
-            throw new ArgumentException("C++ bot isolation requires Windows x64. Only trusted local Linux development may use --allow-unsandboxed-cpp.");
+        if (spec.Cpp && !OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+            throw new ArgumentException("C++ bot isolation requires Linux x64 (cgroups v2) or Windows x64 (AppContainer+Job).");
         spec = spec with { Path = Path.GetFullPath(spec.Path), AllowUnsandboxedCpp = allowUnsandboxedCpp };
         var header = Header(path);
         var timing = header.GetProperty("timing").Deserialize<TimingSettings>(Program.Json) ?? throw new InvalidDataException("Missing trace timing");

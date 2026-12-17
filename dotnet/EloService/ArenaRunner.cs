@@ -31,8 +31,8 @@ public sealed class ArenaRunner
             throw new InvalidOperationException(
                 "Official Elo input is staged C++ bots: set \"botKind\": \"cpp\" and point " +
                 "\"botsDir\" (default runtime/cpp-bots) at the organizer staging root where each " +
-                "directory carries bot.json, a schemaVersion 1 win-x64 build.json and a matching " +
-                "native bot.exe. Source directories and bare executables are not official input.");
+                $"directory carries bot.json, a schemaVersion 1 {CppStaging.Target} build.json and a matching " +
+                $"native {CppStaging.ExecutableName}. Source directories and bare executables are not official input.");
 
         string botsRoot = Path.GetFullPath(_config.BotsDir, _workRoot);
         if (!Directory.Exists(botsRoot))
@@ -63,7 +63,7 @@ public sealed class ArenaRunner
         if (available.Count < 2)
             throw new InvalidOperationException(
                 $"At least 2 staged C++ bots are required in '{_config.BotsDir}'. " +
-                "Each must carry bot.json, a schemaVersion 1 win-x64 build.json, and a matching native bot.exe.");
+                $"Each must carry bot.json, a schemaVersion 1 {CppStaging.Target} build.json, and a matching native {CppStaging.ExecutableName}.");
 
         if (_config.Mode.Equals("1v1", StringComparison.OrdinalIgnoreCase))
         {
@@ -392,8 +392,8 @@ public sealed class ArenaRunner
         psi.ArgumentList.Add(_config.BotWallMs.ToString());
         psi.ArgumentList.Add("--out");
         psi.ArgumentList.Add(outDir);
-        // Official Elo matches: mark staged C++ bots ranked (Win64 VERA headless
-        // lockstep, CPU limits, --trace none, no trust bypass).
+        // Official Elo matches: mark staged C++ bots ranked (Linux x64 cgroups
+        // or Win64 VERA headless lockstep, CPU limits, --trace none, no trust bypass).
         psi.ArgumentList.Add("--ranked-cpp");
 
         using var proc = Process.Start(psi) ?? throw new InvalidOperationException($"Failed to start {exe}");
@@ -412,11 +412,12 @@ public sealed class ArenaRunner
             return (Path.GetFullPath(_config.ArenaExe, _workRoot), "");
 
         string exeName = OperatingSystem.IsWindows() ? "RaArena.exe" : "RaArena";
+        string rid = OperatingSystem.IsWindows() ? "win-x64" : "linux-x64";
         string[] candidates =
         [
             Path.Combine(AppContext.BaseDirectory, exeName),
             Path.Combine(_workRoot, "bin", exeName),
-            Path.Combine(_workRoot, "dotnet", "Arena", "bin", "Release", "net8.0", "win-x64", exeName),
+            Path.Combine(_workRoot, "dotnet", "Arena", "bin", "Release", "net8.0", rid, exeName),
         ];
         foreach (string c in candidates)
         {

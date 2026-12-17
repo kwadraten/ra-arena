@@ -100,7 +100,8 @@ def run_match(args: argparse.Namespace, label: str, config: dict, names: tuple[s
             f"{label}: invalid or forfeited round: {result['status']} ({result.get('reason')})")
     require(result.get("ranked") is args.ranked, f"{label}: mismatched ranking flag")
     manifest = json.loads((output / "manifest.json").read_text(encoding="utf-8"))
-    expected_mode = "win-x64-ranked" if args.ranked else "development"
+    ranked_mode = "win-x64-ranked" if os.name == "nt" else "linux-x64-ranked"
+    expected_mode = ranked_mode if args.ranked else "development"
     require(manifest.get("cppMode") == expected_mode and manifest.get("ranked") is args.ranked,
             f"{label}: expected {expected_mode} in the run manifest")
     expected_seats = {f"p{i}": seat["bot"] for i, seat in enumerate(config["lineup"], 1)}
@@ -121,8 +122,9 @@ def run_match(args: argparse.Namespace, label: str, config: dict, names: tuple[s
         orders = result["ordersByKind"][seat]
         buildings = result["seenBuildingTypes"][seat]
         worker_kinds = result.get("botWorkers") or []
-        require(seat < len(worker_kinds) and worker_kinds[seat] == "cpp-appcontainer",
-                f"{player}: not AppContainer")
+        expected_worker = "cpp-appcontainer" if os.name == "nt" else "cpp-cgroup"
+        require(seat < len(worker_kinds) and worker_kinds[seat] == expected_worker,
+                f"{player}: expected {expected_worker}, got {worker_kinds[seat] if seat < len(worker_kinds) else None}")
         require(all(orders.get(k, 0) > 0 for k in ("deploy", "place", "produce")) and buildings,
                 f"{player}: no complete opening: {orders}")
         attacks = ("attack", "attack_move_target", "force_attack_target")
@@ -144,7 +146,8 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("arena", "stage", "game", "out"):
         parser.add_argument(f"--{key}", type=Path, required=True)
-    parser.add_argument("--vera", type=Path, default=ROOT / "target/release/ra-arena-vera.exe")
+    default_vera = ROOT / ("target/release/ra-arena-vera.exe" if os.name == "nt" else "target/release/ra-arena-vera")
+    parser.add_argument("--vera", type=Path, default=default_vera)
     parser.add_argument("--map", choices=DUEL_MAPS, help="default: plot and plot-ore")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--native-duels", action="store_true", help="run each staged bot in a 1v1 against native AI")
@@ -152,10 +155,10 @@ def main() -> int:
     parser.add_argument("--native-ai", choices=NATIVE_AI, default="native-brutal", help="opponent for native duels")
     parser.add_argument("--bot", choices=NAMES, help="limit native duels to one bot")
     parser.add_argument("--max-frames", type=int, help="unranked development frame cap (use >=10000 for opening + combat)")
-    parser.add_argument("--ranked", action="store_true", help="require MSVC-ranked validation; only after sandbox acceptance")
+    parser.add_argument("--ranked", action="store_true", help="require pinned-toolchain ranked validation; only after sandbox acceptance")
     args = parser.parse_args()
-    if os.name != "nt":
-        parser.error("this check validates only the Windows AppContainer path")
+    if os.name != "nt" and not sys.platform.startswith("linux"):
+        parser.error("this check validates only Linux x64 (cgroups) or Windows x64 (AppContainer) isolation")
     if args.max_frames is not None and (args.ranked or args.max_frames <= 0):
         parser.error("--max-frames must be positive and cannot be combined with --ranked")
     if not args.native_duels and (args.bot or args.map in {"b2", "ice", "hail-mary", "egypt", "dune"}):

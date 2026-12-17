@@ -1,6 +1,8 @@
-# C++ bot Windows 部署与复测规范
+# C++ bot Windows 部署与复测规范（历史归档）
 
-C++ bot 是原生程序，握手前就能运行；Job 配额与协议计时都不构成沙箱。**本机 Windows 只负责接收产物和评分**，不在本机编译选手代码，也不需要搭建构建 VM。Windows 与 Linux 分别由外部构建机出件，产物不可互换。选手提交要求见 [C++ 提交规范](cpp-submission.md)。
+> **状态说明**：本项目的标准评测环境已从 Windows x64 迁移至 **Linux x64（VERA 无头锁步 + cgroups 轻量隔离）**，最新规范见 [C++ bot Linux 部署与复测规范](cpp-linux-deployment.md)。本文档保留为第一赛季（S1）Windows 裁判机架构与本地 Windows 兼容/开发参考，不再作为后续赛季的标准排名口径。
+
+C++ bot 是原生程序，握手前就能运行；Job 配额与协议计时都不构成沙箱。在历史 Windows 方案中，**本机 Windows 只负责接收产物和评分**，不在本机编译选手代码，也不需要搭建构建 VM。Windows 与 Linux 产物不可互换。选手提交要求见 [C++ 提交规范](cpp-submission.md)。
 
 ## 1. 环境分工
 

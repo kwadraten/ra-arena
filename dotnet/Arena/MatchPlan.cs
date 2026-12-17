@@ -379,8 +379,8 @@ internal sealed record MatchPlan(ArenaConfig Settings, Dictionary<string, BotSpe
             value.Validate();
             if (value.Kind == "exe" && !cfg.TrustedBots && !allowExe)
                 throw new ArgumentException($"Bot {key} requires trustedBots: true or --allow-exe-bots");
-            if (value.Cpp && !scheduleOnly && !OperatingSystem.IsWindows() && !allowUnsandboxedCpp)
-                throw new ArgumentException("C++ bot isolation requires Windows x64. Only trusted local Linux development may use --allow-unsandboxed-cpp.");
+            if (value.Cpp && !scheduleOnly && !OperatingSystem.IsWindows() && !OperatingSystem.IsLinux())
+                throw new ArgumentException("C++ bot isolation requires Linux x64 (cgroups v2) or Windows x64 (AppContainer+Job).");
             try { paths[key] = value with { Path = Path.GetFullPath(value.Path, basePath), AllowUnsandboxedCpp = allowUnsandboxedCpp }; }
             catch (Exception e) when (value.Redact && e is ArgumentException or NotSupportedException)
             { throw new ArgumentException($"Invalid bot path: {key}"); }
