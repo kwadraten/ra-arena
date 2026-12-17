@@ -241,6 +241,13 @@ impl Investment {
             // Discount the portion we cannot exploit before a response.
             let score =
                 v * 900 / (900 + i64::from(eta)) - enemy - i64::from((eta - enemy_eta).max(0)) * 2;
+            crate::learn::record_field_race(
+                eta.max(0) as u32,
+                enemy_eta.max(0) as u32,
+                enemy,
+                share,
+                score,
+            );
             if score > 0 && escort <= 4 && eta < 4200 {
                 bids.push((
                     score,

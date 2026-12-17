@@ -176,14 +176,23 @@ fn rich_long_map_keeps_a_small_opening_force_in_supporting_range() {
                 && matches!(o.role, Role::Cover | Role::Rally | Role::Patrol))
         );
     });
-    with_map(&v, &["--tune", "push=2"], |t| {
-        let mut c = Commander::default();
-        let mut a = Activity::default();
-        a.outlook.rich = true;
-        a.outlook.army_target = 7;
-        c.plan(t, &mut a);
-        assert!(c.stats.advance);
-    });
+    with_map(
+        &v,
+        &[
+            "--tune",
+            "fronts.push_rich_min=2",
+            "--tune",
+            "fronts.push_rich_max=2",
+        ],
+        |t| {
+            let mut c = Commander::default();
+            let mut a = Activity::default();
+            a.outlook.rich = true;
+            a.outlook.army_target = 7;
+            c.plan(t, &mut a);
+            assert!(c.stats.advance);
+        },
+    );
 }
 #[test]
 fn a_dog_claims_a_survey_before_a_tank() {

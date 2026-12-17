@@ -8,11 +8,27 @@ import unittest
 from unittest.mock import patch
 
 import experiment as e
+import registry
+
+FAKE = registry.parse({
+    "format": 1, "registry": "b" * 64,
+    "modules": ["fronts", "micro", "memory"],
+    "params": [
+        {"name": n, "module": None, "default": d, "min": lo, "max": hi,
+         "scale": "linear", "unit": "", "doc": ""}
+        for n, d, lo, hi in (("economy.reserve_calm", 1200, 0, 6000),
+                             ("fronts.gate_risk_pct", 100, 0, 200),
+                             ("campaign.raid_share_pct", 25, 0, 50),
+                             ("campaign.push_offset", 0, -3, 6))],
+    "constraints": [],
+    "styles": list(e.league.STYLES),
+    "planners": list(e.league.PLANNERS)})
 
 
 def argv():
     return ["--train-seed", "7", "8", "--holdout-seed", "9",
-            "--candidate", "safe,reserve=1700,risk=150", "--candidate", "plain,ablate=fronts"]
+            "--candidate", "safe,economy.reserve_calm=1700,fronts.gate_risk_pct=150",
+            "--candidate", "plain,ablate=fronts"]
 
 
 def cells(a, seeds, outcome):
@@ -30,7 +46,7 @@ def cfg(key, arm):
     bots = {"ares": {"args": arm.flags()}}
     if foe in e.league.PLANNERS:
         bots[foe] = {"args": ["--planner", foe, "--free", "4", "--nodes", "192", "--style", "balanced"]}
-    return dict(map=name, scenarioSeed=seed, intervalFrames=16, maxFrames=27008, rules="full",
+    return dict(map=name, scenarioSeed=seed, intervalFrames=16, maxFrames=60000, rules="full",
                 shroud=shroud, fogOfWar=False, mcvRedeploy=False, superweapons=False, shortGame=True,
                 repeats=1, bots=bots, lineup=[dict(bot="ares", side=side, waypoint=wp[0]),
                                             dict(bot=foe, side=enemy, waypoint=wp[1])])
@@ -39,24 +55,30 @@ def cfg(key, arm):
 class InputTests(unittest.TestCase):
     def test_counts(self):
         a, arms = e.parse(argv() + ["--map", "PCOFDUNE.MAP", "XMP32S8.MAP", "--side", "0", "6"])
+        self.assertEqual((a.frames, a.timeout), (60000, 1200))
         self.assertEqual(a.games, 128)
-        self.assertEqual(arms[1].tune, (("reserve", 1700), ("risk", 150)))
+        self.assertEqual(arms[1].tune, (("economy.reserve_calm", 1700), ("fronts.gate_risk_pct", 150)))
         self.assertEqual(arms[2].ablate, ("fronts",))
-        both = e.parse_arm("combo,ablate=micro,ablate=memory,raid=50,push=2,nodes=0,free=8")
+        both = e.parse_arm("combo,ablate=micro,ablate=memory,campaign.raid_share_pct=50,"
+                           "campaign.push_offset=2,nodes=0,free=8", FAKE)
         self.assertEqual(both.ablate, ("memory", "micro"))
         self.assertEqual(both.nodes, 0)
 
     def test_bad_fields(self):
-        for spec in ("base", "a,push=13", "a,push=1", "a,raid=-1", "a,reserve=6001",
-                     "a,risk=201", "a,foo=1", "a,style=abc", "x,ablate=micro,ablate=micro",
-                     "x,push=3,push=4", "../x", "x,planner=external", "x,ablate=xx", "x,free=9"):
+        for spec in ("base", "a,campaign.push_offset=7", "a,campaign.push_offset=-4",
+                     "a,campaign.raid_share_pct=-1", "a,economy.reserve_calm=6001",
+                     "a,fronts.gate_risk_pct=201", "a,foo=1", "a,style=abc",
+                     "x,ablate=micro,ablate=micro",
+                     "x,campaign.push_offset=3,campaign.push_offset=4", "../x",
+                     "x,planner=external", "x,ablate=xx", "x,free=9"):
             with self.subTest(spec=spec), self.assertRaises(ValueError):
-                e.parse_arm(spec)
+                e.parse_arm(spec, FAKE)
 
     def test_leakage_and_bounds(self):
         for flags in (["--holdout-seed", "8"], ["--train-seed", "1", "1"], ["--train-seed", "0"],
-                      ["--candidate", "dup,risk=150,reserve=1700"], ["--candidate", "dup,free=4"],
-                      ["--candidate", "plain,risk=1"], ["--frames", "161"], ["--run"],
+                      ["--candidate", "dup,fronts.gate_risk_pct=150,economy.reserve_calm=1700"],
+                      ["--candidate", "dup,free=4"],
+                      ["--candidate", "plain,fronts.gate_risk_pct=1"], ["--frames", "161"], ["--run"],
                       ["--run", "--allow-training", "--out", "."],
                       ["--run", "--allow-training", "--out", ".", "--judge-revision", "a"*40],
                       ["--side", *map(str, range(10)), "--enemy-side", *map(str, range(10)),
@@ -81,7 +103,7 @@ class InputTests(unittest.TestCase):
         for delta in (dict(intervalFrames=8), dict(shroud=True), dict(lineup=list(reversed(c["lineup"])))):
             with self.subTest(delta=delta), self.assertRaises(ValueError):
                 e.validate_config(c | delta, key, arms[1], a)
-        c["bots"]["script"]["args"] += ["--tune", "risk=150"]
+        c["bots"]["script"]["args"] += ["--tune", "fronts.gate_risk_pct=150"]
         with self.assertRaises(ValueError):
             e.validate_config(c, key, arms[1], a)
 
@@ -165,6 +187,90 @@ class InferenceTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             e.choose(arms, train)
 
+    def test_opponent_forfeit_exclusion_across_stats_compare_choose_and_holdout(self):
+        a, arms = e.parse(argv())
+        # Stats & compare track opponent_forfeits separately without distorting valid rates.
+        b = cells(a, [7, 8], "loss")
+        x = cells(a, [7, 8], "win")
+        keys = sorted(x)
+        x[keys[0]] = dict(outcome="invalid", opponent_forfeit=True)
+        st = e.stats(list(x.values()))
+        self.assertEqual((st["valid"], st["excluded"], st["opponent_forfeits"]), (7, 1, 1))
+        self.assertEqual(st["win_rate"], 1.0)
+        cmp_only_opp = e.compare(b, x)
+        self.assertEqual(cmp_only_opp["pairs"], 7)
+        self.assertEqual(cmp_only_opp["opponent_forfeits"], 1)
+        self.assertEqual(cmp_only_opp["counts"]["opponent_forfeits"], 1)
+        self.assertTrue(cmp_only_opp["excluded_only_opponent_forfeits"])
+
+        x[keys[1]] = dict(outcome="invalid", opponent_forfeit=False)
+        cmp_mixed = e.compare(b, x)
+        self.assertFalse(cmp_mixed["excluded_only_opponent_forfeits"])
+
+        # choose() drops opponent-forfeit keys across ALL arms (preserving strict pairing).
+        train = {arm.name: cells(a, [7, 8], "loss") for arm in arms}
+        train["safe"] = cells(a, [7, 8], "win")
+        train["safe"][keys[0]] = dict(outcome="invalid", opponent_forfeit=True)
+        self.assertEqual(e.choose(arms, train), (arms[1], arms[1]))
+
+        # Non-forfeit invalid still fails closed in choose().
+        train_bad = {k: dict(v) for k, v in train.items()}
+        train_bad["plain"][keys[1]] = dict(outcome="invalid", opponent_forfeit=False)
+        with self.assertRaises(ValueError):
+            e.choose(arms, train_bad)
+
+        # All cells opponent forfeits -> 0 valid paired cells -> fails closed.
+        train_all_opp = {
+            arm.name: {k: dict(outcome="invalid", opponent_forfeit=True) for k in keys}
+            for arm in arms
+        }
+        with self.assertRaises(ValueError):
+            e.choose(arms, train_all_opp)
+
+        # execute() allows holdout with opponent forfeits as long as >= 1 valid pair remains.
+        with TemporaryDirectory() as tmp:
+            a.out, a.run, a.allow_training = Path(tmp) / "opp_ok", True, True
+            def run_opp(args, params, seeds, stage, pinned=None):
+                data = {p.name: cells(a, seeds, "loss" if p.name == "base" else "win") for p in params}
+                if stage == "holdout":
+                    hk = next(iter(data["base"]))
+                    data[params[1].name][hk] = dict(outcome="invalid", opponent_forfeit=True)
+                return data, "id"
+            with contextlib.redirect_stdout(io.StringIO()):
+                e.execute(a, arms, run_opp)
+            hold = e.read(a.out / "holdout.json")
+            self.assertTrue(hold["complete"])
+            self.assertEqual(hold["results"]["all"]["safe"]["paired"]["pairs"], 3)
+            self.assertTrue(hold["results"]["all"]["safe"]["paired"]["excluded_only_opponent_forfeits"])
+
+        # execute() fails closed if ALL holdout cells are opponent forfeits (0 valid pairs).
+        with TemporaryDirectory() as tmp:
+            a.out, a.run, a.allow_training = Path(tmp) / "opp_zero", True, True
+            def run_all_opp(args, params, seeds, stage, pinned=None):
+                if stage == "holdout":
+                    return {
+                        p.name: {k: dict(outcome="invalid", opponent_forfeit=True)
+                                 for k in cells(a, seeds, "win")}
+                        for p in params
+                    }, "id"
+                return {p.name: cells(a, seeds, "loss" if p.name == "base" else "win") for p in params}, "id"
+            with self.assertRaises(ValueError):
+                e.execute(a, arms, run_all_opp)
+            self.assertFalse(e.read(a.out / "holdout.json")["complete"])
+
+        # execute() still fails closed on Ares invalid without opponent_forfeit=True.
+        with TemporaryDirectory() as tmp:
+            a.out, a.run, a.allow_training = Path(tmp) / "ares_bad", True, True
+            def run_ares_bad(args, params, seeds, stage, pinned=None):
+                data = {p.name: cells(a, seeds, "loss" if p.name == "base" else "win") for p in params}
+                if stage == "holdout":
+                    hk = next(iter(data["base"]))
+                    data[params[1].name][hk] = dict(outcome="invalid", opponent_forfeit=False)
+                return data, "id"
+            with self.assertRaises(ValueError):
+                e.execute(a, arms, run_ares_bad)
+            self.assertFalse(e.read(a.out / "holdout.json")["complete"])
+
     def test_lock_before_holdout(self):
         a, arms = e.parse(argv())
         with TemporaryDirectory() as tmp:
@@ -227,7 +333,8 @@ class InferenceTests(unittest.TestCase):
 class IntegrationTests(unittest.TestCase):
     def test_real_league_config_fake_judge(self):
         args, arms = e.parse(argv() + ["--opponent", "script"])
-        arm = e.parse_arm("combo,ablate=micro,push=2,nodes=77,style=economy,free=2")
+        arm = e.parse_arm("combo,ablate=micro,campaign.push_offset=2,nodes=77,style=economy,free=2",
+                          FAKE)
         with TemporaryDirectory() as tmp:
             home = Path(tmp)
             args.judge = home / "RaArena.exe"
@@ -238,7 +345,8 @@ class IntegrationTests(unittest.TestCase):
             (home / "commit.txt").write_text("d"*40, encoding="ascii")
             args.out = home
             def pretend_league(cmd, **kwargs):
-                with patch.object(e.sys, "argv", cmd[2:]), patch.object(e.league, "ROOT", home):
+                with patch.object(e.sys, "argv", cmd[2:]), patch.object(e.league, "ROOT", home), \
+                        patch.object(e.league.registry, "load", return_value=FAKE):
                     opts = e.league.cli()
                 opts.out.mkdir(parents=True)
                 name = args.map[0]

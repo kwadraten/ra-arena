@@ -9,7 +9,7 @@ from statistics import fmean
 
 import experiment
 from experiment import Arm, check
-from league import KNOBS, STYLES
+from league import STYLES
 
 # Reversed order is applied by the runner for the other leg of each pair.
 TRAIN = {
@@ -29,30 +29,42 @@ BASE = Arm(nodes=96)
 # Never make an ablation, opponent ID, map name, budget or seed a gene.
 GENES = {
     "style": STYLES,
-    "kite_speed": (None, 5, 10, 20, 30, 50),
-    "kite_range": (None, 5, 10, 15, 25, 50),
-    "pack_count": (3, None, 5, 6, 8),
-    "pack_radius": (2, 3, None, 5, 6, 7),
-    "support_radius": (8, 12, 16, 20, None, 24, 28, 32),
-    "rad_return": (5, 10, None, 25, 40, 60),
-    "push": (None, 3, 4, 5, 6, 7, 8),
-    "reserve": (None, 600, 900, 1200, 1500, 1800, 2200),
-    "raid": (0, 10, 15, 20, 25, 30, 35, 40),
-    "risk": (40, 65, 85, 100, 115, 140, 165, 190),
-    "screen": (1, 2, 3, 4),
-    "timing_discount": (None, 10, 18, 24, 28, 30),
-    "cvar_risk": (None, 10, 25, 40, 60, 80),
-    "aggression": (None, 75, 90, 100, 115, 130),
+    "kiting.speed_margin_pct": (1, 5, 10, 20, 30, 50),
+    "kiting.range_margin_pct": (1, 5, 10, 15, 25, 50),
+    "armor_line.pack_count": (3, 4, 5, 6, 8),
+    "armor_line.pack_radius": (2, 3, 4, 5, 6, 7),
+    "armor_line.support_radius": (8, 12, 16, 20, 22, 24, 28, 32),
+    "posture.rad_return_pct": (5, 10, 15, 25, 40, 60),
+    "campaign.push_offset": (-2, -1, 0, 1, 2, 3),
+    "economy.reserve_calm": (600, 900, 1200, 1500, 1800, 2200),
+    "campaign.raid_share_pct": (0, 10, 15, 20, 25, 30, 35, 40),
+    "operations.caution_pct": (40, 65, 85, 100, 115, 140, 165, 190),
+    "fronts.gate_risk_pct": (40, 65, 85, 100, 115, 140, 165, 190),
+    "intercept.missile_layers": (1, 2, 3, 4),
+    "timing.gate_discount_cap_pct": (10, 18, 24, 28, 30),
+    "reactions.cvar_risk_pct": (10, 25, 40, 60, 80),
+    "director.aggression_pct": (75, 90, 100, 115, 130),
 }
-DEFAULT = {"style": "balanced", "push": None, "reserve": None,
-           "raid": None, "risk": 100, "screen": 2,
-           "timing_discount": None, "cvar_risk": None, "aggression": None,
-           "kite_speed": None,
-           "kite_range": None,
-           "pack_count": None,
-           "pack_radius": None,
-           "support_radius": None,
-           "rad_return": None}
+DEFAULT = {"style": "balanced", "campaign.push_offset": 0,
+           "economy.reserve_calm": 1200, "campaign.raid_share_pct": 25,
+           "operations.caution_pct": 100, "fronts.gate_risk_pct": 100,
+           "intercept.missile_layers": 2, "timing.gate_discount_cap_pct": 28,
+           "reactions.cvar_risk_pct": 40, "director.aggression_pct": 100,
+           "kiting.speed_margin_pct": 1, "kiting.range_margin_pct": 1,
+           "armor_line.pack_count": 4, "armor_line.pack_radius": 4,
+           "armor_line.support_radius": 22, "posture.rad_return_pct": 15}
+
+
+def validate_genes(reg):
+    """Fail before any game if the frozen binary's registry drifted."""
+    check(set(GENES["style"]) <= set(reg.styles), "style drift")
+    for k, choices in GENES.items():
+        if k == "style":
+            continue
+        check(k in reg.params, f"unknown gene {k}")
+        low, high = reg.bounds(k)
+        check(all(low <= v <= high for v in choices), f"gene out of bounds {k}")
+        check(reg.default(k) == DEFAULT[k], f"gene default drift {k}")
 
 
 def digest(obj):
@@ -107,9 +119,7 @@ def vera_cases(seed, first, count, frames, blind=False):
     Ordinary runs and the published cloud design keep their existing pools.
     """
     original = scenarios(seed, first, count, frames, blind=blind)
-    adaptive = [replace(c, opponent="native-vera",
-                        frames=max(86400, c.frames) if c.map == "XMP32S8.MAP" else c.frames)
-                for c in original]
+    adaptive = [replace(c, opponent="native-vera") for c in original]
     if not blind:
         return adaptive
     return adaptive + [replace(c, opponent="native-brutal", seed=c.seed + 200000)
@@ -120,8 +130,7 @@ def policy(d):
     check(set(d) == set(DEFAULT), "missing gene")
     check(all(x == DEFAULT[k] or x in GENES[k] for k, x in d.items()), "unknown gene")
     tune = tuple(sorted((k, v) for k, v in d.items()
-                        if k != "style" and v is not None and v != DEFAULT[k]))
-    check(all(KNOBS[k][0] <= v <= KNOBS[k][1] for k, v in tune), "unsafe parameter")
+                        if k != "style" and v != DEFAULT[k]))
     if not tune and d["style"] == BASE.style:
         return BASE
     return replace(BASE, name="p" + digest(d)[:12], style=d["style"], tune=tune)

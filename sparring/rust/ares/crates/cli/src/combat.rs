@@ -1391,8 +1391,8 @@ mod kite_menu_tests {
             (8, 5, "", false, false),
             (7, 6, "", false, false),
             (7, 5, "", false, true),
-            (7, 5, "--tune kite_speed=50", false, false),
-            (7, 5, "--tune kite_range=50", false, false),
+            (7, 5, "--tune kiting.speed_margin_pct=50", false, false),
+            (7, 5, "--tune kiting.range_margin_pct=50", false, false),
             (7, 5, "", true, false),
         ] {
             let b = compile(&format!(

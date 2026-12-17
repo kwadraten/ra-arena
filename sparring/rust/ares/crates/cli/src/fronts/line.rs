@@ -1,6 +1,7 @@
 //! Respond to a compact armored contact before it overruns a local post.
 //! Only visible vehicles of one owner contribute. Never pool distant lanes.
 use super::*;
+use crate::params::P;
 pub(super) const LINE: usize = expedition::ESCORT + 8;
 
 pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity) {
@@ -8,9 +9,9 @@ pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity) {
     if !k.on("armor-line") || !k.on("formation") || !k.on("micro") || a.race.is_some() {
         return;
     }
-    let threshold = k.pack_count.unwrap_or(4) as usize;
-    let radius = k.pack_radius.unwrap_or(4);
-    let support = k.support_radius.unwrap_or(22);
+    let threshold = k.get(P::ArmorLinePackCount) as usize;
+    let radius = k.get(P::ArmorLinePackRadius);
+    let support = k.get(P::ArmorLineSupportRadius);
     let visible = t
         .intel
         .targets

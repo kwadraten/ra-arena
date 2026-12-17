@@ -49,11 +49,12 @@ class TestEvolution(unittest.TestCase):
         with self.assertRaises(ValueError):
             ev.population(42, 3, 4, [replace(self.arms[1], ablate=("fronts",))])
         with self.assertRaises(ValueError):
-            ev.policy(dict(ev.DEFAULT, reserve=7000))
+            ev.policy(dict(ev.DEFAULT, **{"economy.reserve_calm": 7000}))
 
     def test_local_contact_genes_reach_binary_without_zero_margins(self):
-        changes = dict(kite_speed=10, kite_range=15, pack_count=6,
-                       pack_radius=5, support_radius=20, rad_return=25)
+        changes = {"kiting.speed_margin_pct": 10, "kiting.range_margin_pct": 15,
+                   "armor_line.pack_count": 6, "armor_line.pack_radius": 5,
+                   "armor_line.support_radius": 20, "posture.rad_return_pct": 25}
         arm = ev.policy(dict(ev.DEFAULT, **changes))
         for name, value in changes.items():
             self.assertIn(f"{name}={value}", arm.flags())

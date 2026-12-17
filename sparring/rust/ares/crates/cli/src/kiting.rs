@@ -3,6 +3,7 @@
 use crate::{
     combat::Turn,
     execute::Intent,
+    params::P,
     rules::{Effect, Stats},
     strategic::{Target, point},
     world::{Cell, Object, text},
@@ -37,8 +38,8 @@ pub(crate) fn advantage(t: &Turn, ours: Stats, foe: Stats) -> bool {
     let knobs = t.policy.knobs;
     let hit = ours.hit(&foe);
     let reply = response(foe, &ours);
-    let exceeds = |a: i32, b: i32, margin: Option<i32>| {
-        a > b && i64::from(a) * 100 >= i64::from(b) * i64::from(100 + margin.unwrap_or(1))
+    let exceeds = |a: i32, b: i32, margin: i32| {
+        a > b && i64::from(a) * 100 >= i64::from(b) * i64::from(100 + margin)
     };
     knobs.on("micro")
         && knobs.on("kiting")
@@ -47,8 +48,8 @@ pub(crate) fn advantage(t: &Turn, ours: Stats, foe: Stats) -> bool {
         && hit.damage > 0
         && !hit.suicide
         && reply.damage > 0
-        && exceeds(ours.speed, foe.speed, knobs.kite_speed)
-        && exceeds(hit.range, reply.range, knobs.kite_range)
+        && exceeds(ours.speed, foe.speed, knobs.get(P::KitingSpeedMarginPct))
+        && exceeds(hit.range, reply.range, knobs.get(P::KitingRangeMarginPct))
 }
 
 /// Local conservative threat envelope, including a short pursuit.

@@ -434,7 +434,17 @@ pub(super) fn estimate(
             chokepoint_width: if result.alternatives <= 1 { 4 } else { 12 },
             ..Default::default()
         };
-        result.prediction = evaluate(&own_entries, &enemy_entries, &ctx);
+        let pred = evaluate(&own_entries, &enemy_entries, &ctx);
+        let own_val: i64 = own_entries
+            .iter()
+            .map(|e| i64::from(e.profile.cost.max(0)) * i64::from(e.count_hundredths.max(0)) / 100)
+            .sum();
+        let enemy_val: i64 = enemy_entries
+            .iter()
+            .map(|e| i64::from(e.profile.cost.max(0)) * i64::from(e.count_hundredths.max(0)) / 100)
+            .sum();
+        crate::learn::record_lanchester("operations_forces", &pred, own_val, enemy_val);
+        result.prediction = pred;
     }
     result
 }

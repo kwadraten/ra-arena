@@ -3,6 +3,7 @@
 use crate::{
     combat::{Activity, Turn, combatant},
     execute::{Intent, Plan},
+    params::P,
     rules::Stats,
     world::{Cell, Object, list, num, text},
 };
@@ -206,7 +207,7 @@ fn wants(t: &Turn, u: Object, s: Stats, evacuate: bool) -> bool {
                 && s.cost_known
                 && s.price > 0
                 && exposure * 100
-                    >= i64::from(s.price) * i64::from(t.policy.knobs.rad_return.unwrap_or(15));
+                    >= i64::from(s.price) * i64::from(t.policy.knobs.get(P::PostureRadReturnPct));
     }
     count >= if area { 3 } else { 1 }
 }

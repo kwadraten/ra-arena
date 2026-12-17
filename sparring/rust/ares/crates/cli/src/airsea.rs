@@ -6,6 +6,7 @@ use crate::{
     economy::{FACTORY, MINER, REFINERY, TANK, YARD},
     execute::{Intent, Plan},
     geography::Geography,
+    params::P,
     rules::Stats,
     strategic::Target,
     world::{Cell, Object, text},
@@ -111,7 +112,7 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
     let w = t.w;
     let mut result = vec![];
     let cash = w.cash.unwrap_or_default().max(0);
-    let reserve = t.policy.knobs.reserve.unwrap_or(1100);
+    let reserve = t.policy.knobs.get(P::NavalReserve);
     let count = |set: &[&str]| w.count(set);
     let offered = |code: &str| {
         w.offers

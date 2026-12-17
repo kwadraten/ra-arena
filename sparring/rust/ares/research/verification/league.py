@@ -1,6 +1,7 @@
 """Local two-seat Ares experiments. Originals, bot binaries, traces and reports stay outside the source tree."""
 import argparse
 from collections import Counter
+import gzip
 from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import itertools
@@ -15,32 +16,39 @@ import sys
 import time
 
 from openings import MAPS, ROOT, summarize
+import registry
 
 HOME=ROOT/"runtime/ares"
+EXE=".exe" if os.name=="nt" else ""
 PLANNERS=("script","sss","pgs","uniform","asymmetric")
 # Optional research builds must prove a distinct profile. Never turn a
 # failed native-vera request into a native-brutal comparison.
 DIFFICULTY={"native-easy":"easy","native-medium":"normal","native-brutal":"hard","native-vera":"vera"}
 STYLES=("balanced","pressure","economy","control")
-ABLATIONS=("memory","opponent","disruption","scouting","security","fronts","economy","micro","specials",
-           "projectiles","routing","superweapons","formation","crates","emergency","captured","reserve-defense","breach","escort","maintain-fire","maintain-move","steady-posts","district-cover","relay-pace","relay-screen","barracks-door",
-           "field-repair","infiltration","spy-raids","spy-entry","counterespionage","income-search","oil-race","direct-approach","oil-escort","engineer-survey","miner-safety","miner-restart","miner-cycle","mining-range","raid-intercept","raid-spacing","tech-path","expansion-cash","early-fund","long-haul","spy-grid","guard-network","mcv-handoff","convoy-strength","empty-miner","factory-exit","slave-mining","search-scale","search-pool","campaign-muster","recon-support","veteran-evasion","slave-capacity","field-exposure","column-memory","mutation","kiting","ferry-crush","volley","air-cover",
-           "expansion","field-race","containment","lanes","pickets","map-budget","outpost","air-priority","squads","towers","extension",
-           "airdrop","association","provenance","descent","exchange","spawn-control",
-           "mind","mind-follow","planning","rotation","doctrine","multistep","joint","adversarial","reuse","adaptive","timing",
-           "shift","support-window","procurement","strategy-search","campaign-search","campaign-pressure","campaign-follow","campaign-gains","native-paths","missile-defense","production-search","recovery","unload","haul","expansion-fund",
-           "base-trade","directions","development","pursuit","disengage","strike-exit","cover-exit","safe-return","exit-corridor","sentry-route","outnumbered","motion-track","wounded-rear","peel","fragments","cadence","convoy","clearance",
-           "technology","opportunity","siege-shift","chrono","carrier-crew","amphibious",
-           "bayesian-intel","lanchester-power","timing-windows","macro-director",
-           "reaction-evpi","strategic-pomcp","bridge-repair","opening-mcv","armor-line")
-KNOBS={"push":(2,12),"reserve":(0,6000),"raid":(0,50),"risk":(0,200),"screen":(1,4),
-       "timing_discount":(0,30),"cvar_risk":(0,100),"aggression":(50,150),
-       "kite_speed":(1,50),
-       "kite_range":(1,50),
-       "pack_count":(3,8),
-       "pack_radius":(2,7),
-       "support_radius":(8,32),
-       "rad_return":(5,60)}
+
+
+def read_params(path):
+    """Strict --params document: {params:{name:int}, note?:str<=256}, no duplicate keys."""
+    def no_dupes(pairs):
+        out={}
+        for k,v in pairs:
+            if k in out:
+                raise ValueError(f"duplicate key {k}")
+            out[k]=v
+        return out
+    with path.open("rb") as f:
+        data=f.read((64<<10)+1)
+    if len(data)>64<<10:
+        raise ValueError("params file too large")
+    doc=json.loads(data.decode("utf-8"),object_pairs_hook=no_dupes)
+    if type(doc) is not dict or "params" not in doc or set(doc)-{"params","note"}:
+        raise ValueError("params file must be an object holding only params and note")
+    if type(doc["params"]) is not dict or not all(
+            type(k) is str and type(v) is int for k,v in doc["params"].items()):
+        raise ValueError("params must be an object of integer values")
+    if "note" in doc and (type(doc["note"]) is not str or len(doc["note"].encode("utf-8"))>256):
+        raise ValueError("bad params note")
+    return doc["params"]
 
 
 def sha(path):
@@ -62,7 +70,7 @@ def fixture_snapshot(source, destination, pool):
     if not cached.exists():
         with tempfile.TemporaryDirectory(dir=pool) as scratch:
             draft = Path(scratch) / "snapshot"
-            shutil.copyfile(source, draft)
+            shutil.copy2(source, draft)
             if sha(draft) != digest:
                 raise ValueError("bot changed while snapshotting")
             try:
@@ -72,6 +80,7 @@ def fixture_snapshot(source, destination, pool):
             except OSError:
                 with draft.open("rb") as original, destination.open("xb") as out:
                     shutil.copyfileobj(original, out)
+                shutil.copymode(source, destination)
                 return
     if cached.is_symlink() or sha(cached) != digest:
         raise ValueError("fixture cache hash mismatch")
@@ -82,11 +91,27 @@ def fixture_snapshot(source, destination, pool):
     except OSError:
         with cached.open("rb") as original, destination.open("xb") as out:
             shutil.copyfileobj(original, out)
+        shutil.copymode(source, destination)
 
 
 def write(path,data):
     with path.open("x",encoding="utf8") as file:
         json.dump(data,file,ensure_ascii=False,indent=2)
+
+
+def is_opponent_forfeit(result,opponent=None):
+    if not isinstance(result,dict):
+        return False
+    if result.get("status")!="forfeit" or result.get("timingFault"):
+        return False
+    faults=result.get("faults")
+    if not isinstance(faults,dict) or set(faults)!={"p2"}:
+        return False
+    if result.get("winner")!="p1":
+        return False
+    if opponent is not None and result.get("bots")!={"p1":"ares","p2":opponent}:
+        return False
+    return True
 
 
 def verdict(result,opponent):
@@ -120,7 +145,9 @@ def interval(wins,n):
 def totals(rows):
     counts=Counter(r["outcome"] for r in rows)
     valid=sum(counts[k] for k in ("win","loss","draw","timeout"))
-    return dict(outcomes=dict(counts),valid=valid,win_interval_95=interval(counts["win"],valid))
+    opponent_forfeits=sum(1 for r in rows if r.get("opponent_forfeit"))
+    return dict(outcomes=dict(counts),valid=valid,opponent_forfeits=opponent_forfeits,
+                win_interval_95=interval(counts["win"],valid))
 
 
 def diagnostics(path):
@@ -165,7 +192,7 @@ def play(args,task):
         opponent_public=label!="ares" and args.public_defender
         opts=([] if opponent_public else static)+["--metrics",str(d/(label+".tsv"))]
         if algorithm=="baseline":
-            return dict(kind="exe",path=str(args.out/"baseline.exe"),args=opts)
+            return dict(kind="exe",path=str(args.out/f"baseline{EXE}"),args=opts)
         opts+=["--planner",algorithm,"--style",style if label=="ares" else "balanced",
                "--nodes",str(args.nodes if label=="ares" else 192),
                "--free",str(free if label=="ares" else 4),
@@ -179,6 +206,16 @@ def play(args,task):
                 opts+=["--ablate",name_off]
             for param in args.tune:
                 opts+=["--tune",param]
+            if args.params:
+                opts+=["--params",str(args.params)]
+            if getattr(args,"tap",False):
+                opts+=["--tap",str(d/"ares.tap")]
+            if getattr(args,"learn_log",False):
+                opts+=["--learn-log",str(d/"ares.learn.jsonl")]
+            if getattr(args,"director_tau",0)>0:
+                opts+=["--director-tau",str(args.director_tau)]
+            if getattr(args,"director_seed",0)>0:
+                opts+=["--director-seed",str(args.director_seed)]
         if not args.public:
             opts+=["--rules",str(args.rules),"--art",str(args.art)]
             if args.terrain and not opponent_public:
@@ -197,7 +234,7 @@ def play(args,task):
             opts+=["--diagnostics",str(d/(label+".jsonl"))]
         if args.record_economy:
             opts+=["--record-economy"]
-        return dict(kind="exe",path=str(getattr(args,"frozen",args.out/"ares-bot.exe")),args=opts)
+        return dict(kind="exe",path=str(getattr(args,"frozen",args.out/f"ares-bot{EXE}")),args=opts)
     bots={"ares":bot("ares",planner)}
     if opponent in PLANNERS or opponent=="baseline":
         bots[opponent]=bot(opponent,opponent)
@@ -222,17 +259,48 @@ def play(args,task):
                    "--vera-host",str(args.host),"--out",str(d/"match"),"--allow-exe-bots"],
                    cwd=ROOT,timeout=args.timeout,stdout=log,stderr=subprocess.STDOUT)
         info["code"]=job.returncode
-        result=json.loads((d/"match/results.jsonl").read_text(encoding="utf-8-sig"))
-        outcome=verdict(result,opponent) if job.returncode in (0,2) else "invalid"
-        info.update(outcome=outcome,reason=result["reason"],proof=result.get("nativeAiProof"),
-                    frames=result["frames"][0],orders=result["ordersByKind"][0],
-                    memory=(result.get("peakCommitBytes") or [None])[0],hash=result.get("stateHash"))
-        if (d/"ares.tsv").is_file():
-            info["first"],frames=summarize(d/"ares.tsv")
-            info["samples"]=len(frames)
-        info["diags"]=diagnostics(d/"ares.jsonl")
+        results_path=d/"match/results.jsonl"
+        raw_results=results_path.read_text(encoding="utf-8-sig").strip() if results_path.is_file() else ""
+        if not raw_results:
+            tails=[]
+            for log_name in ("stdout.txt","stderr.txt"):
+                log_path=d/log_name
+                if log_path.is_file():
+                    text=log_path.read_text(encoding="utf-8",errors="replace").strip()
+                    if text:
+                        tails.append(f"{log_name}: {text[-1024:]}")
+            detail=f"missing or empty results.jsonl (returncode={job.returncode})"
+            if tails:
+                detail+="; "+" | ".join(tails)
+            info.update(outcome="error",error=detail,reason=detail,faults={},opponent_forfeit=False)
+        else:
+            result=json.loads(raw_results)
+            outcome=verdict(result,opponent) if job.returncode in (0,2) else "invalid"
+            opp_forfeit=is_opponent_forfeit(result,opponent) if job.returncode in (0,2) else False
+            info.update(outcome=outcome,reason=result["reason"],proof=result.get("nativeAiProof"),
+                        faults=result.get("faults") or {},opponent_forfeit=opp_forfeit,
+                        frames=result["frames"][0],orders=result["ordersByKind"][0],
+                        memory=(result.get("peakCommitBytes") or [None])[0],hash=result.get("stateHash"))
+            if (d/"ares.tsv").is_file():
+                info["first"],frames=summarize(d/"ares.tsv")
+                info["samples"]=len(frames)
+            info["diags"]=diagnostics(d/"ares.jsonl")
     except (OSError,subprocess.SubprocessError,KeyError,ValueError,IndexError) as error:
-        info.update(outcome="error",reason=str(error))
+        info.update(outcome="error",error=str(error),reason=str(error),faults={},opponent_forfeit=False)
+    # Compress the observation tap and learning log before anyone reads them.
+    for suffix in ("in","out"):
+        raw=d/f"ares.tap.{suffix}"
+        if raw.is_file():
+            info[f"tap_{suffix}_bytes"]=raw.stat().st_size
+            with raw.open("rb") as src,gzip.open(d/f"ares.tap.{suffix}.gz","wb") as dst:
+                shutil.copyfileobj(src,dst)
+            raw.unlink()
+    raw_learn=d/"ares.learn.jsonl"
+    if raw_learn.is_file():
+        info["learn_log_bytes"]=raw_learn.stat().st_size
+        with raw_learn.open("rb") as src,gzip.open(d/"ares.learn.jsonl.gz","wb") as dst:
+            shutil.copyfileobj(src,dst)
+        raw_learn.unlink()
     info["seconds"]=round(time.monotonic()-started,2)
     if args.fixture:
         info["intervention"]=args.fixture
@@ -255,16 +323,16 @@ def cli():
     from fixtures import REAR_FIXTURES, AIR_FIXTURES, BREACHES, CARRIERS, FIELDS, INFILTRATION, NAMES, OUTPOSTS, REPAIRS, TOWERS, VOLLEYS
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out",type=Path,required=True)
-    for k,default in [("host",HOME/"judge-rust/release/ra-arena-vera.exe"),("judge",HOME/"judge-main/RaArena.exe"),
-                      ("bot",HOME/"target/fast/ares-bot.exe"),("game",ROOT/"runtime/yr"),
-                      ("baseline",HOME/"m2-baseline.exe"),("stage",ROOT/"runtime/cpp-sparring"),
+    for k,default in [("host",HOME/f"judge-rust/release/ra-arena-vera{EXE}"),("judge",HOME/f"judge-main/RaArena{EXE}"),
+                      ("bot",HOME/f"target/fast/ares-bot{EXE}"),("game",ROOT/"runtime/yr"),
+                      ("baseline",HOME/f"m2-baseline{EXE}"),("stage",ROOT/"runtime/cpp-sparring"),
                       ("rules",ROOT/"ini/rulesmd.ini"),("art",ROOT/"ini/artmd.ini")]:
         p.add_argument("--"+k,type=Path,default=default)
     p.add_argument("--layer",action="append",type=Path,default=[])
     p.add_argument("--entrants",type=Path,help="verified local stage from entrants.py")
     p.add_argument("--jobs",type=int,default=2,choices=range(1,33))
-    p.add_argument("--frames",type=int,default=27008)
-    p.add_argument("--timeout",type=int,default=600)
+    p.add_argument("--frames",type=int,default=60000)
+    p.add_argument("--timeout",type=int,default=1200)
     p.add_argument("--map",nargs="+",choices=MAPS,default=["PCOFDUNE.MAP"])
     p.add_argument("--fixture",choices=NAMES,help="authored intervention on a local map copy, never a stock result")
     p.add_argument("--waypoints",nargs=2,type=int,metavar=("FIRST","SECOND"),
@@ -286,8 +354,13 @@ def cli():
     p.add_argument("--record-economy",action="store_true",help="write current-seat economic telemetry")
     p.add_argument("--public-defender",action="store_true",help="withhold atlas, tiles and private layers from the reference Ares seat")
     p.add_argument("--seat",choices=("normal","swap","both"))
-    p.add_argument("--ablate",choices=ABLATIONS,action="append",default=[])
+    p.add_argument("--ablate",action="append",default=[])
     p.add_argument("--tune",action="append",default=[])
+    p.add_argument("--params",type=Path,help="JSON params file for the Ares seat, passed to --params")
+    p.add_argument("--tap",action="store_true",help="record stdin/stdout of the Ares seat per game (gzipped)")
+    p.add_argument("--learn-log",action="store_true",help="record structured per-step learning log for the Ares seat (gzipped)")
+    p.add_argument("--director-tau",type=int,default=0,help="director softmax exploration temperature in 0..100000")
+    p.add_argument("--director-seed",type=int,default=0,help="director softmax exploration RNG seed (>= 0)")
     p.add_argument("--shroud",action=argparse.BooleanOptionalAction,default=True)
     p.add_argument("--fog",action="store_true")
     p.add_argument("--short-game",action=argparse.BooleanOptionalAction,default=True)
@@ -352,14 +425,28 @@ def cli():
         p.error("choose --seat or --swap")
     if len(set(a.ablate))!=len(a.ablate):
         p.error("duplicate ablation")
-    if "baseline" in a.planner and (a.ablate or a.tune or a.entry!="adaptive"):
+    if not 0<=a.director_tau<=100_000:
+        p.error("--director-tau must be in 0..100000")
+    if a.director_seed<0:
+        p.error("--director-seed must be >= 0")
+    if "baseline" in a.planner and (a.ablate or a.tune or a.params or a.entry!="adaptive" or a.focus!="adaptive" or a.tap or a.learn_log or a.director_tau or a.director_seed):
         p.error("baseline cannot apply experimental overrides")
-    changed=set()
-    for param in a.tune:
-        k,_,v=param.partition("=")
-        if k not in KNOBS or k in changed or not (v.isascii() and v.isdecimal()) or len(v)>5 or not KNOBS[k][0]<=int(v)<=KNOBS[k][1]:
-            p.error("invalid --tune, expected a unique bounded key=value")
-        changed.add(k)
+    try:
+        a.registry_doc=registry.load(a.bot)
+    except (ValueError,OSError,subprocess.SubprocessError,json.JSONDecodeError):
+        a.registry_doc=None
+    a.registry=a.registry_doc.digest if a.registry_doc else None
+    if a.ablate or a.tune or a.params:
+        if a.registry_doc is None:
+            p.error("--ablate/--tune/--params require a bot answering --describe")
+        try:
+            a.registry_doc.check_ablate(a.ablate)
+            merged=list(a.tune)
+            if a.params:
+                merged+=[f"{k}={v}" for k,v in read_params(a.params).items()]
+            a.registry_doc.check_tune(merged)
+        except (ValueError,OSError):
+            p.error("invalid --ablate, --tune or --params for this binary's registry")
     if not 160<=a.frames<=200000 or a.frames%16 or not 0<=a.nodes<=4096:
         p.error("use a multiple of 16 within 160..200000 and 0..4096 nodes")
     if a.public and a.layer:
@@ -388,18 +475,25 @@ def main():
     a.out.mkdir(parents=True)
     # Fingerprint the immutable copy that both seats actually execute, even
     # if the source was a named snapshot or rebuilt during the experiment.
-    files=[a.judge,a.host,a.out/"ares-bot.exe"]
+    files=[a.judge,a.host,a.out/f"ares-bot{EXE}"]
     if a.judge.with_suffix(".dll").exists():
         files.append(a.judge.with_suffix(".dll"))
     stamp=a.judge.parent/"commit.txt"
     revision=stamp.read_text().strip() if stamp.exists() else None
     if a.fixture:
-        fixture_snapshot(a.bot, a.out / "ares-bot.exe", HOME / "fixture-binaries")
+        fixture_snapshot(a.bot, a.out / f"ares-bot{EXE}", HOME / "fixture-binaries")
     else:
-        shutil.copy(a.bot,a.out/"ares-bot.exe")
+        shutil.copy2(a.bot,a.out/f"ares-bot{EXE}")
+    if a.params:
+        # The seat reads the frozen copy; the source may move or be edited later.
+        target=a.out/"params.json"
+        with target.open("xb") as f:
+            f.write(a.params.read_bytes())
+        a.params=target
+        files.append(target)
     if "baseline" in a.opponent+a.planner:
         files.append(a.baseline)
-        shutil.copy(a.baseline,a.out/"baseline.exe")
+        shutil.copy2(a.baseline,a.out/f"baseline{EXE}")
     if not a.public:
         files.extend([a.rules,a.art,*a.layer])
         sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"rules"))
@@ -419,9 +513,13 @@ def main():
             a.maps[name]=data
             write(a.out/(name+".json"),data)
     write(a.out/"inputs.json",dict(tasks=tasks,judge_revision=revision,shroud=a.shroud,
+                                  registry=a.registry,
+                                  params=str(a.params) if a.params else None,
                                   entrants=a.roster,waypoints=a.waypoints,fixture=a.fixture,
                                   seat=seat,tune=a.tune,ablate=a.ablate,interval=16,mode=a.mode,entry=a.entry,
                                   record_economy=a.record_economy,public_defender=a.public_defender,focus=a.focus,
+                                  tap=a.tap,learn_log=a.learn_log,
+                                  director_tau=a.director_tau,director_seed=a.director_seed,
                                   nodes=a.nodes,max_frames=a.frames,superweapons=a.superweapons,short_game=a.short_game,
                                   starting_credits=a.credits,units=a.units,redeploy=a.redeploy,crates=a.crates,
                                   fog_of_war=a.fog,sha256={str(f):sha(f) for f in files}))
@@ -433,7 +531,7 @@ def main():
     write(a.out/"summary.json",dict(summary=summary,rows=rows,seat=seat,tune=a.tune,ablate=a.ablate,
                                     judge_revision=revision,shroud=a.shroud,fog_of_war=a.fog))
     print(summary)
-    if summary["valid"]!=len(rows):
+    if summary["valid"]+summary.get("opponent_forfeits",0)!=len(rows):
         raise SystemExit(1)
 
 

@@ -1,11 +1,16 @@
 """Synthetic tests for the long-run transfer and invalid-result boundaries."""
 from collections import Counter
+from dataclasses import dataclass
+import json
 from pathlib import Path
+import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 from types import SimpleNamespace
 
 import evolution as ev
+import experiment as ex
 import offline
 import screening as s
 
@@ -102,6 +107,95 @@ class ScreenTest(unittest.TestCase):
             (p/"test").mkdir()
             with self.assertRaisesRegex(ValueError,"later matches"):
                 s.screen(p,12,ev.digest(manifest["index"]))
+
+    def test_opponent_forfeit_handled_on_any_size_and_allows_recommend_retest(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            folder = root / "0000"
+            (folder / "match").mkdir(parents=True)
+            case = ev.Case(
+                map="PCOFDUNE.MAP", own=6, enemy=0, opponent="stardust",
+                seats=(0, 1), seed=42, shroud=True, frames=600, credits=10000, units=0,
+            )
+            arm = ex.Arm(name="base", style="balanced", nodes=192, planner="asymmetric", free=4, tune=())
+            (folder / "config.json").write_text(json.dumps({
+                "bots": {"ares": {"args": ["--style", "balanced", "--nodes", "192", "--planner", "asymmetric", "--free", "4"]}},
+                "intervalFrames": 16, "scenarioSeed": 42, "shroud": True, "rules": "full",
+                "maxFrames": 600, "unitCount": 0, "startingCredits": 10000, "shortGame": True,
+                "mcvRedeploy": True, "fogOfWar": False, "superweapons": False,
+                "gameMode": "yr:battle", "crates": False,
+            }))
+            (folder / "summary.json").write_text(json.dumps({"outcome": "invalid", "frames": 120}))
+            (folder / "match/manifest.json").write_text(json.dumps({
+                "map": "PCOFDUNE.MAP", "mapSha256": "h", "nativePaths": True,
+                "ranked": False, "timingMode": "lockstep", "timing": {"noCpuLimit": False},
+                "settings": {
+                    "intervalFrames": 16, "scenarioSeed": 42, "shroud": True, "rules": "full",
+                    "maxFrames": 600, "unitCount": 0, "startingCredits": 10000, "shortGame": True,
+                    "mcvRedeploy": True, "fogOfWar": False, "superweapons": False,
+                    "gameMode": "yr:battle", "crates": False,
+                    "lineup": [
+                        {"bot": "ares", "side": 6, "waypoint": 0},
+                        {"bot": "stardust", "side": 0, "waypoint": 1},
+                    ],
+                },
+            }))
+            opp_res = {
+                "status": "forfeit", "winner": "p1", "timingFault": False,
+                "bots": {"p1": "ares", "p2": "stardust"},
+                "faults": {"p2": "process_exited"},
+                "seed": 42, "frames": [120], "platformStalls": [0, 0],
+            }
+            (folder / "match/results.jsonl").write_text(json.dumps(opp_res))
+            row = {"outcome": "invalid", "frames": 120, "opponent_forfeit": True}
+            # validate(fault=True) accepts any non-empty fault reason for p2-only forfeit.
+            res = offline.validate(folder, case, False, arm, row, {"maps": {"PCOFDUNE.MAP": "h"}}, fault=True)
+            self.assertEqual(res["faults"], {"p2": "process_exited"})
+
+            # Run.one() handles p2-only forfeit via rejected_game() even on size="standard".
+            a_std = SimpleNamespace(size="standard", seed=1, minutes=5, out=root)
+            (root / "scores").mkdir()
+            rejected = offline.Run(a_std, {"maps": {"PCOFDUNE.MAP": "h"}}, "id").one(root, 0, (arm, case, False))
+            self.assertEqual(rejected["outcome"], "invalid")
+            self.assertTrue(rejected["opponent_forfeit"])
+            self.assertTrue((root / "faults/0000.json").is_file())
+
+            # p1 fault with non-invalid_action reason is still rejected, and p1 fault on size="standard" fails closed.
+            (folder / "match/results.jsonl").write_text(json.dumps({
+                **opp_res, "winner": "p2", "faults": {"p1": "process_exited"},
+            }))
+            with self.assertRaises(ValueError):
+                offline.validate(folder, case, False, arm, {"outcome": "invalid", "frames": 120},
+                                 {"maps": {"PCOFDUNE.MAP": "h"}}, fault=True)
+
+            folder1 = root / "0001"
+            shutil.copytree(folder, folder1)
+            (folder1 / "match/results.jsonl").write_text(json.dumps({
+                **opp_res, "winner": "p2", "faults": {"p1": "invalid_action"},
+            }))
+            with self.assertRaises(ValueError):
+                offline.Run(a_std, {"maps": {"PCOFDUNE.MAP": "h"}}, "id").one(
+                    root, 1, (arm, case, False)
+                )
+
+        # panel() + Run.train(): p2-only forfeit does not block recommend_retest, while p1 fault still does.
+        class OppForfeitRun(offline.Run):
+            def block(self, name, arms, cases):
+                (self.a.out / name).mkdir()
+                rows = samples(arms, cases)
+                for r in rows:
+                    if r["arm"] != "base":
+                        r.update(score=1., outcome="win")
+                if name in ("train-0", "test"):
+                    rows[1].update(outcome="invalid", score=None, verified=False,
+                                   faults={"p2": "crash"}, frames=16)
+                return rows
+
+        with tempfile.TemporaryDirectory() as tmp:
+            a = SimpleNamespace(size="long", seed=891, minutes=1, out=Path(tmp), screen=None)
+            result = OppForfeitRun(a, {}, "id").train()
+            self.assertEqual(result["holdout_audit"]["opponent_forfeits"], 1)
+            self.assertTrue(result["recommended"])
 
 
 if __name__ == "__main__":

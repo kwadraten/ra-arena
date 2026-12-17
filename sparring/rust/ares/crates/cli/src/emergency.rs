@@ -18,6 +18,7 @@ use crate::{
     combat::{Activity, Turn},
     economy::{BARRACKS, ENGINEER, FACTORY, LAB, REFINERY, YARD},
     execute::{Intent, Plan},
+    params::P,
     rules::{Book, Stats},
     world::{Cell, Object, list, text},
 };
@@ -351,7 +352,7 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
         || w.cash.unwrap_or(0)
             < engineer
                 .price
-                .saturating_add(t.policy.knobs.reserve.unwrap_or(1000))
+                .saturating_add(t.policy.knobs.get(P::EmergencyEngineerReserve))
     {
         return vec![];
     }

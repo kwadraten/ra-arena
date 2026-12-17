@@ -184,3 +184,151 @@ fn malformed_world_fails_closed() {
     v["units"] = json!([obj("a", "E1", 512)]);
     assert!(World::read(&v).is_err());
 }
+#[test]
+fn learn_log_does_not_alter_decisions_and_records_modules() {
+    let path = std::env::temp_dir().join(format!(
+        "ares-bot-learn-{}-{:?}.jsonl",
+        std::process::id(),
+        std::thread::current().id()
+    ));
+    let _ = std::fs::remove_file(&path);
+    let mut base = Bot::default();
+    let mut logged = Bot {
+        learn_log: Some(learn::LearnLog::create_new(path.clone()).unwrap()),
+        ..Default::default()
+    };
+    let mut v0 = view();
+    v0["units"] = json!([obj("u1", "AMCV", 2)]);
+    v0["actions"] = json!([{"id":"step","kind":"move","unit":"u1","x":5,"y":9}]);
+    let mut v1 = view();
+    advance(&mut v1, 1);
+    v1["buildings"] = json!([obj("y", "GACNST", 5)]);
+    v1["actions"] = json!([{"id":"p","kind":"produce","category":"building","type":"NAPOWR"}]);
+
+    for step in [&v0, &v1] {
+        assert_eq!(base.decide(step).unwrap(), logged.decide(step).unwrap());
+    }
+    drop(logged);
+
+    let text = std::fs::read_to_string(&path).unwrap();
+    let rows: Vec<Value> = text
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 2);
+    assert!(rows[0]["meta"].is_object());
+    assert!(rows[1].get("meta").is_none());
+    let mask0 = rows[0]["modules_mask"].as_array().unwrap();
+    assert!(mask0.iter().any(|w| w.as_u64().unwrap() != 0));
+    // Guard leaves thread-local trace/ledger inactive after decide().
+    assert_eq!(options::finish_module_trace(), [0; 3]);
+    assert!(!learn::finish_ledger().active);
+    let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn bot_decide_seeds_operations_with_previous_tick_strategist_outputs() {
+    let book_cfg = "[General]\nBuildSpeed=.7\nMultipleFactory=.6\n[VehicleTypes]\n9=HTNK\n[BuildingTypes]\n3=NACNST\n4=NAWEAP\n5=NAREFN\n6=GACNST\n[NACNST]\nCost=3000\nFactory=BuildingType\n[GACNST]\nConstructionYard=yes\nCost=3000\nArmor=wood\nStrength=1000\nFactory=BuildingType\n[NAWEAP]\nCost=1800\nPower=-20\nFactory=UnitType\n[NAREFN]\nCost=2000\n[HTNK]\nPrimary=Gun\nCost=900\nArmor=heavy\nStrength=440\nSpeed=6\n[Gun]\nDamage=90\nROF=45\nRange=5\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1";
+
+    let mut frame0 = view();
+    frame0["frame"] = json!(6400);
+    frame0["tick"] = json!(400);
+    frame0["rally"] = json!([40, 20]);
+    frame0["buildings"] = json!([
+        {"id":"yard","type":"NACNST","category":"building","x":8,"y":20,"health":100},
+        {"id":"weap","type":"NAWEAP","category":"building","x":11,"y":20,"health":100},
+        {"id":"refn","type":"NAREFN","category":"building","x":14,"y":20,"health":100}
+    ]);
+    let mut units = Vec::new();
+    for i in 0..7 {
+        units.push(json!({
+            "id": format!("u{i}"), "type": "HTNK", "category": "vehicle",
+            "x": 10 + i % 4, "y": 18 + i / 4, "health": 100,
+            "capabilities": ["march", "attack_march", "guard"]
+        }));
+    }
+    frame0["units"] = json!(units);
+    frame0["enemies"] = json!([
+        {"id":"eb","type":"GACNST","owner":"red","category":"building","x":80,"y":20,"health":100},
+        {"id":"e0","type":"HTNK","owner":"red","category":"vehicle","x":78,"y":22,"health":100},
+        {"id":"e1","type":"HTNK","owner":"red","category":"vehicle","x":79,"y":22,"health":100},
+        {"id":"e2","type":"HTNK","owner":"red","category":"vehicle","x":80,"y":22,"health":100},
+        {"id":"e3","type":"HTNK","owner":"red","category":"vehicle","x":81,"y":22,"health":100},
+        {"id":"e4","type":"HTNK","owner":"red","category":"vehicle","x":82,"y":22,"health":100},
+        {"id":"e5","type":"HTNK","owner":"red","category":"vehicle","x":83,"y":22,"health":100}
+    ]);
+    frame0["exploredTerrain"] = json!(
+        (1..40)
+            .map(|y| json!({"x":1,"y":y,"cells":"g".repeat(90)}))
+            .collect::<Vec<_>>()
+    );
+    frame0["economy"] = json!({"credits": 10000, "powerOutput": 200, "powerDrain": 40});
+
+    let mut frame1 = frame0.clone();
+    frame1["tick"] = json!(401);
+    frame1["frame"] = json!(6416);
+
+    let run_two_ticks = |args: &[&str], tag: &str| {
+        let diag_path = std::env::temp_dir().join(format!(
+            "ares-bot-tick-order-{tag}-{}-{:?}.jsonl",
+            std::process::id(),
+            std::thread::current().id()
+        ));
+        let _ = std::fs::remove_file(&diag_path);
+        let mut policy = options::Options::parse(args.iter().map(std::ffi::OsString::from))
+            .unwrap()
+            .policy;
+        policy.record_economy = true;
+        let mut bot = Bot {
+            book: rules::tests::compile(book_cfg),
+            policy,
+            diagnostics: Some(std::fs::File::create_new(&diag_path).unwrap()),
+            ..Default::default()
+        };
+        bot.decide(&frame0).unwrap();
+        let alloc_after_tick1 = bot.strategist.last_allocation().clone();
+        bot.decide(&frame1).unwrap();
+        drop(bot);
+
+        let text = std::fs::read_to_string(&diag_path).unwrap();
+        let rows: Vec<Value> = text
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        let _ = std::fs::remove_file(&diag_path);
+        (alloc_after_tick1, rows)
+    };
+
+    // With urgency threshold lowered to 0, strategist emits gate scale 7200 (< 10000) on tick 1.
+    // Tick 2 operations must see tick 1's allocation and lower the assault threshold.
+    let (alloc_active, rows_active) = run_two_ticks(
+        &[
+            "--tune",
+            "director.gate_urgent_threshold_bps=0",
+            "--tune",
+            "director.gate_urgent_bps=7200",
+        ],
+        "active",
+    );
+    assert_eq!(alloc_active.muster_gate_scale_bps, 7200);
+    assert_eq!(rows_active.len(), 2);
+    assert_eq!(rows_active[0]["operation"]["assault"], false);
+    assert_eq!(rows_active[1]["operation"]["assault"], true);
+
+    // Negative counterexample: ablating macro-director keeps tick 1 allocation at Default and tick 2 assault false.
+    let (alloc_ablated, rows_ablated) = run_two_ticks(
+        &[
+            "--ablate",
+            "macro-director",
+            "--tune",
+            "director.gate_urgent_threshold_bps=0",
+            "--tune",
+            "director.gate_urgent_bps=7200",
+        ],
+        "ablated",
+    );
+    assert_eq!(alloc_ablated, Default::default());
+    assert_eq!(rows_ablated.len(), 2);
+    assert_eq!(rows_ablated[0]["operation"]["assault"], false);
+    assert_eq!(rows_ablated[1]["operation"]["assault"], false);
+}

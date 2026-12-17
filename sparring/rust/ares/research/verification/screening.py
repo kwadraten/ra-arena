@@ -23,13 +23,19 @@ def panel(arms, cases, rows, *, blind=False):
     actual = Counter((r["arm"], r["seed"], r["swap"]) for r in rows)
     check(actual == expected and all(n == 1 for n in actual.values()), "incomplete panel")
     rejected, omitted, faults = set(), set(), []
+    opponent_forfeits = 0
     for row in rows:
         if row["outcome"] != "invalid":
             continue
         fault = row["faults"]
-        check(row["score"] is None and row["verified"] is False and fault
-              and set(fault) <= {"p1", "p2"} and set(fault.values()) == {"invalid_action"},
-              "unexpected failure in panel")
+        check(row["score"] is None and row["verified"] is False and isinstance(fault, dict) and fault
+              and set(fault) <= {"p1", "p2"}, "unexpected failure in panel")
+        if set(fault) == {"p2"}:
+            reason = fault["p2"]
+            check(isinstance(reason, str) and bool(reason.strip()), "unexpected failure in panel")
+            opponent_forfeits += 1
+        else:
+            check(set(fault.values()) == {"invalid_action"}, "unexpected failure in panel")
         if "p1" in fault and row["arm"] != BASE.name and not blind:
             rejected.add(row["arm"])
         if blind or row["arm"] == BASE.name or "p2" in fault:
@@ -41,6 +47,7 @@ def panel(arms, cases, rows, *, blind=False):
     check(remaining[0] == BASE and len(remaining)>1 and both, "no complete challenger or control")
     index(remaining, both, valid)
     audit = dict(attempted=len(rows), verified=len(rows)-len(faults), compared=len(valid),
+                 opponent_forfeits=opponent_forfeits,
                  disqualified=sorted(rejected), excluded_seeds=sorted(omitted), faults=faults)
     return remaining, both, valid, audit
 

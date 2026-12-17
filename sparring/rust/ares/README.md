@@ -48,7 +48,7 @@ cargo build --profile fast --locked --offline -p ares-bot
 - [开发计划](PLAN.md) 按阶段列出交付物、验收方法和延期条件。
 - [能力验收](CAPABILITIES.md) 区分合成测试、引擎触发、效果与独立收益。
 - [对手比较](research/verification/COMMANDERS.md) 区分经典脚本、新版冷酷、官方 VERA AI 和 Vanguard 各种执行环境。
-- [离线调参](research/verification/OFFLINE.md) 说明多地图、十国、双方出生点、黑幕与独立留出的实验入口。
+- [离线调参](research/verification/OFFLINE.md) 说明多地图、十国、双方出生点、黑幕与独立留出的实验入口。`--describe` 打印参数注册表，`--params FILE` 传入整份参数，`--tune` 按注册表名单个覆盖。
 - [地图解析和十国四图对照](research/rules/ATLAS.md) 提供普通与主办方静态模式的独立验收。可选 `--metrics NEW_FILE` 写本席观测摘要至新文件，仅在非排名实验中使用。
 - [策略覆盖表](research/human/COVERAGE.md) 按证据区分已观察、部分接入、待实现和受限。
 - [游戏规则研究](research/rules/) 和 [玩家知识调查](research/human/) 分开维护。两者都不会在构建或每步决策时自动运行。

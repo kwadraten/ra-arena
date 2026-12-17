@@ -2,6 +2,7 @@ use crate::{
     combat::Turn,
     investment::Investment,
     options::Style,
+    params::P,
     strategic::{SUPER, point},
 };
 use crate::{
@@ -496,12 +497,12 @@ pub fn plan<'a>(
             });
     let siege = turn.policy.knobs.on("siege-shift")
         && (directive.operation.siege_pressure() || directive.development.stalled || heavy_defense);
-    let reserve = turn.policy.knobs.reserve.unwrap_or(if danger {
-        2200
+    let reserve = turn.policy.knobs.get(if danger {
+        P::EconomyReserveDanger
     } else if pressure {
-        1800
+        P::EconomyReservePressure
     } else {
-        1200
+        P::EconomyReserveCalm
     });
 
     let primary = prices

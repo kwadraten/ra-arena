@@ -6,6 +6,7 @@ use crate::{
     geography::Geography,
     memory::Strategy,
     options::{Policy, Style},
+    params::P,
     rules::Book,
     strategic::{Intel, price, threat},
     world::*,
@@ -314,7 +315,8 @@ impl Director {
             Strategy::MassArmor => 1,
             _ => 0,
         };
-        let push = policy.knobs.push.unwrap_or((base + adjustment).clamp(2, 9)) as usize;
+        let push =
+            (base + adjustment + policy.knobs.get(P::CampaignPushOffset)).clamp(2, 12) as usize;
         let yard = w.count(YARD) > 0;
         let attacked = w.bases.iter().any(|o| {
             (YARD.contains(&o.code) || REFINERY.contains(&o.code) || FACTORY.contains(&o.code))
@@ -383,14 +385,11 @@ impl Director {
         }) {
             self.scout = choose_scout(w, g, i, home, kind).map(|p| (p, w.frame));
         }
-        let share = policy
-            .knobs
-            .raid
-            .unwrap_or(if policy.style == Style::Control {
-                35
-            } else {
-                25
-            }) as usize;
+        let share = policy.knobs.get(if policy.style == Style::Control {
+            P::CampaignRaidShareControlPct
+        } else {
+            P::CampaignRaidSharePct
+        }) as usize;
         let raids = if matches!(
             self.phase,
             Phase::Contain | Phase::Regroup | Phase::Recover | Phase::Rebuild

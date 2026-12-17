@@ -6,6 +6,7 @@ use crate::{
     investment::Investment,
     macro_budget::Outlook,
     memory::Strategy,
+    params::P,
     production::Production,
     strategic::{SUPER, point, price, threat},
     world::*,
@@ -13,7 +14,7 @@ use crate::{
 use ares_strategy::outlook::{self, Goal, Input, PERIOD, Plan, Project};
 use serde_json::{Value, json};
 
-#[derive(Default, Debug, Clone)]
+#[derive(Debug, Clone)]
 pub struct Decision {
     pub goal: Option<Goal>,
     pub order: Option<&'static str>,
@@ -29,8 +30,35 @@ pub struct Decision {
     pub tracked: Option<&'static str>,
     pub admission: bool,
     pub allocation: ares_strategy::director::StrategicAllocation,
+    pub director_input: ares_strategy::director::DirectorInput,
+    pub propensity: f64,
     pub reaction: ares_strategy::reactions::ReactionReport,
     pub pomcp: ares_strategy::pomcp::PomcpPlan,
+}
+
+impl Default for Decision {
+    fn default() -> Self {
+        Self {
+            goal: None,
+            order: None,
+            post: None,
+            report: None,
+            pressure: 0,
+            changed: false,
+            stalled: false,
+            weights: [0; 3],
+            field: 0,
+            completed: false,
+            failed: false,
+            tracked: None,
+            admission: false,
+            allocation: Default::default(),
+            director_input: Default::default(),
+            propensity: 1.0,
+            reaction: Default::default(),
+            pomcp: Default::default(),
+        }
+    }
 }
 impl Decision {
     pub fn diagnostic(&self, submitted: Option<&str>) -> Option<Value> {
@@ -66,6 +94,9 @@ pub struct Planner {
     request: Option<Request>,
     avoid: Option<(&'static str, u32)>,
     pomcp: ares_strategy::pomcp::RollingPlanner,
+    last_allocation: ares_strategy::director::StrategicAllocation,
+    last_reaction: ares_strategy::reactions::ReactionReport,
+    last_pomcp: ares_strategy::pomcp::PomcpPlan,
 }
 fn cap(x: i64) -> i32 {
     x.clamp(0, 1_000_000) as i32
@@ -455,6 +486,18 @@ pub fn field(t: &Turn) -> i32 {
     cap(total)
 }
 impl Planner {
+    pub fn last_allocation(&self) -> &ares_strategy::director::StrategicAllocation {
+        &self.last_allocation
+    }
+
+    pub fn last_reaction(&self) -> &ares_strategy::reactions::ReactionReport {
+        &self.last_reaction
+    }
+
+    pub fn last_pomcp(&self) -> &ares_strategy::pomcp::PomcpPlan {
+        &self.last_pomcp
+    }
+
     fn reconcile(
         &mut self,
         now: u32,
@@ -540,6 +583,9 @@ impl Planner {
             || market.selling
         {
             self.active = None;
+            self.last_allocation = Default::default();
+            self.last_reaction = Default::default();
+            self.last_pomcp = Default::default();
             return feedback;
         }
         let mut projects = Projects::from(t, market, b, production);
@@ -721,23 +767,27 @@ impl Planner {
                 .max((i64::from(d.operation.timing.urgency_bps) / 3).min(4000) as i32);
         }
         let Some(report) = outlook::plan(&a) else {
+            self.last_allocation = Default::default();
+            self.last_reaction = Default::default();
+            self.last_pomcp = Default::default();
             return Decision::default();
         };
-        let cvar_risk = t.policy.knobs.cvar_risk.unwrap_or(40).clamp(0, 100) as u32 * 100;
-        let timing_cap = t.policy.knobs.timing_discount.unwrap_or(28).clamp(0, 30) as u32 * 100;
-        let aggression_scale = t.policy.knobs.aggression.unwrap_or(100).clamp(50, 150) as i64;
+        let cvar_risk = t.policy.knobs.get(P::ReactionsCvarRiskPct) as u32 * 100;
+        let timing_cap = t.policy.knobs.get(P::TimingGateDiscountCapPct) as u32 * 100;
+        let aggression_scale = i64::from(t.policy.knobs.get(P::DirectorAggressionPct));
+        let weights = director_weights(&t.policy.knobs);
         let mut timing_for_director = operation.timing.clone();
         timing_for_director.gate_discount_bps =
             timing_for_director.gate_discount_bps.min(timing_cap);
-        let allocation = if flags.on("macro-director") {
+        let (allocation, propensity, director_input) = if flags.on("macro-director") {
             use ares_strategy::director::{
-                CampaignProposal, DirectorInput, EconomyProposal, decide,
+                CampaignProposal, DirectorInput, EconomyProposal, decide_with_exploration,
             };
             let expand_proj = projects.items[0];
             let tech_proj = projects.items[2];
             let home_threat = i64::from(a.pressure) + i64::from(a.enemy_reserve) / 3;
             let home_defense = i64::from(a.protected) + i64::from(a.field) / 2;
-            decide(&DirectorInput {
+            let director_input = DirectorInput {
                 frame: w.frame,
                 campaign: CampaignProposal {
                     can_attack: a.can_attack,
@@ -762,9 +812,16 @@ impl Planner {
                 belief: pro.map(|p| p.belief.clone()).unwrap_or_default(),
                 prediction: operation.prediction,
                 timing: timing_for_director,
-            })
+            };
+            let (alloc, prop) = decide_with_exploration(
+                &director_input,
+                &weights,
+                t.policy.director_tau,
+                t.policy.director_seed,
+            );
+            (alloc, prop, director_input)
         } else {
-            Default::default()
+            (Default::default(), 1.0, Default::default())
         };
         let reaction = if flags.on("reaction-evpi") {
             use ares_strategy::reactions::{ReconCandidate, ReconTargetKind, analyze};
@@ -853,6 +910,21 @@ impl Planner {
             Goal::Technology => projects.codes[2],
             _ => None,
         };
+        self.last_allocation = if flags.on("macro-director") {
+            allocation.clone()
+        } else {
+            Default::default()
+        };
+        self.last_reaction = if flags.on("reaction-evpi") {
+            reaction.clone()
+        } else {
+            Default::default()
+        };
+        self.last_pomcp = if flags.on("strategic-pomcp") {
+            pomcp.clone()
+        } else {
+            Default::default()
+        };
         Decision {
             goal: Some(goal),
             order,
@@ -864,10 +936,81 @@ impl Planner {
             weights: a.weights,
             field: a.field,
             allocation,
+            director_input,
+            propensity,
             reaction,
             pomcp,
             ..feedback
         }
+    }
+}
+
+/// Registry values become the strategy crate's plain weight struct; the
+/// strategy crate stays free of any cli dependency.
+fn director_weights(k: &crate::options::Overrides) -> ares_strategy::director::Weights {
+    use ares_strategy::director::Weights;
+    let v = |p: P| i64::from(k.get(p));
+    Weights {
+        attack_odds_pivot_bps: v(P::DirectorAttackOddsPivotBps),
+        attack_odds_n60: v(P::DirectorAttackOddsN60),
+        attack_target_n60: v(P::DirectorAttackTargetN60),
+        attack_target_cap: v(P::DirectorAttackTargetCap),
+        attack_urgency_n60: v(P::DirectorAttackUrgencyN60),
+        attack_wait_cost_n60: v(P::DirectorAttackWaitCostN60),
+        attack_home_gap_n60: v(P::DirectorAttackHomeGapN60),
+        harass_min_force: v(P::DirectorHarassMinForce),
+        harass_base: v(P::DirectorHarassBase),
+        harass_eco_n60: v(P::DirectorHarassEcoN60),
+        harass_anti_boom_n60: v(P::DirectorHarassAntiBoomN60),
+        harass_home_gap_n60: v(P::DirectorHarassHomeGapN60),
+        expand_gain_n60: v(P::DirectorExpandGainN60),
+        expand_cost_n60: v(P::DirectorExpandCostN60),
+        expand_urgency_n60: v(P::DirectorExpandUrgencyN60),
+        expand_home_gap_n60: v(P::DirectorExpandHomeGapN60),
+        develop_deficit_bonus: v(P::DirectorDevelopDeficitBonus),
+        develop_base_bonus: v(P::DirectorDevelopBaseBonus),
+        develop_gain_n60: v(P::DirectorDevelopGainN60),
+        develop_cost_n60: v(P::DirectorDevelopCostN60),
+        develop_rush_n60: v(P::DirectorDevelopRushN60),
+        develop_home_gap_n60: v(P::DirectorDevelopHomeGapN60),
+        defend_gap_base: v(P::DirectorDefendGapBase),
+        defend_gap_n60: v(P::DirectorDefendGapN60),
+        defend_threat_base: v(P::DirectorDefendThreatBase),
+        defend_threat_n60: v(P::DirectorDefendThreatN60),
+        defend_idle: v(P::DirectorDefendIdle),
+        wait_growth_bonus: v(P::DirectorWaitGrowthBonus),
+        wait_decline_n60: v(P::DirectorWaitDeclineN60),
+        wait_cost_n60: v(P::DirectorWaitCostN60),
+        wait_urgency_n60: v(P::DirectorWaitUrgencyN60),
+        wait_loss_bonus: v(P::DirectorWaitLossBonus),
+        trade_min_force: v(P::DirectorTradeMinForce),
+        trade_min_odds_bps: v(P::DirectorTradeMinOddsBps),
+        trade_base: v(P::DirectorTradeBase),
+        trade_target_n60: v(P::DirectorTradeTargetN60),
+        trade_target_cap: v(P::DirectorTradeTargetCap),
+        trade_home_gap_n60: v(P::DirectorTradeHomeGapN60),
+        trade_threat_n60: v(P::DirectorTradeThreatN60),
+        trade_idle: v(P::DirectorTradeIdle),
+        pivot_aa_gap: v(P::DirectorPivotAaGap),
+        pivot_tech_bps: v(P::DirectorPivotTechBps),
+        pivot_siege_gap: v(P::DirectorPivotSiegeGap),
+        pivot_armor_aggression_bps: v(P::DirectorPivotArmorAggressionBps),
+        gate_urgent_threshold_bps: v(P::DirectorGateUrgentThresholdBps),
+        gate_urgent_bps: v(P::DirectorGateUrgentBps),
+        gate_pressing_threshold_bps: v(P::DirectorGatePressingThresholdBps),
+        gate_pressing_bps: v(P::DirectorGatePressingBps),
+        gate_cautious_growth: v(P::DirectorGateCautiousGrowth),
+        gate_cautious_bps: v(P::DirectorGateCautiousBps),
+        share_attack_bps: v(P::DirectorShareAttackBps),
+        share_harass_bps: v(P::DirectorShareHarassBps),
+        share_defend_bps: v(P::DirectorShareDefendBps),
+        share_idle_bps: v(P::DirectorShareIdleBps),
+        cash_combat_n60: v(P::DirectorCashCombatN60),
+        cash_idle_n60: v(P::DirectorCashIdleN60),
+        pace_expand_bps: v(P::DirectorPaceExpandBps),
+        pace_slow_bps: v(P::DirectorPaceSlowBps),
+        pace_decline_growth: v(P::DirectorPaceDeclineGrowth),
+        deadline_min_frames: v(P::DirectorDeadlineMinFrames),
     }
 }
 

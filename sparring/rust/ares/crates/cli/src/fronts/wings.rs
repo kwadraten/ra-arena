@@ -2,6 +2,7 @@
 //! support depend on arrival time at the same engagement, not a single
 //! median across the whole army.
 use super::*;
+use crate::params::P;
 
 #[derive(Default)]
 pub(super) struct Wave {
@@ -317,16 +318,17 @@ impl Commander {
         let core = free.iter().filter(|m| m.core()).count();
         let n = count_for(core, lanes);
         self.waves.resize_with(n, Wave::default);
-        let target = t.policy.knobs.push.map_or_else(
-            || {
-                if a.outlook.rich && long {
-                    a.outlook.army_target.clamp(4, 7)
-                } else {
-                    d.push.clamp(2, 6)
-                }
-            },
-            |x| x as usize,
-        );
+        let target = if a.outlook.rich && long {
+            a.outlook.army_target.clamp(
+                t.policy.knobs.get(P::FrontsPushRichMin) as usize,
+                t.policy.knobs.get(P::FrontsPushRichMax) as usize,
+            )
+        } else {
+            d.push.clamp(
+                t.policy.knobs.get(P::FrontsPushMin) as usize,
+                t.policy.knobs.get(P::FrontsPushMax) as usize,
+            )
+        };
         let use_formation = t.policy.knobs.on("formation");
         let leader = free
             .iter()
@@ -352,7 +354,7 @@ impl Commander {
         } else {
             250
         };
-        let gate = risk + safety * t.policy.knobs.risk.unwrap_or(100) / 100;
+        let gate = risk + safety * t.policy.knobs.get(P::FrontsGateRiskPct) / 100;
         self.stats.strength = strength;
         self.stats.gate = gate;
         self.stats.resistance = risk;

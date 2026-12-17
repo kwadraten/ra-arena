@@ -4,6 +4,7 @@ use crate::{
     combat::{Activity, Turn},
     economy::{BARRACKS, FACTORY, LAB, POWER, REFINERY, TANK, YARD},
     execute::{Intent, Plan},
+    params::P,
     rules::Stats,
     world::*,
 };
@@ -354,7 +355,7 @@ impl Controller {
             age: w.frame - signal.seen,
             fixed,
             wanted: if signal.missile {
-                let layers = t.policy.knobs.screen.unwrap_or(2) as usize;
+                let layers = t.policy.knobs.get(P::InterceptMissileLayers) as usize;
                 (signal.pressure + 1).min(layers)
             } else {
                 (signal.pressure + 1).min(4)

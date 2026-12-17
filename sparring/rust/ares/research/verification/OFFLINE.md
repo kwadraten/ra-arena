@@ -29,16 +29,16 @@ python -B research/verification/offline.py run --allow-training --size smoke --j
 
 ## 编队与风筝
 
-下表列出 `--tune` 的整数边界，离线种群只从 `evolution.py` 的离散候选中取值。未传参数时使用 Rust 默认值。例如 `--tune kite_speed=10 --tune kite_range=15` 要求速度至少快 10%，对当前目标的有效射程至少长 15%。射程比较包含对方可部署的反击形态。整队撤退、残血脱离、避弹独立判断。
+下表列出常用 `--tune` 参数，离线种群只从 `evolution.py` 的离散候选中取值。完整参数清单、边界与约束以 `ares-bot --describe` 输出的注册表为准；`--params FILE` 可一次传入整份 JSON 参数。未传参数时使用 Rust 默认值。例如 `--tune kiting.speed_margin_pct=10 --tune kiting.range_margin_pct=15` 要求速度至少快 10%，对当前目标的有效射程至少长 15%。射程比较包含对方可部署的反击形态。整队撤退、残血脱离、避弹独立判断。参数名在此轮改为注册表全名，之前生成的离线目录不能用新名字续跑或筛查，须另开一轮。
 
 | 参数 | 默认 | 范围 | 含义 |
 |---|---:|---:|---|
-| `kite_speed` | 1 | 1–50 | 最小速度优势，百分比 |
-| `kite_range` | 1 | 1–50 | 最小射程优势，百分比 |
-| `pack_count` | 4 | 3–8 | 同一对手在当前可见范围内形成密集队形的最少坦克数，含中心车 |
-| `pack_radius` | 4 | 2–7 | 以可见敌车为中心的统计半径，格 |
-| `support_radius` | 22 | 8–32 | 本地装甲部队集结半径，格 |
-| `rad_return` | 15 | 5–60 | 短时辐射预计削减的敌军资产占辐射工兵价格的百分比，另保留原有反步兵判断 |
+| `kiting.speed_margin_pct` | 1 | 1–50 | 最小速度优势，百分比 |
+| `kiting.range_margin_pct` | 1 | 1–50 | 最小射程优势，百分比 |
+| `armor_line.pack_count` | 4 | 3–8 | 同一对手在当前可见范围内形成密集队形的最少坦克数，含中心车 |
+| `armor_line.pack_radius` | 4 | 2–7 | 以可见敌车为中心的统计半径，格 |
+| `armor_line.support_radius` | 22 | 8–32 | 本地装甲部队集结半径，格 |
+| `posture.rad_return_pct` | 15 | 5–60 | 短时辐射预计削减的敌军资产占辐射工兵价格的百分比，另保留原有反步兵判断 |
 
 用 `--ablate armor-line` 单独关闭密集装甲接触时的集结。诊断中的 `armor_line` 表示分派了阵位，`radiation_clearance` 表示提出了清场指令。两者均须结合后续位置、交战损失与回放核验。对手自行离开、友军未退出或没有安全退路时，清场不能作为部署依据。
 
@@ -49,7 +49,7 @@ python -B research/verification/offline.py run --allow-training --size smoke --j
 | `probe`、`pilot`、`smoke` | 检查运行链路、成本和校验，不能用来下胜率结论 |
 | `mini`、`standard`、`large` | 多轮候选择优、保留与变异，混合搜索对手及指定版本的冷酷 |
 | `long` | 两轮长局训练加盲测。可用 `--screen <large 目录>` 读入前两轮通过校验的参数。仅复用候选，不把旧局得分加入新局 |
-| `vera` | 独立实验宿主的十国小样本筛查。训练 60 局对 Adaptive，留出各 40 局对 Adaptive 与配套 Hard。两种难度用不同种子，不能以此作逐局难度比较 |
+| `vera` | 独立实验宿主的十国小样本筛查，全图统一 60000 帧（对齐上游 VERA AI `--ticks 60000`）。训练 60 局对 Adaptive，留出各 40 局对 Adaptive 与配套 Hard。两种难度用不同种子，不能以此作逐局难度比较 |
 
 `native-vera` 要求显式支持该席位的私有测试裁判和相配宿主，普通公开裁判不自动支持。工具核对 `nativeAiProof.difficulty`。标为 `native-brutal` 的对手需另记录宿主源码版本、启动配置、资金与 AI 分派证明，避免把经典脚本、Hard 指挥器与 Adaptive 的成绩相加。若需比较两种难度，应单独固定相同种子、地图和出生点。
 

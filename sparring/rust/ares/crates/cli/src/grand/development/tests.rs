@@ -228,3 +228,75 @@ fn radar_to_lab_charges_both_steps_and_discounts_a_recent_hidden_target() {
     assert!(radar_project(0, true, 150, true).is_none());
     assert!(radar_project(0, true, 150, false).is_some());
 }
+
+#[test]
+fn planner_persists_last_strategy_outputs_and_resets_when_ablated() {
+    let mut v = view();
+    v["enemies"] = json!([
+        {"id":"eb","type":"GACNST","owner":"p2","category":"building","x":80,"y":14,"health":100}
+    ]);
+    let book = compile(
+        "[General]\nBuildSpeed=.7\nMultipleFactory=.6\n[VehicleTypes]\n9=HTNK\n[BuildingTypes]\n3=NACNST\n4=NAWEAP\n5=NAREFN\n6=GACNST\n[NACNST]\nCost=3000\nFactory=BuildingType\n[GACNST]\nCost=3000\nFactory=BuildingType\n[NAWEAP]\nCost=1800\nPower=-20\nFactory=UnitType\n[NAREFN]\nCost=2000\n[HTNK]\nPrimary=Gun\nCost=900\nArmor=heavy\nStrength=440\nSpeed=6\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1",
+    );
+    let run_with_args = |plan: &mut Planner, v: &Value, args: &[&str]| {
+        let policy = Options::parse(args.iter().map(std::ffi::OsString::from))
+            .unwrap()
+            .policy;
+        let w = World::read(v).unwrap();
+        let g = Geography::default();
+        let ids = Registry::default().advance(&w, &book);
+        let mut intel = Intel::read(&w, &book, policy);
+        intel.knowledge.enemies.insert(
+            "p2".into(),
+            crate::memory::Estimate {
+                belief: ares_strategy::belief::BeliefFilter::new(true).summarize(),
+                ..Default::default()
+            },
+        );
+        let t = Turn {
+            w: &w,
+            book: &book,
+            ids: &ids,
+            intel: &intel,
+            map: &g,
+            policy,
+        };
+        let mut prod = Production::default();
+        prod.observe(&t);
+        plan.choose(&t, &Investment::default(), &Outlook::default(), &prod)
+    };
+
+    let mut plan = Planner::default();
+    let decision = run_with_args(&mut plan, &v, &[]);
+    assert!(decision.allocation.muster_gate_scale_bps > 0);
+    assert!(decision.reaction.cvar_penalty > 0);
+    assert!(decision.pomcp.simulations > 0);
+    assert_eq!(plan.last_allocation(), &decision.allocation);
+    assert_eq!(plan.last_reaction(), &decision.reaction);
+    assert_eq!(plan.last_pomcp(), &decision.pomcp);
+
+    let no_director = run_with_args(&mut plan, &v, &["--ablate", "macro-director"]);
+    assert_eq!(no_director.allocation, Default::default());
+    assert_eq!(plan.last_allocation(), &Default::default());
+    assert!(plan.last_pomcp().simulations > 0);
+
+    let no_reaction = run_with_args(&mut plan, &v, &["--ablate", "reaction-evpi"]);
+    assert_eq!(no_reaction.reaction, Default::default());
+    assert_eq!(plan.last_reaction(), &Default::default());
+
+    let zero_risk = run_with_args(&mut plan, &v, &["--tune", "reactions.cvar_risk_pct=0"]);
+    assert_eq!(zero_risk.reaction.cvar_penalty, 0);
+    assert_eq!(plan.last_reaction().cvar_penalty, 0);
+
+    let no_pomcp = run_with_args(&mut plan, &v, &["--ablate", "strategic-pomcp"]);
+    assert_eq!(no_pomcp.pomcp, Default::default());
+    assert_eq!(plan.last_pomcp(), &Default::default());
+
+    // Re-populate all three, then verify an early return resets persisted outputs.
+    let populated = run_with_args(&mut plan, &v, &[]);
+    assert!(populated.allocation.muster_gate_scale_bps > 0);
+    let _ = run_with_args(&mut plan, &v, &["--ablate", "development"]);
+    assert_eq!(plan.last_allocation(), &Default::default());
+    assert_eq!(plan.last_reaction(), &Default::default());
+    assert_eq!(plan.last_pomcp(), &Default::default());
+}

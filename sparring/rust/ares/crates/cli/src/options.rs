@@ -18,23 +18,10 @@ pub enum Style {
 
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct Overrides {
-    pub push: Option<i32>,
-    pub reserve: Option<i32>,
-    pub raid: Option<i32>,
-    pub risk: Option<i32>,
-    pub screen: Option<i32>,
-    pub timing_discount: Option<i32>,
-    pub cvar_risk: Option<i32>,
-    pub aggression: Option<i32>,
-    pub kite_speed: Option<i32>,
-    pub kite_range: Option<i32>,
-    pub pack_count: Option<i32>,
-    pub pack_radius: Option<i32>,
-    pub support_radius: Option<i32>,
-    pub rad_return: Option<i32>,
+    pub params: crate::params::Params,
     disabled: [u64; MODULES.len().div_ceil(64)],
 }
-const MODULES: &[&str] = &[
+pub const MODULES: &[&str] = &[
     "mind",
     "mind-follow",
     "planning",
@@ -114,8 +101,6 @@ const MODULES: &[&str] = &[
     "steady-posts",
     "district-cover",
     "relay-pace",
-    "relay-screen",
-    "barracks-door",
     "disruption",
     "memory",
     "opponent",
@@ -178,12 +163,48 @@ const MODULES: &[&str] = &[
     "bridge-repair",
     "opening-mcv",
 ];
+thread_local! {
+    static MODULE_TRACE: std::cell::Cell<Option<[u64; 3]>> = const { std::cell::Cell::new(None) };
+}
+
+pub fn start_module_trace() {
+    MODULE_TRACE.with(|cell| cell.set(Some([0; 3])));
+}
+
+pub fn finish_module_trace() -> [u64; 3] {
+    MODULE_TRACE.with(|cell| cell.replace(None).unwrap_or([0; 3]))
+}
+
 impl Overrides {
     pub fn on(&self, k: &str) -> bool {
+        debug_assert!(MODULES.contains(&k), "unknown module {k}");
+        let Some(i) = MODULES.iter().position(|&x| x == k) else {
+            return false;
+        };
+        let enabled = self.disabled[i / 64] & (1_u64 << (i % 64)) == 0;
+        if enabled {
+            MODULE_TRACE.with(|cell| {
+                if let Some(mut mask) = cell.get()
+                    && i / 64 < mask.len()
+                {
+                    mask[i / 64] |= 1_u64 << (i % 64);
+                    cell.set(Some(mask));
+                }
+            });
+        }
+        enabled
+    }
+    pub fn disabled_modules(&self) -> Vec<&'static str> {
         MODULES
             .iter()
-            .position(|&x| x == k)
-            .is_some_and(|i| self.disabled[i / 64] & (1_u64 << (i % 64)) == 0)
+            .enumerate()
+            .filter_map(|(i, &name)| {
+                (self.disabled[i / 64] & (1_u64 << (i % 64)) != 0).then_some(name)
+            })
+            .collect()
+    }
+    pub fn get(&self, p: crate::params::P) -> i32 {
+        self.params.get(p)
     }
     fn ablate(&mut self, k: &str) -> io::Result<()> {
         let Some(i) = MODULES.iter().position(|&x| x == k) else {
@@ -197,35 +218,78 @@ impl Overrides {
     }
     fn tune(&mut self, k: &str) -> io::Result<()> {
         let (key, value) = k.split_once('=').ok_or_else(|| bad("tune key=value"))?;
-        let (field, bounds) = match key {
-            "push" => (&mut self.push, 2..=12),
-            "reserve" => (&mut self.reserve, 0..=6000),
-            "raid" => (&mut self.raid, 0..=50),
-            "risk" => (&mut self.risk, 0..=200),
-            "screen" => (&mut self.screen, 1..=4),
-            "timing_discount" => (&mut self.timing_discount, 0..=30),
-            "cvar_risk" => (&mut self.cvar_risk, 0..=100),
-            "aggression" => (&mut self.aggression, 50..=150),
-            "kite_speed" => (&mut self.kite_speed, 1..=50),
-            "kite_range" => (&mut self.kite_range, 1..=50),
-            "pack_count" => (&mut self.pack_count, 3..=8),
-            "pack_radius" => (&mut self.pack_radius, 2..=7),
-            "support_radius" => (&mut self.support_radius, 8..=32),
-            "rad_return" => (&mut self.rad_return, 5..=60),
-            _ => return Err(bad("unknown tunable")),
-        };
-        if field.is_some() {
-            return Err(bad("duplicate tunable"));
+        if !crate::params::SPECS.iter().any(|s| s.name == key) {
+            return Err(bad("unknown param"));
         }
-        *field = Some(
-            value
-                .parse()
-                .ok()
-                .filter(|x| bounds.contains(x))
-                .ok_or_else(|| bad("tunable out of range"))?,
-        );
+        let value = value
+            .parse::<i32>()
+            .map_err(|_| bad("param out of range"))?;
+        self.params.set(key, value)
+    }
+    fn load_params(&mut self, path: PathBuf) -> io::Result<()> {
+        use std::io::Read;
+        let mut data = Vec::new();
+        std::fs::File::open(&path)?
+            .take((64 << 10) + 1)
+            .read_to_end(&mut data)?;
+        if data.len() > 64 << 10 {
+            return Err(bad("params file too large"));
+        }
+        let doc: serde_json::Value =
+            serde_json::from_slice(&data).map_err(|_| bad("params file is not JSON"))?;
+        let table = doc
+            .as_object()
+            .ok_or_else(|| bad("params file not object"))?;
+        for (key, value) in table {
+            match key.as_str() {
+                "params" => {
+                    let entries = value
+                        .as_object()
+                        .ok_or_else(|| bad("params field not object"))?;
+                    for (name, v) in entries {
+                        let value = v.as_i64().ok_or_else(|| bad("param not integer"))?;
+                        let value = i32::try_from(value).map_err(|_| bad("param out of range"))?;
+                        self.params.set(name, value)?;
+                    }
+                }
+                "note" => {
+                    if value.as_str().is_none_or(|s| s.len() > 256) {
+                        return Err(bad("bad params note"));
+                    }
+                }
+                _ => return Err(bad("unknown params key")),
+            }
+        }
+        if !table.contains_key("params") {
+            return Err(bad("missing params key"));
+        }
         Ok(())
     }
+}
+
+/// Deterministic `--describe` document: registry schema plus accepted enums.
+pub fn describe() -> serde_json::Value {
+    serde_json::json!({
+        "format": 1,
+        "registry": crate::params::Params::registry_digest(),
+        "modules": MODULES,
+        "params": crate::params::SPECS.iter().map(|s| serde_json::json!({
+            "name": s.name,
+            "module": s.module,
+            "default": s.default,
+            "min": s.min,
+            "max": s.max,
+            "scale": match s.scale {
+                crate::params::Scale::Linear => "linear",
+                crate::params::Scale::Log => "log",
+            },
+            "unit": s.unit,
+            "doc": s.doc,
+        })).collect::<Vec<_>>(),
+        "constraints": crate::params::CONSTRAINTS.iter().map(|(a, b)| [a.name(), b.name()]).collect::<Vec<_>>(),
+        "styles": ["balanced", "control", "pressure", "economy"],
+        "planners": ["script", "sss", "pgs", "uniform", "asymmetric"],
+    })
 }
 
 #[derive(Default, Clone, Copy, Debug, Eq, PartialEq)]
@@ -259,6 +323,8 @@ pub struct Policy {
     pub redeploy: Option<bool>,
     pub short_game: Option<bool>,
     pub experimental_entry: bool,
+    pub director_tau: u32,
+    pub director_seed: u64,
 }
 #[derive(Default)]
 pub struct Options {
@@ -269,14 +335,25 @@ pub struct Options {
     pub atlas: Option<(PathBuf, String)>,
     pub metrics: Option<PathBuf>,
     pub diagnostics: Option<PathBuf>,
+    pub learn_log: Option<PathBuf>,
     pub terrain: Option<PathBuf>,
     pub inspect: Option<String>,
     pub exchange_audit: Option<PathBuf>,
     pub match_info: bool,
+    pub describe: bool,
+    pub tap: Option<PathBuf>,
 }
 impl Options {
     pub fn parse(args: impl IntoIterator<Item = OsString>) -> io::Result<Self> {
         let mut o = Self::default();
+        let args: Vec<OsString> = args.into_iter().collect();
+        if args.iter().any(|a| a == "--describe") {
+            if args.len() != 1 {
+                return Err(bad("--describe excludes other flags"));
+            }
+            o.describe = true;
+            return Ok(o);
+        }
         let mut args = args.into_iter();
         let mut seen = std::collections::BTreeSet::new();
         while let Some(flag) = args.next() {
@@ -317,6 +394,7 @@ impl Options {
                 }
                 "--ablate" => o.policy.knobs.ablate(&string(read()?)?)?,
                 "--tune" => o.policy.knobs.tune(&string(read()?)?)?,
+                "--params" => o.policy.knobs.load_params(read()?.into())?,
                 "--rules" => o.sources.base = Some(read()?.into()),
                 "--art" => o.sources.art = Some(read()?.into()),
                 "--layer" => o.sources.layers.push(read()?.into()),
@@ -324,6 +402,19 @@ impl Options {
                 "--metrics" => o.metrics = Some(read()?.into()),
                 "--terrain" => o.terrain = Some(read()?.into()),
                 "--diagnostics" => o.diagnostics = Some(read()?.into()),
+                "--learn-log" => o.learn_log = Some(read()?.into()),
+                "--director-tau" => {
+                    o.policy.director_tau = string(read()?)?
+                        .parse()
+                        .ok()
+                        .filter(|n| *n <= 100_000)
+                        .ok_or_else(|| bad("director-tau must be 0..100000"))?
+                }
+                "--director-seed" => {
+                    o.policy.director_seed = string(read()?)?
+                        .parse()
+                        .map_err(|_| bad("director-seed must be u64"))?
+                }
                 "--inspect" => o.inspect = Some(string(read()?)?),
                 "--exchange-audit" => o.exchange_audit = Some(read()?.into()),
                 "--planner" => {
@@ -365,8 +456,16 @@ impl Options {
                 "--short-game" => o.policy.short_game = Some(true),
                 "--no-short-game" => o.policy.short_game = Some(false),
                 "--match-info" => o.match_info = true,
+                "--tap" => o.tap = Some(read()?.into()),
                 _ => return Err(bad("invalid option, see Ares README")),
             }
+        }
+        o.policy.knobs.params.validate()?;
+        if o.tap.is_some() && (o.exchange_audit.is_some() || o.inspect.is_some()) {
+            return Err(bad("--tap excludes --exchange-audit and --inspect"));
+        }
+        if o.learn_log.is_some() && (o.exchange_audit.is_some() || o.inspect.is_some()) {
+            return Err(bad("--learn-log excludes --exchange-audit and --inspect"));
         }
         Ok(o)
     }
@@ -413,14 +512,19 @@ mod tests {
         for flag in [
             "--ablate bad",
             "--ablate fronts --ablate fronts",
+            "--ablate relay-screen",
+            "--ablate barracks-door",
             "--tune foo=1",
-            "--tune push=1",
-            "--tune reserve=6001",
-            "--tune raid=-1",
-            "--tune risk=201",
-            "--tune screen=0",
-            "--tune screen=5",
-            "--tune risk=1 --tune risk=2",
+            "--tune push=4",
+            "--tune campaign.push_offset=7",
+            "--tune economy.reserve_calm=6001",
+            "--tune campaign.raid_share_pct=-1",
+            "--tune fronts.gate_risk_pct=201",
+            "--tune intercept.missile_layers=0",
+            "--tune intercept.missile_layers=5",
+            "--tune fronts.gate_risk_pct=1 --tune fronts.gate_risk_pct=2",
+            "--tune fronts.push_min=7",
+            "--tune fronts.push_rich_max=3",
         ] {
             assert!(
                 Options::parse(flag.split(' ').map(OsString::from)).is_err(),
@@ -428,7 +532,7 @@ mod tests {
             );
         }
         let k = Options::parse(
-            "--ablate fronts --ablate routing --tune push=4 --tune raid=0"
+            "--ablate fronts --ablate routing --tune campaign.push_offset=1 --tune campaign.raid_share_pct=0"
                 .split(' ')
                 .map(OsString::from),
         )
@@ -436,7 +540,116 @@ mod tests {
         .policy
         .knobs;
         assert!(k.on("memory") && !k.on("fronts") && !k.on("routing"));
-        assert_eq!((k.push, k.raid), (Some(4), Some(0)));
+        use crate::params::P;
+        assert_eq!(k.get(P::CampaignPushOffset), 1);
+        assert_eq!(k.get(P::CampaignRaidSharePct), 0);
+        assert_eq!(k.get(P::FrontsPushMin), 2);
+    }
+    fn params_file(content: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("ares-params-{}", std::process::id()));
+        std::fs::write(&path, content).unwrap();
+        path
+    }
+    #[test]
+    fn params_file_and_describe() {
+        use crate::params::P;
+        let valid = params_file(
+            r#"{"note":"run 7","params":{"economy.reserve_calm":300,"fronts.push_min":1,"fronts.push_max":9}}"#,
+        );
+        let o = Options::parse([OsString::from("--params"), OsString::from(&valid)]).unwrap();
+        assert_eq!(o.policy.knobs.get(P::EconomyReserveCalm), 300);
+        assert_eq!(o.policy.knobs.get(P::FrontsPushMax), 9);
+        for (content, extra) in [
+            (r#"{"params":{"no.such":1}}"#, vec![]),
+            (r#"{"params":{"economy.reserve_calm":6001}}"#, vec![]),
+            (r#"{"params":{"fronts.push_min":8}}"#, vec![]),
+            (r#"{"other":{}}"#, vec![]),
+            (r#"{"params":{},"note":1}"#, vec![]),
+            ("[1,2]", vec![]),
+            (
+                r#"{"params":{"economy.reserve_calm":300}}"#,
+                vec!["--tune", "economy.reserve_calm=400"],
+            ),
+        ] {
+            let path = params_file(content);
+            let args: Vec<OsString> = extra
+                .iter()
+                .map(OsString::from)
+                .chain([OsString::from("--params"), OsString::from(&path)])
+                .collect();
+            assert!(Options::parse(args).is_err(), "{content}");
+        }
+        let big = params_file(&format!(
+            r#"{{"params":{{}},"note":"{}"}}"#,
+            "x".repeat(70_000)
+        ));
+        assert!(Options::parse([OsString::from("--params"), OsString::from(&big)]).is_err());
+        std::fs::remove_file(valid).ok();
+        let doc = describe();
+        assert_eq!(doc["format"], 1);
+        assert_eq!(
+            doc["params"].as_array().unwrap().len(),
+            crate::params::SPECS.len()
+        );
+        assert_eq!(doc["modules"].as_array().unwrap().len(), MODULES.len());
+        assert_eq!(
+            doc["constraints"].as_array().unwrap().len(),
+            crate::params::CONSTRAINTS.len()
+        );
+        assert_eq!(describe(), doc);
+        assert!(
+            Options::parse([OsString::from("--describe")])
+                .unwrap()
+                .describe
+        );
+        for args in [
+            vec![OsString::from("--describe"), OsString::from("--crates")],
+            vec![OsString::from("--describe"), OsString::from("--describe")],
+            vec![
+                OsString::from("--describe"),
+                OsString::from("--tap"),
+                OsString::from("x"),
+            ],
+            vec![
+                OsString::from("--tap"),
+                OsString::from("x"),
+                OsString::from("--tap"),
+                OsString::from("y"),
+            ],
+            vec![
+                OsString::from("--wait"),
+                OsString::from("--tap"),
+                OsString::from("x"),
+            ],
+            vec![
+                OsString::from("--tap"),
+                OsString::from("x"),
+                OsString::from("--exchange-audit"),
+                OsString::from("out.json"),
+            ],
+            vec![
+                OsString::from("--exchange-audit"),
+                OsString::from("out.json"),
+                OsString::from("--tap"),
+                OsString::from("x"),
+            ],
+            vec![
+                OsString::from("--tap"),
+                OsString::from("x"),
+                OsString::from("--inspect"),
+                OsString::from("MTNK"),
+            ],
+            vec![
+                OsString::from("--inspect"),
+                OsString::from("MTNK"),
+                OsString::from("--tap"),
+                OsString::from("x"),
+            ],
+        ] {
+            assert!(Options::parse(args).is_err());
+        }
+        let o = Options::parse([OsString::from("--tap"), OsString::from("rec")]).unwrap();
+        assert_eq!(o.tap.as_deref(), Some(std::path::Path::new("rec")));
     }
     #[test]
     fn invalid_limits_duplicates_and_missing_inputs() {
@@ -464,5 +677,74 @@ mod tests {
         assert_eq!(o.policy.budget.free, 8);
         assert_eq!(o.policy.style, Style::Pressure);
         assert!(o.load().is_err());
+    }
+
+    #[test]
+    fn learn_log_director_flags_and_module_trace() {
+        assert!(MODULES.len() <= 192);
+        let o = Options::parse(
+            "--learn-log out.jsonl --director-tau 100000 --director-seed 9876543210"
+                .split(' ')
+                .map(OsString::from),
+        )
+        .unwrap();
+        assert_eq!(
+            o.learn_log.as_deref(),
+            Some(std::path::Path::new("out.jsonl"))
+        );
+        assert_eq!(o.policy.director_tau, 100_000);
+        assert_eq!(o.policy.director_seed, 9_876_543_210);
+
+        let def = Options::parse([]).unwrap();
+        assert_eq!(def.learn_log, None);
+        assert_eq!(def.policy.director_tau, 0);
+        assert_eq!(def.policy.director_seed, 0);
+
+        for bad_args in [
+            "--director-tau 100001",
+            "--director-tau -1",
+            "--director-tau abc",
+            "--director-tau 10 --director-tau 20",
+            "--director-seed -1",
+            "--director-seed abc",
+            "--director-seed 1 --director-seed 2",
+            "--learn-log a --learn-log b",
+            "--learn-log a --describe",
+            "--learn-log a --wait",
+            "--learn-log a --exchange-audit out.json",
+            "--learn-log a --inspect MTNK",
+        ] {
+            assert!(
+                Options::parse(bad_args.split(' ').map(OsString::from)).is_err(),
+                "{bad_args}"
+            );
+        }
+
+        // Module trace starts inactive and yields zeroes if finished before starting.
+        assert_eq!(finish_module_trace(), [0; 3]);
+        let mut knobs = Overrides::default();
+        knobs.ablate("fronts").unwrap();
+        assert_eq!(knobs.disabled_modules(), vec!["fronts"]);
+
+        // Inactive trace records nothing.
+        assert!(knobs.on("memory"));
+        assert_eq!(finish_module_trace(), [0; 3]);
+
+        // Active trace records enabled module consults and ignores disabled ones.
+        start_module_trace();
+        assert!(knobs.on("mind"));
+        assert!(knobs.on("opening-mcv"));
+        assert!(!knobs.on("fronts"));
+        let mask = finish_module_trace();
+        let mind_idx = MODULES.iter().position(|&m| m == "mind").unwrap();
+        let mcv_idx = MODULES.iter().position(|&m| m == "opening-mcv").unwrap();
+        let fronts_idx = MODULES.iter().position(|&m| m == "fronts").unwrap();
+        assert_ne!(mask[mind_idx / 64] & (1_u64 << (mind_idx % 64)), 0);
+        assert_ne!(mask[mcv_idx / 64] & (1_u64 << (mcv_idx % 64)), 0);
+        assert_eq!(mask[fronts_idx / 64] & (1_u64 << (fronts_idx % 64)), 0);
+
+        // Finished trace is inactive again.
+        assert!(knobs.on("economy"));
+        assert_eq!(finish_module_trace(), [0; 3]);
     }
 }

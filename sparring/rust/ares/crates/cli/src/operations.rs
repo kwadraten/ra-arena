@@ -5,6 +5,7 @@ use crate::{
     fronts::Role,
     investment::Investment,
     macro_budget::Outlook,
+    params::P,
     rules::Stats,
     strategic::{SUPER, building, point, price},
     world::*,
@@ -350,7 +351,10 @@ impl Commander {
             .reconcile(t, &enemy, enemy.goal.is_some_and(|p| t.map.visible(p)));
         enemy.input.prior_failures = retry.failures;
         enemy.input.retry_min = retry.minimum;
-        let Some(requirement) = enemy.input.with_caution(t.policy.knobs.risk.unwrap_or(100)) else {
+        let Some(requirement) = enemy
+            .input
+            .with_caution(t.policy.knobs.get(P::OperationsCautionPct))
+        else {
             return Directive::default();
         };
         let required = requirement.units;
@@ -505,7 +509,7 @@ impl Commander {
         } else {
             Default::default()
         };
-        let mut preferred = if rapid {
+        let preferred = if rapid {
             let work = (enemy.input.work as usize).div_ceil(16 * 16);
             // Damage shrinks the remaining workload. Keep the original
             // detachment until the producer actually falls or the effort
@@ -513,36 +517,7 @@ impl Commander {
             // patrol slots just as its repairs start to matter.
             need.max(work.max(retry.launched).min(free).min(128))
         } else {
-            let mut gated = need;
-            if t.policy.knobs.on("timing-windows") && timing.gate_discount_bps > 0 {
-                let cap = t.policy.knobs.timing_discount.unwrap_or(28).clamp(0, 30) as u32 * 100;
-                let disc = timing.gate_discount_bps.min(cap).min(3_000);
-                gated = (gated * (10_000 - disc as usize) / 10_000).max(2);
-            }
-            if t.policy.knobs.on("lanchester-power") {
-                use ares_strategy::lanchester::Outcome;
-                if enemy.prediction.outcome == Outcome::Win
-                    && enemy.prediction.win_prob_bps >= 7_000
-                {
-                    gated = (gated * 85 / 100).max(2);
-                } else if enemy.prediction.outcome == Outcome::Loss
-                    && enemy.prediction.win_prob_bps <= 3_000
-                {
-                    gated = (gated * 125 / 100).min(128);
-                }
-            }
-            if t.policy.knobs.on("macro-director")
-                && d.development.allocation.muster_gate_scale_bps > 0
-                && d.development.allocation.muster_gate_scale_bps != 10_000
-            {
-                let scale = d
-                    .development
-                    .allocation
-                    .muster_gate_scale_bps
-                    .clamp(7_000, 12_500);
-                gated = (gated * scale as usize / 10_000).max(2).min(128);
-            }
-            gated
+            scale_muster_gate(need, t, &timing, &enemy.prediction)
         };
         let (escort_power, near) = self
             .cover
@@ -707,4 +682,68 @@ impl Commander {
             event: self.history.event,
         }
     }
+}
+
+fn scale_muster_gate(
+    need: usize,
+    t: &Turn,
+    timing: &ares_strategy::timing::TimingReport,
+    prediction: &ares_strategy::lanchester::BattlePrediction,
+) -> usize {
+    let d = &t.intel.directive;
+    let mut gated = need;
+    if t.policy.knobs.on("timing-windows") && timing.gate_discount_bps > 0 {
+        let cap = t.policy.knobs.get(P::TimingGateDiscountCapPct) as u32 * 100;
+        let disc = timing.gate_discount_bps.min(cap).min(3_000);
+        gated = (gated * (10_000 - disc as usize) / 10_000).max(2);
+    }
+    if t.policy.knobs.on("lanchester-power") {
+        use ares_strategy::lanchester::Outcome;
+        if prediction.outcome == Outcome::Win && prediction.win_prob_bps >= 7_000 {
+            gated = (gated * 85 / 100).max(2);
+        } else if prediction.outcome == Outcome::Loss && prediction.win_prob_bps <= 3_000 {
+            gated = (gated * 125 / 100).min(128);
+        }
+    }
+    if t.policy.knobs.on("macro-director")
+        && d.development.allocation.muster_gate_scale_bps > 0
+        && d.development.allocation.muster_gate_scale_bps != 10_000
+    {
+        let scale = d
+            .development
+            .allocation
+            .muster_gate_scale_bps
+            .clamp(7_000, 12_500);
+        gated = (gated * scale as usize / 10_000).clamp(2, 128);
+    }
+    if t.policy.knobs.on("reaction-evpi") && d.development.reaction.cvar_penalty > 0 {
+        let risk_bps = d.development.reaction.cvar_penalty.clamp(0, 2_000) as usize;
+        gated = (gated * (10_000 + risk_bps) / 10_000).clamp(2, 128);
+    }
+    if t.policy.knobs.on("strategic-pomcp")
+        && d.development.pomcp.simulations > 0
+        && let Some(trigger) = d.development.pomcp.trigger
+    {
+        use ares_strategy::{director::StrategicPosture, pomcp::EventTrigger};
+        match d.development.pomcp.best_root {
+            StrategicPosture::Attack
+                if trigger != EventTrigger::None && d.development.pomcp.root_value > 0 =>
+            {
+                gated = (gated * 90 / 100).clamp(2, 128);
+            }
+            StrategicPosture::Defend | StrategicPosture::Wait
+                if matches!(
+                    trigger,
+                    EventTrigger::BaseUnderAttack
+                        | EventTrigger::MajorBattleLoss
+                        | EventTrigger::NewEnemyTech
+                        | EventTrigger::BeliefShift
+                ) =>
+            {
+                gated = (gated * 115 / 100).clamp(2, 128);
+            }
+            _ => {}
+        }
+    }
+    gated
 }

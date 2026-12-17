@@ -5,6 +5,31 @@
 - [区分对手、引擎版本与行动频率](COMMANDERS.md)
 - [冻结参数、换边与独立留出](OFFLINE.md)
 
+## 观测回放
+
+`league.py --tap` 让 Ares 席位在每局目录留下 `ares.tap.in.gz` / `ares.tap.out.gz`（原始 stdin 与 stdout 字节，gzip 后落盘）。Ares 是 (参数, 静态输入, stdin 字节) 的确定函数，[replay.py](replay.py) 不开引擎即可复跑：
+
+```powershell
+python -B sparring/rust/ares/research/verification/replay.py check runs/<run>/0000
+python -B sparring/rust/ares/research/verification/replay.py diverge runs/<run>/0000 `
+  --ablate-each --jobs 4 --out runs/<run>-diverge-0000.json
+python -B sparring/rust/ares/research/verification/replay.py summarize runs/<run>-diverge-*.json `
+  --out runs/<run>-diverge.json
+```
+
+`check` 用对局 config.json 记录的参数（剔除 `--diagnostics`/`--metrics`/`--tap` 三个 create_new 输出）重放，stdout 必须与 `.out` 逐字节一致，否则报首个不符行号与帧。`diverge` 对每个变体（`--variant 名=标志` 或 `--ablate-each` 取二进制注册表全部模块）比较应答流，记录首个分歧应答序号、tick 与对应输入帧；默认在首个分歧处终止，`--full` 继续统计全部不符步数（首个分歧后输入由基准行为产生，属离策略对照）。`summarize` 跨局汇总每变体的分歧率与首次分歧帧。`--bot` 可换别的构建回答“新二进制对旧观测是否改决策”；缺省用运行目录冻结的 ares-bot.exe，静态输入文件存在且与 inputs.json 哈希一致才允许复跑。输出一律在 `runs/` 下新建文件，不覆盖。
+
+## 消融、参数优化与离线学习管线
+
+`league.py`、`experiment.py`、`ablation.py` 与 `spsa.py` 默认单局上限均对齐上游 VERA AI `--ticks 60000`（60000 帧、`--timeout 1200` 秒）。`league.py` 另提供三项离线研究参数（不能与 `--planner baseline` 同用）：`--learn-log` 输出逐帧结构化日志 `ares.learn.jsonl.gz`；`--director-tau`（0–100000，默认 0）与 `--director-seed`（>=0，默认 0）控制 Director softmax 探索采样，仅用于离线采样探索，正式评测与 `offline.py` 复核禁止开启。
+
+- [ablation.py](ablation.py)：先 `design --out runs/<d>.json`（可用 `--diverge-summary` 跳过零触发模块、`--deps` 传播依赖）生成随机分组消融设计，再 `run --design runs/<d>.json --out runs/<out> --allow-training`（默认 60000 帧 / 1200 秒）运行配对并做岭回归（`--ridge`）与配对自助法（`--bootstrap`）；`analyze` 对 `--results` 或 `--results-dir` 离线重算。
+- [spsa.py](spsa.py)：`run --out runs/<out> --allow-training` 在归一化空间（`scale=log` 且 `min>0` 用对数尺度）执行配对 SPSA；可用 `--layer micro|macro|full`（未传 `--frames` 时分别默认 6000 / 30000 / 60000 帧）或 `--params-prefix`/`--param` 选参，输出 `best-params.json`。`halving-plan` 计算连续减半预算表。
+- [dataset.py](dataset.py)：`build <run_dirs...> --out runs/<ds>` 关联 `summary.json`、`ares.learn.jsonl(.gz)` 与 `positions.jsonl(.gz)`，生成 `value.jsonl`、`belief.jsonl`、`lanchester.jsonl`、`director.jsonl` 与 `manifest.json`。
+- [value.py](value.py)：`train <value.jsonl> --out runs/<val>.json` 拟合状态价值模型 $V(s)\in(0,1)$（默认仅用可观测量，`--include-snap` 纳入快照）；`eval` 评估已有模型；`validate-truncation` 校验截断局与完整局的 Spearman/Kendall 秩相关。
+- [calibrate.py](calibrate.py)：`belief <belief.jsonl>` 与 `lanchester <lanchester.jsonl>` 计算原始预测及 Platt / Isotonic 校准指标（Brier、ECE、RMSE）。
+- [offpolicy.py](offpolicy.py)：`eval <director.jsonl> --params ...` 以 IPS / SNIPS / DR 与 ESS 评估 Director 权重；`optimize <director.jsonl>` 在 `--min-ess-frac` 约束下离线搜索权重，候选仍须经 [experiment.py](experiment.py) 配对复核。
+
 ## 证据分层
 
 | 层 | 能回答的问题 | 不能推断 |

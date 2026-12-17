@@ -15,10 +15,11 @@ import time
 from types import SimpleNamespace
 
 from evolution import (BASE, TRAIN, UNSEEN, GENES, digest, holdout, population,
-                       reward, scenarios)
+                       reward, scenarios, validate_genes)
 from experiment import check, read
 from screening import advance, long_cases, panel, screen
 import league
+import registry
 from evolution import vera_cases
 from league import ROOT, sha, write
 
@@ -26,13 +27,13 @@ from league import ROOT, sha, write
 # uses a single, already committed challenger. No arm is adapted during a block.
 SIZES = {
     "smoke": ((1, 0, 1, 512),),
-    "vera": ((2, 0, 1, 51840),),
+    "vera": ((2, 0, 1, 60000),),
     "mini": ((4, 0, 1, 8192), (3, 1, 1, 14656), (1, 1, 2, 23040)),
     "standard": ((7, 0, 1, 12032), (5, 2, 2, 16128), (3, 2, 2, 23040), (2, 2, 2, 34560)),
     "long": ((4, 2, 3, 34560), (2, 2, 3, 51840)),
     "large": ((10, 0, 2, 12672), (6, 3, 2, 19456), (4, 2, 3, 25344), (2, 2, 3, 34560)),
 }
-BLIND = {"vera": (1, 64800), "long": (6, 64800), "smoke": (1, 512), "mini": (3, 23040), "standard": (3, 34560), "large": (6, 34560)}
+BLIND = {"vera": (1, 60000), "long": (6, 64800), "smoke": (1, 512), "mini": (3, 23040), "standard": (3, 34560), "large": (6, 34560)}
 STOCK = ("gamemd.exe", "ra2.mix", "ra2md.mix", "multimd.mix", "expandmd01.mix", "langmd.mix", "language.mix")
 
 
@@ -102,7 +103,9 @@ def validate(folder, c, swap, arm, row, index, *, fault=False):
                  ("free", arm.free)):
         check(opts.count("--" + k) == 1 and opts[opts.index("--" + k)+1] == str(v), "algorithm drift")
     check([opts[j+1] for j, x in enumerate(opts) if x == "--tune"] == [f"{k}={v}" for k, v in arm.tune]
-          and "--ablate" not in opts and "--tune" not in cfg["bots"].get(c.opponent, {}).get("args", []),
+          and "--ablate" not in opts and "--params" not in opts
+          and "--director-tau" not in opts and "--director-seed" not in opts
+          and "--tune" not in cfg["bots"].get(c.opponent, {}).get("args", []),
           "parameter leak")
     fixed = dict(intervalFrames=16, scenarioSeed=c.seed, shroud=c.shroud, rules="full",
                  maxFrames=c.frames, unitCount=c.units, startingCredits=c.credits, shortGame=True,
@@ -113,11 +116,16 @@ def validate(folder, c, swap, arm, row, index, *, fault=False):
           and not man["timing"]["noCpuLimit"], "arena settings drift")
     outcome = league.verdict(result, c.opponent)
     if fault:
-        check(row.get("outcome") == outcome == "invalid" and result["status"] == "forfeit"
+        check(row.get("outcome") == outcome == "invalid" and result.get("status") == "forfeit"
               and result["seed"] == c.seed and result["frames"][0] == row["frames"]
               and 0 <= row["frames"] < c.frames and not any(result["platformStalls"])
-              and result["faults"] and set(result["faults"]) <= {"p1","p2"}
-              and set(result["faults"].values()) == {"invalid_action"}, "not a protocol forfeit")
+              and isinstance(result.get("faults"), dict) and result["faults"]
+              and set(result["faults"]) <= {"p1", "p2"}, "not a protocol forfeit")
+        if league.is_opponent_forfeit(result, c.opponent):
+            reason = result["faults"]["p2"]
+            check(isinstance(reason, str) and bool(reason.strip()), "not a protocol forfeit")
+        else:
+            check(set(result["faults"].values()) == {"invalid_action"}, "not a protocol forfeit")
         return result
     check(outcome in ("win", "loss", "draw", "timeout") and outcome == row["outcome"]
           and result["seed"] == c.seed and result["frames"][0] == row["frames"]
@@ -138,7 +146,9 @@ def rejected_game(folder, c, swap, arm, row, index, signature, i):
                 ("config.json", "summary.json", "match/manifest.json", "match/results.jsonl")}
     return dict(signature=signature, index=i, arm=arm.name, seed=c.seed, swap=swap,
                 verified=False, outcome="invalid", score=None, frames=row["frames"],
-                faults=result["faults"], evidence=evidence)
+                faults=result["faults"],
+                opponent_forfeit=league.is_opponent_forfeit(result, c.opponent),
+                evidence=evidence)
 
 
 def verified(a, folder, row):
@@ -174,7 +184,8 @@ def play(a, c, arm, swap, root, idx):
         terrain=a.pack / "terrain", rules=a.pack / "rulesmd.ini", art=a.pack / "artmd.ini",
         frames=c.frames, units=c.units, credits=c.credits, shroud=c.shroud, nodes=arm.nodes,
         tune=[f"{k}={v}" for k, v in arm.tune], mode="yr:battle", timeout=a.timeout, trace=False,
-        ablate=[], entry="adaptive", focus="adaptive", diagnostics=False, record_economy=False,
+        ablate=[], params=None, tap=False, learn_log=False, director_tau=0, director_seed=0,
+        entry="adaptive", focus="adaptive", diagnostics=False, record_economy=False,
         public=False, public_defender=False, layer=[], redeploy=True, superweapons=False, crates=False,
         short_game=True, fog=False, fixture=None)
     task = (c.map, c.own, c.enemy, c.opponent, c.seed, swap, arm.planner, arm.free, arm.style)
@@ -238,11 +249,14 @@ class Run:
             row = read(folder / "summary.json")
         else:
             row = play(self.a, c, arm, swap, root, i)
-        if self.a.size == "long" and row.get("outcome") == "invalid":
-            rejected = rejected_game(folder, c, swap, arm, row, self.index, signature, i)
-            (root / "faults").mkdir(exist_ok=True)
-            seal(root / "faults" / record.name, rejected)
-            return rejected
+        if row.get("outcome") == "invalid":
+            res_path = folder / "match/results.jsonl"
+            is_opp_forfeit = res_path.is_file() and league.is_opponent_forfeit(read(res_path), c.opponent)
+            if self.a.size == "long" or is_opp_forfeit:
+                rejected = rejected_game(folder, c, swap, arm, row, self.index, signature, i)
+                (root / "faults").mkdir(exist_ok=True)
+                seal(root / "faults" / record.name, rejected)
+                return rejected
         check(row.get("outcome") in ("win", "draw", "loss", "timeout"), f"failed game: {folder}")
         result = validate(folder, c, swap, arm, row, self.index)
         tail = verified(self.a, folder, row)
@@ -300,6 +314,7 @@ class Run:
             seal(a.out/"screen.json", prior)
             block, offset = prior["next_block"], len(prior["stages"])
         verified_training = 0
+        train_opponent_forfeits = 0
         n, horizon = BLIND[a.size]
         suite = vera_cases if a.size == "vera" else scenarios
         test = suite(a.seed, 0, n, horizon, blind=True)
@@ -318,6 +333,7 @@ class Run:
             ranked, report = advance(arms, train, rows)
             scores = report["scores"]
             verified_training += report["audit"]["verified"]
+            train_opponent_forfeits += report["audit"].get("opponent_forfeits", 0)
             winners = [arm for arm in ranked if arm != BASE]
             seal(a.out / name / "ranking.json", report)
             print("ranking", name, [(x.name, round(scores[x.name]["fitness"], 4))
@@ -332,7 +348,8 @@ class Run:
         rows = self.block("test", [BASE, challenger], test)
         arms, paired, valid, audit = panel([BASE, challenger], test, rows, blind=True)
         results = holdout(arms, paired, valid)
-        if audit["faults"] or verified_training != games:
+        has_holdout_fault = len(audit["faults"]) > audit.get("opponent_forfeits", 0)
+        if has_holdout_fault or (verified_training + train_opponent_forfeits) != games:
             results["recommend_retest"] = False
         return dict(training_games=games, holdout_games=len(rows), games=games+len(rows),
                     verified=verified_training + audit["verified"], holdout_audit=audit,
@@ -353,7 +370,7 @@ def schedule(size):
                     blind_opponents=["native-vera", "native-brutal"],
                     requires="separately verified Adaptive and Hard commander build",
                     diagnostic_only=True)
-    if size in ("long","vera"):
+    if size == "long":
         plan["training_overrides"] = {"XMP32S8.MAP": 86400}
     return plan
 
@@ -416,11 +433,14 @@ def main(argv=None):
     if dll.is_file():
         binaries["dll"] = sha(dll)
     code = {s: sha(Path(__file__).with_name(s)) for s in
-            ("offline.py", "evolution.py", "league.py", "experiment.py", "openings.py", "screening.py")}
+            ("offline.py", "evolution.py", "league.py", "experiment.py", "openings.py",
+             "screening.py", "registry.py")}
+    reg = registry.load(a.bot)
+    validate_genes(reg)
     if a.screen:
         spec["screen"] = digest(read(a.screen / "run.json"))
     tag = a.judge.parent / "commit.txt"
-    manifest = dict(**spec, index=index, binaries=binaries, code=code,
+    manifest = dict(**spec, index=index, binaries=binaries, code=code, registry=reg.digest,
                     judge_base=tag.read_text().strip() if tag.is_file() else None)
     a.out.mkdir(exist_ok=a.resume, parents=True)
     seal(a.out / "run.json", manifest)

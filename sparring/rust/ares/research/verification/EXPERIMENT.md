@@ -17,10 +17,10 @@ python -B $tool --train-seed 7 8 --holdout-seed 9 --candidate early,push=3 --can
 显式实跑要求已有 main 裁判、兼容的 VERA20K host、Ares 可执行文件、原版游戏和 INI。路径默认见 league.py，接受 --judge、--host、--bot、--game、--rules、--art、--terrain 覆盖。使用已独立核对的 main 完整提交号替换占位符。程序核对裁判目录 commit.txt 和各轮输入摘要，只能证明本轮一致，无法验证某提交号是上游最新提交。全程使用新目录。
 
 ```powershell
-python -B $tool --run --allow-training --out runs/ares-paired-example --judge-revision <main完整40位提交号> --jobs 1 --frames 27008 --map PCOFDUNE.MAP --side 6 --enemy-side 0 --opponent native-brutal --train-seed 7 8 --holdout-seed 9 --candidate early,push=3 --candidate no_fronts,ablate=fronts
+python -B $tool --run --allow-training --out runs/ares-paired-example --judge-revision <main完整40位提交号> --jobs 1 --frames 60000 --map PCOFDUNE.MAP --side 6 --enemy-side 0 --opponent native-brutal --train-seed 7 8 --holdout-seed 9 --candidate early,push=3 --candidate no_fronts,ablate=fronts
 ```
 
-若只检查配置传递，可用 160 帧，不能据此比较胜率。主机每 16 帧一次，帧上限在 160–200000 间且能整除 16。每局外部超时保护默认 600 秒，超时抛出的异常计 error。裁判走到最大帧未决且状态 timeout 才计游戏超时。单轮最多 8192 局、32 个候选、每组 256 个种子，并发 1–8。默认只启一局。真实轨迹须显式 --trace，结果保存在 runs 下，不入库。
+若只检查配置传递，可用 160 帧，不能据此比较胜率。主机每 16 帧一次，帧上限在 160–200000 间且能整除 16，默认 60000 帧（对齐上游 VERA AI `--ticks 60000`，即 `3750 × 16`）。每局外部超时保护默认 1200 秒，超时抛出的异常计 error。裁判走到最大帧未决且状态 timeout 才计游戏超时。单轮最多 8192 局、32 个候选、每组 256 个种子，并发 1–8。默认只启一局。真实轨迹须显式 --trace，结果保存在 runs 下，不入库。
 
 ## 设计矩阵
 
@@ -28,7 +28,7 @@ python -B $tool --run --allow-training --out runs/ares-paired-example --judge-re
 * 同图、己方国家、敌方国家、对手、随机种子、出生点方向、shroud 组成精确配对键。--seat both 保留 Ares 为 p1 并交换两个地图起点。不会轮换 p1/p2 协议顺序，存在玩家顺序效应。shroud 每组分别为开和关。--fog 是另一个独立开关，默认关。--redeploy、--superweapons 对所有组一致。主机、规则、地图摘要、资金、单位、帧限、对手预算必须固定。配置证据见每局 config.json 及各批 inputs.json。
 * 训练种子和留出种子必须为正 31 位整数，不得重叠或重复。所有地图、双方、起点与遮罩共享同一划分。只检验新种子的泛化，不代表未知国家、地图和对手。应事前独立选种并隔离留出种子。若看过留出后再修策略，下一轮须另开全新留出组。程序拒绝本次交叉和目录复用，无法证明其他实验从未看过某个种子。
 * 默认 base 为 asymmetric、balanced、free=4、nodes=192。每个 --candidate 是一个命名的离散参数点。可重复使用完整候选表达式形成小型网格。命名用小写字母开头，不得重复、冒用 base 或重复同一配置。未显式传入的 Rust 参数按固定的同一二进制默认值处理。显式写出默认值有可能与省略参数产生相同效果，审查时还需比对实际设置。
-* 允许 planner=script/sss/pgs/uniform/asymmetric，style=balanced/pressure/economy/control，free=0–8，nodes=0–4096。push=2–12 试探主攻核心数量，reserve=0–6000 试探储备资金，raid=0–50 试探分兵比例上限，risk=0–200 试探路径风险权重。参数通过 --tune 传给被测 Ares。对手 Ares 始终使用 balanced、free=4、nodes=192，且无调参与消融。
+* 允许 planner=script/sss/pgs/uniform/asymmetric，style=balanced/pressure/economy/control，free=0–8，nodes=0–4096。可调参数名、默认值与边界以 `ares-bot --describe` 的注册表为准，经 --tune 或 --params 传给被测 Ares。对手 Ares 始终使用 balanced、free=4、nodes=192，且无调参与消融。
 * ablate 可重复，候选如 `no_pressure,ablate=fronts,ablate=micro`。支持 memory、opponent、scouting、security、fronts、economy、micro、specials、projectiles、routing、superweapons、formation。组合消融只能说明整体差异。欲量化某一项，其他参数必须相同。不应把未触发技能的对局算成技能效果为零的实证。
 
 ## 优化和统计

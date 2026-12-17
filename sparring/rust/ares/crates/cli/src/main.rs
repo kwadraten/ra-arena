@@ -22,6 +22,7 @@ mod intercept;
 mod investment;
 mod kiting;
 mod launchers;
+mod learn;
 mod ledger;
 mod macro_budget;
 mod memory;
@@ -29,6 +30,7 @@ mod navigation;
 mod operations;
 mod options;
 mod outpost;
+mod params;
 mod posture;
 #[cfg(any(test, feature = "fixture"))]
 mod prelude;
@@ -47,6 +49,7 @@ mod strategic;
 mod support;
 mod tactics;
 mod takeover;
+mod tap;
 mod territory;
 mod tower;
 mod tracking;
@@ -99,6 +102,32 @@ struct Bot {
     tactics: tactics::Tactics,
     map: geography::Geography,
     metrics: Option<std::fs::File>,
+    learn_log: Option<learn::LearnLog>,
+}
+
+struct LearnGuard {
+    active: bool,
+}
+impl LearnGuard {
+    fn start(active: bool) -> Self {
+        if active {
+            options::start_module_trace();
+            learn::start_ledger();
+        }
+        Self { active }
+    }
+    fn finish(mut self) -> ([u64; 3], learn::PredictionLedger) {
+        self.active = false;
+        (options::finish_module_trace(), learn::finish_ledger())
+    }
+}
+impl Drop for LearnGuard {
+    fn drop(&mut self) {
+        if self.active {
+            let _ = options::finish_module_trace();
+            let _ = learn::finish_ledger();
+        }
+    }
 }
 impl Bot {
     fn decide(&mut self, v: &Value) -> io::Result<Vec<String>> {
@@ -118,6 +147,7 @@ impl Bot {
         if self.clock.is_some_and(|(t, f)| w.tick <= t || w.frame < f) {
             return Ok(vec![]);
         }
+        let learn_guard = LearnGuard::start(self.learn_log.is_some());
         if let Some(update) = v.get("matchInfo").filter(|v| !v.is_null()) {
             self.room
                 .apply(update, w.frame, &mut self.book, &mut self.policy)?;
@@ -270,6 +300,29 @@ impl Bot {
                 .estimate(&turn, &self.investment, &self.production);
         }
         mark("outlook");
+        if self.policy.knobs.on("macro-director") {
+            intel.directive.development.allocation = self.strategist.last_allocation().clone();
+        } else {
+            intel.directive.development.allocation = Default::default();
+        }
+        if self.policy.knobs.on("reaction-evpi") {
+            intel.directive.development.reaction = self.strategist.last_reaction().clone();
+        } else {
+            intel.directive.development.reaction = Default::default();
+        }
+        if self.policy.knobs.on("strategic-pomcp") {
+            intel.directive.development.pomcp = self.strategist.last_pomcp().clone();
+        } else {
+            intel.directive.development.pomcp = Default::default();
+        }
+        let turn = combat::Turn {
+            w: &w,
+            map: &self.map,
+            book: &self.book,
+            ids: &tracks,
+            intel: &intel,
+            policy: self.policy,
+        };
         intel.directive.operation = self
             .operations
             .plan(&turn, &self.investment, &tasks.outlook);
@@ -561,6 +614,11 @@ impl Bot {
                     self.policy.style, self.policy.budget, self.policy.knobs
                 )
                 .into();
+                data["params"] = serde_json::json!({
+                    "registry": params::Params::registry_digest(),
+                    "digest": self.policy.knobs.params.digest(),
+                    "explicit": self.policy.knobs.params.explicit().collect::<std::collections::BTreeMap<_,_>>(),
+                });
             }
             if self.policy.record_economy {
                 if let Some(report) = tasks.screen.report() {
@@ -713,6 +771,18 @@ impl Bot {
                 self.tactics.captures
             )?;
         }
+        if let Some(log) = &mut self.learn_log {
+            let (modules_mask, ledger) = learn_guard.finish();
+            log.record_step(
+                &w,
+                &self.book,
+                &intel,
+                self.policy,
+                &orders,
+                modules_mask,
+                &ledger,
+            )?;
+        }
         Ok(orders)
     }
 }
@@ -722,6 +792,10 @@ fn main() -> io::Result<()> {
         return ares_protocol::run_waiting(io::stdin().lock(), io::stdout().lock());
     }
     let o = options::Options::parse(args)?;
+    if o.describe {
+        writeln!(io::stdout().lock(), "{}", options::describe())?;
+        return Ok(());
+    }
     let (atlas, book) = o.load()?;
     if let Some(path) = o.exchange_audit {
         return exchange::export(&book, &path);
@@ -747,6 +821,7 @@ fn main() -> io::Result<()> {
         policy: o.policy,
         metrics: o.metrics.map(std::fs::File::create_new).transpose()?,
         diagnostics: o.diagnostics.map(std::fs::File::create_new).transpose()?,
+        learn_log: o.learn_log.map(learn::LearnLog::create_new).transpose()?,
         ..Default::default()
     };
     bot.map.atlas = atlas;
@@ -754,8 +829,38 @@ fn main() -> io::Result<()> {
         bot.map.load_terrain(&path)?;
     }
     #[cfg(feature = "fixture")]
-    let mut setup = o.prelude;
-    ares_protocol::run_mode(io::stdin().lock(), io::stdout().lock(), o.match_info, |v| {
+    let setup = o.prelude;
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    if let Some(prefix) = &o.tap {
+        let (tap, output) = tap::open(prefix, stdin.lock(), stdout.lock())?;
+        return run(
+            bot,
+            io::BufReader::new(tap),
+            output,
+            o.match_info,
+            #[cfg(feature = "fixture")]
+            setup,
+        );
+    }
+    run(
+        bot,
+        stdin.lock(),
+        stdout.lock(),
+        o.match_info,
+        #[cfg(feature = "fixture")]
+        setup,
+    )
+}
+
+fn run(
+    mut bot: Bot,
+    input: impl io::BufRead,
+    output: impl io::Write,
+    match_info: bool,
+    #[cfg(feature = "fixture")] mut setup: Option<prelude::Prelude>,
+) -> io::Result<()> {
+    ares_protocol::run_mode(input, output, match_info, |v| {
         #[cfg(feature = "fixture")]
         if let Some(p) = &mut setup {
             if let Some(orders) = p.step(v)? {

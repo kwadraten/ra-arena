@@ -1674,3 +1674,388 @@ fn ground_spawner_counts_toward_assault_power() {
     assert_eq!(power(w.units[1], book.profile(w.units[1]), ref_tank), 0);
     let _ = turn;
 }
+
+#[test]
+fn scale_muster_gate_applies_and_gates_director_reaction_and_pomcp() {
+    use ares_strategy::{
+        director::{StrategicAllocation, StrategicPosture},
+        lanchester::BattlePrediction,
+        pomcp::{EventTrigger, PomcpPlan},
+        reactions::ReactionReport,
+        timing::TimingReport,
+    };
+
+    let book = crate::rules::tests::compile("[VehicleTypes]\n1=HTNK\n[HTNK]\nCost=900");
+    let v = json!({
+        "tick": 1, "frame": 16, "rally": [10, 10],
+        "units": [], "buildings": [], "enemies": [], "neutralBuildings": [],
+        "actions": [], "terrain": [], "production": [],
+        "economy": {"credits": 1000, "powerOutput": 100, "powerDrain": 20}
+    });
+    let w = World::read(&v).unwrap();
+    let mut reg = Registry::default();
+    let ids = reg.advance(&w, &book);
+    let map = Geography::default();
+
+    struct Case {
+        id: &'static str,
+        ablate: &'static [&'static str],
+        need: usize,
+        scale_bps: u32,
+        cvar_penalty: i64,
+        pomcp_root: StrategicPosture,
+        pomcp_value: i64,
+        pomcp_sims: u32,
+        pomcp_trigger: Option<EventTrigger>,
+        expected: usize,
+    }
+    let cases = [
+        Case {
+            id: "baseline_defaults_unchanged",
+            ablate: &[],
+            need: 10,
+            scale_bps: 0,
+            cvar_penalty: 0,
+            pomcp_root: StrategicPosture::Wait,
+            pomcp_value: 0,
+            pomcp_sims: 0,
+            pomcp_trigger: None,
+            expected: 10,
+        },
+        Case {
+            id: "director_discount",
+            ablate: &[],
+            need: 10,
+            scale_bps: 8_000,
+            cvar_penalty: 0,
+            pomcp_root: StrategicPosture::Wait,
+            pomcp_value: 0,
+            pomcp_sims: 0,
+            pomcp_trigger: None,
+            expected: 8,
+        },
+        Case {
+            id: "director_caution",
+            ablate: &[],
+            need: 10,
+            scale_bps: 12_000,
+            cvar_penalty: 0,
+            pomcp_root: StrategicPosture::Wait,
+            pomcp_value: 0,
+            pomcp_sims: 0,
+            pomcp_trigger: None,
+            expected: 12,
+        },
+        Case {
+            id: "director_scale_clamped_low_and_high",
+            ablate: &[],
+            need: 10,
+            scale_bps: 5_000,
+            cvar_penalty: 0,
+            pomcp_root: StrategicPosture::Wait,
+            pomcp_value: 0,
+            pomcp_sims: 0,
+            pomcp_trigger: None,
+            expected: 7,
+        },
+        Case {
+            id: "director_noop_at_10000_or_ablated",
+            ablate: &["--ablate", "macro-director"],
+            need: 10,
+            scale_bps: 8_000,
+            cvar_penalty: 0,
+            pomcp_root: StrategicPosture::Wait,
+            pomcp_value: 0,
+            pomcp_sims: 0,
+            pomcp_trigger: None,
+            expected: 10,
+        },
+        Case {
+            id: "reaction_cvar_raises_gate",
+            ablate: &[],
+            need: 10,
+            scale_bps: 10_000,
+            cvar_penalty: 1_500,
+            pomcp_root: StrategicPosture::Wait,
+            pomcp_value: 0,
+            pomcp_sims: 0,
+            pomcp_trigger: None,
+            expected: 11,
+        },
+        Case {
+            id: "reaction_cvar_clamped_at_2000_bps",
+            ablate: &[],
+            need: 10,
+            scale_bps: 10_000,
+            cvar_penalty: 5_000,
+            pomcp_root: StrategicPosture::Wait,
+            pomcp_value: 0,
+            pomcp_sims: 0,
+            pomcp_trigger: None,
+            expected: 12,
+        },
+        Case {
+            id: "reaction_ablated_or_zero_counterexample",
+            ablate: &["--ablate", "reaction-evpi"],
+            need: 10,
+            scale_bps: 10_000,
+            cvar_penalty: 2_000,
+            pomcp_root: StrategicPosture::Wait,
+            pomcp_value: 0,
+            pomcp_sims: 0,
+            pomcp_trigger: None,
+            expected: 10,
+        },
+        Case {
+            id: "pomcp_attack_discount",
+            ablate: &[],
+            need: 10,
+            scale_bps: 10_000,
+            cvar_penalty: 0,
+            pomcp_root: StrategicPosture::Attack,
+            pomcp_value: 400,
+            pomcp_sims: 64,
+            pomcp_trigger: Some(EventTrigger::WindowOpened),
+            expected: 9,
+        },
+        Case {
+            id: "pomcp_attack_nonpositive_value_counterexample",
+            ablate: &[],
+            need: 10,
+            scale_bps: 10_000,
+            cvar_penalty: 0,
+            pomcp_root: StrategicPosture::Attack,
+            pomcp_value: 0,
+            pomcp_sims: 64,
+            pomcp_trigger: Some(EventTrigger::WindowOpened),
+            expected: 10,
+        },
+        Case {
+            id: "pomcp_defend_under_attack_caution",
+            ablate: &[],
+            need: 10,
+            scale_bps: 10_000,
+            cvar_penalty: 0,
+            pomcp_root: StrategicPosture::Defend,
+            pomcp_value: 200,
+            pomcp_sims: 64,
+            pomcp_trigger: Some(EventTrigger::BaseUnderAttack),
+            expected: 11,
+        },
+        Case {
+            id: "pomcp_wait_new_tech_caution",
+            ablate: &[],
+            need: 10,
+            scale_bps: 10_000,
+            cvar_penalty: 0,
+            pomcp_root: StrategicPosture::Wait,
+            pomcp_value: 100,
+            pomcp_sims: 64,
+            pomcp_trigger: Some(EventTrigger::NewEnemyTech),
+            expected: 11,
+        },
+        Case {
+            id: "pomcp_defend_window_opened_counterexample",
+            ablate: &[],
+            need: 10,
+            scale_bps: 10_000,
+            cvar_penalty: 0,
+            pomcp_root: StrategicPosture::Defend,
+            pomcp_value: 200,
+            pomcp_sims: 64,
+            pomcp_trigger: Some(EventTrigger::WindowOpened),
+            expected: 10,
+        },
+        Case {
+            id: "pomcp_missing_trigger_or_zero_sims_counterexample",
+            ablate: &[],
+            need: 10,
+            scale_bps: 10_000,
+            cvar_penalty: 0,
+            pomcp_root: StrategicPosture::Defend,
+            pomcp_value: 200,
+            pomcp_sims: 0,
+            pomcp_trigger: Some(EventTrigger::BaseUnderAttack),
+            expected: 10,
+        },
+        Case {
+            id: "pomcp_ablated_counterexample",
+            ablate: &["--ablate", "strategic-pomcp"],
+            need: 10,
+            scale_bps: 10_000,
+            cvar_penalty: 0,
+            pomcp_root: StrategicPosture::Defend,
+            pomcp_value: 200,
+            pomcp_sims: 64,
+            pomcp_trigger: Some(EventTrigger::BeliefShift),
+            expected: 10,
+        },
+        Case {
+            id: "gate_clamped_lower_bound_2_and_upper_bound_128",
+            ablate: &[],
+            need: 2,
+            scale_bps: 7_000,
+            cvar_penalty: 0,
+            pomcp_root: StrategicPosture::Attack,
+            pomcp_value: 500,
+            pomcp_sims: 64,
+            pomcp_trigger: Some(EventTrigger::WindowOpened),
+            expected: 2,
+        },
+        Case {
+            id: "gate_clamped_upper_bound_128",
+            ablate: &[],
+            need: 120,
+            scale_bps: 12_500,
+            cvar_penalty: 2_000,
+            pomcp_root: StrategicPosture::Defend,
+            pomcp_value: 500,
+            pomcp_sims: 64,
+            pomcp_trigger: Some(EventTrigger::MajorBattleLoss),
+            expected: 128,
+        },
+    ];
+
+    let timing = TimingReport::default();
+    let prediction = BattlePrediction::default();
+    for c in cases {
+        let policy = Options::parse(c.ablate.iter().map(std::ffi::OsString::from))
+            .unwrap()
+            .policy;
+        let mut intel = Intel::read(&w, &book, policy);
+        intel.directive.development.allocation = StrategicAllocation {
+            muster_gate_scale_bps: c.scale_bps,
+            ..Default::default()
+        };
+        intel.directive.development.reaction = ReactionReport {
+            cvar_penalty: c.cvar_penalty,
+            ..Default::default()
+        };
+        intel.directive.development.pomcp = PomcpPlan {
+            best_root: c.pomcp_root,
+            root_value: c.pomcp_value,
+            simulations: c.pomcp_sims,
+            trigger: c.pomcp_trigger,
+            ..Default::default()
+        };
+        let t = Turn {
+            w: &w,
+            map: &map,
+            book: &book,
+            intel: &intel,
+            ids: &ids,
+            policy,
+        };
+        let got = scale_muster_gate(c.need, &t, &timing, &prediction);
+        assert_eq!(got, c.expected, "case {}", c.id);
+    }
+}
+
+#[test]
+fn operations_plan_assault_respects_director_reaction_and_pomcp_gates() {
+    use ares_strategy::{
+        director::{StrategicAllocation, StrategicPosture},
+        pomcp::{EventTrigger, PomcpPlan},
+        reactions::ReactionReport,
+    };
+
+    let run = |ablate: &[&str], scale_bps: u32, cvar_penalty: i64, pomcp: PomcpPlan| -> Directive {
+        let mut g = board(false);
+        field(&mut g, SITE, 120);
+        let mut v = scenario(8, 5);
+        v["buildings"] = json!([
+            {"id":"yard","type":"NACNST","category":"building","x":HOME.0,"y":HOME.1,"health":100},
+            {"id":"fac","type":"NAWEAP","category":"building","x":HOME.0 + 2,"y":HOME.1,"health":100}
+        ]);
+        let w = World::read(&v).unwrap();
+        let mut b = compile(
+            "[VehicleTypes]\n12=HTNK\n[HTNK]\nSpeed=6\nCost=900\nStrength=400\nArmor=heavy\nPrimary=Gun\n[BuildingTypes]\n10=NACNST\n11=GACNST\n13=NAWEAP\n[NAWEAP]\nCost=2000\nStrength=1000\nFactory=UnitType\n[NACNST]\nArmor=wood\nStrength=1000\nCost=3000\n[GACNST]\nConstructionYard=yes\nArmor=wood\nStrength=1000\nCost=3000\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1",
+        );
+        b.ore = 25;
+        let mut reg = Registry::default();
+        let ids = reg.advance(&w, &b);
+        let args = ["--ablate", "lanchester-power", "--ablate", "timing-windows"]
+            .into_iter()
+            .chain(ablate.iter().copied())
+            .map(std::ffi::OsString::from);
+        let policy = Options::parse(args).unwrap().policy;
+        g.update(&w);
+        let mut intel = Intel::read(&w, &b, policy);
+        intel.directive = crate::campaign::Directive {
+            phase: Phase::Advance,
+            push: 4,
+            objective: Some(OBJECTIVE),
+            home: Some(HOME),
+            field: 7200,
+            ..Default::default()
+        };
+        intel.directive.development.allocation = StrategicAllocation {
+            muster_gate_scale_bps: scale_bps,
+            ..Default::default()
+        };
+        intel.directive.development.reaction = ReactionReport {
+            cvar_penalty,
+            ..Default::default()
+        };
+        intel.directive.development.pomcp = pomcp;
+        let mut planner = Commander::default();
+        let outlook = Outlook::default();
+        let market = Investment::default();
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            map: &g,
+            book: &b,
+            intel: &intel,
+            policy,
+        };
+        planner.plan(&t, &market, &outlook)
+    };
+
+    // Baseline: 8 tanks (7 free after guard=1) vs 5 enemy tanks + GACNST -> required=7, assault=true.
+    let baseline = run(&[], 10_000, 0, PomcpPlan::default());
+    assert!(baseline.assault, "{:?}", baseline.diagnostic());
+
+    // High CVaR tail penalty raises gate enough to withhold assault, unless ablated.
+    let cautious_cvar = run(&[], 10_000, 2_000, PomcpPlan::default());
+    assert!(!cautious_cvar.assault, "{:?}", cautious_cvar.diagnostic());
+    let ablated_cvar = run(
+        &["--ablate", "reaction-evpi"],
+        10_000,
+        2_000,
+        PomcpPlan::default(),
+    );
+    assert!(ablated_cvar.assault, "{:?}", ablated_cvar.diagnostic());
+
+    // POMCP Defend under BaseUnderAttack also raises gate and blocks assault unless ablated.
+    let pomcp_defend = PomcpPlan {
+        best_root: StrategicPosture::Defend,
+        root_value: 250,
+        simulations: 64,
+        trigger: Some(EventTrigger::BaseUnderAttack),
+        ..Default::default()
+    };
+    let cautious_pomcp = run(&[], 10_000, 0, pomcp_defend.clone());
+    assert!(!cautious_pomcp.assault, "{:?}", cautious_pomcp.diagnostic());
+    let ablated_pomcp = run(&["--ablate", "strategic-pomcp"], 10_000, 0, pomcp_defend);
+    assert!(ablated_pomcp.assault, "{:?}", ablated_pomcp.diagnostic());
+
+    // Macro-director scale up blocks assault unless ablated.
+    let cautious_director = run(&[], 12_500, 0, PomcpPlan::default());
+    assert!(
+        !cautious_director.assault,
+        "{:?}",
+        cautious_director.diagnostic()
+    );
+    let ablated_director = run(
+        &["--ablate", "macro-director"],
+        12_500,
+        0,
+        PomcpPlan::default(),
+    );
+    assert!(
+        ablated_director.assault,
+        "{:?}",
+        ablated_director.diagnostic()
+    );
+}

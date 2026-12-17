@@ -10,9 +10,9 @@ from offline import schedule
 
 class CommanderTests(unittest.TestCase):
     def test_panel(self):
-        trial = vera_cases(842330, 0, 1, 51840)
-        blind = vera_cases(842330, 0, 1, 64800, blind=True)
-        self.assertEqual(trial, vera_cases(842330, 0, 1, 51840))
+        trial = vera_cases(842330, 0, 1, 60000)
+        blind = vera_cases(842330, 0, 1, 60000, blind=True)
+        self.assertEqual(trial, vera_cases(842330, 0, 1, 60000))
         self.assertEqual({c.map for c in trial}, set(TRAIN))
         self.assertEqual({c.map for c in blind}, set(UNSEEN))
         self.assertEqual(30, len({c.seed for c in trial + blind}))
@@ -25,9 +25,14 @@ class CommanderTests(unittest.TestCase):
         self.assertEqual(Counter(c.opponent for c in blind), {"native-brutal": 10, "native-vera": 10})
         for a, b in zip(blind[:10], blind[10:]):
             self.assertEqual(a, replace(b, opponent=a.opponent, seed=a.seed))
-        self.assertEqual({86400}, {c.frames for c in trial if c.map == "XMP32S8.MAP"})
-        self.assertEqual(6 * len(trial) + 4 * len(blind), schedule("vera")["games"])
-        self.assertTrue(schedule("vera")["diagnostic_only"])
+        self.assertIn("XMP32S8.MAP", {c.map for c in trial})
+        self.assertEqual({60000}, {c.frames for c in trial + blind})
+        plan = schedule("vera")
+        self.assertEqual(6 * len(trial) + 4 * len(blind), plan["games"])
+        self.assertEqual(plan["training"][0]["frames"], 60000)
+        self.assertEqual(plan["blind_frames"], 60000)
+        self.assertNotIn("training_overrides", plan)
+        self.assertTrue(plan["diagnostic_only"])
         self.assertNotIn("native-vera", {c.opponent for c in scenarios(1, 0, 3, 512)})
 
     def test_rejects_fallback_to_team_ai_and_ambiguous_results(self):

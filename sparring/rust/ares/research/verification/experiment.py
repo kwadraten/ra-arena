@@ -12,12 +12,11 @@ import subprocess
 import sys
 
 import league
+import registry
 
 ROOT = league.ROOT
 VALID = ("win", "loss", "draw", "timeout")
 OUTCOMES = (*VALID, "error", "invalid", "unverified")
-SKILLS = league.ABLATIONS
-TUNES = league.KNOBS
 EVENTS = ("opportunities", "triggered", "submitted", "verified", "effects", "interrupted")
 LIMIT = 8192
 KEY = ("map", "side", "enemy_side", "opponent", "seed", "swap", "shroud")
@@ -26,6 +25,10 @@ KEY = ("map", "side", "enemy_side", "opponent", "seed", "swap", "shroud")
 def check(ok, msg):
     if not ok:
         raise ValueError(msg)
+
+
+def _is_opp_forfeit(row):
+    return bool(row.get("opponent_forfeit")) and row.get("outcome") == "invalid"
 
 
 def read(path, limit=32 << 20):
@@ -52,7 +55,7 @@ class Arm:
                 *(x for k, v in self.tune for x in ("--tune", f"{k}={v}"))]
 
 
-def parse_arm(spec):
+def parse_arm(spec, reg=None):
     check(len(spec) <= 512, "candidate too long")
     name, *fields = spec.split(",")
     check(re.fullmatch("[a-z][a-z0-9_-]{0,31}", name) and name != "base", "bad candidate name")
@@ -61,21 +64,32 @@ def parse_arm(spec):
         k, _, v = item.partition("=")
         check(v and k not in opts and k not in tune, f"bad field {item}")
         if k == "ablate":
-            check(v in SKILLS and v not in off, f"bad ablation {v}")
+            check(re.fullmatch("[a-z][a-z0-9-]{0,63}", v) and v not in off, f"bad ablation {v}")
+            if reg:
+                check(v in reg.modules, f"bad ablation {v}")
             off.append(v)
         elif k in ("planner", "style"):
             check(v in (league.PLANNERS if k == "planner" else league.STYLES), f"bad {item}")
             opts[k] = v
+        elif k in ("free", "nodes"):
+            low, high = dict(free=(0, 8), nodes=(0, 4096))[k]
+            check(re.fullmatch("[0-9]{1,4}", v) and low <= int(v) <= high, f"out of bounds {item}")
+            opts[k] = int(v)
         else:
-            bounds = dict(TUNES, free=(0, 8), nodes=(0, 4096))
-            check(k in bounds and re.fullmatch("[0-9]{1,4}", v), f"bad {item}")
-            low, high = bounds[k]
-            check(low <= int(v) <= high, f"out of bounds {item}")
-            (tune if k in TUNES else opts)[k] = int(v)
-    return Arm(name, ablate=tuple(sorted(off)), tune=tuple(sorted(tune.items())), **opts)
+            check(re.fullmatch("[a-z][a-z0-9_.]{0,63}", k) and re.fullmatch("-?[0-9]{1,9}", v),
+                  f"bad {item}")
+            if reg:
+                check(k in reg.params, f"bad {item}")
+                low, high = reg.bounds(k)
+                check(low <= int(v) <= high, f"out of bounds {item}")
+            tune[k] = int(v)
+    arm = Arm(name, ablate=tuple(sorted(off)), tune=tuple(sorted(tune.items())), **opts)
+    if reg:
+        reg.check_tune(arm.tune)
+    return arm
 
 
-def parse(argv):
+def parse(argv, reg=None):
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--out", type=Path)
     p.add_argument("--run", action="store_true")
@@ -89,9 +103,9 @@ def parse(argv):
     p.add_argument("--enemy-side", type=int, choices=range(10), nargs="+", default=[0])
     p.add_argument("--opponent", nargs="+", choices=[*league.DIFFICULTY, *league.PLANNERS],
                    default=["native-brutal"])
-    p.add_argument("--frames", type=int, default=27008)
+    p.add_argument("--frames", type=int, default=60000)
     p.add_argument("--jobs", type=int, choices=range(1, 33), default=1)
-    p.add_argument("--timeout", type=int, default=600)
+    p.add_argument("--timeout", type=int, default=1200)
     for k in ("host", "judge", "game", "bot", "terrain", "rules", "art"):
         p.add_argument("--" + k, type=Path)
     for k in ("superweapons", "redeploy", "fog", "trace"):
@@ -104,7 +118,7 @@ def parse(argv):
     check(160 <= a.frames <= 200000 and not a.frames % 16, "invalid frames")
     check(1 <= a.timeout <= 7200, "invalid timeout")
     check(len(a.candidate) <= 32, "too many candidates")
-    arms = [Arm(), *map(parse_arm, a.candidate)]
+    arms = [Arm(), *(parse_arm(c, reg) for c in a.candidate)]
     check(len(set(x.name for x in arms)) == len(arms), "duplicate name")
     check(len(set(tuple(x.flags()) for x in arms)) == len(arms), "duplicate configuration")
     count = 4 * len(a.map) * len(a.side) * len(a.enemy_side) * len(a.opponent)
@@ -116,6 +130,12 @@ def parse(argv):
         a.out = a.out.resolve()
         check(a.out.is_relative_to((ROOT / "runs").resolve()) and not a.out.exists()
               and a.out != (ROOT / "runs").resolve(), "use fresh subdirectory of runs")
+        reg = reg or registry.load(a.bot or league.HOME / "target/fast/ares-bot.exe")
+    a.registry = reg.digest if reg else None
+    if reg:
+        for arm in arms:
+            reg.check_ablate(arm.ablate)
+            reg.check_tune(arm.tune)
     return a, arms
 
 
@@ -224,6 +244,11 @@ def collect(a, arms, seeds, stage, pinned=None):
                     raw = read(folder / "match/results.jsonl", 4 << 20)
                     check(row["code"] in (0, 2) and league.verdict(raw, row["opponent"]) == row["outcome"],
                           f"unconfirmed outcome {folder}")
+                elif _is_opp_forfeit(row):
+                    raw = read(folder / "match/results.jsonl", 4 << 20)
+                    check(row["code"] in (0, 2) and league.verdict(raw, row["opponent"]) == "invalid"
+                          and league.is_opponent_forfeit(raw, row["opponent"]),
+                          f"unconfirmed opponent forfeit {folder}")
             check(job.returncode == 0 or any(r["outcome"] not in VALID for r in rows.values()),
                   f"unexplained league failure {out}")
             indexed.update(rows)
@@ -250,6 +275,7 @@ def event_role(k):
 def stats(rows):
     counts = Counter(r["outcome"] for r in rows)
     valid = sum(counts[k] for k in VALID)
+    opponent_forfeits = sum(1 for r in rows if _is_opp_forfeit(r))
     events, coverage, with_event = Counter(), Counter(), Counter()
     for r in rows:
         if r["outcome"] not in VALID:
@@ -263,6 +289,7 @@ def stats(rows):
                 coverage[k] += 1
                 with_event[k] += int(n > 0)
     return dict(attempts=len(rows), valid=valid, excluded=len(rows)-valid,
+                opponent_forfeits=opponent_forfeits,
                 outcomes={k: counts[k] for k in OUTCOMES},
                 win_rate=counts["win"]/valid if valid else None,
                 descriptive_wilson95=league.interval(counts["win"], valid),
@@ -279,6 +306,8 @@ def compare(base, other):
         lhs, rhs = row["outcome"], other[k]["outcome"]
         if lhs not in VALID or rhs not in VALID:
             changes["excluded"] += 1
+            if (lhs in VALID or _is_opp_forfeit(row)) and (rhs in VALID or _is_opp_forfeit(other[k])):
+                changes["opponent_forfeits"] += 1
             continue
         d = int(rhs == "win") - int(lhs == "win")
         changes[{1: "gained", -1: "lost", 0: "same_win_indicator"}[d]] += 1
@@ -290,8 +319,10 @@ def compare(base, other):
         check(len({len(v) for v in clusters.values()}) == 1, "unequal cluster sizes")
         margin = math.sqrt(2 * math.log(40) / len(clusters))
         ci = [max(-1, delta - margin), min(1, delta + margin)]
+    only_opp = bool(changes["excluded"] and changes["opponent_forfeits"] == changes["excluded"])
     return dict(pairs=n, counts=dict(changes), seed_clusters=len(clusters), delta_win=delta,
-                seed_hoeffding95=ci)
+                seed_hoeffding95=ci, opponent_forfeits=changes["opponent_forfeits"],
+                excluded_only_opponent_forfeits=only_opp)
 
 
 def report(data):
@@ -311,10 +342,14 @@ def report(data):
 
 def choose(arms, data):
     """One predeclared challenger. Never promote an ablation to the policy."""
-    check(all(r["outcome"] in VALID for rows in data.values() for r in rows.values()),
-          "invalid train cells; do not select")
+    for rows in data.values():
+        for r in rows.values():
+            check(r["outcome"] in VALID or _is_opp_forfeit(r), "invalid train cells; do not select")
+    forfeit_keys = {k for rows in data.values() for k, r in rows.items() if _is_opp_forfeit(r)}
+    valid_keys = [k for k in data[arms[0].name] if k not in forfeit_keys]
+    check(valid_keys, "invalid train cells; do not select")
     def score(arm):
-        counts = Counter(r["outcome"] for r in data[arm.name].values())
+        counts = Counter(data[arm.name][k]["outcome"] for k in valid_keys)
         return counts["win"], -counts["loss"], -counts["timeout"]
     tunable = [x for x in arms[1:] if not x.ablate]
     challenger = max(tunable or arms[1:], key=score)
@@ -344,7 +379,10 @@ def execute(a, arms, runner=collect):
     holdout, identity = runner(a, [arms[0], challenger], a.holdout_seed, "holdout", pinned)
     check(league.sha(lock) == frozen and identity == pinned, "changed policy or environment")
     result = report(holdout)
-    complete = all(v["stats"]["excluded"] == 0 for v in result["all"].values())
+    complete = (
+        all(v["stats"]["excluded"] == v["stats"]["opponent_forfeits"] for v in result["all"].values())
+        and all(v["paired"]["pairs"] >= 1 for v in result["all"].values())
+    )
     league.write(a.out / "holdout.json", dict(lock=frozen, complete=complete, results=result))
     check(complete, "invalid holdout cells; result incomplete")
     print(json.dumps(result["all"], indent=2))
