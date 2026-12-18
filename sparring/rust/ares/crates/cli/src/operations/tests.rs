@@ -2172,3 +2172,178 @@ fn operations_plan_assault_respects_director_reaction_and_pomcp_gates() {
         ablated_director.diagnostic()
     );
 }
+
+#[test]
+fn guard_and_escort_latches_hold_reductions_but_allow_immediate_increases() {
+    let mut hold = 0usize;
+    let mut at = None;
+    let mut changes = 0u32;
+    assert_eq!(latch(2, &mut hold, &mut at, 100, 240, &mut changes), 2);
+    assert_eq!(changes, 1);
+    assert_eq!(latch(1, &mut hold, &mut at, 116, 240, &mut changes), 2);
+    assert_eq!(changes, 1);
+    assert_eq!(latch(3, &mut hold, &mut at, 132, 240, &mut changes), 3);
+    assert_eq!(changes, 2);
+    assert_eq!(latch(1, &mut hold, &mut at, 300, 240, &mut changes), 3);
+    assert_eq!(changes, 2);
+    assert_eq!(latch(1, &mut hold, &mut at, 372, 240, &mut changes), 1);
+    assert_eq!(changes, 3);
+    assert_eq!(latch(0, &mut hold, &mut at, 380, 0, &mut changes), 0);
+    assert_eq!(changes, 4);
+}
+
+#[test]
+fn ready_latch_requires_streak_and_releases_below_eighty_five_percent() {
+    let mut latched = false;
+    let mut streak = 0u8;
+    assert!(!ready_state(true, 10, 10, 2, 85, &mut latched, &mut streak));
+    assert!(!latched);
+    assert!(ready_state(true, 10, 10, 2, 85, &mut latched, &mut streak));
+    assert!(latched);
+    assert!(ready_state(true, 9, 10, 2, 85, &mut latched, &mut streak));
+    assert!(latched);
+    assert!(!ready_state(true, 8, 10, 2, 85, &mut latched, &mut streak));
+    assert!(!latched);
+    assert!(!ready_state(true, 10, 10, 2, 85, &mut latched, &mut streak));
+    assert!(ready_state(true, 10, 10, 2, 85, &mut latched, &mut streak));
+    assert!(!ready_state(
+        false,
+        20,
+        10,
+        2,
+        85,
+        &mut latched,
+        &mut streak
+    ));
+}
+
+#[test]
+fn latest_departure_window_lowers_the_gate_only_at_or_after_the_deadline() {
+    use ares_strategy::timing::{TimingReport, TimingWindow, WindowKind};
+    let policy = |pct: &str| {
+        crate::options::Options::parse([
+            "--tune".into(),
+            format!("timing.latest_departure_pct={pct}").into(),
+        ])
+        .unwrap()
+        .policy
+    };
+    let report = TimingReport {
+        windows: vec![TimingWindow {
+            kind: WindowKind::PowerSpike,
+            closes_at_frame: 1_200,
+            latest_departure_frame: 1_000,
+            wait_cost_per_900: 0,
+            urgency_bps: 7_000,
+            gate_discount_bps: 1_500,
+        }],
+        ..Default::default()
+    };
+    let p = policy("70");
+    assert_eq!(departure_pct(&p, &report, 999), 100);
+    assert_eq!(departure_pct(&p, &report, 1_000), 70);
+    assert_eq!(departure_pct(&p, &report, 1_100), 70);
+    assert_eq!(departure_pct(&policy("55"), &report, 1_000), 55);
+    assert_eq!(departure_pct(&p, &TimingReport::default(), 1_100), 100);
+}
+
+#[test]
+fn regional_weakness_decays_stale_mobile_contacts_and_ignores_far_ones() {
+    use crate::memory::Contact;
+    let book = crate::rules::tests::compile(
+        "[VehicleTypes]
+1=HTNK
+[HTNK]
+Cost=900
+Armor=heavy
+Strength=400
+Speed=6
+Primary=Gun
+[Gun]
+Damage=90
+Range=5
+ROF=45",
+    );
+    let v = json!({
+        "tick": 300, "frame": 4800, "rally": [10, 10],
+        "units": [], "buildings": [], "enemies": [], "neutralBuildings": [],
+        "actions": [], "terrain": [], "production": [],
+        "economy": {"credits": 1000, "powerOutput": 100, "powerDrain": 20}
+    });
+    let w = World::read(&v).unwrap();
+    let mut reg = Registry::default();
+    let ids = reg.advance(&w, &book);
+    let map = Geography::default();
+    let policy = Options::parse([
+        "--tune".into(),
+        "operations.weakness_base=2200".into(),
+        "--tune".into(),
+        "operations.weakness_decay_frames=960".into(),
+    ])
+    .unwrap()
+    .policy;
+    let mut intel = Intel::read(&w, &book, policy);
+    let eval = |intel: &Intel| {
+        let t = Turn {
+            w: &w,
+            map: &map,
+            book: &book,
+            intel,
+            ids: &ids,
+            policy,
+        };
+        super::approach::Approach::weakness(&t, &[], Cell(30, 20), "red")
+    };
+    let base = eval(&intel);
+    assert_eq!(base, 2200);
+    intel.knowledge.contacts.push(Contact {
+        trail: Default::default(),
+        owner: "red".into(),
+        code: "HTNK".into(),
+        cell: Cell(30, 20),
+        previous: None,
+        seen: 4700,
+        first: 4500,
+        fixed: false,
+        quality: 100,
+        health: 100,
+        value: 1000,
+        category: "vehicle".into(),
+    });
+    let fresh = eval(&intel);
+    assert!(fresh < base, "{fresh} {base}");
+    intel.knowledge.contacts[0].seen = 3800;
+    let stale = eval(&intel);
+    assert_eq!(stale, base);
+    intel.knowledge.contacts[0].seen = 4700;
+    intel.knowledge.contacts[0].cell = Cell(60, 20);
+    let far = eval(&intel);
+    assert_eq!(far, base);
+}
+
+#[test]
+fn gate_risk_safety_and_expedition_wave_gate_are_separate_parameters() {
+    let run = |opt: &[&'static str]| {
+        let mut g = board(false);
+        field(&mut g, SITE, 130);
+        field(&mut g, Cell(60, 26), 120);
+        let mut c = Bench {
+            allow: true,
+            opt: opt.to_vec(),
+            ..Default::default()
+        };
+        c.step(&mut g, &scenario(5, 9)).op.gate()
+    };
+    let full = run(&["--tune", "fronts.gate_risk_pct=1"]);
+    let safe = run(&["--tune", "fronts.gate_risk_pct=100"]);
+    assert_eq!(full, safe);
+    assert!(full > 0);
+    let half = run(&[
+        "--tune",
+        "fronts.gate_risk_pct=1",
+        "--tune",
+        "fronts.wave_gate_pct=50",
+    ]);
+    assert!(half < full, "half={half} full={full}");
+    assert_eq!(half, full / 2);
+}

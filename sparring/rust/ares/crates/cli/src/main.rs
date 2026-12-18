@@ -79,6 +79,7 @@ struct Bot {
     navigation: navigation::Navigation,
     posture: posture::Posture,
     director: campaign::Director,
+    trade: grand::trade::Memory,
     evasion: evasion::Evasion,
     watch: watch::Watch,
     intercept: intercept::Controller,
@@ -257,7 +258,7 @@ impl Bot {
             &self.investment,
             &self.fronts.network,
         );
-        intel.directive.trade = grand::trade::search(&combat::Turn {
+        let raw_trade = grand::trade::search(&combat::Turn {
             w: &w,
             map: &self.map,
             book: &self.book,
@@ -265,6 +266,17 @@ impl Bot {
             intel: &intel,
             policy: self.policy,
         });
+        intel.directive.trade = self.trade.update(
+            &combat::Turn {
+                w: &w,
+                map: &self.map,
+                book: &self.book,
+                ids: &tracks,
+                intel: &intel,
+                policy: self.policy,
+            },
+            raw_trade,
+        );
         if intel.directive.trade.active() {
             intel.directive.objective = intel.directive.trade.goal;
             intel.directive.raids = 0;
@@ -576,6 +588,9 @@ impl Bot {
             }
             if intel.directive.trade.trials > 0 {
                 data["baseTrade"] = intel.directive.trade.diagnostic();
+            }
+            if w.frame % 128 == 0 || intel.directive.trade.active() || self.trade.flips > 0 {
+                data["tradeMemory"] = self.trade.diagnostic();
             }
             if let Some(table) = tasks.procurement.take() {
                 data["procurement"] = table;

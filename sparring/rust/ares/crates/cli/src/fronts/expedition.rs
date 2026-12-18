@@ -742,9 +742,11 @@ impl Commander {
         let sustain = op.unit_price() * t.policy.knobs.get(P::FrontsSustainUnits).max(1);
         let retry_pct =
             100 + op.losses.min(4) as i32 * t.policy.knobs.get(P::FrontsRetryGrowthPct).max(0);
-        let launch =
+        let launch_base =
             op.unit_price() * t.policy.knobs.get(P::FrontsLaunchUnits).max(1) * retry_pct / 100;
         let launch_frame = t.policy.knobs.get(P::FrontsLaunchFrame).max(0) as u32;
+        let window_due = op.departure_pct < 100;
+        let launch = launch_power(launch_base, op.unit_price(), window_due, op.departure_pct);
         let lanes = if t.policy.knobs.on("lanes")
             && !self.network.lanes.is_empty()
             && self.network.lanes[0]
@@ -789,7 +791,9 @@ impl Commander {
         let launch_ok = if op.advancing {
             joint >= costs || supported || active_power >= sustain
         } else {
-            t.w.frame >= launch_frame && active_power >= launch && (joint >= costs || supported)
+            launch_frame_ok(t.w.frame, launch_frame, window_due)
+                && active_power >= launch
+                && (joint >= costs || supported)
         };
         let can = op.assault && if op.recall { hard } else { launch_ok };
         if supported {
@@ -864,11 +868,20 @@ impl Commander {
             }
             if advanced > 0 {
                 self.stats.advance = true;
-                a.events.push(if op.advancing {
-                    "campaign_sustain"
+                if op.advancing {
+                    a.events.push("campaign_sustain");
                 } else {
-                    "campaign_launch"
-                });
+                    a.events.push("campaign_launch");
+                    if self.first_launch.is_none() {
+                        self.first_launch =
+                            Some((t.w.frame, self.stats.spread, self.stats.in_reach));
+                        self.first_launch_power = Some((
+                            self.stats.strength,
+                            self.stats.resistance,
+                            self.stats.wings.len(),
+                        ));
+                    }
+                }
             }
             if massing {
                 a.events.push("campaign_target_mass");
@@ -933,6 +946,18 @@ impl Commander {
         }
     }
 }
+fn launch_power(base: i32, unit: i32, due: bool, departure_pct: i32) -> i32 {
+    if due {
+        (base * departure_pct.clamp(50, 100) / 100).max(unit.max(1))
+    } else {
+        base
+    }
+}
+
+fn launch_frame_ok(frame: u32, launch_frame: u32, due: bool) -> bool {
+    due || frame >= launch_frame
+}
+
 /// Value of the largest common arrival window, excluding damage and
 /// missing actors already accounted for by the operational estimate.
 fn coordinated(
@@ -1003,4 +1028,19 @@ fn coordinated(
         .map(|v| v.1)
         .collect();
     (best.0, cohort)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn timing_window_can_start_an_early_launch_but_frame_is_the_fallback() {
+        assert!(!launch_frame_ok(15_984, 16_000, false));
+        assert!(launch_frame_ok(16_000, 16_000, false));
+        assert!(launch_frame_ok(0, 16_000, true));
+        assert_eq!(launch_power(5_400, 900, false, 70), 5_400);
+        assert_eq!(launch_power(5_400, 900, true, 70), 3_780);
+        assert_eq!(launch_power(0, 900, true, 70), 900);
+    }
 }

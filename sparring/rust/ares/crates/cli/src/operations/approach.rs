@@ -34,6 +34,86 @@ impl Approach<'_> {
             blocked,
         )
     }
+    pub(super) fn weakness(t: &Turn, foes: &[Sighting], pos: Cell, owner: &str) -> i32 {
+        let radius = t
+            .policy
+            .knobs
+            .get(crate::params::P::OperationsWeaknessRadius)
+            .clamp(4, 64);
+        let decay = t
+            .policy
+            .knobs
+            .get(crate::params::P::OperationsWeaknessDecay)
+            .max(60) as u32;
+        let base = t
+            .policy
+            .knobs
+            .get(crate::params::P::OperationsWeaknessBase)
+            .max(0);
+        let mut pressure = 0i64;
+        for c in t.intel.knowledge.contacts.iter().take(512) {
+            if c.fixed || c.owner != owner || c.cell.d(pos) > radius * radius {
+                continue;
+            }
+            let age = t.w.frame.saturating_sub(c.seen).min(decay);
+            let value = if c.value > 0 {
+                c.value
+            } else {
+                crate::valuation::strength(
+                    t.book.get(&c.code, &c.category, 0, None),
+                    c.health.clamp(1, 100),
+                )
+            };
+            pressure += i64::from(value) * i64::from(decay - age) / i64::from(decay);
+        }
+        let fixed = foes
+            .iter()
+            .filter(|e| e.fixed && e.owner == owner && e.pos.d(pos) <= radius * radius)
+            .map(|e| i64::from(e.force()))
+            .sum::<i64>();
+        let penalty = (pressure / 4 + fixed / 8).clamp(0, 4000) as i32;
+        (base - penalty).clamp(-4000, base)
+    }
+    fn bonus(t: &Turn, e: &Sighting) -> i32 {
+        let kind = t.book.kind(e.name);
+        if kind == Kind::ConYard {
+            crate::knowledge::objective_value(kind, t.policy.knobs.on("technology"))
+        } else if matches!(kind, Kind::Factory | Kind::Superweapon) || SUPER.contains(&e.name) {
+            2400
+        } else if matches!(kind, Kind::Refinery) || TECH.contains(&e.name) || e.stats.income > 0 {
+            1800
+        } else if matches!(kind, Kind::Barracks | Kind::Lab) || e.stats.power > 0 {
+            1100
+        } else {
+            0
+        }
+    }
+    fn score(
+        t: &Turn,
+        foes: &[Sighting],
+        loc: &Enemy,
+        target: &Sighting,
+        available: usize,
+    ) -> Option<i64> {
+        let gate = loc.input.require()?;
+        if !gate.sufficient || gate.units > available {
+            return None;
+        }
+        let bonus = Self::bonus(t, target);
+        if bonus == 0 && loc.value <= 0 {
+            return None;
+        }
+        let odds = if loc.prediction.win_prob_bps > 0 {
+            i64::from(loc.prediction.win_prob_bps)
+        } else if gate.sufficient {
+            6500
+        } else {
+            2500
+        };
+        let weakness = Self::weakness(t, foes, target.pos, target.owner);
+        let value = i64::from((loc.value.clamp(0, 12000) + bonus + weakness).max(0));
+        Some(value * odds / (i64::from(loc.input.travel.max(60))))
+    }
     pub(super) fn choose(
         &self,
         t: &Turn,
@@ -65,53 +145,40 @@ impl Approach<'_> {
             active.0.capital_requirement = main_need;
             return active;
         }
-        let spare = available.saturating_sub(usize::from(available >= 6));
-        if spare < 3 || !main.2 && main.0.open && main_need <= spare {
-            return main;
-        }
         let Some(map) = self.survey else { return main };
-        let mut alternatives = self
+        let spare = available.saturating_sub(usize::from(available >= 6));
+        let Some(cap) = capital else { return main };
+        let main_score = Self::score(t, self.foes, &main.0, cap, spare).unwrap_or(0);
+        let capital_margin = if main.0.open && main_need <= spare && main_score > 0 {
+            i64::from(
+                t.policy
+                    .knobs
+                    .get(crate::params::P::OperationsAlternativeMarginPct)
+                    .clamp(100, 1000),
+            )
+        } else {
+            100
+        };
+        let mut targets = self
             .foes
             .iter()
             .filter(|e| {
                 e.fixed
                     && e.seen
                     && !e.stats.naval
-                    && e.pos.d(center) > 26 * 26
+                    && e.pos.d(center) > 100
                     && e.pos.d(t.w.home) > 100
                     && t.map.atlas.inside(e.pos)
             })
-            .filter_map(|e| {
-                let kind = t.book.kind(e.name);
-                let bonus = if matches!(kind, Kind::Factory | Kind::Superweapon)
-                    || SUPER.contains(&e.name)
-                {
-                    2400
-                } else if matches!(kind, Kind::Refinery)
-                    || TECH.contains(&e.name)
-                    || e.stats.income > 0
-                {
-                    1800
-                } else if matches!(kind, Kind::Barracks | Kind::Lab) || e.stats.power > 0 {
-                    1100
-                } else {
-                    return None;
-                };
-                let district = map.site(e.pos)?;
-                let approach = district.approach.max(district.hazard);
-                if approach > spare as i32 * self.tank.price / 2 {
-                    return None;
-                }
-                let benefit =
-                    bonus + price(e.stats).min(5000) - district.distance * 25 - approach / 2;
-                (benefit > 0).then_some((benefit, e))
-            })
             .collect::<Vec<_>>();
-        alternatives.sort_by_key(|(s, e)| (Reverse(*s), e.pos));
-        let mut best = None;
+        targets.sort_by_key(|e| (Reverse(Self::bonus(t, e)), e.pos));
+        let mut best: Option<(i64, (Enemy, i32, bool))> = None;
         let mut considered = Vec::<Cell>::new();
-        for (benefit, target) in alternatives {
-            if considered.iter().any(|p| p.d(target.pos) <= 12 * 12) {
+        for target in targets {
+            if target.pos == center || considered.iter().any(|p| p.d(target.pos) <= 12 * 12) {
+                continue;
+            }
+            if map.site(target.pos).is_none() {
                 continue;
             }
             if considered.len() >= 6 {
@@ -122,14 +189,12 @@ impl Approach<'_> {
             if loc.2 || !loc.0.open {
                 continue;
             }
-            let Some(gate) = loc.0.input.require() else {
+            let Some(score) = Self::score(t, self.foes, &loc.0, target, spare) else {
                 continue;
             };
-            if !gate.sufficient || gate.units > spare {
-                continue;
-            }
-            let score = benefit + loc.0.value.min(9000) / 3 - gate.cost / 3;
-            if score > 0 && best.as_ref().is_none_or(|(v, _)| score > *v) {
+            if score * 100 > main_score * capital_margin
+                && best.as_ref().is_none_or(|(v, _)| score > *v)
+            {
                 best = Some((score, loc));
             }
         }

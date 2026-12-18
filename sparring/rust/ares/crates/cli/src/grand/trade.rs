@@ -23,6 +23,8 @@ pub struct Proposal {
     pub balance: Balance,
     pub trials: usize,
     pub nodes: usize,
+    pub since: u32,
+    pub held: bool,
 }
 impl Proposal {
     pub fn active(&self) -> bool {
@@ -38,7 +40,135 @@ impl Proposal {
             "objective":self.goal.map(|c|[c.0,c.1]),"eligible":self.force.len(),"attacking":trial(b.attack),
             "threat":trial(b.threat),"relief":b.relief,"opponents":b.rivals,"thirdParty":b.third_party,
             "uncertainty":b.uncertainty,"fallback":b.fallback,"rebuild":b.rebuilding,"short":b.short_game,
-            "field":b.surviving_field,"trials":self.trials,"nodes":self.nodes})
+            "field":b.surviving_field,"trials":self.trials,"nodes":self.nodes,
+            "since":self.since,"held":self.held})
+    }
+}
+
+#[derive(Default)]
+pub struct Memory {
+    active: Option<Proposal>,
+    since: u32,
+    losing: Option<u32>,
+    last: Option<u32>,
+    pub flips: u32,
+    pub entries: u32,
+    pub exits: u32,
+    pub held: u32,
+}
+impl Memory {
+    fn changed(&self, a: &Proposal, b: &Proposal) -> bool {
+        a.choice != b.choice || a.owner != b.owner || a.goal != b.goal
+    }
+    fn goal_alive(t: &Turn, p: &Proposal) -> bool {
+        p.goal.is_none_or(|g| {
+            t.intel
+                .targets
+                .iter()
+                .any(|e| e.enemy && text(e.object.raw, "owner") == p.owner && e.center() == g)
+        })
+    }
+    fn preserved(t: &Turn, p: &Proposal, since: u32, held: bool) -> Proposal {
+        let mut p = p.clone();
+        p.force.retain(|id| t.ids.get(*id).is_some());
+        p.since = since;
+        p.held = held;
+        p
+    }
+    pub fn update(&mut self, t: &Turn, raw: Proposal) -> Proposal {
+        let now = t.w.frame;
+        let knobs = &t.policy.knobs;
+        if self.last.is_some_and(|f| now <= f || now - f > 192) {
+            self.active = None;
+            self.losing = None;
+        }
+        self.last = Some(now);
+        let hold = knobs.get(crate::params::P::TradeMinHoldFrames).max(0) as u32;
+        let confirm = knobs.get(crate::params::P::TradeExitConfirmFrames).max(0) as u32;
+        let previous = self.active.clone();
+        let keep_held = |this: &mut Self, p: &Proposal| -> Option<Proposal> {
+            let mut held = Self::preserved(t, p, this.since, true);
+            if held.force.is_empty() {
+                return None;
+            }
+            this.held = this.held.saturating_add(1);
+            held.held = true;
+            Some(held)
+        };
+        if raw.active() {
+            self.losing = None;
+            if let Some(prev) = previous.as_ref() {
+                if !self.changed(prev, &raw) {
+                    let mut p = raw;
+                    p.since = prev.since;
+                    p.held = false;
+                    self.since = p.since;
+                    self.active = Some(p.clone());
+                    return p;
+                }
+                if now.saturating_sub(self.since) < hold
+                    && Self::goal_alive(t, prev)
+                    && let Some(p) = keep_held(self, prev)
+                {
+                    self.active = Some(p.clone());
+                    return p;
+                }
+                self.since = now;
+                self.flips = self.flips.saturating_add(1);
+                self.entries = self.entries.saturating_add(1);
+                let mut p = raw;
+                p.since = now;
+                p.held = false;
+                self.active = Some(p.clone());
+                return p;
+            }
+            self.since = now;
+            self.flips = self.flips.saturating_add(1);
+            self.entries = self.entries.saturating_add(1);
+            let mut p = raw;
+            p.since = now;
+            p.held = false;
+            self.active = Some(p.clone());
+            return p;
+        }
+        let Some(prev) = previous.as_ref() else {
+            return raw;
+        };
+        if !Self::goal_alive(t, prev) {
+            self.active = None;
+            self.losing = None;
+            self.flips = self.flips.saturating_add(1);
+            self.exits = self.exits.saturating_add(1);
+            return raw;
+        }
+        if now.saturating_sub(self.since) < hold
+            && let Some(p) = keep_held(self, prev)
+        {
+            self.active = Some(p.clone());
+            return p;
+        }
+        let losing = *self.losing.get_or_insert(now);
+        if now.saturating_sub(losing) < confirm
+            && let Some(p) = keep_held(self, prev)
+        {
+            self.active = Some(p.clone());
+            return p;
+        }
+        self.active = None;
+        self.losing = None;
+        self.flips = self.flips.saturating_add(1);
+        self.exits = self.exits.saturating_add(1);
+        raw
+    }
+    pub fn diagnostic(&self) -> Value {
+        json!({
+            "active": self.active.is_some(),
+            "since": self.since,
+            "flips": self.flips,
+            "entries": self.entries,
+            "exits": self.exits,
+            "held": self.held,
+        })
     }
 }
 
@@ -126,17 +256,22 @@ fn at_site(u: Piece, sites: &[Piece], radius: i32) -> bool {
         .iter()
         .any(|o| u.unit.pos.d(o.unit.pos) <= radius * radius)
 }
-fn raiders<'a>(book: &Book, army: &[Piece<'a>], sites: &[Piece], ours: bool) -> Vec<Piece<'a>> {
+fn raiders<'a>(
+    book: &Book,
+    army: &[Piece<'a>],
+    sites: &[Piece],
+    ours: bool,
+    window: u32,
+) -> Vec<Piece<'a>> {
     let mut v = army
         .iter()
         .copied()
         .filter(|u| {
             u.combat(book)
                 && (!ours || u.orders.is_some())
-                && at_site(*u, sites, 17)
                 && sites
                     .iter()
-                    .any(|&d| u.salvo(d).is_some_and(|x| x.arrive <= 240))
+                    .any(|&d| u.salvo(d).is_some_and(|x| x.arrive <= window))
         })
         .collect::<Vec<_>>();
     v.sort_by_key(|u| (std::cmp::Reverse(u.value()), u.unit.pos, u.unit.code));
@@ -314,18 +449,7 @@ pub fn search(t: &Turn) -> Proposal {
     {
         return out;
     }
-    let exposed = |pos: Cell| {
-        t.w.bases.iter().any(|b| b.pos.d(pos) <= 289)
-            || t.w
-                .units
-                .iter()
-                .any(|u| t.book.base_unit(u.code) && u.pos.d(pos) <= 289)
-    };
-    if !t.intel.targets.iter().any(|e| {
-        e.enemy && !e.stats.building && combatant(t.book, e.object.code) && exposed(e.center())
-    }) {
-        return out;
-    }
+    let window = flags.get(crate::params::P::TradeArrivalWindow).max(60) as u32;
     let reversible = &t.intel.knowledge.links.reversible_cells;
     let ours =
         t.w.bases
@@ -369,7 +493,7 @@ pub fn search(t: &Turn) -> Proposal {
     }
     let all = by_house.values().flatten().copied().collect::<Vec<_>>();
     let (home, partial_home) = trimmed(t.book, &ours, &all);
-    let invaders = raiders(t.book, &all, &home, false);
+    let invaders = raiders(t.book, &all, &home, false, window);
     if home.is_empty() || invaders.is_empty() {
         return out;
     }
@@ -393,7 +517,7 @@ pub fn search(t: &Turn) -> Proposal {
         if sites.is_empty() {
             continue;
         }
-        let assault = raiders(t.book, &ours, &sites, true)
+        let assault = raiders(t.book, &ours, &sites, true, window)
             .into_iter()
             .filter(|u| !at_site(*u, &home, 12) && !at_site(*u, &invaders, 10))
             .collect::<Vec<_>>();

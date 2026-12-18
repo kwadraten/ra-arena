@@ -12,6 +12,8 @@ const RECORDS: usize = 32;
 pub(super) struct Record {
     sites: Vec<Site>,
     attempt: Option<Wave>,
+    waves: u32,
+    failures: u32,
     pub(super) event: Option<&'static str>,
 }
 struct Site {
@@ -49,6 +51,8 @@ pub(super) struct Retry {
     pub entered: bool,
     pub impact: Impact,
     pub gains: Gains,
+    pub waves: u32,
+    pub wave_failures: u32,
 }
 impl Record {
     pub fn focus(&self) -> Option<Cell> {
@@ -112,7 +116,11 @@ impl Record {
         self.event = None;
         let Some(p) = enemy.goal else {
             self.attempt = None;
-            return Retry::default();
+            return Retry {
+                waves: self.waves,
+                wave_failures: self.failures,
+                ..Default::default()
+            };
         };
         let i = self.locate(p, &enemy.owner, now);
         let site = &mut self.sites[i];
@@ -149,6 +157,7 @@ impl Record {
                     site.pause = now.saturating_add(96);
                     site.withdraw = site.pause;
                 } else if repulsed {
+                    self.failures = self.failures.saturating_add(1);
                     site.failures = (site.failures + 1).min(16);
                     site.minimum = site.minimum.max(v.launched).saturating_add(1).min(128);
                     site.pause = now.saturating_add(384);
@@ -176,6 +185,8 @@ impl Record {
             entered: self.attempt.as_ref().is_some_and(|v| v.entered),
             impact,
             gains,
+            waves: self.waves,
+            wave_failures: self.failures,
         }
     }
     pub fn assembling(&mut self, now: u32) {
@@ -217,6 +228,7 @@ impl Record {
         let Some(pos) = d.goal else {
             return;
         };
+        self.waves = self.waves.saturating_add(1);
         self.attempt = Some(Wave {
             pos,
             owner: d.enemy.owner.clone(),

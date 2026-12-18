@@ -75,6 +75,17 @@ pub struct Directive {
     report: Option<Distribution>,
     points: Vec<Cell>,
     event: Option<&'static str>,
+    pub guard_count: usize,
+    pub guard_changes: u32,
+    pub escort_count: usize,
+    pub ready_streak: u8,
+    pub gate_final: usize,
+    pub departure_pct: i32,
+    pub window_open_at: Option<u32>,
+    pub launch_delay: Option<u32>,
+    pub launches: u32,
+    pub waves: u32,
+    pub wave_failures: u32,
 }
 impl Directive {
     pub(crate) fn homeward(&self, from: Cell) -> Option<Return> {
@@ -177,7 +188,7 @@ impl Directive {
                 )
             })
             .collect::<Vec<_>>();
-        Some(json!({
+        let mut out = json!({
             "objective":site(self.goal),"sector":site(self.sector),"staging":site(self.staging),"escort":site(self.escort),
             "ready":self.ready,"assault":self.assault,"active":self.advancing,"pause":self.pause,
             "blocked":self.blocked,"clear":self.clear,"retreat":self.recall,"failures":self.losses,
@@ -188,7 +199,19 @@ impl Directive {
             "nodes":plan.nodes,"score":plan.score,"allocation":splits(plan.now),"later":splits(plan.later),
             "pressure":self.pressure.map(|p|p.diagnostic()),
             "districts":self.board.as_ref().map(|v|v.diagnostic()),"choices":choices
-        }))
+        });
+        out["guardCount"] = self.guard_count.into();
+        out["guardChanges"] = self.guard_changes.into();
+        out["escortCount"] = self.escort_count.into();
+        out["gateFinal"] = self.gate_final.into();
+        out["departurePct"] = self.departure_pct.into();
+        out["readyStreak"] = self.ready_streak.into();
+        out["windowOpen"] = self.window_open_at.into();
+        out["launchDelay"] = self.launch_delay.into();
+        out["launches"] = self.launches.into();
+        out["waves"] = self.waves.into();
+        out["waveFailures"] = self.wave_failures.into();
+        Some(out)
     }
 }
 #[derive(Default)]
@@ -202,6 +225,18 @@ pub struct Commander {
     stage_ready: Option<u32>,
     previous: Option<Cell>,
     cover: Option<escort::Detail>,
+    guard_hold: usize,
+    guard_at: Option<u32>,
+    escort_hold: usize,
+    escort_at: Option<u32>,
+    guard_changes: u32,
+    escort_changes: u32,
+    ready_latched: bool,
+    ready_streak: u8,
+    accepted_last: bool,
+    window_open: Option<u32>,
+    launch_delay: Option<u32>,
+    launches: u32,
 }
 
 // The resolver returns opaque IDs for offered attacks, request strings for
@@ -240,6 +275,76 @@ fn advance_order(w: &World, u: Object, goal: Cell, orders: &[String]) -> bool {
         ok && orders.iter().any(|s| s == text(o, "id"))
     })
 }
+fn departure_pct(
+    policy: &crate::options::Policy,
+    timing: &ares_strategy::timing::TimingReport,
+    now: u32,
+) -> i32 {
+    if timing
+        .windows
+        .iter()
+        .any(|w| now >= w.latest_departure_frame)
+    {
+        policy.knobs.get(P::TimingLatestDeparturePct).clamp(50, 100)
+    } else {
+        100
+    }
+}
+
+fn ready_state(
+    sufficient: bool,
+    available: usize,
+    required: usize,
+    streak_need: u8,
+    release_pct: usize,
+    latched: &mut bool,
+    streak: &mut u8,
+) -> bool {
+    let ready_now = sufficient && available >= required;
+    if ready_now {
+        *streak = streak.saturating_add(1).min(streak_need.max(1));
+        if *streak >= streak_need.max(1) {
+            *latched = true;
+        }
+    } else {
+        *streak = 0;
+        if *latched
+            && (!sufficient || available.saturating_mul(100) < required.saturating_mul(release_pct))
+        {
+            *latched = false;
+        }
+    }
+    *latched
+}
+
+fn latch(
+    desired: usize,
+    hold: &mut usize,
+    since: &mut Option<u32>,
+    now: u32,
+    frames: u32,
+    changes: &mut u32,
+) -> usize {
+    if since.is_none() {
+        let old = *hold;
+        *hold = desired;
+        *since = Some(now);
+        if old != desired {
+            *changes = changes.saturating_add(1);
+        }
+        return *hold;
+    }
+    if desired == *hold {
+        return *hold;
+    }
+    if desired > *hold || frames == 0 || now.saturating_sub(since.unwrap_or(now)) >= frames {
+        *hold = desired;
+        *since = Some(now);
+        *changes = changes.saturating_add(1);
+    }
+    *hold
+}
+
 impl Commander {
     pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &[String]) {
         self.cover = None;
@@ -323,9 +428,8 @@ impl Commander {
         self.last = Some(now);
         if !t.policy.knobs.on("campaign-search") || !t.policy.knobs.on("fronts") || d.trade.active()
         {
-            self.history = Default::default();
-            self.pressure = Default::default();
-            self.cover = None;
+            // Keep the campaign target history, pressure memory and cover
+            // detail intact across a temporary base-trade commitment.
             return Directive::default();
         }
         let Some(tank) = forces::reference(t) else {
@@ -365,16 +469,29 @@ impl Commander {
         else {
             return Directive::default();
         };
-        let required = requirement.units;
-        let ready = requirement.sufficient && available >= required;
+        let mut required = requirement.units;
         let risks = |p| survey.as_ref().map_or(0, |s| s.risk(p));
         let support = escort.map_or(0, |p| risks(p).max(requested.map_or(0, risks)));
-        let escort_need = if let Some(at) = escort {
+        let desired_escort = if let Some(at) = escort {
             (1 + (support / unit) as usize)
                 .clamp(1, 3)
                 .max(m.convoy_strength(t, at, unit))
         } else {
             0
+        };
+        let escort_need = if escort.is_none() {
+            self.escort_hold = 0;
+            self.escort_at = Some(now);
+            0
+        } else {
+            latch(
+                desired_escort,
+                &mut self.escort_hold,
+                &mut self.escort_at,
+                now,
+                t.policy.knobs.get(P::OperationsEscortHoldFrames).max(0) as u32,
+                &mut self.escort_changes,
+            )
         };
         let second_base = w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 1
             || w.bases.iter().any(|v| {
@@ -403,7 +520,14 @@ impl Commander {
         };
         // Do not pull the entire home reserve into a launched column. A
         // second front may be opened just as the main force departs.
-        let guard = defence.max(urgent).max(reserve);
+        let guard = latch(
+            defence.max(urgent).max(reserve),
+            &mut self.guard_hold,
+            &mut self.guard_at,
+            now,
+            t.policy.knobs.get(P::OperationsGuardHoldFrames).max(0) as u32,
+            &mut self.guard_changes,
+        );
         let fields = survey.as_ref().map(|s| {
             targets::Context {
                 goal: enemy.goal,
@@ -422,10 +546,10 @@ impl Commander {
             } else {
                 0
             };
-        let stageable =
+        let mut stageable =
             enemy.open && !blocked && requirement.sufficient && !retry.withdraw && !emergency;
-        let authorized = stageable && !retry.pause;
-        let need = if retry.entered {
+        let mut authorized = stageable && !retry.pause;
+        let mut need = if retry.entered {
             (required * 2 / 3).max(2)
         } else {
             required
@@ -435,7 +559,6 @@ impl Commander {
         // it within 16 decisions. Never postpone an otherwise viable attack
         // to wait for this extra force or displace the home / MCV guard.
         let free = available.saturating_sub(guard + escort_need);
-        let rapid = authorized && nearest <= 20 && enemy.goal != enemy.capital;
         let timing = if t.policy.knobs.on("timing-windows") {
             let pro = t
                 .intel
@@ -532,6 +655,49 @@ impl Commander {
         };
         let mut timing = timing;
         timing.gate_discount_bps = gate_discount_bps(&t.policy, &timing);
+        let deadline = timing
+            .windows
+            .iter()
+            .copied()
+            .filter(|w| now >= w.latest_departure_frame)
+            .max_by_key(|w| w.urgency_bps);
+        let departure_pct = departure_pct(&t.policy, &timing, now);
+        if deadline.is_some() && !retry.accepted {
+            required = (required * departure_pct as usize / 100).max(2);
+            need = (need * departure_pct as usize / 100).max(2);
+            if enemy.open && !blocked && !retry.withdraw && !emergency {
+                stageable = true;
+            }
+            authorized = stageable && !retry.pause;
+        }
+        let rapid = authorized && nearest <= 20 && enemy.goal != enemy.capital;
+        if !timing.windows.is_empty() && !retry.accepted {
+            self.window_open.get_or_insert(now);
+        } else if timing.windows.is_empty() && !retry.accepted {
+            self.window_open = None;
+        }
+        if retry.accepted && !self.accepted_last {
+            self.launches = self.launches.saturating_add(1);
+            if let Some(open) = self.window_open.take() {
+                self.launch_delay = Some(now.saturating_sub(open));
+            }
+        }
+        self.accepted_last = retry.accepted;
+        let streak_need = t.policy.knobs.get(P::OperationsReadyStreak).clamp(1, 30) as u8;
+        let release_pct = t
+            .policy
+            .knobs
+            .get(P::OperationsReadyReleasePct)
+            .clamp(50, 100) as usize;
+        let ready = ready_state(
+            requirement.sufficient || deadline.is_some(),
+            available,
+            required,
+            streak_need,
+            release_pct,
+            &mut self.ready_latched,
+            &mut self.ready_streak,
+        );
         let preferred = {
             let base = if rapid {
                 let work = (enemy.input.work as usize).div_ceil(16 * 16);
@@ -592,11 +758,15 @@ impl Commander {
                 scaled
             };
             let minimum = t.policy.knobs.get(P::OperationsMinimumUnits).max(0) as usize;
-            if available < minimum {
+            let final_gate = if available < minimum {
                 available.saturating_add(1).max(scaled)
             } else {
                 scaled
-            }
+            };
+            final_gate.clamp(
+                2,
+                t.policy.knobs.get(P::OperationsGateMax).clamp(1, 512) as usize,
+            )
         };
         let (escort_power, near) = self
             .cover
@@ -750,7 +920,9 @@ impl Commander {
             screened: split.escort > 0 && near >= unit * split.escort as i32,
             tank: Some(tank),
             split,
-            gate_pct: t.policy.knobs.get(P::FrontsGateRiskPct).clamp(1, 200),
+            gate_pct: (t.policy.knobs.get(P::FrontsWaveGatePct).clamp(1, 200) * departure_pct
+                / 100)
+                .clamp(1, 200),
             pause: retry.pause,
             recall: emergency || retry.withdraw,
             reserve: (guard + split.escort + split.capture) as i32 * unit,
@@ -767,6 +939,17 @@ impl Commander {
             report: Some(report),
             points,
             event: self.history.event,
+            guard_count: guard,
+            guard_changes: self.guard_changes,
+            escort_count: escort_need,
+            ready_streak: self.ready_streak,
+            gate_final: preferred,
+            departure_pct,
+            window_open_at: self.window_open,
+            launch_delay: self.launch_delay,
+            launches: self.launches,
+            waves: retry.waves,
+            wave_failures: retry.wave_failures,
         }
     }
 }

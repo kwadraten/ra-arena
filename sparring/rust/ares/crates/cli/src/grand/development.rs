@@ -583,7 +583,6 @@ impl Planner {
         if !flags.on("strategy-search")
             || !flags.on("development")
             || t.book.registered.is_empty()
-            || d.trade.active()
             || w.count_codes(t.book.codes_of_kind(Kind::Factory)) == 0
             || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
             || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0
@@ -593,6 +592,11 @@ impl Planner {
             self.last_allocation = Default::default();
             self.last_reaction = Default::default();
             self.last_pomcp = Default::default();
+            return feedback;
+        }
+        if d.trade.active() {
+            // Pause strategic development without discarding its goal,
+            // allocation or reaction state; resume when the trade ends.
             return feedback;
         }
         let mut projects = Projects::from(t, market, b, production);
@@ -800,14 +804,23 @@ impl Planner {
             };
             let expand_proj = projects.items[0];
             let tech_proj = projects.items[2];
-            let home_threat = i64::from(a.pressure) + i64::from(a.enemy_reserve) / 3;
+            let trade_threat = if d.trade.trials > 0 {
+                d.trade
+                    .balance
+                    .threat
+                    .first_at
+                    .map_or(0, |_| i64::from(d.trade.balance.threat.value.max(0)))
+            } else {
+                0
+            };
+            let home_threat = i64::from(a.pressure) + i64::from(a.enemy_reserve) / 3 + trade_threat;
             let home_defense = i64::from(a.protected) + i64::from(a.field) / 2;
             let director_input = DirectorInput {
                 frame: w.frame,
                 campaign: CampaignProposal {
                     can_attack: a.can_attack,
                     can_harass: a.can_contain,
-                    can_base_trade: a.can_attack && a.target_value > 0,
+                    can_base_trade: d.trade.active() || a.can_attack && a.target_value > 0,
                     available_force: i64::from(a.field) * aggression_scale / 100,
                     home_threat,
                     home_defense,

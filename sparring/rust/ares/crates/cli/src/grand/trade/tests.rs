@@ -16,11 +16,14 @@ fn scene() -> Value {
     }
     v
 }
+fn book() -> Book {
+    compile(
+        "[General]\nBaseUnit=AMCV,SMCV,PCV\n[BuildingTypes]\n10=NACNST\n11=GACNST\n12=CAOILD\n[NACNST]\nConstructionYard=yes\nArmor=wood\nStrength=750\nCost=3000\n[GACNST]\nConstructionYard=yes\nArmor=wood\nStrength=750\nCost=3000\n[CAOILD]\nArmor=wood\nStrength=1000\nCost=1500\nInsignificant=yes\n[VehicleTypes]\n10=SMCV\n[SMCV]\nCost=3000\nArmor=heavy\nStrength=1000\nSpeed=5\n[APOC]\nSpeed=6\n[Gun]\nDamage=75\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1",
+    )
+}
 fn proposal(v: &Value, short: Option<bool>, rivals: usize, forgotten: bool) -> Proposal {
     let w = World::read(v).unwrap();
-    let b = compile(
-        "[General]\nBaseUnit=AMCV,SMCV,PCV\n[BuildingTypes]\n10=NACNST\n11=GACNST\n12=CAOILD\n[NACNST]\nConstructionYard=yes\nArmor=wood\nStrength=750\nCost=3000\n[GACNST]\nConstructionYard=yes\nArmor=wood\nStrength=750\nCost=3000\n[CAOILD]\nArmor=wood\nStrength=1000\nCost=1500\nInsignificant=yes\n[VehicleTypes]\n10=SMCV\n[SMCV]\nCost=3000\nArmor=heavy\nStrength=1000\nSpeed=5\n[APOC]\nSpeed=6\n[Gun]\nDamage=75\n[WH]\nVerses=1,1,1,1,1,1,1,1,1,1,1",
-    );
+    let b = book();
     let ids = Registry::default().advance(&w, &b);
     let g = Geography::default();
     let policy = Policy {
@@ -91,4 +94,121 @@ fn tech_capture_is_not_a_terminal_gate_but_mobile_base_is() {
     assert!(!blocked.active());
     v["enemies"].as_array_mut().unwrap().pop();
     assert!(proposal(&v, Some(true), 1, false).active());
+}
+
+fn memory_step(v: &Value, reg: &mut Registry, mem: &mut Memory, active_raw: bool) -> Proposal {
+    let w = World::read(v).unwrap();
+    let b = book();
+    let ids = reg.advance(&w, &b);
+    let g = Geography::default();
+    let policy = Policy {
+        short_game: Some(true),
+        ..Default::default()
+    };
+    let mut intel = Intel::read(&w, &b, policy);
+    intel.directive.position = std::rc::Rc::new(Picture {
+        rivals: 1,
+        ..Default::default()
+    });
+    let t = Turn {
+        w: &w,
+        map: &g,
+        book: &b,
+        intel: &intel,
+        ids: &ids,
+        policy,
+    };
+    let raw = if active_raw {
+        search(&t)
+    } else {
+        Proposal::default()
+    };
+    mem.update(&t, raw)
+}
+
+#[test]
+fn widened_arrival_window_trades_against_approaching_not_only_doorstep_invaders() {
+    let mut v = scene();
+    v["enemies"][1]["x"] = json!(35);
+    let approaching = proposal(&v, Some(true), 1, false);
+    assert!(approaching.active(), "{approaching:?}");
+    v["enemies"][1]["x"] = json!(90);
+    let distant = proposal(&v, Some(true), 1, false);
+    assert!(!distant.active(), "{distant:?}");
+}
+
+#[test]
+fn trade_memory_holds_active_commitment_and_releases_after_confirmation() {
+    let mut v = scene();
+    let mut reg = Registry::default();
+    let mut mem = Memory::default();
+    let first = memory_step(&v, &mut reg, &mut mem, true);
+    assert!(first.active(), "{first:?}");
+    assert_eq!(first.since, 1600);
+    assert_eq!(mem.flips, 1);
+
+    v["frame"] = json!(1616);
+    v["tick"] = json!(101);
+    let held = memory_step(&v, &mut reg, &mut mem, false);
+    assert!(held.active() && held.held, "{held:?}");
+    assert_eq!(mem.flips, 1);
+
+    v["frame"] = json!(1776);
+    v["tick"] = json!(111);
+    let held_again = memory_step(&v, &mut reg, &mut mem, false);
+    assert!(held_again.active() && held_again.held, "{held_again:?}");
+    v["frame"] = json!(1856);
+    v["tick"] = json!(116);
+    let still = memory_step(&v, &mut reg, &mut mem, false);
+    assert!(still.active() && still.held, "{still:?}");
+    assert_eq!(mem.flips, 1);
+
+    v["frame"] = json!(1920);
+    v["tick"] = json!(120);
+    let released = memory_step(&v, &mut reg, &mut mem, false);
+    assert!(!released.active(), "{released:?}");
+    assert_eq!((mem.flips, mem.entries, mem.exits), (2, 1, 1));
+
+    v["frame"] = json!(1936);
+    v["tick"] = json!(121);
+    let resumed = memory_step(&v, &mut reg, &mut mem, true);
+    assert!(resumed.active(), "{resumed:?}");
+    assert_eq!((mem.flips, mem.entries, mem.exits), (3, 2, 1));
+}
+
+#[test]
+fn trade_memory_releases_immediately_when_the_target_is_gone() {
+    let mut v = scene();
+    let mut reg = Registry::default();
+    let mut mem = Memory::default();
+    assert!(memory_step(&v, &mut reg, &mut mem, true).active());
+    v["frame"] = json!(1616);
+    v["tick"] = json!(101);
+    v["enemies"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|e| e["id"] != "hub");
+    let gone = memory_step(&v, &mut reg, &mut mem, false);
+    assert!(!gone.active(), "{gone:?}");
+    assert!(mem.exits >= 1);
+}
+
+#[test]
+fn advancing_column_counts_as_trade_attackers_within_the_window() {
+    let mut v = scene();
+    for i in 0..5 {
+        v["units"][i]["x"] = json!(30);
+        v["units"][i]["y"] = json!(9 + i);
+    }
+    let active = proposal(&v, Some(true), 1, false);
+    assert_eq!(active.trials, 1);
+    assert_eq!(active.force.len(), 5);
+    assert!(active.balance.attack.first_at.is_some(), "{active:?}");
+    for i in 0..5 {
+        v["units"][i]["x"] = json!(15);
+        v["units"][i]["y"] = json!(30 + i);
+    }
+    let far = proposal(&v, Some(true), 1, false);
+    assert!(far.force.is_empty(), "{far:?}");
+    assert!(!far.active(), "{far:?}");
 }

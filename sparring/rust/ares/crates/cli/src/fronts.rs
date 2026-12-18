@@ -170,6 +170,10 @@ pub struct Commander {
     targeting: targeting::Targeting,
     chokes: choke::Chokes,
     hard_trade: std::collections::BTreeSet<Actor>,
+    first_launch: Option<(u32, i32, usize)>,
+    first_contact: Option<(u32, i32, usize)>,
+    first_launch_power: Option<(i32, i32, usize)>,
+    first_contact_power: Option<(i32, i32)>,
 }
 
 fn lead(t: &Turn, enemy: Target) -> Cell {
@@ -934,6 +938,10 @@ impl Commander {
         // Unleased drones and air scouts never count as line armor.
         members.truncate(regular);
         self.mission(t, a, &members, objective, &hubs);
+        if d.operation.engaged && self.first_contact.is_none() {
+            self.first_contact = Some((w.frame, self.stats.spread, self.stats.in_reach));
+            self.first_contact_power = Some((self.stats.strength, self.stats.resistance));
+        }
         if let Some(r) = a.race {
             let guard = r.escort.and_then(|p| {
                 members
@@ -1353,6 +1361,17 @@ impl Commander {
         if s.replanned {
             v["network"] = self.network.diagnostic();
         }
+        v["launchSpread"] = self.first_launch.map_or(Value::Null, |x| x.1.into());
+        v["launchInReach"] = self.first_launch.map_or(Value::Null, |x| x.2.into());
+        v["contactSpread"] = self.first_contact.map_or(Value::Null, |x| x.1.into());
+        v["contactInReach"] = self.first_contact.map_or(Value::Null, |x| x.2.into());
+        v["launchAt"] = self.first_launch.map_or(Value::Null, |x| x.0.into());
+        v["contactAt"] = self.first_contact.map_or(Value::Null, |x| x.0.into());
+        v["launchStrength"] = self.first_launch_power.map_or(Value::Null, |x| x.0.into());
+        v["launchResistance"] = self.first_launch_power.map_or(Value::Null, |x| x.1.into());
+        v["launchColumns"] = self.first_launch_power.map_or(Value::Null, |x| x.2.into());
+        v["contactStrength"] = self.first_contact_power.map_or(Value::Null, |x| x.0.into());
+        v["contactResistance"] = self.first_contact_power.map_or(Value::Null, |x| x.1.into());
         if show {
             v["units"] = Value::Array(s.sample.clone());
             v["targeting"] = self.targeting.diagnostic();
