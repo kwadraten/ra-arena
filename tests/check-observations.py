@@ -1,6 +1,8 @@
 """Run from repo root: python tests/check-observations.py --arena EXE --host EXE
---game runtime/yr --out runs/obs-test [--bots runtime/cpp-sparring].
-Uses staged public sparring bots. Keep generated runs outside source control.
+--game runtime/yr --out runs/obs-test [--probe runtime/probe].
+Uses VERA20K built-in AI opponents and a staged tests/protocol/visuals probe bot
+(``python tools/build-cpp-bot.py --bot tests/protocol/visuals --out runtime/probe``).
+Keep generated runs outside source control.
 """
 import argparse
 import json
@@ -18,7 +20,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     for key in ("arena", "host", "game", "out"):
         parser.add_argument("--" + key, required=True, type=Path)
-    parser.add_argument("--bots", type=Path, default=Path("runtime/cpp-sparring"))
+    parser.add_argument("--probe", type=Path, default=None,
+                        help="staged tests/protocol/visuals bot (default runtime/probe)")
     parser.add_argument("--intervals", type=int, nargs="+", default=[16])
     parser.add_argument("--frames", type=int, default=960)
     parser.add_argument("--modes", nargs="+", default=["none", "own"])
@@ -29,44 +32,49 @@ def main():
     parser.add_argument("--battle", action="store_true", help="tactical game with starting forces")
     parser.add_argument("--fixed-budget", action="store_true",
                         help="scale botMs and maxOrdersPerStep with interval relative to 16")
-    parser.add_argument("--probe", type=Path, help="staged tests/protocol/visuals bot")
     parser.add_argument("--realtime", action="store_true")
     parser.add_argument("--eight", choices=["ffa", "teams"])
     args = parser.parse_args()
-    if args.eight and (args.probe or args.battle):
+    if args.eight and args.battle:
         parser.error("--eight uses the standard full game lineup")
+    probe = (args.probe or Path("runtime/probe")).resolve()
+    if not probe.is_dir():
+        parser.error(f"probe bot is not staged: {probe}; build tests/protocol/visuals first")
+    explicit_probe = args.probe is not None
     args.out.mkdir(parents=True)
     env = dict(os.environ, RA_ARENA_PROFILE="1", RA_ARENA_GAME_DIR=str(args.game.resolve()),
                RA_ARENA_VERA_HOST=str(args.host.resolve()))
+    probe_spec = dict(kind="cpp", path=str(probe))
     for interval in args.intervals:
         expected = None
         for rep in range(args.repeat):
             for mode in args.modes[::1 if rep % 2 == 0 else -1]:
                 dest = args.out / f"{interval}-{mode}-{rep}"
                 cfg = dict(rules="full", map="XMP02T2.MAP", trace=mode, repeats=1,
-                           shroud=args.vision[0]=="1", fogOfWar=args.vision[1]=="1",
+                           shroud=args.vision[0] == "1", fogOfWar=args.vision[1] == "1",
                            intervalFrames=interval, maxFrames=args.frames, scenarioSeed=498121141,
                            superweapons=True, unitCount=0, startingCredits=10000,
-                           bots={n: dict(kind="cpp", path=str((args.bots / n).resolve()))
-                                 for n in ("iron", "stardust")},
-                           lineup=[dict(bot="iron", side=5, waypoint=0),
-                                   dict(bot="stardust", side=0, waypoint=1)])
-                if args.probe:
-                    cfg.update(gameMode="yr:battle", traceBot="probe")
-                    cfg["bots"]["probe"] = dict(kind="cpp", path=str(args.probe.resolve()))
-                    del cfg["bots"]["iron"]
-                    cfg["lineup"][0]["bot"] = "probe"
+                           bots={"probe": probe_spec}, traceBot="probe",
+                           lineup=[dict(bot="probe", side=5, waypoint=0),
+                                   dict(bot="native-brutal", side=0, waypoint=1)])
+                if explicit_probe and not args.battle:
+                    cfg["gameMode"] = "yr:battle"
                 if args.eight:
+                    sides = [0, 1, 2, 3, 4, 6, 7]
                     cfg.update(map="XMP32S8.MAP", botMs=600)
-                    cfg["bots"]["themelios"] = dict(kind="cpp", path=str((args.bots / "themelios").resolve()))
-                    cfg["lineup"] = [dict(bot=["themelios", "stardust", "iron"][i % 3], side=s, waypoint=i)
-                                      for i,s in enumerate([0,1,5,6,2,7,3,4])]
+                    cfg["lineup"] = [
+                        dict(bot="probe", side=5, waypoint=0),
+                        *[dict(bot="native-brutal" if i % 2 else "native-medium",
+                               side=sides[i], waypoint=i + 1) for i in range(7)],
+                    ]
                     if args.eight == "teams":
                         cfg["teams"] = 2
                 if args.fixed_budget:
                     cfg.update(botMs=max(1, 400 * interval // 16), maxOrdersPerStep=max(1, 128 * interval // 16))
                 if args.battle:
-                    cfg.update(rules="tactical", unitCount=10, superweapons=False, shortGame=False)
+                    cfg.update(rules="tactical", unitCount=10, superweapons=False, shortGame=False,
+                               lineup=[dict(bot="probe", side=0, waypoint=0),
+                                       dict(bot="probe", side=5, waypoint=1)])
                 path = dest.with_suffix(".json")
                 path.write_text(json.dumps(cfg), encoding="utf8")
                 start = time.perf_counter()
@@ -92,13 +100,13 @@ def main():
                     assert exact["frame"] == 7 and exact["projectiles"] == []
                     assert review("--time", "00:00")["frame"] == 0
                     events = review("--events", "--limit", "512")["events"]
-                    stamps = [(e["frame"],e["sequence"]) for e in events]
+                    stamps = [(e["frame"], e["sequence"]) for e in events]
                     assert stamps == sorted(set(stamps))
                     assert all(set(e["cause"]) == {"relation", "effect", "type"} for e in events)
                     if events:
                         e = events[0]
-                        assert review("--events","--category",e["category"],"--limit","1")["events"] == [e]
-                        assert review("--frame",str(e["frame"]))["frame"] == e["frame"]
+                        assert review("--events", "--category", e["category"], "--limit", "1")["events"] == [e]
+                        assert review("--frame", str(e["frame"]))["frame"] == e["frame"]
                 replay = load(dest / "replays/round-1.json")
                 hashes = [x["state_hash"] for x in replay["ticks"]]
                 assert hashes and (args.realtime or expected is None or hashes == expected), dest
@@ -119,14 +127,14 @@ def main():
                     rebuild = time.perf_counter()
                     subprocess.run([args.arena, "trace", "query", trace, "--offered", "--kind", "missing"],
                                    check=True, env=env)
-                    print("batch rebuild seconds", round(time.perf_counter()-rebuild,3))
-                    if args.probe:
+                    print("batch rebuild seconds", round(time.perf_counter() - rebuild, 3))
+                    if explicit_probe and not args.battle:
                         steps = records[1:-1]
-                        assert steps[0]["format"] == "json" and steps[0].get("observationParts",0) > 1
+                        assert steps[0]["format"] == "json" and steps[0].get("observationParts", 0) > 1
                         assert any(row["format"] == "view-v5" for row in steps)
                         if args.realtime and interval <= 8:
                             assert steps[0].get("late") and steps[1]["step"] > 1
-                        subprocess.run([args.arena, "trace", "rerun", trace, "--bot", args.probe, "--diff"],
+                        subprocess.run([args.arena, "trace", "rerun", trace, "--bot", str(probe), "--diff"],
                                        env=env, check=True)
                     # Tampering with only the trace must fail before returning that step.
                     records[1]["sha256"] = "0" * 64

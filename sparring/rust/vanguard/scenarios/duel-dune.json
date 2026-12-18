@@ -1,0 +1,30 @@
+{
+  "rules": "full",
+  "map": "PCOFDUNE.MAP",
+  "bots": {
+    "vanguard": {
+      "kind": "exe",
+      "path": "../../../../runtime/vanguard/target/release/vanguard-bot.exe",
+      "args": [
+        "ini/rulesmd.ini",
+        "ini/artmd.ini",
+        "runtime/vanguard/maps/PCOFDUNE.MAP",
+        "0",
+        "42"
+      ]
+    }
+  },
+  "lineup": [
+    { "bot": "vanguard", "side": 6, "waypoint": 0 },
+    { "bot": "native-brutal", "side": 0, "waypoint": 1 }
+  ],
+  "intervalFrames": 16,
+  "maxFrames": 18000,
+  "scenarioSeed": 42,
+  "botMs": 600,
+  "startingCredits": 10000,
+  "superweapons": false,
+  "unitCount": 0,
+  "repeats": 1,
+  "trace": "none"
+}

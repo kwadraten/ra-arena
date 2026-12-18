@@ -47,14 +47,13 @@ cl /std:c++20 /O2 /EHsc /I ..\..\cpp-sdk main.cpp
 
 ## 自测配置
 
-四张官方地图的配套 1v1 陪练模板（四支 C++ 陪练 bot，不使用内置 AI；本地开发调试也可自行使用内置 AI 对练）：
+1v1 陪练基准为 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Ares、Vanguard。三个 native AI 有 1.25 倍采矿收入；Ares 与 Vanguard 没有经济加成。
 
-- [冰天雪地 `ice` vs Themelios](../sparring-cpp-1v1-ice.json)
-- [万福玛利亚 `hail-mary` vs Stardust](../sparring-cpp-1v1-hail-mary.json)
-- [埃及之旅 `egypt` vs Iron](../sparring-cpp-1v1-egypt.json)
-- [沙丘一角 `dune` vs Turtle](../sparring-cpp-1v1-dune.json)
+- [遭遇战（brutal AI）](../../cpp-vs-brutal.json)
+- [Vera AI 单挑](../../cpp-vs-vera.json)
+- [Vera AI 一对多](../../cpp-vs-vera-team.json)
+- [Ares 陪练说明](../../../sparring/rust/ares/README.md)
+- [Vanguard 陪练说明](../../../sparring/rust/vanguard/README.md)
 
-模板中 `contestant` 指向 `../../runtime/cpp-bots/contestant`（本地构建产物
-目录，含 `bot.json` + `build.json` + 原生可执行文件），陪练指向
-`../../runtime/cpp-sparring/` 下的四支暂存 C++ 陪练，**不开启 `trustedBots`**。
+配置中的 `contestant` 指向 `../../runtime/cpp-bots/contestant`（本地构建产物目录，含 `bot.json` + `build.json` + 原生可执行文件）。内置 AI 席位直接在 `lineup` 中使用 `native-medium`、`native-brutal` 或 `native-vera`，**不开启 `trustedBots`**；Ares 为可信 `exe` 陪练，仅用于非排名本地自测，运行时需加 `--allow-exe-bots`。
 仅 Linux 可信本机自测需加 `--allow-unsandboxed-cpp`。

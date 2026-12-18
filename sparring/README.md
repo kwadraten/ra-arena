@@ -1,18 +1,9 @@
 # RA Arena 陪练基准
 
-本目录版本化保存可复现的 C++20 陪练源码：
+本目录保存随仓库版本化的陪练源码。当前 1v1 陪练基准为 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI，以及主办方提供的 Ares 与 Vanguard 陪练。
 
-| 陪练 | 策略 |
-| --- | --- |
-| [Themelios](cpp/themelios/) | 旧 RA Arena Lua Iron 的表驱动移植，按战线、油田、出击窗口和支援任务组织作战 |
-| [Stardust](cpp/stardust/) | 陆军、机群和舰队分域编队，按局部交战估算选择推进、保持射程线或撤退 |
-| [Iron](cpp/iron/) | 陆海空单兵自治，骚扰、护航、防守、支援和生产进入同一专家竞价队列 |
-| [Turtle](cpp/turtle/) | 法国 1v1 城市化，围绕采矿和卡口布防，保留机动预备队并逐步扩张 |
+- **VERA20K 0.5.0 内置 AI**：在配置中使用 `native-medium`、`native-brutal`、`native-vera`（或 `nativeAiDifficulty: "vera"`），参考 [遭遇战配置](../examples/cpp-vs-brutal.json) 与 [Vera AI 配置](../examples/cpp-vs-vera.json)。三个 native AI 均有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%）。
+- **Ares**：独立的 Rust 陪练工作区，源码、构建和测试说明见 [Ares 说明](rust/ares/README.md)。与选手同规则，无经济加成。
+- **Vanguard**：从 VERA20K 上游提取并适配的 Rust 陪练，源码、构建和署名见 [Vanguard 说明](rust/vanguard/README.md)。与选手同规则，无经济加成。
 
-主办方按复现指南构建 `linux-x64` 陪练暂存产物，四支 C++ 陪练共同构成 1v1 陪练基准（不再使用内置 AI）。二进制放在 `runtime/`，结果、日志和回放放在 `runs/`。[构建和复现指南](../docs/sparring-deployment.md)
-
-四支基准陪练共用兵种表、生产约束、指令验证和收尾调度。收尾调度按可见归属评估各家残余战力，优先抽调少量可用单位清理接近淘汰的对手。各自的策略决定其余部队的目标、出击时机、部署和撤退。机场飞机由引擎返航装填，各策略按观测和出击记录安排下一轮。
-
-支持星级观测时，四支陪练优先派一星单位收尾。交战时由附近的非三星单位顶线，三星单位优先在掩护后输出。重伤的三星地面载具优先进入安全的己方维修厂，修复后归队。
-
-用 `python tests/check-sparring-arms.py --stage runtime/cpp-sparring` 检查分席收尾、海空决策、油田占领、Stardust 破墙以及 Turtle 开局、巨炮和围墙决策。内置 AI 单挑复验见[构建和对局指南](../docs/sparring-deployment.md)。
+完整自测配置与复现步骤见[陪练部署指南](../docs/sparring-deployment.md)。构建输出放在 `runtime/`，对局结果、日志和回放放在 `runs/`，均不提交。

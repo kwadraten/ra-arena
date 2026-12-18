@@ -185,9 +185,10 @@ VIEW5 在 VIEW4 的计时器与地形之间增加敌方公开计时和投射体�
 
 ## 实战重建和容量回归
 
-在仓库根目录准备好 Windows x64 的裁判、VERA 主机、零售素材及 `runtime/cpp-sparring` 下的陪练。每次使用新的输出目录。脚本比较每帧状态哈希、观测摘要、容量告警和篡改检测。使用 `--review` 时还检查精确帧、事件顺序和分页筛选。
+在仓库根目录准备好 Windows x64 的裁判、VERA 主机、零售素材，以及 `runtime/probe` 下的探针机器人。每次使用新的输出目录。脚本比较每帧状态哈希、观测摘要、容量告警和篡改检测。使用 `--review` 时还检查精确帧、事件顺序和分页筛选。
 
 ```powershell
+python tools/build-cpp-bot.py --bot tests/protocol/visuals --out runtime/probe
 $common = @('--arena', $arena, '--host', $hostExe, '--game', 'runtime/yr')
 python tests/check-observations.py @common --out runs/compare --modes none compact own --repeat 3
 python tests/check-observations.py @common --out runs/battle --modes compact --vision 00 --battle --review --frames 3600
@@ -197,9 +198,8 @@ python tests/check-observations.py @common --out runs/frequency --intervals 16 8
 
 `--vision` 第一位是黑幕，第二位是战争迷雾。`--eight ffa` 使用八人混战。`--fixed-budget` 随间隔按比例调整每步 CPU 额度和下单数。要测不同采样相位的捕获率，把 `RA_ARENA_SAMPLE_RUN` 设为上述 `runs/battle/16-compact-0` 的绝对路径，在主机测试中单独运行忽略的 `visible_projectile_sampling_by_phase`。只输出汇总计数。
 
-在 MSVC 开发环境中，使用延迟首步的测试 Bot 核对分片、VIEW5 切换、跳步和复跑。
+在 MSVC 开发环境中，使用延迟首步的测试 Bot 核对分片、VIEW5 切换、跳步和复跑。显式传入 `--probe runtime/probe` 时才会启用对应的分片与 VIEW5 断言：
 
 ```powershell
-python tools/build-cpp-bot.py --bot tests/protocol/visuals --out runtime/probe
 python tests/check-observations.py @common --out runs/probe --probe runtime/probe --vision 00 --intervals 8 --frames 320 --modes compact --realtime --review
 ```

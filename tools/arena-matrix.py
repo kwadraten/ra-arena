@@ -4,10 +4,10 @@
 Runs a matrix of matches (headless) and aggregates results.jsonl rows into a
 compact report: win/loss/draw/timeout/forfeit counts and raw result rows.
 
-Usage: python tools/arena-matrix.py --config runtime/sparring/plot.json --runs 2 --out-root runs/matrix-cpp --engine vera
+Usage: python tools/arena-matrix.py --config examples/cpp-vs-brutal.json --runs 2 --out-root runs/matrix --engine vera
 
-Use a config with kind: cpp pointing to staged artifacts, e.g. the config
-written by tools/stage-cpp-sparring.py. Build dotnet/Arena in Release first.
+Use a config whose configured bots use kind: cpp pointing to staged artifacts.
+Build dotnet/Arena in Release first.
 The runner never grants permission to run bots outside C++ isolation. Matches
 run sequentially by default: the CnCNet engine cannot parallelize on one box,
 and parallel VERA matches skew CPU budgets.

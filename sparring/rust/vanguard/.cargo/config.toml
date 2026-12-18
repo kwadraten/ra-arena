@@ -1,0 +1,3 @@
+[build]
+# Relative to this package. Run Cargo from this directory.
+target-dir = "../../../runtime/vanguard/target"
