@@ -123,6 +123,13 @@ registry! {
     (BeliefBoomWorkers, "belief.boom_workers", None, 3, 0, 32, "count", "observed workers that count as boom evidence");
     (BeliefRushFrame, "belief.rush_frame", None, 7200, 0, 100000, "frames", "last frame for crediting early rush pressure");
     (BeliefRushPressure, "belief.rush_pressure", None, 700, 0, 10000, "value", "observed pressure that counts as an early rush");
+    (BeliefRushField, "belief.rush_field", None, 1800, 0, 10000, "value", "early visible enemy field value that counts as rush evidence");
+    (BeliefRushFoot, "belief.rush_foot", None, 6, 0, 32, "count", "early visible enemy infantry count that counts as rush evidence");
+    (EconomyRushFootBase, "economy.rush_foot_base", None, 4, 0, 24, "count", "base infantry target when an enemy rush is predicted");
+    (EconomyRushFootEnemyDiv, "economy.rush_foot_enemy_div", None, 2, 1, 8, "divisor", "divisor on visible enemy infantry added to the rush response target");
+    (FrontsRushScouts, "fronts.rush_scouts", Some("fronts"), 2, 1, 4, "count", "scout demand while an enemy rush is predicted and the enemy base is unseen");
+    (TradeEmptyRadius, "trade.empty_radius", None, 26, 6, 64, "cells", "radius around the enemy capital checked for mobile defenders");
+    (TradeEmptyAge, "trade.empty_age", None, 900, 60, 5000, "frames", "maximum age of scouted enemy base and defender evidence");
     (BeliefDefaultIncome900, "belief.default_income900", None, 700, 0, 10000, "credits", "unscouted baseline income per 900 frames");
     (BeliefDefaultProductionEarly900, "belief.default_production_early900", None, 900, 0, 20000, "credits", "unscouted production per 900 frames before the split frame");
     (BeliefDefaultProductionLate900, "belief.default_production_late900", None, 1400, 0, 20000, "credits", "unscouted production per 900 frames after the split frame");

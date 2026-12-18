@@ -170,6 +170,7 @@ pub struct Commander {
     targeting: targeting::Targeting,
     chokes: choke::Chokes,
     hard_trade: std::collections::BTreeSet<Actor>,
+    scout_lane: std::cell::Cell<usize>,
     first_launch: Option<(u32, i32, usize)>,
     first_contact: Option<(u32, i32, usize)>,
     first_launch_power: Option<(i32, i32, usize)>,

@@ -212,3 +212,74 @@ fn advancing_column_counts_as_trade_attackers_within_the_window() {
     assert!(far.force.is_empty(), "{far:?}");
     assert!(!far.active(), "{far:?}");
 }
+
+#[test]
+fn scouted_empty_enemy_home_liquidates_for_a_rush_exchange() {
+    let v = scene();
+    let w = World::read(&v).unwrap();
+    let b = book();
+    let ids = Registry::default().advance(&w, &b);
+    let g = Geography::default();
+    let policy = Policy {
+        short_game: Some(true),
+        ..Default::default()
+    };
+    let mut intel = Intel::read(&w, &b, policy);
+    intel.directive.counter = crate::memory::Strategy::Rush;
+    intel.knowledge.enemies.insert(
+        "red".into(),
+        crate::memory::Estimate {
+            capital: Some(Cell(54, 10)),
+            ..Default::default()
+        },
+    );
+    intel.knowledge.contacts.push(crate::memory::Contact {
+        trail: Default::default(),
+        owner: "red".into(),
+        code: "GACNST".into(),
+        cell: Cell(54, 10),
+        previous: None,
+        seen: 1600,
+        first: 1500,
+        fixed: true,
+        quality: 100,
+        health: 100,
+        value: 3000,
+        category: "building".into(),
+    });
+    let t = Turn {
+        w: &w,
+        map: &g,
+        book: &b,
+        intel: &intel,
+        ids: &ids,
+        policy,
+    };
+    let p = liquidate(&t).expect("empty home under rush should liquidate");
+    assert!(p.liquidate && p.choice == Choice::Exchange);
+    assert_eq!(p.goal, Some(Cell(54, 10)));
+    assert_eq!(p.force.len(), 5);
+    intel.knowledge.contacts.push(crate::memory::Contact {
+        trail: Default::default(),
+        owner: "red".into(),
+        code: "HTNK".into(),
+        cell: Cell(56, 10),
+        previous: None,
+        seen: 1600,
+        first: 1500,
+        fixed: false,
+        quality: 100,
+        health: 100,
+        value: 900,
+        category: "vehicle".into(),
+    });
+    let t = Turn {
+        w: &w,
+        map: &g,
+        book: &b,
+        intel: &intel,
+        ids: &ids,
+        policy,
+    };
+    assert!(liquidate(&t).is_none(), "a visible defender is not empty");
+}

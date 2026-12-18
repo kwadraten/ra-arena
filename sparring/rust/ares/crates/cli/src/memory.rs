@@ -447,6 +447,7 @@ impl Memory {
                 observed_tech: est.invested_tech,
                 observed_field: est.field,
                 observed_pressure: est.pressure,
+                observed_foot: est.foot,
                 observed_factories: est.factories,
                 observed_workers: est.workers,
                 observed_labs: est.observed_labs,
@@ -472,6 +473,16 @@ impl Memory {
                 .entry(owner.clone())
                 .or_insert_with(|| BeliefFilter::with_config(is_computer, config));
             est.belief = filter.update(&obs);
+            if est.belief.dominant_posture == ares_strategy::belief::Posture::EarlyRush
+                && est.belief.inferred_aggression_bps >= 6_000
+                && w.frame <= config.early_rush_frame
+                && !matches!(
+                    est.strategy,
+                    Strategy::Air | Strategy::Technology | Strategy::Superweapon
+                )
+            {
+                est.strategy = Strategy::Rush;
+            }
         }
     }
 }
@@ -498,6 +509,8 @@ fn belief_config(knobs: &crate::options::Overrides) -> ares_strategy::belief::Be
         boom_workers: count(P::BeliefBoomWorkers),
         early_rush_frame: frame(P::BeliefRushFrame),
         early_rush_pressure: v(P::BeliefRushPressure),
+        early_rush_field: v(P::BeliefRushField),
+        early_rush_foot: count(P::BeliefRushFoot),
         default_income900: v(P::BeliefDefaultIncome900),
         default_production_early900: v(P::BeliefDefaultProductionEarly900),
         default_production_late900: v(P::BeliefDefaultProductionLate900),

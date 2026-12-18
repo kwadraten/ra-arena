@@ -664,7 +664,13 @@ pub fn plan<'a>(
     let factories = n(&factory);
     let miners = market.active;
     let tanks = n(TANK);
-    let danger = market.imminent;
+    let enemy_foot: usize = turn.intel.knowledge.enemies.values().map(|p| p.foot).sum();
+    let rush = turn.intel.directive.counter == crate::memory::Strategy::Rush
+        || turn.intel.knowledge.primary().is_some_and(|p| {
+            p.belief.dominant_posture == ares_strategy::belief::Posture::EarlyRush
+                && p.belief.inferred_aggression_bps >= 6_000
+        });
+    let danger = market.imminent || rush;
     if let Some(code) = crate::takeover::buy(turn, relay.staging || tasks.forward.is_some()) {
         want(233, &[code]);
     }
@@ -1327,7 +1333,16 @@ pub fn plan<'a>(
             want(224, &["GGI", "FLAKT", "E1", "E2", "INIT"]);
         }
         let foot = &["GGI", "E1", "FLAKT", "E2", "INIT"];
-        let foot_target = if seen_foot || air { 2 + tanks / 2 } else { 2 };
+        let foot_target = if rush {
+            (turn.policy.knobs.get(P::EconomyRushFootBase).max(0) as usize
+                + tanks / 2
+                + enemy_foot / turn.policy.knobs.get(P::EconomyRushFootEnemyDiv).max(1) as usize)
+                .clamp(1, 24)
+        } else if seen_foot || air {
+            2 + tanks / 2
+        } else {
+            2
+        };
         if n(foot) < foot_target + if danger { 3 } else { 0 }
             && (!advice.strained || danger || n(foot) == 0)
             && (danger && cash >= 420 || cash >= reserve || yuri && n(foot) == 0)

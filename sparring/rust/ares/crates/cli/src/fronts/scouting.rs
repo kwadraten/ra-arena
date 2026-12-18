@@ -23,6 +23,14 @@ pub(super) fn score(t: &Turn, code: &str, category: &str) -> Option<i32> {
     s.sight.clamp(0, 14).checked_add(s.speed.checked_mul(100)?)
 }
 
+fn rushing(t: &Turn) -> bool {
+    t.intel.directive.counter == crate::memory::Strategy::Rush
+        || t.intel.knowledge.primary().is_some_and(|p| {
+            p.belief.dominant_posture == ares_strategy::belief::Posture::EarlyRush
+                && p.belief.inferred_aggression_bps >= 6_000
+        })
+}
+
 fn demand(t: &Turn) -> usize {
     if !t.policy.knobs.on("scouting") || !t.policy.knobs.on("pickets") {
         return 0;
@@ -35,6 +43,13 @@ fn demand(t: &Turn) -> usize {
             && g.age(f.pos, t.w.frame).is_none_or(|dt| dt > 1100)
     });
     let unvisited = candidates.by_ref().take(4).count();
+    if rushing(t) && (n || t.intel.directive.scout.is_some() || unvisited > 0) {
+        return t
+            .policy
+            .knobs
+            .get(crate::params::P::FrontsRushScouts)
+            .clamp(1, 4) as usize;
+    }
     if unvisited >= 3 && g.atlas.opposite.is_some_and(|p| p.d(t.w.home) > 2600) {
         2
     } else {
@@ -45,9 +60,12 @@ fn demand(t: &Turn) -> usize {
 pub(crate) fn request(t: &Turn) -> Option<(u8, String)> {
     let w = t.w;
     let required = demand(t);
+    let rush = rushing(t);
     if required == 0
         || w.cash.unwrap_or(0) < 600
-        || w.frame > 2400 && (t.intel.directive.local_pressure > 900 || w.cash.unwrap_or(0) < 1600)
+        || (!rush
+            && w.frame > 2400
+            && (t.intel.directive.local_pressure > 900 || w.cash.unwrap_or(0) < 1600))
     {
         return None;
     }
@@ -144,6 +162,8 @@ impl Commander {
                 .filter(|p| p.mission.role == Role::Scout)
                 .map(|p| p.mission.goal);
             goals.extend(old);
+            let lanes = self.network.lanes.len().max(1);
+            let preferred = (old.is_none()).then(|| self.scout_lane.get() % lanes);
             let entrance = entries
                 .iter()
                 .filter(|(_, _, p)| {
@@ -151,6 +171,7 @@ impl Commander {
                 })
                 .max_by_key(|(age, i, p)| {
                     (
+                        i32::from(preferred == Some(*i % lanes)),
                         Some(*p) == old,
                         age.unwrap_or(u32::MAX),
                         Reverse(from.d(*p)),
@@ -182,10 +203,69 @@ impl Commander {
                 a.assignments
                     .insert(id, Assignment::new(Role::Scout, p, 0, lane));
                 selected.push(p);
+                if old.is_none() {
+                    self.scout_lane.set(self.scout_lane.get().wrapping_add(1));
+                }
             }
             if selected.len() == n {
                 break;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        geography::Geography, options::Options, rules::tests::compile, strategic::Intel,
+        tracking::Registry,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn rush_demands_an_alternate_scout_while_the_enemy_base_is_unseen() {
+        let book = compile(
+            "[BuildingTypes]
+1=NACNST
+[NACNST]
+ConstructionYard=yes
+Cost=3000
+Strength=1000
+[InfantryTypes]
+1=DOG
+[DOG]
+Speed=10
+Sight=9
+Cost=200",
+        );
+        let v = json!({"tick":300,"frame":4800,"rally":[10,10],"units":[],"buildings":[],"enemies":[],"neutralBuildings":[],"actions":[],"production":[],"terrain":[],"exploredTerrain":[],"maxOrdersPerStep":64,"economy":{"credits":5000,"powerOutput":100,"powerDrain":20}});
+        let w = World::read(&v).unwrap();
+        let ids = Registry::default().advance(&w, &book);
+        let mut map = Geography::default();
+        map.atlas.opposite = Some(Cell(90, 20));
+        let policy = Options::parse(["--tune", "fronts.rush_scouts=2"].map(Into::into))
+            .unwrap()
+            .policy;
+        let mut intel = Intel::read(&w, &book, policy);
+        let t = Turn {
+            w: &w,
+            map: &map,
+            book: &book,
+            intel: &intel,
+            ids: &ids,
+            policy,
+        };
+        assert_eq!(demand(&t), 1);
+        intel.directive.counter = crate::memory::Strategy::Rush;
+        let t = Turn {
+            w: &w,
+            map: &map,
+            book: &book,
+            intel: &intel,
+            ids: &ids,
+            policy,
+        };
+        assert_eq!(demand(&t), 2);
     }
 }

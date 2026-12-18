@@ -26,6 +26,8 @@ pub struct BeliefConfig {
     pub boom_workers: usize,
     pub early_rush_frame: u32,
     pub early_rush_pressure: i64,
+    pub early_rush_field: i64,
+    pub early_rush_foot: usize,
     pub default_income900: i64,
     pub default_production_early900: i64,
     pub default_production_late900: i64,
@@ -50,6 +52,8 @@ impl BeliefConfig {
         boom_workers: 3,
         early_rush_frame: 7_200,
         early_rush_pressure: 700,
+        early_rush_field: 1_800,
+        early_rush_foot: 6,
         default_income900: 700,
         default_production_early900: 900,
         default_production_late900: 1_400,
@@ -171,6 +175,7 @@ pub struct Observation {
     pub observed_tech: i64,
     pub observed_field: i64,
     pub observed_pressure: i64,
+    pub observed_foot: usize,
     pub observed_factories: usize,
     pub observed_workers: usize,
     pub observed_labs: usize,
@@ -490,7 +495,9 @@ impl BeliefFilter {
         let has_boom = obs.observed_workers >= config.boom_workers;
         let has_early_rush = obs.frame <= config.early_rush_frame
             && (obs.observed_pressure >= config.early_rush_pressure
-                || self.first_pressure_frame.is_some());
+                || self.first_pressure_frame.is_some()
+                || obs.observed_field >= config.early_rush_field
+                || obs.observed_foot >= config.early_rush_foot);
         let coverage = obs.scout_coverage_bps.min(SCALE_BPS);
         if !self.credited.rush && has_early_rush {
             self.credited.rush = true;
@@ -555,6 +562,9 @@ impl BeliefFilter {
                 if fresh.tech_absent {
                     ll -= config.w_tech_absent;
                 }
+                if fresh.rush_conflict {
+                    ll -= config.w_rush_conflict / 2;
+                }
             }
             Posture::BoomExpand => {
                 ll += fresh.boom;
@@ -575,6 +585,9 @@ impl BeliefFilter {
                 ll += fresh.mass;
                 if fresh.mass_absent {
                     ll -= config.w_mass_absent;
+                }
+                if fresh.rush_conflict {
+                    ll -= config.w_rush_conflict;
                 }
             }
         }
@@ -925,6 +938,39 @@ mod tests {
     }
 
     #[test]
+    fn early_field_or_infantry_mass_credits_rush_away_from_home() {
+        let mut filter = BeliefFilter::new(false);
+        let summary = filter.update(&Observation {
+            frame: 4_352,
+            dt: 4_352,
+            observed_buildings: 2_400,
+            observed_field: 1_900,
+            observed_foot: 10,
+            observed_pressure: 0,
+            observed_factories: 1,
+            raw_income900: 900,
+            raw_production900: 900,
+            ..Default::default()
+        });
+        assert_eq!(summary.dominant_posture, Posture::EarlyRush);
+        assert!(summary.inferred_aggression_bps >= 6_000);
+        let mut calm = BeliefFilter::new(false);
+        let quiet = calm.update(&Observation {
+            frame: 4_352,
+            dt: 4_352,
+            observed_buildings: 2_400,
+            observed_field: 900,
+            observed_foot: 2,
+            observed_pressure: 0,
+            observed_factories: 1,
+            raw_income900: 900,
+            raw_production900: 900,
+            ..Default::default()
+        });
+        assert_ne!(quiet.dominant_posture, Posture::EarlyRush);
+    }
+
+    #[test]
     fn belief_config_defaults_match_original_knobs() {
         let c = BeliefConfig::default();
         assert_eq!(c.w_lab, 800);
@@ -935,6 +981,8 @@ mod tests {
         assert_eq!(c.w_rush, 800);
         assert_eq!(c.early_rush_frame, 7_200);
         assert_eq!(c.early_rush_pressure, 700);
+        assert_eq!(c.early_rush_field, 1_800);
+        assert_eq!(c.early_rush_foot, 6);
         assert_eq!(c.boom_workers, 3);
         assert_eq!(c.default_income900, 700);
         assert_eq!(c.default_production_early900, 900);

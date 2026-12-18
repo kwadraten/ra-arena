@@ -25,6 +25,7 @@ pub struct Proposal {
     pub nodes: usize,
     pub since: u32,
     pub held: bool,
+    pub liquidate: bool,
 }
 impl Proposal {
     pub fn active(&self) -> bool {
@@ -41,7 +42,7 @@ impl Proposal {
             "threat":trial(b.threat),"relief":b.relief,"opponents":b.rivals,"thirdParty":b.third_party,
             "uncertainty":b.uncertainty,"fallback":b.fallback,"rebuild":b.rebuilding,"short":b.short_game,
             "field":b.surviving_field,"trials":self.trials,"nodes":self.nodes,
-            "since":self.since,"held":self.held})
+            "since":self.since,"held":self.held,"liquidate":self.liquidate})
     }
 }
 
@@ -256,6 +257,88 @@ fn at_site(u: Piece, sites: &[Piece], radius: i32) -> bool {
         .iter()
         .any(|o| u.unit.pos.d(o.unit.pos) <= radius * radius)
 }
+pub fn liquidate(t: &Turn) -> Option<Proposal> {
+    let flags = t.policy.knobs;
+    if !flags.on("base-trade") || !flags.on("fronts") || t.policy.short_game.is_none() {
+        return None;
+    }
+    let rush = t.intel.directive.counter == crate::memory::Strategy::Rush
+        || t.intel.knowledge.primary().is_some_and(|p| {
+            p.belief.dominant_posture == ares_strategy::belief::Posture::EarlyRush
+                && p.belief.inferred_aggression_bps >= 6_000
+        });
+    if !rush || t.intel.knowledge.enemies.len() > 1 {
+        return None;
+    }
+    let radius = flags.get(crate::params::P::TradeEmptyRadius).max(1);
+    let radius = radius.saturating_mul(radius);
+    let max_age = flags.get(crate::params::P::TradeEmptyAge).max(60) as u32;
+    let mut home = None;
+    for (owner, est) in &t.intel.knowledge.enemies {
+        let Some(capital) = est.capital.or_else(|| {
+            t.intel
+                .knowledge
+                .contacts
+                .iter()
+                .filter(|c| c.owner == *owner && c.fixed && t.book.kind(&c.code) == Kind::ConYard)
+                .min_by_key(|c| c.cell)
+                .map(|c| c.cell)
+        }) else {
+            continue;
+        };
+        let recent_base = t.intel.knowledge.contacts.iter().any(|c| {
+            c.owner == *owner
+                && c.fixed
+                && c.cell.d(capital) <= radius
+                && t.w.frame.saturating_sub(c.seen) <= max_age
+        });
+        let defenders = t.intel.knowledge.contacts.iter().any(|c| {
+            c.owner == *owner
+                && !c.fixed
+                && c.cell.d(capital) <= radius
+                && t.w.frame.saturating_sub(c.seen) <= max_age
+        });
+        if recent_base && !defenders {
+            home = Some((owner.clone(), capital));
+            break;
+        }
+    }
+    let (owner, goal) = home?;
+    let mut force = BTreeSet::new();
+    for &u in &t.w.units {
+        let s = t.book.profile(u);
+        if !combatant(t.book, u.code)
+            || s.building
+            || s.speed <= 0
+            || s.air
+            || s.naval
+            || s.spy
+            || s.engineer
+            || s.control_slots > 0
+            || !u.can("march")
+        {
+            continue;
+        }
+        force.insert(t.ids.id(u));
+    }
+    if force.is_empty() {
+        return None;
+    }
+    Some(Proposal {
+        choice: Choice::Exchange,
+        owner,
+        goal: Some(goal),
+        force,
+        balance: Balance {
+            short_game: t.policy.short_game,
+            ..Default::default()
+        },
+        trials: 1,
+        liquidate: true,
+        ..Default::default()
+    })
+}
+
 fn raiders<'a>(
     book: &Book,
     army: &[Piece<'a>],

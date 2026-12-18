@@ -311,7 +311,11 @@ impl Investment {
                     || w.bases
                         .iter()
                         .any(|o| !TECH.contains(&o.code) && o.pos.d(t.center()) <= 81))
-        });
+        }) || (turn.intel.directive.counter == crate::memory::Strategy::Rush
+            || turn.intel.knowledge.primary().is_some_and(|p| {
+                p.belief.dominant_posture == ares_strategy::belief::Posture::EarlyRush
+                    && p.belief.inferred_aggression_bps >= 6_000
+            }));
         self.mines.observe(turn, tasks);
         self.active = if self.mines.enabled {
             w.bases
@@ -1151,6 +1155,38 @@ impl Investment {
             }
         }
     }
+    fn liquidate_base<'a>(
+        &mut self,
+        turn: &Turn<'_, 'a>,
+        tasks: &mut Activity,
+        out: &mut Plan<'a>,
+    ) {
+        if !turn.intel.directive.trade.liquidate
+            || self.selling
+            || self.sale.is_some()
+            || self.transfer.is_some()
+        {
+            return;
+        }
+        let w = turn.w;
+        let Some(yard) = w
+            .bases
+            .iter()
+            .filter(|b| turn.book.kind(b.code) == Kind::ConYard)
+            .min_by_key(|b| b.pos)
+        else {
+            return;
+        };
+        if w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) != 1 {
+            return;
+        }
+        if let Some(sell) = w.actions(*yard).find(|a| a["kind"] == "sell") {
+            out.push((252, Intent::Offered(sell)));
+            self.selling = true;
+            tasks.events.push("base_trade_liquidate");
+        }
+    }
+
     pub fn plan<'a>(
         &mut self,
         turn: &Turn<'_, 'a>,
@@ -1160,6 +1196,7 @@ impl Investment {
         nav: &mut crate::navigation::Navigation,
     ) {
         self.growth = Default::default();
+        self.liquidate_base(turn, tasks, out);
         self.recovery.plan(turn, tasks, out, production);
         if self.recovery.lock.is_none() {
             self.plan_race(turn, tasks, out, nav);
