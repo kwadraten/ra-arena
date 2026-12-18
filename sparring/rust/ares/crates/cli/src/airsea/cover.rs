@@ -1,7 +1,7 @@
 //! Visible suppressors are attack preferences only. An apparent power cut
 //! never grants air clearance. Recent unseen contacts can only veto an order.
 use super::*;
-use crate::strategic::{building, point};
+use crate::strategic::building;
 
 #[derive(Default)]
 pub(super) struct Cover {
@@ -85,14 +85,13 @@ impl Cover {
             && PLANES.contains(&u.code)
             && (self.hold_until > t.w.frame || u.hp.is_none_or(|hp| hp < 70))
     }
-    pub(super) fn guide(&self, t: &Turn, a: &mut Activity, out: &Plan) {
+    pub(super) fn guide(&self, t: &Turn, a: &mut Activity, _out: &Plan) {
         if !t.policy.knobs.on("air-cover") {
             return;
         }
         let mut priorities = BTreeMap::new();
         let mut examined = 0;
         let mut paths = 0;
-        let mut available = false;
         // Bounded scan of viable strike corridors. Never use last frame's alias.
         for (&id, &plane) in &t.ids.units {
             if !PLANES.contains(&plane.code)
@@ -135,7 +134,6 @@ impl Cover {
                     continue;
                 }
                 examined += 1;
-                available |= !self.restrict(t, plane);
                 self.corridor(t, plane.pos, p, &mut priorities);
             }
             if self.restrict(t, plane) || unsafe_path && !open {
@@ -144,12 +142,6 @@ impl Cover {
             }
         }
         if !priorities.is_empty() {
-            if available
-                && t.policy.knobs.on("air-priority")
-                && local_priority(t, a, out, &mut priorities)
-            {
-                a.events.push("wing_local_priority");
-            }
             a.events.push("wing_ground_request");
             a.air_targets.extend(priorities);
         }
@@ -244,78 +236,4 @@ impl Cover {
                 .or_insert(delta);
         }
     }
-}
-
-/// A recommendation for the common allocator, never a claim on the tank.
-/// The base corridor weights remain available even in the ablated version.
-fn local_priority(
-    t: &Turn,
-    a: &Activity,
-    out: &Plan,
-    priorities: &mut BTreeMap<String, i32>,
-) -> bool {
-    let mut improved = false;
-    for (&id, &u) in t
-        .ids
-        .units
-        .iter()
-        .filter(|(_, u)| TANK.contains(&u.code))
-        .take(12)
-    {
-        if busy(id, u, a, out)
-            || a.assignments.contains_key(&id)
-            || u.hp.is_none_or(|v| v < 70)
-            || !t.book.known(u.code)
-            || t.intel.knowledge.avoid(u.pos, u.pos)
-        {
-            continue;
-        }
-        let tank = t.book.profile(u);
-        if tank.air
-            || tank.naval
-            || t.intel.targets.iter().filter(|x| x.enemy).any(|x| {
-                let d = point(u.pos).distance(point(x.center()));
-                if !t.book.known(x.object.code) {
-                    return d <= 8 * ares_search::SCALE;
-                }
-                let hit = x.stats.hit(&tank);
-                let reach = if x.stats.can_control(&tank) || x.stats.can_parasite(&tank) {
-                    x.stats.primary.range
-                } else if hit.damage > 0 {
-                    hit.range
-                } else {
-                    return false;
-                };
-                d <= reach.saturating_add(ares_search::SCALE)
-            })
-        {
-            continue;
-        }
-        for order in t.w.actions(u).take(64).filter(|o| o["kind"] == "attack") {
-            let target = text(order, "target");
-            let Some(base) = priorities.get_mut(target) else {
-                continue;
-            };
-            let Some(x) = t.intel.by_id(target).filter(|x| x.enemy) else {
-                continue;
-            };
-            let h = tank.hit(&x.stats);
-            let d = point(u.pos).distance(point(x.center()));
-            if h.damage <= 0 || h.suicide || d < h.min || d > h.range {
-                continue;
-            }
-            // Removing the blocker remains more reliable than a putative
-            // power cut except for a shared supply feeding multiple batteries.
-            let bonus = if air_defence(x.stats) > 0 || *base >= 2500 {
-                2600
-            } else {
-                1850
-            };
-            if *base < bonus {
-                *base = bonus;
-                improved = true;
-            }
-        }
-    }
-    improved
 }

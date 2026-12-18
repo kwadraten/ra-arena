@@ -219,7 +219,7 @@ impl Investment {
         .iter()
         .all(|k| t.policy.knobs.on(k))
             || !a.outlook.known
-            || a.outlook.local <= 0 && a.outlook.hauls.is_empty()
+            || a.outlook.local <= 0
             || t.book.ore <= 0
             || self.active == 0
             || self.imminent
@@ -288,8 +288,7 @@ impl Investment {
             .reduce(|(x, a, n), (y, b, m)| (x.min(y), a.saturating_add(b), n + m));
         // The nearest meaningful patch can be beyond the local radius even
         // for the first refinery. Never charge its ore to a second route.
-        let (primary, period, service, payload, stock) = if let Some((distance, local, bales)) =
-            close
+        let (period, service, payload, stock) = if let Some((distance, local, bales)) = close
             && a.outlook.local > 0
         {
             let Some((load, period, service)) = mine(t.book, i, distance) else {
@@ -305,9 +304,7 @@ impl Investment {
             }
             .clamp(1, 1_000_000);
             let stock = local.min(a.outlook.local).min(a.outlook.claim).max(0);
-            (None, period, service, payload, stock)
-        } else if let Some(c) = self.primary_circuit(t, a, i, docks) {
-            (Some(c.site), c.period, 96, c.payload, c.stock)
+            (period, service, payload, stock)
         } else {
             return;
         };
@@ -327,11 +324,7 @@ impl Investment {
             payload,
             service,
         };
-        let second = if primary.is_some() {
-            None
-        } else {
-            self.next_circuit(t, a, i, fleet)
-        };
+        let second = self.next_circuit(t, a, i, fleet);
         let target = if second.is_some() {
             target.max(cap)
         } else {
@@ -341,7 +334,7 @@ impl Investment {
         self.growth = Budget {
             fleet: Some(Fleet { target, ..fleet }),
             second,
-            primary,
+            primary: None,
             headroom,
             candidates: [None; 2],
             chosen: None,
@@ -389,13 +382,7 @@ impl Investment {
                 ..Default::default()
             };
             let Some(offer) = second.map_or_else(
-                || {
-                    if primary.is_some() {
-                        fleet.quote(bid, fleet.long_dates())
-                    } else {
-                        fleet.price(bid)
-                    }
-                },
+                || fleet.price(bid),
                 |c| c.marginal(Fleet { target, ..fleet }, bid),
             ) else {
                 continue;
@@ -421,7 +408,6 @@ impl Investment {
             self.growth.chosen = Some(bid);
             if independent
                 && t.policy.knobs.on("slave-capacity")
-                && primary.is_none()
                 && second.is_none()
                 && self.mines.installed == docks
                 && self.active == docks
@@ -432,9 +418,6 @@ impl Investment {
             {
                 self.growth.companion = Some(extra);
                 a.events.push("income_two_crews");
-            }
-            if primary.is_some() {
-                a.events.push("income_long_haul");
             }
             if second.is_some() {
                 a.events.push("income_second_field");

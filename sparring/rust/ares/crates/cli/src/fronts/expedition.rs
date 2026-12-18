@@ -836,9 +836,7 @@ impl Commander {
                 .targets
                 .iter()
                 .any(|e| e.enemy && t.map.visible(e.center()));
-        let can = op.assault
-            && !blind_early
-            && if op.recall { hard } else { launch_ok };
+        let can = op.assault && !blind_early && if op.recall { hard } else { launch_ok };
         if supported {
             a.events.push("campaign_close_rear");
         }

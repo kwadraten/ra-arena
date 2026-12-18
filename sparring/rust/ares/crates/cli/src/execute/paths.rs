@@ -28,10 +28,8 @@ fn consistent_head(pos: Cell, issued: Cell, bend: Cell) -> bool {
 }
 
 impl Candidates {
+    #[cfg(test)]
     pub fn propose(&mut self, id: Actor, first: Cell, assault: bool, path: Vec<Cell>) {
-        // Steer visits proposals in stable descending priority. A lower
-        // priority route can have the same clipped head and another tail.
-        // Remember even a winner without a usable tail so it stays single.
         self.0.entry(id).or_insert((first, assault, path));
     }
 

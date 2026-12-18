@@ -790,14 +790,6 @@ pub fn plan<'a>(
             }
         }
     }
-    if turn.policy.knobs.on("macro-director") {
-        use ares_strategy::director::StrategicPosture;
-        match directive.development.allocation.posture {
-            StrategicPosture::Expand if refs < 4 && !danger => want(220, &refinery),
-            StrategicPosture::Develop if n(&lab) == 0 && n(&radar) > 0 => want(219, &lab),
-            _ => {}
-        }
-    }
     if !market.selling {
         let power_target: &[&str] = if factories == 0 && refs > 0 {
             &factory
@@ -913,13 +905,7 @@ pub fn plan<'a>(
                 .targets
                 .iter()
                 .any(|t| t.enemy && t.stats.primary.range >= 9 * 256);
-            let director_pivot = turn.policy.knobs.on("macro-director")
-                && directive.development.allocation.tech_pivot;
-            let needs_change = if turn.policy.knobs.on("macro-director") {
-                director_pivot || ranged || siege
-            } else {
-                w.frame > 7400 || ranged || siege
-            };
+            let needs_change = w.frame > 7400 || ranged || siege;
             if cash >= reserve
                 && (refs == 1 && factories >= 1
                     || refs == 2 && !danger && tanks >= 5 && cash >= 2200
@@ -1338,9 +1324,6 @@ pub fn plan<'a>(
         }
         if cash >= 1900
             && tanks >= 2
-            && !(turn.policy.knobs.on("infiltration")
-                && turn.policy.knobs.on("spy-raids")
-                && turn.policy.knobs.on("specials"))
             && n(crate::knowledge::code_set(crate::knowledge::CodeSet::Spy)) == 0
             && turn.intel.targets.iter().any(|t| {
                 t.enemy && matches!(book.kind(t.object.code), Kind::Refinery | Kind::Factory)
@@ -1389,7 +1372,13 @@ pub fn plan<'a>(
         } else {
             2
         };
-        if n(foot) < foot_target + if danger && !enemy_deso && tanks >= 4 { 2 } else { 0 }
+        if n(foot)
+            < foot_target
+                + if danger && !enemy_deso && tanks >= 4 {
+                    2
+                } else {
+                    0
+                }
             && (!advice.strained || danger || n(foot) == 0)
             && (danger && cash >= 420 || cash >= reserve || yuri && n(foot) == 0)
         {

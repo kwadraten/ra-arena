@@ -196,7 +196,7 @@ impl Commander {
         paths: &Sent,
         nav: &Navigation,
     ) {
-        let retain = t.policy.knobs.on("maintain-move") && t.policy.knobs.on("routing");
+        let retain = t.policy.knobs.on("maintain-move");
         for (&id, &command) in issued {
             self.continuity.journeys.remove(&id);
             self.continuity.held.remove(&id);

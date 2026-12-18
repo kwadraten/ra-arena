@@ -644,12 +644,7 @@ fn local<'a>(
             responsibility.insert(input[i].target, s.center);
         }
     }
-    let pool = turn.policy.knobs.on("search-pool")
-        && turn.policy.knobs.on("planning")
-        && turn.policy.budget.algorithm == ares_search::Algorithm::Asymmetric;
-    let mut pending = scenes.as_mut_slice();
-    while let Some((s, remaining)) = pending.split_first_mut() {
-        report.forecast.unused = Default::default();
+    for s in &mut scenes {
         let participants = s
             .slots
             .iter()
@@ -665,12 +660,6 @@ fn local<'a>(
             &responsibility,
         );
         result.extend(orders);
-        if pool && report.forecast.unused != Default::default() {
-            let lent = report.forecast.unused.lend(remaining);
-            report.forecast.redirected.nodes += lent.nodes;
-            report.forecast.redirected.free += lent.free;
-        }
-        pending = remaining;
     }
     debug_assert!(report.nodes <= turn.policy.budget.nodes);
     debug_assert!(report.free <= turn.policy.budget.free);

@@ -40,54 +40,6 @@ fn budget(nodes: usize, free: usize) -> Budget {
 }
 
 #[test]
-fn lend_only_unused_admitted_nodes_to_the_largest_remaining_front() {
-    let mut scenes = allocate(&fronts(), budget(96, 4));
-    assert_eq!(scenes.len(), 4);
-    assert_eq!(scenes[0].budget.nodes, 24);
-    let available = Unspent::after(scenes[0].budget, 15, 7, 0);
-    assert_eq!(available, Unspent { nodes: 8, free: 1 });
-    scenes[2].slots.extend([5, 6]);
-    let got = available.lend(&mut scenes[1..]);
-    assert_eq!(got, available);
-    assert_eq!(scenes[2].budget.nodes, 32);
-    assert_eq!(scenes[2].budget.free, 2);
-    // Nine nodes were trimmed for complexity. They never reappear.
-    assert_eq!(
-        7 + scenes[1..].iter().map(|s| s.budget.nodes).sum::<usize>(),
-        87
-    );
-    assert_eq!(scenes[1..].iter().map(|s| s.budget.free).sum::<usize>(), 4);
-    let next = Unspent::after(scenes[2].budget, 32, 16, 1);
-    assert_eq!(next.lend(&mut scenes[3..]), Unspent { nodes: 16, free: 0 });
-    assert_eq!(next.lend(&mut []), Unspent::default());
-}
-
-#[test]
-fn no_cross_turn_or_phantom_search_credit() {
-    let b = budget(24, 1);
-    for (cap, used, actors) in [(25, 1, 0), (12, 13, 0), (12, 10, 2), (24, 24, 1)] {
-        assert_eq!(Unspent::after(b, cap, used, actors), Unspent::default());
-    }
-    let mut first = allocate(&fronts(), b);
-    let spare = Unspent::after(first[0].budget, 12, 1, 0);
-    assert_eq!(spare.lend(&mut first[1..]).nodes, 11);
-    let next = allocate(&fronts(), b);
-    assert_eq!(next[1].budget.nodes, 12);
-    assert_eq!(
-        Unspent::after(
-            Budget {
-                algorithm: Algorithm::Uniform,
-                ..b
-            },
-            12,
-            1,
-            0
-        ),
-        Unspent::default()
-    );
-}
-
-#[test]
 fn split_balanced_and_largest_remainders() {
     let input = fronts();
     let plans = allocate(&input, budget(193, 3));

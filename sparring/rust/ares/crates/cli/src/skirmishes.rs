@@ -114,44 +114,6 @@ fn distribute(scenes: &mut [Scene], weights: &[usize], budget: Budget) {
     }
 }
 
-/// A completed search can return unspent admissions. Work pruned by
-/// adaptive scaling was never affordable and cannot be lent to another
-/// front. The allowance is local to this one observation.
-#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
-pub struct Unspent {
-    pub nodes: usize,
-    pub free: usize,
-}
-
-impl Unspent {
-    pub fn after(b: Budget, cap: usize, used: usize, actors: usize) -> Self {
-        if b.algorithm != Algorithm::Asymmetric || cap > b.nodes || used > cap || actors > b.free {
-            return Self::default();
-        }
-        Self {
-            nodes: cap - used,
-            free: b.free - actors,
-        }
-    }
-
-    pub fn lend(self, scenes: &mut [Scene]) -> Self {
-        let Some((_, s)) = scenes
-            .iter_mut()
-            .enumerate()
-            .filter(|(_, s)| !s.slots.is_empty() && s.budget.algorithm == Algorithm::Asymmetric)
-            .max_by_key(|(i, s)| (s.budget.nodes, s.slots.len(), Reverse(*i)))
-        else {
-            return Self::default();
-        };
-        let nodes = self.nodes.min(4096_usize.saturating_sub(s.budget.nodes));
-        s.budget.nodes += nodes;
-        let limit = s.slots.len().min(8).min(s.budget.nodes / 2);
-        let free = self.free.min(limit.saturating_sub(s.budget.free));
-        s.budget.free += free;
-        Self { nodes, free }
-    }
-}
-
 /// Bounded sort and at most four scans. Each friendly and each first-choice
 /// target belongs to at most one scene, including when a focus group overflows.
 pub fn allocate(input: &[Contact], budget: Budget) -> Vec<Scene> {

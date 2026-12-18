@@ -47,7 +47,6 @@ mod shelters;
 mod skills;
 mod skirmishes;
 mod special;
-mod steer;
 mod strategic;
 mod support;
 mod tactics;
@@ -297,10 +296,8 @@ impl Bot {
             self.combat.calibration.observe(&turn);
         }
         mark("strategy");
-        if self.policy.knobs.on("routing") {
-            self.navigation.update(&turn);
-            self.director.island = self.navigation.report.island;
-        }
+        self.navigation.update(&turn);
+        self.director.island = self.navigation.report.island;
         mark("navigation");
         self.production.observe(&turn);
         let grid = if self.policy.knobs.on("security") {
@@ -317,16 +314,8 @@ impl Bot {
                 .estimate(&turn, &self.investment, &self.production);
         }
         mark("outlook");
-        if self.policy.knobs.on("macro-director") {
-            intel.directive.development.allocation = self.strategist.last_allocation().clone();
-        } else {
-            intel.directive.development.allocation = Default::default();
-        }
-        if self.policy.knobs.on("reaction-evpi") {
-            intel.directive.development.reaction = self.strategist.last_reaction().clone();
-        } else {
-            intel.directive.development.reaction = Default::default();
-        }
+        intel.directive.development.allocation = Default::default();
+        intel.directive.development.reaction = Default::default();
         if self.policy.knobs.on("strategic-pomcp") {
             intel.directive.development.pomcp = self.strategist.last_pomcp().clone();
         } else {
@@ -465,17 +454,7 @@ impl Bot {
         }
         construction::preserve_unload(&turn, &mut plan);
         mark("march");
-        let candidates = if self.policy.knobs.on("routing") {
-            steer::adjust(
-                &mut self.navigation,
-                &turn,
-                &mut tasks,
-                &mut plan,
-                &self.fronts,
-            )
-        } else {
-            execute::paths::Candidates::default()
-        };
+        let candidates = execute::paths::Candidates::default();
         watch::screen(&turn, &mut tasks, &mut plan);
         // Diagnostic intervention on the last step only. A legacy tactics
         // fallback can still propose entry when the raid planner is disabled.

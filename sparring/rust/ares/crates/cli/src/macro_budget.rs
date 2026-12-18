@@ -43,19 +43,9 @@ pub struct Ledger {
     regions: Vec<Region>,
     prepared: bool,
 }
-/// A truck route from the authored start. Distances use tenths of a
-/// terrain-weighted cell, and stock is the estimated share still accessible.
-#[derive(Clone, Copy, Debug)]
-pub(crate) struct Haul {
-    pub site: Cell,
-    pub travel: u32,
-    pub stock: i64,
-    pub price: i32,
-}
 
 #[derive(Default, Clone, Debug)]
 pub struct Outlook {
-    pub(crate) hauls: Vec<Haul>,
     pub authored: i64,
     pub reachable: i64,
     pub claim: i64,
@@ -198,23 +188,6 @@ impl Ledger {
                 .map_or_else(|| r.share(), |s| i64::from(s.rating.share));
             let share = if held { estimate.max(75) } else { estimate };
             o.claim += funds * share / 100;
-            if t.policy.knobs.on("long-haul")
-                && !o.estimated
-                && market.active <= 2
-                && r.known
-                && left >= 4
-                && share >= 55
-                && d <= 450
-                && o.hauls.len() < 64
-            {
-                let bales = (i64::from(r.bales.0) + i64::from(r.bales.1)).max(1);
-                o.hauls.push(Haul {
-                    site: f.pos,
-                    travel: d,
-                    stock: funds * share.min(100) / 100,
-                    price: (amount / bales).clamp(0, 10000) as i32,
-                });
-            }
             if held || d <= 175 {
                 local += funds
             }

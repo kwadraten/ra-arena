@@ -5,57 +5,6 @@ use serde_json::{Value, json};
 mod return_route;
 
 #[test]
-fn occupied_convoy_queues_bends_and_old_protocol_keeps_destination() {
-    use crate::{
-        combat::Activity,
-        execute::{Intent, resolve},
-        fronts::Commander,
-        steer,
-    };
-    let rows = (0..32)
-        .flat_map(|y| {
-            if y < 13 {
-                vec![[y, 0, 13, 65, 0], [y, 14, 25, 65, 0]]
-            } else {
-                vec![[y, 0, 39, 65, 0]]
-            }
-        })
-        .collect::<Vec<_>>();
-    let goal = Cell(30, 5);
-    let mut map = grid(json!(rows), goal);
-    for paths in [true, false] {
-        let mut v = view();
-        v["exploredTerrain"] = json!([]);
-        v["units"][0]["type"] = json!("SMCV");
-        v["units"][0]["capabilities"] = if paths {
-            json!(["march", "march_path"])
-        } else {
-            json!(["march"])
-        };
-        with(&mut map, &v, |t| {
-            let mut nav = Navigation::default();
-            nav.update(t);
-            let u = t.w.units[0];
-            let id = t.ids.id(u);
-            let mut a = Activity::default();
-            a.occupied.insert(id);
-            a.transit.insert(id, goal);
-            let mut plan = vec![(249, Intent::Route(u, goal, false))];
-            let candidates = steer::adjust(&mut nav, t, &mut a, &mut plan, &Commander::default());
-            let mut orders = resolve(t.w, plan);
-            let sent = candidates.apply(t, &mut orders);
-            if paths {
-                assert!(orders[0].contains(":march_path:"), "{orders:?}");
-                assert!(sent[&id].iter().any(|p| p.1 >= 13));
-                assert_eq!(sent[&id].last(), Some(&goal));
-            } else {
-                assert!(orders[0].ends_with(":march:u:30:5"));
-            }
-        });
-    }
-}
-
-#[test]
 fn lane_roots_follow_factory_and_armor_not_yard() {
     let mut map = grid(
         json!((0..80).map(|y| [y, 0, 96, 67, 0]).collect::<Vec<_>>()),
@@ -118,81 +67,6 @@ fn with(map: &mut Geography, v: &Value, f: impl FnOnce(&Turn)) {
 }
 
 #[test]
-fn contested_orders_leave_route_budget_for_a_retreat_without_changing_command_priority() {
-    use crate::{
-        combat::Activity,
-        execute::{Intent, resolve},
-        fronts::Commander,
-        steer,
-    };
-    let rows = (0..=30).map(|y| [y, 0, 32, 65, 0]).collect::<Vec<_>>();
-    let mut map = grid(json!(rows), Cell(28, 16));
-    let mut v = view();
-    v["maxOrdersPerStep"] = json!(32);
-    v["exploredTerrain"] = json!([]);
-    v["units"] = Value::Array(
-        (0..22)
-            .map(|i| {
-                json!({"id":format!("u{i}"),"type":"HTNK",
-        "category":"vehicle","x":2,"y":4+i,"health":100,"capabilities":["march"]})
-            })
-            .collect(),
-    );
-    v["enemies"] = json!([{"id":"enemy","type":"HTNK","category":"vehicle","x":4,"y":4}]);
-    v["actions"] = Value::Array((0..10).map(|i|json!({"id":format!("a{i}"),"kind":"attack","target":"enemy","unit":format!("u{i}")})).collect());
-    with(&mut map, &v, |t| {
-        let mut nav = Navigation::default();
-        nav.update(t);
-        let mut a = Activity::default();
-        let mut plan =
-            t.w.units
-                .iter()
-                .flat_map(|&u| t.w.actions(u))
-                .map(|q| (210, Intent::Offered(q)))
-                .collect::<Vec<_>>();
-        let mut retreats = Vec::new();
-        for (i, &u) in t.w.units.iter().enumerate() {
-            let priority = if i < 10 {
-                186
-            } else if i < 18 {
-                168
-            } else {
-                a.breaking.insert(t.ids.id(u));
-                retreats.push(u.id);
-                // An illegal higher stance cannot consume the actor.
-                plan.push((255, Intent::Stance(u, "guard")));
-                150
-            };
-            plan.push((priority, Intent::Route(u, Cell(21, u.pos.1), false)));
-        }
-        steer::adjust(&mut nav, t, &mut a, &mut plan, &Commander::default());
-        let orders = resolve(t.w, plan);
-        assert_eq!(orders.len(), 22);
-        assert!(orders.iter().take(10).all(|s| s.starts_with('a')));
-        assert_eq!(
-            a.events.iter().filter(|&&s| s == "route_preempted").count(),
-            10
-        );
-        assert_eq!(nav.report.exhausted, 4);
-        assert_eq!(nav.report.calls, CALLS);
-        for alias in retreats {
-            let order = orders
-                .iter()
-                .find(|x| x.contains(&format!(":{alias}:")))
-                .unwrap();
-            assert!(!order.contains(":21:"), "{order}");
-        }
-        assert_eq!(
-            a.events
-                .iter()
-                .filter(|&&s| s == "withdraw_waypoint")
-                .count(),
-            4
-        );
-    });
-}
-
-#[test]
 fn gate_is_a_possible_crossing_until_observed_hostile_or_reclassified_by_rules() {
     use crate::rules::tests::compile;
     for (enemy, gate, blocked) in [
@@ -212,31 +86,6 @@ fn gate_is_a_possible_crossing_until_observed_hostile_or_reclassified_by_rules()
             assert_eq!(nav.cells[index(Cell(9, 5)).unwrap()].obstruction, blocked);
         });
     }
-}
-
-#[test]
-fn an_uncontested_long_leg_spends_no_local_search_and_another_destination_still_does() {
-    use crate::{combat::Activity, execute::Intent, fronts::Commander, steer};
-    let rows = (0..=12).map(|y| [y, 0, 40, 65, 0]).collect::<Vec<_>>();
-    let mut map = grid(json!(rows), Cell(30, 5));
-    let mut v = view();
-    v["exploredTerrain"] = json!([]);
-    v["units"][0]["capabilities"] = json!(["march"]);
-    with(&mut map, &v, |t| {
-        let mut nav = Navigation::default();
-        nav.update(t);
-        let mut a = Activity::default();
-        let u = t.w.units[0];
-        a.direct_legs.insert(t.ids.id(u), Cell(30, 5));
-        for (target, expected, calls) in
-            [(Cell(30, 5), Cell(30, 5), 0), (Cell(29, 5), Cell(10, 5), 1)]
-        {
-            let mut orders = vec![(185, Intent::Route(u, target, false))];
-            steer::adjust(&mut nav, t, &mut a, &mut orders, &Commander::default());
-            assert!(matches!(orders[0].1,Intent::Route(_,p,false) if p==expected));
-            assert_eq!(nav.report.calls, calls);
-        }
-    });
 }
 
 #[test]

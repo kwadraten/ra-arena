@@ -7,7 +7,6 @@ use crate::{
     knowledge::{self, CodeSet, ShareStance, TechLadder},
     macro_budget::Outlook,
     memory::Strategy,
-    params::P,
     production::Production,
     rules::Kind,
     strategic::{point, threat},
@@ -493,10 +492,12 @@ pub fn field(t: &Turn) -> i32 {
     cap(total)
 }
 impl Planner {
+    #[cfg(test)]
     pub fn last_allocation(&self) -> &ares_strategy::director::StrategicAllocation {
         &self.last_allocation
     }
 
+    #[cfg(test)]
     pub fn last_reaction(&self) -> &ares_strategy::reactions::ReactionReport {
         &self.last_reaction
     }
@@ -784,82 +785,9 @@ impl Planner {
                 ..Default::default()
             };
         };
-        let cvar_risk = t.policy.knobs.get(P::ReactionsCvarRiskPct) as u32 * 100;
-        let aggression_scale = i64::from(t.policy.knobs.get(P::DirectorAggressionPct));
-        let weights = director_weights(&t.policy.knobs);
-        // The operation already capped the gate discount with the same knob.
-        let timing_for_director = operation.timing.clone();
-        let (allocation, propensity, director_input) = if flags.on("macro-director") {
-            use ares_strategy::director::{
-                CampaignProposal, DirectorInput, EconomyProposal, decide_with_exploration,
-            };
-            let expand_proj = projects.items[0];
-            let tech_proj = projects.items[2];
-            let trade_threat = if d.trade.trials > 0 {
-                d.trade
-                    .balance
-                    .threat
-                    .first_at
-                    .map_or(0, |_| i64::from(d.trade.balance.threat.value.max(0)))
-            } else {
-                0
-            };
-            let home_threat = i64::from(a.pressure) + i64::from(a.enemy_reserve) / 3 + trade_threat;
-            let home_defense = i64::from(a.protected) + i64::from(a.field) / 2;
-            let director_input = DirectorInput {
-                frame: w.frame,
-                campaign: CampaignProposal {
-                    can_attack: a.can_attack,
-                    can_harass: a.can_contain,
-                    can_base_trade: d.trade.active() || a.can_attack && a.target_value > 0,
-                    available_force: i64::from(a.field) * aggression_scale / 100,
-                    home_threat,
-                    home_defense,
-                    target_value: i64::from(a.target_value) * aggression_scale / 100,
-                },
-                economy: EconomyProposal {
-                    can_expand: expand_proj.is_some(),
-                    expand_cost: expand_proj.map_or(0, |p| p.cost),
-                    expand_income_gain: expand_proj.map_or(0, |p| i64::from(p.extra_income)),
-                    can_develop_tech: tech_proj.is_some(),
-                    tech_cost: tech_proj.map_or(0, |p| p.cost),
-                    tech_counter_gain: tech_proj.map_or(0, |p| i64::from(p.counter) * 10),
-                    free_cash: a.cash.max(0),
-                },
-                belief: pro.map(|p| p.belief.clone()).unwrap_or_default(),
-                prediction: operation.prediction,
-                timing: timing_for_director,
-            };
-            let (alloc, prop) = decide_with_exploration(
-                &director_input,
-                &weights,
-                t.policy.director_tau,
-                t.policy.director_seed,
-            );
-            (alloc, prop, director_input)
-        } else {
-            (Default::default(), 1.0, Default::default())
-        };
-        let reaction = if flags.on("reaction-evpi") {
-            use ares_strategy::reactions::analyze;
-            let belief = pro.map(|p| &p.belief).cloned().unwrap_or_default();
-            let enemy_knows_push = t
-                .intel
-                .knowledge
-                .contacts
-                .iter()
-                .any(|c| c.quality == 100 && !c.fixed && c.cell.d(w.rally) <= 400);
-            let enemy_army_far = a.travel > 300 && a.pressure == 0;
-            analyze(
-                allocation.posture,
-                &belief,
-                enemy_knows_push,
-                enemy_army_far,
-                cvar_risk,
-            )
-        } else {
-            Default::default()
-        };
+        let (allocation, propensity, director_input) =
+            (Default::default(), 1.0, Default::default());
+        let reaction = Default::default();
         let pomcp = if flags.on("strategic-pomcp") {
             use ares_strategy::pomcp::{EventTrigger, SearchInput};
             let trigger = if a.pressure > 0 {
@@ -904,16 +832,8 @@ impl Planner {
             Goal::Technology => projects.codes[2],
             _ => None,
         };
-        self.last_allocation = if flags.on("macro-director") {
-            allocation.clone()
-        } else {
-            Default::default()
-        };
-        self.last_reaction = if flags.on("reaction-evpi") {
-            reaction.clone()
-        } else {
-            Default::default()
-        };
+        self.last_allocation = Default::default();
+        self.last_reaction = Default::default();
         self.last_pomcp = if flags.on("strategic-pomcp") {
             pomcp.clone()
         } else {
@@ -936,65 +856,6 @@ impl Planner {
             pomcp,
             ..feedback
         }
-    }
-}
-
-/// Registry values become the strategy crate's plain weight struct; the
-/// strategy crate stays free of any cli dependency.
-fn director_weights(k: &crate::options::Overrides) -> ares_strategy::director::Weights {
-    use ares_strategy::director::Weights;
-    let v = |p: P| i64::from(k.get(p));
-    Weights {
-        attack_odds_pivot_bps: v(P::DirectorAttackOddsPivotBps),
-        attack_odds_n60: v(P::DirectorAttackOddsN60),
-        attack_target_n60: v(P::DirectorAttackTargetN60),
-        attack_target_cap: v(P::DirectorAttackTargetCap),
-        attack_urgency_n60: v(P::DirectorAttackUrgencyN60),
-        attack_wait_cost_n60: v(P::DirectorAttackWaitCostN60),
-        attack_home_gap_n60: v(P::DirectorAttackHomeGapN60),
-        harass_min_force: v(P::DirectorHarassMinForce),
-        harass_base: v(P::DirectorHarassBase),
-        harass_eco_n60: v(P::DirectorHarassEcoN60),
-        harass_anti_boom_n60: v(P::DirectorHarassAntiBoomN60),
-        harass_home_gap_n60: v(P::DirectorHarassHomeGapN60),
-        expand_gain_n60: v(P::DirectorExpandGainN60),
-        expand_cost_n60: v(P::DirectorExpandCostN60),
-        expand_urgency_n60: v(P::DirectorExpandUrgencyN60),
-        expand_home_gap_n60: v(P::DirectorExpandHomeGapN60),
-        develop_deficit_bonus: v(P::DirectorDevelopDeficitBonus),
-        develop_base_bonus: v(P::DirectorDevelopBaseBonus),
-        develop_gain_n60: v(P::DirectorDevelopGainN60),
-        develop_cost_n60: v(P::DirectorDevelopCostN60),
-        develop_rush_n60: v(P::DirectorDevelopRushN60),
-        develop_home_gap_n60: v(P::DirectorDevelopHomeGapN60),
-        defend_gap_base: v(P::DirectorDefendGapBase),
-        defend_gap_n60: v(P::DirectorDefendGapN60),
-        defend_threat_base: v(P::DirectorDefendThreatBase),
-        defend_threat_n60: v(P::DirectorDefendThreatN60),
-        defend_idle: v(P::DirectorDefendIdle),
-        wait_growth_bonus: v(P::DirectorWaitGrowthBonus),
-        wait_decline_n60: v(P::DirectorWaitDeclineN60),
-        wait_cost_n60: v(P::DirectorWaitCostN60),
-        wait_urgency_n60: v(P::DirectorWaitUrgencyN60),
-        wait_loss_bonus: v(P::DirectorWaitLossBonus),
-        trade_min_force: v(P::DirectorTradeMinForce),
-        trade_min_odds_bps: v(P::DirectorTradeMinOddsBps),
-        trade_base: v(P::DirectorTradeBase),
-        trade_target_n60: v(P::DirectorTradeTargetN60),
-        trade_target_cap: v(P::DirectorTradeTargetCap),
-        trade_home_gap_n60: v(P::DirectorTradeHomeGapN60),
-        trade_threat_n60: v(P::DirectorTradeThreatN60),
-        trade_idle: v(P::DirectorTradeIdle),
-        pivot_aa_gap: v(P::DirectorPivotAaGap),
-        pivot_tech_bps: v(P::DirectorPivotTechBps),
-        pivot_siege_gap: v(P::DirectorPivotSiegeGap),
-        pivot_armor_aggression_bps: v(P::DirectorPivotArmorAggressionBps),
-        gate_urgent_threshold_bps: v(P::DirectorGateUrgentThresholdBps),
-        gate_urgent_bps: v(P::DirectorGateUrgentBps),
-        gate_pressing_threshold_bps: v(P::DirectorGatePressingThresholdBps),
-        gate_pressing_bps: v(P::DirectorGatePressingBps),
-        gate_cautious_growth: v(P::DirectorGateCautiousGrowth),
-        gate_cautious_bps: v(P::DirectorGateCautiousBps),
     }
 }
 

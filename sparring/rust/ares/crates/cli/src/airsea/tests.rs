@@ -194,7 +194,6 @@ struct Scene {
     reg: Registry,
     map: Geography,
     no_cover: bool,
-    no_priority: bool,
     no_shift: bool,
 }
 impl Default for Scene {
@@ -203,7 +202,6 @@ impl Default for Scene {
             state: Default::default(),
             book: book(),
             no_cover: false,
-            no_priority: false,
             no_shift: false,
             reg: Default::default(),
             map: Default::default(),
@@ -230,11 +228,10 @@ impl Scene {
             intel: &intel,
             map: &self.map,
             book: &self.book,
-            policy: if self.no_cover || self.no_priority || self.no_shift {
+            policy: if self.no_cover || self.no_shift {
                 let mut args = vec![];
                 for flag in [
                     self.no_cover.then_some("air-cover"),
-                    self.no_priority.then_some("air-priority"),
                     self.no_shift.then_some("siege-shift"),
                 ]
                 .into_iter()
@@ -555,71 +552,6 @@ fn protected(i: u32) -> Value {
     );
     v
 }
-#[test]
-fn nearby_suppression_requires_a_usable_low_risk_offer_and_claims_no_tank() {
-    for (mode, boost) in [
-        ("aligned", true),
-        ("locked", false),
-        ("unoffered", false),
-        ("far", false),
-        ("injured", false),
-        ("risk", false),
-        ("off", false),
-        ("wing-hurt", false),
-    ] {
-        let mut s = Scene {
-            no_priority: mode == "off",
-            ..Default::default()
-        };
-        let mut v = protected(0);
-        let x = if mode == "far" { 5 } else { 13 };
-        tank(&mut v, x);
-        if mode != "unoffered" {
-            add(
-                &mut v,
-                "actions",
-                json!({"id":"help","unit":format!("u{x}"),"target":"aa0","kind":"attack"}),
-            );
-        }
-        if mode == "injured" {
-            v["units"][2]["health"] = json!(35);
-        }
-        if mode == "wing-hurt" {
-            v["units"][0]["health"] = json!(35);
-            v["units"][1]["health"] = json!(35);
-        }
-        if mode == "risk" {
-            add(
-                &mut v,
-                "enemies",
-                json!({"id":"enemy","type":"MTNK","category":"vehicle","x":15,"y":7,"owner":"foe","health":100}),
-            );
-        }
-        if mode == "locked" {
-            v["units"].as_array_mut().unwrap().swap(0, 2);
-        }
-        let r = s.step(v, false, mode == "locked", true);
-        assert_eq!(
-            r.tasks.events.contains(&"wing_local_priority"),
-            boost,
-            "{mode}"
-        );
-        assert_eq!(r.tasks.air_targets["aa0"] > 1650, boost, "{mode}");
-        assert_eq!(
-            r.tasks.occupied.len(),
-            2 + usize::from(mode == "locked"),
-            "{mode}"
-        );
-        assert!(r.orders.is_empty(), "{mode}");
-        assert!(
-            !s.advance(base(1, 0))
-                .tasks
-                .events
-                .contains(&"wing_local_priority")
-        );
-    }
-}
-
 #[test]
 fn ground_priority_only_for_same_owner_decisive_power() {
     let mut s = Scene::default();

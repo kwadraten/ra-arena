@@ -1069,21 +1069,6 @@ fn scale_muster_gate(
             gated = (gated * 125 / 100).min(128);
         }
     }
-    if t.policy.knobs.on("macro-director")
-        && d.development.allocation.muster_gate_scale_bps > 0
-        && d.development.allocation.muster_gate_scale_bps != 10_000
-    {
-        let scale = d
-            .development
-            .allocation
-            .muster_gate_scale_bps
-            .clamp(7_000, 12_500);
-        gated = (gated * scale as usize / 10_000).clamp(2, 128);
-    }
-    if t.policy.knobs.on("reaction-evpi") && d.development.reaction.cvar_penalty > 0 {
-        let risk_bps = d.development.reaction.cvar_penalty.clamp(0, 2_000) as usize;
-        gated = (gated * (10_000 + risk_bps) / 10_000).clamp(2, 128);
-    }
     if t.policy.knobs.on("strategic-pomcp")
         && d.development.pomcp.simulations > 0
         && let Some(trigger) = d.development.pomcp.trigger

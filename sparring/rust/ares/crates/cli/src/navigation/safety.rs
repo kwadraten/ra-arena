@@ -185,6 +185,7 @@ impl Navigation {
     }
     /// A retreat still gets a bounded safe next step if the shared A* budget
     /// was spent on earlier actors. Never treat a blocked corner as a shortcut.
+    #[cfg(test)]
     pub fn exit_step(&self, t: &Turn, u: Object, to: Cell) -> Option<Cell> {
         if self.frame != Some(t.w.frame) {
             return None;

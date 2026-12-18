@@ -1,7 +1,6 @@
 //! Commit one spy to an existing assault or a separate economic raid.
 //! Cover troops keep their own assignments. Only current offers can enter buildings.
 mod grid;
-mod raid;
 use crate::{
     combat::{Activity, Turn},
     execute::{Intent, Plan},
@@ -105,7 +104,7 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
             .iter()
             .any(|&x| benefit(t, x).is_some() && !blocked(t, x.center(), x.center()))
     {
-        return raid::recruit(t);
+        return Vec::new();
     }
     vec![(225, "SPY")]
 }
@@ -173,7 +172,6 @@ enum Action {
 }
 #[derive(Default)]
 pub struct CellTeam {
-    expedition: raid::Expedition,
     run: Option<Run>,
     pending: Option<(String, Action)>,
     last: Option<u32>,
@@ -253,22 +251,13 @@ impl CellTeam {
         if w.units.len() > 512 || t.intel.targets.len() > 256 {
             return;
         }
-        if !self.expedition.active() {
-            self.covered(t, a, out);
-        }
-        if t.policy.knobs.on("spy-raids") && self.run.is_none() && now >= self.cooldown {
-            self.expedition.plan(t, a, out);
-        }
+        self.covered(t, a, out);
     }
     pub fn diagnostic(&self) -> Option<serde_json::Value> {
-        self.expedition.diagnostic()
+        None
     }
-    pub fn resting(&self, t: &Turn) -> bool {
-        t.policy.knobs.on("spy-raids")
-            && self
-                .last
-                .is_some_and(|f| f <= t.w.frame && t.w.frame - f <= 32)
-            && self.expedition.resting(t.w.frame)
+    pub fn resting(&self, _t: &Turn) -> bool {
+        false
     }
     fn covered<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
         let w = t.w;
@@ -587,8 +576,7 @@ impl CellTeam {
         }
     }
 
-    pub fn submitted(&mut self, t: &Turn, orders: &[String], dispatch: &crate::execute::Dispatch) {
-        self.expedition.submitted(t, orders, dispatch);
+    pub fn submitted(&mut self, t: &Turn, orders: &[String], _dispatch: &crate::execute::Dispatch) {
         self.fighting.clear();
         if t.w.units.len() <= 512
             && t.w

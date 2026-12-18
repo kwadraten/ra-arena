@@ -11,7 +11,6 @@ use crate::{
 };
 use serde_json::{Value, json};
 
-mod raids;
 fn rules() -> Book {
     compile(
         r#"

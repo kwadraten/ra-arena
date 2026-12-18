@@ -1,20 +1,12 @@
 use super::*;
 use crate::{
     geography::Geography,
-    options::{Options, Overrides, Policy},
+    options::{Options, Policy},
     rules::tests::compile,
     strategic::Intel,
     tracking::Registry,
 };
 
-#[test]
-fn director_registry_defaults_match_strategy_weights() {
-    // `Weights` derives PartialEq over every field, so this catches any drift
-    // between the `director.*` registry defaults and `Weights::default()`.
-    let registry = director_weights(&Overrides::default());
-    let legacy = ares_strategy::director::Weights::default();
-    assert_eq!(registry, legacy, "director parameter defaults drifted");
-}
 fn view() -> Value {
     json!({"tick":400,"frame":6400,"rally":[12,14],"units":[{"id":"a","type":"HTNK","category":"vehicle","x":12,"y":10,"health":100}],
         "buildings":[{"id":"q","type":"NACNST","category":"building","x":12,"y":14},{"id":"w","type":"NAWEAP","category":"building","x":15,"y":14},
@@ -283,33 +275,17 @@ fn planner_persists_last_strategy_outputs_and_resets_when_ablated() {
 
     let mut plan = Planner::default();
     let decision = run_with_args(&mut plan, &v, &[]);
-    assert!(decision.allocation.muster_gate_scale_bps > 0);
-    assert!(decision.reaction.cvar_penalty > 0);
+    assert_eq!(decision.allocation, Default::default());
+    assert_eq!(decision.reaction, Default::default());
     assert!(decision.pomcp.simulations > 0);
-    assert_eq!(plan.last_allocation(), &decision.allocation);
-    assert_eq!(plan.last_reaction(), &decision.reaction);
-    assert_eq!(plan.last_pomcp(), &decision.pomcp);
-
-    let no_director = run_with_args(&mut plan, &v, &["--ablate", "macro-director"]);
-    assert_eq!(no_director.allocation, Default::default());
     assert_eq!(plan.last_allocation(), &Default::default());
-    assert!(plan.last_pomcp().simulations > 0);
-
-    let no_reaction = run_with_args(&mut plan, &v, &["--ablate", "reaction-evpi"]);
-    assert_eq!(no_reaction.reaction, Default::default());
     assert_eq!(plan.last_reaction(), &Default::default());
-
-    let zero_risk = run_with_args(&mut plan, &v, &["--tune", "reactions.cvar_risk_pct=0"]);
-    assert_eq!(zero_risk.reaction.cvar_penalty, 0);
-    assert_eq!(plan.last_reaction().cvar_penalty, 0);
+    assert_eq!(plan.last_pomcp(), &decision.pomcp);
 
     let no_pomcp = run_with_args(&mut plan, &v, &["--ablate", "strategic-pomcp"]);
     assert_eq!(no_pomcp.pomcp, Default::default());
     assert_eq!(plan.last_pomcp(), &Default::default());
 
-    // Re-populate all three, then verify an early return resets persisted outputs.
-    let populated = run_with_args(&mut plan, &v, &[]);
-    assert!(populated.allocation.muster_gate_scale_bps > 0);
     let _ = run_with_args(&mut plan, &v, &["--ablate", "development"]);
     assert_eq!(plan.last_allocation(), &Default::default());
     assert_eq!(plan.last_reaction(), &Default::default());

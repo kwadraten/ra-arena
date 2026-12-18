@@ -57,7 +57,6 @@ pub const MODULES: &[&str] = &[
     "campaign-pressure",
     "campaign-follow",
     "campaign-gains",
-    "native-paths",
     "missile-defense",
     "production-search",
     "recovery",
@@ -74,7 +73,6 @@ pub const MODULES: &[&str] = &[
     "squads",
     "support-window",
     "extension",
-    "air-priority",
     "outpost",
     "map-budget",
     "expansion",
@@ -84,7 +82,6 @@ pub const MODULES: &[&str] = &[
     "pickets",
     "field-repair",
     "infiltration",
-    "spy-raids",
     "spy-entry",
     "counterespionage",
     "kiting",
@@ -111,7 +108,6 @@ pub const MODULES: &[&str] = &[
     "micro",
     "specials",
     "projectiles",
-    "routing",
     "superweapons",
     "formation",
     "rotation",
@@ -131,7 +127,6 @@ pub const MODULES: &[&str] = &[
     "tech-path",
     "expansion-cash",
     "early-fund",
-    "long-haul",
     "spy-grid",
     "guard-network",
     "mcv-handoff",
@@ -140,7 +135,6 @@ pub const MODULES: &[&str] = &[
     "factory-exit",
     "slave-mining",
     "search-scale",
-    "search-pool",
     "campaign-muster",
     "recon-support",
     "veteran-evasion",
@@ -157,8 +151,6 @@ pub const MODULES: &[&str] = &[
     "bayesian-intel",
     "lanchester-power",
     "timing-windows",
-    "macro-director",
-    "reaction-evpi",
     "strategic-pomcp",
     "bridge-repair",
     "opening-mcv",
@@ -529,14 +521,14 @@ mod tests {
             );
         }
         let k = Options::parse(
-            "--ablate fronts --ablate routing --tune campaign.push_offset=1 --tune campaign.raid_share_pct=0"
+            "--ablate fronts --ablate micro --tune campaign.push_offset=1 --tune campaign.raid_share_pct=0"
                 .split(' ')
                 .map(OsString::from),
         )
         .unwrap()
         .policy
         .knobs;
-        assert!(k.on("memory") && !k.on("fronts") && !k.on("routing"));
+        assert!(k.on("memory") && !k.on("fronts") && !k.on("micro"));
         use crate::params::P;
         assert_eq!(k.get(P::CampaignPushOffset), 1);
         assert_eq!(k.get(P::CampaignRaidSharePct), 0);

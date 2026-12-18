@@ -193,8 +193,6 @@ pub struct Trace {
     pub(super) fire: fire::Trace,
     pub(super) disengage: Vec<disengage::Record>,
     pub(super) exit_cover: Vec<disengage::Cover>,
-    pub(super) unused: crate::skirmishes::Unspent,
-    pub(super) redirected: crate::skirmishes::Unspent,
     scenes: Vec<Value>,
     pending: Vec<(String, Hint)>,
     pairs: Vec<[(Actor, String); 2]>,
@@ -299,9 +297,6 @@ impl Trace {
             let mut diag = json!({"scenes":self.scenes,"hintsKept":self.retained,
             "pairedOrders":self.sent,"pairedRetained":self.preserved,"hintsRetained":self.preserved_hints,"pairs":self.pairs.iter().map(|pair|
                 [pair[0].0.0,pair[1].0.0]).collect::<Vec<_>>() });
-            if self.redirected!=Default::default() {
-                diag["poolTransfers"]=json!({"nodes":self.redirected.nodes,"free":self.redirected.free});
-            }
             self.fire.diagnostic(&mut diag);
             if let Some(value) = effort {
                 diag["pursuit"] = value;
@@ -529,12 +524,6 @@ pub(super) fn solve(
             );
         }
     }
-    out.unused = crate::skirmishes::Unspent::after(
-        budget,
-        stat.cap,
-        f.decision.nodes,
-        f.decision.free.len(),
-    );
     out.scenes.push(diag);
     for hint in f.hints {
         if let Some(key) = roots.get(&Actor(hint.actor)) {

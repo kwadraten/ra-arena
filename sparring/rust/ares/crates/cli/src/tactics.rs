@@ -531,24 +531,6 @@ impl Tactics {
             } else {
                 "capture"
             };
-            let danger = turn.intel.targets.iter().any(|q| {
-                q.enemy
-                    && q.object.id != t.id
-                    && (q.stats.detector || !spy && q.stats.hit(&s).damage > 0)
-                    && q.center().d(u.pos) < 144
-            });
-            if danger
-                && turn.policy.knobs.on("routing")
-                && u.can("march")
-                && map.has_terrain()
-                && u.pos.d(t.pos) > 64
-                && (spy || drone || !assault)
-            {
-                if w.frame % 48 < 16 {
-                    out.push((165, Route(u, t.pos, false)));
-                }
-                return;
-            }
             if let Some(a) = w
                 .actions(u)
                 .find(|a| a["kind"] == kind && a["target"] == t.id)

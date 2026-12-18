@@ -393,23 +393,6 @@ impl Memory {
                 });
             }
         }
-        if policy.knobs.on("spy-raids") {
-            for c in k.contacts.iter().skip(shown) {
-                let age = now.saturating_sub(c.seen);
-                if c.health <= 0 || c.quality < 40 || age > if c.fixed { 2700 } else { 192 } {
-                    continue;
-                }
-                let stats = b.get(&c.code, &c.category, 0, None);
-                if stats.detector {
-                    k.hidden_detectors.push(Hazard {
-                        center: c.cell,
-                        reach: stats.detect_range.clamp(4, 64) + 2,
-                        age,
-                        visible: false,
-                    });
-                }
-            }
-        }
         k.stale_goal = k
             .contacts
             .iter()

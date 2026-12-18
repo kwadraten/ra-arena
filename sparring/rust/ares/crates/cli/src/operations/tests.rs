@@ -29,8 +29,6 @@ fn with_legacy_gates(opt: &[&str]) -> Vec<std::ffi::OsString> {
         ("operations.repulse_loss_pct", "33"),
         ("squads.clear_alarms_advancing", "0"),
         ("timing.gate_discount_cap_pct", "28"),
-        ("director.gate_urgent_threshold_bps", "7000"),
-        ("director.gate_urgent_bps", "7800"),
     ] {
         if opt.iter().any(|arg| arg.contains(key)) {
             continue;
@@ -1946,90 +1944,6 @@ fn scale_muster_gate_applies_and_gates_director_reaction_and_pomcp() {
             expected: 10,
         },
         Case {
-            id: "director_discount",
-            ablate: &[],
-            need: 10,
-            scale_bps: 8_000,
-            cvar_penalty: 0,
-            pomcp_root: StrategicPosture::Wait,
-            pomcp_value: 0,
-            pomcp_sims: 0,
-            pomcp_trigger: None,
-            expected: 8,
-        },
-        Case {
-            id: "director_caution",
-            ablate: &[],
-            need: 10,
-            scale_bps: 12_000,
-            cvar_penalty: 0,
-            pomcp_root: StrategicPosture::Wait,
-            pomcp_value: 0,
-            pomcp_sims: 0,
-            pomcp_trigger: None,
-            expected: 12,
-        },
-        Case {
-            id: "director_scale_clamped_low_and_high",
-            ablate: &[],
-            need: 10,
-            scale_bps: 5_000,
-            cvar_penalty: 0,
-            pomcp_root: StrategicPosture::Wait,
-            pomcp_value: 0,
-            pomcp_sims: 0,
-            pomcp_trigger: None,
-            expected: 7,
-        },
-        Case {
-            id: "director_noop_at_10000_or_ablated",
-            ablate: &["--ablate", "macro-director"],
-            need: 10,
-            scale_bps: 8_000,
-            cvar_penalty: 0,
-            pomcp_root: StrategicPosture::Wait,
-            pomcp_value: 0,
-            pomcp_sims: 0,
-            pomcp_trigger: None,
-            expected: 10,
-        },
-        Case {
-            id: "reaction_cvar_raises_gate",
-            ablate: &[],
-            need: 10,
-            scale_bps: 10_000,
-            cvar_penalty: 1_500,
-            pomcp_root: StrategicPosture::Wait,
-            pomcp_value: 0,
-            pomcp_sims: 0,
-            pomcp_trigger: None,
-            expected: 11,
-        },
-        Case {
-            id: "reaction_cvar_clamped_at_2000_bps",
-            ablate: &[],
-            need: 10,
-            scale_bps: 10_000,
-            cvar_penalty: 5_000,
-            pomcp_root: StrategicPosture::Wait,
-            pomcp_value: 0,
-            pomcp_sims: 0,
-            pomcp_trigger: None,
-            expected: 12,
-        },
-        Case {
-            id: "reaction_ablated_or_zero_counterexample",
-            ablate: &["--ablate", "reaction-evpi"],
-            need: 10,
-            scale_bps: 10_000,
-            cvar_penalty: 2_000,
-            pomcp_root: StrategicPosture::Wait,
-            pomcp_value: 0,
-            pomcp_sims: 0,
-            pomcp_trigger: None,
-            expected: 10,
-        },
-        Case {
             id: "pomcp_attack_discount",
             ablate: &[],
             need: 10,
@@ -2239,18 +2153,7 @@ fn operations_plan_assault_respects_director_reaction_and_pomcp_gates() {
     let baseline = run(&[], 10_000, 0, PomcpPlan::default());
     assert!(baseline.assault, "{:?}", baseline.diagnostic());
 
-    // High CVaR tail penalty raises gate enough to withhold assault, unless ablated.
-    let cautious_cvar = run(&[], 10_000, 2_000, PomcpPlan::default());
-    assert!(!cautious_cvar.assault, "{:?}", cautious_cvar.diagnostic());
-    let ablated_cvar = run(
-        &["--ablate", "reaction-evpi"],
-        10_000,
-        2_000,
-        PomcpPlan::default(),
-    );
-    assert!(ablated_cvar.assault, "{:?}", ablated_cvar.diagnostic());
-
-    // POMCP Defend under BaseUnderAttack also raises gate and blocks assault unless ablated.
+    // POMCP Defend under BaseUnderAttack raises gate and blocks assault unless ablated.
     let pomcp_defend = PomcpPlan {
         best_root: StrategicPosture::Defend,
         root_value: 250,
@@ -2261,25 +2164,6 @@ fn operations_plan_assault_respects_director_reaction_and_pomcp_gates() {
     assert!(!cautious_pomcp.assault, "{:?}", cautious_pomcp.diagnostic());
     let ablated_pomcp = run(&["--ablate", "strategic-pomcp"], 10_000, 0, pomcp_defend);
     assert!(ablated_pomcp.assault, "{:?}", ablated_pomcp.diagnostic());
-
-    // Macro-director scale up blocks assault unless ablated.
-    let cautious_director = run(&[], 12_500, 0, PomcpPlan::default());
-    assert!(
-        !cautious_director.assault,
-        "{:?}",
-        cautious_director.diagnostic()
-    );
-    let ablated_director = run(
-        &["--ablate", "macro-director"],
-        12_500,
-        0,
-        PomcpPlan::default(),
-    );
-    assert!(
-        ablated_director.assault,
-        "{:?}",
-        ablated_director.diagnostic()
-    );
 }
 
 #[test]
