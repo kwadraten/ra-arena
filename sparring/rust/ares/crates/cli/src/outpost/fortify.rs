@@ -60,11 +60,14 @@ fn ground_gun(t: &Turn, code: &str) -> bool {
 
 /// Lower placement cost is better. Place ground defenses on the enemy-facing
 /// arc around the core, with cheap guns in front and powered guns slightly back.
+/// Battle bunkers (`can_occupy` / `bunker`) are pushed out to the chokepoint edge
+/// away from the base.
 pub(crate) fn bias(t: &Turn, _m: &Investment, code: &str, at: Cell) -> i32 {
-    if !ground_gun(t, code) {
+    let s = t.book.get(code, "building", 0, None);
+    let is_bunker = s.can_occupy || s.bunker;
+    if !ground_gun(t, code) && !is_bunker {
         return 0;
     }
-    let s = t.book.get(code, "building", 0, None);
     let anchor = anchor(t);
     let enemy = enemy_goal(t);
     let center = Cell(at.0 + s.footprint.0 / 2, at.1 + s.footprint.1 / 2);
@@ -74,6 +77,18 @@ pub(crate) fn bias(t: &Turn, _m: &Investment, code: &str, at: Cell) -> i32 {
     let proj = ((cx * dx + cy * dy) as f64 / len).round() as i32;
     let perp = ((cx * dy - cy * dx).abs() as f64 / len).round() as i32;
     let dist = ((cx * cx + cy * cy) as f64).sqrt();
+    if is_bunker {
+        let choke_dist = 18.0;
+        let target = Cell(
+            anchor.0 + ((dx as f64 / len) * choke_dist).round() as i32,
+            anchor.1 + ((dy as f64 / len) * choke_dist).round() as i32,
+        );
+        let mut score = center.d(target).isqrt() * 90 + perp * 12 - proj * 25;
+        if center.d(t.w.home) <= 49 {
+            score += 2500;
+        }
+        return score.clamp(-3200, 3200);
+    }
     let forward = t.w.home.d(center) <= 28 * 28;
     if !forward {
         return 0;
@@ -109,9 +124,12 @@ pub(crate) fn requests(t: &Turn, _m: &Investment) -> Vec<(u8, String)> {
     let frame = knobs.get(P::EconomyFortifyFrame).max(0) as u32;
     let target = knobs.get(P::EconomyFortifyCount).max(0) as usize;
     let cash = w.cash.unwrap_or(0);
+    let built_refs = w.count_codes(t.book.codes_of_kind(Kind::Refinery));
+    let built_facts = w.count_codes(t.book.codes_of_kind(Kind::Factory));
     if w.frame >= frame
         && home_defense_count(t) < target
         && cash >= knobs.get(P::EconomyFortifyCash)
+        && ((built_refs >= 2 && built_facts >= 2) || cash >= 3000)
     {
         let mut best: Option<(i32, String)> = None;
         for o in &w.offers {

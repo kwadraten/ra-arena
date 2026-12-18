@@ -250,7 +250,7 @@ impl Ride {
             self.goal = goal;
         }
         let unload = t.w.actions(v).find(|x| x["kind"] == "unload");
-        let seated = unload.is_some() || text(v.raw, "mode") == "repair";
+        let seated = t.w.loaded(v);
         let rider = t.ids.get(self.rider);
         if !self.aboard {
             if rider.is_none() && self.sent.is_some_and(|f| now.saturating_sub(f) <= 160) && seated

@@ -376,6 +376,13 @@ impl Retreat {
         let now = t.w.frame;
         self.leaving.clear();
         self.protecting.clear();
+        let defending = t.intel.directive.operation.rush_defense.is_some()
+            || t.intel.directive.phase == Phase::Contain
+            || t.intel.directive.local_pressure > 0;
+        if defending {
+            self.flights.clear();
+            return;
+        }
         if !t.policy.knobs.on("disengage") || self.last.is_some_and(|f| now <= f || now - f > 96) {
             self.flights.clear();
         }

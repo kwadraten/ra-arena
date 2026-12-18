@@ -186,7 +186,7 @@ impl Ferry {
                 tasks.interrupted += 1;
                 return false;
             };
-            let has_unload = t.w.actions(u).any(|a| a["kind"] == "unload");
+            let has_unload = t.w.loaded(u);
             if let Some(b) = &mut boat.boarding {
                 if let Some(ro) = t.ids.get(b.rider) {
                     b.last_pos = ro.pos;

@@ -250,7 +250,7 @@ class OptimizationTests(unittest.TestCase):
             # Single pair per iter: iter 0 has p2 opponent forfeit, iter 1 & 2 are valid.
             out_dir = root / "spsa_skip"
             league_args = SimpleNamespace(
-                maps=["PCOFDUNE.MAP"], side=6, enemy_side=0, opponent="stardust",
+                maps=["PCOFDUNE.MAP"], side=6, enemy_side=0, opponent="opponent-bot",
                 seed_base=100, frames=160, timeout=10,
             )
             calls = []
@@ -290,7 +290,7 @@ class OptimizationTests(unittest.TestCase):
             out_multi = root / "spsa_multi"
             cfg_multi = spsa.SpsaConfig(a=0.4, c=0.1, A=2.0, iterations=1, seed=11)
             league_multi = SimpleNamespace(
-                maps=["PCOFDUNE.MAP"], side=6, enemy_side=0, opponent="stardust",
+                maps=["PCOFDUNE.MAP"], side=6, enemy_side=0, opponent="opponent-bot",
                 seed_base=200, frames=160, timeout=10, pairs_per_iter=2,
             )
             multi_outcomes = [
@@ -353,7 +353,7 @@ class OptimizationTests(unittest.TestCase):
             league_args = SimpleNamespace(
                 bot=bot, judge=judge, host=host, game=game, rules=rules, art=art,
                 terrain=None, maps=["PCOFDUNE.MAP", "TOUROFEGYPT.MAP"],
-                side=6, enemy_side=0, opponent="stardust",
+                side=6, enemy_side=0, opponent="opponent-bot",
                 seed_base=200, frames=160, timeout=10, pairs_per_iter=2,
             )
 
@@ -613,7 +613,7 @@ class CheckpointAndSelectionTests(unittest.TestCase):
         with TemporaryDirectory() as tmp:
             root = Path(tmp)
             league_args = SimpleNamespace(
-                maps=["PCOFDUNE.MAP"], side=6, enemy_side=0, opponent="stardust", seed_base=100,
+                maps=["PCOFDUNE.MAP"], side=6, enemy_side=0, opponent="opponent-bot", seed_base=100,
                 frames=160, timeout=10, select_panels=4, select_seed_base=900, select_candidates=2,
             )
             env = {"bot": root / "bot", "judge": root / "j", "host": root / "h", "game": root / "g",

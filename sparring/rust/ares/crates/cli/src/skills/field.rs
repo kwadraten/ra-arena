@@ -88,7 +88,7 @@ impl Manager {
                 || !free(&rid)
                 || car.hp.is_some_and(|hp| hp <= 35)
                 || car.pos.d(rider.pos) > 196
-                || loaded(t, car)
+                || t.w.loaded(car)
                 || !away_from_fire(t, car.pos)
                 || !away_from_fire(t, rider.pos)
                 || near_priority_job(t, rider.pos)
@@ -192,7 +192,7 @@ impl Visit {
                 };
                 if age >= 224
                     || tasks.occupied.contains(&self.rider)
-                    || loaded(t, car)
+                    || t.w.loaded(car)
                     || tasks.occupied.contains(&self.patient)
                     || near_priority_job(t, r.pos)
                     || !away_from_fire(t, car.pos)
@@ -219,7 +219,7 @@ impl Visit {
         if !medic(t, car) {
             // Returning passengers get new aliases. Require the disappearance
             // of the repair mode and one newly tracked nearby engineer.
-            if self.unload.is_some_and(|f| now.saturating_sub(f) <= 96) && !loaded(t, car) {
+            if self.unload.is_some_and(|f| now.saturating_sub(f) <= 96) && !t.w.loaded(car) {
                 let arrivals = t
                     .ids
                     .units

@@ -248,7 +248,7 @@ class DatasetTests(unittest.TestCase):
                     {"id": "0003", "map": "XMP32S8.MAP", "side": 0, "enemy_side": 6,
                      "opponent": "script", "seed": 4, "swap": False, "outcome": "error", "frames": 0},
                     {"id": "0004", "map": "XMP32S8.MAP", "side": 0, "enemy_side": 6,
-                     "opponent": "stardust", "seed": 5, "swap": False, "outcome": "invalid",
+                     "opponent": "opponent-bot", "seed": 5, "swap": False, "outcome": "invalid",
                      "opponent_forfeit": True, "frames": 120},
                 ]
             }

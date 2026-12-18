@@ -331,6 +331,7 @@ impl Investment {
                 || now < self.cooldown
                 || t.intel.directive.trade.active()
                 || t.intel.directive.operation.cut_off()
+                || crate::campaign::rushing(t)
             {
                 return;
             }

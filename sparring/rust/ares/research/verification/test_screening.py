@@ -114,7 +114,7 @@ class ScreenTest(unittest.TestCase):
             folder = root / "0000"
             (folder / "match").mkdir(parents=True)
             case = ev.Case(
-                map="PCOFDUNE.MAP", own=6, enemy=0, opponent="stardust",
+                map="PCOFDUNE.MAP", own=6, enemy=0, opponent="opponent-bot",
                 seats=(0, 1), seed=42, shroud=True, frames=600, credits=10000, units=0,
             )
             arm = ex.Arm(name="base", style="balanced", nodes=192, planner="asymmetric", free=4, tune=())
@@ -136,13 +136,13 @@ class ScreenTest(unittest.TestCase):
                     "gameMode": "yr:battle", "crates": False,
                     "lineup": [
                         {"bot": "ares", "side": 6, "waypoint": 0},
-                        {"bot": "stardust", "side": 0, "waypoint": 1},
+                        {"bot": "opponent-bot", "side": 0, "waypoint": 1},
                     ],
                 },
             }))
             opp_res = {
                 "status": "forfeit", "winner": "p1", "timingFault": False,
-                "bots": {"p1": "ares", "p2": "stardust"},
+                "bots": {"p1": "ares", "p2": "opponent-bot"},
                 "faults": {"p2": "process_exited"},
                 "seed": 42, "frames": [120], "platformStalls": [0, 0],
             }

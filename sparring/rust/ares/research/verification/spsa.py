@@ -529,7 +529,7 @@ def _league_ns(out_dir, env, scenario, params_path, frames, timeout):
         params=params_path,
         tap=False,
         superweapons=False,
-        redeploy=False,
+        redeploy=True,
         crates=False,
         mode=None,
         diagnostics=True,
@@ -542,7 +542,7 @@ def _league_ns(out_dir, env, scenario, params_path, frames, timeout):
         units=0,
         trace=False,
         fixture=None,
-        stage=ROOT / "runtime/cpp-sparring",
+        stage=ROOT / "runtime/cpp-bots",
     )
 
 

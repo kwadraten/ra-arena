@@ -22,9 +22,7 @@ fn stencil(p: Cell, r: i32) -> [Cell; 9] {
 }
 
 fn useful(t: &Turn, p: Cell) -> bool {
-    t.map.in_playfield(p)
-        && !t.map.visible(p)
-        && t.map.age(p, t.w.frame).is_none_or(|age| age >= 900)
+    t.map.in_playfield(p) && t.map.unscouted(p, t.w.frame, 900)
 }
 
 /// Prefer likely production, then unknown starting positions and contested income.

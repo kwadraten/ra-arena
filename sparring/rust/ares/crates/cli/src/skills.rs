@@ -58,9 +58,6 @@ fn bomb(code: &str) -> bool {
 fn marksman(code: &str) -> bool {
     crate::knowledge::contains_code(crate::knowledge::CodeSet::Marksman, code)
 }
-fn loaded(turn: &Turn, o: Object) -> bool {
-    turn.w.actions(o).any(|a| a["kind"] == "unload") || text(o.raw, "mode") == "repair"
-}
 fn medic(turn: &Turn, o: Object) -> bool {
     text(o.raw, "mode") == "repair" || turn.w.actions(o).any(|a| a["kind"] == "repair_vehicle")
 }
@@ -190,7 +187,7 @@ impl Manager {
                 return false;
             };
             let passenger = turn.ids.get(m.rider);
-            let seat = loaded(turn, u);
+            let seat = turn.w.loaded(u);
             if let Some(f) = m.unload
                 && passenger.is_none()
                 && !seat
@@ -237,7 +234,7 @@ impl Manager {
             if self.rides.contains_key(&cid)
                 || self.cool.contains_key(&cid)
                 || self.healing.contains_key(&cid)
-                || loaded(turn, u)
+                || turn.w.loaded(u)
                 || tasks.occupied.contains(&cid)
             {
                 continue;

@@ -233,7 +233,7 @@ pub fn apply(w: &World, b: &Book, intel: &mut Intel, policy: Policy) {
             .take(16)
             .any(|v| text(v, "name") == *owner && v["human"] == false);
         if let Some(model) = intel.knowledge.enemies.get(*owner) {
-            g.other = (model.income900 - i64::from(g.oil)).clamp(0, 10000) as i32;
+            g.other = (model.income900_estimate() - i64::from(g.oil)).clamp(0, 10000) as i32;
         }
         let unit = b.get(g.product, "vehicle", 0, None);
         if g.product.is_empty() || !unit.cost_known || unit.price <= 0 || b.build_speed <= 0 {

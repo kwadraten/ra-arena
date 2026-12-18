@@ -30,6 +30,23 @@ fn static_geometry_allows_route_estimates_but_is_not_observation() {
 }
 
 #[test]
+fn unscouted_requires_inside_hidden_and_stale() {
+    let mut g = corridor();
+    let v = view(16, "gggggg");
+    g.update(&World::read(&v).unwrap());
+    assert!(g.visible(Cell(13, 7)));
+    assert!(!g.unscouted(Cell(13, 7), 16, 0));
+    assert!(g.unscouted(Cell(14, 7), 16, 0));
+    let v = view(144, "000000gggggg");
+    g.update(&World::read(&v).unwrap());
+    assert_eq!(g.age(Cell(13, 7), 144), Some(128));
+    assert!(g.unscouted(Cell(13, 7), 144, 128));
+    assert!(!g.unscouted(Cell(13, 7), 144, 129));
+    assert!(!g.unscouted(Cell(-1, 0), 144, 0));
+    assert!(!g.unscouted(Cell(512, 0), 144, 0));
+}
+
+#[test]
 fn empty_frontier_is_cached_until_walkability_or_origin_changes() {
     let mut g = corridor();
     for f in (0..=640).step_by(16) {

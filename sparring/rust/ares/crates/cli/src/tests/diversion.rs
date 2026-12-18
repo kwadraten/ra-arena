@@ -143,7 +143,7 @@ fn temporary_one_vehicle_diversion_uses_current_object_then_rejoins() {
         actions.contains(&"r:0:move_target:c:foot".to_owned()),
         "{actions:?}"
     );
-    advance(&mut v, 1);
+    advance(&mut v, 1); // x
     v["enemies"][1]["id"] = json!("renamed");
     let pending = bot.decide(&v).unwrap();
     assert!(pending.is_empty(), "{pending:?}");
@@ -212,4 +212,86 @@ fn cell_fallback_must_aim_beyond_foot_and_have_visible_landing() {
     }
     let orders = b.decide(&v).unwrap();
     assert!(orders.contains(&"r:0:march:c:8:7".into()), "{orders:?}");
+}
+
+fn tank(id: &str, x: i32, y: i32) -> Value {
+    let mut u = obj(id, "APOC", x);
+    u["y"] = json!(y);
+    u["category"] = json!("vehicle");
+    u["health"] = json!(100);
+    u["capabilities"] = json!(["move_target", "march"]);
+    u
+}
+
+fn soldier(id: &str, x: i32, y: i32) -> Value {
+    let mut u = obj(id, "I", x);
+    u["y"] = json!(y);
+    u["category"] = json!("infantry");
+    u
+}
+
+#[test]
+fn crush_reach_uses_squared_cell_distance() {
+    let (mut bot, mut v) = situation("");
+    v["units"] = json!([tank("a", 4, 7)]);
+    v["actions"] = json!([{"id":"hita","unit":"a","kind":"attack","target":"structure"}]);
+    // Four cells away: squared distance 16 used to exceed the default reach 10.
+    v["enemies"] = json!([obj("structure", "BASE", 10), soldier("foot", 8, 7)]);
+    v["enemies"][0]["category"] = json!("building");
+    let actions = bot.decide(&v).unwrap();
+    assert!(
+        actions.iter().any(|s| s == "r:0:move_target:a:foot"),
+        "{actions:?}"
+    );
+}
+
+#[test]
+fn firefight_allows_concurrent_crushers_and_keeps_others_firing() {
+    let (mut bot, mut v) = situation("");
+    v["units"] = json!([tank("a", 4, 5), tank("b", 4, 7)]);
+    let mut foe = obj("foe", "APOC", 7);
+    foe["category"] = json!("vehicle");
+    foe["health"] = json!(100);
+    v["enemies"] = json!([soldier("f1", 7, 5), foe]);
+    v["enemies"][1]["y"] = json!(7);
+    v["exploredTerrain"] = json!([
+        {"x":2,"y":5,"cells":"gggggggggggg"},
+        {"x":2,"y":6,"cells":"gggggggggggg"},
+        {"x":2,"y":7,"cells":"gggggggggggg"}
+    ]);
+    v["actions"] = json!([
+        {"id":"hita","unit":"a","kind":"attack","target":"foe"},
+        {"id":"hitb","unit":"b","kind":"attack","target":"foe"}
+    ]);
+    let actions = bot.decide(&v).unwrap();
+    assert!(
+        actions.iter().any(|s| s == "r:0:move_target:a:f1"),
+        "{actions:?}"
+    );
+    assert!(actions.iter().any(|s| s == "hitb"), "{actions:?}");
+    advance(&mut v, 1);
+    v["units"] = json!([tank("a", 4, 5), tank("c", 4, 6)]);
+    v["enemies"]
+        .as_array_mut()
+        .unwrap()
+        .push(soldier("f3", 10, 6));
+    v["actions"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"hitc","unit":"c","kind":"attack","target":"f3"}));
+    let next = bot.decide(&v).unwrap();
+    assert!(next.iter().any(|s| s == "r:1:move_target:c:f3"), "{next:?}");
+}
+
+#[test]
+fn unknown_own_health_does_not_block_crossing() {
+    let (mut bot, mut v) = situation("");
+    for u in v["units"].as_array_mut().unwrap() {
+        u.as_object_mut().unwrap().remove("health");
+    }
+    let actions = bot.decide(&v).unwrap();
+    assert!(
+        actions.iter().any(|s| s.contains("move_target:")),
+        "{actions:?}"
+    );
 }

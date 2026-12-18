@@ -113,6 +113,11 @@ impl Commander {
         if !t.policy.knobs.on("campaign-search")
             || !t.policy.knobs.on("disengage")
             || !t.policy.knobs.on("wounded-rear")
+            || t.intel.directive.phase == Phase::Finish
+            || t.intel.directive.operation.rush_defense.is_some()
+            || t.intel.directive.phase == Phase::Contain
+            || t.intel.directive.local_pressure > 0
+            || members.len() >= 6
         {
             return posts;
         }

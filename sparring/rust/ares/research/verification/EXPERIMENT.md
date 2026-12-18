@@ -24,7 +24,7 @@ python -B $tool --run --allow-training --out runs/ares-paired-example --judge-re
 
 ## 设计矩阵
 
-* --map 接受 PCOFDUNE.MAP、XMP32S8.MAP、XHAILMARY.MAP、TOUROFEGYPT.MAP。--side、--enemy-side 接受 0–9。各轴可列多个值，按笛卡尔积运行。--opponent 可选 native-easy、native-medium、native-brutal 和 Ares 的各 planner。此工具不读取其他陪练的实现或采样结果。旧陪练黑盒交叉验证由裁判独立承担。
+* --map 接受 PCOFDUNE.MAP、XMP32S8.MAP、XHAILMARY.MAP、TOUROFEGYPT.MAP。--side、--enemy-side 接受 0–9。各轴可列多个值，按笛卡尔积运行。--opponent 可选 native-easy、native-medium、native-brutal 和 Ares 的各 planner。此工具不读取其他陪练的实现或采样结果。跨陪练黑盒交叉验证由裁判独立承担。
 * 同图、己方国家、敌方国家、对手、随机种子、出生点方向、shroud 组成精确配对键。--seat both 保留 Ares 为 p1 并交换两个地图起点。不会轮换 p1/p2 协议顺序，存在玩家顺序效应。shroud 每组分别为开和关。--fog 是另一个独立开关，默认关。--redeploy、--superweapons 对所有组一致。主机、规则、地图摘要、资金、单位、帧限、对手预算必须固定。配置证据见每局 config.json 及各批 inputs.json。
 * 训练种子和留出种子必须为正 31 位整数，不得重叠或重复。所有地图、双方、起点与遮罩共享同一划分。只检验新种子的泛化，不代表未知国家、地图和对手。应事前独立选种并隔离留出种子。若看过留出后再修策略，下一轮须另开全新留出组。程序拒绝本次交叉和目录复用，无法证明其他实验从未看过某个种子。
 * 默认 base 为 asymmetric、balanced、free=4、nodes=192。每个 --candidate 是一个命名的离散参数点。可重复使用完整候选表达式形成小型网格。命名用小写字母开头，不得重复、冒用 base 或重复同一配置。未显式传入的 Rust 参数按固定的同一二进制默认值处理。显式写出默认值有可能与省略参数产生相同效果，审查时还需比对实际设置。

@@ -246,6 +246,13 @@ impl Geography {
         let seen = self.last_seen[idx(p)?].checked_sub(1)?;
         Some(now.saturating_sub(seen))
     }
+    /// Inside the atlas, currently unseen, and never seen or not seen for at
+    /// least `min_age` frames. A missing history counts as fully stale.
+    pub fn unscouted(&self, p: Cell, now: u32, min_age: u32) -> bool {
+        self.atlas.inside(p)
+            && !self.visible(p)
+            && self.age(p, now).is_none_or(|age| age >= min_age)
+    }
     pub fn can_cross(&self, a: Cell, b: Cell) -> bool {
         let (Some(i), Some(j)) = (idx(a), idx(b)) else {
             return false;

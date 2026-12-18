@@ -42,6 +42,135 @@ pub(super) fn count_for(core: usize, capacity: usize) -> usize {
     capacity.clamp(1, lanes)
 }
 
+/// Group count policy:
+/// - Below 20 units, keep a single unified group.
+/// - At 20+ units, split into ~10-unit groups each having at least 6 armored units.
+pub(super) fn group_count(total: usize, core: usize, capacity: usize) -> usize {
+    if total < 20 {
+        return 1;
+    }
+    let by_size = total / 10;
+    let by_armor = core / 6;
+    capacity.clamp(1, by_size.min(by_armor).max(1))
+}
+
+/// Evaluate whether `group` wins a Lanchester Square Law engagement against
+/// enemy units/defenses within `radius` cells of `target`.
+pub(super) fn lanchester_can_win(t: &Turn, group: &[Member], target: Cell, radius: i32) -> bool {
+    if !t.policy.knobs.on("lanchester-power") || group.is_empty() {
+        return true;
+    }
+    use ares_strategy::lanchester::{EngagementContext, ForceEntry, evaluate};
+    let mut own_entries = Vec::new();
+    for m in group.iter().take(48) {
+        if !m.s.body_known {
+            continue;
+        }
+        let dist = m.u.pos.d(target).isqrt();
+        let arrival = (dist * SCALE / m.s.speed.max(1)).clamp(0, 1200) as u32;
+        own_entries.push(ForceEntry {
+            profile: m.s.lanchester_profile(0),
+            count_hundredths: 100,
+            arrival_frame: arrival,
+            hp_pct: m.u.hp.unwrap_or(100).clamp(1, 100),
+        });
+    }
+    if own_entries.is_empty() {
+        return true;
+    }
+    let r2 = radius * radius;
+    let mut enemy_entries = Vec::new();
+    for (idx, e) in t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy)
+        .take(48)
+        .enumerate()
+    {
+        if !e.stats.body_known || e.center().d(target) > r2 {
+            continue;
+        }
+        enemy_entries.push(ForceEntry {
+            profile: e.stats.lanchester_profile((idx + 1) as u16),
+            count_hundredths: 100,
+            arrival_frame: 0,
+            hp_pct: e.object.hp.unwrap_or(100).clamp(1, 100),
+        });
+    }
+    if enemy_entries.is_empty() {
+        return true;
+    }
+    let ctx = EngagementContext::default();
+    evaluate(&own_entries, &enemy_entries, &ctx).win_prob_bps >= 5200
+}
+
+/// Compute a walkable centroid for merging groups.
+pub(super) fn merge_centroid(t: &Turn, members: &[Member]) -> Option<Cell> {
+    if members.is_empty() {
+        return None;
+    }
+    let sx: i32 = members.iter().map(|m| m.u.pos.0).sum();
+    let sy: i32 = members.iter().map(|m| m.u.pos.1).sum();
+    let n = members.len() as i32;
+    let raw = Cell(sx / n, sy / n);
+    let ok = |p: Cell| {
+        t.map.atlas.inside(p) && (!t.map.has_terrain() || (t.map.walk(p) && !t.map.obstruction(p)))
+    };
+    if ok(raw) {
+        return Some(raw);
+    }
+    for r in 1..=4 {
+        for (dx, dy) in [
+            (r, 0),
+            (-r, 0),
+            (0, r),
+            (0, -r),
+            (r, r),
+            (-r, r),
+            (r, -r),
+            (-r, -r),
+        ] {
+            let p = Cell(raw.0 + dx, raw.1 + dy);
+            if ok(p) {
+                return Some(p);
+            }
+        }
+    }
+    members.first().map(|m| m.u.pos)
+}
+
+/// Choose a step from `from` toward `to` that avoids enemy fire when the direct
+/// line is exposed.
+pub(super) fn avoid_enemy_step(t: &Turn, from: Cell, to: Cell, s: Stats) -> Cell {
+    let mid = Cell((from.0 + to.0) / 2, (from.1 + to.1) / 2);
+    if withdraw::exposed(t, mid, s) == 0 && withdraw::exposed(t, to, s) == 0 {
+        return to;
+    }
+    let dx = to.0 - from.0;
+    let dy = to.1 - from.1;
+    let len = (dx * dx + dy * dy).isqrt().max(1);
+    let px = (-dy * 8 / len).clamp(-10, 10);
+    let py = (dx * 8 / len).clamp(-10, 10);
+    let candidates = [
+        to,
+        Cell(mid.0 + px, mid.1 + py),
+        Cell(mid.0 - px, mid.1 - py),
+        Cell(from.0 + px, from.1 + py),
+        Cell(from.0 - px, from.1 - py),
+        t.w.home,
+    ];
+    candidates
+        .into_iter()
+        .filter(|&p| {
+            t.map.atlas.inside(p)
+                && (!t.map.has_terrain() || (t.map.walk(p) && !t.map.obstruction(p)))
+                && !t.intel.knowledge.avoid(from, p)
+        })
+        .min_by_key(|&p| (withdraw::exposed(t, p, s), p.d(to)))
+        .unwrap_or(to)
+}
+
 fn strength(d: Stats, health: i32) -> i32 {
     crate::valuation::strength(d, health).min(8500)
 }
@@ -262,7 +391,11 @@ impl Commander {
             .iter()
             .any(|e| e.enemy && e.stats.building && e.center().d(objective) < 400);
         let wide = long && t.policy.knobs.on("lanes");
-        let lanes = count_for(core, if wide { self.network.lanes.len() } else { 1 });
+        let lanes = group_count(
+            free.len(),
+            core,
+            if wide { self.network.lanes.len() } else { 1 },
+        );
         let routes = self.posts(t, a, objective, home, hubs, lanes);
         // Fast armor should not stop at a median occupied by slow foot units.
         // Foot soldiers are useful along the approach to a mine or producer.

@@ -362,16 +362,14 @@ pub(super) fn estimate(
         // p.field already contains the observed contacts in purchase
         // credits. A unit with poor anti-armor output is not evidence for
         // buying an additional hidden defender.
-        if t.policy.knobs.on("bayesian-intel") && !p.belief.hypotheses.is_empty() {
-            siege.hidden = p
-                .belief
-                .expected_hidden_army
-                .clamp(0, i64::from(tank.price) * 6) as i32;
-            siege.output900 = p.belief.expected_capacity900.clamp(0, 50000) as i32;
+        let posterior = t.policy.knobs.on("bayesian-intel") && !p.belief.hypotheses.is_empty();
+        let hidden = p.hidden_estimate();
+        siege.hidden = if posterior {
+            hidden.clamp(0, i64::from(tank.price) * 6) as i32
         } else {
-            siege.hidden = (p.plausible_reserve.max(0) / 4).min(i64::from(tank.price) * 4) as i32;
-            siege.output900 = p.production900.clamp(0, 50000) as i32;
-        }
+            (hidden.max(0) / 4).min(i64::from(tank.price) * 4) as i32
+        };
+        siege.output900 = p.capacity900_estimate().clamp(0, 50000) as i32;
     }
     siege.hidden += (age_base / 4).min(tank.price * 2);
     // A glimpse of one edge producer is not an observed empty capital.

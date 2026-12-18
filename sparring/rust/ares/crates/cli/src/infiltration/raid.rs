@@ -117,7 +117,7 @@ fn targets<'w>(t: &'w Turn, from: Cell) -> impl Iterator<Item = Prospect> + 'w {
                     .knowledge
                     .enemies
                     .get(&site.owner)
-                    .map_or(0, |e| e.income900.clamp(0, 3200) as i32);
+                    .map_or(0, |e| e.income900_estimate().clamp(0, 3200) as i32);
                 v += (500 + stream / 3) * t.book.spy_percent.clamp(0, 100) / 50;
             }
             if kind == Benefit::Power && moving >= 2 && t.book.spy_blackout > 0 {

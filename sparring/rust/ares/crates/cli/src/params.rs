@@ -291,8 +291,8 @@ registry! {
     (OperationsTechAssaultPct, "operations.tech_assault_pct", None, 85, 25, 150, "pct", "assault requirement scaling when the enemy high-tech target is present");
     (FrontsTechTargetBonus, "fronts.tech_target_bonus", Some("fronts"), 5000, 0, 20000, "score", "formation target bonus for an enemy laboratory or superweapon under tech threat");
     (EconomyFortifyFrame, "economy.fortify_frame", None, 3600, 0, 100000, "frames", "frame after which home-facing ground defenses are added");
-    (EconomyFortifyCount, "economy.fortify_count", None, 5, 0, 16, "count", "target number of home-facing ground defenses");
-    (EconomyFortifyCash, "economy.fortify_cash", None, 600, 0, 6000, "credits", "minimum cash before adding a home-facing defense");
+    (EconomyFortifyCount, "economy.fortify_count", None, 2, 0, 16, "count", "target number of home-facing ground defenses");
+    (EconomyFortifyCash, "economy.fortify_cash", None, 2400, 0, 6000, "credits", "minimum cash before adding a home-facing defense");
     (EconomyTeslaCrew, "economy.tesla_crew", None, 2, 0, 6, "count", "electric-assault infantry kept beside powered defenses");
     (SpecialChargeCooldown, "specials.charge_cooldown", Some("specials"), 64, 0, 600, "frames", "cooldown between recharge orders");
     (SpecialDrainRange, "specials.drain_range", Some("specials"), 16, 1, 32, "cells", "maximum approach distance for a drain weapon target");

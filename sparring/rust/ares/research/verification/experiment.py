@@ -108,7 +108,8 @@ def parse(argv, reg=None):
     p.add_argument("--timeout", type=int, default=1200)
     for k in ("host", "judge", "game", "bot", "terrain", "rules", "art"):
         p.add_argument("--" + k, type=Path)
-    for k in ("superweapons", "redeploy", "fog", "trace"):
+    p.add_argument("--redeploy", action=argparse.BooleanOptionalAction, default=True)
+    for k in ("superweapons", "fog", "trace"):
         p.add_argument("--" + k, action="store_true")
     a = p.parse_args(argv)
     for xs in (a.map, a.side, a.enemy_side, a.opponent, a.train_seed, a.holdout_seed):

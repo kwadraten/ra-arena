@@ -325,7 +325,7 @@ def cli():
     p.add_argument("--out",type=Path,required=True)
     for k,default in [("host",HOME/f"judge-rust/release/ra-arena-vera{EXE}"),("judge",HOME/f"judge-main/RaArena{EXE}"),
                       ("bot",HOME/f"target/fast/ares-bot{EXE}"),("game",ROOT/"runtime/yr"),
-                      ("baseline",HOME/f"m2-baseline{EXE}"),("stage",ROOT/"runtime/cpp-sparring"),
+                      ("baseline",HOME/f"m2-baseline{EXE}"),("stage",ROOT/"runtime/cpp-bots"),
                       ("rules",ROOT/"ini/rulesmd.ini"),("art",ROOT/"ini/artmd.ini")]:
         p.add_argument("--"+k,type=Path,default=default)
     p.add_argument("--layer",action="append",type=Path,default=[])
@@ -365,7 +365,8 @@ def cli():
     p.add_argument("--fog",action="store_true")
     p.add_argument("--short-game",action=argparse.BooleanOptionalAction,default=True)
     p.add_argument("--terrain",type=Path,help="validated terrain directory, files named MAPNAME.MAP.json")
-    for flag in ("superweapons","redeploy","swap","trace","public","crates"):
+    p.add_argument("--redeploy",action=argparse.BooleanOptionalAction,default=True)
+    for flag in ("superweapons","swap","trace","public","crates"):
         p.add_argument("--"+flag,action="store_true")
     p.add_argument("--diagnostics",action=argparse.BooleanOptionalAction,default=True)
     a=p.parse_args()
@@ -415,7 +416,7 @@ def cli():
             a.opponent=list(a.roster)
         if any(op not in a.roster for op in a.opponent):
             p.error("use --opponent entrants or explicit entrantNN keys with --entrants")
-    elif any(o not in (*DIFFICULTY,*PLANNERS,"baseline","iron","stardust","themelios","turtle","hydrogen") for o in a.opponent):
+    elif any(o not in (*DIFFICULTY,*PLANNERS,"baseline","hydrogen") for o in a.opponent):
         p.error("unknown opponent")
     if a.public_defender and not all(o in PLANNERS for o in a.opponent):
         p.error("--public-defender requires an independent Ares reference planner")

@@ -86,6 +86,51 @@ pub struct Estimate {
     pub capital: Option<Cell>,
     pub belief: ares_strategy::belief::BeliefSummary,
 }
+impl Estimate {
+    /// Enemy income per 900 frames: posterior where available, never below
+    /// the directly observed stream.
+    pub fn income900_estimate(&self) -> i64 {
+        self.belief.expected_income900.max(self.income900)
+    }
+    pub fn capacity900_estimate(&self) -> i64 {
+        self.belief.expected_capacity900.max(self.production900)
+    }
+    /// Hidden army credit: posterior expectation with hypotheses, otherwise
+    /// the conservative unseen-production reserve.
+    pub fn hidden_estimate(&self) -> i64 {
+        if self.belief.hypotheses.is_empty() {
+            self.plausible_reserve
+        } else {
+            self.belief.expected_hidden_army
+        }
+    }
+    pub fn cash_estimate(&self) -> i64 {
+        if self.belief.hypotheses.is_empty() {
+            self.plausible_reserve / 2
+        } else {
+            self.belief.expected_cash.max(0)
+        }
+    }
+    /// Standalone forecast used when no posterior is available: widen the
+    /// observed stream by one third to cover unseen production.
+    pub fn forecast_income900(&self) -> i64 {
+        if self.belief.hypotheses.is_empty() {
+            self.income900 * 4 / 3
+        } else {
+            self.income900_estimate()
+        }
+    }
+    pub fn forecast_capacity900(&self) -> i64 {
+        if self.belief.hypotheses.is_empty() {
+            self.production900 * 4 / 3
+        } else {
+            self.capacity900_estimate()
+        }
+    }
+    pub fn forecast_hidden(&self) -> i64 {
+        self.hidden_estimate() + self.hidden / 4
+    }
+}
 #[derive(Default)]
 pub struct Knowledge {
     pub links: crate::psychic::Links,
@@ -188,16 +233,8 @@ impl Knowledge {
                     continue;
                 }
             }
-            let cash = if p.belief.hypotheses.is_empty() {
-                p.plausible_reserve / 2
-            } else {
-                p.belief.expected_cash.max(0)
-            };
-            let income = if p.belief.expected_income900 > 0 {
-                p.belief.expected_income900
-            } else {
-                p.income900.max(300)
-            };
+            let cash = p.cash_estimate();
+            let income = p.income900_estimate().max(300);
             let wait = (cost - cash).max(0) * 900 / income.max(300);
             let eta = wait.saturating_add(frames).clamp(0, 100000) as u32;
             p.lab_eta = Some(frame.saturating_add(eta));
@@ -832,5 +869,43 @@ mod tech_timing_tests {
         assert!(fast < slow, "fast={fast} slow={slow}");
         assert_eq!(k.enemies["seen"].lab_eta, Some(4_800));
         assert!(slow > 4_800);
+    }
+
+    #[test]
+    fn posterior_estimates_floors_and_preposterior_fallbacks() {
+        let observed = Estimate {
+            income900: 900,
+            production900: 1_200,
+            plausible_reserve: 3_000,
+            hidden: 400,
+            ..Default::default()
+        };
+        assert_eq!(observed.income900_estimate(), 900);
+        assert_eq!(observed.capacity900_estimate(), 1_200);
+        assert_eq!(observed.hidden_estimate(), 3_000);
+        assert_eq!(observed.cash_estimate(), 1_500);
+        assert_eq!(observed.forecast_income900(), 1_200);
+        assert_eq!(observed.forecast_capacity900(), 1_600);
+        assert_eq!(observed.forecast_hidden(), 3_000 + 100);
+        let posterior = Estimate {
+            income900: 900,
+            production900: 1_200,
+            plausible_reserve: 3_000,
+            hidden: 400,
+            belief: ares_strategy::belief::BeliefSummary {
+                hypotheses: vec![Default::default()],
+                expected_hidden_army: 2_200,
+                expected_income900: 1_100,
+                expected_capacity900: 1_000,
+                expected_cash: 800,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        assert_eq!(posterior.income900_estimate(), 1_100);
+        assert_eq!(posterior.capacity900_estimate(), 1_200);
+        assert_eq!(posterior.hidden_estimate(), 2_200);
+        assert_eq!(posterior.cash_estimate(), 800);
+        assert_eq!(posterior.forecast_hidden(), 2_200 + 100);
     }
 }

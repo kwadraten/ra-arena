@@ -233,8 +233,7 @@ fn gap(s: Stats, c: OptionHit) -> i32 {
         && s.selected(&c.t.stats)
             .is_some_and(|slot| !slot.arcing && slot.effect == Effect::Damage)
     {
-        let (w, h) = c.t.stats.footprint;
-        (w + h) * 64
+        crate::ballistics::footprint_radius(c.t.stats.footprint, false)
     } else {
         0
     };

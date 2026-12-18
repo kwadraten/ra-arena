@@ -123,6 +123,23 @@ impl Tactics {
                 .filter_map(|t| {
                     let stats = turn.book.profile(t);
                     let enemy = w.enemy(t.id);
+                    // The dedicated oil planner owns known neutral derricks;
+                    // the generic engineer path only covers sites it cannot see.
+                    if !spy
+                        && !drone
+                        && !enemy
+                        && turn.book.kind(t.code) == Kind::Oil
+                        && turn.policy.knobs.on("oil-race")
+                        && turn.policy.knobs.on("economy")
+                        && turn
+                            .map
+                            .atlas
+                            .sites
+                            .iter()
+                            .any(|(k, p)| *p == t.pos && turn.book.kind(k) == Kind::Oil)
+                    {
+                        return None;
+                    }
                     if !spy
                         && !drone
                         && (raid && !enemy

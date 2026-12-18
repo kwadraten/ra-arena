@@ -33,11 +33,11 @@ fn demand(t: &Turn) -> usize {
     }
     let g = t.map;
     let n = g.atlas.opposite.is_some_and(|p| !g.visible(p));
-    let mut candidates = g.atlas.fields.iter().filter(|f| {
-        f.pos.d(t.w.home) > 256
-            && !g.visible(f.pos)
-            && g.age(f.pos, t.w.frame).is_none_or(|dt| dt > 1100)
-    });
+    let mut candidates = g
+        .atlas
+        .fields
+        .iter()
+        .filter(|f| f.pos.d(t.w.home) > 256 && g.unscouted(f.pos, t.w.frame, 1101));
     let unvisited = candidates.by_ref().take(4).count();
     if rushing(t) && (n || t.intel.directive.scout.is_some() || unvisited > 0) {
         return t
@@ -109,9 +109,8 @@ impl Commander {
         {
             for (i, l) in self.network.lanes.iter().enumerate() {
                 if let Some(p) = l.entry
-                    && !t.map.visible(p)
+                    && t.map.unscouted(p, t.w.frame, 640)
                     && !self.retry.contains_key(&p)
-                    && t.map.age(p, t.w.frame).is_none_or(|age| age >= 640)
                     && !t.intel.knowledge.hazards.iter().any(|h| h.contains(p))
                 {
                     entries.push((t.map.age(p, t.w.frame), i, p));
@@ -159,7 +158,42 @@ impl Commander {
                 .map(|p| p.mission.goal);
             goals.extend(old);
             let lanes = self.network.lanes.len().max(1);
-            let preferred = (old.is_none()).then(|| self.scout_lane.get() % lanes);
+            let preferred = if let Some(prev) = self
+                .routes
+                .get(&id)
+                .filter(|p| p.mission.role == Role::Scout)
+            {
+                prev.mission.lane % lanes
+            } else {
+                self.scout_lane.get() % lanes
+            };
+            let lane_waypoint = self
+                .network
+                .lanes
+                .get(preferred)
+                .filter(|l| l.cells.len() > 4)
+                .and_then(|l| {
+                    l.cells
+                        .iter()
+                        .copied()
+                        .find(|&p| {
+                            g.atlas.inside(p)
+                                && p.d(t.w.home) > 14 * 14
+                                && !g.visible(p)
+                                && g.unscouted(p, t.w.frame, 640)
+                                && !self.retry.contains_key(&p)
+                                && !t.intel.knowledge.avoid(from, p)
+                                && selected.iter().all(|q| q.d(p) >= 16)
+                        })
+                        .or_else(|| {
+                            l.entry.filter(|&p| {
+                                g.unscouted(p, t.w.frame, 640)
+                                    && !self.retry.contains_key(&p)
+                                    && !t.intel.knowledge.avoid(from, p)
+                                    && selected.iter().all(|q| q.d(p) >= 16)
+                            })
+                        })
+                });
             let entrance = entries
                 .iter()
                 .filter(|(_, _, p)| {
@@ -167,7 +201,7 @@ impl Commander {
                 })
                 .max_by_key(|(age, i, p)| {
                     (
-                        i32::from(preferred == Some(*i % lanes)),
+                        i32::from(preferred == *i % lanes),
                         Some(*p) == old,
                         age.unwrap_or(u32::MAX),
                         Reverse(from.d(*p)),
@@ -193,9 +227,12 @@ impl Commander {
                     let urgency = g.age(*p, t.w.frame).map_or(1900, |x| x.min(1700) as i32);
                     (priority + urgency - from.d(*p).isqrt() * 25, Reverse(*p))
                 });
-            if let Some(p) = entrance.map(|e| e.2).or(best) {
-                let lane = entrance
-                    .map_or_else(|| selected.len() % self.network.lanes.len().max(1), |e| e.1);
+            if let Some(p) = lane_waypoint.or_else(|| entrance.map(|e| e.2)).or(best) {
+                let lane = if lane_waypoint.is_some() {
+                    preferred
+                } else {
+                    entrance.map_or_else(|| selected.len() % lanes, |e| e.1)
+                };
                 a.assignments
                     .insert(id, Assignment::new(Role::Scout, p, 0, lane));
                 selected.push(p);

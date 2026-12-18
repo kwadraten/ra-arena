@@ -81,7 +81,17 @@ fn rush_defense(t: &Turn) -> Option<(Cell, Option<Cell>, Cell)> {
         .or(t.map.atlas.opposite)
         .or(t.intel.directive.objective)
         .unwrap_or(t.w.home);
-    Some((crate::fronts::defense_line(t, toward), focus, toward))
+    let bunker =
+        t.w.bases
+            .iter()
+            .filter(|b| {
+                let s = t.book.profile(**b);
+                (s.can_occupy || s.bunker) && b.pos.d(t.w.home) <= 30 * 30
+            })
+            .min_by_key(|b| b.pos.d(toward))
+            .map(|b| b.pos);
+    let anchor = bunker.unwrap_or_else(|| crate::fronts::defense_line(t, toward));
+    Some((anchor, focus, toward))
 }
 #[derive(Clone, Debug, Default)]
 pub struct Directive {
@@ -693,27 +703,9 @@ impl Commander {
                 .iter()
                 .any(|x| x.enemy && t.book.yard_for(x.object.code).is_some());
             let own_income900 = b.income.max(0) / 4;
-            let enemy_income900 = pro.map_or(0, |p| {
-                if p.belief.expected_income900 > 0 {
-                    p.belief.expected_income900
-                } else {
-                    p.income900
-                }
-            });
-            let enemy_capacity900 = pro.map_or(0, |p| {
-                if p.belief.expected_capacity900 > 0 {
-                    p.belief.expected_capacity900
-                } else {
-                    p.production900
-                }
-            });
-            let enemy_hidden = pro.map_or(0, |p| {
-                if !p.belief.hypotheses.is_empty() {
-                    p.belief.expected_hidden_army
-                } else {
-                    p.plausible_reserve
-                }
-            });
+            let enemy_income900 = pro.map_or(0, |p| p.income900_estimate());
+            let enemy_capacity900 = pro.map_or(0, |p| p.capacity900_estimate());
+            let enemy_hidden = pro.map_or(0, |p| p.hidden_estimate());
             let ore_rem = if b.income > 0 && b.claim > 0 {
                 ((b.claim * 3600 / b.income.max(1)).clamp(0, 12000)) as u32
             } else {

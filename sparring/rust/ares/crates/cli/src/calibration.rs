@@ -67,14 +67,12 @@ fn loss(full: i32, before: i32, after: i32) -> Option<(i32, i32)> {
 }
 
 pub(crate) fn distance(u: Object, t: Target) -> i32 {
-    let (w, h) = if t.stats.building {
+    let size = if t.stats.building {
         t.stats.footprint
     } else {
         (1, 1)
     };
-    let x = (u.pos.0 - t.center().0) * SCALE + (1 - w) * SCALE / 2;
-    let y = (u.pos.1 - t.center().1) * SCALE + (1 - h) * SCALE / 2;
-    ((i64::from(x).pow(2) + i64::from(y).pow(2)) as u64).isqrt() as i32
+    crate::ballistics::structure_center_distance(u.pos, t.center(), size)
 }
 fn eligible(s: Stats, t: Stats) -> Option<Hit> {
     let slot = s.primary;

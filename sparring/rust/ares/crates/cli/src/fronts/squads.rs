@@ -266,6 +266,7 @@ impl Roster {
                 let p = m.u.pos;
                 if t.intel.directive.operation.advancing
                     && crate::valuation::anti_air(m.s).0 > 0
+                    && !nearby.iter().any(|e| e.stats.air)
                     && t.intel
                         .directive
                         .operation

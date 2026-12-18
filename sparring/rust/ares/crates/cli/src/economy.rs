@@ -453,6 +453,17 @@ pub fn plan<'a>(
         if tasks.retiring.contains(&b.pos) || market.recovering().is_some() {
             continue;
         }
+        let dying = b.hp.is_some_and(|hp| hp > 0 && hp <= 22)
+            && !(book.kind(b.code) == Kind::ConYard && w.bases.len() == 1)
+            && turn.intel.targets.iter().any(|e| {
+                e.enemy
+                    && e.center().d(b.pos) <= 16 * 16
+                    && e.stats.hit(&turn.book.profile(b)).damage > 0
+            });
+        if dying && let Some(a) = w.actions(b).find(|a| a["kind"] == "sell") {
+            out.push((252, Offered(a)));
+            continue;
+        }
         let critical = crate::emergency::importance(book, b.code) >= 3
             || book.kind(b.code) == Kind::Power && slack < 80;
         // The current host only offers repair when the wrench is off.
@@ -661,12 +672,13 @@ pub fn plan<'a>(
     {
         want(priority, &[code]);
     }
+    let built_refs = w.count(&refinery);
     let factories = n(&factory);
     let miners = market.active;
     let tanks = n(TANK);
     let enemy_foot: usize = turn.intel.knowledge.enemies.values().map(|p| p.foot).sum();
     let rush = crate::campaign::rushing(turn);
-    let danger = market.imminent || rush;
+    let danger = market.imminent;
     if let Some(code) = crate::takeover::buy(turn, relay.staging || tasks.forward.is_some()) {
         want(233, &[code]);
     }
@@ -909,7 +921,8 @@ pub fn plan<'a>(
                 w.frame > 7400 || ranged || siege
             };
             if cash >= reserve
-                && (refs == 1
+                && (refs == 1 && factories >= 1
+                    || refs == 2 && !danger && tanks >= 5 && cash >= 2200
                     || yuri && refs < 3
                     || refs < econ.refinery_max_refs
                         && market.extension_gain > econ.refinery_gain_min
@@ -918,10 +931,20 @@ pub fn plan<'a>(
                         && miners < econ.refinery_expand_miners
                         && n(&radar) > 0)
             {
-                want(217, &refinery);
+                want(
+                    if refs == 1 {
+                        228
+                    } else if refs == 2 {
+                        224
+                    } else {
+                        217
+                    },
+                    &refinery,
+                );
             }
             if n(&radar) == 0
                 && cash >= econ.radar_cash_gate
+                && (built_refs >= 2 || cash >= 3400 || air || yuri)
                 && ((tanks >= econ.radar_tanks && !pressure)
                     || tanks >= econ.radar_pressure_tanks
                     || air
@@ -946,8 +969,9 @@ pub fn plan<'a>(
             }
             if factories == 1
                 && !danger
+                && built_refs >= 2
                 && miners >= econ.expand_miners
-                && tanks >= econ.second_factory_tanks
+                && (tanks >= econ.second_factory_tanks || tanks >= 2 && cash >= 2200)
                 && cash >= econ.expand_cash_gate
             {
                 want(237, &factory);
@@ -999,7 +1023,14 @@ pub fn plan<'a>(
                         && tanks >= econ.lab_super_tanks
                         && cash >= econ.lab_super_cash)
             {
-                want(219, &lab);
+                want(
+                    if built_refs >= 2 && tanks >= 5 && !danger {
+                        226
+                    } else {
+                        219
+                    },
+                    &lab,
+                );
             }
             if cash > 3500 && slack >= 200 && n(&["NAINDP", "GAOREP"]) == 0 {
                 want(188, &["GAOREP"]);
@@ -1007,26 +1038,29 @@ pub fn plan<'a>(
             let cannon_code = crate::knowledge::siege_code();
             let cannon = turn.book.get(cannon_code, "building", 0, None);
             if cannon.cost_known
-                && cash >= cannon.price + 500
+                && built_refs >= 2
+                && tanks >= 4
+                && cash >= cannon.price + 1000
                 && slack + cannon.power >= 0
                 && (n(&[cannon_code]) == 0 || danger && n(&[cannon_code]) < 2)
             {
-                want(219, &[cannon_code]);
+                want(214, &[cannon_code]);
             }
             if n(&["NABNKR"]) == 0
+                && (rush || danger)
                 && n(&["E2"]) >= 2
                 && cash >= 600
-                && tanks >= 1
                 && turn.book.get("NABNKR", "building", 0, None).can_occupy
             {
-                want(219, &["NABNKR"]);
+                want(226, &["NABNKR"]);
             }
             if n(&["NATBNK"]) == 0
-                && tanks >= 2
+                && (rush || danger)
+                && tanks >= 1
                 && cash >= 550
                 && turn.book.get("NATBNK", "building", 0, None).bunker
             {
-                want(219, &["NATBNK"]);
+                want(226, &["NATBNK"]);
             }
             if yuri && n(&["YAPSYT"]) == 0 && tanks >= 2 && cash >= 1500 && n(&radar) > 0 {
                 if installed_slack < 100 {
@@ -1060,13 +1094,18 @@ pub fn plan<'a>(
                     want(200, &power);
                 }
             }
-            if danger && cash >= 320 && n(&["GAPILL", "NALASR", "YAGGUN", "YAPSYT"]) < 2 {
-                want(216, &["GAPILL", "NALASR", "YAGGUN", "YAPSYT"]);
+            if danger
+                && cash >= 1200
+                && built_refs >= 2
+                && n(&["GAPILL", "NALASR", "YAGGUN", "YAPSYT"]) < 1
+            {
+                want(214, &["GAPILL", "NALASR", "YAGGUN", "YAPSYT"]);
             }
             let air_frame = turn.policy.knobs.get(P::EconomyAirDefenseFrame).max(0) as u32;
             let air_early = air || air_frame > 0 && w.frame >= air_frame;
             let air_cash = turn.policy.knobs.get(P::EconomyAirDefenseCash).max(0);
-            if air_early && cash >= air_cash && n(&["NASAM", "NAFLAK", "YAGGUN"]) < 2 {
+            let static_aa_cap = if air { 3 } else { 2 };
+            if air_early && cash >= air_cash && n(&["NASAM", "NAFLAK", "YAGGUN"]) < static_aa_cap {
                 want(215, &["NASAM", "NAFLAK", "YAGGUN"]);
             }
         }
@@ -1089,27 +1128,31 @@ pub fn plan<'a>(
             || miners < market.desired
                 && !pressure
                 && !danger
-                && tanks >= 3
-                && cash >= econ.miner_cash_gate
-                && (refs > 1 && miners < 3 || tanks >= 5 && miners < market.desired)
+                && built_refs >= 2
+                && tanks >= 4
+                && cash >= econ.miner_cash_gate.max(1600)
+                && (miners < 3 || tanks >= 6 && miners < market.desired)
         {
-            want(232, &miner);
+            want(if miners < 3 { 224 } else { 232 }, &miner);
         }
         let aa = &["FV", "HTK", "YTNK"];
         if tasks.outlook.rich
             && turn.policy.knobs.on("expansion")
             && !danger
+            && !pressure
             && !market.selling
             && market.destination.is_none()
-            && cash >= 2000
-            && tanks >= 3
+            && built_refs >= 2
+            && cash >= 2400
+            && tanks >= 4
             && miners < tasks.outlook.workers.min(market.desired)
-            && miners < 2 * refs
+            && miners < 2 * built_refs
             && w.count(&[yuri_links.yard]) == 0
         {
-            want(233, &["CMIN", "HARV"]);
+            want(221, &["CMIN", "HARV"]);
         }
-        if air && n(aa) < 1 + tanks / econ.aa_air_tank_divisor
+        let aa_min = if air { 2 } else { 1 };
+        if air && n(aa) < aa_min + tanks / econ.aa_air_tank_divisor
             || tanks >= econ.aa_tank_threshold && n(aa) < 1 + tanks / econ.aa_tank_divisor
         {
             want(230, aa);
@@ -1328,18 +1371,25 @@ pub fn plan<'a>(
         if !danger && n(&barracks) > 0 && cash >= 600 && crate::skills::open_seats(turn) > 0 {
             want(224, &["GGI", "FLAKT", "E1", "E2", "INIT"]);
         }
+        let enemy_deso = turn
+            .intel
+            .targets
+            .iter()
+            .any(|t| t.enemy && t.object.code == "DESO");
         let foot = &["GGI", "E1", "FLAKT", "E2", "INIT"];
-        let foot_target = if rush {
+        let foot_target = if enemy_deso && !air {
+            0
+        } else if rush {
             (turn.policy.knobs.get(P::EconomyRushFootBase).max(0) as usize
                 + tanks / 2
                 + enemy_foot / turn.policy.knobs.get(P::EconomyRushFootEnemyDiv).max(1) as usize)
-                .clamp(1, 24)
+                .clamp(1, if tanks < 5 { 4 } else { 6 })
         } else if seen_foot || air {
-            2 + tanks / 2
+            (2 + tanks / 2).min(if tanks < 5 { 4 } else { 8 })
         } else {
             2
         };
-        if n(foot) < foot_target + if danger { 3 } else { 0 }
+        if n(foot) < foot_target + if danger && !enemy_deso && tanks >= 4 { 2 } else { 0 }
             && (!advice.strained || danger || n(foot) == 0)
             && (danger && cash >= 420 || cash >= reserve || yuri && n(foot) == 0)
         {

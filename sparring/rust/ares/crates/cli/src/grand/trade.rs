@@ -431,7 +431,7 @@ fn unresolved(t: &Turn, owner: &str, away: &[Piece]) -> (bool, bool, u32) {
         uncertain = uncertain.saturating_add(144);
     }
     if let Some(e) = assets {
-        uncertain = uncertain.saturating_add((e.plausible_reserve.max(0) / 50).min(160) as u32);
+        uncertain = uncertain.saturating_add((e.hidden_estimate().max(0) / 50).min(160) as u32);
     }
     (missed, rebuilding, uncertain.min(1600))
 }

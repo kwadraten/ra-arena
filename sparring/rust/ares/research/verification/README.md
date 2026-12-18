@@ -19,9 +19,14 @@ python -B sparring/rust/ares/research/verification/replay.py summarize runs/<run
 
 `check` 用对局 config.json 记录的参数（剔除 `--diagnostics`/`--metrics`/`--tap` 三个 create_new 输出）重放，stdout 必须与 `.out` 逐字节一致，否则报首个不符行号与帧。`diverge` 对每个变体（`--variant 名=标志` 或 `--ablate-each` 取二进制注册表全部模块）比较应答流，记录首个分歧应答序号、tick 与对应输入帧；默认在首个分歧处终止，`--full` 继续统计全部不符步数（首个分歧后输入由基准行为产生，属离策略对照）。`summarize` 跨局汇总每变体的分歧率与首次分歧帧。`--bot` 可换别的构建回答“新二进制对旧观测是否改决策”；缺省用运行目录冻结的 ares-bot.exe，静态输入文件存在且与 inputs.json 哈希一致才允许复跑。输出一律在 `runs/` 下新建文件，不覆盖。
 
-## 消融、参数优化与离线学习管线
+## 消融（核心开发方法）与辅助离线管线
 
-`league.py`、`experiment.py`、`ablation.py` 与 `spsa.py` 默认单局上限均对齐上游 VERA AI `--ticks 60000`（60000 帧、`--timeout 1200` 秒）。`league.py` 另提供三项离线研究参数（不能与 `--planner baseline` 同用）：`--learn-log` 输出逐帧结构化日志 `ares.learn.jsonl.gz`；`--director-tau`（0–100000，默认 0）与 `--director-seed`（>=0，默认 0）控制 Director softmax 探索采样，仅用于离线采样探索，正式评测与 `offline.py` 复核禁止开启。
+**消融（Ablation）是 Ares 的核心开发与准入方法**；离线学习管线（`spsa.py`、`value.py`、`calibrate.py`、`offpolicy.py` 等）仅保留为辅助分析工具，**不作为主要开发方法**：
+
+1. **新打法消融准入**：调研人类与其它 Bot 打法后，尝试融入**贝叶斯战略—兰彻斯特战役—非对称搜索战术**体系；加入后必须与旧版基线实跑对战，**不能胜过旧版即消融不通过，不予合入**。
+2. **赛季前全量 Bot 消融**：新赛季前若 Ares 有更新，必须与仓库 `bots/` 内评测出的**所有 Bot** 进行对战消融（平局/超时不计为胜）。
+
+`league.py`、`experiment.py`、`ablation.py` 与 `spsa.py` 默认单局上限均对齐上游 VERA AI `--ticks 60000`（60000 帧、`--timeout 1200` 秒），且默认开启 `--redeploy`（`mcvRedeploy: true`）。`league.py` 另提供三项离线研究参数（不能与 `--planner baseline` 同用）：`--learn-log` 输出逐帧结构化日志 `ares.learn.jsonl.gz`；`--director-tau`（0–100000，默认 0）与 `--director-seed`（>=0，默认 0）控制 Director softmax 探索采样，仅用于离线采样探索，正式评测与 `offline.py` 复核禁止开启。
 
 - [ablation.py](ablation.py)：先 `design --out runs/<d>.json`（可用 `--diverge-summary` 跳过零触发模块、`--deps` 传播依赖）生成随机分组消融设计，再 `run --design runs/<d>.json --out runs/<out> --allow-training`（默认 60000 帧 / 1200 秒）运行配对并做岭回归（`--ridge`）与配对自助法（`--bootstrap`）；`analyze` 对 `--results` 或 `--results-dir` 离线重算。
 - [spsa.py](spsa.py)：`run --layer micro|macro|full --out runs/<out> --allow-training` 在归一化空间（`scale=log` 且 `min>0` 用对数尺度）执行配对 SPSA。参数集必须用 `--layer` 或 `--params-prefix`/`--param` 显式给出（未传 `--frames` 时三层分别默认 6000 / 30000 / 60000 帧）。`--initial-params` 指定起点，`--pairs-per-iter` 设每轮每臂对局数，`--timeout-score asset`（默认）给超时局打经快照核验的资产差密集分（`zero` 记 0），`--tap` 记录正臂输入。梯度只分给两臂被证明下了不同指令的参数：`--tap` 时用同一批录制输入重放负臂，整对应答相同则该轮梯度为零；`--activity` 传入 `activity` 的测量结果，剔除在录制上从不改变指令的参数；两者都没有时退回整数不等。每轮结束原子写入 `history.jsonl` 与 `state.json`，`--resume-state` 从中断处续跑。最终 `best-params.json` 只来自固定面板：起点、终点和 `--select-candidates` 个冻结试探臂在 `--select-panels` 局相同场景上与注册表基线配对比较（`selection.json` 记录各候选差值）；跨轮裸分只作诊断，不参与选优。注入评估函数时不跑对局，此时 `best-params.json` 是得分最高的试探臂，`selection.json` 标记 `held_out: false`。`activity --tap-game <dir> --layer ... --out runs/<a>.json` 对每个参数单独加减 `--delta`（归一化空间），在录制输入上重放并统计改变了指令的局数。`halving-plan` 计算连续减半预算表。

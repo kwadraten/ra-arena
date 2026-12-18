@@ -38,22 +38,24 @@ impl Stream {
             return None;
         }
         let (w, h) = t.stats.footprint;
-        let dx = i64::from((u.pos.0 - t.center().0) * SCALE + (1 - w) * SCALE / 2);
-        let dy = i64::from((u.pos.1 - t.center().1) * SCALE + (1 - h) * SCALE / 2);
-        let d = ((dx * dx + dy * dy) as u64).isqrt() as i32;
+        let (d, remaining) = crate::ballistics::structure_distance(
+            u.pos,
+            t.center(),
+            (w, h),
+            s.primary.arcing,
+            hit.range,
+        );
         if d < hit.min {
             return None;
         }
-        let reach = hit.range + if s.primary.arcing { 0 } else { (w + h) * 64 };
-        let remaining = (d - reach).max(0);
         if remaining > 4 * SCALE || remaining > 0 && s.speed <= 0 {
             return None;
         }
-        let travel = (remaining + s.speed.max(1) - 1) / s.speed.max(1);
+        let travel = crate::ballistics::approach_delay(remaining, s.speed);
         if travel > 96 {
             return None;
         }
-        let aim = if s.primary.inviso { 16 } else { 32 };
+        let aim = crate::ballistics::aim_delay(s.primary.inviso);
         Some(Self {
             first: travel + aim,
             period: hit.reload + 2,

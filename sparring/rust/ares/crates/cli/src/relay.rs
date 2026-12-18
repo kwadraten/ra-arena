@@ -865,9 +865,7 @@ impl Relay {
                 .iter()
                 .any(|&u| soldier(t, u) && u.pos.d(home) < 196)
             && let Some((&id, _)) = t.ids.units.iter().find(|(_, v)| {
-                t.book.facts(v.code).is_crew_carrier
-                    && v.pos.d(home) < 225
-                    && !w.actions(**v).any(|x| x["kind"] == "unload")
+                t.book.facts(v.code).is_crew_carrier && v.pos.d(home) < 225 && !w.loaded(**v)
             })
         {
             a.occupied.insert(id);

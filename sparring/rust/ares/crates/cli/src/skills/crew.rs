@@ -1,7 +1,7 @@
 //! Multi-seat and conventional combat crew boarding (BFRT / FV).
 //! Boarding exclusively uses offered `board` actions after stopping the carrier;
 //! it never issues `enter` toward a vehicle.
-use super::{away_from_fire, loaded, vehicle};
+use super::{away_from_fire, vehicle};
 use crate::{
     combat::{Activity, Turn},
     execute::{Intent, Plan},
@@ -60,7 +60,7 @@ impl Crew {
                 return false;
             };
             let s = turn.book.profile(u);
-            let seat = loaded(turn, u);
+            let seat = turn.w.loaded(u);
             if pending_unload.remove(&cid) && !seat && !track.passengers.is_empty() {
                 track.passengers.clear();
                 track.used_size = 0;
@@ -139,7 +139,7 @@ impl Crew {
             });
             let remaining = carrier.seats - track.used_size;
             let full = remaining <= 0
-                || (carrier.gunner && (loaded(turn, u) || !track.passengers.is_empty()));
+                || (carrier.gunner && (turn.w.loaded(u) || !track.passengers.is_empty()));
             if full || track.pending.is_some() {
                 continue;
             }
@@ -280,8 +280,7 @@ pub(crate) fn open_seats(turn: &Turn) -> usize {
         .iter()
         .filter(|u| {
             crate::knowledge::contains_code(crate::knowledge::CodeSet::Ifv, u.code)
-                && !turn.w.actions(**u).any(|a| a["kind"] == "unload")
-                && text(u.raw, "mode") != "repair"
+                && !turn.w.loaded(**u)
         })
         .count();
     let desired = open_crew + empty_fv.min(2);

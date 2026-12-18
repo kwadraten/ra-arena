@@ -10,12 +10,7 @@ pub(in crate::combat) fn distance(
     arcing: bool,
     range: i32,
 ) -> (i32, i32) {
-    let (w, h) = size;
-    let dx = (from.0 - at.0) * SCALE + (1 - w) * SCALE / 2;
-    let dy = (from.1 - at.1) * SCALE + (1 - h) * SCALE / 2;
-    let center = ((i64::from(dx).pow(2) + i64::from(dy).pow(2)) as u64).isqrt() as i32;
-    let radius = if arcing { 0 } else { (w + h) * 64 };
-    (center, (center - radius - range).max(0))
+    crate::ballistics::structure_distance(from, at, size, arcing, range)
 }
 
 pub(super) fn upper(full: i32, hp: Option<i32>) -> i32 {

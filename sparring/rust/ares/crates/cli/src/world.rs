@@ -189,6 +189,11 @@ impl<'a> World<'a> {
     pub fn actions(&self, u: Object) -> impl Iterator<Item = &'a Value> + '_ {
         self.by_actor.get(u.id).into_iter().flatten().copied()
     }
+    /// A transport carries a passenger when it offers an unload or is in a
+    /// repair/garrison mode. Both are public hints, not a manifest.
+    pub fn loaded(&self, o: Object) -> bool {
+        self.actions(o).any(|a| a["kind"] == "unload") || text(o.raw, "mode") == "repair"
+    }
     pub fn ore_at(&self, p: Cell) -> Option<bool> {
         self.ores
             .binary_search_by_key(&p, |e| e.0)

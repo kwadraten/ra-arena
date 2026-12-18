@@ -64,8 +64,8 @@ fn attack_time(f: &Fighter, c: OptionHit) -> Fire {
     if d < c.h.min || gap > 0 && f.stats.speed == 0 {
         return Fire::default();
     }
-    let approach = (gap + f.stats.speed.max(1) - 1) / f.stats.speed.max(1);
-    let aim = if f.stats.primary.inviso { 16 } else { 32 };
+    let approach = crate::ballistics::approach_delay(gap, f.stats.speed);
+    let aim = crate::ballistics::aim_delay(f.stats.primary.inviso);
     salvo(c.h, approach.max(f.ready) + aim)
 }
 fn class(book: &Book, t: Target) -> Kind {

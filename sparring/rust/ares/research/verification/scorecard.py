@@ -15,7 +15,7 @@ from interventions import metadata, fingerprint
 from league import DIFFICULTY, ROOT, sha, verdict, write
 
 VALID = ("win", "loss", "draw", "timeout")
-GROUP = {"legacy": "旧陪练", "entrants": "选手 Bot", "native": "内置 AI"}
+GROUP = {"legacy": "其他对手", "entrants": "选手 Bot", "native": "内置 AI"}
 NAMES = {"win": "胜", "loss": "负", "timeout": "超时", "draw": "平",
          "opponent_fault": "对手判负", "own_fault": "Ares 判负", "invalid": "无效"}
 MAPS = {"PCOFDUNE.MAP": "沙丘一角", "XMP32S8.MAP": "冰天雪地",

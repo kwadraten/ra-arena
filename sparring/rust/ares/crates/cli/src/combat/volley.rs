@@ -38,18 +38,14 @@ fn shot<'a>(f: &Fighter, c: OptionHit<'a>, timing: bool) -> Option<Shot<'a>> {
     }
     let fixed = c.t.stats.building;
     let (width, height) = c.t.stats.footprint;
-    let radius = if fixed && !slot.arcing {
-        (width + height) * 64
-    } else {
-        0
-    };
+    let radius = crate::ballistics::footprint_radius((width, height), slot.arcing || !fixed);
     let gap = (c.d - c.h.range - radius).max(0);
     if gap > (if fixed { 10 } else { 4 }) * SCALE || gap > 0 && f.stats.speed <= 0 {
         return None;
     }
     let launch = f
         .ready
-        .max((gap + f.stats.speed.max(1) - 1) / f.stats.speed.max(1));
+        .max(crate::ballistics::approach_delay(gap, f.stats.speed));
     let flight = if timing {
         slot.flight(c.d.min(c.h.range)).unwrap_or(16)
     } else {

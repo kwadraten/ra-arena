@@ -409,29 +409,39 @@ fn crossing<'a>(
     turn: &Turn<'_, 'a>,
     f: &Fighter<'a>,
     ids: &BTreeMap<&str, usize>,
+    passes: &BTreeMap<Actor, Pass>,
 ) -> Option<(Act, Intent<'a>)> {
     if !f.cross
         || !f.stats.crusher()
         || f.stats.air
         || f.stats.speed == 0
-        || f.u.hp.unwrap_or(0) <= turn.policy.knobs.get(P::CrushMinHp)
+        || f.u
+            .hp
+            .is_some_and(|h| h <= turn.policy.knobs.get(P::CrushMinHp))
     {
         return None;
     }
     let from = f.u.pos;
+    let reach = i64::from(turn.policy.knobs.get(P::CrushReachCells).max(0));
     let t = turn
         .intel
         .targets
         .iter()
         .filter(|t| {
-            let d = from.d(t.center());
+            let d = i64::from(from.d(t.center()));
             // The enemy API omits deployment state. Require both states to be crushable.
             t.enemy
                 && ids.contains_key(t.object.id)
                 && !t.stats.building
                 && f.stats.definitely_crushes(&t.stats)
                 && !t.stats.explodes
-                && (1..=turn.policy.knobs.get(P::CrushReachCells)).contains(&d)
+                && d >= 1
+                && d <= reach * reach
+                && !passes.values().any(|p| {
+                    p.code == t.object.code
+                        && p.owner == text(t.object.raw, "owner")
+                        && t.center().d(p.goal) <= 2
+                })
                 && turn.map.can_cross(from, t.center())
         })
         .min_by_key(|t| (from.d(t.center()), Reverse(t.danger), t.center()))?;
@@ -455,15 +465,21 @@ fn crossing<'a>(
     }
     None
 }
+#[derive(Clone, Copy)]
+struct MenuMode {
+    braced: bool,
+    hard_trade: bool,
+}
 fn menu<'a>(
     turn: &Turn<'_, 'a>,
     f: &Fighter<'a>,
     indices: &BTreeMap<&str, usize>,
+    passes: &BTreeMap<Actor, Pass>,
     duty: Option<pursuit::Duty>,
     counts: &mut pursuit::Counts,
-    braced: bool,
-    hard_trade: bool,
+    mode: MenuMode,
 ) -> Option<(Menu, Bindings<'a>)> {
+    let MenuMode { braced, hard_trade } = mode;
     let options = f
         .targets
         .iter()
@@ -493,7 +509,7 @@ fn menu<'a>(
         .iter()
         .map(|(c, act)| (*act, c.intent))
         .collect::<Bindings>();
-    if let Some(c) = crossing(turn, f, indices)
+    if let Some(c) = crossing(turn, f, indices, passes)
         && duty.is_none_or(|q| q.step(f, c.0, counts))
     {
         bindings.insert(0, c);
@@ -845,31 +861,32 @@ fn simulate_scene<'a>(
     }
     b.crush = crush;
     let mut bindings = Vec::new();
-    // A sparse enemy line keeps a single diversion, preferring a nearby fast
-    // vehicle on cooldown. Dense infantry that outruns our fire opens crossing
-    // to every eligible crusher so the search can compare it directly.
+    // Keep one crusher per target; concurrent passes may still hunt different
+    // infantry. Dense infantry that outruns our fire opens crossing to every
+    // eligible crusher so the search can compare it directly.
     let swamped = infantry_swamped(turn, &slots, &hostiles, center);
     let mut crossing_slots = slots
         .iter()
         .filter_map(|f| {
-            if let (Act::Cross(j, _), _) = crossing(turn, f, &indices)? {
-                let frames = point(f.u.pos).distance(b.actors[j].pos) / f.stats.speed.max(1);
-                return Some((frames - f.ready.min(32), f.id));
-            }
-            None
+            let (act, _) = crossing(turn, f, &indices, &combat.passes)?;
+            let Act::Cross(j, _) = act else {
+                return None;
+            };
+            let frames = point(f.u.pos).distance(b.actors[j].pos) / f.stats.speed.max(1);
+            Some((frames - f.ready.min(32), f.id, j))
         })
         .collect::<Vec<_>>();
     crossing_slots.sort_unstable();
     let chosen = if swamped {
         crossing_slots
             .into_iter()
-            .map(|(_, k)| k)
+            .map(|(_, k, _)| k)
             .collect::<BTreeSet<_>>()
     } else {
+        let mut targets = BTreeSet::new();
         crossing_slots
             .into_iter()
-            .take(1)
-            .map(|(_, k)| k)
+            .filter_map(|(_, k, j)| targets.insert(j).then_some(k))
             .collect::<BTreeSet<_>>()
     };
     for (i, f) in slots.iter().enumerate() {
@@ -879,10 +896,13 @@ fn simulate_scene<'a>(
             turn,
             f,
             &indices,
+            &combat.passes,
             duty,
             &mut report.forecast.pursuit,
-            tasks.braced.contains(&f.id),
-            hard_trade,
+            MenuMode {
+                braced: tasks.braced.contains(&f.id),
+                hard_trade,
+            },
         ) else {
             report.reason = Some("omitted_target");
             return result;
@@ -1170,7 +1190,7 @@ impl Combat {
                 stats: s,
                 targets: choices,
                 ready,
-                cross: !braced && self.passes.is_empty() && !self.rests.contains_key(&id),
+                cross: !braced && !self.passes.contains_key(&id) && !self.rests.contains_key(&id),
             });
         }
         pursuit::limit(turn, tasks, &mut fighters, &mut report.forecast.pursuit);
@@ -1544,10 +1564,13 @@ mod kite_menu_tests {
                 &t,
                 &f,
                 &indices,
+                &BTreeMap::new(),
                 None,
                 &mut Default::default(),
-                braced,
-                false,
+                MenuMode {
+                    braced,
+                    hard_trade: false,
+                },
             )
             .unwrap();
             assert_eq!(
@@ -1560,10 +1583,13 @@ mod kite_menu_tests {
                 &t,
                 &f,
                 &indices,
+                &BTreeMap::new(),
                 None,
                 &mut Default::default(),
-                braced,
-                true,
+                MenuMode {
+                    braced,
+                    hard_trade: true,
+                },
             )
             .unwrap();
             assert!(

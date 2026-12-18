@@ -643,18 +643,9 @@ impl Planner {
         };
         a.pressure = cap(d.local_pressure);
         a.enemy_field = cap(pro.map_or(0, |p| p.field)).max(a.pressure);
-        if flags.on("bayesian-intel")
-            && let Some(p) = pro
-            && !p.belief.hypotheses.is_empty()
-        {
-            a.enemy_reserve = cap(p.belief.expected_hidden_army + p.hidden / 4);
-            a.enemy_capacity = cap(p.belief.expected_capacity900.max(p.production900));
-            a.enemy_income = cap(p.belief.expected_income900.max(p.income900));
-        } else {
-            a.enemy_reserve = cap(pro.map_or(0, |p| p.plausible_reserve + p.hidden / 4));
-            a.enemy_capacity = cap(pro.map_or(0, |p| p.production900 * 4 / 3));
-            a.enemy_income = cap(pro.map_or(0, |p| p.income900 * 4 / 3));
-        }
+        a.enemy_reserve = cap(pro.map_or(0, |p| p.forecast_hidden()));
+        a.enemy_capacity = cap(pro.map_or(0, |p| p.forecast_capacity900()));
+        a.enemy_income = cap(pro.map_or(0, |p| p.forecast_income900()));
         a.third_party = cap(contacts
             .enemies
             .values()

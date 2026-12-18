@@ -65,7 +65,7 @@ fn with_map(v: &Value, options: &[&str], test: impl FnOnce(&Turn)) {
 
 #[test]
 fn several_ready_columns_advance_on_distinct_legs_and_exclude_reserved_actors() {
-    let v = troops(14);
+    let v = troops(31);
     with_map(&v, &[], |t| {
         let mut c = Commander::default();
         let mut a = Activity::default();
@@ -672,4 +672,41 @@ fn formation_slot_prefers_reachable_higher_ground_only_when_weight_is_enabled() 
     let (high, flat) = (chosen[0], chosen[1]);
     assert!(g.elevation(high) > g.elevation(flat), "{high:?} {flat:?}");
     assert_eq!(g.elevation(flat), Some(0));
+}
+
+#[test]
+fn group_count_requires_twenty_units_and_six_armor_per_group() {
+    assert_eq!(wings::group_count(19, 19, 6), 1);
+    assert_eq!(wings::group_count(20, 12, 6), 2);
+    assert_eq!(wings::group_count(25, 10, 6), 1);
+    assert_eq!(wings::group_count(30, 18, 6), 3);
+    assert_eq!(wings::group_count(30, 18, 2), 2);
+}
+
+#[test]
+fn lanchester_and_merge_centroid_avoid_losing_engagements() {
+    let mut v = troops(2);
+    v["enemies"] = json!([
+        enemy(0, 30, 19),
+        enemy(1, 31, 19),
+        enemy(2, 32, 19),
+        enemy(3, 33, 19),
+        enemy(4, 34, 19)
+    ]);
+    with_map(&v, &[], |t| {
+        let members =
+            t.w.units
+                .iter()
+                .map(|&u| Member {
+                    id: t.ids.id(u),
+                    u,
+                    s: t.book.profile(u),
+                })
+                .collect::<Vec<_>>();
+        assert!(!wings::lanchester_can_win(t, &members, Cell(31, 19), 24));
+        let center = wings::merge_centroid(t, &members).unwrap();
+        assert!(center.0 < 30);
+        let step = wings::avoid_enemy_step(t, Cell(25, 19), Cell(35, 19), members[0].s);
+        assert!(step != Cell(35, 19));
+    });
 }

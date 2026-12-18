@@ -47,7 +47,7 @@ def cfg(key, arm):
     if foe in e.league.PLANNERS:
         bots[foe] = {"args": ["--planner", foe, "--free", "4", "--nodes", "192", "--style", "balanced"]}
     return dict(map=name, scenarioSeed=seed, intervalFrames=16, maxFrames=60000, rules="full",
-                shroud=shroud, fogOfWar=False, mcvRedeploy=False, superweapons=False, shortGame=True,
+                shroud=shroud, fogOfWar=False, mcvRedeploy=True, superweapons=False, shortGame=True,
                 repeats=1, bots=bots, lineup=[dict(bot="ares", side=side, waypoint=wp[0]),
                                             dict(bot=foe, side=enemy, waypoint=wp[1])])
 

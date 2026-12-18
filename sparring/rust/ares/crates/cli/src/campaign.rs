@@ -231,10 +231,7 @@ fn choose_scout(w: &World, g: &Geography, i: &Intel, home: Cell, kind: Opening) 
     sites
         .into_iter()
         .filter(|(p, _)| {
-            g.atlas.inside(*p)
-                && !g.visible(*p)
-                && g.age(*p, w.frame).is_none_or(|dt| dt > 512)
-                && !i.knowledge.hazards.iter().any(|h| h.contains(*p))
+            g.unscouted(*p, w.frame, 513) && !i.knowledge.hazards.iter().any(|h| h.contains(*p))
         })
         .max_by_key(|(p, v)| {
             let age = g.age(*p, w.frame).unwrap_or(4000).min(4000) as i32;

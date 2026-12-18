@@ -216,10 +216,10 @@ class LeagueParamsTests(unittest.TestCase):
 
     def test_is_opponent_forfeit_totals_and_exit_code(self):
         good = dict(status="forfeit", timingFault=False, faults={"p2": "process_exited"},
-                    winner="p1", bots={"p1": "ares", "p2": "stardust"})
-        self.assertTrue(league.is_opponent_forfeit(good, "stardust"))
+                    winner="p1", bots={"p1": "ares", "p2": "opponent-bot"})
+        self.assertTrue(league.is_opponent_forfeit(good, "opponent-bot"))
         self.assertTrue(league.is_opponent_forfeit(good))
-        self.assertEqual(league.verdict(good, "stardust"), "invalid")
+        self.assertEqual(league.verdict(good, "opponent-bot"), "invalid")
 
         for bad in (
             dict(good, faults={"p1": "invalid_action"}, winner="p2"),
@@ -230,7 +230,7 @@ class LeagueParamsTests(unittest.TestCase):
             dict(good, bots={"p1": "ares", "p2": "other"}),
         ):
             with self.subTest(bad=bad):
-                self.assertFalse(league.is_opponent_forfeit(bad, "stardust"))
+                self.assertFalse(league.is_opponent_forfeit(bad, "opponent-bot"))
 
         rows = [
             dict(outcome="win", opponent_forfeit=False),
@@ -266,7 +266,7 @@ class LeagueParamsTests(unittest.TestCase):
 
             with patch.object(league.subprocess, "run", side_effect=run_forfeit), \
                     contextlib.redirect_stdout(io.StringIO()):
-                info = league.play(args, (0, ("PCOFDUNE.MAP", 6, 0, "stardust", 42, False, "asymmetric", 4, "balanced")))
+                info = league.play(args, (0, ("PCOFDUNE.MAP", 6, 0, "opponent-bot", 42, False, "asymmetric", 4, "balanced")))
             self.assertEqual(info["outcome"], "invalid")
             self.assertEqual(info["faults"], {"p2": "process_exited"})
             self.assertTrue(info["opponent_forfeit"])
@@ -281,7 +281,7 @@ class LeagueParamsTests(unittest.TestCase):
                 out = root / "runs" / label
                 fake_args = SimpleNamespace(
                     out=out, seat="normal", swap=False, roster={}, map=["PCOFDUNE.MAP"],
-                    side=[6], enemy_side=[0], opponent=["stardust"], seed=[42],
+                    side=[6], enemy_side=[0], opponent=["opponent-bot"], seed=[42],
                     planner=["asymmetric"], free=[4], style=["balanced"],
                     judge=root / "judge", host=root / "host", bot=root / "bot",
                     baseline=root / "base", rules=root / "rules", art=root / "art",

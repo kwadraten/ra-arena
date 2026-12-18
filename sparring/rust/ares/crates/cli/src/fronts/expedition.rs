@@ -747,7 +747,7 @@ impl Commander {
         let launch_frame = t.policy.knobs.get(P::FrontsLaunchFrame).max(0) as u32;
         let window_due = op.departure_pct < 100;
         let launch = launch_power(launch_base, op.unit_price(), window_due, op.departure_pct);
-        let lanes = if t.policy.knobs.on("lanes")
+        let mut lanes = if t.policy.knobs.on("lanes")
             && !self.network.lanes.is_empty()
             && self.network.lanes[0]
                 .cells
@@ -760,7 +760,8 @@ impl Commander {
                             .get(&m.id)
                             .is_some_and(|r| r.0 == Role::Advance && r.1 > 0 && r.1 < ESCORT)
                     })) {
-            wings::count_for(cohort.len(), self.network.lanes.len())
+            let reach_core = reach.iter().filter(|m| m.core()).count();
+            wings::group_count(reach.len(), reach_core, self.network.lanes.len())
         } else {
             1
         };
@@ -773,8 +774,8 @@ impl Commander {
             })
             .copied()
             .collect();
-        let columns = wings::divide(self, fighters, lanes, objective);
-        let raw_targets: Vec<Option<super::targeting::TargetChoice>> = columns
+        let mut columns = wings::divide(self, fighters.clone(), lanes, objective);
+        let mut raw_targets: Vec<Option<super::targeting::TargetChoice>> = columns
             .iter()
             .enumerate()
             .map(|(j, group)| {
@@ -787,15 +788,57 @@ impl Commander {
                     .choose(t, objective, j, group, power, formation)
             })
             .collect();
+        while lanes > 1 {
+            let all_win = columns.iter().enumerate().all(|(j, group)| {
+                if group.is_empty() {
+                    return true;
+                }
+                let target = raw_targets
+                    .get(j)
+                    .and_then(|c| c.as_ref())
+                    .map_or(objective, |c| c.pos);
+                wings::lanchester_can_win(t, group, target, 24)
+            });
+            if all_win {
+                break;
+            }
+            lanes -= 1;
+            columns = wings::divide(self, fighters.clone(), lanes, objective);
+            raw_targets = columns
+                .iter()
+                .enumerate()
+                .map(|(j, group)| {
+                    if group.is_empty() {
+                        return None;
+                    }
+                    let power = group.iter().map(|m| weight(m, op)).sum::<i32>();
+                    let formation = group.iter().map(|m| m.strength()).sum::<i32>();
+                    self.targeting
+                        .choose(t, objective, j, group, power, formation)
+                })
+                .collect();
+        }
         let hard = raw_targets.iter().flatten().any(|c| c.hard_trade);
+        let overwhelming = ((!op.advancing && active_power >= 6000) || costs >= 10_000)
+            && active_power >= costs.saturating_mul(5) / 4
+            && joint * 2 >= costs;
         let launch_ok = if op.advancing {
-            joint >= costs || supported || active_power >= sustain
+            joint >= costs || supported || active_power >= sustain || overwhelming
         } else {
             launch_frame_ok(t.w.frame, launch_frame, window_due)
                 && active_power >= launch
-                && (joint >= costs || supported)
+                && (joint >= costs || supported || overwhelming)
         };
-        let can = op.assault && if op.recall { hard } else { launch_ok };
+        let blind_early = t.w.frame < 8400
+            && active_power < 5400
+            && !t
+                .intel
+                .targets
+                .iter()
+                .any(|e| e.enemy && t.map.visible(e.center()));
+        let can = op.assault
+            && !blind_early
+            && if op.recall { hard } else { launch_ok };
         if supported {
             a.events.push("campaign_close_rear");
         }
@@ -909,14 +952,66 @@ impl Commander {
                 choke_loads[j] += 1;
             }
         }
+        let free_core = free.iter().filter(|m| m.core()).count();
+        let choke_limit = wings::group_count(free.len(), free_core, chokes.len());
+        let incoming = t
+            .intel
+            .targets
+            .iter()
+            .filter(|e| e.enemy && !e.stats.building && e.center().d(t.w.home) <= 65 * 65)
+            .min_by_key(|e| e.center().d(t.w.home));
+        let bunker_post =
+            t.w.bases
+                .iter()
+                .filter(|b| {
+                    let s = t.book.profile(**b);
+                    (s.can_occupy || s.bunker) && b.pos.d(t.w.home) <= 30 * 30
+                })
+                .min_by_key(|b| b.pos.d(objective))
+                .map(|b| b.pos);
+        let rush_bunker = (crate::campaign::rushing(t) || incoming.is_some())
+            .then_some(bunker_post)
+            .flatten();
+        let can_crush_incoming = incoming.is_some_and(|threat| {
+            free.len() >= 2 && wings::lanchester_can_win(t, &free, threat.center(), 24)
+        });
+        let regroup_merge = (rush_bunker.is_some() && !can_crush_incoming)
+            || incoming.is_some_and(|threat| {
+                free.len() >= 2 && !wings::lanchester_can_win(t, &free, threat.center(), 24)
+            });
+        let merge_center = if let Some(bpos) = rush_bunker {
+            bpos
+        } else if regroup_merge {
+            let c = wings::merge_centroid(t, &free).unwrap_or(goal);
+            if let Some(threat) = incoming
+                && c.d(threat.center()) < t.w.home.d(threat.center())
+            {
+                Cell((c.0 + t.w.home.0) / 2, (c.1 + t.w.home.1) / 2)
+            } else {
+                c
+            }
+        } else {
+            goal
+        };
         for (i, m) in free.iter().enumerate() {
             if a.assignments.contains_key(&m.id) {
+                continue;
+            }
+            if regroup_merge {
+                let step = if m.u.pos.d(merge_center) <= 64 {
+                    merge_center
+                } else {
+                    wings::avoid_enemy_step(t, m.u.pos, merge_center, m.s)
+                };
+                a.assignments
+                    .insert(m.id, Assignment::new(Role::Rally, step, i, MAIN));
                 continue;
             }
             if !op.recall
                 && t.policy.knobs.get(P::FrontsChokepoint) != 0
                 && !chokes.is_empty()
-                && let Some(j) = chokes
+                && (!crate::campaign::rushing(t) || free.len() >= 6)
+                && let Some(j) = chokes[..choke_limit]
                     .iter()
                     .enumerate()
                     .filter(|(_, p)| ground(t, m, **p))
