@@ -201,7 +201,70 @@ fn lead(t: &Turn, enemy: Target) -> Cell {
         p
     }
 }
-fn defense_line(t: &Turn, enemy: Cell) -> Cell {
+fn elevation_score(t: &Turn, p: Cell, toward_height: i32) -> i32 {
+    if !t.map.has_terrain() {
+        return 0;
+    }
+    let weight = t
+        .policy
+        .knobs
+        .get(crate::params::P::FormationHighGroundWeight)
+        .clamp(0, 128);
+    if weight == 0 {
+        return 0;
+    }
+    let z = i32::from(t.map.elevation(p).unwrap_or(0));
+    -(z - toward_height) * weight
+}
+fn high_ground_post(t: &Turn, ideal: Cell, toward: Cell, radius: i32) -> Cell {
+    if !t.map.has_terrain()
+        || t.policy
+            .knobs
+            .get(crate::params::P::FormationHighGroundWeight)
+            <= 0
+    {
+        return ideal;
+    }
+    let toward_height = t.map.elevation(toward).map(i32::from).unwrap_or(0);
+    let ideal_height = t.map.elevation(ideal).map(i32::from).unwrap_or(0);
+    let occupied = |p: Cell| {
+        t.w.bases.iter().any(|b| {
+            let (w, h) = t.book.profile(*b).footprint;
+            (0..w.clamp(1, 12)).contains(&(p.0 - b.pos.0))
+                && (0..h.clamp(1, 12)).contains(&(p.1 - b.pos.1))
+        })
+    };
+    let mut best = (elevation_score(t, ideal, toward_height), 0, ideal);
+    for dy in -radius..=radius {
+        for dx in -radius..=radius {
+            if dx * dx + dy * dy > radius * radius {
+                continue;
+            }
+            let p = Cell(ideal.0 + dx, ideal.1 + dy);
+            if p == ideal
+                || !t.map.atlas.inside(p)
+                || !t.map.in_playfield(p)
+                || !t.map.walk(p)
+                || t.map.obstruction(p)
+                || occupied(p)
+                || t.intel.knowledge.hazards.iter().any(|h| h.contains(p))
+            {
+                continue;
+            }
+            let height = t.map.elevation(p).map(i32::from).unwrap_or(ideal_height);
+            if (height - ideal_height).abs() > dx.abs().max(dy.abs()) {
+                continue;
+            }
+            let cost = ideal.d(p).isqrt() * 16 + elevation_score(t, p, toward_height);
+            let key = (cost, ideal.d(p), p);
+            if key < best {
+                best = key;
+            }
+        }
+    }
+    best.2
+}
+pub(crate) fn defense_line(t: &Turn, enemy: Cell) -> Cell {
     let home = t.w.home;
     let factory =
         t.w.bases
@@ -224,10 +287,10 @@ fn defense_line(t: &Turn, enemy: Cell) -> Cell {
             && !t.w.bases.iter().any(|b| b.pos.d(p) < 6)
             && !t.intel.knowledge.avoid(anchor, p)
         {
-            return p;
+            return high_ground_post(t, p, enemy, 6);
         }
     }
-    t.w.rally
+    high_ground_post(t, t.w.rally, enemy, 6)
 }
 fn assets(t: &Turn) -> Vec<Cell> {
     let mut sites = vec![t.w.home];
@@ -874,6 +937,20 @@ impl Commander {
             .take(32)
             .collect::<Vec<_>>();
         let sheltered = self.shelter(t, a, &mut members);
+        if let Some(def) = d.operation.rush_defense
+            && t.policy.knobs.get(crate::params::P::FrontsRushDefense) != 0
+        {
+            let regular = members.len();
+            members.extend(drones);
+            members.extend(air_scouts);
+            self.scout(t, &members, a);
+            members.truncate(regular);
+            self.defend_rush(a, &members, def);
+            a.assignments.extend(sheltered);
+            formation::place(self, t, &members, &mut a.assignments, def.toward);
+            self.finish_plan(t, a);
+            return;
+        }
         let mut returning = Vec::new();
         if d.operation.required > 0 {
             // Settle the previous disengagement before reserving patrols,
@@ -961,17 +1038,7 @@ impl Commander {
                         .insert(m.id, Assignment::new(Role::Scout, r.goal, 0, 0));
                 }
             } else {
-                for (i, m) in members
-                    .iter()
-                    .filter(|m| {
-                        m.core()
-                            || r.all_in
-                                && m.u.category == "infantry"
-                                && combatant(t.book, m.u.code)
-                                && m.s.primary.base > 0
-                    })
-                    .enumerate()
-                {
+                for (i, m) in members.iter().filter(|m| m.core()).enumerate() {
                     let mut order = Assignment::new(Role::Advance, r.goal, i, 0);
                     if let Some((_, p)) = guard.filter(|(id, _)| *id == m.id) {
                         order = Assignment::new(Role::Cover, p, 0, 0);
@@ -999,6 +1066,33 @@ impl Commander {
         }
         line::assign(t, &members, a);
         formation::place(self, t, &members, &mut a.assignments, anchor);
+        self.finish_plan(t, a);
+    }
+    fn defend_rush(
+        &mut self,
+        a: &mut Activity,
+        members: &[Member],
+        def: crate::operations::RushDefense,
+    ) {
+        let mut column = 0;
+        for m in members {
+            if a.assignments
+                .get(&m.id)
+                .is_some_and(|o| o.role == Role::Scout)
+            {
+                continue;
+            }
+            let mut order = Assignment::new(Role::Intercept, def.anchor, column, 0);
+            order.group = Some(1);
+            order.focus = def.focus;
+            a.assignments.insert(m.id, order);
+            column += 1;
+        }
+        self.stats.objective = Some(def.anchor);
+        a.events.push("rush_defense");
+    }
+    fn finish_plan(&mut self, t: &Turn, a: &Activity) {
+        let w = t.w;
         self.stable.retain(|id, _| t.ids.get(*id).is_some());
         self.paced
             .retain(|id, at| t.ids.get(*id).is_some() && w.frame.saturating_sub(*at) <= 256);

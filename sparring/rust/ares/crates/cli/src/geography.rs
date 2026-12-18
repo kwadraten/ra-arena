@@ -24,6 +24,7 @@ pub struct Geography {
     imported: bool,
     flags: Vec<u8>,
     height: Vec<i8>,
+    max_height: i8,
     pub atlas: crate::atlas::Atlas,
     land: Vec<u8>,
     visible_at: Vec<u32>,
@@ -41,6 +42,7 @@ impl Default for Geography {
             imported: false,
             flags: vec![0; WIDTH * WIDTH],
             height: vec![0; WIDTH * WIDTH],
+            max_height: 0,
             atlas: Default::default(),
             land: vec![UNKNOWN; WIDTH * WIDTH],
             visible_at: vec![0; WIDTH * WIDTH],
@@ -81,6 +83,7 @@ impl Geography {
             .ok_or_else(|| bad("terrain rows"))?;
         let mut data = Vec::new();
         let mut last = 0;
+        let mut max_height = i8::MIN;
         for r in rows {
             let [y, x, len, flags, z]: [i32; 5] = serde_json::from_value(r.clone())?;
             let i = idx(Cell(x, y)).ok_or_else(|| bad("invalid terrain start"))?;
@@ -93,12 +96,14 @@ impl Geography {
                 return Err(bad("invalid terrain run"));
             }
             last = i + len as usize;
+            max_height = max_height.max(z as i8);
             data.push((i, last, flags as u8, z as i8));
         }
         for (i, j, flags, z) in data {
             self.flags[i..j].fill(flags);
             self.height[i..j].fill(z);
         }
+        self.max_height = max_height;
         self.imported = true;
         self.flood_origin = None;
         Ok(())
@@ -110,6 +115,12 @@ impl Geography {
             self.height[i],
             (self.land[i] != UNKNOWN).then_some(self.land[i]),
         ))
+    }
+    pub fn elevation(&self, p: Cell) -> Option<i8> {
+        idx(p).map(|i| self.height[i])
+    }
+    pub fn max_elevation(&self) -> i8 {
+        self.max_height
     }
     /// Only use organizer-supplied heights. A flat buildable tile rules
     /// out a ramp. For ambiguous imported tiles leave a one-row margin.

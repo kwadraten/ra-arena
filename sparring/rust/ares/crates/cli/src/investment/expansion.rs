@@ -890,6 +890,7 @@ impl Investment {
             mobile: existing.is_some(),
             issued: None,
             coast: false,
+            returning: false,
         });
         self.convoy.escort = None;
         tasks.events.push("mcv_transfer");

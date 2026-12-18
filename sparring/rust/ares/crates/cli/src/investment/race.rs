@@ -1,5 +1,5 @@
 //! One-shot opening race for a large, developable share of the map's ore.
-//! Only a visible inward MCV track can authorize liquidation.
+//! A predicted enemy rush cancels the race instead of selling the yard.
 use super::*;
 use crate::navigation::Navigation;
 use crate::params::P;
@@ -26,8 +26,6 @@ pub(super) struct Race {
     done: bool,
     reconcile_until: u32,
     hold: u32,
-    rush: u32,
-    pending: bool,
     target: Option<Cell>,
     staging: bool,
 }
@@ -38,12 +36,20 @@ pub(crate) struct RaceOrders {
     pub focus: Option<Cell>,
     pub escort: Option<Cell>,
     pub scout: bool,
-    pub all_in: bool,
 }
 
 impl Race {
     pub(super) fn committed(&self) -> bool {
-        self.moving || self.staging || self.pending || self.rush > 0
+        self.moving || self.staging
+    }
+    pub(super) fn cancel(&mut self) {
+        self.moving = false;
+        self.staging = false;
+        self.done = true;
+        self.reconcile_until = 0;
+        self.hold = 0;
+        self.target = None;
+        self.site = None;
     }
     pub(super) fn finish(&mut self, now: u32, deployed: bool) {
         self.moving = false;
@@ -73,7 +79,7 @@ impl Race {
         Some(
             serde_json::json!({"ore":[s.ore.0,s.ore.1],"pad":[s.pad.0,s.pad.1],
             "shareBps":s.share,"eta":s.eta,"enemyEta":s.enemy_eta,"opposition":s.opposition,
-            "escort":s.escort,"moving":self.moving,"staging":self.staging,"hold":self.hold,"rush":self.rush,
+            "escort":s.escort,"moving":self.moving,"staging":self.staging,"hold":self.hold,
             "target":self.target.map(|p|[p.0,p.1])}),
         )
     }
@@ -284,9 +290,6 @@ impl Investment {
     pub fn field_staging(&self) -> bool {
         self.race.staging || self.race.moving
     }
-    pub fn field_rush(&self) -> bool {
-        self.race.pending || self.race.rush > 0
-    }
     pub fn field_depot(&self) -> Option<Cell> {
         self.race.site.filter(|_| self.race.hold > 0).map(|s| s.ore)
     }
@@ -295,7 +298,7 @@ impl Investment {
         &mut self,
         t: &Turn<'_, 'a>,
         a: &mut Activity,
-        out: &mut Plan<'a>,
+        _out: &mut Plan<'a>,
         nav: &mut Navigation,
     ) {
         let w = t.w;
@@ -310,21 +313,6 @@ impl Investment {
         if now >= self.race.hold {
             self.race.hold = 0;
         }
-        if now >= self.race.rush {
-            self.race.rush = 0;
-        }
-        if self.race.pending && self.sale.is_none() {
-            self.race.pending = false;
-            if w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
-                && a.events
-                    .iter()
-                    .any(|s| matches!(*s, "yard_absent" | "yard_absent_cash_up"))
-            {
-                self.race.done = true;
-                self.race.rush = now + 3600;
-                a.events.push("field_rush_confirmed");
-            }
-        }
         let yard = w
             .bases
             .iter()
@@ -334,7 +322,7 @@ impl Investment {
             a.events.push("field_late_deployment");
             a.verified += 1;
         }
-        if !self.race.moving && !self.race.done && !self.race.pending {
+        if !self.race.moving && !self.race.done {
             if now > 6400
                 || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) != 1
                 || self.transfer.is_some()
@@ -353,7 +341,7 @@ impl Investment {
                 self.race.site = self.field_bid(t, base, nav);
                 self.race.check = now + 192;
             }
-        } else if self.race.done && self.race.hold == 0 && self.race.rush == 0 {
+        } else if self.race.done && self.race.hold == 0 {
             return;
         }
         let Some(s) = self.race.site else {
@@ -400,9 +388,8 @@ impl Investment {
             focus: self.race.target,
             escort: None,
             scout: false,
-            all_in: false,
         };
-        if !self.race.moving && !self.race.done && !self.race.pending {
+        if !self.race.moving && !self.race.done {
             let Some(yard) = yard else {
                 return;
             };
@@ -415,25 +402,10 @@ impl Investment {
                 a.race = Some(orders);
                 return;
             }
-            let power = w
-                .surplus
-                .is_some_and(|p| p - output(t.book.profile(yard), yard) >= 0);
             let idle = !list(w.view, "production")
                 .iter()
                 .any(|q| matches!(text(q, "category"), "building" | "defense"));
-            if post.is_none()
-                && let Some(c) = incoming
-                && power
-                && w.count_codes(t.book.codes_of_kind(Kind::Barracks)) > 0
-                && t.book.refund(t.book.profile(yard)).is_some_and(|v| v > 0)
-                && let Some(sell) = w.actions(yard).find(|a| a["kind"] == "sell")
-                && intercept(t, c, s, yard)
-            {
-                self.race.pending = true;
-                self.selling = true;
-                a.events.push("field_sell_intercept");
-                out.push((252, Intent::Offered(sell)));
-            } else if t.policy.redeploy == Some(true) {
+            if t.policy.redeploy == Some(true) {
                 self.race.staging = true;
                 if idle
                     && w.count(TANK) >= s.escort
@@ -450,6 +422,7 @@ impl Investment {
                         mobile: false,
                         issued: None,
                         coast: false,
+                        returning: false,
                     });
                     a.events.push(if post.is_some() {
                         "field_contest"
@@ -461,31 +434,7 @@ impl Investment {
                 return;
             }
         }
-        if self.field_rush() {
-            orders.all_in = true;
-            orders.goal = self.race.target.unwrap_or_else(|| {
-                // Once the column reaches a visibly cleared field, pursue
-                // remaining production rather than waiting on the ore.
-                if t.map.visible(s.ore)
-                    && w.units
-                        .iter()
-                        .any(|u| TANK.contains(&u.code) && u.pos.d(s.ore) < 144)
-                {
-                    knowledge
-                        .contacts
-                        .iter()
-                        .filter(|c| {
-                            c.fixed && matches!(t.book.kind(&c.code), Kind::ConYard | Kind::Factory)
-                        })
-                        .min_by_key(|c| c.cell.d(s.ore))
-                        .map(|c| c.cell)
-                        .or(t.map.atlas.opposite)
-                        .unwrap_or(s.ore)
-                } else {
-                    s.ore
-                }
-            });
-        } else if self.race.moving {
+        if self.race.moving {
             orders.escort = w
                 .units
                 .iter()
@@ -508,34 +457,4 @@ impl Investment {
 fn approaching(prev: Cell, now: Cell, goal: Cell) -> bool {
     let dot = (now.0 - prev.0) * (goal.0 - now.0) + (now.1 - prev.1) * (goal.1 - now.1);
     dot > 0 && 2 * i64::from(dot).pow(2) >= i64::from(prev.d(now)) * i64::from(goal.d(now))
-}
-
-fn intercept(t: &Turn, c: &crate::memory::Contact, s: Site, yard: Object) -> bool {
-    let tank = crate::knowledge::mcv_tank(s.vehicle)
-        .unwrap_or_else(|| crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri).tank);
-    let stats = t.book.get(tank, "vehicle", 0, None);
-    if t.book.requires(tank, yard.code) || stats.speed <= 0 || stats.price <= 0 {
-        return false;
-    }
-    let moving = travel(c.cell, s.ore, t.book.get(&c.code, "vehicle", 0, None).speed);
-    let first =
-        t.w.units
-            .iter()
-            .filter(|u| TANK.contains(&u.code))
-            .map(|&u| travel(u.pos, s.ore, t.book.profile(u).speed))
-            .min();
-    let build = t.book.duration(stats, 1).unwrap_or(900);
-    let Some(factory) =
-        t.w.bases
-            .iter()
-            .filter(|b| t.book.kind(b.code) == Kind::Factory)
-            .min_by_key(|b| b.pos.d(s.ore))
-    else {
-        return false;
-    };
-    let eta = first.unwrap_or_else(|| build + travel(factory.pos, s.pad, stats.speed));
-    let (screen, _, _) = opposition(t, s.ore, eta, stats.speed);
-    // The first wave can also catch a yard during its build-up and
-    // initial refinery cycle. Do not sell into an established screen.
-    eta <= moving + 2 * build + t.book.builds && screen <= i64::from(stats.price) * 2
 }

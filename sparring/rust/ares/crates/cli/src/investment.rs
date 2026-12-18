@@ -221,6 +221,7 @@ struct Journey {
     mobile: bool,
     issued: Option<u32>,
     coast: bool,
+    returning: bool,
 }
 struct Miner {
     // A gap or a new actor must earn its own evidence of idleness.
@@ -311,11 +312,7 @@ impl Investment {
                     || w.bases
                         .iter()
                         .any(|o| !TECH.contains(&o.code) && o.pos.d(t.center()) <= 81))
-        }) || (turn.intel.directive.counter == crate::memory::Strategy::Rush
-            || turn.intel.knowledge.primary().is_some_and(|p| {
-                p.belief.dominant_posture == ares_strategy::belief::Posture::EarlyRush
-                    && p.belief.inferred_aggression_bps >= 6_000
-            }));
+        }) || crate::campaign::rushing(turn);
         self.mines.observe(turn, tasks);
         self.active = if self.mines.enabled {
             w.bases
@@ -1028,6 +1025,7 @@ impl Investment {
                     mobile: mobile.is_some(),
                     issued: None,
                     coast: false,
+                    returning: false,
                 });
                 tasks.events.push("mcv_transfer");
             }
@@ -1045,23 +1043,25 @@ impl Investment {
         if first {
             self.destination = Some(j.goal);
         }
+        let returning = j.returning;
         if w.frame >= j.until
-            || !first
-                && (!turn.policy.knobs.on("expansion") || mobile.is_none() && !j.mobile)
-                && (danger(turn, j.goal) > 0 || self.imminent)
-            || !first
-                && turn.policy.knobs.on("expansion")
-                && !j.coast
-                && (w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 0
-                    || !j.mobile
+            || !returning
+                && (!first
+                    && (!turn.policy.knobs.on("expansion") || mobile.is_none() && !j.mobile)
+                    && (danger(turn, j.goal) > 0 || self.imminent)
+                    || !first
+                        && turn.policy.knobs.on("expansion")
+                        && !j.coast
+                        && (w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 0
+                            || !j.mobile
+                                && mobile.is_none()
+                                && existing.is_some()
+                                && w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) <= 1)
+                    || (j.coast || first)
+                        && !j.mobile
                         && mobile.is_none()
-                        && existing.is_some()
-                        && w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) <= 1)
-            || (j.coast || first)
-                && !j.mobile
-                && mobile.is_none()
-                && existing.is_none()
-                && j.issued.is_some_and(|f| w.frame.saturating_sub(f) >= 128)
+                        && existing.is_none()
+                        && j.issued.is_some_and(|f| w.frame.saturating_sub(f) >= 128))
         {
             self.transfer = None;
             if first {
@@ -1077,7 +1077,7 @@ impl Investment {
             j.mobile = true;
             j.actor = Some(turn.ids.id(u));
             tasks.occupied.insert(turn.ids.id(u));
-            if w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 0 {
+            if !j.returning && w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 0 {
                 self.destination = Some(j.goal);
             }
             if u.pos.d(j.goal) <= 4 {
@@ -1107,6 +1107,7 @@ impl Investment {
                 self.traffic.drive(turn, u, j.goal, 249, tasks, out);
             }
             if !first
+                && !j.returning
                 && w.frame % 128 < 16
                 && (!convoy::enabled(turn) || turn.intel.directive.operation.required == 0)
                 && let Some(guard) = w
@@ -1133,7 +1134,11 @@ impl Investment {
             }
             if arrived {
                 tasks.verified += 1;
-                tasks.events.push("mcv_redeployed");
+                tasks.events.push(if j.returning {
+                    "mcv_returned"
+                } else {
+                    "mcv_redeployed"
+                });
             } else {
                 tasks.interrupted += 1;
                 tasks.events.push("mcv_lost");
@@ -1144,7 +1149,8 @@ impl Investment {
             self.cooldown = w
                 .frame
                 .saturating_add(if convoy::enabled(turn) { 640 } else { 1600 });
-        } else if let Some(b) = existing
+        } else if !j.returning
+            && let Some(b) = existing
             && b.pos == j.yard
             && j.issued.is_none_or(|f| w.frame - f >= 192)
             && let Some(a) = w.actions(b).find(|a| a["kind"] == "undeploy")
@@ -1155,35 +1161,65 @@ impl Investment {
             }
         }
     }
-    fn liquidate_base<'a>(
-        &mut self,
-        turn: &Turn<'_, 'a>,
-        tasks: &mut Activity,
-        out: &mut Plan<'a>,
-    ) {
-        if !turn.intel.directive.trade.liquidate
-            || self.selling
-            || self.sale.is_some()
-            || self.transfer.is_some()
-        {
+    fn guard_rush(&mut self, turn: &Turn<'_, '_>, tasks: &mut Activity) {
+        if !crate::campaign::rushing(turn) {
             return;
         }
         let w = turn.w;
-        let Some(yard) = w
-            .bases
-            .iter()
-            .filter(|b| turn.book.kind(b.code) == Kind::ConYard)
-            .min_by_key(|b| b.pos)
-        else {
-            return;
-        };
-        if w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) != 1 {
-            return;
+        let now = w.frame;
+        let race_active = self.race.committed();
+        if race_active {
+            self.race.cancel();
+            self.destination = None;
+            self.convoy.reset();
+            self.reserve.planned = None;
+            self.cooldown = now.saturating_add(1600);
+            tasks.interrupted += 1;
+            tasks.events.push("field_race_abort");
+            if let Some(j) = self.transfer.take() {
+                let mcv = w.units.iter().find(|u| {
+                    turn.book.yard_for(u.code).is_some()
+                        && (u.code == j.vehicle || u.pos.d(j.yard) <= 64)
+                });
+                if let Some(u) =
+                    mcv.filter(|_| w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 0)
+                {
+                    self.transfer = Some(Journey {
+                        actor: Some(turn.ids.id(*u)),
+                        vehicle: j.vehicle,
+                        yard: j.yard,
+                        goal: j.yard,
+                        until: now.saturating_add(2000),
+                        mobile: true,
+                        issued: None,
+                        coast: false,
+                        returning: true,
+                    });
+                    tasks.events.push("mcv_return");
+                }
+            }
         }
-        if let Some(sell) = w.actions(*yard).find(|a| a["kind"] == "sell") {
-            out.push((252, Intent::Offered(sell)));
-            self.selling = true;
-            tasks.events.push("base_trade_liquidate");
+        if w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 0
+            && self.transfer.is_none()
+            && let Some(u) = w
+                .units
+                .iter()
+                .find(|u| turn.book.yard_for(u.code).is_some())
+        {
+            self.transfer = Some(Journey {
+                actor: Some(turn.ids.id(*u)),
+                vehicle: u.code.to_owned(),
+                yard: w.home,
+                goal: w.home,
+                until: now.saturating_add(2000),
+                mobile: true,
+                issued: None,
+                coast: false,
+                returning: true,
+            });
+            self.destination = None;
+            self.cooldown = now.saturating_add(1600);
+            tasks.events.push("mcv_return");
         }
     }
 
@@ -1196,7 +1232,7 @@ impl Investment {
         nav: &mut crate::navigation::Navigation,
     ) {
         self.growth = Default::default();
-        self.liquidate_base(turn, tasks, out);
+        self.guard_rush(turn, tasks);
         self.recovery.plan(turn, tasks, out, production);
         if self.recovery.lock.is_none() {
             self.plan_race(turn, tasks, out, nav);

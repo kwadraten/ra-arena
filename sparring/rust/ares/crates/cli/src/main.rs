@@ -258,23 +258,13 @@ impl Bot {
             &self.investment,
             &self.fronts.network,
         );
-        let raw_trade = grand::trade::liquidate(&combat::Turn {
+        let raw_trade = grand::trade::search(&combat::Turn {
             w: &w,
             map: &self.map,
             book: &self.book,
             ids: &tracks,
             intel: &intel,
             policy: self.policy,
-        })
-        .unwrap_or_else(|| {
-            grand::trade::search(&combat::Turn {
-                w: &w,
-                map: &self.map,
-                book: &self.book,
-                ids: &tracks,
-                intel: &intel,
-                policy: self.policy,
-            })
         });
         intel.directive.trade = self.trade.update(
             &combat::Turn {

@@ -610,3 +610,66 @@ fn fixed_chokepoints_persist_for_the_objective_and_prefer_lane_cells() {
         assert_eq!(moved, vec![Cell(58, 19)]);
     });
 }
+
+#[test]
+fn formation_slot_prefers_reachable_higher_ground_only_when_weight_is_enabled() {
+    let book = compile(
+        "[BuildingTypes]\n4=NACNST\n[NACNST]\nCost=3000\nStrength=1000\nConstructionYard=yes\n[VehicleTypes]\n10=APOC\n[APOC]\nSpeed=8",
+    );
+    let mut v = troops(1);
+    v["units"][0]["x"] = json!(11);
+    v["units"][0]["y"] = json!(10);
+    let w = World::read(&v).unwrap();
+    let ids = Registry::default().advance(&w, &book);
+    let mut g = Geography::default();
+    g.atlas.map_hash = "m".repeat(64);
+    g.atlas.rules_hash = "b".repeat(64);
+    g.atlas.opposite = Some(TARGET);
+    let rows = (1..21)
+        .flat_map(|y| {
+            let z = if y <= 10 { (10 - y).clamp(0, 2) } else { 0 };
+            vec![[y, 1, 30, 65, z]]
+        })
+        .collect::<Vec<_>>();
+    g.import(&json!({"schema":1,"source":g.atlas.map_hash,"rules":g.atlas.rules_hash,"theater":"TEST","rows":rows})).unwrap();
+    g.update(&w);
+    let mut chosen = Vec::new();
+    for weight in [128, 0] {
+        let policy = Options::parse(
+            ["--tune", &format!("formation.high_ground_weight={weight}")]
+                .map(std::ffi::OsString::from),
+        )
+        .unwrap()
+        .policy;
+        let mut intel = Intel::read(&w, &book, policy);
+        intel.directive = Directive {
+            phase: Phase::Advance,
+            push: 4,
+            objective: Some(TARGET),
+            home: Some(HOME),
+            field: 12000,
+            ..Default::default()
+        };
+        let t = Turn {
+            w: &w,
+            map: &g,
+            book: &book,
+            ids: &ids,
+            intel: &intel,
+            policy,
+        };
+        let u = w.units[0];
+        let id = ids.id(u);
+        let group = [Member {
+            id,
+            u,
+            s: book.profile(u),
+        }];
+        let mut orders = BTreeMap::from([(id, Assignment::new(Role::Rally, Cell(11, 10), 0, 0))]);
+        formation::place(&mut Commander::default(), &t, &group, &mut orders, TARGET);
+        chosen.push(orders[&id].station.unwrap());
+    }
+    let (high, flat) = (chosen[0], chosen[1]);
+    assert!(g.elevation(high) > g.elevation(flat), "{high:?} {flat:?}");
+    assert_eq!(g.elevation(flat), Some(0));
+}

@@ -130,6 +130,15 @@ impl Directive {
         self.opening == Opening::Infiltration && frame < 3000
     }
 }
+pub(crate) fn rushing(t: &crate::combat::Turn<'_, '_>) -> bool {
+    let horizon = t.policy.knobs.get(P::BeliefRushFrame).max(0) as u32;
+    t.intel.directive.counter == Strategy::Rush
+        || (t.w.frame <= horizon
+            && t.intel.knowledge.primary().is_some_and(|p| {
+                p.belief.dominant_posture == ares_strategy::belief::Posture::EarlyRush
+                    && p.belief.inferred_aggression_bps >= 6_000
+            }))
+}
 #[derive(Default)]
 pub struct Director {
     initial: Option<Cell>,

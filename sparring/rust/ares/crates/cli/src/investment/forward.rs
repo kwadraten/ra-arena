@@ -144,6 +144,13 @@ impl Investment {
         nav: &mut Navigation,
     ) {
         let w = t.w;
+        if self
+            .transfer
+            .as_ref()
+            .is_some_and(|j| j.returning || crate::campaign::rushing(t))
+        {
+            return;
+        }
         let u = if let Some(j) = &self.transfer {
             if j.until <= w.frame {
                 return;
@@ -339,6 +346,7 @@ impl Investment {
             mobile: true,
             issued: None,
             coast: false,
+            returning: false,
         });
     }
 }

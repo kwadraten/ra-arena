@@ -35,8 +35,57 @@ pub(crate) struct Return {
     pub distance: u32,
     pub detour: bool,
 }
+#[derive(Clone, Copy, Debug)]
+pub struct RushDefense {
+    pub anchor: Cell,
+    pub focus: Option<Cell>,
+    pub toward: Cell,
+}
+fn approaching(e: &crate::strategic::Target<'_>, t: &Turn) -> bool {
+    e.enemy
+        && !e.stats.building
+        && !e.stats.air
+        && !e.stats.naval
+        && (e.danger > 0
+            || e.stats.engineer
+            || e.stats.spy
+            || crate::combat::combatant(t.book, e.object.code))
+}
+fn rush_defense(t: &Turn) -> Option<(Cell, Option<Cell>, Cell)> {
+    let radius = t
+        .policy
+        .knobs
+        .get(crate::params::P::FrontsRushDefenseRadius)
+        .clamp(8, 128);
+    let near = |p: Cell| {
+        p.d(t.w.home) <= radius * radius || t.w.bases.iter().any(|b| b.pos.d(p) <= radius * radius)
+    };
+    if t.intel.directive.local_pressure <= 0
+        && !t
+            .intel
+            .targets
+            .iter()
+            .any(|e| approaching(e, t) && near(e.center()))
+    {
+        return None;
+    }
+    let focus = t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| approaching(e, t))
+        .min_by_key(|e| (e.center().d(t.w.home), e.center()))
+        .map(|e| e.center());
+    let toward = focus
+        .or_else(|| t.intel.knowledge.primary().and_then(|p| p.capital))
+        .or(t.map.atlas.opposite)
+        .or(t.intel.directive.objective)
+        .unwrap_or(t.w.home);
+    Some((crate::fronts::defense_line(t, toward), focus, toward))
+}
 #[derive(Clone, Debug, Default)]
 pub struct Directive {
+    pub rush_defense: Option<RushDefense>,
     pub sector: Option<Cell>,
     pub escort: Option<Cell>,
     pub required: usize,
@@ -157,7 +206,22 @@ impl Directive {
             || self.blocked
     }
     pub fn diagnostic(&self) -> Option<Value> {
-        let plan = self.report.as_ref()?;
+        let Some(plan) = self.report.as_ref() else {
+            let def = self.rush_defense?;
+            return Some(json!({
+                "assault":self.assault,
+                "active":self.advancing,
+                "required":self.required,
+                "available":self.available,
+                "recall":self.recall,
+                "event":self.event,
+                "rushDefense":{
+                    "anchor":[def.anchor.0,def.anchor.1],
+                    "focus":def.focus.map(|p|[p.0,p.1]),
+                    "toward":[def.toward.0,def.toward.1]
+                }
+            }));
+        };
         let site = |p: Option<Cell>| p.map(|p| [p.0, p.1]);
         let b = &self.enemy.input;
         let splits = |s: Split| [s.home, s.escort, s.capture, s.primary];
@@ -211,6 +275,13 @@ impl Directive {
         out["launches"] = self.launches.into();
         out["waves"] = self.waves.into();
         out["waveFailures"] = self.wave_failures.into();
+        out["rushDefense"] = self.rush_defense.map_or(Value::Null, |r| {
+            json!({
+                "anchor":[r.anchor.0,r.anchor.1],
+                "focus":r.focus.map(|p|[p.0,p.1]),
+                "toward":[r.toward.0,r.toward.1]
+            })
+        });
         Some(out)
     }
 }
@@ -426,15 +497,32 @@ impl Commander {
             *self = Self::default();
         }
         self.last = Some(now);
-        if !t.policy.knobs.on("campaign-search") || !t.policy.knobs.on("fronts") || d.trade.active()
-        {
-            // Keep the campaign target history, pressure memory and cover
-            // detail intact across a temporary base-trade commitment.
+        if !t.policy.knobs.on("campaign-search") || !t.policy.knobs.on("fronts") {
             return Directive::default();
         }
         let Some(tank) = forces::reference(t) else {
             return Directive::default();
         };
+        if crate::campaign::rushing(t)
+            && t.policy.knobs.get(crate::params::P::FrontsRushDefense) != 0
+            && let Some((anchor, focus, toward)) = rush_defense(t)
+        {
+            return Directive {
+                rush_defense: Some(RushDefense {
+                    anchor,
+                    focus,
+                    toward,
+                }),
+                tank: Some(tank),
+                event: Some("rush_defense"),
+                ..Default::default()
+            };
+        }
+        if d.trade.active() {
+            // Keep the campaign target history, pressure memory and cover
+            // detail intact across a temporary base-trade commitment.
+            return Directive::default();
+        }
         let unit = tank.price;
         let foes = forces::scan(t, tank);
         let survey = self.board.survey(t, &foes, tank);
@@ -899,6 +987,7 @@ impl Commander {
         let committed = (escort_power / unit) as usize;
         let enemy_prediction = enemy.prediction;
         Directive {
+            rush_defense: None,
             sector,
             escort,
             required,

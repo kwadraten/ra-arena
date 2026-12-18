@@ -128,8 +128,10 @@ registry! {
     (EconomyRushFootBase, "economy.rush_foot_base", None, 4, 0, 24, "count", "base infantry target when an enemy rush is predicted");
     (EconomyRushFootEnemyDiv, "economy.rush_foot_enemy_div", None, 2, 1, 8, "divisor", "divisor on visible enemy infantry added to the rush response target");
     (FrontsRushScouts, "fronts.rush_scouts", Some("fronts"), 2, 1, 4, "count", "scout demand while an enemy rush is predicted and the enemy base is unseen");
-    (TradeEmptyRadius, "trade.empty_radius", None, 26, 6, 64, "cells", "radius around the enemy capital checked for mobile defenders");
-    (TradeEmptyAge, "trade.empty_age", None, 900, 60, 5000, "frames", "maximum age of scouted enemy base and defender evidence");
+    (FrontsRushDefense, "fronts.rush_defense", Some("fronts"), 1, 0, 1, "flag", "concentrate mobile combat units on the home defense line while an enemy rush is predicted");
+    (FrontsRushDefenseRadius, "fronts.rush_defense_radius", Some("fronts"), 40, 8, 128, "cells", "enemy distance from home or own buildings that triggers rush defense");
+    (NavigationHighGroundCost, "navigation.high_ground_cost", None, 3, 0, 32, "score", "extra route cost per four height levels below the map's highest ground");
+    (FormationHighGroundWeight, "formation.high_ground_weight", Some("formation"), 32, 0, 128, "score", "post-selection score per raw terrain height level above the threat");
     (BeliefDefaultIncome900, "belief.default_income900", None, 700, 0, 10000, "credits", "unscouted baseline income per 900 frames");
     (BeliefDefaultProductionEarly900, "belief.default_production_early900", None, 900, 0, 20000, "credits", "unscouted production per 900 frames before the split frame");
     (BeliefDefaultProductionLate900, "belief.default_production_late900", None, 1400, 0, 20000, "credits", "unscouted production per 900 frames after the split frame");

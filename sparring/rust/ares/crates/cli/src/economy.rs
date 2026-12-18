@@ -665,11 +665,7 @@ pub fn plan<'a>(
     let miners = market.active;
     let tanks = n(TANK);
     let enemy_foot: usize = turn.intel.knowledge.enemies.values().map(|p| p.foot).sum();
-    let rush = turn.intel.directive.counter == crate::memory::Strategy::Rush
-        || turn.intel.knowledge.primary().is_some_and(|p| {
-            p.belief.dominant_posture == ares_strategy::belief::Posture::EarlyRush
-                && p.belief.inferred_aggression_bps >= 6_000
-        });
+    let rush = crate::campaign::rushing(turn);
     let danger = market.imminent || rush;
     if let Some(code) = crate::takeover::buy(turn, relay.staging || tasks.forward.is_some()) {
         want(233, &[code]);
@@ -1355,11 +1351,8 @@ pub fn plan<'a>(
             want(if danger { 218 } else { 200 }, basic);
         }
     }
-    if market.field_staging() || market.field_rush() {
+    if market.field_staging() {
         want(250, &["HTNK", "MTNK", "LTNK"]);
-        if market.field_rush() {
-            want(241, &["E2", "E1", "INIT"]);
-        }
         requests.retain(|r| {
             w.offers.iter().any(|a| {
                 a["kind"] == "produce"

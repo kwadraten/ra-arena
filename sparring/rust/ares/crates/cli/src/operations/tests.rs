@@ -94,10 +94,12 @@ struct Bench {
     finish: bool,
     enemy_output: i64,
     bridgehead: Option<Cell>,
+    rush: bool,
 }
 struct ResultRow {
     op: Directive,
     roles: Vec<Role>,
+    goals: Vec<Cell>,
     orders: Vec<String>,
     escorts: usize,
     events: Vec<&'static str>,
@@ -135,6 +137,9 @@ impl Bench {
             field: 10000,
             ..Default::default()
         };
+        if self.rush {
+            intel.directive.counter = crate::memory::Strategy::Rush;
+        }
         let mut a = Activity {
             bridgehead: self.bridgehead,
             ..Default::default()
@@ -181,9 +186,113 @@ impl Bench {
             orders,
             events: a.events,
             roles: a.assignments.values().map(|o| o.role).collect(),
+            goals: a.assignments.values().map(|o| o.goal).collect(),
             escorts: a.assignments.values().filter(|o| o.escort()).count(),
         }
     }
+}
+#[test]
+fn predicted_rush_near_home_concentrates_free_units_on_one_defense_post() {
+    let mut g = board(false);
+    let mut state = scenario(8, 3);
+    for i in 1..4 {
+        state["enemies"][i]["x"] = json!(14 + i);
+        state["enemies"][i]["y"] = json!(20);
+    }
+    let row = Bench {
+        allow: true,
+        rush: true,
+        ..Default::default()
+    }
+    .step(&mut g, &state);
+    assert!(!row.op.assault);
+    assert!(row.events.contains(&"rush_defense"), "{:?}", row.events);
+    assert_eq!(row.roles.len(), 8);
+    assert!(
+        row.roles.iter().all(|r| *r == Role::Intercept),
+        "{:?}",
+        row.roles
+    );
+    let post = row.goals[0];
+    assert!(row.goals.iter().all(|p| *p == post), "{:?}", row.goals);
+    assert!(post.d(HOME) < 32 * 32, "{post:?}");
+    let detail = row.op.diagnostic().expect("rush defense diagnostic");
+    assert_eq!(detail["rushDefense"]["anchor"], json!([post.0, post.1]));
+    assert_eq!(detail["rushDefense"]["focus"], json!([15, 20]));
+    assert!(row.orders.iter().all(|o| o.contains("attack_march")));
+
+    let off = Bench {
+        allow: true,
+        rush: true,
+        opt: vec!["--tune", "fronts.rush_defense=0"],
+        ..Default::default()
+    }
+    .step(&mut g, &state);
+    assert!(!off.events.contains(&"rush_defense"));
+    assert!(
+        off.op.diagnostic().unwrap()["rushDefense"].is_null(),
+        "{:?}",
+        off.op.diagnostic()
+    );
+}
+#[test]
+fn rush_prediction_alone_does_not_pull_an_army_off_far_enemy_positions() {
+    let row = Bench {
+        allow: true,
+        rush: true,
+        ..Default::default()
+    }
+    .step(&mut board(false), &scenario(8, 3));
+    assert!(!row.events.contains(&"rush_defense"));
+    assert!(
+        row.op.assault || row.roles.contains(&Role::Advance),
+        "{:?} {:?}",
+        row.roles,
+        row.op.diagnostic()
+    );
+}
+#[test]
+fn predicted_rush_defense_prefers_connected_high_ground() {
+    fn high_board() -> Geography {
+        let mut g = Geography::default();
+        g.atlas.map_hash = "c".repeat(64);
+        g.atlas.rules_hash = "a".repeat(64);
+        g.atlas.opposite = Some(OBJECTIVE);
+        let mut rows = Vec::new();
+        for y in 1..48 {
+            let z = match y {
+                1..=16 => 4,
+                17 => 3,
+                18 => 2,
+                19 => 1,
+                _ => 0,
+            };
+            rows.extend([[y, 1, 46, 65, z], [y, 51, 55, 65, 0]]);
+        }
+        g.import(&json!({"schema":1,"theater":"SYN","source":g.atlas.map_hash,"rules":g.atlas.rules_hash,"rows":rows})).unwrap();
+        g
+    }
+    let mut g = high_board();
+    let mut state = scenario(8, 3);
+    for i in 1..4 {
+        state["enemies"][i]["x"] = json!(14 + i);
+        state["enemies"][i]["y"] = json!(20);
+    }
+    let row = Bench {
+        rush: true,
+        ..Default::default()
+    }
+    .step(&mut g, &state);
+    let post = row.goals[0];
+    assert_eq!(post, Cell(13, 16));
+    assert_eq!(g.elevation(post), Some(4));
+    let flat = Bench {
+        rush: true,
+        opt: vec!["--tune", "formation.high_ground_weight=0"],
+        ..Default::default()
+    }
+    .step(&mut g, &state);
+    assert_eq!(flat.goals[0], Cell(13, 20));
 }
 #[test]
 fn outmatched_column_takes_near_mine_and_never_enters_unready_blockade() {

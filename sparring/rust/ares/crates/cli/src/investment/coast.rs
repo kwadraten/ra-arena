@@ -130,6 +130,7 @@ impl Investment {
                 mobile: true,
                 issued: None,
                 coast: true,
+                returning: false,
             });
             tasks.events.push("coast_mcv_transfer");
             return;
@@ -162,6 +163,7 @@ impl Investment {
                 mobile: false,
                 issued: None,
                 coast: true,
+                returning: false,
             });
             tasks.events.push("coast_yard_undeploy");
         }

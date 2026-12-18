@@ -204,6 +204,7 @@ pub(super) fn place(
                 .map_or(threat, |e| e.center())
         };
         let direction = axis(center, towards);
+        let toward_height = t.map.elevation(towards).map(i32::from).unwrap_or(0);
         let keep = t.intel.directive.operation.required > 0
             && t.policy.knobs.on("steady-posts")
             && !t
@@ -254,6 +255,7 @@ pub(super) fn place(
                 } else {
                     offset(center, direction, x, depth)
                 };
+                let ideal_height = t.map.elevation(ideal).map(i32::from).unwrap_or(0);
                 if keep
                     && let Some((p, reason)) = incumbent(t, c, m, orders[&m.id], ideal)
                     && !taken.contains(&p)
@@ -283,11 +285,15 @@ pub(super) fn place(
                             || !t.map.walk(p)
                             || t.intel.knowledge.hazards.iter().any(|h| h.contains(p))
                             || (role == Role::Blockade && p.d(threat) < 100)
+                            || t.map.elevation(p).is_some_and(|z| {
+                                (i32::from(z) - ideal_height).abs() > dx.abs().max(dy.abs())
+                            })
                         {
                             continue;
                         }
                         let cost = ideal.d(p) * 32
                             + m.u.pos.d(p).isqrt() * 3
+                            + super::elevation_score(t, p, toward_height)
                             + u32::from(t.map.surface(p).is_some_and(|(f, _, _)| f & 8 != 0))
                                 as i32
                                 * 128;

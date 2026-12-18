@@ -1280,6 +1280,7 @@ pub fn yard_links_for(faction: Faction) -> &'static YardLinks {
     }
 }
 
+#[cfg(test)]
 pub fn yard_links_by_mcv(mcv: &str) -> Option<&'static YardLinks> {
     YARD_LINKS.iter().find(|row| row.mcv == mcv)
 }
@@ -1296,6 +1297,7 @@ pub fn yard_links_by_factory(factory: &str) -> Option<&'static YardLinks> {
     YARD_LINKS.iter().find(|row| row.factory == factory)
 }
 
+#[cfg(test)]
 pub fn mcv_tank(mcv: &str) -> Option<&'static str> {
     yard_links_by_mcv(mcv).map(|row| row.tank)
 }

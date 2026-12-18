@@ -136,68 +136,80 @@ fn off_axis_prize_needs_room_and_share() {
     }
 }
 #[test]
-fn observed_approach_can_sell_before_first_tank_but_never_on_single_sighting() {
+fn observed_approach_stages_instead_of_selling_the_yard() {
     let mut v = board();
     v["units"].as_array_mut().unwrap().remove(0);
     v["enemies"] = json!([{"id":"e","owner":"alpha","category":"vehicle","type":"SMCV","x":69,"y":32,"health":100}]);
     for prev in [None, Some(68), Some(69), Some(70)] {
         scenario(&v, 100, true, prev, |t, i, a, p| {
-            assert_eq!(
-                i.selling,
-                prev == Some(70),
-                "{:?} {:?} {:?}",
+            assert!(
+                !i.selling,
+                "{:?} {:?}",
                 i.race.diagnostic(),
-                a.events,
                 t.intel.knowledge.contacts
             );
-            assert_eq!(
+            assert!(
                 p.iter()
-                    .any(|(_, o)| matches!(o,Intent::Offered(v) if v["id"]=="sell")),
-                i.selling
+                    .all(|(_, o)| !matches!(o, Intent::Offered(v) if v["id"] == "sell"))
             );
-            assert!(!i.race.moving);
+            assert!(i.race.staging && !i.race.moving);
+            assert!(a.events.iter().all(|e| *e != "field_sell_intercept"));
         });
     }
 }
 #[test]
-fn rush_requires_submission_and_yard_disappearance_then_expires() {
-    let mut v = board();
-    v["enemies"] = json!([{"id":"e","owner":"alpha","category":"vehicle","type":"SMCV","x":69,"y":32,"health":100}]);
-    scenario(&v, 100, true, Some(70), |t, i, _, _| {
-        assert!(i.race.pending);
-        i.submitted(t, &["sell".to_owned()]);
-        let mut nav = Navigation::default();
-        for (frame, absent, active) in [
-            (3216, false, false),
-            (3232, true, true),
-            (7008, true, false),
-        ] {
-            let mut next = v.clone();
-            next["frame"] = json!(frame);
-            next["enemies"] = json!([]);
-            next["actions"] = json!([]);
-            if absent {
-                next["buildings"].as_array_mut().unwrap().remove(0);
-            }
-            let w = World::read(&next).unwrap();
-            let ids = Registry::default().advance(&w, t.book);
-            let intel = Intel::read(&w, t.book, t.policy);
-            let turn = Turn {
-                w: &w,
-                ids: &ids,
-                intel: &intel,
-                ..*t
-            };
-            let mut a = Activity::default();
-            i.observe(&turn, &mut a);
-            i.plan_race(&turn, &mut a, &mut Vec::new(), &mut nav);
-            assert_eq!(i.race.rush > 0, active);
-            assert_eq!(a.events.contains(&"field_rush_confirmed"), active);
-            assert!(i.transfer.is_none());
-        }
+fn rush_cancels_active_field_race_without_selling() {
+    scenario(&board(), 100, true, None, |t, i, _, _| {
+        assert!(i.race.moving && i.transfer.is_some());
+        let mut intel = Intel::read(t.w, t.book, t.policy);
+        intel.directive.counter = crate::memory::Strategy::Rush;
+        let turn = Turn {
+            intel: &intel,
+            ..*t
+        };
+        let mut a = Activity::default();
+        i.guard_rush(&turn, &mut a);
+        assert!(!i.race.moving && !i.race.committed());
+        assert!(i.race.site.is_none());
+        assert!(i.transfer.is_none());
+        assert!(!i.selling);
+        assert!(a.events.contains(&"field_race_abort"));
+        assert!(a.interrupted >= 1);
     });
-    v["economy"]["powerOutput"] = json!(10);
-    scenario(&v, 100, true, Some(70), |_, i, _, _| assert!(!i.selling));
+}
+#[test]
+fn rush_returns_an_undeployed_mcv_home() {
+    let mut v = board();
+    v["buildings"].as_array_mut().unwrap().remove(0);
+    v["units"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"id":"mcv","type":"SMCV","category":"vehicle","x":18,"y":24,"health":100}));
+    scenario(&v, 100, true, None, |t, i, _a, _| {
+        let mut intel = Intel::read(t.w, t.book, t.policy);
+        intel.directive.counter = crate::memory::Strategy::Rush;
+        let turn = Turn {
+            intel: &intel,
+            ..*t
+        };
+        let mut a = Activity::default();
+        i.guard_rush(&turn, &mut a);
+        let j = i.transfer.as_ref().expect("return journey");
+        assert!(j.returning && j.mobile && j.goal == t.w.home);
+        assert!(a.events.contains(&"mcv_return"));
+        assert!(!i.selling);
+        let mut out = Vec::new();
+        i.stage(&turn, &mut a, &mut out);
+        assert!(i.transfer.is_some(), "return trip must survive staging");
+        assert!(out.iter().any(|(_, intent)| matches!(
+            intent,
+            Intent::Route(u, dest, false) if u.id == "mcv" && *dest == turn.w.home
+        )));
+        assert!(
+            out.iter()
+                .all(|(_, intent)| !matches!(intent, Intent::Offered(a) if a["kind"] == "sell"))
+        );
+    });
 }
 #[test]
 fn deployed_opponent_is_a_pressure_target_not_a_sale() {

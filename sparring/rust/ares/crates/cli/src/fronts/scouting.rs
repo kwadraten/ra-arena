@@ -24,11 +24,7 @@ pub(super) fn score(t: &Turn, code: &str, category: &str) -> Option<i32> {
 }
 
 fn rushing(t: &Turn) -> bool {
-    t.intel.directive.counter == crate::memory::Strategy::Rush
-        || t.intel.knowledge.primary().is_some_and(|p| {
-            p.belief.dominant_posture == ares_strategy::belief::Posture::EarlyRush
-                && p.belief.inferred_aggression_bps >= 6_000
-        })
+    crate::campaign::rushing(t)
 }
 
 fn demand(t: &Turn) -> usize {
@@ -267,5 +263,61 @@ Cost=200",
             policy,
         };
         assert_eq!(demand(&t), 2);
+    }
+    #[test]
+    fn rush_belief_expires_after_the_configured_early_horizon() {
+        let book = compile(
+            "[BuildingTypes]
+1=NACNST
+[NACNST]
+ConstructionYard=yes
+Cost=3000
+Strength=1000",
+        );
+        let policy = Options::parse(["--tune", "belief.rush_frame=7200"].map(Into::into))
+            .unwrap()
+            .policy;
+        let mut map = Geography::default();
+        map.atlas.opposite = Some(Cell(90, 20));
+        for (frame, expected) in [(7200, true), (7216, false)] {
+            let v = json!({"tick":300,"frame":frame,"rally":[10,10],"units":[],"buildings":[],"enemies":[],"neutralBuildings":[],"actions":[],"production":[],"terrain":[],"exploredTerrain":[],"maxOrdersPerStep":64,"economy":{"credits":5000,"powerOutput":100,"powerDrain":20}});
+            let w = World::read(&v).unwrap();
+            let ids = Registry::default().advance(&w, &book);
+            let mut intel = Intel::read(&w, &book, policy);
+            intel.knowledge.enemies.insert(
+                "foe".into(),
+                crate::memory::Estimate {
+                    belief: ares_strategy::belief::BeliefSummary {
+                        dominant_posture: ares_strategy::belief::Posture::EarlyRush,
+                        inferred_aggression_bps: 7_000,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
+            );
+            let t = Turn {
+                w: &w,
+                map: &map,
+                book: &book,
+                intel: &intel,
+                ids: &ids,
+                policy,
+            };
+            assert_eq!(crate::campaign::rushing(&t), expected, "frame {frame}");
+            assert_eq!(rushing(&t), expected, "frame {frame}");
+            intel.directive.counter = crate::memory::Strategy::Rush;
+            let t = Turn {
+                w: &w,
+                map: &map,
+                book: &book,
+                intel: &intel,
+                ids: &ids,
+                policy,
+            };
+            assert!(
+                crate::campaign::rushing(&t),
+                "explicit rush counter {frame}"
+            );
+        }
     }
 }

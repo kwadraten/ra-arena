@@ -609,3 +609,56 @@ fn a_dangerous_only_way_out_is_not_a_wall_or_an_excuse_to_cut_a_corner() {
         assert_eq!(nav.exit_step(t, u, to), None);
     });
 }
+
+#[test]
+fn route_prefers_reachable_high_ground_and_cost_zero_restores_the_low_shortcut() {
+    let to = Cell(12, 5);
+    let rows = (0..=10)
+        .flat_map(|y| {
+            let z = match y {
+                0 | 1 => 4,
+                2 => 3,
+                3 => 2,
+                4 => 1,
+                _ => 0,
+            };
+            vec![[y, 1, 19, 65, z]]
+        })
+        .collect::<Vec<_>>();
+    let mut map = grid(json!(rows), to);
+    let v = view();
+    let w = World::read(&v).unwrap();
+    map.update(&w);
+    let book = Book::default();
+    let ids = Registry::default().advance(&w, &book);
+    for (cost, high) in [(12, true), (0, false)] {
+        let mut policy = Policy::default();
+        policy
+            .knobs
+            .params
+            .set("navigation.high_ground_cost", cost)
+            .unwrap();
+        let intel = Intel::read(&w, &book, policy);
+        let t = Turn {
+            w: &w,
+            map: &map,
+            book: &book,
+            ids: &ids,
+            intel: &intel,
+            policy,
+        };
+        let mut nav = Navigation::default();
+        nav.update(&t);
+        let first = nav
+            .route(&t, w.units[0], to, RouteKind::Fast)
+            .expect("route");
+        if high {
+            assert!(
+                first.1 < 5,
+                "expected the high-ground detour, got {first:?}"
+            );
+        } else {
+            assert_eq!(first, Cell(10, 5));
+        }
+    }
+}

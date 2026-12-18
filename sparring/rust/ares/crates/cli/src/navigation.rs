@@ -392,6 +392,22 @@ impl Navigation {
         }
         let stats = turn.book.profile(u);
         let mode = Mode::of(u, stats);
+        let high_weight = turn
+            .policy
+            .knobs
+            .get(crate::params::P::NavigationHighGroundCost)
+            .clamp(0, 32) as u32;
+        let high = |p: Cell| -> u32 {
+            if high_weight == 0
+                || !turn.map.has_terrain()
+                || matches!(mode, Mode::Air | Mode::Water)
+            {
+                return 0;
+            }
+            let z = i32::from(turn.map.elevation(p).unwrap_or(0));
+            let top = i32::from(turn.map.max_elevation());
+            ((top - z).max(0) as u32 / 4) * high_weight
+        };
         let escape = style == RouteKind::Retreat && mode != Mode::Air && safety::extended(turn);
         let came_from = if escape {
             turn.ids
@@ -467,7 +483,7 @@ impl Navigation {
         self.open.push(Reverse((h, h, src, 0)));
         let limit = (self.report.expanded + PER_CALL).min(PER_FRAME);
         let mut unknown = false;
-        let mut best = (h + threat, src);
+        let mut best = (h + threat + high(src), src);
         while self.report.expanded < limit {
             let Some(Reverse((_, h, p, g))) = self.open.pop() else {
                 break;
@@ -479,7 +495,7 @@ impl Navigation {
             if p == to || near && octile(p, to) <= 14 {
                 return self.waypoint(src, p, RouteStatus::Found, turn.map, mode, breakaway);
             }
-            let score = h + risk(self.cells[index(p)?]) + heat(index(p)?);
+            let score = h + risk(self.cells[index(p)?]) + heat(index(p)?) + high(p);
             if score < best.0 {
                 best = (score, p);
             }
@@ -532,7 +548,8 @@ impl Navigation {
                     + u32::from(tile.crowd.min(4)) * 6
                     + stalled
                     + reversal
-                    + uncertain;
+                    + uncertain
+                    + high(q);
                 if next >= self.cost[i] {
                     continue;
                 }
