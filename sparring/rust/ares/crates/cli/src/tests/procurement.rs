@@ -7,11 +7,28 @@ fn trial(ablate: bool, alternative: bool) -> Vec<String> {
         ),
         ..Default::default()
     };
-    if ablate {
-        b.policy = options::Options::parse(["--ablate", "exchange"].into_iter().map(Into::into))
+    let parse = |args: &[&str]| {
+        options::Options::parse(args.iter().map(|s| std::ffi::OsString::from(*s)))
             .unwrap()
-            .policy;
+            .policy
+    };
+    let mut policy = parse(&[
+        "--tune",
+        "economy.normal_v3_count=2",
+        "--tune",
+        "economy.siege_v3_count=3",
+    ]);
+    if ablate {
+        policy = parse(&[
+            "--ablate",
+            "exchange",
+            "--tune",
+            "economy.normal_v3_count=2",
+            "--tune",
+            "economy.siege_v3_count=3",
+        ]);
     }
+    b.policy = policy;
     let mut v = view();
     advance(&mut v, 520);
     v["buildings"] = json!([

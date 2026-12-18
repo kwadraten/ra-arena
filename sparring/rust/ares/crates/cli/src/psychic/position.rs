@@ -8,6 +8,72 @@ fn shelter(t: &Turn, u: Object) -> Cell {
         .map_or(t.w.home, |b| b.pos)
 }
 
+// Advance a caster with spare control capacity toward the nearest visible
+// controllable enemy when no immediate threat forces a retreat. Stop near the
+// primary range and prefer offered cells outside enemy fire.
+pub(super) fn approach<'a>(
+    t: &Turn<'_, 'a>,
+    u: Object<'a>,
+    s: Stats,
+    target: Cell,
+    cells: &BTreeSet<Cell>,
+) -> Option<(Cell, Intent<'a>)> {
+    let desired = (s.primary.range - SCALE / 2).max(SCALE);
+    let current = point(u.pos).distance(point(target));
+    if current <= desired + SCALE / 4 {
+        return None;
+    }
+    let risk = |p: Cell| -> i64 {
+        t.intel
+            .targets
+            .iter()
+            .filter(|e| e.enemy)
+            .take(32)
+            .filter_map(|e| {
+                let h = e.stats.hit(&s);
+                if h.damage <= 0 || h.reload <= 0 {
+                    return None;
+                }
+                let d = point(p).distance(point(e.center()));
+                (h.min..=h.range)
+                    .contains(&d)
+                    .then_some((i64::from(h.damage) * 1000 / i64::from(h.reload)).min(500))
+            })
+            .sum()
+    };
+    let mut best: Option<(i64, Cell, Intent<'a>)> = None;
+    for o in
+        t.w.actions(u)
+            .filter(|o| matches!(text(o, "kind"), "move"))
+            .take(64)
+    {
+        let Some(p) = Cell::at(o) else {
+            continue;
+        };
+        if p.d(u.pos) > 25
+            || cells.contains(&p)
+            || !t.map.visible(p)
+            || !t.map.walk(p)
+            || t.intel.knowledge.avoid(u.pos, p)
+        {
+            continue;
+        }
+        let d = point(p).distance(point(target));
+        if d > current - SCALE / 4 {
+            continue;
+        }
+        let overshoot = (desired - SCALE / 2 - d).max(0);
+        if overshoot > 2 * SCALE {
+            continue;
+        }
+        let score = i64::from((d - desired).abs() / 8) + risk(p) * 8 + i64::from(overshoot / 2);
+        if best.as_ref().is_none_or(|b| score < b.0) {
+            best = Some((score, p, Intent::Offered(o)));
+        }
+    }
+    best.map(|(_, p, i)| (p, i))
+}
+
 pub(super) fn withdraw<'a>(
     t: &Turn<'_, 'a>,
     u: Object<'a>,

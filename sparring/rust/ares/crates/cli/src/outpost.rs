@@ -13,6 +13,7 @@ use ares_search::SCALE;
 use ares_tasks::Actor;
 use std::collections::BTreeSet;
 pub(crate) mod battery;
+pub(crate) mod fortify;
 
 #[cfg(test)]
 mod tests;

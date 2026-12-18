@@ -635,7 +635,9 @@ impl Relay {
         if a.occupied.contains(&c.actor)
             || now.saturating_sub(c.start) > 1792
             || now.saturating_sub(c.last_progress) > 272
-            || defended(t, c.target) && d > 9
+            || defended(t, c.target)
+                && d > 9
+                && t.policy.knobs.get(crate::params::P::RelayEngineerRush) == 0
         {
             self.blocked.insert(c.target, now.saturating_add(384));
             self.next = now.saturating_add(384);
@@ -676,6 +678,25 @@ impl Relay {
         self.active = Some(c);
     }
 
+    fn stage_camp(t: &Turn, goal: Cell, home: Cell, cells: i32) -> Option<Cell> {
+        let dx = home.0 - goal.0;
+        let dy = home.1 - goal.1;
+        let span = dx.abs().max(dy.abs()).max(1);
+        for dist in [cells, cells - 8, cells + 8, cells - 16] {
+            if dist <= 4 {
+                continue;
+            }
+            let p = Cell(goal.0 + dx * dist / span, goal.1 + dy * dist / span);
+            if t.map.atlas.inside(p)
+                && (!t.map.has_terrain() || t.map.walk(p))
+                && !t.intel.knowledge.avoid(home, p)
+                && t.w.bases.iter().all(|b| b.pos.d(p) > 16)
+            {
+                return Some(p);
+            }
+        }
+        None
+    }
     pub fn plan<'a>(
         &mut self,
         t: &Turn<'_, 'a>,
@@ -711,17 +732,127 @@ impl Relay {
             .iter()
             .filter(|&&e| {
                 e.enemy
-                    && t.book.kind(e.object.code) == Kind::Barracks
+                    && matches!(
+                        t.book.kind(e.object.code),
+                        Kind::ConYard | Kind::Factory | Kind::Barracks
+                    )
                     && e.center().d(w.home) >= 81
                     && asset(t, e)
                     && !self.blocked.contains_key(&e.center())
             })
-            .min_by_key(|e| w.home.d(e.center()))
+            .min_by_key(|e| {
+                (
+                    w.home.d(e.center()),
+                    t.book.kind(e.object.code) != Kind::ConYard,
+                )
+            })
             .map(|e| e.center());
         let home = self.initial.unwrap_or(w.home);
         let objective = live
             .or(t.map.atlas.opposite)
             .or(t.intel.knowledge.stale_goal);
+        let stage_cells = t
+            .policy
+            .knobs
+            .get(crate::params::P::RelayStageCells)
+            .max(10);
+        let activate = t
+            .policy
+            .knobs
+            .get(crate::params::P::RelayStageActivateCells)
+            .max(10);
+        let friendly_near = objective.is_some_and(|p| {
+            t.ids
+                .units
+                .values()
+                .filter(|&&u| {
+                    let s = t.book.profile(u);
+                    crate::operations::is_ours(t, u)
+                        && !s.spy
+                        && !s.engineer
+                        && !t.book.facts(u.code).is_crew_carrier
+                        && (s.primary.base > 0 || crate::strategic::threat(s) > 0)
+                        && u.pos.d(p) <= activate * activate
+                })
+                .take(2)
+                .count()
+                >= 2
+        });
+        let waiting = mode == Entry::Ride
+            && self.post.is_none()
+            && t.policy.knobs.get(crate::params::P::RelayRideWithAssault) != 0
+            && !t.intel.directive.operation.engaged
+            && !friendly_near;
+        if waiting {
+            let has_engineer = w.units.iter().any(|&u| soldier(t, u));
+            let has_carrier = w
+                .units
+                .iter()
+                .any(|&u| t.book.facts(u.code).is_crew_carrier);
+            let req = Requests {
+                engineer: !has_engineer,
+                carrier: if !has_carrier { ride::order(t) } else { None },
+                ..Default::default()
+            };
+            if self.ride.is_none()
+                && self.active.is_none()
+                && let Some(target) = objective
+                && let Some(camp) = Self::stage_camp(t, target, home, stage_cells)
+            {
+                let eng = t
+                    .ids
+                    .units
+                    .iter()
+                    .filter(|(id, u)| soldier(t, **u) && !a.occupied.contains(id))
+                    .min_by_key(|(_, u)| u.pos.d(home))
+                    .map(|(&id, &u)| (id, u));
+                let car = t
+                    .ids
+                    .units
+                    .iter()
+                    .filter(|(id, u)| {
+                        t.book.facts(u.code).is_crew_carrier && !a.occupied.contains(id)
+                    })
+                    .min_by_key(|(_, u)| u.pos.d(home))
+                    .map(|(&id, &u)| (id, u));
+                if let (Some((eid, eu)), Some((cid, _))) = (eng, car) {
+                    self.ride = Some(ride::Ride::new(t, cid, eid, eu.code, camp, home));
+                    self.bookings += 1;
+                    a.events.push("relay_stage_claim");
+                }
+            }
+            if let Some(mut r) = self.ride.take() {
+                a.forward = Some(r.goal);
+                match r.advance(t, a, out, None, true) {
+                    ride::Status::Working => self.ride = Some(r),
+                    ride::Status::Passenger(id) => {
+                        self.active = Some(Courier {
+                            actor: id,
+                            target: objective.unwrap_or(r.goal),
+                            start: w.frame,
+                            last_order: None,
+                            waypoint: None,
+                            shield: r.screen(t),
+                            arrived: None,
+                            last_progress: w.frame,
+                            best: i32::MAX,
+                        });
+                    }
+                    ride::Status::Failed => {
+                        a.events.push("relay_stage_failed");
+                    }
+                }
+            } else {
+                for (&id, &u) in &t.ids.units {
+                    if (soldier(t, u) || t.book.facts(u.code).is_crew_carrier)
+                        && u.pos.d(home) <= 49 * 49
+                    {
+                        a.occupied.insert(id);
+                    }
+                }
+            }
+            return req;
+        }
         let forced = matches!(mode, Entry::Relay | Entry::Ride);
         if mode == Entry::Ride
             && self.ride.is_none()
@@ -771,8 +902,12 @@ impl Relay {
         if let Some(p) = objective
             && w.frame >= self.next
             && open
-            && w.frame < 7500
-            && home.d(p) <= 64 * 64
+            && w.frame
+                < t.policy
+                    .knobs
+                    .get(crate::params::P::RelayRideWindowFrames)
+                    .max(1000) as u32
+            && home.d(p).isqrt() <= t.policy.knobs.get(crate::params::P::RelayMaxDistanceCells)
             && (mode == Entry::Ride || !defended(t, p))
             && self.active.is_none()
             && self.ride.is_none()
@@ -852,8 +987,11 @@ impl Relay {
             }
         }
         if let Some(mut ride) = self.ride.take() {
+            if let Some(goal) = live.or(objective) {
+                ride.retarget(goal);
+            }
             a.forward = Some(ride.goal);
-            match ride.advance(t, a, out, live) {
+            match ride.advance(t, a, out, live, false) {
                 ride::Status::Working => self.ride = Some(ride),
                 ride::Status::Passenger(id) => {
                     self.active = Some(Courier {

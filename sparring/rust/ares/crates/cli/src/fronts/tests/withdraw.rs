@@ -18,7 +18,7 @@ fn apply(c: &mut Commander, t: &Turn, a: &mut Activity) {
                 u,
             })
             .collect::<Vec<_>>();
-    c.retreat.apply(t, &all, a);
+    c.retreat.apply(t, &all, a, &c.hard_trade);
 }
 #[test]
 fn short_loss_of_vision_keeps_retreat_until_assembled_or_relieved() {
@@ -527,5 +527,23 @@ fn only_the_actual_covering_shooter_must_restart_the_march_next_tick() {
         let orders = resolve(t.w, out);
         assert_eq!(orders.len(), 1);
         assert!(orders[0].contains(":march:u0:"));
+    });
+}
+
+#[test]
+fn hard_trade_assignment_is_not_converted_to_withdraw() {
+    let mut c = Commander::default();
+    let v = troops(4);
+    with_map(&v, &[], |t| {
+        let mut a = marks(t);
+        for job in a.assignments.values_mut() {
+            job.hard_trade = true;
+            job.role = Role::Advance;
+        }
+        a.breaks.insert(13, Cell(8, 17));
+        c.retreat.observe(t, &a);
+        apply(&mut c, t, &mut a);
+        assert!(a.assignments.values().all(|o| o.role == Role::Advance));
+        assert!(!a.breaking_goals.values().any(|p| *p == Cell(8, 17)));
     });
 }

@@ -449,6 +449,7 @@ impl Commander {
             }
             self.stats.advance |= unit.attack;
             let pressure = t.policy.knobs.on("containment")
+                && (known <= 0 || i64::from(strength) * 2 >= i64::from(known) * 3)
                 && !emergency
                 && !refill
                 && (moving

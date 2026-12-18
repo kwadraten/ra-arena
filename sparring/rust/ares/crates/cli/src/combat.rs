@@ -462,6 +462,7 @@ fn menu<'a>(
     duty: Option<pursuit::Duty>,
     counts: &mut pursuit::Counts,
     braced: bool,
+    hard_trade: bool,
 ) -> Option<(Menu, Bindings<'a>)> {
     let options = f
         .targets
@@ -535,7 +536,10 @@ fn menu<'a>(
             0
         }
     };
-    let can_kite = !braced && crate::kiting::advantage(turn, f.stats, best.t.stats);
+    if hard_trade {
+        moves.retain(|(act, _)| !matches!(act, Act::Move(p) if p.distance(enemy) > best.d));
+    }
+    let can_kite = !braced && !hard_trade && crate::kiting::advantage(turn, f.stats, best.t.stats);
     // The expanded search can select a raw Move even when the kite script
     // is absent. A healthy tank exchanging fire must not drift backwards
     // on equal terms. Emergency moves and group disengagement run earlier.
@@ -870,6 +874,7 @@ fn simulate_scene<'a>(
     };
     for (i, f) in slots.iter().enumerate() {
         let duty = pursuit::Duty::for_actor(turn, tasks, f.id, f.stats);
+        let hard_trade = tasks.assignments.get(&f.id).is_some_and(|o| o.hard_trade);
         let Some((mut m, mut bind)) = menu(
             turn,
             f,
@@ -877,6 +882,7 @@ fn simulate_scene<'a>(
             duty,
             &mut report.forecast.pursuit,
             tasks.braced.contains(&f.id),
+            hard_trade,
         ) else {
             report.reason = Some("omitted_target");
             return result;
@@ -1076,6 +1082,11 @@ impl Combat {
             let assignment = tasks.assignments.get(&id);
             if let Some(&order) = assignment {
                 let mut maintaining = false;
+                let focus_bonus = turn
+                    .policy
+                    .knobs
+                    .get(crate::params::P::FrontsTargetFocusBonus)
+                    .max(0);
                 choices.retain_mut(|c| {
                     let Some(boost) = order
                         .priority(c.t, c.d, c.h.range)
@@ -1088,6 +1099,18 @@ impl Combat {
                     else {
                         return false;
                     };
+                    let mut boost = boost;
+                    if order.role == crate::fronts::Role::Advance && building(c.t.object) {
+                        boost = boost.saturating_add(
+                            turn.policy
+                                .knobs
+                                .get(crate::params::P::CombatAdvanceBuildingBonus)
+                                .max(0),
+                        );
+                        if order.focus == Some(c.t.center()) {
+                            boost = boost.saturating_add(focus_bonus);
+                        }
+                    }
                     c.score = c.score.saturating_add(boost);
                     true
                 });
@@ -1192,7 +1215,9 @@ impl Combat {
             });
             // A firing window includes reacquiring the same opponent. Do not
             // let repeated long Move options carry a kiting unit out of range.
+            let hard_trade = tasks.assignments.get(&f.id).is_some_and(|o| o.hard_trade);
             let micro = !tasks.braced.contains(&f.id)
+                && !hard_trade
                 && turn.policy.knobs.on("micro")
                 && turn.policy.knobs.on("kiting");
             let moving = matches!(selected, Intent::Route(..))
@@ -1514,13 +1539,15 @@ mod kite_menu_tests {
                 ready: 16,
                 cross: false,
             };
+            let indices = BTreeMap::from([("foe", 1)]);
             let (m, _) = menu(
                 &t,
                 &f,
-                &BTreeMap::from([("foe", 1)]),
+                &indices,
                 None,
                 &mut Default::default(),
                 braced,
+                false,
             )
             .unwrap();
             assert_eq!(
@@ -1529,6 +1556,20 @@ mod kite_menu_tests {
                 "{speed}/{range}/{tune}/{braced}"
             );
             assert_eq!(m.legal.iter().any(|v| matches!(v, Act::Move(_))), permitted);
+            let (m, _) = menu(
+                &t,
+                &f,
+                &indices,
+                None,
+                &mut Default::default(),
+                braced,
+                true,
+            )
+            .unwrap();
+            assert!(
+                !m.legal.iter().any(|v| matches!(v, Act::Move(_))),
+                "hard trade {speed}/{range}/{tune}/{braced}"
+            );
         }
     }
 

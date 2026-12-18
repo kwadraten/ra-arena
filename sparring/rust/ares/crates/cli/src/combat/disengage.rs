@@ -110,6 +110,7 @@ fn available<'a>(
             continue;
         };
         if matches!(o.role, Role::Scout | Role::Withdraw)
+            || o.hard_trade
             || a.occupied.contains(&id)
             || a.psychic.contains_key(&id)
             || a.riders.contains_key(&id)

@@ -217,6 +217,19 @@ pub(super) fn objective<'a>(
         .max_by_key(|e| {
             let local = i32::from(last.is_some_and(|p| p.d(e.pos) < 324)) * 12000;
             let kind = t.book.kind(e.name);
+            let tech = t.policy.knobs.on("technology")
+                && t.intel.knowledge.tech_threat(
+                    e.owner,
+                    t.w.frame,
+                    t.policy
+                        .knobs
+                        .get(crate::params::P::TechnologyPredictionHorizon)
+                        .max(0) as u32,
+                    t.policy
+                        .knobs
+                        .get(crate::params::P::TechnologyThreatBeliefBps)
+                        .clamp(0, 10000) as u32,
+                );
             let base = if t.policy.knobs.on("technology")
                 && let Some(v) = e.objective
             {
@@ -228,6 +241,18 @@ pub(super) fn objective<'a>(
             } else {
                 crate::knowledge::objective_value(kind, t.policy.knobs.on("technology"))
             };
+            let tech_bonus = if tech
+                && e.objective.unwrap_or(0) > crate::strategic::price(e.stats)
+                && matches!(kind, Kind::Lab | Kind::Superweapon)
+                && t.book.permitted(e.name)
+            {
+                t.policy
+                    .knobs
+                    .get(crate::params::P::OperationsTechTargetBonus)
+                    .max(0)
+            } else {
+                0
+            };
             // Prefer the current sector over an isolated contact on the
             // way there. All neighbours share this bonus, so it cannot
             // impose a construction-yard preference within the sector.
@@ -238,7 +263,8 @@ pub(super) fn objective<'a>(
                     700
                 };
             (
-                base * e.quality / 100 + local + active - e.pos.d(t.w.home).isqrt() * 14,
+                base * e.quality / 100 + tech_bonus + local + active
+                    - e.pos.d(t.w.home).isqrt() * 14,
                 Reverse(e.pos),
             )
         })

@@ -1893,6 +1893,96 @@ pub struct ObjectiveValueRow {
     pub source: &'static str,
 }
 
+/// Assault target priority by catalog kind. Fragility and defense coverage
+/// are evaluated from live observations, not fixed code names.
+#[allow(dead_code)]
+pub struct AssaultValueRow {
+    pub kind: Kind,
+    pub value: i32,
+    pub source: &'static str,
+}
+
+pub const ASSAULT_DEFAULT: i32 = 1000;
+pub const ASSAULT_VALUES: &[AssaultValueRow] = &[
+    AssaultValueRow {
+        kind: Kind::ConYard,
+        value: 6200,
+        source: "fronts formation target priority: construction yard",
+    },
+    AssaultValueRow {
+        kind: Kind::Superweapon,
+        value: 5400,
+        source: "fronts formation target priority: superweapon",
+    },
+    AssaultValueRow {
+        kind: Kind::Factory,
+        value: 4600,
+        source: "fronts formation target priority: vehicle factory",
+    },
+    AssaultValueRow {
+        kind: Kind::Barracks,
+        value: 3400,
+        source: "fronts formation target priority: barracks",
+    },
+    AssaultValueRow {
+        kind: Kind::Lab,
+        value: 3400,
+        source: "fronts formation target priority: technology lab",
+    },
+    AssaultValueRow {
+        kind: Kind::Refinery,
+        value: 2600,
+        source: "fronts formation target priority: refinery",
+    },
+    AssaultValueRow {
+        kind: Kind::Dock,
+        value: 2400,
+        source: "fronts formation target priority: naval yard",
+    },
+    AssaultValueRow {
+        kind: Kind::Radar,
+        value: 2000,
+        source: "fronts formation target priority: radar",
+    },
+    AssaultValueRow {
+        kind: Kind::Power,
+        value: 1900,
+        source: "fronts formation target priority: power plant",
+    },
+    AssaultValueRow {
+        kind: Kind::Repair,
+        value: 1700,
+        source: "fronts formation target priority: repair depot",
+    },
+    AssaultValueRow {
+        kind: Kind::Economy,
+        value: 1600,
+        source: "fronts formation target priority: economy structure",
+    },
+    AssaultValueRow {
+        kind: Kind::Oil,
+        value: 1600,
+        source: "fronts formation target priority: capturable oil structure",
+    },
+    AssaultValueRow {
+        kind: Kind::Defense,
+        value: 1500,
+        source: "fronts formation target priority: defensive structure",
+    },
+    AssaultValueRow {
+        kind: Kind::Other,
+        value: 1000,
+        source: "fronts formation target priority: unclassified building",
+    },
+];
+
+pub fn assault_value(kind: Kind) -> i32 {
+    ASSAULT_VALUES
+        .iter()
+        .find(|row| row.kind == kind)
+        .map_or(ASSAULT_DEFAULT, |row| row.value)
+}
+
 pub const OBJECTIVE_DEFAULT: i32 = 900;
 pub const OBJECTIVE_SUPER: i32 = 3500;
 
@@ -1992,6 +2082,79 @@ pub const EMPLACEMENTS: &[EmplacementRow] = &[
         source: "outpost/battery.rs TESLA coil emplacement",
     },
 ];
+
+#[allow(dead_code)]
+pub struct ChargedDefenseRow {
+    pub code: &'static str,
+    pub source: &'static str,
+}
+
+/// Stock defenses that accept an electric-assault trooper recharge.
+pub const CHARGED_DEFENSES: &[ChargedDefenseRow] = &[
+    ChargedDefenseRow {
+        code: "TESLA",
+        source: "rulesmd [TESLA] powered coil; [SHK] AssaultBolt Report=TeslaTroopRechargeCoil",
+    },
+    ChargedDefenseRow {
+        code: "ATESLA",
+        source: "rulesmd [ATESLA] powered prism defense family",
+    },
+];
+
+pub fn charged_defense(code: &str) -> bool {
+    CHARGED_DEFENSES.iter().any(|row| row.code == code)
+}
+
+#[allow(dead_code)]
+pub struct FortifyRow {
+    pub code: &'static str,
+    pub priority: i32,
+    pub source: &'static str,
+}
+
+/// Home-facing ground-defense production priority. Stats and legality still
+/// come from the current catalog and offers; this table only sequences kinds.
+pub const FORTIFY: &[FortifyRow] = &[
+    FortifyRow {
+        code: "GAPILL",
+        priority: 100,
+        source: "fortify.rs cheap pillbox first line",
+    },
+    FortifyRow {
+        code: "NALASR",
+        priority: 100,
+        source: "fortify.rs cheap sentry gun first line",
+    },
+    FortifyRow {
+        code: "TESLA",
+        priority: 96,
+        source: "fortify.rs Tesla coil with electric-assault crew",
+    },
+    FortifyRow {
+        code: "YAGGUN",
+        priority: 82,
+        source: "fortify.rs gattling cannon mixed line",
+    },
+    FortifyRow {
+        code: "ATESLA",
+        priority: 82,
+        source: "fortify.rs prism tower mixed line",
+    },
+    FortifyRow {
+        code: "GTGCAN",
+        priority: 60,
+        source: "fortify.rs long-range siege emplacement",
+    },
+];
+
+pub const FORTIFY_DEFAULT: i32 = 55;
+
+pub fn fortify_priority(code: &str) -> i32 {
+    FORTIFY
+        .iter()
+        .find(|row| row.code == code)
+        .map_or(FORTIFY_DEFAULT, |row| row.priority)
+}
 
 pub fn rear_emplacements() -> impl Iterator<Item = &'static str> {
     EMPLACEMENTS

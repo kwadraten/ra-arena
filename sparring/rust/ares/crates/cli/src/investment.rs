@@ -328,12 +328,20 @@ impl Investment {
         self.stretch = None;
         self.next_field = None;
         self.extension_gain = 0;
+        let refineries = w
+            .bases
+            .iter()
+            .filter(|o| turn.book.kind(o.code) == Kind::Refinery)
+            .count();
         self.desired = if self.imminent {
             2
-        } else if turn.policy.style == Style::Economy {
-            6
         } else {
-            4
+            let base = if turn.policy.style == Style::Economy {
+                6
+            } else {
+                4
+            };
+            base.max(refineries.saturating_mul(2)).min(12)
         };
         self.dispatch.clear();
         self.ports.clear();

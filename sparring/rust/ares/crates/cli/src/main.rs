@@ -431,6 +431,7 @@ impl Bot {
         if self.policy.knobs.on("micro") {
             self.posture.plan(&turn, &mut tasks, &mut plan);
         }
+        crate::outpost::fortify::plan(&turn, &mut tasks);
         if self.policy.knobs.on("spawn-control") {
             self.launchers.plan(&turn, &mut tasks, &mut plan);
         }

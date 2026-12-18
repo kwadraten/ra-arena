@@ -360,7 +360,9 @@ impl Director {
             }
         } else if !yard && w.frame > 128 && (core > 0 || field >= 400) {
             (Phase::Finish, "limited replacements", true)
-        } else if local_pressure >= (field / 3).max(550) || attacked && local_pressure > 0 {
+        } else if local_pressure >= (field / 3).max(550)
+            || attacked && local_pressure >= i64::from(policy.knobs.get(P::CampaignContainPressure))
+        {
             (Phase::Contain, "threat near home", true)
         } else if losses >= 1500 && losses > field / 2 && yard {
             (Phase::Regroup, "recent force loss", true)

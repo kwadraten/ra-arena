@@ -62,10 +62,12 @@ struct EconomyPolicy {
     power_lab_siege_tanks: usize,
     power_siege_cash: i32,
     airfield_radar_cash: i32,
+    miner_cash_gate: i32,
     industry_refinery_cash: i32,
     refinery_gain_min: i64,
     refinery_expand_cash: i32,
     refinery_expand_miners: usize,
+    refinery_expand_tanks: usize,
     refinery_max_refs: usize,
     radar_cash_gate: i32,
     radar_tanks: usize,
@@ -78,6 +80,7 @@ struct EconomyPolicy {
     lab_super_tanks: usize,
     lab_super_cash: i32,
     expand_cash_gate: i32,
+    second_factory_tanks: usize,
     expand_miners: usize,
     expand_tanks: usize,
     tank_utility_scale_bps: i32,
@@ -111,10 +114,12 @@ impl EconomyPolicy {
             power_lab_siege_tanks: count(P::EconomyPowerLabSiegeTanks),
             power_siege_cash: v(P::EconomyPowerSiegeCash),
             airfield_radar_cash: v(P::EconomyAirfieldRadarCash),
+            miner_cash_gate: v(P::EconomyMinerCashGate),
             industry_refinery_cash: v(P::EconomyIndustryRefineryCash),
             refinery_gain_min: i64::from(v(P::EconomyRefineryGainMin)),
             refinery_expand_cash: v(P::EconomyRefineryExpandCash),
             refinery_expand_miners: count(P::EconomyRefineryExpandMiners),
+            refinery_expand_tanks: count(P::EconomyRefineryExpandTanks),
             refinery_max_refs: count(P::EconomyRefineryMaxRefs),
             radar_cash_gate: v(P::EconomyRadarCashGate),
             radar_tanks: count(P::EconomyRadarTanks),
@@ -127,6 +132,7 @@ impl EconomyPolicy {
             lab_super_tanks: count(P::EconomyLabSuperTanks),
             lab_super_cash: v(P::EconomyLabSuperCash),
             expand_cash_gate: v(P::EconomyExpandCashGate),
+            second_factory_tanks: count(P::EconomySecondFactoryTanks),
             expand_miners: count(P::EconomyExpandMiners),
             expand_tanks: count(P::EconomyExpandTanks),
             tank_utility_scale_bps: v(P::EconomyTankUtilityScaleBps),
@@ -502,6 +508,7 @@ pub fn plan<'a>(
                     + tasks.screen.bias(turn, code, p)
                     + crate::outpost::bias(turn, market, code, p)
                     + tasks.extension.bias(code, p)
+                    + crate::outpost::fortify::bias(turn, market, code, p)
             })
         {
             out.push((250, Offered(a)));
@@ -535,6 +542,9 @@ pub fn plan<'a>(
         });
     }
     for (priority, code) in crate::outpost::requests(turn, market) {
+        requests.push(Request { priority, code });
+    }
+    for (priority, code) in crate::outpost::fortify::requests(turn, market) {
         requests.push(Request { priority, code });
     }
     if turn.policy.knobs.on("security") {
@@ -680,6 +690,16 @@ pub fn plan<'a>(
     {
         want(241, &[code]);
     }
+    let raid_at = turn.policy.knobs.get(P::EngineerRaidFrame);
+    let raid_count = turn.policy.knobs.get(P::EngineerRaidCount).max(0) as usize;
+    if raid_at > 0
+        && turn.w.frame >= raid_at as u32
+        && n(&engineer) < raid_count
+        && tanks >= 2
+        && cash >= 500
+    {
+        want(236, &engineer);
+    }
     let directive = &turn.intel.directive;
     if let Some(code) = directive.development.order
         && !danger
@@ -749,7 +769,11 @@ pub fn plan<'a>(
             want(222, &["FV", "HTK", "YTNK"]);
         }
         if deficits.siege_gap > 500 && factories > 0 {
-            want(221, &["SREF", "V3", "APOC", "MGTK"]);
+            if turn.policy.knobs.get(P::EconomySiegeV3Count).max(0) > 0 {
+                want(221, &["SREF", "V3", "APOC", "MGTK"]);
+            } else {
+                want(221, &["SREF", "APOC", "MGTK"]);
+            }
         }
     }
     if turn.policy.knobs.on("macro-director") {
@@ -888,6 +912,7 @@ pub fn plan<'a>(
                     || refs < econ.refinery_max_refs
                         && market.extension_gain > econ.refinery_gain_min
                         && cash > econ.refinery_expand_cash
+                        && tanks >= econ.refinery_expand_tanks
                         && miners < econ.refinery_expand_miners
                         && n(&radar) > 0)
             {
@@ -916,6 +941,14 @@ pub fn plan<'a>(
                     },
                     &[extra],
                 );
+            }
+            if factories == 1
+                && !danger
+                && miners >= econ.expand_miners
+                && tanks >= econ.second_factory_tanks
+                && cash >= econ.expand_cash_gate
+            {
+                want(237, &factory);
             }
             if !advice.strained
                 && miners >= econ.expand_miners
@@ -1028,7 +1061,10 @@ pub fn plan<'a>(
             if danger && cash >= 320 && n(&["GAPILL", "NALASR", "YAGGUN", "YAPSYT"]) < 2 {
                 want(216, &["GAPILL", "NALASR", "YAGGUN", "YAPSYT"]);
             }
-            if air && cash >= 800 && n(&["NASAM", "NAFLAK", "YAGGUN"]) < 2 {
+            let air_frame = turn.policy.knobs.get(P::EconomyAirDefenseFrame).max(0) as u32;
+            let air_early = air || air_frame > 0 && w.frame >= air_frame;
+            let air_cash = turn.policy.knobs.get(P::EconomyAirDefenseCash).max(0);
+            if air_early && cash >= air_cash && n(&["NASAM", "NAFLAK", "YAGGUN"]) < 2 {
                 want(215, &["NASAM", "NAFLAK", "YAGGUN"]);
             }
         }
@@ -1050,9 +1086,10 @@ pub fn plan<'a>(
         if miners == 0
             || miners < market.desired
                 && !pressure
+                && !danger
                 && tanks >= 3
-                && cash > 1500
-                && (refs > 1 && miners < 3 || tanks >= 5 && miners < 6)
+                && cash >= econ.miner_cash_gate
+                && (refs > 1 && miners < 3 || tanks >= 5 && miners < market.desired)
         {
             want(232, &miner);
         }
@@ -1101,10 +1138,15 @@ pub fn plan<'a>(
         // The old fixed quota remains available only to paired ablations.
         // The trigger slot has no direct damage evidence. A stationary
         // target's nominal ceiling cannot justify buying a replacement.
+        let v3_cap = if siege {
+            turn.policy.knobs.get(P::EconomySiegeV3Count).max(0) as usize
+        } else {
+            turn.policy.knobs.get(P::EconomyNormalV3Count).max(0) as usize
+        };
         if (prices.proven("V3") && (!danger || siege) || !turn.policy.knobs.on("exchange"))
             && tanks >= if siege { 2 } else { 3 }
-            && n(&["V3"]) < if siege { 3 } else { 2 }
-            && cash > 900
+            && n(&["V3"]) < v3_cap
+            && cash > turn.policy.knobs.get(P::EconomyV3CashGate)
         {
             want(if siege { 231 } else { 226 }, &["V3"]);
         }
@@ -1264,7 +1306,11 @@ pub fn plan<'a>(
                 crate::knowledge::code_set(crate::knowledge::CodeSet::Spy),
             );
         }
-        if cash >= 900 && tanks >= 1 && n(&["SNIPE", "DESO", "YURI", "VIRUS"]) < 2 {
+        if cash >= 900
+            && tanks >= 1
+            && (seen_foot || air)
+            && n(&["SNIPE", "DESO", "YURI", "VIRUS"]) < 2
+        {
             want(214, &["SNIPE", "DESO", "YURI", "VIRUS"]);
         }
         if !danger && cash >= 1900 && seen_foot && tanks >= 2 && n(&["JUMPJET"]) < 3 {
@@ -1281,7 +1327,8 @@ pub fn plan<'a>(
             want(224, &["GGI", "FLAKT", "E1", "E2", "INIT"]);
         }
         let foot = &["GGI", "E1", "FLAKT", "E2", "INIT"];
-        if n(foot) < 2 + tanks / 2 + if danger { 3 } else { 0 }
+        let foot_target = if seen_foot || air { 2 + tanks / 2 } else { 2 };
+        if n(foot) < foot_target + if danger { 3 } else { 0 }
             && (!advice.strained || danger || n(foot) == 0)
             && (danger && cash >= 420 || cash >= reserve || yuri && n(foot) == 0)
         {

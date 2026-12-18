@@ -113,6 +113,8 @@ impl Journey {
             && self.mission.group == job.group
             && self.mission.gather == job.gather
             && self.mission.focus == job.focus
+            && self.mission.hard_trade == job.hard_trade
+            && self.mission.bypass == job.bypass
             && self.mission.goal.d(job.goal) <= 9
             && self.assigned.d(slot(t, job)) <= 4
     }

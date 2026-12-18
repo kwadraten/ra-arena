@@ -57,6 +57,19 @@ pub fn adjust(
         if !withdrawing
             && !hurt
             && !attack
+            && t.ids.current(u).is_some_and(|id| {
+                tasks
+                    .assignments
+                    .get(&id)
+                    .is_some_and(|a| a.role == crate::fronts::Role::Scout)
+            })
+        {
+            tasks.events.push("scout_engine_route");
+            continue;
+        }
+        if !withdrawing
+            && !hurt
+            && !attack
             && t.ids
                 .current(u)
                 .is_some_and(|id| tasks.direct_legs.get(&id) == Some(&dest))
@@ -83,9 +96,15 @@ pub fn adjust(
             || SCOUT.contains(&u.code)
             || u.code == crate::knowledge::DRONE_CODE
             || crate::knowledge::contains_code(crate::knowledge::CodeSet::Spy, u.code);
+        let bypass = t.ids.current(*u).is_some_and(|id| {
+            tasks
+                .assignments
+                .get(&id)
+                .is_some_and(|a| a.role == crate::fronts::Role::Advance && a.bypass)
+        });
         let style = if retreat || withdrawing {
             RouteKind::Retreat
-        } else if specialist || !*attack && *priority >= 140 {
+        } else if bypass || specialist || !*attack && *priority >= 140 {
             RouteKind::Safe
         } else {
             RouteKind::Fast

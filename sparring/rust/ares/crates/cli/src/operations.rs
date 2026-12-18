@@ -58,6 +58,7 @@ pub struct Directive {
     pub screened: bool,
     pub tank: Option<Stats>,
     pub split: Split,
+    gate_pct: i32,
     pub pause: bool,
     pub recall: bool,
     pub reserve: i32,
@@ -112,6 +113,11 @@ impl Directive {
             (self.requirement.cost * 2 / 3).max(self.unit_price() * 2)
         } else {
             self.requirement.cost
+        };
+        let base = if self.gate_pct > 0 {
+            (i64::from(base) * i64::from(self.gate_pct) / 100) as i32
+        } else {
+            base
         };
         // `timing` already carries the capped discount (see `gate_discount_bps`),
         // so this gate and the muster count cannot disagree.
@@ -380,6 +386,16 @@ impl Commander {
         } else {
             0
         };
+        let reserve_pct = t
+            .policy
+            .knobs
+            .get(P::OperationsHomeReservePct)
+            .clamp(0, 100) as usize;
+        let reserve = if reserve_pct > 0 && available >= 8 {
+            (available * reserve_pct / 100).clamp(2, 12)
+        } else {
+            0
+        };
         let urgent = if d.local_pressure > 0 {
             (d.local_pressure / i64::from(unit)).clamp(1, 4) as usize
         } else {
@@ -387,7 +403,7 @@ impl Commander {
         };
         // Do not pull the entire home reserve into a launched column. A
         // second front may be opened just as the main force departs.
-        let guard = defence.max(urgent);
+        let guard = defence.max(urgent).max(reserve);
         let fields = survey.as_ref().map(|s| {
             targets::Context {
                 goal: enemy.goal,
@@ -516,15 +532,71 @@ impl Commander {
         };
         let mut timing = timing;
         timing.gate_discount_bps = gate_discount_bps(&t.policy, &timing);
-        let preferred = if rapid {
-            let work = (enemy.input.work as usize).div_ceil(16 * 16);
-            // Damage shrinks the remaining workload. Keep the original
-            // detachment until the producer actually falls or the effort
-            // is preempted; otherwise a half-dead refinery frees two
-            // patrol slots just as its repairs start to matter.
-            need.max(work.max(retry.launched).min(free).min(128))
-        } else {
-            scale_muster_gate(need, t, &timing, &enemy.prediction)
+        let preferred = {
+            let base = if rapid {
+                let work = (enemy.input.work as usize).div_ceil(16 * 16);
+                // Damage shrinks the remaining workload. Keep the original
+                // detachment until the producer actually falls or the effort
+                // is preempted; otherwise a half-dead refinery frees two
+                // patrol slots just as its repairs start to matter.
+                need.max(work.max(retry.launched).min(free).min(128))
+            } else {
+                scale_muster_gate(need, t, &timing, &enemy.prediction)
+            };
+            let pct = {
+                let base = t
+                    .policy
+                    .knobs
+                    .get(P::OperationsRequirementPct)
+                    .clamp(25, 200) as usize;
+                let window = t.policy.knobs.get(P::OperationsAssaultWindowFrame).max(0) as u32;
+                if w.frame >= window {
+                    base.min(
+                        t.policy
+                            .knobs
+                            .get(P::OperationsLateRequirementPct)
+                            .clamp(25, 200) as usize,
+                    )
+                } else {
+                    base
+                }
+            };
+            let scaled = (base * pct / 100).max(2);
+            let tech_target = enemy.goal.is_some_and(|p| {
+                t.intel.targets.iter().any(|e| {
+                    e.enemy
+                        && e.center() == p
+                        && matches!(t.book.kind(e.object.code), Kind::Lab | Kind::Superweapon)
+                        && t.book.permitted(e.object.code)
+                        && (e.value > crate::strategic::price(e.stats) || e.technology > 0)
+                        && t.intel.knowledge.tech_threat(
+                            text(e.object.raw, "owner"),
+                            w.frame,
+                            t.policy.knobs.get(P::TechnologyPredictionHorizon).max(0) as u32,
+                            t.policy
+                                .knobs
+                                .get(P::TechnologyThreatBeliefBps)
+                                .clamp(0, 10000) as u32,
+                        )
+                })
+            });
+            let scaled = if tech_target && t.policy.knobs.on("technology") {
+                (scaled
+                    * t.policy
+                        .knobs
+                        .get(P::OperationsTechAssaultPct)
+                        .clamp(25, 150) as usize
+                    / 100)
+                    .max(2)
+            } else {
+                scaled
+            };
+            let minimum = t.policy.knobs.get(P::OperationsMinimumUnits).max(0) as usize;
+            if available < minimum {
+                available.saturating_add(1).max(scaled)
+            } else {
+                scaled
+            }
         };
         let (escort_power, near) = self
             .cover
@@ -568,6 +640,13 @@ impl Commander {
             return Directive::default();
         };
         let split = report.now;
+        let sticky = !retry.pause
+            && !retry.withdraw
+            && !emergency
+            && (retry.accepted
+                && available >= t.policy.knobs.get(P::OperationsStickyAcceptedMin).max(0) as usize
+                || available
+                    >= t.policy.knobs.get(P::OperationsStickyAssaultUnits).max(0) as usize);
         // An underfunded siege can still keep an assembled column on a
         // separate economic front. Tactical reservations are checked again
         // before a single vehicle can receive this task.
@@ -659,7 +738,7 @@ impl Commander {
             staging,
             pressure,
             losses: retry.failures,
-            assault: split.assault,
+            assault: split.assault || sticky,
             committed,
             nearby: (near / unit) as usize,
             escort_value: near,
@@ -671,6 +750,7 @@ impl Commander {
             screened: split.escort > 0 && near >= unit * split.escort as i32,
             tank: Some(tank),
             split,
+            gate_pct: t.policy.knobs.get(P::FrontsGateRiskPct).clamp(1, 200),
             pause: retry.pause,
             recall: emergency || retry.withdraw,
             reserve: (guard + split.escort + split.capture) as i32 * unit,

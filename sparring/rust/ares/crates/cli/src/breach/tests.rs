@@ -150,13 +150,13 @@ fn repair_engineer_and_reserved_bunker_are_hypotheses() {
 #[test]
 fn denied_output_is_not_added_twice() {
     let mut plant = site(Kind::Factory, 100, 2000);
-    let ordinary = reward(plant, 0);
+    let ordinary = reward(plant, 0, true);
     plant.last = true;
-    assert!(reward(plant, 0) > ordinary);
+    assert!(reward(plant, 0, true) > ordinary);
     plant.denial = 1600;
-    assert_eq!(reward(plant, 0), 3600);
+    assert_eq!(reward(plant, 0, true), 3600);
     plant.last = false;
-    assert_eq!(reward(plant, 0), 3600);
+    assert_eq!(reward(plant, 0, true), 3600);
 }
 
 #[test]
@@ -279,6 +279,48 @@ fn projected_reinforcement_can_leave_before_its_factory_is_destroyed() {
     ] {
         assert!(evaluate(&[g, other]).first.is_none());
     }
+}
+
+#[test]
+fn defense_unlock_is_priced_only_without_a_modeled_second_target() {
+    let plain = site(Kind::Defense, 50, 500);
+    let mut unlocked = plain;
+    unlocked.unlock = 900;
+    let base = plan(&[unit()], &[plain], &[fire(50, 0)], &[]);
+    let alone = plan(&[unit()], &[unlocked], &[fire(50, 0)], &[]);
+    assert_eq!(alone.first, Some(0));
+    assert!(alone.score > base.score);
+    assert_eq!(reward(unlocked, 0, true), reward(plain, 0, true) + 900);
+    assert_eq!(reward(unlocked, 0, false), reward(plain, 0, true));
+    assert_eq!(potential(unlocked), potential(plain));
+
+    let factory = site(Kind::Factory, 100, 2000);
+    let m = Model {
+        units: &[unit()],
+        sites: &[unlocked, factory],
+        fire: &[fire(50, 0), fire(50, 0)],
+        replies: std::array::from_fn(|_| Vec::new()),
+    };
+    let mut init = State {
+        time: 0,
+        hp: [0; MAX_UNITS],
+        next: [0; MAX_UNITS],
+        replies: [0; MAX_GUARDS],
+        success: true,
+        score: 0,
+    };
+    init.hp[0] = 100;
+    let locked = m.scenarios(&[init; 3], 0, None, true)[0];
+    let free = m.scenarios(&[init; 3], 0, None, false)[0];
+    assert_eq!(locked.score - free.score, 900);
+    let pair = m.scenarios(&[free; 3], 1, Some(0), true)[0];
+    assert!(pair.success && pair.score > free.score);
+
+    let plain_pair = plan(&[unit()], &[plain, factory], &[fire(50, 0); 2], &[]);
+    let unlocked_pair = plan(&[unit()], &[unlocked, factory], &[fire(50, 0); 2], &[]);
+    assert!(plain_pair.next.is_some());
+    assert!(unlocked_pair.next.is_some());
+    assert!(unlocked_pair.score > plain_pair.score);
 }
 
 #[test]

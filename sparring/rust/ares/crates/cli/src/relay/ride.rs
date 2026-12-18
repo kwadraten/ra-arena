@@ -193,7 +193,10 @@ pub(super) fn stop(t: &Turn, p: Cell, from: Cell) -> Cell {
                 .filter(|e| e.enemy && e.danger > 0 && e.center().d(q) <= 25)
                 .count()
                 .min(6) as i32;
-            let cost = from.d(q).isqrt() * 2 + q.d(p) * 3 + guards * 60;
+            let rush = t.policy.knobs.get(crate::params::P::RelayEngineerRush) != 0;
+            let cost = from.d(q).isqrt() * 2
+                + q.d(p) * if rush { 10 } else { 3 }
+                + guards * if rush { 10 } else { 60 };
             if cost < floor {
                 best = Some(q);
                 floor = cost;
@@ -204,21 +207,46 @@ pub(super) fn stop(t: &Turn, p: Cell, from: Cell) -> Cell {
 }
 
 impl Ride {
+    pub(super) fn retarget(&mut self, goal: Cell) {
+        self.goal = goal;
+    }
     pub(super) fn advance<'a>(
         &mut self,
         t: &Turn<'_, 'a>,
         a: &mut Activity,
         out: &mut Plan<'a>,
         live: Option<Cell>,
+        hold: bool,
     ) -> Status {
         let now = t.w.frame;
         let Some(v) = t.ids.get(self.car) else {
+            let near = t.ids.get(self.rider).map_or(t.w.home, |u| u.pos);
+            if let Some((&id, _)) = t
+                .ids
+                .units
+                .iter()
+                .filter(|(_, u)| t.book.facts(u.code).is_crew_carrier && u.pos.d(near) <= 64 * 64)
+                .min_by_key(|(_, u)| u.pos.d(near))
+            {
+                self.car = id;
+                self.sent = None;
+                self.aboard = false;
+                a.events.push("relay_car_retarget");
+                return Status::Working;
+            }
+            a.events.push("relay_fail_missing_car");
             return Status::Failed;
         };
-        if a.occupied.contains(&self.car) || now.saturating_sub(self.began) > 2128 {
+        if now.saturating_sub(self.began)
+            > t.policy
+                .knobs
+                .get(crate::params::P::RelayRideMaxFrames)
+                .max(160) as u32
+        {
+            a.events.push("relay_fail_ride_timeout");
             return Status::Failed;
         }
-        if let Some(goal) = live {
+        if !hold && let Some(goal) = live {
             self.goal = goal;
         }
         let unload = t.w.actions(v).find(|x| x["kind"] == "unload");
@@ -230,7 +258,13 @@ impl Ride {
                 self.aboard = true;
                 a.events.push("relay_aboard_inferred");
             } else if let Some(u) = rider {
-                if a.occupied.contains(&self.rider) || now.saturating_sub(self.began) > 480 {
+                if now.saturating_sub(self.began)
+                    > t.policy
+                        .knobs
+                        .get(crate::params::P::RelayRidePickupFrames)
+                        .max(160) as u32
+                {
+                    a.events.push("relay_fail_pickup_timeout");
                     return Status::Failed;
                 }
                 a.occupied.extend([self.car, self.rider]);
@@ -276,10 +310,23 @@ impl Ride {
                 a.occupied.insert(self.car);
                 return Status::Working;
             } else {
+                a.events.push("relay_fail_no_rider");
                 return Status::Failed;
             }
         }
         a.occupied.insert(self.car);
+        if hold {
+            if v.pos.d(self.goal) > 4 {
+                if self.moving.is_none_or(|m| now.saturating_sub(m) >= 80)
+                    && let Some(cmd) = command(t, v, self.goal)
+                {
+                    out.push((229, cmd));
+                }
+            } else if v.can("stop") && now % 64 < 16 {
+                out.push((233, Intent::Stance(v, "stop")));
+            }
+            return Status::Working;
+        }
         if let Some(f) = self.unloaded {
             if !seated {
                 let mut nearby = t.ids.units.iter().filter(|(id, u)| {
@@ -300,6 +347,7 @@ impl Ride {
                     };
                 }
                 if now.saturating_sub(f) > 96 {
+                    a.events.push("relay_fail_unload_timeout");
                     return Status::Failed;
                 }
             }
@@ -309,7 +357,11 @@ impl Ride {
         }
         let close = v.pos.d(self.goal) <= 25;
         if !close && defended(t, self.goal) && t.policy.entry != Entry::Ride
-            || now.saturating_sub(self.began) > 1648
+            || now.saturating_sub(self.began)
+                > t.policy
+                    .knobs
+                    .get(crate::params::P::RelayRideMaxFrames)
+                    .max(160) as u32
         {
             self.retreat = true;
         }

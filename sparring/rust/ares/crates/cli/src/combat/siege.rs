@@ -6,6 +6,7 @@ mod approach;
 use crate::{
     breach::{self, Fire, Guard, Kind, Site, Unit},
     options::Focus,
+    params::P,
     production::period_for,
 };
 pub(super) use approach::distance as structure_distance;
@@ -182,20 +183,17 @@ fn reserve(t: &Turn, e: Target, group: &[&Fighter]) -> Option<Fire> {
     best
 }
 
-fn material(t: &Turn, a: &Activity, e: Target, team: &[&Fighter]) -> Site {
-    let kind = class(t.book, e);
-    let last = match kind {
+fn last_of(t: &Turn, e: Target, kind: Kind) -> bool {
+    match kind {
         Kind::Factory => count_kind(t, e, crate::rules::Kind::Factory) == 1,
         Kind::Barracks => count_kind(t, e, crate::rules::Kind::Barracks) == 1,
         Kind::Yard => count_kind(t, e, crate::rules::Kind::ConYard) == 1,
         _ => false,
-    };
+    }
+}
+
+fn value_denial(a: &Activity, e: Target) -> (i32, i32) {
     let price = price(e.stats);
-    let repair = if e.stats.click_repair && t.book.repair_period > 0 {
-        t.book.repair_step.saturating_mul(100) / t.book.repair_period
-    } else {
-        0
-    };
     let air = a
         .air_targets
         .get(e.object.id)
@@ -210,19 +208,79 @@ fn material(t: &Turn, a: &Activity, e: Target, team: &[&Fighter]) -> Site {
         .max(e.value - price)
         .max(if e.outage { 900 } else { 0 })
         .max(0);
+    (
+        (price.min(e.value) + e.chain).clamp(0, 60000),
+        (denial + air).clamp(0, 6000),
+    )
+}
+
+fn material_base(t: &Turn, a: &Activity, e: Target, team: &[&Fighter]) -> Site {
+    let kind = class(t.book, e);
+    let last = last_of(t, e, kind);
+    let repair = if e.stats.click_repair && t.book.repair_period > 0 {
+        t.book.repair_step.saturating_mul(100) / t.book.repair_period
+    } else {
+        0
+    };
+    let (value, denial) = value_denial(a, e);
     Site {
         pos: e.center(),
         hp: approach::upper(e.stats.full, e.object.hp),
         full: e.stats.full,
-        value: (price.min(e.value) + e.chain).clamp(0, 60000),
-        denial: (denial + air).clamp(0, 6000),
+        value,
+        denial,
         kind,
         last,
         terminal: false,
         repair,
         engineer: repairman(t, e),
         bunker: reserve(t, e, team),
+        unlock: 0,
     }
+}
+
+// A defense blocks the follow-on force from reaching the structures behind it.
+// Price that passage when no explicit second target is modeled; an explicit
+// next target earns its own reward instead.
+fn follow_unlock(t: &Turn, a: &Activity, e: Target) -> i32 {
+    let owner = text(e.object.raw, "owner");
+    let radius = t.policy.knobs.get(P::BreachFollowRadius).max(0);
+    let radius = radius.saturating_mul(radius);
+    let mut best = 0;
+    for f in t.intel.targets.iter().copied().take(160) {
+        if f.object.id == e.object.id
+            || !same_owner(f, e)
+            || !f.stats.building
+            || f.center().d(e.center()) > radius
+            || a.assault_sites.contains(&f.center())
+            || text(f.object.raw, "owner") != owner
+        {
+            continue;
+        }
+        let kind = class(t.book, f);
+        if kind == Kind::Defense || f.chain < -f.value {
+            continue;
+        }
+        let last = last_of(t, f, kind);
+        let (value, denial) = value_denial(a, f);
+        let model = Site {
+            kind,
+            last,
+            value,
+            denial,
+            ..Site::default()
+        };
+        best = best.max(breach::potential(model));
+    }
+    best
+}
+
+fn material(t: &Turn, a: &Activity, e: Target, team: &[&Fighter]) -> Site {
+    let mut site = material_base(t, a, e, team);
+    if site.kind == Kind::Defense {
+        site.unlock = follow_unlock(t, a, e);
+    }
+    site
 }
 
 pub(super) fn producer(t: &Turn, e: Target) -> Option<(Stats, i32)> {
@@ -387,6 +445,28 @@ fn emergency(f: &Fighter, c: OptionHit) -> bool {
                 && (c.d <= reply.range + SCALE || reply.damage >= f.stats.hp(f.u) / 2))
 }
 
+fn select_sites<'a>(
+    t: &Turn<'_, 'a>,
+    mut ranked: Vec<(usize, i32, Target<'a>)>,
+) -> Vec<Target<'a>> {
+    let max = breach::MAX_SITES;
+    if ranked.len() <= max {
+        return ranked.into_iter().map(|x| x.2).collect();
+    }
+    let keep = max.saturating_sub(2);
+    let mut picked: Vec<_> = ranked.drain(..keep).collect();
+    ranked.sort_by_key(|(n, v, e)| {
+        (
+            Reverse(crate::knowledge::assault_value(t.book.kind(e.object.code))),
+            Reverse(*n),
+            Reverse(*v),
+            e.center(),
+        )
+    });
+    picked.extend(ranked.into_iter().take(max - picked.len()));
+    picked.into_iter().map(|x| x.2).collect()
+}
+
 impl<'a> Recommendation<'a> {
     fn group(
         &mut self,
@@ -432,11 +512,10 @@ impl<'a> Recommendation<'a> {
         }
         let mut ranked = options.into_values().collect::<Vec<_>>();
         ranked.sort_by_key(|(n, v, e)| (Reverse(*n), Reverse(*v), e.center()));
-        // Bound the number of objective pairs even for a packed base.
-        let sites = ranked.into_iter().take(5).map(|x| x.2).collect::<Vec<_>>();
-        if sites.is_empty()
-            || sites.len() == 1 && !members.iter().any(|f| self.joining.contains(&f.id))
-        {
+        // Bound the number of objective pairs even for a packed base, but keep
+        // room for the highest-value follow-on structures behind a defense.
+        let sites = select_sites(t, ranked);
+        if sites.is_empty() {
             return;
         }
         let units = team
@@ -485,9 +564,7 @@ impl<'a> Recommendation<'a> {
             return;
         }
         for (i, f) in team.iter().enumerate() {
-            if f.targets.first().is_none_or(|c| !usable(f, *c))
-                || f.targets.iter().any(|&x| emergency(f, x))
-            {
+            if f.targets.iter().any(|&x| emergency(f, x)) {
                 continue;
             }
             if let Some(j) = choice.first {
@@ -541,19 +618,23 @@ impl<'a> Recommendation<'a> {
         result.joining = approach::join(t, a, fighters);
         let mut regions = 0;
         for seed in fighters.iter().take(80) {
-            if used.contains(&seed.id) || !usable(seed, seed.targets[0]) {
+            if used.contains(&seed.id) {
                 continue;
             }
-            let anchor = seed.targets[0].t;
+            let Some(anchor) = seed.targets.iter().find(|c| usable(seed, **c)).map(|c| c.t) else {
+                continue;
+            };
             let team = fighters
                 .iter()
                 .take(96)
                 .filter(|f| {
                     !used.contains(&f.id)
                         && f.u.pos.d(seed.u.pos) <= 144
-                        && usable(f, f.targets[0])
-                        && same_owner(f.targets[0].t, anchor)
-                        && f.targets[0].t.center().d(anchor.center()) <= 324
+                        && f.targets.iter().any(|c| {
+                            usable(f, *c)
+                                && same_owner(c.t, anchor)
+                                && c.t.center().d(anchor.center()) <= 324
+                        })
                 })
                 .take(breach::MAX_UNITS)
                 .collect::<Vec<_>>();
@@ -614,13 +695,12 @@ impl<'a> Recommendation<'a> {
             let Some(target) = t.intel.by_id(text(o, "target")) else {
                 continue;
             };
-            if !building(target.object) {
-                continue;
-            }
             if let Some(c) = self.primary.get(&f.id) {
-                orders.insert(f.id, c.intent);
-                directed += 1;
-            } else if self.hold.contains(&f.id) {
+                if building(target.object) || !f.targets.iter().any(|&x| emergency(f, x)) {
+                    orders.insert(f.id, c.intent);
+                    directed += 1;
+                }
+            } else if building(target.object) && self.hold.contains(&f.id) {
                 let p = f.u.pos;
                 let dir = Cell(
                     (p.0 - target.center().0).signum(),

@@ -24,10 +24,14 @@ pub(super) fn upper(full: i32, hp: Option<i32>) -> i32 {
 }
 
 fn near(kind: Kind, health: Option<i32>, gap: i32, speed: i32) -> bool {
-    matches!(kind, Kind::Factory | Kind::Barracks | Kind::Yard)
-        && health.is_some_and(|v| (0..=55).contains(&v))
-        && gap <= 2 * SCALE
-        && gap <= speed.saturating_mul(64)
+    let kind_ok = match kind {
+        Kind::Defense => true,
+        Kind::Factory | Kind::Barracks | Kind::Yard => {
+            health.is_some_and(|v| (0..=55).contains(&v))
+        }
+        _ => false,
+    };
+    kind_ok && gap <= 2 * SCALE && gap <= speed.saturating_mul(64)
 }
 
 pub(super) fn safe(choice: breach::Choice, n: usize) -> bool {
@@ -180,6 +184,180 @@ pub(super) fn extend<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{rules::Book, strategic::Intel, tracking::Registry, world::World};
+    use serde_json::{Value, json};
+
+    fn test_book() -> Book {
+        crate::rules::tests::compile(
+            r#"
+[VehicleTypes]
+1=HTNK
+[InfantryTypes]
+1=SCOUT
+[BuildingTypes]
+1=GAWEAP
+2=NASAM
+3=GAPOWR
+[HTNK]
+Primary=Gun
+Speed=7
+Strength=300
+Cost=700
+[SCOUT]
+Speed=8
+Strength=100
+Cost=200
+[Gun]
+Damage=400
+Range=5
+ROF=50
+[GAWEAP]
+Factory=UnitType
+Strength=1000
+Cost=2000
+[NASAM]
+Primary=Flak
+Power=-50
+Powered=yes
+Strength=600
+Cost=600
+[Flak]
+Damage=5
+Range=5
+ROF=50
+[GAPOWR]
+Power=200
+Strength=750
+Cost=800
+"#,
+        )
+    }
+
+    macro_rules! with_turn {
+        ($v:expr, $book:expr, |$t:ident| $body:expr) => {{
+            let b: Book = $book;
+            let w = World::read($v).unwrap();
+            let mut map = crate::geography::Geography::default();
+            map.update(&w);
+            let ids = Registry::default().advance(&w, &b);
+            let intel = Intel::read(&w, &b, Default::default());
+            let $t = &Turn {
+                w: &w,
+                ids: &ids,
+                intel: &intel,
+                map: &map,
+                book: &b,
+                policy: Default::default(),
+            };
+            $body
+        }};
+    }
+
+    fn view(unit_x: i32, enemies: Value, actions: Value) -> Value {
+        json!({"tick":0,"frame":0,"rally":[10,7],"maxOrdersPerStep":8,
+            "units":[{"id":"tank","type":"HTNK","category":"vehicle","x":unit_x,"y":7,"health":100,"capabilities":["march","attack_march"]}],
+            "buildings":[{"id":"yard","type":"GACNST","category":"building","x":5,"y":7,"health":100}],
+            "production":[],"neutralBuildings":[],"actions":actions,"terrain":[],"exploredTerrain":[],
+            "players":[{"own":true,"country":"Russia"}],"enemies":enemies,
+            "economy":{"credits":5000,"powerOutput":200,"powerDrain":100}})
+    }
+
+    #[test]
+    fn defense_unlock_prices_the_protected_factory_behind_it() {
+        let v = view(
+            10,
+            json!([
+                {"id":"tower","type":"NASAM","category":"building","owner":"foe","x":14,"y":7,"health":100},
+                {"id":"factory","type":"GAWEAP","category":"building","owner":"foe","x":16,"y":7,"health":100}
+            ]),
+            json!([]),
+        );
+        let unlock = with_turn!(&v, test_book(), |t| {
+            let tower = *t
+                .intel
+                .targets
+                .iter()
+                .find(|e| e.object.id == "tower")
+                .unwrap();
+            follow_unlock(t, &Activity::default(), tower)
+        });
+        assert!(unlock >= 1550, "{unlock}");
+    }
+
+    #[test]
+    fn candidate_list_reserves_a_slot_for_high_value_follow_on() {
+        let v = view(
+            10,
+            json!([
+                {"id":"power","type":"GAPOWR","category":"building","owner":"foe","x":14,"y":7,"health":100},
+                {"id":"factory","type":"GAWEAP","category":"building","owner":"foe","x":20,"y":7,"health":100}
+            ]),
+            json!([]),
+        );
+        let chosen = with_turn!(&v, test_book(), |t| {
+            let power = *t
+                .intel
+                .targets
+                .iter()
+                .find(|e| e.object.id == "power")
+                .unwrap();
+            let factory = *t
+                .intel
+                .targets
+                .iter()
+                .find(|e| e.object.id == "factory")
+                .unwrap();
+            let mut ranked = vec![(10, 100, power); 8];
+            ranked.push((1, 0, factory));
+            select_sites(t, ranked)
+                .into_iter()
+                .filter_map(|e| (e.object.id == "factory").then_some(e.object.id))
+                .collect::<Vec<_>>()
+        });
+        assert_eq!(chosen, ["factory"]);
+    }
+
+    #[test]
+    fn single_defense_without_primary_building_or_rally_join_is_grouped() {
+        let v = view(
+            10,
+            json!([
+                {"id":"scout","type":"SCOUT","category":"infantry","owner":"foe","x":13,"y":7,"health":100},
+                {"id":"tower","type":"NASAM","category":"building","owner":"foe","x":15,"y":7,"health":100}
+            ]),
+            json!([
+                {"id":"hit_scout","kind":"attack","unit":"tank","target":"scout"},
+                {"id":"hit_tower","kind":"attack","unit":"tank","target":"tower"}
+            ]),
+        );
+        let (_, picked, reports) = with_turn!(&v, test_book(), |t| {
+            let u = t.w.units[0];
+            let id = t.ids.id(u);
+            let s = t.book.profile(u);
+            let all = crate::combat::attack(t.book, u, s, t.w, t.intel, t.policy);
+            let scout = *all.iter().find(|c| c.t.object.id == "scout").unwrap();
+            let tower = *all.iter().find(|c| c.t.object.id == "tower").unwrap();
+            let f = Fighter {
+                id,
+                u,
+                stats: s,
+                targets: vec![scout, tower],
+                ready: 0,
+                cross: false,
+            };
+            let mut fighters = vec![f];
+            let a = Activity::default();
+            let mut report = Report::default();
+            let rec = Recommendation::prepare(t, &a, &mut fighters, &mut report);
+            (
+                id,
+                rec.primary.get(&id).map(|c| c.t.object.id.to_owned()),
+                report.breach.len(),
+            )
+        });
+        assert_eq!(picked.as_deref(), Some("tower"));
+        assert_eq!(reports, 0);
+    }
 
     #[test]
     fn factory_edge_reachable_from_rally_but_not_distant_or_arcing() {
@@ -191,7 +369,10 @@ mod tests {
         assert!(!near(Kind::Factory, Some(35), SCALE, 2));
         assert!(!near(Kind::Factory, None, 0, 12));
         assert!(!near(Kind::Yard, Some(85), 0, 12));
-        assert!(!near(Kind::Defense, Some(10), 0, 12));
+        assert!(near(Kind::Defense, Some(10), 0, 12));
+        assert!(near(Kind::Defense, Some(100), 0, 12));
+        assert!(!near(Kind::Defense, Some(100), SCALE, 2));
+        assert!(!near(Kind::Defense, Some(100), 2 * SCALE + 1, 12));
     }
     #[test]
     fn single_observation_is_not_a_commitment() {
@@ -212,6 +393,74 @@ mod tests {
         c.loss = 400;
         assert!(!safe(c, 1));
         assert_eq!(upper(1000, Some(36)), 1000);
+    }
+
+    #[test]
+    fn full_health_defense_can_join_from_rally() {
+        use crate::{
+            fronts::{Assignment, Role},
+            rules::{Book, tests::compile},
+            strategic::Intel,
+            tracking::Registry,
+            world::World,
+        };
+        use serde_json::json;
+        let b: Book = compile(
+            r#"
+[VehicleTypes]
+1=HTNK
+[BuildingTypes]
+1=NASAM
+[HTNK]
+Primary=Gun
+Speed=7
+Strength=300
+Cost=700
+[Gun]
+Damage=100
+Range=5
+ROF=50
+[NASAM]
+Primary=Flak
+Power=-50
+Powered=yes
+Strength=600
+Cost=600
+[Flak]
+Damage=5
+Range=5
+ROF=50
+"#,
+        );
+        let v = json!({"tick":0,"frame":0,"rally":[10,7],"maxOrdersPerStep":8,
+            "units":[{"id":"tank","type":"HTNK","category":"vehicle","x":10,"y":7,"health":100,"capabilities":["march","attack_march"]}],
+            "buildings":[{"id":"yard","type":"GACNST","category":"building","x":5,"y":7,"health":100}],
+            "production":[],"neutralBuildings":[],"actions":[{"id":"hit","kind":"attack","unit":"tank","target":"tower"}],
+            "terrain":[],"exploredTerrain":[],"players":[{"own":true,"country":"Russia"}],
+            "enemies":[{"id":"tower","type":"NASAM","category":"building","owner":"foe","x":14,"y":7,"health":100}],
+            "economy":{"credits":5000,"powerOutput":200,"powerDrain":100}});
+        let w = World::read(&v).unwrap();
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        let ids = Registry::default().advance(&w, &b);
+        let intel = Intel::read(&w, &b, Default::default());
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &b,
+            policy: Default::default(),
+        };
+        let id = ids.id(w.units[0]);
+        let mut a = Activity::default();
+        a.assignments
+            .insert(id, Assignment::new(Role::Rally, Cell(10, 7), 0, 0));
+        let mut fighters = vec![];
+        let joined = join(&t, &a, &mut fighters);
+        assert!(joined.contains(&id));
+        assert_eq!(fighters.len(), 1);
+        assert_eq!(fighters[0].targets[0].t.object.id, "tower");
     }
     #[test]
     fn positive_average_does_not_justify_long_exposure() {

@@ -290,13 +290,15 @@ fn strike(t: &Turn, o: Object, s: Stats, role: Role, e: Target) -> Option<i32> {
     }
     let afloat = e.stats.naval || e.object.category == "naval";
     if role != Role::Ship {
-        let heavy_siege = t.policy.knobs.on("siege-shift")
+        let heavy = t.policy.knobs.on("siege-shift")
             && role == Role::Air
             && HEAVY_AIR.contains(&o.code)
-            && o.hp.is_some_and(|h| h >= 70)
-            && (t.intel.directive.operation.siege_pressure()
-                || t.intel.directive.development.stalled);
-        let limit = if heavy_siege { 1 } else { 0 };
+            && o.hp.is_some_and(|h| h > 35);
+        let limit = if heavy {
+            t.policy.knobs.get(P::AirRaidAaTolerance).max(0) as usize
+        } else {
+            0
+        };
         if aa_along_path(t, o.pos, e.center()) > limit {
             return None;
         }
@@ -436,9 +438,16 @@ impl AirSea {
                 m.observed = true;
                 tasks.events.push("sortie_target_hp_down");
             }
+            let heavy_air =
+                m.role == Role::Air && HEAVY_AIR.contains(&u.code) && u.hp.is_none_or(|hp| hp > 35);
             let threatened_now = m.role != Role::Ship
+                && !heavy_air
                 && (threatened(t, u.pos, m.pos) || self.cover.memory(t, u.pos, m.pos));
             let urgent = u.hp.is_some_and(|hp| hp <= 35) || threatened_now;
+            if m.role == Role::Air && unique.is_none() && !urgent {
+                tasks.events.push("sortie_released");
+                return false;
+            }
             let retreat = urgent || unique.is_none();
             let end = if m.role == Role::Plane { 240 } else { 80 };
             if age >= end {
@@ -518,6 +527,7 @@ impl AirSea {
         let cut_off = t.policy.knobs.on("amphibious") && t.intel.directive.operation.cut_off();
         self.ferry.plan(t, tasks, out, island, cut_off);
         self.assign(t, tasks, out);
+        self.raid(t, tasks, out);
         naval::reveal_shore(t, tasks, out, island, cut_off);
         let active_ships: BTreeSet<Actor> = self
             .live
@@ -701,6 +711,104 @@ impl AirSea {
             out.push((180, Intent::Offered(pick.order)));
         }
     }
+    fn raid_destination(t: &Turn, from: Cell, e: Target) -> Option<Cell> {
+        let p = e.center();
+        let (w, h) = e.stats.footprint;
+        let (w, h) = (w.max(1), h.max(1));
+        let mut best: Option<(i32, i32, Cell)> = None;
+        for x in (p.0 - 1)..=(p.0 + w) {
+            for y in (p.1 - 1)..=(p.1 + h) {
+                if x >= p.0 && x < p.0 + w && y >= p.1 && y < p.1 + h {
+                    continue;
+                }
+                let c = Cell(x, y);
+                if !t.map.atlas.inside(c) || !t.map.in_playfield(c) {
+                    continue;
+                }
+                let key = (c.d(from), c.d(p), c);
+                if best.is_none_or(|b| key < b) {
+                    best = Some(key);
+                }
+            }
+        }
+        best.map(|b| b.2)
+            .or_else(|| (t.map.atlas.inside(p) && t.map.in_playfield(p)).then_some(p))
+    }
+
+    fn raid_target<'a>(t: &Turn<'_, 'a>, u: Object, s: Stats) -> Option<Target<'a>> {
+        let mut best: Option<(i64, Target<'a>)> = None;
+        for e in t.intel.targets.iter().copied().filter(|e| e.enemy) {
+            if !t.book.known(e.object.code)
+                || !(e.stats.building || crate::strategic::building(e.object))
+            {
+                continue;
+            }
+            if s.hit(&e.stats).damage <= 0 {
+                continue;
+            }
+            let kind = t.book.kind(e.object.code);
+            let value = i64::from(crate::knowledge::assault_value(kind))
+                + i64::from(e.priority().clamp(0, 20000));
+            let d = i64::from(u.pos.d(e.center()).isqrt());
+            let score = value * 1000 / (100 + d);
+            if best.is_none_or(|b| score > b.0 || score == b.0 && e.center() < b.1.center()) {
+                best = Some((score, e));
+            }
+        }
+        best.map(|b| b.1)
+    }
+
+    fn raid_goal(t: &Turn, u: Object) -> Option<Cell> {
+        let op = &t.intel.directive.operation;
+        let goal = op
+            .goal
+            .or(t.intel.directive.objective)
+            .or(t.map.atlas.opposite)?;
+        let inside = t.map.atlas.inside(goal) && t.map.in_playfield(goal);
+        (inside && u.pos != goal).then_some(goal)
+    }
+
+    fn raid<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
+        if !t.policy.knobs.on("siege-shift")
+            || t.w.limit == 0
+            || !t.w.view["exploredTerrain"].is_array()
+        {
+            return;
+        }
+        for (&id, &u) in &t.ids.units {
+            if tasks.occupied.contains(&id)
+                || tasks.riders.contains_key(&id)
+                || self.cool.contains_key(&id)
+                || busy(id, u, tasks, out)
+            {
+                continue;
+            }
+            let s = t.book.profile(u);
+            if role(u, s) != Some(Role::Air) {
+                continue;
+            }
+            let (dest, attack) = if let Some(e) = Self::raid_target(t, u, s) {
+                let Some(dest) = Self::raid_destination(t, u.pos, e) else {
+                    continue;
+                };
+                if u.pos == dest {
+                    continue;
+                }
+                (dest, u.can("attack_march"))
+            } else if let Some(goal) = Self::raid_goal(t, u) {
+                (goal, u.can("attack_march"))
+            } else {
+                continue;
+            };
+            if !attack && !u.can("march") {
+                continue;
+            }
+            tasks.occupied.insert(id);
+            tasks.events.push("air_raid_move");
+            out.push((168, Intent::Route(u, dest, attack)));
+        }
+    }
+
     pub fn submitted(&mut self, t: &Turn, orders: &[String]) {
         self.ferry.submitted(t, orders);
         for (id, m) in self.requests.drain(..) {

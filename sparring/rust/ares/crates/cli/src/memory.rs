@@ -82,6 +82,7 @@ pub struct Estimate {
     pub pressure: i64,
     pub invested_tech: i64,
     pub observed_labs: usize,
+    pub lab_eta: Option<u32>,
     pub capital: Option<Cell>,
     pub belief: ares_strategy::belief::BeliefSummary,
 }
@@ -147,11 +148,68 @@ impl Knowledge {
     pub fn avoid(&self, a: Cell, b: Cell) -> bool {
         self.hazards.iter().any(|h| h.blocks(a, b))
     }
+    pub fn tech_threat(&self, owner: &str, now: u32, horizon: u32, belief_bps: u32) -> bool {
+        self.enemies.get(owner).is_some_and(|e| {
+            e.observed_labs > 0
+                || e.belief.inferred_tech_bps >= belief_bps
+                || e.lab_eta
+                    .is_some_and(|eta| eta <= now.saturating_add(horizon))
+        })
+    }
+
+    fn predict_tech(&mut self, frame: u32, book: &Book) {
+        let lab = book.codes_of_kind(Kind::Lab).iter().find_map(|code| {
+            let s = book.get(code, "building", 0, None);
+            (s.cost_known && s.price > 0 && book.kind(code) == Kind::Lab).then_some(s)
+        });
+        let factory = book.codes_of_kind(Kind::Factory).iter().find_map(|code| {
+            let s = book.get(code, "building", 0, None);
+            (s.cost_known && s.price > 0 && book.kind(code) == Kind::Factory)
+                .then_some((s, code.clone()))
+        });
+        for p in self.enemies.values_mut() {
+            if p.observed_labs > 0 {
+                p.lab_eta = Some(frame);
+                continue;
+            }
+            let Some(lab) = lab else {
+                p.lab_eta = None;
+                continue;
+            };
+            let mut cost = i64::from(lab.price);
+            let mut frames =
+                i64::from(book.duration(lab, 1).unwrap_or(900)) + i64::from(book.builds);
+            if p.factories == 0
+                && let Some((stats, code)) = &factory
+            {
+                cost += i64::from(stats.price);
+                frames += i64::from(book.duration(*stats, 1).unwrap_or(900));
+                if book.kind(code) == Kind::Lab {
+                    continue;
+                }
+            }
+            let cash = if p.belief.hypotheses.is_empty() {
+                p.plausible_reserve / 2
+            } else {
+                p.belief.expected_cash.max(0)
+            };
+            let income = if p.belief.expected_income900 > 0 {
+                p.belief.expected_income900
+            } else {
+                p.income900.max(300)
+            };
+            let wait = (cost - cash).max(0) * 900 / income.max(300);
+            let eta = wait.saturating_add(frames).clamp(0, 100000) as u32;
+            p.lab_eta = Some(frame.saturating_add(eta));
+        }
+    }
+
     pub fn diagnostic(&self) -> serde_json::Value {
         let owners=self.enemies.iter().map(|(name,e)|serde_json::json!({
             "owner":name,"strategy":format!("{:?}",e.strategy),"assets":e.assets,"field":e.field,
             "hidden":e.hidden,"workers":e.workers,"factories":e.factories,"income900":e.income900,
             "capacity900":e.production900,"unseenReserve":e.plausible_reserve,"local":e.pressure,"tech":e.invested_tech,
+            "labEta":e.lab_eta,
             "air":e.air,"armor":e.grounds,"foot":e.foot,
             "beliefTier":format!("{:?}",e.belief.dominant_tier),
             "beliefFunding":format!("{:?}",e.belief.dominant_funding),
@@ -326,6 +384,7 @@ impl Memory {
             if policy.knobs.on("bayesian-intel") {
                 self.update_beliefs(w, g, &mut k, &destroyed_by_owner, b, policy);
             }
+            k.predict_tech(now, b);
         }
         self.last_frame = now;
         self.last = k.contacts.clone();
@@ -690,5 +749,75 @@ mod tests {
         assert_eq!(config.early_rush_frame, 6000);
         assert_eq!(config.default_income900, 750);
         assert_eq!(config.coverage_dark_pct, 50);
+    }
+}
+
+#[cfg(test)]
+mod tech_timing_tests {
+    use super::*;
+
+    #[test]
+    fn tech_threat_combines_eta_horizon_and_belief_probability() {
+        let mut k = Knowledge::default();
+        let mut e = Estimate {
+            lab_eta: Some(10_000),
+            ..Default::default()
+        };
+        e.belief.inferred_tech_bps = 5_000;
+        k.enemies.insert("red".into(), e);
+        assert!(!k.tech_threat("red", 4_800, 4_000, 6_500));
+        assert!(k.tech_threat("red", 4_800, 5_400, 6_500));
+        k.enemies.get_mut("red").unwrap().lab_eta = None;
+        assert!(!k.tech_threat("red", 4_800, 5_400, 6_500));
+        k.enemies.get_mut("red").unwrap().belief.inferred_tech_bps = 7_000;
+        assert!(k.tech_threat("red", 4_800, 5_400, 6_500));
+        assert!(!k.tech_threat("other", 4_800, 5_400, 6_500));
+    }
+
+    #[test]
+    fn predicted_lab_eta_is_sooner_with_higher_income_and_immediate_when_seen() {
+        let book = crate::rules::tests::compile(
+            "[General]\nPrerequisiteTech=GATECH\n[BuildingTypes]\n4=GACNST\n5=GAWEAP\n6=GATECH\n[GACNST]\nConstructionYard=yes\n[GAWEAP]\nFactory=UnitType\nCost=2000\n[GATECH]\nCost=2000\nStrength=1000\nArmor=wood\n",
+        );
+        let mut k = Knowledge::default();
+        k.enemies.insert(
+            "slow".into(),
+            Estimate {
+                factories: 1,
+                income900: 400,
+                belief: ares_strategy::belief::BeliefSummary {
+                    expected_cash: 0,
+                    expected_income900: 400,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        k.enemies.insert(
+            "fast".into(),
+            Estimate {
+                factories: 1,
+                income900: 4_000,
+                belief: ares_strategy::belief::BeliefSummary {
+                    expected_cash: 0,
+                    expected_income900: 4_000,
+                    ..Default::default()
+                },
+                ..Default::default()
+            },
+        );
+        k.enemies.insert(
+            "seen".into(),
+            Estimate {
+                observed_labs: 1,
+                ..Default::default()
+            },
+        );
+        k.predict_tech(4_800, &book);
+        let slow = k.enemies["slow"].lab_eta.unwrap();
+        let fast = k.enemies["fast"].lab_eta.unwrap();
+        assert!(fast < slow, "fast={fast} slow={slow}");
+        assert_eq!(k.enemies["seen"].lab_eta, Some(4_800));
+        assert!(slow > 4_800);
     }
 }

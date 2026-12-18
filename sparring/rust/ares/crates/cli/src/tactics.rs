@@ -50,6 +50,10 @@ fn explore(w: &World, lane: i32) -> Cell {
 }
 impl Tactics {
     pub fn plan_income<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
+        let raid_at = t.policy.knobs.get(crate::params::P::EngineerRaidFrame);
+        if raid_at > 0 && t.w.frame >= raid_at as u32 {
+            return;
+        }
         self.captures += self.oil.plan(t, a, &self.missions, out);
     }
     // Only committed actions start the retry clock. Resolve aliases before dropping this view.
@@ -93,6 +97,8 @@ impl Tactics {
         let s = turn.book.profile(u);
         let spy = turn.book.has_role(role, UnitRole::Spy);
         let assault = turn.intel.directive.early_entry(w.frame);
+        let raid_at = turn.policy.knobs.get(crate::params::P::EngineerRaidFrame);
+        let raid = raid_at > 0 && w.frame >= raid_at as u32;
         let economic_opening = !spy && !drone && w.frame < 3800 && turn.policy.knobs.on("economy");
         let quota = if turn.policy.style == crate::options::Style::Economy
             || w.cash.is_some_and(|v| v < 1600)
@@ -119,7 +125,8 @@ impl Tactics {
                     let enemy = w.enemy(t.id);
                     if !spy
                         && !drone
-                        && (self.oil.resting(t.pos)
+                        && (raid && !enemy
+                            || self.oil.resting(t.pos)
                             || activity.assault_sites.contains(&t.pos)
                             || enemy && activity.forward.is_some() && u.pos.d(t.pos) > 256)
                     {
@@ -350,7 +357,7 @@ impl Tactics {
             self.surveys.release(id);
         }
         let Some(m) = self.missions.get_mut(&id) else {
-            if !drone && !spy && turn.policy.knobs.on("engineer-survey") {
+            if !drone && !spy && !raid && turn.policy.knobs.on("engineer-survey") {
                 self.surveys.walk(turn, activity, u, &self.oil, out);
                 return;
             }
@@ -364,24 +371,100 @@ impl Tactics {
                 && u.can("march")
                 && !activity.deploying.iter().any(|p| p.d(u.pos) <= 25)
             {
-                let goal = if assault { map.atlas.opposite } else { None }.or_else(|| {
-                    map.atlas
-                        .sites
-                        .iter()
-                        .filter(|(_, p)| {
-                            !self.oil.resting(*p)
-                                && !map.visible(*p)
-                                && map.age(*p, w.frame).is_none()
-                                && !w.bases.iter().any(|b| b.pos == *p)
+                let raid_target = raid
+                    .then(|| {
+                        turn.intel
+                            .targets
+                            .iter()
+                            .filter(|t| {
+                                t.enemy
+                                    && t.stats.building
+                                    && matches!(
+                                        turn.book.kind(t.object.code),
+                                        Kind::ConYard | Kind::Factory | Kind::Barracks
+                                    )
+                            })
+                            .min_by_key(|t| {
+                                (
+                                    t.center().d(u.pos),
+                                    turn.book.kind(t.object.code) != Kind::ConYard,
+                                )
+                            })
+                            .map(|t| t.center())
+                            .or(turn.intel.objective)
+                            .or(map.atlas.opposite)
+                    })
+                    .flatten();
+                let raid_ready = raid_target.is_some_and(|goal| {
+                    let activate = turn
+                        .policy
+                        .knobs
+                        .get(crate::params::P::EngineerRaidActivateCells)
+                        .max(8);
+                    turn.ids
+                        .units
+                        .values()
+                        .filter(|&&v| {
+                            let s = turn.book.profile(v);
+                            crate::operations::is_ours(turn, v)
+                                && !s.spy
+                                && !s.engineer
+                                && !turn.book.facts(v.code).is_crew_carrier
+                                && (s.primary.base > 0 || crate::strategic::threat(s) > 0)
+                                && v.pos.d(goal) <= activate * activate
                         })
-                        .min_by_key(|(_, p)| p.d(u.pos))
-                        .map(|(_, p)| *p)
+                        .take(2)
+                        .count()
+                        >= 2
                 });
-                if let Some(p) = goal
+                let raid_goal = raid_target.map(|goal| {
+                    if raid_ready {
+                        goal
+                    } else {
+                        let cells = turn
+                            .policy
+                            .knobs
+                            .get(crate::params::P::EngineerRaidStageCells)
+                            .max(4);
+                        let home = w.home;
+                        let dx = home.0 - goal.0;
+                        let dy = home.1 - goal.1;
+                        let span = dx.abs().max(dy.abs()).max(1);
+                        let p = Cell(goal.0 + dx * cells / span, goal.1 + dy * cells / span);
+                        if map.atlas.inside(p) && (!map.has_terrain() || map.walk(p)) {
+                            p
+                        } else {
+                            goal
+                        }
+                    }
+                });
+                let goal = raid_goal
+                    .or(if assault { map.atlas.opposite } else { None })
+                    .or_else(|| {
+                        map.atlas
+                            .sites
+                            .iter()
+                            .filter(|(_, p)| {
+                                !self.oil.resting(*p)
+                                    && !map.visible(*p)
+                                    && map.age(*p, w.frame).is_none()
+                                    && !w.bases.iter().any(|b| b.pos == *p)
+                            })
+                            .min_by_key(|(_, p)| p.d(u.pos))
+                            .map(|(_, p)| *p)
+                    });
+                if raid && !raid_ready && goal.is_some_and(|p| u.pos.d(p) <= 9) {
+                    activity.occupied.insert(id);
+                    activity.events.push("engineer_raid_wait");
+                } else if let Some(p) = goal
                     && map.atlas.inside(p)
                 {
                     activity.occupied.insert(id);
-                    activity.events.push("engineer_explore");
+                    activity.events.push(if raid {
+                        "engineer_raid_route"
+                    } else {
+                        "engineer_explore"
+                    });
                     out.push((151, Route(u, p, false)));
                 }
             }
@@ -499,14 +582,17 @@ impl Tactics {
             .objective
             .or(turn.intel.knowledge.stale_goal)
             .map(|p| (w.frame, p));
+        let raid_at = turn.policy.knobs.get(crate::params::P::EngineerRaidFrame);
+        let raid_on = raid_at > 0 && w.frame >= raid_at as u32;
         for &u in &w.units {
-            if activity.occupied.contains(&turn.ids.id(u)) {
+            let engineer = turn.book.has_role(u.code, UnitRole::Engineer);
+            if activity.occupied.contains(&turn.ids.id(u)) && !(raid_on && engineer) {
                 continue;
             }
             if turn.policy.knobs.on("specials")
                 && (u.code == knowledge::DRONE_CODE
                     || turn.book.has_role(u.code, UnitRole::Spy)
-                    || turn.book.has_role(u.code, UnitRole::Engineer))
+                    || engineer)
             {
                 self.specialist(turn, activity, u, out);
             }

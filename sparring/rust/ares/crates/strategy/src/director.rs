@@ -183,8 +183,8 @@ impl Default for Weights {
             pivot_tech_bps: 7_000,
             pivot_siege_gap: 600,
             pivot_armor_aggression_bps: 6_500,
-            gate_urgent_threshold_bps: 7_000,
-            gate_urgent_bps: 7_800,
+            gate_urgent_threshold_bps: 0,
+            gate_urgent_bps: 7_200,
             gate_pressing_threshold_bps: 4_500,
             gate_pressing_bps: 8_800,
             gate_cautious_growth: 300,
@@ -584,15 +584,7 @@ mod tests {
             || p.outcome == Outcome::Stalemate
             || input.belief.inferred_aggression_bps > 6_500;
 
-        let base_gate = if t.urgency_bps >= 7_000 {
-            7_800
-        } else if t.urgency_bps >= 4_500 {
-            8_800
-        } else if net_growth >= 300 && p.outcome == Outcome::Loss {
-            11_200
-        } else {
-            10_000
-        };
+        let base_gate = 7_200;
         let muster_gate_scale_bps = base_gate.clamp(7_200, 12_000);
 
         StrategicAllocation {

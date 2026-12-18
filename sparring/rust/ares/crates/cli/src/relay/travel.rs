@@ -194,6 +194,11 @@ pub(super) fn choose(
     nav: &mut Navigation,
 ) -> Pick {
     let forced = t.policy.entry == Entry::Ride;
+    let max = t
+        .policy
+        .knobs
+        .get(crate::params::P::RelayMaxDistanceCells)
+        .max(16);
     let mut runners: Vec<_> = t
         .ids
         .units
@@ -201,7 +206,7 @@ pub(super) fn choose(
         .filter(|(id, u)| {
             !a.occupied.contains(id)
                 && soldier(t, **u)
-                && u.pos.d(p) <= 64 * 64
+                && u.pos.d(p) <= max * max
                 && u.hp.unwrap_or(100) >= 30
                 && !a.deploying.iter().any(|b| b.d(u.pos) <= 25)
         })
@@ -273,8 +278,12 @@ pub(super) fn choose(
             Pick::None
         };
     };
-    let can_drive =
-        times.total() < 1728 && (adv >= 0 || forced && c.car.is_some() && u.pos.d(p) >= 100);
+    let can_drive = times.total()
+        < t.policy
+            .knobs
+            .get(crate::params::P::RelayRideMaxFrames)
+            .max(160)
+        && (adv >= 0 || forced && c.car.is_some() && u.pos.d(p) >= 100);
     if t.policy.record_economy {
         let decision = if !can_drive {
             "walk"

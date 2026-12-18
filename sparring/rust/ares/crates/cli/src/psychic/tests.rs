@@ -319,3 +319,26 @@ fn one_screened_extra_link_balances_defense_and_passive_overload() {
         }
     }
 }
+
+#[test]
+fn screened_spare_caster_approaches_or_joins_instead_of_holding() {
+    let mut sim = Sim::new("");
+    let mut near = scene(0, "YURI", &[("APOC", 18)], &[]);
+    near["units"].as_array_mut().unwrap().push(json!({
+        "id": "screen", "category": "vehicle", "type": "APOC",
+        "x": 11, "y": 6, "health": 100, "veterancy": 0
+    }));
+    let (orders, a, _) = sim.run(near, true);
+    assert!(a.events.contains(&"mind_approach"));
+    assert_eq!(orders, ["charge"]);
+
+    let mut far = scene(1, "YURI", &[("APOC", 40)], &[]);
+    far["units"].as_array_mut().unwrap().push(json!({
+        "id": "screen", "category": "vehicle", "type": "APOC",
+        "x": 11, "y": 6, "health": 100, "veterancy": 0
+    }));
+    let (orders, a, _) = sim.run(far, true);
+    assert!(a.events.contains(&"mind_join"));
+    assert!(a.psychic.is_empty());
+    assert!(orders.is_empty());
+}

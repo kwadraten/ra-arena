@@ -170,9 +170,9 @@ impl Commander {
                 })
                 .max_by_key(|p| {
                     let priority = i32::from(Some(*p) == old) * 5200
-                        + i32::from(Some(*p) == g.atlas.opposite) * 3200
+                        + i32::from(Some(*p) == g.atlas.opposite) * 9000
                         + i32::from(Some(*p) == a.outlook.frontier) * 2400
-                        + i32::from(Some(*p) == t.intel.directive.scout) * 1100;
+                        + i32::from(Some(*p) == t.intel.directive.scout) * 7000;
                     let urgency = g.age(*p, t.w.frame).map_or(1900, |x| x.min(1700) as i32);
                     (priority + urgency - from.d(*p).isqrt() * 25, Reverse(*p))
                 });

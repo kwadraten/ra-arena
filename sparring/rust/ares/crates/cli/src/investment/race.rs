@@ -2,6 +2,7 @@
 //! Only a visible inward MCV track can authorize liquidation.
 use super::*;
 use crate::navigation::Navigation;
+use crate::params::P;
 #[cfg(test)]
 mod tests;
 
@@ -194,14 +195,18 @@ impl Investment {
             return None;
         }
         let mut bids = Vec::new();
+        let min_share = t.policy.knobs.get(P::FieldRaceMinShareBps).clamp(0, 10000) as i64;
+        let min_value = t.policy.knobs.get(P::FieldRaceMinValue).max(0) as i64;
+        let max_eta = t.policy.knobs.get(P::FieldRaceMaxEta).max(0);
+        let max_escort = t.policy.knobs.get(P::FieldRaceMaxEscort).max(0) as usize;
         for &f in &atlas.fields {
             let left = self
                 .remaining(f.pos)
                 .map_or(f.cells, |s| s.0.clamp(0, f.cells));
             let v = value(f) * i64::from(left) / i64::from(f.cells.max(1));
             let share = v * 10000 / total;
-            if share < 1500
-                || v < 12000
+            if share < min_share
+                || v < min_value
                 || yard.pos.d(f.pos) < 18 * 18
                 || w.bases
                     .iter()
@@ -257,7 +262,7 @@ impl Investment {
                 share,
                 score,
             );
-            if score > 0 && escort <= 4 && eta < 4200 {
+            if score > 0 && escort <= max_escort && eta < max_eta {
                 bids.push((
                     score,
                     Site {

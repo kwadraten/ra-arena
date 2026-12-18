@@ -451,6 +451,41 @@ impl Command {
             }
             // No ordinary assault, attack-march, formation pursuit or
             // duplicate capture order may replace the retreat.
+            let screened = t.ids.units.iter().take(512).any(|(&other, &o)| {
+                other != id && crate::economy::TANK.contains(&o.code) && o.pos.d(u.pos) <= 12 * 12
+            });
+            if n < capacity(s)
+                && !cooling
+                && !pressure
+                && !uncertain
+                && !saturating
+                && screened
+                && let Some(target) = t
+                    .intel
+                    .targets
+                    .iter()
+                    .filter(|e| {
+                        e.enemy
+                            && !e.stats.building
+                            && s.can_control(&e.stats)
+                            && u.pos.d(e.center()) <= 24 * 24
+                    })
+                    .min_by_key(|e| u.pos.d(e.center()))
+                    .map(|e| e.center())
+                && let Some((p, i)) = position::approach(t, u, s, target, &cells)
+            {
+                tasks.occupied.insert(id);
+                cells.insert(p);
+                out.push((170, i));
+                tasks.events.push("mind_approach");
+                continue;
+            }
+            // A caster with a fighting screen and spare capacity joins the
+            // ordinary muster/advance; combat resumes mind control on contact.
+            if n == 0 && !cooling && !pressure && !uncertain && screened {
+                tasks.events.push("mind_join");
+                continue;
+            }
             tasks.occupied.insert(id);
             if let Some((p, i)) = position::withdraw(t, u, s, host, n > 0 || cooling, tasks, &cells)
             {

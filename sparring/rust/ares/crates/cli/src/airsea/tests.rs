@@ -23,6 +23,7 @@ fn book() -> Book {
 8=SHAD
 9=DRED
 10=DISK
+12=ZEP
 [BuildingTypes]
 4=GAAIRC
 5=GAWEAP
@@ -97,6 +98,12 @@ Passengers=5
 Primary=B
 Speed=12
 Cost=1750
+BalloonHover=yes
+[ZEP]
+Primary=B
+Speed=5
+Strength=2000
+Cost=2000
 BalloonHover=yes
 [DRED]
 Primary=Launcher
@@ -188,6 +195,7 @@ struct Scene {
     map: Geography,
     no_cover: bool,
     no_priority: bool,
+    no_shift: bool,
 }
 impl Default for Scene {
     fn default() -> Self {
@@ -196,6 +204,7 @@ impl Default for Scene {
             book: book(),
             no_cover: false,
             no_priority: false,
+            no_shift: false,
             reg: Default::default(),
             map: Default::default(),
         }
@@ -221,15 +230,20 @@ impl Scene {
             intel: &intel,
             map: &self.map,
             book: &self.book,
-            policy: if self.no_cover || self.no_priority {
-                let flag = if self.no_cover {
-                    "air-cover"
-                } else {
-                    "air-priority"
-                };
-                crate::options::Options::parse(["--ablate".into(), flag.into()])
-                    .unwrap()
-                    .policy
+            policy: if self.no_cover || self.no_priority || self.no_shift {
+                let mut args = vec![];
+                for flag in [
+                    self.no_cover.then_some("air-cover"),
+                    self.no_priority.then_some("air-priority"),
+                    self.no_shift.then_some("siege-shift"),
+                ]
+                .into_iter()
+                .flatten()
+                {
+                    args.push("--ablate".into());
+                    args.push(flag.into());
+                }
+                crate::options::Options::parse(args).unwrap().policy
             } else {
                 Default::default()
             },
@@ -1082,5 +1096,73 @@ fn multi_hovercraft_convoy_boards_crosses_beaches_and_unloads() {
     assert!(
         o5.contains(&"u1".to_string()) && o5.contains(&"u2".to_string()),
         "{o5:?}"
+    );
+}
+
+fn zep_view(i: u32, enemy: &str, x: i32, action: bool) -> Value {
+    let mut v = base(i, 0);
+    v["units"] = json!([{"id":"z","x":6,"y":7,"type":"ZEP","category":"vehicle","health":100,"capabilities":["march","attack_march"]}]);
+    v["enemies"] = json!([{"id":enemy,"x":x,"y":7,"type":"GAWEAP","category":"building","owner":"foe","health":100}]);
+    if action {
+        v["actions"] = json!([{"id":"hit","kind":"attack","unit":"z","target":enemy}]);
+    }
+    v
+}
+
+#[test]
+fn heavy_air_raids_toward_enemy_structures_and_accepts_aa() {
+    let mut s = Scene::default();
+    let r = s.advance(zep_view(0, "foe", 40, false));
+    assert_eq!(r.tasks.events, ["air_raid_move"]);
+    assert_eq!(r.orders.len(), 1);
+    assert!(
+        r.orders[0].starts_with("r:0:attack_march:z:"),
+        "{:?}",
+        r.orders
+    );
+    assert!(r.tasks.occupied.len() == 1);
+
+    let mut v = zep_view(1, "foe", 40, true);
+    add(
+        &mut v,
+        "enemies",
+        json!({"id":"aa","x":20,"y":7,"type":"NASAM","category":"building","owner":"foe","health":100}),
+    );
+    let attacked = Scene::default().advance(v);
+    assert!(
+        attacked.orders.contains(&"hit".to_owned()),
+        "{:?}",
+        attacked.orders
+    );
+    assert!(attacked.tasks.events.contains(&"air_support_claim"));
+}
+
+#[test]
+fn heavy_air_raid_respects_ablation_and_does_not_return_home_after_a_kill() {
+    let mut off = Scene {
+        no_shift: true,
+        ..Default::default()
+    };
+    assert!(off.advance(zep_view(0, "foe", 40, false)).orders.is_empty());
+
+    let mut s = Scene::default();
+    let first = s.advance(zep_view(0, "foe", 14, true));
+    assert_eq!(first.orders, ["hit"]);
+    let next = s.advance(zep_view(1, "next", 40, false));
+    assert!(
+        next.tasks.events.contains(&"sortie_released"),
+        "{:?}",
+        next.tasks.events
+    );
+    assert!(
+        next.tasks.events.contains(&"air_raid_move"),
+        "{:?}",
+        next.tasks.events
+    );
+    assert!(!next.tasks.events.contains(&"sortie_return_attempt"));
+    assert!(
+        next.orders[0].starts_with("r:1:attack_march:z:"),
+        "{:?}",
+        next.orders
     );
 }

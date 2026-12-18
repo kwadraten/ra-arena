@@ -47,6 +47,9 @@ pub struct Site {
     pub repair: i32,
     pub engineer: Option<i32>,
     pub bunker: Option<Fire>,
+    /// Follow-on value unlocked by destroying this site, used when no explicit
+    /// second target is modeled. Never added together with a chosen next site.
+    pub unlock: i32,
 }
 impl Default for Site {
     fn default() -> Self {
@@ -62,6 +65,7 @@ impl Default for Site {
             repair: 0,
             engineer: None,
             bunker: None,
+            unlock: 0,
         }
     }
 }
@@ -232,8 +236,14 @@ impl Model<'_> {
         self.fire[unit * self.sites.len() + site]
     }
 
-    fn scenarios(&self, before: &[State; 3], site: usize, previous: Option<usize>) -> [State; 3] {
-        let ordinary = self.attack(before[0], site, previous, 0);
+    fn scenarios(
+        &self,
+        before: &[State; 3],
+        site: usize,
+        previous: Option<usize>,
+        unlock: bool,
+    ) -> [State; 3] {
+        let ordinary = self.attack(before[0], site, previous, 0, unlock);
         if !ordinary.success {
             return [ordinary; 3];
         }
@@ -244,12 +254,12 @@ impl Model<'_> {
             active(site) || previous.is_some_and(active)
         };
         let repaired = if applies(1, |s| s.repair > 0 || s.engineer.is_some()) {
-            self.attack(before[1], site, previous, 1)
+            self.attack(before[1], site, previous, 1, unlock)
         } else {
             ordinary
         };
         let reserve = if applies(2, |s| s.bunker.is_some()) {
-            self.attack(before[2], site, previous, 2)
+            self.attack(before[2], site, previous, 2, unlock)
         } else {
             repaired
         };
@@ -258,7 +268,14 @@ impl Model<'_> {
 
     // An unsuccessful second attack never earns the next structure's value.
     // Only the first two contacts of a path are simulated.
-    fn attack(&self, mut z: State, site: usize, previous: Option<usize>, case: usize) -> State {
+    fn attack(
+        &self,
+        mut z: State,
+        site: usize,
+        previous: Option<usize>,
+        case: usize,
+        unlock: bool,
+    ) -> State {
         if !z.success {
             return z;
         }
@@ -382,7 +399,11 @@ impl Model<'_> {
             }
         }
         let cost = z.loss(self.units) - initial_loss;
-        let reward = if z.success { reward(target, z.time) } else { 0 };
+        let reward = if z.success {
+            reward(target, z.time, unlock)
+        } else {
+            0
+        };
         let discount = if previous.is_some() { 55 } else { 100 };
         z.score += reward * discount / 100 - cost - (z.time - start) / 2;
         if !z.success {
@@ -398,20 +419,31 @@ impl Model<'_> {
 
 // Replacement price and a bounded opportunity estimate. Class priors serve
 // only when larger measured denial is absent; they are never added together.
-fn reward(site: Site, t: i32) -> i32 {
-    let value = site.value.clamp(0, 100_000);
-    let prior = match site.kind {
-        Kind::Yard if site.last => 250,
-        Kind::Factory if site.last => 1550,
-        Kind::Barracks if site.last => 600,
+pub fn prior(kind: Kind, last: bool) -> i32 {
+    match kind {
+        Kind::Yard if last => 250,
+        Kind::Factory if last => 1550,
+        Kind::Barracks if last => 600,
         Kind::Factory | Kind::Yard => 180,
         Kind::Barracks => 90,
         Kind::Oil => 180,
         Kind::Defense => 220,
         Kind::Power | Kind::Other => 0,
-    };
-    let option = prior.max(site.denial.clamp(0, 6000));
-    (value + option) * 600 / (600 + t) + if site.terminal { 1_000_000 } else { 0 }
+    }
+}
+
+pub fn potential(site: Site) -> i32 {
+    let value = site.value.clamp(0, 100_000);
+    let option = prior(site.kind, site.last).max(site.denial.clamp(0, 6000));
+    value + option
+}
+
+fn reward(site: Site, t: i32, unlock: bool) -> i32 {
+    let mut value = potential(site);
+    if unlock {
+        value = value.saturating_add(site.unlock.clamp(0, 100_000));
+    }
+    value * 600 / (600 + t) + if site.terminal { 1_000_000 } else { 0 }
 }
 
 fn consider(
@@ -474,7 +506,7 @@ pub fn plan(units: &[Unit], targets: &[Site], fire: &[Fire], guards: &[Guard]) -
         init.hp[i] = u.hp
     }
     for (i, target) in targets.iter().enumerate() {
-        let initial = m.scenarios(&[init; 3], i, None);
+        let initial = m.scenarios(&[init; 3], i, None, true);
         if !initial[0].success {
             continue;
         }
@@ -483,11 +515,18 @@ pub fn plan(units: &[Unit], targets: &[Site], fire: &[Fire], guards: &[Guard]) -
         if target.terminal {
             continue;
         }
+        // A modeled second target earns its own reward; do not also count the
+        // generic follow-on unlock value on the first target.
+        let base = if target.unlock > 0 {
+            m.scenarios(&[init; 3], i, None, false)
+        } else {
+            initial
+        };
         for j in 0..targets.len() {
             if i == j {
                 continue;
             }
-            let states = m.scenarios(&initial, j, Some(i));
+            let states = m.scenarios(&base, j, Some(i), true);
             consider(&mut best, i, Some(j), eta, states, units);
         }
     }

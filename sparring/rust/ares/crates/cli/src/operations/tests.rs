@@ -7,6 +7,39 @@ use crate::{
 const HOME: Cell = Cell(8, 20);
 const SITE: Cell = Cell(31, 27);
 const OBJECTIVE: Cell = Cell(90, 20);
+fn with_legacy_gates(opt: &[&str]) -> Vec<std::ffi::OsString> {
+    let mut args = opt.iter().map(std::ffi::OsString::from).collect::<Vec<_>>();
+    for (key, value) in [
+        ("operations.caution_pct", "100"),
+        ("operations.requirement_pct", "100"),
+        ("operations.minimum_units", "0"),
+        ("operations.home_reserve_pct", "0"),
+        ("fronts.gate_risk_pct", "100"),
+        ("fronts.launch_units", "1"),
+        ("fronts.launch_frame", "0"),
+        ("fronts.follow_cells", "48"),
+        ("fronts.sustain_units", "64"),
+        ("fronts.pace_cells", "0"),
+        ("fronts.chokepoint", "0"),
+        ("fronts.assault_home_guards", "64"),
+        ("fronts.assault_intercepts", "1"),
+        ("squads.clear_assault_alarms", "0"),
+        ("operations.sticky_assault_units", "64"),
+        ("operations.sticky_accepted_min", "64"),
+        ("operations.repulse_loss_pct", "33"),
+        ("squads.clear_alarms_advancing", "0"),
+        ("timing.gate_discount_cap_pct", "28"),
+        ("director.gate_urgent_threshold_bps", "7000"),
+        ("director.gate_urgent_bps", "7800"),
+    ] {
+        if opt.iter().any(|arg| arg.contains(key)) {
+            continue;
+        }
+        args.push("--tune".into());
+        args.push(format!("{key}={value}").into());
+    }
+    args
+}
 fn board(island: bool) -> Geography {
     let mut g = Geography::default();
     g.atlas.map_hash = "c".repeat(64);
@@ -77,9 +110,7 @@ impl Bench {
         );
         b.ore = 25;
         let ids = self.registry.advance(&w, &b);
-        let policy = Options::parse(self.opt.iter().map(std::ffi::OsString::from))
-            .unwrap()
-            .policy;
+        let policy = Options::parse(with_legacy_gates(&self.opt)).unwrap().policy;
         g.update(&w);
         let mut intel = Intel::read(&w, &b, policy);
         if self.enemy_output > 0 {
@@ -394,6 +425,7 @@ fn scouting_contact_cannot_mark_an_unarrived_wave_as_engaged() {
     let mut g = board(false);
     let mut c = Bench {
         allow: true,
+        opt: vec!["--tune", "fronts.follow_cells=512"],
         ..Default::default()
     };
     let mut v = scenario(9, 0);
@@ -2055,11 +2087,12 @@ fn operations_plan_assault_respects_director_reaction_and_pomcp_gates() {
         b.ore = 25;
         let mut reg = Registry::default();
         let ids = reg.advance(&w, &b);
-        let args = ["--ablate", "lanchester-power", "--ablate", "timing-windows"]
+        let base = ["--ablate", "lanchester-power", "--ablate", "timing-windows"];
+        let opt = base
             .into_iter()
             .chain(ablate.iter().copied())
-            .map(std::ffi::OsString::from);
-        let policy = Options::parse(args).unwrap().policy;
+            .collect::<Vec<_>>();
+        let policy = Options::parse(with_legacy_gates(&opt)).unwrap().policy;
         g.update(&w);
         let mut intel = Intel::read(&w, &b, policy);
         intel.directive = crate::campaign::Directive {

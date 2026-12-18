@@ -588,3 +588,25 @@ fn compact_push_draws_local_reserves_and_infantry_to_a_supported_line() {
         })
     }
 }
+
+#[test]
+fn fixed_chokepoints_persist_for_the_objective_and_prefer_lane_cells() {
+    use crate::navigation::corridors::Lane;
+    let v = troops(4);
+    with_map(&v, &[], |t| {
+        let lane = Lane {
+            entry: None,
+            cells: (10..=90).map(|x| Cell(x, 19)).collect(),
+            length: 800,
+            bridges: 0,
+        };
+        let mut chokes = choke::Chokes::default();
+        let lanes = std::slice::from_ref(&lane);
+        let first = chokes.list(t, TARGET, lanes, HOME, 2, 22);
+        assert_eq!(first, vec![Cell(69, 19)]);
+        let again = chokes.list(t, TARGET, lanes, HOME, 2, 22);
+        assert_eq!(first, again);
+        let moved = chokes.list(t, Cell(80, 19), lanes, HOME, 2, 22);
+        assert_eq!(moved, vec![Cell(58, 19)]);
+    });
+}

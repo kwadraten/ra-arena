@@ -126,8 +126,21 @@ Strength=1000
 Armor=wood
 "#,
     );
+    let policy = crate::options::Options::parse(vec![
+        std::ffi::OsString::from("--tune"),
+        std::ffi::OsString::from("fronts.launch_units=1"),
+        std::ffi::OsString::from("--tune"),
+        std::ffi::OsString::from("fronts.launch_frame=0"),
+        std::ffi::OsString::from("--tune"),
+        std::ffi::OsString::from("fronts.pace_cells=0"),
+        std::ffi::OsString::from("--tune"),
+        std::ffi::OsString::from("fronts.chokepoint=0"),
+    ])
+    .unwrap()
+    .policy;
     Bot {
         book,
+        policy,
         ..Default::default()
     }
 }

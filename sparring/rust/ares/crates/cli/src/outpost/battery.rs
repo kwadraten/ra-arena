@@ -110,6 +110,33 @@ pub(crate) fn plan<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &Activity, free: i32
         for &q in &crossings {
             targets.push((q, gun.min, gun.range, 1200 + gun.range / SCALE * 60))
         }
+        if !siege {
+            let threat = t
+                .intel
+                .targets
+                .iter()
+                .filter(|e| {
+                    e.enemy
+                        && !e.stats.building
+                        && !e.stats.air
+                        && !e.stats.naval
+                        && e.stats.speed > 0
+                })
+                .take(64)
+                .map(|e| {
+                    i64::from(crate::valuation::strength(
+                        e.stats,
+                        e.object.hp.unwrap_or(100),
+                    ))
+                })
+                .sum::<i64>();
+            if threat > 0 {
+                let value = (threat / 12).clamp(1400, 4200) as i32;
+                for &p in active_sites.iter().take(8) {
+                    targets.push((p, gun.min, gun.range, value));
+                }
+            }
+        }
         targets.retain(|&(q, _, _, _)| {
             !w.bases.iter().any(|b| {
                 if b.hp.unwrap_or(100) < 40 || b.code != code && siege {
@@ -136,6 +163,8 @@ pub(crate) fn plan<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &Activity, free: i32
                 .max()
                 .unwrap_or(0);
             let merit = best - s.price / 3;
+            let quality = 50 + (crate::valuation::strength(s, 100) / 100).clamp(0, 400);
+            let merit = merit * quality / 100;
             if merit > score {
                 result.order = Some((if best >= 3400 { 241 } else { 226 }, code));
                 score = merit;

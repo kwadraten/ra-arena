@@ -132,7 +132,13 @@ impl Record {
                     }
                     impact = v.impact;
                 }
-                let repulsed = exposed && impact.peak > 0 && impact.lost >= (impact.peak + 2) / 3;
+                let loss_pct = t
+                    .policy
+                    .knobs
+                    .get(crate::params::P::OperationsRepulseLossPct)
+                    .clamp(25, 100);
+                let repulsed =
+                    exposed && impact.peak > 0 && impact.lost * 100 >= impact.peak * loss_pct;
                 if repulsed && gains.major > 0 && gains.replacement >= impact.lost {
                     // Still stop at the same attrition threshold. Losing a
                     // damaged major producer changes the next siege. Recheck

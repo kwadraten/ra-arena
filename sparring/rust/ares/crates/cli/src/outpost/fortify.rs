@@ -1,0 +1,448 @@
+//! Home-facing ground fortifications and the electric-assault crew that
+//! keeps powered defenses charged. Only legal current offers are used.
+use super::*;
+use crate::{
+    combat::Activity,
+    fronts::{Assignment, Role as FrontRole},
+    params::P,
+};
+
+fn enemy_goal(t: &Turn) -> Cell {
+    t.intel
+        .directive
+        .operation
+        .goal
+        .or(t.intel.directive.objective)
+        .or(t.map.atlas.opposite)
+        .or(Some(t.w.rally))
+        .unwrap_or(t.w.home)
+}
+
+fn anchor(t: &Turn) -> Cell {
+    let mut pts: Vec<Cell> =
+        t.w.bases
+            .iter()
+            .filter(|b| {
+                matches!(
+                    t.book.kind(b.code),
+                    Kind::ConYard | Kind::Factory | Kind::Refinery
+                ) && b.pos.d(t.w.home) <= 25 * 25
+            })
+            .map(|b| b.pos)
+            .collect();
+    if pts.is_empty() {
+        return t.w.home;
+    }
+    pts.sort_unstable();
+    let p = pts[pts.len() / 2];
+    Cell((p.0 * 2 + t.w.home.0) / 3, (p.1 * 2 + t.w.home.1) / 3)
+}
+
+fn home_defense_count(t: &Turn) -> usize {
+    t.w.bases
+        .iter()
+        .filter(|b| {
+            t.book.facts(b.code).is_defense && b.pos.d(t.w.home) <= 28 * 28 && b.hp != Some(0)
+        })
+        .count()
+}
+
+fn ground_gun(t: &Turn, code: &str) -> bool {
+    let s = t.book.get(code, "building", 0, None);
+    t.book.facts(code).is_defense
+        && s.cost_known
+        && s.price > 0
+        && s.primary.base > 0
+        && s.primary.range > 0
+        && s.primary.reload > 0
+        && crate::valuation::range(s, false) > 0
+}
+
+/// Lower placement cost is better. Place ground defenses on the enemy-facing
+/// arc around the core, with cheap guns in front and powered guns slightly back.
+pub(crate) fn bias(t: &Turn, _m: &Investment, code: &str, at: Cell) -> i32 {
+    if !ground_gun(t, code) {
+        return 0;
+    }
+    let s = t.book.get(code, "building", 0, None);
+    let anchor = anchor(t);
+    let enemy = enemy_goal(t);
+    let center = Cell(at.0 + s.footprint.0 / 2, at.1 + s.footprint.1 / 2);
+    let (dx, dy) = (enemy.0 - anchor.0, enemy.1 - anchor.1);
+    let len = ((dx * dx + dy * dy) as f64).sqrt().max(1.0);
+    let (cx, cy) = (center.0 - anchor.0, center.1 - anchor.1);
+    let proj = ((cx * dx + cy * dy) as f64 / len).round() as i32;
+    let perp = ((cx * dy - cy * dx).abs() as f64 / len).round() as i32;
+    let dist = ((cx * cx + cy * cy) as f64).sqrt();
+    let forward = t.w.home.d(center) <= 28 * 28;
+    if !forward {
+        return 0;
+    }
+    let weighted = if t.book.facts(code).is_powered_defense {
+        proj * 10
+    } else {
+        proj * 18
+    };
+    let mut score = -weighted + perp * 8 + ((dist - 10.0).abs().round() as i32) * 7;
+    if let Some(nearest) =
+        t.w.bases
+            .iter()
+            .filter(|b| t.book.facts(b.code).is_defense)
+            .map(|b| center.d(b.pos).isqrt())
+            .min()
+        && nearest < 5
+    {
+        score += (5 - nearest) * 30;
+    }
+    score.clamp(-3200, 1800)
+}
+
+/// Request cheap ground defenses and then electric-assault infantry once a
+/// powered defense stands. Returns priorities and catalog codes only.
+pub(crate) fn requests(t: &Turn, _m: &Investment) -> Vec<(u8, String)> {
+    let w = t.w;
+    let knobs = &t.policy.knobs;
+    let mut out = Vec::new();
+    if !knobs.on("economy") || !knobs.on("specials") || t.intel.directive.trade.active() {
+        return out;
+    }
+    let frame = knobs.get(P::EconomyFortifyFrame).max(0) as u32;
+    let target = knobs.get(P::EconomyFortifyCount).max(0) as usize;
+    let cash = w.cash.unwrap_or(0);
+    if w.frame >= frame
+        && home_defense_count(t) < target
+        && cash >= knobs.get(P::EconomyFortifyCash)
+    {
+        let mut best: Option<(i32, String)> = None;
+        for o in &w.offers {
+            if o["kind"] != "produce" {
+                continue;
+            }
+            let code = text(o, "type");
+            let cat = text(o, "category");
+            let stats = t.book.get(code, cat, 0, None);
+            if !t.book.facts(code).is_defense
+                || !ground_gun(t, code)
+                || !stats.cost_known
+                || stats.price <= 0
+                || list(w.view, "production")
+                    .iter()
+                    .any(|q| text(q, "type") == code)
+            {
+                continue;
+            }
+            let owned = w.bases.iter().filter(|b| b.code == code).count();
+            if owned > 1 && w.count_codes(t.book.codes_of_kind(Kind::Defense)) >= target {
+                continue;
+            }
+            let novelty = i32::from(owned == 0) * 60;
+            let score = crate::knowledge::fortify_priority(code) + novelty - stats.price / 300;
+            if best.as_ref().is_none_or(|(s, _)| score > *s) {
+                best = Some((score, code.to_owned()));
+            }
+        }
+        if let Some((_, code)) = best {
+            let danger = w.frame >= frame + 2400;
+            out.push((if danger { 221 } else { 214 }, code));
+        }
+    }
+    let powered = w
+        .bases
+        .iter()
+        .filter(|b| crate::knowledge::charged_defense(b.code) && b.hp != Some(0))
+        .count();
+    let crew_target = knobs.get(P::EconomyTeslaCrew).max(0) as usize;
+    if powered > 0 && crew_target > 0 && cash >= 300 {
+        let crew: Vec<&str> = t
+            .book
+            .codes_where(|facts| !facts.is_building && facts.electric_assault)
+            .into_iter()
+            .collect();
+        let owned = w.count(&crew);
+        if owned < crew_target {
+            for o in &w.offers {
+                if o["kind"] != "produce" {
+                    continue;
+                }
+                let code = text(o, "type");
+                let cat = text(o, "category");
+                if crew.contains(&code)
+                    && t.book.get(code, cat, 0, None).cost_known
+                    && !list(w.view, "production")
+                        .iter()
+                        .any(|q| text(q, "type") == code)
+                {
+                    out.push((
+                        if w.frame >= frame + 2400 { 219 } else { 213 },
+                        code.to_owned(),
+                    ));
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+fn adjacent_cells(t: &Turn, at: Cell, shape: (i32, i32)) -> Vec<Cell> {
+    let mut out = Vec::new();
+    for (dx, dy) in [
+        (-1, 0),
+        (0, -1),
+        (1, 0),
+        (0, 1),
+        (-1, -1),
+        (1, -1),
+        (-1, 1),
+        (1, 1),
+    ] {
+        for i in 0..shape.0.clamp(1, 8) {
+            for j in 0..shape.1.clamp(1, 8) {
+                let p = Cell(at.0 + i + dx, at.1 + j + dy);
+                if p.d(at) > 1 || !t.map.walk(p) || !t.map.atlas.inside(p) {
+                    continue;
+                }
+                if t.w.bases.iter().any(|b| {
+                    let (x, y) = t.book.profile(*b).footprint;
+                    (0..x.clamp(1, 8)).contains(&(p.0 - b.pos.0))
+                        && (0..y.clamp(1, 8)).contains(&(p.1 - b.pos.1))
+                }) || t.w.units.iter().any(|u| u.pos == p)
+                {
+                    continue;
+                }
+                if !out.contains(&p) {
+                    out.push(p);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Keep electric-assault infantry on the powered defense line instead of
+/// spending them in the assault column. Actual charging still requires the
+/// current legal force_attack offer in `special`.
+pub(crate) fn plan(t: &Turn, a: &mut Activity) {
+    let w = t.w;
+    let crew: Vec<&str> = t
+        .book
+        .codes_where(|facts| !facts.is_building && facts.electric_assault)
+        .into_iter()
+        .collect();
+    if crew.is_empty() {
+        return;
+    }
+    let coils: Vec<Object> = w
+        .bases
+        .iter()
+        .filter(|b| {
+            crate::knowledge::charged_defense(b.code)
+                && t.book.profile(**b).primary.ground
+                && b.hp.unwrap_or(100) >= 40
+        })
+        .take(16)
+        .copied()
+        .collect();
+    if coils.is_empty() {
+        return;
+    }
+    let mut load = std::collections::BTreeMap::new();
+    for &u in &w.units {
+        let id = t.ids.id(u);
+        if crew.contains(&u.code)
+            && !a.occupied.contains(&id)
+            && !a.riders.contains_key(&id)
+            && !t.intel.directive.trade.force.contains(&id)
+        {
+            let Some(coil) = coils
+                .iter()
+                .min_by_key(|b| (u.pos.d(b.pos), b.pos))
+                .copied()
+            else {
+                continue;
+            };
+            let shape = t.book.profile(coil).footprint;
+            let spots = adjacent_cells(t, coil.pos, shape);
+            let Some(&goal) = spots
+                .iter()
+                .min_by_key(|p| (u.pos.d(**p), **p))
+                .or(spots.first())
+            else {
+                continue;
+            };
+            let n = load.entry(coil.pos).or_insert(0usize);
+            a.assignments
+                .insert(id, Assignment::new(FrontRole::Cover, goal, *n, 0));
+            *n += 1;
+            a.events.push("fortify_crew");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        geography::Geography, options::Options, rules::tests::compile, strategic::Intel,
+        tracking::Registry,
+    };
+    use serde_json::{Value, json};
+
+    const BOOK: &str = r#"
+[General]
+PrerequisiteTech=GATECH
+[BuildingTypes]
+4=NACNST
+5=NAREFN
+6=NAHAND
+7=NALASR
+8=TESLA
+[InfantryTypes]
+10=SHK
+[VehicleTypes]
+10=HTNK
+[NACNST]
+ConstructionYard=yes
+Strength=1000
+Cost=3000
+[NAREFN]
+DockUnload=yes
+NumberOfDocks=1
+Cost=2000
+Strength=800
+[NAHAND]
+Factory=InfantryType
+Cost=500
+Strength=500
+[NALASR]
+Cost=500
+Strength=400
+Power=0
+Primary=Vulcan
+[Vulcan]
+Damage=25
+Range=6
+ROF=20
+Warhead=WH
+[WH]
+Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%
+[TESLA]
+Cost=1500
+Strength=600
+Power=-75
+Powered=yes
+Primary=Coil
+[Coil]
+Damage=150
+Range=8
+ROF=80
+Warhead=WH
+[SHK]
+Strength=130
+Cost=500
+Speed=4
+Primary=Zap
+Secondary=AssaultBolt
+[Zap]
+Damage=50
+Range=3
+ROF=60
+Warhead=WH
+[AssaultBolt]
+Damage=10
+Range=1.83
+ROF=25
+Warhead=ElectricAssault
+[ElectricAssault]
+ElectricAssault=yes
+[HTNK]
+Speed=6
+Cost=900
+Strength=400
+Primary=Vulcan
+"#;
+
+    fn run(actions: Value, units: Value, enemies: Value, test: impl FnOnce(&Turn)) {
+        let book = compile(BOOK);
+        let policy = Options::default().policy;
+        let v = json!({
+            "tick":300,"frame":4800,"rally":[10,10],
+            "buildings":[
+                {"id":"yard","type":"NACNST","category":"building","x":10,"y":10,"health":100},
+                {"id":"coil","type":"TESLA","category":"building","x":14,"y":10,"health":100}
+            ],
+            "units":units,"enemies":enemies,"actions":actions,
+            "production":[],"terrain":[],"exploredTerrain":[],"neutralBuildings":[],
+            "maxOrdersPerStep":64,"economy":{"credits":5000,"powerOutput":300,"powerDrain":50}
+        });
+        let w = World::read(&v).unwrap();
+        let mut g = Geography::default();
+        g.atlas.map_hash = "m".repeat(64);
+        g.atlas.rules_hash = "b".repeat(64);
+        g.atlas.opposite = Some(Cell(60, 10));
+        let rows = (8..=12).map(|y| [y, 0, 64, 65, 0]).collect::<Vec<_>>();
+        g.import(&json!({"schema":1,"source":g.atlas.map_hash,"rules":g.atlas.rules_hash,"theater":"TEST","rows":rows})).unwrap();
+        g.update(&w);
+        let ids = Registry::default().advance(&w, &book);
+        let mut intel = Intel::read(&w, &book, policy);
+        intel.directive.objective = Some(Cell(60, 10));
+        let t = Turn {
+            w: &w,
+            map: &g,
+            book: &book,
+            intel: &intel,
+            ids: &ids,
+            policy,
+        };
+        test(&t);
+    }
+
+    #[test]
+    fn requests_adds_ground_defenses_and_electric_crew() {
+        let actions = json!([
+            {"id":"pbil","kind":"produce","type":"NALASR","category":"defense"},
+            {"id":"ptes","kind":"produce","type":"TESLA","category":"defense"},
+            {"id":"pshk","kind":"produce","type":"SHK","category":"infantry"}
+        ]);
+        let units = json!([
+            {"id":"shk","type":"SHK","category":"infantry","x":18,"y":10,"health":100,"capabilities":["march"]}
+        ]);
+        run(actions, units, json!([]), |t| {
+            let out = requests(t, &Investment::default());
+            assert!(out.contains(&(214, "NALASR".to_owned())), "{out:?}");
+            assert!(out.contains(&(213, "SHK".to_owned())), "{out:?}");
+        });
+    }
+
+    #[test]
+    fn placement_bias_prefers_the_enemy_facing_arc() {
+        let units = json!([]);
+        run(json!([]), units, json!([]), |t| {
+            let east = bias(t, &Investment::default(), "NALASR", Cell(17, 10));
+            let west = bias(t, &Investment::default(), "NALASR", Cell(3, 10));
+            let tesla_east = bias(t, &Investment::default(), "TESLA", Cell(17, 10));
+            let tesla_west = bias(t, &Investment::default(), "TESLA", Cell(3, 10));
+            assert!(east < west, "{east} {west}");
+            assert!(tesla_east < tesla_west, "{tesla_east} {tesla_west}");
+            assert!(bias(t, &Investment::default(), "NACNST", Cell(17, 10)) == 0);
+        });
+    }
+
+    #[test]
+    fn electric_crew_is_kept_at_the_powered_defense_and_not_sent_forward() {
+        let units = json!([
+            {"id":"shk","type":"SHK","category":"infantry","x":20,"y":10,"health":100,"capabilities":["march"]},
+            {"id":"tank","type":"HTNK","category":"vehicle","x":22,"y":10,"health":100,"capabilities":["march"]}
+        ]);
+        run(json!([]), units, json!([]), |t| {
+            let mut a = Activity::default();
+            plan(t, &mut a);
+            let id = t.ids.id(t.w.units[0]);
+            let order = a.assignments.get(&id).expect("crew assigned");
+            assert_eq!(order.role, FrontRole::Cover);
+            assert!(order.goal.d(Cell(14, 10)) <= 1, "{:?}", order.goal);
+            let tank = t.ids.id(t.w.units[1]);
+            assert!(!a.assignments.contains_key(&tank));
+        });
+    }
+}

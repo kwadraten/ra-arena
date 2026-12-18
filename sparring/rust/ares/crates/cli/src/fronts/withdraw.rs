@@ -366,7 +366,13 @@ impl Retreat {
         }
     }
 
-    pub fn apply(&mut self, t: &Turn, members: &[Member], a: &mut Activity) {
+    pub fn apply(
+        &mut self,
+        t: &Turn,
+        members: &[Member],
+        a: &mut Activity,
+        hard_trade: &BTreeSet<Actor>,
+    ) {
         let now = t.w.frame;
         self.leaving.clear();
         self.protecting.clear();
@@ -419,6 +425,8 @@ impl Retreat {
                     || t.intel.directive.trade.active()
                         && t.intel.directive.trade.force.contains(&m.id)
                     || a.occupied.contains(&m.id)
+                    || hard_trade.contains(&m.id)
+                    || a.assignments.get(&m.id).is_some_and(|o| o.hard_trade)
                 {
                     continue;
                 }

@@ -264,6 +264,16 @@ impl Roster {
                 |m: &Member| self.seats.get(&m.id).and_then(|x| x.temporary) == Some(g.id);
             let candidate = |m: &Member, limit: i32| -> Option<(i32, i32)> {
                 let p = m.u.pos;
+                if t.intel.directive.operation.advancing
+                    && crate::valuation::anti_air(m.s).0 > 0
+                    && t.intel
+                        .directive
+                        .operation
+                        .tank
+                        .is_some_and(|s| crate::operations::power(m.u, m.s, s) == 0)
+                {
+                    return None;
+                }
                 let kept = retained(m);
                 let dist = p.d(g.rally).isqrt();
                 if dist > limit
@@ -415,6 +425,22 @@ impl Roster {
         self.incidents(t, members);
         self.local = self.rally(t, members, a);
         let op = &t.intel.directive.operation;
+        if (t
+            .policy
+            .knobs
+            .get(crate::params::P::SquadsClearAlarmsAdvancing)
+            != 0
+            && op.advancing)
+            || (t
+                .policy
+                .knobs
+                .get(crate::params::P::SquadsClearAssaultAlarms)
+                != 0
+                && op.assault
+                && !op.recall)
+        {
+            self.local.clear();
+        }
         if op.advancing
             && let Some(goal) = op.goal
             && !self.local.is_empty()
@@ -439,6 +465,15 @@ impl Roster {
             let count = self.local.len();
             self.local.retain(|id, g| {
                 let Some(u) = t.ids.get(*id) else { return true };
+                let committed = in_column(id)
+                    && crate::operations::is_ours(t, u)
+                    && op
+                        .tank
+                        .is_some_and(|s| crate::operations::power(u, t.book.profile(u), s) > 0);
+                let home_alarm = g.anchor.d(goal) > 32 * 32;
+                if committed && home_alarm {
+                    return false;
+                }
                 if g.anchor.d(goal) > 32 * 32
                     || nearby_site(t, g.anchor).is_some()
                     || g.threat.is_some_and(|q| nearby_site(t, q).is_some())
@@ -529,6 +564,9 @@ impl Roster {
             let same_mission = prev.is_some_and(|s| {
                 s.job.lane == proposed.lane
                     && s.job.role == proposed.role
+                    && s.job.focus == proposed.focus
+                    && s.job.hard_trade == proposed.hard_trade
+                    && s.job.bypass == proposed.bypass
                     && s.job.goal.d(proposed.goal) <= 64
             });
             let resume = t.intel.directive.operation.required == 0 || same_mission;

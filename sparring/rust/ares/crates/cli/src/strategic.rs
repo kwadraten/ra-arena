@@ -252,7 +252,7 @@ impl<'a> Intel<'a> {
                                     && book.requires(m, f)
                                     && book.requires(m, d))
                     });
-                    extra += if can_rebuild { -850 } else { 250 };
+                    extra += if can_rebuild { 850 } else { 250 };
                 }
                 if !policy.knobs.on("technology")
                     && book.kind(c) == Kind::Lab

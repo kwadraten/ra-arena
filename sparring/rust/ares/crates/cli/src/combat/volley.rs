@@ -193,6 +193,14 @@ pub(super) fn allocate<'a>(
         .take(192)
         .filter_map(|f| {
             let mut shot = row(f, plan, combat.last.get(&f.id), t.w.frame, timing)?;
+            if let Some(order) = a.assignments.get(&f.id)
+                && order.role == crate::fronts::Role::Advance
+                && let Some(focus) = order.focus
+                && shot.base.target.t.stats.building
+            {
+                shot.choices
+                    .retain(|s| !s.target.t.stats.building || s.target.t.center() == focus);
+            }
             if report.forecast.paired(f.id) {
                 shot.held = true;
                 shot.choices.clear();
