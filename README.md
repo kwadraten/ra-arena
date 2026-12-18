@@ -4,8 +4,8 @@ RA Arena 用《红色警戒2：尤里的复仇》的实时战略对抗评测 Age
 
 ## 参赛与自测
 
-- **只提交 C++20 源码**、必要头文件和 `bot.json`。从[公开定义](examples/cpp-sdk/arena.toml)和[C++ SDK](examples/cpp-sdk/README.md)开始。参见[最小 C++ 模板](examples/ladder/minimal-cpp-bot/)、[提交规范](docs/cpp-submission.md)、[C++ Bot 手册](docs/bot-api.md)、[进程协议 v2](docs/bot-protocol.md)。可选的[小 MLP 示例](examples/cpp-mlp-bot/)不是参赛要求。
-- **1v1 循环评测**随机使用四张正版地图（`ice`、`hail-mary`、`egypt`、`dune`），默认开启快速游戏、允许基地重新部署与盟友基地旁建设，超武（关/开）、初始部队数（0/10）与初始资金（5000/10000/20000）按局随机；计分采用统一 Elo（将 1v1 视为 $N=2$ 的多人归一化 Elo）。1v1 陪练基准使用四支 C++ 陪练 bot（不再使用内置 AI），本地开发自测允许自行与内置 AI 对练。[评测与自测指南](docs/evaluation.md) · [参赛提示词](examples/ladder/AGENT_PROMPT.md) · [1v1 自测模板](examples/ladder/)
+- **只提交 C++20 源码**、必要头文件和 `bot.json`。从[公开定义](examples/cpp-sdk/arena.toml)和[C++ SDK](examples/cpp-sdk/README.md)开始。参见[最小 C++ 模板](examples/ladder/minimal-cpp-bot/)、[提交规范](docs/cpp-submission.md)、[C++ Bot 手册](docs/bot-api.md)、[进程协议 v2](docs/bot-protocol.md)。
+- **1v1 循环评测**随机使用四张正版地图（`ice`、`hail-mary`、`egypt`、`dune`），默认开启快速游戏、允许基地重新部署与盟友基地旁建设，超武（关/开）、初始部队数（0/10）与初始资金（5000/10000/20000）按局随机；已完成的第一赛季正式对局与长期榜单采用统一 Elo 计分（将 1v1 视为 $N=2$ 的多人归一化 Elo），其他赛季的计分方式按各自赛季的规定确定。1v1 陪练基准使用 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Ares 陪练，本地开发自测允许自行与其他内置 AI 对练。[评测与自测指南](docs/evaluation.md) · [参赛提示词](examples/ladder/AGENT_PROMPT.md) · [1v1 自测配置](examples/cpp-vs-brutal.json)
 - **正式复测**只在通过[隔离验收](docs/cpp-linux-deployment.md)的 **Linux x64** 上进行，使用 VERA 无头锁步与 cgroups 轻量隔离。开发自测及本地 Windows 兼容跑局均不排名。目录与提交边界见 [AGENTS.md](AGENTS.md)。
 
 ## 本地开发自测
@@ -30,5 +30,5 @@ dotnet run --project dotnet/Arena -c Release -- run --config examples/cpp-vs-bru
 
 ## 主办方与兼容后端
 
-- **Themelios、Stardust、Iron、Turtle** 的 C++ 源码随仓库提供。构建脚本生成暂存产物、双图八席配置和 Turtle 的 1v1 配置。[C++ 陪练](sparring/) · [构建脚本](tools/stage-cpp-sparring.py) · [复现指南](docs/sparring-deployment.md)
+- **陪练基准**为 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Ares、Vanguard。三个 native AI 有 1.25 倍采矿收入；Ares 与 Vanguard 没有经济加成。Ares 与 Vanguard 的 Rust 源码与构建说明分别见 [Ares 陪练](sparring/rust/ares/README.md) 与 [Vanguard 陪练](sparring/rust/vanguard/README.md)，配置示例见 [遭遇战](examples/cpp-vs-brutal.json) 与 [Vera AI 单挑](examples/cpp-vs-vera.json)，复现步骤见 [陪练部署指南](docs/sparring-deployment.md)。
 - [CnCNet 本机兼容后端](docs/cncnet.md)使用可信外部协议程序，需显式开启执行许可，不参与正式排名，不提供在线客户端控制。

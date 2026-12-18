@@ -65,17 +65,11 @@ RaArena self-test-cpp-sandbox --fixture runtime/cpp-probe/probe.exe
 ## 5. 复测流程与自测约定
 
 1. 外部 Windows 构建机产出 `win-x64` staging，评分机按 §2 登记来源、校验并导入。`linux-x64` 产物走 RunPod 流程，不进入这个目录或配置。
-2. 复测配置：参赛席 `{ "kind": "cpp", "path": "<staging>" }`；允许 `native-easy`/`native-medium`/`native-brutal` 引擎内置 AI 席；**不设 `trustedBots`、不加 `--allow-exe-bots`、不含 `exe` 席位**；公开陪练需要使用相同的 staged `cpp` 与复测门控。
+2. 复测配置：参赛席 `{ "kind": "cpp", "path": "<staging>" }`；允许 `native-easy`/`native-medium`/`native-brutal` 引擎内置 AI 席；**不设 `trustedBots`、不加 `--allow-exe-bots`、不含 `exe` 席位**。主办方 Ares 与 Vanguard 陪练仅用于不排名的本地自测，不进入正式复测配置。
 3. 运行方式：`--engine vera --mode headless --timing lockstep --ranked-cpp --trace none`，不加 `--no-cpu-limit`；`manifest.json` 须含 `cppMode: "win-x64-ranked"`、`ranked: true`。
 4. 开发自测：Windows 上不加 `--ranked-cpp` 的跑局（`cppMode: "development"`）用于功能验证，可开 `--trace own` 看公开 `cpp` 席决策与 `act.log`；Linux 自测必须显式加 `--allow-unsandboxed-cpp`。两者**都不排名**，不得写成验收证据。
 5. [模型验收规范](cpp-model-evaluation.md)仅适用于选择采用模型的主办方自研 bot，不是选手的提交要求。
 
 ## 6. 公开陪练
 
-Themelios、Stardust、Iron 的源码随仓库提供；按[陪练复现指南](sparring-deployment.md)生成 staging。评分机接收暂存产物，不接收源码。三支陪练与内置 AI 的 Windows 双图回归可用以下命令；它检查三个席位的 AppContainer 启动、开局和交战订单、无弃权，以及封口回放的状态哈希。
-
-```powershell
-python tests/check-cpp-sparring.py --arena dotnet/Arena/bin/Release/net8.0/RaArena.dll --stage runtime/cpp-sparring --game runtime/yr --out runs/cpp-sparring-retest
-```
-
-默认不排名；要缩短开发烟测可附 `--max-frames 14400`。只有完成本页隔离验收、三支均出自同一固定版本 MSVC 后，才可用新输出目录加 `--ranked` 验证正式门控。工具不代替隔离验收，也不据单轮对局推断陪练强度。
+公开 1v1 陪练基准为 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Ares、Vanguard。内置 AI 席位按引擎内置处理（三个 native AI 有 1.25 倍采矿收入）；Ares 与 Vanguard 是可信 Rust 陪练，与选手同规则，无经济加成，仅用于不排名的本地自测，不使用 C++ staging。构建、配置与自测说明见[陪练部署指南](sparring-deployment.md)。

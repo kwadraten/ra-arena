@@ -53,7 +53,6 @@ BUILD_TOOL = ROOT / "tools" / "build-cpp-bot.py"
 # (repo path, expected manifest name)
 EXAMPLE_BOTS = (
     ("examples/ladder/minimal-cpp-bot", "minimal-cpp-bot"),
-    ("examples/cpp-mlp-bot", "cpp-mlp-bot"),
 )
 SDK_HEADER = "ra_arena_bot.hpp"
 BINARY_NAMES = ("bot.exe", "bot")

@@ -39,7 +39,7 @@ bots/<提交名>/
 
 ### 允许与不允许的内容
 
-- **允许**：完整的 C++20 标准库；提交目录内的本地头文件；以 `constexpr` 常量数组等形式内嵌进源码的权重与参数（例如小型 MLP 权重直接写成头文件中的 `constexpr` 表）。
+- **允许**：完整的 C++20 标准库；提交目录内的本地头文件；以 `constexpr` 常量数组等形式内嵌进源码的权重与参数。
 - **不允许**：任何二进制文件（`.exe`/`.dll`/`.lib`/`.obj`/`.bin` 及二进制权重、数据文件）、训练或数据处理脚本、构建脚本（`CMakeLists.txt`、`*.vcxproj`、Makefile、构建批处理等）。评测平台不接受选手自备的构建系统，也不随编译运行选手脚本。
 - 不要把日志、会话、回放、凭据或账号信息放进 bot 目录。
 
@@ -89,13 +89,13 @@ python3 tools/build-cpp-bot.py --bot bots/<提交名> --out <新目录> [--compi
 
 ## 5. 自测与验收
 
-- 1v1 自测模板用 `kind: "cpp"` 的 `contestant` 席指向暂存目录，对手为四支暂存 C++ 陪练（`themelios`、`stardust`、`iron`、`turtle`，不使用内置 AI）。模板保持 `trustedBots` 关闭；本地开发调试也可自行使用内置 AI 对练。[冰天雪地](../examples/ladder/sparring-cpp-1v1-ice.json) · [万福玛利亚](../examples/ladder/sparring-cpp-1v1-hail-mary.json) · [埃及之旅](../examples/ladder/sparring-cpp-1v1-egypt.json) · [沙丘一角](../examples/ladder/sparring-cpp-1v1-dune.json) · [复现指南](sparring-deployment.md)
+- 1v1 陪练基准使用 VERA20K 0.5.0 内置 medium AI（`native-medium`）、brutal AI（`native-brutal`）、Vera AI（`native-vera` 或以 `nativeAiDifficulty: "vera"` 启动），以及主办方提供的 Ares、Vanguard 陪练。注意经济差异：三个 native AI 有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%），Ares 与 Vanguard 没有经济加成。自测配置可参考 [遭遇战](../examples/cpp-vs-brutal.json)、[Vera AI 单挑](../examples/cpp-vs-vera.json)（含本席 trace）与 [Vera AI 一对多](../examples/cpp-vs-vera-team.json)；Ares 配置与说明见 [Ares 陪练](../sparring/rust/ares/README.md)，Vanguard 配置与说明见 [Vanguard 陪练](../sparring/rust/vanguard/README.md)。内置 AI、Ares 与 Vanguard 均只用于非排名自测。
 
 ```bash
 dotnet run --project dotnet/Arena -c Release -- run --engine vera --mode headless --timing lockstep \
-  --config examples/ladder/sparring-cpp-1v1-ice.json --out runs/<新目录>
+  --config examples/cpp-vs-vera.json --out runs/<新目录>
 ```
 
-- 该命令跑通即本席 trace 自测（模板已置 `trace: "own"`、`traceBot: "contestant"`），可用 `trace summary`/`show` 检查决策与 `log`；一切未加 `--ranked-cpp` 的运行都不计排名。
+- 该命令跑通即本席 trace 自测（示例已置 `trace: "own"`、`traceBot: "contestant"`），可用 `trace summary`/`show` 检查决策与 `log`；一切未加 `--ranked-cpp` 的运行都不计排名。
 - 无 cgroups v2 写权限的受限 Linux 环境（如无特权容器）本机可信自测可加 `--allow-unsandboxed-cpp`（永不排名）。
 - 机器学习不是参赛要求；[模型验收规范](cpp-model-evaluation.md)只适用主办方自研模型。

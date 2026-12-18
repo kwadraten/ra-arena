@@ -331,7 +331,7 @@ internal static class Program
             var rrState = new EloState();
             var fourBots = new List<(string Name, string Dir)>
             {
-                ("iron", "d1"), ("stardust", "d2"), ("themelios", "d3"), ("turtle", "d4")
+                ("alpha", "d1"), ("beta", "d2"), ("gamma", "d3"), ("delta", "d4")
             };
             var seenPairs = new HashSet<string>(StringComparer.Ordinal);
             for (int k = 0; k < 6; k++)
