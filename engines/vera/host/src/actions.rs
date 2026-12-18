@@ -17,7 +17,7 @@ use vera20k_core::{
 };
 
 use crate::{
-    contacts::{in_world, visible_contact},
+    contacts::{health_current, in_world, is_offline, is_warped_out, mission_matches, visible_contact},
     launch::Cell,
     policy::{self, Relation, Role, TargetAction, TargetFacts},
 };
@@ -300,7 +300,7 @@ impl<'a> Checks<'a> {
         let e = self.sim.entities().get(id)?;
         let ty = vera20k_core::sim::world::entity_object_type(self.sim.interner(), e, self.rules)?;
         (e.owner() == self.owner
-            && in_world(e)
+            && in_world(self.sim, id, e)
             && e.category() != EntityCategory::Structure
             && !ty.invisible_in_game
             && ty.selectable
@@ -309,8 +309,8 @@ impl<'a> Checks<'a> {
             && !e.is_mission_only()
             && !e.berserk.is_active()
             && !self.sim.entities().is_under_emp(id)
-            && !e.deactivated.is_offline()
-            && !e.is_warped_out()
+            && !is_offline(self.sim, id)
+            && !is_warped_out(self.sim, id)
             && !e.is_warping_in()
             && e.bunker.link().installed_in().is_none())
         .then_some((e, ty))
@@ -337,9 +337,9 @@ impl<'a> Checks<'a> {
         let ty = vera20k_core::sim::world::entity_object_type(self.sim.interner(), building, self.rules)?;
         (building.category() == EntityCategory::Structure
             && building.owner() == self.owner
-            && in_world(building)
+            && in_world(self.sim, id, building)
             && !ty.invisible_in_game
-            && !Self::selling(building))
+            && !Self::selling(self.sim, id))
         .then_some((building, ty))
     }
 
@@ -352,21 +352,23 @@ impl<'a> Checks<'a> {
             Kind::PrimaryFactory => {
                 self.own_building(id).is_some_and(|(building, _)| {
                     !building.in_construction_bstate()
-                        && ![
-                            building.mission.current().known(),
-                            building.mission.queued().known(),
-                        ]
-                        .contains(&Some(MissionType::Construction))
+                        && mission_matches(self.sim, id, |mission| {
+                            ![
+                                mission.current().known(),
+                                mission.queued().known(),
+                            ]
+                            .contains(&Some(MissionType::Construction))
+                        })
                 }) && production::can_select_factory_primary(self.sim.entities(), self.sim.interner(), self.sim.production(), self.rules, id)
             }
             Kind::PowerToggle => {
                 self.rules.ares()
                     && self.rules.ares_toggle_power_allowed()
-                    && self.own_building(id).is_some_and(|(building, ty)| {
+                    && self.own_building(id).is_some_and(|(_, ty)| {
                         !ty.firestorm_wall
                             && !ty.is_1x1_with_undeploy()
                             && ty.can_toggle_power()
-                            && !building.is_warped_out()
+                            && !is_warped_out(self.sim, id)
                             && !self.sim.entities().is_under_emp(id)
                             && self.sim.object_is_selectable(id, self.rules)
                     })
@@ -388,11 +390,9 @@ impl<'a> Checks<'a> {
         match kind {
             Kind::Stop | Kind::Move | Kind::March | Kind::MoveTarget | Kind::Enter => true,
             Kind::MarchPath | Kind::AttackMarchPath => {
-                #[cfg(vera_adaptive)]
-                let refusal = self.sim.planning_selection_refusal(&[id], Some(self.rules));
-                #[cfg(not(vera_adaptive))]
-                let refusal = self.sim.planning_selection_refusal(&[id]);
-                refusal.is_none()
+                self.sim
+                    .planning_selection_refusal(&[id], Some(self.rules))
+                    .is_none()
                     && self.sim.planning_selection_has_capacity(self.owner, &[id])
                     && (kind == Kind::MarchPath || self.can_attack_move(id))
             }
@@ -469,9 +469,11 @@ impl<'a> Checks<'a> {
                 })
     }
 
-    fn selling(e: &GameEntity) -> bool {
-        [e.mission.current().known(), e.mission.queued().known()]
-            .contains(&Some(MissionType::Selling))
+    fn selling(sim: &Simulation, id: u64) -> bool {
+        mission_matches(sim, id, |mission| {
+            [mission.current().known(), mission.queued().known()]
+                .contains(&Some(MissionType::Selling))
+        })
     }
 
     fn building_command(&self, order: &Order) -> Option<Command> {
@@ -502,7 +504,7 @@ impl<'a> Checks<'a> {
             }
             Kind::Repair
                 if !building.building.repairing.is_on()
-                    && building.health.current() < ty.strength
+                    && health_current(self.sim, id).is_some_and(|hp| hp < ty.strength)
                     && production::can_repair_building(self.sim.entities(), self.sim.interner(), self.rules, id) =>
             {
                 Some(Command::ToggleRepair { entity_id: id })
@@ -533,14 +535,14 @@ impl<'a> Checks<'a> {
         }
         let building = object.category() == EntityCategory::Structure;
         let relation = if object.owner() == self.owner {
-            if !in_world(object) || kind.invisible_in_game {
+            if !in_world(self.sim, target, object) || kind.invisible_in_game {
                 return None;
             }
             Relation::Own
         } else {
             visible_contact(self.sim, self.rules, self.owner, target)?.1
         };
-        let damaged = object.health.current() < kind.strength;
+        let damaged = health_current(self.sim, target).is_some_and(|hp| hp < kind.strength);
         let object_target = TargetKind::Entity(target);
         if Kind::PARAMETERIZED.contains(&order.kind) {
             if !self.capability(actor, order.kind) {
@@ -629,7 +631,7 @@ impl<'a> Checks<'a> {
                 Kind::Enter
                     if building
                         && relation == Relation::Own
-                        && !Self::selling(object)
+                        && !Self::selling(self.sim, target)
                         && (entry() == Some(EntryClickAction::Enter)
                             || self.sim.effective_shared_cell_dummy().detached(|| {
                                 self.sim
@@ -647,7 +649,7 @@ impl<'a> Checks<'a> {
                         && relation == Relation::Own
                         && kind.grinding
                         && self.sim.arena_recycle_allowed(actor)
-                        && !Self::selling(object)
+                        && !Self::selling(self.sim, target)
                         && entry() == Some(EntryClickAction::Grind) =>
                 {
                     Some(Command::clicked_mission(
@@ -660,7 +662,7 @@ impl<'a> Checks<'a> {
                     if building
                         && matches!(relation, Relation::Own | Relation::Neutral)
                         && kind.can_be_occupied
-                        && !Self::selling(object)
+                        && !Self::selling(self.sim, target)
                         && self.sim.effective_shared_cell_dummy().detached(|| {
                             self.sim.can_enter_transport(self.rules, actor, target)
                         }) =>
@@ -676,7 +678,7 @@ impl<'a> Checks<'a> {
                         && kind.legal_target
                         && kind.can_c4
                         && !kind.is_1x1_with_undeploy()
-                        && !Self::selling(object)
+                        && !Self::selling(self.sim, target)
                         && !vera20k_core::sim::superweapon::invulnerability::is_invulnerable(
                             object.invulnerability.as_ref(),
                             self.sim.session().binary_frame(),
@@ -758,10 +760,10 @@ impl<'a> Checks<'a> {
             capturable: kind.capturable && !kind.bridge_repair_hut,
             spyable: kind.spyable && !kind.bridge_repair_hut,
             damaged: damaged && !kind.bridge_repair_hut,
-            selling: building && Self::selling(object),
+            selling: building && Self::selling(self.sim, target),
         };
         let force = order.kind == Kind::ForceTarget;
-        if order.kind == Kind::Capture && (facts.selling || object.is_warped_out()) {
+        if order.kind == Kind::Capture && (facts.selling || is_warped_out(self.sim, target)) {
             return None;
         }
         if self.role(e, ty) != role
@@ -848,9 +850,10 @@ impl<'a> Checks<'a> {
     }
 
     fn deploy(&self, id: u64, e: &GameEntity, ty: &ObjectType) -> Option<Command> {
-        if [e.mission.current().known(), e.mission.queued().known()]
-            .contains(&Some(MissionType::Unload))
-        {
+        if mission_matches(self.sim, id, |mission| {
+            [mission.current().known(), mission.queued().known()]
+                .contains(&Some(MissionType::Unload))
+        }) {
             return None;
         }
         let (x, y) = (e.position.rx(), e.position.ry());
@@ -921,9 +924,18 @@ impl<'a> Checks<'a> {
                     false,
                     !is_building,
                 ) == CanBuild::Yes
-                    && production::build_options_for_types(self.sim, self.rules, name, [type_id])
-                        .iter()
-                        .any(|b| b.enabled && b.queue_category == *lane);
+                    && {
+                        #[cfg(vera_adaptive)]
+                        let types = [type_id];
+                        #[cfg(not(vera_adaptive))]
+                        let types = [production::BuildTypeId::new(
+                            type_id,
+                            production::category_for_object(ty).object_category(),
+                        )];
+                        production::build_options_for_types(self.sim, self.rules, name, types)
+                            .iter()
+                            .any(|b| b.enabled && b.queue_category == *lane)
+                    };
                 buildable.then_some(Command::QueueProduction { type_id })
             }
             Kind::Cancel if order.arg1 == 0 && order.arg2 == 0 => {
@@ -988,7 +1000,7 @@ impl<'a> Checks<'a> {
                 && order.arg2 == 0
                 && order.subject != order.arg1
                 && self.capability(order.subject, order.kind)
-                && in_world(target)
+                && in_world(self.sim, order.arg1, target)
                 && self.visible_cell((target.position.rx(), target.position.ry()))
                 && (target.owner() == self.owner
                     || visible_contact(self.sim, self.rules, self.owner, order.arg1).is_some()))
@@ -1058,7 +1070,7 @@ impl<'a> Checks<'a> {
             let carrier = self.sim.entities().get(order.arg1)?;
             return (id == 0
                 && order.arg2 == 0
-                && in_world(carrier)
+                && in_world(self.sim, order.arg1, carrier)
                 && self.visible_cell((carrier.position.rx(), carrier.position.ry()))
                 && self.sim.bomb_detonate_action(order.arg1, self.rules))
             .then(|| {
@@ -1151,8 +1163,10 @@ impl<'a> Checks<'a> {
             {
                 policy::allows_unload(
                     true,
-                    ![e.mission.current().known(), e.mission.queued().known()]
-                        .contains(&Some(MissionType::Unload))
+                    !mission_matches(self.sim, id, |mission| {
+                        [mission.current().known(), mission.queued().known()]
+                            .contains(&Some(MissionType::Unload))
+                    })
                         && self.playfield(e.position.rx().into(), e.position.ry().into()),
                     e.passenger_role().cargo().is_some_and(|c| c.count() != 0),
                     self.sim.can_deploy_slash_unload(id, self.rules),

@@ -102,6 +102,29 @@ fn team_member_considered_as_is_a_phobos_key() {
     );
 }
 
+/// The three global-default keys are Phobos' own: a mod that sets only one of
+/// them plays Phobos and its defaults. The per-type keys they back up belong
+/// to gamemd/Ares and turn neither extension on.
+#[test]
+fn the_global_default_keys_select_phobos() {
+    for ini in [
+        "[AudioVisual]\nLeptonMindControlOffset=90\n",
+        "[AudioVisual]\nMindControlRingOffset=150\n",
+        "[CombatDamage]\nWarhead.PreventScatter=yes\n",
+    ] {
+        let rules = rules_with(ini);
+        assert!(rules.phobos(), "{ini} is a Phobos key");
+    }
+    let per_type = rules_with(
+        "[VehicleTypes]\n0=TANK\n[TANK]\nStrength=100\n\
+         LeptonMindControlOffset=90\nMindControlRingOffset=150\n",
+    );
+    assert!(
+        !per_type.phobos(),
+        "the per-type keys are Ares'/gamemd's, not Phobos'"
+    );
+}
+
 /// The launch setting is the outer answer: an Off setting keeps Phobos off
 /// even when the mod sets `MissingCameo`, so the renderer draws the stock
 /// placeholder rather than the configured file.
@@ -197,6 +220,82 @@ fn paradrop_mission_keys_are_a_runtime_phobos_feature() {
             .ai_paradrop_mission(),
         None
     );
+}
+
+/// `[General] ParadropDelay`/`ParadropEndDelay` and their AircraftType
+/// nullable overrides belong to the runtime delay feature: the two globals
+/// start at the Overfly visit's five frames, either one selects Phobos, and a
+/// type value overrides or clears.
+#[test]
+fn paradrop_delay_keys_are_a_runtime_phobos_feature() {
+    let defaults = rules_with("[General]\nPhobos=yes\n");
+    assert_eq!(
+        (
+            defaults.general.paradrop_delay,
+            defaults.general.paradrop_end_delay
+        ),
+        (5, 5)
+    );
+
+    let rules = rules_with(
+        "[General]\nParadropDelay=9\nParadropEndDelay=-1\n\
+         [AircraftTypes]\n0=PDPLANE\n\
+         [PDPLANE]\nStrength=400\nParadropDelay=7\nParadropEndDelay=13\n",
+    );
+    assert!(
+        rules.phobos(),
+        "the global or type delay keys turn Phobos on"
+    );
+    assert_eq!(rules.general.paradrop_delay, 9);
+    assert_eq!(rules.general.paradrop_end_delay, -1);
+    let plane = rules.object("PDPLANE").expect("PDPLANE is an AircraftType");
+    assert_eq!(plane.paradrop_delay(), Some(7));
+    assert_eq!(plane.paradrop_end_delay(), Some(13));
+
+    let cleared = rules_with(
+        "[General]\nParadropDelay=9\n\
+         [AircraftTypes]\n0=PDPLANE\n\
+         [PDPLANE]\nStrength=400\nParadropDelay=<default>\nParadropEndDelay=none\n",
+    );
+    let plane = cleared
+        .object("PDPLANE")
+        .expect("PDPLANE is an AircraftType");
+    assert_eq!(plane.paradrop_delay(), None);
+    assert_eq!(plane.paradrop_end_delay(), None);
+
+    let unreadable = rules_with(
+        "[General]\nParadropEndDelay=spam\n\
+         [AircraftTypes]\n0=PDPLANE\n[PDPLANE]\nStrength=400\nParadropDelay=spam\n",
+    );
+    assert_eq!(
+        unreadable.general.paradrop_end_delay, 5,
+        "an absent value keeps five frames"
+    );
+    assert_eq!(
+        unreadable
+            .object("PDPLANE")
+            .expect("PDPLANE is an AircraftType")
+            .paradrop_delay(),
+        None
+    );
+
+    // Phobos keeps both keys in AircraftTypeExt: an Infantry section carries
+    // neither, and such a key is not even a Phobos input.
+    let infantry = rules_with(
+        "[InfantryTypes]\n0=E1\n[E1]\nStrength=125\nParadropDelay=7\nParadropEndDelay=-1\n",
+    );
+    assert!(
+        !infantry.phobos(),
+        "a non-aircraft key does not turn Phobos on"
+    );
+    let soldier = infantry.object("E1").expect("E1 is an InfantryType");
+    assert_eq!(soldier.paradrop_delay(), None);
+    assert_eq!(soldier.paradrop_end_delay(), None);
+
+    // The launch's Off setting keeps the stock five frames over any authored
+    // value, even though the processed general keeps the parsed 9.
+    let off = rules_with_phobos("[General]\nParadropDelay=9\n", PhobosSetting::Off);
+    assert_eq!(off.paradrop_delay_for(None), 5);
 }
 
 /// The launch setting is the outer answer for the paradrop mission too: an
@@ -606,4 +705,54 @@ fn a_semantic_warhead_locomotor_alias_turns_phobos_on() {
         crate::rules::locomotor_type::DEFAULT_INSTALLED_KIND
     );
     assert!(!wh.locomotor_alias);
+}
+
+/// Every harvester key the Phobos harvester block adds is Phobos' own input,
+/// and its value reaches the type or the rules.
+#[test]
+fn the_harvester_keys_select_phobos_and_read_their_values() {
+    for key in [
+        "Harvester.CanGuardArea=yes",
+        "Harvester.CanGuardArea.RequireTarget=yes",
+        "HarvesterScanAfterUnload=yes",
+        "HarvesterLoadRate=5",
+        "HarvesterDumpRate=0.01",
+        "HarvesterDumpAmount=3",
+    ] {
+        let rules = rules_with(&format!(
+            "[VehicleTypes]\n0=HARV\n[HARV]\nStrength=300\nHarvester=yes\n{key}\n"
+        ));
+        assert!(rules.phobos(), "{key} is Phobos' own harvester key");
+    }
+
+    let rules = rules_with(
+        "[General]\nHarvesterScanAfterUnload=yes\nHarvesterDumpAmount=2.5\n\
+         [VehicleTypes]\n0=HARV\n[HARV]\nStrength=300\nHarvester=yes\n\
+         Harvester.CanGuardArea=yes\nHarvester.CanGuardArea.RequireTarget=yes\n\
+         HarvesterScanAfterUnload=yes\nHarvesterLoadRate=5\n\
+         HarvesterDumpRate=0.01\nHarvesterDumpAmount=3\n",
+    );
+    let harv = rules.object("HARV").expect("HARV is listed");
+    assert!(harv.harvester_can_guard_area);
+    assert!(harv.harvester_can_guard_area_require_target);
+    assert_eq!(harv.harvester_scan_after_unload, Some(true));
+    assert_eq!(harv.harvester_load_rate, Some(5));
+    assert_eq!(harv.harvester_dump_frames, Some(9));
+    assert_eq!(harv.harvester_dump_amount, Some(3.0));
+    assert_eq!(rules.general.phobos_harvester_dump_amount, 2.5);
+    assert!(rules.general.phobos_harvester_scan_after_unload);
+
+    // Stock data reads none of it: the type inherits the global harvester
+    // values and keeps the two globals off.
+    let stock = rules_with("[VehicleTypes]\n0=HARV\n[HARV]\nStrength=300\nHarvester=yes\n");
+    let harv = stock.object("HARV").expect("HARV is listed");
+    assert!(!stock.phobos());
+    assert!(!harv.harvester_can_guard_area);
+    assert!(!harv.harvester_can_guard_area_require_target);
+    assert_eq!(harv.harvester_scan_after_unload, None);
+    assert_eq!(harv.harvester_load_rate, None);
+    assert_eq!(harv.harvester_dump_frames, None);
+    assert_eq!(harv.harvester_dump_amount, None);
+    assert_eq!(stock.general.phobos_harvester_dump_amount, 0.0);
+    assert!(!stock.general.phobos_harvester_scan_after_unload);
 }

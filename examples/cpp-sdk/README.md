@@ -5,7 +5,34 @@
 单头文件 [`ra_arena_bot.hpp`](ra_arena_bot.hpp)，C++20、仅依赖标准库，实现
 [docs/bot-protocol.md](../../docs/bot-protocol.md) 的外部 bot 协议。统一构建工具会自动加入 SDK 头文件搜索路径。选手只提交源码和元数据，不提交可执行文件。
 
+## 模式说明
+
+RA Arena 的 `gameMode` 对应 VERA20K 从原版 `MPModesMD.ini` 读取的多人模式。VERA20K 将模式覆盖 INI 作为 `RulesLayerKind::GameMode` 规则层，加载在基础 `RULESMD.INI` 之后、地图 `Scenario` 规则之前；因此不要假设基础 `rulesmd.ini` 的科技等级、前置建筑或单位可用性在所有模式下都成立。模式由对局配置的 `gameMode` 决定，不由地图名推断。
+
+### 读取当前模式
+
+- 使用 `MatchCache`（`run(..., {.cache=&cache})`）协商 `match-info-v1` 后，`cache.info()["mode"]`（`GameModeInfo`）提供 `domain`、`id`、`modeClass`、`originalRow`。
+- `domain` 为 `"yr"`；`id` 为下表的小写名称；`originalRow` 为原版 `MPModesMD.ini` 的启动行号（未知时为 null）。
+- `modeClass` 可能是 `Battle`、`FreeForAll`、`Cooperative` 或 `ManBattle`。其中 `ManBattle` 被 `megawealth`、`duel`、`meatgrind`、`navalwar` 共用，**不能只凭 `modeClass` 判断具体玩法**，应优先检查 `mode.id`（或 `originalRow`）。
+- 未协商 `match-info-v1` 或对局未显式指定模式时没有 `matchInfo`（例如 `cache.revision() == 0`、`mode.id` 为空），此时保持未知，只依据本步 `actions` 和已经公开的规则决策。
+- 模式的最终影响以 `matchInfo.typeRules`、`MatchCache::type()`、`tech_allowed()`、`starting_unit()`、`prerequisites_met()` 和本步候选为准。
+
+| `mode.id` | 配置值 | `originalRow` | `modeClass` | 覆盖文件与主要规则影响（VERA20K 源码） |
+| --- | --- | --- | --- | --- |
+| `battle` | `yr:battle` | 1 | `Battle` | `MPBattleMD.ini`：标准多人对战，仅设置 `AlliesAllowed=yes`，无额外科技限制 |
+| `freeforall` | `yr:freeforall` | 2 | `FreeForAll` | `MPFreeForAllMD.ini`：`AlliesAllowed=no`，禁止结盟的自由混战 |
+| `cooperative` | `yr:cooperative` | 3 | `Cooperative` | `MPCoopMD.ini`：合作任务模式；RA Arena 使用 2 名外部控制者与 2 个固定 AI 的队伍配置 |
+| `megawealth` | `yr:megawealth` | 5 | `ManBattle` | `MPMWMD.ini`：`Riparius`/`Cruentus`/`Vinifera`/`Aboreus` 的 `GrowthPercentage`、`SpreadPercentage` 设为 0（矿石不生长、不蔓延）；`HARV`/`CMIN`/`SMIN`、各矿场和矿石精炼器设为 `TechLevel=11`；工程师可作为起始单位，部分工厂、雷达、船厂前置改为兵营/电厂加建造厂等 |
+| `duel` | `yr:duel` | 6 | `ManBattle` | `MPDuelMD.ini`：将 `DOG`/`ADOG` 设为允许作为起始单位，`MTNK`/`E1`/`GGI`/`HTNK`/`E2`/`INIT`/`LTNK` 设为不允许作为起始单位；其余规则沿用基础规则 |
+| `meatgrind` | `yr:meatgrind` | 7 | `ManBattle` | `MPMeatMD.ini`：纯地面战斗，多个海军/空军/高级单位、超武、高科技建筑与船厂设为 `TechLevel=11`，保留基础地面战与基础防御 |
+| `navalwar` | `yr:navalwar` | 8 | `ManBattle` | `MPNavalMD.ini`：海战模式，禁用主战坦克、高级地面单位、多类空军/特殊单位和超武（`TechLevel=11`），海军与部分基础单位仍可用 |
+| `teamgame` | `yr:teamgame` | 9 | `Battle` | `MPTeamMD.ini`：`MustAlly=yes`、`AllyChangeAllowed=no`，要求预先组队并锁定同盟 |
+
+以上 `TechLevel=11` 表示被模式覆盖到正常多人科技上限之外，从而阻止该类型在正常生产链中建造；开局已配置的单位仍可能存在。不同地图、房间选项和后续规则层仍可能改变最终可用性，因此规则查询应始终以本席 `matchInfo` 与本步 `actions` 为准。自定义或未知模式 ID（如合成样例中的 `custom`）应保留未知并按公开规则处理。显式模式的配置与主机要求见 [docs/matches.md](../../docs/matches.md#实验模式与固定-ai)，`match-info-v1` 的更新与协商见 [docs/bot-protocol.md](../../docs/bot-protocol.md)。
+
 ## 地形和视野
+
+协商 `match-info-v1` 并使用 `MatchCache` 后，`cache.info()["map"]`（`MapInfo`）提供当前地图的公开元数据：`name` 为地图文件名或逻辑名（不含路径，例如 `XMP32S8.MAP`、`PCOFDUNE.MAP`、`YiKuaiDi.yrm`），以及 `width`、`height`、`coordinates`、`theater`。地图名只在显式模式的首份 `matchInfo` 中下发。
 
 用 `explored_cell_at(view, x, y)` 读取已探索的基础地形。`cell_sample(view, x, y)` 返回本步可用的可见性和动态采样，两者都缺失时返回 `std::nullopt`。判断视野时用 `sample.visible == true`，未提供探索底图时此字段可能为空。已知失视时不返回动态物件。物件与覆盖物名称借用本步观测，跨步保存时需自行复制。
 

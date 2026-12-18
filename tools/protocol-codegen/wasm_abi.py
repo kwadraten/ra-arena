@@ -36,7 +36,17 @@ def collect(base):
     loader = read("crates/wasm-ext/src/module.rs")
     policy = tomllib.loads((base / "protocol/profiles/wasm.toml").read_text(encoding="utf-8"))
     identity = (base / "engines/vera/live-replay/src/engine.rs").read_text(encoding="utf-8")
-    source = one(r'pub const IDENTITY: &str =\s*"(vera=[\d.]+ upstream=[0-9a-f]{40} patch=[\w.-]+)"', identity)
+    source_match = re.search(
+        r'pub const IDENTITY: &str =\s*"(vera=[\d.]+ upstream=[0-9a-f]{40} patch=[\w.-]+)"',
+        identity,
+        re.S,
+    )
+    if not source_match and re.search(r'\bpub const IDENTITY: &str =\s*BASELINE\b', identity):
+        source = one(r'const BASELINE: &str =\s*"(vera=[\d.]+ upstream=[0-9a-f]{40} patch=[\w.-]+)"', identity)
+    elif source_match:
+        source = source_match[1]
+    else:
+        raise ValueError(r'unrecognized VERA20K ABI: pub const IDENTITY: &str =\s*"(vera=[\d.]+ upstream=[0-9a-f]{40} patch=[\w.-]+)"')
     source = dict(part.split("=") for part in source.split())
     if set(policy) != {"imports", "properties", "orders", "scopes", "callbacks", "worker_ops", "page_capacity",
                        "room_strings", "type_strings", "cell_strings", "objective_strings", "super_strings", "visual_strings"}:

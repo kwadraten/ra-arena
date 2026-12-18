@@ -28,7 +28,7 @@ const OWNER: &str = "VERA-OBSERVER";
 fn frame(scene: &mut HeadlessScenario, owner: InternedId, command: Option<Command>) {
     let commands: Vec<_> = command
         .into_iter()
-        .map(|command| CommandEnvelope::new(owner, scene.sim().session.tick(), command))
+        .map(|command| CommandEnvelope::new(owner, scene.sim().test_parts().session.tick(), command))
         .collect();
     let output = scene
         .runtime
@@ -103,9 +103,9 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
         .runtime
         .simulation
         .hash_state_every(std::num::NonZeroU64::new(4096).unwrap());
-    let owner = scene.sim().interner.get(OWNER).unwrap();
-    let refinery_type = scene.sim().interner.get("NAREFN").unwrap();
-    let tank_type = scene.sim().interner.get("MTNK").unwrap();
+    let owner = scene.sim().test_parts().interner.get(OWNER).unwrap();
+    let refinery_type = scene.sim().test_parts().interner.get("NAREFN").unwrap();
+    let tank_type = scene.sim().test_parts().interner.get("MTNK").unwrap();
     let local: Vec<_> = scene
         .sim()
         .entities()
@@ -114,7 +114,7 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
         .collect();
     assert_eq!(local.len(), 1);
     let mcv = local[0].0;
-    assert_eq!(scene.sim().interner.resolve(local[0].1.type_ref()), "SMCV");
+    assert_eq!(scene.sim().test_parts().interner.resolve(local[0].1.type_ref()), "SMCV");
     let rules = &scene.runtime.resources.rules;
     assert_eq!(rules.building_free_unit("NAREFN"), Some("MTNK"));
     assert!(!rules.object("MTNK").unwrap().harvester);
@@ -130,7 +130,7 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
         let sim = scene.sim();
         let rules = &scene.runtime.resources.rules;
         if step == 1210 {
-            refinery_spent_before = Some(sim.houses[&owner].economy().spent_credits());
+            refinery_spent_before = Some(sim.test_parts().houses[&owner].economy().spent_credits());
         }
         let order = match step {
             // Existing industrial_plant_retail_tests opening choices, ending
@@ -147,13 +147,13 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
             Some(Command::DeployMcv { entity_id: mcv })
         } else {
             order.map(|(kind, cell)| {
-                let type_id = sim.interner.get(kind).unwrap();
+                let type_id = sim.test_parts().interner.get(kind).unwrap();
                 match cell {
                     None => Command::QueueProduction { type_id },
                     Some((rx, ry)) => {
                         let held = ready_building_entity_for_owner(sim, rules, owner, type_id)
                             .expect("ordinary paid Factory has a completed held product");
-                        assert!(sim.entities().get(held).unwrap().lifecycle.in_limbo());
+                        assert!(sim.entities().in_limbo(held));
                         assert!(
                             placement_preview_for_owner_with_overlays(
                                 sim,
@@ -176,7 +176,7 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
             })
         };
         if let Some(factory) = sim
-            .production
+            .test_parts().production
             .factories()
             .factory(FactoryHolder::House(owner, ProductionCategory::Building))
             && factory
@@ -186,12 +186,13 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
             charged |= factory.progress() > 0
                 && factory.balance() > 0
                 && refinery_spent_before
-                    .is_some_and(|before| sim.houses[&owner].economy().spent_credits() > before);
+                    .is_some_and(|before| sim.test_parts().houses[&owner].economy().spent_credits() > before);
         }
         frame(&mut scene, owner, command);
         let sim = scene.sim();
         if let Some(id) = refinery {
-            saw_buildup |= sim.entities().get(id).unwrap().building_up();
+            let (e, hot) = sim.entities().get_with_hot(id).unwrap();
+            saw_buildup |= e.building_up(hot.mission());
         }
         let born: Vec<_> = sim
             .entities()
@@ -211,37 +212,41 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
         "real charging and finite buildup precede birth"
     );
     let tank = tank.expect("actual refinery completion created its single MTNK");
-    let building = scene.sim().entities().get(refinery.unwrap()).unwrap();
-    assert!(building.building_art.actually_placed() && !building.building_up());
-    let actor = scene.sim().entities().get(tank).unwrap();
+    let (building, building_hot) = scene.sim().entities().get_with_hot(refinery.unwrap()).unwrap();
+    assert!(building.building_art.actually_placed() && !building.building_up(building_hot.mission()));
+    let (actor, actor_hot) = scene.sim().entities().get_with_hot(tank).unwrap();
+    let actor_status = actor_hot.status();
+    let actor_mission = actor_hot.mission();
     assert_eq!(actor.category(), EntityCategory::Unit);
     assert!(
-        actor.is_alive() && !actor.lifecycle.in_limbo() && scene.sim().miner_of(actor).is_none()
+        actor_hot.is_alive() && !actor_status.in_limbo() && scene.sim().miner_of(actor).is_none()
     );
-    assert!(actor.lifecycle.cell_marked() && scene.sim().logic_order().contains(&tank));
-    assert_eq!(actor.mission.current().known(), Some(MissionType::Harvest));
-    assert_eq!(actor.mission.queued(), MissionId::NONE);
-    assert_eq!(actor.mission.handler_state(), 0);
+    assert!(actor_status.cell_marked() && scene.sim().logic_order().contains(&tank));
+    assert_eq!(actor_mission.current().known(), Some(MissionType::Harvest));
+    assert_eq!(actor_mission.queued(), MissionId::NONE);
+    assert_eq!(actor_mission.handler_state(), 0);
 
     // Newly appended Logic entries may already run in the birth frame. Observe
     // the actual timer rather than assuming that first visit is next frame.
     for _ in 0..2 {
         frame(&mut scene, owner, None);
     }
-    let actor = scene.sim().entities().get(tank).unwrap();
     let counter = scene.sim().entities().mission_ai_counter(tank).unwrap();
     assert!(counter > 0);
-    let first_dispatch = actor.mission.dispatch_timer();
+    let first_dispatch = scene.sim().entities().mission(tank).unwrap().dispatch_timer();
     assert_eq!(first_dispatch.delay(), 450);
     let mut redispatched = false;
     for _ in 0..450 {
         frame(&mut scene, owner, None);
-        let actor = scene.sim().entities().get(tank).unwrap();
-        assert_eq!(actor.mission.current().known(), Some(MissionType::Harvest));
-        assert_eq!(actor.mission.queued(), MissionId::NONE);
-        assert_eq!(actor.mission.handler_state(), 0);
-        assert!(actor.attack_target.target().is_none() && actor.navigation.nav_com().is_none());
-        let timer = actor.mission.dispatch_timer();
+        let (actor, actor_hot) = scene.sim().entities().get_with_hot(tank).unwrap();
+        let actor_mission = actor_hot.mission();
+        assert_eq!(actor_mission.current().known(), Some(MissionType::Harvest));
+        assert_eq!(actor_mission.queued(), MissionId::NONE);
+        assert_eq!(actor_mission.handler_state(), 0);
+        assert!(
+            actor_hot.attack_target().target().is_none() && actor.navigation.nav_com().is_none()
+        );
+        let timer = actor_mission.dispatch_timer();
         assert_eq!(timer.delay(), 450);
         if timer.start_frame() != first_dispatch.start_frame() {
             assert_eq!(timer.start_frame(), first_dispatch.start_frame() + 450);
@@ -271,21 +276,21 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
             cell_move_action(
                 sim.playfield_bounds(),
                 sim.object_placement_scope_depth(),
-                &sim.substrate.occupancy,
-                &sim.substrate.raw_cell_occupation,
-                &sim.substrate.entities,
-                &sim.substrate.slave_managers,
-                &sim.interner,
-                &sim.terrain_objects,
-                &sim.session,
-                &sim.debug_tools,
-                &sim.fog,
-                &sim.house_alliances,
-                &*sim.team_script_vm,
-                &sim.houses,
-                sim.map.resolved_terrain.as_ref(),
-                sim.map.overlay_grid.as_ref(),
-                &sim.ares_firestorm,
+                &sim.test_parts().substrate.occupancy,
+                &sim.test_parts().substrate.raw_cell_occupation,
+                &sim.test_parts().substrate.entities,
+                &sim.test_parts().substrate.slave_managers,
+                &sim.test_parts().interner,
+                &sim.test_parts().terrain_objects,
+                &sim.test_parts().session,
+                &sim.test_parts().debug_tools,
+                &sim.test_parts().fog,
+                &sim.test_parts().house_alliances,
+                &*sim.test_parts().team_script_vm,
+                &sim.test_parts().houses,
+                sim.test_parts().map.resolved_terrain.as_ref(),
+                sim.test_parts().map.overlay_grid.as_ref(),
+                &sim.test_parts().ares_firestorm,
                 owner,
                 tank,
                 cell,
@@ -303,22 +308,22 @@ fn nonharvester_free_unit_commits_harvest_through_paid_refinery_completion() {
         sim.playfield_bounds(),
         sim.playfield_size_height(),
         sim.object_placement_scope_depth(),
-        &sim.substrate.occupancy,
-        &sim.substrate.raw_cell_occupation,
-        &sim.substrate.entities,
-        &sim.substrate.slave_managers,
-        &sim.interner,
-        &sim.terrain_objects,
-        &sim.session,
-        &sim.debug_tools,
-        &sim.fog,
-        &sim.house_alliances,
-        &*sim.team_script_vm,
-        &sim.houses,
-        sim.map.zone_grid.as_ref(),
-        sim.map.resolved_terrain.as_ref(),
-        sim.map.overlay_grid.as_ref(),
-        &sim.ares_firestorm,
+        &sim.test_parts().substrate.occupancy,
+        &sim.test_parts().substrate.raw_cell_occupation,
+        &sim.test_parts().substrate.entities,
+        &sim.test_parts().substrate.slave_managers,
+        &sim.test_parts().interner,
+        &sim.test_parts().terrain_objects,
+        &sim.test_parts().session,
+        &sim.test_parts().debug_tools,
+        &sim.test_parts().fog,
+        &sim.test_parts().house_alliances,
+        &*sim.test_parts().team_script_vm,
+        &sim.test_parts().houses,
+        sim.test_parts().map.zone_grid.as_ref(),
+        sim.test_parts().map.resolved_terrain.as_ref(),
+        sim.test_parts().map.overlay_grid.as_ref(),
+        &sim.test_parts().ares_firestorm,
         owner,
         tank,
         destination,

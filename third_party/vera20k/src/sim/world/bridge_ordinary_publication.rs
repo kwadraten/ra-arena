@@ -170,7 +170,7 @@ impl RepairHost for LiveOrdinary<'_, '_> {
         let sim = &*self.live.sim;
         match family {
             Family::High => {
-                crate::sim::scenario_bootstrap::native_start_bounds_from_session(sim.session(), self.live.terrain()).contains(p)
+                crate::sim::cell_rect::native_start_bounds_from_session(sim.session(), self.live.terrain()).contains(p)
             }
             Family::Low => {
                 let Some((w, h)) =
@@ -324,3 +324,4 @@ mod walk_failed_path_tests;
 #[cfg(all(test, tests_sim_world_a_b))]
 #[path = "walk_prehead_response_tests.rs"]
 mod walk_prehead_response_tests;
+

@@ -54,7 +54,7 @@ pub const MEGAMISSION_STAGE_CAPACITY: usize = 0x100;
 /// (`0x0064CBF4..0x0064CC3D`). `DoList::dispatch` stages native and semantic
 /// entries alike through this owner. Local OutList admission is a separate
 /// boundary. Source: original gamemd.exe instructions.
-pub(crate) fn stage_megamission<T: Clone>(
+pub fn stage_megamission<T: Clone>(
     stage: &mut Vec<T>,
     command: &T,
     capacity: usize,
@@ -275,9 +275,9 @@ pub const MEGAMISSION_AUXILIARY_KIND_OFFSET: usize = 21;
 pub const MEGAMISSION_PLANNING_OFFSET: usize = 22;
 pub const MEGAMISSION_OWNED_PAYLOAD_LEN: usize = 23;
 
-pub(crate) const ABSTRACT_OBJECT_TARGET_KIND: u8 = 0x34;
-pub(crate) const CELL_TARGET_KIND: u8 = 0x0b;
-pub(crate) const NULL_TARGET_KIND: u8 = 0;
+pub const ABSTRACT_OBJECT_TARGET_KIND: u8 = 0x34;
+pub const CELL_TARGET_KIND: u8 = 0x0b;
+pub const NULL_TARGET_KIND: u8 = 0;
 const MOVE_ACTION: u8 = 2;
 const AREA_GUARD_ACTION: u8 = 11;
 const CELL_TOKEN_ROW_STRIDE: i32 = 1000;
@@ -563,6 +563,83 @@ pub const VERA_SILO_SUPER_OPCODE: u8 = 0x35;
 /// Layout: `type_index:i32, building_id:i32, cell:i16x2` (12 bytes).
 pub const VERA_SILO_SUPER_PAYLOAD_LEN: u8 = 12;
 
+#[path = "planning_batch.rs"]
+pub mod planning_batch;
+
+/// A single member of a Move Together ground order. The shared number
+/// identifies a click on the issuing side. It grants no control over any
+/// other member. Each move still has its own actor and destination.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MoveTogetherRecord {
+    pub house_id: i8,
+    pub frame: i32,
+    pub actor: u32,
+    pub group: u32,
+    pub destination: (u16, u16),
+}
+
+impl MoveTogetherRecord {
+    pub const OPCODE: u8 = 0x36;
+    pub const LEN: u8 = 12;
+
+    pub fn encode(self) -> Result<CommandRecord, CommandRecordError> {
+        let mut bytes = [0; Self::LEN as usize];
+        bytes[..4].copy_from_slice(&self.actor.to_le_bytes());
+        bytes[4..8].copy_from_slice(&self.group.to_le_bytes());
+        bytes[8..10].copy_from_slice(&self.destination.0.to_le_bytes());
+        bytes[10..].copy_from_slice(&self.destination.1.to_le_bytes());
+        CommandRecord::encode(Self::OPCODE, i32::from(self.house_id), self.frame, &bytes)
+    }
+
+    pub fn decode(record: &CommandRecord) -> Option<Self> {
+        if record.opcode() != Self::OPCODE || record.house_id() < 0 {
+            return None;
+        }
+        let actor = u32::from_le_bytes(record.payload_field::<0, 4>());
+        if actor > i32::MAX as u32 {
+            return None;
+        }
+        Some(Self {
+            house_id: record.house_id(),
+            frame: record.frame_stamp(),
+            actor,
+            group: u32::from_le_bytes(record.payload_field::<4, 4>()),
+            destination: (
+                u16::from_le_bytes(record.payload_field::<8, 2>()),
+                u16::from_le_bytes(record.payload_field::<10, 2>()),
+            ),
+        })
+    }
+
+    /// Convert only plain cell moves after the usual click has been
+    /// resolved and authorized. Object, attack and plan orders stay intact.
+    pub fn from_move(record: &CommandRecord, group: u32) -> Option<CommandRecord> {
+        let movement = MegaMissionRecord::decode(record)?;
+        let MegaMissionOrder::Move { target_x, target_y } = movement.order else {
+            return None;
+        };
+        if movement.auxiliary != MegaMissionTarget::Null {
+            return None;
+        }
+        Self {
+            house_id: record.house_id(),
+            frame: record.frame_stamp(),
+            actor: u32::try_from(movement.source_id).ok()?,
+            group,
+            destination: (target_x as u16, target_y as u16),
+        }
+        .encode()
+        .ok()
+    }
+
+    pub fn assign(record: &mut CommandRecord, destination: (i16, i16)) {
+        debug_assert_eq!(record.opcode(), Self::OPCODE);
+        let payload = record.payload_mut();
+        payload[8..10].copy_from_slice(&destination.0.to_le_bytes());
+        payload[10..12].copy_from_slice(&destination.1.to_le_bytes());
+    }
+}
+
 /// Original byte table8208EC, indexed by the 47 Event opcodes (0..2E).
 /// RESPONSE_TIME1B starts at Event+0D; ADDPLAYER1F carries external storage.
 const NATIVE_EVENT_BODY_LENGTHS: [u8; 47] = [
@@ -576,6 +653,8 @@ const NATIVE_EVENT_BODY_LENGTHS: [u8; 47] = [
 /// body from here.
 pub fn event_body_len(opcode: u8) -> Option<u8> {
     match opcode {
+        MoveTogetherRecord::OPCODE => Some(MoveTogetherRecord::LEN),
+        planning_batch::OPCODE => Some(COMMAND_RECORD_PAYLOAD_LEN as u8),
         VERA_PAID_SUPER_OPCODE => Some(VERA_PAID_SUPER_PAYLOAD_LEN),
         // Constructor4C65E0's object token, as SELL carries.
         VERA_EJECT_BUNKER_OPCODE => event_body_len(ObjectAction::Sell.opcode()),
@@ -1257,7 +1336,7 @@ impl ArchiveRecord {
 }
 
 /// The four events sharing EventClass constructor4C6970 and three DWORDs.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum ProductionEvent {
     Produce,
     Suspend,
@@ -1419,7 +1498,7 @@ pub enum MegaMissionTarget {
 }
 
 impl MegaMissionTarget {
-    pub(crate) fn token(self) -> Result<(i32, u8), MegaMissionCellTokenError> {
+    pub fn token(self) -> Result<(i32, u8), MegaMissionCellTokenError> {
         match self {
             Self::Null => Ok((0, NULL_TARGET_KIND)),
             Self::Cell { x, y } => Ok((encode_megamission_cell_token(x, y)?, CELL_TARGET_KIND)),
@@ -1427,7 +1506,7 @@ impl MegaMissionTarget {
         }
     }
 
-    pub(crate) fn from_token(value: i32, kind: u8) -> Option<Self> {
+    pub fn from_token(value: i32, kind: u8) -> Option<Self> {
         match kind {
             NULL_TARGET_KIND if value == 0 => Some(Self::Null),
             CELL_TARGET_KIND => {
@@ -1529,7 +1608,7 @@ impl MegaMissionRecord {
     }
 
     /// A MEGAMISSION record's planning flag.
-    pub(crate) fn planning_flag(record: &CommandRecord) -> Option<u8> {
+    pub fn planning_flag(record: &CommandRecord) -> Option<u8> {
         (record.opcode() == MEGAMISSION_OPCODE)
             .then(|| record.payload()[MEGAMISSION_PLANNING_OFFSET])
     }
@@ -1700,7 +1779,7 @@ pub enum CommandRefusal {
 
 impl CommandRefusal {
     /// `Ok` when the receiver applied the command, else this refusal.
-    pub(crate) fn unless(self, applied: bool) -> Result<(), Self> {
+    pub fn unless(self, applied: bool) -> Result<(), Self> {
         if applied { Ok(()) } else { Err(self) }
     }
 }
@@ -1995,10 +2074,19 @@ pub enum Command {
         scope_buildings: Vec<u64>,
         type_id: Option<InternedId>,
     },
+    /// A class-sensitive sidebar order for a specific group of factories.
+    /// Appended so earlier replays and saved pending commands retain their tags.
+    CameoAtFactory {
+        type_id: InternedId,
+        category: ProductionCategory,
+        event: ProductionEvent,
+        scope_buildings: Vec<u64>,
+        repeat: bool,
+    },
 }
 
 impl Command {
-    pub(crate) fn uses_frame_ingress(&self) -> bool {
+    pub fn uses_frame_ingress(&self) -> bool {
         matches!(
             self,
             Self::Select { .. } | Self::SetGameSpeed { .. } | Self::AssignControlGroup { .. }
@@ -2009,9 +2097,10 @@ impl Command {
     /// (`ReplayPlayback::advance`) checks them against the interner before
     /// playback, since `StringInterner::resolve` panics on an unknown id.
     /// No `_` arm: a new variant that carries an id must be listed here.
-    pub(crate) fn interned_ids(&self) -> impl Iterator<Item = InternedId> {
+    pub fn interned_ids(&self) -> impl Iterator<Item = InternedId> {
         let ids = match self {
             Self::QueueProduction { type_id }
+            | Self::CameoAtFactory { type_id, .. }
             | Self::QueueProductionAtFactory { type_id, .. }
             | Self::PlaceReadyBuilding { type_id, .. }
             | Self::CancelProductionByType { type_id, .. }
@@ -2072,7 +2161,7 @@ impl Command {
     /// semantic paid source/destination commands consume a slot. The normal
     /// UI serializes all three paid actions, including cancellation, before
     /// this boundary; each serialized carrier consumes an event slot.
-    pub(crate) fn consumes_native_outlist_slot(&self) -> bool {
+    pub fn consumes_native_outlist_slot(&self) -> bool {
         match self {
             Self::Select { .. }
             | Self::AssignControlGroup { .. }
@@ -2090,6 +2179,7 @@ impl Command {
             | Self::UndeployBuilding { .. }
             | Self::SetRally { .. }
             | Self::QueueProduction { .. }
+            | Self::CameoAtFactory { .. }
             | Self::QueueProductionAtFactory { .. }
             | Self::SuspendProduction { .. }
             | Self::SuspendProductionAtFactory { .. }
@@ -2148,7 +2238,7 @@ impl Command {
     /// Actor of an ordinary MegaMission DTO. Scheduling and PlanningMode
     /// cancellation share this classification; internal mission changes do not
     /// pass through it. Event4C72xx clears planning tokens before retasking.
-    pub(crate) fn megamission_actor(&self) -> Option<u64> {
+    pub fn megamission_actor(&self) -> Option<u64> {
         match self {
             Self::Move { entity_id, .. }
             | Self::MoveToObject { entity_id, .. }
@@ -2205,11 +2295,11 @@ impl CommandEnvelope {
     }
 }
 
-#[cfg(all(test, tests_sim_c_g))]
+#[cfg(all(test, tests_sim_world))]
 #[path = "command_battle_opening_tests.rs"]
 mod battle_opening_tests;
 
-#[cfg(all(test, tests_sim_c_g))]
+#[cfg(all(test, tests_sim_world))]
 mod tests {
     use super::{
         ArchiveRecord, COMMAND_RECORD_LEN, COMMAND_RECORD_PAYLOAD_LEN, CommandRecord,

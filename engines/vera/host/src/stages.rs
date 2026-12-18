@@ -80,9 +80,9 @@ impl Progress {
                     ids.push(None);
                     continue;
                 };
-                let mut matches = sim.entities().iter_sorted().filter(|(_, e)| {
+                let mut matches = sim.entities().iter_sorted().filter(|(id, e)| {
                     e.category() == EntityCategory::Structure
-                        && crate::contacts::in_world(e)
+                        && crate::contacts::in_world(sim, *id, e)
                         && e.position.rx() as i32 == i32::from(x)
                         && e.position.ry() as i32 == i32::from(y)
                 });
@@ -117,7 +117,7 @@ impl Progress {
         let mut owned = 0u8;
         for (i, &id) in self.bindings[self.index].iter().enumerate() {
             if let Some(e) = id.and_then(|id| sim.entities().get(id))
-                && crate::contacts::in_world(e)
+                && crate::contacts::in_world(sim, id.unwrap(), e)
                 && owners
                     .iter()
                     .zip(teams)

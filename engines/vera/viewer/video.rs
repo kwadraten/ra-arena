@@ -100,11 +100,9 @@ pub(super) fn probe(sim: &Simulation, seats: &[Seat]) -> Value {
         sim.entities()
             .iter_sorted()
             .filter_map(|(id, entity)| {
-                let hp = entity.health.current();
-                if hp <= 0
-                    || !entity.lifecycle.object_alive()
-                    || entity.in_limbo()
-                {
+                let entities = sim.entities();
+                let hp = entities.health(id)?.current();
+                if hp <= 0 || !entities.is_object_alive(id) || entities.in_limbo(id) {
                     return None;
                 }
                 let seat = seats.iter().position(|seat| seat.owner == entity.owner())? + 1;
@@ -171,9 +169,10 @@ impl Projection {
         let entities: Vec<_> = units
             .iter()
             .filter_map(|&id| {
-                let entity = sim.entities().get(id)?;
-                if !entity.lifecycle.object_alive()
-                    || entity.in_limbo()
+                let entities = sim.entities();
+                let entity = entities.get(id)?;
+                if !entities.is_object_alive(id)
+                    || entities.in_limbo(id)
                     || !seats.iter().any(|seat| seat.owner == entity.owner())
                 {
                     return None;
@@ -184,7 +183,7 @@ impl Projection {
                 let visible = bounds[0] <= x && x < bounds[2] && bounds[1] <= y && y < bounds[3];
                 Some(json!({
                     "id": id,
-                    "leptons": camera::entity_lepton_coord(sim, entity),
+                    "leptons": camera::entity_lepton_coord(sim, entity, entities.status(id).is_some_and(|s| s.on_bridge())),
                     "screen": screen,
                     "visible": visible,
                     "mobile": entity.category() != EntityCategory::Structure,

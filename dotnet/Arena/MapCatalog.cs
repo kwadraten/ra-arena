@@ -117,8 +117,11 @@ internal sealed record StockMode(string Id, int OriginalRow, string Class, strin
     {
         var effective = root.GetProperty("mode");
         Verify(effective, cfg);
+        string name = root.GetProperty("name").GetString() ?? "";
         int width = root.GetProperty("width").GetInt32(), height = root.GetProperty("height").GetInt32();
         string theater = root.GetProperty("theater").GetString() ?? "";
+        if (name.Length is < 1 or > 255 || name.Any(c => char.IsControl(c) || c is '/' or '\\'))
+            throw new InvalidDataException("Invalid public map name");
         if (width is < 1 or > 512 || height is < 1 or > 512 ||
             theater.Length is < 1 or > 32 || !theater.All(c => char.IsAsciiLetterOrDigit(c) || c == '_'))
             throw new InvalidDataException("Invalid public map dimensions or theater");
@@ -130,7 +133,7 @@ internal sealed record StockMode(string Id, int OriginalRow, string Class, strin
             effective.GetProperty("shroud").GetBoolean(), effective.GetProperty("fogOfWar").GetBoolean());
         var mode = cfg.LandRush ? new GameModeInfo("cncnet", "landrush", Class, OriginalRow)
                                 : new GameModeInfo("yr", Id[3..], Class, OriginalRow);
-        return new(1, 0, new(width, height, "rx-ry", theater), mode,
+        return new(1, 0, new(name, width, height, "rx-ry", theater), mode,
             seats, "competitor", options, options, "unknown", [], cfg.UnverifiedObjective ? "unknown" : "none",
             cfg.UnverifiedObjective ? [new("custom", "custom", 1, "unknown", "declared")] : []);
     }

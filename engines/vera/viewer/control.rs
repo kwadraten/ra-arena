@@ -1003,11 +1003,11 @@ fn apply_view(state: &mut AppState, player: &Player, seats: &[video::Seat]) -> R
 
 fn unit_position(state: &AppState, id: u64) -> Option<(i32, i32, i32)> {
     let sim = simulation(state).ok()?;
-    let entity = sim.entities().get(id)?;
-    entity
-        .lifecycle
-        .object_alive()
-        .then(|| camera::entity_lepton_coord(sim, entity))
+    let entities = sim.entities();
+    let entity = entities.get(id)?;
+    entities
+        .is_object_alive(id)
+        .then(|| camera::entity_lepton_coord(sim, entity, entities.status(id).is_some_and(|s| s.on_bridge())))
 }
 
 fn millis(started: Instant) -> f64 {

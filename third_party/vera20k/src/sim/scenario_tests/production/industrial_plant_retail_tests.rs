@@ -61,7 +61,7 @@ fn stock_scene(root: &std::path::Path) -> HeadlessScenario {
 }
 
 fn tank_factory(sim: &Simulation, owner: InternedId) -> &Factory {
-    sim.production
+    sim.test_parts().production
         .factories()
         .factory(FactoryHolder::House(owner, CATEGORY))
         .expect("the actual paid tank Factory")
@@ -92,7 +92,7 @@ fn opening_order(sim: &Simulation, step: u64) -> Option<Command> {
         12000 => ("NAINDP", Some((33, 92))),
         _ => return None,
     };
-    let type_id = sim.interner.get(kind).unwrap();
+    let type_id = sim.test_parts().interner.get(kind).unwrap();
     Some(match cell {
         Some((rx, ry)) => Command::PlaceReadyBuilding { type_id, rx, ry },
         None => Command::QueueProduction { type_id },
@@ -112,10 +112,10 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
             .simulation
             .hash_state_every(std::num::NonZeroU64::new(14500).unwrap());
         let sim = scene.sim();
-        let owner = sim.interner.get(OWNER).unwrap();
-        let tank = sim.interner.get("HTNK").unwrap();
-        let plant_type = sim.interner.get("NAINDP").unwrap();
-        assert_eq!(sim.houses[&owner].side_index(), 1);
+        let owner = sim.test_parts().interner.get(OWNER).unwrap();
+        let tank = sim.test_parts().interner.get("HTNK").unwrap();
+        let plant_type = sim.test_parts().interner.get("NAINDP").unwrap();
+        assert_eq!(sim.test_parts().houses[&owner].side_index(), 1);
         let local: Vec<_> = sim
             .entities()
             .iter_sorted()
@@ -123,7 +123,7 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
             .collect();
         assert_eq!(local.len(), 1);
         let mcv = local[0].0;
-        assert_eq!(sim.interner.resolve(local[0].1.type_ref()), "SMCV");
+        assert_eq!(sim.test_parts().interner.resolve(local[0].1.type_ref()), "SMCV");
         let rules = &scene.runtime.resources.rules;
         assert_eq!(
             [
@@ -151,8 +151,8 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
             if miner.is_none() {
                 miner = sim.entities().iter_sorted().find_map(|(id, entity)| {
                     (entity.owner() == owner
-                        && !entity.lifecycle.in_limbo()
-                        && sim.interner.resolve(entity.type_ref()) == "HARV")
+                        && !sim.entities().in_limbo(id)
+                        && sim.test_parts().interner.resolve(entity.type_ref()) == "HARV")
                         .then_some(id)
                 });
             }
@@ -160,7 +160,7 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
                 .and_then(|id| sim.entities().get(id))
                 .and_then(|entity| sim.miner_of(entity))
                 .is_some_and(|miner| !miner.cargo().is_empty());
-            let wallet = sim.houses[&owner].economy();
+            let wallet = sim.test_parts().houses[&owner].economy();
             let money_before = (wallet.credits(), wallet.spent_credits(), wallet.score());
             let gross_before = i64::from(money_before.0) + i64::from(money_before.1);
             if step == 11800 {
@@ -169,17 +169,17 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
                 assert_eq!(power_balance_for_owner(sim, rules, OWNER), (450, 235));
                 plant = ready_building_entity_for_owner(sim, rules, owner, plant_type);
                 let id = plant.expect("the plant was paid and retained ready");
-                assert!(sim.entities().get(id).unwrap().lifecycle.in_limbo());
+                assert!(sim.entities().in_limbo(id));
                 assert!(
-                    sim.houses[&owner]
+                    sim.test_parts().houses[&owner]
                         .base_projection()
                         .factory_plants()
                         .is_empty()
                 );
                 assert_eq!(
                     cost_of(
-                        &sim.interner,
-                        &sim.houses,
+                        &sim.test_parts().interner,
+                        &sim.test_parts().houses,
                         owner,
                         rules.object("HTNK").unwrap(),
                         rules
@@ -203,7 +203,7 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
                 for cell in preview.cells {
                     assert_eq!((cell.level, cell.slope), (4, 0));
                     assert!(
-                        sim.map
+                        sim.test_parts().map
                             .resolved_terrain
                             .as_ref()
                             .unwrap()
@@ -221,8 +221,8 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
                     factory.object().unwrap().entity_id.unwrap(),
                     factory.balance(),
                     cost_of(
-                        &sim.interner,
-                        &sim.houses,
+                        &sim.test_parts().interner,
+                        &sim.test_parts().houses,
                         owner,
                         rules.object("HTNK").unwrap(),
                         rules,
@@ -231,8 +231,8 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
             });
             let plant_was_present = plant.is_some_and(|id| {
                 sim.entities()
-                    .get(id)
-                    .is_some_and(|entity| !entity.lifecycle.in_limbo())
+                    .status(id)
+                    .is_some_and(|status| !status.in_limbo())
             });
             let command = opening_order(sim, step).or_else(|| match step {
                 0 => Some(Command::DeployMcv { entity_id: mcv }),
@@ -249,7 +249,7 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
             });
             let commands: Vec<_> = command
                 .into_iter()
-                .map(|command| CommandEnvelope::new(owner, sim.session.tick(), command))
+                .map(|command| CommandEnvelope::new(owner, sim.test_parts().session.tick(), command))
                 .collect();
             // Mobile completion belongs to the local Strip visit, which emits
             // the ordinary PLACE record. A resource-bound headless frame alone
@@ -257,7 +257,7 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
             let visits = scene
                 .runtime
                 .simulation
-                .production
+                .test_parts().production
                 .factories()
                 .strip_visits_for_test(owner);
             scene
@@ -271,7 +271,7 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
                 .expect("ordinary bound-resource frame");
             let sim = scene.sim();
             let rules = &scene.runtime.resources.rules;
-            let wallet = sim.houses[&owner].economy();
+            let wallet = sim.test_parts().houses[&owner].economy();
             if step < 11800 && carrying_before {
                 earned_income |= miner
                     .and_then(|id| sim.entities().get(id))
@@ -289,7 +289,7 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
                 let factory = tank_factory(sim, owner);
                 assert_eq!((factory.progress(), factory.balance()), (0, price));
                 let id = factory.object().unwrap().entity_id.unwrap();
-                assert!(sim.entities().get(id).unwrap().lifecycle.in_limbo());
+                assert!(sim.entities().in_limbo(id));
                 if step == 12700 {
                     delivered = Some(id);
                 }
@@ -308,14 +308,14 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
             }
             if step == 12000 {
                 let id = plant.unwrap();
-                let entity = sim.entities().get(id).unwrap();
-                assert!(!entity.lifecycle.in_limbo());
+                let (entity, status) = sim.entities().get_with_status(id).unwrap();
+                assert!(!status.in_limbo());
                 assert_eq!(entity.building_ready_latch(), 0);
-                assert_eq!(sim.houses[&owner].base_projection().factory_plants(), [id]);
+                assert_eq!(sim.test_parts().houses[&owner].base_projection().factory_plants(), [id]);
                 assert_eq!(
                     cost_of(
-                        &sim.interner,
-                        &sim.houses,
+                        &sim.test_parts().interner,
+                        &sim.test_parts().houses,
                         owner,
                         rules.object("HTNK").unwrap(),
                         rules
@@ -341,7 +341,7 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
                 );
                 assert!(sim.entities().get(id).is_none());
                 assert_eq!(
-                    sim.production
+                    sim.test_parts().production
                         .factories()
                         .count_total(owner, CATEGORY, tank),
                     0
@@ -359,11 +359,11 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
                 }
             }
             if step >= 12400 {
-                if let Some(entity) = sim.entities().get(plant.unwrap()) {
+                if let Some((_, plant_hot)) = sim.entities().get_with_hot(plant.unwrap()) {
                     assert_eq!(
                         cost_of(
-                            &sim.interner,
-                            &sim.houses,
+                            &sim.test_parts().interner,
+                            &sim.test_parts().houses,
                             owner,
                             rules.object("HTNK").unwrap(),
                             rules
@@ -372,7 +372,7 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
                     );
                     if sell {
                         assert_eq!(
-                            entity.mission.effective().known(),
+                            plant_hot.mission().effective().known(),
                             Some(MissionType::Selling)
                         );
                     }
@@ -381,15 +381,15 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
                     assert_eq!(wallet.credits(), money_before.0 + 1000);
                     assert_eq!(wallet.spent_credits(), money_before.1);
                     assert!(
-                        sim.houses[&owner]
+                        sim.test_parts().houses[&owner]
                             .base_projection()
                             .factory_plants()
                             .is_empty()
                     );
                     assert_eq!(
                         cost_of(
-                            &sim.interner,
-                            &sim.houses,
+                            &sim.test_parts().interner,
+                            &sim.test_parts().houses,
                             owner,
                             rules.object("HTNK").unwrap(),
                             rules
@@ -403,14 +403,15 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
                 }) {
                     if crew.insert(id) {
                         assert!(sell);
-                        assert_eq!(sim.interner.resolve(entity.type_ref()), "E2");
+                        assert_eq!(sim.test_parts().interner.resolve(entity.type_ref()), "E2");
+                        let crew_hot = sim.entities().get_with_hot(id).unwrap().1;
                         assert!(
-                            entity.is_alive()
-                                && !entity.lifecycle.in_limbo()
-                                && !entity.on_bridge()
+                            crew_hot.is_alive()
+                                && !crew_hot.status().in_limbo()
+                                && !crew_hot.status().on_bridge()
                         );
                         assert_eq!(
-                            entity.health.current(),
+                            crew_hot.health().current(),
                             rules.object("E2").unwrap().strength
                         );
                         assert_eq!(entity.position.exact_z_leptons(), Some(416));
@@ -424,22 +425,23 @@ fn stock_plant_gain_and_sale_preserve_tank_debt_and_settle_current_price() {
         for id in [first.unwrap().0, second.unwrap().0] {
             assert!(sim.entities().get(id).is_none());
         }
-        let tank = sim.entities().get(delivered.unwrap()).unwrap();
+        let (tank, tank_hot) = sim.entities().get_with_hot(delivered.unwrap()).unwrap();
+        let tank_status = tank_hot.status();
         assert!(
-            tank.is_active() && tank.is_alive() && !tank.lifecycle.in_limbo(),
+            tank_status.is_active() && tank_hot.is_alive() && !tank_status.in_limbo(),
             "sell={sell}, factory={:?}",
-            sim.production
+            sim.test_parts().production
                 .factories()
                 .factory(FactoryHolder::House(owner, CATEGORY)),
         );
-        assert_eq!(sim.interner.resolve(tank.type_ref()), "HTNK");
-        assert_eq!(tank.health.current(), 400);
+        assert_eq!(sim.test_parts().interner.resolve(tank.type_ref()), "HTNK");
+        assert_eq!(tank_hot.health().current(), 400);
         assert_eq!(sim.entities().get(plant.unwrap()).is_none(), sell);
         for id in crew {
             assert!(
                 sim.entities()
-                    .get(id)
-                    .is_some_and(|entity| entity.is_active() && entity.is_alive())
+                    .get_with_hot(id)
+                    .is_some_and(|(_, hot)| hot.status().is_active() && hot.is_alive())
             );
         }
     }

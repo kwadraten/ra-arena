@@ -34,22 +34,22 @@ fn actual_computer_yard_retasks_existing_starting_force_through_move() {
     // The client's cadence; headless_scenario's convenience cadence is 66 ms.
     const CLIENT_TICK_MS: u32 = 1000 / crate::util::fixed_math::SIM_TICK_HZ;
     let sim = scene.sim();
-    let owner = sim.interner.get("Computer1").unwrap();
+    let owner = sim.test_parts().interner.get("Computer1").unwrap();
     let rules = &scene.runtime.resources.rules;
     let tank_type = rules.object("HTNK").unwrap();
     assert!(tank_type.allowed_to_start_in_multiplayer);
-    assert!(tank_type.tech_level <= sim.houses[&owner].tech_level());
+    assert!(tank_type.tech_level <= sim.test_parts().houses[&owner].tech_level());
     assert!(tank_type.deploys_into.is_none());
     // Armed Unit and Infantry idle (`0x00738B67..0x00738C98`,
     // `0x0051CCB9..0x0051CD75`) select AreaGuard for this House's IQ.
-    assert!(sim.houses[&owner].current_iq() >= rules.general.iq_guard_area);
+    assert!(sim.test_parts().houses[&owner].current_iq() >= rules.general.iq_guard_area);
     let yard_type = rules.object("SMCV").unwrap().deploys_into.clone().unwrap();
     assert!(rules.object(&yard_type).unwrap().construction_yard);
     let mcv = sim
         .entities()
         .iter_sorted()
         .find(|(_, entity)| {
-            entity.owner() == owner && sim.interner.resolve(entity.type_ref()) == "SMCV"
+            entity.owner() == owner && sim.test_parts().interner.resolve(entity.type_ref()) == "SMCV"
         })
         .expect("normal launch must supply the computer MCV")
         .0;
@@ -58,12 +58,12 @@ fn actual_computer_yard_retasks_existing_starting_force_through_move() {
         .iter_sorted()
         .filter(|(_, entity)| {
             entity.owner() == owner
-                && matches!(sim.interner.resolve(entity.type_ref()), "HTNK" | "E2")
+                && matches!(sim.test_parts().interner.resolve(entity.type_ref()), "HTNK" | "E2")
         })
         .map(|(id, entity)| (id, (entity.position.rx(), entity.position.ry())))
         .collect();
     assert!(army.iter().any(|(id, _)| {
-        sim.interner
+        sim.test_parts().interner
             .resolve(sim.entities().get(*id).unwrap().type_ref())
             == "HTNK"
     }));
@@ -84,7 +84,7 @@ fn actual_computer_yard_retasks_existing_starting_force_through_move() {
             .unwrap();
         let sim = scene.sim();
         let yard = sim.entities().iter_sorted().any(|(_, entity)| {
-            entity.owner() == owner && sim.interner.resolve(entity.type_ref()) == yard_type
+            entity.owner() == owner && sim.test_parts().interner.resolve(entity.type_ref()) == yard_type
         });
         if yard {
             assert!(
@@ -101,7 +101,7 @@ fn actual_computer_yard_retasks_existing_starting_force_through_move() {
     }
     assert!(converted, "the computer deploys its MCV without a command");
     let sim = scene.sim();
-    assert_ne!(sim.houses[&owner].base_origin(), (0, 0));
+    assert_ne!(sim.test_parts().houses[&owner].base_origin(), (0, 0));
     let move_mission = MissionId::from_known(MissionType::Move);
     let shared = sim.entities().get(army[0].0).unwrap().navigation.nav_com();
     assert!(shared.is_some(), "the deploy gives a destination");
@@ -119,8 +119,9 @@ fn actual_computer_yard_retasks_existing_starting_force_through_move() {
         );
         // An actor that updates after the MCV in the deploy frame has
         // already commenced the queued Move.
+        let mission = scene.sim().entities().mission(*id).unwrap();
         assert!(
-            entity.mission.queued() == move_mission || entity.mission.current() == move_mission,
+            mission.queued() == move_mission || mission.current() == move_mission,
             "the deploy queues Move for {id}"
         );
     }
@@ -138,18 +139,21 @@ fn actual_computer_yard_retasks_existing_starting_force_through_move() {
             .unwrap();
         let sim = scene.sim();
         for &(id, initial_cell) in &army {
-            let entity = sim.entities().get(id).expect("starting force remains live");
+            let (entity, hot) = sim
+                .entities()
+                .get_with_hot(id)
+                .expect("starting force remains live");
             let cell = (entity.position.rx(), entity.position.ry());
             if cell != initial_cell {
                 moved.insert(id);
             }
             if moved.contains(&id)
                 && entity.navigation.nav_com().is_none()
-                && entity.mission.current() == MissionId::from_known(MissionType::AreaGuard)
+                && hot.mission().current() == MissionId::from_known(MissionType::AreaGuard)
             {
                 completed
                     .entry(id)
-                    .or_insert((sim.session.binary_frame(), cell));
+                    .or_insert((sim.test_parts().session.binary_frame(), cell));
             }
         }
         if completed.len() == army.len() {

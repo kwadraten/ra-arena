@@ -694,7 +694,7 @@ impl TriggerRuntime {
     /// Steam gamemd; tools/spatial_oracle/tag_lifecycle --line-events.
     pub(crate) fn initialize_cell_trigger_lines(
         &self,
-        bounds: crate::sim::scenario_bootstrap::NativeStartBounds,
+        bounds: crate::sim::cell_rect::NativeStartBounds,
         terrain: &mut ResolvedTerrainGrid,
         cells: impl Iterator<Item = (i32, i32)>,
     ) {
@@ -1779,3 +1779,4 @@ mod digest_ini_tests;
 #[cfg(all(test, tests_sim_trigger))]
 #[path = "trigger_runtime_building_sale_tests.rs"]
 mod building_sale_native_tests;
+

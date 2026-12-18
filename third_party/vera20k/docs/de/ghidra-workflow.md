@@ -97,7 +97,7 @@ Offline gibt am 30.09.2026 geänderte Funktionsumfänge weiter. Ihre Schilder be
   - ein Ruf oder ein Schwanzsprung;
   - eine als Callback gespeicherte Adresse, etwa die Hauptfensterprozedur 0x7775C0 und die Dialogprozeduren;
   - oder gar keine Referenz. Solche Funktionen sind wahrscheinlich toter Code: Zeigen Sie, dass sie ausgeführt werden, bevor Sie sie portieren.
-
+  
 Drei Funktionen wurden von Rumpfn abgespalten, die sie absorbiert hatten, darunter eine, zu der `AircraftClass__Mission_Move` der Schwanz springt.
 
 Diese Funktionen wurden offline ohne Analyse zerlegt. Speicheroperanden erhielten Referenzen, unmittelbare Adressen jedoch nicht: `mov edx, 0xB0FD20` in FUN_0072c340 hat keine Referenz, während die gleiche Anweisung in FUN_0072c240 eine hat. Am 08.10.2026 hatten 2.011 der 3.931 unmittelbaren Operanden, die eine Bildadresse in den 6.341 wiederhergestellten Funktionen enthielten, keine Referenz, gegenüber 1 von 1.267 in 600 anderen Funktionen. `get_xrefs_to` vermisst also diese Verwendung von Globals, Strings und Callbacks. Um jede Verwendung einer Adresse zu finden, durchsuchen Sie das Bild auch nach seinen 4 Little-Endian-Bytes.

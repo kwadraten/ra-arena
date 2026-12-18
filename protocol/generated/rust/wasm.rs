@@ -205,6 +205,7 @@ pub fn room_strings(info: &crate::model::MatchInfo, out: &mut std::collections::
     out.insert(4204, format!("ra-arena/match-info-v1/map.height/{}", info.map.height));
     out.insert(4205, format!("ra-arena/match-info-v1/map.theater/{}", info.map.theater));
     out.insert(4206, format!("ra-arena/match-info-v1/map.coordinates/{}", info.map.coordinates));
+    out.insert(4209, format!("ra-arena/match-info-v1/map.name/{}", info.map.name));
     if let Some(v) = info.mode.original_row {
         out.insert(4207, format!("ra-arena/match-info-v1/mode.originalRow/{}", v));
     }

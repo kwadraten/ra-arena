@@ -107,6 +107,16 @@ released_saves! {
     phobos_veinhole_weeds: "phobos-veinhole-weeds", 0xEF6A_D7E4, Skirmish;
     phobos_team_considered_as: "phobos-team-considered-as", 0xE803_4946, Skirmish;
     phobos_timer_blink_color: "phobos-timer-blink-color", 0xC63F_75CC, Skirmish;
+    phobos_keep_target_on_move: "phobos-keep-target-on-move", 0xEE93_CC71, Skirmish;
+    phobos_prone_speed_land_only: "phobos-prone-speed-land-only", 0xEF9A_0D92, Skirmish;
+    phobos_destroy_anim: "phobos-destroy-anim", 0xA024_1FB6, Skirmish;
+    phobos_prone_speed_and_keep_target: "phobos-prone-speed-and-keep-target", 0xA77B_E06C, Skirmish;
+    phobos_deploy_direction: "phobos-deploy-direction", 0x834E_7BFD, Skirmish;
+    astar_corridor: "astar-corridor", 0xCC11_C32D, Skirmish;
+    move_together: "move-together", 0xBDCF_5E7F, Skirmish;
+    adaptive_commander: "adaptive-commander", 0xA4AA_8C96, Skirmish;
+    ai_building_queue: "ai-building-queue", 0x9B31_5227, Skirmish;
+    classified_cameos: "classified-cameos", 0xDAF7_AA05, Skirmish;
 }
 
 const TUNNEL_FIXTURE: &str = "v0.3.9-tunnel";
@@ -128,6 +138,8 @@ fn every_frozen_save_has_a_load_case() {
         .iter()
         .copied()
         .chain([
+            "m2-epoch3-skirmish",
+            "m2-epoch3-corridor",
             TUNNEL_FIXTURE,
             ALPHA_FIXTURE,
             SEQUENCE_FIXTURE,
@@ -209,7 +221,7 @@ fn prepare(
     main: &MainRng,
 ) -> PreparedPlayerSave {
     let bytes = repository.read(path).unwrap();
-    assets
+    let mut prepared = assets
         .prepare_saved_load(|assets| {
             StagedPlayerSave::load(&bytes, SimDrivers::NONE)?.prepare_world(
                 None,
@@ -219,7 +231,11 @@ fn prepare(
                 assets,
             )
         })
-        .unwrap_or_else(|error| panic!("restoring {}: {error}", path.display()))
+        .unwrap_or_else(|error| panic!("restoring {}: {error}", path.display()));
+    // `vera20k-sim-snapshot` sits below `vera20k-sim-commander` and exercises
+    // driverless restore (`SimDrivers::NONE`), so commanders run idle here.
+    prepared.simulation.run_commanders_idle_for_test();
+    prepared
 }
 
 fn fixture_owner() -> NativeRulesProcessOwner {
@@ -385,13 +401,7 @@ fn resume_and_save_again(release: &str, layout: u32, mode: ScenarioGameMode) {
                 .unwrap();
             let product = factory.object.unwrap();
             assert_eq!(sim.interner().resolve(product.type_id), "APC");
-            assert!(
-                sim.entities()
-                    .get(product.entity_id.unwrap())
-                    .unwrap()
-                    .lifecycle
-                    .in_limbo()
-            );
+            assert!(sim.entities().status(product.entity_id.unwrap()).unwrap().in_limbo());
             assert!((1..PRODUCTION_STEPS).contains(&factory.progress));
             assert!((1..900).contains(&sim.houses()[&owner].economy().spent_credits()));
         }
@@ -403,7 +413,8 @@ fn resume_and_save_again(release: &str, layout: u32, mode: ScenarioGameMode) {
                 .unwrap();
             let head = tank.temporal.chain_head().expect("the saved erase head");
             let firer = sim.entities().get(head).expect("the saved shooter");
-            assert!(!tank.is_warped_out() && !tank.ai_frozen());
+            let status = sim.entities().status(tank_id).unwrap();
+            assert!(!status.is_warped_out() && !tank.ai_frozen(status));
             assert_eq!(firer.temporal.warp_target(), Some(tank_id));
             assert_eq!(
                 firer.temporal.warp_remaining(),
@@ -667,6 +678,9 @@ fn resume_player_file(
             let credits_threshold_1500: &[u8] = &[0xDC, 0x05, 0, 0];
             let timer_blink_color_five: &[u8] = &[5, 0, 0, 0];
             let missing_cameo_stock: &[u8] = b"\x0a\x00\x00\x00\x00\x00\x00\x00XXICON.SHP";
+            // Two deployment keys default to yes: reverse-on-undeploy and the
+            // unit drawer, each a one-byte bincode bool.
+            let deploy_anim_yes: &[u8] = &[1];
             // Each new field reads as zeros, except the audited non-zero
             // constructor fills: an unstarted clock, a Phobos `[CrateRules]`
             // default (`UnitCrateVehicleCap=50`, `FreeMCV.CreditsThreshold=1500`),
@@ -680,6 +694,7 @@ fn resume_player_file(
                         || fill == credits_threshold_1500
                         || fill == timer_blink_color_five
                         || fill == missing_cameo_stock
+                        || fill == deploy_anim_yes
                         || fill.iter().all(|&byte| byte == 0),
                     "conversion inserted unaudited fill {fill:02X?}"
                 );
@@ -764,3 +779,6 @@ fn resume_player_file(
     owner.install_saved_scenario_rules(loaded.processed_rules);
     verify(&prepare(repository, &path, assets, owner, main).simulation);
 }
+
+#[path = "release_save_tests/early_columns_tests.rs"]
+mod early_columns_tests;

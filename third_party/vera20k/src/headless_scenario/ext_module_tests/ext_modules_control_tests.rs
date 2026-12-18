@@ -24,9 +24,8 @@ fn health(scene: &HeadlessScenario, id: u64) -> i32 {
     scene
         .sim()
         .entities()
-        .get(id)
+        .health(id)
         .expect("object lives")
-        .health
         .current()
 }
 
@@ -280,3 +279,4 @@ fn image_override_takes_a_type_of_the_objects_category() {
     assert_eq!(host.set(gi as i64, prop, 0), Ok(Status::Ok));
     assert_eq!(host.get(gi as i64, prop), Ok((0, Status::Ok)));
 }
+

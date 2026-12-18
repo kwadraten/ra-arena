@@ -94,3 +94,4 @@ Im normalen Spiel wird der gesamte Zustand alle 15 Frames für das Diagnose-Repl
 - [Tiberian-Sun-Limpets](ts-limpets.md): `LimpetFactor=`, `AV=`, `IsLimpetMine=` und `IsLimpetDrone=`, Firestorms Limpet-Minen, die ein Fahrzeug verlangsamen.
 - [Tiberian-Sun-Trümmergeräusche](ts-anim-sounds.md): die von Yuri’s Revenge verworfenen `BounceSound=`- und `ExpireSound=`-Schlüssel für springende Trümmer und `[VoxelAnims]`.
 - [Tiberian-Sun-Netze](ts-webs.md): Firestorms `Webby=`-Sprengköpfe, die Infanterie festhalten, mit `IsWebImmune=` und der `Struggle`-Sequenz.
+

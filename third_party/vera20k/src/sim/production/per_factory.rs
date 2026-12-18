@@ -21,10 +21,6 @@
 //! ## Dependency rules
 //! - Part of `sim/` — NEVER depends on `render/`, `ui/`, `audio/`, or `net/`.
 
-use std::hash::{Hash, Hasher};
-
-use serde::{Deserialize, Serialize};
-
 use crate::map::entities::EntityCategory;
 use crate::rules::object_type::{ObjectCategory, ObjectType};
 use crate::rules::overlay_types::OverlayTypeRegistry;
@@ -41,57 +37,21 @@ use crate::sim::world::{
     owner_is_human,
 };
 
-fn is_entity_selling(entity: &GameEntity) -> bool {
+fn is_entity_selling(mission: crate::sim::mission::MissionCom) -> bool {
     let selling = MissionId::from_known(MissionType::Selling);
-    entity.mission.effective() == selling || entity.mission.queued() == selling
+    mission.effective() == selling || mission.queued() == selling
 }
 
 use super::CancelOutcome;
 use super::can_build::{available_factories, check_build_limit};
-use super::factory::{
-    EnqueueOutcome, FactoryHolder, PRODUCTION_STEPS, held_time_to_build_with_speed,
-};
+use super::demand::{Demand, normalize_scope};
+use super::factory::{EnqueueOutcome, FactoryHolder, held_time_to_build_with_speed};
 use super::factory_lifecycle::{
     BuiltObject, abandon_production, record_last_built, settle_abandoned, start_active_production,
 };
 use super::production_queue::exit_produced_object;
 use super::production_tech::{factory_category_for_building, production_category_for_object};
-use super::production_types::ProductionCategory;
-
-/// Read-only projection of one player factory building's queue slot for the
-/// client's bottom production bar.
-#[derive(Debug, Clone, PartialEq)]
-pub struct PlayerFactorySlotView {
-    pub building_id: u64,
-    pub type_id: InternedId,
-    pub display_name: String,
-    /// Native factory category of the building (`Building`, `Infantry`, `Vehicle`, `Aircraft`, `Ship`).
-    pub factory_category: ProductionCategory,
-    /// Queue slot category: identical to `factory_category`, except each
-    /// Construction Yard emits both a `Building` slot and a `Defense` slot.
-    pub queue_category: ProductionCategory,
-    pub is_primary: bool,
-    pub active_type_id: Option<InternedId>,
-    pub active_display_name: Option<String>,
-    pub progress: f32,
-    pub is_ready: bool,
-    pub is_on_hold: bool,
-    /// The product in this slot (if any) plus the waiting orders bound to
-    /// this factory (its scope includes it).
-    pub queued_count: usize,
-    /// The types of the waiting orders bound to this factory, oldest first.
-    pub bound_types: Vec<InternedId>,
-    /// How many of them are bound to this factory alone (a group's orders
-    /// belong to the group).
-    pub own_waiting: usize,
-    pub world_cell: (u16, u16),
-    /// The building is online: not EMPed, powered off or cut from its
-    /// `PoweredBy=` source, so it takes orders.
-    pub online: bool,
-    /// Frames left on a running build: the steps left times the current step
-    /// rate. None when idle, held or finished.
-    pub eta_frames: Option<u32>,
-}
+use super::production_types::{PRODUCTION_STEPS, PlayerFactorySlotView, ProductionCategory};
 
 /// All live owned factory slots for `owner`, in deterministic house building
 /// order. Each Construction Yard emits both a `Building` slot and a `Defense`
@@ -109,14 +69,14 @@ pub fn player_factory_slots_for_owner(
     };
     let mut slots = Vec::new();
     for &building_id in house.base_projection().buildings() {
-        let Some(entity) = sim.substrate.entities.get(building_id) else {
+        let Some((entity, hot)) = sim.substrate.entities.get_with_hot(building_id) else {
             continue;
         };
         if entity.category() != EntityCategory::Structure
             || entity.owner() != owner_id
-            || entity.lifecycle.in_limbo()
-            || !entity.lifecycle.object_alive()
-            || is_entity_selling(entity)
+            || hot.status().in_limbo()
+            || !hot.status().is_object_alive()
+            || is_entity_selling(hot.mission())
         {
             continue;
         }
@@ -211,100 +171,6 @@ pub fn player_factory_slots_for_owner(
         }
     }
     slots
-}
-
-/// One per-factory order waiting for a factory
-/// (docs/en/multi-factory-production.md). `scope` lists the factories
-/// it is bound to, sorted and without repeats; empty means any factory (ALL).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Demand {
-    owner: InternedId,
-    category: ProductionCategory,
-    type_id: InternedId,
-    scope: Vec<u64>,
-    enqueue_order: u64,
-}
-
-impl Demand {
-    pub fn owner(&self) -> InternedId {
-        self.owner
-    }
-
-    pub fn category(&self) -> ProductionCategory {
-        self.category
-    }
-
-    pub fn type_id(&self) -> InternedId {
-        self.type_id
-    }
-
-    /// The factories this order is bound to; empty for any factory (ALL).
-    pub fn scope(&self) -> &[u64] {
-        &self.scope
-    }
-
-    /// The enqueue stamp it took when accepted.
-    pub fn enqueue_order(&self) -> u64 {
-        self.enqueue_order
-    }
-
-    /// Whether a view of `selection` (sorted; empty for ALL) shows this
-    /// order: ALL shows every order, a selection the orders bound to any of
-    /// its factories.
-    pub fn visible_in(&self, selection: &[u64]) -> bool {
-        selection.is_empty()
-            || self
-                .scope
-                .iter()
-                .any(|id| selection.binary_search(id).is_ok())
-    }
-}
-
-/// The per-factory orders waiting for a factory, oldest first. Its owner is
-/// `ProductionState`; only this module changes it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(transparent)]
-pub struct DemandQueue(Vec<Demand>);
-
-impl DemandQueue {
-    pub(super) fn entries(&self) -> &[Demand] {
-        &self.0
-    }
-
-    /// The waiting orders of `owner` for `type_id`, which BuildLimit counts.
-    pub(super) fn count(&self, owner: InternedId, type_id: InternedId) -> i32 {
-        self.0
-            .iter()
-            .filter(|demand| demand.owner == owner && demand.type_id == type_id)
-            .count() as i32
-    }
-
-    /// Folds nothing while empty, so stock play keeps its hash.
-    pub(super) fn hash_state(&self, hasher: &mut impl Hasher) {
-        if self.0.is_empty() {
-            return;
-        }
-        b"per-factory-demand-v1".hash(hasher);
-        (self.0.len() as u64).hash(hasher);
-        for demand in &self.0 {
-            demand.owner.hash(hasher);
-            demand.category.hash(hasher);
-            demand.type_id.hash(hasher);
-            (demand.scope.len() as u64).hash(hasher);
-            for id in &demand.scope {
-                id.hash(hasher);
-            }
-            demand.enqueue_order.hash(hasher);
-        }
-    }
-}
-
-/// Sorted and without repeats, as a `Demand`'s scope keeps it.
-fn normalized(scope: &[u64]) -> Vec<u64> {
-    let mut scope = scope.to_vec();
-    scope.sort_unstable();
-    scope.dedup();
-    scope
 }
 
 /// Every factory of `owner` that may take `obj` now: the shared factory scan
@@ -449,6 +315,18 @@ pub fn queue_demand<'k>(
     let Some(obj) = sim.interner.key_object_type(type_id.into(), rules) else {
         return Err(CommandRefusal::Other);
     };
+    queue_object_demand(sim, rules, owner, obj, scope, repeat, effects)
+}
+
+pub(crate) fn queue_object_demand<'k>(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    owner: impl Into<InternKey<'k>>,
+    obj: &ObjectType,
+    scope: &[u64],
+    repeat: bool,
+    effects: &mut FrameEffects<'_>,
+) -> Result<(), CommandRefusal> {
     let category = production_category_for_object(obj);
     let owner_id = sim.interner.intern_key(owner.into());
     let type_interned = sim.interner.intern(&obj.id);
@@ -468,7 +346,7 @@ pub fn queue_demand<'k>(
         }
         Err(why)
     };
-    let scope = normalized(scope);
+    let scope = normalize_scope(scope);
     let available = available_for(sim, rules, owner_id, obj);
     // No fallback: a selection none of which can build it refuses.
     let candidates: Vec<u64> = available
@@ -515,10 +393,8 @@ pub fn queue_demand<'k>(
     }
     let waiting = sim
         .production
-        .demands()
-        .iter()
-        .filter(|demand| demand.owner == owner_id && demand.category == category)
-        .count();
+        .demand_mut()
+        .count_category(owner_id, category);
     let capacity = usize::try_from(rules.general.maximum_queued_objects.max(0))
         .unwrap_or(0)
         .saturating_mul(available.len().max(1));
@@ -530,13 +406,13 @@ pub fn queue_demand<'k>(
         return refuse(sim, CommandRefusal::QueueFull);
     }
     let enqueue_order = sim.production.take_enqueue_order();
-    sim.production.demand_mut().0.push(Demand {
-        owner: owner_id,
+    sim.production.demand_mut().push(Demand::new(
+        owner_id,
         category,
-        type_id: type_interned,
-        scope,
+        type_interned,
+        &scope,
         enqueue_order,
-    });
+    ));
     pull(sim, rules, owner_id, category, effects);
     Ok(())
 }
@@ -560,36 +436,39 @@ fn pull(
     let mut index = 0;
     while index < sim.production.demands().len() {
         let demand = &sim.production.demands()[index];
-        if demand.owner != owner || demand.category != category {
+        if demand.owner() != owner || demand.category() != category {
             index += 1;
             continue;
         }
         let Some(obj) =
             sim.interner
-                .object_type_in_category(demand.type_id, category.object_category(), rules)
+                .object_type_in_category(demand.type_id(), category.object_category(), rules)
         else {
-            sim.production.demand_mut().0.remove(index);
+            sim.production.demand_mut().remove(index);
             continue;
         };
-        let mut demand = sim.production.demand_mut().0.remove(index);
-        demand.scope.retain(|&id| {
-            sim.substrate.entities.get(id).is_some_and(|entity| {
-                entity.category() == EntityCategory::Structure
-                    && entity.owner() == owner
-                    && !entity.lifecycle.in_limbo()
-                    && entity.lifecycle.object_alive()
-            })
+        let mut demand = sim.production.demand_mut().remove(index);
+        demand.retain_scope(|&id| {
+            sim.substrate
+                .entities
+                .get_with_status(id)
+                .is_some_and(|(entity, status)| {
+                    entity.category() == EntityCategory::Structure
+                        && entity.owner() == owner
+                        && !status.in_limbo()
+                        && status.is_object_alive()
+                })
         });
         let chosen = idle_taker(
             sim,
             available_for(sim, rules, owner, obj),
-            &demand.scope,
+            demand.scope(),
             category,
         );
-        let started =
-            chosen.is_some_and(|id| start_at(sim, rules, owner, obj, demand.type_id, id, effects));
+        let started = chosen
+            .is_some_and(|id| start_at(sim, rules, owner, obj, demand.type_id(), id, effects));
         if !started {
-            sim.production.demand_mut().0.insert(index, demand);
+            sim.production.demand_mut().insert(index, demand);
             index += 1;
         }
     }
@@ -607,20 +486,45 @@ fn any_idle_factory(
         return false;
     };
     house.base_projection().buildings().iter().any(|&id| {
-        sim.substrate.entities.get(id).is_some_and(|entity| {
-            entity.owner() == owner
-                && entity.lifecycle.object_alive()
-                && !entity.lifecycle.in_limbo()
-                && entity_object_type(&sim.interner, entity, rules)
-                    .and_then(factory_category_for_building)
-                    .is_some_and(|kind| {
-                        kind == category
-                            || (kind == ProductionCategory::Building
-                                && category == ProductionCategory::Defense)
-                    })
-                && factory_idle(sim, id, category)
-        })
+        sim.substrate
+            .entities
+            .get_with_status(id)
+            .is_some_and(|(entity, status)| {
+                entity.owner() == owner
+                    && status.is_object_alive()
+                    && !status.in_limbo()
+                    && entity_object_type(&sim.interner, entity, rules)
+                        .and_then(factory_category_for_building)
+                        .is_some_and(|kind| {
+                            kind == category
+                                || (kind == ProductionCategory::Building
+                                    && category == ProductionCategory::Defense)
+                        })
+                    && factory_idle(sim, id, category)
+            })
     })
+}
+
+/// The lowest-id factory of `available` in `scope` (sorted; empty is ALL)
+/// whose `category` slot holds nothing: where [`pull`] starts an order.
+pub fn next_taker_from_available(
+    production: &super::ProductionState,
+    available: &[u64],
+    scope: &[u64],
+    category: ProductionCategory,
+) -> Option<u64> {
+    debug_assert!(scope.is_sorted(), "per-factory scope must be sorted");
+    available
+        .iter()
+        .copied()
+        .filter(|id| scope.is_empty() || scope.binary_search(id).is_ok())
+        .filter(|&id| {
+            production
+                .factories()
+                .factory(FactoryHolder::PlayerBuilding(id, category))
+                .is_none_or(|factory| factory.object().is_none())
+        })
+        .min()
 }
 
 /// The lowest-id factory of `available` in `scope` (any of them when empty)
@@ -631,11 +535,7 @@ fn idle_taker(
     scope: &[u64],
     category: ProductionCategory,
 ) -> Option<u64> {
-    available
-        .into_iter()
-        .filter(|id| scope.is_empty() || scope.binary_search(id).is_ok())
-        .filter(|&id| factory_idle(sim, id, category))
-        .min()
+    next_taker_from_available(&sim.production, &available, scope, category)
 }
 
 /// The factory an order of `type_id` for `scope` (sorted; empty is ALL)
@@ -665,9 +565,13 @@ pub fn factories_able_to_take(
     sim: &Simulation,
     rules: &RuleSet,
     owner: &str,
-    type_id: &str,
+    type_id: super::BuildTypeId,
 ) -> Vec<u64> {
-    let (Some(owner), Some(obj)) = (sim.interner.get(owner), rules.object(type_id)) else {
+    let (Some(owner), Some(obj)) = (
+        sim.interner.get(owner),
+        sim.interner
+            .object_type_in_category(type_id.id, type_id.category, rules),
+    ) else {
         return Vec::new();
     };
     let mut ids = available_for(sim, rules, owner, obj);
@@ -687,12 +591,7 @@ pub(crate) fn pull_waiting_demands(
     if !rules.general.per_factory_queues || sim.production.demands().is_empty() {
         return;
     }
-    let lines: std::collections::BTreeSet<(InternedId, ProductionCategory)> = sim
-        .production
-        .demands()
-        .iter()
-        .map(|demand| (demand.owner, demand.category))
-        .collect();
+    let lines = sim.production.demand_mut().pending_lines();
     for (owner, category) in lines {
         pull(sim, rules, owner, category, effects);
     }
@@ -749,27 +648,32 @@ pub fn cancel_demand<'k>(
     let Some(obj) = sim.interner.key_object_type(type_id.into(), rules) else {
         return false;
     };
+    cancel_object_demand(sim, rules, owner, obj, scope, all, effects)
+}
+
+pub(crate) fn cancel_object_demand<'k>(
+    sim: &mut Simulation,
+    rules: &RuleSet,
+    owner: impl Into<InternKey<'k>>,
+    obj: &ObjectType,
+    scope: &[u64],
+    all: bool,
+    effects: &mut FrameEffects<'_>,
+) -> bool {
     let category = production_category_for_object(obj);
     let Some(owner_id) = sim.interner.key_id(owner.into()) else {
         return false;
     };
     let type_interned = sim.interner.intern(&obj.id);
-    let scope = normalized(scope);
-    let shown = |demand: &Demand| {
-        demand.owner == owner_id && demand.type_id == type_interned && demand.visible_in(&scope)
-    };
-    let mut cancelled = false;
-    if all {
-        let before = sim.production.demands().len();
+    let scope = normalize_scope(scope);
+    let removed =
         sim.production
             .demand_mut()
-            .0
-            .retain(|demand| !shown(demand));
-        cancelled = sim.production.demands().len() != before;
-    } else if let Some(index) = sim.production.demands().iter().rposition(shown) {
-        sim.production.demand_mut().0.remove(index);
+            .cancel_matching(owner_id, category, type_interned, &scope, all);
+    if !all && removed > 0 {
         return true;
     }
+    let mut cancelled = removed > 0;
     let mut builds: Vec<(u16, u64)> = sim
         .production
         .factories()
@@ -787,7 +691,7 @@ pub fn cancel_demand<'k>(
     let build_cat = obj
         .build_cat
         .filter(|_| obj.category == ObjectCategory::Building);
-    let building_queue = rules.general.building_production_queue;
+    let structure_abandon = rules.phobos() || rules.general.building_production_queue;
     for (_, building) in builds {
         let holder = FactoryHolder::PlayerBuilding(building, category);
         let outcome = sim.production.edit_factories().cancel_one_holder(
@@ -795,7 +699,7 @@ pub fn cancel_demand<'k>(
             Some(type_interned),
             all,
             build_cat,
-            building_queue,
+            structure_abandon,
         );
         match outcome {
             CancelOutcome::NoMatch => {}
@@ -837,13 +741,17 @@ pub(super) fn promote_or_remove_holder(
     let FactoryHolder::PlayerBuilding(building_id, category) = holder else {
         return;
     };
-    let still_alive = sim.substrate.entities.get(building_id).is_some_and(|e| {
-        e.category() == EntityCategory::Structure
-            && e.owner() == owner_id
-            && !e.lifecycle.in_limbo()
-            && e.lifecycle.object_alive()
-            && !is_entity_selling(e)
-    });
+    let still_alive = sim
+        .substrate
+        .entities
+        .get_with_hot(building_id)
+        .is_some_and(|(e, hot)| {
+            e.category() == EntityCategory::Structure
+                && e.owner() == owner_id
+                && !hot.status().in_limbo()
+                && hot.status().is_object_alive()
+                && !is_entity_selling(hot.mission())
+        });
     if !still_alive
         || sim
             .production
@@ -863,56 +771,18 @@ pub(crate) fn publish_completed_per_factory_buildings(sim: &mut Simulation, rule
     if !rules.general.per_factory_queues {
         return;
     }
-    let ready: Vec<(
-        FactoryHolder,
-        InternedId,
-        ProductionCategory,
-        InternedId,
-        Option<u64>,
-    )> = sim
-        .production
-        .factories()
-        .holders_insertion_ordered()
-        .filter_map(|(holder, f)| {
-            let FactoryHolder::PlayerBuilding(_, category) = holder else {
-                return None;
-            };
-            if !matches!(
-                category,
-                ProductionCategory::Building | ProductionCategory::Defense
-            ) {
-                return None;
-            }
-            if f.progress() < PRODUCTION_STEPS {
-                return None;
-            }
-            let obj = f.object()?;
-            if obj.completion_accounted {
-                return None;
-            }
-            Some((holder, f.owner(), category, obj.type_id, obj.entity_id))
-        })
-        .collect();
-
-    for (holder, owner_id, category, type_id, entity_id) in ready {
-        if !sim
-            .production
-            .edit_factories()
-            .account_completed_holder_once(holder)
-        {
-            continue;
-        }
+    for item in sim.production.take_completed_per_factory_buildings() {
         if sim
             .interner
-            .object_type_in_category(type_id, category.object_category(), rules)
+            .object_type_in_category(item.type_id, item.category.object_category(), rules)
             .is_some_and(|obj| obj.category == ObjectCategory::Building)
         {
             sim.sound_events.emit(SimSoundEvent::BuildingComplete {
-                owner: owner_id,
-                type_id,
+                owner: item.owner,
+                type_id: item.type_id,
             });
         }
-        if let Some(stable_id) = entity_id
+        if let Some(stable_id) = item.entity_id
             && sim
                 .substrate
                 .entities
@@ -921,8 +791,8 @@ pub(crate) fn publish_completed_per_factory_buildings(sim: &mut Simulation, rule
         {
             sim.lifecycle_outputs.emit(
                 crate::sim::world::LifecycleOutput::ProductionBuildingReady {
-                    owner: owner_id,
-                    category,
+                    owner: item.owner,
+                    category: item.category,
                     stable_id,
                 },
             );
@@ -942,51 +812,28 @@ pub(crate) fn deliver_completed_per_factory_mobiles(
     if !rules.general.per_factory_queues {
         return;
     }
-    let ready: Vec<(
-        FactoryHolder,
-        u64,
-        InternedId,
-        ProductionCategory,
-        InternedId,
-        u64,
-    )> = sim
-        .production
-        .factories()
-        .holders_insertion_ordered()
-        .filter_map(|(holder, f)| {
-            let FactoryHolder::PlayerBuilding(building_id, category) = holder else {
-                return None;
-            };
-            if matches!(
-                category,
-                ProductionCategory::Building | ProductionCategory::Defense
-            ) {
-                return None;
-            }
-            if f.progress() < PRODUCTION_STEPS {
-                return None;
-            }
-            let obj = f.object()?;
-            let entity_id = obj.entity_id?;
-            Some((
-                holder,
-                building_id,
-                f.owner(),
-                category,
-                obj.type_id,
-                entity_id,
-            ))
-        })
-        .collect();
+    let ready = sim.production.completed_per_factory_mobiles();
 
-    for (holder, building_id, owner_id, category, product_type_id, entity_id) in ready {
-        let building_ok = sim.substrate.entities.get(building_id).is_some_and(|e| {
-            e.category() == EntityCategory::Structure
-                && e.owner() == owner_id
-                && !e.lifecycle.in_limbo()
-                && e.lifecycle.object_alive()
-                && !is_entity_selling(e)
-        });
+    for item in ready {
+        let (holder, building_id, owner_id, category, product_type_id, entity_id) = (
+            item.holder,
+            item.building_id,
+            item.owner,
+            item.category,
+            item.type_id,
+            item.entity_id,
+        );
+        let building_ok = sim
+            .substrate
+            .entities
+            .get_with_hot(building_id)
+            .is_some_and(|(e, hot)| {
+                e.category() == EntityCategory::Structure
+                    && e.owner() == owner_id
+                    && !hot.status().in_limbo()
+                    && hot.status().is_object_alive()
+                    && !is_entity_selling(hot.mission())
+            });
         if !building_ok {
             abandon_production(
                 &mut sim.substrate.call_follow_ups,
@@ -1066,10 +913,12 @@ pub(crate) fn deliver_completed_per_factory_mobiles(
         }
         if exit == BuildingExit::Placed {
             if owner_is_human(&sim.session, &sim.houses, owner_id)
-                && let Some(factory_entity) = sim.substrate.entities.get(delivery_building_id)
+                && let Some((factory_entity, factory_status)) =
+                    sim.substrate.entities.get_with_status(delivery_building_id)
             {
                 let coords = crate::sim::movement::ground_pose::object_get_coords(
                     factory_entity,
+                    factory_status.on_bridge(),
                     sim.map.resolved_terrain.as_ref(),
                 );
                 sim.sound_events.emit(SimSoundEvent::UnitComplete {
@@ -1310,7 +1159,12 @@ mod tests {
             .set_building_online_for_test(false);
         assert_eq!(next_taker(&sim, &rules, "Americans", "MTNK", &[]), None);
         assert_eq!(
-            factories_able_to_take(&sim, &rules, "Americans", "MTNK"),
+            factories_able_to_take(
+                &sim,
+                &rules,
+                "Americans",
+                ProductionCategory::Vehicle.build_type(sim.interner.get("MTNK").unwrap())
+            ),
             vec![wf1]
         );
     }
@@ -1562,6 +1416,8 @@ mod tests {
     #[test]
     fn waiting_orders_hash_only_when_present_and_survive_a_save() {
         use std::collections::hash_map::DefaultHasher;
+        use std::hash::Hasher;
+        use super::super::demand::DemandQueue;
         let digest = |queue: &DemandQueue| {
             let mut hasher = DefaultHasher::new();
             queue.hash_state(&mut hasher);
@@ -1570,13 +1426,13 @@ mod tests {
         let mut queue = DemandQueue::default();
         assert_eq!(digest(&queue), DefaultHasher::new().finish());
         let (mut sim, _, owner) = setup_sim();
-        queue.0.push(Demand {
+        queue.push(Demand::new(
             owner,
-            category: ProductionCategory::Vehicle,
-            type_id: sim.intern("MTNK"),
-            scope: vec![2, 3],
-            enqueue_order: 7,
-        });
+            ProductionCategory::Vehicle,
+            sim.intern("MTNK"),
+            &[2, 3],
+            7,
+        ));
         assert_ne!(digest(&queue), DefaultHasher::new().finish());
         let saved = serde_json::to_string(&queue).unwrap();
         assert_eq!(serde_json::from_str::<DemandQueue>(&saved).unwrap(), queue);
@@ -1667,14 +1523,14 @@ mod tests {
             .entities
             .ids_of_categories(|c| c == EntityCategory::Unit)
             .into_iter()
-            .filter_map(|id| sim.substrate.entities.get(id))
-            .filter(|e| {
+            .filter_map(|id| sim.substrate.entities.get_with_status(id))
+            .filter(|(e, status)| {
                 e.type_ref() == mtnk_id
                     && e.owner() == owner
-                    && !e.lifecycle.in_limbo()
-                    && e.lifecycle.object_alive()
+                    && !status.in_limbo()
+                    && status.is_object_alive()
             })
-            .map(|e| (e.position.rx(), e.position.ry()))
+            .map(|(e, _)| (e.position.rx(), e.position.ry()))
             .collect();
         assert_eq!(live_tanks.len(), 2, "both factories must deliver a tank");
         assert!(
@@ -1749,12 +1605,12 @@ mod tests {
             .entities
             .ids_of_categories(|c| c == EntityCategory::Structure)
             .into_iter()
-            .filter_map(|id| sim.substrate.entities.get(id))
-            .filter(|e| {
+            .filter_map(|id| sim.substrate.entities.get_with_status(id))
+            .filter(|(e, status)| {
                 e.type_ref() == powr_id
                     && e.owner() == owner
-                    && !e.lifecycle.in_limbo()
-                    && e.lifecycle.object_alive()
+                    && !status.in_limbo()
+                    && status.is_object_alive()
             })
             .count();
         assert_eq!(

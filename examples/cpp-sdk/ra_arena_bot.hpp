@@ -153,6 +153,7 @@ struct BotSuperWeaponTimer {
 };
 
 struct MapInfo {
+    std::string name{};
     std::int32_t width{};
     std::int32_t height{};
     std::string coordinates{};

@@ -149,6 +149,7 @@ fields = [
 
 [types.MapInfo]
 fields = [
+  { name = "name", type = "string" },
   { name = "width", type = "i32", unit = "cell" },
   { name = "height", type = "i32", unit = "cell" },
   { name = "coordinates", type = "string" },

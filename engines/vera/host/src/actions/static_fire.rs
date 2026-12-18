@@ -17,12 +17,14 @@ impl<'a> Checks<'a> {
             || ty.no_manual_fire()
             || ty.spawned
             || e.in_construction_bstate()
-            || [e.mission.current().known(), e.mission.queued().known()]
-                .contains(&Some(MissionType::Construction))
+            || mission_matches(sim, id, |mission| {
+                [mission.current().known(), mission.queued().known()]
+                    .contains(&Some(MissionType::Construction))
+            })
             || e.berserk.is_active()
-            || e.is_warped_out()
+            || is_warped_out(sim, id)
             || e.is_warping_in()
-            || e.deactivated.is_offline()
+            || is_offline(sim, id)
             || sim.entities().is_under_emp(id)
             // Same gate as power_system::is_building_powered. PowerStates
             // exposes a public per-house read, not its backing map.
@@ -81,11 +83,15 @@ impl<'a> Checks<'a> {
         };
         sim.effective_shared_cell_dummy().detached(|| {
             let cells = NativeCellQuery::canonical(sim.resolved_terrain()?);
+            #[cfg(not(vera_adaptive))]
+            let facts = combat_weapon::attacker_facts(e, sim.entities().mission(id)?, ty);
+            #[cfg(vera_adaptive)]
+            let facts = combat_weapon::attacker_facts(e, ty);
             let shot = combat_weapon::select_weapon_against_in_query(
                 self.rules,
                 e,
                 ty,
-                &combat_weapon::attacker_facts(e, ty),
+                &facts,
                 Some(&target),
                 sim.entities(),
                 sim.terrain_objects(),

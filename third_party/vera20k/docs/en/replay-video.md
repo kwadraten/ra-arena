@@ -86,3 +86,4 @@ the app test group:
 python -m tools.capability_tests build video
 python -m tools.cargo_run -- test -p vera20k --lib --features video,tests-app app::diagnostics::replay_video::
 ```
+

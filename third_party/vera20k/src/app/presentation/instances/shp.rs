@@ -523,7 +523,18 @@ pub(crate) fn shp_visitor<'a>(
                 && DrawState::draws_disguise(entity, sim.session().binary_frame(), observer)
         });
         let type_name = if entity.category() == EntityCategory::Unit {
-            if entity.unit_deploying() {
+            // Phobos `UnitClass_Draw_It_KeepUnitVisible` (hook 0x73CF46):
+            // `DeployingAnim.KeepUnitVisible=yes` keeps the body drawn while
+            // the deployment animation plays; a deploying unit without an
+            // animation is always visible.
+            let keep_visible = rules.is_some_and(|rules| {
+                rules.phobos()
+                    && sim
+                        .interner()
+                        .object_type(entity.type_ref(), rules)
+                        .is_some_and(|object| object.deploying_anim_keep_unit_visible)
+            });
+            if entity.unit_deploying() && !keep_visible && entity.has_deploy_anim() {
                 return;
             }
             super::units::drawn_model_id(
@@ -1059,7 +1070,11 @@ pub(crate) fn shp_visitor<'a>(
                 Some((_, _, z_adjust, _)) => *z_adjust,
                 None => structure_entry.map_or(0, |a| a.normal_z_adjust),
             };
-            let point_move = building_zshape_point_move(entity, structure_entry);
+            let point_move = building_zshape_point_move(
+                entity,
+                structure_entry,
+                rules.is_some_and(|rules| rules.phobos()),
+            );
             let foundation: (u16, u16) = object_type
                 .map(|o| o.foundation.dimensions())
                 .unwrap_or((1, 1));
@@ -2591,12 +2606,17 @@ pub(crate) fn build_building_anim_instances(
 }
 
 /// `BuildingClass::DrawIt` adds `ZShapePointMove=` to the BUILDNGZ origin
-/// except during Construction or Selling (`0x0043D6DB..0x0043D712`).
+/// except during Construction or Selling (`0x0043D6DB..0x0043D712`). Phobos
+/// `ZShapePointMove.OnBuildup=` (`0x43D6E5`, Apply `0x43D6EF`, Skip
+/// `0x43D712`) keeps the origin for those two missions, under the runtime
+/// Phobos switch.
 fn building_zshape_point_move(
     entity: &crate::app::presentation::frame::ObjectRecord,
     art: Option<&crate::rules::art_data::ArtEntry>,
+    phobos: bool,
 ) -> (i32, i32) {
-    if entity.building_up() || entity.building_down() {
+    let on_buildup = phobos && art.is_some_and(|art| art.z_shape_point_move_on_buildup);
+    if (entity.building_up() || entity.building_down()) && !on_buildup {
         (0, 0)
     } else {
         art.map_or((0, 0), |art| art.z_shape_point_move)
@@ -3327,7 +3347,7 @@ mod tests {
         use crate::rules::ruleset::RuleSet;
         use crate::sim::game_entity::GameEntity;
 
-        let mut entity = GameEntity::test_default_of_category(
+        let entity = GameEntity::test_default_of_category(
             1,
             "TANK",
             "Americans",
@@ -3336,8 +3356,10 @@ mod tests {
             EntityCategory::Unit,
         );
         let interner = crate::sim::intern::test_interner();
-        entity.body_facing = crate::sim::movement::FacingClass::new(0x1000, 0);
-        let record = ObjectRecord::of_test(&entity);
+        let record = ObjectRecord::of_test_with_body_facing(
+            &entity,
+            crate::sim::movement::FacingClass::new(0x1000, 0),
+        );
         let art = IniFile::from_str("[TANK]\nVoxel=no\nFacings=16\nWalkFrames=4\n");
         let draw = |ares_key: &str| {
             let mut rules = RuleSet::from_ini_with_fixed_art_for_test(
@@ -3376,7 +3398,7 @@ mod tests {
         use crate::rules::ruleset::RuleSet;
         use crate::sim::game_entity::GameEntity;
 
-        let mut entity = GameEntity::test_default_of_category(
+        let entity = GameEntity::test_default_of_category(
             1,
             "LIMPET",
             "Americans",
@@ -3384,8 +3406,11 @@ mod tests {
             0,
             EntityCategory::Unit,
         );
-        entity.body_facing = crate::sim::movement::FacingClass::new(0x4000, 0);
-        let record = ObjectRecord::of_test_with_stage_value(&entity, 7);
+        let record = ObjectRecord::of_test_with_stage_and_body_facing(
+            &entity,
+            7,
+            crate::sim::movement::FacingClass::new(0x4000, 0),
+        );
         let art = IniFile::from_str("[LIMPET]\nVoxel=no\nFacings=8\n");
         let mut rules = RuleSet::from_ini_with_fixed_art_for_test(
             &IniFile::from_str(

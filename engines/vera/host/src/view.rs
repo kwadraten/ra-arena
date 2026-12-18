@@ -314,13 +314,15 @@ impl<'a> Projection<'a> {
             };
             let code = ty.id.as_str();
             let (x, y) = (e.position.rx(), e.position.ry());
-            let hp = e.health.current();
+            let Some(hp) = crate::contacts::health_current(checks.sim, id) else {
+                continue;
+            };
             let max = ty.strength;
             if !type_token(code) || hp <= 0 || max <= 0 || !in_wire_bounds(x.into(), y.into()) {
                 continue;
             }
             if e.owner() == checks.owner {
-                if !in_world(e) || ty.invisible_in_game {
+                if !in_world(checks.sim, id, e) || ty.invisible_in_game {
                     continue;
                 }
                 let category = category(e, ty);
@@ -345,9 +347,18 @@ impl<'a> Projection<'a> {
                 let garrison_val = (self.map_objects
                     && ty.can_be_occupied
                     && category == "building"
-                    && !e.building_up()
-                    && !e.building_down()
-                    && !e.is_warped_out())
+                    && crate::contacts::mission_matches(checks.sim, id, |mission| {
+                        #[cfg(vera_adaptive)]
+                        {
+                            let _ = mission;
+                            !e.building_up() && !e.building_down()
+                        }
+                        #[cfg(not(vera_adaptive))]
+                        {
+                            !e.building_up(*mission) && !e.building_down(*mission)
+                        }
+                    })
+                    && !crate::contacts::is_warped_out(checks.sim, id))
                 .then(|| {
                     (
                         e.passenger_role().occupants().count() as i32,
@@ -390,7 +401,7 @@ impl<'a> Projection<'a> {
                     continue;
                 }
                 // Team telemetry shares ally state without revealing terrain or other contacts.
-                if !self.writer.full(Budget::Ally) && in_world(e) && !ty.invisible && !ty.invisible_in_game &&
+                if !self.writer.full(Budget::Ally) && in_world(checks.sim, id, e) && !ty.invisible && !ty.invisible_in_game &&
                     checks.playfield(x.into(), y.into()) {
                     let category = category(e, ty);
                     let health = health5(hp, max);

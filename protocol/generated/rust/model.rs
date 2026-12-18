@@ -133,6 +133,8 @@ pub struct BotSuperWeaponTimer {
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct MapInfo {
+    #[serde(rename = "name")]
+    pub name: String,
     #[serde(rename = "width")]
     pub width: i32,
     #[serde(rename = "height")]

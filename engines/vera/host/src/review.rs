@@ -259,8 +259,9 @@ fn player(sim: &Simulation, rules: &RuleSet, owner: InternedId, orders: bool) ->
     let mut value = 0i64;
     let mut structures = 0i64;
     let mut units = 0;
-    for (_, e) in sim.entities().iter_sorted() {
-        if e.owner() != owner || !in_world(e) || e.health.current() <= 0 {
+    for (id, e) in sim.entities().iter_sorted() {
+        let hp = crate::contacts::health_current(sim, id).unwrap_or(0);
+        if e.owner() != owner || !in_world(sim, id, e) || hp <= 0 {
             continue;
         }
         let Some(ty) = entity_object_type(sim.interner(), e, rules) else {
@@ -286,7 +287,7 @@ fn player(sim: &Simulation, rules: &RuleSet, owner: InternedId, orders: bool) ->
             ty.id.as_str(),
             e.position.rx(),
             e.position.ry(),
-            health5(e.health.current(), ty.strength),
+            health5(hp, ty.strength),
             rank,
             kind,
         ));

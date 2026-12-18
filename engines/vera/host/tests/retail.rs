@@ -425,7 +425,9 @@ mod extended {
             Extensions::default(),
         );
         wait(rt, &cfg, 200, "passenger returns", |s| {
-            ra_arena_vera::contacts::in_world(s.entities().get(rider).unwrap())
+            s.entities()
+                .get(rider)
+                .is_some_and(|e| ra_arena_vera::contacts::in_world(s, rider, e))
         });
         check(rt, true);
     }
@@ -713,7 +715,7 @@ mod extended {
         let start = (x + 2, y + 1);
         let ammo = |s: &Simulation| s.entities().get(plane).unwrap().ammo().unwrap().current();
         let full = ammo(sim);
-        let enemy_hp = sim.entities().get(enemy).unwrap().health.current();
+        let enemy_hp = sim.entities().health(enemy).unwrap().current();
         let ext = Extensions::default();
         let payload = issue(
             rt,
@@ -751,8 +753,8 @@ mod extended {
         );
         wait(rt, &cfg, 200, "object attack-move damaged target", |s| {
             s.entities()
-                .get(enemy)
-                .is_none_or(|e| e.health.current() < enemy_hp)
+                .health(enemy)
+                .is_none_or(|h| h.current() < enemy_hp)
         });
         issue(
             rt,
@@ -849,7 +851,7 @@ mod extended {
             .unwrap();
         let ext = Extensions::default();
         let archive = Order::actor(Kind::SetArchive, building, tank, 0);
-        let hp = sim.entities().get(tank).unwrap().health.current();
+        let hp = sim.entities().health(tank).unwrap().current();
         let checks = Checks { sim, rules, owner };
         assert!(!observe(&checks, 0).offers(&archive));
         assert!(!observe(&checks, 0).offers(&Order::actor(Kind::PowerToggle, building, 0, 0)));
@@ -907,7 +909,12 @@ mod extended {
             rt.simulation
                 .entities()
                 .get(tank)
-                .is_none_or(|e| !rt.simulation.has_bomb(tank) && e.health.current() < hp)
+                .is_none_or(|_| !rt.simulation.has_bomb(tank))
+                && rt
+                    .simulation
+                    .entities()
+                    .health(tank)
+                    .is_none_or(|h| h.current() < hp)
         );
         println!("Ivan manual detonation damaged carrier; archive flag was required");
     }
@@ -1259,9 +1266,9 @@ mod extended {
             denied.superweapon = Some("NukeSpecial".into());
             assert!(!observed.offers(&denied) && checks.validate_with(&denied, ext).is_none());
             assert!(matches!(issue(rt, &cfg, owner, order, ext), Command::LaunchSuperWeapon { .. }));
-            wait(rt, &cfg, 1200, code, |s| s.entities().values().any(|e| {
+            wait(rt, &cfg, 1200, code, |s| s.entities().iter_sorted().any(|(id, e)| {
                 e.owner() == owner && matches!(s.resolve(e.type_ref()), "E1" | "E2" | "INIT")
-                    && ra_arena_vera::contacts::in_world(e)
+                    && ra_arena_vera::contacts::in_world(s, id, e)
             }));
         }
     }
@@ -1330,9 +1337,8 @@ mod extended {
             let hp = checks
                 .sim
                 .entities()
-                .get(victim)
+                .health(victim)
                 .expect("victim survived charge warmup")
-                .health
                 .current();
             let existing: std::collections::HashSet<_> =
                 checks.sim.entities().keys_sorted().into_iter().collect();
@@ -1396,8 +1402,8 @@ mod extended {
             };
             let changed = |s: &Simulation| {
                 s.entities()
-                    .get(victim)
-                    .is_none_or(|e| e.health.current() < hp)
+                    .health(victim)
+                    .is_none_or(|h| h.current() < hp)
             };
             let friendly_type = |s: &Simulation, ty| {
                 s.entities()
@@ -1425,11 +1431,11 @@ mod extended {
                     });
                 }
                 _ => wait(rt, &cfg, 900, code, |s| {
-                    s.entities().values().any(|e| {
+                    s.entities().iter_sorted().any(|(id, e)| {
                         !existing.contains(&e.stable_id())
                             && e.owner() == owner
                             && matches!(s.resolve(e.type_ref()), "E1" | "E2" | "INIT")
-                            && ra_arena_vera::contacts::in_world(e)
+                            && ra_arena_vera::contacts::in_world(s, id, e)
                     })
                 }),
             }
@@ -1532,7 +1538,7 @@ mod extended {
         let grinder = spawn(sim, "YAGRND", 4, 0);
         let fodder = spawn(sim, "E1", 3, 0);
         let miner = spawn(sim, "SMIN", -2, -4);
-        let hp = |s: &Simulation| s.entities().get(tank).unwrap().health.current();
+        let hp = |s: &Simulation| s.entities().health(tank).unwrap().current();
         let full = hp(sim);
         let ext = Extensions::default();
         issue(
@@ -1947,7 +1953,7 @@ fn extended_movement_offers_and_batch_effects() {
         Some(TargetKind::Cell(x + 1, y + 2))
     );
     assert!(matches!(
-        guarded.mission.effective().known(),
+        sim.entities().mission(guard).unwrap().effective().known(),
         Some(MissionType::AreaGuard | MissionType::Guard)
     ));
     let checks = Checks {
@@ -2209,7 +2215,7 @@ fn extended_building_entries_and_c4() {
     });
     issue(rt, Kind::PlantC4, tanya, target);
     until(rt, "C4 destroyed building", &|s| {
-        s.entities().get(target).is_none_or(|b| !b.is_alive())
+        !s.entities().is_alive(target)
     });
 }
 
@@ -2253,9 +2259,8 @@ fn extended_simple_and_deploy_fire_units() {
         let sim = &rt.simulation;
         drone_unload |= sim
             .entities()
-            .get(drone)
+            .mission(drone)
             .unwrap()
-            .mission
             .effective()
             .known()
             == Some(vera20k_core::sim::mission::MissionType::Unload);
@@ -2771,7 +2776,7 @@ fn capture_board_ifv_repair_unload_and_sale_take_effect() {
         "engineer must be aboard",
     );
     let hp = |sim: &vera20k_core::sim::world::Simulation| {
-        sim.entities().get(tank).unwrap().health.current()
+        sim.entities().health(tank).unwrap().current()
     };
     let full = hp(&runtime.simulation);
     issue(runtime, Order::actor(Kind::ForceTarget, firer, tank, 0));

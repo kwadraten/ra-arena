@@ -155,8 +155,7 @@ beforeEach(() => {
   app.state.lang = 'en';
   app.state.topSection = 'multiplayer';
   app.state.subTab = 'lobbies';
-  app.state.chatOpen = false;
-  app.state.playersOpen = false;
+  app.state.socialPanels = { multiplayer: null, other: null };
   app.state.chatChannel = 'lobby';
   app.state.translateLang = 'off';
   app.state.online.connected = true;
@@ -224,7 +223,7 @@ describe('Modular frontend architecture, event delegation, and targeted live DOM
     }
   });
 
-  it('patches Room Studio ready, map_status, ladder rating/badge, start_rejected, and relay_renewed ticks in-place without tearing down seat DOM nodes', () => {
+  it('patches Room Studio ready, map_status, ladder badges, start_rejected, and relay_renewed ticks in-place without tearing down seat DOM nodes', () => {
     app.state.online.room.inRoom = true;
     app.state.online.room.isHost = true;
     app.state.online.room.hostName = 'Halvor';
@@ -233,6 +232,7 @@ describe('Modular frontend architecture, event delegation, and targeted live DOM
     app.state.online.room.revision = 3;
     app.state.online.room.readyMap = { Halvor: true, Tanya: false };
     app.state.online.room.mapStatusMap = { Halvor: 1, Tanya: 0 };
+    app.state.activeRoom.spectators = [];
     app.state.activeRoom.joined = true;
     app.state.activeRoom.id = 'room-arctic';
     app.state.activeRoom.name = 'Arctic Studio';
@@ -276,8 +276,20 @@ describe('Modular frontend architecture, event delegation, and targeted live DOM
     expect(tanyaRowBefore).not.toBeNull();
     expect(countrySelectBefore).not.toBeNull();
     expect(startBtnBefore.disabled).toBe(false);
+    expect(stage.textContent).not.toMatch(/Avg OS|24\.5/);
     expect(tanyaRowBefore.querySelector('[data-room-seat-ready]')?.classList.contains('bg-[#f59e0b]')).toBe(true);
-    expect(stage.querySelector('[data-room-verified-count]')?.textContent?.trim()).toBe('✓ 1');
+    expect(stage.querySelector('[data-room-verified-count]')?.textContent).toBe('1/2 Ready');
+    const status = tanyaRowBefore.querySelector<HTMLElement>('[data-room-status-for]')!;
+    expect(status.textContent).toBe('Needs map');
+    const report = (revision: number, status: number) => app.applyLobbyEvents({
+      cursor: 0, events: [{ kind: 'map_status', payload: { from: 'Tanya', status, revision } }],
+    });
+    report(3, 2);
+    expect(status.textContent).toBe('Downloading map');
+    report(2, 1);
+    expect(status.textContent).toBe('Downloading map');
+    report(3, 1);
+    expect(status.textContent).toBe('Syncing');
 
     // 1. Live `ready` + `map_status` ticks update dots and verified count WITHOUT replacing DOM nodes
     app.applyLobbyEvents({
@@ -291,10 +303,11 @@ describe('Modular frontend architecture, event delegation, and targeted live DOM
     expect(stage.querySelector('[data-room-seat-row="human-Tanya"]')).toBe(tanyaRowBefore);
     expect(stage.querySelector('[data-seat-country="human-Halvor"]')).toBe(countrySelectBefore);
     expect(document.getElementById('room-start-btn')).toBe(startBtnBefore);
-    expect(stage.querySelector('[data-room-verified-count]')?.textContent?.trim()).toBe('✓ 2');
+    expect(stage.querySelector('[data-room-verified-count]')?.textContent).toBe('2/2 Ready');
+    expect(status.textContent).toBe('');
     expect(tanyaRowBefore.querySelector('[data-room-seat-ready]')?.classList.contains('bg-[#36e388]')).toBe(true);
 
-    // 2. Live `ladder` response updates Tanya's OS rating, rank chevron SVG, team avg OS, and room odds in-place
+    // 2. Live ladder updates still inform team balancing and badges without exposing numeric ratings.
     app.applyLobbyEvents({
       cursor: 2,
       events: [
@@ -310,9 +323,10 @@ describe('Modular frontend architecture, event delegation, and targeted live DOM
 
     expect(stage.querySelector('[data-room-seat-row="human-Tanya"]')).toBe(tanyaRowBefore);
     expect(stage.querySelector('[data-seat-country="human-Halvor"]')).toBe(countrySelectBefore);
-    expect(tanyaRowBefore.querySelector('[data-room-seat-os]')?.textContent).toBe('41.2');
+    expect(app.state.activeRoom.seats[1].os).toBe(41.2);
     expect(tanyaRowBefore.querySelector('[data-room-seat-badge] svg')).not.toBeNull();
-    expect(stage.querySelector('[data-room-team-avg="1"]')?.textContent).toContain('41.2');
+    expect(stage.textContent).not.toMatch(/Avg OS|41\.2/);
+    expect(stage.querySelector('[data-room-seat-os], [data-room-team-avg]')).toBeNull();
 
     // 3. `start_rejected` resets `startPending` and re-enables `#room-start-btn` in-place
     app.state.online.room.startPending = true;
@@ -397,7 +411,7 @@ describe('Modular frontend architecture, event delegation, and targeted live DOM
     );
   });
 
-  it('patches Quick Match matchbot ticks, Social List ratings, and Open Lobbies telemetry in-place', () => {
+  it('patches Quick Match matchbot ticks, Social List badges, and Open Lobbies telemetry in-place', () => {
     // 1. Quick Match live matchbot ticks preserve `#qm-radar-card`
     app.state.qm.searching = true;
     app.state.online.qm.inQueue = true;
@@ -419,7 +433,7 @@ describe('Modular frontend architecture, event delegation, and targeted live DOM
     expect(document.getElementById('qm-in-queue-count')?.textContent).toContain('19');
     expect(document.getElementById('qm-status-lines')?.textContent).toContain('Expanding rating window to ±250');
 
-    // 2. Social List rating updates patch `[data-social-os]` and `[data-social-badge]` in-place
+    // 2. Social list badges update in place without adding a score.
     app.state.online.members = [
       { player_id: 'p1', name: 'Halvor', flags: 0 },
       { player_id: 'p2', name: 'NordicTank', flags: 0 },
@@ -443,7 +457,7 @@ describe('Modular frontend architecture, event delegation, and targeted live DOM
     });
 
     expect(socialList.querySelector('[data-social-player="NordicTank"]')).toBe(nordicRowBefore);
-    expect(nordicRowBefore.querySelector('[data-social-os]')?.textContent).toBe('OS 33.7');
+    expect(nordicRowBefore.textContent).not.toContain('33.7');
     expect(nordicRowBefore.querySelector('[data-social-badge] svg')).not.toBeNull();
 
     const makeStats = (online: number, inGame: number, rttMs: number) => ({
@@ -638,6 +652,7 @@ describe('Modular frontend architecture, event delegation, and targeted live DOM
     app.applyLobbyEvents({
       cursor: 500,
       events: [
+        { kind: 'map_status', payload: { from: app.state.activeRoom.seats[0].name, status: 1, revision: app.state.online.room.revision } },
         { sequence: 500, kind: 'ready', payload: { from: 'a"b\\c', ready: true, revision: app.state.online.room.revision } },
         {
           sequence: 501,
@@ -674,5 +689,51 @@ describe('Modular frontend architecture, event delegation, and targeted live DOM
     } finally {
       app.state.online.lobbyUrl = prevUrl;
     }
+  });
+
+  it('preserves scroll positions across same-view renderAll updates and resets scroll when switching views', () => {
+    mocks.isTauriRuntime.mockReturnValue(false);
+    app.openActiveRoom();
+    const stage = document.getElementById('main-stage')!;
+    const roster = stage.querySelector<HTMLElement>('[data-scroll-key="room-roster-scroll"]')!;
+    const options = stage.querySelector<HTMLElement>('[data-scroll-key="room-options-scroll"]')!;
+    stage.scrollTop = 64;
+    roster.scrollTop = 240;
+    options.scrollTop = 140;
+
+    // Background same-view re-render preserves scroll positions instead of jumping to top
+    app.renderAll();
+    expect(stage.scrollTop).toBe(64);
+    expect(stage.querySelector<HTMLElement>('[data-scroll-key="room-roster-scroll"]')!.scrollTop).toBe(240);
+    expect(stage.querySelector<HTMLElement>('[data-scroll-key="room-options-scroll"]')!.scrollTop).toBe(140);
+
+    // Swapping keyed right-panel panes (`More Options` <-> core view) does NOT leak scrollTop across different scroll keys
+    document.getElementById('room-more-options-btn')!.click();
+    const moreScroll = stage.querySelector<HTMLElement>('[data-scroll-key="room-more-options-scroll"]')!;
+    expect(moreScroll.scrollTop).toBe(0);
+    moreScroll.scrollTop = 110;
+    document.getElementById('room-more-options-back')!.click();
+    expect(stage.querySelector<HTMLElement>('[data-scroll-key="room-options-scroll"]')!.scrollTop).toBe(0);
+
+    // Color picker stays open on unrelated container scroll, closes on ancestor scroll, and supports keyboard selection
+    const colorBtn = stage.querySelector<HTMLButtonElement>('[data-seat-color]')!;
+    colorBtn.click();
+    const colorMenu = document.getElementById('vera-color-menu')!;
+    expect(colorMenu.classList.contains('hidden')).toBe(false);
+    const chatBox = document.getElementById('chat-messages')!;
+    chatBox.dispatchEvent(new Event('scroll', { bubbles: false }));
+    expect(colorMenu.classList.contains('hidden')).toBe(false);
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    expect(colorMenu.classList.contains('hidden')).toBe(true);
+    colorBtn.click();
+    expect(colorMenu.classList.contains('hidden')).toBe(false);
+    stage.querySelector<HTMLElement>('[data-scroll-key="room-roster-scroll"]')!.dispatchEvent(new Event('scroll', { bubbles: false }));
+    expect(colorMenu.classList.contains('hidden')).toBe(true);
+
+    // Switching to another view resets stage scroll to the top
+    app.setTopSection('skirmish', 'skirmish');
+    expect(stage.scrollTop).toBe(0);
+    expect(stage.querySelector<HTMLElement>('[data-scroll-key="sk-roster-scroll"]')!.scrollTop).toBe(0);
   });
 });

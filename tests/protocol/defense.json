@@ -38,6 +38,7 @@
       "competitorSeats": 2,
       "role": "defender",
       "map": {
+        "name": "XMP02T2.MAP",
         "width": 42,
         "height": 42,
         "theater": "SNOW",
@@ -129,6 +130,7 @@
       "competitorSeats": 2,
       "role": "defender",
       "map": {
+        "name": "XMP02T2.MAP",
         "width": 42,
         "height": 42,
         "theater": "SNOW",

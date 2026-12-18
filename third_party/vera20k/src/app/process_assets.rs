@@ -510,6 +510,13 @@ impl ProcessAssets {
         }
     }
 
+    pub fn set_retail_pathfinding(&mut self, on: bool) {
+        self.personal_rules.set_retail_pathfinding(on);
+        if let Some(rules) = self.native_rules.as_mut() {
+            rules.set_retail_pathfinding(on);
+        }
+    }
+
     /// Experimental per-factory independent production queues: the next
     /// offline scenario's rules read it.
     pub fn set_per_factory_queues(&mut self, on: bool) {
@@ -851,6 +858,12 @@ impl ProcessAssets {
         self.rules_digest_reading(mode, crate::rules::retail_sources::AiFile::GameFolder)
     }
 
+    /// Probe all modes together so each set of personal rules only needs
+    /// one read of the shared Rules, Art, AI and theater files.
+    pub fn multiplayer_rules_digests(&self, modes: &[&str]) -> Result<Vec<String>, String> {
+        self.rules_digests_reading(modes, crate::rules::retail_sources::AiFile::GameFolder)
+    }
+
     /// VERA: [`Self::multiplayer_rules_digest`] of a network match, with the
     /// AI INI it reads (`retail_sources::match_ai_file`): the original one
     /// when it seats no computer (`seats_computers`), so players whose game
@@ -872,13 +885,30 @@ impl ProcessAssets {
         mode: &str,
         ai_file: crate::rules::retail_sources::AiFile,
     ) -> Result<String, String> {
+        self.rules_digests_reading(&[mode], ai_file)?
+            .pop()
+            .ok_or_else(|| "missing rules digest for requested mode".to_owned())
+    }
+
+    fn rules_digests_reading(
+        &self,
+        modes: &[&str],
+        ai_file: crate::rules::retail_sources::AiFile,
+    ) -> Result<Vec<String>, String> {
         let (rules, assets) = self.rules_and_sources()?;
-        let mut digests: Vec<Option<String>> = self
-            .agreed_inis(rules, assets, &[mode], true, ai_file)?
+        self.agreed_inis(rules, assets, modes, true, ai_file)?
             .into_iter()
-            .flatten()
-            .map(|ini| ini.digest)
-            .collect();
+            .map(|inis| self.rules_digest_from_inis(rules, assets, inis))
+            .collect()
+    }
+
+    fn rules_digest_from_inis(
+        &self,
+        rules: &crate::rules::process_owner::NativeRulesProcessOwner,
+        assets: &AssetManager,
+        inis: Vec<AgreedIni>,
+    ) -> Result<String, String> {
+        let mut digests: Vec<_> = inis.into_iter().map(|ini| ini.digest).collect();
         // VERA: and, with a mod selected, the tiles the game folder changes;
         // none add an absent digest, as the original game does.
         digests.push(
@@ -949,7 +979,7 @@ impl ProcessAssets {
         }
         // VERA: RA2 mode (docs/en/ra2-mode.md) also plays RA2's rules in the
         // simulation (`util::ra2_launch`), which its INI roots alone do not
-        // show: config.toml can name the same roots without it. Off adds
+        // show: VERA.INI can name the same roots without it. Off adds
         // nothing, so a game without it keeps its digest.
         if crate::util::ra2_launch::enabled() {
             bytes.extend_from_slice(b"ra2 mode\0");
@@ -1188,6 +1218,7 @@ impl ProcessAssets {
             building_production_queue: rules.personal_rules().building_production_queue(),
             original_ai: rules.personal_rules().original_ai(),
             fix_original_bugs: rules.personal_rules().fix_original_bugs(),
+            retail_pathfinding: rules.personal_rules().retail_pathfinding(),
             per_factory_queues: rules.personal_rules().per_factory_queues(),
             wasm_budget: rules.personal_rules().wasm_budget(),
             automation_allowed: rules.personal_rules().automation_allowed(),

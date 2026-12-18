@@ -182,8 +182,10 @@ fn main() -> Result<()> {
                 }
                 if let Some(ty) = vera20k_core::sim::world::entity_object_type(sim.interner(), e, &loaded.runtime.resources.rules) {
                     objects.push(serde_json::json!({"id":entity_id,"type":ty.id.as_str(),
-                        "hp":e.health.current(),"active":e.is_active(),"limbo":e.in_limbo(),
-                        "inWorld":ra_arena_vera::contacts::in_world(e)}));
+                        "hp":sim.entities().health(entity_id).map_or(0,|h|h.current()),
+                        "active":sim.entities().is_active(entity_id),
+                        "limbo":sim.entities().in_limbo(entity_id),
+                        "inWorld":ra_arena_vera::contacts::in_world(sim, entity_id, e)}));
                 }
             }
             eprintln!(

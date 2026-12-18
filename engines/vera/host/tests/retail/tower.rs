@@ -116,7 +116,7 @@ fn static_orders_need_real_range_even_during_charge_and_do_not_enable_movement()
             );
         }
         assert!(s.checks(1).validate(&attack).is_none());
-        let original = c.sim.entities().get(s.near).unwrap().health.current();
+        let original = c.sim.entities().health(s.near).unwrap().current();
         s.fire(attack);
         let mut damage = false;
         for i in 1..=128 {
@@ -132,8 +132,8 @@ fn static_orders_need_real_range_even_during_charge_and_do_not_enable_movement()
             damage |= c
                 .sim
                 .entities()
-                .get(s.near)
-                .is_none_or(|e| e.health.current() < original);
+                .health(s.near)
+                .is_none_or(|h| h.current() < original);
         }
         assert!(damage, "no engine damage");
     }
@@ -163,7 +163,7 @@ fn powered_gun_offers_scoped_ground_fire_but_hidden_spy_cannot_supply_a_handle()
     let c = s.checks(0);
     let view = observe(&c, 0);
     let hidden = c.sim.entities().get(spy).unwrap();
-    assert!(hidden.is_alive() && c.visible_cell((hidden.position.rx(), hidden.position.ry())));
+    assert!(c.sim.entities().is_alive(spy) && c.visible_cell((hidden.position.rx(), hidden.position.ry())));
     assert!(!view.contacts.contains(&spy));
     for k in [Kind::Attack, Kind::ForceTarget] {
         let order = Order::actor(k, s.gun, spy, 0);

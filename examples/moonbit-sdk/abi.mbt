@@ -189,6 +189,8 @@ pub fn map_theater() -> Bytes? { named_bytes(4205, b"ra-arena/match-info-v1/map.
 pub fn map_theater_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/map.theater/" + value) }
 pub fn map_coordinates() -> Bytes? { named_bytes(4206, b"ra-arena/match-info-v1/map.coordinates/") }
 pub fn map_coordinates_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/map.coordinates/" + value) }
+pub fn map_name() -> Bytes? { named_bytes(4209, b"ra-arena/match-info-v1/map.name/") }
+pub fn map_name_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/map.name/" + value) }
 pub fn mode_original_row() -> Int? { room_number(4207, b"ra-arena/match-info-v1/mode.originalRow/") }
 pub fn rules_state() -> Bytes? { named_bytes(4208, b"ra-arena/match-info-v1/rulesState/") }
 pub fn rules_state_is(value : Bytes) -> Bool { has_public_string(b"ra-arena/match-info-v1/rulesState/" + value) }

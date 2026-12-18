@@ -141,7 +141,7 @@ internal static class ProtocolTest
                         $"match metadata requires lossless JSON even with {format}");
             require(modeIds.Contains(info.Mode.Id) && info.Mode.Domain == "yr" && info.Mode.Id == id &&
                     info.Mode.OriginalRow == mode.OriginalRow && info.CompetitorSeats == competitors &&
-                    info.Map == new MapInfo(60, 64, "rx-ry", "SNOW") && info.InitialOptions == info.CurrentOptions &&
+                    info.Map == new MapInfo("Arena.MAP", 60, 64, "rx-ry", "SNOW") && info.InitialOptions == info.CurrentOptions &&
                     info.CurrentOptions is { StartingCredits: 10000, UnitCount: 0, SuperWeapons: false } &&
                     !JsonSerializer.Serialize(info, Program.Json).Contains("unknown.example"),
                     "loaded mode and public options remain separate from catalog extensions");

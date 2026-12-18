@@ -37,7 +37,7 @@
     {"id":"duel","originalRow":6,"class":"ManBattle","overrideFile":"MPDuelMD.ini"}
   ],
   "opening":{
-    "width":60,"height":64,"theater":"SNOW",
+    "name":"Arena.MAP","width":60,"height":64,"theater":"SNOW",
     "mode":{
       "namespace":"yr","originalRow":8,"class":"ManBattle","overrideFile":"MPNavalMD.ini",
       "overrideSha256":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","includeSha256":[],

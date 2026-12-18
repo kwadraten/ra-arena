@@ -85,6 +85,7 @@ pub(all) struct BotSuperWeaponTimer {
 
 ///|
 pub(all) struct MapInfo {
+  name : String
   width : Int
   height : Int
   coordinates : String

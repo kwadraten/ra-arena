@@ -24,7 +24,7 @@ clang++ -std=c++20 main.cpp -o bot.exe
 
 ## 按席公开规则
 
-在回调外创建 `ra_arena::MatchCache cache;`，向 `run` 的选项传入 `{.cache=&cache}`，即可协商 `match-info-v1`。回调开始前缓存已更新。`cache.revision()` 在首份快照到达前返回 0，之后返回本席的当前修订号。`info()` 中的 `typeRules` 仅包含本次更新的类型，跨帧查询使用 `cache.type(code)`。用 `cache.info()["mode"]["id"]` 读取模式，用 `cache.options()` 和 `cache.objectives()` 读取当前选项和目标。没有开局信息时保持未知。
+在回调外创建 `ra_arena::MatchCache cache;`，向 `run` 的选项传入 `{.cache=&cache}`，即可协商 `match-info-v1`。回调开始前缓存已更新。`cache.revision()` 在首份快照到达前返回 0，之后返回本席的当前修订号。`info()` 中的 `typeRules` 仅包含本次更新的类型，跨帧查询使用 `cache.type(code)`。用 `cache.info()["mode"]["id"]` 读取模式，用 `cache.info()["map"]` 读取公开地图元数据（`name` 为不含路径的地图文件名或逻辑名，另有 `width`、`height`、`coordinates`、`theater`），用 `cache.options()` 和 `cache.objectives()` 读取当前选项和目标。没有开局信息时保持未知。
 
 `cache.type("GAPOWR")` 返回已公开规则的指针，未公开时返回空指针。只在当前回调内使用该指针。`price` 是基础价格，`buildFrames` 是基础逻辑帧数，`power` 是带符号的电力值。首帧提供公开清单中的类型，此后追加新生产候选。规则表为 partial 时仍有未公开的类型。未出现的类型可能尚未满足前置条件。是否能立即生产以本步候选为准。
 

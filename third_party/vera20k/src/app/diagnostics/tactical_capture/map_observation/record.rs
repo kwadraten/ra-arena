@@ -7,7 +7,7 @@ use crate::app::frontend::shell_art::ShellArt;
 impl TacticalCaptureSession {
     pub(super) fn record_map_frame(
         &mut self,
-        match_state: &MatchState,
+        match_state: &TacticalMatchView<'_>,
         rules: Option<&crate::rules::ruleset::RuleSet>,
         sfx_player: Option<&crate::audio::sfx::SfxPlayer>,
     ) -> Result<()> {
@@ -29,7 +29,7 @@ impl TacticalCaptureSession {
         let mut ids = map.observed_ids.clone();
         let mut actors = Vec::new();
         if !profile.observe_owners().is_empty() {
-            for (id, entity) in sim.entities().iter_sorted() {
+            for (id, entity, hot) in sim.entities().iter_with_hot() {
                 let owner = sim.interner().resolve(entity.owner());
                 let type_name = sim.interner().resolve(entity.type_ref());
                 if !map.observes_actor(profile, id, owner, type_name) {
@@ -38,7 +38,8 @@ impl TacticalCaptureSession {
                 ids.insert(id);
                 let coord =
                     crate::sim::movement::ground_pose::position_world_coord(&entity.position);
-                let timer = entity.mission.dispatch_timer();
+                let mission = hot.mission();
+                let timer = mission.dispatch_timer();
                 // Only the installed class owns this runtime. These value
                 // getters preserve retained integer/float bits without running
                 // a movement, facing, height or owner callback.
@@ -182,7 +183,10 @@ impl TacticalCaptureSession {
                     "last_operational": entity.building.building_last_operational,
                     "animation_slots": slots,
                     "voxel_gun": {
-                        "facing": entity.body_facing_current(sim.session().binary_frame()),
+                        "facing": sim
+                            .entities()
+                            .body_facing_current(entity.stable_id(), sim.session().binary_frame())
+                            .unwrap_or(0),
                         "elevation": entity.barrel_elevation().current(sim.session().binary_frame()),
                         "hva_counter": sim
                             .entities()
@@ -209,6 +213,7 @@ impl TacticalCaptureSession {
                 // Read the existing cloak/type owners, without advancing a
                 // timer or inferring a phase from the rendered pixels. Signed
                 // +224 progress is what the native visual query consumes.
+                let status = hot.status();
                 let cloak = if let Some(cloak) = entity.cloak() {
                     let rules = rules.context("cloak observation rules absent")?;
                     let object = rules
@@ -224,7 +229,7 @@ impl TacticalCaptureSession {
                     if profile.observe_cloak == Some(true) {
                         snapshot["runtime"] = cloak_runtime_observation(
                             cloak,
-                            entity.in_playfield(),
+                            status.in_playfield(),
                             sim.session().binary_frame() as i32,
                         );
                     }
@@ -236,27 +241,27 @@ impl TacticalCaptureSession {
                     "stable_id": id, "owner": owner,
                     "type_id": type_name, "category": entity.category(),
                     "cell": [entity.position.rx(), entity.position.ry()],
-                    "physical_leptons": [coord.x, coord.y, coord.z], "on_bridge": entity.on_bridge(),
-                    "health": entity.health.current(), "active": entity.is_active(),
+                    "physical_leptons": [coord.x, coord.y, coord.z], "on_bridge": status.on_bridge(),
+                    "health": hot.health().current(), "active": status.is_active(),
                     "veterancy_raw_bits": entity.veterancy.raw().bits(),
                     "veterancy_rank_cache": entity.veterancy.rank_cache(),
                     "elite_flash_frames": sim
                         .entities()
                         .flashing(id)
                         .map_or(0, |flashing| flashing.frames()),
-                    "object_alive": entity.is_object_alive(),
-                    "in_limbo": entity.lifecycle.in_limbo(), "dying": entity.death.is_dying(),
+                    "object_alive": status.is_object_alive(),
+                    "in_limbo": status.in_limbo(), "dying": status.is_dying(),
                     // Techno +0x1C8, the offline latch (`sim::powered_unit`).
-                    "deactivated": entity.deactivated,
+                    "deactivated": status.deactivated(),
                     // Mark and Logic membership are independent retained facts.
-                    "cell_marked": entity.lifecycle.cell_marked(),
+                    "cell_marked": status.cell_marked(),
                     "in_logic_vector": entity.seldom.in_logic_vector.is_member(),
-                    "mission": {"current": entity.mission.current().raw(),
-                        "queued": entity.mission.queued().raw(), "suspended": entity.mission.suspended().raw(),
-                        "effective": entity.mission.effective().raw(), "handler_state": entity.mission.handler_state(),
-                        "start_frame": entity.mission.mission_start_frame(), "ai_counter": sim.entities().mission_ai_counter(id).unwrap_or_else(|| entity.mission.ai_counter()),
+                    "mission": {"current": mission.current().raw(),
+                        "queued": mission.queued().raw(), "suspended": mission.suspended().raw(),
+                        "effective": mission.effective().raw(), "handler_state": mission.handler_state(),
+                        "start_frame": mission.mission_start_frame(), "ai_counter": sim.entities().mission_ai_counter(id).unwrap_or_else(|| mission.ai_counter()),
                         "dispatch_timer": {"start_frame": timer.start_frame(), "delay": timer.delay()}},
-                    "target": entity.attack_target.target(),
+                    "target": sim.entities().attack_target_of(id),
                     "archive": entity.archive_target(), "nav": entity.navigation.nav_com(), "foot": foot,
                     "retask": retask_observation(entity),
                     "jumpjet": jumpjet,
@@ -271,8 +276,11 @@ impl TacticalCaptureSession {
                 if profile.observe_lasers == Some(true)
                     || profile.observe_electric_bolts == Some(true)
                 {
-                    observation["prism"] =
-                        prism_observation(entity, sim.session().binary_frame() as i32);
+                    observation["prism"] = prism_observation(
+                        sim.entities(),
+                        entity,
+                        sim.session().binary_frame() as i32,
+                    );
                 }
                 if profile.observe_electric_bolts == Some(true) {
                     observation["damage_smoke_system_id"] =
@@ -311,7 +319,10 @@ impl TacticalCaptureSession {
                         // off as native doubles. Native comparisons establish
                         // each getter before consuming these prepared inputs.
                         json!({
-                            "body_facing": entity.body_facing_current(sim.session().binary_frame()),
+                            "body_facing": sim
+                                .entities()
+                                .body_facing_current(id, sim.session().binary_frame())
+                                .unwrap_or(0),
                             "turret_facing": entity.barrel_facing.as_ref()
                                 .map(|facing| facing.current(sim.session().binary_frame())),
                             "locomotor": entity.locomotor.as_ref().map(|loco| loco.active_kind()),
@@ -372,7 +383,7 @@ impl TacticalCaptureSession {
             })
             .collect();
         let local_owner =
-            crate::app::input::commands::preferred_local_owner_name(&match_state.sim_runtime);
+            crate::app::input::commands::preferred_local_owner_name(match_state.sim_runtime);
         let local_visibility_owner = local_owner
             .as_deref()
             .and_then(|owner| sim.interner().get(owner).map(|id| (owner, id)));
@@ -454,7 +465,7 @@ impl TacticalCaptureSession {
             audio_state: profile
                 .observe_audio
                 .as_ref()
-                .map(|_| sound_state(&match_state.sim_runtime, sfx_player, profile))
+                .map(|_| sound_state(match_state.sim_runtime, sfx_player, profile))
                 .transpose()?,
             actors,
             houses,
@@ -492,7 +503,7 @@ impl TacticalCaptureSession {
         };
         let sidebar = profile
             .observes_sidebar_step(&frame)
-            .then(|| MapSidebarObservation::capture(&match_state.match_presentation))
+            .then(|| MapSidebarObservation::capture(match_state.match_presentation))
             .transpose()?;
         let completed_steps = frame.completed_steps;
         let map = self.map_state_mut()?;
@@ -518,7 +529,7 @@ impl TacticalCaptureSession {
     pub(in crate::app::diagnostics::tactical_capture::session) fn observe_map_draw(
         &mut self,
         diag: &DiagnosticsState,
-        match_state: &MatchState,
+        match_state: &TacticalMatchView<'_>,
         gpu: &crate::render::gpu::GpuContext,
         output: &GameRenderOutput,
     ) -> Result<()> {
@@ -637,7 +648,7 @@ impl TacticalCaptureSession {
         {
             let rendered = MapSidebarObservation::from_view(
                 output
-                    .drawn_sidebar_view(&match_state.match_presentation)
+                    .drawn_sidebar_view(match_state.match_presentation)
                     .context("requested sidebar draw is absent")?,
             )?;
             ensure!(
@@ -672,45 +683,45 @@ impl TacticalCaptureSession {
         renderer: &RendererState,
         diag: &DiagnosticsState,
         shell_art: &ShellArt,
-        frontend: &FrontendState,
-        match_state: &mut MatchState,
+        frontend: &TacticalFrontendView<'_>,
+        match_state: &mut TacticalMatchMut<'_>,
         rules_source: crate::app::shell_rules::RulesSource,
         shell_rules: &crate::app::shell_rules::ShellRules,
         process_assets: &ProcessAssets,
         settings: &RetailOptionsProfile,
         output: &GameRenderOutput,
     ) -> Result<(bool, Value)> {
+        let match_view = match_state.as_view();
         validate_loaded_resources(
-            match_state,
+            &match_view,
             crate::app::shell_rules::active_rules(
                 rules_source,
                 shell_rules,
-                match_state.sim_runtime.rules(),
+                match_view.sim_runtime.rules(),
             ),
             process_assets,
         )?;
-        let unit_atlas = unit_atlas_statistics(match_state.match_presentation.atlases().unit_atlas())?;
+        let unit_atlas = unit_atlas_statistics(match_view.match_presentation.atlases().unit_atlas())?;
         let sidebar_drawn = output
-            .drawn_sidebar_view(&match_state.match_presentation)
+            .drawn_sidebar_view(match_view.match_presentation)
             .is_some();
         let ready = sidebar_drawn
-            && !match_state.paused()
+            && !match_view.paused()
             && !frontend.main_menu_dialog_open()
             && !diag.overlays.shows(DebugOverlay::TerrainCosts)
             && !diag.overlays.shows(DebugOverlay::CellGrid)
             && !diag.overlays.shows(DebugOverlay::Heightmap)
             && self.focus_violations == 0
             && self.input_violations == 0;
-        let software_cursor_active = crate::app::state::use_software_cursor(
+        let software_cursor_active = match_view.software_cursor_active(
             platform,
             renderer,
             shell_art,
             frontend,
-            match_state,
             crate::app::shell_rules::active_rules(
                 rules_source,
                 shell_rules,
-                match_state.sim_runtime.rules(),
+                match_view.sim_runtime.rules(),
             ),
             settings,
         );
@@ -728,13 +739,14 @@ impl TacticalCaptureSession {
         let camera_input_idle = crate::app::input::camera::camera_input_idle(
             renderer,
             frontend.chrome.screen(),
-            &match_state.input,
+            match_state.input,
         );
         let cursor_position = [match_state.input.cursor_x(), match_state.input.cursor_y()];
+        let match_view = match_state.as_view();
         ensure!(
             ready && static_default_cursor && camera_input_idle,
             "map observation requires every draw ready with a static cursor and idle camera input: ready={ready}, static_cursor={static_default_cursor}, camera_idle={camera_input_idle}, cursor_feedback={:?}, cursor_position={cursor_position:?}",
-            match_state.current_cursor_feedback_kind(
+            match_view.current_cursor_feedback_kind(
                 platform,
                 config,
                 renderer,
@@ -742,19 +754,19 @@ impl TacticalCaptureSession {
                 crate::app::shell_rules::active_rules(
                     rules_source,
                     shell_rules,
-                    match_state.sim_runtime.rules()
+                    match_view.sim_runtime.rules()
                 ),
                 crate::app::shell_rules::active_overlays(
                     shell_rules,
-                    match_state.sim_runtime.rules()
+                    match_view.sim_runtime.rules()
                 ),
                 settings,
-                &match_state.cursor_targets(
+                &match_view.cursor_targets(
                     config,
                     crate::app::shell_rules::active_rules(
                         rules_source,
                         shell_rules,
-                        match_state.sim_runtime.rules()
+                        match_view.sim_runtime.rules()
                     )
                 ),
             )

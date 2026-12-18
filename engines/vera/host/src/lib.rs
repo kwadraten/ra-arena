@@ -36,6 +36,20 @@ use config::MatchConfig;
 use controllers::Mode;
 use launch::NativeAiProof;
 use protocol::{Reply, read_reply, write_view};
+use vera20k_core::map::source::LoadedMapSource;
+
+fn public_map_name(source: &LoadedMapSource) -> String {
+    match source {
+        LoadedMapSource::Loose { path, .. } => path
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
+        LoadedMapSource::Mix { logical_name, .. }
+        | LoadedMapSource::Bundled { logical_name, .. } => logical_name.clone(),
+        LoadedMapSource::Generated { seed_name, .. } => seed_name.clone(),
+        LoadedMapSource::LegacyFallback { label } => label.clone(),
+    }
+}
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -211,6 +225,7 @@ fn run_match(
         let map = &game.scene.map.header;
         // Internal preflight. Only the typed public projection reaches a bot.
         let start = serde_json::json!({
+            "name": public_map_name(&game.scene.source),
             "width": map.width, "height": map.height, "theater": map.theater,
             "mode": mode, "rulesHash": format!("{:016x}", log.header.rules_hash)
         });
@@ -506,12 +521,11 @@ fn run_match(
                 }
             }
             for &(seat, id) in &deliveries {
-                if game
-                    .scene
-                    .sim()
+                let sim = game.scene.sim();
+                if sim
                     .entities()
                     .get(id)
-                    .is_some_and(contacts::in_world)
+                    .is_some_and(|e| contacts::in_world(sim, id, e))
                 {
                     delivered[seat] += 1;
                 }

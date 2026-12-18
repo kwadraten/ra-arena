@@ -7,7 +7,7 @@ use crate::rules::ini_parser::IniFile;
 use crate::rules::ruleset::RuleSet;
 use crate::sim::house_state::{HouseDifficulty, HouseState};
 use crate::sim::rng::SimRng;
-use crate::sim::snapshot::validate_ares_state_for_load;
+use crate::sim::snapshot_restore::validate_ares_state_for_load;
 use crate::sim::superweapon::SuperWeaponInstance;
 use crate::sim::superweapon::cell_receiver_tests::{test_playfield_bounds, test_terrain_cell};
 use crate::sim::superweapon::targeting::super_weapon_target_check;
@@ -353,8 +353,10 @@ fn the_launch_alert_matches_native() {
             let id = sim
                 .spawn_object_at_height(kind, OWNER, rx, ry, 0, 0, &rules)
                 .unwrap();
+            let (entity, status) = sim.substrate.entities.get_with_status(id).unwrap();
             let at = crate::sim::movement::ground_pose::object_get_coords(
-                sim.substrate.entities.get(id).unwrap(),
+                entity,
+                status.on_bridge(),
                 sim.map.resolved_terrain.as_ref(),
             );
             assert_eq!(

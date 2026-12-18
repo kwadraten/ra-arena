@@ -320,9 +320,9 @@ internal static class SelfTest
             Require(Assets.SpawnText(new ArenaConfig { Rules = "full", Crates = true },
                 plan.Rounds[0], [31000, 31001], 0).Contains("Crates=Yes"), "enable crates in native rooms");
             var challenge = MatchPlan.Create(new ArenaConfig { Rules = "full", NativeAiSide = 8, Side = 6, Repeats = 2 },
-                new() { ["iron"] = "iron.cpp-artifact" }, tests, null);
+                new() { ["alpha"] = "alpha.cpp-artifact" }, tests, null);
             string vsAi = Assets.SpawnText(challenge.Settings, challenge.Rounds[1], [31000, 31001], 0);
-            Require(challenge.Bots.Count == 1 && challenge.Rounds[0].Bots is ["iron", "native-brutal"] &&
+            Require(challenge.Bots.Count == 1 && challenge.Rounds[0].Bots is ["alpha", "native-brutal"] &&
                     vsAi.Contains("PlayerCount=1\r\nAIPlayers=1", StringComparison.Ordinal) &&
                     vsAi.Contains("Side=6", StringComparison.Ordinal) &&
                     vsAi.Contains("[HouseCountries]\r\nMulti2=8", StringComparison.Ordinal) &&
@@ -895,7 +895,7 @@ internal static class SelfTest
         var selected = StockMode.Resolve(cfg.GameMode);
         var data = JsonSerializer.SerializeToElement(new
         {
-            width = 72, height = 84, theater = "SNOW", secret = "private-map",
+            name = "XMP10S4.MAP", width = 72, height = 84, theater = "SNOW", secret = "private-map",
             mode = new
             {
                 @namespace = "yr", originalRow = 8, @class = "ManBattle", overrideFile = "MPNavalMD.ini", overrideSha256 = new string('a', 64), includeSha256 = Array.Empty<string>(),
@@ -923,6 +923,7 @@ internal static class SelfTest
         var bytes = BotSession.EncodeObservation(view, "view-v4", ref size);
         string wire = System.Text.Encoding.UTF8.GetString(bytes.Span);
         Require(wire.StartsWith('{') && wire.Contains("\"matchInfo\"") && wire.Contains("\"navalwar\"") &&
+            wire.Contains("\"name\":\"XMP10S4.MAP\"") &&
             !wire.Contains("private-map") && !wire.Contains("MPNavalMD.ini"), "public match info projection");
         Require(!System.Text.Encoding.UTF8.GetString(BotSession.EncodeObservation(
             view with { MatchInfo = null }, null, ref size).Span).Contains("matchInfo"), "legacy JSON shape");
@@ -1022,13 +1023,13 @@ internal static class SelfTest
     private static void CheckMultiSeat()
     {
         var sparse = new MapSeats(2, [2, 6]);
-        var practice = new ArenaConfig { Rules = "full", Lineup = [new("native-vera"), new("iron")] };
-        var adaptive = MatchPlan.Create(practice, new() { ["iron"] = "iron.cpp-artifact" },
+        var practice = new ArenaConfig { Rules = "full", Lineup = [new("native-vera"), new("alpha")] };
+        var adaptive = MatchPlan.Create(practice, new() { ["alpha"] = "alpha.cpp-artifact" },
             Directory.GetCurrentDirectory(), null).ResolveSeats(sparse);
-        Require(practice.Adaptive && adaptive.Rounds[0].Bots is ["iron", "native-vera"] &&
+        Require(practice.Adaptive && adaptive.Rounds[0].Bots is ["alpha", "native-vera"] &&
             adaptive.Rounds[0].ExpectedNativeDifficulty(practice) == "vera", "adaptive seat projection");
         var duel = practice with { Lineup = null, NativeAiSide = 2, NativeAiDifficulty = "Vera" };
-        var duelPlan = MatchPlan.Create(duel, new() { ["iron"] = "iron.cpp-artifact" },
+        var duelPlan = MatchPlan.Create(duel, new() { ["alpha"] = "alpha.cpp-artifact" },
             Directory.GetCurrentDirectory(), null);
         Require(duel.Adaptive && duelPlan.Rounds[0].ExpectedNativeDifficulty(duel) == "vera",
             "adaptive nativeAiSide projection");
@@ -1042,17 +1043,17 @@ internal static class SelfTest
         try { rankedPractice.ValidateCppRun(adaptive, false, false); }
         catch (ArgumentException ex) when (ex.Message.Contains("native-vera")) { refused = true; }
         Require(refused, "reject ranked adaptive practice");
-        var auto = new ArenaConfig { Rules = "full", Lineup = [new("iron"), new("native-brutal")] };
-        RejectSeats(auto with { Lineup = [new("iron", Waypoint: 1), new("native-brutal")] }, sparse, "not a map start");
-        var scheduled = MatchPlan.Create(auto, new() { ["iron"] = "iron.cpp-artifact" },
+        var auto = new ArenaConfig { Rules = "full", Lineup = [new("alpha"), new("native-brutal")] };
+        RejectSeats(auto with { Lineup = [new("alpha", Waypoint: 1), new("native-brutal")] }, sparse, "not a map start");
+        var scheduled = MatchPlan.Create(auto, new() { ["alpha"] = "alpha.cpp-artifact" },
             Directory.GetCurrentDirectory(), null).ResolveSeats(sparse);
         Require(scheduled.Rounds.Single().Seats!.Select(s => s.Waypoint).SequenceEqual([2, 6]), "sparse map starts");
         Require(StockMode.Resolve("yr:navalwar").OriginalRow == 8 && StockMode.Resolve("yr:duel").OriginalRow == 6,
             "stock rows must not use external list indexes");
         var plot = new MapSeats(8, [0, 1, 2, 3, 4, 5, 6, 7]);
-        var bots = new Dictionary<string, string> { ["iron"] = "iron.cpp-artifact", ["rush"] = "rush.cpp-artifact" };
+        var bots = new Dictionary<string, string> { ["alpha"] = "alpha.cpp-artifact", ["rush"] = "rush.cpp-artifact" };
         var cfg = JsonSerializer.Deserialize<ArenaConfig>("""
-            {"rules":"full","players":"max","fill":"iron","repeats":2,
+            {"rules":"full","players":"max","fill":"alpha","repeats":2,
              "lineup":[{"bot":"native-brutal","team":1},{"bot":"rush","team":0,"waypoint":3}]}
             """, Program.Json)!;
         foreach (var size in new[] { 3, 5 })
@@ -1068,7 +1069,7 @@ internal static class SelfTest
                 "fixed AI occupies one catalog slot and is excluded from rotation");
             RejectSeats(room with { FixedAi = [new(0, 3)] }, map, "slot 1..8");
             RejectSeats(room with { FixedAi = [new(8, 3)] }, map, "not a map start");
-            RejectSeats(room with { Lineup = [new("iron", Waypoint: 1)] }, map, "distinct");
+            RejectSeats(room with { Lineup = [new("alpha", Waypoint: 1)] }, map, "distinct");
             RejectSeats(room with { Players = JsonSerializer.SerializeToElement(size) }, map, "at most");
             RejectSeats(room with { GameMode = null }, map, "explicit gameMode");
         }
@@ -1076,20 +1077,20 @@ internal static class SelfTest
         RejectSeats(cfg with { GameMode = "yr:freeforall", Lineup = null, Teams = 2 }, plot, "prohibits teams");
         var ffa = MatchPlan.Create(cfg, bots, Directory.GetCurrentDirectory(), null).ResolveSeats(plot);
         var first = ffa.Rounds[0];
-        Require(ffa.Rounds.Length == 2 && first.Bots is ["rush", "iron", "iron", "iron", "iron", "iron", "iron", "native-brutal"] &&
+        Require(ffa.Rounds.Length == 2 && first.Bots is ["rush", "alpha", "alpha", "alpha", "alpha", "alpha", "alpha", "native-brutal"] &&
             first.BotSeats(ffa.Settings) == 7 && first.NativeSeats(ffa.Settings) == 1 &&
             first.Seats![0].Waypoint == 3 && first.Seats.Select(s => s.Waypoint).Distinct().Count() == 8 &&
-            first.Seats.Select(s => s.Name).Distinct().Count() == 8 && first.Seats[1].Name == "iron-1" &&
+            first.Seats.Select(s => s.Name).Distinct().Count() == 8 && first.Seats[1].Name == "alpha-1" &&
             first.Seats[7] is { Native: true, Team: 1 } &&
             ffa.Rounds[1].Seats![1].Waypoint != first.Seats[1].Waypoint,
             "players:max fills the map, repeats bots, keeps fixed starts and native seats last, rotates starts");
         var teams = MatchPlan.Create(new ArenaConfig { Rules = "full", Players = JsonSerializer.SerializeToElement(4), Teams = 2 },
-            new() { ["iron"] = "iron.cpp-artifact" }, Directory.GetCurrentDirectory(), "1").ResolveSeats(plot);
-        Require(teams.Rounds is [{ } r] && r.Matchup() == "iron+iron vs iron+iron" && r.Team(0) == 0 && r.Team(1) == 1,
+            new() { ["alpha"] = "alpha.cpp-artifact" }, Directory.GetCurrentDirectory(), "1").ResolveSeats(plot);
+        Require(teams.Rounds is [{ } r] && r.Matchup() == "alpha+alpha vs alpha+alpha" && r.Team(0) == 0 && r.Team(1) == 1,
             "teams split the fill round-robin and --round applies after seats resolve");
         RejectSeats(new ArenaConfig { Rules = "full", Players = JsonSerializer.SerializeToElement(5) }, new MapSeats(4, [0, 1, 2, 3]), "at most 4");
-        RejectSeats(new ArenaConfig { Rules = "tactical", Lineup = [new("iron"), new("native-brutal")] }, plot, "rules: full");
-        RejectSeats(new ArenaConfig { Rules = "full", Lineup = [new("iron", Team: 2), new("iron", Team: 2)] }, plot, "same team");
+        RejectSeats(new ArenaConfig { Rules = "tactical", Lineup = [new("alpha"), new("native-brutal")] }, plot, "rules: full");
+        RejectSeats(new ArenaConfig { Rules = "full", Lineup = [new("alpha", Team: 2), new("alpha", Team: 2)] }, plot, "same team");
 
         var outcome = new Outcome("finished", null, "VERA victory", Winners: ["p1", "p3"]);
         var winner = new Score { Bot = "a" };
@@ -1100,7 +1101,7 @@ internal static class SelfTest
 
         static void RejectSeats(ArenaConfig cfg, MapSeats map, string message)
         {
-            try { _ = MatchPlan.Create(cfg, new() { ["iron"] = "iron.cpp-artifact" }, Directory.GetCurrentDirectory(), null).ResolveSeats(map); }
+            try { _ = MatchPlan.Create(cfg, new() { ["alpha"] = "alpha.cpp-artifact" }, Directory.GetCurrentDirectory(), null).ResolveSeats(map); }
             catch (ArgumentException ex) when (ex.Message.Contains(message, StringComparison.Ordinal)) { return; }
             throw new InvalidOperationException("Self-test accepted an invalid multi-seat setup: " + message);
         }
@@ -1111,7 +1112,7 @@ internal static class SelfTest
         var full = new ArenaConfig { Rules = "full" };
         var metadata = new Dictionary<string, object?>();
         const string commit = "0123456789abcdef0123456789abcdef01234567";
-        VeraBackend.RecordHostVersion(metadata, $"host (VR1 v6; vera=0.4.9 upstream={commit} patch=test; replay=7; startup=6)");
+        VeraBackend.RecordHostVersion(metadata, $"host (VR1 v6; vera=0.5.0 upstream={commit} patch=test; replay=7; startup=6)");
         Require(Equals(metadata["veraSubtreeCommit"], commit) && Equals(metadata["veraPatch"], "test")
             && Equals(metadata["veraReplayVersion"], 7) && Equals(metadata["veraStartupVersion"], 6),
             "host provenance and independent format versions");

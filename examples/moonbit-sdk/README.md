@@ -1,4 +1,31 @@
-# RA Arena MoonBit 实验包
+# RA Arena MoonBit 开发者工具包
+
+## 模式说明
+
+RA Arena 的 `gameMode` 对应 VERA20K 从原版 `MPModesMD.ini` 读取的多人模式。VERA20K 将模式覆盖 INI 作为 `RulesLayerKind::GameMode` 规则层，加载在基础 `RULESMD.INI` 之后、地图 `Scenario` 规则之前；模式会改变科技等级、前置建筑和单位可用性，不能只按基础 `rulesmd.ini` 硬编码。模式由对局配置的 `gameMode` 决定，不要从地图名推断模式。
+
+### 读取当前模式
+
+- 用 `mode_domain()` / `mode_domain_is(b"yr")`、`mode_id()` / `mode_id_is(b"...")`、`mode_mode_class()` / `mode_mode_class_is(b"...")`、`mode_original_row()` 读取本席公开的模式快照。
+- `mode_id()` 是下表的小写名称；`mode_original_row()` 返回原版 `MPModesMD.ini` 的启动行号；`mode_domain()` 在标准 YR 对局中为 `"yr"`。
+- `game_mode_class()` / `mode_mode_class()` 返回模式类，可能是 `Battle`、`FreeForAll`、`Cooperative` 或 `ManBattle`。`ManBattle` 被 `megawealth`、`duel`、`meatgrind`、`navalwar` 共用，**不能只凭模式类判断具体玩法**，应优先使用 `mode_id_is(...)` 或 `mode_original_row()`。
+- 函数返回 `None` 或 `*_is(...)` 返回 false（缺少能力或宿主未提供公开信息）时保持未知，不要从模式类或地图推测具体规则；只依据本步公开候选、`tech_allowed`、`starting_unit` 和规则查询决策。
+- 模式的最终影响以 `rule_*`、`technology`、`tech_allowed`、`starting_unit` 等公开查询结果和本步候选为准。
+
+| `mode_id_is` 名称 | 配置值 | `mode_original_row()` | `mode_mode_class()` | 覆盖文件与主要规则影响（VERA20K 源码） |
+| --- | --- | --- | --- | --- |
+| `battle` | `yr:battle` | 1 | `Battle` | `MPBattleMD.ini`：标准多人对战，仅设置 `AlliesAllowed=yes`，无额外科技限制 |
+| `freeforall` | `yr:freeforall` | 2 | `FreeForAll` | `MPFreeForAllMD.ini`：`AlliesAllowed=no`，禁止结盟的自由混战 |
+| `cooperative` | `yr:cooperative` | 3 | `Cooperative` | `MPCoopMD.ini`：合作任务模式；RA Arena 使用 2 名外部控制者与 2 个固定 AI 的队伍配置 |
+| `megawealth` | `yr:megawealth` | 5 | `ManBattle` | `MPMWMD.ini`：各类矿石 `GrowthPercentage`/`SpreadPercentage` 设为 0（矿石不生长、不蔓延）；`HARV`/`CMIN`/`SMIN`、各矿场和矿石精炼器设为 `TechLevel=11`；工程师可作为起始单位，部分工厂、雷达、船厂前置改为兵营/电厂加建造厂等 |
+| `duel` | `yr:duel` | 6 | `ManBattle` | `MPDuelMD.ini`：将 `DOG`/`ADOG` 设为允许作为起始单位，`MTNK`/`E1`/`GGI`/`HTNK`/`E2`/`INIT`/`LTNK` 设为不允许作为起始单位；其余规则沿用基础规则 |
+| `meatgrind` | `yr:meatgrind` | 7 | `ManBattle` | `MPMeatMD.ini`：纯地面战斗，多个海军/空军/高级单位、超武、高科技建筑与船厂设为 `TechLevel=11`，保留基础地面战与基础防御 |
+| `navalwar` | `yr:navalwar` | 8 | `ManBattle` | `MPNavalMD.ini`：海战模式，禁用主战坦克、高级地面单位、多类空军/特殊单位和超武（`TechLevel=11`），海军与部分基础单位仍可用 |
+| `teamgame` | `yr:teamgame` | 9 | `Battle` | `MPTeamMD.ini`：`MustAlly=yes`、`AllyChangeAllowed=no`，要求预先组队并锁定同盟 |
+
+其中 `TechLevel=11` 表示被模式覆盖到正常多人科技上限之外，从而阻止该类型在正常生产链中建造；开局已配置的单位仍可能存在。最终可用性以本席公开规则和本步候选为准。自定义或未知模式 ID（如合成样例中的 `custom`）应保留未知并按公开规则处理。显式模式的配置与主机要求见 [docs/matches.md](../../docs/matches.md#实验模式与固定-ai)。
+
+## 其他说明
 
 导出包自测需要 Python 3.11 或更新版本、MoonBit 工具链和本地 RA Arena Wasm 测试宿主。在包目录运行 `python selftest.py --worker PATH_TO_WORKER`，把参数替换成宿主可执行文件路径。如果 PATH 中已有 `ra-arena-wasm-worker`，可以省略该参数。脚本在本机运行自己编译的示例，不需要游戏素材。
 
@@ -14,7 +41,7 @@
 
 `opening/bot.mbt` 演示盟军建造、训练和移动。使用一辆基地车开局。原版电脑席需要主动领取产品，Arena 的人类席自动领取，`TakeProduct` 在该宿主返回 `Unsupported`。放置查询仅支持本席可见的合法候选，不能从缺失的结果推断地形。技术名称查询限于本席已知类型。
 
-用 `game_mode_class()` 读取标准 `GameMode` 属性对应的模式类。海战、生死斗、巨富和抢地盘都可能返回 `ManBattle`。需要识别具体模式时，读取 `mode_domain()` 和 `mode_id()`，保留未知 ID。未提供相应公开信息时返回 `None`，此时不要从模式类推断具体规则。
+用 `game_mode_class()` 读取标准 `GameMode` 属性对应的模式类。海战、生死斗、巨富和抢地盘都可能返回 `ManBattle`。需要识别具体模式时，读取 `mode_domain()` 和 `mode_id()`，保留未知 ID。未提供相应公开信息时返回 `None`，此时不要从模式类推断具体规则。完整模式表与读取方式见上文「模式说明」。
 
 包内 `arena.toml` 的 `queries` 按房间信息、房间选项、类型规则、当前目标和地图知识分组。每个字段列出可用函数或 `get` 属性。`support` 记录本席可用的导入、回调、属性、订单、范围和名称种类。`Placeable` 只支持正向筛选可放置候选。本席自动收取移动产品，`TakeProduct` 会返回 `Unsupported`。
 
@@ -36,7 +63,7 @@
 
 `initial_mcv_redeploy()` 读取开局重部署设置，`current_mcv_redeploy()` 读取最近一次公开更新的值。两组函数覆盖 `arena.toml` 中 `room_strings` 的全部房间选项。用 `revision()` 和 `effective_frame()` 查看最近更新的版本及生效帧。缺少快照、字段或宿主支持时，数值和开关返回 `None`，明确关闭才返回 `Some(false)`。
 
-`map_width()`、`map_height()` 以格为单位。用 `map_theater_is(b"SNOW")`、`map_coordinates_is(b"rx-ry")` 判断环境和坐标系。未匹配也可能是信息缺失。`competitor_seats()` 排除预留 AI，`mode_original_row()` 返回已知的原版启动行。
+`map_name()` / `map_name_is(b"XMP32S8.MAP")` 读取地图文件名或逻辑名（不含路径）；`map_width()`、`map_height()` 以格为单位。用 `map_theater_is(b"SNOW")`、`map_coordinates_is(b"rx-ry")` 判断环境和坐标系。未匹配也可能是信息缺失。`competitor_seats()` 排除预留 AI，`mode_original_row()` 返回已知的原版启动行。
 
 多目标阶段用 `objective_kind_is(b"all")` 或 `objective_kind_is(b"any")` 判断组合方式。条件序号从 0 起，最多 8 项。例如 `goal_kind_is(0, b"score")` 和 `goal_points(0)` 读取第一项的分数要求。`goal_target_is(1, b"site1")` 可核对第二项是否指向已公开的同一站点。条件均描述防守队的任务。
 

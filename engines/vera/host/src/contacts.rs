@@ -3,8 +3,8 @@ use vera20k_core::{
     rules::{object_type::ObjectType, ruleset::RuleSet},
     sim::{
         cell_rect::cell_is_in_playfield_height_aware, cloak_disguise::VisualCharacterQuery,
-        game_entity::GameEntity, intern::InternedId, movement::locomotor::MovementLayer,
-        vision::cell_shroud_lattice,
+        game_entity::GameEntity, intern::InternedId, mission::MissionCom,
+        movement::locomotor::MovementLayer, vision::cell_shroud_lattice,
         world::Simulation,
     },
 };
@@ -29,14 +29,85 @@ pub fn relation(sim: &Simulation, viewer: InternedId, owner: InternedId) -> Rela
     }
 }
 
-pub fn in_world(e: &GameEntity) -> bool {
-    e.is_active()
-        && e.is_alive()
-        && !e.in_limbo()
-        && e.lifecycle.cell_marked()
-        && !e.passenger_role().is_inside_transport()
-        && e.active_tube().is_none()
-        && e.movement_layer_or_ground() != MovementLayer::Underground
+pub fn in_world(sim: &Simulation, id: u64, e: &GameEntity) -> bool {
+    #[cfg(vera_adaptive)]
+    {
+        let _ = (sim, id);
+        e.is_active()
+            && e.is_alive()
+            && !e.in_limbo()
+            && e.lifecycle.cell_marked()
+            && !e.passenger_role().is_inside_transport()
+            && e.active_tube().is_none()
+            && e.movement_layer_or_ground() != MovementLayer::Underground
+    }
+    #[cfg(not(vera_adaptive))]
+    {
+        let entities = sim.entities();
+        entities.is_active(id)
+            && entities.is_alive(id)
+            && !entities.in_limbo(id)
+            && entities.status(id).is_some_and(|s| s.cell_marked())
+            && !e.passenger_role().is_inside_transport()
+            && e.active_tube().is_none()
+            && e.movement_layer_or_ground() != MovementLayer::Underground
+    }
+}
+
+pub(crate) fn mission_matches(
+    sim: &Simulation,
+    id: u64,
+    matches: impl FnOnce(&MissionCom) -> bool,
+) -> bool {
+    #[cfg(vera_adaptive)]
+    {
+        sim.entities()
+            .get(id)
+            .is_some_and(|entity| matches(&entity.mission))
+    }
+    #[cfg(not(vera_adaptive))]
+    {
+        sim.entities()
+            .mission(id)
+            .is_some_and(|mission| matches(&mission))
+    }
+}
+
+pub(crate) fn health_current(sim: &Simulation, id: u64) -> Option<i32> {
+    #[cfg(vera_adaptive)]
+    {
+        sim.entities().get(id).map(|entity| entity.health.current())
+    }
+    #[cfg(not(vera_adaptive))]
+    {
+        sim.entities().health(id).map(|health| health.current())
+    }
+}
+
+pub(crate) fn is_offline(sim: &Simulation, id: u64) -> bool {
+    #[cfg(vera_adaptive)]
+    {
+        sim.entities()
+            .get(id)
+            .is_some_and(|entity| entity.deactivated.is_offline())
+    }
+    #[cfg(not(vera_adaptive))]
+    {
+        sim.entities().status(id).is_some_and(|status| status.is_offline())
+    }
+}
+
+pub(crate) fn is_warped_out(sim: &Simulation, id: u64) -> bool {
+    #[cfg(vera_adaptive)]
+    {
+        sim.entities()
+            .get(id)
+            .is_some_and(|entity| entity.is_warped_out())
+    }
+    #[cfg(not(vera_adaptive))]
+    {
+        sim.entities().is_warped_out(id)
+    }
 }
 
 pub fn category(e: &GameEntity, ty: &ObjectType) -> &'static str {
@@ -110,7 +181,7 @@ pub fn visible_contact(
 ) -> Option<(&'static str, Relation)> {
     let e = sim.entities().get(id)?;
     let ty = vera20k_core::sim::world::entity_object_type(sim.interner(), e, rules)?;
-    if !in_world(e) || ty.invisible || ty.invisible_in_game {
+    if !in_world(sim, id, e) || ty.invisible || ty.invisible_in_game {
         return None;
     }
     let relation = relation(sim, viewer, e.owner());

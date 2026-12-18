@@ -13,12 +13,8 @@ const ADAPTIVE: &str =
 #[cfg(vera_adaptive)]
 pub const IDENTITY: &str = ADAPTIVE;
 #[cfg(not(vera_adaptive))]
-pub const IDENTITY: &str = BASELINE;
-const BASELINE: &str =
-    "vera=0.4.9 upstream=f46268e28d6e987c5215e007f5135b5a49f8d723 patch=arena-2";
-
-const PREVIOUS: &str =
-    "vera=0.4.9 upstream=f46268e28d6e987c5215e007f5135b5a49f8d723 patch=arena-1";
+pub const IDENTITY: &str = "vera=0.5.0 upstream=f13dd5b215f15ef6f887d689600f1a4b94aff509 patch=arena-3";
+const BASELINE: &str = IDENTITY;
 
 #[derive(Deserialize)]
 struct Version {
@@ -61,7 +57,7 @@ fn route(reader: impl std::io::Read) -> Result<Route> {
     }
     match key {
         (Some(ADAPTIVE), 7) => Ok(Route::Adaptive),
-        (Some(BASELINE | PREVIOUS) | None, 7) => Ok(Route::Local),
+        (Some(BASELINE) | None, 7) => Ok(Route::Local),
         // v0.4.3 Arena logs predate the provenance field.
         (None, 6) => Ok(Route::Legacy),
         _ => bail!("incompatible engine or diagnostic replay version"),
@@ -119,7 +115,7 @@ mod tests {
 
     #[test]
     fn defense_clock_requires_the_new_engine_but_old_starts_still_play() {
-        for engine in [None, Some(PREVIOUS), Some(IDENTITY)] {
+        for engine in [None, Some(IDENTITY)] {
             let mut data = serde_json::json!({
                 "arena_engine":engine, "header":{"version":7}, "startup":{"version":6}
             });

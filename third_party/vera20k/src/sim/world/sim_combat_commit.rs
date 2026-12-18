@@ -359,13 +359,13 @@ impl Simulation {
                 bridge_state_changed: false,
             };
         }
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         let observed_direct = match &visit {
             crate::sim::combat::world_fire::FireVisit::Direct { id, .. } => Some(*id),
             crate::sim::combat::world_fire::FireVisit::Building { id, .. } => Some(*id),
             _ => None,
         };
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(id) = observed_direct {
             crate::sim::combat::receiver_fixture::observe_fire_visit(self, id, "entry");
         }
@@ -418,7 +418,7 @@ impl Simulation {
             fire_events,
         )
         .commit(self, rules, frame_effects);
-        #[cfg(test)]
+        #[cfg(any(test, feature = "test-support"))]
         if let Some(id) = observed_direct {
             crate::sim::combat::receiver_fixture::observe_fire_visit(self, id, "return");
         }
@@ -583,7 +583,7 @@ pub(super) fn prepare_fired_wave(
                 terrain,
                 shared_cell_dummy,
                 rules,
-                event.target.projectile_target(terrain_objects, terrain),
+                crate::sim::combat::target_projectile_target(event.target, terrain_objects, terrain),
             )?
         }
         crate::sim::combat::TargetKind::Cell(rx, ry) => {
@@ -961,11 +961,7 @@ impl Simulation {
                     let receiver = match receiver_object {
                         CellObject::Entity(id)
                             if Some(id) != firer
-                                && self
-                                    .substrate
-                                    .entities
-                                    .get(id)
-                                    .is_some_and(|actor| actor.is_live_on_map()) =>
+                                && self.substrate.entities.is_live_on_map(id) =>
                         {
                             let event = crate::sim::combat::EntityDamageEvent::direct_receiver(
                                 id,
@@ -1385,7 +1381,7 @@ pub fn receive_own_health_c4(
     id: u64,
     rules: &RuleSet,
 ) {
-    let Some(health) = entities.get(id).map(|e| e.health.current()) else {
+    let Some(health) = entities.health(id).map(|h| h.current()) else {
         return;
     };
     let warhead = interner.intern(&rules.bridge_warheads.c4_name);
@@ -1745,10 +1741,14 @@ impl Simulation {
         use crate::sim::combat::fire_error::FireError;
         use crate::sim::combat::fire_error_world::FireSubject;
         let sim = &*self;
-        let ready = sim.substrate.entities.get(id).is_some_and(|firer| {
-            firer.lifecycle.object_alive()
-                && !firer.lifecycle.in_limbo()
-                && sim.object_type(firer.type_ref(), rules).is_some_and(|obj| {
+        let ready = sim
+            .substrate
+            .entities
+            .get_with_status(id)
+            .is_some_and(|(firer, status)| {
+                status.is_object_alive()
+                    && !status.in_limbo()
+                    && sim.object_type(firer.type_ref(), rules).is_some_and(|obj| {
                     FireSubject {
                         occupancy: &sim.substrate.occupancy,
                         entities: &sim.substrate.entities,

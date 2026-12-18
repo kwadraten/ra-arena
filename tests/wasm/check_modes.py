@@ -47,7 +47,7 @@ def check_layer(host, game, work, engine, replay, manifest, mode, negative):
     print("Mode selection, map and layer pins and legacy verification passed", flush=True)
 
 
-def check_output(output, mode, expected, digest, start, snapshots):
+def check_output(output, mode, expected, digest, start, snapshots, map_name):
     manifest = json.loads((output / "manifest.json").read_bytes())
     metadata = manifest["roundHashes"]["1"]
     assert len(metadata["effectiveMode"]["overrideSha256"]) == 64
@@ -85,7 +85,8 @@ def check_output(output, mode, expected, digest, start, snapshots):
                 assert info.get("baseRevision") == (revision or None)
                 revision += 1
                 assert info["revision"] == revision and info["effectiveFrame"] == row["frame"]
-                assert set(info["map"]) == {"width", "height", "theater", "coordinates"}
+                assert set(info["map"]) == {"name", "width", "height", "theater", "coordinates"}
+                assert info["map"]["name"] == map_name
                 assert info["mode"]["id"] == mode
                 prerequisites = set(info["stockPrerequisitesMet"])
                 for rule in info["typeRules"]:
@@ -149,7 +150,8 @@ def check_variants(work, arena, host, game, cpp, local):
                 next(stream)
                 opening = json.loads(next(stream))["observation"]["matchInfo"]
             assert opening["competitorSeats"] == count
-            assert not any(x in json.dumps(opening).lower() for x in ("yikuaidi", manifest["mapSha256"], "plot"))
+            assert opening["map"]["name"] == ("YiKuaiDiOre.yrm" if alias == "plot-ore" else "YiKuaiDi.yrm")
+            assert not any(x in json.dumps(opening).lower() for x in (manifest["mapSha256"], "plot"))
             assert opening["currentOptions"]["mcvRedeploy"] is redeploy
             yield output / f"replays/round-{row['id']}.json", row["stateHash"], 64
     assert len(hashes) == 2
@@ -190,7 +192,7 @@ def run(arena, host, game, cpp, module, variants, report_path):
                                 "--trace-bot", "Moon"], timeout=120, cwd=ROOT)
                 # The CLI returns 2 for the intentional frame cap.
                 assert run_result.returncode == 2
-                row = check_output(output, mode, expected, digest, start, snapshots)
+                row = check_output(output, mode, expected, digest, start, snapshots, filename)
                 assert output in snapshots
                 state = row["run"]["stateHash"]
                 trial = row.pop("run")

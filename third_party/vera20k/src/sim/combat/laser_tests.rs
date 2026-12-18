@@ -685,7 +685,7 @@ fn production_frame_orders_laser_update_before_delayed_support_birth() {
     sim.resolve_type_handles(&rules);
     sim.session.set_binary_frame_for_test(200);
     let to = ProjectileCoord::new(3600, 2700, 0);
-    let source = sim.substrate.entities.get_mut(tower).unwrap();
+    let (source, mission) = sim.substrate.entities.get_mut_with_mission(tower).unwrap();
     source
         .building
         .pending_building_fire
@@ -695,7 +695,7 @@ fn production_frame_orders_laser_update_before_delayed_support_birth() {
         )));
     source.building.prism_support_count.set_for_test(2);
     source.mission_leaf.set_building_ready_latch(1);
-    source.mission.apply_test_fixture(MissionTestFixture {
+    mission.apply_test_fixture(MissionTestFixture {
         current: MissionId::from_known(MissionType::Guard),
         suspended: MissionId::NONE,
         queued: MissionId::NONE,
@@ -747,10 +747,88 @@ fn production_frame_orders_laser_update_before_delayed_support_birth() {
     assert!(source.building.pending_building_fire.pending().is_none());
     assert_eq!(source.building.prism_support_count.count(), 0);
     assert_eq!(
-        source.seldom.rearm_timer.timer(),
+        sim.substrate.entities.rearm_timer(tower).unwrap().timer(),
         CdTimer::from_raw(
             expected["actor_after"]["rearm"][0].as_i64().unwrap() as i32,
             expected["actor_after"]["rearm"][1].as_i64().unwrap() as i32,
         )
     );
+}
+
+#[test]
+fn phobos_single_color_laser_uses_single_color_variant_with_inner_rgb() {
+    let rules = fixture_rules(&json!({
+        "phobos": true,
+        "house_color": false,
+        "single_color": true,
+        "inner": [240, 80, 40],
+        "outer": [10, 20, 30],
+    }));
+    let mut sim = Simulation::new();
+    place(&mut sim, 1, "UNIT", EntityCategory::Unit, [1280, 1280, 0]);
+    place(&mut sim, 2, "TARGET", EntityCategory::Unit, [1536, 1280, 0]);
+    let birth = *laser::create(
+        &sim.substrate.entities,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &mut sim.lifecycle_outputs,
+        sim.map.resolved_terrain.as_ref(),
+        &sim.map.shared_cell_dummy,
+        &rules,
+        1,
+        crate::sim::projectile::ProjectileTarget::Entity(2),
+        0,
+        rules.weapon("LaserProbe").unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(birth.color, LaserColor::SingleColor([240, 80, 40]));
+
+    // `create_effect` also routes IsSingleColor=yes to LaserColor::SingleColor.
+    let output_start = sim.lifecycle_outputs.len();
+    laser::create_effect(
+        &sim.session,
+        &mut sim.lifecycle_outputs,
+        None,
+        ProjectileCoord::new(1280, 1280, 0),
+        ProjectileCoord::new(1536, 1280, 0),
+        rules.weapon("LaserProbe").unwrap(),
+        crate::sim::projectile::ProjectileTarget::Entity(2),
+        true,
+    );
+    let effect = sim.lifecycle_outputs[output_start..]
+        .iter()
+        .find_map(|output| match output {
+            LifecycleOutput::LaserCreated(birth) => Some(*birth),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(effect.color, LaserColor::SingleColor([240, 80, 40]));
+
+    // IsHouseColor=yes keeps precedence over IsSingleColor=yes.
+    let both_rules = fixture_rules(&json!({
+        "phobos": true,
+        "house_color": true,
+        "single_color": true,
+        "inner": [240, 80, 40],
+    }));
+    let owner = sim.intern("Americans");
+    let house_birth = *laser::create(
+        &sim.substrate.entities,
+        &sim.interner,
+        &sim.terrain_objects,
+        &sim.session,
+        &mut sim.lifecycle_outputs,
+        sim.map.resolved_terrain.as_ref(),
+        &sim.map.shared_cell_dummy,
+        &both_rules,
+        1,
+        crate::sim::projectile::ProjectileTarget::Entity(2),
+        0,
+        both_rules.weapon("LaserProbe").unwrap(),
+        None,
+    )
+    .unwrap();
+    assert_eq!(house_birth.color, LaserColor::House(owner));
 }

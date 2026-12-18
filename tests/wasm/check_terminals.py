@@ -83,8 +83,8 @@ def run(arena, host, game, cpp, viewer):
                 assert (score["wins"], score["losses"], score["points"]) == (2, 0, 6)
                 assert result["nativeAiProof"]["difficulty"] == "easy"
             manifest = json.loads((output / "manifest.json").read_bytes())
-            assert manifest["veraVersion"] == "0.4.9" and manifest["veraPatch"] == "arena-2"
-            assert manifest["veraSubtreeCommit"] == "f46268e28d6e987c5215e007f5135b5a49f8d723"
+            assert manifest["veraVersion"] == "0.5.0" and manifest["veraPatch"] == "arena-3"
+            assert manifest["veraSubtreeCommit"] == "f13dd5b215f15ef6f887d689600f1a4b94aff509"
             assert manifest["veraReplayVersion"] == 7 and manifest["veraStartupVersion"] == 6
             assert "VR1 v6" in manifest["hostVersion"]
             cases.append((output, result, winners))
@@ -152,7 +152,7 @@ def run(arena, host, game, cpp, viewer):
                     if viewer:
                         check_viewer(viewer, game, replay, ticks, data["header"]["tick_hz"])
                     assert subprocess.check_output([*plain, replay], cwd=work, text=True, timeout=60) == report
-                reject(data | dict(arena_engine=data["arena_engine"].replace("arena-2", "arena-1")))
+                reject(data | dict(arena_engine=data["arena_engine"].replace("arena-3", "arena-2")))
                 reject(data | dict(startup=data["startup"] | dict(arena_defense=False)))
                 reject(data | dict(ticks=ticks + [ticks[-1]]))
             else:

@@ -79,9 +79,9 @@ fn ice_starts_see_their_real_footprint_and_deploy() {
         for (i, &owner) in game.owners.iter().enumerate() {
             let (x, y) = game.starts[i];
             assert!(
-                sim.entities().iter_sorted().any(|(_, e)| {
+                sim.entities().iter_sorted().any(|(id, e)| {
                     e.owner() == owner
-                        && e.is_alive()
+                        && sim.entities().is_alive(id)
                         && (e.position.rx(), e.position.ry()) == (x - 1, y - 1)
                         && entity_object_type(sim.interner(), e, &rt.resources.rules)
                             .is_some_and(|kind| kind.construction_yard)

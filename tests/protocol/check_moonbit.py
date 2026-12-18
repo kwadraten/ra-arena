@@ -70,7 +70,7 @@ with tempfile.TemporaryDirectory() as tmp:
             move = dict(first, tick=3, frame=1024, units=[unit], buildings=[yard, power, barracks], actions=[])
             if mode:
                 first["matchInfo"] = dict(revision=1, effectiveFrame=0, competitorSeats=2, role="competitor",
-                    map=dict(width=42, height=42, theater="SNOW", coordinates="rx-ry"),
+                    map=dict(name="XMP02T2.MAP", width=42, height=42, theater="SNOW", coordinates="rx-ry"),
                     mode=dict(domain="yr", id=mode, modeClass="ManBattle", originalRow=row),
                     initialOptions=options, currentOptions=options, rulesState="unknown", typeRules=[],
                     objectiveState="none", objectives=[])

@@ -16,7 +16,7 @@
 //! ```
 //!
 //! Retail assets are not in the repo, so these are `#[ignore]`d and additionally
-//! skip gracefully when no retail root resolves (the `RA2_DIR` → `config.toml`
+//! skip gracefully when no retail root resolves (the `RA2_DIR` → `VERA.INI`
 //! order the rest of the tree uses). Run them with:
 //!
 //! ```text
@@ -240,9 +240,9 @@ fn print_tick_table(rows: &[TickRow]) {
 fn prepare_commanding_house(scenario: &mut crate::headless_scenario::HeadlessScenario) -> String {
     let sim = &mut scenario.runtime.simulation;
     let existing: Vec<String> = sim
-        .houses
+        .test_parts().houses
         .keys()
-        .map(|id| sim.interner.resolve(*id).to_string())
+        .map(|id| sim.test_parts().interner.resolve(*id).to_string())
         .collect();
     println!("map roster houses: {existing:?}");
     let name = existing
@@ -251,12 +251,12 @@ fn prepare_commanding_house(scenario: &mut crate::headless_scenario::HeadlessSce
         .cloned()
         .unwrap_or_else(|| {
             let name = "Americans".to_string();
-            let id = sim.interner.intern(&name);
-            sim.houses
+            let id = sim.test_parts_mut().interner.intern(&name);
+            sim.test_parts_mut().houses
                 .register(HouseState::new(id, 0, None, true, 10_000, 10));
             name
         });
-    for house in sim.houses.values_mut() {
+    for house in sim.test_parts_mut().houses.values_mut() {
         house.set_multiplay_passive_for_test(true);
     }
     name
@@ -306,18 +306,18 @@ fn diagnose_rejected_order(
         let movement_zone = entity.locomotor.as_ref().map(|loco| loco.movement_zone());
         println!(
             "in_playfield={} speed_type={:?} movement_zone={:?}",
-            entity.in_playfield(),
+            sim.entities().in_playfield(entity_id),
             speed_type,
             movement_zone
         );
         println!(
             "zone_grid: {}, resolved_terrain: {}, playfield_bounds: {:?}",
-            sim.map.zone_grid.is_some(),
-            sim.map.resolved_terrain.is_some(),
+            sim.test_parts().map.zone_grid.is_some(),
+            sim.test_parts().map.resolved_terrain.is_some(),
             sim.playfield_bounds().is_some(),
         );
         if let Some(zones) = sim
-            .map
+            .test_parts().map
             .zone_grid
             .as_ref()
             .and_then(|grid| grid.map_for(movement_zone.unwrap_or(MovementZone::Normal)))
@@ -458,10 +458,10 @@ fn issue_ordinary_move(
 ///    Foot+5E0 route at least once while it was on the deck. Without this the
 ///    test could pass by the two units never meeting.
 #[test]
-#[ignore = "requires a retail RA2/YR install (RA2_DIR or config.toml)"]
+#[ignore = "requires a retail RA2/YR install (RA2_DIR or VERA.INI)"]
 fn tank_repathing_around_a_deck_blocker_stays_on_the_bridge_layer() {
     let Some(retail) = retail_dir() else {
-        eprintln!("SKIPPED: no retail root (set RA2_DIR or provide config.toml)");
+        eprintln!("SKIPPED: no retail root (set RA2_DIR or provide VERA.INI)");
         return;
     };
     let _ = crate::util::logging::init_stderr_logger("warn");
@@ -599,10 +599,10 @@ fn tank_repathing_around_a_deck_blocker_stays_on_the_bridge_layer() {
         };
         let loco_layer = entity.movement_layer_or_ground();
         let row = TickRow {
-            tick: sim.session.tick(),
+            tick: sim.test_parts().session.tick(),
             cell,
             z: entity.position.z(),
-            on_bridge: entity.on_bridge(),
+            on_bridge: sim.entities().on_bridge(entity.stable_id()),
             terrain_level: facts.ground_level,
             structural: facts.bridge_structural,
             bridge_walkable: facts.bridge_walkable,
@@ -624,9 +624,9 @@ fn tank_repathing_around_a_deck_blocker_stays_on_the_bridge_layer() {
                 .copied()
                 .expect("the park cell is on the path grid");
             blocker_parked = Some((
-                sim.session.tick(),
+                sim.test_parts().session.tick(),
                 parked.position.z(),
-                parked.on_bridge(),
+                sim.entities().on_bridge(blocker),
                 deck.bridge_structural,
                 deck.ground_level,
                 cell,
@@ -927,7 +927,7 @@ fn record_until(
         let loco_layer = entity.movement_layer_or_ground();
         if entity.category() == crate::map::entities::EntityCategory::Infantry
             && facts.bridge_structural
-            && !entity.on_bridge()
+            && !sim.entities().on_bridge(entity_id)
         {
             use crate::sim::movement::locomotor::MovementLayer;
             let occupation = sim
@@ -961,10 +961,10 @@ fn record_until(
             );
         }
         rows.push(TickRow {
-            tick: sim.session.tick(),
+            tick: sim.test_parts().session.tick(),
             cell,
             z: entity.position.z(),
-            on_bridge: entity.on_bridge(),
+            on_bridge: sim.entities().on_bridge(entity.stable_id()),
             terrain_level: facts.ground_level,
             structural: facts.bridge_structural,
             bridge_walkable: facts.bridge_walkable,
@@ -1083,7 +1083,7 @@ fn order_under_high_span(map_file: &str, unit_type: &str) -> Option<UnderSpanRun
         println!(
             "spawned {unit_type} id={entity_id} at {start_cell:?} z={} on_bridge={}",
             entity.position.z(),
-            entity.on_bridge()
+            scenario.sim().entities().on_bridge(entity_id)
         );
     }
 
@@ -1091,10 +1091,10 @@ fn order_under_high_span(map_file: &str, unit_type: &str) -> Option<UnderSpanRun
     // through the ordinary tick lane, nothing disabled.
     let owner_id = scenario
         .sim()
-        .interner
+        .test_parts().interner
         .get(&owner_name)
         .expect("owner interned");
-    let execute_tick = scenario.sim().session.tick() + 1;
+    let execute_tick = scenario.sim().test_parts().session.tick() + 1;
     scenario
         .runtime
         .advance_frame(
@@ -1218,7 +1218,7 @@ fn judge_under_span_run(run: &UnderSpanRun, unit_type: &str, map_file: &str) {
 /// (`0x0073F51A`) and reads the terrain's own land row at `0x0073FAB5`. The
 /// Rust class (`world::object_entry`) answers every ground-layer mover.
 #[test]
-#[ignore = "requires a retail RA2/YR install (RA2_DIR or config.toml)"]
+#[ignore = "requires a retail RA2/YR install (RA2_DIR or VERA.INI)"]
 fn tank_ordered_under_hills_high_bridge_crosses_all_four_ground_lanes() {
     let Some(run) = order_under_high_span("Hills.mmx", "MTNK") else {
         return;
@@ -1254,7 +1254,7 @@ fn tank_ordered_under_hills_high_bridge_crosses_all_four_ground_lanes() {
 /// rejection. The user also observed this crossing in original YR. This is a
 /// Rust movement regression, not a native pixel or full path-sequence golden.
 #[test]
-#[ignore = "requires a retail RA2/YR install (RA2_DIR or config.toml)"]
+#[ignore = "requires a retail RA2/YR install (RA2_DIR or VERA.INI)"]
 fn infantry_ordered_under_hills_high_bridge_crosses_all_four_ground_lanes() {
     if retail_dir().is_none() {
         return;
@@ -1310,7 +1310,7 @@ fn infantry_ordered_under_hills_high_bridge_crosses_all_four_ground_lanes() {
 /// Hills tank run: the Unit entry contract admits the riverbed beneath the span
 /// for a mover whose own land row is open there.
 #[test]
-#[ignore = "requires a retail RA2/YR install (RA2_DIR or config.toml)"]
+#[ignore = "requires a retail RA2/YR install (RA2_DIR or VERA.INI)"]
 fn hover_tank_ordered_under_bay_of_pigs_high_bridge_crosses_all_four_ground_lanes() {
     let Some(run) = order_under_high_span("BayOPigs.mmx", "ROBO") else {
         return;
@@ -1348,7 +1348,7 @@ fn hover_tank_ordered_under_bay_of_pigs_high_bridge_crosses_all_four_ground_lane
 /// Move is admitted and the route crosses every lane at the riverbed's height.
 /// A Rust movement regression on retail data, not a native capture.
 #[test]
-#[ignore = "requires a retail RA2/YR install (RA2_DIR or config.toml)"]
+#[ignore = "requires a retail RA2/YR install (RA2_DIR or VERA.INI)"]
 fn ship_ordered_under_bay_of_pigs_high_bridge_crosses_all_four_lanes() {
     if retail_dir().is_none() {
         return;
@@ -1392,10 +1392,10 @@ fn ship_ordered_under_bay_of_pigs_high_bridge_crosses_all_four_lanes() {
 /// what stops a later reader concluding that water is why under-span movement
 /// never works.
 #[test]
-#[ignore = "requires a retail RA2/YR install (RA2_DIR or config.toml)"]
+#[ignore = "requires a retail RA2/YR install (RA2_DIR or VERA.INI)"]
 fn tank_cannot_reach_the_riverbed_beside_bay_of_pigs_high_bridge() {
     let Some(retail) = retail_dir() else {
-        eprintln!("SKIPPED: no retail root (set RA2_DIR or provide config.toml)");
+        eprintln!("SKIPPED: no retail root (set RA2_DIR or provide VERA.INI)");
         return;
     };
     use crate::rules::locomotor_type::SpeedType;
@@ -1412,7 +1412,7 @@ fn tank_cannot_reach_the_riverbed_beside_bay_of_pigs_high_bridge() {
     );
     for cell in [under_a, under_b] {
         let rt = sim
-            .map
+            .test_parts().map
             .resolved_terrain
             .as_ref()
             .and_then(|t| t.cell(cell.0, cell.1))
@@ -1452,10 +1452,10 @@ fn tank_cannot_reach_the_riverbed_beside_bay_of_pigs_high_bridge() {
 /// sub-questions the rows ask, and because it pins the layered-occupancy
 /// behaviour that nothing else in the tree exercises.
 #[test]
-#[ignore = "requires a retail RA2/YR install (RA2_DIR or config.toml)"]
+#[ignore = "requires a retail RA2/YR install (RA2_DIR or VERA.INI)"]
 fn deck_and_ground_under_one_high_bridge_cell_are_separate_occupancy_planes() {
     let Some(retail) = retail_dir() else {
-        eprintln!("SKIPPED: no retail root (set RA2_DIR or provide config.toml)");
+        eprintln!("SKIPPED: no retail root (set RA2_DIR or provide VERA.INI)");
         return;
     };
     let _ = crate::util::logging::init_stderr_logger("warn");
@@ -1547,20 +1547,20 @@ fn deck_and_ground_under_one_high_bridge_cell_are_separate_occupancy_planes() {
         return;
     };
     let (under_z, under_on_bridge) = {
-        let entity = scenario
+        let (entity, status) = scenario
             .sim()
             .entities()
-            .get(under_id)
+            .get_with_status(under_id)
             .expect("under mover present");
-        (entity.position.z(), entity.on_bridge())
+        (entity.position.z(), status.on_bridge())
     };
     println!("under mover placed on {shared:?}: z={under_z} on_bridge={under_on_bridge}");
 
     // Both entities exist, on one cell, at two heights.
-    let deck_still = scenario
+    let (deck_still, deck_still_status) = scenario
         .sim()
         .entities()
-        .get(deck_id)
+        .get_with_status(deck_id)
         .expect("deck mover still present");
     assert_eq!(
         (deck_still.position.rx(), deck_still.position.ry()),
@@ -1568,7 +1568,7 @@ fn deck_and_ground_under_one_high_bridge_cell_are_separate_occupancy_planes() {
         "placing a mover under the deck displaced the mover on it"
     );
     assert!(
-        deck_still.on_bridge(),
+        deck_still_status.on_bridge(),
         "placing a mover under the deck cleared the deck mover's on_bridge flag"
     );
     assert_eq!(
@@ -1613,17 +1613,17 @@ fn deck_and_ground_under_one_high_bridge_cell_are_separate_occupancy_planes() {
     );
 
     // The deck mover is untouched by all of it.
-    let deck_end = scenario
+    let (deck_end, deck_end_status) = scenario
         .sim()
         .entities()
-        .get(deck_id)
+        .get_with_status(deck_id)
         .expect("deck mover survived the under mover's drive");
     println!(
         "deck mover after the under drive: cell ({},{}) z={} on_bridge={}",
         deck_end.position.rx(),
         deck_end.position.ry(),
         deck_end.position.z(),
-        deck_end.on_bridge()
+        deck_end_status.on_bridge()
     );
     assert_eq!(
         (deck_end.position.rx(), deck_end.position.ry()),
@@ -1631,7 +1631,7 @@ fn deck_and_ground_under_one_high_bridge_cell_are_separate_occupancy_planes() {
         "the deck mover moved while a unit drove out from underneath it"
     );
     assert!(
-        deck_end.on_bridge(),
+        deck_end_status.on_bridge(),
         "the deck mover lost on_bridge while a unit drove out from underneath it"
     );
 }

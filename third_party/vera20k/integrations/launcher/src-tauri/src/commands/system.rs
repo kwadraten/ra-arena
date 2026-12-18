@@ -190,3 +190,4 @@ pub fn request_window_attention(app: AppHandle, critical: Option<bool>) -> Resul
         .map_err(|e| format!("Failed to request window attention: {e}"))?;
     Ok(true)
 }
+

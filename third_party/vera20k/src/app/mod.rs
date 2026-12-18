@@ -144,7 +144,7 @@ pub(crate) use vera20k_app_leaf::app::session_types;
 pub(crate) use vera20k_app_leaf::app::process_assets;
 #[cfg(all(test, tests_app_leaf_host))]
 mod process_assets_session_tests;
-use vera20k_app_leaf::app::process_exit;
+pub(crate) use vera20k_app_leaf::app::process_exit;
 use vera20k_app_leaf::app::process_random;
 #[cfg(any(feature = "telemetry-dashboard", feature = "perf"))]
 pub(crate) use vera20k_app_leaf::app::process_stats;
@@ -164,6 +164,7 @@ use vera20k_app_leaf::app::saved_games_page;
 pub(crate) use vera20k_app_leaf::app::scenario_catalog;
 pub(crate) use vera20k_app_services::app::services_protocol;
 pub(crate) use vera20k_app_frontend::app::shell_campaign;
+pub(crate) mod shell_capture_driver;
 pub(crate) mod shell_cursor_context;
 pub(crate) mod shell_driver;
 pub(crate) use vera20k_app_online::app::shell_lan;
@@ -194,6 +195,7 @@ pub(crate) mod shell_wol_driver;
 pub(crate) use vera20k_app_presentation::app::sidebar_projection;
 pub(crate) use vera20k_app_leaf::app::spawn_frame_cost;
 pub(crate) mod spawn_probe;
+pub(crate) mod start_probe;
 pub(crate) use vera20k_app_services::app::spawn_room;
 use vera20k_app_leaf::app::startup;
 mod state;
@@ -285,9 +287,9 @@ pub struct App {
     #[cfg(all(feature = "arena", not(target_arch = "wasm32")))]
     arena_control: Option<arena_control::Control>,
     startup_failure: Option<String>,
-    /// `--mod <folder>` or `--no-mod`, in place of config.toml's choice.
+    /// `--mod <folder>` or `--no-mod`, in place of VERA.INI's choice.
     mod_switch: Option<mods::ModSwitch>,
-    /// Make sure config.toml names a game folder before the window opens
+    /// Make sure VERA.INI names a game folder before the window opens
     /// ([`app_bundle`]).
     ask_for_game_folder: bool,
     /// Set while `window_event` re-dispatches the mouse events a touch meant
@@ -485,7 +487,7 @@ impl App {
     }
 
     /// Before the window opens, ask for the Yuri's Revenge folder until
-    /// config.toml names one: a launch from the macOS app bundle or the Linux
+    /// VERA.INI names one: a launch from the macOS app bundle or the Linux
     /// AppImage.
     pub fn ask_for_game_folder_first(&mut self) {
         self.ask_for_game_folder = true;
@@ -537,12 +539,15 @@ impl App {
 
         let mut app = Self::default();
         app.replay_request = Some(ReplayLaunchRequest {
-            replay: std::sync::Arc::clone(&request.replay),
-            retail_dir: request.retail_dir.clone(),
+            replay: std::sync::Arc::clone(request.replay()),
+            retail_dir: request.retail_dir().to_path_buf(),
             capture_output: None,
-            replay_sha256: request.replay_sha256.clone(),
-            map_beside: request.map_beside.clone(),
+            replay_sha256: request.replay_sha256().to_owned(),
+            map_beside: request.map_beside().map(str::to_owned),
             video: Some(request.clone()),
+            live: None,
+            arena: false,
+            display_colors: Vec::new(),
         });
         app.hidden_run = hidden_run::DesktopRun::new(hidden_run::HiddenRun::ReplayVideo(Box::new(
             crate::app::diagnostics::replay_video::session::ReplayVideoSession::new(request),

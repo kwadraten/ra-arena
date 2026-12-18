@@ -69,6 +69,7 @@ internal sealed record BotSuperWeaponTimer(
     int FramesRemaining);
 
 internal sealed record MapInfo(
+    string Name,
     int Width,
     int Height,
     string Coordinates,

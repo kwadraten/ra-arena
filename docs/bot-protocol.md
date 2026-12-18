@@ -48,7 +48,7 @@ C++ 提交的正式赛道是 `kind: "cpp"`，`path` 指向预构建 staging 目�
 
 ### 公开规则的增量与恢复
 
-协商 `match-info-v1` 后，显式模式在首步发送本席完整的 `matchInfo`。无变化的决策可以省略它。增量的 `baseRevision` 必须等于已缓存版本，`revision` 必须比它大 1。新类型按代码追加，房间选项、前置满足列表和目标以该次更新为准。`effectiveFrame` 等于本次观测帧。
+协商 `match-info-v1` 后，显式模式在首步发送本席完整的 `matchInfo`。`matchInfo.map` 公开 `name`（地图文件名或逻辑名，不含路径）、`width`、`height`、`coordinates` 和 `theater`。无变化的决策可以省略它。增量的 `baseRevision` 必须等于已缓存版本，`revision` 必须比它大 1。新类型按代码追加，房间选项、前置满足列表和目标以该次更新为准。`effectiveFrame` 等于本次观测帧。
 
 实时模式下，前次决策仍在执行时会跳过发送。若跳过期间有更新，恢复发送时会给出没有 `baseRevision` 的完整快照，包含截至当前帧该席已获知的全部公开类型。完整快照可跨过版本号，接收方应替换旧缓存。遇到缺少对应基线的增量仍应拒绝。换局时清空缓存。
 

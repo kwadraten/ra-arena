@@ -43,7 +43,7 @@ pub(super) fn diplomacy_row(sim: &crate::sim::world::Simulation, owner: &str) ->
 }
 
 pub(super) fn disguise_inputs(
-    match_state: &MatchState,
+    match_state: &TacticalMatchView<'_>,
     rules: Option<&crate::rules::ruleset::RuleSet>,
     entity: &crate::sim::game_entity::GameEntity,
 ) -> Result<Value> {
@@ -60,7 +60,7 @@ pub(super) fn disguise_inputs(
         // The record the draw reads (`presentation::frame`).
         let frame = match_state
             .match_presentation
-            .frame(&match_state.sim_runtime)
+            .frame(match_state.sim_runtime)
             .context("presentation frame absent")?;
         let entity = frame
             .object(entity.stable_id())
@@ -123,7 +123,11 @@ pub(super) fn retask_observation(entity: &crate::sim::game_entity::GameEntity) -
     })
 }
 
-pub(super) fn prism_observation(entity: &crate::sim::game_entity::GameEntity, frame: i32) -> Value {
+pub(super) fn prism_observation(
+    entities: &crate::sim::entity_store::EntityStore,
+    entity: &crate::sim::game_entity::GameEntity,
+    frame: i32,
+) -> Value {
     use crate::sim::world::DelayedFire;
     if entity.category() != crate::map::entities::EntityCategory::Structure {
         return Value::Null;
@@ -138,10 +142,13 @@ pub(super) fn prism_observation(entity: &crate::sim::game_entity::GameEntity, fr
             DelayedFire::SupportBeam { to } => json!({"mode": 2,
             "payload": {"to": [to.x, to.y, to.z]}, "remaining": pending.remaining_ticks()}),
         });
+    let rearm_timer = entities
+        .rearm_timer(entity.stable_id())
+        .unwrap_or_default();
     json!({"support_count": entity.building.prism_support_count, "pending": pending,
-        "rearm": {"start": entity.seldom.rearm_timer.start_frame(),
-                  "duration": entity.seldom.rearm_timer.duration(),
-                  "remaining": entity.seldom.rearm_timer.remaining(frame)}})
+        "rearm": {"start": rearm_timer.start_frame(),
+                  "duration": rearm_timer.duration(),
+                  "remaining": rearm_timer.remaining(frame)}})
 }
 
 pub(super) fn fire_observation(
@@ -155,7 +162,7 @@ pub(super) fn fire_observation(
     json!({"last_fire_frame": hot.last_fire_frame().frame(),
         "body_counter": hot.body_frame_counter(),
         "stage_value": hot.stage().value(),
-        "rearm": timer_observation(entity.seldom.rearm_timer.timer(), frame)})
+        "rearm": timer_observation(hot.rearm_timer().timer(), frame)})
 }
 
 fn timer_observation(timer: crate::sim::timer::CdTimer, frame: i32) -> Value {
@@ -253,7 +260,7 @@ pub(super) struct MapLaserObservation {
 }
 
 impl MapLaserObservation {
-    pub(super) fn capture(match_state: &MatchState) -> Result<Self> {
+    pub(super) fn capture(match_state: &TacticalMatchView<'_>) -> Result<Self> {
         let runtime = match_state
             .sim_runtime
             .runtime()
@@ -367,7 +374,7 @@ pub(super) struct MapElectricBoltObservation {
 }
 
 impl MapElectricBoltObservation {
-    pub(super) fn capture(match_state: &MatchState) -> Result<Self> {
+    pub(super) fn capture(match_state: &TacticalMatchView<'_>) -> Result<Self> {
         let runtime = match_state
             .sim_runtime
             .runtime()
@@ -651,7 +658,7 @@ pub(super) struct MapFrameObservation {
 /// In particular, a missing/out-of-view A sample remains null rather than
 /// claiming the shader's disabled/out-of-bounds neutral fallback was sampled.
 pub(super) fn terrain_render_observation(
-    match_state: &MatchState,
+    match_state: &TacticalMatchView<'_>,
     gpu: &crate::render::gpu::GpuContext,
     rx: u16,
     ry: u16,
@@ -688,7 +695,7 @@ pub(super) fn terrain_render_observation(
         ]
     });
     let camera = [match_state.input.camera_x(), match_state.input.camera_y()];
-    let a_source = (!match_state.control.sandbox_full_visibility())
+    let a_source = (!match_state.presentation_flags.sandbox_full_visibility)
         .then_some(presentation.atlases().shroud_buffer())
         .flatten();
     let a_center = center.and_then(|point| {

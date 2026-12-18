@@ -7,7 +7,6 @@ import subprocess
 import tempfile
 
 from check_worker import ROOT, CASES
-
 PREFIX = "Maps\\Yuri's Revenge\\"
 
 
@@ -72,7 +71,8 @@ def run(arena, game, host, ini, cpp=None, land_rush=None):
                 assert result["winner"] is None and result["reason"] == "Unverified external objective"
             else:
                 assert opening["objectiveState"] == "none" and not opening["objectives"]
-            assert all(key not in json.dumps(opening) for key in ("lobby", "Briefing", "sha256", ".ini", room["map"]))
+            assert opening["map"]["name"] == Path(room["map"]).name
+            assert all(key not in json.dumps(opening) for key in ("lobby", "Briefing", "sha256", ".ini"))
             replay = output / "replays/round-1.json"
             engine = output / "engine/round-1.json"
             verify = [host, "verify", "--ra2-dir", game, "--replay", replay]

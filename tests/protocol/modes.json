@@ -38,6 +38,7 @@
       "competitorSeats": 2,
       "role": "competitor",
       "map": {
+        "name": "XMP02T2.MAP",
         "width": 42,
         "height": 42,
         "theater": "SNOW",
@@ -167,6 +168,7 @@
       "competitorSeats": 2,
       "role": "competitor",
       "map": {
+        "name": "XMP02T2.MAP",
         "width": 42,
         "height": 42,
         "theater": "SNOW",
@@ -296,6 +298,7 @@
       "competitorSeats": 2,
       "role": "competitor",
       "map": {
+        "name": "XMP02T2.MAP",
         "width": 42,
         "height": 42,
         "theater": "SNOW",
@@ -425,6 +428,7 @@
       "competitorSeats": 2,
       "role": "competitor",
       "map": {
+        "name": "XMP02T2.MAP",
         "width": 42,
         "height": 42,
         "theater": "SNOW",

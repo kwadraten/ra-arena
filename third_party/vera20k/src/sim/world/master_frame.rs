@@ -21,7 +21,7 @@ use crate::sim::building_power::ares_refresh_temporal_factories;
 use crate::sim::combat::CombatLightRequest;
 use crate::sim::combat::ScreenShakeUpdate;
 use crate::sim::light_sources::LightingSources;
-use crate::sim::scenario_post_map::refresh_bridge_runtime_after_crate_mark;
+use crate::sim::world::bridge_orchestrator::refresh_bridge_runtime_after_crate_mark;
 use crate::sim::scenario_session::ScenarioSession;
 use crate::sim::world::FrameChannel;
 use crate::sim::world::SimFireEvent;
@@ -240,7 +240,7 @@ struct LogicRequest<'a> {
 }
 
 impl Simulation {
-    pub(crate) fn has_suspended_frame(&self) -> bool {
+    pub fn has_suspended_frame(&self) -> bool {
         self.frame_continuation.is_some()
     }
 }
@@ -274,6 +274,29 @@ pub(crate) fn take_frame_step_trace(frame_step_trace: &mut FrameStepTrace) -> Ve
 
 impl Simulation {
     #[cfg(any(test, feature = "test-support"))]
+    pub fn advance_master_frame_tick_for_test(
+        &mut self,
+        commands: &[CommandEnvelope],
+        rules: &RuleSet,
+        overlay_registry: Option<&OverlayTypeRegistry>,
+        tick_ms: u32,
+        lane: TickLane,
+        poll_triggers: bool,
+        effects: &mut FrameEffects<'_>,
+    ) -> Result<TickResult, FrameAdvanceError> {
+        self.advance_master_frame(
+            commands,
+            rules,
+            overlay_registry,
+            tick_ms,
+            lane,
+            poll_triggers,
+            effects,
+        )
+        .map(MasterFrameOutput::into_tick)
+    }
+
+    #[cfg(any(test, feature = "test-support"))]
     pub fn advance_master_frame_for_test(
         &mut self,
         commands: &[CommandEnvelope],
@@ -296,6 +319,16 @@ impl Simulation {
         .map(|_| ())
     }
 
+    /// A frame's Dummy stamps are simulation state, so no frame may run on
+    /// a thread that holds a detached run of its Dummy, where they would
+    /// stamp a private word (the game draw holds one while it draws).
+    fn debug_assert_dummy_attached(&self) {
+        debug_assert!(
+            !self.effective_shared_cell_dummy().detached_on_this_thread(),
+            "a simulation frame ran inside a detached run of its Dummy"
+        );
+    }
+
     /// Advance exactly one authoritative simulation frame.
     ///
     /// This is the sole Main_Tick-shaped entry point, reached in production
@@ -315,6 +348,7 @@ impl Simulation {
         poll_triggers: bool,
         effects: &mut FrameEffects<'_>,
     ) -> Result<MasterFrameOutput, FrameAdvanceError> {
+        self.debug_assert_dummy_attached();
         if self.frame_continuation.is_some() {
             return Err(FrameAdvanceError::new(
                 self.session.tick(),
@@ -695,12 +729,14 @@ impl Simulation {
                     );
             }
             FrameStep::Radiation => {
+                let mut light_deltas = Vec::new();
                 self.radiation.tick_decay(
                     self.session.binary_frame(),
                     rules,
                     self.map.resolved_terrain.as_ref(),
-                    &mut self.lighting_sources,
+                    &mut light_deltas,
                 );
+                self.lighting_sources.apply_radiation_deltas(light_deltas);
                 // `LightSourceClass::UpdateLightConverts @ 0x00554D50`
                 // (0x0055B5EA..0x0055B5F1, a 6 ms budget) applies the cell
                 // light converts a deferred light change queued. Every light
@@ -838,71 +874,59 @@ impl Simulation {
                 // and passengers board in their class PerCellProcess.
             }
             FrameStep::LocalAnims => {
-                // A visit can make and end local anims. The walk visits those
-                // that stood when it began, as a copy of the list would; an
-                // ended one's visit did nothing. It reads the list a stretch
-                // at a time, so most anims cost it no search of the list.
-                let end = self.substrate.anims.local_id_end();
-                let mut stretch = [0; 64];
-                let mut cursor = None;
-                loop {
-                    let count = self
-                        .substrate
-                        .anims
-                        .local_ids_after(cursor, end, &mut stretch);
-                    let Some(&last) = stretch[..count].last() else {
-                        break;
-                    };
-                    cursor = Some(last);
-                    for &id in &stretch[..count] {
-                        // No expiry reaches a presentation anim, which nothing
-                        // lists: it ends with its owner's UnInit instead
-                        // (`AnimConstructorInput::Presentation`).
-                        if presentation_anim_orphaned(
-                            &self.substrate.entities,
-                            &self.substrate.anims,
+                let callbacks = self.substrate.anims.advance_local_clocks(
+                    &self.interner,
+                    rules,
+                    self.session.binary_frame(),
+                    overlay_registry.is_some(),
+                );
+                for id in callbacks {
+                    // Owner expiry already concealed an attached flash.
+                    // Retire it here before another animation step.
+                    if presentation_anim_orphaned(
+                        &self.substrate.entities,
+                        &self.substrate.anims,
+                        id,
+                    ) {
+                        destroy_anim(
+                            self.object_placement_scope_depth(),
+                            &mut self.substrate,
+                            &mut self.interner,
+                            &self.building_upgrade_art_names,
+                            &mut self.terrain_objects,
+                            &self.ore_growth_config,
+                            &mut self.ore_growth_state,
+                            &self.session,
+                            &mut self.scenario_rng,
+                            &mut self.native_unique_ids,
+                            &mut self.fog,
+                            &mut self.lifecycle_test_events,
+                            &mut self.sound_events,
+                            &mut self.projectiles,
+                            &mut self.waves,
+                            &mut self.expiry_listeners,
+                            &mut self.map.resolved_terrain,
+                            &self.map.shared_cell_dummy,
+                            &mut self.map.overlay_grid,
+                            &mut self.map.smudge_grid,
+                            &mut self.dirty_cells,
+                            &self.power_states,
+                            &mut self.alpha_shapes,
                             id,
-                        ) {
-                            destroy_anim(
-                                self.object_placement_scope_depth(),
-                                &mut self.substrate,
-                                &mut self.interner,
-                                &self.building_upgrade_art_names,
-                                &mut self.terrain_objects,
-                                &self.ore_growth_config,
-                                &mut self.ore_growth_state,
-                                &self.session,
-                                &mut self.scenario_rng,
-                                &mut self.native_unique_ids,
-                                &mut self.fog,
-                                &mut self.lifecycle_test_events,
-                                &mut self.sound_events,
-                                &mut self.projectiles,
-                                &mut self.waves,
-                                &mut self.expiry_listeners,
-                                &mut self.map.resolved_terrain,
-                                &self.map.shared_cell_dummy,
-                                &mut self.map.overlay_grid,
-                                &mut self.map.smudge_grid,
-                                &mut self.dirty_cells,
-                                &self.power_states,
-                                &mut self.alpha_shapes,
-                                id,
-                                rules,
-                            );
-                            continue;
-                        }
-                        frame.bridge_state_changed |= self
-                            .visit_anim(id, rules, overlay_registry, effects)
-                            .map_err(|error| {
-                                FrameAdvanceError::new(
-                                    self.session.tick(),
-                                    self.session.binary_frame(),
-                                    id,
-                                    error.to_string(),
-                                )
-                            })?;
+                            rules,
+                        );
+                        continue;
                     }
+                    frame.bridge_state_changed |= self
+                        .visit_anim(id, rules, overlay_registry, effects)
+                        .map_err(|error| {
+                            FrameAdvanceError::new(
+                                self.session.tick(),
+                                self.session.binary_frame(),
+                                id,
+                                error.to_string(),
+                            )
+                        })?;
                 }
                 // The presentation particle systems, which no Logic slot
                 // holds, run after it as the presentation anims do.
@@ -1538,6 +1562,7 @@ impl Simulation {
         rules: &RuleSet,
         effects: &mut FrameEffects<'_>,
     ) -> Result<SimFrameOutput, FrameAdvanceError> {
+        self.debug_assert_dummy_attached();
         if !self.trigger_movie_waiting() {
             return Err(FrameAdvanceError::new(
                 self.session.tick(),
@@ -1675,6 +1700,7 @@ impl Simulation {
         rules: &RuleSet,
         effects: &mut FrameEffects<'_>,
     ) -> Result<SimFrameOutput, FrameAdvanceError> {
+        self.debug_assert_dummy_attached();
         if pending_outcome_wait(&self.frame_continuation).is_none() {
             return Err(FrameAdvanceError::new(
                 self.session.tick(),
@@ -1793,12 +1819,13 @@ impl Simulation {
         rules: &RuleSet,
         effects: &mut FrameEffects<'_>,
     ) -> Result<SimFrameOutput, FrameAdvanceError> {
+        self.debug_assert_dummy_attached();
         self.resume_failed_network_frame(rules, Some(rules.overlay_registry()), effects)
     }
 
     /// Resume a diagnostic replay with the same optional table its frame started with.
     #[cfg(any(test, feature = "test-support"))]
-    pub(crate) fn resume_after_network_failure_for_test(
+    pub fn resume_after_network_failure_for_test(
         &mut self,
         rules: &RuleSet,
         overlay_registry: Option<&OverlayTypeRegistry>,
@@ -1893,6 +1920,7 @@ impl Simulation {
         rules: &RuleSet,
         effects: &mut FrameEffects<'_>,
     ) -> Result<SimFrameOutput, FrameAdvanceError> {
+        self.debug_assert_dummy_attached();
         if !pending_network_wait(&self.frame_continuation) {
             return Err(FrameAdvanceError::new(
                 self.session.tick(),
@@ -1934,7 +1962,7 @@ impl Simulation {
 
 impl Simulation {
     // ARENA-PATCH(15): score the last committed Arena state without another Logic tick.
-    pub(in crate::sim) fn arena_finalize_score_tail(&mut self) -> Option<SimFrameOutput> {
+    pub fn arena_finalize_score_tail(&mut self) -> Option<SimFrameOutput> {
         if self.has_suspended_frame() || !self.latch_terminal_score() {
             return None;
         }
@@ -1981,7 +2009,17 @@ impl Simulation {
                 &self.houses,
             )
     }
+}
 
+// ARENA-PATCH(3): the snapshot crate reads Arena flags through this projection.
+impl Simulation {
+    pub fn arena_replay_flags(&self) -> (bool, bool, bool) {
+        (
+            self.arena_effect_rules,
+            self.arena_no_brute_recycle,
+            self.arena_defense,
+        )
+    }
 }
 
 fn collect_frame_output(

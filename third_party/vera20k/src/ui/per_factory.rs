@@ -14,7 +14,7 @@
 //! - Part of `ui/` — NEVER depends on `assets/`, `render/`, `audio/`, or `net/`.
 
 use crate::sim::intern::InternedId;
-use crate::sim::production::{PlayerFactorySlotView, ProductionCategory};
+use crate::sim::production_types::{PlayerFactorySlotView, ProductionCategory};
 use crate::ui::sidebar::{Rect, SidebarTab};
 
 /// Width over height of a cameo's picture with its baked name left out: the
@@ -140,8 +140,8 @@ pub fn slot_status(slot: &PlayerFactorySlotView) -> FactoryStatus {
 
 /// The waiting orders `types` (oldest first) as queue places: runs of one
 /// type with their length, at most `places` of them.
-pub fn queue_places(types: &[InternedId], places: usize) -> Vec<(InternedId, usize)> {
-    let mut runs: Vec<(InternedId, usize)> = Vec::new();
+pub fn queue_places<T: Copy + Eq>(types: &[T], places: usize) -> Vec<(T, usize)> {
+    let mut runs: Vec<(T, usize)> = Vec::new();
     for &type_id in types {
         match runs.last_mut() {
             Some((last, count)) if *last == type_id => *count += 1,

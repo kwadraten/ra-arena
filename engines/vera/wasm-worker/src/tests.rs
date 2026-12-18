@@ -276,7 +276,7 @@ fn public_rules_are_seat_local_and_survive_quiet_frames() {
         v.frame = 16 * (revision - 1);
         v.match_info = Some(serde_json::from_value(serde_json::json!({
             "revision":revision,"baseRevision":base,"effectiveFrame":v.frame,
-            "map":{"width":64,"height":64,"coordinates":"rx-ry","theater":"SNOW"},
+            "map":{"name":"XMP02T2.MAP","width":64,"height":64,"coordinates":"rx-ry","theater":"SNOW"},
             "mode":{"domain":"yr","id":"duel","modeClass":"ManBattle","originalRow":6},
             "competitorSeats":2,"role":"competitor","initialOptions":options,"currentOptions":options,
             "rulesState":"partial","typeRules":[{"code":code,"price":500,"power":-10,"access":"allowed"}],

@@ -13,12 +13,12 @@ use serde_json::{Value, json};
 
 fn zone_snapshot(sim: &Simulation, name: &str) -> Value {
     super::super::bridge_test_evidence::navigation_snapshot(
-        sim.map.zone_grid.as_ref(),
-        sim.map.resolved_terrain.as_ref(),
-        sim.map.bridge_state.as_ref(),
-        sim.map.overlay_grid.as_ref(),
-        sim.session.binary_frame(),
-        sim.session.tick(),
+        sim.test_parts().map.zone_grid.as_ref(),
+        sim.test_parts().map.resolved_terrain.as_ref(),
+        sim.test_parts().map.bridge_state.as_ref(),
+        sim.test_parts().map.overlay_grid.as_ref(),
+        sim.test_parts().session.binary_frame(),
+        sim.test_parts().session.tick(),
         name,
         [(68, 74), (69, 74), (64, 69), (66, 69)],
     )
@@ -32,7 +32,7 @@ fn capture_probe(
     name: &str,
 ) -> Value {
     let actor = sim.entities().get(engineer).unwrap();
-    let owner = sim.interner.resolve(actor.owner()).to_owned();
+    let owner = sim.test_parts().interner.resolve(actor.owner()).to_owned();
     assert!(
         (sim.apply_command_with_overlays(
             crate::sim::command::CommandSender::Player(None),
@@ -48,9 +48,10 @@ fn capture_probe(
         .is_ok()
     );
     let mut snapshot = zone_snapshot(sim, name);
-    let actor = sim.entities().get(engineer).unwrap();
+    let (actor, actor_hot) = sim.entities().get_with_hot(engineer).unwrap();
+    let actor_status = actor_hot.status();
     let object = sim
-        .interner
+        .test_parts().interner
         .object_type(actor.type_ref(), &resources.rules)
         .unwrap();
     let destination = actor
@@ -60,26 +61,26 @@ fn capture_probe(
         .walk_destination()
         .unwrap();
     let navigation_coord = foot_navigation_coordinate(
-        &sim.substrate.entities,
-        sim.map.resolved_terrain.as_ref(),
+        &sim.test_parts().substrate.entities,
+        sim.test_parts().map.resolved_terrain.as_ref(),
         engineer,
     )
     .unwrap();
     let query = json!({
-        "actor": engineer, "hut":hut, "type":sim.interner.resolve(actor.type_ref()),
+        "actor": engineer, "hut":hut, "type":sim.test_parts().interner.resolve(actor.type_ref()),
         "movement_zone": object.movement_zone.matrix_row(), "speed_type":format!("{:?}",object.speed_type),
-        "position":actor.position, "on_bridge":actor.on_bridge(), "in_playfield":actor.in_playfield(),
-        "mission_only":actor.is_mission_only(), "lifecycle":actor.lifecycle,
+        "position":actor.position, "on_bridge":actor_status.on_bridge(), "in_playfield":actor_status.in_playfield(),
+        "mission_only":actor.is_mission_only(), "lifecycle":actor_status.lifecycle(),
         "tube":actor.low_bridge_tube_state, "locomotor":actor.locomotor,
-        "mission":actor.mission, "navigation":actor.navigation,
-        "team_present":sim.team_script_vm.team_for_member(engineer).is_some(),
+        "mission":actor_hot.mission(), "navigation":actor.navigation,
+        "team_present":sim.test_parts().team_script_vm.team_for_member(engineer).is_some(),
         "navigation_coord":navigation_coord, "destination_coord":destination,
         "current_coord":crate::sim::movement::ground_pose::position_world_coord(&actor.position),
-        "allow_destination_fringe":foot_allows_outside_playfield(sim.playfield_bounds(), &sim.substrate.entities, &sim.session, &*sim.team_script_vm, sim.map.resolved_terrain.as_ref(), engineer, object.is_train).unwrap(),
+        "allow_destination_fringe":foot_allows_outside_playfield(sim.playfield_bounds(), &sim.test_parts().substrate.entities, &sim.test_parts().session, &*sim.test_parts().team_script_vm, sim.test_parts().map.resolved_terrain.as_ref(), engineer, object.is_train).unwrap(),
     });
     eprintln!("BRIDGE_ENGINEER_PROBE {name}: {query}");
     let before = sim
-        .map
+        .test_parts().map
         .resolved_terrain
         .as_ref()
         .unwrap()
@@ -88,12 +89,12 @@ fn capture_probe(
     let connected = foot_path_zone_precheck(
         sim.playfield_bounds(),
         sim.playfield_size_height(),
-        &sim.substrate.entities,
-        &sim.interner,
-        &sim.session,
-        &*sim.team_script_vm,
-        sim.map.zone_grid.as_ref(),
-        sim.map.resolved_terrain.as_ref(),
+        &sim.test_parts().substrate.entities,
+        &sim.test_parts().interner,
+        &sim.test_parts().session,
+        &*sim.test_parts().team_script_vm,
+        sim.test_parts().map.zone_grid.as_ref(),
+        sim.test_parts().map.resolved_terrain.as_ref(),
         engineer,
         destination,
         &resources.rules,
@@ -101,7 +102,7 @@ fn capture_probe(
     .unwrap();
     snapshot["queries"] = json!([{ "input":query, "connected":connected,
         "dummy_before":format!("{before:?}"),
-        "dummy_after":format!("{:?}",sim.map.resolved_terrain.as_ref().unwrap().shared_cell_dummy().snapshot()),
+        "dummy_after":format!("{:?}",sim.test_parts_mut().map.resolved_terrain.as_ref().unwrap().shared_cell_dummy().snapshot()),
     }]);
     snapshot
 }
@@ -118,13 +119,13 @@ fn retail_hills_engineer_cliff_start_is_rejected() {
         .entities()
         .values()
         .find_map(|e| {
-            (runtime.simulation.interner.resolve(e.type_ref()) == "CABHUT"
+            (runtime.simulation.test_parts().interner.resolve(e.type_ref()) == "CABHUT"
                 && (e.position.rx(), e.position.ry()) == (68, 74))
                 .then_some(e.stable_id())
         })
         .unwrap();
-    let owner = runtime.simulation.session.current_house().unwrap();
-    let owner_name = runtime.simulation.interner.resolve(owner).to_owned();
+    let owner = runtime.simulation.test_parts().session.current_house().unwrap();
+    let owner_name = runtime.simulation.test_parts().interner.resolve(owner).to_owned();
     // This zone/restore negative control supplies an already-resident actor
     // on Rock, whose native Foot speed is zero. Object5F4F1B..5F4F4A
     // bypasses ordinary +1AC admission under the authored A8E7AC scope;
@@ -143,7 +144,7 @@ fn retail_hills_engineer_cliff_start_is_rejected() {
         .unwrap()
     });
     assert!(!object_placement_scope_active(
-        runtime.simulation.object_placement_scope.depth()
+        runtime.simulation.test_parts().object_placement_scope.depth()
     ));
     let bytes = GameSnapshot::save_validated(
         &runtime.simulation,
@@ -170,8 +171,8 @@ fn retail_hills_engineer_cliff_start_is_rejected() {
     let header = &scenario.map.header;
     let output = json!({
         "schema_version":1,"native_size":[header.width,header.height],
-        "width":scenario.sim().map.zone_grid.as_ref().unwrap().width(),
-        "height":scenario.sim().map.zone_grid.as_ref().unwrap().height(),
+        "width":scenario.sim().test_parts().map.zone_grid.as_ref().unwrap().width(),
+        "height":scenario.sim().test_parts().map.zone_grid.as_ref().unwrap().height(),
         "local_size":[header.local_left,header.local_top,header.local_width,header.local_height],
         "map_hash":format!("{:016x}",scenario.map.ini.content_hash()),
         "rules_hash":format!("{:016x}",scenario.runtime.resources.rules.simulation_config_hash()),
@@ -235,7 +236,7 @@ fn retail_hills_engineer_enters_hut_and_repairs() {
         .entities()
         .values()
         .find_map(|e| {
-            (runtime.simulation.interner.resolve(e.type_ref()) == "CABHUT"
+            (runtime.simulation.test_parts().interner.resolve(e.type_ref()) == "CABHUT"
                 && (e.position.rx(), e.position.ry()) == (68, 74))
                 .then_some(e.stable_id())
         })
@@ -243,7 +244,7 @@ fn retail_hills_engineer_enters_hut_and_repairs() {
     let start = (66, 76);
     let cell = runtime
         .simulation
-        .map
+        .test_parts().map
         .resolved_terrain
         .as_ref()
         .unwrap()
@@ -254,7 +255,7 @@ fn retail_hills_engineer_enters_hut_and_repairs() {
     assert_eq!(
         runtime
             .simulation
-            .substrate
+            .test_parts().substrate
             .occupancy
             .first_building_on_layer(
                 start.0,
@@ -263,8 +264,8 @@ fn retail_hills_engineer_enters_hut_and_repairs() {
             ),
         None
     );
-    let owner = runtime.simulation.session.current_house().unwrap();
-    let owner_name = runtime.simulation.interner.resolve(owner).to_owned();
+    let owner = runtime.simulation.test_parts().session.current_house().unwrap();
+    let owner_name = runtime.simulation.test_parts().interner.resolve(owner).to_owned();
     let engineer = runtime
         .simulation
         .spawn_object_with_overlay_registry(
@@ -279,7 +280,7 @@ fn retail_hills_engineer_enters_hut_and_repairs() {
         .unwrap();
     let command = CommandEnvelope::new(
         owner,
-        runtime.simulation.session.tick() + 1,
+        runtime.simulation.test_parts().session.tick() + 1,
         Command::CaptureBuilding {
             engineer_id: engineer,
             target_building_id: hut,
@@ -302,10 +303,11 @@ fn retail_hills_engineer_enters_hut_and_repairs() {
                 &mut crate::sim::world::FrameEffects::default(),
             )
             .unwrap();
-        let actor = runtime.simulation.entities().get(engineer);
+        let actor = runtime.simulation.entities().get_with_hot(engineer);
         if approach_snapshot.is_none()
-            && actor.is_some_and(|e| (e.position.rx(), e.position.ry()) == (67, 75))
+            && actor.is_some_and(|(e, _)| (e.position.rx(), e.position.ry()) == (67, 75))
         {
+            let (e, hot) = actor.unwrap();
             approach_snapshot = Some((
                 GameSnapshot::save_validated(
                     &runtime.simulation,
@@ -314,12 +316,12 @@ fn retail_hills_engineer_enters_hut_and_repairs() {
                     "Engineer approaching bridge hut",
                     0,
                 ),
-                engineer_navigation_state(actor.unwrap()),
+                engineer_navigation_state(e, hot.mission()),
             ));
         }
-        let mut state = actor.map_or(Value::Null, |e| {
+        let mut state = actor.map_or(Value::Null, |(e, hot)| {
             json!({
-                "position":e.position,"lifecycle":e.lifecycle,"mission":e.mission,
+                "position":e.position,"lifecycle":hot.status().lifecycle(),"mission":hot.mission(),
                 "navigation":e.navigation,"locomotor":e.locomotor,
             })
         });
@@ -333,7 +335,7 @@ fn retail_hills_engineer_enters_hut_and_repairs() {
         }
         repaired = runtime
             .simulation
-            .map
+            .test_parts().map
             .resolved_terrain
             .as_ref()
             .unwrap()
@@ -341,7 +343,7 @@ fn retail_hills_engineer_enters_hut_and_repairs() {
             .unwrap()
             .bridge_facts
             .has_structural_bridge();
-        if repaired && actor.is_none_or(|e| !e.lifecycle.object_alive()) {
+        if repaired && actor.is_none_or(|(_, hot)| !hot.status().is_object_alive()) {
             break;
         }
     }
@@ -357,11 +359,7 @@ fn retail_hills_engineer_enters_hut_and_repairs() {
     }
     assert!(repaired, "ordinary Engineer must rebuild the actual bridge");
     assert!(
-        runtime
-            .simulation
-            .entities()
-            .get(engineer)
-            .is_none_or(|e| !e.lifecycle.object_alive()),
+        !runtime.simulation.entities().is_object_alive(engineer),
         "repair consumes the Engineer"
     );
     assert_repaired_hills_authorities(&runtime.simulation, engineer, hut);
@@ -370,8 +368,9 @@ fn retail_hills_engineer_enters_hut_and_repairs() {
     let first = restored_retail(&scenario, &pristine, &bytes);
     let mut second = restored_retail(&scenario, &pristine, &bytes);
     for restored in [&first, &second] {
+        let (e, hot) = restored.entities().get_with_hot(engineer).unwrap();
         assert_eq!(
-            engineer_navigation_state(restored.entities().get(engineer).unwrap()),
+            engineer_navigation_state(e, hot.mission()),
             saved_actor,
             "save/load retains the in-flight Engineer order, path and Walk head"
         );
@@ -408,21 +407,24 @@ fn retail_hills_engineer_enters_hut_and_repairs() {
     assert!(restored_repaired, "restored Engineer must enter and repair");
 }
 
-fn engineer_navigation_state(actor: &crate::sim::game_entity::GameEntity) -> Value {
+fn engineer_navigation_state(
+    actor: &crate::sim::game_entity::GameEntity,
+    mission: crate::sim::mission::state::MissionCom,
+) -> Value {
     json!({
-        "position":actor.position, "mission":actor.mission,
+        "position":actor.position, "mission":mission,
         "navigation":actor.navigation, "locomotor":actor.locomotor,
     })
 }
 
 fn assert_repaired_hills_authorities(sim: &Simulation, engineer: u64, hut: u64) {
-    let bridges = sim.map.bridge_state.as_ref().unwrap();
+    let bridges = sim.test_parts().map.bridge_state.as_ref().unwrap();
     assert_eq!(
-        sim.map.zone_grid.as_ref().unwrap().bridge_records(),
+        sim.test_parts().map.zone_grid.as_ref().unwrap().bridge_records(),
         bridges.endpoint_records()
     );
     let cell = sim
-        .map
+        .test_parts().map
         .resolved_terrain
         .as_ref()
         .unwrap()
@@ -449,7 +451,7 @@ fn assert_repaired_hills_authorities(sim: &Simulation, engineer: u64, hut: u64) 
     // Original constructor25 writes raw100/state9 on non-anchor side cells
     // while leaving their own overlay at -1; only the center carries25.
     assert_eq!(
-        sim.map
+        sim.test_parts().map
             .overlay_grid
             .as_ref()
             .unwrap()
@@ -461,12 +463,12 @@ fn assert_repaired_hills_authorities(sim: &Simulation, engineer: u64, hut: u64) 
         sim.entities().get(engineer).is_none(),
         "Engineer retired after repair"
     );
-    assert!(sim.entities().get(hut).unwrap().lifecycle.object_alive());
+    assert!(sim.entities().is_object_alive(hut));
     for at in [(66, 76), (67, 75), (68, 74)] {
         assert!(
             cell_objects(
-                &sim.substrate.occupancy,
-                &sim.terrain_objects,
+                &sim.test_parts().substrate.occupancy,
+                &sim.test_parts().terrain_objects,
                 at,
                 crate::sim::movement::locomotor::MovementLayer::Ground
             )

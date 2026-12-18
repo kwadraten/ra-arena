@@ -1619,7 +1619,7 @@ impl App {
             saved_games,
         );
         match page {
-            ScreenPage::InGameShell(InGameMenuState::Menu) => {
+            ScreenPage::InGameShell(InGameMenuState::Menu | InGameMenuState::GameControls) => {
                 let buttons = crate::app::input::pause_menu::button_states(
                     &match_state.sim_runtime,
                     &match_state.match_presentation,
@@ -2277,6 +2277,8 @@ impl App {
         ) {
             return Ok(FrameRenderOutcome::Deferred);
         }
+        #[cfg(feature = "perf")]
+        let picture_cpu = crate::app::diagnostics::perf_recorder::CpuStart::now();
         let draw_started = Instant::now();
         state.diag.frame_timer.sample(draw_started);
         let picture_cost = state.external_launch.cost_span();
@@ -2454,18 +2456,24 @@ impl App {
                     &state.shell_rules,
                     state.match_state.sim_runtime.rules(),
                 );
+                let frontend = crate::app::shell_capture_driver::shell_frontend_view(&state.frontend);
+                let loading = crate::app::shell_capture_driver::shell_loading_view(&state.loading);
+                let movie_player =
+                    crate::app::shell_capture_driver::shell_movie_player_view(&state.movie_player);
+                let match_state =
+                    crate::app::shell_capture_driver::shell_match_view(&state.match_state);
                 session.should_capture_current_frame(
                     &state.platform,
                     &state.renderer,
                     &state.shell_art,
-                    &state.frontend,
+                    &frontend,
                     &state.dialogs,
                     &state.shell_layout,
-                    &state.loading,
+                    &loading,
                     &state.maps,
-                    &state.movie_player,
+                    movie_player,
                     &state.movies,
-                    &state.match_state,
+                    &match_state,
                     rules,
                     &state.process_assets,
                     &state.strings,
@@ -3873,12 +3881,15 @@ impl App {
                     &state.shell_rules,
                     state.match_state.sim_runtime.rules(),
                 );
+                let frontend = crate::app::shell_capture_driver::shell_frontend_view(&state.frontend);
+                let match_state =
+                    crate::app::shell_capture_driver::shell_match_view(&state.match_state);
                 session.observe_entry_sequence_after_render(
                     &state.platform,
                     &state.renderer,
                     &state.shell_art,
-                    &state.frontend,
-                    &state.match_state,
+                    &frontend,
+                    &match_state,
                     rules,
                     &state.settings,
                 )?
@@ -3924,10 +3935,11 @@ impl App {
                 (Some(_), None) | (None, _) => false,
             };
         if let Some(session) = shell_capture.as_deref_mut() {
+            let frontend = crate::app::shell_capture_driver::shell_frontend_view(&state.frontend);
             shell_capture_current_frame |= session.should_capture_after_render(
                 &state.renderer.gpu,
                 &state.shell_art,
-                &state.frontend,
+                &frontend,
                 &state.dialogs,
                 &state.shell_layout,
                 presented_shell,
@@ -4058,6 +4070,8 @@ impl App {
             .encode_color_vision(&mut encoder, &output.texture);
         let submission = state.renderer.gpu.hand_off_frame(encoder, output);
         let presented_at = Instant::now();
+        #[cfg(feature = "perf")]
+        let picture_cpu = picture_cpu.elapsed();
         state
             .external_launch
             .count_cost(crate::app::spawn_frame_cost::Sample::Picture(picture_cost));
@@ -4137,10 +4151,13 @@ impl App {
                 // The GPU read is destructive and windowed (lags a few frames);
                 // in a perf build it steals the panel's sample if both show.
                 let gpu_ms = state.renderer.gpu.timer().take_frame_ms();
-                let render_stats = game_render_output
+                let mut render_stats = game_render_output
                     .as_ref()
                     .map(|output| output.perf_stats)
                     .unwrap_or_default();
+                render_stats.picture_cpu = picture_cpu;
+                render_stats.acquire = screen_wait;
+                render_stats.handoff_wait = handoff_waited;
                 state
                     .diag
                     .perf_recorder
@@ -4287,7 +4304,10 @@ impl App {
             dialog.title.commit_presented();
         }
         if let Some(session) = shell_capture.as_deref_mut() {
-            session.after_present(state, presented_shell)?;
+            session.after_present(
+                &mut crate::app::shell_capture_driver::EntryShellCaptureHost(state),
+                presented_shell,
+            )?;
         }
         if let Some(pending_capture) = pending_capture {
             let pixels = pending_capture.finish(
@@ -4327,19 +4347,27 @@ impl App {
                     &state.shell_rules,
                     state.match_state.sim_runtime.rules(),
                 );
+                let frontend =
+                    crate::app::shell_capture_driver::shell_frontend_view(&state.frontend);
+                let loading =
+                    crate::app::shell_capture_driver::shell_loading_view_for_receipt(&state.loading);
+                let movie_player =
+                    crate::app::shell_capture_driver::shell_movie_player_view(&state.movie_player);
+                let match_state =
+                    crate::app::shell_capture_driver::shell_match_view(&state.match_state);
                 session.complete(
                     &state.platform,
                     &state.config,
                     &state.renderer,
                     &state.shell_art,
-                    &state.frontend,
+                    &frontend,
                     &state.dialogs,
                     &state.shell_layout,
-                    &state.loading,
+                    &loading,
                     &state.maps,
                     &state.movies,
-                    &state.movie_player,
-                    &state.match_state,
+                    movie_player,
+                    &match_state,
                     rules,
                     &state.process_assets,
                     &state.strings,
@@ -4635,7 +4663,7 @@ mod tests {
             (3, tank, EntityCategory::Unit),
         ] {
             sim.entities_mut_for_test()
-                .insert(GameEntity::new_at_frame_zero_for_test(
+                .insert_pair(GameEntity::new_at_frame_zero_for_test(
                     id,
                     10 + id as u16,
                     10,
@@ -4650,7 +4678,7 @@ mod tests {
                     false,
                 ));
         }
-        let mut host = SimHost::default();
+        let mut host = SimHost::new(vera20k_core::sim_drivers());
         let mut frame_cache =
             crate::app::presentation::frame_cache::PresentationFrameCache::default();
         host.install(Some(SimRuntime::from_simulation(sim)));

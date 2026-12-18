@@ -89,8 +89,10 @@ fn deploy(retail: &std::path::Path, name: &str) -> Result<serde_json::Value, Str
             let sim = scene.sim();
             for (index, house) in ["Computer1", "Computer2"].iter().enumerate() {
                 let owner = sim.interner().get(house).unwrap();
-                for (id, e) in sim.entities().iter_sorted().filter(|(_, e)| {
-                    !e.in_limbo() && e.owner() == owner && sim.resolve(e.type_ref()) == "E1"
+                for (id, e) in sim.entities().iter_sorted().filter(|(id, e)| {
+                    !sim.entities().in_limbo(*id)
+                        && e.owner() == owner
+                        && sim.resolve(e.type_ref()) == "E1"
                 }) {
                     // A second unit spawning elsewhere is not movement of the first.
                     let x = e.position.rx();
@@ -105,9 +107,9 @@ fn deploy(retail: &std::path::Path, name: &str) -> Result<serde_json::Value, Str
         let house = sim.interner().get(name).unwrap();
         let roster: Vec<_> = sim
             .entities()
-            .values()
-            .filter(|e| e.owner() == house && !e.in_limbo())
-            .map(|e| sim.resolve(e.type_ref()))
+            .iter_sorted()
+            .filter(|(id, e)| e.owner() == house && !sim.entities().in_limbo(*id))
+            .map(|(_, e)| sim.resolve(e.type_ref()))
             .collect();
         if !roster.contains(&"GACNST")
             || strategy
