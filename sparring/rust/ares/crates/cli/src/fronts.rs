@@ -136,6 +136,18 @@ impl Member<'_> {
     }
 }
 
+// Stop issuing routes after consecutive submitted march orders fail to move
+// an actor. A suppression window ends with one trial order; any observed
+// position change clears the breaker immediately.
+const STALL_ORDERS: u8 = 3;
+const STALL_RELEASE: u32 = 192;
+
+#[derive(Clone, Copy)]
+struct Stall {
+    pos: Cell,
+    orders: u8,
+    until: u32,
+}
 #[derive(Clone, Copy)]
 struct Route {
     mission: Assignment,
@@ -150,6 +162,7 @@ pub struct Commander {
     retreat: withdraw::Retreat,
     roster: squads::Roster,
     routes: BTreeMap<Actor, Route>,
+    stall: BTreeMap<Actor, Stall>,
     last_contact: Option<u32>,
     retry: BTreeMap<Cell, u32>,
     surveys: Vec<Cell>,
@@ -502,6 +515,8 @@ impl Commander {
     fn progress(&mut self, t: &Turn, a: &mut Activity) {
         let now = t.w.frame;
         self.retry.retain(|_, until| *until > now);
+        self.stall
+            .retain(|&id, s| t.ids.get(id).is_some_and(|u| u.pos == s.pos));
         self.routes.retain(|&id, r| {
             let Some(u) = t.ids.get(id) else {
                 return false;
@@ -1224,6 +1239,9 @@ impl Commander {
                 continue;
             }
             let Some(u) = t.ids.get(id) else { continue };
+            if self.stalled(t, id, u) {
+                continue;
+            }
             let target = slot(t, o);
             let distance = u.pos.d(target);
             let hold = matches!(
@@ -1324,16 +1342,46 @@ impl Commander {
             out.push((priority, cmd));
         }
     }
+    fn stalled(&mut self, t: &Turn, id: Actor, u: Object) -> bool {
+        let moved = self.stall.get(&id).is_some_and(|s| s.pos != u.pos);
+        if moved {
+            self.stall.remove(&id);
+            return false;
+        }
+        self.stall.get(&id).is_some_and(|s| t.w.frame < s.until)
+    }
+    fn count_stall(&mut self, frame: u32, id: Actor, pos: Cell) {
+        let s = self.stall.entry(id).or_insert(Stall {
+            pos,
+            orders: 0,
+            until: 0,
+        });
+        if s.pos != pos {
+            *s = Stall {
+                pos,
+                orders: 1,
+                until: 0,
+            };
+            return;
+        }
+        s.orders = s.orders.saturating_add(1).min(STALL_ORDERS);
+        if s.orders >= STALL_ORDERS {
+            s.until = frame.saturating_add(STALL_RELEASE);
+        }
+    }
     pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &[String]) {
         self.retreat.submitted(t, a, orders);
         for s in orders {
             let mut parts = s.split(':');
-            if parts.next() != Some("r")
-                || !matches!(
-                    parts.nth(1),
-                    Some("march" | "attack_march" | "march_path" | "attack_march_path" | "guard")
-                )
-            {
+            let kind = if parts.next() == Some("r") {
+                parts.nth(1)
+            } else {
+                None
+            };
+            if !matches!(
+                kind,
+                Some("march" | "attack_march" | "march_path" | "attack_march_path" | "guard")
+            ) {
                 continue;
             }
             let Some(name) = parts.next() else { continue };
@@ -1366,6 +1414,12 @@ impl Commander {
                 },
             );
             self.stats.sent += 1;
+            if matches!(
+                kind,
+                Some("march" | "attack_march" | "march_path" | "attack_march_path")
+            ) {
+                self.count_stall(t.w.frame, id, u.pos);
+            }
         }
         // A short assembly can interrupt a valid march. Keep provenance
         // only for the actual accepted members of this operation. Rallying

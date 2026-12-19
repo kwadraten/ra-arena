@@ -217,6 +217,48 @@ fn a_dog_claims_a_survey_before_a_tank() {
 }
 
 #[test]
+fn repeated_unchanged_position_orders_trip_the_breaker_until_the_unit_moves() {
+    fn step(c: &mut Commander, v: &mut Value, frame: u32, x: i32, y: i32) -> bool {
+        v["frame"] = json!(frame);
+        v["tick"] = json!(frame / 16);
+        v["units"][0]["x"] = json!(x);
+        v["units"][0]["y"] = json!(y);
+        let mut got = false;
+        with_map(v, &[], |t| {
+            let mut a = Activity::default();
+            c.plan(t, &mut a);
+            let mut out = vec![];
+            c.march(t, &a, &mut out);
+            let orders = resolve(t.w, out);
+            c.submitted(t, &a, &orders);
+            got = orders.iter().any(|s| s.contains(":u0:"));
+        });
+        got
+    }
+    let mut c = Commander::default();
+    let mut v = troops(1);
+    // Three accepted orders at one cell are allowed; the fourth is suppressed.
+    assert!(step(&mut c, &mut v, 4800, 8, 17));
+    assert!(step(&mut c, &mut v, 4896, 8, 17));
+    assert!(step(&mut c, &mut v, 4992, 8, 17));
+    assert!(!step(&mut c, &mut v, 5088, 8, 17));
+    // Once the blocked window expires one trial order is issued, then the
+    // breaker closes again because the unit still has not moved.
+    assert!(step(&mut c, &mut v, 5184, 8, 17));
+    assert!(!step(&mut c, &mut v, 5280, 8, 17));
+    assert!(step(&mut c, &mut v, 5376, 8, 17));
+
+    // Recovery: leaving the stall cell clears the breaker and orders resume.
+    let mut c = Commander::default();
+    let mut v = troops(1);
+    assert!(step(&mut c, &mut v, 4800, 8, 17));
+    assert!(step(&mut c, &mut v, 4896, 8, 17));
+    assert!(step(&mut c, &mut v, 4992, 8, 17));
+    assert!(!step(&mut c, &mut v, 5088, 8, 17));
+    assert!(step(&mut c, &mut v, 5104, 20, 17));
+}
+
+#[test]
 fn arrival_at_a_router_corner_reopens_an_order_before_the_cooldown() {
     let v = troops(1);
     with_map(&v, &[], |t| {

@@ -1,7 +1,10 @@
 //! Short-lived, conservative correspondence for owned units. Aliases only live in Frame.
 //! Ambiguous links are dropped. A track is a hypothesis, never an engine ID.
 mod motion;
-use crate::{rules::Book, world::*};
+use crate::{
+    rules::{Book, Kind},
+    world::*,
+};
 use ares_tasks::Actor;
 use std::collections::{BTreeMap, BTreeSet};
 #[derive(Clone)]
@@ -25,19 +28,23 @@ pub struct Registry {
 /// drawn on the same interior cell during factory unload, which makes their
 /// persistent identities ambiguous. Release each on the first clear cell.
 fn unloading<'a>(w: &World<'a>, book: &Book) -> BTreeSet<&'a str> {
+    let loaded = book.catalog().rules_loaded();
     let bays = w
         .bases
         .iter()
         .filter_map(|&b| {
             let s = book.profile(b);
-            let (dx, dy) = s.footprint;
-            (s.vehicle_bay
-                && s.factory == "vehicle"
-                && !s.naval
-                && b.hp != Some(0)
-                && (2..=12).contains(&dx)
-                && (2..=12).contains(&dy))
-            .then_some((b.pos, dx, dy))
+            let (bay, (dx, dy)) = if loaded {
+                (s.vehicle_bay && s.factory == "vehicle", s.footprint)
+            } else if book.kind(b.code) == Kind::Factory {
+                // The no-rules prior omits the bay marker and art footprint.
+                // Use the coarse 5x3 land-factory footprint prior.
+                (true, (5, 3))
+            } else {
+                (false, (1, 1))
+            };
+            (bay && !s.naval && b.hp != Some(0) && (2..=12).contains(&dx) && (2..=12).contains(&dy))
+                .then_some((b.pos, dx, dy))
         })
         .take(64)
         .collect::<Vec<_>>();

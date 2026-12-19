@@ -103,6 +103,49 @@ Verses=1,1,1,1,1,1,1,1,1,1,1
 }
 
 #[test]
+fn fallback_factory_prior_protects_tanks_until_they_leave_its_foundation() {
+    for (key, x, y, dead, protected) in [
+        ("origin", 18, 18, false, true),
+        ("centre", 20, 19, false, true),
+        ("last_cell", 22, 20, false, true),
+        ("east_outside", 23, 20, false, false),
+        ("south_outside", 20, 21, false, false),
+        ("destroyed_factory", 20, 19, true, false),
+    ] {
+        let mut state = scenario(1, 0);
+        state["units"][0]["x"] = json!(x);
+        state["units"][0]["y"] = json!(y);
+        state["buildings"].as_array_mut().unwrap().push(json!({
+            "id":"shop","type":"NAWEAP","category":"building",
+            "x":18,"y":18,"health":if dead {0} else {100}
+        }));
+        let w = World::read(&state).unwrap();
+        let book = crate::rules::Book::default();
+        let ids = Registry::default().advance(&w, &book);
+        let u = w.units[0];
+        assert_eq!(ids.unloading.contains(u.id), protected, "{key}");
+        let policy = Default::default();
+        let intel = Intel::read(&w, &book, policy);
+        let map = board(false);
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            map: &map,
+            book: &book,
+            intel: &intel,
+            policy,
+        };
+        let mut a = Activity::default();
+        crate::construction::protect_products(&t, &mut a);
+        assert_eq!(a.occupied.contains(&ids.id(u)), protected, "{key}");
+        let mut plan = vec![(150, crate::execute::Intent::Route(u, SITE, false))];
+        crate::construction::preserve_unload(&t, &mut plan);
+        let orders = resolve(&w, plan);
+        assert_eq!(orders.is_empty(), protected, "{key} {orders:?}");
+    }
+}
+
+#[test]
 fn overlapping_products_inside_a_land_factory_are_not_two_field_tanks() {
     let art = "[PLANT]\nFoundation=5x3";
     let book = workshop(true, art, false);
