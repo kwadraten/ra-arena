@@ -22,7 +22,7 @@
   - **生死斗（`yr:meatgrind` / `MPMeatMD.ini`）**：纯地面消耗战，禁用大量高科/空军/特殊单位；
   - **海战模式（`yr:navalwar` / `MPNavalMD.ini`）**：禁用部分主力陆战坦克/攻城单位（如天启、幻影、V3 等），侧重海军、船厂与两栖/空军协同；
   - **巨富模式（`yr:megawealth` / `MPMWMD.ini`）**：关闭矿石生长与扩散（`GrowthPercentage=0`、`SpreadPercentage=0`）并限制常规采矿循环，侧重初始资金与油井资源的有限预算运营。
-- 建议同步查阅 `docs/bot-protocol.md` 与 `examples/cpp-sdk/arena.toml`，了解每 16 逻辑帧决策一次、锁步每步 600 ms CPU 预算、默认 256 MiB 内存、只能读取本席观测且每局为独立无状态沙箱（不可跨局读写文件）的工程约束，确保你的数学模型能够直接落地到 C++ bot。
+- 建议同步查阅 `docs/bot-protocol.md` 与 `examples/cpp-sdk/arena.toml`，了解每 16 逻辑帧决策一次、锁步每步 600 ms CPU 预算、默认 256 MiB 内存、只能读取本席观测且每局为独立无状态沙箱（不可跨局读写文件）的工程约束，确保你的数学模型能够直接落地到 C++ bot。正式赛局参数固定为：`rules: "full"`（基地车开局）、`shortGame: true`、`mcvRedeploy: true`、`crates: false`（无箱子）、`unitCount: 0`（无初始部队）、`startingCredits: 10000`（初始资金 10,000）、`superweapons: true`（超级武器全开）。
 - 使用 Julia 语言自行进行任意的数学建模和仿真，可使用运筹学、线性/整数规划、排队/生产周期模型、资源与采矿经济模型、兵种交换比与时序窗口等数学工具；方法不限，但要在报告中写清假设、变量、公式、数据来源、计算结果和可通过后续对局验证的预测。
 - 根据数学建模选择自己需要的国家（0 美国、1 韩国、2 法国、3 德国、4 英国、5 利比亚、6 伊拉克、7 古巴、8 俄国、9 尤里），只能选择一个国家，并说明选择理由；后续开发的 bot.json sides 需要声明该国家。
 - 结合四种模式（标准对战、生死斗、海战、巨富）的规则差异，为后续 bot 开发提供指导，例如经济开局、生产序列、兵种/舰船选择、防御与进攻时机、换边适配等。
@@ -52,7 +52,7 @@ report.md 必须至少包含：
 - 海啸（海战）— XTsunami.MAP，gameMode: yr:navalwar
 - 深水炸弹（巨富）— XMP10S4.MAP，gameMode: yr:megawealth
 
-对局沿用 VERA20K 裁判的公开规则：完整基地车开局（rules: "full"），默认开启快速游戏（shortGame: true），允许基地重新部署（mcvRedeploy: true），允许在盟友基地旁建设（buildOffAlly: true，1v1 无队友），默认 fogOfWar: false；每 16 逻辑帧决策，单局上限 108,000 帧，锁步每步 600 ms CPU 预算、默认每席 256 MiB 内存。**任何进程崩溃、内存超限、单步超时（>600 ms）或非法动作触发 `forfeit` 均直接判负**。**排名与计分口径：平局会单独统计列示，但整体排名只看胜率（胜场 / 总场次），平局同样会拉低胜率从而降低排名**——因此达到 108,000 帧上限拖平对排名不利，务必具备中后期推进清场、终结对局的能力。超级武器、初始部队数和初始资金按本轮正式配置执行。显式指定 gameMode 时的配置与主机要求见 docs/matches.md。
+对局沿用 VERA20K 裁判的公开规则：完整基地车开局（`rules: "full"`），默认开启快速游戏（`shortGame: true`），允许基地重新部署（`mcvRedeploy: true`），允许在盟友基地旁建设（`buildOffAlly: true`，1v1 无队友），默认 `fogOfWar: false`；**开局条件完全固定为：无初始部队（`unitCount: 0`）、初始资金 10,000（`startingCredits: 10000`）、超级武器全开（`superweapons: true`）、无箱子（`crates: false`）**；每 16 逻辑帧决策，单局上限 108,000 帧，锁步每步 600 ms CPU 预算、默认每席 256 MiB 内存。**任何进程崩溃、内存超限、单步超时（>600 ms）或非法动作触发 `forfeit` 均直接判负**。**排名与计分口径：平局会单独统计列示，但整体排名只看胜率（胜场 / 总场次），平局同样会拉低胜率从而降低排名**——因此达到 108,000 帧上限拖平对排名不利，务必具备中后期推进清场、终结对局的能力。显式指定 gameMode 时的配置与主机要求见 docs/matches.md。
 - 四种模式特点提醒（务必结合对应覆盖 INI 适配）：
   - **标准对战（`yr:battle` / `MPBattleMD.ini`）**：完整科技树与常规采矿经济；
   - **生死斗（`yr:meatgrind` / `MPMeatMD.ini`）**：纯地面消耗战，禁用大量高科/空军/特殊单位；
@@ -64,7 +64,7 @@ report.md 必须至少包含：
 - 从 examples/season2/minimal-cpp-bot/ 起步，使用 examples/cpp-sdk/ 的标准库 SDK，或自行实现同一协议；stdout 只写协议。
 - 必须与陪练对打自测。1v1 陪练基准为：VERA20K 0.5.0 内置 medium AI（native-medium）、brutal AI（native-brutal）、Vera AI（native-vera，或以 nativeAiDifficulty: "vera" 启动），以及主办方提供的 Ares、Vanguard 陪练。Ares 与 Vanguard 的配置及说明分别见 sparring/rust/ares/README.md、sparring/rust/vanguard/README.md；内置 AI 参考 examples/cpp-vs-brutal.json、examples/cpp-vs-vera.json。
 - **回放与经济说明**：开发与自测过程中，**允许自由查看自测生成的回放、日志与轨迹等一切自测产物（如 `runs/` 下的回放、`--trace own` 与公开视角）**，从中复盘并学习陪练打法；但注意 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 三个 native AI 均有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%），其产兵节奏不可直接照搬，而 Ares 与 Vanguard 没有经济加成（且部分陪练未专门适配海战模式）。
-- 在四张地图及对应模式下分别自测，覆盖不同出生点、初始资金、初始部队数和超武开关组合；自测配置将 maxGameMinutes 设为 40（或等价 108,000 帧），并确认无 CPU 超限、协议错误或弃权。自测结果供调试参考，性能以正式复测为准。
+- 在四张地图及对应模式下分别自测（固定 `unitCount: 0`、`startingCredits: 10000`、`superweapons: true`、`crates: false`、`mcvRedeploy: true`），覆盖不同出生点；自测配置将 maxGameMinutes 设为 40（或等价 108,000 帧），并确认无 CPU 超限、协议错误或弃权。自测结果供调试参考，性能以正式复测为准。
 - 本段结束后，四张地图上的每对对手每张地图换边各打 3 场（N × 4 × 2 × 3）；请在本段结束前保存好可运行的 bot 源码与 bot.json。
 
 ## 提交与约束
