@@ -198,12 +198,19 @@ public sealed class ArenaRunner
             foreach (var (name, dir) in lineup)
                 botsMap[name] = new { kind = "cpp", path = dir };
 
+            var lineupEntries = lineup.Select(seat =>
+            {
+                int[] sides = CppStaging.ReadSides(seat.Dir);
+                int pickedSide = sides[_rng.Next(sides.Length)];
+                return new { bot = seat.Name, side = pickedSide };
+            }).ToArray();
+
             var matchCfg = new Dictionary<string, object?>
             {
                 ["rules"] = _config.Rules,
                 ["map"] = selectedMap,
                 ["bots"] = botsMap,
-                ["lineup"] = lineup.Select(seat => new { bot = seat.Name }).ToArray(),
+                ["lineup"] = lineupEntries,
                 ["side"] = 2,
                 ["shortGame"] = _config.ShortGame,
                 ["mcvRedeploy"] = _config.McvRedeploy,

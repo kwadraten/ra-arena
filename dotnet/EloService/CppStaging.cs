@@ -68,6 +68,12 @@ public static class CppStaging
         }
     }
 
+    public static int[] ReadSides(string directory)
+    {
+        var metadata = ReadJson<CppBotMetadata>(Path.Combine(directory, "bot.json"), 32 * 1024);
+        return metadata.Sides is { Length: > 0 } ? metadata.Sides : [0];
+    }
+
     private static void Validate(string name, string directory)
     {
         if (!ValidName(name))
