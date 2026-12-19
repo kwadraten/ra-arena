@@ -1,5 +1,5 @@
 //! Active naval maneuver, shore bombardment approach, and shoreline vision reveal.
-use super::{CAPITAL, FLEET, PORT, Role, coast_target, pad, role, water};
+use super::{CAPITAL, FLEET, PORT, Role, coast_target, role, water};
 use crate::{
     combat::{Activity, Turn},
     economy::{SCOUT, TANK},
@@ -19,6 +19,61 @@ fn already_ordered(u: Object, out: &Plan) -> bool {
 }
 
 fn water_step_toward(t: &Turn, from: Cell, goal: Cell) -> Option<Cell> {
+    use std::collections::{BTreeMap, VecDeque};
+    // Bounded water BFS (step 2 cells) navigates cleanly around islands and peninsulas.
+    if water(t.map, from) {
+        let mut q = VecDeque::from([from]);
+        let mut parent: BTreeMap<Cell, Cell> = BTreeMap::new();
+        parent.insert(from, from);
+        let mut best_cell = from;
+        let mut best_dist = from.d(goal);
+        let mut visited = 0usize;
+        const MAX_NODES: usize = 720;
+        while let Some(cur) = q.pop_front() {
+            visited += 1;
+            if visited > MAX_NODES {
+                break;
+            }
+            let d = cur.d(goal);
+            if d < best_dist {
+                best_dist = d;
+                best_cell = cur;
+                if d <= 25 {
+                    break;
+                }
+            }
+            for (dx, dy) in [
+                (2, 0),
+                (-2, 0),
+                (0, 2),
+                (0, -2),
+                (2, 2),
+                (-2, -2),
+                (2, -2),
+                (-2, 2),
+            ] {
+                let next = Cell(cur.0 + dx, cur.1 + dy);
+                if !t.map.in_playfield(next) || parent.contains_key(&next) {
+                    continue;
+                }
+                let mid = Cell(cur.0 + dx / 2, cur.1 + dy / 2);
+                if water(t.map, next) && water(t.map, mid) {
+                    parent.insert(next, cur);
+                    q.push_back(next);
+                }
+            }
+        }
+        if best_cell != from {
+            let mut step = best_cell;
+            while let Some(&prev) = parent.get(&step) {
+                if prev == from || from.d(step) <= 100 {
+                    return Some(step);
+                }
+                step = prev;
+            }
+            return Some(best_cell);
+        }
+    }
     let mut best: Option<(i32, i32, Cell)> = None;
     for r in [12_i32, 8, 5, 3] {
         for dy in -r..=r {
@@ -54,17 +109,23 @@ pub(super) fn reveal_shore<'a>(
     island: bool,
     cut_off: bool,
 ) {
-    if !t.policy.knobs.on("amphibious")
-        || (!island && !cut_off)
-        || t.w.count(PORT) > 0
-        || t.w
-            .offers
-            .iter()
-            .any(|o| o["kind"] == "produce" && PORT.contains(&text(o, "type")))
-    {
+    if !t.policy.knobs.on("amphibious") || t.w.count(PORT) > 0 {
         return;
     }
-    let mut shore_target = None;
+    let home = t.w.home;
+    let exploring_perimeter = !island
+        && !cut_off
+        && !t.map.has_terrain()
+        && t.policy.knobs.on("runtime-island")
+        && t.w.frame < 3600
+        && (crate::economy::megawealth(t) || super::has_coast(t));
+    if !island && !cut_off && !exploring_perimeter {
+        return;
+    }
+    if (island || cut_off) && super::has_coast(t) {
+        return;
+    }
+    let mut shore_target: Option<Cell> = None;
     for b in &t.w.bases {
         for dy in -14..=14 {
             for dx in -14..=14 {
@@ -99,6 +160,46 @@ pub(super) fn reveal_shore<'a>(
             break;
         }
     }
+    // If static water isn't known under fog (runtime exploredTerrain), sweep unexplored land
+    // frontier around our island, skipping tiles already within sight radius of own units/bases
+    // (which touch off-map border cells rather than genuine shroud).
+    if shore_target.is_none() {
+        let mut best: Option<(i32, Cell)> = None;
+        for dy in -26..=26_i32 {
+            for dx in -26..=26_i32 {
+                let c = Cell(home.0 + dx, home.1 + dy);
+                if !t.map.in_playfield(c) || !t.map.land_reachable(c) {
+                    continue;
+                }
+                if t.w.bases.iter().any(|b| b.pos.d(c) <= 25)
+                    || t.w.units.iter().any(|u| u.pos.d(c) <= 20)
+                {
+                    continue;
+                }
+                let touches_shroud = [(1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|&(ox, oy)| {
+                    let n = Cell(c.0 + ox, c.1 + oy);
+                    t.map.in_playfield(n)
+                        && t.map.surface(n).is_some_and(|(_, _, land)| land.is_none())
+                        && !t.w.bases.iter().any(|b| b.pos.d(n) <= 25)
+                        && !t.w.units.iter().any(|u| u.pos.d(n) <= 20)
+                });
+                if touches_shroud {
+                    // Prefer frontier near water or across rotating quadrants to uncover the full island rim.
+                    let near_water = (-4..=4_i32)
+                        .any(|wy| (-4..=4_i32).any(|wx| water(t.map, Cell(c.0 + wx, c.1 + wy))));
+                    let qx = i32::from(dx >= 0);
+                    let qy = i32::from(dy >= 0);
+                    let want_q = ((t.w.frame / 240) % 4) as i32;
+                    let quad_bonus = if qx * 2 + qy == want_q { -200 } else { 0 };
+                    let score = c.d(home) + quad_bonus - if near_water { 120 } else { 0 };
+                    if best.is_none_or(|b| score < b.0) {
+                        best = Some((score, c));
+                    }
+                }
+            }
+        }
+        shore_target = best.map(|x| x.1);
+    }
     let Some(goal) = shore_target else {
         return;
     };
@@ -124,6 +225,53 @@ pub(super) fn reveal_shore<'a>(
     }
 }
 
+fn explored_water_frontiers(t: &Turn, from: Cell, visited: &BTreeSet<(i32, i32)>) -> Vec<Cell> {
+    let w = t.w;
+    let home = w.home;
+    let mut best_by_sector: [Option<(i32, Cell)>; 8] = [None; 8];
+    for dy in (-104..=104_i32).step_by(2) {
+        for dx in (-104..=104_i32).step_by(2) {
+            let c = Cell(home.0 + dx, home.1 + dy);
+            if c.d(from) < 36
+                || !t.map.in_playfield(c)
+                || !water(t.map, c)
+                || visited.contains(&(c.0.div_euclid(8), c.1.div_euclid(8)))
+            {
+                continue;
+            }
+            let touches_shroud = [(2, 0), (-2, 0), (0, 2), (0, -2)].iter().any(|&(ox, oy)| {
+                let n = Cell(c.0 + ox, c.1 + oy);
+                t.map.in_playfield(n)
+                    && t.map.surface(n).is_some_and(|(_, _, land)| land.is_none())
+                    && !w.bases.iter().any(|b| b.pos.d(n) <= 64)
+                    && !w.units.iter().any(|u| u.pos.d(n) <= 64)
+            });
+            if !touches_shroud {
+                continue;
+            }
+            let sector = match (dx >= 0, dy >= 0, dx.abs() >= dy.abs()) {
+                (true, true, true) => 0,
+                (true, true, false) => 1,
+                (false, true, false) => 2,
+                (false, true, true) => 3,
+                (false, false, true) => 4,
+                (false, false, false) => 5,
+                (true, false, false) => 6,
+                (true, false, true) => 7,
+            };
+            let score = -c.d(home);
+            if best_by_sector[sector].is_none_or(|b| score < b.0) {
+                best_by_sector[sector] = Some((score, c));
+            }
+        }
+    }
+    let mut pts = Vec::new();
+    for item in best_by_sector.into_iter().flatten() {
+        pts.push(item.1);
+    }
+    pts
+}
+
 pub(super) fn maneuver<'a>(
     t: &Turn<'_, 'a>,
     tasks: &mut Activity,
@@ -131,12 +279,14 @@ pub(super) fn maneuver<'a>(
     active_ships: &BTreeSet<Actor>,
     island: bool,
     cut_off: bool,
+    visited: &BTreeSet<(i32, i32)>,
 ) {
     if !t.policy.knobs.on("amphibious") {
         return;
     }
     let w = t.w;
-    let mut patrol_sent = false;
+    let mut water_frontiers: Option<Vec<Cell>> = None;
+    let mut scout_idx = 0usize;
     for (&id, &u) in &t.ids.units {
         if !FLEET.contains(&u.code)
             || active_ships.contains(&id)
@@ -168,7 +318,13 @@ pub(super) fn maneuver<'a>(
             })
             .min_by_key(|e| {
                 let d = u.pos.d(e.center()).isqrt();
-                let bonus = if e.stats.naval { -10 } else { 0 };
+                let bonus = if e.stats.naval {
+                    -10
+                } else if launcher && e.stats.building {
+                    -8
+                } else {
+                    0
+                };
                 d + bonus
             });
 
@@ -184,6 +340,15 @@ pub(super) fn maneuver<'a>(
                 (s.hit(&e.stats).range / 256).max(3)
             };
             if u.pos.d(e.center()) <= range * range {
+                if launcher
+                    && let Some(a) = w
+                        .actions(u)
+                        .find(|a| text(a, "kind") == "attack" && text(a, "target") == e.object.id)
+                {
+                    tasks.occupied.insert(id);
+                    tasks.events.push("naval_bombard");
+                    out.push((175, Intent::Offered(a)));
+                }
                 continue;
             }
             if let Some(dest) = water_step_toward(t, u.pos, e.center()) {
@@ -194,8 +359,15 @@ pub(super) fn maneuver<'a>(
             continue;
         }
 
-        if (island || cut_off) && !patrol_sent && pad(t, u).is_none() {
-            let scout_goal = t
+        if island || cut_off {
+            let enemy_base = t
+                .intel
+                .targets
+                .iter()
+                .filter(|e| e.enemy && !e.stats.air)
+                .map(|e| e.center())
+                .min_by_key(|&p| u.pos.d(p));
+            let atlas_goal = t
                 .map
                 .atlas
                 .starts
@@ -204,10 +376,29 @@ pub(super) fn maneuver<'a>(
                 .filter(|&p| p.d(w.home) > 100 && !t.map.visible(p))
                 .min_by_key(|&p| u.pos.d(p))
                 .or(t.map.atlas.opposite);
+            let min_d2 = if enemy_base.is_some() { 81 } else { 4 };
+            let scout_goal = enemy_base.or(atlas_goal).or_else(|| {
+                let pts = water_frontiers
+                    .get_or_insert_with(|| explored_water_frontiers(t, u.pos, visited));
+                if pts.is_empty() {
+                    None
+                } else {
+                    let chosen = if u.pos.d(w.home) <= 900 {
+                        pts[(scout_idx + (id.0 as usize)) % pts.len()]
+                    } else {
+                        pts.iter()
+                            .copied()
+                            .min_by_key(|&p| (u.pos.d(p), -p.d(w.home), p.0, p.1))
+                            .unwrap_or(pts[0])
+                    };
+                    scout_idx += 1;
+                    Some(chosen)
+                }
+            });
             if let Some(goal) = scout_goal
+                && u.pos.d(goal) > min_d2
                 && let Some(dest) = water_step_toward(t, u.pos, goal)
             {
-                patrol_sent = true;
                 tasks.occupied.insert(id);
                 tasks.events.push("naval_patrol");
                 out.push((165, Intent::Route(u, dest, u.can("attack_march"))));

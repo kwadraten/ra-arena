@@ -134,6 +134,12 @@ impl Geography {
     pub fn has_terrain(&self) -> bool {
         self.imported
     }
+    pub fn land_reachable(&self, p: Cell) -> bool {
+        idx(p).is_some_and(|i| self.dist[i] != u16::MAX)
+    }
+    pub fn has_observed_terrain(&self, p: Cell) -> bool {
+        idx(p).is_some_and(|i| self.land[i] != UNKNOWN)
+    }
     pub(crate) fn buildable(&self, w: &World, p: Cell, shape: (i32, i32)) -> bool {
         let Some(i) = idx(p) else {
             return false;

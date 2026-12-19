@@ -511,3 +511,184 @@ fn route_prefers_reachable_high_ground_and_cost_zero_restores_the_low_shortcut()
         }
     }
 }
+
+#[test]
+fn runtime_island_detection_and_connected_land_counterexample() {
+    let make_rows = |connected: bool, partial: bool| -> Value {
+        let mut rows = Vec::new();
+        for y in 12..=28_i32 {
+            let mut cells = String::new();
+            for x in 12..=42_i32 {
+                if partial && x > 23 {
+                    continue;
+                }
+                let ch = if connected && (18..=22).contains(&y) && (25..=42).contains(&x) {
+                    '0'
+                } else if (15..=25).contains(&x) && (15..=25).contains(&y) {
+                    if x == 15 || x == 25 || y == 15 || y == 25 {
+                        '6'
+                    } else {
+                        '0'
+                    }
+                } else {
+                    '2'
+                };
+                cells.push(ch);
+            }
+            rows.push(json!({"x": 12, "y": y, "cells": cells}));
+        }
+        json!(rows)
+    };
+    let base_view = |frame: u32, rows: Value, enemy_at: Option<(i32, i32)>| -> Value {
+        let enemies = enemy_at.map_or_else(
+            || json!([]),
+            |(ex, ey)| {
+                json!([{
+                    "id": "e1", "type": "MTNK", "category": "vehicle",
+                    "owner": "enemy", "x": ex, "y": ey, "health": 100
+                }])
+            },
+        );
+        json!({
+            "tick": frame / 16,
+            "frame": frame,
+            "rally": [20, 20],
+            "economy": {"credits": 5000, "powerOutput": 200, "powerDrain": 50},
+            "buildings": [{"id": "b1", "type": "GACNST", "category": "building", "x": 20, "y": 20, "health": 100}],
+            "units": [{"id": "u1", "type": "MTNK", "category": "vehicle", "x": 20, "y": 21, "health": 100}],
+            "enemies": enemies,
+            "production": [],
+            "terrain": [],
+            "neutralBuildings": [],
+            "exploredTerrain": rows,
+            "actions": []
+        })
+    };
+
+    // 1. Normal: enclosed beach-ringed island without static --terrain => Some(true).
+    {
+        let mut map = Geography::default();
+        map.atlas.starts = vec![Cell(20, 20), Cell(40, 20)];
+        map.atlas.opposite = Some(Cell(40, 20));
+        let v = base_view(64, make_rows(false, false), None);
+        let w = World::read(&v).unwrap();
+        map.update(&w);
+        assert!(!map.has_terrain());
+        let book = Book::default();
+        let ids = Registry::default().advance(&w, &book);
+        let policy = Policy::default();
+        let intel = Intel::read(&w, &book, policy);
+        let t = Turn {
+            w: &w,
+            map: &map,
+            book: &book,
+            ids: &ids,
+            intel: &intel,
+            policy,
+        };
+        let mut nav = Navigation::default();
+        nav.update(&t);
+        assert_eq!(
+            nav.report.island,
+            Some(true),
+            "runtime island must detect water moat"
+        );
+
+        // Ablated counterexample: disabling runtime-island stays None.
+        let opts =
+            crate::options::Options::parse(["--ablate".into(), "runtime-island".into()]).unwrap();
+        let ablated = opts.policy;
+        let intel_ab = Intel::read(&w, &book, ablated);
+        let t_ab = Turn {
+            w: &w,
+            map: &map,
+            book: &book,
+            ids: &ids,
+            intel: &intel_ab,
+            policy: ablated,
+        };
+        let mut nav_ab = Navigation::default();
+        nav_ab.update(&t_ab);
+        assert_eq!(
+            nav_ab.report.island, None,
+            "ablated runtime-island must stay None"
+        );
+
+        // Recovery: enemy tank sighted on our landmass flips island to Some(false).
+        let v2 = base_view(140, make_rows(false, false), Some((22, 20)));
+        let w2 = World::read(&v2).unwrap();
+        map.update(&w2);
+        let ids2 = Registry::default().advance(&w2, &book);
+        let intel2 = Intel::read(&w2, &book, policy);
+        let t2 = Turn {
+            w: &w2,
+            map: &map,
+            book: &book,
+            ids: &ids2,
+            intel: &intel2,
+            policy,
+        };
+        nav.update(&t2);
+        assert_eq!(
+            nav.report.island,
+            Some(false),
+            "enemy ground on same landmass must cancel island"
+        );
+    }
+
+    // 2. Boundary: large unexplored frontier on east side => None.
+    {
+        let mut map = Geography::default();
+        map.atlas.starts = vec![Cell(20, 20), Cell(40, 20)];
+        let v = base_view(64, make_rows(false, true), None);
+        let w = World::read(&v).unwrap();
+        map.update(&w);
+        let book = Book::default();
+        let ids = Registry::default().advance(&w, &book);
+        let policy = Policy::default();
+        let intel = Intel::read(&w, &book, policy);
+        let t = Turn {
+            w: &w,
+            map: &map,
+            book: &book,
+            ids: &ids,
+            intel: &intel,
+            policy,
+        };
+        let mut nav = Navigation::default();
+        nav.update(&t);
+        assert_eq!(
+            nav.report.island, None,
+            "unexplored open frontier must stay None"
+        );
+    }
+
+    // 3. Counterexample: connected land with surrounding water/lake => Some(false).
+    {
+        let mut map = Geography::default();
+        map.atlas.starts = vec![Cell(20, 20), Cell(40, 20)];
+        map.atlas.opposite = Some(Cell(40, 20));
+        let v = base_view(64, make_rows(true, false), None);
+        let w = World::read(&v).unwrap();
+        map.update(&w);
+        let book = Book::default();
+        let ids = Registry::default().advance(&w, &book);
+        let policy = Policy::default();
+        let intel = Intel::read(&w, &book, policy);
+        let t = Turn {
+            w: &w,
+            map: &map,
+            book: &book,
+            ids: &ids,
+            intel: &intel,
+            policy,
+        };
+        let mut nav = Navigation::default();
+        nav.update(&t);
+        assert_eq!(
+            nav.report.island,
+            Some(false),
+            "connected starts must never trigger island"
+        );
+    }
+}

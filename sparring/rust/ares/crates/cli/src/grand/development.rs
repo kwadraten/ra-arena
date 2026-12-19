@@ -586,7 +586,8 @@ impl Planner {
             || t.book.registered.is_empty()
             || w.count_codes(t.book.codes_of_kind(Kind::Factory)) == 0
             || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
-            || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0
+            || (w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0
+                && !crate::economy::megawealth(t))
             || market.selling
         {
             self.active = None;

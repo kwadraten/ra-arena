@@ -98,6 +98,7 @@ pub struct Navigation {
     /// Completed portion of the most recent route, in the same cost units as travel.
     pub(crate) last_leg: Option<(Cell, u32)>,
     initial: NavReport,
+    observed_checked: Option<u32>,
     history: safety::History,
     potential: Vec<u16>,
     frame: Option<u32>,
@@ -160,7 +161,17 @@ impl Navigation {
             self.cost.resize(N, u32::MAX);
             self.via.resize(N, 0);
             self.initial = topology(turn.map, w.home);
+            self.observed_checked = None;
             self.potential = potential(turn.map);
+        }
+        if !turn.map.has_terrain()
+            && turn.policy.knobs.on("runtime-island")
+            && self
+                .observed_checked
+                .is_none_or(|f| w.frame.saturating_sub(f) >= 64)
+        {
+            self.initial.island = observed_island(turn.map, w, turn.book, w.home);
+            self.observed_checked = Some(w.frame);
         }
         self.frame = Some(w.frame);
         self.report = self.initial;

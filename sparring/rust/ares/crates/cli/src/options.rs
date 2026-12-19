@@ -154,6 +154,9 @@ pub const MODULES: &[&str] = &[
     "strategic-pomcp",
     "bridge-repair",
     "opening-mcv",
+    "runtime-island",
+    "megawealth",
+    "island-rocketeer",
 ];
 thread_local! {
     static MODULE_TRACE: std::cell::Cell<Option<[u64; 3]>> = const { std::cell::Cell::new(None) };

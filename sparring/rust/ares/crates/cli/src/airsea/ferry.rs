@@ -1,7 +1,7 @@
-//! Multi-hovercraft coordinated amphibious ferry (LCRF / SAPC / YHVR).
+//! Multi-hovercraft and air-transport coordinated amphibious ferry (LCRF / SAPC / YHVR / SHAD).
 //! Boarding uses offered `board` actions after stopping the transport;
-//! unloading only issues offered `unload` actions once beached on dry land/shore.
-use super::{FERRY_ARMOR, FERRY_SUPPORT, TRANSPORT, water};
+//! unloading only issues offered `unload` actions once beached on dry land/shore or over a drop zone.
+use super::{AIR_TRANSPORT, FERRY_ARMOR, FERRY_SUPPORT, TRANSPORT, water};
 use crate::{
     combat::{Activity, Turn},
     economy::{SCOUT, TANK},
@@ -51,12 +51,68 @@ pub(super) struct Ferry {
     cool: BTreeMap<Actor, u32>,
 }
 
+pub(super) fn is_air_transport(u: Object, s: Stats) -> bool {
+    (s.air || s.aircraft) && s.seats > 0 && !s.building && AIR_TRANSPORT.contains(&u.code)
+}
+
 pub(super) fn is_transport(u: Object, s: Stats) -> bool {
-    s.naval
-        && s.amphibious
-        && s.seats > 0
-        && !s.building
-        && (TRANSPORT.contains(&u.code) || u.category == "naval")
+    is_air_transport(u, s)
+        || (s.naval
+            && s.amphibious
+            && s.seats > 0
+            && !s.building
+            && (TRANSPORT.contains(&u.code) || u.category == "naval"))
+}
+
+fn find_oil_target(t: &Turn, from: Cell) -> Option<Cell> {
+    t.w.targets
+        .values()
+        .filter(|e| !t.w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil)
+        .filter(|e| !t.map.land_reachable(e.pos) || e.pos.d(t.w.home) > 625)
+        .map(|e| e.pos)
+        .min_by_key(|p| (p.d(from), p.0, p.1))
+}
+
+fn find_air_recon_point(t: &Turn, from: Cell, visited: &BTreeSet<(i32, i32)>) -> Option<Cell> {
+    super::explored_air_frontiers(t, from, visited)
+        .into_iter()
+        .next()
+}
+
+fn find_beach_near(t: &Turn, goal: Cell, boat_pos: Cell) -> Option<Cell> {
+    let mut best: Option<(i32, Cell)> = None;
+    for dy in -14..=14 {
+        for dx in -14..=14 {
+            let c = Cell(goal.0 + dx, goal.1 + dy);
+            if !dry_beach(t, c) || adjacent_water(t, c).is_none() {
+                continue;
+            }
+            let score = c.d(goal) + c.d(boat_pos) / 16;
+            if best.is_none_or(|b| score < b.0) {
+                best = Some((score, c));
+            }
+        }
+    }
+    best.map(|x| x.1)
+}
+
+fn find_drop_near(t: &Turn, goal: Cell) -> Option<Cell> {
+    let mut best: Option<(i32, Cell)> = None;
+    for dy in -4..=4 {
+        for dx in -4..=4 {
+            if dx == 0 && dy == 0 {
+                continue;
+            }
+            let c = Cell(goal.0 + dx, goal.1 + dy);
+            if dry_beach(t, c) {
+                let d = c.d(goal);
+                if best.is_none_or(|b| d < b.0) {
+                    best = Some((d, c));
+                }
+            }
+        }
+    }
+    best.map(|x| x.1)
 }
 
 fn dry_beach(t: &Turn, p: Cell) -> bool {
@@ -119,6 +175,10 @@ fn find_target_beach(t: &Turn, boat_pos: Cell) -> Option<Cell> {
         .targets
         .iter()
         .filter(|e| e.enemy && !e.stats.naval && !e.stats.air)
+        .filter(|e| {
+            let g = e.center();
+            !t.map.land_reachable(g) && g.d(t.w.home) > 25 * 25
+        })
         .take(32)
     {
         let goal = e.center();
@@ -149,18 +209,26 @@ fn find_target_beach(t: &Turn, boat_pos: Cell) -> Option<Cell> {
     best.map(|x| x.1)
 }
 
-fn cargo_priority(t: &Turn, u: Object, s: Stats) -> Option<i32> {
+fn cargo_priority(t: &Turn, u: Object, s: Stats, for_oil: bool, air_only: bool) -> Option<i32> {
     if s.building
         || s.air
         || s.aircraft
         || s.naval
-        || s.engineer
         || s.spy
         || t.book.has_role(u.code, crate::rules::Role::Miner)
         || SCOUT.contains(&u.code)
         || t.book.kind(u.code) == Kind::ConYard
         || s.speed <= 0
     {
+        return None;
+    }
+    if air_only && u.category != "infantry" {
+        return None;
+    }
+    if s.engineer {
+        return for_oil.then_some(140);
+    }
+    if air_only && for_oil && t.w.count_codes(t.book.codes_of_kind(Kind::Oil)) < 2 {
         return None;
     }
     let facts = t.book.facts(u.code);
@@ -190,7 +258,7 @@ impl Ferry {
             if let Some(b) = &mut boat.boarding {
                 if let Some(ro) = t.ids.get(b.rider) {
                     b.last_pos = ro.pos;
-                    if now.saturating_sub(b.started) >= 256 {
+                    if now.saturating_sub(b.started) >= 384 {
                         boat.failed_riders.insert(b.rider);
                         boat.boarding = None;
                         tasks.interrupted += 1;
@@ -210,7 +278,19 @@ impl Ferry {
                 }
             }
             if boat.phase == Phase::Unloading
-                && boat.unload_sent.is_some_and(|f| now > f)
+                && boat.unload_sent.is_some_and(|f| {
+                    let elapsed = now.saturating_sub(f);
+                    if is_air_transport(u, t.book.profile(u)) {
+                        let landed_near = t.w.units.iter().any(|r| {
+                            r.id != u.id
+                                && r.pos.d(u.pos) <= 25
+                                && boat.passengers.iter().any(|c| c == r.code)
+                        });
+                        (landed_near && elapsed >= 16) || elapsed >= 144
+                    } else {
+                        now > f
+                    }
+                })
                 && !has_unload
             {
                 boat.passengers.clear();
@@ -254,6 +334,7 @@ impl Ferry {
         out: &mut Plan<'a>,
         island: bool,
         cut_off: bool,
+        visited: &BTreeSet<(i32, i32)>,
     ) {
         if !t.policy.knobs.on("amphibious") {
             self.boats.clear();
@@ -261,7 +342,9 @@ impl Ferry {
             return;
         }
         self.observe(t, tasks);
-        let active_need = island || cut_off;
+        let mw = crate::economy::megawealth(t);
+        let oil_goal = find_oil_target(t, t.w.home);
+        let active_need = island || cut_off || oil_goal.is_some() || mw;
         if !active_need && self.boats.values().all(|b| b.passengers.is_empty()) {
             self.boats.clear();
             return;
@@ -288,12 +371,26 @@ impl Ferry {
                 if !is_transport(u, s) {
                     continue;
                 }
-                let Some(home_shore) =
+                let air = is_air_transport(u, s);
+                let Some(home_shore) = (if air {
+                    Some(w.home)
+                } else {
                     find_home_shore(t, u.pos).or_else(|| find_home_shore(t, w.home))
-                else {
+                }) else {
                     continue;
                 };
-                let target_beach = find_target_beach(t, u.pos).unwrap_or(home_shore);
+                let target_beach = if air {
+                    oil_goal
+                        .and_then(|g| find_drop_near(t, g))
+                        .or_else(|| find_target_beach(t, u.pos))
+                        .or(oil_goal)
+                        .unwrap_or(home_shore)
+                } else {
+                    oil_goal
+                        .and_then(|g| find_beach_near(t, g, u.pos))
+                        .or_else(|| find_target_beach(t, u.pos))
+                        .unwrap_or(home_shore)
+                };
                 self.boats.insert(
                     id,
                     Boat {
@@ -309,7 +406,11 @@ impl Ferry {
                         failed_riders: BTreeSet::new(),
                     },
                 );
-                tasks.events.push("ferry_claim");
+                tasks.events.push(if air {
+                    "air_ferry_claim"
+                } else {
+                    "ferry_claim"
+                });
             }
         }
 
@@ -331,22 +432,56 @@ impl Ferry {
                 continue;
             };
             let s = t.book.profile(u);
+            let air = is_air_transport(u, s);
             tasks.occupied.insert(id);
             let Some(boat) = self.boats.get_mut(&id) else {
                 continue;
             };
-            if let Some(beach) = find_target_beach(t, u.pos)
+            let has_eng = boat
+                .passengers
+                .iter()
+                .any(|c| t.book.has_role(c, crate::rules::Role::Engineer));
+            let boat_oil = find_oil_target(t, u.pos);
+            let real_dest = if has_eng {
+                if air {
+                    boat_oil.and_then(|g| find_drop_near(t, g)).or(boat_oil)
+                } else {
+                    boat_oil.and_then(|g| find_beach_near(t, g, u.pos))
+                }
+            } else if air && boat_oil.is_some() {
+                boat_oil
+                    .and_then(|g| find_drop_near(t, g))
+                    .or(boat_oil)
+                    .or_else(|| find_target_beach(t, u.pos))
+            } else {
+                find_target_beach(t, u.pos).or_else(|| {
+                    boat_oil.and_then(|g| {
+                        if air {
+                            find_drop_near(t, g).or(Some(g))
+                        } else {
+                            find_beach_near(t, g, u.pos)
+                        }
+                    })
+                })
+            };
+            let is_recon_only = air && real_dest.is_none();
+            if let Some(beach) = real_dest
                 && matches!(
                     boat.phase,
-                    Phase::Staging | Phase::Boarding | Phase::WaitingConvoy
+                    Phase::Staging | Phase::Boarding | Phase::WaitingConvoy | Phase::Crossing
                 )
             {
                 boat.target_beach = beach;
             }
             match boat.phase {
                 Phase::Staging => {
-                    let stage_pt = adjacent_water(t, boat.home_shore).unwrap_or(boat.home_shore);
-                    if u.pos.d(boat.home_shore) <= 9 {
+                    let stage_pt = if air {
+                        boat.home_shore
+                    } else {
+                        adjacent_water(t, boat.home_shore).unwrap_or(boat.home_shore)
+                    };
+                    let near_home = if air { 25 } else { 9 };
+                    if u.pos.d(boat.home_shore) <= near_home {
                         if u.can("stop") {
                             out.push((225, Intent::Stance(u, "stop")));
                         }
@@ -360,8 +495,13 @@ impl Ferry {
                     }
                 }
                 Phase::Boarding => {
-                    if boat.boarding.is_none() {
+                    if has_eng && boat.boarding.is_none() {
+                        boat.phase = Phase::WaitingConvoy;
+                        boat.since = now;
+                    } else if boat.boarding.is_none() {
                         let remaining = s.seats - boat.used_size;
+                        let own_oils = w.count_codes(t.book.codes_of_kind(Kind::Oil));
+                        let for_oil = boat_oil.is_some() || (mw && own_oils < 6);
                         let pick = if remaining > 0 {
                             t.ids
                                 .units
@@ -372,8 +512,10 @@ impl Ferry {
                                         || tasks.occupied.contains(&rid)
                                         || tasks.riders.contains_key(&rid)
                                         || boat.failed_riders.contains(&rid)
-                                        || t.book.has_role(rider.code, crate::rules::Role::Engineer)
-                                        || rider.pos.d(u.pos) > 400
+                                        || (!for_oil
+                                            && t.book
+                                                .has_role(rider.code, crate::rules::Role::Engineer))
+                                        || rider.pos.d(u.pos) > if air { 625 } else { 400 }
                                     {
                                         return None;
                                     }
@@ -381,7 +523,7 @@ impl Ferry {
                                     if !s.may_board(&rs) || rs.size > remaining {
                                         return None;
                                     }
-                                    let prio = cargo_priority(t, rider, rs)?;
+                                    let prio = cargo_priority(t, rider, rs, for_oil, air)?;
                                     let offer = w
                                         .actions(rider)
                                         .any(|a| a["kind"] == "board" && a["target"] == u.id);
@@ -414,12 +556,42 @@ impl Ferry {
                         } else if !boat.passengers.is_empty() {
                             boat.phase = Phase::WaitingConvoy;
                             boat.since = now;
+                        } else if !boat.failed_riders.is_empty()
+                            && now.saturating_sub(boat.since) >= 128
+                        {
+                            boat.failed_riders.clear();
+                            boat.since = now;
+                        } else if air
+                            && is_recon_only
+                            && now.saturating_sub(boat.since) >= 64
+                            && boat.last_order.is_none_or(|f| now.saturating_sub(f) >= 96)
+                            && u.can("march")
+                            && let Some(pt) = find_air_recon_point(t, u.pos, visited)
+                        {
+                            boat.last_order = Some(now);
+                            tasks.events.push("air_ferry_recon");
+                            out.push((216, Intent::Route(u, pt, false)));
                         }
                     }
                     if let Some(b) = &mut boat.boarding
                         && let Some(rider) = t.ids.get(b.rider)
                     {
                         tasks.occupied.insert(b.rider);
+                        if air {
+                            if u.pos.d(rider.pos) > 4
+                                && boat.last_order.is_none_or(|f| now.saturating_sub(f) >= 48)
+                                && u.can("march")
+                            {
+                                boat.last_order = Some(now);
+                                out.push((230, Intent::Route(u, rider.pos, false)));
+                            } else if u.pos.d(rider.pos) <= 4
+                                && boat.last_order.is_none_or(|f| now.saturating_sub(f) >= 48)
+                                && u.can("stop")
+                            {
+                                boat.last_order = Some(now);
+                                out.push((225, Intent::Stance(u, "stop")));
+                            }
+                        }
                         if b.sent.is_some_and(|f| now.saturating_sub(f) < 64) {
                             continue;
                         }
@@ -429,7 +601,7 @@ impl Ferry {
                         {
                             out.push((234, Intent::Offered(a)));
                         } else if now.saturating_sub(b.started) % 64 < 16 {
-                            if u.can("stop") {
+                            if !air && u.can("stop") {
                                 out.push((225, Intent::Stance(u, "stop")));
                             }
                             if u.pos.d(rider.pos) > 1 && rider.can("march") {
@@ -439,12 +611,28 @@ impl Ferry {
                     }
                 }
                 Phase::WaitingConvoy => {
-                    if launch_convoy || boat.used_size >= s.seats {
+                    if has_eng || launch_convoy || boat.used_size >= s.seats {
+                        if is_recon_only {
+                            if let Some(pt) = find_air_recon_point(t, u.pos, visited) {
+                                boat.target_beach = pt;
+                            } else {
+                                continue;
+                            }
+                        } else if boat.target_beach == boat.home_shore {
+                            continue;
+                        }
                         boat.phase = Phase::Crossing;
                         boat.since = now;
-                        tasks.events.push("ferry_launch");
-                        let approach =
-                            adjacent_water(t, boat.target_beach).unwrap_or(boat.target_beach);
+                        tasks.events.push(if air {
+                            "air_ferry_launch"
+                        } else {
+                            "ferry_launch"
+                        });
+                        let approach = if air {
+                            boat.target_beach
+                        } else {
+                            adjacent_water(t, boat.target_beach).unwrap_or(boat.target_beach)
+                        };
                         if u.can("march") {
                             boat.last_order = Some(now);
                             out.push((226, Intent::Route(u, approach, false)));
@@ -454,15 +642,37 @@ impl Ferry {
                     }
                 }
                 Phase::Crossing => {
-                    let approach =
-                        adjacent_water(t, boat.target_beach).unwrap_or(boat.target_beach);
+                    if is_recon_only {
+                        let need_new = u.pos.d(boat.target_beach) <= 36
+                            || boat.target_beach == boat.home_shore
+                            || now.saturating_sub(boat.since) >= 480;
+                        if need_new && let Some(pt) = find_air_recon_point(t, u.pos, visited) {
+                            boat.target_beach = pt;
+                            boat.since = now;
+                            boat.last_order = None;
+                        }
+                        if boat.last_order.is_none_or(|f| now.saturating_sub(f) >= 64)
+                            && u.pos.d(boat.target_beach) > 16
+                            && u.can("march")
+                        {
+                            boat.last_order = Some(now);
+                            tasks.events.push("air_ferry_recon");
+                            out.push((222, Intent::Route(u, boat.target_beach, false)));
+                        }
+                        continue;
+                    }
+                    let approach = if air {
+                        boat.target_beach
+                    } else {
+                        adjacent_water(t, boat.target_beach).unwrap_or(boat.target_beach)
+                    };
                     if u.pos.d(boat.target_beach) <= 9 {
                         boat.phase = Phase::Beaching;
                         boat.since = now;
                         if let Some(a) = w.actions(u).find(|a| a["kind"] == "unload") {
                             boat.phase = Phase::Unloading;
                             out.push((240, Intent::Offered(a)));
-                        } else if water(t.map, u.pos) && u.can("march") {
+                        } else if (air || water(t.map, u.pos)) && u.can("march") {
                             boat.last_order = Some(now);
                             out.push((228, Intent::Route(u, boat.target_beach, false)));
                         } else {
@@ -480,7 +690,7 @@ impl Ferry {
                         boat.phase = Phase::Unloading;
                         boat.since = now;
                         out.push((240, Intent::Offered(a)));
-                    } else if !water(t.map, u.pos) {
+                    } else if !air && !water(t.map, u.pos) {
                         boat.phase = Phase::Unloading;
                         boat.since = now;
                     } else if boat.last_order.is_none_or(|f| now.saturating_sub(f) >= 48)
@@ -503,11 +713,16 @@ impl Ferry {
                     }
                 }
                 Phase::Returning => {
-                    let home_water = adjacent_water(t, boat.home_shore).unwrap_or(boat.home_shore);
-                    if u.pos.d(boat.home_shore) <= 9 {
+                    let home_water = if air {
+                        boat.home_shore
+                    } else {
+                        adjacent_water(t, boat.home_shore).unwrap_or(boat.home_shore)
+                    };
+                    if u.pos.d(boat.home_shore) <= if air { 25 } else { 9 } {
                         boat.phase = Phase::Staging;
                         boat.since = now;
                         boat.last_order = None;
+                        boat.failed_riders.clear();
                     } else if boat.last_order.is_none_or(|f| now.saturating_sub(f) >= 64)
                         && u.can("march")
                     {

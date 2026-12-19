@@ -1098,3 +1098,302 @@ fn heavy_air_raid_respects_ablation_and_does_not_return_home_after_a_kill() {
         next.orders
     );
 }
+
+fn island_book() -> Book {
+    compile(
+        r#"
+[InfantryTypes]
+0=ENGINEER
+1=JUMPJET
+[VehicleTypes]
+0=SHAD
+1=LCRF
+2=MTNK
+[BuildingTypes]
+0=GACNST
+1=GAPOWR
+2=GAREFN
+3=GAYARD
+4=GAAIRC
+5=NAPOWR
+6=CAOILD
+[GACNST]
+ConstructionYard=yes
+Cost=2500
+[GAPOWR]
+Power=200
+Cost=800
+[GAREFN]
+DockUnload=yes
+NumberOfDocks=1
+Cost=2000
+[GAYARD]
+Cost=1000
+Power=-25
+Naval=yes
+[GAAIRC]
+NumberOfDocks=4
+Cost=1000
+Power=-50
+[NAPOWR]
+Power=150
+Strength=750
+[CAOILD]
+Capturable=yes
+ProduceCashAmount=20
+ProduceCashDelay=50
+ProduceCashStartup=1000
+Strength=1000
+[ENGINEER]
+Engineer=yes
+Cost=500
+Speed=4
+Size=1
+[JUMPJET]
+Primary=JJGun
+Cost=600
+Speed=12
+JumpJet=yes
+Strength=150
+[JJGun]
+Damage=25
+Range=6
+ROF=25
+[SHAD]
+Cost=1000
+Speed=10
+BalloonHover=yes
+Passengers=5
+SizeLimit=1
+Strength=200
+[LCRF]
+Cost=900
+Speed=8
+Naval=yes
+MovementZone=Amphibious
+Passengers=12
+SizeLimit=6
+Strength=300
+[MTNK]
+Primary=JJGun
+Cost=700
+Speed=7
+Strength=300
+"#,
+    )
+}
+
+#[test]
+fn megawealth_unlocks_airsea_and_air_transport_without_refinery() {
+    let mut v = base(0, 0);
+    v["buildings"] = json!([
+        {"id": "cy", "x": 4, "y": 4, "category": "building", "type": "GACNST"},
+        {"id": "pw", "x": 6, "y": 4, "category": "building", "type": "GAPOWR"},
+    ]);
+    v["neutralBuildings"] = json!([
+        {"id": "oil1", "x": 40, "y": 40, "category": "building", "type": "CAOILD"}
+    ]);
+    water_rect(&mut v, 6, 8);
+    offer(&mut v, "GAYARD");
+    offer(&mut v, "GAAIRC");
+    offer(&mut v, "SHAD");
+
+    let run_needs = |view: &Value, policy: crate::options::Policy| {
+        let w = World::read(view).unwrap();
+        let mut map = Geography::default();
+        map.update(&w);
+        let b = island_book();
+        let ids = Registry::default().advance(&w, &b);
+        let mut intel = Intel::read(&w, &b, policy);
+        intel.directive.opening = Opening::Island;
+        let t = Turn {
+            w: &w,
+            map: &map,
+            book: &b,
+            ids: &ids,
+            intel: &intel,
+            policy,
+        };
+        needs(&t)
+    };
+
+    // 1. Megawealth active on island: requests GAAIRC, GAYARD, and SHAD even with 0 refineries.
+    let n_mw = run_needs(&v, crate::options::Policy::default());
+    assert!(
+        n_mw.iter().any(|&(_, c)| c == "GAYARD"),
+        "expected GAYARD in megawealth needs: {n_mw:?}"
+    );
+    assert!(
+        n_mw.iter().any(|&(_, c)| c == "SHAD"),
+        "expected SHAD in megawealth oil needs: {n_mw:?}"
+    );
+
+    // 2. Counterexample: if GAREFN IS offered (normal YR map), megawealth is false and needs stay empty.
+    let mut normal = v.clone();
+    offer(&mut normal, "GAREFN");
+    let n_norm = run_needs(&normal, crate::options::Policy::default());
+    assert!(
+        n_norm.is_empty(),
+        "standard map with offered refinery must not bypass refinery gate: {n_norm:?}"
+    );
+
+    // 3. Counterexample: ablating megawealth disables the refinery-free bypass.
+    let opts = crate::options::Options::parse(["--ablate".into(), "megawealth".into()]).unwrap();
+    let n_ab = run_needs(&v, opts.policy);
+    assert!(
+        n_ab.is_empty(),
+        "ablating megawealth must block refinery-free airsea needs: {n_ab:?}"
+    );
+}
+
+#[test]
+fn island_rocketeer_scouts_harasses_retreats_and_skips_land_maps() {
+    let mut v = base(0, 0);
+    v["buildings"] = json!([
+        {"id": "cy", "x": 10, "y": 10, "category": "building", "type": "GACNST"},
+        {"id": "rf", "x": 12, "y": 10, "category": "building", "type": "GAREFN"},
+        {"id": "af", "x": 14, "y": 10, "category": "building", "type": "GAAIRC"},
+    ]);
+    v["units"] = json!([
+        {"id": "jj1", "x": 12, "y": 12, "category": "infantry", "type": "JUMPJET", "health": 100, "capabilities": ["march", "attack_march"]},
+        {"id": "jj2", "x": 13, "y": 12, "category": "infantry", "type": "JUMPJET", "health": 100, "capabilities": ["march", "attack_march"]},
+        {"id": "jj3", "x": 28, "y": 28, "category": "infantry", "type": "JUMPJET", "health": 35, "capabilities": ["march", "attack_march"]},
+    ]);
+    v["enemies"] = json!([
+        {"id": "epw", "x": 22, "y": 14, "category": "building", "type": "NAPOWR", "owner": "foe", "health": 100}
+    ]);
+    v["actions"] = json!([
+        {"id": "atk2", "kind": "attack", "unit": "jj2", "target": "epw"}
+    ]);
+    v["exploredTerrain"] = json!([
+        {"x": 10, "y": 10, "cells": "00000000002222222222"},
+        {"x": 10, "y": 12, "cells": "00000000002222222222"},
+        {"x": 10, "y": 14, "cells": "00000000002222222222"}
+    ]);
+    offer(&mut v, "JUMPJET");
+
+    let run = |island: bool, policy: crate::options::Policy| {
+        let w = World::read(&v).unwrap();
+        let mut map = Geography::default();
+        map.update(&w);
+        let b = island_book();
+        let ids = Registry::default().advance(&w, &b);
+        let mut intel = Intel::read(&w, &b, policy);
+        if island {
+            intel.directive.opening = Opening::Island;
+        }
+        let t = Turn {
+            w: &w,
+            map: &map,
+            book: &b,
+            ids: &ids,
+            intel: &intel,
+            policy,
+        };
+        let mut air = AirSea::default();
+        let mut tasks = Activity::default();
+        let mut out = Vec::new();
+        air.plan(&t, &mut tasks, &mut out);
+        (needs(&t), tasks.events)
+    };
+
+    // 1. Island map: requests JUMPJET, scouts unseen sector, harasses enemy power, retreats wounded jj3.
+    let (n_is, ev_is) = run(true, crate::options::Policy::default());
+    assert!(
+        n_is.iter().any(|&(_, c)| c == "JUMPJET"),
+        "expected JUMPJET need on island: {n_is:?}"
+    );
+    assert!(ev_is.contains(&"rocketeer_scout"), "events: {ev_is:?}");
+    assert!(ev_is.contains(&"rocketeer_harass"), "events: {ev_is:?}");
+    assert!(ev_is.contains(&"rocketeer_retreat"), "events: {ev_is:?}");
+
+    // 2. Counterexample: connected land map (island = false) must NOT trigger island rocketeer mode.
+    let (n_land, ev_land) = run(false, crate::options::Policy::default());
+    assert!(
+        !ev_land.contains(&"rocketeer_scout") && !ev_land.contains(&"rocketeer_harass"),
+        "connected land map must not trigger island rocketeer mode: {ev_land:?}"
+    );
+    assert!(
+        !n_land.iter().any(|&(_, c)| c == "JUMPJET"),
+        "connected land map should not demand JUMPJET: {n_land:?}"
+    );
+
+    // 3. Counterexample: ablating island-rocketeer disables island rocketeer scouting & harassment.
+    let opts =
+        crate::options::Options::parse(["--ablate".into(), "island-rocketeer".into()]).unwrap();
+    let (_, ev_ab) = run(true, opts.policy);
+    assert!(
+        !ev_ab.contains(&"rocketeer_scout") && !ev_ab.contains(&"rocketeer_harass"),
+        "ablated island-rocketeer must not fire: {ev_ab:?}"
+    );
+}
+
+#[test]
+fn air_transport_shad_boards_engineer_for_cross_water_oil() {
+    let mut v = base(0, 0);
+    v["buildings"] = json!([
+        {"id": "cy", "x": 10, "y": 10, "category": "building", "type": "GACNST"},
+        {"id": "pw", "x": 12, "y": 10, "category": "building", "type": "GAPOWR"},
+    ]);
+    v["units"] = json!([
+        {"id": "sh1", "x": 11, "y": 11, "category": "aircraft", "type": "SHAD", "health": 100, "capabilities": ["march", "stop"]},
+        {"id": "eng1", "x": 12, "y": 11, "category": "infantry", "type": "ENGINEER", "health": 100, "capabilities": ["march"]},
+    ]);
+    v["neutralBuildings"] = json!([
+        {"id": "oil1", "x": 50, "y": 50, "category": "building", "type": "CAOILD"}
+    ]);
+    v["actions"] = json!([
+        {"id": "brd1", "kind": "board", "unit": "eng1", "target": "sh1"}
+    ]);
+    let b = island_book();
+    let mut map = Geography::default();
+    let mut reg = Registry::default();
+    let mut air = AirSea::default();
+    let policy = crate::options::Policy::default();
+
+    let w1 = World::read(&v).unwrap();
+    map.update(&w1);
+    let ids1 = reg.advance(&w1, &b);
+    let mut intel1 = Intel::read(&w1, &b, policy);
+    intel1.directive.opening = Opening::Island;
+    let t1 = Turn {
+        w: &w1,
+        map: &map,
+        book: &b,
+        ids: &ids1,
+        intel: &intel1,
+        policy,
+    };
+    let mut tasks1 = Activity::default();
+    let mut out1 = Vec::new();
+    air.plan(&t1, &mut tasks1, &mut out1);
+    assert!(
+        tasks1.events.contains(&"air_ferry_claim"),
+        "expected SHAD air_ferry_claim: {:?}",
+        tasks1.events
+    );
+
+    v["frame"] = json!(16);
+    v["tick"] = json!(1);
+    let w2 = World::read(&v).unwrap();
+    map.update(&w2);
+    let ids2 = reg.advance(&w2, &b);
+    let mut intel2 = Intel::read(&w2, &b, policy);
+    intel2.directive.opening = Opening::Island;
+    let t2 = Turn {
+        w: &w2,
+        map: &map,
+        book: &b,
+        ids: &ids2,
+        intel: &intel2,
+        policy,
+    };
+    let mut tasks2 = Activity::default();
+    let mut out2 = Vec::new();
+    air.plan(&t2, &mut tasks2, &mut out2);
+    let orders2 = resolve(&w2, out2);
+    assert!(
+        orders2.contains(&"brd1".to_owned()),
+        "expected SHAD to board ENGINEER via brd1: {orders2:?}"
+    );
+}

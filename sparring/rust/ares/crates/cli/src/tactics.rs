@@ -222,6 +222,21 @@ impl Tactics {
                         if !stats.capturable && !offered("capture") {
                             return None;
                         }
+                        if turn.map.has_observed_terrain(w.home)
+                            && turn.map.land_reachable(w.home)
+                            && turn.map.land_reachable(u.pos)
+                            && ![
+                                t.pos,
+                                Cell(t.pos.0 + 1, t.pos.1),
+                                Cell(t.pos.0 - 1, t.pos.1),
+                                Cell(t.pos.0, t.pos.1 + 1),
+                                Cell(t.pos.0, t.pos.1 - 1),
+                            ]
+                            .into_iter()
+                            .any(|c| turn.map.land_reachable(c))
+                        {
+                            return None;
+                        }
                         let bridge_hut = knowledge::bridge_hut(t.code).is_some()
                             && turn.policy.knobs.on("bridge-repair");
                         if bridge_hut

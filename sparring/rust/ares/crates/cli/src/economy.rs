@@ -215,6 +215,31 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
                 .or(market.field_depot())
                 .map_or(0, |p| gate.d(p).min(1600) * 3);
     }
+    let island_mode = turn.policy.knobs.on("amphibious")
+        && (turn.intel.directive.opening == crate::campaign::Opening::Island
+            || turn.intel.directive.operation.cut_off());
+    if island_mode
+        && w.count(crate::knowledge::PORT_CODES) == 0
+        && !crate::airsea::has_coast(turn)
+        && s.base_normal
+        && !s.naval
+    {
+        let mut nearest_water: Option<(i32, Cell)> = None;
+        for dy in -28..=28_i32 {
+            for dx in -28..=28_i32 {
+                let p = Cell(w.home.0 + dx, w.home.1 + dy);
+                if crate::airsea::water(map, p) {
+                    let d = p.d(w.home);
+                    if nearest_water.is_none_or(|b| d < b.0) {
+                        nearest_water = Some((d, p));
+                    }
+                }
+            }
+        }
+        if let Some((_, wp)) = nearest_water {
+            return penalty + at.d(wp) * 2 + threat * 4;
+        }
+    }
     let front = map.atlas.opposite.unwrap_or(w.rally);
     if s.primary.base > 0 || turn.book.facts(code).is_defense {
         let focus = turn
@@ -421,6 +446,27 @@ fn allocate<'a>(
     }
 }
 
+pub(crate) fn megawealth(t: &Turn) -> bool {
+    if !t.policy.knobs.on("megawealth") {
+        return false;
+    }
+    let w = t.w;
+    let yard = kind_codes(t.book, Kind::ConYard);
+    let power = kind_codes(t.book, Kind::Power);
+    let refinery = kind_codes(t.book, Kind::Refinery);
+    if w.count(&yard) == 0 || w.count(&power) == 0 || w.count(&refinery) > 0 {
+        return false;
+    }
+    let ref_offered = w
+        .offers
+        .iter()
+        .any(|o| o["kind"] == "produce" && refinery.contains(&text(o, "type")));
+    let ref_queued = list(w.view, "production")
+        .iter()
+        .any(|q| refinery.contains(&text(q, "type")));
+    !ref_offered && !ref_queued
+}
+
 pub fn plan<'a>(
     turn: &Turn<'_, 'a>,
     market: &Investment,
@@ -575,8 +621,11 @@ pub fn plan<'a>(
                 });
             }
         }
+        let island_airsea = turn.intel.directive.opening == crate::campaign::Opening::Island
+            || turn.intel.directive.operation.cut_off()
+            || crate::economy::megawealth(turn);
         for (priority, code) in crate::airsea::needs(turn) {
-            if prices.permit(code) {
+            if prices.permit(code) || island_airsea {
                 requests.push(Request {
                     priority,
                     code: code.to_owned(),
@@ -790,8 +839,12 @@ pub fn plan<'a>(
             }
         }
     }
+    let mw = megawealth(turn);
+    let island_mode = turn.policy.knobs.on("amphibious")
+        && (directive.opening == Opening::Island || directive.operation.cut_off());
+    let has_port = w.count(crate::knowledge::PORT_CODES) > 0;
     if !market.selling {
-        let power_target: &[&str] = if factories == 0 && refs > 0 {
+        let power_target: &[&str] = if factories == 0 && (refs > 0 || mw) {
             &factory
         } else if n(&radar) == 0
             && (tanks >= econ.power_radar_tanks || siege && tanks >= econ.power_radar_siege_tanks)
@@ -846,7 +899,7 @@ pub fn plan<'a>(
         if n(&barracks) == 0 && (early || useful_tech || directive.early_entry(w.frame)) {
             want(245, &barracks);
         }
-        if refs == 0 {
+        if refs == 0 && !mw {
             want(244, &refinery);
         }
         if n(&barracks) == 0 {
@@ -854,6 +907,12 @@ pub fn plan<'a>(
         }
         if factories == 0 {
             want(240, &factory);
+        }
+        if island_mode && n(&radar) == 0 && cash >= 1000 {
+            want(234, &radar);
+        }
+        if island_mode && has_port && n(&lab) == 0 && cash >= 2200 {
+            want(228, &lab);
         }
         // A captured or crate-supplied yard unlocks its own barracks/factory.
         // The house's national restrictions still apply to every offered item.
@@ -1110,14 +1169,15 @@ pub fn plan<'a>(
             let mcv = role_codes(book, Role::Mcv);
             want(233, &mcv);
         }
-        if miners == 0
-            || miners < market.desired
-                && !pressure
-                && !danger
-                && built_refs >= 2
-                && tanks >= 4
-                && cash >= econ.miner_cash_gate.max(1600)
-                && (miners < 3 || tanks >= 6 && miners < market.desired)
+        if !mw
+            && (miners == 0
+                || miners < market.desired
+                    && !pressure
+                    && !danger
+                    && built_refs >= 2
+                    && tanks >= 4
+                    && cash >= econ.miner_cash_gate.max(1600)
+                    && (miners < 3 || tanks >= 6 && miners < market.desired))
         {
             want(if miners < 3 { 224 } else { 232 }, &miner);
         }
@@ -1162,7 +1222,10 @@ pub fn plan<'a>(
         if tanks >= 3 && n(&["TTNK", "TNKD"]) < 1 + tanks / 6 && cash > 1300 {
             want(227, &["TTNK", "TNKD"]);
         }
-        if tanks >= 2 && n(&["SREF", "TELE"]) < if siege { 2 } else { 1 } + tanks / 2 && cash > 500
+        if !(island_mode && has_port && w.count(crate::knowledge::SEA_CAPITAL_CODES) < 3)
+            && tanks >= 2
+            && n(&["SREF", "TELE"]) < if siege { 2 } else { 1 } + tanks / 2
+            && cash > 500
         {
             want(if siege { 233 } else { 231 }, &["SREF", "TELE"]);
         }
@@ -1211,10 +1274,23 @@ pub fn plan<'a>(
         if !danger && cash > 2500 && tanks >= 5 && n(&["DTRUCK"]) == 0 {
             want(224, &["DTRUCK"]);
         }
-        if let Some(c) = primary {
-            want(220, &[c]);
-        } else {
-            want(220, &["YTNK", "FV", "HTK", "MGTK"]);
+        let ground_cap_reached = (island_mode || (mw && n(&oil) == 0))
+            && !danger
+            && (tanks + n(&["FV", "HTK", "YTNK"]))
+                >= if mw && n(&oil) == 0 {
+                    1
+                } else if has_port {
+                    2
+                } else {
+                    3
+                }
+            && cash < 4500;
+        if !ground_cap_reached {
+            if let Some(c) = primary {
+                want(220, &[c]);
+            } else {
+                want(220, &["YTNK", "FV", "HTK", "MGTK"]);
+            }
         }
     }
     let seen_foot = turn

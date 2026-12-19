@@ -59,6 +59,8 @@ fn revenue(building: Stats, engineer: Stats, distance: i32, grant: bool) -> i64 
 // and issuing a raw click on it through fog cannot capture it.
 pub(super) fn approach(t: &Turn, from: Cell, site: Cell, building: Stats) -> Option<Cell> {
     let (width, height) = building.footprint;
+    let island = t.intel.directive.opening == crate::campaign::Opening::Island
+        || t.intel.directive.operation.cut_off();
     let mut points = [
         Cell(site.0 - 1, site.1),
         Cell(site.0, site.1 - 1),
@@ -70,7 +72,7 @@ pub(super) fn approach(t: &Turn, from: Cell, site: Cell, building: Stats) -> Opt
         t.map.in_playfield(p)
             && !t.map.obstruction(p)
             && (!t.map.has_terrain()
-                || t.map.walk(p) && t.intel.directive.operation.connected(from, p))
+                || t.map.walk(p) && (island || t.intel.directive.operation.connected(from, p)))
             && !t.intel.knowledge.avoid(from, p)
     })
 }
@@ -99,8 +101,13 @@ fn prospect(t: &Turn, site: Cell, engineer: Stats, grant: bool) -> Option<Lot> {
         .targets
         .values()
         .any(|e| e.pos == site && t.book.kind(e.code) == Kind::Oil && !w.enemy(e.id));
+    let max_dist = if crate::economy::megawealth(t) {
+        128
+    } else {
+        96
+    };
     if !t.map.in_playfield(site)
-        || distance > 96
+        || distance > max_dist
         || !visible && t.map.visible(site)
         || w.bases.iter().any(|b| b.pos == site)
         || w.targets
@@ -210,9 +217,27 @@ impl Claims {
         if !["specials", "economy", "oil-race"]
             .iter()
             .all(|k| t.policy.knobs.on(k))
-            || t.map.atlas.sites.is_empty()
             || t.book.codes_of_kind(Kind::Oil).is_empty()
         {
+            return 0;
+        }
+        let mut sites: BTreeSet<Cell> = t
+            .map
+            .atlas
+            .sites
+            .iter()
+            .filter(|(k, _)| t.book.kind(k) == Kind::Oil)
+            .map(|&(_, p)| p)
+            .take(32)
+            .collect();
+        if t.map.has_observed_terrain(w.home) {
+            for e in w.targets.values() {
+                if !w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil {
+                    sites.insert(e.pos);
+                }
+            }
+        }
+        if sites.is_empty() {
             return 0;
         }
         let captured = self.advance(t, a);
@@ -240,30 +265,23 @@ impl Claims {
             return captured;
         };
         let mut lots = Vec::new();
-        for (_, site) in t
-            .map
-            .atlas
-            .sites
-            .iter()
-            .filter(|(k, _)| t.book.kind(k) == Kind::Oil)
-            .take(32)
-        {
+        for site in sites.into_iter().take(32) {
             if w.bases
                 .iter()
-                .any(|b| b.pos == *site && t.book.kind(b.code) == Kind::Oil)
+                .any(|b| b.pos == site && t.book.kind(b.code) == Kind::Oil)
                 || w.targets
                     .values()
-                    .any(|e| e.pos == *site && t.book.kind(e.code) == Kind::Oil && w.enemy(e.id))
+                    .any(|e| e.pos == site && t.book.kind(e.code) == Kind::Oil && w.enemy(e.id))
             {
-                self.spent.insert(*site);
+                self.spent.insert(site);
             }
-            if self.rest.contains_key(site)
-                || a.assault_sites.contains(site)
-                || missions.values().any(|m| m.destination == *site)
+            if self.rest.contains_key(&site)
+                || a.assault_sites.contains(&site)
+                || missions.values().any(|m| m.destination == site)
             {
                 continue;
             }
-            if let Some(lot) = prospect(t, *site, stats, !self.spent.contains(site)) {
+            if let Some(lot) = prospect(t, site, stats, !self.spent.contains(&site)) {
                 lots.push(lot);
             }
         }
@@ -274,10 +292,18 @@ impl Claims {
             return captured;
         }
         lots.sort_by_key(|l| (std::cmp::Reverse(l.net), l.site.d(w.home), l.site));
+        let island = t.intel.directive.opening == crate::campaign::Opening::Island
+            || t.intel.directive.operation.cut_off();
+        let has_ferry = w.count(crate::knowledge::TRANSPORT_CODES) > 0
+            || w.count(crate::knowledge::AIR_TRANSPORT_CODES) > 0;
+        let has_local_lot = !island || lots.iter().any(|l| t.map.land_reachable(l.site));
+        let econ_ready = w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0
+            || crate::economy::megawealth(t);
         if w.frame <= 28000
             && a.forward.is_none()
             && w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 0
-            && w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0
+            && econ_ready
+            && (has_local_lot || has_ferry)
             && a.rear_alarm.is_none()
         {
             a.oil_jobs = lots.len().min(LIMIT);
@@ -306,6 +332,8 @@ impl Claims {
             {
                 continue;
             }
+            let eng_on_home = t.map.land_reachable(u.pos);
+            let live_terrain = t.map.has_observed_terrain(w.home) && t.map.land_reachable(w.home);
             let choose = lots
                 .iter()
                 .filter(|l| {
@@ -313,6 +341,18 @@ impl Claims {
                         .running
                         .iter()
                         .any(|(other, j)| *other != id && j.site == l.site)
+                })
+                .filter(|l| {
+                    let site_on_home = t.map.land_reachable(l.door) || t.map.land_reachable(l.site);
+                    if island {
+                        if eng_on_home {
+                            site_on_home
+                        } else {
+                            !site_on_home && u.pos.d(l.site) <= 32 * 32
+                        }
+                    } else {
+                        !(live_terrain && eng_on_home && !site_on_home)
+                    }
                 })
                 .filter(|l| !t.intel.knowledge.avoid(u.pos, l.door))
                 .min_by_key(|l| {

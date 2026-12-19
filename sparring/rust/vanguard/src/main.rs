@@ -6,7 +6,7 @@ use data::*;
 use rules::{ruleset::RuleSet,native_processing::{RulesLayerStack,RulesLayerKind},ini_parser::IniFile};
 use serde_json::{Value as V,json};
 use std::io::{self, BufRead,Write};
-use std::collections::{BTreeMap,BTreeSet};
+use std::collections::BTreeSet;
 use std::fs;
 
 fn action(v:&BotView, tick:i32, cmd:&C, mem:&mut Track, busy:&mut BTreeSet<String>)->Option<String>{
@@ -26,7 +26,6 @@ fn action(v:&BotView, tick:i32, cmd:&C, mem:&mut Track, busy:&mut BTreeSet<Strin
   if !v.in_playfield(x,y){return None}
   request(id,m).map(|s|format!("{s}:{x}:{y}")).or_else(||point(id,if attack{"attack_move"}else{"move"},x,y))
  };
- let follow=|id,k:&str,t|{if id==t{return None;}Some(format!("{}:{}",request(id,k)?,v.entity(t)?.alias))};
  let tok=match *cmd{
   C::QueueProduction{type_id}|C::CancelProductionByType{type_id,..}|C::PlaceReadyBuilding{type_id,..}=>{
     let code=v.name(type_id);
@@ -69,6 +68,7 @@ fn action(v:&BotView, tick:i32, cmd:&C, mem:&mut Track, busy:&mut BTreeSet<Strin
   C::SellBuilding{entity_id:id}=>{actor=id;offered(id,"sell")?}
   C::ToggleRepair{entity_id:id}=>{actor=id;offered(id,"repair")?}
   C::DeployMcv{entity_id:id}|C::ToggleInfantryDeploy{entity_id:id}=>{actor=id;offered(id,"deploy").or_else(||offered(id,"undeploy"))?}
+  C::UnloadPassengers{transport_id:id}=>{actor=id;offered(id,"unload")?}
   C::ForceAttackCell{attacker_id:id,target_rx:x,target_ry:y}=>{actor=id;point(id,"force_attack",x,y)?}
   C::MegaMission{entity_id:id,mission:M::Harvest,destination:Some(K::Cell(x,y)),..}=>{
     actor=id;goal=Some(NavTargetRef::cell(x,y));mission=Some(M::Harvest);

@@ -37,6 +37,7 @@ enum Role {
     Refinery,
     Barracks,
     WarFactory,
+    Shipyard,
     Radar,
     Lab,
     Defense,
@@ -48,7 +49,21 @@ enum Role {
     Grinder,
     Other,
 }
-const ROLES: usize = 12;
+const ROLES: usize = 13;
+
+const NAVAL_SCREEN: &[&str] = &["DEST", "SUB", "DLPH", "SQD"];
+const NAVAL_CAPITAL: &[&str] = &["CARRIER", "DRED", "BSUB"];
+const NAVAL_AA: &[&str] = &["AEGIS", "HYD"];
+const TRANSPORTS: &[&str] = &["LCRF", "SAPC", "YHVR"];
+const AIR_TRANSPORTS: &[&str] = &["SHAD"];
+
+fn adapt_mw() -> bool {
+    std::env::var("VG_ADAPT_MW").map_or(true, |v| v != "0")
+}
+
+fn adapt_naval() -> bool {
+    std::env::var("VG_ADAPT_NAVAL").map_or(true, |v| v != "0")
+}
 
 /// Fighting vehicles in order of preference; anti-air ones mixed in.
 const TANKS: &[&str] = &["APOC", "TNKD", "TTNK", "HTNK", "MTNK", "LTNK"];
@@ -223,6 +238,16 @@ pub struct Vanguard {
     /// Own MCVs at the last look.
     #[serde(default)]
     mcvs_seen: Vec<u64>,
+    #[serde(default)]
+    island: bool,
+    #[serde(default)]
+    has_water: bool,
+    #[serde(default)]
+    loaded_transports: Vec<u64>,
+    #[serde(default)]
+    island_checked: u32,
+    #[serde(default)]
+    naval_patrol_idx: usize,
     /// What the last look decided, for spectators (not saved).
     #[serde(skip)]
     notes: Notes,
@@ -319,6 +344,11 @@ impl Vanguard {
             parked: None,
             mcv_queued: false,
             mcvs_seen: Vec::new(),
+            island: false,
+            has_water: false,
+            loaded_transports: Vec::new(),
+            island_checked: 0,
+            naval_patrol_idx: 0,
             notes: Notes::default(),
         }
     }
@@ -350,8 +380,12 @@ fn role(view: &BotView<'_>, ty: &ObjectType) -> Role {
     }
     match ty.factory_type() {
         Some(FactoryType::InfantryType) => return Role::Barracks,
-        Some(FactoryType::UnitType) if !ty.naval => return Role::WarFactory,
+        Some(FactoryType::UnitType) if ty.naval => return Role::Shipyard,
+        Some(FactoryType::UnitType) => return Role::WarFactory,
         _ => {}
+    }
+    if matches!(ty.id.as_str(), "GAYARD" | "NAYARD" | "YAYARD") {
+        return Role::Shipyard;
     }
     if ty.is_base_defense || ty.build_cat == Some(crate::rules::object_type::BuildCategory::Combat)
     {
@@ -632,6 +666,8 @@ impl Bot for Vanguard {
         let mut mcvs = Vec::new();
         let mut yards: Vec<(u64, i32, (u16, u16))> = Vec::new();
         let mut units = Vec::new();
+        let mut navy: Vec<(u64, String, (u16, u16), i32)> = Vec::new();
+        let mut transports: Vec<(u64, (u16, u16))> = Vec::new();
         self.air_threat = view
             .enemy_objects()
             .filter(|e| flies(view, e) && armed(view, e))
@@ -695,10 +731,19 @@ impl Bot for Vanguard {
                 base.harvesters += 1;
                 continue;
             }
+            let name = view.name(entity.type_ref());
+            if adapt_naval() && (TRANSPORTS.contains(&name) || AIR_TRANSPORTS.contains(&name)) {
+                transports.push((entity.stable_id(), cell(entity)));
+                continue;
+            }
             if ty.weapon_list.iter().all(Option::is_none) || ty.engineer {
                 continue;
             }
-            let name = view.name(entity.type_ref());
+            if adapt_naval() && ty.naval {
+                let hp = entity.health.current() * 100 / ty.strength.max(1);
+                navy.push((entity.stable_id(), name.to_string(), cell(entity), hp));
+                continue;
+            }
             if ANTI_AIR.contains(&name) {
                 self.own_aa += 1;
             }
@@ -887,6 +932,14 @@ impl Bot for Vanguard {
             self.scan_ore(view, yard);
             self.ore_scan = frame;
         }
+        if adapt_naval()
+            && (self.island_checked == 0 || frame.saturating_sub(self.island_checked) >= 64)
+        {
+            let (has_water, is_island) = view.island_check(yard);
+            self.has_water = has_water;
+            self.island = is_island;
+            self.island_checked = frame.max(1);
+        }
         let options = view.build_options();
         if log::log_enabled!(log::Level::Debug) && frame % 900 < THINK_EVERY {
             let list: Vec<String> = options
@@ -969,8 +1022,10 @@ impl Bot for Vanguard {
         let garrisoning = self.garrisons.run(view, yard, THINK_EVERY, &free, orders);
         units.retain(|u| !garrisoning.contains(&u.id));
         let keep = tune::ROCKETEERS as usize;
-        let squad = self.rocketeers.run(view, yard, keep, THINK_EVERY, orders);
-        units.retain(|u| !squad.contains(&u.id));
+        if !(adapt_naval() && self.island) {
+            let squad = self.rocketeers.run(view, yard, keep, THINK_EVERY, orders);
+            units.retain(|u| !squad.contains(&u.id));
+        }
         self.prisms.produce(view, &options, orders);
         let prisms = self.prisms.run(view, yard, THINK_EVERY, orders);
         units.retain(|u| !prisms.contains(&u.id));
@@ -1001,6 +1056,13 @@ impl Bot for Vanguard {
         self.base_guards(view, yard, &units, orders);
         self.discs(view, yard, &units, orders);
         self.kirovs(view, yard, orders);
+        if adapt_naval() {
+            self.command_navy(view, yard, &navy, orders);
+            self.command_transports(view, yard, &transports, &units, orders);
+            if self.island || (self.has_water && base.count(Role::Refinery) == 0) {
+                self.island_rocketeers(view, yard, &mut units, orders);
+            }
+        }
         if !threatened && !matches!(self.capture, 1 | 3) {
             self.attack(view, yard, &units, orders);
         }
@@ -1262,7 +1324,8 @@ impl Vanguard {
         orders: &mut Vec<Command>,
     ) {
         let frame = view.frame();
-        if view.enemy_objects().any(|e| is_structure(e)) {
+        let need_island_check = adapt_naval() && !self.island && self.has_water;
+        if view.enemy_objects().any(|e| is_structure(e)) && !need_island_check {
             self.notes.scouting = None;
             self.notes.scout_at = None;
             self.scout = None;
@@ -1270,7 +1333,18 @@ impl Vanguard {
         }
         self.notes.scouting = None;
         self.notes.scout_at = None;
-        let Some(&goal) = Self::unexplored_starts(view, yard).first() else {
+        let Some(goal) = (if adapt_naval()
+            && !self.island
+            && view.nearest_open_water(yard, 48).is_none()
+        {
+            view.nearest_frontier(yard)
+                .or_else(|| Self::unexplored_starts(view, yard).first().copied())
+        } else if adapt_naval() && !self.island && self.has_water {
+            view.nearest_frontier(yard)
+                .or_else(|| Self::unexplored_starts(view, yard).first().copied())
+        } else {
+            Self::unexplored_starts(view, yard).first().copied()
+        }) else {
             return;
         };
         self.notes.scouting = Some(goal);
@@ -1295,7 +1369,8 @@ impl Vanguard {
             }
         };
         let (id, sent) = self.scout.expect("scout");
-        if sent == 0 || frame.saturating_sub(sent) >= 300 {
+        let interval = if adapt_naval() && !self.island { 96 } else { 300 };
+        if sent == 0 || frame.saturating_sub(sent) >= interval {
             self.scout = Some((id, frame.max(1)));
             orders.push(Command::Move {
                 entity_id: scout.id,
@@ -1366,6 +1441,60 @@ impl Vanguard {
         }
     }
 
+    fn can_build_role(&self, view: &BotView<'_>, options: &[BuildOption], want: Role) -> bool {
+        options.iter().any(|o| {
+            o.enabled
+                && o.queue_category == ProductionCategory::Building
+                && self.sited(view, o.type_id)
+                && view
+                    .object_type(o.type_id)
+                    .is_some_and(|ty| role(view, ty) == want)
+        })
+    }
+
+    fn is_megawealth(&self, view: &BotView<'_>, base: &Base, options: &[BuildOption]) -> bool {
+        adapt_mw()
+            && base.count(Role::Refinery) == 0
+            && !self.can_build_role(view, options, Role::Refinery)
+            && (base.count(Role::Power) > 0
+                || self.can_build_role(view, options, Role::Barracks)
+                || self.can_build_role(view, options, Role::WarFactory)
+                || self.can_build_role(view, options, Role::Shipyard))
+    }
+
+    fn is_naval_mode(&self, view: &BotView<'_>, base: &Base, options: &[BuildOption]) -> bool {
+        if !adapt_naval() {
+            return false;
+        }
+        let has_yard_opt = base.count(Role::Shipyard) > 0
+            || self.can_build_role(view, options, Role::Shipyard);
+        let no_tanks_mode = base.count(Role::WarFactory) > 0
+            && pick_named(view, options, ProductionCategory::Vehicle, TANKS).is_none();
+        let enemy_navy = view
+            .enemy_objects()
+            .any(|e| view.object_type(e.type_ref()).is_some_and(|t| t.naval));
+        has_yard_opt && (self.island || no_tanks_mode || enemy_navy)
+    }
+
+    /// Nearest own building to open (`3x3`) water, along with that water cell and squared distance.
+    fn shore_gap(&self, view: &BotView<'_>, yard: (u16, u16)) -> Option<((u16, u16), (u16, u16), i32)> {
+        let water = view
+            .nearest_open_water(yard, 48)
+            .or_else(|| view.nearest_water(yard, 48))?;
+        let closest_bld = view
+            .own()
+            .filter(|e| is_structure(e))
+            .map(cell)
+            .min_by_key(|&c| (dist2(c, water), c))
+            .unwrap_or(yard);
+        let refined_water = view
+            .nearest_open_water(closest_bld, 48)
+            .or_else(|| view.nearest_water(closest_bld, 48))
+            .unwrap_or(water);
+        let d2 = dist2(closest_bld, refined_water);
+        Some((closest_bld, refined_water, d2))
+    }
+
     fn next_building(
         &self,
         view: &BotView<'_>,
@@ -1376,23 +1505,73 @@ impl Vanguard {
         let credits = view.credits();
         let refineries = base.count(Role::Refinery);
         let factories = base.count(Role::WarFactory);
+        let shipyards = base.count(Role::Shipyard);
         let ore = !self.ore.is_empty();
         let minutes = view.frame() / 45 / 60;
-        let want = if output - drain < 50 + 25 * factories as i32 {
+        let mw = self.is_megawealth(view, base, options);
+        let naval = self.is_naval_mode(view, base, options);
+        let want_shipyard = (naval || (mw && adapt_naval() && self.has_water))
+            && shipyards == 0
+            && self.can_build_role(view, options, Role::Shipyard);
+        // Only queue a shipyard once open 3x3 water is within ~7 cells (d2 <= 49) of a building;
+        // otherwise extend our build radius toward the coast with a cheap Power Plant first.
+        let open_water = view.nearest_open_water(base.center, 48);
+        let need_shore_bridge = want_shipyard
+            && base.count(Role::Power) < 5
+            && open_water.is_some()
+            && self
+                .shore_gap(view, base.center)
+                .is_some_and(|(_, _, d2)| d2 > 49);
+        let want = if output - drain < 50 + 25 * (factories + shipyards) as i32 {
             Role::Power
         } else if self.capture == 0 && base.count(Role::Barracks) == 0 {
             Role::Barracks
-        } else if refineries == 0 {
+        } else if !mw && refineries == 0 {
             Role::Refinery
         } else if base.count(Role::Barracks) == 0 {
             Role::Barracks
-        } else if refineries < 2 {
+        } else if need_shore_bridge && (mw || refineries >= 1) {
+            Role::Power
+        } else if want_shipyard && open_water.is_some() && (mw || refineries >= 1) {
+            Role::Shipyard
+        } else if mw && adapt_naval() && (self.island || self.has_water) && base.count(Role::Radar) == 0 {
+            Role::Radar
+        } else if !mw && refineries < 2 {
             Role::Refinery
-        } else if factories == 0 {
+        } else if mw
+            && adapt_naval()
+            && shipyards == 0
+            && view.frame() < 1800
+            && !self.has_water
+            && base.count(Role::Barracks) > 0
+        {
+            // Give the early scout ~40s to discover whether this Megawealth map is an island
+            // before spending $2000 on a War Factory.
+            return None;
+        } else if factories == 0
+            && !(naval && self.island && shipyards == 0)
+            && !(mw
+                && adapt_naval()
+                && shipyards == 0
+                && (self.island || self.has_water || view.frame() < 1800)
+                && credits < 4500)
+        {
             Role::WarFactory
-        } else if refineries < 3 && ore && tune::EARLY_REF3 {
+        } else if naval
+            && base.count(Role::Radar) == 0
+            && (shipyards > 0 || credits > 1500)
+        {
+            Role::Radar
+        } else if naval
+            && base.count(Role::Radar) > 0
+            && base.count(Role::Lab) == 0
+            && (credits > 2000 || shipyards > 0 && minutes >= 2)
+        {
+            Role::Lab
+        } else if !mw && refineries < 3 && ore && tune::EARLY_REF3 {
             Role::Refinery
-        } else if refineries < tune::REF_FIRST as usize
+        } else if !mw
+            && refineries < tune::REF_FIRST as usize
             && ore
             && minutes >= 3
             && base.count(Role::Defense) >= 2
@@ -1400,7 +1579,7 @@ impl Vanguard {
             // v46d (knob REF_FIRST): more refineries before radar, Grinder
             // and lab (Yuri stayed at ~4 refineries by minute 12).
             Role::Refinery
-        } else if base.count(Role::Defense) < 2 {
+        } else if base.count(Role::Defense) < 2 && !(naval && self.island) {
             // The first two towers come before more economy; the radar
             // first where the tower needs it (Prism).
             let tower = pick_named(view, options, ProductionCategory::Defense, DEFENSES).is_some();
@@ -1408,9 +1587,9 @@ impl Vanguard {
                 return None;
             }
             Role::Radar
-        } else if refineries < 3 && ore {
+        } else if !mw && refineries < 3 && ore {
             Role::Refinery
-        } else if base.count(Role::Radar) == 0 && (minutes >= 5 || credits > 2000) {
+        } else if base.count(Role::Radar) == 0 && (minutes >= 5 || credits > 2000 || mw) {
             Role::Radar
         } else if base.count(Role::Grinder) == 0
             && minutes >= tune::GRINDER_MIN as u32
@@ -1440,19 +1619,21 @@ impl Vanguard {
             Role::Depot
         } else if base.count(Role::Radar) > 0
             && base.count(Role::Lab) == 0
-            && (credits > 2000 || minutes >= tune::LAB_MIN as u32)
+            && (credits > 2000 || minutes >= tune::LAB_MIN as u32 || mw)
         {
             // The lab opens the long-range units (Prism Tank, Siege
             // Chopper, Floating Disc, Mastermind).
             Role::Lab
-        } else if factories < 2 && minutes >= tune::WF2_MIN as u32 {
+        } else if factories < 2 && minutes >= tune::WF2_MIN as u32 && !mw && !(naval && self.island)
+        {
             // Production, not banked money, limits the army: the credits
             // are spent as they come, so "more than 2000" never held (v38
             // fought minute 14 with one war factory and no tanks).
             Role::WarFactory
-        } else if refineries < tune::REFS as usize && ore && minutes >= 5 {
+        } else if !mw && refineries < tune::REFS as usize && ore && minutes >= 5 {
             Role::Refinery
-        } else if factories < 3 && minutes >= tune::WF3_MIN as u32 {
+        } else if factories < 3 && minutes >= tune::WF3_MIN as u32 && !mw && !(naval && self.island)
+        {
             Role::WarFactory
         } else {
             return None;
@@ -1463,7 +1644,7 @@ impl Vanguard {
             .filter(|o| self.sited(view, o.type_id))
             .filter(|o| {
                 view.object_type(o.type_id)
-                    .is_some_and(|ty| role(view, ty) == want && !ty.naval)
+                    .is_some_and(|ty| role(view, ty) == want && (!ty.naval || want == Role::Shipyard))
             })
             .min_by_key(|o| o.cost)
             .map(|o| o.type_id)
@@ -1588,12 +1769,31 @@ impl Vanguard {
             };
             (step(from.0, to.0), step(from.1, to.1))
         };
+        if r == Role::Shipyard {
+            let enemy = self.nearest_enemy_base(view, yard).unwrap_or(yard);
+            return view
+                .place_sites(name)
+                .into_iter()
+                .min_by_key(|&c| (dist2(c, yard) + dist2(c, enemy) / 8, c));
+        }
         if r == Role::Refinery
             && let Some(site) = self.refinery_site(view, base, name, w, h)
         {
             return Some(site);
         }
-        let anchor = match r {
+        let shore_crawl = adapt_naval()
+            && base.count(Role::Shipyard) == 0
+            && (self.is_naval_mode(view, base, &view.build_options())
+                || (self.is_megawealth(view, base, &view.build_options()) && self.has_water))
+            && matches!(r, Role::Power | Role::Barracks | Role::Radar | Role::Defense)
+            && self
+                .shore_gap(view, yard)
+                .is_some_and(|(_, _, d2)| d2 > 49);
+        let anchor = if shore_crawl {
+            let (closest, water, _) = self.shore_gap(view, yard).unwrap_or((yard, yard, 0));
+            toward(closest, water, 9)
+        } else {
+            match r {
             // The anti-infantry one stands by the yard, against engineers.
             Role::Defense if matches!(name, "NALASR" | "GAPILL" | "YAPSYT") => yard,
             // Anti-air on the enemy's side of the yard: aircraft come
@@ -1629,6 +1829,7 @@ impl Vanguard {
                 toward(yard, enemy, tune::BAIT)
             }
             _ => yard,
+        }
         };
         let gap = gap_for(r, base.spread);
         let (mw, mh) = view.map_size();
@@ -1721,8 +1922,14 @@ impl Vanguard {
         let idle = factory.is_none_or(|f| f.object.is_none() && f.queue.is_empty());
         let have = base.count(Role::Defense);
         let minutes = (view.frame() / 45 / 60) as usize;
-        let cap = if base.count(Role::WarFactory) == 0 || base.count(Role::Refinery) < 2 {
+        let mw = self.is_megawealth(view, base, options);
+        let naval = self.is_naval_mode(view, base, options);
+        let cap = if (base.count(Role::WarFactory) == 0 && base.count(Role::Shipyard) == 0)
+            || (!mw && !naval && base.count(Role::Refinery) < 2)
+        {
             0
+        } else if naval && self.island {
+            (minutes + 1).clamp(1, 4)
         } else {
             (minutes + 1).clamp(2, tune::DEF_CAP.max(2) as usize)
         };
@@ -1840,15 +2047,101 @@ impl Vanguard {
         options: &[BuildOption],
         orders: &mut Vec<Command>,
     ) {
-        if base.count(Role::Refinery) == 0 && view.credits() < 3000 {
+        let mw = self.is_megawealth(view, base, options);
+        let naval = self.is_naval_mode(view, base, options);
+        if !mw && base.count(Role::Refinery) == 0 && view.credits() < 3000 {
             return;
         }
         let busy = |category| {
             view.factory(category)
                 .map_or(0, |f| f.queue.len() + usize::from(f.object.is_some()))
         };
+        if adapt_naval() && base.count(Role::Shipyard) > 0 && busy(ProductionCategory::Ship) < 2 {
+            let own_set = |set: &[&str]| {
+                view.own()
+                    .filter(|e| set.contains(&view.name(e.type_ref())))
+                    .count()
+            };
+            let pick_ship =
+                |names: &[&str]| pick_named(view, options, ProductionCategory::Ship, names);
+            let want_aa_ship =
+                (self.air_threat > 0 || view.frame() > 45 * 60 * 4) && own_set(NAVAL_AA) < tune::NAVAL_AA_CAP as usize;
+            let naval_only = base.count(Role::WarFactory) > 0
+                && pick_named(view, options, ProductionCategory::Vehicle, TANKS).is_none();
+            let need_oil_ferry = (mw || self.island)
+                && own_set(TRANSPORTS) == 0
+                && view
+                    .own()
+                    .filter(|e| is_structure(e) && view.name(e.type_ref()) == "CAOILD")
+                    .count()
+                    < 2;
+            let screen_floor = if pick_ship(NAVAL_CAPITAL).is_some() {
+                2
+            } else {
+                tune::NAVAL_SCREEN_MIN as usize
+            };
+            let ship = if need_oil_ferry && let Some(tr) = pick_ship(TRANSPORTS) {
+                Some(tr)
+            } else if own_set(NAVAL_SCREEN) < 1 && let Some(s) = pick_ship(NAVAL_SCREEN) {
+                Some(s)
+            } else if want_aa_ship && let Some(aa) = pick_ship(NAVAL_AA) {
+                Some(aa)
+            } else if own_set(NAVAL_SCREEN) < screen_floor
+                && let Some(s) = pick_ship(NAVAL_SCREEN)
+            {
+                Some(s)
+            } else if own_set(NAVAL_CAPITAL) < tune::NAVAL_CAPITAL_CAP as usize
+                && let Some(cap) = pick_ship(NAVAL_CAPITAL)
+            {
+                Some(cap)
+            } else if self.island
+                && !naval_only
+                && (!mw || own_set(&["CAOILD"]) >= 1)
+                && own_set(TRANSPORTS) < tune::NAVAL_TRANSPORTS as usize
+                && let Some(tr) = pick_ship(TRANSPORTS)
+            {
+                Some(tr)
+            } else {
+                pick_ship(NAVAL_CAPITAL)
+                    .or_else(|| pick_ship(NAVAL_SCREEN))
+                    .or_else(|| best_unit(view, options, ProductionCategory::Ship))
+            };
+            if let Some(ship) = ship {
+                orders.push(Command::QueueProduction { type_id: ship });
+            }
+        }
         // Harvesters first: two per refinery.
-        if base.count(Role::WarFactory) > 0 && busy(ProductionCategory::Vehicle) < 2 {
+        let island_ground_units = if naval && self.island {
+            view.own()
+                .filter(|e| {
+                    !is_structure(e)
+                        && e.category() == EntityCategory::Unit
+                        && view.object_type(e.type_ref()).is_some_and(|t| {
+                            !t.naval
+                                && !t.harvester
+                                && !t.resource_gatherer
+                                && !t.considered_aircraft
+                                && t.deploys_into.is_none()
+                        })
+                })
+                .count()
+        } else {
+            0
+        };
+        let naval_only = adapt_naval()
+            && base.count(Role::WarFactory) > 0
+            && pick_named(view, options, ProductionCategory::Vehicle, TANKS).is_none();
+        let ground_capped = (naval
+            && self.island
+            && island_ground_units >= tune::ISLAND_GROUND_CAP as usize
+            && view.credits() < 5000)
+            || (naval_only && base.count(Role::Shipyard) > 0 && view.credits() < 4500)
+            || (mw
+                && adapt_naval()
+                && (self.island || self.has_water)
+                && base.count(Role::Shipyard) == 0
+                && view.credits() < 4000);
+        if base.count(Role::WarFactory) > 0 && busy(ProductionCategory::Vehicle) < 2 && !ground_capped {
             let refineries = base.count(Role::Refinery);
             let want_harvesters = (refineries * 2).min(tune::HARVS as usize);
             // A miner that deploys into a refinery (Yuri's) is a refinery.
@@ -1973,7 +2266,7 @@ impl Vanguard {
         let gis_wanted = (tune::GIS + minutes * tune::GIS_PER_2MIN / 2).min(tune::GI_CAP);
         if tune::HOLD
             && gis < gis_wanted
-            && base.count(Role::Refinery) > 0
+            && (base.count(Role::Refinery) > 0 || mw)
             && busy(ProductionCategory::Infantry) < 1
         {
             if let Some(gi) = pick_named(view, options, ProductionCategory::Infantry, &["GGI"]) {
@@ -1983,7 +2276,9 @@ impl Vanguard {
         }
         // Occupiers for the garrisons (playtest, 2026-11-14: "garrison more and
         // more buildings"): the side's basic soldier, while they can take one.
-        if self.garrisons.wanted() > 0
+        if !mw
+            && !(adapt_naval() && self.island)
+            && self.garrisons.wanted() > 0
             && view.credits() > 600
             && busy(ProductionCategory::Infantry) < 1
             && let Some(gi) = pick_named(
@@ -2031,14 +2326,68 @@ impl Vanguard {
             orders.push(Command::QueueProduction { type_id: clone });
             return;
         }
-        if self
-            .rocketeers
-            .produce(view, options, tune::ROCKETEERS as usize, orders)
+        if !(adapt_naval() && self.island)
+            && self
+                .rocketeers
+                .produce(view, options, tune::ROCKETEERS as usize, orders)
         {
             return;
         }
-        if own("JUMPJET") < tune::ROCKETEERS
-            && minutes >= 4
+        let own_oils = view
+            .own()
+            .filter(|e| is_structure(e) && view.name(e.type_ref()) == "CAOILD")
+            .count();
+        let own_eng = view
+            .own()
+            .filter(|e| view.object_type(e.type_ref()).is_some_and(|t| t.engineer))
+            .count();
+        let has_transport = view
+            .own()
+            .any(|e| {
+                let n = view.name(e.type_ref());
+                TRANSPORTS.contains(&n) || AIR_TRANSPORTS.contains(&n)
+            });
+        let has_neutral_oil = view
+            .neutral_structures()
+            .any(|e| view.name(e.type_ref()) == "CAOILD");
+        let jj_cap = if adapt_naval() && (self.island || (mw && self.has_water)) {
+            if mw && own_oils >= 1 {
+                10
+            } else {
+                tune::ISLAND_ROCKETEERS
+            }
+        } else {
+            tune::ROCKETEERS
+        };
+        let jj_ready = (adapt_naval() && (self.island || (mw && self.has_water))) || minutes >= 4;
+        if own("JUMPJET") < 1
+            && (mw || self.island)
+            && jj_ready
+            && busy(ProductionCategory::Infantry) < 1
+            && let Some(jj) = pick_named(view, options, ProductionCategory::Infantry, &["JUMPJET"])
+        {
+            orders.push(Command::QueueProduction { type_id: jj });
+            return;
+        }
+        if (mw || self.island)
+            && own_oils < 3
+            && own_eng == 0
+            && (has_transport || has_neutral_oil)
+            && view.credits() >= 500
+            && busy(ProductionCategory::Infantry) < 1
+            && let Some(eng) = options.iter().find(|o| {
+                o.enabled
+                    && o.queue_category == ProductionCategory::Infantry
+                    && view.object_type(o.type_id).is_some_and(|t| t.engineer)
+            })
+        {
+            orders.push(Command::QueueProduction {
+                type_id: eng.type_id,
+            });
+            return;
+        }
+        if own("JUMPJET") < jj_cap
+            && jj_ready
             && busy(ProductionCategory::Infantry) < 1
             && let Some(jj) = pick_named(view, options, ProductionCategory::Infantry, &["JUMPJET"])
         {
@@ -2055,8 +2404,9 @@ impl Vanguard {
             return;
         }
         // A few soldiers before the war factory, more when rich.
-        let infantry_wanted =
-            view.credits() > 4000 && units_infantry(view) < tune::INF_CAP as usize;
+        let infantry_wanted = (!mw || own_oils >= 2)
+            && view.credits() > 4000
+            && units_infantry(view) < tune::INF_CAP as usize;
         if infantry_wanted
             && busy(ProductionCategory::Infantry) < 1
             && let Some(unit) = best_unit(view, options, ProductionCategory::Infantry)
@@ -4479,8 +4829,438 @@ fn reach_of(view: &BotView<'_>, type_id: InternedId) -> i32 {
     })
 }
 
+impl Vanguard {
+    /// Simple, tunable naval fleet controller: warships engage enemy ships first,
+    /// then bombard enemy structures/coastal targets, or patrol unvisited start islands.
+    fn command_navy(
+        &mut self,
+        view: &BotView<'_>,
+        yard: (u16, u16),
+        navy: &[(u64, String, (u16, u16), i32)],
+        orders: &mut Vec<Command>,
+    ) {
+        if navy.is_empty() || view.frame() % 32 >= THINK_EVERY {
+            return;
+        }
+        let mut starts: Vec<(u16, u16)> = view
+            .start_locations()
+            .into_iter()
+            .filter(|&s| dist2(s, yard) > 16 * 16)
+            .collect();
+        starts.sort_by_key(|&s| (dist2(s, yard), s));
+        let fallback_goal = starts
+            .iter()
+            .copied()
+            .find(|&s| !view.explored(s.0, s.1))
+            .or_else(|| {
+                (!starts.is_empty()).then(|| {
+                    let idx = ((view.frame() / 900) as usize + self.naval_patrol_idx) % starts.len();
+                    starts[idx]
+                })
+            });
+
+        let flagship_pos = navy
+            .iter()
+            .find(|(_, name, _, _)| !NAVAL_AA.contains(&name.as_str()))
+            .map(|(_, _, pos, _)| *pos);
+
+        for (id, name, pos, _hp) in navy {
+            let is_aa = NAVAL_AA.contains(&name.as_str());
+            let is_capital = NAVAL_CAPITAL.contains(&name.as_str());
+            let reach = view
+                .entity(*id)
+                .map_or(6, |e| reach_of(view, e.type_ref()).max(5));
+            let target = if is_aa {
+                view.enemy_objects()
+                    .filter(|e| flies(view, e))
+                    .min_by_key(|e| (dist2(cell(e), *pos), e.stable_id()))
+            } else {
+                let enemy_ship = view
+                    .enemy_objects()
+                    .filter(|e| {
+                        !is_structure(e)
+                            && view.object_type(e.type_ref()).is_some_and(|t| t.naval)
+                    })
+                    .min_by_key(|e| (dist2(cell(e), *pos), e.stable_id()));
+                let enemy_coastal_or_base = view
+                    .enemy_objects()
+                    .filter(|e| {
+                        !flies(view, e)
+                            && (is_capital
+                                || is_structure(e)
+                                    && view.nearest_water(cell(e), reach + 2).is_some()
+                                || !is_structure(e) && view.nearest_water(cell(e), reach).is_some())
+                    })
+                    .min_by_key(|e| {
+                        let prio = if is_structure(e) {
+                            match view.object_type(e.type_ref()).map(|t| role(view, t)) {
+                                Some(Role::Shipyard) => -800,
+                                Some(Role::ConYard | Role::Super) => -600,
+                                Some(Role::Defense) => -400,
+                                _ => -200,
+                            }
+                        } else {
+                            0
+                        };
+                        (prio + dist2(cell(e), *pos).isqrt() * 10, e.stable_id())
+                    });
+                enemy_ship.or(enemy_coastal_or_base)
+            };
+
+            if let Some(t) = target {
+                let tpos = cell(t);
+                let d2 = dist2(*pos, tpos);
+                let engage_r = if is_capital {
+                    reach.max(22)
+                } else {
+                    reach + 1
+                };
+                if d2 <= engage_r * engage_r && view.actions.aimed.contains_key(&(*id, "attack", t.stable_id())) {
+                    orders.push(Command::Attack {
+                        attacker_id: *id,
+                        target_id: t.stable_id(),
+                    });
+                } else if let Some(wp) = view.water_step(*pos, tpos) {
+                    orders.push(Command::AttackMove {
+                        entity_id: *id,
+                        target: None,
+                        destination: Some(TargetKind::Cell(wp.0, wp.1)),
+                    });
+                }
+            } else if is_aa && let Some(flag) = flagship_pos {
+                if dist2(*pos, flag) > 6 * 6
+                    && let Some(wp) = view.water_step(*pos, flag)
+                {
+                    orders.push(Command::Move {
+                        entity_id: *id,
+                        target_rx: wp.0,
+                        target_ry: wp.1,
+                    });
+                }
+            } else if let Some(goal) = fallback_goal {
+                if dist2(*pos, goal) <= 14 * 14 {
+                    self.naval_patrol_idx = self.naval_patrol_idx.wrapping_add(1);
+                } else if let Some(wp) = view.water_step(*pos, goal) {
+                    orders.push(Command::AttackMove {
+                        entity_id: *id,
+                        target: None,
+                        destination: Some(TargetKind::Cell(wp.0, wp.1)),
+                    });
+                }
+            }
+        }
+    }
+
+    /// Simple hovercraft transport ferry for island maps: load nearby ground units,
+    /// cross water toward enemy coast, unload on shore.
+    fn command_transports(
+        &mut self,
+        view: &BotView<'_>,
+        yard: (u16, u16),
+        transports: &[(u64, (u16, u16))],
+        units: &[Unit],
+        orders: &mut Vec<Command>,
+    ) {
+        if view.frame() % 32 >= THINK_EVERY {
+            return;
+        }
+        // Any unloaded Engineer near a neutral Oil Derrick immediately captures it.
+        let neutral_oils: Vec<(u64, (u16, u16))> = view
+            .neutral_structures()
+            .filter(|e| view.name(e.type_ref()) == "CAOILD")
+            .map(|e| (e.stable_id(), cell(e)))
+            .collect();
+        let engineers: Vec<(u64, (u16, u16))> = view
+            .own()
+            .filter(|e| view.object_type(e.type_ref()).is_some_and(|t| t.engineer))
+            .map(|e| (e.stable_id(), cell(e)))
+            .collect();
+        for &(eid, epos) in &engineers {
+            let cap_r2 = if !self.island {
+                20 * 20
+            } else if dist2(epos, yard) > 16 * 16 {
+                18 * 18
+            } else {
+                8 * 8
+            };
+            if let Some(&(oid, _)) = neutral_oils
+                .iter()
+                .filter(|&&(_, p)| dist2(epos, p) <= cap_r2)
+                .min_by_key(|&&(_, p)| dist2(epos, p))
+            {
+                orders.push(Command::CaptureBuilding {
+                    engineer_id: eid,
+                    target_building_id: oid,
+                });
+            }
+        }
+        if transports.is_empty() {
+            return;
+        }
+        let oil_target = neutral_oils
+            .iter()
+            .map(|&(_, p)| p)
+            .min_by_key(|&c| dist2(c, yard));
+        let enemy_shore = view
+            .enemy_objects()
+            .filter(|e| is_structure(e))
+            .map(cell)
+            .min_by_key(|&c| dist2(c, yard))
+            .or_else(|| self.nearest_enemy_base(view, yard));
+        let mw_no_oil = view
+            .own()
+            .filter(|e| is_structure(e) && view.name(e.type_ref()) == "CAOILD")
+            .count()
+            == 0
+            && oil_target.is_none();
+        let center_recon = {
+            let starts = view.start_locations();
+            if starts.len() >= 2 {
+                let sx: u32 = starts.iter().map(|s| u32::from(s.0)).sum();
+                let sy: u32 = starts.iter().map(|s| u32::from(s.1)).sum();
+                let n = starts.len() as u32;
+                Some(((sx / n) as u16, (sy / n) as u16))
+            } else {
+                None
+            }
+        };
+        let Some(raw_goal) = oil_target.or(if mw_no_oil { center_recon.or(enemy_shore) } else { enemy_shore }) else {
+            return;
+        };
+        let landing_goal = view.nearest_beach(raw_goal, 8).unwrap_or(raw_goal);
+        let home_shore = view
+            .nearest_beach(yard, 32)
+            .or_else(|| view.nearest_water(yard, 28))
+            .unwrap_or(yard);
+        self.loaded_transports
+            .retain(|id| transports.iter().any(|&(tid, _)| tid == *id));
+        for &(tid, tpos) in transports {
+            let is_air_tr = view
+                .entity(tid)
+                .is_some_and(|e| AIR_TRANSPORTS.contains(&view.name(e.type_ref())));
+            let tr_home = if is_air_tr { yard } else { home_shore };
+            let tr_goal = if is_air_tr { raw_goal } else { landing_goal };
+            let can_unload_now = view.can_unload(tid);
+            if can_unload_now {
+                if !self.loaded_transports.contains(&tid) {
+                    self.loaded_transports.push(tid);
+                }
+            } else if !view.is_water(tpos.0, tpos.1) {
+                self.loaded_transports.retain(|&id| id != tid);
+            }
+            let loaded = can_unload_now || self.loaded_transports.contains(&tid);
+            if loaded {
+                let away_from_home = dist2(raw_goal, yard) <= 20 * 20 || dist2(tpos, yard) > 16 * 16;
+                if !mw_no_oil
+                    && can_unload_now
+                    && away_from_home
+                    && dist2(tpos, tr_goal) <= 6 * 6
+                    && dist2(tpos, raw_goal) <= 15 * 15
+                    && !view.is_water(tpos.0, tpos.1)
+                {
+                    orders.push(Command::UnloadPassengers { transport_id: tid });
+                } else if is_air_tr || dist2(tpos, tr_goal) <= 14 * 14 {
+                    orders.push(Command::Move {
+                        entity_id: tid,
+                        target_rx: tr_goal.0,
+                        target_ry: tr_goal.1,
+                    });
+                } else if let Some(wp) = view.water_step(tpos, tr_goal) {
+                    orders.push(Command::Move {
+                        entity_id: tid,
+                        target_rx: wp.0,
+                        target_ry: wp.1,
+                    });
+                } else {
+                    orders.push(Command::Move {
+                        entity_id: tid,
+                        target_rx: tr_goal.0,
+                        target_ry: tr_goal.1,
+                    });
+                }
+            } else if dist2(tpos, tr_home) > 10 * 10 {
+                if is_air_tr || dist2(tpos, tr_home) <= 12 * 12 {
+                    orders.push(Command::Move {
+                        entity_id: tid,
+                        target_rx: tr_home.0,
+                        target_ry: tr_home.1,
+                    });
+                } else if let Some(wp) = view.water_step(tpos, tr_home) {
+                    orders.push(Command::Move {
+                        entity_id: tid,
+                        target_rx: wp.0,
+                        target_ry: wp.1,
+                    });
+                } else {
+                    orders.push(Command::Move {
+                        entity_id: tid,
+                        target_rx: tr_home.0,
+                        target_ry: tr_home.1,
+                    });
+                }
+            } else {
+                // Prioritize boarding Engineers for cross-water Oil Derrick capture, then combat riders.
+                let mut invited = 0usize;
+                for &(eid, epos) in &engineers {
+                    if invited >= 2 {
+                        break;
+                    }
+                    if dist2(epos, tpos) <= 28 * 28 && view.can_board(eid, tid) {
+                        orders.push(Command::MoveToObject {
+                            entity_id: eid,
+                            target_id: tid,
+                        });
+                        invited += 1;
+                    }
+                }
+                let mut candidates: Vec<&Unit> = units
+                    .iter()
+                    .filter(|u| {
+                        !u.aircraft
+                            && !u.disc
+                            && !u.dog
+                            && !u.rocketeer
+                            && (!is_air_tr || u.infantry)
+                            && dist2(u.at, tpos) <= 24 * 24
+                            && view.can_board(u.id, tid)
+                    })
+                    .collect();
+                candidates.sort_by_key(|u| (dist2(u.at, tpos), u.id));
+                for u in candidates.into_iter().take(3usize.saturating_sub(invited)) {
+                    orders.push(Command::MoveToObject {
+                        entity_id: u.id,
+                        target_id: tid,
+                    });
+                }
+            }
+        }
+    }
+
+    /// On Allied island maps, Rocketeers fly across water to scout enemy islands
+    /// and harass undefended economic/power targets instead of idling at home.
+    fn island_rocketeers(
+        &mut self,
+        view: &BotView<'_>,
+        yard: (u16, u16),
+        units: &mut Vec<Unit>,
+        orders: &mut Vec<Command>,
+    ) {
+        let jjs: Vec<Unit> = units
+            .iter()
+            .filter(|u| {
+                u.rocketeer
+                    && view
+                        .entity(u.id)
+                        .is_some_and(|e| view.name(e.type_ref()) == "JUMPJET")
+            })
+            .cloned()
+            .collect();
+        if jjs.is_empty() {
+            return;
+        }
+        let ids: Vec<u64> = jjs.iter().map(|u| u.id).collect();
+        units.retain(|u| !ids.contains(&u.id));
+        if view.frame() % 32 >= THINK_EVERY {
+            return;
+        }
+        let aa_positions: Vec<(u16, u16)> = view
+            .enemy_objects()
+            .filter(|e| {
+                let n = view.name(e.type_ref());
+                AA_DEFENSES.contains(&n)
+                    || ANTI_AIR.contains(&n)
+                    || NAVAL_AA.contains(&n)
+                    || matches!(n, "GGI" | "FLAKT")
+            })
+            .map(cell)
+            .collect();
+        let near_aa = |p: (u16, u16)| aa_positions.iter().any(|&a| dist2(a, p) <= 9 * 9);
+        let soft_target = view
+            .enemy_objects()
+            .filter(|e| !flies(view, e) && !near_aa(cell(e)))
+            .min_by_key(|e| {
+                let n = view.name(e.type_ref());
+                let prio = if n == "CAOILD" {
+                    -900
+                } else if view.object_type(e.type_ref()).is_some_and(|t| t.harvester) {
+                    -700
+                } else if is_structure(e)
+                    && view.object_type(e.type_ref()).is_some_and(|t| t.power > 0)
+                {
+                    -600
+                } else if is_structure(e) {
+                    -400
+                } else {
+                    0
+                };
+                (prio + dist2(cell(e), yard).isqrt() * 5, e.stable_id())
+            });
+        let all_starts = view.start_locations();
+        let mut starts: Vec<(u16, u16)> = Vec::new();
+        if all_starts.len() >= 2 {
+            let sx: u32 = all_starts.iter().map(|s| u32::from(s.0)).sum();
+            let sy: u32 = all_starts.iter().map(|s| u32::from(s.1)).sum();
+            let n = all_starts.len() as u32;
+            let cx = (sx / n) as u16;
+            let cy = (sy / n) as u16;
+            starts.push((cx, cy));
+            for &s in &all_starts {
+                if dist2(s, yard) > 16 * 16 {
+                    starts.push(((s.0 + yard.0) / 2, (s.1 + yard.1) / 2));
+                }
+            }
+        }
+        let mut enemy_starts: Vec<(u16, u16)> = all_starts
+            .into_iter()
+            .filter(|&s| dist2(s, yard) > 16 * 16)
+            .collect();
+        enemy_starts.sort_by_key(|&s| (dist2(s, yard), s));
+        starts.extend(enemy_starts);
+        let scout_goal = starts
+            .iter()
+            .copied()
+            .find(|&s| !view.explored(s.0, s.1))
+            .or_else(|| self.nearest_enemy_base(view, yard));
+
+        for (idx, u) in jjs.iter().enumerate() {
+            if u.health <= 40 || near_aa(u.at) {
+                orders.push(Command::Move {
+                    entity_id: u.id,
+                    target_rx: yard.0,
+                    target_ry: yard.1,
+                });
+            } else if idx == 0
+                && let Some(sg) = starts.iter().copied().find(|&s| !view.explored(s.0, s.1))
+            {
+                orders.push(Command::Move {
+                    entity_id: u.id,
+                    target_rx: sg.0,
+                    target_ry: sg.1,
+                });
+            } else if let Some(t) = soft_target {
+                orders.push(Command::Attack {
+                    attacker_id: u.id,
+                    target_id: t.stable_id(),
+                });
+            } else if let Some(sg) = scout_goal {
+                orders.push(Command::AttackMove {
+                    entity_id: u.id,
+                    target: None,
+                    destination: Some(TargetKind::Cell(sg.0, sg.1)),
+                });
+            }
+        }
+    }
+}
+
 /// Tuning values, set by headless arena rounds against the stock AI.
 mod tune {
+    pub const ISLAND_GROUND_CAP: i32 = 3;
+    pub const ISLAND_ROCKETEERS: i32 = 6;
+    pub const NAVAL_AA_CAP: i32 = 2;
+    pub const NAVAL_CAPITAL_CAP: i32 = 4;
+    pub const NAVAL_SCREEN_MIN: i32 = 4;
+    pub const NAVAL_TRANSPORTS: i32 = 1;
     pub const AA_EARLY: i32 = 2;
     pub const AA_FROM: i32 = 2;
     pub const AA_HOME: bool = true;

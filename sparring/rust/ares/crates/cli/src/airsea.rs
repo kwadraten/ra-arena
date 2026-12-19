@@ -25,6 +25,7 @@ const DECK: &[&str] = crate::knowledge::DECK_CODES;
 const PORT: &[&str] = crate::knowledge::PORT_CODES;
 const PLANES: &[&str] = crate::knowledge::PLANE_CODES;
 pub(crate) const TRANSPORT: &[&str] = crate::knowledge::TRANSPORT_CODES;
+pub(crate) const AIR_TRANSPORT: &[&str] = crate::knowledge::AIR_TRANSPORT_CODES;
 const FLEET: &[&str] = crate::knowledge::FLEET_CODES;
 const AA: &[&str] = crate::knowledge::ANTI_AIR_CODES;
 const AIR_RAID: &[&str] = crate::knowledge::AIR_RAID_CODES;
@@ -85,6 +86,67 @@ fn coast_radius(map: &Geography, center: Cell, radius: i32) -> bool {
     false
 }
 
+pub(crate) fn explored_air_frontiers(
+    t: &Turn,
+    from: Cell,
+    visited: &BTreeSet<(i32, i32)>,
+) -> Vec<Cell> {
+    let w = t.w;
+    let home = w.home;
+    let mut pts: Vec<Cell> = t
+        .map
+        .atlas
+        .starts
+        .iter()
+        .copied()
+        .chain(t.map.atlas.opposite)
+        .filter(|&p| {
+            p.d(home) > 256 && t.map.atlas.inside(p) && t.map.in_playfield(p) && !t.map.visible(p)
+        })
+        .collect();
+    // Without an atlas, only fly to cells ALREADY confirmed inside the map playfield by
+    // exploredTerrain that sit on the shroud frontier (never blind offsets outside the diamond).
+    let mut best_by_sector: [Option<(i32, Cell)>; 8] = [None; 8];
+    for dy in (-104..=104_i32).step_by(2) {
+        for dx in (-104..=104_i32).step_by(2) {
+            let c = Cell(home.0 + dx, home.1 + dy);
+            if c.d(from) < 36
+                || !t.map.in_playfield(c)
+                || visited.contains(&(c.0.div_euclid(8), c.1.div_euclid(8)))
+            {
+                continue;
+            }
+            if !t.map.surface(c).is_some_and(|(_, _, land)| land.is_some()) {
+                continue;
+            }
+            let touches_shroud = [(2, 0), (-2, 0), (0, 2), (0, -2)].iter().any(|&(ox, oy)| {
+                let n = Cell(c.0 + ox, c.1 + oy);
+                t.map.surface(n).is_some_and(|(_, _, land)| land.is_none())
+                    && !w.bases.iter().any(|b| b.pos.d(n) <= 64)
+                    && !w.units.iter().any(|u| u.pos.d(n) <= 64)
+            });
+            if !touches_shroud {
+                continue;
+            }
+            let sec = ((usize::from(dx >= 0)) << 2)
+                | ((usize::from(dy >= 0)) << 1)
+                | usize::from(dx.abs() >= dy.abs());
+            let score = c.d(home) + if water(t.map, c) { 400 } else { 0 };
+            if best_by_sector[sec].is_none_or(|b| score > b.0) {
+                best_by_sector[sec] = Some((score, c));
+            }
+        }
+    }
+    let rot = ((w.frame / 320) as usize) % 8;
+    for k in 0..8 {
+        if let Some((_, c)) = best_by_sector[(rot + k) % 8] {
+            pts.push(c);
+        }
+    }
+    pts.dedup();
+    pts
+}
+
 pub(crate) fn has_coast(t: &Turn) -> bool {
     let radius = if t.policy.knobs.on("amphibious") {
         14
@@ -127,6 +189,16 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
             .iter()
             .any(|o| o["kind"] == "produce" && o["type"] == code)
     };
+    let mw = crate::economy::megawealth(t);
+    let island = t.intel.directive.opening == Opening::Island;
+    let cut_off = t.policy.knobs.on("amphibious") && t.intel.directive.operation.cut_off();
+    let effective_reserve = if mw {
+        0
+    } else if island || cut_off {
+        reserve.min(400)
+    } else {
+        reserve
+    };
     let mut ask = |priority, types: &[&'static str]| {
         if let Some(&code) = types.iter().find(|&&c| {
             if !t.book.known(c) || !offered(c) {
@@ -135,14 +207,15 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
             let s = t.book.get(c, "", 0, None);
             s.cost_known
                 && s.price > 0
-                && cash >= s.price.saturating_add(reserve)
+                && cash >= s.price.saturating_add(effective_reserve)
                 && w.surplus.is_some_and(|p| p.saturating_add(s.power) >= 0)
         }) {
             result.push((priority, code));
         }
     };
-    if w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0
-        || cash < reserve
+    let min_cash = effective_reserve;
+    if (w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0 && !mw)
+        || cash < min_cash
         || w.surplus.is_none_or(|x| x < 0)
     {
         return result;
@@ -151,7 +224,9 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
     if sky && count(AA) < 2 {
         ask(234, AA);
     }
-    let island = t.intel.directive.opening == Opening::Island;
+    let own_oils = w.count_codes(t.book.codes_of_kind(Kind::Oil));
+    let rocketeer_mode =
+        t.policy.knobs.on("island-rocketeer") && (island || cut_off || (mw && own_oils < 2));
     let korea = t.intel.directive.country == Country::Korea || Country::read(w) == Country::Korea;
     let sea = t
         .intel
@@ -177,10 +252,32 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
         .count();
     let siege = t.policy.knobs.on("siege-shift")
         && (t.intel.directive.operation.siege_pressure() || t.intel.directive.development.stalled);
-    let max_aa = if island || korea || siege { 5 } else { 3 };
-    if (island || korea || siege || count(TANK) >= 2) && defended < max_aa {
+    let max_aa = if island || cut_off || korea || siege {
+        5
+    } else {
+        3
+    };
+    if rocketeer_mode {
         if airport == 0 {
-            ask(if island || korea || siege { 230 } else { 211 }, DECK);
+            ask(236, DECK);
+        }
+        let jj = count(&["JUMPJET"]);
+        if jj < 2 {
+            ask(235, &["JUMPJET"]);
+        } else if jj < 4 && defended < max_aa {
+            ask(227, &["JUMPJET"]);
+        }
+    }
+    if (island || cut_off || korea || siege || count(TANK) >= 2) && defended < max_aa {
+        if airport == 0 {
+            ask(
+                if island || cut_off || korea || siege {
+                    230
+                } else {
+                    211
+                },
+                DECK,
+            );
         } else {
             let docks = w
                 .bases
@@ -189,21 +286,51 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
                 .map(|b| t.book.profile(*b).docks.clamp(0, 32) as usize)
                 .sum::<usize>()
                 .min(8);
-            if count(PLANES) < docks && (count(TANK) >= 1 || island) {
+            if count(PLANES) < docks
+                && (count(TANK) >= 1 || island || cut_off)
+                && (!rocketeer_mode || count(&["JUMPJET"]) >= 2 || !offered("JUMPJET"))
+            {
                 ask(
-                    if korea || island || siege { 232 } else { 215 },
+                    if korea || island || cut_off || siege {
+                        232
+                    } else {
+                        215
+                    },
                     if korea { &["BEAG"] } else { &["ORCA"] },
                 );
             }
         }
-        if (island || siege || t.intel.directive.change)
+        if (island || cut_off || siege || t.intel.directive.change)
             && count(AIR_RAID) < if siege { 3 } else { 2 }
         {
             ask(if siege { 228 } else { 218 }, AIR_RAID);
         }
     }
-    let cut_off = t.policy.knobs.on("amphibious") && t.intel.directive.operation.cut_off();
-    if island || cut_off || sea {
+    let neutral_oil = w
+        .targets
+        .values()
+        .any(|e| !w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil);
+    if t.policy.knobs.on("amphibious")
+        && (island || cut_off || mw)
+        && (neutral_oil || (mw && own_oils < 4))
+        && count(AIR_TRANSPORT) < 1
+        && AIR_TRANSPORT.iter().any(|c| offered(c))
+    {
+        ask(233, AIR_TRANSPORT);
+    }
+    let eng_codes: &[&str] = &["ENGINEER", "SENGINEER", "YENGINEER"];
+    if mw
+        && own_oils < 6
+        && count(eng_codes) < 2
+        && (neutral_oil
+            || count(AIR_TRANSPORT) > 0
+            || count(TRANSPORT) > 0
+            || AIR_TRANSPORT.iter().any(|c| offered(c))
+            || TRANSPORT.iter().any(|c| offered(c)))
+    {
+        ask(238, eng_codes);
+    }
+    if island || cut_off || sea || (mw && has_coast(t)) {
         let fleet_cap = if (island || cut_off) && t.policy.knobs.on("amphibious") {
             10
         } else {
@@ -213,20 +340,34 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
             ask(if sea { 231 } else { 225 }, PORT);
         } else if count(PORT) > 0 && count(FLEET) < fleet_cap {
             if t.policy.knobs.on("amphibious")
-                && (island || cut_off)
+                && (island || cut_off || mw)
                 && count(TRANSPORT) < 2
                 && count(WARSHIPS) + count(TRANSPORT) < fleet_cap
             {
-                ask(227, TRANSPORT);
+                let tr_prio =
+                    if (mw || neutral_oil) && count(TRANSPORT) == 0 && count(AIR_TRANSPORT) == 0 {
+                        233
+                    } else {
+                        227
+                    };
+                ask(tr_prio, TRANSPORT);
             }
-            if sky && count(ESCORT) == 0 {
+            if sky && count(ESCORT) < 2 {
                 ask(233, ESCORT);
             }
-            if sea || count(SCREEN) < 2 {
-                ask(224, SCREEN);
+            let need_tech = (island || cut_off)
+                && count(SCREEN) >= 1
+                && count(&["GATECH", "NATECH", "YATECH"]) == 0
+                && ["GATECH", "NATECH", "YATECH"].iter().any(|c| offered(c));
+            if need_tech {
+                ask(235, &["GATECH", "NATECH", "YATECH"]);
             }
-            if (island || cut_off) && count(SCREEN) >= 1 && count(CAPITAL) < 2 {
-                ask(228, CAPITAL);
+            if (island || cut_off) && count(SCREEN) >= 1 && count(CAPITAL) < 4 {
+                ask(236, CAPITAL);
+            }
+            let screen_cap = if need_tech { 2 } else { 3 };
+            if (sea && count(SCREEN) < 4) || count(SCREEN) < screen_cap {
+                ask(224, SCREEN);
             }
         }
     }
@@ -367,6 +508,7 @@ pub struct AirSea {
     live: BTreeMap<Actor, Mission>,
     cool: BTreeMap<Actor, u32>,
     requests: Vec<(Actor, Mission)>,
+    visited_blocks: BTreeSet<(i32, i32)>,
 }
 
 fn pad(t: &Turn, u: Object) -> Option<Cell> {
@@ -525,7 +667,19 @@ impl AirSea {
     pub fn plan<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
         let island = t.intel.directive.opening == Opening::Island;
         let cut_off = t.policy.knobs.on("amphibious") && t.intel.directive.operation.cut_off();
-        self.ferry.plan(t, tasks, out, island, cut_off);
+        if self.visited_blocks.len() < 1024 {
+            for u in &t.w.units {
+                self.visited_blocks
+                    .insert((u.pos.0.div_euclid(8), u.pos.1.div_euclid(8)));
+            }
+            for b in &t.w.bases {
+                self.visited_blocks
+                    .insert((b.pos.0.div_euclid(8), b.pos.1.div_euclid(8)));
+            }
+        }
+        self.ferry
+            .plan(t, tasks, out, island, cut_off, &self.visited_blocks);
+        self.island_rocketeers(t, tasks, out, island, cut_off);
         self.assign(t, tasks, out);
         self.raid(t, tasks, out);
         naval::reveal_shore(t, tasks, out, island, cut_off);
@@ -534,7 +688,15 @@ impl AirSea {
             .iter()
             .filter_map(|(&id, m)| (m.role == Role::Ship).then_some(id))
             .collect();
-        naval::maneuver(t, tasks, out, &active_ships, island, cut_off);
+        naval::maneuver(
+            t,
+            tasks,
+            out,
+            &active_ships,
+            island,
+            cut_off,
+            &self.visited_blocks,
+        );
         if t.policy.knobs.on("air-cover") {
             // A grounded, rearming or returning plane must not be relaunched by
             // the generic attack planner after the flight controller held it.
@@ -766,6 +928,160 @@ impl AirSea {
             .or(t.map.atlas.opposite)?;
         let inside = t.map.atlas.inside(goal) && t.map.in_playfield(goal);
         (inside && u.pos != goal).then_some(goal)
+    }
+
+    fn island_rocketeers<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        tasks: &mut Activity,
+        out: &mut Plan<'a>,
+        island: bool,
+        cut_off: bool,
+    ) {
+        let mw_oil =
+            crate::economy::megawealth(t) && t.w.count_codes(t.book.codes_of_kind(Kind::Oil)) < 2;
+        if !t.policy.knobs.on("island-rocketeer")
+            || (!island && !cut_off && !mw_oil)
+            || t.w.limit == 0
+        {
+            return;
+        }
+        let w = t.w;
+        let mut rocketeers: Vec<(Actor, Object)> = t
+            .ids
+            .units
+            .iter()
+            .filter_map(|(&id, &u)| {
+                (u.code == "JUMPJET"
+                    && !tasks.occupied.contains(&id)
+                    && !tasks.riders.contains_key(&id)
+                    && !self.cool.contains_key(&id)
+                    && !busy(id, u, tasks, out))
+                .then_some((id, u))
+            })
+            .collect();
+        if rocketeers.is_empty() {
+            return;
+        }
+        rocketeers.sort_unstable_by_key(|(id, _)| *id);
+
+        // Candidate exploration points: known starts plus explored shroud-frontier cells
+        // guaranteed to lie inside the map playfield.
+        let scout_points = explored_air_frontiers(t, w.home, &self.visited_blocks);
+
+        let healthy = rocketeers
+            .iter()
+            .filter(|(_, u)| u.hp.is_none_or(|hp| hp > 45))
+            .count();
+        let any_enemy = t.intel.targets.iter().any(|e| e.enemy);
+        let mut scouts_assigned = 0usize;
+        let max_scouts = if scout_points.is_empty() {
+            0
+        } else if healthy >= 3 && !any_enemy {
+            2
+        } else {
+            1
+        };
+
+        for (id, u) in rocketeers {
+            let s = t.book.profile(u);
+            // Retreat wounded Rocketeers home to preserve the wing.
+            if u.hp.is_some_and(|hp| hp <= 45) && u.pos.d(w.home) > 81 {
+                if u.can("march") {
+                    tasks.occupied.insert(id);
+                    tasks.events.push("rocketeer_retreat");
+                    out.push((190, Intent::Route(u, w.home, false)));
+                }
+                continue;
+            }
+            // Dedicated island exploration so fleet & oil ferries see enemy bases and neutral oils.
+            if scouts_assigned < max_scouts && !scout_points.is_empty() {
+                let goal = scout_points[scouts_assigned % scout_points.len()];
+                if u.can("march") {
+                    scouts_assigned += 1;
+                    tasks.occupied.insert(id);
+                    tasks.events.push("rocketeer_scout");
+                    out.push((184, Intent::Route(u, goal, false)));
+                    continue;
+                }
+            }
+            // Harass exposed enemy economy, oil derricks, power, infantry, and docks while avoiding AA.
+            let mut best_attack: Option<(i64, &'a Value)> = None;
+            for &a in w.by_actor.get(u.id).into_iter().flatten().take(96) {
+                if text(a, "kind") != "attack" {
+                    continue;
+                }
+                let Some(e) = t.intel.by_id(text(a, "target")) else {
+                    continue;
+                };
+                if !e.enemy || !t.book.known(e.object.code) || s.hit(&e.stats).damage <= 0 {
+                    continue;
+                }
+                if aa_along_path(t, u.pos, e.center()) > 0 || air_defence(e.stats) > 0 {
+                    continue;
+                }
+                let kind = t.book.kind(e.object.code);
+                let bonus = match kind {
+                    Kind::Oil | Kind::Refinery => 1800,
+                    Kind::Power | Kind::ConYard | Kind::Factory => 1400,
+                    _ if t.book.has_role(e.object.code, crate::rules::Role::Miner) => 1700,
+                    _ if e.object.category == "infantry" => 1100,
+                    _ => 700,
+                };
+                let score = bonus + i64::from(e.priority().clamp(0, 10000))
+                    - i64::from(u.pos.d(e.center()).isqrt()) * 12;
+                if best_attack.is_none_or(|b| score > b.0) {
+                    best_attack = Some((score, a));
+                }
+            }
+            if let Some((_, order)) = best_attack {
+                tasks.occupied.insert(id);
+                tasks.events.push("rocketeer_harass");
+                out.push((182, Intent::Offered(order)));
+                continue;
+            }
+            // Otherwise fly toward the highest-value safe harassment target or unexplored island.
+            let target = t
+                .intel
+                .targets
+                .iter()
+                .copied()
+                .filter(|e| {
+                    e.enemy
+                        && t.book.known(e.object.code)
+                        && s.hit(&e.stats).damage > 0
+                        && air_defence(e.stats) == 0
+                        && aa_along_path(t, u.pos, e.center()) == 0
+                })
+                .max_by_key(|e| {
+                    let kind = t.book.kind(e.object.code);
+                    let bonus = match kind {
+                        Kind::Oil | Kind::Refinery => 1800,
+                        Kind::Power | Kind::ConYard | Kind::Factory => 1400,
+                        _ if t.book.has_role(e.object.code, crate::rules::Role::Miner) => 1700,
+                        _ => 700,
+                    };
+                    bonus - i64::from(u.pos.d(e.center()).isqrt()) * 10
+                });
+            if let Some(e) = target
+                && let Some(dest) = Self::raid_destination(t, u.pos, e)
+                && u.pos != dest
+                && (u.can("attack_march") || u.can("march"))
+            {
+                tasks.occupied.insert(id);
+                tasks.events.push("rocketeer_harass");
+                out.push((176, Intent::Route(u, dest, u.can("attack_march"))));
+            } else if let Some(goal) = scout_points
+                .first()
+                .copied()
+                .or_else(|| Self::raid_goal(t, u))
+                && u.can("march")
+            {
+                tasks.occupied.insert(id);
+                tasks.events.push("rocketeer_scout");
+                out.push((172, Intent::Route(u, goal, false)));
+            }
+        }
     }
 
     fn raid<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {

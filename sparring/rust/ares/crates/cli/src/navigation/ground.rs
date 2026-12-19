@@ -147,6 +147,105 @@ pub(super) fn topology(map: &Geography, home: Cell) -> NavReport {
     r
 }
 
+// Runtime island detection from observed exploredTerrain when static --terrain is absent.
+// Conservative under unexplored shroud: returns Some(false) if another start or enemy ground
+// unit is on the same landmass, Some(true) only when surrounded by water with minimal frontier,
+// and None while connectivity remains uncertain.
+pub(super) fn observed_island(
+    map: &Geography,
+    w: &crate::world::World,
+    book: &crate::rules::Book,
+    home: Cell,
+) -> Option<bool> {
+    use std::collections::BTreeSet;
+    if map.has_terrain() || !map.in_playfield(home) {
+        return None;
+    }
+    let mut q = VecDeque::from([home]);
+    let mut seen = BTreeSet::from([home]);
+    let mut water_border = BTreeSet::new();
+    let mut frontier = BTreeSet::new();
+    const MAX_OBS_CELLS: usize = 4500;
+    while let Some(p) = q.pop_front() {
+        if seen.len() > MAX_OBS_CELLS {
+            return Some(false);
+        }
+        for &d in &DIRS[..4] {
+            let next = shift(p, d);
+            if !map.in_playfield(next) {
+                continue;
+            }
+            let Some((_, _, land)) = map.surface(next) else {
+                continue;
+            };
+            match land {
+                None => {
+                    // Any unrevealed tile within standard sight radius (<= 4 cells) of an own
+                    // building or unit cannot be in-map shroud; it lies beyond the map border.
+                    let off_map_edge = w.bases.iter().any(|b| b.pos.d(next) <= 16)
+                        || w.units.iter().any(|u| u.pos.d(next) <= 16);
+                    if !off_map_edge {
+                        frontier.insert(next);
+                    }
+                }
+                Some(2) => {
+                    water_border.insert(next);
+                }
+                Some(0 | 1 | 5 | 6 | 7 | 8 | 9 | 11) => {
+                    if seen.insert(next) {
+                        q.push_back(next);
+                    }
+                }
+                Some(_) => {}
+            }
+        }
+    }
+    let enemy_on_land = w.targets.values().any(|e| {
+        if !w.enemy(e.id) {
+            return false;
+        }
+        let s = book.profile(*e);
+        !s.air && !s.aircraft && !s.naval && seen.contains(&e.pos)
+    });
+    let other_start_on_land = map
+        .atlas
+        .starts
+        .iter()
+        .copied()
+        .chain(map.atlas.opposite)
+        .any(|s| s.d(home) > 144 && seen.contains(&s));
+    if enemy_on_land || other_start_on_land {
+        return Some(false);
+    }
+    let enemy_across_water = w.targets.values().any(|e| {
+        if !w.enemy(e.id) {
+            return false;
+        }
+        let s = book.profile(*e);
+        !s.air && !s.aircraft && (s.building || e.category == "building") && !seen.contains(&e.pos)
+    });
+    let mut water_quads = 0_u8;
+    for &wc in &water_border {
+        let qx = usize::from(wc.0 >= home.0);
+        let qy = usize::from(wc.1 >= home.1);
+        water_quads |= 1 << (qx * 2 + qy);
+    }
+    let enclosed = frontier.is_empty()
+        || (seen.len() >= 80
+            && frontier.len() <= 8
+            && water_border.len() >= frontier.len().saturating_mul(4).max(20))
+        || (seen.len() >= 140
+            && water_quads.count_ones() >= 2
+            && frontier.len() <= 24
+            && water_border.len() >= frontier.len().saturating_mul(2).max(28));
+    let confirmed_across = enemy_across_water && frontier.len() <= 16 && water_border.len() >= 16;
+    if water_border.len() >= 12 && (enclosed || confirmed_across) {
+        Some(true)
+    } else {
+        None
+    }
+}
+
 // For distant goals near the other start, octile distance alone can trap a
 // bounded search against a cliff. This reverse potential uses static data only.
 pub(super) fn potential(map: &Geography) -> Vec<u16> {
