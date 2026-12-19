@@ -1,11 +1,12 @@
 {
   "rules": "full",
+  "gameMode": "yr:freeforall",
   "map": "ice",
   "bots": { "contestant": { "kind": "cpp", "path": "../runtime/cpp-bots/contestant" } },
   "lineup": [
-    { "bot": "contestant", "team": 0, "side": 6 },
-    { "bot": "native-vera", "team": 1, "side": 0 },
-    { "bot": "native-vera", "team": 1, "side": 3 }
+    { "bot": "contestant", "side": 6 },
+    { "bot": "native-vera", "side": 0 },
+    { "bot": "native-vera", "side": 3 }
   ],
   "shroud": true,
   "unitCount": 0,
