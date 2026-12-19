@@ -29,6 +29,7 @@ public sealed class EloConfig
     public List<int> UnitCountPool { get; set; } = [0, 10];
     public int StartingCredits { get; set; } = 10000;
     public List<int> StartingCreditsPool { get; set; } = [5000, 10000, 20000];
+    public List<string> GameModePool { get; set; } = [];
     public int MaxGameMinutes { get; set; } = 35;
     public int IntervalFrames { get; set; } = 16;
     public int BotMs { get; set; } = 600;
@@ -61,6 +62,12 @@ public sealed class EloConfig
 
     public IReadOnlyList<int> ResolveStartingCreditsPool() =>
         StartingCreditsPool.Count > 0 ? StartingCreditsPool : [StartingCredits];
+
+    public string? SampleGameMode(Random rng)
+    {
+        var modes = GameModePool.Where(m => !string.IsNullOrWhiteSpace(m)).ToList();
+        return modes.Count > 0 ? modes[rng.Next(modes.Count)] : null;
+    }
 
     public string MapSummary() => string.Join(",", ResolveMaps());
 

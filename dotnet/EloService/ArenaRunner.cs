@@ -205,6 +205,7 @@ public sealed class ArenaRunner
                 return new { bot = seat.Name, side = pickedSide };
             }).ToArray();
 
+            string? gameMode = _config.SampleGameMode(_rng);
             var matchCfg = new Dictionary<string, object?>
             {
                 ["rules"] = _config.Rules,
@@ -227,6 +228,8 @@ public sealed class ArenaRunner
                 ["intervalFrames"] = _config.IntervalFrames,
                 ["maxGameMinutes"] = _config.MaxGameMinutes,
             };
+            if (gameMode is not null)
+                matchCfg["gameMode"] = gameMode;
             File.WriteAllText(cfgPath, JsonSerializer.Serialize(matchCfg, EloJson.Options), new UTF8Encoding(false));
 
             var sw = Stopwatch.StartNew();
