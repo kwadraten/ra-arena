@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
@@ -9,6 +10,7 @@ public sealed class ArenaRunner
     private readonly EloConfig _config;
     private readonly string _workRoot;
     private readonly Random _rng = new();
+    private readonly ConcurrentDictionary<string, int> _mapCapacityCache = new(StringComparer.Ordinal);
 
     public ArenaRunner(EloConfig config, string workRoot)
     {
@@ -58,7 +60,7 @@ public sealed class ArenaRunner
         return result.OrderBy(b => b.Item1, StringComparer.Ordinal).ToList();
     }
 
-    public List<(string Name, string Dir)> SelectLineup(EloState state, List<(string Name, string Dir)> available)
+    public List<(string Name, string Dir)> SelectLineup(EloState state, List<(string Name, string Dir)> available, int? targetSeatsOverride = null)
     {
         if (available.Count < 2)
             throw new InvalidOperationException(
@@ -103,7 +105,7 @@ public sealed class ArenaRunner
             return _rng.Next(2) == 0 ? [bestA, bestB] : [bestB, bestA];
         }
 
-        int targetSeats = Math.Max(2, _config.SeatsPerMatch);
+        int targetSeats = Math.Max(2, targetSeatsOverride ?? _config.SeatsPerMatch);
         int count = Math.Min(targetSeats, available.Count);
         // Prioritize bots with fewest matches, breaking ties randomly so everyone rotates fairly.
         var ordered = available
@@ -182,8 +184,12 @@ public sealed class ArenaRunner
         List<(string Name, string Dir)>? lineup = null,
         Task? recordingTurn = null)
     {
-        lineup ??= SelectLineup(state, DiscoverBots());
         var (selectedMap, superweapons, unitCount, startingCredits) = SampleMatchSettings();
+        int seatCap = ResolveSeatCount(selectedMap);
+        if (lineup is null)
+            lineup = SelectLineup(state, DiscoverBots(), seatCap);
+        else if (lineup.Count > seatCap)
+            lineup = lineup.Take(seatCap).ToList();
 
         string matchId = $"{DateTimeOffset.UtcNow:yyyyMMddTHHmmss}-{Guid.NewGuid().ToString("N")[..6]}";
         string tmpDir = Path.Combine(storage.DataDir, "tmp", matchId);
@@ -439,5 +445,60 @@ public sealed class ArenaRunner
             return ("dotnet", $"run --project {proj} -c Release --no-build --");
 
         throw new FileNotFoundException("Could not locate RaArena executable or dotnet/Arena/Arena.csproj");
+    }
+
+    private int ResolveSeatCount(string map)
+    {
+        int maxSeats = Math.Max(2, _config.SeatsPerMatch);
+        if (!_config.MatchMapCapacity || _config.Mode.Equals("1v1", StringComparison.OrdinalIgnoreCase))
+            return maxSeats;
+
+        int cap = _mapCapacityCache.GetOrAdd(map, QueryMapCapacity);
+        return Math.Clamp(cap, 2, maxSeats);
+    }
+
+    private int QueryMapCapacity(string map)
+    {
+        try
+        {
+            string vera = Path.Combine(_workRoot, "target", "release", OperatingSystem.IsWindows() ? "ra-arena-vera.exe" : "ra-arena-vera");
+            if (!File.Exists(vera))
+                return _config.SeatsPerMatch;
+            string gameDir = Path.Combine(_workRoot, "runtime", "yr");
+            string localCfg = Path.Combine(_workRoot, "arena.local.json");
+            if (File.Exists(localCfg))
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(localCfg));
+                if (doc.RootElement.TryGetProperty("gameDir", out var gd) && gd.GetString() is { } s && !string.IsNullOrWhiteSpace(s))
+                    gameDir = Path.GetFullPath(s, _workRoot);
+            }
+            var psi = new ProcessStartInfo(vera)
+            {
+                WorkingDirectory = _workRoot,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            psi.ArgumentList.Add("map-info");
+            psi.ArgumentList.Add("--name");
+            psi.ArgumentList.Add(map);
+            psi.ArgumentList.Add("--ra2-dir");
+            psi.ArgumentList.Add(gameDir);
+            using var p = Process.Start(psi);
+            if (p is null) return _config.SeatsPerMatch;
+            string stdout = p.StandardOutput.ReadToEnd();
+            p.WaitForExit(5000);
+            if (p.ExitCode != 0 || string.IsNullOrWhiteSpace(stdout))
+                return _config.SeatsPerMatch;
+            using var info = JsonDocument.Parse(stdout);
+            if (info.RootElement.TryGetProperty("capacity", out var capProp) && capProp.TryGetInt32(out int cap) && cap >= 2)
+                return cap;
+            if (info.RootElement.TryGetProperty("maxSeats", out var msProp) && msProp.TryGetInt32(out int ms) && ms >= 2)
+                return ms;
+        }
+        catch
+        {
+        }
+        return _config.SeatsPerMatch;
     }
 }

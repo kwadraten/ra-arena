@@ -17,6 +17,7 @@ public sealed class EloConfig
     public string? ArenaExe { get; set; }
     public string Mode { get; set; } = "1v1"; // "1v1" (round-robin) or "ffa"
     public int SeatsPerMatch { get; set; } = 2;
+    public bool MatchMapCapacity { get; set; }
     public string? Map { get; set; }
     public List<string> Maps { get; set; } = ["ice", "hail-mary", "egypt", "dune"];
     public string Rules { get; set; } = "full";
