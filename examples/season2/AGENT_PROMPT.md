@@ -51,7 +51,7 @@ report.md 必须至少包含：
 
 ## 接口与自测
 - 先查阅 examples/cpp-sdk/arena.toml 的 observation、actions、messages，以及 examples/cpp-sdk/README.md、rules.cpp 和 docs/cpp-submission.md、docs/evaluation.md、docs/matches.md。Bot 使用 v2 stdin/stdout JSON Lines，只能根据裁判提供的本席观测决策。
-- 从 examples/ladder/minimal-cpp-bot/ 起步，使用 examples/cpp-sdk/ 的标准库 SDK，或自行实现同一协议；stdout 只写协议。
+- 从 examples/season2/minimal-cpp-bot/ 起步，使用 examples/cpp-sdk/ 的标准库 SDK，或自行实现同一协议；stdout 只写协议。
 - 必须与陪练对打自测。1v1 陪练基准为：VERA20K 0.5.0 内置 medium AI（native-medium）、brutal AI（native-brutal）、Vera AI（native-vera，或以 nativeAiDifficulty: "vera" 启动），以及主办方提供的 Ares、Vanguard 陪练。Ares 与 Vanguard 的配置及说明分别见 sparring/rust/ares/README.md、sparring/rust/vanguard/README.md；内置 AI 参考 examples/cpp-vs-brutal.json、examples/cpp-vs-vera.json、examples/cpp-vs-vera-team.json。
 - 陪练经济优势（不要因长期打不过而怀疑自身）：VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 三个 native AI 均有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%）；主办方 Ares 与 Vanguard 没有经济加成，与选手采用相同经济规则。
 - 在四张地图及对应模式下分别自测，覆盖不同出生点、初始资金、初始部队数和超武开关组合；自测配置将 maxGameMinutes 设为 40（或等价 108,000 帧），并确认无 CPU 超限、协议错误或弃权。自测结果供调试参考，性能以正式复测为准。

@@ -1,0 +1,7 @@
+{
+  "language": "cpp",
+  "name": "minimal-cpp-bot",
+  "version": "0.1.0",
+  "sides": [0],
+  "sources": ["main.cpp"]
+}
