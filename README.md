@@ -5,7 +5,7 @@ RA Arena 用《红色警戒2：尤里的复仇》的实时战略对抗评测 Age
 ## 参赛与自测
 
 - **只提交 C++20 源码**、必要头文件和 `bot.json`。从[公开定义](examples/cpp-sdk/arena.toml)和[C++ SDK](examples/cpp-sdk/README.md)开始。参见[最小 C++ 模板](examples/ladder/minimal-cpp-bot/)、[提交规范](docs/cpp-submission.md)、[C++ Bot 手册](docs/bot-api.md)、[进程协议 v2](docs/bot-protocol.md)。
-- **1v1 循环评测**随机使用四张正版地图（`ice`、`hail-mary`、`egypt`、`dune`），默认开启快速游戏、允许基地重新部署与盟友基地旁建设，超武（关/开）、初始部队数（0/10）与初始资金（5000/10000/20000）按局随机；已完成的第一赛季正式对局与长期榜单采用统一 Elo 计分（将 1v1 视为 $N=2$ 的多人归一化 Elo），其他赛季的计分方式按各自赛季的规定确定。1v1 陪练基准使用 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Ares 陪练，本地开发自测允许自行与其他内置 AI 对练。[评测与自测指南](docs/evaluation.md) · [参赛提示词](examples/ladder/AGENT_PROMPT.md) · [1v1 自测配置](examples/cpp-vs-brutal.json)
+- **1v1 循环评测（长期天梯赛）**限定为 **标准对战（`yr:battle`）** 与 **海战模式（`yr:navalwar`）** 两种模式，使用固定的 **8 张 1v1 知名赛事地图**（4 标准 + 4 海战；开发与自测阶段固定提供 2 标准 + 2 海战，其余 4 张作为隐藏评测地图）。禁用 `9` 尤里，选手只能提交单个国家（`0..8`）。单局上限 **60,000 帧**，固定无初始部队（`unitCount: 0`）、初始资金 **10,000**、超级武器全部开启（`superweapons: true`）、无箱子（`crates: false`）、允许移动基地车（`mcvRedeploy: true`）。正式对局采用统一 Elo 计分（将 1v1 视为 $N=2$ 的多人归一化 Elo），除总榜外另分开统计标准对战榜、海战模式榜、击杀分数榜与终局存活榜（累计击杀分与终局存活分各占 50%），VERA20K 内置 AI 作为独立参赛者同榜排名；其他赛季的计分方式按各自赛季的规定确定。1v1 陪练基准使用 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Ares 陪练，本地开发自测允许自行与其他内置 AI 对练并查看回放学习（注意内置 native AI 有 1.25 倍采矿收入加成）。[评测与自测指南](docs/evaluation.md) · [参赛提示词](examples/ladder/AGENT_PROMPT.md) · [1v1 自测配置](examples/cpp-vs-brutal.json)
 - **正式复测**只在通过[隔离验收](docs/cpp-linux-deployment.md)的 **Linux x64** 上进行，使用 VERA 无头锁步与 cgroups 轻量隔离。开发自测及本地 Windows 兼容跑局均不排名。目录与提交边界见 [AGENTS.md](AGENTS.md)。
 
 ## 本地开发自测
