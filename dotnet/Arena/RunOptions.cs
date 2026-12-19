@@ -94,7 +94,7 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
 
     internal bool IsRanked(MatchPlan plan) =>
         !plan.Settings.Adaptive && Timing.Ranked && !plan.Settings.TrustedBots && (MixedPolicy?.Ranked ??
-            (RankedCpp && plan.Settings.GameMode is null && plan.Bots.Count > 0 && plan.Bots.Values.All(b => b.Cpp)));
+            (RankedCpp && plan.Bots.Count > 0 && plan.Bots.Values.All(b => b.Cpp)));
 
     internal void ValidateCppRun(MatchPlan plan, bool allowExe, bool allowUnsandboxedCpp)
     {
