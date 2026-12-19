@@ -109,7 +109,7 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
         if (plan.Settings.GameMode is { } id)
         {
             _ = StockMode.Resolve(id);
-            if (Engine != "vera" || Mode != "headless" || !plan.Settings.FullGame)
+            if (Engine != "vera" || Mode is not ("headless" or "spectate") || !plan.Settings.FullGame)
                 throw new ArgumentException("Explicit gameMode requires headless VERA full rules");
         }
         bool useCpp = plan.Bots.Values.Any(bot => bot.Cpp);

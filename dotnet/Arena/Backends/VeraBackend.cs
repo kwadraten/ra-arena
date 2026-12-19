@@ -678,7 +678,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
     private sealed record HostResult(string? Status, string? Winner, string? Reason, int Frames, int[]? OrdersSent,
         string? StateHash, string? RulesHash, string? MapHash, NativeAiProof? NativeAiProof,
         Dictionary<int, int>[]? OrdersPerStep, string[]? Winners = null,
-        Dictionary<string, string>? Faults = null, int? Decisions = null, JsonElement? EffectiveMode = null, DefenseDecision? Decision = null);
+        Dictionary<string, string>? Faults = null, int? Decisions = null, JsonElement? EffectiveMode = null, DefenseDecision? Decision = null,
+        JsonElement? EndgameScores = null);
 
     private static (Outcome, NativeAiProof?) ParseResult(string json, Phase?[] end, RoundMetrics metrics,
         int maxFrames, int nativeSeats, string? expectedNativeDifficulty, int seat, bool unverified)
@@ -712,6 +713,7 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         metrics.MapHash = result.MapHash;
         metrics.RulesHash = result.RulesHash;
         metrics.EffectiveMode = result.EffectiveMode;
+        metrics.EndgameScores = result.EndgameScores;
         return (new(result.Status, result.Winner, result.Reason, Winners: winners.Length > 1 ? winners : null, Decision: result.Decision), result.NativeAiProof);
 
         static bool ValidHash(string? hash) => hash is { Length: 16 } && hash.All(char.IsAsciiHexDigit);

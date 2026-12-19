@@ -72,6 +72,8 @@ pub struct MatchResult {
     pub map_hash: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub native_ai_proof: Option<NativeAiProof>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub endgame_scores: Vec<review::SeatEndgameScore>,
 }
 
 const UNVERIFIED: &str = "Unverified external objective";
@@ -662,6 +664,11 @@ fn run_match(
             percentile(100),
         );
     }
+    let endgame_scores = review::seat_endgame_scores(
+        game.scene.sim(),
+        &game.scene.runtime.resources.rules,
+        &game.owners,
+    );
     Ok(MatchResult {
         status,
         winner: (winners.len() == 1).then(|| seat_label(winners[0])),
@@ -676,6 +683,7 @@ fn run_match(
         rules_hash: format!("{:016x}", log.header.rules_hash),
         map_hash: format!("{:016x}", game.scene.map.ini.content_hash()),
         native_ai_proof,
+        endgame_scores,
     })
 }
 

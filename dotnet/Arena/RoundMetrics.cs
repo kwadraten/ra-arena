@@ -4,9 +4,11 @@ namespace RaArena;
 internal sealed class RoundMetrics(int seats = 2)
 {
     public int[] Frames { get; } = new int[seats];
+    public int[] LastAliveFrames { get; } = new int[seats];
     public int[] Sent { get; } = new int[seats];
     public int Decisions { get; set; }
     public System.Text.Json.JsonElement? EffectiveMode { get; set; }
+    public System.Text.Json.JsonElement? EndgameScores { get; set; }
     public string? StateHash { get; set; }
     public string? RulesHash { get; set; }
     public string? MapHash { get; set; }
@@ -21,6 +23,8 @@ internal sealed class RoundMetrics(int seats = 2)
 
     public void Observe(int seat, NativeView view)
     {
+        if (view.Units.Length > 0 && view.Frame > LastAliveFrames[seat])
+            LastAliveFrames[seat] = view.Frame;
         _economy[seat] |= view.Economy is not null;
         _terrain[seat] = Math.Max(_terrain[seat], view.Terrain.Length);
         _production[seat] = Math.Max(_production[seat], view.Production.Length);
@@ -49,7 +53,7 @@ internal sealed class RoundMetrics(int seats = 2)
     public RoundObservation Wrap(Outcome result, int decisions, bool nativeBrutal = false, int gameTimeFrames = 0) =>
         new(result, decisions, Frames, Sent, _moved, _economy, _terrain, _orders,
             _buildings.Select(Sorted).ToArray(), _units.Select(Sorted).ToArray(), _production, _enemies,
-            nativeBrutal, StateHash, RulesHash, MapHash, OrdersPerStep: _steps, GameTimeFrames: gameTimeFrames, EffectiveMode: EffectiveMode);
+            nativeBrutal, StateHash, RulesHash, MapHash, OrdersPerStep: _steps, GameTimeFrames: gameTimeFrames, EffectiveMode: EffectiveMode, SurvivalFrames: LastAliveFrames, EndgameScores: EndgameScores);
 
     private static string[] Sorted(HashSet<string> values) => values.Order(StringComparer.Ordinal).ToArray();
 }

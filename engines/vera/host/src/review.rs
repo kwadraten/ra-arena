@@ -375,6 +375,77 @@ impl Rows {
     }
 }
 
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeatEndgameScore {
+    pub kill_score: f64,
+    pub survival_score: f64,
+    pub total_score: f64,
+    pub building_value: i64,
+    pub unit_value: i64,
+    pub veteran_bonus: f64,
+}
+
+/// Computes per-seat endgame scores: 50% VERA20K raw kill score + 50% surviving asset value
+/// (buildings + units with veterancy bonus; remaining credits excluded).
+pub fn seat_endgame_scores(
+    sim: &Simulation,
+    rules: &RuleSet,
+    owners: &[InternedId],
+) -> Vec<SeatEndgameScore> {
+    let mut out: Vec<SeatEndgameScore> = owners
+        .iter()
+        .map(|owner| {
+            let kill_score = sim
+                .houses()
+                .get(owner)
+                .map_or(0.0, |h| f64::from(h.economy().score().max(0)));
+            SeatEndgameScore {
+                kill_score,
+                survival_score: 0.0,
+                total_score: 0.0,
+                building_value: 0,
+                unit_value: 0,
+                veteran_bonus: 0.0,
+            }
+        })
+        .collect();
+
+    for (id, e) in sim.entities().iter_sorted() {
+        let Some(seat) = owners.iter().position(|&o| o == e.owner()) else {
+            continue;
+        };
+        let hp = crate::contacts::health_current(sim, id).unwrap_or(0);
+        if !in_world(sim, id, e) || hp <= 0 {
+            continue;
+        }
+        let Some(ty) = entity_object_type(sim.interner(), e, rules) else {
+            continue;
+        };
+        if ty.invisible_in_game || ty.strength <= 0 {
+            continue;
+        }
+        let cost = i64::from(ty.cost.max(0));
+        if category(e, ty) == "building" {
+            out[seat].building_value += cost;
+        } else {
+            out[seat].unit_value += cost;
+            let bonus = match e.veterancy.rank_kind() {
+                VeterancyRank::Rookie => 0.0,
+                VeterancyRank::Veteran => (cost as f64) * 0.25,
+                VeterancyRank::Elite => (cost as f64) * 0.50,
+            };
+            out[seat].veteran_bonus += bonus;
+        }
+    }
+
+    for s in &mut out {
+        s.survival_score = (s.building_value + s.unit_value) as f64 + s.veteran_bonus;
+        s.total_score = 0.5 * s.kill_score + 0.5 * s.survival_score;
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

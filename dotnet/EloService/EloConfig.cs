@@ -26,12 +26,15 @@ public sealed class EloConfig
     public bool Shroud { get; set; } = true;
     public bool FogOfWar { get; set; }
     public bool BuildOffAlly { get; set; } = true;
+    public bool Crates { get; set; }
     public List<bool> SuperweaponsPool { get; set; } = [false, true];
     public List<int> UnitCountPool { get; set; } = [0, 10];
     public int StartingCredits { get; set; } = 10000;
     public List<int> StartingCreditsPool { get; set; } = [5000, 10000, 20000];
     public List<string> GameModePool { get; set; } = [];
+    public Dictionary<string, string> MapModes { get; set; } = new(StringComparer.OrdinalIgnoreCase);
     public int MaxGameMinutes { get; set; } = 35;
+    public int? MaxFrames { get; set; }
     public int IntervalFrames { get; set; } = 16;
     public int BotMs { get; set; } = 600;
     public int BotWallMs { get; set; } = 4000;
@@ -108,7 +111,24 @@ public sealed class BotRating
     public int Draws { get; set; }
     public int Losses { get; set; }
     public int Invalid { get; set; }
+    public int ScoredMatches { get; set; }
+    public double TotalKillScore { get; set; }
+    public double TotalSurvivalScore { get; set; }
+    public double TotalEndgameScore { get; set; }
+    public double AvgKillScore => ScoredMatches > 0 ? Math.Round(TotalKillScore / ScoredMatches, 1) : 0.0;
+    public double AvgSurvivalScore => ScoredMatches > 0 ? Math.Round(TotalSurvivalScore / ScoredMatches, 1) : 0.0;
+    public double AvgTotalScore => ScoredMatches > 0 ? Math.Round(TotalEndgameScore / ScoredMatches, 1) : 0.0;
     public DateTimeOffset LastMatchAt { get; set; } = DateTimeOffset.MinValue;
+}
+
+public sealed class SeatScoreRecord
+{
+    public double KillScore { get; set; }
+    public double SurvivalScore { get; set; }
+    public double TotalScore { get; set; }
+    public long BuildingValue { get; set; }
+    public long UnitValue { get; set; }
+    public double VeteranBonus { get; set; }
 }
 
 public sealed class EloState
@@ -118,6 +138,8 @@ public sealed class EloState
     public int MatchesSinceSnapshot { get; set; }
     public DateTimeOffset LastSnapshotAt { get; set; } = DateTimeOffset.UtcNow;
     public Dictionary<string, BotRating> Bots { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, BotRating> StandardBots { get; set; } = new(StringComparer.Ordinal);
+    public Dictionary<string, BotRating> NavalBots { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, int> PairCounts { get; set; } = new(StringComparer.Ordinal);
 
     public static string PairKey(string a, string b) =>
@@ -129,6 +151,8 @@ public sealed class MatchRecord
     public string MatchId { get; set; } = "";
     public DateTimeOffset Timestamp { get; set; }
     public string Mode { get; set; } = "";
+    public string? GameMode { get; set; }
+    public string ModeCategory { get; set; } = "standard";
     public string Map { get; set; } = "";
     public int Seed { get; set; }
     public bool ShortGame { get; set; } = true;
@@ -146,6 +170,7 @@ public sealed class MatchRecord
     public double WallSeconds { get; set; }
     public List<string> Participants { get; set; } = [];
     public List<string> Winners { get; set; } = [];
+    public List<SeatScoreRecord>? EndgameScores { get; set; }
     public Dictionary<string, double> EloBefore { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, double> EloAfter { get; set; } = new(StringComparer.Ordinal);
     public Dictionary<string, double> EloDelta { get; set; } = new(StringComparer.Ordinal);
@@ -182,6 +207,8 @@ public sealed class LeaderboardSnapshot
     public int PeriodMatchCount { get; set; }
     public int TotalMatchCount { get; set; }
     public string Mode { get; set; } = "";
+    public string? GameMode { get; set; }
+    public string ModeCategory { get; set; } = "standard";
     public string Map { get; set; } = "";
     public List<string> Maps { get; set; } = [];
     public List<SnapshotEntry> Rankings { get; set; } = [];

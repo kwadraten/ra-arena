@@ -19,7 +19,8 @@ internal sealed record RoundObservation(Outcome Result, int Decisions, int[] Fra
     bool NativeBrutalVerified = false, string? StateHash = null, string? RulesHash = null, string? MapHash = null,
     NativeAiProof? NativeAiProof = null, Dictionary<int, int>[]? OrdersPerStep = null, string[]? TraceFiles = null,
     int GameTimeFrames = 0, int[]? PlatformStalls = null, string? TimingFault = null, string[]? BotWorkers = null,
-    JsonElement? EffectiveMode = null, string?[]? WorkerReasons = null, ulong?[]? PeakCommitBytes = null);
+    JsonElement? EffectiveMode = null, string?[]? WorkerReasons = null, ulong?[]? PeakCommitBytes = null,
+    int[]? SurvivalFrames = null, JsonElement? EndgameScores = null);
 
 internal sealed record NativeAiProof(int NonPassiveHouses, bool? Human, string? Difficulty, bool? CommandDriven);
 
@@ -310,7 +311,7 @@ internal static class Tournament
                 outcome.Status, outcome.Winner, winners = outcome.Winners, outcome.Reason, outcome.Faults, outcome.Decision,
                 ranked = ranked && observed.TimingFault is null, timingMode, observed.StateHash,
                 observed.PlatformStalls, observed.TimingFault, observed.BotWorkers, observed.WorkerReasons, observed.PeakCommitBytes,
-                observed.Decisions, observed.Frames, observed.OrdersSent, observed.MovementSeen,
+                observed.Decisions, observed.Frames, observed.SurvivalFrames, observed.EndgameScores, observed.OrdersSent, observed.MovementSeen,
                 observed.GameTimeFrames, gameTimeSeconds = (double)observed.GameTimeFrames / limits.EngineFps,
                 observed.EconomySeen, observed.TerrainCells, observed.OrdersByKind, observed.SeenBuildingTypes,
                 observed.SeenUnitTypes, observed.ProductionSlots, observed.VisibleEnemies, observed.NativeBrutalVerified,

@@ -211,7 +211,10 @@ public sealed class ArenaRunner
                 return new { bot = seat.Name, side = pickedSide };
             }).ToArray();
 
-            string? gameMode = _config.SampleGameMode(_rng);
+            string? gameMode = _config.MapModes.TryGetValue(selectedMap, out var boundMode)
+                || _config.MapModes.TryGetValue(Path.GetFileName(selectedMap), out boundMode)
+                ? boundMode
+                : _config.SampleGameMode(_rng);
             var matchCfg = new Dictionary<string, object?>
             {
                 ["rules"] = _config.Rules,
@@ -223,6 +226,7 @@ public sealed class ArenaRunner
                 ["mcvRedeploy"] = _config.McvRedeploy,
                 ["shroud"] = _config.Shroud,
                 ["fogOfWar"] = _config.FogOfWar,
+                ["crates"] = _config.Crates,
                 ["unitCount"] = unitCount,
                 ["startingCredits"] = startingCredits,
                 ["superweapons"] = superweapons,
@@ -236,6 +240,8 @@ public sealed class ArenaRunner
             };
             if (gameMode is not null)
                 matchCfg["gameMode"] = gameMode;
+            if (_config.MaxFrames is { } maxFrames)
+                matchCfg["maxFrames"] = maxFrames;
             File.WriteAllText(cfgPath, JsonSerializer.Serialize(matchCfg, EloJson.Options), new UTF8Encoding(false));
 
             var sw = Stopwatch.StartNew();
@@ -289,7 +295,12 @@ public sealed class ArenaRunner
             }
 
             var frames = new List<int>();
-            if (root.TryGetProperty("frames", out var framesProp) && framesProp.ValueKind == JsonValueKind.Array)
+            if (root.TryGetProperty("survivalFrames", out var sfProp) && sfProp.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var f in sfProp.EnumerateArray())
+                    frames.Add(f.GetInt32());
+            }
+            else if (root.TryGetProperty("frames", out var framesProp) && framesProp.ValueKind == JsonValueKind.Array)
             {
                 foreach (var f in framesProp.EnumerateArray())
                     frames.Add(f.GetInt32());
@@ -305,6 +316,30 @@ public sealed class ArenaRunner
                 }
             }
 
+            var endgameScores = new List<SeatScoreRecord>();
+            if (root.TryGetProperty("endgameScores", out var esProp) && esProp.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in esProp.EnumerateArray())
+                {
+                    var rec = JsonSerializer.Deserialize<SeatScoreRecord>(item.GetRawText(), EloJson.Options);
+                    if (rec is not null) endgameScores.Add(rec);
+                }
+            }
+
+            string? actualGameMode = gameMode;
+            string modeCategory = "standard";
+            if (root.TryGetProperty("effectiveMode", out var emProp) && emProp.ValueKind == JsonValueKind.Object)
+            {
+                string? ov = emProp.TryGetProperty("override_file", out var ovProp) ? ovProp.GetString() : null;
+                int? mid = emProp.TryGetProperty("id", out var idProp) && idProp.TryGetInt32(out int idVal) ? idVal : null;
+                if (!string.IsNullOrWhiteSpace(ov))
+                    actualGameMode ??= ov;
+                if (mid == 8 || (ov?.Contains("Naval", StringComparison.OrdinalIgnoreCase) ?? false))
+                    modeCategory = "naval";
+            }
+            if (actualGameMode?.Contains("naval", StringComparison.OrdinalIgnoreCase) == true)
+                modeCategory = "naval";
+
             if (recordingTurn is not null)
                 await recordingTurn.WaitAsync(ct);
             string rawReplay = Path.Combine(outDir, "replays", "round-1.json");
@@ -319,13 +354,29 @@ public sealed class ArenaRunner
                 status,
                 ranked,
                 _config.InitialElo,
-                _config.KFactor);
+                _config.KFactor,
+                endgameScores.Count > 0 ? endgameScores : null);
+
+            var modeDict = modeCategory == "naval" ? state.NavalBots : state.StandardBots;
+            EloCalculator.ApplyMatchToBots(
+                modeDict,
+                participants,
+                winnerSet,
+                frames,
+                forfeitedSeats,
+                status,
+                ranked,
+                _config.InitialElo,
+                _config.KFactor,
+                endgameScores.Count > 0 ? endgameScores : null);
 
             var record = new MatchRecord
             {
                 MatchId = matchId,
                 Timestamp = DateTimeOffset.UtcNow,
                 Mode = _config.Mode,
+                GameMode = actualGameMode,
+                ModeCategory = modeCategory,
                 Map = selectedMap,
                 Seed = seed,
                 ShortGame = _config.ShortGame,
@@ -343,6 +394,7 @@ public sealed class ArenaRunner
                 WallSeconds = Math.Round(sw.Elapsed.TotalSeconds, 2),
                 Participants = participants,
                 Winners = winnerSet.OrderBy(x => x, StringComparer.Ordinal).ToList(),
+                EndgameScores = endgameScores.Count > 0 ? endgameScores : null,
                 EloBefore = eloUpdate.Before,
                 EloAfter = eloUpdate.After,
                 EloDelta = eloUpdate.Delta,
