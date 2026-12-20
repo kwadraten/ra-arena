@@ -552,13 +552,15 @@ def _verify_binary(binary: Path, target: str) -> None:
 
 
 def _resolve_compiler(spec: str | None) -> Path:
+    # Keep the driver name. Linux g++ often links to a target-prefixed
+    # binary, and clang++ selects C++ linking based on argv[0].
     if spec:
         p = Path(spec)
         if p.is_file():
-            return p.resolve()
+            return p.absolute()
         found = shutil.which(spec)
         if found:
-            return Path(found).resolve()
+            return Path(found).absolute()
         raise BuildError(f"compiler not found: {spec!r}")
 
     if os.name == "nt":
@@ -573,7 +575,7 @@ def _resolve_compiler(spec: str | None) -> Path:
     for cand in ("g++", "clang++"):
         found = shutil.which(cand)
         if found:
-            return Path(found).resolve()
+            return Path(found).absolute()
     raise BuildError(
         "no C++ compiler found (tried g++, clang++); pass --compiler")
 
@@ -725,6 +727,8 @@ def build(bot_dir: Path, out_dir: Path, compiler_spec: str | None) -> dict:
     if out_dir.exists():
         raise BuildError(f"--out already exists: {out_dir}")
     _reject_reparse_chain(out_dir)
+    # The compiler runs inside the snapshot, not the caller's directory.
+    out_dir = out_dir.absolute()
 
     compiler = _resolve_compiler(compiler_spec)
     env = _sanitized_env()
