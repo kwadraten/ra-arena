@@ -1,6 +1,29 @@
 use crate::{sim::{bot::view::*,game_entity::*,intern::InternedId,production::{ProductionCategory as Lane,BuildOption},components::NavTargetRef,mission::MissionType,combat::TargetKind},map::entities::EntityCategory as Class,rules::{object_type::ObjectCategory as Ty,ruleset::RuleSet}};
 use serde_json::Value as V;
 use std::collections::{BTreeSet,BTreeMap};
+/// Only the referee's stock mode ID enables the additional strategies.
+/// Megawealth can use the same island tactics without Naval War's unit restrictions.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct Mode {
+    pub naval_war: bool,
+    pub megawealth: bool,
+    pub maritime: bool,
+}
+
+impl Mode {
+    pub fn from_info(info: &V, naval: bool, wealth: bool) -> Self {
+        let mode = &info["mode"];
+        let yr = mode["domain"] == "yr";
+        let naval_war = yr && mode["id"] == "navalwar" && naval;
+        let megawealth = yr && mode["id"] == "megawealth" && wealth;
+        Self {
+            naval_war,
+            megawealth,
+            maritime: naval && (naval_war || megawealth),
+        }
+    }
+}
+
 #[derive(Default)] pub struct Names {names:Vec<String>,by:BTreeMap<String,InternedId>}
 impl Names{
  pub fn get(&self,id:InternedId)->&str{self.names.get(id.index() as usize).map_or("",String::as_str)}
@@ -137,4 +160,53 @@ impl<'a> Public<'a>{
   let econ=&w["economy"];
   Self{entities,player,actions,can,work,bank:(n(econ,"credits"),n(econ,"powerOutput"),n(econ,"powerDrain"))}
  }
+}
+
+#[cfg(test)]
+mod mode_tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_explicit_stock_ids_enable_adaptations() {
+        let info = |domain: &str, id: &str| json!({"mode":{"domain":domain,"id":id,"modeClass":"ManBattle"}});
+        for row in [
+            V::Null,
+            json!({}),
+            info("yr", "battle"),
+            info("yr", "meatgrind"),
+            info("yr", "duel"),
+            info("custom", "navalwar"),
+            info("custom", "megawealth"),
+        ] {
+            assert_eq!(Mode::from_info(&row, true, true), Mode::default(), "{row}");
+        }
+        let sea = info("yr", "navalwar");
+        let mw = info("yr", "megawealth");
+        assert_eq!(
+            Mode::from_info(&sea, true, true),
+            Mode {
+                naval_war: true,
+                megawealth: false,
+                maritime: true
+            }
+        );
+        assert_eq!(
+            Mode::from_info(&mw, true, true),
+            Mode {
+                naval_war: false,
+                megawealth: true,
+                maritime: true
+            }
+        );
+        assert_eq!(Mode::from_info(&sea, false, true), Mode::default());
+        assert_eq!(Mode::from_info(&mw, true, false), Mode::default());
+        assert_eq!(
+            Mode::from_info(&mw, false, true),
+            Mode {
+                megawealth: true,
+                ..Mode::default()
+            }
+        );
+    }
 }

@@ -31,6 +31,8 @@ cargo build --release --locked --offline
 
 ## 运行
 
+Vanguard 默认协商 `match-info-v1`，按裁判在首步观测中提供的 `matchInfo.mode` 选择策略。对局配置中显式指定 `gameMode` 为 `yr:navalwar` 时启用海战策略，指定 `yr:megawealth` 时启用巨富经济并根据地形安排海运和侦察。标准、生死斗、未知模式和未提供模式信息的对局均沿用原有策略。地图文件只提供场景数据，不用于推断模式。
+
 适配层读取命令行参数：
 
 ```text

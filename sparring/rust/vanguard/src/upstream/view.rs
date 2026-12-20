@@ -5,6 +5,7 @@ use crate::sim::game_entity::Cell;
 use crate::data::*;
 use std::collections::BTreeMap;
 pub struct BotView<'a>{
+ pub mode:Mode,
  pub rules:&'a RuleSet, pub house:InternedId,pub objects:&'a [GameEntity],
  pub names:&'a Names,pub seq:u32,pub land:&'a Land,pub actions:&'a Offers<'a>,
  pub bank:(i32,i32,i32),pub labs:&'a [BuildOption],pub queues:&'a BTreeMap<String,FactoryView>
@@ -282,6 +283,7 @@ mod tests {
  }
  fn view_for<'a>(rules: &'a RuleSet, names: &'a Names, land: &'a Land, actions: &'a Offers<'a>, queues: &'a BTreeMap<String, FactoryView>) -> BotView<'a> {
   BotView {
+   mode: Mode::default(),
    rules,
    house: InternedId::from_index(0),
    objects: &[],

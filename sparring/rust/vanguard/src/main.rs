@@ -68,7 +68,7 @@ fn action(v:&BotView, tick:i32, cmd:&C, mem:&mut Track, busy:&mut BTreeSet<Strin
   C::SellBuilding{entity_id:id}=>{actor=id;offered(id,"sell")?}
   C::ToggleRepair{entity_id:id}=>{actor=id;offered(id,"repair")?}
   C::DeployMcv{entity_id:id}|C::ToggleInfantryDeploy{entity_id:id}=>{actor=id;offered(id,"deploy").or_else(||offered(id,"undeploy"))?}
-  C::UnloadPassengers{transport_id:id}=>{actor=id;offered(id,"unload")?}
+  C::UnloadPassengers{transport_id:id} if v.mode.maritime=>{actor=id;offered(id,"unload")?}
   C::ForceAttackCell{attacker_id:id,target_rx:x,target_ry:y}=>{actor=id;point(id,"force_attack",x,y)?}
   C::MegaMission{entity_id:id,mission:M::Harvest,destination:Some(K::Cell(x,y)),..}=>{
     actor=id;goal=Some(NavTargetRef::cell(x,y));mission=Some(M::Harvest);
@@ -105,6 +105,9 @@ fn main(){
  rules.push(RulesLayerKind::Scenario,IniFile::from_bytes(&raw).unwrap());
  let r=RuleSet::from_processed_rules(&rules.process_with_fixed_art(&IniFile::from_bytes(&pr(2)).unwrap()).unwrap()).unwrap();
  let mut land=Land::new(&String::from_utf8_lossy(&raw),args[4]=="1");
+ let naval=std::env::var("VG_ADAPT_NAVAL").map_or(true, |v| v != "0");
+ let wealth=std::env::var("VG_ADAPT_MW").map_or(true, |v| v != "0");
+ let mut mode=Mode::default();
  let mut names=Names::default();
  let mut mem=Track::default();
  let mut bot=Vanguard::new(args[5].parse().unwrap());
@@ -113,15 +116,18 @@ fn main(){
  let mut out=io::stdout().lock();
  for x in io::stdin().lock().lines().map_while(Result::ok){
   if x.trim()=="BOOT"{
-   writeln!(out,"{}",json!({"type":"ready","protocolVersion":2,"name":"Vanguard","version":"arena-experimental-01"})).unwrap();
+   writeln!(out,"{}",json!({"type":"ready","protocolVersion":2,"capability":"match-info-v1","name":"Vanguard","version":"arena-experimental-01"})).unwrap();
    out.flush().unwrap(); continue
   }
   let w:V=serde_json::from_str(&x).unwrap();
   let tick=n(&w,"tick");
   let frame=n(&w,"frame") as u32;
+  if w["matchInfo"]["mode"].is_object(){
+   mode=Mode::from_info(&w["matchInfo"],naval,wealth);
+  }
   land.see(&w);
   let current=Public::read(&w,&r,&mut mem,&mut names);
-  let view=BotView{rules:&r,house:current.player,objects:&current.entities,names:&names,seq:frame,land:&land,actions:&current.actions,bank:current.bank,labs:&current.can,queues:&current.work};
+  let view=BotView{mode,rules:&r,house:current.player,objects:&current.entities,names:&names,seq:frame,land:&land,actions:&current.actions,bank:current.bank,labs:&current.can,queues:&current.work};
   let mut orders=vec![];
   bot.think(&view,&mut orders);
   chores::detour(&view,&mut orders);
