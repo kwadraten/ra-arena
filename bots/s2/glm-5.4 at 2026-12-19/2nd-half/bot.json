@@ -1,0 +1,7 @@
+{
+  "language": "cpp",
+  "name": "kstorm",
+  "version": "0.1.0",
+  "sides": [1],
+  "sources": ["main.cpp", "economy.cpp", "combat.cpp"]
+}
