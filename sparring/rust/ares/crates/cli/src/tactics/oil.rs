@@ -59,8 +59,9 @@ fn revenue(building: Stats, engineer: Stats, distance: i32, grant: bool) -> i64 
 // and issuing a raw click on it through fog cannot capture it.
 pub(super) fn approach(t: &Turn, from: Cell, site: Cell, building: Stats) -> Option<Cell> {
     let (width, height) = building.footprint;
-    let island = t.intel.directive.opening == crate::campaign::Opening::Island
-        || t.intel.directive.operation.cut_off();
+    let island = t.policy.maritime()
+        && (t.intel.directive.opening == crate::campaign::Opening::Island
+            || t.intel.directive.operation.cut_off());
     let mut points = [
         Cell(site.0 - 1, site.1),
         Cell(site.0, site.1 - 1),
@@ -101,11 +102,7 @@ fn prospect(t: &Turn, site: Cell, engineer: Stats, grant: bool) -> Option<Lot> {
         .targets
         .values()
         .any(|e| e.pos == site && t.book.kind(e.code) == Kind::Oil && !w.enemy(e.id));
-    let max_dist = if crate::economy::megawealth(t) {
-        128
-    } else {
-        96
-    };
+    let max_dist = if t.policy.megawealth() { 128 } else { 96 };
     if !t.map.in_playfield(site)
         || distance > max_dist
         || !visible && t.map.visible(site)
@@ -217,11 +214,12 @@ impl Claims {
         if !["specials", "economy", "oil-race"]
             .iter()
             .all(|k| t.policy.knobs.on(k))
+            || (!t.policy.maritime() && t.map.atlas.sites.is_empty())
             || t.book.codes_of_kind(Kind::Oil).is_empty()
         {
             return 0;
         }
-        let mut sites: BTreeSet<Cell> = t
+        let mut sites: Vec<Cell> = t
             .map
             .atlas
             .sites
@@ -230,15 +228,19 @@ impl Claims {
             .map(|&(_, p)| p)
             .take(32)
             .collect();
-        if t.map.has_observed_terrain(w.home) {
-            for e in w.targets.values() {
-                if !w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil {
-                    sites.insert(e.pos);
+        if t.policy.maritime() {
+            if t.map.has_observed_terrain(w.home) {
+                for e in w.targets.values() {
+                    if !w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil {
+                        sites.push(e.pos);
+                    }
                 }
             }
-        }
-        if sites.is_empty() {
-            return 0;
+            sites.sort_unstable();
+            sites.dedup();
+            if sites.is_empty() {
+                return 0;
+            }
         }
         let captured = self.advance(t, a);
         if w.frame > 28000 && self.running.is_empty()
@@ -292,13 +294,14 @@ impl Claims {
             return captured;
         }
         lots.sort_by_key(|l| (std::cmp::Reverse(l.net), l.site.d(w.home), l.site));
-        let island = t.intel.directive.opening == crate::campaign::Opening::Island
-            || t.intel.directive.operation.cut_off();
+        let island = t.policy.maritime()
+            && (t.intel.directive.opening == crate::campaign::Opening::Island
+                || t.intel.directive.operation.cut_off());
         let has_ferry = w.count(crate::knowledge::TRANSPORT_CODES) > 0
             || w.count(crate::knowledge::AIR_TRANSPORT_CODES) > 0;
         let has_local_lot = !island || lots.iter().any(|l| t.map.land_reachable(l.site));
-        let econ_ready = w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0
-            || crate::economy::megawealth(t);
+        let econ_ready =
+            w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0 || t.policy.megawealth();
         if w.frame <= 28000
             && a.forward.is_none()
             && w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 0
@@ -333,7 +336,9 @@ impl Claims {
                 continue;
             }
             let eng_on_home = t.map.land_reachable(u.pos);
-            let live_terrain = t.map.has_observed_terrain(w.home) && t.map.land_reachable(w.home);
+            let live_terrain = t.policy.maritime()
+                && t.map.has_observed_terrain(w.home)
+                && t.map.land_reachable(w.home);
             let choose = lots
                 .iter()
                 .filter(|l| {

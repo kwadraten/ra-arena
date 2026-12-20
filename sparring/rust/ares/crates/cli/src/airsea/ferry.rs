@@ -55,8 +55,8 @@ pub(super) fn is_air_transport(u: Object, s: Stats) -> bool {
     (s.air || s.aircraft) && s.seats > 0 && !s.building && AIR_TRANSPORT.contains(&u.code)
 }
 
-pub(super) fn is_transport(u: Object, s: Stats) -> bool {
-    is_air_transport(u, s)
+fn is_transport(t: &Turn, u: Object, s: Stats) -> bool {
+    (t.policy.maritime() && is_air_transport(u, s))
         || (s.naval
             && s.amphibious
             && s.seats > 0
@@ -65,6 +65,9 @@ pub(super) fn is_transport(u: Object, s: Stats) -> bool {
 }
 
 fn find_oil_target(t: &Turn, from: Cell) -> Option<Cell> {
+    if !t.policy.maritime() {
+        return None;
+    }
     t.w.targets
         .values()
         .filter(|e| !t.w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil)
@@ -177,7 +180,7 @@ fn find_target_beach(t: &Turn, boat_pos: Cell) -> Option<Cell> {
         .filter(|e| e.enemy && !e.stats.naval && !e.stats.air)
         .filter(|e| {
             let g = e.center();
-            !t.map.land_reachable(g) && g.d(t.w.home) > 25 * 25
+            !t.policy.maritime() || (!t.map.land_reachable(g) && g.d(t.w.home) > 25 * 25)
         })
         .take(32)
     {
@@ -258,7 +261,8 @@ impl Ferry {
             if let Some(b) = &mut boat.boarding {
                 if let Some(ro) = t.ids.get(b.rider) {
                     b.last_pos = ro.pos;
-                    if now.saturating_sub(b.started) >= 384 {
+                    if now.saturating_sub(b.started) >= if t.policy.maritime() { 384 } else { 256 }
+                    {
                         boat.failed_riders.insert(b.rider);
                         boat.boarding = None;
                         tasks.interrupted += 1;
@@ -342,7 +346,7 @@ impl Ferry {
             return;
         }
         self.observe(t, tasks);
-        let mw = crate::economy::megawealth(t);
+        let mw = t.policy.megawealth();
         let oil_goal = find_oil_target(t, t.w.home);
         let active_need = island || cut_off || oil_goal.is_some() || mw;
         if !active_need && self.boats.values().all(|b| b.passengers.is_empty()) {
@@ -368,7 +372,7 @@ impl Ferry {
                     continue;
                 }
                 let s = t.book.profile(u);
-                if !is_transport(u, s) {
+                if !is_transport(t, u, s) {
                     continue;
                 }
                 let air = is_air_transport(u, s);
@@ -466,10 +470,10 @@ impl Ferry {
             };
             let is_recon_only = air && real_dest.is_none();
             if let Some(beach) = real_dest
-                && matches!(
+                && (matches!(
                     boat.phase,
-                    Phase::Staging | Phase::Boarding | Phase::WaitingConvoy | Phase::Crossing
-                )
+                    Phase::Staging | Phase::Boarding | Phase::WaitingConvoy
+                ) || (t.policy.maritime() && boat.phase == Phase::Crossing))
             {
                 boat.target_beach = beach;
             }
@@ -556,7 +560,8 @@ impl Ferry {
                         } else if !boat.passengers.is_empty() {
                             boat.phase = Phase::WaitingConvoy;
                             boat.since = now;
-                        } else if !boat.failed_riders.is_empty()
+                        } else if t.policy.maritime()
+                            && !boat.failed_riders.is_empty()
                             && now.saturating_sub(boat.since) >= 128
                         {
                             boat.failed_riders.clear();
@@ -618,7 +623,7 @@ impl Ferry {
                             } else {
                                 continue;
                             }
-                        } else if boat.target_beach == boat.home_shore {
+                        } else if t.policy.maritime() && boat.target_beach == boat.home_shore {
                             continue;
                         }
                         boat.phase = Phase::Crossing;
@@ -722,7 +727,9 @@ impl Ferry {
                         boat.phase = Phase::Staging;
                         boat.since = now;
                         boat.last_order = None;
-                        boat.failed_riders.clear();
+                        if t.policy.maritime() {
+                            boat.failed_riders.clear();
+                        }
                     } else if boat.last_order.is_none_or(|f| now.saturating_sub(f) >= 64)
                         && u.can("march")
                     {

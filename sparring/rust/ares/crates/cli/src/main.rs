@@ -94,6 +94,7 @@ struct Bot {
     resources: macro_budget::Ledger,
     territory: territory::Survey,
     room: room::Room,
+    mode_only: bool,
     registry: tracking::Registry,
     origins: provenance::Census,
     psychic: psychic::Command,
@@ -154,8 +155,14 @@ impl Bot {
         }
         let learn_guard = LearnGuard::start(self.learn_log.is_some());
         if let Some(update) = v.get("matchInfo").filter(|v| !v.is_null()) {
-            self.room
-                .apply(update, w.frame, &mut self.book, &mut self.policy)?;
+            // Without --match-info retain the previous local rules and economy inputs.
+            if !self.mode_only {
+                self.room
+                    .apply(update, w.frame, &mut self.book, &mut self.policy)?;
+            }
+            if update.get("mode").is_some() || update["baseRevision"].is_null() {
+                self.policy.mode = options::MatchMode::from_info(update);
+            }
         }
         if self.clock.is_none() {
             let start = w
@@ -821,6 +828,7 @@ fn main() -> io::Result<()> {
     let mut bot = Bot {
         book,
         policy: o.policy,
+        mode_only: !o.match_info,
         metrics: o.metrics.map(std::fs::File::create_new).transpose()?,
         diagnostics: o.diagnostics.map(std::fs::File::create_new).transpose()?,
         learn_log: o.learn_log.map(learn::LearnLog::create_new).transpose()?,
@@ -840,7 +848,6 @@ fn main() -> io::Result<()> {
             bot,
             io::BufReader::new(tap),
             output,
-            o.match_info,
             #[cfg(feature = "fixture")]
             setup,
         );
@@ -849,7 +856,6 @@ fn main() -> io::Result<()> {
         bot,
         stdin.lock(),
         stdout.lock(),
-        o.match_info,
         #[cfg(feature = "fixture")]
         setup,
     )
@@ -859,10 +865,9 @@ fn run(
     mut bot: Bot,
     input: impl io::BufRead,
     output: impl io::Write,
-    match_info: bool,
     #[cfg(feature = "fixture")] mut setup: Option<prelude::Prelude>,
 ) -> io::Result<()> {
-    ares_protocol::run_mode(input, output, match_info, |v| {
+    ares_protocol::run_mode(input, output, true, |v| {
         #[cfg(feature = "fixture")]
         if let Some(p) = &mut setup {
             if let Some(orders) = p.step(v)? {

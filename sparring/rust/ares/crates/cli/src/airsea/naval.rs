@@ -21,7 +21,7 @@ fn already_ordered(u: Object, out: &Plan) -> bool {
 fn water_step_toward(t: &Turn, from: Cell, goal: Cell) -> Option<Cell> {
     use std::collections::{BTreeMap, VecDeque};
     // Bounded water BFS (step 2 cells) navigates cleanly around islands and peninsulas.
-    if water(t.map, from) {
+    if t.policy.maritime() && water(t.map, from) {
         let mut q = VecDeque::from([from]);
         let mut parent: BTreeMap<Cell, Cell> = BTreeMap::new();
         parent.insert(from, from);
@@ -113,16 +113,24 @@ pub(super) fn reveal_shore<'a>(
         return;
     }
     let home = t.w.home;
-    let exploring_perimeter = !island
+    let exploring_perimeter = t.policy.maritime()
+        && !island
         && !cut_off
         && !t.map.has_terrain()
         && t.policy.knobs.on("runtime-island")
         && t.w.frame < 3600
-        && (crate::economy::megawealth(t) || super::has_coast(t));
+        && (t.policy.megawealth() || super::has_coast(t));
     if !island && !cut_off && !exploring_perimeter {
         return;
     }
-    if (island || cut_off) && super::has_coast(t) {
+    let port_available = if t.policy.maritime() {
+        super::has_coast(t)
+    } else {
+        t.w.offers
+            .iter()
+            .any(|o| o["kind"] == "produce" && PORT.contains(&text(o, "type")))
+    };
+    if (island || cut_off) && port_available {
         return;
     }
     let mut shore_target: Option<Cell> = None;
@@ -163,7 +171,7 @@ pub(super) fn reveal_shore<'a>(
     // If static water isn't known under fog (runtime exploredTerrain), sweep unexplored land
     // frontier around our island, skipping tiles already within sight radius of own units/bases
     // (which touch off-map border cells rather than genuine shroud).
-    if shore_target.is_none() {
+    if t.policy.maritime() && shore_target.is_none() {
         let mut best: Option<(i32, Cell)> = None;
         for dy in -26..=26_i32 {
             for dx in -26..=26_i32 {
@@ -287,6 +295,7 @@ pub(super) fn maneuver<'a>(
     let w = t.w;
     let mut water_frontiers: Option<Vec<Cell>> = None;
     let mut scout_idx = 0usize;
+    let mut patrol_sent = false;
     for (&id, &u) in &t.ids.units {
         if !FLEET.contains(&u.code)
             || active_ships.contains(&id)
@@ -320,7 +329,7 @@ pub(super) fn maneuver<'a>(
                 let d = u.pos.d(e.center()).isqrt();
                 let bonus = if e.stats.naval {
                     -10
-                } else if launcher && e.stats.building {
+                } else if t.policy.maritime() && launcher && e.stats.building {
                     -8
                 } else {
                     0
@@ -340,7 +349,8 @@ pub(super) fn maneuver<'a>(
                 (s.hit(&e.stats).range / 256).max(3)
             };
             if u.pos.d(e.center()) <= range * range {
-                if launcher
+                if t.policy.maritime()
+                    && launcher
                     && let Some(a) = w
                         .actions(u)
                         .find(|a| text(a, "kind") == "attack" && text(a, "target") == e.object.id)
@@ -360,11 +370,15 @@ pub(super) fn maneuver<'a>(
         }
 
         if island || cut_off {
+            let maritime = t.policy.maritime();
+            if !maritime && (patrol_sent || super::pad(t, u).is_some()) {
+                continue;
+            }
             let enemy_base = t
                 .intel
                 .targets
                 .iter()
-                .filter(|e| e.enemy && !e.stats.air)
+                .filter(|e| maritime && e.enemy && !e.stats.air)
                 .map(|e| e.center())
                 .min_by_key(|&p| u.pos.d(p));
             let atlas_goal = t
@@ -378,6 +392,9 @@ pub(super) fn maneuver<'a>(
                 .or(t.map.atlas.opposite);
             let min_d2 = if enemy_base.is_some() { 81 } else { 4 };
             let scout_goal = enemy_base.or(atlas_goal).or_else(|| {
+                if !maritime {
+                    return None;
+                }
                 let pts = water_frontiers
                     .get_or_insert_with(|| explored_water_frontiers(t, u.pos, visited));
                 if pts.is_empty() {
@@ -396,10 +413,11 @@ pub(super) fn maneuver<'a>(
                 }
             });
             if let Some(goal) = scout_goal
-                && u.pos.d(goal) > min_d2
+                && (!maritime || u.pos.d(goal) > min_d2)
                 && let Some(dest) = water_step_toward(t, u.pos, goal)
             {
                 tasks.occupied.insert(id);
+                patrol_sent = true;
                 tasks.events.push("naval_patrol");
                 out.push((165, Intent::Route(u, dest, u.can("attack_march"))));
             }

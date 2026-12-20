@@ -26,7 +26,8 @@ impl Approach<'_> {
                 .copied()
                 .unwrap_or(t.w.home.d(p).isqrt());
             arrival = (median * SCALE - self.tank.primary.range).max(0) / self.tank.speed.max(1);
-            let island_blocked = t.policy.knobs.on("runtime-island")
+            let island_blocked = t.policy.maritime()
+                && t.policy.knobs.on("runtime-island")
                 && t.intel.directive.opening == crate::campaign::Opening::Island
                 && !t.map.land_reachable(p);
             blocked = (t.map.has_terrain() && self.survey.is_some_and(|s| !s.reachable(p)))

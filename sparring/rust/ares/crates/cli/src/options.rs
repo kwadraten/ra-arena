@@ -302,8 +302,40 @@ pub enum Entry {
     Relay,
     Ride,
 }
+/// Extra tactics are opt-in by stock ID. A missing mode uses the original playbook.
+#[derive(Default, Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MatchMode {
+    #[default]
+    Standard,
+    NavalWar,
+    Megawealth,
+}
+
+impl MatchMode {
+    pub fn from_info(info: &serde_json::Value) -> Self {
+        let mode = &info["mode"];
+        match (mode["domain"].as_str(), mode["id"].as_str()) {
+            (Some("yr"), Some("navalwar")) => Self::NavalWar,
+            (Some("yr"), Some("megawealth")) => Self::Megawealth,
+            _ => Self::Standard,
+        }
+    }
+}
+
+impl Policy {
+    pub fn megawealth(&self) -> bool {
+        self.mode == MatchMode::Megawealth && self.knobs.on("megawealth")
+    }
+
+    // Megawealth shares the island and transport tactics, but not the naval-only economy.
+    pub fn maritime(&self) -> bool {
+        self.mode == MatchMode::NavalWar || self.megawealth()
+    }
+}
+
 #[derive(Default, Clone, Copy)]
 pub struct Policy {
+    pub mode: MatchMode,
     pub entry: Entry,
     pub focus: Focus,
     pub record_economy: bool,
@@ -484,6 +516,27 @@ impl Options {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn mode_requires_an_explicit_stock_id() {
+        for (domain, id, expected) in [
+            ("yr", "navalwar", MatchMode::NavalWar),
+            ("yr", "megawealth", MatchMode::Megawealth),
+            ("yr", "battle", MatchMode::Standard),
+            ("yr", "meatgrind", MatchMode::Standard),
+            ("yr", "custom", MatchMode::Standard),
+            ("custom", "megawealth", MatchMode::Standard),
+            ("custom", "navalwar", MatchMode::Standard),
+        ] {
+            let info =
+                serde_json::json!({"mode":{"domain":domain, "id":id,"modeClass":"ManBattle"}});
+            assert_eq!(MatchMode::from_info(&info), expected, "{domain}:{id}");
+        }
+        assert_eq!(
+            MatchMode::from_info(&serde_json::Value::Null),
+            MatchMode::Standard
+        );
+    }
+
     #[test]
     fn ablations_are_named_and_knobs_bounded() {
         let mut all = Overrides::default();

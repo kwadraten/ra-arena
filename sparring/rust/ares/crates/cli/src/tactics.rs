@@ -222,7 +222,8 @@ impl Tactics {
                         if !stats.capturable && !offered("capture") {
                             return None;
                         }
-                        if turn.map.has_observed_terrain(w.home)
+                        if turn.policy.maritime()
+                            && turn.map.has_observed_terrain(w.home)
                             && turn.map.land_reachable(w.home)
                             && turn.map.land_reachable(u.pos)
                             && ![

@@ -23,6 +23,45 @@ fn obj(id: &str, code: &str, x: i32) -> Value {
     json!({"id":id,"type":code,"x":x,"y":7})
 }
 #[test]
+fn mode_survives_missing_snapshots_and_rule_deltas() {
+    for mode_only in [true, false] {
+        for (id, expected) in [
+            ("battle", options::MatchMode::Standard),
+            ("meatgrind", options::MatchMode::Standard),
+            ("navalwar", options::MatchMode::NavalWar),
+            ("megawealth", options::MatchMode::Megawealth),
+        ] {
+            let mut bot = Bot {
+                mode_only,
+                ..Default::default()
+            };
+            let mut v = view();
+            let mut info = json!({
+                "mode": {"domain":"yr","id":id}, "revision":1, "effectiveFrame":0,
+                "currentOptions":{"shortGame":true,"superWeapons":true,"mcvRedeploy":true},
+                "typeRules":[]
+            });
+            v["matchInfo"] = info.clone();
+            bot.decide(&v).unwrap();
+            assert_eq!(bot.policy.mode, expected, "opening {id}");
+            assert_eq!(bot.policy.short_game, (!mode_only).then_some(true));
+            advance(&mut v, 1);
+            v.as_object_mut().unwrap().remove("matchInfo");
+            bot.decide(&v).unwrap();
+            assert_eq!(bot.policy.mode, expected, "no update {id}");
+            advance(&mut v, 2);
+            info.as_object_mut().unwrap().remove("mode");
+            info["baseRevision"] = json!(1);
+            info["revision"] = json!(2);
+            info["effectiveFrame"] = json!(32);
+            v["matchInfo"] = info;
+            bot.decide(&v).unwrap();
+            assert_eq!(bot.policy.mode, expected, "rules delta {id}");
+        }
+    }
+}
+
+#[test]
 fn deploy_retry_move_then_deploy() {
     let mut b = Bot::default();
     let mut v = view();

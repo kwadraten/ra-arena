@@ -1218,7 +1218,11 @@ fn megawealth_unlocks_airsea_and_air_transport_without_refinery() {
     };
 
     // 1. Megawealth active on island: requests GAAIRC, GAYARD, and SHAD even with 0 refineries.
-    let n_mw = run_needs(&v, crate::options::Policy::default());
+    let mw = crate::options::Policy {
+        mode: crate::options::MatchMode::Megawealth,
+        ..Default::default()
+    };
+    let n_mw = run_needs(&v, mw);
     assert!(
         n_mw.iter().any(|&(_, c)| c == "GAYARD"),
         "expected GAYARD in megawealth needs: {n_mw:?}"
@@ -1228,9 +1232,28 @@ fn megawealth_unlocks_airsea_and_air_transport_without_refinery() {
         "expected SHAD in megawealth oil needs: {n_mw:?}"
     );
 
-    // 2. Counterexample: if GAREFN IS offered (normal YR map), megawealth is false and needs stay empty.
+    // A busy construction queue can hide all refinery offers, even on a normal map.
+    for id in ["battle", "meatgrind", "navalwar", "duel", "unknown"] {
+        let info = json!({"mode":{"domain":"yr","id":id}});
+        let policy = crate::options::Policy {
+            mode: crate::options::MatchMode::from_info(&info),
+            ..Default::default()
+        };
+        let mut busy = v.clone();
+        busy["production"] = json!([{"type":"GAPOWR","category":"building","state":"building"}]);
+        assert!(
+            run_needs(&busy, policy).is_empty(),
+            "unexpected refinery bypass in {id}"
+        );
+    }
+    assert!(run_needs(&v, Default::default()).is_empty());
     let mut normal = v.clone();
     offer(&mut normal, "GAREFN");
+    assert_eq!(
+        run_needs(&normal, mw),
+        n_mw,
+        "an offer must not change the mode"
+    );
     let n_norm = run_needs(&normal, crate::options::Policy::default());
     assert!(
         n_norm.is_empty(),
@@ -1239,7 +1262,13 @@ fn megawealth_unlocks_airsea_and_air_transport_without_refinery() {
 
     // 3. Counterexample: ablating megawealth disables the refinery-free bypass.
     let opts = crate::options::Options::parse(["--ablate".into(), "megawealth".into()]).unwrap();
-    let n_ab = run_needs(&v, opts.policy);
+    let n_ab = run_needs(
+        &v,
+        crate::options::Policy {
+            mode: mw.mode,
+            ..opts.policy
+        },
+    );
     assert!(
         n_ab.is_empty(),
         "ablating megawealth must block refinery-free airsea needs: {n_ab:?}"
@@ -1298,7 +1327,11 @@ fn island_rocketeer_scouts_harasses_retreats_and_skips_land_maps() {
     };
 
     // 1. Island map: requests JUMPJET, scouts unseen sector, harasses enemy power, retreats wounded jj3.
-    let (n_is, ev_is) = run(true, crate::options::Policy::default());
+    let naval = crate::options::Policy {
+        mode: crate::options::MatchMode::NavalWar,
+        ..Default::default()
+    };
+    let (n_is, ev_is) = run(true, naval);
     assert!(
         n_is.iter().any(|&(_, c)| c == "JUMPJET"),
         "expected JUMPJET need on island: {n_is:?}"
@@ -1307,7 +1340,9 @@ fn island_rocketeer_scouts_harasses_retreats_and_skips_land_maps() {
     assert!(ev_is.contains(&"rocketeer_harass"), "events: {ev_is:?}");
     assert!(ev_is.contains(&"rocketeer_retreat"), "events: {ev_is:?}");
 
-    // 2. Counterexample: connected land map (island = false) must NOT trigger island rocketeer mode.
+    // Topology alone cannot enable the new tactics. The referee ID can, even before exploration.
+    assert!(!run(true, Default::default()).1.contains(&"rocketeer_scout"));
+    assert!(run(false, naval).1.contains(&"rocketeer_scout"));
     let (n_land, ev_land) = run(false, crate::options::Policy::default());
     assert!(
         !ev_land.contains(&"rocketeer_scout") && !ev_land.contains(&"rocketeer_harass"),
@@ -1321,7 +1356,13 @@ fn island_rocketeer_scouts_harasses_retreats_and_skips_land_maps() {
     // 3. Counterexample: ablating island-rocketeer disables island rocketeer scouting & harassment.
     let opts =
         crate::options::Options::parse(["--ablate".into(), "island-rocketeer".into()]).unwrap();
-    let (_, ev_ab) = run(true, opts.policy);
+    let (_, ev_ab) = run(
+        true,
+        crate::options::Policy {
+            mode: naval.mode,
+            ..opts.policy
+        },
+    );
     assert!(
         !ev_ab.contains(&"rocketeer_scout") && !ev_ab.contains(&"rocketeer_harass"),
         "ablated island-rocketeer must not fire: {ev_ab:?}"
@@ -1349,7 +1390,10 @@ fn air_transport_shad_boards_engineer_for_cross_water_oil() {
     let mut map = Geography::default();
     let mut reg = Registry::default();
     let mut air = AirSea::default();
-    let policy = crate::options::Policy::default();
+    let policy = crate::options::Policy {
+        mode: crate::options::MatchMode::Megawealth,
+        ..Default::default()
+    };
 
     let w1 = World::read(&v).unwrap();
     map.update(&w1);

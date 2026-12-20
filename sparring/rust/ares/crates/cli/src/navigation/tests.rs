@@ -576,7 +576,10 @@ fn runtime_island_detection_and_connected_land_counterexample() {
         assert!(!map.has_terrain());
         let book = Book::default();
         let ids = Registry::default().advance(&w, &book);
-        let policy = Policy::default();
+        let policy = Policy {
+            mode: crate::options::MatchMode::NavalWar,
+            ..Default::default()
+        };
         let intel = Intel::read(&w, &book, policy);
         let t = Turn {
             w: &w,
@@ -594,10 +597,23 @@ fn runtime_island_detection_and_connected_land_counterexample() {
             "runtime island must detect water moat"
         );
 
+        let mut normal = Navigation::default();
+        normal.update(&Turn {
+            policy: Policy::default(),
+            ..t
+        });
+        assert_eq!(
+            normal.report.island, None,
+            "a moat alone must not enable the new strategy"
+        );
+
         // Ablated counterexample: disabling runtime-island stays None.
         let opts =
             crate::options::Options::parse(["--ablate".into(), "runtime-island".into()]).unwrap();
-        let ablated = opts.policy;
+        let ablated = Policy {
+            mode: policy.mode,
+            ..opts.policy
+        };
         let intel_ab = Intel::read(&w, &book, ablated);
         let t_ab = Turn {
             w: &w,
@@ -645,7 +661,10 @@ fn runtime_island_detection_and_connected_land_counterexample() {
         map.update(&w);
         let book = Book::default();
         let ids = Registry::default().advance(&w, &book);
-        let policy = Policy::default();
+        let policy = Policy {
+            mode: crate::options::MatchMode::NavalWar,
+            ..Default::default()
+        };
         let intel = Intel::read(&w, &book, policy);
         let t = Turn {
             w: &w,
@@ -673,7 +692,10 @@ fn runtime_island_detection_and_connected_land_counterexample() {
         map.update(&w);
         let book = Book::default();
         let ids = Registry::default().advance(&w, &book);
-        let policy = Policy::default();
+        let policy = Policy {
+            mode: crate::options::MatchMode::NavalWar,
+            ..Default::default()
+        };
         let intel = Intel::read(&w, &book, policy);
         let t = Turn {
             w: &w,

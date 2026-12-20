@@ -215,7 +215,8 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
                 .or(market.field_depot())
                 .map_or(0, |p| gate.d(p).min(1600) * 3);
     }
-    let island_mode = turn.policy.knobs.on("amphibious")
+    let island_mode = turn.policy.maritime()
+        && turn.policy.knobs.on("amphibious")
         && (turn.intel.directive.opening == crate::campaign::Opening::Island
             || turn.intel.directive.operation.cut_off());
     if island_mode
@@ -446,27 +447,6 @@ fn allocate<'a>(
     }
 }
 
-pub(crate) fn megawealth(t: &Turn) -> bool {
-    if !t.policy.knobs.on("megawealth") {
-        return false;
-    }
-    let w = t.w;
-    let yard = kind_codes(t.book, Kind::ConYard);
-    let power = kind_codes(t.book, Kind::Power);
-    let refinery = kind_codes(t.book, Kind::Refinery);
-    if w.count(&yard) == 0 || w.count(&power) == 0 || w.count(&refinery) > 0 {
-        return false;
-    }
-    let ref_offered = w
-        .offers
-        .iter()
-        .any(|o| o["kind"] == "produce" && refinery.contains(&text(o, "type")));
-    let ref_queued = list(w.view, "production")
-        .iter()
-        .any(|q| refinery.contains(&text(q, "type")));
-    !ref_offered && !ref_queued
-}
-
 pub fn plan<'a>(
     turn: &Turn<'_, 'a>,
     market: &Investment,
@@ -621,9 +601,7 @@ pub fn plan<'a>(
                 });
             }
         }
-        let island_airsea = turn.intel.directive.opening == crate::campaign::Opening::Island
-            || turn.intel.directive.operation.cut_off()
-            || crate::economy::megawealth(turn);
+        let island_airsea = turn.policy.maritime();
         for (priority, code) in crate::airsea::needs(turn) {
             if prices.permit(code) || island_airsea {
                 requests.push(Request {
@@ -839,8 +817,9 @@ pub fn plan<'a>(
             }
         }
     }
-    let mw = megawealth(turn);
-    let island_mode = turn.policy.knobs.on("amphibious")
+    let mw = turn.policy.megawealth();
+    let island_mode = turn.policy.maritime()
+        && turn.policy.knobs.on("amphibious")
         && (directive.opening == Opening::Island || directive.operation.cut_off());
     let has_port = w.count(crate::knowledge::PORT_CODES) > 0;
     if !market.selling {

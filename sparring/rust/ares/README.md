@@ -37,7 +37,9 @@ cargo build --profile fast --locked --offline -p ares-bot
 
 ## 建筑目标和提前出击
 
-使用 `--rules` 和 `--art` 提供规则及建筑占地，显式模式加 `--match-info`。当基础文件名为 `rulesmd.ini` 时，启动时还会读取同目录可用的 `MPMeatMD.ini`、`MPNavalMD.ini` 和 `MPMWMD.ini` 的科技等级和前置。仅在对应的原版模式中采用它们，显式规则层、地图覆盖和本局公开字段依次优先。缺少文件或未发布模式时，只能使用已有规则。敌方生产资格由公开信息估计，己方动作仍须通过本步合法性检查。
+Ares 对局进程默认协商 `match-info-v1`，从首步观测缓存 `matchInfo.mode`。配置中显式指定 `gameMode` 为 `yr:navalwar` 时启用海战策略，指定 `yr:megawealth` 时启用巨富经济及跨水运输、岛屿侦察等策略。标准、生死斗、未知模式和未提供模式信息的对局沿用原有策略。地图、矿场候选和队列状态均不决定模式。
+
+使用 `--rules` 和 `--art` 提供规则及建筑占地。默认只读取模式标识，额外传入 `--match-info` 可应用公开房间选项和动态科技规则。当基础文件名为 `rulesmd.ini` 时，启动时还会读取同目录可用的 `MPMeatMD.ini`、`MPNavalMD.ini` 和 `MPMWMD.ini` 的科技等级和前置。仅在对应的原版模式中采用它们，显式规则层、地图覆盖和本局公开字段依次优先。缺少文件或未发布模式时，只能使用已有规则。敌方生产资格由公开信息估计，己方动作仍须通过本步合法性检查。
 
 见[建筑估值与提前出击](research/rules/BREACH.md)。`--ablate technology` 关闭动态科技链加分，`--ablate opportunity` 关闭集结前的短程出击。两者都是局部开关，不能复原旧版的全部权重。使用 `--record-economy` 和 `--diagnostics` 可查看 technology 数组中的建筑代码、坐标、额外加分和加分后价值，以及 skills 中的出击、目标掉血、打断事件。
 

@@ -164,7 +164,8 @@ impl Navigation {
             self.observed_checked = None;
             self.potential = potential(turn.map);
         }
-        if !turn.map.has_terrain()
+        if turn.policy.maritime()
+            && !turn.map.has_terrain()
             && turn.policy.knobs.on("runtime-island")
             && self
                 .observed_checked

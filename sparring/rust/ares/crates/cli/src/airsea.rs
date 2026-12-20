@@ -189,12 +189,15 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
             .iter()
             .any(|o| o["kind"] == "produce" && o["type"] == code)
     };
-    let mw = crate::economy::megawealth(t);
-    let island = t.intel.directive.opening == Opening::Island;
+    let mw = t.policy.megawealth();
+    let island = t.intel.directive.opening == Opening::Island
+        || t.policy.mode == crate::options::MatchMode::NavalWar;
     let cut_off = t.policy.knobs.on("amphibious") && t.intel.directive.operation.cut_off();
+    let maritime = t.policy.maritime();
+    let island_air = island || (maritime && cut_off);
     let effective_reserve = if mw {
         0
-    } else if island || cut_off {
+    } else if maritime && island_air {
         reserve.min(400)
     } else {
         reserve
@@ -226,7 +229,7 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
     }
     let own_oils = w.count_codes(t.book.codes_of_kind(Kind::Oil));
     let rocketeer_mode =
-        t.policy.knobs.on("island-rocketeer") && (island || cut_off || (mw && own_oils < 2));
+        maritime && t.policy.knobs.on("island-rocketeer") && (island_air || (mw && own_oils < 2));
     let korea = t.intel.directive.country == Country::Korea || Country::read(w) == Country::Korea;
     let sea = t
         .intel
@@ -252,11 +255,7 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
         .count();
     let siege = t.policy.knobs.on("siege-shift")
         && (t.intel.directive.operation.siege_pressure() || t.intel.directive.development.stalled);
-    let max_aa = if island || cut_off || korea || siege {
-        5
-    } else {
-        3
-    };
+    let max_aa = if island_air || korea || siege { 5 } else { 3 };
     if rocketeer_mode {
         if airport == 0 {
             ask(236, DECK);
@@ -268,10 +267,10 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
             ask(227, &["JUMPJET"]);
         }
     }
-    if (island || cut_off || korea || siege || count(TANK) >= 2) && defended < max_aa {
+    if (island_air || korea || siege || count(TANK) >= 2) && defended < max_aa {
         if airport == 0 {
             ask(
-                if island || cut_off || korea || siege {
+                if island_air || korea || siege {
                     230
                 } else {
                     211
@@ -287,11 +286,11 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
                 .sum::<usize>()
                 .min(8);
             if count(PLANES) < docks
-                && (count(TANK) >= 1 || island || cut_off)
+                && (count(TANK) >= 1 || island_air)
                 && (!rocketeer_mode || count(&["JUMPJET"]) >= 2 || !offered("JUMPJET"))
             {
                 ask(
-                    if korea || island || cut_off || siege {
+                    if korea || island_air || siege {
                         232
                     } else {
                         215
@@ -300,7 +299,7 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
                 );
             }
         }
-        if (island || cut_off || siege || t.intel.directive.change)
+        if (island_air || siege || t.intel.directive.change)
             && count(AIR_RAID) < if siege { 3 } else { 2 }
         {
             ask(if siege { 228 } else { 218 }, AIR_RAID);
@@ -310,7 +309,8 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
         .targets
         .values()
         .any(|e| !w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil);
-    if t.policy.knobs.on("amphibious")
+    if maritime
+        && t.policy.knobs.on("amphibious")
         && (island || cut_off || mw)
         && (neutral_oil || (mw && own_oils < 4))
         && count(AIR_TRANSPORT) < 1
@@ -344,30 +344,45 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
                 && count(TRANSPORT) < 2
                 && count(WARSHIPS) + count(TRANSPORT) < fleet_cap
             {
-                let tr_prio =
-                    if (mw || neutral_oil) && count(TRANSPORT) == 0 && count(AIR_TRANSPORT) == 0 {
-                        233
-                    } else {
-                        227
-                    };
+                let tr_prio = if maritime
+                    && (mw || neutral_oil)
+                    && count(TRANSPORT) == 0
+                    && count(AIR_TRANSPORT) == 0
+                {
+                    233
+                } else {
+                    227
+                };
                 ask(tr_prio, TRANSPORT);
             }
-            if sky && count(ESCORT) < 2 {
-                ask(233, ESCORT);
-            }
-            let need_tech = (island || cut_off)
-                && count(SCREEN) >= 1
-                && count(&["GATECH", "NATECH", "YATECH"]) == 0
-                && ["GATECH", "NATECH", "YATECH"].iter().any(|c| offered(c));
-            if need_tech {
-                ask(235, &["GATECH", "NATECH", "YATECH"]);
-            }
-            if (island || cut_off) && count(SCREEN) >= 1 && count(CAPITAL) < 4 {
-                ask(236, CAPITAL);
-            }
-            let screen_cap = if need_tech { 2 } else { 3 };
-            if (sea && count(SCREEN) < 4) || count(SCREEN) < screen_cap {
-                ask(224, SCREEN);
+            if !maritime {
+                if sky && count(ESCORT) == 0 {
+                    ask(233, ESCORT);
+                }
+                if sea || count(SCREEN) < 2 {
+                    ask(224, SCREEN);
+                }
+                if (island || cut_off) && count(SCREEN) >= 1 && count(CAPITAL) < 2 {
+                    ask(228, CAPITAL);
+                }
+            } else {
+                if sky && count(ESCORT) < 2 {
+                    ask(233, ESCORT);
+                }
+                let need_tech = (island || cut_off)
+                    && count(SCREEN) >= 1
+                    && count(&["GATECH", "NATECH", "YATECH"]) == 0
+                    && ["GATECH", "NATECH", "YATECH"].iter().any(|c| offered(c));
+                if need_tech {
+                    ask(235, &["GATECH", "NATECH", "YATECH"]);
+                }
+                if (island || cut_off) && count(SCREEN) >= 1 && count(CAPITAL) < 4 {
+                    ask(236, CAPITAL);
+                }
+                let screen_cap = if need_tech { 2 } else { 3 };
+                if (sea && count(SCREEN) < 4) || count(SCREEN) < screen_cap {
+                    ask(224, SCREEN);
+                }
             }
         }
     }
@@ -665,9 +680,10 @@ impl AirSea {
     }
 
     pub fn plan<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
-        let island = t.intel.directive.opening == Opening::Island;
+        let island = t.intel.directive.opening == Opening::Island
+            || t.policy.mode == crate::options::MatchMode::NavalWar;
         let cut_off = t.policy.knobs.on("amphibious") && t.intel.directive.operation.cut_off();
-        if self.visited_blocks.len() < 1024 {
+        if t.policy.maritime() && self.visited_blocks.len() < 1024 {
             for u in &t.w.units {
                 self.visited_blocks
                     .insert((u.pos.0.div_euclid(8), u.pos.1.div_euclid(8)));
@@ -679,7 +695,9 @@ impl AirSea {
         }
         self.ferry
             .plan(t, tasks, out, island, cut_off, &self.visited_blocks);
-        self.island_rocketeers(t, tasks, out, island, cut_off);
+        if t.policy.maritime() {
+            self.island_rocketeers(t, tasks, out, island, cut_off);
+        }
         self.assign(t, tasks, out);
         self.raid(t, tasks, out);
         naval::reveal_shore(t, tasks, out, island, cut_off);
@@ -938,8 +956,7 @@ impl AirSea {
         island: bool,
         cut_off: bool,
     ) {
-        let mw_oil =
-            crate::economy::megawealth(t) && t.w.count_codes(t.book.codes_of_kind(Kind::Oil)) < 2;
+        let mw_oil = t.policy.megawealth() && t.w.count_codes(t.book.codes_of_kind(Kind::Oil)) < 2;
         if !t.policy.knobs.on("island-rocketeer")
             || (!island && !cut_off && !mw_oil)
             || t.w.limit == 0
