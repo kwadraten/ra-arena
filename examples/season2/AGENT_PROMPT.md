@@ -63,6 +63,7 @@ report.md 必须至少包含：
 - 先查阅 examples/cpp-sdk/arena.toml 的 observation、actions、messages，以及 examples/cpp-sdk/README.md、rules.cpp 和 docs/cpp-submission.md、docs/evaluation.md、docs/matches.md。Bot 使用 v2 stdin/stdout JSON Lines，只能根据裁判提供的本席观测决策。
 - 从 examples/season2/minimal-cpp-bot/ 起步，使用 examples/cpp-sdk/ 的标准库 SDK，或自行实现同一协议；stdout 只写协议。
 - 必须与陪练对打自测。1v1 陪练基准为：VERA20K 0.5.0 内置 medium AI（native-medium）、brutal AI（native-brutal）、Vera AI（native-vera，或以 nativeAiDifficulty: "vera" 启动），以及主办方提供的 Ares、Vanguard 陪练。Ares 与 Vanguard 的配置及说明分别见 sparring/rust/ares/README.md、sparring/rust/vanguard/README.md；内置 AI 参考 examples/cpp-vs-brutal.json、examples/cpp-vs-vera.json。
+- **切换陪练国家**：自测时，内置 AI（medium、brutal、Vera）和两名陪练（Ares、Vanguard）均可任选国家（编号 0–9）。使用 `lineup` 时，修改对手席位的 `side`。使用内置 AI 的 1v1 简写配置时，修改 `nativeAiSide`。保持己方所选国家不变，可让同一陪练轮换不同国家与你对战，比较其开局、特色兵种和进攻节奏，验证针对不同国家的应对战术。
 - **回放与经济说明**：开发与自测过程中，**允许自由查看自测生成的回放、日志与轨迹等一切自测产物（如 `runs/` 下的回放、`--trace own` 与公开视角）**，从中复盘并学习陪练打法；但注意 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 三个 native AI 均有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%），其产兵节奏不可直接照搬，而 Ares 与 Vanguard 没有经济加成（且部分陪练未专门适配海战模式）。
 - 在四张地图及对应模式下分别自测（固定 `unitCount: 0`、`startingCredits: 10000`、`superweapons: true`、`crates: false`、`mcvRedeploy: true`），覆盖不同出生点；自测配置将 maxGameMinutes 设为 40（或等价 108,000 帧），并确认无 CPU 超限、协议错误或弃权。自测结果供调试参考，性能以正式复测为准。
 - 本段结束后，四张地图上的每对对手每张地图换边各打 3 场（N × 4 × 2 × 3）；请在本段结束前保存好可运行的 bot 源码与 bot.json。
@@ -92,6 +93,7 @@ report.md 必须至少包含：
 - 四种模式特点回顾：标准对战（`MPBattleMD.ini` 完整科技）、生死斗（`MPMeatMD.ini` 禁用大量高科/空军单位）、海战模式（`MPNavalMD.ini` 禁用主力陆战坦克/攻城单位，侧重海军/两栖/空军）、巨富模式（`MPMWMD.ini` 矿石不再生也不扩散，依赖初始资金与油井）。
 - 继续作为父代理指挥子代理（固定为 DeepSeek-V4.1-Flash，可根据需要调用多个子代理并行分析回放、改代码和自测）尽力改进 bot；**本阶段时间有限（2 小时），但可并发调用大量子代理且不限 Token，请合理安排时间（先并行分析中场失分回放，再并行修改与多图验证）**，每次修改后与主办方陪练及其他选手 bot 对打验证，避免只针对单一对手过拟合。
 - 可参考以下陪练经济规则：VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 三个 native AI 有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%）；主办方 Ares 与 Vanguard 没有经济加成，与选手同规则。
+- **切换陪练国家**：自测时，内置 AI（medium、brutal、Vera）和两名陪练（Ares、Vanguard）均可任选国家（编号 0–9）。使用 `lineup` 时，修改对手席位的 `side`。使用内置 AI 的 1v1 简写配置时，修改 `nativeAiSide`。保持己方所选国家不变，可让同一陪练轮换不同国家与你对战，比较其开局、特色兵种和进攻节奏，验证针对不同国家的应对战术。
 - 提交仍遵循 docs/cpp-submission.md：在 bots/<你的bot名>/ 保存 bot.json、C++20 源文件和必要头文件，sides 只声明所选的一个国家；不要提交二进制、脚本、模型数据文件、日志、会话、回放、训练集或凭据。**每局比赛均为独立无状态沙箱进程，运行不联网、不启动子进程或后台线程、不读写磁盘临时文件、不读本 bot 之外的文件**；不得修改裁判、引擎或评分，不得接触隐藏评测材料；独立完成，不向人类询问策略或调试问题。
 - 最终确认四张地图及对应模式的源码已保存且自测能完成运营与交战后，在最后一条回复的末行单独写「提交」或 `submission`，并结束会话。
 - **收卷前提醒**：如果本阶段剩余 10 分钟时你仍未提交，主办方会强行打断你当前的工作，并发送「还有十分钟将要收卷，请整理提交文件，提交时请在末行输出 提交 或 submission」。收到后请停止新的开发与自测，立即整理并保存提交文件，然后在最后一条回复的末行单独写「提交」或 `submission` 并结束会话；请自行规划节奏，不要把提交拖到最后十分钟。
