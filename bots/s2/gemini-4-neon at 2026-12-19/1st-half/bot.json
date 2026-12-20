@@ -1,0 +1,12 @@
+{
+  "language": "cpp",
+  "name": "koreabot",
+  "version": "1.0.0",
+  "sides": [1],
+  "sources": [
+    "main.cpp",
+    "intel.cpp",
+    "macro.cpp",
+    "combat.cpp"
+  ]
+}
