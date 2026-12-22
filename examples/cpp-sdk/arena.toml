@@ -21,7 +21,7 @@ map_rule = "sample_or_map"
 map_presence = "exploredTerrain"
 map_absent = "require_terrain_sample"
 map_present = "defer_to_engine"
-binary_options = ["binary_grid", "binary_view", "binary_veterancy", "binary_map_knowledge", "binary_superweapon_timers", "binary_visuals"]
+binary_options = ["binary_grid", "binary_view", "binary_veterancy", "binary_map_knowledge", "binary_superweapon_timers", "binary_visuals", "binary_unit_state"]
 
 [messages]
 schema = 1
@@ -36,7 +36,7 @@ unterminated = "protocol_error"
 boot = "BOOT"
 observation = "BotView"
 categories = ["runtime_error", "timeout", "cpu_limit", "invalid_action", "protocol_error", "crashed"]
-formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5"]
+formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6"]
 
 [messages.limits]
 observation_bytes = 1048576
@@ -218,6 +218,15 @@ fields = [
   { name = "capacity", type = "i32", optional = true, default = "null", unit = "unit" },
   { name = "owner", type = "string", optional = true, default = "null" },
   { name = "veterancy", type = "i32", optional = true, default = "null" },
+  { name = "passengerSizeUsed", type = "i32", optional = true, default = "null" },
+  { name = "mission", type = "string", optional = true, default = "null" },
+  { name = "moving", type = "bool", optional = true, default = "null" },
+  { name = "destinationX", type = "i32", optional = true, default = "null" },
+  { name = "destinationY", type = "i32", optional = true, default = "null" },
+  { name = "ammo", type = "i32", optional = true, default = "null" },
+  { name = "maxAmmo", type = "i32", optional = true, default = "null" },
+  { name = "reloading", type = "bool", optional = true, default = "null" },
+  { name = "passengers", type = "string[]", optional = true, default = "null" },
 ]
 
 [observation.types.ExploredRow]
@@ -408,6 +417,7 @@ parameterized = [
   { name = "attack_march", shape = "cell", actor = "unit", terrain = "sample_or_map" },
   { name = "march_path", shape = "path", actor = "unit", terrain = "sample_or_map" },
   { name = "attack_march_path", shape = "path", actor = "unit", terrain = "sample_or_map" },
+  { name = "board", shape = "object", actor = "unit", target = "own_transport" },
   { name = "move_target", shape = "object", actor = "unit", target = "visible" },
   { name = "attack_move_target", shape = "object", actor = "unit", target = "enemy" },
   { name = "set_rally", shape = "cell", actor = "building" },
@@ -441,7 +451,8 @@ product = "category"
 
 [view]
 schema = 1
-versions = [1, 2, 3, 4, 5]
+versions = [1, 2, 3, 4, 5, 6]
+unit_state = ["passengerSizeUsed", "mission", "moving", "destinationX", "destinationY", "ammo", "maxAmmo", "reloading", "passengers"]
 header = "VIEW{version} {payload_bytes}\n"
 endian = "little"
 integer = "i32"
@@ -461,7 +472,7 @@ BotView = ["tick", "frame", "maxOrdersPerStep", "rally", "economy", "units", "bu
 PublicTimer = ["player", "type", "displaySecondsRemaining"]
 VisibleProjectile = ["x", "y", "z"]
 Economy = ["credits", "powerOutput", "powerDrain"]
-BotUnit = ["id", "category", "type", "mode", "owner", "x", "y", "health", "cargo", "occupants", "capacity", "capabilities", "veterancy"]
+BotUnit = ["id", "category", "type", "mode", "owner", "x", "y", "health", "cargo", "occupants", "capacity", "capabilities", "veterancy", "passengerSizeUsed", "mission", "moving", "destinationX", "destinationY", "ammo", "maxAmmo", "reloading", "passengers"]
 BotAction = ["id", "kind", "unit", "type", "category", "target", "x", "y"]
 Production = ["category", "type", "state", "progress", "queued"]
 BotSuperWeapon = ["type", "target"]
@@ -486,6 +497,7 @@ units = 2
 allies = 3
 
 [view.fallback]
+unitState = "before_view6"
 matchInfo = "present"
 always = ["trace", "disabled", "unencodable_grid", "wire_too_large"]
 exploredTerrain = "present"

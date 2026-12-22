@@ -1,3 +1,5 @@
+mod unit_state;
+
 use std::{
     collections::{BTreeMap, HashSet},
     fmt::{self, Write},
@@ -95,6 +97,7 @@ pub struct Object<'a> {
     pub code: &'a str,
     pub category: &'static str,
     pub orderable: bool,
+    transport: bool,
 }
 
 /// Escape UTF-8 bytes not allowed on the ASCII wire (and '%' itself).
@@ -141,6 +144,11 @@ impl View<'_> {
                 .as_ref()
                 .is_some_and(|code| self.superweapons.contains(code));
         }
+        if order.kind == Kind::Board {
+            return self.capabilities.contains(&(order.subject, Kind::Board))
+                && order.subject != order.arg1 && order.arg2 == 0 && order.waypoints.is_empty()
+                && self.own.iter().any(|o| o.id == order.arg1 && o.transport);
+        }
         self.capabilities.contains(&(order.subject, order.kind))
             && (order.kind.scope() != Scope::Target
                 || self.contacts.contains(&order.arg1)
@@ -161,6 +169,8 @@ struct Projection<'a> {
     gem_terrain: bool,
     harvest_cargo: bool,
     map_objects: bool,
+    transport_cargo: bool,
+    unit_state: bool,
     player_roster: bool,
     own_veterancy: bool,
     map_knowledge: bool,
@@ -368,6 +378,21 @@ impl<'a> Projection<'a> {
                 let garrison = garrison_val.map_or(String::new(), |(occ, cap)| {
                     format!("\tgarrison\t{occ}\t{cap}")
                 });
+                // Read the hold directly. Unload eligibility also depends on terrain and mission.
+                let transport = if self.transport_cargo && ty.passengers > 0
+                    && matches!(category, "vehicle" | "naval" | "aircraft")
+                {
+                    e.passenger_role().cargo().map_or_else(String::new, |hold| {
+                        format!("\ttransport\t{}\t{}\t{}", hold.count(), hold.capacity(), hold.total_size())
+                    })
+                } else {
+                    String::new()
+                };
+                let state = if self.unit_state && category != "building" {
+                    unit_state::mobile_state(checks, id, e, category, !transport.is_empty())
+                } else {
+                    String::new()
+                };
                 let veterancy = if self.own_veterancy && category != "building" {
                     use vera20k_core::sim::combat::veterancy::VeterancyRank;
                     match e.veterancy.rank_kind() {
@@ -379,11 +404,11 @@ impl<'a> Projection<'a> {
                     ""
                 };
                 let ok = if orderable {
-                    self.writer.append(&[Budget::Own], format_args!(/* VR1:controlled */ "o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}{veterancy}\nu\t{id}\t{x}\t{y}\n"))
+                    self.writer.append(&[Budget::Own], format_args!(/* VR1:controlled */ "o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}{transport}{state}{veterancy}\nu\t{id}\t{x}\t{y}\n"))
                 } else {
                     self.writer.append(
                         &[Budget::Own],
-                        format_args!(/* VR1:own */ "o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}{veterancy}\n"),
+                        format_args!(/* VR1:own */ "o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}{transport}{state}{veterancy}\n"),
                     )
                 };
                 if ok {
@@ -393,6 +418,7 @@ impl<'a> Projection<'a> {
                         code,
                         category,
                         orderable,
+                        transport: !transport.is_empty(),
                     });
                 }
             } else if self.map_knowledge && relation(checks.sim, checks.owner, e.owner()) == Relation::Ally {
@@ -453,6 +479,7 @@ impl<'a> Projection<'a> {
                             code,
                             category,
                             orderable: false,
+                            transport: false,
                         });
                     } else {
                         self.neutral.push(id);
@@ -968,6 +995,8 @@ fn project<'a>(
         gem_terrain: ext.terrain_gems,
         harvest_cargo: ext.harvest_cargo,
         map_objects: ext.map_objects,
+        transport_cargo: ext.transport_cargo || ext.unit_state,
+        unit_state: ext.unit_state,
         player_roster: ext.player_roster || ext.public_visuals || map.is_some(),
         own_veterancy: ext.own_veterancy,
         map_knowledge: map.is_some() && live_seat,
@@ -1178,6 +1207,8 @@ mod tests {
             terrain_gems: false,
             harvest_cargo: false,
             map_objects: true,
+            transport_cargo: true,
+            unit_state: true,
             player_roster: false,
             own_veterancy: false,
             map_knowledge: false,
@@ -1193,7 +1224,7 @@ mod tests {
             .chain([Kind::Deploy, Kind::Unload])
             .map(|kind| {
                 let (a, b) = match kind.scope() {
-                    Scope::Target => (2, 0),
+                    Scope::Target | Scope::TransportTarget => (2, 0),
                     Scope::Cell => (10, 11),
                     _ => (0, 0),
                 };

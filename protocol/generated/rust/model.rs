@@ -27,6 +27,24 @@ pub struct BotUnit {
     pub owner: Option<String>,
     #[serde(rename = "veterancy", skip_serializing_if = "Option::is_none")]
     pub veterancy: Option<i32>,
+    #[serde(rename = "passengerSizeUsed", skip_serializing_if = "Option::is_none")]
+    pub passenger_size_used: Option<i32>,
+    #[serde(rename = "mission", skip_serializing_if = "Option::is_none")]
+    pub mission: Option<String>,
+    #[serde(rename = "moving", skip_serializing_if = "Option::is_none")]
+    pub moving: Option<bool>,
+    #[serde(rename = "destinationX", skip_serializing_if = "Option::is_none")]
+    pub destination_x: Option<i32>,
+    #[serde(rename = "destinationY", skip_serializing_if = "Option::is_none")]
+    pub destination_y: Option<i32>,
+    #[serde(rename = "ammo", skip_serializing_if = "Option::is_none")]
+    pub ammo: Option<i32>,
+    #[serde(rename = "maxAmmo", skip_serializing_if = "Option::is_none")]
+    pub max_ammo: Option<i32>,
+    #[serde(rename = "reloading", skip_serializing_if = "Option::is_none")]
+    pub reloading: Option<bool>,
+    #[serde(rename = "passengers", skip_serializing_if = "Option::is_none")]
+    pub passengers: Option<Vec<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]

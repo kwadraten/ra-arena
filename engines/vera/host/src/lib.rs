@@ -382,7 +382,11 @@ fn run_match(
                             paths.prepare(&checks, ext, &order, commands.len())
                         } else {
                             checks.validate_with(&order, ext).map(Some)
-                                .or_else(|| checks.march_request(&order, ext).then_some(None))
+                                // A direct board already passed the current view's actor and
+                                // own-hold checks. A moving/full carrier can decline the click
+                                // without invalidating unrelated orders in the same batch.
+                                .or_else(|| (checks.march_request(&order, ext)
+                                    || (ext.unit_state && order.kind == actions::Kind::Board)).then_some(None))
                         };
                         if let Some(Some(command)) = request {
                             if let Some(rows) = positions.as_mut() { rows.push(Some(commands.len())); }
@@ -809,6 +813,8 @@ pub fn view_extensions(cfg: &MatchConfig) -> Extensions {
         terrain_gems: cfg.terrain_gems,
         harvest_cargo: cfg.harvest_cargo,
         map_objects: cfg.map_objects,
+        transport_cargo: cfg.transport_cargo || cfg.unit_state,
+        unit_state: cfg.unit_state,
         player_roster: cfg.player_roster,
         own_veterancy: cfg.own_veterancy,
         map_knowledge: cfg.map_knowledge,

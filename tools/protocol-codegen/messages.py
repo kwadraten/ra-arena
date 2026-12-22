@@ -50,7 +50,7 @@ def validate_messages(m, types):
             all(type(v) is int and 0 <= v < 2**31 - 1 for v in limits.values()) and
             limits["coordinate_min"] == 0 and limits["coordinate_max"] == 511 and
             all(v > 0 for k, v in limits.items() if k != "coordinate_min"), "bad v2 limits")
-    require(m["formats"] == ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5"], "unsupported format")
+    require(m["formats"] == ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6"], "unsupported format")
     categories = m["categories"]
     require(isinstance(categories, list) and all(isinstance(c, str) and re.fullmatch("[a-z_]+", c)
             for c in categories) and len(categories) == len(set(categories)), "invalid categories")

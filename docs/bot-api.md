@@ -17,7 +17,7 @@
 ## 从本席观测做决策
 
 - `tick` 是从 0 开始的决策号，`frame` 是本席引擎帧。VERA 每游戏秒 45 逻辑帧；正式间隔 16 帧。`rally` 是公开集结格，不是即时敌方位置。坐标是整数逻辑格。
-- `units`、`buildings` 是本方对象；血量是以 5% 为单位的量化百分比，不是原始 HP。`enemies` 仅含本席可辨认的敌方；对象失去视野后可能换别名。`neutralBuildings` 单列当前可见的可占领或可驻军中立建筑，如油井 `CAOILD`。`players` 若提供，可把可见敌方对象 `owner` 与 `players[].name` 对照；不透露黑幕中的位置、资产或资金。`human` 表示引擎的人类控制槽，不等于真人。按位置和新鲜度保存自己的情报，不用上一步别名下令。
+- `units`、`buildings` 是本方对象；血量是以 5% 为单位的量化百分比。本方血条就近舍入，可见接触对象向下取整。存活对象最低显示 5%。`enemies` 仅含本席可辨认的敌方；对象失去视野后可能换别名。`neutralBuildings` 单列当前可见的可占领或可驻军中立建筑，如油井 `CAOILD`。`players` 若提供，可把可见敌方对象 `owner` 与 `players[].name` 对照；不透露黑幕中的位置、资产或资金。`human` 表示引擎的人类控制槽，不等于真人。按位置和新鲜度保存自己的情报，不用上一步别名下令。
 - `allies` 共享盟友的在场单位和建筑，支持在本席迷雾中查阅，包含归属、位置、类型、血量以及可用的星级、维修模式、装载量和驻军信息。盟友别名以 `l` 开头，不能用来指挥盟军。
 - `exploredTerrain` 是探索底图。每行 `{y,x,cells}` 从 `x` 开始连续编码。`0–9`、`a–b` 表示已探索但当前不可见的 0–11 类基础地形，`g–r` 表示当前可见的同类地形，`f` 或缺失格表示尚无探索数据。SDK 的 `explored_cell_at` 可查询格子的 `kind` 和 `visible`。用 `cell_sample(view, x, y)` 读取本步视野与实时地形。格子已失视时只保留视野状态，缺少探索数据时视野为未知，仍可读取本步提供的采样。返回的物件和覆盖物名称只在本次回调内有效。
 - 协商 `match-info-v1` 后，`matchInfo.map.name` 给出当前地图的文件名或逻辑名（不含路径，例如 `XMP32S8.MAP`），并另有 `width`、`height`、`coordinates` 和 `theater`。地图名不由地形样本推断；未收到公开快照时保持未知。
@@ -25,7 +25,15 @@
 - 本步能力含 `march_path` 或 `attack_march_path` 时，可一次提交 2 至 6 个互不重复的地格。例如 `ra_arena::request::march_path(tick, actor, {{41, 82}, {46, 84}, {48, 85}})` 生成一条请求，只占一个单位的一个操作名额。坐标分量均在 0 至 511 之间，每个地格须满足同类单点行军的地图和视野要求。未提供路径能力时继续用原单点接口。
 - 首点开始行军，后续地格交给原生计划模式。任务未变且仍在前进时，可省略该单位的新命令。重发会替换原路线。新目标、受阻或危险出现时可另行改令。一个批次中，多个单位的排队节点一旦重合，从那里起的后续地格和动作须一致，包含同时结束。首点不参与这个限制。
 - `economy`（若提供）含 `credits`、`powerOutput`、`powerDrain`；供电不足会影响建造与部分设施。`production` 列出生产类别、规则 `type`、`progress`（0–100）、`state`（`building`、`paused`、`ready`、`queued`）及 `queued`（该型号额外排队数，不含在制件）。
-- `terrain` 为可见格采样，不是整张地图；`kind == 5` 是资源格，`gems: true` 标示彩矿，`object` 可报告树木或矿柱（如 `TIBTRE01`），`overlay` 可报告墙、桥面、岩石或箱子。若提供 `cargo`，它是本方矿车装载量；`occupants` / `capacity` 是可驻军建筑的现员 / 容量，不报告敌方驻军现员。缺可选字段不是协议错误。
+- `terrain` 为可见格采样，不是整张地图；`kind == 5` 是资源格，`gems: true` 标示彩矿，`object` 可报告树木或矿柱（如 `TIBTRE01`），`overlay` 可报告墙、桥面、岩石或箱子。若提供 `cargo`，它是矿车的载矿量。可驻军建筑的 `occupants` 和 `capacity` 分别为驻军人数和容量，敌方建筑不报告现员。
+- 本方运输载具的 `occupants` 是实际乘员数，`capacity` 是总舱位。空载返回 0 人，缺字段表示未知。车辆可能占多个舱位。若 `passengerSizeUsed` 缺省，已用舱位等于 `occupants`。例如载有一辆占 3 格的车时，`occupants=1`、`capacity=12`、`passengerSizeUsed=3`，还剩 9 格。实际能否登车还受单件尺寸等规则限制。
+
+### 本方单位状态
+
+- `mission` 是引擎当前执行的任务名，例如 `Guard`、`Move`、`Attack`、`Area_Guard`、`Enter`、`Harvest`、`Unload`、`Sleep`。`None` 表示没有已提交的任务，`Unknown` 表示无法识别。刚提交的命令可能还在排队。
+- `moving` 是移动组件的运动状态。判断受阻还需比较几步内的位置变化。当前导航目标是地格时，`destinationX` 与 `destinationY` 成对出现。对象目标不展开为坐标。
+- 有限弹药单位可读取 `ammo`、`maxAmmo` 和 `reloading`。0 发与没有该字段含义不同。补弹状态依据弹药计时器或机场对停靠飞机的服务阶段判断。补弹完成可用 `ammo == maxAmmo` 确认，武器开火间隔另计。
+- `passengers` 列出舱内本方单位的别名，例如 `["u3", "u9"]`。乘员在舱内不能单独下令，卸载后重新出现在 `units`，别名保持不变。空名单与未提供名单含义不同。
 
 ## 下单与工程约束
 
@@ -35,7 +43,7 @@
 - 当前步的动作 ID、执行者/目标别名不能跨步使用；过期、非法、重复或超限的回复可能导致弃权。合法批内按序提交，较早的命令改变局面后，较晚的命令也可能失效。
 - 完整模式从基地车开局：先找 `deploy`，再从 `produce` 选当前科技允许的型号，及时用 `place` 安放就绪建筑（候选不是格子的穷举）。`repair` 是建筑扳手，`sell` 是出售，不是收车。矿车用 `harvest`；战斗优先用 `attack` 对可见对象，或 `attack_move` 前往候选格。额外能力（如 `stop`、`scatter`、`guard`、`force_attack`、`set_rally`、`primary_factory`）仅在本步提供时使用。
 - 在 VERA20K 对局中，`attack` 和 `force_attack` 的 `unit` 也可能来自 `buildings`。有 `target` 的建筑攻击只指向当前可辨认的敌人。没有 `target` 的 `force_attack` 只能使用当步提供的地格候选。历史位置和已探索地形不能替代候选。防御建筑仍可自动索敌，未列出手动候选也可能开火。
-- 工程师的 `capture` 与 `engineer_repair` 分别用于占领和进入受损己方建筑维修。上运输载具用 `board` 候选，不用 `enter`；运输车持续接收移动指令可能一直不产生登车候选。`unload` 按引擎条件执行；`enter` / `garrison` 作用于符合条件的建筑。维修 IFV 可报告 `mode: "repair"`，并提供 `repair_vehicle`。
+- 工程师的 `capture` 与 `engineer_repair` 分别用于占领和进入受损己方建筑维修。上运输载具可选 `board` 候选，或在乘员具有 `board` 能力时用 `ra_arena::request::board(tick, unitId, transportId)` 指定本方载具。登船时让载具停稳，避免反复改令。收到指令后，等载具的 `occupants` 增加再出发。乘员在舱内时从 `units` 消失。靠岸后按 `unload` 候选卸载，等乘员重新出现。没有卸载候选也可能是地形或当前任务不允许卸载。VERA 每席每步的 `board` 和 `repair_vehicle` 合计最多 64 条，且受目标动作总数限制。直接请求不受这 64 条候选的限制。对象和权限合法但暂时无法接载时，该次请求不产生引擎命令。`enter` / `garrison` 作用于符合条件的建筑。维修 IFV 可报告 `mode: "repair"`，并提供 `repair_vehicle`。
 - `disguise`、`infiltrate`、`plant_c4`、`detonate` 等特殊动作以本步候选或能力为准。超武开启时，从 `superweapons` 读取可发射的武器和 `cell` / `none` 目标形状。
 - `enemySuperweaponTimers` 提供敌方界面公开的 `player`、`type` 和 `displaySecondsRemaining`。显示秒数按界面规则取剩余帧数除以 15 的整数部分。显示 0 不保证已经就绪。没有敌方可执行请求或精确帧数。
 - `enemyProjectiles` 只给当前视野内可绘制的投射体位置 `{x,y,z}`。每格 256 个坐标单位，向下取整到 16 的倍数。排除已知己方和盟友发射物，无法归属的可见点保留。按坐标排序，同一位置可有多个点。没有来源、目标、速度、稳定编号、预计命中或历史。允许用自己观察到的各帧推断运动。短暂出现的点可能落在两次观测之间。

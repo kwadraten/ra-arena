@@ -32,10 +32,14 @@ IsHuman = { reference = "house", source = ["BotPlayer.own", "BotPlayer.human"], 
 PlayerCount = { reference = "global", source = ["BotView.players", "BotPlayer.human"] }
 ChargePercent = { reference = "super", source = ["BotSuperWeaponTimer.state"], access = "fully_charged_only" }
 Ready = { reference = "super", source = ["BotSuperWeaponTimer.state", "BotView.superweapons"] }
+Mission = { reference = "object", source = ["BotUnit.mission"], access = "own_only" }
+Moving = { reference = "object", source = ["BotUnit.moving"], access = "own_only" }
+Destination = { reference = "object", source = ["BotUnit.destinationX", "BotUnit.destinationY"], access = "own_only" }
+Ammo = { reference = "object", source = ["BotUnit.ammo"], access = "own_only" }
 Rank = { reference = "object", source = ["BotUnit.veterancy"] }
 Storage = { reference = "object", source = ["BotUnit.cargo"] }
 PassengerCount = { reference = "object", source = ["BotUnit.occupants"] }
-TransportSpaceLeft = { reference = "object", source = ["BotUnit.occupants", "BotUnit.capacity"] }
+TransportSpaceLeft = { reference = "object", source = ["BotUnit.occupants", "BotUnit.capacity", "BotUnit.passengerSizeUsed"] }
 TechLevel = { reference = "type", source = ["PublicTypeRule.techLevel"] }
 SeatHouse = { reference = "global", source = ["BotView"], access = "seat_reference" }
 Frame = { reference = "global", source = ["BotView.frame"] }
@@ -94,5 +98,5 @@ ForceAttackCell = { candidate = "force_attack" }
 SellWallAtCell = { candidate = "sell_wall" }
 Scatter = { request = "scatter" }
 TogglePrimaryFactory = { request = "primary_factory" }
-Enter = { candidate = "board", request = "enter" }
+Enter = { candidate = "board", request = "enter", object = "board" }
 Harvest = { candidate = "harvest" }

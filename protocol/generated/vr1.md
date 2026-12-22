@@ -9,7 +9,7 @@
 | 行 | 固定字段 | 扩展 |
 | --- | --- | --- |
 | `u` | id x y | — |
-| `o` | id x y category code hp max | mode cargo garrison veterancy |
+| `o` | id x y category code hp max | mode cargo garrison transport state veterancy |
 | `p` | credits output drain | — |
 | `t` | x y kind | marks |
 | `r` | x y | — |
@@ -63,7 +63,7 @@
 | `infiltrate` | `a` | `object` | — |
 | `engineer_repair` | `a` | `object` | — |
 | `disguise` | `a` | `object` | — |
-| `board` | `a` | `object` | — |
+| `board` | `a` / `c` | `object` | — |
 | `repair_vehicle` | `a` | `object` | — |
 | `stop` | `c` | `self` | — |
 | `scatter` | `c` | `self` | — |

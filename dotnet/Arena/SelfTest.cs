@@ -493,6 +493,46 @@ internal static class SelfTest
             catch (InvalidDataException) { continue; }
             throw new InvalidOperationException("Terrain delta accepted an invalid row: " + bad);
         }
+        const string boat = "o\t9\t10\t10\tnaval\tSAPC\t200\t300\ttransport\t1\t12\t3\tveterancy\t1\n";
+        var embarked = NativeView.ParseVera(head + boat, transportCargo: true).Filter(0, [10, 10], new());
+        Require(embarked.Units is [{ Occupants: 1, Capacity: 12, PassengerSizeUsed: 3, Veterancy: 1, Cargo: null }],
+            "own transport reports passenger count separately from size");
+        int bufferSize = 1024;
+        var encoded = BotSession.EncodeObservation(embarked, "view-v5", ref bufferSize);
+        Require(Encoding.UTF8.GetString(encoded.Span).Contains("\"passengerSizeUsed\":3"),
+            "weighted loads survive binary fallback");
+        var emptyBoat = NativeView.ParseVera(head + boat.Replace("1\t12\t3", "0\t12\t0"), transportCargo: true)
+            .Filter(0, [10, 10], new());
+        Require(emptyBoat.Units is [{ Occupants: 0, Capacity: 12, PassengerSizeUsed: null }] &&
+            !BinaryBotView.RequiresJson(emptyBoat), "empty transport is observable on legacy VIEW");
+        Require(BotSession.EncodeObservation(emptyBoat, "view-v5", ref bufferSize).Span.StartsWith("VIEW5 "u8),
+            "unweighted transport loads use the existing VIEW5 layout");
+        RejectVera(head + boat, terrainGems: false);
+        foreach (string invalid in new[] { boat.Replace("naval", "building"), boat.Replace("1\t12\t3", "1\t12\t13"),
+            boat.Replace("1\t12\t3", "0\t12\t1"), boat.Replace("veterancy\t1", "transport\t1\t12\t3") })
+        {
+            try { NativeView.ParseVera(head + invalid, transportCargo: true); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException("Invalid transport row accepted: " + invalid);
+        }
+        const string conscript = "o\t3\t11\t10\tinfantry\tE2\t1\t100\nu\t3\t11\t10\nc\t3\tboard\n";
+        const string transport = "o\t9\t10\t10\tnaval\tSAPC\t200\t300\ttransport\t0\t12\t0\tstate\tGuard\t0\t-1\t-1\t-1\t-1\t-1\nu\t9\t10\t10\n";
+        var aliases = new Dictionary<int, string>();
+        var before = NativeView.ParseVera(head + conscript + transport, unitState: true).Filter(0, [10, 10], aliases);
+        Require(before.Units[0].Health == 5 && before.Units[1].Passengers is [] &&
+            NativeView.ResolveRequest(before, "r:0:board:u1:u2") is { Target: "u2" } &&
+            NativeView.ResolveRequest(before, "r:0:board:u1:u1") is null, "direct board and live minimum health");
+        var loaded = transport.Replace("0\t12\t0", "1\t12\t1").Replace("\nu\t9", "\trider\t3\nu\t9");
+        var after = NativeView.ParseVera(head + loaded, unitState: true).Filter(1, [10, 10], aliases);
+        Require(after.Units is [{ Id: "u2", Passengers: ["u1"], Mission: "Guard", Moving: false, DestinationX: null }] &&
+            NativeView.ResolveRequest(after, "r:1:board:u1:u2") is null, "passenger alias survives without command authority");
+        foreach (var malformed in new[] { conscript + loaded, loaded.Replace("rider\t3", "rider\t9"),
+            loaded.Replace("Guard\t0", "Move\t2"), loaded.Replace("Guard\t0\t-1", "Move\t1\t5") })
+        {
+            try { NativeView.ParseVera(head + malformed, unitState: true); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException("Malformed mobile state accepted");
+        }
         string furniture = head + "o\t5\t13\t12\tbuilding\tCAHSE07\t100\t100\tgarrison\t2\t5\n" +
             "t\t10\t10\t0\tobject\tTREE01\nt\t11\t10\t5\tgems\toverlay\tGASAND\nt\t13\t12\t0\nt\t14\t12\t0\n" +
             "n\t7\t14\t12\tbuilding\tCAHSE07\t100\tgarrison\t5\n";

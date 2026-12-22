@@ -91,6 +91,12 @@ pub struct MatchConfig {
     /// `garrison` columns on occupiable buildings (see docs/vera-protocol.md).
     #[serde(default)]
     pub map_objects: bool,
+    /// Own transport load (transport-cargo-v1).
+    #[serde(default)]
+    pub transport_cargo: bool,
+    /// Own mobile status, passenger manifest and direct boarding requests.
+    #[serde(default)]
+    pub unit_state: bool,
     /// Public seat roster and ownership of visible contacts (`player-roster`).
     #[serde(default)]
     pub player_roster: bool,

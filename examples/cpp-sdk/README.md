@@ -5,6 +5,23 @@
 单头文件 [`ra_arena_bot.hpp`](ra_arena_bot.hpp)，C++20、仅依赖标准库，实现
 [docs/bot-protocol.md](../../docs/bot-protocol.md) 的外部 bot 协议。统一构建工具会自动加入 SDK 头文件搜索路径。选手只提交源码和元数据，不提交可执行文件。
 
+## 读取本方运输载具
+
+对 `units` 中的运输车、运输船或直升机，`occupants` 是乘员数，`capacity` 是总舱位。车辆可能占多个舱位。用以下方式区分空载和缺少信息。
+
+```cpp
+const auto count = ship["occupants"].integer(-1);
+const auto capacity = ship["capacity"].integer(-1);
+const auto used = ship["passengerSizeUsed"].integer(count);
+const auto freeSlots = used >= 0 && capacity >= 0 ? capacity - used : -1;
+```
+
+`count > 0` 表示已载人，`count == 0` 表示空载，`-1` 表示未知。以 `board`、`unload` 候选决定本步能否下令，以下一步及后续观测确认是否完成。`cargo` 表示矿车载矿量。
+
+当乘员的 `capabilities` 含 `board`，可调用 `ra_arena::request::board(tick, passengerId, shipId)`，无需等待特定候选出现。用 `ship["passengers"]` 中的本方别名确认谁上了船。单位上船后暂时不能单独下令。
+
+本方单位另可读取 `mission`、`moving`、地格目的地 `destinationX` 和 `destinationY`，以及有限弹药单位的 `ammo`、`maxAmmo`、`reloading`。可选字段缺省时状态未知。用 `.binary_unit_state = true` 协商 VIEW6，全量 JSON 也保留这些字段。
+
 ## 模式说明
 
 RA Arena 的 `gameMode` 对应 VERA20K 从原版 `MPModesMD.ini` 读取的多人模式。VERA20K 将模式覆盖 INI 作为 `RulesLayerKind::GameMode` 规则层，加载在基础 `RULESMD.INI` 之后、地图 `Scenario` 规则之前；因此不要假设基础 `rulesmd.ini` 的科技等级、前置建筑或单位可用性在所有模式下都成立。模式由对局配置的 `gameMode` 决定，不由地图名推断。

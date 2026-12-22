@@ -135,7 +135,7 @@ internal static class ProtocolTest
             };
             int capacity = 4096;
             var json = BotSession.EncodeObservation(extended, null, ref capacity);
-            foreach (var format in new[] { "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "grid-v1" })
+            foreach (var format in new[] { "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6", "grid-v1" })
                 require(json.Span.IndexOf("unknown.example"u8) >= 0 &&
                         BotSession.EncodeObservation(extended, format, ref capacity).Span.SequenceEqual(json.Span),
                         $"match metadata requires lossless JSON even with {format}");
@@ -237,6 +237,13 @@ internal static class ProtocolTest
         require(Encode(view, "view-v4").SequenceEqual(expected), "VIEW4 complete wire vector");
         foreach (var format in new[] { null, "view-v1", "view-v2", "view-v3" })
             require(Encode(view, format).SequenceEqual(BotProtocol.Utf8.GetBytes(json)), $"lossless JSON fallback {format}");
+        var mobile = new BotView(6, 96, [9, 10], [
+            new("u1", 4, 5, "naval", "SAPC", 100, Occupants: 1, Capacity: 12, Veterancy: 0, PassengerSizeUsed: 3,
+                Mission: "Move", Moving: true, DestinationX: 7, DestinationY: 8, Passengers: ["u2"]),
+            new("u3", 6, 7, "aircraft", "ORCA", 5, Mission: "Sleep", Moving: false, Ammo: 0, MaxAmmo: 1, Reloading: true)
+        ], null, [], [], [], [], [], []);
+        require(Encode(mobile, "view-v6").SequenceEqual(Convert.FromHexString(Fixture("view6.hex").Trim())) &&
+                Encode(mobile, "view-v5").SequenceEqual(Encode(mobile, null)), "VIEW6 own unit state and lossless fallback");
         const string roster = "VR1\t0\tplaying\t0\nv\t6\np\t1\t1\t1\nP\tMe\t-\thuman\talive\town\nP\tred\t-\thuman\talive\tother\n";
         var observed = NativeView.ParseVera(roster + "S\tred\tSW\t17\nJ\t128\t240\t32\n").Filter(0, [9,10], new());
         require(observed.EnemySuperweaponTimers is [{ Player:"red", Type:"SW", DisplaySecondsRemaining:17 }] &&
@@ -351,7 +358,7 @@ internal static class ProtocolTest
         ];
         require(vocabulary.All(k => BotProtocol.ParameterShape(k) is not null) &&
                 BotProtocol.ParameterShape("superweapon") is null &&
-                NativeView.ValidCapabilityRow(vocabulary[..17]) && !NativeView.ValidCapabilityRow(vocabulary[..18]) &&
+                NativeView.ValidCapabilityRow(vocabulary[..18]) && !NativeView.ValidCapabilityRow(vocabulary[..19]) &&
                 !NativeView.ValidCapabilityRow(["stop", "stop"]), "VR1 row cap precedes actor authorization");
 
         CheckActions(view, require);

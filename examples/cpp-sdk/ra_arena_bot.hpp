@@ -63,9 +63,10 @@ inline constexpr std::string_view kChunkCapability = "match-info-chunks-v1";
 inline constexpr std::size_t kObservationPartBytes = 2048;
 inline constexpr std::string_view kObservationPrefix = "OBS1 ";
 inline constexpr std::string_view kPartPrefix = "PART1 ";
-inline constexpr std::string_view kBinaryNames[] = {"grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5"};
-inline constexpr std::string_view kBinaryPrefixes[] = {"GRID1 ", "VIEW1 ", "VIEW2 ", "VIEW3 ", "VIEW4 ", "VIEW5 "};
+inline constexpr std::string_view kBinaryNames[] = {"grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6"};
+inline constexpr std::string_view kBinaryPrefixes[] = {"GRID1 ", "VIEW1 ", "VIEW2 ", "VIEW3 ", "VIEW4 ", "VIEW5 ", "VIEW6 "};
 inline constexpr int binary_format(const auto& options) {
+    if (options.binary_unit_state) return 6;
     if (options.binary_visuals) return 5;
     if (options.binary_superweapon_timers) return 4;
     if (options.binary_map_knowledge) return 3;
@@ -91,6 +92,15 @@ struct BotUnit {
     std::optional<std::int32_t> capacity{};
     std::optional<std::string> owner{};
     std::optional<std::int32_t> veterancy{};
+    std::optional<std::int32_t> passenger_size_used{};
+    std::optional<std::string> mission{};
+    std::optional<bool> moving{};
+    std::optional<std::int32_t> destination_x{};
+    std::optional<std::int32_t> destination_y{};
+    std::optional<std::int32_t> ammo{};
+    std::optional<std::int32_t> max_ammo{};
+    std::optional<bool> reloading{};
+    std::optional<std::vector<std::string>> passengers{};
 };
 
 struct Economy {
@@ -296,6 +306,9 @@ inline std::string attack_march_path(int tick, std::string_view actor, const std
     std::string out = "r:" + std::to_string(tick) + ":attack_march_path:" + std::string(actor);
     for (auto [x, y] : points) out += ":" + std::to_string(x) + ":" + std::to_string(y);
     return out;
+}
+inline std::string board(int tick, std::string_view actor, std::string_view target) {
+    return "r:" + std::to_string(tick) + ":board:" + std::string(actor) + ":" + std::string(target);
 }
 inline std::string move_target(int tick, std::string_view actor, std::string_view target) {
     return "r:" + std::to_string(tick) + ":move_target:" + std::string(actor) + ":" + std::string(target);
@@ -1058,6 +1071,14 @@ private:
     static void set(Value& obj, const char* key, Value v) {
         if (!v.is_null()) obj.obj_.emplace_back(key, std::move(v));
     }
+    Value optional_bool() {
+        const auto tag = little(1);
+        if (tag == 2) return {};
+        if (tag > 1) throw parse_error{};
+        auto v = value(Value::Kind::Bool);
+        v.bool_ = tag == 1;
+        return v;
+    }
     Value integer(bool optional = false) {
         const auto n = std::bit_cast<std::int32_t>(little(4));
         return optional && n == INT32_MIN ? Value{} : grid_decoder::integer(n);
@@ -1103,7 +1124,7 @@ private:
         set(row, "powerDrain", integer());
         return row;
     }
-    Value read_bot_unit(bool veterancy) {
+    Value read_bot_unit(bool veterancy, bool unitState) {
         auto row = value(Value::Kind::Object);
         set(row, "id", symbol());
         set(row, "category", symbol());
@@ -1118,6 +1139,15 @@ private:
         set(row, "capacity", integer(true));
         set(row, "capabilities", rows([&] { return symbol(); }));
         if (veterancy) set(row, "veterancy", integer(true));
+        if (unitState) set(row, "passengerSizeUsed", integer(true));
+        if (unitState) set(row, "mission", symbol());
+        if (unitState) set(row, "moving", optional_bool());
+        if (unitState) set(row, "destinationX", integer(true));
+        if (unitState) set(row, "destinationY", integer(true));
+        if (unitState) set(row, "ammo", integer(true));
+        if (unitState) set(row, "maxAmmo", integer(true));
+        if (unitState) set(row, "reloading", optional_bool());
+        if (unitState) set(row, "passengers", rows([&] { return symbol(); }));
         return row;
     }
     Value read_bot_action() {
@@ -1194,15 +1224,15 @@ private:
         const auto economy = little(1);
         if (economy > 1) throw parse_error{};
         if (economy) set(view, "economy", read_economy());
-        set(view, "units", rows([&] { return read_bot_unit(version >= 2); }));
-        set(view, "buildings", rows([&] { return read_bot_unit(false); }));
-        set(view, "enemies", rows([&] { return read_bot_unit(false); }));
-        set(view, "neutralBuildings", rows([&] { return read_bot_unit(false); }));
+        set(view, "units", rows([&] { return read_bot_unit(version >= 2, version >= 6); }));
+        set(view, "buildings", rows([&] { return read_bot_unit(false, false); }));
+        set(view, "enemies", rows([&] { return read_bot_unit(false, false); }));
+        set(view, "neutralBuildings", rows([&] { return read_bot_unit(false, false); }));
         set(view, "actions", rows([&] { return read_bot_action(); }));
         set(view, "production", rows([&] { return read_production(); }));
         set(view, "superweapons", rows([&] { return read_bot_super_weapon(); }));
         set(view, "players", rows([&] { return read_bot_player(); }));
-        if (version >= 3) set(view, "allies", rows([&] { return read_bot_unit(version >= 3); }));
+        if (version >= 3) set(view, "allies", rows([&] { return read_bot_unit(version >= 3, false); }));
         if (version >= 3) set(view, "exploredTerrain", rows([&] { return read_explored_row(); }));
         if (version >= 4) set(view, "superweaponTimers", rows([&] { return read_bot_super_weapon_timer(); }));
         if (version >= 5) set(view, "enemySuperweaponTimers", rows([&] { return read_public_timer(); }));
@@ -1421,6 +1451,7 @@ struct Options {
     bool match_info = false;  // Request the optional matchInfo snapshot on the first decision.
     bool match_chunks = false;  // Opt in to bounded JSON parts for match metadata.
     bool binary_visuals = false;  // VIEW5: public HUD and visible projectile samples
+    bool binary_unit_state = false;  // VIEW6: own mobile state and passenger aliases
 };
 
 template <typename F>

@@ -178,6 +178,11 @@ impl Seat {
                 match kind {
                     CMD_GUARD if *own => request = object_kind(kind)?,
                     CMD_ENTER if *own && building => (),
+                    CMD_ENTER if *own && to.capacity.is_some_and(|n| n > 0)
+                        && matches!(to.category.as_deref(), Some("vehicle" | "naval" | "aircraft")) =>
+                    {
+                        request = object_kind(kind)?;
+                    }
                     CMD_CAPTURE_BUILDING
                         if building
                             && to.capacity.is_some()

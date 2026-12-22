@@ -39,7 +39,7 @@ internal sealed partial class BinaryBotView
         Int(row.PowerDrain);
     }
 
-    private void WriteBotUnit(BotUnit row, bool veterancy)
+    private void WriteBotUnit(BotUnit row, bool veterancy, bool unitState)
     {
         Symbol(row.Id);
         Symbol(row.Category);
@@ -54,6 +54,15 @@ internal sealed partial class BinaryBotView
         Optional(row.Capacity);
         Rows(row.Capabilities, Symbol);
         if (veterancy) Optional(row.Veterancy);
+        if (unitState) Optional(row.PassengerSizeUsed);
+        if (unitState) Symbol(row.Mission);
+        if (unitState) Byte(row.Moving switch { true => 1, false => 0, null => 2 });
+        if (unitState) Optional(row.DestinationX);
+        if (unitState) Optional(row.DestinationY);
+        if (unitState) Optional(row.Ammo);
+        if (unitState) Optional(row.MaxAmmo);
+        if (unitState) Byte(row.Reloading switch { true => 1, false => 0, null => 2 });
+        if (unitState) Rows(row.Passengers, Symbol);
     }
 
     private void WriteBotAction(BotAction row)
@@ -107,6 +116,7 @@ internal sealed partial class BinaryBotView
     internal static bool RequiresJson(BotView view) => view.MatchInfo is not null;
 
     internal static bool Supports(BotView view, int version) =>
+        (version >= 6 || !view.Units.Any(u => u.PassengerSizeUsed is not null || u.Mission is not null || u.Moving is not null || u.DestinationX is not null || u.DestinationY is not null || u.Ammo is not null || u.MaxAmmo is not null || u.Reloading is not null || u.Passengers is not null)) &&
         (view.ExploredTerrain is null || version >= 3) &&
         (view.EnemyProjectiles is not { Length: > 0 } || version >= 5) &&
         (view.EnemySuperweaponTimers is not { Length: > 0 } || version >= 5) &&
@@ -121,15 +131,15 @@ internal sealed partial class BinaryBotView
         Int(view.Rally[1]);
         Byte(view.Economy is null ? 0 : 1);
         if (view.Economy is { } eco) WriteEconomy(eco);
-        Rows(view.Units, row => WriteBotUnit(row, version >= 2));
-        Rows(view.Buildings, row => WriteBotUnit(row, false));
-        Rows(view.Enemies, row => WriteBotUnit(row, false));
-        Rows(view.NeutralBuildings, row => WriteBotUnit(row, false));
+        Rows(view.Units, row => WriteBotUnit(row, version >= 2, version >= 6));
+        Rows(view.Buildings, row => WriteBotUnit(row, false, false));
+        Rows(view.Enemies, row => WriteBotUnit(row, false, false));
+        Rows(view.NeutralBuildings, row => WriteBotUnit(row, false, false));
         Rows(view.Actions, WriteBotAction);
         Rows(view.Production, WriteProduction);
         Rows(view.Superweapons, WriteBotSuperWeapon);
         Rows(view.Players, WriteBotPlayer);
-        if (version >= 3) Rows(view.Allies, row => WriteBotUnit(row, version >= 3));
+        if (version >= 3) Rows(view.Allies, row => WriteBotUnit(row, version >= 3, false));
         if (version >= 3) Rows(view.ExploredTerrain, WriteExploredRow);
         if (version >= 4) Rows(view.SuperweaponTimers, WriteBotSuperWeaponTimer);
         if (version >= 5) Rows(view.EnemySuperweaponTimers, WritePublicTimer);

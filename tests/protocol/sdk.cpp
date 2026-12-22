@@ -6,6 +6,7 @@ int main(int argc, char** argv) {
     if (model::BotView{}.max_orders_per_step != 1) return 2;
     if (request::superweapon(2, "S") != "r:2:superweapon:S" ||
         request::superweapon(2, "C", 9, 10) != "r:2:superweapon:C:9:10" ||
+        request::board(2, "u1", "u2") != "r:2:board:u1:u2" ||
         request::stop(2, "u1") != "r:2:stop:u1" ||
         request::march_path(2, "u1", {{3, 4}, {10, 12}}) != "r:2:march_path:u1:3:4:10:12" ||
         request::attack_march_path(2, "u1", {{0, 7}, {511, 10}, {8, 6}}) != "r:2:attack_march_path:u1:0:7:511:10:8:6" ||
@@ -19,10 +20,23 @@ int main(int argc, char** argv) {
     }
     if (argc == 2) {
         const int mask = std::stoi(argv[1]);
-        return run([](const Value&) -> std::vector<std::string> { return {}; },
+        return run([](const Value& v) -> std::vector<std::string> {
+            if (v["tick"].integer() == 6) {
+                const auto& ship = v["units"][0];
+                const auto& plane = v["units"][1];
+                if (ship["passengers"][0].string() != "u2" || ship["mission"].string() != "Move" ||
+                    ship["passengerSizeUsed"].integer() != 3 || !ship["moving"].boolean() ||
+                    ship["destinationX"].integer() != 7 || ship["destinationY"].integer() != 8 ||
+                    !ship["reloading"].is_null() || plane["moving"].boolean(true) ||
+                    !plane["reloading"].boolean() || plane["ammo"].integer(-1) != 0 ||
+                    plane["maxAmmo"].integer() != 1 || !plane["passengers"].is_null()) throw 1;
+            }
+            return {};
+        },
             {.binary_grid = bool(mask & 1), .binary_view = bool(mask & 2),
              .binary_veterancy = bool(mask & 4), .binary_map_knowledge = bool(mask & 8),
-             .binary_superweapon_timers = bool(mask & 16), .binary_visuals = bool(mask & 32)});
+             .binary_superweapon_timers = bool(mask & 16), .binary_visuals = bool(mask & 32),
+             .binary_unit_state = bool(mask & 64)});
     }
 #endif
     int frame = 0;

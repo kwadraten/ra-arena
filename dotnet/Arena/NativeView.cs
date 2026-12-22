@@ -10,7 +10,10 @@ internal enum Phase { NotReady, Playing, Win, Loss, Draw }
 
 internal sealed record NativeUnit(int Id, int X, int Y, string? Category = null,
                                   string? Code = null, int? Hp = null, int? MaxHp = null, string? Mode = null,
-                                  int? Cargo = null, int? Occupants = null, int? Capacity = null, int? Veterancy = null);
+                                  int? Cargo = null, int? Occupants = null, int? Capacity = null, int? Veterancy = null,
+                                  int? PassengerSizeUsed = null, string? Mission = null, bool? Moving = null,
+                                  int? DestinationX = null, int? DestinationY = null, int? Ammo = null,
+                                  int? MaxAmmo = null, bool? Reloading = null, int[]? Riders = null);
 internal sealed record SkirmishProof(int Opponents, int Hard);
 internal sealed record NativeEnemy(int Id, int X, int Y, string Category, string Type, int Health,
                                    int? Capacity = null, string? Owner = null, int? Veterancy = null,
@@ -122,18 +125,18 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
     }
 
     internal static NativeView ParseVera(ReadOnlySpan<char> text, bool terrainGems = false, TerrainMirror? mirror = null,
-        bool mapObjects = false)
+        bool mapObjects = false, bool transportCargo = false, bool unitState = false)
     {
         if (text.Length is < 1 or > FileCap || text[^1] != '\n')
             throw new InvalidDataException("Native snapshot must be a bounded ASCII TSV file");
         foreach (char c in text)
             if (c < ' ' && c is not ('\t' or '\n') || c > '~')
                 throw new InvalidDataException("VERA snapshots require ASCII and LF");
-        return ParseText(text.ToString(), requireVera: true, terrainGems, mirror, mapObjects);
+        return ParseText(text.ToString(), requireVera: true, terrainGems, mirror, mapObjects, transportCargo || unitState, unitState);
     }
 
     private static NativeView ParseText(string text, bool? requireVera, bool terrainGems = false, TerrainMirror? mirror = null,
-        bool mapObjects = false)
+        bool mapObjects = false, bool transportCargo = false, bool unitState = false)
     {
         string[] rows = text.Split('\n');
         string[] head = Fields(rows[0]);
@@ -202,7 +205,11 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     // repair-mode IFV; "cargo" + count is the visible bale
                     // load of an own harvester (both engines emit it).
                     string? mode = null;
-                    int? cargo = null, occupants = null, capacity = null, veterancy = null;
+                    int? cargo = null, occupants = null, capacity = null, veterancy = null, passengerSizeUsed = null;
+                    string? mission = null;
+                    bool? moving = null, reloading = null;
+                    int? dx = null, dy = null, ammo = null, maxAmmo = null;
+                    List<int>? riders = null;
                     for (int i = 0; i < tail.Length; i++)
                     {
                         if (tail[i] == "repair" && mode is null && category == "vehicle" && code == "FV")
@@ -213,6 +220,40 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                         {
                             (occupants, capacity) = (inside, room);
                             i += 2;
+                        }
+                        else if (tail[i] == "transport" && vera && sdk == 6 && transportCargo && capacity is null &&
+                                 category is "vehicle" or "naval" or "aircraft" && i + 3 < tail.Length &&
+                                 Count(tail[i + 1]) is { } passengers && Count(tail[i + 2]) is { } slots && slots > 0 &&
+                                 Count(tail[i + 3]) is { } used && passengers <= slots && used <= slots &&
+                                 (passengers != 0 || used == 0))
+                        {
+                            (occupants, capacity) = (passengers, slots);
+                            // VIEW1-5 already encode the common one-slot-per-passenger case.
+                            if (used != passengers) passengerSizeUsed = used;
+                            i += 3;
+                        }
+                        else if (tail[i] == "state" && vera && sdk == 6 && unitState && category != "building" &&
+                                 mission is null && i + 7 < tail.Length && TypeToken(tail[i + 1]))
+                        {
+                            mission = tail[++i];
+                            moving = StateFlag(tail[++i]);
+                            dx = OptionalNumber(tail[++i], 511);
+                            dy = OptionalNumber(tail[++i], 511);
+                            ammo = OptionalNumber(tail[++i], int.MaxValue);
+                            maxAmmo = OptionalNumber(tail[++i], int.MaxValue);
+                            reloading = StateFlag(tail[++i]);
+                            if ((dx is null) != (dy is null) || (ammo is null) != (maxAmmo is null) ||
+                                (ammo is null) != (reloading is null) || maxAmmo == 0 ||
+                                reloading == true && ammo >= maxAmmo)
+                                throw new InvalidDataException("Inconsistent own unit state");
+                        }
+                        else if (tail[i] == "rider" && mission is not null && occupants > 0 && i + 1 < tail.Length)
+                        {
+                            int rider = Natural(tail[++i]);
+                            riders ??= [];
+                            if (rider == 0 || rider == Natural(id) || riders.Count >= occupants || riders.Contains(rider))
+                                throw new InvalidDataException("Invalid passenger manifest");
+                            riders.Add(rider);
                         }
                         else if (tail[i] == "cargo" && cargo is null && category is "vehicle" or "naval" &&
                                  i + 1 < tail.Length && int.TryParse(tail[i + 1], NumberStyles.None,
@@ -231,7 +272,9 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     if (!ObjectCategory(category) || !TypeToken(code))
                         throw new InvalidDataException("Unknown friendly object category or type");
                     var unit = new NativeUnit(Natural(id), Natural(x, 511), Natural(y, 511),
-                        category, code, Natural(hp), Natural(maxHp), mode, cargo, occupants, capacity, veterancy);
+                        category, code, Natural(hp), Natural(maxHp), mode, cargo, occupants, capacity, veterancy, passengerSizeUsed,
+                        mission, moving, dx, dy, ammo, maxAmmo, reloading,
+                        mission is not null && occupants.HasValue ? riders?.ToArray() ?? [] : null);
                     if (unit.Hp <= 0 || unit.MaxHp <= 0 || strict && unit.Id == 0 || !detailed.TryAdd(unit.Id, unit))
                         throw new InvalidDataException("Invalid or duplicate friendly object");
                     break;
@@ -354,7 +397,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 case /* VR1:capabilities */ ["c", var id, var raw] when sdk == 6:
                 {
                     string[] kinds = raw.Split(',');
-                    if (!ValidCapabilityRow(kinds) || capabilities.Count >= Vr1Limits.Own ||
+                    if (!ValidCapabilityRow(kinds) || !unitState && kinds.Contains("board") || capabilities.Count >= Vr1Limits.Own ||
                         !capabilities.TryAdd(Natural(id), kinds))
                         throw new InvalidDataException("Invalid parameterized action capability");
                     break;
@@ -384,6 +427,14 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     // Unknown bridge fields are never forwarded, even accidentally.
                     throw new InvalidDataException("Unknown or malformed native snapshot field");
             }
+        }
+        if (unitState)
+        {
+            var aboard = new HashSet<int>();
+            foreach (var carrier in detailed.Values)
+                if (carrier.Riders is { } ids && ids.Any(id => detailed.ContainsKey(id) || enemy.ContainsKey(id) ||
+                    neutral.ContainsKey(id) || allies.ContainsKey(id) || !aboard.Add(id)))
+                    throw new InvalidDataException("Conflicting passenger identity");
         }
         // Terminal views carry no rows, so the mirror only stands in for playing views.
         if (mirror is not null && phase == Phase.Playing) land = mirror.Cells();
@@ -573,6 +624,14 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         throw new InvalidDataException("Unknown or malformed native action");
     }
 
+    private static bool? StateFlag(string value) => value switch
+    {
+        "-1" => null, "0" => false, "1" => true,
+        _ => throw new InvalidDataException("Invalid own unit state flag")
+    };
+
+    private static int? OptionalNumber(string value, int max) => value == "-1" ? null : Natural(value, max);
+
     private static int? Count(string value) =>
         int.TryParse(value, NumberStyles.None, CultureInfo.InvariantCulture, out int n) && n <= 255 ? n : null;
 
@@ -600,22 +659,31 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         var unitViews = new List<BotUnit>();
         var buildingViews = new List<BotUnit>();
         var ownById = new Dictionary<int, BotUnit>();
+        string OwnAlias(int id)
+        {
+            if (!seatAliases.TryGetValue(id, out string? alias))
+                seatAliases[id] = alias = $"u{seatAliases.Count + 1}";
+            return alias;
+        }
         foreach (var unit in Units)
         {
-            if (!seatAliases.TryGetValue(unit.Id, out string? alias))
-                seatAliases[unit.Id] = alias = $"u{seatAliases.Count + 1}";
+            string alias = OwnAlias(unit.Id);
             // The stock client gives a health bar, not the exact hit-point counter.
             int? health = unit.Hp is { } hp && unit.MaxHp is { } max
-                ? (int)Math.Clamp(((long)hp * 20 + max / 2) / max, 0, 20) * 5
+                ? (int)Math.Clamp(((long)hp * 20 + max / 2) / max, hp > 0 ? 1 : 0, 20) * 5
                 : null;
             var obj = new BotUnit(alias, unit.X, unit.Y, unit.Category, unit.Code, health, unit.Mode,
-                Capabilities?.GetValueOrDefault(unit.Id), unit.Cargo, unit.Occupants, unit.Capacity, Veterancy: unit.Veterancy);
+                Capabilities?.GetValueOrDefault(unit.Id), unit.Cargo, unit.Occupants, unit.Capacity,
+                Veterancy: unit.Veterancy, PassengerSizeUsed: unit.PassengerSizeUsed,
+                Mission: unit.Mission, Moving: unit.Moving, DestinationX: unit.DestinationX, DestinationY: unit.DestinationY,
+                Ammo: unit.Ammo, MaxAmmo: unit.MaxAmmo, Reloading: unit.Reloading,
+                Passengers: unit.Riders?.Select(OwnAlias).ToArray());
             ownById.Add(unit.Id, obj);
             (unit.Category == "building" ? buildingViews : unitViews).Add(obj);
         }
         enemyAliases ??= new();
         enemyAliases.Refresh(Enemies, NeutralBuildings, Allies);
-        BotUnit ProjectContact(NativeEnemy e) => new(enemyAliases[e.Id], e.X, e.Y, e.Category, e.Type, e.Health, Mode: e.Mode, Cargo: e.Cargo, Occupants: e.Occupants,
+        BotUnit ProjectContact(NativeEnemy e) => new(enemyAliases[e.Id], e.X, e.Y, e.Category, e.Type, Math.Max(5, e.Health), Mode: e.Mode, Cargo: e.Cargo, Occupants: e.Occupants,
             Capacity: e.Capacity, Owner: e.Owner, Veterancy: e.Veterancy);
         var visible = Enemies.Select(ProjectContact).ToArray();
         var neutral = NeutralBuildings.Select(ProjectContact).ToArray();

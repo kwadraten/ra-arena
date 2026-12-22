@@ -87,6 +87,7 @@ impl Kind {
         Self::AttackMarch,
         Self::MarchPath,
         Self::AttackMarchPath,
+        Self::Board,
         Self::MoveTarget,
         Self::AttackMoveTarget,
         Self::SetRally,

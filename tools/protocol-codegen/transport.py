@@ -8,11 +8,11 @@ END = "    // END generated VIEW layout"
 
 
 def validate(v, grid, types):
-    fixed = dict(schema=1, versions=[1, 2, 3, 4, 5], header="VIEW{version} {payload_bytes}\n", endian="little",
+    fixed = dict(schema=1, versions=[1, 2, 3, 4, 5, 6], header="VIEW{version} {payload_bytes}\n", endian="little",
                  integer="i32", optional_integer_null=-2147483648, symbol="u16", symbol_null=0,
                  symbol_order="first_use", symbol_table="u16_count_u16_utf8_bytes", row_count="u16",
                  rows_null=65535, economy_presence="u8", terrain="i32_bytes_grid1")
-    dynamic = {"layout", "player_flags", "since", "veterancy_since", "fallback", "max_rows"}
+    dynamic = {"unit_state", "layout", "player_flags", "since", "veterancy_since", "fallback", "max_rows"}
     require(set(v) == set(fixed) | dynamic and all(type(v[k]) is type(val) and v[k] == val for k, val in fixed.items()),
             "unsupported VIEW wire encoding")
     require(type(v["max_rows"]) is int and 0 < v["max_rows"] < v["rows_null"], "invalid row cap")
@@ -22,7 +22,7 @@ def validate(v, grid, types):
                          token="u8_length_printable_ascii_nonspace", token_max=23, max_kind=11,
                          flags=dict(kind=15, has_gems=16, gems=32, object=64, overlay=128)), "unsupported GRID1 layout")
     require(v["fallback"] == dict(always=["trace", "disabled", "unencodable_grid", "wire_too_large"],
-                                  matchInfo="present", exploredTerrain="present", superweaponTimers="nonempty",
+                                  matchInfo="present", unitState="before_view6", exploredTerrain="present", superweaponTimers="nonempty",
                                   enemySuperweaponTimers="nonempty", enemyProjectiles="nonempty"), "unknown VIEW fallback")
     layouts = v["layout"]
     require(isinstance(layouts, dict) and set(layouts) == set(types) - {"TerrainCell"}, "missing VIEW layout")
@@ -37,8 +37,9 @@ def validate(v, grid, types):
             require(set(flags) == {n for n, f in types[name].items() if f["type"] == "bool"}, "incomplete player flags")
             expected = (expected - set(flags)) | {"flags"}
         require(expected == set(fields), f"incomplete or unknown VIEW fields in {name}")
-    require(layouts["BotView"][-1] == "terrain" and layouts["BotUnit"][-1] == "veterancy",
-            "terrain and veterancy must be trailing fields")
+    require(layouts["BotView"][-1] == "terrain" and layouts["BotUnit"][layouts["BotUnit"].index("veterancy")+1:] == v["unit_state"]
+            and v["unit_state"] == ["passengerSizeUsed", "mission", "moving", "destinationX", "destinationY", "ammo", "maxAmmo", "reloading", "passengers"],
+            "invalid versioned unit fields")
     for table in ["since", "veterancy_since"]:
         require(isinstance(v[table], dict), f"invalid {table}")
         for name, version in v[table].items():
@@ -63,7 +64,10 @@ def row(v, types, name):
                         f'set(row, "{k}", std::move({k}));']
             continue
         f = types[name][field]
-        if f["type"] == "string[]":
+        if f["type"] == "bool":
+            write = f"Byte(row.{upper(field)} switch {{ true => 1, false => 0, null => 2 }});"
+            read = "optional_bool()"
+        elif f["type"] == "string[]":
             write, read = f"Rows(row.{upper(field)}, Symbol);", "rows([&] { return symbol(); })"
         else:
             require(f["type"] in ("i32", "string"), f"unsupported VIEW scalar {name}.{field}")
@@ -71,11 +75,13 @@ def row(v, types, name):
                 ("Optional", "integer(true)") if f.get("optional") else ("Int", "integer()"))
             write = f"{method}(row.{upper(field)});"
         gate = "if (veterancy) " if field == "veterancy" else ""
+        if name == "BotUnit" and field in v["unit_state"]:
+            gate = "if (unitState) "
         cs.append(gate + write)
         cpp.append(gate + f'set(row, "{field}", {read});')
-    arg = ", bool veterancy" if name == "BotUnit" else ""
+    arg = ", bool veterancy, bool unitState" if name == "BotUnit" else ""
     return ([f"    private void Write{name}({name} row{arg})", "    {", *["        " + s for s in cs], "    }", ""],
-            [f'    Value read_{snake(name)}({"bool veterancy" if arg else ""}) {{',
+            [f'    Value read_{snake(name)}({"bool veterancy, bool unitState" if arg else ""}) {{',
              "        auto row = value(Value::Kind::Object);", *["        " + s for s in cpp],
              "        return row;", "    }"])
 
@@ -110,6 +116,7 @@ def body(v, types):
             if name == "BotUnit":
                 since = v["veterancy_since"].get(n)
                 arg = f"version >= {since}" if since else "false"
+                arg += ", version >= 6" if n == "units" else ", false"
                 write = f"row => WriteBotUnit(row, {arg})"
             left = [f"Rows({prop}, {write});"]
             right = [f'set(view, "{n}", rows([&] {{ return read_{snake(name)}({arg}); }}));']
@@ -147,6 +154,8 @@ def generate(v, grid, types, header):
     left, right = body(v, types)
     cs += ["    internal static bool RequiresJson(BotView view) => view.MatchInfo is not null;", "",
            "    internal static bool Supports(BotView view, int version) =>",
+           "        (version >= 6 || !view.Units.Any(u => " +
+           " || ".join("u." + upper(n) + " is not null" for n in v["unit_state"]) + ")) &&",
            f'        (view.ExploredTerrain is null || version >= {v["since"]["exploredTerrain"]}) &&',
            f'        (view.EnemyProjectiles is not {{ Length: > 0 }} || version >= {v["since"]["enemyProjectiles"]}) &&',
            f'        (view.EnemySuperweaponTimers is not {{ Length: > 0 }} || version >= {v["since"]["enemySuperweaponTimers"]}) &&',

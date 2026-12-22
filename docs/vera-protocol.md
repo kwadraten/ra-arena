@@ -105,7 +105,7 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 - `t` 本席当前可见且处于可玩区域的地格，`kind` 为引擎地形枚举 0–11；按 (y, x) 升序输出。仅当 `--version` 声明 `terrain-gems` 且启动配置显式协商 `terrainGems: true` 时，可在可见彩矿格输出 `t x y 5 gems`。`mapObjects` 时另按此顺序附该格第一个存活地形对象的类型（树、矿树等）和非资源覆盖层的类型（墙、桥面、岩石、箱子等）；只给类型名，不给血量。未协商的视图不带这些列。
 - `r` 仅 `terrainDelta`：该格离开本席可见集合
 - `q` 生产队列，每类别/型号一行；`state` 为 `building`、`paused`、`ready`、`queued`。进度 0–54 按比例截断为 0–100，`ready` 为 100，队尾为 0；`queued` 为额外件数，最多报告 8192
-- `e` 敌方可辨认对象，`health` 以 5% 向下取整；锚格必有 `t` 证明。`mapObjects` 时可驻军建筑另带 `garrison` + 容量（不报他方驻军数）；`owner` + 所属 House 名与人类玩家从单位颜色读到的归属一致，名字与 `P` 行一致
+- `e` 敌方可辨认对象，`health` 以 5% 向下取整，存活对象最低为 5%；锚格必有 `t` 证明。`mapObjects` 时可驻军建筑另带 `garrison` + 容量（不报他方驻军数）；`owner` + 所属 House 名与人类玩家从单位颜色读到的归属一致，名字与 `P` 行一致
 - `n` 当前可见的中立可占领或可驻军建筑（不含修桥小屋），血量与锚格同 `e`；`garrison` 同上；`owner` 为中立 House 名（不在 `P` 名册中）
 - `P` 玩家席位名册，每个参赛 House 一行（按名字排序），`country` 缺失时为 `-`；恰有一行 `own`。已战败席位保留并标 `defeated`。仅在 `playerRoster` 时输出本行和 `owner` 尾列。名字中的 `%` 和非 ASCII 字节以 `%HH` 转义，身份在本局稳定
 - `L` `mapKnowledge` 下共享的在场盟友对象。仅共享玩家名册中的盟友，即使地图脚本方（如 `Special`）与本席结盟，也不共享其对象。血量量化为 5%。未提供的数值为 `-1`，无模式用 `-`。盟友行没有己方动作能力，也不充当敌方或地形的视野证明
@@ -114,6 +114,10 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 - `c` 每个本方对象至多一行；按种类授权参数化请求，不枚举对象／格子组合
 - `w` 可用超武规则 ID 及目标形式，每席最多 128 项。该类型不引用实体
 - `W` 本席已获得超武的倒计时，每种类型一项，最多 128 项。状态为 `idle`、`charging`、`paused`、`ready` 或 `draining`。数值来自模拟器的剩余逻辑帧，暂停时保留剩余量。发射授权仍以当步 `w` 行为准
+
+**本方运输载具（`transportCargo`）**。VR1 v6 主机声明 `transport-cargo-v1` 后，裁判写入 `transportCargo: true`。`o` 行对本方有乘员舱的车辆、舰船和飞机追加 `transport`、实际乘员数、总舱位、已用舱位，三项取自同一帧的乘员舱。空载时人数和已用舱位都为 0。没有协商时省略，敌军和盟军行不追加。裁判映射为 `occupants`、`capacity` 和 `passengerSizeUsed`。已用舱位等于人数时，bot 观测省略第三个字段。
+
+**本方单位状态（`unitState`）**。VR1 v6 主机声明 `unit-state-v1` 后，裁判写入 `unitState: true`，同时启用载具观测。非建筑的本方 `o` 行可带 `state mission moving dx dy ammo maxAmmo reloading`（制表符分隔）。任务使用引擎 INI 名，空格换成下划线。布尔字段以 0、1 表示，未知数字或布尔值用 -1。导航目标为对象时省略坐标。空中的单位和地面单位使用相同格式。运输载具在状态后为每个本方乘员追加 `rider id`，仅将席位别名传给 bot。乘员不会因此获得在场单位的操作权。敌方和盟友行均不包含这些扩展。
 
 **地图对象（`mapObjects`）。** `--version` 含 `map-objects` 的主机接受配置键 `mapObjects: true`，启用对应的 `object`、`overlay`、`garrison` 列；Arena 在主机声明该能力时自动写入。在 `terrainDelta` 下，对象标记属于地格行的一部分：砍倒一棵树或拆掉一段墙，该格会以新内容重发 `t` 行。
 
@@ -137,7 +141,7 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 - `force_attack_target` 对应 `Attack`，限近距离。可伪装的类型在当前已被识别时可同时提供普通攻击和强攻。禁止对己方出售中的建筑强攻，禁止用时空武器对己方强攻
 - `capture` / `infiltrate` / `engineer_repair` 对应 `CaptureBuilding`；分别为占领敌方或中立建筑、渗透敌方建筑、维修己方建筑；不含修桥小屋
 - `disguise` 对应 `Attack`；间谍用伪装武器对敌方步兵下令
-- `board` 对应 `MegaMission(Enter)`，传己方运输载具为目的对象
+- `board` 对应 `MegaMission(Enter)`，传己方运输载具为目的对象。协商 `unitState` 后，乘员的 `c` 行可授予 `board`。保留旧候选，另接受本步乘员与己方载具的参数化请求。合法组合被引擎拒载时只跳过该请求，错误别名、越权及批次冲突仍按无效动作处理。
 - `repair_vehicle` 对应 `Attack`；维修 IFV 对己方受损载具
 
 VR1 v6 中，可手动开火的本方建筑也可以作为 `attack`、`force_attack_target` 与 `force_attack` 的执行者。执行者来自 `o` 建筑行，无需 `u` 行。建筑对象攻击必须引用有本步地格视野证明的敌方联系人。地格强攻只接受本步提供的地格候选。两种强攻均限横纵坐标各相距至多 5 格。主机检查归属、当前可操作状态、供电、武器选择、射程和射线阻挡。蓄能、转向、装填期间仍需独立验证射程。候选轮换与每类预算可能省略合法选择。建筑不因此获得移动、采矿或任意指定目标的权限。动作与同一建筑的维修、出售等命令互斥。没有下令时继续按引擎原有逻辑索敌。

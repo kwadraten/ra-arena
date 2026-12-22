@@ -19,7 +19,7 @@ pub const MAX_CLAUSES: u64 = 16;
 pub const MAX_SCAN: u64 = 16384;
 pub const IMPORTS: &[&str] = &["frame", "get", "get_many", "find", "order", "random", "lookup", "name_of", "has_kind", "log"];
 pub const CALLBACKS: &[&str] = &["vera_init", "on_scenario_start", "on_frame"];
-pub const PROPERTIES: &[&str] = &["SeatHouse", "Frame", "IsHuman", "PlayerCount", "Name", "Country", "Index", "Relation", "Visible", "ProductionQueued", "Owner", "Category", "HealthPercent", "OnMap", "Cell", "LandType", "Revealed", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Ready", "ChargePercent", "Rank", "Storage", "PassengerCount", "TransportSpaceLeft", "TechLevel", "Factory.Building.Type", "Factory.Building.Progress", "Factory.Building.Ready", "Factory.Building.Queued", "Factory.Defense.Type", "Factory.Defense.Progress", "Factory.Defense.Ready", "Factory.Defense.Queued", "Factory.Infantry.Type", "Factory.Infantry.Progress", "Factory.Infantry.Ready", "Factory.Infantry.Queued", "Factory.Vehicle.Type", "Factory.Vehicle.Progress", "Factory.Vehicle.Ready", "Factory.Vehicle.Queued", "Factory.Naval.Type", "Factory.Naval.Progress", "Factory.Naval.Ready", "Factory.Naval.Queued", "Factory.Aircraft.Type", "Factory.Aircraft.Progress", "Factory.Aircraft.Ready", "Factory.Aircraft.Queued"];
+pub const PROPERTIES: &[&str] = &["SeatHouse", "Frame", "IsHuman", "PlayerCount", "Name", "Country", "Index", "Relation", "Visible", "ProductionQueued", "Owner", "Category", "HealthPercent", "OnMap", "Cell", "LandType", "Revealed", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Ready", "ChargePercent", "Rank", "Mission", "Moving", "Destination", "Ammo", "Storage", "PassengerCount", "TransportSpaceLeft", "TechLevel", "Factory.Building.Type", "Factory.Building.Progress", "Factory.Building.Ready", "Factory.Building.Queued", "Factory.Defense.Type", "Factory.Defense.Progress", "Factory.Defense.Ready", "Factory.Defense.Queued", "Factory.Infantry.Type", "Factory.Infantry.Progress", "Factory.Infantry.Ready", "Factory.Infantry.Queued", "Factory.Vehicle.Type", "Factory.Vehicle.Progress", "Factory.Vehicle.Ready", "Factory.Vehicle.Queued", "Factory.Naval.Type", "Factory.Naval.Progress", "Factory.Naval.Ready", "Factory.Naval.Queued", "Factory.Aircraft.Type", "Factory.Aircraft.Progress", "Factory.Aircraft.Ready", "Factory.Aircraft.Queued"];
 pub const RELATION_SELF: i64 = 0;
 pub const RELATION_ALLY: i64 = 1;
 pub const RELATION_ENEMY: i64 = 2;
@@ -82,10 +82,13 @@ pub const PROP_CATEGORY: i32 = 2;
 pub const PROP_HEALTH_PERCENT: i32 = 5;
 pub const PROP_CELL: i32 = 9;
 pub const PROP_LAND_TYPE: i32 = 11;
+pub const PROP_MISSION: i32 = 12;
 pub const PROP_RANK: i32 = 14;
+pub const PROP_AMMO: i32 = 16;
 pub const PROP_STORAGE: i32 = 17;
 pub const PROP_PASSENGER_COUNT: i32 = 19;
 pub const PROP_TRANSPORT_SPACE_LEFT: i32 = 20;
+pub const PROP_MOVING: i32 = 26;
 pub const PROP_RELATION: i32 = 32;
 pub const PROP_NAME: i32 = 78;
 pub const PROP_COUNTRY: i32 = 79;
@@ -106,6 +109,7 @@ pub const PROP_PLAYER_COUNT: i32 = 135;
 pub const PROP_READY: i32 = 148;
 pub const PROP_CHARGE_PERCENT: i32 = 149;
 pub const PROP_VISIBLE: i32 = 156;
+pub const PROP_DESTINATION: i32 = 181;
 pub const PROP_FACTORY_BUILDING_TYPE: i32 = 189;
 pub const PROP_FACTORY_BUILDING_PROGRESS: i32 = 190;
 pub const PROP_FACTORY_BUILDING_READY: i32 = 191;
@@ -282,14 +286,14 @@ pub fn check_match_update(
 // Generated from protocol/wasm/arena.toml. Do not edit.
 pub fn supports_kind(table: i32, id: i32) -> bool {
     match table {
-        TABLE_PROPERTY => matches!(id, PROP_SEAT_HOUSE | PROP_FRAME | PROP_IS_HUMAN | PROP_PLAYER_COUNT | PROP_NAME | PROP_COUNTRY | PROP_INDEX | PROP_RELATION | PROP_VISIBLE | PROP_PRODUCTION_QUEUED | PROP_OWNER | PROP_CATEGORY | PROP_HEALTH_PERCENT | PROP_ON_MAP | PROP_CELL | PROP_LAND_TYPE | PROP_REVEALED | PROP_COST | PROP_POWER | PROP_MONEY | PROP_POWER_OUTPUT | PROP_POWER_DRAIN | PROP_IS_DEFEATED | PROP_TYPE | PROP_GAME_MODE | PROP_PLACEABLE | PROP_READY | PROP_CHARGE_PERCENT | PROP_RANK | PROP_STORAGE | PROP_PASSENGER_COUNT | PROP_TRANSPORT_SPACE_LEFT | PROP_TECH_LEVEL | PROP_FACTORY_BUILDING_TYPE | PROP_FACTORY_BUILDING_PROGRESS | PROP_FACTORY_BUILDING_READY | PROP_FACTORY_BUILDING_QUEUED | PROP_FACTORY_DEFENSE_TYPE | PROP_FACTORY_DEFENSE_PROGRESS | PROP_FACTORY_DEFENSE_READY | PROP_FACTORY_DEFENSE_QUEUED | PROP_FACTORY_INFANTRY_TYPE | PROP_FACTORY_INFANTRY_PROGRESS | PROP_FACTORY_INFANTRY_READY | PROP_FACTORY_INFANTRY_QUEUED | PROP_FACTORY_VEHICLE_TYPE | PROP_FACTORY_VEHICLE_PROGRESS | PROP_FACTORY_VEHICLE_READY | PROP_FACTORY_VEHICLE_QUEUED | PROP_FACTORY_NAVAL_TYPE | PROP_FACTORY_NAVAL_PROGRESS | PROP_FACTORY_NAVAL_READY | PROP_FACTORY_NAVAL_QUEUED | PROP_FACTORY_AIRCRAFT_TYPE | PROP_FACTORY_AIRCRAFT_PROGRESS | PROP_FACTORY_AIRCRAFT_READY | PROP_FACTORY_AIRCRAFT_QUEUED),
+        TABLE_PROPERTY => matches!(id, PROP_SEAT_HOUSE | PROP_FRAME | PROP_IS_HUMAN | PROP_PLAYER_COUNT | PROP_NAME | PROP_COUNTRY | PROP_INDEX | PROP_RELATION | PROP_VISIBLE | PROP_PRODUCTION_QUEUED | PROP_OWNER | PROP_CATEGORY | PROP_HEALTH_PERCENT | PROP_ON_MAP | PROP_CELL | PROP_LAND_TYPE | PROP_REVEALED | PROP_COST | PROP_POWER | PROP_MONEY | PROP_POWER_OUTPUT | PROP_POWER_DRAIN | PROP_IS_DEFEATED | PROP_TYPE | PROP_GAME_MODE | PROP_PLACEABLE | PROP_READY | PROP_CHARGE_PERCENT | PROP_RANK | PROP_MISSION | PROP_MOVING | PROP_DESTINATION | PROP_AMMO | PROP_STORAGE | PROP_PASSENGER_COUNT | PROP_TRANSPORT_SPACE_LEFT | PROP_TECH_LEVEL | PROP_FACTORY_BUILDING_TYPE | PROP_FACTORY_BUILDING_PROGRESS | PROP_FACTORY_BUILDING_READY | PROP_FACTORY_BUILDING_QUEUED | PROP_FACTORY_DEFENSE_TYPE | PROP_FACTORY_DEFENSE_PROGRESS | PROP_FACTORY_DEFENSE_READY | PROP_FACTORY_DEFENSE_QUEUED | PROP_FACTORY_INFANTRY_TYPE | PROP_FACTORY_INFANTRY_PROGRESS | PROP_FACTORY_INFANTRY_READY | PROP_FACTORY_INFANTRY_QUEUED | PROP_FACTORY_VEHICLE_TYPE | PROP_FACTORY_VEHICLE_PROGRESS | PROP_FACTORY_VEHICLE_READY | PROP_FACTORY_VEHICLE_QUEUED | PROP_FACTORY_NAVAL_TYPE | PROP_FACTORY_NAVAL_PROGRESS | PROP_FACTORY_NAVAL_READY | PROP_FACTORY_NAVAL_QUEUED | PROP_FACTORY_AIRCRAFT_TYPE | PROP_FACTORY_AIRCRAFT_PROGRESS | PROP_FACTORY_AIRCRAFT_READY | PROP_FACTORY_AIRCRAFT_QUEUED),
         TABLE_SCOPE => matches!(id, SCOPE_OBJECTS | SCOPE_HOUSES | SCOPE_CELLS | SCOPE_SUPER_WEAPONS | SCOPE_TYPES),
         TABLE_NAME_KIND => matches!(id, NAME_STRING | NAME_TECHNO_TYPE | NAME_PROPERTY | NAME_SUPER_WEAPON | NAME_COUNTRY | NAME_ACTION_KIND | NAME_NOTIFY | NAME_MODULE_ACTION),
         _ => false,
     }
 }
 pub fn object_filter(id: i32) -> bool {
-    matches!(id, PROP_RANK | PROP_STORAGE | PROP_PASSENGER_COUNT | PROP_TRANSPORT_SPACE_LEFT | PROP_OWNER | PROP_RELATION | PROP_VISIBLE | PROP_HEALTH_PERCENT | PROP_ON_MAP | PROP_CELL | PROP_CATEGORY | PROP_TYPE)
+    matches!(id, PROP_MISSION | PROP_MOVING | PROP_DESTINATION | PROP_AMMO | PROP_RANK | PROP_STORAGE | PROP_PASSENGER_COUNT | PROP_TRANSPORT_SPACE_LEFT | PROP_OWNER | PROP_RELATION | PROP_VISIBLE | PROP_HEALTH_PERCENT | PROP_ON_MAP | PROP_CELL | PROP_CATEGORY | PROP_TYPE)
 }
 pub fn alternate_candidate(id: i32, kind: &str) -> bool {
     match id {
@@ -354,6 +358,7 @@ pub fn cell_kind(id: i32) -> Option<&'static str> {
 pub fn object_kind(id: i32) -> Option<&'static str> {
     match id {
         CMD_GUARD => Some("guard_target"),
+        CMD_ENTER => Some("board"),
         _ => None,
     }
 }

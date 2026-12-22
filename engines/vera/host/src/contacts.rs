@@ -238,7 +238,7 @@ pub fn health5(hp: i32, max: i32) -> i32 {
     if max <= 0 {
         return 0;
     }
-    ((i64::from(hp) * 20 / i64::from(max)).clamp(0, 20) * 5) as i32
+    ((i64::from(hp) * 20 / i64::from(max)).clamp(i64::from(hp > 0), 20) * 5) as i32
 }
 
 #[cfg(test)]
@@ -258,7 +258,8 @@ mod tests {
     fn enemy_health_never_rounds_up() {
         assert_eq!(health5(59, 100), 55);
         assert_eq!(health5(99, 100), 95);
-        assert_eq!(health5(1, 100), 0);
+        assert_eq!(health5(1, 100), 5);
+        assert_eq!(health5(0, 100), 0);
         assert_eq!(health5(i32::MAX, i32::MAX), 100);
     }
 }

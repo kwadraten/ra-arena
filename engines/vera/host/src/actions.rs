@@ -143,6 +143,8 @@ pub struct Extensions {
     /// terrain objects and non-resource overlays on `t` rows and report
     /// garrison capacity on buildings that can be occupied.
     pub map_objects: bool,
+    pub transport_cargo: bool,
+    pub unit_state: bool,
     pub player_roster: bool,
     pub own_veterancy: bool,
     pub map_knowledge: bool,
@@ -396,6 +398,7 @@ impl<'a> Checks<'a> {
                     && self.sim.planning_selection_has_capacity(self.owner, &[id])
                     && (kind == Kind::MarchPath || self.can_attack_move(id))
             }
+            Kind::Board => matches!(e.category(), EntityCategory::Infantry | EntityCategory::Unit),
             Kind::Recycle => self.sim.arena_recycle_allowed(id),
             Kind::Scatter => e.seldom.tether.partner().is_none(),
             Kind::Guard | Kind::GuardCell | Kind::GuardTarget => {
@@ -421,6 +424,7 @@ impl<'a> Checks<'a> {
                 .iter()
                 .copied()
                 .filter(|&kind| (!kind.march() || ext.strategic_movement)
+                    && (kind != Kind::Board || ext.unit_state)
                     && (!kind.path() || ext.native_paths)
                     && self.actor_supports(id, e, ty, kind))
                 .collect()
@@ -544,7 +548,7 @@ impl<'a> Checks<'a> {
         };
         let damaged = health_current(self.sim, target).is_some_and(|hp| hp < kind.strength);
         let object_target = TargetKind::Entity(target);
-        if Kind::PARAMETERIZED.contains(&order.kind) {
+        if order.kind != Kind::Board && Kind::PARAMETERIZED.contains(&order.kind) {
             if !self.capability(actor, order.kind) {
                 return None;
             }

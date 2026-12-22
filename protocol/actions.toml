@@ -41,6 +41,7 @@ parameterized = [
   { name = "attack_march", shape = "cell", actor = "unit", terrain = "sample_or_map" },
   { name = "march_path", shape = "path", actor = "unit", terrain = "sample_or_map" },
   { name = "attack_march_path", shape = "path", actor = "unit", terrain = "sample_or_map" },
+  { name = "board", shape = "object", actor = "unit", target = "own_transport" },
   { name = "move_target", shape = "object", actor = "unit", target = "visible" },
   { name = "attack_move_target", shape = "object", actor = "unit", target = "enemy" },
   { name = "set_rally", shape = "cell", actor = "building" },

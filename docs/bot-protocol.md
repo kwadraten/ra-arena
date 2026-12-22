@@ -28,7 +28,9 @@ C++ 提交的正式赛道是 `kind: "cpp"`，`path` 指向预构建 staging 目�
 
 ### 完整二进制观测
 
-启用 `binary_visuals` 可协商 VIEW5，在本席计时器之后、地形之前依次编码公开敌方计时器和可见投射体。旧版 VIEW 无法承载非空新字段时回退 JSON。启用 `binary_superweapon_timers` 可协商 VIEW4，SDK 同时接受先前版本和普通 JSON。各版本顺序、缺省值和回退条件见 `view`。本席启用 `--trace own`、设置 `RA_ARENA_NO_BINARY_GRID=1` 或编码无法承载观测时会收到完整 JSON。二进制观测后没有额外的分隔符，按帧头给出的长度读完后继续读下一帧。
+Wasm 的本席属性、筛选条件和原生引擎差异见[观测接口对照](wasm-observations.md)。
+
+启用 `binary_unit_state` 可协商 VIEW6，仅在 `units` 的每条记录末尾追加舱位占用、任务、移动、目的地、弹药、补弹状态和乘员别名。可选布尔值用单字节 0、1、2 表示假、真、缺省。启用 `binary_visuals` 可协商 VIEW5，在本席计时器之后、地形之前依次编码公开敌方计时器和可见投射体。旧版 VIEW 无法承载非空新字段时回退 JSON。启用 `binary_superweapon_timers` 可协商 VIEW4，SDK 同时接受先前版本和普通 JSON。各版本顺序、缺省值和回退条件见 `view`。本席启用 `--trace own`、设置 `RA_ARENA_NO_BINARY_GRID=1` 或编码无法承载观测时会收到完整 JSON。二进制观测后没有额外的分隔符，按帧头给出的长度读完后继续读下一帧。
 
 ## 观测 `BotView`
 

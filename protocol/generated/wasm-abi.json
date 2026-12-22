@@ -484,6 +484,10 @@
       "Ready",
       "ChargePercent",
       "Rank",
+      "Mission",
+      "Moving",
+      "Destination",
+      "Ammo",
       "Storage",
       "PassengerCount",
       "TransportSpaceLeft",
@@ -839,8 +843,12 @@
         "access": "known_static_kind"
       },
       "Mission": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.mission"
+        ],
+        "access": "own_only"
       },
       "Target": {
         "status": "unsupported",
@@ -858,8 +866,12 @@
         "reason": "not_in_seat_projection"
       },
       "Ammo": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.ammo"
+        ],
+        "access": "own_only"
       },
       "Storage": {
         "status": "read",
@@ -884,7 +896,8 @@
         "reference": "object",
         "source": [
           "BotUnit.occupants",
-          "BotUnit.capacity"
+          "BotUnit.capacity",
+          "BotUnit.passengerSizeUsed"
         ]
       },
       "Team": {
@@ -908,8 +921,12 @@
         "reason": "not_in_seat_projection"
       },
       "Moving": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.moving"
+        ],
+        "access": "own_only"
       },
       "Facing": {
         "status": "unsupported",
@@ -1610,8 +1627,13 @@
         "reason": "not_in_seat_projection"
       },
       "Destination": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.destinationX",
+          "BotUnit.destinationY"
+        ],
+        "access": "own_only"
       },
       "WeaponReady": {
         "status": "unsupported",
@@ -2112,7 +2134,8 @@
       "Enter": {
         "status": "conditional",
         "candidate": "board",
-        "request": "enter"
+        "request": "enter",
+        "object": "board"
       },
       "Harvest": {
         "status": "conditional",

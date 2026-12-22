@@ -1,5 +1,7 @@
 schema = 1
-versions = [1, 2, 3, 4, 5]
+versions = [1, 2, 3, 4, 5, 6]
+# VIEW6 appends these fields to units only. Optional bool is u8 (0=false, 1=true, 2=null).
+unit_state = ["passengerSizeUsed", "mission", "moving", "destinationX", "destinationY", "ammo", "maxAmmo", "reloading", "passengers"]
 header = "VIEW{version} {payload_bytes}\n"
 endian = "little"
 integer = "i32"
@@ -19,7 +21,7 @@ BotView = ["tick", "frame", "maxOrdersPerStep", "rally", "economy", "units", "bu
 PublicTimer = ["player", "type", "displaySecondsRemaining"]
 VisibleProjectile = ["x", "y", "z"]
 Economy = ["credits", "powerOutput", "powerDrain"]
-BotUnit = ["id", "category", "type", "mode", "owner", "x", "y", "health", "cargo", "occupants", "capacity", "capabilities", "veterancy"]
+BotUnit = ["id", "category", "type", "mode", "owner", "x", "y", "health", "cargo", "occupants", "capacity", "capabilities", "veterancy", "passengerSizeUsed", "mission", "moving", "destinationX", "destinationY", "ammo", "maxAmmo", "reloading", "passengers"]
 BotAction = ["id", "kind", "unit", "type", "category", "target", "x", "y"]
 Production = ["category", "type", "state", "progress", "queued"]
 BotSuperWeapon = ["type", "target"]
@@ -44,6 +46,7 @@ units = 2
 allies = 3
 
 [fallback]
+unitState = "before_view6"
 matchInfo = "present"
 always = ["trace", "disabled", "unencodable_grid", "wire_too_large"]
 exploredTerrain = "present"

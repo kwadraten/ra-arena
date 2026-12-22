@@ -93,9 +93,9 @@ class BaselineTests(unittest.TestCase):
         vectors = json.loads((ROOT / "tests/protocol/candidates.json").read_bytes())
         candidates = tomllib.loads((ROOT / SOURCE).read_text(encoding="utf-8"))["candidates"]
         self.assertCountEqual([row[0] for row in vectors], [row["name"] for row in candidates])
-        self.assertEqual(len({a["name"] for a in actions}), 21)
-        self.assertEqual(wire["capabilities_per_actor"], 17)
-        self.assertEqual([sum(a["actor"] == kind for a in actions) for kind in ("unit", "building")], [17, 4])
+        self.assertEqual(len({a["name"] for a in actions}), 22)
+        self.assertEqual(wire["capabilities_per_actor"], 18)
+        self.assertEqual([sum(a["actor"] == kind for a in actions) for kind in ("unit", "building")], [18, 4])
         self.assertEqual({a["name"] for a in actions if a.get("terrain") == "sample_or_map"},
                          {"march", "attack_march", "march_path", "attack_march_path"})
         self.assertEqual({a["name"] for a in actions if a["shape"] == "path"},

@@ -1,4 +1,4 @@
-"""Compile and exercise the standalone C++20 SDK against frozen VIEW1-5, GRID1 and JSON."""
+"""Compile and exercise the standalone C++20 SDK against frozen VIEW1-6, GRID1 and JSON."""
 import json
 from pathlib import Path
 import subprocess
@@ -39,20 +39,21 @@ with tempfile.TemporaryDirectory() as tmp:
         else:
             action = dict(actionIds=[token]) if count else dict(actionId="wait")
             assert probe.returncode == 0 and reply == dict(type="act", tick=2, **action)
-    formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5"]
-    for mask in range(64):
+    frames.insert(-1, bytes.fromhex((HERE / "view6.hex").read_text()))
+    formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6"]
+    for mask in range(128):
         top = mask.bit_length() - 1
         accepted = [frames[-1], *frames[:-1]][:top+1]
         rejected = frames[top] if top >= 0 else frames[-1]
-        payload = b"BOOT\n" + b"".join(accepted) + (rejected if top < 5 else b"")
+        payload = b"BOOT\n" + b"".join(accepted) + (rejected if top < 6 else b"")
         probe = subprocess.run([exe, str(mask)], input=payload, capture_output=True, timeout=10)
         hello, *rows = map(json.loads, probe.stdout.splitlines())
         assert hello.get("observationFormat") == (formats[top] if mask else None)
-        assert probe.returncode == (2 if top < 5 else 0)
-        if top < 5:
+        assert probe.returncode == (2 if top < 6 else 0)
+        if top < 6:
             assert rows.pop()["category"] == "protocol_error"
         assert len(rows) == len(accepted) and all(r["actionId"] == "wait" for r in rows)
-    print("All 64 format combinations, VIEW1-5, GRID1 and JSON SDK checks passed")
+    print("All 128 format combinations, VIEW1-6, GRID1 and JSON SDK checks passed")
 
     subprocess.run([compiler, "-std=c++20", "-I", SDK, HERE / "match_cache.cpp", "-o", exe],
                    cwd=tmp, check=True)

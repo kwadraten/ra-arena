@@ -501,6 +501,29 @@ fn guest_reads_metering_and_receipts_follow_only_visible_history() {
 }
 
 #[test]
+fn own_state_and_direct_board_are_seat_local() {
+    let mut v = view();
+    v.units = serde_json::from_value(serde_json::json!([
+        {"id":"u1", "x":4, "y":5, "category":"infantry", "mission":"Area_Guard", "moving":false,
+         "capabilities":["board"]},
+        {"id":"u2", "x":5, "y":5, "category":"naval", "capacity":12, "occupants":0,
+         "destinationX":8, "destinationY":9, "moving":true},
+        {"id":"u3", "x":7, "y":5, "category":"aircraft", "ammo":0}
+    ])).unwrap();
+    v.actions.clear();
+    let mut seat = Seat::default();
+    seat.observe(v).unwrap();
+    assert_eq!(seat.get(1, PROP_MISSION).unwrap(), (11, Status::Ok));
+    assert_eq!(seat.get(1, PROP_MOVING).unwrap(), (0, Status::Ok));
+    assert_eq!(seat.get(2, PROP_DESTINATION).unwrap(), (REF_CELL | (8 << 16) | 9, Status::Ok));
+    assert_eq!(seat.get(1, PROP_DESTINATION).unwrap().1, Status::Unsupported);
+    assert_eq!(seat.get(3, PROP_AMMO).unwrap(), (0, Status::Ok));
+    let order = Order { kind: CMD_ENTER, units: vec![1], target: 2, value: 0 };
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
+    assert_eq!(seat.pending, ["r:0:board:u1:u2"]);
+}
+
+#[test]
 fn player_order_matrix_resolves_only_current_seat_offers() {
     let mut v = view();
     v.units[0].capabilities = Some(
@@ -519,6 +542,9 @@ fn player_order_matrix_resolves_only_current_seat_offers() {
     );
     v.units[0].veterancy = Some(3);
     v.units[0].cargo = Some(6);
+    v.units[0].occupants = Some(1);
+    v.units[0].capacity = Some(12);
+    v.units[0].passenger_size_used = Some(3);
     v.buildings = serde_json::from_value(serde_json::json!([{
         "id":"u2", "category":"building", "x":5,"y":6,"occupants":2,"capacity":5,
         "capabilities":["set_rally","primary_factory"]
@@ -550,6 +576,8 @@ fn player_order_matrix_resolves_only_current_seat_offers() {
     let ty = REF_TYPE | i64::from(seat.lookup(NAME_TECHNO_TYPE, "ABC").unwrap().0);
     assert_eq!(seat.get(1, PROP_STORAGE).unwrap(), (6, Status::Ok));
     assert_eq!(seat.get(1, PROP_RANK).unwrap(), (2, Status::Ok));
+    assert_eq!(seat.get(1, PROP_PASSENGER_COUNT).unwrap(), (1, Status::Ok));
+    assert_eq!(seat.get(1, PROP_TRANSPORT_SPACE_LEFT).unwrap(), (9, Status::Ok));
     assert_eq!(seat.get(2, PROP_PASSENGER_COUNT).unwrap(), (2, Status::Ok));
     assert_eq!(
         seat.get(2, PROP_TRANSPORT_SPACE_LEFT).unwrap(),

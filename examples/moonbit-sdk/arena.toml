@@ -270,6 +270,10 @@ Placeable = 97
 Ready = 148
 ChargePercent = 149
 Rank = 14
+Mission = 12
+Moving = 26
+Destination = 181
+Ammo = 16
 Storage = 17
 PassengerCount = 19
 TransportSpaceLeft = 20
@@ -453,9 +457,13 @@ properties = [
   { name = "Ready", status = "read", reference = "super", source = ["BotSuperWeaponTimer.state", "BotView.superweapons"] },
   { name = "ChargePercent", status = "read", reference = "super", source = ["BotSuperWeaponTimer.state"], access = "fully_charged_only" },
   { name = "Rank", status = "read", reference = "object", source = ["BotUnit.veterancy"] },
+  { name = "Mission", status = "read", reference = "object", source = ["BotUnit.mission"], access = "own_only" },
+  { name = "Moving", status = "read", reference = "object", source = ["BotUnit.moving"], access = "own_only" },
+  { name = "Destination", status = "read", reference = "object", source = ["BotUnit.destinationX", "BotUnit.destinationY"], access = "own_only" },
+  { name = "Ammo", status = "read", reference = "object", source = ["BotUnit.ammo"], access = "own_only" },
   { name = "Storage", status = "read", reference = "object", source = ["BotUnit.cargo"] },
   { name = "PassengerCount", status = "read", reference = "object", source = ["BotUnit.occupants"] },
-  { name = "TransportSpaceLeft", status = "read", reference = "object", source = ["BotUnit.occupants", "BotUnit.capacity"] },
+  { name = "TransportSpaceLeft", status = "read", reference = "object", source = ["BotUnit.occupants", "BotUnit.capacity", "BotUnit.passengerSizeUsed"] },
   { name = "TechLevel", status = "read", reference = "type", source = ["PublicTypeRule.techLevel"] },
   { name = "Factory.Building.Type", status = "read", reference = "house", source = ["Production.category", "Production.type"], access = "current_product" },
   { name = "Factory.Building.Progress", status = "read", reference = "house", source = ["Production.category", "Production.progress"], access = "current_product" },
@@ -508,7 +516,7 @@ orders = [
   { name = "SellWallAtCell", status = "conditional", candidate = "sell_wall" },
   { name = "Scatter", status = "conditional", request = "scatter" },
   { name = "TogglePrimaryFactory", status = "conditional", request = "primary_factory" },
-  { name = "Enter", status = "conditional", candidate = "board", request = "enter" },
+  { name = "Enter", status = "conditional", candidate = "board", request = "enter", object = "board" },
   { name = "Harvest", status = "conditional", candidate = "harvest" },
 ]
 scopes = [

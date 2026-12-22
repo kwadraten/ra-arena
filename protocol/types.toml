@@ -75,6 +75,15 @@ fields = [
   { name = "capacity", type = "i32", optional = true, default = "null", unit = "unit" },
   { name = "owner", type = "string", optional = true, default = "null" },
   { name = "veterancy", type = "i32", optional = true, default = "null" },
+  { name = "passengerSizeUsed", type = "i32", optional = true, default = "null" },
+  { name = "mission", type = "string", optional = true, default = "null" },
+  { name = "moving", type = "bool", optional = true, default = "null" },
+  { name = "destinationX", type = "i32", optional = true, default = "null" },
+  { name = "destinationY", type = "i32", optional = true, default = "null" },
+  { name = "ammo", type = "i32", optional = true, default = "null" },
+  { name = "maxAmmo", type = "i32", optional = true, default = "null" },
+  { name = "reloading", type = "bool", optional = true, default = "null" },
+  { name = "passengers", type = "string[]", optional = true, default = "null" },
 ]
 
 [types.ExploredRow]

@@ -4,6 +4,16 @@ use crate::{
 };
 use Status::*;
 
+// VERA20K MissionType wire IDs 0..31. The public spelling follows the
+// engine INI sections with spaces replaced by underscores.
+const MISSIONS: [&str; 32] = [
+    "Sleep", "Attack", "Move", "QMove", "Retreat", "Guard", "Sticky", "Enter",
+    "Capture", "Eaten", "Harvest", "Area_Guard", "Return", "Stop", "Ambush", "Hunt",
+    "Unload", "Sabotage", "Construction", "Selling", "Repair", "Rescue", "Missile", "Harmless",
+    "Open", "Patrol", "Paradrop_Approach", "Paradrop_Overfly", "Wait", "Attack_Move",
+    "Spyplane_Approach", "Spyplane_Overfly",
+];
+
 const ORDER_QUERY_SLOT: i32 = 4997;
 const TYPE_NAME_BASE: i32 = 1_100_000_000;
 mod orders;
@@ -422,6 +432,20 @@ impl Seat {
                 Some(h @ 0..=100) if h % 5 == 0 => i64::from(h),
                 _ => return unsupported,
             },
+            PROP_MISSION if *own => match obj.mission.as_deref() {
+                Some("None") => 255,
+                Some(name) => match MISSIONS.iter().position(|&m| m == name) {
+                    Some(id) => id as i64,
+                    None => return unsupported,
+                },
+                None => return unsupported,
+            },
+            PROP_MOVING if *own => return obj.moving.map_or(unsupported, |v| (i64::from(v), Ok)),
+            PROP_AMMO if *own => return obj.ammo.map_or(unsupported, |n| (i64::from(n), Ok)),
+            PROP_DESTINATION if *own => match obj.destination_x.zip(obj.destination_y) {
+                Some((x, y)) => cell(x, y),
+                None => return unsupported,
+            },
             PROP_RANK => match obj.veterancy {
                 Some(0) => 0,
                 Some(1) => 1,
@@ -433,7 +457,7 @@ impl Seat {
                 Some(count) => i64::from(count),
                 None => return unsupported,
             },
-            PROP_TRANSPORT_SPACE_LEFT => match obj.capacity.zip(obj.occupants) {
+            PROP_TRANSPORT_SPACE_LEFT => match obj.capacity.zip(obj.passenger_size_used.or(obj.occupants)) {
                 Some((max, n)) if max >= n => i64::from(max - n),
                 _ => return unsupported,
             },

@@ -1,6 +1,6 @@
 schema = 1
 version = 6
-capabilities_per_actor = 17
+capabilities_per_actor = 18
 lane_variants = ["Building", "Defense", "Infantry", "Vehicle", "Aircraft", "Ship"]
 kinds = [
   { name = "move", variant = "Move", scope = "Cell" },
@@ -84,7 +84,7 @@ publicTimer = ["S", "house", "sw", "seconds"]
 timer = ["W", "code", "state", "frames"]
 
 [tails]
-own = ["mode", "cargo", "garrison", "veterancy"]
+own = ["mode", "cargo", "garrison", "transport", "state", "veterancy"]
 contact = ["garrison", "owner_field"]
 terrain = ["marks"]
 product = ["ty", "category"]

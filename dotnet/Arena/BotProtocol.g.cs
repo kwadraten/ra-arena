@@ -5,7 +5,7 @@ namespace RaArena;
 
 internal static partial class BotProtocol
 {
-    internal const int CapabilitiesPerActor = 17;
+    internal const int CapabilitiesPerActor = 18;
     internal const int MaxPathPoints = 6;
 
     internal static bool ProductionCategory(string kind) =>
@@ -100,7 +100,7 @@ internal static partial class BotProtocol
     {
         "stop" or "scatter" or "guard" or "primary_factory" or "power_toggle" => "self",
         "guard_cell" or "move" or "attack_move" or "march" or "attack_march" or "set_rally" => "cell",
-        "guard_target" or "move_target" or "attack_move_target" or "enter" or "garrison" or "plant_c4" or "recycle" or "set_archive" => "object",
+        "guard_target" or "board" or "move_target" or "attack_move_target" or "enter" or "garrison" or "plant_c4" or "recycle" or "set_archive" => "object",
         "march_path" or "attack_march_path" => "path",
         _ => null,
     };
@@ -114,6 +114,7 @@ internal static partial class BotProtocol
     internal static bool TargetAllowed(string kind, BotUnit? friendly, BotUnit? enemy, BotUnit? neutral) => kind switch
     {
         "guard_target" => friendly is not null,
+        "board" => friendly is { Category: "vehicle" or "naval" or "aircraft", Capacity: > 0 },
         "move_target" or "set_archive" => (friendly ?? enemy ?? neutral) is not null,
         "attack_move_target" => enemy is not null,
         "enter" or "recycle" => friendly?.Category == "building",

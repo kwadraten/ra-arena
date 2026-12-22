@@ -3,6 +3,7 @@ import re
 
 TARGETS = {
     "own": "friendly is not null",
+    "own_transport": 'friendly is { Category: "vehicle" or "naval" or "aircraft", Capacity: > 0 }',
     "own_building": 'friendly?.Category == "building"',
     "enemy": "enemy is not null",
     "enemy_building": 'enemy?.Category == "building"',
@@ -102,7 +103,7 @@ def validate(data, wire):
                 set(row) <= {"name", "shape", "actor", "target", "terrain"}, f"invalid parameter {name}")
         actor, shape = row["actor"], row["shape"]
         require(actor in ("unit", "building") and shape in ("self", "object", "cell", "path")
-                and kinds[name]["scope"] == {"self": actor.title(), "object": "Target", "cell": "Cell", "path": "Cell"}[shape],
+                and kinds[name]["scope"] == {"self": actor.title(), "object": "TransportTarget" if name == "board" else "Target", "cell": "Cell", "path": "Cell"}[shape],
                 f"inconsistent shape for {name}")
         require(("target" in row) == (shape == "object") and
                 (shape != "object" or isinstance(row["target"], str) and row["target"] in TARGETS),

@@ -14,6 +14,15 @@ pub(all) struct BotUnit {
   capacity : Int?
   owner : String?
   veterancy : Int?
+  passenger_size_used : Int?
+  mission : String?
+  moving : Bool?
+  destination_x : Int?
+  destination_y : Int?
+  ammo : Int?
+  max_ammo : Int?
+  reloading : Bool?
+  passengers : Array[String]?
 }
 
 ///|

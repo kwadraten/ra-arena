@@ -359,6 +359,112 @@ mod extended {
 
     #[test]
     #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn boarding_requests_cover_pairs_beyond_candidate_budget() {
+        let mut cfg = fixture();
+        cfg.map = "XTsunami.MAP".into();
+        cfg.stock_mode = Some(8);
+        cfg.seed = 42;
+        cfg.seats[0].country = 6;
+        let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+        let owner = game.owners[0];
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        let mut spawn = |ty, dx, dy| rt.simulation.spawn_object_at_height(
+            ty, owner, x + dx, y + dy, 0, 0, &rt.resources.rules
+        ).unwrap();
+        let ships = [spawn("SAPC", 2u16, 1u16), spawn("SAPC", 3, 1)];
+        let troops: Vec<_> = (0u16..40).map(|i| spawn("E2", i % 8, 2 + i / 8)).collect();
+        let checks = Checks { sim: &rt.simulation, rules: &rt.resources.rules, owner };
+        let ext = Extensions { unit_state: true, ..Default::default() };
+        let view = observe_with(&checks, 0, ext);
+        let old = observe(&checks, 0);
+        let mut missing = None;
+        for ship in ships {
+            for &unit in &troops {
+                let order = Order::actor(Kind::Board, unit, ship, 0);
+                assert!(checks.validate_with(&order, ext).is_some() && view.offers(&order));
+                if !view.orders.contains(&order) {
+                    assert!(!old.offers(&order));
+                    missing = Some(order);
+                }
+            }
+        }
+        assert!(!view.offers(&Order::actor(Kind::Board, troops[0], troops[1], 0)));
+        assert!(!view.offers(&Order::actor(Kind::Board, ships[0], ships[0], 0)));
+        let order = missing.expect("fixture exceeds transport budget");
+        let (unit, ship) = (order.subject, order.arg1);
+        issue(rt, &cfg, owner, order, ext);
+        wait(rt, &cfg, 500, "uncatalogued passenger boards", |s| {
+            s.entities().get(unit).unwrap().passenger_role().inside_transport_id() == Some(ship)
+        });
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn naval_transport_reports_load_across_islands() {
+        let mut cfg = fixture();
+        cfg.map = "XTsunami.MAP".into();
+        cfg.stock_mode = Some(8);
+        cfg.seed = 42;
+        cfg.seats[0].country = 6;
+        cfg.superweapons = true;
+        let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+        let owner = game.owners[0];
+        let (x, y) = game.starts[0];
+        let (tx, ty) = game.starts[1];
+        let rt = &mut game.scene.runtime;
+        let rules = &rt.resources.rules;
+        let rider = rt.simulation.spawn_object_at_height("HTK", owner, x + 1, y + 1, 0, 0, rules).unwrap();
+        let ship = rt.simulation.spawn_object_at_height("SAPC", owner, x + 2, y + 1, 0, 0, rules).unwrap();
+        let ext = Extensions {
+            unit_state: true,
+            strategic_movement: true,
+            map_knowledge: true,
+            ..Default::default()
+        };
+        let check = |rt: &SimRuntime, loaded: bool| {
+            let checks = Checks { sim: &rt.simulation, rules: &rt.resources.rules, owner };
+            let view = observe_with(&checks, 0, ext);
+            let row = view.tsv.lines().find(|l| l.starts_with(&format!("o\t{ship}\t"))).unwrap();
+            let hold = checks.sim.entities().get(ship).unwrap().passenger_role().cargo().unwrap();
+            assert_eq!(row.contains(&format!("\trider\t{rider}")), loaded);
+            assert_eq!(hold.count(), u32::from(loaded));
+            assert_eq!(hold.total_size() > 1, loaded);
+            assert!(row.contains(&format!("\ttransport\t{}\t{}\t{}", hold.count(), hold.capacity(), hold.total_size())), "{row}");
+            assert!(!observe(&checks, 0).tsv.contains("\ttransport\t"));
+        };
+        check(rt, false);
+        issue(rt, &cfg, owner, Order::actor(Kind::Board, rider, ship, 0), ext);
+        wait(rt, &cfg, 200, "vehicle boards", |s| {
+            s.entities().get(rider).unwrap().passenger_role().inside_transport_id() == Some(ship)
+        });
+        check(rt, true);
+        issue(rt, &cfg, owner, Order::actor(Kind::March, ship, (tx + 3).into(), (ty + 1).into()), ext);
+        for _ in 0..100 {
+            advance(rt, &cfg, &[]);
+        }
+        {
+            let checks = Checks { sim: &rt.simulation, rules: &rt.resources.rules, owner };
+            let moving = observe_with(&checks, 0, ext);
+            let row = moving.tsv.lines().find(|l| l.starts_with(&format!("o\t{ship}\t"))).unwrap();
+            assert!(row.contains(&format!("\tstate\tMove\t1\t{}\t{}\t", tx + 3, ty + 1)), "{row}");
+        }
+        wait(rt, &cfg, 1800, "reaches enemy island", |s| {
+            let p = &s.entities().get(ship).unwrap().position;
+            p.rx().abs_diff(tx) <= 5 && p.ry().abs_diff(ty) <= 5
+        });
+        check(rt, true);
+        issue(rt, &cfg, owner, Order::actor(Kind::Unload, ship, 0, 0), ext);
+        wait(rt, &cfg, 200, "vehicle lands", |s| {
+            let unit = s.entities().get(rider).unwrap();
+            unit.passenger_role().inside_transport_id().is_none()
+                && unit.position.rx().abs_diff(tx) <= 7 && unit.position.ry().abs_diff(ty) <= 7
+        });
+        check(rt, false);
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
     fn fog_projection_removes_passengers_until_unloaded() {
         let cfg = fixture();
         let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
@@ -385,9 +491,14 @@ mod extended {
             };
             let ours = checks(owner);
             let theirs = checks(viewer);
-            let own = observe(&ours, 0);
-            let other = observe(&theirs, 0);
+            let ext = Extensions { unit_state: true, ..Default::default() };
+            let own = observe_with(&ours, 0, ext);
+            let other = observe_with(&theirs, 0, ext);
             assert!(other.contacts.contains(&vehicle));
+            assert!(!other.tsv.contains("\ttransport\t") && !other.tsv.contains("\trider\t"));
+            let contact = other.tsv.lines().find(|l| l.starts_with(&format!("e\t{vehicle}\t"))).unwrap();
+            assert!(!contact.contains("\tstate\t"));
+            assert!(own.tsv.contains(if outside { "\ttransport\t0\t1\t0" } else { "\ttransport\t1\t1\t1" }));
             assert_eq!(own.own.iter().any(|e| e.id == rider), outside);
             assert_eq!(other.contacts.contains(&rider), outside);
             if !outside {
@@ -715,6 +826,15 @@ mod extended {
         let start = (x + 2, y + 1);
         let ammo = |s: &Simulation| s.entities().get(plane).unwrap().ammo().unwrap().current();
         let full = ammo(sim);
+        let snapshot = |rt: &SimRuntime| {
+            let checks = Checks { sim: &rt.simulation, rules: &rt.resources.rules, owner };
+            let view = observe_with(&checks, 0, Extensions { unit_state: true, ..Default::default() });
+            let row = view.tsv.lines().find(|l| l.starts_with(&format!("o\t{plane}\t"))).unwrap();
+            let state = row.split_once("\tstate\t").unwrap().1.split('\t').collect::<Vec<_>>();
+            assert_eq!(state[4], ammo(&rt.simulation).to_string());
+            assert_eq!(state[5], full.to_string());
+            state[6] == "1"
+        };
         let enemy_hp = sim.entities().health(enemy).unwrap().current();
         let ext = Extensions::default();
         let payload = issue(
@@ -771,6 +891,17 @@ mod extended {
             Order::actor(Kind::Enter, plane, pad, 0),
             ext,
         );
+        let mut servicing = false;
+        for _ in 0..700 {
+            if ammo(&rt.simulation) == full { break; }
+            let a = rt.simulation.entities().get(plane).unwrap();
+            if a.seldom.radio_contacts.contains(pad) && !servicing {
+                servicing = snapshot(rt);
+            }
+            advance(rt, &cfg, &[]);
+        }
+        assert!(servicing, "airfield service must be observable before full ammo");
+        assert!(!snapshot(rt));
         wait(rt, &cfg, 700, "aircraft docked and rearmed", |s| {
             let a = s.entities().get(plane).unwrap();
             ammo(s) == full && a.seldom.radio_contacts.contains(pad)

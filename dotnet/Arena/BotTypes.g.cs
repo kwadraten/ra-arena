@@ -15,7 +15,16 @@ internal sealed record BotUnit(
     int? Occupants = null,
     int? Capacity = null,
     string? Owner = null,
-    int? Veterancy = null);
+    int? Veterancy = null,
+    int? PassengerSizeUsed = null,
+    string? Mission = null,
+    bool? Moving = null,
+    int? DestinationX = null,
+    int? DestinationY = null,
+    int? Ammo = null,
+    int? MaxAmmo = null,
+    bool? Reloading = null,
+    string[]? Passengers = null);
 
 internal sealed record Economy(
     int Credits,
