@@ -35,17 +35,17 @@ internal static class BotPackagingTest
         }
 
         string missing = Path.Combine(temp, OperatingSystem.IsWindows() ? "missing.exe" : "missing");
-        await ExpectFaultAsync(new BotSpec("exe", missing), "crashed", null, require);
-        await ExpectFaultAsync(external with { Sha256 = new string('0', 64) }, "protocol_error", null, require);
-        await ExpectFaultAsync(SelfTestBot.Spec("old-version"), "protocol_error", null, require);
+        await ExpectOutcomeAsync(new BotSpec("exe", missing), "crashed", null, require);
+        await ExpectOutcomeAsync(external with { Sha256 = new string('0', 64) }, "protocol_error", null, require);
+        await ExpectOutcomeAsync(SelfTestBot.Spec("old-version"), "protocol_error", null, require);
         foreach (var (scenario, category) in new[]
         {
             ("size", "protocol_error"), ("both", "protocol_error"), ("non-array", "protocol_error"), ("bad-log", "protocol_error"),
-            ("too-many", "invalid_action"), ("stale", "invalid_action"), ("exit", "crashed"), ("error", "runtime_error"), ("timeout", "timeout"),
-        }) await ExpectFaultAsync(SelfTestBot.Spec(scenario), category, first, require);
-        await ExpectFaultAsync(SelfTestBot.Spec("error") with { Hidden = true }, "runtime_error", first, require);
-        await ExpectFaultAsync(SelfTestBot.Spec("ids", "hidden-target"), "invalid_action", first, require);
-        await ExpectFaultAsync(SelfTestBot.Spec("ids", $"a{first.Tick - 1}_0"), "invalid_action", first, require);
+            ("too-many", "refused"), ("stale", "refused"), ("exit", "crashed"), ("error", "runtime_error"), ("timeout", "timeout"),
+        }) await ExpectOutcomeAsync(SelfTestBot.Spec(scenario), category, first, require);
+        await ExpectOutcomeAsync(SelfTestBot.Spec("error") with { Hidden = true }, "runtime_error", first, require);
+        await ExpectOutcomeAsync(SelfTestBot.Spec("ids", "hidden-target"), "refused", first, require);
+        await ExpectOutcomeAsync(SelfTestBot.Spec("ids", $"a{first.Tick - 1}_0"), "refused", first, require);
         using (var session = await Start("single-wait"))
             require((await session.DecideOrdersAsync(first, 2000, Ct)).Length == 0, "v2 single WAIT remains accepted");
 
@@ -87,19 +87,24 @@ internal static class BotPackagingTest
     internal static async Task<BotSession> Start(string scenario, params string[] args) =>
         await BotSession.StartAsync(await PreparedBot.LoadAsync(SelfTestBot.Spec(scenario, args), Ct), 256, Ct);
 
-    internal static Task ExpectFaultAsync(string scenario, string category, BotView view, Action<bool, string> require, params string[] args) =>
-        ExpectFaultAsync(SelfTestBot.Spec(scenario, args), category, view, require);
+    internal static Task ExpectOutcomeAsync(string scenario, string category, BotView view, Action<bool, string> require, params string[] args) =>
+        ExpectOutcomeAsync(SelfTestBot.Spec(scenario, args), category, view, require);
 
-    private static async Task ExpectFaultAsync(BotSpec spec, string category, BotView? view, Action<bool, string> require)
+    private static async Task ExpectOutcomeAsync(BotSpec spec, string category, BotView? view, Action<bool, string> require)
     {
         BotFault? fault = null;
         try
         {
             using var session = await BotSession.StartAsync(await PreparedBot.LoadAsync(spec, Ct), 256, Ct);
             if (view is not null) await session.DecideOrdersAsync(view, spec.Args?.Contains("timeout") == true ? 250 : 2000, Ct);
+            if (category == "refused")
+            {
+                require(session.Results.Any(r => r.Status == "refused" && r.Reason is not null), "missing refusal");
+                return;
+            }
         }
         catch (BotFault e) { fault = e; }
-        require(fault?.Category == category && fault.Message == category,
+        require(category != "refused" && fault?.Category == category && fault.Message == category,
             $"redacted executable fault ({spec.Args?.LastOrDefault() ?? spec.Path}: expected {category}, got {fault?.Category}: {fault?.Message})");
     }
 }

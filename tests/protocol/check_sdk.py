@@ -24,8 +24,8 @@ with tempfile.TemporaryDirectory() as tmp:
         raise SystemExit(f"unexpected SDK output {result.stdout!r}")
     for count, token, patch, fault in [
         (0, "", {}, None), (1, 'x"\\y', {}, None),
-        (1, "wait", {}, "runtime_error"), (1, "", {}, "runtime_error"),
-        (2, "id", {"maxOrdersPerStep": 1}, "runtime_error"),
+        (1, "wait", {}, None), (1, "", {}, None),
+        (2, "id", {"maxOrdersPerStep": 1}, None),
         (1, "x" * 16384, {}, "runtime_error"),
         (1, "id", {"maxOrdersPerStep": 129}, "protocol_error"),
         (1, "id", {"tick": -1}, "protocol_error"),
@@ -37,7 +37,7 @@ with tempfile.TemporaryDirectory() as tmp:
         if fault:
             assert probe.returncode == 2 and reply["type"] == "error" and reply["category"] == fault
         else:
-            action = dict(actionIds=[token]) if count else dict(actionId="wait")
+            action = dict(actionIds=[token] * count) if count else dict(actionId="wait")
             assert probe.returncode == 0 and reply == dict(type="act", tick=2, **action)
     frames.insert(-1, bytes.fromhex((HERE / "view6.hex").read_text()))
     formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6"]

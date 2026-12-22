@@ -46,7 +46,7 @@ Wasm 的本席属性、筛选条件和原生引擎差异见[观测接口对照](
 - **即时期限** 为 VERA 的 `intervalFrames × 22 ms`。逾期为 `WAIT`，丢弃晚到回复或故障，忙时不给进程积压观测。CnCNet 不应用 VERA 即时决策期限。
 - **进程**：Linux x64 的 `cpp` 席位默认采用每席 **cgroups 轻量隔离**（`cpp-cgroup`），限制 1 个活跃进程（`pids.max=1`）、默认每进程 256 MiB 内存上限（`memory.max`，`workerMemoryMb` 可配，禁用 swap 逃逸）、`RLIMIT_CORE=0` / `RLIMIT_STACK=8 MiB` / `RLIMIT_FSIZE=0`、只读席位目录、可选空网络命名空间并在结束时整组清理（验收清单见 [C++ Linux 部署](cpp-linux-deployment.md)）；无 cgroups v2 写权限的受限 Linux 本机自测可显式加 `--allow-unsandboxed-cpp`（无沙箱）。Windows 保留 AppContainer+Job 用于本地开发或历史兼容（见 [Windows 部署规范（历史）](cpp-windows-deployment.md)）；任意原生程序可以在启动握手前执行，单独的 Job/计时不构成完整沙箱；macOS 不设等效 OS 内存/进程配额。Arena 为照此设置工作的 .NET 程序传入 `DOTNET_GCHeapHardLimit`（配置内存的一半），不是原生进程内存上限。
 
-错误类别见[公开定义](../examples/cpp-sdk/arena.toml)的 `messages.categories`。遇到回复错误，先核对 `messages.act.protocol_error` 与 `messages.act.invalid_action`。前者用于检查字段组合、数组和日志格式，后者用于检查本步授权、重复通道与指令数量。进程故障和超时请结合裁判记录排查。
+错误类别见[公开定义](../examples/cpp-sdk/arena.toml)的 `messages.categories`。遇到回复错误，先核对 `messages.act.protocol_error` 与 `messages.act.refused`。前者用于检查字段组合、数组和日志格式，后者对应可恢复的逐条拒绝，检查下一次观测的 [orderResults](bot-api.md#指令回执)。回复超过字节上限、进程退出、报错消息和超时仍按原有故障类别处理。进程故障和超时请结合裁判记录排查。
 
 ### 公开规则的增量与恢复
 

@@ -492,6 +492,49 @@
       "PassengerCount",
       "TransportSpaceLeft",
       "TechLevel",
+      "WeaponReady",
+      "TargetInRange",
+      "CanFireAtTarget",
+      "Online",
+      "UnderConstruction",
+      "Deployed",
+      "Cloaked",
+      "Parasite",
+      "Facing",
+      "TurretFacing",
+      "Experience",
+      "Target",
+      "Height",
+      "Ore",
+      "Obstructed",
+      "Passable.Foot",
+      "Passable.Track",
+      "Passable.Wheel",
+      "Passable.Hover",
+      "Passable.Winged",
+      "Passable.Float",
+      "Passable.Amphibious",
+      "Passable.FloatBeach",
+      "Zone.Normal",
+      "Zone.Crusher",
+      "Zone.Destroyer",
+      "Zone.AmphibiousDestroyer",
+      "Zone.AmphibiousCrusher",
+      "Zone.Amphibious",
+      "Zone.Subterrannean",
+      "Zone.Infantry",
+      "Zone.InfantryDestroyer",
+      "Zone.Fly",
+      "Zone.Water",
+      "Zone.WaterBeach",
+      "Zone.CrusherAll",
+      "Speed",
+      "Sight",
+      "PrimaryWeapon",
+      "SecondaryWeapon",
+      "Damage",
+      "Range",
+      "ROF",
       "Factory.Building.Type",
       "Factory.Building.Progress",
       "Factory.Building.Ready",
@@ -632,7 +675,9 @@
     },
     "visual_strings": {
       "projectile": 1000200000,
-      "timer": 1000210000
+      "timer": 1000210000,
+      "receipt": 1000220000,
+      "deck": 1000300000
     },
     "super_strings": {
       "base": 1000000000,
@@ -851,8 +896,14 @@
         "access": "own_only"
       },
       "Target": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.target",
+          "BotUnit.targetX",
+          "BotUnit.targetY"
+        ],
+        "access": "own_only"
       },
       "Rank": {
         "status": "read",
@@ -862,8 +913,12 @@
         ]
       },
       "Experience": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.experience"
+        ],
+        "access": "own_only"
       },
       "Ammo": {
         "status": "read",
@@ -917,8 +972,12 @@
         "reason": "not_in_seat_projection"
       },
       "Cloaked": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.cloaked"
+        ],
+        "access": "own_only"
       },
       "Moving": {
         "status": "read",
@@ -929,20 +988,32 @@
         "access": "own_only"
       },
       "Facing": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.facing"
+        ],
+        "access": "own_only"
       },
       "TurretFacing": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.turretFacing"
+        ],
+        "access": "own_only"
       },
       "Armor": {
         "status": "unsupported",
         "reason": "not_in_seat_projection"
       },
       "Online": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.online"
+        ],
+        "access": "own_only"
       },
       "Selected": {
         "status": "unsupported",
@@ -965,12 +1036,20 @@
         "reason": "not_in_seat_projection"
       },
       "TargetInRange": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.targetInRange"
+        ],
+        "access": "own_only"
       },
       "CanFireAtTarget": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.canFireAtTarget"
+        ],
+        "access": "own_only"
       },
       "DoorOpen": {
         "status": "unsupported",
@@ -1029,12 +1108,18 @@
         "reason": "not_in_seat_projection"
       },
       "PrimaryWeapon": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "type",
+        "source": [
+          "PublicTypeRule.primaryDamage"
+        ]
       },
       "SecondaryWeapon": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "type",
+        "source": [
+          "PublicTypeRule.secondaryDamage"
+        ]
       },
       "Unkillable": {
         "status": "unsupported",
@@ -1237,16 +1322,22 @@
         "reason": "not_in_seat_projection"
       },
       "Height": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.height"
+        ]
       },
       "Overlay": {
         "status": "unsupported",
         "reason": "not_in_seat_projection"
       },
       "Ore": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.ore"
+        ]
       },
       "Revealed": {
         "status": "read",
@@ -1281,12 +1372,20 @@
         "reason": "not_in_seat_projection"
       },
       "Damage": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "weapon",
+        "source": [
+          "PublicTypeRule.primaryDamage",
+          "PublicTypeRule.secondaryDamage"
+        ]
       },
       "ROF": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "weapon",
+        "source": [
+          "PublicTypeRule.primaryRof",
+          "PublicTypeRule.secondaryRof"
+        ]
       },
       "Burst": {
         "status": "unsupported",
@@ -1297,8 +1396,12 @@
         "reason": "not_in_seat_projection"
       },
       "Range": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "weapon",
+        "source": [
+          "PublicTypeRule.primaryRange",
+          "PublicTypeRule.secondaryRange"
+        ]
       },
       "CellSpread": {
         "status": "unsupported",
@@ -1345,8 +1448,11 @@
         "access": "base_credits"
       },
       "Speed": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "type",
+        "source": [
+          "PublicTypeRule.speed"
+        ]
       },
       "ROT": {
         "status": "unsupported",
@@ -1392,8 +1498,11 @@
         "reason": "not_in_seat_projection"
       },
       "Sight": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "type",
+        "source": [
+          "PublicTypeRule.sight"
+        ]
       },
       "InitialAmmo": {
         "status": "unsupported",
@@ -1595,36 +1704,60 @@
         "reason": "not_in_seat_projection"
       },
       "Passable.Foot": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.passable"
+        ]
       },
       "Passable.Track": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.passable"
+        ]
       },
       "Passable.Wheel": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.passable"
+        ]
       },
       "Passable.Hover": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.passable"
+        ]
       },
       "Passable.Winged": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.passable"
+        ]
       },
       "Passable.Float": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.passable"
+        ]
       },
       "Passable.Amphibious": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.passable"
+        ]
       },
       "Passable.FloatBeach": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.passable"
+        ]
       },
       "Destination": {
         "status": "read",
@@ -1636,20 +1769,36 @@
         "access": "own_only"
       },
       "WeaponReady": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.weaponReady"
+        ],
+        "access": "own_only"
       },
       "Deployed": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.deployed"
+        ],
+        "access": "own_only"
       },
       "UnderConstruction": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.underConstruction"
+        ],
+        "access": "own_only"
       },
       "Parasite": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "object",
+        "source": [
+          "BotUnit.parasite"
+        ],
+        "access": "own_only"
       },
       "ControlGroup": {
         "status": "unsupported",
@@ -1886,60 +2035,102 @@
         "access": "queue_total"
       },
       "Zone.Normal": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.zones"
+        ]
       },
       "Zone.Crusher": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.zones"
+        ]
       },
       "Zone.Destroyer": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.zones"
+        ]
       },
       "Zone.AmphibiousDestroyer": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.zones"
+        ]
       },
       "Zone.AmphibiousCrusher": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.zones"
+        ]
       },
       "Zone.Amphibious": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.zones"
+        ]
       },
       "Zone.Subterrannean": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.zones"
+        ]
       },
       "Zone.Infantry": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.zones"
+        ]
       },
       "Zone.InfantryDestroyer": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.zones"
+        ]
       },
       "Zone.Fly": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.zones"
+        ]
       },
       "Zone.Water": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.zones"
+        ]
       },
       "Zone.WaterBeach": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.zones"
+        ]
       },
       "Zone.CrusherAll": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.zones"
+        ]
       },
       "Obstructed": {
-        "status": "unsupported",
-        "reason": "not_in_seat_projection"
+        "status": "read",
+        "reference": "cell",
+        "source": [
+          "TerrainCell.obstructed"
+        ]
       },
       "AutomationAllowed": {
         "status": "unsupported",
@@ -2391,6 +2582,36 @@
       ],
       "price": [
         "get:Cost"
+      ],
+      "primaryDamage": [
+        "get:PrimaryWeapon",
+        "get:Damage"
+      ],
+      "primaryRange": [
+        "get:PrimaryWeapon",
+        "get:Range"
+      ],
+      "primaryRof": [
+        "get:PrimaryWeapon",
+        "get:ROF"
+      ],
+      "secondaryDamage": [
+        "get:SecondaryWeapon",
+        "get:Damage"
+      ],
+      "secondaryRange": [
+        "get:SecondaryWeapon",
+        "get:Range"
+      ],
+      "secondaryRof": [
+        "get:SecondaryWeapon",
+        "get:ROF"
+      ],
+      "sight": [
+        "get:Sight"
+      ],
+      "speed": [
+        "get:Speed"
       ],
       "startingUnit": [
         "starting_unit"

@@ -165,6 +165,8 @@ gems = 64
 [visual_strings]
 projectile = 1000200000
 timer = 1000210000
+receipt = 1000220000
+deck = 1000300000
 
 [super_strings]
 base = 1000000000
@@ -278,6 +280,49 @@ Storage = 17
 PassengerCount = 19
 TransportSpaceLeft = 20
 TechLevel = 86
+WeaponReady = 182
+TargetInRange = 34
+CanFireAtTarget = 35
+Online = 30
+UnderConstruction = 184
+Deployed = 183
+Cloaked = 25
+Parasite = 185
+Facing = 27
+TurretFacing = 28
+Experience = 15
+Target = 13
+Height = 93
+Ore = 95
+Obstructed = 226
+"Passable.Foot" = 173
+"Passable.Track" = 174
+"Passable.Wheel" = 175
+"Passable.Hover" = 176
+"Passable.Winged" = 177
+"Passable.Float" = 178
+"Passable.Amphibious" = 179
+"Passable.FloatBeach" = 180
+"Zone.Normal" = 213
+"Zone.Crusher" = 214
+"Zone.Destroyer" = 215
+"Zone.AmphibiousDestroyer" = 216
+"Zone.AmphibiousCrusher" = 217
+"Zone.Amphibious" = 218
+"Zone.Subterrannean" = 219
+"Zone.Infantry" = 220
+"Zone.InfantryDestroyer" = 221
+"Zone.Fly" = 222
+"Zone.Water" = 223
+"Zone.WaterBeach" = 224
+"Zone.CrusherAll" = 225
+Speed = 117
+Sight = 128
+PrimaryWeapon = 50
+SecondaryWeapon = 51
+Damage = 102
+Range = 106
+ROF = 103
 "Factory.Building.Type" = 189
 "Factory.Building.Progress" = 190
 "Factory.Building.Ready" = 191
@@ -391,6 +436,14 @@ factories = ["rule_factories_count", "rule_factories_at"]
 power = ["get:Power"]
 prerequisites = ["rule_prerequisites_count", "rule_prerequisites_at"]
 price = ["get:Cost"]
+primaryDamage = ["get:PrimaryWeapon", "get:Damage"]
+primaryRange = ["get:PrimaryWeapon", "get:Range"]
+primaryRof = ["get:PrimaryWeapon", "get:ROF"]
+secondaryDamage = ["get:SecondaryWeapon", "get:Damage"]
+secondaryRange = ["get:SecondaryWeapon", "get:Range"]
+secondaryRof = ["get:SecondaryWeapon", "get:ROF"]
+sight = ["get:Sight"]
+speed = ["get:Speed"]
 startingUnit = ["starting_unit"]
 techLevel = ["rule_tech_level"]
 stockPrerequisitesMet = ["prerequisites_met"]
@@ -465,6 +518,49 @@ properties = [
   { name = "PassengerCount", status = "read", reference = "object", source = ["BotUnit.occupants"] },
   { name = "TransportSpaceLeft", status = "read", reference = "object", source = ["BotUnit.occupants", "BotUnit.capacity", "BotUnit.passengerSizeUsed"] },
   { name = "TechLevel", status = "read", reference = "type", source = ["PublicTypeRule.techLevel"] },
+  { name = "WeaponReady", status = "read", reference = "object", source = ["BotUnit.weaponReady"], access = "own_only" },
+  { name = "TargetInRange", status = "read", reference = "object", source = ["BotUnit.targetInRange"], access = "own_only" },
+  { name = "CanFireAtTarget", status = "read", reference = "object", source = ["BotUnit.canFireAtTarget"], access = "own_only" },
+  { name = "Online", status = "read", reference = "object", source = ["BotUnit.online"], access = "own_only" },
+  { name = "UnderConstruction", status = "read", reference = "object", source = ["BotUnit.underConstruction"], access = "own_only" },
+  { name = "Deployed", status = "read", reference = "object", source = ["BotUnit.deployed"], access = "own_only" },
+  { name = "Cloaked", status = "read", reference = "object", source = ["BotUnit.cloaked"], access = "own_only" },
+  { name = "Parasite", status = "read", reference = "object", source = ["BotUnit.parasite"], access = "own_only" },
+  { name = "Facing", status = "read", reference = "object", source = ["BotUnit.facing"], access = "own_only" },
+  { name = "TurretFacing", status = "read", reference = "object", source = ["BotUnit.turretFacing"], access = "own_only" },
+  { name = "Experience", status = "read", reference = "object", source = ["BotUnit.experience"], access = "own_only" },
+  { name = "Target", status = "read", reference = "object", source = ["BotUnit.target", "BotUnit.targetX", "BotUnit.targetY"], access = "own_only" },
+  { name = "Height", status = "read", reference = "cell", source = ["TerrainCell.height"] },
+  { name = "Ore", status = "read", reference = "cell", source = ["TerrainCell.ore"] },
+  { name = "Obstructed", status = "read", reference = "cell", source = ["TerrainCell.obstructed"] },
+  { name = "Passable.Foot", status = "read", reference = "cell", source = ["TerrainCell.passable"] },
+  { name = "Passable.Track", status = "read", reference = "cell", source = ["TerrainCell.passable"] },
+  { name = "Passable.Wheel", status = "read", reference = "cell", source = ["TerrainCell.passable"] },
+  { name = "Passable.Hover", status = "read", reference = "cell", source = ["TerrainCell.passable"] },
+  { name = "Passable.Winged", status = "read", reference = "cell", source = ["TerrainCell.passable"] },
+  { name = "Passable.Float", status = "read", reference = "cell", source = ["TerrainCell.passable"] },
+  { name = "Passable.Amphibious", status = "read", reference = "cell", source = ["TerrainCell.passable"] },
+  { name = "Passable.FloatBeach", status = "read", reference = "cell", source = ["TerrainCell.passable"] },
+  { name = "Zone.Normal", status = "read", reference = "cell", source = ["TerrainCell.zones"] },
+  { name = "Zone.Crusher", status = "read", reference = "cell", source = ["TerrainCell.zones"] },
+  { name = "Zone.Destroyer", status = "read", reference = "cell", source = ["TerrainCell.zones"] },
+  { name = "Zone.AmphibiousDestroyer", status = "read", reference = "cell", source = ["TerrainCell.zones"] },
+  { name = "Zone.AmphibiousCrusher", status = "read", reference = "cell", source = ["TerrainCell.zones"] },
+  { name = "Zone.Amphibious", status = "read", reference = "cell", source = ["TerrainCell.zones"] },
+  { name = "Zone.Subterrannean", status = "read", reference = "cell", source = ["TerrainCell.zones"] },
+  { name = "Zone.Infantry", status = "read", reference = "cell", source = ["TerrainCell.zones"] },
+  { name = "Zone.InfantryDestroyer", status = "read", reference = "cell", source = ["TerrainCell.zones"] },
+  { name = "Zone.Fly", status = "read", reference = "cell", source = ["TerrainCell.zones"] },
+  { name = "Zone.Water", status = "read", reference = "cell", source = ["TerrainCell.zones"] },
+  { name = "Zone.WaterBeach", status = "read", reference = "cell", source = ["TerrainCell.zones"] },
+  { name = "Zone.CrusherAll", status = "read", reference = "cell", source = ["TerrainCell.zones"] },
+  { name = "Speed", status = "read", reference = "type", source = ["PublicTypeRule.speed"] },
+  { name = "Sight", status = "read", reference = "type", source = ["PublicTypeRule.sight"] },
+  { name = "PrimaryWeapon", status = "read", reference = "type", source = ["PublicTypeRule.primaryDamage"] },
+  { name = "SecondaryWeapon", status = "read", reference = "type", source = ["PublicTypeRule.secondaryDamage"] },
+  { name = "Damage", status = "read", reference = "weapon", source = ["PublicTypeRule.primaryDamage", "PublicTypeRule.secondaryDamage"] },
+  { name = "Range", status = "read", reference = "weapon", source = ["PublicTypeRule.primaryRange", "PublicTypeRule.secondaryRange"] },
+  { name = "ROF", status = "read", reference = "weapon", source = ["PublicTypeRule.primaryRof", "PublicTypeRule.secondaryRof"] },
   { name = "Factory.Building.Type", status = "read", reference = "house", source = ["Production.category", "Production.type"], access = "current_product" },
   { name = "Factory.Building.Progress", status = "read", reference = "house", source = ["Production.category", "Production.progress"], access = "current_product" },
   { name = "Factory.Building.Ready", status = "read", reference = "house", source = ["Production.category", "Production.state"], access = "current_product" },

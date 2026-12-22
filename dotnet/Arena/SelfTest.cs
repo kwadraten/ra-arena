@@ -400,9 +400,9 @@ internal static class SelfTest
         foreach (string[] ids in new string[][]
         {
             ["r:2:stop:u1", "r:2:move:u1:12:9"], ["not-an-id"], ["wait"], ["r:2:move_target:u1:e999"],
-        }) await BotPackagingTest.ExpectFaultAsync("ids", "invalid_action", vr, Require, ids);
-        await BotPackagingTest.ExpectFaultAsync("sparse", "invalid_action", vr, Require);
-        await BotPackagingTest.ExpectFaultAsync("too-many", "invalid_action", yr, Require);
+        }) await BotPackagingTest.ExpectOutcomeAsync("ids", "refused", vr, Require, ids);
+        await BotPackagingTest.ExpectOutcomeAsync("sparse", "refused", vr, Require);
+        await BotPackagingTest.ExpectOutcomeAsync("too-many", "refused", yr, Require);
         using (var worker = await BotPackagingTest.Start("wait"))
         {
             var oversized = yr with
@@ -470,6 +470,22 @@ internal static class SelfTest
                 view.Actions.Single(a => a.Kind == "place").X == 10, "VR1 v5 projects the same bot view");
         Require(Parse("VR1\t4\tdraw\t0\nv\t5\n") is { Phase: Phase.Draw, SdkVersion: 5 }, "VERA terminal version");
         const string gemHeader = "VR1\t0\tplaying\t0\nv\t6\n";
+        var sampled = gemHeader + "o\t4\t10\t10\tvehicle\tMTNK\t80\t100\tcombat\t193\t65\t84\t1065353216\t23\t-1\t-1\n" +
+            "t\t10\t10\t5\tground\t2\t1\t0\t9\t300" + string.Concat(Enumerable.Repeat("\t731", 13)) + "\n" +
+            "t\t17\t10\t5\tground\t2\t0\t1\t9\t100" + string.Concat(Enumerable.Repeat("\t731", 13)) + "\n";
+        var blockedZones = NativeView.VisibleZones([new(1, 1, 0, Zones: [0, 1, -1, 65535, 2, 2, 2, 2, 2, 2, 2, 2, 2])]);
+        Require(blockedZones[0].Zones is [-1, -1, -1, -1, 1, ..], "reserved raw zones are impassable");
+        var combatAliases = new EnemyAliases();
+        var combat = NativeView.ParseVera(sampled + "e\t23\t10\t10\tvehicle\tMTNK\t75\n", observations: true)
+            .Filter(0, [1,1], new(), combatAliases);
+        Require(combat.Units.Single() is { WeaponReady: true, TargetInRange: true, CanFireAtTarget: true,
+            Facing: 65, TurretFacing: 84, Experience: 100 } && combat.Units[0].Target == combat.Enemies.Single().Id,
+            "use current visible combat alias");
+        Require(combat.Terrain[0] is { Ore: 300, BridgeDeck: 1, Passable: 9, Height: 2, Obstructed: false } &&
+            combat.Terrain[0].Zones![0] != combat.Terrain[1].Zones![0], "hide connectivity through fog");
+        var hidden = NativeView.ParseVera(sampled, observations: true).Filter(1, [1,1], new(), combatAliases);
+        Require(hidden.Units.Single() is { Target: null, TargetInRange: false, CanFireAtTarget: false },
+            "lost contact must suppress target and firing state");
         var gems = NativeView.ParseVera(gemHeader + "t\t10\t10\t5\tgems\nt\t11\t10\t5\n", terrainGems: true);
         Require(gems.Terrain is [{ Kind: 5, Gems: true }, { Kind: 5, Gems: null }],
             "negotiated VERA gem rows match the YR bridge projection");
@@ -755,8 +771,7 @@ internal static class SelfTest
         Require(good.TraceFiles is null && !Directory.Exists(Path.Combine(tests, "finish", "trace")),
             "trusted executables in either seat never emit production traces");
         var rejection = await Run("rejected", new("lockstep", 400, null, 1000, false));
-        Require(rejection.Result is { Status: "forfeit", Winner: "p2" } && rejection.Result.Faults?["p1"] == "invalid_action" &&
-            rejection.TraceFiles is null, "fake VERA host rejection is attributed to the submitting executable only");
+        Require(rejection.Result is { Status: "finished", Winner: "p1" }, "engine refusal continues play");
         var bad = await Run("invalid", new("lockstep", 400, null, 1000, false));
         Require(bad.Result is { Status: "invalid" } && bad.Result.Reason.Contains("RESULT"), "reject inconsistent RESULT");
         var wall = await Run("wall", new("lockstep", 400, null, 1000, false));
@@ -886,7 +901,7 @@ internal static class SelfTest
             }, Program.Json));
             return 0;
         }
-        if (fixture == "rejected") { Console.Write("REJECT 0 1\n"); return 0; }
+        if (fixture == "rejected") Console.Write("REJECT 0 1\n");
         Console.Write("VIEW 1\nVR1\t0\tplaying\t0\nv\t5\no\t7\t9\t9\tbuilding\tGAPOWR\t100\t100\nEND\n");
         if (await Console.In.ReadLineAsync() != "WAIT 1" || fixture == "slow") return 2;
         if (fixture == "wall") { await Console.In.ReadLineAsync(); return 2; }

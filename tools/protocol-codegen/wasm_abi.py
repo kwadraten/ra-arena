@@ -330,7 +330,7 @@ def outputs(base):
         moon.append(f"pub const GRID_{caps(name)} : Int = {value}")
     rule_accessors(base, public["type_strings"], rust, moon)
     public["visual_strings"] = allowed["visual_strings"]
-    if public["visual_strings"] != dict(projectile=1000200000, timer=1000210000):
+    if public["visual_strings"] != dict(projectile=1000200000, timer=1000210000, receipt=1000220000, deck=1000300000):
         raise ValueError("review visible sample ranges")
     for key, value in public["visual_strings"].items():
         rust.append(f"pub const VISUAL_{key.upper()}: i32 = {value};")

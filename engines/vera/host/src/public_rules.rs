@@ -113,7 +113,13 @@ impl Published {
                 }
             }
             let lane = crate::actions::lane_name(production::category_for_object(obj));
+            let weapon = |i| obj.weapon_at(i).and_then(|name| checks.rules.weapon(name));
+            let (primary, secondary) = (weapon(0), weapon(1));
             rows.push(json!({
+                "speed":obj.speed, "sight":obj.sight,
+                "primaryDamage":primary.map(|w|w.damage), "primaryRange":primary.map(|w|w.range_leptons),
+                "primaryRof":primary.map(|w|w.rof), "secondaryDamage":secondary.map(|w|w.damage),
+                "secondaryRange":secondary.map(|w|w.range_leptons), "secondaryRof":secondary.map(|w|w.rof),
                 "code":code, "access":if (0..=limit).contains(&obj.tech_level) { "allowed" } else { "banned" },
                 "techLevel":obj.tech_level, "startingUnit":obj.allowed_to_start_in_multiplayer, "price":obj.cost,
                 "buildFrames":production::type_build_time(obj, checks.rules, checks.sim.production().live_rules()),

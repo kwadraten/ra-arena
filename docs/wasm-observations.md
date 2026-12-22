@@ -21,16 +21,16 @@
 | `Placeable`、`ChargePercent` | 只支持已列出的可放置候选和已充满的 100%。缺少候选不能证明地格永久不可用。 |
 | `Factory.*` | 读取六类生产线的生产型号、进度、就绪和排队信息，范围限本席。 |
 
-## 缺少直接观测时如何解释结果
+## 战术查询和回执
 
-| 场景 | 官方接口可查 | RA Arena 的现状 |
-| --- | --- | --- |
-| 行军、渡海与桥梁 | `Passable.*`、`Zone.*`、`Obstructed`、`Height` | 只有地形类别、当前采样和部分覆盖物。地形通行成本、所属连通区和当前阻塞是三个不同问题。全图连通区会间接披露未探索区域。 |
-| 火控与集火 | `Target`、`WeaponReady`、`TargetInRange`、`CanFireAtTarget`、`Facing`、`TurretFacing` | 可观察任务和攻击候选。能下令不代表已经进入射程、炮塔已转好或当前帧能开火。 |
-| 经济与建造 | `Ore`、`Buildable`、`UnderConstruction`、`Online` | 能区分矿种、矿车载量、生产进度和总供电。不能判断各矿格剩余价值、某建筑是否已建成并在线或无法建造的具体原因。 |
-| 形态与异常状态 | `Deployed`、`Cloaked`、`Parasite`、`DisableWeapons` | 仅有部分动作、模式和外观。不能从缺少某个动作推断对象处于哪一种状态。 |
-| 公开规则 | `Speed`、`Sight`、`Range`、`ROF`、`Damage`、`SizeLimit` | 公开科技、成本、前置条件、生产线等信息。武器、战斗参数和单件装载尺寸未完整提供。 |
-| 事件与指令结果 | `OrderRefused` 等事件和 `on_events` | BotView 是决策时刻的快照。没有逐条执行结果和两次决策间的完整事件流。命令执行后仍需观察状态变化。 |
+字段含义及范围见[战术观测](bot-api.md#战术观测)。`get` 和 `get_many` 可以读取以下新增属性。`find` 的筛选范围仍以对应绑定为准。
+
+| 对象 | 查询与限制 |
+| --- | --- |
+| 当前采样格 | `Passable.*`、`Zone.*`、`Height`、`Ore`、`Obstructed`。连通区只在当前可见采样内编号。内置 ABI 尚无 `BridgeDeck`，用 MoonBit 的 `bridge_deck(x, y)` 单独查询，保留原地图采样编码。 |
+| 本方对象 | `Target`、`WeaponReady`、`TargetInRange`、`CanFireAtTarget`、`Facing`、`TurretFacing`、`Experience`、`Online`、`UnderConstruction`、`Deployed`、`Cloaked`、`Parasite`。目标失视后不能取回旧句柄。寄生状态仅返回布尔值。 |
+| 已公开类型 | `Speed`、`Sight`。用 `PrimaryWeapon` 或 `SecondaryWeapon` 获取本席武器引用，再查 `Damage`、`Range`、`ROF`。 |
+| 命令 | 非法 `order` 调用同步返回 `Refused`。组合调用内的单位一起接受或拒绝，其他调用独立。`order_result(i, out)` 返回上步已提交指令的决策号、原下标、状态和原因，用制表符分隔。下标从零开始，读到无记录为止。这里没有全量 `on_events` 事件流。 |
 
 ## 如何复核覆盖范围
 

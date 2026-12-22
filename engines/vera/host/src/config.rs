@@ -97,6 +97,8 @@ pub struct MatchConfig {
     /// Own mobile status, passenger manifest and direct boarding requests.
     #[serde(default)]
     pub unit_state: bool,
+    #[serde(default)]
+    pub observations: bool,
     /// Public seat roster and ownership of visible contacts (`player-roster`).
     #[serde(default)]
     pub player_roster: bool,

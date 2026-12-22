@@ -63,7 +63,11 @@ def play(work, arena, host, game, cpp, name, credits, expected, *, module=None, 
     assert row["status"] == ("forfeit" if expected else "timeout")
     assert row["faults"] == ({"p1": expected} if expected else None)
     assert row["workerReasons"] == [reason, None]
-    assert row["ordersSent"][0] == (3 if cap == 3 else 0)
+    expected_orders = 3 if cap == 3 else 0
+    if cap == 2:
+        # The WASM pair is one atomic call after the opening order.
+        expected_orders = 2 if module is None else 1
+    assert row["ordersSent"][0] == expected_orders
     if reason != "module_load":
         assert row["botWorkers"][0] == ("cpp-appcontainer" if module is None else "wasmtime-appcontainer")
         assert 0 < row["peakCommitBytes"][0] <= 256 << 20
@@ -113,10 +117,9 @@ def run(arena, host, game, cpp, toolchain):
         stage = [sys.executable, ROOT / "tools/stage-moonbit.py", "--toolchain", toolchain,
                  "--source", ROOT / "tests/wasm/batch.mbt", "--out", work / "batch"]
         batch = json.loads(subprocess.check_output(stage, cwd=ROOT, timeout=180).splitlines()[-1])
-        for cap, fault in [(3, None), (2, "invalid_action")]:
-            play(*args, f"cpp-batch-{cap}", 6000, fault, cap=cap)
-            play(*args, f"wasm-batch-{cap}", 6000, fault, cap=cap, module=batch,
-                 reason="order_batch" if fault else None)
+        for cap in [3, 2]:
+            play(*args, f"cpp-batch-{cap}", 6000, None, cap=cap)
+            play(*args, f"wasm-batch-{cap}", 6000, None, cap=cap, module=batch)
 
 
 if __name__ == "__main__":

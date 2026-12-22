@@ -34,7 +34,7 @@ def validate(wire):
             and rows["action"][1:] == ["kind", "id", "a", "b"] and tails["product"] == ["ty", "category"],
             "incompatible VR1 contact, terrain or order layout")
     # Runtime code binds these locals and accepts only the current extension grammar.
-    require(tails["own"] == ["mode", "cargo", "garrison", "transport", "state", "veterancy"]
+    require(tails["own"] == ["mode", "cargo", "garrison", "transport", "state", "combat", "veterancy"]
             and tails["contact"] == ["garrison", "owner_field"], "unknown VR1 row extension")
     return limits, rows, tails, values
 

@@ -2,6 +2,37 @@
 
 正式提交只收 C++20 源码及 `bot.json`。先查阅[机器可读接口定义](../examples/cpp-sdk/arena.toml)，从[最小 C++ 模板](../examples/ladder/minimal-cpp-bot/)起步，使用 `ra_arena_bot.hpp` 的 `Value` 和 `run`，或自行实现同一个 [Bot 进程协议 v2](bot-protocol.md)。每席每局独立进程；可在内存中保留自己的策略状态，不通过文件、网络或其他席位共享。战术与生产不要求使用机器学习。
 
+## 指令回执
+
+把本步返回的指令列表存到下一次决策。`orderResults` 中的 `tick` 指向原决策，`index` 是原列表从 0 开始的下标。单条回复的下标为 0。等待没有回执。例子中，第一条指令无效，第二条已入队。
+
+```json
+[{"tick":7,"index":0,"status":"refused","reason":"unknown_action"},
+ {"tick":7,"index":1,"status":"admitted"}]
+```
+
+`submitted` 表示已提交但后端未提供入队结果。`admitted` 只确认引擎接纳，登船是否成功还要看乘客清单。`refused` 表示未执行。检查 `reason` 后再调整策略。
+
+| 原因 | 处理方式 |
+| --- | --- |
+| `wrong_tick`、`invalid_id`、`wait_in_batch` | 使用本步编号和字符串 ID。等待时返回空列表。 |
+| `unknown_action` | 核对本步候选、请求参数、单位能力及目标可见性。 |
+| `duplicate_channel`、`path_conflict` | 同一通道保留第一条有效指令。共用路径节点时检查后续路线。 |
+| `order_limit` | 仅处理前 `maxOrdersPerStep` 项，超出部分合并为一条，指向首个越界下标。 |
+| `engine_validation`、`not_admitted` | 主机未通过校验或引擎没有接纳。重新检查单位和目标状态。 |
+| `late` | 实时模式下超出本次决策截止时间。 |
+
+## 战术观测
+
+支持 `observations-v1` 的 VERA 主机提供以下可选字段。缺失表示未知。旧二进制格式无法表示扩展时，SDK 自动接收 JSON。观测接近 1 MiB 上限时，裁判先省略 `zones`，仍超限再省略地格扩展。
+
+- 本方单位和建筑的 `weaponReady` 表示冷却结束。`target` 使用当前可见对象别名，格目标使用 `targetX/Y`。`targetInRange` 和 `canFireAtTarget` 读取引擎对当前目标的判定。没有公开目标时两者为假。
+- `online` 表示建筑在线。`underConstruction`、`deployed`、`cloaked`、`parasite` 分别表示正在建造、完全展开、完全隐形和被寄生。`facing` 与可选 `turretFacing` 按一圈 256 级编码。`experience` 是截断的百分数，100 为老兵、200 为精英。`experienceBits` 是原始单精度数的 32 位有符号表示。
+- `terrain[].height` 是地格层级。`bridgeDeck` 取 0、1、2，依次表示无桥面、结构桥面、完好的普通桥覆盖物。`obstructed` 检查地面建筑、墙和不可通过的覆盖物。`ore` 是当前剩余矿石或宝石的名义总价值，单位为资金。
+- `passable` 是地表通行位掩码，从最低位起为 Foot、Track、Wheel、Hover、Winged、Float、Amphibious、FloatBeach。它不包含建筑阻挡。
+- `zones` 依次对应 Normal、Crusher、Destroyer、AmphibiousDestroyer、AmphibiousCrusher、Amphibious、Subterrannean、Infantry、InfantryDestroyer、Fly、Water、WaterBeach、CrusherAll。仅比较同一决策同一移动类型的正数。−1 表示没有可用区域。按可见采样内相邻且引擎区域相同的格子编号，桥下地面与桥面分开判断。不同编号可能源于视野或采样缺口。
+- 启用 `match-info-v1` 后，已公开类型的规则包含 `speed`、`sight` 及主副武器 `primaryDamage/Range/Rof`、`secondaryDamage/Range/Rof`。速度为规则原值，视野以格计，射程以 lepton 计（每格 256），射击间隔以帧计。均为基础值，未计入作战时的加成或减免。
+
 ## 国家编号
 
 `bot.json` 的 `sides` 声明所支持的国家；没有指定 `lineup[].side` 等席位覆盖时，裁判使用该声明。按[提交规范](cpp-submission.md)填写 1–10 个互不重复的编号。

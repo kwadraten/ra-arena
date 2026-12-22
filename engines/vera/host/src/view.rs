@@ -1,4 +1,5 @@
 mod unit_state;
+mod observations;
 
 use std::{
     collections::{BTreeMap, HashSet},
@@ -24,7 +25,7 @@ use crate::{
 };
 
 // VR1 fields generated from protocol/transport/vr1.toml. Do not edit marked fields.
-pub const BYTE_CAP: usize = /* limits:bytes */ 500000;
+pub const BYTE_CAP: usize = /* limits:bytes */ 1048576;
 pub const WIRE_MAX: u64 = i32::MAX as u64;
 
 #[derive(Clone, Copy)]
@@ -171,6 +172,7 @@ struct Projection<'a> {
     map_objects: bool,
     transport_cargo: bool,
     unit_state: bool,
+    observations: bool,
     player_roster: bool,
     own_veterancy: bool,
     map_knowledge: bool,
@@ -253,6 +255,9 @@ impl<'a> Projection<'a> {
         }
         if self.map_objects {
             cell_objects(self.checks, cell, &mut row);
+        }
+        if self.observations {
+            observations::terrain(self.checks, cell, &mut row);
         }
         self.cells.push((cell, row));
         self.terrain.insert(cell);
@@ -393,6 +398,10 @@ impl<'a> Projection<'a> {
                 } else {
                     String::new()
                 };
+                let mut combat = String::new();
+                if self.observations {
+                    observations::combat(checks, id, e, category == "building", ty.has_turret, &mut combat);
+                }
                 let veterancy = if self.own_veterancy && category != "building" {
                     use vera20k_core::sim::combat::veterancy::VeterancyRank;
                     match e.veterancy.rank_kind() {
@@ -404,11 +413,11 @@ impl<'a> Projection<'a> {
                     ""
                 };
                 let ok = if orderable {
-                    self.writer.append(&[Budget::Own], format_args!(/* VR1:controlled */ "o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}{transport}{state}{veterancy}\nu\t{id}\t{x}\t{y}\n"))
+                    self.writer.append(&[Budget::Own], format_args!(/* VR1:controlled */ "o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}{transport}{state}{combat}{veterancy}\nu\t{id}\t{x}\t{y}\n"))
                 } else {
                     self.writer.append(
                         &[Budget::Own],
-                        format_args!(/* VR1:own */ "o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}{transport}{state}{veterancy}\n"),
+                        format_args!(/* VR1:own */ "o\t{id}\t{x}\t{y}\t{category}\t{code}\t{hp}\t{max}{mode}{cargo}{garrison}{transport}{state}{combat}{veterancy}\n"),
                     )
                 };
                 if ok {
@@ -997,6 +1006,7 @@ fn project<'a>(
         map_objects: ext.map_objects,
         transport_cargo: ext.transport_cargo || ext.unit_state,
         unit_state: ext.unit_state,
+        observations: ext.observations,
         player_roster: ext.player_roster || ext.public_visuals || map.is_some(),
         own_veterancy: ext.own_veterancy,
         map_knowledge: map.is_some() && live_seat,
@@ -1209,6 +1219,7 @@ mod tests {
             map_objects: true,
             transport_cargo: true,
             unit_state: true,
+            observations: false,
             player_roster: false,
             own_veterancy: false,
             map_knowledge: false,

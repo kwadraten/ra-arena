@@ -120,10 +120,12 @@ pub fn play() -> Unit {
     guard @sdk.cell_sample(511, 511) is Some(tile) else { return }
     guard @sdk.cell_sample(512, 0) is None && @sdk.cell_sample(510, 511) is None else { return }
     if @sdk.frame() == 672 {
+      guard @sdk.bridge_deck(511, 511) == Some(2) else { return }
       guard tile.visible == Some(true) && tile.live_kind == Some(5) && tile.gems_marked else { return }
       guard @sdk.same_bytes(tile.object_name, b"TREE") && @sdk.same_bytes(tile.overlay_name, b"BRIDGE") else { return }
       guard @sdk.cell_sample(1, 1) is Some(lit) && lit.visible == Some(true) && lit.live_kind is None else { return }
     } else {
+      guard @sdk.bridge_deck(511, 511) is None else { return }
       guard tile.visible == Some(false) && tile.live_kind is None && !tile.gems_marked else { return }
       guard tile.object_name is None && tile.overlay_name is None else { return }
     }

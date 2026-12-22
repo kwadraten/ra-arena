@@ -63,12 +63,12 @@ allow = ["type", "tick", "actionId", "actionIds", "log"]
 exclusive = ["actionId", "actionIds"]
 tick = "current_observation"
 order_limit = "maxOrdersPerStep"
-single_null = "invalid_action"
+single_null = "refused"
 batch_null = "protocol_error"
 empty_array = "wait"
 single_wait = "wait"
 log = "string[]"
-invalid_action = ["missing_order", "single_null", "non_string_order", "array_wait", "wrong_tick", "too_many", "unauthorized", "duplicate_channel"]
+refused = ["missing_order", "single_null", "non_string_order", "array_wait", "wrong_tick", "too_many", "unauthorized", "duplicate_channel"]
 protocol_error = ["both_order_fields", "non_array_batch", "malformed_log"]
 
 [error]

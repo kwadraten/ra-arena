@@ -265,6 +265,18 @@ pub fn visible_projectile(index : Int, out : Bytes) -> Int? {
   read_name(NAME_STRING, VISUAL_PROJECTILE + index, out)
 }
 
+/// Previous submission tick, index, status and reason, separated by tabs.
+pub fn order_result(index : Int, out : Bytes) -> Int? {
+  guard index >= 0 && index < 129 else { return None }
+  read_name(NAME_STRING, VISUAL_RECEIPT + index, out)
+}
+
+/// 0 no deck, 1 structural bridge, 2 standing ordinary bridge.
+pub fn bridge_deck(x : Int, y : Int) -> Int? {
+  guard x >= 0 && y >= 0 && x < GRID_SIDE && y < GRID_SIDE else { return None }
+  room_number(VISUAL_DECK + y * GRID_SIDE + x, b"ra-arena/deck-v1/")
+}
+
 /// Current HUD player, type, displayed seconds, separated by tabs.
 pub fn enemy_timer(index : Int, out : Bytes) -> Int? {
   guard index >= 0 && index < 1024 else { return None }

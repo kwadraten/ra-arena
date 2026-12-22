@@ -100,26 +100,44 @@ internal sealed record BotReply(
         Capability is null &&
         (Category is null || BotProtocol.IsCategory(Category));
 
-    internal string[] ResolveOrders(BotView view)
+    internal string[] ResolveOrders(BotView view, out OrderResult[] results)
     {
         if (!ValidAct()) throw BotFault.Create("protocol_error");
         bool batch = ActionIds.ValueKind != JsonValueKind.Undefined;
-        if (Tick != view.Tick || batch && ActionIds.GetArrayLength() > view.MaxOrdersPerStep)
-            throw BotFault.Create("invalid_action");
-
-        string ReadId(JsonElement value) => value.ValueKind == JsonValueKind.String
-            ? value.GetString()! : throw BotFault.Create("invalid_action");
-        string[] ids = batch ? ActionIds.EnumerateArray().Select(ReadId).ToArray() : [ReadId(ActionId)];
         var keys = new HashSet<string>(StringComparer.Ordinal);
         BotProtocol.PathBatch? paths = null;
-        foreach (var id in ids)
+        var accepted = new List<string>();
+        var feedback = new List<OrderResult>();
+        int index = 0;
+        IEnumerable<JsonElement> ids = batch ? ActionIds.EnumerateArray() : [ActionId];
+        foreach (var value in ids)
         {
-            var action = view.Actions.FirstOrDefault(a => a.Id == id) ?? BotProtocol.ResolveRequest(view, id);
-            if (action is null || batch && action.Kind == "wait" || !keys.Add(BotProtocol.BatchKey(action)) ||
-                BotProtocol.ParameterShape(action.Kind) == "path" && !(paths ??= new()).Include(action))
-                throw BotFault.Create("invalid_action");
+            if (index >= view.MaxOrdersPerStep)
+            {
+                feedback.Add(new(view.Tick, index, "refused", "order_limit"));
+                break;
+            }
+            var id = value.ValueKind == JsonValueKind.String ? value.GetString() : null;
+            if (!batch && id == "wait" && Tick == view.Tick) break;
+            var action = string.IsNullOrEmpty(id) ? null :
+                view.Actions.FirstOrDefault(a => a.Id == id) ?? BotProtocol.ResolveRequest(view, id);
+            string? reason = Tick != view.Tick ? "wrong_tick" :
+                string.IsNullOrEmpty(id) ? "invalid_id" :
+                id == "wait" ? "wait_in_batch" :
+                action is null ? "unknown_action" :
+                keys.Contains(BotProtocol.BatchKey(action)) ? "duplicate_channel" :
+                BotProtocol.ParameterShape(action.Kind) == "path" && !(paths ??= new()).Include(action)
+                    ? "path_conflict" : null;
+            if (reason is null)
+            {
+                keys.Add(BotProtocol.BatchKey(action!));
+                accepted.Add(id!);
+            }
+            feedback.Add(new(view.Tick, index++, reason is null ? "submitted" : "refused", reason));
         }
-        return ids is ["wait"] ? [] : ids;
+        if (index == 0 && Tick != view.Tick) feedback.Add(new(view.Tick, 0, "refused", "wrong_tick"));
+        results = feedback.ToArray();
+        return accepted.ToArray();
     }
 
     internal bool ValidLog() => Log.ValueKind == JsonValueKind.Undefined ||

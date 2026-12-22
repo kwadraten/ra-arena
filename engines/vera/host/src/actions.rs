@@ -145,6 +145,7 @@ pub struct Extensions {
     pub map_objects: bool,
     pub transport_cargo: bool,
     pub unit_state: bool,
+    pub observations: bool,
     pub player_roster: bool,
     pub own_veterancy: bool,
     pub map_knowledge: bool,

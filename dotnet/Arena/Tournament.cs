@@ -53,6 +53,7 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
     internal int? TraceSeat => trace?.Seat;
     internal PipelineProfile? Profile => profile;
     internal long ObservationWireBytes => _sessions.Sum(session => session?.ObservationWireBytes ?? 0);
+    internal void Receipt(int seat, string? bits) => _sessions[seat]!.Receipt(bits);
     internal int? ProtocolVersion(int seat) => _sessions[seat]?.ProtocolVersion;
     internal string? WorkerKind(int seat) => _sessions[seat]?.WorkerKind;
     internal string?[] WorkerReasons { get; } = new string?[count];

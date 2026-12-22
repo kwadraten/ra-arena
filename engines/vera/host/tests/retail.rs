@@ -375,8 +375,9 @@ mod extended {
         let ships = [spawn("SAPC", 2u16, 1u16), spawn("SAPC", 3, 1)];
         let troops: Vec<_> = (0u16..40).map(|i| spawn("E2", i % 8, 2 + i / 8)).collect();
         let checks = Checks { sim: &rt.simulation, rules: &rt.resources.rules, owner };
-        let ext = Extensions { unit_state: true, ..Default::default() };
+        let ext = Extensions { unit_state: true, observations: true, ..Default::default() };
         let view = observe_with(&checks, 0, ext);
+        assert!(view.tsv.contains("\tcombat\t") && view.tsv.contains("\tground\t"));
         let old = observe(&checks, 0);
         let mut missing = None;
         for ship in ships {
@@ -3401,6 +3402,20 @@ fn seat_visibility_and_stdio_ack() {
     assert!(tsv.ends_with("VIEW 1\nVR1\t2\tdraw\t0\nv\t6\nEND\n"));
     let replay = ReplayLog::load(&file.0).unwrap();
     assert!(replay.ticks.iter().all(|tick| tick.commands.is_empty()));
+
+    // One invalid actor, one own MCV, and a separate receipt for the opposing seat.
+    cfg.observations = true;
+    cfg.max_orders_per_step = 2;
+    let file = ReplayFile::new();
+    let replies = format!(
+        "BATCH 0 2\tdeploy\t{}\t0\t0\t\tdeploy\t{}\t0\t0\nBATCH 1 1\tdeploy\t{}\t0\t0\nWAIT 0\nWAIT 1\n",
+        own_ids[1], own_ids[0], own_ids[1],
+    );
+    let mut output = Vec::new();
+    run(&cfg, &retail, &file.0, &[Mode::Stdio], &mut replies.as_bytes(), &mut output).unwrap();
+    let tsv = String::from_utf8(output).unwrap();
+    assert!(tsv.contains("RECEIPT 0 2 v1\n") && tsv.contains("RECEIPT 1 1 1\n"),
+        "{:?}", tsv.lines().filter(|l|l.starts_with("RE")).collect::<Vec<_>>());
 }
 
 #[test]

@@ -68,10 +68,12 @@ internal static partial class TraceCommand
                 if (length > NativeView.FileCap) throw new InvalidDataException("Invalid view size");
                 var data = new char[length];
                 if (proc.StandardOutput.ReadBlock(data) != length) throw new InvalidDataException("Truncated projection");
-                var view = NativeView.ParseVera(data, Flag("terrainGems"), mirror, Flag("mapObjects"), Flag("transportCargo"), Flag("unitState"));
+                var view = NativeView.ParseVera(data, Flag("terrainGems"), mirror, Flag("mapObjects"), Flag("transportCargo"), Flag("unitState"), Flag("observations"));
                 var bot = view.Filter(frame / interval, rally, own, contacts, Int(head, "maxOrdersPerStep"));
                 if (!more || frame < Int(records.Current, "frame")) continue;
                 var row = records.Current;
+                if (Optional(row, "orderResults") is {} results)
+                    bot = bot with { OrderResults = results.Deserialize<OrderResult[]>(Program.Json) };
                 if (Optional(row, "matchInfo") is {} update)
                     bot = bot with { MatchInfo = update.Deserialize<MatchInfo>(Program.Json) };
                 var bytes = BotSession.EncodeObservation(bot, Text(row, "format"), ref cap);
@@ -80,7 +82,8 @@ internal static partial class TraceCommand
                     Convert.ToHexString(SHA256.HashData(bytes.Span)) != Text(row,"sha256"))
                     throw new InvalidDataException($"Trace reconstruction mismatch at frame {frame} (check engine and protocol version)");
                 var obj = JsonNode.Parse(row.GetRawText())!.AsObject();
-                obj["observation"] = JsonSerializer.SerializeToNode(bot, BotTrace.Json);
+                obj["observation"] = bytes.Span[0] == (byte)'{' ? JsonNode.Parse(bytes.Span) :
+                    JsonSerializer.SerializeToNode(bot, BotTrace.Json);
                 yield return JsonSerializer.SerializeToElement(obj);
                 more = records.MoveNext();
             }

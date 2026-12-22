@@ -24,7 +24,22 @@ internal sealed record BotUnit(
     int? Ammo = null,
     int? MaxAmmo = null,
     bool? Reloading = null,
-    string[]? Passengers = null);
+    string[]? Passengers = null,
+    bool? WeaponReady = null,
+    string? Target = null,
+    int? TargetX = null,
+    int? TargetY = null,
+    bool? TargetInRange = null,
+    bool? CanFireAtTarget = null,
+    bool? Online = null,
+    bool? UnderConstruction = null,
+    bool? Deployed = null,
+    bool? Cloaked = null,
+    bool? Parasite = null,
+    int? Facing = null,
+    int? TurretFacing = null,
+    int? Experience = null,
+    int? ExperienceBits = null);
 
 internal sealed record Economy(
     int Credits,
@@ -37,7 +52,13 @@ internal sealed record TerrainCell(
     int Kind,
     bool? Gems = null,
     string? Object = null,
-    string? Overlay = null);
+    string? Overlay = null,
+    int? Height = null,
+    int? BridgeDeck = null,
+    bool? Obstructed = null,
+    int? Passable = null,
+    int[]? Zones = null,
+    int? Ore = null);
 
 internal sealed record BotAction(
     string Id,
@@ -114,7 +135,15 @@ internal sealed record PublicTypeRule(
     int? TechLevel = null,
     bool? StartingUnit = null,
     int? BuildLimit = null,
-    string[]? Capabilities = null);
+    string[]? Capabilities = null,
+    int? Speed = null,
+    int? Sight = null,
+    int? PrimaryDamage = null,
+    int? PrimaryRange = null,
+    int? PrimaryRof = null,
+    int? SecondaryDamage = null,
+    int? SecondaryRange = null,
+    int? SecondaryRof = null);
 
 internal sealed record Objective(
     string Id,
@@ -151,6 +180,12 @@ internal sealed record VisibleProjectile(
     int Y,
     int Z);
 
+internal sealed record OrderResult(
+    int Tick,
+    int Index,
+    string Status,
+    string? Reason = null);
+
 internal sealed record BotView(
     int Tick,
     int Frame,
@@ -171,4 +206,5 @@ internal sealed record BotView(
     BotSuperWeaponTimer[]? SuperweaponTimers = null,
     MatchInfo? MatchInfo = null,
     PublicTimer[]? EnemySuperweaponTimers = null,
-    VisibleProjectile[]? EnemyProjectiles = null);
+    VisibleProjectile[]? EnemyProjectiles = null,
+    OrderResult[]? OrderResults = null);

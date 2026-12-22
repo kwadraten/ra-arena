@@ -51,7 +51,7 @@ kinds = [
 
 # Tab-delimited rows terminated by LF. Tail fragments include their own tabs.
 [limits]
-bytes = 500000
+bytes = 1048576
 own = 1024
 terrain = 4096
 contact = 512
@@ -84,7 +84,7 @@ publicTimer = ["S", "house", "sw", "seconds"]
 timer = ["W", "code", "state", "frames"]
 
 [tails]
-own = ["mode", "cargo", "garrison", "transport", "state", "veterancy"]
+own = ["mode", "cargo", "garrison", "transport", "state", "combat", "veterancy"]
 contact = ["garrison", "owner_field"]
 terrain = ["marks"]
 product = ["ty", "category"]

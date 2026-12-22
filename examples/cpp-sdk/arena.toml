@@ -93,12 +93,12 @@ allow = ["type", "tick", "actionId", "actionIds", "log"]
 exclusive = ["actionId", "actionIds"]
 tick = "current_observation"
 order_limit = "maxOrdersPerStep"
-single_null = "invalid_action"
+single_null = "refused"
 batch_null = "protocol_error"
 empty_array = "wait"
 single_wait = "wait"
 log = "string[]"
-invalid_action = ["missing_order", "single_null", "non_string_order", "array_wait", "wrong_tick", "too_many", "unauthorized", "duplicate_channel"]
+refused = ["missing_order", "single_null", "non_string_order", "array_wait", "wrong_tick", "too_many", "unauthorized", "duplicate_channel"]
 protocol_error = ["both_order_fields", "non_array_batch", "malformed_log"]
 
 [messages.error]
@@ -183,6 +183,12 @@ fields = [
   { name = "gems", type = "bool", optional = true, default = "null" },
   { name = "object", type = "string", optional = true, default = "null" },
   { name = "overlay", type = "string", optional = true, default = "null" },
+  { name = "height", type = "i32", optional = true, default = "null" },
+  { name = "bridgeDeck", type = "i32", optional = true, default = "null" },
+  { name = "obstructed", type = "bool", optional = true, default = "null" },
+  { name = "passable", type = "i32", optional = true, default = "null" },
+  { name = "zones", type = "i32[]", optional = true, default = "null" },
+  { name = "ore", type = "i32", optional = true, default = "null" },
 ]
 
 [observation.types.Production]
@@ -227,6 +233,21 @@ fields = [
   { name = "maxAmmo", type = "i32", optional = true, default = "null" },
   { name = "reloading", type = "bool", optional = true, default = "null" },
   { name = "passengers", type = "string[]", optional = true, default = "null" },
+  { name = "weaponReady", type = "bool", optional = true, default = "null" },
+  { name = "target", type = "string", optional = true, default = "null" },
+  { name = "targetX", type = "i32", optional = true, default = "null" },
+  { name = "targetY", type = "i32", optional = true, default = "null" },
+  { name = "targetInRange", type = "bool", optional = true, default = "null" },
+  { name = "canFireAtTarget", type = "bool", optional = true, default = "null" },
+  { name = "online", type = "bool", optional = true, default = "null" },
+  { name = "underConstruction", type = "bool", optional = true, default = "null" },
+  { name = "deployed", type = "bool", optional = true, default = "null" },
+  { name = "cloaked", type = "bool", optional = true, default = "null" },
+  { name = "parasite", type = "bool", optional = true, default = "null" },
+  { name = "facing", type = "i32", optional = true, default = "null" },
+  { name = "turretFacing", type = "i32", optional = true, default = "null" },
+  { name = "experience", type = "i32", optional = true, default = "null" },
+  { name = "experienceBits", type = "i32", optional = true, default = "null" },
 ]
 
 [observation.types.ExploredRow]
@@ -246,6 +267,14 @@ fields = [
   { name = "type", type = "string", optional = true, default = "null" },
   { name = "category", type = "string", optional = true, default = "null" },
   { name = "target", type = "string", optional = true, default = "null" },
+]
+
+[observation.types.OrderResult]
+fields = [
+  { name = "tick", type = "i32", unit = "decision" },
+  { name = "index", type = "i32" },
+  { name = "status", type = "string" },
+  { name = "reason", type = "string", optional = true, default = "null" },
 ]
 
 [observation.types.BotView]
@@ -270,6 +299,7 @@ fields = [
   { name = "matchInfo", type = "MatchInfo", optional = true, default = "null" },
   { name = "enemySuperweaponTimers", type = "PublicTimer[]", optional = true, default = "null" },
   { name = "enemyProjectiles", type = "VisibleProjectile[]", optional = true, default = "null" },
+  { name = "orderResults", type = "OrderResult[]", optional = true, default = "null" },
 ]
 
 [observation.types.PublicTimer]
@@ -344,6 +374,14 @@ fields = [
   { name = "startingUnit", type = "bool", optional = true, default = "null" },
   { name = "buildLimit", type = "i32", optional = true, default = "null" },
   { name = "capabilities", type = "string[]", optional = true, default = "null" },
+  { name = "speed", type = "i32", optional = true, default = "null" },
+  { name = "sight", type = "i32", optional = true, default = "null" },
+  { name = "primaryDamage", type = "i32", optional = true, default = "null" },
+  { name = "primaryRange", type = "i32", optional = true, default = "null" },
+  { name = "primaryRof", type = "i32", optional = true, default = "null" },
+  { name = "secondaryDamage", type = "i32", optional = true, default = "null" },
+  { name = "secondaryRange", type = "i32", optional = true, default = "null" },
+  { name = "secondaryRof", type = "i32", optional = true, default = "null" },
 ]
 
 [observation.types.Objective]
@@ -466,6 +504,12 @@ rows_null = 65535
 max_rows = 8192
 economy_presence = "u8"
 terrain = "i32_bytes_grid1"
+
+[view.json_only]
+BotView = ["orderResults"]
+BotUnit = ["weaponReady", "target", "targetX", "targetY", "targetInRange", "canFireAtTarget", "online", "underConstruction", "deployed", "cloaked", "parasite", "facing", "turretFacing", "experience", "experienceBits"]
+PublicTypeRule = ["speed", "sight", "primaryDamage", "primaryRange", "primaryRof", "secondaryDamage", "secondaryRange", "secondaryRof"]
+TerrainCell = ["height", "bridgeDeck", "obstructed", "passable", "zones", "ore"]
 
 [view.layout]
 BotView = ["tick", "frame", "maxOrdersPerStep", "rally", "economy", "units", "buildings", "enemies", "neutralBuildings", "actions", "production", "superweapons", "players", "allies", "exploredTerrain", "superweaponTimers", "enemySuperweaponTimers", "enemyProjectiles", "terrain"]

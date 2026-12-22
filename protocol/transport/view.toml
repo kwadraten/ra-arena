@@ -16,6 +16,12 @@ max_rows = 8192
 economy_presence = "u8"
 terrain = "i32_bytes_grid1"
 
+[json_only]
+BotView = ["orderResults"]
+BotUnit = ["weaponReady", "target", "targetX", "targetY", "targetInRange", "canFireAtTarget", "online", "underConstruction", "deployed", "cloaked", "parasite", "facing", "turretFacing", "experience", "experienceBits"]
+PublicTypeRule = ["speed", "sight", "primaryDamage", "primaryRange", "primaryRof", "secondaryDamage", "secondaryRange", "secondaryRof"]
+TerrainCell = ["height", "bridgeDeck", "obstructed", "passable", "zones", "ore"]
+
 [layout]
 BotView = ["tick", "frame", "maxOrdersPerStep", "rally", "economy", "units", "buildings", "enemies", "neutralBuildings", "actions", "production", "superweapons", "players", "allies", "exploredTerrain", "superweaponTimers", "enemySuperweaponTimers", "enemyProjectiles", "terrain"]
 PublicTimer = ["player", "type", "displaySecondsRemaining"]

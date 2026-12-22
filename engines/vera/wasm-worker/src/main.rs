@@ -277,11 +277,7 @@ fn main() -> Result<()> {
                 "tick": tick, "callbacks": costs, "operations": operation_limit - remaining
             }));
         }
-        let reply = if seat.refused {
-            serde_json::json!({"type":"error","category":"invalid_action","message":"order_batch"})
-        } else {
-            serde_json::json!({"type":"act","tick":tick,"actionIds":seat.pending})
-        };
+        let reply = serde_json::json!({"type":"act","tick":tick,"actionIds":seat.pending});
         writeln!(output, "{reply}")?;
         output.flush()?;
     }

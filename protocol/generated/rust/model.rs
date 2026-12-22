@@ -45,6 +45,36 @@ pub struct BotUnit {
     pub reloading: Option<bool>,
     #[serde(rename = "passengers", skip_serializing_if = "Option::is_none")]
     pub passengers: Option<Vec<String>>,
+    #[serde(rename = "weaponReady", skip_serializing_if = "Option::is_none")]
+    pub weapon_ready: Option<bool>,
+    #[serde(rename = "target", skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(rename = "targetX", skip_serializing_if = "Option::is_none")]
+    pub target_x: Option<i32>,
+    #[serde(rename = "targetY", skip_serializing_if = "Option::is_none")]
+    pub target_y: Option<i32>,
+    #[serde(rename = "targetInRange", skip_serializing_if = "Option::is_none")]
+    pub target_in_range: Option<bool>,
+    #[serde(rename = "canFireAtTarget", skip_serializing_if = "Option::is_none")]
+    pub can_fire_at_target: Option<bool>,
+    #[serde(rename = "online", skip_serializing_if = "Option::is_none")]
+    pub online: Option<bool>,
+    #[serde(rename = "underConstruction", skip_serializing_if = "Option::is_none")]
+    pub under_construction: Option<bool>,
+    #[serde(rename = "deployed", skip_serializing_if = "Option::is_none")]
+    pub deployed: Option<bool>,
+    #[serde(rename = "cloaked", skip_serializing_if = "Option::is_none")]
+    pub cloaked: Option<bool>,
+    #[serde(rename = "parasite", skip_serializing_if = "Option::is_none")]
+    pub parasite: Option<bool>,
+    #[serde(rename = "facing", skip_serializing_if = "Option::is_none")]
+    pub facing: Option<i32>,
+    #[serde(rename = "turretFacing", skip_serializing_if = "Option::is_none")]
+    pub turret_facing: Option<i32>,
+    #[serde(rename = "experience", skip_serializing_if = "Option::is_none")]
+    pub experience: Option<i32>,
+    #[serde(rename = "experienceBits", skip_serializing_if = "Option::is_none")]
+    pub experience_bits: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -71,6 +101,18 @@ pub struct TerrainCell {
     pub object_: Option<String>,
     #[serde(rename = "overlay", skip_serializing_if = "Option::is_none")]
     pub overlay: Option<String>,
+    #[serde(rename = "height", skip_serializing_if = "Option::is_none")]
+    pub height: Option<i32>,
+    #[serde(rename = "bridgeDeck", skip_serializing_if = "Option::is_none")]
+    pub bridge_deck: Option<i32>,
+    #[serde(rename = "obstructed", skip_serializing_if = "Option::is_none")]
+    pub obstructed: Option<bool>,
+    #[serde(rename = "passable", skip_serializing_if = "Option::is_none")]
+    pub passable: Option<i32>,
+    #[serde(rename = "zones", skip_serializing_if = "Option::is_none")]
+    pub zones: Option<Vec<i32>>,
+    #[serde(rename = "ore", skip_serializing_if = "Option::is_none")]
+    pub ore: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -225,6 +267,22 @@ pub struct PublicTypeRule {
     pub build_limit: Option<i32>,
     #[serde(rename = "capabilities", skip_serializing_if = "Option::is_none")]
     pub capabilities: Option<Vec<String>>,
+    #[serde(rename = "speed", skip_serializing_if = "Option::is_none")]
+    pub speed: Option<i32>,
+    #[serde(rename = "sight", skip_serializing_if = "Option::is_none")]
+    pub sight: Option<i32>,
+    #[serde(rename = "primaryDamage", skip_serializing_if = "Option::is_none")]
+    pub primary_damage: Option<i32>,
+    #[serde(rename = "primaryRange", skip_serializing_if = "Option::is_none")]
+    pub primary_range: Option<i32>,
+    #[serde(rename = "primaryRof", skip_serializing_if = "Option::is_none")]
+    pub primary_rof: Option<i32>,
+    #[serde(rename = "secondaryDamage", skip_serializing_if = "Option::is_none")]
+    pub secondary_damage: Option<i32>,
+    #[serde(rename = "secondaryRange", skip_serializing_if = "Option::is_none")]
+    pub secondary_range: Option<i32>,
+    #[serde(rename = "secondaryRof", skip_serializing_if = "Option::is_none")]
+    pub secondary_rof: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -298,6 +356,18 @@ pub struct VisibleProjectile {
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct OrderResult {
+    #[serde(rename = "tick")]
+    pub tick: i32,
+    #[serde(rename = "index")]
+    pub index: i32,
+    #[serde(rename = "status")]
+    pub status: String,
+    #[serde(rename = "reason", skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct BotView {
     #[serde(rename = "tick")]
     pub tick: i32,
@@ -339,6 +409,8 @@ pub struct BotView {
     pub enemy_superweapon_timers: Option<Vec<PublicTimer>>,
     #[serde(rename = "enemyProjectiles", skip_serializing_if = "Option::is_none")]
     pub enemy_projectiles: Option<Vec<VisibleProjectile>>,
+    #[serde(rename = "orderResults", skip_serializing_if = "Option::is_none")]
+    pub order_results: Option<Vec<OrderResult>>,
 }
 
 #[allow(dead_code)]

@@ -287,7 +287,12 @@ fn run_match(
         }
         review_pending.clear();
         deliveries.clear();
-        let mut receipt = None;
+        enum Receipt {
+            Command(usize),
+            NoOp,
+            Invalid,
+        }
+        let mut receipts = Vec::new();
         if frame.is_multiple_of(cfg.interval_frames) {
             for (seat, &owner) in controlled.iter().enumerate() {
                 let view_started = profile.then(Instant::now);
@@ -364,13 +369,28 @@ fn run_match(
                 let start = commands.len();
                 let mut paths = actions::paths::Batch::default();
                 let planned: Vec<_> = orders.iter().filter(|o| o.kind.path()).map(|o| o.subject).collect();
-                let mut rejected = !batch_shape_valid(&orders, cfg.max_orders_per_step)
-                    || !planned.is_empty() && !sim.planning_selection_has_capacity(owner, &planned);
-                let mut positions = (receipt_seat == Some(seat) && !orders.is_empty())
+                let capacity = planned.is_empty() || sim.planning_selection_has_capacity(owner, &planned);
+                let shape_ok = batch_shape_valid(&orders, cfg.max_orders_per_step);
+                let mut rejected = !cfg.observations && (!shape_ok || !capacity);
+                let mut valid_prefix = Vec::new();
+                let mut positions = (mode(modes, seat) == Mode::Stdio && !orders.is_empty()
+                    && (cfg.observations || receipt_seat == Some(seat)))
                     .then(|| Vec::with_capacity(orders.len()));
                 let review_start = review_pending.len();
                 for (batch_index, order) in orders.into_iter().enumerate() {
+                    // The referee already checks shape. Isolate conflicts from
+                    // other orders even for a direct stdio controller.
+                    if cfg.observations && !shape_ok {
+                        valid_prefix.push(order.clone());
+                        if batch_index >= cfg.max_orders_per_step ||
+                            !batch_shape_valid(&valid_prefix, cfg.max_orders_per_step) {
+                            valid_prefix.pop();
+                            if let Some(rows) = positions.as_mut() { rows.push(Receipt::Invalid); }
+                            continue;
+                        }
+                    }
                     if !rejected
+                        && (capacity || !order.kind.path())
                         && view.offers(&order)
                         && (!matches!(
                             order.kind.scope(),
@@ -389,7 +409,7 @@ fn run_match(
                                     || (ext.unit_state && order.kind == actions::Kind::Board)).then_some(None))
                         };
                         if let Some(Some(command)) = request {
-                            if let Some(rows) = positions.as_mut() { rows.push(Some(commands.len())); }
+                            if let Some(rows) = positions.as_mut() { rows.push(Receipt::Command(commands.len())); }
                             if review.is_some() {
                                 review_pending.push((commands.len(), review::describe(
                                     &checks, &game.owners, ext, batch_index, &order, &command,
@@ -397,10 +417,14 @@ fn run_match(
                             }
                             commands.push(CommandEnvelope::new(owner, frame + 1, command));
                         } else if request.is_some() {
-                            if let Some(rows) = positions.as_mut() { rows.push(None); }
+                            if let Some(rows) = positions.as_mut() { rows.push(Receipt::NoOp); }
+                        } else if cfg.observations {
+                            if let Some(rows) = positions.as_mut() { rows.push(Receipt::Invalid); }
                         } else {
                             rejected = true;
                         }
+                    } else if cfg.observations && !rejected {
+                        if let Some(rows) = positions.as_mut() { rows.push(Receipt::Invalid); }
                     } else {
                         rejected = true;
                     }
@@ -417,7 +441,7 @@ fn run_match(
                         pending_commits.push(owner);
                     }
                     if let Some(rows) = positions {
-                        receipt = Some((seat, ack[seat], rows));
+                        receipts.push((seat, ack[seat], rows));
                     }
                 }
             }
@@ -469,7 +493,7 @@ fn run_match(
                 review_pending.retain(|(i, _)| links.complete(*i, &commands, &accepted));
                 review::admitted(out, &mut review_pending, &commands, &accepted)?;
             }
-            if let Some((seat, seq, positions)) = receipt {
+            for (seat, seq, positions) in receipts {
                 // Report just the ordered admission bits for this seat. Never emit
                 // engine IDs, target state, or other seats' commands in a receipt.
                 let mut available: Vec<_> = accepted
@@ -477,8 +501,11 @@ fn run_match(
                     .filter(|cmd| cmd.owner == game.owners[seat])
                     .collect();
                 let bits: String = positions.into_iter().map(|position| {
-                        let Some(command) = position.filter(|&i| links.complete(i, &commands, &accepted))
-                            .map(|i| &commands[i]) else { return '0'; };
+                        let command = match position {
+                            Receipt::Invalid => return 'v',
+                            Receipt::Command(i) if links.complete(i, &commands, &accepted) => &commands[i],
+                            _ => return '0',
+                        };
                         if let Some(index) =
                             available.iter().position(|candidate| *candidate == command)
                         {
@@ -815,6 +842,7 @@ pub fn view_extensions(cfg: &MatchConfig) -> Extensions {
         map_objects: cfg.map_objects,
         transport_cargo: cfg.transport_cargo || cfg.unit_state,
         unit_state: cfg.unit_state,
+        observations: cfg.observations,
         player_roster: cfg.player_roster,
         own_veterancy: cfg.own_veterancy,
         map_knowledge: cfg.map_knowledge,

@@ -53,6 +53,10 @@ def query_map(profile, fields, caps):
     for name in profile["type_strings"].keys() - {"base", "stride"}:
         fn = "rule_" + caps(name).lower()
         rules[name] = [fn + "_count", fn + "_at"] if fields["PublicTypeRule"][name]["type"].endswith("[]") else [fn]
+    for name in ['speed', 'sight', 'primaryDamage', 'primaryRange', 'primaryRof', 'secondaryDamage', 'secondaryRange', 'secondaryRof']:
+        rules[name] = ["get:" + name.capitalize()] if name in ("speed", "sight") else [
+            "get:" + ("PrimaryWeapon" if name.startswith("primary") else "SecondaryWeapon"),
+            "get:" + ("ROF" if name.endswith("Rof") else "Range" if name.endswith("Range") else "Damage")]
     require(rules.keys() == fields["PublicTypeRule"].keys(), "unmapped type rule")
     rules = dict(sorted(rules.items()))
     rules["stockPrerequisitesMet"] = ["prerequisites_met"]
@@ -93,7 +97,7 @@ def compile_support(base, table, model, caps, rust, moon):
                                   "on_frame": "required_each_decision"}, "invalid worker lifecycle")
     for name, rule in properties.items():
         require(isinstance(rule, dict) and set(rule) <= {"reference", "source", "access"}
-                and rule.get("reference") in ("global", "object", "cell", "type", "house", "super")
+                and rule.get("reference") in ("global", "object", "cell", "type", "house", "super", "weapon")
                 and rule.get("access") in (None, "seat_reference", "class_string_id", "own_only",
                     "public_roster", "seat_filter", "current_handle", "quantized_percent", "base_credits", "fully_charged_only", "known_static_kind", "explored_not_current_sight",
                     "positive_place_filter_only", "queue_total", "current_product")

@@ -12,7 +12,6 @@ impl Seat {
     fn resolve(&self, house: i64, order: &Order) -> Option<(Vec<String>, Option<String>)> {
         let view = self.snapshot.as_ref()?;
         if house != REF_HOUSE
-            || self.refused
             || self.pending.len() + order.units.len().max(1)
                 > view.max_orders_per_step.clamp(0, MAX_DECISION_ORDERS) as usize
         {

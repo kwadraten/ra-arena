@@ -14,6 +14,7 @@ internal sealed class TraceStep(int step, int frame)
     internal int ObservationParts;
     internal JsonElement? Reply;
     internal string[] Chosen = [];
+    internal OrderResult[] Validation = [];
     internal string? Fault;
     internal string[] Log = [];
     internal bool Late;
@@ -33,6 +34,21 @@ internal sealed class TraceStep(int step, int frame)
         {
             var action = view.Actions.FirstOrDefault(a => a.Id == id) ?? NativeView.ResolveRequest(view, id);
             return new TraceOrder(id, action?.Kind, action?.Type);
+        }).ToArray();
+    }
+
+    internal TraceOrder[] WithRefusals()
+    {
+        if (!Validation.Any(r => r.Status == "refused")) return Orders;
+        var original = Reply is { ValueKind: JsonValueKind.Array } array
+            ? array.EnumerateArray().Take(Validation.Length).ToArray() : [Reply ?? default];
+        int submitted = 0;
+        return Validation.Select(r =>
+        {
+            if (r.Status != "refused" && submitted < Orders.Length) return Orders[submitted++];
+            string id = r.Index < original.Length && original[r.Index].ValueKind == JsonValueKind.String
+                ? original[r.Index].GetString()! : "";
+            return new TraceOrder(id, null, null, "rejected", r.Reason);
         }).ToArray();
     }
 
@@ -152,6 +168,11 @@ internal sealed class BotTrace : IDisposable
                 w.WriteString("sha256", Convert.ToHexString(hash));
                 w.WriteString("format", row.Format ?? "json");
                 w.WriteNumber("observationBytes", observation.Length);
+                if (row.View?.OrderResults is { } results)
+                {
+                    w.WritePropertyName("orderResults");
+                    JsonSerializer.Serialize(w, results, Json);
+                }
                 if (row.View?.MatchInfo is { } update)
                 {
                     w.WritePropertyName("matchInfo");
@@ -189,7 +210,7 @@ internal sealed class BotTrace : IDisposable
             w.WritePropertyName("reply");
             if (complete && row.Reply is { } reply) reply.WriteTo(w); else w.WriteNullValue();
             w.WritePropertyName("outcomes");
-            JsonSerializer.Serialize(w, row.Orders, Json);
+            JsonSerializer.Serialize(w, row.WithRefusals(), Json);
             if (row.Late) w.WriteBoolean("late", true);
             if (!complete) w.WriteBoolean("incomplete", true);
             if (complete)

@@ -106,20 +106,6 @@ INPUT = r"""
 """
 
 OUTPUT = r"""
-        if (!orders.empty()) {
-            if (orders.size() > static_cast<std::size_t>(max_orders))
-                return detail::fail("runtime_error",
-                                    "orders exceed @LIMIT@");
-            for (const std::string& id : orders) {
-                if (id.empty())
-                    return detail::fail("runtime_error", "empty order string");
-                if (id == "@WAIT@")
-                    return detail::fail(
-                        "runtime_error",
-                        "\"@WAIT@\" must not appear inside orders; return {} instead");
-            }
-        }
-
         const std::string act = detail::build_act(view, orders);
         if (act.size() > kMaxReplyBytes)
             return detail::fail("runtime_error", "act reply exceeds @BYTES@");

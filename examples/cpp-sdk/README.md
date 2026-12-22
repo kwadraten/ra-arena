@@ -107,7 +107,7 @@ cl /std:c++20 /O2 /EHsc main.cpp /Fe:bot.exe
 
 `run` 负责握手和决策循环。用 `decide(const Value&, const TerrainGrid&)` 同时读取地形，`grid.kind_at(x, y)` 在没有样本时返回 `-1`。格网只在当前回调内有效。
 
-检查 [arena.toml](arena.toml) 的 `messages.limits`、`messages.act` 和 `profile.json_depth` 了解帧边界、回复要求和 SDK 本地解析深度。策略返回空向量表示等待。SDK 会拒绝空字符串、数组里的 `wait` 和超限回复。若回调抛异常，SDK 回报运行错误并退出。
+检查 [arena.toml](arena.toml) 的 `messages.limits`、`messages.act` 和 `profile.json_depth` 了解帧边界、回复要求和 SDK 本地解析深度。策略返回空向量表示等待。空字符串、数组里的 `wait` 和超过条数上限的指令会在下一步 `orderResults` 返回拒绝原因。单条回复仍有字节上限。若回调抛异常，SDK 回报运行错误并退出。
 
 ## 注意事项
 
@@ -115,7 +115,7 @@ cl /std:c++20 /O2 /EHsc main.cpp /Fe:bot.exe
 - `string()` 返回的 `string_view` 和 `view` 本身只在回调内有效；跨步保存请复制为
   `std::string`——别名/action id 本身也不允许跨步复用。
 - v2 的 `actionIds` 条目数不得超过观测的 `maxOrdersPerStep`；同一本方对象、同一
-  生产类别每步最多一条命令，超出判 `invalid_action`。
+  生产类别每步最多一条命令，冲突时保留首条有效命令。
 - 响应里不要使用 `actionId`+`actionIds` 混合、不要给 `error` 加额外字段。
 - 时间预算：决策含解析序列化共享 CPU/墙钟预算（默认 CPU 600 ms、软墙钟 2000 ms、
   硬墙钟 10000 ms），`decide` 内避免 O(n²) 全量枚举。

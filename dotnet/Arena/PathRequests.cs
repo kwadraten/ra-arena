@@ -49,7 +49,10 @@ internal static partial class BotProtocol
             {
                 (string, (int, int))? next = i + 1 < points.Length ? (request.Kind, points[i + 1]) : null;
                 if (_successors.TryGetValue(points[i], out var prior) && prior != next) return false;
-                _successors[points[i]] = next;
+            }
+            for (int i = 0; i < points.Length; ++i)
+            {
+                _successors[points[i]] = i + 1 < points.Length ? (request.Kind, points[i + 1]) : null;
             }
             return true;
         }

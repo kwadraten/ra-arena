@@ -332,7 +332,7 @@ internal static class ProtocolTest
         }) require(NativeView.ResolveRequest(routing, token) is null, $"invalid path {token}");
         foreach (string other in new[] { "r:2:stop:u1", "r:2:march_path:u2:7:11:25:36:60:59",
                                          "r:2:march_path:u2:7:11:25:36", "r:2:attack_march_path:u2:7:11:25:36:50:49" })
-            await BotPackagingTest.ExpectFaultAsync("ids", "invalid_action", routing, require, route, other);
+            await BotPackagingTest.ExpectOutcomeAsync("ids", "refused", routing, require, route, other);
         const string follower = "r:2:march_path:u2:8:11:25:36:50:49";
         using (var worker = await BotPackagingTest.Start("ids", route, follower))
             require((await worker.DecideOrdersAsync(routing, 2000, default)) is [route, follower],
@@ -368,27 +368,34 @@ internal static class ProtocolTest
                        new("q", "cancel", Category: "vehicle"), new("i", "produce", Category: "infantry")],
             Superweapons = [.. view.Superweapons!, new("Other", "none")],
         };
+        using (var mixed = await BotPackagingTest.Start("ids", "unknown", "p", "i", "q"))
+        {
+            require((await mixed.DecideOrdersAsync(batch, 2000, default)) is ["p", "i"], "keep valid orders");
+            mixed.Receipt("1v");
+            require(mixed.Results is [{ Index: 0, Reason: "unknown_action" }, { Index: 1, Status: "admitted" },
+                { Index: 2, Reason: "engine_validation" }, { Index: 3, Reason: "order_limit" }], "original receipt indices");
+        }
         using (var worker = await BotPackagingTest.Start("ids", "p", "i", "r:2:superweapon:Other"))
             require((await worker.DecideOrdersAsync(batch, 2000, default)) is ["p", "i", "r:2:superweapon:Other"],
                     "different production channels preserve order");
         foreach (string[] ids in new string[][] {
             ["a2_0", "r:2:march:u1:9:10"], ["p", "q"], ["r:2:superweapon:SW:9:10", "r:2:superweapon:Other"],
             ["p", "i", "a2_0", "r:2:superweapon:Other"], ["r:1:march:u1:9:10"],
-        }) await BotPackagingTest.ExpectFaultAsync("ids", "invalid_action", batch, require, ids);
+        }) await BotPackagingTest.ExpectOutcomeAsync("ids", "refused", batch, require, ids);
         foreach (var (raw, category) in new[] {
             ("""{"type":"act","tick":2,"actionIds":[],"actionId":"wait"}""", "protocol_error"),
             ("""{"type":"act","tick":2,"actionIds":[],"actionId":null}""", "protocol_error"),
-            ("""{"type":"act","tick":2,"actionIds":[null]}""", "invalid_action"),
-            ("""{"type":"act","tick":2,"actionIds":["wait"]}""", "invalid_action"),
+            ("""{"type":"act","tick":2,"actionIds":[null]}""", "refused"),
+            ("""{"type":"act","tick":2,"actionIds":["wait"]}""", "refused"),
             ("""{"type":"act","tick":2,"actionIds":[],"log":null}""", "protocol_error"),
-            ("""{"type":"act","tick":1,"actionIds":[]}""", "invalid_action"),
+            ("""{"type":"act","tick":1,"actionIds":[]}""", "refused"),
             ("""{"type":"act","tick":2,"actionIds":null}""", "protocol_error"),
-            ("""{"type":"act","tick":2,"actionId":null}""", "invalid_action"),
-            ("""{"type":"act","tick":2}""", "invalid_action"),
+            ("""{"type":"act","tick":2,"actionId":null}""", "refused"),
+            ("""{"type":"act","tick":2}""", "refused"),
             ("""{"type":"act","tick":2,"actionIds":[],"future":1}""", "protocol_error"),
             ("""{"type":"error","category":"unknown"}""", "protocol_error"),
             ("""{"type":"error","category":"cpu_limit"}""", "cpu_limit"),
-        }) await BotPackagingTest.ExpectFaultAsync("raw", category, batch, require, raw);
+        }) await BotPackagingTest.ExpectOutcomeAsync("raw", category, batch, require, raw);
 
         foreach (int limit in new[] { 4096, 16384 })
         {

@@ -9,7 +9,7 @@
 | 行 | 固定字段 | 扩展 |
 | --- | --- | --- |
 | `u` | id x y | — |
-| `o` | id x y category code hp max | mode cargo garrison transport state veterancy |
+| `o` | id x y category code hp max | mode cargo garrison transport state combat veterancy |
 | `p` | credits output drain | — |
 | `t` | x y kind | marks |
 | `r` | x y | — |
@@ -31,7 +31,7 @@
 
 | 预算 | 上限 |
 | --- | ---: |
-| `bytes` | 500000 |
+| `bytes` | 1048576 |
 | `own` | 1024 |
 | `terrain` | 4096 |
 | `contact` | 512 |

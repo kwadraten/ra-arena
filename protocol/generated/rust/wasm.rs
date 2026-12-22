@@ -19,7 +19,7 @@ pub const MAX_CLAUSES: u64 = 16;
 pub const MAX_SCAN: u64 = 16384;
 pub const IMPORTS: &[&str] = &["frame", "get", "get_many", "find", "order", "random", "lookup", "name_of", "has_kind", "log"];
 pub const CALLBACKS: &[&str] = &["vera_init", "on_scenario_start", "on_frame"];
-pub const PROPERTIES: &[&str] = &["SeatHouse", "Frame", "IsHuman", "PlayerCount", "Name", "Country", "Index", "Relation", "Visible", "ProductionQueued", "Owner", "Category", "HealthPercent", "OnMap", "Cell", "LandType", "Revealed", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Ready", "ChargePercent", "Rank", "Mission", "Moving", "Destination", "Ammo", "Storage", "PassengerCount", "TransportSpaceLeft", "TechLevel", "Factory.Building.Type", "Factory.Building.Progress", "Factory.Building.Ready", "Factory.Building.Queued", "Factory.Defense.Type", "Factory.Defense.Progress", "Factory.Defense.Ready", "Factory.Defense.Queued", "Factory.Infantry.Type", "Factory.Infantry.Progress", "Factory.Infantry.Ready", "Factory.Infantry.Queued", "Factory.Vehicle.Type", "Factory.Vehicle.Progress", "Factory.Vehicle.Ready", "Factory.Vehicle.Queued", "Factory.Naval.Type", "Factory.Naval.Progress", "Factory.Naval.Ready", "Factory.Naval.Queued", "Factory.Aircraft.Type", "Factory.Aircraft.Progress", "Factory.Aircraft.Ready", "Factory.Aircraft.Queued"];
+pub const PROPERTIES: &[&str] = &["SeatHouse", "Frame", "IsHuman", "PlayerCount", "Name", "Country", "Index", "Relation", "Visible", "ProductionQueued", "Owner", "Category", "HealthPercent", "OnMap", "Cell", "LandType", "Revealed", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Ready", "ChargePercent", "Rank", "Mission", "Moving", "Destination", "Ammo", "Storage", "PassengerCount", "TransportSpaceLeft", "TechLevel", "WeaponReady", "TargetInRange", "CanFireAtTarget", "Online", "UnderConstruction", "Deployed", "Cloaked", "Parasite", "Facing", "TurretFacing", "Experience", "Target", "Height", "Ore", "Obstructed", "Passable.Foot", "Passable.Track", "Passable.Wheel", "Passable.Hover", "Passable.Winged", "Passable.Float", "Passable.Amphibious", "Passable.FloatBeach", "Zone.Normal", "Zone.Crusher", "Zone.Destroyer", "Zone.AmphibiousDestroyer", "Zone.AmphibiousCrusher", "Zone.Amphibious", "Zone.Subterrannean", "Zone.Infantry", "Zone.InfantryDestroyer", "Zone.Fly", "Zone.Water", "Zone.WaterBeach", "Zone.CrusherAll", "Speed", "Sight", "PrimaryWeapon", "SecondaryWeapon", "Damage", "Range", "ROF", "Factory.Building.Type", "Factory.Building.Progress", "Factory.Building.Ready", "Factory.Building.Queued", "Factory.Defense.Type", "Factory.Defense.Progress", "Factory.Defense.Ready", "Factory.Defense.Queued", "Factory.Infantry.Type", "Factory.Infantry.Progress", "Factory.Infantry.Ready", "Factory.Infantry.Queued", "Factory.Vehicle.Type", "Factory.Vehicle.Progress", "Factory.Vehicle.Ready", "Factory.Vehicle.Queued", "Factory.Naval.Type", "Factory.Naval.Progress", "Factory.Naval.Ready", "Factory.Naval.Queued", "Factory.Aircraft.Type", "Factory.Aircraft.Progress", "Factory.Aircraft.Ready", "Factory.Aircraft.Queued"];
 pub const RELATION_SELF: i64 = 0;
 pub const RELATION_ALLY: i64 = 1;
 pub const RELATION_ENEMY: i64 = 2;
@@ -83,13 +83,23 @@ pub const PROP_HEALTH_PERCENT: i32 = 5;
 pub const PROP_CELL: i32 = 9;
 pub const PROP_LAND_TYPE: i32 = 11;
 pub const PROP_MISSION: i32 = 12;
+pub const PROP_TARGET: i32 = 13;
 pub const PROP_RANK: i32 = 14;
+pub const PROP_EXPERIENCE: i32 = 15;
 pub const PROP_AMMO: i32 = 16;
 pub const PROP_STORAGE: i32 = 17;
 pub const PROP_PASSENGER_COUNT: i32 = 19;
 pub const PROP_TRANSPORT_SPACE_LEFT: i32 = 20;
+pub const PROP_CLOAKED: i32 = 25;
 pub const PROP_MOVING: i32 = 26;
+pub const PROP_FACING: i32 = 27;
+pub const PROP_TURRET_FACING: i32 = 28;
+pub const PROP_ONLINE: i32 = 30;
 pub const PROP_RELATION: i32 = 32;
+pub const PROP_TARGET_IN_RANGE: i32 = 34;
+pub const PROP_CAN_FIRE_AT_TARGET: i32 = 35;
+pub const PROP_PRIMARY_WEAPON: i32 = 50;
+pub const PROP_SECONDARY_WEAPON: i32 = 51;
 pub const PROP_NAME: i32 = 78;
 pub const PROP_COUNTRY: i32 = 79;
 pub const PROP_INDEX: i32 = 81;
@@ -99,17 +109,36 @@ pub const PROP_POWER_DRAIN: i32 = 84;
 pub const PROP_TECH_LEVEL: i32 = 86;
 pub const PROP_IS_DEFEATED: i32 = 87;
 pub const PROP_IS_HUMAN: i32 = 88;
+pub const PROP_HEIGHT: i32 = 93;
+pub const PROP_ORE: i32 = 95;
 pub const PROP_REVEALED: i32 = 96;
 pub const PROP_PLACEABLE: i32 = 97;
+pub const PROP_DAMAGE: i32 = 102;
+pub const PROP_ROF: i32 = 103;
+pub const PROP_RANGE: i32 = 106;
 pub const PROP_COST: i32 = 116;
+pub const PROP_SPEED: i32 = 117;
 pub const PROP_POWER: i32 = 124;
+pub const PROP_SIGHT: i32 = 128;
 pub const PROP_FRAME: i32 = 132;
 pub const PROP_GAME_MODE: i32 = 134;
 pub const PROP_PLAYER_COUNT: i32 = 135;
 pub const PROP_READY: i32 = 148;
 pub const PROP_CHARGE_PERCENT: i32 = 149;
 pub const PROP_VISIBLE: i32 = 156;
+pub const PROP_PASSABLE_FOOT: i32 = 173;
+pub const PROP_PASSABLE_TRACK: i32 = 174;
+pub const PROP_PASSABLE_WHEEL: i32 = 175;
+pub const PROP_PASSABLE_HOVER: i32 = 176;
+pub const PROP_PASSABLE_WINGED: i32 = 177;
+pub const PROP_PASSABLE_FLOAT: i32 = 178;
+pub const PROP_PASSABLE_AMPHIBIOUS: i32 = 179;
+pub const PROP_PASSABLE_FLOAT_BEACH: i32 = 180;
 pub const PROP_DESTINATION: i32 = 181;
+pub const PROP_WEAPON_READY: i32 = 182;
+pub const PROP_DEPLOYED: i32 = 183;
+pub const PROP_UNDER_CONSTRUCTION: i32 = 184;
+pub const PROP_PARASITE: i32 = 185;
 pub const PROP_FACTORY_BUILDING_TYPE: i32 = 189;
 pub const PROP_FACTORY_BUILDING_PROGRESS: i32 = 190;
 pub const PROP_FACTORY_BUILDING_READY: i32 = 191;
@@ -134,6 +163,20 @@ pub const PROP_FACTORY_AIRCRAFT_TYPE: i32 = 209;
 pub const PROP_FACTORY_AIRCRAFT_PROGRESS: i32 = 210;
 pub const PROP_FACTORY_AIRCRAFT_READY: i32 = 211;
 pub const PROP_FACTORY_AIRCRAFT_QUEUED: i32 = 212;
+pub const PROP_ZONE_NORMAL: i32 = 213;
+pub const PROP_ZONE_CRUSHER: i32 = 214;
+pub const PROP_ZONE_DESTROYER: i32 = 215;
+pub const PROP_ZONE_AMPHIBIOUS_DESTROYER: i32 = 216;
+pub const PROP_ZONE_AMPHIBIOUS_CRUSHER: i32 = 217;
+pub const PROP_ZONE_AMPHIBIOUS: i32 = 218;
+pub const PROP_ZONE_SUBTERRANNEAN: i32 = 219;
+pub const PROP_ZONE_INFANTRY: i32 = 220;
+pub const PROP_ZONE_INFANTRY_DESTROYER: i32 = 221;
+pub const PROP_ZONE_FLY: i32 = 222;
+pub const PROP_ZONE_WATER: i32 = 223;
+pub const PROP_ZONE_WATER_BEACH: i32 = 224;
+pub const PROP_ZONE_CRUSHER_ALL: i32 = 225;
+pub const PROP_OBSTRUCTED: i32 = 226;
 pub const PROP_PRODUCTION_QUEUED: i32 = 234;
 pub const PROP_ON_MAP: i32 = 239;
 pub const PROP_SEAT_HOUSE: i32 = 240;
@@ -199,6 +242,8 @@ pub const RULE_FACTORIES: i32 = 68;
 pub const RULE_CAPABILITIES: i32 = 77;
 pub const VISUAL_PROJECTILE: i32 = 1000200000;
 pub const VISUAL_TIMER: i32 = 1000210000;
+pub const VISUAL_RECEIPT: i32 = 1000220000;
+pub const VISUAL_DECK: i32 = 1000300000;
 pub const SUPER_BASE: i32 = 1000000000;
 pub const SUPER_STRIDE: i32 = 2;
 pub fn room_strings(info: &crate::model::MatchInfo, out: &mut std::collections::BTreeMap<i32, String>) {
@@ -286,14 +331,14 @@ pub fn check_match_update(
 // Generated from protocol/wasm/arena.toml. Do not edit.
 pub fn supports_kind(table: i32, id: i32) -> bool {
     match table {
-        TABLE_PROPERTY => matches!(id, PROP_SEAT_HOUSE | PROP_FRAME | PROP_IS_HUMAN | PROP_PLAYER_COUNT | PROP_NAME | PROP_COUNTRY | PROP_INDEX | PROP_RELATION | PROP_VISIBLE | PROP_PRODUCTION_QUEUED | PROP_OWNER | PROP_CATEGORY | PROP_HEALTH_PERCENT | PROP_ON_MAP | PROP_CELL | PROP_LAND_TYPE | PROP_REVEALED | PROP_COST | PROP_POWER | PROP_MONEY | PROP_POWER_OUTPUT | PROP_POWER_DRAIN | PROP_IS_DEFEATED | PROP_TYPE | PROP_GAME_MODE | PROP_PLACEABLE | PROP_READY | PROP_CHARGE_PERCENT | PROP_RANK | PROP_MISSION | PROP_MOVING | PROP_DESTINATION | PROP_AMMO | PROP_STORAGE | PROP_PASSENGER_COUNT | PROP_TRANSPORT_SPACE_LEFT | PROP_TECH_LEVEL | PROP_FACTORY_BUILDING_TYPE | PROP_FACTORY_BUILDING_PROGRESS | PROP_FACTORY_BUILDING_READY | PROP_FACTORY_BUILDING_QUEUED | PROP_FACTORY_DEFENSE_TYPE | PROP_FACTORY_DEFENSE_PROGRESS | PROP_FACTORY_DEFENSE_READY | PROP_FACTORY_DEFENSE_QUEUED | PROP_FACTORY_INFANTRY_TYPE | PROP_FACTORY_INFANTRY_PROGRESS | PROP_FACTORY_INFANTRY_READY | PROP_FACTORY_INFANTRY_QUEUED | PROP_FACTORY_VEHICLE_TYPE | PROP_FACTORY_VEHICLE_PROGRESS | PROP_FACTORY_VEHICLE_READY | PROP_FACTORY_VEHICLE_QUEUED | PROP_FACTORY_NAVAL_TYPE | PROP_FACTORY_NAVAL_PROGRESS | PROP_FACTORY_NAVAL_READY | PROP_FACTORY_NAVAL_QUEUED | PROP_FACTORY_AIRCRAFT_TYPE | PROP_FACTORY_AIRCRAFT_PROGRESS | PROP_FACTORY_AIRCRAFT_READY | PROP_FACTORY_AIRCRAFT_QUEUED),
+        TABLE_PROPERTY => matches!(id, PROP_SEAT_HOUSE | PROP_FRAME | PROP_IS_HUMAN | PROP_PLAYER_COUNT | PROP_NAME | PROP_COUNTRY | PROP_INDEX | PROP_RELATION | PROP_VISIBLE | PROP_PRODUCTION_QUEUED | PROP_OWNER | PROP_CATEGORY | PROP_HEALTH_PERCENT | PROP_ON_MAP | PROP_CELL | PROP_LAND_TYPE | PROP_REVEALED | PROP_COST | PROP_POWER | PROP_MONEY | PROP_POWER_OUTPUT | PROP_POWER_DRAIN | PROP_IS_DEFEATED | PROP_TYPE | PROP_GAME_MODE | PROP_PLACEABLE | PROP_READY | PROP_CHARGE_PERCENT | PROP_RANK | PROP_MISSION | PROP_MOVING | PROP_DESTINATION | PROP_AMMO | PROP_STORAGE | PROP_PASSENGER_COUNT | PROP_TRANSPORT_SPACE_LEFT | PROP_TECH_LEVEL | PROP_WEAPON_READY | PROP_TARGET_IN_RANGE | PROP_CAN_FIRE_AT_TARGET | PROP_ONLINE | PROP_UNDER_CONSTRUCTION | PROP_DEPLOYED | PROP_CLOAKED | PROP_PARASITE | PROP_FACING | PROP_TURRET_FACING | PROP_EXPERIENCE | PROP_TARGET | PROP_HEIGHT | PROP_ORE | PROP_OBSTRUCTED | PROP_PASSABLE_FOOT | PROP_PASSABLE_TRACK | PROP_PASSABLE_WHEEL | PROP_PASSABLE_HOVER | PROP_PASSABLE_WINGED | PROP_PASSABLE_FLOAT | PROP_PASSABLE_AMPHIBIOUS | PROP_PASSABLE_FLOAT_BEACH | PROP_ZONE_NORMAL | PROP_ZONE_CRUSHER | PROP_ZONE_DESTROYER | PROP_ZONE_AMPHIBIOUS_DESTROYER | PROP_ZONE_AMPHIBIOUS_CRUSHER | PROP_ZONE_AMPHIBIOUS | PROP_ZONE_SUBTERRANNEAN | PROP_ZONE_INFANTRY | PROP_ZONE_INFANTRY_DESTROYER | PROP_ZONE_FLY | PROP_ZONE_WATER | PROP_ZONE_WATER_BEACH | PROP_ZONE_CRUSHER_ALL | PROP_SPEED | PROP_SIGHT | PROP_PRIMARY_WEAPON | PROP_SECONDARY_WEAPON | PROP_DAMAGE | PROP_RANGE | PROP_ROF | PROP_FACTORY_BUILDING_TYPE | PROP_FACTORY_BUILDING_PROGRESS | PROP_FACTORY_BUILDING_READY | PROP_FACTORY_BUILDING_QUEUED | PROP_FACTORY_DEFENSE_TYPE | PROP_FACTORY_DEFENSE_PROGRESS | PROP_FACTORY_DEFENSE_READY | PROP_FACTORY_DEFENSE_QUEUED | PROP_FACTORY_INFANTRY_TYPE | PROP_FACTORY_INFANTRY_PROGRESS | PROP_FACTORY_INFANTRY_READY | PROP_FACTORY_INFANTRY_QUEUED | PROP_FACTORY_VEHICLE_TYPE | PROP_FACTORY_VEHICLE_PROGRESS | PROP_FACTORY_VEHICLE_READY | PROP_FACTORY_VEHICLE_QUEUED | PROP_FACTORY_NAVAL_TYPE | PROP_FACTORY_NAVAL_PROGRESS | PROP_FACTORY_NAVAL_READY | PROP_FACTORY_NAVAL_QUEUED | PROP_FACTORY_AIRCRAFT_TYPE | PROP_FACTORY_AIRCRAFT_PROGRESS | PROP_FACTORY_AIRCRAFT_READY | PROP_FACTORY_AIRCRAFT_QUEUED),
         TABLE_SCOPE => matches!(id, SCOPE_OBJECTS | SCOPE_HOUSES | SCOPE_CELLS | SCOPE_SUPER_WEAPONS | SCOPE_TYPES),
         TABLE_NAME_KIND => matches!(id, NAME_STRING | NAME_TECHNO_TYPE | NAME_PROPERTY | NAME_SUPER_WEAPON | NAME_COUNTRY | NAME_ACTION_KIND | NAME_NOTIFY | NAME_MODULE_ACTION),
         _ => false,
     }
 }
 pub fn object_filter(id: i32) -> bool {
-    matches!(id, PROP_MISSION | PROP_MOVING | PROP_DESTINATION | PROP_AMMO | PROP_RANK | PROP_STORAGE | PROP_PASSENGER_COUNT | PROP_TRANSPORT_SPACE_LEFT | PROP_OWNER | PROP_RELATION | PROP_VISIBLE | PROP_HEALTH_PERCENT | PROP_ON_MAP | PROP_CELL | PROP_CATEGORY | PROP_TYPE)
+    matches!(id, PROP_MISSION | PROP_MOVING | PROP_DESTINATION | PROP_AMMO | PROP_RANK | PROP_STORAGE | PROP_PASSENGER_COUNT | PROP_TRANSPORT_SPACE_LEFT | PROP_OWNER | PROP_RELATION | PROP_VISIBLE | PROP_HEALTH_PERCENT | PROP_ON_MAP | PROP_CELL | PROP_CATEGORY | PROP_TYPE | PROP_WEAPON_READY | PROP_TARGET_IN_RANGE | PROP_CAN_FIRE_AT_TARGET | PROP_ONLINE | PROP_UNDER_CONSTRUCTION | PROP_DEPLOYED | PROP_CLOAKED | PROP_PARASITE | PROP_FACING | PROP_TURRET_FACING | PROP_EXPERIENCE | PROP_TARGET)
 }
 pub fn alternate_candidate(id: i32, kind: &str) -> bool {
     match id {

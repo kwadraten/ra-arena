@@ -53,8 +53,10 @@ pub struct Seat {
     actors: BTreeSet<i64>,
     products: BTreeSet<String>,
     pub pending: Vec<String>,
-    pub refused: bool,
 }
+
+// NAME_WEAPON namespace. Slot handles refer only to disclosed type rules.
+const WEAPON_REF: i64 = REF_TYPE | (1 << 32);
 
 fn cell(x: i32, y: i32) -> i64 {
     REF_CELL | ((x as i64) << 16) | y as i64
@@ -136,8 +138,14 @@ impl Seat {
                 self.explored.push((key, kind, symbol >= b'g'));
             }
         }
+        // A stale tile must not be accessible through a direct property or
+        // a map string when the visibility mask explicitly marks it dark.
+        view.terrain.retain(|t| {
+            let key = (i64::from(t.y) << 16) | i64::from(t.x);
+            self.explored.binary_search_by_key(&key, |&(k, _, _)| k)
+                .map_or(true, |i| self.explored[i].2)
+        });
         self.clear_batch();
-        self.refused = false;
         let previous = std::mem::take(&mut self.objects)
             .into_iter()
             .map(|(handle, (own, u))| ((own, u.id, u.owner), handle))
@@ -332,6 +340,22 @@ impl Seat {
         let v = self.snapshot.as_ref().unwrap();
         let unsupported = (0, Unsupported);
         if r >> 32 == REF_CELL >> 32 {
+            if matches!(p, PROP_HEIGHT | PROP_OBSTRUCTED | PROP_ORE |
+                PROP_PASSABLE_FOOT..=PROP_PASSABLE_FLOAT_BEACH | PROP_ZONE_NORMAL..=PROP_ZONE_CRUSHER_ALL) {
+                let (x,y) = (((r >> 16) & 65535) as i32, (r & 65535) as i32);
+                let Result::Ok(index) = v.terrain.binary_search_by_key(&(y,x), |t| (t.y,t.x)) else {
+                    return (0, NotFound);
+                };
+                let t = &v.terrain[index];
+                return match p {
+                    PROP_HEIGHT => t.height,
+                    PROP_ORE => t.ore,
+                    PROP_OBSTRUCTED => t.obstructed.map(i32::from),
+                    PROP_PASSABLE_FOOT..=PROP_PASSABLE_FLOAT_BEACH =>
+                        t.passable.map(|mask| (mask >> (p - PROP_PASSABLE_FOOT)) & 1),
+                    _ => t.zones.as_ref().and_then(|z| z.get((p-PROP_ZONE_NORMAL) as usize)).copied(),
+                }.map_or(unsupported, |n| (i64::from(n), Ok));
+            }
             if v.explored_terrain.is_none() {
                 return unsupported;
             }
@@ -398,6 +422,20 @@ impl Seat {
                 _ => unsupported,
             };
         }
+        if r >> 32 == WEAPON_REF >> 32 {
+            let Some(rule) = self.rules.get(&(REF_TYPE | ((r & 0xffff_ffff) >> 1))) else {
+                return unsupported;
+            };
+            return match (r & 1, p) {
+                (0, PROP_DAMAGE) => rule.primary_damage,
+                (0, PROP_RANGE) => rule.primary_range,
+                (0, PROP_ROF) => rule.primary_rof,
+                (1, PROP_DAMAGE) => rule.secondary_damage,
+                (1, PROP_RANGE) => rule.secondary_range,
+                (1, PROP_ROF) => rule.secondary_rof,
+                _ => None,
+            }.map_or(unsupported, |n| (i64::from(n), Ok));
+        }
         if r >> 32 == REF_TYPE >> 32 {
             if p == PROP_NAME && self.type_names.contains_key(&r) {
                 return (i64::from(TYPE_NAME_BASE) + (r & 0xffff_ffff), Ok);
@@ -407,6 +445,13 @@ impl Seat {
             };
             return match p {
                 PROP_TECH_LEVEL => rule.tech_level,
+                PROP_SPEED => rule.speed,
+                PROP_SIGHT => rule.sight,
+                PROP_PRIMARY_WEAPON | PROP_SECONDARY_WEAPON => {
+                    let second = p == PROP_SECONDARY_WEAPON;
+                    let damage = if second { rule.secondary_damage } else { rule.primary_damage };
+                    return damage.map_or(unsupported, |_| (WEAPON_REF | ((r & 0xffff_ffff) << 1) | i64::from(second), Ok));
+                }
                 PROP_COST => rule.price,
                 PROP_POWER => rule.power,
                 _ => None,
@@ -432,6 +477,24 @@ impl Seat {
                 Some(h @ 0..=100) if h % 5 == 0 => i64::from(h),
                 _ => return unsupported,
             },
+            PROP_TARGET if *own && obj.weapon_ready.is_some() => {
+                if let Some(id) = obj.target.as_ref() {
+                    self.objects.iter().find_map(|(&handle, (_, u))| (&u.id == id).then_some(handle)).unwrap_or(0)
+                } else {
+                    obj.target_x.zip(obj.target_y).map_or(0, |(x,y)| cell(x,y))
+                }
+            }
+            PROP_WEAPON_READY if *own => return obj.weapon_ready.map_or(unsupported, |n| (i64::from(n), Ok)),
+            PROP_TARGET_IN_RANGE if *own => return obj.target_in_range.map_or(unsupported, |n| (i64::from(n), Ok)),
+            PROP_CAN_FIRE_AT_TARGET if *own => return obj.can_fire_at_target.map_or(unsupported, |n| (i64::from(n), Ok)),
+            PROP_ONLINE if *own => return obj.online.map_or(unsupported, |n| (i64::from(n), Ok)),
+            PROP_UNDER_CONSTRUCTION if *own => return obj.under_construction.map_or(unsupported, |n| (i64::from(n), Ok)),
+            PROP_DEPLOYED if *own => return obj.deployed.map_or(unsupported, |n| (i64::from(n), Ok)),
+            PROP_CLOAKED if *own => return obj.cloaked.map_or(unsupported, |n| (i64::from(n), Ok)),
+            PROP_PARASITE if *own => return obj.parasite.map_or(unsupported, |n| (i64::from(n), Ok)),
+            PROP_FACING if *own => return obj.facing.map_or(unsupported, |n| (i64::from(n), Ok)),
+            PROP_TURRET_FACING if *own => return obj.turret_facing.map_or(unsupported, |n| (i64::from(n), Ok)),
+            PROP_EXPERIENCE if *own => return obj.experience.map_or(unsupported, |n| (i64::from(n), Ok)),
             PROP_MISSION if *own => match obj.mission.as_deref() {
                 Some("None") => 255,
                 Some(name) => match MISSIONS.iter().position(|&m| m == name) {
@@ -599,6 +662,18 @@ impl SimHost for Seat {
                 .iter()
                 .find_map(|(k, r)| (*r as i32 == id).then(|| k.clone())),
             // Snapshot-local indices, never object references or order targets.
+            NAME_STRING if (VISUAL_DECK..VISUAL_DECK + GRID_SIDE * GRID_SIDE).contains(&id) => {
+                let index = id - VISUAL_DECK;
+                let key = (index / GRID_SIDE, index % GRID_SIDE);
+                self.snapshot.as_ref().and_then(|v| {
+                    let i = v.terrain.binary_search_by_key(&key, |t| (t.y, t.x)).ok()?;
+                    v.terrain[i].bridge_deck.map(|n| format!("ra-arena/deck-v1/{n}"))
+                })
+            }
+            NAME_STRING if (VISUAL_RECEIPT..VISUAL_RECEIPT + 129).contains(&id) => self.snapshot
+                .as_ref().and_then(|s| s.order_results.as_ref())
+                .and_then(|rows| rows.get((id - VISUAL_RECEIPT) as usize))
+                .map(|r| format!("{}\t{}\t{}\t{}", r.tick, r.index, r.status, r.reason.as_deref().unwrap_or(""))),
             NAME_STRING if (VISUAL_PROJECTILE..VISUAL_PROJECTILE + 8192).contains(&id) => self.snapshot
                 .as_ref().and_then(|s| s.enemy_projectiles.as_ref())
                 .and_then(|rows| rows.get((id - VISUAL_PROJECTILE) as usize))
@@ -759,7 +834,6 @@ impl SimHost for Seat {
             && order.units.is_empty()
             && order.target == 0
             && (i64::from(FACTORY_INFANTRY)..=i64::from(FACTORY_AIRCRAFT)).contains(&order.value)
-            && !self.refused
         {
             return Result::Ok(Unsupported);
         }
@@ -768,11 +842,7 @@ impl SimHost for Seat {
                 self.pending.extend(ids);
                 Result::Ok(Ok)
             }
-            None => {
-                self.refused = true;
-                self.clear_batch();
-                Result::Ok(Refused)
-            }
+            None => Result::Ok(Refused),
         }
     }
 }

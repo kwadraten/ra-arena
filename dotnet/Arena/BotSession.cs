@@ -185,6 +185,8 @@ internal sealed class BotSession : IDisposable
     public Task<string[]> DecideOrdersAsync(BotView view, int timeoutMs, CancellationToken ct, TraceStep? trace = null,
         bool accountTimeout = false)
     {
+        if (Results.Length > 0) view = view with { OrderResults = Results.ToArray() };
+        if (trace is not null) trace.View = view;
         long started = Stopwatch.GetTimestamp();
         // Only v1 forces JSON. Record the actual format after any lossless fallback.
         var wire = EncodeObservation(view, trace is { Compact: false } ? null : _observationFormat, ref _lastObservationBytes);
@@ -197,7 +199,7 @@ internal sealed class BotSession : IDisposable
 
     internal static ReadOnlyMemory<byte> EncodeObservation(BotView view, string? format, ref int capacity)
     {
-        // VIEW1-6 have no match metadata slot. Use the existing JSON fallback.
+        // Older wire layouts cannot carry optional tactical data or order results.
         if (BinaryBotView.RequiresJson(view)) format = null;
         bool grid = format == BotProtocol.GridFormat;
         int version = BotProtocol.ViewVersion(format);
@@ -230,6 +232,14 @@ internal sealed class BotSession : IDisposable
             using var writer = new Utf8JsonWriter(buffer, new() { Encoder = ObservationJson.Encoder });
             JsonSerializer.Serialize(writer, view, ObservationJson);
         }
+        if (buffer.WrittenCount > BotProtocol.ObservationBytes && view.Terrain.Any(t => t.Passable.HasValue))
+        {
+            // Drop optional data first. Preserve the sampled cells and action anchors.
+            bool zones = view.Terrain.Any(t => t.Zones is not null);
+            var terrainFallback = view.Terrain.Select(t => zones ? t with { Zones = null } :
+                new TerrainCell(t.X, t.Y, t.Kind, t.Gems, t.Object, t.Overlay)).ToArray();
+            return EncodeObservation(view with { Terrain = terrainFallback }, null, ref capacity);
+        }
         buffer.GetSpan(1)[0] = (byte)'\n';
         buffer.Advance(1);
         capacity = Math.Min(buffer.WrittenCount + 256, BotProtocol.ObservationBytes);
@@ -242,7 +252,7 @@ internal sealed class BotSession : IDisposable
         var bytes = format is null ? BotProtocol.Utf8.GetBytes(observation + "\n")
             : EncodeObservation(view, format, ref _lastObservationBytes);
         return MeasureAsync((wall, token) => DecideWireAsync(view, bytes, wall, token,
-            null, accountTimeout: true), timing, ct, null);
+            null, accountTimeout: true, compareReply: true), timing, ct, null);
     }
 
     internal static ReadOnlyMemory<byte> FrameObservation(ReadOnlyMemory<byte> line, bool chunks)
@@ -271,7 +281,7 @@ internal sealed class BotSession : IDisposable
     }
 
     private async Task<string[]> DecideWireAsync(BotView view, ReadOnlyMemory<byte> line, int timeoutMs, CancellationToken ct, TraceStep? trace,
-        bool accountTimeout)
+        bool accountTimeout, bool compareReply = false)
     {
         // Trace and rerun retain the original JSON. One exchange, deadline
         // and CPU charge cover every part, including first-step initialization.
@@ -284,9 +294,31 @@ internal sealed class BotSession : IDisposable
             trace.Observation = line;
         }
         var msg = await ExchangeAsync(wire, TimeSpan.FromMilliseconds(timeoutMs), ct, trace: trace, accountTimeout: accountTimeout);
-        var selected = msg.ResolveOrders(view);
-        if (trace is not null) trace.Chosen = selected;
-        return selected;
+        var selected = msg.ResolveOrders(view, out var results);
+        Results = results;
+        if (trace is not null)
+        {
+            trace.Chosen = selected;
+            trace.Validation = results.ToArray();
+        }
+        // Compare the bot's original output, including any refused entries.
+        return compareReply ? TraceCommand.DecisionIds(
+            msg.ActionIds.ValueKind == JsonValueKind.Undefined ? msg.ActionId : msg.ActionIds) : selected;
+    }
+
+    internal OrderResult[] Results { get; private set; } = [];
+
+    internal void Receipt(string? bits)
+    {
+        var submitted = Results.Where(r => r.Status == "submitted").ToArray();
+        if (submitted.Length == 0 || bits is not null && submitted.Length != bits.Length)
+            throw new InvalidDataException("Unexpected order receipt size");
+        for (int i = 0; i < submitted.Length; ++i)
+        {
+            var row = submitted[i];
+            Results[row.Index] = bits?[i] == '1' ? row with { Status = "admitted" } :
+                row with { Status = "refused", Reason = bits?[i] == '0' ? "not_admitted" : "engine_validation" };
+        }
     }
 
     public async Task<string[]> DecideAsync(BotView view, TimingSettings timing, TimeSpan? deadline, CancellationToken ct,
@@ -329,7 +361,12 @@ internal sealed class BotSession : IDisposable
         _pending = null;
         try { await pending.WaitAsync(ct); }
         catch (BotFault) when (_late) { _unavailable = true; }
-        finally { _late = false; }
+        finally
+        {
+            if (_late) Results = Results.Select(r => r.Status == "submitted"
+                ? r with { Status = "refused", Reason = "late" } : r).ToArray();
+            _late = false;
+        }
     }
 
     private async Task<string[]> MeasureAsync(Func<int, CancellationToken, Task<string[]>> decide,

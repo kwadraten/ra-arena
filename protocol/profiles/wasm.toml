@@ -2,6 +2,7 @@
 page_capacity = 32
 imports = ["frame", "get", "get_many", "find", "order", "random", "lookup", "name_of", "has_kind", "log"]
 properties = ["SeatHouse", "Frame", "IsHuman", "PlayerCount", "Name", "Country", "Index", "Relation", "Visible", "ProductionQueued", "Owner", "Category", "HealthPercent", "OnMap", "Cell", "LandType", "Revealed", "Cost", "Power", "Money", "PowerOutput", "PowerDrain", "IsDefeated", "Type", "GameMode", "Placeable", "Ready", "ChargePercent", "Rank", "Mission", "Moving", "Destination", "Ammo", "Storage", "PassengerCount", "TransportSpaceLeft", "TechLevel",
+    "WeaponReady", "TargetInRange", "CanFireAtTarget", "Online", "UnderConstruction", "Deployed", "Cloaked", "Parasite", "Facing", "TurretFacing", "Experience", "Target", "Height", "Ore", "Obstructed", "Passable.Foot", "Passable.Track", "Passable.Wheel", "Passable.Hover", "Passable.Winged", "Passable.Float", "Passable.Amphibious", "Passable.FloatBeach", "Zone.Normal", "Zone.Crusher", "Zone.Destroyer", "Zone.AmphibiousDestroyer", "Zone.AmphibiousCrusher", "Zone.Amphibious", "Zone.Subterrannean", "Zone.Infantry", "Zone.InfantryDestroyer", "Zone.Fly", "Zone.Water", "Zone.WaterBeach", "Zone.CrusherAll", "Speed", "Sight", "PrimaryWeapon", "SecondaryWeapon", "Damage", "Range", "ROF",
     "Factory.Building.Type", "Factory.Building.Progress", "Factory.Building.Ready", "Factory.Building.Queued",
     "Factory.Defense.Type", "Factory.Defense.Progress", "Factory.Defense.Ready", "Factory.Defense.Queued",
     "Factory.Infantry.Type", "Factory.Infantry.Progress", "Factory.Infantry.Ready", "Factory.Infantry.Queued",
@@ -94,6 +95,8 @@ deadlineFrame = 6
 [visual_strings]
 projectile = 1000200000
 timer = 1000210000
+receipt = 1000220000
+deck = 1000300000
 
 [super_strings]
 base = 1000000000

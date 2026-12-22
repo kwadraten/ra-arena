@@ -40,6 +40,12 @@ fields = [
   { name = "gems", type = "bool", optional = true, default = "null" },
   { name = "object", type = "string", optional = true, default = "null" },
   { name = "overlay", type = "string", optional = true, default = "null" },
+  { name = "height", type = "i32", optional = true, default = "null" },
+  { name = "bridgeDeck", type = "i32", optional = true, default = "null" },
+  { name = "obstructed", type = "bool", optional = true, default = "null" },
+  { name = "passable", type = "i32", optional = true, default = "null" },
+  { name = "zones", type = "i32[]", optional = true, default = "null" },
+  { name = "ore", type = "i32", optional = true, default = "null" },
 ]
 
 [types.Production]
@@ -84,6 +90,21 @@ fields = [
   { name = "maxAmmo", type = "i32", optional = true, default = "null" },
   { name = "reloading", type = "bool", optional = true, default = "null" },
   { name = "passengers", type = "string[]", optional = true, default = "null" },
+  { name = "weaponReady", type = "bool", optional = true, default = "null" },
+  { name = "target", type = "string", optional = true, default = "null" },
+  { name = "targetX", type = "i32", optional = true, default = "null" },
+  { name = "targetY", type = "i32", optional = true, default = "null" },
+  { name = "targetInRange", type = "bool", optional = true, default = "null" },
+  { name = "canFireAtTarget", type = "bool", optional = true, default = "null" },
+  { name = "online", type = "bool", optional = true, default = "null" },
+  { name = "underConstruction", type = "bool", optional = true, default = "null" },
+  { name = "deployed", type = "bool", optional = true, default = "null" },
+  { name = "cloaked", type = "bool", optional = true, default = "null" },
+  { name = "parasite", type = "bool", optional = true, default = "null" },
+  { name = "facing", type = "i32", optional = true, default = "null" },
+  { name = "turretFacing", type = "i32", optional = true, default = "null" },
+  { name = "experience", type = "i32", optional = true, default = "null" },
+  { name = "experienceBits", type = "i32", optional = true, default = "null" },
 ]
 
 [types.ExploredRow]
@@ -103,6 +124,14 @@ fields = [
   { name = "type", type = "string", optional = true, default = "null" },
   { name = "category", type = "string", optional = true, default = "null" },
   { name = "target", type = "string", optional = true, default = "null" },
+]
+
+[types.OrderResult]
+fields = [
+  { name = "tick", type = "i32", unit = "decision" },
+  { name = "index", type = "i32" },
+  { name = "status", type = "string" },
+  { name = "reason", type = "string", optional = true, default = "null" },
 ]
 
 [types.BotView]
@@ -127,6 +156,7 @@ fields = [
   { name = "matchInfo", type = "MatchInfo", optional = true, default = "null" },
   { name = "enemySuperweaponTimers", type = "PublicTimer[]", optional = true, default = "null" },
   { name = "enemyProjectiles", type = "VisibleProjectile[]", optional = true, default = "null" },
+  { name = "orderResults", type = "OrderResult[]", optional = true, default = "null" },
 ]
 
 [types.PublicTimer]
@@ -201,6 +231,14 @@ fields = [
   { name = "startingUnit", type = "bool", optional = true, default = "null" },
   { name = "buildLimit", type = "i32", optional = true, default = "null" },
   { name = "capabilities", type = "string[]", optional = true, default = "null" },
+  { name = "speed", type = "i32", optional = true, default = "null" },
+  { name = "sight", type = "i32", optional = true, default = "null" },
+  { name = "primaryDamage", type = "i32", optional = true, default = "null" },
+  { name = "primaryRange", type = "i32", optional = true, default = "null" },
+  { name = "primaryRof", type = "i32", optional = true, default = "null" },
+  { name = "secondaryDamage", type = "i32", optional = true, default = "null" },
+  { name = "secondaryRange", type = "i32", optional = true, default = "null" },
+  { name = "secondaryRof", type = "i32", optional = true, default = "null" },
 ]
 
 [types.Objective]

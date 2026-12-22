@@ -78,13 +78,13 @@ class BaselineTests(unittest.TestCase):
 
         fields = spec("types")["types"]["BotView"]["fields"]
         wire = spec("transport/view")
-        self.assertEqual(set(wire["layout"]["BotView"]), {f["name"] for f in fields} - {"matchInfo"})
+        self.assertEqual(set(wire["layout"]["BotView"]), {f["name"] for f in fields} - {"matchInfo", *wire["json_only"]["BotView"]})
         rows = (ROOT / "tests/protocol/README.md").read_text(encoding="utf-8").split("## 观测字段对照")[1]
         rows = [line.split("|") for line in rows.split("## ")[0].splitlines() if line.startswith("| `")]
         self.assertEqual([row[1].strip().strip("`") for row in rows], [f["name"] for f in fields])
         for row, field in zip(rows, fields):
             key = field["name"]
-            minimum = "JSON" if key == "matchInfo" else "VIEW" + str(wire["since"].get(key, 1))
+            minimum = "JSON" if key == "matchInfo" or key in wire["json_only"]["BotView"] else "VIEW" + str(wire["since"].get(key, 1))
             self.assertEqual(row[-2].strip(), minimum, key)
 
     def test_actor_and_wire_limits_are_independent(self):
@@ -127,7 +127,7 @@ class CodegenTests(unittest.TestCase):
         sdk = self.root / SDK
         original = sdk.read_bytes()
         for token in (b":march:", b"revision() const", b"build_act(const", b"std::string ready =",
-                      b"inline int fail(", b"maxOrdersPerStep out of range", b"empty order string"):
+                      b"inline int fail(", b"maxOrdersPerStep out of range", b"act reply exceeds"):
             changed = original.replace(token, b":stale:")
             self.assertNotEqual(changed, original)
             sdk.write_bytes(changed)
@@ -289,7 +289,7 @@ class CodegenTests(unittest.TestCase):
             ("messages", 'expect = ["act", "error"]', 'expect = ["ready"]'),
             ("messages", 'tick = "current_observation"', 'tick = "last_completed"'),
             ("messages", 'batch_null = "protocol_error"', 'batch_null = "wait"'),
-            ("messages", 'single_null = "invalid_action"', 'single_null = "wait"'),
+            ("messages", 'single_null = "refused"', 'single_null = "wait"'),
             ("messages", 'empty_array = "wait"', 'empty_array = "invalid"'),
             ("messages", '"ADOG", "CARRIER"', '"ADOG", "ADOG"'),
             ("messages", '"role", "currentOptions"', '"role", "role", "currentOptions"'),

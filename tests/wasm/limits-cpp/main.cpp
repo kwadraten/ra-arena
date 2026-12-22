@@ -49,7 +49,7 @@ int main() {
         }
         std::cout << R"({"type":"act","tick":)" << tick;
         if (tick == 0 && view["units"].array().size() >= 3) {
-            // Bypass SDK validation to exercise the referee's own batch limit.
+            // Exercise the referee's batch limit with three independent orders.
             std::cout << R"(,"actionIds":[)";
             for (int i = 0; i < 3; ++i) {
                 if (i) std::cout << ',';

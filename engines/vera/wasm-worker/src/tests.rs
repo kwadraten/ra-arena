@@ -6,6 +6,35 @@ fn view() -> BotView {
 }
 
 #[test]
+fn combat_and_cell_samples_are_snapshot_local() {
+    let mut seat = Seat::default();
+    let mut v = view();
+    v.units[0].weapon_ready = Some(true);
+    v.units[0].experience = Some(137);
+    v.units[0].target_x = Some(4);
+    v.units[0].target_y = Some(3);
+    v.terrain = serde_json::from_value(serde_json::json!([
+        {"x":4,"y":3,"kind":5,"ore":300,"bridgeDeck":2,"height":2,"passable":9,"zones":[7]}
+    ])).unwrap();
+    v.order_results = serde_json::from_value(serde_json::json!([
+        {"tick":0,"index":1,"status":"refused","reason":"unknown_action"}
+    ])).unwrap();
+    seat.observe(v).unwrap();
+    let cell = REF_CELL | (4 << 16) | 3;
+    assert_eq!(seat.get(1, PROP_TARGET).unwrap(), (cell, Status::Ok));
+    assert_eq!(seat.get(1, PROP_EXPERIENCE).unwrap(), (137, Status::Ok));
+    for (prop, value) in [(PROP_ORE,300),(PROP_HEIGHT,2),(PROP_PASSABLE_FOOT,1),
+                          (PROP_PASSABLE_FLOAT,0),(PROP_ZONE_NORMAL,7)] {
+        assert_eq!(seat.get(cell, prop).unwrap(), (value, Status::Ok));
+    }
+    assert_eq!(seat.name_of(NAME_STRING, VISUAL_DECK + 3 * GRID_SIDE + 4).unwrap().0, "ra-arena/deck-v1/2");
+    assert_eq!(seat.name_of(NAME_STRING, VISUAL_RECEIPT).unwrap().0, "0\t1\trefused\tunknown_action");
+    seat.observe(view()).unwrap();
+    assert_ne!(seat.get(cell, PROP_ORE).unwrap().1, Status::Ok);
+    assert!(seat.name_of(NAME_STRING, VISUAL_RECEIPT).unwrap().0.is_empty());
+}
+
+#[test]
 fn visible_samples_are_snapshot_local() {
     let mut seat = Seat::default();
     let mut v = view();
@@ -92,7 +121,7 @@ fn unsupported_filters_are_not_empty_searches() {
     assert_eq!(seat.get(REF_CELL, PROP_PLACEABLE).unwrap().1, Status::Unsupported);
     let take = Order { kind: CMD_TAKE_PRODUCT, target: 0, value: i64::from(FACTORY_INFANTRY), units: vec![] };
     assert_eq!(seat.order(REF_HOUSE, &take).unwrap(), Status::Unsupported);
-    assert!(!seat.refused && seat.pending.is_empty());
+    assert!(seat.pending.is_empty());
 }
 
 #[test]
@@ -160,7 +189,7 @@ fn visibility_and_ownership_invalidate_handles() {
 }
 
 #[test]
-fn atomic_rejection_and_expanded_count() {
+fn refusal_preserves_valid_orders_and_checks_expanded_count() {
     let mut seat = Seat::default();
     let mut v = view();
     v.max_orders_per_step = super::model::DEFAULT_BOT_VIEW_MAX_ORDERS_PER_STEP;
@@ -174,11 +203,11 @@ fn atomic_rejection_and_expanded_count() {
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
     assert_eq!(seat.pending, ["a0_0"]);
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
-    assert!(seat.pending.is_empty() && seat.refused);
+    assert_eq!(seat.pending, ["a0_0"]);
     seat.observe(v).unwrap();
     order.units.push(2);
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
-    assert!(seat.pending.is_empty() && seat.refused);
+    assert!(seat.pending.is_empty());
 }
 
 #[test]
@@ -192,11 +221,11 @@ fn batch_channels_reject_conflicts_even_with_distinct_action_ids() {
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
     order.kind = CMD_STOP;
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
-    assert!(seat.refused && seat.pending.is_empty());
+    assert_eq!(seat.pending, ["a0_0"]);
     seat.observe(v.clone()).unwrap();
     order.units.push(1);
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
-    assert!(seat.refused && seat.pending.is_empty());
+    assert!(seat.pending.is_empty());
 
     v.actions = serde_json::from_value(serde_json::json!([
         {"id":"a","kind":"produce","type":"PWR","category":"building"},
@@ -217,7 +246,7 @@ fn batch_channels_reject_conflicts_even_with_distinct_action_ids() {
     order.target = REF_CELL | (3 << 16) | 4;
     order.value = power;
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
-    assert!(seat.refused && seat.pending.is_empty());
+    assert_eq!(seat.pending, ["a", "b"]);
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
     seat.observe(v).unwrap();
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
@@ -279,7 +308,8 @@ fn public_rules_are_seat_local_and_survive_quiet_frames() {
             "map":{"name":"XMP02T2.MAP","width":64,"height":64,"coordinates":"rx-ry","theater":"SNOW"},
             "mode":{"domain":"yr","id":"duel","modeClass":"ManBattle","originalRow":6},
             "competitorSeats":2,"role":"competitor","initialOptions":options,"currentOptions":options,
-            "rulesState":"partial","typeRules":[{"code":code,"price":500,"power":-10,"access":"allowed"}],
+            "rulesState":"partial","typeRules":[{"code":code,"price":500,"power":-10,"access":"allowed",
+                "speed":6,"sight":8,"primaryDamage":33,"primaryRange":1280,"primaryRof":45}],
             "objectiveState":"none","objectives":[]
         })).unwrap());
         v
@@ -295,6 +325,12 @@ fn public_rules_are_seat_local_and_survive_quiet_frames() {
     seat.observe(view()).unwrap();
     assert_eq!(seat.get(pwr, PROP_COST).unwrap(), (500, Status::Ok));
     assert_eq!(seat.get(pwr, PROP_POWER).unwrap(), (-10, Status::Ok));
+    assert_eq!(seat.get(pwr, PROP_SPEED).unwrap(), (6, Status::Ok));
+    let (weapon, status) = seat.get(pwr, PROP_PRIMARY_WEAPON).unwrap();
+    assert_eq!(status, Status::Ok);
+    for (prop, value) in [(PROP_DAMAGE, 33), (PROP_RANGE, 1280), (PROP_ROF, 45)] {
+        assert_eq!(seat.get(weapon, prop).unwrap(), (value, Status::Ok));
+    }
     assert_eq!(
         seat.lookup(NAME_STRING, "ManBattle").unwrap(),
         (1, Status::Ok)
@@ -491,7 +527,6 @@ fn guest_reads_metering_and_receipts_follow_only_visible_history() {
                     Status::Ok
                 } as i32
             );
-            assert_eq!(seat.refused, step == 5);
             assert_eq!(seat.pending.len(), usize::from(step != 5));
             history.push((m[..232].to_vec(), used, seat.pending.clone(), seat.frame()));
         }
@@ -703,7 +738,7 @@ fn own_super_handles_survive_cooldown_but_not_revocation() {
         value: REF_SUPER_TYPE | 2,
     };
     assert_eq!(seat.order(REF_HOUSE, &storm).unwrap(), Status::Refused);
-    assert!(seat.pending.is_empty());
+    assert_eq!(seat.pending, ["r:0:superweapon:Drop:509:3"]);
     seat.observe(v.clone()).unwrap();
     assert_eq!(seat.order(REF_HOUSE, &storm).unwrap(), Status::Ok);
     assert_eq!(seat.pending, ["r:0:superweapon:Storm"]);

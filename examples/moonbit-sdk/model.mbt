@@ -23,6 +23,21 @@ pub(all) struct BotUnit {
   max_ammo : Int?
   reloading : Bool?
   passengers : Array[String]?
+  weapon_ready : Bool?
+  target : String?
+  target_x : Int?
+  target_y : Int?
+  target_in_range : Bool?
+  can_fire_at_target : Bool?
+  online : Bool?
+  under_construction : Bool?
+  deployed : Bool?
+  cloaked : Bool?
+  parasite : Bool?
+  facing : Int?
+  turret_facing : Int?
+  experience : Int?
+  experience_bits : Int?
 }
 
 ///|
@@ -40,6 +55,12 @@ pub(all) struct TerrainCell {
   gems : Bool?
   object_ : String?
   overlay : String?
+  height : Int?
+  bridge_deck : Int?
+  obstructed : Bool?
+  passable : Int?
+  zones : Array[Int]?
+  ore : Int?
 }
 
 ///|
@@ -137,6 +158,14 @@ pub(all) struct PublicTypeRule {
   starting_unit : Bool?
   build_limit : Int?
   capabilities : Array[String]?
+  speed : Int?
+  sight : Int?
+  primary_damage : Int?
+  primary_range : Int?
+  primary_rof : Int?
+  secondary_damage : Int?
+  secondary_range : Int?
+  secondary_rof : Int?
 }
 
 ///|
@@ -183,6 +212,14 @@ pub(all) struct VisibleProjectile {
 }
 
 ///|
+pub(all) struct OrderResult {
+  tick : Int
+  index : Int
+  status : String
+  reason : String?
+}
+
+///|
 pub(all) struct BotView {
   tick : Int
   frame : Int
@@ -204,6 +241,7 @@ pub(all) struct BotView {
   match_info : MatchInfo?
   enemy_superweapon_timers : Array[PublicTimer]?
   enemy_projectiles : Array[VisibleProjectile]?
+  order_results : Array[OrderResult]?
 }
 
 ///|

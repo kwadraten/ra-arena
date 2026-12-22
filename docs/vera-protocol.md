@@ -64,9 +64,11 @@ v	6
 END
 ```
 
-控制器回复 `WAIT <seat>`、兼容单条 `ORDER <seat> <seq>\t<body>` 或 v6 `BATCH <seat> <seq>\t<body>[\t\t<body>…]`。每条 body 为 `<kind>\t<subject>\t<arg1>\t<arg2>[\t<type>[\t<category>]]`，对应单条 `a` 或通过下述本步能力校验。`BATCH` 序号等于上一 `ack` 加本批条数。同一批各条按次序放入同一模拟帧；工程器与主机均检查整个批次，每对象、生产类别、墙格或本席超武通道至多一次。发现重复、超限或本步未提供／不合法的请求时，整批不入队，主机先回应 `REJECT <seat> <seq>`，编排器判弃权。已入队命令若因先前命令改变状态而被引擎拒绝，不判违规。`maxOrdersPerStep` 默认 128，可配置 1–128。
+控制器回复 `WAIT <seat>`、兼容单条 `ORDER <seat> <seq>\t<body>` 或 v6 `BATCH <seat> <seq>\t<body>[\t\t<body>…]`。每条 body 为 `<kind>\t<subject>\t<arg1>\t<arg2>[\t<type>[\t<category>]]`，对应单条 `a` 或通过下述本步能力校验。`BATCH` 序号等于上一 `ack` 加本批条数。同一批各条按次序放入同一模拟帧；裁判与主机均检查批次，每对象、生产类别、墙格或本席超武通道至多一次。裁判逐项拒绝非法请求，保留其余合法项。旧主机的 `REJECT <seat> <seq>` 记为该批拒绝，继续比赛。已入队命令若因先前命令改变状态而被引擎拒绝，不判违规。`maxOrdersPerStep` 默认 128，可配置 1–128。
 
-支持 `order-receipts` 的主机在 `--version` 中声明该能力。Arena 写本席 trace 时可传 `--order-receipts SEAT`。选中席位的非空、未整体拒绝的批次进入模拟后，主机在后续 `VIEW` 前发出 `RECEIPT <seat> <seq> <bits>`；每条指令顺序对应一个 `1`（见于当帧模拟入队日志）或 `0`（未见），没有目标细节或其他席位的回执。入队不等于执行生效；没有该选项时协议消息不变。
+主机声明 `observations-v1` 时裁判设置 `observations: true`。此时所有标准输入席位的非空批次都会收到 `RECEIPT`，额外的 `v` 表示对应项未通过主机校验。`o` 行可含 `combat flags facing turret experienceBits targetId x y`，flags 从低到高依次是冷却结束、在线、建造中、展开、隐形、寄生、射程内、可开火。`t` 行在现有标记后可含 `ground height bridgeDeck obstructed passable ore` 和可选的 13 个内部区域号。裁判只向本席交付[过滤后的字段](bot-api.md#战术观测)。
+
+未开启该配置时，支持 `order-receipts` 的主机在 `--version` 中声明该能力。Arena 写本席 trace 时可传 `--order-receipts SEAT`。选中席位的非空、未整体拒绝的批次进入模拟后，主机在后续 `VIEW` 前发出 `RECEIPT <seat> <seq> <bits>`；每条指令顺序对应一个 `1`（见于当帧模拟入队日志）或 `0`（未见），没有目标细节或其他席位的回执。入队不等于执行生效；没有该选项时协议消息不变。
 
 ```text
 ORDER 0 1	produce	0	0	0	GAPOWR	building
@@ -123,7 +125,7 @@ RESULT {"status":"timeout","winner":null,"reason":"maxFrames reached","frames":2
 
 己方建筑在施工、出售及被超时空移出期间暂不报告驻军容量。这些状态下引擎不会接受进驻命令。
 
-**地形增量（`terrainDelta`）。** `--version` 含 `terrain-delta` 的主机接受配置键 `terrainDelta: true`。此时每席的 `playing` 视图只发送与该席上一视图相比新进入或地形种类改变的 `t` 行，以及离开可见集合的 `r` 行；首个视图即完整集合。控制器维护每席的地形副本，按行应用后得到与非增量视图逐行相同的完整 `t` 集合（同样按 (y, x) 排序），`e`/`n` 锚格及动作引用照旧对照这个完整集合校验。同一视图内同一格只出现一次；`r` 一个副本里没有的格属协议错误。终局视图不改变副本。增量行若会超出 500,000 字节上限，主机中止对局而不是发出残缺视图。Arena 在主机声明该能力时自动启用，设环境变量 `RA_ARENA_NO_TERRAIN_DELTA=1` 可关闭（用于对照测试）。
+**地形增量（`terrainDelta`）。** `--version` 含 `terrain-delta` 的主机接受配置键 `terrainDelta: true`。此时每席的 `playing` 视图只发送与该席上一视图相比新进入或地形种类改变的 `t` 行，以及离开可见集合的 `r` 行；首个视图即完整集合。控制器维护每席的地形副本，按行应用后得到与非增量视图逐行相同的完整 `t` 集合（同样按 (y, x) 排序），`e`/`n` 锚格及动作引用照旧对照这个完整集合校验。同一视图内同一格只出现一次；`r` 一个副本里没有的格属协议错误。终局视图不改变副本。增量行若会超出 1,048,576 字节上限，主机中止对局而不是发出残缺视图。Arena 在主机声明该能力时自动启用，设环境变量 `RA_ARENA_NO_TERRAIN_DELTA=1` 可关闭（用于对照测试）。
 
 对象 `category`：`building` / `infantry` / `vehicle` / `aircraft` / `naval`。生产类别另有 `defense`。无旧桥 `s` 行；无数字 RTTI 或类型下标。.NET 区分 `VR1`/`v 5` 和兼容后端的 `YR1`，只向 bot 传投影后的敌我别名和量化本方血条。
 
@@ -166,6 +168,6 @@ Stock 超时空先提交 `ChronoSphereSpecial` 的源格；主机必须先看到
 
 ## 可见信息和离线投影
 
-主机能力 `shroud-v1` 支持房间开关 `shroud`。默认开启，与 `fogOfWar` 相互独立。`public-visuals-v1` 和房间 `publicVisuals` 启用 VR1 v6 的 S 与 J 行。S 行给公开敌方玩家、类型和显示秒数。J 行给量化后的 x、y、z。每个视图最多 1,024 条 S、8,192 条 J，仍受 500,000 字节总上限约束。超出容量终止投影并报错，不截掉候选或按命中概率筛选。字段见 [VR1](../protocol/generated/vr1.md)。
+主机能力 `shroud-v1` 支持房间开关 `shroud`。默认开启，与 `fogOfWar` 相互独立。`public-visuals-v1` 和房间 `publicVisuals` 启用 VR1 v6 的 S 与 J 行。S 行给公开敌方玩家、类型和显示秒数。J 行给量化后的 x、y、z。每个视图最多 1,024 条 S、8,192 条 J，仍受 1,048,576 字节总上限约束。超出容量终止投影并报错，不截掉候选或按命中概率筛选。字段见 [VR1](../protocol/generated/vr1.md)。
 
 `trace-views-v1` 提供 `verify --config FILE --replay FILE --trace-views SEAT`，座位从 0 计数。每个决策前状态以 `VR FRAME LENGTH` 行和 LENGTH 字节的 VR1 数据输出。`review-v2` 提供 `--review-frame N` 的精确快照和 `--review-snapshots FILE` 的配套事件文件。所有输出在校验通过后使用，详见 [trace](trace.md) 和 [复盘](agent-review.md)。

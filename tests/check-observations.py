@@ -112,7 +112,7 @@ def main():
                 assert hashes and (args.realtime or expected is None or hashes == expected), dest
                 expected = hashes
                 profile = load(dest / "pipeline-1.json")
-                assert len(profile["bySeat"]) == len(cfg["lineup"])
+                assert len(profile["bySeat"]) == sum(seat["bot"] == "probe" for seat in cfg["lineup"])
                 assert all(not v["warnings"] for v in profile["bySeat"].values())
                 if args.vision[0] == "0":
                     # Both human seats must receive the explored map on first dispatch.
@@ -131,7 +131,12 @@ def main():
                     if explicit_probe and not args.battle:
                         steps = records[1:-1]
                         assert steps[0]["format"] == "json" and steps[0].get("observationParts", 0) > 1
-                        assert any(row["format"] == "view-v5" for row in steps)
+                        for prev, current in zip(steps, steps[1:]):
+                            assert current["format"] == "json"
+                            assert current["orderResults"][0] == dict(tick=prev["step"], index=0,
+                                status="refused", reason="unknown_action")
+                            if not args.realtime and len(current["orderResults"]) > 1:
+                                assert current["orderResults"][1]["status"] == "admitted"
                         if args.realtime and interval <= 8:
                             assert steps[0].get("late") and steps[1]["step"] > 1
                         subprocess.run([args.arena, "trace", "rerun", trace, "--bot", str(probe), "--diff"],

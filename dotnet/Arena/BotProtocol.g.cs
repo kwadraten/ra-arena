@@ -193,7 +193,7 @@ internal static partial class BotProtocol
 
 internal static class Vr1Limits
 {
-    internal const int Bytes = 500000;
+    internal const int Bytes = 1048576;
     internal const int Own = 1024;
     internal const int Terrain = 4096;
     internal const int Contact = 512;

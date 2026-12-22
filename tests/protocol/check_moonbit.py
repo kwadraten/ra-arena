@@ -143,7 +143,7 @@ with tempfile.TemporaryDirectory() as tmp:
         run = subprocess.run([args.worker.resolve(), explorer], input=data, stdout=subprocess.PIPE,
                              check=True, timeout=15, cwd=kit)
         _, conflict, recovered = map(json.loads, run.stdout.splitlines())
-        assert conflict == dict(type="error", category="invalid_action", message="order_batch"), conflict
+        assert conflict == dict(type="act", tick=0, actionIds=["a0_0"]), conflict
         assert recovered == dict(type="act", tick=1, actionIds=["r:1:stop:u1"]), recovered
         print("Conflicting actor batch rejected and next decision reset passed")
         sw = dict(sample, frame=808, tick=9, terrain=[], enemies=[dict(id="e1", x=1, y=1, owner="B")],
@@ -187,7 +187,7 @@ with tempfile.TemporaryDirectory() as tmp:
         print("All six production categories passed")
         lit = dict(sample, tick=42, frame=672, actions=[dict(id="a42_0", kind="deploy", unit="u1")],
                    exploredTerrain=[dict(x=1, y=1, cells="g"), dict(x=511, y=511, cells="g")],
-                   terrain=[dict(x=511, y=511, kind=5, gems=True, object="TREE", overlay="BRIDGE")])
+                   terrain=[dict(x=511, y=511, kind=5, gems=True, object="TREE", overlay="BRIDGE", bridgeDeck=2)])
         dark = dict(lit, tick=43, frame=688, actions=[dict(id="a43_0", kind="deploy", unit="u1")],
                     exploredTerrain=[dict(x=511, y=511, cells="0")], terrain=[])
         for hidden in (dark, dict(dark, terrain=lit["terrain"])):

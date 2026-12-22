@@ -101,6 +101,21 @@ struct BotUnit {
     std::optional<std::int32_t> max_ammo{};
     std::optional<bool> reloading{};
     std::optional<std::vector<std::string>> passengers{};
+    std::optional<bool> weapon_ready{};
+    std::optional<std::string> target{};
+    std::optional<std::int32_t> target_x{};
+    std::optional<std::int32_t> target_y{};
+    std::optional<bool> target_in_range{};
+    std::optional<bool> can_fire_at_target{};
+    std::optional<bool> online{};
+    std::optional<bool> under_construction{};
+    std::optional<bool> deployed{};
+    std::optional<bool> cloaked{};
+    std::optional<bool> parasite{};
+    std::optional<std::int32_t> facing{};
+    std::optional<std::int32_t> turret_facing{};
+    std::optional<std::int32_t> experience{};
+    std::optional<std::int32_t> experience_bits{};
 };
 
 struct Economy {
@@ -116,6 +131,12 @@ struct TerrainCell {
     std::optional<bool> gems{};
     std::optional<std::string> object_{};
     std::optional<std::string> overlay{};
+    std::optional<std::int32_t> height{};
+    std::optional<std::int32_t> bridge_deck{};
+    std::optional<bool> obstructed{};
+    std::optional<std::int32_t> passable{};
+    std::optional<std::vector<std::int32_t>> zones{};
+    std::optional<std::int32_t> ore{};
 };
 
 struct BotAction {
@@ -203,6 +224,14 @@ struct PublicTypeRule {
     std::optional<bool> starting_unit{};
     std::optional<std::int32_t> build_limit{};
     std::optional<std::vector<std::string>> capabilities{};
+    std::optional<std::int32_t> speed{};
+    std::optional<std::int32_t> sight{};
+    std::optional<std::int32_t> primary_damage{};
+    std::optional<std::int32_t> primary_range{};
+    std::optional<std::int32_t> primary_rof{};
+    std::optional<std::int32_t> secondary_damage{};
+    std::optional<std::int32_t> secondary_range{};
+    std::optional<std::int32_t> secondary_rof{};
 };
 
 struct Objective {
@@ -244,6 +273,13 @@ struct VisibleProjectile {
     std::int32_t z{};
 };
 
+struct OrderResult {
+    std::int32_t tick{};
+    std::int32_t index{};
+    std::string status{};
+    std::optional<std::string> reason{};
+};
+
 struct BotView {
     std::int32_t tick{};
     std::int32_t frame{};
@@ -265,6 +301,7 @@ struct BotView {
     std::optional<MatchInfo> match_info{};
     std::optional<std::vector<PublicTimer>> enemy_superweapon_timers{};
     std::optional<std::vector<VisibleProjectile>> enemy_projectiles{};
+    std::optional<std::vector<OrderResult>> order_results{};
 };
 
 }  // namespace model
@@ -1564,20 +1601,6 @@ int run(F&& decide, Options options = {}) {
 
         // BEGIN generated output message
         // Generated from protocol/messages.toml by tools/protocol-codegen/generate.py. Do not edit.
-        if (!orders.empty()) {
-            if (orders.size() > static_cast<std::size_t>(max_orders))
-                return detail::fail("runtime_error",
-                                    "orders exceed maxOrdersPerStep");
-            for (const std::string& id : orders) {
-                if (id.empty())
-                    return detail::fail("runtime_error", "empty order string");
-                if (id == "wait")
-                    return detail::fail(
-                        "runtime_error",
-                        "\"wait\" must not appear inside orders; return {} instead");
-            }
-        }
-
         const std::string act = detail::build_act(view, orders);
         if (act.size() > kMaxReplyBytes)
             return detail::fail("runtime_error", "act reply exceeds 16 KiB");

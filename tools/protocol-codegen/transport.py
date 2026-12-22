@@ -12,7 +12,7 @@ def validate(v, grid, types):
                  integer="i32", optional_integer_null=-2147483648, symbol="u16", symbol_null=0,
                  symbol_order="first_use", symbol_table="u16_count_u16_utf8_bytes", row_count="u16",
                  rows_null=65535, economy_presence="u8", terrain="i32_bytes_grid1")
-    dynamic = {"unit_state", "layout", "player_flags", "since", "veterancy_since", "fallback", "max_rows"}
+    dynamic = {"json_only", "unit_state", "layout", "player_flags", "since", "veterancy_since", "fallback", "max_rows"}
     require(set(v) == set(fixed) | dynamic and all(type(v[k]) is type(val) and v[k] == val for k, val in fixed.items()),
             "unsupported VIEW wire encoding")
     require(type(v["max_rows"]) is int and 0 < v["max_rows"] < v["rows_null"], "invalid row cap")
@@ -25,14 +25,14 @@ def validate(v, grid, types):
                                   matchInfo="present", unitState="before_view6", exploredTerrain="present", superweaponTimers="nonempty",
                                   enemySuperweaponTimers="nonempty", enemyProjectiles="nonempty"), "unknown VIEW fallback")
     layouts = v["layout"]
-    require(isinstance(layouts, dict) and set(layouts) == set(types) - {"TerrainCell"}, "missing VIEW layout")
+    require(isinstance(layouts, dict) and set(layouts) == set(types) - {"TerrainCell", "OrderResult"}, "missing VIEW layout")
     flags = v["player_flags"]
     require(isinstance(flags, dict) and all(type(b) is int and b in [1 << i for i in range(8)] for b in flags.values())
             and len(set(flags.values())) == len(flags), "invalid player bit flags")
     for name, fields in layouts.items():
         require(isinstance(fields, list) and all(isinstance(n, str) for n in fields)
                 and len(fields) == len(set(fields)), f"duplicate field in {name}")
-        expected = set(types[name])
+        expected = set(types[name]) - set(v["json_only"].get(name, []))
         if name == "BotPlayer":
             require(set(flags) == {n for n, f in types[name].items() if f["type"] == "bool"}, "incomplete player flags")
             expected = (expected - set(flags)) | {"flags"}
@@ -152,7 +152,10 @@ def generate(v, grid, types, header):
         cs.extend(left)
         cpp.extend(right)
     left, right = body(v, types)
-    cs += ["    internal static bool RequiresJson(BotView view) => view.MatchInfo is not null;", "",
+    cs += ["    internal static bool RequiresJson(BotView view) =>",
+           "        view.MatchInfo is not null || view.OrderResults is not null ||",
+           "        view.Terrain.Any(c => " + " || ".join("c." + upper(n) + " is not null" for n in v["json_only"]["TerrainCell"]) + ") ||",
+           "        view.Units.Concat(view.Buildings).Concat(view.Enemies).Concat(view.NeutralBuildings).Concat(view.Allies ?? []).Any(u => " + " || ".join("u." + upper(n) + " is not null" for n in v["json_only"]["BotUnit"]) + ");", "",
            "    internal static bool Supports(BotView view, int version) =>",
            "        (version >= 6 || !view.Units.Any(u => " +
            " || ".join("u." + upper(n) + " is not null" for n in v["unit_state"]) + ")) &&",

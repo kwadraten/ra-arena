@@ -65,6 +65,50 @@ LandType = { reference = "cell", source = ["ExploredRow.cells"], access = "known
 Revealed = { reference = "cell", source = ["ExploredRow.cells"], access = "explored_not_current_sight" }
 Placeable = { reference = "cell", source = ["BotView.actions"], access = "positive_place_filter_only" }
 
+"WeaponReady" = { reference = "object", source = ["BotUnit.weaponReady"], access = "own_only" }
+"TargetInRange" = { reference = "object", source = ["BotUnit.targetInRange"], access = "own_only" }
+"CanFireAtTarget" = { reference = "object", source = ["BotUnit.canFireAtTarget"], access = "own_only" }
+"Online" = { reference = "object", source = ["BotUnit.online"], access = "own_only" }
+"UnderConstruction" = { reference = "object", source = ["BotUnit.underConstruction"], access = "own_only" }
+"Deployed" = { reference = "object", source = ["BotUnit.deployed"], access = "own_only" }
+"Cloaked" = { reference = "object", source = ["BotUnit.cloaked"], access = "own_only" }
+"Parasite" = { reference = "object", source = ["BotUnit.parasite"], access = "own_only" }
+"Facing" = { reference = "object", source = ["BotUnit.facing"], access = "own_only" }
+"TurretFacing" = { reference = "object", source = ["BotUnit.turretFacing"], access = "own_only" }
+"Experience" = { reference = "object", source = ["BotUnit.experience"], access = "own_only" }
+"Target" = { reference = "object", source = ["BotUnit.target", "BotUnit.targetX", "BotUnit.targetY"], access = "own_only" }
+"Height" = { reference = "cell", source = ["TerrainCell.height"] }
+"Ore" = { reference = "cell", source = ["TerrainCell.ore"] }
+"Obstructed" = { reference = "cell", source = ["TerrainCell.obstructed"] }
+"Passable.Foot" = { reference = "cell", source = ["TerrainCell.passable"] }
+"Passable.Track" = { reference = "cell", source = ["TerrainCell.passable"] }
+"Passable.Wheel" = { reference = "cell", source = ["TerrainCell.passable"] }
+"Passable.Hover" = { reference = "cell", source = ["TerrainCell.passable"] }
+"Passable.Winged" = { reference = "cell", source = ["TerrainCell.passable"] }
+"Passable.Float" = { reference = "cell", source = ["TerrainCell.passable"] }
+"Passable.Amphibious" = { reference = "cell", source = ["TerrainCell.passable"] }
+"Passable.FloatBeach" = { reference = "cell", source = ["TerrainCell.passable"] }
+"Zone.Normal" = { reference = "cell", source = ["TerrainCell.zones"] }
+"Zone.Crusher" = { reference = "cell", source = ["TerrainCell.zones"] }
+"Zone.Destroyer" = { reference = "cell", source = ["TerrainCell.zones"] }
+"Zone.AmphibiousDestroyer" = { reference = "cell", source = ["TerrainCell.zones"] }
+"Zone.AmphibiousCrusher" = { reference = "cell", source = ["TerrainCell.zones"] }
+"Zone.Amphibious" = { reference = "cell", source = ["TerrainCell.zones"] }
+"Zone.Subterrannean" = { reference = "cell", source = ["TerrainCell.zones"] }
+"Zone.Infantry" = { reference = "cell", source = ["TerrainCell.zones"] }
+"Zone.InfantryDestroyer" = { reference = "cell", source = ["TerrainCell.zones"] }
+"Zone.Fly" = { reference = "cell", source = ["TerrainCell.zones"] }
+"Zone.Water" = { reference = "cell", source = ["TerrainCell.zones"] }
+"Zone.WaterBeach" = { reference = "cell", source = ["TerrainCell.zones"] }
+"Zone.CrusherAll" = { reference = "cell", source = ["TerrainCell.zones"] }
+"Speed" = { reference = "type", source = ["PublicTypeRule.speed"] }
+"Sight" = { reference = "type", source = ["PublicTypeRule.sight"] }
+"PrimaryWeapon" = { reference = "type", source = ["PublicTypeRule.primaryDamage"] }
+"SecondaryWeapon" = { reference = "type", source = ["PublicTypeRule.secondaryDamage"] }
+"Damage" = { reference = "weapon", source = ["PublicTypeRule.primaryDamage", "PublicTypeRule.secondaryDamage"] }
+"Range" = { reference = "weapon", source = ["PublicTypeRule.primaryRange", "PublicTypeRule.secondaryRange"] }
+"ROF" = { reference = "weapon", source = ["PublicTypeRule.primaryRof", "PublicTypeRule.secondaryRof"] }
+
 [factory]
 Type = ["Production.type"]
 Progress = ["Production.progress"]
