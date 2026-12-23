@@ -7,6 +7,28 @@ namespace RaArenaElo;
 
 public sealed class ArenaRunner
 {
+    internal static int[]? IceStarts(string map, int seats, int seed)
+    {
+        if (seats != 2 || Path.GetFileName(map).ToLowerInvariant() is not ("ice" or "xmp32s8.map"))
+            return null;
+        return new Random(seed).Next(4) switch
+        {
+            0 => [0, 6],
+            1 => [6, 0],
+            2 => [1, 3],
+            _ => [3, 1],
+        };
+    }
+
+    internal static void CheckStarts(JsonElement result, int[] expected)
+    {
+        if (!result.TryGetProperty("waypoints", out var points) || points.ValueKind != JsonValueKind.Object ||
+            points.EnumerateObject().Count() != 2 ||
+            !points.TryGetProperty("p1", out var first) || first.GetInt32() != expected[0] ||
+            !points.TryGetProperty("p2", out var second) || second.GetInt32() != expected[1])
+            throw new InvalidDataException($"Expected ice waypoints [{expected[0]}, {expected[1]}]");
+    }
+
     private readonly EloConfig _config;
     private readonly string _workRoot;
     private readonly Random _rng = new();
@@ -238,6 +260,9 @@ public sealed class ArenaRunner
                 ["intervalFrames"] = _config.IntervalFrames,
                 ["maxGameMinutes"] = _config.MaxGameMinutes,
             };
+            var starts = IceStarts(selectedMap, lineup.Count, seed);
+            if (starts is not null)
+                matchCfg["waypoints"] = starts;
             if (gameMode is not null)
                 matchCfg["gameMode"] = gameMode;
             if (_config.MaxFrames is { } maxFrames)
@@ -258,6 +283,8 @@ public sealed class ArenaRunner
 
             using var doc = JsonDocument.Parse(firstLine);
             var root = doc.RootElement;
+            if (starts is not null)
+                CheckStarts(root, starts);
 
             string status = root.TryGetProperty("status", out var st) ? st.GetString() ?? "unknown" : "unknown";
             bool ranked = root.TryGetProperty("ranked", out var rk) && rk.GetBoolean();
@@ -378,6 +405,7 @@ public sealed class ArenaRunner
                 GameMode = actualGameMode,
                 ModeCategory = modeCategory,
                 Map = selectedMap,
+                Waypoints = starts,
                 Seed = seed,
                 ShortGame = _config.ShortGame,
                 McvRedeploy = _config.McvRedeploy,

@@ -1,5 +1,6 @@
 using System.Net.Sockets;
 using System.Text;
+using System.Text.Json;
 
 namespace RaArenaElo;
 
@@ -367,6 +368,27 @@ internal static class Program
             Require(seenUnits.SetEquals([0, 10]), "UnitCount sampling did not cover 0/10");
             Require(seenCredits.SetEquals([5000, 10000, 20000]), "StartingCredits sampling did not cover 5000/10000/20000");
 
+            var draws = new HashSet<(int, int)>();
+            for (int seed = 42; seed < 142; seed++)
+            {
+                var pair = ArenaRunner.IceStarts("ice", 2, seed)!;
+                Require(pair.SequenceEqual(ArenaRunner.IceStarts("XMP32S8.MAP", 2, seed)!),
+                    "Ice alias and filename must agree");
+                draws.Add((pair[0], pair[1]));
+                ArenaRunner.CheckStarts(JsonSerializer.SerializeToElement(new
+                    { waypoints = new { p1 = pair[0], p2 = pair[1] } }), pair);
+            }
+            Require(draws.SetEquals([(0, 6), (6, 0), (1, 3), (3, 1)]), "Ice diagonal draws");
+            Require(ArenaRunner.IceStarts("ice", 4, 42) is null &&
+                ArenaRunner.IceStarts("egypt", 2, 42) is null, "Only ice duels use diagonal draws");
+            foreach (string invalid in new[] { "{}", """{"waypoints":{"p1":0,"p2":1}}""",
+                """{"waypoints":{"p1":6,"p2":0}}""" })
+            {
+                using var result = JsonDocument.Parse(invalid);
+                try { ArenaRunner.CheckStarts(result.RootElement, [0, 6]); }
+                catch (InvalidDataException) { continue; }
+                throw new Exception("Accepted incorrect ice waypoints");
+            }
             Console.WriteLine("EloService self-test PASSED.");
             return 0;
         }

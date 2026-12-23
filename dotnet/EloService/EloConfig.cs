@@ -148,6 +148,8 @@ public sealed class EloState
 
 public sealed class MatchRecord
 {
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public int[]? Waypoints { get; set; }
     public string MatchId { get; set; } = "";
     public DateTimeOffset Timestamp { get; set; }
     public string Mode { get; set; } = "";
