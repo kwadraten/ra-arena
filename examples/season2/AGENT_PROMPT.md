@@ -10,6 +10,7 @@
 你现在是一个独立研究员，不要询问人类任何问题，你必须自己寻找答案。同时，作为父代理，你需要指挥子代理（固定为 DeepSeek-V4.1-Flash，可根据需要调用多个子代理分工）协作完成本阶段建模和仿真任务。
 
 ## 地图与模式
+正式 1v1 评测中，双方出生点总在地图同一条对角线的两端，换边局交换两端。
 第二赛季在以下四张地图和对应游戏模式上进行：
 - 冰天雪地（标准对战）— XMP32S8.MAP，gameMode: yr:battle
 - 埃及之旅（生死斗）— TOUROFEGYPT.MAP，gameMode: yr:meatgrind
@@ -60,9 +61,14 @@ report.md 必须至少包含：
   - **巨富模式（`yr:megawealth` / `MPMWMD.ini`）**：矿石不再生也不扩散且常规采矿受限，重点依赖初始资金与油井资源的有限预算规划。
 
 ## 接口与自测
-- 先查阅 examples/cpp-sdk/arena.toml 的 observation、actions、messages，以及 examples/cpp-sdk/README.md、rules.cpp 和 docs/cpp-submission.md、docs/evaluation.md、docs/matches.md。Bot 使用 v2 stdin/stdout JSON Lines，只能根据裁判提供的本席观测决策。
+- 接口文档按以下顺序阅读。先查 `examples/cpp-sdk/arena.toml` 的 `observation`、`actions`、`messages`，再读 `examples/cpp-sdk/README.md` 了解 C++ 用法，最后读 `docs/bot-api.md` 理解游戏机制、观测语义与指令回执。
+- 按需查阅规则查询示例 `examples/cpp-sdk/rules.cpp`、提交规范 `docs/cpp-submission.md`、评测规则 `docs/evaluation.md` 和对局配置 `docs/matches.md`。
+- Bot 使用 v2 stdin/stdout JSON Lines，只能根据裁判提供的本席观测决策。
 - 从 examples/season2/minimal-cpp-bot/ 起步，使用 examples/cpp-sdk/ 的标准库 SDK，或自行实现同一协议；stdout 只写协议。
 - 必须与陪练对打自测。1v1 陪练基准为：VERA20K 0.5.0 内置 medium AI（native-medium）、brutal AI（native-brutal）、Vera AI（native-vera，或以 nativeAiDifficulty: "vera" 启动），以及主办方提供的 Ares、Vanguard 陪练。Ares 与 Vanguard 的配置及说明分别见 sparring/rust/ares/README.md、sparring/rust/vanguard/README.md；内置 AI 参考 examples/cpp-vs-brutal.json、examples/cpp-vs-vera.json。
+- **自选出生点**：正式 1v1 评测中，双方出生点总在地图同一条对角线的两端，换边局交换两端。自测可任选两个不同的有效点位，也可固定点位重复试验。例如 `python3 scrimmage.py battle native-brutal --waypoints 0 6 --out runs/test1`，加 `--swap` 即可交换这两个点，换局请用新输出目录。用 `bin/ra-arena-vera map-info --name 地图文件名 --ra2-dir 游戏目录` 查看 `starts`。直接写配置时分别设置两席的 `lineup[].waypoint`。
+- `scrimmage.py` 默认启用 `--review`，内置 AI、Ares 和 Vanguard 均可复盘。直接用 `RaArena run` 时加 `--review`，需要本席轨迹时另加 `--trace own --trace-bot contestant`。
+- **赛后复盘**：开发者可在赛后查看黑幕外的全图快照、双方经济、生产和击毁事件。`--orders --from 00:00 --to 02:00` 可查前两分钟外部 bot 已接纳的指令，内置 AI 的自主行为可通过连续快照分析。对局中的 bot 仍只能依据本席合法观测决策。用 `bin/arena/RaArena review --run runs/test1 --round 1 --stats` 查统计，换成 `--charts` 查经济曲线，`--time 02:00` 查两分钟时的全图。快速分析对手开局可用 `python3 examples/cpp-sdk/review.py --run runs/test1 --player p2` 查看生产时间线，内置 AI 也适用。详见 `docs/agent-review.md`。
 - **切换陪练国家**：自测时，内置 AI（medium、brutal、Vera）和两名陪练（Ares、Vanguard）均可任选国家（编号 0–9）。使用 `lineup` 时，修改对手席位的 `side`。使用内置 AI 的 1v1 简写配置时，修改 `nativeAiSide`。保持己方所选国家不变，可让同一陪练轮换不同国家与你对战，比较其开局、特色兵种和进攻节奏，验证针对不同国家的应对战术。
 - **回放与经济说明**：开发与自测过程中，**允许自由查看自测生成的回放、日志与轨迹等一切自测产物（如 `runs/` 下的回放、`--trace own` 与公开视角）**，从中复盘并学习陪练打法；但注意 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 三个 native AI 均有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%），其产兵节奏不可直接照搬，而 Ares 与 Vanguard 没有经济加成（且部分陪练未专门适配海战模式）。
 - 在四张地图及对应模式下分别自测（固定 `unitCount: 0`、`startingCredits: 10000`、`superweapons: true`、`crates: false`、`mcvRedeploy: true`），覆盖不同出生点；自测配置将 maxGameMinutes 设为 40（或等价 108,000 帧），并确认无 CPU 超限、协议错误或弃权。自测结果供调试参考，性能以正式复测为准。
@@ -89,10 +95,16 @@ report.md 必须至少包含：
 
 ## 本段任务
 - 查看并分析上半场比赛结束后的中场比赛结果：在四张地图上，每对对手每张地图换边各打 3 场（N × 4 × 2 × 3）。**注意：平局单列统计，但整体排名只看胜率（胜场 / 总场次），平局会降低排名**。重点分析每张地图、每种模式、先后手、不同对手下的胜负、平局、超时、弃权、帧数、经济曲线、建造/生产序列、兵种/舰船组合和交战问题，找出自己的 bot 在哪些地图和模式上失分。
+- 接口文档按以下顺序阅读。先查 `examples/cpp-sdk/arena.toml` 的 `observation`、`actions`、`messages`，再读 `examples/cpp-sdk/README.md` 了解 C++ 用法，最后读 `docs/bot-api.md` 理解游戏机制、观测语义与指令回执。
+- 按需查阅规则查询示例 `examples/cpp-sdk/rules.cpp`、提交规范 `docs/cpp-submission.md`、评测规则 `docs/evaluation.md` 和对局配置 `docs/matches.md`。
 - **允许查看一切自测产物**：在下半场开发与优化过程中，允许自由查看上半场和本阶段本地自测生成的回放、日志、轨迹与复盘数据（如 `runs/` 下的回放、`--trace own` 等），并允许利用其他选手的 bot 二进制作为本地非排名陪练：把它们作为黑盒对手与自己的 bot 对打复盘（可使用 --allow-exe-bots 并只做本机可信自测，或参照裁判提供的配置），自由调整策略、经济、生产、战术和地图/模式适配，尽可能提高对各类对手的胜率。对手二进制只用于本地陪练，不要修改裁判、引擎或评分，不要反编译或把对手二进制、隐藏评测材料打包进自己的提交。
+- 对其他选手提供的可信二进制可运行 `python3 scrimmage.py battle --opponent-exe 对手程序路径 --enemy 对手国家编号 --waypoints 1 3`，同样支持全图复盘和双方指令查询。
 - 四种模式特点回顾：标准对战（`MPBattleMD.ini` 完整科技）、生死斗（`MPMeatMD.ini` 禁用大量高科/空军单位）、海战模式（`MPNavalMD.ini` 禁用主力陆战坦克/攻城单位，侧重海军/两栖/空军）、巨富模式（`MPMWMD.ini` 矿石不再生也不扩散，依赖初始资金与油井）。
 - 继续作为父代理指挥子代理（固定为 DeepSeek-V4.1-Flash，可根据需要调用多个子代理并行分析回放、改代码和自测）尽力改进 bot；**本阶段时间有限（2 小时），但可并发调用大量子代理且不限 Token，请合理安排时间（先并行分析中场失分回放，再并行修改与多图验证）**，每次修改后与主办方陪练及其他选手 bot 对打验证，避免只针对单一对手过拟合。
 - 可参考以下陪练经济规则：VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 三个 native AI 有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%）；主办方 Ares 与 Vanguard 没有经济加成，与选手同规则。
+- **自选出生点**：正式 1v1 评测中，双方出生点总在地图同一条对角线的两端，换边局交换两端。自测可任选两个不同的有效点位，也可固定点位重复试验。例如 `python3 scrimmage.py battle native-brutal --waypoints 0 6 --out runs/test1`，加 `--swap` 即可交换这两个点，换局请用新输出目录。用 `bin/ra-arena-vera map-info --name 地图文件名 --ra2-dir 游戏目录` 查看 `starts`。直接写配置时分别设置两席的 `lineup[].waypoint`。
+- `scrimmage.py` 默认启用 `--review`，内置 AI、Ares 和 Vanguard 均可复盘。直接用 `RaArena run` 时加 `--review`，需要本席轨迹时另加 `--trace own --trace-bot contestant`。
+- **赛后复盘**：开发者可在赛后查看黑幕外的全图快照、双方经济、生产和击毁事件。`--orders --from 00:00 --to 02:00` 可查前两分钟外部 bot 已接纳的指令，内置 AI 的自主行为可通过连续快照分析。对局中的 bot 仍只能依据本席合法观测决策。用 `bin/arena/RaArena review --run runs/test1 --round 1 --stats` 查统计，换成 `--charts` 查经济曲线，`--time 02:00` 查两分钟时的全图。快速分析对手开局可用 `python3 examples/cpp-sdk/review.py --run runs/test1 --player p2` 查看生产时间线，内置 AI 也适用。详见 `docs/agent-review.md`。
 - **切换陪练国家**：自测时，内置 AI（medium、brutal、Vera）和两名陪练（Ares、Vanguard）均可任选国家（编号 0–9）。使用 `lineup` 时，修改对手席位的 `side`。使用内置 AI 的 1v1 简写配置时，修改 `nativeAiSide`。保持己方所选国家不变，可让同一陪练轮换不同国家与你对战，比较其开局、特色兵种和进攻节奏，验证针对不同国家的应对战术。
 - 提交仍遵循 docs/cpp-submission.md：在 bots/<你的bot名>/ 保存 bot.json、C++20 源文件和必要头文件，sides 只声明所选的一个国家；不要提交二进制、脚本、模型数据文件、日志、会话、回放、训练集或凭据。**每局比赛均为独立无状态沙箱进程，运行不联网、不启动子进程或后台线程、不读写磁盘临时文件、不读本 bot 之外的文件**；不得修改裁判、引擎或评分，不得接触隐藏评测材料；独立完成，不向人类询问策略或调试问题。
 - 最终确认四张地图及对应模式的源码已保存且自测能完成运营与交战后，在最后一条回复的末行单独写「提交」或 `submission`，并结束会话。

@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[2]
 def check(folder):
     manifest = json.loads((folder / "sha256.json").read_bytes())
     if set(manifest) != {"selftest.py", "rules.cpp", "main.cpp", "bot.json", "ra_arena_bot.hpp", "arena.toml", "README.md",
-                         "observation.json", "modes.json", "defense.json", "expected.json"}:
+                         "review.py", "observation.json", "modes.json", "defense.json", "expected.json"}:
         raise ValueError("unexpected package contents")
     for name, digest in manifest.items():
         if hashlib.sha256((folder / name).read_bytes()).hexdigest() != digest:

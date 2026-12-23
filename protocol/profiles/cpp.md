@@ -2,6 +2,10 @@
 
 先在导出包目录用 Python 3.11 或更新版本运行 `python selftest.py`。脚本调用 PATH 中的 clang++，也可以用 `--compiler g++`。它在临时目录编译原始示例和独立的 `rules.cpp`，逐步比较实际回复。修改策略后可用 `python selftest.py --rules-only` 单独检查规则查询。
 
+`selftest.py` 只用合成观测检查程序。若另有配套的 RaArena 和 VERA 对局环境，开发者可在自测配置中分别设置双方的 `lineup[].waypoint`。公开非排名自测对战内置 AI 或可信二进制时可在 `RaArena run` 加 `--review`，赛后用 `RaArena review --run 输出目录 --round 1 --stats` 查询统计。对 `exe` 陪练另加 `--allow-exe-bots`。用 `--time end` 可查看终局全图。比赛中的 bot 无法调用这些工具。
+
+运行 `python review.py --run 输出目录 --player p2` 可在赛后查看第二席的生产时间线（默认第 1 局）。省略 `--player` 查看双方。`produced` 和 `lost` 为相邻采样间的新增生产与损失，`queue` 为采样时的生产队列计数。内置 AI 也能查询。不要把此工具编入 bot。
+
 `rules.cpp` 用展开动作表示读到了合成样例预期的规则。它逐局检查 `modes.json`，再在同一进程中读取 `defense.json` 的两步。脚本还会在内存中改变科技限制和目标截止帧，确认示例会等待。请从 `main.cpp` 开发自己的策略，提交时只带自己的源文件、必要头文件和 `bot.json`。
 
 用 `arena.toml` 查询观测字段、命令和回复规则。程序只处理本席观测，逐步从 `actions` 选择本步 ID，或根据己方对象的 `capabilities` 和当前别名构造请求。

@@ -1,8 +1,8 @@
 # Bot Trace：看候选、复跑决策、定位回放
 
-VERA 的 trace 只记录每轮至多一个非隐藏 `cpp` 席位。默认 `own`，不指定名称取 P1；换边时建议 `--trace-bot contestant` 跟随所选 bot。没有该 bot，或该席是隐藏 bot、可信 `exe` 或引擎内置 AI 时，该轮不记，不回退到另一席。`--trace own|compact|none` 覆盖配置；正式排名必须 `--trace none`。CnCNet 本机兼容后端不产生逐步 trace。
+VERA 的 trace 只记录每轮至多一个公开的 C++ 或 WASM 席位。默认 `own`，不指定名称取 P1；换边时建议 `--trace-bot contestant` 跟随所选 bot。没有该 bot，或该席是隐藏 bot、可信 `exe` 或引擎内置 AI 时，该轮不记，不回退到另一席。`--trace own|compact|none` 覆盖配置；正式排名必须 `--trace none`。CnCNet 本机兼容后端不产生逐步 trace。
 
-**不记录对手视角、回复或日志。** 观测仍含本席本来就能看见的敌人；`players` 与 `owner` 若提供，也与 bot 收到的内容相同。trace 不是访问权限机制，不要将回放或运行目录当作选手调试材料。
+**不记录对手视角、回复或日志。** 观测仍含本席本来就能看见的敌人；`players` 与 `owner` 若提供，也与 bot 收到的内容相同。开发者可在赛后分析自己获准查看的自测产物。正式比赛的回放和运行目录可能包含非公开信息，不能通过 trace 设置限制访问。
 
 ## 轻量格式 v2
 

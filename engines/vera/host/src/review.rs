@@ -70,6 +70,20 @@ pub fn capture<T>(run: impl FnOnce() -> T) -> T {
 
 pub struct Rows(BufWriter<File>);
 impl Rows {
+    // Don't expose either seat's orders in the run directory during play.
+    pub fn private() -> Result<Self> {
+        Ok(Self(BufWriter::new(tempfile::tempfile()?)))
+    }
+
+    pub fn save(mut self, path: &Path) -> Result<()> {
+        use std::io::Seek;
+        self.flush()?;
+        let src = self.0.get_mut();
+        src.rewind()?;
+        std::io::copy(src, &mut File::create_new(path)?)?;
+        Ok(())
+    }
+
     pub fn create(path: &Path) -> Result<Self> {
         Ok(Self(BufWriter::new(File::create_new(path)?)))
     }
@@ -450,6 +464,18 @@ pub fn seat_endgame_scores(
 mod tests {
     use super::*;
     use vera20k_core::rules::ini_parser::IniFile;
+
+    #[test]
+    fn orders_stay_private_until_saved() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("orders.jsonl");
+        let mut rows = Rows::private().unwrap();
+        rows.write(&json!({"player":"p2"})).unwrap();
+        rows.flush().unwrap();
+        assert!(!path.exists());
+        rows.save(&path).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), "{\"player\":\"p2\"}\n");
+    }
 
     #[test]
     fn preserve_click_kind_and_requested_cell_without_ids() {

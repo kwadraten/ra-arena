@@ -1,17 +1,14 @@
-# RA Arena C++ Bot 开发手册
+# RA Arena Bot 游戏机制与观测语义
 
-正式提交只收 C++20 源码及 `bot.json`。先查阅[机器可读接口定义](../examples/cpp-sdk/arena.toml)，从[最小 C++ 模板](../examples/ladder/minimal-cpp-bot/)起步，使用 `ra_arena_bot.hpp` 的 `Value` 和 `run`，或自行实现同一个 [Bot 进程协议 v2](bot-protocol.md)。每席每局独立进程；可在内存中保留自己的策略状态，不通过文件、网络或其他席位共享。战术与生产不要求使用机器学习。
+字段和动作定义见 [arena.toml](../examples/cpp-sdk/arena.toml)，C++ 调用方法见 [SDK 指南](../examples/cpp-sdk/README.md)。本手册解释如何判断指令是否生效、解读战场信息和核对规则 ID。
 
 ## 指令回执
 
-把本步返回的指令列表存到下一次决策。`orderResults` 中的 `tick` 指向原决策，`index` 是原列表从 0 开始的下标。单条回复的下标为 0。等待没有回执。例子中，第一条指令无效，第二条已入队。
+用 `orderResults` 的 `tick` 和从 0 开始的 `index` 对照原决策的指令列表。等待没有回执。
 
-```json
-[{"tick":7,"index":0,"status":"refused","reason":"unknown_action"},
- {"tick":7,"index":1,"status":"admitted"}]
-```
-
-`submitted` 表示已提交但后端未提供入队结果。`admitted` 只确认引擎接纳，登船是否成功还要看乘客清单。`refused` 表示未执行。检查 `reason` 后再调整策略。
+- `submitted` 表示已提交，后端未报告是否入队。
+- `admitted` 表示引擎已接纳。实际效果仍需看后续观测，例如乘员是否出现在载具名单中。
+- `refused` 表示该条未执行。根据 `reason` 排查，批内其他指令可能已生效。
 
 | 原因 | 处理方式 |
 | --- | --- |
@@ -24,7 +21,7 @@
 
 ## 战术观测
 
-支持 `observations-v1` 的 VERA 主机提供以下可选字段。缺失表示未知。旧二进制格式无法表示扩展时，SDK 自动接收 JSON。观测接近 1 MiB 上限时，裁判先省略 `zones`，仍超限再省略地格扩展。
+支持 `observations-v1` 的 VERA 主机提供以下可选字段。缺失表示未知。观测接近 1 MiB 上限时，裁判先省略 `zones`，仍超限再省略地格扩展。
 
 - 本方单位和建筑的 `weaponReady` 表示冷却结束。`target` 使用当前可见对象别名，格目标使用 `targetX/Y`。`targetInRange` 和 `canFireAtTarget` 读取引擎对当前目标的判定。没有公开目标时两者为假。
 - `online` 表示建筑在线。`underConstruction`、`deployed`、`cloaked`、`parasite` 分别表示正在建造、完全展开、完全隐形和被寄生。`facing` 与可选 `turretFacing` 按一圈 256 级编码。`experience` 是截断的百分数，100 为老兵、200 为精英。`experienceBits` 是原始单精度数的 32 位有符号表示。
@@ -35,7 +32,7 @@
 
 ## 国家编号
 
-`bot.json` 的 `sides` 声明所支持的国家；没有指定 `lineup[].side` 等席位覆盖时，裁判使用该声明。按[提交规范](cpp-submission.md)填写 1–10 个互不重复的编号。
+下表用于核对 `side` 与国家规则名。可选国家及提交数量以赛制和[提交规范](cpp-submission.md)为准。
 
 | `side` | 阵营 | 国家规则名 | `side` | 阵营 | 国家规则名 |
 | ---: | --- | --- | ---: | --- | --- |
@@ -47,40 +44,40 @@
 
 ## 从本席观测做决策
 
-- `tick` 是从 0 开始的决策号，`frame` 是本席引擎帧。VERA 每游戏秒 45 逻辑帧；正式间隔 16 帧。`rally` 是公开集结格，不是即时敌方位置。坐标是整数逻辑格。
-- `units`、`buildings` 是本方对象；血量是以 5% 为单位的量化百分比。本方血条就近舍入，可见接触对象向下取整。存活对象最低显示 5%。`enemies` 仅含本席可辨认的敌方；对象失去视野后可能换别名。`neutralBuildings` 单列当前可见的可占领或可驻军中立建筑，如油井 `CAOILD`。`players` 若提供，可把可见敌方对象 `owner` 与 `players[].name` 对照；不透露黑幕中的位置、资产或资金。`human` 表示引擎的人类控制槽，不等于真人。按位置和新鲜度保存自己的情报，不用上一步别名下令。
-- `allies` 共享盟友的在场单位和建筑，支持在本席迷雾中查阅，包含归属、位置、类型、血量以及可用的星级、维修模式、装载量和驻军信息。盟友别名以 `l` 开头，不能用来指挥盟军。
-- `exploredTerrain` 是探索底图。每行 `{y,x,cells}` 从 `x` 开始连续编码。`0–9`、`a–b` 表示已探索但当前不可见的 0–11 类基础地形，`g–r` 表示当前可见的同类地形，`f` 或缺失格表示尚无探索数据。SDK 的 `explored_cell_at` 可查询格子的 `kind` 和 `visible`。用 `cell_sample(view, x, y)` 读取本步视野与实时地形。格子已失视时只保留视野状态，缺少探索数据时视野为未知，仍可读取本步提供的采样。返回的物件和覆盖物名称只在本次回调内有效。
-- 协商 `match-info-v1` 后，`matchInfo.map.name` 给出当前地图的文件名或逻辑名（不含路径，例如 `XMP32S8.MAP`），并另有 `width`、`height`、`coordinates` 和 `theater`。地图名不由地形样本推断；未收到公开快照时保持未知。
-- 有 `exploredTerrain` 时，具有相应能力的己方单位可以用 `march` 或 `attack_march` 向迷雾或黑幕内的地格下令。引擎按单位移动规则寻路；目标格的障碍和对象需要实际探索才会出现在观测里。
-- 本步能力含 `march_path` 或 `attack_march_path` 时，可一次提交 2 至 6 个互不重复的地格。例如 `ra_arena::request::march_path(tick, actor, {{41, 82}, {46, 84}, {48, 85}})` 生成一条请求，只占一个单位的一个操作名额。坐标分量均在 0 至 511 之间，每个地格须满足同类单点行军的地图和视野要求。未提供路径能力时继续用原单点接口。
-- 首点开始行军，后续地格交给原生计划模式。任务未变且仍在前进时，可省略该单位的新命令。重发会替换原路线。新目标、受阻或危险出现时可另行改令。一个批次中，多个单位的排队节点一旦重合，从那里起的后续地格和动作须一致，包含同时结束。首点不参与这个限制。
-- `economy`（若提供）含 `credits`、`powerOutput`、`powerDrain`；供电不足会影响建造与部分设施。`production` 列出生产类别、规则 `type`、`progress`（0–100）、`state`（`building`、`paused`、`ready`、`queued`）及 `queued`（该型号额外排队数，不含在制件）。
-- `terrain` 为可见格采样，不是整张地图；`kind == 5` 是资源格，`gems: true` 标示彩矿，`object` 可报告树木或矿柱（如 `TIBTRE01`），`overlay` 可报告墙、桥面、岩石或箱子。若提供 `cargo`，它是矿车的载矿量。可驻军建筑的 `occupants` 和 `capacity` 分别为驻军人数和容量，敌方建筑不报告现员。
-- 本方运输载具的 `occupants` 是实际乘员数，`capacity` 是总舱位。空载返回 0 人，缺字段表示未知。车辆可能占多个舱位。若 `passengerSizeUsed` 缺省，已用舱位等于 `occupants`。例如载有一辆占 3 格的车时，`occupants=1`、`capacity=12`、`passengerSizeUsed=3`，还剩 9 格。实际能否登车还受单件尺寸等规则限制。
+- **时间和位置**。`tick` 从 0 开始计决策次数，`frame` 计引擎帧。VERA 每游戏秒 45 帧。坐标为整数逻辑格，`rally` 只表示公开集结格。
+- **血量**。每档 5%，己方就近舍入，可见接触向下取整。存活对象最低显示 5%。
+- **敌我识别**。`enemies` 仅含本席可辨认的敌人。失视后别名可能改变，保留情报时记录位置和时间。用 `owner` 对照 `players[].name` 可确认归属。`human` 表示引擎的人类控制槽，不能据此判断真人参与。
+- **盟友与中立建筑**。`allies` 可显示本席迷雾中的盟友单位和建筑，别名以 `l` 开头，只能观察。`neutralBuildings` 单列可见的可占领或可驻军建筑，如油井 `CAOILD`。敌方建筑不公开驻军人数。
+- **探索与视野**。`exploredTerrain` 每行从 `(x,y)` 起沿横向连续编码。`0–9`、`a–b` 表示已探索但当前不可见的 0–11 类地形，`g–r` 表示当前可见的同类地形，`f` 或缺失格表示没有探索数据。实时 `terrain` 只采样可见格。
+- **资源与生产**。`kind == 5` 表示资源格，`gems: true` 表示彩矿。`object` 可含树木或矿柱，`overlay` 可含墙、桥面、岩石或箱子。供电不足会影响建造与部分设施。`production[].queued` 只计该型号额外排队数，不含在制件。
 
 ### 本方单位状态
 
 - `mission` 是引擎当前执行的任务名，例如 `Guard`、`Move`、`Attack`、`Area_Guard`、`Enter`、`Harvest`、`Unload`、`Sleep`。`None` 表示没有已提交的任务，`Unknown` 表示无法识别。刚提交的命令可能还在排队。
 - `moving` 是移动组件的运动状态。判断受阻还需比较几步内的位置变化。当前导航目标是地格时，`destinationX` 与 `destinationY` 成对出现。对象目标不展开为坐标。
 - 有限弹药单位可读取 `ammo`、`maxAmmo` 和 `reloading`。0 发与没有该字段含义不同。补弹状态依据弹药计时器或机场对停靠飞机的服务阶段判断。补弹完成可用 `ammo == maxAmmo` 确认，武器开火间隔另计。
-- `passengers` 列出舱内本方单位的别名，例如 `["u3", "u9"]`。乘员在舱内不能单独下令，卸载后重新出现在 `units`，别名保持不变。空名单与未提供名单含义不同。
+- 乘员登车后从 `units` 消失，卸载后以原别名重新出现。`passengers` 为空表示空载，缺失表示名单未知。
 
 ## 下单与工程约束
 
-优先从本步 `actions` 选择 `id`，用 `actionIds` 数组回复，空数组表示等待。参数化请求按[协议](bot-protocol.md#握手与帧格式)构造：`capabilities` 只表示本步执行者及参数形状，目标还须通过引擎的视野、所有权及状态校验。候选不是执行回执，提交成功也不保证到达或产生伤害；可用[本席 trace](trace.md)查看回执。
+### 行军与路线
 
-- 不超过本步 `maxOrdersPerStep`；每单位或建筑每步最多一令；`produce`、`hold`、`resume`、`cancel` 每生产类别每步合计最多一令。生产类别为 `building`、`defense`、`infantry`、`vehicle`、`aircraft`、`naval`。同一步只可操作一次超武，同一墙格只卖一次。
-- 当前步的动作 ID、执行者/目标别名不能跨步使用；过期、非法、重复或超限的回复可能导致弃权。合法批内按序提交，较早的命令改变局面后，较晚的命令也可能失效。
-- 完整模式从基地车开局：先找 `deploy`，再从 `produce` 选当前科技允许的型号，及时用 `place` 安放就绪建筑（候选不是格子的穷举）。`repair` 是建筑扳手，`sell` 是出售，不是收车。矿车用 `harvest`；战斗优先用 `attack` 对可见对象，或 `attack_move` 前往候选格。额外能力（如 `stop`、`scatter`、`guard`、`force_attack`、`set_rally`、`primary_factory`）仅在本步提供时使用。
-- 在 VERA20K 对局中，`attack` 和 `force_attack` 的 `unit` 也可能来自 `buildings`。有 `target` 的建筑攻击只指向当前可辨认的敌人。没有 `target` 的 `force_attack` 只能使用当步提供的地格候选。历史位置和已探索地形不能替代候选。防御建筑仍可自动索敌，未列出手动候选也可能开火。
-- 工程师的 `capture` 与 `engineer_repair` 分别用于占领和进入受损己方建筑维修。上运输载具可选 `board` 候选，或在乘员具有 `board` 能力时用 `ra_arena::request::board(tick, unitId, transportId)` 指定本方载具。登船时让载具停稳，避免反复改令。收到指令后，等载具的 `occupants` 增加再出发。乘员在舱内时从 `units` 消失。靠岸后按 `unload` 候选卸载，等乘员重新出现。没有卸载候选也可能是地形或当前任务不允许卸载。VERA 每席每步的 `board` 和 `repair_vehicle` 合计最多 64 条，且受目标动作总数限制。直接请求不受这 64 条候选的限制。对象和权限合法但暂时无法接载时，该次请求不产生引擎命令。`enter` / `garrison` 作用于符合条件的建筑。维修 IFV 可报告 `mode: "repair"`，并提供 `repair_vehicle`。
-- `disguise`、`infiltrate`、`plant_c4`、`detonate` 等特殊动作以本步候选或能力为准。超武开启时，从 `superweapons` 读取可发射的武器和 `cell` / `none` 目标形状。
-- `enemySuperweaponTimers` 提供敌方界面公开的 `player`、`type` 和 `displaySecondsRemaining`。显示秒数按界面规则取剩余帧数除以 15 的整数部分。显示 0 不保证已经就绪。没有敌方可执行请求或精确帧数。
-- `enemyProjectiles` 只给当前视野内可绘制的投射体位置 `{x,y,z}`。每格 256 个坐标单位，向下取整到 16 的倍数。排除已知己方和盟友发射物，无法归属的可见点保留。按坐标排序，同一位置可有多个点。没有来源、目标、速度、稳定编号、预计命中或历史。允许用自己观察到的各帧推断运动。短暂出现的点可能落在两次观测之间。
-- 两个数组都可缺省。无公开内容或旧主机未提供时按空集合处理。
-- VERA 提供的可选 `superweaponTimers` 列出本席已获得的超武，包括 `type`、`state` 和 `framesRemaining`。状态表示空闲（`idle`）、充能（`charging`）、暂停（`paused`）、已充满（`ready`）或持续效果消耗中（`draining`）。剩余量以逻辑帧计，断电暂停时保留。发射前仍须确认该类型在本步的 `superweapons` 中，并选择合法目标。
-- 禁止利用漏洞作弊。
+有 `exploredTerrain` 且单位具备相应能力时，`march` 和 `attack_march` 可指向迷雾或黑幕。引擎负责寻路，沿途障碍和对象仍需探索。
+
+`march_path` 和 `attack_march_path` 的 2–6 个互异地格共占一个操作名额。坐标分量为 0–511，每格须满足单点行军要求。首点立即开始行军，后续点交给原生计划模式。重发会替换路线。同批多个单位若共用排队节点，从该处起的路线、动作及终点必须一致。首点不受此限制。
+
+### 生产、攻击与运输
+
+- `produce`、`hold`、`resume`、`cancel` 共用同一生产类别的操作名额。`place` 候选只覆盖部分可建地格。`sell` 会出售建筑，不能用来收起基地车。同一墙格每步只能卖一次。
+- `attack` 和 `force_attack` 的执行者也可能是建筑。建筑只能对可辨认的敌人指定对象攻击，无目标对象的强攻须用当步地格候选。即使没有手动候选，防御建筑仍可能自动开火。
+- 工程师用 `capture` 占领，用 `engineer_repair` 进入受损己方建筑维修。`enter` 和 `garrison` 用于符合条件的建筑。维修 IFV 可显示 `mode: "repair"` 并提供 `repair_vehicle`。
+- 每席每步的 `board` 与 `repair_vehicle` 候选合计最多 64 条，还受目标动作总数限制。直接登车请求不占这 64 条候选。即使权限合法，单件尺寸或载具状态也可能阻止接载。靠岸后若没有卸载候选，检查地形和当前任务。
+
+### 超武与投射体
+
+- `superweaponTimers` 按逻辑帧计本席超武剩余时间。断电暂停时保留余量，`draining` 表示持续效果消耗中。每步最多操作一次超武，须以当步 `superweapons` 列表确认发射权限。
+- 敌方公开倒计时取剩余帧数除以 15 的整数部分，显示 0 时仍可能尚未就绪。
+- `enemyProjectiles` 仅含视野内可绘制的投射体，排除已知己方和盟友发射物，保留归属未知的点。坐标向下取整到 16 的倍数，同一位置可有多个点。没有稳定编号、来源或目标，短暂飞行可能跨过两次采样。
 
 ## 常用规则 ID
 
@@ -98,5 +95,3 @@
 | 常见步兵 | `E1`、`ADOG`、`GGI` | `E2`、`DOG`、`FLAKT`、`SHK` | `INIT`、`YURI`、`BRUTE` |
 | 常见载具 | `MTNK`、`FV`、`MGTK`、`SREF` | `HTNK`、`HTK`、`APOC`、`V3` | `LTNK`、`YTNK`、`MIND` |
 | 常见空军 | `ORCA` | `ZEP` | `DISK` |
-
-可从最小模板的「展开 → 建造、放置 → 出兵 → 接战」闭环扩展。先确认不弃权且能在两图运营，再优化经济、侦察和目标选择；开 `--trace own --trace-bot contestant` 对照候选与实际选择。公开自测可加 `--review`，在赛后查询[全图 JSON 快照、双方操作与基础统计](agent-review.md)。正式预算、地图与自测见[评测规范](evaluation.md)。

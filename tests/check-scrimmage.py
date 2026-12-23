@@ -1,0 +1,63 @@
+"""Integration test. Build RaArena, VERA and the Season 2 template, then pass --bot STAGED_DIR."""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bot", type=Path, required=True)
+    parser.add_argument("--game", type=Path, default=ROOT / "runtime/yr")
+    args = parser.parse_args()
+    bot = args.bot.resolve()
+    exe = bot / ("bot.exe" if sys.platform == "win32" else "bot")
+    base = [sys.executable, "tools/scrimmage.py", "battle", "--bot", bot,
+            "--game", args.game.resolve(), "--enemy", "0", "--trace", "--frames", "320"]
+    with tempfile.TemporaryDirectory(dir=ROOT / "runtime") as tmp:
+        def play(label, *options):
+            path = Path(tmp) / label
+            proc = subprocess.run([*base, "--out", path, "--waypoints", "1", "3", *options],
+                                  cwd=ROOT, timeout=120)
+            assert proc.returncode == 2  # A frame-limited timeout is a completed practice round.
+            result = json.loads((path / "results.jsonl").read_bytes())
+            assert result["status"] == "timeout"
+            assert result["waypoints"] == ({"p1": 3, "p2": 1} if "--swap" in options else {"p1": 1, "p2": 3})
+            assert len(result["traceFiles"]) == 1
+            rows = (path / result["traceFiles"][0]).read_bytes().splitlines()
+            obs = [r["observation"] for r in map(json.loads, rows) if r["type"] == "step"]
+            assert obs and not obs[0]["enemies"]
+            return path, obs
+
+        plain, before = play("plain", "--opponent-exe", exe, "--no-review")
+        assert not (plain / "review").exists()
+        rival, after = play("rival", "--opponent-exe", exe)
+        assert before == after
+        bundle = rival / "review/round-1"
+        assert {r["player"] for r in map(json.loads, (bundle / "orders.jsonl").read_bytes().splitlines())} == {"p1", "p2"}
+        native, _ = play("native", "native-brutal", "--swap")
+        for path in (native, rival):
+            snapshots = path / "review/round-1/snapshots.jsonl"
+            with snapshots.open("rb") as f:
+                assert json.loads(f.readline())["players"]["p2"]["objects"]
+            cmd = [sys.executable, "examples/cpp-sdk/review.py", "--run", path, "--player", "p2"]
+            summary = json.loads(subprocess.check_output(cmd, cwd=ROOT))
+            assert summary["timeline"][-1]["frame"] == 320
+            assert all(set(row["players"]) == {"p2"} for row in summary["timeline"])
+            snapshots.write_bytes(b" " + snapshots.read_bytes())
+            bad = subprocess.run(cmd, cwd=ROOT, capture_output=True)
+            assert bad.returncode and b"mismatched" in bad.stderr
+        for pair in (("1", "1"), ("0", "8")):
+            proc = subprocess.run([*base, "native-medium", "--waypoints", *pair, "--out", Path(tmp) / "bad"],
+                                  cwd=ROOT, capture_output=True)
+            assert proc.returncode and b"two different waypoints" in proc.stderr
+    print("Scrimmage checks passed")
+
+
+if __name__ == "__main__":
+    main()

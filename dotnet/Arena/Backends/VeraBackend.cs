@@ -124,6 +124,8 @@ internal sealed class VeraBackend(string map, string game, string host, string? 
         if (Assets.IsWithin(game, output)) throw new ArgumentException("--out must be outside the retail game directory");
         string? hostVersion = await VersionAsync(host, ct);
         RecordHostVersion(manifest, hostVersion);
+        if (review && hostVersion?.Contains("postgame-orders-v1", StringComparison.Ordinal) != true)
+            throw new ArgumentException("--review requires a matching VERA host with postgame-orders-v1");
         if (cfg.Adaptive != (hostVersion?.Contains("native-vera-v1", StringComparison.Ordinal) == true))
             throw new ArgumentException("Host and native-vera configuration disagree. Use the matching host or omit --vera-host.");
         if (manifest.GetValueOrDefault("trace") is "compact" &&

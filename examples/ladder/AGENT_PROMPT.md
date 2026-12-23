@@ -15,14 +15,18 @@
 - 开发与自测不限 Token、时间；**每局比赛均为独立无状态沙箱进程，运行不联网、不启动子进程或后台线程、不读写磁盘临时文件（不支持跨局读写文件进行对手记忆/学习）、不读本 bot 之外的文件**。不得修改裁判、引擎或评分，也不得接触隐藏评测材料。独立完成，不向人类询问策略或调试问题。
 
 ## 2. 接口与自测
-- 仓库内先查 examples/cpp-sdk/arena.toml 的 observation、actions、messages，配合 examples/cpp-sdk/README.md 和 rules.cpp 使用。独立选手包从根目录的 arena.toml、README.md 和 main.cpp 开始，先运行 python selftest.py 验证模板。
-- 提交和赛制说明见 docs/cpp-submission.md、docs/evaluation.md。Bot 使用 v2 stdin/stdout JSON Lines，只能根据裁判提供的本席观测决策。
+- 接口文档按以下顺序阅读。先查 `examples/cpp-sdk/arena.toml` 的 `observation`、`actions`、`messages`，再读 `examples/cpp-sdk/README.md` 了解 C++ 用法，最后读 `docs/bot-api.md` 理解游戏机制、观测语义与指令回执。
+- 按需查阅规则查询示例 `examples/cpp-sdk/rules.cpp`、提交规范 `docs/cpp-submission.md`、评测规则 `docs/evaluation.md` 和对局配置 `docs/matches.md`。
+- 若只拿到独立 SDK 包，从根目录的 `arena.toml`、`README.md` 和 `main.cpp` 开始。有 `selftest.py` 时运行 `python selftest.py` 验证模板。
+- Bot 使用 v2 stdin/stdout JSON Lines，只能根据裁判提供的本席观测决策。
 - 从 examples/ladder/minimal-cpp-bot/ 起步，使用 examples/cpp-sdk/ 的标准库 SDK；可自行实现同一协议。stdout 只写协议。
-- 协商 `match-info-v1` 后，可通过 `matchInfo` 读取当前地图名称（`map.name`）、地图尺寸/theater 与模式（`mode.id`）等公开信息；决策应基于本步公开候选和规则查询，不要假设固定地图、固定模式或固定国家。
+- 对局显式指定 `gameMode` 且协商 `match-info-v1` 后，可通过 `matchInfo` 读取当前地图名称（`map.name`）、地图尺寸/theater 与模式（`mode.id`）等公开信息；决策应基于本步公开候选和规则查询，不要假设固定地图、固定模式或固定国家。
 - 陪练基准为 VERA20K 0.5.0 内置 medium AI（`native-medium`）、brutal AI（`native-brutal`）、Vera AI（`native-vera`，或以 `nativeAiDifficulty: "vera"` 启动），以及主办方提供的 Ares、Vanguard 陪练。可参考 examples/cpp-vs-brutal.json、examples/cpp-vs-vera.json，Ares 见 sparring/rust/ares/README.md，Vanguard 见 sparring/rust/vanguard/README.md；在发给你的 **2 张标准对战地图 + 2 张海战地图** 中逐图覆盖 **1v1 标准对战（`yr:battle`）与海战模式（`yr:navalwar`）**，固定无初始部队（`unitCount: 0`）、初始资金 `10000`、开启超武（`superweapons: true`）、无箱子（`crates: false`）、允许移动基地车（`mcvRedeploy: true`）。
+- **自选出生点**：正式 1v1 评测中，双方出生点总在地图同一条对角线的两端，换边局交换两端。自测可任选两个不同的有效点位，也可固定点位重复试验。用 `ra-arena-vera map-info --name 地图文件名 --ra2-dir 游戏目录` 查看 `starts`，选两个不同的编号（从 0 起）。在 `lineup` 两席分别设置 `waypoint`，多局也能固定。内置 AI 的 1v1 简写可设 `waypoints` 并用 `repeats: 1` 跑单局。赛后核对 `results.jsonl` 中的 `waypoints`。
+- **赛后复盘**：与内置 AI、Ares、Vanguard 等公开陪练非排名自测时，可在 `RaArena run` 加 `--review`。赛后用 `RaArena review --run 输出目录 --round 1 --stats` 查统计，换成 `--charts` 查经济曲线，`--time 02:00` 查两分钟时的全图。开发者可在赛后查看黑幕外的全图快照、双方经济、生产和击毁事件。`--orders --from 00:00 --to 02:00` 可查前两分钟外部 bot 已接纳的指令，内置 AI 的自主行为可通过连续快照分析。对局中的 bot 仍只能依据本席合法观测决策。用 `python3 examples/cpp-sdk/review.py --run 输出目录 --player p2` 可直接查看第二席的生产时间线，内置 AI 也适用。详见 `docs/agent-review.md`。
 - 陪练回放学习与经济优势说明：**开发与自测阶段允许自由查看自测生成的回放与轨迹文件（如 `runs/` 下的回放、`--trace own` 与公开视角），从中学习 VERA 内置 AI、Ares 和 Vanguard 等陪练程序的开局、运营与战术打法**；但务必注意：**VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 三个 native AI 均有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%），其产兵节奏与爆兵成本无法直接照搬套用到无加成的正式对局中（也不要因长期打不过而怀疑自身）**；主办方 Ares 与 Vanguard 没有经济加成，与选手采用相同经济规则。
 - 自测配置将 `maxFrames` 设为 `60000`，以与正式复测的 60,000 帧上限对齐。
-- 本地开发调试时，也可自行使用 VERA 内置 AI（native-easy 等）或 native-vera 做自适应对练和一对多战术训练；只调试本席，发布前确认无弃权。本地自测结果供调试参考，性能与排名最终以正式 Linux x64 复测为准。
+- 本地开发调试时，也可自行使用 VERA 内置 AI（native-easy 等）或 native-vera 做自适应对练和一对多战术训练；逐步轨迹只记录本席，发布前确认无弃权。本地自测结果供调试参考，性能与排名最终以正式 Linux x64 复测为准。
 
 ## 3. 提交
 - 在 bots/<你的bot名>/ 留下 bot.json、C++20 源文件与必要的本地头文件，bot.json 包含 language、sources 和 sides。

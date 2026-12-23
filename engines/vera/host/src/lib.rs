@@ -143,6 +143,7 @@ pub fn run_reviewable(
     let mut live = live_out
         .map(ra_arena_live_replay::Writer::open)
         .transpose()?;
+    let mut orders = review_orders.map(|_| review::Rows::private()).transpose()?;
     let result = run_match(
         cfg,
         retail,
@@ -153,8 +154,11 @@ pub fn run_reviewable(
         live.as_mut(),
         realtime,
         receipt_seat,
-        review_orders.map(review::Rows::create).transpose()?,
+        orders.as_mut(),
     );
+    if result.is_ok() && let (Some(rows), Some(path)) = (orders, review_orders) {
+        rows.save(path)?;
+    }
     if let Err(error) = &result
         && let Some(live) = live.as_mut()
         && let Err(report_error) = live.failure(&format!("{error:#}"))
@@ -174,7 +178,7 @@ fn run_match(
     mut live: Option<&mut ra_arena_live_replay::Writer>,
     realtime: bool,
     receipt_seat: Option<usize>,
-    mut review: Option<review::Rows>,
+    mut review: Option<&mut review::Rows>,
 ) -> Result<MatchResult> {
     let mut review_pending = Vec::new();
     let started = Instant::now();
@@ -630,7 +634,6 @@ fn run_match(
         ("timeout", Vec::new(), "maxFrames reached")
     };
     let state_hash = format!("{:016x}", sim.state_hash());
-    if let Some(out) = review.as_mut() { out.flush()?; }
     let replay_started = profile.then(Instant::now);
     log.finish(sim);
     if let (Some(policy), Some(result)) = (&cfg.defense, &decision) {

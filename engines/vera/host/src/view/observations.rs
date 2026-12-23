@@ -18,16 +18,20 @@ pub(super) fn combat(
 ) {
     let sim = checks.sim;
     let frame = sim.session().binary_frame();
-    let ready = sim
-        .entities()
-        .rearm_timer(id)
-        .unwrap_or_default()
-        .remaining(frame as i32)
-        == 0;
-    let facing = sim
-        .entities()
-        .body_facing_byte(id, frame)
-        .unwrap_or_default();
+    // The adaptive engine still stores these components on GameEntity.
+    #[cfg(vera_adaptive)]
+    let (rearm, facing, target) = (
+        e.seldom.rearm_timer,
+        e.body_facing_byte(frame),
+        e.attack_target.target(),
+    );
+    #[cfg(not(vera_adaptive))]
+    let (rearm, facing, target) = (
+        sim.entities().rearm_timer(id).unwrap_or_default(),
+        sim.entities().body_facing_byte(id, frame).unwrap_or_default(),
+        sim.entities().attack_target_of(id),
+    );
+    let ready = rearm.remaining(frame as i32) == 0;
     let barrel = if !turret {
         -1
     } else if building {
@@ -46,7 +50,7 @@ pub(super) fn combat(
         | (i32::from(e.parasite.eater().is_some()) << 5);
     let mut object = 0;
     let (mut x, mut y) = (-1, -1);
-    if let Some(target) = sim.entities().attack_target_of(id) {
+    if let Some(target) = target {
         match target {
             TargetKind::Entity(t)
                 if t <= WIRE_MAX

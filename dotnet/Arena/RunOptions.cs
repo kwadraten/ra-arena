@@ -102,9 +102,8 @@ internal sealed record RunOptions(string Engine, string Mode, string? Runtime, s
             Mode != "headless" || Video is not null))
             throw new ArgumentException("native-vera is for unranked headless VERA practice only. Use the completed replay for playback.");
         if (Review && (Engine != "vera" || RankedCpp || MixedPolicy is not null || IsRanked(plan) ||
-            plan.Settings.TrustedBots || plan.Settings.UnverifiedObjective ||
-            plan.Bots.Values.Any(bot => bot.Redact)))
-            throw new ArgumentException("--review requires a public, unranked VERA self-test without hidden or trusted bots");
+            plan.Settings.UnverifiedObjective || plan.Bots.Values.Any(bot => bot.Hidden)))
+            throw new ArgumentException("--review requires a public, unranked VERA self-test without hidden seats or unverified objectives");
         if (MixedPolicy is { } policy) MixedGate.Validate(policy, this, plan, allowExe, allowUnsandboxedCpp);
         if (plan.Settings.GameMode is { } id)
         {

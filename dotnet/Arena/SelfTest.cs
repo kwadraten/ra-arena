@@ -608,6 +608,18 @@ internal static class SelfTest
             "default engine and timing");
         var cppPlan = new MatchPlan(new(), new() { ["bot"] = new("cpp", "staged") }, []);
         var exePlan = cppPlan with { Bots = new() { ["bot"] = new("exe", "development") } };
+        var review = OptionsFor(new(), "--review");
+        review.ValidateCppRun(exePlan, true, false);
+        review.ValidateCppRun(exePlan with { Settings = new() { TrustedBots = true } }, false, false);
+        Require(exePlan.Bots["bot"].Redact, "review does not expose exe trace or private metadata");
+        RejectReview(review, exePlan with { Bots = new() { ["bot"] = new("exe", "private", Hidden: true) } });
+        RejectReview(OptionsFor(new(), "--review", "--ranked-cpp"), cppPlan);
+        static void RejectReview(RunOptions options, MatchPlan plan)
+        {
+            try { options.ValidateCppRun(plan, false, false); }
+            catch (ArgumentException e) when (e.Message.StartsWith("--review", StringComparison.Ordinal)) { return; }
+            throw new InvalidOperationException("Expected review rejection");
+        }
         var cppGate = OptionsFor(new(), "--ranked-cpp");
         Require(!defaults.IsRanked(exePlan) && !cppGate.IsRanked(exePlan) && !defaults.IsRanked(cppPlan) &&
             cppGate.IsRanked(cppPlan) && !cppGate.IsRanked(cppPlan with { Settings = new() { TrustedBots = true } }),

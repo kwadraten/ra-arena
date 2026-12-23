@@ -1,0 +1,122 @@
+#!/usr/bin/env python3
+"""Season 2 practice. Example: python scrimmage.py battle native-brutal --waypoints 0 6 --swap"""
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+
+
+# Map name and a representative diagonal for each mode. Explicit picks can be any map starts.
+MAPS = {
+    "battle": ("XMP32S8.MAP", (0, 6)),
+    "meatgrind": ("TOUROFEGYPT.MAP", (1, 4)),
+    "navalwar": ("XTsunami.MAP", (0, 2)),
+    "megawealth": ("XMP10S4.MAP", (0, 2)),
+}
+NATIVE = ("native-easy", "native-medium", "native-brutal", "native-vera")
+
+
+def choose_starts(starts, pair, swap):
+    a, b = pair
+    if a == b or a not in starts or b not in starts:
+        raise ValueError(f"choose two different waypoints from {starts}")
+    return (b, a) if swap else (a, b)
+
+
+def main():
+    root = Path(__file__).resolve().parent
+    if root.name == "tools":
+        root = root.parent
+    os.chdir(root)
+    package = (root / "bin/arena/RaArena").is_file()
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", nargs="?", choices=MAPS)
+    parser.add_argument("opponent", nargs="?", choices=(*NATIVE, "ares", "vanguard"))
+    parser.add_argument("--opponent-exe", type=Path, help="trusted local v2 executable instead of a named opponent")
+    parser.add_argument("--prepare", action="store_true", help="extract maps for Vanguard")
+    parser.add_argument("--game", default=os.environ.get("RA_ARENA_GAME_DIR", "/srv/ra-arena/yr" if package else "runtime/yr"))
+    parser.add_argument("--bot", type=Path, default=Path("runtime/cpp-bots/contestant"))
+    parser.add_argument("--side", choices=range(10), type=int, default=0)
+    parser.add_argument("--enemy", choices=range(10), type=int, default=6)
+    parser.add_argument("--frames", type=int, default=108000)
+    parser.add_argument("--waypoints", nargs=2, type=int, metavar=("OWN", "ENEMY"))
+    parser.add_argument("--swap", action="store_true", help="exchange the two selected waypoints")
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--trace", action="store_true")
+    parser.add_argument("--review", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--out", type=Path)
+    args = parser.parse_args()
+    game = Path(args.game).resolve()
+    arena = "bin/arena/RaArena" if package else "dotnet/Arena/bin/Release/net8.0/RaArena"
+    host = "bin/ra-arena-vera" if package else "target/release/ra-arena-vera"
+    if args.opponent == "native-vera" and not args.prepare:
+        host = "bin/ra-arena-vera-adaptive" if package else "target/release/ra-arena-vera-adaptive"
+    if os.name == "nt":
+        arena += ".exe"
+        host += ".exe"
+    maps = Path("maps" if package else "runtime/maps")
+    if args.prepare:
+        maps.mkdir(parents=True, exist_ok=True)
+        for name, _ in MAPS.values():
+            dest = maps / name
+            if not dest.is_file():
+                with tempfile.TemporaryDirectory(dir=maps) as tmp:
+                    path = Path(tmp, name)
+                    subprocess.run([host, "retail-map", "--name", name, "--ra2-dir", game, "--out", path], check=True)
+                    path.replace(dest)
+            print(name, dest.stat().st_size, "bytes")
+        return 0
+    if not args.mode or bool(args.opponent) == bool(args.opponent_exe) or args.frames <= 0:
+        parser.error("choose a mode, one opponent and a positive frame limit")
+    name, default = MAPS[args.mode]
+    info = subprocess.check_output([host, "map-info", "--name", name, "--ra2-dir", game])
+    try:
+        own, enemy = choose_starts(json.loads(info)["starts"], args.waypoints or default, args.swap)
+    except ValueError as e:
+        parser.error(str(e))
+    rival = args.opponent or "opponent"
+    bots = {"contestant": {"kind": "cpp", "path": str(args.bot.resolve())}}
+    if rival not in NATIVE:
+        path = args.opponent_exe
+        extra = []
+        if rival in ("ares", "vanguard"):
+            path = Path("runtime", rival, "target/release", rival + ("-bot.exe" if os.name == "nt" else "-bot"))
+            rules, art = "ini/rulesmd.ini", "ini/artmd.ini"
+            extra = (["--rules", rules, "--art", art, "--match-info"] if rival == "ares"
+                     else [rules, art, (maps / name).as_posix(), "0", str(args.seed)])
+            for item in extra:
+                if item.startswith(("ini/", maps.as_posix() + "/")) and not Path(item).is_file():
+                    parser.error("missing " + item)
+        if not path.is_file():
+            parser.error(f"missing executable {path}")
+        bots[rival] = {"kind": "exe", "path": str(path.resolve()), "args": extra}
+    cfg = dict(rules="full", map=name, gameMode="yr:" + args.mode, unitCount=0, startingCredits=10000,
+               crates=False, mcvRedeploy=True, shortGame=True, superweapons=True, shroud=True,
+               intervalFrames=16, maxFrames=args.frames, botMs=600, scenarioSeed=args.seed, repeats=1,
+               trace="own" if args.trace else "none", traceBot="contestant", bots=bots,
+               lineup=[dict(bot="contestant", side=args.side, waypoint=own),
+                       dict(bot=rival, side=args.enemy, waypoint=enemy)])
+    out = args.out or Path("runs", f"{args.mode}-{rival}-{time.time_ns()}")
+    out.parent.mkdir(parents=True, exist_ok=True)
+    config = out.parent / (out.name + ".json")
+    with config.open("x", encoding="utf-8") as f:
+        json.dump(cfg, f, indent=2)
+    cmd = [arena, "run", "--game", game, "--config", config, "--out", out, "--vera-host", host]
+    if package:
+        cmd.append("--allow-unsandboxed-cpp")
+    if rival not in NATIVE:
+        cmd.append("--allow-exe-bots")
+    if args.review:
+        cmd.append("--review")
+    print(f"Results: {out} (p1={own}, p2={enemy})", flush=True)
+    status = subprocess.call(cmd)
+    if args.review and (out / "review/round-1/index.json").is_file():
+        print(f'{arena} review --run "{out}" --round 1 --stats')
+    return status
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

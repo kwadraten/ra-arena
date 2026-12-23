@@ -25,6 +25,7 @@ name = "ra-arena-vera-adaptive"
 path = "../host/src/main.rs"
 
 [dependencies]
+tempfile = "3"
 ra-arena-live-replay = { package = "ra-arena-live-replay-adaptive", path = "live-replay" }
 anyhow.workspace = true
 serde.workspace = true

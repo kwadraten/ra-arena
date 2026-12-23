@@ -1039,6 +1039,7 @@ dependencies = [
  "ra-arena-live-replay",
  "serde",
  "serde_json",
+ "tempfile",
  "vera20k-core",
 ]
 

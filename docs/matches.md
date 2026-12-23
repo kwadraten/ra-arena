@@ -58,6 +58,27 @@ $elo = "dotnet/EloService/bin/Release/net8.0/RaArenaElo.exe"
 - [自适应 VERA](../engines/vera/adaptive/README.md) 仅供非排名开发陪练。可在单挑配置中指定 `"nativeAiDifficulty": "vera"`，或在 `lineup` 中安排多个 `native-vera` 联手施压。经典 AI 与自适应 AI 使用不同引擎，不能混在同一局。
 - `nativeAiSide` 是单外部 bot 对内置 AI 的 1v1 遭遇战简写，需要 `rules: "full"`。P1 外部、P2 内置 AI；`side` / `nativeAiSide` 为[国家编号](bot-api.md#国家编号)。默认难度为 Hard；遭遇战命令在至少一场经验证的 P1 胜利时返回 0，否则返回 2（配置或执行出错另计）。零售规则的内置 Hard AI 可获一次性开局经济奖励，生产前置与数量限制也不同于人类席。`nativeBrutalVerified` 证明对手身份和难度，不证明地图或规则未经修改，也不保证 VERA 与原版行为相同。
 
+### 1v1 自测如何固定出生点
+
+第二赛季包运行 `python3 scrimmage.py battle native-brutal --waypoints 0 6`，仓库中使用 `python tools/scrimmage.py` 加同样参数。`--swap` 交换指定的两端，不交换国家和席位。不指定点位时采用该图的一组对角点。`--opponent-exe 路径` 可代替陪练名，限可信的 v2 二进制。脚本默认生成[赛后复盘](agent-review.md)，可加 `--no-review` 跳过。
+
+开发时可以自行选择双方出生点。先运行 `ra-arena-vera map-info --name XMP32S8.MAP --ra2-dir runtime/yr`，从 `starts` 选两个不同的编号。`startCells` 给出对应坐标。以下是冰天雪地的配置片段，`contestant` 须已在 `bots` 中声明。
+
+```json
+{
+  "rules": "full",
+  "map": "XMP32S8.MAP",
+  "gameMode": "yr:battle",
+  "lineup": [
+    { "bot": "contestant", "waypoint": 0 },
+    { "bot": "native-brutal", "side": 6, "waypoint": 6 }
+  ],
+  "repeats": 2
+}
+```
+
+两局均为己方 0、对手 6。互换两个 `waypoint` 即可换边。若使用 `nativeAiSide` 简写，改用顶层 `"waypoints": [0, 6]`，重复对局会轮换两端。赛后按 `results.jsonl` 的 `waypoints` 核对实际分配。
+
 ## 实验模式与固定 AI
 
 RA Arena 在 VERA 无头完整对局中支持下列 `gameMode` 值。

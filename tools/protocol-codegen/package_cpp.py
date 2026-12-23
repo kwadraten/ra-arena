@@ -70,7 +70,7 @@ def package(root, folder: Path):
     sdk = root / "examples/cpp-sdk"
     example = root / "examples/ladder/minimal-cpp-bot"
     files = {"arena.toml": sdk / "arena.toml", "ra_arena_bot.hpp": sdk / "ra_arena_bot.hpp",
-             "rules.cpp": sdk / "rules.cpp",
+             "rules.cpp": sdk / "rules.cpp", "review.py": sdk / "review.py",
              "main.cpp": example / "main.cpp", "bot.json": example / "bot.json",
              "README.md": root / "protocol/profiles/cpp.md",
              "observation.json": root / "tests/protocol/view4.json",

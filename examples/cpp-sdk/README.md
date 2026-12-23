@@ -1,9 +1,18 @@
 # examples/cpp-sdk —— RA Arena C++ bot SDK（JSON Lines v2）
 
-字段、能力、消息和二进制布局见 [arena.toml](arena.toml)。[规则示例](rules.cpp) 演示如何分别查询科技限制、前置条件、余额和当前阶段目标。独立包内运行 `python selftest.py` 即可检查示例，详见[选手包说明](../../protocol/profiles/cpp.md)。
+字段、能力、消息和二进制布局见 [arena.toml](arena.toml)。[规则示例](rules.cpp) 演示如何分别查询科技限制、前置条件、余额和当前阶段目标。仅在包含 `selftest.py` 的独立 SDK 包内运行 `python selftest.py` 检查示例，详见[选手包说明](../../protocol/profiles/cpp.md)。
 
 单头文件 [`ra_arena_bot.hpp`](ra_arena_bot.hpp)，C++20、仅依赖标准库，实现
 [docs/bot-protocol.md](../../docs/bot-protocol.md) 的外部 bot 协议。统一构建工具会自动加入 SDK 头文件搜索路径。选手只提交源码和元数据，不提交可执行文件。
+
+## 自测配置与赛后工具
+
+开发者可在[对局配置](../../docs/matches.md#1v1-自测如何固定出生点)中修改双方的 `lineup[].waypoint`。对局中的 bot 只能使用裁判下发的本席观测，不能通过 SDK 选出生点或读取复盘。使用与裁判、引擎配套的 SDK，旧版环境可能缺少下文的观测字段。
+
+- `RaArena run` 加 `--trace own --trace-bot contestant` 可记录本席决策，名称与配置一致。
+- 公开非排名 VERA 自测对战内置 AI、Ares、Vanguard 或其他选手的可信二进制时，可加 `--review`。赛后运行 `RaArena review --run 输出目录 --round 1 --stats`，或用 `--time end` 查看终局全图。内置 AI 没有逐条指令记录。使用 `exe` 陪练时另加 `--allow-exe-bots`。用 `--orders --from 00:00 --to 02:00 --player p2` 查询第二席前两分钟已接纳的指令。详见[赛后复盘](../../docs/agent-review.md)。
+
+快速查看对手开局可运行 `python examples/cpp-sdk/review.py --run runs/test1 --round 1 --player p2`。省略 `--player` 对照双方。工具仅在赛后读取并校验复盘快照，输出开局、生产或损失变化、队列变化和终局的 JSON 时间线。详见[采样含义](../../docs/agent-review.md#生产时间线)。
 
 ## 读取本方运输载具
 

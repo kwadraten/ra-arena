@@ -1,6 +1,19 @@
 # RA Arena 公开自测的赛后 JSON 复盘
 
-C++ 和 WASM 自测共用同一条命令。用当前版本的 RaArena 和 ra-arena-vera 运行公开自测，在原有 `run` 参数中加 `--review`。该开关默认关闭。复盘只在本局结束、回放逐帧复算并核对结果后发布。比赛期间仍按本席视野决策，SDK、决策间隔与操作预算不变。
+C++ 和 WASM 自测共用同一条命令。用当前版本的 RaArena 和 ra-arena-vera 运行公开自测，在原有 `run` 参数中加 `--review`。该开关默认关闭。`RaArena review` 只查询已生成的复盘包。对战内置 AI 可以查全图和统计，其自主指令不在 `--orders` 中。对战 Ares、Vanguard 或其他选手的可信二进制时，使用 `--allow-exe-bots --review`。可查询双方已接纳的游戏指令，但不会开放对手的进程日志、原始回复或私有轨迹。`--trace own --trace-bot contestant` 仍只记录[本席决策](trace.md)。复盘只在本局结束、回放逐帧复算并核对结果后发布。比赛期间仍按本席视野决策，SDK、决策间隔与操作预算不变。
+
+开发者可在赛后查看双方处于黑幕中的单位、建筑、生产和经济。保持 `shroud: true` 即可，不需要关闭黑幕。请使用配套的主机（`--version` 含 `postgame-orders-v1`）。引擎对局期间将指令暂存在匿名文件中，对局结束后才输出指令文件。全图快照在赛后复算生成。可信 exe 和无沙箱开发模式没有文件系统隔离，只运行可信程序。
+
+第二赛季包中的 `scrimmage.py` 默认启用复盘。可用 `--no-review` 跳过复算。下例在包根目录执行，每局使用新目录。
+
+~~~bash
+python3 scrimmage.py battle native-brutal --waypoints 0 6 --out runs/a
+python3 scrimmage.py battle --opponent-exe ./rival --enemy 6 --waypoints 0 6 --swap --out runs/b
+bin/arena/RaArena review --run runs/b --round 1 --charts
+bin/arena/RaArena review --run runs/b --round 1 --orders --player p2 --from 00:00 --to 02:00
+~~~
+
+直接调用裁判时使用以下命令。
 
 ~~~powershell
 RaArena run --config examples/cpp-vs-brutal.json --out runs/practice --review
@@ -14,7 +27,13 @@ RaArena review --run runs/practice --round 1 --time 00:20 --area 40,40,80,80
 RaArena review --run runs/practice --round 1 --orders --from 00:00 --to 00:20 --player p1
 ~~~
 
-已有独立复盘包时，把 `--run` 指向含 `review/` 的目录。在该目录运行可省略 `--run`。每次成功查询只向标准输出写一个 JSON 对象。无需游戏资源、Viewer、图片或视频。轮次按本次自测编号选择。`p1`、`p2` 等指当前局座次，换边后会变。`MM:SS` 按回放 `hz` 换算，分钟可超过 59。
+已有独立复盘包时，把 `--run` 指向含 `review/` 的目录。在该目录运行可省略 `--run`。每次成功查询只向标准输出写一个 JSON 对象。查询已有采样点、事件、指令或统计无需游戏资源。未采样的精确帧需要原始对局文件和匹配的运行环境。轮次按本次自测编号选择。`p1`、`p2` 等指当前局座次，换边后会变。`MM:SS` 按回放 `hz` 换算，分钟可超过 59。
+
+## 生产时间线
+
+在仓库或第二赛季包根目录运行 `python examples/cpp-sdk/review.py --run runs/a --round 1 --player p2`。独立 SDK 包中直接运行 `python review.py` 并传同样参数。省略 `--player` 可对照各席。工具只需已生成的复盘包，会核对快照摘要。内置 AI 同样适用。
+
+`timeline` 保留首尾采样及生产、损失或队列发生变化的采样。`produced` 为上次采样以来各类型新增的生产数，`lost` 为新增单位和建筑损失总数，`queue` 为当前队列按类型的计数，`credits` 为当前资金。时间为观察到变化的采样时刻，采样间启动又取消的生产可能看不到。
 
 ## 快照
 
@@ -50,4 +69,4 @@ v2 快照的 `projectiles` 是该帧全图可绘制投射体的 `[x,y,z]` 数组
 
 ## 使用范围
 
-仅适用于公开非排名 VERA 自测。隐藏席位、可信外部程序、排名赛、混合资格评测和未验证目标场景不能启用。未完成、未通过校验或未启用复盘的旧对局没有可查询的复盘包。旧引擎回放可能把对象强攻与普通攻击合并，不能可靠恢复下单意图。
+仅适用于公开非排名 VERA 自测。显式隐藏席位（`hidden: true`）、排名赛、混合资格评测和未验证目标场景不能启用。未完成、未通过校验或未启用复盘的旧对局没有可查询的复盘包。旧引擎回放可能把对象强攻与普通攻击合并，不能可靠恢复下单意图。
