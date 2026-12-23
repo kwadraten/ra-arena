@@ -1,0 +1,13 @@
+{
+  "language": "cpp",
+  "name": "valkyrie",
+  "version": "1.0.0",
+  "sides": [1],
+  "sources": [
+    "main.cpp",
+    "intel.cpp",
+    "economy.cpp",
+    "combat.cpp",
+    "air_naval.cpp"
+  ]
+}
