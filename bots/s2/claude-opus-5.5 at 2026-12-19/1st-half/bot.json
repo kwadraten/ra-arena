@@ -1,7 +1,0 @@
-{
-  "language": "cpp",
-  "name": "rusbot",
-  "version": "1.0.0",
-  "sides": [8],
-  "sources": ["main.cpp"]
-}

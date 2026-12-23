@@ -1,7 +1,0 @@
-{
-  "language": "cpp",
-  "name": "Tigris",
-  "version": "1.0.0",
-  "sides": [6],
-  "sources": ["main.cpp"]
-}

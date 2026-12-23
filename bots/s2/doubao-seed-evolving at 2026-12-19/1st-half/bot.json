@@ -1,7 +1,0 @@
-{
-  "language": "cpp",
-  "name": "strike",
-  "version": "1.0.0",
-  "sides": [3],
-  "sources": ["main.cpp"]
-}
