@@ -175,6 +175,8 @@ pub struct Commander {
     storm: storm::Storm,
     /// Last frame in which the whole army was called home.
     rung: Option<u32>,
+    /// How long the armor line has watched a pack that does not come.
+    standoff: line::Standoff,
     /// Last frame at which a desolator was told to deploy or to rise.
     toggled: BTreeMap<Actor, u32>,
     /// Where the desolators hunt, and since when nobody has confirmed it.
@@ -1113,7 +1115,7 @@ impl Commander {
         if d.operation.required > 0 {
             self.stats.advance = a.assignments.values().any(|o| o.role == Role::Advance);
         }
-        line::assign(t, &members, a);
+        line::assign(t, &members, a, &mut self.standoff);
         members.extend(parked);
         members.sort_unstable_by_key(|m| m.id);
         formation::place(self, t, &members, &mut a.assignments, anchor);

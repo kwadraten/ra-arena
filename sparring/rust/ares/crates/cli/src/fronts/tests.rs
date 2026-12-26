@@ -572,6 +572,36 @@ fn scout_unused_fast_units_through_distinct_stale_entries() {
 }
 
 #[test]
+fn a_superior_line_in_the_open_attacks_instead_of_waiting() {
+    let events = |own: usize, foes: usize, options: &[&str]| {
+        let mut v = troops(own);
+        for (i, u) in v["units"].as_array_mut().unwrap().iter_mut().enumerate() {
+            u["x"] = json!(41 + (i % 2) as i32);
+            u["y"] = json!(16 + (i / 2) as i32);
+        }
+        v["enemies"] = json!(
+            (0..foes)
+                .map(|i| enemy(i, 51 + (i % 2) as i32, 17 + (i / 2) as i32))
+                .collect::<Vec<_>>()
+        );
+        let mut seen = (false, false);
+        with_map(&v, options, |t| {
+            let mut a = Activity::default();
+            Commander::default().plan(t, &mut a);
+            seen = (
+                a.events.contains(&"armor_line"),
+                a.events.contains(&"armor_line_opens"),
+            );
+        });
+        seen
+    };
+    assert_eq!(events(12, 4, &[]), (false, true));
+    assert_eq!(events(4, 8, &[]), (true, false), "the weaker side waits");
+    assert_eq!(events(12, 4, &["--ablate", "line-assault"]), (true, false));
+    assert_eq!(events(12, 2, &[]), (false, false), "two are no pack");
+}
+
+#[test]
 fn compact_push_draws_local_reserves_and_infantry_to_a_supported_line() {
     let mut v = troops(6);
     v["units"]

@@ -1,10 +1,82 @@
 //! Respond to a compact armored contact before it overruns a local post.
 //! Only visible vehicles of one owner contribute. Never pool distant lanes.
 use super::*;
+use crate::operations::balance::Force;
 use crate::params::P;
 pub(super) const LINE: usize = expedition::ESCORT + 8;
 
-pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity) {
+/// Odds in basis points from which a line in the open field attacks.
+const CHARGE: u32 = 6_000;
+/// Cells around the pack in which others take part in the battle.
+const BATTLE: i32 = 12;
+
+/// How long a line with a post behind it waits for a charge.
+const PATIENCE: u32 = 480;
+/// A line that has not been formed for that long starts to wait anew.
+const PAUSE: u32 = 640;
+
+/// A line waits for a charge. A rival who stays at home never charges, and two
+/// armies that watch each other until the clock runs out have both failed to
+/// win. The better one of them has to move.
+#[derive(Clone, Copy, Debug, Default)]
+pub(super) struct Standoff {
+    since: u32,
+    last: Option<u32>,
+    gap: i32,
+    open: bool,
+}
+
+impl Standoff {
+    /// `gap` is the distance to the pack, `field` a line without a post.
+    fn tired(&mut self, now: u32, gap: i32, field: bool, odds: u32) -> bool {
+        let fresh = self.last.is_none_or(|f| now.saturating_sub(f) > PAUSE);
+        // An open line closes only when the battle turns, not at every loss.
+        let better = odds
+            >= if self.open && !fresh {
+                CHARGE - 1_500
+            } else {
+                CHARGE
+            };
+        if fresh || !better || !self.open && gap + 3 <= self.gap {
+            *self = Self {
+                since: now,
+                last: Some(now),
+                gap,
+                open: false,
+            };
+        }
+        self.last = Some(now);
+        self.open |= better && (field || now.saturating_sub(self.since) >= PATIENCE);
+        self.open
+    }
+}
+
+/// The chance of the line against the pack and the known guns around it.
+fn odds(t: &Turn, line: &[Member], enemy: Cell) -> u32 {
+    let (mut own, mut foe) = (Force::default(), Force::default());
+    for m in line {
+        own.add(m.u.code, m.s, m.u.hp.unwrap_or(100), 100, 1);
+    }
+    for e in t.intel.targets.iter().filter(|e| {
+        e.enemy && !e.stats.building && e.danger > 0 && e.center().d(enemy) <= BATTLE * BATTLE
+    }) {
+        foe.add(e.object.code, e.stats, e.object.hp.unwrap_or(100), 100, 1);
+    }
+    for c in t
+        .intel
+        .knowledge
+        .contacts
+        .iter()
+        .filter(|c| c.fixed && c.quality >= 40 && c.cell.d(enemy) <= BATTLE * BATTLE)
+    {
+        let mut s = t.book.get(&c.code, &c.category, 0, None);
+        s.body_known |= s.primary.base > 0;
+        foe.add(&c.code, s, 100, c.quality.min(100), 1);
+    }
+    own.against(&foe).0
+}
+
+pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity, standoff: &mut Standoff) {
     let k = t.policy.knobs;
     if !k.on("armor-line") || !k.on("formation") || !k.on("micro") || a.race.is_some() {
         return;
@@ -105,7 +177,8 @@ pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity) {
             continue;
         }
         let middle = formation::center(&armor);
-        let center = if let Some(p) = post.filter(|p| p.d(middle) <= support * support) {
+        let post = post.filter(|p| p.d(middle) <= support * support);
+        let center = if let Some(p) = post {
             let d = p.d(enemy).isqrt().max(1);
             Cell(p.0 + 2 * (enemy.0 - p.0) / d, p.1 + 2 * (enemy.1 - p.1) / d)
         } else {
@@ -127,6 +200,17 @@ pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity) {
         }
         line.sort_by_key(|m| (m.u.pos.d(center), m.id));
         line.truncate(18);
+        if k.on("line-assault")
+            && standoff.tired(
+                t.w.frame,
+                enemy.d(center).isqrt(),
+                post.is_none(),
+                odds(t, &line, enemy),
+            )
+        {
+            a.events.push("armor_line_opens");
+            continue;
+        }
         let screens = candidates
             .iter()
             .filter(|m| {
@@ -152,5 +236,39 @@ pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity) {
             a.braced.insert(m.id);
         }
         a.events.push("armor_line");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_better_army_ends_a_standoff_and_the_weaker_one_waits() {
+        let mut s = Standoff::default();
+        assert!(!s.tired(1_000, 17, false, 8_000));
+        assert!(!s.tired(1_400, 17, false, 8_000));
+        assert!(s.tired(1_480, 17, false, 8_000));
+        assert!(
+            s.tired(1_600, 9, false, 5_000),
+            "a loss is no reason to stop"
+        );
+        assert!(!s.tired(1_700, 9, false, 3_000), "the battle has turned");
+        assert!(!s.tired(1_716, 9, false, 9_000), "the wait starts again");
+        let mut weak = Standoff::default();
+        assert!(!(0..100).any(|i| weak.tired(1_000 + i * 16, 17, false, 5_500)));
+    }
+
+    #[test]
+    fn a_charge_meets_the_line_and_the_open_field_needs_no_patience() {
+        let mut s = Standoff::default();
+        for i in 0..60 {
+            let gap = 40 - i as i32;
+            assert!(!s.tired(1_000 + i * 16, gap, false, 9_000), "they come");
+        }
+        assert!(Standoff::default().tired(1_000, 9, true, 9_000));
+        let mut late = Standoff::default();
+        late.tired(1_000, 17, false, 9_000);
+        assert!(!late.tired(1_000 + PAUSE + PATIENCE, 17, false, 9_000));
     }
 }
