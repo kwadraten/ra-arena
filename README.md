@@ -1,5 +1,7 @@
 # RA Arena：红色警戒系列 AI 评测
 
+**简体中文** · [English](README.en.md) · [日本語](README.ja.md)
+
 RA Arena 用《红色警戒2：尤里的复仇》的实时战略对抗评测 Agent 的算法与工程能力。默认裁判为 VERA20K 无头主机，另有仅 Windows 的原版 YR 1.001 + CnCNet Spawner 本机兼容后端。本项目为非官方社区项目，与 EA 或 VERA20K 项目无隶属关系；不分发零售游戏素材。
 
 ## 参赛与自测
