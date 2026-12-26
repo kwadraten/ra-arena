@@ -19,6 +19,13 @@
 | `engine_validation`、`not_admitted` | 主机未通过校验或引擎没有接纳。重新检查单位和目标状态。 |
 | `late` | 实时模式下超出本次决策截止时间。 |
 
+### 引擎命令事件
+
+启用 `command-events-v1` 后，同一行的 `event` 和 `eventReason` 反映命令接收器处理结果。已入队的命令仍可能被拒绝，例如 `{"tick":4,"index":0,"status":"admitted","event":"OrderRefused","eventReason":"CannotPlace"}`。各字段只描述本席上次提交。等待、主机预校验未通过、没有上游事件或旧主机均不产生执行事件。
+
+- `Commanded` 表示引擎已对执行者应用命令。移动到达、乘员登车或目标受伤需要后续观测确认。没有执行者的成功生产和放置不产生该事件。
+- `OrderRefused` 由引擎给出 `Gone`（执行者消失）、`IllegalTarget`（目标无效）、`Prerequisite`（前置不足）、`QueueFull`（队列或限额）、`CannotPlace`（放置或出厂失败）、`NotReady`（未就绪）、`Vetoed`（模块否决）或 `Other`（其他）。不从资金、隐藏对象或后续位置猜测原因。
+
 ## 战术观测
 
 支持 `observations-v1` 的 VERA 主机提供以下可选字段。缺失表示未知。观测接近 1 MiB 上限时，裁判先省略 `zones`，仍超限再省略地格扩展。
@@ -68,7 +75,7 @@
 
 ### 生产、攻击与运输
 
-- `produce`、`hold`、`resume`、`cancel` 共用同一生产类别的操作名额。`place` 候选只覆盖部分可建地格。`sell` 会出售建筑，不能用来收起基地车。同一墙格每步只能卖一次。
+- `produce`、`hold`、`resume`、`cancel` 共用同一生产类别的操作名额。`place` 候选只覆盖部分可建地格。可用 [SDK 分页查询](../examples/cpp-sdk/README.md#可放置地格与命令事件) 搜索当前可生产或生产线上的建筑。启用 `placeable-v1` 后，SDK 合并 `actions` 中的 `place` 和可选 `placeable` 数组。每行形如 `{"type":"GAPOWR","category":"building","keys":[2052,2054]}`，`keys` 按 `y * 512 + x` 升序排列，仅含候选未覆盖的格子。已有候选使用原 ID，补充格就绪后使用 `r:{tick}:place:{type}:{x}:{y}`。放置占用同类别生产通道。索引只包含地基可见且通过建造检查的格子，超出观测容量时会按类型整行省略。`sell` 会出售建筑，不能用来收起基地车。同一墙格每步只能卖一次。
 - `attack` 和 `force_attack` 的执行者也可能是建筑。建筑只能对可辨认的敌人指定对象攻击，无目标对象的强攻须用当步地格候选。即使没有手动候选，防御建筑仍可能自动开火。
 - 工程师用 `capture` 占领，用 `engineer_repair` 进入受损己方建筑维修。`enter` 和 `garrison` 用于符合条件的建筑。维修 IFV 可显示 `mode: "repair"` 并提供 `repair_vehicle`。
 - 每席每步的 `board` 与 `repair_vehicle` 候选合计最多 64 条，还受目标动作总数限制。直接登车请求不占这 64 条候选。即使权限合法，单件尺寸或载具状态也可能阻止接载。靠岸后若没有卸载候选，检查地形和当前任务。

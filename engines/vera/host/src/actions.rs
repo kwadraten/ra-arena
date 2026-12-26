@@ -146,6 +146,7 @@ pub struct Extensions {
     pub transport_cargo: bool,
     pub unit_state: bool,
     pub observations: bool,
+    pub placeable: bool,
     pub player_roster: bool,
     pub own_veterancy: bool,
     pub map_knowledge: bool,
@@ -821,7 +822,7 @@ impl<'a> Checks<'a> {
         })
     }
 
-    fn can_place(&self, ty: &ObjectType, (x, y): Cell, lifted: Option<&LiftedUnit>) -> bool {
+    pub(crate) fn can_place(&self, ty: &ObjectType, (x, y): Cell, lifted: Option<&LiftedUnit>) -> bool {
         // Remote placement needs sight. A self-deployer has no selectable
         // destination: the engine lifts it from its own site and checks the
         // actual foundation, including slopes, overlays and other occupants.

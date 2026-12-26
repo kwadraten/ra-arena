@@ -300,6 +300,8 @@ pub trait FrameClient {
 /// nested receiver context, a replay's own network owner) for one call.
 #[derive(Default)]
 pub struct FrameEffects<'a> {
+    // ARENA-PATCH(19): borrowed receiver outcome, never retained in the simulation.
+    arena_outcome: Option<&'a mut dyn FnMut(&CommandEnvelope, Result<(), crate::sim::command::CommandRefusal>)>,
     hold_for_trigger_movie: bool,
     sound: Option<&'a mut dyn SoundBoundary>,
     tactical_radar: Option<&'a mut dyn TacticalRadarBoundary>,
@@ -317,6 +319,35 @@ pub struct FrameEffects<'a> {
 }
 
 impl<'a> FrameEffects<'a> {
+    pub fn with_arena_outcome(mut self, observer: &'a mut dyn FnMut(&CommandEnvelope, Result<(), crate::sim::command::CommandRefusal>)) -> Self {
+        self.arena_outcome = Some(observer);
+        self
+    }
+
+    pub(super) fn report_arena_outcome(
+        &mut self,
+        sim: &Simulation,
+        rules: &RuleSet,
+        command: &CommandEnvelope,
+        result: Result<(), crate::sim::command::CommandRefusal>,
+    ) {
+        use crate::sim::command::CommandRefusal;
+        let Some(observer) = self.arena_outcome.as_mut() else { return };
+        // Match the upstream module event boundary without registering triggers
+        // or mutating the command serial. House-wide successes have no actor.
+        let Some(request) = crate::sim::ext_state::order_types::command_request(
+            sim.playfield_bounds(), sim.playfield_size_height(), sim.interner(),
+            sim.session(), sim.houses(), sim.resolved_terrain(), rules, &command.payload,
+        ) else { return };
+        match result {
+            Ok(()) if request.actors.is_empty() => {}
+            Err(CommandRefusal::Other) if request.actors.first()
+                .is_some_and(|&id| id != 0 && !sim.entities().is_active(id)) =>
+                observer(command, Err(CommandRefusal::Gone)),
+            _ => observer(command, result),
+        }
+    }
+
     pub(crate) fn exchange_commands(
         &mut self,
         context: super::network_commands::NetworkQueueContext,
@@ -337,6 +368,7 @@ impl<'a> FrameEffects<'a> {
             selection_voice_suppressed: false,
             network_commands: None,
             before_logic: None,
+            arena_outcome: None,
             command_applied: None,
             bounty_text: None,
             production_factories: &[],
@@ -357,6 +389,7 @@ impl<'a> FrameEffects<'a> {
             selection_voice_suppressed: self.selection_voice_suppressed,
             network_commands: self.network_commands.as_deref_mut().map(|b| b as _),
             before_logic: self.before_logic.as_deref_mut().map(|f| f as _),
+            arena_outcome: self.arena_outcome.as_deref_mut().map(|f| f as _),
             command_applied: self.command_applied.as_deref_mut().map(|f| f as _),
             bounty_text: self.bounty_text.as_deref_mut().map(|f| f as _),
             production_factories: self.production_factories,

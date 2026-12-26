@@ -75,6 +75,7 @@ RA Arena 的 `gameMode` 对应 VERA20K 从原版 `MPModesMD.ini` 读取的多人
 #include "ra_arena_bot.hpp"
 
 int main() {
+    ra_arena::MatchCache cache;
     return ra_arena::run([](const ra_arena::Value& view) {
         std::vector<std::string> orders;
         for (const auto& act : view["actions"].array()) {
@@ -82,7 +83,7 @@ int main() {
                 orders.push_back(std::string(act["id"].string()));
         }
         return orders;  // 空向量 = 本步等待（输出 "actionId":"wait"）
-    });
+    }, ra_arena::Options::all(cache));
 }
 ```
 
@@ -132,3 +133,24 @@ cl /std:c++20 /O2 /EHsc main.cpp /Fe:bot.exe
 ## 可见投射体和公开倒计时
 
 设置 `.binary_visuals = true` 请求 VIEW5。读取 `view["enemyProjectiles"][i]["x"]`、`y`、`z`，每格 256 个单位。数组下标每步重新排序。`enemySuperweaponTimers` 每项含 `player`、`type` 和 `displaySecondsRemaining`。两个数组缺省时视为空。
+
+## 可放置地格与命令事件
+
+新模板用 `ra_arena::Options::all(cache)` 同时开启 VIEW6、分块对局信息与规则缓存、放置查询和命令事件。旧代码省略选项时保留原行为。使用 `ra_arena::run(callback, {.placeable = true, .command_events = true})` 同时启用。查询合并 `actions` 中的 `place` 候选和补充地格，已有候选沿用原 ID。预览格的 ID 为空。
+
+`ra_arena::find_placeable(view, type, x, y, radius, after, limit)` 查询本席建筑类型在指定圆内的可放置地格。圆心用逻辑格，半径用 lepton（每格 256）。首次传 0，随后传同一步、同一查询的 `page.next`，返回 0 时结束。默认每页 64 格。可查询本步可生产或正在生产的建筑与防御设施。仅就绪产品的格子带有可下单的 `id`。
+
+```cpp
+int after = 0;
+do {
+    auto page = ra_arena::find_placeable(view, "GAPOWR", x, y, 12 * 256, after, 64);
+    for (const auto& cell : page.cells) {
+        if (!cell.id.empty()) return std::vector<std::string>{cell.id};
+    }
+    after = page.next;
+} while (after != 0);
+```
+
+`page.indexed` 为假时仅有旧版动作候选，空页不能证明整个范围都无法放置。坐标表示地基左上角。每次决策重新查询，提交时引擎再次校验。
+
+查看 `view["orderResults"].array()`，用 `tick` 和 `index` 关联原请求。`status` 和 `reason` 记录提交和入队，另读可选的 `event` 与 `eventReason`。`Commanded` 表示引擎对执行者应用了命令，后续移动、装载或攻击仍须用观测确认。`OrderRefused` 表示处理时被拒绝，原因可为 `Other`、`Gone`、`IllegalTarget`、`Prerequisite`、`QueueFull`、`CannotPlace`、`NotReady`、`Vetoed`。没有事件时不要推断结果。上游不为没有执行者的成功生产或放置命令产生 `Commanded`。

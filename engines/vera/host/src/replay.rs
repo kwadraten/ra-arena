@@ -213,6 +213,7 @@ fn verify_seats(
             let owner = owners[seat];
             let checks = crate::actions::Checks { sim, rules: &game.runtime.resources.rules, owner };
             let mut ext = crate::view_extensions(cfg);
+            ext.placeable = cfg.placeable_seats.contains(&seat);
             ext.chrono = sim.super_weapons().get(&owner).into_iter().flat_map(|m| m.keys())
                 .find_map(|&id| sim.arena_confirmed_chrono_source(owner,id).map(|cell| (id,cell)));
             let v = crate::project_seat(&checks, 0, ext, cfg.terrain_delta.then_some(&mut memory), exploration.as_ref());

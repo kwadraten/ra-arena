@@ -1576,6 +1576,8 @@ impl Simulation {
                     .status(id)
                     .is_some_and(|status| status.on_bridge() != before)
             });
+        // ARENA-PATCH(19): observe the same result as the upstream module events.
+        frame_effects.report_arena_outcome(self, rules, cmd, outcome);
         self.raise_module_command_outcome(rules, frame_effects, cmd, outcome);
         (applied, spawned_entity)
     }

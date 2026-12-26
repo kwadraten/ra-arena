@@ -50,9 +50,10 @@ version = "string"
 log = "raw"
 observationFormat = "string"
 capability = "string"
+extensions = "string"
 
 [ready]
-allow = ["type", "protocolVersion", "name", "version", "observationFormat", "capability"]
+allow = ["type", "protocolVersion", "name", "version", "observationFormat", "capability", "extensions"]
 require = ["protocolVersion"]
 metadata = "metadata"
 format_gate = "cpp"

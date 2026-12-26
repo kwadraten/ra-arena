@@ -41,6 +41,9 @@ with tempfile.TemporaryDirectory() as tmp:
             assert probe.returncode == 0 and reply == dict(type="act", tick=2, **action)
     frames.insert(-1, bytes.fromhex((HERE / "view6.hex").read_text()))
     formats = ["grid-v1", "view-v1", "view-v2", "view-v3", "view-v4", "view-v5", "view-v6"]
+    extended = subprocess.run([exe, "extensions"], input=b"BOOT\n", capture_output=True, timeout=10, check=True)
+    assert json.loads(extended.stdout) == {"type": "ready", "protocolVersion": 2,
+                                          "extensions": "placeable-v1,command-events-v1"}
     for mask in range(128):
         top = mask.bit_length() - 1
         accepted = [frames[-1], *frames[:-1]][:top+1]

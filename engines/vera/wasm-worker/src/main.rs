@@ -215,7 +215,7 @@ fn main() -> Result<()> {
     writeln!(
         output,
         "{}",
-        serde_json::json!({"type":"ready","protocolVersion":abi::PROTOCOL_VERSION,"name":"WasmBot","version":"1","capability":abi::CHUNK_CAPABILITY})
+        serde_json::json!({"type":"ready","protocolVersion":abi::PROTOCOL_VERSION,"name":"WasmBot","version":"1","capability":abi::CHUNK_CAPABILITY,"extensions":"placeable-v1,command-events-v1"})
     )?;
     output.flush()?;
     let mut seat = seat::Seat::default();

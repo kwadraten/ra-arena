@@ -147,7 +147,7 @@ def main():
         ROOT / "dotnet/Arena/BinaryBotView.g.cs": binary,
         ROOT / "dotnet/Arena/BotTypes.g.cs": declarations(types, "cs"),
         ROOT / "dotnet/Arena/PublicRuleCache.g.cs": match_cache.sender(msg, types),
-        ROOT / "dotnet/Arena/BotMessages.g.cs": messages.render(msg, chunks),
+        ROOT / "dotnet/Arena/BotMessages.g.cs": messages.render(msg, chunks, (ROOT / "third_party/vera20k/src/sim/command.rs").read_text(encoding="utf-8")),
         ROOT / "protocol/generated/rust/stock.rs": messages.render_stock(msg, chunks),
         ROOT / "protocol/generated/rust/model.rs": declarations(types, "rust"),
         ROOT / "examples/moonbit-sdk/model.mbt": declarations(types, "moon"),

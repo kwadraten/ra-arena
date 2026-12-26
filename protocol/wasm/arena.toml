@@ -63,7 +63,7 @@ Power = { reference = "type", source = ["PublicTypeRule.power"] }
 Cost = { reference = "type", source = ["PublicTypeRule.price"], access = "base_credits" }
 LandType = { reference = "cell", source = ["ExploredRow.cells"], access = "known_static_kind" }
 Revealed = { reference = "cell", source = ["ExploredRow.cells"], access = "explored_not_current_sight" }
-Placeable = { reference = "cell", source = ["BotView.actions"], access = "positive_place_filter_only" }
+Placeable = { reference = "cell", source = ["BotView.placeable", "BotView.actions"], access = "positive_place_filter_only" }
 
 "WeaponReady" = { reference = "object", source = ["BotUnit.weaponReady"], access = "own_only" }
 "TargetInRange" = { reference = "object", source = ["BotUnit.targetInRange"], access = "own_only" }

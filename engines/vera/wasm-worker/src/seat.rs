@@ -27,6 +27,7 @@ use vera20k_wasm_ext::{
 
 #[derive(Default)]
 pub struct Seat {
+    sites: BTreeMap<i64, (String, BTreeSet<i64>)>,
     roster: roster::Roster,
     relations: BTreeMap<i64, i64>,
     snapshot: Option<BotView>,
@@ -206,6 +207,24 @@ impl Seat {
                     .insert(REF_TYPE + self.type_serial, name.clone());
                 REF_TYPE + self.type_serial
             });
+        }
+        self.sites.clear();
+        for row in view.placeable.iter().flatten() {
+            let Some(&reference) = self.types.get(&row.type_) else { anyhow::bail!("unknown placement type") };
+            let mut cells = BTreeSet::new();
+            for &key in &row.keys {
+                let n = i64::from(key);
+                anyhow::ensure!((0..512*512).contains(&n));
+                cells.insert(((n / 512) << 16) | (n % 512));
+            }
+            self.sites.insert(reference, (row.category.clone(), cells));
+        }
+        for a in view.actions.iter().filter(|a| a.kind == "place") {
+            let Some(&reference) = a.type_.as_ref().and_then(|t| self.types.get(t)) else { continue };
+            if let (Some(x), Some(y), Some(lane)) = (a.x, a.y, &a.category) {
+                self.sites.entry(reference).or_insert_with(|| (lane.clone(), BTreeSet::new()))
+                    .1.insert((i64::from(y) << 16) | i64::from(x));
+            }
         }
         if let Some(info) = &view.match_info {
             if let Some(met) = &info.stock_prerequisites_met {
@@ -542,7 +561,7 @@ impl Seat {
         (value, Ok)
     }
 
-    // Answer the positive Placeable query from this seat's filtered placement offers.
+    // A public building type has a sorted index independent of the legacy action budget.
     // Unlisted cells are unknown, so negative predicates cannot be answered.
     fn placements(&self, q: &Query, cap: usize) -> HostResult<(FindPage, Status)> {
         let mut page = FindPage::default();
@@ -561,25 +580,13 @@ impl Seat {
         if !queries::valid_area(q.area, true) {
             return Result::Ok((page, Unsupported));
         }
-        let mut candidates = BTreeMap::new();
-        for a in &self.snapshot.as_ref().unwrap().actions {
-            if a.kind != "place"
-                || a.type_.as_ref().and_then(|s| self.types.get(s)) != Some(&q.type_ref)
-            {
-                continue;
+        if let Some((_, keys)) = self.sites.get(&q.type_ref) {
+            for &key in keys.range(q.after..) {
+                if page.found.len() == cap { page.resume = Some(key); break; }
+                if !page.examine(key, q) { break; }
+                let (x, y) = ((key & 65535) as i32, (key >> 16) as i32);
+                if queries::contains(q.area, x, y) { page.found.push((key, cell(x, y))); }
             }
-            if let (Some(x), Some(y)) = (a.x, a.y) {
-                let key = ((y as i64) << 16) | x as i64;
-                if key >= q.after && queries::contains(q.area, x, y) {
-                    candidates.insert(key, cell(x, y));
-                }
-            }
-        }
-        for (key, r) in candidates {
-            if page.found.len() == cap || !page.examine(key, q) {
-                break;
-            }
-            page.found.push((key, r));
         }
         Result::Ok((page, Ok))
     }
@@ -673,7 +680,8 @@ impl SimHost for Seat {
             NAME_STRING if (VISUAL_RECEIPT..VISUAL_RECEIPT + 129).contains(&id) => self.snapshot
                 .as_ref().and_then(|s| s.order_results.as_ref())
                 .and_then(|rows| rows.get((id - VISUAL_RECEIPT) as usize))
-                .map(|r| format!("{}\t{}\t{}\t{}", r.tick, r.index, r.status, r.reason.as_deref().unwrap_or(""))),
+                .map(|r| format!("{}\t{}\t{}\t{}\t{}\t{}", r.tick, r.index, r.status, r.reason.as_deref().unwrap_or(""),
+                    r.event.as_deref().unwrap_or(""), r.event_reason.as_deref().unwrap_or(""))),
             NAME_STRING if (VISUAL_PROJECTILE..VISUAL_PROJECTILE + 8192).contains(&id) => self.snapshot
                 .as_ref().and_then(|s| s.enemy_projectiles.as_ref())
                 .and_then(|rows| rows.get((id - VISUAL_PROJECTILE) as usize))

@@ -20,7 +20,9 @@ C++ 提交的正式赛道是 `kind: "cpp"`，`path` 指向预构建 staging 目�
 
 [arena.toml](../examples/cpp-sdk/arena.toml) 是 C++ v2 的机器可读定义。查 `messages` 了解状态转换、帧界限、允许的字段与错误归类。使用[单头文件 SDK](../examples/cpp-sdk/README.md) 时，`ra_arena::run` 处理 BOOT、ready、观测和 act。标准输出只写协议，初始化完成和每次决策后都要刷新。进程正常读到 EOF 时可以退出。
 
-从本步候选选择 ID，或通过 `ra_arena::request` 创建请求。空向量表示等待。批量下令前用 `actions.batch` 检查通道冲突，不能混用单个 ID 和数组。日志可通过 `act.log` 提交，计入回复大小，记录范围见 [trace](trace.md)。
+`ready.extensions` 可用逗号分隔的字符串按席请求 `placeable-v1` 和 `command-events-v1`。C++ 默认省略这个字段，Wasm worker 同时请求两项。只有支持对应扩展的主机才会发送补充地格或命令处理事件。缺少扩展时仍能使用原放置候选和提交回执。包含补充地格的观测使用 JSON。
+
+从本步候选选择 ID，通过 `ra_arena::request` 创建请求，或使用 [find_placeable](../examples/cpp-sdk/README.md#可放置地格与命令事件) 返回的本步非空放置 ID。空向量表示等待。批量下令前用 `actions.batch` 检查通道冲突，不能混用单个 ID 和数组。日志可通过 `act.log` 提交，计入回复大小，记录范围见 [trace](trace.md)。
 
 ## 二进制地形位图
 

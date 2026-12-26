@@ -126,12 +126,21 @@ fields = [
   { name = "target", type = "string", optional = true, default = "null" },
 ]
 
+[types.PlacementIndex]
+fields = [
+  { name = "type", type = "string" },
+  { name = "category", type = "string" },
+  { name = "keys", type = "i32[]" },
+]
+
 [types.OrderResult]
 fields = [
   { name = "tick", type = "i32", unit = "decision" },
   { name = "index", type = "i32" },
   { name = "status", type = "string" },
   { name = "reason", type = "string", optional = true, default = "null" },
+  { name = "event", type = "string", optional = true, default = "null" },
+  { name = "eventReason", type = "string", optional = true, default = "null" },
 ]
 
 [types.BotView]
@@ -157,6 +166,7 @@ fields = [
   { name = "enemySuperweaponTimers", type = "PublicTimer[]", optional = true, default = "null" },
   { name = "enemyProjectiles", type = "VisibleProjectile[]", optional = true, default = "null" },
   { name = "orderResults", type = "OrderResult[]", optional = true, default = "null" },
+  { name = "placeable", type = "PlacementIndex[]", optional = true, default = "null" },
 ]
 
 [types.PublicTimer]

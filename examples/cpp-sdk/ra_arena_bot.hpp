@@ -3,6 +3,7 @@
 // 用法：
 //   #include "ra_arena_bot.hpp"
 //   int main() {
+//       ra_arena::MatchCache cache;
 //       return ra_arena::run([](const ra_arena::Value& view) {
 //           std::vector<std::string> orders;
 //           for (const auto& a : view["actions"].array()) {
@@ -10,7 +11,7 @@
 //                   orders.push_back(std::string(a["id"].string()));
 //           }
 //           return orders;              // 空向量 = wait
-//       });
+//       }, ra_arena::Options::all(cache));
 //   }
 //
 // 观测、握手、指令和限制见 arena.toml。run 处理收发及协议错误。
@@ -23,6 +24,7 @@
 #ifndef RA_ARENA_BOT_HPP
 #define RA_ARENA_BOT_HPP
 
+#include <algorithm>
 #include <bit>
 #include <charconv>
 #include <cctype>
@@ -278,6 +280,14 @@ struct OrderResult {
     std::int32_t index{};
     std::string status{};
     std::optional<std::string> reason{};
+    std::optional<std::string> event{};
+    std::optional<std::string> event_reason{};
+};
+
+struct PlacementIndex {
+    std::string type_{};
+    std::string category{};
+    std::vector<std::int32_t> keys{};
 };
 
 struct BotView {
@@ -302,6 +312,7 @@ struct BotView {
     std::optional<std::vector<PublicTimer>> enemy_superweapon_timers{};
     std::optional<std::vector<VisibleProjectile>> enemy_projectiles{};
     std::optional<std::vector<OrderResult>> order_results{};
+    std::optional<std::vector<PlacementIndex>> placeable{};
 };
 
 }  // namespace model
@@ -470,6 +481,66 @@ private:
     std::vector<Value> arr_;
     std::vector<std::pair<std::string, Value>> obj_;  // 保留字段顺序；键可为 UTF-8
 };
+
+// A placement id is valid only for the view that returned it.
+struct Placement { int x, y; std::string id; };
+struct PlacementPage {
+    std::vector<Placement> cells;
+    int next = 0;
+    bool indexed = false;  // false for legacy, budget-limited actions
+};
+
+// Radius is in leptons (256 per cell). Continue with next until zero.
+inline PlacementPage find_placeable(const Value& view, std::string_view type,
+                                    int x, int y, int radius, int after = 0, int limit = 64) {
+    PlacementPage page;
+    if (type.empty() || x < 0 || x > 511 || y < 0 || y > 511 ||
+        radius < 0 || after < 0 || limit <= 0) return page;
+    bool ready = false;
+    for (const auto& q : view["production"].array())
+        if (q["type"].string() == type && q["state"].string() == "ready") ready = true;
+    const auto append = [&](int key, std::string_view id) {
+        if (key < after || key >= 512 * 512) return true;
+        const int px = key % 512, py = key / 512;
+        const std::int64_t dx = px - x, dy = py - y;
+        if ((dx * dx + dy * dy) * 65536 > std::int64_t(radius) * radius) return true;
+        if (page.cells.size() >= static_cast<std::size_t>(limit)) {
+            page.next = key;
+            return false;
+        }
+        page.cells.push_back({px, py, id.empty() && ready
+            ? "r:" + std::to_string(view["tick"].integer()) + ":place:" + std::string(type)
+                + ":" + std::to_string(px) + ":" + std::to_string(py)
+            : std::string(id)});
+        return true;
+    };
+    std::map<int, std::string_view> legacy;
+    for (const auto& a : view["actions"].array()) {
+        if (a["kind"].string() != "place" || a["type"].string() != type) continue;
+        auto px = a["x"].integer(-1), py = a["y"].integer(-1);
+        if (px >= 0 && px < 512 && py >= 0 && py < 512 && !a["id"].string().empty())
+            legacy.emplace(int(py * 512 + px), a["id"].string());
+    }
+    auto it = legacy.lower_bound(after);
+    for (const auto& row : view["placeable"].array()) {
+        if (row["type"].string() != type) continue;
+        page.indexed = true;
+        const auto& keys = row["keys"].array();
+        auto extra = std::lower_bound(keys.begin(), keys.end(), after,
+            [](const Value& v, int k) { return v.integer() < k; });
+        for (; extra != keys.end(); ++extra) {
+            const int key = int(extra->integer());
+            while (it != legacy.end() && it->first < key) {
+                if (!append(it->first, it->second)) return page;
+                ++it;
+            }
+            if ((it == legacy.end() || it->first != key) && !append(key, {})) return page;
+        }
+        break;
+    }
+    for (; it != legacy.end(); ++it) if (!append(it->first, it->second)) break;
+    return page;
+}
 
 // The transmitted terrain samples. A hole or a coordinate outside this step's
 // rectangle returns -1. The bot owns any longer-lived map memory.
@@ -1489,6 +1560,14 @@ struct Options {
     bool match_chunks = false;  // Opt in to bounded JSON parts for match metadata.
     bool binary_visuals = false;  // VIEW5: public HUD and visible projectile samples
     bool binary_unit_state = false;  // VIEW6: own mobile state and passenger aliases
+    bool placeable = false;  // Extra sites and construction previews.
+    bool command_events = false;  // Engine outcomes on orderResults.
+
+    // Template preset. Keep aggregate defaults stable for existing bot sources.
+    static Options all(MatchCache& cache, std::string_view name = {}, std::string_view version = {}) {
+        return {.name = name, .version = version, .cache = &cache, .match_chunks = true,
+                .binary_unit_state = true, .placeable = true, .command_events = true};
+    }
 };
 
 template <typename F>
@@ -1535,6 +1614,12 @@ int run(F&& decide, Options options = {}) {
         if (options.cache || options.match_info || options.match_chunks) {
             ready += ",\"capability\":";
             detail::append_json_string(ready, options.match_chunks ? kChunkCapability : kMatchCapability);
+        }
+        if (options.placeable || options.command_events) {
+            ready += ",\"extensions\":";
+            detail::append_json_string(ready, options.placeable
+                ? (options.command_events ? "placeable-v1,command-events-v1" : "placeable-v1")
+                : "command-events-v1");
         }
         if (format >= 0) {
             ready += ",\"observationFormat\":";

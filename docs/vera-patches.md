@@ -35,6 +35,7 @@
 | 16 | `src/sim/world/{mod,sim_construction,world_hash,house_defeat}.rs`、`src/sim/replay/player.rs` | 防守场景保留各方淘汰状态，跳过本地胜负音频等待和退出请求。开关进入初始哈希，随回放恢复，缺省关闭 | 否，场景裁决规则 |
 | 17 | `src/sim/world/shroud_refresh.rs`、`src/sim/replay/player.rs` | 关闭初始黑幕时让所有受控人类席位执行相同揭图。回放启动信息使用可选标记，旧回放保留原路径 | 否，Arena 多席开局 |
 | 18 | `src/sim/combat/record_kill.rs` | 复盘专用线程观察器在终结记账前读取死亡，过滤重复、换主和出售回调 | 否，无持久状态 |
+| 19 | `src/sim/world/{frame_effects,command_schedule}.rs` | 帧内观察器按上游 `command_request` 映射接收器结果，不保留模拟状态或改变命令 | 是，只读观察 |
 
 地图 `plot` 不需要新增 vendored 补丁：`src/rules/object_type/reader.rs` 已读取 `SpySat`，`src/sim/world/sim_frame_upkeep.rs` 的 `assess_house_spy_sat` 已处理卫星启停、揭图和重置本席黑幕。Arena 只在自己的 host 投影（`engines/vera/host/src/contacts.rs`、`actions.rs`、`view.rs`）按会话 `FogOfWar` 选择当前视线或已揭开格；敌方裂缝、隐形与无效对象过滤保持有效，不改模拟状态。
 
@@ -48,7 +49,7 @@
 
 上游 v0.5.0 将模拟进一步拆分为 core、snapshot、runtime、world、production、radiation 等 crate，回放实现移入 `src/sim/replay/`，实体热数据改为 `EntityStore` SoA；host 通过 `EntityStore` 读取生命、任务和状态。比赛沿用旧版团队 AI，使用 `previous_vera_slots` 固定原生席位的规则，回放启动记录恢复相同选择。Arena 规则开关在普通构造路径初始化，随启动记录恢复并进入状态哈希。
 
-vendored 树中的修改包含补丁 `ARENA-PATCH(1)` 至 `ARENA-PATCH(18)`；`src/app/frontend/skirmish.rs`、`src/app/loading/init.rs`、`src/app/match_bootstrap.rs` 等回放颜色覆盖属于表现层扩展，不改模拟状态。
+vendored 树中的修改包含补丁 `ARENA-PATCH(1)` 至 `ARENA-PATCH(19)`；`src/app/frontend/skirmish.rs`、`src/app/loading/init.rs`、`src/app/match_bootstrap.rs` 等回放颜色覆盖属于表现层扩展，不改模拟状态。
 
 仓库根目录以 Rust 1.98.0 和根锁文件构建 host。播放器使用 vendored 锁文件和 `arena` feature。覆盖旧程序之前，保留 v0.4.3 的 `ra-arena-vera`、`ra-arena-viewer` 和对应锁文件于 `runtime/vera-legacy/0.4.3/`。旧版源码可从升级前的提交 `72529902e` 重新构建。运行时仅从可执行程序所属的 `target` 同级目录查找这组文件。版本不匹配时停止，不要改写回放版本。分派范围见[回放协议](vera-protocol.md)。
 
@@ -109,6 +110,8 @@ vendored 树中的修改包含补丁 `ARENA-PATCH(1)` 至 `ARENA-PATCH(18)`；`s
 - `src/sim/temporal.rs`
 - `src/sim/temporal_tests.rs`
 - `src/sim/vision/mod.rs`
+- `src/sim/world/command_schedule.rs`
+- `src/sim/world/frame_effects.rs`
 - `src/sim/world/house_defeat.rs`
 - `src/sim/world/master_frame.rs`
 - `src/sim/world/mod.rs`

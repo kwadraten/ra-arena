@@ -50,10 +50,12 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
             view.Orders.Where(a => a.Kind == "produce").Select(a => a.Type!), rows, prerequisites);
     }
 
+    internal int[] PlaceableSeats => Enumerable.Range(0, count).Where(i => _sessions[i]?.WantsPlaceable == true).ToArray();
+    internal int[] CommandEventSeats => Enumerable.Range(0, count).Where(i => _sessions[i]?.WantsCommandEvents == true).ToArray();
     internal int? TraceSeat => trace?.Seat;
     internal PipelineProfile? Profile => profile;
     internal long ObservationWireBytes => _sessions.Sum(session => session?.ObservationWireBytes ?? 0);
-    internal void Receipt(int seat, string? bits) => _sessions[seat]!.Receipt(bits);
+    internal void Receipt(int seat, string? bits, string? events = null) => _sessions[seat]!.Receipt(bits, events);
     internal int? ProtocolVersion(int seat) => _sessions[seat]?.ProtocolVersion;
     internal string? WorkerKind(int seat) => _sessions[seat]?.WorkerKind;
     internal string?[] WorkerReasons { get; } = new string?[count];
@@ -105,6 +107,7 @@ internal sealed class RoundBots(ArenaConfig cfg, TimingSettings timing, int coun
             {
                 if (id[0] == 'a') return view.Orders[int.Parse(id.AsSpan(id.IndexOf('_') + 1), CultureInfo.InvariantCulture)];
                 var request = NativeView.ResolveRequest(botView, id)!;
+                if (request.Kind == "place") return new("place", 0, request.X!.Value, request.Y!.Value, request.Type, request.Category);
                 if (request.Kind == "superweapon") return new(request.Kind, 0, request.X ?? 0, request.Y ?? 0, request.Type);
                 currentAliases ??= view.Units.Select(u => (_aliases[seat][u.Id], u.Id))
                     .Concat(view.Enemies.Concat(view.NeutralBuildings).Select(e => (contacts[e.Id], e.Id)))

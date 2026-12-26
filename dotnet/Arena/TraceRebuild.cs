@@ -68,7 +68,8 @@ internal static partial class TraceCommand
                 if (length > NativeView.FileCap) throw new InvalidDataException("Invalid view size");
                 var data = new char[length];
                 if (proc.StandardOutput.ReadBlock(data) != length) throw new InvalidDataException("Truncated projection");
-                var view = NativeView.ParseVera(data, Flag("terrainGems"), mirror, Flag("mapObjects"), Flag("transportCargo"), Flag("unitState"), Flag("observations"));
+                var view = NativeView.ParseVera(data, Flag("terrainGems"), mirror, Flag("mapObjects"), Flag("transportCargo"), Flag("unitState"), Flag("observations"),
+                    Optional(room.RootElement, "placeableSeats") is { } seats && seats.EnumerateArray().Any(s => s.GetInt32() == seat));
                 var bot = view.Filter(frame / interval, rally, own, contacts, Int(head, "maxOrdersPerStep"));
                 if (!more || frame < Int(records.Current, "frame")) continue;
                 var row = records.Current;

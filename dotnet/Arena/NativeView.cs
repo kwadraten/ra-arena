@@ -96,7 +96,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                                     BotSuperWeapon[]? Superweapons = null, NativePlayer[]? Players = null,
                                     NativeEnemy[]? Allies = null, ExploredRow[]? ExploredTerrain = null,
                                     BotSuperWeaponTimer[]? SuperweaponTimers = null,
-                                    PublicTimer[]? EnemySuperweaponTimers = null, VisibleProjectile[]? EnemyProjectiles = null)
+                                    PublicTimer[]? EnemySuperweaponTimers = null, VisibleProjectile[]? EnemyProjectiles = null,
+                                    PlacementIndex[]? Placeable = null)
 {
     // VR1 fields generated from protocol/transport/vr1.toml. Do not edit marked fields.
     internal const int FileCap = Vr1Limits.Bytes;
@@ -130,18 +131,18 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
     }
 
     internal static NativeView ParseVera(ReadOnlySpan<char> text, bool terrainGems = false, TerrainMirror? mirror = null,
-        bool mapObjects = false, bool transportCargo = false, bool unitState = false, bool observations = false)
+        bool mapObjects = false, bool transportCargo = false, bool unitState = false, bool observations = false, bool placeable = false)
     {
         if (text.Length is < 1 or > FileCap || text[^1] != '\n')
             throw new InvalidDataException("Native snapshot must be a bounded ASCII TSV file");
         foreach (char c in text)
             if (c < ' ' && c is not ('\t' or '\n') || c > '~')
                 throw new InvalidDataException("VERA snapshots require ASCII and LF");
-        return ParseText(text.ToString(), requireVera: true, terrainGems, mirror, mapObjects, transportCargo || unitState, unitState, observations);
+        return ParseText(text.ToString(), requireVera: true, terrainGems, mirror, mapObjects, transportCargo || unitState, unitState, observations, placeable);
     }
 
     private static NativeView ParseText(string text, bool? requireVera, bool terrainGems = false, TerrainMirror? mirror = null,
-        bool mapObjects = false, bool transportCargo = false, bool unitState = false, bool observations = false)
+        bool mapObjects = false, bool transportCargo = false, bool unitState = false, bool observations = false, bool placeable = false)
     {
         string[] rows = text.Split('\n');
         string[] head = Fields(rows[0]);
@@ -183,6 +184,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         var enemy = new Dictionary<int, NativeEnemy>();
         var neutral = new Dictionary<int, NativeEnemy>();
         var players = new List<NativePlayer>();
+        var sites = new List<PlacementIndex>();
         var production = new List<Production>();
         var productionKeys = new HashSet<(string Category, string Type)>();
         var orders = new List<NativeOrder>();
@@ -411,6 +413,9 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                                     pKind == "human", pState == "defeated", pOwn == "own"));
                     break;
                 }
+                case /* VR1:sites */ ["I", var rowSites] when vera && sdk == 6 && observations && placeable:
+                    sites.Add(PlacementSites.Parse(rowSites, production, orders, sites));
+                    break;
                 case /* VR1:action */ ["a", ..]:
                 {
                     var order = ParseOrder(fields, vera, sdk);
@@ -578,7 +583,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                      capabilities, sdk == 6 ? superweapons.Values.ToArray() : null,
                      players.Count > 0 ? players.ToArray() : null,
                      explored is null ? null : allies.Values.ToArray(), explored?.Values.ToArray(),
-                     superweaponTimers.Count == 0 ? null : superweaponTimers.Values.ToArray(), publicTimers?.ToArray(), projectiles?.ToArray());
+                     superweaponTimers.Count == 0 ? null : superweaponTimers.Values.ToArray(), publicTimers?.ToArray(), projectiles?.ToArray(),
+                     sites.Count == 0 ? null : sites.ToArray());
     }
 
     private static string[] Fields(string row) => row.TrimEnd('\r').Split('\t');
@@ -780,7 +786,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         return new(tick, Frame, rally, unitViews.ToArray(), Economy, buildingViews.ToArray(),
                      VisibleZones(Terrain), visible, actions, Production, neutral, SdkVersion == 6 ? maxOrdersPerStep : 1, Superweapons,
                      Players?.Select(p => new BotPlayer(p.Name, p.Country, p.Human, p.Defeated, p.Own)).ToArray(),
-                     Allies?.Select(ProjectContact).ToArray(), ExploredTerrain, SuperweaponTimers, null, EnemySuperweaponTimers, EnemyProjectiles);
+                     Allies?.Select(ProjectContact).ToArray(), ExploredTerrain, SuperweaponTimers, null, EnemySuperweaponTimers, EnemyProjectiles, Placeable: Placeable);
 
         BotAction Project(NativeOrder o, int i)
         {

@@ -49,3 +49,24 @@ clang++ -std=c++20 main.cpp -o bot.exe
 对已获知的类型，`MatchCache::type(code)` 返回当前缓存的规则行。`buildFrames` 为基础逻辑帧数，`buildLimit` 保留有符号上限，`techLevel` 为科技等级。`factories` 列出原版生产类别，`prerequisites` 仅在各项均可公开时提供，`capabilities` 是静态类型特性。数组缺省表示未知，空数组表示已知为空。实际生产和当前动作以本席本步观测为准。
 
 使用 `{.cache=&cache, .match_chunks=true}` 可协商分块传输。SDK 在回调前检查完整性并更新缓存。每个决策仍只触发一次回调。只给出 `.cache` 时保持原有单行 JSON 规则更新。
+
+## 可放置地格与命令事件
+
+新模板用 `ra_arena::Options::all(cache)` 同时开启 VIEW6、分块对局信息与规则缓存、放置查询和命令事件。旧代码省略选项时保留原行为。使用 `ra_arena::run(callback, {.placeable = true, .command_events = true})` 同时启用。查询合并 `actions` 中的 `place` 候选和补充地格，已有候选沿用原 ID。预览格的 ID 为空。
+
+`ra_arena::find_placeable(view, type, x, y, radius, after, limit)` 查询本席建筑类型在指定圆内的可放置地格。圆心用逻辑格，半径用 lepton（每格 256）。首次传 0，随后传同一步、同一查询的 `page.next`，返回 0 时结束。默认每页 64 格。可查询本步可生产或正在生产的建筑与防御设施。仅就绪产品的格子带有可下单的 `id`。
+
+```cpp
+int after = 0;
+do {
+    auto page = ra_arena::find_placeable(view, "GAPOWR", x, y, 12 * 256, after, 64);
+    for (const auto& cell : page.cells) {
+        if (!cell.id.empty()) return std::vector<std::string>{cell.id};
+    }
+    after = page.next;
+} while (after != 0);
+```
+
+`page.indexed` 为假时仅有旧版动作候选，空页不能证明整个范围都无法放置。坐标表示地基左上角。每次决策重新查询，提交时引擎再次校验。
+
+查看 `view["orderResults"].array()`，用 `tick` 和 `index` 关联原请求。`status` 和 `reason` 记录提交和入队，另读可选的 `event` 与 `eventReason`。`Commanded` 表示引擎对执行者应用了命令，后续移动、装载或攻击仍须用观测确认。`OrderRefused` 表示处理时被拒绝，原因可为 `Other`、`Gone`、`IllegalTarget`、`Prerequisite`、`QueueFull`、`CannotPlace`、`NotReady`、`Vetoed`。没有事件时不要推断结果。上游不为没有执行者的成功生产或放置命令产生 `Commanded`。

@@ -40,6 +40,19 @@ internal static partial class BotProtocol
     public const int MinCoordinate = 0;
     public const int MaxCoordinate = 511;
 
+    internal static string ReceiverRefusal(char code) => code switch
+    {
+        '0' => "Other",
+        '1' => "Gone",
+        '3' => "IllegalTarget",
+        '4' => "Prerequisite",
+        '6' => "QueueFull",
+        '7' => "CannotPlace",
+        '8' => "NotReady",
+        '9' => "Vetoed",
+        _ => throw new InvalidDataException("Unknown VERA receiver result")
+    };
+
     public static bool IsCategory(string? value) =>
         value is "runtime_error" or "timeout" or "cpu_limit" or "invalid_action" or "protocol_error" or "crashed";
 
@@ -59,7 +72,8 @@ internal sealed record BotReply(
     string? Version,
     JsonElement Log,
     string? ObservationFormat,
-    string? Capability)
+    string? Capability,
+    string? Extensions)
 {
     internal bool ValidReady(bool cpp) =>
         Type == "ready" &&
@@ -73,6 +87,7 @@ internal sealed record BotReply(
         (Name is null || BotMetadata.ValidName(Name)) &&
         BotMetadata.ValidVersion(Version) &&
         (Capability is null || BotProtocol.NegotiateMatch(Capability).Metadata) &&
+        Extensions is (null or "placeable-v1" or "command-events-v1" or "placeable-v1,command-events-v1") &&
         (ObservationFormat is null || cpp && BotProtocol.IsFormat(ObservationFormat));
 
     internal bool ValidAct() =>
@@ -84,6 +99,7 @@ internal sealed record BotReply(
         Version is null &&
         ObservationFormat is null &&
         Capability is null &&
+        Extensions is null &&
         (ActionIds.ValueKind == JsonValueKind.Undefined ||
          ActionId.ValueKind == JsonValueKind.Undefined && ActionIds.ValueKind == JsonValueKind.Array);
 
@@ -98,6 +114,7 @@ internal sealed record BotReply(
         Log.ValueKind == JsonValueKind.Undefined &&
         ObservationFormat is null &&
         Capability is null &&
+        Extensions is null &&
         (Category is null || BotProtocol.IsCategory(Category));
 
     internal string[] ResolveOrders(BotView view, out OrderResult[] results)

@@ -65,14 +65,17 @@ struct OrderBook {
     long long cap = 128;
 
     bool push(const Value& act, const char* unit_field = "unit", const char* lane_field = nullptr) {
-        if (static_cast<long long>(orders.size()) >= cap) return false;
         std::string unit;
         if (unit_field) unit = std::string(act[unit_field].string());
         std::string lane;
         if (lane_field) lane = std::string(act[lane_field].string());
+        return push_id(std::string(act["id"].string()), unit, lane);
+    }
+
+    bool push_id(std::string id, const std::string& unit, const std::string& lane) {
+        if (static_cast<long long>(orders.size()) >= cap) return false;
         if (!unit.empty() && used.count(unit)) return false;
         if (!lane.empty() && used_lane.count(lane)) return false;
-        std::string id{act["id"].string()};
         if (id.empty()) return false;
         orders.push_back(std::move(id));
         if (!unit.empty()) used.insert(unit);
@@ -154,6 +157,15 @@ std::vector<std::string> decide(const Value& view) {
     for (const Value& act : actions)
         if (act["kind"].string() == "place") book.push(act, nullptr, "category");
 
+    // 候选预算用尽时，再查就绪产品的补充格。以地图中心为圆心覆盖整个 512 × 512 范围。
+    for (const Value& q : prod) {
+        if (q["state"].string() != "ready") continue;
+        std::string lane(q["category"].string());
+        if ((lane != "building" && lane != "defense") || book.used_lane.count(lane)) continue;
+        auto page = ra_arena::find_placeable(view, q["type"].string(), 256, 256, 363 * 256, 0, 1);
+        if (!page.cells.empty()) book.push_id(page.cells.front().id, {}, lane);
+    }
+
     // 3. 建筑生产：低电补电厂，否则按建造序列。
     //    building 生产线每步至多一令。
     if (auto [tag, pred] = choose_building(buildings, prod, eco); pred) {
@@ -224,5 +236,6 @@ std::vector<std::string> decide(const Value& view) {
 int main() {
     // run 内部完成握手与校验，协议/运行错误已回 error 行并返回 2；
     // stdin EOF 返回 0。直接用其返回值作为进程退出码。
-    return ra_arena::run(decide, {"minimal-cpp-bot", "0.1.0"});
+    ra_arena::MatchCache cache;
+    return ra_arena::run(decide, ra_arena::Options::all(cache, "minimal-cpp-bot", "0.1.0"));
 }

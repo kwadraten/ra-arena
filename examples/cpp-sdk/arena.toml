@@ -80,9 +80,10 @@ version = "string"
 log = "raw"
 observationFormat = "string"
 capability = "string"
+extensions = "string"
 
 [messages.ready]
-allow = ["type", "protocolVersion", "name", "version", "observationFormat", "capability"]
+allow = ["type", "protocolVersion", "name", "version", "observationFormat", "capability", "extensions"]
 require = ["protocolVersion"]
 metadata = "metadata"
 format_gate = "cpp"
@@ -269,12 +270,21 @@ fields = [
   { name = "target", type = "string", optional = true, default = "null" },
 ]
 
+[observation.types.PlacementIndex]
+fields = [
+  { name = "type", type = "string" },
+  { name = "category", type = "string" },
+  { name = "keys", type = "i32[]" },
+]
+
 [observation.types.OrderResult]
 fields = [
   { name = "tick", type = "i32", unit = "decision" },
   { name = "index", type = "i32" },
   { name = "status", type = "string" },
   { name = "reason", type = "string", optional = true, default = "null" },
+  { name = "event", type = "string", optional = true, default = "null" },
+  { name = "eventReason", type = "string", optional = true, default = "null" },
 ]
 
 [observation.types.BotView]
@@ -300,6 +310,7 @@ fields = [
   { name = "enemySuperweaponTimers", type = "PublicTimer[]", optional = true, default = "null" },
   { name = "enemyProjectiles", type = "VisibleProjectile[]", optional = true, default = "null" },
   { name = "orderResults", type = "OrderResult[]", optional = true, default = "null" },
+  { name = "placeable", type = "PlacementIndex[]", optional = true, default = "null" },
 ]
 
 [observation.types.PublicTimer]
@@ -506,7 +517,7 @@ economy_presence = "u8"
 terrain = "i32_bytes_grid1"
 
 [view.json_only]
-BotView = ["orderResults"]
+BotView = ["orderResults", "placeable"]
 BotUnit = ["weaponReady", "target", "targetX", "targetY", "targetInRange", "canFireAtTarget", "online", "underConstruction", "deployed", "cloaked", "parasite", "facing", "turretFacing", "experience", "experienceBits"]
 PublicTypeRule = ["speed", "sight", "primaryDamage", "primaryRange", "primaryRof", "secondaryDamage", "secondaryRange", "secondaryRof"]
 TerrainCell = ["height", "bridgeDeck", "obstructed", "passable", "zones", "ore"]

@@ -17,7 +17,8 @@ fn combat_and_cell_samples_are_snapshot_local() {
         {"x":4,"y":3,"kind":5,"ore":300,"bridgeDeck":2,"height":2,"passable":9,"zones":[7]}
     ])).unwrap();
     v.order_results = serde_json::from_value(serde_json::json!([
-        {"tick":0,"index":1,"status":"refused","reason":"unknown_action"}
+        {"tick":0,"index":1,"status":"refused","reason":"unknown_action"},
+        {"tick":0,"index":2,"status":"admitted","event":"OrderRefused","eventReason":"CannotPlace"}
     ])).unwrap();
     seat.observe(v).unwrap();
     let cell = REF_CELL | (4 << 16) | 3;
@@ -28,10 +29,12 @@ fn combat_and_cell_samples_are_snapshot_local() {
         assert_eq!(seat.get(cell, prop).unwrap(), (value, Status::Ok));
     }
     assert_eq!(seat.name_of(NAME_STRING, VISUAL_DECK + 3 * GRID_SIDE + 4).unwrap().0, "ra-arena/deck-v1/2");
-    assert_eq!(seat.name_of(NAME_STRING, VISUAL_RECEIPT).unwrap().0, "0\t1\trefused\tunknown_action");
+    assert_eq!(seat.name_of(NAME_STRING, VISUAL_RECEIPT + 1).unwrap().0, "0\t2\tadmitted\t\tOrderRefused\tCannotPlace");
+    assert_eq!(seat.name_of(NAME_STRING, VISUAL_RECEIPT).unwrap().0, "0\t1\trefused\tunknown_action\t\t");
     seat.observe(view()).unwrap();
     assert_ne!(seat.get(cell, PROP_ORE).unwrap().1, Status::Ok);
     assert!(seat.name_of(NAME_STRING, VISUAL_RECEIPT).unwrap().0.is_empty());
+    assert!(seat.name_of(NAME_STRING, VISUAL_RECEIPT + 1).unwrap().0.is_empty());
 }
 
 #[test]
@@ -248,9 +251,36 @@ fn batch_channels_reject_conflicts_even_with_distinct_action_ids() {
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
     assert_eq!(seat.pending, ["a", "b"]);
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
-    seat.observe(v).unwrap();
+    seat.observe(v.clone()).unwrap();
     assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
     assert_eq!(seat.pending, ["c"]);
+
+    v.production = serde_json::from_value(serde_json::json!([
+        {"category":"building","type":"PWR","progress":100,"state":"ready","queued":0}
+    ])).unwrap();
+    v.placeable = Some(vec![crate::model::PlacementIndex { type_: "PWR".into(), category: "building".into(), keys: vec![2052, 2054] }]);
+    let tick = v.tick;
+    order.target = REF_CELL | (4 << 16) | 4;
+    v.production[0].state = "building".into();
+    seat.observe(v.clone()).unwrap();
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Refused);
+    order.target = REF_CELL | (3 << 16) | 4;
+    v.production[0].state = "ready".into();
+    seat.observe(v).unwrap();
+    let mut q = query();
+    q.scope = SCOPE_CELLS;
+    q.type_ref = power;
+    q.area = Area::Circle { cell: order.target, radius: 256 };
+    q.clauses.push(upstream::Clause { subject: upstream::ClauseSubject::Property(PROP_PLACEABLE), op: upstream::Op::Eq, value: 1 });
+    let (page, status) = seat.find(&q, 1).unwrap();
+    assert_eq!(status, Status::Ok);
+    assert_eq!(page.found[0].1, order.target);
+    q.after = page.resume.unwrap();
+    let (page, _) = seat.find(&q, 8).unwrap();
+    assert_eq!(page.found.len(), 1);
+    order.target = page.found[0].1;
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
+    assert_eq!(seat.pending, [format!("r:{tick}:place:PWR:4:4")]);
 }
 
 #[test]
