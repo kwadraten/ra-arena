@@ -469,6 +469,7 @@ impl Bot {
             self.fronts
                 .follow(&turn, &tasks, &self.navigation, &mut plan);
             self.fronts.eruption(&turn, &mut tasks, &mut plan);
+            self.fronts.charge(&turn, &mut tasks, &mut plan);
             self.fronts.storm(&turn, &mut tasks, &mut plan);
             self.fronts.firing(&turn, &mut tasks, &mut plan);
             self.fronts.trample(&turn, &mut tasks, &mut plan);

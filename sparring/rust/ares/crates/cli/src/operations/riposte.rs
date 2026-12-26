@@ -16,12 +16,17 @@ const FRESH: usize = 25;
 const FIELD: usize = 10;
 
 /// (odds in basis points, part of the own value that survives in percent)
-fn decide(open: bool, odds: u32, left: i64) -> bool {
+fn decide(open: bool, odds: u32, left: i64, haste: i64) -> bool {
     if open {
-        odds >= 6_000 && left >= 25
+        odds >= 6_000 && left >= 25 - haste / 2
     } else {
-        odds >= 8_500 && left >= 55
+        odds >= 8_500 && left >= 55 - haste
     }
+}
+
+/// A standstill is no victory. The longer it lasts, the more a win may cost.
+fn haste(frame: u32) -> i64 {
+    (i64::from(frame) - 20_000).clamp(0, 24_000) / 800
 }
 
 /// Everything remembered of the rivals that fights on the ground and passes
@@ -103,7 +108,15 @@ pub(super) fn due(t: &Turn, open: bool) -> (bool, Option<[i64; 4]>) {
         i64::from(odds),
         left,
     ];
-    (own.len() >= CORE && decide(open, odds, left), Some(seen))
+    let haste = if t.policy.knobs.on("riposte-clock") {
+        haste(t.w.frame)
+    } else {
+        0
+    };
+    (
+        own.len() >= CORE && decide(open, odds, left, haste),
+        Some(seen),
+    )
 }
 
 #[cfg(test)]
@@ -112,12 +125,21 @@ mod tests {
 
     #[test]
     fn the_gate_opens_for_a_cheap_victory_and_closes_late() {
-        assert!(decide(false, 9_000, 70));
-        assert!(!decide(false, 9_000, 40), "a costly victory can wait");
-        assert!(!decide(false, 7_000, 70));
+        assert!(decide(false, 9_000, 70, 0));
+        assert!(!decide(false, 9_000, 40, 0), "a costly victory can wait");
+        assert!(!decide(false, 7_000, 70, 0));
         // Under way, it takes more than a small loss to turn around.
-        assert!(decide(true, 7_000, 40));
-        assert!(!decide(true, 5_000, 40));
-        assert!(!decide(true, 7_000, 10));
+        assert!(decide(true, 7_000, 40, 0));
+        assert!(!decide(true, 5_000, 40, 0));
+        assert!(!decide(true, 7_000, 10, 0));
+    }
+
+    #[test]
+    fn a_long_standstill_accepts_a_costly_victory_but_no_defeat() {
+        assert_eq!(haste(12_000), 0);
+        assert_eq!(haste(60_000), 30);
+        assert!(decide(false, 9_000, 40, haste(36_000)));
+        assert!(!decide(false, 9_000, 20, haste(60_000)));
+        assert!(!decide(false, 5_000, 40, haste(60_000)));
     }
 }

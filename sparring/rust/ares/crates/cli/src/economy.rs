@@ -11,6 +11,7 @@ use crate::{
     world::*,
 };
 
+mod clinic;
 mod counter;
 mod district;
 mod focus;
@@ -710,6 +711,9 @@ pub fn plan<'a>(
     }
     // The seen crowd is the evidence that the procurement gate asks for.
     if let Some((priority, code)) = specialist::request(turn, production) {
+        requests.push(Request { priority, code });
+    }
+    if let Some((priority, code)) = clinic::request(turn, market, production) {
         requests.push(Request { priority, code });
     }
     let mut want = |priority, codes: &[&str]| {

@@ -1,5 +1,6 @@
-//! The national answer to a crowd of soldiers. Iraq has desolators, Britain
-//! has snipers and Yuri has virus gunners. All of them need a radar, which the
+//! The national answer to a crowd of soldiers. Iraq has desolators, the
+//! Allies have navy commandos, Cuba and Libya have living bombs and Yuri has
+//! virus gunners. All of them need a radar, which the
 //! usual build order puts up long after the crowd has arrived. A seen crowd
 //! therefore moves the radar and the first specialists ahead of further guns,
 //! and their price is set aside until they stand.
@@ -13,27 +14,74 @@ const PICKETS: usize = 11;
 /// Enemies this close to the yard are on their way to it.
 const ALERT: i32 = 34;
 
-/// Specialist and the number of soldiers one of them answers for.
-fn choice(country: Country) -> Option<(&'static str, usize)> {
+/// The national answer to a crowd.
+#[derive(Clone, Copy, Debug)]
+struct Answer {
+    unit: &'static str,
+    category: &'static str,
+    /// Soldiers that one of them answers for.
+    each: usize,
+    /// More of them leave the tanks without money.
+    most: usize,
+    /// Cheap enough to stand ready before anybody has seen a crowd.
+    early: bool,
+    /// Needs a radar.
+    tower: bool,
+}
+
+fn choice(country: Country) -> Option<Answer> {
+    let foot = |unit, each, most| Answer {
+        unit,
+        category: "infantry",
+        each,
+        most,
+        early: true,
+        tower: true,
+    };
     match country {
-        Country::Iraq => Some(("DESO", 18)),
-        Country::Britain => Some(("SNIPE", 12)),
-        Country::Yuri => Some(("VIRUS", 12)),
+        Country::Iraq => Some(foot("DESO", 18, 3)),
+        // One shot per soldier, six shots a second and two cells more range.
+        Country::America
+        | Country::Korea
+        | Country::France
+        | Country::Germany
+        | Country::Britain => Some(foot("GHOST", 16, 3)),
+        Country::Cuba => Some(foot("TERROR", 8, 6)),
+        Country::Libya => Some(Answer {
+            unit: "DTRUCK",
+            category: "vehicle",
+            each: 40,
+            most: 2,
+            early: false,
+            tower: true,
+        }),
+        // Heavy armor leaves a quarter of a rifle bullet, and the flak hits
+        // everybody in the cell. No radar needed.
+        Country::Russia => Some(Answer {
+            unit: "HTK",
+            category: "vehicle",
+            each: 14,
+            most: 4,
+            early: false,
+            tower: false,
+        }),
+        Country::Yuri => Some(foot("VIRUS", 12, 3)),
         _ => None,
     }
 }
 
 pub(super) fn is_choice(t: &Turn, code: &str) -> bool {
-    choice(t.intel.directive.country).is_some_and(|x| x.0 == code)
+    choice(t.intel.directive.country).is_some_and(|x| x.unit == code)
 }
 
 /// `insured` is a bet on what no scout has seen. A crowd in the fog arrives
 /// before the radar does, and one specialist is cheap against forty soldiers.
-fn wanted(crowd: usize, each: usize, insured: bool) -> usize {
+fn wanted(crowd: usize, answer: Answer, insured: bool) -> usize {
     if crowd < CROWD {
-        return usize::from(insured);
+        return usize::from(insured && answer.early);
     }
-    crowd.div_ceil(each.max(1)).clamp(2, 3)
+    let least = 2.min(answer.most);
+    crowd.div_ceil(answer.each.max(1)).clamp(least, answer.most)
 }
 
 /// The first specialist stops the crowd. With nobody around, the second
@@ -45,6 +93,7 @@ fn patient(own: usize, near: usize, docks: usize) -> bool {
 #[derive(Clone, Copy, Debug)]
 struct Need {
     unit: &'static str,
+    category: &'static str,
     radar: bool,
     missing: usize,
 }
@@ -62,9 +111,14 @@ fn need(t: &Turn) -> Option<Need> {
     if !t.policy.knobs.on("crowd-specialist") {
         return None;
     }
-    let (unit, each) = choice(t.intel.directive.country)?;
+    let answer = choice(t.intel.directive.country)?;
+    let unit = answer.unit;
     let count = |kind| t.w.count(&kind_codes(t.book, kind));
     if count(Kind::Refinery) == 0 || count(Kind::Barracks) == 0 {
+        return None;
+    }
+    // The usual order brings the factory soon enough.
+    if answer.category == "vehicle" && count(Kind::Factory) == 0 {
         return None;
     }
     let foot = crowd(t);
@@ -75,17 +129,57 @@ fn need(t: &Turn) -> Option<Need> {
         .filter(|e| e.enemy && e.object.category == "infantry")
         .filter(|e| e.center().d(t.w.home) <= ALERT * ALERT)
         .count();
-    let own = t.w.count(&[unit]);
+    let own = t.w.count(&[unit]) + riding(t, unit);
     let missing = if patient(own, near, count(Kind::Refinery)) {
         0
     } else {
-        wanted(foot, each, insured(t)).saturating_sub(own)
+        wanted(foot, answer, insured(t)).saturating_sub(own)
     };
     (missing > 0).then_some(Need {
         unit,
-        radar: count(Kind::Radar) == 0,
+        category: answer.category,
+        radar: answer.tower && count(Kind::Radar) == 0,
         missing,
     })
+}
+
+/// Commandos inside an infantry fighting vehicle are not listed as soldiers.
+fn riding(t: &Turn, unit: &str) -> usize {
+    if !crate::knowledge::contains_code(crate::knowledge::CodeSet::Marksman, unit) {
+        return 0;
+    }
+    t.w.units
+        .iter()
+        .filter(|u| crate::knowledge::IFV_CODES.contains(&u.code) && t.w.loaded(**u))
+        .count()
+}
+
+/// A commando in an infantry fighting vehicle shoots as fast, one cell farther
+/// and from behind armor that leaves half of every bullet. One empty car at a
+/// time, and only for a commando who has none.
+fn car(t: &Turn, p: &Production) -> Option<&'static str> {
+    if !t.policy.knobs.on("commando-ride") || crowd(t) < CROWD {
+        return None;
+    }
+    let answer = choice(t.intel.directive.country)?;
+    let code = crate::knowledge::IFV_CODES[0];
+    let empty =
+        t.w.units
+            .iter()
+            .filter(|u| u.code == code && !t.w.loaded(**u))
+            .count();
+    let rider = crate::knowledge::contains_code(crate::knowledge::CodeSet::Marksman, answer.unit);
+    let offered =
+        t.w.offers
+            .iter()
+            .any(|a| a["kind"] == "produce" && text(a, "type") == code);
+    (rider
+        && empty == 0
+        && riding(t, answer.unit) < 2
+        && t.w.count(&[answer.unit]) > 0
+        && offered
+        && !p.requested(code))
+    .then_some(code)
 }
 
 /// Soldiers of the rival in the current memory.
@@ -107,7 +201,7 @@ fn owed_depot(t: &Turn) -> bool {
     let depots = kind_codes(t.book, Kind::Refinery);
     t.policy.knobs.on("crowd-specialist")
         && choice(t.intel.directive.country).is_some()
-        && wanted(crowd(t), 1, insured(t)) > 0
+        && (crowd(t) >= CROWD || insured(t))
         && t.w.count(&depots) == 1
         && !list(t.w.view, "production")
             .iter()
@@ -129,7 +223,7 @@ pub(super) fn first(t: &Turn) -> bool {
         && (insured(t) || crowd(t) >= CROWD)
         && need(t).is_some()
         && t.w
-            .count(&[choice(t.intel.directive.country).map_or("", |x| x.0)])
+            .count(&[choice(t.intel.directive.country).map_or("", |x| x.unit)])
             == 0
 }
 
@@ -156,7 +250,7 @@ pub(crate) fn reserve(t: &Turn) -> i32 {
     } else {
         0
     };
-    let one = price(t, n.unit, "infantry", 600);
+    let one = price(t, n.unit, n.category, 600);
     let begun = started(&[n.unit]);
     let open = n
         .missing
@@ -193,6 +287,9 @@ pub(super) fn request(t: &Turn, p: &Production) -> Option<(u8, String)> {
     }
     let radar = kind_codes(t.book, Kind::Radar);
     if n.is_none() || n.is_some_and(|n| !n.radar) {
+        if let Some(code) = car(t, p) {
+            return Some((236, code.to_owned()));
+        }
         // Work on the depot starts with whatever is there.
         return kind_codes(t.book, Kind::Refinery)
             .iter()
@@ -215,15 +312,25 @@ mod tests {
 
     #[test]
     fn only_a_crowd_calls_for_specialists() {
-        assert_eq!(wanted(13, 18, false), 0);
-        assert_eq!(wanted(0, 18, true), 1, "a crowd may hide in the fog");
-        assert_eq!(wanted(14, 18, false), 2);
-        assert_eq!(wanted(50, 18, true), 3);
+        let deso = choice(Country::Iraq).unwrap();
+        assert_eq!(wanted(13, deso, false), 0);
+        assert_eq!(wanted(0, deso, true), 1, "a crowd may hide in the fog");
+        assert_eq!(wanted(14, deso, false), 2);
+        assert_eq!(wanted(50, deso, true), 3);
         assert_eq!(
-            wanted(200, 12, false),
+            wanted(200, deso, false),
             3,
             "the rest of the army still matters"
         );
+    }
+
+    #[test]
+    fn cheap_bombs_come_in_numbers_and_trucks_only_on_evidence() {
+        let cuba = choice(Country::Cuba).unwrap();
+        assert_eq!(wanted(40, cuba, false), 5);
+        let libya = choice(Country::Libya).unwrap();
+        assert_eq!(wanted(0, libya, true), 0, "a truck is no insurance");
+        assert_eq!(wanted(45, libya, true), 2);
     }
 
     #[test]
@@ -244,10 +351,9 @@ mod tests {
 
     #[test]
     fn nations_without_a_specialist_keep_their_usual_order() {
-        assert_eq!(choice(Country::Iraq).map(|x| x.0), Some("DESO"));
-        assert_eq!(choice(Country::Britain).map(|x| x.0), Some("SNIPE"));
-        for c in [Country::America, Country::Russia, Country::Unknown] {
-            assert!(choice(c).is_none(), "{c:?}");
-        }
+        assert_eq!(choice(Country::Iraq).map(|x| x.unit), Some("DESO"));
+        assert_eq!(choice(Country::Britain).map(|x| x.unit), Some("GHOST"));
+        assert!(!choice(Country::Russia).unwrap().tower);
+        assert!(choice(Country::Unknown).is_none());
     }
 }

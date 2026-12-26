@@ -191,6 +191,11 @@ pub const MODULES: &[&str] = &[
     "specialist-insurance",
     "eruption",
     "rad-hunt",
+    "bomb-charge",
+    "lull-growth",
+    "clinic",
+    "riposte-clock",
+    "commando-ride",
     "rad-escort",
     "depot-repair",
 ];

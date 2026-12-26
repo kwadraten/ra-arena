@@ -50,6 +50,7 @@ fn weight(t: &Turn, m: &Investment, code: &str, category: &str, pressed: bool) -
         Kind::Factory => (3, 4),
         Kind::Radar => (4, 1),
         Kind::Barracks => (4, 3),
+        Kind::Repair => (1, 4),
         _ if t.book.has_role(code, Role::Miner) && m.active == 0 => (9, 9),
         _ if t.book.has_role(code, Role::Miner) => (1, 4),
         _ if specialist::is_choice(t, code) => (6, 2),
@@ -73,7 +74,9 @@ pub(super) fn plan<'a>(
         return None;
     }
     let cash = t.w.cash?;
-    let pressed = crate::campaign::rushing(t) || m.imminent;
+    // The label of the opening outlives the rush. Growth asks for workers as
+    // soon as the odds at home are even, and then they must not wait here.
+    let pressed = (m.imminent || industry::pressed(t)) && !industry::lull(t);
     let open = list(t.w.view, "production")
         .iter()
         .filter(|q| matches!(text(q, "state"), "building" | "paused"))

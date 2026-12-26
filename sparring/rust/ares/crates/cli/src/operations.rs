@@ -232,6 +232,7 @@ impl Directive {
                 "available":self.available,
                 "recall":self.recall,
                 "event":self.event,
+                "balance":self.balance,
                 "rushDefense":{
                     "anchor":[def.anchor.0,def.anchor.1],
                     "focus":def.focus.map(|p|[p.0,p.1]),

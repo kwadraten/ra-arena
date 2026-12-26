@@ -34,12 +34,37 @@ fn shortage(p: Plant, workers: i32, docks: i32, price: i32) -> (bool, bool) {
 /// Whether the army has the first claim on every credit. A label from the
 /// opening says little about the balance an hour later, and a rival with
 /// tanks is as urgent as one with a crowd, so the odds at home decide.
-fn pressed(t: &Turn) -> bool {
+pub(super) fn pressed(t: &Turn) -> bool {
     if t.policy.knobs.on("industry-odds") {
         crate::operations::home_odds(t).is_some_and(urgent)
     } else {
         crate::campaign::rushing(t)
     }
+}
+
+/// Enemies this close interrupt the work at home.
+const NEAR: i32 = 28;
+/// Fewer fighters than this are stragglers of the last wave.
+const WAVE: usize = 6;
+/// Workers that pay for themselves between two waves of any rush.
+const FLOOR: usize = 4;
+
+/// Between two waves nobody stands at the gates. A rush sends its next body
+/// from its own barracks, and a worker bought now has earned its price back
+/// before the wave after that.
+pub(super) fn lull(t: &Turn) -> bool {
+    t.policy.knobs.on("lull-growth")
+        && quiet(
+            t.intel
+                .targets
+                .iter()
+                .filter(|e| e.enemy && !e.stats.building && !e.miner && e.danger > 0)
+                .map(|e| e.center().d(t.w.home)),
+        )
+}
+
+fn quiet(ways: impl Iterator<Item = i32>) -> bool {
+    ways.filter(|&d| d <= NEAR * NEAR).count() < WAVE
 }
 
 fn urgent(odds: u32) -> bool {
@@ -77,8 +102,7 @@ pub(super) fn requests(t: &Turn, m: &Investment, p: &Production) -> Vec<(u8, Str
     if !knobs.on("industry")
         || m.selling
         || m.destination.is_some()
-        || m.imminent
-        || pressed(t)
+        || (m.imminent || pressed(t)) && !lull(t)
         || t.w.surplus.is_none_or(|q| q < 0)
     {
         return Vec::new();
@@ -107,6 +131,12 @@ pub(super) fn requests(t: &Turn, m: &Investment, p: &Production) -> Vec<(u8, Str
     if knobs.on("growth-parity") {
         goal = covered(army(t), goal.0, goal.1);
     }
+    if m.imminent || pressed(t) {
+        // Only the floor, and no third refinery.
+        goal = (goal.0.min(FLOOR as i32), goal.1.min(2));
+    } else if lull(t) {
+        goal.0 = goal.0.max(FLOOR as i32);
+    }
     let (short, dock) = shortage(plant, goal.0, goal.1, price);
     let mut out = Vec::new();
     if short {
@@ -129,6 +159,14 @@ mod tests {
         per: 2,
         stock: 60_000,
     };
+
+    #[test]
+    fn stragglers_do_not_stop_the_work_and_a_wave_does() {
+        assert!(quiet([].into_iter()));
+        assert!(quiet([100, 100, 100, 100, 100].into_iter()));
+        assert!(!quiet([100; 6].into_iter()));
+        assert!(quiet([40 * 40; 50].into_iter()), "still on the way");
+    }
 
     #[test]
     fn a_factory_grows_workers_first_and_docks_in_step() {
