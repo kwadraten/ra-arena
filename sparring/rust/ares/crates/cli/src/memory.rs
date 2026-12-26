@@ -546,13 +546,7 @@ impl Memory {
                     mustered: policy.knobs.on("insurance-belief"),
                 });
                 est.style = Some(style.clone());
-                // An engine-run house keeps its first soldiers at home. They
-                // guard the yard until the factories have caught up.
-                let guard = is_computer && policy.knobs.on("steady-growth");
-                if style.odds(Style::Flood) >= STYLE_SURE
-                    && est.strategy != Strategy::Superweapon
-                    && !guard
-                {
+                if style.odds(Style::Flood) >= STYLE_SURE && est.strategy != Strategy::Superweapon {
                     est.strategy = Strategy::Rush;
                 }
             } else if est.belief.dominant_posture == ares_strategy::belief::Posture::EarlyRush

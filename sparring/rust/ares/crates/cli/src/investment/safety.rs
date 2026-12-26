@@ -68,6 +68,27 @@ fn risk(t: &Turn, u: Object) -> bool {
     pressure * if hurt { 6 } else { 3 } >= hp
 }
 
+/// Whether the load is worth a trip of its own. With less on board the way
+/// home costs more than the rest of the load takes at the next deposit.
+pub(super) fn loaded(cargo: i32, capacity: i32) -> bool {
+    capacity > 0 && cargo * 4 >= capacity * 3
+}
+
+/// The hauler drives to a refinery or stands on its pad.
+fn docking(u: Object) -> bool {
+    matches!(text(u.raw, "mission"), "Enter" | "Unload")
+}
+
+/// The nearest refinery that nobody threatens.
+fn haven<'a>(t: &Turn<'_, 'a>, u: Object) -> Option<Object<'a>> {
+    t.w.bases
+        .iter()
+        .filter(|b| t.book.kind(b.code) == Kind::Refinery && t.book.deposits_at(u.code, b.code))
+        .filter(|b| danger(t, dock(**b)) == 0)
+        .min_by_key(|b| u.pos.d(dock(**b)))
+        .copied()
+}
+
 fn refuge(t: &Turn, u: Object, used: &std::collections::BTreeSet<Cell>) -> Option<Cell> {
     let mut best = None;
     for &b in
@@ -160,6 +181,25 @@ impl Safety {
                     .unwrap_or(u.pos);
                 if self.closed.len() < 24 || self.closed.contains_key(&key) {
                     self.closed.insert(key, now.saturating_add(736));
+                }
+                // The safe place for a load is the refinery itself. Beside it
+                // the money waits on board until somebody sends for it.
+                // A full chrono miner jumps there without an order.
+                let jumps = cargo == s.storage && t.book.teleporter(u.code);
+                if t.policy.knobs.on("cash-in")
+                    && !jumps
+                    && loaded(cargo, s.storage)
+                    && u.can("enter")
+                    && let Some(home) = haven(t, u)
+                {
+                    self.trips.remove(&id);
+                    a.occupied.insert(id);
+                    a.breaking.insert(id);
+                    if !docking(u) {
+                        out.push((206, Intent::Interact(u, "enter", home)));
+                        a.events.push("miner_cash_in");
+                    }
+                    continue;
                 }
                 if let std::collections::btree_map::Entry::Vacant(entry) = self.trips.entry(id) {
                     // Do not cancel a full chrono miner's automatic teleport
@@ -338,6 +378,18 @@ impl Safety {
         else {
             return true;
         };
+        if t.policy.knobs.on("cash-in")
+            && loaded(car.cargo, t.book.profile(u).storage)
+            && u.can("enter")
+        {
+            // Another field would only add a second walk to the one home.
+            if !docking(u) {
+                out.push((177, Intent::Interact(u, "enter", *home)));
+                a.occupied.insert(id);
+                a.events.push("miner_cash_in");
+            }
+            return true;
+        }
         let gate = dock(*home);
         let radius = if idle && t.map.has_terrain() { 56 } else { 36 };
         let legal = |p: Cell| {

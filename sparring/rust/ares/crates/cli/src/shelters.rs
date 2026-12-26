@@ -94,6 +94,15 @@ fn watch(rush: bool, capacity: i32) -> i32 {
     if rush { capacity.max(2) } else { 2 }
 }
 
+/// Fewer visitors than this are scouts. They do not call the crowd that is
+/// about to leave for the rival into the houses.
+const VISITORS: usize = 6;
+
+/// Whether the house keeps its usual two guards although enemies are near.
+fn spared(gathering: bool, visitors: usize) -> bool {
+    gathering && visitors < VISITORS
+}
+
 fn exposure(turn: &Turn, p: Cell, s: Stats, horizon: i32) -> i32 {
     turn.intel
         .targets
@@ -303,11 +312,15 @@ impl Shelters {
             if neutral && (w.frame < 300 || n > 0 || !s.can_occupy) {
                 continue;
             }
-            let engaged = t
+            let visitors = t
                 .intel
                 .targets
                 .iter()
-                .any(|x| x.enemy && x.center().d(b.pos) < 169 && x.danger > 0);
+                .filter(|x| x.enemy && x.center().d(b.pos) < 169 && x.danger > 0)
+                .count();
+            let engaged = visitors > 0;
+            let spared = t.policy.knobs.on("lean-garrison")
+                && spared(crate::economy::gathering(t) > 0, visitors);
             if neutral && !engaged && w.home.d(b.pos) > 169 {
                 continue;
             }
@@ -382,7 +395,7 @@ impl Shelters {
                         let rush = !neutral
                             && t.policy.knobs.on("rush-bunkers")
                             && crate::campaign::rushing(t);
-                        if !engaged && n >= watch(rush, s.capacity) {
+                        if (!engaged || spared) && n >= watch(rush, s.capacity) {
                             return None;
                         }
                     }
@@ -477,6 +490,13 @@ impl Shelters {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_few_scouts_do_not_hold_the_crowd_at_home() {
+        assert!(spared(true, 3));
+        assert!(!spared(true, VISITORS), "an attack");
+        assert!(!spared(false, 3), "nobody is about to leave");
+    }
 
     #[test]
     fn a_rush_finds_the_bunker_full() {

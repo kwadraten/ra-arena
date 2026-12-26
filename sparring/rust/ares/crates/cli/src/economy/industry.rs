@@ -141,9 +141,6 @@ pub(super) fn requests(t: &Turn, m: &Investment, p: &Production) -> Vec<(u8, Str
     } else if lull(t) {
         goal.0 = goal.0.max(FLOOR as i32);
     }
-    if let Some(n) = steady::workers(t) {
-        goal = (goal.0.max(n as i32), goal.1.max(3));
-    }
     let (short, dock) = shortage(plant, goal.0, goal.1, price);
     let mut out = Vec::new();
     if short {

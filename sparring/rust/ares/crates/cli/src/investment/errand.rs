@@ -32,14 +32,19 @@ enum Errand {
     Explore(Cell),
 }
 
-/// Known ore first, then the money already on board, then new ground.
+/// A good load goes home first. Otherwise known ore comes first, then the
+/// money already on board, then new ground.
 fn errand(
+    full: bool,
     field: Option<Cell>,
     cargo: i32,
     capacity: i32,
     explorers: usize,
     frontier: Option<Cell>,
 ) -> Option<Errand> {
+    if full {
+        return Some(Errand::Unload);
+    }
     if let Some(p) = field {
         return Some(Errand::Field(p));
     }
@@ -151,7 +156,10 @@ impl Investment {
         let frontier = (field.is_none() && explorers < EXPLORERS)
             .then(|| self.errands.frontier(t, u.pos))
             .flatten();
-        match errand(field, car.cargo, capacity, explorers, frontier) {
+        let full = t.policy.knobs.on("cash-in")
+            && super::safety::loaded(car.cargo, capacity)
+            && u.can("enter");
+        match errand(full, field, car.cargo, capacity, explorers, frontier) {
             Some(Errand::Field(p)) => {
                 used.insert(p);
                 out.push((172, Intent::Route(u, p, false)));
@@ -194,16 +202,21 @@ mod tests {
     fn known_ore_then_cash_then_new_ground() {
         let (ore, edge) = (Some(Cell(84, 149)), Some(Cell(70, 130)));
         assert_eq!(
-            errand(ore, 0, 40, 0, edge),
+            errand(false, ore, 0, 40, 0, edge),
             Some(Errand::Field(Cell(84, 149)))
         );
-        assert_eq!(errand(None, 26, 40, 0, edge), Some(Errand::Unload));
+        assert_eq!(errand(false, None, 26, 40, 0, edge), Some(Errand::Unload));
+        assert_eq!(errand(true, ore, 37, 40, 0, edge), Some(Errand::Unload));
         assert_eq!(
-            errand(None, 3, 40, 0, edge),
+            errand(false, None, 3, 40, 0, edge),
             Some(Errand::Explore(Cell(70, 130)))
         );
         // Others wait for the news of the first two.
-        assert_eq!(errand(None, 3, 40, 2, edge), None);
-        assert_eq!(errand(None, 0, 40, 0, None), None, "everything is known");
+        assert_eq!(errand(false, None, 3, 40, 2, edge), None);
+        assert_eq!(
+            errand(false, None, 0, 40, 0, None),
+            None,
+            "everything is known"
+        );
     }
 }

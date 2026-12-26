@@ -98,7 +98,10 @@ impl Commander {
                 .contacts
                 .iter()
                 .map(|c| {
-                    let s = t.book.get(&c.code, &c.category, 0, None);
+                    let mut s = t.book.get(&c.code, &c.category, 0, None);
+                    if t.policy.knobs.on("hostile-bunkers") {
+                        s = crate::strategic::garrisoned(t.book, s);
+                    }
                     power(s, 100, &sample).min(one * 12)
                 })
                 .sum::<i64>();

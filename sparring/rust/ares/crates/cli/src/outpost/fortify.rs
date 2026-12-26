@@ -185,7 +185,7 @@ pub(crate) fn requests(t: &Turn, _m: &Investment) -> Vec<(u8, String)> {
     );
     // Guns at home delay the wave that is meant to end the game.
     let foot = w.count(crate::knowledge::BASIC_INFANTRY_CODES);
-    let target = if !rush && foot < crate::economy::gathering(t) || crate::economy::busy(t) {
+    let target = if !rush && foot < crate::economy::gathering(t) {
         0
     } else {
         target

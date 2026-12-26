@@ -108,9 +108,26 @@ fn worthwhile(style: Option<&StyleBelief>) -> bool {
     style.is_none_or(|s| s.odds(Style::Flood) >= LIKELY)
 }
 
+/// Workers that the line has to build before it stands on its own.
+const CREW: usize = 3;
+
+/// Whether the bet can wait for the line. A rival whose seat the scouts have
+/// not found lives far away. His crowd needs until the first tank as well, and
+/// radar, power and specialist cost more than the factory that builds it.
+fn remote(unsettled: bool, crowd: usize, factories: usize, workers: usize) -> bool {
+    unsettled && crowd == 0 && (factories == 0 || workers < CREW)
+}
+
 /// The rival's army is still unknown, or it does not rely on armor.
 fn insured(t: &Turn) -> bool {
     t.policy.knobs.on("specialist-insurance")
+        && !(t.policy.knobs.on("line-first")
+            && remote(
+                t.map.atlas.unsettled,
+                crowd(t),
+                t.w.count(&kind_codes(t.book, Kind::Factory)),
+                t.w.count(MINER),
+            ))
         && t.intel.knowledge.primary().is_none_or(|p| {
             p.grounds <= p.crowd + 2
                 && (!t.policy.knobs.on("insurance-belief") || worthwhile(p.style.as_ref()))
@@ -118,7 +135,7 @@ fn insured(t: &Turn) -> bool {
 }
 
 fn need(t: &Turn) -> Option<Need> {
-    if !t.policy.knobs.on("crowd-specialist") || steady::busy(t) {
+    if !t.policy.knobs.on("crowd-specialist") {
         return None;
     }
     let answer = choice(t.intel.directive.country)?;
@@ -210,7 +227,6 @@ fn price(t: &Turn, code: &str, category: &str, usual: i32) -> i32 {
 fn owed_depot(t: &Turn) -> bool {
     let depots = kind_codes(t.book, Kind::Refinery);
     t.policy.knobs.on("crowd-specialist")
-        && !steady::busy(t)
         && choice(t.intel.directive.country).is_some()
         && (crowd(t) >= CROWD || insured(t))
         && t.w.count(&depots) == 1
@@ -320,6 +336,15 @@ pub(super) fn request(t: &Turn, p: &Production) -> Option<(u8, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_bet_on_a_far_crowd_waits_for_the_line() {
+        assert!(remote(true, 0, 0, 1));
+        assert!(remote(true, 0, 1, CREW - 1));
+        assert!(!remote(true, 0, 1, CREW), "the line stands");
+        assert!(!remote(false, 0, 0, 1), "the rival is near enough to see");
+        assert!(!remote(true, 5, 0, 1), "his crowd is on its way");
+    }
 
     #[test]
     fn a_rival_without_a_crowd_at_home_needs_no_insurance() {

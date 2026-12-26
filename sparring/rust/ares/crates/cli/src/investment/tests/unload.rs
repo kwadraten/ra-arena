@@ -569,3 +569,37 @@ fn a_delivered_retreat_does_not_bounce_between_two_safe_pads() {
         assert!(o.iter().all(|a| !a.contains(":81:85")), "{o:?}");
     }
 }
+
+#[test]
+fn a_threatened_hauler_takes_a_good_load_into_the_refinery() {
+    let mut s = incursion("HARV", "NAREFN", 140);
+    let (o, a) = s.step(0, 37);
+    assert_eq!(o.len(), 1);
+    assert!(o[0].starts_with("r:0:enter:"), "{o:?}");
+    assert!(a.events.contains(&"miner_cash_in"));
+    // Under way it needs no second order.
+    s.v["units"][0]["mission"] = "Enter".into();
+    s.v["units"][0]["x"] = 33.into();
+    let (o, a) = s.step(16, 37);
+    assert!(o.is_empty() && a.breaking.len() == 1, "{o:?}");
+}
+#[test]
+fn a_poor_load_a_threatened_refinery_or_the_old_rule_mean_a_retreat() {
+    for case in ["poor", "danger", "disabled"] {
+        let mut s = incursion("HARV", "NAREFN", 140);
+        match case {
+            "danger" => s.v["enemies"].as_array_mut().unwrap().push(
+                json!({"id":"other","type":"HTNK","category":"vehicle","x":59,"y":88,"owner":"p2"}),
+            ),
+            "disabled" => {
+                s.policy = Options::parse(["--ablate", "cash-in"].map(Into::into))
+                    .unwrap()
+                    .policy
+            }
+            _ => {}
+        }
+        let (o, a) = s.step(0, if case == "poor" { 15 } else { 37 });
+        assert!(o.iter().all(|o| !o.contains(":enter:")), "{case}: {o:?}");
+        assert!(!a.events.contains(&"miner_cash_in"), "{case}");
+    }
+}
