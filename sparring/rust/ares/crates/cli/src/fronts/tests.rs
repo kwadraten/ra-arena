@@ -161,6 +161,37 @@ fn reserve_for_separated_production_clusters_without_recalling_the_whole_column(
     });
 }
 
+fn called(foes: Vec<Value>, options: &[&str], hp: i32) -> (usize, bool) {
+    let mut v = troops(12);
+    v["buildings"][0]["health"] = json!(hp);
+    v["enemies"] = json!(foes);
+    let mut out = (0, false);
+    with_map(&v, options, |t| {
+        let mut c = Commander::default();
+        let mut a = Activity::default();
+        c.plan(t, &mut a);
+        out = (
+            a.assignments
+                .values()
+                .filter(|o| o.role == Role::Intercept)
+                .count(),
+            a.events.iter().any(|e| e.starts_with("home_call")),
+        );
+    });
+    out
+}
+
+#[test]
+fn a_body_at_the_yard_brings_the_whole_army_and_a_single_tank_does_not() {
+    let body = || (0..4).map(|i| enemy(i, 9, 20 + i as i32)).collect();
+    assert_eq!(called(body(), &[], 60), (12, true));
+    assert!(!called(body(), &[], 100).1, "the squad there is enough");
+    assert!(!called(body(), &["--ablate", "home-call"], 60).1);
+    assert!(!called(vec![enemy(0, 9, 20)], &[], 60).1);
+    let far = (0..4).map(|i| enemy(i, 45, 18 + i as i32)).collect();
+    assert!(!called(far, &[], 60).1, "they only pass by");
+}
+
 #[test]
 fn rich_long_map_keeps_a_small_opening_force_in_supporting_range() {
     let v = troops(4);

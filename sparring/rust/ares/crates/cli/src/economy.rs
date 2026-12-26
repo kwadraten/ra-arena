@@ -11,6 +11,7 @@ use crate::{
     world::*,
 };
 
+mod armor;
 mod clinic;
 mod counter;
 mod district;
@@ -18,7 +19,9 @@ mod focus;
 mod industry;
 mod muster;
 pub(crate) mod specialist;
+mod steady;
 pub(crate) use muster::gathering;
+pub(crate) use steady::busy;
 mod schedule;
 pub(crate) mod site;
 
@@ -714,6 +717,9 @@ pub fn plan<'a>(
         requests.push(Request { priority, code });
     }
     if let Some((priority, code)) = clinic::request(turn, market, production) {
+        requests.push(Request { priority, code });
+    }
+    if let Some((priority, code)) = armor::request(turn, production) {
         requests.push(Request { priority, code });
     }
     let mut want = |priority, codes: &[&str]| {
@@ -1582,6 +1588,7 @@ pub fn plan<'a>(
             code: code.to_owned(),
         });
     }
+    requests.retain(|r| !armor::premature(turn, &r.code) && !steady::premature(turn, &r.code));
     // A deeper queue lets different items overlap, but a need already covered
     // by the observed head or a submitted request must not be queued repeatedly.
     requests.retain(|r| !production.requested(&r.code));

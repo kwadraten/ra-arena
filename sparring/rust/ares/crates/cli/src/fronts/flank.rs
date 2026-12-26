@@ -130,6 +130,7 @@ impl Commander {
             .filter(|m| {
                 fights(&m.s)
                     && !m.s.primary.suicide
+                    && !eruption::deterred(t, m.u.code)
                     && m.u.hp.unwrap_or(100) >= 45
                     && m.u.pos.d(t.w.home) <= 30 * 30
             })

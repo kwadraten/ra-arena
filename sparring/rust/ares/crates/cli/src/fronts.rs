@@ -13,6 +13,7 @@ use crate::{
 };
 use ares_tasks::Actor;
 use serde_json::{Value, json};
+mod alarm;
 mod charge;
 mod choke;
 mod continuity;
@@ -172,6 +173,8 @@ pub struct Commander {
     wave: wave::Wave,
     second: flank::Flank,
     storm: storm::Storm,
+    /// Last frame in which the whole army was called home.
+    rung: Option<u32>,
     /// Last frame at which a desolator was told to deploy or to rise.
     toggled: BTreeMap<Actor, u32>,
     /// Where the desolators hunt, and since when nobody has confirmed it.
@@ -985,7 +988,18 @@ impl Commander {
             return;
         }
         self.stats.seat = t.map.atlas.opposite.map(|p| (p, t.map.atlas.leads.len()));
+        self.alarm(t, a, &mut members);
         self.wave(t, a, &mut members);
+        // Soldiers who would march into a radiation field guard the yard.
+        let (parked, rest) = members
+            .into_iter()
+            .partition::<Vec<_>, _>(|m| eruption::deterred(t, m.u.code));
+        members = rest;
+        for (i, m) in parked.iter().enumerate() {
+            a.assignments
+                .entry(m.id)
+                .or_insert_with(|| Assignment::new(Role::Cover, w.home, i, 0));
+        }
         let mut returning = Vec::new();
         if d.operation.required > 0 {
             // Settle the previous disengagement before reserving patrols,
@@ -1100,6 +1114,8 @@ impl Commander {
             self.stats.advance = a.assignments.values().any(|o| o.role == Role::Advance);
         }
         line::assign(t, &members, a);
+        members.extend(parked);
+        members.sort_unstable_by_key(|m| m.id);
         formation::place(self, t, &members, &mut a.assignments, anchor);
         self.finish_plan(t, a);
     }

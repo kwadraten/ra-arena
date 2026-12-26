@@ -53,14 +53,18 @@ const FLOOR: usize = 4;
 /// from its own barracks, and a worker bought now has earned its price back
 /// before the wave after that.
 pub(super) fn lull(t: &Turn) -> bool {
-    t.policy.knobs.on("lull-growth")
-        && quiet(
-            t.intel
-                .targets
-                .iter()
-                .filter(|e| e.enemy && !e.stats.building && !e.miner && e.danger > 0)
-                .map(|e| e.center().d(t.w.home)),
-        )
+    t.policy.knobs.on("lull-growth") && calm(t)
+}
+
+/// Whether no body of enemies stands near the base.
+pub(super) fn calm(t: &Turn) -> bool {
+    quiet(
+        t.intel
+            .targets
+            .iter()
+            .filter(|e| e.enemy && !e.stats.building && !e.miner && e.danger > 0)
+            .map(|e| e.center().d(t.w.home)),
+    )
 }
 
 fn quiet(ways: impl Iterator<Item = i32>) -> bool {
@@ -136,6 +140,9 @@ pub(super) fn requests(t: &Turn, m: &Investment, p: &Production) -> Vec<(u8, Str
         goal = (goal.0.min(FLOOR as i32), goal.1.min(2));
     } else if lull(t) {
         goal.0 = goal.0.max(FLOOR as i32);
+    }
+    if let Some(n) = steady::workers(t) {
+        goal = (goal.0.max(n as i32), goal.1.max(3));
     }
     let (short, dock) = shortage(plant, goal.0, goal.1, price);
     let mut out = Vec::new();

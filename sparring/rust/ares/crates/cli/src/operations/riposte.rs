@@ -97,7 +97,11 @@ pub(super) fn due(t: &Turn, open: bool) -> (bool, Option<[i64; 4]>) {
         return (false, None);
     }
     let mut own = Force::default();
-    for &u in t.w.units.iter().filter(|u| is_ours(t, **u)) {
+    for &u in
+        t.w.units
+            .iter()
+            .filter(|u| is_ours(t, **u) && !crate::fronts::eruption::deterred(t, u.code))
+    {
         own.add(u.code, t.book.profile(u), u.hp.unwrap_or(100), 100, 1);
     }
     let foe = rivals(t, true, &|_| true);

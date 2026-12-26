@@ -108,7 +108,7 @@ fn insured(t: &Turn) -> bool {
 }
 
 fn need(t: &Turn) -> Option<Need> {
-    if !t.policy.knobs.on("crowd-specialist") {
+    if !t.policy.knobs.on("crowd-specialist") || steady::busy(t) {
         return None;
     }
     let answer = choice(t.intel.directive.country)?;
@@ -200,6 +200,7 @@ fn price(t: &Turn, code: &str, category: &str, usual: i32) -> i32 {
 fn owed_depot(t: &Turn) -> bool {
     let depots = kind_codes(t.book, Kind::Refinery);
     t.policy.knobs.on("crowd-specialist")
+        && !steady::busy(t)
         && choice(t.intel.directive.country).is_some()
         && (crowd(t) >= CROWD || insured(t))
         && t.w.count(&depots) == 1

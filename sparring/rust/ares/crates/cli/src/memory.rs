@@ -370,13 +370,18 @@ impl Memory {
                 continue;
             }
             if !p.fixed && g.visible(p.cell) && !stats.disguised_still {
-                *destroyed_by_owner.entry(p.owner.clone()).or_default() +=
-                    i64::from(p.value.max(0)) * i64::from(p.health.clamp(0, 100)) / 100;
                 // Whoever stood at the edge of the sight may just have left it.
                 let inside = (-2..=2)
                     .flat_map(|x| (-2..=2).map(move |y| (x, y)))
                     .all(|(x, y)| g.visible(Cell(p.cell.0 + x, p.cell.1 + y)));
-                if p.category == "infantry" && inside {
+                // The contact stays in memory for a while, but it dies once.
+                let audit = policy.knobs.on("loss-audit");
+                let watched = !audit || died(p.seen, self.last_frame, inside);
+                if watched {
+                    *destroyed_by_owner.entry(p.owner.clone()).or_default() +=
+                        i64::from(p.value.max(0)) * i64::from(p.health.clamp(0, 100)) / 100;
+                }
+                if p.category == "infantry" && inside && watched {
                     *fallen.entry(p.owner.clone()).or_default() += 1;
                 }
             }
@@ -540,7 +545,13 @@ impl Memory {
                     inspected: base_seen_recently,
                 });
                 est.style = Some(style.clone());
-                if style.odds(Style::Flood) >= STYLE_SURE && est.strategy != Strategy::Superweapon {
+                // An engine-run house keeps its first soldiers at home. They
+                // guard the yard until the factories have caught up.
+                let guard = is_computer && policy.knobs.on("steady-growth");
+                if style.odds(Style::Flood) >= STYLE_SURE
+                    && est.strategy != Strategy::Superweapon
+                    && !guard
+                {
                     est.strategy = Strategy::Rush;
                 }
             } else if est.belief.dominant_posture == ares_strategy::belief::Posture::EarlyRush
@@ -715,6 +726,14 @@ impl Knowledge {
     }
 }
 
+/// A mobile contact counts as destroyed in the one step in which it vanishes
+/// although everything around it is in sight. Counting a contact that merely
+/// walked away, step after step, once spent the rival's whole budget and left
+/// the belief without any hidden army.
+fn died(seen: u32, previous: u32, inside: bool) -> bool {
+    inside && seen == previous
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -735,6 +754,13 @@ mod tests {
             value: 0,
             category: category.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_contact_dies_once_and_only_in_plain_sight() {
+        assert!(died(1_600, 1_600, true));
+        assert!(!died(1_600, 1_616, true), "it was counted a step ago");
+        assert!(!died(1_600, 1_600, false), "it may have walked away");
     }
 
     #[test]

@@ -59,6 +59,11 @@ pub(super) fn request(t: &Turn, m: &Investment, p: &Production) -> Option<(u8, S
     if !knobs.on("muster") || m.selling || m.destination.is_some() {
         return None;
     }
+    if super::steady::opening(t)
+        && t.w.count(crate::knowledge::BASIC_INFANTRY_CODES) >= super::steady::GUARD
+    {
+        return None;
+    }
     // An army that arrives before the next refinery pays off decides the game.
     let rush = knobs.on("muster-rush")
         && crate::campaign::rushing(t)
@@ -121,6 +126,7 @@ fn expected_walk(home: Cell, seat: Option<Cell>, leads: &[(Cell, u64)]) -> Optio
 /// already shows guns or armor is not worth the attempt.
 pub(crate) fn gathering(t: &Turn) -> usize {
     if !t.policy.knobs.on("first-wave")
+        || super::steady::opening(t)
         || t.w.frame > 4_600
         || t.intel.knowledge.primary().is_some_and(|p| p.grounds > 3)
         || t.policy.knobs.on("wave-reach")
@@ -161,6 +167,9 @@ fn outnumbered(seen: usize, own: usize, sentries: usize) -> bool {
 /// guard. Its price buys twenty soldiers now, and its first tank would leave
 /// the gate after the battle. The delay ends with a safe margin or with the rush.
 pub(super) fn thrift(t: &Turn) -> bool {
+    if super::steady::opening(t) {
+        return false;
+    }
     // The wave leaves first. A crowd without armor still beats an armor
     // force that is not there yet.
     if t.w.count(crate::knowledge::BASIC_INFANTRY_CODES) * 10 < gathering(t) * 9 {
