@@ -33,6 +33,10 @@ const PERIOD: u32 = 256;
 const SWITCH: f64 = 0.02;
 /// No single arm may decide everything, since the models are rough.
 const CAP: f64 = 4.0;
+/// The soldiers among the arms.
+const FOOT: usize = 0;
+/// Limit of what a few soldiers at an inspected base say against a style.
+const MUSTER: f64 = 3.0;
 /// What another look at an army already counted is worth.
 const SHARE: f64 = 0.25;
 
@@ -48,6 +52,9 @@ pub struct Sighting {
     pub guns: usize,
     /// The rival base has been looked at recently.
     pub inspected: bool,
+    /// Whether that look also counts the soldiers. A rush gathers next to its
+    /// barracks, so a base with a handful of them is not preparing one.
+    pub mustered: bool,
 }
 impl Sighting {
     fn arms(&self) -> [usize; ARMS] {
@@ -221,6 +228,13 @@ impl StyleBelief {
                 }
             }
         }
+        if s.inspected && s.mustered {
+            // A crowd that has left its base is still remembered.
+            let most = means.map(|m| tails(self.known[FOOT], m[FOOT]).1);
+            for (sum, x) in score.iter_mut().zip(relative(most, MUSTER)) {
+                *sum += x * SHARE;
+            }
+        }
         let mut sum = 0.0;
         for (mass, score) in self.mass.iter_mut().zip(score) {
             *mass = (*mass * (1.0 - SWITCH) + even) * score.exp();
@@ -330,6 +344,41 @@ mod tests {
         watch(&mut lit, 2_000, 5_000, calm);
         // An empty base takes at least two thirds of the prior away.
         assert!(lit.odds(Style::Flood) < 400, "{}", lit.odds(Style::Flood));
+    }
+
+    #[test]
+    fn a_handful_of_soldiers_at_an_inspected_base_is_no_rush() {
+        let look = |seen: &[usize], inspected| {
+            let mut b = StyleBelief::default();
+            for (i, foot) in seen.iter().enumerate() {
+                b.update(&Sighting {
+                    frame: 1_536 + i as u32 * PERIOD,
+                    foot: *foot,
+                    workers: 1,
+                    inspected,
+                    mustered: true,
+                    ..Default::default()
+                });
+            }
+            b.odds(Style::Flood)
+        };
+        // Counts recorded in ordinary openings, up to frame 3,300.
+        for calm in [
+            [1, 3, 5, 1, 1, 1, 0, 0],
+            [2, 4, 5, 5, 6, 7, 8, 5],
+            [0, 0, 0, 0, 1, 1, 2, 3],
+        ] {
+            assert!(look(&calm, true) < 600, "{calm:?} {}", look(&calm, true));
+        }
+        // And of two rushes, one of which has already left.
+        for rush in [
+            [13, 18, 21, 24, 27, 30, 33, 36],
+            [1, 19, 24, 28, 33, 20, 5, 0],
+        ] {
+            assert!(look(&rush, true) > 8_000, "{rush:?} {}", look(&rush, true));
+        }
+        // Nobody has been there, so the crowd may still exist.
+        assert!(look(&[0; 8], false) > 900, "{}", look(&[0; 8], false));
     }
 
     #[test]

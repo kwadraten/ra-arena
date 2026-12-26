@@ -543,6 +543,7 @@ impl Memory {
                     labs: est.observed_labs,
                     guns: guns_by_owner.get(owner.as_str()).copied().unwrap_or(0),
                     inspected: base_seen_recently,
+                    mustered: policy.knobs.on("insurance-belief"),
                 });
                 est.style = Some(style.clone());
                 // An engine-run house keeps its first soldiers at home. They

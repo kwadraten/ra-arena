@@ -219,4 +219,57 @@ impl<'a> World<'a> {
     pub fn enemy(&self, id: &str) -> bool {
         self.hostile.contains(id)
     }
+    /// Ground vehicles never share a cell in the open. Several of them in one
+    /// are parked inside a factory whose gate is blocked. They neither drive
+    /// nor fight, yet counted as an army they would hold back every attack.
+    /// One of them stays, because the first in the queue may get out.
+    pub fn unpack(&mut self, flies: impl Fn(Object<'a>) -> bool) -> usize {
+        let mut cells = BTreeSet::new();
+        let packed = self
+            .targets
+            .values()
+            .filter(|o| self.hostile.contains(o.id) && o.category == "vehicle" && !flies(**o))
+            .filter(|o| !cells.insert(o.pos))
+            .map(|o| o.id)
+            .collect::<Vec<_>>();
+        for id in &packed {
+            self.targets.remove(id);
+            self.hostile.remove(id);
+        }
+        packed.len()
+    }
+}
+
+#[cfg(test)]
+mod packed {
+    use super::*;
+
+    fn view(enemies: serde_json::Value) -> serde_json::Value {
+        serde_json::json!({"tick":1,"frame":9000,"rally":[5,5],"units":[],"buildings":[],"actions":[],
+            "enemies":enemies,"neutralBuildings":[],"production":[],"terrain":[]})
+    }
+
+    #[test]
+    fn a_blocked_factory_holds_no_army() {
+        let car = |id, code, category, x| serde_json::json!({"id":id,"type":code,"category":category,"x":x,"y":98,"health":100,"owner":"foe"});
+        let v = view(serde_json::json!([
+            car("e1", "MTNK", "vehicle", 80),
+            car("e2", "MTNK", "vehicle", 80),
+            car("e3", "HARV", "vehicle", 80),
+            car("e4", "MTNK", "vehicle", 81),
+            // Three soldiers do fit into a cell, and aircraft cross it.
+            car("e5", "E1", "infantry", 82),
+            car("e6", "E1", "infantry", 82),
+            car("e7", "ZEP", "vehicle", 83),
+            car("e8", "ZEP", "vehicle", 83),
+        ]));
+        let mut w = World::read(&v).unwrap();
+        assert_eq!(w.unpack(|o| o.code == "ZEP"), 2);
+        assert_eq!(
+            w.targets.keys().copied().collect::<Vec<_>>(),
+            ["e1", "e4", "e5", "e6", "e7", "e8"]
+        );
+        assert!(!w.enemy("e2") && w.enemy("e1"));
+        assert_eq!(w.unpack(|_| false), 1, "the second airship");
+    }
 }

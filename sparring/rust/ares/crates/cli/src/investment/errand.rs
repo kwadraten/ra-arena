@@ -13,6 +13,9 @@ const PAUSE: u32 = 192;
 const EXPLORERS: usize = 2;
 /// Ground looked at this recently has nothing new to tell.
 const STALE: u32 = 6_000;
+/// Cells around an earlier goal that count as looked at. A hauler sees only a
+/// few cells ahead, so the next piece of the edge starts right behind it.
+const LOOKED: i32 = 3;
 /// Unknown cells around a frontier that make a look worthwhile.
 const BLANK: usize = 24;
 
@@ -49,17 +52,18 @@ fn errand(
 }
 
 impl Errands {
+    fn looked_at(&self, p: Cell, now: u32) -> bool {
+        self.visited
+            .iter()
+            .any(|(q, f)| q.d(p) <= LOOKED * LOOKED && now.saturating_sub(*f) < STALE)
+    }
     fn frontier(&self, t: &Turn, from: Cell) -> Option<Cell> {
         let rival = t.map.atlas.opposite;
         t.map
             .outskirts()
             .filter(|(p, _)| {
                 // The own side only, and nothing that was just looked at.
-                rival.is_none_or(|e| p.d(t.w.home) <= p.d(e))
-                    && !self
-                        .visited
-                        .iter()
-                        .any(|(q, f)| q.d(*p) <= 64 && t.w.frame.saturating_sub(*f) < STALE)
+                rival.is_none_or(|e| p.d(t.w.home) <= p.d(e)) && !self.looked_at(*p, t.w.frame)
             })
             .map(|(p, steps)| (cells(from, p) + i32::from(steps) / 2, p))
             .filter(|(_, p)| {
@@ -173,6 +177,18 @@ impl Investment {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_ground_behind_an_explored_edge_is_new() {
+        let e = Errands {
+            visited: vec![(Cell(87, 45), 20_000)],
+            ..Default::default()
+        };
+        assert!(e.looked_at(Cell(87, 45), 20_100));
+        assert!(e.looked_at(Cell(85, 44), 20_100), "the same piece of edge");
+        assert!(!e.looked_at(Cell(87, 41), 20_100), "the next one");
+        assert!(!e.looked_at(Cell(87, 45), 20_000 + STALE));
+    }
 
     #[test]
     fn known_ore_then_cash_then_new_ground() {

@@ -122,10 +122,29 @@ fn expected_walk(home: Cell, seat: Option<Cell>, leads: &[(Cell, u64)]) -> Optio
     Some((sum / all) as i32)
 }
 
+/// Soldiers this far from the yard have left with the wave.
+const GONE: i32 = 24;
+/// Fewer of them are pickets and scouts.
+const DEPARTED: usize = 16;
+
+/// Whether the crowd is on its way. Whoever is trained now arrives after the
+/// battle, while the first tank decides what follows it.
+fn departed(home: Cell, soldiers: impl Iterator<Item = Cell>) -> bool {
+    soldiers.filter(|p| p.d(home) > GONE * GONE).count() >= DEPARTED
+}
+
 /// Crowd size of the first wave while the opening gathers it. A rival who
 /// already shows guns or armor is not worth the attempt.
 pub(crate) fn gathering(t: &Turn) -> usize {
     if !t.policy.knobs.on("first-wave")
+        || t.policy.knobs.on("wave-then-factory")
+            && departed(
+                t.w.home,
+                t.w.units
+                    .iter()
+                    .filter(|u| crate::knowledge::BASIC_INFANTRY_CODES.contains(&u.code))
+                    .map(|u| u.pos),
+            )
         || super::steady::opening(t)
         || t.w.frame > 4_600
         || t.intel.knowledge.primary().is_some_and(|p| p.grounds > 3)
@@ -252,6 +271,16 @@ pub(super) fn restock(t: &Turn) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_factory_follows_a_wave_that_has_left() {
+        let home = Cell(40, 40);
+        let crowd = |n: i32, x| (0..n).map(move |i| Cell(x, 40 + i));
+        assert!(!departed(home, crowd(28, 44)), "still gathering");
+        assert!(!departed(home, crowd(6, 80)), "pickets and scouts");
+        assert!(departed(home, crowd(28, 70).chain(crowd(5, 42))));
+        assert!(!departed(home, crowd(3, 80).chain(crowd(20, 42))));
+    }
 
     #[test]
     fn a_far_rival_is_no_goal_for_a_crowd() {

@@ -171,6 +171,9 @@ impl Bot {
                 self.policy.mode = options::MatchMode::from_info(update);
             }
         }
+        if self.policy.knobs.on("packed-factory") {
+            w.unpack(|o| self.book.profile(o).air);
+        }
         if self.clock.is_none() {
             let start = w
                 .units

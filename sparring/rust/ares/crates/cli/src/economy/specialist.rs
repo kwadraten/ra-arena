@@ -6,6 +6,7 @@
 //! and their price is set aside until they stand.
 use super::*;
 use crate::{campaign::Country, production::Production};
+use ares_strategy::style::{Style, StyleBelief};
 
 /// Fewer soldiers are an escort that guns can deal with.
 const CROWD: usize = 14;
@@ -98,13 +99,22 @@ struct Need {
     missing: usize,
 }
 
+/// Below this chance of a rush, in basis points, the first tank is worth more
+/// than a specialist. A rival nobody has looked at stays above it.
+const LIKELY: i32 = 800;
+
+/// Whether a rush is likely enough to pay for its answer in advance.
+fn worthwhile(style: Option<&StyleBelief>) -> bool {
+    style.is_none_or(|s| s.odds(Style::Flood) >= LIKELY)
+}
+
 /// The rival's army is still unknown, or it does not rely on armor.
 fn insured(t: &Turn) -> bool {
     t.policy.knobs.on("specialist-insurance")
-        && t.intel
-            .knowledge
-            .primary()
-            .is_none_or(|p| p.grounds <= p.crowd + 2)
+        && t.intel.knowledge.primary().is_none_or(|p| {
+            p.grounds <= p.crowd + 2
+                && (!t.policy.knobs.on("insurance-belief") || worthwhile(p.style.as_ref()))
+        })
 }
 
 fn need(t: &Turn) -> Option<Need> {
@@ -310,6 +320,28 @@ pub(super) fn request(t: &Turn, p: &Production) -> Option<(u8, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rival_without_a_crowd_at_home_needs_no_insurance() {
+        use ares_strategy::style::Sighting;
+        let watch = |foot, inspected| {
+            let mut b = StyleBelief::default();
+            for frame in (1_536..3_300).step_by(256) {
+                b.update(&Sighting {
+                    frame,
+                    foot,
+                    inspected,
+                    mustered: true,
+                    ..Default::default()
+                });
+            }
+            b
+        };
+        assert!(worthwhile(None), "nothing is known");
+        assert!(worthwhile(Some(&watch(0, false))), "nobody has been there");
+        assert!(!worthwhile(Some(&watch(3, true))), "a patrol at home");
+        assert!(worthwhile(Some(&watch(30, true))), "a crowd at home");
+    }
 
     #[test]
     fn only_a_crowd_calls_for_specialists() {
