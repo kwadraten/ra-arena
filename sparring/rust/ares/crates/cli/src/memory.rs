@@ -77,6 +77,8 @@ pub struct Estimate {
     pub grounds: usize,
     pub air: usize,
     pub foot: usize,
+    /// Soldiers the rival still has, including those out of sight.
+    pub crowd: usize,
     pub production900: i64,
     pub plausible_reserve: i64,
     pub pressure: i64,
@@ -85,6 +87,8 @@ pub struct Estimate {
     pub lab_eta: Option<u32>,
     pub capital: Option<Cell>,
     pub belief: ares_strategy::belief::BeliefSummary,
+    /// Play style posterior, present under the `style-belief` module.
+    pub style: Option<ares_strategy::style::StyleBelief>,
 }
 impl Estimate {
     /// Enemy income per 900 frames: posterior where available, never below
@@ -247,10 +251,11 @@ impl Knowledge {
             "hidden":e.hidden,"workers":e.workers,"factories":e.factories,"income900":e.income900,
             "capacity900":e.production900,"unseenReserve":e.plausible_reserve,"local":e.pressure,"tech":e.invested_tech,
             "labEta":e.lab_eta,
-            "air":e.air,"armor":e.grounds,"foot":e.foot,
+            "air":e.air,"armor":e.grounds,"foot":e.foot,"crowd":e.crowd,
             "beliefTier":format!("{:?}",e.belief.dominant_tier),
             "beliefFunding":format!("{:?}",e.belief.dominant_funding),
             "beliefPosture":format!("{:?}",e.belief.dominant_posture),
+            "style":e.style.as_ref().map(|s| serde_json::json!([format!("{:?}",s.best()),s.odds(s.best())])),
             "beliefHidden":e.belief.expected_hidden_army,
             "beliefP90Hidden":e.belief.p90_hidden_army,
             "beliefEconomyScale":e.belief.economy_scale_bps,
@@ -262,10 +267,15 @@ impl Knowledge {
     }
 }
 
+/// Posterior from which a style changes the plan, in basis points.
+pub const STYLE_SURE: i32 = 6_000;
+
 #[derive(Default)]
 pub struct Memory {
     last: Vec<Contact>,
     filters: BTreeMap<String, ares_strategy::belief::BeliefFilter>,
+    styles: BTreeMap<String, ares_strategy::style::StyleBelief>,
+    crowds: BTreeMap<String, crate::headcount::Headcount>,
     last_frame: u32,
 }
 
@@ -303,6 +313,7 @@ impl Memory {
         if !policy.knobs.on("memory") {
             self.last.clear();
             self.filters.clear();
+            self.styles.clear();
         }
         let defeated = list(w.view, "players")
             .iter()
@@ -311,6 +322,7 @@ impl Memory {
             .collect::<BTreeSet<_>>();
         for name in &defeated {
             self.filters.remove(*name);
+            self.styles.remove(*name);
         }
         let mut used = if policy.knobs.on("association") {
             association::associate(&self.last, i, &mut k, now)
@@ -322,6 +334,7 @@ impl Memory {
         }
         let shown = k.contacts.len();
         let mut destroyed_by_owner: BTreeMap<String, i64> = BTreeMap::new();
+        let mut fallen: BTreeMap<String, usize> = BTreeMap::new();
         for (j, p) in self.last.iter().enumerate() {
             if used.contains(&j) || defeated.contains(p.owner.as_str()) || k.contacts.len() == LIMIT
             {
@@ -359,6 +372,13 @@ impl Memory {
             if !p.fixed && g.visible(p.cell) && !stats.disguised_still {
                 *destroyed_by_owner.entry(p.owner.clone()).or_default() +=
                     i64::from(p.value.max(0)) * i64::from(p.health.clamp(0, 100)) / 100;
+                // Whoever stood at the edge of the sight may just have left it.
+                let inside = (-2..=2)
+                    .flat_map(|x| (-2..=2).map(move |y| (x, y)))
+                    .all(|(x, y)| g.visible(Cell(p.cell.0 + x, p.cell.1 + y)));
+                if p.category == "infantry" && inside {
+                    *fallen.entry(p.owner.clone()).or_default() += 1;
+                }
             }
             let mut old = p.clone();
             old.quality = (100 - (age * 100 / max) as i32).clamp(1, 99);
@@ -401,6 +421,15 @@ impl Memory {
             .map(|c| c.cell);
         if policy.knobs.on("opponent") {
             k.infer(w, g, b);
+            for (owner, est) in &mut k.enemies {
+                est.crowd = if policy.knobs.on("crowd-memory") {
+                    let gone = fallen.get(owner).copied().unwrap_or(0);
+                    let count = self.crowds.entry(owner.clone()).or_default();
+                    count.update(now, est.foot, gone)
+                } else {
+                    est.foot
+                };
+            }
             if policy.knobs.on("bayesian-intel") {
                 self.update_beliefs(w, g, &mut k, &destroyed_by_owner, b, policy);
             }
@@ -421,6 +450,7 @@ impl Memory {
         policy: Policy,
     ) {
         use ares_strategy::belief::{BeliefFilter, Observation, SCALE_BPS};
+        use ares_strategy::style::{Sighting, Style};
         let config = belief_config(&policy.knobs);
         let dt = w.frame.saturating_sub(self.last_frame);
         let checkpoints: Vec<Cell> = g
@@ -440,8 +470,12 @@ impl Memory {
 
         let mut supers_by_owner: BTreeMap<&str, usize> = BTreeMap::new();
         let mut hidden_bldg_by_owner: BTreeMap<&str, i64> = BTreeMap::new();
+        let mut guns_by_owner: BTreeMap<&str, usize> = BTreeMap::new();
         for c in &k.contacts {
             if c.fixed {
+                if b.get(&c.code, &c.category, 0, None).primary.base > 0 {
+                    *guns_by_owner.entry(&c.owner).or_default() += 1;
+                }
                 if b.kind(&c.code) == Kind::Superweapon {
                     *supers_by_owner.entry(&c.owner).or_default() += 1;
                 }
@@ -493,7 +527,23 @@ impl Memory {
                 .entry(owner.clone())
                 .or_insert_with(|| BeliefFilter::with_config(is_computer, config));
             est.belief = filter.update(&obs);
-            if est.belief.dominant_posture == ares_strategy::belief::Posture::EarlyRush
+            if policy.knobs.on("style-belief") {
+                let style = self.styles.entry(owner.clone()).or_default();
+                style.update(&Sighting {
+                    frame: w.frame,
+                    foot: est.foot,
+                    armor: est.grounds,
+                    air: est.air,
+                    workers: est.workers,
+                    labs: est.observed_labs,
+                    guns: guns_by_owner.get(owner.as_str()).copied().unwrap_or(0),
+                    inspected: base_seen_recently,
+                });
+                est.style = Some(style.clone());
+                if style.odds(Style::Flood) >= STYLE_SURE && est.strategy != Strategy::Superweapon {
+                    est.strategy = Strategy::Rush;
+                }
+            } else if est.belief.dominant_posture == ares_strategy::belief::Posture::EarlyRush
                 && est.belief.inferred_aggression_bps >= 6_000
                 && w.frame <= config.early_rush_frame
                 && !matches!(
@@ -890,5 +940,37 @@ mod tech_timing_tests {
         assert_eq!(posterior.hidden_estimate(), 2_200);
         assert_eq!(posterior.cash_estimate(), 800);
         assert_eq!(posterior.forecast_hidden(), 2_200 + 100);
+    }
+
+    /// Lets the memory watch `foot` soldiers far from home for a while.
+    fn verdict(foot: usize, options: &[&str]) -> Strategy {
+        let b = crate::rules::tests::compile(
+            "[BuildingTypes]\n1=NACNST\n[NACNST]\nConstructionYard=yes\nCost=3000\nStrength=1000\n[InfantryTypes]\n1=E2\n[E2]\nCost=100\nStrength=125\nSpeed=4\nPrimary=Gun\n[Gun]\nDamage=15\nROF=25\nRange=4\nWarhead=SA\n[SA]\nVerses=100%,80%,80%,50%,25%,25%,75%,50%,25%,100%,100%",
+        );
+        let policy = crate::options::Options::parse(options.iter().map(Into::into))
+            .unwrap()
+            .policy;
+        let mut memory = Memory::default();
+        let g = Geography::default();
+        let mut last = Strategy::Unknown;
+        for frame in (2560..4400).step_by(64) {
+            let enemies = (0..foot)
+                .map(|i| serde_json::json!({"id":format!("e{i}"),"type":"E2","category":"infantry","x":100 + i % 8,"y":100 + i / 8,"owner":"foe","health":100}))
+                .collect::<Vec<_>>();
+            let v = serde_json::json!({"tick":frame / 16,"frame":frame,"rally":[10,10],"units":[],"buildings":[{"id":"y","type":"NACNST","category":"building","x":5,"y":5,"health":100}],"enemies":enemies,"neutralBuildings":[],"actions":[],"production":[],"terrain":[],"exploredTerrain":[],"maxOrdersPerStep":64,"economy":{"credits":5000,"powerOutput":100,"powerDrain":20}});
+            let w = World::read(&v).unwrap();
+            let mut i = Intel::read(&w, &b, policy);
+            memory.observe(&w, &g, &b, &mut i, policy);
+            last = i.knowledge.enemies["foe"].strategy;
+        }
+        last
+    }
+
+    #[test]
+    fn only_a_counted_crowd_is_called_a_rush() {
+        assert_eq!(verdict(3, &[]), Strategy::Unknown);
+        assert_eq!(verdict(40, &[]), Strategy::Rush);
+        // The old signal takes a patrol of seven for a rush.
+        assert_eq!(verdict(7, &["--ablate", "style-belief"]), Strategy::Rush);
     }
 }

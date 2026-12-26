@@ -1,0 +1,148 @@
+//! One finished item is worth more than three half-built ones. The engine
+//! draws money for every open queue at once, so an empty purse leaves a
+//! factory at eighty percent and a coil at sixty while the enemy walks in.
+//! As long as the cash does not cover all open work, only the most useful
+//! items that it does cover keep running and the others are held.
+use super::*;
+use crate::{
+    combat::Activity,
+    investment::Investment,
+    rules::{Kind, Role},
+};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Line {
+    /// Credits the item still needs.
+    rest: i32,
+    /// How urgent one credit of it is.
+    weight: i32,
+}
+
+/// Cheap items would always go first and starve the rest of the list.
+const FLOOR: i32 = 500;
+
+/// Which lines keep running. The first one always does: every credit that
+/// arrives has a destination.
+fn choose(lines: &[Line], cash: i32) -> Vec<bool> {
+    let total = lines
+        .iter()
+        .fold(0_i32, |sum, l| sum.saturating_add(l.rest.max(0)));
+    if lines.len() < 2 || cash >= total {
+        return vec![true; lines.len()];
+    }
+    let mut order = (0..lines.len()).collect::<Vec<_>>();
+    order.sort_by_key(|&i| (lines[i].rest.max(FLOOR) / lines[i].weight.max(1), i));
+    let mut runs = vec![false; lines.len()];
+    let mut spent = 0_i32;
+    for (n, i) in order.into_iter().enumerate() {
+        spent = spent.saturating_add(lines[i].rest.max(0));
+        runs[i] = n == 0 || spent <= cash;
+    }
+    runs
+}
+
+fn weight(t: &Turn, m: &Investment, code: &str, category: &str, pressed: bool) -> i32 {
+    let s = t.book.get(code, category, 0, None);
+    let (hot, calm) = match t.book.kind(code) {
+        Kind::Power if t.w.surplus.is_some_and(|v| v < 0) => (9, 9),
+        Kind::Refinery if count_kind(t.w, t.book, Kind::Refinery) == 0 => (9, 9),
+        Kind::Refinery => (2, 4),
+        Kind::Factory => (3, 4),
+        Kind::Radar => (4, 1),
+        Kind::Barracks => (4, 3),
+        _ if t.book.has_role(code, Role::Miner) && m.active == 0 => (9, 9),
+        _ if t.book.has_role(code, Role::Miner) => (1, 4),
+        _ if specialist::is_choice(t, code) => (6, 2),
+        _ if category == "vehicle" && s.primary.base > 0 => (3, 3),
+        _ if category == "infantry" => (2, 1),
+        _ if s.primary.base > 0 => (3, 1),
+        _ => (1, 1),
+    };
+    if pressed { hot } else { calm }
+}
+
+/// Holds and releases queues. Returns the categories that may run, or nothing
+/// if the usual rules apply.
+pub(super) fn plan<'a>(
+    t: &Turn<'_, 'a>,
+    m: &Investment,
+    a: &mut Activity,
+    out: &mut Plan<'a>,
+) -> Option<Vec<&'a str>> {
+    if !t.policy.knobs.on("queue-focus") || m.recovering().is_some() || m.selling {
+        return None;
+    }
+    let cash = t.w.cash?;
+    let pressed = crate::campaign::rushing(t) || m.imminent;
+    let open = list(t.w.view, "production")
+        .iter()
+        .filter(|q| matches!(text(q, "state"), "building" | "paused"))
+        .filter_map(|q| {
+            let (code, category) = (text(q, "type"), text(q, "category"));
+            let s = t.book.get(code, category, 0, None);
+            (s.cost_known && s.price > 0).then(|| {
+                let done = num(q, "progress").unwrap_or(0);
+                let line = Line {
+                    rest: specialist::rest(s.price, Some(done)),
+                    weight: weight(t, m, code, category, pressed),
+                };
+                (category, line)
+            })
+        })
+        .collect::<Vec<_>>();
+    let runs = choose(&open.iter().map(|x| x.1).collect::<Vec<_>>(), cash);
+    let mut free = Vec::new();
+    for ((category, _), run) in open.into_iter().zip(runs) {
+        if run {
+            free.push(category);
+            continue;
+        }
+        if let Some(x) =
+            t.w.offers
+                .iter()
+                .find(|x| x["kind"] == "hold" && text(x, "category") == category)
+        {
+            out.push((225, Offered(x)));
+            a.events.push("queue_held");
+        }
+    }
+    Some(free)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const fn line(rest: i32, weight: i32) -> Line {
+        Line { rest, weight }
+    }
+
+    #[test]
+    fn a_full_purse_runs_everything() {
+        let all = [line(2_000, 3), line(900, 3), line(100, 1)];
+        assert_eq!(choose(&all, 3_000), [true, true, true]);
+        assert_eq!(choose(&all[..1], 0), [true], "nothing to choose");
+        assert!(choose(&[], 0).is_empty());
+    }
+
+    #[test]
+    fn an_empty_purse_finishes_the_nearest_useful_item() {
+        // The factory at eighty percent against the coil that just began.
+        let two = [line(400, 3), line(1_400, 3)];
+        assert_eq!(choose(&two, 0), [true, false]);
+        assert_eq!(choose(&two, 1_000), [true, false]);
+        assert_eq!(choose(&two, 1_800), [true, true]);
+    }
+
+    #[test]
+    fn a_stream_of_cheap_soldiers_does_not_starve_a_specialist() {
+        let two = [line(100, 2), line(600, 6)];
+        assert_eq!(choose(&two, 0), [false, true]);
+    }
+
+    #[test]
+    fn urgency_beats_a_smaller_rest() {
+        let two = [line(1_800, 9), line(500, 1)];
+        assert_eq!(choose(&two, 100), [true, false]);
+    }
+}

@@ -15,9 +15,13 @@ use ares_tasks::Actor;
 use serde_json::{Value, json};
 mod choke;
 mod continuity;
+pub(crate) mod eruption;
 mod expedition;
+mod firing;
+mod flank;
 mod formation;
 mod line;
+mod mass;
 mod origins;
 pub(crate) use origins::reinforcement_origin;
 mod rear;
@@ -26,9 +30,12 @@ mod relief;
 mod response;
 mod scouting;
 mod squads;
+mod storm;
 mod targeting;
 #[cfg(test)]
 mod tests;
+mod trample;
+pub(crate) mod wave;
 mod wings;
 mod withdraw;
 use ares_search::SCALE;
@@ -152,6 +159,8 @@ pub struct Commander {
     routes: BTreeMap<Actor, Route>,
     last_contact: Option<u32>,
     retry: BTreeMap<Cell, u32>,
+    /// Seats that a scout reached or could not reach without any news.
+    vain: Vec<Cell>,
     surveys: Vec<Cell>,
     next_survey: u32,
     last_siege: Option<u32>,
@@ -159,6 +168,21 @@ pub struct Commander {
     origins: origins::Origins,
     peak: i32,
     waves: Vec<wings::Wave>,
+    wave: wave::Wave,
+    second: flank::Flank,
+    storm: storm::Storm,
+    /// Last frame at which a desolator was told to deploy or to rise.
+    toggled: BTreeMap<Actor, u32>,
+    /// Where the desolators hunt, and since when nobody has confirmed it.
+    prey: Option<(Cell, u32)>,
+    /// Soldiers with a target in range, which no route may interrupt.
+    shooting: std::collections::BTreeSet<Actor>,
+    /// Harvesters on a drive through a crowd: goal and first frame.
+    passes: BTreeMap<Actor, (Cell, u32)>,
+    /// Enemies nobody may chase, as the guns do not cover the way.
+    leash: Vec<String>,
+    /// Largest hostile strength remembered while the wave gathers.
+    dread: i64,
     next: BTreeMap<Actor, Assignment>,
     stable: BTreeMap<Actor, (Role, usize, Cell, u32)>,
     pub stats: StatsReport,
@@ -516,12 +540,19 @@ impl Commander {
             }
             let exploration = matches!(r.mission.role, Role::Scout | Role::Sweep);
             if exploration && (d <= 4 || t.map.visible(r.mission.goal)) {
+                // A goal at the edge of the sight says nothing about its far side.
+                if r.mission.role == Role::Scout && d <= 16 {
+                    self.vain.push(r.mission.goal);
+                }
                 a.events.push("front_survey_reached");
                 self.retry.insert(r.mission.goal, now.saturating_add(384));
                 return false;
             }
             if now.saturating_sub(r.progress) >= 192 {
                 if exploration {
+                    if r.mission.role == Role::Scout {
+                        self.vain.push(r.mission.goal);
+                    }
                     self.retry.insert(r.mission.goal, now.saturating_add(768));
                     self.next_survey = now;
                 }
@@ -814,6 +845,7 @@ impl Commander {
         result
     }
     pub fn plan(&mut self, t: &Turn, a: &mut Activity) {
+        self.leash.clear();
         let w = t.w;
         self.stats = StatsReport::default();
         self.next.clear();
@@ -837,13 +869,12 @@ impl Commander {
         self.stats.objective = Some(objective);
         if t.policy.knobs.on("lanes") {
             let origin = self.origins.refresh(t, anchor);
-            self.stats.replanned = self.network.update(
-                t.map,
-                origin,
-                anchor,
-                w.frame,
-                crate::navigation::corridors::Perimeter::observe(t, anchor),
-            );
+            let rim = crate::navigation::corridors::Perimeter::observe(t, anchor);
+            self.stats.replanned = if t.policy.knobs.on("live-lanes") {
+                self.network.refresh(t.map, origin, anchor, w.frame, rim)
+            } else {
+                self.network.update(t.map, origin, anchor, w.frame, rim)
+            };
             if self.stats.replanned {
                 self.waves.clear();
                 self.patrol.clear();
@@ -937,6 +968,7 @@ impl Commander {
             .take(32)
             .collect::<Vec<_>>();
         let sheltered = self.shelter(t, a, &mut members);
+        self.flank(t, a, &mut members);
         if let Some(def) = d.operation.rush_defense
             && t.policy.knobs.get(crate::params::P::FrontsRushDefense) != 0
         {
@@ -945,12 +977,14 @@ impl Commander {
             members.extend(air_scouts);
             self.scout(t, &members, a);
             members.truncate(regular);
-            self.defend_rush(a, &members, def);
+            self.defend_rush(t, a, &members, def);
             a.assignments.extend(sheltered);
             formation::place(self, t, &members, &mut a.assignments, def.toward);
             self.finish_plan(t, a);
             return;
         }
+        self.stats.seat = t.map.atlas.opposite.map(|p| (p, t.map.atlas.leads.len()));
+        self.wave(t, a, &mut members);
         let mut returning = Vec::new();
         if d.operation.required > 0 {
             // Settle the previous disengagement before reserving patrols,
@@ -1070,10 +1104,15 @@ impl Commander {
     }
     fn defend_rush(
         &mut self,
+        t: &Turn,
         a: &mut Activity,
         members: &[Member],
         def: crate::operations::RushDefense,
     ) {
+        let mut mass = mass::plan(t, members, def);
+        if let Some(mass) = &mut mass {
+            self.leash = std::mem::take(&mut mass.beyond);
+        }
         let mut column = 0;
         for m in members {
             if a.assignments
@@ -1085,8 +1124,19 @@ impl Commander {
             let mut order = Assignment::new(Role::Intercept, def.anchor, column, 0);
             order.group = Some(1);
             order.focus = def.focus;
+            if let Some(mass) = &mass
+                && let Some(&p) = mass.stations.get(&m.id)
+            {
+                order.group = None;
+                order.goal = p;
+                order.station = Some(p);
+                order.focus = mass.charge.or(def.focus);
+            }
             a.assignments.insert(m.id, order);
             column += 1;
+        }
+        if mass.is_some_and(|m| m.charge.is_some()) {
+            a.events.push("rush_charge");
         }
         self.stats.objective = Some(def.anchor);
         a.events.push("rush_defense");
@@ -1221,6 +1271,9 @@ impl Commander {
         let mut todo = Vec::new();
         for (&id, &o) in &a.assignments {
             if a.occupied.contains(&id) {
+                continue;
+            }
+            if self.shooting.contains(&id) {
                 continue;
             }
             let Some(u) = t.ids.get(id) else { continue };
@@ -1446,6 +1499,9 @@ impl Commander {
     pub fn diagnostic(&self, show: bool) -> Value {
         let s = &self.stats;
         let mut v = json!({"groups":s.groups.iter().map(|((r,k),n)|(format!("{r:?}"),k,n)).collect::<Vec<_>>(),
+            "wave":s.wave,
+            "seat":s.seat.map(|(p, n)| (p.0, p.1, n)),
+            "second":s.second,"ways":self.second.ways(),
             "hubs":s.hubs.iter().map(|(p,v,d)|(p.0,p.1,v,d)).collect::<Vec<_>>(),
             "threats":s.threats,"sent":s.sent,"kept":s.kept,"power":s.strength,"resistance":s.resistance,
             "gate":s.gate,"objective":s.objective.map(|p|[p.0,p.1]),"advance":s.advance,
@@ -1516,5 +1572,11 @@ pub struct StatsReport {
     groups: BTreeMap<(Role, usize), usize>,
     sample: Vec<Value>,
     wings: Vec<wings::Force>,
+    /// Soldiers in the body, own and hostile strength at the wave.
+    wave: Option<(usize, i64, i64)>,
+    /// Best guess of the rival's seat and the number of open hypotheses.
+    seat: Option<(Cell, usize)>,
+    /// Kept at home, ready to leave, odds and survivors of a second line.
+    second: Option<(usize, usize, u32, i64)>,
 }
-pub(crate) use scouting::request;
+pub(crate) use scouting::{hunting, request};

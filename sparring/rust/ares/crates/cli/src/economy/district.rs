@@ -10,9 +10,20 @@ pub(super) fn bias(t: &Turn, m: &Investment, code: &str, p: Cell) -> i32 {
         return 0;
     }
     let size = t.book.get(code, "building", 0, None).footprint;
-    let exit = Cell(p.0 + size.0 / 2, p.1 + size.1);
+    let east = t.policy.knobs.on("site-plan") && t.book.kind(code) == Kind::Factory;
+    let exit = if east {
+        site::door(p, size)
+    } else {
+        Cell(p.0 + size.0 / 2, p.1 + size.1)
+    };
     let exits = (-1..=1)
-        .filter(|x| t.map.walk(Cell(exit.0 + x, exit.1)))
+        .filter(|&k| {
+            t.map.walk(if east {
+                Cell(exit.0, exit.1 + k)
+            } else {
+                Cell(exit.0 + k, exit.1)
+            })
+        })
         .count();
     let blocked = t.w.bases.iter().any(|b| {
         t.book.kind(b.code) == Kind::Refinery

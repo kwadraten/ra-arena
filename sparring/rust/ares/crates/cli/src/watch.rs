@@ -703,6 +703,14 @@ impl Watch {
         {
             return;
         }
+        // Nobody guards against spies while the rival is not even found.
+        if a.rear_alarm.is_none()
+            && treasury.is_none()
+            && crate::fronts::hunting(turn)
+            && w.frame < 6_000
+        {
+            return;
+        }
         let staff = turn
             .ids
             .units

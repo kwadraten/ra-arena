@@ -38,16 +38,24 @@ fn anchor(t: &Turn) -> Cell {
     Cell((p.0 * 2 + t.w.home.0) / 3, (p.1 * 2 + t.w.home.1) / 3)
 }
 
+/// A house that shoots through a crew of three or more.
+fn bunker(t: &Turn, code: &str) -> bool {
+    let s = t.book.get(code, "building", 0, None);
+    t.policy.knobs.on("rush-bunkers") && s.can_occupy && s.occupy_fire && s.capacity >= 3
+}
+
 fn home_defense_count(t: &Turn) -> usize {
     t.w.bases
         .iter()
         .filter(|b| {
-            t.book.facts(b.code).is_defense && b.pos.d(t.w.home) <= 28 * 28 && b.hp != Some(0)
+            (t.book.facts(b.code).is_defense || bunker(t, b.code))
+                && b.pos.d(t.w.home) <= 28 * 28
+                && b.hp != Some(0)
         })
         .count()
 }
 
-fn ground_gun(t: &Turn, code: &str) -> bool {
+pub(crate) fn ground_gun(t: &Turn, code: &str) -> bool {
     let s = t.book.get(code, "building", 0, None);
     t.book.facts(code).is_defense
         && s.cost_known
@@ -77,7 +85,7 @@ pub(crate) fn bias(t: &Turn, _m: &Investment, code: &str, at: Cell) -> i32 {
     let proj = ((cx * dx + cy * dy) as f64 / len).round() as i32;
     let perp = ((cx * dy - cy * dx).abs() as f64 / len).round() as i32;
     let dist = ((cx * cx + cy * cy) as f64).sqrt();
-    if is_bunker {
+    if is_bunker && !(battery(t) && bunker(t, code)) {
         let choke_dist = 18.0;
         let target = Cell(
             anchor.0 + ((dx as f64 / len) * choke_dist).round() as i32,
@@ -99,17 +107,59 @@ pub(crate) fn bias(t: &Turn, _m: &Investment, code: &str, at: Cell) -> i32 {
         proj * 18
     };
     let mut score = -weighted + perp * 8 + ((dist - 10.0).abs().round() as i32) * 7;
-    if let Some(nearest) =
+    let ranges =
         t.w.bases
             .iter()
             .filter(|b| t.book.facts(b.code).is_defense)
-            .map(|b| center.d(b.pos).isqrt())
-            .min()
+            .map(|b| center.d(b.pos).isqrt());
+    let nearest = ranges.clone().min();
+    if battery(t) {
+        return seat(center, post(anchor, approach(t).unwrap_or(enemy)));
+    }
+    if let Some(nearest) = nearest
         && nearest < 5
     {
         score += (5 - nearest) * 30;
     }
     score.clamp(-3200, 1800)
+}
+
+/// Whether an infantry rush calls for a cluster of guns right now.
+pub(crate) fn battery(t: &Turn) -> bool {
+    t.policy.knobs.on("rush-sentries") && crate::campaign::rushing(t)
+}
+
+/// Where a rush comes from: the known base of the rival or its likeliest seat.
+fn approach(t: &Turn) -> Option<Cell> {
+    let rival = t.intel.knowledge.primary();
+    rival.and_then(|p| p.capital).or(t.map.atlas.opposite)
+}
+
+/// A battery stands six cells ahead of the core. Fresh soldiers reach it at
+/// once, and no structure is left in front of it for long.
+fn post(core: Cell, foe: Cell) -> Cell {
+    let (dx, dy) = (foe.0 - core.0, foe.1 - core.1);
+    let len = core.d(foe).isqrt().max(1);
+    Cell(core.0 + dx * 6 / len, core.1 + dy * 6 / len)
+}
+
+/// All guns crowd around the same post, wherever the first one ended up.
+pub(crate) fn seat(at: Cell, post: Cell) -> i32 {
+    (at.d(post).isqrt() * 260 - 1200).min(1800)
+}
+
+/// Bunkers and guns take turns, bunkers first. A crew of five triples its
+/// firepower inside and lives longer, but an empty bunker does nothing.
+fn housed(houses: usize, all: usize) -> bool {
+    houses * 2 <= all
+}
+
+/// One gun holds eight basic soldiers at bay, up to a battery of six.
+fn rush_target(rush: bool, usual: usize, seen: usize) -> usize {
+    if !rush || usual == 0 {
+        return usual;
+    }
+    usual.max((1 + seen / 8).min(6))
 }
 
 /// Request cheap ground defenses and then electric-assault infantry once a
@@ -121,15 +171,33 @@ pub(crate) fn requests(t: &Turn, _m: &Investment) -> Vec<(u8, String)> {
     if !knobs.on("economy") || !knobs.on("specials") || t.intel.directive.trade.active() {
         return out;
     }
-    let frame = knobs.get(P::EconomyFortifyFrame).max(0) as u32;
-    let target = knobs.get(P::EconomyFortifyCount).max(0) as usize;
+    let seen: usize = t.intel.knowledge.enemies.values().map(|p| p.crowd).sum();
+    let rush = battery(t);
+    let frame = if rush {
+        0
+    } else {
+        knobs.get(P::EconomyFortifyFrame).max(0) as u32
+    };
+    let target = rush_target(
+        rush,
+        knobs.get(P::EconomyFortifyCount).max(0) as usize,
+        seen,
+    );
+    // Guns at home delay the wave that is meant to end the game.
+    let foot = w.count(crate::knowledge::BASIC_INFANTRY_CODES);
+    let target = if !rush && foot < crate::economy::gathering(t) {
+        0
+    } else {
+        target
+    };
     let cash = w.cash.unwrap_or(0);
     let built_refs = w.count_codes(t.book.codes_of_kind(Kind::Refinery));
     let built_facts = w.count_codes(t.book.codes_of_kind(Kind::Factory));
     if w.frame >= frame
         && home_defense_count(t) < target
-        && cash >= knobs.get(P::EconomyFortifyCash)
-        && ((built_refs >= 2 && built_facts >= 2) || cash >= 3000)
+        && (rush && built_refs > 0
+            || cash >= knobs.get(P::EconomyFortifyCash)
+                && ((built_refs >= 2 && built_facts >= 2) || cash >= 3000))
     {
         let mut best: Option<(i32, String)> = None;
         for o in &w.offers {
@@ -139,8 +207,8 @@ pub(crate) fn requests(t: &Turn, _m: &Investment) -> Vec<(u8, String)> {
             let code = text(o, "type");
             let cat = text(o, "category");
             let stats = t.book.get(code, cat, 0, None);
-            if !t.book.facts(code).is_defense
-                || !ground_gun(t, code)
+            let house = rush && bunker(t, code);
+            if !house && (!t.book.facts(code).is_defense || !ground_gun(t, code))
                 || !stats.cost_known
                 || stats.price <= 0
                 || list(w.view, "production")
@@ -154,14 +222,33 @@ pub(crate) fn requests(t: &Turn, _m: &Investment) -> Vec<(u8, String)> {
                 continue;
             }
             let novelty = i32::from(owned == 0) * 60;
-            let score = crate::knowledge::fortify_priority(code) + novelty - stats.price / 300;
+            let score = if house {
+                if housed(owned, home_defense_count(t)) {
+                    10_000
+                } else {
+                    continue;
+                }
+            } else {
+                crate::knowledge::fortify_priority(code) + novelty - stats.price / 300
+            };
             if best.as_ref().is_none_or(|(s, _)| score > *s) {
                 best = Some((score, code.to_owned()));
             }
         }
-        if let Some((_, code)) = best {
+        if let Some((_, code)) = best
+            && (home_defense_count(t) < 2 || !crate::economy::specialist::waits(t, 500))
+        {
             let danger = w.frame >= frame + 2400;
-            out.push((if danger { 221 } else { 214 }, code));
+            out.push((
+                if rush {
+                    236
+                } else if danger {
+                    221
+                } else {
+                    214
+                },
+                code,
+            ));
         }
     }
     let powered = w
@@ -462,5 +549,35 @@ Primary=Vulcan
             let tank = t.ids.id(t.w.units[1]);
             assert!(!a.assignments.contains_key(&tank));
         });
+    }
+
+    #[test]
+    fn sentries_follow_the_seen_crowd_only_during_a_rush() {
+        assert_eq!(rush_target(false, 2, 60), 2);
+        assert_eq!(rush_target(true, 2, 0), 2);
+        assert_eq!(rush_target(true, 2, 30), 4);
+        assert_eq!(rush_target(true, 2, 200), 6);
+        // A disabled fortification rule stays disabled.
+        assert_eq!(rush_target(true, 0, 200), 0);
+    }
+
+    #[test]
+    fn bunkers_and_guns_take_turns() {
+        assert!(housed(0, 0));
+        assert!(!housed(1, 1));
+        assert!(housed(1, 2));
+        assert!(!housed(2, 3));
+    }
+
+    #[test]
+    fn a_battery_gathers_on_the_side_of_the_enemy() {
+        let core = Cell(38, 89);
+        let p = post(core, Cell(86, 45));
+        assert!(p.0 > core.0 && p.1 < core.1 && p.d(core) <= 36, "{p:?}");
+        assert!(seat(p, p) < seat(Cell(p.0 + 3, p.1), p));
+        // A gun that already stands behind the core attracts nothing.
+        assert!(seat(p, p) + 1_500 < seat(Cell(33, 94), p));
+        // An enemy on top of the core leaves no direction, and no panic.
+        assert_eq!(post(core, core), core);
     }
 }

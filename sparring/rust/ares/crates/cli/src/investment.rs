@@ -5,6 +5,7 @@ mod race;
 mod transit;
 pub(crate) use race::RaceOrders;
 mod convoy;
+mod errand;
 mod expansion;
 mod forward;
 mod growth;
@@ -13,6 +14,7 @@ mod recovery;
 mod safety;
 #[cfg(test)]
 mod tests;
+mod unjam;
 mod unload;
 use crate::{
     atlas::Field,
@@ -189,6 +191,7 @@ pub struct Investment {
     recovery: recovery::Recovery,
     berth: unload::Berth,
     safety: safety::Safety,
+    errands: errand::Errands,
     convoy: convoy::Convoy,
     front: forward::Front,
     pub request: Option<(u8, &'static str)>,
@@ -223,6 +226,7 @@ struct Journey {
     coast: bool,
     returning: bool,
 }
+#[derive(Clone, Copy)]
 struct Miner {
     // A gap or a new actor must earn its own evidence of idleness.
     still_since: u32,
@@ -243,7 +247,7 @@ fn travel(a: Cell, b: Cell, speed: i32) -> i32 {
     }
     point(a).distance(point(b)) / speed
 }
-fn volume(atlas: &crate::atlas::Atlas, f: Field) -> (i64, i64) {
+pub(crate) fn volume(atlas: &crate::atlas::Atlas, f: Field) -> (i64, i64) {
     if let Some((ore, gems)) = atlas.bales(f.pos)
         && let Some(start) = atlas.fields.iter().find(|s| s.pos == f.pos && s.cells > 0)
     {
@@ -581,6 +585,25 @@ impl Investment {
             {
                 continue;
             }
+            let seen = *car;
+            if self.unjam(turn, out, id, &seen, &mut used) {
+                tasks.events.push("miner_unjam");
+                tasks.occupied.insert(id);
+                if let Some(car) = self.miners.get_mut(&id) {
+                    car.last = Some(w.frame);
+                }
+                continue;
+            }
+            if self.send_out(turn, tasks, out, id, &seen, &mut used) {
+                tasks.occupied.insert(id);
+                if let Some(car) = self.miners.get_mut(&id) {
+                    car.last = Some(w.frame);
+                }
+                continue;
+            }
+            let Some(car) = self.miners.get_mut(&id) else {
+                continue;
+            };
             if self.safety.rejoin(turn, tasks, out, id, car, &mut used) {
                 continue;
             }

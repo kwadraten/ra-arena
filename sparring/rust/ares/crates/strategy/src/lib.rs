@@ -11,4 +11,6 @@ pub mod position;
 pub mod production;
 pub mod race;
 pub mod reactions;
+pub mod seat;
+pub mod style;
 pub mod timing;

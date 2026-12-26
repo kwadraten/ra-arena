@@ -6,6 +6,7 @@ mod breach;
 mod calibration;
 mod campaign;
 mod capacity;
+mod chart;
 mod combat;
 mod construction;
 mod disruption;
@@ -18,6 +19,7 @@ mod extension;
 mod fronts;
 mod geography;
 mod grand;
+mod headcount;
 mod infiltration;
 mod intercept;
 mod investment;
@@ -43,6 +45,7 @@ mod relay;
 mod room;
 mod rules;
 mod salvage;
+mod seats;
 mod shelters;
 mod skills;
 mod skirmishes;
@@ -67,6 +70,7 @@ struct Bot {
     operations: operations::Commander,
     strategist: grand::development::Planner,
     fronts: fronts::Commander,
+    layout: Option<serde_json::Value>,
     home: Option<Cell>,
     acquired: takeover::Manager,
     relay: relay::Relay,
@@ -107,6 +111,8 @@ struct Bot {
     clock: Option<(u32, u32)>,
     tactics: tactics::Tactics,
     map: geography::Geography,
+    chart: chart::Chart,
+    seats: seats::Seats,
     metrics: Option<std::fs::File>,
     learn_log: Option<learn::LearnLog>,
 }
@@ -160,6 +166,7 @@ impl Bot {
                 self.room
                     .apply(update, w.frame, &mut self.book, &mut self.policy)?;
             }
+            self.seats.announce(update);
             if update.get("mode").is_some() || update["baseRevision"].is_null() {
                 self.policy.mode = options::MatchMode::from_info(update);
             }
@@ -202,6 +209,12 @@ impl Bot {
         self.clock = Some((w.tick, w.frame));
         let mut plan = vec![];
         self.map.update(&w);
+        if self.policy.knobs.on("live-survey") {
+            self.chart.observe(&w, &self.book, &mut self.map.atlas);
+        }
+        if self.policy.knobs.on("seat-belief") {
+            self.seats.observe(&w, &self.book, &mut self.map);
+        }
         self.registry.disable_motion = !self.policy.knobs.on("motion-track");
         mark("view");
         let tracks = self.registry.advance(&w, &self.book);
@@ -455,6 +468,10 @@ impl Bot {
         if coordinated {
             self.fronts
                 .follow(&turn, &tasks, &self.navigation, &mut plan);
+            self.fronts.eruption(&turn, &mut tasks, &mut plan);
+            self.fronts.storm(&turn, &mut tasks, &mut plan);
+            self.fronts.firing(&turn, &mut tasks, &mut plan);
+            self.fronts.trample(&turn, &mut tasks, &mut plan);
             self.fronts.march(&turn, &tasks, &mut plan);
         } else {
             self.tactics.march(&turn, &tasks, &mut plan);
@@ -578,6 +595,12 @@ impl Bot {
             }
             if w.frame % 128 == 0 || intel.directive.trade.active() || self.trade.flips > 0 {
                 data["tradeMemory"] = self.trade.diagnostic();
+            }
+            if let Some(layout) = tasks.layout.take() {
+                self.layout = Some(layout);
+            }
+            if let Some(layout) = &self.layout {
+                data["layout"] = layout.clone();
             }
             if let Some(table) = tasks.procurement.take() {
                 data["procurement"] = table;

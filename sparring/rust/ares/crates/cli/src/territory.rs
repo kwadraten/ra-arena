@@ -75,6 +75,8 @@ pub struct Survey {
     ally_seats: BTreeMap<String, Cell>,
     previous: Option<(u32, Roster, Cell)>,
     last: Rc<Picture>,
+    /// Atlas revision behind `fields`, `local` and `cache`.
+    revision: u32,
 }
 
 type Roster = Vec<(String, Option<Cell>)>;
@@ -181,8 +183,17 @@ impl Survey {
     }
     fn prepare(&mut self, t: &Turn, roster: &Roster, home: Cell) {
         let g = t.map;
-        if self.home.is_none() {
-            self.home = Some(home);
+        if self.revision != g.atlas.revision {
+            // A live survey found or exhausted a deposit. The original seat
+            // stays fixed, everything indexed by a field is rebuilt.
+            self.revision = g.atlas.revision;
+            self.fields.clear();
+            self.local.clear();
+            self.cache.clear();
+            self.previous = None;
+        }
+        if self.home.is_none() || self.fields.is_empty() {
+            self.home.get_or_insert(home);
             self.fields = g
                 .atlas
                 .fields

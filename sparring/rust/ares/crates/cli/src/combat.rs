@@ -67,6 +67,7 @@ pub struct Activity {
     pub air_targets: BTreeMap<String, i32>,
     pub travel: Option<serde_json::Value>,
     pub procurement: Option<serde_json::Value>,
+    pub layout: Option<serde_json::Value>,
     pub reserve: bool,
     pub retiring: BTreeSet<Cell>,
     pub forward: Option<Cell>,

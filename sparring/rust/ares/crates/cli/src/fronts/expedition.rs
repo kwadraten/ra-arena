@@ -825,7 +825,7 @@ impl Commander {
         let launch_ok = if op.advancing {
             joint >= costs || supported || active_power >= sustain || overwhelming
         } else {
-            launch_frame_ok(t.w.frame, launch_frame, window_due)
+            launch_frame_ok(t.w.frame, launch_frame, window_due || op.riposte)
                 && active_power >= launch
                 && (joint >= costs || supported || overwhelming)
         };
@@ -1013,6 +1013,14 @@ impl Commander {
                     .iter()
                     .enumerate()
                     .filter(|(_, p)| ground(t, m, **p))
+                    // A picket is one or two soldiers. The home guard must not
+                    // stand half a map away when the crowd arrives.
+                    .filter(|(j, p)| {
+                        m.core()
+                            || !t.policy.knobs.on("muster")
+                            || choke_loads[*j] < 2
+                            || p.d(t.w.home) <= 24 * 24
+                    })
                     .min_by_key(|(j, p)| (choke_loads[*j], m.u.pos.d(**p), *j))
                     .map(|(j, _)| j)
             {

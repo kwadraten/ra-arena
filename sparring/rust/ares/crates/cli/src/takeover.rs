@@ -563,6 +563,9 @@ impl Manager {
                 a.reserve = true;
                 out.push((252, Intent::Offered(action)));
             } else if !emergency
+                // A crowd is stopped by a standing battery, and a held gun
+                // blocks the lane that should build the next one.
+                && !crate::outpost::fortify::battery(t)
                 && age < 1408
                 && !t
                     .intel

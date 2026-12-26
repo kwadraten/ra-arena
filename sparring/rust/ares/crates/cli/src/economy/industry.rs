@@ -1,0 +1,206 @@
+//! An early income floor. The marginal model in `investment/growth.rs` needs a
+//! cash surplus, but a tank line spends every credit first. Until the floor is
+//! reached, workers and refineries therefore outrank further tanks. A rush
+//! belief or an enemy at the gates hands the money back to the army.
+use super::*;
+use crate::{investment::Investment, params::P, production::Production};
+
+/// Public state the floor depends on.
+#[derive(Clone, Copy, Debug)]
+struct Plant {
+    workers: usize,
+    docks: usize,
+    factories: usize,
+    /// Workers one refinery unloads without a queue.
+    per: usize,
+    /// Known deposits within reach, in credits.
+    stock: i64,
+}
+
+/// (needs a worker, needs a refinery)
+fn shortage(p: Plant, workers: i32, docks: i32, price: i32) -> (bool, bool) {
+    let (workers, docks) = (workers.max(0) as usize, docks.max(0) as usize);
+    if p.factories == 0 || p.docks == 0 || p.per == 0 {
+        return (false, false);
+    }
+    // Every worker has to earn its price back from deposits already seen.
+    let paid = p.stock >= (p.workers as i64 + 1) * i64::from(price.max(0)) * 2;
+    let worker = paid && p.workers < workers && p.workers < p.docks * p.per;
+    let dock =
+        p.docks < docks && (p.docks == 1 || paid && p.workers >= workers.min(p.docks * p.per));
+    (worker, dock)
+}
+
+/// Whether the army has the first claim on every credit. A label from the
+/// opening says little about the balance an hour later, and a rival with
+/// tanks is as urgent as one with a crowd, so the odds at home decide.
+fn pressed(t: &Turn) -> bool {
+    if t.policy.knobs.on("industry-odds") {
+        crate::operations::home_odds(t).is_some_and(urgent)
+    } else {
+        crate::campaign::rushing(t)
+    }
+}
+
+fn urgent(odds: u32) -> bool {
+    odds < 6_000
+}
+
+/// Credits of living fighters that have to stand behind each step beyond the
+/// first pair of workers and docks. Growth without them feeds the rival.
+const ESCORT: i64 = 900;
+
+/// How far growth may go with that army: (workers, docks).
+fn covered(army: i64, workers: i32, docks: i32) -> (i32, i32) {
+    let steps = i32::try_from(army.max(0) / ESCORT).unwrap_or(i32::MAX / 2);
+    // The third dock costs as much as two tanks and unloads two more workers.
+    let extra = (steps - 3).max(0) / 2;
+    (
+        workers.min(steps.saturating_add(2)),
+        docks.min(extra.saturating_add(2)),
+    )
+}
+
+/// Living value of everything that fights in the field.
+pub(crate) fn army(t: &Turn) -> i64 {
+    t.w.units
+        .iter()
+        .filter(|u| u.category != "building")
+        .map(|u| (u, t.book.profile(*u)))
+        .filter(|(_, s)| s.primary.base > 0 && !s.air)
+        .map(|(u, s)| i64::from(s.price.max(0)) * i64::from(u.hp.unwrap_or(100)) / 100)
+        .sum()
+}
+
+pub(super) fn requests(t: &Turn, m: &Investment, p: &Production) -> Vec<(u8, String)> {
+    let knobs = &t.policy.knobs;
+    if !knobs.on("industry")
+        || m.selling
+        || m.destination.is_some()
+        || m.imminent
+        || pressed(t)
+        || t.w.surplus.is_none_or(|q| q < 0)
+    {
+        return Vec::new();
+    }
+    // Slave miners follow their own capacity model.
+    let Some(i) = (0..2).find(|&i| t.w.count(&[FACTORY[i]]) > 0 && t.w.count(&[REFINERY[i]]) > 0)
+    else {
+        return Vec::new();
+    };
+    let (worker, depot) = (MINER[i], REFINERY[i]);
+    let plant = Plant {
+        workers: m.active + usize::from(p.requested(worker)),
+        docks: t.w.count(&[depot]) + usize::from(p.requested(depot)),
+        factories: 1,
+        per: t.book.harvesters_per_refinery[i],
+        stock: t.map.atlas.fields.iter().fold(0_i64, |sum, f| {
+            let (ore, gems) = crate::investment::volume(&t.map.atlas, *f);
+            sum + ore * i64::from(t.book.ore) + gems * i64::from(t.book.gems)
+        }),
+    };
+    let price = p.quote(t, worker, "vehicle").unwrap_or(1400);
+    let mut goal = (
+        knobs.get(P::EconomyIndustryMiners),
+        knobs.get(P::EconomyIndustryRefineries),
+    );
+    if knobs.on("growth-parity") {
+        goal = covered(army(t), goal.0, goal.1);
+    }
+    let (short, dock) = shortage(plant, goal.0, goal.1, price);
+    let mut out = Vec::new();
+    if short {
+        out.push((236, worker.to_owned()));
+    }
+    if dock {
+        out.push((236, depot.to_owned()));
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const BASE: Plant = Plant {
+        workers: 1,
+        docks: 1,
+        factories: 1,
+        per: 2,
+        stock: 60_000,
+    };
+
+    #[test]
+    fn a_factory_grows_workers_first_and_docks_in_step() {
+        assert_eq!(shortage(BASE, 4, 3, 1400), (true, true));
+        let two = Plant {
+            workers: 2,
+            docks: 2,
+            ..BASE
+        };
+        assert_eq!(shortage(two, 4, 3, 1400), (true, false));
+        let full = Plant {
+            workers: 4,
+            docks: 2,
+            ..BASE
+        };
+        assert_eq!(shortage(full, 4, 3, 1400), (false, true));
+        let done = Plant {
+            workers: 4,
+            docks: 3,
+            ..BASE
+        };
+        assert_eq!(shortage(done, 4, 3, 1400), (false, false));
+    }
+
+    #[test]
+    fn growth_waits_for_the_tanks_that_cover_it() {
+        assert_eq!(covered(0, 4, 3), (2, 2), "the first pair is free");
+        assert_eq!(covered(1_800, 4, 3), (4, 2));
+        assert_eq!(covered(4_499, 4, 3), (4, 2));
+        assert_eq!(covered(4_500, 4, 3), (4, 3));
+        assert_eq!(covered(90_000, 4, 3), (4, 3), "the floor stays the limit");
+        assert_eq!(covered(-5, 1, 1), (1, 1));
+    }
+
+    #[test]
+    fn an_even_fight_at_home_comes_before_growth() {
+        assert!(urgent(500) && urgent(5_000));
+        assert!(!urgent(9_500));
+    }
+
+    #[test]
+    fn nothing_is_requested_before_the_first_production_line() {
+        for p in [
+            Plant {
+                factories: 0,
+                ..BASE
+            },
+            Plant { docks: 0, ..BASE },
+            Plant { per: 0, ..BASE },
+        ] {
+            assert_eq!(shortage(p, 4, 3, 1400), (false, false), "{p:?}");
+        }
+    }
+
+    #[test]
+    fn a_poor_neighborhood_does_not_attract_more_workers() {
+        let poor = Plant {
+            stock: 5_000,
+            workers: 2,
+            docks: 2,
+            ..BASE
+        };
+        assert_eq!(shortage(poor, 4, 3, 1400), (false, false));
+        // The second dock also protects against the loss of the first one.
+        assert_eq!(
+            shortage(Plant { stock: 0, ..BASE }, 4, 3, 1400),
+            (false, true)
+        );
+    }
+
+    #[test]
+    fn a_zero_floor_switches_the_rule_off() {
+        assert_eq!(shortage(BASE, 0, 0, 1400), (false, false));
+    }
+}

@@ -11,8 +11,15 @@ use crate::{
     world::*,
 };
 
+mod counter;
 mod district;
+mod focus;
+mod industry;
+mod muster;
+pub(crate) mod specialist;
+pub(crate) use muster::gathering;
 mod schedule;
+pub(crate) mod site;
 
 pub const YARD: &[&str] = crate::knowledge::YARD_CODES;
 pub const POWER: &[&str] = crate::knowledge::ECONOMY_POWER_CODES;
@@ -147,7 +154,47 @@ impl EconomyPolicy {
     }
 }
 
-fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
+/// Cells of a haulage lane that a building at `at` would cover. A refinery
+/// needs the two columns beside its pad, or departing and arriving haulers
+/// share a single file and lock each other out.
+fn lane_overlap(turn: &Turn, code: &str, at: Cell) -> i32 {
+    let yuri = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri).refinery;
+    let size = |code: &str| {
+        let (w, h) = turn.book.get(code, "building", 0, None).footprint;
+        (w.max(1), h.max(1))
+    };
+    let depot = |code: &str| turn.book.kind(code) == Kind::Refinery && code != yuri;
+    // Both rectangles are given as corner plus size.
+    let shared = |a: Cell, (aw, ah): (i32, i32), b: Cell, (bw, bh): (i32, i32)| {
+        let w = (a.0 + aw).min(b.0 + bw) - a.0.max(b.0);
+        let h = (a.1 + ah).min(b.1 + bh) - a.1.max(b.1);
+        w.max(0) * h.max(0)
+    };
+    let lane = |code: &str, at: Cell| {
+        let (w, h) = size(code);
+        (Cell(at.0 + w, at.1), (2, h))
+    };
+    let mut covered = 0;
+    for b in &turn.w.bases {
+        if depot(b.code) {
+            let (corner, extent) = lane(b.code, b.pos);
+            covered += shared(corner, extent, at, size(code));
+        }
+        if depot(code) {
+            let (corner, extent) = lane(code, at);
+            covered += shared(corner, extent, b.pos, size(b.code));
+        }
+    }
+    covered
+}
+
+fn placement(
+    turn: &Turn,
+    market: &Investment,
+    layout: Option<&site::Plan>,
+    code: &str,
+    at: Cell,
+) -> i32 {
     let w = turn.w;
     let map = turn.map;
     let s = turn.book.get(code, "building", 0, None);
@@ -176,6 +223,9 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
             }
         }
     }
+    if turn.policy.knobs.on("dock-lane") {
+        penalty += lane_overlap(turn, code, at) * 900;
+    }
     if turn.book.kind(code) == Kind::Refinery {
         let gate = crate::knowledge::unloading_pad(turn.book, code, at);
         if code != crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri).refinery
@@ -190,6 +240,17 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
                 .map(|o| o.pos.d(p))
                 .min()
         };
+        // With a layout the walking distance decides instead of a straight line.
+        if let Some(cost) = layout.and_then(|l| l.cost(turn, code, at)) {
+            return cost
+                + penalty
+                + threat * 3
+                + market.refinery_bias(gate)
+                + market
+                    .depot_goal
+                    .or(market.field_depot())
+                    .map_or(0, |p| gate.d(p).min(1600) * 3);
+        }
         let score = w
             .ores
             .iter()
@@ -242,6 +303,18 @@ fn placement(turn: &Turn, market: &Investment, code: &str, at: Cell) -> i32 {
         }
     }
     let front = map.atlas.opposite.unwrap_or(w.rally);
+    let stretching = s.base_normal
+        && s.adjacent > 0
+        && market.stretch.is_some_and(|p| w.home.d(p) <= 1600)
+        && (matches!(turn.book.kind(code), Kind::Barracks) || s.power > 0 && !s.explodes);
+    if let Some(layout) = layout {
+        if stretching && !layout.supplied() {
+            // The chain toward the ore decides, but must not close a lane.
+            penalty += layout.traffic(turn, code, at);
+        } else if let Some(cost) = layout.cost(turn, code, at) {
+            return penalty + cost + threat * 5;
+        }
+    }
     if s.primary.base > 0 || turn.book.facts(code).is_defense {
         let focus = turn
             .intel
@@ -519,6 +592,12 @@ pub fn plan<'a>(
         tasks,
         production.forecast(turn, 384).free.min(cash),
     );
+    let layout = (turn.policy.knobs.on("site-plan")
+        && w.offers.iter().any(|a| a["kind"] == "place"))
+    .then(|| site::Plan::draw(turn));
+    if let Some(layout) = &layout {
+        tasks.layout = Some(layout.diagnostic());
+    }
     for cat in ["building", "defense"] {
         if cat == "defense"
             && let Some(a) = battery.place
@@ -540,22 +619,32 @@ pub fn plan<'a>(
             .min_by_key(|a| {
                 let p = Cell::at(a).expect("placement");
                 let code = text(a, "type");
-                placement(turn, market, code, p)
+                placement(turn, market, layout.as_ref(), code, p)
                     + district::bias(turn, market, code, p)
                     + tasks.screen.bias(turn, code, p)
                     + crate::outpost::bias(turn, market, code, p)
                     + tasks.extension.bias(code, p)
-                    + crate::outpost::fortify::bias(turn, market, code, p)
+                    + if layout.is_some() {
+                        0
+                    } else {
+                        crate::outpost::fortify::bias(turn, market, code, p)
+                    }
             })
         {
             out.push((250, Offered(a)));
         }
     }
+    let focus = focus::plan(turn, market, tasks, out);
     for &a in &w.offers {
         if a["kind"] == "resume"
+            && focus
+                .as_ref()
+                .is_none_or(|free| free.contains(&text(a, "category")))
             && market
                 .recovering()
-                .map_or(cash > 250, |code| a["type"] == code && cash > 0)
+                .map_or(cash > 250 || focus.is_some() && cash > 0, |code| {
+                    a["type"] == code && cash > 0
+                })
         {
             out.push((224, Offered(a)));
         }
@@ -618,6 +707,10 @@ pub fn plan<'a>(
                 });
             }
         }
+    }
+    // The seen crowd is the evidence that the procurement gate asks for.
+    if let Some((priority, code)) = specialist::request(turn, production) {
+        requests.push(Request { priority, code });
     }
     let mut want = |priority, codes: &[&str]| {
         let mut choices: Vec<(&str, &str)> = Vec::new();
@@ -698,6 +791,9 @@ pub fn plan<'a>(
             && (book.role(code) == Role::Mcv || crate::knowledge::is_repair_depot(code)))
     {
         want(priority, &[code]);
+    }
+    for (priority, code) in industry::requests(turn, market, production) {
+        want(priority, &[code.as_str()]);
     }
     let built_refs = w.count(&refinery);
     let factories = n(&factory);
@@ -875,7 +971,10 @@ pub fn plan<'a>(
             }
             want(246, &power);
         }
-        if n(&barracks) == 0 && (early || useful_tech || directive.early_entry(w.frame)) {
+        // Scouts and the first soldiers come half a minute earlier, while
+        // the refinery loses only the short barracks build time.
+        let prompt = turn.policy.knobs.on("early-barracks") && !mw && w.frame < 3000;
+        if n(&barracks) == 0 && (early || useful_tech || prompt || directive.early_entry(w.frame)) {
             want(245, &barracks);
         }
         if refs == 0 && !mw {
@@ -884,7 +983,10 @@ pub fn plan<'a>(
         if n(&barracks) == 0 {
             want(242, &barracks);
         }
-        if factories == 0 {
+        if muster::restock(turn) {
+            want(241, &refinery);
+        }
+        if factories == 0 && !muster::thrift(turn) {
             want(240, &factory);
         }
         if island_mode && n(&radar) == 0 && cash >= 1000 {
@@ -1264,6 +1366,9 @@ pub fn plan<'a>(
                     3
                 }
             && cash < 4500;
+        if let Some((priority, code)) = counter::request(turn, primary) {
+            want(priority, &[code.as_str()]);
+        }
         if !ground_cap_reached {
             if let Some(c) = primary {
                 want(220, &[c]);
@@ -1443,6 +1548,8 @@ pub fn plan<'a>(
                 &["E1", "E2", "INIT"][..]
             };
             want(if danger { 218 } else { 200 }, basic);
+        } else if let Some((priority, code)) = muster::request(turn, market, production) {
+            want(priority, &[code.as_str()]);
         }
     }
     if market.field_staging() {

@@ -53,6 +53,47 @@ fn present(turn: &Turn, b: Object, s: Stats) -> Option<i32> {
     }
     num(b.raw, "occupants").filter(|&n| n >= 0 && n <= s.capacity)
 }
+/// Soldiers inside own structures. They are not on the unit list any more.
+pub(crate) fn crew(t: &Turn) -> usize {
+    if !t.policy.knobs.on("rush-bunkers") {
+        return 0;
+    }
+    t.w.bases
+        .iter()
+        .filter(|b| t.book.profile(**b).can_occupy)
+        .filter_map(|b| num(b.raw, "occupants"))
+        .map(|n| n.clamp(0, 16) as usize)
+        .sum()
+}
+
+/// The firepower of a structure as it stands. A battle bunker shoots through
+/// its crew, so an empty one is only a wall.
+pub(crate) fn armed(t: &Turn, b: Object) -> Option<Stats> {
+    let s = t.book.profile(b);
+    if s.primary.base > 0 && s.primary.range > 0 {
+        return Some(s);
+    }
+    if !t.policy.knobs.on("rush-bunkers") || !s.can_occupy || !s.occupy_fire {
+        return None;
+    }
+    let n = num(b.raw, "occupants").filter(|&n| n > 0 && n <= s.capacity)?;
+    crate::knowledge::BASIC_INFANTRY_CODES
+        .iter()
+        .filter(|c| t.w.count(&[**c]) > 0)
+        .map(|c| {
+            t.book
+                .shelter
+                .manned(s, t.book.get(c, "infantry", 0, None), n)
+        })
+        .find(|s| s.primary.base > 0 && s.primary.range > 0)
+}
+
+/// How many people wait inside before anybody comes. A flood leaves no time
+/// to fill the house once it is there.
+fn watch(rush: bool, capacity: i32) -> i32 {
+    if rush { capacity.max(2) } else { 2 }
+}
+
 fn exposure(turn: &Turn, p: Cell, s: Stats, horizon: i32) -> i32 {
     turn.intel
         .targets
@@ -338,7 +379,10 @@ impl Shelters {
                         if neutral && n > 0 {
                             return None;
                         }
-                        if !engaged && n >= 2 {
+                        let rush = !neutral
+                            && t.policy.knobs.on("rush-bunkers")
+                            && crate::campaign::rushing(t);
+                        if !engaged && n >= watch(rush, s.capacity) {
                             return None;
                         }
                     }
@@ -427,5 +471,17 @@ impl Shelters {
                 post.unload = Some(w.frame);
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_rush_finds_the_bunker_full() {
+        assert_eq!(watch(true, 5), 5);
+        assert_eq!(watch(false, 5), 2);
+        assert_eq!(watch(true, 0), 2);
     }
 }

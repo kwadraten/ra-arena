@@ -353,6 +353,21 @@ impl Geography {
             }
         }
     }
+    /// Reachable cells next to unexplored ground, with their way from home.
+    pub(crate) fn outskirts(&self) -> impl Iterator<Item = (Cell, u16)> + '_ {
+        self.front
+            .iter()
+            .filter_map(|p| Some((*p, self.dist[idx(*p)?])))
+    }
+    /// Unexplored cells of the map in a square around `p`.
+    pub(crate) fn blank(&self, p: Cell, r: i32) -> usize {
+        (-r..=r)
+            .flat_map(|x| (-r..=r).map(move |y| Cell(p.0 + x, p.1 + y)))
+            .filter(|q| idx(*q).is_some_and(|i| self.land[i] == UNKNOWN))
+            .filter(|q| self.in_playfield(*q))
+            .filter(|q| self.atlas.rim.is_none() || self.atlas.within_rim(*q))
+            .count()
+    }
     pub fn frontier(&self, from: Cell, toward: Cell) -> Option<Cell> {
         self.front
             .iter()

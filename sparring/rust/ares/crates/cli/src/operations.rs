@@ -17,17 +17,20 @@ use ares_strategy::campaign::{
 use serde_json::{Value, json};
 use std::{cmp::Reverse, rc::Rc};
 mod approach;
+pub(crate) mod balance;
 mod escort;
 mod forces;
 mod history;
 mod pressure;
 mod regions;
+mod riposte;
 mod targets;
 #[cfg(test)]
 mod tests;
 use forces::{Enemy, Sighting, against};
 pub(crate) use forces::{is_ours, power};
 use regions::{Board, Survey, View};
+pub(crate) use riposte::{home_odds, rivals};
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct Return {
     pub step: Cell,
@@ -96,6 +99,10 @@ fn rush_defense(t: &Turn) -> Option<(Cell, Option<Cell>, Cell)> {
 #[derive(Clone, Debug, Default)]
 pub struct Directive {
     pub rush_defense: Option<RushDefense>,
+    /// The rush is spent and the balance allows to go after it right away.
+    pub riposte: bool,
+    /// Own and hostile numbers, odds and survivors behind that decision.
+    pub balance: Option<[i64; 4]>,
     pub sector: Option<Cell>,
     pub escort: Option<Cell>,
     pub required: usize,
@@ -285,6 +292,8 @@ impl Directive {
         out["launches"] = self.launches.into();
         out["waves"] = self.waves.into();
         out["waveFailures"] = self.wave_failures.into();
+        out["riposte"] = self.riposte.into();
+        out["balance"] = json!(self.balance);
         out["rushDefense"] = self.rush_defense.map_or(Value::Null, |r| {
             json!({
                 "anchor":[r.anchor.0,r.anchor.1],
@@ -299,6 +308,8 @@ impl Directive {
 pub struct Commander {
     board: Board,
     history: history::Record,
+    riposte: bool,
+    balance: Option<[i64; 4]>,
     pressure: pressure::Memory,
     last: Option<u32>,
     stage: Option<Cell>,
@@ -513,7 +524,15 @@ impl Commander {
         let Some(tank) = forces::reference(t) else {
             return Directive::default();
         };
-        if crate::campaign::rushing(t)
+        let rushing = crate::campaign::rushing(t);
+        self.balance = None;
+        self.riposte = rushing && {
+            let (open, balance) = riposte::due(t, self.riposte);
+            self.balance = balance;
+            open
+        };
+        if rushing
+            && !self.riposte
             && t.policy.knobs.get(crate::params::P::FrontsRushDefense) != 0
             && let Some((anchor, focus, toward)) = rush_defense(t)
         {
@@ -525,6 +544,7 @@ impl Commander {
                 }),
                 tank: Some(tank),
                 event: Some("rush_defense"),
+                balance: self.balance,
                 ..Default::default()
             };
         }
@@ -980,6 +1000,8 @@ impl Commander {
         let enemy_prediction = enemy.prediction;
         Directive {
             rush_defense: None,
+            riposte: self.riposte,
+            balance: self.balance,
             sector,
             escort,
             required,

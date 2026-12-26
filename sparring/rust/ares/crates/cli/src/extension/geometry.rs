@@ -42,6 +42,16 @@ impl Rect {
         let p = self.exit(code);
         (-1..=1).map(move |dx| Cell(p.0 + dx, p.1))
     }
+    /// Where units come out. Vehicles leave a factory through its eastern
+    /// side, everything else below the footprint.
+    pub(super) fn gateway(self, code: &str, east: bool) -> Vec<Cell> {
+        if east && FACTORY.contains(&code) {
+            let p = crate::economy::site::door(self.at, self.size);
+            (-1..=1).map(|dy| Cell(p.0, p.1 + dy)).collect()
+        } else {
+            self.door(code).collect()
+        }
+    }
     pub fn location(self, code: &str, goal: Cell) -> i32 {
         if REFINERY.contains(&code) {
             self.exit(code).d(goal)
@@ -82,7 +92,8 @@ impl Layout {
                 l.anchors.push(r);
             }
             if factory(b.code) {
-                l.exits.extend(r.door(b.code));
+                l.exits
+                    .extend(r.gateway(b.code, t.policy.knobs.on("site-plan")));
             }
         }
         for e in &t.intel.targets {
@@ -122,8 +133,14 @@ impl Layout {
         offered: bool,
         cleared: Option<Cell>,
     ) -> bool {
+        let east = t.policy.knobs.on("site-plan");
         if path.iter().any(|(b, prev)| {
-            prev.gap(r) == 0 || factory(b.code) && prev.door(b.code).any(|p| r.dist(p) == 0)
+            prev.gap(r) == 0
+                || factory(b.code)
+                    && prev
+                        .gateway(b.code, east)
+                        .into_iter()
+                        .any(|p| r.dist(p) == 0)
         }) {
             return false;
         }
@@ -170,7 +187,8 @@ impl Layout {
             }
         }
         if factory(code)
-            && r.door(code)
+            && r.gateway(code, east)
+                .into_iter()
                 .filter(|p| {
                     t.map.walk(*p)
                         && !self.occupied.contains(p)

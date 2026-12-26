@@ -7,6 +7,8 @@ pub use entrances::Perimeter;
 pub const TASK_ROUTE: usize = 1 << 16;
 
 const LIMIT: usize = 36000;
+/// Frames between two looks at a map that is still being explored.
+const SURVEY: u32 = 768;
 const MAX_PATH: usize = 1536;
 #[derive(Debug)]
 pub struct Lane {
@@ -67,11 +69,53 @@ impl Lane {
 pub struct Network {
     perimeter: Perimeter,
     endpoints: Option<(Cell, Cell)>,
+    /// Without a supplied map the ground known so far has to do.
+    live: bool,
     pub lanes: Vec<Lane>,
     pub expanded: usize,
     at: u32,
 }
 impl Network {
+    /// The same ways over the ground explored so far. Unknown cells count as
+    /// open but dear, and a longer look at the map redraws the ways. Ways that
+    /// barely change are kept, since a column may be on them.
+    pub fn refresh(
+        &mut self,
+        g: &Geography,
+        home: Cell,
+        target: Cell,
+        now: u32,
+        perimeter: Perimeter,
+    ) -> bool {
+        if g.has_terrain() {
+            return self.update(g, home, target, now, perimeter);
+        }
+        let moved = self
+            .endpoints
+            .is_none_or(|(a, b)| a.d(home) >= 100 || b.d(target) >= 196);
+        if !moved && now.saturating_sub(self.at) < SURVEY {
+            return false;
+        }
+        let mut next = Self {
+            live: true,
+            ..Default::default()
+        };
+        next.update(g, home, target, now, perimeter);
+        let same = !moved
+            && next.lanes.len() == self.lanes.len()
+            && next.lanes.iter().zip(&self.lanes).all(|(a, b)| {
+                a.cells
+                    .iter()
+                    .step_by(4)
+                    .all(|p| b.cells.iter().any(|q| q.d(*p) <= 9))
+            });
+        if same {
+            self.at = now;
+            return false;
+        }
+        *self = next;
+        true
+    }
     pub fn update(
         &mut self,
         g: &Geography,
@@ -92,7 +136,7 @@ impl Network {
         self.endpoints = Some((home, target));
         self.lanes.clear();
         self.expanded = 0;
-        if !g.has_terrain() || home.d(target) < 225 {
+        if !(g.has_terrain() || self.live) || home.d(target) < 225 {
             return true;
         }
         let mut solver = Solver::new(g);
@@ -173,6 +217,15 @@ impl<'a> Solver<'a> {
             return None;
         }
         let (flags, z, _) = self.map.surface(p)?;
+        if !self.map.has_terrain() {
+            return if !self.map.has_observed_terrain(p) {
+                self.map.atlas.within_rim(p).then_some((0, 0, 13))
+            } else if self.map.walk(p) && !self.map.obstruction(p) {
+                Some((0, 0, 10))
+            } else {
+                None
+            };
+        }
         let Pass::Open(w) = pass(Mode::Track, flags, None, true) else {
             return None;
         };
@@ -368,6 +421,39 @@ mod tests {
         assert_eq!(n.lanes.len(), 1);
         assert!(!n.update(&map, Cell(5, 16), Cell(62, 16), 640, Default::default()));
     }
+    #[test]
+    fn explored_ground_is_enough_for_two_ways() {
+        // A wall with a gap at each end, seen only in the middle.
+        let mut view = json!({"tick":1,"frame":16,"rally":[30,60],"units":[],"buildings":[],
+            "enemies":[],"actions":[],"production":[],"terrain":[],"exploredTerrain":[],
+            "neutralBuildings":[],"maxOrdersPerStep":64,
+            "economy":{"credits":0,"powerOutput":0,"powerDrain":0}});
+        let rows = (48..73)
+            .map(|y| json!({"x":55,"y":y,"cells":"33"}))
+            .collect::<Vec<_>>();
+        view["exploredTerrain"] = rows.into();
+        let w = crate::world::World::read(&view).unwrap();
+        let mut map = Geography::default();
+        // A diamond that is 70 cells across.
+        map.atlas.rim = Some((70, 60));
+        map.update(&w);
+        assert!(!map.walk(Cell(55, 60)), "the wall is known");
+        let mut n = Network::default();
+        let (a, b) = (Cell(30, 60), Cell(87, 60));
+        assert!(n.refresh(&map, a, b, 0, Default::default()));
+        assert!(n.lanes.len() >= 2, "{}", n.lanes.len());
+        for lane in &n.lanes {
+            assert!(
+                lane.cells
+                    .iter()
+                    .all(|p| p.0 != 55 || !(48..73).contains(&p.1))
+            );
+        }
+        // Nothing new was seen, so nothing is redrawn.
+        assert!(!n.refresh(&map, a, b, 5_000, Default::default()));
+        assert!(!n.refresh(&map, a, b, 5_100, Default::default()));
+    }
+
     #[test]
     fn open_flanks_are_distinct_and_have_forward_waypoints() {
         let map = board((1..36).map(|y| [y, 1, 68, 65, 0]).collect());
