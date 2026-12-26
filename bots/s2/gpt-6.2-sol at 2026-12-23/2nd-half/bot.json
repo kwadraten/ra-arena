@@ -1,0 +1,7 @@
+{
+  "language": "cpp",
+  "name": "mistral-2",
+  "version": "2.0.0",
+  "sources": ["main.cpp", "economy.cpp", "tactics.cpp", "navigation.cpp", "support.cpp", "landing.cpp", "mechanized.cpp", "raids.cpp", "coast.cpp", "fortress.cpp", "airlift.cpp"],
+  "sides": [2]
+}

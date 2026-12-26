@@ -1,0 +1,7 @@
+{
+  "language": "cpp",
+  "name": "taegeuk",
+  "version": "1.0.0",
+  "sides": [1],
+  "sources": ["main.cpp", "base.cpp", "econ.cpp", "combat.cpp", "mode_mw.cpp", "mode_naval.cpp"]
+}
