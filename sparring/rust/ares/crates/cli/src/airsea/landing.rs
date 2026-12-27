@@ -45,7 +45,7 @@ const FORMING: u32 = 1_900;
 /// Frames that the group looks on from a halt at the edge of the known water.
 /// If no new water shows up by then, there is none to be found.
 const LOOK: u32 = 480;
-/// Frames without a new robot after which the group is as large as it gets.
+/// Frames that half a group waits for the other half.
 const LEAN: u32 = 2_700;
 /// Cells within which a robot drives over a soldier instead of shooting.
 const TREAD: i32 = 5;
@@ -82,20 +82,11 @@ impl Halt {
     }
 }
 
-/// The size of the group and the frame of its last growth.
-fn growth(old: (usize, u32), robots: usize, now: u32) -> (usize, u32) {
-    if robots > old.0 {
-        (robots, now)
-    } else {
-        // A loss lowers the mark, or else nothing would ever count as growth.
-        (robots, old.1)
-    }
-}
-
-/// How many robots make a full group. Without ore the last one never comes,
-/// and those that are there already are all that will ever sail.
-fn quorum(full: usize, grown: (usize, u32), now: u32) -> usize {
-    if grown.0 >= SOME && now.saturating_sub(grown.1) >= LEAN {
+/// How many robots make a full group. With a full purse the last six take less
+/// time than this. Without ore they come one by one or never, and those that
+/// are there already are all that will ever sail.
+fn quorum(full: usize, some: Option<u32>, now: u32) -> usize {
+    if some.is_some_and(|f| now.saturating_sub(f) >= LEAN) {
         SOME.min(full)
     } else {
         full
@@ -111,7 +102,8 @@ pub(super) struct Landing {
     forming: Option<u32>,
     assault: bool,
     halt: Option<Halt>,
-    grown: (usize, u32),
+    /// Since when at least half a group is there.
+    some: Option<u32>,
     /// The place off the shore while the group still gathers there.
     rally: Option<Cell>,
     search: search::Search,
@@ -335,9 +327,9 @@ impl Landing {
         } else {
             CREW
         };
-        self.grown = growth(self.grown, robots, t.w.frame);
+        self.some = (robots >= SOME).then(|| self.some.unwrap_or(t.w.frame));
         let full = if t.policy.knobs.on("lean-landing") {
-            quorum(full, self.grown, t.w.frame)
+            quorum(full, self.some, t.w.frame)
         } else {
             full
         };
@@ -568,19 +560,14 @@ mod tests {
     }
 
     #[test]
-    fn a_group_that_stops_growing_is_full() {
-        let g = growth((12, 500), 13, 1_000);
-        assert_eq!(g, (13, 1_000));
-        let g = growth(g, 13, 2_000);
-        assert_eq!(g, (13, 1_000), "nobody new");
-        assert_eq!(quorum(CREW, g, 1_000 + LEAN - 1), CREW);
-        assert_eq!(quorum(CREW, g, 1_000 + LEAN), SOME);
-        // A lost robot that is replaced counts as growth.
-        let g = growth(growth(g, 12, 3_000), 13, 3_400);
-        assert_eq!(quorum(CREW, g, 1_000 + LEAN), CREW);
-        // A handful stays at home however long it takes.
-        assert_eq!(quorum(CREW, (SOME - 1, 0), 60_000), CREW);
-        assert_eq!(quorum(VANGUARD, (SOME, 0), 60_000), VANGUARD);
+    fn half_a_group_sails_when_the_rest_takes_too_long() {
+        assert_eq!(quorum(CREW, None, 60_000), CREW, "a handful stays");
+        assert_eq!(quorum(CREW, Some(1_000), 1_000 + LEAN - 1), CREW);
+        assert_eq!(quorum(CREW, Some(1_000), 1_000 + LEAN), SOME);
+        assert_eq!(quorum(VANGUARD, Some(0), 60_000), VANGUARD);
+        // The odds still decide.
+        let lean = quorum(CREW, Some(0), 60_000);
+        assert!(!sails(false, (SOME, lean), 100, 200, true, 1));
     }
 
     #[test]
