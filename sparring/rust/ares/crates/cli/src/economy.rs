@@ -17,6 +17,7 @@ mod counter;
 mod district;
 mod engine;
 mod focus;
+mod grid;
 pub(crate) mod harbour;
 mod industry;
 mod liquidate;
@@ -670,6 +671,7 @@ pub fn plan<'a>(
     }
     liquidate::plan(turn, market, production, tasks, out);
     harbour::release(turn, market, tasks, out);
+    let plant = grid::plan(turn, market, tasks, out);
     let focus = focus::plan(turn, market, tasks, out);
     for &a in &w.offers {
         if a["kind"] == "resume"
@@ -690,6 +692,10 @@ pub fn plan<'a>(
         tasks.procurement = prices.diagnostic();
     }
     let mut requests = vec![];
+    requests.extend(plant.map(|code| Request {
+        priority: 246,
+        code,
+    }));
     if let Some((priority, code)) = battery.order {
         tasks.events.push("outpost_lane_request");
         requests.push(Request {

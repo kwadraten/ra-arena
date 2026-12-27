@@ -128,6 +128,9 @@ const FORT: usize = 5;
 /// Latest start of a quick crossing.
 const RUSH: u32 = 10_000;
 
+/// Frame by which the workers have seen the whole field.
+const CHARTED: u32 = 10_000;
+
 /// Robots of the first wave.
 const WAVE: usize = crate::airsea::landing::CREW;
 
@@ -286,6 +289,20 @@ pub(crate) fn active(t: &Turn) -> bool {
         && (t.intel.directive.opening == Opening::Island || t.intel.directive.operation.cut_off())
 }
 
+/// Whether to cross early. Before anybody has seen the other shore the list
+/// of players is all there is to go by. From then on the sighting decides, but
+/// robots that are already over there finish what they came for.
+fn crosses(prior: bool, seen: Option<bool>, abroad: usize) -> bool {
+    prior && abroad >= 3 || seen.unwrap_or(prior)
+}
+
+/// What the public list of players says while the shore is out of sight. A
+/// house run by the engine hardly ever sails, and it guards its island with a
+/// few soldiers until it reaches coils.
+fn prior(t: &Turn) -> bool {
+    t.policy.knobs.on("shore-prior") && engine::mechanical(t)
+}
+
 /// Commit early only to a lightly held shore. A fleet or a fort takes
 /// priority over a new crossing.
 pub(crate) fn rush(t: &Turn) -> bool {
@@ -294,7 +311,11 @@ pub(crate) fn rush(t: &Turn) -> bool {
         && (t.w.frame < RUSH || t.w.frame < 2 * RUSH && abroad(t) >= 3)
         && active(t)
         && if engine::adaptive(t) {
-            engine::inspected(t).is_some_and(engine::exposed)
+            crosses(
+                prior(t) && !(t.policy.knobs.on("fort-siege") && guardians(t)),
+                engine::inspected(t).map(engine::exposed),
+                abroad(t),
+            )
         } else {
             engine::mechanical(t) && !(t.policy.knobs.on("fort-siege") && guardians(t))
         }
@@ -318,12 +339,13 @@ fn raid(t: &Turn) -> bool {
 /// Observed anti-armor infantry with covering guns warrant bombardment.
 fn guardians(t: &Turn) -> bool {
     if engine::adaptive(t) {
-        return t
-            .intel
-            .knowledge
-            .enemies
-            .values()
-            .any(|p| p.guardians > 0 && p.ground_guns > 0);
+        let mut rivals = t.intel.knowledge.enemies.values();
+        if rivals.any(|p| p.guardians > 0 && p.ground_guns > 0) {
+            return true;
+        }
+        if !t.policy.knobs.on("shore-prior") || engine::inspected(t).is_some() {
+            return false;
+        }
     }
     const ALLIED: [&str; 5] = ["Americans", "French", "Germans", "British", "Alliance"];
     engine::mechanical(t)
@@ -603,7 +625,7 @@ fn fleet(t: &Turn) -> Fleet {
             t.intel.knowledge.enemies.values().any(engine::flood)
                 || t.policy.knobs.on("shore-prior")
                     && likely_horde(
-                        engine::drills(list(t.w.view, "players")),
+                        !engine::mechanical(t) && engine::drills(list(t.w.view, "players")),
                         engine::inspected(t).map(engine::light),
                     )
         } else {
@@ -619,15 +641,13 @@ fn fleet(t: &Turn) -> Fleet {
             || besieged
             || t.policy.knobs.on("fort-siege")
                 && wings(t)
-                && if engine::adaptive(t) {
-                    t.intel
-                        .knowledge
-                        .enemies
-                        .values()
-                        .any(|p| p.airfield || p.air > 0)
-                } else {
-                    guardians(t)
-                },
+                && (guardians(t)
+                    || engine::adaptive(t)
+                        && t.intel
+                            .knowledge
+                            .enemies
+                            .values()
+                            .any(|p| p.airfield || p.air > 0)),
     };
     f.first = t.policy.knobs.on("divers-first") && deep(f) > 0;
     f
@@ -716,12 +736,28 @@ pub(super) fn requests(t: &Turn, m: &Investment) -> Vec<(u8, String)> {
 /// Credits that lie on the home island. Nothing grows back fast enough, so
 /// this is what the whole game is paid with.
 fn stock(t: &Turn) -> i64 {
-    list(t.w.view, "terrain")
+    let seen = list(t.w.view, "terrain")
         .iter()
         .filter(|c| c["kind"] == 5)
         .filter(|c| Cell::at(c).is_some_and(|p| p.d(t.w.home) <= FIELD * FIELD))
         .filter_map(|c| c["ore"].as_i64())
-        .sum()
+        .sum();
+    if t.policy.knobs.on("ore-prior") {
+        prospect(seen, t.w.frame)
+    } else {
+        seen
+    }
+}
+
+/// Ore that is to be expected. The first workers uncover the field cell by
+/// cell, and what lies in the dark counts as well: no island among the known
+/// sea maps holds less than this.
+fn prospect(seen: i64, now: u32) -> i64 {
+    if now < CHARTED {
+        seen.max(24_000)
+    } else {
+        seen
+    }
 }
 
 /// Workers that the field feeds until they have earned their price twice.
@@ -1131,6 +1167,13 @@ mod tests {
     }
 
     #[test]
+    fn dark_ground_counts_as_a_common_field_at_first() {
+        assert_eq!(hands(false, prospect(11_525, 4_600)), 3);
+        assert_eq!(prospect(39_000, 4_600), 39_000, "a rich one");
+        assert_eq!(prospect(5_000, CHARTED), 5_000, "now it is known");
+    }
+
+    #[test]
     fn a_small_field_feeds_a_small_crew() {
         assert_eq!((crew(0), docks(0)), (2, 1));
         assert_eq!((crew(24_000), docks(24_000)), (4, 2));
@@ -1273,6 +1316,15 @@ mod tests {
         assert!(!steps_aside(60, 3, 9), "nearly afloat");
         assert!(!steps_aside(7, 9, 9), "nothing better waits");
         assert!(!steps_aside(7, 5, 3));
+    }
+
+    #[test]
+    fn the_first_crossing_follows_the_prior_until_the_shore_is_seen() {
+        assert!(crosses(true, None, 0) && !crosses(false, None, 0));
+        assert!(!crosses(true, Some(false), 0), "guns stand there");
+        assert!(crosses(false, Some(true), 0), "an open shore");
+        assert!(crosses(true, Some(false), 3), "they are over already");
+        assert!(!crosses(false, Some(false), 3));
     }
 
     #[test]

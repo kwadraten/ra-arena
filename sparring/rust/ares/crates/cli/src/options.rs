@@ -190,6 +190,8 @@ pub const MODULES: &[&str] = &[
     "queue-margin",
     "slip-order",
     "shore-prior",
+    "ore-prior",
+    "robot-power",
     "zone-guard",
     "zone-risk",
     "halt-clock",

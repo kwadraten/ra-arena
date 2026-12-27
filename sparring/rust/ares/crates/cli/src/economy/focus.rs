@@ -21,7 +21,9 @@ struct Line {
 /// Cheap items would always go first and starve the rest of the list.
 const FLOOR: i32 = 500;
 /// Money beyond the covered items that is worth starting another one with.
-const SPARE: i32 = 300;
+/// It pays for the next tank of a line that is about to finish one. With less
+/// the seventh robot of the first crossing came 600 frames late.
+const SPARE: i32 = 800;
 
 /// Which lines keep running. The first one always does: every credit that
 /// arrives has a destination. With `margin` the money left over by the lines
@@ -171,6 +173,11 @@ mod tests {
         assert_eq!(choose(&all, 1_900, true), [true, true, false]);
         // The cannon keeps its money when the refinery has eaten the rest.
         assert_eq!(choose(&all, 500, true), [true, false, false]);
-        assert_eq!(choose(&all, 2_700, true), [true, true, true]);
+        assert_eq!(
+            choose(&all, 2_700, true),
+            [true, true, false],
+            "the next tank"
+        );
+        assert_eq!(choose(&all, 3_200, true), [true, true, true]);
     }
 }

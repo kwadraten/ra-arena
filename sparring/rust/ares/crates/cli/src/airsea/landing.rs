@@ -301,7 +301,9 @@ impl Landing {
             .intel
             .targets
             .iter()
-            .filter(|e| e.enemy && e.danger > 0 && !e.stats.air && !e.stats.building)
+            // The planes do the harm, so a carrier itself looks harmless.
+            .filter(|e| e.danger > 0 || super::BESIEGERS.contains(&e.object.code))
+            .filter(|e| e.enemy && !e.stats.air && !e.stats.building)
             .filter(|e| {
                 let hull =
                     t.policy.knobs.on("robot-guard") && super::HULLS.contains(&e.object.code);
