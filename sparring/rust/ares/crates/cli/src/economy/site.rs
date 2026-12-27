@@ -70,6 +70,11 @@ pub(crate) fn door(at: Cell, size: (i32, i32)) -> Cell {
     Cell(at.0 + size.0, at.1 + size.1 / 2)
 }
 
+/// Recruits step out on the southern side of a barracks.
+fn steps(at: Cell, size: (i32, i32)) -> impl Iterator<Item = Cell> {
+    (0..size.0.max(1)).map(move |x| Cell(at.0 + x, at.1 + size.1.max(1)))
+}
+
 /// The mean direction of the belief, and how far its hypotheses agree on it
 /// in percent. Opposite guesses cancel out.
 fn bearing(core: Cell, leads: &[(Cell, u64)]) -> Option<(Cell, i32)> {
@@ -186,6 +191,8 @@ pub(crate) struct Plan {
     sky: Vec<Cell>,
     /// Structures worth protecting, by price.
     wealth: Vec<(Cell, i32)>,
+    /// Where recruits step out of a barracks.
+    doors: Vec<Cell>,
 }
 
 fn cells(at: Cell, size: (i32, i32)) -> impl Iterator<Item = Cell> {
@@ -236,6 +243,7 @@ impl Plan {
             guns: vec![],
             sky: vec![],
             wealth: vec![],
+            doors: vec![],
         };
         for b in &w.bases {
             let extent = size(b.code);
@@ -326,6 +334,17 @@ impl Plan {
         for p in self.road.iter().take(24) {
             busy(*p, 90);
         }
+        if turn.policy.knobs.on("open-doors") {
+            self.doors = w
+                .bases
+                .iter()
+                .filter(|b| turn.book.kind(b.code) == Kind::Barracks)
+                .flat_map(|b| steps(b.pos, size(b.code)))
+                .collect();
+            for p in &self.doors {
+                busy(*p, 420);
+            }
+        }
         for b in &w.bases {
             match turn.book.kind(b.code) {
                 Kind::Factory => {
@@ -406,27 +425,40 @@ impl Plan {
                 price += 60;
                 continue;
             }
-            let mut room = BTreeSet::from([mouth]);
-            let mut queue = std::collections::VecDeque::from([mouth]);
-            while let Some(p) = queue.pop_front() {
-                if room.len() > 500 {
-                    break;
-                }
-                for &(x, y) in &STEPS[..4] {
-                    let q = Cell(p.0 + x, p.1 + y);
-                    if !own.contains(&q)
-                        && q.d(at) <= 18 * 18
-                        && self.open(turn, q)
-                        && room.insert(q)
-                    {
-                        queue.push_back(q);
-                    }
-                }
-            }
-            rooms += i32::from(room.len() >= 8);
+            let room = self.room(turn, mouth, &own, 500);
+            // A nook of any size is a prison when recruits step out into it.
+            let used = room.len() >= 8 || self.doors.iter().any(|p| room.contains(p));
+            rooms += i32::from(used);
             seen.extend(room);
         }
         price + (rooms - 1).max(0) * 2400
+    }
+
+    /// The open ground connected with `from` once `own` is built.
+    fn room(&self, turn: &Turn, from: Cell, own: &BTreeSet<Cell>, limit: usize) -> BTreeSet<Cell> {
+        let mut room = BTreeSet::from([from]);
+        let mut queue = std::collections::VecDeque::from([from]);
+        while let Some(p) = queue.pop_front() {
+            if room.len() > limit {
+                break;
+            }
+            for &(x, y) in &STEPS[..4] {
+                let q = Cell(p.0 + x, p.1 + y);
+                if !own.contains(&q) && q.d(from) <= 18 * 18 && self.open(turn, q) && room.insert(q)
+                {
+                    queue.push_back(q);
+                }
+            }
+        }
+        room
+    }
+
+    /// Whether nobody could leave a barracks that stands here.
+    fn walled(&self, turn: &Turn, at: Cell, size: (i32, i32)) -> bool {
+        let own: BTreeSet<Cell> = cells(at, size).collect();
+        !steps(at, size)
+            .filter(|p| self.open(turn, *p))
+            .any(|p| self.room(turn, p, &own, 30).len() > 30)
     }
 
     /// Single-file gaps jam. Build flush, or leave room for two.
@@ -488,7 +520,10 @@ impl Plan {
             }
             Duty::Rear => shallow(6, 55) + away * 32,
             // Recruits should meet a raid between the yard and the guns.
-            Duty::Barracks => lean(-4, 30) + away * 18,
+            Duty::Barracks => {
+                let shut = turn.policy.knobs.on("open-doors") && self.walled(turn, at, size);
+                lean(-4, 30) + away * 18 + i32::from(shut) * 3000
+            }
             Duty::Repair => lean(-1, 25) + away * 24,
             Duty::Factory => {
                 let out = door(at, size);
@@ -769,6 +804,34 @@ Foundation=1x1
         };
         drawn(&pocket, Some(Cell(75, 60)), None, |t, plan| {
             assert!(plan.seal(t, Cell(49, 40), (1, 1)) < 200);
+        });
+    }
+
+    #[test]
+    fn recruits_are_never_walled_in() {
+        // The same pocket of four cells, but a barracks opens into it.
+        let pocket = |p: Cell| {
+            (49..=54).contains(&p.0)
+                && (38..=41).contains(&p.1)
+                && !((50..=53).contains(&p.0) && p.1 == 40)
+                && p != Cell(49, 40)
+        };
+        drawn(&pocket, Some(Cell(75, 60)), None, |t, _| {
+            let mut plan = Plan {
+                doors: vec![Cell(51, 40)],
+                ..Plan::draw(t)
+            };
+            assert!(plan.seal(t, Cell(49, 40), (1, 1)) >= 2400);
+            // Elsewhere the door asks for nothing.
+            assert!(plan.seal(t, Cell(44, 39), (3, 2)) == 0);
+            plan.doors.clear();
+            assert!(plan.seal(t, Cell(49, 40), (1, 1)) < 200);
+        });
+        // A barracks whose southern side meets a cliff lets nobody out.
+        let cliff = |p: Cell| p.1 == 50;
+        drawn(&cliff, None, None, |t, plan| {
+            assert!(plan.walled(t, Cell(44, 48), (2, 2)));
+            assert!(!plan.walled(t, Cell(44, 46), (2, 2)));
         });
     }
 

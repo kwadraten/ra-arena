@@ -13,6 +13,7 @@ const CONTROL: &str = "GAROBO";
 const PILLBOX: &str = "GAPILL";
 const EYE: &str = "GASPYSAT";
 const COMMANDO: &str = "GHOST";
+const JET: &str = "JUMPJET";
 /// It needs no ore and no boat, and it strikes again every ten minutes. On an
 /// island that runs dry it is the only weapon that never ends.
 const STORM: &str = "GAWEAT";
@@ -62,6 +63,9 @@ struct Fleet {
     blind: bool,
     /// The match allows the storm, and none stands yet.
     storm: bool,
+    /// Enemy ships that shell the shore from beyond any gun.
+    siege: usize,
+    jets: usize,
 }
 
 /// Cells between the first yard and a dock that its neighbour rule still allows.
@@ -70,11 +74,23 @@ const REACH: i32 = 15;
 /// Cells around home whose ore belongs to the island.
 const FIELD: i32 = 26;
 
-/// Robots of the first wave.
-const WAVE: usize = crate::airsea::landing::CREW - SWIMMERS;
+/// Buildings that lead to the first robots, and then to the commandos.
+const RAID: [Kind; 5] = [
+    Kind::Power,
+    Kind::Refinery,
+    Kind::Barracks,
+    Kind::Factory,
+    Kind::Radar,
+];
 
-/// Commandos that go with them.
-const SWIMMERS: usize = 3;
+/// End of the time in which a house of the engine is still thinly guarded.
+const RUSH: u32 = 10_000;
+
+/// Robots of the first wave.
+const WAVE: usize = crate::airsea::landing::CREW;
+
+/// Commandos of the first team.
+const SWIMMERS: usize = crate::airsea::swimmers::TEAM;
 
 /// Main ships that hold the water against the ships seen so far. A few more
 /// than the rival has win by the square law, and the first four are needed
@@ -88,6 +104,9 @@ fn pack(foes: usize) -> usize {
 fn boxes(f: Fleet) -> usize {
     match (f.horde, f.boats) {
         (true, true) => 4,
+        // While warships hold the water, the pack that clears it also stops
+        // the boats.
+        (true, false) if f.foes > 0 => 1,
         (true, false) | (false, true) => 3,
         _ => 0,
     }
@@ -99,6 +118,10 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
     // One of them stops a whole boat load, and it needs no lab.
     if f.commandos < usize::from(f.horde || f.boats) {
         out.push((244, COMMANDO));
+    }
+    // Nothing on such a ship shoots at the sky, and jets need no lab.
+    if f.siege > 0 && f.jets < (3 + 3 * f.siege).min(12) {
+        out.push((244, JET));
     }
     if !f.lab {
         // Two dolphins cost one destroyer and sink it. Only money that the lab
@@ -131,7 +154,7 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
         }
         if !f.control {
             out.push((237, CONTROL));
-        } else if f.robots < WAVE + 6 {
+        } else if f.robots < WAVE + 4 {
             out.push((if f.robots < WAVE { 235 } else { 229 }, ROBOT));
         }
         if f.robots >= WAVE / 2 && f.commandos < SWIMMERS {
@@ -159,6 +182,10 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
             out.push((228, DOLPHIN));
         }
     }
+    // Idle money sinks no ship, above all when no yard is left to build with.
+    if f.rich && f.dolphins < 24 {
+        out.push((226, DOLPHIN));
+    }
     out
 }
 
@@ -170,8 +197,41 @@ pub(crate) fn active(t: &Turn) -> bool {
         && (t.intel.directive.opening == Opening::Island || t.intel.directive.operation.cut_off())
 }
 
+/// The first minutes against a house that the engine runs. It guards its island
+/// with a few soldiers until it reaches coils, and it hardly ever sails, so
+/// neither yard nor lab is needed before the first robots cross.
+pub(crate) fn rush(t: &Turn) -> bool {
+    t.policy.knobs.on("robot-rush")
+        && t.policy.knobs.on("robot-tanks")
+        && (t.w.frame < RUSH || t.w.frame < 2 * RUSH && abroad(t) >= 3)
+        && active(t)
+        && engine::mechanical(t)
+}
+
+/// Robots beyond the home island. While they fight, more of them follow.
+fn abroad(t: &Turn) -> usize {
+    t.w.units
+        .iter()
+        .filter(|u| u.code == ROBOT && u.pos.d(t.w.home) > 24 * 24)
+        .count()
+}
+
+/// The same minutes with commandos along. One plant turns out robots more
+/// slowly than the purse could pay for them, and what is left buys a radar and
+/// the men who bring the houses down.
+fn raid(t: &Turn) -> bool {
+    rush(t) && t.policy.knobs.on("seal-raid") && t.policy.knobs.on("sea-commandos")
+}
+
 fn missing(t: &Turn) -> Option<Kind> {
-    CHAIN.into_iter().find(|&k| {
+    let steps = if raid(t) {
+        &RAID[..]
+    } else if rush(t) {
+        &CHAIN[..4]
+    } else {
+        &CHAIN[..]
+    };
+    steps.iter().copied().find(|&k| {
         if k == Kind::Dock {
             t.w.count(crate::knowledge::PORT_CODES) == 0 && sites(t) != Some(0)
         } else {
@@ -198,7 +258,7 @@ fn sites(t: &Turn) -> Option<usize> {
 
 /// The open water that a base without a yard should grow to.
 pub(super) fn shore(t: &Turn) -> Option<Cell> {
-    if !active(t) || t.w.count(crate::knowledge::PORT_CODES) > 0 || sites(t) != Some(0) {
+    if !active(t) || rush(t) || t.w.count(crate::knowledge::PORT_CODES) > 0 || sites(t) != Some(0) {
         return None;
     }
     let home = t.w.home;
@@ -251,6 +311,11 @@ pub(super) fn release<'a>(t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>
     }
 }
 
+/// The naval mode knows neither jets nor superweapons.
+fn wings(t: &Turn) -> bool {
+    t.policy.mode != crate::options::MatchMode::NavalWar
+}
+
 fn fleet(t: &Turn) -> Fleet {
     let n = |code: &str| t.w.count(&[code]);
     Fleet {
@@ -284,10 +349,22 @@ fn fleet(t: &Turn) -> Fleet {
         } else {
             usize::MAX
         },
-        storm: t.policy.knobs.on("sea-storm")
-            && t.policy.superweapons
-            && t.policy.mode != crate::options::MatchMode::NavalWar
-            && n(STORM) == 0,
+        siege: if t.policy.knobs.on("jet-hunt") && wings(t) {
+            t.intel
+                .knowledge
+                .contacts
+                .iter()
+                .filter(|c| {
+                    !c.fixed
+                        && t.w.frame.saturating_sub(c.seen) < 3600
+                        && crate::knowledge::SEA_CAPITAL_CODES.contains(&c.code.as_str())
+                })
+                .count()
+        } else {
+            0
+        },
+        jets: n(JET),
+        storm: t.policy.knobs.on("sea-storm") && t.policy.superweapons && wings(t) && n(STORM) == 0,
         blind: n(ROBOT) >= WAVE
             && t.w.frame > 15_000
             && !t.intel.knowledge.contacts.iter().any(|c| c.fixed),
@@ -339,6 +416,19 @@ pub(super) fn requests(t: &Turn, m: &Investment) -> Vec<(u8, String)> {
     }
     if t.policy.knobs.on("dolphins") {
         let f = fleet(t);
+        if rush(t) {
+            if raid(t) && f.commandos < SWIMMERS {
+                out.push((242, COMMANDO.to_owned()));
+            }
+            if count_kind(t.w, t.book, Kind::Factory) > 0 {
+                out.push(if f.control {
+                    (243, ROBOT.to_owned())
+                } else {
+                    (243, CONTROL.to_owned())
+                });
+            }
+            return out;
+        }
         if f.storm && t.w.surplus.is_some_and(|s| s < 200) && f.dolphins >= pack(f.foes) {
             out.extend(
                 kind_codes(t.book, Kind::Power)
@@ -397,6 +487,9 @@ fn landed(t: &Turn) -> bool {
 
 /// How urgent a credit of this item is while the purse covers only a part.
 pub(super) fn weight(t: &Turn, m: &Investment, code: &str) -> Option<i32> {
+    if rush(t) && [ROBOT, CONTROL].contains(&code) {
+        return Some(9);
+    }
     active(t).then(|| {
         rank(
             code,
@@ -418,6 +511,7 @@ fn rank(code: &str, kind: Kind, miner: bool, workers: usize, f: Fleet) -> Option
         COMMANDO if (f.horde || f.boats) && f.commandos == 0 => 9,
         COMMANDO => 5,
         EYE if f.blind => 9,
+        JET if f.siege > 0 => 9,
         CANNON => 8,
         EYE | STORM => 6,
         DESTROYER if f.foes > 0 && !f.lab => 7,
@@ -453,6 +547,18 @@ pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
     }
     if m.imminent && landed(t) {
         return true;
+    }
+    if rush(t) {
+        let kind = t.book.kind(code);
+        let have = |k| count_kind(t.w, t.book, k);
+        return code == ROBOT
+            || code == CONTROL
+            || kind == Kind::Power
+            || code == COMMANDO && raid(t) && fleet(t).commandos < SWIMMERS
+            || (CHAIN[..4].contains(&kind) || raid(t) && RAID.contains(&kind)) && have(kind) == 0
+            || t.book.has_role(code, Role::Miner) && m.active < 2
+            || SCOUT.contains(&code) && t.w.count(SCOUT) == 0
+            || t.book.role(code) == Role::Mcv;
     }
     let early = missing(t).is_some();
     let n = |codes: &[&str]| t.w.count(codes);
@@ -497,7 +603,7 @@ pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
         return !crate::airsea::TRANSPORT.contains(&code) || !early && n(&[ROBOT]) == 0;
     }
     if code == ROBOT || s.air || s.aircraft {
-        return !early;
+        return !early || code == JET && fleet(t).siege > 0;
     }
     if crate::airsea::landing::COMMANDOS.contains(&code) {
         let f = fleet(t);
@@ -569,7 +675,7 @@ mod tests {
             lab: true,
             control: true,
             dolphins: 4,
-            robots: WAVE + 6,
+            robots: WAVE + 4,
             cannons: 1,
             commandos: SWIMMERS,
             ..Default::default()
@@ -666,6 +772,25 @@ mod tests {
         assert_eq!((crew(24_000), docks(24_000)), (4, 2));
         assert_eq!((crew(39_000), docks(39_000)), (6, 2));
         assert_eq!((crew(900_000), docks(900_000)), (6, 3));
+    }
+
+    #[test]
+    fn siege_ships_call_for_jets_even_before_the_lab() {
+        let f = Fleet {
+            siege: 1,
+            ..Default::default()
+        };
+        assert_eq!(picks(f), [JET]);
+        assert!(picks(Fleet { jets: 6, ..f }).is_empty());
+        assert!(
+            !picks(Fleet {
+                siege: 2,
+                jets: 6,
+                ..f
+            })
+            .is_empty()
+        );
+        assert!(!picks(Fleet { siege: 0, ..f }).contains(&JET));
     }
 
     #[test]

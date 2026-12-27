@@ -20,6 +20,7 @@ mod ferry;
 pub(crate) mod landing;
 mod naval;
 mod pack;
+pub(crate) mod swimmers;
 #[cfg(test)]
 mod tests;
 
@@ -523,6 +524,7 @@ pub struct AirSea {
     cover: cover::Cover,
     ferry: ferry::Ferry,
     landing: landing::Landing,
+    swimmers: swimmers::Swimmers,
     pack: pack::Pack,
     frame: Option<u32>,
     live: BTreeMap<Actor, Mission>,
@@ -700,6 +702,14 @@ impl AirSea {
         }
         self.ferry
             .plan(t, tasks, out, island, cut_off, &self.visited_blocks);
+        self.swimmers.plan(
+            t,
+            self.landing.shore().is_some(),
+            self.landing.rally(),
+            tasks,
+            out,
+        );
+        pack::hunt(t, tasks, out);
         self.landing.plan(t, tasks, out);
         self.pack.plan(t, self.landing.shore(), tasks, out);
         if t.policy.maritime() {

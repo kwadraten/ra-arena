@@ -312,6 +312,8 @@ fn placement(
         && !s.naval
         && let Some(shore) = shore
     {
+        // The way to the water decides, but nobody is walled in for it.
+        penalty += layout.map_or(0, |l| l.traffic(turn, code, at));
         return penalty + at.d(shore) * 2 + threat * 4;
     }
     let front = map.atlas.opposite.unwrap_or(w.rally);

@@ -35,6 +35,11 @@ const DOGS: &[&str] = &["ADOG", "DOG"];
 const BEACH: i32 = 6;
 /// How long a post is kept.
 const KEEP: u32 = 240;
+const DOLPHIN: &str = "DLPH";
+/// Cells from which a dolphin swims up to a warship before it sings.
+const RAM: i32 = 9;
+/// Cells around a warship within which a ship counts as part of the fight.
+const FRAY: i32 = 7;
 
 #[derive(Default)]
 pub(super) struct Pack {
@@ -136,6 +141,59 @@ fn guns(t: &Turn, p: Cell) -> i64 {
         .filter(|e| afloat(t, e) && !afar(e.center(), p, PARTY))
         .map(|e| i64::from(strength(e.stats, e.object.hp.unwrap_or(100))))
         .sum()
+}
+
+/// Whether too few are at the fight for the square law to be on our side.
+fn ahead(there: usize, pack: usize) -> bool {
+    there * 3 < pack * 2
+}
+
+/// The beam grows from the dolphin to its target and lies on the last cell only
+/// for a moment. Next to the hull the same wave stays two to three times as
+/// long on it, which decides a fight against submarines.
+fn closes(t: &Turn, u: Object, e: &Target) -> bool {
+    let way = u.pos.d(e.center());
+    t.policy.knobs.on("dolphin-ram")
+        && u.code == DOLPHIN
+        && e.danger > 0
+        && !TRANSPORT.contains(&e.object.code)
+        && u.can("move_target")
+        && (3..=RAM * RAM).contains(&way)
+}
+
+/// Jets against the ships that shell the base. They fly over everything that
+/// the pack has to fight its way through.
+pub(super) fn hunt<'a>(t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
+    if !t.policy.knobs.on("jet-hunt") || !crate::economy::harbour::active(t) {
+        return;
+    }
+    let near = |p: Cell| t.w.bases.iter().any(|b| !afar(b.pos, p, GUARD));
+    let Some(ship) = t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && CAPITAL.contains(&e.object.code) && near(e.center()))
+        .min_by_key(|e| (e.object.hp.unwrap_or(100), e.object.id))
+    else {
+        return;
+    };
+    for (&id, &u) in &t.ids.units {
+        if u.code != "JUMPJET" || busy(id, u, tasks, out) {
+            continue;
+        }
+        let shot =
+            t.w.actions(u)
+                .find(|a| text(a, "kind") == "attack" && text(a, "target") == ship.object.id);
+        tasks.occupied.insert(id);
+        tasks.events.push("jet_hunt");
+        out.push((
+            218,
+            match shot {
+                Some(a) => Intent::Offered(a),
+                None => Intent::Route(u, ship.center(), false),
+            },
+        ));
+    }
 }
 
 impl Pack {
@@ -326,6 +384,24 @@ impl Pack {
                 });
             if let Some(e) = mark {
                 tasks.occupied.insert(id);
+                let at = e.center();
+                let there = ships.iter().filter(|x| !afar(x.1.pos, at, FRAY)).count();
+                if t.policy.knobs.on("dolphin-ram")
+                    && e.danger > 0
+                    && !TRANSPORT.contains(&e.object.code)
+                    && ahead(there, ships.len())
+                    && afar(u.pos, center, 3)
+                {
+                    // It swims twice as fast as anything that dives.
+                    tasks.events.push("pack_regroup");
+                    out.push((216, Intent::Route(u, center, false)));
+                    continue;
+                }
+                if closes(t, u, e) {
+                    tasks.events.push("pack_ram");
+                    out.push((216, Intent::Interact(u, "move_target", e.object)));
+                    continue;
+                }
                 tasks.events.push("pack_hunt");
                 let hit =
                     t.w.actions(u)
@@ -381,6 +457,12 @@ impl Pack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nobody_starts_the_fight_alone() {
+        assert!(ahead(1, 4) && ahead(2, 4));
+        assert!(!ahead(3, 4) && !ahead(1, 1));
+    }
 
     #[test]
     fn the_pack_defends_its_shore_against_bad_odds_and_attacks_only_with_a_lead() {

@@ -17,13 +17,14 @@ mod search;
 
 const ROBOT: &str = "ROBO";
 const JET: &str = "JUMPJET";
-/// They swim, drop a soldier with every shot and a house with one charge. The
-/// robots need eight shots for a soldier, so each arm covers the other.
+/// Soldiers that swim across on their own.
 pub(crate) const COMMANDOS: &[&str] = &["GHOST", "TANY"];
 /// Fewer robots than this die one by one on the far shore.
-pub(crate) const CREW: usize = 13;
+pub(crate) const CREW: usize = 14;
 /// A group that was full once still goes with this many.
 const SOME: usize = 8;
+/// Robots that are enough while the engine still guards its island thinly.
+const VANGUARD: usize = 7;
 /// Cells around home that the group defends before it sails.
 const HOME: i32 = 22;
 /// Cells around a goal from which soldiers and tanks come to its help.
@@ -54,27 +55,36 @@ pub(super) struct Landing {
     /// Since when the group gathers off the enemy shore.
     forming: Option<u32>,
     assault: bool,
+    /// The place off the shore while the group still gathers there.
+    rally: Option<Cell>,
     search: search::Search,
 }
 
 /// Whether a group sails, with a wide band between start and retreat so that
 /// one lost robot does not turn it around.
-fn sails(sailing: bool, crew: usize, own: i64, foe: i64, held: bool, waited: u32) -> bool {
+fn sails(
+    sailing: bool,
+    (crew, full): (usize, usize),
+    own: i64,
+    foe: i64,
+    held: bool,
+    waited: u32,
+) -> bool {
     if sailing {
         // Turning around under fire costs more than a bad exchange.
         crew > 0 && own * 10 >= foe * 6
     } else {
         let need = (12 - i64::from(waited / PATIENCE)).max(6);
-        crew >= if waited > 0 { SOME } else { CREW } && held && own * 10 >= foe * need
+        crew >= if waited > 0 { SOME.min(full) } else { full } && held && own * 10 >= foe * need
     }
 }
 
-fn afar(p: Cell, q: Cell, r: i32) -> bool {
+pub(super) fn afar(p: Cell, q: Cell, r: i32) -> bool {
     p.d(q) > r * r
 }
 
 /// A cell next to `p` where a hovering vehicle can stand.
-fn berth(t: &Turn, p: Cell, from: Cell) -> Cell {
+pub(super) fn berth(t: &Turn, p: Cell, from: Cell) -> Cell {
     (-3..=3)
         .flat_map(|x| (-3..=3).map(move |y| Cell(p.0 + x, p.1 + y)))
         .filter(|&c| c != p && t.map.in_playfield(c) && (water(t.map, c) || t.map.walk(c)))
@@ -97,65 +107,40 @@ fn defenders(t: &Turn, goal: Cell) -> i64 {
         .sum()
 }
 
-/// The order of a commando: a soldier in reach, or else the house whose fall
-/// ends the most losses.
-fn raid<'a>(t: &Turn<'_, 'a>, u: Object, ashore: bool) -> Option<&'a serde_json::Value> {
-    let order = |id: &str| {
-        t.w.actions(u)
-            .find(|a| text(a, "kind") == "attack" && text(a, "target") == id)
-    };
-    let near = |e: &&Target, r: i32| e.enemy && !e.stats.air && !afar(e.center(), u.pos, r);
-    let soldier = t
-        .intel
-        .targets
-        .iter()
-        .filter(|e| near(e, SIGHT) && e.stats.organic && !e.stats.building)
-        .filter_map(|e| Some((e, order(e.object.id)?)))
-        .min_by_key(|(e, _)| (u.pos.d(e.center()), e.object.id));
-    if let Some((_, a)) = soldier {
-        return Some(a);
-    }
-    t.intel
-        .targets
-        .iter()
-        .filter(|e| ashore && near(e, REACH) && e.stats.building)
-        .filter_map(|e| Some((e, order(e.object.id)?)))
-        .max_by_key(|(e, _)| {
-            let shot = e.stats.primary;
-            let menace = menace(t.book.kind(e.object.code), shot.base, shot.reload, 180);
-            (
-                menace - 60 * i64::from(u.pos.d(e.center()).isqrt()),
-                std::cmp::Reverse(e.object.id),
-            )
-        })
-        .map(|x| x.1)
+/// Cells between the target and the points that are tried for a meeting place.
+fn steps(way: i32) -> impl Iterator<Item = i32> {
+    (OFFING..way - RING).step_by(6)
 }
 
 /// Where the group meets before it goes in: on the way, out of reach of the
-/// guns that are known.
-fn offing(t: &Turn, goal: Cell, port: Cell) -> Option<Cell> {
+/// guns that are known. Nobody can tell whether unseen ground is water or a
+/// cliff, so the group sails to the last known water and looks on from there.
+/// The second value tells whether this is the meeting place itself.
+fn offing(t: &Turn, goal: Cell, port: Cell) -> Option<(Cell, bool)> {
     let way = goal.d(port).isqrt();
     if way <= OFFING + RING {
         return None;
     }
-    let at = |a: i32, b: i32| a + (b - a) * OFFING / way.max(1);
-    let p = Cell(at(goal.0, port.0), at(goal.1, port.1));
-    (-6..=6)
-        .flat_map(|x| (-6..=6).map(move |y| Cell(p.0 + x, p.1 + y)))
-        .filter(|&c| t.map.in_playfield(c) && (water(t.map, c) || t.map.walk(c)))
-        .filter(|&c| {
-            !t.intel
-                .knowledge
-                .contacts
-                .iter()
-                .any(|k| k.fixed && !afar(k.cell, c, 10))
-        })
-        .min_by_key(|&c| (c.d(p), c))
-        .or(Some(p))
+    let free = |c: Cell| {
+        !t.intel
+            .knowledge
+            .contacts
+            .iter()
+            .any(|k| k.fixed && !afar(k.cell, c, 10))
+    };
+    steps(way).find_map(|out| {
+        let at = |a: i32, b: i32| a + (b - a) * out / way;
+        let p = Cell(at(goal.0, port.0), at(goal.1, port.1));
+        (-6..=6)
+            .flat_map(|x| (-6..=6).map(move |y| Cell(p.0 + x, p.1 + y)))
+            .filter(|&c| t.map.in_playfield(c) && water(t.map, c) && free(c))
+            .min_by_key(|&c| (c.d(p), c))
+            .map(|c| (c, out <= OFFING + 6))
+    })
 }
 
 /// The next building to take: near, and with few guns around it.
-fn goal(t: &Turn, from: Cell) -> Option<Cell> {
+pub(super) fn goal(t: &Turn, from: Cell) -> Option<Cell> {
     t.intel
         .knowledge
         .contacts
@@ -232,6 +217,11 @@ impl Landing {
         self.target.filter(|_| self.sailing)
     }
 
+    /// Where the others wait for the robots, until all go in together.
+    pub(super) fn rally(&self) -> Option<Cell> {
+        self.rally.filter(|_| self.sailing)
+    }
+
     pub(super) fn plan<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
         if !t.policy.knobs.on("sea-landing") || !crate::economy::harbour::active(t) {
             self.sailing = false;
@@ -241,7 +231,7 @@ impl Landing {
             .ids
             .units
             .iter()
-            .filter(|(_, u)| [ROBOT, JET].contains(&u.code) || COMMANDOS.contains(&u.code))
+            .filter(|(_, u)| [ROBOT, JET].contains(&u.code))
             .filter(|(id, u)| !busy(**id, **u, tasks, out))
             .map(|(&id, &u)| (id, u, t.book.profile(u)))
             .collect();
@@ -274,15 +264,35 @@ impl Landing {
         self.target = target;
         let foe = target.map_or(0, |p| defenders(t, p));
         // Losses at home do not start the waiting over again.
-        let few = robots < if self.ready.is_some() { SOME } else { CREW };
+        let full = if crate::economy::harbour::rush(t) {
+            VANGUARD
+        } else {
+            CREW
+        };
+        let few = robots
+            < if self.ready.is_some() {
+                SOME.min(full)
+            } else {
+                full
+            };
         if few || self.sailing {
             self.ready = None;
         } else if self.ready.is_none() {
             self.ready = Some(t.w.frame);
         }
         let waited = self.ready.map_or(0, |at| t.w.frame.saturating_sub(at));
-        self.sailing =
-            target.is_some() && sails(self.sailing, robots, own, foe, water_held(t), waited);
+        // An engine only grows stronger while the group crosses the water twice.
+        let committed = self.assault && robots > 0 && crate::economy::harbour::rush(t);
+        self.sailing = target.is_some()
+            && (committed
+                || sails(
+                    self.sailing,
+                    (robots, full),
+                    own,
+                    foe,
+                    water_held(t),
+                    waited,
+                ));
         let port =
             t.w.bases
                 .iter()
@@ -295,14 +305,28 @@ impl Landing {
         let offing = target
             .filter(|_| self.sailing && t.policy.knobs.on("sea-forming"))
             .and_then(|p| offing(t, p, port));
-        if let Some(rally) = offing
+        if let Some((rally, last)) = offing
             && !self.assault
         {
-            let since = *self.forming.get_or_insert(t.w.frame);
+            let since = if last {
+                *self.forming.get_or_insert(t.w.frame)
+            } else {
+                t.w.frame
+            };
+            // The swimmers take twice as long, and they are worth the wait.
+            let men: Vec<Cell> =
+                t.w.units
+                    .iter()
+                    .filter(|u| COMMANDOS.contains(&u.code) && afar(u.pos, home, HOME))
+                    .map(|u| u.pos)
+                    .collect();
             let near = ashore
                 .iter()
-                .filter(|x| !afar(x.1.pos, rally, RING))
+                .map(|x| x.1.pos)
+                .chain(men.iter().copied())
+                .filter(|&p| !afar(p, rally, RING))
                 .count();
+            let robots = robots + men.len();
             let engaged = ashore
                 .iter()
                 .filter(|x| {
@@ -316,6 +340,8 @@ impl Landing {
                     })
                 })
                 .count();
+            // Fire that already falls ends the waiting anywhere on the way.
+            let near = if last { near } else { 0 };
             self.assault = formed(near, robots, t.w.frame.saturating_sub(since), engaged);
         } else if !self.sailing {
             self.assault = false;
@@ -323,6 +349,8 @@ impl Landing {
         } else {
             self.assault = true;
         }
+        let offing = offing.map(|x| x.0);
+        self.rally = offing.filter(|_| !self.assault);
         // Robots that stand together ashore shoot at the same thing.
         let shared = t
             .intel
@@ -374,15 +402,6 @@ impl Landing {
             let shared =
                 shared.filter(|e| u.code == ROBOT && far && !afar(u.pos, e.center(), SIGHT));
             let hold = self.sailing && !self.assault && far;
-            if COMMANDOS.contains(&u.code)
-                && !hold
-                && let Some(a) = raid(t, u, self.assault && far)
-            {
-                tasks.occupied.insert(id);
-                tasks.events.push("landing_raid");
-                out.push((216, Intent::Offered(a)));
-                continue;
-            }
             // Eight shots kill a soldier, and so does one pass over them.
             if u.code == ROBOT
                 && t.policy.knobs.on("robot-crush")
@@ -447,26 +466,37 @@ mod tests {
     use super::*;
 
     #[test]
+    fn meeting_points_lie_between_the_guns_and_home() {
+        assert_eq!(steps(60).collect::<Vec<_>>(), [17, 23, 29, 35, 41, 47]);
+        assert_eq!(steps(OFFING + RING).count(), 0, "too near for a stop");
+    }
+
+    #[test]
     fn a_small_or_weak_group_stays_at_home() {
-        assert!(sails(false, CREW, 100, 0, true, 0));
-        assert!(!sails(false, CREW - 1, 100, 0, true, 0), "too few");
+        assert!(sails(false, (CREW, CREW), 100, 0, true, 0));
+        assert!(!sails(false, (CREW - 1, CREW), 100, 0, true, 0), "too few");
+        assert!(sails(false, (VANGUARD, VANGUARD), 100, 0, true, 0));
+        assert!(!sails(false, (VANGUARD - 1, VANGUARD), 100, 0, true, 9_000));
         assert!(
-            !sails(false, SOME - 1, 100, 0, true, 9_000),
+            !sails(false, (SOME - 1, CREW), 100, 0, true, 9_000),
             "still too few"
         );
         assert!(
-            !sails(false, CREW, 100, 90, true, 0),
+            !sails(false, (CREW, CREW), 100, 90, true, 0),
             "the odds are too close"
         );
-        assert!(sails(false, CREW, 100, 80, true, 0));
-        assert!(!sails(false, CREW, 100, 0, false, 0), "ships own the water");
+        assert!(sails(false, (CREW, CREW), 100, 80, true, 0));
+        assert!(
+            !sails(false, (CREW, CREW), 100, 0, false, 0),
+            "ships own the water"
+        );
     }
 
     #[test]
     fn a_waiting_group_asks_for_less_and_less_but_never_for_a_lost_fight() {
-        assert!(sails(false, 9, 100, 90, true, PATIENCE));
-        assert!(sails(false, 9, 100, 150, true, 6 * PATIENCE));
-        assert!(!sails(false, 9, 100, 170, true, 60 * PATIENCE));
+        assert!(sails(false, (9, CREW), 100, 90, true, PATIENCE));
+        assert!(sails(false, (9, CREW), 100, 150, true, 6 * PATIENCE));
+        assert!(!sails(false, (9, CREW), 100, 170, true, 60 * PATIENCE));
     }
 
     #[test]
@@ -497,8 +527,8 @@ mod tests {
 
     #[test]
     fn a_sailing_group_turns_around_only_when_it_is_lost() {
-        assert!(sails(true, 3, 100, 160, false, 0));
-        assert!(!sails(true, 3, 100, 170, true, 0));
-        assert!(!sails(true, 0, 0, 0, true, 0));
+        assert!(sails(true, (3, CREW), 100, 160, false, 0));
+        assert!(!sails(true, (3, CREW), 100, 170, true, 0));
+        assert!(!sails(true, (0, CREW), 0, 0, true, 0));
     }
 }
