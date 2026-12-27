@@ -47,7 +47,7 @@ fn choose(lines: &[Line], cash: i32, margin: bool) -> Vec<bool> {
     runs
 }
 
-fn weight(t: &Turn, m: &Investment, code: &str, category: &str, pressed: bool) -> i32 {
+pub(super) fn weight(t: &Turn, m: &Investment, code: &str, category: &str, pressed: bool) -> i32 {
     if let Some(rank) = harbour::weight(t, m, code) {
         return rank;
     }

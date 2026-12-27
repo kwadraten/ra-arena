@@ -3,6 +3,7 @@
 //! The purse goes into one chain up to the lab first, then into the ships.
 use super::*;
 use crate::{airsea::water, campaign::Opening, combat::Activity, investment::Investment};
+use serde_json::Value;
 
 const DOLPHIN: &str = "DLPH";
 const DESTROYER: &str = "DEST";
@@ -415,8 +416,15 @@ pub(crate) fn lookout(t: &Turn) -> Option<Cell> {
 }
 
 /// A finished yard without a site blocks the lane of every other building.
-pub(super) fn release<'a>(t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
+pub(super) fn release<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &mut Activity, out: &mut Plan<'a>) {
     if !active(t) {
+        return;
+    }
+    if t.policy.knobs.on("slip-order")
+        && let Some(x) = jam(t, m)
+    {
+        out.push((251, Offered(x)));
+        a.events.push("harbour_reorder");
         return;
     }
     // The yard builds one ship at a time. A carrier on the slip keeps five
@@ -451,6 +459,36 @@ pub(super) fn release<'a>(t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>
         out.push((251, Offered(x)));
         a.events.push("harbour_release");
     }
+}
+
+/// The order to take a held ship off the slip while a more useful one waits
+/// behind it. The yard serves its list in the order in which it was written.
+fn jam<'a>(t: &Turn<'_, 'a>, m: &Investment) -> Option<&'a Value> {
+    let lane: Vec<&Value> = list(t.w.view, "production")
+        .iter()
+        .filter(|q| {
+            let s = t.book.get(text(q, "type"), text(q, "category"), 0, None);
+            s.naval && !s.building
+        })
+        .collect();
+    let (&head, behind) = lane.split_first()?;
+    let weight = |q: &Value| focus::weight(t, m, text(q, "type"), text(q, "category"), false);
+    let best = behind.iter().map(|q| weight(q)).max()?;
+    if text(head, "state") != "paused"
+        || !steps_aside(num(head, "progress").unwrap_or(100), weight(head), best)
+    {
+        return None;
+    }
+    t.w.offers
+        .iter()
+        .copied()
+        .find(|x| x["kind"] == "cancel" && x["type"] == head["type"])
+}
+
+/// Whether a held ship at this percentage makes room for a better one. Its
+/// price comes back, so only the time is lost.
+fn steps_aside(percent: i32, weight: i32, best: i32) -> bool {
+    yields(percent) && best > weight
 }
 
 /// Whether a ship on the slip gives way. A nearly finished one is launched.
@@ -1215,6 +1253,14 @@ mod tests {
         assert!(pays(11_000, false) && !pays(11_000, true));
         assert!(pays(SPENT, true));
         assert!(!pays(FETCH + 1, false) && !pays(FETCH + 1, true));
+    }
+
+    #[test]
+    fn a_held_destroyer_makes_room_for_the_boat() {
+        assert!(steps_aside(7, 3, 9));
+        assert!(!steps_aside(60, 3, 9), "nearly afloat");
+        assert!(!steps_aside(7, 9, 9), "nothing better waits");
+        assert!(!steps_aside(7, 5, 3));
     }
 
     #[test]

@@ -62,6 +62,7 @@ mod tracking;
 mod valuation;
 mod watch;
 mod world;
+mod zones;
 use serde_json::Value;
 use std::io::{self, Write};
 use world::*;
@@ -99,6 +100,7 @@ struct Bot {
     outpost: outpost::Outpost,
     resources: macro_budget::Ledger,
     territory: territory::Survey,
+    zones: zones::Zones,
     room: room::Room,
     mode_only: bool,
     registry: tracking::Registry,
@@ -430,6 +432,7 @@ impl Bot {
         );
         self.intercept.plan(&turn, &mut tasks, &mut plan);
         tasks.extension = extension::assess(&turn, &self.investment, &self.production);
+        tasks.zones = self.zones.plan(&turn, &mut tasks.events);
         self.clearance.plan(
             &turn,
             &self.investment,
@@ -728,6 +731,7 @@ impl Bot {
                     data["productionSearch"] = search;
                 }
                 data["extension"] = tasks.extension.diagnostic();
+                data["zones"] = tasks.zones.diagnostic();
             }
             data["calibration"] = self.combat.calibration.diagnostics();
             if w.frame % 256 < 16 {

@@ -657,6 +657,7 @@ pub fn plan<'a>(
                     + tasks.screen.bias(turn, code, p)
                     + crate::outpost::bias(turn, market, code, p)
                     + tasks.extension.bias(code, p)
+                    + tasks.zones.bias(turn, code, p)
                     + if layout.is_some() {
                         0
                     } else {
@@ -668,7 +669,7 @@ pub fn plan<'a>(
         }
     }
     liquidate::plan(turn, market, production, tasks, out);
-    harbour::release(turn, tasks, out);
+    harbour::release(turn, market, tasks, out);
     let focus = focus::plan(turn, market, tasks, out);
     for &a in &w.offers {
         if a["kind"] == "resume"
@@ -825,6 +826,12 @@ pub fn plan<'a>(
     }
     if let Some(code) = market.second_income_order() {
         want(231, &[code]);
+    }
+    if let Some(code) = &tasks.zones.need
+        && !market.imminent
+    {
+        // After the workers and before more tanks.
+        want(222, &[code.as_str()]);
     }
     if let Some((priority, code)) = tasks.extension.request {
         want(priority, &[code]);

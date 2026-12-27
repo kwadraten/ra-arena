@@ -14,3 +14,4 @@ pub mod reactions;
 pub mod seat;
 pub mod style;
 pub mod timing;
+pub mod zone;
