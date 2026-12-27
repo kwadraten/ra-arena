@@ -120,3 +120,54 @@ fn only_units_that_call_planes_are_left_out() {
     assert!(!calls_planes(&book, "HTNK"));
     assert!(!calls_planes(&book, "UNKNOWN"));
 }
+
+#[test]
+fn national_armor_respects_the_current_line_ranking_and_recovers() {
+    use crate::{
+        campaign::Country,
+        exchange::procurement::{Review, Table},
+    };
+    for (country, special, line) in [
+        (Country::Germany, "TNKD", "MTNK"),
+        (Country::Russia, "TTNK", "HTNK"),
+    ] {
+        let mut prices = Table::default();
+        let pick = |t: &Table| national_tank(country, t, t.best_line());
+        assert_eq!(pick(&prices), Some(special), "{country:?} no reviews");
+        let evaluated = |gain| Review {
+            admitted: gain > 0,
+            benefit: gain,
+            cost: 1000,
+            targets: 1,
+            scenarios: 2,
+            ..Review::default()
+        };
+        prices.rows.insert(special.into(), evaluated(0));
+        assert_eq!(pick(&prices), None, "{country:?} unfavorable exchange");
+        prices.rows.insert(line.into(), evaluated(800));
+        prices.rows.insert(special.into(), evaluated(400));
+        assert_eq!(pick(&prices), None, "{country:?} main tank better");
+        prices.rows.insert(special.into(), evaluated(900));
+        assert_eq!(pick(&prices), Some(special), "{country:?} opportunity");
+        prices.rows.get_mut(special).unwrap().timing = 1024;
+        assert_eq!(pick(&prices), None, "{country:?} slow queue");
+        prices.rows.insert(special.into(), Review::default());
+        assert_eq!(
+            pick(&prices),
+            Some(special),
+            "{country:?} no comparable targets"
+        );
+    }
+    for country in [
+        Country::Unknown,
+        Country::Iraq,
+        Country::Korea,
+        Country::Yuri,
+    ] {
+        assert_eq!(
+            national_tank(country, &Table::default(), None),
+            None,
+            "{country:?}"
+        );
+    }
+}

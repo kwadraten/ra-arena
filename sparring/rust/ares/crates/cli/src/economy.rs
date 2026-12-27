@@ -385,6 +385,18 @@ fn placement(
     at.d(w.home) + penalty + threat * 6
 }
 
+/// A national bonus must not overturn a measured exchange. When the
+/// simulation has no comparable pair, leave the ordinary quota in charge.
+fn national_tank(
+    country: crate::campaign::Country,
+    prices: &crate::exchange::procurement::Table,
+    best_line: Option<&str>,
+) -> Option<&'static str> {
+    let code = country.signature().filter(|c| TANK.contains(c))?;
+    let measured = prices.rows.get(code).is_some_and(|r| r.targets > 0);
+    (!measured || best_line == Some(code)).then_some(code)
+}
+
 fn choose_tank<'a>(turn: &Turn<'_, 'a>, codes: &[&'static str]) -> Option<&'static str> {
     let w = turn.w;
     let econ = EconomyPolicy::read(&turn.policy.knobs);
@@ -924,9 +936,9 @@ pub fn plan<'a>(
         P::EconomyReserveCalm
     });
 
-    let primary = prices
-        .best_line()
-        .or_else(|| choose_tank(turn, &["HTNK", "MTNK", "LTNK", "TTNK", "TNKD", "APOC"]));
+    let best_line = prices.best_line();
+    let primary =
+        best_line.or_else(|| choose_tank(turn, &["HTNK", "MTNK", "LTNK", "TTNK", "TNKD", "APOC"]));
     let mut advice = if turn.policy.knobs.on("economy") && !market.selling {
         crate::capacity::assess(turn, production, primary, reserve)
     } else {
@@ -1332,8 +1344,24 @@ pub fn plan<'a>(
         {
             want(229, &[crate::knowledge::DRONE_CODE]);
         }
-        if tanks >= 3 && n(&["TTNK", "TNKD"]) < 1 + tanks / 6 && cash > 1300 {
-            want(227, &["TTNK", "TNKD"]);
+        if tanks >= 2
+            && let Some(code) = national_tank(directive.country, &prices, best_line)
+        {
+            let owned = n(&[code]);
+            if tanks >= 3 && owned < 1 + tanks / 6 && cash > 1300 {
+                want(227, &[code]);
+            } else if owned == 0
+                && directive.phase != Phase::Rebuild
+                && cash >= book.get(code, "vehicle", 0, None).price.max(200)
+                && (matches!(directive.counter, Strategy::Rush | Strategy::MassArmor)
+                    || turn
+                        .intel
+                        .targets
+                        .iter()
+                        .any(|t| t.enemy && TANK.contains(&t.object.code)))
+            {
+                want(225, &[code]);
+            }
         }
         if !(island_mode && has_port && w.count(crate::knowledge::SEA_CAPITAL_CODES) < 3)
             && tanks >= 2
@@ -1470,14 +1498,6 @@ pub fn plan<'a>(
             let profile = turn.book.get(signature, "", 0, None);
             let applicable = match directive.country {
                 Country::Britain | Country::Iraq => seen_foot,
-                Country::Germany | Country::Russia => {
-                    matches!(directive.counter, Strategy::Rush | Strategy::MassArmor)
-                        || turn
-                            .intel
-                            .targets
-                            .iter()
-                            .any(|t| t.enemy && TANK.contains(&t.object.code))
-                }
                 Country::France => {
                     n(&radar) > 0
                         && slack >= 100
@@ -1492,7 +1512,8 @@ pub fn plan<'a>(
                     .targets
                     .iter()
                     .any(|t| t.enemy && profile.can_control(&t.stats)),
-                Country::Korea | Country::Unknown => false,
+                // Armor and aircraft are already ranked in their own queues.
+                Country::Korea | Country::Germany | Country::Russia | Country::Unknown => false,
             };
             if applicable
                 && cash >= profile.price.max(200)
