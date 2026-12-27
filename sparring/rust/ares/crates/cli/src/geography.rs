@@ -110,6 +110,9 @@ pub struct Geography {
     dirty: bool,
     dist: Vec<u16>,
     pub front: Vec<Cell>,
+    /// Ore as it was seen last. The view only lists cells in sight, so a field
+    /// that nobody works at the moment would look empty.
+    pub ore: std::collections::BTreeMap<Cell, i64>,
 }
 impl Default for Geography {
     fn default() -> Self {
@@ -134,6 +137,7 @@ impl Default for Geography {
             dirty: true,
             dist: vec![u16::MAX; WIDTH * WIDTH],
             front: vec![],
+            ore: Default::default(),
         }
     }
 }
@@ -217,6 +221,18 @@ impl Geography {
     }
     pub fn land_reachable(&self, p: Cell) -> bool {
         idx(p).is_some_and(|i| self.dist[i] != u16::MAX)
+    }
+    /// The part of a listed field that still lies in the dark.
+    pub fn hidden_ore(&self, field: Cell, worth: i64) -> i64 {
+        const R: i32 = 7;
+        let disc = || {
+            (-R..=R)
+                .flat_map(|x| (-R..=R).map(move |y| (x, y)))
+                .filter(|(x, y)| x * x + y * y <= R * R)
+                .map(|(x, y)| Cell(field.0 + x, field.1 + y))
+        };
+        let dark = disc().filter(|&c| !self.has_observed_terrain(c)).count() as i64;
+        worth * dark / disc().count() as i64
     }
     pub fn has_observed_terrain(&self, p: Cell) -> bool {
         idx(p).is_some_and(|i| self.land[i] != UNKNOWN)
@@ -432,6 +448,10 @@ impl Geography {
                 if let Some(f) = num(c, "siteFlags") {
                     self.describe(p, f);
                 }
+                match c["ore"].as_i64().filter(|&n| k == 5 && n > 0) {
+                    Some(n) => self.ore.insert(p, n),
+                    None => self.ore.remove(&p),
+                };
                 self.learn(idx(p).unwrap(), k as u8);
                 self.visible_at[idx(p).unwrap()] = self.revision;
                 self.last_seen[idx(p).unwrap()] = w.frame.saturating_add(1);
@@ -572,6 +592,31 @@ mod edge_tests {
         };
         g.update(&World::read(&v).unwrap());
         g
+    }
+
+    #[test]
+    fn ore_out_of_sight_is_still_there() {
+        let look = |cells: Value| {
+            json!({"tick":1,"frame":16,"rally":[20,20],"buildings":[],"actions":[],"units":[],
+                "enemies":[],"neutralBuildings":[],"production":[],"exploredTerrain":[],
+                "terrain":cells})
+        };
+        let mut g = Geography::default();
+        let field = Cell(30, 30);
+        assert_eq!(g.hidden_ore(field, 40_000), 40_000, "nobody has looked");
+        let lit: Vec<Value> = (20..=40)
+            .flat_map(|x| (20..=30).map(move |y| json!({"x":x,"y":y,"kind":5,"ore":100})))
+            .collect();
+        g.update(&World::read(&look(json!(lit))).unwrap());
+        let known = g.ore.values().sum::<i64>();
+        assert_eq!(known, 21 * 11 * 100);
+        let dark = g.hidden_ore(field, 40_000);
+        assert!((15_000..20_000).contains(&dark), "{dark} on the far side");
+        // The workers leave, and one cell was emptied before their eyes.
+        let gone = look(json!([{"x":20,"y":20,"kind":0}]));
+        g.update(&World::read(&gone).unwrap());
+        assert_eq!(g.ore.values().sum::<i64>(), known - 100);
+        assert_eq!(g.hidden_ore(field, 40_000), dark, "seen is seen");
     }
 
     #[test]

@@ -894,13 +894,22 @@ pub(super) fn requests(t: &Turn, m: &Investment) -> Vec<(u8, String)> {
 
 /// Credits that lie on the home island. Nothing grows back fast enough, so
 /// this is what the whole game is paid with.
-pub(super) fn stock(t: &Turn) -> i64 {
-    let seen = list(t.w.view, "terrain")
-        .iter()
-        .filter(|c| c["kind"] == 5)
-        .filter(|c| Cell::at(c).is_some_and(|p| p.d(t.w.home) <= FIELD * FIELD))
-        .filter_map(|c| c["ore"].as_i64())
-        .sum();
+pub(crate) fn stock(t: &Turn) -> i64 {
+    let near = |p: Cell| p.d(t.w.home) <= FIELD * FIELD;
+    let seen = if t.policy.knobs.on("ore-memory") {
+        // The richest field of one map was taken for a third of its worth, and
+        // two workers had to pay for the whole game.
+        let known = t.map.ore.iter().filter(|x| near(*x.0)).map(|x| x.1);
+        let listed = t.map.atlas.lodes.iter().filter(|x| near(x.0));
+        known.sum::<i64>() + listed.map(|x| t.map.hidden_ore(x.0, x.1)).sum::<i64>()
+    } else {
+        list(t.w.view, "terrain")
+            .iter()
+            .filter(|c| c["kind"] == 5)
+            .filter(|c| Cell::at(c).is_some_and(near))
+            .filter_map(|c| c["ore"].as_i64())
+            .sum()
+    };
     if t.policy.knobs.on("ore-prior") {
         prospect(seen, t.w.frame)
     } else {

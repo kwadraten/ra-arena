@@ -191,6 +191,7 @@ pub const MODULES: &[&str] = &[
     "slip-order",
     "shore-prior",
     "ore-prior",
+    "ore-memory",
     "ore-colony",
     "idle-money",
     "fort-weight",

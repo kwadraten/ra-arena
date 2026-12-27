@@ -109,8 +109,11 @@ pub struct Colony {
     site: Option<(Cell, Cell)>,
 }
 
-/// All ore in view, read once for all fields.
+/// All ore that is known, read once for all fields.
 fn survey(t: &Turn) -> Vec<(Cell, i64)> {
+    if t.policy.knobs.on("ore-memory") {
+        return t.map.ore.iter().map(|(&p, &n)| (p, n)).collect();
+    }
     list(t.w.view, "terrain")
         .iter()
         .filter(|c| c["kind"] == 5)
@@ -124,6 +127,15 @@ fn ore(lots: &[(Cell, i64)], at: Cell, r: i32) -> i64 {
     near.map(|x| x.1).sum()
 }
 
+/// Ore that the base mines itself.
+fn home_ore(t: &Turn, lots: &[(Cell, i64)]) -> i64 {
+    if t.policy.knobs.on("ore-memory") {
+        crate::economy::harbour::stock(t)
+    } else {
+        ore(lots, t.w.home, HOME)
+    }
+}
+
 /// Fields away from home with the ore that is left in them. The map book fills
 /// in what nobody has seen yet.
 fn fields(t: &Turn, lots: &[(Cell, i64)]) -> Vec<(Cell, i64)> {
@@ -134,8 +146,14 @@ fn fields(t: &Turn, lots: &[(Cell, i64)]) -> Vec<(Cell, i64)> {
         if near(p, t.w.home, HOME) || out.iter().any(|x| near(x.0, p, FIELD)) {
             continue;
         }
-        let (left, known) = (ore(lots, p, FIELD), t.map.has_observed_terrain(p));
-        out.push((p, if known { left } else { left.max(prior) }));
+        let left = ore(lots, p, FIELD);
+        out.push(if t.policy.knobs.on("ore-memory") {
+            (p, left + t.map.hidden_ore(p, prior))
+        } else if t.map.has_observed_terrain(p) {
+            (p, left)
+        } else {
+            (p, left.max(prior))
+        });
     }
     out
 }
@@ -184,7 +202,7 @@ impl Colony {
             .filter(|x| x.1 >= DREGS && works(x.0))
             .map(|x| x.0)
             .collect();
-        let home = ore(&lots, t.w.home, HOME);
+        let home = home_ore(t, &lots);
         let workers = t.w.count_codes(t.book.codes_of_role(Role::Miner));
         let Some((code, price)) = t.book.codes_of_kind(Kind::Refinery).iter().find_map(|c| {
             let known = t.w.offers.iter().any(|o| {
@@ -275,7 +293,7 @@ impl Colony {
             return;
         }
         let there = workers.iter().filter(|x| over(&x.1)).count() + self.jumps.len();
-        let home = ore(&lots, t.w.home, HOME);
+        let home = home_ore(t, &lots);
         if there >= share(workers.len(), home, left) {
             return;
         }
