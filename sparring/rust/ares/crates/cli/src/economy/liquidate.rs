@@ -57,6 +57,7 @@ pub(super) fn plan<'a>(
     for q in list(t.w.view, "production") {
         if matches!(text(q, "category"), "building")
             && !keeps(t, text(q, "type"))
+            && !a.colony.wants(text(q, "type"))
             && let Some(x) = t.w.offers.iter().find(|x| {
                 x["kind"] == "cancel" && x["category"] == q["category"] && x["type"] == q["type"]
             })
@@ -74,7 +75,7 @@ pub(super) fn plan<'a>(
     let sale =
         t.w.bases
             .iter()
-            .filter(|b| !a.retiring.contains(&b.pos))
+            .filter(|b| !a.retiring.contains(&b.pos) && !a.colony.holds(b.pos))
             .filter_map(|&b| {
                 let kind = t.book.kind(b.code);
                 if harbour::vital(t, kind) {

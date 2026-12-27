@@ -659,6 +659,7 @@ pub fn plan<'a>(
                     + crate::outpost::bias(turn, market, code, p)
                     + tasks.extension.bias(code, p)
                     + tasks.zones.bias(turn, code, p)
+                    + tasks.colony.bias(code, p)
                     + harbour::shelter(turn, code, p)
                     + if layout.is_some() {
                         0
@@ -839,6 +840,11 @@ pub fn plan<'a>(
     {
         // After the workers and before more tanks.
         want(222, &[code.as_str()]);
+    }
+    if let Some(code) = &tasks.colony.need
+        && !market.imminent
+    {
+        want(243, &[code.as_str()]);
     }
     if let Some((priority, code)) = tasks.extension.request {
         want(priority, &[code]);
@@ -1647,10 +1653,10 @@ pub fn plan<'a>(
     }
     requests.retain(|r| !armor::premature(turn, &r.code));
     if harbour::active(turn) {
-        requests.retain(|r| harbour::keeps(turn, market, &r.code));
+        requests.retain(|r| tasks.colony.wants(&r.code) || harbour::keeps(turn, market, &r.code));
     }
     if liquidate::over(turn, production) {
-        requests.retain(|r| liquidate::keeps(turn, &r.code));
+        requests.retain(|r| tasks.colony.wants(&r.code) || liquidate::keeps(turn, &r.code));
     }
     requests.retain(|r| !turn.policy.knobs.on("no-airstrike") || !calls_planes(book, &r.code));
     // A deeper queue lets different items overlap, but a need already covered

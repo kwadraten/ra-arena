@@ -52,6 +52,7 @@ pub struct Activity {
     pub drops: crate::provenance::DropStatus,
     pub extension: crate::extension::Extension,
     pub zones: crate::zones::Advice,
+    pub colony: crate::colony::Advice,
     /// Only this decision's high-priority, in-range fire. Never confirms damage.
     pub static_damage: BTreeMap<String, i32>,
     pub static_cells: BTreeSet<Cell>,

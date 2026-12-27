@@ -137,6 +137,8 @@ pub struct Intel<'a> {
     /// Quantized, unlabelled points. Nearby points influence search order only.
     pub projectiles: Vec<Cell>,
     pub lurker: crate::lurker::Advice,
+    /// Groups of robots were lost on the other shore.
+    pub repelled: bool,
     pub timers: usize,
     pub targets: Vec<Target<'a>>,
     index: BTreeMap<&'a str, usize>,
@@ -365,6 +367,7 @@ impl<'a> Intel<'a> {
             directive: Default::default(),
             projectiles,
             lurker: Default::default(),
+            repelled: false,
             timers: timers.len(),
         }
     }

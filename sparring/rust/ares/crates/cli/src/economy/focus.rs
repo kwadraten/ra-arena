@@ -98,7 +98,11 @@ pub(super) fn plan<'a>(
                 let done = num(q, "progress").unwrap_or(0);
                 let line = Line {
                     rest: specialist::rest(s.price, Some(done)),
-                    weight: weight(t, m, code, category, pressed),
+                    weight: if a.colony.wants(code) {
+                        9
+                    } else {
+                        weight(t, m, code, category, pressed)
+                    },
                 };
                 (category, line)
             })

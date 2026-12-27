@@ -24,6 +24,9 @@ pub struct Page {
     wells: &'static [Drive],
     /// Derricks on the islets in between. Only a boat gets there.
     islets: &'static [(i32, i32)],
+    /// Middle of each ore field with its value, for maps on which a boat
+    /// decides who gets the fields of the empty seats.
+    lodes: &'static [((i32, i32), i32)],
 }
 
 /// A rich field in the middle. With starting units the yard goes there first.
@@ -65,6 +68,15 @@ const PAGES: &[Page] = &[
             ((106, 141), (83, 136)),
         ],
         islets: &[],
+        lodes: &[
+            ((62, 83), 40_250),
+            ((99, 47), 23_675),
+            ((144, 86), 21_950),
+            ((118, 134), 20_300),
+            ((93, 136), 19_325),
+            ((96, 66), 18_975),
+            ((141, 112), 17_825),
+        ],
     },
     Page {
         name: "XMP21S2",
@@ -81,6 +93,13 @@ const PAGES: &[Page] = &[
             (92, 34),
             (25, 101),
             (91, 166),
+        ],
+        lodes: &[
+            ((125, 108), 21_825),
+            ((68, 90), 21_800),
+            ((83, 142), 15_275),
+            ((68, 65), 13_800),
+            ((154, 106), 12_750),
         ],
     },
     Page {
@@ -104,6 +123,7 @@ const PAGES: &[Page] = &[
             (112, 51),
             (56, 116),
         ],
+        lodes: &[],
     },
     // The gems in the middle are worth about twice the ore next to any start.
     Page {
@@ -125,6 +145,7 @@ const PAGES: &[Page] = &[
         }),
         wells: &[],
         islets: &[],
+        lodes: &[],
     },
     // Two derricks lie behind each base, out of sight and off every road.
     Page {
@@ -139,6 +160,7 @@ const PAGES: &[Page] = &[
             ((89, 61), (78, 24)),
         ],
         islets: &[],
+        lodes: &[],
     },
     // One derrick stands in view of each base, the other one on its flank.
     Page {
@@ -153,6 +175,7 @@ const PAGES: &[Page] = &[
             ((82, 54), (86, 73)),
         ],
         islets: &[],
+        lodes: &[],
     },
 ];
 
@@ -237,6 +260,15 @@ impl Playbook {
                     .map(|&(x, y)| Cell(x, y))
                     .collect()
             })
+    }
+
+    /// Ore fields of the whole map with their value at the start.
+    pub fn lodes(&self) -> Vec<(Cell, i64)> {
+        let listed = self.page.map_or(&[][..], |p| p.lodes);
+        listed
+            .iter()
+            .map(|&((x, y), ore)| (Cell(x, y), i64::from(ore)))
+            .collect()
     }
 
     pub fn sea(&self) -> bool {
@@ -331,6 +363,26 @@ mod tests {
         assert!(book.islets(Cell(10, 10)).is_empty());
         book.announce(&json!({"map":{"name":"XMP32S8.MAP"}}));
         assert!(book.islets(Cell(39, 82)).is_empty());
+    }
+
+    #[test]
+    fn every_seat_at_sea_has_ore_of_its_own_on_the_page() {
+        let mut book = Playbook::default();
+        assert!(book.lodes().is_empty());
+        for name in ["XTsunami.MAP", "XMP21S2.MAP"] {
+            book.announce(&json!({"map":{"name":name}}));
+            let lodes = book.lodes();
+            assert!(lodes.iter().all(|x| x.1 >= 10_000), "{name}");
+            for p in PAGES.iter().filter(|p| name.starts_with(p.name)) {
+                assert!(p.sea && !p.camps.is_empty());
+                for &((x, y), _) in p.camps {
+                    let near = lodes.iter().any(|l| l.0.d(Cell(x, y)) <= 20 * 20);
+                    assert!(near, "{name} {x} {y}");
+                }
+            }
+        }
+        book.announce(&json!({"map":{"name":"Other.MAP"}}));
+        assert!(book.lodes().is_empty(), "nobody knows that map");
     }
 
     #[test]

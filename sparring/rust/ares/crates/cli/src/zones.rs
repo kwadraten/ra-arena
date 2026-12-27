@@ -272,6 +272,12 @@ impl Advice {
         json!({"zones":self.report,"need":self.need})
     }
 
+    /// The chance that this well falls while a purchase still has to pay.
+    pub fn risk(&self, well: Cell) -> f64 {
+        let known = self.risks.iter().find(|x| x.0 == well);
+        known.map_or(0.0, |x| x.1)
+    }
+
     /// Placement score, lower is better: the credits that a raid on the zone
     /// is likely to cost at this place, and the pull of the zone that waits for
     /// a gun. A refinery next to far ore has to be worth more than its risk.

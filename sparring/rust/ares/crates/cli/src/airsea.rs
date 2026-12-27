@@ -596,6 +596,11 @@ fn support(t: &Turn, p: Cell) -> bool {
 }
 
 impl AirSea {
+    /// Whether robots alone have failed on the other shore.
+    pub(crate) fn repelled(&self) -> bool {
+        self.landing.repelled()
+    }
+
     /// Whether dolphins have a house of the enemy within reach.
     pub(crate) fn shells(&self) -> bool {
         self.pack.shells()

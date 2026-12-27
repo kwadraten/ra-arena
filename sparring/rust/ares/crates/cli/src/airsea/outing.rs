@@ -81,7 +81,7 @@ fn open(t: &Turn) -> Vec<Cell> {
 }
 
 /// The derricks of the next trip. Three in one place are worth a longer way.
-fn next(open: &[Cell], home: Cell) -> Vec<Cell> {
+fn next(open: &[Cell], home: Cell, ore: impl Fn(Cell) -> i64) -> Vec<Cell> {
     let group = |s: Cell| {
         let mut g: Vec<Cell> = open
             .iter()
@@ -94,7 +94,11 @@ fn next(open: &[Cell], home: Cell) -> Vec<Cell> {
     };
     open.iter()
         .map(|&s| (s, group(s)))
-        .min_by_key(|(s, g)| (s.d(home).isqrt() - 14 * (g.len() as i32 - 1), *s))
+        .min_by_key(|(s, g)| {
+            // A field beside the derrick is worth forty cells of way.
+            let ore = (ore(*s) / 500).min(40) as i32;
+            (s.d(home).isqrt() - 14 * (g.len() as i32 - 1) - ore, *s)
+        })
         .map_or(vec![], |x| x.1)
 }
 
@@ -194,6 +198,13 @@ impl Outing {
             self.step = Some((boat.pos, now));
         }
         let still = self.step.map_or(0, |s| now.saturating_sub(s.1));
+        let lode = |p: Cell| {
+            if t.policy.knobs.on("ore-colony") {
+                crate::colony::ore_beside(t, p)
+            } else {
+                0
+            }
+        };
         let reach: Vec<Cell> = sites
             .into_iter()
             .filter(|p| !self.lost.contains(p))
@@ -213,7 +224,7 @@ impl Outing {
         }
         match self.phase {
             Phase::Load => {
-                let trip = next(&reach, home);
+                let trip = next(&reach, home, lode);
                 let meet = waiting
                     .first()
                     .filter(|_| meets(self.hail, now))
@@ -272,7 +283,7 @@ impl Outing {
                 let Some(goal) = self
                     .goal
                     .filter(|g| reach.contains(g))
-                    .or_else(|| next(&reach, boat.pos).first().copied())
+                    .or_else(|| next(&reach, boat.pos, lode).first().copied())
                 else {
                     // Whoever is still on board waits at home for a new place.
                     self.phase = Phase::Load;
@@ -395,12 +406,15 @@ mod tests {
         let middle = [Cell(96, 95), Cell(90, 96), Cell(97, 90)];
         let mut all = vec![near];
         all.extend(middle);
-        let trip = next(&all, home);
+        let trip = next(&all, home, |_| 0);
         assert_eq!(trip.len(), 3);
         assert!(!trip.contains(&near));
+        // Ore beside the single one turns the boat around.
+        let ore = |p: Cell| if p == near { 20_000 } else { 0 };
+        assert_eq!(next(&all, home, ore), [near]);
         // Without them the single one is good enough.
-        assert_eq!(next(&[near], home), [near]);
-        assert!(next(&[], home).is_empty());
+        assert_eq!(next(&[near], home, |_| 0), [near]);
+        assert!(next(&[], home, |_| 0).is_empty());
     }
 
     #[test]
@@ -425,7 +439,7 @@ mod tests {
     #[test]
     fn a_crowded_field_fills_one_boat_only() {
         let field: Vec<Cell> = (0..6).map(|i| Cell(50 + i, 50)).collect();
-        assert_eq!(next(&field, Cell(20, 50)).len(), CREW);
+        assert_eq!(next(&field, Cell(20, 50), |_| 0).len(), CREW);
     }
 
     #[test]

@@ -13,6 +13,7 @@ use crate::{
 };
 use ares_tasks::Actor;
 
+mod lesson;
 mod search;
 
 const ROBOT: &str = "ROBO";
@@ -107,6 +108,7 @@ pub(super) struct Landing {
     /// The place off the shore while the group still gathers there.
     rally: Option<Cell>,
     search: search::Search,
+    lesson: lesson::Lesson,
 }
 
 /// Whether a group sails, with a wide band between start and retreat so that
@@ -266,6 +268,11 @@ impl Landing {
         self.target.filter(|_| self.sailing)
     }
 
+    /// Whether the last groups were lost on a shore that is too strong.
+    pub(super) fn repelled(&self) -> bool {
+        self.lesson.repelled()
+    }
+
     /// Where the others wait for the robots, until all go in together.
     pub(super) fn rally(&self) -> Option<Cell> {
         self.rally.filter(|_| self.sailing)
@@ -287,6 +294,10 @@ impl Landing {
         let robots = group.iter().filter(|x| x.1.code != JET).count();
         if robots == 0 {
             self.sailing = false;
+            // The last one of them is gone, which is the plainest lesson.
+            if self.lesson.follow(false, 0, 0, 0, t.w.frame) {
+                tasks.events.push("landing_lesson");
+            }
             return;
         }
         let home = t.w.home;
@@ -322,7 +333,12 @@ impl Landing {
             .map(|(_, u, s)| i64::from(strength(*s, u.hp.unwrap_or(100))))
             .sum();
         self.target = target;
-        let foe = target.map_or(0, |p| defenders(t, p));
+        let met = target.map_or(0, |p| defenders(t, p));
+        let foe = if t.policy.knobs.on("landing-memory") && !self.sailing {
+            self.lesson.opposition(met, t.w.frame)
+        } else {
+            met
+        };
         // Losses at home do not start the waiting over again.
         let full = if crate::economy::harbour::rush(t) {
             VANGUARD
@@ -359,6 +375,10 @@ impl Landing {
                     water_held(t),
                     waited,
                 ));
+        let beaten = (self.lesson).follow(self.sailing, robots, own, met, t.w.frame);
+        if beaten {
+            tasks.events.push("landing_lesson");
+        }
         let port =
             t.w.bases
                 .iter()

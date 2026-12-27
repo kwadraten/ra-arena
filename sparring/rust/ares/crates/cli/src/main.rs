@@ -7,6 +7,7 @@ mod calibration;
 mod campaign;
 mod capacity;
 mod chart;
+mod colony;
 mod combat;
 mod construction;
 mod disruption;
@@ -103,6 +104,7 @@ struct Bot {
     territory: territory::Survey,
     zones: zones::Zones,
     lurker: lurker::Lurker,
+    colony: colony::Colony,
     room: room::Room,
     mode_only: bool,
     registry: tracking::Registry,
@@ -180,6 +182,7 @@ impl Bot {
                 self.map.atlas.heart = self.playbook.heart(w.home);
                 self.map.atlas.islets = self.playbook.islets(w.home);
                 self.map.atlas.wells = self.playbook.wells(w.home);
+                self.map.atlas.lodes = self.playbook.lodes();
                 for p in self.playbook.wells(w.home) {
                     if self.policy.knobs.on("oil-page")
                         && !self.map.atlas.sites.iter().any(|s| s.1 == p)
@@ -330,6 +333,7 @@ impl Bot {
             intel.projectiles.clear();
         }
         intel.lurker = self.lurker.observe(&w, &self.book, &intel);
+        intel.repelled = self.policy.knobs.on("landing-memory") && self.airsea.repelled();
         let turn = combat::Turn {
             w: &w,
             map: &self.map,
@@ -395,6 +399,7 @@ impl Bot {
             policy: self.policy,
         };
         mark("campaign");
+        self.colony.plan(&turn, &mut tasks, &mut plan);
         self.investment.plan(
             &turn,
             &mut tasks,
@@ -436,6 +441,7 @@ impl Bot {
         self.intercept.plan(&turn, &mut tasks, &mut plan);
         tasks.extension = extension::assess(&turn, &self.investment, &self.production);
         tasks.zones = self.zones.plan(&turn, &mut tasks.events);
+        tasks.colony = self.colony.advise(&turn, |p| tasks.zones.risk(p));
         self.clearance.plan(
             &turn,
             &self.investment,
@@ -735,6 +741,7 @@ impl Bot {
                 }
                 data["extension"] = tasks.extension.diagnostic();
                 data["zones"] = tasks.zones.diagnostic();
+                data["colony"] = tasks.colony.diagnostic();
             }
             data["calibration"] = self.combat.calibration.diagnostics();
             if w.frame % 256 < 16 {

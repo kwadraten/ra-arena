@@ -87,6 +87,9 @@ struct Fleet {
     hulls: usize,
     /// Divers that are likely to exist by now, seen or not.
     unseen: usize,
+    /// More money lies around than the lanes can take.
+    idle: bool,
+    yards: usize,
 }
 
 /// Cells between the first yard and a dock that its neighbour rule still allows.
@@ -126,6 +129,8 @@ const SQUAD: usize = 4;
 
 /// Fixed guns that make a shore a fort.
 const FORT: usize = 5;
+/// What one coil or prism tower takes from robots in a hundred frames.
+const COIL: i32 = 220;
 
 /// Latest start of a quick crossing.
 const RUSH: u32 = 10_000;
@@ -213,6 +218,12 @@ fn boxes(f: Fleet) -> usize {
     }
 }
 
+/// Credits that no line of production is waiting for.
+const IDLE: i32 = 2_200;
+/// Robots that a full purse gathers before the next crossing.
+const HOST: usize = 30;
+const YARD: &str = "GAYARD";
+
 /// Whether the purse saves for decks. Robots that land under such guns are lost,
 /// and three of them cost as much as a carrier.
 fn saves(f: Fleet) -> bool {
@@ -288,10 +299,13 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
         if f.sky && (f.fort || f.besieged) && f.sams < 1 {
             out.push((241, SAM));
         }
-        if !f.control && !saves(f) {
+        if !f.control && (!saves(f) || f.idle) {
             out.push((237, CONTROL));
         }
-        if f.control && !saves(f) && f.robots < WAVE + 4 {
+        // One yard builds a carrier in twelve hundred frames. Money that is left
+        // over meanwhile does not have to wait for it.
+        let spares = f.idle && f.robots < HOST;
+        if f.control && (!saves(f) && f.robots < WAVE + 4 || spares) {
             out.push((if f.robots < WAVE { 235 } else { 229 }, ROBOT));
         }
         if f.robots >= WAVE / 2 && f.commandos < SWIMMERS {
@@ -318,6 +332,9 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
         if f.dolphins < 12 {
             out.push((228, DOLPHIN));
         }
+    }
+    if f.idle && f.yards == 1 {
+        out.push((234, YARD));
     }
     // Idle money sinks no ship, above all when no yard is left to build with.
     if f.rich && f.dolphins < 24 {
@@ -399,16 +416,35 @@ fn guardians(t: &Turn) -> bool {
         })
 }
 
+/// Hit points that a gun takes from robots in a hundred frames. A coil takes
+/// almost five times as much as a pillbox, so twelve pillboxes are no fortress.
+fn bite(damage: i32, reload: i32, body: i32) -> i32 {
+    damage.clamp(0, body.max(0)) * 100 / reload.max(1)
+}
+
 /// Whether the shore over there is too strong to land on. Decks strike from
 /// twenty-five cells, four times as far as a pillbox.
 fn fort(t: &Turn) -> bool {
     t.policy.knobs.on("fort-siege")
-        && (guardians(t) || {
-            let guns =
-                t.intel.knowledge.contacts.iter().filter(|c| {
-                    c.fixed && t.book.get(&c.code, &c.category, 0, None).primary.base > 0
+        && (guardians(t) || t.intel.repelled || {
+            let guns = (t.intel.knowledge.contacts.iter())
+                .filter(|c| c.fixed)
+                .map(|c| t.book.get(&c.code, &c.category, 0, None))
+                .filter(|s| s.primary.base > 0);
+            if t.policy.knobs.on("fort-weight") {
+                let robot = t.book.get(ROBOT, "vehicle", 0, None);
+                let bites = guns.map(|s| {
+                    let shot = s.hit(&robot);
+                    bite(
+                        shot.damage * i32::from(shot.burst.max(1)),
+                        shot.reload,
+                        robot.full,
+                    )
                 });
-            guns.count() >= FORT
+                bites.sum::<i32>() >= FORT as i32 * COIL
+            } else {
+                guns.count() >= FORT
+            }
         })
 }
 
@@ -645,6 +681,8 @@ fn fleet(t: &Turn) -> Fleet {
         },
         first: false,
         unseen: 0,
+        idle: t.policy.knobs.on("idle-money") && t.w.cash.is_some_and(|c| c >= IDLE),
+        yards: t.w.count(crate::knowledge::PORT_CODES),
         siege: if t.policy.knobs.on("jet-hunt") && wings(t) {
             t.intel
                 .knowledge
@@ -850,7 +888,7 @@ fn crew(stock: i64) -> usize {
 /// is lost, and the lab comes two minutes later.
 fn fetches(t: &Turn) -> usize {
     if rush(t)
-        || !pays(t.w.frame, !t.map.atlas.wells.is_empty())
+        || !pays(t.w.frame, !t.map.atlas.wells.is_empty()) && !crate::colony::calls(t, stock(t))
         || t.w.count(crate::knowledge::PORT_CODES) == 0
     {
         return 0;
@@ -1062,7 +1100,7 @@ pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
             }
             Kind::Defense => !early && (fleet(t).sky || t.w.cash.is_some_and(|c| c > 3000)),
             _ if code == CONTROL && fleet(t).hulls > 0 => true,
-            _ if code == CONTROL && saves(fleet(t)) => false,
+            _ if code == CONTROL && saves(fleet(t)) => fleet(t).idle,
             _ => !early,
         };
     }
@@ -1078,7 +1116,7 @@ pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
     if code == ROBOT && n(&[ROBOT]) < guard(fleet(t).hulls) {
         return true;
     }
-    if code == ROBOT && saves(fleet(t)) {
+    if code == ROBOT && saves(fleet(t)) && !fleet(t).idle {
         return false;
     }
     if code == ROBOT || s.air || s.aircraft {
@@ -1271,6 +1309,45 @@ mod tests {
         };
         assert_eq!(need(f), pack(2));
         assert_eq!(need(Fleet { foes: 5, ..f }), pack(5), "sightings count");
+    }
+
+    #[test]
+    fn pillboxes_alone_are_no_fortress() {
+        const BODY: i32 = 180;
+        let (pillbox, coil) = (bite(12, 26, BODY), bite(200, 80, BODY));
+        assert!(coil >= COIL && pillbox * 4 < coil);
+        assert!(12 * pillbox + coil < FORT as i32 * COIL);
+        assert!(5 * coil >= FORT as i32 * COIL);
+        assert_eq!((bite(-5, 26, BODY), bite(12, 0, BODY)), (0, 1_200));
+    }
+
+    #[test]
+    fn idle_money_buys_robots_beside_the_carriers() {
+        let f = Fleet {
+            lab: true,
+            control: true,
+            fort: true,
+            dolphins: 12,
+            carriers: 1,
+            yards: 1,
+            ..Default::default()
+        };
+        assert!(saves(f) && !picks(f).contains(&ROBOT));
+        let idle = Fleet { idle: true, ..f };
+        assert!(picks(idle).contains(&ROBOT) && picks(idle).contains(&YARD));
+        let place = |c| picks(idle).iter().position(|x| *x == c);
+        assert!(place(CARRIER) < place(ROBOT), "the decks still go first");
+        let full = Fleet {
+            robots: HOST,
+            yards: 2,
+            ..idle
+        };
+        assert!(!picks(full).contains(&ROBOT) && !picks(full).contains(&YARD));
+        let blind = Fleet {
+            control: false,
+            ..idle
+        };
+        assert!(picks(blind).contains(&CONTROL));
     }
 
     #[test]
