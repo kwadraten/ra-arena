@@ -437,3 +437,37 @@ fn mine_dispatch_respects_conversion_danger_depletion_and_deploy_permission() {
         );
     }
 }
+
+#[test]
+fn crew_mines_do_not_create_extra_unloading_lanes() {
+    let book = compile(&format!(
+        "{MINES}\n[GAREFN]\nDockUnload=yes\nNumberOfDocks=1\n"
+    ));
+    let mut registry = Registry::default();
+    let mut market = Investment::default();
+    let map = Geography::default();
+    for (tick, mines, docks, desired) in [(0, 5, 0, 4), (1, 2, 3, 6), (2, 2, 1, 4), (3, 0, 3, 6)] {
+        let buildings: Vec<_> = (0..mines + docks)
+            .map(|i| {
+                let code = if i < mines { "YAREFN" } else { "GAREFN" };
+                json!({"id":format!("b{i}"),"type":code,"category":"building","x":4+i*5,"y":10})
+            })
+            .collect();
+        let raw = json!({"frame":tick*16,"tick":tick,"terrain":[],"neutralBuildings":[],"rally":[8,10],
+            "units":[],"buildings":buildings,"enemies":[],"actions":[],"production":[]});
+        let w = World::read(&raw).unwrap();
+        let ids = registry.advance(&w, &book);
+        let intel = Intel::read(&w, &book, Default::default());
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            book: &book,
+            map: &map,
+            intel: &intel,
+            policy: Default::default(),
+        };
+        market.observe(&t, &mut Activity::default());
+        assert_eq!(market.active, mines, "tick={tick}");
+        assert_eq!(market.desired, desired, "mines={mines} docks={docks}");
+    }
+}

@@ -333,10 +333,12 @@ impl Investment {
         self.stretch = None;
         self.next_field = None;
         self.extension_gain = 0;
-        let refineries = w
+        // A crew mine supplies its own workers. Counting it again as a
+        // two-hauler dock would raise demand faster than new mines satisfy it.
+        let docks = w
             .bases
             .iter()
-            .filter(|o| turn.book.kind(o.code) == Kind::Refinery)
+            .filter(|o| turn.book.kind(o.code) == Kind::Refinery && !turn.book.mine_host(o.code))
             .count();
         self.desired = if self.imminent {
             2
@@ -346,7 +348,7 @@ impl Investment {
             } else {
                 4
             };
-            base.max(refineries.saturating_mul(2)).min(12)
+            base.max(docks.saturating_mul(2)).min(12)
         };
         self.dispatch.clear();
         self.ports.clear();
