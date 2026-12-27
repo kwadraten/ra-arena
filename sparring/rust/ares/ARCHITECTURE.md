@@ -24,7 +24,6 @@ Ares 是 RA Arena 的独立主办方陪练。长期目标是十国均可用，�
 - `playbook` 是唯一按地图名称取值的模块。它只把展开位置、中央矿区和油井写入 `atlas` 的 `camp`、`heart`、`wells`、`islets`，其余模块不读取地图名称。没有对应条目时这些字段为空，流程与通用开局相同。
 - `economy::harbour` 决定岛屿局的科技顺序和舰队构成，`airsea::pack` 把舰队当作一个整体移动，`airsea::landing` 安排渡海、集合、登陆和搜索残敌。三者用同一套平方律战力，登陆队出发时舰队随之开路。`airsea::blockade` 管理封锁敌方船厂的海豚，这些海豚不参与本岛防守。`airsea::swimmers` 只管海豹部队，`airsea::outing` 用一艘登陆艇运工程师占领小岛油井，何时购买由 `harbour` 决定。
 - `economy::engine` 通过 `memory::tempo` 的分玩家观测、风格后验与已见兵种决定首波距离、扩张和登陆。仅在关闭 `adaptive-opponent` 时使用旧的身份判断。独立的经济推断仍保留对引擎收入和生产机制的建模。
-- `memory::behavior` 为每个玩家分别确认守军和威胁，按兵营位置跟踪驻军人数。首波只改变放行条件。`fronts::line` 可以让既有推进命令继续执行，不分配第二批单位。相关事件记录决策，实际效果须由后续观测核对。
 - `rules::catalog` 将已部署且规则确认有采矿工人的矿场也归入 `Kind::Refinery`，用于首矿和工业前置判断。普通采矿车能否卸矿仍由 `Book::deposits_at` 单独判定，移动矿车保持工人分类。
 - `memory::behavior` 分玩家维护近期可见部队和基地观察点。`economy::engine::Reply` 将这些信号与慢速增兵估计、已知防御和兵种后验合并，供 `muster`、`specialist`、`growth` 和 `fronts::wave` 使用。偏好不持有资源或单位，生产和执行仍走原有仲裁。离线配对工具只读结果，训练标签、对手名称和搜索队列不进入运行时。
 

@@ -2,15 +2,12 @@
 //! persistence, never additional production. Losing sight can preserve a
 //! warning briefly, but can never be evidence of an undefended base.
 use super::{Cell, Contact, Kind, SCOUT, Stats, TANK};
-use std::collections::BTreeMap;
 
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub struct Behavior {
     pub infantry: bool,
     /// A modest group is still clustered around a visible enemy barracks.
     pub staged: bool,
-    /// The particular distant barracks watched continuously before departure.
-    pub watched_guard: Option<Cell>,
     pub armor: bool,
     pub pressure: bool,
     pub expansion: bool,
@@ -41,7 +38,6 @@ impl Behavior {
 pub(crate) struct Sight {
     infantry: usize,
     soldiers: Vec<Cell>,
-    home: Option<Cell>,
     barracks: Vec<Cell>,
     armor: usize,
     near: usize,
@@ -75,7 +71,6 @@ impl Sight {
         if foot {
             self.infantry += 1;
             self.soldiers.push(c.cell);
-            self.home = Some(home);
         }
         self.armor += usize::from(!foot && !s.air && !s.naval && (tank || TANK.contains(&name)));
         self.guarded |= !foot;
@@ -93,16 +88,14 @@ impl Sight {
         self.near == 0
             && (6..10).contains(&self.infantry)
             && self.soldiers.len() == self.infantry
-            && self.barracks.iter().any(|&b| self.clustered_at(b))
-    }
-
-    fn clustered_at(&self, b: Cell) -> bool {
-        self.soldiers
-            .iter()
-            .filter(|p| b.d(**p) > 8 * 8)
-            .take(3)
-            .count()
-            < 3
+            && self.barracks.iter().any(|b| {
+                self.soldiers
+                    .iter()
+                    .filter(|p| b.d(**p) > 8 * 8)
+                    .take(3)
+                    .count()
+                    < 3
+            })
     }
 
     /// Do not join a forward barracks and a remote refinery or combine
@@ -133,7 +126,6 @@ impl Sight {
     pub(super) fn diagnostic(&self, b: Behavior) -> serde_json::Value {
         serde_json::json!({
             "code":b.code(), "infantry":b.infantry, "staged":b.staged, "armor":b.armor, "pressure":b.pressure,
-            "watchedGuard":b.watched_guard.map(|Cell(x, y)| [x, y]),
             "expansion":b.expansion, "light":b.light, "inspectedFrames":self.inspected,
             "seen":{"infantry":self.infantry,"armor":self.armor,"near":self.near,
                 "miners":self.miners,"refineries":self.refineries,"guarded":self.guarded}
@@ -174,7 +166,6 @@ pub(super) struct Watch {
     expansion: Signal,
     pressure: Signal,
     base: Option<(Cell, Cell)>,
-    barracks_since: BTreeMap<Cell, (usize, u32)>,
     start: u32,
 }
 
@@ -204,33 +195,9 @@ impl Watch {
             self.start = now;
         }
         s.inspected = if base.is_some() { now - self.start } else { 0 };
-        let staged = complete && infantry && s.staged();
-        // A freshly assembled column must not inherit the time spent watching
-        // an empty site. Without recruitment data even a small change in the
-        // count can be the leading edge of a rush.
-        if complete && !s.guarded && !pressure && !armor && s.staged() {
-            self.barracks_since.retain(|b, (count, _)| {
-                *count == s.infantry
-                    && s.barracks.contains(b)
-                    && s.clustered_at(*b)
-                    && s.home.is_some_and(|home| home.d(*b) > 24 * 24)
-            });
-            for &b in &s.barracks {
-                if s.home.is_some_and(|home| home.d(b) > 24 * 24) && s.clustered_at(b) {
-                    self.barracks_since.entry(b).or_insert((s.infantry, now));
-                }
-            }
-        } else {
-            self.barracks_since.clear();
-        }
-        let watched_guard = self
-            .barracks_since
-            .iter()
-            .find_map(|(&b, &(_, since))| (now - since >= INSPECT).then_some(b));
         Behavior {
             infantry,
-            staged,
-            watched_guard,
+            staged: complete && infantry && s.staged(),
             armor,
             pressure,
             expansion,
@@ -289,113 +256,6 @@ mod tests {
             !watch.sample(176, &mut s, true).staged,
             "no visible barracks"
         );
-    }
-
-    fn garrison(site: Cell) -> Sight {
-        let mut s = Sight {
-            home: Some(Cell(10, 10)),
-            soldiers: vec![site; 6],
-            infantry: 6,
-            ..Default::default()
-        };
-        s.site(site, Kind::Barracks, false);
-        s
-    }
-
-    #[test]
-    fn guards_require_the_same_distant_barracks_and_current_cluster() {
-        let mut w = Watch::default();
-        let (a, b) = (Cell(60, 60), Cell(40, 40));
-        let mut s = garrison(a);
-        for t in [0, 64, 128, 144, 160] {
-            let r = w.sample(t, &mut s, true);
-            assert_eq!(r.watched_guard, (t == 160).then_some(a), "t={t}");
-            assert_eq!(r.staged, t >= 64, "t={t}");
-            assert!(!r.light);
-        }
-        let mut s = garrison(b);
-        s.site(a, Kind::Barracks, false);
-        for t in [176, 224, 288, 336] {
-            s.barracks.reverse();
-            let r = w.sample(t, &mut s, true);
-            assert!(r.staged);
-            assert_eq!(r.watched_guard, (t == 336).then_some(b), "t={t}");
-        }
-        s.soldiers[..3].fill(Cell(50, 50));
-        assert_eq!(w.sample(352, &mut s, true).watched_guard, None);
-    }
-
-    #[test]
-    fn an_accumulating_garrison_must_settle_before_an_early_wave() {
-        let site = Cell(60, 60);
-        let mut w = Watch::default();
-        let mut s = garrison(site);
-        for (t, count) in [
-            (0, 6),
-            (64, 6),
-            (128, 7),
-            (160, 8),
-            (208, 9),
-            (272, 9),
-            (336, 9),
-        ] {
-            s.infantry = count;
-            s.soldiers.resize(count, site);
-            assert_eq!(w.sample(t, &mut s, true).watched_guard, None, "t={t}");
-        }
-        assert_eq!(w.sample(368, &mut s, true).watched_guard, Some(site));
-        s.soldiers[..3].fill(Cell(70, 70));
-        assert_eq!(w.sample(384, &mut s, true).watched_guard, None);
-        s.soldiers.fill(site);
-        assert_eq!(w.sample(400, &mut s, true).watched_guard, None);
-    }
-
-    #[test]
-    fn guarded_window_closes_on_threats_or_interrupted_observation() {
-        let site = Cell(60, 60);
-        for case in [
-            "gun",
-            "vehicle",
-            "local",
-            "fog",
-            "truncated",
-            "jump",
-            "nearby",
-        ] {
-            let mut w = Watch::default();
-            for t in [0, 64, 128, 160] {
-                w.sample(t, &mut garrison(site), true);
-            }
-            let mut s = garrison(site);
-            match case {
-                "gun" => s.site(Cell(58, 60), Kind::Defense, true),
-                "vehicle" => {
-                    s.guarded = true;
-                    s.armor = 1;
-                }
-                "local" => s.near = 1,
-                "fog" => s.barracks.clear(),
-                "nearby" => {
-                    s.home = Some(Cell(36, 60));
-                    s.soldiers.fill(Cell(64, 60));
-                }
-                _ => {}
-            }
-            let t = if case == "jump" { 240 } else { 176 };
-            assert_eq!(
-                w.sample(t, &mut s, case != "truncated").watched_guard,
-                None,
-                "{case}"
-            );
-            for dt in [16, 80, 144, 176] {
-                let b = w.sample(t + dt, &mut garrison(site), true);
-                assert_eq!(
-                    b.watched_guard,
-                    (dt == 176).then_some(site),
-                    "{case} dt={dt}"
-                );
-            }
-        }
     }
 
     #[test]

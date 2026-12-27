@@ -24,60 +24,6 @@ pub(super) struct Standoff {
     last: Option<u32>,
     gap: i32,
     open: bool,
-    watch: Option<Watch>,
-}
-
-/// Separate from the favorable-odds timer. A stationary pack can pin a
-/// campaign indefinitely even when neither side can force a decisive win.
-#[derive(Clone, Copy, Debug)]
-struct Watch {
-    post: Cell,
-    anchor: Cell,
-    since: u32,
-    last: u32,
-}
-
-impl Watch {
-    fn observe(previous: Option<Self>, now: u32, post: Cell, enemy: Cell) -> Self {
-        if let Some(old) = previous
-            && old.post == post
-            && old.anchor.d(enemy) <= 4
-            && now >= old.last
-            && now - old.last <= 64
-        {
-            return Self { last: now, ..old };
-        }
-        Self {
-            post,
-            anchor: enemy,
-            since: now,
-            last: now,
-        }
-    }
-
-    fn release(self, advancing: usize, pack: usize, chance: impl FnOnce() -> u32) -> bool {
-        self.last - self.since >= 2 * PATIENCE && advancing >= pack && chance() >= CHARGE - 1_500
-    }
-}
-
-fn quiet_assault(
-    d: &crate::campaign::Directive,
-    a: &Activity,
-    clusters: &[(Reverse<usize>, Cell, &str)],
-    radius: i32,
-) -> bool {
-    d.operation.assault
-        && !d.operation.pause
-        && !d.operation.recall
-        && d.operation.rush_defense.is_none()
-        && d.local_pressure == 0
-        && a.rear_alarm.is_none()
-        && !a.assignments.values().any(|o| o.role == Role::Intercept)
-        && clusters.first().is_some_and(|&(_, p, owner)| {
-            clusters
-                .iter()
-                .all(|&(_, q, other)| owner == other && p.d(q) <= 4 * radius * radius)
-        })
 }
 
 impl Standoff {
@@ -97,7 +43,6 @@ impl Standoff {
                 last: Some(now),
                 gap,
                 open: false,
-                watch: self.watch,
             };
         }
         self.last = Some(now);
@@ -133,8 +78,6 @@ fn odds(t: &Turn, line: &[Member], enemy: Cell) -> u32 {
 
 pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity, standoff: &mut Standoff) {
     let k = t.policy.knobs;
-    // Any missing observation, fresh alarm or second front breaks the wait.
-    let previous = standoff.watch.take();
     if !k.on("armor-line") || !k.on("formation") || !k.on("micro") || a.race.is_some() {
         return;
     }
@@ -169,15 +112,12 @@ pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity, standoff: &
             })
             .count();
         if count >= threshold {
-            clusters.push((Reverse(count), center, text(e.object.raw, "owner")));
+            clusters.push((Reverse(count), center));
         }
     }
     clusters.sort_unstable();
-    let watch = k.on("line-release")
-        && k.on("line-assault")
-        && quiet_assault(&t.intel.directive, a, &clusters, radius);
     let mut handled = Vec::<Cell>::new();
-    for (Reverse(pack), enemy, _) in clusters {
+    for (_, enemy) in clusters {
         if handled.len() >= 4 {
             break;
         }
@@ -271,35 +211,6 @@ pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity, standoff: &
             a.events.push("armor_line_opens");
             continue;
         }
-        let advancing = |m: &Member| {
-            a.assignments
-                .get(&m.id)
-                .is_some_and(|o| o.role == Role::Advance)
-        };
-        let mut release = false;
-        if watch
-            && let Some(p) = post
-            && line.iter().any(advancing)
-            // A yard or factory can anchor a line, but contributes no fire.
-            // Check the actual hostile reach even for a distant siege unit.
-            && !t.intel.targets.iter().any(|e| {
-                e.enemy
-                    && (e.danger > 0 || response::vulnerable(*e))
-                    && e.center().d(p).min(e.center().d(t.w.home))
-                        <= BATTLE.max(crate::valuation::range(e.stats, false) + 2).pow(2)
-            })
-        {
-            let held = Watch::observe(previous, t.w.frame, p, enemy);
-            standoff.watch = Some(held);
-            let column = line.iter().copied().filter(advancing).collect::<Vec<_>>();
-            release = held.release(column.len(), pack, || odds(t, &column, enemy));
-        }
-        if release {
-            // Restore only the original assault. Keep the post's defenders
-            // and screens on the line and never manufacture new orders.
-            line.retain(|m| !advancing(m));
-            a.events.push("armor_line_release");
-        }
         let screens = candidates
             .iter()
             .filter(|m| {
@@ -310,9 +221,7 @@ pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity, standoff: &
                     && m.u.pos.d(center) <= support.min(14).pow(2)
             })
             .take(6);
-        let mut braced = false;
         for (i, m) in line.iter().chain(screens).enumerate() {
-            braced = true;
             let mut order = Assignment::new(Role::Cover, center, i, LINE);
             // Keep the emergency responders' role and group identity so the
             // coordinated exit planner can still pull out a losing column.
@@ -326,63 +235,13 @@ pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity, standoff: &
             a.assignments.insert(m.id, order);
             a.braced.insert(m.id);
         }
-        if braced {
-            a.events.push("armor_line");
-        }
+        a.events.push("armor_line");
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_stationary_pack_releases_only_a_viable_column_after_a_long_wait() {
-        let p = Cell(16, 16);
-        let e = Cell(36, 16);
-        let mut w = Watch::observe(None, 0, p, e);
-        for now in (16..2 * PATIENCE).step_by(16) {
-            w = Watch::observe(Some(w), now, p, e);
-            assert!(!w.release(6, 4, || 5_000));
-        }
-        w = Watch::observe(Some(w), 2 * PATIENCE, p, Cell(35, 16));
-        assert!(w.release(4, 4, || 4_500));
-        assert!(!w.release(3, 4, || 5_900));
-        assert!(!w.release(6, 4, || 4_499));
-        for (now, post, pack) in [
-            (w.last + 16, p, Cell(33, 16)),
-            (w.last + 16, Cell(17, 16), e),
-            (w.last + 80, p, e),
-        ] {
-            assert!(!Watch::observe(Some(w), now, post, pack).release(6, 4, || 5_000));
-        }
-    }
-
-    #[test]
-    fn separate_contacts_and_emergencies_veto_release() {
-        let mut d = crate::campaign::Directive::default();
-        let mut a = Activity::default();
-        let pack = (Reverse(4), Cell(24, 16), "one");
-        assert!(!quiet_assault(&d, &a, &[pack], 4));
-        d.operation.assault = true;
-        assert!(quiet_assault(&d, &a, &[pack], 4));
-        for other in [
-            (Reverse(4), Cell(24, 25), "one"),
-            (Reverse(5), Cell(24, 16), "two"),
-        ] {
-            assert!(!quiet_assault(&d, &a, &[pack, other], 4));
-        }
-        a.rear_alarm = Some(Cell(12, 17));
-        assert!(!quiet_assault(&d, &a, &[pack], 4));
-        a.rear_alarm = None;
-        d.local_pressure = 1;
-        assert!(!quiet_assault(&d, &a, &[pack], 4));
-        d.local_pressure = 0;
-        d.operation.recall = true;
-        assert!(!quiet_assault(&d, &a, &[pack], 4));
-        d.operation.recall = false;
-        assert!(quiet_assault(&d, &a, &[pack], 4));
-    }
 
     #[test]
     fn the_better_army_ends_a_standoff_and_the_weaker_one_waits() {

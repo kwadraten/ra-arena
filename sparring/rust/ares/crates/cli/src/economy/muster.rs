@@ -217,6 +217,9 @@ pub(crate) fn wave_opposition(
 pub(crate) fn gathering(t: &Turn) -> usize {
     if !t.policy.knobs.on("first-wave")
         || t.w.frame > 4_600
+        // Stop saving for a rush into layered defenses. The ordinary
+        // pickets, defense against a flood and launch odds are unchanged.
+        || engine::early_rival(t).is_some_and(|p| p.ground_guns > 1)
         || response(t) == Reply::AntiArmor
         || t.intel.knowledge.primary().is_some_and(|p| p.grounds > 3)
     {

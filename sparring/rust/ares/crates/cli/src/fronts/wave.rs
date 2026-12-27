@@ -28,13 +28,6 @@ fn departs(n: usize, wanted: usize, frame: u32, settled: bool, own: i64, foe: i6
     settled && (EARLY..=LATE).contains(&frame) && n >= wanted.max(12) && own * 2 >= foe * 3
 }
 
-/// Compare the compact body, not stragglers, to the strongest force
-/// remembered on the route plus its estimated reinforcements.
-fn early_quota(price: i32, count: usize, compact: i64, foe: i64) -> Option<usize> {
-    let wanted = (quota(price) * 2 / 5).max(12);
-    (count >= wanted && compact > 0 && compact >= foe.saturating_mul(2)).then_some(wanted)
-}
-
 /// A third less strength loses more than half of the exchange.
 fn breaks(own: i64, foe: i64) -> bool {
     own * 3 < foe * 2
@@ -94,13 +87,11 @@ impl Commander {
                 .collect::<Vec<_>>()
         };
         let soldier = t.book.get(body[0].u.code, "infantry", 0, None);
-        let (compact, own) = body
+        let own = body
             .iter()
             .filter(|m| m.u.pos.d(heart) <= LOOSE * LOOSE)
             .map(|m| power(m.s, m.u.hp.unwrap_or(100), &soldier))
-            .fold((0usize, 0i64), |(count, sum), power| {
-                (count + 1, sum + power)
-            });
+            .sum::<i64>();
         let rival = t.intel.knowledge.primary();
         let seat = rival.and_then(|p| p.capital).or(t.map.atlas.opposite);
         let Some(seat) = seat else { return };
@@ -144,21 +135,15 @@ impl Commander {
             } else {
                 quota(price) * 2 / 3
             };
-            let early = early_quota(price, compact, own, foe).filter(|&n| {
-                n < target && !crate::campaign::rushing(t) && crate::economy::guard_window(t, seat)
-            });
             if !departs(
                 body.len(),
-                early.unwrap_or(target),
+                target,
                 t.w.frame,
                 !t.map.atlas.unsettled,
                 all,
                 foe,
             ) {
                 return;
-            }
-            if early.is_some() && body.len() < target {
-                a.events.push("first_wave_guard_window");
             }
             self.wave = Wave::March;
             a.events.push("first_wave_departs");
@@ -253,16 +238,6 @@ impl Commander {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn only_a_compact_superiority_can_accelerate_the_wave() {
-        assert_eq!(early_quota(100, 15, 4000, 2000), None);
-        assert_eq!(early_quota(100, 16, 3999, 2000), None);
-        assert_eq!(early_quota(100, 16, 4000, 2000), Some(16));
-        assert_eq!(early_quota(200, 12, 4000, 2000), Some(12));
-        assert_eq!(early_quota(100, 16, 0, 0), None);
-        assert_eq!(early_quota(100, 16, 3000, i64::MAX), None);
-    }
 
     #[test]
     fn the_wave_needs_a_known_seat_a_full_crowd_and_fair_odds() {

@@ -125,36 +125,15 @@ impl Reply {
     }
 }
 
-pub(crate) fn response(t: &Turn) -> Reply {
+pub(super) fn early_rival<'a>(t: &'a Turn) -> Option<&'a Estimate> {
     if t.w.frame < t.policy.response_from || !adaptive(t) || !t.policy.knobs.on("early-response") {
-        return Reply::Unknown;
+        return None;
     }
-    rival(t).map_or(Reply::Unknown, Reply::select)
+    rival(t)
 }
 
-/// The observed barracks must cover the actual target of the wave.
-/// This does not relax any of the commander's range or readiness gates.
-fn guards_at(p: &Estimate, seat: Cell) -> bool {
-    p.behavior
-        .watched_guard
-        .is_some_and(|b| b.d(seat) <= 16 * 16)
-        && p.foot.max(p.crowd) < 10
-        && p.ground_guns == 0
-        && p.grounds == 0
-        && p.air == 0
-        && p.ships == 0
-        && p.pressure == 0
-        && !p.behavior.pressure
-        && !p.behavior.armor
-        && p.recruits.is_none_or(|rate| rate <= 4)
-}
-
-pub(crate) fn guard_window(t: &Turn, seat: Cell) -> bool {
-    t.w.frame >= t.policy.response_from
-        && adaptive(t)
-        && t.policy.knobs.on("early-response")
-        && t.policy.knobs.on("guard-window")
-        && rival(t).is_some_and(|p| guards_at(p, seat))
+pub(crate) fn response(t: &Turn) -> Reply {
+    early_rival(t).map_or(Reply::Unknown, Reply::select)
 }
 
 pub(super) fn growth(t: &Turn) -> bool {
@@ -205,28 +184,6 @@ mod tests {
     use serde_json::json;
 
     #[test]
-    fn guard_window_stops_on_a_fortified_or_different_base() {
-        let mut p = Estimate::default();
-        let seat = Cell(50, 50);
-        assert!(!guards_at(&p, seat));
-        p.behavior.watched_guard = Some(Cell(66, 50));
-        assert!(guards_at(&p, seat));
-        assert!(!guards_at(&p, Cell(49, 50)));
-        p.ground_guns = 1;
-        assert!(!guards_at(&p, seat));
-        p.ground_guns = 0;
-        p.recruits = Some(6);
-        assert!(!guards_at(&p, seat));
-        p.recruits = Some(0);
-        p.behavior.pressure = true;
-        assert!(!guards_at(&p, seat));
-        p.behavior.pressure = false;
-        assert!(guards_at(&p, seat));
-        p.crowd = 10;
-        assert!(!guards_at(&p, seat));
-    }
-
-    #[test]
     fn the_forward_plant_cannot_license_a_smaller_attack_on_the_capital() {
         let mut p = Estimate::default();
         p.behavior.light = true;
@@ -271,7 +228,7 @@ mod tests {
     }
 
     #[test]
-    fn a_tank_column_without_a_yard_stops_the_wave_independently_of_tempo() {
+    fn guns_release_the_build_budget_but_a_tank_column_also_stops_departure() {
         use crate::{
             geography::Geography, options::Options, rules::tests::compile, strategic::Intel,
             tracking::Registry,
@@ -304,7 +261,31 @@ mod tests {
                 .unwrap()
                 .policy;
             let mut intel = Intel::read(&w, &book, policy);
+            for guns in [0, 1, 2, 3, 1] {
+                intel
+                    .knowledge
+                    .enemies
+                    .entry("foe".into())
+                    .or_default()
+                    .ground_guns = guns;
+                let t = Turn {
+                    w: &w,
+                    map: &map,
+                    ids: &ids,
+                    book: &book,
+                    intel: &intel,
+                    policy,
+                };
+                assert_eq!(
+                    muster::gathering(&t) == 0,
+                    stopped && guns >= 2,
+                    "args={args} guns={guns}"
+                );
+                // Ordinary defenders may still attack if they have the firepower.
+                assert!(muster::wave_opposition(&t, 16, 40, 10, 20).is_some());
+            }
             let p = intel.knowledge.enemies.entry("foe".into()).or_default();
+            p.ground_guns = 0;
             p.behavior.armor = true;
             p.behavior.pressure = true;
             p.grounds = 3;
