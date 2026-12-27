@@ -229,6 +229,7 @@ pub const MODULES: &[&str] = &[
     "yard-patience",
     "zone-guard",
     "zone-risk",
+    "zone-yard",
     "halt-clock",
     "lean-landing",
     "wave-reach",

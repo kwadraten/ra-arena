@@ -37,6 +37,14 @@ const RAZE: i32 = 30;
 /// home front, which is limited to 3,200.
 const PULL: i32 = 7_000;
 
+/// Credits that a second naval yard saves for each cell that it lies closer to
+/// the enemy: about four ships of 1,200 credits still come out of it, each
+/// needs twenty-five frames for a cell and serves for some 6,000 frames.
+const LEAD: i32 = 4 * 1_200 * 25 / 6_000;
+/// Cells beyond which a shorter way counts no more. A yard at the gate of the
+/// enemy is a gift.
+const CLOSER: i32 = 40;
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Zone {
     wells: BTreeSet<Cell>,
@@ -305,8 +313,24 @@ impl Advice {
             let reach = crate::valuation::range(s, false) / 256;
             score += pull(wells, *front, at, reach);
         }
+        let docks = crate::knowledge::PORT_CODES;
+        if t.policy.knobs.on("zone-yard")
+            && docks.contains(&code)
+            && t.w.count(docks) > 0
+            && self.risks.iter().any(|x| near(at, x.0, SCOPE))
+        {
+            score -= lead(t.w.home, at, foe_side(t));
+        }
         score
     }
+}
+
+/// What a second naval yard beside a derrick saves because its ships reach the
+/// enemy sooner. The risk of the zone is charged separately, so the yard only
+/// goes there while the zone is quiet enough.
+fn lead(home: Cell, at: Cell, foe: Cell) -> i32 {
+    let closer = home.d(foe).isqrt() - at.d(foe).isqrt();
+    closer.clamp(0, CLOSER) * LEAD
 }
 
 /// Credits that a raid on the well costs at a house out of reach of the base.
@@ -402,6 +426,30 @@ mod tests {
         assert_eq!(burnt(0, 0, 100), 0);
         assert_eq!(edge(Cell(10, 10), (4, 3), Cell(20, 11)), Cell(13, 11));
         assert_eq!(edge(Cell(10, 10), (4, 3), Cell(11, 11)), Cell(11, 11));
+    }
+
+    #[test]
+    fn a_second_yard_goes_to_a_quiet_zone_on_the_way_to_the_enemy() {
+        let (home, foe) = (Cell(20, 50), Cell(100, 50));
+        let ahead = lead(home, Cell(50, 50), foe);
+        assert_eq!(ahead, 30 * LEAD);
+        assert_eq!(lead(home, Cell(5, 50), foe), 0, "the wrong way");
+        assert_eq!(lead(home, Cell(95, 50), foe), CLOSER * LEAD);
+        // The fate of a yard of 1,000 credits at a derrick far from home.
+        let razed = f64::from(exposed(1_000, Cell(50, 50), Cell(52, 50), home));
+        let quiet = Record {
+            held: 10_000,
+            ..Record::default()
+        };
+        let raided = Record {
+            held: 2_000,
+            visits: 6,
+            losses: 4,
+        };
+        let price = |r| razed * doom(r, 0, AHEAD.1);
+        assert!(price(quiet) < f64::from(ahead) / 4.0);
+        // Three cells of way are not worth it where the wells keep falling.
+        assert!(price(raided) > f64::from(lead(home, Cell(23, 50), foe)));
     }
 
     #[test]
