@@ -128,10 +128,10 @@ fn insured(t: &Turn) -> bool {
                 t.w.count(&kind_codes(t.book, Kind::Factory)),
                 t.w.count(MINER),
             ))
-        && t.intel.knowledge.primary().is_none_or(|p| {
-            p.grounds <= p.crowd + 2
-                && (!t.policy.knobs.on("insurance-belief") || worthwhile(p.style.as_ref()))
-        })
+        && t.intel
+            .knowledge
+            .primary()
+            .is_none_or(|p| p.grounds <= p.crowd + 2 && worthwhile(p.style.as_ref()))
 }
 
 fn need(t: &Turn) -> Option<Need> {

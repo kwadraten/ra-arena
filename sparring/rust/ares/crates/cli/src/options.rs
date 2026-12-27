@@ -189,7 +189,7 @@ pub const MODULES: &[&str] = &[
     "wave-reach",
     "crowd-specialist",
     "specialist-insurance",
-    "insurance-belief",
+    "no-airstrike",
     "packed-factory",
     "eruption",
     "rad-hunt",

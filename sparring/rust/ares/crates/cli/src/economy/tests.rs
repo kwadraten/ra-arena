@@ -109,3 +109,14 @@ fn cli_tune_accepts_economy_campaign_and_belief_parameters() {
         );
     }
 }
+
+#[test]
+fn only_units_that_call_planes_are_left_out() {
+    let book = crate::rules::tests::compile(
+        "[InfantryTypes]\n10=BORIS\n11=TANY\n[VehicleTypes]\n10=HTNK\n[BORIS]\nPrimary=AKM\nSecondary=Flare\nAirstrikeTeam=2\n[TANY]\nPrimary=AKM\n[Flare]\nDamage=1\nROF=60\nRange=12\nWarhead=AirstrikeFlare\n[AirstrikeFlare]\nAirstrike=yes\n[AKM]\nDamage=65\nROF=20\nRange=7\nWarhead=BORISWH\n[BORISWH]\nVerses=100%,100%,100%",
+    );
+    assert!(calls_planes(&book, "BORIS"));
+    assert!(!calls_planes(&book, "TANY"), "a commando without planes");
+    assert!(!calls_planes(&book, "HTNK"));
+    assert!(!calls_planes(&book, "UNKNOWN"));
+}

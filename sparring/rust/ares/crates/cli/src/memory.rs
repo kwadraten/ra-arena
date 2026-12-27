@@ -543,7 +543,7 @@ impl Memory {
                     labs: est.observed_labs,
                     guns: guns_by_owner.get(owner.as_str()).copied().unwrap_or(0),
                     inspected: base_seen_recently,
-                    mustered: policy.knobs.on("insurance-belief"),
+                    mustered: policy.knobs.on("specialist-insurance"),
                 });
                 est.style = Some(style.clone());
                 if style.odds(Style::Flood) >= STYLE_SURE && est.strategy != Strategy::Superweapon {

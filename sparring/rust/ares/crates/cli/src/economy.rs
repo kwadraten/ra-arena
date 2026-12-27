@@ -1588,6 +1588,7 @@ pub fn plan<'a>(
         });
     }
     requests.retain(|r| !armor::premature(turn, &r.code));
+    requests.retain(|r| !turn.policy.knobs.on("no-airstrike") || !calls_planes(book, &r.code));
     // A deeper queue lets different items overlap, but a need already covered
     // by the observed head or a submitted request must not be queued repeatedly.
     requests.retain(|r| !production.requested(&r.code));
@@ -1597,6 +1598,13 @@ pub fn plan<'a>(
         allocate(turn, production, requests, out);
     }
     advice
+}
+
+/// Units that call for planes, like Boris. The planes reload in the air with
+/// all their rounds left. The referee takes that for a broken observation and
+/// ends the game without a winner, so a won game would be thrown away.
+fn calls_planes(book: &Book, code: &str) -> bool {
+    book.facts(code).airstrike
 }
 
 #[cfg(test)]

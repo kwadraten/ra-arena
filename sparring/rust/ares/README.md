@@ -55,7 +55,7 @@ Ares 对局进程默认协商 `match-info-v1`，从首步观测缓存 `matchInfo
 | `engine-storm` | 对手由引擎托管时不受路程限制，苏联阵营除外。其兵营持续产出动员兵，只有 40 格以内才值得出兵 |
 | `mass-defense` `firing-line` `rush-sentries` `rush-bunkers` | 受步兵海攻击时集中列队，哨戒炮与有人驻守的战斗碉堡交替建造 |
 | `hostile-bunkers` | 敌方战斗碉堡按满员估算火力，不再视为无害建筑 |
-| `crowd-specialist` `specialist-insurance` `insurance-belief` | 各国的反步兵单位。伊拉克用辐射工兵，盟军用海豹部队，古巴和利比亚用自爆单位，尤里用病毒狙击手。提前购买的程度由突袭概率决定 |
+| `crowd-specialist` `specialist-insurance` | 各国的反步兵单位。伊拉克用辐射工兵，盟军用海豹部队，古巴和利比亚用自爆单位，尤里用病毒狙击手。提前购买的程度由突袭概率决定 |
 | `commando-ride` `eruption` `rad-hunt` `harvester-crush` | 特种兵搭乘步兵战车、辐射工兵展开、追击步兵群、矿车碾压 |
 | `armor-gap` `shock-troops` `packed-factory` | 装甲落后时暂缓扩张并补磁暴步兵。堵在厂内的车辆不计入可用兵力 |
 | `two-lines` `live-lanes` | 开局后按已知地形预算多条路线。守线兵力足够时，余下兵力从远离敌军主力的路线进攻 |
@@ -63,6 +63,7 @@ Ares 对局进程默认协商 `match-info-v1`，从首步观测缓存 `matchInfo
 | `industry` `engine-workers` `cash-in` | 矿车和矿场的增长下限。载矿七成五以上的矿车遇险时先进最近的安全矿场卸货 |
 | `queue-focus` | 资金不足时集中完成最有用的一项，其余队列暂停 |
 | `site-plan` | 建筑落位，见下节 |
+| `no-airstrike` | 不购买鲍里斯等会呼叫空袭的单位。空袭飞机可能处于“满弹且装填中”的状态，裁判会因此判该局无效 |
 
 `economy.industry_miners` 与 `economy.industry_refineries` 给出增长目标，默认 8 辆矿车和 4 座矿场。实际增速仍受 `growth-parity` 约束，在野战兵力不足时不会提前达到。
 
