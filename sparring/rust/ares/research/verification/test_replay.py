@@ -3,6 +3,8 @@ import contextlib
 import gzip
 import io
 import json
+import os
+import shlex
 from pathlib import Path
 from tempfile import TemporaryDirectory
 import sys
@@ -60,8 +62,13 @@ def make_run(tmp, frames=9, gz=False):
     game.mkdir(parents=True)
     impl = run / "ares-impl.py"
     impl.write_text(FAKE)
-    bot = run / "ares-bot.bat"
-    bot.write_text(f'@echo off\n"{sys.executable}" "%~dp0ares-impl.py" %*\nexit /b %errorlevel%\n')
+    if os.name == "nt":
+        bot = run / "ares-bot.bat"
+        bot.write_text(f'@echo off\n"{sys.executable}" "%~dp0ares-impl.py" %*\nexit /b %errorlevel%\n')
+    else:
+        bot = run / "ares-bot.sh"
+        bot.write_text(f'#!/bin/sh\nexec {shlex.quote(sys.executable)} {shlex.quote(str(impl))} "$@"\n')
+        bot.chmod(0o700)
     static = run / "rulesmd.ini"
     static.write_text("x")
     atlas = run / "atlas.json"
@@ -307,9 +314,12 @@ class DivergeTests(unittest.TestCase):
         with temp_run_dir() as tmp:
             game, bot = make_run(tmp)
             out = Path(tmp) / "win.json"
+            # On POSIX an unquoted backslash escapes the following letter.
+            path = r"D:\foo\bar.json"
+            flags = path if os.name == "nt" else shlex.quote(path)
             with contextlib.redirect_stdout(io.StringIO()):
                 replay.main(["diverge", str(game), "--bot", str(bot),
-                             "--variant", r"p=--params D:\foo\bar.json", "--out", str(out)])
+                             "--variant", "p=--params " + flags, "--out", str(out)])
             row = json.loads(out.read_text())["variants"][0]
             self.assertEqual(row["flags"], ["--params", r"D:\foo\bar.json"])
 
