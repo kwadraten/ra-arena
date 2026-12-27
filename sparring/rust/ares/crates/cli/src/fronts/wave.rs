@@ -59,8 +59,11 @@ impl Commander {
             .filter(|m| basic(m))
             .copied()
             .collect::<Vec<_>>();
-        if t.w.frame > LATE && self.wave == Wave::Gather || body.is_empty() {
-            if self.wave == Wave::March || t.w.frame > LATE {
+        let cleared = self.stats.objective.is_some_and(|goal| {
+            self.cleared(t, goal, a.rear_alarm.is_some() || self.stats.threats > 0)
+        });
+        if t.w.frame > LATE && self.wave == Wave::Gather || body.is_empty() || cleared {
+            if self.wave == Wave::March || t.w.frame > LATE || cleared {
                 self.wave = Wave::Over;
                 a.events.push("first_wave_over");
             }

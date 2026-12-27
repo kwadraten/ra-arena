@@ -346,18 +346,28 @@ fn assets(t: &Turn) -> Vec<Cell> {
     sites
 }
 
+enum Sortie {
+    Intercept,
+    Raid,
+    Pursuit,
+}
+
 // Select by time to inflict useful damage, then preserve an assignment if
 // the current front is still close. Never commit a unit unable to hit the target.
 fn send(
     t: &Turn,
     members: &[Member],
     orders: &mut BTreeMap<Actor, Assignment>,
-    role: Role,
+    sortie: Sortie,
     enemy: Target,
     count: usize,
     previous: &BTreeMap<Actor, Route>,
 ) {
     let goal = lead(t, enemy);
+    let role = match sortie {
+        Sortie::Intercept => Role::Intercept,
+        Sortie::Raid | Sortie::Pursuit => Role::Raid,
+    };
     let mut available = members
         .iter()
         .filter_map(|m| {
@@ -370,10 +380,12 @@ fn send(
             }
             let dist = point(m.u.pos).distance(point(goal));
             let eta = (dist - hit.range).max(0) / m.s.speed.max(1);
-            if role == Role::Intercept && eta > 560
-                || role == Role::Raid && (!m.core() || eta > 360)
-            {
-                return None;
+            match sortie {
+                Sortie::Intercept if eta > 560 => return None,
+                Sortie::Raid if !m.core() || eta > 360 => return None,
+                // Once the seat is empty there is no departure deadline
+                // or need to keep infantry attached to its assault column.
+                _ => {}
             }
             let shots = i64::from(hit.burst.max(1));
             let cycle = i64::from(hit.reload.max(1)) + (shots - 1) * 4;
@@ -450,17 +462,16 @@ fn nearby_value(t: &Turn, at: Cell) -> (i32, usize) {
     (defense, escorts)
 }
 
-fn swipe<'a>(t: &Turn<'_, 'a>, objective: Cell) -> Option<Target<'a>> {
+fn swipe<'a>(t: &Turn<'_, 'a>, objective: Cell, cleanup: bool) -> Option<Target<'a>> {
     t.intel
         .targets
         .iter()
         .filter(|e| {
             e.enemy
-                && e.center().d(objective) > 100
-                && e.center().d(t.w.home) > 144
+                && (cleanup || e.center().d(objective) > 100 && e.center().d(t.w.home) > 144)
                 && !e.stats.air
                 && !e.stats.naval
-                && (e.stats.building || e.object.category == "vehicle" || e.miner)
+                && (cleanup || e.stats.building || e.object.category == "vehicle" || e.miner)
         })
         .take(64)
         .filter_map(|&e| {
@@ -480,9 +491,12 @@ fn swipe<'a>(t: &Turn<'_, 'a>, objective: Cell) -> Option<Target<'a>> {
             } else {
                 1200
             };
+            // The force clearing a seat is already deployed. Its travel
+            // estimate is relative to the objective, not the distant yard.
+            let from = if cleanup { objective } else { t.w.home };
             let weight =
-                payoff + e.priority().min(5200) / 2 - strength / 2 - p.d(t.w.home).isqrt() * 20;
-            (weight > 0).then_some((weight, e))
+                payoff + e.priority().min(5200) / 2 - strength / 2 - p.d(from).isqrt() * 20;
+            (cleanup || weight > 0).then_some((weight, e))
         })
         .max_by_key(|(v, e)| (*v, Reverse(e.center())))
         .map(|a| a.1)
@@ -493,7 +507,10 @@ fn slot(t: &Turn, o: Assignment) -> Cell {
         return p;
     }
     let p = o.goal;
-    if !t.policy.knobs.on("formation") || o.column == 0 || o.role == Role::Scout {
+    if !t.policy.knobs.on("formation")
+        || o.column == 0
+        || matches!(o.role, Role::Scout | Role::Sweep)
+    {
         return p;
     }
     let home = t.w.home;
@@ -577,13 +594,15 @@ impl Commander {
                 && !g.visible(p)
                 && g.age(p, w.frame).is_none_or(|dt| dt > 448)
         });
-        if self.next_survey > w.frame && self.surveys.len() >= 3 {
+        if self.next_survey > w.frame
+            && (self.surveys.len() >= 3 || self.next_survey - w.frame > 160)
+        {
             return;
         }
         self.next_survey = w.frame.saturating_add(224);
         let mut points = Vec::new();
         let mut offer = |p: Cell, base: i32| {
-            if !g.atlas.inside(p)
+            if !g.surveyable(p)
                 || g.visible(p)
                 || self.retry.contains_key(&p)
                 || !g.walk(p) && g.has_terrain()
@@ -633,9 +652,21 @@ impl Commander {
             .step_by((g.front.len() / 128).max(1))
             .take(128)
         {
-            let dx = (p.0 - w.home.0).signum();
-            let dy = (p.1 - w.home.1).signum();
-            offer(Cell(p.0 + dx * 6, p.1 + dy * 6), 900);
+            // The unexplored side can face home after two scouts pass a gap.
+            // Cast a short ray into it, stopping before the map's hidden rim.
+            for (dx, dy) in [(0, 1), (0, -1), (1, 0), (-1, 0)] {
+                let q = (1..=4)
+                    .map(|n| Cell(p.0 + n * dx, p.1 + n * dy))
+                    .take_while(|&q| {
+                        !g.has_observed_terrain(q)
+                            && g.surveyable(q)
+                            && (!g.has_terrain() || g.walk(q))
+                    })
+                    .last();
+                if let Some(q) = q {
+                    offer(q, 900 + g.blank(q, 3) as i32 * 10);
+                }
+            }
         }
         if g.has_terrain() {
             let shift = ((w.frame / 640) % 5) as i32;
@@ -657,6 +688,15 @@ impl Commander {
                 self.surveys.push(p);
             }
         }
+    }
+
+    fn cleared(&self, t: &Turn, objective: Cell, alert: bool) -> bool {
+        !alert
+            && self
+                .last_contact
+                .is_some_and(|at| t.w.frame.saturating_sub(at) > 448)
+            && t.intel.directive.operation.target_owner().is_none()
+            && t.map.visible(objective)
     }
 
     fn mission(
@@ -683,14 +723,17 @@ impl Commander {
                 || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) == 0
                     && w.count_codes(t.book.codes_of_role(UnitRole::Miner)) == 0
                     && w.cash.is_some_and(|x| x < d.operation.unit_price()));
-        if d.operation.required > 0 && !last_force && !d.trade.active() {
+        // A fallback location still carries a muster requirement even after
+        // the enemy base is gone. Let the existing columns search for survivors.
+        let alert = a.rear_alarm.is_some() || self.stats.threats > 0;
+        let cleared = self.cleared(t, objective, alert);
+        if d.operation.required > 0 && !last_force && !d.trade.active() && !cleared {
             self.expedition(t, a, free, hubs, home);
             return;
         }
         let mut core = free.iter().filter(|m| m.core()).count();
         // Reserve only the uncovered response. Choose the closest local
         // responders, leaving a mobile patrol between separated clusters.
-        let alert = a.rear_alarm.is_some() || self.stats.threats > 0;
         let warning = self
             .last_siege
             .is_some_and(|f| now.saturating_sub(f) < 1200);
@@ -1376,7 +1419,7 @@ impl Commander {
             }
             if !t.map.has_terrain()
                 && !t.map.walk(at)
-                && o.role != Role::Scout
+                && !matches!(o.role, Role::Scout | Role::Sweep)
                 && let Some(p) = t.map.frontier(u.pos, at)
                 && u.pos.d(p) > 4
             {

@@ -399,7 +399,8 @@ impl Commander {
         let routes = self.posts(t, a, objective, home, hubs, lanes);
         // Fast armor should not stop at a median occupied by slow foot units.
         // Foot soldiers are useful along the approach to a mine or producer.
-        if core >= 3 && !exhausted {
+        let cleanup = self.cleared(t, objective, alert);
+        if !cleanup && core >= 3 && !exhausted {
             let armor_eta = free
                 .iter()
                 .filter(|m| m.core())
@@ -432,22 +433,30 @@ impl Commander {
                 false
             });
         }
-        // A distant contact is not a local raid. Keep a minimum central
-        // column and peel only units that can get there soon enough.
-        if core >= 5
-            && d.raids > 0
-            && !refill
-            && !emergency
-            && let Some(e) = swipe(t, objective)
+        // No central column is needed at a cleared seat. A visible survivor
+        // still merits a raid if every cell has already been explored.
+        let raiders = if cleanup {
+            free.len()
+        } else if refill || emergency {
+            0
+        } else {
+            d.raids.min(core.saturating_sub(4))
+        };
+        if raiders > 0
+            && let Some(e) = swipe(t, objective, cleanup)
         {
             let count = if e.stats.hp(e.object) > 350 { 2 } else { 1 };
             send(
                 t,
                 &free,
                 &mut a.assignments,
-                Role::Raid,
+                if cleanup {
+                    Sortie::Pursuit
+                } else {
+                    Sortie::Raid
+                },
                 e,
-                count.min(d.raids).min(core - 4),
+                count.min(raiders),
                 &self.routes,
             );
             free.retain(|m| !a.assignments.contains_key(&m.id))
@@ -507,11 +516,40 @@ impl Commander {
             .filter(|s| s.ready)
             .map(|s| s.core)
             .sum::<usize>();
-        let search_map = self
-            .last_contact
-            .is_none_or(|at| now.saturating_sub(at) > 448)
-            && (t.map.visible(objective) || now > 12000 && !near)
-            && !self.surveys.is_empty();
+        let search_map = !alert
+            && self.last_contact.is_none()
+            && !self.surveys.is_empty()
+            && (t.map.visible(objective) || now > 12000 && !near);
+        // Visit every gap before assigning escorts. Prefer a scout already
+        // en route, then the quickest safe arrival. Never send the whole army
+        // to the same last pocket of shroud.
+        let mut pairs = BTreeMap::new();
+        if cleanup {
+            for &goal in self.surveys.iter().chain(&self.surveys) {
+                if let Some(m) = groups
+                    .iter()
+                    .flatten()
+                    .filter(|m| {
+                        m.s.speed > 0
+                            && !pairs.contains_key(&m.id)
+                            && !t.intel.knowledge.avoid(m.u.pos, goal)
+                    })
+                    .min_by_key(|m| {
+                        let continuing = self.routes.get(&m.id).is_some_and(|r| {
+                            r.mission.role == Role::Sweep && r.mission.goal == goal
+                        });
+                        (
+                            Reverse(continuing),
+                            m.u.pos.d(goal).isqrt() * SCALE / m.s.speed,
+                            Reverse(m.s.sight),
+                            m.id,
+                        )
+                    })
+                {
+                    pairs.insert(m.id, goal);
+                }
+            }
+        }
         for lane in 0..n {
             let mut joined = 0;
             let mut weight = 0;
@@ -604,7 +642,11 @@ impl Commander {
                     } else {
                         (Role::Cover, fallback)
                     }
-                } else if search_map && !alert && (unit.attack || core >= 3 || exhausted) {
+                } else if cleanup {
+                    pairs
+                        .get(&m.id)
+                        .map_or((Role::Cover, fallback), |&p| (Role::Sweep, p))
+                } else if search_map && (unit.attack || core >= 3 || exhausted) {
                     (
                         Role::Sweep,
                         self.surveys[(column / 2 + lane) % self.surveys.len()],

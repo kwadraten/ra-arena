@@ -219,6 +219,169 @@ fn expired_actors_cannot_reclaim_new_units_after_a_time_jump() {
 }
 
 #[test]
+fn cleared_seat_releases_the_opening_wave() {
+    let mut v = base();
+    v["terrain"] = json!([{"x":TARGET.0,"y":TARGET.1,"kind":0}]);
+    v["units"] = json!((0..12).map(|i| unit(i, "E2", 89, 20)).collect::<Vec<_>>());
+    with_map(&v, &[], |t| {
+        let mut c = Commander {
+            last_contact: Some(4000),
+            wave: wave::Wave::March,
+            ..Default::default()
+        };
+        let mut a = Activity::default();
+        c.plan(t, &mut a);
+        assert_eq!(c.wave, wave::Wave::Over, "{:?}", a.events);
+    });
+}
+
+#[test]
+fn cleared_seat_pursues_a_visible_survivor_even_without_shroud() {
+    let mut v = troops(12);
+    v["exploredTerrain"] = json!(
+        (1..46)
+            .map(|y| json!({"x":1,"y":y,"cells":"g".repeat(102)}))
+            .collect::<Vec<_>>()
+    );
+    for u in v["units"].as_array_mut().unwrap() {
+        u["x"] = json!(TARGET.0 - 70);
+    }
+    let mut c = Commander {
+        last_contact: Some(4000),
+        ..Default::default()
+    };
+    for (step, seen, alarm) in [(0, true, true), (1, true, false), (2, false, false)] {
+        v["frame"] = json!(4800 + step * 16);
+        v["tick"] = json!(300 + step);
+        v["enemies"] = if seen {
+            json!([{"id":"last","owner":"P2","type":"HARV","category":"vehicle","x":91,"y":32,"health":100}])
+        } else {
+            json!([])
+        };
+        with_map(&v, &["--ablate", "two-lines"], |initial| {
+            let mut intel = Intel::read(initial.w, initial.book, initial.policy);
+            intel.directive = initial.intel.directive.clone();
+            let op = &mut intel.directive.operation;
+            op.required = 4;
+            op.goal = Some(TARGET);
+            op.tank = Some(initial.book.profile(initial.w.units[0]));
+            op.assault = true;
+            op.advancing = true;
+            let t = Turn {
+                intel: &intel,
+                ..*initial
+            };
+            let mut a = Activity {
+                rear_alarm: alarm.then_some(HOME),
+                ..Default::default()
+            };
+            c.plan(&t, &mut a);
+            assert!(c.surveys.is_empty());
+            let raiders: Vec<_> = a
+                .assignments
+                .values()
+                .filter(|o| o.role == Role::Raid)
+                .collect();
+            if seen && !alarm {
+                assert!((1..=2).contains(&raiders.len()), "step {step} {raiders:?}");
+                assert!(raiders.iter().all(|o| o.focus == Some(Cell(91, 32))));
+            } else {
+                assert!(raiders.is_empty(), "step {step} {raiders:?}");
+            }
+        });
+    }
+}
+
+#[test]
+fn cleared_seat_sweeps_only_after_losing_building_contact() {
+    let now = 26_000;
+    for (case, age, visible, yard, alarm, expected) in [
+        ("boundary", Some(448), true, false, None, Role::Advance),
+        ("unconfirmed seat", None, true, false, None, Role::Advance),
+        ("yard rebuilt", Some(464), true, true, None, Role::Advance),
+        ("out of sight", Some(464), false, false, None, Role::Advance),
+        (
+            "rear alarm",
+            Some(464),
+            true,
+            false,
+            Some(HOME),
+            Role::Advance,
+        ),
+        ("cleared seat", Some(464), true, false, None, Role::Sweep),
+    ] {
+        let mut v = troops(12);
+        v["frame"] = json!(now);
+        v["tick"] = json!(now / 16);
+        if visible {
+            v["terrain"] = json!([{"x":TARGET.0,"y":TARGET.1,"kind":0}]);
+        }
+        for (i, u) in v["units"].as_array_mut().unwrap().iter_mut().enumerate() {
+            u["x"] = json!(TARGET.0 - 3 - (i % 3) as i32);
+        }
+        if yard {
+            v["enemies"] = json!([{"id":"hq","owner":"P2","type":"NACNST","category":"building","x":TARGET.0,"y":TARGET.1,"health":100}]);
+        }
+        with_map(&v, &["--ablate", "two-lines"], |initial| {
+            let mut intel = Intel::read(initial.w, initial.book, initial.policy);
+            intel.directive = initial.intel.directive.clone();
+            crate::memory::Memory::default().observe(
+                initial.w,
+                initial.map,
+                initial.book,
+                &mut intel,
+                initial.policy,
+            );
+            let op = &mut intel.directive.operation;
+            op.required = 4;
+            op.goal = Some(TARGET);
+            op.tank = Some(initial.book.profile(initial.w.units[0]));
+            op.assault = true;
+            op.advancing = true;
+            let t = Turn {
+                intel: &intel,
+                ..*initial
+            };
+            let mut c = Commander {
+                last_contact: age.map(|n| now - n),
+                surveys: vec![Cell(36, 28), Cell(48, 11), Cell(66, 28)],
+                next_survey: now + 64,
+                ..Default::default()
+            };
+            let mut a = Activity {
+                rear_alarm: alarm,
+                ..Default::default()
+            };
+            c.plan(&t, &mut a);
+            assert_eq!(t.map.visible(TARGET), visible, "{case}");
+            assert!(!c.surveys.is_empty() && c.stats.threats == 0, "{case}");
+            assert_eq!(a.rear_alarm, alarm, "{case}");
+            if expected == Role::Sweep {
+                let mut assigned = BTreeMap::new();
+                for o in a.assignments.values().filter(|o| o.role == Role::Sweep) {
+                    *assigned.entry(o.goal).or_insert(0) += 1;
+                }
+                assert_eq!(assigned.len(), 3, "{case} {assigned:?}");
+                assert!(assigned.values().all(|&n| n <= 2), "{case} {assigned:?}");
+            }
+            let has = |role| a.assignments.values().any(|o| o.role == role);
+            assert_eq!(
+                has(Role::Sweep),
+                expected == Role::Sweep,
+                "{case}: {:?}",
+                a.events
+            );
+            assert_eq!(
+                has(Role::Advance),
+                expected == Role::Advance,
+                "{case}: {:?}",
+                a.events
+            );
+        });
+    }
+}
+
+#[test]
 fn several_ready_columns_advance_on_distinct_legs_and_exclude_reserved_actors() {
     let v = troops(31);
     with_map(&v, &[], |t| {
@@ -924,5 +1087,82 @@ fn lanchester_and_merge_centroid_avoid_losing_engagements() {
         assert!(center.0 < 30);
         let step = wings::avoid_enemy_step(t, Cell(25, 19), Cell(35, 19), members[0].s);
         assert!(step != Cell(35, 19));
+    });
+}
+
+#[test]
+fn scouting_skips_a_visible_lead_and_keeps_the_other_seat() {
+    let mut v = base();
+    v["units"] = json!([unit(1, "DOG", 12, 18)]);
+    v["terrain"] = json!([{"x":36,"y":18,"kind":0}]);
+    with_map(&v, &[], |original| {
+        let mut g = Geography::default();
+        g.update(original.w);
+        g.atlas.unsettled = true;
+        g.atlas.leads = vec![(Cell(36, 18), 900), (Cell(64, 24), 150)];
+        let t = Turn {
+            map: &g,
+            ..*original
+        };
+        let members = t
+            .ids
+            .units
+            .iter()
+            .map(|(&id, &u)| Member {
+                id,
+                u,
+                s: t.book.profile(u),
+            })
+            .collect::<Vec<_>>();
+        let mut activity = Activity::default();
+        Commander::default().scout(&t, &members, &mut activity);
+        let task = activity
+            .assignments
+            .get(&members[0].id)
+            .expect("a lead remains");
+        assert_eq!(task.goal, Cell(64, 24));
+    });
+}
+
+#[test]
+fn scouting_examines_interior_gaps_without_targeting_the_outer_void() {
+    // An already lit ring. The only unobserved part inside the map is west
+    // of its eastern edge, toward home rather than farther away.
+    let mut v = base();
+    let mut rows = Vec::new();
+    for y in 0i32..64 {
+        let mut cells = String::new();
+        for x in 0i32..64 {
+            let inside = x + y > 36 && x + y <= 92 && (x - y).abs() < 28;
+            cells.push(
+                if inside && !((25..=35).contains(&x) && (27..=37).contains(&y)) {
+                    'g'
+                } else {
+                    'f'
+                },
+            );
+        }
+        rows.push(json!({"x":0,"y":y,"cells":cells}));
+    }
+    v["exploredTerrain"] = json!(rows);
+    v["buildings"][0]["x"] = json!(19);
+    v["buildings"][0]["y"] = json!(32);
+    with_map(&v, &[], |original| {
+        let mut g = Geography::default();
+        g.atlas.rim = Some((32, 32));
+        g.update(original.w);
+        let t = Turn {
+            map: &g,
+            ..*original
+        };
+        let mut c = Commander::default();
+        c.survey(&t);
+        assert!(!c.surveys.is_empty());
+        for p in &c.surveys {
+            assert!(
+                (25..=35).contains(&p.0) && (27..=37).contains(&p.1),
+                "outside gap {p:?}"
+            );
+        }
     });
 }
