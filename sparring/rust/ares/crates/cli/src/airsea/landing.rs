@@ -123,7 +123,12 @@ pub(super) struct Landing {
     rally: Option<Cell>,
     search: search::Search,
     lesson: lesson::Lesson,
+    /// Only a few houses are left over there.
+    pub(super) last: bool,
 }
+
+/// Robots that go together against the last houses.
+const SWEEP: usize = 3;
 
 /// Whether robots wait for the men who are to clear the way.
 fn waits(men: usize, waited: u32) -> bool {
@@ -234,7 +239,21 @@ pub(super) fn goal(t: &Turn, from: Cell) -> Option<Cell> {
         .filter(|c| c.fixed)
         .map(|c| c.cell)
         .min_by_key(|&p| (from.d(p).isqrt() + (defenders(t, p) / 400) as i32, p))
+        .or_else(|| unseen(t, from))
         .or(t.map.atlas.opposite)
+}
+
+/// Where an enemy may still have a house when the place in which he lived lies
+/// in sight and is empty.
+fn unseen(t: &Turn, from: Cell) -> Option<Cell> {
+    let atlas = &t.map.atlas;
+    let empty = atlas.opposite.is_some_and(|p| t.map.visible(p));
+    if !empty || !t.policy.knobs.on("finale") {
+        return None;
+    }
+    (atlas.starts.iter().chain(&atlas.islets).copied())
+        .filter(|&p| afar(p, t.w.home, HOME) && !t.map.visible(p))
+        .min_by_key(|&p| (from.d(p), p))
 }
 
 /// Hit points that the group loses in a thousand frames because this target
@@ -406,6 +425,7 @@ impl Landing {
         } else {
             full
         };
+        let full = if self.last { full.min(SWEEP) } else { full };
         let few = robots
             < if self.ready.is_some() {
                 SOME.min(full)
@@ -420,7 +440,7 @@ impl Landing {
         let waited = self.ready.map_or(0, |at| t.w.frame.saturating_sub(at));
         // An engine only grows stronger while the group crosses the water twice.
         let committed = self.assault && robots > 0 && crate::economy::harbour::rush(t);
-        let held = escort && !self.sailing && waits(t.w.count(COMMANDOS), waited);
+        let held = escort && !self.last && !self.sailing && waits(t.w.count(COMMANDOS), waited);
         self.sailing = target.is_some()
             && !held
             && (committed

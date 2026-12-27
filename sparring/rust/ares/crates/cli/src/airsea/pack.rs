@@ -64,6 +64,8 @@ pub(super) struct Pack {
     basin: super::basin::Basin,
     /// The ship that is being repaired.
     patient: Option<Actor>,
+    /// Only a few houses are left over there.
+    pub(super) last: bool,
 }
 
 fn afar(p: Cell, q: Cell, r: i32) -> bool {
@@ -336,7 +338,11 @@ impl Pack {
         out: &mut Plan<'a>,
     ) {
         if !t.policy.knobs.on("sea-pack") || !crate::economy::harbour::active(t) {
-            *self = Self::default();
+            let last = self.last;
+            *self = Self {
+                last,
+                ..Self::default()
+            };
             return;
         }
         self.lookout(t, tasks, out);
@@ -392,7 +398,8 @@ impl Pack {
         // Whoever lies in front of the enemy yard comes back for a base under
         // fire, but not for a single submarine that looks around.
         let lair = (t.intel.lurker.lair).filter(|_| t.policy.knobs.on("lurker-hunt"));
-        let alarm = lead.is_some()
+        let last = self.last;
+        let alarm = lead.is_some() && !last
             || weak
             || lair.is_some()
             || t.intel.targets.iter().any(|e| {
@@ -410,7 +417,7 @@ impl Pack {
             self.basin.survey(t, x.1.pos);
         }
         self.blockade
-            .plan(t, &self.basin, &dolphins, alarm, tasks, out);
+            .plan(t, &self.basin, &dolphins, (alarm, last), tasks, out);
         let ships: Vec<_> = ships
             .into_iter()
             .filter(|x| !self.blockade.away(x.0))
@@ -494,12 +501,14 @@ impl Pack {
                 .filter(|x| !CAPITAL.contains(&x.1.code) && !afar(x.1.pos, m, SCREEN))
                 .count()
         });
+        // One deck is enough for a lone derrick, if nobody dives around it.
+        let sweep = last && lately == 0 && !decks.is_empty();
         let siege = decks.len() >= 2 && wolves >= 4;
         // Two decks and a screen open fire from far away. While nobody dives
         // around here they also strike without one, so that the planes work
         // when the screen leads the robots to the shore.
         let alone = decks.len() >= 2 && lately == 0 && prey.is_empty();
-        let striking = (siege && screen >= 4 || alone) && {
+        let striking = (siege && screen >= 4 || alone || sweep) && {
             let decks: Vec<_> = ships
                 .iter()
                 .filter(|x| CAPITAL.contains(&x.1.code))

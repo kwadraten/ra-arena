@@ -47,9 +47,11 @@ pub(super) struct Blockade {
 type Ship<'a> = (Actor, Object<'a>, Stats);
 
 /// How many of those at home join the party now.
-fn joins(party: usize, spare: usize) -> usize {
-    let free = spare.saturating_sub(WARD);
-    if free >= if party == 0 { PARTY } else { RELIEF } {
+///
+/// Against the last houses everybody goes, however few they are.
+fn joins(party: usize, spare: usize, last: bool) -> usize {
+    let free = spare.saturating_sub(if last { 0 } else { WARD });
+    if last || free >= if party == 0 { PARTY } else { RELIEF } {
         free
     } else {
         0
@@ -58,8 +60,8 @@ fn joins(party: usize, spare: usize) -> usize {
 
 /// Whether the party goes on. It starts with a clear lead and leaves only when
 /// it is about to lose.
-fn holds(party: usize, own: i64, foe: i64, on: bool) -> bool {
-    party >= LEFT && own * 10 >= foe * if on { 8 } else { 14 }
+fn holds(party: usize, own: i64, foe: i64, on: bool, last: bool) -> bool {
+    party >= if last { 1 } else { LEFT } && own * 10 >= foe * if on { 8 } else { 14 }
 }
 
 /// A siege ship costs four dolphins and never shoots back. A boat full of
@@ -96,13 +98,14 @@ impl Blockade {
         self.party.contains(&id)
     }
 
-    /// `alarm` says that the base is shelled or soldiers are on their way to it.
+    /// `alarm` says that the base is shelled or soldiers are on their way to it,
+    /// and `last` that only a few houses are left over there.
     pub(super) fn plan<'a>(
         &mut self,
         t: &Turn<'_, 'a>,
         sea: &Basin,
         dolphins: &[Ship<'a>],
-        alarm: bool,
+        (alarm, last): (bool, bool),
         tasks: &mut Activity,
         out: &mut Plan<'a>,
     ) {
@@ -147,7 +150,8 @@ impl Blockade {
             let from = dolphins.first().map_or(t.w.home, |x| x.1.pos);
             self.coast = coast(t, sea, all, from).map(|p| (now, p));
         }
-        self.yard = known.or(self.coast.map(|x| x.1)).or(self.yard);
+        let old = self.yard.filter(|_| !last);
+        self.yard = known.or(self.coast.map(|x| x.1)).or(old);
         let Some(yard) = self.yard.filter(|_| !alarm) else {
             self.party.clear();
             return;
@@ -161,7 +165,7 @@ impl Blockade {
         if !rest {
             let mut fresh = fresh;
             fresh.sort_unstable_by_key(|x| (x.1.pos.d(yard), x.0));
-            let n = joins(was, fresh.len());
+            let n = joins(was, fresh.len(), last);
             self.party.extend(fresh.iter().take(n).map(|x| x.0));
         }
         let party: Vec<&Ship<'a>> = dolphins
@@ -181,7 +185,7 @@ impl Blockade {
             .map(|x| i64::from(strength(x.2, x.1.hp.unwrap_or(100))))
             .sum();
         let foe = super::pack::guns(t, middle).max(super::pack::guns(t, yard)) + shore(t, yard);
-        if !holds(party.len(), own, foe, was > 0) {
+        if !holds(party.len(), own, foe, was > 0, last) {
             if was > 0 {
                 self.beaten = Some(now);
                 tasks.events.push("blockade_leave");
@@ -323,21 +327,31 @@ mod tests {
 
     #[test]
     fn a_party_leaves_together_and_gets_relief_in_groups() {
-        assert_eq!(joins(0, PARTY + WARD - 1), 0);
-        assert_eq!(joins(0, PARTY + WARD), PARTY);
+        assert_eq!(joins(0, PARTY + WARD - 1, false), 0);
+        assert_eq!(joins(0, PARTY + WARD, false), PARTY);
         // New dolphins guard the home until enough of them can follow.
-        assert_eq!(joins(PARTY, WARD + 1), 0);
-        assert_eq!(joins(PARTY, WARD + RELIEF), RELIEF);
-        assert_eq!(joins(0, 0), 0);
+        assert_eq!(joins(PARTY, WARD + 1, false), 0);
+        assert_eq!(joins(PARTY, WARD + RELIEF, false), RELIEF);
+        assert_eq!(joins(0, 0, false), 0);
+    }
+
+    #[test]
+    fn everybody_goes_for_the_last_houses() {
+        assert_eq!((joins(0, 2, true), joins(0, 0, true)), (2, 0));
+        assert!(holds(1, 100, 0, false, true) && !holds(1, 100, 0, false, false));
+        assert!(!holds(2, 100, 90, false, true), "not against bad odds");
     }
 
     #[test]
     fn it_needs_a_clear_lead_to_start_and_little_to_stay() {
-        assert!(holds(6, 140, 100, false));
-        assert!(!holds(6, 130, 100, false), "an even fight is not worth it");
-        assert!(holds(6, 80, 100, true));
-        assert!(!holds(6, 70, 100, true));
-        assert!(!holds(LEFT - 1, 1_000, 0, true));
+        assert!(holds(6, 140, 100, false, false));
+        assert!(
+            !holds(6, 130, 100, false, false),
+            "an even fight is not worth it"
+        );
+        assert!(holds(6, 80, 100, true, false));
+        assert!(!holds(6, 70, 100, true, false));
+        assert!(!holds(LEFT - 1, 1_000, 0, true, false));
     }
 
     #[test]
@@ -356,7 +370,7 @@ mod tests {
 
     #[test]
     fn an_empty_party_never_holds() {
-        assert!(!holds(0, 0, 0, false));
-        assert!(!holds(0, 0, 0, true));
+        assert!(!holds(0, 0, 0, false, false));
+        assert!(!holds(0, 0, 0, true, false));
     }
 }

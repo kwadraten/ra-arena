@@ -21,6 +21,7 @@ mod blow;
 mod cover;
 mod decks;
 mod ferry;
+mod finale;
 pub(crate) mod landing;
 mod naval;
 pub(crate) mod outing;
@@ -544,6 +545,7 @@ pub struct AirSea {
     cover: cover::Cover,
     ferry: ferry::Ferry,
     landing: landing::Landing,
+    finale: finale::Finale,
     outing: outing::Outing,
     swimmers: swimmers::Swimmers,
     pack: pack::Pack,
@@ -736,12 +738,18 @@ impl AirSea {
                     .insert((b.pos.0.div_euclid(8), b.pos.1.div_euclid(8)));
             }
         }
+        let last = self.finale.update(t);
+        self.landing.last = last;
+        self.pack.last = last;
+        if last {
+            tasks.events.push("finale");
+        }
         self.outing.plan(t, tasks, out);
         self.ferry
             .plan(t, tasks, out, island, cut_off, &self.visited_blocks);
         self.swimmers.plan(
             t,
-            self.landing.shore().is_some(),
+            last || self.landing.shore().is_some(),
             self.landing.rally(),
             tasks,
             out,
