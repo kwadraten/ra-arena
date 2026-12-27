@@ -94,13 +94,36 @@ fn curbside(gap: i32, closing: bool) -> bool {
     gap <= 36 || closing && gap <= 100
 }
 
-pub(super) fn parasite(x: Target) -> bool {
+fn parasite(x: Target) -> bool {
     x.enemy
+        && x.object.category == "vehicle"
         && !x.stats.air
         && !x.stats.naval
         && [x.stats.primary, x.stats.secondary]
             .iter()
             .any(|s| s.effect == crate::rules::Effect::Parasite)
+}
+
+// A ground raid may have both an anti-infantry screen and a vehicle
+// blocker. One nearby contact of each kind, never a map-wide dog hunt.
+pub(super) fn screens<'a>(t: &Turn<'_, 'a>, asset: Cell) -> impl Iterator<Item = Target<'a>> {
+    let mut nearest = [None; 2];
+    for &x in &t.intel.targets {
+        if !x.enemy || x.center().d(asset) > 100 {
+            continue;
+        }
+        let slot = if parasite(x) {
+            0
+        } else if x.object.category == "infantry" && SCOUT.contains(&x.object.code) {
+            1
+        } else {
+            continue;
+        };
+        if nearest[slot].is_none_or(|q: Target| q.center().d(asset) > x.center().d(asset)) {
+            nearest[slot] = Some(x);
+        }
+    }
+    nearest.into_iter().flatten()
 }
 
 // No pursuit from a speculative sighting. A chase can expose the responder
@@ -284,7 +307,11 @@ impl Rear {
             }) {
                 a.rear_alarm.get_or_insert(q.asset);
                 a.events.push("rear_possible_drop");
-                if x.stats.demolition || x.stats.spy || x.stats.engineer {
+                if x.stats.demolition
+                    || x.stats.spy
+                    || x.stats.engineer
+                    || SCOUT.contains(&x.object.code)
+                {
                     break;
                 }
                 // Ordinary paratroopers only merit a local reaction, never a recall order for every tank.
@@ -350,18 +377,15 @@ impl Rear {
             })
         });
         if let Some(asset) = threatened {
-            for x in t
-                .intel
-                .targets
-                .iter()
-                .copied()
-                .filter(|&x| parasite(x) && x.center().d(asset) <= 100)
-                .take(2)
-            {
+            for x in screens(t, asset) {
                 if let Some((id, o)) = local_shot(t, a, x) {
                     a.occupied.insert(id);
                     out.push((246, Intent::Offered(o)));
-                    a.events.push("rear_parasite_intercept");
+                    a.events.push(if parasite(x) {
+                        "rear_parasite_intercept"
+                    } else {
+                        "rear_dog_intercept"
+                    });
                 }
             }
         }

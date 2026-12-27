@@ -366,16 +366,9 @@ impl Watch {
             .iter()
             .any(|&(_, id)| t.ids.get(id).is_some_and(|u| u.pos.d(asset) <= 144));
         if let Some((_, _, _, x)) = danger
-            && (x.stats.engineer || t.book.facts(x.object.code).is_crew_carrier)
+            && (x.stats.engineer || x.stats.spy || t.book.facts(x.object.code).is_crew_carrier)
         {
-            let blocker = t
-                .intel
-                .targets
-                .iter()
-                .copied()
-                .filter(|&q| rear::parasite(q) && q.center().d(asset) <= 100)
-                .min_by_key(|q| q.center().d(asset));
-            for target in std::iter::once(x).chain(blocker) {
+            for target in std::iter::once(x).chain(rear::screens(t, asset)) {
                 if let Some((id, _)) = rear::local_shot(t, a, target) {
                     a.occupied.insert(id);
                     self.retained.push((t.w.frame, id));
@@ -563,7 +556,8 @@ impl Watch {
             .filter_map(|&t| threat(turn, t).map(|(v, b)| (v, b, t)))
             .collect::<Vec<_>>();
         alarms.sort_by_key(|(v, b, _)| (Reverse(*v), b.pos));
-        for (_, b, t) in alarms.into_iter().take(6) {
+        alarms.truncate(6);
+        for (index, &(_, b, t)) in alarms.iter().enumerate() {
             a.opportunities += 1;
             a.rear_alarm.get_or_insert(b.pos);
             let mut defenders = turn
@@ -601,10 +595,24 @@ impl Watch {
                         h.reload.min(120)
                     };
                     let local = u.pos.d(t.center()) <= 64 && eta <= 48;
-                    Some(((eta + time, !contact, price(s), id), id, order, local))
+                    // Leave a specialist for the next intruder if a different
+                    // local defender can already stop this one. An extra shot
+                    // on a spy must not leave the yard without any responder.
+                    let shared = alarms[index + 1..].iter().any(|&(_, _, other)| {
+                        u.pos.d(other.center()) <= 324
+                            && crate::tower::direct(w, u, other).is_some()
+                    });
+                    Some((
+                        (eta + time, !contact, price(s), id),
+                        id,
+                        order,
+                        local,
+                        shared,
+                    ))
                 })
                 .collect::<Vec<_>>();
-            defenders.sort_unstable_by_key(|q| q.0);
+            let alternative = defenders.iter().any(|q| q.3 && !q.4);
+            defenders.sort_unstable_by_key(|q| (alternative && q.4, q.0));
             // Direct evidence of a nearby C4 unit outweighs the possibility
             // of additional cargo. Allow one extra local responder. An
             // adjacent sentry may join both shooters in a point-blank breach.
@@ -616,17 +624,17 @@ impl Watch {
             let extra = urgent
                 && t.stats.demolition
                 && b.pos.d(t.center()) <= 25
-                && defenders.iter().any(|(_, id, _, local)| {
+                && defenders.iter().any(|(_, id, _, local, _)| {
                     *local
                         && turn
                             .ids
                             .get(*id)
                             .is_some_and(|u| SCOUT.contains(&u.code) && u.pos.d(t.center()) <= 20)
                 });
-            for (index, (_, id, order, _)) in defenders
+            for (index, (_, id, order, _, _)) in defenders
                 .into_iter()
                 .enumerate()
-                .filter(|(i, q)| *i == 0 || urgent && q.3)
+                .filter(|(i, q)| *i == 0 || urgent && q.3 && !q.4)
                 .take(2 + usize::from(extra))
             {
                 self.guards.remove(&id);

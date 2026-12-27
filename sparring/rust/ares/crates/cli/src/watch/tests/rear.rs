@@ -332,6 +332,7 @@ fn retail_transport_roles_and_aa_gate() {
         book: real,
         ..Default::default()
     };
+    compound_intercept(&mut s);
     for (i, code) in ["SHAD", "PDPLANE"].into_iter().enumerate() {
         let mut v = contact(i as u32, code, 13);
         unit(&mut v, i as u32, "FLAKT", 12);
@@ -541,4 +542,88 @@ fn blocker_at_drop_site_does_not_require_a_visible_passenger() {
         assert_eq!(a.events.contains(&"rear_parasite_intercept"), warn);
         assert!(a.rear_alarm.is_none());
     }
+}
+
+#[test]
+fn two_infiltrators_and_both_screens_need_four_distinct_shots() {
+    compound_intercept(&mut Scene::new());
+}
+
+fn compound_intercept(s: &mut Scene) {
+    for (budget, mode) in [(6, ""), (6, "relay"), (2, "relay")] {
+        let mut v = contact(0, "ENGINEER", 11);
+        v["maxOrdersPerStep"] = json!(budget);
+        for (id, code, kind) in [
+            ("spy", "SPY", "infantry"),
+            ("hound", "DOG", "infantry"),
+            ("spider", "DRON", "vehicle"),
+        ] {
+            add(
+                &mut v,
+                "enemies",
+                json!({"id":id,"x":11,"y":11,"type":code,"category":kind,"owner":"red","health":100}),
+            );
+        }
+        // The sentry can kill either intruder, but is the only unit able to engage the spy.
+        for (id, code) in [
+            ("guard", "DOG"),
+            ("gun", "E1"),
+            ("cover", "E2"),
+            ("rear", "E2"),
+        ] {
+            add(
+                &mut v,
+                "units",
+                json!({"id":id,"x":11,"y":10,"type":code,"category":"infantry","capabilities":["march","guard"],"health":100}),
+            );
+        }
+        for (id, actor, target) in [
+            ("bite", "guard", "e0"),
+            ("detect", "guard", "spy"),
+            ("stop", "gun", "e0"),
+            ("clear", "cover", "hound"),
+            ("free", "rear", "spider"),
+        ] {
+            add(
+                &mut v,
+                "actions",
+                json!({"id":id,"kind":"attack","unit":actor,"target":target}),
+            );
+        }
+        let (o, a, ..) = s.run(v, mode);
+        let want = if budget == 2 {
+            vec!["detect", "stop"]
+        } else {
+            vec!["clear", "detect", "free", "stop"]
+        };
+        let mut got = o.iter().map(String::as_str).collect::<Vec<_>>();
+        got.sort();
+        assert_eq!(got, want, "{budget} {mode} {:?}", a.events);
+        assert_eq!(s.watch.attempts.len(), 2);
+        let (o, a, ..) = s.run(view(1, None, 150), "");
+        assert!(o.is_empty() && a.rear_alarm.is_none());
+    }
+}
+
+#[test]
+fn a_spy_cannot_take_the_last_engineer_shooter_as_backup() {
+    let mut v = contact(0, "SPY", 15);
+    add(
+        &mut v,
+        "enemies",
+        json!({"id":"eng","x":19,"y":10,"type":"ENGINEER","category":"infantry","owner":"green","health":100}),
+    );
+    unit(&mut v, 0, "DOG", 15);
+    unit(&mut v, 0, "E1", 15);
+    add(
+        &mut v,
+        "actions",
+        json!({"id":"cover","kind":"attack","unit":"uE1","target":"eng"}),
+    );
+    let (o, a, ..) = Scene::new().run(v, "");
+    assert!(
+        o.contains(&"hit0DOG".into()) && o.contains(&"cover".into()),
+        "{o:?} {:?}",
+        a.events
+    );
 }
