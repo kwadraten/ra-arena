@@ -1,9 +1,6 @@
-//! Two lines at once. Separate ways to the rival are worked out from the
-//! known ground ahead of time. The home line keeps just the force that stops
-//! the rival's field army beside the guns. When the rest beats whatever
-//! guards his base, it leaves on the way farthest from that army. The rival
-//! then loses his base or takes his army back, and either way he stops
-//! pressing. The line at home has the first call on every soldier.
+//! A mobile force can leave only if the garrison holds and the survivors
+//! of the second battle can damage a known building in time. Prefer a
+//! small fast detachment and the lane furthest from the rival's field army.
 use super::{mass::power, *};
 use crate::{
     navigation::corridors::{Lane, Network, Perimeter},
@@ -122,9 +119,9 @@ fn split(
             .find_map(verify);
     }
     // Even the largest available team lost. Sample smaller mixed forces.
-    (1..=PROBES)
-        .map(|i| i * limit / (PROBES + 1))
-        .filter(|&k| k > 0)
+    let samples = PROBES.min(limit.saturating_sub(1));
+    (1..=samples)
+        .map(|i| i * limit / (samples + 1))
         .find_map(verify)
 }
 
@@ -234,42 +231,11 @@ impl Commander {
             return;
         }
         let far = |p: Cell| p.d(seat) > YARD * YARD;
-        let army = rivals(t, true, &|c| !c.fixed && far(c.cell));
-        // Unseen soldiers may be anywhere, so they count on both sides.
-        let guard = rivals(t, true, &|c| !far(c.cell));
-        // Slow soldiers next to the guns stay, fast vehicles go.
-        body.sort_by_key(|m| (m.s.speed * 20 + m.u.pos.d(t.w.home).isqrt(), m.id));
-        let force = |list: &[Member]| {
-            let mut f = Force::default();
-            for m in list {
-                f.add(m.u.code, m.s, m.u.hp.unwrap_or(100), 100, 1);
-            }
-            f
-        };
         // A vacant yard gives perfect battle odds even to a lone scout.
         // Require enough effective fire to exploit the opening.
         let Some((_, site, health)) = target(t, seat) else {
             return;
         };
-        let defends = |k| {
-            let mut home = force(&body[..k]);
-            home.garrison(t);
-            home.guards_ground() && (army.len() == 0 || holds(home.against(&army).0))
-        };
-        let attacks = |size| {
-            let team = &body[body.len() - size..];
-            let (odds, left, damage) = force(team).assault(&guard, |s| demolition(s.hit(&site)));
-            if damage >= health {
-                (odds, left)
-            } else {
-                (0, 0)
-            }
-        };
-        let Some((hold, odds, left)) = split(body.len(), defends, attacks) else {
-            return;
-        };
-        let team = &body[hold..];
-        self.stats.second = Some((hold, team.len(), odds, left));
         let field = t
             .intel
             .knowledge
@@ -282,6 +248,38 @@ impl Commander {
         let Some(i) = best(&self.second.network.lanes, &field) else {
             return;
         };
+        let army = rivals(t, true, &|c| !c.fixed && far(c.cell));
+        // Unseen soldiers may be anywhere, so they count on both sides.
+        let guard = rivals(t, true, &|c| !far(c.cell));
+        // Slow soldiers next to the guns stay, fast vehicles go.
+        body.sort_by_key(|m| (m.s.speed * 20 + m.u.pos.d(t.w.home).isqrt(), m.id));
+        let add = |mut f: Force, list: &[Member]| {
+            for m in list {
+                f.add(m.u.code, m.s, m.u.hp.unwrap_or(100), 100, 1);
+            }
+            f
+        };
+        let mut posts = Force::default();
+        posts.garrison(t);
+        let defends = |k| {
+            let home = add(posts.clone(), &body[..k]);
+            home.guards_ground() && (army.len() == 0 || holds(home.against(&army).0))
+        };
+        let attacks = |size| {
+            let team = &body[body.len() - size..];
+            let (odds, left, damage) =
+                add(Force::default(), team).assault(&guard, |s| demolition(s.hit(&site)));
+            if damage >= health {
+                (odds, left)
+            } else {
+                (0, 0)
+            }
+        };
+        let Some((hold, odds, left)) = split(body.len(), defends, attacks) else {
+            return;
+        };
+        let team = &body[hold..];
+        self.stats.second = Some((hold, team.len(), odds, left));
         let way = self.second.network.lanes[i].cells.clone();
         self.second.strike = Some(Strike {
             team: team.iter().map(|m| m.id).collect(),
@@ -474,6 +472,21 @@ mod tests {
                 "{name}: n={n} home={home} raid={raid}"
             );
         }
+    }
+
+    #[test]
+    fn a_full_roster_still_has_a_bounded_search() {
+        let calls = std::cell::Cell::new(0);
+        let none = split(
+            384,
+            |n| n >= 32,
+            |_| {
+                calls.set(calls.get() + 1);
+                (0, 0)
+            },
+        );
+        assert!(none.is_none());
+        assert!(calls.get() <= 13);
     }
 
     #[test]
