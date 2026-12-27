@@ -3,6 +3,17 @@
 int main(int argc, char** argv) {
     using namespace ra_arena;
 #ifndef RA_ARENA_LEGACY_PROBE
+    [[maybe_unused]] model::BotView old{{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},std::vector<model::OrderResult>{}};
+    const auto indexed = detail::parser(R"({"tick":8,"production":[{"type":"PWR","state":"ready"}],"actions":[{"kind":"place","id":"a8_0","x":3,"y":4,"type":"PWR","category":"building"}],"placeable":[{"type":"PWR","category":"building","keys":[2052,2054]}]})").run();
+    const auto preview = detail::parser(R"({"tick":8,"placeable":[{"type":"PWR","category":"building","keys":[2051]}]})").run();
+    const auto planned = find_placeable(preview, "PWR", 3, 4, 0);
+    if (planned.cells.size() != 1 || !planned.cells.front().id.empty()) return 2;
+    const auto first = find_placeable(indexed, "PWR", 3, 4, 256, 0, 1);
+    const auto last = find_placeable(indexed, "PWR", 3, 4, 256, first.next, 1);
+    if (!first.indexed || first.next == 0 || first.cells.size() != 1 ||
+        first.cells[0].id != "a8_0" || last.cells.size() != 1 ||
+        last.cells[0].id != "r:8:place:PWR:4:4" || last.next != 0 ||
+        !find_placeable(indexed, "OTHER", 3, 4, 256).cells.empty()) return 2;
     if (model::BotView{}.max_orders_per_step != 1) return 2;
     if (request::superweapon(2, "S") != "r:2:superweapon:S" ||
         request::superweapon(2, "C", 9, 10) != "r:2:superweapon:C:9:10" ||
@@ -13,6 +24,9 @@ int main(int argc, char** argv) {
         request::guard_target(2, "u1", "u2") != "r:2:guard_target:u1:u2" ||
         request::set_rally(2, "b1", 0, 511) != "r:2:set_rally:b1:0:511")
         return 2;
+    if (argc == 2 && std::string_view(argv[1]) == "extensions")
+        return run([](const Value&) { return std::vector<std::string>{}; },
+                   {.placeable = true, .command_events = true});
     if (argc == 3) {
         return run([&](const Value&) -> std::vector<std::string> {
             return std::vector<std::string>(std::stoi(argv[1]), argv[2]);

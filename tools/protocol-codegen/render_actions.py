@@ -107,6 +107,8 @@ REQUEST = """    // Request tokens carry only public aliases. Resolve against th
         static bool Cell(string n, out int value) =>
             int.TryParse(n, NumberStyles.None, CultureInfo.InvariantCulture, out value) &&
             value is >= MinCoordinate and <= MaxCoordinate;
+        if (kind == "place" && f.Length == 6 && Cell(f[4], out int px) && Cell(f[5], out int py))
+            return PlacementSites.Resolve(view, token, actor, px, py);
         if (kind == "@SPECIAL@")
         {
             var sw = view.Superweapons?.FirstOrDefault(w => w.Type == actor);

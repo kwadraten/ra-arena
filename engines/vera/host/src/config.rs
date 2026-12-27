@@ -99,6 +99,10 @@ pub struct MatchConfig {
     pub unit_state: bool,
     #[serde(default)]
     pub observations: bool,
+    #[serde(default)]
+    pub placeable_seats: Vec<usize>,
+    #[serde(default)]
+    pub command_event_seats: Vec<usize>,
     /// Public seat roster and ownership of visible contacts (`player-roster`).
     #[serde(default)]
     pub player_roster: bool,
@@ -335,6 +339,10 @@ impl MatchConfig {
             "every seat is on the same team"
         );
         let controlled = self.controlled_seats();
+        for seats in [&self.placeable_seats, &self.command_event_seats] {
+            ensure!(seats.iter().enumerate().all(|(i, &seat)| self.observations && seat < controlled
+                && !seats[..i].contains(&seat)), "invalid negotiated observation seats");
+        }
         ensure!(controlled >= 1, "a match needs a controlled seat");
         ensure!(self.seats[..controlled].iter().all(|s| s.difficulty.as_deref() != Some("vera")),
             "vera requires a native seat");

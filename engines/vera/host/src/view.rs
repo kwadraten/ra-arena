@@ -121,12 +121,28 @@ fn house_tokens_do_not_merge_distinct_names() {
     assert_ne!(house_token("対"), house_token("%E5%AF%BE"));
 }
 
+// Only the footprint dimensions and adjacency affect the upstream origin ring.
+// Share it within one seat projection. Actual placement stays type-specific.
+#[derive(Default)]
+struct PlacementSearch {
+    providers: Option<Vec<Cell>>,
+    origins: BTreeMap<((u16, u16), i32), Vec<Cell>>,
+}
+
+struct PlacementIndex {
+    code: String,
+    lane: ProductionCategory,
+    ready: bool,
+    keys: Vec<u32>,
+}
+
 pub struct View<'a> {
     pub tsv: String,
     pub orders: Vec<Order>,
     pub own: Vec<Object<'a>>,
     pub enemies: Vec<Object<'a>>,
     pub contacts: HashSet<u64>,
+    sites: Vec<PlacementIndex>,
     capabilities: HashSet<(u64, Kind)>,
     superweapons: HashSet<String>,
     /// A delta view did not fit the byte cap; the controller's terrain copy
@@ -138,6 +154,15 @@ impl View<'_> {
     pub fn offers(&self, order: &Order) -> bool {
         if self.orders.contains(order) {
             return true;
+        }
+        if order.kind == Kind::Place && order.subject == 0 && order.waypoints.is_empty()
+            && let Some((ty, lane)) = &order.product
+            && let Some((x, y)) = order.cell()
+            && x < 512 && y < 512
+        {
+            let key = u32::from(y) * 512 + u32::from(x);
+            return self.sites.iter().any(|s| s.ready && &s.code == ty && &s.lane == lane
+                && s.keys.binary_search(&key).is_ok());
         }
         if order.kind == Kind::SuperWeapon {
             return order
@@ -173,6 +198,7 @@ struct Projection<'a> {
     transport_cargo: bool,
     unit_state: bool,
     observations: bool,
+    placeable: bool,
     player_roster: bool,
     own_veterancy: bool,
     map_knowledge: bool,
@@ -501,6 +527,8 @@ impl<'a> Projection<'a> {
     fn production(&mut self) {
         let checks = self.checks;
         let (sim, rules, owner) = (checks.sim, checks.rules, checks.owner);
+        let mut search = PlacementSearch::default();
+        let mut products = BTreeMap::new();
         for lane in LANES {
             let Some(f) = factory(sim, owner, lane) else {
                 continue;
@@ -527,6 +555,9 @@ impl<'a> Projection<'a> {
                 let queued = items.remove(&head.type_id).unwrap_or(0);
                 let code = sim.resolve(head.type_id);
                 if self.queue_row(lane, code, progress, state, queued) {
+                    if self.placeable && is_building(lane) {
+                        products.insert(code, (lane, complete));
+                    }
                     if complete && is_building(lane) {
                         ready = Some(code);
                     }
@@ -542,7 +573,9 @@ impl<'a> Projection<'a> {
                 self.queue_row(lane, sim.resolve(id), 0, "queued", count);
             }
             if let Some(code) = ready {
-                self.placement(lane, code);
+                let mut index = self.placement_index(lane, code, true, &mut search);
+                self.placement(lane, code, index.as_mut());
+                self.view.sites.extend(index);
             }
         }
         for option in production::all_build_options_for_owner(sim, rules, sim.resolve(owner)) {
@@ -556,9 +589,42 @@ impl<'a> Projection<'a> {
                     option.queue_category,
                     (0, 0),
                 );
+                let before = self.view.orders.len();
                 self.offer_checked(order);
+                if self.placeable && is_building(option.queue_category) && self.view.orders.len() > before {
+                    products.entry(sim.resolve(option.type_id)).or_insert((option.queue_category, false));
+                }
             }
         }
+        for (code, (lane, ready)) in products {
+            if !ready {
+                let preview = self.placement_index(lane, code, false, &mut search);
+                self.view.sites.extend(preview);
+            }
+        }
+    }
+
+    fn placement_index(&self, lane: ProductionCategory, code: &str, ready: bool,
+                       search: &mut PlacementSearch) -> Option<PlacementIndex> {
+        if !self.placeable || code.contains(':') { return None; }
+        let checks = self.checks;
+        let sim = checks.sim;
+        let ty = checks.rules.object(code)?;
+        let grid = sim.resolved_terrain()?;
+        let providers = search.providers.get_or_insert_with(|| sim.build_area_provider_cells(checks.rules, checks.owner));
+        let origins = search.origins.entry((ty.foundation.dimensions(), ty.adjacent)).or_insert_with(|| {
+            let mut cells = production::build_area_origin_cells_from_providers(
+                ty, providers, grid.width(), grid.height(),
+            );
+            cells.retain(|&(x, y)| x < 512 && y < 512 && (x, y) != (0, 0) && checks.visible_cell((x, y)));
+            cells.sort_unstable_by_key(|&(x, y)| (y, x));
+            cells
+        });
+        let keys = origins.iter().copied()
+            .filter(|&cell| checks.can_place(ty, cell, None))
+            .map(|(x, y)| u32::from(y) * 512 + u32::from(x))
+            .collect();
+        Some(PlacementIndex { code: code.to_owned(), lane, ready, keys })
     }
 
     fn queue_row(
@@ -583,12 +649,13 @@ impl<'a> Projection<'a> {
         true
     }
 
-    fn placement(&mut self, lane: ProductionCategory, code: &str) {
+    fn placement(&mut self, lane: ProductionCategory, code: &str, index: Option<&mut PlacementIndex>) {
         let Some(ty) = self.checks.rules.object(code) else {
             return;
         };
         let reach = ty.adjacent.saturating_add(6).clamp(4, 16);
         let mut seen = HashSet::new();
+        let mut listed = HashSet::new();
         let mut tested = 0;
         let bases: Vec<_> = self
             .view
@@ -628,8 +695,21 @@ impl<'a> Projection<'a> {
             let cell = (x as u16, y as u16);
             if seen.insert(cell) && self.checks.visible_cell(cell) {
                 tested += 1;
-                self.offer_checked(Order::product(Kind::Place, code, lane, cell));
+                let key = y as u32 * 512 + x as u32;
+                if let Some(sites) = &index {
+                    if sites.keys.binary_search(&key).is_ok()
+                        && self.offer(Order::product(Kind::Place, code, lane, cell))
+                    {
+                        listed.insert(key);
+                    }
+                } else {
+                    self.offer_checked(Order::product(Kind::Place, code, lane, cell));
+                }
             }
+        }
+        // Existing action IDs own their cells. Only the remainder goes on the wire.
+        if let Some(sites) = index {
+            sites.keys.retain(|key| !listed.contains(key));
         }
     }
 
@@ -994,6 +1074,7 @@ fn project<'a>(
             own: Vec::new(),
             enemies: Vec::new(),
             contacts: HashSet::new(),
+            sites: Vec::new(),
             capabilities: HashSet::new(),
             superweapons: HashSet::new(),
             overflow: false,
@@ -1007,6 +1088,7 @@ fn project<'a>(
         transport_cargo: ext.transport_cargo || ext.unit_state,
         unit_state: ext.unit_state,
         observations: ext.observations,
+        placeable: ext.placeable,
         player_roster: ext.player_roster || ext.public_visuals || map.is_some(),
         own_veterancy: ext.own_veterancy,
         map_knowledge: map.is_some() && live_seat,
@@ -1051,6 +1133,14 @@ fn project<'a>(
     if ext.public_visuals && live_seat {
         p.view.overflow |= !write_visuals(&mut p.writer, checks);
     }
+    // Append after mandatory rows. Never publish a truncated index.
+    p.view.sites.retain(|site| {
+        if site.keys.len() * 5 > BYTE_CAP - p.writer.bytes.len() { return false; }
+        let mut row = format!("{}:{}:", site.code, lane_name(site.lane));
+        row.reserve(site.keys.len() * 5);
+        for key in &site.keys { write!(row, "{key:05x}").unwrap(); }
+        p.writer.append(&[], format_args!(/* VR1:sites */ "I\t{row}\n"))
+    });
     p.view.tsv = p.writer.bytes;
     p.view
 }
@@ -1220,6 +1310,7 @@ mod tests {
             transport_cargo: true,
             unit_state: true,
             observations: false,
+            placeable: false,
             player_roster: false,
             own_veterancy: false,
             map_knowledge: false,

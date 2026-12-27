@@ -307,6 +307,7 @@ fn run_match(
                 }
                 let ext = Extensions {
                     chrono: chrono[seat],
+                    placeable: cfg.placeable_seats.contains(&seat),
                     ..extensions
                 };
                 let checks = Checks {
@@ -467,6 +468,22 @@ fn run_match(
             }
         }
         let advance_started = Instant::now();
+        // Match only commands from this frame and owner. Native AI, automatic
+        // factory exits and other engine traffic must never become bot events.
+        let observing = receipts.iter().any(|(seat, _, _)| cfg.command_event_seats.contains(seat));
+        let mut outcomes = if observing { vec![None; commands.len()] } else { Vec::new() };
+        // Due commands normally arrive in submission order. Skip consumed prefixes
+        // but still match by envelope when an earlier request was not admitted.
+        let mut first = 0;
+        let mut observe = |cmd: &CommandEnvelope, result: Result<(), vera20k_core::sim::command::CommandRefusal>| {
+            if let Some(i) = (first..commands.len()).find(|&i| outcomes[i].is_none() && commands[i] == *cmd) {
+                outcomes[i] = Some(result);
+                while first < outcomes.len() && outcomes[first].is_some() { first += 1; }
+            }
+        };
+        let mut effects = if observing {
+            FrameEffects::empty().with_arena_outcome(&mut observe)
+        } else { FrameEffects::empty() };
         let mut next = game
             .scene
             .runtime
@@ -474,7 +491,7 @@ fn run_match(
                 &commands,
                 cfg.tick_ms,
                 TickLane::Ordinary,
-                &mut FrameEffects::empty(),
+                &mut effects,
             )
             .map_err(|e| anyhow::anyhow!("{e:?}"))?;
         let elapsed = advance_started.elapsed();
@@ -498,29 +515,42 @@ fn run_match(
                 review::admitted(out, &mut review_pending, &commands, &accepted)?;
             }
             for (seat, seq, positions) in receipts {
-                // Report just the ordered admission bits for this seat. Never emit
+                // Keep admission and receiver outcome independent. Never emit
                 // engine IDs, target state, or other seats' commands in a receipt.
+                // In submission order, remove the last element in constant time.
                 let mut available: Vec<_> = accepted
-                    .iter()
+                    .iter().rev()
                     .filter(|cmd| cmd.owner == game.owners[seat])
                     .collect();
-                let bits: String = positions.into_iter().map(|position| {
-                        let command = match position {
+                let mut events = cfg.command_event_seats.contains(&seat).then(|| vec!['-'; positions.len()]);
+                let bits: String = positions.into_iter().enumerate().map(|(slot, position)| {
+                        let i = match position {
                             Receipt::Invalid => return 'v',
-                            Receipt::Command(i) if links.complete(i, &commands, &accepted) => &commands[i],
+                            Receipt::Command(i) if links.complete(i, &commands, &accepted) => i,
                             _ => return '0',
                         };
                         if let Some(index) =
-                            available.iter().position(|candidate| *candidate == command)
+                            available.iter().rposition(|candidate| *candidate == &commands[i])
                         {
                             available.swap_remove(index);
+                            if let Some(events) = &mut events {
+                                events[slot] = match outcomes[i] {
+                                    Some(Ok(())) => 'C',
+                                    Some(Err(reason)) => char::from_digit(reason as u32, 10).unwrap(),
+                                    None => '-',
+                                };
+                            }
                             '1'
                         } else {
                             // Other local/generated admissions need not participate in this batch.
                             '0'
                         }
                     }).collect();
-                writeln!(output, "RECEIPT {seat} {seq} {bits}")?;
+                write!(output, "RECEIPT {seat} {seq} {bits}")?;
+                if let Some(events) = events {
+                    write!(output, " {}", events.into_iter().collect::<String>())?;
+                }
+                writeln!(output)?;
                 output.flush()?;
             }
             for cmd in &accepted {

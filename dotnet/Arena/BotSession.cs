@@ -64,6 +64,8 @@ internal sealed class BotSession : IDisposable
         OperatingSystem.IsLinux() && _limit is LinuxCppSandbox linuxSandbox ? linuxSandbox.PeakCommitBytes :
         null;
     private bool _chunkObservations;
+    internal bool WantsPlaceable { get; private set; }
+    internal bool WantsCommandEvents { get; private set; }
     internal bool WantsMatchInfo { get; private set; }
 
     public int ProtocolVersion => BotProtocol.Version;
@@ -149,6 +151,9 @@ internal sealed class BotSession : IDisposable
             if (Environment.GetEnvironmentVariable("RA_ARENA_NO_BINARY_GRID") != "1")
                 session._observationFormat = msg.ObservationFormat;
             (session.WantsMatchInfo, session._chunkObservations) = BotProtocol.NegotiateMatch(msg.Capability);
+            var extensions = msg.Extensions?.Split(',') ?? [];
+            session.WantsPlaceable = extensions.Contains("placeable-v1");
+            session.WantsCommandEvents = extensions.Contains("command-events-v1");
             session.StartupMs = startup.Elapsed.TotalMilliseconds;
             if (launch.ChargeBetweenRequests)
                 session._lastProcessCpu = session.CpuTime();
@@ -186,10 +191,11 @@ internal sealed class BotSession : IDisposable
         bool accountTimeout = false)
     {
         if (Results.Length > 0) view = view with { OrderResults = Results.ToArray() };
-        if (trace is not null) trace.View = view;
         long started = Stopwatch.GetTimestamp();
         // Only v1 forces JSON. Record the actual format after any lossless fallback.
-        var wire = EncodeObservation(view, trace is { Compact: false } ? null : _observationFormat, ref _lastObservationBytes);
+        var wire = EncodeObservation(view, trace is { Compact: false } ? null : _observationFormat, ref _lastObservationBytes, out var delivered);
+        view = delivered;
+        if (trace is not null) trace.View = delivered;
         if (trace is { Compact: true })
             trace.Format = wire.Span[0] == (byte)'{' ? "json" : _observationFormat;
         Profile?.Record(Seat, wire.Length, PipelineProfile.Elapsed(started));
@@ -197,8 +203,12 @@ internal sealed class BotSession : IDisposable
         return DecideWireAsync(view, wire, timeoutMs, ct, trace, accountTimeout);
     }
 
-    internal static ReadOnlyMemory<byte> EncodeObservation(BotView view, string? format, ref int capacity)
+    internal static ReadOnlyMemory<byte> EncodeObservation(BotView view, string? format, ref int capacity) =>
+        EncodeObservation(view, format, ref capacity, out _);
+
+    internal static ReadOnlyMemory<byte> EncodeObservation(BotView view, string? format, ref int capacity, out BotView delivered)
     {
+        delivered = view;
         // Older wire layouts cannot carry optional tactical data or order results.
         if (BinaryBotView.RequiresJson(view)) format = null;
         bool grid = format == BotProtocol.GridFormat;
@@ -232,13 +242,21 @@ internal sealed class BotSession : IDisposable
             using var writer = new Utf8JsonWriter(buffer, new() { Encoder = ObservationJson.Encoder });
             JsonSerializer.Serialize(writer, view, ObservationJson);
         }
+        // Extra sites must not displace observations already available to old bots.
+        // Resolve requests against exactly the indexes delivered, including after fallback.
+        if (buffer.WrittenCount > BotProtocol.ObservationBytes && view.Placeable is { } sites)
+        {
+            var ready = sites.Where(row => view.Production.Any(q => q.State == "ready" && q.Type == row.Type)).ToArray();
+            return EncodeObservation(view with { Placeable = ready.Length > 0 && ready.Length < sites.Length ? ready : null },
+                null, ref capacity, out delivered);
+        }
         if (buffer.WrittenCount > BotProtocol.ObservationBytes && view.Terrain.Any(t => t.Passable.HasValue))
         {
             // Drop optional data first. Preserve the sampled cells and action anchors.
             bool zones = view.Terrain.Any(t => t.Zones is not null);
             var terrainFallback = view.Terrain.Select(t => zones ? t with { Zones = null } :
                 new TerrainCell(t.X, t.Y, t.Kind, t.Gems, t.Object, t.Overlay)).ToArray();
-            return EncodeObservation(view with { Terrain = terrainFallback }, null, ref capacity);
+            return EncodeObservation(view with { Terrain = terrainFallback }, null, ref capacity, out delivered);
         }
         buffer.GetSpan(1)[0] = (byte)'\n';
         buffer.Advance(1);
@@ -308,15 +326,25 @@ internal sealed class BotSession : IDisposable
 
     internal OrderResult[] Results { get; private set; } = [];
 
-    internal void Receipt(string? bits)
+    internal void Receipt(string? bits, string? events = null) => ApplyReceipt(Results, bits, events);
+
+    internal static void ApplyReceipt(OrderResult[] results, string? bits, string? events)
     {
-        var submitted = Results.Where(r => r.Status == "submitted").ToArray();
+        if (events is not null && events.Length != bits?.Length)
+            throw new InvalidDataException("Unexpected receiver event count");
+        var submitted = results.Where(r => r.Status == "submitted").ToArray();
         if (submitted.Length == 0 || bits is not null && submitted.Length != bits.Length)
             throw new InvalidDataException("Unexpected order receipt size");
         for (int i = 0; i < submitted.Length; ++i)
         {
             var row = submitted[i];
-            Results[row.Index] = bits?[i] == '1' ? row with { Status = "admitted" } :
+            char code = events?[i] ?? '-';
+            if (code != '-' && bits?[i] != '1')
+                throw new InvalidDataException("Unadmitted command has receiver event");
+            string? refusal = code is '-' or 'C' ? null : BotProtocol.ReceiverRefusal(code);
+            if (code != '-')
+                row = row with { Event = code == 'C' ? "Commanded" : "OrderRefused", EventReason = refusal };
+            results[row.Index] = bits?[i] == '1' ? row with { Status = "admitted" } :
                 row with { Status = "refused", Reason = bits?[i] == '0' ? "not_admitted" : "engine_validation" };
         }
     }

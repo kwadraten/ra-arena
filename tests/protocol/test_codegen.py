@@ -111,7 +111,7 @@ class CodegenTests(unittest.TestCase):
         vendor = Path("third_party/vera20k")
         abi = [vendor / file for file in (
             "crates/wasm-ext/abi/src/triggers.rs", "crates/wasm-ext/src/host.rs", "crates/wasm-ext/abi/src/lib.rs", "crates/wasm-ext/src/module.rs",
-            "src/sim/ext_state/mod.rs", "src/sim/ext_modules/mod.rs",
+            "src/sim/command.rs", "src/sim/ext_state/mod.rs", "src/sim/ext_modules/mod.rs",
             "src/sim/ext_modules/props.rs", "src/sim/ext_modules/orders.rs", "src/skirmish_launch/bot_files.rs")]
         for file in [*abi, Path("engines/vera/host/src/view.rs"), Path("dotnet/Arena/NativeView.cs"),
                      Path("engines/vera/live-replay/src/engine.rs"), *Path("protocol").rglob("*.toml"), SDK, *SCRIPT.parent.glob("*.py"), SCRIPT.parent / "sdk.mbt.in"]:
@@ -197,13 +197,13 @@ class CodegenTests(unittest.TestCase):
         self.assertEqual(sdk.count("[" + ", ".join(["0L"] * 17) + "]"), 2)
         self.assertIn("page.count <= 17", sdk)
         # Unfiltered (64 bytes) and one-clause (80 bytes) queries share one output buffer.
-        for name, words in (("read_scope", 8), ("find_equal", 10), ("find_rect", 8), ("known_circle", 8)):
+        for name, words in (("read_scope", 8), ("find_equal", 10), ("find_rect", 8), ("known_circle", 8), ("placement_page", 10)):
             body = sdk.split(f"fn {name}(", 1)[1].split("\n}", 1)[0]
             array = body.split("let query : FixedArray[Int64] = [", 1)[1].split("]", 1)[0]
             self.assertEqual(len(array.split(",")), words)
             self.assertIn("page_from(query)", body)
         self.assertIn("raw_find(query, query.length() * 8, out, 17, result)", sdk)
-        self.assertIn("raw_find(query, 80, out, 1, result)", sdk)
+        self.assertEqual(sdk.count("raw_find(query,"), 1)
         self.assertEqual(self.generate("--check").returncode, 0)
 
     def test_match_fields_need_delivery_rules(self):

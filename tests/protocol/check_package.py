@@ -38,7 +38,15 @@ def check(folder):
     placement = subprocess.run([exe], input=b"BOOT\n" + json.dumps(view).encode() + b"\n",
                                cwd=folder, capture_output=True, timeout=10, check=True)
     assert json.loads(placement.stdout.splitlines()[1])["actionIds"] == ["a2_0"]
-    if ready != dict(type="ready", protocolVersion=2, name=bot["name"], version=bot["version"]):
+    view["actions"] = []
+    view["production"] = [dict(type="GAPOWR", category="building", state="ready", progress=100, queued=0)]
+    view["placeable"] = [dict(type="GAPOWR", category="building", keys=[2052])]
+    extended = subprocess.run([exe], input=b"BOOT\n" + json.dumps(view).encode() + b"\n",
+                              cwd=folder, capture_output=True, timeout=10, check=True)
+    assert json.loads(extended.stdout.splitlines()[1])["actionIds"] == [f"r:{view['tick']}:place:GAPOWR:4:4"]
+    if ready != dict(type="ready", protocolVersion=2, name=bot["name"], version=bot["version"],
+                     observationFormat="view-v6", capability="match-info-chunks-v1",
+                     extensions="placeable-v1,command-events-v1"):
         raise ValueError(f"unexpected handshake: {ready}")
     if act != json.loads((folder / "expected.json").read_bytes()):
         raise ValueError(f"unexpected action: {act}")

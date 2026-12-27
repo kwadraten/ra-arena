@@ -18,7 +18,7 @@
 | `HealthPercent`、`Cell` | 血量以 5% 量化，存活对象最低 5%。位置为逻辑格，不含格内偏移和高度。 |
 | `Revealed`、`LandType` | 反映探索记录与基础地形。当前视野、物件和覆盖物单独查 [地图采样](../protocol/profiles/wasm.toml)。不要把探索记录当作实时可见性。 |
 | `Visible`、`Relation`、`ProductionQueued` | 用于本席 `find` 的筛选条件，不能据此取得任意阵营的视角。 |
-| `Placeable`、`ChargePercent` | 只支持已列出的可放置候选和已充满的 100%。缺少候选不能证明地格永久不可用。 |
+| `Placeable`、`ChargePercent` | Placeable 按本席可生产或生产中建筑的可见地基索引正向分页，缺少索引时回退到候选。ChargePercent 仅支持已充满的 100%。缺少候选不能证明地格永久不可用。 |
 | `Factory.*` | 读取六类生产线的生产型号、进度、就绪和排队信息，范围限本席。 |
 
 ## 战术查询和回执
@@ -30,7 +30,7 @@
 | 当前采样格 | `Passable.*`、`Zone.*`、`Height`、`Ore`、`Obstructed`。连通区只在当前可见采样内编号。内置 ABI 尚无 `BridgeDeck`，用 MoonBit 的 `bridge_deck(x, y)` 单独查询，保留原地图采样编码。 |
 | 本方对象 | `Target`、`WeaponReady`、`TargetInRange`、`CanFireAtTarget`、`Facing`、`TurretFacing`、`Experience`、`Online`、`UnderConstruction`、`Deployed`、`Cloaked`、`Parasite`。目标失视后不能取回旧句柄。寄生状态仅返回布尔值。 |
 | 已公开类型 | `Speed`、`Sight`。用 `PrimaryWeapon` 或 `SecondaryWeapon` 获取本席武器引用，再查 `Damage`、`Range`、`ROF`。 |
-| 命令 | 非法 `order` 调用同步返回 `Refused`。组合调用内的单位一起接受或拒绝，其他调用独立。`order_result(i, out)` 返回上步已提交指令的决策号、原下标、状态和原因，用制表符分隔。下标从零开始，读到无记录为止。这里没有全量 `on_events` 事件流。 |
+| 命令 | 非法 `order` 调用同步返回 `Refused`。组合调用内的单位一起接受或拒绝，其他调用独立。`order_result(i, out)` 返回上步已提交指令的决策号、原下标、状态、提交原因、事件和事件原因，用制表符分隔。下标从零开始，读到无记录为止。无对应事件时末两列为空。这里没有全量 `on_events` 事件流。 |
 
 ## 如何复核覆盖范围
 

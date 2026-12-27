@@ -359,6 +359,55 @@ mod extended {
 
     #[test]
     #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn indexed_placement_and_receiver_refusal() {
+        use ra_arena_vera::actions::factory;
+        use vera20k_core::sim::{command::CommandRefusal, production::ProductionCategory::Building};
+        let mut cfg = fixture();
+        let mut game = fixture_map(&mut cfg, "[GAPOWR]\r\nCost=10\r\nAdjacent=10\r\n[GACNST]\r\nSight=14\r\n");
+        let owner = game.owners[0];
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        rt.simulation.spawn_object_at_height("GACNST", owner, x + 4, y + 2, 0, 0, &rt.resources.rules).unwrap();
+        let type_id = rt.simulation.interner().get("GAPOWR").unwrap();
+        let tick = rt.simulation.session().tick() + 1;
+        advance(rt, &cfg, &[CommandEnvelope::new(owner, tick, Command::QueueProduction { type_id })]);
+        let before = Checks { sim: &rt.simulation, rules: &rt.resources.rules, owner };
+        let early = observe_with(&before,
+            0, Extensions { observations: true, placeable: true, ..Extensions::default() });
+        assert!(early.tsv.contains("I\tGAPOWR:building:"));
+        assert!(!early.orders.iter().any(|a| a.kind == Kind::Place));
+        wait(rt, &cfg, 500, "ready building", |sim| {
+            factory(sim, owner, Building).and_then(|f| f.complete_object()).is_some()
+        });
+        let checks = Checks { sim: &rt.simulation, rules: &rt.resources.rules, owner };
+        let ext = Extensions { observations: true, placeable: true, ..Extensions::default() };
+        let view = observe_with(&checks, 0, ext);
+        let keys = view.tsv.lines().find_map(|r| r.strip_prefix("I\tGAPOWR:building:")).unwrap();
+        let mut extra = None;
+        for bytes in keys.as_bytes().chunks_exact(5) {
+            let key = u32::from_str_radix(std::str::from_utf8(bytes).unwrap(), 16).unwrap();
+            let cell = ((key % 512) as u16, (key / 512) as u16);
+            let order = Order::product(Kind::Place, "GAPOWR", Building, cell);
+            assert!(view.offers(&order) && checks.visible_cell(cell));
+            let cmd = checks.validate(&order).unwrap();
+            assert!(!view.orders.contains(&order), "duplicate indexed candidate");
+            extra = Some(cmd);
+        }
+        let command = extra.expect("site outside legacy budget");
+        assert!(!view.offers(&Order::product(Kind::Place, "GAPOWR", Building, (0, 0))));
+        for expected in [None, Some(Err(CommandRefusal::NotReady))] {
+            let cmd = CommandEnvelope::new(owner, rt.simulation.session().tick() + 1, command.clone());
+            let mut got = None;
+            rt.advance_frame(std::slice::from_ref(&cmd), cfg.tick_ms, TickLane::Ordinary,
+                &mut FrameEffects::empty().with_arena_outcome(&mut |c, result| {
+                    if c == &cmd { got = Some(result); }
+                })).unwrap();
+            assert_eq!(got, expected);
+        }
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
     fn boarding_requests_cover_pairs_beyond_candidate_budget() {
         let mut cfg = fixture();
         cfg.map = "XTsunami.MAP".into();
@@ -3405,6 +3454,7 @@ fn seat_visibility_and_stdio_ack() {
 
     // One invalid actor, one own MCV, and a separate receipt for the opposing seat.
     cfg.observations = true;
+    cfg.command_event_seats = vec![0];
     cfg.max_orders_per_step = 2;
     let file = ReplayFile::new();
     let replies = format!(
@@ -3414,7 +3464,7 @@ fn seat_visibility_and_stdio_ack() {
     let mut output = Vec::new();
     run(&cfg, &retail, &file.0, &[Mode::Stdio], &mut replies.as_bytes(), &mut output).unwrap();
     let tsv = String::from_utf8(output).unwrap();
-    assert!(tsv.contains("RECEIPT 0 2 v1\n") && tsv.contains("RECEIPT 1 1 1\n"),
+    assert!(tsv.contains("RECEIPT 0 2 v1 -C\n") && tsv.contains("RECEIPT 1 1 1\n"),
         "{:?}", tsv.lines().filter(|l|l.starts_with("RE")).collect::<Vec<_>>());
 }
 

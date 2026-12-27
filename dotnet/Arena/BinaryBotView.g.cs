@@ -114,7 +114,7 @@ internal sealed partial class BinaryBotView
     }
 
     internal static bool RequiresJson(BotView view) =>
-        view.MatchInfo is not null || view.OrderResults is not null ||
+        view.MatchInfo is not null || view.OrderResults is not null || view.Placeable is not null ||
         view.Terrain.Any(c => c.Height is not null || c.BridgeDeck is not null || c.Obstructed is not null || c.Passable is not null || c.Zones is not null || c.Ore is not null) ||
         view.Units.Concat(view.Buildings).Concat(view.Enemies).Concat(view.NeutralBuildings).Concat(view.Allies ?? []).Any(u => u.WeaponReady is not null || u.Target is not null || u.TargetX is not null || u.TargetY is not null || u.TargetInRange is not null || u.CanFireAtTarget is not null || u.Online is not null || u.UnderConstruction is not null || u.Deployed is not null || u.Cloaked is not null || u.Parasite is not null || u.Facing is not null || u.TurretFacing is not null || u.Experience is not null || u.ExperienceBits is not null);
 

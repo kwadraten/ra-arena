@@ -36,7 +36,7 @@ impl Seat {
                 return Some((vec![token], None));
             }
             let expected = candidate_kind(kind)?;
-            let a = view.actions.iter().find(|a| {
+            let Some(a) = view.actions.iter().find(|a| {
                 if kind == CMD_SELL_WALL_AT_CELL {
                     return order.value == 0
                         && a.kind == expected
@@ -56,7 +56,18 @@ impl Seat {
                     } else {
                         target == 0
                     }
-            })?;
+            }) else {
+                if kind != CMD_PLACE_READY_BUILDING { return None; }
+                let (lane, keys) = self.sites.get(&order.value)?;
+                let (x, y) = xy?;
+                if !view.production.iter().any(|p| p.category == *lane && p.state == "ready"
+                    && self.types.get(&p.type_) == Some(&order.value)) { return None; }
+                if self.products.contains(lane) || !keys.contains(&((i64::from(y) << 16) | i64::from(x))) {
+                    return None;
+                }
+                let ty = self.type_names.get(&order.value)?;
+                return Some((vec![format!("r:{}:place:{ty}:{x}:{y}", view.tick)], Some(lane.clone())));
+            };
             let product = if kind == CMD_SELL_WALL_AT_CELL {
                 None
             } else {

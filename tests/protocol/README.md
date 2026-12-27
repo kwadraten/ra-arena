@@ -46,6 +46,7 @@
 | `enemySuperweaponTimers` | 敌方公开的超级武器倒计时，旧版遇到非空数组回退 JSON | VIEW5 |
 | `enemyProjectiles` | 当前可见的敌方投射体采样，旧版遇到非空数组回退 JSON | VIEW5 |
 | `orderResults` | 上次决策的逐条提交、接纳与拒绝反馈 | JSON |
+| `placeable` | 本席放置候选的补充索引和建造预览 | JSON |
 
 `BotSession.EncodeObservation` 处理版本协商与回退。`protocol.rs` 解码的订单仍须经 `View::offers` 与 `actions.rs` 复核。能力词表和行上限的独立约束见上表及 [VR1 定义](../../protocol/transport/vr1.toml)。
 

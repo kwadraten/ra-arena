@@ -7,7 +7,7 @@ def generate(header, spec):
     ready = spec["ready"]
     act = spec["act"]
     for name, required in (
-        ("ready", {"type", "protocolVersion", "name", "version", "observationFormat", "capability"}),
+        ("ready", {"type", "protocolVersion", "name", "version", "observationFormat", "capability", "extensions"}),
         ("act", {"type", "tick", *act["exclusive"]}),
         ("error", {"type", "category", "message"}),
     ):
@@ -85,6 +85,12 @@ READY = r"""
         if (options.cache || options.match_info || options.match_chunks) {
             ready += ",\"capability\":";
             detail::append_json_string(ready, options.match_chunks ? kChunkCapability : kMatchCapability);
+        }
+        if (options.placeable || options.command_events) {
+            ready += ",\"extensions\":";
+            detail::append_json_string(ready, options.placeable
+                ? (options.command_events ? "placeable-v1,command-events-v1" : "placeable-v1")
+                : "command-events-v1");
         }
         if (format >= 0) {
             ready += ",\"observationFormat\":";

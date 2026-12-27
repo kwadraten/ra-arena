@@ -98,6 +98,46 @@ internal static class SelfTest
         Reject("YR1\t4\tplaying\t0\nv\t2\nq\tdefense\tGAPILL\t99\tready\t0\n");
         Reject("YR1\t4\tplaying\t0\nv\t2\nq\tnaval\tDLPH\t0\tqueued\t0\n");
         const string vera = "VR1\t45\tplaying\t0\nv\t6\nu\t1\t10\t12\no\t1\t10\t12\tvehicle\tMTNK\t94\t100\n";
+        const string index = "q\tbuilding\tPWR\t100\tready\t0\nI\tPWR:building:0080300804\n";
+        var indexed = NativeView.ParseVera(vera + index, observations: true, placeable: true).Filter(8, [10, 10], new());
+        Require(NativeView.ResolveRequest(indexed, "r:8:place:PWR:4:4") is { Kind: "place", Category: "building", X: 4, Y: 4 } &&
+                NativeView.ResolveRequest(indexed, "r:8:place:PWR:5:4") is null &&
+                NativeView.ResolveRequest(indexed, "r:7:place:PWR:4:4") is null &&
+                NativeView.ResolveRequest(indexed, "r:8:place:OTHER:4:4") is null, "placement index is type, cell and tick scoped");
+        var preview = NativeView.ParseVera(vera + index.Replace("ready", "building"), observations: true, placeable: true)
+            .Filter(8, [10, 10], new());
+        Require(preview.Placeable?.Length == 1 && NativeView.ResolveRequest(preview, "r:8:place:PWR:4:4") is null,
+                "preview cannot authorize an unfinished building");
+        RejectVera(vera + index, false);
+        var oversized = indexed with {
+            Placeable = [new("PWR", "building", Enumerable.Range(1, 220000).ToArray())],
+            Terrain = [new TerrainCell(1, 1, 1, Passable: 1, Zones: [1])]
+        };
+        int placementCapacity = 4096;
+        var limited = BotSession.EncodeObservation(oversized, null, ref placementCapacity, out var delivered);
+        Require(limited.Length <= BotProtocol.ObservationBytes + 1 && delivered.Placeable is null &&
+                ReferenceEquals(delivered.Terrain, oversized.Terrain) &&
+                NativeView.ResolveRequest(delivered, "r:8:place:PWR:4:4") is null,
+                "discard optional placement data before tactical terrain and reject undisclosed cells");
+        try
+        {
+            NativeView.ParseVera(vera + index.Replace("00804", "00803"), observations: true, placeable: true);
+            throw new InvalidOperationException("Duplicate placement accepted");
+        }
+        catch (InvalidDataException) { }
+        OrderResult[] feedback = [new(2, 0, "refused", "unknown_action"), new(2, 1, "submitted"),
+            new(2, 2, "submitted"), new(2, 3, "submitted"), new(2, 4, "submitted")];
+        foreach (var (bits, events) in new[] { ("0", "C"), ("1", "CC"), ("1", "2") })
+        {
+            try { BotSession.ApplyReceipt([new(2, 0, "submitted")], bits, events); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException("Malformed receiver event accepted");
+        }
+        BotSession.ApplyReceipt(feedback, "11v1", "C7--");
+        Require(feedback[0].Event is null && feedback[1].Event == "Commanded" &&
+                feedback[2] is { Status: "admitted", Event: "OrderRefused", EventReason: "CannotPlace" } &&
+                feedback[3].Reason == "engine_validation" && feedback[4].Event is null,
+                "receiver events preserve original order indexes and independent admission");
         var veteran = NativeView.ParseVera(vera.TrimEnd('\n') + "\tveterancy\t3\n")
             .Filter(0, [10, 10], new());
         Require(veteran.Units.Single().Veterancy == 3, "own unit star rank survives the VR1 projection");

@@ -1351,6 +1351,7 @@
         "status": "filter_only",
         "reference": "cell",
         "source": [
+          "BotView.placeable",
           "BotView.actions"
         ],
         "access": "positive_place_filter_only"

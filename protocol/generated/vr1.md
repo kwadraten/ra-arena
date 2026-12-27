@@ -13,6 +13,7 @@
 | `p` | credits output drain | — |
 | `t` | x y kind | marks |
 | `r` | x y | — |
+| `I` | row | — |
 | `q` | category code progress state queued | — |
 | `L` | id x y category code health owner rank mode cargo occupants capacity | — |
 | `M` | — | — |

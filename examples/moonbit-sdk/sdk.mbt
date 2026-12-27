@@ -230,20 +230,38 @@ pub fn offset(origin : Int64, dx : Int, dy : Int) -> Int64? {
   cell(((origin >> 16) & 65535L).to_int() + dx, (origin & 65535L).to_int() + dy)
 }
 
+/// Public building type. Placement requires a ready product. Radius in leptons. Continue with page.next until zero.
+pub fn find_placeable(house : Int64, product : Int64, origin : Int64, radius : Int, after : Int64) -> Page? {
+  guard radius >= 0 && product != 0L else { return None }
+  placement_page(house, product, origin, 1L, radius.to_int64(), after)
+}
+
+fn placement_page(house : Int64, product : Int64, origin : Int64, area : Int64, size : Int64, after : Int64) -> Page? {
+  let query : FixedArray[Int64] = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 1L, 0L, 1L]
+  query[0] = SCOPE_CELLS.to_int64() | (area << 32)
+  query[1] = origin
+  query[2] = size
+  query[3] = product
+  query[5] = house
+  query[6] = after
+  query[8] = PROP_PLACEABLE.to_int64() << 32
+  query[9] = 1L
+  page_from(query)
+}
+
 /// Request a placeable cell in a bounded square around a known building.
 pub fn place_near(house : Int64, product : Int64, origin : Int64) -> Bool {
   guard offset(origin, -6, -6) is Some(start) else { return false }
-  let query : FixedArray[Int64] = [0L, 0L, 0L, 0L, 0L, 0L, 0L, 1L, 0L, 1L]
-  query[0] = SCOPE_CELLS.to_int64() | (2L << 32)
-  query[1] = start
-  query[2] = 15L | (15L << 32)
-  query[3] = product
-  query[5] = house
-  query[8] = PROP_PLACEABLE.to_int64() << 32
-  let out : FixedArray[Int64] = [0L]
-  let result : FixedArray[Int64] = [0L, 0L]
-  guard raw_find(query, 80, out, 1, result) == STATUS_OK && result[0] == 1L else { return false }
-  order(house, CMD_PLACE_READY_BUILDING, 0L, out[0], product) == STATUS_OK
+  let mut after = 0L
+  while true {
+    guard placement_page(house, product, start, 2L, 15L | (15L << 32), after) is Some(page) else { return false }
+    if page.count > 0 {
+      return order(house, CMD_PLACE_READY_BUILDING, 0L, page.objects[0], product) == STATUS_OK
+    }
+    if page.next <= after { return false }
+    after = page.next
+  }
+  false
 }
 
 /// Native computer seats explicitly collect the finished unit.
@@ -265,7 +283,7 @@ pub fn visible_projectile(index : Int, out : Bytes) -> Int? {
   read_name(NAME_STRING, VISUAL_PROJECTILE + index, out)
 }
 
-/// Previous submission tick, index, status and reason, separated by tabs.
+/// Previous submission tick, index, status, reason, event and event reason, separated by tabs.
 pub fn order_result(index : Int, out : Bytes) -> Int? {
   guard index >= 0 && index < 129 else { return None }
   read_name(NAME_STRING, VISUAL_RECEIPT + index, out)

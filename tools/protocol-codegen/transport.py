@@ -25,7 +25,7 @@ def validate(v, grid, types):
                                   matchInfo="present", unitState="before_view6", exploredTerrain="present", superweaponTimers="nonempty",
                                   enemySuperweaponTimers="nonempty", enemyProjectiles="nonempty"), "unknown VIEW fallback")
     layouts = v["layout"]
-    require(isinstance(layouts, dict) and set(layouts) == set(types) - {"TerrainCell", "OrderResult"}, "missing VIEW layout")
+    require(isinstance(layouts, dict) and set(layouts) == set(types) - {"TerrainCell", "OrderResult", "PlacementIndex"}, "missing VIEW layout")
     flags = v["player_flags"]
     require(isinstance(flags, dict) and all(type(b) is int and b in [1 << i for i in range(8)] for b in flags.values())
             and len(set(flags.values())) == len(flags), "invalid player bit flags")
@@ -153,7 +153,7 @@ def generate(v, grid, types, header):
         cpp.extend(right)
     left, right = body(v, types)
     cs += ["    internal static bool RequiresJson(BotView view) =>",
-           "        view.MatchInfo is not null || view.OrderResults is not null ||",
+           "        view.MatchInfo is not null || view.OrderResults is not null || view.Placeable is not null ||",
            "        view.Terrain.Any(c => " + " || ".join("c." + upper(n) + " is not null" for n in v["json_only"]["TerrainCell"]) + ") ||",
            "        view.Units.Concat(view.Buildings).Concat(view.Enemies).Concat(view.NeutralBuildings).Concat(view.Allies ?? []).Any(u => " + " || ".join("u." + upper(n) + " is not null" for n in v["json_only"]["BotUnit"]) + ");", "",
            "    internal static bool Supports(BotView view, int version) =>",

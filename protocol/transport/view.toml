@@ -17,7 +17,7 @@ economy_presence = "u8"
 terrain = "i32_bytes_grid1"
 
 [json_only]
-BotView = ["orderResults"]
+BotView = ["orderResults", "placeable"]
 BotUnit = ["weaponReady", "target", "targetX", "targetY", "targetInRange", "canFireAtTarget", "online", "underConstruction", "deployed", "cloaked", "parasite", "facing", "turretFacing", "experience", "experienceBits"]
 PublicTypeRule = ["speed", "sight", "primaryDamage", "primaryRange", "primaryRof", "secondaryDamage", "secondaryRange", "secondaryRof"]
 TerrainCell = ["height", "bridgeDeck", "obstructed", "passable", "zones", "ore"]

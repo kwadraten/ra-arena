@@ -217,6 +217,15 @@ pub(all) struct OrderResult {
   index : Int
   status : String
   reason : String?
+  event : String?
+  event_reason : String?
+}
+
+///|
+pub(all) struct PlacementIndex {
+  type_ : String
+  category : String
+  keys : Array[Int]
 }
 
 ///|
@@ -242,6 +251,7 @@ pub(all) struct BotView {
   enemy_superweapon_timers : Array[PublicTimer]?
   enemy_projectiles : Array[VisibleProjectile]?
   order_results : Array[OrderResult]?
+  placeable : Array[PlacementIndex]?
 }
 
 ///|

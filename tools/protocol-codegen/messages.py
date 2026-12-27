@@ -88,7 +88,13 @@ def validate_messages(m, types):
             ["both_order_fields", "non_array_batch", "malformed_log"], "unsupported act rule")
 
 
-def render(m, chunks):
+def render(m, chunks, command_source):
+    # Only the receiver's actual CommandRefusal variants can appear on VR1.
+    body = command_source.split("pub enum CommandRefusal {", 1)[1].split("}", 1)[0]
+    variants = [s.strip() for s in body.splitlines() if s.strip() and not s.strip().startswith("//")]
+    reasons = [re.fullmatch(r"([A-Za-z]+)\s*=\s*([0-9]),?", v) for v in variants]
+    require(reasons and all(reasons), "review VR1 single-digit CommandRefusal encoding")
+
     lines = [NOTICE, "#nullable enable", "using System.Text.Json;", "", "namespace RaArena;", "",
              "internal static partial class BotProtocol", "{", f'    public const int Version = {m["version"]};',
              f'    internal const string Boot = "{m["boot"]}\\n";',
@@ -116,6 +122,9 @@ def render(m, chunks):
                   f'    internal const int MaxRuleParts = {chunks["max_parts"]};',
                   f'    internal const int MaxRuleBytes = {ext["max_update_bytes"]};'])
     lines.extend(f'    public const int {n} = {m["limits"][k]};' for k, n in LIMITS.items())
+    lines += ["", "    internal static string ReceiverRefusal(char code) => code switch", "    {"]
+    lines.extend(f"""        '{r[2]}' => "{r[1]}",""" for r in reasons)
+    lines += ['        _ => throw new InvalidDataException("Unknown VERA receiver result")', "    };"]
     lines += ["", "    public static bool IsCategory(string? value) =>",
               f'        value is {alternatives(m["categories"])};', "",
               "    internal static bool IsFormat(string value) =>",
@@ -130,6 +139,7 @@ def render(m, chunks):
             terms += ["ProtocolVersion == BotProtocol.Version", "(Name is null || BotMetadata.ValidName(Name))",
                       "BotMetadata.ValidVersion(Version)",
                       f'(Capability is null || BotProtocol.NegotiateMatch(Capability).Metadata)',
+                      'Extensions is (null or "placeable-v1" or "command-events-v1" or "placeable-v1,command-events-v1")',
                       "(ObservationFormat is null || cpp && BotProtocol.IsFormat(ObservationFormat))"]
         elif name == "error":
             terms += ["(Category is null || BotProtocol.IsCategory(Category))"]

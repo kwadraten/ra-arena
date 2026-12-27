@@ -506,7 +506,7 @@ properties = [
   { name = "IsDefeated", status = "read", reference = "house", source = ["BotPlayer.own", "BotPlayer.defeated"], access = "public_roster" },
   { name = "Type", status = "read", reference = "object", source = ["BotUnit.type"] },
   { name = "GameMode", status = "read", reference = "global", source = ["GameModeInfo.modeClass"], access = "class_string_id" },
-  { name = "Placeable", status = "filter_only", reference = "cell", source = ["BotView.actions"], access = "positive_place_filter_only" },
+  { name = "Placeable", status = "filter_only", reference = "cell", source = ["BotView.placeable", "BotView.actions"], access = "positive_place_filter_only" },
   { name = "Ready", status = "read", reference = "super", source = ["BotSuperWeaponTimer.state", "BotView.superweapons"] },
   { name = "ChargePercent", status = "read", reference = "super", source = ["BotSuperWeaponTimer.state"], access = "fully_charged_only" },
   { name = "Rank", status = "read", reference = "object", source = ["BotUnit.veterancy"] },

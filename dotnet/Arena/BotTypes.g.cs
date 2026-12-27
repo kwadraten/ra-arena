@@ -184,7 +184,14 @@ internal sealed record OrderResult(
     int Tick,
     int Index,
     string Status,
-    string? Reason = null);
+    string? Reason = null,
+    string? Event = null,
+    string? EventReason = null);
+
+internal sealed record PlacementIndex(
+    string Type,
+    string Category,
+    int[] Keys);
 
 internal sealed record BotView(
     int Tick,
@@ -207,4 +214,5 @@ internal sealed record BotView(
     MatchInfo? MatchInfo = null,
     PublicTimer[]? EnemySuperweaponTimers = null,
     VisibleProjectile[]? EnemyProjectiles = null,
-    OrderResult[]? OrderResults = null);
+    OrderResult[]? OrderResults = null,
+    PlacementIndex[]? Placeable = null);

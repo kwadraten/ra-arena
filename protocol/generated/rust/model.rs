@@ -365,6 +365,20 @@ pub struct OrderResult {
     pub status: String,
     #[serde(rename = "reason", skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
+    #[serde(rename = "event", skip_serializing_if = "Option::is_none")]
+    pub event: Option<String>,
+    #[serde(rename = "eventReason", skip_serializing_if = "Option::is_none")]
+    pub event_reason: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+pub struct PlacementIndex {
+    #[serde(rename = "type")]
+    pub type_: String,
+    #[serde(rename = "category")]
+    pub category: String,
+    #[serde(rename = "keys")]
+    pub keys: Vec<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -411,6 +425,8 @@ pub struct BotView {
     pub enemy_projectiles: Option<Vec<VisibleProjectile>>,
     #[serde(rename = "orderResults", skip_serializing_if = "Option::is_none")]
     pub order_results: Option<Vec<OrderResult>>,
+    #[serde(rename = "placeable", skip_serializing_if = "Option::is_none")]
+    pub placeable: Option<Vec<PlacementIndex>>,
 }
 
 #[allow(dead_code)]

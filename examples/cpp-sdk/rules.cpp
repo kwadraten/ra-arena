@@ -35,5 +35,5 @@ int main() {
                 if (candidate["kind"].string() == "deploy")
                     return {std::string(candidate["id"].string())};
         return {};
-    }, {.cache=&cache});
+    }, Options::all(cache));
 }

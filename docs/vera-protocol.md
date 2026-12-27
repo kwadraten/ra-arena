@@ -68,6 +68,10 @@ END
 
 主机声明 `observations-v1` 时裁判设置 `observations: true`。此时所有标准输入席位的非空批次都会收到 `RECEIPT`，额外的 `v` 表示对应项未通过主机校验。`o` 行可含 `combat flags facing turret experienceBits targetId x y`，flags 从低到高依次是冷却结束、在线、建造中、展开、隐形、寄生、射程内、可开火。`t` 行在现有标记后可含 `ground height bridgeDeck obstructed passable ore` 和可选的 13 个内部区域号。裁判只向本席交付[过滤后的字段](bot-api.md#战术观测)。
 
+开启观测且主机声明 `command-events-v1` 时，仅对配置 `commandEventSeats` 中的席位，回执行为 `RECEIPT <seat> <seq> <bits> <events>`。两串等长，按送入主机的批次顺序对应。`-` 表示无事件，`C` 表示 Commanded，数字为 OrderRefused 的原生 CommandRefusal 编号（0、1、3、4、6、7、8、9）。仅入队项可有事件。每个逻辑请求关联其首条命令，不把规划节点或自动出厂算作单独的 bot 事件。旧四段回执仍可读取。
+
+`placeable-v1` 仅对 `placeableSeats` 中的席位增加 `I` 行，格式为 `类型:类别:地格串`，每 5 个十六进制字符表示一个 `y * 512 + x`，按升序排列，内容见[可放置索引](bot-api.md#生产攻击与运输)。就绪类型优先。该行省略已列入原放置候选的格子，沿用原有 `place` 命令、生产通道、可见性和提交时复查。
+
 未开启该配置时，支持 `order-receipts` 的主机在 `--version` 中声明该能力。Arena 写本席 trace 时可传 `--order-receipts SEAT`。选中席位的非空、未整体拒绝的批次进入模拟后，主机在后续 `VIEW` 前发出 `RECEIPT <seat> <seq> <bits>`；每条指令顺序对应一个 `1`（见于当帧模拟入队日志）或 `0`（未见），没有目标细节或其他席位的回执。入队不等于执行生效；没有该选项时协议消息不变。
 
 ```text
