@@ -225,7 +225,17 @@ impl Playbook {
         self.page
             .filter(|p| of_start(p.camps, at).is_some())
             .map_or(vec![], |p| {
-                p.islets.iter().map(|&(x, y)| Cell(x, y)).collect()
+                // The derricks of a start that nobody took are free as well.
+                let others = p
+                    .wells
+                    .iter()
+                    .filter(|((x, y), _)| p.sea && Cell(*x, *y).d(at) > NEAR * NEAR)
+                    .map(|x| &x.1);
+                p.islets
+                    .iter()
+                    .chain(others)
+                    .map(|&(x, y)| Cell(x, y))
+                    .collect()
             })
     }
 
@@ -300,14 +310,27 @@ mod tests {
     }
 
     #[test]
+    fn derricks_of_other_starts_need_a_boat_too() {
+        let mut book = Playbook::default();
+        book.announce(&json!({"map":{"name":"XTSUNAMI.MAP"}}));
+        let far = book.islets(Cell(56, 99));
+        assert_eq!(far.len(), 6);
+        assert!(far.iter().all(|p| !book.wells(Cell(56, 99)).contains(p)));
+        // On dry land an engineer walks, and the other base lies in between.
+        let mut land = Playbook::default();
+        land.announce(&json!({"map":{"name":"XHAILMARY.MAP"}}));
+        assert!(land.islets(Cell(79, 109)).is_empty());
+    }
+
+    #[test]
     fn islets_need_a_boat_and_a_start_that_the_page_knows() {
         let mut book = Playbook::default();
         book.announce(&json!({"map":{"name":"XMP10S4.MAP"}}));
         assert_eq!(book.islets(Cell(84, 40)).len(), 8);
         assert!(book.wells(Cell(84, 40)).is_empty(), "nobody walks there");
         assert!(book.islets(Cell(10, 10)).is_empty());
-        book.announce(&json!({"map":{"name":"XTsunami.MAP"}}));
-        assert!(book.islets(Cell(56, 99)).is_empty());
+        book.announce(&json!({"map":{"name":"XMP32S8.MAP"}}));
+        assert!(book.islets(Cell(39, 82)).is_empty());
     }
 
     #[test]

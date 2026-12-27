@@ -20,8 +20,12 @@ const GROUP: i32 = 12;
 const DOOR: i32 = 5;
 /// Frames that the boat waits for the rest of its crew.
 const PATIENCE: u32 = 900;
+/// Cells around the enemy base in which no boat lands for oil.
+const SEAT: i32 = 30;
 /// Frames without a step after which a trip counts as stuck.
 const STUCK: u32 = 480;
+/// Frames after which the boat drives to a man who cannot reach it.
+const HAIL: u32 = 320;
 /// Guns this close to a derrick shoot the engineers.
 const GUNS: i32 = 9;
 
@@ -42,6 +46,8 @@ pub(super) struct Outing {
     aboard: usize,
     /// Riders that were told to board, and when.
     boarding: BTreeMap<Actor, u32>,
+    /// Since when somebody tries to board in vain.
+    hail: Option<u32>,
     goal: Option<Cell>,
     /// Derricks that no boat could reach.
     lost: BTreeSet<Cell>,
@@ -55,6 +61,8 @@ fn open(t: &Turn) -> Vec<Cell> {
         .iter()
         .copied()
         .filter(|&p| !t.w.bases.iter().any(|b| b.pos == p))
+        // Not under the eyes of the enemy, wherever he lives or seems to live.
+        .filter(|&p| t.map.atlas.opposite.is_none_or(|q| afar(p, q, SEAT)))
         .filter(|&p| !t.w.targets.values().any(|e| e.pos == p && t.w.enemy(e.id)))
         .filter(|&p| {
             !t.intel.knowledge.contacts.iter().any(|c| {
@@ -95,6 +103,12 @@ pub(crate) fn crew(t: &Turn) -> usize {
 /// Whether the boat may leave.
 fn full(aboard: usize, want: usize, waited: u32) -> bool {
     aboard > 0 && (aboard >= want || waited >= PATIENCE)
+}
+
+/// Whether the boat drives to the man. A wall of houses or a cliff can lie
+/// between him and the beach, and the hovercraft is at home on both sides.
+fn meets(hail: Option<u32>, now: u32) -> bool {
+    hail.is_some_and(|at| now.saturating_sub(at) >= HAIL)
 }
 
 impl Outing {
@@ -176,15 +190,32 @@ impl Outing {
         self.boarding
             .retain(|&r, at| ids.get(r).is_some() && now.saturating_sub(*at) < 256);
         let gone = before - self.boarding.len();
+        if gone > 0 || waiting.is_empty() {
+            self.hail = None;
+        }
         if self.phase == Phase::Load && t.w.loaded(boat) {
             self.aboard = (self.aboard + gone).max(1);
         }
         match self.phase {
             Phase::Load => {
                 let trip = next(&reach, home);
-                let shore = ferry::find_home_shore(t, home).unwrap_or(boat.pos);
-                if afar(boat.pos, shore, 3) && still < STUCK {
-                    self.since = now;
+                let meet = waiting
+                    .first()
+                    .filter(|_| meets(self.hail, now))
+                    .map(|(_, r)| berth(t, r.pos, boat.pos));
+                let (shore, room) = match meet {
+                    Some(c) => (c, 1),
+                    None => (
+                        ferry::find_home_shore(t, home).unwrap_or(boat.pos),
+                        if self.hail.is_some() { 6 } else { 3 },
+                    ),
+                };
+                if afar(boat.pos, shore, room) && still < STUCK {
+                    if meet.is_some() {
+                        tasks.events.push("outing_meet");
+                    } else {
+                        self.since = now;
+                    }
                     out.push((219, Intent::Route(boat, shore, false)));
                     return;
                 }
@@ -209,6 +240,7 @@ impl Outing {
                             .find(|a| a["kind"] == "board" && a["target"] == boat.id);
                     if let Some(a) = offer {
                         self.boarding.insert(rid, now);
+                        self.hail.get_or_insert(now);
                         tasks.events.push("outing_board");
                         out.push((234, Intent::Offered(a)));
                     } else if afar(r.pos, boat.pos, 1) {
@@ -301,6 +333,13 @@ mod tests {
         // Without them the single one is good enough.
         assert_eq!(next(&[near], home), [near]);
         assert!(next(&[], home).is_empty());
+    }
+
+    #[test]
+    fn the_boat_meets_a_man_only_after_he_tried() {
+        assert!(!meets(None, 50_000));
+        assert!(!meets(Some(1_000), 1_000 + HAIL - 1));
+        assert!(meets(Some(1_000), 1_000 + HAIL));
     }
 
     #[test]

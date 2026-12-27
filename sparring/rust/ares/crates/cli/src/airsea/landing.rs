@@ -258,8 +258,12 @@ impl Landing {
                     t.policy.knobs.on("robot-guard") && super::HULLS.contains(&e.object.code);
                 let reach = if hull { HOME } else { HOME / 2 };
                 t.w.bases.iter().any(|b| !afar(e.center(), b.pos, reach))
+                    || super::besieges(t, e.object.code, e.center())
             })
-            .min_by_key(|e| (e.center().d(home), e.object.id))
+            .min_by_key(|e| {
+                let siege = super::besieges(t, e.object.code, e.center());
+                (!siege, e.center().d(home), e.object.id)
+            })
             .map(|e| e.center());
         let target = goal(t, center);
         let own: i64 = group

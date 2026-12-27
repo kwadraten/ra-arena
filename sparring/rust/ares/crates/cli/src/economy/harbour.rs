@@ -71,6 +71,12 @@ struct Fleet {
     fort: bool,
     /// Missile sites at home.
     sams: usize,
+    /// All robots stop when their only control centre falls, and that is what
+    /// a siege ship aims at first.
+    spare: bool,
+    /// Missiles or planes from the sea hit the base. The cruiser and the
+    /// battery shoot them down.
+    besieged: bool,
     /// Submarines are about, and the pack is all that stops them.
     first: bool,
     /// Those of the enemy ships that sail on the surface.
@@ -97,6 +103,9 @@ const FETCH: u32 = 45_000;
 
 /// Ships that block the slip while submarines are about.
 const BIG: [&str; 3] = [CARRIER, DESTROYER, CRUISER];
+
+/// Robots that are worth a second control centre.
+const SQUAD: usize = 4;
 
 /// Fixed guns that make a shore a fort.
 const FORT: usize = 5;
@@ -157,6 +166,9 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
     if f.robots < guard(f.hulls) {
         out.push((244, if f.control { ROBOT } else { CONTROL }));
     }
+    if f.spare {
+        out.push((244, CONTROL));
+    }
     // Nothing on such a ship shoots at the sky, and jets need no lab.
     if f.siege > 0 && f.jets < (3 + 3 * f.siege).min(12) {
         out.push((244, JET));
@@ -202,7 +214,7 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
             // The queue serves its head first, and two dolphins cost less.
             out.push((240, CRUISER));
         }
-        if f.sky && f.fort && f.sams < 1 {
+        if f.sky && (f.fort || f.besieged) && f.sams < 1 {
             out.push((241, SAM));
         }
         if !f.control && !saves(f) {
@@ -422,6 +434,12 @@ fn wings(t: &Turn) -> bool {
 
 fn fleet(t: &Turn) -> Fleet {
     let n = |code: &str| t.w.count(&[code]);
+    let besieged = t.policy.knobs.on("siege-first")
+        && t.intel.knowledge.contacts.iter().any(|c| {
+            !c.fixed
+                && t.w.frame.saturating_sub(c.seen) < 3600
+                && crate::airsea::BESIEGERS.contains(&c.code.as_str())
+        });
     let mut f = Fleet {
         dolphins: n(DOLPHIN),
         destroyers: n(DESTROYER),
@@ -429,6 +447,10 @@ fn fleet(t: &Turn) -> Fleet {
         cruisers: n(CRUISER),
         robots: n(ROBOT),
         control: n(CONTROL) > 0,
+        spare: t.policy.knobs.on("spare-control")
+            && besieged
+            && n(CONTROL) == 1
+            && n(ROBOT) >= SQUAD,
         lab: count_kind(t.w, t.book, Kind::Lab) > 0,
         foes: t
             .intel
@@ -471,6 +493,7 @@ fn fleet(t: &Turn) -> Fleet {
         jets: n(JET),
         fort: fort(t),
         sams: n(SAM),
+        besieged,
         hulls: if t.policy.knobs.on("robot-guard") && t.policy.knobs.on("robot-tanks") {
             let c = t.intel.knowledge.contacts.iter();
             c.filter(|c| {
@@ -506,7 +529,8 @@ fn fleet(t: &Turn) -> Fleet {
             // The plane of a destroyer is the only thing that hits a dolphin.
             .any(|e| e.enemy && (e.stats.air || e.stats.aircraft) && e.stats.primary.base > 0)
             // Its jets come at twelve thousand frames and burn the refinery.
-            || t.policy.knobs.on("fort-siege") && wings(t) && guardians(t),
+            || t.policy.knobs.on("fort-siege") && wings(t) && guardians(t)
+            || besieged,
     };
     f.first = t.policy.knobs.on("divers-first") && deep(f) > 0;
     f
@@ -1066,6 +1090,36 @@ mod tests {
         assert!(!picks(f).contains(&CANNON));
         assert_eq!(wishes(f)[0], (243, DOLPHIN));
         assert!(picks(Fleet { dolphins: 6, ..f }).contains(&CANNON));
+    }
+
+    #[test]
+    fn missiles_from_the_sea_call_for_a_cruiser_and_a_battery() {
+        let f = Fleet {
+            lab: true,
+            dolphins: 2,
+            sky: true,
+            ..Default::default()
+        };
+        assert!(picks(f).contains(&CRUISER) && !picks(f).contains(&SAM));
+        let f = Fleet {
+            besieged: true,
+            ..f
+        };
+        assert!(picks(f).contains(&SAM));
+        assert!(!picks(Fleet { sams: 1, ..f }).contains(&SAM));
+    }
+
+    #[test]
+    fn a_squad_under_siege_gets_a_second_control_centre() {
+        let f = Fleet {
+            lab: true,
+            control: true,
+            robots: 6,
+            dolphins: 6,
+            ..Default::default()
+        };
+        assert!(!picks(f).contains(&CONTROL));
+        assert!(picks(Fleet { spare: true, ..f }).contains(&CONTROL));
     }
 
     #[test]
