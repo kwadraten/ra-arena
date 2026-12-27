@@ -2,7 +2,11 @@
 //! and a transport slips past while each of them looks somewhere else. The
 //! pack lies between the enemy and the home shore, sinks what carries
 //! soldiers first, and leads the way when the robots cross.
-use super::{CAPITAL, FLEET, TRANSPORT, busy, water};
+use super::{
+    CAPITAL, FLEET, TRANSPORT,
+    blow::{Blow, blow},
+    busy, water,
+};
 use crate::{
     combat::{Activity, Turn},
     execute::{Intent, Plan},
@@ -228,18 +232,13 @@ pub(super) fn hunt<'a>(t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a
         if u.code != "JUMPJET" || busy(id, u, tasks, out) {
             continue;
         }
-        let shot =
-            t.w.actions(u)
-                .find(|a| text(a, "kind") == "attack" && text(a, "target") == ship.object.id);
         tasks.occupied.insert(id);
         tasks.events.push("jet_hunt");
-        out.push((
-            218,
-            match shot {
-                Some(a) => Intent::Offered(a),
-                None => Intent::Route(u, ship.center(), false),
-            },
-        ));
+        match blow(t, u, ship) {
+            Some(Blow::Give(order)) => out.push((218, order)),
+            Some(Blow::Hold) => {}
+            None => out.push((218, Intent::Route(u, ship.center(), false))),
+        }
     }
 }
 

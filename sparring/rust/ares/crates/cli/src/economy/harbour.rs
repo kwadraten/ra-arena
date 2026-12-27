@@ -181,6 +181,18 @@ fn boxes(f: Fleet) -> usize {
     }
 }
 
+/// Riflemen that the next landing has to reckon with.
+pub(crate) fn crowd(t: &Turn) -> usize {
+    fleet(t).crowd
+}
+
+/// Riflemen to expect. Where the country drills conscripts, the first wave of
+/// thirteen robots met twenty-eight of them and was gone in a thousand frames.
+/// Until somebody has counted them, half of that is a fair guess.
+fn expected(seen: usize, horde: bool) -> usize {
+    seen.max(if horde { 14 } else { 0 })
+}
+
 /// Commandos for the next landing. One of them drops a rifleman every ten
 /// frames, and a robot needs almost five hundred for the same.
 fn squad(crowd: usize) -> usize {
@@ -618,6 +630,16 @@ fn fleet(t: &Turn) -> Fleet {
                 && crate::airsea::BESIEGERS.contains(&c.code.as_str())
         });
     let fort = fort(t);
+    let horde = if engine::adaptive(t) {
+        t.intel.knowledge.enemies.values().any(engine::flood)
+            || t.policy.knobs.on("shore-prior")
+                && likely_horde(
+                    !engine::mechanical(t) && engine::drills(list(t.w.view, "players")),
+                    engine::inspected(t).map(engine::light),
+                )
+    } else {
+        !engine::mechanical(t) && engine::drills(list(t.w.view, "players"))
+    };
     let mut f = Fleet {
         dolphins: n(DOLPHIN),
         destroyers: n(DESTROYER),
@@ -656,7 +678,10 @@ fn fleet(t: &Turn) -> Fleet {
         first: false,
         idle: t.policy.knobs.on("idle-money") && t.w.cash.is_some_and(|c| c >= IDLE),
         yards: t.w.count(crate::knowledge::PORT_CODES),
-        crowd: t.intel.crowd,
+        crowd: expected(
+            t.intel.crowd,
+            horde && t.policy.knobs.on("seal-wave") && t.policy.knobs.on("horde-escort"),
+        ),
         tanya: t.w.count(&[TANYA]) > 0,
         siege: if t.policy.knobs.on("jet-hunt") && wings(t) {
             t.intel
@@ -711,16 +736,7 @@ fn fleet(t: &Turn) -> Fleet {
                 crate::airsea::TRANSPORT.contains(&c.code.as_str())
                     && t.w.frame.saturating_sub(c.seen) < 3600
             }),
-        horde: if engine::adaptive(t) {
-            t.intel.knowledge.enemies.values().any(engine::flood)
-                || t.policy.knobs.on("shore-prior")
-                    && likely_horde(
-                        !engine::mechanical(t) && engine::drills(list(t.w.view, "players")),
-                        engine::inspected(t).map(engine::light),
-                    )
-        } else {
-            !engine::mechanical(t) && engine::drills(list(t.w.view, "players"))
-        },
+        horde,
         eye: !t.policy.knobs.on("sea-eye") || n(EYE) > 0,
         sky: t
             .intel
@@ -1281,6 +1297,8 @@ mod tests {
         let crowd = Fleet { crowd: 24, ..f };
         assert!(picks(crowd).contains(&COMMANDO) && picks(crowd).contains(&TANYA));
         assert_eq!((squad(0), squad(8), squad(24), squad(90)), (3, 4, 7, 7));
+        assert_eq!(squad(expected(0, true)), 5, "before the first look");
+        assert_eq!((expected(0, false), expected(30, true)), (0, 30));
         let full = Fleet {
             commandos: 7,
             tanya: true,

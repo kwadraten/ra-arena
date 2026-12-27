@@ -2,14 +2,18 @@
 //! nor a transport. They wait at home until the square law favours them, cross
 //! while the ships hold the water, and take the rockets of the jet infantry
 //! along. The same group throws back whoever lands at home first.
-use super::{FLEET, busy, water};
+use super::{
+    FLEET,
+    blow::{Blow, blow},
+    busy, water,
+};
 use crate::{
     combat::{Activity, Turn},
     execute::{Intent, Plan},
     rules::{Kind, Stats},
     strategic::Target,
     valuation::strength,
-    world::{Cell, Object, text},
+    world::{Cell, Object},
 };
 use ares_tasks::Actor;
 
@@ -119,8 +123,18 @@ pub(super) struct Landing {
 }
 
 /// Whether robots wait for the men who are to clear the way.
-fn waits(crowd: usize, men: usize, waited: u32) -> bool {
-    crowd >= CROWD && men < ESCORT && waited < 2 * LEAN
+fn waits(men: usize, waited: u32) -> bool {
+    men < ESCORT && waited < 2 * LEAN
+}
+
+/// How many robots make a full group behind the commandos. They draw the fire
+/// and deal with the tanks, and the men do the rest.
+fn shields(full: usize, men: usize) -> usize {
+    if men >= ESCORT {
+        full.min(SOME + 2)
+    } else {
+        full
+    }
 }
 
 /// Whether a robot has run too far ahead of the commandos behind it. Both
@@ -380,6 +394,15 @@ impl Landing {
         } else {
             full
         };
+        let escort = t.policy.knobs.on("seal-wave")
+            && t.policy.knobs.on("sea-commandos")
+            && !crate::economy::harbour::rush(t)
+            && crate::economy::harbour::crowd(t) >= CROWD;
+        let full = if escort {
+            shields(full, t.w.count(COMMANDOS))
+        } else {
+            full
+        };
         let few = robots
             < if self.ready.is_some() {
                 SOME.min(full)
@@ -394,13 +417,7 @@ impl Landing {
         let waited = self.ready.map_or(0, |at| t.w.frame.saturating_sub(at));
         // An engine only grows stronger while the group crosses the water twice.
         let committed = self.assault && robots > 0 && crate::economy::harbour::rush(t);
-        let escort = t.policy.knobs.on("seal-wave")
-            && t.policy.knobs.on("sea-commandos")
-            && self.lesson.crowd(t.w.frame) >= CROWD
-            && !crate::economy::harbour::rush(t);
-        let held = escort
-            && !self.sailing
-            && waits(self.lesson.crowd(t.w.frame), t.w.count(COMMANDOS), waited);
+        let held = escort && !self.sailing && waits(t.w.count(COMMANDOS), waited);
         self.sailing = target.is_some()
             && !held
             && (committed
@@ -561,13 +578,13 @@ impl Landing {
             if let Some(e) = shared.or_else(|| mark(t, u, s))
                 && !hold
                 && (self.sailing || intruder.is_some() || !far)
-                && let Some(a) =
-                    t.w.actions(u)
-                        .find(|a| text(a, "kind") == "attack" && text(a, "target") == e.object.id)
+                && let Some(order) = blow(t, u, e)
             {
                 tasks.occupied.insert(id);
                 tasks.events.push("landing_fire");
-                out.push((214, Intent::Offered(a)));
+                if let Blow::Give(order) = order {
+                    out.push((214, order));
+                }
                 continue;
             }
             let early = target.is_some_and(|p| {
@@ -630,10 +647,10 @@ mod tests {
 
     #[test]
     fn commandos_go_before_the_robots_where_riflemen_wait() {
-        assert!(waits(CROWD, ESCORT - 1, 0));
-        assert!(!waits(CROWD, ESCORT, 0));
-        assert!(!waits(CROWD - 1, 0, 0), "a few of them are crushed");
-        assert!(!waits(CROWD, 0, 2 * LEAN), "nobody comes any more");
+        assert!(waits(ESCORT - 1, 0) && !waits(ESCORT, 0));
+        assert!(!waits(0, 2 * LEAN), "nobody comes any more");
+        assert_eq!((shields(CREW, 0), shields(CREW, ESCORT)), (CREW, SOME + 2));
+        assert_eq!(shields(VANGUARD, ESCORT), VANGUARD);
         assert!(ahead(5, Some(12)) && !ahead(9, Some(12)));
         assert!(!ahead(15, Some(12)), "it is behind them already");
         assert!(!ahead(5, None) && !ahead(5, Some(60)), "another fight");

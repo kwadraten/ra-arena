@@ -70,7 +70,13 @@ pub struct World<'a> {
     pub ores: Vec<(Cell, bool)>,
     pub view: &'a Value,
     pub limit: usize,
+    /// The view has room for 384 orders at a target, and the oldest units take
+    /// theirs first. Once it is full, a missing order says nothing about what a
+    /// unit may shoot at.
+    pub rationed: bool,
 }
+/// Orders at a target from which on the view counts as full.
+const ROOM: usize = 380;
 pub fn bad(s: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, s)
 }
@@ -170,6 +176,10 @@ impl<'a> World<'a> {
         // Keep the full public observation, with logarithmic point queries.
         ores.sort_unstable();
         ores.dedup_by_key(|p| p.0);
+        let aimed = list(v, "actions")
+            .iter()
+            .filter(|a| a["target"].is_string());
+        let rationed = aimed.count() >= ROOM;
         let e = &v["economy"];
         Ok(Self {
             frame,
@@ -189,6 +199,7 @@ impl<'a> World<'a> {
             ores,
             view: v,
             limit,
+            rationed,
         })
     }
     pub fn actions(&self, u: Object) -> impl Iterator<Item = &'a Value> + '_ {

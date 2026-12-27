@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod basin;
 mod blockade;
+mod blow;
 mod cover;
 mod decks;
 mod ferry;

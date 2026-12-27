@@ -195,6 +195,8 @@ pub const MODULES: &[&str] = &[
     "idle-money",
     "fort-weight",
     "seal-wave",
+    "horde-escort",
+    "direct-attack",
     "robot-power",
     "yard-shelter",
     "lurker-hunt",

@@ -3,6 +3,7 @@
 //! the first main ship is ready. Coils, towers and tanks stop them, so they go
 //! early, go together and walk around the guns.
 use super::{
+    blow::{Blow, blow},
     busy,
     landing::{COMMANDOS, afar, berth, goal},
     water,
@@ -12,7 +13,7 @@ use crate::{
     execute::{Intent, Plan},
     rules::Kind,
     strategic::Target,
-    world::{Cell, Object, text},
+    world::{Cell, Object},
 };
 use ares_search::SCALE;
 use ares_tasks::Actor;
@@ -115,10 +116,6 @@ impl Swimmers {
         let mut shot: Vec<&str> = vec![];
         let mut mined: Vec<&str> = vec![];
         for &(id, u) in &team {
-            let order = |e: &Target| {
-                t.w.actions(u)
-                    .find(|a| text(a, "kind") == "attack" && text(a, "target") == e.object.id)
-            };
             // Every shot kills, so two of them never aim at the same man.
             let prey = t
                 .intel
@@ -126,7 +123,7 @@ impl Swimmers {
                 .iter()
                 .filter(|e| e.enemy && soldier(e))
                 .filter(|e| !afar(e.center(), u.pos, SIGHT))
-                .filter_map(|e| Some((e, order(e)?)))
+                .filter_map(|e| Some((e, blow(t, u, e)?)))
                 .min_by_key(|(e, _)| {
                     (
                         shot.contains(&e.object.id),
@@ -134,11 +131,13 @@ impl Swimmers {
                         e.object.id,
                     )
                 });
-            if let Some((e, a)) = prey {
+            if let Some((e, order)) = prey {
                 shot.push(e.object.id);
                 tasks.occupied.insert(id);
                 tasks.events.push("swim_fire");
-                out.push((217, Intent::Offered(a)));
+                if let Blow::Give(order) = order {
+                    out.push((217, order));
+                }
                 continue;
             }
             let gone = self.leaving || afar(u.pos, home, HOME) || water(t.map, u.pos);
