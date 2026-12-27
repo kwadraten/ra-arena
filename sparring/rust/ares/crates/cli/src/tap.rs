@@ -127,7 +127,7 @@ mod tests {
         let (in_path, out_path) = paths(&prefix);
         let tap = Tap::new(input, in_path.clone()).unwrap();
         let tee = Tee::new(Vec::new(), out_path.clone()).unwrap();
-        let result = ares_protocol::run_mode(BufReader::new(tap), tee, false, decide);
+        let result = ares_protocol::run_mode(BufReader::new(tap), tee, Default::default(), decide);
         // Buffered writers flush on drop; compare after the run completes.
         let recorded_in = std::fs::read(&in_path).unwrap();
         let recorded_out = std::fs::read(&out_path).unwrap();

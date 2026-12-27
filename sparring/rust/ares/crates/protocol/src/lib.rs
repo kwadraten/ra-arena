@@ -35,12 +35,55 @@ pub fn run(
     output: impl Write,
     decide: impl FnMut(&serde_json::Value) -> io::Result<Vec<String>>,
 ) -> io::Result<()> {
-    run_mode(input, output, false, decide)
+    run_mode(input, output, Wishes::default(), decide)
 }
+
+/// Optional features that the client asks the referee for.
+#[derive(Clone, Copy, Default)]
+pub struct Wishes {
+    pub match_info: bool,
+    /// Every legal site of a building instead of a sample.
+    pub sites: bool,
+}
+
+/// Turns the legal sites of finished buildings into ordinary placement offers.
+/// Sites of a building that is not finished stay in the index: they only tell
+/// where it could stand.
+fn offer_sites(view: &mut serde_json::Value, tick: i32) {
+    let field = |v: &serde_json::Value, k: &str| v[k].as_str().unwrap_or_default().to_owned();
+    let ready: Vec<String> = view["production"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|q| q["state"] == "ready")
+        .map(|q| field(q, "type"))
+        .collect();
+    let mut extra = vec![];
+    for row in view["placeable"].as_array().into_iter().flatten() {
+        let (code, category) = (field(row, "type"), field(row, "category"));
+        if !ready.contains(&code) {
+            continue;
+        }
+        for key in row["keys"].as_array().into_iter().flatten() {
+            let Some(key) = key.as_i64().filter(|k| (1..512 * 512).contains(k)) else {
+                continue;
+            };
+            let (x, y) = (key % 512, key / 512);
+            extra.push(serde_json::json!({
+                "id": format!("r:{tick}:place:{code}:{x}:{y}"), "kind": "place",
+                "type": code, "category": category, "x": x, "y": y,
+            }));
+        }
+    }
+    if let Some(actions) = view.get_mut("actions").and_then(|v| v.as_array_mut()) {
+        actions.extend(extra);
+    }
+}
+
 pub fn run_mode(
     mut input: impl BufRead,
     mut output: impl Write,
-    match_info: bool,
+    wishes: Wishes,
     mut decide: impl FnMut(&serde_json::Value) -> io::Result<Vec<String>>,
 ) -> io::Result<()> {
     let mut buf = Vec::new();
@@ -50,23 +93,31 @@ pub fn run_mode(
     if buf != b"BOOT" {
         return Err(invalid("expected BOOT"));
     }
-    let cap = if match_info {
+    let cap = if wishes.match_info {
         r#","capability":"match-info-v1""#
+    } else {
+        ""
+    };
+    let sites = if wishes.sites {
+        r#","extensions":"placeable-v1""#
     } else {
         ""
     };
     writeln!(
         output,
-        r#"{{"type":"ready","protocolVersion":2,"name":"Ares","version":"{}"{cap}}}"#,
+        r#"{{"type":"ready","protocolVersion":2,"name":"Ares","version":"{}"{cap}{sites}}}"#,
         env!("CARGO_PKG_VERSION")
     )?;
     output.flush()?;
     while read_frame(&mut input, &mut buf)? {
-        let view: serde_json::Value = serde_json::from_slice(&buf)?;
+        let mut view: serde_json::Value = serde_json::from_slice(&buf)?;
         let tick = view["tick"]
             .as_u64()
             .and_then(|v| i32::try_from(v).ok())
             .ok_or_else(|| invalid("invalid tick"))?;
+        if wishes.sites {
+            offer_sites(&mut view, tick);
+        }
         let orders = decide(&view)?;
         let ids = serde_json::to_string(&orders)?;
         let reply = format!(r#"{{"type":"act","tick":{tick},"actionIds":{ids}}}"#);
@@ -102,6 +153,41 @@ mod tests {
         assert_eq!(replies[0]["protocolVersion"], 2);
         for (reply, tick) in replies[1..].iter().zip([0, 42]) {
             assert_eq!(reply, &json!({"type":"act","tick":tick,"actionIds":[]}));
+        }
+    }
+
+    #[test]
+    fn only_finished_buildings_get_the_extra_sites() {
+        let mut view = json!({"tick":7,"actions":[{"id":"a1","kind":"place","type":"GAYARD","x":3,"y":2}],
+            "production":[{"type":"GAYARD","category":"building","state":"ready"},
+                {"type":"GAPOWR","category":"building","state":"building"}],
+            "placeable":[{"type":"GAYARD","category":"building","keys":[1029, 0, "x"]},
+                {"type":"GAPOWR","category":"building","keys":[2052]}]});
+        offer_sites(&mut view, 7);
+        let actions = view["actions"].as_array().unwrap();
+        assert_eq!(actions.len(), 2, "one offer from the index: {actions:?}");
+        assert_eq!(
+            actions[1],
+            json!({"id":"r:7:place:GAYARD:5:2","kind":"place","type":"GAYARD","category":"building","x":5,"y":2})
+        );
+        // An older referee sends no index at all.
+        let mut plain = json!({"tick":7,"actions":[],"production":[]});
+        offer_sites(&mut plain, 7);
+        assert_eq!(plain["actions"], json!([]));
+    }
+
+    #[test]
+    fn the_index_is_asked_for_only_on_demand() {
+        for (sites, wanted) in [(false, None), (true, Some("placeable-v1"))] {
+            let mut out = Vec::new();
+            let wishes = Wishes {
+                match_info: true,
+                sites,
+            };
+            run_mode(&b"BOOT\n"[..], &mut out, wishes, |_| Ok(vec![])).unwrap();
+            let ready: Value = serde_json::from_slice(&out).unwrap();
+            assert_eq!(ready["extensions"].as_str(), wanted);
+            assert_eq!(ready["capability"], "match-info-v1");
         }
     }
 

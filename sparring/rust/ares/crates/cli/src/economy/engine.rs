@@ -24,7 +24,7 @@ pub(crate) fn conscripts(t: &Turn) -> bool {
     mechanical(t) && drills(list(t.w.view, "players"))
 }
 
-fn drills(players: &[serde_json::Value]) -> bool {
+pub(super) fn drills(players: &[serde_json::Value]) -> bool {
     const SOVIET: [&str; 4] = ["Russians", "Confederation", "Africans", "Arabs"];
     players
         .iter()

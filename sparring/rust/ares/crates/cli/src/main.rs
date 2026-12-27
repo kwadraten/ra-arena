@@ -35,6 +35,7 @@ mod operations;
 mod options;
 mod outpost;
 mod params;
+mod playbook;
 mod posture;
 #[cfg(any(test, feature = "fixture"))]
 mod prelude;
@@ -83,6 +84,7 @@ struct Bot {
     navigation: navigation::Navigation,
     posture: posture::Posture,
     director: campaign::Director,
+    playbook: playbook::Playbook,
     trade: grand::trade::Memory,
     evasion: evasion::Evasion,
     watch: watch::Watch,
@@ -128,7 +130,7 @@ impl LearnGuard {
         }
         Self { active }
     }
-    fn finish(mut self) -> ([u64; 3], learn::PredictionLedger) {
+    fn finish(mut self) -> (options::ModuleMask, learn::PredictionLedger) {
         self.active = false;
         (options::finish_module_trace(), learn::finish_ledger())
     }
@@ -167,6 +169,11 @@ impl Bot {
                     .apply(update, w.frame, &mut self.book, &mut self.policy)?;
             }
             self.seats.announce(update);
+            self.playbook.announce(update);
+            if self.policy.knobs.on("map-book") && w.frame < 96 {
+                self.map.atlas.camp = self.playbook.camp(w.home);
+                self.map.atlas.heart = self.playbook.heart(w.home);
+            }
             if update.get("mode").is_some() || update["baseRevision"].is_null() {
                 self.policy.mode = options::MatchMode::from_info(update);
             }
@@ -321,6 +328,10 @@ impl Bot {
         mark("strategy");
         self.navigation.update(&turn);
         self.director.island = self.navigation.report.island;
+        if self.policy.knobs.on("map-book") && self.playbook.sea() {
+            self.director.island = Some(true);
+        }
+        self.policy.sealed = self.policy.knobs.on("sea-land") && self.director.island == Some(true);
         mark("navigation");
         self.production.observe(&turn);
         let grid = if self.policy.knobs.on("security") {
@@ -894,7 +905,11 @@ fn run(
     output: impl io::Write,
     #[cfg(feature = "fixture")] mut setup: Option<prelude::Prelude>,
 ) -> io::Result<()> {
-    ares_protocol::run_mode(input, output, true, |v| {
+    let wishes = ares_protocol::Wishes {
+        match_info: true,
+        sites: bot.policy.knobs.on("full-sites"),
+    };
+    ares_protocol::run_mode(input, output, wishes, |v| {
         #[cfg(feature = "fixture")]
         if let Some(p) = &mut setup {
             if let Some(orders) = p.step(v)? {

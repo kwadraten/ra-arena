@@ -17,7 +17,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod cover;
 mod ferry;
+pub(crate) mod landing;
 mod naval;
+mod pack;
 #[cfg(test)]
 mod tests;
 
@@ -330,7 +332,8 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
     {
         ask(238, eng_codes);
     }
-    if island || cut_off || sea || (mw && has_coast(t)) {
+    let chained = crate::economy::harbour::active(t) && t.policy.knobs.on("dolphins");
+    if !chained && (island || cut_off || sea || (mw && has_coast(t))) {
         let fleet_cap = if (island || cut_off) && t.policy.knobs.on("amphibious") {
             10
         } else {
@@ -519,6 +522,8 @@ struct Mission {
 pub struct AirSea {
     cover: cover::Cover,
     ferry: ferry::Ferry,
+    landing: landing::Landing,
+    pack: pack::Pack,
     frame: Option<u32>,
     live: BTreeMap<Actor, Mission>,
     cool: BTreeMap<Actor, u32>,
@@ -695,6 +700,8 @@ impl AirSea {
         }
         self.ferry
             .plan(t, tasks, out, island, cut_off, &self.visited_blocks);
+        self.landing.plan(t, tasks, out);
+        self.pack.plan(t, self.landing.shore(), tasks, out);
         if t.policy.maritime() {
             self.island_rocketeers(t, tasks, out, island, cut_off);
         }

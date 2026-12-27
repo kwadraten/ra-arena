@@ -888,6 +888,26 @@ impl Investment {
                 .find(|o| turn.book.yard_for(o.code).is_some())
                 .copied(),
         };
+        if w.frame < 96
+            && self.transfer.is_none()
+            && existing.is_none()
+            && let Some(goal) = turn.map.atlas.camp
+            && let Some(u) = mobile
+            && u.pos.d(goal) > 4
+        {
+            self.transfer = Some(Journey {
+                actor: Some(turn.ids.id(u)),
+                vehicle: u.code.to_owned(),
+                yard: u.pos,
+                goal,
+                until: w.frame + 1200 + u.pos.d(goal).isqrt() as u32 * 40,
+                mobile: true,
+                issued: None,
+                coast: true,
+                returning: false,
+            });
+            tasks.events.push("camp_march");
+        }
         let center_gem_opening = turn.policy.knobs.on("opening-mcv")
             && turn.policy.redeploy == Some(true)
             && w.count_codes(turn.book.codes_of_kind(Kind::Factory)) > 0

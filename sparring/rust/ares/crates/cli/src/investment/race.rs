@@ -306,7 +306,7 @@ impl Investment {
         self.race.staging = false;
         if !t.policy.knobs.on("field-race")
             || !t.policy.knobs.on("expansion")
-            || !t.map.has_terrain()
+            || !t.map.has_terrain() && t.map.atlas.heart.is_none()
         {
             return;
         }
@@ -323,7 +323,9 @@ impl Investment {
             a.verified += 1;
         }
         if !self.race.moving && !self.race.done {
-            if now > 6400
+            // The book march waits for its tanks, a bid for what it has seen.
+            let booked = t.map.atlas.heart.is_some() && !t.map.has_terrain();
+            if now > if booked { MARCH } else { 6400 }
                 || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) != 1
                 || self.transfer.is_some()
                 || self.imminent
@@ -339,7 +341,10 @@ impl Investment {
                 return;
             };
             if now >= self.race.check {
-                self.race.site = self.field_bid(t, base, nav);
+                self.race.site = match t.map.atlas.heart {
+                    Some((ore, pad)) if !t.map.has_terrain() => march(t, base, ore, pad),
+                    _ => self.field_bid(t, base, nav),
+                };
                 self.race.check = now + 192;
             }
         } else if self.race.done && self.race.hold == 0 {
@@ -453,6 +458,32 @@ impl Investment {
             a.race = Some(orders);
         }
     }
+}
+
+/// Later than this the middle belongs to somebody.
+const MARCH: u32 = 9_600;
+
+/// The march that the map book names. Nothing on the way has been seen yet, so
+/// only the length of the way and the known guns at its end count.
+fn march(t: &Turn, yard: Object, ore: Cell, pad: Cell) -> Option<Site> {
+    let vehicle = crate::knowledge::yard_links(yard.code)?.mcv;
+    let speed = t.book.get(vehicle, "vehicle", 0, None).speed;
+    if speed <= 0 || yard.pos.d(pad) < 18 * 18 {
+        return None;
+    }
+    let eta = travel(yard.pos, pad, speed) * 3 / 2 + 2 * t.book.builds;
+    let (enemy, enemy_eta, _) = opposition(t, ore, eta, speed);
+    let escort = t.policy.knobs.get(P::FieldRaceMaxEscort).clamp(1, 3) as usize;
+    (enemy < 3000).then_some(Site {
+        ore,
+        pad,
+        share: 0,
+        eta,
+        enemy_eta,
+        opposition: enemy,
+        escort,
+        vehicle,
+    })
 }
 
 fn approaching(prev: Cell, now: Cell, goal: Cell) -> bool {

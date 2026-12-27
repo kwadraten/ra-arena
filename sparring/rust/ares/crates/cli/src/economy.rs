@@ -17,6 +17,7 @@ mod counter;
 mod district;
 mod engine;
 mod focus;
+pub(crate) mod harbour;
 mod industry;
 mod liquidate;
 mod muster;
@@ -196,6 +197,7 @@ fn placement(
     turn: &Turn,
     market: &Investment,
     layout: Option<&site::Plan>,
+    shore: Option<Cell>,
     code: &str,
     at: Cell,
 ) -> i32 {
@@ -305,6 +307,12 @@ fn placement(
         if let Some((_, wp)) = nearest_water {
             return penalty + at.d(wp) * 2 + threat * 4;
         }
+    }
+    if s.base_normal
+        && !s.naval
+        && let Some(shore) = shore
+    {
+        return penalty + at.d(shore) * 2 + threat * 4;
     }
     let front = map.atlas.opposite.unwrap_or(w.rally);
     let stretching = s.base_normal
@@ -602,6 +610,12 @@ pub fn plan<'a>(
     if let Some(layout) = &layout {
         tasks.layout = Some(layout.diagnostic());
     }
+    let shore = w
+        .offers
+        .iter()
+        .any(|a| a["kind"] == "place")
+        .then(|| harbour::shore(turn))
+        .flatten();
     for cat in ["building", "defense"] {
         if cat == "defense"
             && let Some(a) = battery.place
@@ -623,7 +637,7 @@ pub fn plan<'a>(
             .min_by_key(|a| {
                 let p = Cell::at(a).expect("placement");
                 let code = text(a, "type");
-                placement(turn, market, layout.as_ref(), code, p)
+                placement(turn, market, layout.as_ref(), shore, code, p)
                     + district::bias(turn, market, code, p)
                     + tasks.screen.bias(turn, code, p)
                     + crate::outpost::bias(turn, market, code, p)
@@ -639,6 +653,7 @@ pub fn plan<'a>(
         }
     }
     liquidate::plan(turn, market, production, tasks, out);
+    harbour::release(turn, tasks, out);
     let focus = focus::plan(turn, market, tasks, out);
     for &a in &w.offers {
         if a["kind"] == "resume"
@@ -715,6 +730,9 @@ pub fn plan<'a>(
     }
     // The seen crowd is the evidence that the procurement gate asks for.
     if let Some((priority, code)) = specialist::request(turn, production) {
+        requests.push(Request { priority, code });
+    }
+    for (priority, code) in harbour::requests(turn, market) {
         requests.push(Request { priority, code });
     }
     if let Some((priority, code)) = clinic::request(turn, market, production) {
@@ -1590,6 +1608,9 @@ pub fn plan<'a>(
         });
     }
     requests.retain(|r| !armor::premature(turn, &r.code));
+    if harbour::active(turn) {
+        requests.retain(|r| harbour::keeps(turn, market, &r.code));
+    }
     if liquidate::over(turn, production) {
         requests.retain(|r| liquidate::keeps(turn, &r.code));
     }

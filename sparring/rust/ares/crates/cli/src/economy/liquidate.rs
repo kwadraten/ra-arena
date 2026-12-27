@@ -34,11 +34,12 @@ pub(super) fn over(t: &Turn, p: &Production) -> bool {
 }
 
 pub(super) fn keeps(t: &Turn, code: &str) -> bool {
-    wanted(
-        t.book.kind(code),
-        t.book.has_role(code, Role::Miner),
-        t.w.surplus.is_some_and(|v| v < 0),
-    )
+    harbour::vital(t, t.book.kind(code))
+        || wanted(
+            t.book.kind(code),
+            t.book.has_role(code, Role::Miner),
+            t.w.surplus.is_some_and(|v| v < 0),
+        )
 }
 
 /// Sells one building at a time, and stops as soon as a tank can be paid.
@@ -76,6 +77,9 @@ pub(super) fn plan<'a>(
             .filter(|b| !a.retiring.contains(&b.pos))
             .filter_map(|&b| {
                 let kind = t.book.kind(b.code);
+                if harbour::vital(t, kind) {
+                    return None;
+                }
                 let rank = rank(kind, count_kind(t.w, t.book, kind))?;
                 t.book.refund(t.book.profile(b)).filter(|&n| n > 0)?;
                 let order = t.w.actions(b).find(|x| x["kind"] == "sell")?;

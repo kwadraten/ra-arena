@@ -21,6 +21,8 @@ Ares 是 RA Arena 的独立主办方陪练。长期目标是十国均可用，�
 - `ares_strategy::style` 维护步兵突袭、装甲、航空和经济等风格的后验。`headcount` 记录对方步兵的见到与阵亡数，失视后只缓慢衰减。二者供 `economy::specialist`、`economy::muster` 与 `outpost::fortify` 决定提前投入的程度。
 - `fronts::wave`、`fronts::mass`、`fronts::flank` 和 `operations::riposte` 共用按平方律计算的战力。首波步兵、集中防守、分线进攻和反攻都先比较双方战力再行动。对方有人驻守的碉堡由 `strategic::garrisoned` 按满员计入。
 - `fronts::flank` 只抽调守线所需之外的兵力。守线对新增士兵有优先权，进攻线从 `navigation::corridors` 预算的路线中选择离敌军主力最远的一条。
+- `playbook` 是唯一按地图名称取值的模块。它只把展开位置和中央矿区写入 `atlas.camp` 与 `atlas.heart`，其余模块不读取地图名称。没有对应条目时两者为空，流程与通用开局相同。
+- `economy::harbour` 决定岛屿局的科技顺序和舰队构成，`airsea::pack` 把舰队当作一个整体移动，`airsea::landing` 安排渡海、集合、登陆和搜索残敌。三者用同一套平方律战力，登陆队出发时舰队随之开路。
 - `economy::engine` 根据公开的 `players[].human` 判断对手是否由引擎托管。此类对手资金雄厚但出兵节奏固定，首波和矿车下限据此分支。
 
 ## 边界与编译图
@@ -36,7 +38,7 @@ Ares 是 RA Arena 的独立主办方陪练。长期目标是十国均可用，�
 | tasks | 独占租约、资金和队列预留、取消与恢复 | 不知道具体兵种或协议 |
 | planning、skills | 经济预测、分层任务网络、技能状态转换 | 不写真实世界，不直接发令 |
 | simulation、search | 纯预测、组合搜索、局部动作选择 | 不调用真实引擎，不修改执行中任务 |
-| bot | 注入配置、调度、冲突检查、决策诊断 | 不内置地图特判或技能业务 |
+| bot | 注入配置、调度、冲突检查、决策诊断 | 除 `playbook` 的开局手册外不内置地图特判，不含技能业务 |
 | testkit | 合成状态、表驱动场景与断言 | 只作开发依赖，不复制生产逻辑 |
 
 planning 和 skills 输出值类型的任务提案。search 接收快照、候选集合与预测接口，不依赖具体技能。技能通过稳定的动作词表申请执行。修改技能实现时模拟器和协议不应重编译。测试辅助库只依赖基础模型，避免和被测 crate 构成环。

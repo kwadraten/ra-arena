@@ -42,6 +42,9 @@ fn choose(lines: &[Line], cash: i32) -> Vec<bool> {
 }
 
 fn weight(t: &Turn, m: &Investment, code: &str, category: &str, pressed: bool) -> i32 {
+    if let Some(rank) = harbour::weight(t, m, code) {
+        return rank;
+    }
     let s = t.book.get(code, category, 0, None);
     let (hot, calm) = match t.book.kind(code) {
         Kind::Power if t.w.surplus.is_some_and(|v| v < 0) => (9, 9),

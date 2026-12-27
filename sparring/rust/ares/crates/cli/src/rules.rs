@@ -14,7 +14,6 @@ type Ini = BTreeMap<String, Section>;
 mod catalog;
 mod clearance;
 mod utility;
-#[cfg(test)]
 pub use catalog::Lane;
 pub use catalog::{Catalog, Kind, Role, TypeFacts};
 pub use utility::{Channel, Service};
@@ -247,7 +246,12 @@ impl Slot {
                 .unwrap_or(0)
                 .clamp(0, 10000);
         }
-        let base = value(s, "Damage", 0);
+        let mut base = value(s, "Damage", 0);
+        if yes(s, "IsSonic", false) {
+            // The beam deals its ambient damage in every frame that it lies on
+            // the target: about four frames at full range and nine up close.
+            base = base.max(value(s, "AmbientDamage", 0) * 5);
+        }
         let flag = |k| yes(s, k, false) || yes(wh, k, false);
         let status = if flag("Psychedelic") {
             Status::Frenzy

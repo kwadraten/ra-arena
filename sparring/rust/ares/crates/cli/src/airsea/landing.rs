@@ -1,0 +1,504 @@
+//! Robot tanks hover over land and water alike, so they need neither a beach
+//! nor a transport. They wait at home until the square law favours them, cross
+//! while the ships hold the water, and take the rockets of the jet infantry
+//! along. The same group throws back whoever lands at home first.
+use super::{FLEET, busy, water};
+use crate::{
+    combat::{Activity, Turn},
+    execute::{Intent, Plan},
+    rules::{Kind, Stats},
+    strategic::Target,
+    valuation::strength,
+    world::{Cell, Object, text},
+};
+use ares_tasks::Actor;
+
+mod search;
+
+const ROBOT: &str = "ROBO";
+const JET: &str = "JUMPJET";
+/// They swim, drop a soldier with every shot and a house with one charge. The
+/// robots need eight shots for a soldier, so each arm covers the other.
+pub(crate) const COMMANDOS: &[&str] = &["GHOST", "TANY"];
+/// Fewer robots than this die one by one on the far shore.
+pub(crate) const CREW: usize = 13;
+/// A group that was full once still goes with this many.
+const SOME: usize = 8;
+/// Cells around home that the group defends before it sails.
+const HOME: i32 = 22;
+/// Cells around a goal from which soldiers and tanks come to its help.
+const REACH: i32 = 14;
+/// Cells around a goal in which a fixed gun matters.
+const RANGE: i32 = 9;
+/// Frames of waiting after which a tenth of the required lead is waived. Both
+/// islands run out of ore, and a full group that lies idle wins nothing.
+const PATIENCE: u32 = 900;
+/// Cells within which a robot picks a target of its own.
+const SIGHT: i32 = 9;
+/// Cells between the target and the place where the group comes together.
+const OFFING: i32 = 17;
+/// Cells around that place which count as arrived.
+const RING: i32 = 7;
+/// Frames after which the group goes in as it is.
+const FORMING: u32 = 1_900;
+/// Cells within which a robot drives over a soldier instead of shooting.
+const TREAD: i32 = 5;
+/// Contacts older than this say little about moving units.
+const STALE: u32 = 2400;
+
+#[derive(Default)]
+pub(super) struct Landing {
+    sailing: bool,
+    target: Option<Cell>,
+    ready: Option<u32>,
+    /// Since when the group gathers off the enemy shore.
+    forming: Option<u32>,
+    assault: bool,
+    search: search::Search,
+}
+
+/// Whether a group sails, with a wide band between start and retreat so that
+/// one lost robot does not turn it around.
+fn sails(sailing: bool, crew: usize, own: i64, foe: i64, held: bool, waited: u32) -> bool {
+    if sailing {
+        // Turning around under fire costs more than a bad exchange.
+        crew > 0 && own * 10 >= foe * 6
+    } else {
+        let need = (12 - i64::from(waited / PATIENCE)).max(6);
+        crew >= if waited > 0 { SOME } else { CREW } && held && own * 10 >= foe * need
+    }
+}
+
+fn afar(p: Cell, q: Cell, r: i32) -> bool {
+    p.d(q) > r * r
+}
+
+/// A cell next to `p` where a hovering vehicle can stand.
+fn berth(t: &Turn, p: Cell, from: Cell) -> Cell {
+    (-3..=3)
+        .flat_map(|x| (-3..=3).map(move |y| Cell(p.0 + x, p.1 + y)))
+        .filter(|&c| c != p && t.map.in_playfield(c) && (water(t.map, c) || t.map.walk(c)))
+        .min_by_key(|&c| (c.d(p) * 4 + c.d(from).isqrt(), c))
+        .unwrap_or(p)
+}
+
+fn defenders(t: &Turn, goal: Cell) -> i64 {
+    t.intel
+        .knowledge
+        .contacts
+        .iter()
+        .filter(|c| c.fixed || t.w.frame.saturating_sub(c.seen) < STALE)
+        .filter(|c| !afar(c.cell, goal, if c.fixed { RANGE } else { REACH }))
+        // The gun of a miner comes along with a load of ore, not to a fight.
+        .filter(|c| !t.book.has_role(&c.code, crate::rules::Role::Miner))
+        .map(|c| (t.book.get(&c.code, &c.category, 0, None), c.health))
+        .filter(|(s, _)| s.primary.base > 0 && s.primary.ground)
+        .map(|(s, hp)| i64::from(strength(s, hp.clamp(1, 100))))
+        .sum()
+}
+
+/// The order of a commando: a soldier in reach, or else the house whose fall
+/// ends the most losses.
+fn raid<'a>(t: &Turn<'_, 'a>, u: Object, ashore: bool) -> Option<&'a serde_json::Value> {
+    let order = |id: &str| {
+        t.w.actions(u)
+            .find(|a| text(a, "kind") == "attack" && text(a, "target") == id)
+    };
+    let near = |e: &&Target, r: i32| e.enemy && !e.stats.air && !afar(e.center(), u.pos, r);
+    let soldier = t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| near(e, SIGHT) && e.stats.organic && !e.stats.building)
+        .filter_map(|e| Some((e, order(e.object.id)?)))
+        .min_by_key(|(e, _)| (u.pos.d(e.center()), e.object.id));
+    if let Some((_, a)) = soldier {
+        return Some(a);
+    }
+    t.intel
+        .targets
+        .iter()
+        .filter(|e| ashore && near(e, REACH) && e.stats.building)
+        .filter_map(|e| Some((e, order(e.object.id)?)))
+        .max_by_key(|(e, _)| {
+            let shot = e.stats.primary;
+            let menace = menace(t.book.kind(e.object.code), shot.base, shot.reload, 180);
+            (
+                menace - 60 * i64::from(u.pos.d(e.center()).isqrt()),
+                std::cmp::Reverse(e.object.id),
+            )
+        })
+        .map(|x| x.1)
+}
+
+/// Where the group meets before it goes in: on the way, out of reach of the
+/// guns that are known.
+fn offing(t: &Turn, goal: Cell, port: Cell) -> Option<Cell> {
+    let way = goal.d(port).isqrt();
+    if way <= OFFING + RING {
+        return None;
+    }
+    let at = |a: i32, b: i32| a + (b - a) * OFFING / way.max(1);
+    let p = Cell(at(goal.0, port.0), at(goal.1, port.1));
+    (-6..=6)
+        .flat_map(|x| (-6..=6).map(move |y| Cell(p.0 + x, p.1 + y)))
+        .filter(|&c| t.map.in_playfield(c) && (water(t.map, c) || t.map.walk(c)))
+        .filter(|&c| {
+            !t.intel
+                .knowledge
+                .contacts
+                .iter()
+                .any(|k| k.fixed && !afar(k.cell, c, 10))
+        })
+        .min_by_key(|&c| (c.d(p), c))
+        .or(Some(p))
+}
+
+/// The next building to take: near, and with few guns around it.
+fn goal(t: &Turn, from: Cell) -> Option<Cell> {
+    t.intel
+        .knowledge
+        .contacts
+        .iter()
+        .filter(|c| c.fixed)
+        .map(|c| c.cell)
+        .min_by_key(|&p| (from.d(p).isqrt() + (defenders(t, p) / 400) as i32, p))
+        .or(t.map.atlas.opposite)
+}
+
+/// Hit points that the group loses in a thousand frames because this target
+/// stands. A coil takes a whole robot with each bolt. A barracks shoots nobody,
+/// but it puts a fresh soldier in front of the guns every two seconds.
+fn menace(kind: Kind, damage: i32, reload: i32, body: i32) -> i64 {
+    let shots = i64::from(damage.min(body).max(0)) * 1_000 / i64::from(reload.max(1));
+    let supply = match kind {
+        Kind::Barracks => 1_000,
+        Kind::Factory => 600,
+        Kind::ConYard => 400,
+        Kind::Dock => 200,
+        Kind::Power => 100,
+        _ => 20,
+    };
+    shots.max(supply)
+}
+
+/// What it is worth to shoot together at a target: the losses that end, for
+/// each volley that it takes.
+fn relief(menace: i64, hp: i32, volley: i64) -> i64 {
+    if volley <= 0 {
+        return 0;
+    }
+    menace * 10 / (1 + (i64::from(hp.max(1)) + volley - 1) / volley)
+}
+
+/// Whether the group has come together off the shore. Stragglers do not hold
+/// it up for long, and shots that already fall end the waiting.
+fn formed(near: usize, crew: usize, waited: u32, engaged: usize) -> bool {
+    near * 4 >= crew * 3 || waited >= FORMING || engaged * 3 >= crew
+}
+
+/// Ships have beaten what they met, or met nothing.
+fn water_held(t: &Turn) -> bool {
+    let foes = t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && e.stats.naval && !e.stats.building && e.danger > 0)
+        .count();
+    foes == 0 || t.w.count(FLEET) > foes
+}
+
+/// Armed enemies first, then what falls soonest.
+fn mark<'a, 'b>(t: &'b Turn<'_, 'a>, u: Object, s: Stats) -> Option<&'b Target<'a>> {
+    t.intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && !e.stats.air && !afar(e.center(), u.pos, SIGHT))
+        .filter(|e| s.hit(&e.stats).damage > 0)
+        .min_by_key(|e| {
+            let shots = i64::from(e.stats.full.max(1)) * i64::from(e.object.hp.unwrap_or(100))
+                / 100
+                / i64::from(s.hit(&e.stats).damage.max(1));
+            // A miner shoots back, but it is not what holds the shore.
+            let armed = e.danger > 0 && !e.miner;
+            let way = i64::from(u.pos.d(e.center()).isqrt());
+            (!armed, shots + way * if armed { 3 } else { 1 }, e.object.id)
+        })
+}
+
+impl Landing {
+    /// Where the group goes ashore, while it is on the way.
+    pub(super) fn shore(&self) -> Option<Cell> {
+        self.target.filter(|_| self.sailing)
+    }
+
+    pub(super) fn plan<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
+        if !t.policy.knobs.on("sea-landing") || !crate::economy::harbour::active(t) {
+            self.sailing = false;
+            return;
+        }
+        let group: Vec<(Actor, Object<'a>, Stats)> = t
+            .ids
+            .units
+            .iter()
+            .filter(|(_, u)| [ROBOT, JET].contains(&u.code) || COMMANDOS.contains(&u.code))
+            .filter(|(id, u)| !busy(**id, **u, tasks, out))
+            .map(|(&id, &u)| (id, u, t.book.profile(u)))
+            .collect();
+        let robots = group.iter().filter(|x| x.1.code != JET).count();
+        if robots == 0 {
+            self.sailing = false;
+            return;
+        }
+        let home = t.w.home;
+        let center = {
+            let n = group.len() as i32;
+            let sum = group
+                .iter()
+                .fold((0, 0), |a, x| (a.0 + x.1.pos.0, a.1 + x.1.pos.1));
+            Cell(sum.0 / n, sum.1 / n)
+        };
+        let intruder = t
+            .intel
+            .targets
+            .iter()
+            .filter(|e| e.enemy && e.danger > 0 && !e.stats.air && !e.stats.building)
+            .filter(|e| t.w.bases.iter().any(|b| !afar(e.center(), b.pos, HOME / 2)))
+            .min_by_key(|e| (e.center().d(home), e.object.id))
+            .map(|e| e.center());
+        let target = goal(t, center);
+        let own: i64 = group
+            .iter()
+            .map(|(_, u, s)| i64::from(strength(*s, u.hp.unwrap_or(100))))
+            .sum();
+        self.target = target;
+        let foe = target.map_or(0, |p| defenders(t, p));
+        // Losses at home do not start the waiting over again.
+        let few = robots < if self.ready.is_some() { SOME } else { CREW };
+        if few || self.sailing {
+            self.ready = None;
+        } else if self.ready.is_none() {
+            self.ready = Some(t.w.frame);
+        }
+        let waited = self.ready.map_or(0, |at| t.w.frame.saturating_sub(at));
+        self.sailing =
+            target.is_some() && sails(self.sailing, robots, own, foe, water_held(t), waited);
+        let port =
+            t.w.bases
+                .iter()
+                .find(|b| t.book.kind(b.code) == Kind::Dock)
+                .map_or(home, |b| b.pos);
+        let ashore: Vec<&(Actor, Object<'a>, Stats)> = group
+            .iter()
+            .filter(|x| x.1.code != JET && self.sailing && afar(x.1.pos, home, HOME))
+            .collect();
+        let offing = target
+            .filter(|_| self.sailing && t.policy.knobs.on("sea-forming"))
+            .and_then(|p| offing(t, p, port));
+        if let Some(rally) = offing
+            && !self.assault
+        {
+            let since = *self.forming.get_or_insert(t.w.frame);
+            let near = ashore
+                .iter()
+                .filter(|x| !afar(x.1.pos, rally, RING))
+                .count();
+            let engaged = ashore
+                .iter()
+                .filter(|x| {
+                    t.intel.targets.iter().any(|e| {
+                        e.enemy
+                            && e.danger > 0
+                            && !e.miner
+                            && !e.stats.air
+                            && !e.stats.naval
+                            && !afar(e.center(), x.1.pos, SIGHT - 2)
+                    })
+                })
+                .count();
+            self.assault = formed(near, robots, t.w.frame.saturating_sub(since), engaged);
+        } else if !self.sailing {
+            self.assault = false;
+            self.forming = None;
+        } else {
+            self.assault = true;
+        }
+        // Robots that stand together ashore shoot at the same thing.
+        let shared = t
+            .intel
+            .targets
+            .iter()
+            .filter(|e| e.enemy && !e.stats.air && self.assault)
+            .filter_map(|e| {
+                let near = ashore
+                    .iter()
+                    .filter(|x| x.1.code == ROBOT && !afar(x.1.pos, e.center(), SIGHT));
+                let volley: i64 = near
+                    .map(|x| i64::from(x.2.hit(&e.stats).damage.max(0)))
+                    .sum();
+                let robot = &ashore.iter().find(|x| x.1.code == ROBOT)?.2;
+                let shot = e.stats.hit(robot);
+                let menace = menace(
+                    t.book.kind(e.object.code),
+                    shot.damage * i32::from(shot.burst.max(1)),
+                    shot.reload,
+                    robot.full,
+                );
+                let gain = relief(menace, e.stats.hp(e.object), volley);
+                (gain > 0).then_some((gain, e))
+            })
+            .max_by_key(|(gain, e)| (*gain, std::cmp::Reverse(e.object.id)))
+            .map(|x| x.1);
+        let found = t.intel.knowledge.contacts.iter().any(|c| c.fixed);
+        let arrived = target.is_some_and(|p| {
+            ashore
+                .iter()
+                .filter(|x| !afar(x.1.pos, p, RING + 2))
+                .count()
+                * 3
+                >= ashore.len()
+        });
+        let party: Vec<(Actor, Cell)> = ashore
+            .iter()
+            .filter(|x| x.1.code == ROBOT)
+            .map(|x| (x.0, x.1.pos))
+            .collect();
+        let errands = self.search.plan(t, self.assault && !found, arrived, &party);
+        let mut victims: Vec<&str> = vec![];
+        for (id, u, s) in group {
+            let far = afar(u.pos, home, HOME);
+            // The jets have work of their own until the group sails.
+            if u.code == JET && !self.sailing {
+                continue;
+            }
+            let shared =
+                shared.filter(|e| u.code == ROBOT && far && !afar(u.pos, e.center(), SIGHT));
+            let hold = self.sailing && !self.assault && far;
+            if COMMANDOS.contains(&u.code)
+                && !hold
+                && let Some(a) = raid(t, u, self.assault && far)
+            {
+                tasks.occupied.insert(id);
+                tasks.events.push("landing_raid");
+                out.push((216, Intent::Offered(a)));
+                continue;
+            }
+            // Eight shots kill a soldier, and so does one pass over them.
+            if u.code == ROBOT
+                && t.policy.knobs.on("robot-crush")
+                && u.hp.is_none_or(|h| h > 25)
+                && u.can("move_target")
+                && let Some(e) = t
+                    .intel
+                    .targets
+                    .iter()
+                    .filter(|e| e.enemy && s.definitely_crushes(&e.stats) && !e.stats.explodes)
+                    .filter(|e| !afar(e.center(), u.pos, if shared.is_some() { 2 } else { TREAD }))
+                    .filter(|e| !victims.contains(&e.object.id))
+                    .filter(|e| t.map.can_cross(u.pos, e.center()))
+                    .min_by_key(|e| (u.pos.d(e.center()), e.object.id))
+            {
+                victims.push(e.object.id);
+                tasks.occupied.insert(id);
+                tasks.events.push("landing_crush");
+                out.push((215, Intent::Interact(u, "move_target", e.object)));
+                continue;
+            }
+            if let Some(e) = shared.or_else(|| mark(t, u, s))
+                && !hold
+                && (self.sailing || intruder.is_some() || !far)
+                && let Some(a) =
+                    t.w.actions(u)
+                        .find(|a| text(a, "kind") == "attack" && text(a, "target") == e.object.id)
+            {
+                tasks.occupied.insert(id);
+                tasks.events.push("landing_fire");
+                out.push((214, Intent::Offered(a)));
+                continue;
+            }
+            let to = if let Some(p) = intruder.filter(|_| !far) {
+                p
+            } else if let Some(&p) = errands.get(&id) {
+                p
+            } else if self.sailing && !self.assault {
+                offing.unwrap_or(port)
+            } else if self.sailing {
+                target.unwrap_or(port)
+            } else {
+                port
+            };
+            if afar(u.pos, to, if self.sailing { 3 } else { 6 }) {
+                tasks.occupied.insert(id);
+                tasks.events.push(if self.sailing {
+                    "landing_sail"
+                } else {
+                    "landing_gather"
+                });
+                // Nobody stops for a miner on the way to the meeting point.
+                let fights = u.can("attack_march") && (!self.sailing || self.assault);
+                out.push((206, Intent::Route(u, berth(t, to, u.pos), fights)));
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_small_or_weak_group_stays_at_home() {
+        assert!(sails(false, CREW, 100, 0, true, 0));
+        assert!(!sails(false, CREW - 1, 100, 0, true, 0), "too few");
+        assert!(
+            !sails(false, SOME - 1, 100, 0, true, 9_000),
+            "still too few"
+        );
+        assert!(
+            !sails(false, CREW, 100, 90, true, 0),
+            "the odds are too close"
+        );
+        assert!(sails(false, CREW, 100, 80, true, 0));
+        assert!(!sails(false, CREW, 100, 0, false, 0), "ships own the water");
+    }
+
+    #[test]
+    fn a_waiting_group_asks_for_less_and_less_but_never_for_a_lost_fight() {
+        assert!(sails(false, 9, 100, 90, true, PATIENCE));
+        assert!(sails(false, 9, 100, 150, true, 6 * PATIENCE));
+        assert!(!sails(false, 9, 100, 170, true, 60 * PATIENCE));
+    }
+
+    #[test]
+    fn a_coil_comes_before_the_barracks_and_the_barracks_before_its_soldiers() {
+        const BODY: i32 = 180;
+        let volley = 10;
+        let coil = relief(menace(Kind::Defense, 200, 80, BODY), 600, volley * 29);
+        let barracks = relief(menace(Kind::Barracks, 0, 0, BODY), 500, volley * 29);
+        let factory = relief(menace(Kind::Factory, 0, 0, BODY), 1000, volley * 42);
+        let soldier = relief(menace(Kind::Other, 4, 20, BODY), 125, volley * 16);
+        assert!(coil > barracks && barracks > factory && factory > 0);
+        assert!(barracks > soldier);
+        assert_eq!(relief(5_000, 600, 0), 0, "nobody can shoot at it");
+        // A bolt cannot take more than there is.
+        assert_eq!(
+            menace(Kind::Defense, 900, 80, BODY),
+            menace(Kind::Defense, 180, 80, BODY)
+        );
+    }
+
+    #[test]
+    fn the_group_goes_in_together_but_does_not_wait_forever() {
+        assert!(formed(9, 12, 0, 0));
+        assert!(!formed(8, 12, 0, 0));
+        assert!(formed(1, 12, FORMING, 0), "stragglers");
+        assert!(formed(0, 12, 0, 4), "already under fire");
+    }
+
+    #[test]
+    fn a_sailing_group_turns_around_only_when_it_is_lost() {
+        assert!(sails(true, 3, 100, 160, false, 0));
+        assert!(!sails(true, 3, 100, 170, true, 0));
+        assert!(!sails(true, 0, 0, 0, true, 0));
+    }
+}

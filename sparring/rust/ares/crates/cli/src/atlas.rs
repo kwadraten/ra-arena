@@ -27,6 +27,10 @@ pub struct Atlas {
     pub(crate) unsettled: bool,
     /// Open hypotheses for that seat with the probability a visit settles.
     pub(crate) leads: Vec<(Cell, u64)>,
+    /// Where the map book wants the first yard.
+    pub(crate) camp: Option<Cell>,
+    /// The field in the middle and the pad beside it, by the same book.
+    pub(crate) heart: Option<(Cell, Cell)>,
     /// Bumped when a live survey replaces the fields. Zero for a snapshot.
     pub revision: u32,
 }

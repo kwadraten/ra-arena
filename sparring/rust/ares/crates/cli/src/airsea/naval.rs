@@ -18,7 +18,7 @@ fn already_ordered(u: Object, out: &Plan) -> bool {
     })
 }
 
-fn water_step_toward(t: &Turn, from: Cell, goal: Cell) -> Option<Cell> {
+pub(super) fn water_step_toward(t: &Turn, from: Cell, goal: Cell) -> Option<Cell> {
     use std::collections::{BTreeMap, VecDeque};
     // Bounded water BFS (step 2 cells) navigates cleanly around islands and peninsulas.
     if t.policy.maritime() && water(t.map, from) {
@@ -113,6 +113,7 @@ pub(super) fn reveal_shore<'a>(
         return;
     }
     let home = t.w.home;
+    let lookout = crate::economy::harbour::lookout(t);
     let exploring_perimeter = t.policy.maritime()
         && !island
         && !cut_off
@@ -120,7 +121,7 @@ pub(super) fn reveal_shore<'a>(
         && t.policy.knobs.on("runtime-island")
         && t.w.frame < 3600
         && (t.policy.megawealth() || super::has_coast(t));
-    if !island && !cut_off && !exploring_perimeter {
+    if !island && !cut_off && !exploring_perimeter && lookout.is_none() {
         return;
     }
     let port_available = if t.policy.maritime() {
@@ -130,11 +131,11 @@ pub(super) fn reveal_shore<'a>(
             .iter()
             .any(|o| o["kind"] == "produce" && PORT.contains(&text(o, "type")))
     };
-    if (island || cut_off) && port_available {
+    if (island || cut_off) && port_available && lookout.is_none() {
         return;
     }
-    let mut shore_target: Option<Cell> = None;
-    for b in &t.w.bases {
+    let mut shore_target = lookout;
+    for b in t.w.bases.iter().filter(|_| lookout.is_none()) {
         for dy in -14..=14 {
             for dx in -14..=14 {
                 let c = Cell(b.pos.0 + dx, b.pos.1 + dy);

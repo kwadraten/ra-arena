@@ -19,7 +19,7 @@ pub enum Style {
 #[derive(Debug, Clone, Copy, Default, Eq, PartialEq)]
 pub struct Overrides {
     pub params: crate::params::Params,
-    disabled: [u64; MODULES.len().div_ceil(64)],
+    disabled: ModuleMask,
 }
 pub const MODULES: &[&str] = &[
     "mind",
@@ -213,17 +213,35 @@ pub const MODULES: &[&str] = &[
     "commando-ride",
     "liquidate",
     "depot-repair",
+    "full-sites",
+    "sea-land",
+    "sea-chain",
+    "dolphins",
+    "robot-tanks",
+    "sea-landing",
+    "sea-pack",
+    "sea-eye",
+    "shore-cannon",
+    "robot-crush",
+    "sea-forming",
+    "sea-search",
+    "sea-commandos",
+    "sea-storm",
+    "sea-decks",
+    "map-book",
 ];
+/// One bit per module.
+pub type ModuleMask = [u64; MODULES.len().div_ceil(64)];
 thread_local! {
-    static MODULE_TRACE: std::cell::Cell<Option<[u64; 3]>> = const { std::cell::Cell::new(None) };
+    static MODULE_TRACE: std::cell::Cell<Option<ModuleMask>> = const { std::cell::Cell::new(None) };
 }
 
 pub fn start_module_trace() {
-    MODULE_TRACE.with(|cell| cell.set(Some([0; 3])));
+    MODULE_TRACE.with(|cell| cell.set(Some(Default::default())));
 }
 
-pub fn finish_module_trace() -> [u64; 3] {
-    MODULE_TRACE.with(|cell| cell.replace(None).unwrap_or([0; 3]))
+pub fn finish_module_trace() -> ModuleMask {
+    MODULE_TRACE.with(|cell| cell.replace(None).unwrap_or_default())
 }
 
 impl Overrides {
@@ -385,13 +403,15 @@ impl Policy {
 
     // Megawealth shares the island and transport tactics, but not the naval-only economy.
     pub fn maritime(&self) -> bool {
-        self.mode == MatchMode::NavalWar || self.megawealth()
+        self.mode == MatchMode::NavalWar || self.megawealth() || self.sealed
     }
 }
 
 #[derive(Default, Clone, Copy)]
 pub struct Policy {
     pub mode: MatchMode,
+    /// Water parts the seats, whatever the mode is called.
+    pub sealed: bool,
     pub entry: Entry,
     pub focus: Focus,
     pub record_economy: bool,
@@ -782,7 +802,7 @@ mod tests {
 
     #[test]
     fn learn_log_director_flags_and_module_trace() {
-        assert!(MODULES.len() <= 192);
+        assert!(MODULES.len() <= 64 * ModuleMask::default().len());
         let o = Options::parse(
             "--learn-log out.jsonl --director-tau 100000 --director-seed 9876543210"
                 .split(' ')
@@ -822,14 +842,14 @@ mod tests {
         }
 
         // Module trace starts inactive and yields zeroes if finished before starting.
-        assert_eq!(finish_module_trace(), [0; 3]);
+        assert_eq!(finish_module_trace(), ModuleMask::default());
         let mut knobs = Overrides::default();
         knobs.ablate("fronts").unwrap();
         assert_eq!(knobs.disabled_modules(), vec!["fronts"]);
 
         // Inactive trace records nothing.
         assert!(knobs.on("memory"));
-        assert_eq!(finish_module_trace(), [0; 3]);
+        assert_eq!(finish_module_trace(), ModuleMask::default());
 
         // Active trace records enabled module consults and ignores disabled ones.
         start_module_trace();
@@ -846,6 +866,6 @@ mod tests {
 
         // Finished trace is inactive again.
         assert!(knobs.on("economy"));
-        assert_eq!(finish_module_trace(), [0; 3]);
+        assert_eq!(finish_module_trace(), ModuleMask::default());
     }
 }

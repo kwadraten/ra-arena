@@ -268,7 +268,10 @@ fn learn_log_does_not_alter_decisions_and_records_modules() {
     let mask0 = rows[0]["modules_mask"].as_array().unwrap();
     assert!(mask0.iter().any(|w| w.as_u64().unwrap() != 0));
     // Guard leaves thread-local trace/ledger inactive after decide().
-    assert_eq!(options::finish_module_trace(), [0; 3]);
+    assert_eq!(
+        options::finish_module_trace(),
+        options::ModuleMask::default()
+    );
     assert!(!learn::finish_ledger().active);
     let _ = std::fs::remove_file(&path);
 }

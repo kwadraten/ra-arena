@@ -35,6 +35,11 @@ pub fn valid(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
+/// An alias of the referee, or an order that the client spells out itself.
+fn order(s: &str) -> bool {
+    valid(s) || s.len() <= 96 && s.starts_with("r:") && s[2..].split(':').all(valid)
+}
+
 #[derive(Clone, Copy)]
 pub struct Object<'a> {
     pub id: &'a str,
@@ -146,7 +151,7 @@ impl<'a> World<'a> {
         let mut ids = BTreeSet::new();
         for a in list(v, "actions") {
             let id = text(a, "id");
-            if !valid(id) || !ids.insert(id) {
+            if !order(id) || !ids.insert(id) {
                 return Err(bad("invalid action ID"));
             }
             let actor = text(a, "unit");
@@ -237,6 +242,21 @@ impl<'a> World<'a> {
             self.hostile.remove(id);
         }
         packed.len()
+    }
+}
+
+#[cfg(test)]
+mod orders {
+    use super::order;
+
+    #[test]
+    fn spelled_out_orders_pass_and_broken_ones_do_not() {
+        for ok in ["a12", "place-3", "r:260:place:GAAIRC:58:107"] {
+            assert!(order(ok), "{ok}");
+        }
+        for bad in ["", "r:", "r:1::2", "a:1", "r:1:pl ace", "r:1:é"] {
+            assert!(!order(bad), "{bad}");
+        }
     }
 }
 
