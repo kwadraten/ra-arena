@@ -601,6 +601,11 @@ fn fleet(t: &Turn) -> Fleet {
             }),
         horde: if engine::adaptive(t) {
             t.intel.knowledge.enemies.values().any(engine::flood)
+                || t.policy.knobs.on("shore-prior")
+                    && likely_horde(
+                        engine::drills(list(t.w.view, "players")),
+                        engine::inspected(t).map(engine::light),
+                    )
         } else {
             !engine::mechanical(t) && engine::drills(list(t.w.view, "players"))
         },
@@ -760,6 +765,13 @@ pub(crate) fn calm(t: &Turn) -> bool {
 /// derricks wait for a boat, the boat comes first.
 fn affords(boat: bool, derricks: usize, cash: i32) -> bool {
     boat || derricks == 0 || cash >= 4_000
+}
+
+/// Whether a boat load of conscripts has to be expected. Nobody can look at
+/// the other island before the first boat lands, so the country, which the
+/// list of players shows, stands in for a sighting until there is one.
+fn likely_horde(drills: bool, light: Option<bool>) -> bool {
+    drills && light != Some(true)
 }
 
 /// Whether a trip pays at this time. Where two derricks stand behind the base
@@ -1261,6 +1273,14 @@ mod tests {
         assert!(!steps_aside(60, 3, 9), "nearly afloat");
         assert!(!steps_aside(7, 9, 9), "nothing better waits");
         assert!(!steps_aside(7, 5, 3));
+    }
+
+    #[test]
+    fn a_soviet_shore_is_expected_to_send_conscripts() {
+        assert!(likely_horde(true, None), "nothing seen yet");
+        assert!(likely_horde(true, Some(false)));
+        assert!(!likely_horde(true, Some(true)), "the camp is empty");
+        assert!(!likely_horde(false, None), "no conscripts over there");
     }
 
     #[test]
