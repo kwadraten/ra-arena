@@ -29,6 +29,9 @@ const PARTY: i32 = 12;
 const POST: (i32, i32) = (7, 34);
 /// Range of the planes of a carrier.
 const DECK: i32 = 25;
+/// Cells that a deck keeps to the guns on the beach. A rocket launcher reaches
+/// eighteen, but it aims at the dolphins in front first.
+const OFFSHORE: i32 = 14;
 /// Ship against planes and missiles.
 const CRUISER: &str = "AEGIS";
 const DOGS: &[&str] = &["ADOG", "DOG"];
@@ -56,6 +59,8 @@ pub(super) struct Pack {
     berths: BTreeMap<String, (Cell, u32)>,
     /// The divers seen lately outweigh the pack, so it waits beside the yard.
     weak: bool,
+    /// Dolphins in front of the enemy yard.
+    blockade: super::blockade::Blockade,
     /// The ship that is being repaired.
     patient: Option<Actor>,
 }
@@ -124,7 +129,7 @@ fn post(t: &Turn, foe: Option<Cell>, weak: bool) -> Option<Cell> {
         })
 }
 
-fn afloat(t: &Turn, e: &Target) -> bool {
+pub(super) fn afloat(t: &Turn, e: &Target) -> bool {
     e.enemy
         && e.stats.naval
         && !e.stats.building
@@ -148,7 +153,7 @@ fn worth(kind: Kind, armed: bool) -> i32 {
 }
 
 /// Living guns of enemy ships around a cell.
-fn guns(t: &Turn, p: Cell) -> i64 {
+pub(super) fn guns(t: &Turn, p: Cell) -> i64 {
     t.intel
         .targets
         .iter()
@@ -175,9 +180,23 @@ fn felt(code: &str, full: i64) -> i64 {
     }
 }
 
+/// Whether guns on the land are about to reach a ship.
+fn exposed(t: &Turn, at: Cell) -> bool {
+    t.intel
+        .targets
+        .iter()
+        .any(|e| e.enemy && e.danger > 0 && !e.stats.air && !afar(e.center(), at, OFFSHORE))
+}
+
 /// Whether a ship belongs into the yard. Once there, it stays until it is whole.
 fn hurt(hp: i32, docked: bool) -> bool {
     hp <= if docked { 95 } else { 60 }
+}
+
+/// Whether the pack attacks a ship that shells the base. Every house it burns
+/// costs more than a dolphin, so only hopeless odds hold the pack back.
+fn dares(own: i64, foe: i64) -> bool {
+    own > 0 && own * 10 >= foe * 3
 }
 
 /// Whether too few are at the fight for the square law to be on our side.
@@ -372,6 +391,34 @@ impl Pack {
             self.post = post(t, foe, weak).map(|p| (now, p));
         }
         self.weak = weak;
+        // Whoever lies in front of the enemy yard comes back for a base under
+        // fire, but not for a single submarine that looks around.
+        let alarm = lead.is_some()
+            || weak
+            || t.intel.targets.iter().any(|e| {
+                let p = e.center();
+                afloat(t, e)
+                    && (super::besieges(t, e.object.code, p)
+                        || TRANSPORT.contains(&e.object.code) && !afar(p, t.w.home, GUARD))
+            });
+        let dolphins: Vec<_> = ships
+            .iter()
+            .filter(|x| x.1.code == DOLPHIN)
+            .copied()
+            .collect();
+        self.blockade.plan(t, &dolphins, alarm, tasks, out);
+        let ships: Vec<_> = ships
+            .into_iter()
+            .filter(|x| !self.blockade.away(x.0))
+            .collect();
+        if ships.is_empty() {
+            self.fighting = false;
+            return;
+        }
+        let own: i64 = ships
+            .iter()
+            .map(|(_, u, s)| i64::from(strength(*s, u.hp.unwrap_or(100))))
+            .sum();
         let center = {
             let n = ships.len() as i32;
             let sum = ships
@@ -408,11 +455,16 @@ impl Pack {
             .filter(|e| {
                 let p = e.center();
                 let boat = TRANSPORT.contains(&e.object.code);
-                boat && home(p) || shelled(p) || !afar(p, anchor, LEASH)
+                boat && home(p)
+                    || shelled(p)
+                    || !afar(p, anchor, LEASH)
+                    || super::besieges(t, e.object.code, p)
             })
             .filter(|e| {
                 let p = e.center();
-                accepts(self.fighting, own, guns(t, p), home(p))
+                let foe = guns(t, p);
+                accepts(self.fighting, own, foe, home(p))
+                    || super::besieges(t, e.object.code, p) && dares(own, foe)
             })
             .collect();
         self.fighting = !prey.is_empty();
@@ -468,6 +520,29 @@ impl Pack {
                 if let Some(a) = hit {
                     tasks.events.push("pack_siege");
                     out.push((216, Intent::Offered(a)));
+                } else if t.policy.knobs.on("deck-shore") && exposed(t, u.pos) {
+                    // A tank on the beach sinks a deck in a minute. From here
+                    // the planes take what stands in front, guns first.
+                    let near = t
+                        .intel
+                        .targets
+                        .iter()
+                        .filter(|e| e.enemy && !e.stats.air && !afar(e.center(), u.pos, DECK))
+                        .filter_map(|e| {
+                            let a = t.w.actions(u).find(|a| {
+                                text(a, "kind") == "attack" && text(a, "target") == e.object.id
+                            })?;
+                            let key = (e.danger == 0, e.center().d(u.pos), e.object.id);
+                            Some((key, a))
+                        })
+                        .min_by_key(|x| x.0);
+                    if let Some((_, a)) = near {
+                        tasks.events.push("pack_sweep");
+                        out.push((216, Intent::Offered(a)));
+                    } else if let Some((_, p)) = self.post {
+                        tasks.events.push("pack_offshore");
+                        out.push((172, Intent::Route(u, p, false)));
+                    }
                 } else if way > (DECK - 2) * (DECK - 2)
                     && let Some(to) = super::naval::water_step_toward(t, u.pos, e.center())
                 {
@@ -487,7 +562,8 @@ impl Pack {
                         / i64::from(s.hit(&e.stats).damage.max(1));
                     // One distance for all ships, and all shoot the same one.
                     let way = i64::from(anchor.d(p).isqrt());
-                    let boat = TRANSPORT.contains(&e.object.code);
+                    let boat =
+                        TRANSPORT.contains(&e.object.code) || super::besieges(t, e.object.code, p);
                     (order(boat, home(p), shots, way), e.object.id)
                 });
             if let Some(e) = mark {
@@ -578,6 +654,12 @@ mod tests {
         assert!(accepts(false, pack, felt("DRED", 900), false));
         assert_eq!(felt("SUB", 900), 900);
         assert!(!accepts(false, pack, felt("DEST", 900), false));
+    }
+
+    #[test]
+    fn a_burning_base_is_worth_worse_odds() {
+        assert!(!accepts(false, 40, 100, true) && dares(40, 100));
+        assert!(!dares(20, 100) && !dares(0, 0));
     }
 
     #[test]

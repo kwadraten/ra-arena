@@ -22,7 +22,7 @@ Ares 是 RA Arena 的独立主办方陪练。长期目标是十国均可用，�
 - `fronts::wave`、`fronts::mass`、`fronts::flank` 和 `operations::riposte` 共用按平方律计算的战力。首波步兵、集中防守、分线进攻和反攻都先比较双方战力再行动。对方有人驻守的碉堡由 `strategic::garrisoned` 按满员计入。
 - `fronts::flank` 按机动性排序，对留守和出击两组分别推演。小部队逐个检查切分位置，大部队二分搜索并在不满足条件时有限补查。每个兵种按模拟战后的剩余生命比例折算拆除火力。警报、目标消失或打击能力丧失时释放队员。进攻线从 `navigation::corridors` 预算的路线中选择离敌军主力最远的一条。
 - `playbook` 是唯一按地图名称取值的模块。它只把展开位置、中央矿区和油井写入 `atlas` 的 `camp`、`heart`、`wells`、`islets`，其余模块不读取地图名称。没有对应条目时这些字段为空，流程与通用开局相同。
-- `economy::harbour` 决定岛屿局的科技顺序和舰队构成，`airsea::pack` 把舰队当作一个整体移动，`airsea::landing` 安排渡海、集合、登陆和搜索残敌。三者用同一套平方律战力，登陆队出发时舰队随之开路。`airsea::swimmers` 只管海豹部队，`airsea::outing` 用一艘登陆艇运工程师占领小岛油井，何时购买由 `harbour` 决定。
+- `economy::harbour` 决定岛屿局的科技顺序和舰队构成，`airsea::pack` 把舰队当作一个整体移动，`airsea::landing` 安排渡海、集合、登陆和搜索残敌。三者用同一套平方律战力，登陆队出发时舰队随之开路。`airsea::blockade` 管理封锁敌方船厂的海豚，这些海豚不参与本岛防守。`airsea::swimmers` 只管海豹部队，`airsea::outing` 用一艘登陆艇运工程师占领小岛油井，何时购买由 `harbour` 决定。
 - `economy::engine` 通过 `memory::tempo` 的分玩家观测、风格后验与已见兵种决定首波距离、扩张和登陆。仅在关闭 `adaptive-opponent` 时使用旧的身份判断。独立的经济推断仍保留对引擎收入和生产机制的建模。
 
 ## 边界与编译图

@@ -15,6 +15,7 @@ use ares_tasks::Actor;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod blockade;
 mod cover;
 mod ferry;
 pub(crate) mod landing;
@@ -38,6 +39,19 @@ const ESCORT: &[&str] = crate::knowledge::SEA_ESCORT_CODES;
 const SCREEN: &[&str] = crate::knowledge::SEA_SCREEN_CODES;
 /// Enemy ships that a gun on land or on a hovering tank can hit.
 pub(crate) const HULLS: &[&str] = &["DEST", "AEGIS", "HYD", "DRED", "CARRIER"];
+/// Ships that shell a base from beyond the sight of its guns. One of them alone
+/// burns every house within six thousand frames.
+pub(crate) const BESIEGERS: &[&str] = &["DRED", "CARRIER"];
+/// Cells around an own building from which such a ship fires, and a little more
+/// so that the answer is already on its way.
+const BARRAGE: i32 = 28;
+
+/// Whether this enemy ship is about to shell a building or does so already.
+fn besieges(t: &Turn, code: &str, at: Cell) -> bool {
+    t.policy.knobs.on("siege-first")
+        && BESIEGERS.contains(&code)
+        && t.w.bases.iter().any(|b| b.pos.d(at) <= BARRAGE * BARRAGE)
+}
 const CAPITAL: &[&str] = crate::knowledge::SEA_CAPITAL_CODES;
 const WARSHIPS: &[&str] = crate::knowledge::SEA_WARSHIPS_CODES;
 const SORTIE: &[&str] = crate::knowledge::SEA_SORTIE_CODES;
