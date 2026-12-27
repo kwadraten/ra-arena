@@ -180,7 +180,9 @@ impl Bot {
             if self.policy.knobs.on("map-book") && w.frame < 96 {
                 self.map.atlas.camp = self.playbook.camp(w.home);
                 self.map.atlas.heart = self.playbook.heart(w.home);
-                self.map.atlas.islets = self.playbook.islets(w.home);
+                self.map.atlas.islets = self
+                    .playbook
+                    .islets(w.home, self.policy.knobs.on("seat-boats"));
                 self.map.atlas.wells = self.playbook.wells(w.home);
                 self.map.atlas.lodes = self.playbook.lodes();
                 for p in self.playbook.wells(w.home) {
