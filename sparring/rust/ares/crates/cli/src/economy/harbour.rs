@@ -72,6 +72,8 @@ struct Fleet {
     jets: usize,
     /// Too many guns over there for a landing.
     fort: bool,
+    /// A landing was thrown back by an army that robots cannot beat.
+    beaten: bool,
     /// Missile sites at home.
     sams: usize,
     /// Dolphins shell the shore. For the price of one carrier four of them do
@@ -223,8 +225,16 @@ fn saves(f: Fleet) -> bool {
         && if f.shells {
             f.dolphins < SHELLS
         } else {
-            f.carriers < 3
+            f.carriers < decks(f)
         }
+}
+
+/// Decks that come before the next robots. Wave after wave of robots died among
+/// ninety riflemen and sixteen tanks, while three carriers took the base apart
+/// behind them. Only houses count in the end, so whoever was thrown back once
+/// finishes the decks first.
+fn decks(f: Fleet) -> usize {
+    if f.beaten { DECKS } else { 3 }
 }
 
 /// What the factories that still stand can do without yard and lab.
@@ -292,7 +302,8 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
         out.push((238, DOLPHIN));
     } else if held && f.fort && f.carriers < DECKS {
         // Two more follow the first wave of robots.
-        out.push((if f.carriers < 4 { 238 } else { 232 }, CARRIER));
+        let first = f.carriers < 4.max(decks(f));
+        out.push((if first { 238 } else { 232 }, CARRIER));
     }
     if held && f.fort && f.carriers >= 2 && !f.eye {
         out.push((239, EYE));
@@ -740,6 +751,7 @@ fn fleet(t: &Turn) -> Fleet {
         },
         jets: n(JET),
         fort,
+        beaten: t.intel.repelled && t.policy.knobs.on("deck-first"),
         shells: fort && t.map.atlas.shells,
         sams: n(SAM),
         besieged,
@@ -1495,6 +1507,31 @@ mod tests {
         let ship = rank(DOLPHIN, Kind::Other, false, 2, true, fight).unwrap();
         assert!(miner(2, true) >= ship);
         assert!(miner(2, false) < ship && miner(3, true) < ship);
+    }
+
+    #[test]
+    fn whoever_was_thrown_back_builds_all_decks_first() {
+        let f = Fleet {
+            lab: true,
+            control: true,
+            fort: true,
+            met: true,
+            dolphins: 24,
+            robots: 2,
+            carriers: 3,
+            ..Fleet::default()
+        };
+        assert!(!saves(f) && picks(f).contains(&ROBOT));
+        let f = Fleet { beaten: true, ..f };
+        assert!(saves(f) && !picks(f).contains(&ROBOT));
+        assert!(picks(f).contains(&CARRIER));
+        let done = Fleet {
+            carriers: DECKS,
+            ..f
+        };
+        assert!(!saves(done) && picks(done).contains(&ROBOT));
+        // Nobody saves against a shore that is no fort any more.
+        assert!(!saves(Fleet { fort: false, ..f }));
     }
 
     #[test]

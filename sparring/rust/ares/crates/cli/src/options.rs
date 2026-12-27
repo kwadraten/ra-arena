@@ -220,6 +220,7 @@ pub const MODULES: &[&str] = &[
     "oil-raid",
     "counter-battery",
     "siege-chase",
+    "deck-first",
     "seat-boats",
     "robot-power",
     "yard-shelter",
