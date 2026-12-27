@@ -620,7 +620,8 @@ impl Watch {
                 && turn.policy.knobs.on("counterespionage")
                 && (b.pos.d(t.center()) <= 9
                     || b.pos.d(t.center()) <= 36 && defenders.iter().any(|q| q.3 && !q.0.1));
-            let urgent = t.stats.demolition && b.pos.d(t.center()) <= 49 || breach;
+            let capture = t.stats.engineer && b.pos.d(t.center()) <= 36;
+            let urgent = t.stats.demolition && b.pos.d(t.center()) <= 49 || breach || capture;
             let extra = urgent
                 && t.stats.demolition
                 && b.pos.d(t.center()) <= 25
@@ -637,6 +638,16 @@ impl Watch {
                 .filter(|(i, q)| *i == 0 || urgent && q.3 && !q.4)
                 .take(2 + usize::from(extra))
             {
+                // A point-blank capture can justify a second shot. Keep
+                // the local responder covering a dog or parasite available.
+                if capture
+                    && index > 0
+                    && rear::screens(turn, b.pos).any(|x| {
+                        rear::local_shot(turn, a, x).is_some_and(|(shooter, _)| shooter == id)
+                    })
+                {
+                    continue;
+                }
                 self.guards.remove(&id);
                 a.occupied.insert(id);
                 let key = text(order, "id").to_owned();

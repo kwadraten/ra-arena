@@ -627,3 +627,16 @@ fn a_spy_cannot_take_the_last_engineer_shooter_as_backup() {
         a.events
     );
 }
+
+#[test]
+fn point_blank_engineer_gets_a_free_second_shooter() {
+    for (x, near, expected) in [(11, 12, 2), (11, 24, 1), (24, 23, 1)] {
+        let mut v = contact(0, "ENGINEER", x);
+        unit(&mut v, 0, "E1", x);
+        unit(&mut v, 0, "E2", near);
+        let mut s = Scene::new();
+        let (o, a, ..) = s.run(v, "");
+        assert_eq!(o.len(), expected, "{x} {near} {o:?} {:?}", a.events);
+        assert!(s.run(view(1, None, 150), "").0.is_empty());
+    }
+}
