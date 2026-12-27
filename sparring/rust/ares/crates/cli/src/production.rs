@@ -33,11 +33,18 @@ pub struct Production {
     heads: BTreeMap<String, Head>,
     receipts: VecDeque<(u32, i32)>,
     hauls: haul::Hauls,
+    /// Credits that arrived in the last `SEASON` frames, sales left out.
+    earned: VecDeque<(u32, i32)>,
     irregular_until: u32,
     previous: Option<(u32, i32)>,
     pub deliveries: Vec<Actor>,
     counts: [u32; 5],
 }
+/// Frames over which the harvest is judged.
+const SEASON: u32 = 4_800;
+/// Fewer credits than this in a season do not pay for two tanks.
+const TRICKLE: i32 = 1_500;
+
 struct Request {
     code: String,
     sent: u32,
@@ -423,18 +430,17 @@ impl Production {
             let dt = now - t;
             if dt <= 32 && last >= 0 && cash >= 0 {
                 // Wins, sales, gifts and repairs can contaminate the residual. Cap outliers.
-                let received = cash
-                    .saturating_sub(last)
-                    .saturating_add(spent)
-                    .clamp(0, 2000);
-                self.receipts.push_back((
-                    dt,
-                    if now <= self.irregular_until {
-                        0
-                    } else {
-                        received
-                    },
-                ));
+                let received = if now <= self.irregular_until {
+                    0
+                } else {
+                    cash.saturating_sub(last)
+                        .saturating_add(spent)
+                        .clamp(0, 2000)
+                };
+                self.receipts.push_back((dt, received));
+                if received > 0 {
+                    self.earned.push_back((now, received));
+                }
                 while self.receipts.len() > 64 {
                     self.receipts.pop_front();
                 }
@@ -442,7 +448,22 @@ impl Production {
                 self.receipts.clear();
             }
         }
+        while self.earned.front().is_some_and(|x| x.0 + SEASON < now) {
+            self.earned.pop_front();
+        }
         self.previous = Some((now, cash));
+    }
+
+    /// Whether the harvest has ended: less than two loads in a whole season,
+    /// and long after the opening, when everybody is poor for a while.
+    pub fn dry(&self, now: u32) -> bool {
+        now >= 3 * SEASON && self.earned.iter().map(|x| x.1).sum::<i32>() < TRICKLE
+    }
+
+    /// Whether the last sale or cancellation has been carried out. A building
+    /// on sale is still on the list of buildings for a while.
+    pub fn settled(&self, now: u32) -> bool {
+        now > self.irregular_until
     }
 
     fn receipt_estimate(&self, frames: u32) -> i32 {

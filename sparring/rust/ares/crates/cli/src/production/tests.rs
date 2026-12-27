@@ -526,3 +526,24 @@ fn repair_window_uses_global_phase_and_kind() {
     no.click_repair = false;
     assert_eq!(repair_window(&b, no, 0, 100), (0, 0));
 }
+
+#[test]
+fn a_long_time_without_loads_ends_the_harvest() {
+    let mut p = Production::default();
+    assert!(!p.dry(3 * SEASON - 1), "everybody is poor in the opening");
+    assert!(p.dry(3 * SEASON), "not one load in a season");
+    p.earned.push_back((3 * SEASON, TRICKLE - 1));
+    assert!(p.dry(3 * SEASON + 1), "a trickle buys nothing");
+    p.earned.push_back((3 * SEASON + 1, 1));
+    assert!(!p.dry(3 * SEASON + 2), "the miners are at work again");
+}
+
+#[test]
+fn a_second_sale_waits_for_the_first() {
+    let mut p = Production::default();
+    assert!(p.settled(16));
+    p.irregular_until = 192;
+    assert!(!p.settled(16), "the first building is still listed");
+    assert!(!p.settled(192));
+    assert!(p.settled(193));
+}

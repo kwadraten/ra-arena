@@ -211,7 +211,7 @@ pub const MODULES: &[&str] = &[
     "home-call",
     "line-assault",
     "commando-ride",
-    "rad-escort",
+    "liquidate",
     "depot-repair",
 ];
 thread_local! {

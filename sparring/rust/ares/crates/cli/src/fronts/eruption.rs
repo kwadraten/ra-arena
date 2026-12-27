@@ -216,7 +216,7 @@ impl Commander {
                 })
                 .map(|u| u.pos)
                 .collect::<Vec<_>>();
-        let column = (t.policy.knobs.on("rad-escort") && !siege)
+        let column = (t.policy.knobs.on("rad-hunt") && !siege)
             .then(|| column(&tanks, t.w.home))
             .flatten();
         for (i, (id, u, s)) in units.into_iter().enumerate() {

@@ -63,6 +63,7 @@ Ares 对局进程默认协商 `match-info-v1`，从首步观测缓存 `matchInfo
 | `industry` `engine-workers` `cash-in` | 矿车和矿场的增长下限。载矿七成五以上的矿车遇险时先进最近的安全矿场卸货 |
 | `queue-focus` | 资金不足时集中完成最有用的一项，其余队列暂停 |
 | `site-plan` | 建筑落位，见下节 |
+| `liquidate` | 开局之后连续 4800 帧收入不足 1500 时视为矿脉枯竭：出售多余的矿场、实验室、第二座战车工厂和雷达，只再购买战斗单位 |
 | `no-airstrike` | 不购买鲍里斯等会呼叫空袭的单位。空袭飞机可能处于“满弹且装填中”的状态，裁判会因此判该局无效 |
 
 `economy.industry_miners` 与 `economy.industry_refineries` 给出增长目标，默认 8 辆矿车和 4 座矿场。实际增速仍受 `growth-parity` 约束，在野战兵力不足时不会提前达到。

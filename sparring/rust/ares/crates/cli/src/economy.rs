@@ -18,6 +18,7 @@ mod district;
 mod engine;
 mod focus;
 mod industry;
+mod liquidate;
 mod muster;
 pub(crate) mod specialist;
 pub(crate) use muster::{gathering, guarded};
@@ -637,6 +638,7 @@ pub fn plan<'a>(
             out.push((250, Offered(a)));
         }
     }
+    liquidate::plan(turn, market, production, tasks, out);
     let focus = focus::plan(turn, market, tasks, out);
     for &a in &w.offers {
         if a["kind"] == "resume"
@@ -1588,6 +1590,9 @@ pub fn plan<'a>(
         });
     }
     requests.retain(|r| !armor::premature(turn, &r.code));
+    if liquidate::over(turn, production) {
+        requests.retain(|r| liquidate::keeps(turn, &r.code));
+    }
     requests.retain(|r| !turn.policy.knobs.on("no-airstrike") || !calls_planes(book, &r.code));
     // A deeper queue lets different items overlap, but a need already covered
     // by the observed head or a submitted request must not be queued repeatedly.
