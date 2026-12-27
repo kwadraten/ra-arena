@@ -59,6 +59,9 @@ const TREAD: i32 = 5;
 pub(crate) const CROWD: usize = 8;
 /// Commandos that go along then.
 const ESCORT: usize = 4;
+/// Frames that a full group waits for them. With twice the time of the lean
+/// group eighteen robots lay idle for 7,000 frames, and the match was drawn.
+const STAY: u32 = 1_500;
 /// Cells that a robot may be ahead of the first commando.
 const AHEAD: i32 = 3;
 /// Contacts older than this say little about moving units.
@@ -124,7 +127,7 @@ pub(super) struct Landing {
 
 /// Whether robots wait for the men who are to clear the way.
 fn waits(men: usize, waited: u32) -> bool {
-    men < ESCORT && waited < 2 * LEAN
+    men < ESCORT && waited < STAY
 }
 
 /// How many robots make a full group behind the commandos. They draw the fire
@@ -648,7 +651,10 @@ mod tests {
     #[test]
     fn commandos_go_before_the_robots_where_riflemen_wait() {
         assert!(waits(ESCORT - 1, 0) && !waits(ESCORT, 0));
-        assert!(!waits(0, 2 * LEAN), "nobody comes any more");
+        assert!(
+            waits(0, STAY - 1) && !waits(0, STAY),
+            "nobody comes any more"
+        );
         assert_eq!((shields(CREW, 0), shields(CREW, ESCORT)), (CREW, SOME + 2));
         assert_eq!(shields(VANGUARD, ESCORT), VANGUARD);
         assert!(ahead(5, Some(12)) && !ahead(9, Some(12)));

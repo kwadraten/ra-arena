@@ -198,6 +198,8 @@ pub const MODULES: &[&str] = &[
     "horde-escort",
     "direct-attack",
     "sea-remnant",
+    "queue-finish",
+    "late-trip",
     "robot-power",
     "yard-shelter",
     "lurker-hunt",

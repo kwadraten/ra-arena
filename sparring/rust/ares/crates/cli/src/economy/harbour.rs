@@ -915,10 +915,22 @@ fn fetches(t: &Turn) -> usize {
         return 0;
     }
     let f = fleet(t);
-    if !f.lab || f.dolphins < need(f) || f.robots < guard(f.hulls) || !calm(t) {
+    let dry = t.policy.knobs.on("late-trip") && t.w.frame >= SPENT;
+    if !f.lab || !escorted(f, dry) || !calm(t) {
         return 0;
     }
     crate::airsea::outing::crew(t)
+}
+
+/// Whether the fleet can spare a boat. Once the ore at home is gone, nothing
+/// but such a trip pays for the ships that are still missing.
+fn escorted(f: Fleet, dry: bool) -> bool {
+    let (dolphins, robots) = (need(f), guard(f.hulls));
+    if dry {
+        f.dolphins >= dolphins.min(4)
+    } else {
+        f.dolphins >= dolphins && f.robots >= robots
+    }
 }
 
 /// Whether a boat gets across alone. Nobody has seen an enemy ship for a while,
@@ -1315,6 +1327,29 @@ mod tests {
         assert!(ambush(5 * 5) < 50 * 50);
         assert_eq!(ambush(LURK * LURK), 0);
         assert!(ambush(0) > ambush(100));
+    }
+
+    #[test]
+    fn a_dry_island_sends_its_boat_with_a_smaller_escort() {
+        let f = Fleet {
+            lab: true,
+            foes: 5,
+            hulls: 2,
+            dolphins: 7,
+            ..Default::default()
+        };
+        assert!(need(f) > 7 && guard(f.hulls) > f.robots);
+        assert!(!escorted(f, false), "the fleet comes first");
+        assert!(escorted(f, true), "there is no money for a fleet");
+        assert!(!escorted(Fleet { dolphins: 3, ..f }, true));
+        assert!(escorted(
+            Fleet {
+                foes: 0,
+                hulls: 0,
+                ..f
+            },
+            false
+        ));
     }
 
     #[test]

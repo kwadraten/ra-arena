@@ -16,10 +16,15 @@ struct Line {
     rest: i32,
     /// How urgent one credit of it is.
     weight: i32,
+    /// Only the last coins are missing.
+    nearly: bool,
 }
 
 /// Cheap items would always go first and starve the rest of the list.
 const FLOOR: i32 = 500;
+/// Percentage from which an item is finished first. A hovercraft that lacked 36
+/// credits blocked the slip for 12,000 frames, with a dolphin behind it.
+const NEARLY: i32 = 80;
 /// Money beyond the covered items that is worth starting another one with.
 /// It pays for the next tank of a line that is about to finish one. With less
 /// the seventh robot of the first crossing came 600 frames late.
@@ -38,7 +43,11 @@ fn choose(lines: &[Line], cash: i32, margin: bool) -> Vec<bool> {
         return vec![true; lines.len()];
     }
     let mut order = (0..lines.len()).collect::<Vec<_>>();
-    order.sort_by_key(|&i| (lines[i].rest.max(FLOOR) / lines[i].weight.max(1), i));
+    order.sort_by_key(|&i| {
+        let l = lines[i];
+        let rest = if l.nearly { l.rest } else { l.rest.max(FLOOR) };
+        (rest / l.weight.max(1), i)
+    });
     let mut runs = vec![false; lines.len()];
     let mut spent = 0_i32;
     for (n, i) in order.into_iter().enumerate() {
@@ -103,6 +112,7 @@ pub(super) fn plan<'a>(
                     } else {
                         weight(t, m, code, category, pressed)
                     },
+                    nearly: done >= NEARLY && t.policy.knobs.on("queue-finish"),
                 };
                 (category, line)
             })
@@ -136,7 +146,31 @@ mod tests {
     use super::*;
 
     const fn line(rest: i32, weight: i32) -> Line {
-        Line { rest, weight }
+        Line {
+            rest,
+            weight,
+            nearly: false,
+        }
+    }
+
+    #[test]
+    fn the_last_coins_come_before_a_fresh_start() {
+        // A hovercraft at 96 percent against the stream of robots.
+        let boat = Line {
+            nearly: true,
+            ..line(36, 1)
+        };
+        assert_eq!(choose(&[line(600, 4), boat], 20, true), [false, true]);
+        assert_eq!(
+            choose(&[line(600, 4), line(36, 1)], 20, true),
+            [true, false]
+        );
+        // A dear building of little use still waits, even near its end.
+        let coil = Line {
+            nearly: true,
+            ..line(400, 1)
+        };
+        assert_eq!(choose(&[line(600, 4), coil], 20, true), [true, false]);
     }
 
     #[test]
