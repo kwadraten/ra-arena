@@ -197,6 +197,7 @@ pub const MODULES: &[&str] = &[
     "seal-wave",
     "horde-escort",
     "direct-attack",
+    "sea-remnant",
     "robot-power",
     "yard-shelter",
     "lurker-hunt",

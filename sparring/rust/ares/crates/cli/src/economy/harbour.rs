@@ -51,6 +51,8 @@ struct Fleet {
     boxes: usize,
     /// Enemy transports seen lately, or soldiers of theirs on our ground.
     boats: bool,
+    /// Yard and lab are gone for good.
+    remnant: bool,
     /// The enemy has cheap soldiers and a cheap way to bring them.
     horde: bool,
     /// The satellite stands.
@@ -210,11 +212,26 @@ const YARD: &str = "GAYARD";
 /// and three of them cost as much as a carrier.
 fn saves(f: Fleet) -> bool {
     f.fort
+        && !f.remnant
         && if f.shells {
             f.dolphins < SHELLS
         } else {
             f.carriers < 3
         }
+}
+
+/// What the factories that still stand can do without yard and lab.
+fn remnant(f: Fleet, out: &mut Vec<(u8, &'static str)>) {
+    let crowded = f.crowd >= crate::airsea::landing::CROWD;
+    if f.commandos < squad(f.crowd) {
+        out.push((if crowded { 238 } else { 234 }, COMMANDO));
+    }
+    if f.control && f.robots < HOST {
+        out.push((235, ROBOT));
+    }
+    if f.foes > 0 && f.destroyers < 4 {
+        out.push((233, DESTROYER));
+    }
 }
 
 /// Wishes in falling priority. The purse is shared, so the order decides.
@@ -239,6 +256,9 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
         // does not need buys a stopgap against ships at the door.
         if deep(f) > 0 && f.destroyers < 2 && f.rich {
             out.push((239, DESTROYER));
+        }
+        if f.remnant {
+            remnant(f, &mut out);
         }
         return out;
     }
@@ -434,7 +454,18 @@ fn fort(t: &Turn) -> bool {
         })
 }
 
+/// Whether nothing can be placed any more. A lab that is gone stays gone then,
+/// and waiting for it kept 5,000 credits idle for 20,000 frames.
+fn stranded(t: &Turn) -> bool {
+    t.policy.knobs.on("sea-remnant")
+        && count_kind(t.w, t.book, Kind::ConYard) == 0
+        && t.w.count(crate::knowledge::MCV_CODES) == 0
+}
+
 fn missing(t: &Turn) -> Option<Kind> {
+    if stranded(t) {
+        return None;
+    }
     let steps = if raid(t) {
         &RAID[..]
     } else if rush(t) {
@@ -550,7 +581,8 @@ pub(super) fn release<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &mut Activity, ou
     // The yard builds one ship at a time. A carrier on the slip keeps five
     // dolphins waiting, and its price comes back in full.
     let f = fleet(t);
-    if f.first && f.dolphins < need(f) {
+    // Without a lab nobody is waiting, and the next order is the same ship.
+    if f.lab && f.first && f.dolphins < need(f) {
         let slow = list(t.w.view, "production")
             .iter()
             .find(|q| BIG.contains(&text(q, "type")) && yields(num(q, "progress").unwrap_or(100)));
@@ -652,6 +684,7 @@ fn fleet(t: &Turn) -> Fleet {
             && n(CONTROL) == 1
             && n(ROBOT) >= SQUAD,
         lab: count_kind(t.w, t.book, Kind::Lab) > 0,
+        remnant: count_kind(t.w, t.book, Kind::Lab) == 0 && stranded(t),
         foes: t
             .intel
             .knowledge
@@ -1282,6 +1315,39 @@ mod tests {
         assert!(ambush(5 * 5) < 50 * 50);
         assert_eq!(ambush(LURK * LURK), 0);
         assert!(ambush(0) > ambush(100));
+    }
+
+    #[test]
+    fn a_base_without_yard_and_lab_spends_what_is_left() {
+        let f = Fleet {
+            control: true,
+            fort: true,
+            foes: 1,
+            hulls: 1,
+            robots: 2,
+            destroyers: 2,
+            commandos: SWIMMERS,
+            ..Default::default()
+        };
+        assert!(picks(f).is_empty(), "the lab will be built again");
+        let last = Fleet { remnant: true, ..f };
+        assert_eq!(picks(last), [ROBOT, DESTROYER]);
+        assert!(saves(f) && !saves(last), "no deck can come any more");
+        let crowd = Fleet { crowd: 30, ..last };
+        assert_eq!(picks(crowd)[0], COMMANDO);
+        let full = Fleet {
+            robots: HOST,
+            destroyers: 4,
+            ..last
+        };
+        assert!(picks(full).is_empty());
+        let dark = Fleet {
+            control: false,
+            foes: 0,
+            hulls: 0,
+            ..last
+        };
+        assert!(picks(dark).is_empty(), "robots stand still without control");
     }
 
     #[test]
