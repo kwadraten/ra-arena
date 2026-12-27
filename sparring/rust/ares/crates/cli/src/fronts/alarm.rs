@@ -189,14 +189,22 @@ impl Commander {
             for e in &raiders {
                 let part = crew.len() * e.stats.price.max(0) as usize;
                 let n = part.div_ceil(total).max(1);
-                send(t, &crew, &mut orders, Role::Intercept, *e, n, &self.routes);
+                send(
+                    t,
+                    &crew,
+                    &mut orders,
+                    Sortie::Intercept,
+                    *e,
+                    n,
+                    &self.routes,
+                );
             }
             for e in &raiders {
                 send(
                     t,
                     &crew,
                     &mut orders,
-                    Role::Intercept,
+                    Sortie::Intercept,
                     *e,
                     crew.len(),
                     &self.routes,

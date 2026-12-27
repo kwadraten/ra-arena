@@ -50,6 +50,18 @@ pub struct Object<'a> {
     pub raw: &'a Value,
 }
 impl Object<'_> {
+    /// Current own-cargo observation. Missing fields do not mean an empty
+    /// vehicle. A manifest counts passengers, not the space they consume.
+    pub(crate) fn occupants(self) -> Option<i32> {
+        let listed = self.raw["passengers"]
+            .as_array()
+            .and_then(|v| i32::try_from(v.len()).ok());
+        match num(self.raw, "occupants") {
+            Some(n) => (n >= 0 && listed.is_none_or(|v| v == n)).then_some(n),
+            None => listed,
+        }
+    }
+
     pub fn can(self, kind: &str) -> bool {
         list(self.raw, "capabilities").iter().any(|s| s == kind)
     }
@@ -205,10 +217,13 @@ impl<'a> World<'a> {
     pub fn actions(&self, u: Object) -> impl Iterator<Item = &'a Value> + '_ {
         self.by_actor.get(u.id).into_iter().flatten().copied()
     }
-    /// A transport carries a passenger when it offers an unload or is in a
-    /// repair/garrison mode. Both are public hints, not a manifest.
+    /// An unload offer can disappear while a multi-passenger exit is still
+    /// in progress. Prefer current own-cargo evidence, retaining legacy hints.
     pub fn loaded(&self, o: Object) -> bool {
-        self.actions(o).any(|a| a["kind"] == "unload") || text(o.raw, "mode") == "repair"
+        num(o.raw, "occupants").is_some_and(|n| n > 0)
+            || !list(o.raw, "passengers").is_empty()
+            || self.actions(o).any(|a| a["kind"] == "unload")
+            || text(o.raw, "mode") == "repair"
     }
     pub fn ore_at(&self, p: Cell) -> Option<bool> {
         self.ores
@@ -231,6 +246,18 @@ impl<'a> World<'a> {
             .chain(&self.units)
             .filter(|u| codes.iter().any(|c| c.as_str() == u.code))
             .count()
+    }
+    /// Use the public roster only while at least two rivals remain.
+    pub(crate) fn multiple_rivals(&self) -> bool {
+        let players = list(self.view, "players");
+        self.view["allies"].is_array()
+            && list(self.view, "allies").is_empty()
+            && players.iter().any(|p| p["own"] == true)
+            && players
+                .iter()
+                .filter(|p| p["own"] == false && p["defeated"] == false)
+                .nth(1)
+                .is_some()
     }
     pub fn enemy(&self, id: &str) -> bool {
         self.hostile.contains(id)
@@ -278,6 +305,30 @@ mod packed {
     fn view(enemies: serde_json::Value) -> serde_json::Value {
         serde_json::json!({"tick":1,"frame":9000,"rally":[5,5],"units":[],"buildings":[],"actions":[],
             "enemies":enemies,"neutralBuildings":[],"production":[],"terrain":[]})
+    }
+
+    #[test]
+    fn a_temporary_unload_gap_does_not_empty_a_transport() {
+        use serde_json::json;
+        // The manifest counts riders even if one of them occupies two seats.
+        for (count, passengers, want, loaded) in [
+            (json!(2), json!(["e", "d"]), Some(2), true),
+            (json!(1), json!(null), Some(1), true),
+            (json!(null), json!(["e"]), Some(1), true),
+            (json!(0), json!([]), Some(0), false),
+            (json!(null), json!(null), None, false),
+            (json!(0), json!(["e"]), None, true),
+            (json!(-1), json!(null), None, false),
+        ] {
+            let mut v = view(json!([]));
+            v["units"] = json!([{"id":"v","category":"vehicle","type":"HTK","x":20,"y":25,"occupants":count,"passengers":passengers}]);
+            if want == Some(2) {
+                v["units"][0]["passengerSizeUsed"] = json!(3);
+            }
+            let w = World::read(&v).unwrap();
+            assert_eq!(w.units[0].occupants(), want, "{count} {passengers}");
+            assert_eq!(w.loaded(w.units[0]), loaded, "{count} {passengers}");
+        }
     }
 
     #[test]

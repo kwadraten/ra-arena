@@ -248,7 +248,7 @@ pub(super) fn needed(
                     t,
                     members,
                     &mut a.assignments,
-                    Role::Intercept,
+                    Sortie::Intercept,
                     e,
                     n,
                     previous,

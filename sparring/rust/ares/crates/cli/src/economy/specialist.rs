@@ -233,7 +233,8 @@ fn price(t: &Turn, code: &str, category: &str, usual: i32) -> i32 {
 /// The specialists replace most guns, so the income comes next.
 fn owed_depot(t: &Turn) -> bool {
     let depots = kind_codes(t.book, Kind::Refinery);
-    t.policy.knobs.on("crowd-specialist")
+    !t.map.atlas.oil_only
+        && t.policy.knobs.on("crowd-specialist")
         && choice(t.intel.directive.country).is_some()
         && (crowd(t) >= CROWD || insured(t))
         && t.w.count(&depots) == 1

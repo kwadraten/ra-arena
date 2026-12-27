@@ -63,7 +63,28 @@ fn rush_defense(t: &Turn) -> Option<(Cell, Option<Cell>, Cell)> {
     let near = |p: Cell| {
         p.d(t.w.home) <= radius * radius || t.w.bases.iter().any(|b| b.pos.d(p) <= radius * radius)
     };
-    if t.intel.directive.local_pressure <= 0
+    let contested = t.w.multiple_rivals();
+    let focus = t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| {
+            approaching(e, t)
+                && (!contested
+                    || crate::memory::in_striking_distance(t.w.home, e.center(), e.stats)
+                    || t.intel
+                        .knowledge
+                        .enemies
+                        .get(text(e.object.raw, "owner"))
+                        .is_some_and(|p| {
+                            p.strategy == crate::memory::Strategy::Rush && p.pressure > 0
+                        }))
+        })
+        .min_by_key(|e| (e.center().d(t.w.home), e.center()))
+        .map(|e| e.center());
+    if contested {
+        focus.filter(|p| near(*p))?;
+    } else if t.intel.directive.local_pressure <= 0
         && !t
             .intel
             .targets
@@ -72,13 +93,6 @@ fn rush_defense(t: &Turn) -> Option<(Cell, Option<Cell>, Cell)> {
     {
         return None;
     }
-    let focus = t
-        .intel
-        .targets
-        .iter()
-        .filter(|e| approaching(e, t))
-        .min_by_key(|e| (e.center().d(t.w.home), e.center()))
-        .map(|e| e.center());
     let toward = focus
         .or_else(|| t.intel.knowledge.primary().and_then(|p| p.capital))
         .or(t.map.atlas.opposite)
@@ -154,6 +168,10 @@ pub struct Directive {
     pub wave_failures: u32,
 }
 impl Directive {
+    /// Public owner of the stronghold used to size the current assault.
+    pub(crate) fn target_owner(&self) -> Option<&str> {
+        (!self.enemy.owner.is_empty()).then_some(self.enemy.owner.as_str())
+    }
     pub(crate) fn homeward(&self, from: Cell) -> Option<Return> {
         self.board.as_ref()?.homeward(from)
     }

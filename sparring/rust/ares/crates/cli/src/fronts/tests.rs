@@ -1,4 +1,5 @@
 use super::*;
+mod miners;
 mod paths;
 mod squads;
 mod withdraw;
@@ -216,6 +217,169 @@ fn expired_actors_cannot_reclaim_new_units_after_a_time_jump() {
         stale.events
     );
     assert!(!stale.events.contains(&"second_line"));
+}
+
+#[test]
+fn cleared_seat_releases_the_opening_wave() {
+    let mut v = base();
+    v["terrain"] = json!([{"x":TARGET.0,"y":TARGET.1,"kind":0}]);
+    v["units"] = json!((0..12).map(|i| unit(i, "E2", 89, 20)).collect::<Vec<_>>());
+    with_map(&v, &[], |t| {
+        let mut c = Commander {
+            last_contact: Some(4000),
+            wave: wave::Wave::March,
+            ..Default::default()
+        };
+        let mut a = Activity::default();
+        c.plan(t, &mut a);
+        assert_eq!(c.wave, wave::Wave::Over, "{:?}", a.events);
+    });
+}
+
+#[test]
+fn cleared_seat_pursues_a_visible_survivor_even_without_shroud() {
+    let mut v = troops(12);
+    v["exploredTerrain"] = json!(
+        (1..46)
+            .map(|y| json!({"x":1,"y":y,"cells":"g".repeat(102)}))
+            .collect::<Vec<_>>()
+    );
+    for u in v["units"].as_array_mut().unwrap() {
+        u["x"] = json!(TARGET.0 - 70);
+    }
+    let mut c = Commander {
+        last_contact: Some(4000),
+        ..Default::default()
+    };
+    for (step, seen, alarm) in [(0, true, true), (1, true, false), (2, false, false)] {
+        v["frame"] = json!(4800 + step * 16);
+        v["tick"] = json!(300 + step);
+        v["enemies"] = if seen {
+            json!([{"id":"last","owner":"P2","type":"HARV","category":"vehicle","x":91,"y":32,"health":100}])
+        } else {
+            json!([])
+        };
+        with_map(&v, &["--ablate", "two-lines"], |initial| {
+            let mut intel = Intel::read(initial.w, initial.book, initial.policy);
+            intel.directive = initial.intel.directive.clone();
+            let op = &mut intel.directive.operation;
+            op.required = 4;
+            op.goal = Some(TARGET);
+            op.tank = Some(initial.book.profile(initial.w.units[0]));
+            op.assault = true;
+            op.advancing = true;
+            let t = Turn {
+                intel: &intel,
+                ..*initial
+            };
+            let mut a = Activity {
+                rear_alarm: alarm.then_some(HOME),
+                ..Default::default()
+            };
+            c.plan(&t, &mut a);
+            assert!(c.surveys.is_empty());
+            let raiders: Vec<_> = a
+                .assignments
+                .values()
+                .filter(|o| o.role == Role::Raid)
+                .collect();
+            if seen && !alarm {
+                assert!((1..=2).contains(&raiders.len()), "step {step} {raiders:?}");
+                assert!(raiders.iter().all(|o| o.focus == Some(Cell(91, 32))));
+            } else {
+                assert!(raiders.is_empty(), "step {step} {raiders:?}");
+            }
+        });
+    }
+}
+
+#[test]
+fn cleared_seat_sweeps_only_after_losing_building_contact() {
+    let now = 26_000;
+    for (case, age, visible, yard, alarm, expected) in [
+        ("boundary", Some(448), true, false, None, Role::Advance),
+        ("unconfirmed seat", None, true, false, None, Role::Advance),
+        ("yard rebuilt", Some(464), true, true, None, Role::Advance),
+        ("out of sight", Some(464), false, false, None, Role::Advance),
+        (
+            "rear alarm",
+            Some(464),
+            true,
+            false,
+            Some(HOME),
+            Role::Advance,
+        ),
+        ("cleared seat", Some(464), true, false, None, Role::Sweep),
+    ] {
+        let mut v = troops(12);
+        v["frame"] = json!(now);
+        v["tick"] = json!(now / 16);
+        if visible {
+            v["terrain"] = json!([{"x":TARGET.0,"y":TARGET.1,"kind":0}]);
+        }
+        for (i, u) in v["units"].as_array_mut().unwrap().iter_mut().enumerate() {
+            u["x"] = json!(TARGET.0 - 3 - (i % 3) as i32);
+        }
+        if yard {
+            v["enemies"] = json!([{"id":"hq","owner":"P2","type":"NACNST","category":"building","x":TARGET.0,"y":TARGET.1,"health":100}]);
+        }
+        with_map(&v, &["--ablate", "two-lines"], |initial| {
+            let mut intel = Intel::read(initial.w, initial.book, initial.policy);
+            intel.directive = initial.intel.directive.clone();
+            crate::memory::Memory::default().observe(
+                initial.w,
+                initial.map,
+                initial.book,
+                &mut intel,
+                initial.policy,
+            );
+            let op = &mut intel.directive.operation;
+            op.required = 4;
+            op.goal = Some(TARGET);
+            op.tank = Some(initial.book.profile(initial.w.units[0]));
+            op.assault = true;
+            op.advancing = true;
+            let t = Turn {
+                intel: &intel,
+                ..*initial
+            };
+            let mut c = Commander {
+                last_contact: age.map(|n| now - n),
+                surveys: vec![Cell(36, 28), Cell(48, 11), Cell(66, 28)],
+                next_survey: now + 64,
+                ..Default::default()
+            };
+            let mut a = Activity {
+                rear_alarm: alarm,
+                ..Default::default()
+            };
+            c.plan(&t, &mut a);
+            assert_eq!(t.map.visible(TARGET), visible, "{case}");
+            assert!(!c.surveys.is_empty() && c.stats.threats == 0, "{case}");
+            assert_eq!(a.rear_alarm, alarm, "{case}");
+            if expected == Role::Sweep {
+                let mut assigned = BTreeMap::new();
+                for o in a.assignments.values().filter(|o| o.role == Role::Sweep) {
+                    *assigned.entry(o.goal).or_insert(0) += 1;
+                }
+                assert_eq!(assigned.len(), 3, "{case} {assigned:?}");
+                assert!(assigned.values().all(|&n| n <= 2), "{case} {assigned:?}");
+            }
+            let has = |role| a.assignments.values().any(|o| o.role == role);
+            assert_eq!(
+                has(Role::Sweep),
+                expected == Role::Sweep,
+                "{case}: {:?}",
+                a.events
+            );
+            assert_eq!(
+                has(Role::Advance),
+                expected == Role::Advance,
+                "{case}: {:?}",
+                a.events
+            );
+        });
+    }
 }
 
 #[test]
@@ -925,4 +1089,215 @@ fn lanchester_and_merge_centroid_avoid_losing_engagements() {
         let step = wings::avoid_enemy_step(t, Cell(25, 19), Cell(35, 19), members[0].s);
         assert!(step != Cell(35, 19));
     });
+}
+
+#[test]
+fn scouting_skips_a_visible_lead_and_keeps_the_other_seat() {
+    let mut v = base();
+    v["units"] = json!([unit(1, "DOG", 12, 18)]);
+    v["terrain"] = json!([{"x":36,"y":18,"kind":0}]);
+    with_map(&v, &[], |original| {
+        let mut g = Geography::default();
+        g.update(original.w);
+        g.atlas.unsettled = true;
+        g.atlas.leads = vec![(Cell(36, 18), 900), (Cell(64, 24), 150)];
+        let t = Turn {
+            map: &g,
+            ..*original
+        };
+        let members = t
+            .ids
+            .units
+            .iter()
+            .map(|(&id, &u)| Member {
+                id,
+                u,
+                s: t.book.profile(u),
+            })
+            .collect::<Vec<_>>();
+        let mut activity = Activity::default();
+        Commander::default().scout(&t, &members, &mut activity);
+        let task = activity
+            .assignments
+            .get(&members[0].id)
+            .expect("a lead remains");
+        assert_eq!(task.goal, Cell(64, 24));
+    });
+}
+
+#[test]
+fn scouting_examines_interior_gaps_without_targeting_the_outer_void() {
+    // An already lit ring. The only unobserved part inside the map is west
+    // of its eastern edge, toward home rather than farther away.
+    let mut v = base();
+    let mut rows = Vec::new();
+    for y in 0i32..64 {
+        let mut cells = String::new();
+        for x in 0i32..64 {
+            let inside = x + y > 36 && x + y <= 92 && (x - y).abs() < 28;
+            cells.push(
+                if inside && !((25..=35).contains(&x) && (27..=37).contains(&y)) {
+                    'g'
+                } else {
+                    'f'
+                },
+            );
+        }
+        rows.push(json!({"x":0,"y":y,"cells":cells}));
+    }
+    v["exploredTerrain"] = json!(rows);
+    v["buildings"][0]["x"] = json!(19);
+    v["buildings"][0]["y"] = json!(32);
+    with_map(&v, &[], |original| {
+        let mut g = Geography::default();
+        g.atlas.rim = Some((32, 32));
+        g.update(original.w);
+        let t = Turn {
+            map: &g,
+            ..*original
+        };
+        let mut c = Commander::default();
+        c.survey(&t);
+        assert!(!c.surveys.is_empty());
+        for p in &c.surveys {
+            assert!(
+                (25..=35).contains(&p.0) && (27..=37).contains(&p.1),
+                "outside gap {p:?}"
+            );
+        }
+    });
+}
+
+#[test]
+fn opening_column_takes_the_exposed_neighbour_then_releases_on_lost_sight() {
+    let mut v = base();
+    v["players"] = json!([{"name":"me","own":true},{"name":"P2","own":false,"defeated":false},{"name":"P3","own":false,"defeated":false}]);
+    v["allies"] = json!([]);
+    v["units"] = json!(
+        (0..14)
+            .map(|i| unit(i, "E2", 7 + i as i32 % 3, 18 + i as i32 % 3))
+            .collect::<Vec<_>>()
+    );
+    let yard = |id: &str, owner: &str, x: i32| json!({"id":id,"type":"NACNST","owner":owner,"x":x,"y":19,"category":"building","health":100});
+    let test = |c: &mut Commander, memory: &mut crate::memory::Memory, v: &Value| {
+        let mut a = Activity::default();
+        with_map(v, &[], |t| {
+            let mut intel = Intel::read(t.w, t.book, t.policy);
+            intel.directive = t.intel.directive.clone();
+            memory.observe(t.w, t.map, t.book, &mut intel, t.policy);
+            let mut body =
+                t.w.units
+                    .iter()
+                    .map(|&u| Member {
+                        id: t.ids.id(u),
+                        u,
+                        s: t.book.profile(u),
+                    })
+                    .collect();
+            c.wave(
+                &Turn {
+                    intel: &intel,
+                    ..*t
+                },
+                &mut a,
+                &mut body,
+            );
+        });
+        a
+    };
+    let mut enemies = vec![yard("east", "P2", 85), yard("adjacent", "P3", 24)];
+    enemies.extend((0..16).map(|i| enemy(i, 80 + i as i32 % 4, 18 + i as i32 / 4)));
+    v["enemies"] = json!(enemies);
+    let mut c = Commander::default();
+    let mut mem = crate::memory::Memory::default();
+    let a = test(&mut c, &mut mem, &v);
+    assert!(a.events.contains(&"first_wave_departs"), "{:?}", a.events);
+    assert_eq!(a.assignments.len(), 14);
+    assert!(a.assignments.values().all(|q| q.goal == Cell(24, 19)));
+    let advance = |v: &mut Value| {
+        v["frame"] = json!(v["frame"].as_u64().unwrap() + 16);
+        v["tick"] = json!(v["tick"].as_u64().unwrap() + 1);
+    };
+    let mut split = v.clone();
+    for (i, u) in split["units"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+        .skip(6)
+    {
+        u["x"] = json!(if i % 2 == 0 { 1 } else { 40 });
+        u["y"] = json!(if i % 2 == 0 { 2 } else { 38 });
+    }
+    let fresh = crate::memory::Memory::default;
+    let scattered = test(&mut Commander::default(), &mut fresh(), &split);
+    let mut after = Commander::default();
+    let mut battle = fresh();
+    test(&mut after, &mut battle, &v);
+    let mut duel = v.clone();
+    advance(&mut duel);
+    duel["players"][2]["defeated"] = json!(true);
+    duel["enemies"] = json!([yard("east", "P2", 85)]);
+    assert!(
+        test(&mut after, &mut battle, &duel).assignments.is_empty(),
+        "do not chase the distant survivor"
+    );
+    assert!(
+        scattered.assignments.is_empty(),
+        "stragglers cannot start a local fight"
+    );
+    let mut gather = Commander::default();
+    let mut early = v.clone();
+    early["frame"] = json!(2384);
+    early["tick"] = json!(149);
+    let mut m = fresh();
+    test(&mut gather, &mut m, &early);
+    advance(&mut early);
+    early["enemies"].as_array_mut().unwrap().push(json!({"id":"unguarded","owner":"P2","type":"NAWEAP","category":"building","x":8,"y":36,"health":100}));
+    early["enemies"]
+        .as_array_mut()
+        .unwrap()
+        .extend((30..46).map(|i| enemy(i, 22 + i as i32 % 3, 17 + i as i32 % 3)));
+    let switched = test(&mut gather, &mut m, &early);
+    assert!(
+        switched.assignments.values().any(|q| q.goal == Cell(8, 36)),
+        "reconsider a reinforced site before departure"
+    );
+    advance(&mut v);
+    v["enemies"][1] = yard("new", "P3", 27);
+    let moved = test(&mut c, &mut mem, &v);
+    assert_eq!(moved.assignments.len(), 14);
+    assert!(moved.assignments.values().all(|q| q.goal == Cell(27, 19)));
+    advance(&mut v);
+    v["enemies"] = json!([yard("east", "P2", 85)]);
+    assert!(test(&mut c, &mut mem, &v).assignments.is_empty());
+    assert_eq!(c.wave, wave::Wave::Over);
+    advance(&mut v);
+    v["enemies"] = json!([yard("next", "P2", 24)]);
+    assert!(
+        test(&mut c, &mut mem, &v).assignments.is_empty(),
+        "a spent wave does not restart"
+    );
+    for (name, roster, guards, frame) in [
+        ("garrison", true, 16, 4800),
+        ("before window", true, 0, 1200),
+        ("duel", false, 0, 4800),
+        ("expired", true, 0, 7100),
+    ] {
+        let mut vv = v.clone();
+        if !roster {
+            vv["players"][2]["defeated"] = json!(true);
+        }
+        vv["frame"] = json!(frame);
+        vv["tick"] = json!(frame / 16);
+        let mut enemies = vec![yard("next", "P2", 24)];
+        enemies.extend((0..guards).map(|i| enemy(i, 21 + i as i32 % 4, 17 + i as i32 / 4)));
+        vv["enemies"] = json!(enemies);
+        assert!(
+            test(&mut Commander::default(), &mut fresh(), &vv)
+                .assignments
+                .is_empty(),
+            "{name}"
+        );
+    }
 }

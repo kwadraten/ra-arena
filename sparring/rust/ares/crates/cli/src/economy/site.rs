@@ -203,6 +203,25 @@ fn middle(at: Cell, size: (i32, i32)) -> Cell {
     Cell(at.0 + size.0 / 2, at.1 + size.1 / 2)
 }
 
+/// A fixed gun can keep firing through every rebuild. Check the actual
+/// weapon against this foundation, including its non-arcing range bonus.
+fn under_fire(turn: &Turn, s: &crate::rules::Stats, at: Cell) -> bool {
+    turn.intel.targets.iter().any(|e| {
+        if !e.enemy || !e.stats.building || e.object.hp == Some(0) {
+            return false;
+        }
+        let hit = e.stats.hit(s);
+        if hit.damage <= 0 {
+            return false;
+        }
+        let from = middle(e.center(), e.stats.footprint);
+        let arcing = e.stats.selected(s).is_some_and(|gun| gun.arcing);
+        let (d, gap) =
+            crate::ballistics::structure_distance(from, at, s.footprint, arcing, hit.range);
+        d >= hit.min && gap == 0
+    })
+}
+
 /// The cells around a rectangle, clockwise.
 fn ring(at: Cell, (w, h): (i32, i32)) -> Vec<Cell> {
     let (w, h) = (w.max(1), h.max(1));
@@ -509,6 +528,11 @@ impl Plan {
         let shallow = |want: i32, price: i32| (want - depth).max(0) * price * self.trust / 100;
         let near = |list: &[Cell]| list.iter().map(|p| p.d(here).isqrt()).min();
         let mut cost = self.traffic(turn, code, at);
+        if matches!(role, Duty::Factory | Duty::Refinery) && under_fire(turn, &s, at) {
+            // As costly as a blocked exit. A flat charge preserves the
+            // original ranking when every legal site is under fire.
+            cost += 3000;
+        }
         cost += match role {
             // Deep, but inside the ring of guns. Corners are free ground.
             Duty::Power => {
@@ -667,7 +691,7 @@ Primary=SentryGun
 [SentryGun]
 Damage=50
 ROF=26
-Range=5
+Range=5.5
 Warhead=SentryWH
 Projectile=SentryShot
 [SentryWH]
@@ -832,6 +856,39 @@ Foundation=1x1
         drawn(&cliff, None, None, |t, plan| {
             assert!(plan.walled(t, Cell(44, 48), (2, 2)));
             assert!(!plan.walled(t, Cell(44, 46), (2, 2)));
+        });
+    }
+
+    #[test]
+    fn industry_avoids_a_gun_that_can_hit_the_edge_of_the_foundation() {
+        drawn(&|_| false, None, None, |t, plan| {
+            let mut v = t.w.view.clone();
+            v["enemies"] = json!([{"id":"s","type":"NALASR","category":"defense","x":44,"y":51}]);
+            let w = World::read(&v).unwrap();
+            let mut intel = Intel::read(&w, t.book, t.policy);
+            let diff = |intel: &Intel, code, at| {
+                let armed = Turn { w: &w, intel, ..*t };
+                plan.cost(&armed, code, at).unwrap() - plan.cost(t, code, at).unwrap()
+            };
+            // Both centres are beyond 5.5 cells. The 5x3 works add two
+            // cells of direct-fire reach: sqrt(52) is in, sqrt(61) is out.
+            let edge = Cell(38, 44);
+            let safe = Cell(37, 44);
+            let penalty = diff(&intel, "NAWEAP", edge);
+            assert!(penalty > 0);
+            assert!(
+                plan.cost(t, "NAWEAP", edge).unwrap() + penalty
+                    > plan.cost(t, "NAWEAP", safe).unwrap()
+            );
+            assert_eq!(diff(&intel, "NAWEAP", safe), 0);
+            assert_eq!(diff(&intel, "NAWEAP", Cell(39, 44)), penalty);
+            assert!(diff(&intel, "NAREFN", Cell(39, 44)) > 0);
+            assert_eq!(diff(&intel, "NALASR", Cell(44, 47)), 0);
+            intel.targets[0].stats.building = false;
+            assert_eq!(diff(&intel, "NAWEAP", edge), 0);
+            intel.targets[0].stats.building = true;
+            intel.targets[0].stats.primary.ground = false;
+            assert_eq!(diff(&intel, "NAWEAP", edge), 0);
         });
     }
 

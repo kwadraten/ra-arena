@@ -20,6 +20,11 @@ fn commitments(t: &Turn, p: &Production) -> i32 {
     let mut sum = 0_i32;
     for (kind, wanted) in OPENING {
         let codes = kind_codes(t.book, kind);
+        let wanted = if kind == Kind::Refinery && t.map.atlas.oil_only {
+            usize::from(!parked_proc(t))
+        } else {
+            wanted
+        };
         let missing = wanted.saturating_sub(t.w.count(&codes));
         if missing == 0 || codes.iter().any(|c| p.requested(c)) {
             continue;
@@ -273,6 +278,7 @@ pub(super) fn thrift(t: &Turn) -> bool {
         return false;
     }
     if t.policy.knobs.on("rush-refinery")
+        && !t.map.atlas.oil_only
         && dock_first(
             t.w.frame,
             count_kind(t.w, t.book, Kind::Refinery),
@@ -318,7 +324,7 @@ fn dock_first(frame: u32, docks: usize, offered: bool) -> bool {
 }
 
 pub(super) fn restock(t: &Turn) -> bool {
-    if !t.policy.knobs.on("rush-refinery") || !crate::campaign::rushing(t) {
+    if t.map.atlas.oil_only || !t.policy.knobs.on("rush-refinery") || !crate::campaign::rushing(t) {
         return false;
     }
     let guns =

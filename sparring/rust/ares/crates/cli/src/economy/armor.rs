@@ -130,6 +130,27 @@ pub(super) fn request(t: &Turn, p: &Production) -> Option<(u8, String)> {
     if wanted == 0 || !near && !crate::fronts::eruption::threats(t).is_empty() {
         return None;
     }
+    // A neighbouring garrison can outlive many waves of recruits. Let a
+    // committed vehicle finish before reopening the infantry line on credit.
+    // The same reservation covers a submitted order and a resumed head.
+    if t.w.multiple_rivals()
+        && t.w.cash.is_some()
+        && super::TANK
+            .iter()
+            .chain(MINER)
+            .any(|code| p.requested(code))
+        && p.forecast(t, t.policy.knobs.get(P::EconomyAllocateWindow) as u32)
+            .shortfall
+            > 0
+        && !t.intel.targets.iter().any(|e| {
+            e.enemy
+                && e.object.hp != Some(0)
+                && crate::memory::in_striking_distance(t.w.home, e.center(), e.stats)
+                && heavy(t, e.object.code, e.object.category)
+        })
+    {
+        return None;
+    }
     CREW.iter()
         .find(|c| {
             t.w.offers
@@ -143,6 +164,72 @@ pub(super) fn request(t: &Turn, p: &Production) -> Option<(u8, String)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{
+        geography::Geography, memory::Memory, rules::tests::compile, strategic::Intel,
+        tracking::Registry,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn contested_armor_respects_vehicle_funding_until_a_tank_can_strike() {
+        let book = compile(
+            "[General]\nBuildSpeed=.7\n[VehicleTypes]\n1=HTNK\n2=HARV\n3=HTK\n[HTNK]\nCost=900\nStrength=400\nArmor=heavy\nSpeed=6\nPrimary=Gun\n[Gun]\nRange=6\nROF=60\nDamage=90\nWarhead=AP\n[AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n[HARV]\nCost=1400\nHarvester=yes\n[HTK]\nCost=500\n[InfantryTypes]\n1=SHK\n[SHK]\nCost=500\n[BuildingTypes]\n1=NACNST\n[NACNST]\nConstructionYard=yes",
+        );
+        let map = Geography::default();
+        for (case, code, distance, expected) in [
+            ("held", "HTNK", 9, false),
+            ("resumed", "HTNK", 14, false),
+            ("miner", "HARV", 14, false),
+            ("pending", "HTNK", 14, false),
+            ("in-range", "HTNK", 8, true),
+            ("funded", "HTNK", 14, true),
+            ("unrelated", "HTK", 14, true),
+            ("duel", "HARV", 14, true),
+        ] {
+            let mut p = Production::default();
+            let mut v = json!({"tick":100,"frame":1600,"rally":[20,20],"units":[],"terrain":[],"neutralBuildings":[],
+                "players":[{"name":"us","own":true},{"name":"red","own":false,"defeated":false},
+                           {"name":"blue","own":false,"defeated":case=="duel"}],"allies":[],
+                "buildings":[{"id":"y","type":"NACNST","category":"building","x":20,"y":20}],
+                "enemies":[{"id":"e","owner":"red","type":"HTNK","category":"vehicle","x":20+distance,"y":20}],
+                "actions":[{"id":"crew","kind":"produce","type":"SHK","category":"infantry"},
+                           {"id":"car","kind":"produce","type":code,"category":"vehicle"}],
+                "production":[{"type":code,"category":"vehicle","state":if case=="resumed" {"building"} else {"paused"},"progress":5}],
+                "economy":{"credits":if case=="funded" {5000} else {9},"powerOutput":100,"powerDrain":50}});
+            if case == "pending" {
+                v["production"] = json!([]);
+            }
+            for (tick, want) in [(100, expected), (200, true)] {
+                v["tick"] = tick.into();
+                v["frame"] = (tick * 16).into();
+                if tick == 200 {
+                    v["production"] = json!([]);
+                }
+                let w = World::read(&v).unwrap();
+                let ids = Registry::default().advance(&w, &book);
+                let policy = Default::default();
+                let mut intel = Intel::read(&w, &book, policy);
+                Memory::default().observe(&w, &map, &book, &mut intel, policy);
+                let t = Turn {
+                    w: &w,
+                    book: &book,
+                    ids: &ids,
+                    map: &map,
+                    intel: &intel,
+                    policy,
+                };
+                p.observe(&t);
+                if case == "pending" && tick == 100 {
+                    p.submitted(&t, &["car".to_owned()]);
+                }
+                assert_eq!(
+                    request(&t, &p),
+                    want.then(|| (241, "SHK".to_owned())),
+                    "{case} tick={tick}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn an_even_tank_race_changes_nothing() {

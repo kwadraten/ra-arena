@@ -252,6 +252,14 @@ impl Geography {
         let seen = self.last_seen[idx(p)?].checked_sub(1)?;
         Some(now.saturating_sub(seen))
     }
+    /// The announced diamond has a hidden border. Trust a real observation
+    /// or an imported playfield over this conservative bound for blind probes.
+    pub(crate) fn surveyable(&self, p: Cell) -> bool {
+        self.in_playfield(p)
+            && (self.has_observed_terrain(p)
+                || self.atlas.rim.is_none()
+                || self.atlas.within_rim(p))
+    }
     /// Inside the atlas, currently unseen, and never seen or not seen for at
     /// least `min_age` frames. A missing history counts as fully stale.
     pub fn unscouted(&self, p: Cell, now: u32, min_age: u32) -> bool {

@@ -240,6 +240,10 @@ impl Bot {
         if self.policy.knobs.on("live-survey") {
             self.chart.observe(&w, &self.book, &mut self.map.atlas);
         }
+        self.map.atlas.oil_only = self.policy.knobs.on("map-book")
+            && self
+                .playbook
+                .oil_only(!w.ores.is_empty() || !self.map.atlas.fields.is_empty());
         if self.policy.knobs.on("seat-belief") {
             self.seats.observe(&w, &self.book, &mut self.map);
         }
@@ -434,6 +438,14 @@ impl Bot {
         if self.policy.knobs.on("security") {
             self.watch.protect_posts(&turn, &mut tasks);
         }
+        // Give the local claim the first pick only before a relay starts.
+        // The normal oil checks still protect a nearby yard capture.
+        let home_first = self.policy.entry == options::Entry::Adaptive
+            && self.relay.unstarted()
+            && tactics::home_oil_opening(&turn);
+        if home_first {
+            self.tactics.plan_income(&turn, &mut tasks, &mut plan);
+        }
         let relay = self.relay.plan(
             &turn,
             &mut tasks,
@@ -453,7 +465,9 @@ impl Bot {
             &mut plan,
         );
         tasks.raid_rest = self.spies.resting(&turn);
-        self.tactics.plan_income(&turn, &mut tasks, &mut plan);
+        if !home_first {
+            self.tactics.plan_income(&turn, &mut tasks, &mut plan);
+        }
         let capacity = economy::plan(
             &turn,
             &self.investment,

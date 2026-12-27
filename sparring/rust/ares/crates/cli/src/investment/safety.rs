@@ -22,7 +22,8 @@ struct Trip {
     cargo: i32,
 }
 
-fn risk(t: &Turn, u: Object) -> bool {
+/// Evaluate the same incoming fire at the hauler or its proposed destination.
+pub(crate) fn risk_at(t: &Turn, u: Object, at: Cell) -> bool {
     let s = t.book.profile(u);
     let hp = (i64::from(s.full.max(1)) * i64::from(u.hp.unwrap_or(100)) / 100).max(1);
     let mut pressure = 0_i64;
@@ -30,9 +31,9 @@ fn risk(t: &Turn, u: Object) -> bool {
         .intel
         .targets
         .iter()
-        .filter(|e| e.enemy && e.center().d(u.pos) <= 18 * 18)
+        .filter(|e| e.enemy && e.center().d(at) <= 18 * 18)
     {
-        let gap = point(e.center()).distance(point(u.pos));
+        let gap = point(e.center()).distance(point(at));
         if e.stats.can_parasite(&s) && gap <= e.stats.speed * 112 + 256 {
             return true;
         }
@@ -169,7 +170,7 @@ impl Safety {
             if s.speed <= 0 || s.storage <= 0 || !(0..=s.storage).contains(&cargo) {
                 continue;
             }
-            let danger = risk(t, u);
+            let danger = risk_at(t, u, u.pos);
             if danger {
                 // Coalesce nearby alarms, bounding work even when many
                 // miners pass through the same contested field.
@@ -352,7 +353,7 @@ impl Safety {
             && (!t.book.known(u.code)
                 || !u.can("march")
                 || car.cargo >= t.book.profile(u).storage
-                || risk(t, u)
+                || risk_at(t, u, u.pos)
                 || self.trips.get(&id).is_some_and(|j| !j.released))
         {
             return false;

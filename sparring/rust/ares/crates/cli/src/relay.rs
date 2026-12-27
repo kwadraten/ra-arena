@@ -272,6 +272,10 @@ fn command<'a>(t: &Turn<'_, 'a>, u: Object<'a>, target: Cell) -> Option<Intent<'
 }
 
 impl Relay {
+    pub fn unstarted(&self) -> bool {
+        self.bookings == 0 && self.active.is_none() && self.ride.is_none() && self.post.is_none()
+    }
+
     fn observe(&mut self, t: &Turn, a: &mut Activity, deliveries: &[Actor]) {
         let w = t.w;
         self.issued.clear();
@@ -811,7 +815,9 @@ impl Relay {
                     .units
                     .iter()
                     .filter(|(id, u)| {
-                        t.book.facts(u.code).is_crew_carrier && !a.occupied.contains(id)
+                        t.book.facts(u.code).is_crew_carrier
+                            && ride::car(t, **u)
+                            && !a.occupied.contains(id)
                     })
                     .min_by_key(|(_, u)| u.pos.d(home))
                     .map(|(&id, &u)| (id, u));
@@ -823,7 +829,7 @@ impl Relay {
             }
             if let Some(mut r) = self.ride.take() {
                 a.forward = Some(r.goal);
-                match r.advance(t, a, out, None, true) {
+                match r.advance(t, a, out, objective, true) {
                     ride::Status::Working => self.ride = Some(r),
                     ride::Status::Passenger(id) => {
                         self.active = Some(Courier {

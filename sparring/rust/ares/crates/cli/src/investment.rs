@@ -12,6 +12,7 @@ mod growth;
 mod mobile;
 mod recovery;
 mod safety;
+pub(crate) use safety::risk_at as miner_risk_at;
 #[cfg(test)]
 mod tests;
 mod unjam;
@@ -340,7 +341,9 @@ impl Investment {
             .iter()
             .filter(|o| turn.book.kind(o.code) == Kind::Refinery && !turn.book.mine_host(o.code))
             .count();
-        self.desired = if self.imminent {
+        self.desired = if turn.map.atlas.oil_only {
+            0
+        } else if self.imminent {
             2
         } else {
             let base = if turn.policy.style == Style::Economy {
@@ -1200,6 +1203,23 @@ impl Investment {
             && j.issued.is_none_or(|f| w.frame - f >= 192)
             && let Some(a) = w.actions(b).find(|a| a["kind"] == "undeploy")
         {
+            // The packed vehicle cannot deploy while infected. Keep this
+            // journey pending until the exit clears or its deadline expires.
+            let vehicle = turn.book.get(&j.vehicle, "vehicle", 0, None);
+            let (width, height) = forward::landing_shape(turn, b.code);
+            let shift = i32::from(width > 2 || height > 2);
+            let exit = point(Cell(b.pos.0 + shift, b.pos.1 + shift));
+            if turn.intel.targets.iter().any(|e| {
+                e.enemy
+                    && e.stats.can_parasite(&vehicle)
+                    && e.stats.selected(&vehicle).is_some_and(|weapon| {
+                        exit.distance(point(e.center()))
+                            <= weapon.range + e.stats.speed * (turn.book.builds + 48)
+                    })
+            }) {
+                tasks.events.push("mcv_wait_parasite");
+                return;
+            }
             out.push((251, Intent::Offered(a)));
             if w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) <= 1 {
                 self.destination = Some(j.goal);

@@ -15,6 +15,8 @@ pub struct Atlas {
     pub map_hash: String,
     pub layer: Option<Value>,
     pub fields: Vec<Field>,
+    /// Positive evidence of no mineral income. Unsurveyed fields do not count.
+    pub(crate) oil_only: bool,
     pub(crate) bales_by_region: std::collections::BTreeMap<Cell, (i32, i32)>,
     pub sites: Vec<(String, Cell)>,
     geometry: Option<[i32; 5]>,

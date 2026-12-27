@@ -337,18 +337,21 @@ impl Watch {
                 a.events.push("rear_hold_posts");
             }
         }
-        let threat_at = t
+        let danger = t
             .intel
             .targets
             .iter()
             .copied()
             .filter_map(|x| {
                 threat(t, x)
-                    .or_else(|| rear::near_site(t, x))
+                    .or_else(|| {
+                        rear::near_site(t, x).filter(|(_, b)| self.rear.landing_risk(t, x, b.pos))
+                    })
                     .filter(|(_, b)| b.pos.d(x.center()) <= 144)
+                    .map(|(v, b)| (x.stats.engineer, v, b.pos, x))
             })
-            .max_by_key(|(v, b)| (*v, b.pos))
-            .map(|(_, b)| b.pos);
+            .max_by_key(|&(engineer, v, p, _)| (engineer, v, p));
+        let threat_at = danger.map(|(_, _, p, _)| p);
         let Some(asset) = threat_at
             .or_else(|| t.intel.knowledge.provenance.alert.map(|w| w.site))
             .or_else(|| sentries::treasury(t))
@@ -356,11 +359,23 @@ impl Watch {
         else {
             return;
         };
-        if self
+        // The escort pass runs before interdict. Hold only current,
+        // in-range responders and return them to watch on the same tick.
+        let has_sentry = self
             .retained
             .iter()
-            .any(|&(_, id)| t.ids.get(id).is_some_and(|u| u.pos.d(asset) <= 144))
+            .any(|&(_, id)| t.ids.get(id).is_some_and(|u| u.pos.d(asset) <= 144));
+        if let Some((_, _, _, x)) = danger
+            && (x.stats.engineer || x.stats.spy || t.book.facts(x.object.code).is_crew_carrier)
         {
+            for target in std::iter::once(x).chain(rear::screens(t, asset)) {
+                if let Some((id, _)) = rear::local_shot(t, a, target) {
+                    a.occupied.insert(id);
+                    self.retained.push((t.w.frame, id));
+                }
+            }
+        }
+        if has_sentry {
             return;
         }
         if let Some((_, id)) = t
@@ -541,7 +556,8 @@ impl Watch {
             .filter_map(|&t| threat(turn, t).map(|(v, b)| (v, b, t)))
             .collect::<Vec<_>>();
         alarms.sort_by_key(|(v, b, _)| (Reverse(*v), b.pos));
-        for (_, b, t) in alarms.into_iter().take(6) {
+        alarms.truncate(6);
+        for (index, &(_, b, t)) in alarms.iter().enumerate() {
             a.opportunities += 1;
             a.rear_alarm.get_or_insert(b.pos);
             let mut defenders = turn
@@ -579,10 +595,24 @@ impl Watch {
                         h.reload.min(120)
                     };
                     let local = u.pos.d(t.center()) <= 64 && eta <= 48;
-                    Some(((eta + time, !contact, price(s), id), id, order, local))
+                    // Leave a specialist for the next intruder if a different
+                    // local defender can already stop this one. An extra shot
+                    // on a spy must not leave the yard without any responder.
+                    let shared = alarms[index + 1..].iter().any(|&(_, _, other)| {
+                        u.pos.d(other.center()) <= 324
+                            && crate::tower::direct(w, u, other).is_some()
+                    });
+                    Some((
+                        (eta + time, !contact, price(s), id),
+                        id,
+                        order,
+                        local,
+                        shared,
+                    ))
                 })
                 .collect::<Vec<_>>();
-            defenders.sort_unstable_by_key(|q| q.0);
+            let alternative = defenders.iter().any(|q| q.3 && !q.4);
+            defenders.sort_unstable_by_key(|q| (alternative && q.4, q.0));
             // Direct evidence of a nearby C4 unit outweighs the possibility
             // of additional cargo. Allow one extra local responder. An
             // adjacent sentry may join both shooters in a point-blank breach.
@@ -590,23 +620,34 @@ impl Watch {
                 && turn.policy.knobs.on("counterespionage")
                 && (b.pos.d(t.center()) <= 9
                     || b.pos.d(t.center()) <= 36 && defenders.iter().any(|q| q.3 && !q.0.1));
-            let urgent = t.stats.demolition && b.pos.d(t.center()) <= 49 || breach;
+            let capture = t.stats.engineer && b.pos.d(t.center()) <= 36;
+            let urgent = t.stats.demolition && b.pos.d(t.center()) <= 49 || breach || capture;
             let extra = urgent
                 && t.stats.demolition
                 && b.pos.d(t.center()) <= 25
-                && defenders.iter().any(|(_, id, _, local)| {
+                && defenders.iter().any(|(_, id, _, local, _)| {
                     *local
                         && turn
                             .ids
                             .get(*id)
                             .is_some_and(|u| SCOUT.contains(&u.code) && u.pos.d(t.center()) <= 20)
                 });
-            for (index, (_, id, order, _)) in defenders
+            for (index, (_, id, order, _, _)) in defenders
                 .into_iter()
                 .enumerate()
-                .filter(|(i, q)| *i == 0 || urgent && q.3)
+                .filter(|(i, q)| *i == 0 || urgent && q.3 && !q.4)
                 .take(2 + usize::from(extra))
             {
+                // A point-blank capture can justify a second shot. Keep
+                // the local responder covering a dog or parasite available.
+                if capture
+                    && index > 0
+                    && rear::screens(turn, b.pos).any(|x| {
+                        rear::local_shot(turn, a, x).is_some_and(|(shooter, _)| shooter == id)
+                    })
+                {
+                    continue;
+                }
                 self.guards.remove(&id);
                 a.occupied.insert(id);
                 let key = text(order, "id").to_owned();

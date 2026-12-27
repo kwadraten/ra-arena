@@ -390,6 +390,8 @@ pub struct Stats {
     pub body_known: bool,
     pub docks: i32,
     pub ammo: i32,
+    /// Minimum pad service interval in simulation frames for a single-shot sortie.
+    pub pad_cycle: i32,
     pub deployer: bool,
     pub deploy_fire: bool,
     pub deployed: Slot,
@@ -863,6 +865,7 @@ fn base_stats(s: &Section, building: bool, air: bool) -> Stats {
         detector: yes(s, "DetectDisguise", false),
         docks: value(s, "NumberOfDocks", 0).clamp(0, 32),
         ammo: value(s, "Ammo", -1).clamp(-1, 128),
+        pad_cycle: 0,
         deployer: yes(s, "Deployer", false) || yes(s, "IsSimpleDeployer", false),
         deploy_fire: (yes(s, "Deployer", false) || yes(s, "IsSimpleDeployer", false))
             && yes(s, "DeployFire", false),
@@ -1104,6 +1107,11 @@ impl Book {
                 }
                 let Some(s) = ini.get(code) else { continue };
                 let mut a = base_stats(s, reg == "BuildingTypes", reg == "AircraftTypes");
+                if a.aircraft && a.ammo == 1 && yes(s, "AirportBound", false) {
+                    // The docking timer uses minutes at 900 simulation frames/minute.
+                    a.pad_cycle = fixed(s, "ReloadRate", 900, fixed(g, "ReloadRate", 900, 0))
+                        .clamp(0, 90_000);
+                }
                 a.mode.infantry = reg == "InfantryTypes";
                 if let Some(crew) = crew::Crew::read(s, ini) {
                     book.crews.insert(code.clone(), crew);

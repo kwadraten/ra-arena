@@ -168,6 +168,7 @@ impl Commander {
         {
             for (i, l) in self.network.lanes.iter().enumerate() {
                 if let Some(p) = l.entry
+                    && t.map.surveyable(p)
                     && t.map.unscouted(p, t.w.frame, 640)
                     && !self.retry.contains_key(&p)
                     && !t.intel.knowledge.hazards.iter().any(|h| h.contains(p))
@@ -254,7 +255,7 @@ impl Commander {
                         .iter()
                         .copied()
                         .find(|&p| {
-                            g.atlas.inside(p)
+                            g.surveyable(p)
                                 && p.d(t.w.home) > 14 * 14
                                 && !g.visible(p)
                                 && g.unscouted(p, t.w.frame, 640)
@@ -264,7 +265,8 @@ impl Commander {
                         })
                         .or_else(|| {
                             l.entry.filter(|&p| {
-                                g.unscouted(p, t.w.frame, 640)
+                                g.surveyable(p)
+                                    && g.unscouted(p, t.w.frame, 640)
                                     && !self.retry.contains_key(&p)
                                     && !t.intel.knowledge.avoid(from, p)
                                     && selected.iter().all(|q| q.d(p) >= 16)
@@ -288,7 +290,7 @@ impl Commander {
             let best = goals
                 .into_iter()
                 .filter(|q| {
-                    g.atlas.inside(*q)
+                    g.surveyable(*q)
                         && !g.visible(*q)
                         && !self.retry.contains_key(q)
                         && selected
@@ -307,7 +309,8 @@ impl Commander {
                 });
             // Lanes lead to a base that is still a guess, so visit seats first.
             let direct = lead(&g.atlas.leads, from, old, |p| {
-                hunt && g.atlas.inside(p)
+                hunt && g.surveyable(p)
+                    && !g.visible(p)
                     && self.vain.iter().all(|q| q.d(p) >= 6 * 6)
                     && !self.retry.contains_key(&p)
                     && selected.iter().all(|q| q.d(p) >= 18 * 18)

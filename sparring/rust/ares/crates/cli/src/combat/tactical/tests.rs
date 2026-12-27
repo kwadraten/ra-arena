@@ -1126,3 +1126,78 @@ fn a_preempted_kite_must_apply_the_actual_order_or_keep_an_unbroken_attack() {
         assert_eq!(c.last.get(&id).map(|r| r.kind.as_str()), last, "{request}");
     }
 }
+
+#[test]
+fn empty_miner_can_offer_cover_to_a_wounded_shooter_only_on_oil() {
+    let book = compile(
+        "[HARV]\nSpeed=8\nStrength=1000\nHarvester=yes\nCrusher=yes\nCost=1400\nPrimary=Gun\nOpportunityFire=yes\nMobileFire=yes\n[VehicleTypes]\n7=CMIN\n[CMIN]\nSpeed=8\nStrength=1000\nHarvester=yes\nCrusher=yes\nCost=1400\n[APOC]\nSpeed=8\n[Gun]\nROF=48",
+    );
+    let mut v = roster();
+    v["units"][1]["capabilities"] = json!(["guard", "march", "move_target"]);
+    v["units"][1]["cargo"] = json!(0);
+    v["actions"].as_array_mut().unwrap().pop();
+    v["exploredTerrain"] = json!(
+        (1..=16)
+            .map(|y| json!({"x":1,"y":y,"cells":"gggggggggggggggggggggggggggg"}))
+            .collect::<Vec<_>>()
+    );
+    // Below the healthy-tank hold threshold, a retreat is legal.
+    for (code, dry, hp, slots, relay) in [
+        ("CMIN", false, 25, 1, false),
+        ("CMIN", true, 100, 2, false),
+        ("CMIN", true, 25, 2, true),
+        ("HARV", false, 25, 1, false),
+        ("HARV", true, 100, 1, false),
+        ("HARV", true, 25, 2, true),
+    ] {
+        v["units"][1]["type"] = json!(code);
+        v["units"][0]["health"] = json!(hp);
+        let w = World::read(&v).unwrap();
+        let ids = Registry::default().advance(&w, &book);
+        let intel = Intel::read(&w, &book, Default::default());
+        let mut g = Geography::default();
+        g.update(&w);
+        g.atlas.oil_only = dry;
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &g,
+            book: &book,
+            policy: Default::default(),
+        };
+        let mut tasks = Activity::default();
+        let mut orders = vec![];
+        let r = Combat::default().plan(&t, &mut tasks, &mut orders);
+        let diag = r.forecast.diagnostic();
+        assert_eq!(
+            r.selected, slots,
+            "{code} hp={hp} oil={dry} {diag:?} {:?}",
+            r.reason
+        );
+        let rotations = diag.as_ref().unwrap()["scenes"][0]["rotations"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(rotations > 0, relay, "{code} hp={hp} oil={dry} {diag:?}");
+        assert!(tasks.assignments.is_empty());
+    }
+}
+
+#[test]
+#[ignore = "set ARES_RULES_INI"]
+fn retail_miner_pass_uses_opportunity_fire_only_with_a_mobile_gun() {
+    let book = Book::load(
+        &crate::rules::Sources {
+            base: Some(std::env::var_os("ARES_RULES_INI").unwrap().into()),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    for (code, expected) in [("CMIN", false), ("HARV", true), ("SMIN", true)] {
+        let mut stats = book.get(code, "vehicle", 0, None);
+        assert_eq!(miners::moving_gun(stats), expected, "{code}");
+        stats.opportunity = false;
+        assert!(!miners::moving_gun(stats), "{code}");
+    }
+}

@@ -58,6 +58,43 @@ fn crossing_crushes_every_crushable_infantry_on_the_contact_path() {
     }
 }
 
+#[test]
+fn crossing_can_fire_at_a_different_target_without_stopping_or_bypassing_reload() {
+    let end = Point(13 * SCALE, 10 * SCALE);
+    let c = Context::default();
+    for (moving, no_auto, ready, fires) in [
+        (true, false, 0, true),
+        (false, false, 0, false),
+        (true, true, 0, false),
+        (true, false, 20, false),
+    ] {
+        let mut b = battle(1, 2);
+        b.actors[0].speed = 48;
+        b.actors[0].ready = ready;
+        b.actors[1].pos = Point(12 * SCALE, 10 * SCALE);
+        b.actors[1].infantry = true;
+        // The nearest target is beside the path, outside contact.
+        b.actors[2].pos = Point(10 * SCALE, 11 * SCALE);
+        b.crush = vec![false; b.hits.len()];
+        b.crush[1] = true;
+        b.menus[0].legal.insert(0, Act::Cross(1, end));
+        for j in 1..=2 {
+            let h = weapon(&mut b, 0, j, 30);
+            h.reload = 20;
+            h.locked = true;
+            h.moving = moving;
+            h.no_auto = no_auto;
+        }
+        let e = Evidence::new(&b, &c).unwrap();
+        let mut s = scene(&e, Reply::Nearest);
+        s.step(&e, Reply::Nearest, 0);
+        assert_eq!(s.pieces[0].at, end);
+        assert_eq!(s.pieces[1].hp, 0);
+        assert_eq!(s.pieces[2].hp, if fires { 70 } else { 100 });
+        assert_eq!(s.pieces[0].ready, if fires { 20 } else { ready });
+    }
+}
+
 fn scene(e: &Evidence, m: Reply) -> Sim {
     let mut s = Sim::new(e, m);
     s.orders(e, &[0; crate::MAX_FRIENDS], None);

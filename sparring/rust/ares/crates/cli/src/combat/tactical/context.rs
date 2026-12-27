@@ -400,7 +400,9 @@ pub(super) fn evidence(combat: &Combat, b: &Battle, input: &Inputs) -> p::Contex
         {
             c.protected.push(i);
         }
-        if let Some(kind) = objective(t.book, s, u) {
+        if let Some(kind) = objective(t.book, s, u)
+            && !(kind == ObjectiveKind::Miner && i < input.slots.len() && t.map.atlas.oil_only)
+        {
             c.objectives.push(p::Objective { actor: i, kind });
         }
         if repairable(input, b, i) {
@@ -443,6 +445,23 @@ pub(super) fn evidence(combat: &Combat, b: &Battle, input: &Inputs) -> p::Contex
                         phase: data.phase,
                     });
                 }
+            }
+        }
+    }
+    // Borrow the nearest exposed file for this rollout only. Unassigned
+    // pairs use a scene-local tag outside the real u32 squad namespace.
+    if c.formation && t.map.atlas.oil_only {
+        for (i, f) in input
+            .slots
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| miners::active(t, f))
+        {
+            if let Some(k) = miners::relief(input, b, f) {
+                if c.squads[k] == 0 {
+                    c.squads[k] = (1_u64 << 32) + k as u64;
+                }
+                c.squads[i] = c.squads[k];
             }
         }
     }
