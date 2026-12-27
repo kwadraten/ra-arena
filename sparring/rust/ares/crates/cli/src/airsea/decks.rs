@@ -2,15 +2,20 @@
 //! coil reaches seven, so a deck that is hit stood in the wrong water. All of
 //! them attack the same house, and one that falls to the first wave is worth
 //! more than a big one that is repaired between two waves.
-use super::basin::Basin;
+use super::{
+    basin::{Basin, flood},
+    blow::{Blow, blow},
+};
 use crate::{
     combat::{Activity, Turn},
     execute::{Intent, Plan},
     memory::Contact,
+    strategic::Target,
     world::{Cell, Object, text},
 };
 use ares_search::SCALE;
 use ares_tasks::Actor;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 /// Range of the planes.
 pub(super) const DECK: i32 = 25;
@@ -26,6 +31,11 @@ const PORT: i32 = 5;
 /// Waves that a house may take when guns are near. One deck after the other
 /// only feeds the tanks on the beach.
 const DASH: i64 = 3;
+/// Frames for which the planes thin out the guns on the shore before the decks
+/// dare to come close.
+const CULL: u32 = 6_000;
+/// Cells that a deck sails on the calm lane before it looks again.
+const LEG: usize = 8;
 /// What the three planes of one deck do to a house, less those shot down.
 const WAVE: i64 = 108;
 /// What a house regains until the planes are back.
@@ -51,6 +61,78 @@ pub(super) struct Decks {
     /// The calm water next to it, and whether all of them have left it.
     port: Option<Cell>,
     dash: bool,
+    /// The unit on the shore that is bombed because no house can be.
+    prey: Option<String>,
+    /// Calm water around the place, with the steps to it.
+    lane: BTreeMap<Cell, u32>,
+}
+
+/// The steps from every cell of the lane to its end.
+fn steps(to: Cell, holds: impl Fn(Cell) -> bool) -> BTreeMap<Cell, u32> {
+    let mut found = BTreeMap::from([(to, 0)]);
+    let mut next = VecDeque::from([to]);
+    while let Some(c) = next.pop_front() {
+        let way = found[&c] + 1;
+        for (x, y) in [
+            (1, 0),
+            (-1, 0),
+            (0, 1),
+            (0, -1),
+            (1, 1),
+            (-1, -1),
+            (1, -1),
+            (-1, 1),
+        ] {
+            let p = Cell(c.0 + x, c.1 + y);
+            if !found.contains_key(&p) && holds(p) {
+                found.insert(p, way);
+                next.push_back(p);
+            }
+        }
+    }
+    found
+}
+
+/// Where a deck sails to next. The short way of the engine leads past the
+/// guns: three decks were lost in a strait that calm water went around.
+fn leg(lane: &BTreeMap<Cell, u32>, from: Cell, to: Cell) -> Cell {
+    let mut at = from;
+    for _ in 0..LEG {
+        let Some(&way) = lane.get(&at) else {
+            return to;
+        };
+        let ahead = (-1..=1)
+            .flat_map(|x| (-1..=1).map(move |y| Cell(at.0 + x, at.1 + y)))
+            .filter(|c| lane.get(c).is_some_and(|&w| w < way))
+            .min_by_key(|c| (lane[c], c.d(to), *c));
+        let Some(c) = ahead else {
+            return to;
+        };
+        at = c;
+    }
+    at
+}
+
+/// The unit whose loss opens the way: the longest gun first, then whatever
+/// falls soonest.
+fn cull<'a, 'b>(
+    foes: impl Iterator<Item = &'b Target<'a>>,
+    place: impl Fn(Cell) -> Option<Cell>,
+) -> Option<(String, Cell, Cell)>
+where
+    'a: 'b,
+{
+    let mut all: Vec<_> = foes
+        .map(|e| {
+            let left = i64::from(e.stats.full.max(1)) * i64::from(e.object.hp.unwrap_or(100));
+            let key = (-e.stats.primary.range, left, e.object.id);
+            (key, e.center())
+        })
+        .collect();
+    all.sort_unstable();
+    all.into_iter()
+        .take(TRIES)
+        .find_map(|((_, _, id), p)| Some((id.to_owned(), p, place(p)?)))
 }
 
 /// The calm water closest to a place that is not calm.
@@ -188,7 +270,12 @@ impl Decks {
         };
         let bold = self.bold;
         let safe = |c: Cell| calm(c, bold);
-        if !self.mark.is_some_and(stands)
+        let hunted = |id: &str| t.intel.targets.iter().find(|e| e.object.id == id);
+        let chosen = match self.prey.as_deref() {
+            Some(id) => hunted(id).is_some(),
+            None => self.mark.is_some_and(stands),
+        };
+        if !chosen
             || self
                 .stand
                 .is_none_or(|(at, c)| now.saturating_sub(at) >= KEEP || !safe(c))
@@ -234,23 +321,58 @@ impl Decks {
                 (key, c.cell)
             }));
             houses.sort_unstable();
+            // Water that they reach without coming close to a gun.
+            let first = (decks.iter()).min_by_key(|x| (x.1.pos.d(middle), x.0));
+            let start = first.map_or(middle, |x| x.1.pos);
+            let open = |c: Cell| sea.holds(c) && (calm(c, true) || !afar(c, start, 4));
+            let near: Option<BTreeSet<Cell>> =
+                (t.policy.knobs.on("deck-lane")).then(|| flood(start, open));
+            let reach = |c: Cell| near.as_ref().is_none_or(|l| l.contains(&c));
             let search = |bold: bool| {
-                let near = houses.iter().take(TRIES);
-                near.copied()
-                    .find_map(|(_, p)| Some((p, stand(sea, p, |c| calm(c, bold), middle)?)))
+                let list = houses.iter().take(TRIES);
+                list.copied().find_map(|(_, p)| {
+                    let place = stand(sea, p, |c| calm(c, bold) && reach(c), middle)?;
+                    Some((p, place))
+                })
             };
             let mut next = search(false);
+            let mut prey = None;
             self.bold = false;
             if next.is_some() || houses.is_empty() {
                 self.idle = None;
-            } else if now.saturating_sub(*self.idle.get_or_insert(now)) >= NERVE
-                && t.policy.knobs.on("deck-nerve")
-            {
-                next = search(true);
-                self.bold = next.is_some();
+            } else {
+                if t.policy.knobs.on("deck-cull") {
+                    let foes = (t.intel.targets.iter()).filter(|e| {
+                        e.enemy
+                            && e.danger > 0
+                            && !e.stats.building
+                            && !e.stats.air
+                            && !e.stats.naval
+                    });
+                    prey = cull(foes, |p| {
+                        stand(sea, p, |c| calm(c, false) && reach(c), middle)
+                    });
+                }
+                let wait = if prey.is_some() { CULL } else { NERVE };
+                if now.saturating_sub(*self.idle.get_or_insert(now)) >= wait
+                    && t.policy.knobs.on("deck-nerve")
+                {
+                    next = search(true);
+                    self.bold = next.is_some();
+                }
             }
             self.mark = next.map(|x| x.0);
             self.stand = next.map(|x| (now, x.1));
+            self.prey = None;
+            if let Some((id, p, place)) = prey.filter(|_| next.is_none()) {
+                self.prey = Some(id);
+                self.mark = Some(p);
+                self.stand = Some((now, place));
+            }
+            self.lane = match (&near, self.stand) {
+                (Some(near), Some((_, place))) => steps(place, |c| near.contains(&c)),
+                _ => BTreeMap::new(),
+            };
             self.port = next
                 .filter(|_| self.bold)
                 .and_then(|x| port(sea, x.1, |c| calm(c, false)));
@@ -290,9 +412,20 @@ impl Decks {
         } else {
             self.dash = false;
         }
+        let prey = self.prey.as_deref().and_then(hunted);
         for &(id, u) in decks {
             tasks.occupied.insert(id);
-            let hit = strike(t, u, mark, house.map(|e| e.object.id));
+            let hit = match prey {
+                Some(e) if afar(u.pos, e.center(), DECK) => None,
+                Some(e) => match blow(t, u, e) {
+                    Some(Blow::Give(order)) => Some(Shot(order, "deck_cull")),
+                    Some(Blow::Hold) if safe(u.pos) => continue,
+                    // The planes find it at its cell as well.
+                    _ => (t.w.rationed && u.can("fire_ground"))
+                        .then_some(Shot(Intent::Shell(u, e.center()), "deck_cull")),
+                },
+                None => strike(t, u, mark, house.map(|e| e.object.id)),
+            };
             match hit {
                 Some(Shot(order, name)) if safe(u.pos) => {
                     tasks.events.push(name);
@@ -300,7 +433,7 @@ impl Decks {
                 }
                 _ if !safe(u.pos) || afar(u.pos, place, 3) => {
                     tasks.events.push("deck_move");
-                    out.push((216, Intent::Route(u, place, false)));
+                    out.push((216, Intent::Route(u, leg(&self.lane, u.pos, place), false)));
                 }
                 _ => {}
             }
@@ -423,6 +556,17 @@ mod tests {
     /// The places chosen at these frames. The last house lies at (30, 5), the
     /// sea ends at x = 9, and `crowd` conscripts stand on the beach.
     fn places(frames: &[u32], crowd: i32, ablate: bool) -> Vec<(Option<Cell>, bool)> {
+        let off = if ablate { "deck-nerve" } else { "deck-lane" };
+        let seen = scouts(frames, crowd, &[off, "deck-cull"]);
+        seen.into_iter().map(|x| (x.0, x.1)).collect()
+    }
+
+    /// The same with these switches off, and the unit that is bombed.
+    fn scouts(
+        frames: &[u32],
+        crowd: i32,
+        off: &[&str],
+    ) -> Vec<(Option<Cell>, bool, Option<String>)> {
         let book = crate::rules::tests::compile(
             "[VehicleTypes]\n1=CARRIER\n[InfantryTypes]\n1=E2\n[BuildingTypes]\n1=NATECH\n\
              [CARRIER]\nStrength=800\nNaval=yes\n[NATECH]\nStrength=500\nTechLevel=8\n\
@@ -430,10 +574,7 @@ mod tests {
              [Gun]\nDamage=15\nROF=20\nRange=4\nWarhead=W\n\
              [W]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
         );
-        let mut args = vec![];
-        if ablate {
-            args = ["--ablate", "deck-nerve"].map(Into::into).to_vec();
-        }
+        let args = off.iter().flat_map(|&k| ["--ablate".into(), k.into()]);
         let policy = crate::options::Options::parse(args).unwrap().policy;
         let mut enemies =
             vec![json!({"id":"e","type":"NATECH","category":"building","x":30,"y":5,"health":100})];
@@ -473,7 +614,8 @@ mod tests {
                     &mut Default::default(),
                     &mut vec![],
                 );
-                (decks.stand.map(|x| x.1), decks.bold)
+                let prey = decks.prey.clone();
+                (decks.stand.map(|x| x.1), decks.bold, prey)
             })
             .collect()
     }
@@ -488,6 +630,38 @@ mod tests {
         assert!(p[4].1, "and it stays there");
         let off = places(&[1_600, 1_760, 2_400, 2_560, 9_000], 12, true);
         assert!(off.iter().all(|x| x.0.is_none()), "switched off");
+    }
+
+    #[test]
+    fn the_planes_clear_the_beach_before_the_decks_come_close() {
+        let p = scouts(&[1_600, 1_760, 4_000, 7_600, 7_760], 12, &[]);
+        for x in &p[..3] {
+            assert!(x.2.is_some() && !x.1, "{x:?}");
+            assert!(x.0.is_some_and(|c| c.0 <= 3), "out of every reach: {x:?}");
+        }
+        assert!(p[3].1 && p[3].2.is_none(), "they had their time: {p:?}");
+        // With a house in reach nobody looks at the soldiers.
+        assert!(scouts(&[1_600], 0, &[])[0].2.is_none());
+        let off = scouts(&[1_600, 1_760], 12, &["deck-cull"]);
+        assert!(off.iter().all(|x| x.2.is_none() && x.0.is_none()));
+    }
+
+    #[test]
+    fn a_deck_follows_the_calm_lane_around_a_gun() {
+        // A bay with a gun in the middle. The calm water runs along the rim.
+        let gun = Cell(10, 0);
+        let calm = |c: Cell| (0..=20).contains(&c.0) && (0..=14).contains(&c.1) && afar(c, gun, 9);
+        let to = Cell(20, 0);
+        let lane = steps(to, calm);
+        let mut at = Cell(0, 0);
+        for _ in 0..12 {
+            at = leg(&lane, at, to);
+            assert!(calm(at), "{at:?}");
+        }
+        assert_eq!(at, to);
+        // Whoever is not on the lane takes the short way.
+        assert_eq!(leg(&lane, Cell(10, 3), to), to);
+        assert_eq!(leg(&BTreeMap::new(), Cell(0, 0), to), to);
     }
 
     #[test]

@@ -212,6 +212,8 @@ pub const MODULES: &[&str] = &[
     "orphan-pack",
     "hover-prey",
     "fresh-berth",
+    "deck-lane",
+    "deck-cull",
     "robot-power",
     "yard-shelter",
     "lurker-hunt",

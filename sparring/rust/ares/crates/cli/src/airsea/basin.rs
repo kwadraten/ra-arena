@@ -16,7 +16,7 @@ pub(super) struct Basin {
 }
 
 /// All cells that hang together with the first one.
-fn flood(from: Cell, wet: impl Fn(Cell) -> bool) -> BTreeSet<Cell> {
+pub(super) fn flood(from: Cell, wet: impl Fn(Cell) -> bool) -> BTreeSet<Cell> {
     let mut seen = BTreeSet::new();
     let mut next = vec![from];
     while let Some(c) = next.pop() {
