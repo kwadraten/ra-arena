@@ -340,7 +340,9 @@ impl Investment {
             .iter()
             .filter(|o| turn.book.kind(o.code) == Kind::Refinery && !turn.book.mine_host(o.code))
             .count();
-        self.desired = if self.imminent {
+        self.desired = if turn.map.atlas.oil_only {
+            0
+        } else if self.imminent {
             2
         } else {
             let base = if turn.policy.style == Style::Economy {

@@ -45,6 +45,7 @@ struct Scene {
     map: Geography,
     change: &'static str,
     off: bool,
+    uncharted: bool,
 }
 impl Scene {
     fn step(&mut self, v: Value) -> (Vec<String>, Activity) {
@@ -54,6 +55,9 @@ impl Scene {
             .map(|p| ("CAOILD".into(), p))
             .into();
         self.map.atlas.starts = vec![Cell(10, 10), Cell(160, 10)];
+        if self.uncharted {
+            self.map.atlas.sites.clear();
+        }
         self.map.update(&w);
         let policy = if self.off {
             crate::options::Options::parse(["--ablate", "oil-race"].map(Into::into))
@@ -77,6 +81,89 @@ impl Scene {
         let sent = resolve(&w, plan);
         self.state.submitted(&t, &sent, &dispatched(&t, &sent));
         (sent, a)
+    }
+}
+#[test]
+fn oil_only_opening_uses_a_visible_local_well_without_a_page() {
+    for (case, expected) in [
+        ("local", true),
+        ("distant", false),
+        ("secured", false),
+        ("close-yard", false),
+        ("enemy-side", false),
+        ("hire", false),
+        ("opening-ended", false),
+        ("disabled", false),
+        ("duel", false),
+        ("last-rival", false),
+        ("ally", false),
+        ("unknown-allies", false),
+        ("unknown-players", false),
+    ] {
+        let mut s = Scene {
+            uncharted: true,
+            off: case == "disabled",
+            ..Default::default()
+        };
+        let mut v = view(64, 1);
+        v["players"] = json!([
+            {"own":true,"defeated":false},
+            {"own":false,"defeated":false},
+            {"own":false,"defeated":false}]);
+        v["allies"] = json!([]);
+        match case {
+            "duel" => v["players"].as_array_mut().unwrap().truncate(2),
+            "last-rival" => v["players"][2]["defeated"] = json!(true),
+            "ally" => v["allies"] = json!([{"id":"other"}]),
+            "unknown-allies" => v["allies"] = json!(null),
+            "unknown-players" => v["players"] = json!(null),
+            _ => {}
+        }
+        v["buildings"].as_array_mut().unwrap().truncate(1);
+        v["neutralBuildings"] = json!([
+            {"id":"near","type":"CAOILD","category":"building","x":if case=="distant" {20} else {18},"y":10},
+            {"id":"far","type":"CAOILD","category":"building","x":40,"y":10}]);
+        v["actions"] = json!([{"id":"claim","kind":"capture","unit":"u64_0","target":"near"}]);
+        if case == "enemy-side" {
+            // No competing capture action. The well itself is too exposed.
+            v["enemies"] = json!([{"id":"other","owner":"p2","type":"NACNST","category":"building","x":19,"y":10}]);
+        }
+        if case == "hire" {
+            let supply = view(64, 0);
+            for key in ["buildings", "actions", "units"] {
+                v[key] = supply[key].clone();
+            }
+        }
+        if case == "opening-ended" {
+            v["tick"] = json!(238);
+            v["frame"] = json!(3808);
+        }
+        if case == "secured" {
+            v["buildings"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"mine","type":"CAOILD","category":"building","x":8,"y":10}));
+        }
+        if case == "close-yard" {
+            v["enemies"] = json!([{"id":"other","owner":"p2","type":"NACNST","category":"building","x":9,"y":10}]);
+            v["actions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"steal","kind":"capture","unit":"u64_0","target":"other"}));
+        }
+        let (orders, a) = s.step(v);
+        assert_eq!(orders == ["claim"], expected, "{case} {orders:?}");
+        assert_eq!(a.oil_jobs, usize::from(case == "hire"), "{case}");
+        assert_eq!(a.verified, 0);
+        if expected {
+            let mut got = view(65, 0);
+            got["buildings"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"ours","type":"CAOILD","category":"building","x":18,"y":10}));
+            assert_eq!(s.step(got).1.verified, 1);
+            assert!(s.state.running.is_empty());
+        }
     }
 }
 #[test]

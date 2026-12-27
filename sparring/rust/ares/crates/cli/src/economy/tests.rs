@@ -1,6 +1,79 @@
 use super::*;
 use crate::{options::Overrides, params::P};
 
+#[test]
+fn oil_only_stationary_mobile_proc_outlives_the_relocation_grace() {
+    use crate::{
+        geography::Geography, rules::tests::compile, strategic::Intel, tracking::Registry,
+    };
+    use serde_json::json;
+    let rules = "[General]\nPrerequisiteProcAlternate=SMIN\n[InfantryTypes]\n1=CREW\n[CREW]\nSlaved=yes\nSpeed=4\nStorage=4\n[VehicleTypes]\n1=SMIN\n2=HARV\n3=CMIN\n[HARV]\nHarvester=yes\n[CMIN]\nHarvester=yes\n[SMIN]\nDeploysInto=YAREFN\nEnslaves=CREW\nSlavesNumber=5\nSlaveReloadRate=25\nSpeed=4\n[BuildingTypes]\n1=YAREFN\n2=YACNST\n[YACNST]\nConstructionYard=yes\n[YAREFN]\nCost=1750\nUndeploysInto=SMIN\nEnslaves=CREW\nSlavesNumber=5\nSlaveReloadRate=25\n";
+    for (worker, dry, alternate, replace) in [
+        ("SMIN", true, true, false),
+        ("SMIN", false, true, true),
+        ("SMIN", true, false, true),
+        ("HARV", true, true, true),
+        ("CMIN", true, true, true),
+    ] {
+        let book = compile(&rules.replace(
+            "Alternate=SMIN",
+            if alternate {
+                "Alternate=SMIN"
+            } else {
+                "Alternate=OTHER"
+            },
+        ));
+        let mut map = Geography::default();
+        map.atlas.oil_only = dry;
+        let mut ids = Registry::default();
+        let mut market = Investment::default();
+        for f in [2032, 2176, 2320, 2400, 2416, 2432] {
+            let mut v = json!({"tick":f/16,"frame":f,"rally":[8,7],"maxOrdersPerStep":5,
+                "buildings":[{"id":"yard","category":"building","type":"YACNST","x":10,"y":8}],
+                "units":[{"id":"truck","type":worker,"category":"vehicle","x":6,"y":8,"health":100}],
+                "actions":[{"id":"build","kind":"produce","category":"building","type":"YAREFN"}],
+                "production":[],"terrain":[],"enemies":[],"neutralBuildings":[],
+                "economy":{"credits":6000,"powerOutput":200,"powerDrain":30}});
+            if f == 2432 {
+                v["units"] = json!([]);
+            }
+            let w = World::read(&v).unwrap();
+            let tracks = ids.advance(&w, &book);
+            let intel = Intel::read(&w, &book, Default::default());
+            let t = Turn {
+                w: &w,
+                book: &book,
+                map: &map,
+                ids: &tracks,
+                intel: &intel,
+                policy: Default::default(),
+            };
+            let mut tasks = crate::combat::Activity::default();
+            market.observe(&t, &mut tasks);
+            if f < 2400 {
+                continue;
+            }
+            let mut orders = vec![];
+            plan(
+                &t,
+                &market,
+                &Default::default(),
+                Default::default(),
+                &Default::default(),
+                &mut tasks,
+                &mut orders,
+            );
+            let sent = crate::execute::resolve(&w, orders);
+            let grace = worker == "SMIN" && alternate && f < 2416;
+            assert_eq!(
+                sent == ["build"],
+                f == 2432 || replace && !grace,
+                "{worker} dry={dry} alternate={alternate} f={f} {sent:?}"
+            );
+        }
+    }
+}
+
 fn legacy_policy() -> EconomyPolicy {
     EconomyPolicy {
         repair_hp_critical: 100,

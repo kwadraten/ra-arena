@@ -235,6 +235,10 @@ impl Bot {
         if self.policy.knobs.on("live-survey") {
             self.chart.observe(&w, &self.book, &mut self.map.atlas);
         }
+        self.map.atlas.oil_only = self.policy.knobs.on("map-book")
+            && self
+                .playbook
+                .oil_only(!w.ores.is_empty() || !self.map.atlas.fields.is_empty());
         if self.policy.knobs.on("seat-belief") {
             self.seats.observe(&w, &self.book, &mut self.map);
         }

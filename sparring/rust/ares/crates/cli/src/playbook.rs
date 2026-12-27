@@ -159,6 +159,8 @@ const PAGES: &[Page] = &[
 #[derive(Default)]
 pub struct Playbook {
     page: Option<&'static Page>,
+    oil_only: bool,
+    ore_seen: bool,
     /// Units that every seat owns besides its construction vehicle.
     pub escorted: bool,
 }
@@ -186,10 +188,22 @@ impl Playbook {
     pub fn announce(&mut self, info: &Value) {
         if let Some(map) = info.get("map").filter(|v| !v.is_null()) {
             self.page = find(text(map, "name"));
+            // The ore-tree edition has the same dimensions and also starts
+            // empty. Only the original has no way to generate ore.
+            self.oil_only = text(map, "name").eq_ignore_ascii_case("YiKuaiDi.yrm")
+                && num(map, "width") == Some(50)
+                && num(map, "height") == Some(54);
         }
         if let Some(n) = num(&info["initialOptions"], "unitCount") {
             self.escorted = n > 0;
         }
+    }
+
+    /// A same-name custom map can contradict the page. Losing the satellite
+    /// afterwards must not make us forget a deposit we actually saw.
+    pub fn oil_only(&mut self, has_ore: bool) -> bool {
+        self.ore_seen |= has_ore;
+        self.oil_only && !self.ore_seen
     }
 
     /// Where to unfold when the vehicle still stands at its starting place.
@@ -248,6 +262,58 @@ impl Playbook {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn oil_only_production_keeps_the_unlock_and_respects_new_ore_even_after_shroud() {
+        for (name, width, dry) in [
+            ("YiKuaiDi.yrm", 50, true),
+            ("yikuaidi.YRM", 50, true),
+            ("YiKuaiDiOre.yrm", 50, false),
+            ("YiKuaiDi.yrm", 51, false),
+            ("Unknown.yrm", 50, false),
+        ] {
+            let mut bot = crate::Bot {
+                mode_only: true,
+                ..Default::default()
+            };
+            let mut v = json!({"tick":0,"frame":0,"rally":[34,55],"units":[],"buildings":[
+                {"id":"yard","type":"NACNST","category":"building","x":32,"y":54},
+                {"id":"power","type":"NAPOWR","category":"building","x":35,"y":54}],
+                "actions":[{"id":"dock","kind":"produce","category":"building","type":"NAREFN"}],
+                "production":[],"terrain":[],"enemies":[],"neutralBuildings":[],"maxOrdersPerStep":4,
+                "exploredTerrain":[],"economy":{"credits":7000,"powerOutput":200,"powerDrain":30},
+                "matchInfo":{"map":{"name":name,"width":width,"height":54}}});
+            assert_eq!(
+                bot.decide(&v).unwrap(),
+                ["dock"],
+                "{name} {width} first dock"
+            );
+            v["matchInfo"] = json!(null);
+            v["buildings"].as_array_mut().unwrap().extend([
+                json!({"id":"ref","type":"NAREFN","category":"building","x":30,"y":57}),
+                json!({"id":"factory","type":"NAWEAP","category":"building","x":36,"y":58}),
+            ]);
+            v["actions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"worker","kind":"produce","category":"vehicle","type":"HARV"}));
+            for (tick, visible) in [(200, false), (300, true), (400, false)] {
+                v["tick"] = tick.into();
+                v["frame"] = (tick * 16).into();
+                v["terrain"] = if visible {
+                    json!([{"x":37,"y":52,"kind":5,"ore":100}])
+                } else {
+                    json!([])
+                };
+                let orders = bot.decide(&v).unwrap();
+                assert_eq!(
+                    orders.is_empty(),
+                    dry && tick == 200,
+                    "{name} {width} tick={tick} {orders:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn a_known_name_opens_its_page_and_any_other_map_none() {

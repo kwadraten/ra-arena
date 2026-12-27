@@ -55,6 +55,20 @@ fn count_kind(w: &World, book: &Book, kind: Kind) -> usize {
     w.count_codes(book.codes_of_kind(kind))
 }
 
+/// A stopped mobile mine normally needs a replacement after its relocation
+/// grace. With no ore to find it still satisfies PROC for as long as it lives.
+fn parked_proc(t: &Turn) -> bool {
+    let yuri = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
+    t.map.atlas.oil_only
+        && t.policy.knobs.on("slave-mining")
+        && t.book.mines.alternate
+        && t.book.mine_host(yuri.refinery)
+        && t.w
+            .units
+            .iter()
+            .any(|u| u.code == yuri.worker && u.hp != Some(0))
+}
+
 /// Policy thresholds that the registry can tune. Algorithm clamps and
 /// per-frame steps stay as literals in the planning code below.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -820,7 +834,9 @@ pub fn plan<'a>(
             code: chosen.to_owned(),
         });
     };
-    let refs = market.procurement_sites(turn);
+    let refs = market
+        .procurement_sites(turn)
+        .max(usize::from(parked_proc(turn)));
     if let Some(code) = market.income_order() {
         want(234, &[code]);
     }
@@ -980,7 +996,7 @@ pub fn plan<'a>(
             && n(&lab) == 0
         {
             &lab
-        } else if refs == 1 && tanks > 0 {
+        } else if refs == 1 && tanks > 0 && !map.atlas.oil_only {
             &refinery
         } else if n(&[crate::knowledge::siege_code()]) == 0
             && n(&radar) > 0
@@ -1623,6 +1639,18 @@ pub fn plan<'a>(
         });
     } else if let Some((priority, kind)) = district::order(turn, market) {
         want(priority, &kind_codes(book, kind));
+    }
+    // The first refinery unlocks the factory even without a single ore
+    // cell. Later docks and workers cannot repay their cost on this ground.
+    if map.atlas.oil_only {
+        let unlock = refs == 0 && !refinery.iter().any(|code| production.requested(code));
+        requests.retain(|r| {
+            if book.kind(&r.code) == Kind::Refinery {
+                unlock
+            } else {
+                !book.has_role(&r.code, Role::Miner)
+            }
+        });
     }
     let single = market
         .mine_choice(turn, requests.iter().map(|r| (r.priority, r.code.as_str())))
