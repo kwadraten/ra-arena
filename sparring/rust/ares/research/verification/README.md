@@ -36,6 +36,35 @@ python -B sparring/rust/ares/research/verification/replay.py summarize runs/<run
 - [offpolicy.py](offpolicy.py)：`eval <director.jsonl> --params ...` 以 IPS / SNIPS / DR 与 ESS 评估 Director 权重；`optimize <director.jsonl>` 在 `--min-ess-frac` 约束下离线搜索权重，候选仍须经 [experiment.py](experiment.py) 配对复核。置信区间默认按局整组重采样（`--bootstrap-by game`），因为同一局内的行高度相关；逐行重采样会把区间收窄。
 - [belief_audit.py](belief_audit.py)：`audit <run 或对局目录...>` 用规则表全价（非建筑单位、按类型 Cost，未知类型记 0）、裁判快照 `positions.jsonl` 与 Ares 观测流 `ares.tap.in.gz` 重算敌情模型标签，再与 `ares.learn.jsonl(.gz)` 的预测逐项比较：`hidden_now`（对手全价非建筑单位总值减当前可见敌方单位总值）、`hidden_never`（截至该帧从未见过的兵种价值）、`capacity900`（此后 900 帧 `producedByType` 差量按全价计）、`income900`（同窗 `credits` 差加 `spent` 差，负值记 0）、`cash` 与主导经济档位轨迹。步对齐沿用 `dataset.py`：取帧号不早于学习步且相差不超过 `--tolerance` 的首个快照；900 帧窗口要求恰在快照后 900 帧还有快照。`pricing` 先逐快照核对规则计价与裁判 `stats.unitValue` 是否一致，不一致或含未知类型时列出。合成夹具测试见 `python -B -m unittest test_belief_audit`。
 
+## 行为响应的配对复验
+
+先冻结双方程序、裁判、规则、地图、阵营、出生点、帧数和种子。每个场景从头启动两局，只改变 Ares 的响应开关。同时保留同版自博弈、对冻结版本的比赛和参赛者对照。以对手程序的哈希区分同名提交。Ares 的对手可以是另一个使用相同二进制的 Ares，只在被测席位关掉响应。换边时双方一起交换出生点。开局筛查与完整对局分别报告。
+
+以下为仓库根目录下的最小例子。沿用 `league.py` 的本地安装位置和原版资源要求。两个输出目录与复验目录都必须是新的，输入文件要保留在原位。
+
+```powershell
+$v = "sparring/rust/ares/research/verification"
+$game = @("--map", "PCOFDUNE.MAP", "--mode", "yr:battle", "--planner", "asymmetric",
+  "--opponent", "native-brutal", "asymmetric", "--seed", "61", "73", "--seat", "both",
+  "--side", "6", "--enemy-side", "6", "--tap", "--diagnostics", "--frames", "60000")
+python -B "$v/league.py" @game --ablate early-response --out runs/response-off
+python -B "$v/league.py" @game --out runs/response-on
+python -B "$v/response_trials.py" --league-base runs/response-off --league-new runs/response-on --holdout-seeds 73 --out runs/response-audit
+python -B "$v/path_search.py" runs/response-audit/pairs.jsonl --arms runs/response-audit/arms.json --budget 8
+```
+
+对比中局时，在以上两次启动中都加 `--response-from 3200`。被测席位从开局积累观察，直至首个帧号不小于 3200 的决策才允许启用快速响应。对照席位仍按 `--ablate early-response` 全程关闭该模块。复验会拒绝早于指定帧的指令分歧和响应记录。该方法按原种子从头模拟，两局均须付出前缀的计算成本。
+
+全名单用已按项目流程验证的 `league.py --entrants ... --opponent entrants`，两次使用同一批提交与国家。比较两个不同版本时必须固定对手。让对手跟着测试版本一起更换会被拒绝。标准地图的联赛目录会按任务匹配，验证原始输入哈希、对手凭据、席位、裁判结果与回放。适配范围及单独运行目录的输入格式见 [response_trials.py](response_trials.py)。单独运行目录依赖主办方记录的构建哈希，无法独立追溯所有资源。
+
+1. 先查 `audit.json` 的缺臂、过期输入、无效结果与前缀不一致等排除理由。工具不会执行输入记录指定的程序。
+2. `pairs.jsonl` 记录首次不同指令所在帧、之前的观测及回复摘要、两边指令和终局。仅当同一帧之前的裁判状态哈希一致，且 Ares 收到的观测也一致，才可作为配对。无差异时还要核对终局。该方法未复原双方内部记忆，也未执行独立引擎重放。配对收益只适用于整套策略变化。
+3. `search.json` 按首次指令差异时及此前 128 帧内最近的非空响应和测试方案分组。响应名是分类标签，未必就是指令改变的原因。相同指令只计覆盖。胜、平、负取 1、0、−1，收益为新减旧。任一局达到帧数上限则单列为 `censored`，不计收益；仅双方均胜时统计节省帧数。
+4. 训练样本按轮次衰减，默认每轮权重乘 0.85。优先级基于平均收益、最差对手收益与低样本探索奖励。优先复核退步，再在对手间轮换。短局上限触发 `extend` 时，以相同种子延长双方比赛。种子为空时另取训练种子。留出局只做独立汇总，不入队也不改变衰减时钟。
+5. 新轮次保留独立目录，用 `--round` 标记。仅合并实验条件可比、场景不重复的配对记录。长局复测应替代对应短局，不能把同一种子反复计为新样本。通过消融之前，不把搜索分数写入运行时。
+
+在本目录执行 `python -B -m unittest test_path_search test_response_trials` 可复验合成的正常、失败、换序、反例和留出情景。
+
 ## 证据分层
 
 | 层 | 能回答的问题 | 不能推断 |
