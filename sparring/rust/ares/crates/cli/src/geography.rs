@@ -14,6 +14,62 @@ const LASTING: u32 = 0xff | 1 << 10 | 1 << 16;
 const PASSING: u32 = 1 << 11 | 1 << 17;
 /// The ground type takes houses.
 const SOIL: u32 = 1 << 8;
+/// Known cells on a straight line that make it a border rather than the end of
+/// what somebody happened to see.
+const STRAIGHT: u32 = 16;
+/// The playable map is a diamond, so each of its sides lies on one value of
+/// `x + y` or `x - y`. A side is found where the known ground ends on one line
+/// and a unit that stood right there still saw nothing behind it.
+struct Rim {
+    /// Known cells for each distance from a corner, one row for each side.
+    known: [Vec<u32>; 4],
+    /// The least distance at which somebody looked into the dark.
+    dark: [usize; 4],
+    side: [usize; 4],
+}
+impl Default for Rim {
+    fn default() -> Self {
+        Self {
+            known: std::array::from_fn(|_| vec![0; 2 * WIDTH]),
+            dark: [usize::MAX; 4],
+            side: [0; 4],
+        }
+    }
+}
+impl Rim {
+    /// How far a cell lies from the four corners that no map reaches.
+    fn depth(i: usize) -> [usize; 4] {
+        let (x, y, n) = (i % WIDTH, i / WIDTH, WIDTH - 1);
+        [x + y, 2 * n - x - y, n + x - y, n + y - x]
+    }
+    fn learn(&mut self, i: usize) {
+        for (row, d) in self.known.iter_mut().zip(Self::depth(i)) {
+            row[d] += 1;
+        }
+    }
+    fn stare(&mut self, i: usize) {
+        for (least, d) in self.dark.iter_mut().zip(Self::depth(i)) {
+            *least = d.min(*least);
+        }
+    }
+    fn settle(&mut self) {
+        for k in 0..4 {
+            let row = &self.known[k];
+            let Some(first) = row.iter().position(|&n| n > 0) else {
+                continue;
+            };
+            let many = row[first] + row.get(first + 1).copied().unwrap_or(0) >= STRAIGHT;
+            self.side[k] = if many && self.dark[k] < first {
+                first
+            } else {
+                0
+            };
+        }
+    }
+    fn beyond(&self, i: usize) -> bool {
+        self.side.iter().zip(Self::depth(i)).any(|(&s, d)| d < s)
+    }
+}
 fn idx(Cell(x, y): Cell) -> Option<usize> {
     ((0..512).contains(&x) && (0..512).contains(&y)).then(|| y as usize * WIDTH + x as usize)
 }
@@ -44,6 +100,11 @@ pub struct Geography {
     site_at: Vec<u32>,
     /// Whether they may rule out a place.
     pub surveyed: bool,
+    /// Cells a unit of ours stood beside without revealing them.
+    beyond: Vec<bool>,
+    /// Whether those count as lying outside the map.
+    pub edged: bool,
+    rim: Rim,
     revision: u32,
     flood_origin: Option<(Cell, u32)>,
     dirty: bool,
@@ -65,6 +126,9 @@ impl Default for Geography {
             site: vec![NO_SITE; WIDTH * WIDTH],
             site_at: vec![0; WIDTH * WIDTH],
             surveyed: true,
+            beyond: vec![false; WIDTH * WIDTH],
+            edged: true,
+            rim: Rim::default(),
             revision: 0,
             flood_origin: None,
             dirty: true,
@@ -156,6 +220,33 @@ impl Geography {
     }
     pub fn has_observed_terrain(&self, p: Cell) -> bool {
         idx(p).is_some_and(|i| self.land[i] != UNKNOWN)
+    }
+    /// A unit reveals what lies around it. A cell that stays dark right beside
+    /// one is outside the playable map, or up a cliff that has no way from here.
+    /// The announced size of the map leaves a strip like that open at the rim,
+    /// and a column sent along it waits at the shore for ever. The mark goes
+    /// away by itself once the cell is seen.
+    pub(crate) fn outside(&self, p: Cell) -> bool {
+        self.edged
+            && idx(p)
+                .is_some_and(|i| self.land[i] == UNKNOWN && (self.beyond[i] || self.rim.beyond(i)))
+    }
+    fn trace_edge(&mut self, w: &World) {
+        for u in &w.units {
+            if !matches!(u.category, "infantry" | "vehicle") || !self.has_observed_terrain(u.pos) {
+                continue;
+            }
+            for (dx, dy) in (-4..=4).flat_map(|x| (-4..=4).map(move |y| (x, y))) {
+                if dx * dx + dy * dy <= 16
+                    && let Some(i) = idx(Cell(u.pos.0 + dx, u.pos.1 + dy))
+                    && self.land[i] == UNKNOWN
+                {
+                    self.beyond[i] = true;
+                    self.rim.stare(i);
+                }
+            }
+        }
+        self.rim.settle();
     }
     /// Whether the public site flags rule out a house on this cell. What was
     /// never described stays open, and what can go away counts only while it is
@@ -285,6 +376,7 @@ impl Geography {
     /// or an imported playfield over this conservative bound for blind probes.
     pub(crate) fn surveyable(&self, p: Cell) -> bool {
         self.in_playfield(p)
+            && !self.outside(p)
             && (self.has_observed_terrain(p)
                 || self.atlas.rim.is_none()
                 || self.atlas.within_rim(p))
@@ -330,6 +422,7 @@ impl Geography {
                 }
             }
         }
+        self.trace_edge(w);
         self.objects.clear();
         for c in list(w.view, "terrain") {
             if let (Some(p), Some(k @ 0..=11)) = (Cell::at(c), num(c, "kind")) {
@@ -375,6 +468,9 @@ impl Geography {
     fn learn(&mut self, i: usize, k: u8) {
         let was = self.land[i];
         self.dirty |= was == UNKNOWN || passable(was) != passable(k);
+        if was == UNKNOWN && k != UNKNOWN {
+            self.rim.learn(i);
+        }
         self.land[i] = k;
     }
     fn flood(&mut self, start: Cell) {
@@ -454,6 +550,89 @@ impl Geography {
                     .count();
                 (!flat, blocked, p.d(u.pos), p.d(w.rally))
             })
+    }
+}
+
+#[cfg(test)]
+mod edge_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    /// Ground from (10, 10) on, with a unit of ours at `at`.
+    fn after(category: &str, at: Cell, edged: bool) -> Geography {
+        let rows: Vec<Value> = (10..30)
+            .map(|y| json!({"x":10,"y":y,"cells":"0".repeat(20)}))
+            .collect();
+        let v = json!({"tick":1,"frame":16,"rally":[20,20],"buildings":[],"actions":[],
+            "units":[{"id":"u1","type":"FV","category":category,"x":at.0,"y":at.1,"health":100}],
+            "enemies":[],"neutralBuildings":[],"production":[],"terrain":[],"exploredTerrain":rows});
+        let mut g = Geography {
+            edged,
+            ..Default::default()
+        };
+        g.update(&World::read(&v).unwrap());
+        g
+    }
+
+    #[test]
+    fn what_stays_dark_beside_a_unit_lies_outside() {
+        let g = after("vehicle", Cell(11, 20), true);
+        assert!(g.outside(Cell(9, 20)) && g.outside(Cell(8, 20)));
+        assert!(!g.surveyable(Cell(9, 20)), "no scout goes there");
+        assert!(!g.outside(Cell(10, 20)), "that one is known");
+        assert!(!g.outside(Cell(9, 26)), "nobody has been there");
+        assert!(!g.outside(Cell(4, 20)), "nor so far out");
+        assert!(!after("vehicle", Cell(15, 20), true).outside(Cell(9, 20)));
+    }
+
+    /// Known ground in a diamond that ends at `x + y == 60`, and a unit.
+    fn slanted(at: Cell, cut: i32) -> Geography {
+        let rows: Vec<Value> = (20..=40)
+            .map(|y| json!({"x":cut - y,"y":y,"cells":"0".repeat(20)}))
+            .collect();
+        let v = json!({"tick":1,"frame":16,"rally":[45,35],"buildings":[],"actions":[],
+            "units":[{"id":"u1","type":"FV","category":"vehicle","x":at.0,"y":at.1,"health":100}],
+            "enemies":[],"neutralBuildings":[],"production":[],"terrain":[],"exploredTerrain":rows});
+        let mut g = Geography::default();
+        g.update(&World::read(&v).unwrap());
+        g
+    }
+
+    #[test]
+    fn a_straight_end_with_a_witness_closes_the_whole_side() {
+        let g = slanted(Cell(31, 30), 60);
+        assert!(g.outside(Cell(25, 34)), "far from the unit, same side");
+        assert!(!g.outside(Cell(62, 30)), "the other side is open");
+        let g = slanted(Cell(40, 30), 60);
+        assert!(!g.outside(Cell(25, 34)), "nobody stood at the end");
+    }
+
+    #[test]
+    fn ground_behind_the_line_moves_the_border() {
+        let mut g = slanted(Cell(31, 30), 60);
+        let v = json!({"tick":2,"frame":32,"rally":[45,35],"buildings":[],"actions":[],"units":[],
+            "enemies":[],"neutralBuildings":[],"production":[],"terrain":[],
+            "exploredTerrain":[{"x":15,"y":34,"cells":"0"}]});
+        g.update(&World::read(&v).unwrap());
+        assert!(!g.outside(Cell(22, 36)), "it was no border after all");
+    }
+
+    #[test]
+    fn aircraft_and_the_switch_say_nothing() {
+        assert!(!after("aircraft", Cell(11, 20), true).outside(Cell(9, 20)));
+        assert!(!after("vehicle", Cell(11, 20), false).outside(Cell(9, 20)));
+        assert!(!after("vehicle", Cell(5, 20), true).outside(Cell(6, 20)));
+    }
+
+    #[test]
+    fn a_cell_seen_later_is_part_of_the_map_again() {
+        let mut g = after("infantry", Cell(11, 20), true);
+        let v = json!({"tick":2,"frame":32,"rally":[20,20],"buildings":[],"actions":[],"units":[],
+            "enemies":[],"neutralBuildings":[],"production":[],"terrain":[],
+            "exploredTerrain":[{"x":9,"y":20,"cells":"0"}]});
+        g.update(&World::read(&v).unwrap());
+        assert!(!g.outside(Cell(9, 20)));
+        assert!(g.outside(Cell(8, 20)));
     }
 }
 

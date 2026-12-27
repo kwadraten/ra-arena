@@ -237,6 +237,7 @@ impl Bot {
         self.clock = Some((w.tick, w.frame));
         let mut plan = vec![];
         self.map.surveyed = self.policy.knobs.on("site-flags");
+        self.map.edged = self.policy.knobs.on("map-edge");
         self.map.update(&w);
         if self.policy.knobs.on("live-survey") {
             self.chart.observe(&w, &self.book, &mut self.map.atlas);

@@ -219,7 +219,7 @@ impl<'a> Solver<'a> {
         let (flags, z, _) = self.map.surface(p)?;
         if !self.map.has_terrain() {
             return if !self.map.has_observed_terrain(p) {
-                self.map.atlas.within_rim(p).then_some((0, 0, 13))
+                (self.map.atlas.within_rim(p) && !self.map.outside(p)).then_some((0, 0, 13))
             } else if self.map.walk(p) && !self.map.obstruction(p) {
                 Some((0, 0, 10))
             } else {
@@ -452,6 +452,42 @@ mod tests {
         // Nothing new was seen, so nothing is redrawn.
         assert!(!n.refresh(&map, a, b, 5_000, Default::default()));
         assert!(!n.refresh(&map, a, b, 5_100, Default::default()));
+    }
+
+    #[test]
+    fn a_dark_strip_at_the_shore_is_no_way_once_someone_stood_there() {
+        // The wall reaches from the bottom nearly to the rim of the diamond.
+        // Whether the last cells are part of the map shows only on the spot.
+        let look = |tick: i32, scout: bool, edged: bool, map: &mut Geography| {
+            let mut rows = (23..90)
+                .map(|y| json!({"x":55,"y":y,"cells":"33"}))
+                .collect::<Vec<_>>();
+            let mut units = json!([]);
+            if scout {
+                rows.extend((21..24).map(|y| json!({"x":53,"y":y,"cells":"00"})));
+                units = json!([{"id":"u1","type":"FV","category":"vehicle","x":54,"y":22,"health":100}]);
+            }
+            let view = json!({"tick":tick,"frame":tick*16,"rally":[30,60],"units":units,
+                "buildings":[],"enemies":[],"actions":[],"production":[],"terrain":[],
+                "exploredTerrain":rows,"neutralBuildings":[],"maxOrdersPerStep":64});
+            map.edged = edged;
+            map.update(&crate::world::World::read(&view).unwrap());
+        };
+        let (a, b) = (Cell(30, 60), Cell(87, 60));
+        let ways = |scout: bool, edged: bool| {
+            let mut map = Geography::default();
+            map.atlas.rim = Some((70, 60));
+            look(1, scout, edged, &mut map);
+            let mut n = Network::default();
+            n.refresh(&map, a, b, 0, Default::default());
+            n.lanes
+                .iter()
+                .filter(|l| l.cells.iter().any(|p| p.0 == 55 && p.1 < 23))
+                .count()
+        };
+        assert!(ways(false, true) > 0, "nobody knows yet");
+        assert!(ways(true, false) > 0, "switched off");
+        assert_eq!(ways(true, true), 0);
     }
 
     #[test]

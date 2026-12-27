@@ -202,6 +202,7 @@ pub const MODULES: &[&str] = &[
     "late-trip",
     "blind-fire",
     "site-flags",
+    "map-edge",
     "robot-power",
     "yard-shelter",
     "lurker-hunt",
