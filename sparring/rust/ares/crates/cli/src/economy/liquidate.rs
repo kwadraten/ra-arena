@@ -30,7 +30,8 @@ fn wanted(kind: Kind, miner: bool, short: bool) -> bool {
 
 /// Whether the house lives on its last credits.
 pub(super) fn over(t: &Turn, p: &Production) -> bool {
-    t.policy.knobs.on("liquidate") && p.dry(t.w.frame)
+    // Without a refinery nobody earns anything, whatever lies in the field.
+    t.policy.knobs.on("liquidate") && p.dry(t.w.frame) && !lifeline::cut(t)
 }
 
 pub(super) fn keeps(t: &Turn, code: &str) -> bool {

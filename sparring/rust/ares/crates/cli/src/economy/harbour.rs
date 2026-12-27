@@ -206,6 +206,9 @@ fn squad(crowd: usize) -> usize {
 }
 const TANYA: &str = "TANY";
 
+/// How urgent the only refinery is. Nothing else may touch the purse.
+const LIFELINE: i32 = 99;
+
 /// Credits that no line of production is waiting for.
 const IDLE: i32 = 2_200;
 /// Robots that a full purse gathers before the next crossing.
@@ -879,7 +882,7 @@ pub(super) fn requests(t: &Turn, m: &Investment) -> Vec<(u8, String)> {
 
 /// Credits that lie on the home island. Nothing grows back fast enough, so
 /// this is what the whole game is paid with.
-fn stock(t: &Turn) -> i64 {
+pub(super) fn stock(t: &Turn) -> i64 {
     let seen = list(t.w.view, "terrain")
         .iter()
         .filter(|c| c["kind"] == 5)
@@ -1015,6 +1018,9 @@ pub(super) fn weight(t: &Turn, m: &Investment, code: &str) -> Option<i32> {
     {
         return Some(9);
     }
+    if lifeline::cut(t) && t.book.kind(code) == Kind::Refinery {
+        return Some(LIFELINE);
+    }
     active(t).then(|| {
         rank(
             code,
@@ -1079,6 +1085,9 @@ pub(super) fn vital(t: &Turn, kind: Kind) -> bool {
 pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
     if !active(t) {
         return true;
+    }
+    if lifeline::cut(t) {
+        return lifeline::keeps(t, code) || m.imminent && landed(t);
     }
     // They cannot cross, and three are enough against planes.
     if crate::airsea::FERRY_SUPPORT.contains(&code) {

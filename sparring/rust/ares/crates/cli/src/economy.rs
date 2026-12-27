@@ -20,6 +20,7 @@ mod focus;
 mod grid;
 pub(crate) mod harbour;
 mod industry;
+mod lifeline;
 mod liquidate;
 mod muster;
 pub(crate) mod specialist;
@@ -686,8 +687,9 @@ pub fn plan<'a>(
         }
     }
     liquidate::plan(turn, market, production, tasks, out);
+    lifeline::plan(turn, market, production, tasks, out);
     harbour::release(turn, market, tasks, out);
-    let plant = grid::plan(turn, market, tasks, out);
+    let plant = grid::plan(turn, market, production, tasks, out);
     let focus = focus::plan(turn, market, tasks, out);
     for &a in &w.offers {
         if a["kind"] == "resume"

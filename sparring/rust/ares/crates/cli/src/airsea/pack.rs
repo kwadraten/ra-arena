@@ -96,7 +96,9 @@ fn post(t: &Turn, foe: Option<Cell>, weak: bool) -> Option<Cell> {
         t.w.bases
             .iter()
             .find(|b| t.book.kind(b.code) == Kind::Dock)
-            .map(|b| b.pos)?;
+            .map(|b| b.pos)
+            // Without a yard the ships still belong to the island.
+            .or_else(|| t.policy.knobs.on("orphan-pack").then_some(home))?;
     let r = POST.1;
     (-r..=r)
         .step_by(2)
@@ -587,6 +589,11 @@ impl Pack {
                 .or(middle.filter(|_| siege && !launcher))
                 .or(self.post.map(|x| x.1))
             else {
+                // Left alone it would sail to the nearest enemy, one of eight
+                // that went down in front of his yard.
+                if t.policy.knobs.on("orphan-pack") {
+                    tasks.occupied.insert(id);
+                }
                 continue;
             };
             tasks.occupied.insert(id);
@@ -653,6 +660,75 @@ mod tests {
         assert!(worth(Kind::ConYard, false) < worth(Kind::Factory, false));
         assert!(worth(Kind::Factory, false) < worth(Kind::Power, false));
         assert!(worth(Kind::Defense, true) < worth(Kind::Defense, false));
+    }
+
+    /// Dolphins that nobody else may send away, and the farthest cell to which
+    /// one of them sails.
+    fn waits(yard: bool, switches: &[&str]) -> (usize, i32) {
+        let book = crate::rules::tests::compile(
+            "[VehicleTypes]\n1=DLPH\n[BuildingTypes]\n1=GACNST\n2=GAYARD\n3=NAYARD\n\
+             [DLPH]\nStrength=200\nNaval=yes\nSpeed=8\nMovementZone=Water\nSpeedType=Float\n\
+             [GACNST]\nStrength=1000\nFactory=BuildingType\nConstructionYard=yes\n\
+             [GAYARD]\nStrength=1000\nNaval=yes\nFactory=UnitType\n\
+             [NAYARD]\nStrength=1000\nNaval=yes\nFactory=UnitType\n",
+        );
+        let units: Vec<_> = (0..4)
+            .map(|i| {
+                serde_json::json!({"id":format!("d{i}"),"type":"DLPH","category":"vehicle",
+                    "x":30,"y":4 + i,"health":100,"capabilities":["march","attack_march"]})
+            })
+            .collect();
+        let mut houses = vec![serde_json::json!({"id":"h","type":"GACNST",
+            "category":"building","x":5,"y":5,"health":100})];
+        if yard {
+            houses.push(serde_json::json!({"id":"y","type":"GAYARD",
+                "category":"building","x":14,"y":5,"health":100}));
+        }
+        let v = serde_json::json!({"tick":1,"frame":16,"rally":[5,5],"units":units,
+            "actions":[],"buildings":houses,"terrain":[],"neutralBuildings":[],"production":[],
+            "enemies":[{"id":"e","type":"NAYARD","category":"building","x":60,"y":5,"health":100}],
+            "exploredTerrain":(0..12).map(|y| serde_json::json!({"x":0,"y":y,
+                "cells":format!("{}{}{}", "0".repeat(12), "2".repeat(43), "0".repeat(15))}))
+                .collect::<Vec<_>>()});
+        let w = crate::world::World::read(&v).unwrap();
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        map.atlas.opposite = Some(Cell(60, 5));
+        let ids = crate::tracking::Registry::default().advance(&w, &book);
+        let mut intel = crate::strategic::Intel::read(&w, &book, Default::default());
+        intel.directive.opening = crate::campaign::Opening::Island;
+        let mut policy = crate::options::Options::parse(switches.iter().map(|&x| x.into()))
+            .unwrap()
+            .policy;
+        policy.sealed = true;
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &book,
+            policy,
+        };
+        let mut tasks = Activity::default();
+        let mut out = vec![];
+        Pack::default().plan(&t, None, &mut tasks, &mut out);
+        let far = (out.iter())
+            .filter_map(|(_, o)| match o {
+                Intent::Route(_, to, _) => Some(to.0),
+                _ => None,
+            })
+            .max();
+        (tasks.occupied.len(), far.unwrap_or(0))
+    }
+
+    #[test]
+    fn a_pack_without_a_yard_stays_with_the_island() {
+        let (held, far) = waits(false, &[]);
+        assert_eq!(held, 3, "one of them may look around");
+        assert!((1..=40).contains(&far), "{far}");
+        assert_eq!(waits(true, &[]).0, 3, "the yard changes nothing");
+        // That is how eight dolphins sailed to the enemy yard.
+        assert_eq!(waits(false, &["--ablate", "orphan-pack"]).0, 0);
     }
 
     #[test]

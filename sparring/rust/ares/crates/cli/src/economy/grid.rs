@@ -3,8 +3,10 @@
 //! was lost that way: ten units short, and six robots watched two crippled
 //! destroyers sink the yard. The island therefore keeps a reserve as long as
 //! robots depend on it, and it gives up a lesser house when that is not enough.
+//! One at a time: the current comes back only when the sale is through. Four
+//! houses went in four steps that way, among them both refineries.
 use super::*;
-use crate::{combat::Activity, investment::Investment, strategic::price};
+use crate::{combat::Activity, investment::Investment, production::Production, strategic::price};
 use serde_json::Value;
 
 const ROBOT: &[&str] = &["ROBO"];
@@ -26,6 +28,11 @@ fn dark(robots: usize, surplus: i32, coming: Option<i32>) -> bool {
     robots >= FEW && surplus < 0 && coming.is_none_or(|p| p < SOON)
 }
 
+/// Kinds of which one is enough for a while. The refinery pays for the plant.
+fn spares(kind: Kind, calm: bool) -> bool {
+    matches!(kind, Kind::Factory | Kind::Barracks) || kind == Kind::Refinery && !calm
+}
+
 /// The house to give up: enough power for the least money.
 fn victim(shortage: i32, houses: &[(i32, i32)]) -> Option<usize> {
     houses
@@ -40,6 +47,7 @@ fn victim(shortage: i32, houses: &[(i32, i32)]) -> Option<usize> {
 pub(super) fn plan<'a>(
     t: &Turn<'_, 'a>,
     m: &Investment,
+    p: &Production,
     a: &mut Activity,
     out: &mut Plan<'a>,
 ) -> Option<String> {
@@ -53,12 +61,13 @@ pub(super) fn plan<'a>(
         .filter(|q| t.book.kind(text(q, "type")) == Kind::Power)
         .map(|q| num(q, "progress").unwrap_or(0))
         .max();
-    if dark(robots, surplus, coming) && m.recovering().is_none() {
+    let calm = t.policy.knobs.on("one-sale");
+    if dark(robots, surplus, coming) && m.recovering().is_none() && (!calm || p.settled(t.w.frame))
+    {
         // The fleet and the robots themselves need these.
         let spare = |b: &&Object| {
             let kind = t.book.kind(b.code);
-            let twice = matches!(kind, Kind::Refinery | Kind::Factory | Kind::Barracks)
-                && count_kind(t.w, t.book, kind) > 1;
+            let twice = spares(kind, calm) && count_kind(t.w, t.book, kind) > 1;
             (twice || kind == Kind::Defense) && !a.retiring.contains(&b.pos)
         };
         let houses: Vec<(Object, &Value, (i32, i32))> = (t.w.bases.iter().filter(spare))
@@ -98,6 +107,13 @@ mod tests {
         assert!(dark(6, -10, None) && dark(6, -10, Some(10)));
         assert!(!dark(6, -10, Some(SOON)), "the plant is almost there");
         assert!(!dark(1, -10, None));
+    }
+
+    #[test]
+    fn the_refinery_stays() {
+        assert!(!spares(Kind::Refinery, true) && spares(Kind::Refinery, false));
+        assert!(spares(Kind::Factory, true) && spares(Kind::Barracks, true));
+        assert!(!spares(Kind::Lab, true) && !spares(Kind::Dock, true));
     }
 
     #[test]
