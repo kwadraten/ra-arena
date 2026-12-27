@@ -790,6 +790,8 @@ pub struct Quote {
     pub price: Option<i32>,
     pub power: Option<i32>,
     pub frames: Option<i32>,
+    /// Width and height of a house.
+    pub footprint: Option<(i32, i32)>,
 }
 #[derive(Default)]
 pub struct Sources {
@@ -1520,6 +1522,9 @@ impl Book {
                 s.power = p;
             }
             s.train_time = q.frames;
+            if let Some(size) = q.footprint {
+                s.footprint = size;
+            }
         }
         s
     }

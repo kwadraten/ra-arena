@@ -6,6 +6,7 @@ use super::basin::Basin;
 use crate::{
     combat::{Activity, Turn},
     execute::{Intent, Plan},
+    memory::Contact,
     world::{Cell, Object, text},
 };
 use ares_search::SCALE;
@@ -69,6 +70,45 @@ fn stand(sea: &Basin, house: Cell, guns: &[(Cell, i32)], from: Cell) -> Option<C
         .min_by_key(|&c| (c.d(from), c))
 }
 
+/// What a wave on a house that nobody sees any more costs in addition. It may
+/// have been sold, and nobody watches its health.
+const GUESS: i64 = 12;
+
+/// Enemy houses that were seen once and lie in the dark now. The planes find
+/// them again if a deck may fire at a cell.
+fn dark<'a>(t: &'a Turn, decks: &[(Actor, Object)]) -> Vec<&'a Contact> {
+    if !t.policy.knobs.on("blind-fire") || !decks.iter().all(|x| x.1.can("fire_ground")) {
+        return vec![];
+    }
+    (t.intel.knowledge.contacts.iter())
+        .filter(|c| c.fixed && c.quality < 100 && !t.map.visible(c.cell))
+        .collect()
+}
+
+/// The order against the house at `mark`. The view has room for a limited
+/// number of targets, so a house in sight may lack an offer as well.
+fn strike<'a>(t: &Turn<'_, 'a>, u: Object<'a>, mark: Cell, seen: Option<&str>) -> Option<Shot<'a>> {
+    if afar(u.pos, mark, DECK) {
+        return None;
+    }
+    if let Some(id) = seen {
+        let offer =
+            t.w.actions(u)
+                .find(|a| text(a, "kind") == "attack" && text(a, "target") == id);
+        if let Some(a) = offer {
+            return Some(Shot(Intent::Offered(a), "deck_strike"));
+        }
+        if !t.w.rationed {
+            return None;
+        }
+    }
+    (t.policy.knobs.on("blind-fire") && u.can("fire_ground"))
+        .then_some(Shot(Intent::Shell(u, mark), "deck_blind"))
+}
+
+/// An order and the name under which it is counted.
+struct Shot<'a>(Intent<'a>, &'static str);
+
 impl Decks {
     /// Whether the decks have something to do.
     pub(super) fn plan<'a>(
@@ -100,9 +140,11 @@ impl Decks {
             .fold((0, 0), |a, x| (a.0 + x.1.pos.0, a.1 + x.1.pos.1));
         let middle = Cell(sum.0 / n, sum.1 / n);
         let now = t.w.frame;
+        let dark = dark(t, decks);
         let stands = |p: Cell| {
             let mut houses = t.intel.targets.iter();
             houses.any(|e| e.enemy && e.stats.building && e.center() == p)
+                || dark.iter().any(|c| c.cell == p)
         };
         let safe = |c: Cell| guns.iter().all(|&(g, keep)| afar(c, g, keep));
         if !self.mark.is_some_and(stands)
@@ -132,6 +174,24 @@ impl Decks {
                     (key, p)
                 })
                 .collect();
+            houses.extend(dark.iter().map(|c| {
+                let s = t.book.get(&c.code, &c.category, 0, None);
+                let way = i64::from((middle.d(c.cell).isqrt() - DECK).max(0));
+                let armed = s.primary.base > 0;
+                let rank = i64::from(super::pack::worth(t.book.kind(&c.code), armed));
+                let toil = if t.policy.knobs.on("deck-volley") {
+                    waves(decks.len(), i64::from(s.full.max(1))) * 10 + rank * 3
+                } else {
+                    rank * 5
+                };
+                let key = (
+                    self.mark != Some(c.cell),
+                    toil + way + GUESS,
+                    middle.d(c.cell),
+                    c.owner.as_str(),
+                );
+                (key, c.cell)
+            }));
             houses.sort_unstable();
             let next = houses
                 .iter()
@@ -150,15 +210,11 @@ impl Decks {
             .find(|e| e.enemy && e.stats.building && e.center() == mark);
         for &(id, u) in decks {
             tasks.occupied.insert(id);
-            let hit = house.and_then(|e| {
-                t.w.actions(u)
-                    .find(|a| text(a, "kind") == "attack" && text(a, "target") == e.object.id)
-                    .filter(|_| !afar(u.pos, mark, DECK))
-            });
+            let hit = strike(t, u, mark, house.map(|e| e.object.id));
             match hit {
-                Some(a) if safe(u.pos) => {
-                    tasks.events.push("deck_strike");
-                    out.push((216, Intent::Offered(a)));
+                Some(Shot(order, name)) if safe(u.pos) => {
+                    tasks.events.push(name);
+                    out.push((216, order));
                 }
                 _ if !safe(u.pos) || afar(u.pos, place, 3) => {
                     tasks.events.push("deck_move");
@@ -174,6 +230,8 @@ impl Decks {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{strategic::Intel, tracking::Registry, world::World};
+    use serde_json::json;
 
     #[test]
     fn a_tower_keeps_a_deck_away_less_than_a_tank() {
@@ -191,5 +249,90 @@ mod tests {
         assert_eq!(waves(2, 1_000), 60);
         assert_eq!(waves(2, 100), 1);
         assert_eq!(waves(0, 400), 60);
+    }
+
+    /// A carrier at (5, 5), a lab that was seen at (15, 5), and orders for
+    /// this many other targets.
+    fn bombs(offers: usize, able: bool, lit: bool, shown: bool, ablate: bool) -> Vec<String> {
+        let book = crate::rules::tests::compile(
+            "[VehicleTypes]\n1=CARRIER\n[BuildingTypes]\n1=NATECH\n\
+             [CARRIER]\nStrength=800\nNaval=yes\n[NATECH]\nStrength=500\nTechLevel=8\n",
+        );
+        let can = if able { "fire_ground" } else { "march" };
+        // Row five is sea and land. A letter means that the cell is in sight.
+        let row: String = (0..30).map(|_| if lit { 'g' } else { '0' }).collect();
+        let aims = |i| json!({"id":format!("o{i}"),"kind":"attack","unit":"z","target":"e"});
+        let lab =
+            json!([{"id":"e","type":"NATECH","category":"building","x":15,"y":5,"health":100}]);
+        let view = json!({"tick":1,"frame":16,"rally":[5,5],"buildings":[],"terrain":[],
+            "units":[{"id":"c","type":"CARRIER","category":"vehicle","x":5,"y":5,"health":100,
+                "capabilities":[can]}],
+            "neutralBuildings":[],"production":[],"exploredTerrain":[{"x":0,"y":5,"cells":row}],
+            "actions":(0..offers).map(aims).collect::<Vec<_>>(),
+            "enemies":if shown { lab } else { json!([]) }});
+        let w = World::read(&view).unwrap();
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        let ids = Registry::default().advance(&w, &book);
+        let mut intel = Intel::read(&w, &book, Default::default());
+        let mut c = Contact::house("NATECH", Cell(15, 5));
+        c.quality = 60;
+        intel.knowledge.contacts.push(c);
+        let mut args = vec![];
+        if ablate {
+            args = ["--ablate", "blind-fire"].map(Into::into).to_vec();
+        }
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &book,
+            policy: crate::options::Options::parse(args).unwrap().policy,
+        };
+        let u = w.units[0];
+        let decks = [(ids.id(u), u)];
+        let known = dark(&t, &decks);
+        let seen = shown.then_some("e");
+        let mark = if shown {
+            Some(Cell(15, 5))
+        } else {
+            known.first().map(|c| c.cell)
+        };
+        let shot = mark.and_then(|m| strike(&t, u, m, seen));
+        let plan = shot.into_iter().map(|s| (216, s.0)).collect();
+        crate::execute::resolve(&w, plan)
+    }
+
+    #[test]
+    fn a_house_in_the_dark_is_bombed_by_its_cell() {
+        assert_eq!(
+            bombs(0, true, false, false, false),
+            ["r:1:fire_ground:c:15:5"]
+        );
+        assert!(
+            bombs(0, true, true, false, false).is_empty(),
+            "the cell is in sight and empty"
+        );
+        assert!(
+            bombs(0, false, false, false, false).is_empty(),
+            "an old referee"
+        );
+        assert!(
+            bombs(0, true, false, false, true).is_empty(),
+            "switched off"
+        );
+    }
+
+    #[test]
+    fn a_house_in_sight_needs_the_cell_only_when_the_view_is_full() {
+        assert!(
+            bombs(10, true, true, true, false).is_empty(),
+            "no offer means no shot"
+        );
+        assert_eq!(
+            bombs(384, true, true, true, false),
+            ["r:1:fire_ground:c:15:5"]
+        );
     }
 }

@@ -57,6 +57,24 @@ impl Contact {
             category: o.category.to_owned(),
         }
     }
+    /// A house that was seen at the first frame.
+    #[cfg(test)]
+    pub(crate) fn house(code: &str, cell: Cell) -> Self {
+        Self {
+            trail: Trail::fresh(cell),
+            owner: "foe".into(),
+            code: code.into(),
+            cell,
+            previous: None,
+            seen: 0,
+            first: 0,
+            fixed: true,
+            quality: 100,
+            health: 100,
+            value: 0,
+            category: "building".into(),
+        }
+    }
     pub fn heading(&self) -> Cell {
         let p = self.previous.unwrap_or(self.cell);
         Cell((self.cell.0 - p.0).signum(), (self.cell.1 - p.1).signum())

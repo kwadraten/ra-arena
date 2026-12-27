@@ -200,6 +200,8 @@ pub const MODULES: &[&str] = &[
     "sea-remnant",
     "queue-finish",
     "late-trip",
+    "blind-fire",
+    "site-flags",
     "robot-power",
     "yard-shelter",
     "lurker-hunt",

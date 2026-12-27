@@ -6,6 +6,14 @@ mod landing;
 mod tests;
 const WIDTH: usize = 512;
 const UNKNOWN: u8 = 255;
+/// No flags were ever sent for this cell.
+const NO_SITE: u32 = u32::MAX;
+/// Slopes, trees and bridges stay where they are.
+const LASTING: u32 = 0xff | 1 << 10 | 1 << 16;
+/// Ore, walls and houses come and go.
+const PASSING: u32 = 1 << 11 | 1 << 17;
+/// The ground type takes houses.
+const SOIL: u32 = 1 << 8;
 fn idx(Cell(x, y): Cell) -> Option<usize> {
     ((0..512).contains(&x) && (0..512).contains(&y)).then(|| y as usize * WIDTH + x as usize)
 }
@@ -30,6 +38,12 @@ pub struct Geography {
     visible_at: Vec<u32>,
     last_seen: Vec<u32>,
     objects: std::collections::BTreeSet<Cell>,
+    /// Public site flags of each cell, as they were seen last.
+    site: Vec<u32>,
+    /// The revision in which they were seen.
+    site_at: Vec<u32>,
+    /// Whether they may rule out a place.
+    pub surveyed: bool,
     revision: u32,
     flood_origin: Option<(Cell, u32)>,
     dirty: bool,
@@ -48,6 +62,9 @@ impl Default for Geography {
             visible_at: vec![0; WIDTH * WIDTH],
             last_seen: vec![0; WIDTH * WIDTH],
             objects: Default::default(),
+            site: vec![NO_SITE; WIDTH * WIDTH],
+            site_at: vec![0; WIDTH * WIDTH],
+            surveyed: true,
             revision: 0,
             flood_origin: None,
             dirty: true,
@@ -140,6 +157,17 @@ impl Geography {
     pub fn has_observed_terrain(&self, p: Cell) -> bool {
         idx(p).is_some_and(|i| self.land[i] != UNKNOWN)
     }
+    /// Whether the public site flags rule out a house on this cell. What was
+    /// never described stays open, and what can go away counts only while it is
+    /// in sight.
+    fn unfit(&self, i: usize) -> bool {
+        let f = self.site[i];
+        if !self.surveyed || f == NO_SITE {
+            return false;
+        }
+        let now = self.revision > 0 && self.site_at[i] == self.revision;
+        f & LASTING != 0 || f & SOIL == 0 || now && f & PASSING != 0
+    }
     pub(crate) fn buildable(&self, w: &World, p: Cell, shape: (i32, i32)) -> bool {
         let Some(i) = idx(p) else {
             return false;
@@ -159,6 +187,7 @@ impl Geography {
                         matches!(self.land[n], 0 | 1)
                     })
                     && self.land[n] != 5
+                    && !self.unfit(n)
                     && w.ore_at(c).is_none()
                     && !w.bases.iter().any(|b| b.pos.d(c) <= 5)
                     && !w.targets.values().any(|o| o.pos == c)
@@ -307,9 +336,22 @@ impl Geography {
                 if !text(c, "object").is_empty() {
                     self.objects.insert(p);
                 }
+                if let Some(f) = num(c, "siteFlags") {
+                    self.describe(p, f);
+                }
                 self.learn(idx(p).unwrap(), k as u8);
                 self.visible_at[idx(p).unwrap()] = self.revision;
                 self.last_seen[idx(p).unwrap()] = w.frame.saturating_add(1);
+            }
+        }
+        // Obstacles in sight that the sample above left out, as pairs.
+        let rest = list(w.view, "obstacles");
+        for pair in rest.chunks_exact(2) {
+            if let (Some(key), Some(f)) = (pair[0].as_i64(), pair[1].as_i64())
+                && (0..(WIDTH * WIDTH) as i64).contains(&key)
+                && let Ok(f) = i32::try_from(f)
+            {
+                self.describe(Cell((key % 512) as i32, (key / 512) as i32), f);
             }
         }
         // A fully explored map legitimately has no frontier. Invalidate
@@ -322,6 +364,12 @@ impl Geography {
             self.flood(w.home);
             self.flood_origin = Some((w.home, w.frame));
             self.dirty = false;
+        }
+    }
+    fn describe(&mut self, p: Cell, flags: i32) {
+        if let (Some(i), Ok(f)) = (idx(p), u32::try_from(flags)) {
+            self.site[i] = f;
+            self.site_at[i] = self.revision;
         }
     }
     fn learn(&mut self, i: usize, k: u8) {
@@ -406,5 +454,87 @@ impl Geography {
                     .count();
                 (!flat, blocked, p.d(u.pos), p.d(w.rally))
             })
+    }
+}
+
+#[cfg(test)]
+mod site_tests {
+    use super::*;
+    use serde_json::{Value, json};
+
+    /// Four by four cells of clear ground at (10, 10) with these flags on one
+    /// of them, and whether a house fits there.
+    fn fits(flags: Option<i32>, later: bool, surveyed: bool) -> bool {
+        let view = |terrain: Value| {
+            let rows: Vec<Value> = (5..20)
+                .map(|y| json!({"x":5,"y":y,"cells":"0".repeat(15)}))
+                .collect();
+            json!({"tick":1,"frame":16,"rally":[5,5],"units":[],"buildings":[],"actions":[],
+                "enemies":[],"neutralBuildings":[],"production":[],"terrain":terrain,
+                "exploredTerrain":rows})
+        };
+        let mut cell = json!({"x":11,"y":11,"kind":0});
+        if let Some(f) = flags {
+            cell["siteFlags"] = f.into();
+        }
+        let mut g = Geography {
+            surveyed,
+            ..Default::default()
+        };
+        let v = view(json!([cell]));
+        g.update(&World::read(&v).unwrap());
+        if later {
+            g.update(&World::read(&view(json!([]))).unwrap());
+        }
+        g.buildable(&World::read(&v).unwrap(), Cell(10, 10), (4, 4))
+    }
+
+    #[test]
+    fn site_flags_rule_out_slopes_trees_and_houses() {
+        let clear = 1 << 8;
+        assert!(fits(None, false, true), "an old referee sends no flags");
+        assert!(fits(Some(clear), false, true));
+        assert!(
+            fits(Some(clear | 1 << 18), false, true),
+            "a unit drives off"
+        );
+        assert!(!fits(Some(0), false, true), "no soil for houses");
+        assert!(!fits(Some(clear | 3), false, true), "a slope");
+        assert!(!fits(Some(clear | 1 << 10), false, true), "a tree");
+        assert!(!fits(Some(clear | 1 << 17), false, true), "a house");
+        assert!(fits(Some(clear | 1 << 10), false, false), "switched off");
+    }
+
+    #[test]
+    fn what_can_go_away_is_forgotten_and_a_slope_is_not() {
+        let clear = 1 << 8;
+        assert!(
+            fits(Some(clear | 1 << 17), true, true),
+            "the house may be gone"
+        );
+        assert!(
+            fits(Some(clear | 1 << 11), true, true),
+            "the ore may be gone"
+        );
+        assert!(!fits(Some(clear | 1), true, true));
+    }
+
+    #[test]
+    fn obstacles_beyond_the_sample_count_as_well() {
+        let far = |pairs: Value| {
+            let v = json!({"tick":1,"frame":16,"rally":[5,5],"units":[],"buildings":[],
+                "actions":[],"enemies":[],"neutralBuildings":[],"production":[],"terrain":[],
+                "exploredTerrain":(5..20).map(|y| json!({"x":5,"y":y,"cells":"0".repeat(15)}))
+                    .collect::<Vec<_>>(),"obstacles":pairs});
+            let mut g = Geography::default();
+            let w = World::read(&v).unwrap();
+            g.update(&w);
+            g.buildable(&w, Cell(10, 10), (4, 4))
+        };
+        let key = 12 * 512 + 12;
+        assert!(!far(json!([key, 1 << 8 | 1 << 10])));
+        assert!(far(json!([key + 9, 1 << 8 | 1 << 10])), "beside the place");
+        assert!(far(json!([key])), "half a pair says nothing");
+        assert!(far(json!([-1, 5, 512 * 512, 5])));
     }
 }

@@ -566,7 +566,7 @@ fn busy(id: Actor, u: Object, tasks: &Activity, out: &Plan) -> bool {
         || tasks.riders.contains_key(&id)
         || out.iter().any(|(_, i)| match i {
             Intent::Offered(a) => text(a, "unit") == u.id || text(a, "target") == u.id,
-            Intent::Route(o, ..) | Intent::Stance(o, ..) => o.id == u.id,
+            Intent::Route(o, ..) | Intent::Stance(o, ..) | Intent::Shell(o, _) => o.id == u.id,
             Intent::Interact(o, _, other) => o.id == u.id || other.id == u.id,
             Intent::Drop(..) => false,
         })

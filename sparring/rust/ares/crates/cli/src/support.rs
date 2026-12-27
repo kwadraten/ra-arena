@@ -417,7 +417,9 @@ fn value(t: &Turn, p: Cell, e: Effect) -> i64 {
 fn commitments_clear(t: &Turn, plan: &Plan, p: Cell, r: i32) -> bool {
     plan.iter().all(|(_, item)| {
         let dest = match item {
-            Intent::Drop(_, goal) | Intent::Route(_, goal, _) => Some(*goal),
+            Intent::Drop(_, goal) | Intent::Route(_, goal, _) | Intent::Shell(_, goal) => {
+                Some(*goal)
+            }
             Intent::Interact(_, _, o) => Some(o.pos),
             Intent::Offered(action) => match text(action, "kind") {
                 "move" | "attack_move" | "harvest" | "place" => Cell::at(action),
@@ -535,7 +537,7 @@ fn defensive(t: &Turn, k: Kind, e: Effect, plan: &Plan) -> Option<(i64, Cell)> {
 fn task_free(u: crate::world::Object, out: &Plan) -> bool {
     !out.iter().any(|(_, x)| match x {
         Intent::Offered(a) => text(a, "unit") == u.id || text(a, "target") == u.id,
-        Intent::Route(o, ..) | Intent::Stance(o, ..) => o.id == u.id,
+        Intent::Route(o, ..) | Intent::Stance(o, ..) | Intent::Shell(o, _) => o.id == u.id,
         Intent::Interact(o, _, target) => o.id == u.id || target.id == u.id,
         Intent::Drop(..) => false,
     })

@@ -60,7 +60,7 @@ fn reserved(id: Actor, u: Object, tasks: &Activity, out: &Plan) -> bool {
         || tasks.riders.contains_key(&id)
         || out.iter().any(|(_, intent)| match intent {
             Intent::Offered(a) => text(a, "unit") == u.id || text(a, "target") == u.id,
-            Intent::Route(o, ..) | Intent::Stance(o, ..) => o.id == u.id,
+            Intent::Route(o, ..) | Intent::Stance(o, ..) | Intent::Shell(o, _) => o.id == u.id,
             Intent::Interact(o, _, t) => o.id == u.id || t.id == u.id,
             Intent::Drop(..) => false,
         })

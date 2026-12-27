@@ -13,7 +13,7 @@ use std::collections::BTreeSet;
 fn already_ordered(u: Object, out: &Plan) -> bool {
     out.iter().any(|(_, i)| match i {
         Intent::Offered(a) => text(a, "unit") == u.id || text(a, "target") == u.id,
-        Intent::Route(o, ..) | Intent::Stance(o, ..) => o.id == u.id,
+        Intent::Route(o, ..) | Intent::Stance(o, ..) | Intent::Shell(o, _) => o.id == u.id,
         Intent::Interact(o, _, t) => o.id == u.id || t.id == u.id,
         Intent::Drop(..) => false,
     })

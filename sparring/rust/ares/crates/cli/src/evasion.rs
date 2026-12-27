@@ -253,9 +253,10 @@ impl Evasion {
                     .any(|m| m.to.d(u.pos) <= 36 && m.from.d(u.pos) >= 16 * 16)
                 || out.iter().any(|(_, i)| match i {
                     Intent::Offered(a) => text(a, "unit") == u.id,
-                    Intent::Route(o, ..) | Intent::Stance(o, ..) | Intent::Interact(o, ..) => {
-                        o.id == u.id
-                    }
+                    Intent::Route(o, ..)
+                    | Intent::Stance(o, ..)
+                    | Intent::Shell(o, _)
+                    | Intent::Interact(o, ..) => o.id == u.id,
                     Intent::Drop(..) => false,
                 })
             {

@@ -389,7 +389,7 @@ fn committed(out: &Plan, u: Object, b: Object) -> bool {
                 || (text(a, "unit") == b.id
                     && matches!(text(a, "kind"), "sell" | "undeploy" | "deploy"))
         }
-        Intent::Route(o, ..) | Intent::Stance(o, ..) => o.id == u.id,
+        Intent::Route(o, ..) | Intent::Stance(o, ..) | Intent::Shell(o, _) => o.id == u.id,
         Intent::Interact(o, _, d) => o.id == u.id || d.id == u.id,
         Intent::Drop(..) => false,
     })
