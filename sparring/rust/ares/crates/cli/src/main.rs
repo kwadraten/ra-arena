@@ -575,7 +575,7 @@ impl Bot {
         if let Some(file) = &mut self.diagnostics {
             let forecast = self.production.forecast(&turn, 384);
             let n = &self.navigation.report;
-            let mut data = serde_json::json!({"frame":w.frame,"micros":start.elapsed().as_micros(),
+            let mut data = serde_json::json!({"frame":w.frame,"response":economy::response(&turn).label(),"micros":start.elapsed().as_micros(),
              "production":self.production.counts(),"forecast":{"committed":forecast.committed,"due":forecast.due,"income":forecast.income,
              "free":forecast.free,"shortfall":forecast.shortfall,"stalled":forecast.stalled},
              "visibleProjectiles":intel.projectiles.len(),"stableTrajectories":tasks.paths.len(),"publicTimers":intel.timers,

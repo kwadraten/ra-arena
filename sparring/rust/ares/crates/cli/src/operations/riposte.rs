@@ -41,7 +41,10 @@ pub(crate) fn rivals(
     let mut foot = 0;
     let mut code = "E2";
     for c in &know.contacts {
-        let s = t.book.get(&c.code, &c.category, 0, None);
+        let mut s = t.book.get(&c.code, &c.category, 0, None);
+        if c.fixed && t.policy.knobs.on("hostile-bunkers") {
+            s = crate::strategic::garrisoned(t.book, s);
+        }
         if !fights(&s) {
             continue;
         }

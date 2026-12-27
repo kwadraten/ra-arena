@@ -128,10 +128,17 @@ fn insured(t: &Turn) -> bool {
                 t.w.count(&kind_codes(t.book, Kind::Factory)),
                 t.w.count(MINER),
             ))
-        && t.intel
-            .knowledge
-            .primary()
-            .is_none_or(|p| p.grounds <= p.crowd + 2 && worthwhile(p.style.as_ref()))
+        && match response(t) {
+            Reply::AntiFoot | Reply::Hold { infantry: true } => true,
+            // Only withdraw the speculative specialist. The observed crowd
+            // and the guaranteed pickets still use their ordinary thresholds.
+            Reply::AntiArmor | Reply::Grow | Reply::Probe => false,
+            Reply::Hold { infantry: false } | Reply::Unknown => t
+                .intel
+                .knowledge
+                .primary()
+                .is_none_or(|p| p.grounds <= p.crowd + 2 && worthwhile(p.style.as_ref())),
+        }
 }
 
 fn need(t: &Turn) -> Option<Need> {

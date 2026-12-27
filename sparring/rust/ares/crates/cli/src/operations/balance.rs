@@ -1,6 +1,6 @@
 //! Forces on two sides, grouped by type, for the Lanchester model.
 use crate::rules::Stats;
-use ares_strategy::lanchester::{EngagementContext, ForceEntry, evaluate};
+use ares_strategy::lanchester::{EngagementContext, ForceEntry, evaluate, evaluate_with_survival};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, Default)]
@@ -72,5 +72,31 @@ impl Force {
         let (foe, _) = foe.entries(200);
         let p = evaluate(&own, &foe, &EngagementContext::default());
         (p.win_prob_bps, p.own_remaining_value * 100 / value.max(1))
+    }
+
+    pub fn guards_ground(&self) -> bool {
+        self.ranks
+            .values()
+            .any(|(s, _)| s.lanchester_profile(0).can_hit_ground)
+    }
+
+    /// Expected output after the guards fall. Each rank keeps its own
+    /// fraction of firepower, even when escorts take all the losses.
+    pub fn assault(&self, foe: &Self, output: impl Fn(&Stats) -> i64) -> (u32, i64, i64) {
+        let (own, value) = self.entries(1);
+        let (foe, _) = foe.entries(200);
+        let mut left = vec![0; own.len()];
+        let p = evaluate_with_survival(&own, &foe, &EngagementContext::default(), &mut left);
+        let damage = self
+            .ranks
+            .values()
+            .zip(left)
+            .map(|((s, r), bps)| output(s) * i64::from(r.n) * bps / 10_000)
+            .sum();
+        (
+            p.win_prob_bps,
+            p.own_remaining_value * 100 / value.max(1),
+            damage,
+        )
     }
 }

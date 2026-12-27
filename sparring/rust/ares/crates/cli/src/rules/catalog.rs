@@ -14,8 +14,8 @@ pub enum Kind {
     ConYard,
     /// Power plant: building with positive `Power`.
     Power,
-    /// Refinery: building with a single unloading point (`DockUnload=yes` and
-    /// `NumberOfDocks=1`).
+    /// Refinery: a single unloading point or the deployed crew mine.
+    /// Use `Book::deposits_at` to check where a hauler can unload.
     Refinery,
     /// Infantry producer: building with `Factory=InfantryType`.
     Barracks,
@@ -281,7 +281,7 @@ fn facts_for(code: &str, entry: &Entry, registered: &'static str, book: &Book) -
         Kind::ConYard
     } else if s.power > 0 {
         Kind::Power
-    } else if entry.accepts_cargo {
+    } else if entry.accepts_cargo || book.mine_host(code) {
         Kind::Refinery
     } else if s.factory == "infantry" {
         Kind::Barracks

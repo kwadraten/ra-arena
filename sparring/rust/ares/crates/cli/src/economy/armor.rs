@@ -113,9 +113,12 @@ pub(super) fn premature(t: &Turn, code: &str) -> bool {
         return false;
     }
     let (behind, _, near) = look(t);
-    // An engine-run house owns more tanks from its first wave to its last.
-    // Only the income closes that gap, so growth pauses for a wave alone.
-    behind && (near || !(t.policy.knobs.on("engine-workers") && engine::mechanical(t)))
+    // A distant gap can be closed with income, but nearby armor takes priority.
+    behind
+        && (near
+            || !(t.policy.knobs.on("engine-workers")
+                && engine::growth(t)
+                && (!engine::adaptive(t) || dock || worker)))
 }
 
 pub(super) fn request(t: &Turn, p: &Production) -> Option<(u8, String)> {

@@ -113,23 +113,36 @@ impl Commander {
                 .sum::<i64>();
             // A crowd that is out of sight for a moment has not gone away.
             self.dread = self.dread.max(foe);
-            let foe = self.dread;
+            let Some(foe) = crate::economy::wave_opposition(
+                t,
+                soldier.speed,
+                heart.d(seat).isqrt(),
+                one,
+                self.dread,
+            ) else {
+                return;
+            };
             let all = crowd(
                 body.iter()
                     .map(|m| power(m.s, m.u.hp.unwrap_or(100), &soldier)),
             );
             self.stats.wave = Some((body.len(), all, foe));
             let price = crate::strategic::price(soldier);
-            if crate::economy::guarded(t)
-                || !departs(
-                    body.len(),
-                    quota(price) * 2 / 3,
-                    t.w.frame,
-                    !t.map.atlas.unsettled,
-                    all,
-                    foe,
-                )
-            {
+            // A continuously scouted production site offers a shorter
+            // opening. Keep the same power, reach and minimum-size checks.
+            let target = if crate::economy::response(t) == crate::economy::Reply::Probe {
+                quota(price) / 2
+            } else {
+                quota(price) * 2 / 3
+            };
+            if !departs(
+                body.len(),
+                target,
+                t.w.frame,
+                !t.map.atlas.unsettled,
+                all,
+                foe,
+            ) {
                 return;
             }
             self.wave = Wave::March;

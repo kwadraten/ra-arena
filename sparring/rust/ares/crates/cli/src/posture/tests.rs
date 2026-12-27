@@ -191,6 +191,68 @@ fn one_toggle_then_release_once_and_confirm_mobility() {
     assert!(s.play(v("GGI", 7, true)).is_empty());
 }
 
+fn idle_guard(code: &str, tick: u32) -> Value {
+    let mut obs = v(code, tick, false);
+    obs["enemies"] = json!([]);
+    let u = &mut obs["units"][0];
+    u["mission"] = json!("Guard");
+    u["deployed"] = json!(true);
+    u["moving"] = json!(false);
+    u["targetInRange"] = json!(false);
+    u["canFireAtTarget"] = json!(false);
+    obs
+}
+
+#[test]
+fn idle_rifles_recover_after_losing_the_deployment_track() {
+    for code in ["E1", "GGI"] {
+        let mut s = Test::default();
+        let (orders, tasks) = s.step(idle_guard(code, 0), false, true);
+        assert_eq!(orders, ["d0"], "{code}");
+        assert_eq!(tasks.events, ["release_claim"], "{code}");
+        assert!(s.play(idle_guard(code, 1)).is_empty(), "{code} animation");
+        let (_, tasks) = s.step(v(code, 2, true), false, true);
+        assert_eq!(tasks.events, ["mobility_offer_returned"], "{code}");
+        assert!(s.play(v(code, 3, true)).is_empty(), "{code} cooldown");
+    }
+}
+
+#[test]
+fn recovery_does_not_interrupt_an_order_or_toggle_on_missing_move_alone() {
+    for case in [
+        "animation",
+        "unknown",
+        "capture",
+        "moving",
+        "target",
+        "fire",
+        "near",
+        "locked",
+        "field",
+        "no offer",
+    ] {
+        let mut obs = idle_guard(if case == "field" { "DESO" } else { "E1" }, 0);
+        match case {
+            "animation" => obs["units"][0]["deployed"] = json!(false),
+            "unknown" => obs["units"][0]["deployed"] = Value::Null,
+            "capture" => obs["units"][0]["mission"] = json!("Capture"),
+            "moving" => obs["units"][0]["moving"] = json!(true),
+            "target" => obs["units"][0]["targetInRange"] = json!(true),
+            "fire" => obs["units"][0]["canFireAtTarget"] = json!(true),
+            "near" => obs["enemies"] = json!([enemy("I", "infantry", 15)]),
+            "no offer" => obs["actions"] = json!([]),
+            _ => {}
+        }
+        assert!(
+            Test::default()
+                .step(obs, case == "locked", true)
+                .0
+                .is_empty(),
+            "{case}"
+        );
+    }
+}
+
 #[test]
 fn ordinary_crush_window_differs_by_posture() {
     for (code, x, should) in [

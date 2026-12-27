@@ -499,7 +499,35 @@ impl Posture {
                 };
             match prior {
                 None => {
-                    if save(u) {
+                    // Overlapping infantry can lose their track while deployed.
+                    // Recover only a confirmed, idle stance with no local fight.
+                    if matches!(
+                        crate::knowledge::posture_unit(u.code),
+                        Some(
+                            crate::knowledge::PostureUnit::Rifle
+                                | crate::knowledge::PostureUnit::Ggi
+                        )
+                    ) && s.deployer
+                        && s.deploy_fire
+                        && u.raw["deployed"] == true
+                        && u.raw["mission"] == "Guard"
+                        && u.raw["moving"] == false
+                        && u.raw["targetInRange"] == false
+                        && u.raw["canFireAtTarget"] == false
+                        && !w.actions(u).any(|a| a["kind"] == "move")
+                        && !t.intel.targets.iter().any(|e| {
+                            e.enemy
+                                && within(
+                                    u.pos,
+                                    e.object.pos,
+                                    s.deployed.range.max(s.primary.range),
+                                )
+                        })
+                        && danger(t, &s, u.pos) == 0
+                        && let Some(a) = toggle()
+                    {
+                        claim(a, State::Releasing { at: now }, None, "release_claim");
+                    } else if save(u) {
                         if let Some((a, p)) = shift(t, u, &s, false) {
                             claim(
                                 a,

@@ -20,10 +20,12 @@ Ares 是 RA Arena 的独立主办方陪练。长期目标是十国均可用，�
 - `seats` 把 `ares_strategy::seat` 的出生点后验写入 `atlas.opposite` 与 `atlas.leads`。只使用公开的地图尺寸、己方起点和侦察结果。位置未定时，依赖方向的模块按后验质量降权。
 - `ares_strategy::style` 维护步兵突袭、装甲、航空和经济等风格的后验。`headcount` 记录对方步兵的见到与阵亡数，失视后只缓慢衰减。二者供 `economy::specialist`、`economy::muster` 与 `outpost::fortify` 决定提前投入的程度。
 - `fronts::wave`、`fronts::mass`、`fronts::flank` 和 `operations::riposte` 共用按平方律计算的战力。首波步兵、集中防守、分线进攻和反攻都先比较双方战力再行动。对方有人驻守的碉堡由 `strategic::garrisoned` 按满员计入。
-- `fronts::flank` 只抽调守线所需之外的兵力。守线对新增士兵有优先权，进攻线从 `navigation::corridors` 预算的路线中选择离敌军主力最远的一条。
+- `fronts::flank` 按机动性排序，对留守和出击两组分别推演。小部队逐个检查切分位置，大部队二分搜索并在不满足条件时有限补查。每个兵种按模拟战后的剩余生命比例折算拆除火力。警报、目标消失或打击能力丧失时释放队员。进攻线从 `navigation::corridors` 预算的路线中选择离敌军主力最远的一条。
 - `playbook` 是唯一按地图名称取值的模块。它只把展开位置、中央矿区和油井写入 `atlas` 的 `camp`、`heart`、`wells`、`islets`，其余模块不读取地图名称。没有对应条目时这些字段为空，流程与通用开局相同。
 - `economy::harbour` 决定岛屿局的科技顺序和舰队构成，`airsea::pack` 把舰队当作一个整体移动，`airsea::landing` 安排渡海、集合、登陆和搜索残敌。三者用同一套平方律战力，登陆队出发时舰队随之开路。`airsea::blockade` 管理封锁敌方船厂的海豚，这些海豚不参与本岛防守。`airsea::decks` 为航空母舰选择目标和射击阵位，`airsea::basin` 判定舰船实际可达的相连水面。`airsea::swimmers` 只管海豹部队，`airsea::outing` 用一艘登陆艇运工程师占领小岛油井，何时购买由 `harbour` 决定。
-- `economy::engine` 根据公开的 `players[].human` 判断对手是否由引擎托管。此类对手资金雄厚但出兵节奏固定，首波和矿车下限据此分支。
+- `economy::engine` 通过 `memory::tempo` 的分玩家观测、风格后验与已见兵种决定首波距离、扩张和登陆。仅在关闭 `adaptive-opponent` 时使用旧的身份判断。独立的经济推断仍保留对引擎收入和生产机制的建模。
+- `rules::catalog` 将已部署且规则确认有采矿工人的矿场也归入 `Kind::Refinery`，用于首矿和工业前置判断。普通采矿车能否卸矿仍由 `Book::deposits_at` 单独判定，移动矿车保持工人分类。
+- `memory::behavior` 分玩家维护近期可见部队和基地观察点。`economy::engine::Reply` 将这些信号与慢速增兵估计、已知防御和兵种后验合并，供 `muster`、`specialist`、`growth` 和 `fronts::wave` 使用。偏好不持有资源或单位，生产和执行仍走原有仲裁。离线配对工具只读结果，训练标签、对手名称和搜索队列不进入运行时。
 
 ## 边界与编译图
 

@@ -135,7 +135,7 @@ impl Book {
 
 #[cfg(test)]
 mod tests {
-    use crate::rules::tests::compile;
+    use crate::rules::{Kind, Role, tests::compile};
 
     const PAIR: &str = "\
 [General]
@@ -174,6 +174,27 @@ SlaveReloadRate=24
         // 3 cells: road = 76 frames. Payload = 3 * 4; period =
         // 3 * 150 + 2 * 76 + 24 = 626.
         assert_eq!(b.mine_cycle(3), Some((12, 626)));
+    }
+
+    #[test]
+    fn deployed_mine_is_a_refinery_but_not_a_hauler_dock() {
+        let b = compile(&format!(
+            "{PAIR}[BuildingTypes]\n10=DEPOT\n[DEPOT]\nDockUnload=yes\nNumberOfDocks=1\n\
+             [HARV]\nHarvester=yes\nDock=DEPOT,HOST\n"
+        ));
+        assert!(b.codes_of_kind(Kind::Refinery).iter().any(|c| c == "HOST"));
+        assert!(b.catalog().facts("HOST").is_economy);
+        assert_eq!(b.role("MB"), Role::Miner);
+        assert_ne!(b.kind("MB"), Kind::Refinery);
+        assert!(b.deposits_at("HARV", "DEPOT"));
+        assert!(!b.deposits_at("HARV", "HOST"));
+    }
+
+    #[test]
+    fn deployment_links_without_workers_do_not_make_a_refinery() {
+        let b = compile(&format!("{PAIR}[SLAVE]\nSlaved=no\n"));
+        assert!(!b.mine_host("HOST"));
+        assert_ne!(b.kind("HOST"), Kind::Refinery);
     }
 
     #[test]

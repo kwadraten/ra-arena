@@ -207,6 +207,19 @@ pub fn evaluate(
     enemy: &[ForceEntry],
     ctx: &EngagementContext,
 ) -> BattlePrediction {
+    evaluate_with_survival(own, enemy, ctx, &mut [])
+}
+
+/// As in `evaluate`, optionally returning the fraction of each friendly
+/// entry's initial hit points left in basis points, in input order. Damage
+/// to an escort must not be charged to a surviving siege unit, or vice versa.
+pub fn evaluate_with_survival(
+    own: &[ForceEntry],
+    enemy: &[ForceEntry],
+    ctx: &EngagementContext,
+    survival: &mut [i64],
+) -> BattlePrediction {
+    survival.fill(0);
     if own.is_empty() && enemy.is_empty() {
         return BattlePrediction::default();
     }
@@ -223,6 +236,11 @@ pub fn evaluate(
         };
     }
     if enemy.is_empty() {
+        for (slot, e) in survival.iter_mut().zip(own) {
+            if e.count_hundredths > 0 {
+                *slot = BPS;
+            }
+        }
         let o_val: i64 = own
             .iter()
             .map(|e| i64::from(e.profile.cost.max(0)) * i64::from(e.count_hundredths) / 100)
@@ -386,6 +404,10 @@ pub fn evaluate(
         if own_hp[i] > 0 && full > 0 {
             let val = i64::from(e.profile.cost.max(0)) * i64::from(e.count_hundredths) / 100;
             own_rem_val += val * own_hp[i] / full;
+            if let Some(slot) = survival.get_mut(i) {
+                let before = full * i64::from(e.hp_pct.clamp(1, 100)) / 100;
+                *slot = (own_hp[i] * BPS / before.max(1)).min(BPS);
+            }
         }
     }
     let mut enemy_rem_val = 0_i64;
@@ -555,6 +577,24 @@ mod tests {
             vs_ground_dps: [180; ARMOR_COUNT],
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn surviving_fire_is_tracked_per_rank_and_reset_between_battles() {
+        let mut gun = tank();
+        gun.vs_ground_dps[5] = 100_000;
+        gun.vs_ground_dps[4] = 0;
+        let own = [ForceEntry::single(tank(), 1), ForceEntry::single(flak(), 1)];
+        let enemy = [ForceEntry::single(gun, 1)];
+        let mut left = [0; 2];
+        let ctx = EngagementContext::default();
+        let p = evaluate_with_survival(&own, &enemy, &ctx, &mut left);
+        assert_eq!(left, [0, 10_000]);
+        assert_eq!(p, evaluate(&own, &enemy, &ctx));
+        evaluate_with_survival(&own, &[], &ctx, &mut left);
+        assert_eq!(left, [10_000, 10_000]);
+        evaluate_with_survival(&[], &enemy, &ctx, &mut left);
+        assert_eq!(left, [0, 0]);
     }
 
     #[test]
