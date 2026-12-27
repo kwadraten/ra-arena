@@ -2,7 +2,7 @@
 //! map size, the own start and public sightings are used. No map is known.
 use crate::{
     geography::Geography,
-    rules::{Book, Kind},
+    rules::{Book, Kind, Role},
     world::*,
 };
 use ares_strategy::seat::{Extent, SeatBelief};
@@ -13,6 +13,14 @@ const REFRESH: u32 = 64;
 const EARLY: u32 = 4_096;
 /// Units met together count once.
 const PARTY: i32 = 8 * 8;
+/// Own fighters that stand on a guess and see no building settle it.
+const WITNESS: usize = 3;
+/// How far from the guess they may stand.
+const STAND: i32 = 7 * 7;
+/// Rival buildings this close keep the guess open.
+const CLUE: i32 = 16 * 16;
+/// Workers and buildings met at different places.
+const TRACES: usize = 8;
 /// Published seats besides the own one.
 const SEATS: usize = 5;
 
@@ -24,6 +32,15 @@ pub struct Seats {
     home: Option<Cell>,
     refreshed: u32,
     met: Vec<Cell>,
+    traces: Vec<Cell>,
+}
+
+/// The building belongs to a base. Captured civil ones stand anywhere.
+fn native(kind: Kind) -> bool {
+    matches!(
+        kind,
+        Kind::Power | Kind::Radar | Kind::Lab | Kind::Repair | Kind::Superweapon | Kind::Dock
+    )
 }
 
 impl Seats {
@@ -71,7 +88,31 @@ impl Seats {
         }
         map.atlas.unsettled = belief.confirmed().is_none();
         self.refreshed = w.frame;
+        let foes = || w.targets.values().filter(|o| w.hostile.contains(o.id));
+        let clues = foes()
+            .filter(|o| native(book.kind(o.code)))
+            .map(|o| o.pos)
+            .collect::<Vec<_>>();
+        let troops = w
+            .units
+            .iter()
+            .filter(|u| matches!(u.category, "vehicle" | "infantry"))
+            .map(|u| u.pos)
+            .collect::<Vec<_>>();
         belief.search(|(x, y)| {
+            // Cliffs and water around a guess are never lit, but a column that
+            // stands there would have seen a base long ago.
+            let at = Cell(x, y);
+            if troops
+                .iter()
+                .filter(|p| p.d(at) <= STAND)
+                .take(WITNESS)
+                .count()
+                == WITNESS
+                && clues.iter().all(|p| p.d(at) > CLUE)
+            {
+                return true;
+            }
             // A base covers a dozen cells in each direction, so six of nine
             // probes decide. Asking for all of them would keep a seat alive
             // whose far side the scout never lit or that touches the border.
@@ -79,8 +120,18 @@ impl Seats {
             let probes = (-1..=1).flat_map(|i| (-1..=1).map(move |j| (4 * i, 4 * j)));
             probes.filter(|(dx, dy)| seen(*dx, *dy)).count() >= 6
         });
+        for o in foes() {
+            if (book.has_role(o.code, Role::Miner) || native(book.kind(o.code)))
+                && o.pos.d(w.home) > 24 * 24
+                && self.traces.len() < TRACES
+                && self.traces.iter().all(|p| p.d(o.pos) > PARTY)
+            {
+                self.traces.push(o.pos);
+                belief.trace((o.pos.0, o.pos.1));
+            }
+        }
         if w.frame <= EARLY {
-            for o in w.targets.values().filter(|o| w.hostile.contains(o.id)) {
+            for o in foes() {
                 if o.category != "building"
                     && o.pos.d(w.home) > 24 * 24
                     && self.met.len() < 6
@@ -188,6 +239,42 @@ mod tests {
             assert_eq!(g.atlas.opposite == Some(Cell(70, 60)), fixed, "{code}");
             step(&mut s, &mut g, &view(4096, json!([]), json!([])));
             assert_eq!(g.atlas.opposite == Some(Cell(70, 60)), fixed, "{code}");
+        }
+    }
+
+    #[test]
+    fn a_column_on_the_guess_settles_it_unless_a_rival_plant_stands_there() {
+        for (plant, moves) in [(false, true), (true, false)] {
+            let (mut s, mut g) = (Seats::default(), Geography::default());
+            s.announce(&json!({"map":{"width":80,"height":70}}));
+            for frame in [0, 64] {
+                step(&mut s, &mut g, &view(frame, json!([]), json!([])));
+            }
+            let first = g.atlas.opposite.unwrap();
+            let foe = if plant {
+                json!([{"id":"e1","type":"GAPOWR","x":first.0 + 5,"y":first.1,"category":"building"}])
+            } else {
+                json!([])
+            };
+            let mut v = view(6_000, foe, json!([]));
+            // Two men may be a patrol that has just arrived.
+            for n in 0..2 {
+                v["units"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id":format!("t{n}"),"type":"E2",
+                    "x":first.0 + n,"y":first.1 + 2,"category":"infantry"}));
+            }
+            step(&mut s, &mut g, &v);
+            assert_eq!(g.atlas.opposite, Some(first), "two are not enough");
+            v["frame"] = json!(6_064);
+            v["units"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"t9","type":"E2",
+                "x":first.0 - 1,"y":first.1 + 1,"category":"infantry"}));
+            step(&mut s, &mut g, &v);
+            assert_eq!(g.atlas.opposite != Some(first), moves, "plant {plant}");
         }
     }
 

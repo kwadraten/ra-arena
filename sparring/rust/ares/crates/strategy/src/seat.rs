@@ -15,6 +15,8 @@ const APART: i32 = 24;
 const BORDER: i32 = 7;
 /// Usual distance of early pickets from their own base.
 const NEAR: i32 = 18;
+/// Usual distance of a worker or a building from the middle of its base.
+const WORK: i32 = 20;
 /// Two published seats describe different bases.
 const DISTINCT: i32 = 18;
 
@@ -167,13 +169,23 @@ impl SeatBelief {
     /// A rival soldier or vehicle in the field. Early on most of them stand
     /// near their own base, the others may be anywhere.
     pub fn meet(&mut self, at: Cell) {
+        self.weigh(at, NEAR, 4);
+    }
+
+    /// A rival worker, or a building that produces nothing. Both stay close to
+    /// a base for the whole game, so they count far more than a soldier.
+    pub fn trace(&mut self, at: Cell) {
+        self.weigh(at, WORK, 24);
+    }
+
+    fn weigh(&mut self, at: Cell, near: i32, gain: u64) {
         if self.confirmed.is_some() {
             return;
         }
-        let reach = u64::from(NEAR.unsigned_abs().pow(2));
+        let reach = u64::from(near.unsigned_abs().pow(2));
         for g in &mut self.guesses {
             let d = u64::from(distance2(g.at, at).unsigned_abs());
-            g.mass = g.mass * (reach + 4 * reach * reach / (reach + d)) / reach;
+            g.mass = g.mass * (reach + gain * reach * reach / (reach + d)) / reach;
         }
         self.normalize();
     }
@@ -367,5 +379,30 @@ mod tests {
         for (w, h) in [(0, 70), (80, -1), (600, 70), (15, 40)] {
             assert_eq!(Extent::new(w, h), None, "{w}x{h}");
         }
+    }
+
+    #[test]
+    fn a_worker_moves_the_belief_more_than_a_soldier() {
+        let at = (30, 60);
+        let near = |b: &SeatBelief| b.support(at);
+        let base = SeatBelief::new(extent(), HOME);
+        let (mut soldier, mut worker) = (base.clone(), base.clone());
+        soldier.meet(at);
+        worker.trace(at);
+        assert!(near(&base) < near(&soldier));
+        assert!(near(&soldier) < near(&worker));
+        // A place that has been searched stays empty.
+        let mut searched = base;
+        searched.search(|p| distance2(p, at) <= SPREAD * SPREAD);
+        searched.trace(at);
+        assert_eq!(searched.support(at), 0);
+    }
+
+    #[test]
+    fn a_confirmed_seat_ignores_later_traces() {
+        let mut b = SeatBelief::new(extent(), HOME);
+        b.confirm(Some((40, 60)));
+        b.trace((90, 40));
+        assert_eq!(b.seats(3), vec![((40, 60), UNIT)]);
     }
 }
