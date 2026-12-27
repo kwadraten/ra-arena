@@ -210,6 +210,7 @@ pub const MODULES: &[&str] = &[
     "one-sale",
     "lifeline",
     "orphan-pack",
+    "hover-prey",
     "robot-power",
     "yard-shelter",
     "lurker-hunt",

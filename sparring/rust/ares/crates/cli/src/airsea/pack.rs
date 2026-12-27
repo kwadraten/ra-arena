@@ -132,9 +132,13 @@ fn post(t: &Turn, foe: Option<Cell>, weak: bool) -> Option<Cell> {
         })
 }
 
+/// Whether a ship can sink it. Robot tanks and swimmers count while they cross
+/// the water: six robots once shot four carriers beside a pack that did not
+/// see a ship in them.
 pub(super) fn afloat(t: &Turn, e: &Target) -> bool {
+    let crosses = t.policy.knobs.on("hover-prey") && water(t.map, e.center());
     e.enemy
-        && e.stats.naval
+        && (e.stats.naval || crosses)
         && !e.stats.building
         && !e.stats.air
         // A transport on the beach is still within reach from the water.
@@ -665,9 +669,17 @@ mod tests {
     /// Dolphins that nobody else may send away, and the farthest cell to which
     /// one of them sails.
     fn waits(yard: bool, switches: &[&str]) -> (usize, i32) {
+        let (held, far, _) = meets(yard, &[], switches);
+        (held, far)
+    }
+
+    /// The same with enemy units at these places, and how many are hunted.
+    fn meets(yard: bool, robots: &[(i32, i32)], switches: &[&str]) -> (usize, i32, usize) {
         let book = crate::rules::tests::compile(
-            "[VehicleTypes]\n1=DLPH\n[BuildingTypes]\n1=GACNST\n2=GAYARD\n3=NAYARD\n\
-             [DLPH]\nStrength=200\nNaval=yes\nSpeed=8\nMovementZone=Water\nSpeedType=Float\n\
+            "[VehicleTypes]\n1=DLPH\n2=ROBO\n[BuildingTypes]\n1=GACNST\n2=GAYARD\n3=NAYARD\n\
+             [ROBO]\nStrength=180\nCost=600\nPrimary=Zap\n[Zap]\nDamage=60\nROF=60\nRange=6\n\
+             Warhead=Wave\nProjectile=Sonic\n[Wave]\nVerses=100%,100%,100%,100%,80%,80%,100%,60%,60%,100%,100%\n\
+             [Sonic]\nAG=yes\n[DLPH]\nPrimary=Zap\nStrength=200\nNaval=yes\nSpeed=8\nMovementZone=Water\nSpeedType=Float\n\
              [GACNST]\nStrength=1000\nFactory=BuildingType\nConstructionYard=yes\n\
              [GAYARD]\nStrength=1000\nNaval=yes\nFactory=UnitType\n\
              [NAYARD]\nStrength=1000\nNaval=yes\nFactory=UnitType\n",
@@ -684,9 +696,17 @@ mod tests {
             houses.push(serde_json::json!({"id":"y","type":"GAYARD",
                 "category":"building","x":14,"y":5,"health":100}));
         }
+        let mut foes = vec![
+            serde_json::json!({"id":"e","type":"NAYARD","category":"building",
+            "x":60,"y":5,"health":100}),
+        ];
+        foes.extend(robots.iter().enumerate().map(|(i, p)| {
+            serde_json::json!({"id":format!("r{i}"),"type":"ROBO","category":"vehicle",
+                "x":p.0,"y":p.1,"health":100})
+        }));
         let v = serde_json::json!({"tick":1,"frame":16,"rally":[5,5],"units":units,
             "actions":[],"buildings":houses,"terrain":[],"neutralBuildings":[],"production":[],
-            "enemies":[{"id":"e","type":"NAYARD","category":"building","x":60,"y":5,"health":100}],
+            "enemies":foes,
             "exploredTerrain":(0..12).map(|y| serde_json::json!({"x":0,"y":y,
                 "cells":format!("{}{}{}", "0".repeat(12), "2".repeat(43), "0".repeat(15))}))
                 .collect::<Vec<_>>()});
@@ -718,7 +738,22 @@ mod tests {
                 _ => None,
             })
             .max();
-        (tasks.occupied.len(), far.unwrap_or(0))
+        let hunts = |e: &&&str| matches!(**e, "pack_hunt" | "pack_ram");
+        (
+            tasks.occupied.len(),
+            far.unwrap_or(0),
+            tasks.events.iter().filter(hunts).count(),
+        )
+    }
+
+    #[test]
+    fn robots_on_the_water_are_prey() {
+        assert_eq!(meets(true, &[(34, 5)], &[]).2, 4);
+        assert_eq!(meets(true, &[], &[]).2, 0);
+        assert_eq!(meets(true, &[(8, 5)], &[]).2, 0, "ashore no ship helps");
+        assert_eq!(meets(true, &[(54, 5)], &[]).2, 0, "too far away");
+        let off = ["--ablate", "hover-prey"];
+        assert_eq!(meets(true, &[(34, 5)], &off).2, 0);
     }
 
     #[test]
