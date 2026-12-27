@@ -191,8 +191,12 @@ pub(crate) fn crowd(t: &Turn) -> usize {
 /// Riflemen to expect. Where the country drills conscripts, the first wave of
 /// thirteen robots met twenty-eight of them and was gone in a thousand frames.
 /// Until somebody has counted them, half of that is a fair guess.
-fn expected(seen: usize, horde: bool) -> usize {
-    seen.max(if horde { 14 } else { 0 })
+///
+/// The guess only matters for a landing. Before the second refinery and the
+/// robot control stand it bought three commandos and Tanya against a rival who
+/// built submarines, and the refinery came three thousand frames late.
+fn expected(seen: usize, horde: bool, lands: bool) -> usize {
+    seen.max(if horde && lands { 14 } else { 0 })
 }
 
 /// Commandos for the next landing. One of them drops a rifleman every ten
@@ -714,6 +718,7 @@ fn fleet(t: &Turn) -> Fleet {
         crowd: expected(
             t.intel.crowd,
             horde && t.policy.knobs.on("seal-wave") && t.policy.knobs.on("horde-escort"),
+            n(CONTROL) > 0 && count_kind(t.w, t.book, Kind::Refinery) >= 2,
         ),
         tanya: t.w.count(&[TANYA]) > 0,
         siege: if t.policy.knobs.on("jet-hunt") && wings(t) {
@@ -1398,8 +1403,11 @@ mod tests {
         let crowd = Fleet { crowd: 24, ..f };
         assert!(picks(crowd).contains(&COMMANDO) && picks(crowd).contains(&TANYA));
         assert_eq!((squad(0), squad(8), squad(24), squad(90)), (3, 4, 7, 7));
-        assert_eq!(squad(expected(0, true)), 5, "before the first look");
-        assert_eq!((expected(0, false), expected(30, true)), (0, 30));
+        assert_eq!(squad(expected(0, true, true)), 5, "before the first look");
+        assert_eq!(expected(0, false, true), 0);
+        assert_eq!(expected(30, true, true), 30);
+        assert_eq!(expected(0, true, false), 0, "the economy comes first");
+        assert_eq!(expected(30, false, false), 30, "they are here");
         let full = Fleet {
             commandos: 7,
             tanya: true,
