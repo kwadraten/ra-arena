@@ -97,7 +97,11 @@ impl Reply {
             };
         }
         if b.infantry {
-            return Self::AntiFoot;
+            return if b.staged {
+                Self::Unknown
+            } else {
+                Self::AntiFoot
+            };
         }
         // A fast positive sighting can veto the slow channel. It cannot
         // contradict a measured recruitment surge or erase remembered guns.
@@ -122,7 +126,7 @@ impl Reply {
 }
 
 pub(crate) fn response(t: &Turn) -> Reply {
-    if !adaptive(t) || !t.policy.knobs.on("early-response") {
+    if t.w.frame < t.policy.response_from || !adaptive(t) || !t.policy.knobs.on("early-response") {
         return Reply::Unknown;
     }
     rival(t).map_or(Reply::Unknown, Reply::select)
@@ -204,6 +208,8 @@ mod tests {
         let mut p = Estimate::default();
         p.behavior.infantry = true;
         assert_eq!(Reply::select(&p), Reply::AntiFoot);
+        p.behavior.staged = true;
+        assert_eq!(Reply::select(&p), Reply::Unknown);
         p.behavior.pressure = true;
         assert_eq!(Reply::select(&p), Reply::Hold { infantry: true });
         assert!(Reply::select(&p).stops_wave());
@@ -237,18 +243,17 @@ mod tests {
         let w = World::read(&view).unwrap();
         let mut registry = Registry::default();
         let ids = registry.advance(&w, &book);
-        for (off, stopped) in [
+        for (args, stopped) in [
             ("", true),
-            ("engine-storm", true),
-            ("adaptive-opponent", false),
-            ("early-response", false),
+            ("--ablate engine-storm", true),
+            ("--ablate adaptive-opponent", false),
+            ("--ablate early-response", false),
+            ("--response-from 3201", false),
+            ("--response-from 3200", true),
+            ("--response-from 3199", true),
+            ("--response-from 3200 --ablate early-response", false),
         ] {
-            let args = if off.is_empty() {
-                vec![]
-            } else {
-                vec!["--ablate", off]
-            };
-            let policy = Options::parse(args.into_iter().map(Into::into))
+            let policy = Options::parse(args.split_whitespace().map(Into::into))
                 .unwrap()
                 .policy;
             let mut intel = Intel::read(&w, &book, policy);
@@ -267,9 +272,9 @@ mod tests {
             assert_eq!(
                 muster::wave_opposition(&turn, 16, 40, 10, 20).is_none(),
                 stopped,
-                "off={off}"
+                "args={args}"
             );
-            assert_eq!(muster::gathering(&turn) == 0, stopped, "off={off}");
+            assert_eq!(muster::gathering(&turn) == 0, stopped, "args={args}");
         }
     }
 

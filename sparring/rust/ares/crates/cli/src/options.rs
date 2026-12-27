@@ -443,6 +443,8 @@ pub struct Policy {
     pub redeploy: Option<bool>,
     pub short_game: Option<bool>,
     pub experimental_entry: bool,
+    /// Observe from the start but delay the experimental decisions.
+    pub response_from: u32,
     pub director_tau: u32,
     pub director_seed: u64,
 }
@@ -523,6 +525,11 @@ impl Options {
                 "--terrain" => o.terrain = Some(read()?.into()),
                 "--diagnostics" => o.diagnostics = Some(read()?.into()),
                 "--learn-log" => o.learn_log = Some(read()?.into()),
+                "--response-from" => {
+                    o.policy.response_from = string(read()?)?
+                        .parse()
+                        .map_err(|_| bad("response-from must be a frame in 0..4294967295"))?
+                }
                 "--director-tau" => {
                     o.policy.director_tau = string(read()?)?
                         .parse()
@@ -842,6 +849,9 @@ mod tests {
         assert_eq!(def.policy.director_seed, 0);
 
         for bad_args in [
+            "--response-from -1",
+            "--response-from 4294967296",
+            "--response-from 20 --response-from 30",
             "--director-tau 100001",
             "--director-tau -1",
             "--director-tau abc",

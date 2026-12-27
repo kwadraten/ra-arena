@@ -6,6 +6,8 @@ use super::{Cell, Contact, Kind, SCOUT, Stats, TANK};
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq)]
 pub struct Behavior {
     pub infantry: bool,
+    /// A modest group is still clustered around a visible enemy barracks.
+    pub staged: bool,
     pub armor: bool,
     pub pressure: bool,
     pub expansion: bool,
@@ -35,6 +37,8 @@ impl Behavior {
 #[derive(Debug, Default)]
 pub(crate) struct Sight {
     infantry: usize,
+    soldiers: Vec<Cell>,
+    barracks: Vec<Cell>,
     armor: usize,
     near: usize,
     heavy_near: bool,
@@ -48,6 +52,9 @@ pub(crate) struct Sight {
 impl Sight {
     pub(super) fn site(&mut self, cell: Cell, kind: Kind, guarded: bool) {
         self.guarded |= guarded;
+        if kind == Kind::Barracks {
+            self.barracks.push(cell);
+        }
         self.refineries += usize::from(kind == Kind::Refinery);
         let production = matches!(kind, Kind::Barracks | Kind::Factory);
         if production || matches!(kind, Kind::ConYard | Kind::Refinery | Kind::Economy) {
@@ -61,13 +68,34 @@ impl Sight {
             return;
         }
         let foot = c.category == "infantry" && !s.spy && !s.engineer && !s.demolition;
-        self.infantry += usize::from(foot);
+        if foot {
+            self.infantry += 1;
+            self.soldiers.push(c.cell);
+        }
         self.armor += usize::from(!foot && !s.air && !s.naval && (tank || TANK.contains(&name)));
         self.guarded |= !foot;
         if home.d(c.cell) <= 24 * 24 {
             self.near += 1;
             self.heavy_near |= !foot;
         }
+    }
+
+    /// A garrison is evidence of infantry, but by itself does not warrant
+    /// rushing the radar. Three soldiers outside the production area or any
+    /// contact near home release the precaution immediately. Use a single
+    /// barracks so that two unrelated patrols cannot hide each other.
+    fn staged(&self) -> bool {
+        self.near == 0
+            && (6..10).contains(&self.infantry)
+            && self.soldiers.len() == self.infantry
+            && self.barracks.iter().any(|b| {
+                self.soldiers
+                    .iter()
+                    .filter(|p| b.d(**p) > 8 * 8)
+                    .take(3)
+                    .count()
+                    < 3
+            })
     }
 
     /// Do not join a forward barracks and a remote refinery or combine
@@ -97,7 +125,7 @@ impl Sight {
 
     pub(super) fn diagnostic(&self, b: Behavior) -> serde_json::Value {
         serde_json::json!({
-            "code":b.code(), "infantry":b.infantry, "armor":b.armor, "pressure":b.pressure,
+            "code":b.code(), "infantry":b.infantry, "staged":b.staged, "armor":b.armor, "pressure":b.pressure,
             "expansion":b.expansion, "light":b.light, "inspectedFrames":self.inspected,
             "seen":{"infantry":self.infantry,"armor":self.armor,"near":self.near,
                 "miners":self.miners,"refineries":self.refineries,"guarded":self.guarded}
@@ -169,6 +197,7 @@ impl Watch {
         s.inspected = if base.is_some() { now - self.start } else { 0 };
         Behavior {
             infantry,
+            staged: complete && infantry && s.staged(),
             armor,
             pressure,
             expansion,
@@ -192,6 +221,41 @@ mod tests {
         s.site(Cell(50, 50), Kind::Factory, false);
         s.site(Cell(56, 50), Kind::Refinery, false);
         s
+    }
+
+    #[test]
+    fn a_guard_at_a_barracks_is_not_an_outgoing_column() {
+        let mut watch = Watch::default();
+        let mut s = Sight {
+            infantry: 6,
+            soldiers: vec![Cell(58, 50); 6],
+            ..Default::default()
+        };
+        s.site(Cell(50, 50), Kind::Barracks, false);
+        watch.sample(0, &mut s, true);
+        let at_home = watch.sample(64, &mut s, true);
+        assert!(at_home.infantry && at_home.staged);
+        assert!(!watch.sample(80, &mut s, false).staged, "truncated view");
+        s.near = 1;
+        assert!(!watch.sample(96, &mut s, true).staged, "near us");
+        s.near = 0;
+        s.soldiers[..2].fill(Cell(59, 50));
+        assert!(watch.sample(112, &mut s, true).staged);
+        s.soldiers[2] = Cell(59, 50);
+        s.site(Cell(67, 50), Kind::Barracks, false);
+        assert!(!watch.sample(128, &mut s, true).staged, "three march out");
+        s.soldiers.fill(Cell(50, 50));
+        assert!(watch.sample(144, &mut s, true).staged, "returned");
+        s.infantry = 10;
+        s.soldiers.resize(10, Cell(50, 50));
+        assert!(!watch.sample(160, &mut s, true).staged, "large crowd");
+        s.infantry = 6;
+        s.soldiers.truncate(6);
+        s.barracks.clear();
+        assert!(
+            !watch.sample(176, &mut s, true).staged,
+            "no visible barracks"
+        );
     }
 
     #[test]
