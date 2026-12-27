@@ -39,6 +39,9 @@ pub(super) struct Swimmers {
 
 /// Men that may be spent on the search for the enemy base.
 const SCOUTS: usize = 2;
+/// Men who stay at home meanwhile. The first boats full of conscripts arrive
+/// about when the first commando would be on the far side of the sea.
+const GUARD: usize = 2;
 
 /// The man who looks for the enemy while nobody knows where he lives. Without
 /// that neither a ship nor a landing has a goal. Men in one cell cannot be told
@@ -126,7 +129,7 @@ impl Swimmers {
         self.out &= away;
         let search = (t.map.atlas.opposite)
             .filter(|_| t.map.atlas.unsettled && t.policy.knobs.on("sea-scout"))
-            .filter(|_| self.lost < SCOUTS);
+            .filter(|_| self.lost < SCOUTS && (away || waiting > GUARD));
         let eyes = search.and_then(|to| Some((scout(&team, to)?, to)));
         let houses: Vec<(&Target, usize)> = t
             .intel
@@ -276,6 +279,7 @@ mod tests {
     #[test]
     fn one_man_looks_for_a_base_that_nobody_has_seen() {
         let mut s = Swimmers::default();
+        assert!(moves(&[(8, 5), (9, 5)], true, &mut s).is_empty(), "guards");
         let men = [(8, 5), (9, 5), (7, 6)];
         assert_eq!(moves(&men, true, &mut s), [(Cell(9, 5), true)]);
         assert!(moves(&men, false, &mut Swimmers::default()).is_empty());
@@ -287,12 +291,13 @@ mod tests {
     #[test]
     fn two_men_are_enough_for_the_search() {
         let mut s = Swimmers::default();
+        let home = [(8, 5), (9, 5), (7, 6)];
         for lost in 0..SCOUTS {
-            assert_eq!(moves(&[(8, 5)], true, &mut s).len(), 1, "{lost}");
+            assert_eq!(moves(&home, true, &mut s).len(), 1, "{lost}");
             assert_eq!(moves(&[(30, 5)], true, &mut s).len(), 1, "{lost}");
             assert!(moves(&[], true, &mut s).is_empty());
         }
-        assert!(moves(&[(8, 5)], true, &mut s).is_empty());
+        assert!(moves(&home, true, &mut s).is_empty());
     }
 
     #[test]

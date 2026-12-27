@@ -21,6 +21,11 @@ const MARGIN: (i32, i32) = (3, 6);
 /// the match, with one house left to bomb.
 const CLOSE: (i32, i32) = (2, 2);
 const NERVE: u32 = 900;
+/// Cells around the calm water in which the decks gather before they come close.
+const PORT: i32 = 5;
+/// Waves that a house may take when guns are near. One deck after the other
+/// only feeds the tanks on the beach.
+const DASH: i64 = 3;
 /// What the three planes of one deck do to a house, less those shot down.
 const WAVE: i64 = 108;
 /// What a house regains until the planes are back.
@@ -43,6 +48,23 @@ pub(super) struct Decks {
     idle: Option<u32>,
     /// The present place is close to the guns.
     bold: bool,
+    /// The calm water next to it, and whether all of them have left it.
+    port: Option<Cell>,
+    dash: bool,
+}
+
+/// The calm water closest to a place that is not calm.
+fn port(sea: &Basin, place: Cell, calm: impl Fn(Cell) -> bool) -> Option<Cell> {
+    (-18..=18)
+        .flat_map(|x| (-18..=18).map(move |y| Cell(place.0 + x, place.1 + y)))
+        .filter(|&c| sea.holds(c) && calm(c))
+        .min_by_key(|&c| (c.d(place), c))
+}
+
+/// Whether the decks go, or go on. They leave together and with enough planes,
+/// and the first gun that reaches one of them sends all of them back.
+fn dashes(under_way: bool, gathered: bool, reached: bool, waves: i64) -> bool {
+    !reached && (under_way || gathered && waves <= DASH)
 }
 
 fn afar(p: Cell, q: Cell, r: i32) -> bool {
@@ -229,6 +251,9 @@ impl Decks {
             }
             self.mark = next.map(|x| x.0);
             self.stand = next.map(|x| (now, x.1));
+            self.port = next
+                .filter(|_| self.bold)
+                .and_then(|x| port(sea, x.1, |c| calm(c, false)));
         }
         let bold = self.bold;
         let safe = |c: Cell| calm(c, bold);
@@ -240,6 +265,31 @@ impl Decks {
             .targets
             .iter()
             .find(|e| e.enemy && e.stats.building && e.center() == mark);
+        if bold {
+            let left = house.map_or(1_000, |e| {
+                let hp = i64::from(e.object.hp.unwrap_or(100).max(1));
+                i64::from(e.stats.full.max(1)) * hp / 100
+            });
+            let port = self.port.unwrap_or(place);
+            self.dash = dashes(
+                self.dash,
+                decks.iter().all(|x| !afar(x.1.pos, port, PORT)),
+                decks.iter().any(|x| !safe(x.1.pos)),
+                waves(decks.len(), left),
+            );
+            if !self.dash {
+                for &(id, u) in decks {
+                    tasks.occupied.insert(id);
+                    if afar(u.pos, port, 3) {
+                        tasks.events.push("deck_gather");
+                        out.push((216, Intent::Route(u, port, false)));
+                    }
+                }
+                return true;
+            }
+        } else {
+            self.dash = false;
+        }
         for &(id, u) in decks {
             tasks.occupied.insert(id);
             let hit = strike(t, u, mark, house.map(|e| e.object.id));
@@ -438,6 +488,15 @@ mod tests {
         assert!(p[4].1, "and it stays there");
         let off = places(&[1_600, 1_760, 2_400, 2_560, 9_000], 12, true);
         assert!(off.iter().all(|x| x.0.is_none()), "switched off");
+    }
+
+    #[test]
+    fn decks_leave_calm_water_together_and_return_together() {
+        assert!(!dashes(false, false, false, 1), "somebody is missing");
+        assert!(!dashes(false, true, false, DASH + 1), "too few of them");
+        assert!(dashes(false, true, false, DASH));
+        assert!(dashes(true, false, false, 60), "under way");
+        assert!(!dashes(true, true, true, 1), "a gun reaches one of them");
     }
 
     #[test]
