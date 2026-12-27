@@ -6,7 +6,7 @@ fn add(v: &mut Value, name: &str, o: Value) {
 fn contact(i: u32, code: &str, x: i32) -> Value {
     let mut v = view(i, None, 150);
     let category = match code {
-        "SHAD" | "HTK" => "vehicle",
+        "SHAD" | "HTK" | "FV" | "DRON" | "APOC" => "vehicle",
         "ORCA" | "PDPLANE" => "aircraft",
         _ => "infantry",
     };
@@ -188,7 +188,8 @@ fn escort_reserves_at_most_one_local_dog_until_watch_runs() {
         ("SHAD", 31, "reserve", false),
         ("SPY", 14, "reserve", true),
         ("SPY", 14, "busy", false),
-        ("HTK", 14, "reserve", false),
+        ("HTK", 14, "reserve", true),
+        ("HTK", 18, "reserve", false),
     ] {
         let mut s = Scene::new();
         let mut v = contact(0, code, x);
@@ -338,6 +339,14 @@ fn retail_transport_roles_and_aa_gate() {
         assert_eq!(o.len(), 1, "{code}: {:?}", a.events);
         assert!(a.events.contains(&"rear_air_intercept"));
     }
+    for code in ["HTK", "FV"] {
+        let mut v = contact(0, code, 13);
+        unit(&mut v, 0, "E2", 11);
+        let (o, a, ..) = s.run(v, "reserve");
+        assert_eq!(o, ["hit0E2"], "{code} {:?}", a.events);
+        assert!(a.events.contains(&"rear_carrier_intercept"));
+        assert!(!a.events.contains(&"rear_air_intercept"));
+    }
     for code in ["GHOST", "TANY"] {
         assert!(s.book.get(code, "infantry", 0, None).demolition);
     }
@@ -373,5 +382,163 @@ fn static_fallback_for_visible_commando_is_not_a_spy_counter() {
         );
         scene.run(v, "");
         assert_eq!(scene.needs.contains(&(237, "NALASR")), needed);
+    }
+}
+
+#[test]
+fn ground_carrier_approach_uses_local_fire_then_retargets_the_engineer() {
+    for code in ["FV", "HTK"] {
+        let mut s = Scene::new();
+        let mut v = contact(0, code, 21);
+        unit(&mut v, 0, "E1", 17);
+        assert!(s.run(v, "reserve").0.is_empty());
+        let mut v = contact(1, code, 18);
+        unit(&mut v, 1, "E1", 15);
+        unit(&mut v, 1, "FLAKT", 15);
+        let (o, a, ..) = s.run(v, "reserve");
+        assert_eq!(o, ["hit1E1"], "{code} {:?}", a.events);
+        assert!(a.events.contains(&"rear_carrier_intercept"));
+        assert!(!a.events.contains(&"rear_air_intercept"));
+        assert!(s.needs.is_empty() && a.rear_alarm.is_none());
+        let mut v = contact(2, "ENGINEER", 13);
+        unit(&mut v, 2, "E1", 15);
+        add(
+            &mut v,
+            "enemies",
+            json!({"id":"truck","x":14,"y":10,"owner":"red","type":code,"category":"vehicle","health":100}),
+        );
+        add(
+            &mut v,
+            "actions",
+            json!({"id":"decoy","unit":"uE1","kind":"attack","target":"truck"}),
+        );
+        let (o, a, ..) = s.run(v, "reserve");
+        assert_eq!(o, ["hit2E1"], "{code} {:?}", a.events);
+        assert!(
+            a.events.contains(&"rear_possible_drop") && a.events.contains(&"engineer_intercept")
+        );
+        assert_eq!(a.verified, 0);
+        assert!(s.run(view(3, None, 150), "").0.is_empty());
+    }
+}
+
+#[test]
+fn curbside_fire_never_recruits_distant_busy_or_unoffered_units() {
+    for (code, x, shooter, mode, offer, expected) in [
+        ("HTK", 14, 11, "", true, 1),
+        ("FV", 14, 11, "busy", true, 0),
+        ("FV", 14, 11, "", false, 0),
+        ("FV", 14, 24, "", true, 0),
+        ("FV", 18, 15, "", true, 0),
+        ("APOC", 14, 11, "", true, 0),
+    ] {
+        let mut s = Scene::new();
+        let mut v = contact(0, code, x);
+        unit(&mut v, 0, "E1", shooter);
+        if !offer {
+            v["actions"] = json!([]);
+        }
+        let (o, a, ..) = s.run(v, mode);
+        assert_eq!(
+            o.len(),
+            expected,
+            "{code} {x} {shooter} {mode} {offer} {:?}",
+            a.events
+        );
+        assert!(a.rear_alarm.is_none());
+        let mut v = contact(1, "ENGINEER", 11);
+        v["enemies"][0]["owner"] = json!("third");
+        assert!(!s.run(v, "").1.events.contains(&"rear_possible_drop"));
+    }
+}
+
+#[test]
+fn engineer_and_parasite_get_independent_fire_without_a_chase() {
+    for (x, expected) in [(12, 2), (24, 1)] {
+        let mut v = contact(0, "ENGINEER", 12);
+        unit(&mut v, 0, "DOG", 11);
+        unit(&mut v, 0, "E1", x);
+        add(
+            &mut v,
+            "enemies",
+            json!({"id":"blocker","x":13,"y":10,"owner":"blue","type":"DRON","category":"vehicle","health":100}),
+        );
+        add(
+            &mut v,
+            "actions",
+            json!({"id":"screen","unit":"uE1","kind":"attack","target":"blocker"}),
+        );
+        let mut s = Scene::new();
+        let (o, a, ..) = s.run(v, "reserve");
+        assert!(o.contains(&"hit0DOG".into()), "{o:?} {:?}", a.events);
+        assert_eq!(o.len(), expected, "{x} {o:?} {:?}", a.events);
+        assert_eq!(o.contains(&"screen".into()), expected == 2);
+        assert!(
+            !s.run(view(1, None, 150), "")
+                .1
+                .events
+                .contains(&"rear_parasite_intercept")
+        );
+    }
+}
+
+#[test]
+fn escort_cannot_take_the_last_local_shot_before_watch() {
+    for code in ["FV", "HTK", "ENGINEER"] {
+        let mut s = Scene::new();
+        let mut v = contact(0, code, 14);
+        unit(&mut v, 0, "E1", 13);
+        let (o, a, ..) = s.run(v, "relay");
+        assert_eq!(o, ["hit0E1"], "{code} {:?}", a.events);
+        let mut v = view(1, None, 150);
+        unit(&mut v, 1, "E1", 13);
+        let (_, a, ..) = s.run(v, "reserve");
+        assert!(a.occupied.is_empty());
+    }
+}
+
+#[test]
+fn parked_carriers_cannot_crowd_out_an_airlift() {
+    let mut v = contact(0, "SHAD", 23);
+    unit(&mut v, 0, "FLAKT", 19);
+    for (i, x) in [17, 18, 17].into_iter().enumerate() {
+        add(
+            &mut v,
+            "enemies",
+            json!({"id":format!("truck{i}"),"x":x,"y":10+i,"type":"HTK","owner":"red","category":"vehicle","health":100}),
+        );
+    }
+    let (o, a, ..) = Scene::new().run(v, "reserve");
+    assert_eq!(o, ["hit0FLAKT"], "{:?}", a.events);
+    assert!(a.events.contains(&"rear_air_intercept"));
+}
+
+#[test]
+fn blocker_at_drop_site_does_not_require_a_visible_passenger() {
+    for (x, warn) in [(14, true), (18, false)] {
+        let mut v = contact(0, "HTK", x);
+        unit(&mut v, 0, "E1", 12);
+        unit(&mut v, 0, "E2", 13);
+        add(
+            &mut v,
+            "enemies",
+            json!({"id":"drone","x":14,"y":10,"type":"DRON","owner":"red","category":"vehicle","health":100}),
+        );
+        for code in ["E1", "E2"] {
+            add(
+                &mut v,
+                "actions",
+                json!({"id":format!("block{code}"),"unit":format!("u{code}"),"kind":"attack","target":"drone"}),
+            );
+        }
+        let (o, a, ..) = Scene::new().run(v, "relay");
+        assert_eq!(
+            o.len(),
+            if warn { 2 } else { 0 },
+            "{x} {o:?} {:?}",
+            a.events
+        );
+        assert_eq!(a.events.contains(&"rear_parasite_intercept"), warn);
+        assert!(a.rear_alarm.is_none());
     }
 }

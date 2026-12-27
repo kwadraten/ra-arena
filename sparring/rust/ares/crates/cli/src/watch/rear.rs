@@ -54,22 +54,91 @@ fn transport(t: &Turn, x: Target) -> bool {
                 )
                 || x.object.category == "aircraft"))
 }
+fn ground_carrier(t: &Turn, x: Target) -> bool {
+    x.enemy
+        && x.object.category == "vehicle"
+        && t.book.facts(x.object.code).is_crew_carrier
+        && t.book
+            .codes_of_role(UnitRole::Engineer)
+            .iter()
+            .any(|code| x.stats.may_board(&t.book.get(code, "infantry", 0, None)))
+}
+
 pub(super) fn near_site<'a>(t: &Turn<'_, 'a>, x: Target) -> Option<(i32, Object<'a>)> {
-    if !transport(t, x) {
+    let air = transport(t, x);
+    if !air && !ground_carrier(t, x) {
         return None;
     }
     t.w.bases
         .iter()
         .copied()
         .filter_map(|b| {
-            let gap = b.pos.d(x.center()).isqrt();
-            if gap > 19 || b.hp == Some(0) || !high_value(t, b) {
+            let d = b.pos.d(x.center());
+            if b.hp == Some(0)
+                || if air {
+                    d.isqrt() > 19 || !high_value(t, b)
+                } else {
+                    d > 144
+                        || !t.book.profile(b).capturable
+                        || !(high_value(t, b) || t.book.kind(b.code) == Kind::Oil)
+                }
+            {
                 return None;
             }
-            Some((alarm_value(t, b) / 2 + (20 - gap) * 480, b))
+            Some((alarm_value(t, b) / 2 + (20 - d.isqrt()) * 480, b))
         })
         .max_by_key(|(s, b)| (*s, b.pos))
 }
+
+fn curbside(gap: i32, closing: bool) -> bool {
+    gap <= 36 || closing && gap <= 100
+}
+
+pub(super) fn parasite(x: Target) -> bool {
+    x.enemy
+        && !x.stats.air
+        && !x.stats.naval
+        && [x.stats.primary, x.stats.secondary]
+            .iter()
+            .any(|s| s.effect == crate::rules::Effect::Parasite)
+}
+
+// No pursuit from a speculative sighting. A chase can expose the responder
+// to the very parasite it is supposed to clear.
+pub(super) fn local_shot<'a>(
+    t: &Turn<'_, 'a>,
+    a: &Activity,
+    x: Target,
+) -> Option<(Actor, &'a serde_json::Value)> {
+    t.ids
+        .units
+        .iter()
+        .filter_map(|(&id, &u)| {
+            if a.occupied.contains(&id)
+                || a.riders.contains_key(&id)
+                || u.hp == Some(0)
+                || !combatant(t.book, u.code)
+                || u.pos.d(x.center()) > 144
+            {
+                return None;
+            }
+            let s = t.book.profile(u);
+            let h = s.hit(&x.stats);
+            let d = point(u.pos).distance(point(x.center()));
+            if s.air || h.damage <= 0 || d < h.min || d > h.range {
+                return None;
+            }
+            let order = crate::tower::direct(t.w, u, x)?;
+            Some((
+                (x.stats.can_parasite(&s), Reverse(h.damage), d, id),
+                id,
+                order,
+            ))
+        })
+        .min_by_key(|q| q.0)
+        .map(|(_, id, o)| (id, o))
+}
+
 fn aa_range(s: Stats) -> i32 {
     [s.primary, s.secondary]
         .iter()
@@ -91,6 +160,7 @@ pub fn rear_needs(t: &Turn) -> Vec<(u8, &'static str)> {
         .targets
         .iter()
         .copied()
+        .filter(|&x| transport(t, x))
         .filter_map(|x| near_site(t, x))
         .max_by_key(|q| q.0);
     let specialist = t
@@ -163,6 +233,24 @@ pub fn rear_needs(t: &Turn) -> Vec<(u8, &'static str)> {
 }
 
 impl Rear {
+    fn closing(&self, now: u32, x: Target, asset: Cell) -> bool {
+        let owner = text(x.object.raw, "owner");
+        let pos = x.center();
+        let mut latest = self.tracks.iter().filter(|s| {
+            now.saturating_sub(s.seen) == 16
+                && !owner.is_empty()
+                && s.code == x.object.code
+                && owner == s.owner
+                && s.pos.d(pos) <= 64
+        });
+        let old = latest.next().filter(|_| latest.next().is_none());
+        old.is_some_and(|q| q.pos.d(asset) > pos.d(asset))
+    }
+
+    pub(super) fn landing_risk(&self, t: &Turn, x: Target, asset: Cell) -> bool {
+        transport(t, x) || curbside(x.center().d(asset), self.closing(t.w.frame, x, asset))
+    }
+
     pub(super) fn plan<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
         let w = t.w;
         let now = w.frame;
@@ -226,14 +314,58 @@ impl Rear {
         }
         self.seen.clear();
         self.clipped = false;
-        let mut flights = t
+        let mut carriers = t
             .intel
             .targets
             .iter()
             .copied()
-            .filter_map(|x| near_site(t, x).map(|(v, b)| (v, b, x)))
+            .filter_map(|x| {
+                near_site(t, x)
+                    .map(|(v, b)| (v, b, x, transport(t, x), self.closing(now, x, b.pos)))
+            })
             .collect::<Vec<_>>();
-        if !flights.is_empty() || !self.tracks.is_empty() {
+        // Ground decoys must not displace a helicopter or suppress its AA.
+        carriers.sort_by_key(|&(v, b, x, air, closing)| {
+            (
+                !air,
+                !air && !curbside(x.center().d(b.pos), closing),
+                Reverse(v),
+                b.pos,
+            )
+        });
+        let mut slots = [3, 3];
+        carriers.retain(|&(_, _, _, air, _)| {
+            let left = &mut slots[usize::from(air)];
+            if *left == 0 {
+                return false;
+            }
+            *left -= 1;
+            true
+        });
+        // Infantry interdicts were assigned first. A parasite blocking an
+        // entrance gets a different shooter, even if it belongs to a third player.
+        let threatened = a.rear_alarm.or_else(|| {
+            carriers.iter().find_map(|&(_, b, x, air, closing)| {
+                (!air && curbside(x.center().d(b.pos), closing)).then_some(b.pos)
+            })
+        });
+        if let Some(asset) = threatened {
+            for x in t
+                .intel
+                .targets
+                .iter()
+                .copied()
+                .filter(|&x| parasite(x) && x.center().d(asset) <= 100)
+                .take(2)
+            {
+                if let Some((id, o)) = local_shot(t, a, x) {
+                    a.occupied.insert(id);
+                    out.push((246, Intent::Offered(o)));
+                    a.events.push("rear_parasite_intercept");
+                }
+            }
+        }
+        if !carriers.is_empty() || !self.tracks.is_empty() {
             for x in t
                 .intel
                 .targets
@@ -251,22 +383,12 @@ impl Rear {
                 ));
             }
         }
-        flights.sort_by_key(|(v, b, _)| (Reverse(*v), b.pos));
         let mut firing = BTreeSet::new();
-        for (_, b, x) in flights.into_iter().take(3) {
+        for (_, b, x, air, closing) in carriers {
             let owner = text(x.object.raw, "owner");
             let pos = x.center();
-            let mut latest = self.tracks.iter().filter(|s| {
-                now.saturating_sub(s.seen) == 16
-                    && !owner.is_empty()
-                    && s.code == x.object.code
-                    && owner == s.owner
-                    && s.pos.d(pos) <= 64
-            });
-            let old = latest.next().filter(|_| latest.next().is_none());
             let gap = pos.d(b.pos);
-            let closing = old.is_some_and(|q| q.pos.d(b.pos) > gap);
-            if self.tracks.len() >= 24 {
+            if self.tracks.len() >= 42 {
                 self.tracks.remove(0);
             }
             self.tracks.push(Track {
@@ -276,6 +398,18 @@ impl Rear {
                 asset: b.pos,
                 seen: now,
             });
+            if !air {
+                // Capacity alone never raises a base-wide alarm. Only use
+                // local fire for an approach or a possible immediate unload.
+                if curbside(gap, closing)
+                    && let Some((id, o)) = local_shot(t, a, x)
+                {
+                    a.occupied.insert(id);
+                    out.push((245, Intent::Offered(o)));
+                    a.events.push("rear_carrier_intercept");
+                }
+                continue;
+            }
             if gap > 144 && !closing {
                 continue;
             }

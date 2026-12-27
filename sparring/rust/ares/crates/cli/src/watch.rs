@@ -337,18 +337,21 @@ impl Watch {
                 a.events.push("rear_hold_posts");
             }
         }
-        let threat_at = t
+        let danger = t
             .intel
             .targets
             .iter()
             .copied()
             .filter_map(|x| {
                 threat(t, x)
-                    .or_else(|| rear::near_site(t, x))
+                    .or_else(|| {
+                        rear::near_site(t, x).filter(|(_, b)| self.rear.landing_risk(t, x, b.pos))
+                    })
                     .filter(|(_, b)| b.pos.d(x.center()) <= 144)
+                    .map(|(v, b)| (x.stats.engineer, v, b.pos, x))
             })
-            .max_by_key(|(v, b)| (*v, b.pos))
-            .map(|(_, b)| b.pos);
+            .max_by_key(|&(engineer, v, p, _)| (engineer, v, p));
+        let threat_at = danger.map(|(_, _, p, _)| p);
         let Some(asset) = threat_at
             .or_else(|| t.intel.knowledge.provenance.alert.map(|w| w.site))
             .or_else(|| sentries::treasury(t))
@@ -356,11 +359,30 @@ impl Watch {
         else {
             return;
         };
-        if self
+        // The escort pass runs before interdict. Hold only current,
+        // in-range responders and return them to watch on the same tick.
+        let has_sentry = self
             .retained
             .iter()
-            .any(|&(_, id)| t.ids.get(id).is_some_and(|u| u.pos.d(asset) <= 144))
+            .any(|&(_, id)| t.ids.get(id).is_some_and(|u| u.pos.d(asset) <= 144));
+        if let Some((_, _, _, x)) = danger
+            && (x.stats.engineer || t.book.facts(x.object.code).is_crew_carrier)
         {
+            let blocker = t
+                .intel
+                .targets
+                .iter()
+                .copied()
+                .filter(|&q| rear::parasite(q) && q.center().d(asset) <= 100)
+                .min_by_key(|q| q.center().d(asset));
+            for target in std::iter::once(x).chain(blocker) {
+                if let Some((id, _)) = rear::local_shot(t, a, target) {
+                    a.occupied.insert(id);
+                    self.retained.push((t.w.frame, id));
+                }
+            }
+        }
+        if has_sentry {
             return;
         }
         if let Some((_, id)) = t

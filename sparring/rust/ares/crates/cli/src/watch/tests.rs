@@ -203,9 +203,13 @@ Strength=1000
         if mode == "busy" {
             a.occupied.insert(ids.id(w.units[0]));
         }
-        if mode == "reserve" || mode == "busy" {
+        if matches!(mode, "reserve" | "busy" | "relay") {
             self.watch.protect_posts(&turn, &mut a);
             self.watch.protect_posts(&turn, &mut a);
+        }
+        if mode == "relay" {
+            // Simulate an earlier escort pass claiming everyone not held for watch.
+            a.occupied.extend(ids.units.keys().copied());
         }
         self.towers.plan(&turn, &mut a, &mut out);
         self.watch.plan(&turn, &mut a, &mut out);
