@@ -168,6 +168,12 @@ impl Targeting {
         let at = formation::center(group);
         let key = (objective, lane);
         let prior = self.choices.get(&key).cloned();
+        // A remote structure belonging to a different player must not set
+        // the focus or the hard-trade threshold for this assault.
+        let operation = &t.intel.directive.operation;
+        let owner = operation
+            .target_owner()
+            .filter(|_| operation.goal == Some(objective));
         let same = |choice: &TargetChoice, target: Target<'_>| {
             choice.pos == target.center() && target.enemy && target.stats.building
         };
@@ -177,6 +183,7 @@ impl Targeting {
             .iter()
             .copied()
             .filter(|target| target.enemy && target.stats.building)
+            .filter(|target| owner.is_none_or(|name| text(target.object.raw, "owner") == name))
             .filter_map(|target| {
                 candidate(t, target, group, at, power, formation_value).map(|c| (c, target))
             })
@@ -325,6 +332,7 @@ Cost=500
 Primary=Gun
 [HTNK]
 Strength=400
+Armor=heavy
 Cost=900
 Speed=6
 Primary=Gun
@@ -415,6 +423,49 @@ Verses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%
                 })
                 .collect();
         test(&t, targeting, &members);
+    }
+
+    #[test]
+    fn operation_owner_overrides_old_focus_and_never_borrows_a_third_party() {
+        let site = Cell(42, 20);
+        let bait = Cell(75, 20);
+        let operation = |owner: &str| {
+            let mut order = crate::operations::Directive::default();
+            let enemy = json!([{"id":"factory","type":"NAWEAP","owner":owner,
+                "category":"building","x":site.0,"y":site.1,"health":100}]);
+            run(enemy, 4, &[], |t, _, _| {
+                order = crate::operations::Commander::default().plan(
+                    t,
+                    &Default::default(),
+                    &Default::default(),
+                );
+            });
+            assert_eq!(order.goal, Some(site));
+            order
+        };
+        let enemies = json!([
+            {"id":"factory","type":"NAWEAP","owner":"red","category":"building","x":site.0,"y":site.1,"health":100},
+            {"id":"yard","type":"NACNST","owner":"blue","category":"building","x":bait.0,"y":bait.1,"health":10}
+        ]);
+        run(enemies, 4, &[], |t, targeting, group| {
+            let mut intel = Intel::read(t.w, t.book, t.policy);
+            let mut pick = |order| {
+                intel.directive.operation = order;
+                let turn = Turn {
+                    intel: &intel,
+                    ..*t
+                };
+                targeting
+                    .choose(&turn, site, 0, group, 10000, 10000)
+                    .map(|c| c.pos)
+            };
+            assert_eq!(pick(Default::default()), Some(bait));
+            assert_eq!(pick(operation("red")), Some(site));
+            assert_eq!(pick(operation("green")), None);
+            assert_eq!(pick(operation("red")), Some(site));
+            assert_eq!(pick(operation("blue")), Some(bait));
+            assert_eq!(pick(operation("")), Some(bait));
+        });
     }
 
     #[test]

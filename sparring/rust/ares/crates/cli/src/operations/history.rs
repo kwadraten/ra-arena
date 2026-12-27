@@ -40,6 +40,17 @@ struct Wave {
     facilities: gains::Facilities,
     entered: bool,
 }
+
+#[derive(Clone, Copy)]
+pub(super) struct Focus<'a> {
+    pos: Cell,
+    owner: &'a str,
+}
+impl Focus<'_> {
+    pub(super) fn matches(self, target: &Sighting) -> bool {
+        self.pos.d(target.pos) < 324 && (self.owner.is_empty() || self.owner == target.owner)
+    }
+}
 #[derive(Debug, Clone, Copy, Default)]
 pub(super) struct Retry {
     pub failures: usize,
@@ -55,8 +66,11 @@ pub(super) struct Retry {
     pub wave_failures: u32,
 }
 impl Record {
-    pub fn focus(&self) -> Option<Cell> {
-        self.attempt.as_ref().map(|v| v.pos)
+    pub fn focus(&self) -> Option<Focus<'_>> {
+        self.attempt.as_ref().map(|v| Focus {
+            pos: v.pos,
+            owner: &v.owner,
+        })
     }
     fn locate(&mut self, p: Cell, owner: &str, now: u32) -> usize {
         if let Some(i) = self

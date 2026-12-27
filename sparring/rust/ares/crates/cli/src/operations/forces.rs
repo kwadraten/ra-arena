@@ -209,13 +209,13 @@ pub(super) struct Enemy {
 pub(super) fn objective<'a>(
     t: &Turn,
     foes: &'a [Sighting],
-    last: Option<Cell>,
+    last: Option<history::Focus<'_>>,
 ) -> Option<&'a Sighting<'a>> {
     let fallback = t.intel.directive.objective;
     foes.iter()
         .filter(|e| e.fixed && !e.stats.naval && e.quality >= 25 && e.pos.d(t.w.home) > 100)
         .max_by_key(|e| {
-            let local = i32::from(last.is_some_and(|p| p.d(e.pos) < 324)) * 12000;
+            let local = i32::from(last.is_some_and(|prior| prior.matches(e))) * 12000;
             let kind = t.book.kind(e.name);
             let tech = t.policy.knobs.on("technology")
                 && t.intel.knowledge.tech_threat(

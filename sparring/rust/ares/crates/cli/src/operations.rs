@@ -154,6 +154,10 @@ pub struct Directive {
     pub wave_failures: u32,
 }
 impl Directive {
+    /// Public owner of the stronghold used to size the current assault.
+    pub(crate) fn target_owner(&self) -> Option<&str> {
+        (!self.enemy.owner.is_empty()).then_some(self.enemy.owner.as_str())
+    }
     pub(crate) fn homeward(&self, from: Cell) -> Option<Return> {
         self.board.as_ref()?.homeward(from)
     }
