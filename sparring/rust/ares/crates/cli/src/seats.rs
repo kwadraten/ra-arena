@@ -1,5 +1,6 @@
-//! Turns the Bayesian seat search into the runtime atlas. Only the announced
-//! map size, the own start and public sightings are used. No map is known.
+//! Turns the Bayesian seat search into the runtime atlas. The announced map
+//! size, the own start and public sightings are used, and the starting cells if
+//! the playbook knows the map.
 use crate::{
     geography::Geography,
     rules::{Book, Kind, Role},
@@ -33,7 +34,20 @@ pub struct Seats {
     refreshed: u32,
     met: Vec<Cell>,
     traces: Vec<Cell>,
+    /// The candidates are the starting cells of a known map.
+    listed: bool,
 }
+
+/// What the playbook knows about the seats.
+#[derive(Default)]
+pub struct Known {
+    pub starts: Vec<Cell>,
+    /// Water parts them, so soldiers seen on an island live there.
+    pub sea: bool,
+}
+
+/// Places at which troops were met that count for the search.
+const MET: usize = 6;
 
 /// The building belongs to a base. Captured civil ones stand anywhere.
 fn native(kind: Kind) -> bool {
@@ -52,7 +66,7 @@ impl Seats {
         }
     }
 
-    pub fn observe(&mut self, w: &World, book: &Book, map: &mut Geography) {
+    pub fn observe(&mut self, w: &World, book: &Book, map: &mut Geography, known: &Known) {
         if map.atlas.authored() {
             return;
         }
@@ -60,8 +74,12 @@ impl Seats {
         let Some(belief) = &mut self.belief else {
             // The opening is chosen before any search result exists.
             if let Some(extent) = self.extent {
+                let home = (w.home.0, w.home.1);
+                let starts: Vec<_> = known.starts.iter().map(|p| (p.0, p.1)).collect();
+                let listed = SeatBelief::listed(&starts, home);
+                self.listed = listed.is_some();
                 self.home = Some(w.home);
-                self.belief = Some(SeatBelief::new(extent, (w.home.0, w.home.1)));
+                self.belief = Some(listed.unwrap_or_else(|| SeatBelief::new(extent, home)));
             }
             return;
         };
@@ -78,15 +96,17 @@ impl Seats {
                 Some((rank, o.pos))
             })
             .min();
-        let known = belief.confirmed().is_some();
+        let fixed = belief.confirmed().is_some();
         if let Some((rank, p)) = sighting
-            && (rank == 0 || !known)
+            && (rank == 0 || !fixed)
         {
             belief.confirm(Some((p.0, p.1)));
-        } else if known || w.frame.saturating_sub(self.refreshed) < REFRESH {
+        } else if fixed || w.frame.saturating_sub(self.refreshed) < REFRESH {
             return;
         }
-        map.atlas.unsettled = belief.confirmed().is_none();
+        // On a map with two starts there is nothing to search for.
+        let certain = self.listed && belief.leads().len() == 1;
+        map.atlas.unsettled = belief.confirmed().is_none() && !certain;
         self.refreshed = w.frame;
         let foes = || w.targets.values().filter(|o| w.hostile.contains(o.id));
         let clues = foes()
@@ -99,7 +119,7 @@ impl Seats {
             .filter(|u| matches!(u.category, "vehicle" | "infantry"))
             .map(|u| u.pos)
             .collect::<Vec<_>>();
-        belief.search(|(x, y)| {
+        let over = belief.search(|(x, y)| {
             // Cliffs and water around a guess are never lit, but a column that
             // stands there would have seen a base long ago.
             let at = Cell(x, y);
@@ -120,6 +140,14 @@ impl Seats {
             let probes = (-1..=1).flat_map(|i| (-1..=1).map(move |j| (4 * i, 4 * j)));
             probes.filter(|(dx, dy)| seen(*dx, *dy)).count() >= 6
         });
+        if over
+            && self.listed
+            && let (Some(extent), Some(home)) = (self.extent, self.home)
+        {
+            // The rival has moved away from every start.
+            self.listed = false;
+            *belief = SeatBelief::new(extent, (home.0, home.1));
+        }
         for o in foes() {
             if (book.has_role(o.code, Role::Miner) || native(book.kind(o.code)))
                 && o.pos.d(w.home) > 24 * 24
@@ -130,11 +158,18 @@ impl Seats {
                 belief.trace((o.pos.0, o.pos.1));
             }
         }
-        if w.frame <= EARLY {
+        // Nobody walks from one island to the next.
+        let settled = |o: &Object| {
+            let s = book.profile(*o);
+            self.listed && known.sea && !(s.naval || s.air || s.aircraft || s.amphibious)
+        };
+        let early = w.frame <= EARLY;
+        if early || self.listed && known.sea {
             for o in foes() {
                 if o.category != "building"
+                    && (early || settled(o))
                     && o.pos.d(w.home) > 24 * 24
-                    && self.met.len() < 6
+                    && self.met.len() < MET
                     && self.met.iter().all(|p| p.d(o.pos) > PARTY)
                 {
                     self.met.push(o.pos);
@@ -186,7 +221,7 @@ mod tests {
     fn step(s: &mut Seats, g: &mut Geography, v: &Value) {
         let w = World::read(v).unwrap();
         g.update(&w);
-        s.observe(&w, &book(), g);
+        s.observe(&w, &book(), g, &Known::default());
     }
 
     #[test]
@@ -276,6 +311,54 @@ mod tests {
             step(&mut s, &mut g, &v);
             assert_eq!(g.atlas.opposite != Some(first), moves, "plant {plant}");
         }
+    }
+
+    /// A map whose four starts are known, seen at frame 9,600 with one enemy.
+    fn charted(code: &str, category: &str, at: Cell, sea: bool, starts: &[Cell]) -> Geography {
+        let book = crate::rules::tests::compile(
+            "[InfantryTypes]\n1=E2\n[VehicleTypes]\n1=DEST\n[E2]\nStrength=125\nCost=100\n\
+             [DEST]\nStrength=600\nNaval=yes\nCost=1000\n",
+        );
+        let known = Known {
+            starts: starts.to_vec(),
+            sea,
+        };
+        let (mut s, mut g) = (Seats::default(), Geography::default());
+        s.announce(&json!({"map":{"width":80,"height":70}}));
+        let foe = json!([{"id":"e1","type":code,"x":at.0,"y":at.1,"category":category}]);
+        for (frame, foes) in [(0, json!([])), (9_600, foe)] {
+            let v = view(frame, foes, json!([]));
+            let w = World::read(&v).unwrap();
+            g.update(&w);
+            s.observe(&w, &book, &mut g, &known);
+        }
+        g
+    }
+    const STARTS: [Cell; 4] = [Cell(50, 90), Cell(70, 50), Cell(100, 60), Cell(80, 100)];
+
+    #[test]
+    fn soldiers_on_an_island_tell_which_start_is_taken() {
+        let near = Cell(88, 96);
+        let g = charted("E2", "infantry", near, true, &STARTS);
+        assert_eq!(g.atlas.opposite, Some(STARTS[3]));
+        assert_eq!(g.atlas.starts.len(), 4);
+        assert!(g.atlas.unsettled, "no building was seen");
+        // A ship may come from anywhere, and so may a soldier on dry land.
+        let first = |code, category, sea| charted(code, category, near, sea, &STARTS).atlas.leads;
+        let even = |v: Vec<(Cell, u64)>| v.iter().all(|x| x.1 == v[0].1);
+        assert!(even(first("DEST", "vehicle", true)));
+        assert!(even(first("E2", "infantry", false)));
+        assert!(!even(first("E2", "infantry", true)));
+    }
+
+    #[test]
+    fn with_two_starts_nothing_is_left_to_find() {
+        let g = charted("DEST", "vehicle", Cell(20, 90), true, &STARTS[..2]);
+        assert_eq!(g.atlas.opposite, Some(STARTS[1]));
+        assert!(!g.atlas.unsettled);
+        // Only the own start is listed, so the usual search goes on.
+        let g = charted("DEST", "vehicle", Cell(20, 90), true, &STARTS[..1]);
+        assert!(g.atlas.unsettled && g.atlas.leads.len() > 10);
     }
 
     #[test]

@@ -154,7 +154,12 @@ impl Commander {
                 continue;
             };
             marks[i].due += volley(s, &marks[i].stats);
-            if marks[i].id == aim {
+            let busy = if t.policy.knobs.on("dropped-attack") {
+                u.pursues(marks[i].id)
+            } else {
+                marks[i].id == aim
+            };
+            if busy {
                 continue;
             }
             let offer =
@@ -187,6 +192,53 @@ mod tests {
         assert!(appeal(16, 1, 0, true, false) > yard);
         // Equal targets do not alternate.
         assert!(appeal(5, 2, 0, false, true) < appeal(4, 2, 0, false, false));
+    }
+
+    /// The orders of one tank at (10, 10) in a storm on a barracks nine cells
+    /// away, which it holds as its target in this state.
+    fn orders(mission: &str, in_range: bool, target: &str, ablate: bool) -> Vec<String> {
+        let book = crate::rules::tests::compile(
+            "[VehicleTypes]\n1=APOC\n[BuildingTypes]\n1=NAHAND\n[APOC]\nStrength=800\nCost=1750\n\
+             Speed=4\nPrimary=Gun\n[NAHAND]\nStrength=500\nCost=500\nFactory=InfantryType\n\
+             [Gun]\nDamage=100\nROF=80\nRange=5\nWarhead=W\n\
+             [W]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+        );
+        let v = serde_json::json!({"tick":1,"frame":16,"rally":[5,5],"buildings":[],"terrain":[],
+            "units":[{"id":"u","type":"APOC","category":"vehicle","x":10,"y":10,"health":40,
+                "mission":mission,"targetInRange":in_range,"target":target,
+                "capabilities":["march","attack_march"]}],
+            "neutralBuildings":[],"production":[],"exploredTerrain":[],
+            "actions":[{"id":"hit","kind":"attack","unit":"u","target":"e"}],
+            "enemies":[{"id":"e","type":"NAHAND","category":"building","x":19,"y":10,"health":60}]});
+        let w = crate::world::World::read(&v).unwrap();
+        let ids = crate::tracking::Registry::default().advance(&w, &book);
+        let mut args = vec![];
+        if ablate {
+            args = ["--ablate", "dropped-attack"].map(Into::into).to_vec();
+        }
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &crate::strategic::Intel::read(&w, &book, Default::default()),
+            map: &crate::geography::Geography::default(),
+            book: &book,
+            policy: crate::options::Options::parse(args).unwrap().policy,
+        };
+        let mut c = Commander::default();
+        c.storm.goal = Some(Cell(19, 10));
+        c.storm.body.insert(ids.id(w.units[0]));
+        let mut out = vec![];
+        c.storm(&t, &mut Activity::default(), &mut out);
+        crate::execute::resolve(&w, out)
+    }
+
+    #[test]
+    fn a_tank_that_only_remembers_its_target_is_sent_again() {
+        assert_eq!(orders("Guard", false, "e", false), ["hit"]);
+        assert!(orders("Attack", false, "e", false).is_empty(), "on its way");
+        assert!(orders("Guard", true, "e", false).is_empty(), "it fires");
+        assert_eq!(orders("Guard", false, "", false), ["hit"]);
+        assert!(orders("Guard", false, "e", true).is_empty(), "switched off");
     }
 
     #[test]

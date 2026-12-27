@@ -128,6 +128,30 @@ impl SeatBelief {
         belief
     }
 
+    /// The starting cells of the map are known, so the rival has one of them.
+    /// All of them are equally likely until something is seen. Nothing comes
+    /// back if no other start is left.
+    pub fn listed(starts: &[Cell], home: Cell) -> Option<Self> {
+        let guesses: Vec<Guess> = starts
+            .iter()
+            .filter(|&&at| distance2(at, home) >= APART * APART)
+            .map(|&at| Guess {
+                at,
+                mass: 1,
+                cleared: false,
+            })
+            .collect();
+        if guesses.is_empty() {
+            return None;
+        }
+        let mut belief = Self {
+            guesses,
+            confirmed: None,
+        };
+        belief.normalize();
+        Some(belief)
+    }
+
     fn normalize(&mut self) {
         let sum: u64 = self.guesses.iter().map(|g| g.mass).sum();
         if sum == 0 {
@@ -149,9 +173,10 @@ impl SeatBelief {
     }
 
     /// `empty` reports that a cell has been observed without a rival base.
-    pub fn search(&mut self, empty: impl Fn(Cell) -> bool) {
+    /// Returns whether nothing was left, so that the search starts over.
+    pub fn search(&mut self, empty: impl Fn(Cell) -> bool) -> bool {
         if self.confirmed.is_some() {
-            return;
+            return false;
         }
         let mut changed = false;
         for g in &mut self.guesses {
@@ -161,9 +186,11 @@ impl SeatBelief {
                 changed = true;
             }
         }
+        let over = self.guesses.iter().all(|g| g.cleared);
         if changed {
             self.normalize();
         }
+        over
     }
 
     /// A rival soldier or vehicle in the field. Early on most of them stand
@@ -296,6 +323,21 @@ mod tests {
         assert!(next.1 > 0);
         let total: u64 = b.guesses.iter().map(|g| g.mass).sum();
         assert!((UNIT * 9 / 10..=UNIT * 11 / 10).contains(&total), "{total}");
+    }
+
+    #[test]
+    fn a_list_of_starts_leaves_the_others_and_is_exhausted_by_visits() {
+        let starts = [(56, 99), (100, 58), (134, 98), (106, 141)];
+        let mut b = SeatBelief::listed(&starts, (57, 106)).unwrap();
+        assert_eq!(b.seats(5).len(), 3, "not the own one");
+        // Workers are met beside the third of them.
+        b.trace((89, 135));
+        assert_eq!(b.seats(1)[0].0, (106, 141));
+        assert!(b.seats(1)[0].1 > UNIT / 2);
+        assert!(!b.search(|p| p == (106, 141)));
+        assert!(b.seats(5).iter().all(|(p, _)| *p != (106, 141)));
+        assert!(b.search(|_| true), "nothing is left");
+        assert!(SeatBelief::listed(&starts[..1], (57, 106)).is_none());
     }
 
     #[test]

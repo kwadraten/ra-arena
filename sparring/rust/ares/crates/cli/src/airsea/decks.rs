@@ -16,6 +16,11 @@ use ares_tasks::Actor;
 pub(super) const DECK: i32 = 25;
 /// Cells to keep beyond the reach of a tower and of a gun that drives.
 const MARGIN: (i32, i32) = (3, 6);
+/// The same when no water that calm has been found for this many frames. A
+/// crowd on the beach would otherwise keep the decks in port for the rest of
+/// the match, with one house left to bomb.
+const CLOSE: (i32, i32) = (2, 2);
+const NERVE: u32 = 900;
 /// What the three planes of one deck do to a house, less those shot down.
 const WAVE: i64 = 108;
 /// What a house regains until the planes are back.
@@ -34,6 +39,10 @@ pub(super) struct Decks {
     mark: Option<Cell>,
     /// The water from which it is attacked, and when it was chosen.
     stand: Option<(u32, Cell)>,
+    /// Since when no house could be reached from calm water.
+    idle: Option<u32>,
+    /// The present place is close to the guns.
+    bold: bool,
 }
 
 fn afar(p: Cell, q: Cell, r: i32) -> bool {
@@ -42,8 +51,8 @@ fn afar(p: Cell, q: Cell, r: i32) -> bool {
 
 /// Cells to keep to a gun. A tower never leaves its place, a tank drives up to
 /// the beach. Rockets that outrange every safe place are left to the screen.
-fn berth(tower: bool, reach: i32) -> i32 {
-    let more = if tower { MARGIN.0 } else { MARGIN.1 };
+fn berth(tower: bool, reach: i32, (fixed, drives): (i32, i32)) -> i32 {
+    let more = if tower { fixed } else { drives };
     (reach.max(1) + more).min(15)
 }
 
@@ -61,12 +70,12 @@ fn waves(decks: usize, health: i64) -> i64 {
 }
 
 /// Water from which the planes reach the house and no gun reaches the deck.
-fn stand(sea: &Basin, house: Cell, guns: &[(Cell, i32)], from: Cell) -> Option<Cell> {
+fn stand(sea: &Basin, house: Cell, calm: impl Fn(Cell) -> bool, from: Cell) -> Option<Cell> {
     let r = DECK - 1;
     (-r..=r)
         .flat_map(|x| (-r..=r).map(move |y| Cell(house.0 + x, house.1 + y)))
         .filter(|&c| !afar(c, house, r) && sea.holds(c))
-        .filter(|&c| guns.iter().all(|&(g, keep)| afar(c, g, keep)))
+        .filter(|&c| calm(c))
         .min_by_key(|&c| (c.d(from), c))
 }
 
@@ -124,14 +133,20 @@ impl Decks {
             return false;
         }
         let careful = t.policy.knobs.on("deck-shore");
-        let guns: Vec<(Cell, i32)> = t
+        // The cell of a gun, what to keep to it, and what to keep at least.
+        let guns: Vec<(Cell, i32, i32)> = t
             .intel
             .targets
             .iter()
             .filter(|e| careful && e.enemy && e.danger > 0 && !e.stats.air && !e.stats.naval)
             .map(|e| {
                 let reach = e.stats.primary.range / SCALE;
-                (e.center(), berth(e.stats.building, reach))
+                let tower = e.stats.building;
+                (
+                    e.center(),
+                    berth(tower, reach, MARGIN),
+                    berth(tower, reach, CLOSE),
+                )
             })
             .collect();
         let n = decks.len() as i32;
@@ -146,7 +161,11 @@ impl Decks {
             houses.any(|e| e.enemy && e.stats.building && e.center() == p)
                 || dark.iter().any(|c| c.cell == p)
         };
-        let safe = |c: Cell| guns.iter().all(|&(g, keep)| afar(c, g, keep));
+        let calm = |c: Cell, bold: bool| {
+            (guns.iter()).all(|&(g, far, near)| afar(c, g, if bold { near } else { far }))
+        };
+        let bold = self.bold;
+        let safe = |c: Cell| calm(c, bold);
         if !self.mark.is_some_and(stands)
             || self
                 .stand
@@ -193,13 +212,26 @@ impl Decks {
                 (key, c.cell)
             }));
             houses.sort_unstable();
-            let next = houses
-                .iter()
-                .take(TRIES)
-                .find_map(|&(_, p)| Some((p, stand(sea, p, &guns, middle)?)));
+            let search = |bold: bool| {
+                let near = houses.iter().take(TRIES);
+                near.copied()
+                    .find_map(|(_, p)| Some((p, stand(sea, p, |c| calm(c, bold), middle)?)))
+            };
+            let mut next = search(false);
+            self.bold = false;
+            if next.is_some() || houses.is_empty() {
+                self.idle = None;
+            } else if now.saturating_sub(*self.idle.get_or_insert(now)) >= NERVE
+                && t.policy.knobs.on("deck-nerve")
+            {
+                next = search(true);
+                self.bold = next.is_some();
+            }
             self.mark = next.map(|x| x.0);
             self.stand = next.map(|x| (now, x.1));
         }
+        let bold = self.bold;
+        let safe = |c: Cell| calm(c, bold);
         let (Some(mark), Some((_, place))) = (self.mark, self.stand) else {
             return false;
         };
@@ -235,9 +267,11 @@ mod tests {
 
     #[test]
     fn a_tower_keeps_a_deck_away_less_than_a_tank() {
-        assert_eq!(berth(true, 7), 10);
-        assert!(berth(true, 5) < berth(false, 5));
-        assert!(berth(false, 18) < DECK, "some water must be left");
+        assert_eq!(berth(true, 7, MARGIN), 10);
+        assert!(berth(true, 5, MARGIN) < berth(false, 5, MARGIN));
+        assert!(berth(false, 18, MARGIN) < DECK, "some water must be left");
+        assert!(berth(false, 5, CLOSE) < berth(false, 5, MARGIN));
+        assert!(berth(false, 5, CLOSE) > 5, "still out of reach");
     }
 
     #[test]
@@ -334,5 +368,81 @@ mod tests {
             bombs(384, true, true, true, false),
             ["r:1:fire_ground:c:15:5"]
         );
+    }
+
+    /// The places chosen at these frames. The last house lies at (30, 5), the
+    /// sea ends at x = 9, and `crowd` conscripts stand on the beach.
+    fn places(frames: &[u32], crowd: i32, ablate: bool) -> Vec<(Option<Cell>, bool)> {
+        let book = crate::rules::tests::compile(
+            "[VehicleTypes]\n1=CARRIER\n[InfantryTypes]\n1=E2\n[BuildingTypes]\n1=NATECH\n\
+             [CARRIER]\nStrength=800\nNaval=yes\n[NATECH]\nStrength=500\nTechLevel=8\n\
+             [E2]\nStrength=125\nCost=100\nPrimary=Gun\n\
+             [Gun]\nDamage=15\nROF=20\nRange=4\nWarhead=W\n\
+             [W]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+        );
+        let mut args = vec![];
+        if ablate {
+            args = ["--ablate", "deck-nerve"].map(Into::into).to_vec();
+        }
+        let policy = crate::options::Options::parse(args).unwrap().policy;
+        let mut enemies =
+            vec![json!({"id":"e","type":"NATECH","category":"building","x":30,"y":5,"health":100})];
+        enemies.extend((0..crowd).map(|i| {
+            json!({"id":format!("m{i}"),"type":"E2","category":"infantry","x":14,"y":i,"health":100})
+        }));
+        let mut decks = Decks::default();
+        let mut sea = Basin::default();
+        frames
+            .iter()
+            .map(|&f| {
+                let view = json!({"tick":f / 16,"frame":f,"rally":[5,5],"buildings":[],
+                    "terrain":[],"units":[{"id":"c","type":"CARRIER","category":"vehicle","x":1,
+                        "y":5,"health":100,"capabilities":["march"]}],
+                    "neutralBuildings":[],"production":[],"actions":[],"enemies":enemies,
+                    "exploredTerrain":(0..40).map(|y| json!({"x":0,"y":y,"cells":
+                        format!("{}{}", "2".repeat(10), "0".repeat(30))})).collect::<Vec<_>>()});
+                let w = World::read(&view).unwrap();
+                let mut map = crate::geography::Geography::default();
+                map.update(&w);
+                let ids = Registry::default().advance(&w, &book);
+                let intel = Intel::read(&w, &book, policy);
+                let t = Turn {
+                    w: &w,
+                    ids: &ids,
+                    intel: &intel,
+                    map: &map,
+                    book: &book,
+                    policy,
+                };
+                sea.survey(&t, Cell(1, 5));
+                let u = w.units[0];
+                decks.plan(
+                    &t,
+                    &sea,
+                    &[(ids.id(u), u)],
+                    &mut Default::default(),
+                    &mut vec![],
+                );
+                (decks.stand.map(|x| x.1), decks.bold)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_crowd_on_the_beach_does_not_hold_the_decks_for_ever() {
+        let p = places(&[1_600, 1_760, 2_400, 2_560, 2_720], 12, false);
+        assert_eq!(p[0], (None, false));
+        assert_eq!(p[2], (None, false), "not yet");
+        let (at, bold) = p[3];
+        assert!(bold && at.is_some_and(|c| (6..=7).contains(&c.0)), "{at:?}");
+        assert!(p[4].1, "and it stays there");
+        let off = places(&[1_600, 1_760, 2_400, 2_560, 9_000], 12, true);
+        assert!(off.iter().all(|x| x.0.is_none()), "switched off");
+    }
+
+    #[test]
+    fn an_empty_beach_needs_no_nerve() {
+        let p = places(&[1_600, 9_000], 0, false);
+        assert!(p.iter().all(|x| x.0.is_some() && !x.1));
     }
 }

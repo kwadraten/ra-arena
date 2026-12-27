@@ -32,6 +32,21 @@ pub(super) struct Swimmers {
     /// Everybody at home leaves. Identical men in one cell cannot be told apart
     /// from step to step, so the order belongs to the place and not to the man.
     leaving: bool,
+    /// Somebody is out looking for the enemy, and how many never came back.
+    out: bool,
+    lost: usize,
+}
+
+/// Men that may be spent on the search for the enemy base.
+const SCOUTS: usize = 2;
+
+/// The man who looks for the enemy while nobody knows where he lives. Without
+/// that neither a ship nor a landing has a goal. Men in one cell cannot be told
+/// apart, so it is always the one closest to the place to look at.
+fn scout(team: &[(Actor, Object)], to: Cell) -> Option<Actor> {
+    team.iter()
+        .min_by_key(|(id, u)| (u.pos.d(to), *id))
+        .map(|x| x.0)
 }
 
 /// The rules call only dolphins and squids organic, so that mark does not
@@ -106,6 +121,13 @@ impl Swimmers {
             .filter(|x| !afar(x.1.pos, home, HOME) && !water(t.map, x.1.pos))
             .count();
         self.leaving = waiting > 0 && (self.leaving || leaves(waiting, robots));
+        let away = team.len() > waiting;
+        self.lost += usize::from(self.out && !away);
+        self.out &= away;
+        let search = (t.map.atlas.opposite)
+            .filter(|_| t.map.atlas.unsettled && t.policy.knobs.on("sea-scout"))
+            .filter(|_| self.lost < SCOUTS);
+        let eyes = search.and_then(|to| Some((scout(&team, to)?, to)));
         let houses: Vec<(&Target, usize)> = t
             .intel
             .targets
@@ -140,7 +162,10 @@ impl Swimmers {
                 }
                 continue;
             }
+            let looks = eyes.filter(|x| x.0 == id).map(|x| x.1);
             let gone = self.leaving || afar(u.pos, home, HOME) || water(t.map, u.pos);
+            self.out |= looks.is_some() && gone;
+            let gone = gone || looks.is_some();
             if gone && rally.is_none() && u.can("plant_c4") {
                 let house = houses
                     .iter()
@@ -161,7 +186,11 @@ impl Swimmers {
                 }
             }
             let to = if gone {
-                rally.or_else(|| goal(t, u.pos)).unwrap_or(home)
+                rally
+                    .filter(|_| looks.is_none())
+                    .or(looks)
+                    .or_else(|| goal(t, u.pos))
+                    .unwrap_or(home)
             } else {
                 t.w.bases
                     .iter()
@@ -171,7 +200,11 @@ impl Swimmers {
             // Whoever idles here would join the next land front one by one.
             tasks.occupied.insert(id);
             if afar(u.pos, to, if gone { 3 } else { 6 }) && (gone || afar(u.pos, home, HOME / 3)) {
-                tasks.events.push("swim_go");
+                tasks.events.push(if looks.is_some() {
+                    "swim_scout"
+                } else {
+                    "swim_go"
+                });
                 out.push((207, Intent::Route(u, berth(t, to, u.pos), false)));
             }
         }
@@ -181,6 +214,7 @@ impl Swimmers {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::options::Policy;
 
     #[test]
     fn a_team_leaves_together_and_a_single_man_only_with_the_robots() {
@@ -188,6 +222,77 @@ mod tests {
         assert!(!leaves(TEAM, false));
         assert!(leaves(1, true));
         assert!(!leaves(0, true));
+    }
+
+    /// What commandos at these cells do while the enemy may sit at (60, 5).
+    fn moves(at: &[(i32, i32)], unsettled: bool, plan: &mut Swimmers) -> Vec<(Cell, bool)> {
+        let book = crate::rules::tests::compile(
+            "[General]\n[InfantryTypes]\n1=GHOST\n[BuildingTypes]\n1=GACNST\n2=GAYARD\n\
+             [GHOST]\nStrength=125\nCost=1000\nSpeed=5\n[GACNST]\nConstructionYard=yes\n\
+             Strength=1000\n[GAYARD]\nStrength=1000\nNaval=yes\nFactory=UnitType\n",
+        );
+        let units: Vec<_> = (at.iter().enumerate())
+            .map(|(i, (x, y))| {
+                serde_json::json!({"id":format!("g{i}"),"type":"GHOST","category":"infantry",
+                    "x":x,"y":y,"health":100,"capabilities":["march"]})
+            })
+            .collect();
+        let v = serde_json::json!({"tick":1,"frame":16,"rally":[5,5],"units":units,"actions":[],
+            "buildings":[{"id":"h","type":"GACNST","category":"building","x":5,"y":5,"health":100}],
+            "terrain":[],"neutralBuildings":[],"production":[],"enemies":[],
+            "exploredTerrain":(0..12).map(|y| serde_json::json!({"x":0,"y":y,
+                "cells":format!("{}{}{}", "0".repeat(12), "2".repeat(43), "0".repeat(15))}))
+                .collect::<Vec<_>>()});
+        let w = crate::world::World::read(&v).unwrap();
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        map.atlas.opposite = Some(Cell(60, 5));
+        map.atlas.unsettled = unsettled;
+        let ids = crate::tracking::Registry::default().advance(&w, &book);
+        let mut intel = crate::strategic::Intel::read(&w, &book, Default::default());
+        intel.directive.opening = crate::campaign::Opening::Island;
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &book,
+            policy: Policy {
+                sealed: true,
+                ..Default::default()
+            },
+        };
+        let mut tasks = Activity::default();
+        let mut out = vec![];
+        plan.plan(&t, false, None, &mut tasks, &mut out);
+        out.iter()
+            .filter_map(|(_, o)| match o {
+                Intent::Route(u, to, _) => Some((u.pos, to.0 > 40)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn one_man_looks_for_a_base_that_nobody_has_seen() {
+        let mut s = Swimmers::default();
+        let men = [(8, 5), (9, 5), (7, 6)];
+        assert_eq!(moves(&men, true, &mut s), [(Cell(9, 5), true)]);
+        assert!(moves(&men, false, &mut Swimmers::default()).is_empty());
+        // The same man goes on once he swims, and the others stay.
+        let men = [(8, 5), (30, 5), (7, 6)];
+        assert_eq!(moves(&men, true, &mut s), [(Cell(30, 5), true)]);
+    }
+
+    #[test]
+    fn two_men_are_enough_for_the_search() {
+        let mut s = Swimmers::default();
+        for lost in 0..SCOUTS {
+            assert_eq!(moves(&[(8, 5)], true, &mut s).len(), 1, "{lost}");
+            assert_eq!(moves(&[(30, 5)], true, &mut s).len(), 1, "{lost}");
+            assert!(moves(&[], true, &mut s).is_empty());
+        }
+        assert!(moves(&[(8, 5)], true, &mut s).is_empty());
     }
 
     #[test]

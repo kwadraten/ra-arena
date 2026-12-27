@@ -247,7 +247,13 @@ impl Bot {
                 .playbook
                 .oil_only(!w.ores.is_empty() || !self.map.atlas.fields.is_empty());
         if self.policy.knobs.on("seat-belief") {
-            self.seats.observe(&w, &self.book, &mut self.map);
+            let knobs = self.policy.knobs;
+            let mut known = seats::Known::default();
+            if knobs.on("seat-list") && knobs.on("map-book") {
+                known.starts = self.playbook.starts(w.home);
+                known.sea = self.playbook.sea();
+            }
+            self.seats.observe(&w, &self.book, &mut self.map, &known);
         }
         self.registry.disable_motion = !self.policy.knobs.on("motion-track");
         mark("view");

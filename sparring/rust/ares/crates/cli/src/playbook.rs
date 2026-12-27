@@ -13,6 +13,8 @@ pub struct Page {
     name: &'static str,
     /// Water parts the starting places from each other.
     pub sea: bool,
+    /// Every starting cell of the map.
+    starts: &'static [(i32, i32)],
     /// Where the construction vehicle of each starting place unfolds, if a
     /// short drive beats the starting cell itself.
     camps: &'static [Drive],
@@ -50,6 +52,7 @@ const PAGES: &[Page] = &[
     Page {
         name: "XTSUNAMI",
         sea: true,
+        starts: &[(56, 99), (100, 58), (134, 98), (106, 141)],
         camps: &[
             ((56, 99), (57, 106)),
             ((100, 58), (106, 55)),
@@ -81,6 +84,7 @@ const PAGES: &[Page] = &[
     Page {
         name: "XMP21S2",
         sea: true,
+        starts: &[(67, 81), (135, 102)],
         camps: &[((67, 81), (74, 79)), ((135, 102), (142, 110))],
         heart: None,
         wells: &[],
@@ -105,6 +109,7 @@ const PAGES: &[Page] = &[
     Page {
         name: "XMP10S4",
         sea: true,
+        starts: &[(125, 81), (84, 40), (44, 87), (80, 124)],
         camps: &[
             ((84, 40), (88, 42)),
             ((44, 87), (44, 83)),
@@ -129,6 +134,16 @@ const PAGES: &[Page] = &[
     Page {
         name: "XMP32S8",
         sea: false,
+        starts: &[
+            (39, 82),
+            (88, 34),
+            (151, 119),
+            (87, 157),
+            (50, 121),
+            (119, 152),
+            (146, 76),
+            (120, 83),
+        ],
         camps: &[],
         heart: Some(Heart {
             ore: (93, 89),
@@ -151,6 +166,7 @@ const PAGES: &[Page] = &[
     Page {
         name: "XHAILMARY",
         sea: false,
+        starts: &[(79, 109), (89, 61)],
         camps: &[],
         heart: None,
         wells: &[
@@ -166,6 +182,7 @@ const PAGES: &[Page] = &[
     Page {
         name: "PCOFDUNE",
         sea: false,
+        starts: &[(56, 81), (82, 54)],
         camps: &[],
         heart: None,
         wells: &[
@@ -227,6 +244,18 @@ impl Playbook {
     pub fn oil_only(&mut self, has_ore: bool) -> bool {
         self.ore_seen |= has_ore;
         self.oil_only && !self.ore_seen
+    }
+
+    /// All starting cells, if the own one is among them. A map that only
+    /// borrows the name has other ones.
+    pub fn starts(&self, at: Cell) -> Vec<Cell> {
+        let all = self.page.map_or(&[][..], |p| p.starts);
+        let all: Vec<Cell> = all.iter().map(|&(x, y)| Cell(x, y)).collect();
+        if all.iter().any(|p| p.d(at) <= NEAR * NEAR) {
+            all
+        } else {
+            vec![]
+        }
     }
 
     /// Where to unfold when the vehicle still stands at its starting place.
@@ -405,6 +434,24 @@ mod tests {
         assert!(!book.sea());
         book.announce(&json!({"map":{"name":"XMP32S8.MAP"}}));
         assert!(book.wells(Cell(39, 82)).is_empty());
+    }
+
+    #[test]
+    fn starts_are_told_only_to_somebody_who_stands_on_one() {
+        let mut book = Playbook::default();
+        assert!(book.starts(Cell(56, 99)).is_empty(), "no page");
+        book.announce(&json!({"map":{"name":"XTsunami.MAP"}}));
+        assert_eq!(book.starts(Cell(56, 99)).len(), 4);
+        assert_eq!(book.starts(Cell(57, 102)).len(), 4);
+        assert!(
+            book.starts(Cell(80, 80)).is_empty(),
+            "another map of that name"
+        );
+        for p in PAGES {
+            let known = |x: &Drive| p.starts.contains(&x.0);
+            assert!(p.camps.iter().all(known) && p.wells.iter().all(known));
+            assert!(p.heart.iter().all(|h| h.pads.iter().all(known)));
+        }
     }
 
     #[test]

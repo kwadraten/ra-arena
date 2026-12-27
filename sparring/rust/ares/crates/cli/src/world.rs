@@ -62,6 +62,15 @@ impl Object<'_> {
         }
     }
 
+    /// Whether the unit really goes for this target. Whoever breaks off for a
+    /// repair keeps the target in mind but stands on guard, and then it neither
+    /// drives up nor fires.
+    pub(crate) fn pursues(self, id: &str) -> bool {
+        text(self.raw, "target") == id
+            && !(matches!(text(self.raw, "mission"), "Guard" | "Area_Guard" | "Sleep")
+                && self.raw["targetInRange"] == false)
+    }
+
     pub fn can(self, kind: &str) -> bool {
         list(self.raw, "capabilities").iter().any(|s| s == kind)
     }
