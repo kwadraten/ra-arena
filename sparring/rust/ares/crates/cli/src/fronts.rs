@@ -171,6 +171,7 @@ pub struct Commander {
     peak: i32,
     waves: Vec<wings::Wave>,
     wave: wave::Wave,
+    neighbour: Option<Cell>,
     second: flank::Flank,
     storm: storm::Storm,
     /// Last frame in which the whole army was called home.

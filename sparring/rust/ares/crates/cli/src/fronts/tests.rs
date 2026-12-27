@@ -1166,3 +1166,137 @@ fn scouting_examines_interior_gaps_without_targeting_the_outer_void() {
         }
     });
 }
+
+#[test]
+fn opening_column_takes_the_exposed_neighbour_then_releases_on_lost_sight() {
+    let mut v = base();
+    v["players"] = json!([{"name":"me","own":true},{"name":"P2","own":false,"defeated":false},{"name":"P3","own":false,"defeated":false}]);
+    v["allies"] = json!([]);
+    v["units"] = json!(
+        (0..14)
+            .map(|i| unit(i, "E2", 7 + i as i32 % 3, 18 + i as i32 % 3))
+            .collect::<Vec<_>>()
+    );
+    let yard = |id: &str, owner: &str, x: i32| json!({"id":id,"type":"NACNST","owner":owner,"x":x,"y":19,"category":"building","health":100});
+    let test = |c: &mut Commander, memory: &mut crate::memory::Memory, v: &Value| {
+        let mut a = Activity::default();
+        with_map(v, &[], |t| {
+            let mut intel = Intel::read(t.w, t.book, t.policy);
+            intel.directive = t.intel.directive.clone();
+            memory.observe(t.w, t.map, t.book, &mut intel, t.policy);
+            let mut body =
+                t.w.units
+                    .iter()
+                    .map(|&u| Member {
+                        id: t.ids.id(u),
+                        u,
+                        s: t.book.profile(u),
+                    })
+                    .collect();
+            c.wave(
+                &Turn {
+                    intel: &intel,
+                    ..*t
+                },
+                &mut a,
+                &mut body,
+            );
+        });
+        a
+    };
+    let mut enemies = vec![yard("east", "P2", 85), yard("adjacent", "P3", 24)];
+    enemies.extend((0..16).map(|i| enemy(i, 80 + i as i32 % 4, 18 + i as i32 / 4)));
+    v["enemies"] = json!(enemies);
+    let mut c = Commander::default();
+    let mut mem = crate::memory::Memory::default();
+    let a = test(&mut c, &mut mem, &v);
+    assert!(a.events.contains(&"first_wave_departs"), "{:?}", a.events);
+    assert_eq!(a.assignments.len(), 14);
+    assert!(a.assignments.values().all(|q| q.goal == Cell(24, 19)));
+    let advance = |v: &mut Value| {
+        v["frame"] = json!(v["frame"].as_u64().unwrap() + 16);
+        v["tick"] = json!(v["tick"].as_u64().unwrap() + 1);
+    };
+    let mut split = v.clone();
+    for (i, u) in split["units"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .enumerate()
+        .skip(6)
+    {
+        u["x"] = json!(if i % 2 == 0 { 1 } else { 40 });
+        u["y"] = json!(if i % 2 == 0 { 2 } else { 38 });
+    }
+    let fresh = crate::memory::Memory::default;
+    let scattered = test(&mut Commander::default(), &mut fresh(), &split);
+    let mut after = Commander::default();
+    let mut battle = fresh();
+    test(&mut after, &mut battle, &v);
+    let mut duel = v.clone();
+    advance(&mut duel);
+    duel["players"][2]["defeated"] = json!(true);
+    duel["enemies"] = json!([yard("east", "P2", 85)]);
+    assert!(
+        test(&mut after, &mut battle, &duel).assignments.is_empty(),
+        "do not chase the distant survivor"
+    );
+    assert!(
+        scattered.assignments.is_empty(),
+        "stragglers cannot start a local fight"
+    );
+    let mut gather = Commander::default();
+    let mut early = v.clone();
+    early["frame"] = json!(2384);
+    early["tick"] = json!(149);
+    let mut m = fresh();
+    test(&mut gather, &mut m, &early);
+    advance(&mut early);
+    early["enemies"].as_array_mut().unwrap().push(json!({"id":"unguarded","owner":"P2","type":"NAWEAP","category":"building","x":8,"y":36,"health":100}));
+    early["enemies"]
+        .as_array_mut()
+        .unwrap()
+        .extend((30..46).map(|i| enemy(i, 22 + i as i32 % 3, 17 + i as i32 % 3)));
+    let switched = test(&mut gather, &mut m, &early);
+    assert!(
+        switched.assignments.values().any(|q| q.goal == Cell(8, 36)),
+        "reconsider a reinforced site before departure"
+    );
+    advance(&mut v);
+    v["enemies"][1] = yard("new", "P3", 27);
+    let moved = test(&mut c, &mut mem, &v);
+    assert_eq!(moved.assignments.len(), 14);
+    assert!(moved.assignments.values().all(|q| q.goal == Cell(27, 19)));
+    advance(&mut v);
+    v["enemies"] = json!([yard("east", "P2", 85)]);
+    assert!(test(&mut c, &mut mem, &v).assignments.is_empty());
+    assert_eq!(c.wave, wave::Wave::Over);
+    advance(&mut v);
+    v["enemies"] = json!([yard("next", "P2", 24)]);
+    assert!(
+        test(&mut c, &mut mem, &v).assignments.is_empty(),
+        "a spent wave does not restart"
+    );
+    for (name, roster, guards, frame) in [
+        ("garrison", true, 16, 4800),
+        ("before window", true, 0, 1200),
+        ("duel", false, 0, 4800),
+        ("expired", true, 0, 7100),
+    ] {
+        let mut vv = v.clone();
+        if !roster {
+            vv["players"][2]["defeated"] = json!(true);
+        }
+        vv["frame"] = json!(frame);
+        vv["tick"] = json!(frame / 16);
+        let mut enemies = vec![yard("next", "P2", 24)];
+        enemies.extend((0..guards).map(|i| enemy(i, 21 + i as i32 % 4, 17 + i as i32 / 4)));
+        vv["enemies"] = json!(enemies);
+        assert!(
+            test(&mut Commander::default(), &mut fresh(), &vv)
+                .assignments
+                .is_empty(),
+            "{name}"
+        );
+    }
+}

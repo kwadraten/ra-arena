@@ -48,6 +48,76 @@ fn basic(m: &Member) -> bool {
     crate::knowledge::BASIC_INFANTRY_CODES.contains(&m.u.code)
 }
 
+/// Compare only nearby production sites. The whole roster can be visible on
+/// small maps. A third party still counts if it can fire into this approach.
+fn neighbour(
+    t: &Turn,
+    heart: Cell,
+    previous: Option<Cell>,
+    soldier: &crate::rules::Stats,
+) -> Option<(Cell, i64)> {
+    let candidates = t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| {
+            e.enemy
+                && e.stats.building
+                && matches!(
+                    t.book.kind(e.object.code),
+                    Kind::ConYard | Kind::Barracks | Kind::Factory | Kind::Refinery
+                )
+                && e.center().d(heart) <= APART * APART
+                && t.intel.directive.operation.connected(heart, e.center())
+                && !t.intel.knowledge.avoid(heart, e.center())
+        })
+        .take(48);
+    let one = power(*soldier, 100, soldier).max(1);
+    let guards = t
+        .intel
+        .knowledge
+        .contacts
+        .iter()
+        .take(512)
+        .filter_map(|c| {
+            if c.cell.d(heart) > (APART + LOOSE * 2).pow(2) {
+                return None;
+            }
+            let mut s = t.book.get(&c.code, &c.category, 0, None);
+            if s.naval {
+                return None;
+            }
+            if t.policy.knobs.on("hostile-bunkers") {
+                s = crate::strategic::garrisoned(t.book, s);
+            }
+            let cost = power(s, c.health, soldier).min(one * 12);
+            let range =
+                (s.primary.range.max(s.secondary.range) / SCALE + 3).clamp(LOOSE, LOOSE * 2);
+            (cost > 0).then_some((c.cell, range * range, cost))
+        })
+        .collect::<Vec<_>>();
+    candidates
+        .map(|e| {
+            let site = e.center();
+            let mid = Cell((site.0 + heart.0) / 2, (site.1 + heart.1) / 2);
+            let foe = guards
+                .iter()
+                .filter(|(p, r, _)| p.d(site).min(p.d(mid)).min(p.d(heart)) <= *r)
+                .map(|(_, _, v)| v)
+                .sum::<i64>();
+            let walk = site.d(heart).isqrt();
+            let key = (
+                Some(site) != previous,
+                foe / one + i64::from(walk),
+                walk,
+                site,
+            );
+            (key, site, foe)
+        })
+        .min()
+        .map(|(_, site, foe)| (site, foe))
+}
+
 impl Commander {
     /// Takes the soldiers out of `members` while a wave is under way.
     pub(super) fn wave(&mut self, t: &Turn, a: &mut Activity, members: &mut Vec<Member>) {
@@ -95,26 +165,60 @@ impl Commander {
             .filter(|m| m.u.pos.d(heart) <= LOOSE * LOOSE)
             .map(|m| power(m.s, m.u.hp.unwrap_or(100), &soldier))
             .sum::<i64>();
-        let rival = t.intel.knowledge.primary();
-        let seat = rival.and_then(|p| p.capital).or(t.map.atlas.opposite);
-        let Some(seat) = seat else { return };
+        let local = t.w.multiple_rivals() && !t.policy.maritime();
+        // Once the nearby opponent is out, hand the surviving column to
+        // the campaign planner. A duel may have a completely different front.
+        if !local && self.wave == Wave::March && self.neighbour.is_some() {
+            self.wave = Wave::Over;
+            a.events.push("first_wave_over");
+            return;
+        }
+        let (seat, local_foe) = if local {
+            let locked = if self.wave == Wave::March {
+                self.neighbour
+            } else {
+                None
+            };
+            let Some((p, foe)) = neighbour(t, heart, locked, &soldier) else {
+                if self.wave == Wave::March {
+                    self.wave = Wave::Over;
+                    a.events.push("first_wave_over");
+                }
+                return;
+            };
+            (p, Some(foe))
+        } else {
+            let seat = t
+                .intel
+                .knowledge
+                .primary()
+                .and_then(|p| p.capital)
+                .or(t.map.atlas.opposite);
+            let Some(p) = seat else { return };
+            (p, None)
+        };
         if self.wave == Wave::Gather {
             // Remembered soldiers, vehicles and guns, valued like the crowd.
             let one = power(soldier, 100, &soldier).max(1);
-            let foe = t
-                .intel
-                .knowledge
-                .contacts
-                .iter()
-                .map(|c| {
-                    let mut s = t.book.get(&c.code, &c.category, 0, None);
-                    if t.policy.knobs.on("hostile-bunkers") {
-                        s = crate::strategic::garrisoned(t.book, s);
-                    }
-                    power(s, 100, &soldier).min(one * 12)
-                })
-                .sum::<i64>();
+            let foe = local_foe.unwrap_or_else(|| {
+                t.intel
+                    .knowledge
+                    .contacts
+                    .iter()
+                    .map(|c| {
+                        let mut s = t.book.get(&c.code, &c.category, 0, None);
+                        if t.policy.knobs.on("hostile-bunkers") {
+                            s = crate::strategic::garrisoned(t.book, s);
+                        }
+                        power(s, 100, &soldier).min(one * 12)
+                    })
+                    .sum::<i64>()
+            });
+            if local && self.neighbour != Some(seat) {
+                self.dread = 0;
+            }
             // A crowd that is out of sight for a moment has not gone away.
+            self.neighbour = local.then_some(seat);
             self.dread = self.dread.max(foe);
             let Some(foe) = crate::economy::wave_opposition(
                 t,
@@ -125,24 +229,39 @@ impl Commander {
             ) else {
                 return;
             };
-            let all = crowd(
-                body.iter()
-                    .map(|m| power(m.s, m.u.hp.unwrap_or(100), &soldier)),
-            );
-            self.stats.wave = Some((body.len(), all, foe));
+            let (count, all) = if local {
+                // Distant soldiers can follow later but cannot win this race.
+                (
+                    body.iter()
+                        .filter(|m| m.u.pos.d(heart) <= LOOSE * LOOSE)
+                        .count(),
+                    own,
+                )
+            } else {
+                (
+                    body.len(),
+                    crowd(
+                        body.iter()
+                            .map(|m| power(m.s, m.u.hp.unwrap_or(100), &soldier)),
+                    ),
+                )
+            };
+            self.stats.wave = Some((count, all, foe));
             let price = crate::strategic::price(soldier);
             // A continuously scouted production site offers a shorter
             // opening. Keep the same power, reach and minimum-size checks.
-            let target = if crate::economy::response(t) == crate::economy::Reply::Probe {
+            let target = if local {
+                GROUP
+            } else if crate::economy::response(t) == crate::economy::Reply::Probe {
                 quota(price) / 2
             } else {
                 quota(price) * 2 / 3
             };
             if !departs(
-                body.len(),
+                count,
                 target,
                 t.w.frame,
-                !t.map.atlas.unsettled,
+                local || !t.map.atlas.unsettled,
                 all,
                 foe,
             ) {
@@ -151,9 +270,22 @@ impl Commander {
             self.wave = Wave::March;
             a.events.push("first_wave_departs");
         }
+        if local {
+            if self.neighbour != Some(seat)
+                && (t.w.frame > LATE || own * 2 < local_foe.unwrap_or_default() * 3)
+            {
+                self.wave = Wave::Over;
+                a.events.push("first_wave_over");
+                return;
+            }
+            self.neighbour = Some(seat);
+        }
         // A rival crowd of the same kind is on its way. In the open it is an
         // even fight, at home the guns take part.
-        if crate::campaign::rushing(t) && heart.d(t.w.home) < heart.d(seat) {
+        if crate::campaign::rushing(t)
+            && (!local || t.intel.directive.local_pressure > 0)
+            && heart.d(t.w.home) < heart.d(seat)
+        {
             self.wave = Wave::Over;
             a.events.push("first_wave_returns");
             return;
@@ -172,25 +304,28 @@ impl Commander {
             .min_by_key(|(e, _)| (e.center().d(heart), e.center()))
             .map(|(e, _)| e.center());
         // Structures are found from memory as well, the closest one first.
-        let site = t
-            .intel
-            .knowledge
-            .contacts
-            .iter()
-            .filter(|c| c.fixed && c.cell.d(seat) <= 30 * 30)
-            .map(|c| {
-                (
-                    c.cell.d(heart)
-                        - if matches!(t.book.kind(&c.code), Kind::Barracks) {
-                            64
-                        } else {
-                            0
-                        },
-                    c.cell,
-                )
-            })
-            .min()
-            .map(|x| x.1);
+        let site = if local {
+            Some(seat)
+        } else {
+            t.intel
+                .knowledge
+                .contacts
+                .iter()
+                .filter(|c| c.fixed && c.cell.d(seat) <= 30 * 30)
+                .map(|c| {
+                    (
+                        c.cell.d(heart)
+                            - if matches!(t.book.kind(&c.code), Kind::Barracks) {
+                                64
+                            } else {
+                                0
+                            },
+                        c.cell,
+                    )
+                })
+                .min()
+                .map(|x| x.1)
+        };
         let goal = contact.or(site).unwrap_or(seat);
         let far = heart.d(goal).isqrt();
         let (body, late): (Vec<_>, Vec<_>) = body
