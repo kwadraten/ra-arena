@@ -51,6 +51,12 @@ pub(super) struct Flank {
 }
 
 impl Flank {
+    pub(super) fn cancel(&mut self, a: &mut Activity) {
+        if self.strike.take().is_some() {
+            a.events.push("second_line_released");
+        }
+    }
+
     pub(super) fn ways(&self) -> usize {
         self.network.lanes.len()
     }
@@ -86,25 +92,75 @@ fn split(
     defends: impl Fn(usize) -> bool,
     attacks: impl Fn(usize) -> (u32, i64),
 ) -> Option<(usize, u32, i64)> {
-    let reserve = fewest(n, &defends)?;
-    let enough = |size| {
+    // Small forces can be checked exhaustively. On larger fronts use
+    // binary probes, then try neighbours if the matchups were not monotone.
+    const PROBES: usize = 12;
+    let verify = |size| {
+        let keep = n - size;
+        let (odds, left) = attacks(size);
+        (wins(odds, left) && defends(keep)).then_some((keep, odds, left))
+    };
+    if n <= PROBES {
+        return (1..=n).find_map(verify);
+    }
+    let reserve = fewest(n, &defends).unwrap_or(0);
+    let limit = n - reserve;
+    let candidate = fewest(limit, &|size| {
         if size == 0 {
             return false;
         }
         let (odds, left) = attacks(size);
         wins(odds, left)
-    };
-    let size = fewest(n - reserve, &enough)?;
-    let keep = n - size;
-    if !defends(keep) {
-        return None;
+    });
+    if let Some(size) = candidate {
+        if let Some(result) = verify(size) {
+            return Some(result);
+        }
+        return (1..=PROBES / 2)
+            .flat_map(|d| [size.saturating_sub(d), size + d])
+            .filter(|&k| k > 0 && k <= n)
+            .find_map(verify);
     }
-    let (odds, left) = attacks(size);
-    Some((keep, odds, left))
+    // Even the largest available team lost. Sample smaller mixed forces.
+    (1..=PROBES)
+        .map(|i| i * limit / (PROBES + 1))
+        .filter(|&k| k > 0)
+        .find_map(verify)
 }
 
-fn can_demolish(damage: i64, hp: i64, surviving: i64) -> bool {
-    hp > 0 && damage.saturating_mul(surviving.clamp(0, 100)) >= hp * 100
+/// Match the four-frame inter-shot delay used by the combat model.
+fn demolition(h: ares_search::Hit) -> i64 {
+    if h.reload <= 0 || h.damage <= 0 || h.suicide {
+        return 0;
+    }
+    let burst = i64::from(h.burst.max(1));
+    let cycle = i64::from(h.reload) + 4 * (burst - 1);
+    let tail = (WINDOW % cycle + 3) / 4;
+    (WINDOW / cycle * burst + tail.min(burst)) * i64::from(h.damage)
+}
+
+fn target(t: &Turn, seat: Cell) -> Option<(Cell, Stats, i64)> {
+    t.intel
+        .knowledge
+        .contacts
+        .iter()
+        .filter(|c| c.fixed && c.cell.d(seat) <= YARD * YARD)
+        .filter_map(|c| {
+            let site = t.book.get(&c.code, &c.category, 0, None);
+            if !site.body_known || !site.building || site.full <= 0 {
+                return None;
+            }
+            let health = (i64::from(site.full) * i64::from(c.health.clamp(1, 100)) + 99) / 100;
+            let priority = match t.book.kind(&c.code) {
+                Kind::ConYard => 0,
+                Kind::Factory | Kind::Barracks => 1,
+                Kind::Refinery => 2,
+                _ => 3,
+            };
+            Some(((priority, c.cell.d(seat), c.cell), (c.cell, site, health)))
+        })
+        .min_by_key(|x| x.0)
+        .map(|x| x.1)
 }
 
 /// How far the way stays from the rival's field army. Its two ends are the
@@ -134,18 +190,28 @@ impl Commander {
     /// Takes the soldiers of the second line out of `members`.
     pub(super) fn flank(&mut self, t: &Turn, a: &mut Activity, members: &mut Vec<Member>) {
         let now = t.w.frame;
-        if !t.policy.knobs.on("two-lines") || now < EARLY || self.wave == wave::Wave::March {
+        if !t.policy.knobs.on("two-lines")
+            || now < EARLY
+            || self.wave == wave::Wave::March
+            || self.rung.is_some_and(|f| now.saturating_sub(f) <= 160)
+        {
+            self.second.cancel(a);
             return;
         }
         let rival = t.intel.knowledge.primary();
         let settled = t.map.atlas.opposite.filter(|_| !t.map.atlas.unsettled);
         let Some(seat) = rival.and_then(|p| p.capital).or(settled) else {
+            self.second.cancel(a);
             return;
         };
         self.second
             .network
             .refresh(t.map, t.w.home, seat, now, Perimeter::observe(t, seat));
-        if self.second.strike.is_some() {
+        if let Some(strike) = &self.second.strike {
+            if strike.seat != seat {
+                self.second.cancel(a);
+                return;
+            }
             self.strike(t, a, members, seat);
             return;
         }
@@ -182,40 +248,18 @@ impl Commander {
         };
         // A vacant yard gives perfect battle odds even to a lone scout.
         // Require enough effective fire to exploit the opening.
-        let target = t
-            .intel
-            .knowledge
-            .contacts
-            .iter()
-            .filter(|c| c.fixed && !far(c.cell))
-            .min_by_key(|c| {
-                (
-                    !matches!(t.book.kind(&c.code), Kind::ConYard),
-                    c.cell.d(seat),
-                    c.cell,
-                )
-            })
-            .map(|c| (t.book.get(&c.code, &c.category, 0, None), c.health));
-        let Some((site, hp)) = target else { return };
-        let health = i64::from(site.full) * i64::from(hp.clamp(1, 100)) / 100;
+        let Some((_, site, health)) = target(t, seat) else {
+            return;
+        };
         let defends = |k| {
             let mut home = force(&body[..k]);
             home.garrison(t);
-            home.len() > 0 && (army.len() == 0 || holds(home.against(&army).0))
+            home.guards_ground() && (army.len() == 0 || holds(home.against(&army).0))
         };
         let attacks = |size| {
             let team = &body[body.len() - size..];
-            let damage = team
-                .iter()
-                .map(|m| {
-                    let h = m.s.hit(&site);
-                    i64::from(h.damage.max(0))
-                        * i64::from(h.burst.max(1))
-                        * (1 + (WINDOW - 1) / i64::from(h.reload.max(1)))
-                })
-                .sum();
-            let (odds, left) = force(team).against(&guard);
-            if can_demolish(damage, health, left) {
+            let (odds, left, damage) = force(team).assault(&guard, |s| demolition(s.hit(&site)));
+            if damage >= health {
                 (odds, left)
             } else {
                 (0, 0)
@@ -266,10 +310,18 @@ impl Commander {
             })
             .collect::<Vec<_>>();
         let over = |me: &mut Self, a: &mut Activity, why: &'static str| {
-            me.second.rest = now + PAUSE;
+            me.second.rest = now.saturating_add(PAUSE);
             a.events.push(why);
         };
         if body.is_empty() {
+            over(self, a, "second_line_spent");
+            return;
+        }
+        let Some((goal_site, site, _)) = target(t, seat) else {
+            over(self, a, "second_line_target_lost");
+            return;
+        };
+        if !body.iter().any(|m| demolition(m.s.hit(&site)) > 0) {
             over(self, a, "second_line_spent");
             return;
         }
@@ -331,24 +383,7 @@ impl Commander {
                 .min_by_key(|e| (e.center().d(heart), e.center()))
                 .map(|e| e.center());
             let goal = if s.phase == Phase::Assault {
-                let site = t
-                    .intel
-                    .knowledge
-                    .contacts
-                    .iter()
-                    .filter(|c| c.fixed && c.cell.d(seat) <= 30 * 30)
-                    .map(|c| {
-                        let prize = match t.book.kind(&c.code) {
-                            Kind::ConYard => 160,
-                            Kind::Barracks | Kind::Factory => 120,
-                            Kind::Refinery => 60,
-                            _ => 0,
-                        };
-                        (c.cell.d(heart) - prize, c.cell)
-                    })
-                    .min()
-                    .map(|x| x.1);
-                contact.or(site).unwrap_or(seat)
+                contact.unwrap_or(goal_site)
             } else {
                 let i = nearest(&s.way, heart);
                 contact.unwrap_or(s.way[(i + 13).min(s.way.len() - 1)])
@@ -443,14 +478,36 @@ mod tests {
 
     #[test]
     fn mixed_ranks_recheck_the_actual_defenders() {
-        assert_eq!(split(8, |k| k != 7, |_| (9000, 80)), None);
+        for n in [8, 32] {
+            assert_eq!(
+                split(n, |k| k != n - 1, |_| (9000, 80)),
+                Some((n - 2, 9000, 80))
+            );
+            assert_eq!(
+                split(
+                    n,
+                    |k| k != n - 1,
+                    |k| if k == 1 { (9000, 80) } else { (0, 0) }
+                ),
+                None
+            );
+        }
     }
 
     #[test]
-    fn a_scout_cannot_exploit_an_empty_yard_without_damage() {
-        assert!(!can_demolish(0, 1000, 100));
-        assert!(!can_demolish(1999, 1000, 50));
-        assert!(can_demolish(2000, 1000, 50));
-        assert!(!can_demolish(2000, 0, 100));
+    fn burst_shots_pay_for_the_gap_and_missing_weapons_do_no_damage() {
+        let mut h = ares_search::Hit {
+            damage: 1,
+            burst: 2,
+            reload: 4,
+            ..Default::default()
+        };
+        assert_eq!(demolition(h), 113);
+        h.reload = 40;
+        h.burst = 1;
+        assert_eq!(demolition(h), 12);
+        h.reload = 0;
+        assert_eq!(demolition(h), 0);
+        assert_eq!(demolition(Default::default()), 0);
     }
 }

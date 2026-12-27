@@ -974,10 +974,11 @@ impl Commander {
             .take(32)
             .collect::<Vec<_>>();
         let sheltered = self.shelter(t, a, &mut members);
-        self.flank(t, a, &mut members);
+
         if let Some(def) = d.operation.rush_defense
             && t.policy.knobs.get(crate::params::P::FrontsRushDefense) != 0
         {
+            self.second.cancel(a);
             let regular = members.len();
             members.extend(drones);
             members.extend(air_scouts);
@@ -991,6 +992,7 @@ impl Commander {
         }
         self.stats.seat = t.map.atlas.opposite.map(|p| (p, t.map.atlas.leads.len()));
         self.alarm(t, a, &mut members);
+        self.flank(t, a, &mut members);
         self.wave(t, a, &mut members);
         // Soldiers who would march into a radiation field guard the yard.
         let (parked, rest) = members

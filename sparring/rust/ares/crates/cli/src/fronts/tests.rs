@@ -29,7 +29,7 @@ fn enemy(i: usize, x: i32, y: i32) -> Value {
 }
 fn with_map(v: &Value, options: &[&str], test: impl FnOnce(&Turn)) {
     let book = compile(
-        "[BuildingTypes]\n4=NACNST\n5=NAWEAP\n6=NAREFN\n7=NALASR\n8=NADEPT\n[NADEPT]\nCost=800\nStrength=500\nUnitRepair=yes\n[NACNST]\nCost=3000\nStrength=1000\nConstructionYard=yes\n[NALASR]\nCost=500\nPrimary=Gun\nStrength=400\n[NAWEAP]\nCost=2000\nFactory=UnitType\n[NAREFN]\nCost=2000\nDockUnload=yes\nNumberOfDocks=1\n[APOC]\nSpeed=8\n[InfantryTypes]\n4=DOG\n5=E2\n[DOG]\nSpeed=10\nSight=9\nCost=200\n[E2]\nCost=100\nSpeed=4\nPrimary=Gun",
+        "[BuildingTypes]\n4=NACNST\n5=NAWEAP\n6=NAREFN\n7=NALASR\n8=NADEPT\n[NADEPT]\nCost=800\nStrength=500\nUnitRepair=yes\n[NACNST]\nArmor=none\nCost=3000\nStrength=1000\nConstructionYard=yes\n[NALASR]\nCost=500\nPrimary=Gun\nStrength=400\n[NAWEAP]\nCost=2000\nFactory=UnitType\n[NAREFN]\nCost=2000\nDockUnload=yes\nNumberOfDocks=1\n[APOC]\nSpeed=8\n[InfantryTypes]\n4=DOG\n5=E2\n[DOG]\nSpeed=10\nSight=9\nCost=200\n[E2]\nCost=100\nSpeed=4\nPrimary=Gun",
     );
     let w = World::read(v).unwrap();
     let mut g = Geography::default();
@@ -61,6 +61,161 @@ fn with_map(v: &Value, options: &[&str], test: impl FnOnce(&Turn)) {
         policy,
     };
     test(&t)
+}
+
+/// Exercise the observation, battle model, route choice and strike together.
+#[derive(Default)]
+struct RaidFixture {
+    commander: Commander,
+    alarm: bool,
+    memory: crate::memory::Memory,
+    registry: Registry,
+}
+
+impl RaidFixture {
+    fn step(&mut self, frame: u32, yard: Option<i32>, options: &[&str]) -> Activity {
+        let mut v = troops(10);
+        v["frame"] = json!(frame);
+        v["tick"] = json!(frame / 16);
+        for (i, u) in v["units"].as_array_mut().unwrap().iter_mut().enumerate() {
+            u["id"] = json!(format!("u{frame}_{i}"));
+        }
+        if let Some(hp) = yard {
+            v["enemies"] = json!([{"id":"hq","owner":"P2","type":"NACNST","category":"building","x":TARGET.0,"y":TARGET.1,"health":hp}]);
+        }
+        if self.alarm {
+            v["buildings"][0]["health"] = json!(60);
+            v["enemies"]
+                .as_array_mut()
+                .unwrap()
+                .extend((0..4).map(|i| enemy(i, 9, 20 + i as i32)));
+        }
+        let mut a = Activity::default();
+        with_map(&v, options, |t| {
+            let mut intel = Intel::read(t.w, t.book, t.policy);
+            intel.directive = t.intel.directive.clone();
+            self.memory
+                .observe(t.w, t.map, t.book, &mut intel, t.policy);
+            let ids = self.registry.advance(t.w, t.book);
+            let observed = Turn {
+                ids: &ids,
+                intel: &intel,
+                ..*t
+            };
+            let reserved = ids.id(t.w.units[9]);
+            a.occupied.insert(reserved);
+            self.commander.plan(&observed, &mut a);
+            assert!(
+                !a.assignments.contains_key(&reserved),
+                "reserved tank at {frame}"
+            );
+        });
+        a
+    }
+}
+
+#[test]
+fn raid_size_tracks_the_observed_yard_health() {
+    // Synthetic Gun deals floor(50 * 25%) = 12 every 40 frames, including
+    // the opening volley. Each tank can deal 144 damage in 450 frames.
+    for (hp, need) in [(10, 1), (25, 2), (50, 4), (100, 7)] {
+        let mut game = RaidFixture::default();
+        let a = game.step(8000, Some(hp), &[]);
+        assert!(
+            a.events.contains(&"second_line_departs"),
+            "hp={hp} {:?}",
+            a.events
+        );
+        assert_eq!(
+            game.commander.stats.second,
+            Some((9 - need, need, 10000, 100)),
+            "hp={hp}"
+        );
+        assert!(a.events.contains(&"second_line"), "hp={hp} {:?}", a.events);
+        assert!(!a.events.contains(&"second_line_spent"), "hp={hp}");
+    }
+}
+
+#[test]
+fn raid_waits_for_a_building_and_keeps_the_small_team_on_the_next_step() {
+    let mut game = RaidFixture::default();
+    let blind = game.step(8000, None, &[]);
+    assert!(!blind.events.contains(&"second_line_departs"));
+    let seen = game.step(8128, Some(25), &[]);
+    assert!(seen.events.contains(&"second_line_departs"));
+    let next = game.step(8144, Some(25), &[]);
+    assert!(next.events.contains(&"second_line"));
+    assert!(!next.events.contains(&"second_line_departs"));
+    let off = RaidFixture::default().step(8128, Some(25), &["--ablate", "two-lines"]);
+    assert!(!off.events.contains(&"second_line_departs"));
+}
+
+#[test]
+fn a_home_call_recovers_the_raid_before_issuing_orders() {
+    let mut game = RaidFixture::default();
+    assert!(
+        game.step(8000, Some(50), &[])
+            .events
+            .contains(&"second_line_departs")
+    );
+    game.alarm = true;
+    let a = game.step(8016, Some(50), &[]);
+    assert!(a.events.contains(&"second_line_released"), "{:?}", a.events);
+    assert_eq!(
+        a.assignments
+            .values()
+            .filter(|o| o.role == Role::Intercept)
+            .count(),
+        9
+    );
+    game.alarm = false;
+    let next = game.step(8032, Some(50), &[]);
+    assert!(!next.events.contains(&"second_line"));
+}
+
+#[test]
+fn forgotten_target_releases_the_team_until_a_new_sighting() {
+    let mut game = RaidFixture::default();
+    assert!(
+        game.step(8000, Some(10), &[])
+            .events
+            .contains(&"second_line_departs")
+    );
+    // Lose the building while the same actors are still tracked.
+    let stale = game.step(8016, None, &["--ablate", "memory"]);
+    assert!(
+        stale.events.contains(&"second_line_target_lost"),
+        "{:?}",
+        stale.events
+    );
+    assert!(
+        !game
+            .step(8032, Some(10), &[])
+            .events
+            .contains(&"second_line")
+    );
+    assert!(
+        game.step(10_560, Some(10), &[])
+            .events
+            .contains(&"second_line_departs")
+    );
+}
+
+#[test]
+fn expired_actors_cannot_reclaim_new_units_after_a_time_jump() {
+    let mut game = RaidFixture::default();
+    assert!(
+        game.step(8000, Some(10), &[])
+            .events
+            .contains(&"second_line_departs")
+    );
+    let stale = game.step(16_000, Some(10), &[]);
+    assert!(
+        stale.events.contains(&"second_line_spent"),
+        "{:?}",
+        stale.events
+    );
+    assert!(!stale.events.contains(&"second_line"));
 }
 
 #[test]
