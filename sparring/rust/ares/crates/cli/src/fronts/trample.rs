@@ -56,9 +56,150 @@ fn worthwhile(own: i64, foe: i64, hp: i32, begun: bool) -> bool {
     foe > 0 && own * 2 < foe * 3 && hp >= if begun { 20 } else { 55 }
 }
 
+/// Trail a committed ground unit, never a scout or the objective itself.
+/// This grants no extra power towards authorising an attack.
+fn trail(t: &Turn, a: &Activity, u: Object) -> Option<Cell> {
+    let p = a
+        .assignments
+        .iter()
+        .filter_map(|(&id, job)| {
+            if job.gather || !matches!(job.role, Role::Advance | Role::Intercept) {
+                return None;
+            }
+            let v = t.ids.get(id)?;
+            let d = v.pos.d(u.pos);
+            (d > 25
+                && !t.book.profile(v).air
+                && !t.book.profile(v).naval
+                && v.pos.d(job.goal) < u.pos.d(job.goal)
+                && !t.intel.knowledge.avoid(u.pos, v.pos)
+                && t.intel.targets.iter().any(|e| {
+                    e.enemy
+                        && e.object.category == "infantry"
+                        && e.center().d(v.pos).min(e.center().d(job.goal)) <= DRIVE * DRIVE
+                }))
+            .then_some((d, v.pos))
+        })
+        .min()?
+        .1;
+    (!crate::investment::miner_risk_at(t, u, p)).then_some(p)
+}
+
+/// The only reliable evidence that a mine worker is free is current
+/// command authority. An ordinary hauler must also have known empty cargo.
+fn support<'a>(t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
+    let worker = t
+        .book
+        .mines
+        .host
+        .as_deref()
+        .and_then(|code| t.book.mine_crew(code))
+        .map(|c| c.0);
+    let close = t.policy.knobs.get(crate::params::P::CrushReachCells);
+    for (&id, &u) in &t.ids.units {
+        let crew = Some(u.code) == worker;
+        if !(crew || t.book.has_role(u.code, UnitRole::Miner))
+            || !u.can("march")
+            || a.occupied.contains(&id)
+            || a.breaking.contains(&id)
+            || t.ids.unloading.contains(u.id)
+            || matches!(text(u.raw, "mission"), "Enter" | "Unload")
+            || u.hp.unwrap_or(0) < t.policy.knobs.get(crate::params::P::CrushMinHp)
+        {
+            continue;
+        }
+        let empty = match num(u.raw, "cargo") {
+            Some(n) => n == 0,
+            None => crew || t.book.mine_crew(u.code).is_some(),
+        };
+        if !empty {
+            continue;
+        }
+        let s = t.book.profile(u);
+        let mut best = None;
+        for &e in &t.intel.targets {
+            let p = e.center();
+            let d = u.pos.d(p);
+            let drone = e.object.category == "vehicle"
+                && (e.object.code == knowledge::DRONE_CODE || e.stats.can_parasite(&s));
+            if !e.enemy
+                || !t.w.enemy(e.object.id)
+                || d > close * close
+                || e.stats.air
+                || e.stats.explodes
+                || !(e.object.category == "infantry" || drone)
+            {
+                continue;
+            }
+            let h = s.hit(&e.stats);
+            let shot = (h.damage > 0)
+                .then(|| crate::tower::direct(t.w, u, e))
+                .flatten();
+            let in_range =
+                shot.is_some() && (h.min..=h.range).contains(&point(u.pos).distance(point(p)));
+            // No chasing drones. A gunless miner needs a legal crossing,
+            // including protection from undeclared deployment states.
+            if !in_range && (drone || t.intel.knowledge.avoid(u.pos, p)) {
+                continue;
+            }
+            let order = if let Some(fire) = shot {
+                (
+                    Intent::Offered(fire),
+                    if crew {
+                        "freed_crew_attack"
+                    } else {
+                        "miner_fire"
+                    },
+                )
+            } else if !crew
+                && s.definitely_crushes(&e.stats)
+                && u.can("move_target")
+                && d > 0
+                && t.map.can_cross(u.pos, p)
+            {
+                (Intent::Interact(u, "move_target", e.object), "trample")
+            } else {
+                continue;
+            };
+            let key = (
+                in_range,
+                drone,
+                e.stats.engineer || e.stats.spy,
+                eruption::erupts(&e.stats),
+                Reverse(d),
+                e.priority(),
+                Reverse(p),
+            );
+            if best.as_ref().is_none_or(|(k, _, _)| key > *k) {
+                best = Some((key, order, (!in_range).then_some(p)));
+            }
+        }
+        let (order, event) = match best {
+            Some((_, order, None)) => order,
+            _ if crate::investment::miner_risk_at(t, u, u.pos) => continue,
+            Some((_, order, Some(p))) if !crate::investment::miner_risk_at(t, u, p) => order,
+            None if !crew => {
+                let Some(p) = trail(t, a, u) else {
+                    continue;
+                };
+                (Intent::Route(u, p, false), "miner_support")
+            }
+            _ => continue,
+        };
+        a.occupied.insert(id);
+        a.events.push(event);
+        out.push((PRIORITY, order));
+    }
+}
+
 impl Commander {
     pub fn trample<'a>(&mut self, t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
         if !t.policy.knobs.on("harvester-crush") {
+            return;
+        }
+        if t.map.atlas.oil_only {
+            self.passes.clear();
+            support(t, a, out);
             return;
         }
         let drivers =
@@ -120,6 +261,10 @@ impl Commander {
         });
         for (id, u) in drivers {
             let s = t.book.profile(u);
+            if a.breaking.contains(&id) {
+                self.passes.remove(&id);
+                continue;
+            }
             let begun = self.passes.contains_key(&id);
             if !engaged && !begun || !worthwhile(own, foe, u.hp.unwrap_or(100), begun) {
                 self.passes.remove(&id);

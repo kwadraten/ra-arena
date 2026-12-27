@@ -153,7 +153,7 @@ impl Investment {
             .retain(|other, f| t.ids.get(*other).is_some() && now.saturating_sub(*f) < 1_500);
         self.errands.exploring.remove(&id);
         let explorers = self.errands.exploring.len();
-        let frontier = (field.is_none() && explorers < EXPLORERS)
+        let frontier = (!t.map.atlas.oil_only && field.is_none() && explorers < EXPLORERS)
             .then(|| self.errands.frontier(t, u.pos))
             .flatten();
         let full = t.policy.knobs.on("cash-in")

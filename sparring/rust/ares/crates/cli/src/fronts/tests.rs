@@ -1,4 +1,5 @@
 use super::*;
+mod miners;
 mod paths;
 mod squads;
 mod withdraw;

@@ -12,6 +12,7 @@ mod growth;
 mod mobile;
 mod recovery;
 mod safety;
+pub(crate) use safety::risk_at as miner_risk_at;
 #[cfg(test)]
 mod tests;
 mod unjam;
