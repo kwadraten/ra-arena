@@ -4,6 +4,7 @@ use crate::{
     combat::{Activity, Turn},
     economy::{SCOUT, TANK},
     execute::{Intent, Plan},
+    playbook::WELL,
     world::{Cell, Object, text},
 };
 use ares_tasks::Actor;
@@ -131,6 +132,8 @@ pub(super) fn reveal_shore<'a>(
             .iter()
             .any(|o| o["kind"] == "produce" && PORT.contains(&text(o, "type")))
     };
+    // The first look belongs to the cash that the map book promises.
+    let lookout = well(t).or(lookout);
     if (island || cut_off) && port_available && lookout.is_none() {
         return;
     }
@@ -232,6 +235,27 @@ pub(super) fn reveal_shore<'a>(
         tasks.events.push("amphibious_reveal_shore");
         out.push((205, Intent::Route(u, goal, false)));
     }
+}
+
+/// The closest listed derrick on the home island that nobody has seen yet. An
+/// engineer leaves only for a derrick whose surroundings are known.
+fn well(t: &Turn) -> Option<Cell> {
+    if t.w.bases.is_empty() || t.w.frame > 6_000 {
+        return None;
+    }
+    t.map
+        .atlas
+        .sites
+        .iter()
+        .filter(|(k, p)| {
+            t.book.kind(k) == crate::rules::Kind::Oil
+                && p.d(t.w.home) <= WELL * WELL
+                && !t.map.visible(*p)
+                && !t.w.targets.values().any(|e| e.pos == *p)
+                && !t.w.bases.iter().any(|b| b.pos == *p)
+        })
+        .map(|x| x.1)
+        .min_by_key(|&p| (p.d(t.w.home), p))
 }
 
 fn explored_water_frontiers(t: &Turn, from: Cell, visited: &BTreeSet<(i32, i32)>) -> Vec<Cell> {

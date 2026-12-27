@@ -19,6 +19,7 @@ mod cover;
 mod ferry;
 pub(crate) mod landing;
 mod naval;
+pub(crate) mod outing;
 mod pack;
 pub(crate) mod swimmers;
 #[cfg(test)]
@@ -35,6 +36,8 @@ const AIR_RAID: &[&str] = crate::knowledge::AIR_RAID_CODES;
 const AIR_THREAT: &[&str] = crate::knowledge::AIR_THREAT_CODES;
 const ESCORT: &[&str] = crate::knowledge::SEA_ESCORT_CODES;
 const SCREEN: &[&str] = crate::knowledge::SEA_SCREEN_CODES;
+/// Enemy ships that a gun on land or on a hovering tank can hit.
+pub(crate) const HULLS: &[&str] = &["DEST", "AEGIS", "HYD", "DRED", "CARRIER"];
 const CAPITAL: &[&str] = crate::knowledge::SEA_CAPITAL_CODES;
 const WARSHIPS: &[&str] = crate::knowledge::SEA_WARSHIPS_CODES;
 const SORTIE: &[&str] = crate::knowledge::SEA_SORTIE_CODES;
@@ -524,6 +527,7 @@ pub struct AirSea {
     cover: cover::Cover,
     ferry: ferry::Ferry,
     landing: landing::Landing,
+    outing: outing::Outing,
     swimmers: swimmers::Swimmers,
     pack: pack::Pack,
     frame: Option<u32>,
@@ -700,6 +704,7 @@ impl AirSea {
                     .insert((b.pos.0.div_euclid(8), b.pos.1.div_euclid(8)));
             }
         }
+        self.outing.plan(t, tasks, out);
         self.ferry
             .plan(t, tasks, out, island, cut_off, &self.visited_blocks);
         self.swimmers.plan(

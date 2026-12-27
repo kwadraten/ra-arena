@@ -18,6 +18,12 @@ pub struct Page {
     camps: &'static [Drive],
     /// The field that decides the map, and where each start unfolds beside it.
     heart: Option<Heart>,
+    /// Starts and the oil derricks that an engineer reaches from them on foot.
+    /// The capture pays the engineer back twice, so they come before the
+    /// second refinery.
+    wells: &'static [Drive],
+    /// Derricks on the islets in between. Only a boat gets there.
+    islets: &'static [(i32, i32)],
 }
 
 /// A rich field in the middle. With starting units the yard goes there first.
@@ -32,6 +38,9 @@ pub struct Heart {
 /// A construction vehicle this close to a listed start belongs to it.
 const NEAR: i32 = 5;
 
+/// No listed derrick lies farther from its start.
+pub const WELL: i32 = 40;
+
 const PAGES: &[Page] = &[
     // From these camps a shipyard fits into the open water at once, while the
     // starting cells lie two or three buildings too far inland.
@@ -45,12 +54,34 @@ const PAGES: &[Page] = &[
             ((106, 141), (107, 145)),
         ],
         heart: None,
+        wells: &[
+            ((56, 99), (50, 106)),
+            ((56, 99), (51, 109)),
+            ((100, 58), (84, 52)),
+            ((100, 58), (86, 49)),
+            ((134, 98), (143, 93)),
+            ((134, 98), (145, 96)),
+            ((106, 141), (100, 149)),
+            ((106, 141), (83, 136)),
+        ],
+        islets: &[],
     },
     Page {
         name: "XMP21S2",
         sea: true,
         camps: &[((67, 81), (74, 79)), ((135, 102), (142, 110))],
         heart: None,
+        wells: &[],
+        islets: &[
+            (98, 79),
+            (90, 106),
+            (61, 119),
+            (119, 139),
+            (111, 56),
+            (92, 34),
+            (25, 101),
+            (91, 166),
+        ],
     },
     Page {
         name: "XMP10S4",
@@ -61,6 +92,18 @@ const PAGES: &[Page] = &[
             ((80, 124), (82, 127)),
         ],
         heart: None,
+        wells: &[],
+        // Six of them stand on the empty island in the middle.
+        islets: &[
+            (72, 73),
+            (78, 72),
+            (71, 79),
+            (96, 95),
+            (90, 96),
+            (97, 90),
+            (112, 51),
+            (56, 116),
+        ],
     },
     // The gems in the middle are worth about twice the ore next to any start.
     Page {
@@ -80,6 +123,36 @@ const PAGES: &[Page] = &[
                 ((120, 83), (100, 82)),
             ],
         }),
+        wells: &[],
+        islets: &[],
+    },
+    // Two derricks lie behind each base, out of sight and off every road.
+    Page {
+        name: "XHAILMARY",
+        sea: false,
+        camps: &[],
+        heart: None,
+        wells: &[
+            ((79, 109), (79, 144)),
+            ((79, 109), (89, 144)),
+            ((89, 61), (88, 24)),
+            ((89, 61), (78, 24)),
+        ],
+        islets: &[],
+    },
+    // One derrick stands in view of each base, the other one on its flank.
+    Page {
+        name: "PCOFDUNE",
+        sea: false,
+        camps: &[],
+        heart: None,
+        wells: &[
+            ((56, 81), (56, 67)),
+            ((56, 81), (74, 85)),
+            ((82, 54), (68, 55)),
+            ((82, 54), (86, 73)),
+        ],
+        islets: &[],
     },
 ];
 
@@ -135,6 +208,27 @@ impl Playbook {
         Some((Cell(heart.ore.0, heart.ore.1), of_start(heart.pads, at)?))
     }
 
+    /// Derricks within a walk of this start.
+    pub fn wells(&self, at: Cell) -> Vec<Cell> {
+        self.page.map_or(vec![], |p| {
+            p.wells
+                .iter()
+                .filter(|((x, y), _)| Cell(*x, *y).d(at) <= NEAR * NEAR)
+                .map(|&(_, (x, y))| Cell(x, y))
+                .collect()
+        })
+    }
+
+    /// Derricks that a boat from this start can fetch. The page lists starts
+    /// that it knows, and nobody else gets directions.
+    pub fn islets(&self, at: Cell) -> Vec<Cell> {
+        self.page
+            .filter(|p| of_start(p.camps, at).is_some())
+            .map_or(vec![], |p| {
+                p.islets.iter().map(|&(x, y)| Cell(x, y)).collect()
+            })
+    }
+
     pub fn sea(&self) -> bool {
         self.page.is_some_and(|p| p.sea)
     }
@@ -154,7 +248,7 @@ mod tests {
         // A later message without the map keeps the page.
         book.announce(&json!({"revision":2}));
         assert!(book.sea());
-        for name in ["PCOFDUNE.MAP", "XTSUNAMI2.MAP", "", "MY-XTSUNAMI.MAP"] {
+        for name in ["TOUROFEGYPT.MAP", "XTSUNAMI2.MAP", "", "MY-XTSUNAMI.MAP"] {
             book.announce(&json!({"map":{"name":name}}));
             assert_eq!(book.page, None, "{name}");
             assert_eq!(book.camp(Cell(56, 99)), None);
@@ -181,6 +275,39 @@ mod tests {
         book.announce(&json!({"map":{"name":"XMP32S8.MAP"},"initialOptions":{"unitCount":10}}));
         assert_eq!(book.camp(start), Some(Cell(90, 78)));
         assert_eq!(book.camp(Cell(70, 70)), None, "not a listed start");
+    }
+
+    #[test]
+    fn every_start_of_tsunami_owns_two_derricks_and_other_maps_none() {
+        let mut book = Playbook::default();
+        assert!(book.wells(Cell(56, 99)).is_empty());
+        book.announce(&json!({"map":{"name":"XTsunami.MAP"}}));
+        for &((x, y), _) in PAGES[0].camps {
+            assert_eq!(book.wells(Cell(x, y)).len(), 2, "{x} {y}");
+        }
+        assert_eq!(book.wells(Cell(100, 58)), [Cell(84, 52), Cell(86, 49)]);
+        assert!(book.wells(Cell(95, 100)).is_empty(), "in the open sea");
+        for p in PAGES {
+            for &((x, y), (a, b)) in p.wells {
+                assert!(Cell(x, y).d(Cell(a, b)) <= WELL * WELL, "{}", p.name);
+            }
+        }
+        book.announce(&json!({"map":{"name":"XHAILMARY.MAP"}}));
+        assert_eq!(book.wells(Cell(89, 61)), [Cell(88, 24), Cell(78, 24)]);
+        assert!(!book.sea());
+        book.announce(&json!({"map":{"name":"XMP32S8.MAP"}}));
+        assert!(book.wells(Cell(39, 82)).is_empty());
+    }
+
+    #[test]
+    fn islets_need_a_boat_and_a_start_that_the_page_knows() {
+        let mut book = Playbook::default();
+        book.announce(&json!({"map":{"name":"XMP10S4.MAP"}}));
+        assert_eq!(book.islets(Cell(84, 40)).len(), 8);
+        assert!(book.wells(Cell(84, 40)).is_empty(), "nobody walks there");
+        assert!(book.islets(Cell(10, 10)).is_empty());
+        book.announce(&json!({"map":{"name":"XTsunami.MAP"}}));
+        assert!(book.islets(Cell(56, 99)).is_empty());
     }
 
     #[test]

@@ -73,9 +73,16 @@ pub(super) fn approach(t: &Turn, from: Cell, site: Cell, building: Stats) -> Opt
         t.map.in_playfield(p)
             && !t.map.obstruction(p)
             && (!t.map.has_terrain()
+                // Nobody has looked yet. The map book says that a road leads there.
+                || !t.map.atlas.authored() && !t.map.visible(p) && listed(t, site)
                 || t.map.walk(p) && (island || t.intel.directive.operation.connected(from, p)))
             && !t.intel.knowledge.avoid(from, p)
     })
+}
+
+/// Whether the map book lists this derrick for our start.
+fn listed(t: &Turn, site: Cell) -> bool {
+    t.policy.knobs.on("oil-page") && t.map.atlas.wells.contains(&site)
 }
 
 pub(super) fn danger(t: &Turn, site: Cell, engineer: &Stats) -> bool {

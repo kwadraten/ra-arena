@@ -253,7 +253,12 @@ impl Landing {
             .targets
             .iter()
             .filter(|e| e.enemy && e.danger > 0 && !e.stats.air && !e.stats.building)
-            .filter(|e| t.w.bases.iter().any(|b| !afar(e.center(), b.pos, HOME / 2)))
+            .filter(|e| {
+                let hull =
+                    t.policy.knobs.on("robot-guard") && super::HULLS.contains(&e.object.code);
+                let reach = if hull { HOME } else { HOME / 2 };
+                t.w.bases.iter().any(|b| !afar(e.center(), b.pos, reach))
+            })
             .min_by_key(|e| (e.center().d(home), e.object.id))
             .map(|e| e.center());
         let target = goal(t, center);

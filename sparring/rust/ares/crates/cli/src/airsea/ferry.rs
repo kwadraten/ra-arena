@@ -147,7 +147,7 @@ fn adjacent_water(t: &Turn, land: Cell) -> Option<Cell> {
     None
 }
 
-fn find_home_shore(t: &Turn, near: Cell) -> Option<Cell> {
+pub(super) fn find_home_shore(t: &Turn, near: Cell) -> Option<Cell> {
     let mut best: Option<(i32, Cell)> = None;
     for dy in -14..=14 {
         for dx in -14..=14 {

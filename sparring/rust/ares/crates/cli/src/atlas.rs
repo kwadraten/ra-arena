@@ -31,6 +31,10 @@ pub struct Atlas {
     pub(crate) camp: Option<Cell>,
     /// The field in the middle and the pad beside it, by the same book.
     pub(crate) heart: Option<(Cell, Cell)>,
+    /// Derricks on the own ground that the same book lists.
+    pub(crate) wells: Vec<Cell>,
+    /// Derricks on other islets that the same book lists.
+    pub(crate) islets: Vec<Cell>,
     /// Bumped when a live survey replaces the fields. Zero for a snapshot.
     pub revision: u32,
 }

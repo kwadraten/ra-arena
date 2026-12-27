@@ -12,6 +12,7 @@ use crate::{
     world::{Cell, Object, text},
 };
 use ares_tasks::Actor;
+use std::collections::BTreeMap;
 
 /// Cells around home in which every enemy ship matters.
 const GUARD: i32 = 40;
@@ -36,8 +37,14 @@ const BEACH: i32 = 6;
 /// How long a post is kept.
 const KEEP: u32 = 240;
 const DOLPHIN: &str = "DLPH";
+/// Ships whose weapons reach a submerged hull.
+const DIVERS: &[&str] = &["SUB", "BSUB", "DEST", "SQD", DOLPHIN];
 /// Cells from which a dolphin swims up to a warship before it sings.
 const RAM: i32 = 9;
+/// Frames in one cell after which a ship counts as lying still.
+const PARKED: u32 = 48;
+/// Frames for which a submarine out of sight still counts.
+const LATELY: u32 = 2_400;
 /// Cells around a warship within which a ship counts as part of the fight.
 const FRAY: i32 = 7;
 
@@ -45,6 +52,12 @@ const FRAY: i32 = 7;
 pub(super) struct Pack {
     post: Option<(u32, Cell)>,
     fighting: bool,
+    /// Cell in which an enemy ship was first seen, by its name for this seat.
+    berths: BTreeMap<String, (Cell, u32)>,
+    /// The divers seen lately outweigh the pack, so it waits beside the yard.
+    weak: bool,
+    /// The ship that is being repaired.
+    patient: Option<Actor>,
 }
 
 fn afar(p: Cell, q: Cell, r: i32) -> bool {
@@ -71,7 +84,7 @@ fn order(carrier: bool, near_home: bool, shots: i64, way: i64) -> (u8, i64) {
     }
 }
 
-fn post(t: &Turn, foe: Option<Cell>) -> Option<Cell> {
+fn post(t: &Turn, foe: Option<Cell>, weak: bool) -> Option<Cell> {
     let home = t.w.home;
     let dock =
         t.w.bases
@@ -105,7 +118,8 @@ fn post(t: &Turn, foe: Option<Cell>) -> Option<Cell> {
             })
         })
         .min_by_key(|&c| {
-            let ahead = foe.map_or(0, |p| c.d(p).isqrt());
+            // A weak pack waits beside the yard, where the next ship appears.
+            let ahead = foe.filter(|_| !weak).map_or(0, |p| c.d(p).isqrt());
             (ahead * 2 + c.d(dock).isqrt(), c)
         })
 }
@@ -139,8 +153,31 @@ fn guns(t: &Turn, p: Cell) -> i64 {
         .targets
         .iter()
         .filter(|e| afloat(t, e) && !afar(e.center(), p, PARTY))
-        .map(|e| i64::from(strength(e.stats, e.object.hp.unwrap_or(100))))
+        .map(|e| {
+            let full = i64::from(strength(e.stats, e.object.hp.unwrap_or(100)));
+            if t.policy.knobs.on("dolphin-depth") {
+                felt(e.object.code, full)
+            } else {
+                full
+            }
+        })
         .sum()
+}
+
+/// What a dolphin feels of an enemy gun. It dives, and only torpedoes, depth
+/// charges and its own kind reach it there. The others see it for the moment
+/// in which it sings.
+fn felt(code: &str, full: i64) -> i64 {
+    if DIVERS.contains(&code) {
+        full
+    } else {
+        full / 4
+    }
+}
+
+/// Whether a ship belongs into the yard. Once there, it stays until it is whole.
+fn hurt(hp: i32, docked: bool) -> bool {
+    hp <= if docked { 95 } else { 60 }
 }
 
 /// Whether too few are at the fight for the square law to be on our side.
@@ -151,10 +188,12 @@ fn ahead(there: usize, pack: usize) -> bool {
 /// The beam grows from the dolphin to its target and lies on the last cell only
 /// for a moment. Next to the hull the same wave stays two to three times as
 /// long on it, which decides a fight against submarines.
-fn closes(t: &Turn, u: Object, e: &Target) -> bool {
+fn closes(t: &Turn, u: Object, e: &Target, parked: bool) -> bool {
     let way = u.pos.d(e.center());
     t.policy.knobs.on("dolphin-ram")
         && u.code == DOLPHIN
+        // Whoever chases a ship that sails away never sings at all.
+        && parked
         && e.danger > 0
         && !TRANSPORT.contains(&e.object.code)
         && u.can("move_target")
@@ -197,6 +236,51 @@ pub(super) fn hunt<'a>(t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a
 }
 
 impl Pack {
+    /// Sends the hurt ones to the yard while nobody shoots at them, one after
+    /// the other, and returns the rest. A repair costs a fraction of a new ship.
+    fn dock<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        ships: Vec<(Actor, Object<'a>, Stats)>,
+        tasks: &mut Activity,
+        out: &mut Plan<'a>,
+    ) -> Vec<(Actor, Object<'a>, Stats)> {
+        let yard =
+            t.w.bases
+                .iter()
+                .copied()
+                .find(|b| t.book.kind(b.code) == Kind::Dock);
+        let Some(yard) = yard.filter(|_| t.policy.knobs.on("ship-repair")) else {
+            self.patient = None;
+            return ships;
+        };
+        let calm = |p: Cell| {
+            !t.intel
+                .targets
+                .iter()
+                .any(|e| e.enemy && e.danger > 0 && !afar(e.center(), p, SCREEN))
+        };
+        let goes = |x: &(Actor, Object<'a>, Stats)| {
+            let hp = x.1.hp.unwrap_or(100);
+            hurt(hp, self.patient == Some(x.0)) && calm(x.1.pos) && x.1.can("enter")
+        };
+        let next = ships
+            .iter()
+            .filter(|x| goes(x))
+            .min_by_key(|x| (self.patient != Some(x.0), x.1.hp, x.0))
+            .map(|x| (x.0, x.1));
+        self.patient = next.map(|x| x.0).filter(|_| calm(yard.pos));
+        let Some((id, u)) = next.filter(|_| self.patient.is_some()) else {
+            return ships;
+        };
+        tasks.occupied.insert(id);
+        tasks.events.push("pack_dock");
+        if t.w.frame % 128 < 16 || afar(u.pos, yard.pos, 6) {
+            out.push((217, Intent::Interact(u, "enter", yard)));
+        }
+        ships.into_iter().filter(|x| x.0 != id).collect()
+    }
+
     /// A dolphin sees four cells and a dog nine. It stands on the beach behind
     /// the pack and tells it what comes.
     fn lookout<'a>(&self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
@@ -247,6 +331,7 @@ impl Pack {
             .filter(|(_, u)| water(t.map, u.pos))
             .map(|(&id, &u)| (id, u, t.book.profile(u)))
             .collect();
+        let ships = self.dock(t, ships, tasks, out);
         if ships.is_empty() {
             self.fighting = false;
             return;
@@ -261,12 +346,32 @@ impl Pack {
             .min_by_key(|&p| (p.d(t.w.home), p));
         let foe = known.or(t.map.atlas.opposite);
         let now = t.w.frame;
-        if self
-            .post
-            .is_none_or(|(at, p)| now.saturating_sub(at) >= KEEP || !water(t.map, p))
+        // Submarines out of sight are still there.
+        let lately: i64 = t
+            .intel
+            .knowledge
+            .contacts
+            .iter()
+            .filter(|c| !c.fixed && now.saturating_sub(c.seen) < LATELY)
+            .filter(|c| DIVERS.contains(&c.code.as_str()))
+            .map(|c| {
+                let s = t.book.get(&c.code, &c.category, 0, None);
+                i64::from(strength(s, c.health.clamp(1, 100)))
+            })
+            .sum();
+        let own: i64 = ships
+            .iter()
+            .map(|(_, u, s)| i64::from(strength(*s, u.hp.unwrap_or(100))))
+            .sum();
+        let weak = t.policy.knobs.on("pack-muster") && !accepts(!self.weak, own, lately, false);
+        if self.weak != weak
+            || self
+                .post
+                .is_none_or(|(at, p)| now.saturating_sub(at) >= KEEP || !water(t.map, p))
         {
-            self.post = post(t, foe).map(|p| (now, p));
+            self.post = post(t, foe, weak).map(|p| (now, p));
         }
+        self.weak = weak;
         let center = {
             let n = ships.len() as i32;
             let sum = ships
@@ -274,10 +379,13 @@ impl Pack {
                 .fold((0, 0), |a, x| (a.0 + x.1.pos.0, a.1 + x.1.pos.1));
             Cell(sum.0 / n, sum.1 / n)
         };
-        let own: i64 = ships
-            .iter()
-            .map(|(_, u, s)| i64::from(strength(*s, u.hp.unwrap_or(100))))
-            .sum();
+        self.berths
+            .retain(|id, b| t.w.targets.get(id.as_str()).is_some_and(|e| e.pos == b.0));
+        for e in t.intel.targets.iter().filter(|e| afloat(t, e)) {
+            self.berths
+                .entry(e.object.id.to_owned())
+                .or_insert((e.object.pos, now));
+        }
         let home = |p: Cell| !afar(p, t.w.home, GUARD);
         let shelled = |p: Cell| t.w.bases.iter().any(|b| !afar(b.pos, p, SHELL));
         let decks: Vec<Cell> = ships
@@ -397,7 +505,11 @@ impl Pack {
                     out.push((216, Intent::Route(u, center, false)));
                     continue;
                 }
-                if closes(t, u, e) {
+                let parked = self
+                    .berths
+                    .get(e.object.id)
+                    .is_some_and(|b| now.saturating_sub(b.1) >= PARKED);
+                if closes(t, u, e, parked) {
                     tasks.events.push("pack_ram");
                     out.push((216, Intent::Interact(u, "move_target", e.object)));
                     continue;
@@ -457,6 +569,23 @@ impl Pack {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_siege_ship_does_not_frighten_the_dolphins() {
+        // Three of them outweigh the pack on paper and cannot touch it.
+        let pack = 4 * 100;
+        assert!(!accepts(false, pack, 900, false));
+        assert!(accepts(false, pack, felt("DRED", 900), false));
+        assert_eq!(felt("SUB", 900), 900);
+        assert!(!accepts(false, pack, felt("DEST", 900), false));
+    }
+
+    #[test]
+    fn a_ship_leaves_the_yard_whole() {
+        assert!(hurt(25, false) && hurt(60, false));
+        assert!(!hurt(65, false), "a scratch is no reason to leave the pack");
+        assert!(hurt(65, true) && !hurt(100, true));
+    }
 
     #[test]
     fn nobody_starts_the_fight_alone() {

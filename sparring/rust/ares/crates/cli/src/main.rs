@@ -173,6 +173,16 @@ impl Bot {
             if self.policy.knobs.on("map-book") && w.frame < 96 {
                 self.map.atlas.camp = self.playbook.camp(w.home);
                 self.map.atlas.heart = self.playbook.heart(w.home);
+                self.map.atlas.islets = self.playbook.islets(w.home);
+                self.map.atlas.wells = self.playbook.wells(w.home);
+                for p in self.playbook.wells(w.home) {
+                    if self.policy.knobs.on("oil-page")
+                        && !self.map.atlas.sites.iter().any(|s| s.1 == p)
+                    {
+                        let code = crate::knowledge::OIL_DEFAULT.to_owned();
+                        self.map.atlas.sites.push((code, p));
+                    }
+                }
             }
             if update.get("mode").is_some() || update["baseRevision"].is_null() {
                 self.policy.mode = options::MatchMode::from_info(update);
