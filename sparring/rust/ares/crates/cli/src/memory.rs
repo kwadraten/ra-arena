@@ -12,6 +12,7 @@ use ares_search::SCALE;
 use std::collections::{BTreeMap, BTreeSet};
 mod association;
 mod deployment;
+mod tempo;
 use association::Trail;
 const LIMIT: usize = 512;
 
@@ -79,6 +80,14 @@ pub struct Estimate {
     pub foot: usize,
     /// Soldiers the rival still has, including those out of sight.
     pub crowd: usize,
+    /// Positive net growth per 1024 frames, only after continuous inspection.
+    pub recruits: Option<u32>,
+    pub ground_guns: usize,
+    pub ships: usize,
+    pub guardians: usize,
+    pub airfield: bool,
+    pub(crate) yard_seen: bool,
+    pub(crate) production_seen: bool,
     pub production900: i64,
     pub plausible_reserve: i64,
     pub pressure: i64,
@@ -250,7 +259,7 @@ impl Knowledge {
             "owner":name,"strategy":format!("{:?}",e.strategy),"assets":e.assets,"field":e.field,
             "hidden":e.hidden,"workers":e.workers,"factories":e.factories,"income900":e.income900,
             "capacity900":e.production900,"unseenReserve":e.plausible_reserve,"local":e.pressure,"tech":e.invested_tech,
-            "labEta":e.lab_eta,
+            "labEta":e.lab_eta,"recruits1024":e.recruits,"groundGuns":e.ground_guns,
             "air":e.air,"armor":e.grounds,"foot":e.foot,"crowd":e.crowd,
             "beliefTier":format!("{:?}",e.belief.dominant_tier),
             "beliefFunding":format!("{:?}",e.belief.dominant_funding),
@@ -275,6 +284,7 @@ pub struct Memory {
     last: Vec<Contact>,
     filters: BTreeMap<String, ares_strategy::belief::BeliefFilter>,
     styles: BTreeMap<String, ares_strategy::style::StyleBelief>,
+    tempos: BTreeMap<String, tempo::Tempo>,
     crowds: BTreeMap<String, crate::headcount::Headcount>,
     last_frame: u32,
 }
@@ -314,6 +324,7 @@ impl Memory {
             self.last.clear();
             self.filters.clear();
             self.styles.clear();
+            self.tempos.clear();
         }
         let defeated = list(w.view, "players")
             .iter()
@@ -323,6 +334,7 @@ impl Memory {
         for name in &defeated {
             self.filters.remove(*name);
             self.styles.remove(*name);
+            self.tempos.remove(*name);
         }
         let mut used = if policy.knobs.on("association") {
             association::associate(&self.last, i, &mut k, now)
@@ -426,6 +438,7 @@ impl Memory {
             .map(|c| c.cell);
         if policy.knobs.on("opponent") {
             k.infer(w, g, b);
+            self.tempos.retain(|name, _| k.enemies.contains_key(name));
             for (owner, est) in &mut k.enemies {
                 est.crowd = if policy.knobs.on("crowd-memory") {
                     let gone = fallen.get(owner).copied().unwrap_or(0);
@@ -434,6 +447,14 @@ impl Memory {
                 } else {
                     est.foot
                 };
+                if policy.knobs.on("adaptive-opponent") {
+                    let watched = est.capital.filter(|_| est.yard_seen && est.production_seen);
+                    est.recruits = self.tempos.entry(owner.clone()).or_default().sample(
+                        now,
+                        watched,
+                        est.crowd.max(est.foot),
+                    );
+                }
             }
             if policy.knobs.on("bayesian-intel") {
                 self.update_beliefs(w, g, &mut k, &destroyed_by_owner, b, policy);
@@ -607,10 +628,21 @@ impl Knowledge {
                 p.hidden += full;
             }
             let name = c.code.as_str();
+            if !c.fixed && s.naval {
+                p.ships += 1;
+            }
             if c.fixed {
                 if b.kind(name) == Kind::ConYard {
                     p.capital = Some(c.cell);
+                    p.yard_seen = c.seen == w.frame;
                 }
+                if c.seen == w.frame && matches!(b.kind(name), Kind::Barracks | Kind::Factory) {
+                    p.production_seen = true;
+                }
+                if s.primary.ground && s.primary.base > 0 || s.can_occupy && s.occupy_fire {
+                    p.ground_guns += 1;
+                }
+                p.airfield |= s.factory == "aircraft";
                 if !s.factory.is_empty() {
                     industry.entry((&c.owner, s.factory)).or_default().push(c);
                     if s.factory == "vehicle" {
@@ -643,6 +675,9 @@ impl Knowledge {
                 p.field += field;
                 if w.home.d(c.cell) <= 400 {
                     p.pressure += field;
+                }
+                if name == "GGI" {
+                    p.guardians += 1;
                 }
                 if s.air {
                     p.air += 1;

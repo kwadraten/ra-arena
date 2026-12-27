@@ -22,7 +22,7 @@ mod industry;
 mod liquidate;
 mod muster;
 pub(crate) mod specialist;
-pub(crate) use muster::{gathering, guarded};
+pub(crate) use muster::{gathering, wave_opposition};
 mod schedule;
 pub(crate) mod site;
 

@@ -133,26 +133,80 @@ fn reach(engine: bool, conscripts: bool, usual: Option<i32>) -> Option<i32> {
     }
 }
 
-/// Whether the rival lives too far away for a first wave.
-fn remote(t: &Turn) -> bool {
-    let knobs = &t.policy.knobs;
-    reach(
-        knobs.on("engine-storm") && super::engine::mechanical(t),
-        super::engine::conscripts(t),
-        knobs.on("wave-reach").then_some(REACH),
-    )
-    .zip(expected_walk(
-        t.w.home,
-        t.map.atlas.opposite,
-        &t.map.atlas.leads,
-    ))
-    .is_some_and(|(limit, walk)| walk > limit)
+/// Infantry expected during the march. Use the same subcell speed as
+/// navigation. A stale trend should not be extrapolated for a whole match.
+fn fresh(rate: u32, cells: i32, speed: i32) -> usize {
+    let frames = (u64::from(cells.max(0) as u32) * ares_search::SCALE as u64)
+        .div_ceil(speed.max(1) as u64)
+        .min(3072);
+    (u64::from(rate) * frames).div_ceil(1024) as usize
 }
 
-/// Whether drilled conscripts would meet the wave. Soldiers who stand at home
-/// for another reason do not leave either.
-pub(crate) fn guarded(t: &Turn) -> bool {
-    t.policy.knobs.on("engine-storm") && super::engine::conscripts(t) && remote(t)
+fn distance(t: &Turn) -> Option<i32> {
+    if let Some(seat) = t.intel.knowledge.primary().and_then(|p| p.capital) {
+        return Some(t.w.home.d(seat).isqrt());
+    }
+    expected_walk(t.w.home, t.map.atlas.opposite, &t.map.atlas.leads)
+}
+
+/// An inspected base can justify a longer walk. Until then keep the usual
+/// scouting limit. The legacy matchup rules are only used for ablations.
+fn guarded(t: &Turn, speed: i32, quota: usize) -> bool {
+    let knobs = &t.policy.knobs;
+    let usual = knobs.on("wave-reach").then_some(REACH);
+    if !engine::adaptive(t) {
+        return reach(
+            knobs.on("engine-storm") && engine::mechanical(t),
+            engine::conscripts(t),
+            usual,
+        )
+        .zip(expected_walk(
+            t.w.home,
+            t.map.atlas.opposite,
+            &t.map.atlas.leads,
+        ))
+        .is_some_and(|(limit, walk)| walk > limit);
+    }
+    let Some(walk) = distance(t) else {
+        return false;
+    };
+    if knobs.on("engine-storm")
+        && let Some(p) = engine::inspected(t)
+    {
+        let arrivals = fresh(p.recruits.unwrap_or_default(), walk, speed);
+        let defenders = p.foot.max(p.crowd) + arrivals + p.ground_guns * SENTRY;
+        if defenders * 3 > quota * 2 {
+            return true;
+        }
+        if engine::light(p) {
+            return false;
+        }
+    }
+    usual.is_some_and(|limit| walk > limit)
+}
+
+/// Gate the actual departure too. Add only *new* reinforcements to the
+/// observed peak, never compound an earlier forecast into the next one.
+pub(crate) fn wave_opposition(
+    t: &Turn,
+    speed: i32,
+    cells: i32,
+    one: i64,
+    seen: i64,
+) -> Option<i64> {
+    if !t.policy.knobs.on("engine-storm") {
+        return Some(seen);
+    }
+    if !engine::adaptive(t) {
+        return (!(engine::conscripts(t) && guarded(t, speed, 0))).then_some(seen);
+    }
+    let watch = engine::inspected(t);
+    if cells > REACH && t.policy.knobs.on("wave-reach") && !watch.is_some_and(engine::light) {
+        return None;
+    }
+    let Some(p) = watch else { return Some(seen) };
+    let arrivals = fresh(p.recruits.unwrap_or_default(), cells, speed);
+    Some(seen.saturating_add(one.saturating_mul(arrivals as i64)))
 }
 
 /// Crowd size of the first wave while the opening gathers it. A rival who
@@ -161,7 +215,6 @@ pub(crate) fn gathering(t: &Turn) -> usize {
     if !t.policy.knobs.on("first-wave")
         || t.w.frame > 4_600
         || t.intel.knowledge.primary().is_some_and(|p| p.grounds > 3)
-        || remote(t)
     {
         return 0;
     }
@@ -176,7 +229,11 @@ pub(crate) fn gathering(t: &Turn) -> usize {
                     .any(|a| a["kind"] == "produce" && text(a, "type") == **c)
         })
         .map_or(0, |c| {
-            let all = crate::fronts::wave::quota(t.book.get(c, "infantry", 0, None).price);
+            let soldier = t.book.get(c, "infantry", 0, None);
+            let all = crate::fronts::wave::quota(soldier.price);
+            if guarded(t, soldier.speed, all) {
+                return 0;
+            }
             // Half of it is a guard as well. The rest needs a goal.
             let blind = t.policy.knobs.on("wave-reach") && t.map.atlas.unsettled;
             if blind { all / 2 } else { all }
@@ -279,6 +336,27 @@ pub(super) fn restock(t: &Turn) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn forecasts_follow_speed_and_stop_at_the_horizon() {
+        // At 16 subcells per frame, 64 cells are 1024 frames.
+        for (rate, cells, speed, want) in [
+            (16, 64, 16, 16),
+            (16, 64, 32, 8),
+            (16, 64, 8, 32),
+            (0, 100, 16, 0),
+            (16, 0, 16, 0),
+            (16, 1, 16, 1),
+            (16, 500, 1, 48),
+            (16, 500, 0, 48),
+        ] {
+            assert_eq!(
+                fresh(rate, cells, speed),
+                want,
+                "rate={rate},cells={cells},speed={speed}"
+            );
+        }
+    }
 
     #[test]
     fn the_reach_follows_the_guard_the_rival_can_train() {

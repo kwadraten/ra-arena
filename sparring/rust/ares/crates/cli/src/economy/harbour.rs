@@ -101,7 +101,7 @@ const BIG: [&str; 3] = [CARRIER, DESTROYER, CRUISER];
 /// Fixed guns that make a shore a fort.
 const FORT: usize = 5;
 
-/// End of the time in which a house of the engine is still thinly guarded.
+/// Latest start of a quick crossing.
 const RUSH: u32 = 10_000;
 
 /// Robots of the first wave.
@@ -251,16 +251,18 @@ pub(crate) fn active(t: &Turn) -> bool {
         && (t.intel.directive.opening == Opening::Island || t.intel.directive.operation.cut_off())
 }
 
-/// The first minutes against a house that the engine runs. It guards its island
-/// with a few soldiers until it reaches coils, and it hardly ever sails, so
-/// neither yard nor lab is needed before the first robots cross.
+/// Commit early only to a lightly held shore. A fleet or a fort takes
+/// priority over a new crossing.
 pub(crate) fn rush(t: &Turn) -> bool {
     t.policy.knobs.on("robot-rush")
         && t.policy.knobs.on("robot-tanks")
         && (t.w.frame < RUSH || t.w.frame < 2 * RUSH && abroad(t) >= 3)
         && active(t)
-        && engine::mechanical(t)
-        && !(t.policy.knobs.on("fort-siege") && guardians(t))
+        && if engine::adaptive(t) {
+            engine::inspected(t).is_some_and(engine::exposed)
+        } else {
+            engine::mechanical(t) && !(t.policy.knobs.on("fort-siege") && guardians(t))
+        }
 }
 
 /// Robots beyond the home island. While they fight, more of them follow.
@@ -278,9 +280,16 @@ fn raid(t: &Turn) -> bool {
     rush(t) && t.policy.knobs.on("seal-raid") && t.policy.knobs.on("sea-commandos")
 }
 
-/// Whether an engine-run rival trains guardian infantry. It rings its yard with
-/// pillboxes from the first minute, and its missiles stop robots.
+/// Observed anti-armor infantry with covering guns warrant bombardment.
 fn guardians(t: &Turn) -> bool {
+    if engine::adaptive(t) {
+        return t
+            .intel
+            .knowledge
+            .enemies
+            .values()
+            .any(|p| p.guardians > 0 && p.ground_guns > 0);
+    }
     const ALLIED: [&str; 5] = ["Americans", "French", "Germans", "British", "Alliance"];
     engine::mechanical(t)
         && list(t.w.view, "players").iter().any(|p| {
@@ -497,7 +506,11 @@ fn fleet(t: &Turn) -> Fleet {
                 crate::airsea::TRANSPORT.contains(&c.code.as_str())
                     && t.w.frame.saturating_sub(c.seen) < 3600
             }),
-        horde: !engine::mechanical(t) && engine::drills(list(t.w.view, "players")),
+        horde: if engine::adaptive(t) {
+            t.intel.knowledge.enemies.values().any(engine::flood)
+        } else {
+            !engine::mechanical(t) && engine::drills(list(t.w.view, "players"))
+        },
         eye: !t.policy.knobs.on("sea-eye") || n(EYE) > 0,
         sky: t
             .intel
@@ -505,8 +518,17 @@ fn fleet(t: &Turn) -> Fleet {
             .iter()
             // The plane of a destroyer is the only thing that hits a dolphin.
             .any(|e| e.enemy && (e.stats.air || e.stats.aircraft) && e.stats.primary.base > 0)
-            // Its jets come at twelve thousand frames and burn the refinery.
-            || t.policy.knobs.on("fort-siege") && wings(t) && guardians(t),
+            || t.policy.knobs.on("fort-siege")
+                && wings(t)
+                && if engine::adaptive(t) {
+                    t.intel
+                        .knowledge
+                        .enemies
+                        .values()
+                        .any(|p| p.airfield || p.air > 0)
+                } else {
+                    guardians(t)
+                },
     };
     f.first = t.policy.knobs.on("divers-first") && deep(f) > 0;
     f
