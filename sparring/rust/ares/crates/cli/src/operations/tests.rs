@@ -886,6 +886,58 @@ fn mobility_distinguishes_the_local_guard_a_returning_raid_and_water() {
 }
 
 #[test]
+fn distant_third_parties_only_reinforce_when_closing_on_the_objective() {
+    let book = compile(
+        "[VehicleTypes]\n12=HTNK\n[HTNK]\nSpeed=6\nCost=900\nStrength=400\nArmor=heavy\nPrimary=Gun\n[BuildingTypes]\n11=GACNST\n[GACNST]\nConstructionYard=yes\nStrength=1000\nCost=3000",
+    );
+    let tank = book.get("HTNK", "vehicle", 0, None);
+    // Full local value is 900. A distant reinforcement in the first
+    // arrival window is worth 70% of that. Heading is from the last sighting.
+    for (case, yard, owner, x, previous, local, support, away) in [
+        ("idle", "red", "blue", 35, None, 0, 0, 900),
+        ("leaving", "red", "blue", 35, Some(36), 0, 0, 900),
+        ("closing", "red", "blue", 35, Some(34), 0, 630, 0),
+        ("near", "red", "blue", 88, Some(89), 900, 0, 0),
+        ("owner", "red", "red", 35, None, 0, 630, 0),
+        ("unknown-unit", "red", "", 35, None, 0, 630, 0),
+        ("unknown-yard", "", "blue", 35, None, 0, 630, 0),
+    ] {
+        let mut v = scenario(2, 1);
+        v["enemies"][0]["owner"] = json!(yard);
+        let unit = &mut v["enemies"][1];
+        unit["owner"] = json!(owner);
+        unit["x"] = json!(x);
+        unit["y"] = json!(20);
+        let w = World::read(&v).unwrap();
+        let g = Geography::default();
+        let ids = Registry::default().advance(&w, &book);
+        let policy = Default::default();
+        let mut intel = Intel::read(&w, &book, policy);
+        crate::memory::Memory::default().observe(&w, &g, &book, &mut intel, policy);
+        for c in intel.knowledge.contacts.iter_mut().filter(|c| !c.fixed) {
+            c.previous = previous.map(|p| Cell(p, 20));
+        }
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            map: &g,
+            book: &book,
+            intel: &intel,
+            policy,
+        };
+        let foes = forces::scan(&t, tank);
+        let target = foes.iter().find(|e| e.fixed).unwrap();
+        let enemy = forces::estimate(&t, &foes, tank, Some(target), 1800, None);
+        let r = &enemy.relief;
+        assert_eq!(
+            (r.local, r.reinforce, r.other_front, enemy.input.mobile),
+            (local, support, away, local + support),
+            "{case}: yard={yard}, owner={owner}, x={x}, previous={previous:?}"
+        );
+    }
+}
+
+#[test]
 fn recruits_must_arrive_and_a_bad_armor_match_is_not_extra_hidden_stock() {
     for (x, island, delivers) in [(88, false, true), (35, false, true), (35, true, false)] {
         let mut v = scenario(2, 0);
@@ -2339,4 +2391,112 @@ fn gate_risk_safety_and_expedition_wave_gate_are_separate_parameters() {
     ]);
     assert!(half < full, "half={half} full={full}");
     assert_eq!(half, full / 2);
+}
+
+#[test]
+fn contested_neighbours_need_actual_pressure_to_recall_the_column() {
+    for (label, x, other_alive, allied, recall) in [
+        ("idle garrison", 25, true, false, false),
+        ("home breach", 14, true, false, true),
+        ("last rival", 25, false, false, true),
+        ("allied sight", 25, true, true, true),
+    ] {
+        let mut state = scenario(8, 1);
+        state["enemies"][1]["x"] = json!(x);
+        state["enemies"][1]["y"] = json!(20);
+        state["players"] = json!([{"name":"me","own":true},{"name":"red","own":false,"defeated":false},{"name":"blue","own":false,"defeated":!other_alive}]);
+        state["allies"] = if allied {
+            json!([{"owner":"blue"}])
+        } else {
+            json!([])
+        };
+        let row = Bench {
+            allow: true,
+            rush: true,
+            ..Default::default()
+        }
+        .step(&mut board(false), &state);
+        assert_eq!(row.events.contains(&"rush_defense"), recall, "{label}");
+    }
+}
+
+#[test]
+fn contested_home_pressure_follows_the_march_and_releases_on_retreat() {
+    let mut g = board(false);
+    let b = compile(
+        "[VehicleTypes]\n1=HTNK\n[HTNK]\nSpeed=6\nCost=900\nStrength=400\nArmor=heavy\nPrimary=Gun\n[BuildingTypes]\n1=NACNST\n[NACNST]\nConstructionYard=yes\nStrength=1000\nCost=3000",
+    );
+    let policy = Options::parse(with_legacy_gates(&[])).unwrap().policy;
+    let mut memory = crate::memory::Memory::default();
+    for (i, (x, near)) in [
+        (25, false),
+        (24, true),
+        (25, false),
+        (16, true),
+        (17, false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let mut state = scenario(2, 1);
+        state["frame"] = json!(4800 + 16 * i);
+        state["tick"] = json!(300 + i);
+        state["players"] = json!([{"name":"me","own":true},{"name":"red","own":false,"defeated":false},{"name":"blue","own":false,"defeated":false}]);
+        state["allies"] = json!([]);
+        state["enemies"][1]["x"] = json!(x);
+        state["enemies"][1]["y"] = json!(20);
+        let w = World::read(&state).unwrap();
+        g.update(&w);
+        let mut intel = Intel::read(&w, &b, policy);
+        memory.observe(&w, &g, &b, &mut intel, policy);
+        assert_eq!(
+            intel.knowledge.enemies["red"].pressure > 0,
+            near,
+            "step {i}"
+        );
+    }
+}
+
+#[test]
+fn a_one_round_aircraft_cannot_repeat_a_strike_at_launcher_rof() {
+    // Compare with a conventional gun of identical damage and known cycle.
+    // A 0.3-minute pad cycle is 270 simulation frames, before travel.
+    let force = |general: &str, aircraft: &str, reload: i32| {
+        let b = compile(&format!(
+            "[General]\n{general}\n[A]\nPrimary=Strike\nStrength=200\nArmor=light\nCost=1000\n{aircraft}\n[Strike]\nProjectile=P\nDamage=200\nROF={reload}\nRange=6\nWarhead=WH"
+        ));
+        let plane = b.get("A", "aircraft", 0, None);
+        let tank = b.get("APOC", "vehicle", 0, None);
+        against(plane, tank, 100)
+    };
+    let pad = "AirportBound=yes\nAmmo=1";
+    let plain = force("", "Ammo=1", 10);
+    let slow = force("", "Ammo=1", 270);
+    assert!(plain > slow && slow > 0);
+    for (label, g, unit, expect) in [
+        ("pad", "ReloadRate=.3", pad, slow),
+        (
+            "aircraft override",
+            "ReloadRate=.5",
+            "AirportBound=yes\nAmmo=1\nReloadRate=.3",
+            slow,
+        ),
+        ("launcher slower", "ReloadRate=.001", pad, plain),
+        ("unknown rate", "", pad, plain),
+        ("mobile reload", "ReloadRate=.3", "Ammo=1", plain),
+        (
+            "unlimited",
+            "ReloadRate=.3",
+            "AirportBound=yes\nAmmo=-1",
+            plain,
+        ),
+        (
+            "multi-round",
+            "ReloadRate=.3",
+            "AirportBound=yes\nAmmo=4",
+            plain,
+        ),
+    ] {
+        assert_eq!(force(g, unit, 10), expect, "{label}");
+    }
 }

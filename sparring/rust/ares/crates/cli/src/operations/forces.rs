@@ -34,7 +34,10 @@ fn output(s: Stats, d: Stats) -> i64 {
     if h.damage <= 0 || h.reload <= 0 {
         return 0;
     }
-    (i64::from(h.damage) * i64::from(h.burst.max(1)) * 100 / i64::from(h.reload)).clamp(1, 10000)
+    // Sustained resistance, not the first volley used in local combat.
+    // Ignore flight time so a nearby field remains a conservative estimate.
+    (i64::from(h.damage) * i64::from(h.burst.max(1)) * 100 / i64::from(h.reload.max(s.pad_cycle)))
+        .clamp(1, 10000)
 }
 pub(super) fn against(s: Stats, unit: Stats, hp: i32) -> i32 {
     let health = i64::from(hp.clamp(0, 100));
@@ -306,6 +309,7 @@ pub(super) fn estimate(
         survey,
         tank,
         center,
+        owner: &result.owner,
         arrival: approach,
     };
     let mut delivery = None::<i32>;

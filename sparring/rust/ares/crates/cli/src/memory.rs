@@ -33,6 +33,12 @@ pub struct Contact {
     pub value: i32,
     pub category: String,
 }
+/// Neighbouring garrisons on a crowded map are often within the
+/// twenty-cell warning circle even while defending a different base.
+pub(crate) fn in_striking_distance(home: Cell, p: Cell, s: Stats) -> bool {
+    let range = (s.primary.range.max(s.secondary.range) / SCALE + 2).clamp(8, 20);
+    home.d(p) <= range * range
+}
 impl Contact {
     fn live(t: Target, frame: u32) -> Self {
         let o = t.object;
@@ -635,6 +641,7 @@ impl Knowledge {
     fn infer(&mut self, w: &World, g: &Geography, b: &Book) {
         let mut industry: BTreeMap<(&str, &str), Vec<&Contact>> = BTreeMap::new();
         let mut supers = BTreeSet::new();
+        let contested = w.multiple_rivals();
         for c in &self.contacts {
             let s = b.get(&c.code, &c.category, 0, None);
             let p = self.enemies.entry(c.owner.clone()).or_default();
@@ -701,7 +708,12 @@ impl Knowledge {
                 }
                 let field = full * i64::from(c.health.max(5)) / 100;
                 p.field += field;
-                if w.home.d(c.cell) <= 400 {
+                let distance = w.home.d(c.cell);
+                if distance <= 400
+                    && (!contested
+                        || in_striking_distance(w.home, c.cell, s)
+                        || live && c.previous.is_some_and(|last| w.home.d(last) > distance))
+                {
                     p.pressure += field;
                 }
                 if name == "GGI" {

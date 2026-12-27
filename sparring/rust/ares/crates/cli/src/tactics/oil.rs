@@ -14,19 +14,10 @@ const WALK: u8 = 185;
 /// Only on uncharted land with several active opponents and no allies.
 /// Missing rosters do not establish a free-for-all.
 pub(crate) fn home_oil_opening(t: &Turn) -> bool {
-    let v = t.w.view;
-    let players = list(v, "players");
     t.w.frame < 3800
         && !t.policy.maritime()
         && t.map.atlas.sites.is_empty()
-        && v["allies"].is_array()
-        && list(v, "allies").is_empty()
-        && players.iter().any(|p| p["own"] == true)
-        && players
-            .iter()
-            .filter(|p| p["own"] == false && p["defeated"] == false)
-            .nth(1)
-            .is_some()
+        && t.w.multiple_rivals()
 }
 
 #[derive(Default)]

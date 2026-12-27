@@ -7,6 +7,7 @@ pub(super) struct Window<'a> {
     pub survey: Option<&'a Survey>,
     pub tank: Stats,
     pub center: Cell,
+    pub owner: &'a str,
     pub arrival: i32,
 }
 
@@ -49,6 +50,19 @@ impl Window<'_> {
         }
         let mut eta = (d - (e.radius + 5) * SCALE).max(0) / e.stats.speed.max(1);
         let near = d <= 12 * SCALE || eta <= 96;
+        let delta = Cell(self.center.0 - e.pos.0, self.center.1 - e.pos.1);
+        let direction = delta.0 * e.heading.0 + delta.1 * e.heading.1;
+        // A third house can interfere locally or move toward the fight.
+        // Its distant idle army does not reinforce every rival on the map.
+        if !near
+            && !self.owner.is_empty()
+            && !e.owner.is_empty()
+            && e.owner != self.owner
+            && direction <= 0
+        {
+            out.other_front += face;
+            return 0;
+        }
         let own_front = !near
             && e.seen
             && t.w.bases.iter().any(|b| {
@@ -58,8 +72,6 @@ impl Window<'_> {
                         Kind::ConYard | Kind::Refinery | Kind::Factory
                     )
             });
-        let delta = Cell(self.center.0 - e.pos.0, self.center.1 - e.pos.1);
-        let direction = delta.0 * e.heading.0 + delta.1 * e.heading.1;
         let retreating = direction < -(d / (2 * SCALE)).max(1);
         if !near && (own_front || retreating) {
             // Allow several decisions to disengage and reverse course.

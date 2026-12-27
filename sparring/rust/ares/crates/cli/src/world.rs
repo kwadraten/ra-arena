@@ -221,6 +221,18 @@ impl<'a> World<'a> {
             .filter(|u| codes.iter().any(|c| c.as_str() == u.code))
             .count()
     }
+    /// Use the public roster only while at least two rivals remain.
+    pub(crate) fn multiple_rivals(&self) -> bool {
+        let players = list(self.view, "players");
+        self.view["allies"].is_array()
+            && list(self.view, "allies").is_empty()
+            && players.iter().any(|p| p["own"] == true)
+            && players
+                .iter()
+                .filter(|p| p["own"] == false && p["defeated"] == false)
+                .nth(1)
+                .is_some()
+    }
     pub fn enemy(&self, id: &str) -> bool {
         self.hostile.contains(id)
     }
