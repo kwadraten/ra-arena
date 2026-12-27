@@ -315,6 +315,18 @@ internal static class ProtocolTest
             Units = [view.Units[0] with { Id = "u1", Capabilities = ["march", "march_path", "stop"] },
                      view.Units[0] with { Id = "u2", Capabilities = ["march_path", "attack_march_path"] }]
         };
+        var blind = routing with
+        {
+            ExploredTerrain = [], Terrain = [],
+            Units = [routing.Units[0] with { Capabilities = ["fire_ground"] }],
+            Buildings = [new("b1", 1, 1, "building", "ATESLA", 100, Capabilities: ["turret_fire"])]
+        };
+        require(NativeView.ResolveRequest(blind, "r:2:fire_ground:u1:30:40") is { X:30, Y:40 } &&
+                NativeView.ResolveRequest(blind, "r:2:turret_fire:b1:30:40") is { X:30, Y:40 } &&
+                NativeView.ResolveRequest(blind, "r:2:turret_fire:u1:30:40") is null &&
+                NativeView.ResolveRequest(blind, "r:2:fire_ground:b1:30:40") is null &&
+                NativeView.ResolveRequest(blind with { ExploredTerrain = null }, "r:2:fire_ground:u1:30:40") is null,
+                "coordinate fire requires the correct grant and map authorization");
         const string route = "r:2:march_path:u1:9:10:25:36:50:49";
         var move = NativeView.ResolveRequest(routing, route)!;
         require(move is { X: 9, Y: 10 } && BotProtocol.PathTail(move) is [(25, 36), (50, 49)] &&
@@ -354,11 +366,11 @@ internal static class ProtocolTest
         string[] vocabulary = [
             "stop", "scatter", "guard", "guard_cell", "guard_target", "move", "attack_move", "march",
             "attack_march", "move_target", "attack_move_target", "set_rally", "primary_factory", "enter",
-            "garrison", "plant_c4", "recycle", "power_toggle", "set_archive",
+            "garrison", "plant_c4", "recycle", "power_toggle", "set_archive", "fire_ground", "turret_fire",
         ];
         require(vocabulary.All(k => BotProtocol.ParameterShape(k) is not null) &&
                 BotProtocol.ParameterShape("superweapon") is null &&
-                NativeView.ValidCapabilityRow(vocabulary[..18]) && !NativeView.ValidCapabilityRow(vocabulary[..19]) &&
+                NativeView.ValidCapabilityRow(vocabulary[..19]) && !NativeView.ValidCapabilityRow(vocabulary[..20]) &&
                 !NativeView.ValidCapabilityRow(["stop", "stop"]), "VR1 row cap precedes actor authorization");
 
         CheckActions(view, require);

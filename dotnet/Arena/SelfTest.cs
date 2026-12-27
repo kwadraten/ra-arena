@@ -127,7 +127,12 @@ internal static class SelfTest
         catch (InvalidDataException) { }
         OrderResult[] feedback = [new(2, 0, "refused", "unknown_action"), new(2, 1, "submitted"),
             new(2, 2, "submitted"), new(2, 3, "submitted"), new(2, 4, "submitted")];
-        foreach (var (bits, events) in new[] { ("0", "C"), ("1", "CC"), ("1", "2") })
+        OrderResult[] masked = [new(5, 0, "submitted"), new(5, 1, "submitted"), new(5, 2, "submitted")];
+        BotSession.ApplyReceipt(masked, "s1s", "-C-");
+        Require(masked[0] is { Status:"submitted", Event:null, Reason:null } &&
+            masked[1] is { Status:"admitted", Event:"Commanded" } &&
+            masked[2] is { Status:"submitted", Event:null, EventReason:null }, "private receiver outcomes stay masked");
+        foreach (var (bits, events) in new[] { ("s", "C"), ("s", "7"), ("0", "C"), ("1", "CC"), ("1", "2") })
         {
             try { BotSession.ApplyReceipt([new(2, 0, "submitted")], bits, events); }
             catch (InvalidDataException) { continue; }
@@ -466,6 +471,8 @@ internal static class SelfTest
             "c\t1\tstop,move\nw\tNukeSpecial\tcell\nt\t10\t10\t0\na\tsell_wall\t0\t10\t10\na\tdetonate\t0\t1\t0\n";
         var yr6 = Parse(header + view);
         var projected = yr6.Filter(6, [10, 10], new(), maxOrdersPerStep: 128);
+        Require(Parse(header + "t\t10\t10\t0\tobject\tTREE01\toverlay\tGASAND\n").Terrain is
+            [{Object:"TREE01", Overlay:"GASAND"}], "YR6 visible terrain furniture");
         var resources = Parse(header + "t\t10\t10\t5\tgems\nt\t11\t10\t5\n").Filter(6, [10, 10], new());
         Require(resources.Terrain is [{ Kind: 5, Gems: true }, { Kind: 5, Gems: null }], "visible gems and unmarked ore");
         Reject(header + "t\t10\t10\t0\tgems\n");
@@ -535,6 +542,30 @@ internal static class SelfTest
         RejectVera(gemHeader.Replace("v\t6", "v\t5") + "t\t10\t10\t5\tgems\n", terrainGems: true);
         var mirror = new TerrainMirror();
         string head = "VR1\t0\tplaying\t0\nv\t6\n";
+        var surveyMirror = new TerrainMirror();
+        const string surveyHead = "D\t1\nM\nm\t10\t10\tggggg\n";
+        const string sampledSite = "t\t10\t10\t0\tsite\t1048832\tground\t2\t1\t0\t95\t0\n";
+        const string sparse = "t\t11\t10\t0\tsparse\t1024\n";
+        NativeView Survey(string lines, TerrainMirror? cache = null) =>
+            NativeView.ParseVera(head + lines, mirror: cache, observations: true, terrainIntel: true);
+        var surveyView = Survey(surveyHead + sampledSite + sparse, surveyMirror).Filter(0, [10,10], new());
+        Require(surveyView is { TerrainStatus: 1, Obstacles: [5131,1024], Terrain: [{DeckZone:1}] },
+            "sparse obstacle is not an action anchor");
+        var gone = Survey("D\t0\nM\nm\t10\t10\tg0\nr\t11\t10\n", surveyMirror).Filter(1,[10,10],new());
+        Require(gone.Obstacles is null && gone.Terrain.Length == 1, "lost sight removes sparse marks");
+        foreach (var bad in new[] { surveyHead.Replace("ggggg","g0ggg") + sparse,
+            surveyHead.Replace("ggggg","fgggg") + sampledSite, surveyHead + sparse.Replace("1024","262144") })
+        {
+            try { Survey(bad); }
+            catch (InvalidDataException) { continue; }
+            throw new InvalidOperationException("Accepted hidden or forged survey");
+        }
+        var ground = NativeView.SurveyCells([gone.Terrain[0] with { DeckZone=null },
+            gone.Terrain[0] with { X=11, DeckZone=null }, gone.Terrain[0] with { X=13, DeckZone=null }],
+            [new("u1",11,10,"vehicle","SMCV",100)]);
+        Require(ground[0].DeckZone == ground[1].DeckZone && ground[2].DeckZone != ground[0].DeckZone &&
+            (ground[1].SiteFlags & (1<<18)) != 0 && (ground[0].SiteFlags & (1<<18)) == 0,
+            "visible decks split at unsampled gaps and occupancy uses projected units");
         var full = NativeView.ParseVera(head + "t\t11\t10\t0\nt\t3\t2\t5\n", mirror: mirror);
         var kept = NativeView.ParseVera(head + "e\t23\t11\t10\tvehicle\tMTNK\t75\n", mirror: mirror);
         var moved = NativeView.ParseVera(head + "t\t3\t2\t0\nr\t11\t10\n", mirror: mirror);

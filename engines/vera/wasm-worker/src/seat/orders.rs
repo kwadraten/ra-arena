@@ -168,9 +168,13 @@ impl Seat {
             CMD_STOP | CMD_SCATTER | CMD_TOGGLE_PRIMARY_FACTORY | CMD_GUARD if target == 0 => {
                 String::new()
             }
-            CMD_GUARD | CMD_MOVE | CMD_ATTACK_MOVE | CMD_SET_RALLY if xy.is_some() => {
+            CMD_GUARD | CMD_MOVE | CMD_ATTACK_MOVE | CMD_SET_RALLY | CMD_FORCE_ATTACK_CELL if xy.is_some() => {
                 let (x, y) = xy?;
-                if kind == CMD_GUARD {
+                if kind == CMD_FORCE_ATTACK_CELL && view.explored_terrain.is_none()
+                    && !view.terrain.iter().any(|t| (t.x, t.y) == (x, y)) {
+                    return None;
+                }
+                if kind == CMD_GUARD || (kind == CMD_FORCE_ATTACK_CELL && obj.category.as_deref() == Some("building")) {
                     request = cell_kind(kind)?;
                 } else if let Some(strategic) = strategic_kind(kind)
                     && supports(strategic)

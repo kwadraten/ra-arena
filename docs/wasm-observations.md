@@ -38,3 +38,7 @@
 2. 与 [Arena Wasm 配置](../protocol/profiles/wasm.toml) 的 `properties` 比较。对同名项继续查 [worker 的读取和筛选逻辑](../engines/vera/wasm-worker/src/seat.rs)。
 3. 单独核对 [BotView](../protocol/types.toml)、地图字符串扩展、候选和回调。ABI 名称缺失不一定表示策略完全拿不到相关信息。
 4. 对照不同引擎版本时注明版本。上游 [10886ff0](https://github.com/YuriPlanet/vera20k/blob/10886ff0e2f5dfb4d61347a26db404263c25a40d/src/sim/ext_modules/mod.rs) 比本仓库 0.5.0 多出桥面状态和机器人运行元数据。不要用新版本的能力判断旧版对局。
+
+## 地图扩展
+
+`ForceAttackCell` 优先使用坐标匹配的候选，否则按执行者能力转为 `fire_ground` 或 `turret_fire`。通过 `NAME_STRING` 的独立槽位提供 `site_flags`、`deck_zone`、`terrain_status`、`obstacle_at` 以及地基和移动规则。槽位见生成的 ABI 表。当前步没有的地格数据返回缺失，类型规则使用本席已公开的缓存。字段含义见[建造条件与地图覆盖](bot-api.md#建造条件与地图覆盖)。

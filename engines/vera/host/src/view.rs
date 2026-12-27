@@ -125,6 +125,7 @@ fn house_tokens_do_not_merge_distinct_names() {
 // Share it within one seat projection. Actual placement stays type-specific.
 #[derive(Default)]
 struct PlacementSearch {
+    sight: crate::actions::PlacementSight,
     providers: Option<Vec<Cell>>,
     origins: BTreeMap<((u16, u16), i32), Vec<Cell>>,
 }
@@ -198,6 +199,7 @@ struct Projection<'a> {
     transport_cargo: bool,
     unit_state: bool,
     observations: bool,
+    providers: Option<HashSet<Cell>>,
     placeable: bool,
     player_roster: bool,
     own_veterancy: bool,
@@ -251,7 +253,30 @@ fn gem_cell(checks: &Checks, cell: Cell) -> bool {
     .is_some_and(|view| view.resource_type == ResourceType::Gem)
 }
 
+fn visible_providers<'a>(checks: &'a Checks<'_>) -> impl Iterator<Item = Cell> + 'a {
+    checks.sim.build_area_provider_cells(checks.rules, checks.owner).into_iter()
+        .filter(|&cell| checks.visible_cell(cell) && observations::public_building(checks, cell))
+}
+
 impl<'a> Projection<'a> {
+    // Independent sparse rows share the seat's delta mirror. They cannot
+    // serve as sight proofs or displace samples used by action candidates.
+    fn survey(&mut self) -> u8 {
+        if !self.terrain_full() { return 0; }
+        let Some(grid) = self.checks.sim.resolved_terrain() else { return 3 };
+        let mut status = 0;
+        for c in grid.iter() {
+            let cell = (c.rx, c.ry);
+            if self.terrain.contains(&cell) || !self.checks.visible_cell(cell) { continue; }
+            status = 1;
+            let flags = observations::site(self.checks, cell, self.providers.as_ref().is_some_and(|p| p.contains(&cell)));
+            if flags & ((1 << 10) | (1 << 11) | (1 << 17)) == 0 { continue; }
+            if self.cells.len() >= 8192 { return 3; }
+            self.cells.push((cell, format!("{}\tsparse\t{flags}", c.land_type)));
+        }
+        status
+    }
+
     fn terrain_full(&self) -> bool {
         self.cells.len() >= CAPS[Budget::Terrain as usize]
     }
@@ -283,7 +308,12 @@ impl<'a> Projection<'a> {
             cell_objects(self.checks, cell, &mut row);
         }
         if self.observations {
-            observations::terrain(self.checks, cell, &mut row);
+            let site = self.providers.as_ref().map(|providers|
+                observations::site(self.checks, cell, providers.contains(&cell)));
+            if let Some(flags) = site {
+                write!(row, "\tsite\t{flags}").unwrap();
+            }
+            observations::terrain(self.checks, cell, &mut row, site);
         }
         self.cells.push((cell, row));
         self.terrain.insert(cell);
@@ -575,7 +605,7 @@ impl<'a> Projection<'a> {
             if let Some(code) = ready {
                 let mut index = self.placement_index(lane, code, true, &mut search);
                 self.placement(lane, code, index.as_mut());
-                self.view.sites.extend(index);
+                if self.placeable && !code.contains(':') { self.view.sites.extend(index); }
             }
         }
         for option in production::all_build_options_for_owner(sim, rules, sim.resolve(owner)) {
@@ -606,12 +636,15 @@ impl<'a> Projection<'a> {
 
     fn placement_index(&self, lane: ProductionCategory, code: &str, ready: bool,
                        search: &mut PlacementSearch) -> Option<PlacementIndex> {
-        if !self.placeable || code.contains(':') { return None; }
+        if !ready && (!self.placeable || code.contains(':')) { return None; }
         let checks = self.checks;
         let sim = checks.sim;
         let ty = checks.rules.object(code)?;
         let grid = sim.resolved_terrain()?;
-        let providers = search.providers.get_or_insert_with(|| sim.build_area_provider_cells(checks.rules, checks.owner));
+        let providers = search.providers.get_or_insert_with(|| match &self.providers {
+            Some(cells) => cells.iter().copied().collect(),
+            None => visible_providers(checks).collect(),
+        });
         let origins = search.origins.entry((ty.foundation.dimensions(), ty.adjacent)).or_insert_with(|| {
             let mut cells = production::build_area_origin_cells_from_providers(
                 ty, providers, grid.width(), grid.height(),
@@ -621,7 +654,7 @@ impl<'a> Projection<'a> {
             cells
         });
         let keys = origins.iter().copied()
-            .filter(|&cell| checks.can_place(ty, cell, None))
+            .filter(|&cell| checks.place_in_sight(ty, cell, None, &mut search.sight))
             .map(|(x, y)| u32::from(y) * 512 + u32::from(x))
             .collect();
         Some(PlacementIndex { code: code.to_owned(), lane, ready, keys })
@@ -1088,6 +1121,8 @@ fn project<'a>(
         transport_cargo: ext.transport_cargo || ext.unit_state,
         unit_state: ext.unit_state,
         observations: ext.observations,
+        providers: (ext.terrain_intel && ext.observations).then(||
+            visible_providers(checks).collect()),
         placeable: ext.placeable,
         player_roster: ext.player_roster || ext.public_visuals || map.is_some(),
         own_veterancy: ext.own_veterancy,
@@ -1121,8 +1156,9 @@ fn project<'a>(
             p.terrain((c.rx, c.ry));
         }
     }
+    let survey = p.providers.is_some().then(|| p.survey());
     let cells = std::mem::take(&mut p.cells);
-    p.view.overflow = !match memory {
+    p.view.overflow |= !match memory {
         Some(memory) => write_terrain_delta(&mut p.writer, memory, cells),
         None => write_terrain(&mut p.writer, cells),
     };
@@ -1134,13 +1170,20 @@ fn project<'a>(
         p.view.overflow |= !write_visuals(&mut p.writer, checks);
     }
     // Append after mandatory rows. Never publish a truncated index.
+    let before = p.view.sites.len();
+    let reserve = if survey.is_some() { 4 } else { 0 };
     p.view.sites.retain(|site| {
         if site.keys.len() * 5 > BYTE_CAP - p.writer.bytes.len() { return false; }
         let mut row = format!("{}:{}:", site.code, lane_name(site.lane));
         row.reserve(site.keys.len() * 5);
         for key in &site.keys { write!(row, "{key:05x}").unwrap(); }
+        if p.writer.bytes.len() + row.len() + 3 + reserve > BYTE_CAP { return false; }
         p.writer.append(&[], format_args!(/* VR1:sites */ "I\t{row}\n"))
     });
+    if let Some(mut status) = survey {
+        if p.view.sites.len() != before { status |= 4; }
+        p.view.overflow |= !p.writer.append(&[], format_args!(/* VR1:survey */ "D\t{status}\n"));
+    }
     p.view.tsv = p.writer.bytes;
     p.view
 }
@@ -1310,6 +1353,7 @@ mod tests {
             transport_cargo: true,
             unit_state: true,
             observations: false,
+            terrain_intel: false,
             placeable: false,
             player_roster: false,
             own_veterancy: false,

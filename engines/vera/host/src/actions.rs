@@ -11,6 +11,8 @@ use vera20k_core::{
         game_entity::GameEntity,
         intern::InternedId,
         mission::MissionType,
+        movement::locomotor::MovementLayer,
+        occupancy::{CellListInsertion, OccupancyGrid, RawCellOccupationGrid},
         production::{self, CanBuild, FactoryPauseReason, FactoryView, ProductionCategory},
         world::{ArenaAction, EntryBaseAction, EntryClickAction, MoveAction, Simulation},
     },
@@ -146,6 +148,7 @@ pub struct Extensions {
     pub transport_cargo: bool,
     pub unit_state: bool,
     pub observations: bool,
+    pub terrain_intel: bool,
     pub placeable: bool,
     pub player_roster: bool,
     pub own_veterancy: bool,
@@ -153,6 +156,33 @@ pub struct Extensions {
     pub public_visuals: bool,
     pub strategic_movement: bool,
     pub native_paths: bool,
+}
+
+// Per projection, never across seats or steps. Hidden reservations and
+// unobserved units cannot remove entries from a public placement index.
+#[derive(Default)]
+pub(crate) struct PlacementSight {
+    cells: std::collections::HashSet<Cell>,
+    occupants: OccupancyGrid,
+    raw: RawCellOccupationGrid,
+}
+
+impl PlacementSight {
+    fn sample(&mut self, checks: &Checks, (x, y): Cell) {
+        if !self.cells.insert((x, y)) { return; }
+        let sim = checks.sim;
+        let Some(cell) = sim.occupancy().get(x, y) else { return };
+        for item in cell.iter_layer(MovementLayer::Ground) {
+            let id = item.entity_id;
+            let Some(e) = sim.entities().get(id) else { continue };
+            if e.owner() != checks.owner
+                && !crate::contacts::visible_occupant(sim, checks.rules, checks.owner, id) {
+                continue;
+            }
+            self.occupants.add(x, y, id, MovementLayer::Ground, item.sub_cell,
+                CellListInsertion::from_category(e.category()));
+        }
+    }
 }
 
 fn near(e: &GameEntity, (x, y): Cell) -> bool {
@@ -349,6 +379,7 @@ impl<'a> Checks<'a> {
 
     pub fn capability(&self, id: u64, kind: Kind) -> bool {
         match kind {
+            Kind::TurretFire => self.manual_turret(id).is_some_and(|(_, ty)| self.ground_weapons(ty).next().is_some()),
             Kind::SetRally => self.own_building(id).is_some_and(|(_, ty)| {
                 !ty.construction_yard
                     && self.sim.local_takes_rally_point(id, self.owner, self.rules)
@@ -400,6 +431,8 @@ impl<'a> Checks<'a> {
                     && self.sim.planning_selection_has_capacity(self.owner, &[id])
                     && (kind == Kind::MarchPath || self.can_attack_move(id))
             }
+            Kind::FireGround => self.role(e, ty) == Role::Combat && !ty.no_manual_fire()
+                && !self.repair_mode(e, ty) && self.ground_weapons(ty).next().is_some(),
             Kind::Board => matches!(e.category(), EntityCategory::Infantry | EntityCategory::Unit),
             Kind::Recycle => self.sim.arena_recycle_allowed(id),
             Kind::Scatter => e.seldom.tether.partner().is_none(),
@@ -426,6 +459,7 @@ impl<'a> Checks<'a> {
                 .iter()
                 .copied()
                 .filter(|&kind| (!kind.march() || ext.strategic_movement)
+                    && (kind != Kind::FireGround || ext.map_knowledge && ext.terrain_intel)
                     && (kind != Kind::Board || ext.unit_state)
                     && (!kind.path() || ext.native_paths)
                     && self.actor_supports(id, e, ty, kind))
@@ -435,7 +469,8 @@ impl<'a> Checks<'a> {
                 .iter()
                 .copied()
                 .filter(|&kind| {
-                    (kind != Kind::PowerToggle || ext.power_toggle)
+                    (kind != Kind::TurretFire || ext.map_knowledge && ext.terrain_intel)
+                        && (kind != Kind::PowerToggle || ext.power_toggle)
                         && (kind != Kind::SetArchive || ext.set_archive)
                         && self.capability(id, kind)
                 })
@@ -823,19 +858,22 @@ impl<'a> Checks<'a> {
     }
 
     pub(crate) fn can_place(&self, ty: &ObjectType, (x, y): Cell, lifted: Option<&LiftedUnit>) -> bool {
-        // Remote placement needs sight. A self-deployer has no selectable
-        // destination: the engine lifts it from its own site and checks the
-        // actual foundation, including slopes, overlays and other occupants.
-        if lifted.is_none() && !self.foundation_visible(ty, (x, y)) {
-            return false;
+        self.place_in_sight(ty, (x, y), lifted, &mut PlacementSight::default())
+    }
+
+    pub(crate) fn place_in_sight(&self, ty: &ObjectType, (x, y): Cell,
+        lifted: Option<&LiftedUnit>, sight: &mut PlacementSight) -> bool {
+        if !self.foundation_visible(ty, (x, y)) { return false; }
+        for (dx, dy) in ty.foundation.cell_offsets() {
+            sight.sample(self, (x.wrapping_add_signed(dx), y.wrapping_add_signed(dy)));
         }
         let cells = self.sim.resolved_terrain().map(NativeCellQuery::isolated);
         self.sim.effective_shared_cell_dummy().detached(|| {
             can_place_building_at(
                 self.sim.playfield_bounds(),
                 self.sim.object_placement_scope_depth(),
-                self.sim.occupancy(),
-                self.sim.raw_cell_occupation(),
+                &sight.occupants,
+                &sight.raw,
                 self.sim.entities(),
                 self.sim.interner(),
                 self.sim.terrain_objects(),
@@ -874,10 +912,22 @@ impl<'a> Checks<'a> {
                 let (width, height) = yard.foundation.dimensions();
                 let shift = u16::from(width > 2 || height > 2);
                 let origin = (x.checked_sub(shift)?, y.checked_sub(shift)?);
-                let inside =
-                    policy::allows_move(x.into(), y.into(), true, |x, y| self.playfield(x, y));
-                (inside && self.can_place(yard, origin, Some(&LiftedUnit::of(self.sim, id))))
-                    .then_some(Command::DeployMcv { entity_id: id })
+                let bounds = self.sim.playfield_bounds()?;
+                if !policy::allows_move(x.into(), y.into(), true, |x, y|
+                    bounds.contains_geometry_packed(x, y)) { return None; }
+                let possible = if self.foundation_visible(yard, origin) {
+                    self.can_place(yard, origin, Some(&LiftedUnit::of(self.sim, id)))
+                } else {
+                    // A self-deploy is a fixed-site attempt. A dark corner must
+                    // not remove the action based on hidden terrain or enemies.
+                    yard.foundation.cell_offsets().all(|(dx,dy)| {
+                        let p = (origin.0.wrapping_add_signed(dx), origin.1.wrapping_add_signed(dy));
+                        self.sim.occupancy().get(p.0, p.1).is_none_or(|cell|
+                            cell.iter_layer(MovementLayer::Ground).all(|o| o.entity_id == id ||
+                                self.sim.entities().get(o.entity_id).is_none_or(|e| e.owner() != self.owner)))
+                    })
+                };
+                possible.then_some(Command::DeployMcv { entity_id: id })
             }
             EntityCategory::Unit
                 if ty.is_simple_deployer
@@ -1032,6 +1082,10 @@ impl<'a> Checks<'a> {
             return self.building_command(order);
         }
         let id = order.subject;
+        if matches!(order.kind, Kind::TurretFire | Kind::FireGround) {
+            if !ext.map_knowledge || !ext.terrain_intel { return None; }
+            return self.direct_ground_fire(order);
+        }
         if order.kind == Kind::SetRally {
             let cell = order.cell()?;
             if !self.capability(id, order.kind) || !self.playfield(cell.0.into(), cell.1.into()) {

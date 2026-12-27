@@ -117,6 +117,27 @@ def main():
                 if args.vision[0] == "0":
                     # Both human seats must receive the explored map on first dispatch.
                     assert all(v["max"] > 20000 for v in profile["bySeat"].values()), profile
+                if mode == "own":
+                    for trace in dest.glob("trace/*/*.jsonl"):
+                        with trace.open(encoding="utf-8-sig") as steps:
+                            for line in steps:
+                                view = json.loads(line).get("observation")
+                                if not view or "terrainStatus" not in view:
+                                    continue
+                                visible = {512 * row["y"] + row["x"] + i
+                                           for row in view["exploredTerrain"]
+                                           for i, sym in enumerate(row["cells"]) if "g" <= sym <= "r"}
+                                samples = {512 * c["y"] + c["x"] for c in view["terrain"]}
+                                extra = view.get("obstacles", [])
+                                assert len(extra) % 2 == 0 and len(extra) <= 8192
+                                keys = set(extra[::2])
+                                assert len(keys) * 2 == len(extra) and not keys & samples
+                                assert (keys | samples) <= visible, "terrain data outside current sight"
+                                if not view["terrainStatus"] & 16:
+                                    assert all("siteFlags" in c for c in view["terrain"])
+                                for rule in view.get("matchInfo", {}).get("typeRules", []):
+                                    assert len(rule["landCosts"]) == 12
+                                    assert len(rule.get("foundation", [])) % 2 == 0
                 if mode == "compact":
                     trace, = dest.glob("trace/*/*.jsonl")
                     records = list(map(json.loads, trace.read_text(encoding="utf8").splitlines()))
@@ -136,7 +157,9 @@ def main():
                             assert current["orderResults"][0] == dict(tick=prev["step"], index=0,
                                 status="refused", reason="unknown_action")
                             if not args.realtime and len(current["orderResults"]) > 1:
-                                assert current["orderResults"][1]["status"] == "admitted"
+                                # The only real order in this probe is self-deployment.
+                                assert current["orderResults"][1] == dict(tick=prev["step"], index=1,
+                                    status="submitted")
                         if args.realtime and interval <= 8:
                             assert steps[0].get("late") and steps[1]["step"] > 1
                         subprocess.run([args.arena, "trace", "rerun", trace, "--bot", str(probe), "--diff"],

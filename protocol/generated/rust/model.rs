@@ -113,6 +113,10 @@ pub struct TerrainCell {
     pub zones: Option<Vec<i32>>,
     #[serde(rename = "ore", skip_serializing_if = "Option::is_none")]
     pub ore: Option<i32>,
+    #[serde(rename = "siteFlags", skip_serializing_if = "Option::is_none")]
+    pub site_flags: Option<i32>,
+    #[serde(rename = "deckZone", skip_serializing_if = "Option::is_none")]
+    pub deck_zone: Option<i32>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -283,6 +287,18 @@ pub struct PublicTypeRule {
     pub secondary_range: Option<i32>,
     #[serde(rename = "secondaryRof", skip_serializing_if = "Option::is_none")]
     pub secondary_rof: Option<i32>,
+    #[serde(rename = "speedType", skip_serializing_if = "Option::is_none")]
+    pub speed_type: Option<i32>,
+    #[serde(rename = "movementZone", skip_serializing_if = "Option::is_none")]
+    pub movement_zone: Option<i32>,
+    #[serde(rename = "adjacent", skip_serializing_if = "Option::is_none")]
+    pub adjacent: Option<i32>,
+    #[serde(rename = "baseProvider", skip_serializing_if = "Option::is_none")]
+    pub base_provider: Option<bool>,
+    #[serde(rename = "foundation", skip_serializing_if = "Option::is_none")]
+    pub foundation: Option<Vec<i32>>,
+    #[serde(rename = "landCosts", skip_serializing_if = "Option::is_none")]
+    pub land_costs: Option<Vec<i32>>,
 }
 
 #[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -427,6 +443,10 @@ pub struct BotView {
     pub order_results: Option<Vec<OrderResult>>,
     #[serde(rename = "placeable", skip_serializing_if = "Option::is_none")]
     pub placeable: Option<Vec<PlacementIndex>>,
+    #[serde(rename = "terrainStatus", skip_serializing_if = "Option::is_none")]
+    pub terrain_status: Option<i32>,
+    #[serde(rename = "obstacles", skip_serializing_if = "Option::is_none")]
+    pub obstacles: Option<Vec<i32>>,
 }
 
 #[allow(dead_code)]

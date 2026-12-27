@@ -83,7 +83,7 @@ def rust(data, wire, kinds, params):
     paths = " | ".join(f'Self::{kinds[n]["variant"]}' for n, p in params.items() if p["shape"] == "path")
     lines += ["", "    pub fn path(self) -> bool {", f"        matches!(self, {paths})" if paths else "        false",
               "    }"]
-    march = " | ".join(f'Self::{kinds[n]["variant"]}' for n, p in params.items() if "terrain" in p)
+    march = " | ".join(f'Self::{kinds[n]["variant"]}' for n, p in params.items() if "terrain" in p and n not in ("fire_ground", "turret_fire"))
     lines += ["", "    pub fn march(self) -> bool {", f"        matches!(self, {march})" if march else "        false",
               "    }", "}", "", "impl Order {", "    pub fn key(&self) -> OrderKey {",
               "        if let Some((_, lane)) = self.product.as_ref() {",

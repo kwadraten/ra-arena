@@ -98,7 +98,48 @@ pub(super) fn combat(
     .unwrap();
 }
 
-pub(super) fn terrain(checks: &Checks, (x, y): Cell, row: &mut String) {
+// Only sample visible ground. Never publish raw occupation, remote bridge
+// endpoints, house IDs or hidden units. Mobile anchors are joined by Arena.
+pub(super) fn public_building(checks: &Checks, (x, y): Cell) -> bool {
+    let sim = checks.sim;
+    sim.occupancy().first_building_on_layer(x, y, MovementLayer::Ground)
+        .is_some_and(|id| sim.entities().get(id).is_some_and(|e| e.owner() == checks.owner)
+            || crate::contacts::visible_occupant(sim, checks.rules, checks.owner, id))
+}
+
+pub(super) fn site(checks: &Checks, (x, y): Cell, provider: bool) -> u32 {
+    let sim = checks.sim;
+    let grid = sim.resolved_terrain().unwrap();
+    let c = grid.cell(x, y).unwrap();
+    let mut bits = u32::from(c.slope_type);
+    let mut mark = |i: u32, yes: bool| bits |= u32::from(yes) << i;
+    mark(8, checks.rules.terrain_rules.semantics_for_land_type(c.land_type).is_some_and(|t| t.buildable));
+    mark(9, grid.tile_is_water_set(c.final_tile_index));
+    let objects = sim.terrain_objects();
+    mark(10, objects.id_at((x, y)).and_then(|id| objects.get(id)).is_some_and(|o| o.is_live()));
+    if let Some(o) = sim.overlay_grid().map(|g| g.cell(x, y))
+        && let Some(id) = o.overlay_id {
+        mark(11, true);
+        if let Some(f) = checks.rules.overlay_registry().flags(id) {
+            mark(12, f.wall);
+            mark(13, f.wall && o.wall_owner == Some(checks.owner));
+            mark(14, f.wall && o.overlay_data >= 0x10);
+            mark(15, f.crushable);
+            mark(21, overlay_reduced_zone_type(Some(f)).is_some_and(|z| matches!(z, zone_class::WALL | zone_class::IMPASSABLE)));
+            mark(22, f.is_a_rock);
+        }
+    }
+    mark(16, c.bridge_flags() & 0x500 != 0);
+    mark(17, public_building(checks, (x,y)));
+    mark(19, provider);
+    mark(20, c.bridge_walkable);
+    mark(23, c.terrain_object_blocks);
+    mark(24, c.overlay_blocks);
+    mark(25, c.bridge_transition);
+    bits
+}
+
+pub(super) fn terrain(checks: &Checks, (x, y): Cell, row: &mut String, site: Option<u32>) {
     let sim = checks.sim;
     let grid = sim.resolved_terrain().unwrap();
     let cell = grid.cell(x, y).unwrap();
@@ -112,10 +153,10 @@ pub(super) fn terrain(checks: &Checks, (x, y): Cell, row: &mut String) {
         )
         .map_or(0, i32::from)
     });
-    let blocked = sim
-        .occupancy()
-        .first_building_on_layer(x, y, MovementLayer::Ground)
-        .is_some()
+    let blocked = site.map_or_else(
+        || sim.occupancy().first_building_on_layer(x, y, MovementLayer::Ground).is_some(),
+        |flags| flags & ((1 << 17) | (1 << 23) | (1 << 24)) != 0,
+    )
         || overlay
             .and_then(|c| c.overlay_id)
             .and_then(|id| checks.rules.overlay_registry().flags(id))
@@ -164,6 +205,15 @@ pub(super) fn terrain(checks: &Checks, (x, y): Cell, row: &mut String) {
     )
     .unwrap();
     if let Some(zones) = sim.zone_grid() {
+        // Global component numbers and even their equality can change when a
+        // road opens behind shroud. Send only local admission in survey mode.
+        let local = site.map(|bits| if bits & (1 << 17) != 0 {
+            cell.zone_type
+        } else {
+            vera20k_core::map::resolved_terrain::recalc_zone_type(false,
+                cell.overlay_zone_type, cell.land_type, costs.cost_for_speed_type(S::Wheel),
+                cell.terrain_object_occupation)
+        });
         for kind in [
             Z::Normal,
             Z::Crusher,
@@ -179,9 +229,15 @@ pub(super) fn terrain(checks: &Checks, (x, y): Cell, row: &mut String) {
             Z::WaterBeach,
             Z::CrusherAll,
         ] {
-            let zone = zones
-                .get_zone_id_native(grid, (x, y), kind, false)
-                .unwrap_or(u32::MAX);
+            let zone = if let Some(class) = local {
+                if vera20k_core::sim::pathfinding::passability::is_passable_for_zone(class, kind) {
+                    2
+                } else {
+                    u32::MAX
+                }
+            } else {
+                zones.get_zone_id_native(grid, (x, y), kind, false).unwrap_or(u32::MAX)
+            };
             write!(row, "\t{}", zone as i32).unwrap();
         }
     }

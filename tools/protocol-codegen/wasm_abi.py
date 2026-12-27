@@ -222,7 +222,8 @@ def rule_accessors(base, slots, rust, moon):
     model = tomllib.loads((base / "protocol/types.toml").read_text(encoding="utf-8"))
     fields = {row["name"]: row["type"] for row in model["types"]["PublicTypeRule"]["fields"]}
     if slots != dict(base=1000000, stride=128, buildFrames=0, buildLimit=1, techLevel=2,
-                     prerequisites=3, factories=68, capabilities=77):
+                     prerequisites=3, factories=68, capabilities=77, speedType=94, movementZone=95, adjacent=96,
+                     baseProvider=97, landCosts=98, foundation=111):
         raise ValueError("review type string ranges")
     for name, slot in slots.items():
         label = "RULE_" + caps(name)
@@ -231,7 +232,10 @@ def rule_accessors(base, slots, rust, moon):
         if name in ("base", "stride"):
             continue
         fn = caps(name).lower()
-        if fields[name] == "i32":
+        if fields[name] == "i32[]":
+            moon.append(f'pub fn rule_{fn}_count(code : Bytes) -> Int? {{ rule_number(code, {label}) }}')
+            moon.append(f'pub fn rule_{fn}_at(code : Bytes, index : Int) -> Int? {{ rule_integer_at(code, {label}, index) }}')
+        elif fields[name] in ("i32", "bool"):
             moon.append(f'pub fn rule_{fn}(code : Bytes) -> Int? {{ rule_number(code, {label}) }}')
         elif fields[name] == "string[]":
             moon.append(f'pub fn rule_{fn}_count(code : Bytes) -> Int? {{ rule_number(code, {label}) }}')
@@ -330,7 +334,8 @@ def outputs(base):
         moon.append(f"pub const GRID_{caps(name)} : Int = {value}")
     rule_accessors(base, public["type_strings"], rust, moon)
     public["visual_strings"] = allowed["visual_strings"]
-    if public["visual_strings"] != dict(projectile=1000200000, timer=1000210000, receipt=1000220000, deck=1000300000):
+    if public["visual_strings"] != dict(projectile=1000200000, timer=1000210000, receipt=1000220000, deck=1000300000,
+            site=1000600000, deckZone=1000900000, survey=1001200000, obstacle=1001200001, foundation=1100000000):
         raise ValueError("review visible sample ranges")
     for key, value in public["visual_strings"].items():
         rust.append(f"pub const VISUAL_{key.upper()}: i32 = {value};")

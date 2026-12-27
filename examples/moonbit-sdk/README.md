@@ -45,7 +45,7 @@ RA Arena 的 `gameMode` 对应 VERA20K 从原版 `MPModesMD.ini` 读取的多人
 
 用 `game_mode_class()` 读取标准 `GameMode` 属性对应的模式类。海战、生死斗、巨富和抢地盘都可能返回 `ManBattle`。需要识别具体模式时，读取 `mode_domain()` 和 `mode_id()`，保留未知 ID。未提供相应公开信息时返回 `None`，此时不要从模式类推断具体规则。完整模式表与读取方式见上文「模式说明」。
 
-包内 `arena.toml` 的 `queries` 按房间信息、房间选项、类型规则、当前目标和地图知识分组。每个字段列出可用函数或 `get` 属性。`support` 记录本席可用的导入、回调、属性、订单、范围和名称种类。`find_placeable(house, product, origin, radius, after)` 按本席、建筑类型和圆形范围查询可见的合法地基。半径为 lepton（每格 256）。从 0L 开始，本步沿用 page.next 至 0L。可提前查询可生产或生产中的类型，就绪后用 `order(house, CMD_PLACE_READY_BUILDING, 0L, target, product)` 提交。没有类型索引时正向筛选已有候选。本席自动收取移动产品，`TakeProduct` 会返回 `Unsupported`。
+包内 `arena.toml` 的 `queries` 按房间信息、房间选项、类型规则、当前目标和地图知识分组。每个字段列出可用函数或 `get` 属性。`support` 记录本席可用的导入、回调、属性、订单、范围和名称种类。`find_placeable(house, product, origin, radius, after)` 按本席、建筑类型和圆形范围按本席可见占用预检地基。半径为 lepton（每格 256）。从 0L 开始，本步沿用 page.next 至 0L。可提前查询可生产或生产中的类型，就绪后用 `order(house, CMD_PLACE_READY_BUILDING, 0L, target, product)` 提交。没有类型索引时正向筛选已有候选。本席自动收取移动产品，`TakeProduct` 会返回 `Unsupported`。
 
 实验宿主按席缓存本局已公开的生产规则。用 `technology` 得到类型引用后，可通过 `get` 读取 `PROP_COST` 基础价格和 `PROP_POWER` 带符号电力值。读取失败表示未知。已知类型不一定能立即生产，未公开的类型也可能只缺少前置条件。
 
@@ -141,3 +141,9 @@ if @sdk.order_offered(@sdk.CMD_LAUNCH_SUPER_WEAPON, 0L, target, sw) == Some(true
 ## 可见投射体和公开倒计时
 
 在每次观测中从 0 开始调用 `visible_projectile(index, out)` 或 `enemy_timer(index, out)`，遇到 `None` 停止。成功时返回写入字节数。使用制表符分隔的三列分别为 x、y、z（每格 256 个单位）或玩家、超武类型、显示秒数。下标只在当前快照有效。
+
+## 地格和建造规则
+
+用 `site_flags(x,y)`、`slope(x,y)`、`build_blocked(x,y)` 和 `deck_zone(x,y)` 查询本步可见样本。`None` 表示未知。第 18 位是公开移动单位占用，第 19 位是当前供地格。`terrain_status()` 返回降级位。用 `obstacle_at(i)` 逐项读取补充表，每两项是格键与标记，遇到 `None` 停止。
+
+`rule_foundation_count` 返回整数个数，每两次 `rule_foundation_at` 读取一个 dx、dy 对。`rule_adjacent`、`rule_base_provider`、`rule_speed_type`、`rule_movement_zone` 和 `rule_land_costs_at` 读取已公开型号规则。速度倍率使用千分数。`force_attack_cell` 优先采用候选，具备 `turret_fire` 的炮塔和具备 `fire_ground` 的机动单位可另指定黑幕坐标。地形扩展下，坐标强攻、放置和部署通过预检后只返回 `submitted`。

@@ -146,6 +146,22 @@ impl Seat {
             self.explored.binary_search_by_key(&key, |&(k, _, _)| k)
                 .map_or(true, |i| self.explored[i].2)
         });
+        if let Some(extra) = &mut view.obstacles {
+            anyhow::ensure!(extra.len() <= 8192 && extra.len() % 2 == 0, "invalid obstacle pairs");
+            let mut kept = 0;
+            for i in (0..extra.len()).step_by(2) {
+                let cell = extra[i];
+                anyhow::ensure!((0..GRID_SIDE * GRID_SIDE).contains(&cell), "invalid obstacle key");
+                let key = (i64::from(cell / GRID_SIDE) << 16) | i64::from(cell % GRID_SIDE);
+                if view.explored_terrain.is_some() && !self.explored
+                    .binary_search_by_key(&key, |&(k, _, _)| k).is_ok_and(|j| self.explored[j].2) {
+                    continue;
+                }
+                extra.copy_within(i..i+2, kept);
+                kept += 2;
+            }
+            extra.truncate(kept);
+        }
         self.clear_batch();
         let previous = std::mem::take(&mut self.objects)
             .into_iter()
@@ -344,6 +360,15 @@ impl Seat {
             }
         };
         let value = match offset {
+            RULE_SPEED_TYPE => rule.speed_type?.to_string(),
+            RULE_MOVEMENT_ZONE => rule.movement_zone?.to_string(),
+            RULE_ADJACENT => rule.adjacent?.to_string(),
+            RULE_BASE_PROVIDER => i32::from(rule.base_provider?).to_string(),
+            RULE_FOUNDATION => rule.foundation.as_ref()?.len().to_string(),
+            RULE_LAND_COSTS => rule.land_costs.as_ref()?.len().to_string(),
+            n if n > RULE_LAND_COSTS && n < RULE_FOUNDATION =>
+                rule.land_costs.as_ref()?.get((n - RULE_LAND_COSTS - 1) as usize)?.to_string(),
+            n if n >= RULE_SPEED_TYPE => return None,
             RULE_BUILD_FRAMES => rule.build_frames?.to_string(),
             RULE_BUILD_LIMIT => rule.build_limit?.to_string(),
             RULE_TECH_LEVEL => rule.tech_level?.to_string(),
@@ -669,6 +694,29 @@ impl SimHost for Seat {
                 .iter()
                 .find_map(|(k, r)| (*r as i32 == id).then(|| k.clone())),
             // Snapshot-local indices, never object references or order targets.
+            NAME_STRING if id >= VISUAL_FOUNDATION => {
+                let offset = id - VISUAL_FOUNDATION;
+                self.rules.get(&(REF_TYPE + i64::from(offset / 65536))).and_then(|r| {
+                    let value = r.foundation.as_ref()?.get((offset % 65536) as usize)?;
+                    Some(format!("ra-arena/type-v1/{}/{value}", r.code))
+                })
+            }
+            NAME_STRING if id == VISUAL_SURVEY => self.snapshot.as_ref()
+                .and_then(|v| v.terrain_status).map(|n| format!("ra-arena/survey-v1/{n}")),
+            NAME_STRING if (VISUAL_OBSTACLE..VISUAL_OBSTACLE+8192).contains(&id) => self.snapshot.as_ref()
+                .and_then(|v| v.obstacles.as_ref()?.get((id - VISUAL_OBSTACLE) as usize))
+                .map(|n| format!("ra-arena/obstacle-v1/{n}")),
+            NAME_STRING if (VISUAL_SITE..VISUAL_SITE+GRID_SIDE*GRID_SIDE).contains(&id)
+                || (VISUAL_DECKZONE..VISUAL_DECKZONE+GRID_SIDE*GRID_SIDE).contains(&id) => {
+                let zone = id >= VISUAL_DECKZONE;
+                let index = id - if zone { VISUAL_DECKZONE } else { VISUAL_SITE };
+                self.snapshot.as_ref().and_then(|v| {
+                    let key = (index / GRID_SIDE, index % GRID_SIDE);
+                    let i = v.terrain.binary_search_by_key(&key, |t| (t.y, t.x)).ok()?;
+                    let value = if zone { v.terrain[i].deck_zone } else { v.terrain[i].site_flags }?;
+                    Some(format!("ra-arena/site-v1/{value}"))
+                })
+            }
             NAME_STRING if (VISUAL_DECK..VISUAL_DECK + GRID_SIDE * GRID_SIDE).contains(&id) => {
                 let index = id - VISUAL_DECK;
                 let key = (index / GRID_SIDE, index % GRID_SIDE);

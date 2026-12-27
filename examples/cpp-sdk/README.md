@@ -151,6 +151,22 @@ do {
 } while (after != 0);
 ```
 
-`page.indexed` 为假时仅有旧版动作候选，空页不能证明整个范围都无法放置。坐标表示地基左上角。每次决策重新查询，提交时引擎再次校验。
+`page.indexed` 为假时仅有旧版动作候选，空页不能证明整个范围都无法放置。坐标表示地基左上角。每次决策重新查询，提交时引擎再次校验。候选仅按本席可见占用预检。地形扩展下，放置、部署与坐标强攻成功提交后只返回 `submitted`，不报告接收器事件。
 
 查看 `view["orderResults"].array()`，用 `tick` 和 `index` 关联原请求。`status` 和 `reason` 记录提交和入队，另读可选的 `event` 与 `eventReason`。`Commanded` 表示引擎对执行者应用了命令，后续移动、装载或攻击仍须用观测确认。`OrderRefused` 表示处理时被拒绝，原因可为 `Other`、`Gone`、`IllegalTarget`、`Prerequisite`、`QueueFull`、`CannotPlace`、`NotReady`、`Vetoed`。没有事件时不要推断结果。上游不为没有执行者的成功生产或放置命令产生 `Commanded`。
+
+## 选址与桥面
+
+双参数回调用 `grid.ground_at(x,y)` 取得本步地格扩展，缺失返回空指针。单参数回调用 `cell_sample(view,x,y)` 的 `ground`。先检查可选值是否存在，再读取布尔结果。
+
+```cpp
+const auto* g = grid.ground_at(x, y);
+if (g && g->build_blocked() == false && g->occupied() == false) {
+    auto page = ra_arena::find_placeable(view, "GAPOWR", x, y, 0);
+    // page.indexed 表示本型号有索引，只有非空 id 可以直接提交。
+}
+```
+
+`height`、`bridge_deck`、`deck_zone`、`passable`、`zones`、`ore`、`obstructed` 和 `site_flags` 均可直接读取。用 `slope()`、`water_set()`、`object_blocks_build()`、`base_provider()`、`wall_owned()` 和 `wall_damaged()` 解释标记。地基偏移对、扩展距离、移动类型及速度倍率分别取自型号规则 `foundation`、`adjacent`、`movementZone`、`speedType`、`landCosts`。检查 `view["terrainStatus"]`，`view["obstacles"]` 每两个整数为采样外可见障碍格键与标志。不要沿用旧帧数据。
+
+拥有 `turret_fire` 能力时用 `ra_arena::request::turret_fire(tick, building, x, y)` 请求向射程内的地格开火，可指定黑幕坐标。拥有 `fire_ground` 能力的 V3 等机动单位可用 `ra_arena::request::fire_ground(tick, unit, x, y)`。请求不返回目标格信息，沿途视野以之后各步的观测为准。

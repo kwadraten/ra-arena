@@ -651,7 +651,13 @@
       "techLevel": 2,
       "prerequisites": 3,
       "factories": 68,
-      "capabilities": 77
+      "capabilities": 77,
+      "speedType": 94,
+      "movementZone": 95,
+      "adjacent": 96,
+      "baseProvider": 97,
+      "landCosts": 98,
+      "foundation": 111
     },
     "cell_strings": {
       "base": 100000,
@@ -677,7 +683,12 @@
       "projectile": 1000200000,
       "timer": 1000210000,
       "receipt": 1000220000,
-      "deck": 1000300000
+      "deck": 1000300000,
+      "site": 1000600000,
+      "deckZone": 1000900000,
+      "survey": 1001200000,
+      "obstacle": 1001200001,
+      "foundation": 1100000000
     },
     "super_strings": {
       "base": 1000000000,
@@ -2309,7 +2320,9 @@
       },
       "ForceAttackCell": {
         "status": "conditional",
-        "candidate": "force_attack"
+        "candidate": "force_attack",
+        "request": "fire_ground",
+        "cell": "turret_fire"
       },
       "SellWallAtCell": {
         "status": "conditional",
@@ -2557,6 +2570,12 @@
       "access": [
         "tech_allowed"
       ],
+      "adjacent": [
+        "rule_adjacent"
+      ],
+      "baseProvider": [
+        "rule_base_provider"
+      ],
       "buildFrames": [
         "rule_build_frames"
       ],
@@ -2573,6 +2592,17 @@
       "factories": [
         "rule_factories_count",
         "rule_factories_at"
+      ],
+      "foundation": [
+        "rule_foundation_count",
+        "rule_foundation_at"
+      ],
+      "landCosts": [
+        "rule_land_costs_count",
+        "rule_land_costs_at"
+      ],
+      "movementZone": [
+        "rule_movement_zone"
       ],
       "power": [
         "get:Power"
@@ -2613,6 +2643,9 @@
       ],
       "speed": [
         "get:Speed"
+      ],
+      "speedType": [
+        "rule_speed_type"
       ],
       "startingUnit": [
         "starting_unit"
@@ -2658,7 +2691,18 @@
         "survey_water"
       ],
       "terrain": [
-        "cell_sample"
+        "cell_sample",
+        "bridge_deck",
+        "deck_zone",
+        "site_flags",
+        "slope",
+        "build_blocked"
+      ],
+      "terrainStatus": [
+        "terrain_status"
+      ],
+      "obstacles": [
+        "obstacle_at"
       ]
     }
   }

@@ -153,7 +153,7 @@ def generate(v, grid, types, header):
         cpp.extend(right)
     left, right = body(v, types)
     cs += ["    internal static bool RequiresJson(BotView view) =>",
-           "        view.MatchInfo is not null || view.OrderResults is not null || view.Placeable is not null ||",
+           "        view.MatchInfo is not null || view.OrderResults is not null || view.Placeable is not null || view.TerrainStatus is not null || view.Obstacles is not null ||",
            "        view.Terrain.Any(c => " + " || ".join("c." + upper(n) + " is not null" for n in v["json_only"]["TerrainCell"]) + ") ||",
            "        view.Units.Concat(view.Buildings).Concat(view.Enemies).Concat(view.NeutralBuildings).Concat(view.Allies ?? []).Any(u => " + " || ".join("u." + upper(n) + " is not null" for n in v["json_only"]["BotUnit"]) + ");", "",
            "    internal static bool Supports(BotView view, int version) =>",

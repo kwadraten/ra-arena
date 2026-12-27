@@ -1,6 +1,6 @@
 schema = 1
 version = 6
-capabilities_per_actor = 18
+capabilities_per_actor = 19
 lane_variants = ["Building", "Defense", "Infantry", "Vehicle", "Aircraft", "Ship"]
 kinds = [
   { name = "move", variant = "Move", scope = "Cell" },
@@ -24,6 +24,8 @@ kinds = [
   { name = "guard", variant = "Guard", scope = "Unit" },
   { name = "guard_cell", variant = "GuardCell", scope = "Cell" },
   { name = "guard_target", variant = "GuardTarget", scope = "Target" },
+  { name = "fire_ground", variant = "FireGround", scope = "Cell" },
+  { name = "turret_fire", variant = "TurretFire", scope = "Cell" },
   { name = "set_rally", variant = "SetRally", scope = "Cell" },
   { name = "primary_factory", variant = "PrimaryFactory", scope = "Building" },
   { name = "enter", variant = "Enter", scope = "Target" },
@@ -69,6 +71,7 @@ own = ["o", "id", "x", "y", "category", "code", "hp", "max"]
 economy = ["p", "credits", "output", "drain"]
 terrain = ["t", "x", "y", "kind"]
 remove = ["r", "x", "y"]
+survey = ["D", "status"]
 sites = ["I", "row"]
 production = ["q", "category", "code", "progress", "state", "queued"]
 ally = ["L", "id", "x", "y", "category", "code", "health", "owner", "rank", "mode", "cargo", "occupants", "capacity"]

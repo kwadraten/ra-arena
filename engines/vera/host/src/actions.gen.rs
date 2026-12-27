@@ -49,6 +49,8 @@ action_kinds! {
     Guard: "guard" => Unit,
     GuardCell: "guard_cell" => Cell,
     GuardTarget: "guard_target" => Target,
+    FireGround: "fire_ground" => Cell,
+    TurretFire: "turret_fire" => Cell,
     SetRally: "set_rally" => Cell,
     PrimaryFactory: "primary_factory" => Building,
     Enter: "enter" => Target,
@@ -90,6 +92,8 @@ impl Kind {
         Self::Board,
         Self::MoveTarget,
         Self::AttackMoveTarget,
+        Self::FireGround,
+        Self::TurretFire,
         Self::SetRally,
         Self::PrimaryFactory,
         Self::Enter,
@@ -100,6 +104,7 @@ impl Kind {
         Self::SetArchive,
     ];
     pub const BUILDING_PARAMETERS: &[Self] = &[
+        Self::TurretFire,
         Self::SetRally,
         Self::PrimaryFactory,
         Self::PowerToggle,

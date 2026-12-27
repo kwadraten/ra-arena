@@ -61,6 +61,8 @@ pub(all) struct TerrainCell {
   passable : Int?
   zones : Array[Int]?
   ore : Int?
+  site_flags : Int?
+  deck_zone : Int?
 }
 
 ///|
@@ -166,6 +168,12 @@ pub(all) struct PublicTypeRule {
   secondary_damage : Int?
   secondary_range : Int?
   secondary_rof : Int?
+  speed_type : Int?
+  movement_zone : Int?
+  adjacent : Int?
+  base_provider : Bool?
+  foundation : Array[Int]?
+  land_costs : Array[Int]?
 }
 
 ///|
@@ -252,6 +260,8 @@ pub(all) struct BotView {
   enemy_projectiles : Array[VisibleProjectile]?
   order_results : Array[OrderResult]?
   placeable : Array[PlacementIndex]?
+  terrain_status : Int?
+  obstacles : Array[Int]?
 }
 
 ///|

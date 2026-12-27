@@ -97,7 +97,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                                     NativeEnemy[]? Allies = null, ExploredRow[]? ExploredTerrain = null,
                                     BotSuperWeaponTimer[]? SuperweaponTimers = null,
                                     PublicTimer[]? EnemySuperweaponTimers = null, VisibleProjectile[]? EnemyProjectiles = null,
-                                    PlacementIndex[]? Placeable = null)
+                                    PlacementIndex[]? Placeable = null, int? Survey = null, int[]? Obstacles = null)
 {
     // VR1 fields generated from protocol/transport/vr1.toml. Do not edit marked fields.
     internal const int FileCap = Vr1Limits.Bytes;
@@ -131,18 +131,18 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
     }
 
     internal static NativeView ParseVera(ReadOnlySpan<char> text, bool terrainGems = false, TerrainMirror? mirror = null,
-        bool mapObjects = false, bool transportCargo = false, bool unitState = false, bool observations = false, bool placeable = false)
+        bool mapObjects = false, bool transportCargo = false, bool unitState = false, bool observations = false, bool placeable = false, bool terrainIntel = false)
     {
         if (text.Length is < 1 or > FileCap || text[^1] != '\n')
             throw new InvalidDataException("Native snapshot must be a bounded ASCII TSV file");
         foreach (char c in text)
             if (c < ' ' && c is not ('\t' or '\n') || c > '~')
                 throw new InvalidDataException("VERA snapshots require ASCII and LF");
-        return ParseText(text.ToString(), requireVera: true, terrainGems, mirror, mapObjects, transportCargo || unitState, unitState, observations, placeable);
+        return ParseText(text.ToString(), requireVera: true, terrainGems, mirror, mapObjects, transportCargo || unitState, unitState, observations, placeable, terrainIntel);
     }
 
     private static NativeView ParseText(string text, bool? requireVera, bool terrainGems = false, TerrainMirror? mirror = null,
-        bool mapObjects = false, bool transportCargo = false, bool unitState = false, bool observations = false, bool placeable = false)
+        bool mapObjects = false, bool transportCargo = false, bool unitState = false, bool observations = false, bool placeable = false, bool terrainIntel = false)
     {
         string[] rows = text.Split('\n');
         string[] head = Fields(rows[0]);
@@ -184,6 +184,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         var enemy = new Dictionary<int, NativeEnemy>();
         var neutral = new Dictionary<int, NativeEnemy>();
         var players = new List<NativePlayer>();
+        int? survey = null;
         var sites = new List<PlacementIndex>();
         var production = new List<Production>();
         var productionKeys = new HashSet<(string Category, string Type)>();
@@ -304,9 +305,18 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                     bool? gems = null;
                     string? obj = null, overlay = null;
                     if (at < extra.Length && extra[at] == "gems" && gemRows && kind == "5") { gems = true; at++; }
-                    if (mapObjects && vera && at + 1 < extra.Length && extra[at] == "object" && TypeToken(extra[at + 1])) { obj = extra[at + 1]; at += 2; }
-                    if (mapObjects && vera && at + 1 < extra.Length && extra[at] == "overlay" && TypeToken(extra[at + 1])) { overlay = extra[at + 1]; at += 2; }
+                    if ((yr6 || mapObjects && vera) && at + 1 < extra.Length && extra[at] == "object" && TypeToken(extra[at + 1])) { obj = extra[at + 1]; at += 2; }
+                    if ((yr6 || mapObjects && vera) && at + 1 < extra.Length && extra[at] == "overlay" && TypeToken(extra[at + 1])) { overlay = extra[at + 1]; at += 2; }
                     var cell = new TerrainCell(Natural(x, 511), Natural(y, 511), Natural(kind, 11), gems, obj, overlay);
+                    if (vera && observations && terrainIntel && at + 1 < extra.Length && extra[at] is "site" or "sparse")
+                    {
+                        bool sparse = extra[at] == "sparse";
+                        int bits = Natural(extra[at+1], (1 << 26) - 1);
+                        if ((bits & (1 << 18)) != 0 || (sparse && (at != 0 || extra.Length != 2)))
+                            throw new InvalidDataException("Invalid site flags");
+                        cell = cell with { SiteFlags = bits | (sparse ? 1 << 26 : 0) };
+                        at += 2;
+                    }
                     if (vera && observations && extra.Length - at is 6 or 19 && extra[at] == "ground")
                     {
                         cell = cell with
@@ -324,6 +334,9 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                         throw new InvalidDataException("Duplicate terrain cell");
                     break;
                 }
+                case /* VR1:survey */ ["D", var status] when vera && observations && terrainIntel && survey is null:
+                    survey = Natural(status, 7);
+                    break;
                 case /* VR1:remove */ ["r", var x, var y] when mirror is not null:
                     mirror.Remove(Natural(x, 511), Natural(y, 511));
                     break;
@@ -426,7 +439,8 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                 case /* VR1:capabilities */ ["c", var id, var raw] when sdk == 6:
                 {
                     string[] kinds = raw.Split(',');
-                    if (!ValidCapabilityRow(kinds) || !unitState && kinds.Contains("board") || capabilities.Count >= Vr1Limits.Own ||
+                    if (!ValidCapabilityRow(kinds) || (!vera || !terrainIntel) && kinds.Any(k => k is "fire_ground" or "turret_fire") ||
+                        !unitState && kinds.Contains("board") || capabilities.Count >= Vr1Limits.Own ||
                         !capabilities.TryAdd(Natural(id), kinds))
                         throw new InvalidDataException("Invalid parameterized action capability");
                     break;
@@ -467,6 +481,31 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         }
         // Terminal views carry no rows, so the mirror only stands in for playing views.
         if (mirror is not null && phase == Phase.Playing) land = mirror.Cells();
+        int[]? obstacles = null;
+        if (survey.HasValue || land.Values.Any(t => t.SiteFlags.HasValue))
+        {
+            if (survey is null or 2 or 6 || land.Values.Any(t => t.SiteFlags is null))
+                throw new InvalidDataException("Incomplete survey");
+            var extraCells = new List<int>();
+            foreach (var t in land.Values.ToArray())
+            {
+                if (explored is not null && (!explored.TryGetValue(t.Y, out var span) ||
+                    t.X < span.X || t.X - span.X >= span.Cells.Length ||
+                    span.Cells[t.X - span.X] is < 'g' or > 'r'))
+                    throw new InvalidDataException("Survey outside current sight");
+                if ((t.SiteFlags!.Value & (1 << 26)) == 0)
+                {
+                    if (t.Passable is null) throw new InvalidDataException("Missing survey ground");
+                    continue;
+                }
+                if ((survey & 1) == 0 || extraCells.Count >= 8192 || (t.SiteFlags.Value & 0x20c00) == 0)
+                    throw new InvalidDataException("Unexpected sparse obstacle");
+                land.Remove((t.X, t.Y));
+                extraCells.Add(t.Y * 512 + t.X);
+                extraCells.Add(t.SiteFlags.Value & ((1 << 26) - 1));
+            }
+            if (extraCells.Count > 0) obstacles = extraCells.ToArray();
+        }
         if (controllable.Count > Vr1Limits.Own || detailed.Count > Vr1Limits.Own || orders.Count > 4096
             || land.Count > Vr1Limits.Terrain
             || enemy.Count + neutral.Count > Vr1Limits.Contact || allies.Count > Vr1Limits.Ally || production.Count > Vr1Limits.Production)
@@ -584,7 +623,7 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
                      players.Count > 0 ? players.ToArray() : null,
                      explored is null ? null : allies.Values.ToArray(), explored?.Values.ToArray(),
                      superweaponTimers.Count == 0 ? null : superweaponTimers.Values.ToArray(), publicTimers?.ToArray(), projectiles?.ToArray(),
-                     sites.Count == 0 ? null : sites.ToArray());
+                     sites.Count == 0 ? null : sites.ToArray(), survey, obstacles);
     }
 
     private static string[] Fields(string row) => row.TrimEnd('\r').Split('\t');
@@ -702,7 +741,10 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             var c = cells[i];
             for (int y = c.Y - 1; y <= c.Y + 1; y++)
             for (int x = c.X - 1; x <= c.X + 1; x++)
-                if (index.TryGetValue((x, y), out int j) && j != i)
+                if (index.TryGetValue((x, y), out int j) && j != i &&
+                    (c.SiteFlags is null || c.Height == cells[j].Height ||
+                     Math.Abs(c.Height.GetValueOrDefault() - cells[j].Height.GetValueOrDefault()) == 1 &&
+                     ((c.SiteFlags | cells[j].SiteFlags) & 255) != 0))
                     adjacent[8 * i + degree[i]++] = j;
         }
         var pending = new Queue<int>();
@@ -729,6 +771,43 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
             }
         }
         return visible;
+    }
+
+    // Join only already disclosed mobile anchors. Never read raw occupation
+    // bits. Components stop at missing samples and never consult a far ramp.
+    internal static TerrainCell[] SurveyCells(TerrainCell[] cells, IEnumerable<BotUnit> contacts)
+    {
+        var occupied = contacts.Where(u => u.Category is "vehicle" or "infantry" or "naval")
+            .Select(u => (u.X, u.Y)).ToHashSet();
+        var result = (TerrainCell[])cells.Clone();
+        var decks = new Dictionary<(int, int), int>();
+        for (int i = 0; i < cells.Length; i++)
+        {
+            var c = cells[i];
+            if (c.SiteFlags is not int flags) continue;
+            if (occupied.Contains((c.X, c.Y))) flags |= 1 << 18;
+            result[i] = c with { SiteFlags = flags };
+            if (c.BridgeDeck > 0 && (flags & (1 << 20)) != 0) decks.Add((c.X, c.Y), i);
+        }
+        int label = 0;
+        var queue = new Queue<int>();
+        foreach (int start in decks.Values)
+        {
+            if (result[start].DeckZone.HasValue) continue;
+            result[start] = result[start] with { DeckZone = ++label };
+            queue.Enqueue(start);
+            while (queue.TryDequeue(out int i))
+            {
+                var c = result[i];
+                foreach (var pos in new[] { (c.X-1,c.Y), (c.X+1,c.Y), (c.X,c.Y-1), (c.X,c.Y+1) })
+                    if (decks.TryGetValue(pos, out int j) && result[j].DeckZone is null)
+                    {
+                        result[j] = result[j] with { DeckZone = label };
+                        queue.Enqueue(j);
+                    }
+            }
+        }
+        return result;
     }
 
     public BotView Filter(int tick, int[] rally, Dictionary<int, string> seatAliases, EnemyAliases? enemyAliases = null,
@@ -783,10 +862,14 @@ internal sealed record NativeView(int Frame, Phase Phase, int Ack,
         var neutral = NeutralBuildings.Select(ProjectContact).ToArray();
         var contacts = Enemies.Concat(NeutralBuildings).ToDictionary(e => e.Id, ProjectContact);
         BotAction[] actions = [new("wait", "wait"), .. Orders.Select(Project)];
+        var allies = Allies?.Select(ProjectContact).ToArray();
+        var terrain = VisibleZones(Terrain);
+        if (Survey.HasValue)
+            terrain = SurveyCells(terrain, unitViews.Concat(visible).Concat(allies ?? []));
         return new(tick, Frame, rally, unitViews.ToArray(), Economy, buildingViews.ToArray(),
-                     VisibleZones(Terrain), visible, actions, Production, neutral, SdkVersion == 6 ? maxOrdersPerStep : 1, Superweapons,
+                     terrain, visible, actions, Production, neutral, SdkVersion == 6 ? maxOrdersPerStep : 1, Superweapons,
                      Players?.Select(p => new BotPlayer(p.Name, p.Country, p.Human, p.Defeated, p.Own)).ToArray(),
-                     Allies?.Select(ProjectContact).ToArray(), ExploredTerrain, SuperweaponTimers, null, EnemySuperweaponTimers, EnemyProjectiles, Placeable: Placeable);
+                     allies, ExploredTerrain, SuperweaponTimers, null, EnemySuperweaponTimers, EnemyProjectiles, Placeable: Placeable, TerrainStatus: Survey, Obstacles: Obstacles);
 
         BotAction Project(NativeOrder o, int i)
         {

@@ -240,10 +240,21 @@ pub const RULE_TECH_LEVEL: i32 = 2;
 pub const RULE_PREREQUISITES: i32 = 3;
 pub const RULE_FACTORIES: i32 = 68;
 pub const RULE_CAPABILITIES: i32 = 77;
+pub const RULE_SPEED_TYPE: i32 = 94;
+pub const RULE_MOVEMENT_ZONE: i32 = 95;
+pub const RULE_ADJACENT: i32 = 96;
+pub const RULE_BASE_PROVIDER: i32 = 97;
+pub const RULE_LAND_COSTS: i32 = 98;
+pub const RULE_FOUNDATION: i32 = 111;
 pub const VISUAL_PROJECTILE: i32 = 1000200000;
 pub const VISUAL_TIMER: i32 = 1000210000;
 pub const VISUAL_RECEIPT: i32 = 1000220000;
 pub const VISUAL_DECK: i32 = 1000300000;
+pub const VISUAL_SITE: i32 = 1000600000;
+pub const VISUAL_DECKZONE: i32 = 1000900000;
+pub const VISUAL_SURVEY: i32 = 1001200000;
+pub const VISUAL_OBSTACLE: i32 = 1001200001;
+pub const VISUAL_FOUNDATION: i32 = 1100000000;
 pub const SUPER_BASE: i32 = 1000000000;
 pub const SUPER_STRIDE: i32 = 2;
 pub fn room_strings(info: &crate::model::MatchInfo, out: &mut std::collections::BTreeMap<i32, String>) {
@@ -381,6 +392,7 @@ pub fn request_kind(id: i32) -> Option<&'static str> {
         CMD_CAPTURE_BUILDING => Some("garrison"),
         CMD_PLANT_C4 => Some("plant_c4"),
         CMD_LAUNCH_SUPER_WEAPON => Some("superweapon"),
+        CMD_FORCE_ATTACK_CELL => Some("fire_ground"),
         CMD_SCATTER => Some("scatter"),
         CMD_TOGGLE_PRIMARY_FACTORY => Some("primary_factory"),
         CMD_ENTER => Some("enter"),
@@ -397,6 +409,7 @@ pub fn strategic_kind(id: i32) -> Option<&'static str> {
 pub fn cell_kind(id: i32) -> Option<&'static str> {
     match id {
         CMD_GUARD => Some("guard_cell"),
+        CMD_FORCE_ATTACK_CELL => Some("turret_fire"),
         _ => None,
     }
 }

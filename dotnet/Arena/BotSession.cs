@@ -247,7 +247,7 @@ internal sealed class BotSession : IDisposable
         if (buffer.WrittenCount > BotProtocol.ObservationBytes && view.Placeable is { } sites)
         {
             var ready = sites.Where(row => view.Production.Any(q => q.State == "ready" && q.Type == row.Type)).ToArray();
-            return EncodeObservation(view with { Placeable = ready.Length > 0 && ready.Length < sites.Length ? ready : null },
+            return EncodeObservation(view with { TerrainStatus = view.TerrainStatus | 4, Placeable = ready.Length > 0 && ready.Length < sites.Length ? ready : null },
                 null, ref capacity, out delivered);
         }
         if (buffer.WrittenCount > BotProtocol.ObservationBytes && view.Terrain.Any(t => t.Passable.HasValue))
@@ -256,8 +256,11 @@ internal sealed class BotSession : IDisposable
             bool zones = view.Terrain.Any(t => t.Zones is not null);
             var terrainFallback = view.Terrain.Select(t => zones ? t with { Zones = null } :
                 new TerrainCell(t.X, t.Y, t.Kind, t.Gems, t.Object, t.Overlay)).ToArray();
-            return EncodeObservation(view with { Terrain = terrainFallback }, null, ref capacity, out delivered);
+            return EncodeObservation(view with { Terrain = terrainFallback, TerrainStatus = view.TerrainStatus | (zones ? 8 : 16) }, null, ref capacity, out delivered);
         }
+        if (buffer.WrittenCount > BotProtocol.ObservationBytes && view.Obstacles is not null)
+            return EncodeObservation(view with { Obstacles = null, TerrainStatus = view.TerrainStatus | 2 },
+                null, ref capacity, out delivered);
         buffer.GetSpan(1)[0] = (byte)'\n';
         buffer.Advance(1);
         capacity = Math.Min(buffer.WrittenCount + 256, BotProtocol.ObservationBytes);
@@ -344,6 +347,7 @@ internal sealed class BotSession : IDisposable
             string? refusal = code is '-' or 'C' ? null : BotProtocol.ReceiverRefusal(code);
             if (code != '-')
                 row = row with { Event = code == 'C' ? "Commanded" : "OrderRefused", EventReason = refusal };
+            if (bits?[i] == 's') continue;
             results[row.Index] = bits?[i] == '1' ? row with { Status = "admitted" } :
                 row with { Status = "refused", Reason = bits?[i] == '0' ? "not_admitted" : "engine_validation" };
         }

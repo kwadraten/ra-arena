@@ -223,10 +223,29 @@ pub fn rule_factories_at(code : Bytes, index : Int) -> Bytes? { rule_element(cod
 pub const RULE_CAPABILITIES : Int = 77
 pub fn rule_capabilities_count(code : Bytes) -> Int? { rule_number(code, RULE_CAPABILITIES) }
 pub fn rule_capabilities_at(code : Bytes, index : Int) -> Bytes? { rule_element(code, RULE_CAPABILITIES, index) }
+pub const RULE_SPEED_TYPE : Int = 94
+pub fn rule_speed_type(code : Bytes) -> Int? { rule_number(code, RULE_SPEED_TYPE) }
+pub const RULE_MOVEMENT_ZONE : Int = 95
+pub fn rule_movement_zone(code : Bytes) -> Int? { rule_number(code, RULE_MOVEMENT_ZONE) }
+pub const RULE_ADJACENT : Int = 96
+pub fn rule_adjacent(code : Bytes) -> Int? { rule_number(code, RULE_ADJACENT) }
+pub const RULE_BASE_PROVIDER : Int = 97
+pub fn rule_base_provider(code : Bytes) -> Int? { rule_number(code, RULE_BASE_PROVIDER) }
+pub const RULE_LAND_COSTS : Int = 98
+pub fn rule_land_costs_count(code : Bytes) -> Int? { rule_number(code, RULE_LAND_COSTS) }
+pub fn rule_land_costs_at(code : Bytes, index : Int) -> Int? { rule_integer_at(code, RULE_LAND_COSTS, index) }
+pub const RULE_FOUNDATION : Int = 111
+pub fn rule_foundation_count(code : Bytes) -> Int? { rule_number(code, RULE_FOUNDATION) }
+pub fn rule_foundation_at(code : Bytes, index : Int) -> Int? { rule_integer_at(code, RULE_FOUNDATION, index) }
 pub const VISUAL_PROJECTILE : Int = 1000200000
 pub const VISUAL_TIMER : Int = 1000210000
 pub const VISUAL_RECEIPT : Int = 1000220000
 pub const VISUAL_DECK : Int = 1000300000
+pub const VISUAL_SITE : Int = 1000600000
+pub const VISUAL_DECKZONE : Int = 1000900000
+pub const VISUAL_SURVEY : Int = 1001200000
+pub const VISUAL_OBSTACLE : Int = 1001200001
+pub const VISUAL_FOUNDATION : Int = 1100000000
 pub const SUPER_BASE : Int = 1000000000
 pub const SUPER_STRIDE : Int = 2
 pub fn competitor_seats() -> Int? { room_number(4200, b"ra-arena/match-info-v1/competitorSeats/") }

@@ -179,6 +179,17 @@ pub fn visible_contact(
     viewer: InternedId,
     id: u64,
 ) -> Option<(&'static str, Relation)> {
+    inspect_visible(sim, rules, viewer, id, true)
+}
+
+// Scenery and allied structures can obstruct a visible cell without
+// qualifying for a target handle. Apply the same detection and sight tests.
+pub(crate) fn visible_occupant(sim: &Simulation, rules: &RuleSet, viewer: InternedId, id: u64) -> bool {
+    inspect_visible(sim, rules, viewer, id, false).is_some()
+}
+
+fn inspect_visible(sim: &Simulation, rules: &RuleSet, viewer: InternedId, id: u64,
+                   targetable_only: bool) -> Option<(&'static str, Relation)> {
     let e = sim.entities().get(id)?;
     let ty = vera20k_core::sim::world::entity_object_type(sim.interner(), e, rules)?;
     if !in_world(sim, id, e) || ty.invisible || ty.invisible_in_game {
@@ -188,7 +199,7 @@ pub fn visible_contact(
     let neutral_tech = e.category() == EntityCategory::Structure
         && (ty.capturable || ty.can_be_occupied)
         && !ty.bridge_repair_hut;
-    if !matches!(relation, Relation::Enemy) && !(relation == Relation::Neutral && neutral_tech) {
+    if targetable_only && !matches!(relation, Relation::Enemy) && !(relation == Relation::Neutral && neutral_tech) {
         return None;
     }
     let (x, y) = (e.position.rx(), e.position.ry());

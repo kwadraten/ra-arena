@@ -4,6 +4,14 @@ int main(int argc, char** argv) {
     using namespace ra_arena;
 #ifndef RA_ARENA_LEGACY_PROBE
     [[maybe_unused]] model::BotView old{{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},{},std::vector<model::OrderResult>{}};
+    const auto survey = detail::parser(R"({"terrain":[{"x":3,"y":4,"kind":0,"siteFlags":1280,"deckZone":2,"height":4,"ore":0,"zones":[3]}]})").run();
+    TerrainGrid g;
+    detail::grid_decoder::from_json(survey, g);
+    const auto* tile = g.ground_at(3,4);
+    if (!tile || tile->build_blocked() != true || tile->object_blocks_build() != true ||
+        tile->height != 4 || tile->deck_zone != 2 || tile->zones.size() != 1 || g.ground_at(3,5) ||
+        GroundSample{}.build_blocked().has_value() || request::fire_ground(4,"u1",10,11) != "r:4:fire_ground:u1:10:11" ||
+        request::turret_fire(4,"b2",10,11) != "r:4:turret_fire:b2:10:11") return 2;
     const auto indexed = detail::parser(R"({"tick":8,"production":[{"type":"PWR","state":"ready"}],"actions":[{"kind":"place","id":"a8_0","x":3,"y":4,"type":"PWR","category":"building"}],"placeable":[{"type":"PWR","category":"building","keys":[2052,2054]}]})").run();
     const auto preview = detail::parser(R"({"tick":8,"placeable":[{"type":"PWR","category":"building","keys":[2051]}]})").run();
     const auto planned = find_placeable(preview, "PWR", 3, 4, 0);

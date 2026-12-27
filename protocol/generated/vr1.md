@@ -13,6 +13,7 @@
 | `p` | credits output drain | — |
 | `t` | x y kind | marks |
 | `r` | x y | — |
+| `D` | status | — |
 | `I` | row | — |
 | `q` | category code progress state queued | — |
 | `L` | id x y category code health owner rank mode cargo occupants capacity | — |
@@ -71,6 +72,8 @@
 | `guard` | `c` | `self` | — |
 | `guard_cell` | `c` | `cell` | — |
 | `guard_target` | `c` | `object` | — |
+| `fire_ground` | `c` | `cell` | — |
+| `turret_fire` | `c` | `cell` | — |
 | `set_rally` | `c` | `cell` | — |
 | `primary_factory` | `c` | `self` | — |
 | `enter` | `c` | `object` | — |

@@ -31,7 +31,7 @@ use vera20k_core::sim::{
     world::{FrameEffects, Simulation, TickLane},
 };
 
-use actions::{Checks, Extensions, MOBILE_LANES, factory};
+use actions::{Checks, Extensions, Kind, MOBILE_LANES, factory};
 use config::MatchConfig;
 use controllers::Mode;
 use launch::NativeAiProof;
@@ -293,6 +293,7 @@ fn run_match(
         deliveries.clear();
         enum Receipt {
             Command(usize),
+            Submitted,
             NoOp,
             Invalid,
         }
@@ -414,7 +415,14 @@ fn run_match(
                                     || (ext.unit_state && order.kind == actions::Kind::Board)).then_some(None))
                         };
                         if let Some(Some(command)) = request {
-                            if let Some(rows) = positions.as_mut() { rows.push(Receipt::Command(commands.len())); }
+                            if let Some(rows) = positions.as_mut() {
+                                // Never let a receiver refusal, a blocked ray or concealed
+                                // occupation turn a coordinate request into a sensor.
+                                rows.push(if cfg.terrain_intel && matches!(order.kind,
+                                    Kind::FireGround | Kind::TurretFire | Kind::Place | Kind::Deploy) {
+                                    Receipt::Submitted
+                                } else { Receipt::Command(commands.len()) });
+                            }
                             if review.is_some() {
                                 review_pending.push((commands.len(), review::describe(
                                     &checks, &game.owners, ext, batch_index, &order, &command,
@@ -525,6 +533,7 @@ fn run_match(
                 let mut events = cfg.command_event_seats.contains(&seat).then(|| vec!['-'; positions.len()]);
                 let bits: String = positions.into_iter().enumerate().map(|(slot, position)| {
                         let i = match position {
+                            Receipt::Submitted => return 's',
                             Receipt::Invalid => return 'v',
                             Receipt::Command(i) if links.complete(i, &commands, &accepted) => i,
                             _ => return '0',
@@ -876,6 +885,7 @@ pub fn view_extensions(cfg: &MatchConfig) -> Extensions {
         transport_cargo: cfg.transport_cargo || cfg.unit_state,
         unit_state: cfg.unit_state,
         observations: cfg.observations,
+        terrain_intel: cfg.terrain_intel && cfg.observations,
         player_roster: cfg.player_roster,
         own_veterancy: cfg.own_veterancy,
         map_knowledge: cfg.map_knowledge,

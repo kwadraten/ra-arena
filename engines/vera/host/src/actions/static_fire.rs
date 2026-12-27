@@ -1,5 +1,5 @@
-//! Static gun orders are candidates only. Keep structures out of the mobile
-//! actor list and the movement/transport/capability path. The engine's mobile
+//! Static gun candidates and direct coordinate fire. Keep structures out of the mobile
+//! actor list and the movement/transport path. The engine's mobile
 //! click projection tests rally/undeploy permissions for a building, so a gun
 //! uses the engine's own power, selection, weapon and range queries directly.
 use super::*;
@@ -10,6 +10,36 @@ use vera20k_core::sim::combat::{
 };
 
 impl<'a> Checks<'a> {
+    // The engine accepts ForceAttackCell independently of the UI click. Check only
+    // public geometry and the gun itself, never probe target contents,
+    // terrain height, lines of fire or a hidden target's selected weapon.
+    pub(super) fn ground_weapons<'b>(&'b self, ty: &'b ObjectType) -> impl Iterator<Item=(i32, i32)> + 'b {
+        (0..2).filter_map(move |i| {
+            let w = self.rules.weapon(ty.weapon_at(i)?)?;
+            let wh = self.rules.warhead(w.warhead.as_deref()?)?;
+            (self.rules.weapon_projectile(w)?.ag && !wh.temporal && w.range_leptons > 0)
+                .then_some((w.minimum_range_leptons.max(0), w.range_leptons))
+        })
+    }
+
+    pub(super) fn direct_ground_fire(&self, order: &Order) -> Option<Command> {
+        let (gun, ty) = match order.kind {
+            Kind::TurretFire => self.manual_turret(order.subject)?,
+            Kind::FireGround if self.capability(order.subject, Kind::FireGround) =>
+                self.actor(order.subject)?,
+            _ => return None,
+        };
+        let (x, y) = order.cell()?;
+        if x >= 512 || y >= 512 || !self.sim.playfield_bounds()?
+            .contains_geometry_packed(x.into(), y.into()) { return None; }
+        let dx = i64::from(x) - i64::from(gun.position.rx());
+        let dy = i64::from(y) - i64::from(gun.position.ry());
+        let d2 = (dx * dx + dy * dy) * 65536;
+        (d2 > 0 && self.ground_weapons(ty).any(|(min, max)|
+            (i64::from(min).pow(2)..=i64::from(max).pow(2)).contains(&d2)))
+            .then_some(Command::ForceAttackCell { attacker_id: order.subject, target_rx: x, target_ry: y })
+    }
+
     pub(super) fn manual_turret(&self, id: u64) -> Option<(&'a GameEntity, &'a ObjectType)> {
         let (e, ty) = self.own_building(id)?;
         let sim = self.sim;

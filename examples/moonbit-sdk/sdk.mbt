@@ -295,6 +295,37 @@ pub fn bridge_deck(x : Int, y : Int) -> Int? {
   room_number(VISUAL_DECK + y * GRID_SIDE + x, b"ra-arena/deck-v1/")
 }
 
+/// Current decision only. Missing data must not be treated as zero.
+pub fn terrain_status() -> Int? {
+  room_number(VISUAL_SURVEY, b"ra-arena/survey-v1/")
+}
+
+pub fn site_flags(x : Int, y : Int) -> Int? {
+  guard x >= 0 && y >= 0 && x < GRID_SIDE && y < GRID_SIDE else { return None }
+  room_number(VISUAL_SITE + y * GRID_SIDE + x, b"ra-arena/site-v1/")
+}
+
+pub fn deck_zone(x : Int, y : Int) -> Int? {
+  guard x >= 0 && y >= 0 && x < GRID_SIDE && y < GRID_SIDE else { return None }
+  room_number(VISUAL_DECKZONE + y * GRID_SIDE + x, b"ra-arena/site-v1/")
+}
+
+/// Alternating cell key and flags, until None.
+pub fn obstacle_at(index : Int) -> Int? {
+  guard index >= 0 && index < 8192 else { return None }
+  room_number(VISUAL_OBSTACLE + index, b"ra-arena/obstacle-v1/")
+}
+
+pub fn slope(x : Int, y : Int) -> Int? {
+  guard site_flags(x, y) is Some(bits) else { return None }
+  Some(bits & 255)
+}
+
+pub fn build_blocked(x : Int, y : Int) -> Bool? {
+  guard site_flags(x, y) is Some(bits) else { return None }
+  Some((bits & 0x30cff) != 0 || (bits & 256) == 0)
+}
+
 /// Current HUD player, type, displayed seconds, separated by tabs.
 pub fn enemy_timer(index : Int, out : Bytes) -> Int? {
   guard index >= 0 && index < 1024 else { return None }
@@ -472,6 +503,18 @@ fn rule_slot(code : Bytes, offset : Int) -> Int? {
 fn rule_number(code : Bytes, offset : Int) -> Int? {
   guard rule_slot(code, offset) is Some(slot) else { return None }
   room_number(slot, b"ra-arena/type-v1/" + code + b"/")
+}
+
+fn rule_integer_at(code : Bytes, offset : Int, index : Int) -> Int? {
+  guard index >= 0 && index < 65536 && rule_number(code, offset) is Some(count) && index < count else { return None }
+  if offset == RULE_FOUNDATION {
+    guard technology(code) is Some(product) else { return None }
+    let handle = product - REF_TYPE
+    guard handle > 0L && handle <= 15999L else { return None }
+    room_number(VISUAL_FOUNDATION + handle.to_int() * 65536 + index, b"ra-arena/type-v1/" + code + b"/")
+  } else {
+    rule_number(code, offset + 1 + index)
+  }
 }
 
 fn rule_element(code : Bytes, offset : Int, index : Int) -> Bytes? {

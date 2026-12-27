@@ -27,6 +27,8 @@ internal sealed partial class PublicRuleCache
         var expected = codes.Except(_known, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToArray();
         if (rows.Any(row => row is null || row.TechLevel is not int tech || row.StartingUnit is null ||
                 row.Access != (tech >= 0 && tech <= opening.CurrentOptions.TechLevel ? "allowed" : "banned") ||
+                row.LandCosts is { Length: not 12 } || row.Foundation is { } footprint &&
+                    (footprint.Length > 65536 || footprint.Length % 2 != 0) ||
                 row.Price is null ||
                 row.BuildFrames is null || row.Prerequisites is { Length: > 64 } ||
                 row.Factories is { } lanes && (lanes.Length != 1 || !BotProtocol.ProductionCategory(lanes[0])) ||
