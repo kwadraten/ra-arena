@@ -136,6 +136,7 @@ pub struct Intel<'a> {
     pub knowledge: crate::memory::Knowledge,
     /// Quantized, unlabelled points. Nearby points influence search order only.
     pub projectiles: Vec<Cell>,
+    pub lurker: crate::lurker::Advice,
     pub timers: usize,
     pub targets: Vec<Target<'a>>,
     index: BTreeMap<&'a str, usize>,
@@ -363,6 +364,7 @@ impl<'a> Intel<'a> {
             knowledge: Default::default(),
             directive: Default::default(),
             projectiles,
+            lurker: Default::default(),
             timers: timers.len(),
         }
     }

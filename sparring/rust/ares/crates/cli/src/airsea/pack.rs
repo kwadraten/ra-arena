@@ -386,8 +386,10 @@ impl Pack {
         self.weak = weak;
         // Whoever lies in front of the enemy yard comes back for a base under
         // fire, but not for a single submarine that looks around.
+        let lair = (t.intel.lurker.lair).filter(|_| t.policy.knobs.on("lurker-hunt"));
         let alarm = lead.is_some()
             || weak
+            || lair.is_some()
             || t.intel.targets.iter().any(|e| {
                 let p = e.center();
                 afloat(t, e)
@@ -575,6 +577,11 @@ impl Pack {
             let Some(to) = lead
                 .filter(|_| !launcher)
                 .and_then(|p| super::naval::water_step_toward(t, u.pos, p))
+                // Nobody sees the ship that sinks the yard until a dolphin is
+                // eight cells away.
+                .or(lair
+                    .filter(|_| !launcher)
+                    .map(|p| super::naval::water_step_toward(t, u.pos, p).unwrap_or(p)))
                 // The cruiser follows the hunt at the range of its missiles.
                 .or(threat.filter(|&p| u.code == CRUISER && afar(p, u.pos, 8)))
                 .or(threat.filter(|_| u.code == CRUISER).map(|_| u.pos))
@@ -587,6 +594,8 @@ impl Pack {
             if afar(u.pos, to, 4) {
                 tasks.events.push(if lead.is_some() {
                     "pack_lead"
+                } else if lair.is_some() {
+                    "pack_search"
                 } else {
                     "pack_post"
                 });

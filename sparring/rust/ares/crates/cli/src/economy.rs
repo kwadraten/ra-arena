@@ -659,6 +659,7 @@ pub fn plan<'a>(
                     + crate::outpost::bias(turn, market, code, p)
                     + tasks.extension.bias(code, p)
                     + tasks.zones.bias(turn, code, p)
+                    + harbour::shelter(turn, code, p)
                     + if layout.is_some() {
                         0
                     } else {

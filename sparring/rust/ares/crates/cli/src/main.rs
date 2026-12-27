@@ -28,6 +28,7 @@ mod knowledge;
 mod launchers;
 mod learn;
 mod ledger;
+mod lurker;
 mod macro_budget;
 mod memory;
 mod navigation;
@@ -101,6 +102,7 @@ struct Bot {
     resources: macro_budget::Ledger,
     territory: territory::Survey,
     zones: zones::Zones,
+    lurker: lurker::Lurker,
     room: room::Room,
     mode_only: bool,
     registry: tracking::Registry,
@@ -327,6 +329,7 @@ impl Bot {
         if !self.policy.knobs.on("projectiles") {
             intel.projectiles.clear();
         }
+        intel.lurker = self.lurker.observe(&w, &self.book, &intel);
         let turn = combat::Turn {
             w: &w,
             map: &self.map,

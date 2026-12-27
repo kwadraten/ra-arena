@@ -85,6 +85,8 @@ struct Fleet {
     first: bool,
     /// Those of the enemy ships that sail on the surface.
     hulls: usize,
+    /// Divers that are likely to exist by now, seen or not.
+    unseen: usize,
 }
 
 /// Cells between the first yard and a dock that its neighbour rule still allows.
@@ -155,6 +157,49 @@ fn deep(f: Fleet) -> usize {
     f.foes - f.hulls.min(f.foes)
 }
 
+/// Dolphins that the water calls for now.
+fn need(f: Fleet) -> usize {
+    pack(deep(f).max(f.unseen))
+}
+
+/// Divers that a rival is likely to have. Half of the recorded rivals never
+/// built a ship. The others had their first one around eight thousand frames
+/// and one more every three thousand, and showed them only on the attack. A
+/// ship or a yard that was seen settles the question, and so does a base that
+/// was looked at and has none.
+fn lurking(navy: Option<bool>, now: u32) -> usize {
+    let odds = match navy {
+        Some(true) => 100,
+        None => 50,
+        Some(false) => 10,
+    };
+    let most = (now.saturating_sub(8_000) * 100 / 3_000 + 100).min(400);
+    if now < 8_000 {
+        0
+    } else {
+        (odds * most / 10_000) as usize
+    }
+}
+
+/// What has been seen of a rival navy, or nothing if nobody could look.
+fn navy(t: &Turn) -> Option<bool> {
+    let known = &t.intel.knowledge;
+    let yard = |code: &str| crate::knowledge::PORT_CODES.contains(&code);
+    let ship = |code: &str, category: &str| {
+        !crate::airsea::TRANSPORT.contains(&code) && t.book.get(code, category, 0, None).naval
+    };
+    if known.enemies.values().any(|p| p.ships > 0)
+        || (known.contacts.iter()).any(|c| yard(&c.code) || !c.fixed && ship(&c.code, &c.category))
+    {
+        return Some(true);
+    }
+    known
+        .contacts
+        .iter()
+        .any(|c| c.fixed && c.cell.d(t.w.home) > 1_600)
+        .then_some(false)
+}
+
 /// Pillboxes that have to stand when the first boat load of twenty conscripts
 /// comes ashore. Two of them fall to it, three do not.
 fn boxes(f: Fleet) -> usize {
@@ -204,7 +249,7 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
         }
         return out;
     }
-    let held = f.dolphins >= pack(deep(f));
+    let held = f.dolphins >= need(f);
     if !held {
         // Nothing else on the list reaches a submarine.
         out.push((if f.first { 243 } else { 239 }, DOLPHIN));
@@ -377,11 +422,16 @@ fn missing(t: &Turn) -> Option<Kind> {
     };
     steps.iter().copied().find(|&k| {
         if k == Kind::Dock {
-            t.w.count(crate::knowledge::PORT_CODES) == 0 && sites(t) != Some(0)
+            t.w.count(crate::knowledge::PORT_CODES) == 0 && sites(t) != Some(0) && !waits(t)
         } else {
             count_kind(t.w, t.book, k) == 0
         }
     })
+}
+
+/// Whether the next yard would only follow the last ones to the ground.
+fn waits(t: &Turn) -> bool {
+    t.policy.knobs.on("yard-patience") && t.intel.lurker.waits
 }
 
 /// Cells where a yard could stand right now, if the referee tells them.
@@ -437,6 +487,32 @@ pub(crate) fn lookout(t: &Turn) -> Option<Cell> {
         })
 }
 
+/// Cells around the last known place of a warship in which no yard is built.
+const LURK: i32 = 18;
+/// Frames for which a submarine that dived is taken to wait where it was.
+const DIVED: u32 = 6_000;
+
+/// Placement score, lower is better, for a yard next to a ship that lies in
+/// wait. The one that sank the old yard sinks the new one as well: a game was
+/// lost with four yards on the same beach while 5,000 credits lay idle.
+fn ambush(way: i32) -> i32 {
+    (LURK * LURK - way).max(0) * 8
+}
+
+pub(super) fn shelter(t: &Turn, code: &str, at: Cell) -> i32 {
+    if !t.policy.knobs.on("yard-shelter") || !crate::knowledge::PORT_CODES.contains(&code) {
+        return 0;
+    }
+    let ships = t.intel.knowledge.contacts.iter().filter(|c| {
+        let s = t.book.get(&c.code, &c.category, 0, None);
+        !c.fixed && s.naval && s.primary.base > 0 && t.w.frame.saturating_sub(c.seen) < DIVED
+    });
+    let ships = ships.map(|c| c.cell);
+    let graves = t.intel.lurker.graves.iter().copied();
+    let nearest = ships.chain(graves).map(|p| ambush(p.d(at))).max();
+    nearest.unwrap_or(0)
+}
+
 /// A finished yard without a site blocks the lane of every other building.
 pub(super) fn release<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &mut Activity, out: &mut Plan<'a>) {
     if !active(t) {
@@ -452,7 +528,7 @@ pub(super) fn release<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &mut Activity, ou
     // The yard builds one ship at a time. A carrier on the slip keeps five
     // dolphins waiting, and its price comes back in full.
     let f = fleet(t);
-    if f.first && f.dolphins < pack(deep(f)) {
+    if f.first && f.dolphins < need(f) {
         let slow = list(t.w.view, "production")
             .iter()
             .find(|q| BIG.contains(&text(q, "type")) && yields(num(q, "progress").unwrap_or(100)));
@@ -568,6 +644,7 @@ fn fleet(t: &Turn) -> Fleet {
             usize::MAX
         },
         first: false,
+        unseen: 0,
         siege: if t.policy.knobs.on("jet-hunt") && wings(t) {
             t.intel
                 .knowledge
@@ -649,6 +726,9 @@ fn fleet(t: &Turn) -> Fleet {
                             .values()
                             .any(|p| p.airfield || p.air > 0)),
     };
+    if t.policy.knobs.on("navy-belief") {
+        f.unseen = lurking(navy(t), t.w.frame);
+    }
     f.first = t.policy.knobs.on("divers-first") && deep(f) > 0;
     f
 }
@@ -715,7 +795,7 @@ pub(super) fn requests(t: &Turn, m: &Investment) -> Vec<(u8, String)> {
             }
             return out;
         }
-        if f.storm && t.w.surplus.is_some_and(|s| s < 200) && f.dolphins >= pack(deep(f)) {
+        if f.storm && t.w.surplus.is_some_and(|s| s < 200) && f.dolphins >= need(f) {
             out.extend(
                 kind_codes(t.book, Kind::Power)
                     .iter()
@@ -776,7 +856,7 @@ fn fetches(t: &Turn) -> usize {
         return 0;
     }
     let f = fleet(t);
-    if !f.lab || f.dolphins < pack(deep(f)) || f.robots < guard(f.hulls) || !calm(t) {
+    if !f.lab || f.dolphins < need(f) || f.robots < guard(f.hulls) || !calm(t) {
         return 0;
     }
     crate::airsea::outing::crew(t)
@@ -879,7 +959,7 @@ fn rank(
     greedy: bool,
     f: Fleet,
 ) -> Option<i32> {
-    let held = f.dolphins >= pack(deep(f));
+    let held = f.dolphins >= need(f);
     Some(match code {
         ROBOT | CONTROL if f.robots < guard(f.hulls) => 9,
         DOLPHIN if deep(f) > 0 && !held || f.dolphins < 2 => 9,
@@ -925,7 +1005,7 @@ pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
     // They cannot cross, and three are enough against planes.
     if crate::airsea::FERRY_SUPPORT.contains(&code) {
         let f = fleet(t);
-        let most = if f.first && f.dolphins < pack(deep(f)) {
+        let most = if f.first && f.dolphins < need(f) {
             1
         } else {
             3
@@ -1164,6 +1244,33 @@ mod tests {
         let safe = Fleet { boxes: 4, ..seen };
         assert!(!picks(safe).contains(&PILLBOX));
         assert!(picks(safe).contains(&CANNON));
+    }
+
+    #[test]
+    fn a_new_yard_keeps_away_from_the_ship_that_sank_the_old_one() {
+        let far = 30 * 30;
+        // Thirty cells more from home are worth it, a detour of fifty is not.
+        assert!(ambush(5 * 5) > far + ambush(far));
+        assert!(ambush(5 * 5) < 50 * 50);
+        assert_eq!(ambush(LURK * LURK), 0);
+        assert!(ambush(0) > ambush(100));
+    }
+
+    #[test]
+    fn a_silent_navy_grows_with_the_clock() {
+        assert_eq!(lurking(Some(true), 7_000), 0, "too early");
+        assert_eq!(lurking(Some(true), 8_000), 1);
+        assert_eq!(lurking(Some(true), 14_000), 3);
+        assert_eq!(lurking(Some(true), 60_000), 4, "it does not grow for ever");
+        assert_eq!((lurking(None, 8_000), lurking(None, 12_000)), (0, 1));
+        assert_eq!(lurking(None, 60_000), 2);
+        assert_eq!(lurking(Some(false), 60_000), 0, "a base without a yard");
+        let f = Fleet {
+            unseen: 2,
+            ..Fleet::default()
+        };
+        assert_eq!(need(f), pack(2));
+        assert_eq!(need(Fleet { foes: 5, ..f }), pack(5), "sightings count");
     }
 
     #[test]
