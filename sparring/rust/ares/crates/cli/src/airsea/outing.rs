@@ -248,19 +248,37 @@ impl Outing {
                     self.step = Some((boat.pos, now));
                     tasks.events.push("outing_shift");
                 }
+                // A boat on the water drives to the man who wants to board, and
+                // he cannot step into the water. So it comes ashore first.
+                let afloat = t.policy.knobs.on("fresh-berth") && water(t.map, boat.pos);
                 let deaf = self.deaf.contains(&boat.pos);
-                let near = beside && !deaf;
+                let near = beside && !deaf && !afloat;
                 let meet = waiting
                     .first()
                     .filter(|_| meets(self.hail, now))
                     .map(|(_, r)| berth(t, r.pos, boat.pos, &self.deaf));
                 let (shore, room) = match meet {
-                    Some(c) => (c, i32::from(!deaf)),
+                    Some(c) => (c, i32::from(!deaf && !afloat)),
+                    None if afloat => {
+                        let others = t.w.units.iter().filter(|u| u.id != boat.id);
+                        let taken =
+                            |c: Cell| self.deaf.contains(&c) || others.clone().any(|u| u.pos == c);
+                        let place = ferry::find_free_shore(t, home, taken)
+                            .or_else(|| ferry::find_home_shore(t, home));
+                        (place.unwrap_or(boat.pos), 0)
+                    }
                     None => (
                         ferry::find_home_shore(t, home).unwrap_or(boat.pos),
                         if self.hail.is_some() { 6 } else { 3 },
                     ),
                 };
+                if afloat && still >= STUCK && shore != boat.pos {
+                    // Something holds that cell. The next one may be free.
+                    self.deaf.push(shore);
+                    self.step = Some((boat.pos, now));
+                    tasks.events.push("outing_shift");
+                    return;
+                }
                 if afar(boat.pos, shore, room) && still < STUCK && !near {
                     if meet.is_some() {
                         tasks.events.push("outing_meet");
@@ -421,6 +439,69 @@ fn berth(t: &Turn, boat: Cell, from: Cell, bad: &[Cell]) -> Cell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a boat at this place does while an engineer waits on the beach: how
+    /// many men are told to board, and where it drives to.
+    fn loads(boat: (i32, i32), switches: &[&str]) -> (usize, Option<Cell>) {
+        let book = crate::rules::tests::compile(
+            "[InfantryTypes]\n1=ENGINEER\n[VehicleTypes]\n1=LCRF\n[BuildingTypes]\n1=GACNST\n\
+             [ENGINEER]\nStrength=75\nCost=500\nEngineer=yes\n\
+             [LCRF]\nStrength=300\nCost=900\nPassengers=12\nNaval=yes\nSpeedType=Hover\n\
+             MovementZone=AmphibiousDestroyer\n\
+             [GACNST]\nStrength=1000\nFactory=BuildingType\nConstructionYard=yes\n",
+        );
+        let v = serde_json::json!({"tick":1,"frame":16_000,"rally":[5,5],
+            "units":[
+                {"id":"b","type":"LCRF","category":"vehicle","x":boat.0,"y":boat.1,"health":100,
+                    "capabilities":["march"]},
+                {"id":"m","type":"ENGINEER","category":"infantry","x":11,"y":5,"health":100,
+                    "capabilities":["march"]}],
+            "actions":[{"id":"in","kind":"board","unit":"m","target":"b"}],
+            "buildings":[{"id":"h","type":"GACNST","category":"building","x":5,"y":5,"health":100}],
+            "terrain":[],"neutralBuildings":[],"production":[],"enemies":[],
+            "exploredTerrain":(0..12).map(|y| serde_json::json!({"x":0,"y":y,
+                "cells":format!("{}{}{}", "0".repeat(12), "2".repeat(43), "0".repeat(15))}))
+                .collect::<Vec<_>>()});
+        let w = crate::world::World::read(&v).unwrap();
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        map.atlas.islets = vec![Cell(60, 5)];
+        let ids = crate::tracking::Registry::default().advance(&w, &book);
+        let mut intel = crate::strategic::Intel::read(&w, &book, Default::default());
+        intel.directive.opening = crate::campaign::Opening::Island;
+        let mut policy = crate::options::Options::parse(switches.iter().map(|&x| x.into()))
+            .unwrap()
+            .policy;
+        policy.sealed = true;
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &book,
+            policy,
+        };
+        let mut tasks = Activity::default();
+        let mut out = vec![];
+        Outing::default().plan(&t, &mut tasks, &mut out);
+        let to = out.iter().find_map(|(_, o)| match o {
+            Intent::Route(u, to, _) if u.id == "b" => Some(*to),
+            _ => None,
+        });
+        let boards = tasks.events.iter().filter(|&&e| e == "outing_board");
+        (boards.count(), to)
+    }
+
+    #[test]
+    fn nobody_boards_a_boat_on_the_water() {
+        let (boards, to) = loads((13, 5), &[]);
+        assert_eq!(boards, 0);
+        assert!(to.is_some_and(|c| c.0 <= 11 && c != Cell(11, 5)), "{to:?}");
+        assert_eq!(loads((11, 6), &[]), (1, None), "ashore he gets in");
+        // The boat used to wait there, one step from the beach, for good.
+        let off = loads((13, 5), &["--ablate", "fresh-berth"]);
+        assert_eq!(off, (1, None));
+    }
 
     #[test]
     fn a_boat_that_nobody_can_board_moves() {

@@ -148,11 +148,16 @@ fn adjacent_water(t: &Turn, land: Cell) -> Option<Cell> {
 }
 
 pub(super) fn find_home_shore(t: &Turn, near: Cell) -> Option<Cell> {
+    find_free_shore(t, near, |_| false)
+}
+
+/// The same without the cells that somebody else holds.
+pub(super) fn find_free_shore(t: &Turn, near: Cell, taken: impl Fn(Cell) -> bool) -> Option<Cell> {
     let mut best: Option<(i32, Cell)> = None;
     for dy in -14..=14 {
         for dx in -14..=14 {
             let c = Cell(near.0 + dx, near.1 + dy);
-            if !dry_beach(t, c) || adjacent_water(t, c).is_none() {
+            if !dry_beach(t, c) || adjacent_water(t, c).is_none() || taken(c) {
                 continue;
             }
             if t.intel
