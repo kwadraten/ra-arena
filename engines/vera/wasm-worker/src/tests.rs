@@ -9,18 +9,26 @@ fn view() -> BotView {
 fn combat_and_cell_samples_are_snapshot_local() {
     let mut seat = Seat::default();
     let mut v = view();
+    v.terrain_status = Some(1);
+    v.explored_terrain = Some(vec![super::model::ExploredRow { x:4, y:3, cells:"g0g".into() }]);
+    v.obstacles = Some(vec![3 * GRID_SIDE + 5, 2048, 3 * GRID_SIDE + 6, 1024]);
     v.units[0].weapon_ready = Some(true);
     v.units[0].experience = Some(137);
     v.units[0].target_x = Some(4);
     v.units[0].target_y = Some(3);
     v.terrain = serde_json::from_value(serde_json::json!([
-        {"x":4,"y":3,"kind":5,"ore":300,"bridgeDeck":2,"height":2,"passable":9,"zones":[7]}
+        {"x":4,"y":3,"kind":5,"ore":300,"siteFlags":256,"deckZone":3,"bridgeDeck":2,"height":2,"passable":9,"zones":[7]}
     ])).unwrap();
     v.order_results = serde_json::from_value(serde_json::json!([
         {"tick":0,"index":1,"status":"refused","reason":"unknown_action"},
         {"tick":0,"index":2,"status":"admitted","event":"OrderRefused","eventReason":"CannotPlace"}
     ])).unwrap();
     seat.observe(v).unwrap();
+    let pos = 3 * GRID_SIDE + 4;
+    assert_eq!(seat.name_of(NAME_STRING, VISUAL_SITE + pos).unwrap().0, "ra-arena/site-v1/256");
+    assert_eq!(seat.name_of(NAME_STRING, VISUAL_DECKZONE + pos).unwrap().0, "ra-arena/site-v1/3");
+    assert_ne!(seat.name_of(NAME_STRING, VISUAL_OBSTACLE + 2).unwrap().1, Status::Ok);
+    assert_eq!(seat.name_of(NAME_STRING, VISUAL_OBSTACLE + 1).unwrap().0, "ra-arena/obstacle-v1/1024");
     let cell = REF_CELL | (4 << 16) | 3;
     assert_eq!(seat.get(1, PROP_TARGET).unwrap(), (cell, Status::Ok));
     assert_eq!(seat.get(1, PROP_EXPERIENCE).unwrap(), (137, Status::Ok));
@@ -32,6 +40,9 @@ fn combat_and_cell_samples_are_snapshot_local() {
     assert_eq!(seat.name_of(NAME_STRING, VISUAL_RECEIPT + 1).unwrap().0, "0\t2\tadmitted\t\tOrderRefused\tCannotPlace");
     assert_eq!(seat.name_of(NAME_STRING, VISUAL_RECEIPT).unwrap().0, "0\t1\trefused\tunknown_action\t\t");
     seat.observe(view()).unwrap();
+    for key in [VISUAL_SITE + pos, VISUAL_DECKZONE + pos, VISUAL_OBSTACLE, VISUAL_SURVEY] {
+        assert_ne!(seat.name_of(NAME_STRING, key).unwrap().1, Status::Ok);
+    }
     assert_ne!(seat.get(cell, PROP_ORE).unwrap().1, Status::Ok);
     assert!(seat.name_of(NAME_STRING, VISUAL_RECEIPT).unwrap().0.is_empty());
     assert!(seat.name_of(NAME_STRING, VISUAL_RECEIPT + 1).unwrap().0.is_empty());
@@ -339,7 +350,8 @@ fn public_rules_are_seat_local_and_survive_quiet_frames() {
             "mode":{"domain":"yr","id":"duel","modeClass":"ManBattle","originalRow":6},
             "competitorSeats":2,"role":"competitor","initialOptions":options,"currentOptions":options,
             "rulesState":"partial","typeRules":[{"code":code,"price":500,"power":-10,"access":"allowed",
-                "speed":6,"sight":8,"primaryDamage":33,"primaryRange":1280,"primaryRof":45}],
+                "speedType":1,"movementZone":2,"foundation":[0,0,-1,2],"landCosts":[1000,0],
+                "adjacent":3,"baseProvider":true,"speed":6,"sight":8,"primaryDamage":33,"primaryRange":1280,"primaryRof":45}],
             "objectiveState":"none","objectives":[]
         })).unwrap());
         v
@@ -347,6 +359,12 @@ fn public_rules_are_seat_local_and_survive_quiet_frames() {
     seat.observe(snapshot(1, None, "PWR")).unwrap();
     let (id, status) = seat.lookup(NAME_TECHNO_TYPE, "PWR").unwrap();
     assert_eq!(status, Status::Ok);
+    let slot = RULE_BASE + id * RULE_STRIDE;
+    for (offset, n) in [(RULE_SPEED_TYPE, 1), (RULE_MOVEMENT_ZONE, 2), (RULE_FOUNDATION, 4),
+        (RULE_LAND_COSTS + 1, 1000), (RULE_BASE_PROVIDER, 1), (RULE_ADJACENT, 3)] {
+        assert_eq!(seat.name_of(NAME_STRING, slot + offset).unwrap().0, format!("ra-arena/type-v1/PWR/{n}"));
+    }
+    assert_eq!(seat.name_of(NAME_STRING, VISUAL_FOUNDATION + id * 65536 + 2).unwrap().0, "ra-arena/type-v1/PWR/-1");
     let key = "ra-arena/match-info-v1/allowed/PWR";
     let (string_id, found) = seat.lookup(NAME_STRING, key).unwrap();
     assert_eq!(found, Status::Ok);
@@ -431,6 +449,19 @@ fn explored_cells_skip_unknowns_before_paging_and_charging() {
     seat.observe(v).unwrap();
     assert_eq!(seat.get(cell(7), PROP_LAND_TYPE).unwrap().1, Status::NotFound);
     assert_eq!(seat.find(&q, 8).unwrap().0.scanned, 0);
+}
+
+#[test]
+fn coordinate_fire_obeys_actor_grants() {
+    let mut seat = Seat::default();
+    let mut v = view();
+    v.explored_terrain = Some(vec![]);
+    v.units[0].capabilities = Some(vec!["fire_ground".into()]);
+    seat.observe(v).unwrap();
+    let order = Order { kind: CMD_FORCE_ATTACK_CELL, target: REF_CELL | (93 << 16) | 106,
+        value: 0, units: vec![1] };
+    assert_eq!(seat.order(REF_HOUSE, &order).unwrap(), Status::Ok);
+    assert_eq!(seat.pending, ["r:0:fire_ground:u1:93:106"]);
 }
 
 #[test]

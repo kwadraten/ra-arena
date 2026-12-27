@@ -100,6 +100,8 @@ pub struct MatchConfig {
     #[serde(default)]
     pub observations: bool,
     #[serde(default)]
+    pub terrain_intel: bool,
+    #[serde(default)]
     pub placeable_seats: Vec<usize>,
     #[serde(default)]
     pub command_event_seats: Vec<usize>,

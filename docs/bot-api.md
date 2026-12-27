@@ -6,7 +6,7 @@
 
 用 `orderResults` 的 `tick` 和从 0 开始的 `index` 对照原决策的指令列表。等待没有回执。
 
-- `submitted` 表示已提交，后端未报告是否入队。
+- `submitted` 表示已提交，后端未报告是否入队。启用地形扩展后，`fire_ground`、`turret_fire`、`place` 和 `deploy` 通过提交前校验后只返回此状态，不报告接收器事件或拒绝原因。请从后续正常观测确认效果。
 - `admitted` 表示引擎已接纳。实际效果仍需看后续观测，例如乘员是否出现在载具名单中。
 - `refused` 表示该条未执行。根据 `reason` 排查，批内其他指令可能已生效。
 
@@ -32,10 +32,34 @@
 
 - 本方单位和建筑的 `weaponReady` 表示冷却结束。`target` 使用当前可见对象别名，格目标使用 `targetX/Y`。`targetInRange` 和 `canFireAtTarget` 读取引擎对当前目标的判定。没有公开目标时两者为假。
 - `online` 表示建筑在线。`underConstruction`、`deployed`、`cloaked`、`parasite` 分别表示正在建造、完全展开、完全隐形和被寄生。`facing` 与可选 `turretFacing` 按一圈 256 级编码。`experience` 是截断的百分数，100 为老兵、200 为精英。`experienceBits` 是原始单精度数的 32 位有符号表示。
-- `terrain[].height` 是地格层级。`bridgeDeck` 取 0、1、2，依次表示无桥面、结构桥面、完好的普通桥覆盖物。`obstructed` 检查地面建筑、墙和不可通过的覆盖物。`ore` 是当前剩余矿石或宝石的名义总价值，单位为资金。
+- `terrain[].height` 是地格层级。`bridgeDeck` 取 0、1、2，依次表示无桥面、结构桥面、完好的普通桥覆盖物。`obstructed` 检查地面建筑、墙和不可通过的覆盖物。启用地形扩展时也计入阻挡移动的地形物件。选址时另查下方的建造条件。`ore` 是当前剩余矿石或宝石的名义总价值，单位为资金。
 - `passable` 是地表通行位掩码，从最低位起为 Foot、Track、Wheel、Hover、Winged、Float、Amphibious、FloatBeach。它不包含建筑阻挡。
-- `zones` 依次对应 Normal、Crusher、Destroyer、AmphibiousDestroyer、AmphibiousCrusher、Amphibious、Subterrannean、Infantry、InfantryDestroyer、Fly、Water、WaterBeach、CrusherAll。仅比较同一决策同一移动类型的正数。−1 表示没有可用区域。按可见采样内相邻且引擎区域相同的格子编号，桥下地面与桥面分开判断。不同编号可能源于视野或采样缺口。
+- `zones` 依次对应 Normal、Crusher、Destroyer、AmphibiousDestroyer、AmphibiousCrusher、Amphibious、Subterrannean、Infantry、InfantryDestroyer、Fly、Water、WaterBeach、CrusherAll。仅比较同一决策同一移动类型的正数。−1 表示没有可用区域。地形扩展按可见样本的局部通行规则和相邻高度划分区域，不使用全图连通编号。仅连接同高或相差一级且有坡型的相邻格，桥下地面与桥面分开判断。不同编号可能源于视野或采样缺口。
 - 启用 `match-info-v1` 后，已公开类型的规则包含 `speed`、`sight` 及主副武器 `primaryDamage/Range/Rof`、`secondaryDamage/Range/Rof`。速度为规则原值，视野以格计，射程以 lepton 计（每格 256），射击间隔以帧计。均为基础值，未计入作战时的加成或减免。
+
+## 建造条件与地图覆盖
+
+支持 `terrain-intel-v1` 的 VERA 主机会在当前采样格发送 `siteFlags`。低 8 位是坡型，0 表示平坦。其余标志按从 0 开始的位号读取，例如 `(siteFlags & (1 << 10)) != 0`。字段缺失表示未知。所有信息只对当前决策有效。
+
+| 位号 | 置位含义 |
+| --- | --- |
+| 8、9 | 地表规则允许陆地建筑、图块属于 WaterSet |
+| 10、11 | 活的地形对象占格、有覆盖物（包括资源） |
+| 12、13、14、15 | 墙、本席所有的墙、墙已到损坏阶段、覆盖物可碾压 |
+| 16、17 | 桥体禁止普通建造、已识别的地面建筑占格 |
+| 18 | 本步已公开的步兵、车辆或舰船锚点。隐形、未探测和未下发的单位不计入 |
+| 19 | 本席当前可用的建造范围提供格 |
+| 20、21、22 | 桥面可走、覆盖物归入墙或不可通行区域、岩石 |
+| 23、24、25 | 地形对象阻挡移动、覆盖物阻挡移动、桥面过渡格 |
+
+一般陆地建筑的静态阻挡可用 `(flags & 0x30cff) != 0 || (flags & 256) == 0` 初筛，另检查第 18 位。该检查不覆盖门、墙、激光围栏、水上建筑等特殊规则。沿地基的所有偏移逐格检查。未发现已知障碍也不能证明可建，实际放置仍查本步 `find_placeable`。本步 `deckZone` 为可行走桥面的四邻接分区，只连接同时采样到的桥格，不能与地表 `zones` 混用或跨步比较。不会查询不可见的远端桥头。
+
+`terrainStatus` 按位组合。值 0 表示正常，1 表示实时采样有缺口，2 表示补充障碍不完整，4 表示有放置索引被省略，8 表示省略地表连通区，16 表示省略地格扩展。旧主机缺省时覆盖情况未知。`obstacles` 为采样范围之外、当前可见的地形对象、覆盖物及可识别建筑的补充列表，依次为 `[y*512+x, siteFlags, ...]`，最多 4096 对。它不含动态单位占用，也不授权地格动作。每步替换整份列表，离开视野后不得当作实时信息。只用 `exploredTerrain` 判断基础地形和探索状态。
+
+公开型号表 `matchInfo.typeRules` 增加以下可选字段。规则按型号缓存，手动下单仍须检查本步能力。
+
+- `foundation` 为相对放置原点的有符号偏移数组 `[dx0,dy0,dx1,dy1,...]`，保留非矩形地基。`adjacent` 为扩展距离，`baseProvider` 为型号的 BaseNormal 属性。实际供地还取决于归属、状态及盟友规则，查地格第 19 位。
+- `speedType` 和 `movementZone` 分别对应 `passable` 位号与 `zones` 下标。无效值不应用作下标。`landCosts` 按地形类别 0–11 存储该型号的地表速度倍率，1000 表示原速，500 表示半速，0 表示不可通行，−1 表示无数据。估算耗时要用倍率的倒数。
 
 ## 国家编号
 
@@ -75,8 +99,8 @@
 
 ### 生产、攻击与运输
 
-- `produce`、`hold`、`resume`、`cancel` 共用同一生产类别的操作名额。`place` 候选只覆盖部分可建地格。可用 [SDK 分页查询](../examples/cpp-sdk/README.md#可放置地格与命令事件) 搜索当前可生产或生产线上的建筑。启用 `placeable-v1` 后，SDK 合并 `actions` 中的 `place` 和可选 `placeable` 数组。每行形如 `{"type":"GAPOWR","category":"building","keys":[2052,2054]}`，`keys` 按 `y * 512 + x` 升序排列，仅含候选未覆盖的格子。已有候选使用原 ID，补充格就绪后使用 `r:{tick}:place:{type}:{x}:{y}`。放置占用同类别生产通道。索引只包含地基可见且通过建造检查的格子，超出观测容量时会按类型整行省略。`sell` 会出售建筑，不能用来收起基地车。同一墙格每步只能卖一次。
-- `attack` 和 `force_attack` 的执行者也可能是建筑。建筑只能对可辨认的敌人指定对象攻击，无目标对象的强攻须用当步地格候选。即使没有手动候选，防御建筑仍可能自动开火。
+- `produce`、`hold`、`resume`、`cancel` 共用同一生产类别的操作名额。`place` 候选只覆盖部分可建地格。可用 [SDK 分页查询](../examples/cpp-sdk/README.md#可放置地格与命令事件) 搜索当前可生产或生产线上的建筑。启用 `placeable-v1` 后，SDK 合并 `actions` 中的 `place` 和可选 `placeable` 数组。每行形如 `{"type":"GAPOWR","category":"building","keys":[2052,2054]}`，`keys` 按 `y * 512 + x` 升序排列，仅含候选未覆盖的格子。已有候选使用原 ID，补充格就绪后使用 `r:{tick}:place:{type}:{x}:{y}`。放置占用同类别生产通道。索引只包含地基可见且按本席可见占用通过预检的格子。未探测的单位、移动预留及执行前的变化可能使实际放置失败，超出观测容量时会按类型整行省略。`sell` 会出售建筑，不能用来收起基地车。同一墙格每步只能卖一次。
+- `attack` 和 `force_attack` 的执行者也可能是建筑。建筑只能对可辨认的敌人指定对象攻击，地格强攻可以使用当步候选。支持 `fire_ground` 的机动单位（如 V3）另可提交 `r:{tick}:fire_ground:{单位别名}:{x}:{y}`，带 `turret_fire` 能力的手控炮塔可提交 `r:{tick}:turret_fire:{建筑别名}:{x}:{y}`。两种请求均允许射程内的黑幕或迷雾格。RA Arena 直接提交引擎的地格强攻命令，原生鼠标点击黑幕时则可能改为移动。V3 火箭飞行时可以揭示沿途地格，不保证照亮指定落点。回执仅表示命令处理结果，不能证明有目标、已开火或已命中。即使没有手动候选，防御建筑仍可能自动开火。
 - 工程师用 `capture` 占领，用 `engineer_repair` 进入受损己方建筑维修。`enter` 和 `garrison` 用于符合条件的建筑。维修 IFV 可显示 `mode: "repair"` 并提供 `repair_vehicle`。
 - 每席每步的 `board` 与 `repair_vehicle` 候选合计最多 64 条，还受目标动作总数限制。直接登车请求不占这 64 条候选。即使权限合法，单件尺寸或载具状态也可能阻止接载。靠岸后若没有卸载候选，检查地形和当前任务。
 

@@ -46,6 +46,8 @@ fields = [
   { name = "passable", type = "i32", optional = true, default = "null" },
   { name = "zones", type = "i32[]", optional = true, default = "null" },
   { name = "ore", type = "i32", optional = true, default = "null" },
+  { name = "siteFlags", type = "i32", optional = true, default = "null" },
+  { name = "deckZone", type = "i32", optional = true, default = "null" },
 ]
 
 [types.Production]
@@ -167,6 +169,8 @@ fields = [
   { name = "enemyProjectiles", type = "VisibleProjectile[]", optional = true, default = "null" },
   { name = "orderResults", type = "OrderResult[]", optional = true, default = "null" },
   { name = "placeable", type = "PlacementIndex[]", optional = true, default = "null" },
+  { name = "terrainStatus", type = "i32", optional = true, default = "null" },
+  { name = "obstacles", type = "i32[]", optional = true, default = "null" },
 ]
 
 [types.PublicTimer]
@@ -249,6 +253,12 @@ fields = [
   { name = "secondaryDamage", type = "i32", optional = true, default = "null" },
   { name = "secondaryRange", type = "i32", optional = true, default = "null" },
   { name = "secondaryRof", type = "i32", optional = true, default = "null" },
+  { name = "speedType", type = "i32", optional = true, default = "null" },
+  { name = "movementZone", type = "i32", optional = true, default = "null" },
+  { name = "adjacent", type = "i32", optional = true, default = "null" },
+  { name = "baseProvider", type = "bool", optional = true, default = "null" },
+  { name = "foundation", type = "i32[]", optional = true, default = "null" },
+  { name = "landCosts", type = "i32[]", optional = true, default = "null" },
 ]
 
 [types.Objective]

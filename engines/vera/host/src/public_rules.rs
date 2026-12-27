@@ -115,7 +115,20 @@ impl Published {
             let lane = crate::actions::lane_name(production::category_for_object(obj));
             let weapon = |i| obj.weapon_at(i).and_then(|name| checks.rules.weapon(name));
             let (primary, secondary) = (weapon(0), weapon(1));
+            // Ground multipliers in thousandths, indexed by LandType. Only
+            // emit the selected public product's row, never a map scan.
+            let costs = checks.sim.resolved_terrain().map(|grid| (0..12)
+                .map(|land| grid.land_speed_costs(land).cost_for_speed_type(obj.speed_type)
+                    .map_or(-1, |v| (f32::from_bits(v.bits()) * 1000.0).round() as i32))
+                .collect::<Vec<_>>());
+            let building = crate::actions::is_building(production::category_for_object(obj));
+            let footprint = building.then(|| obj.foundation.cell_offsets()
+                .flat_map(|(x,y)| [i32::from(x), i32::from(y)])
+                .collect::<Vec<_>>());
             rows.push(json!({
+                "speedType": obj.speed_type as i32, "movementZone": obj.movement_zone as i32,
+                "landCosts": costs, "foundation": footprint, "adjacent": building.then_some(obj.adjacent),
+                "baseProvider": building.then_some(obj.base_normal),
                 "speed":obj.speed, "sight":obj.sight,
                 "primaryDamage":primary.map(|w|w.damage), "primaryRange":primary.map(|w|w.range_leptons),
                 "primaryRof":primary.map(|w|w.rof), "secondaryDamage":secondary.map(|w|w.damage),

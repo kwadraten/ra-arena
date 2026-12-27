@@ -5,17 +5,17 @@ namespace RaArena;
 
 internal static partial class BotProtocol
 {
-    internal const int CapabilitiesPerActor = 18;
+    internal const int CapabilitiesPerActor = 19;
     internal const int MaxPathPoints = 6;
 
     internal static bool ProductionCategory(string kind) =>
         kind is "building" or "defense" or "infantry" or "vehicle" or "aircraft" or "naval";
 
     internal static bool BuildingParameter(string kind) =>
-        kind is "set_rally" or "primary_factory" or "power_toggle" or "set_archive";
+        kind is "turret_fire" or "set_rally" or "primary_factory" or "power_toggle" or "set_archive";
 
     internal static bool RequiresTerrain(string kind) =>
-        kind is "march" or "attack_march" or "march_path" or "attack_march_path";
+        kind is "march" or "attack_march" or "march_path" or "attack_march_path" or "fire_ground" or "turret_fire";
 
     internal enum CandidateGuard
     {
@@ -99,7 +99,7 @@ internal static partial class BotProtocol
     internal static string? ParameterShape(string kind) => kind switch
     {
         "stop" or "scatter" or "guard" or "primary_factory" or "power_toggle" => "self",
-        "guard_cell" or "move" or "attack_move" or "march" or "attack_march" or "set_rally" => "cell",
+        "guard_cell" or "move" or "attack_move" or "march" or "attack_march" or "fire_ground" or "turret_fire" or "set_rally" => "cell",
         "guard_target" or "board" or "move_target" or "attack_move_target" or "enter" or "garrison" or "plant_c4" or "recycle" or "set_archive" => "object",
         "march_path" or "attack_march_path" => "path",
         _ => null,

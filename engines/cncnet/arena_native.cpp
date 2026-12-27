@@ -593,7 +593,7 @@ static size_t AppendTerrain(char* out, size_t cap, size_t len, bool sdk, HouseCl
 			const int kind = static_cast<int>(pCell->LandType);
 			if (kind < 0 || kind > 11)
 				continue; // LandType::None or unexpected: emit only 0..11
-			if (cap - len < 80)
+			if (cap - len < 160)
 			{
 				emitted = kRichTerrainCap;
 				break;

@@ -250,6 +250,16 @@ fn map_objects_mark_visible_trees_and_stay_off_unnegotiated() {
         },
     );
     let prefix = format!("t\t{x}\t{y}\t");
+    let intel = observe_with(&checks, 0, Extensions {
+        terrain_intel: true, observations: true, map_objects: true, ..Extensions::default()
+    });
+    let live = intel.tsv.lines().find(|r| r.starts_with(&prefix)).unwrap();
+    let flags: u32 = live.split_once("\tsite\t").unwrap().1.split('\t').next().unwrap().parse().unwrap();
+    assert_ne!(flags & (1 << 10), 0, "{live}");
+    for row in intel.tsv.lines().filter(|r| r.starts_with("t\t")) {
+        let mut f = row.split('\t').skip(1);
+        assert!(checks.visible_cell((f.next().unwrap().parse().unwrap(), f.next().unwrap().parse().unwrap())));
+    }
     let row = on
         .tsv
         .lines()
@@ -355,6 +365,129 @@ mod extended {
         let result = launch(&dir, cfg);
         fs::remove_file(path).unwrap();
         result.unwrap()
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn v3_rocket_sight_and_click_admission() {
+        let mut cfg = fixture();
+        cfg.map = "PCOFDUNE.MAP".into();
+        cfg.seed = 42;
+        cfg.shroud = Some(true);
+        cfg.fog_of_war = Some(true);
+        let mut game = launch(&game_dir(None).unwrap(), &cfg).unwrap();
+        let owner = game.owners[0];
+        let rt = &mut game.scene.runtime;
+        let id = rt.simulation.spawn_object_with_map_overlays(
+            "V3", owner, 57, 81, 0, &rt.resources.rules).unwrap();
+        for _ in 0..24 { advance(rt, &cfg, &[]); }
+        let goal = (71,81);
+        assert!(!rt.simulation.fog().is_cell_revealed(owner, goal.0, goal.1));
+        assert!(rt.simulation.foot_cell_shroud_action(owner, id, goal, &rt.resources.rules).is_some());
+        let ext = Extensions { map_knowledge: true, terrain_intel: true,
+            observations: true, ..Default::default() };
+        let click = Order::actor(Kind::FireGround, id, goal.0.into(), goal.1.into());
+        let checks = Checks { sim: &rt.simulation, rules: &rt.resources.rules, owner };
+        assert!(checks.validate(&click).is_none());
+        assert!(checks.validate_with(&Order::actor(Kind::FireGround, id, 58, 81), ext).is_none());
+        assert!(checks.validate_with(&Order::actor(Kind::FireGround, id, 80, 81), ext).is_none());
+        let dark: Vec<_> = (50..85).flat_map(|x| (60..100).map(move |y| (x,y)))
+            .filter(|&(x,y)| !rt.simulation.fog().is_cell_revealed(owner,x,y)).collect();
+        issue(rt, &cfg, owner, click, ext);
+        let mut flew = false;
+        let mut sight = false;
+        let mut revealed_in_flight = false;
+        for _ in 0..240 {
+            advance(rt, &cfg, &[]);
+            let sim = &rt.simulation;
+            for (rocket, e) in sim.entities().iter_sorted() {
+                if e.owner() == owner && sim.resolve(e.type_ref()) == "V3ROCKET" && e.position.rx() > 62 {
+                    flew = true;
+                    sight |= sim.fog().source_sight(rocket, owner).is_some();
+                }
+            }
+            if flew && sight {
+                revealed_in_flight |= dark.iter().any(|&(x,y)| sim.fog().is_cell_revealed(owner,x,y)
+                    && sim.fog().is_cell_visible(owner,x,y));
+            }
+        }
+        assert!(flew && sight && revealed_in_flight, "rocket must reveal some previously dark ground");
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn black_ground_click_uses_building_and_foot_rules() {
+        let mut cfg = fixture();
+        cfg.map = "PCOFDUNE.MAP".into();
+        cfg.seed = 42;
+        cfg.shroud = Some(true);
+        cfg.fog_of_war = Some(true);
+        let mut game = fixture_map(&mut cfg, "[ATESLA]\r\nSight=1\r\nPowered=no\r\n");
+        let owner = game.owners[0];
+        let rt = &mut game.scene.runtime;
+        let mut put = |name, x, y| rt.simulation.spawn_object_with_map_overlays(
+            name, owner, x, y, 0, &rt.resources.rules).unwrap();
+        let gun = put("ATESLA", 62, 81);
+        let v3 = put("V3", 57, 81);
+        let _power = put("GAPOWR", 55, 84);
+        for _ in 0..16 { advance(rt, &cfg, &[]); }
+        let ext = Extensions { map_knowledge: true, terrain_intel: true,
+            observations: true, ..Default::default() };
+        let c = Checks { sim: &rt.simulation, rules: &rt.resources.rules, owner };
+        let shot = (65..=70).find_map(|x| {
+            let o = Order::actor(Kind::TurretFire, gun, x, 81);
+            let cell = o.cell().unwrap();
+            (!c.sim.fog().is_cell_revealed(owner, cell.0, cell.1)
+                && !c.visible_cell(cell) && c.validate_with(&o, ext).is_some()).then_some(o)
+        }).expect("unexplored cell in cannon range");
+        let cell = shot.cell().unwrap();
+        assert!(c.sim.foot_cell_shroud_action(owner, v3, cell, c.rules).is_some());
+        assert!(!c.actor_capabilities(v3, ext).contains(&Kind::TurretFire));
+        assert!(c.validate_with(&Order::actor(Kind::ForceCell, v3, shot.arg1, shot.arg2), ext).is_none());
+        let view = observe_with(&c, 0, ext);
+        assert!(!view.tsv.lines().any(|l| l.starts_with(&format!("t\t{}\t{}\t",cell.0,cell.1))));
+        issue(rt, &cfg, owner, shot, ext);
+    }
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn disguised_occupant_cannot_change_placement_or_terrain_delta() {
+        use ra_arena_vera::view::{TerrainMemory, observe_delta};
+        let mut cfg = fixture();
+        let mut game = fixture_map(&mut cfg, "[GAPOWR]\r\nAdjacent=10\r\n[GACNST]\r\nSight=14\r\n");
+        let owner = game.owners[0];
+        let (x, y) = game.starts[0];
+        let rt = &mut game.scene.runtime;
+        rt.simulation.spawn_object_at_height("GACNST", owner, x + 4, y + 2, 0, 0, &rt.resources.rules).unwrap();
+        for _ in 0..16 { advance(rt, &cfg, &[]); }
+        let ext = Extensions { observations: true, terrain_intel: true, placeable: true,
+            map_objects: true, ..Default::default() };
+        let mut memory = TerrainMemory::new();
+        let project = |sim: &Simulation, memory: &mut TerrainMemory| {
+            let c = Checks { sim, rules: &rt.resources.rules, owner };
+            let view = observe_delta(&c, 0, ext, memory);
+            assert!(!view.overflow);
+            let keys = view.tsv.lines().find_map(|l| l.strip_prefix("I\tGAPOWR:building:")).unwrap();
+            (keys.to_owned(), view.tsv.lines().filter(|l| l.starts_with("t\t") || l.starts_with("r\t")).count())
+        };
+        let (before, _) = project(&rt.simulation, &mut memory);
+        let key = u32::from_str_radix(&before[..5], 16).unwrap();
+        let (a,b) = ((key%512) as u16,(key/512) as u16);
+        let spy = rt.simulation.spawn_object_with_map_overlays(
+            "SPY", game.owners[1], a, b, 0, &rt.resources.rules).unwrap();
+        assert!(rt.simulation.occupancy().contains_entity(a,b,spy));
+        let c = Checks {sim:&rt.simulation, rules:&rt.resources.rules, owner};
+        assert!(c.visible_cell((a,b)) && !observe_with(&c,0,ext).contacts.contains(&spy));
+        let (after, changes) = project(&rt.simulation, &mut memory);
+        assert_eq!(changes, 0);
+        assert_eq!(before, after);
+
+        // Positive control: a known occupant in the same foundation must
+        // remove the origin, even though the spy did not.
+        rt.simulation.spawn_object_with_map_overlays(
+            "E1", owner, a + 1, b, 0, &rt.resources.rules).unwrap();
+        let (occupied, _) = project(&rt.simulation, &mut memory);
+        assert!(!occupied.as_bytes().chunks_exact(5).any(|k| k == &before.as_bytes()[..5]));
     }
 
     #[test]
@@ -3748,7 +3881,9 @@ fn hidden_reinforcements_do_not_change_the_opposing_seat_snapshot() {
     let [viewer, enemy] = game.owners[..] else { unreachable!() };
     let snapshot = |sim: &vera20k_core::sim::world::Simulation, owner| {
         let checks = Checks { sim, rules: &game.scene.runtime.resources.rules, owner };
-        let view = observe(&checks, 0);
+        let view = ra_arena_vera::view::observe_with(&checks, 0, ra_arena_vera::actions::Extensions {
+            observations: true, map_objects: true, terrain_intel: true, placeable: true, ..Default::default()
+        });
         assert!(!view.overflow);
         view.tsv.clone()
     };

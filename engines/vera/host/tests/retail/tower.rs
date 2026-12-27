@@ -180,6 +180,15 @@ fn powered_gun_offers_scoped_ground_fire_but_hidden_spy_cannot_supply_a_handle()
         c.validate(&cell),
         Some(Command::ForceAttackCell { .. })
     ));
+    let ext = ra_arena_vera::actions::Extensions {
+        map_knowledge: true, terrain_intel: true, observations: true, ..Default::default()
+    };
+    let direct = Order::actor(Kind::TurretFire, s.gun, cell.arg1, cell.arg2);
+    assert!(c.validate(&direct).is_none());
+    assert!(c.actor_capabilities(s.gun, ext).contains(&Kind::TurretFire));
+    assert!(matches!(c.validate_with(&direct, ext), Some(Command::ForceAttackCell { .. })));
+    assert!(c.validate_with(&Order::actor(Kind::TurretFire, s.gun, 511, 511), ext).is_none());
+    assert!(c.validate_with(&Order::actor(Kind::TurretFire, spy, cell.arg1, cell.arg2), ext).is_none());
     s.fire(cell);
 }
 #[test]

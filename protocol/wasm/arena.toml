@@ -138,7 +138,7 @@ CaptureBuilding = { candidate = "capture", alternatives = ["infiltrate", "engine
 PlantC4 = { request = "plant_c4" }
 LaunchSuperWeapon = { request = "superweapon" }
 ToggleInfantryDeploy = { candidate = "deploy" }
-ForceAttackCell = { candidate = "force_attack" }
+ForceAttackCell = { candidate = "force_attack", request = "fire_ground", cell = "turret_fire" }
 SellWallAtCell = { candidate = "sell_wall" }
 Scatter = { request = "scatter" }
 TogglePrimaryFactory = { request = "primary_factory" }

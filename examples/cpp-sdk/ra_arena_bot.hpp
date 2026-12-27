@@ -139,6 +139,8 @@ struct TerrainCell {
     std::optional<std::int32_t> passable{};
     std::optional<std::vector<std::int32_t>> zones{};
     std::optional<std::int32_t> ore{};
+    std::optional<std::int32_t> site_flags{};
+    std::optional<std::int32_t> deck_zone{};
 };
 
 struct BotAction {
@@ -234,6 +236,12 @@ struct PublicTypeRule {
     std::optional<std::int32_t> secondary_damage{};
     std::optional<std::int32_t> secondary_range{};
     std::optional<std::int32_t> secondary_rof{};
+    std::optional<std::int32_t> speed_type{};
+    std::optional<std::int32_t> movement_zone{};
+    std::optional<std::int32_t> adjacent{};
+    std::optional<bool> base_provider{};
+    std::optional<std::vector<std::int32_t>> foundation{};
+    std::optional<std::vector<std::int32_t>> land_costs{};
 };
 
 struct Objective {
@@ -313,6 +321,8 @@ struct BotView {
     std::optional<std::vector<VisibleProjectile>> enemy_projectiles{};
     std::optional<std::vector<OrderResult>> order_results{};
     std::optional<std::vector<PlacementIndex>> placeable{};
+    std::optional<std::int32_t> terrain_status{};
+    std::optional<std::vector<std::int32_t>> obstacles{};
 };
 
 }  // namespace model
@@ -363,6 +373,12 @@ inline std::string move_target(int tick, std::string_view actor, std::string_vie
 }
 inline std::string attack_move_target(int tick, std::string_view actor, std::string_view target) {
     return "r:" + std::to_string(tick) + ":attack_move_target:" + std::string(actor) + ":" + std::string(target);
+}
+inline std::string fire_ground(int tick, std::string_view actor, int x, int y) {
+    return "r:" + std::to_string(tick) + ":fire_ground:" + std::string(actor) + ":" + std::to_string(x) + ":" + std::to_string(y);
+}
+inline std::string turret_fire(int tick, std::string_view actor, int x, int y) {
+    return "r:" + std::to_string(tick) + ":turret_fire:" + std::string(actor) + ":" + std::to_string(x) + ":" + std::to_string(y);
 }
 inline std::string set_rally(int tick, std::string_view actor, int x, int y) {
     return "r:" + std::to_string(tick) + ":set_rally:" + std::string(actor) + ":" + std::to_string(x) + ":" + std::to_string(y);
@@ -544,8 +560,54 @@ inline PlacementPage find_placeable(const Value& view, std::string_view type,
 
 // The transmitted terrain samples. A hole or a coordinate outside this step's
 // rectangle returns -1. The bot owns any longer-lived map memory.
+struct GroundSample {
+    std::optional<int> height, bridge_deck, passable, ore, site_flags, deck_zone;
+    std::optional<bool> obstructed;
+    std::vector<int> zones;
+    std::optional<int> slope() const {
+        if (!site_flags) return {};
+        return *site_flags & 255;
+    }
+    std::optional<bool> flag(int bit) const {
+        if (!site_flags || bit < 8 || bit > 25) return {};
+        return (*site_flags & (1 << bit)) != 0;
+    }
+    std::optional<bool> land_buildable() const { return flag(8); }
+    std::optional<bool> water_set() const { return flag(9); }
+    std::optional<bool> object_blocks_build() const { return flag(10); }
+    std::optional<bool> occupied() const { return flag(18); }
+    std::optional<bool> base_provider() const { return flag(19); }
+    std::optional<bool> wall_owned() const { return flag(13); }
+    std::optional<bool> wall_damaged() const { return flag(14); }
+    std::optional<bool> object_blocks_move() const { return flag(23); }
+    std::optional<bool> overlay_blocks_move() const { return flag(24); }
+    std::optional<bool> build_blocked() const {
+        if (!site_flags) return {};
+        return (*site_flags & 0x30cff) != 0 || (*site_flags & 256) == 0;
+    }
+};
+
+inline GroundSample ground_sample(const Value& t) {
+    GroundSample s;
+    auto read = [&](const char* key, std::optional<int>& field) {
+        if (t[key].is_number()) field = static_cast<int>(t[key].integer());
+    };
+    read("height", s.height); read("bridgeDeck", s.bridge_deck);
+    read("passable", s.passable); read("ore", s.ore);
+    read("siteFlags", s.site_flags); read("deckZone", s.deck_zone);
+    if (t["obstructed"].is_boolean()) s.obstructed = t["obstructed"].boolean();
+    for (const auto& n : t["zones"].array()) s.zones.push_back(static_cast<int>(n.integer()));
+    return s;
+}
+
 class TerrainGrid {
 public:
+    const GroundSample* ground_at(int x, int y) const {
+        const auto pos = slot(x, y);
+        if (pos < 0) return nullptr;
+        const auto it = ground_.find(static_cast<std::size_t>(pos));
+        return it == ground_.end() ? nullptr : &it->second;
+    }
     int kind_at(int x, int y) const {
         const auto at = slot(x, y);
         return at < 0 ? -1 : kinds_[at];
@@ -568,6 +630,7 @@ public:
 private:
     friend struct detail::grid_decoder;
     int left_{}, top_{}, width_{}, height_{};
+    std::map<std::size_t, GroundSample> ground_;
     std::vector<std::uint8_t> kinds_;
     std::vector<std::uint8_t> gems_;
     std::vector<std::uint16_t> object_, overlay_;
@@ -1031,6 +1094,8 @@ struct grid_decoder {
     static constexpr int Overlay = 128;
     // END generated GRID constants
     static void from_json(const Value& view, TerrainGrid& grid) {
+        grid.ground_.clear();
+        grid.samples_.clear();
         grid.left_ = grid.top_ = 0;
         grid.width_ = grid.height_ = Side;
         grid.kinds_.assign(Side * Side, 255);
@@ -1040,6 +1105,8 @@ struct grid_decoder {
             const auto at = static_cast<std::size_t>(y * Side + x);
             if (grid.kinds_[at] == 255) grid.samples_.push_back(static_cast<std::uint32_t>(at));
             const auto& gems = tile["gems"];
+            if (!tile["height"].is_null() || !tile["siteFlags"].is_null())
+                grid.ground_[at] = ground_sample(tile);
             grid.store(at, static_cast<int>(kind), gems.is_boolean() ? gems.boolean() : -1,
                        tile["object"].string(), tile["overlay"].string());
         }
@@ -1393,6 +1460,7 @@ struct CellSample {
     bool gems_marked = false;
     std::optional<std::string_view> object_name;
     std::optional<std::string_view> overlay_name;
+    GroundSample ground{};
 };
 
 inline std::optional<CellSample> cell_sample(const Value& view, int x, int y) {
@@ -1407,6 +1475,7 @@ inline std::optional<CellSample> cell_sample(const Value& view, int x, int y) {
         if (tile["x"].integer(-1) != x || tile["y"].integer(-1) != y) continue;
         const auto kind = tile["kind"].integer(-1);
         if (kind < 0 || kind > 11) return std::nullopt;
+        result.ground = ground_sample(tile);
         result.live_kind = static_cast<int>(kind);
         result.gems_marked = tile["gems"].boolean();
         if (!tile["object"].string().empty()) result.object_name = tile["object"].string();

@@ -118,6 +118,11 @@ fn self_deploy_checks_physical_occupancy_without_remote_placement_sight() {
         "fixture requires a blind corner"
     );
     assert!(view.offers(&order) && checks.validate(&order).is_some());
+    sim.spawn_object_with_map_overlays("E1", game.owners[1], x + 2, y + 2, 0, rules)
+        .unwrap();
+    let hidden = Checks { sim, rules, owner };
+    assert!(!hidden.visible_cell((x + 2, y + 2)));
+    assert!(observe(&hidden, 0).offers(&order) && hidden.validate(&order).is_some());
     sim.spawn_object_with_map_overlays("HTNK", owner, x + 2, y + 2, 0, rules)
         .unwrap();
     let blocked = Checks { sim, rules, owner };

@@ -58,7 +58,9 @@ internal sealed record TerrainCell(
     bool? Obstructed = null,
     int? Passable = null,
     int[]? Zones = null,
-    int? Ore = null);
+    int? Ore = null,
+    int? SiteFlags = null,
+    int? DeckZone = null);
 
 internal sealed record BotAction(
     string Id,
@@ -143,7 +145,13 @@ internal sealed record PublicTypeRule(
     int? PrimaryRof = null,
     int? SecondaryDamage = null,
     int? SecondaryRange = null,
-    int? SecondaryRof = null);
+    int? SecondaryRof = null,
+    int? SpeedType = null,
+    int? MovementZone = null,
+    int? Adjacent = null,
+    bool? BaseProvider = null,
+    int[]? Foundation = null,
+    int[]? LandCosts = null);
 
 internal sealed record Objective(
     string Id,
@@ -215,4 +223,6 @@ internal sealed record BotView(
     PublicTimer[]? EnemySuperweaponTimers = null,
     VisibleProjectile[]? EnemyProjectiles = null,
     OrderResult[]? OrderResults = null,
-    PlacementIndex[]? Placeable = null);
+    PlacementIndex[]? Placeable = null,
+    int? TerrainStatus = null,
+    int[]? Obstacles = null);

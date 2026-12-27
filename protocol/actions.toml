@@ -44,6 +44,8 @@ parameterized = [
   { name = "board", shape = "object", actor = "unit", target = "own_transport" },
   { name = "move_target", shape = "object", actor = "unit", target = "visible" },
   { name = "attack_move_target", shape = "object", actor = "unit", target = "enemy" },
+  { name = "fire_ground", shape = "cell", actor = "unit", terrain = "sample_or_map" },
+  { name = "turret_fire", shape = "cell", actor = "building", terrain = "sample_or_map" },
   { name = "set_rally", shape = "cell", actor = "building" },
   { name = "primary_factory", shape = "self", actor = "building" },
   { name = "enter", shape = "object", actor = "unit", target = "own_building" },

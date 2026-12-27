@@ -63,7 +63,8 @@ def query_map(profile, fields, caps):
     objectives = {key: ["objective_" + caps(key).lower()] for key in fields["Objective"]}
     objectives["objectiveState"] = info.pop("objectiveState")
     knowledge = {"exploredTerrain": ["get:Revealed", "get:LandType", "known_land", "survey_water"],
-                 "terrain": ["cell_sample"]}
+                 "terrain": ["cell_sample", "bridge_deck", "deck_zone", "site_flags", "slope", "build_blocked"],
+                 "terrainStatus": ["terrain_status"], "obstacles": ["obstacle_at"]}
     return dict(match_info=info, match_options=options, rules_type=rules, objectives_current=objectives,
                 map_knowledge=knowledge)
 

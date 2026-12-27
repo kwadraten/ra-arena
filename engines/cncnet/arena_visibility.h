@@ -25,6 +25,8 @@
 #include <HouseClass.h>
 #include <HouseTypeClass.h>
 #include <CellClass.h>
+#include <TerrainClass.h>
+#include <OverlayTypeClass.h>
 #include <MapClass.h>
 
 namespace ArenaVis
@@ -81,14 +83,29 @@ namespace ArenaVis
 	{
 		const int land = static_cast<int>(cell->LandType);
 		const bool gems = sdk && g_gemTerrain && land == 5 && cell->GetContainedTiberiumIndex() == 1;
-		return std::snprintf(out, cap, "t\t%d\t%d\t%d%s\n", coord.X, coord.Y, land, gems ? "\tgems" : "");
+		char object[32] = {}, overlay[32] = {};
+		if (sdk)
+		{
+			// Both callers have already checked current ground visibility.
+			auto const tree = cell->GetTerrain(false);
+			if (tree && tree->Type && tree->IsAlive && tree->IsOnMap && !tree->InLimbo)
+				SanitizeTypeToken(tree->Type->ID, object, sizeof(object));
+			const int index = cell->OverlayTypeIndex;
+			auto const type = index >= 0 && index < OverlayTypeClass::Array.Count
+				? OverlayTypeClass::Array[index] : nullptr;
+			if (type && !type->Tiberium)
+				SanitizeTypeToken(type->ID, overlay, sizeof(overlay));
+		}
+		return std::snprintf(out, cap, "t\t%d\t%d\t%d%s%s%s%s%s\n", coord.X, coord.Y, land,
+			gems ? "\tgems" : "", *object ? "\tobject\t" : "", object,
+			*overlay ? "\toverlay\t" : "", overlay);
 	}
 
 	inline bool AppendTerrainProof(char* out, size_t cap, size_t& len, const CellStruct& coord)
 	{
 		if (TerrainProofWritten(coord.X, coord.Y))
 			return true;
-		if (cap - len < 32 || g_terrainProofCount >= 4096 || !VisibleGroundCell(coord))
+		if (cap - len < 128 || g_terrainProofCount >= 4096 || !VisibleGroundCell(coord))
 			return false;
 		auto const cell = MapClass::Instance.TryGetCellAt(coord);
 		const int land = static_cast<int>(cell->LandType);

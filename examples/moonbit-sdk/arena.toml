@@ -153,6 +153,12 @@ techLevel = 2
 prerequisites = 3
 factories = 68
 capabilities = 77
+speedType = 94
+movementZone = 95
+adjacent = 96
+baseProvider = 97
+landCosts = 98
+foundation = 111
 
 [cell_strings]
 base = 100000
@@ -167,6 +173,11 @@ projectile = 1000200000
 timer = 1000210000
 receipt = 1000220000
 deck = 1000300000
+site = 1000600000
+deckZone = 1000900000
+survey = 1001200000
+obstacle = 1001200001
+foundation = 1100000000
 
 [super_strings]
 base = 1000000000
@@ -428,11 +439,16 @@ role = ["role"]
 
 [queries.rules_type]
 access = ["tech_allowed"]
+adjacent = ["rule_adjacent"]
+baseProvider = ["rule_base_provider"]
 buildFrames = ["rule_build_frames"]
 buildLimit = ["rule_build_limit"]
 capabilities = ["rule_capabilities_count", "rule_capabilities_at"]
 code = ["technology"]
 factories = ["rule_factories_count", "rule_factories_at"]
+foundation = ["rule_foundation_count", "rule_foundation_at"]
+landCosts = ["rule_land_costs_count", "rule_land_costs_at"]
+movementZone = ["rule_movement_zone"]
 power = ["get:Power"]
 prerequisites = ["rule_prerequisites_count", "rule_prerequisites_at"]
 price = ["get:Cost"]
@@ -444,6 +460,7 @@ secondaryRange = ["get:SecondaryWeapon", "get:Range"]
 secondaryRof = ["get:SecondaryWeapon", "get:ROF"]
 sight = ["get:Sight"]
 speed = ["get:Speed"]
+speedType = ["rule_speed_type"]
 startingUnit = ["starting_unit"]
 techLevel = ["rule_tech_level"]
 stockPrerequisitesMet = ["prerequisites_met"]
@@ -460,7 +477,9 @@ objectiveState = ["objective_state"]
 
 [queries.map_knowledge]
 exploredTerrain = ["get:Revealed", "get:LandType", "known_land", "survey_water"]
-terrain = ["cell_sample"]
+terrain = ["cell_sample", "bridge_deck", "deck_zone", "site_flags", "slope", "build_blocked"]
+terrainStatus = ["terrain_status"]
+obstacles = ["obstacle_at"]
 
 [support]
 imports = [
@@ -608,7 +627,7 @@ orders = [
   { name = "PlantC4", status = "conditional", request = "plant_c4" },
   { name = "LaunchSuperWeapon", status = "conditional", request = "superweapon" },
   { name = "ToggleInfantryDeploy", status = "conditional", candidate = "deploy" },
-  { name = "ForceAttackCell", status = "conditional", candidate = "force_attack" },
+  { name = "ForceAttackCell", status = "conditional", candidate = "force_attack", request = "fire_ground", cell = "turret_fire" },
   { name = "SellWallAtCell", status = "conditional", candidate = "sell_wall" },
   { name = "Scatter", status = "conditional", request = "scatter" },
   { name = "TogglePrimaryFactory", status = "conditional", request = "primary_factory" },
