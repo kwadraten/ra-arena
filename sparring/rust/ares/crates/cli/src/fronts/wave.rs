@@ -128,9 +128,16 @@ impl Commander {
             );
             self.stats.wave = Some((body.len(), all, foe));
             let price = crate::strategic::price(soldier);
+            // A continuously scouted production site offers a shorter
+            // opening. Keep the same power, reach and minimum-size checks.
+            let target = if crate::economy::response(t) == crate::economy::Reply::Probe {
+                quota(price) / 2
+            } else {
+                quota(price) * 2 / 3
+            };
             if !departs(
                 body.len(),
-                quota(price) * 2 / 3,
+                target,
                 t.w.frame,
                 !t.map.atlas.unsettled,
                 all,

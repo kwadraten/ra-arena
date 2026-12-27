@@ -194,6 +194,9 @@ pub(crate) fn wave_opposition(
     one: i64,
     seen: i64,
 ) -> Option<i64> {
+    if response(t).stops_wave() {
+        return None;
+    }
     if !t.policy.knobs.on("engine-storm") {
         return Some(seen);
     }
@@ -214,6 +217,7 @@ pub(crate) fn wave_opposition(
 pub(crate) fn gathering(t: &Turn) -> usize {
     if !t.policy.knobs.on("first-wave")
         || t.w.frame > 4_600
+        || response(t) == Reply::AntiArmor
         || t.intel.knowledge.primary().is_some_and(|p| p.grounds > 3)
     {
         return 0;

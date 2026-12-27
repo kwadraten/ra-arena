@@ -53,6 +53,7 @@ Ares 对局进程默认协商 `match-info-v1`，从首步观测缓存 `matchInfo
 | `style-belief` `crowd-memory` | 按已见兵种和阵亡记录更新对手风格与剩余步兵数，失视的步兵不会立即归零 |
 | `first-wave` `storm` `wave-reach` | 开局资金换成一批基础步兵。按平方律逐个累计战力，判断出发、续战和撤回，路程过远时不出兵 |
 | `adaptive-opponent` | 首波、矿车和海战根据当局侦察决定。关闭后恢复这三处原有的托管身份与国家判断 |
+| `early-response` | 在 `adaptive-opponent` 下，用近期看到的编队和生产区补足慢速增兵估计。关闭时继续记录行为，停用快速决策 |
 | `engine-storm` | 侦察证据充分、守军薄弱时允许远征。用步兵净增速和行军时间估算抵达时的增援 |
 | `mass-defense` `firing-line` `rush-sentries` `rush-bunkers` | 受步兵海攻击时集中列队，哨戒炮与有人驻守的战斗碉堡交替建造 |
 | `hostile-bunkers` | 敌方战斗碉堡按满员估算火力，不再视为无害建筑 |
@@ -75,6 +76,10 @@ Ares 对局进程默认协商 `match-info-v1`，从首步观测缓存 `matchInfo
 侦察兵同时看见敌方建造场和兵营或重工时开始采样。每满 256 帧更新一次步兵净增速，诊断字段 `recruits1024` 表示每 1024 帧的估算增量。零表示未观测到净增长，空值表示证据不足。失去视野、更换建造场或两次观测相隔超过 96 帧时重新采样。该数值会受到增援进出视野的影响。首波按直线距离和步兵速度推算援军，最多外推 3072 帧。
 
 比较相同地图、席位和种子时，`--ablate adaptive-opponent` 可单独恢复旧版对手判断，`--ablate two-lines` 可关闭整个分兵模块。要比较新旧分兵算法，使用改动前的冻结版本，不能用关闭整个模块代替。合成测试可从本目录用 `cargo test --locked --offline -p ares-bot raid_` 和 `cargo test --locked --offline -p ares-bot economy::engine` 复现。
+
+快速识别逐个玩家记录当帧可见的编队、近身威胁和经济规模，保留 `inference.owners[].behavior` 的并发信号。普通编队需持续观察 64 帧，明显威胁立即生效，失去接触最多保留 128 帧。观察中断超过 64 帧即重新计时。判断防守薄弱时，须连续 160 帧看见同一生产点及附近另一座相关建筑，丢失视野立即撤销。只有靠近已知敌方基地且没有已知重兵或炮位的观察点可支持提前发兵或加快扩张。
+
+诊断字段 `response` 是当前偏好。压力下暂缓首波（`hold`），针对集群步兵提前为特种兵留钱（`anti-foot`），针对装甲停止攒首波（`anti-armor`）。已确认守备薄弱时，根据扩张迹象选择提前出击（`probe`）或增加工人（`grow`）。原有资源、距离、战力和任务检查仍可否决这些意图。没有明确证据或无法确认唯一对手时回到原决策（`unknown`）。消融可单独使用 `--ablate early-response`，配对、反例筛选及自博弈见[离线复验](research/verification/README.md#行为响应的配对复验)。
 
 ### 建筑落位
 

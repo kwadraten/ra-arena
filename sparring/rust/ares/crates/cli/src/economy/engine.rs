@@ -19,8 +19,11 @@ pub(super) fn flood(p: &Estimate) -> bool {
 /// A low count in fog is inconclusive. Positive threats veto the opening
 /// immediately, including when the style posterior has not caught up.
 pub(super) fn light(p: &Estimate) -> bool {
-    p.recruits.is_some_and(|r| r <= 4)
-        && p.foot.max(p.crowd) <= 8
+    p.recruits.is_some_and(|r| r <= 4) && unopposed(p)
+}
+
+fn unopposed(p: &Estimate) -> bool {
+    p.foot.max(p.crowd) <= 8
         && p.grounds <= 1
         && p.air == 0
         && p.ground_guns <= 1
@@ -44,20 +47,96 @@ fn sole_rival(players: &[serde_json::Value], owner: &str) -> bool {
         && live.next().is_none()
 }
 
-pub(super) fn inspected<'a>(t: &'a Turn) -> Option<&'a Estimate> {
+fn rival<'a>(t: &'a Turn) -> Option<&'a Estimate> {
     let mut enemies = t.intel.knowledge.enemies.iter();
     let (owner, p) = enemies.next()?;
-    (p.recruits.is_some()
-        && enemies.next().is_none()
-        && sole_rival(list(t.w.view, "players"), owner))
-    .then_some(p)
+    (enemies.next().is_none() && sole_rival(list(t.w.view, "players"), owner)).then_some(p)
+}
+
+pub(super) fn inspected<'a>(t: &'a Turn) -> Option<&'a Estimate> {
+    rival(t).filter(|p| p.recruits.is_some())
+}
+
+/// Short-lived preferences. Only the usual production and wave planners
+/// can spend credits, take units or issue orders. No extra persistent task.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Reply {
+    #[default]
+    Unknown,
+    Hold {
+        infantry: bool,
+    },
+    AntiFoot,
+    AntiArmor,
+    Probe,
+    Grow,
+}
+
+impl Reply {
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Self::Unknown => "unknown",
+            Self::Hold { .. } => "hold",
+            Self::AntiFoot => "anti-foot",
+            Self::AntiArmor => "anti-armor",
+            Self::Probe => "probe",
+            Self::Grow => "grow",
+        }
+    }
+
+    fn select(p: &Estimate) -> Self {
+        let b = p.behavior;
+        // An approaching tank must not switch the infantry wave back on
+        // when it enters the home perimeter. Keep both defensive signals.
+        if b.armor {
+            return Self::AntiArmor;
+        }
+        if b.pressure {
+            return Self::Hold {
+                infantry: b.infantry,
+            };
+        }
+        if b.infantry {
+            return Self::AntiFoot;
+        }
+        // A fast positive sighting can veto the slow channel. It cannot
+        // contradict a measured recruitment surge or erase remembered guns.
+        if !unopposed(p) || p.ships > 0 || p.recruits.is_some_and(|r| r > 4) {
+            return Self::Unknown;
+        }
+        // A forward barracks and a refinery say nothing about the goal
+        // of the wave. Nor do miners in isolation establish a safe opening.
+        let watched = b.light
+            && b.site
+                .zip(p.capital)
+                .is_some_and(|(a, c)| a.d(c) <= 16 * 16);
+        if watched && p.grounds == 0 && p.ground_guns == 0 && p.guardians == 0 {
+            return if b.expansion { Self::Grow } else { Self::Probe };
+        }
+        Self::Unknown
+    }
+
+    pub(super) fn stops_wave(self) -> bool {
+        matches!(self, Self::Hold { .. } | Self::AntiArmor)
+    }
+}
+
+pub(crate) fn response(t: &Turn) -> Reply {
+    if !adaptive(t) || !t.policy.knobs.on("early-response") {
+        return Reply::Unknown;
+    }
+    rival(t).map_or(Reply::Unknown, Reply::select)
 }
 
 pub(super) fn growth(t: &Turn) -> bool {
     if !adaptive(t) {
         return mechanical(t);
     }
-    inspected(t).is_some_and(|p| light(p) && p.ships == 0)
+    match response(t) {
+        Reply::Hold { .. } | Reply::AntiArmor | Reply::AntiFoot => false,
+        Reply::Grow => true,
+        Reply::Unknown | Reply::Probe => inspected(t).is_some_and(|p| light(p) && p.ships == 0),
+    }
 }
 
 pub(super) fn exposed(p: &Estimate) -> bool {
@@ -95,6 +174,104 @@ pub(super) fn drills(players: &[serde_json::Value]) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn the_forward_plant_cannot_license_a_smaller_attack_on_the_capital() {
+        let mut p = Estimate::default();
+        p.behavior.light = true;
+        p.behavior.site = Some(Cell(80, 20));
+        assert_eq!(Reply::select(&p), Reply::Unknown, "unknown capital");
+        p.capital = Some(Cell(97, 20));
+        assert_eq!(Reply::select(&p), Reply::Unknown, "forward plant");
+        p.capital = Some(Cell(96, 20));
+        assert_eq!(Reply::select(&p), Reply::Probe, "near capital");
+        p.behavior.expansion = true;
+        assert_eq!(Reply::select(&p), Reply::Grow);
+        p.behavior.light = false;
+        assert_eq!(Reply::select(&p), Reply::Unknown, "miners alone");
+        p.behavior.light = true;
+        p.ground_guns = 1;
+        assert_eq!(Reply::select(&p), Reply::Unknown, "remembered gun");
+        p.ground_guns = 0;
+        p.recruits = Some(5);
+        assert_eq!(Reply::select(&p), Reply::Unknown, "new soldiers");
+        p.recruits = Some(4);
+        assert_eq!(Reply::select(&p), Reply::Grow, "inspection recovers");
+    }
+
+    #[test]
+    fn the_defense_stays_armed_when_a_column_reaches_home() {
+        let mut p = Estimate::default();
+        p.behavior.infantry = true;
+        assert_eq!(Reply::select(&p), Reply::AntiFoot);
+        p.behavior.pressure = true;
+        assert_eq!(Reply::select(&p), Reply::Hold { infantry: true });
+        assert!(Reply::select(&p).stops_wave());
+        p.behavior.armor = true;
+        for near in [false, true, false] {
+            p.behavior.pressure = near;
+            assert_eq!(Reply::select(&p), Reply::AntiArmor, "near={near}");
+            assert!(Reply::select(&p).stops_wave());
+        }
+        p.behavior = Default::default();
+        assert!(!Reply::select(&p).stops_wave());
+    }
+
+    #[test]
+    fn a_tank_column_without_a_yard_stops_the_wave_independently_of_tempo() {
+        use crate::{
+            geography::Geography, options::Options, rules::tests::compile, strategic::Intel,
+            tracking::Registry,
+        };
+        let book = compile(
+            "[InfantryTypes]\n4=E2\n[E2]\nCost=100\nStrength=125\nArmor=none\nSpeed=4\nPrimary=Gun",
+        );
+        let mut map = Geography::default();
+        map.atlas.opposite = Some(Cell(45, 5));
+        let view = json!({"tick":200,"frame":3200,"rally":[5,5],
+            "players":[{"own":true,"name":"me"},{"own":false,"name":"foe"}],
+            "units":[{"id":"man","type":"E2","category":"infantry","x":6,"y":5,"health":100}],
+            "buildings":[],"enemies":[],"neutralBuildings":[],"actions":[],"production":[],
+            "terrain":[],"exploredTerrain":[],"maxOrdersPerStep":64,
+            "economy":{"credits":5000,"powerOutput":100,"powerDrain":20}});
+        let w = World::read(&view).unwrap();
+        let mut registry = Registry::default();
+        let ids = registry.advance(&w, &book);
+        for (off, stopped) in [
+            ("", true),
+            ("engine-storm", true),
+            ("adaptive-opponent", false),
+            ("early-response", false),
+        ] {
+            let args = if off.is_empty() {
+                vec![]
+            } else {
+                vec!["--ablate", off]
+            };
+            let policy = Options::parse(args.into_iter().map(Into::into))
+                .unwrap()
+                .policy;
+            let mut intel = Intel::read(&w, &book, policy);
+            let p = intel.knowledge.enemies.entry("foe".into()).or_default();
+            p.behavior.armor = true;
+            p.behavior.pressure = true;
+            p.grounds = 3;
+            let turn = Turn {
+                w: &w,
+                map: &map,
+                ids: &ids,
+                book: &book,
+                intel: &intel,
+                policy,
+            };
+            assert_eq!(
+                muster::wave_opposition(&turn, 16, 40, 10, 20).is_none(),
+                stopped,
+                "off={off}"
+            );
+            assert_eq!(muster::gathering(&turn) == 0, stopped, "off={off}");
+        }
+    }
 
     #[test]
     fn one_visible_opponent_does_not_make_a_duel() {

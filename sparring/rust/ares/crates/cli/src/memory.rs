@@ -11,9 +11,11 @@ use crate::{
 use ares_search::SCALE;
 use std::collections::{BTreeMap, BTreeSet};
 mod association;
+mod behavior;
 mod deployment;
 mod tempo;
 use association::Trail;
+pub use behavior::Behavior;
 const LIMIT: usize = 512;
 
 #[derive(Clone, Debug)]
@@ -82,6 +84,8 @@ pub struct Estimate {
     pub crowd: usize,
     /// Positive net growth per 1024 frames, only after continuous inspection.
     pub recruits: Option<u32>,
+    pub behavior: Behavior,
+    pub(crate) sight: behavior::Sight,
     pub ground_guns: usize,
     pub ships: usize,
     pub guardians: usize,
@@ -259,6 +263,7 @@ impl Knowledge {
             "owner":name,"strategy":format!("{:?}",e.strategy),"assets":e.assets,"field":e.field,
             "hidden":e.hidden,"workers":e.workers,"factories":e.factories,"income900":e.income900,
             "capacity900":e.production900,"unseenReserve":e.plausible_reserve,"local":e.pressure,"tech":e.invested_tech,
+            "behavior":e.sight.diagnostic(e.behavior),
             "labEta":e.lab_eta,"recruits1024":e.recruits,"groundGuns":e.ground_guns,
             "air":e.air,"armor":e.grounds,"foot":e.foot,"crowd":e.crowd,
             "beliefTier":format!("{:?}",e.belief.dominant_tier),
@@ -285,6 +290,7 @@ pub struct Memory {
     filters: BTreeMap<String, ares_strategy::belief::BeliefFilter>,
     styles: BTreeMap<String, ares_strategy::style::StyleBelief>,
     tempos: BTreeMap<String, tempo::Tempo>,
+    watches: BTreeMap<String, behavior::Watch>,
     crowds: BTreeMap<String, crate::headcount::Headcount>,
     last_frame: u32,
 }
@@ -325,6 +331,7 @@ impl Memory {
             self.filters.clear();
             self.styles.clear();
             self.tempos.clear();
+            self.watches.clear();
         }
         let defeated = list(w.view, "players")
             .iter()
@@ -335,6 +342,7 @@ impl Memory {
             self.filters.remove(*name);
             self.styles.remove(*name);
             self.tempos.remove(*name);
+            self.watches.remove(*name);
         }
         let mut used = if policy.knobs.on("association") {
             association::associate(&self.last, i, &mut k, now)
@@ -439,6 +447,7 @@ impl Memory {
         if policy.knobs.on("opponent") {
             k.infer(w, g, b);
             self.tempos.retain(|name, _| k.enemies.contains_key(name));
+            self.watches.retain(|name, _| k.enemies.contains_key(name));
             for (owner, est) in &mut k.enemies {
                 est.crowd = if policy.knobs.on("crowd-memory") {
                     let gone = fallen.get(owner).copied().unwrap_or(0);
@@ -448,6 +457,13 @@ impl Memory {
                     est.foot
                 };
                 if policy.knobs.on("adaptive-opponent") {
+                    if !owner.is_empty() && !defeated.contains(owner.as_str()) {
+                        est.behavior = self.watches.entry(owner.clone()).or_default().sample(
+                            now,
+                            &mut est.sight,
+                            w.hostile.len() < 128,
+                        );
+                    }
                     let watched = est.capital.filter(|_| est.yard_seen && est.production_seen);
                     est.recruits = self.tempos.entry(owner.clone()).or_default().sample(
                         now,
@@ -628,6 +644,7 @@ impl Knowledge {
                 p.hidden += full;
             }
             let name = c.code.as_str();
+            let live = c.quality == 100 && c.seen == w.frame;
             if !c.fixed && s.naval {
                 p.ships += 1;
             }
@@ -639,7 +656,12 @@ impl Knowledge {
                 if c.seen == w.frame && matches!(b.kind(name), Kind::Barracks | Kind::Factory) {
                     p.production_seen = true;
                 }
-                if s.primary.ground && s.primary.base > 0 || s.can_occupy && s.occupy_fire {
+                let guarded =
+                    s.primary.ground && s.primary.base > 0 || s.can_occupy && s.occupy_fire;
+                if live {
+                    p.sight.site(c.cell, b.kind(name), guarded);
+                }
+                if guarded {
                     p.ground_guns += 1;
                 }
                 p.airfield |= s.factory == "aircraft";
@@ -668,9 +690,15 @@ impl Knowledge {
                     p.income900 += i64::from(b.ore) * 18;
                 }
             } else if b.has_role(name, Role::Miner) {
+                if live {
+                    p.sight.miners += 1;
+                }
                 p.workers += 1;
                 p.income900 += mineral_yield(s, c, b, g) * i64::from(c.quality) / 100;
             } else if threat(s) > 0 || s.spy || s.engineer || s.demolition {
+                if live {
+                    p.sight.mobile(c, s, b.has_role(name, Role::Tank), w.home);
+                }
                 let field = full * i64::from(c.health.max(5)) / 100;
                 p.field += field;
                 if w.home.d(c.cell) <= 400 {
