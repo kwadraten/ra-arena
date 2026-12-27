@@ -194,6 +194,37 @@ fn hurt(hp: i32, docked: bool) -> bool {
     hp <= if docked { 95 } else { 60 }
 }
 
+/// Cells from which a siege ship reaches another ship, and one more.
+const BROADSIDE: i32 = 26;
+/// Frames for which the last sight of such a ship counts. Mostly it is only seen
+/// for the moment in which a plane passes.
+const TRAIL: u32 = 900;
+
+/// Whether this ship shells the base or the fleet. Two of them sank six
+/// dolphins, three carriers and a cruiser from twenty-four cells away, and
+/// nobody moved, because no house was in their reach.
+fn shells(t: &Turn, code: &str, at: Cell) -> bool {
+    super::besieges(t, code, at)
+        || t.policy.knobs.on("counter-battery")
+            && super::BESIEGERS.contains(&code)
+            && (t.w.units.iter()).any(|u| {
+                FLEET.contains(&u.code) && !afar(u.pos, at, BROADSIDE) && water(t.map, u.pos)
+            })
+}
+
+/// Where such a ship was seen a moment ago, while nobody sees it now.
+fn trail(t: &Turn, own: i64) -> Option<Cell> {
+    if !t.policy.knobs.on("counter-battery") {
+        return None;
+    }
+    (t.intel.knowledge.contacts.iter())
+        .filter(|c| !c.fixed && t.w.frame.saturating_sub(c.seen) < TRAIL)
+        .filter(|c| !t.map.visible(c.cell) && shells(t, &c.code, c.cell))
+        .filter(|c| dares(own, guns(t, c.cell)))
+        .map(|c| c.cell)
+        .min_by_key(|&p| (p.d(t.w.home), p))
+}
+
 /// Whether the pack attacks a ship that shells the base. Every house it burns
 /// costs more than a dolphin, so only hopeless odds hold the pack back.
 fn dares(own: i64, foe: i64) -> bool {
@@ -397,7 +428,9 @@ impl Pack {
         self.weak = weak;
         // Whoever lies in front of the enemy yard comes back for a base under
         // fire, but not for a single submarine that looks around.
-        let lair = (t.intel.lurker.lair).filter(|_| t.policy.knobs.on("lurker-hunt"));
+        let lair = (t.intel.lurker.lair)
+            .filter(|_| t.policy.knobs.on("lurker-hunt"))
+            .or_else(|| trail(t, own));
         let last = self.last;
         let alarm = lead.is_some() && !last
             || weak
@@ -405,7 +438,7 @@ impl Pack {
             || t.intel.targets.iter().any(|e| {
                 let p = e.center();
                 afloat(t, e)
-                    && (super::besieges(t, e.object.code, p)
+                    && (shells(t, e.object.code, p)
                         || TRANSPORT.contains(&e.object.code) && !afar(p, t.w.home, GUARD))
             });
         let dolphins: Vec<_> = ships
@@ -469,13 +502,13 @@ impl Pack {
                 boat && home(p)
                     || shelled(p)
                     || !afar(p, anchor, LEASH)
-                    || super::besieges(t, e.object.code, p)
+                    || shells(t, e.object.code, p)
             })
             .filter(|e| {
                 let p = e.center();
                 let foe = guns(t, p);
                 accepts(self.fighting, own, foe, home(p))
-                    || super::besieges(t, e.object.code, p) && dares(own, foe)
+                    || shells(t, e.object.code, p) && dares(own, foe)
             })
             .collect();
         self.fighting = !prey.is_empty();
@@ -532,8 +565,7 @@ impl Pack {
                         / i64::from(s.hit(&e.stats).damage.max(1));
                     // One distance for all ships, and all shoot the same one.
                     let way = i64::from(anchor.d(p).isqrt());
-                    let boat =
-                        TRANSPORT.contains(&e.object.code) || super::besieges(t, e.object.code, p);
+                    let boat = TRANSPORT.contains(&e.object.code) || shells(t, e.object.code, p);
                     (order(boat, home(p), shots, way), e.object.id)
                 });
             if let Some(e) = mark {
@@ -675,6 +707,12 @@ mod tests {
         assert!(worth(Kind::Defense, true) < worth(Kind::Defense, false));
     }
 
+    /// The row in which the enemy units of these tests are dreadnoughts.
+    const SIEGE: i32 = 3;
+    /// Those that were seen a moment ago, and those that were seen long ago.
+    const FRESH: i32 = 2;
+    const STALE: i32 = 1;
+
     /// Dolphins that nobody else may send away, and the farthest cell to which
     /// one of them sails.
     fn waits(yard: bool, switches: &[&str]) -> (usize, i32) {
@@ -685,7 +723,8 @@ mod tests {
     /// The same with enemy units at these places, and how many are hunted.
     fn meets(yard: bool, robots: &[(i32, i32)], switches: &[&str]) -> (usize, i32, usize) {
         let book = crate::rules::tests::compile(
-            "[VehicleTypes]\n1=DLPH\n2=ROBO\n[BuildingTypes]\n1=GACNST\n2=GAYARD\n3=NAYARD\n\
+            "[VehicleTypes]\n1=DLPH\n2=ROBO\n3=DRED\n[BuildingTypes]\n1=GACNST\n2=GAYARD\n3=NAYARD\n\
+             [DRED]\nStrength=800\nCost=2000\nNaval=yes\nSpeed=4\nPrimary=Zap\n\
              [ROBO]\nStrength=180\nCost=600\nPrimary=Zap\n[Zap]\nDamage=60\nROF=60\nRange=6\n\
              Warhead=Wave\nProjectile=Sonic\n[Wave]\nVerses=100%,100%,100%,100%,80%,80%,100%,60%,60%,100%,100%\n\
              [Sonic]\nAG=yes\n[DLPH]\nPrimary=Zap\nStrength=200\nNaval=yes\nSpeed=8\nMovementZone=Water\nSpeedType=Float\n\
@@ -709,11 +748,20 @@ mod tests {
             serde_json::json!({"id":"e","type":"NAYARD","category":"building",
             "x":60,"y":5,"health":100}),
         ];
+        // Rows above the island stand for dreadnoughts.
+        let (ghosts, robots): (Vec<&(i32, i32)>, Vec<_>) =
+            robots.iter().partition(|p| [FRESH, STALE].contains(&p.1));
+        let (sieges, robots): (Vec<&(i32, i32)>, Vec<_>) =
+            robots.into_iter().partition(|p| p.1 == SIEGE);
+        foes.extend(sieges.iter().enumerate().map(|(i, p)| {
+            serde_json::json!({"id":format!("s{i}"),"type":"DRED","category":"vehicle",
+                "x":p.0,"y":p.1,"health":100})
+        }));
         foes.extend(robots.iter().enumerate().map(|(i, p)| {
             serde_json::json!({"id":format!("r{i}"),"type":"ROBO","category":"vehicle",
                 "x":p.0,"y":p.1,"health":100})
         }));
-        let v = serde_json::json!({"tick":1,"frame":16,"rally":[5,5],"units":units,
+        let v = serde_json::json!({"tick":125,"frame":2_000,"rally":[5,5],"units":units,
             "actions":[],"buildings":houses,"terrain":[],"neutralBuildings":[],"production":[],
             "enemies":foes,
             "exploredTerrain":(0..12).map(|y| serde_json::json!({"x":0,"y":y,
@@ -726,6 +774,22 @@ mod tests {
         let ids = crate::tracking::Registry::default().advance(&w, &book);
         let mut intel = crate::strategic::Intel::read(&w, &book, Default::default());
         intel.directive.opening = crate::campaign::Opening::Island;
+        for p in &ghosts {
+            intel.knowledge.contacts.push(crate::memory::Contact {
+                trail: Default::default(),
+                owner: "foe".into(),
+                code: "DRED".into(),
+                cell: Cell(p.0, SIEGE),
+                previous: None,
+                seen: if p.1 == FRESH { 1_900 } else { 1_000 },
+                first: 900,
+                fixed: false,
+                quality: 100,
+                health: 100,
+                value: 2_000,
+                category: "vehicle".into(),
+            });
+        }
         let mut policy = crate::options::Options::parse(switches.iter().map(|&x| x.into()))
             .unwrap()
             .policy;
@@ -747,12 +811,25 @@ mod tests {
                 _ => None,
             })
             .max();
-        let hunts = |e: &&&str| matches!(**e, "pack_hunt" | "pack_ram");
+        let hunts = |e: &&&str| matches!(**e, "pack_hunt" | "pack_ram" | "pack_search");
         (
             tasks.occupied.len(),
             far.unwrap_or(0),
             tasks.events.iter().filter(hunts).count(),
         )
+    }
+
+    #[test]
+    fn a_ship_that_shells_the_fleet_is_prey() {
+        assert_eq!(meets(true, &[(54, SIEGE)], &[]).2, 4);
+        assert_eq!(meets(true, &[(54, 5)], &[]).2, 0, "a robot has no such gun");
+        let off = ["--ablate", "counter-battery"];
+        assert_eq!(meets(true, &[(54, SIEGE)], &off).2, 0);
+        // Between two glances the pack goes on to where it lay.
+        let away = meets(true, &[(54, FRESH)], &[]).2;
+        assert_eq!(away, 3, "one of them may look around");
+        assert_eq!(meets(true, &[(54, STALE)], &[]).2, 0);
+        assert_eq!(meets(true, &[(54, FRESH)], &off).2, 0);
     }
 
     #[test]
