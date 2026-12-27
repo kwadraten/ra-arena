@@ -346,7 +346,7 @@ impl Geography {
         }
         // Obstacles in sight that the sample above left out, as pairs.
         let rest = list(w.view, "obstacles");
-        for pair in rest.chunks_exact(2) {
+        for pair in rest.as_chunks::<2>().0 {
             if let (Some(key), Some(f)) = (pair[0].as_i64(), pair[1].as_i64())
                 && (0..(WIDTH * WIDTH) as i64).contains(&key)
                 && let Ok(f) = i32::try_from(f)
