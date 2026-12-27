@@ -334,6 +334,9 @@ impl Bot {
         }
         intel.lurker = self.lurker.observe(&w, &self.book, &intel);
         intel.repelled = self.policy.knobs.on("landing-memory") && self.airsea.repelled();
+        if self.policy.knobs.on("seal-wave") {
+            intel.crowd = self.airsea.crowd(w.frame);
+        }
         let turn = combat::Turn {
             w: &w,
             map: &self.map,

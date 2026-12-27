@@ -596,6 +596,11 @@ fn support(t: &Turn, p: Cell) -> bool {
 }
 
 impl AirSea {
+    /// Riflemen that the next landing has to reckon with.
+    pub(crate) fn crowd(&self, now: u32) -> usize {
+        self.landing.crowd(now)
+    }
+
     /// Whether robots alone have failed on the other shore.
     pub(crate) fn repelled(&self) -> bool {
         self.landing.repelled()

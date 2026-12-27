@@ -33,6 +33,12 @@ pub(super) struct Swimmers {
     leaving: bool,
 }
 
+/// The rules call only dolphins and squids organic, so that mark does not
+/// tell a man from a machine.
+pub(super) fn soldier(e: &Target) -> bool {
+    e.object.category == "infantry" && !e.stats.air
+}
+
 /// Whether the waiting ones leave now. A single sentry gun stops a small team,
 /// so they go together with the robots, whose hulls draw the fire. Only twice
 /// a team goes alone.
@@ -114,11 +120,11 @@ impl Swimmers {
                     .find(|a| text(a, "kind") == "attack" && text(a, "target") == e.object.id)
             };
             // Every shot kills, so two of them never aim at the same man.
-            let soldier = t
+            let prey = t
                 .intel
                 .targets
                 .iter()
-                .filter(|e| e.enemy && e.stats.organic && !e.stats.air && !e.stats.building)
+                .filter(|e| e.enemy && soldier(e))
                 .filter(|e| !afar(e.center(), u.pos, SIGHT))
                 .filter_map(|e| Some((e, order(e)?)))
                 .min_by_key(|(e, _)| {
@@ -128,7 +134,7 @@ impl Swimmers {
                         e.object.id,
                     )
                 });
-            if let Some((e, a)) = soldier {
+            if let Some((e, a)) = prey {
                 shot.push(e.object.id);
                 tasks.occupied.insert(id);
                 tasks.events.push("swim_fire");
@@ -183,6 +189,29 @@ mod tests {
         assert!(!leaves(TEAM, false));
         assert!(leaves(1, true));
         assert!(!leaves(0, true));
+    }
+
+    #[test]
+    fn men_are_told_from_ships_and_houses() {
+        let book = crate::rules::tests::compile(
+            "[InfantryTypes]\n1=E2\n[VehicleTypes]\n1=DLPH\n[BuildingTypes]\n1=NAHAND\n\
+             [E2]\nStrength=125\nCost=100\n[DLPH]\nStrength=200\nOrganic=yes\nNaval=yes\n\
+             [NAHAND]\nStrength=500\n",
+        );
+        let v = serde_json::json!({"tick":1,"frame":16,"rally":[5,5],"units":[],"buildings":[],"actions":[],"terrain":[],"neutralBuildings":[],"production":[],
+            "enemies":[
+                {"id":"a","type":"E2","category":"infantry","x":9,"y":9,"health":100},
+                {"id":"b","type":"DLPH","category":"vehicle","x":10,"y":9,"health":100},
+                {"id":"c","type":"NAHAND","category":"building","x":14,"y":9,"health":100}]});
+        let w = crate::world::World::read(&v).unwrap();
+        let seen = crate::strategic::Intel::read(&w, &book, Default::default());
+        let men: Vec<&str> = (seen.targets.iter())
+            .filter(|e| soldier(e))
+            .map(|e| e.object.code)
+            .collect();
+        assert_eq!(men, ["E2"]);
+        let dolphin = seen.targets.iter().find(|e| e.object.code == "DLPH");
+        assert!(dolphin.is_some_and(|e| e.stats.organic), "not that mark");
     }
 
     #[test]

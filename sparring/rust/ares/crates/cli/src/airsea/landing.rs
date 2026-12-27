@@ -50,6 +50,13 @@ const LOOK: u32 = 480;
 const LEAN: u32 = 2_700;
 /// Cells within which a robot drives over a soldier instead of shooting.
 const TREAD: i32 = 5;
+/// Riflemen from which robots need commandos in front of them. A robot shoots
+/// eight times at one of them, a commando once.
+pub(crate) const CROWD: usize = 8;
+/// Commandos that go along then.
+const ESCORT: usize = 4;
+/// Cells that a robot may be ahead of the first commando.
+const AHEAD: i32 = 3;
 /// Contacts older than this say little about moving units.
 const STALE: u32 = 2400;
 
@@ -109,6 +116,17 @@ pub(super) struct Landing {
     rally: Option<Cell>,
     search: search::Search,
     lesson: lesson::Lesson,
+}
+
+/// Whether robots wait for the men who are to clear the way.
+fn waits(crowd: usize, men: usize, waited: u32) -> bool {
+    crowd >= CROWD && men < ESCORT && waited < 2 * LEAN
+}
+
+/// Whether a robot has run too far ahead of the commandos behind it. Both
+/// numbers are cells to the target.
+fn ahead(own: i32, men: Option<i32>) -> bool {
+    men.is_some_and(|m| own + AHEAD < m && m - own <= OFFING + RING)
 }
 
 /// Whether a group sails, with a wide band between start and retreat so that
@@ -268,6 +286,11 @@ impl Landing {
         self.target.filter(|_| self.sailing)
     }
 
+    /// Riflemen that have been seen together lately.
+    pub(super) fn crowd(&self, now: u32) -> usize {
+        self.lesson.crowd(now)
+    }
+
     /// Whether the last groups were lost on a shore that is too strong.
     pub(super) fn repelled(&self) -> bool {
         self.lesson.repelled()
@@ -283,6 +306,12 @@ impl Landing {
             self.sailing = false;
             return;
         }
+        let riflemen = t
+            .intel
+            .targets
+            .iter()
+            .filter(|e| e.enemy && e.danger > 0 && super::swimmers::soldier(e));
+        self.lesson.count(riflemen.count(), t.w.frame);
         let group: Vec<(Actor, Object<'a>, Stats)> = t
             .ids
             .units
@@ -365,7 +394,15 @@ impl Landing {
         let waited = self.ready.map_or(0, |at| t.w.frame.saturating_sub(at));
         // An engine only grows stronger while the group crosses the water twice.
         let committed = self.assault && robots > 0 && crate::economy::harbour::rush(t);
+        let escort = t.policy.knobs.on("seal-wave")
+            && t.policy.knobs.on("sea-commandos")
+            && self.lesson.crowd(t.w.frame) >= CROWD
+            && !crate::economy::harbour::rush(t);
+        let held = escort
+            && !self.sailing
+            && waits(self.lesson.crowd(t.w.frame), t.w.count(COMMANDOS), waited);
         self.sailing = target.is_some()
+            && !held
             && (committed
                 || sails(
                     self.sailing,
@@ -485,6 +522,11 @@ impl Landing {
             .map(|x| (x.0, x.1.pos))
             .collect();
         let errands = self.search.plan(t, self.assault && !found, arrived, &party);
+        let men = target.filter(|_| escort && self.assault).and_then(|p| {
+            let ashore = t.w.units.iter().filter(|u| COMMANDOS.contains(&u.code));
+            let far = ashore.filter(|u| afar(u.pos, home, HOME));
+            far.map(|u| (u.pos.d(p).isqrt(), u.pos)).min()
+        });
         let mut victims: Vec<&str> = vec![];
         for (id, u, s) in group {
             let far = afar(u.pos, home, HOME);
@@ -528,7 +570,12 @@ impl Landing {
                 out.push((214, Intent::Offered(a)));
                 continue;
             }
+            let early = target.is_some_and(|p| {
+                u.code == ROBOT && far && ahead(u.pos.d(p).isqrt(), men.map(|m| m.0))
+            });
             let to = if let Some(p) = intruder.filter(|_| !far) {
+                p
+            } else if let Some((_, p)) = men.filter(|_| early) {
                 p
             } else if let Some(&p) = errands.get(&id) {
                 p
@@ -579,6 +626,17 @@ mod tests {
         // Some places cannot be reached at all.
         let h = Halt::next(None, at, false, 0);
         assert!(!h.over(2 * FORMING - 1) && h.over(2 * FORMING));
+    }
+
+    #[test]
+    fn commandos_go_before_the_robots_where_riflemen_wait() {
+        assert!(waits(CROWD, ESCORT - 1, 0));
+        assert!(!waits(CROWD, ESCORT, 0));
+        assert!(!waits(CROWD - 1, 0, 0), "a few of them are crushed");
+        assert!(!waits(CROWD, 0, 2 * LEAN), "nobody comes any more");
+        assert!(ahead(5, Some(12)) && !ahead(9, Some(12)));
+        assert!(!ahead(15, Some(12)), "it is behind them already");
+        assert!(!ahead(5, None) && !ahead(5, Some(60)), "another fight");
     }
 
     #[test]

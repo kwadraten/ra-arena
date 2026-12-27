@@ -85,11 +85,12 @@ struct Fleet {
     first: bool,
     /// Those of the enemy ships that sail on the surface.
     hulls: usize,
-    /// Divers that are likely to exist by now, seen or not.
-    unseen: usize,
     /// More money lies around than the lanes can take.
     idle: bool,
     yards: usize,
+    /// Riflemen that wait on the other shore.
+    crowd: usize,
+    tanya: bool,
 }
 
 /// Cells between the first yard and a dock that its neighbour rule still allows.
@@ -164,45 +165,7 @@ fn deep(f: Fleet) -> usize {
 
 /// Dolphins that the water calls for now.
 fn need(f: Fleet) -> usize {
-    pack(deep(f).max(f.unseen))
-}
-
-/// Divers that a rival is likely to have. Half of the recorded rivals never
-/// built a ship. The others had their first one around eight thousand frames
-/// and one more every three thousand, and showed them only on the attack. A
-/// ship or a yard that was seen settles the question, and so does a base that
-/// was looked at and has none.
-fn lurking(navy: Option<bool>, now: u32) -> usize {
-    let odds = match navy {
-        Some(true) => 100,
-        None => 50,
-        Some(false) => 10,
-    };
-    let most = (now.saturating_sub(8_000) * 100 / 3_000 + 100).min(400);
-    if now < 8_000 {
-        0
-    } else {
-        (odds * most / 10_000) as usize
-    }
-}
-
-/// What has been seen of a rival navy, or nothing if nobody could look.
-fn navy(t: &Turn) -> Option<bool> {
-    let known = &t.intel.knowledge;
-    let yard = |code: &str| crate::knowledge::PORT_CODES.contains(&code);
-    let ship = |code: &str, category: &str| {
-        !crate::airsea::TRANSPORT.contains(&code) && t.book.get(code, category, 0, None).naval
-    };
-    if known.enemies.values().any(|p| p.ships > 0)
-        || (known.contacts.iter()).any(|c| yard(&c.code) || !c.fixed && ship(&c.code, &c.category))
-    {
-        return Some(true);
-    }
-    known
-        .contacts
-        .iter()
-        .any(|c| c.fixed && c.cell.d(t.w.home) > 1_600)
-        .then_some(false)
+    pack(deep(f))
 }
 
 /// Pillboxes that have to stand when the first boat load of twenty conscripts
@@ -217,6 +180,13 @@ fn boxes(f: Fleet) -> usize {
         _ => 0,
     }
 }
+
+/// Commandos for the next landing. One of them drops a rifleman every ten
+/// frames, and a robot needs almost five hundred for the same.
+fn squad(crowd: usize) -> usize {
+    SWIMMERS + (crowd.saturating_sub(4) / 4).min(4)
+}
+const TANYA: &str = "TANY";
 
 /// Credits that no line of production is waiting for.
 const IDLE: i32 = 2_200;
@@ -308,8 +278,12 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
         if f.control && (!saves(f) && f.robots < WAVE + 4 || spares) {
             out.push((if f.robots < WAVE { 235 } else { 229 }, ROBOT));
         }
-        if f.robots >= WAVE / 2 && f.commandos < SWIMMERS {
-            out.push((236, COMMANDO));
+        let crowded = f.crowd >= crate::airsea::landing::CROWD;
+        if (crowded || f.robots >= WAVE / 2) && f.commandos < squad(f.crowd) {
+            out.push((if crowded { 238 } else { 236 }, COMMANDO));
+        }
+        if crowded && !f.tanya {
+            out.push((237, TANYA));
         }
         if f.blind && !f.eye {
             out.push((243, EYE));
@@ -680,9 +654,10 @@ fn fleet(t: &Turn) -> Fleet {
             usize::MAX
         },
         first: false,
-        unseen: 0,
         idle: t.policy.knobs.on("idle-money") && t.w.cash.is_some_and(|c| c >= IDLE),
         yards: t.w.count(crate::knowledge::PORT_CODES),
+        crowd: t.intel.crowd,
+        tanya: t.w.count(&[TANYA]) > 0,
         siege: if t.policy.knobs.on("jet-hunt") && wings(t) {
             t.intel
                 .knowledge
@@ -764,9 +739,6 @@ fn fleet(t: &Turn) -> Fleet {
                             .values()
                             .any(|p| p.airfield || p.air > 0)),
     };
-    if t.policy.knobs.on("navy-belief") {
-        f.unseen = lurking(navy(t), t.w.frame);
-    }
     f.first = t.policy.knobs.on("divers-first") && deep(f) > 0;
     f
 }
@@ -1005,6 +977,8 @@ fn rank(
         CRUISER => 7,
         PILLBOX if f.boxes < boxes(f) => 9,
         COMMANDO if (f.horde || f.boats) && f.commandos == 0 => 9,
+        // They clear the way for the robots, so they come first.
+        COMMANDO | TANYA if f.crowd >= crate::airsea::landing::CROWD => 9,
         COMMANDO => 5,
         EYE if f.blind => 9,
         JET if f.siege > 0 => 9,
@@ -1128,7 +1102,7 @@ pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
             < if early {
                 usize::from(f.horde || f.boats)
             } else {
-                SWIMMERS
+                squad(f.crowd)
             };
     }
     // Soldiers and cars that cannot cross only watch the shore.
@@ -1295,20 +1269,24 @@ mod tests {
     }
 
     #[test]
-    fn a_silent_navy_grows_with_the_clock() {
-        assert_eq!(lurking(Some(true), 7_000), 0, "too early");
-        assert_eq!(lurking(Some(true), 8_000), 1);
-        assert_eq!(lurking(Some(true), 14_000), 3);
-        assert_eq!(lurking(Some(true), 60_000), 4, "it does not grow for ever");
-        assert_eq!((lurking(None, 8_000), lurking(None, 12_000)), (0, 1));
-        assert_eq!(lurking(None, 60_000), 2);
-        assert_eq!(lurking(Some(false), 60_000), 0, "a base without a yard");
+    fn riflemen_over_there_call_for_commandos() {
         let f = Fleet {
-            unseen: 2,
-            ..Fleet::default()
+            lab: true,
+            control: true,
+            dolphins: 6,
+            commandos: SWIMMERS,
+            ..Default::default()
         };
-        assert_eq!(need(f), pack(2));
-        assert_eq!(need(Fleet { foes: 5, ..f }), pack(5), "sightings count");
+        assert!(!picks(f).contains(&COMMANDO) && !picks(f).contains(&TANYA));
+        let crowd = Fleet { crowd: 24, ..f };
+        assert!(picks(crowd).contains(&COMMANDO) && picks(crowd).contains(&TANYA));
+        assert_eq!((squad(0), squad(8), squad(24), squad(90)), (3, 4, 7, 7));
+        let full = Fleet {
+            commandos: 7,
+            tanya: true,
+            ..crowd
+        };
+        assert!(!picks(full).contains(&COMMANDO) && !picks(full).contains(&TANYA));
     }
 
     #[test]

@@ -21,6 +21,8 @@ pub(super) struct Lesson {
     met: Option<(u32, i64)>,
     lost: usize,
     crushed: bool,
+    /// The most riflemen that were in view at one time.
+    crowd: Option<(u32, usize)>,
 }
 
 /// What is left of an old sighting.
@@ -70,6 +72,19 @@ impl Lesson {
         foe.max(old.unwrap_or(0))
     }
 
+    /// Counts the riflemen in view.
+    pub(super) fn count(&mut self, seen: usize, now: u32) {
+        if seen > 0 && seen >= self.crowd(now) {
+            self.crowd = Some((now, seen));
+        }
+    }
+
+    /// Riflemen to reckon with over there.
+    pub(super) fn crowd(&self, now: u32) -> usize {
+        self.crowd
+            .map_or(0, |(f, n)| fade(n as i64, now.saturating_sub(f)) as usize)
+    }
+
     /// Whether the shore needs something heavier than robots.
     pub(super) fn repelled(&self) -> bool {
         self.lost >= 2 || self.crushed
@@ -95,6 +110,20 @@ mod tests {
         assert!(l.repelled());
         l.follow(false, 2, 200, 0, 7_000 + MEMORY);
         assert_eq!((l.repelled(), l.opposition(0, 7_000 + MEMORY)), (false, 0));
+    }
+
+    #[test]
+    fn a_crowd_is_forgotten_slowly() {
+        let mut l = Lesson::default();
+        l.count(0, 100);
+        assert_eq!(l.crowd(100), 0);
+        l.count(40, 1_000);
+        l.count(3, 2_000);
+        assert!(l.crowd(2_000) >= 38, "three of them are only the first");
+        assert_eq!(l.crowd(1_000 + MEMORY / 2), 20);
+        l.count(25, 1_000 + MEMORY / 2);
+        assert_eq!(l.crowd(1_000 + MEMORY / 2), 25);
+        assert_eq!(l.crowd(90_000), 0);
     }
 
     #[test]

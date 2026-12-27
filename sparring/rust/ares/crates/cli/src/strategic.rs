@@ -139,6 +139,8 @@ pub struct Intel<'a> {
     pub lurker: crate::lurker::Advice,
     /// Groups of robots were lost on the other shore.
     pub repelled: bool,
+    /// Enemy riflemen that were seen together lately.
+    pub crowd: usize,
     pub timers: usize,
     pub targets: Vec<Target<'a>>,
     index: BTreeMap<&'a str, usize>,
@@ -368,6 +370,7 @@ impl<'a> Intel<'a> {
             projectiles,
             lurker: Default::default(),
             repelled: false,
+            crowd: 0,
             timers: timers.len(),
         }
     }
