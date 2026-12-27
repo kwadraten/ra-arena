@@ -26,6 +26,9 @@ const SEAT: i32 = 30;
 const STUCK: u32 = 480;
 /// Frames after which the boat drives to a man who cannot reach it.
 const HAIL: u32 = 320;
+/// Frames after which nobody can board where the boat lies. A boat once lay
+/// between three engineers for 40,000 frames, and all of them kept trying.
+const DEAF: u32 = 768;
 /// Frames in which everybody has left the boat.
 const STEP: u32 = 128;
 /// Guns this close to a derrick shoot the engineers.
@@ -50,6 +53,8 @@ pub(super) struct Outing {
     boarding: BTreeMap<Actor, u32>,
     /// Since when somebody tries to board in vain.
     hail: Option<u32>,
+    /// Cells of the boat in which nobody could step in.
+    deaf: Vec<Cell>,
     goal: Option<Cell>,
     /// Everybody has left the boat at this islet.
     empty: bool,
@@ -120,6 +125,12 @@ fn full(aboard: usize, want: usize, waited: u32) -> bool {
 /// between him and the beach, and the hovercraft is at home on both sides.
 fn meets(hail: Option<u32>, now: u32) -> bool {
     hail.is_some_and(|at| now.saturating_sub(at) >= HAIL)
+}
+
+/// Whether the boat has to try another cell: a man stands beside it, and still
+/// nobody got in.
+fn refuses(hail: Option<u32>, now: u32, beside: bool) -> bool {
+    beside && hail.is_some_and(|at| now.saturating_sub(at) >= DEAF)
 }
 
 impl Outing {
@@ -225,19 +236,31 @@ impl Outing {
         match self.phase {
             Phase::Load => {
                 let trip = next(&reach, home, lode);
+                // It holds still for a man who is about to step in.
+                let beside = waiting.iter().any(|(_, r)| !afar(r.pos, boat.pos, 2));
+                if t.policy.knobs.on("fresh-berth") && refuses(self.hail, now, beside) {
+                    if self.deaf.len() >= 6 {
+                        self.deaf.clear();
+                    }
+                    self.deaf.push(boat.pos);
+                    self.hail = Some(now.saturating_sub(HAIL));
+                    // It may drive again, however long it has been lying there.
+                    self.step = Some((boat.pos, now));
+                    tasks.events.push("outing_shift");
+                }
+                let deaf = self.deaf.contains(&boat.pos);
+                let near = beside && !deaf;
                 let meet = waiting
                     .first()
                     .filter(|_| meets(self.hail, now))
-                    .map(|(_, r)| berth(t, r.pos, boat.pos));
+                    .map(|(_, r)| berth(t, r.pos, boat.pos, &self.deaf));
                 let (shore, room) = match meet {
-                    Some(c) => (c, 1),
+                    Some(c) => (c, i32::from(!deaf)),
                     None => (
                         ferry::find_home_shore(t, home).unwrap_or(boat.pos),
                         if self.hail.is_some() { 6 } else { 3 },
                     ),
                 };
-                // It holds still for a man who is about to step in.
-                let near = waiting.iter().any(|(_, r)| !afar(r.pos, boat.pos, 2));
                 if afar(boat.pos, shore, room) && still < STUCK && !near {
                     if meet.is_some() {
                         tasks.events.push("outing_meet");
@@ -275,7 +298,7 @@ impl Outing {
                         tasks.events.push("outing_board");
                         out.push((234, Intent::Offered(a)));
                     } else if afar(r.pos, boat.pos, 1) {
-                        out.push((221, Intent::Route(r, berth(t, boat.pos, r.pos), false)));
+                        out.push((221, Intent::Route(r, berth(t, boat.pos, r.pos, &[]), false)));
                     }
                 }
             }
@@ -387,10 +410,10 @@ fn door(t: &Turn, site: Cell, from: Cell, bad: &[Cell]) -> Cell {
 }
 
 /// Dry ground next to the boat where a man can wait.
-fn berth(t: &Turn, boat: Cell, from: Cell) -> Cell {
+fn berth(t: &Turn, boat: Cell, from: Cell, bad: &[Cell]) -> Cell {
     (-2..=2)
         .flat_map(|x| (-2..=2).map(move |y| Cell(boat.0 + x, boat.1 + y)))
-        .filter(|&c| c != boat && t.map.land_reachable(c))
+        .filter(|&c| c != boat && !bad.contains(&c) && t.map.land_reachable(c))
         .min_by_key(|&c| (c.d(boat) * 4 + c.d(from).isqrt(), c))
         .unwrap_or(boat)
 }
@@ -398,6 +421,17 @@ fn berth(t: &Turn, boat: Cell, from: Cell) -> Cell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_boat_that_nobody_can_board_moves() {
+        assert!(refuses(Some(100), 100 + DEAF, true));
+        assert!(!refuses(Some(100), 100 + DEAF, false), "nobody is there");
+        assert!(!refuses(Some(100), 99 + DEAF, true), "he may still get in");
+        assert!(!refuses(None, 90_000, true), "nobody tried");
+        // Afterwards the boat drives to the man, and this counts anew.
+        let hail = Some(5_000 - HAIL);
+        assert!(meets(hail, 5_000) && !refuses(hail, 5_000, true));
+    }
 
     #[test]
     fn three_derricks_in_one_place_beat_a_closer_single_one() {
