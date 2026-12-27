@@ -117,18 +117,51 @@ fn expected_walk(home: Cell, seat: Option<Cell>, leads: &[(Cell, u64)]) -> Optio
     Some((sum / all) as i32)
 }
 
+/// The same against a house that the engine runs. A second of walking gives
+/// a barracks full of conscripts the next defender, and two bunkers stand
+/// before the crowd has come farther than this.
+const DRILLED: i32 = 40;
+
+/// The longest walk that still pays. Nothing limits it against the other
+/// houses of the engine: they need longer for a guard than the crowd for the
+/// longest way.
+fn reach(engine: bool, conscripts: bool, usual: Option<i32>) -> Option<i32> {
+    match (engine, conscripts) {
+        (true, true) => Some(DRILLED),
+        (true, false) => None,
+        (false, _) => usual,
+    }
+}
+
+/// Whether the rival lives too far away for a first wave.
+fn remote(t: &Turn) -> bool {
+    let knobs = &t.policy.knobs;
+    reach(
+        knobs.on("engine-storm") && super::engine::mechanical(t),
+        super::engine::conscripts(t),
+        knobs.on("wave-reach").then_some(REACH),
+    )
+    .zip(expected_walk(
+        t.w.home,
+        t.map.atlas.opposite,
+        &t.map.atlas.leads,
+    ))
+    .is_some_and(|(limit, walk)| walk > limit)
+}
+
+/// Whether drilled conscripts would meet the wave. Soldiers who stand at home
+/// for another reason do not leave either.
+pub(crate) fn guarded(t: &Turn) -> bool {
+    t.policy.knobs.on("engine-storm") && super::engine::conscripts(t) && remote(t)
+}
+
 /// Crowd size of the first wave while the opening gathers it. A rival who
 /// already shows guns or armor is not worth the attempt.
 pub(crate) fn gathering(t: &Turn) -> usize {
     if !t.policy.knobs.on("first-wave")
         || t.w.frame > 4_600
         || t.intel.knowledge.primary().is_some_and(|p| p.grounds > 3)
-        || t.policy.knobs.on("wave-reach")
-            // The engine needs longer for its first tanks than the crowd for
-            // the longest way.
-            && !(t.policy.knobs.on("engine-storm") && super::engine::mechanical(t))
-            && expected_walk(t.w.home, t.map.atlas.opposite, &t.map.atlas.leads)
-                .is_some_and(|d| d > REACH)
+        || remote(t)
     {
         return 0;
     }
@@ -246,6 +279,17 @@ pub(super) fn restock(t: &Turn) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_reach_follows_the_guard_the_rival_can_train() {
+        let usual = Some(REACH);
+        assert_eq!(reach(false, false, usual), usual);
+        assert_eq!(reach(true, false, usual), None, "no guard for a long time");
+        assert_eq!(reach(true, true, usual), Some(DRILLED));
+        // Another player's soldiers follow his plan, not a drill.
+        assert_eq!(reach(false, true, usual), usual);
+        assert_eq!(reach(false, false, None), None, "switched off");
+    }
 
     #[test]
     fn a_far_rival_is_no_goal_for_a_crowd() {

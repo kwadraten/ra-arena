@@ -38,6 +38,12 @@ pub(crate) fn quota(price: i32) -> usize {
     (4_200 / price.max(1)).clamp(0, 42) as usize
 }
 
+/// Every soldier counts for itself. One promoted man in front does not make
+/// a crowd of veterans.
+fn crowd(powers: impl Iterator<Item = i64>) -> i64 {
+    powers.sum()
+}
+
 fn basic(m: &Member) -> bool {
     crate::knowledge::BASIC_INFANTRY_CODES.contains(&m.u.code)
 }
@@ -91,7 +97,7 @@ impl Commander {
         let Some(seat) = seat else { return };
         if self.wave == Wave::Gather {
             // Remembered soldiers, vehicles and guns, valued like the crowd.
-            let one = power(sample, 100, &soldier).max(1);
+            let one = power(soldier, 100, &soldier).max(1);
             let foe = t
                 .intel
                 .knowledge
@@ -102,23 +108,28 @@ impl Commander {
                     if t.policy.knobs.on("hostile-bunkers") {
                         s = crate::strategic::garrisoned(t.book, s);
                     }
-                    power(s, 100, &sample).min(one * 12)
+                    power(s, 100, &soldier).min(one * 12)
                 })
                 .sum::<i64>();
             // A crowd that is out of sight for a moment has not gone away.
             self.dread = self.dread.max(foe);
             let foe = self.dread;
-            let all = body.len() as i64 * one;
+            let all = crowd(
+                body.iter()
+                    .map(|m| power(m.s, m.u.hp.unwrap_or(100), &soldier)),
+            );
             self.stats.wave = Some((body.len(), all, foe));
             let price = crate::strategic::price(soldier);
-            if !departs(
-                body.len(),
-                quota(price) * 2 / 3,
-                t.w.frame,
-                !t.map.atlas.unsettled,
-                all,
-                foe,
-            ) {
+            if crate::economy::guarded(t)
+                || !departs(
+                    body.len(),
+                    quota(price) * 2 / 3,
+                    t.w.frame,
+                    !t.map.atlas.unsettled,
+                    all,
+                    foe,
+                )
+            {
                 return;
             }
             self.wave = Wave::March;
@@ -226,6 +237,26 @@ mod tests {
         );
         assert!(!departs(38, 37, LATE + 1, true, 38, 0), "too late");
         assert!(!departs(8, 1, 3_000, true, 8, 0), "a handful is no wave");
+    }
+
+    #[test]
+    fn one_veteran_does_not_promote_the_crowd() {
+        // Twenty-seven soldiers met an equal guard, and the first had a kill.
+        let green = std::iter::repeat_n(244, 26);
+        let all = crowd(green.chain([402]));
+        assert_eq!(all, 6_746);
+        assert!(!departs(27, 27, 2_600, true, all, 6_530));
+        assert!(departs(27, 27, 2_600, true, 27 * 402, 6_530), "miscounted");
+        // A crowd of real veterans still goes, and so does one without a guard.
+        assert!(departs(
+            27,
+            27,
+            2_600,
+            true,
+            crowd([402; 27].into_iter()),
+            6_530
+        ));
+        assert!(departs(27, 27, 2_600, true, all, 0));
     }
 
     #[test]

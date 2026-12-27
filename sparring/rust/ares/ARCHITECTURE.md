@@ -17,6 +17,12 @@ Ares 是 RA Arena 的独立主办方陪练。长期目标是十国均可用，�
 - `investment::mobile` 将可转换的奴隶矿车按独立矿队估值。移动、采集或展开指令与后续矿场观测分别记录。矿车不提供前推建造支点。
 - `outpost::battery` 只围绕存活的扩张支点评估防御。巨炮还会评估兵线前段和可攻击的敌方建筑。申请时检查可用资金和供电，落位时按当前合法候选复核盲区、覆盖重叠、暴露和卸矿空间。
 
+- `seats` 把 `ares_strategy::seat` 的出生点后验写入 `atlas.opposite` 与 `atlas.leads`。只使用公开的地图尺寸、己方起点和侦察结果。位置未定时，依赖方向的模块按后验质量降权。
+- `ares_strategy::style` 维护步兵突袭、装甲、航空和经济等风格的后验。`headcount` 记录对方步兵的见到与阵亡数，失视后只缓慢衰减。二者供 `economy::specialist`、`economy::muster` 与 `outpost::fortify` 决定提前投入的程度。
+- `fronts::wave`、`fronts::mass`、`fronts::flank` 和 `operations::riposte` 共用按平方律计算的战力。首波步兵、集中防守、分线进攻和反攻都先比较双方战力再行动。对方有人驻守的碉堡由 `strategic::garrisoned` 按满员计入。
+- `fronts::flank` 只抽调守线所需之外的兵力。守线对新增士兵有优先权，进攻线从 `navigation::corridors` 预算的路线中选择离敌军主力最远的一条。
+- `economy::engine` 根据公开的 `players[].human` 判断对手是否由引擎托管。此类对手资金雄厚但出兵节奏固定，首波和矿车下限据此分支。
+
 ## 边界与编译图
 
 从低层到高层，包只依赖下层的公开契约。初期同一变更频率的职责放在同一包，只有测得重编译波及无关模块或需要独立测试时才拆包。

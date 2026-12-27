@@ -49,6 +49,11 @@ const WAVE: usize = 6;
 /// Workers that pay for themselves between two waves of any rush.
 const FLOOR: usize = 4;
 
+/// Workers before the first tanks against a house that the engine runs. It
+/// sends a wave every few thousand frames, and its bank outlasts any army that
+/// lives on two workers.
+const CREW: i32 = 6;
+
 /// Between two waves nobody stands at the gates. A rush sends its next body
 /// from its own barracks, and a worker bought now has earned its price back
 /// before the wave after that.
@@ -140,6 +145,9 @@ pub(super) fn requests(t: &Turn, m: &Investment, p: &Production) -> Vec<(u8, Str
         goal = (goal.0.min(FLOOR as i32), goal.1.min(2));
     } else if lull(t) {
         goal.0 = goal.0.max(FLOOR as i32);
+    }
+    if knobs.on("engine-workers") && engine::mechanical(t) && calm(t) {
+        goal = (goal.0.max(CREW), goal.1.max(3));
     }
     let (short, dock) = shortage(plant, goal.0, goal.1, price);
     let mut out = Vec::new();

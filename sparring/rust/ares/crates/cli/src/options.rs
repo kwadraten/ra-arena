@@ -204,7 +204,7 @@ pub const MODULES: &[&str] = &[
     "armor-forecast",
     "engine-storm",
     "hostile-bunkers",
-    "engine-income",
+    "engine-workers",
     "line-first",
     "cash-in",
     "lean-garrison",

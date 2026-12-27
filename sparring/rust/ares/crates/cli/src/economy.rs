@@ -20,7 +20,7 @@ mod focus;
 mod industry;
 mod muster;
 pub(crate) mod specialist;
-pub(crate) use muster::gathering;
+pub(crate) use muster::{gathering, guarded};
 mod schedule;
 pub(crate) mod site;
 

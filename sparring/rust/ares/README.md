@@ -43,6 +43,33 @@ Ares 对局进程默认协商 `match-info-v1`，从首步观测缓存 `matchInfo
 
 见[建筑估值与提前出击](research/rules/BREACH.md)。`--ablate technology` 关闭动态科技链加分，`--ablate opportunity` 关闭集结前的短程出击。两者都是局部开关，不能复原旧版的全部权重。使用 `--record-economy` 和 `--diagnostics` 可查看 technology 数组中的建筑代码、坐标、额外加分和加分后价值，以及 skills 中的出击、目标掉血、打断事件。
 
+## 步兵海、机械化对手与持久战
+
+以下模块默认启用，各自可用 `--ablate 名称` 单独关闭。它们只读取公开房间信息、当步观测和本席历史，不识别地图名称、出生编号或对手程序。
+
+| 开关 | 作用 |
+| --- | --- |
+| `seat-belief` `live-survey` | 用贝叶斯假设估计对方出生点，侦察过的空地降低对应假设的概率 |
+| `style-belief` `crowd-memory` | 按已见兵种和阵亡记录更新对手风格与剩余步兵数，失视的步兵不会立即归零 |
+| `first-wave` `storm` `wave-reach` | 开局资金换成一批基础步兵。按平方律逐个累计战力，判断出发、续战和撤回，路程过远时不出兵 |
+| `engine-storm` | 对手由引擎托管时不受路程限制，苏联阵营除外。其兵营持续产出动员兵，只有 40 格以内才值得出兵 |
+| `mass-defense` `firing-line` `rush-sentries` `rush-bunkers` | 受步兵海攻击时集中列队，哨戒炮与有人驻守的战斗碉堡交替建造 |
+| `hostile-bunkers` | 敌方战斗碉堡按满员估算火力，不再视为无害建筑 |
+| `crowd-specialist` `specialist-insurance` `insurance-belief` | 各国的反步兵单位。伊拉克用辐射工兵，盟军用海豹部队，古巴和利比亚用自爆单位，尤里用病毒狙击手。提前购买的程度由突袭概率决定 |
+| `commando-ride` `eruption` `rad-hunt` `harvester-crush` | 特种兵搭乘步兵战车、辐射工兵展开、追击步兵群、矿车碾压 |
+| `armor-gap` `shock-troops` `packed-factory` | 装甲落后时暂缓扩张并补磁暴步兵。堵在厂内的车辆不计入可用兵力 |
+| `two-lines` `live-lanes` | 开局后按已知地形预算多条路线。守线兵力足够时，余下兵力从远离敌军主力的路线进攻 |
+| `line-assault` `riposte` | 胜算明确时解除对峙，转入反攻 |
+| `industry` `engine-workers` `cash-in` | 矿车和矿场的增长下限。载矿七成五以上的矿车遇险时先进最近的安全矿场卸货 |
+| `queue-focus` | 资金不足时集中完成最有用的一项，其余队列暂停 |
+| `site-plan` | 建筑落位，见下节 |
+
+`economy.industry_miners` 与 `economy.industry_refineries` 给出增长目标，默认 8 辆矿车和 4 座矿场。实际增速仍受 `growth-parity` 约束，在野战兵力不足时不会提前达到。
+
+### 建筑落位
+
+`site-plan` 先按用途给建筑分类，再结合地面通路和对方方向评分。矿场按卸矿口到未占用矿区的步行距离选址。兵营位于基地车与防线之间，重工留在前沿之后并保留车门前的空地和通往隘口的道路。电厂、雷达和实验室放在后侧，电厂优先填补边角。火炮和碉堡立在基地与隘口之间的道路旁，间距以火力重叠为准。防空建筑优先覆盖尚未受保护的贵重建筑。任何建筑都不能把周边空地隔断，也不留只容一车的窄缝。纵深用双方之间的步行距离计算，因此悬崖和水面按绕行距离计价。对方位置尚不确定时降低纵深权重，基地保持紧凑。
+
 ## 开发入口
 
 - [工程约束](AGENTS.md) 给出依赖边界、测试门槛和提交流程。
