@@ -20,8 +20,8 @@ const EARLY: u32 = 7_000;
 const REFRESH: u32 = 128;
 /// After a strike the force is rebuilt first.
 const PAUSE: u32 = 2_400;
-/// Smaller groups are lost one by one.
-const GROUP: usize = 14;
+/// Budget for fire on one building before relief, in frames.
+const WINDOW: i64 = 450;
 /// Whatever stands this close to the rival's seat guards it.
 const YARD: i32 = 20;
 /// Closer than this to his army, a way counts as blocked.
@@ -77,6 +77,34 @@ fn fewest(n: usize, ok: &dyn Fn(usize) -> bool) -> Option<usize> {
         if ok(mid) { high = mid } else { low = mid + 1 }
     }
     Some(high)
+}
+
+/// Probe fast suffixes, retaining only a verified split. The final home
+/// check matters for mixed arms where adding a unit can change matchups.
+fn split(
+    n: usize,
+    defends: impl Fn(usize) -> bool,
+    attacks: impl Fn(usize) -> (u32, i64),
+) -> Option<(usize, u32, i64)> {
+    let reserve = fewest(n, &defends)?;
+    let enough = |size| {
+        if size == 0 {
+            return false;
+        }
+        let (odds, left) = attacks(size);
+        wins(odds, left)
+    };
+    let size = fewest(n - reserve, &enough)?;
+    let keep = n - size;
+    if !defends(keep) {
+        return None;
+    }
+    let (odds, left) = attacks(size);
+    Some((keep, odds, left))
+}
+
+fn can_demolish(damage: i64, hp: i64, surviving: i64) -> bool {
+    hp > 0 && damage.saturating_mul(surviving.clamp(0, 100)) >= hp * 100
 }
 
 /// How far the way stays from the rival's field army. Its two ends are the
@@ -136,7 +164,7 @@ impl Commander {
             })
             .copied()
             .collect::<Vec<_>>();
-        if body.len() < GROUP {
+        if body.is_empty() {
             return;
         }
         let far = |p: Cell| p.d(seat) > YARD * YARD;
@@ -152,22 +180,52 @@ impl Commander {
             }
             f
         };
-        let hold = fewest(body.len(), &|k| {
+        // A vacant yard gives perfect battle odds even to a lone scout.
+        // Require enough effective fire to exploit the opening.
+        let target = t
+            .intel
+            .knowledge
+            .contacts
+            .iter()
+            .filter(|c| c.fixed && !far(c.cell))
+            .min_by_key(|c| {
+                (
+                    !matches!(t.book.kind(&c.code), Kind::ConYard),
+                    c.cell.d(seat),
+                    c.cell,
+                )
+            })
+            .map(|c| (t.book.get(&c.code, &c.category, 0, None), c.health));
+        let Some((site, hp)) = target else { return };
+        let health = i64::from(site.full) * i64::from(hp.clamp(1, 100)) / 100;
+        let defends = |k| {
             let mut home = force(&body[..k]);
             home.garrison(t);
-            home.len() > 0 && holds(home.against(&army).0) || army.len() == 0
-        });
-        let Some(hold) = hold else { return };
-        // A few always stay against single raiders.
-        let team = &body[hold.max(4).min(body.len())..];
-        if team.len() < GROUP {
+            home.len() > 0 && (army.len() == 0 || holds(home.against(&army).0))
+        };
+        let attacks = |size| {
+            let team = &body[body.len() - size..];
+            let damage = team
+                .iter()
+                .map(|m| {
+                    let h = m.s.hit(&site);
+                    i64::from(h.damage.max(0))
+                        * i64::from(h.burst.max(1))
+                        * (1 + (WINDOW - 1) / i64::from(h.reload.max(1)))
+                })
+                .sum();
+            let (odds, left) = force(team).against(&guard);
+            if can_demolish(damage, health, left) {
+                (odds, left)
+            } else {
+                (0, 0)
+            }
+        };
+        let Some((hold, odds, left)) = split(body.len(), defends, attacks) else {
             return;
-        }
-        let (odds, left) = force(team).against(&guard);
+        };
+        let team = &body[hold..];
         self.stats.second = Some((hold, team.len(), odds, left));
-        if !wins(odds, left) {
-            return;
-        }
         let field = t
             .intel
             .knowledge
@@ -211,7 +269,7 @@ impl Commander {
             me.second.rest = now + PAUSE;
             a.events.push(why);
         };
-        if body.len() < 5 {
+        if body.is_empty() {
             over(self, a, "second_line_spent");
             return;
         }
@@ -249,7 +307,7 @@ impl Commander {
                 power(m.s, m.u.hp.unwrap_or(100), model)
             })
             .sum::<i64>();
-        if near.len() > 2 && own * 3 < foe * 2 {
+        if own * 3 < foe * 2 {
             over(self, a, "second_line_breaks_off");
             return;
         }
@@ -357,5 +415,42 @@ mod tests {
         assert_eq!(fewest(40, &|_| false), None, "nobody can be spared");
         assert!(holds(7_000) && !holds(6_900));
         assert!(wins(8_000, 45) && !wins(8_000, 30) && !wins(7_000, 80));
+    }
+
+    #[test]
+    fn allocation_tracks_both_fronts() {
+        for (name, n, home, raid, want) in [
+            ("single", 3, 1, 1, Some(2)),
+            ("small", 8, 3, 5, Some(3)),
+            ("large", 34, 10, 19, Some(15)),
+            ("unsafe", 8, 4, 5, None),
+            ("all needed", 8, 8, 1, None),
+            ("empty", 0, 0, 0, None),
+            ("reinforced", 9, 4, 5, Some(4)),
+        ] {
+            let result = split(
+                n,
+                |k| k >= home,
+                |k| if k >= raid { (8500, 70) } else { (7900, 40) },
+            );
+            assert_eq!(
+                result.map(|r| r.0),
+                want,
+                "{name}: n={n} home={home} raid={raid}"
+            );
+        }
+    }
+
+    #[test]
+    fn mixed_ranks_recheck_the_actual_defenders() {
+        assert_eq!(split(8, |k| k != 7, |_| (9000, 80)), None);
+    }
+
+    #[test]
+    fn a_scout_cannot_exploit_an_empty_yard_without_damage() {
+        assert!(!can_demolish(0, 1000, 100));
+        assert!(!can_demolish(1999, 1000, 50));
+        assert!(can_demolish(2000, 1000, 50));
+        assert!(!can_demolish(2000, 0, 100));
     }
 }

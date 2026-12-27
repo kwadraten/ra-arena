@@ -58,7 +58,7 @@ Ares 对局进程默认协商 `match-info-v1`，从首步观测缓存 `matchInfo
 | `crowd-specialist` `specialist-insurance` | 各国的反步兵单位。伊拉克用辐射工兵，盟军用海豹部队，古巴和利比亚用自爆单位，尤里用病毒狙击手。提前购买的程度由突袭概率决定 |
 | `commando-ride` `eruption` `rad-hunt` `harvester-crush` | 特种兵搭乘步兵战车、辐射工兵展开、追击步兵群、矿车碾压 |
 | `armor-gap` `shock-troops` `packed-factory` | 装甲落后时暂缓扩张并补磁暴步兵。堵在厂内的车辆不计入可用兵力 |
-| `two-lines` `live-lanes` | 开局后按已知地形预算多条路线。守线兵力足够时，余下兵力从远离敌军主力的路线进攻 |
+| `two-lines` `live-lanes` | 开局后按已知地形预算多条路线。按兰彻斯特模型搜索能守住正面且足以击败守军的快速分队，要求预计存活火力能在 450 帧内拆除目标。无已知建筑时暂缓分兵 |
 | `line-assault` `riposte` | 胜算明确时解除对峙，转入反攻 |
 | `industry` `engine-workers` `cash-in` | 矿车和矿场的增长下限。载矿七成五以上的矿车遇险时先进最近的安全矿场卸货 |
 | `queue-focus` | 资金不足时集中完成最有用的一项，其余队列暂停 |
