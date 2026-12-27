@@ -272,6 +272,10 @@ fn command<'a>(t: &Turn<'_, 'a>, u: Object<'a>, target: Cell) -> Option<Intent<'
 }
 
 impl Relay {
+    pub fn unstarted(&self) -> bool {
+        self.bookings == 0 && self.active.is_none() && self.ride.is_none() && self.post.is_none()
+    }
+
     fn observe(&mut self, t: &Turn, a: &mut Activity, deliveries: &[Actor]) {
         let w = t.w;
         self.issued.clear();

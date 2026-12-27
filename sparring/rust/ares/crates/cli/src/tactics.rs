@@ -9,6 +9,7 @@ use crate::{
 use ares_tasks::{Actor, Leases, Task};
 use std::collections::BTreeMap;
 mod oil;
+pub(crate) use oil::home_oil_opening;
 pub(crate) mod survey;
 
 #[derive(Default)]

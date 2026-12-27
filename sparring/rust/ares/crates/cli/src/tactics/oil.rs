@@ -11,9 +11,9 @@ const HORIZON: i64 = 10800;
 const LIMIT: usize = 2;
 const WALK: u8 = 185;
 
-/// Use spare engineers in an uncharted land opening. Missing rosters do
-/// not establish a free-for-all.
-fn home_oil_opening(t: &Turn) -> bool {
+/// Only on uncharted land with several active opponents and no allies.
+/// Missing rosters do not establish a free-for-all.
+pub(crate) fn home_oil_opening(t: &Turn) -> bool {
     let v = t.w.view;
     let players = list(v, "players");
     t.w.frame < 3800
