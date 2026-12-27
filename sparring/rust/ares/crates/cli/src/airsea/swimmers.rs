@@ -99,6 +99,18 @@ fn guns(t: &Turn, at: Cell) -> usize {
         .count()
 }
 
+/// Whether a man alone finds something to do against the last houses: one that
+/// no gun covers, or a place that nobody has looked at. In front of three guns
+/// he dies, and the next one behind him, for the price of two robots each.
+pub(super) fn open(t: &Turn) -> bool {
+    let mut houses = (t.intel.knowledge.contacts.iter())
+        .filter(|c| c.fixed)
+        .peekable();
+    !t.policy.knobs.on("last-storm")
+        || houses.peek().is_none()
+        || houses.any(|c| guns(t, c.cell) == 0)
+}
+
 impl Swimmers {
     pub(super) fn plan<'a>(
         &mut self,

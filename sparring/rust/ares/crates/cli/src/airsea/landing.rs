@@ -198,6 +198,74 @@ fn defenders(t: &Turn, goal: Cell) -> i64 {
         .sum()
 }
 
+/// Whether the group beats the guns that guard one of the last houses, by the
+/// armour on both sides. Five robots once lay in port for fifteen thousand
+/// frames because three sentry guns are strong, though not against steel.
+fn storms(group: &[(Stats, i32)], guards: &[(Stats, i32)]) -> bool {
+    use ares_strategy::lanchester::{EngagementContext, ForceEntry, Outcome, evaluate};
+    let line = |side: &[(Stats, i32)]| -> Vec<ForceEntry> {
+        side.iter()
+            .enumerate()
+            .map(|(i, (s, hp))| ForceEntry {
+                hp_pct: (*hp).clamp(1, 100),
+                ..ForceEntry::single(s.lanchester_profile(i as u16), 1)
+            })
+            .collect()
+    };
+    !group.is_empty()
+        && evaluate(&line(group), &line(guards), &EngagementContext::default()).outcome
+            == Outcome::Win
+}
+
+/// Ships that a gun on the water does not reach.
+const SUNKEN: &[&str] = &["SUB", "BSUB", "SQD", "DLPH"];
+/// Frames for which the robots go on to where a siege ship was last seen.
+const TRAIL: u32 = 900;
+
+/// The enemy that the robots at home turn against, and whether it is a ship
+/// that shells the base.
+fn raider(t: &Turn) -> Option<(Cell, bool)> {
+    let home = t.w.home;
+    let chases = t.policy.knobs.on("siege-chase");
+    let seen = (t.intel.targets.iter())
+        // The planes do the harm, so a carrier itself looks harmless.
+        .filter(|e| e.danger > 0 || super::BESIEGERS.contains(&e.object.code))
+        .filter(|e| e.enemy && !e.stats.air && !e.stats.building)
+        .filter(|e| !chases || !SUNKEN.contains(&e.object.code))
+        .filter(|e| {
+            let hull = t.policy.knobs.on("robot-guard") && super::HULLS.contains(&e.object.code);
+            let reach = if hull { HOME } else { HOME / 2 };
+            t.w.bases.iter().any(|b| !afar(e.center(), b.pos, reach))
+                || super::besieges(t, e.object.code, e.center())
+        })
+        .map(|e| {
+            let siege = super::besieges(t, e.object.code, e.center());
+            (!siege, e.center().d(home), e.object.id, e.center())
+        })
+        .min();
+    let lost = (t.intel.knowledge.contacts.iter())
+        .filter(|c| chases && !c.fixed && t.w.frame.saturating_sub(c.seen) < TRAIL)
+        .filter(|c| super::besieges(t, &c.code, c.cell) && !t.map.visible(c.cell))
+        .map(|c| c.cell)
+        .min_by_key(|&p| (p.d(home), p));
+    match (seen, lost) {
+        (Some((false, .., p)), _) => Some((p, true)),
+        (_, Some(p)) => Some((p, true)),
+        (Some((.., p)), None) => Some((p, false)),
+        (None, None) => None,
+    }
+}
+
+/// Who shoots back around this goal, with its health.
+fn guards(t: &Turn, goal: Cell) -> Vec<(Stats, i32)> {
+    (t.intel.knowledge.contacts.iter())
+        .filter(|c| c.fixed || t.w.frame.saturating_sub(c.seen) < STALE)
+        .filter(|c| !afar(c.cell, goal, if c.fixed { RANGE } else { REACH }))
+        .map(|c| (t.book.get(&c.code, &c.category, 0, None), c.health))
+        .filter(|(s, _)| s.primary.base > 0 && s.primary.ground)
+        .collect()
+}
+
 /// Cells between the target and the points that are tried for a meeting place.
 fn steps(way: i32) -> impl Iterator<Item = i32> {
     (OFFING..way - RING).step_by(6)
@@ -373,25 +441,13 @@ impl Landing {
                 .fold((0, 0), |a, x| (a.0 + x.1.pos.0, a.1 + x.1.pos.1));
             Cell(sum.0 / n, sum.1 / n)
         };
-        let intruder = t
-            .intel
-            .targets
-            .iter()
-            // The planes do the harm, so a carrier itself looks harmless.
-            .filter(|e| e.danger > 0 || super::BESIEGERS.contains(&e.object.code))
-            .filter(|e| e.enemy && !e.stats.air && !e.stats.building)
-            .filter(|e| {
-                let hull =
-                    t.policy.knobs.on("robot-guard") && super::HULLS.contains(&e.object.code);
-                let reach = if hull { HOME } else { HOME / 2 };
-                t.w.bases.iter().any(|b| !afar(e.center(), b.pos, reach))
-                    || super::besieges(t, e.object.code, e.center())
-            })
-            .min_by_key(|e| {
-                let siege = super::besieges(t, e.object.code, e.center());
-                (!siege, e.center().d(home), e.object.id)
-            })
-            .map(|e| e.center());
+        let raider = raider(t);
+        // A siege ship lies beyond the ground that they usually guard. They
+        // once came within ten cells of one, turned around, and came again
+        // until the base had burnt down.
+        let chase =
+            raider.is_some_and(|x| x.1) && !self.sailing && t.policy.knobs.on("siege-chase");
+        let intruder = raider.map(|x| x.0);
         let target = goal(t, center);
         let own: i64 = group
             .iter()
@@ -441,9 +497,16 @@ impl Landing {
         // An engine only grows stronger while the group crosses the water twice.
         let committed = self.assault && robots > 0 && crate::economy::harbour::rush(t);
         let held = escort && !self.last && !self.sailing && waits(t.w.count(COMMANDOS), waited);
+        let storm = self.last && t.policy.knobs.on("last-storm") && {
+            let crew: Vec<_> = (group.iter().filter(|x| x.1.code != JET))
+                .map(|(_, u, s)| (*s, u.hp.unwrap_or(100)))
+                .collect();
+            target.is_some_and(|p| storms(&crew, &guards(t, p)))
+        };
         self.sailing = target.is_some()
             && !held
             && (committed
+                || storm
                 || sails(
                     self.sailing,
                     (robots, full),
@@ -613,7 +676,7 @@ impl Landing {
             let early = target.is_some_and(|p| {
                 u.code == ROBOT && far && ahead(u.pos.d(p).isqrt(), men.map(|m| m.0))
             });
-            let to = if let Some(p) = intruder.filter(|_| !far) {
+            let to = if let Some(p) = intruder.filter(|_| !far || chase) {
                 p
             } else if let Some((_, p)) = men.filter(|_| early) {
                 p
@@ -691,6 +754,121 @@ mod tests {
         // The odds still decide.
         let lean = quorum(CREW, Some(0), 60_000);
         assert!(!sails(false, (SOME, lean), 100, 200, true, 1));
+    }
+
+    /// How far east three robots at the yard, a long way from home, are sent
+    /// while this enemy ship is in sight, or was a while ago.
+    fn guards_yard(code: &str, x: i32, seen: Option<u32>, switches: &[&str]) -> Option<i32> {
+        let book = crate::rules::tests::compile(
+            "[VehicleTypes]\n1=ROBO\n2=DRED\n3=SUB\n[BuildingTypes]\n1=GACNST\n2=GAYARD\n\
+             [ROBO]\nStrength=180\nCost=600\nPrimary=Gun\nSpeed=10\nSpeedType=Hover\n\
+             [DRED]\nStrength=800\nCost=2000\nNaval=yes\nPrimary=Gun\n\
+             [SUB]\nStrength=600\nCost=1000\nNaval=yes\nPrimary=Gun\n\
+             [Gun]\nDamage=65\nROF=60\nRange=5\nWarhead=AP\nProjectile=Shell\n\
+             [AP]\nVerses=25%,25%,15%,75%,100%,100%,65%,45%,60%,60%,100%\n\
+             [Shell]\nAG=yes\n\
+             [GACNST]\nStrength=1000\nFactory=BuildingType\nConstructionYard=yes\n\
+             [GAYARD]\nStrength=1000\nNaval=yes\nFactory=UnitType\n",
+        );
+        let units: Vec<_> = (0..3)
+            .map(|i| {
+                serde_json::json!({"id":format!("r{i}"),"type":"ROBO","category":"vehicle",
+                    "x":30,"y":4 + i,"health":100,"capabilities":["march","attack_march"]})
+            })
+            .collect();
+        let ship = serde_json::json!({"id":"e","type":code,"category":"vehicle",
+            "x":x,"y":5,"health":100});
+        let foes = Vec::from_iter(seen.is_none().then_some(ship));
+        let v = serde_json::json!({"tick":125,"frame":2_000,"rally":[5,5],"units":units,
+            "actions":[],"terrain":[],"neutralBuildings":[],"production":[],"enemies":foes,
+            "buildings":[
+                {"id":"h","type":"GACNST","category":"building","x":5,"y":5,"health":100},
+                {"id":"y","type":"GAYARD","category":"building","x":30,"y":5,"health":100}],
+            "exploredTerrain":(0..12).map(|y| serde_json::json!({"x":0,"y":y,
+                "cells":format!("{}{}{}", "0".repeat(12), "2".repeat(43), "0".repeat(15))}))
+                .collect::<Vec<_>>()});
+        let w = crate::world::World::read(&v).unwrap();
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        let ids = crate::tracking::Registry::default().advance(&w, &book);
+        let mut intel = crate::strategic::Intel::read(&w, &book, Default::default());
+        intel.directive.opening = crate::campaign::Opening::Island;
+        intel
+            .knowledge
+            .contacts
+            .extend(seen.map(|seen| crate::memory::Contact {
+                trail: Default::default(),
+                owner: "foe".into(),
+                code: code.into(),
+                cell: Cell(x, 5),
+                previous: None,
+                seen,
+                first: seen,
+                fixed: false,
+                quality: 100,
+                health: 100,
+                value: 2_000,
+                category: "vehicle".into(),
+            }));
+        let mut policy = crate::options::Options::parse(switches.iter().map(|&x| x.into()))
+            .unwrap()
+            .policy;
+        policy.sealed = true;
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &book,
+            policy,
+        };
+        let mut out = vec![];
+        Landing::default().plan(&t, &mut Activity::default(), &mut out);
+        out.iter()
+            .filter_map(|(_, o)| match o {
+                Intent::Route(_, to, _) => Some(to.0),
+                _ => None,
+            })
+            .max()
+    }
+
+    #[test]
+    fn robots_follow_a_siege_ship_out_of_their_own_ground() {
+        let east = |x: Option<i32>| x.is_some_and(|x| x >= 50);
+        let off = ["--ablate", "siege-chase"];
+        assert!(east(guards_yard("DRED", 54, None, &[])));
+        assert!(!east(guards_yard("DRED", 54, None, &off)));
+        // It is gone from sight, but not from the sea.
+        assert!(east(guards_yard("DRED", 54, Some(1_900), &[])));
+        assert!(!east(guards_yard("DRED", 54, Some(1_000), &[])));
+        assert!(!east(guards_yard("DRED", 54, Some(1_900), &off)));
+        // Nobody chases a submarine that no gun of theirs can reach.
+        assert_eq!(guards_yard("SUB", 40, None, &[]), None);
+    }
+
+    #[test]
+    fn armour_decides_who_storms_the_last_guns() {
+        let book = crate::rules::tests::compile(
+            "[VehicleTypes]\n1=ROBO\n[InfantryTypes]\n1=GHOST\n[BuildingTypes]\n1=NALASR\n\
+             [ROBO]\nStrength=180\nCost=600\nArmor=heavy\nPrimary=Gun\n\
+             [Gun]\nDamage=65\nROF=60\nRange=5\nWarhead=AP\nProjectile=Shell\n\
+             [AP]\nVerses=25%,25%,15%,75%,100%,100%,65%,45%,60%,60%,100%\n\
+             [GHOST]\nStrength=125\nCost=1000\nArmor=flak\nPrimary=MP5\n\
+             [MP5]\nDamage=125\nROF=10\nRange=6\nWarhead=HP\nProjectile=Shell\n\
+             [HP]\nVerses=200%,100%,100%,1%,1%,1%,1%,1%,1%,1%,100%\n\
+             [NALASR]\nStrength=400\nCost=500\nArmor=steel\nPrimary=Vulcan\n\
+             [Vulcan]\nDamage=50\nROF=26\nRange=5.5\nWarhead=SA\nProjectile=Shell\n\
+             [SA]\nVerses=100%,80%,80%,50%,25%,25%,75%,50%,25%,100%,100%\n\
+             [Shell]\nAG=yes\n",
+        );
+        let robot = (book.get("ROBO", "vehicle", 0, None), 100);
+        let man = (book.get("GHOST", "infantry", 0, None), 100);
+        let gun = (book.get("NALASR", "building", 0, None), 100);
+        assert!(storms(&[robot; 5], &[gun; 3]), "steel holds");
+        assert!(!storms(&[robot; 2], &[gun; 3]), "but not two of them");
+        assert!(!storms(&[man; 2], &[gun; 3]), "a man does not");
+        assert!(storms(&[robot; 1], &[]), "nobody shoots back");
+        assert!(!storms(&[], &[]), "nobody goes");
     }
 
     #[test]

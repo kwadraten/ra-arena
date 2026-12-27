@@ -749,7 +749,7 @@ impl AirSea {
             .plan(t, tasks, out, island, cut_off, &self.visited_blocks);
         self.swimmers.plan(
             t,
-            last || self.landing.shore().is_some(),
+            self.landing.shore().is_some() || last && swimmers::open(t),
             self.landing.rally(),
             tasks,
             out,

@@ -64,7 +64,24 @@ pub(super) struct Outing {
     lost: BTreeSet<Cell>,
 }
 
-/// Listed derricks on other islets that nobody holds and no gun covers.
+/// Frames for which a soldier near a derrick counts.
+const GUARD: u32 = 2_400;
+
+/// Whether a derrick of the enemy can be taken from him: nobody who shoots has
+/// been seen around it lately. That pays twice, because he loses what we win.
+/// One rival held all six of them before the first boat of ours was ready.
+fn loose(t: &Turn, p: Cell) -> bool {
+    t.policy.knobs.on("oil-raid")
+        && !t.intel.knowledge.contacts.iter().any(|c| {
+            !c.fixed
+                && t.w.frame.saturating_sub(c.seen) < GUARD
+                && !afar(c.cell, p, GUNS)
+                && t.book.get(&c.code, &c.category, 0, None).primary.base > 0
+        })
+}
+
+/// Listed derricks on other islets that no gun covers, and that nobody holds or
+/// nobody guards.
 fn open(t: &Turn) -> Vec<Cell> {
     t.map
         .atlas
@@ -74,7 +91,7 @@ fn open(t: &Turn) -> Vec<Cell> {
         .filter(|&p| !t.w.bases.iter().any(|b| b.pos == p))
         // Not under the eyes of the enemy, wherever he lives or seems to live.
         .filter(|&p| t.map.atlas.opposite.is_none_or(|q| afar(p, q, SEAT)))
-        .filter(|&p| !t.w.targets.values().any(|e| e.pos == p && t.w.enemy(e.id)))
+        .filter(|&p| !t.w.targets.values().any(|e| e.pos == p && t.w.enemy(e.id)) || loose(t, p))
         // A cell in sight without a derrick is a burnt one.
         .filter(|&p| {
             !t.policy.knobs.on("dead-wells")
@@ -509,24 +526,60 @@ mod tests {
         assert_eq!(off, (1, None));
     }
 
+    /// What stands on the listed cell.
+    #[derive(PartialEq)]
+    enum Well {
+        Gone,
+        Free,
+        Held,
+        Guarded,
+    }
+
     /// Derricks worth a trip, with one listed at (60, 5).
-    fn wells(lit: bool, stands: bool, switches: &[&str]) -> usize {
+    fn wells(lit: bool, well: Well, switches: &[&str]) -> usize {
         let book = crate::rules::tests::compile(
-            "[BuildingTypes]\n1=CAOILD\n[CAOILD]\nStrength=1000\nCapturable=yes\n",
+            "[InfantryTypes]\n1=E2\n[BuildingTypes]\n1=CAOILD\n\
+             [CAOILD]\nStrength=1000\nCapturable=yes\n\
+             [E2]\nStrength=125\nCost=100\nPrimary=Gun\n\
+             [Gun]\nDamage=20\nROF=20\nRange=4\nWarhead=SA\nProjectile=Shell\n\
+             [SA]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
+             [Shell]\nAG=yes\n",
         );
         let far = if lit { "g" } else { "0" };
-        let well = serde_json::json!([{"id":"w","type":"CAOILD","category":"building",
-            "x":60,"y":5,"health":100}]);
+        let oil = serde_json::json!({"id":"w","type":"CAOILD","category":"building",
+            "x":60,"y":5,"health":100});
+        let man = serde_json::json!({"id":"g","type":"E2","category":"infantry",
+            "x":62,"y":5,"health":100});
+        let free = Vec::from_iter((well == Well::Free).then(|| oil.clone()));
+        let held = [Well::Held, Well::Guarded].contains(&well);
+        let mut foes = Vec::from_iter(held.then_some(oil));
+        foes.extend((well == Well::Guarded).then_some(man));
         let v = serde_json::json!({"tick":1,"frame":16_000,"rally":[5,5],"units":[],
-            "actions":[],"buildings":[],"terrain":[],"production":[],"enemies":[],
-            "neutralBuildings":if stands { well } else { serde_json::json!([]) },
+            "actions":[],"buildings":[],"terrain":[],"production":[],"enemies":foes,
+            "neutralBuildings":free,
             "exploredTerrain":[{"x":0,"y":5,"cells":format!("{}{far}", "2".repeat(60))}]});
         let w = crate::world::World::read(&v).unwrap();
         let mut map = crate::geography::Geography::default();
         map.update(&w);
         map.atlas.islets = vec![Cell(60, 5)];
         let ids = crate::tracking::Registry::default().advance(&w, &book);
-        let intel = crate::strategic::Intel::read(&w, &book, Default::default());
+        let mut intel = crate::strategic::Intel::read(&w, &book, Default::default());
+        for e in w.targets.values().filter(|e| e.code == "E2") {
+            intel.knowledge.contacts.push(crate::memory::Contact {
+                trail: Default::default(),
+                owner: "foe".into(),
+                code: e.code.into(),
+                cell: e.pos,
+                previous: None,
+                seen: 15_000,
+                first: 15_000,
+                fixed: false,
+                quality: 100,
+                health: 100,
+                value: 100,
+                category: e.category.into(),
+            });
+        }
         open(&Turn {
             w: &w,
             ids: &ids,
@@ -542,10 +595,17 @@ mod tests {
 
     #[test]
     fn a_burnt_derrick_is_not_worth_a_trip() {
-        assert_eq!(wells(false, false, &[]), 1, "nobody has looked");
-        assert_eq!(wells(true, true, &[]), 1, "it stands");
-        assert_eq!(wells(true, false, &[]), 0, "it is gone");
-        assert_eq!(wells(true, false, &["--ablate", "dead-wells"]), 1);
+        assert_eq!(wells(false, Well::Gone, &[]), 1, "nobody has looked");
+        assert_eq!(wells(true, Well::Free, &[]), 1, "it stands");
+        assert_eq!(wells(true, Well::Gone, &[]), 0, "it is gone");
+        assert_eq!(wells(true, Well::Gone, &["--ablate", "dead-wells"]), 1);
+    }
+
+    #[test]
+    fn a_derrick_that_nobody_guards_can_change_hands() {
+        assert_eq!(wells(true, Well::Held, &[]), 1);
+        assert_eq!(wells(true, Well::Guarded, &[]), 0, "a rifle is enough");
+        assert_eq!(wells(true, Well::Held, &["--ablate", "oil-raid"]), 0);
     }
 
     #[test]
