@@ -87,6 +87,20 @@ fn trail(t: &Turn, a: &Activity, u: Object) -> Option<Cell> {
 
 /// The only reliable evidence that a mine worker is free is current
 /// command authority. An ordinary hauler must also have known empty cargo.
+pub(crate) fn available(t: &Turn, a: &Activity, id: Actor, u: Object, crew: bool) -> bool {
+    (crew || t.book.has_role(u.code, UnitRole::Miner))
+        && u.can("march")
+        && !a.occupied.contains(&id)
+        && !a.breaking.contains(&id)
+        && !t.ids.unloading.contains(u.id)
+        && !matches!(text(u.raw, "mission"), "Enter" | "Unload")
+        && u.hp.unwrap_or(0) >= t.policy.knobs.get(crate::params::P::CrushMinHp)
+        && match num(u.raw, "cargo") {
+            Some(n) => n == 0,
+            None => crew || t.book.mine_crew(u.code).is_some(),
+        }
+}
+
 fn support<'a>(t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
     let worker = t
         .book
@@ -98,21 +112,7 @@ fn support<'a>(t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
     let close = t.policy.knobs.get(crate::params::P::CrushReachCells);
     for (&id, &u) in &t.ids.units {
         let crew = Some(u.code) == worker;
-        if !(crew || t.book.has_role(u.code, UnitRole::Miner))
-            || !u.can("march")
-            || a.occupied.contains(&id)
-            || a.breaking.contains(&id)
-            || t.ids.unloading.contains(u.id)
-            || matches!(text(u.raw, "mission"), "Enter" | "Unload")
-            || u.hp.unwrap_or(0) < t.policy.knobs.get(crate::params::P::CrushMinHp)
-        {
-            continue;
-        }
-        let empty = match num(u.raw, "cargo") {
-            Some(n) => n == 0,
-            None => crew || t.book.mine_crew(u.code).is_some(),
-        };
-        if !empty {
+        if !available(t, a, id, u, crew) {
             continue;
         }
         let s = t.book.profile(u);

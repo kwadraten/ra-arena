@@ -36,7 +36,7 @@ mod storm;
 mod targeting;
 #[cfg(test)]
 mod tests;
-mod trample;
+pub(crate) mod trample;
 pub(crate) mod wave;
 mod wings;
 mod withdraw;

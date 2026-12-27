@@ -195,3 +195,88 @@ fn no_blind_crush_or_chasing_an_unseen_target() {
     v["enemies"] = json!([]);
     assert!(orders(&b, &v, true, false).is_empty());
 }
+
+fn search(book: &Book, v: &Value, dry: bool) -> (Vec<String>, Vec<&'static str>, usize) {
+    let w = World::read(v).unwrap();
+    let mut g = Geography::default();
+    g.update(&w);
+    g.atlas.oil_only = dry;
+    let frame = Registry::default().advance(&w, book);
+    let policy = Options::default().policy;
+    let intel = Intel::read(&w, book, policy);
+    let t = Turn {
+        w: &w,
+        book,
+        policy,
+        ids: &frame,
+        map: &g,
+        intel: &intel,
+    };
+    let mut a = Activity::default();
+    let mut plan = vec![];
+    let r = crate::combat::Combat::default().plan(&t, &mut a, &mut plan);
+    assert_eq!(r.reason, None);
+    assert!(r.nodes <= t.policy.budget.nodes);
+    let before = plan.len();
+    Commander::default().trample(&t, &mut a, &mut plan);
+    assert_eq!(
+        before,
+        plan.len(),
+        "fallback must not overwrite a selected order"
+    );
+    (r.resolve(&w, plan), a.events, r.nodes)
+}
+
+fn search_checks(b: &Book) {
+    for (code, foe, event, expected) in [
+        ("CMIN", "E2", "miner_cross", "r:300:move_target:u0:e0"),
+        ("HARV", "DESO", "miner_aim", "shot"),
+        ("SMIN", "DESO", "miner_aim", "shot"),
+    ] {
+        let mut v = scene(code, foe);
+        v["units"][0]["capabilities"] = json!(["march", "guard", "move_target"]);
+        let (keys, events, nodes) = search(b, &v, true);
+        assert!(
+            nodes > 0 && events.contains(&event),
+            "{code}: {keys:?}, {events:?}, {nodes}"
+        );
+        assert_eq!(keys, [expected], "{code}");
+        assert_eq!(search(b, &v, false).2, 0);
+        v["units"][0]["cargo"] = json!(1);
+        assert_eq!(search(b, &v, true).2, 0);
+    }
+}
+
+#[test]
+fn oil_reserves_compete_in_the_same_search_and_keep_their_first_order() {
+    search_checks(&setup());
+}
+
+#[test]
+fn unarmed_miner_cannot_invent_a_shot_or_expose_itself_to_a_drone() {
+    let b = setup();
+    let mut v = scene("CMIN", "DESO");
+    v["units"][0]["capabilities"] = json!(["guard", "march", "move_target"]);
+    assert_eq!(search(&b, &v, true).2, 0);
+    v["enemies"][0]["type"] = json!("E2");
+    v["exploredTerrain"] = json!([]);
+    assert_eq!(search(&b, &v, true).2, 0);
+}
+
+#[test]
+#[ignore = "set ARES_RULES_INI"]
+fn retail_oil_reserves_take_real_search_slots() {
+    let book = Book::load(
+        &Sources {
+            base: Some(std::env::var_os("ARES_RULES_INI").unwrap().into()),
+            ..Default::default()
+        },
+        None,
+    )
+    .unwrap();
+    search_checks(&book);
+    let mut v = scene("CMIN", "E2");
+    v["units"][0]["capabilities"] = json!(["guard", "march", "move_target"]);
+    v["enemies"].as_array_mut().unwrap().push(json!({"type":"DRON","category":"vehicle","id":"spider","owner":"p2","health":100,"x":12,"y":19}));
+    assert_eq!(search(&book, &v, true).2, 0);
+}

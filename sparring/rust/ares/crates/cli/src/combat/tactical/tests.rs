@@ -1126,3 +1126,53 @@ fn a_preempted_kite_must_apply_the_actual_order_or_keep_an_unbroken_attack() {
         assert_eq!(c.last.get(&id).map(|r| r.kind.as_str()), last, "{request}");
     }
 }
+
+#[test]
+fn empty_unarmed_miner_can_offer_cover_to_a_wounded_shooter_only_on_oil() {
+    let book = compile(
+        "[VehicleTypes]\n7=CMIN\n[CMIN]\nSpeed=8\nStrength=1000\nHarvester=yes\nCrusher=yes\nCost=1400\n[APOC]\nSpeed=8\n[Gun]\nROF=48",
+    );
+    let mut v = roster();
+    // Below the healthy-tank hold threshold, so a retreat is legal.
+    v["units"][0]["health"] = json!(25);
+    v["units"][1]["type"] = json!("CMIN");
+    v["units"][1]["capabilities"] = json!(["guard", "march", "move_target"]);
+    v["units"][1]["cargo"] = json!(0);
+    v["actions"].as_array_mut().unwrap().pop();
+    v["exploredTerrain"] = json!(
+        (1..=16)
+            .map(|y| json!({"x":1,"y":y,"cells":"gggggggggggggggggggggggggggg"}))
+            .collect::<Vec<_>>()
+    );
+    let w = World::read(&v).unwrap();
+    let ids = Registry::default().advance(&w, &book);
+    let intel = Intel::read(&w, &book, Default::default());
+    let mut g = Geography::default();
+    g.update(&w);
+    for dry in [false, true] {
+        g.atlas.oil_only = dry;
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &g,
+            book: &book,
+            policy: Default::default(),
+        };
+        let mut tasks = Activity::default();
+        let mut orders = vec![];
+        let r = Combat::default().plan(&t, &mut tasks, &mut orders);
+        let diag = r.forecast.diagnostic();
+        assert_eq!(
+            r.selected,
+            if dry { 2 } else { 1 },
+            "{diag:?} {:?}",
+            r.reason
+        );
+        let rotations = diag.as_ref().unwrap()["scenes"][0]["rotations"]
+            .as_u64()
+            .unwrap();
+        assert_eq!(rotations > 0, dry, "{diag:?}");
+        assert!(tasks.assignments.is_empty());
+    }
+}
