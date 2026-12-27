@@ -132,6 +132,31 @@ pub(crate) fn response(t: &Turn) -> Reply {
     rival(t).map_or(Reply::Unknown, Reply::select)
 }
 
+/// The observed barracks must cover the actual target of the wave.
+/// This does not relax any of the commander's range or readiness gates.
+fn guards_at(p: &Estimate, seat: Cell) -> bool {
+    p.behavior
+        .watched_guard
+        .is_some_and(|b| b.d(seat) <= 16 * 16)
+        && p.foot.max(p.crowd) < 10
+        && p.ground_guns == 0
+        && p.grounds == 0
+        && p.air == 0
+        && p.ships == 0
+        && p.pressure == 0
+        && !p.behavior.pressure
+        && !p.behavior.armor
+        && p.recruits.is_none_or(|rate| rate <= 4)
+}
+
+pub(crate) fn guard_window(t: &Turn, seat: Cell) -> bool {
+    t.w.frame >= t.policy.response_from
+        && adaptive(t)
+        && t.policy.knobs.on("early-response")
+        && t.policy.knobs.on("guard-window")
+        && rival(t).is_some_and(|p| guards_at(p, seat))
+}
+
 pub(super) fn growth(t: &Turn) -> bool {
     if !adaptive(t) {
         return mechanical(t);
@@ -178,6 +203,28 @@ pub(super) fn drills(players: &[serde_json::Value]) -> bool {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn guard_window_stops_on_a_fortified_or_different_base() {
+        let mut p = Estimate::default();
+        let seat = Cell(50, 50);
+        assert!(!guards_at(&p, seat));
+        p.behavior.watched_guard = Some(Cell(66, 50));
+        assert!(guards_at(&p, seat));
+        assert!(!guards_at(&p, Cell(49, 50)));
+        p.ground_guns = 1;
+        assert!(!guards_at(&p, seat));
+        p.ground_guns = 0;
+        p.recruits = Some(6);
+        assert!(!guards_at(&p, seat));
+        p.recruits = Some(0);
+        p.behavior.pressure = true;
+        assert!(!guards_at(&p, seat));
+        p.behavior.pressure = false;
+        assert!(guards_at(&p, seat));
+        p.crowd = 10;
+        assert!(!guards_at(&p, seat));
+    }
 
     #[test]
     fn the_forward_plant_cannot_license_a_smaller_attack_on_the_capital() {
