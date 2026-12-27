@@ -11,12 +11,49 @@ pub(super) fn safe(t: &Turn, u: Object, to: Cell) -> bool {
     !t.intel.knowledge.avoid(u.pos, to) && !miner_risk_at(t, u, to)
 }
 
-pub(super) fn exposed(u: Object, ally: &Fighter, from: Cell, h: Hit) -> bool {
+// Reissuing Move clears passive targeting. An unarmed chassis loses
+// nothing by stepping, while a moving gun needs an uninterrupted pass.
+pub(super) fn moving_gun(s: Stats) -> bool {
+    [s.primary, s.secondary]
+        .into_iter()
+        .any(|slot| slot.base > 0 && slot.ground && s.mobile(slot, false))
+}
+
+fn exposed(u: Object, ally: &Fighter, from: Cell, h: Hit, gun: bool) -> bool {
     !ally.stats.air
+        && (!gun || ally.u.hp.is_some_and(|hp| hp <= 75))
         && u.pos.d(ally.u.pos) <= 36
         && h.damage > 0
         && !h.no_auto
         && point(ally.u.pos).distance(point(from)) <= h.range + 3 * SCALE
+}
+
+pub(super) fn relief(input: &tactical::Inputs, b: &Battle, f: &Fighter) -> Option<usize> {
+    let t = input.turn;
+    if !["joint", "formation", "rotation", "squads"]
+        .iter()
+        .all(|flag| t.policy.knobs.on(flag))
+    {
+        return None;
+    }
+    input
+        .slots
+        .iter()
+        .enumerate()
+        .filter(|(k, other)| {
+            !active(t, other)
+                && (b.friendly..b.actors.len()).any(|j| {
+                    exposed(
+                        f.u,
+                        other,
+                        input.objects[j].pos,
+                        b.hit(j, *k),
+                        moving_gun(f.stats),
+                    )
+                })
+        })
+        .min_by_key(|(_, other)| (other.u.hp.unwrap_or(100), f.u.pos.d(other.u.pos)))
+        .map(|(k, _)| k)
 }
 
 pub(super) fn extend<'a>(
@@ -76,9 +113,9 @@ pub(super) fn extend<'a>(
                             && stats.definitely_crushes(&e.stats)
                             && t.map.can_cross(u.pos, p)
                             && safe(t, u, p)
-                            || fighters[..regular]
-                                .iter()
-                                .any(|f| exposed(u, f, p, e.stats.hit(&f.stats))))
+                            || fighters[..regular].iter().any(|f| {
+                                exposed(u, f, p, e.stats.hit(&f.stats), moving_gun(stats))
+                            }))
                 })
                 .min_by_key(|e| u.pos.d(e.center()))
             else {
@@ -113,6 +150,7 @@ pub(super) fn menu<'a>(
     indices: &BTreeMap<&str, usize>,
     passes: &BTreeMap<Actor, Pass>,
     chosen: bool,
+    relief: bool,
 ) -> (Menu, Bindings<'a>) {
     let mut bindings = vec![(Act::Guard, Intent::Stance(f.u, "guard"))];
     let mut fire = None;
@@ -130,26 +168,31 @@ pub(super) fn menu<'a>(
         cross = Some(order.0);
         bindings.push(order);
     }
-    let aim = point(f.targets[0].t.center());
-    let mut moves = move_options(t, f);
-    moves.retain(|(act, _)| {
-        let Act::Move(p) = act else { return false };
-        let to = Cell(p.0 / SCALE, p.1 / SCALE);
-        tactical::clear(t, f.u.pos, to) && safe(t, f.u, to)
-    });
-    moves.sort_by_key(|(act, _)| match act {
-        Act::Move(p) => p.distance(aim),
-        _ => unreachable!(),
-    });
-    let step = |order: Option<&(Act, Intent)>| order.map_or(Act::Guard, |x| x.0);
-    let front = step(moves.first());
-    let back = step(moves.last());
-    bindings.append(&mut moves);
     // Move-to-object leaves autonomous fire to the turret. Seed that pass
     // first on ties, but let the same reply search prefer a shot or a swap.
     let first = cross.or(fire).unwrap_or(Act::Guard);
+    let mut scripts = [first, fire.unwrap_or(first), first, Act::Guard, first];
+    let gun = moving_gun(f.stats);
+    if !gun || relief {
+        let mut moves = move_options(t, f);
+        moves.retain(|(act, _)| {
+            let Act::Move(p) = act else { return false };
+            let to = Cell(p.0 / SCALE, p.1 / SCALE);
+            tactical::clear(t, f.u.pos, to) && safe(t, f.u, to)
+        });
+        if !gun {
+            let aim = point(f.targets[0].t.center());
+            moves.sort_by_key(|(act, _)| match act {
+                Act::Move(p) => p.distance(aim),
+                _ => unreachable!(),
+            });
+            scripts[2] = moves.first().map_or(Act::Guard, |x| x.0);
+            scripts[4] = moves.last().map_or(Act::Guard, |x| x.0);
+        }
+        bindings.append(&mut moves);
+    }
     let menu = Menu {
-        scripts: [first, fire.unwrap_or(first), front, Act::Guard, back],
+        scripts,
         legal: bindings.iter().map(|x| x.0).collect(),
     };
     (menu, bindings)

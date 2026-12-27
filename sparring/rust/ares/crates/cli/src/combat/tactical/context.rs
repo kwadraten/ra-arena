@@ -457,18 +457,7 @@ pub(super) fn evidence(combat: &Combat, b: &Battle, input: &Inputs) -> p::Contex
             .enumerate()
             .filter(|(_, f)| miners::active(t, f))
         {
-            if let Some((k, _)) = input
-                .slots
-                .iter()
-                .enumerate()
-                .filter(|(k, other)| {
-                    !miners::active(t, other)
-                        && (b.friendly..b.actors.len()).any(|j| {
-                            miners::exposed(f.u, other, input.objects[j].pos, b.hit(j, *k))
-                        })
-                })
-                .min_by_key(|(_, other)| (other.u.hp.unwrap_or(100), f.u.pos.d(other.u.pos)))
-            {
+            if let Some(k) = miners::relief(input, b, f) {
                 if c.squads[k] == 0 {
                     c.squads[k] = (1_u64 << 32) + k as u64;
                 }

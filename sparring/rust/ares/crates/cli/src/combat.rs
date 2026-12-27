@@ -886,6 +886,13 @@ fn simulate_scene<'a>(
             .filter_map(|(_, k, j)| targets.insert(j).then_some(k))
             .collect::<BTreeSet<_>>()
     };
+    let inputs = tactical::Inputs {
+        turn,
+        tasks,
+        objects: &objects,
+        profiles: &profiles,
+        slots: &slots,
+    };
     for (i, f) in slots.iter().enumerate() {
         let duty = pursuit::Duty::for_actor(turn, tasks, f.id, f.stats);
         let hard_trade = tasks.assignments.get(&f.id).is_some_and(|o| o.hard_trade);
@@ -896,6 +903,7 @@ fn simulate_scene<'a>(
                 &indices,
                 &combat.passes,
                 chosen.contains(&f.id),
+                miners::relief(&inputs, &b, f).is_some(),
             ))
         } else {
             menu(
@@ -924,13 +932,6 @@ fn simulate_scene<'a>(
         b.menus.push(m);
         bindings.push(bind);
     }
-    let inputs = tactical::Inputs {
-        turn,
-        tasks,
-        objects: &objects,
-        profiles: &profiles,
-        slots: &slots,
-    };
     let decision = match tactical::solve(
         combat,
         &b,
