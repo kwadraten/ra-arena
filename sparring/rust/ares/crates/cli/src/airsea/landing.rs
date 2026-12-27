@@ -42,10 +42,65 @@ const OFFING: i32 = 17;
 const RING: i32 = 7;
 /// Frames after which the group goes in as it is.
 const FORMING: u32 = 1_900;
+/// Frames that the group looks on from a halt at the edge of the known water.
+/// If no new water shows up by then, there is none to be found.
+const LOOK: u32 = 480;
+/// Frames without a new robot after which the group is as large as it gets.
+const LEAN: u32 = 2_700;
 /// Cells within which a robot drives over a soldier instead of shooting.
 const TREAD: i32 = 5;
 /// Contacts older than this say little about moving units.
 const STALE: u32 = 2400;
+
+/// A stop on the way to a meeting place that is not known yet.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Halt {
+    at: Cell,
+    since: u32,
+    /// Since when most of the group is there.
+    there: Option<u32>,
+}
+
+impl Halt {
+    /// The same halt goes on as long as the place hardly moves.
+    fn next(old: Option<Self>, at: Cell, there: bool, now: u32) -> Self {
+        let mut h = old.filter(|h| !afar(h.at, at, RING)).unwrap_or(Self {
+            at,
+            since: now,
+            there: None,
+        });
+        if there {
+            h.there.get_or_insert(now);
+        }
+        h
+    }
+
+    /// Whether the place will not get any better.
+    fn over(self, now: u32) -> bool {
+        self.there.is_some_and(|f| now.saturating_sub(f) >= LOOK)
+            || now.saturating_sub(self.since) >= 2 * FORMING
+    }
+}
+
+/// The size of the group and the frame of its last growth.
+fn growth(old: (usize, u32), robots: usize, now: u32) -> (usize, u32) {
+    if robots > old.0 {
+        (robots, now)
+    } else {
+        // A loss lowers the mark, or else nothing would ever count as growth.
+        (robots, old.1)
+    }
+}
+
+/// How many robots make a full group. Without ore the last one never comes,
+/// and those that are there already are all that will ever sail.
+fn quorum(full: usize, grown: (usize, u32), now: u32) -> usize {
+    if grown.0 >= SOME && now.saturating_sub(grown.1) >= LEAN {
+        SOME.min(full)
+    } else {
+        full
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Landing {
@@ -55,6 +110,8 @@ pub(super) struct Landing {
     /// Since when the group gathers off the enemy shore.
     forming: Option<u32>,
     assault: bool,
+    halt: Option<Halt>,
+    grown: (usize, u32),
     /// The place off the shore while the group still gathers there.
     rally: Option<Cell>,
     search: search::Search,
@@ -278,6 +335,12 @@ impl Landing {
         } else {
             CREW
         };
+        self.grown = growth(self.grown, robots, t.w.frame);
+        let full = if t.policy.knobs.on("lean-landing") {
+            quorum(full, self.grown, t.w.frame)
+        } else {
+            full
+        };
         let few = robots
             < if self.ready.is_some() {
                 SOME.min(full)
@@ -317,11 +380,6 @@ impl Landing {
         if let Some((rally, last)) = offing
             && !self.assault
         {
-            let since = if last {
-                *self.forming.get_or_insert(t.w.frame)
-            } else {
-                t.w.frame
-            };
             // The swimmers take twice as long, and they are worth the wait.
             let men: Vec<Cell> =
                 t.w.units
@@ -336,6 +394,17 @@ impl Landing {
                 .filter(|&p| !afar(p, rally, RING))
                 .count();
             let robots = robots + men.len();
+            self.halt = (!last).then(|| {
+                let there = formed(near, robots, 0, 0);
+                Halt::next(self.halt, rally, there, t.w.frame)
+            });
+            let last = last
+                || t.policy.knobs.on("halt-clock") && self.halt.is_some_and(|h| h.over(t.w.frame));
+            let since = if last {
+                *self.forming.get_or_insert(t.w.frame)
+            } else {
+                t.w.frame
+            };
             let engaged = ashore
                 .iter()
                 .filter(|x| {
@@ -355,6 +424,7 @@ impl Landing {
         } else if !self.sailing {
             self.assault = false;
             self.forming = None;
+            self.halt = None;
         } else {
             self.assault = true;
         }
@@ -478,6 +548,39 @@ mod tests {
     fn meeting_points_lie_between_the_guns_and_home() {
         assert_eq!(steps(60).collect::<Vec<_>>(), [17, 23, 29, 35, 41, 47]);
         assert_eq!(steps(OFFING + RING).count(), 0, "too near for a stop");
+    }
+
+    #[test]
+    fn a_halt_at_the_edge_of_the_known_water_ends() {
+        let at = Cell(96, 98);
+        let h = Halt::next(None, at, false, 1_000);
+        assert!(!h.over(1_000 + LOOK), "the group is still on its way");
+        let h = Halt::next(Some(h), Cell(98, 97), true, 2_000);
+        assert_eq!((h.at, h.since, h.there), (at, 1_000, Some(2_000)));
+        let h = Halt::next(Some(h), at, false, 2_100);
+        assert!(!h.over(1_999 + LOOK) && h.over(2_000 + LOOK));
+        // New water moves the place, and the watch starts again.
+        let h = Halt::next(Some(h), Cell(96, 98 + RING + 1), true, 3_000);
+        assert_eq!((h.since, h.there), (3_000, Some(3_000)));
+        // Some places cannot be reached at all.
+        let h = Halt::next(None, at, false, 0);
+        assert!(!h.over(2 * FORMING - 1) && h.over(2 * FORMING));
+    }
+
+    #[test]
+    fn a_group_that_stops_growing_is_full() {
+        let g = growth((12, 500), 13, 1_000);
+        assert_eq!(g, (13, 1_000));
+        let g = growth(g, 13, 2_000);
+        assert_eq!(g, (13, 1_000), "nobody new");
+        assert_eq!(quorum(CREW, g, 1_000 + LEAN - 1), CREW);
+        assert_eq!(quorum(CREW, g, 1_000 + LEAN), SOME);
+        // A lost robot that is replaced counts as growth.
+        let g = growth(growth(g, 12, 3_000), 13, 3_400);
+        assert_eq!(quorum(CREW, g, 1_000 + LEAN), CREW);
+        // A handful stays at home however long it takes.
+        assert_eq!(quorum(CREW, (SOME - 1, 0), 60_000), CREW);
+        assert_eq!(quorum(VANGUARD, (SOME, 0), 60_000), VANGUARD);
     }
 
     #[test]

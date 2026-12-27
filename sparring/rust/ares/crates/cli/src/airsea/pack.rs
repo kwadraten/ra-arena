@@ -27,11 +27,6 @@ const SCREEN: i32 = 10;
 const PARTY: i32 = 12;
 /// Cells between home and the post of the pack.
 const POST: (i32, i32) = (7, 34);
-/// Range of the planes of a carrier.
-const DECK: i32 = 25;
-/// Cells that a deck keeps to the guns on the beach. A rocket launcher reaches
-/// eighteen, but it aims at the dolphins in front first.
-const OFFSHORE: i32 = 14;
 /// Ship against planes and missiles.
 const CRUISER: &str = "AEGIS";
 const DOGS: &[&str] = &["ADOG", "DOG"];
@@ -61,6 +56,8 @@ pub(super) struct Pack {
     weak: bool,
     /// Dolphins in front of the enemy yard.
     blockade: super::blockade::Blockade,
+    decks: super::decks::Decks,
+    basin: super::basin::Basin,
     /// The ship that is being repaired.
     patient: Option<Actor>,
 }
@@ -140,7 +137,7 @@ pub(super) fn afloat(t: &Turn, e: &Target) -> bool {
 
 /// What a carrier takes down first. A house without its yard, its dock and its
 /// factories cannot replace what it loses.
-fn worth(kind: Kind, armed: bool) -> i32 {
+pub(super) fn worth(kind: Kind, armed: bool) -> i32 {
     match kind {
         Kind::ConYard => 0,
         Kind::Dock | Kind::Factory => 1,
@@ -178,14 +175,6 @@ fn felt(code: &str, full: i64) -> i64 {
     } else {
         full / 4
     }
-}
-
-/// Whether guns on the land are about to reach a ship.
-fn exposed(t: &Turn, at: Cell) -> bool {
-    t.intel
-        .targets
-        .iter()
-        .any(|e| e.enemy && e.danger > 0 && !e.stats.air && !afar(e.center(), at, OFFSHORE))
 }
 
 /// Whether a ship belongs into the yard. Once there, it stays until it is whole.
@@ -329,6 +318,10 @@ impl Pack {
         }
     }
 
+    pub(super) fn shells(&self) -> bool {
+        self.blockade.shells()
+    }
+
     /// `lead` is the shore the robots cross to at this moment.
     pub(super) fn plan<'a>(
         &mut self,
@@ -406,7 +399,11 @@ impl Pack {
             .filter(|x| x.1.code == DOLPHIN)
             .copied()
             .collect();
-        self.blockade.plan(t, &dolphins, alarm, tasks, out);
+        if let Some(x) = ships.first() {
+            self.basin.survey(t, x.1.pos);
+        }
+        self.blockade
+            .plan(t, &self.basin, &dolphins, alarm, tasks, out);
         let ships: Vec<_> = ships
             .into_iter()
             .filter(|x| !self.blockade.away(x.0))
@@ -491,64 +488,21 @@ impl Pack {
                 .count()
         });
         let siege = decks.len() >= 2 && wolves >= 4;
-        // All decks send their planes to the same house. A closer one wins
-        // against a slightly better one.
-        let house = middle.and_then(|m| {
-            t.intel
-                .targets
+        // Two decks and a screen open fire from far away. While nobody dives
+        // around here they also strike without one, so that the planes work
+        // when the screen leads the robots to the shore.
+        let alone = decks.len() >= 2 && lately == 0 && prey.is_empty();
+        let striking = (siege && screen >= 4 || alone) && {
+            let decks: Vec<_> = ships
                 .iter()
-                .filter(|e| e.enemy && e.stats.building)
-                .min_by_key(|e| {
-                    let way = m.d(e.center()).isqrt();
-                    let rank = worth(t.book.kind(e.object.code), e.danger > 0);
-                    ((way - DECK).max(0) + rank * 5, way, e.object.id)
-                })
-        });
+                .filter(|x| CAPITAL.contains(&x.1.code))
+                .map(|x| (x.0, x.1))
+                .collect();
+            self.decks.plan(t, &self.basin, &decks, tasks, out)
+        };
         for &(id, u, s) in &ships {
             let launcher = CAPITAL.contains(&u.code);
-            if launcher && siege && screen >= 4 {
-                // Two decks and a screen open fire from far away.
-                let Some(e) = house else {
-                    continue;
-                };
-                let way = u.pos.d(e.center());
-                let hit =
-                    t.w.actions(u)
-                        .find(|a| text(a, "kind") == "attack" && text(a, "target") == e.object.id)
-                        .filter(|_| way <= DECK * DECK);
-                tasks.occupied.insert(id);
-                if let Some(a) = hit {
-                    tasks.events.push("pack_siege");
-                    out.push((216, Intent::Offered(a)));
-                } else if t.policy.knobs.on("deck-shore") && exposed(t, u.pos) {
-                    // A tank on the beach sinks a deck in a minute. From here
-                    // the planes take what stands in front, guns first.
-                    let near = t
-                        .intel
-                        .targets
-                        .iter()
-                        .filter(|e| e.enemy && !e.stats.air && !afar(e.center(), u.pos, DECK))
-                        .filter_map(|e| {
-                            let a = t.w.actions(u).find(|a| {
-                                text(a, "kind") == "attack" && text(a, "target") == e.object.id
-                            })?;
-                            let key = (e.danger == 0, e.center().d(u.pos), e.object.id);
-                            Some((key, a))
-                        })
-                        .min_by_key(|x| x.0);
-                    if let Some((_, a)) = near {
-                        tasks.events.push("pack_sweep");
-                        out.push((216, Intent::Offered(a)));
-                    } else if let Some((_, p)) = self.post {
-                        tasks.events.push("pack_offshore");
-                        out.push((172, Intent::Route(u, p, false)));
-                    }
-                } else if way > (DECK - 2) * (DECK - 2)
-                    && let Some(to) = super::naval::water_step_toward(t, u.pos, e.center())
-                {
-                    tasks.events.push("pack_close_in");
-                    out.push((172, Intent::Route(u, to, false)));
-                }
+            if launcher && striking {
                 continue;
             }
             let mark = prey

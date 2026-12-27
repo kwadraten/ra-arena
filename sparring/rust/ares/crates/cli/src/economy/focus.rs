@@ -20,10 +20,15 @@ struct Line {
 
 /// Cheap items would always go first and starve the rest of the list.
 const FLOOR: i32 = 500;
+/// Money beyond the covered items that is worth starting another one with.
+const SPARE: i32 = 300;
 
 /// Which lines keep running. The first one always does: every credit that
-/// arrives has a destination.
-fn choose(lines: &[Line], cash: i32) -> Vec<bool> {
+/// arrives has a destination. With `margin` the money left over by the lines
+/// that are covered starts the next one, even if it cannot be finished yet.
+/// Otherwise one dear item that waits for its full price leaves the purse
+/// full and every line behind it idle.
+fn choose(lines: &[Line], cash: i32, margin: bool) -> Vec<bool> {
     let total = lines
         .iter()
         .fold(0_i32, |sum, l| sum.saturating_add(l.rest.max(0)));
@@ -35,8 +40,9 @@ fn choose(lines: &[Line], cash: i32) -> Vec<bool> {
     let mut runs = vec![false; lines.len()];
     let mut spent = 0_i32;
     for (n, i) in order.into_iter().enumerate() {
+        let left = cash.saturating_sub(spent);
         spent = spent.saturating_add(lines[i].rest.max(0));
-        runs[i] = n == 0 || spent <= cash;
+        runs[i] = n == 0 || spent <= cash || margin && left >= SPARE;
     }
     runs
 }
@@ -96,7 +102,11 @@ pub(super) fn plan<'a>(
             })
         })
         .collect::<Vec<_>>();
-    let runs = choose(&open.iter().map(|x| x.1).collect::<Vec<_>>(), cash);
+    let runs = choose(
+        &open.iter().map(|x| x.1).collect::<Vec<_>>(),
+        cash,
+        t.policy.knobs.on("queue-margin"),
+    );
     let mut free = Vec::new();
     for ((category, _), run) in open.into_iter().zip(runs) {
         if run {
@@ -126,29 +136,41 @@ mod tests {
     #[test]
     fn a_full_purse_runs_everything() {
         let all = [line(2_000, 3), line(900, 3), line(100, 1)];
-        assert_eq!(choose(&all, 3_000), [true, true, true]);
-        assert_eq!(choose(&all[..1], 0), [true], "nothing to choose");
-        assert!(choose(&[], 0).is_empty());
+        assert_eq!(choose(&all, 3_000, true), [true, true, true]);
+        assert_eq!(choose(&all[..1], 0, true), [true], "nothing to choose");
+        assert!(choose(&[], 0, true).is_empty());
     }
 
     #[test]
     fn an_empty_purse_finishes_the_nearest_useful_item() {
         // The factory at eighty percent against the coil that just began.
         let two = [line(400, 3), line(1_400, 3)];
-        assert_eq!(choose(&two, 0), [true, false]);
-        assert_eq!(choose(&two, 1_000), [true, false]);
-        assert_eq!(choose(&two, 1_800), [true, true]);
+        assert_eq!(choose(&two, 0, true), [true, false]);
+        assert_eq!(choose(&two, 1_000, false), [true, false]);
+        assert_eq!(choose(&two, 600, true), [true, false], "too little is left");
+        assert_eq!(choose(&two, 1_800, true), [true, true]);
     }
 
     #[test]
     fn a_stream_of_cheap_soldiers_does_not_starve_a_specialist() {
         let two = [line(100, 2), line(600, 6)];
-        assert_eq!(choose(&two, 0), [false, true]);
+        assert_eq!(choose(&two, 0, true), [false, true]);
     }
 
     #[test]
     fn urgency_beats_a_smaller_rest() {
         let two = [line(1_800, 9), line(500, 1)];
-        assert_eq!(choose(&two, 100), [true, false]);
+        assert_eq!(choose(&two, 100, true), [true, false]);
+    }
+
+    #[test]
+    fn a_dear_item_does_not_lock_up_the_purse() {
+        // A cannon almost done, a refinery and a destroyer.
+        let all = [line(340, 3), line(2_000, 4), line(930, 1)];
+        assert_eq!(choose(&all, 1_900, false), [true, false, false]);
+        assert_eq!(choose(&all, 1_900, true), [true, true, false]);
+        // The cannon keeps its money when the refinery has eaten the rest.
+        assert_eq!(choose(&all, 500, true), [true, false, false]);
+        assert_eq!(choose(&all, 2_700, true), [true, true, true]);
     }
 }

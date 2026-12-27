@@ -162,6 +162,7 @@ impl Bot {
             return Ok(vec![]);
         }
         let learn_guard = LearnGuard::start(self.learn_log.is_some());
+        self.map.atlas.shells = self.airsea.shells();
         if let Some(update) = v.get("matchInfo").filter(|v| !v.is_null()) {
             // Without --match-info retain the previous local rules and economy inputs.
             if !self.mode_only {

@@ -1,7 +1,7 @@
 //! A pack that holds the water and waits at home gives the rival time to build
 //! four siege ships at once. Dolphins that lie in front of the enemy yard sink
 //! every hull while it is alone, and the beam takes the yard down as well.
-use super::{BESIEGERS, TRANSPORT, water};
+use super::{BESIEGERS, TRANSPORT, basin::Basin, water};
 use crate::{
     combat::{Activity, Turn},
     execute::{Intent, Plan},
@@ -16,6 +16,9 @@ use std::collections::BTreeSet;
 const PARTY: usize = 6;
 /// Dolphins that follow together. Fewer stay at home and guard it.
 const RELIEF: usize = 4;
+/// Dolphins that always stay at home. A siege ship that slips past the party
+/// needs a thousand frames for the construction yard.
+const WARD: usize = 3;
 /// Dolphins below which the rest swims home.
 const LEFT: usize = 3;
 /// Cells around the party in which it answers a ship.
@@ -26,6 +29,10 @@ const LEAD: i32 = 6;
 const REST: u32 = 2_400;
 /// Reach of the beam.
 const BEAM: i32 = 6;
+/// Reach of the coils and guns on a shore.
+const COIL: i32 = 8;
+/// Frames after which the party looks for a better house.
+const LOOK: u32 = 480;
 
 #[derive(Default)]
 pub(super) struct Blockade {
@@ -33,13 +40,20 @@ pub(super) struct Blockade {
     /// Where the yard stands or stood. Its next one appears close by.
     yard: Option<Cell>,
     beaten: Option<u32>,
+    /// The house near the water that comes next, and when it was chosen.
+    coast: Option<(u32, Cell)>,
 }
 
 type Ship<'a> = (Actor, Object<'a>, Stats);
 
-/// Dolphins that belong to the party from now on.
-fn joins(party: usize, spare: usize) -> bool {
-    spare >= if party == 0 { PARTY } else { RELIEF }
+/// How many of those at home join the party now.
+fn joins(party: usize, spare: usize) -> usize {
+    let free = spare.saturating_sub(WARD);
+    if free >= if party == 0 { PARTY } else { RELIEF } {
+        free
+    } else {
+        0
+    }
 }
 
 /// Whether the party goes on. It starts with a clear lead and leaves only when
@@ -63,15 +77,20 @@ fn afar(p: Cell, q: Cell, r: i32) -> bool {
 }
 
 /// Open water from which the beam reaches a house.
-fn berth(t: &Turn, house: Cell, from: Cell) -> Option<Cell> {
+fn berth(t: &Turn, sea: &Basin, house: Cell, from: Cell) -> Option<Cell> {
     (-BEAM..=BEAM)
         .flat_map(|x| (-BEAM..=BEAM).map(move |y| Cell(house.0 + x, house.1 + y)))
-        .filter(|&c| !afar(c, house, BEAM - 1) && water(t.map, c))
+        .filter(|&c| !afar(c, house, BEAM - 1) && sea.holds(c))
         .filter(|&c| !t.intel.targets.iter().any(|e| e.object.pos == c))
         .min_by_key(|&c| (c.d(from).isqrt() + 2 * c.d(house).isqrt(), c))
 }
 
 impl Blockade {
+    /// Whether a house near the water is under attack or about to be.
+    pub(super) fn shells(&self) -> bool {
+        self.coast.is_some()
+    }
+
     /// Cells around which the pack at home does not look for these dolphins.
     pub(super) fn away(&self, id: Actor) -> bool {
         self.party.contains(&id)
@@ -81,6 +100,7 @@ impl Blockade {
     pub(super) fn plan<'a>(
         &mut self,
         t: &Turn<'_, 'a>,
+        sea: &Basin,
         dolphins: &[Ship<'a>],
         alarm: bool,
         tasks: &mut Activity,
@@ -107,20 +127,42 @@ impl Blockade {
             .filter(|c| c.fixed && docks(&c.code))
             .map(|c| c.cell)
             .min_by_key(|&p| (p.d(t.w.home), p));
-        self.yard = seen.or(told).or(self.yard);
+        let now = t.w.frame;
+        let known = seen.or(told);
+        let stands = |p: Cell| {
+            let mut houses = t.intel.targets.iter();
+            houses.any(|e| e.enemy && e.stats.building && e.center() == p)
+        };
+        // A rival that never sails has houses near the water all the same.
+        if known.is_some() || !t.policy.knobs.on("sea-shelling") {
+            self.coast = None;
+        } else if self
+            .coast
+            .is_none_or(|(at, p)| now.saturating_sub(at) >= LOOK || !stands(p))
+        {
+            let all: i64 = dolphins
+                .iter()
+                .map(|x| i64::from(strength(x.2, x.1.hp.unwrap_or(100))))
+                .sum();
+            let from = dolphins.first().map_or(t.w.home, |x| x.1.pos);
+            self.coast = coast(t, sea, all, from).map(|p| (now, p));
+        }
+        self.yard = known.or(self.coast.map(|x| x.1)).or(self.yard);
         let Some(yard) = self.yard.filter(|_| !alarm) else {
             self.party.clear();
             return;
         };
-        let now = t.w.frame;
         let rest = self.beaten.is_some_and(|at| now.saturating_sub(at) < REST);
         let fresh: Vec<&Ship> = dolphins
             .iter()
             .filter(|x| !self.party.contains(&x.0))
             .collect();
         let was = self.party.len();
-        if !rest && joins(was, fresh.len()) {
-            self.party.extend(fresh.iter().map(|x| x.0));
+        if !rest {
+            let mut fresh = fresh;
+            fresh.sort_unstable_by_key(|x| (x.1.pos.d(yard), x.0));
+            let n = joins(was, fresh.len());
+            self.party.extend(fresh.iter().take(n).map(|x| x.0));
         }
         let party: Vec<&Ship<'a>> = dolphins
             .iter()
@@ -187,7 +229,7 @@ impl Blockade {
                         214,
                         Intent::Route(
                             u,
-                            berth(t, e.center(), u.pos).unwrap_or(e.center()),
+                            berth(t, sea, e.center(), u.pos).unwrap_or(e.center()),
                             u.can("attack_march"),
                         ),
                     ),
@@ -200,11 +242,13 @@ impl Blockade {
                 .targets
                 .iter()
                 .filter(|e| e.enemy && e.stats.building)
-                .filter(|e| docks(e.object.code) || !afar(e.center(), u.pos, BEAM + 1))
+                .filter(|e| {
+                    docks(e.object.code) || e.center() == yard || !afar(e.center(), u.pos, BEAM + 1)
+                })
                 .filter(|e| !afar(e.center(), yard, 24))
                 .min_by_key(|e| {
-                    let dock = docks(e.object.code);
-                    (!dock, e.danger > 0, e.center().d(middle), e.object.id)
+                    let first = docks(e.object.code) || e.center() == yard;
+                    (!first, e.danger > 0, e.center().d(middle), e.object.id)
                 });
             if let Some(e) = house
                 && !afar(e.center(), u.pos, BEAM + 2)
@@ -215,7 +259,7 @@ impl Blockade {
                 continue;
             }
             let place = house.map_or(yard, |e| e.center());
-            if let Some(to) = berth(t, place, u.pos)
+            if let Some(to) = berth(t, sea, place, u.pos)
                 && afar(u.pos, to, 2)
             {
                 tasks.events.push("blockade_go");
@@ -223,6 +267,43 @@ impl Blockade {
             }
         }
     }
+}
+
+/// The house near the water behind the fewest guns. The party is strong enough
+/// for a coil or two, not for a row of them.
+fn coast(t: &Turn, sea: &Basin, own: i64, from: Cell) -> Option<Cell> {
+    let guns: Vec<(Cell, i64)> = t
+        .intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && e.danger > 0 && !e.stats.air && !e.stats.naval)
+        .map(|e| {
+            let full = strength(e.stats, e.object.hp.unwrap_or(100));
+            (e.center(), i64::from(full))
+        })
+        .collect();
+    t.intel
+        .targets
+        .iter()
+        .filter(|e| e.enemy && e.stats.building)
+        .filter_map(|e| {
+            let c = berth(t, sea, e.center(), from)?;
+            let load: i64 = guns
+                .iter()
+                .filter(|g| !afar(g.0, c, COIL))
+                .map(|g| g.1)
+                .sum();
+            let worth = super::pack::worth(t.book.kind(e.object.code), e.danger > 0);
+            let key = (bucket(own, load)?, worth, c.d(from), e.object.id);
+            Some((key, e.center()))
+        })
+        .min_by_key(|x| x.0)
+        .map(|x| x.1)
+}
+
+/// How hard the guns press the party, in quarters. None when it would lose.
+fn bucket(own: i64, load: i64) -> Option<i64> {
+    (own > 0 && load * 10 <= own * 7).then(|| load * 4 / own)
 }
 
 /// What the guns on the shore do to a dolphin that sings.
@@ -242,9 +323,12 @@ mod tests {
 
     #[test]
     fn a_party_leaves_together_and_gets_relief_in_groups() {
-        assert!(!joins(0, PARTY - 1) && joins(0, PARTY));
-        // One new dolphin guards the home until three more are there.
-        assert!(!joins(PARTY, 1) && joins(PARTY, RELIEF));
+        assert_eq!(joins(0, PARTY + WARD - 1), 0);
+        assert_eq!(joins(0, PARTY + WARD), PARTY);
+        // New dolphins guard the home until enough of them can follow.
+        assert_eq!(joins(PARTY, WARD + 1), 0);
+        assert_eq!(joins(PARTY, WARD + RELIEF), RELIEF);
+        assert_eq!(joins(0, 0), 0);
     }
 
     #[test]
@@ -260,6 +344,14 @@ mod tests {
     fn siege_ships_go_before_boats_and_boats_before_guns() {
         assert!(rank(false, true) < rank(true, false));
         assert!(rank(true, false) < rank(false, false));
+    }
+
+    #[test]
+    fn the_party_shells_the_weak_side_and_leaves_a_fortress_alone() {
+        assert_eq!(bucket(100, 0), Some(0));
+        assert!(bucket(100, 60) > bucket(100, 20));
+        assert_eq!(bucket(100, 71), None);
+        assert_eq!(bucket(0, 0), None, "nobody is there to sing");
     }
 
     #[test]

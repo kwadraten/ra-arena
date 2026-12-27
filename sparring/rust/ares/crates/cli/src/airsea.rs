@@ -15,8 +15,10 @@ use ares_tasks::Actor;
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+mod basin;
 mod blockade;
 mod cover;
+mod decks;
 mod ferry;
 pub(crate) mod landing;
 mod naval;
@@ -594,6 +596,11 @@ fn support(t: &Turn, p: Cell) -> bool {
 }
 
 impl AirSea {
+    /// Whether dolphins have a house of the enemy within reach.
+    pub(crate) fn shells(&self) -> bool {
+        self.pack.shells()
+    }
+
     fn observe<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
         let now = t.w.frame;
         self.cool

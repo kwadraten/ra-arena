@@ -71,6 +71,9 @@ struct Fleet {
     fort: bool,
     /// Missile sites at home.
     sams: usize,
+    /// Dolphins shell the shore. For the price of one carrier four of them do
+    /// eight times its damage, and no flak stops them.
+    shells: bool,
     /// All robots stop when their only control centre falls, and that is what
     /// a siege ship aims at first.
     spare: bool,
@@ -98,11 +101,22 @@ const RAID: [Kind; 5] = [
     Kind::Radar,
 ];
 
+/// First frame in which a silent sea means an empty one, and the frames without
+/// an enemy ship after which a lone boat may sail.
+const LULL: (u32, u32) = (10_000, 900);
+/// Frame in which a home island runs out of ore.
+const SPENT: u32 = 26_000;
 /// Last frame in which a new derrick still pays for its boat.
 const FETCH: u32 = 45_000;
 
 /// Ships that block the slip while submarines are about.
 const BIG: [&str; 3] = [CARRIER, DESTROYER, CRUISER];
+
+/// Carriers whose planes take down a coil in one wave.
+const DECKS: usize = 6;
+
+/// Dolphins that open a fort from the water.
+const SHELLS: usize = 12;
 
 /// Robots that are worth a second control centre.
 const SQUAD: usize = 4;
@@ -153,7 +167,12 @@ fn boxes(f: Fleet) -> usize {
 /// Whether the purse saves for decks. Robots that land under such guns are lost,
 /// and three of them cost as much as a carrier.
 fn saves(f: Fleet) -> bool {
-    f.fort && f.carriers < 3
+    f.fort
+        && if f.shells {
+            f.dolphins < SHELLS
+        } else {
+            f.carriers < 3
+        }
 }
 
 /// Wishes in falling priority. The purse is shared, so the order decides.
@@ -200,8 +219,11 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
         out.push((240, PILLBOX));
     }
     // Every wave that lands under such guns is lost, so the decks go first.
-    if held && f.fort && f.carriers < 4 {
-        out.push((238, CARRIER));
+    if held && f.fort && f.shells && f.dolphins < SHELLS {
+        out.push((238, DOLPHIN));
+    } else if held && f.fort && f.carriers < DECKS {
+        // Two more follow the first wave of robots.
+        out.push((if f.carriers < 4 { 238 } else { 232 }, CARRIER));
     }
     if held && f.fort && f.carriers >= 2 && !f.eye {
         out.push((239, EYE));
@@ -440,6 +462,7 @@ fn fleet(t: &Turn) -> Fleet {
                 && t.w.frame.saturating_sub(c.seen) < 3600
                 && crate::airsea::BESIEGERS.contains(&c.code.as_str())
         });
+    let fort = fort(t);
     let mut f = Fleet {
         dolphins: n(DOLPHIN),
         destroyers: n(DESTROYER),
@@ -491,7 +514,8 @@ fn fleet(t: &Turn) -> Fleet {
             0
         },
         jets: n(JET),
-        fort: fort(t),
+        fort,
+        shells: fort && t.map.atlas.shells,
         sams: n(SAM),
         besieged,
         hulls: if t.policy.knobs.on("robot-guard") && t.policy.knobs.on("robot-tanks") {
@@ -505,7 +529,15 @@ fn fleet(t: &Turn) -> Fleet {
         } else {
             0
         },
-        storm: t.policy.knobs.on("sea-storm") && t.policy.superweapons && wings(t) && n(STORM) == 0,
+        storm: t.policy.knobs.on("sea-storm")
+            && t.policy.superweapons
+            && wings(t)
+            && n(STORM) == 0
+            && affords(
+                t.w.count(crate::airsea::TRANSPORT) > 0,
+                crate::airsea::outing::crew(t),
+                t.w.cash.unwrap_or(0),
+            ),
         blind: n(ROBOT) >= WAVE
             && t.w.frame > 15_000
             && !t.intel.knowledge.contacts.iter().any(|c| c.fixed),
@@ -636,14 +668,48 @@ fn crew(stock: i64) -> usize {
 /// but rivals bring destroyers at five thousand frames. A boat without a pack
 /// is lost, and the lab comes two minutes later.
 fn fetches(t: &Turn) -> usize {
-    if rush(t) || t.w.frame > FETCH || t.w.count(crate::knowledge::PORT_CODES) == 0 {
+    if rush(t)
+        || !pays(t.w.frame, !t.map.atlas.wells.is_empty())
+        || t.w.count(crate::knowledge::PORT_CODES) == 0
+    {
         return 0;
     }
     let f = fleet(t);
-    if !f.lab || f.dolphins < pack(deep(f)) || f.robots < guard(f.hulls) {
+    if !f.lab || f.dolphins < pack(deep(f)) || f.robots < guard(f.hulls) || !calm(t) {
         return 0;
     }
     crate::airsea::outing::crew(t)
+}
+
+/// Whether a boat gets across alone. Nobody has seen an enemy ship for a while,
+/// and the time of the first submarines is over.
+pub(crate) fn calm(t: &Turn) -> bool {
+    let last = t
+        .intel
+        .knowledge
+        .contacts
+        .iter()
+        .filter(|c| !c.fixed && !crate::airsea::TRANSPORT.contains(&c.code.as_str()))
+        .filter(|c| t.book.get(&c.code, &c.category, 0, None).naval)
+        .map(|c| c.seen)
+        .max();
+    quiet(t.w.frame, last)
+}
+
+/// Whether the storm may take all the income of ten thousand frames. As long as
+/// derricks wait for a boat, the boat comes first.
+fn affords(boat: bool, derricks: usize, cash: i32) -> bool {
+    boat || derricks == 0 || cash >= 4_000
+}
+
+/// Whether a trip pays at this time. Where two derricks stand behind the base
+/// the first dolphins are worth more, until the ore at home runs out.
+fn pays(now: u32, wells: bool) -> bool {
+    now <= FETCH && (!wells || now >= SPENT)
+}
+
+fn quiet(now: u32, last: Option<u32>) -> bool {
+    now >= LULL.0 && last.is_none_or(|at| now.saturating_sub(at) >= LULL.1)
 }
 
 /// Workers that go before the ships. The first dolphins of a rival arrive at
@@ -1120,6 +1186,51 @@ mod tests {
         };
         assert!(!picks(f).contains(&CONTROL));
         assert!(picks(Fleet { spare: true, ..f }).contains(&CONTROL));
+    }
+
+    #[test]
+    fn derricks_behind_the_base_leave_the_trip_for_later() {
+        assert!(pays(11_000, false) && !pays(11_000, true));
+        assert!(pays(SPENT, true));
+        assert!(!pays(FETCH + 1, false) && !pays(FETCH + 1, true));
+    }
+
+    #[test]
+    fn the_storm_waits_for_the_boat() {
+        assert!(!affords(false, 3, 2_000));
+        assert!(affords(true, 3, 2_000) && affords(false, 0, 2_000));
+        assert!(affords(false, 3, 4_000), "enough for both");
+    }
+
+    #[test]
+    fn a_lone_boat_waits_until_the_sea_is_quiet() {
+        assert!(
+            !quiet(LULL.0 - 1, None),
+            "the first submarines are on their way"
+        );
+        assert!(quiet(LULL.0, None));
+        assert!(!quiet(20_000, Some(20_000 - LULL.1 + 1)));
+        assert!(quiet(20_000, Some(20_000 - LULL.1)));
+    }
+
+    #[test]
+    fn dolphins_open_a_fort_before_the_decks_come() {
+        let f = Fleet {
+            lab: true,
+            control: true,
+            dolphins: 6,
+            fort: true,
+            shells: true,
+            ..Default::default()
+        };
+        assert!(saves(f) && picks(f)[0] == DOLPHIN);
+        let f = Fleet {
+            dolphins: SHELLS,
+            ..f
+        };
+        assert!(!saves(f) && picks(f).contains(&CARRIER));
+        let f = Fleet { shells: false, ..f };
+        assert!(saves(f), "without them the decks go first");
     }
 
     #[test]

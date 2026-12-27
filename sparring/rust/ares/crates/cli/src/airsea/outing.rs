@@ -26,6 +26,8 @@ const SEAT: i32 = 30;
 const STUCK: u32 = 480;
 /// Frames after which the boat drives to a man who cannot reach it.
 const HAIL: u32 = 320;
+/// Frames in which everybody has left the boat.
+const STEP: u32 = 128;
 /// Guns this close to a derrick shoot the engineers.
 const GUNS: i32 = 9;
 
@@ -49,6 +51,10 @@ pub(super) struct Outing {
     /// Since when somebody tries to board in vain.
     hail: Option<u32>,
     goal: Option<Cell>,
+    /// Everybody has left the boat at this islet.
+    empty: bool,
+    /// Places in which nobody could step out.
+    bad: Vec<Cell>,
     /// Derricks that no boat could reach.
     lost: BTreeSet<Cell>,
 }
@@ -92,12 +98,13 @@ fn next(open: &[Cell], home: Cell) -> Vec<Cell> {
         .map_or(vec![], |x| x.1)
 }
 
-/// Engineers that the next trip needs. Zero when there is nothing to fetch.
+/// Engineers that the next trip needs. Zero when there is nothing to fetch. One
+/// boat goes round from islet to islet, so it takes a man for each of them.
 pub(crate) fn crew(t: &Turn) -> usize {
     if !t.policy.knobs.on("sea-oil") {
         return 0;
     }
-    next(&open(t), t.w.home).len()
+    open(t).len().min(CREW)
 }
 
 /// Whether the boat may leave.
@@ -133,6 +140,7 @@ impl Outing {
             .collect();
         let mut taken: Vec<Cell> = vec![];
         let mut waiting: Vec<(Actor, Object<'a>)> = vec![];
+        let mut stranded: Vec<(Actor, Object<'a>)> = vec![];
         for (id, u) in men {
             let site = sites
                 .iter()
@@ -142,6 +150,8 @@ impl Outing {
             let Some(site) = site.filter(|_| !t.map.land_reachable(u.pos)) else {
                 if t.map.land_reachable(u.pos) {
                     waiting.push((id, u));
+                } else {
+                    stranded.push((id, u));
                 }
                 continue;
             };
@@ -157,7 +167,7 @@ impl Outing {
             tasks.events.push("outing_take");
             out.push(match take {
                 Some(a) => (238, Intent::Offered(a)),
-                None => (220, Intent::Route(u, door(t, site, u.pos), false)),
+                None => (220, Intent::Route(u, door(t, site, u.pos, &[]), false)),
             });
         }
         let boat = t
@@ -168,6 +178,10 @@ impl Outing {
             .map(|(&id, &u)| (id, u))
             .min_by_key(|x| x.0);
         let Some((id, boat)) = boat else {
+            // Something on the way to this place sinks boats.
+            if self.phase == Phase::Sail {
+                self.lost.extend(self.goal);
+            }
             *self = Self {
                 lost: std::mem::take(&mut self.lost),
                 since: now,
@@ -187,9 +201,10 @@ impl Outing {
         // Whoever was told to board and is gone sits inside.
         let ids = &t.ids;
         let before = self.boarding.len();
-        self.boarding
-            .retain(|&r, at| ids.get(r).is_some() && now.saturating_sub(*at) < 256);
+        self.boarding.retain(|&r, _| ids.get(r).is_some());
         let gone = before - self.boarding.len();
+        // An order that led nowhere says nothing about a man on board.
+        self.boarding.retain(|_, at| now.saturating_sub(*at) < 256);
         if gone > 0 || waiting.is_empty() {
             self.hail = None;
         }
@@ -210,7 +225,9 @@ impl Outing {
                         if self.hail.is_some() { 6 } else { 3 },
                     ),
                 };
-                if afar(boat.pos, shore, room) && still < STUCK {
+                // It holds still for a man who is about to step in.
+                let near = waiting.iter().any(|(_, r)| !afar(r.pos, boat.pos, 2));
+                if afar(boat.pos, shore, room) && still < STUCK && !near {
                     if meet.is_some() {
                         tasks.events.push("outing_meet");
                     } else {
@@ -222,7 +239,10 @@ impl Outing {
                 if trip.is_empty() {
                     return;
                 }
-                if full(self.aboard, trip.len(), now.saturating_sub(self.since)) {
+                let want = reach.len().min(CREW);
+                if full(self.aboard, want, now.saturating_sub(self.since))
+                    && crate::economy::harbour::calm(t)
+                {
                     self.phase = Phase::Sail;
                     self.goal = trip.first().copied();
                     self.since = now;
@@ -230,7 +250,7 @@ impl Outing {
                     tasks.events.push("outing_sail");
                     return;
                 }
-                for (rid, r) in waiting.into_iter().take(trip.len() - self.aboard.min(2)) {
+                for (rid, r) in waiting.into_iter().take(want.saturating_sub(self.aboard)) {
                     tasks.occupied.insert(rid);
                     if self.boarding.get(&rid).is_some_and(|at| now - at < 64) {
                         continue;
@@ -254,20 +274,23 @@ impl Outing {
                     .filter(|g| reach.contains(g))
                     .or_else(|| next(&reach, boat.pos).first().copied())
                 else {
-                    self.phase = Phase::Land;
+                    // Whoever is still on board waits at home for a new place.
+                    self.phase = Phase::Load;
                     self.since = now;
                     return;
                 };
                 self.goal = Some(goal);
                 let drop = t.w.actions(boat).find(|a| a["kind"] == "unload");
                 let ashore = !water(t.map, boat.pos);
-                let near = !afar(boat.pos, goal, DOOR) || still >= STUCK / 2;
+                let near = (!afar(boat.pos, goal, DOOR) || still >= STUCK / 2)
+                    && self.bad.iter().all(|&b| afar(boat.pos, b, 1));
                 if ashore
                     && near
                     && !afar(boat.pos, goal, GROUP)
                     && let Some(a) = drop
                 {
                     self.phase = Phase::Land;
+                    self.empty = false;
                     self.since = now;
                     tasks.events.push("outing_land");
                     out.push((240, Intent::Offered(a)));
@@ -277,15 +300,54 @@ impl Outing {
                     self.goal = None;
                     self.step = Some((boat.pos, now));
                 } else {
-                    out.push((226, Intent::Route(boat, door(t, goal, boat.pos), false)));
+                    out.push((
+                        226,
+                        Intent::Route(boat, door(t, goal, boat.pos, &self.bad), false),
+                    ));
                 }
             }
             Phase::Land => {
-                if let Some(a) = t.w.actions(boat).find(|a| a["kind"] == "unload")
-                    && !water(t.map, boat.pos)
-                    && now.saturating_sub(self.since) < 256
-                {
-                    out.push((240, Intent::Offered(a)));
+                let waited = now.saturating_sub(self.since);
+                let loaded = t.w.loaded(boat);
+                if !self.empty && loaded && waited >= 256 {
+                    // A cliff or a wall. Try the other side, then give up.
+                    self.bad.push(boat.pos);
+                    if let Some(g) = self.goal
+                        && gives_up(&self.bad, g)
+                    {
+                        self.lost.insert(g);
+                    }
+                    tasks.events.push("outing_blocked");
+                }
+                self.empty |= !loaded || waited >= 256;
+                if !self.empty {
+                    if let Some(a) = t.w.actions(boat).find(|a| a["kind"] == "unload")
+                        && !water(t.map, boat.pos)
+                    {
+                        out.push((240, Intent::Offered(a)));
+                    }
+                } else if waited < STEP && !loaded {
+                    // They leave one after the other.
+                } else if !stranded.is_empty() && !reach.is_empty() && waited < PATIENCE {
+                    // One man is enough for one derrick, the others go on.
+                    for (rid, r) in stranded {
+                        tasks.occupied.insert(rid);
+                        let offer =
+                            t.w.actions(r)
+                                .find(|a| a["kind"] == "board" && a["target"] == boat.id);
+                        if let Some(a) = offer {
+                            tasks.events.push("outing_reboard");
+                            out.push((234, Intent::Offered(a)));
+                        } else {
+                            out.push((221, Intent::Route(r, boat.pos, false)));
+                        }
+                    }
+                } else if loaded && !reach.is_empty() {
+                    self.phase = Phase::Sail;
+                    self.goal = None;
+                    self.since = now;
+                    self.step = Some((boat.pos, now));
+                    tasks.events.push("outing_onward");
                 } else {
                     self.phase = Phase::Load;
                     self.aboard = 0;
@@ -298,11 +360,17 @@ impl Outing {
     }
 }
 
+/// Whether a derrick has no landing place at all.
+fn gives_up(bad: &[Cell], site: Cell) -> bool {
+    bad.iter().filter(|&&b| !afar(b, site, GROUP)).count() >= 3
+}
+
 /// A free cell beside the derrick, or the derrick itself while it is unseen.
-fn door(t: &Turn, site: Cell, from: Cell) -> Cell {
+fn door(t: &Turn, site: Cell, from: Cell, bad: &[Cell]) -> Cell {
     (-2..=3)
         .flat_map(|x| (-2..=3).map(move |y| Cell(site.0 + x, site.1 + y)))
         .filter(|&c| t.map.in_playfield(c) && t.map.visible(c) && t.map.walk(c))
+        .filter(|&c| bad.iter().all(|&b| afar(c, b, 2)))
         .min_by_key(|&c| (c.d(site) * 4 + c.d(from).isqrt(), c))
         .unwrap_or(site)
 }
@@ -340,6 +408,18 @@ mod tests {
         assert!(!meets(None, 50_000));
         assert!(!meets(Some(1_000), 1_000 + HAIL - 1));
         assert!(meets(Some(1_000), 1_000 + HAIL));
+    }
+
+    #[test]
+    fn three_closed_doors_are_enough() {
+        let site = Cell(111, 56);
+        let mut bad = vec![Cell(108, 60), Cell(50, 50), Cell(113, 60)];
+        assert!(
+            !gives_up(&bad, site),
+            "one of them belongs to another islet"
+        );
+        bad.push(Cell(109, 53));
+        assert!(gives_up(&bad, site));
     }
 
     #[test]

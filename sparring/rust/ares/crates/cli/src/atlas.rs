@@ -35,6 +35,8 @@ pub struct Atlas {
     pub(crate) wells: Vec<Cell>,
     /// Derricks on other islets that the same book lists.
     pub(crate) islets: Vec<Cell>,
+    /// Dolphins have found an enemy house near the water.
+    pub(crate) shells: bool,
     /// Bumped when a live survey replaces the fields. Zero for a snapshot.
     pub revision: u32,
 }
