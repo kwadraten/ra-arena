@@ -334,6 +334,11 @@ pub(super) fn hunt<'a>(t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a
 }
 
 impl Pack {
+    /// Whether the carriers have no house within reach.
+    pub(super) fn becalmed(&self) -> bool {
+        self.decks.becalmed()
+    }
+
     /// Sends the hurt ones to the yard while nobody shoots at them, one after
     /// the other, and returns the rest. A repair costs a fraction of a new ship.
     fn dock<'a>(

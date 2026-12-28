@@ -128,10 +128,23 @@ pub(super) struct Landing {
     lesson: lesson::Lesson,
     /// Only a few houses are left over there.
     pub(super) last: bool,
+    /// Landings that had been lost when that began.
+    before: Option<usize>,
 }
 
 /// Robots that go together against the last houses.
 const SWEEP: usize = 3;
+/// Robots that are added after every sweep that was lost. Two desolators and
+/// two towers once took ten groups of six, one after the other.
+const MORE: usize = 4;
+
+/// How many robots go against the last houses after so many lost sweeps.
+fn sweep(full: usize, lost: usize) -> usize {
+    match lost {
+        0 => full.min(SWEEP),
+        n => (SWEEP + n * MORE).min(CREW),
+    }
+}
 
 /// Whether robots wait for the men who are to clear the way.
 fn waits(men: usize, waited: u32) -> bool {
@@ -524,7 +537,17 @@ impl Landing {
         } else {
             full
         };
-        let full = if self.last { full.min(SWEEP) } else { full };
+        let lost = self.lesson.lost();
+        let before = *self.before.get_or_insert(lost);
+        if !self.last {
+            self.before = None;
+        }
+        let failed = if t.policy.knobs.on("sweep-lesson") {
+            lost.saturating_sub(before)
+        } else {
+            0
+        };
+        let full = if self.last { sweep(full, failed) } else { full };
         let few = robots
             < if self.ready.is_some() {
                 SOME.min(full)
@@ -544,7 +567,10 @@ impl Landing {
             let crew: Vec<_> = (group.iter().filter(|x| x.1.code != JET))
                 .map(|(_, u, s)| (*s, u.hp.unwrap_or(100)))
                 .collect();
-            target.is_some_and(|p| storms(&crew, &guards(t, p)))
+            // What was seen from afar has been wrong before. A group of the new
+            // size goes in any case, or nobody ever would.
+            crew.len() >= full && failed > 0
+                || failed == 0 && target.is_some_and(|p| storms(&crew, &guards(t, p)))
         };
         self.sailing = target.is_some()
             && !held
@@ -955,6 +981,14 @@ mod tests {
         assert!(!east(guards_yard("DRED", 54, Some(1_900), &off)));
         // Nobody chases a submarine that no gun of theirs can reach.
         assert_eq!(guards_yard("SUB", 40, None, &[]), None);
+    }
+
+    #[test]
+    fn every_lost_sweep_asks_for_a_larger_one() {
+        assert_eq!(sweep(CREW, 0), SWEEP);
+        assert_eq!(sweep(2, 0), 2, "never more than there are to be");
+        let sizes: Vec<usize> = (1..5).map(|n| sweep(SOME, n)).collect();
+        assert_eq!(sizes, [7, 11, CREW, CREW]);
     }
 
     #[test]

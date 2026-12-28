@@ -833,7 +833,11 @@ fn fleet(t: &Turn) -> Fleet {
     let mut f = Fleet {
         dolphins: n(DOLPHIN),
         destroyers: n(DESTROYER),
-        carriers: n(CARRIER),
+        carriers: if t.intel.becalmed {
+            usize::MAX
+        } else {
+            n(CARRIER)
+        },
         cruisers: n(CRUISER),
         robots: n(ROBOT),
         control: n(CONTROL) > 0,

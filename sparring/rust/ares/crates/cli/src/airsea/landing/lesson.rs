@@ -85,6 +85,11 @@ impl Lesson {
             .map_or(0, |(f, n)| fade(n as i64, now.saturating_sub(f)) as usize)
     }
 
+    /// Groups that did not come back.
+    pub(super) fn lost(&self) -> usize {
+        self.lost
+    }
+
     /// Whether the shore needs something heavier than robots.
     pub(super) fn repelled(&self) -> bool {
         self.lost >= 2 || self.crushed
@@ -107,7 +112,7 @@ mod tests {
         assert!(!l.repelled(), "it may have been bad luck");
         l.follow(true, 14, 1_400, 1_000, 6_000);
         assert!(l.follow(false, 2, 200, 1_000, 7_000));
-        assert!(l.repelled());
+        assert!(l.repelled() && l.lost() == 2);
         l.follow(false, 2, 200, 0, 7_000 + MEMORY);
         assert_eq!((l.repelled(), l.opposition(0, 7_000 + MEMORY)), (false, 0));
     }

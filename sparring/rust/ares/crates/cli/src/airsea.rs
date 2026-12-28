@@ -62,9 +62,9 @@ fn besieges(t: &Turn, code: &str, at: Cell) -> bool {
 }
 const CAPITAL: &[&str] = crate::knowledge::SEA_CAPITAL_CODES;
 const WARSHIPS: &[&str] = crate::knowledge::SEA_WARSHIPS_CODES;
-/// Tanks that Korea has before it starts to collect planes. The airfield is
-/// there early, and an empty one is a thousand credits asleep.
-const EARLY: usize = 1;
+/// Tanks that Korea has before it starts to collect planes. With one tank in
+/// place of four it won the same twelve games a little later.
+const EARLY: usize = 4;
 /// Cash with which the next plane of a wing is begun.
 const DOWN: i32 = 300;
 const SORTIE: &[&str] = crate::knowledge::SEA_SORTIE_CODES;
@@ -630,6 +630,11 @@ impl AirSea {
     /// Whether robots alone have failed on the other shore.
     pub(crate) fn repelled(&self) -> bool {
         self.landing.repelled()
+    }
+
+    /// Whether another carrier would only lie in front of a closed strait.
+    pub(crate) fn becalmed(&self) -> bool {
+        self.pack.becalmed()
     }
 
     /// Since when only a few houses of the enemy are left.

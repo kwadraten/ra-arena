@@ -65,6 +65,64 @@ pub(super) struct Decks {
     prey: Option<String>,
     /// Calm water around the place, with the steps to it.
     lane: BTreeMap<Cell, u32>,
+    halt: Halt,
+}
+
+/// Frames without a cell gained after which a lane counts as closed, and the
+/// frames for which that is believed.
+const STUCK: (u32, u32) = (480, 9_000);
+
+/// Water that the map shows and no ship can enter. Four carriers were told for
+/// twenty thousand frames to sail under a bridge that lets none of them pass.
+#[derive(Default)]
+struct Halt {
+    /// Where all of them stood when they last moved.
+    last: Option<(u32, Vec<Cell>)>,
+    shut: Option<(u32, BTreeSet<Cell>)>,
+}
+
+impl Halt {
+    /// `ahead` holds the cells that ships were sent to in this step. Returns
+    /// whether the lane has just turned out to be closed.
+    fn follow(
+        &mut self,
+        now: u32,
+        mut spots: Vec<Cell>,
+        ahead: &[Cell],
+        lane: &BTreeMap<Cell, u32>,
+    ) -> bool {
+        spots.sort_unstable();
+        if ahead.is_empty() {
+            self.last = None;
+            return false;
+        }
+        match &self.last {
+            Some((_, old)) if *old != spots => self.last = Some((now, spots)),
+            None => self.last = Some((now, spots)),
+            Some((since, _)) if now.saturating_sub(*since) >= STUCK.0 => {
+                self.last = None;
+                let Some(end) = ahead.iter().filter_map(|c| lane.get(c)).min() else {
+                    return false;
+                };
+                let beyond = lane.iter().filter(|x| x.1 <= end).map(|x| *x.0);
+                let (at, cells) = self.shut.get_or_insert_default();
+                *at = now;
+                cells.extend(beyond);
+                return true;
+            }
+            Some(_) => {}
+        }
+        false
+    }
+
+    fn open(&self, c: Cell) -> bool {
+        self.shut.as_ref().is_none_or(|x| !x.1.contains(&c))
+    }
+
+    /// A bridge may have fallen meanwhile.
+    fn forget(&mut self, now: u32) {
+        self.shut.take_if(|x| now.saturating_sub(x.0) >= STUCK.1);
+    }
 }
 
 /// The steps from every cell of the lane to its end.
@@ -94,24 +152,28 @@ fn steps(to: Cell, holds: impl Fn(Cell) -> bool) -> BTreeMap<Cell, u32> {
 }
 
 /// Where a deck sails to next. The short way of the engine leads past the
-/// guns: three decks were lost in a strait that calm water went around.
-fn leg(lane: &BTreeMap<Cell, u32>, from: Cell, to: Cell) -> Cell {
+/// guns: three decks were lost in a strait that calm water went around. A deck
+/// that no calm water leads to has no leg.
+fn leg(lane: &BTreeMap<Cell, u32>, from: Cell, to: Cell, cells: usize) -> Option<Cell> {
+    lane.get(&from)?;
     let mut at = from;
-    for _ in 0..LEG {
-        let Some(&way) = lane.get(&at) else {
-            return to;
-        };
+    for _ in 0..cells {
+        let way = lane[&at];
         let ahead = (-1..=1)
             .flat_map(|x| (-1..=1).map(move |y| Cell(at.0 + x, at.1 + y)))
             .filter(|c| lane.get(c).is_some_and(|&w| w < way))
             .min_by_key(|c| (lane[c], c.d(to), *c));
         let Some(c) = ahead else {
-            return to;
+            return Some(to);
         };
         at = c;
     }
-    at
+    Some(at)
 }
+
+/// Cells of a leg where the lane keeps far from every tank. The engine cuts
+/// the corners of a long one.
+const SHORT: usize = 5;
 
 /// The unit whose loss opens the way: the longest gun first, then whatever
 /// falls soonest.
@@ -227,6 +289,11 @@ fn strike<'a>(t: &Turn<'_, 'a>, u: Object<'a>, mark: Cell, seen: Option<&str>) -
 struct Shot<'a>(Intent<'a>, &'static str);
 
 impl Decks {
+    /// Whether the way is closed and nothing else is within reach.
+    pub(super) fn becalmed(&self) -> bool {
+        self.halt.shut.is_some() && self.stand.is_none()
+    }
+
     /// Whether the decks have something to do.
     pub(super) fn plan<'a>(
         &mut self,
@@ -241,6 +308,7 @@ impl Decks {
             return false;
         }
         let careful = t.policy.knobs.on("deck-shore");
+        let detour = t.policy.knobs.on("deck-detour");
         // The cell of a gun, what to keep to it, and what to keep at least.
         let guns: Vec<(Cell, i32, i32)> = t
             .intel
@@ -272,6 +340,7 @@ impl Decks {
         let calm = |c: Cell, bold: bool| {
             (guns.iter()).all(|&(g, far, near)| afar(c, g, if bold { near } else { far }))
         };
+        self.halt.forget(now);
         let bold = self.bold;
         let safe = |c: Cell| calm(c, bold);
         let hunted = |id: &str| t.intel.targets.iter().find(|e| e.object.id == id);
@@ -335,14 +404,28 @@ impl Decks {
             // Water that they reach without coming close to a gun.
             let first = (decks.iter()).min_by_key(|x| (x.1.pos.d(middle), x.0));
             let start = first.map_or(middle, |x| x.1.pos);
-            let open = |c: Cell| sea.holds(c) && (calm(c, true) || !afar(c, start, 4));
+            let halt = &self.halt;
+            let wet = |c: Cell| sea.holds(c) && halt.open(c);
+            let open = |c: Cell| wet(c) && (calm(c, true) || !afar(c, start, 4));
             let near: Option<BTreeSet<Cell>> =
                 (t.policy.knobs.on("deck-lane")).then(|| flood(start, open));
-            let reach = |c: Cell| near.as_ref().is_none_or(|l| l.contains(&c));
+            // Thirteen decks went down one after the other in one strait. The
+            // tanks on its shore were two cells short of the lane, and drove up.
+            let broad = |c: Cell| wet(c) && (calm(c, false) || !afar(c, start, 4));
+            let wide: Option<BTreeSet<Cell>> =
+                (near.is_some() && detour).then(|| flood(start, broad));
+            let lane = |bold: bool| {
+                if bold {
+                    &near
+                } else {
+                    wide.as_ref().map_or(&near, |_| &wide)
+                }
+            };
+            let reach = |c: Cell, bold: bool| lane(bold).as_ref().is_none_or(|l| l.contains(&c));
             let search = |bold: bool| {
                 let list = houses.iter().take(TRIES);
                 list.copied().find_map(|(_, p)| {
-                    let place = stand(sea, p, |c| calm(c, bold) && reach(c), middle)?;
+                    let place = stand(sea, p, |c| calm(c, bold) && reach(c, bold), middle)?;
                     Some((p, place))
                 })
             };
@@ -361,7 +444,7 @@ impl Decks {
                             && !e.stats.naval
                     });
                     prey = cull(foes, |p| {
-                        stand(sea, p, |c| calm(c, false) && reach(c), middle)
+                        stand(sea, p, |c| calm(c, false) && reach(c, false), middle)
                     });
                 }
                 let wait = if prey.is_some() { CULL } else { NERVE };
@@ -380,7 +463,7 @@ impl Decks {
                 self.mark = Some(p);
                 self.stand = Some((now, place));
             }
-            self.lane = match (&near, self.stand) {
+            self.lane = match (lane(self.bold), self.stand) {
                 (Some(near), Some((_, place))) => steps(place, |c| near.contains(&c)),
                 _ => BTreeMap::new(),
             };
@@ -424,6 +507,7 @@ impl Decks {
             self.dash = false;
         }
         let prey = self.prey.as_deref().and_then(hunted);
+        let mut ahead = vec![];
         for &(id, u) in decks {
             tasks.occupied.insert(id);
             let hit = match prey {
@@ -443,10 +527,28 @@ impl Decks {
                     out.push((216, order));
                 }
                 _ if !safe(u.pos) || afar(u.pos, place, 3) => {
+                    let cells = if detour { SHORT } else { LEG };
+                    let next = leg(&self.lane, u.pos, place, cells);
+                    if next.is_none() && detour && safe(u.pos) {
+                        // The others are on the far side of the guns.
+                        tasks.events.push("deck_wait");
+                        continue;
+                    }
+                    let next = next.unwrap_or(place);
+                    ahead.push(next);
                     tasks.events.push("deck_move");
-                    out.push((216, Intent::Route(u, leg(&self.lane, u.pos, place), false)));
+                    out.push((216, Intent::Route(u, next, false)));
                 }
                 _ => {}
+            }
+        }
+        if t.policy.knobs.on("deck-stuck") {
+            let spots = decks.iter().map(|x| x.1.pos).collect();
+            if self.halt.follow(now, spots, &ahead, &self.lane) {
+                tasks.events.push("deck_stuck");
+                self.stand = None;
+                self.mark = None;
+                self.prey = None;
             }
         }
         true
@@ -666,13 +768,117 @@ mod tests {
         let lane = steps(to, calm);
         let mut at = Cell(0, 0);
         for _ in 0..12 {
-            at = leg(&lane, at, to);
+            at = leg(&lane, at, to, SHORT).unwrap();
             assert!(calm(at), "{at:?}");
         }
         assert_eq!(at, to);
-        // Whoever is not on the lane takes the short way.
-        assert_eq!(leg(&lane, Cell(10, 3), to), to);
-        assert_eq!(leg(&BTreeMap::new(), Cell(0, 0), to), to);
+        // Whoever is not on the lane has no leg, and the caller decides.
+        assert_eq!(leg(&lane, Cell(10, 3), to, SHORT), None);
+        assert_eq!(leg(&BTreeMap::new(), Cell(0, 0), to, LEG), None);
+        // A short leg ends sooner than a long one.
+        let (near, far) = (
+            leg(&lane, Cell(0, 0), to, SHORT),
+            leg(&lane, Cell(0, 0), to, LEG),
+        );
+        assert!(lane[&near.unwrap()] > lane[&far.unwrap()]);
+    }
+
+    /// Where two decks are sent whose sea narrows between them. A soldier with
+    /// a gun stands at the narrows, or far inland.
+    fn strait(guard: i32, off: &[&str]) -> Vec<(String, Cell)> {
+        let book = crate::rules::tests::compile(
+            "[VehicleTypes]\n1=CARRIER\n[InfantryTypes]\n1=E2\n[BuildingTypes]\n1=NATECH\n\
+             [CARRIER]\nStrength=800\nNaval=yes\n[NATECH]\nStrength=500\nTechLevel=8\n\
+             [E2]\nStrength=125\nCost=100\nPrimary=Gun\n\
+             [Gun]\nDamage=15\nROF=20\nRange=4\nWarhead=W\n\
+             [W]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+        );
+        let args = off.iter().flat_map(|&k| ["--ablate".into(), k.into()]);
+        let policy = crate::options::Options::parse(args).unwrap().policy;
+        let deck = |id: &str, y: i32| {
+            json!({"id":id,"type":"CARRIER","category":"vehicle","x":1,"y":y,"health":100,
+                "capabilities":["march"]})
+        };
+        let view = json!({"tick":100,"frame":1_600,"rally":[5,5],"buildings":[],"terrain":[],
+            "units":[deck("a", 2),deck("b", 32)],"neutralBuildings":[],"production":[],
+            "actions":[],"enemies":[
+                {"id":"h","type":"NATECH","category":"building","x":30,"y":3,"health":100},
+                {"id":"m","type":"E2","category":"infantry","x":guard,"y":17,"health":100}],
+            "exploredTerrain":(0..40).map(|y| json!({"x":0,"y":y,"cells":
+                format!("{}{}", "2".repeat(8), "0".repeat(32))})).collect::<Vec<_>>()});
+        let w = World::read(&view).unwrap();
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        let ids = Registry::default().advance(&w, &book);
+        let intel = Intel::read(&w, &book, policy);
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &book,
+            policy,
+        };
+        let mut sea = Basin::default();
+        sea.survey(&t, Cell(1, 2));
+        let decks: Vec<_> = w.units.iter().map(|&u| (ids.id(u), u)).collect();
+        let mut out = vec![];
+        Decks::default().plan(&t, &sea, &decks, &mut Default::default(), &mut out);
+        out.iter()
+            .filter_map(|(_, o)| match o {
+                Intent::Route(u, to, _) => Some((u.id.to_string(), *to)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_closed_strait_is_forgotten_after_a_while() {
+        let lane: BTreeMap<Cell, u32> = (0..20).map(|y| (Cell(3, y), 20 - y as u32)).collect();
+        let mut h = Halt::default();
+        let (a, b, to) = (Cell(3, 4), Cell(4, 4), Cell(3, 9));
+        assert!(!h.follow(100, vec![a, b], &[to, to], &lane));
+        // One of them still gains a cell, and somebody without orders waits.
+        assert!(!h.follow(500, vec![Cell(3, 5), b], &[to], &lane));
+        assert!(!h.follow(900, vec![b, Cell(3, 5)], &[to], &lane), "not yet");
+        assert!(!h.follow(960, vec![b, Cell(3, 5)], &[], &lane));
+        assert!(!h.follow(1_000, vec![b, Cell(3, 5)], &[to], &lane), "anew");
+        assert!(h.follow(1_480, vec![b, Cell(3, 5)], &[to], &lane));
+        assert!(h.open(Cell(3, 8)) && !h.open(to) && !h.open(Cell(3, 19)));
+        // Later it may be tried again.
+        h.forget(1_480 + STUCK.1 - 1);
+        assert!(!h.open(to));
+        h.forget(1_480 + STUCK.1);
+        assert!(h.open(to));
+        // An order outside the lane teaches nothing.
+        let far = [Cell(50, 50)];
+        assert!(!h.follow(20_000, vec![a], &far, &lane) && !h.follow(21_000, vec![a], &far, &lane));
+        assert!(h.open(to));
+    }
+
+    #[test]
+    fn decks_that_do_not_move_look_for_other_water() {
+        let frames: Vec<u32> = (0..60).map(|i| 1_600 + i * 16).collect();
+        // The fixture never moves its deck, and the only house stays far away.
+        let tried = scouts(&frames, 0, &[]);
+        assert!(tried[0].0.is_some());
+        assert!(tried.iter().any(|x| x.0.is_none()), "{tried:?}");
+        let off = scouts(&frames, 0, &["deck-stuck"]);
+        assert!(off.iter().all(|x| x.0 == off[0].0));
+    }
+
+    #[test]
+    fn no_deck_sails_alone_through_a_guarded_strait() {
+        let sent = |x: &[(String, Cell)], id: &str| x.iter().any(|y| y.0 == id);
+        let held = strait(9, &[]);
+        assert!(sent(&held, "a") && !sent(&held, "b"), "{held:?}");
+        // The old lane ran as close as the gun reaches at this moment.
+        let old = strait(9, &["deck-detour"]);
+        assert!(sent(&old, "b"), "{old:?}");
+        // Nobody at the narrows, nobody waits.
+        let free = strait(30, &[]);
+        let to = free.iter().find(|x| x.0 == "b").expect("under way").1;
+        assert!(to.1 < 32 && !afar(to, Cell(1, 32), SHORT as i32 + 3));
     }
 
     #[test]
