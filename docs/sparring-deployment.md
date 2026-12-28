@@ -22,7 +22,7 @@
 - [Vera AI 单挑（含本席 trace）](../examples/cpp-vs-vera.json)
 - [Vera AI 一对多](../examples/cpp-vs-vera-team.json)
 
-在四张官方地图（`ice`、`hail-mary`、`egypt`、`dune`）上分别自测时，将配置中的 `map` 改为对应别名；正式帧上限对齐时使用 `maxGameMinutes: 40`。本地自测以准备好的 `runtime/cpp-bots/contestant` 或自有 C++ 机器人配置为准。
+长期天梯用 `python tools/scrimmage.py ice native-brutal` 自测，四张公开图和对角出生点见[天梯配置](evaluation.md#2-长期天梯地图与出生点)。前述遭遇战 JSON 仅用于通用调试。
 
 ## Ares
 

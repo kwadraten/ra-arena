@@ -41,6 +41,23 @@ def main():
         bundle = rival / "review/round-1"
         assert {r["player"] for r in map(json.loads, (bundle / "orders.jsonl").read_bytes().splitlines())} == {"p1", "p2"}
         native, _ = play("native", "native-brutal", "--swap")
+        for key, name, mode, pair in [
+            ("ice", "XMP32S8.MAP", "yr:battle", [1, 3]),
+            ("egypt", "TOUROFEGYPT.MAP", "yr:battle", [1, 4]),
+            ("tsunami", "XTsunami.MAP", "yr:navalwar", [0, 2]),
+            ("depth", "XMP10S4.MAP", "yr:navalwar", [1, 3]),
+        ]:
+            cmd = [*base[:2], key, "native-brutal", *base[3:], "--no-review"]
+            bad = subprocess.run([*cmd, "--waypoints", "0", "1"], cwd=ROOT, capture_output=True)
+            assert bad.returncode and b"diagonal" in bad.stderr
+            out = Path(tmp) / key
+            game = subprocess.run([*cmd, "--out", out, "--swap", "--waypoints", *map(str, pair)],
+                                  cwd=ROOT, timeout=120)
+            assert game.returncode == 2
+            config = json.loads(out.with_suffix(".json").read_bytes())
+            assert (config["map"], config["gameMode"]) == (name, mode)
+            result = json.loads((out / "results.jsonl").read_bytes())
+            assert result["status"] == "timeout" and result["waypoints"] == {"p1": pair[1], "p2": pair[0]}
         for path in (native, rival):
             snapshots = path / "review/round-1/snapshots.jsonl"
             with snapshots.open("rb") as f:

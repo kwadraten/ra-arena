@@ -8,6 +8,7 @@
     <PublishReadyToRun Condition="'$(RuntimeIdentifier)' != ''">true</PublishReadyToRun>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../examples/ladder/maps.json" LogicalName="ladder-maps.json" />
     <Compile Include="../Shared/QualificationTable.cs" Link="QualificationTable.cs" />
     <Compile Include="../Shared/MixedPolicy.cs" Link="MixedPolicy.cs" />
     <Compile Include="../Shared/WinX64BotImage.cs" Link="WinX64BotImage.cs" />

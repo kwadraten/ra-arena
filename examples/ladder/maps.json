@@ -1,0 +1,6 @@
+{
+  "ice":     { "file": "XMP32S8.MAP",      "mode": "yr:battle",   "diagonals": [[0, 6], [1, 3]] },
+  "egypt":   { "file": "TOUROFEGYPT.MAP", "mode": "yr:battle",   "diagonals": [[1, 4]] },
+  "tsunami": { "file": "XTsunami.MAP",     "mode": "yr:navalwar", "diagonals": [[0, 2], [1, 3]] },
+  "depth":   { "file": "XMP10S4.MAP",      "mode": "yr:navalwar", "diagonals": [[0, 2], [1, 3]] }
+}

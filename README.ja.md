@@ -10,13 +10,13 @@ RA Arena は、リアルタイムストラテジーゲーム『Command & Conquer
 
 ### 1 対 1 の総当たり戦（常設ラダー）
 
-- **モードとマップ** — 通常戦（`yr:battle`）と海戦（`yr:navalwar`）の 2 モードで対戦します。大会でよく使われる 1 対 1 用マップを各モード 4 枚、計 8 枚に固定しています。開発と動作テストには各モード 2 枚ずつを公開し、残りの 4 枚は非公開の評価に使います。
+- **モードとマップ** — 全 8 マップで、自動テストと公式戦の両方で対角の開始地点を使用します。公開マップは通常戦（`yr:battle`）の Ice と Tour of Egypt、海戦（`yr:navalwar`）の Tsunami と Depth Charge です。各モードの残り 2 マップは非公開の評価に使います。
 - **使用国** — エントリーごとに 1 か国（`0..8`）を選びます。ユーリ（`9`）は使用できません。
 - **対戦設定** — 1 試合の上限は **60,000 フレーム**、初期資金は **10,000** です。初期部隊はなく（`unitCount: 0`）、すべてのスーパーウェポンが有効です（`superweapons: true`）。補給箱は出現せず（`crates: false`）、移動建設車両（MCV）は再展開できます（`mcvRedeploy: true`）。
 - **採点と順位** — 公式戦では共通の Elo 方式を使い、1 対 1 を多人数用の正規化 Elo で $N=2$ として扱います。総合順位に加え、通常戦、海戦、撃破スコア、試合終了時の生存スコアの順位も個別に集計します。累計撃破スコアと終了時の生存スコアの配分は各 50% です。VERA20K の内蔵 AI もそれぞれ独立した参加者として同じランキングに入ります。他のシーズンでは各シーズンの採点規定に従います。
 - **練習相手** — 1 対 1 のベンチマークには、VERA20K 0.5.0 内蔵の Medium AI、Brutal AI、Vera AI と、主催者が提供する Ares を使います。ローカルでは他の内蔵 AI とも対戦でき、リプレイを見て戦術を研究できます。内蔵のネイティブ AI は採掘収入が通常の 1.25 倍です。
 
-[評価とテストのガイド](docs/evaluation.md) · [参加者向けプロンプト](examples/ladder/AGENT_PROMPT.md) · [1 対 1 のテスト設定](examples/cpp-vs-brutal.json)
+[評価とテストのガイド](docs/evaluation.md) · [参加者向けプロンプト](examples/ladder/AGENT_PROMPT.md) · [1 対 1 のテスト設定](examples/ladder/maps.json)
 
 **公式の再評価**は、[隔離環境の受け入れ検査](docs/cpp-linux-deployment.md)に合格した **Linux x64** マシンでのみ実施します。VERA をヘッドレスのロックステップ方式で動かし、cgroups で軽量な隔離環境を構成します。開発中のテストや Windows のローカル互換対戦はランキングの対象外です。ディレクトリの用途と提出範囲は [AGENTS.md](AGENTS.md) を参照してください。
 
@@ -35,7 +35,7 @@ export CARGO_TARGET_DIR="$PWD/target"
 cargo build --release --locked -p ra-arena-vera
 dotnet run --project dotnet/Arena -c Release -- self-test
 python3 tools/build-cpp-bot.py --bot examples/ladder/minimal-cpp-bot --out runtime/cpp-bots/contestant
-dotnet run --project dotnet/Arena -c Release -- run --config examples/cpp-vs-brutal.json --out runs/cpp-vs-brutal
+python3 tools/scrimmage.py ice native-brutal --side 8 --out runs/ladder-ice
 ```
 
 この開発用の模擬戦では、公開ルールに従うテンプレート Bot が内蔵の Brutal AI と対戦します。テンプレートの勝利は必須ではありません。勝利しなかった場合は終了コード `2` が返ることがあります。Linux では標準でプレイヤーごとに cgroups による隔離が有効になります。ローカルのコンテナに cgroups v2 への書き込み権限がない場合、信頼できるコードの機能テストに限り、`--allow-unsandboxed-cpp` を明示的に指定できます。このテストはランキングの対象外です。テスト用マップ、戦術テスト、チーム編成、時間計測、`results.jsonl` と `botWorkers` の読み方は[対戦ガイド](docs/matches.md)を参照してください。

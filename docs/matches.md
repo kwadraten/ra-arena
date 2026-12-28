@@ -60,6 +60,10 @@ $elo = "dotnet/EloService/bin/Release/net8.0/RaArenaElo.exe"
 
 ### 1v1 自测如何固定出生点
 
+**长期天梯**使用[四张公开图和指定对角线](evaluation.md#2-长期天梯地图与出生点)。运行 `python tools/scrimmage.py egypt native-brutal --waypoints 1 4`，换边加 `--swap`。天梯按地图名选模式，埃及之旅使用标准对战，深水炸弹使用海战。
+
+**第二赛季与通用调试**采用以下自选点位方式。
+
 第二赛季包运行 `python3 scrimmage.py battle native-brutal --waypoints 0 6`，仓库中使用 `python tools/scrimmage.py` 加同样参数。`--swap` 交换指定的两端，不交换国家和席位。不指定点位时采用该图的一组对角点。`--opponent-exe 路径` 可代替陪练名，限可信的 v2 二进制。脚本默认生成[赛后复盘](agent-review.md)，可加 `--no-review` 跳过。
 
 开发时可以自行选择双方出生点。先运行 `ra-arena-vera map-info --name XMP32S8.MAP --ra2-dir runtime/yr`，从 `starts` 选两个不同的编号。`startCells` 给出对应坐标。以下是冰天雪地的配置片段，`contestant` 须已在 `bots` 中声明。

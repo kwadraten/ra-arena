@@ -379,6 +379,32 @@ internal static class Program
                     { waypoints = new { p1 = pair[0], p2 = pair[1] } }), pair);
             }
             Require(draws.SetEquals([(0, 6), (6, 0), (1, 3), (3, 1)]), "Ice diagonal draws");
+            var ladder = new EloConfig { LongTermLadder = true, Maps = [] };
+            foreach (var entry in LadderMaps.Public.Values)
+                ladder.MapModes.Add(entry.File, entry.Mode);
+            for (int i = 0; i < 4; i++)
+            {
+                string file = Path.Combine(tmp, $"fixture-{i}.yrm");
+                File.WriteAllText(file, "");
+                ladder.MapModes.Add(file, i < 2 ? "yr:battle" : "yr:navalwar");
+            }
+            ladder.Maps.AddRange(ladder.MapModes.Keys);
+            LadderMaps.Validate(ladder);
+            Require(ladder.PublicMaps().Count() == 4 && !ladder.MapSummary().Contains("fixture"), "Public ladder pool");
+            foreach (string map in ladder.Maps)
+            {
+                string[] expected = map switch
+                {
+                    "XMP32S8.MAP" => ["06", "60", "13", "31"],
+                    "TOUROFEGYPT.MAP" => ["14", "41"],
+                    "XTsunami.MAP" or "XMP10S4.MAP" => ["02", "20", "13", "31"],
+                    _ => ["01", "10"],
+                };
+                var pairs = Enumerable.Range(0, 100).Select(seed => string.Concat(LadderMaps.Starts(map, seed)));
+                Require(pairs.ToHashSet().SetEquals(expected), "Ladder diagonal draws");
+            }
+            ladder.MapModes["TOUROFEGYPT.MAP"] = "yr:meatgrind";
+            Require(Throws(() => LadderMaps.Validate(ladder)), "Reject mismatched ladder mode");
             Require(ArenaRunner.IceStarts("ice", 4, 42) is null &&
                 ArenaRunner.IceStarts("egypt", 2, 42) is null, "Only ice duels use diagonal draws");
             foreach (string invalid in new[] { "{}", """{"waypoints":{"p1":0,"p2":1}}""",

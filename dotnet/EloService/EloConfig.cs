@@ -18,6 +18,7 @@ public sealed class EloConfig
     public string Mode { get; set; } = "1v1"; // "1v1" (round-robin) or "ffa"
     public int SeatsPerMatch { get; set; } = 2;
     public bool MatchMapCapacity { get; set; }
+    public bool LongTermLadder { get; set; }
     public string? Map { get; set; }
     public List<string> Maps { get; set; } = ["ice", "hail-mary", "egypt", "dune"];
     public string Rules { get; set; } = "full";
@@ -73,7 +74,8 @@ public sealed class EloConfig
         return modes.Count > 0 ? modes[rng.Next(modes.Count)] : null;
     }
 
-    public string MapSummary() => string.Join(",", ResolveMaps());
+    public IEnumerable<string> PublicMaps() => LongTermLadder ? LadderMaps.Public.Keys : ResolveMaps();
+    public string MapSummary() => string.Join(",", PublicMaps());
 
     public static EloConfig LoadOrDefault(string? path)
     {
