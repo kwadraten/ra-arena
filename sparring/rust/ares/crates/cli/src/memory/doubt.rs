@@ -41,6 +41,9 @@ pub struct Doubt {
     /// Value of the tanks that were seen and not seen to die. The memory of
     /// them fades like that of a crowd.
     pub fleet: i64,
+    /// Airships that were seen and not seen to fall. A contact in the air is
+    /// forgotten after 144 frames, and they are on the way for thousands.
+    pub ships: usize,
 }
 
 /// What was lost in sight during this step.
@@ -49,6 +52,8 @@ pub(super) struct Losses {
     pub value: BTreeMap<String, i64>,
     /// Tanks among them, by owner.
     pub tanks: BTreeMap<String, usize>,
+    /// Airships among them, by owner.
+    pub ships: BTreeMap<String, usize>,
 }
 
 #[derive(Default)]
@@ -58,6 +63,7 @@ pub(super) struct Doubts {
     tracks: BTreeSet<String>,
     /// Tanks of each rival, and the price of one.
     fleets: BTreeMap<String, (crate::headcount::Headcount, i64)>,
+    ships: BTreeMap<String, crate::headcount::Headcount>,
 }
 
 /// Whether tanks are to be expected from somebody who showed none.
@@ -67,6 +73,10 @@ fn expected(seen: bool, soviet: bool, now: u32) -> bool {
 
 fn track(c: &Contact, b: &Book) -> bool {
     c.fixed && b.get(&c.code, &c.category, 0, None).factory == "vehicle" || tank(c, b)
+}
+
+pub(super) fn ship(c: &Contact, b: &Book) -> bool {
+    !c.fixed && crate::economy::flak::airship(&b.get(&c.code, &c.category, 0, None))
 }
 
 pub(crate) fn tank(c: &Contact, b: &Book) -> bool {
@@ -152,6 +162,12 @@ impl Doubts {
             }
             let gone = lost.tanks.get(name).copied().unwrap_or(0);
             let fleet = count.update(w.frame, near, gone) as i64 * *price;
+            let aloft = (k.contacts.iter())
+                .filter(|c| c.owner == name && c.seen == w.frame && ship(c, b))
+                .count();
+            let fallen = lost.ships.get(name).copied().unwrap_or(0);
+            let ships = self.ships.entry(name.to_owned()).or_default();
+            let ships = ships.update(w.frame, aloft, fallen);
             let soviet = crate::economy::soviet(text(p, "country"));
             result.insert(
                 name.to_owned(),
@@ -160,6 +176,7 @@ impl Doubts {
                     crowd: e.crowd,
                     armored: expected(self.tracks.contains(name), soviet, w.frame),
                     fleet,
+                    ships,
                 },
             );
         }

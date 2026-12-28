@@ -11,10 +11,17 @@ use crate::{
 
 /// Cells from an own house or a man in his trench within which he is met.
 const MEET: i32 = 18;
+/// The same for artillery, and the range in cells that makes it one.
+const SIEGE: i32 = 24;
+const OUTRANGES: i32 = 14;
 /// Cells from which vehicles come.
 const CALL: i32 = 26;
 /// Tanks around him that would shoot the hounds first, and in which circle.
 const GUARD: (usize, i32) = (3, 7);
+/// Tanks that were seen this close to a launcher lately end the hunt. Three
+/// vehicles went for one while eight tanks were fifty cells away, and none of
+/// them came back to the battle at the yard.
+const ALOOF: i32 = 60;
 /// Frames in which he should be dead, and vehicles at most for that.
 const QUICK: i32 = 120;
 const PACK: usize = 4;
@@ -44,12 +51,49 @@ fn pack(rates: &[(i32, i32)]) -> Vec<usize> {
 
 /// Frames that this weapon needs for him alone, or nothing if it is useless.
 fn frames(own: &Stats, foe: &Stats, hp: i32) -> i32 {
-    let hit = own.primary.damage(foe);
+    // Missiles leave the car in pairs. Counted singly they took too long, and
+    // no car was ever ordered.
+    let hit = own.primary.damage(foe) * own.primary.burst.max(1);
     if hit <= 0 || own.primary.reload <= 0 || own.primary.range < 4 * 256 {
         return 0;
     }
     let left = (foe.full * hp / 100).max(1);
     (left + hit - 1) / hit * own.primary.reload
+}
+
+/// Whether this shoots so far that nobody at home reaches it. One rocket
+/// launcher stood alone seventeen cells from the yard for 4,000 frames, broke
+/// a Grand Cannon and the yard, and nine men with missiles lay beside them.
+fn artillery(s: &Stats) -> bool {
+    !s.air && !s.building && !s.naval && s.primary.range >= OUTRANGES * 256
+}
+
+/// Whether vehicles go for him, and from how far.
+pub(crate) fn preys(t: &Turn, e: &crate::strategic::Target) -> Option<i32> {
+    match e.object.category {
+        "infantry" if eruption::erupts(&e.stats) => Some(MEET),
+        "vehicle" if t.policy.knobs.on("rocket-hunt") && artillery(&e.stats) => Some(SIEGE),
+        _ => None,
+    }
+    .filter(|_| e.enemy)
+}
+
+/// Whether a column is so near that the vehicles are needed at home.
+fn crowded(prey: Cell, tanks: &[Cell]) -> bool {
+    let near = tanks.iter().filter(|p| p.d(prey) <= ALOOF * ALOOF);
+    near.count() >= GUARD.0
+}
+
+/// Whether his weapon does no harm to this vehicle that would matter. Rockets
+/// that take seconds to land miss everything that drives.
+fn harmless(own: &Stats, foe: &Stats) -> bool {
+    artillery(foe) || foe.primary.damage(own).max(0) * SCRATCH <= 2 * own.full.max(1)
+}
+
+/// Whether two of these kill him before they are in danger.
+pub(crate) fn fits(own: &Stats, foe: &Stats) -> bool {
+    let need = frames(own, foe, 100);
+    !own.air && own.primary.ground && need > 0 && need <= 2 * QUICK && harmless(own, foe)
 }
 
 impl Commander {
@@ -62,18 +106,24 @@ impl Commander {
             .filter(|u| self.trench.holds(u.id))
             .map(|u| u.pos)
             .collect();
-        let close = |p: Cell| {
+        let close = |p: Cell, r: i32| {
             let mut places = t.w.bases.iter().map(|b| b.pos).chain(men.iter().copied());
-            places.any(|q| q.d(p) <= MEET * MEET)
+            places.any(|q| q.d(p) <= r * r)
         };
+        let tanks: Vec<Cell> = (t.intel.knowledge.contacts.iter())
+            .filter(|c| !c.fixed && crate::memory::tank(c, t.book))
+            .filter(|c| !artillery(&t.book.get(&c.code, &c.category, 0, None)))
+            .map(|c| c.cell)
+            .collect();
         let mut prey: Vec<&crate::strategic::Target> = (t.intel.targets.iter())
-            .filter(|e| e.enemy && e.object.category == "infantry")
-            .filter(|e| eruption::erupts(&e.stats) && close(e.center()))
+            .filter(|e| preys(t, e).is_some_and(|r| close(e.center(), r)))
+            .filter(|e| !artillery(&e.stats) || !crowded(e.center(), &tanks))
             .filter(|e| {
                 let guards = t.intel.targets.iter().filter(|g| {
                     g.enemy
                         && g.object.category == "vehicle"
                         && !g.miner
+                        && !artillery(&g.stats)
                         && g.danger > 0
                         && g.center().d(e.center()) <= GUARD.1 * GUARD.1
                 });
@@ -95,8 +145,7 @@ impl Commander {
                     continue;
                 }
                 let s = a.unit_profile(t, id, u);
-                let harm = e.stats.primary.damage(&s).max(0) * SCRATCH;
-                if !s.air && s.primary.ground && harm <= 2 * s.full.max(1) {
+                if !s.air && s.primary.ground && harmless(&s, &e.stats) {
                     free.push((id, u, s));
                 }
             }
@@ -135,7 +184,68 @@ mod tests {
         assert_eq!(pack(&[tank; 6]).len(), PACK, "nobody else is here");
         assert_eq!(pack(&[(50, 25), missile]), [0], "a gunner does it alone");
         assert!(pack(&[(150, (CALL + 1) * (CALL + 1)), (0, 9)]).is_empty());
+        let v3 = Cell(79, 56);
+        let column = [Cell(134, 77), Cell(133, 76), Cell(132, 74)];
+        assert!(crowded(v3, &column), "they will be here in 500 frames");
+        assert!(!crowded(v3, &column[..2]));
+        assert!(!crowded(Cell(60, 60), &column));
         // One beside him is worth more than a faster one far away.
         assert_eq!(pack(&[(80, 400), (120, 4)]), [1]);
+    }
+
+    /// Where a vehicle in front of a yard at column fifty is sent. `foes` are
+    /// the columns of desolators and of tanks.
+    fn sent(code: &str, foes: (&[i32], &[i32]), options: &[&str]) -> Option<i32> {
+        let book = crate::rules::tests::compile(
+            "[VehicleTypes]\n1=FV\n2=MTNK\n[FV]\nCost=600\nStrength=200\nArmor=light\nSpeed=10\nWeapon1=Missile\n\
+             [MTNK]\nCost=700\nStrength=300\nArmor=heavy\nSpeed=7\nPrimary=Gun\n[Missile]\nRange=6\nROF=50\nDamage=25\nBurst=2\nWarhead=HE\n\
+             [HE]\nVerses=100%,100%,100%,70%,70%,35%,75%,40%,20%,100%,100%\n[Gun]\nRange=5\nROF=60\nDamage=65\nWarhead=AP\n\
+             [AP]\nVerses=10%,10%,15%,100%,100%,100%,60%,40%,30%,100%,100%\n[InfantryTypes]\n1=DESO\n[DESO]\nCost=600\nStrength=150\nArmor=plate\n\
+             Speed=4\nDeployer=yes\nDeployFire=yes\nPrimary=Beam\nSecondary=Field\n[Beam]\nRange=6\nROF=50\nDamage=125\nWarhead=Rad\n\
+             [Rad]\nVerses=100%,100%,100%,20%,15%,10%,0%,0%,0%,100%,100%\n[Field]\nRange=1\nROF=90\nDamage=1\nRadLevel=500\nWarhead=Site\n\
+             [Site]\nRadiation=yes\nCellSpread=8\nVerses=100%,100%,100%,20%,15%,10%,0%,0%,0%,100%,100%\n[BuildingTypes]\n1=GACNST\n[GACNST]\nConstructionYard=yes",
+        );
+        let foe = |i: usize, code: &str, category: &str, x: i32| serde_json::json!({"id":format!("{code}{i}"),"owner":"red","type":code,"category":category,"x":x,"y":50 + i as i32,"health":100});
+        let mut enemies: Vec<_> = (foes.0.iter().enumerate())
+            .map(|(i, x)| foe(i, "DESO", "infantry", *x))
+            .collect();
+        enemies.extend((foes.1.iter().enumerate()).map(|(i, x)| foe(i, "MTNK", "vehicle", *x)));
+        let v = serde_json::json!({"tick":600,"frame":9600,"rally":[50,50],"terrain":[],"neutralBuildings":[],
+            "units":[{"id":"c","type":code,"category":"vehicle","x":56,"y":50,"health":100}],
+            "buildings":[{"id":"y","type":"GACNST","category":"building","x":50,"y":50,"health":100}],
+            "enemies":enemies,"maxOrdersPerStep":64,"production":[],"actions":[],
+            "economy":{"credits":900,"powerOutput":100,"powerDrain":50}});
+        let w = World::read(&v).unwrap();
+        let options = crate::options::Options::parse(options.iter().map(|&x| x.into()));
+        let policy = options.unwrap().policy;
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        let intel = crate::strategic::Intel::read(&w, &book, policy);
+        let ids = crate::tracking::Registry::default().advance(&w, &book);
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &book,
+            policy,
+        };
+        let mut out = Plan::new();
+        Commander::default().hound(&t, &mut Activity::default(), &mut out);
+        out.into_iter().find_map(|(_, o)| match o {
+            Intent::Route(_, p, _) => Some(p.0),
+            _ => None,
+        })
+    }
+
+    #[test]
+    fn a_car_meets_him_when_he_comes_without_his_tanks() {
+        assert_eq!(sent("FV", (&[63], &[]), &[]), Some(63));
+        assert_eq!(sent("FV", (&[63], &[64; 3]), &[]), None, "well guarded");
+        assert_eq!(sent("FV", (&[90], &[]), &[]), None, "far away");
+        assert_eq!(sent("FV", (&[], &[63]), &[]), None, "a tank");
+        // A tank helps as well, it only takes longer.
+        assert_eq!(sent("MTNK", (&[63], &[]), &[]), Some(63));
+        assert_eq!(sent("FV", (&[63], &[]), &["--ablate", "hounds"]), None);
     }
 }

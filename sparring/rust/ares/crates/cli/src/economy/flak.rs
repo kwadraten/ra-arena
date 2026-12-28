@@ -4,7 +4,7 @@
 //! one of sixteen games, counted as an air force each time, and the house
 //! paid a thousand credits for missiles while nine heavy tanks were coming.
 use super::*;
-use crate::rules::Stats;
+use crate::{combat::Activity, production::Production, rules::Stats};
 
 /// One site answers aircraft worth this much.
 const SHARE: i64 = 2_000;
@@ -30,6 +30,88 @@ fn sites(value: i64) -> usize {
     (((value + SHARE - 1) / SHARE).max(1) as usize).min(MOST)
 }
 
+/// Sites that shoot at aircraft.
+const SITES: [&str; 3] = ["NASAM", "NAFLAK", "YAGGUN"];
+/// Hit points of an aircraft that no soldier brings down before it drops bombs.
+const HULL: i32 = 1_000;
+
+/// One airship was seen 3,000 frames before it arrived. Nothing was built
+/// against it, and it took the yard, the war factory and five more houses. The
+/// men shot it down to a quarter of its hull, so two sites would have done it.
+pub(crate) fn airship(s: &Stats) -> bool {
+    s.air && s.full >= HULL && raider(s, true)
+}
+
+/// Airships that are on their way as far as we know.
+pub(super) fn ships(t: &Turn) -> usize {
+    if !t.policy.knobs.on("airship") {
+        return 0;
+    }
+    let k = &t.intel.knowledge;
+    k.doubts.values().map(|d| d.ships).sum()
+}
+
+/// Sites against them that are missing. Two sites shoot down the first one
+/// before it has crossed the last ten cells and another house.
+fn missing(t: &Turn) -> usize {
+    let sites = |b: &&Object| SITES.contains(&b.code);
+    let standing = t.w.bases.iter().filter(sites).count();
+    match ships(t) {
+        0 => 0,
+        n => (n + 1).min(MOST).saturating_sub(standing),
+    }
+}
+
+/// A site without current does not shoot.
+fn dark(t: &Turn) -> bool {
+    t.w.surplus.is_some_and(|v| v < 50)
+}
+
+/// Whether this comes before every other purchase.
+pub(super) fn urgent(t: &Turn, code: &str) -> bool {
+    (SITES.contains(&code) || t.book.kind(code) == Kind::Power && dark(t)) && missing(t) > 0
+}
+
+/// What to order against them.
+pub(super) fn requests(t: &Turn, p: &Production) -> Vec<(u8, String)> {
+    if missing(t) == 0 {
+        return Vec::new();
+    }
+    let offer = |fits: &dyn Fn(&str) -> bool| {
+        (t.w.offers.iter())
+            .filter(|x| x["kind"] == "produce")
+            .map(|x| text(x, "type"))
+            .filter(|c| fits(c) && !p.requested(c))
+            .min_by_key(|c| (t.book.get(c, "building", 0, None).price, *c))
+            .map(str::to_owned)
+    };
+    let site = offer(&|c| SITES.contains(&c)).map(|c| (245, c));
+    let plant = offer(&|c| dark(t) && t.book.kind(c) == Kind::Power).map(|c| (246, c));
+    plant.into_iter().chain(site).collect()
+}
+
+/// Takes another gun off the slip. The refund is full.
+pub(super) fn clear_slip<'a>(t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
+    if missing(t) == 0 {
+        return;
+    }
+    let gun = list(t.w.view, "production").iter().find(|q| {
+        text(q, "category") == "defense"
+            && !SITES.contains(&text(q, "type"))
+            && q["state"] != "ready"
+            && num(q, "progress").unwrap_or(100) < focus::NEARLY
+    });
+    let Some(code) = gun.map(|q| text(q, "type")) else {
+        return;
+    };
+    if let Some(x) = (t.w.offers.iter())
+        .find(|x| x["kind"] == "cancel" && x["category"] == "defense" && x["type"] == code)
+    {
+        out.push((251, Offered(x)));
+        a.events.push("flak_slip_cleared");
+    }
+}
+
 /// The number of sites that the base should have now.
 pub(super) fn wanted(t: &Turn) -> usize {
     let known = t.intel.knowledge.contacts.iter().filter_map(|c| {
@@ -37,7 +119,9 @@ pub(super) fn wanted(t: &Turn) -> usize {
         (!c.fixed && raider(&s, true) && !crate::knowledge::transient(&c.code))
             .then_some(i64::from(s.price))
     });
-    sites(known.sum())
+    let ships = ships(t);
+    let fleet = if ships > 0 { (ships + 1).min(MOST) } else { 0 };
+    sites(known.sum()).max(fleet)
 }
 
 #[cfg(test)]
@@ -66,5 +150,83 @@ mod tests {
     fn a_site_for_every_few_planes() {
         assert_eq!((sites(0), sites(1_200), sites(2_000)), (1, 1, 1));
         assert_eq!((sites(3_600), sites(12_000)), (2, 3));
+    }
+
+    /// What is ordered, and whether the gun on the slip makes way for it, when
+    /// an aircraft was seen `ago` frames before and then left sight.
+    fn alarm(
+        code: &str,
+        ago: u32,
+        sites: usize,
+        power: i32,
+        options: &[&str],
+    ) -> (Vec<String>, bool) {
+        let book = crate::rules::tests::compile(
+            "[VehicleTypes]\n1=ZEP\n[ZEP]\nCost=2000\nStrength=2000\nArmor=medium\nSpeed=5\nPrimary=Bomb\nBalloonHover=yes\nConsideredAircraft=yes\n\
+             [InfantryTypes]\n1=JUMPJET\n[JUMPJET]\nCost=600\nStrength=125\nPrimary=Bomb\nJumpJet=yes\nConsideredAircraft=yes\n\
+             [Bomb]\nDamage=250\nROF=50\nRange=2\nWarhead=HE\n[HE]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n\
+             [BuildingTypes]\n1=GACNST\n2=NASAM\n3=GAPOWR\n4=GTGCAN\n[GACNST]\nConstructionYard=yes\n[NASAM]\nCost=1000\nIsBaseDefense=yes\n\
+             [GAPOWR]\nCost=800\nPower=200\n[GTGCAN]\nCost=2000\nIsBaseDefense=yes",
+        );
+        let category = if code == "ZEP" { "vehicle" } else { "infantry" };
+        let foe = serde_json::json!([{"id":"z","owner":"red","type":code,"category":category,"x":70,"y":20}]);
+        let made =
+            |c: &str, k: &str| serde_json::json!({"id":c,"kind":"produce","type":c,"category":k});
+        let view = |frame: u32, enemies: serde_json::Value| {
+            let mut houses = vec![
+                serde_json::json!({"id":"y","type":"GACNST","category":"building","x":20,"y":20,"health":100}),
+            ];
+            houses.extend((0..sites).map(|i| {
+                serde_json::json!({"id":format!("s{i}"),"type":"NASAM","category":"defense","x":24+i,"y":20,"health":100})
+            }));
+            serde_json::json!({"tick":frame/16,"frame":frame,"rally":[20,20],"units":[],"terrain":[],"neutralBuildings":[],
+                "buildings":houses,"enemies":enemies,"maxOrdersPerStep":64,
+                "players":[{"name":"blue","own":true,"human":true},{"name":"red","own":false,"human":true,"country":"Russians"}],
+                "actions":[made("NASAM","defense"),made("GAPOWR","building"),
+                    {"id":"stop","kind":"cancel","type":"GTGCAN","category":"defense"}],
+                "production":[{"type":"GTGCAN","category":"defense","state":"building","progress":30}],
+                "economy":{"credits":1200,"powerOutput":power,"powerDrain":100}})
+        };
+        let options = crate::options::Options::parse(options.iter().map(|&x| x.into()));
+        let policy = options.unwrap().policy;
+        let mut memory = crate::memory::Memory::default();
+        let mut result = (Vec::new(), false);
+        for (frame, enemies) in [(9_600, foe), (9_600 + ago, serde_json::json!([]))] {
+            let v = view(frame, enemies);
+            let w = World::read(&v).unwrap();
+            let mut map = crate::geography::Geography::default();
+            map.update(&w);
+            let mut intel = crate::strategic::Intel::read(&w, &book, policy);
+            memory.observe(&w, &map, &book, &mut intel, policy);
+            let ids = crate::tracking::Registry::default().advance(&w, &book);
+            let t = Turn {
+                w: &w,
+                ids: &ids,
+                intel: &intel,
+                map: &map,
+                book: &book,
+                policy,
+            };
+            let mut out = Plan::new();
+            clear_slip(&t, &mut Activity::default(), &mut out);
+            let orders = requests(&t, &Production::default());
+            result = (orders.into_iter().map(|x| x.1).collect(), !out.is_empty());
+        }
+        result
+    }
+
+    #[test]
+    fn an_airship_out_of_sight_is_still_on_its_way() {
+        let nothing = (Vec::<String>::new(), false);
+        let site = (vec!["NASAM".to_owned()], true);
+        assert_eq!(alarm("ZEP", 1_600, 0, 300, &[]), site);
+        assert_eq!(alarm("ZEP", 1_600, 1, 300, &[]), site);
+        let dark = alarm("ZEP", 1_600, 0, 100, &[]).0;
+        assert_eq!(dark, ["GAPOWR", "NASAM"], "no current, no missiles");
+        assert_eq!(alarm("ZEP", 1_600, 2, 300, &[]), nothing, "enough");
+        assert_eq!(alarm("ZEP", 9_000, 0, 300, &[]), nothing, "old news");
+        assert_eq!(alarm("JUMPJET", 160, 0, 300, &[]), nothing);
+        let off = ["--ablate", "airship"];
+        assert_eq!(alarm("ZEP", 1_600, 0, 300, &off), nothing);
     }
 }

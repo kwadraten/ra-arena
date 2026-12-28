@@ -295,11 +295,13 @@ pub(super) fn clear_belt<'a>(t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<
         (text(q, "category") == "vehicle"
             && q["state"] != "ready"
             && done < focus::NEARLY
-            && price * done / 100 <= SUNK
-            && (light(t, code) || spare_worker(t, code)))
+            && (price * done / 100 <= SUNK
+                && (light(t, code) || spare_worker(t, code))
+                && short(t)
+                || price * done / 100 <= kennel::SUNK && kennel::yields(t, code)))
         .then_some(code)
     });
-    let Some(code) = found.filter(|_| short(t)) else {
+    let Some(code) = found else {
         return;
     };
     if let Some(x) = (t.w.offers.iter())
@@ -321,10 +323,14 @@ fn light(t: &Turn, code: &str) -> bool {
         && !t.book.has_role(code, Role::Mcv)
         && !heavy(t, code, "vehicle")
         && !raided(t)
+        && kennel::wanted(t) != Some(code)
 }
 
 /// Rival aircraft that shoot. A spy plane is no reason for flak.
 fn raided(t: &Turn) -> bool {
+    if flak::ships(t) > 0 {
+        return true;
+    }
     t.intel.knowledge.contacts.iter().any(|c| {
         let s = t.book.get(&c.code, &c.category, 0, None);
         let armed = if flak::strict(t) {

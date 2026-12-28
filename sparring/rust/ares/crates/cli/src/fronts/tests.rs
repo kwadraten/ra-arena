@@ -970,6 +970,37 @@ fn compact_push_draws_local_reserves_and_infantry_to_a_supported_line() {
 }
 
 #[test]
+fn closed_ranks_do_not_form_another_line_at_the_next_house() {
+    let mut v = troops(4);
+    v["enemies"] = json!(
+        (0..8)
+            .map(|i| enemy(i, 24, 14 + i as i32))
+            .collect::<Vec<_>>()
+    );
+    let events = |options: &[&str], front: Option<Cell>| {
+        let mut seen = Vec::new();
+        with_map(&v, options, |t| {
+            let members = (t.ids.units.iter())
+                .map(|(&id, &u)| Member {
+                    id,
+                    u,
+                    s: t.book.profile(u),
+                })
+                .collect::<Vec<_>>();
+            let mut a = Activity::default();
+            line::assign(t, &members, &mut a, &mut line::Standoff::default(), front);
+            seen = a.events.clone();
+        });
+        seen
+    };
+    let yard = Some(Cell(5, 19));
+    assert_eq!(events(&[], None), ["armor_line"]);
+    assert_eq!(events(&[], yard), ["one_line"]);
+    assert_eq!(events(&[], Some(Cell(80, 19))), ["armor_line"], "far away");
+    assert_eq!(events(&["--ablate", "one-line"], yard), ["armor_line"]);
+}
+
+#[test]
 fn fixed_chokepoints_persist_for_the_objective_and_prefer_lane_cells() {
     use crate::navigation::corridors::Lane;
     let v = troops(4);

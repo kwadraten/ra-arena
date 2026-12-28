@@ -386,6 +386,7 @@ impl Memory {
         let mut destroyed_by_owner: BTreeMap<String, i64> = BTreeMap::new();
         let mut fallen: BTreeMap<String, usize> = BTreeMap::new();
         let mut wrecks: BTreeMap<String, usize> = BTreeMap::new();
+        let mut downed: BTreeMap<String, usize> = BTreeMap::new();
         for (j, p) in self.last.iter().enumerate() {
             if used.contains(&j) || defeated.contains(p.owner.as_str()) || k.contacts.len() == LIMIT
             {
@@ -437,6 +438,9 @@ impl Memory {
                 }
                 if inside && watched && tank(p, b) {
                     *wrecks.entry(p.owner.clone()).or_default() += 1;
+                }
+                if inside && watched && doubt::ship(p, b) {
+                    *downed.entry(p.owner.clone()).or_default() += 1;
                 }
             }
             let mut old = p.clone();
@@ -515,6 +519,7 @@ impl Memory {
                 let losses = doubt::Losses {
                     value: destroyed_by_owner,
                     tanks: wrecks,
+                    ships: downed,
                 };
                 k.doubts = self.doubts.update(w, g, &k, b, &losses, config);
             }

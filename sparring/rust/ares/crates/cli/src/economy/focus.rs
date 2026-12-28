@@ -105,6 +105,9 @@ pub(super) fn weight(t: &Turn, m: &Investment, code: &str, category: &str, press
         _ if crate::raiders::urgent(t, code) || crate::swarm::urgent(t, code) => (8, 8),
         _ if insurance::urgent(t, code) => (8, 8),
         _ if armor::urgent(t, code) => (8, 8),
+        _ if flak::urgent(t, code) => (10, 10),
+        // The men die at the door until he is dead.
+        _ if kennel::wanted(t) == Some(code) => (10, 10),
         _ if m.landing_gun() == Some(code) => (9, 9),
         _ if armor::pending(t, code) => (5, 5),
         Kind::Refinery

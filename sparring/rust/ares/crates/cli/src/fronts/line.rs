@@ -76,8 +76,23 @@ fn odds(t: &Turn, line: &[Member], enemy: Cell) -> u32 {
     own.against(&foe).0
 }
 
-pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity, standoff: &mut Standoff) {
+/// Cells around the house of the closed ranks in which nobody forms a line of
+/// his own.
+const FRONT: i32 = 26;
+
+/// `front` is the house before which the ranks are closed. Three tanks and
+/// three cars once formed a line at a refinery ten cells beside it. They met
+/// eight heavy tanks alone and were gone after 500 frames, and the men with
+/// missiles lay out of range.
+pub(super) fn assign(
+    t: &Turn,
+    members: &[Member],
+    a: &mut Activity,
+    standoff: &mut Standoff,
+    front: Option<Cell>,
+) {
     let k = t.policy.knobs;
+    let front = front.filter(|_| k.on("one-line"));
     if !k.on("armor-line") || !k.on("formation") || !k.on("micro") || a.race.is_some() {
         return;
     }
@@ -125,6 +140,10 @@ pub(super) fn assign(t: &Turn, members: &[Member], a: &mut Activity, standoff: &
             continue;
         }
         handled.push(enemy);
+        if front.is_some_and(|p| p.d(enemy) <= FRONT * FRONT) {
+            a.events.push("one_line");
+            continue;
+        }
         // Prefer cover that can contribute to this contact. A lone distant
         // turret cannot pull a field army away from its own engagement.
         let posts =

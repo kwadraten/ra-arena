@@ -27,7 +27,7 @@ const COLUMN: usize = 3;
 /// Places of the desolators ahead of the foremost gun.
 const AHEAD: i32 = 2;
 
-pub(super) fn erupts(s: &Stats) -> bool {
+pub(crate) fn erupts(s: &Stats) -> bool {
     s.deployer && s.deploy_fire && s.deployed.radiates() && s.deployed.radius > 0
 }
 

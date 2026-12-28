@@ -24,7 +24,7 @@ mod firing;
 mod flank;
 mod formation;
 mod glance;
-mod hounds;
+pub(crate) mod hounds;
 mod line;
 mod mass;
 mod massing;
@@ -1185,7 +1185,8 @@ impl Commander {
         }
         members.extend(closed);
         members.sort_unstable_by_key(|m| m.id);
-        line::assign(t, &members, a, &mut self.standoff);
+        let front = self.ranks.front().map(|f| f.0);
+        line::assign(t, &members, a, &mut self.standoff, front);
         members.extend(parked);
         members.sort_unstable_by_key(|m| m.id);
         formation::place(self, t, &members, &mut a.assignments, anchor);

@@ -23,6 +23,7 @@ mod grid;
 pub(crate) mod harbour;
 mod industry;
 mod insurance;
+mod kennel;
 mod lifeline;
 mod liquidate;
 mod muster;
@@ -701,6 +702,7 @@ pub fn plan<'a>(
     harbour::release(turn, market, tasks, out);
     armor::clear_lane(turn, tasks, out);
     armor::clear_belt(turn, tasks, out);
+    flak::clear_slip(turn, tasks, out);
     let plant = grid::plan(turn, market, production, tasks, out);
     let focus = focus::plan(turn, market, production, tasks, out);
     for &a in &w.offers {
@@ -799,6 +801,16 @@ pub fn plan<'a>(
     }
     if let Some((priority, code)) = insurance::request(turn, production) {
         requests.push(Request { priority, code });
+    }
+    for (priority, code) in flak::requests(turn, production) {
+        requests.push(Request { priority, code });
+    }
+    if let Some(code) = kennel::wanted(turn).filter(|c| !production.requested(c)) {
+        let code = code.to_owned();
+        requests.push(Request {
+            priority: 246,
+            code,
+        });
     }
     if let Some((priority, code)) = armor::request(turn, production) {
         requests.push(Request { priority, code });
@@ -951,6 +963,7 @@ pub fn plan<'a>(
     use crate::campaign::{Country, Opening, Phase};
     use crate::memory::Strategy;
     let air = directive.counter == Strategy::Air
+        || flak::ships(turn) > 0
         || turn.intel.targets.iter().any(|t| {
             t.enemy
                 && t.stats.air
@@ -1729,6 +1742,7 @@ pub fn plan<'a>(
         });
     }
     requests.retain(|r| !armor::premature(turn, &r.code));
+    requests.retain(|r| !kennel::premature(turn, &r.code));
     requests.retain(|r| !frugal::defers(turn, market, &r.code));
     if harbour::active(turn) {
         requests.retain(|r| tasks.colony.wants(&r.code) || harbour::keeps(turn, market, &r.code));

@@ -27,6 +27,14 @@ const CONTACT: i32 = 20;
 const GATE: i32 = 14;
 /// Frames between two looks at that road.
 const LOOK: u32 = 160;
+/// Tanks this close to the house show the side of the attack. The middle of
+/// all of them lay in the west, where four waited, while two shot at the yard
+/// from the north and every man lay in the west.
+const HERE: i32 = 32;
+/// Price from which on somebody else close by shows the side as well. Three
+/// desolators came behind the last tank. Nobody saw a tank any more, nineteen
+/// men got up to face the rival's base, and eleven of them died on the way.
+const DEAR: i32 = 500;
 /// Houses within this distance belong to the same place.
 const PLACE: i32 = 10;
 
@@ -75,23 +83,27 @@ fn site(prior: Option<Cell>, houses: &[(Cell, bool)], column: Cell) -> Option<Ce
 }
 
 /// The column as far as it is known: its value, the odds of `crew` against it
-/// and the place where it was seen last.
-fn column(t: &Turn, crew: &[Object]) -> (i64, u32, Option<Cell>) {
+/// and the places where its tanks were seen last.
+fn column(t: &Turn, crew: &[Object]) -> (i64, u32, Seen) {
     let k = &t.intel.knowledge;
     let (mut foe, mut value) = (Force::default(), 0);
-    let (mut sum, mut n) = ((0, 0), 0);
+    let mut seen = Seen::default();
     let mut kind = None;
     for c in k.contacts.iter().filter(|c| !c.fixed) {
         let s = t.book.get(&c.code, &c.category, 0, None);
         foe.add(&c.code, s, c.health.clamp(1, 100), 100, 1);
+        let fresh = t.w.frame.saturating_sub(c.seen) <= FRESH;
+        let miner = t.book.has_role(&c.code, crate::rules::Role::Miner);
+        if fresh && !s.air && !miner && s.price >= DEAR && s.primary.base > 0 {
+            seen.armed.push(c.cell);
+        }
         if !crate::memory::tank(c, t.book) {
             continue;
         }
         value += i64::from(s.price);
         kind = Some((c.code.as_str(), s));
-        if t.w.frame.saturating_sub(c.seen) <= FRESH {
-            sum = (sum.0 + c.cell.0, sum.1 + c.cell.1);
-            n += 1;
+        if fresh {
+            seen.tanks.push(c.cell);
         }
     }
     // Those that were counted and have left sight are still somewhere, and so
@@ -110,8 +122,28 @@ fn column(t: &Turn, crew: &[Object]) -> (i64, u32, Option<Cell>) {
     for u in crew {
         own.add(u.code, t.book.profile(*u), u.hp.unwrap_or(100), 100, 1);
     }
-    let at = (n > 0).then(|| Cell(sum.0 / n, sum.1 / n));
-    (value.max(fleet), own.against(&foe).0, at)
+    (value.max(fleet), own.against(&foe).0, seen)
+}
+
+/// Where they were seen a moment ago: the tanks, and all who are dangerous.
+#[derive(Default)]
+struct Seen {
+    tanks: Vec<Cell>,
+    armed: Vec<Cell>,
+}
+
+/// The middle of these places.
+fn middle(places: &[Cell]) -> Option<Cell> {
+    let n = i32::try_from(places.len()).ok().filter(|n| *n > 0)?;
+    let sum = (places.iter()).fold((0, 0), |s, p| (s.0 + p.0, s.1 + p.1));
+    Some(Cell(sum.0 / n, sum.1 / n))
+}
+
+/// Where those near the house are, or all tanks if nobody is near.
+fn side(house: Cell, seen: &Seen) -> Option<Cell> {
+    let near = |p: &&Cell| p.d(house) <= HERE * HERE;
+    let near: Vec<Cell> = seen.armed.iter().filter(near).copied().collect();
+    middle(&near).or_else(|| middle(&seen.tanks))
 }
 
 impl Commander {
@@ -157,11 +189,17 @@ impl Commander {
             })
             .collect::<Vec<_>>();
         let capital = t.intel.knowledge.primary().and_then(|p| p.capital);
-        let Some(from) = seen.or(capital).or(t.map.atlas.opposite) else {
+        let home = capital.or(t.map.atlas.opposite);
+        let Some(from) = middle(&seen.tanks).or(home) else {
             return Vec::new();
         };
         let Some(house) = site(self.ranks.site, &houses, from) else {
             return Vec::new();
+        };
+        let from = if t.policy.knobs.on("near-side") {
+            side(house, &seen).unwrap_or(from)
+        } else {
+            from
         };
         // Eight tanks came around the hill in the north while every man lay in
         // the west, on the straight line to them.
@@ -218,6 +256,21 @@ mod tests {
         assert!(closes(true, 7_200, 6_000), "no flicker");
         assert!(!closes(true, 7_200, OPEN));
         assert!(!closes(true, 0, 0), "it is gone");
+    }
+
+    #[test]
+    fn two_tanks_at_the_door_count_more_than_four_far_away() {
+        let yard = Cell(145, 75);
+        let far = [Cell(56, 72), Cell(55, 73), Cell(60, 68), Cell(49, 73)];
+        let see = |near: &[Cell]| Seen {
+            tanks: far.to_vec(),
+            armed: [&far[..], near].concat(),
+        };
+        assert_eq!(side(yard, &see(&[])), Some(Cell(55, 71)));
+        // Tanks or desolators, it is the same.
+        let near = [Cell(146, 67), Cell(134, 68)];
+        assert_eq!(side(yard, &see(&near)), Some(Cell(140, 67)));
+        assert_eq!(side(yard, &Seen::default()), None);
     }
 
     #[test]
