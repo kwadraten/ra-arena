@@ -120,6 +120,15 @@ pub(super) fn urgent(t: &Turn, code: &str) -> bool {
     near && wanted > 0
 }
 
+/// Whether he comes before the next tank although nobody is near yet. Two of
+/// them cost as much as one tank and beat it, but they need two minutes until
+/// they stand in line. One of them waited at seven percent for 1,500 frames
+/// while a tank and a harvester took the money, and nine heavy tanks met two
+/// men with missiles.
+pub(super) fn pending(t: &Turn, code: &str) -> bool {
+    CREW.contains(&code) && t.policy.knobs.on("armor-early") && line(t) && look(t).1 > 0
+}
+
 /// Work on another man that is thrown away for one with missiles, in credits.
 /// The refund is full, so only the time is lost, and less of it than the next
 /// man would take.
@@ -418,6 +427,12 @@ mod tests {
         let mut out = Vec::new();
         clear_lane(&t, &mut Activity::default(), &mut out);
         assert!(!premature(&t, "GGI") && !premature(&t, "ENGINEER"));
+        let early = !options.contains(&"armor-early") && tanks > 1;
+        assert_eq!(pending(&t, "GGI"), early);
+        assert!(
+            !pending(&t, "JUMPJET") && !urgent(&t, "GGI"),
+            "nobody is near"
+        );
         let refused = premature(&t, "JUMPJET");
         (crate::execute::resolve(&w, out), refused)
     }
@@ -434,5 +449,6 @@ mod tests {
         assert_eq!(barracks("JUMPJET", 20, 1, &[]), (vec![], false));
         let off = barracks("JUMPJET", 20, 5, &["--ablate", "armor-lane"]);
         assert_eq!(off, (vec![], false));
+        barracks("JUMPJET", 20, 5, &["--ablate", "armor-early"]);
     }
 }

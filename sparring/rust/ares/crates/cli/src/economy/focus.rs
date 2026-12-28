@@ -73,6 +73,7 @@ pub(super) fn weight(t: &Turn, m: &Investment, code: &str, category: &str, press
         _ if crate::raiders::urgent(t, code) || crate::swarm::urgent(t, code) => (8, 8),
         _ if armor::urgent(t, code) => (8, 8),
         _ if m.landing_gun() == Some(code) => (9, 9),
+        _ if armor::pending(t, code) => (5, 5),
         Kind::Refinery
             if !t.map.atlas.oil_only
                 && match count_kind(t.w, t.book, Kind::Refinery) {
