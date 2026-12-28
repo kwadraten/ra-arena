@@ -694,6 +694,7 @@ pub fn plan<'a>(
     lifeline::plan(turn, market, production, tasks, out);
     lifeline::worker(turn, market, production, tasks, out);
     harbour::release(turn, market, tasks, out);
+    armor::clear_lane(turn, tasks, out);
     let plant = grid::plan(turn, market, production, tasks, out);
     let focus = focus::plan(turn, market, tasks, out);
     for &a in &w.offers {

@@ -3,7 +3,7 @@
 //! tanks, and until the factory catches up with soldiers whose weapon
 //! ignores armor. They need nothing but a barracks.
 use super::*;
-use crate::{operations::balance::fights, production::Production};
+use crate::{combat::Activity, operations::balance::fights, production::Production};
 
 /// One tank more or less is no gap.
 const TANK: i64 = 900;
@@ -117,6 +117,54 @@ pub(super) fn urgent(t: &Turn, code: &str) -> bool {
     near && wanted > 0
 }
 
+/// Work on another man that is thrown away for one with missiles, in credits.
+/// The refund is full, so only the time is lost, and less of it than the next
+/// man would take.
+const SUNK: i32 = 300;
+
+/// Whether this man takes the place of one who can stop a tank. Between the
+/// frames 9,000 and 18,000 of eight games the only barracks trained rocketeers,
+/// commandos and riflemen for a third of the time in which there was money,
+/// while five to nine heavy tanks drove through the base.
+fn usurps(code: &str, category: &str) -> bool {
+    category == "infantry" && !CREW.contains(&code) && !code.ends_with("ENGINEER")
+}
+
+fn missing(t: &Turn) -> bool {
+    t.policy.knobs.on("armor-lane")
+        && line(t)
+        && (t.w.offers.iter()).any(|a| a["kind"] == "produce" && CREW.contains(&text(a, "type")))
+        && t.intel.knowledge.primary().is_none_or(|p| p.crowd < 14)
+        && look(t).1 > 0
+}
+
+/// Takes such a man out of the barracks while the tanks are ahead.
+pub(super) fn clear_lane<'a>(t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<'a>) {
+    let Some(head) = list(t.w.view, "production")
+        .iter()
+        .find(|q| text(q, "category") == "infantry")
+    else {
+        return;
+    };
+    let code = text(head, "type");
+    let done = num(head, "progress").unwrap_or(100);
+    let price = t.book.get(code, "infantry", 0, None).price;
+    if !usurps(code, "infantry")
+        || head["state"] == "ready"
+        || done >= focus::NEARLY
+        || price * done / 100 > SUNK
+        || !missing(t)
+    {
+        return;
+    }
+    if let Some(x) = (t.w.offers.iter())
+        .find(|x| x["kind"] == "cancel" && x["category"] == "infantry" && x["type"] == code)
+    {
+        out.push((251, Offered(x)));
+        a.events.push("armor_lane_cleared");
+    }
+}
+
 /// Rival aircraft that shoot. A spy plane is no reason for flak.
 fn raided(t: &Turn) -> bool {
     t.intel.knowledge.contacts.iter().any(|c| {
@@ -147,6 +195,12 @@ pub(super) fn premature(t: &Turn, code: &str) -> bool {
                 && !heavy(t, code, "vehicle")
         }) && !raided(t)
             && t.intel.knowledge.primary().is_none_or(|p| p.crowd < 14);
+    if (t.w.offers.iter()).any(|a| {
+        a["kind"] == "produce" && text(a, "type") == code && usurps(code, text(a, "category"))
+    }) && missing(t)
+    {
+        return true;
+    }
     if !(dock || worker || luxury) {
         return false;
     }
@@ -316,5 +370,61 @@ mod tests {
         assert_eq!(spare(1_800, LINE, 13_000), 0, "enough of them");
         assert_eq!(spare(1_800, 2, RICH - 1), 0, "tanks need the money");
         assert_eq!(spare(0, 0, 13_000), 0, "he has no tanks");
+    }
+
+    /// What the barracks does with `head` at `done` percent while `tanks` of
+    /// the rival are known: the orders, and whether another one may be asked.
+    fn barracks(head: &str, done: i32, tanks: usize, options: &[&str]) -> (Vec<String>, bool) {
+        let book = compile(
+            "[VehicleTypes]\n1=HTNK\n[HTNK]\nCost=900\nStrength=400\nArmor=heavy\nSpeed=6\nPrimary=Gun\n[Gun]\nRange=6\nROF=60\nDamage=90\nWarhead=AP\n[AP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n[InfantryTypes]\n1=GGI\n2=JUMPJET\n3=ENGINEER\n[GGI]\nCost=400\nStrength=100\n[JUMPJET]\nCost=600\nStrength=125\n[ENGINEER]\nCost=500\nStrength=75\n[BuildingTypes]\n1=GACNST\n[GACNST]\nConstructionYard=yes",
+        );
+        let enemies = (0..tanks)
+            .map(|i| json!({"id":format!("e{i}"),"owner":"red","type":"HTNK","category":"vehicle","x":60+i,"y":60}))
+            .collect::<Vec<_>>();
+        let mut actions = ["GGI", "JUMPJET", "ENGINEER"]
+            .map(|c| json!({"id":format!("make-{c}"),"kind":"produce","type":c,"category":"infantry"}))
+            .to_vec();
+        actions.push(json!({"id":"stop","kind":"cancel","type":head,"category":"infantry"}));
+        let v = json!({"tick":600,"frame":9600,"rally":[20,20],"units":[],"terrain":[],"neutralBuildings":[],
+            "buildings":[{"id":"y","type":"GACNST","category":"building","x":20,"y":20,"health":100}],
+            "enemies":enemies,"actions":actions,"maxOrdersPerStep":64,
+            "production":[{"type":head,"category":"infantry","state":"building","progress":done}],
+            "economy":{"credits":2000,"powerOutput":100,"powerDrain":50}});
+        let w = World::read(&v).unwrap();
+        let policy = crate::options::Options::parse(options.iter().map(|&x| x.into()))
+            .unwrap()
+            .policy;
+        let mut map = Geography::default();
+        map.update(&w);
+        let mut intel = Intel::read(&w, &book, policy);
+        Memory::default().observe(&w, &map, &book, &mut intel, policy);
+        let ids = Registry::default().advance(&w, &book);
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &book,
+            policy,
+        };
+        let mut out = Vec::new();
+        clear_lane(&t, &mut Activity::default(), &mut out);
+        assert!(!premature(&t, "GGI") && !premature(&t, "ENGINEER"));
+        let refused = premature(&t, "JUMPJET");
+        (crate::execute::resolve(&w, out), refused)
+    }
+
+    #[test]
+    fn the_barracks_belongs_to_the_men_with_missiles_while_tanks_are_ahead() {
+        let stop = vec!["stop".to_owned()];
+        assert_eq!(barracks("JUMPJET", 20, 5, &[]), (stop, true));
+        // Half of the work is done, or he is one of them, or repairs bridges.
+        assert_eq!(barracks("JUMPJET", 60, 5, &[]), (vec![], true));
+        assert_eq!(barracks("GGI", 20, 5, &[]), (vec![], true));
+        assert_eq!(barracks("ENGINEER", 20, 5, &[]), (vec![], true));
+        // Nobody is ahead, or the rule is off.
+        assert_eq!(barracks("JUMPJET", 20, 1, &[]), (vec![], false));
+        let off = barracks("JUMPJET", 20, 5, &["--ablate", "armor-lane"]);
+        assert_eq!(off, (vec![], false));
     }
 }
