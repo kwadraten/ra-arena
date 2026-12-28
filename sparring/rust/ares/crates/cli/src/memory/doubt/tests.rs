@@ -82,3 +82,33 @@ fn neither_allies_nor_the_defeated_are_doubted() {
         Doubt::default()
     );
 }
+
+#[test]
+fn nine_tanks_in_the_fog_are_still_nine_tanks() {
+    let herd: fn(&mut Value) = |v| {
+        if v["enemies"].as_array().is_some_and(|e| !e.is_empty()) {
+            v["enemies"] = json!(
+                (0..9)
+                    .map(
+                        |i| json!({"id":format!("e{i}"),"type":"HTNK","category":"vehicle",
+                    "owner":"P2","x":50 + 2 * i,"y":40,"health":100})
+                    )
+                    .collect::<Vec<_>>()
+            );
+        }
+    };
+    let d = watch("Arabs", "HTNK", (8_000, 8_160), 9_600, herd);
+    assert!((6_300..=8_100).contains(&d.fleet), "{d:?}");
+    // The memory fades, and somebody who showed none has no fleet.
+    let late = watch("Arabs", "HTNK", (8_000, 8_160), 20_000, herd);
+    assert!(late.fleet < d.fleet / 3, "{late:?}");
+    assert_eq!(watch("Arabs", "HTNK", (0, 0), 9_600, SAME).fleet, 0);
+}
+
+#[test]
+fn a_single_harvester_in_sight_does_not_make_him_poor() {
+    let unseen = watch("Arabs", "HTNK", (0, 0), 9_600, SAME);
+    let one = watch("Arabs", "HARV", (9_000, 9_600), 9_600, SAME);
+    assert!(one.hidden * 10 >= unseen.hidden * 8, "{one:?} {unseen:?}");
+    assert_eq!((at_least(300, 700), at_least(900, 700)), (0, 900));
+}

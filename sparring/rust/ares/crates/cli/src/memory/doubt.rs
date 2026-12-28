@@ -22,6 +22,17 @@ pub struct Doubt {
     pub crowd: usize,
     /// He owns a war factory or tanks, or his country is expected to.
     pub armored: bool,
+    /// Value of the tanks that were seen and not seen to die. The memory of
+    /// them fades like that of a crowd.
+    pub fleet: i64,
+}
+
+/// What was lost in sight during this step.
+#[derive(Default)]
+pub(super) struct Losses {
+    pub value: BTreeMap<String, i64>,
+    /// Tanks among them, by owner.
+    pub tanks: BTreeMap<String, usize>,
 }
 
 #[derive(Default)]
@@ -29,6 +40,8 @@ pub(super) struct Doubts {
     filters: BTreeMap<String, BeliefFilter>,
     /// Rivals of whom a tank or a war factory was seen at any time.
     tracks: BTreeSet<String>,
+    /// Tanks of each rival, and the price of one.
+    fleets: BTreeMap<String, (crate::headcount::Headcount, i64)>,
 }
 
 /// Whether tanks are to be expected from somebody who showed none.
@@ -37,17 +50,23 @@ fn expected(seen: bool, soviet: bool, now: u32) -> bool {
 }
 
 fn track(c: &Contact, b: &Book) -> bool {
+    c.fixed && b.get(&c.code, &c.category, 0, None).factory == "vehicle" || tank(c, b)
+}
+
+pub(super) fn tank(c: &Contact, b: &Book) -> bool {
     let s = b.get(&c.code, &c.category, 0, None);
-    if c.fixed {
-        s.factory == "vehicle"
-    } else {
-        c.category == "vehicle"
-            && !s.naval
-            && !s.air
-            && s.price >= 600
-            && s.primary.base > 0
-            && !b.has_role(&c.code, Role::Miner)
-    }
+    !c.fixed
+        && c.category == "vehicle"
+        && !s.naval
+        && !s.air
+        && s.price >= 600
+        && s.primary.base > 0
+        && !b.has_role(&c.code, Role::Miner)
+}
+
+/// One harvester in sight does not make a rival poorer than none.
+fn at_least(seen: i64, usual: i64) -> i64 {
+    if seen > usual { seen } else { 0 }
 }
 
 impl Doubts {
@@ -57,7 +76,7 @@ impl Doubts {
         g: &Geography,
         k: &Knowledge,
         b: &Book,
-        lost: &BTreeMap<String, i64>,
+        lost: &Losses,
         config: BeliefConfig,
     ) -> BTreeMap<String, Doubt> {
         for c in k.contacts.iter().filter(|c| track(c, b)) {
@@ -97,9 +116,9 @@ impl Doubts {
                 observed_labs: e.observed_labs,
                 observed_air: e.air,
                 observed_supers: 0,
-                raw_income900: e.income900,
-                raw_production900: e.production900,
-                destroyed_value_delta: lost.get(name).copied().unwrap_or(0),
+                raw_income900: at_least(e.income900, config.default_income900),
+                raw_production900: at_least(e.production900, config.default_production_late900),
+                destroyed_value_delta: lost.value.get(name).copied().unwrap_or(0),
                 hidden_building_value: 0,
                 scout_coverage_bps: if looked { SCALE_BPS / 2 } else { 0 },
                 base_seen_recently: looked,
@@ -107,6 +126,16 @@ impl Doubts {
             };
             let filter = (self.filters.entry(name.to_owned()))
                 .or_insert_with(|| BeliefFilter::with_config(computer, config));
+            let own = |c: &&Contact| c.owner == name && c.seen == w.frame && tank(c, b);
+            let (count, price) = self.fleets.entry(name.to_owned()).or_default();
+            let mine = || k.contacts.iter().filter(own);
+            let near = mine().count();
+            if near > 0 {
+                let sum = mine().map(|c| i64::from(b.get(&c.code, &c.category, 0, None).price));
+                *price = sum.sum::<i64>() / near as i64;
+            }
+            let gone = lost.tanks.get(name).copied().unwrap_or(0);
+            let fleet = count.update(w.frame, near, gone) as i64 * *price;
             let soviet = crate::economy::soviet(text(p, "country"));
             result.insert(
                 name.to_owned(),
@@ -114,6 +143,7 @@ impl Doubts {
                     hidden: filter.update(&obs).expected_hidden_army,
                     crowd: e.crowd,
                     armored: expected(self.tracks.contains(name), soviet, w.frame),
+                    fleet,
                 },
             );
         }

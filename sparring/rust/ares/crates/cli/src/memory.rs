@@ -384,6 +384,7 @@ impl Memory {
         let shown = k.contacts.len();
         let mut destroyed_by_owner: BTreeMap<String, i64> = BTreeMap::new();
         let mut fallen: BTreeMap<String, usize> = BTreeMap::new();
+        let mut wrecks: BTreeMap<String, usize> = BTreeMap::new();
         for (j, p) in self.last.iter().enumerate() {
             if used.contains(&j) || defeated.contains(p.owner.as_str()) || k.contacts.len() == LIMIT
             {
@@ -432,6 +433,9 @@ impl Memory {
                 }
                 if p.category == "infantry" && inside && watched {
                     *fallen.entry(p.owner.clone()).or_default() += 1;
+                }
+                if inside && watched && doubt::tank(p, b) {
+                    *wrecks.entry(p.owner.clone()).or_default() += 1;
                 }
             }
             let mut old = p.clone();
@@ -507,7 +511,11 @@ impl Memory {
             k.predict_tech(now, b);
             if policy.knobs.on("armor-prior") {
                 let config = belief_config(&policy.knobs);
-                k.doubts = self.doubts.update(w, g, &k, b, &destroyed_by_owner, config);
+                let losses = doubt::Losses {
+                    value: destroyed_by_owner,
+                    tanks: wrecks,
+                };
+                k.doubts = self.doubts.update(w, g, &k, b, &losses, config);
             }
         }
         self.last_frame = now;

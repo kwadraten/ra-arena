@@ -82,6 +82,9 @@ fn look(t: &Turn) -> (bool, usize, bool) {
             .map(|d| unseen(d.hidden, d.crowd, foe > 0 || d.armored))
             .max()
             .unwrap_or(0);
+        // Nine tanks in the fog were once two tanks as soon as they had left.
+        let fleets = t.intel.knowledge.doubts.values().map(|d| d.fleet);
+        foe = foe.max(fleets.max().unwrap_or(0));
     } else if t.policy.knobs.on("armor-forecast")
         && let Some(p) = t.intel.knowledge.primary()
     {
