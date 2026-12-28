@@ -126,8 +126,10 @@ const SPENT: u32 = 26_000;
 /// Frames up to which the first trip may be ordered, and may still leave. The
 /// first submarines come at about ten thousand.
 const DAWN: (u32, u32) = (7_000, 9_000);
-/// First frame, and the ore left at home, that make a derrick the only income.
-const POOR: (u32, i64) = (15_000, 2_000);
+/// First frame, and the ore left at home, from which on a derrick comes first.
+/// With two thousand left it was too late: the boat alone took twelve thousand
+/// frames to pay, and the fourth derrick stood when the match was over.
+const POOR: (u32, i64) = (12_000, 8_000);
 /// What a credit for the boat is worth then. Everything else trickles away one
 /// tank at a time.
 const RESCUE: i32 = 20;
@@ -1757,6 +1759,10 @@ mod tests {
     #[test]
     fn a_derrick_comes_first_once_the_ore_is_gone() {
         assert!(spent(24_000, 900, FETCH) && spent(POOR.0, 0, FETCH));
+        assert!(
+            spent(18_000, 6_000, FETCH),
+            "while there is money for a boat"
+        );
         assert!(!spent(24_000, POOR.1, FETCH), "the miners still work");
         assert!(
             !spent(9_000, 0, FETCH),

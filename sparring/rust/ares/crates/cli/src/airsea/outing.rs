@@ -2,7 +2,7 @@
 //! thirty thousand frames, and from then on nobody can replace a loss. A boat
 //! with engineers opens a second purse: every capture pays its engineer back
 //! twice, and one derrick earns half of what a miner brings, without end.
-use super::{TRANSPORT, busy, ferry, landing::afar, water};
+use super::{TRANSPORT, busy, ferry, ground::Ground, landing::afar, water};
 use crate::{
     combat::{Activity, Turn},
     execute::{Intent, Plan},
@@ -18,6 +18,8 @@ const CREW: usize = 3;
 const GROUP: i32 = 12;
 /// Cells around a derrick in which the boat may land.
 const DOOR: i32 = 5;
+/// Cells from which a man is told to board. Before that he walks to the boat.
+const HAND: i32 = 5;
 /// Frames that the boat waits for the rest of its crew.
 const PATIENCE: u32 = 900;
 /// Cells around the enemy base in which no boat lands for oil.
@@ -245,12 +247,14 @@ impl Outing {
             };
             // The way to the beach takes them longer than the boat needs to be
             // built, and whoever comes first keeps the derricks.
-            if early && let Some(shore) = ferry::find_home_shore(t, home) {
+            let ground = footing(t, &waiting);
+            if early && let Some(shore) = pier(t, ground.as_ref(), |_| false) {
                 for (id, r) in waiting {
                     tasks.occupied.insert(id);
                     if afar(r.pos, shore, 2) {
                         tasks.events.push("outing_ahead");
-                        out.push((221, Intent::Route(r, berth(t, shore, r.pos, &[]), false)));
+                        let to = stand(t, ground.as_ref(), shore, r.pos);
+                        out.push((221, Intent::Route(r, to, false)));
                     }
                 }
             }
@@ -302,6 +306,7 @@ impl Outing {
                 }
                 // A boat on the water drives to the man who wants to board, and
                 // he cannot step into the water. So it comes ashore first.
+                let ground = footing(t, &waiting);
                 let afloat = t.policy.knobs.on("fresh-berth") && water(t.map, boat.pos);
                 let deaf = self.deaf.contains(&boat.pos);
                 let near = beside && !deaf && !afloat;
@@ -315,12 +320,11 @@ impl Outing {
                         let others = t.w.units.iter().filter(|u| u.id != boat.id);
                         let taken =
                             |c: Cell| self.deaf.contains(&c) || others.clone().any(|u| u.pos == c);
-                        let place = ferry::find_free_shore(t, home, taken)
-                            .or_else(|| ferry::find_home_shore(t, home));
+                        let place = pier(t, ground.as_ref(), taken);
                         (place.unwrap_or(boat.pos), 0)
                     }
                     None => (
-                        ferry::find_home_shore(t, home).unwrap_or(boat.pos),
+                        pier(t, ground.as_ref(), |_| false).unwrap_or(boat.pos),
                         if self.hail.is_some() { 6 } else { 3 },
                     ),
                 };
@@ -364,6 +368,15 @@ impl Outing {
                 }
                 for (rid, r) in waiting.into_iter().take(want.saturating_sub(self.aboard)) {
                     tasks.occupied.insert(rid);
+                    // The order to board sends the boat to a man far away, and
+                    // it was called back every time. Three men stood beside
+                    // their barracks for sixteen thousand frames like that.
+                    if t.policy.knobs.on("walk-aboard") && afar(r.pos, boat.pos, HAND) {
+                        tasks.events.push("outing_walk");
+                        let to = stand(t, ground.as_ref(), boat.pos, r.pos);
+                        out.push((221, Intent::Route(r, to, false)));
+                        continue;
+                    }
                     if self.boarding.get(&rid).is_some_and(|at| now - at < 64) {
                         continue;
                     }
@@ -487,6 +500,33 @@ fn door(t: &Turn, site: Cell, from: Cell, bad: &[Cell]) -> Cell {
         .unwrap_or(site)
 }
 
+/// The ground of the first man who waits.
+fn footing(t: &Turn, waiting: &[(Actor, Object)]) -> Option<Ground> {
+    let first = waiting.first()?;
+    (t.policy.knobs.on("walk-aboard")).then(|| Ground::of(t, first.1))
+}
+
+/// The beach where the boat waits: the nearest one that its men can walk to.
+fn pier(t: &Turn, ground: Option<&Ground>, taken: impl Fn(Cell) -> bool) -> Option<Cell> {
+    let home = t.w.home;
+    let closed = |c: Cell| taken(c) || ground.is_some_and(|g| !g.beside(c));
+    ferry::find_free_shore(t, home, closed)
+        .or_else(|| ferry::find_free_shore(t, home, &taken))
+        .or_else(|| ferry::find_home_shore(t, home))
+}
+
+/// The cell beside the boat that this man can walk to.
+fn stand(t: &Turn, ground: Option<&Ground>, boat: Cell, from: Cell) -> Cell {
+    ground
+        .and_then(|g| {
+            (-2..=2)
+                .flat_map(|x| (-2..=2).map(move |y| Cell(boat.0 + x, boat.1 + y)))
+                .filter(|&c| c != boat && g.has(c))
+                .min_by_key(|&c| (c.d(boat) * 4 + c.d(from).isqrt(), c))
+        })
+        .unwrap_or_else(|| berth(t, boat, from, &[]))
+}
+
 /// Dry ground next to the boat where a man can wait.
 fn berth(t: &Turn, boat: Cell, from: Cell, bad: &[Cell]) -> Cell {
     (-2..=2)
@@ -503,6 +543,16 @@ mod tests {
     /// What a boat at this place does while an engineer waits on the beach: how
     /// many men are told to board, and where it drives to.
     fn loads(boat: (i32, i32), switches: &[&str]) -> (usize, Option<Cell>) {
+        let (boards, to, _) = calls(boat, (11, 5), switches);
+        (boards, to)
+    }
+
+    /// Orders to board, where the boat goes, and where the man goes.
+    fn calls(
+        boat: (i32, i32),
+        man: (i32, i32),
+        switches: &[&str],
+    ) -> (usize, Option<Cell>, Option<Cell>) {
         let book = crate::rules::tests::compile(
             "[InfantryTypes]\n1=ENGINEER\n[VehicleTypes]\n1=LCRF\n[BuildingTypes]\n1=GACNST\n\
              [ENGINEER]\nStrength=75\nCost=500\nEngineer=yes\n\
@@ -514,7 +564,7 @@ mod tests {
             "units":[
                 {"id":"b","type":"LCRF","category":"vehicle","x":boat.0,"y":boat.1,"health":100,
                     "capabilities":["march"]},
-                {"id":"m","type":"ENGINEER","category":"infantry","x":11,"y":5,"health":100,
+                {"id":"m","type":"ENGINEER","category":"infantry","x":man.0,"y":man.1,"health":100,
                     "capabilities":["march"]}],
             "actions":[{"id":"in","kind":"board","unit":"m","target":"b"}],
             "buildings":[{"id":"h","type":"GACNST","category":"building","x":5,"y":5,"health":100}],
@@ -544,12 +594,82 @@ mod tests {
         let mut tasks = Activity::default();
         let mut out = vec![];
         Outing::default().plan(&t, &mut tasks, &mut out);
-        let to = out.iter().find_map(|(_, o)| match o {
-            Intent::Route(u, to, _) if u.id == "b" => Some(*to),
-            _ => None,
-        });
+        let way = |who: &str| {
+            out.iter().find_map(|(_, o)| match o {
+                Intent::Route(u, to, _) if u.id == who => Some(*to),
+                _ => None,
+            })
+        };
         let boards = tasks.events.iter().filter(|&&e| e == "outing_board");
-        (boards.count(), to)
+        (boards.count(), way("b"), way("m"))
+    }
+
+    #[test]
+    fn a_man_far_away_walks_to_the_boat_before_he_boards() {
+        let (boards, boat, man) = calls((11, 6), (3, 5), &[]);
+        assert_eq!((boards, boat), (0, None), "it must not go to meet him");
+        assert!(man.is_some_and(|c| !afar(c, Cell(11, 6), 3)), "{man:?}");
+        assert_eq!(calls((11, 6), (8, 5), &[]).0, 1, "a few steps are fine");
+        let off = calls((11, 6), (3, 5), &["--ablate", "walk-aboard"]);
+        assert_eq!(off.0, 1, "that sent the boat away from the beach");
+    }
+
+    #[test]
+    fn the_boat_waits_where_its_men_can_walk_to() {
+        let strip = |shut: bool, switches: &[&str]| {
+            let book = crate::rules::tests::compile(
+                "[InfantryTypes]\n1=ENGINEER\n[BuildingTypes]\n1=GACNST\n2=GAAIRC\n\
+                 [ENGINEER]\nStrength=75\nEngineer=yes\n\
+                 [GACNST]\nStrength=1000\nFactory=BuildingType\nConstructionYard=yes\n\
+                 [GAAIRC]\nStrength=600\n",
+            );
+            // Rock in row 7 has one gap at (6, 7). Behind it lie grass, a
+            // beach and the sea. A second beach is farther away on the left.
+            let row = |y: i32| match y {
+                0..=6 => "2600000000000000".to_owned(),
+                7 => "3333330333333333".to_owned(),
+                8 => "0000000000000000".to_owned(),
+                9 => "6666666666666666".to_owned(),
+                _ => "2222222222222222".to_owned(),
+            };
+            let mut houses = vec![serde_json::json!({"id":"h","type":"GACNST",
+                "category":"building","x":8,"y":3,"health":100})];
+            if shut {
+                houses.push(serde_json::json!({"id":"r","type":"GAAIRC",
+                    "category":"building","x":6,"y":7,"health":100}));
+            }
+            let v = serde_json::json!({"tick":1,"frame":6_000,"rally":[8,3],
+                "units":[{"id":"m","type":"ENGINEER","category":"infantry","x":9,"y":5,
+                    "health":100,"capabilities":["march"]}],
+                "actions":[],"buildings":houses,"terrain":[],"neutralBuildings":[],
+                "production":[],"enemies":[],
+                "exploredTerrain":(0..12).map(|y| serde_json::json!({"x":0,"y":y,"cells":row(y)}))
+                    .collect::<Vec<_>>()});
+            let w = crate::world::World::read(&v).unwrap();
+            let mut map = crate::geography::Geography::default();
+            map.update(&w);
+            let ids = crate::tracking::Registry::default().advance(&w, &book);
+            let intel = crate::strategic::Intel::read(&w, &book, Default::default());
+            let policy = crate::options::Options::parse(switches.iter().map(|&x| x.into()))
+                .unwrap()
+                .policy;
+            let t = Turn {
+                w: &w,
+                ids: &ids,
+                intel: &intel,
+                map: &map,
+                book: &book,
+                policy,
+            };
+            let men: Vec<_> = t.ids.units.iter().map(|(&id, &u)| (id, u)).collect();
+            let ground = footing(&t, &men);
+            pier(&t, ground.as_ref(), |_| false).unwrap()
+        };
+        let open = strip(false, &[]);
+        assert_eq!(open.1, 9, "the near beach: {open:?}");
+        let shut = strip(true, &[]);
+        assert_eq!(shut.0, 1, "the radar closed the gap: {shut:?}");
+        assert_eq!(strip(true, &["--ablate", "walk-aboard"]).1, 9);
     }
 
     #[test]

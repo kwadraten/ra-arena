@@ -197,6 +197,7 @@ pub const MODULES: &[&str] = &[
     "tech-page",
     "poor-trip",
     "oil-purse",
+    "walk-aboard",
     "shore-prior",
     "ore-prior",
     "ore-memory",
