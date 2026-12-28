@@ -100,6 +100,8 @@ struct Fleet {
     hulls: usize,
     /// More money lies around than the lanes can take.
     idle: bool,
+    /// A full purse buys carriers beyond the usual four.
+    more: bool,
     yards: usize,
     /// Riflemen that wait on the other shore.
     crowd: usize,
@@ -253,6 +255,10 @@ fn raids(f: Fleet) -> bool {
 
 /// How urgent the only refinery is. Nothing else may touch the purse.
 const LIFELINE: i32 = 99;
+
+/// Dolphins that screen a larger fleet, and how many carriers it may have.
+const SCREEN: usize = 8;
+const FLOTILLA: usize = 10;
 
 /// Credits that no line of production is waiting for.
 const IDLE: i32 = 2_200;
@@ -420,6 +426,11 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
     }
     if f.idle && f.yards == 1 {
         out.push((234, YARD));
+    }
+    // Four of them against three flak towers only kept pace with the wrenches,
+    // and fourteen thousand credits lay idle beside them.
+    if f.more && f.dolphins >= SCREEN && f.carriers < FLOTILLA {
+        out.push((227, CARRIER));
     }
     // Idle money sinks no ship, above all when no yard is left to build with.
     if f.rich && f.dolphins < 24 {
@@ -859,6 +870,7 @@ fn fleet(t: &Turn) -> Fleet {
             })
             .count(),
         rich: t.w.cash.is_some_and(|c| c >= 3500),
+        more: t.policy.knobs.on("rich-decks") && t.w.cash.is_some_and(|c| c >= 3500),
         boxes: n(PILLBOX),
         cannons: if t.policy.knobs.on("shore-cannon") {
             n(CANNON)
@@ -1551,6 +1563,39 @@ mod tests {
         assert_eq!(picks(Fleet { storm: true, ..f })[0], STORM);
         assert!(!picks(Fleet { eye: true, ..f }).contains(&EYE));
         assert_eq!(picks(Fleet { foes: 2, ..f }), [DOLPHIN]);
+    }
+
+    #[test]
+    fn a_full_purse_buys_carriers_behind_a_screen() {
+        let f = Fleet {
+            lab: true,
+            control: true,
+            dolphins: SCREEN,
+            carriers: 4,
+            robots: WAVE,
+            more: true,
+            ..Default::default()
+        };
+        assert!(picks(f).contains(&CARRIER));
+        assert!(!picks(Fleet { more: false, ..f }).contains(&CARRIER));
+        assert!(
+            !picks(Fleet {
+                carriers: FLOTILLA,
+                ..f
+            })
+            .contains(&CARRIER)
+        );
+        let bare = Fleet {
+            dolphins: SCREEN - 1,
+            ..f
+        };
+        assert!(!picks(bare).contains(&CARRIER), "nobody screens them");
+        // A closed strait stops them all.
+        let shut = Fleet {
+            carriers: usize::MAX,
+            ..f
+        };
+        assert!(!picks(shut).contains(&CARRIER));
     }
 
     #[test]

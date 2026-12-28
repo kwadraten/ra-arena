@@ -4,6 +4,7 @@
 use super::{
     BESIEGERS, TRANSPORT,
     basin::Basin,
+    blow::{Blow, blow},
     fuse::{self, Duty},
     water,
 };
@@ -11,6 +12,7 @@ use crate::{
     combat::{Activity, Turn},
     execute::{Intent, Plan},
     rules::{Kind, Stats},
+    strategic::Target,
     valuation::strength,
     world::{Cell, Object, text},
 };
@@ -205,6 +207,14 @@ impl Blockade {
                 t.w.actions(u)
                     .find(|a| text(a, "kind") == "attack" && text(a, "target") == id)
             };
+            // Twenty-four of them once lay beside three towers for the last
+            // twenty thousand frames. The army on the shore had used up every
+            // offer of the view.
+            let fire = |e: &Target<'a>| match shot(e.object.id) {
+                Some(a) => Some(Blow::Give(Intent::Offered(a))),
+                None if t.policy.knobs.on("blockade-fire") => blow(t, u, e),
+                None => None,
+            };
             let ship = t
                 .intel
                 .targets
@@ -232,17 +242,12 @@ impl Blockade {
             }
             if let Some(e) = ship {
                 tasks.events.push("blockade_hunt");
-                out.push(match shot(e.object.id) {
-                    Some(a) => (216, Intent::Offered(a)),
-                    None => (
-                        214,
-                        Intent::Route(
-                            u,
-                            berth(t, sea, e.center(), u.pos).unwrap_or(e.center()),
-                            u.can("attack_march"),
-                        ),
-                    ),
-                });
+                let place = || berth(t, sea, e.center(), u.pos).unwrap_or(e.center());
+                match fire(e) {
+                    Some(Blow::Give(order)) => out.push((216, order)),
+                    Some(Blow::Hold) => {}
+                    None => out.push((214, Intent::Route(u, place(), u.can("attack_march")))),
+                }
                 continue;
             }
             match fuse::duty(t, u, &s) {
@@ -272,10 +277,12 @@ impl Blockade {
                 });
             if let Some(e) = house
                 && !afar(e.center(), u.pos, BEAM + 2)
-                && let Some(a) = shot(e.object.id)
+                && let Some(blow) = fire(e)
             {
                 tasks.events.push("blockade_fire");
-                out.push((216, Intent::Offered(a)));
+                if let Blow::Give(order) = blow {
+                    out.push((216, order));
+                }
                 continue;
             }
             let place = house.map_or(yard, |e| e.center());
@@ -382,6 +389,67 @@ mod tests {
         assert!(bucket(100, 60) > bucket(100, 20));
         assert_eq!(bucket(100, 71), None);
         assert_eq!(bucket(0, 0), None, "nobody is there to sing");
+    }
+
+    /// How many of ten dolphins beside a weak tower fire at it, when the view
+    /// already holds this many offers for others.
+    fn volley(others: usize, off: &[&str]) -> usize {
+        use serde_json::json;
+        let book = crate::rules::tests::compile(
+            "[VehicleTypes]\n1=DLPH\n[BuildingTypes]\n1=NALASR\n\
+             [DLPH]\nStrength=200\nNaval=yes\nPrimary=Beam\n\
+             [NALASR]\nStrength=400\nPrimary=Gun\n\
+             [Beam]\nDamage=40\nROF=20\nRange=6\nWarhead=W\n\
+             [Gun]\nDamage=4\nROF=60\nRange=5\nWarhead=W\n\
+             [W]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,100%,100%,100%\n",
+        );
+        let aims = |i| json!({"id":format!("o{i}"),"kind":"attack","unit":"z","target":"t"});
+        let units: Vec<_> = (0..10)
+            .map(|i| {
+                json!({"id":format!("d{i}"),"type":"DLPH","category":"vehicle","x":4 + i % 3,
+                    "y":4 + i / 3,"health":100,"capabilities":["attack_move_target","march"]})
+            })
+            .collect();
+        let view = json!({"tick":100,"frame":1_600,"rally":[2,30],"buildings":[],"terrain":[],
+            "units":units,"neutralBuildings":[],"production":[],
+            "actions":(0..others).map(aims).collect::<Vec<_>>(),
+            "enemies":[{"id":"t","type":"NALASR","category":"building","x":10,"y":6,"health":100}],
+            "exploredTerrain":(0..40).map(|y| json!({"x":0,"y":y,"cells":
+                format!("{}{}", "2".repeat(9), "0".repeat(31))})).collect::<Vec<_>>()});
+        let w = crate::world::World::read(&view).unwrap();
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        let ids = crate::tracking::Registry::default().advance(&w, &book);
+        let args = off.iter().flat_map(|&k| ["--ablate".into(), k.into()]);
+        let policy = crate::options::Options::parse(args).unwrap().policy;
+        let intel = crate::strategic::Intel::read(&w, &book, policy);
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &book,
+            policy,
+        };
+        let mut sea = Basin::default();
+        sea.survey(&t, Cell(4, 4));
+        let ships: Vec<Ship> = (w.units.iter())
+            .map(|&u| (ids.id(u), u, book.profile(u)))
+            .collect();
+        let mut out = vec![];
+        let calm = (false, false);
+        Blockade::default().plan(&t, &sea, &ships, calm, &mut Default::default(), &mut out);
+        out.iter()
+            .filter(|x| matches!(x.1, Intent::Interact(_, "attack_move_target", _)))
+            .count()
+    }
+
+    #[test]
+    fn a_full_view_does_not_silence_the_party() {
+        // Three of them stay at home.
+        assert_eq!(volley(384, &[]), PARTY + 1);
+        assert_eq!(volley(384, &["blockade-fire"]), 0);
+        assert_eq!(volley(10, &[]), 0, "the view has room, so an offer is due");
     }
 
     #[test]
