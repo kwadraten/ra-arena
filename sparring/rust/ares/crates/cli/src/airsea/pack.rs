@@ -39,6 +39,8 @@ const BEACH: i32 = 6;
 /// How long a post is kept.
 const KEEP: u32 = 240;
 const DOLPHIN: &str = "DLPH";
+/// Cells from which a torpedo reaches a ship, and two more.
+const FIRING: i32 = 9;
 /// Ships whose weapons reach a submerged hull.
 const DIVERS: &[&str] = &["SUB", "BSUB", "DEST", "SQD", DOLPHIN];
 /// Cells from which a dolphin swims up to a warship before it sings.
@@ -81,6 +83,34 @@ fn accepts(fighting: bool, own: i64, foe: i64, home: bool) -> bool {
         (false, false) => 12,
     };
     own > 0 && own * 10 >= foe * need
+}
+
+/// Whether enough are here against everything that dives there. Two submarines
+/// were in sight and three were not, and for forty thousand frames every new
+/// dolphin went to them alone. Forty-five of them were lost like that.
+fn patient(fighting: bool, own: i64, below: i64) -> bool {
+    own * 10 >= below * if fighting { 5 } else { 9 }
+}
+
+/// Guns of all divers that were seen around this cell lately.
+fn below(t: &Turn, p: Cell) -> i64 {
+    (t.intel.knowledge.contacts.iter())
+        .filter(|c| !c.fixed && t.w.frame.saturating_sub(c.seen) < LATELY)
+        .filter(|c| DIVERS.contains(&c.code.as_str()) && !afar(c.cell, p, PARTY))
+        .map(|c| {
+            let s = t.book.get(&c.code, &c.category, 0, None);
+            i64::from(strength(s, c.health.clamp(1, 100)))
+        })
+        .sum()
+}
+
+/// Whether an enemy there already shoots at the yard or at one of our ships.
+/// Then waiting saves nobody.
+fn pressed(t: &Turn, p: Cell) -> bool {
+    (t.w.bases.iter())
+        .filter(|b| t.book.kind(b.code) == Kind::Dock)
+        .chain((t.w.units.iter()).filter(|u| FLEET.contains(&u.code) && water(t.map, u.pos)))
+        .any(|u| !afar(u.pos, p, FIRING))
 }
 
 /// Soldiers at sea are worth more than any gun: once ashore no ship reaches
@@ -507,7 +537,12 @@ impl Pack {
             .filter(|e| {
                 let p = e.center();
                 let foe = guns(t, p);
-                accepts(self.fighting, own, foe, home(p))
+                let boat = TRANSPORT.contains(&e.object.code);
+                let ready = !t.policy.knobs.on("pack-patience")
+                    || boat && home(p)
+                    || patient(self.fighting, own, below(t, p))
+                    || pressed(t, p);
+                accepts(self.fighting, own, foe, home(p)) && ready
                     || shells(t, e.object.code, p) && dares(own, foe)
             })
             .collect();
@@ -712,6 +747,8 @@ mod tests {
     /// Those that were seen a moment ago, and those that were seen long ago.
     const FRESH: i32 = 2;
     const STALE: i32 = 1;
+    /// Submarines in the fifth row, which nobody sees at the moment.
+    const DIVED: i32 = 0;
 
     /// Dolphins that nobody else may send away, and the farthest cell to which
     /// one of them sails.
@@ -723,8 +760,9 @@ mod tests {
     /// The same with enemy units at these places, and how many are hunted.
     fn meets(yard: bool, robots: &[(i32, i32)], switches: &[&str]) -> (usize, i32, usize) {
         let book = crate::rules::tests::compile(
-            "[VehicleTypes]\n1=DLPH\n2=ROBO\n3=DRED\n[BuildingTypes]\n1=GACNST\n2=GAYARD\n3=NAYARD\n\
+            "[VehicleTypes]\n1=DLPH\n2=ROBO\n3=DRED\n4=SUB\n[BuildingTypes]\n1=GACNST\n2=GAYARD\n3=NAYARD\n\
              [DRED]\nStrength=800\nCost=2000\nNaval=yes\nSpeed=4\nPrimary=Zap\n\
+             [SUB]\nStrength=600\nCost=1000\nNaval=yes\nSpeed=4\nPrimary=Zap\n\
              [ROBO]\nStrength=180\nCost=600\nPrimary=Zap\n[Zap]\nDamage=60\nROF=60\nRange=6\n\
              Warhead=Wave\nProjectile=Sonic\n[Wave]\nVerses=100%,100%,100%,100%,80%,80%,100%,60%,60%,100%,100%\n\
              [Sonic]\nAG=yes\n[DLPH]\nPrimary=Zap\nStrength=200\nNaval=yes\nSpeed=8\nMovementZone=Water\nSpeedType=Float\n\
@@ -749,8 +787,9 @@ mod tests {
             "x":60,"y":5,"health":100}),
         ];
         // Rows above the island stand for dreadnoughts.
-        let (ghosts, robots): (Vec<&(i32, i32)>, Vec<_>) =
-            robots.iter().partition(|p| [FRESH, STALE].contains(&p.1));
+        let (ghosts, robots): (Vec<&(i32, i32)>, Vec<_>) = robots
+            .iter()
+            .partition(|p| [FRESH, STALE, DIVED].contains(&p.1));
         let (sieges, robots): (Vec<&(i32, i32)>, Vec<_>) =
             robots.into_iter().partition(|p| p.1 == SIEGE);
         foes.extend(sieges.iter().enumerate().map(|(i, p)| {
@@ -778,10 +817,10 @@ mod tests {
             intel.knowledge.contacts.push(crate::memory::Contact {
                 trail: Default::default(),
                 owner: "foe".into(),
-                code: "DRED".into(),
-                cell: Cell(p.0, SIEGE),
+                code: if p.1 == DIVED { "SUB" } else { "DRED" }.into(),
+                cell: Cell(p.0, if p.1 == DIVED { 5 } else { SIEGE }),
                 previous: None,
-                seen: if p.1 == FRESH { 1_900 } else { 1_000 },
+                seen: if p.1 == STALE { 1_000 } else { 1_900 },
                 first: 900,
                 fixed: false,
                 quality: 100,
@@ -840,6 +879,23 @@ mod tests {
         assert_eq!(meets(true, &[(54, 5)], &[]).2, 0, "too far away");
         let off = ["--ablate", "hover-prey"];
         assert_eq!(meets(true, &[(34, 5)], &off).2, 0);
+    }
+
+    #[test]
+    fn the_pack_counts_the_submarines_that_nobody_sees() {
+        let dived = |n: usize, at: i32| -> Vec<(i32, i32)> {
+            let mut all = vec![(at, 5)];
+            all.extend(vec![(at, DIVED); n]);
+            all
+        };
+        assert_eq!(meets(true, &dived(0, 41), &[]).2, 4);
+        assert_eq!(meets(true, &dived(5, 41), &[]).2, 0, "five wait there");
+        let off = ["--ablate", "pack-patience"];
+        assert_eq!(meets(true, &dived(5, 41), &off).2, 4);
+        assert_eq!(meets(true, &dived(5, 36), &[]).2, 4, "they shoot already");
+        assert_eq!(meets(true, &dived(5, 20), &[]).2, 4, "that is at the yard");
+        assert!(patient(true, 50, 100) && !patient(false, 50, 100));
+        assert!(patient(false, 0, 0), "nobody dives");
     }
 
     #[test]
