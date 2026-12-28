@@ -17,6 +17,7 @@ mod alarm;
 mod charge;
 mod choke;
 mod continuity;
+mod custody;
 pub(crate) mod eruption;
 mod expedition;
 mod firing;
@@ -198,6 +199,7 @@ struct Route {
 #[derive(Default)]
 pub struct Commander {
     continuity: continuity::Continuity,
+    custody: custody::Custody,
     retreat: withdraw::Retreat,
     roster: squads::Roster,
     routes: BTreeMap<Actor, Route>,
@@ -931,6 +933,13 @@ impl Commander {
         }
         result
     }
+    /// Every task of a match takes its number and its claims from one desk.
+    pub fn share(&mut self, desk: &std::rc::Rc<std::cell::RefCell<ares_tasks::Desk>>) {
+        if !std::rc::Rc::ptr_eq(desk, &self.custody.desk) {
+            self.custody.desk = std::rc::Rc::clone(desk);
+        }
+    }
+
     pub fn plan(&mut self, t: &Turn, a: &mut Activity) {
         self.leash.clear();
         let w = t.w;
@@ -1042,6 +1051,7 @@ impl Commander {
             })
             .take(32)
             .collect::<Vec<_>>();
+        self.hold(t, a, &mut members);
         let sheltered = self.shelter(t, a, &mut members);
 
         if let Some(def) = d.operation.rush_defense
@@ -1207,6 +1217,7 @@ impl Commander {
         a.events.push("rush_defense");
     }
     fn finish_plan(&mut self, t: &Turn, a: &Activity) {
+        self.enlist(t, a);
         let w = t.w;
         self.stable.retain(|id, _| t.ids.get(*id).is_some());
         self.paced

@@ -1314,6 +1314,7 @@ fn field_detail_shares_one_force_budget_with_the_main_front() {
                 escort: None,
                 scout: false,
                 demand: 2,
+                pad: Cell(38, 19),
             }),
             ..Default::default()
         };
@@ -1359,6 +1360,7 @@ fn recall_releases_a_field_request_without_falling_back_to_a_convoy() {
                 escort: Some(HOME),
                 scout: false,
                 demand: 2,
+                pad: Cell(38, 19),
             }),
             ..Default::default()
         };
@@ -1401,15 +1403,17 @@ fn deployment_reports_actual_commands_separately_from_arrival() {
             .insert(three, Detachment::Flank.order(HOME, 0));
         assert!(!a.assignments[&one].main_advance());
         let sent = Dispatch::from([(one, Issued::March(TARGET, true)), (two, Issued::Other)]);
-        let report = Commander::deployment(t, &a, &sent);
+        let report = Commander::deployment(t, &a, &sent, &Default::default());
         let tasks = &report["tasks"];
         assert_eq!(
             tasks["wave"],
-            json!({"assigned":2,"moveOrders":1,"otherOrders":1,"within10":0})
+            json!({"assigned":2,"moveOrders":1,"otherOrders":1,"within10":0,
+                "continuing":0,"posted":0,"noAction":2,"rejected":0})
         );
         assert_eq!(
             tasks["flank"],
-            json!({"assigned":1,"moveOrders":0,"otherOrders":0,"within10":1})
+            json!({"assigned":1,"moveOrders":0,"otherOrders":0,"within10":1,
+                "continuing":0,"posted":1,"noAction":0,"rejected":0})
         );
     });
 }

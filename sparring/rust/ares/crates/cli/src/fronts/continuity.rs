@@ -2,7 +2,7 @@
 //! compatible assignment and observed progress still support it.
 use super::*;
 use crate::{
-    execute::{Dispatch, Issued, paths::Sent},
+    execute::{Dispatch, Issued, ledger::Verdict, paths::Sent},
     navigation::Navigation,
 };
 use std::collections::BTreeSet;
@@ -235,10 +235,15 @@ impl Commander {
 
     /// This is a same-observation census. A move may be preempted or
     /// continue an older route. Neither case is credited as an arrival.
-    pub(crate) fn deployment(t: &Turn, a: &Activity, issued: &Dispatch) -> Value {
+    pub(crate) fn deployment(
+        t: &Turn,
+        a: &Activity,
+        issued: &Dispatch,
+        verdict: &Verdict,
+    ) -> Value {
         let op = &t.intel.directive.operation;
         let goal = a.wave_goal(t);
-        let mut groups = BTreeMap::<_, [usize; 4]>::new();
+        let mut groups = BTreeMap::<_, [usize; 8]>::new();
         let mut infantry = [0usize; 3];
         for (&id, u) in &t.ids.units {
             if knowledge::BASIC_INFANTRY_CODES.contains(&u.code) {
@@ -267,9 +272,13 @@ impl Commander {
             if u.pos.d(o.goal) <= crate::operations::ESCORT_RADIUS2 {
                 row[3] += 1;
             }
+            if let Some(silence) = verdict.silence(*u, o.goal) {
+                row[4 + silence as usize] += 1;
+            }
         }
-        let by_task = groups.into_iter().map(|(name,[assigned,moves,other,near])|
-            (name,json!({"assigned":assigned,"moveOrders":moves,"otherOrders":other,"within10":near})))
+        let by_task = groups.into_iter().map(|(name,[assigned,moves,other,near,going,posted,idle,refused])|
+            (name,json!({"assigned":assigned,"moveOrders":moves,"otherOrders":other,"within10":near,
+                "continuing":going,"posted":posted,"noAction":idle,"rejected":refused})))
             .collect::<BTreeMap<_,_>>();
         json!({
             "infantry":{"seen":infantry[0],"retained":infantry[1],"individual":infantry[2]},

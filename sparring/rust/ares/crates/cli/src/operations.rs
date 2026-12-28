@@ -352,7 +352,9 @@ pub struct Commander {
 
 // The resolver returns opaque IDs for offered attacks, request strings for
 // routes. Only count current, submitted orders belonging to this column.
-fn advance_order(w: &World, u: Object, goal: Cell, orders: &[String]) -> bool {
+// `foreign` marks a command that the column did not ask for itself. Such a
+// march may dodge a shell or fall back, so it has to lead towards the goal.
+fn advance_order(w: &World, u: Object, goal: Cell, orders: &[String], foreign: bool) -> bool {
     let near = |id: &str| {
         w.targets
             .get(id)
@@ -368,7 +370,14 @@ fn advance_order(w: &World, u: Object, goal: Cell, orders: &[String]) -> bool {
             return false;
         }
         match kind {
-            Some("march" | "attack_march" | "march_path" | "attack_march_path") => true,
+            Some("march" | "attack_march" | "march_path" | "attack_march_path") => {
+                !foreign || {
+                    let mut axis = || p.next().and_then(|v| v.parse::<i32>().ok());
+                    axis()
+                        .zip(axis())
+                        .is_some_and(|(x, y)| Cell(x, y).d(goal) < u.pos.d(goal))
+                }
+            }
             Some("attack_move_target") => p.next().is_some_and(near),
             _ => false,
         }
@@ -472,6 +481,11 @@ pub(crate) fn assigned_power<'a>(
     (value > 0).then_some((u, value))
 }
 
+/// Whether another module than the front commander moves this unit.
+fn foreign(t: &Turn, a: &Activity, id: ares_tasks::Actor) -> bool {
+    t.policy.knobs.on("order-source") && a.authors.get(&id).is_some_and(|name| *name != "fronts")
+}
+
 impl Commander {
     pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &[String]) {
         self.cover = None;
@@ -504,7 +518,7 @@ impl Commander {
                 primary += k;
                 line.note(t, u, k, job.goal);
                 arrivals.push((job.goal.d(u.pos).isqrt(), k));
-                if advance_order(t.w, u, job.goal, orders) {
+                if advance_order(t.w, u, job.goal, orders, foreign(t, a, id)) {
                     sent += 1;
                 }
             }

@@ -275,3 +275,43 @@ fn capture_keeps_a_moving_courier_under_the_same_assignment_and_retries_a_stall(
     assert_eq!(retried.len(), 1);
     assert!(retried[0] >= 81, "a single slow step is not a stuck unit");
 }
+
+#[test]
+fn a_recorded_match_gives_the_same_orders_as_an_unrecorded_one() {
+    let path = std::env::temp_dir().join(format!("ares-ledger-{}", std::process::id()));
+    let play = |record: bool| {
+        let (mut bot, mut v) = opening();
+        if record {
+            bot.policy.record_economy = true;
+            bot.diagnostics = Some(std::fs::File::create(&path).unwrap());
+        }
+        let mut sent = vec![bot.decide(&v).unwrap()];
+        secured(&mut v);
+        sent.push(bot.decide(&v).unwrap());
+        for i in 61..70 {
+            advance(&mut v, i);
+            v["units"] = json!([obj("second", "SENGINEER", 26 + (i - 61) as i32)]);
+            v["units"][0]["category"] = json!("infantry");
+            v["units"][0]["capabilities"] = json!(["march"]);
+            v["actions"] = json!([{"id":format!("go{i}"),"kind":"capture","unit":"second","target":"cy"},
+                {"id":format!("more{i}"),"kind":"produce","type":"SENGINEER","category":"infantry"}]);
+            sent.push(bot.decide(&v).unwrap());
+        }
+        sent
+    };
+    let plain = play(false);
+    assert_eq!(plain, play(true));
+    assert!(plain.iter().filter(|orders| !orders.is_empty()).count() > 3);
+    let log = std::fs::read_to_string(&path).unwrap();
+    std::fs::remove_file(&path).unwrap();
+    // Each order in the log has the name of the module that asked for it.
+    let mut signed = 0;
+    for (line, orders) in log.lines().zip(&plain) {
+        let row = serde_json::from_str::<Value>(line).unwrap();
+        let table = row["proposals"].as_object().unwrap();
+        let sent = table.values().map(|n| n[0].as_u64().unwrap()).sum::<u64>();
+        assert_eq!(sent as usize, orders.len(), "{table:?} {orders:?}");
+        signed += sent;
+    }
+    assert!(signed > 3);
+}

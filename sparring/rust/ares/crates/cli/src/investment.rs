@@ -5,6 +5,8 @@ mod race;
 pub(crate) mod raids;
 mod transit;
 pub(crate) use race::RaceOrders;
+mod haul;
+pub(crate) use haul::{Haul, Leg};
 mod convoy;
 mod errand;
 mod expansion;
@@ -190,6 +192,7 @@ pub struct Investment {
     ports: Vec<usize>,
     traffic: transit::Traffic,
     race: race::Race,
+    haul: haul::Log,
     recovery: recovery::Recovery,
     berth: unload::Berth,
     safety: safety::Safety,
@@ -1364,6 +1367,7 @@ impl Investment {
             }
             self.review_income(turn, tasks, production);
         }
+        self.track_haul(turn, tasks);
     }
     pub fn recovering(&self) -> Option<&'static str> {
         self.recovery.lock

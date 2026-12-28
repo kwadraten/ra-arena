@@ -4,7 +4,7 @@ use super::*;
 use crate::navigation::Navigation;
 use crate::params::P;
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[derive(Clone, Copy, Debug)]
 struct Site {
@@ -38,6 +38,8 @@ pub(crate) struct RaceOrders {
     pub scout: bool,
     /// Minimum in reference-tank equivalents, including infantry fire.
     pub demand: usize,
+    /// Where the yard will stand.
+    pub pad: Cell,
 }
 
 impl Activity {
@@ -425,6 +427,7 @@ impl Investment {
             escort: None,
             scout: false,
             demand: s.escort,
+            pad: s.pad,
         };
         if !self.race.moving && !self.race.done {
             let ready = w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0
@@ -501,7 +504,13 @@ impl Investment {
             let Some((u, value)) = crate::operations::assigned_power(t, a, id, tank) else {
                 continue;
             };
-            if u.pos.d(yard.pos) > crate::operations::ESCORT_RADIUS2 {
+            // Riflemen who went ahead count when they are there in time.
+            let speed = t.book.profile(u).speed;
+            let ahead = t.policy.knobs.on("vanguard")
+                && u.category == "infantry"
+                && job.goal.d(s.pad) <= 100
+                && travel(u.pos, s.pad, speed) <= s.eta;
+            if u.pos.d(yard.pos) > crate::operations::ESCORT_RADIUS2 && !ahead {
                 continue;
             }
             armor |= TANK.contains(&u.code);

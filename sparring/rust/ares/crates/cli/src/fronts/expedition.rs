@@ -168,6 +168,23 @@ struct Task {
     count: usize,
 }
 
+/// Soldiers walk.
+pub(super) fn foot(m: &Member) -> bool {
+    m.u.category == "infantry"
+}
+
+/// Where the riflemen of the escort go while the tanks are still being built.
+/// They need almost twice the time of the vehicle. When both left together,
+/// they were twenty-five cells behind as it began to unpack.
+fn van(t: &Turn, r: &crate::investment::RaceOrders) -> Option<Cell> {
+    if !t.policy.knobs.on("vanguard") {
+        return None;
+    }
+    r.escort?;
+    let toward = r.focus.or(t.map.atlas.opposite).unwrap_or(r.goal);
+    custody::screen(t, r.pad, toward, custody::YARD)
+}
+
 impl Commander {
     pub(super) fn reserve_field(&mut self, t: &Turn, a: &mut Activity, free: &mut Vec<Member>) {
         let Some(r) = a.race else { return };
@@ -234,6 +251,21 @@ impl Commander {
         let price = op.unit_price();
         let steady = t.policy.knobs.on("steady-posts") && lane == CONTROL;
         let mut limit = price * count as i32;
+        // Those who stayed with the vehicle are on the strength already.
+        if lane == ESCORT {
+            let held = a.assignments.iter().filter(|(_, job)| job.escort());
+            limit -= held
+                .filter_map(|(&id, _)| {
+                    let u = t.ids.get(id)?;
+                    Some(op.tank.map_or(0, |x| power(u, a.unit_profile(t, id, u), x)))
+                })
+                .sum::<i32>();
+            if limit <= 0 {
+                a.events.push("campaign_escort");
+                return;
+            }
+        }
+        let van = field.and_then(|r| van(t, &r));
         if steady && op.clear && op.risk <= price / 2 {
             // A real armored guard at the ore field already covers it.
             // A distant order to go there, a passing convoy or an infantry
@@ -256,13 +288,17 @@ impl Commander {
             }
         }
         seats.sort_by_key(|m| {
+            let ahead = van.filter(|_| foot(m));
+            let near = |p: Cell| p.d(goal) < 144 || ahead.is_some_and(|q| p.d(q) < 144);
             let prior = self
                 .stable
                 .get(&m.id)
-                .is_some_and(|r| r.1 == lane && r.2.d(goal) < 144);
+                .is_some_and(|r| r.1 == lane && near(r.2));
             let fit = weight(m, op);
+            let way = wings::contact(m, goal);
             (
-                wings::contact(m, goal) - i32::from(prior) * if steady { 320 } else { 180 }
+                ahead.map_or(way, |q| way.min(wings::contact(m, q)))
+                    - i32::from(prior) * if steady { 320 } else { 180 }
                     + i32::from(fit * 2 < price) * 128,
                 m.id,
             )
@@ -366,7 +402,7 @@ impl Commander {
             let dest = if wait && t.map.walk(meet) {
                 meet
             } else {
-                screen
+                van.filter(|_| foot(m)).unwrap_or(screen)
             };
             let mut order =
                 Assignment::new(if wait { Role::Rally } else { Role::Patrol }, dest, i, lane);

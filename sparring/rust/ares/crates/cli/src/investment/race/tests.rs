@@ -2,7 +2,7 @@ use super::*;
 use crate::{geography::Geography, memory::Memory, options::Policy, tracking::Registry};
 use serde_json::{Value, json};
 
-fn board() -> Value {
+pub(in crate::investment) fn board() -> Value {
     let buildings=["NACNST","NAWEAP","NAREFN","NAHAND","NAPOWR"].iter().enumerate().map(|(i,c)|json!({"id":format!("b{i}"),"type":c,"category":"building","x":8+4*i,"y":20,"health":100})).collect::<Vec<_>>();
     json!({"frame":3200,"exploredTerrain":[],"tick":200,"rally":[8,20],"buildings":buildings,
         "units":[{"id":"tank","type":"HTNK","category":"vehicle","capabilities":["march","attack_march"],"x":13,"y":24,"health":100},
@@ -13,13 +13,26 @@ fn board() -> Value {
         "economy":{"credits":4800,"powerOutput":400,"powerDrain":100}})
 }
 
-fn scenario(
+pub(in crate::investment) fn scenario(
     v: &Value,
     other: i32,
     flat: bool,
     prev: Option<i32>,
     test: impl FnOnce(&Turn, &mut Investment, &mut Activity, Plan),
 ) {
+    scenario_without(&[], v, other, flat, prev, test);
+}
+
+fn scenario_without(
+    off: &[&str],
+    v: &Value,
+    other: i32,
+    flat: bool,
+    prev: Option<i32>,
+    test: impl FnOnce(&Turn, &mut Investment, &mut Activity, Plan),
+) {
+    let options = off.iter().flat_map(|name| ["--ablate", name]);
+    let options = crate::options::Options::parse(options.map(std::ffi::OsString::from)).unwrap();
     let book = crate::rules::tests::compile_art(
         "[General]\nBaseUnit=SMCV\n[VehicleTypes]\n5=HTNK\n6=SMCV\n[BuildingTypes]\n3=NAWEAP\n4=NAREFN\n5=NACNST\n6=NAPOWR\n7=NAHAND\n[NACNST]\nConstructionYard=yes\nCost=3000\nUndeploysInto=SMCV\n[NAWEAP]\nFactory=UnitType\nCost=2000\n[NAPOWR]\nPower=150\n[NAHAND]\nFactory=InfantryType\n[NAREFN]\nDockUnload=yes\nNumberOfDocks=1\nCost=2000\nFreeUnit=HARV\n[HARV]\nSpeed=4\nCost=1400\nStorage=40\nHarvester=yes\nDock=NAREFN\n[InfantryTypes]\n4=E2\n[E2]\nArmor=none\nStrength=100\nSpeed=4\nCost=100\nPrimary=Gun\n[HTNK]\nStrength=400\nArmor=heavy\nSpeed=6\nCost=900\nPrimary=Gun\n[SMCV]\nCost=3000\nSpeed=4\nDeploysInto=NACNST",
         "[NACNST]\nFoundation=4x4",
@@ -45,7 +58,7 @@ fn scenario(
     map.import(&json!({"schema":1,"source":map.atlas.map_hash,"rules":map.atlas.rules_hash,"theater":"TEST","rows":rows})).unwrap();
     let policy = Policy {
         redeploy: Some(true),
-        ..Policy::default()
+        ..options.policy
     };
     let mut memory = Memory::default();
     if let Some(x) = prev {
@@ -308,17 +321,23 @@ fn immobile_tank_does_not_authorize_the_yard_to_pack() {
 }
 
 #[test]
-fn mixed_escort_must_reach_the_yard_before_departure() {
+fn mixed_escort_must_reach_the_yard_or_walk_ahead_in_time() {
     let mut v = board();
     v["enemies"] = json!([{"id":"e","owner":"alpha","category":"building","type":"NACNST","x":55,"y":32,"health":100}]);
     for i in 0..4 {
         v["units"].as_array_mut().unwrap().push(json!({"id":format!("i{i}"),"type":"E2","category":"infantry","capabilities":["march"],"x":36,"y":24,"health":100}));
     }
-    for (x, ready) in [(36, false), (12, true)] {
+    // Twenty-eight cells ahead the men will be at the new place first.
+    let cases: [(i32, bool, &[&str]); 3] = [
+        (36, true, &[]),
+        (36, false, &["vanguard"]),
+        (12, true, &["vanguard"]),
+    ];
+    for (x, ready, off) in cases {
         for u in v["units"].as_array_mut().unwrap().iter_mut().skip(2) {
             u["x"] = json!(x);
         }
-        scenario(&v, 100, true, None, |t, i, a, orders| {
+        scenario_without(off, &v, 100, true, None, |t, i, a, orders| {
             let op = &t.intel.directive.operation;
             assert_eq!(op.escort, Some(Cell(8, 20)));
             assert_eq!(op.escort_count, 2);
@@ -351,6 +370,29 @@ fn a_preempted_pack_needs_a_new_escort_check() {
         assert!(!i.race.moving && i.transfer.is_none() && i.destination.is_none());
         a.assignments.clear();
         i.plan_race(t, a, &mut Navigation::default());
+        let mut orders = vec![];
+        i.launch_race(t, a, &mut orders);
+        assert!(i.race.staging && i.transfer.is_none() && orders.is_empty());
+    });
+}
+
+#[test]
+fn riflemen_who_come_too_late_do_not_release_the_yard() {
+    let mut v = board();
+    v["enemies"] = json!([{"id":"e","owner":"alpha","category":"building","type":"NACNST","x":55,"y":32,"health":100}]);
+    for i in 0..4 {
+        v["units"].as_array_mut().unwrap().push(json!({"id":format!("i{i}"),"type":"E2","category":"infantry","capabilities":["march"],"x":36,"y":24,"health":100}));
+    }
+    scenario(&v, 100, true, None, |t, i, a, _| {
+        assert!(i.race.moving);
+        i.race.finish(t.w.frame, false);
+        i.race = Race {
+            site: i.race.site,
+            staging: true,
+            ..Race::default()
+        };
+        i.transfer = None;
+        i.race.site.as_mut().unwrap().eta = 20;
         let mut orders = vec![];
         i.launch_race(t, a, &mut orders);
         assert!(i.race.staging && i.transfer.is_none() && orders.is_empty());

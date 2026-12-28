@@ -80,7 +80,7 @@ impl Memory {
                 continue;
             }
             body += k;
-            sent |= advance_order(t.w, u, post.step, orders);
+            sent |= advance_order(t.w, u, post.step, orders, foreign(t, a, id));
             if u.pos.d(post.step) <= 64 {
                 around += 1;
                 present += k;

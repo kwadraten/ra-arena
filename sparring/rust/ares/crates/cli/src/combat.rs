@@ -40,6 +40,9 @@ pub struct Activity {
     pub transit: BTreeMap<Actor, Cell>,
     pub braced: BTreeSet<Actor>,
     pub race: Option<crate::investment::RaceOrders>,
+    /// The yard on wheels, and how soon it is shot at if its guards will lose.
+    pub haul: Option<crate::investment::Haul>,
+    pub peril: Option<i32>,
     /// One opening budget per observation, shared by every consumer.
     pub wave: std::cell::OnceCell<Option<WaveGoal>>,
     /// Regroup coordinates requested by the local controller for current squads.
@@ -60,6 +63,8 @@ pub struct Activity {
     pub static_damage: BTreeMap<String, i32>,
     pub static_cells: BTreeSet<Cell>,
     pub assignments: BTreeMap<Actor, crate::fronts::Assignment>,
+    /// Whose proposal each unit carries out. Known once the orders are settled.
+    pub authors: BTreeMap<Actor, &'static str>,
     pub bridgehead: Option<Cell>,
     pub outlook: crate::macro_budget::Outlook,
     pub screen: crate::intercept::Screen,

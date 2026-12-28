@@ -772,12 +772,23 @@ fn advance_intent_requires_a_submitted_current_order_on_the_assigned_front() {
         ("r:300:attack_move_target:u0:distant", false),
     ] {
         assert_eq!(
-            advance_order(&w, w.units[0], OBJECTIVE, &[order.into()]),
+            advance_order(&w, w.units[0], OBJECTIVE, &[order.into()], false),
             expected,
             "{order}"
         );
     }
-    assert!(!advance_order(&w, w.units[0], OBJECTIVE, &[]));
+    assert!(!advance_order(&w, w.units[0], OBJECTIVE, &[], false));
+    // A shell or a fight moves the tank on somebody else's account. Only a
+    // step towards the goal is part of the attack then.
+    let u = w.units[0];
+    let step = |dx: i32| {
+        let ahead = (OBJECTIVE.0 - u.pos.0).signum();
+        let order = format!("r:300:march:u0:{}:{}", u.pos.0 + dx * ahead, u.pos.1);
+        advance_order(&w, u, OBJECTIVE, &[order], true)
+    };
+    assert!(step(3));
+    assert!(!step(-3));
+    assert!(!step(0));
 }
 
 #[test]

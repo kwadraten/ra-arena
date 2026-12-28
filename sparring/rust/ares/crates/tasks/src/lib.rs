@@ -57,6 +57,52 @@ impl Leases {
     }
 }
 
+/// One table of claims and one source of task numbers for a whole match.
+#[derive(Default)]
+pub struct Desk {
+    leases: Leases,
+    serial: u64,
+}
+
+impl Desk {
+    pub fn open(&mut self) -> Task {
+        self.serial += 1;
+        Task(self.serial)
+    }
+
+    /// Passes an actor on. The caller has to name the task that gives it up,
+    /// so a plain claim can never take an actor away from its work.
+    pub fn hand_over(
+        &mut self,
+        actor: Actor,
+        from: Task,
+        to: Task,
+        until: u32,
+    ) -> Result<(), ClaimError> {
+        if until <= self.leases.frame {
+            return Err(ClaimError::Expired);
+        }
+        if let Some(owner) = self.leases.owner(actor).filter(|&owner| owner != from) {
+            return Err(ClaimError::Occupied(owner));
+        }
+        self.leases.active.insert(actor, (to, until));
+        Ok(())
+    }
+}
+
+impl std::ops::Deref for Desk {
+    type Target = Leases;
+    fn deref(&self) -> &Leases {
+        &self.leases
+    }
+}
+
+impl std::ops::DerefMut for Desk {
+    fn deref_mut(&mut self) -> &mut Leases {
+        &mut self.leases
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -106,5 +152,29 @@ mod tests {
         assert_eq!(leases.owner(Actor(4)), Some(Task(1)));
         leases.advance(u32::MAX);
         assert!(leases.active.is_empty());
+    }
+
+    #[test]
+    fn only_the_named_owner_can_give_an_actor_away() {
+        let mut desk = Desk::default();
+        let (guard, home, other) = (desk.open(), desk.open(), desk.open());
+        assert!(guard != home && home != other);
+        desk.claim(Actor(1), guard, 64).unwrap();
+        assert_eq!(
+            desk.claim(Actor(1), home, 64),
+            Err(ClaimError::Occupied(guard))
+        );
+        assert_eq!(
+            desk.hand_over(Actor(1), other, home, 64),
+            Err(ClaimError::Occupied(guard))
+        );
+        desk.hand_over(Actor(1), guard, home, 64).unwrap();
+        assert_eq!(desk.owner(Actor(1)), Some(home));
+        desk.advance(64);
+        assert_eq!(
+            desk.hand_over(Actor(1), home, guard, 64),
+            Err(ClaimError::Expired)
+        );
+        assert_eq!(desk.owner(Actor(1)), None);
     }
 }
