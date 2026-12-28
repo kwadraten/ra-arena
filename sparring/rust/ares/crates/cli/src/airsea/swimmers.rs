@@ -5,6 +5,7 @@
 use super::{
     blow::{Blow, blow},
     busy,
+    fuse::{self, Duty},
     landing::{COMMANDOS, afar, berth, goal},
     water,
 };
@@ -198,6 +199,20 @@ impl Swimmers {
         let mut shot: Vec<&str> = vec![];
         let mut mined: Vec<&str> = vec![];
         for &(id, u) in &team {
+            let s = t.book.profile(u);
+            match fuse::duty(t, u, &s) {
+                Some(Duty::Leave(to)) => {
+                    tasks.occupied.insert(id);
+                    tasks.events.push("swim_clear");
+                    out.push((214, Intent::Route(u, berth(t, to, u.pos), false)));
+                    continue;
+                }
+                Some(Duty::Wait) => {
+                    tasks.occupied.insert(id);
+                    continue;
+                }
+                _ => {}
+            }
             // Every shot kills, so two of them never aim at the same man.
             let prey = t
                 .intel
@@ -241,11 +256,14 @@ impl Swimmers {
                     .iter()
                     .filter(|(e, _)| !afar(e.center(), u.pos, WALK))
                     .filter(|(e, _)| !mined.contains(&e.object.id))
+                    // One charge ends a reactor, with the man beside it.
+                    .filter(|(e, _)| fuse::sacrifice(t, u, &s, e))
                     .min_by_key(|(e, n)| {
                         let kind = t.book.kind(e.object.code);
                         let way = i64::from(u.pos.d(e.center()).isqrt());
                         // The tower itself is one of the guns around it.
-                        (price(way, kind, *n), e.object.id)
+                        let more = fuse::detour(t, e.object.code, e.center());
+                        (price(way, kind, *n) - i64::from(more), e.object.id)
                     });
                 if let Some((e, _)) = house {
                     mined.push(e.object.id);

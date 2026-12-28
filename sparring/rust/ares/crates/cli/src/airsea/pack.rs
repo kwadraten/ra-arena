@@ -51,6 +51,12 @@ const PARKED: u32 = 48;
 const LATELY: u32 = 2_400;
 /// Cells around a warship within which a ship counts as part of the fight.
 const FRAY: i32 = 7;
+/// Frames that an attack on such a ship may take.
+const PASS: u32 = 900;
+/// Frames for which the pack gathers while a siege ship burns the base. It
+/// takes a house every thousand frames, and four submarines beside it take a
+/// dolphin that comes alone in a hundred.
+const MUSTER: u32 = 2_400;
 
 #[derive(Default)]
 pub(super) struct Pack {
@@ -64,6 +70,8 @@ pub(super) struct Pack {
     blockade: super::blockade::Blockade,
     decks: super::decks::Decks,
     basin: super::basin::Basin,
+    /// Since when the pack gathers against a siege ship and its escort.
+    muster: Option<u32>,
     /// The ship that is being repaired.
     patient: Option<Actor>,
     /// Only a few houses are left over there.
@@ -90,6 +98,20 @@ fn accepts(fighting: bool, own: i64, foe: i64, home: bool) -> bool {
 /// dolphin went to them alone. Forty-five of them were lost like that.
 fn patient(fighting: bool, own: i64, below: i64) -> bool {
     own * 10 >= below * if fighting { 5 } else { 9 }
+}
+
+/// Whether the pack still gathers before it goes for a siege ship, and since
+/// when. A new count begins once an attack has failed.
+fn gathers(since: Option<u32>, now: u32, fighting: bool, enough: bool) -> (Option<u32>, bool) {
+    if enough {
+        return (None, false);
+    }
+    let since = since.unwrap_or(now);
+    let over = now.saturating_sub(since) >= MUSTER;
+    if over && now.saturating_sub(since) >= MUSTER + PASS && !fighting {
+        return (Some(now), true);
+    }
+    (Some(since), !over)
 }
 
 /// Guns of all divers that were seen around this cell lately.
@@ -456,11 +478,26 @@ impl Pack {
             self.post = post(t, foe, weak).map(|p| (now, p));
         }
         self.weak = weak;
+        // A siege ship seldom comes alone.
+        let siege = (t.intel.targets.iter())
+            .find(|e| afloat(t, e) && super::besieges(t, e.object.code, e.center()))
+            .map(|e| e.center());
+        let gathers = if let Some(p) = siege.filter(|_| t.policy.knobs.on("siege-muster")) {
+            let enough = patient(self.fighting, own, below(t, p));
+            let (since, waits) = gathers(self.muster, now, self.fighting, enough);
+            self.muster = since;
+            waits
+        } else {
+            // It may only be out of sight.
+            self.muster = (self.muster).filter(|&at| now.saturating_sub(at) < MUSTER);
+            self.muster.is_some()
+        };
         // Whoever lies in front of the enemy yard comes back for a base under
         // fire, but not for a single submarine that looks around.
         let lair = (t.intel.lurker.lair)
             .filter(|_| t.policy.knobs.on("lurker-hunt"))
-            .or_else(|| trail(t, own));
+            .or_else(|| trail(t, own))
+            .filter(|_| !gathers);
         let last = self.last;
         let alarm = lead.is_some() && !last
             || weak
@@ -543,7 +580,7 @@ impl Pack {
                     || patient(self.fighting, own, below(t, p))
                     || pressed(t, p);
                 accepts(self.fighting, own, foe, home(p)) && ready
-                    || shells(t, e.object.code, p) && dares(own, foe)
+                    || shells(t, e.object.code, p) && dares(own, foe) && !gathers
             })
             .collect();
         self.fighting = !prey.is_empty();
@@ -896,6 +933,28 @@ mod tests {
         assert_eq!(meets(true, &dived(5, 20), &[]).2, 4, "that is at the yard");
         assert!(patient(true, 50, 100) && !patient(false, 50, 100));
         assert!(patient(false, 0, 0), "nobody dives");
+    }
+
+    #[test]
+    fn the_pack_gathers_before_it_meets_an_escort() {
+        // Too few of them wait, attack all together, and count again.
+        let wait = |since, now, fighting| gathers(since, now, fighting, false);
+        assert_eq!(wait(None, 5_000, false), (Some(5_000), true));
+        assert_eq!(wait(Some(5_000), 7_399, false), (Some(5_000), true));
+        assert_eq!(wait(Some(5_000), 7_400, false), (Some(5_000), false));
+        assert_eq!(wait(Some(5_000), 8_400, true), (Some(5_000), false));
+        assert_eq!(wait(Some(5_000), 8_400, false), (Some(8_400), true));
+        assert_eq!(gathers(Some(5_000), 5_100, false, true), (None, false));
+        // A dreadnought in reach of the island, with and without submarines.
+        let escort = |n: usize| -> Vec<(i32, i32)> {
+            let mut all = vec![(40, SIEGE)];
+            all.extend(vec![(40, DIVED); n]);
+            all
+        };
+        assert_eq!(meets(true, &escort(0), &[]).2, 4);
+        assert_eq!(meets(true, &escort(5), &[]).2, 0);
+        let off = ["--ablate", "siege-muster"];
+        assert_eq!(meets(true, &escort(5), &off).2, 4);
     }
 
     #[test]

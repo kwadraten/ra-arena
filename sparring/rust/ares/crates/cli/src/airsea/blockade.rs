@@ -1,7 +1,12 @@
 //! A pack that holds the water and waits at home gives the rival time to build
 //! four siege ships at once. Dolphins that lie in front of the enemy yard sink
 //! every hull while it is alone, and the beam takes the yard down as well.
-use super::{BESIEGERS, TRANSPORT, basin::Basin, water};
+use super::{
+    BESIEGERS, TRANSPORT,
+    basin::Basin,
+    fuse::{self, Duty},
+    water,
+};
 use crate::{
     combat::{Activity, Turn},
     execute::{Intent, Plan},
@@ -240,6 +245,16 @@ impl Blockade {
                 });
                 continue;
             }
+            match fuse::duty(t, u, &s) {
+                Some(Duty::Leave(to)) => {
+                    tasks.events.push("blockade_clear");
+                    let to = berth(t, sea, to, u.pos).unwrap_or(middle);
+                    out.push((214, Intent::Route(u, to, false)));
+                    continue;
+                }
+                Some(Duty::Wait) => continue,
+                _ => {}
+            }
             // The yard first, then every house that the beam reaches from here.
             let house = t
                 .intel
@@ -250,6 +265,7 @@ impl Blockade {
                     docks(e.object.code) || e.center() == yard || !afar(e.center(), u.pos, BEAM + 1)
                 })
                 .filter(|e| !afar(e.center(), yard, 24))
+                .filter(|e| fuse::may(t, u, &s, e))
                 .min_by_key(|e| {
                     let first = docks(e.object.code) || e.center() == yard;
                     (!first, e.danger > 0, e.center().d(middle), e.object.id)

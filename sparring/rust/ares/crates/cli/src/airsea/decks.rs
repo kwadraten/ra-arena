@@ -187,6 +187,10 @@ fn stand(sea: &Basin, house: Cell, calm: impl Fn(Cell) -> bool, from: Cell) -> O
 /// have been sold, and nobody watches its health.
 const GUESS: i64 = 12;
 
+/// What every five hundred credits that go up with a reactor are worth. The
+/// planes do it from afar, so it costs nobody else anything.
+const PRIZE: i64 = 5;
+
 /// Enemy houses that were seen once and lie in the dark now. The planes find
 /// them again if a deck may fire at a cell.
 fn dark<'a>(t: &'a Turn, decks: &[(Actor, Object)]) -> Vec<&'a Contact> {
@@ -298,7 +302,13 @@ impl Decks {
                     } else {
                         rank * 5
                     };
-                    let key = (self.mark != Some(p), toil + way, middle.d(p), e.object.id);
+                    let more = i64::from(super::fuse::detour(t, e.object.code, p)) * PRIZE;
+                    let key = (
+                        self.mark != Some(p),
+                        toil + way - more,
+                        middle.d(p),
+                        e.object.id,
+                    );
                     (key, p)
                 })
                 .collect();
@@ -312,9 +322,10 @@ impl Decks {
                 } else {
                     rank * 5
                 };
+                let more = i64::from(super::fuse::detour(t, &c.code, c.cell)) * PRIZE;
                 let key = (
                     self.mark != Some(c.cell),
-                    toil + way + GUESS,
+                    toil + way + GUESS - more,
                     middle.d(c.cell),
                     c.owner.as_str(),
                 );

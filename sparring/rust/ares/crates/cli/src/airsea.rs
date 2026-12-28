@@ -23,6 +23,7 @@ mod cover;
 mod decks;
 mod ferry;
 mod finale;
+mod fuse;
 mod ground;
 pub(crate) mod landing;
 mod naval;
@@ -31,6 +32,7 @@ mod pack;
 pub(crate) mod swimmers;
 #[cfg(test)]
 mod tests;
+mod wing;
 
 const DECK: &[&str] = crate::knowledge::DECK_CODES;
 const PORT: &[&str] = crate::knowledge::PORT_CODES;
@@ -60,6 +62,11 @@ fn besieges(t: &Turn, code: &str, at: Cell) -> bool {
 }
 const CAPITAL: &[&str] = crate::knowledge::SEA_CAPITAL_CODES;
 const WARSHIPS: &[&str] = crate::knowledge::SEA_WARSHIPS_CODES;
+/// Tanks that Korea has before it starts to collect planes. The airfield is
+/// there early, and an empty one is a thousand credits asleep.
+const EARLY: usize = 1;
+/// Cash with which the next plane of a wing is begun.
+const DOWN: i32 = 300;
 const SORTIE: &[&str] = crate::knowledge::SEA_SORTIE_CODES;
 const HEAVY_AIR: &[&str] = crate::knowledge::HEAVY_AIR_CODES;
 pub(crate) const FERRY_ARMOR: &[&str] = crate::knowledge::FERRY_ARMOR_CODES;
@@ -273,6 +280,7 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
         return result;
     }
     let airport = count(DECK);
+    let mut eagles = None;
     let defended = t
         .intel
         .targets
@@ -323,6 +331,12 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
                     },
                     if korea { &["BEAG"] } else { &["ORCA"] },
                 );
+            }
+            if korea
+                && count(TANK) >= EARLY
+                && w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 1
+            {
+                eagles = wing::shopping(t, count(PLANES), docks);
             }
         }
         if (island_air || siege || t.intel.directive.change)
@@ -412,6 +426,11 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
                 }
             }
         }
+    }
+    // A plane is paid while it is built. Whoever waits for the whole price in
+    // cash never gets one, because the tanks take the money first.
+    if let Some(code) = eagles.filter(|&c| offered(c) && cash >= DOWN) {
+        result.push((232, code));
     }
     result.sort_unstable_by_key(|r| std::cmp::Reverse(r.0));
     let mut unique = BTreeSet::new();
@@ -551,6 +570,7 @@ pub struct AirSea {
     outing: outing::Outing,
     beach: beach::Beach,
     swimmers: swimmers::Swimmers,
+    wing: wing::Wing,
     pack: pack::Pack,
     frame: Option<u32>,
     live: BTreeMap<Actor, Mission>,
@@ -774,6 +794,7 @@ impl AirSea {
         if t.policy.maritime() {
             self.island_rocketeers(t, tasks, out, island, cut_off);
         }
+        self.wing.plan(t, tasks, out);
         self.assign(t, tasks, out);
         self.raid(t, tasks, out);
         naval::reveal_shore(t, tasks, out, island, cut_off);
@@ -936,7 +957,7 @@ impl AirSea {
                 + i64::from(key) * 450
                 + i64::from(ground) * 350
                 + i64::from(urgent) * 500
-                + i64::from(total >= remaining) * 600
+                + i64::from(total >= remaining) * (600 + fuse::prize(t, object.code, p) / 4)
                 + (total.min(remaining) * 100 / remaining)
                 - i64::from(p.d(selected[0].unit.pos).min(20000)) / 64;
             if score > best {
