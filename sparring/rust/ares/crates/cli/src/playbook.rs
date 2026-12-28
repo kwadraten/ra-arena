@@ -48,6 +48,11 @@ pub struct Heart {
 /// A construction vehicle this close to a listed start belongs to it.
 const NEAR: i32 = 5;
 
+/// Cells to the middle beyond which the yard stays at home without starting
+/// units. It arrives with the first column of the rival, and two places sixty
+/// cells apart need two armies.
+const HAUL: i32 = 55;
+
 /// No listed derrick lies farther from its start.
 pub const WELL: i32 = 40;
 
@@ -247,6 +252,8 @@ pub struct Playbook {
     ore_seen: bool,
     /// Units that every seat owns besides its construction vehicle.
     pub escorted: bool,
+    /// Whether a lone yard only drives as far as its men can follow.
+    pub brief: bool,
 }
 
 fn find(name: &str) -> Option<&'static Page> {
@@ -322,7 +329,9 @@ impl Playbook {
     /// The field in the middle and the pad beside it, seen from a start.
     pub fn heart(&self, at: Cell) -> Option<(Cell, Cell)> {
         let heart = self.page?.heart.as_ref()?;
-        Some((Cell(heart.ore.0, heart.ore.1), of_start(heart.pads, at)?))
+        let pad = of_start(heart.pads, at)?;
+        let far = self.brief && !self.escorted && at.d(pad) > HAUL * HAUL;
+        (!far).then_some((Cell(heart.ore.0, heart.ore.1), pad))
     }
 
     /// Derricks within a walk of this start.
@@ -489,6 +498,20 @@ mod tests {
         book.announce(&json!({"map":{"name":"XMP32S8.MAP"},"initialOptions":{"unitCount":10}}));
         assert_eq!(book.camp(start), Some(Cell(90, 78)));
         assert_eq!(book.camp(Cell(70, 70)), None, "not a listed start");
+    }
+
+    #[test]
+    fn a_lone_yard_far_from_the_middle_stays_at_home() {
+        let (far, near) = (Cell(87, 157), Cell(39, 82));
+        let mut book = Playbook::default();
+        book.announce(&json!({"map":{"name":"XMP32S8.MAP"},"initialOptions":{"unitCount":0}}));
+        assert!(book.heart(far).is_some() && book.heart(near).is_some());
+        book.brief = true;
+        assert_eq!(book.heart(far), None);
+        assert!(book.heart(near).is_some());
+        // Tanks from the start ride along.
+        book.announce(&json!({"map":{"name":"XMP32S8.MAP"},"initialOptions":{"unitCount":10}}));
+        assert!(book.heart(far).is_some());
     }
 
     #[test]

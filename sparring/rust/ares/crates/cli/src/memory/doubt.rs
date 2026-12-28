@@ -13,6 +13,22 @@ use ares_strategy::belief::{BeliefConfig, BeliefFilter, Observation, SCALE_BPS};
 /// heavy tank of a Soviet house was met between 5,900 and 6,400.
 const TRACKS: u32 = 7_000;
 
+/// Frames of production that a rival can hold back. After that he has used it.
+const HOARD: u32 = 9_000;
+
+/// The settings of the filters here. The answer to tanks takes minutes, so it
+/// has to know of those that wait at home.
+pub(super) fn config(knobs: &crate::options::Overrides) -> BeliefConfig {
+    let config = belief_config(knobs);
+    if !knobs.on("long-stock") {
+        return config;
+    }
+    BeliefConfig {
+        hoard_frames: HOARD,
+        ..config
+    }
+}
+
 /// The posterior of one rival, as far as other modules need it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Doubt {
@@ -53,7 +69,7 @@ fn track(c: &Contact, b: &Book) -> bool {
     c.fixed && b.get(&c.code, &c.category, 0, None).factory == "vehicle" || tank(c, b)
 }
 
-pub(super) fn tank(c: &Contact, b: &Book) -> bool {
+pub(crate) fn tank(c: &Contact, b: &Book) -> bool {
     let s = b.get(&c.code, &c.category, 0, None);
     !c.fixed
         && c.category == "vehicle"

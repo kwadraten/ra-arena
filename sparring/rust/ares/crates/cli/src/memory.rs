@@ -18,6 +18,7 @@ mod tempo;
 use association::Trail;
 pub use behavior::Behavior;
 pub use doubt::Doubt;
+pub(crate) use doubt::tank;
 const LIMIT: usize = 512;
 
 #[derive(Clone, Debug)]
@@ -434,7 +435,7 @@ impl Memory {
                 if p.category == "infantry" && inside && watched {
                     *fallen.entry(p.owner.clone()).or_default() += 1;
                 }
-                if inside && watched && doubt::tank(p, b) {
+                if inside && watched && tank(p, b) {
                     *wrecks.entry(p.owner.clone()).or_default() += 1;
                 }
             }
@@ -510,7 +511,7 @@ impl Memory {
             }
             k.predict_tech(now, b);
             if policy.knobs.on("armor-prior") {
-                let config = belief_config(&policy.knobs);
+                let config = doubt::config(&policy.knobs);
                 let losses = doubt::Losses {
                     value: destroyed_by_owner,
                     tanks: wrecks,
@@ -670,6 +671,7 @@ fn belief_config(knobs: &crate::options::Overrides) -> ares_strategy::belief::Be
         default_production_late900: v(P::BeliefDefaultProductionLate900),
         production_split_frame: frame(P::BeliefProductionSplitFrame),
         coverage_dark_pct: pct(P::BeliefCoverageDarkPct),
+        ..Default::default()
     }
 }
 impl Knowledge {

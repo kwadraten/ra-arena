@@ -187,6 +187,7 @@ impl Bot {
             self.playbook.announce(update);
             if self.policy.knobs.on("map-book") && w.frame < 96 {
                 self.map.atlas.camp = self.playbook.camp(w.home);
+                self.playbook.brief = self.policy.knobs.on("short-haul");
                 self.map.atlas.heart = self.playbook.heart(w.home);
                 self.map.atlas.islets = self
                     .playbook
@@ -575,6 +576,11 @@ impl Bot {
         if self.policy.knobs.on("mind") {
             self.psychic.plan(&turn, &mut tasks, &mut plan);
             ledger.note(&plan, "psychic");
+        }
+        if self.policy.knobs.on("fronts") {
+            self.fronts.hound(&turn, &mut tasks, &mut plan);
+            self.fronts.dig_in(&turn, &mut tasks, &mut plan);
+            ledger.note(&plan, "trench");
         }
         if self.policy.knobs.on("micro") {
             self.posture.plan(&turn, &mut tasks, &mut plan);

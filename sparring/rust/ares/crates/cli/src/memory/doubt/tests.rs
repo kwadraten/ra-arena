@@ -14,6 +14,17 @@ fn book() -> Book {
 /// What is expected of the rival after each step of 16 frames up to `end`.
 /// He shows `code` between the frames of `shown`.
 fn watch(country: &str, code: &str, shown: (u32, u32), end: u32, edit: fn(&mut Value)) -> Doubt {
+    under(Policy::default(), country, code, shown, end, edit)
+}
+
+fn under(
+    policy: Policy,
+    country: &str,
+    code: &str,
+    shown: (u32, u32),
+    end: u32,
+    edit: fn(&mut Value),
+) -> Doubt {
     let b = book();
     let mut memory = Memory::default();
     let mut map = Geography::default();
@@ -39,8 +50,8 @@ fn watch(country: &str, code: &str, shown: (u32, u32), end: u32, edit: fn(&mut V
         edit(&mut v);
         let w = World::read(&v).unwrap();
         map.update(&w);
-        let mut i = Intel::read(&w, &b, Policy::default());
-        memory.observe(&w, &map, &b, &mut i, Policy::default());
+        let mut i = Intel::read(&w, &b, policy);
+        memory.observe(&w, &map, &b, &mut i, policy);
         last = i.knowledge.doubts.get("P2").copied().unwrap_or_default();
     }
     last
@@ -111,4 +122,23 @@ fn a_single_harvester_in_sight_does_not_make_him_poor() {
     let one = watch("Arabs", "HARV", (9_000, 9_600), 9_600, SAME);
     assert!(one.hidden * 10 >= unseen.hidden * 8, "{one:?} {unseen:?}");
     assert_eq!((at_least(300, 700), at_least(900, 700)), (0, 900));
+}
+
+#[test]
+fn tanks_that_wait_at_home_add_up() {
+    // As in the match: one was met at 6,144, and ten stood there at 12,288.
+    let d = watch("Arabs", "HTNK", (6_144, 6_400), 12_288, SAME);
+    assert!((6_300..=11_000).contains(&d.hidden), "{d:?}");
+    let much_later = watch("Arabs", "HTNK", (6_144, 6_400), 30_000, SAME);
+    assert!(much_later.hidden <= 12_000, "he uses them: {much_later:?}");
+    // Before anybody can have gathered a fleet nothing changes.
+    let policy = crate::options::Options::parse(["--ablate", "long-stock"].map(Into::into))
+        .unwrap()
+        .policy;
+    let old = |end| under(policy, "Arabs", "HTNK", (6_144, 6_400), end, SAME);
+    assert_eq!(
+        old(7_200),
+        watch("Arabs", "HTNK", (6_144, 6_400), 7_200, SAME)
+    );
+    assert!(old(12_288).hidden < 4_500);
 }

@@ -41,6 +41,23 @@ impl Run {
     }
 }
 
+/// Where a party on the way from `from` to `goal` comes out, `cells` before it.
+pub(crate) fn gate(t: &Turn, goal: Cell, from: Cell, cells: i32) -> Option<Cell> {
+    let slope = Slope::new(t.map, goal, None, &[], &[])?;
+    let mut p = from;
+    for _ in 0..64 {
+        if slope.left(p)? <= cells {
+            return Some(p);
+        }
+        let next = slope.ahead(p, 6)?;
+        if next == p {
+            return None;
+        }
+        p = next;
+    }
+    None
+}
+
 fn leg(stood: u32) -> usize {
     LEGS[(stood / TRY) as usize % LEGS.len()]
 }

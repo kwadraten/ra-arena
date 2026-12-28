@@ -22,10 +22,12 @@ mod frugal;
 mod grid;
 pub(crate) mod harbour;
 mod industry;
+mod insurance;
 mod lifeline;
 mod liquidate;
 mod muster;
 pub(crate) mod specialist;
+pub(crate) use armor::{believed, stops_tanks};
 pub(crate) use engine::{Reply, conscripts, mechanical, response, soviet, soviets};
 pub(crate) use frugal::calm;
 pub(crate) use muster::{WaveGoal, wave_opposition};
@@ -698,8 +700,9 @@ pub fn plan<'a>(
     lifeline::worker(turn, market, production, tasks, out);
     harbour::release(turn, market, tasks, out);
     armor::clear_lane(turn, tasks, out);
+    armor::clear_belt(turn, tasks, out);
     let plant = grid::plan(turn, market, production, tasks, out);
-    let focus = focus::plan(turn, market, tasks, out);
+    let focus = focus::plan(turn, market, production, tasks, out);
     for &a in &w.offers {
         if a["kind"] == "resume"
             && focus
@@ -792,6 +795,9 @@ pub fn plan<'a>(
         requests.push(Request { priority, code });
     }
     if let Some((priority, code)) = clinic::request(turn, market, production) {
+        requests.push(Request { priority, code });
+    }
+    if let Some((priority, code)) = insurance::request(turn, production) {
         requests.push(Request { priority, code });
     }
     if let Some((priority, code)) = armor::request(turn, production) {

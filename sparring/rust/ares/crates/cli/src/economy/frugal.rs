@@ -17,6 +17,11 @@ const HANDFUL: usize = 8;
 const FAR: i32 = 60;
 /// Workers that come before the second tank.
 const HANDS: usize = 4;
+/// Workers in the end, and the frame until which one of them still pays before
+/// the first column comes. A worker earns 500 credits in 900 frames. A tank
+/// army whose drivers earned a third more met four workers in every lost game.
+const MANY: usize = 6;
+const LATE: u32 = 8_500;
 
 #[derive(Clone, Copy, Debug, Default)]
 struct Look {
@@ -92,8 +97,33 @@ fn hands(tanks: usize, docks: usize) -> usize {
     if tanks == 0 { 2 } else { HANDS.min(2 * docks) }
 }
 
+/// Whether tanks far away are no reason to stop at four workers.
+fn prospers(l: Look) -> bool {
+    l.frame < LATE && l.way.is_some_and(|d| d >= FAR) && l.crowd < HANDFUL && l.near < 3
+}
+
+/// The number of workers up to which another one comes before the army.
+pub(super) fn staff(t: &Turn) -> usize {
+    let more = t.policy.knobs.on("more-hands")
+        && t.policy.knobs.on("early-miner")
+        && !t.policy.maritime()
+        && !t.w.multiple_rivals()
+        && !engine::mechanical(t)
+        && !crate::campaign::rushing(t)
+        && t.w.count(TANK) > 0
+        && count_kind(t.w, t.book, Kind::Refinery) >= 2
+        && prospers(look(t));
+    if more { MANY } else { HANDS }
+}
+
 pub(super) fn worker(t: &Turn, m: &Investment, p: &Production) -> bool {
     let docks = count_kind(t.w, t.book, Kind::Refinery);
+    let staff = staff(t);
+    let goal = if staff > HANDS {
+        staff
+    } else {
+        hands(t.w.count(TANK), docks)
+    };
     t.policy.knobs.on("early-miner")
         && !t.map.atlas.oil_only
         && !m.selling
@@ -101,8 +131,8 @@ pub(super) fn worker(t: &Turn, m: &Investment, p: &Production) -> bool {
         && !role_codes(t.book, Role::Miner)
             .iter()
             .any(|c| p.requested(c))
-        && m.active < hands(t.w.count(TANK), docks)
-        && calm(t)
+        && m.active < goal
+        && (staff > HANDS || calm(t))
 }
 
 #[cfg(test)]
@@ -125,6 +155,36 @@ mod tests {
             seen: true,
             ..FAR_AWAY
         }));
+    }
+
+    #[test]
+    fn workers_come_until_the_last_that_pays() {
+        let tanks_seen = Look {
+            frame: LATE - 1,
+            seen: true,
+            ..FAR_AWAY
+        };
+        assert!(prospers(tanks_seen) && !quiet(tanks_seen));
+        for l in [
+            Look {
+                frame: LATE,
+                ..FAR_AWAY
+            },
+            Look {
+                near: 3,
+                ..FAR_AWAY
+            },
+            Look {
+                crowd: HANDFUL,
+                ..FAR_AWAY
+            },
+            Look {
+                way: Some(FAR - 1),
+                ..FAR_AWAY
+            },
+        ] {
+            assert!(!prospers(l), "{l:?}");
+        }
     }
 
     #[test]

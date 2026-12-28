@@ -24,11 +24,13 @@ mod firing;
 mod flank;
 mod formation;
 mod glance;
+mod hounds;
 mod line;
 mod mass;
 mod massing;
 mod origins;
 mod pasture;
+mod ranks;
 pub(crate) use origins::reinforcement_origin;
 mod rear;
 mod reinforcements;
@@ -41,6 +43,7 @@ mod targeting;
 #[cfg(test)]
 mod tests;
 pub(crate) mod trample;
+mod trench;
 mod wave;
 mod wings;
 mod withdraw;
@@ -219,6 +222,8 @@ pub struct Commander {
     waves: Vec<wings::Wave>,
     wave: wave::Wave,
     glance: glance::Glance,
+    ranks: ranks::Ranks,
+    trench: trench::Trench,
     neighbour: Option<Cell>,
     second: flank::Flank,
     storm: storm::Storm,
@@ -1105,6 +1110,7 @@ impl Commander {
         // before optional columns, scouts, patrols or the main expedition.
         self.glance(t, a, &mut members);
         self.reserve_field(t, a, &mut members);
+        let closed = self.close_ranks(t, a, &mut members);
         self.flank(t, a, &mut members);
         self.wave(t, a, &mut members);
         self.survey(t);
@@ -1177,6 +1183,8 @@ impl Commander {
         if d.operation.required > 0 {
             self.stats.advance = a.assignments.values().any(|o| o.role == Role::Advance);
         }
+        members.extend(closed);
+        members.sort_unstable_by_key(|m| m.id);
         line::assign(t, &members, a, &mut self.standoff);
         members.extend(parked);
         members.sort_unstable_by_key(|m| m.id);
