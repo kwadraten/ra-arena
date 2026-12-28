@@ -16,6 +16,7 @@ use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod basin;
+mod beach;
 mod blockade;
 mod blow;
 mod cover;
@@ -548,6 +549,7 @@ pub struct AirSea {
     landing: landing::Landing,
     finale: finale::Finale,
     outing: outing::Outing,
+    beach: beach::Beach,
     swimmers: swimmers::Swimmers,
     pack: pack::Pack,
     frame: Option<u32>,
@@ -751,6 +753,7 @@ impl AirSea {
             tasks.events.push("finale");
         }
         self.outing.plan(t, tasks, out);
+        self.beach.plan(t, tasks, out);
         self.ferry
             .plan(t, tasks, out, island, cut_off, &self.visited_blocks);
         self.swimmers.plan(

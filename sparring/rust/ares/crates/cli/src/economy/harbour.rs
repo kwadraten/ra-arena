@@ -15,6 +15,9 @@ const PILLBOX: &str = "GAPILL";
 const EYE: &str = "GASPYSAT";
 const COMMANDO: &str = "GHOST";
 const JET: &str = "JUMPJET";
+/// Dug in, it hits a tank from eight cells with full damage. The gun of a
+/// Tesla tank reaches four, and three of these cost as much as one of those.
+const HUNTER: &str = "GGI";
 /// It needs no ore and no boat, and it strikes again every ten minutes. On an
 /// island that runs dry it is the only weapon that never ends.
 const STORM: &str = "GAWEAT";
@@ -656,6 +659,17 @@ pub(super) fn release<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &mut Activity, ou
         a.events.push("lane_reorder");
         return;
     }
+    // Nothing else is offered while a held building fills its lane. A tower
+    // for which nobody ever paid kept the pillboxes away for eight thousand
+    // frames, while the first boats landed.
+    if let Some(x) = ["defense", "building"]
+        .iter()
+        .find_map(|lane| idles(t, m, lane))
+    {
+        out.push((251, Offered(x)));
+        a.events.push("yard_reorder");
+        return;
+    }
     // The yard builds one ship at a time. A carrier on the slip keeps five
     // dolphins waiting, and its price comes back in full.
     let f = fleet(t);
@@ -726,13 +740,48 @@ fn held_up<'a>(t: &Turn<'_, 'a>, m: &Investment, lane: &str) -> Option<&'a Value
     let best = behind.iter().map(|q| weight(q)).max()?;
     let done = num(head, "progress").unwrap_or(100);
     // From eighty percent on it is finished first.
-    if text(head, "state") != "paused" || done >= focus::NEARLY || best <= weight(head) {
+    // Against a tank in the base nobody waits until the purse runs dry.
+    let urgent = best > LIFELINE;
+    if text(head, "state") != "paused" && !urgent || done >= focus::NEARLY || best <= weight(head) {
         return None;
     }
     t.w.offers
         .iter()
         .copied()
         .find(|x| x["kind"] == "cancel" && x["type"] == head["type"])
+}
+
+/// The order to give up a building that has got no money yet, while something
+/// urgent has to go through the same lane.
+fn idles<'a>(t: &Turn<'_, 'a>, m: &Investment, lane: &str) -> Option<&'a Value> {
+    let head = list(t.w.view, "production")
+        .iter()
+        .find(|q| text(q, "category") == lane)?;
+    if text(head, "state") != "paused" || num(head, "progress").unwrap_or(100) >= 10 {
+        return None;
+    }
+    outbid(t, m, text(head, "type"), lane)?;
+    (t.w.offers.iter().copied()).find(|x| x["kind"] == "cancel" && x["type"] == head["type"])
+}
+
+/// The urgent building that has to go through this lane before `code`.
+fn outbid(t: &Turn, m: &Investment, code: &str, lane: &str) -> Option<&'static str> {
+    // Without current neither of them works.
+    if !t.policy.knobs.on("yard-order") || rush(t) || t.book.kind(code) == Kind::Power {
+        return None;
+    }
+    let own = focus::weight(t, m, code, lane, false);
+    let have = |kind| count_kind(t.w, t.book, kind) > 0;
+    let next = wishes(fleet(t))
+        .into_iter()
+        .filter(|(_, c)| match *c {
+            PILLBOX => lane == "defense" && have(Kind::Barracks),
+            CONTROL => lane == "building" && have(Kind::Factory),
+            _ => false,
+        })
+        .map(|(_, c)| (weight(t, m, c).unwrap_or(0), c))
+        .max()?;
+    (next.0 >= 9 && next.0 > own && next.1 != code).then_some(next.1)
 }
 
 /// Whether a held ship at this percentage makes room for a better one. Its
@@ -930,6 +979,9 @@ pub(super) fn requests(t: &Turn, m: &Investment) -> Vec<(u8, String)> {
         let miners = t.book.codes_of_role(Role::Miner);
         out.extend(miners.iter().map(|c| (244, (*c).to_owned())));
     }
+    if overrun(t) {
+        out.push((250, HUNTER.to_owned()));
+    }
     let crew = fetches(t);
     if crew > 0 {
         let boats: Vec<Object> = (t.w.units.iter().copied())
@@ -1023,6 +1075,9 @@ fn crew(stock: i64) -> usize {
 /// but rivals bring destroyers at five thousand frames. A boat without a pack
 /// is lost, and the lab comes two minutes later.
 fn fetches(t: &Turn) -> usize {
+    if overrun(t) {
+        return 0;
+    }
     if t.policy.knobs.on("first-ferry")
         && !rush(t)
         && t.w.count(crate::knowledge::PORT_CODES) > 0
@@ -1177,8 +1232,49 @@ fn landed(t: &Turn) -> bool {
     })
 }
 
+/// Armed enemy vehicles on our ground.
+fn armour(t: &Turn) -> usize {
+    if !t.policy.knobs.on("tank-ashore") {
+        return 0;
+    }
+    (t.intel.targets.iter())
+        .filter(|e| e.enemy && !e.stats.naval && !e.stats.air && !e.stats.aircraft)
+        .filter(|e| e.stats.primary.base > 0 && e.object.category == "vehicle")
+        .filter(|e| (t.w.bases.iter()).any(|b| b.pos.d(e.center()) <= REACH * REACH))
+        .count()
+}
+
+/// Missile men that are still missing against so many tanks. One damaged tank
+/// once burned down a whole base in seven thousand frames, while the money went
+/// into dolphins, a commando and engineers for the next trip.
+fn hunters(tanks: usize, have: usize) -> usize {
+    if tanks == 0 {
+        return 0;
+    }
+    (tanks * 2 + 1).min(6).saturating_sub(have)
+}
+
+fn offered(t: &Turn, code: &str) -> bool {
+    let mut lists =
+        t.w.offers
+            .iter()
+            .copied()
+            .chain(list(t.w.view, "production"));
+    lists.any(|x| text(x, "type") == code)
+}
+
+/// Whether tanks stand on our ground and too few men are there to stop them.
+fn overrun(t: &Turn) -> bool {
+    hunters(armour(t), t.w.count(&[HUNTER])) > 0
+        && count_kind(t.w, t.book, Kind::Barracks) > 0
+        && offered(t, HUNTER)
+}
+
 /// How urgent a credit of this item is while the purse covers only a part.
 pub(super) fn weight(t: &Turn, m: &Investment, code: &str) -> Option<i32> {
+    if code == HUNTER && overrun(t) {
+        return Some(LIFELINE + 1);
+    }
     if rush(t) && [ROBOT, CONTROL].contains(&code) {
         return Some(9);
     }
@@ -1262,7 +1358,7 @@ pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
         return true;
     }
     if lifeline::cut(t) {
-        return lifeline::keeps(t, code) || m.imminent && landed(t);
+        return lifeline::keeps(t, code) || m.imminent && landed(t) || code == HUNTER && overrun(t);
     }
     // They cannot cross, and three are enough against planes.
     if crate::airsea::FERRY_SUPPORT.contains(&code) {
@@ -1276,11 +1372,21 @@ pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
             return false;
         }
     }
-    if m.imminent && landed(t) {
+    if m.imminent && landed(t) || code == HUNTER && overrun(t) {
         return true;
     }
+    let kind = t.book.kind(code);
+    if t.book.facts(code).is_building {
+        let lane = if kind == Kind::Defense || code == STORM {
+            "defense"
+        } else {
+            "building"
+        };
+        if outbid(t, m, code, lane).is_some() {
+            return false;
+        }
+    }
     if rush(t) {
-        let kind = t.book.kind(code);
         let have = |k| count_kind(t.w, t.book, k);
         return code == ROBOT
             || code == CONTROL
@@ -1294,7 +1400,6 @@ pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
     let early = missing(t).is_some();
     let n = |codes: &[&str]| t.w.count(codes);
     let facts = t.book.facts(code);
-    let kind = t.book.kind(code);
     if t.book.has_role(code, Role::Engineer) || t.book.role(code) == Role::Mcv {
         return true;
     }
@@ -1675,6 +1780,165 @@ mod tests {
         let ship = rank(DOLPHIN, Kind::Other, false, 2, true, fight).unwrap();
         assert!(miner(2, true) >= ship);
         assert!(miner(2, false) < ship && miner(3, true) < ship);
+    }
+
+    /// Whether missile men are ordered before everything else while this enemy
+    /// stands at `at`, with so many of them already in the base.
+    fn summons(foe: &str, at: i32, have: usize, switches: &[&str]) -> bool {
+        let book = crate::rules::tests::compile(
+            "[InfantryTypes]\n1=GGI\n2=E2\n[VehicleTypes]\n1=TTNK\n[BuildingTypes]\n1=GACNST\n\
+             2=GAPILE\n[GGI]\nStrength=100\nCost=400\n[E2]\nStrength=125\nCost=100\nPrimary=Gun\n\
+             [TTNK]\nStrength=300\nCost=1200\nSpeed=6\nPrimary=Gun\n\
+             [Gun]\nDamage=100\nROF=60\nRange=4\nWarhead=AP\n[AP]\nVerses=100%,100%,100%,100%,\
+             100%,100%,100%,100%,100%,100%,100%\n\
+             [GACNST]\nStrength=1000\nFactory=BuildingType\nConstructionYard=yes\n\
+             [GAPILE]\nStrength=500\nFactory=InfantryType\n",
+        );
+        let class = if foe == "TTNK" { "vehicle" } else { "infantry" };
+        let men: Vec<_> = (0..have)
+            .map(|i| {
+                serde_json::json!({"id":format!("g{i}"),"type":"GGI","category":"infantry",
+                    "x":7,"y":5,"health":100})
+            })
+            .collect();
+        let v = serde_json::json!({"tick":600,"frame":9_600,"rally":[5,5],"units":men,
+            "actions":[{"id":"p","kind":"produce","category":"infantry","type":"GGI"}],
+            "neutralBuildings":[],"production":[],"terrain":[],
+            "enemies":[{"id":"e","type":foe,"category":class,"x":at,"y":5,"health":50}],
+            "buildings":[{"id":"h","type":"GACNST","category":"building","x":5,"y":5,"health":100},
+                {"id":"b","type":"GAPILE","category":"building","x":9,"y":9,"health":100}]});
+        let w = crate::world::World::read(&v).unwrap();
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        let ids = crate::tracking::Registry::default().advance(&w, &book);
+        let mut intel = crate::strategic::Intel::read(&w, &book, Default::default());
+        intel.directive.opening = Opening::Island;
+        let mut policy = crate::options::Options::parse(switches.iter().map(|&x| x.into()))
+            .unwrap()
+            .policy;
+        policy.sealed = true;
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &book,
+            policy,
+        };
+        let m = Investment::default();
+        let first = weight(&t, &m, HUNTER).is_some_and(|x| x > LIFELINE);
+        let asked = requests(&t, &m).iter().any(|r| r.1 == HUNTER);
+        assert_eq!(first, asked);
+        first
+    }
+
+    #[test]
+    fn a_tank_on_our_ground_calls_for_missile_men() {
+        assert!(summons("TTNK", 12, 0, &[]));
+        assert!(summons("TTNK", 12, 2, &[]));
+        assert!(!summons("TTNK", 12, 3, &[]), "three stop one tank");
+        assert!(!summons("TTNK", 40, 0, &[]), "it is far away");
+        assert!(!summons("E2", 12, 0, &[]), "a pillbox stops conscripts");
+        assert!(!summons("TTNK", 12, 0, &["--ablate", "tank-ashore"]));
+        assert_eq!([hunters(0, 0), hunters(1, 1), hunters(9, 0)], [0, 2, 6]);
+    }
+
+    /// Whether this item is taken out of its lane at `done` percent while an
+    /// enemy is ashore or not, and whether it may be ordered again.
+    fn gives_way(code: &str, done: i32, foe: bool, switches: &[&str]) -> (bool, bool) {
+        let book = crate::rules::tests::compile(
+            "[General]\nPrerequisiteTech=GATECH\n[InfantryTypes]\n1=E2\n[VehicleTypes]\n1=DLPH\n[BuildingTypes]\n1=GACNST\n2=GAPILE\n3=GAPOWR\n\
+             4=GAREFN\n5=GAWEAP\n6=GAYARD\n7=GAAIRC\n8=GATECH\n9=GAPILL\n10=ATESLA\n\
+             [DLPH]\nStrength=200\nCost=500\nNaval=yes\nOrganic=yes\n\
+             [E2]\nStrength=125\nCost=100\nPrimary=Gun\n\
+             [GACNST]\nStrength=1000\nFactory=BuildingType\nConstructionYard=yes\n\
+             [GAPILE]\nStrength=500\nCost=500\nFactory=InfantryType\n\
+             [GAPOWR]\nStrength=750\nCost=800\nPower=200\n\
+             [GAREFN]\nStrength=1000\nCost=2000\nRefinery=yes\nDockUnload=yes\nNumberOfDocks=1\n\
+             [GAWEAP]\nStrength=1000\nCost=2000\nFactory=UnitType\n\
+             [GAYARD]\nStrength=1000\nCost=1000\nNaval=yes\nFactory=UnitType\n\
+             [GAAIRC]\nStrength=600\nCost=1000\nRadar=yes\n\
+             [GATECH]\nStrength=500\nCost=2000\n\
+             [GAPILL]\nStrength=400\nCost=500\nIsBaseDefense=yes\nPrimary=Gun\n\
+             [ATESLA]\nStrength=600\nCost=1500\nIsBaseDefense=yes\nPrimary=Gun\n\
+             [Gun]\nDamage=50\nROF=26\nRange=5\nWarhead=AP\n[AP]\nVerses=100%,100%,100%,100%,\
+             100%,100%,100%,100%,100%,100%,100%\n",
+        );
+        let lane = if book.kind(code) == Kind::Defense {
+            "defense"
+        } else {
+            "building"
+        };
+        let houses: Vec<_> = [
+            "GACNST", "GAPILE", "GAPOWR", "GAREFN", "GAWEAP", "GAYARD", "GAAIRC", "GATECH",
+        ]
+        .iter()
+        .enumerate()
+        .map(|(i, c)| {
+            serde_json::json!({"id":format!("h{i}"),"type":c,"category":"building",
+                    "x":5 + 5 * i,"y":5,"health":100})
+        })
+        .collect();
+        let ships: Vec<_> = (0..4)
+            .map(|i| {
+                serde_json::json!({"id":format!("d{i}"),"type":"DLPH","category":"vehicle",
+                    "x":20 + i,"y":15,"health":100})
+            })
+            .collect();
+        let foes: Vec<_> = (0..i32::from(foe))
+            .map(|_| {
+                serde_json::json!({"id":"e","type":"E2","category":"infantry","x":12,"y":12,
+                    "health":100})
+            })
+            .collect();
+        let v = serde_json::json!({"tick":600,"frame":9_600,"rally":[5,5],"units":ships,
+            "economy":{"credits":600,"powerOutput":600,"powerDrain":100},
+            "actions":[{"id":"c","kind":"cancel","category":lane,"type":code}],
+            "neutralBuildings":[],"terrain":[],"enemies":foes,"buildings":houses,
+            "production":[{"category":lane,"type":code,"state":"paused","progress":done}]});
+        let w = crate::world::World::read(&v).unwrap();
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        let ids = crate::tracking::Registry::default().advance(&w, &book);
+        let mut intel = crate::strategic::Intel::read(&w, &book, Default::default());
+        intel.directive.opening = Opening::Island;
+        let mut policy = crate::options::Options::parse(switches.iter().map(|&x| x.into()))
+            .unwrap()
+            .policy;
+        policy.sealed = true;
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &book,
+            policy,
+        };
+        let m = Investment::default();
+        (
+            idles(&t, &m, lane).is_some(),
+            outbid(&t, &m, code, lane).is_none(),
+        )
+    }
+
+    #[test]
+    fn an_unpaid_tower_makes_room_for_the_pillbox() {
+        assert_eq!(gives_way("ATESLA", 0, true, &[]), (true, false));
+        assert!(!gives_way("ATESLA", 40, true, &[]).0, "it was paid for");
+        assert_eq!(
+            gives_way("ATESLA", 0, false, &[]),
+            (false, true),
+            "no hurry"
+        );
+        assert_eq!(gives_way("GAPILL", 0, true, &[]), (false, true));
+        assert_eq!(
+            gives_way("GAREFN", 0, true, &[]),
+            (false, true),
+            "other lane"
+        );
+        assert_eq!(gives_way("GAPOWR", 0, true, &[]), (false, true));
+        let off = ["--ablate", "yard-order"];
+        assert_eq!(gives_way("ATESLA", 0, true, &off), (false, true));
     }
 
     /// What is cancelled while this list stands at the barracks: code, state and
