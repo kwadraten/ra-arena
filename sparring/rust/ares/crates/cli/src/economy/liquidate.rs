@@ -7,6 +7,11 @@ use crate::{combat::Activity, production::Production};
 /// A purse that buys the next tank needs no sale.
 const PURSE: i32 = 900;
 
+/// Credits with which nobody lives on his last ones, whatever the miners bring.
+/// Eight derricks once filled a purse to forty-eight thousand while this rule
+/// refused the radar and the rule for islands refused all else without it.
+const RICH: i32 = 3_000;
+
 /// Frames that the last houses may hold out before houses of ours are sold.
 const SWEEP: u32 = 3_000;
 
@@ -23,6 +28,12 @@ pub(super) fn clearing(t: &Turn) -> bool {
             t.w.count(&["ROBO"]),
             t.w.count(&["GAROBO"]) > 0,
         )
+        && short(t.w.cash)
+}
+
+/// Whether a sale would buy anything that the purse does not.
+fn short(cash: Option<i32>) -> bool {
+    cash.is_some_and(|c| c < PURSE)
 }
 
 fn storms(since: Option<u32>, now: u32, robots: usize, control: bool) -> bool {
@@ -55,7 +66,18 @@ fn wanted(kind: Kind, miner: bool, short: bool) -> bool {
 /// Whether the house lives on its last credits.
 pub(super) fn over(t: &Turn, p: &Production) -> bool {
     // Without a refinery nobody earns anything, whatever lies in the field.
-    t.policy.knobs.on("liquidate") && (p.dry(t.w.frame) || clearing(t)) && !lifeline::cut(t)
+    t.policy.knobs.on("liquidate")
+        && (p.dry(t.w.frame) && !flush(t) || clearing(t))
+        && !lifeline::cut(t)
+}
+
+/// Whether derricks pay for the base.
+fn flush(t: &Turn) -> bool {
+    t.policy.knobs.on("oil-purse") && paid(t.w.cash)
+}
+
+fn paid(cash: Option<i32>) -> bool {
+    cash.is_some_and(|c| c >= RICH)
 }
 
 pub(super) fn keeps(t: &Turn, code: &str) -> bool {
@@ -146,6 +168,20 @@ mod tests {
         assert!(!storms(None, 90_000, 4, true), "the enemy still builds");
         assert!(!storms(at, 90_000, 14, true), "a full group is enough");
         assert!(!storms(at, 90_000, 4, false), "nothing to buy for it");
+    }
+
+    #[test]
+    fn a_full_purse_ends_the_austerity() {
+        assert!(paid(Some(48_000)) && paid(Some(RICH)));
+        assert!(!paid(Some(RICH - 1)) && !paid(None));
+        assert!(short(Some(200)) && !short(Some(PURSE)));
+        assert!(!short(None), "nobody sells without knowing the purse");
+        // The sale never starts while the purse alone lifts the rule.
+        assert!(
+            (0..60_000)
+                .step_by(100)
+                .all(|c| !(short(Some(c)) && paid(Some(c))))
+        );
     }
 
     #[test]

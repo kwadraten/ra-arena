@@ -82,12 +82,11 @@ fn landmark(t: &Turn, from: Cell, code: &str, p: Cell) -> Option<(i32, Cell)> {
 pub(crate) fn needs_survey(t: &Turn) -> bool {
     t.policy.knobs.on("specials")
         && !t.book.registered.is_empty()
-        && t.map
-            .atlas
-            .sites
-            .iter()
-            .take(128)
-            .any(|(code, p)| t.w.home.d(*p) <= 30 * 30 && landmark(t, t.w.home, code, *p).is_some())
+        && t.map.atlas.sites.iter().take(128).any(|(code, p)| {
+            // The page vouches for a building that lies somewhat farther out.
+            (t.w.home.d(*p) <= 30 * 30 || t.map.atlas.tech.contains(p))
+                && landmark(t, t.w.home, code, *p).is_some()
+        })
 }
 
 impl Surveys {

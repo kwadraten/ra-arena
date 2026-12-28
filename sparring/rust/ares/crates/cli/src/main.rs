@@ -195,6 +195,17 @@ impl Bot {
                     }
                 }
             }
+            if self.policy.knobs.on("map-book") && self.policy.knobs.on("tech-page") && w.frame < 96
+            {
+                for (code, p) in self.playbook.tech(w.home) {
+                    if !self.map.atlas.sites.iter().any(|s| s.1 == p) {
+                        self.map.atlas.sites.push((code.to_owned(), p));
+                    }
+                    if !self.map.atlas.tech.contains(&p) {
+                        self.map.atlas.tech.push(p);
+                    }
+                }
+            }
             if update.get("mode").is_some() || update["baseRevision"].is_null() {
                 self.policy.mode = options::MatchMode::from_info(update);
             }

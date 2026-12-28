@@ -126,6 +126,13 @@ const SPENT: u32 = 26_000;
 /// Frames up to which the first trip may be ordered, and may still leave. The
 /// first submarines come at about ten thousand.
 const DAWN: (u32, u32) = (7_000, 9_000);
+/// First frame, and the ore left at home, that make a derrick the only income.
+const POOR: (u32, i64) = (15_000, 2_000);
+/// What a credit for the boat is worth then. Everything else trickles away one
+/// tank at a time.
+const RESCUE: i32 = 20;
+/// Cells around the beach and the derrick that have to be free of ships.
+const CLEAR: i32 = 20;
 /// Last frame in which a new derrick still pays for its boat.
 const FETCH: u32 = 45_000;
 
@@ -822,7 +829,10 @@ fn fleet(t: &Turn) -> Fleet {
         },
         jets: n(JET),
         fort,
-        last: t.map.atlas.finale.is_some() && t.policy.knobs.on("last-storm") && n(ROBOT) < WAVE,
+        last: t.map.atlas.finale.is_some()
+            && t.policy.knobs.on("last-storm")
+            && n(ROBOT) < WAVE
+            && !(t.policy.knobs.on("oil-purse") && t.w.cash.is_some_and(|c| c >= 4_000)),
         thrifty: t.policy.knobs.on("few-seals"),
         wakes: t.policy.knobs.on("wake-robots"),
         beaten: t.intel.repelled && t.policy.knobs.on("deck-first"),
@@ -1018,15 +1028,19 @@ fn fetches(t: &Turn) -> usize {
     {
         return crate::airsea::outing::crew(t);
     }
+    // A boat that is there already costs nothing. Its men return twice their
+    // price at once, and the derrick opens the ore of its island.
+    let boat = t.policy.knobs.on("boat-rounds") && t.w.count(crate::airsea::TRANSPORT) > 0;
     if rush(t)
-        || !pays(t.w.frame, !t.map.atlas.wells.is_empty()) && !crate::colony::calls(t, stock(t))
+        || !goes(t.w.frame, boat, !t.map.atlas.wells.is_empty())
+            && !crate::colony::calls(t, stock(t))
         || t.w.count(crate::knowledge::PORT_CODES) == 0
     {
         return 0;
     }
     let f = fleet(t);
-    let dry = t.policy.knobs.on("late-trip") && t.w.frame >= SPENT;
-    if !f.lab || !escorted(f, dry) || !calm(t) {
+    let dry = boat || t.policy.knobs.on("late-trip") && t.w.frame >= SPENT;
+    if (!f.lab || !escorted(f, dry)) && !broke(t) || !calm(t) {
         return 0;
     }
     crate::airsea::outing::crew(t)
@@ -1047,7 +1061,38 @@ fn escorted(f: Fleet, dry: bool) -> bool {
 /// and the time of the first submarines is over.
 pub(crate) fn calm(t: &Turn) -> bool {
     let last = last_ship(t);
-    quiet(t.w.frame, last) || early(t)
+    quiet(t.w.frame, last) || early(t) || broke(t) && passage(t)
+}
+
+/// Whether the ore at home is gone. In one match four derricks were in reach for
+/// thirty-five thousand frames, and the last coins went into single robots
+/// because two destroyers were in sight somewhere.
+fn broke(t: &Turn) -> bool {
+    t.policy.knobs.on("poor-trip")
+        && !t.map.atlas.islets.is_empty()
+        && spent(t.w.frame, stock(t), FETCH)
+}
+
+/// The same with a purse that does not even cover a full boat.
+pub(crate) fn poor(t: &Turn) -> bool {
+    broke(t) && t.w.cash.is_some_and(|c| c < 2_000)
+}
+
+fn spent(now: u32, ore: i64, end: u32) -> bool {
+    (POOR.0..=end).contains(&now) && ore < POOR.1
+}
+
+/// Whether no fighting ship has lately been near the beach or the next derrick.
+fn passage(t: &Turn) -> bool {
+    let Some(goal) = crate::airsea::outing::target(t) else {
+        return false;
+    };
+    !ships(t).any(|c| {
+        t.w.frame.saturating_sub(c.seen) < LULL.1
+            && [t.w.home, goal]
+                .iter()
+                .any(|p| p.d(c.cell) <= CLEAR * CLEAR)
+    })
 }
 
 /// Whether the first boat of all may still leave.
@@ -1057,14 +1102,14 @@ pub(crate) fn early(t: &Turn) -> bool {
 
 /// When a fighting ship of the enemy was last seen.
 fn last_ship(t: &Turn) -> Option<u32> {
-    t.intel
-        .knowledge
-        .contacts
-        .iter()
+    ships(t).map(|c| c.seen).max()
+}
+
+/// Fighting ships of the enemy, as last seen.
+fn ships<'t>(t: &'t Turn) -> impl Iterator<Item = &'t crate::memory::Contact> {
+    (t.intel.knowledge.contacts.iter())
         .filter(|c| !c.fixed && !crate::airsea::TRANSPORT.contains(&c.code.as_str()))
         .filter(|c| t.book.get(&c.code, &c.category, 0, None).naval)
-        .map(|c| c.seen)
-        .max()
 }
 
 /// Whether the sea is still empty. The slip lies idle for three thousand frames
@@ -1091,6 +1136,11 @@ fn likely_horde(drills: bool, light: Option<bool>) -> bool {
 /// the first dolphins are worth more, until the ore at home runs out.
 fn pays(now: u32, wells: bool) -> bool {
     now <= FETCH && (!wells || now >= SPENT)
+}
+
+/// The same with a boat that may be there already.
+fn goes(now: u32, boat: bool, wells: bool) -> bool {
+    boat && now <= FETCH || pays(now, wells)
 }
 
 fn quiet(now: u32, last: Option<u32>) -> bool {
@@ -1134,7 +1184,7 @@ pub(super) fn weight(t: &Turn, m: &Investment, code: &str) -> Option<i32> {
         && active(t)
         && fetches(t) > 0
     {
-        return Some(9);
+        return Some(if broke(t) { RESCUE } else { 9 });
     }
     if lifeline::cut(t) && t.book.kind(code) == Kind::Refinery {
         return Some(LIFELINE);
@@ -1272,6 +1322,7 @@ pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
             }
             Kind::Defense => !early && (fleet(t).sky || t.w.cash.is_some_and(|c| c > 3000)),
             _ if code == CONTROL && fleet(t).hulls > 0 => true,
+            _ if code == CONTROL && (fleet(t).last || asleep(fleet(t))) => true,
             _ if code == CONTROL && saves(fleet(t)) => fleet(t).idle,
             _ => !early,
         };
@@ -1286,6 +1337,10 @@ pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
             || !early && n(&[ROBOT]) == 0;
     }
     if code == ROBOT && n(&[ROBOT]) < guard(fleet(t).hulls) {
+        return true;
+    }
+    // The last houses fall to robots, with or without a radar.
+    if code == ROBOT && fleet(t).last && t.policy.knobs.on("oil-purse") {
         return true;
     }
     if code == ROBOT && saves(fleet(t)) && !fleet(t).idle {
@@ -1697,6 +1752,31 @@ mod tests {
         assert!(!dawn(4_400, Some(4_000), DAWN.0), "somebody is out there");
         assert!(!quiet(8_500, None), "the old rule waits for them");
         assert!(!dawn(12_000, None, DAWN.1) && quiet(12_000, None));
+    }
+
+    #[test]
+    fn a_derrick_comes_first_once_the_ore_is_gone() {
+        assert!(spent(24_000, 900, FETCH) && spent(POOR.0, 0, FETCH));
+        assert!(!spent(24_000, POOR.1, FETCH), "the miners still work");
+        assert!(
+            !spent(9_000, 0, FETCH),
+            "nobody has looked at the field yet"
+        );
+        assert!(!spent(FETCH + 1, 0, FETCH), "too late to pay");
+        const { assert!(RESCUE > 9, "ahead of robots and dolphins") };
+    }
+
+    #[test]
+    fn a_boat_that_exists_goes_on_making_rounds() {
+        assert!(!goes(14_000, false, true), "dolphins are worth more");
+        assert!(goes(14_000, true, true) && goes(14_000, false, false));
+        assert!(!goes(FETCH + 1, true, true), "too late to pay");
+        // Four dolphins are escort enough for a boat that is paid for.
+        let f = Fleet {
+            dolphins: 4,
+            ..Fleet::default()
+        };
+        assert!(escorted(f, true) && !escorted(Fleet { dolphins: 1, ..f }, true));
     }
 
     #[test]

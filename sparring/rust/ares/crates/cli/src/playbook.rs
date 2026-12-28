@@ -26,6 +26,8 @@ pub struct Page {
     wells: &'static [Drive],
     /// Derricks on the islets in between. Only a boat gets there.
     islets: &'static [(i32, i32)],
+    /// Other neutral buildings that serve whoever takes them.
+    tech: &'static [(&'static str, (i32, i32))],
     /// Middle of each ore field with its value, for maps on which a boat
     /// decides who gets the fields of the empty seats.
     lodes: &'static [((i32, i32), i32)],
@@ -71,6 +73,7 @@ const PAGES: &[Page] = &[
             ((106, 141), (83, 136)),
         ],
         islets: &[],
+        tech: &[],
         lodes: &[
             ((62, 83), 40_250),
             ((99, 47), 23_675),
@@ -98,6 +101,7 @@ const PAGES: &[Page] = &[
             (25, 101),
             (91, 166),
         ],
+        tech: &[],
         lodes: &[
             ((125, 108), 21_825),
             ((68, 90), 21_800),
@@ -128,6 +132,7 @@ const PAGES: &[Page] = &[
             (112, 51),
             (56, 116),
         ],
+        tech: &[],
         lodes: &[],
     },
     // It is played as a sea map, but a road joins the two western starts, and
@@ -140,6 +145,7 @@ const PAGES: &[Page] = &[
         heart: None,
         wells: &[],
         islets: &[],
+        tech: &[],
         lodes: &[],
     },
     // The gems in the middle are worth about twice the ore next to any start.
@@ -172,6 +178,7 @@ const PAGES: &[Page] = &[
         }),
         wells: &[],
         islets: &[],
+        tech: &[],
         lodes: &[],
     },
     // Two derricks lie behind each base, out of sight and off every road.
@@ -188,6 +195,7 @@ const PAGES: &[Page] = &[
             ((89, 61), (78, 24)),
         ],
         islets: &[],
+        tech: &[],
         lodes: &[],
     },
     // One derrick stands in view of each base, the other one on its flank.
@@ -204,6 +212,7 @@ const PAGES: &[Page] = &[
             ((82, 54), (86, 73)),
         ],
         islets: &[],
+        tech: &[("CAAIRP", (49, 48))],
         lodes: &[],
     },
 ];
@@ -317,6 +326,15 @@ impl Playbook {
                     .chain(others)
                     .map(|&(x, y)| Cell(x, y))
                     .collect()
+            })
+    }
+
+    /// Neutral buildings other than derricks, for a start that the page knows.
+    pub fn tech(&self, at: Cell) -> Vec<(&'static str, Cell)> {
+        self.page
+            .filter(|_| !self.starts(at).is_empty())
+            .map_or(vec![], |p| {
+                p.tech.iter().map(|&(c, (x, y))| (c, Cell(x, y))).collect()
             })
     }
 
@@ -517,6 +535,19 @@ mod tests {
         }
         book.announce(&json!({"map":{"name":"Other.MAP"}}));
         assert!(book.lodes().is_empty(), "nobody knows that map");
+    }
+
+    #[test]
+    fn the_airport_is_on_one_page_only() {
+        let mut book = Playbook::default();
+        assert!(book.tech(Cell(56, 81)).is_empty(), "no page");
+        book.announce(&json!({"map":{"name":"PCOFDUNE.MAP"}}));
+        for (x, y) in [(56, 81), (82, 54)] {
+            assert_eq!(book.tech(Cell(x, y)), [("CAAIRP", Cell(49, 48))]);
+        }
+        assert!(book.tech(Cell(10, 10)).is_empty(), "not a listed start");
+        book.announce(&json!({"map":{"name":"XHAILMARY.MAP"}}));
+        assert!(book.tech(Cell(79, 109)).is_empty());
     }
 
     #[test]

@@ -35,6 +35,8 @@ pub struct Atlas {
     pub(crate) heart: Option<(Cell, Cell)>,
     /// Derricks on the own ground that the same book lists.
     pub(crate) wells: Vec<Cell>,
+    /// Other neutral buildings that the page lists.
+    pub(crate) tech: Vec<Cell>,
     /// Derricks on other islets that the same book lists.
     pub(crate) islets: Vec<Cell>,
     /// Ore fields of the whole map with their value, by the same book.

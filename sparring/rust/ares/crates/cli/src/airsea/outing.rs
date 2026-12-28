@@ -130,6 +130,11 @@ fn next(open: &[Cell], home: Cell, ore: impl Fn(Cell) -> i64) -> Vec<Cell> {
         .map_or(vec![], |x| x.1)
 }
 
+/// Where the next trip goes.
+pub(crate) fn target(t: &Turn) -> Option<Cell> {
+    next(&open(t), t.w.home, |_| 0).first().copied()
+}
+
 /// Engineers that the next trip needs. Zero when there is nothing to fetch. One
 /// boat goes round from islet to islet, so it takes a man for each of them.
 pub(crate) fn crew(t: &Turn) -> usize {
@@ -140,6 +145,10 @@ pub(crate) fn crew(t: &Turn) -> usize {
     if crate::economy::harbour::early(t) {
         // One short trip to the next islet, and nobody for a second one.
         return next(&sites, t.w.home, |_| 0).len();
+    }
+    if crate::economy::harbour::poor(t) {
+        // One man brings back the price of two.
+        return sites.len().min(1);
     }
     sites.len().min(CREW)
 }
@@ -336,6 +345,8 @@ impl Outing {
                 }
                 let want = if early {
                     trip.len()
+                } else if crate::economy::harbour::poor(t) {
+                    1
                 } else {
                     reach.len().min(CREW)
                 };
