@@ -277,7 +277,7 @@ mod tests {
                     policy,
                 };
                 assert_eq!(
-                    muster::gathering(&t) == 0,
+                    crate::combat::Activity::default().gathering(&t) == 0,
                     stopped && guns >= 2,
                     "args={args} guns={guns}"
                 );
@@ -302,7 +302,11 @@ mod tests {
                 stopped,
                 "args={args}"
             );
-            assert_eq!(muster::gathering(&turn) == 0, stopped, "args={args}");
+            assert_eq!(
+                crate::combat::Activity::default().gathering(&turn) == 0,
+                stopped,
+                "args={args}"
+            );
         }
     }
 
@@ -444,7 +448,7 @@ mod tests {
                 rate: intel.knowledge.enemies["foe"].recruits,
                 save_for_industry: super::growth(&t),
                 early_crossing: harbour::rush(&t),
-                gather: muster::gathering(&t),
+                gather: crate::combat::Activity::default().gathering(&t),
                 opposition: muster::wave_opposition(&t, 16, 64, 10, 20),
             });
         }

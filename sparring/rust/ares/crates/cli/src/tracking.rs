@@ -1,5 +1,6 @@
 //! Short-lived, conservative correspondence for owned units. Aliases only live in Frame.
-//! Ambiguous links are dropped. A track is a hypothesis, never an engine ID.
+//! An Actor can carry an interchangeable infantry slot. Only individual
+//! correspondences carry history in Frame::previous. Neither is an engine ID.
 mod motion;
 use crate::{rules::Book, world::*};
 use ares_tasks::Actor;
@@ -67,9 +68,29 @@ pub struct Frame<'a> {
     pub units: BTreeMap<Actor, Object<'a>>,
     pub previous: BTreeMap<Actor, (Cell, Option<i32>, i32)>,
     ids: BTreeMap<&'a str, Actor>,
+    previous_max: u64,
+    uncertain_arrivals: BTreeSet<Actor>,
     pub elapsed: u32,
 }
 impl<'a> Frame<'a> {
+    /// Includes interchangeable slots as well as individual links.
+    pub(crate) fn retained(&self, id: Actor) -> bool {
+        id.0 <= self.previous_max && self.units.contains_key(&id)
+    }
+
+    /// A group may keep its mission. A member's order, reload or personal
+    /// trajectory cannot be credited to an interchangeable replacement.
+    pub(crate) fn slot_only(&self, id: Actor) -> bool {
+        self.retained(id) && !self.previous.contains_key(&id)
+    }
+
+    /// An extra slot in a crowd need not identify the person who just arrived.
+    pub(crate) fn fresh(&self, id: Actor) -> bool {
+        id.0 > self.previous_max
+            && !self.uncertain_arrivals.contains(&id)
+            && self.units.contains_key(&id)
+    }
+
     pub fn current(&self, o: Object) -> Option<Actor> {
         self.ids.get(o.id).copied().filter(|a| {
             self.get(*a)
@@ -217,23 +238,32 @@ impl Registry {
                 }
             }
         }
-        self.matching = edges.solve(w, &self.old, &mut assigned);
+        let mut slots = vec![false; w.units.len()];
+        self.matching = edges.solve(w, &self.old, &mut assigned, &mut slots);
         let mut result = Frame {
             unloading: unloading(w, book),
             units: BTreeMap::new(),
             previous: BTreeMap::new(),
             ids: BTreeMap::new(),
+            previous_max: self.next,
+            uncertain_arrivals: BTreeSet::new(),
             elapsed: dt,
         };
         let mut seen = Vec::new();
         for (i, &o) in w.units.iter().enumerate() {
             let actor = if let Some(j) = assigned[i] {
                 let s = &self.old[j];
-                result.previous.insert(s.actor, (s.pos, s.hp, s.rank));
+                if !slots[i] {
+                    result.previous.insert(s.actor, (s.pos, s.hp, s.rank));
+                }
                 s.actor
             } else {
                 self.next += 1;
-                Actor(self.next)
+                let id = Actor(self.next);
+                if slots[i] {
+                    result.uncertain_arrivals.insert(id);
+                }
+                id
             };
             let rank = num(o.raw, "veterancy").unwrap_or(0);
             result.ids.insert(o.id, actor);
@@ -244,7 +274,7 @@ impl Registry {
                 pos: o.pos,
                 hp: o.hp,
                 delta: assigned[i]
-                    .filter(|_| survey)
+                    .filter(|_| survey && !slots[i])
                     .map(|j| self.old[j].pos)
                     .filter(|p| p.d(o.pos) <= 9)
                     .map(|p| Cell(o.pos.0 - p.0, o.pos.1 - p.1)),

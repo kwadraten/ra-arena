@@ -226,6 +226,7 @@ Speed=4
         let mut tasks = Activity::default();
         let mut out = vec![];
         let mut nav = crate::navigation::Navigation::default();
+        inv.prepare(&t, &mut tasks, &mut out, &Default::default(), &mut nav);
         inv.plan(&t, &mut tasks, &mut out, &Default::default(), &mut nav);
         (inv.request, crate::execute::resolve(&w, out), tasks.events)
     };

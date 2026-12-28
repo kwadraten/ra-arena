@@ -233,6 +233,52 @@ impl Commander {
         }
     }
 
+    /// This is a same-observation census. A move may be preempted or
+    /// continue an older route. Neither case is credited as an arrival.
+    pub(crate) fn deployment(t: &Turn, a: &Activity, issued: &Dispatch) -> Value {
+        let op = &t.intel.directive.operation;
+        let goal = a.wave_goal(t);
+        let mut groups = BTreeMap::<_, [usize; 4]>::new();
+        let mut infantry = [0usize; 3];
+        for (&id, u) in &t.ids.units {
+            if knowledge::BASIC_INFANTRY_CODES.contains(&u.code) {
+                infantry[0] += 1;
+                infantry[1] += usize::from(t.ids.retained(id));
+                infantry[2] += usize::from(t.ids.previous.contains_key(&id));
+            }
+            let Some(o) = a.assignments.get(&id) else {
+                continue;
+            };
+            let key = match o.detachment {
+                Some(Detachment::Wave) => "wave",
+                Some(Detachment::Flank) => "flank",
+                None if o.escort() => "escort",
+                None if o.main_advance() => "advance",
+                None if o.awaiting_main() => "muster",
+                None => "other",
+            };
+            let row = groups.entry(key).or_default();
+            row[0] += 1;
+            match issued.get(&id) {
+                Some(Issued::Move(_) | Issued::March(..)) => row[1] += 1,
+                Some(Issued::Other) => row[2] += 1,
+                None => {}
+            }
+            if u.pos.d(o.goal) <= crate::operations::ESCORT_RADIUS2 {
+                row[3] += 1;
+            }
+        }
+        let by_task = groups.into_iter().map(|(name,[assigned,moves,other,near])|
+            (name,json!({"assigned":assigned,"moveOrders":moves,"otherOrders":other,"within10":near})))
+            .collect::<BTreeMap<_,_>>();
+        json!({
+            "infantry":{"seen":infantry[0],"retained":infantry[1],"individual":infantry[2]},
+            "plan":{"train":goal.map(|g|g.train),"launch":goal.map(|g|g.launch),
+                "escortNeed":op.escort_count,"escortBudget":op.split.escort,"mainBudget":op.split.primary},
+            "tasks":by_task
+        })
+    }
+
     pub(crate) fn journey_report(
         &self,
         t: &Turn,

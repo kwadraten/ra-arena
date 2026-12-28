@@ -5,14 +5,12 @@ use super::{mass::power, *};
 use crate::{
     navigation::corridors::{Lane, Network, Perimeter},
     operations::{
+        Seat,
         balance::{Force, fights},
-        rivals,
+        is_ours, rivals,
     },
 };
-use std::collections::BTreeSet;
 
-/// The first wave has the soldiers until then.
-const EARLY: u32 = 7_000;
 /// Frames between two looks at the balance.
 const REFRESH: u32 = 128;
 /// After a strike the force is rebuilt first.
@@ -33,7 +31,7 @@ enum Phase {
 }
 
 struct Strike {
-    team: BTreeSet<Actor>,
+    team: BTreeMap<Actor, Seat>,
     way: Vec<Cell>,
     seat: Cell,
     phase: Phase,
@@ -183,12 +181,21 @@ fn best(lanes: &[Lane], army: &[Cell]) -> Option<usize> {
         .map(|x| x.0)
 }
 
+fn eligible(t: &Turn, a: &Activity, m: &Member, continuing: bool) -> bool {
+    a.free_for_front(m.id)
+        && fights(&m.s)
+        && !m.s.primary.suicide
+        && !eruption::deterred(t, m.u.code)
+        && (continuing || m.u.hp.unwrap_or(100) >= 45)
+        && is_ours(t, m.u)
+}
+
 impl Commander {
     /// Takes the soldiers of the second line out of `members`.
     pub(super) fn flank(&mut self, t: &Turn, a: &mut Activity, members: &mut Vec<Member>) {
         let now = t.w.frame;
         if !t.policy.knobs.on("two-lines")
-            || now < EARLY
+            || now <= wave::LATE
             || self.wave == wave::Wave::March
             || self.rung.is_some_and(|f| now.saturating_sub(f) <= 160)
         {
@@ -218,13 +225,7 @@ impl Commander {
         self.second.looked = Some(now);
         let mut body = members
             .iter()
-            .filter(|m| {
-                fights(&m.s)
-                    && !m.s.primary.suicide
-                    && !eruption::deterred(t, m.u.code)
-                    && m.u.hp.unwrap_or(100) >= 45
-                    && m.u.pos.d(t.w.home) <= 30 * 30
-            })
+            .filter(|m| eligible(t, a, m, false) && m.u.pos.d(t.w.home) <= 30 * 30)
             .copied()
             .collect::<Vec<_>>();
         if body.is_empty() {
@@ -282,7 +283,7 @@ impl Commander {
         self.stats.second = Some((hold, team.len(), odds, left));
         let way = self.second.network.lanes[i].cells.clone();
         self.second.strike = Some(Strike {
-            team: team.iter().map(|m| m.id).collect(),
+            team: team.iter().map(|m| (m.id, Seat::new(m.u))).collect(),
             way,
             seat,
             phase: Phase::Gather(now),
@@ -296,17 +297,18 @@ impl Commander {
         let Some(mut s) = self.second.strike.take() else {
             return;
         };
-        // Soldiers in a duel belong to the combat controller for a moment and
-        // are missing among the members. They are still part of the strike.
-        let body = s
-            .team
+        // Rebuild the column from this decision's available pool. A new
+        // actor inherits the destination and phase, never the old order.
+        let available = members
             .iter()
-            .filter_map(|&id| {
-                let &u = t.ids.units.get(&id)?;
-                let s = t.book.profile(u);
-                Some(Member { id, u, s })
-            })
-            .collect::<Vec<_>>();
+            .map(|m| (m.id, m))
+            .collect::<BTreeMap<_, _>>();
+        let active = Seat::resolve(t, &s.team, 8, |old, id, _| {
+            available
+                .get(&id)
+                .is_some_and(|m| eligible(t, a, m, old == id))
+        });
+        let body = active.iter().map(|id| *available[id]).collect::<Vec<_>>();
         let over = |me: &mut Self, a: &mut Activity, why: &'static str| {
             me.second.rest = now.saturating_add(PAUSE);
             a.events.push(why);
@@ -323,11 +325,10 @@ impl Commander {
             over(self, a, "second_line_spent");
             return;
         }
-        let free = body
-            .iter()
-            .filter(|m| members.iter().any(|x| x.id == m.id))
-            .copied()
-            .collect::<Vec<_>>();
+        if body.iter().any(|m| !s.team.contains_key(&m.id)) {
+            a.events.push("second_line_reformed");
+        }
+        s.team = body.iter().map(|m| (m.id, Seat::new(m.u))).collect();
         let mut order = body.iter().map(|m| m.u.pos).collect::<Vec<_>>();
         order.sort_unstable_by_key(|p| (p.d(s.seat), *p));
         let heart = order[order.len() / 2];
@@ -367,9 +368,8 @@ impl Commander {
             if there * 5 >= body.len() * 4 || now - since > 640 {
                 s.phase = Phase::March;
             }
-            for (i, m) in free.iter().enumerate() {
-                a.assignments
-                    .insert(m.id, Assignment::new(Role::Advance, post, i, 0));
+            for (i, m) in body.iter().enumerate() {
+                a.assignments.insert(m.id, Detachment::Flank.order(post, i));
             }
         } else {
             if heart.d(seat) <= 18 * 18 && s.phase == Phase::March {
@@ -386,26 +386,23 @@ impl Commander {
                 let i = nearest(&s.way, heart);
                 contact.unwrap_or(s.way[(i + 13).min(s.way.len() - 1)])
             };
-            let far = heart.d(goal).isqrt();
+
             let loose = body
                 .iter()
                 .filter(|m| m.u.pos.d(heart) > LOOSE * LOOSE)
                 .count();
             if t.policy.knobs.on("storm") && (s.phase == Phase::Assault || contact.is_some()) {
-                self.assault(a, &free, goal);
+                self.assault(a, &body, goal);
             }
-            for (i, m) in free.iter().enumerate() {
-                let mut o = Assignment::new(Role::Advance, goal, i, 0);
-                o.focus = Some(goal);
-                let lead = far - m.u.pos.d(goal).isqrt();
-                // Fast vehicles wait for the slow half of the body.
-                if contact.is_none() && loose * 4 > body.len() && lead > 3 {
-                    o.station = Some(m.u.pos);
-                }
-                a.assignments.insert(m.id, o);
-            }
+            Detachment::Flank.advance(
+                a,
+                &body,
+                goal,
+                heart,
+                contact.is_none() && loose * 4 > body.len(),
+            );
         }
-        members.retain(|m| !s.team.contains(&m.id));
+        members.retain(|m| !active.contains(&m.id));
         a.events.push("second_line");
         self.second.strike = Some(s);
     }
@@ -522,5 +519,126 @@ mod tests {
         h.reload = 0;
         assert_eq!(demolition(h), 0);
         assert_eq!(demolition(Default::default()), 0);
+    }
+}
+
+#[cfg(test)]
+mod continuity {
+    use super::*;
+    use crate::{
+        fronts::tests::{base, unit, with_map},
+        memory::Memory,
+        rules::tests::compile,
+        strategic::Intel,
+        tracking::Registry,
+    };
+
+    #[test]
+    fn the_flank_keeps_its_column_without_claiming_other_soldiers() {
+        // One gun delivers 144 damage in the window. The 1100 HP yard
+        // requires eight guns, including the faster tracked transport.
+        let book = compile(
+            "[BuildingTypes]\n4=NACNST\n[NACNST]\nArmor=none\nStrength=1100\nCost=3000\nConstructionYard=yes\n[InfantryTypes]\n4=E2\n[E2]\nArmor=none\nSpeed=4\nCost=100\nStrength=100\nPrimary=Gun\n[VehicleTypes]\n5=HTK\n[HTK]\nArmor=heavy\nSpeed=8\nCost=500\nStrength=180\nPrimary=Gun",
+        );
+        let mut commander = Commander::default();
+        let mut registry = Registry::default();
+        // Force the group fallback even when motion tracking is enabled by default.
+        registry.disable_motion = true;
+        let mut previous = Vec::new();
+        for (frame, n, ready) in [
+            (7008, 7, 8),
+            (7024, 7, 8),
+            (7040, 7, 8),
+            (7056, 5, 5),
+            (7072, 0, 1),
+            (7088, 0, 0),
+        ] {
+            let mut v = base();
+            v["frame"] = json!(frame);
+            v["tick"] = json!(frame / 16);
+            v["enemies"] = json!([{"id":"hq","type":"NACNST","owner":"P2","category":"building","x":91,"y":19,"health":100}]);
+            let x = 14 + (frame - 7008) / 16;
+            let mut us = (0..14).map(|i| unit(i, "E2", 5, 19)).collect::<Vec<_>>();
+            us.extend((14..14 + n).map(|i| unit(i, "E2", x, 19)));
+            us.push(unit(21, "HTK", x, 20));
+            if frame >= 7056 {
+                us.push(unit(22, "APOC", x, 19));
+            }
+            if frame == 7088 {
+                us.push(unit(23, "HTK", x + 2, 20));
+            }
+            for (j, u) in us.iter_mut().enumerate() {
+                u["id"] = json!(format!("u{frame}_{j}"));
+            }
+            v["units"] = json!(us);
+            with_map(&v, &[], |t| {
+                let ids = registry.advance(t.w, &book);
+                let mut intel = Intel::read(t.w, &book, t.policy);
+                Memory::default().observe(t.w, t.map, &book, &mut intel, t.policy);
+                let observed = Turn {
+                    ids: &ids,
+                    intel: &intel,
+                    book: &book,
+                    ..*t
+                };
+                let mut a = Activity::default();
+                let mut members = ids
+                    .units
+                    .iter()
+                    .map(|(&id, &u)| Member {
+                        id,
+                        u,
+                        s: book.profile(u),
+                    })
+                    .collect::<Vec<_>>();
+                if frame == 7056 || frame == 7088 {
+                    let busy = ids.id(t.w.units[14]);
+                    a.occupied.insert(busy);
+                    members.retain(|m| m.id != busy);
+                }
+                if frame == 7056 {
+                    a.assignments.insert(
+                        ids.id(t.w.units[15]),
+                        Assignment::new(Role::Cover, t.w.home, 0, 0),
+                    );
+                }
+                commander.flank(&observed, &mut a, &mut members);
+                assert_eq!(a.assignments.len(), ready, "{frame}: {:?}", a.events);
+                if frame == 7056 {
+                    assert_eq!(a.assignments[&ids.id(t.w.units[15])].role, Role::Cover);
+                }
+                if frame == 7088 {
+                    assert!(a.events.contains(&"second_line_spent"));
+                    assert!(commander.second.strike.is_none());
+                }
+                assert_eq!(
+                    a.events.contains(&"second_line_reformed"),
+                    (7024..=7056).contains(&frame)
+                );
+                assert_eq!(a.events.contains(&"second_line_departs"), frame == 7008);
+                assert!(
+                    a.assignments.keys().all(|&id| {
+                        let u = ids.get(id).unwrap();
+                        matches!(u.code, "E2" | "HTK") && u.pos.0 == x && !a.occupied.contains(&id)
+                    }),
+                    "{frame}"
+                );
+                assert!(
+                    previous.iter().all(|id| !ids.units.contains_key(id)),
+                    "the fixture must lose the old IDs on {frame}"
+                );
+                previous = a
+                    .assignments
+                    .keys()
+                    .filter(|id| ids.units[id].code == "E2")
+                    .copied()
+                    .collect();
+                assert!(members.iter().all(|m| {
+                    a.assignments
+                        .get(&m.id)
+                        .is_none_or(|job| job.role != Role::Advance)
+                }));
+            });
+        }
     }
 }

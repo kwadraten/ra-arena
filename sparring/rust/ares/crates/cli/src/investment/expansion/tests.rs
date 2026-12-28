@@ -125,6 +125,7 @@ fn scenario(v: &Value, extra: &str, f: impl FnOnce(&Turn, &mut Investment, &mut 
     let mut inv = Investment::default();
     let mut tasks = Activity::default();
     inv.observe(&turn, &mut tasks);
+    inv.prepare(&turn, &mut tasks, &mut Vec::new(), &prod, &mut nav);
     inv.plan(&turn, &mut tasks, &mut Vec::new(), &prod, &mut nav);
     f(&turn, &mut inv, &mut tasks);
 }
@@ -212,7 +213,7 @@ fn a_live_convoy_can_ask_the_sector_for_the_second_tank() {
     });
     v["frame"] = 6448.into();
     scenario(&v, &extra, |t, _, a| {
-        let op = crate::operations::Commander::default().plan(t, &market, &a.outlook);
+        let op = crate::operations::Commander::default().plan(t, &market, a);
         assert_eq!(op.unit_price(), 900);
         assert_eq!(op.split.escort, 2, "{:?}", op.diagnostic());
         assert!(!op.screened);
@@ -229,7 +230,7 @@ fn a_live_convoy_can_ask_the_sector_for_the_second_tank() {
             .policy,
             ..*t
         };
-        let control = crate::operations::Commander::default().plan(&disabled, &market, &a.outlook);
+        let control = crate::operations::Commander::default().plan(&disabled, &market, a);
         assert_eq!(control.split.escort, 1);
     });
     for (key, time) in [
@@ -290,6 +291,7 @@ fn commissioned_mcv_finishes_leaving_the_factory_before_the_generic_deployer_run
             nav.update(t);
             let mut a = Activity::default();
             let mut orders = vec![];
+            i.prepare(t, &mut a, &mut orders, &Production::default(), &mut nav);
             i.plan(t, &mut a, &mut orders, &Production::default(), &mut nav);
             crate::construction::Construction::default().plan(t, &mut a, &mut orders);
             assert!(!a.events.contains(&"additional_yard"), "{:?}", a.events);

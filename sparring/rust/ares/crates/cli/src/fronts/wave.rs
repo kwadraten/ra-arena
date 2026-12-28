@@ -7,7 +7,7 @@ use super::{mass::power, *};
 
 /// Earliest and latest departure.
 const EARLY: u32 = 2_400;
-const LATE: u32 = 7_000;
+pub(super) const LATE: u32 = 7_000;
 /// Members farther than this from the body do not count as part of it.
 const LOOSE: i32 = 8;
 /// Soldiers beyond this distance march on their own, as reinforcements.
@@ -25,7 +25,7 @@ pub(super) enum Wave {
 
 /// Whether the crowd leaves. An unsettled seat is not worth a blind walk.
 fn departs(n: usize, wanted: usize, frame: u32, settled: bool, own: i64, foe: i64) -> bool {
-    settled && (EARLY..=LATE).contains(&frame) && n >= wanted.max(12) && own * 2 >= foe * 3
+    settled && (EARLY..=LATE).contains(&frame) && n >= wanted && own * 2 >= foe * 3
 }
 
 /// A third less strength loses more than half of the exchange.
@@ -33,15 +33,10 @@ fn breaks(own: i64, foe: i64) -> bool {
     own * 3 < foe * 2
 }
 
-/// Soldiers one opening buys. Expensive infantry comes in smaller numbers.
-pub(crate) fn quota(price: i32) -> usize {
-    (4_200 / price.max(1)).clamp(0, 42) as usize
-}
-
 /// Every soldier counts for itself. One promoted man in front does not make
 /// a crowd of veterans.
-fn crowd(powers: impl Iterator<Item = i64>) -> i64 {
-    powers.sum()
+fn crowd(powers: impl Iterator<Item = i64>) -> (usize, i64) {
+    powers.fold((0, 0), |(n, sum), p| (n + 1, sum + p))
 }
 
 fn basic(m: &Member) -> bool {
@@ -126,7 +121,7 @@ impl Commander {
         }
         let body = members
             .iter()
-            .filter(|m| basic(m))
+            .filter(|m| basic(m) && a.free_for_front(m.id))
             .copied()
             .collect::<Vec<_>>();
         let cleared = self.stats.objective.is_some_and(|goal| {
@@ -160,12 +155,15 @@ impl Commander {
                 .collect::<Vec<_>>()
         };
         let soldier = t.book.get(body[0].u.code, "infantry", 0, None);
-        let own = body
-            .iter()
-            .filter(|m| m.u.pos.d(heart) <= LOOSE * LOOSE)
-            .map(|m| power(m.s, m.u.hp.unwrap_or(100), &soldier))
-            .sum::<i64>();
-        let local = t.w.multiple_rivals() && !t.policy.maritime();
+        // Distant soldiers may follow later. They cannot fund a departure
+        // or win the contact for the group that is here now.
+        let (count, own) = crowd(
+            body.iter()
+                .filter(|m| m.u.pos.d(heart) <= LOOSE * LOOSE)
+                .map(|m| power(m.s, m.u.hp.unwrap_or(100), &soldier)),
+        );
+        let Some(plan) = a.wave_goal(t) else { return };
+        let local = plan.local;
         // Once the nearby opponent is out, hand the surviving column to
         // the campaign planner. A duel may have a completely different front.
         if !local && self.wave == Wave::March && self.neighbour.is_some() {
@@ -229,46 +227,17 @@ impl Commander {
             ) else {
                 return;
             };
-            let (count, all) = if local {
-                // Distant soldiers can follow later but cannot win this race.
-                (
-                    body.iter()
-                        .filter(|m| m.u.pos.d(heart) <= LOOSE * LOOSE)
-                        .count(),
-                    own,
-                )
-            } else {
-                (
-                    body.len(),
-                    crowd(
-                        body.iter()
-                            .map(|m| power(m.s, m.u.hp.unwrap_or(100), &soldier)),
-                    ),
-                )
-            };
-            self.stats.wave = Some((count, all, foe));
-            let price = crate::strategic::price(soldier);
-            // A continuously scouted production site offers a shorter
-            // opening. Keep the same power, reach and minimum-size checks.
-            let target = if local {
-                GROUP
-            } else if crate::economy::response(t) == crate::economy::Reply::Probe {
-                quota(price) / 2
-            } else {
-                quota(price) * 2 / 3
-            };
+            self.stats.wave = Some((count, own, foe));
             if !departs(
                 count,
-                target,
+                plan.launch,
                 t.w.frame,
                 local || !t.map.atlas.unsettled,
-                all,
+                own,
                 foe,
             ) {
                 return;
             }
-            self.wave = Wave::March;
-            a.events.push("first_wave_departs");
         }
         if local {
             if self.neighbour != Some(seat)
@@ -292,11 +261,15 @@ impl Commander {
         }
         let near = threat(12);
         let foe = near.iter().map(|(_, v)| v).sum::<i64>();
-        self.stats.wave = Some((body.len(), own, foe));
+        self.stats.wave = Some((count, own, foe));
         if breaks(own, foe) && body.len() >= 4 && near.len() > 2 {
             self.wave = Wave::Over;
             a.events.push("first_wave_breaks_off");
             return;
+        }
+        if self.wave == Wave::Gather {
+            self.wave = Wave::March;
+            a.events.push("first_wave_departs");
         }
         let contact = near
             .iter()
@@ -327,7 +300,7 @@ impl Commander {
                 .map(|x| x.1)
         };
         let goal = contact.or(site).unwrap_or(seat);
-        let far = heart.d(goal).isqrt();
+
         let (body, late): (Vec<_>, Vec<_>) = body
             .into_iter()
             .partition(|m| m.u.pos.d(heart) <= APART * APART);
@@ -343,20 +316,13 @@ impl Commander {
         if storm {
             self.assault(a, &body, goal);
         }
-        for (i, m) in body.iter().enumerate() {
-            let mut o = Assignment::new(Role::Advance, goal, i, 0);
-            o.focus = Some(goal);
-            let lead = far - m.u.pos.d(goal).isqrt();
-            if storm {
-                a.assignments.insert(m.id, o);
-                continue;
-            }
-            // The front rank waits for the body, never the other way around.
-            if contact.is_none() && loose * 5 > body.len() && lead > 3 {
-                o.station = Some(m.u.pos);
-            }
-            a.assignments.insert(m.id, o);
-        }
+        Detachment::Wave.advance(
+            a,
+            &body,
+            goal,
+            heart,
+            !storm && contact.is_none() && loose * 5 > body.len(),
+        );
         let home = t.w.home;
         let fresh = late.iter().filter(|m| m.u.pos.d(home) <= 15 * 15).count();
         let mut kept = Vec::new();
@@ -365,8 +331,7 @@ impl Commander {
                 kept.push(m.id);
                 continue;
             }
-            a.assignments
-                .insert(m.id, Assignment::new(Role::Advance, heart, i, 0));
+            a.assignments.insert(m.id, Detachment::Wave.order(heart, i));
         }
         members.retain(|m| !basic(m) || kept.contains(&m.id));
         a.events.push("first_wave");
@@ -387,26 +352,20 @@ mod tests {
             "met by a strong guard"
         );
         assert!(!departs(38, 37, LATE + 1, true, 38, 0), "too late");
-        assert!(!departs(8, 1, 3_000, true, 8, 0), "a handful is no wave");
+        assert!(!departs(8, 12, 3_000, true, 8, 0), "a handful is no wave");
     }
 
     #[test]
     fn one_veteran_does_not_promote_the_crowd() {
         // Twenty-seven soldiers met an equal guard, and the first had a kill.
         let green = std::iter::repeat_n(244, 26);
-        let all = crowd(green.chain([402]));
-        assert_eq!(all, 6_746);
-        assert!(!departs(27, 27, 2_600, true, all, 6_530));
+        let (n, all) = crowd(green.chain([402]));
+        assert_eq!((n, all), (27, 6_746));
+        assert!(!departs(n, 27, 2_600, true, all, 6_530));
         assert!(departs(27, 27, 2_600, true, 27 * 402, 6_530), "miscounted");
         // A crowd of real veterans still goes, and so does one without a guard.
-        assert!(departs(
-            27,
-            27,
-            2_600,
-            true,
-            crowd([402; 27].into_iter()),
-            6_530
-        ));
+        let (n, veterans) = crowd([402; 27].into_iter());
+        assert!(departs(n, 27, 2_600, true, veterans, 6_530));
         assert!(departs(27, 27, 2_600, true, all, 0));
     }
 
@@ -415,12 +374,5 @@ mod tests {
         assert!(breaks(19, 30));
         assert!(!breaks(20, 30));
         assert!(!breaks(10, 0));
-    }
-
-    #[test]
-    fn dear_soldiers_come_in_smaller_numbers() {
-        assert_eq!(quota(100), 42);
-        assert_eq!(quota(200), 21);
-        assert_eq!(quota(0), 42);
     }
 }

@@ -248,7 +248,7 @@ fn bulwark(t: &Turn, m: &Investment) -> Option<(u8, String)> {
 
 /// Request cheap ground defenses and then electric-assault infantry once a
 /// powered defense stands. Returns priorities and catalog codes only.
-pub(crate) fn requests(t: &Turn, m: &Investment) -> Vec<(u8, String)> {
+pub(crate) fn requests(t: &Turn, m: &Investment, gathering: usize) -> Vec<(u8, String)> {
     let w = t.w;
     let knobs = &t.policy.knobs;
     let mut out = Vec::new();
@@ -270,11 +270,7 @@ pub(crate) fn requests(t: &Turn, m: &Investment) -> Vec<(u8, String)> {
     );
     // Guns at home delay the wave that is meant to end the game.
     let foot = w.count(crate::knowledge::BASIC_INFANTRY_CODES);
-    let target = if !rush && foot < crate::economy::gathering(t) {
-        0
-    } else {
-        target
-    };
+    let target = if !rush && foot < gathering { 0 } else { target };
     let cash = w.cash.unwrap_or(0);
     let built_refs = w.count_codes(t.book.codes_of_kind(Kind::Refinery));
     let built_facts = w.count_codes(t.book.codes_of_kind(Kind::Factory));
@@ -621,7 +617,11 @@ Primary=Vulcan
             {"id":"shk","type":"SHK","category":"infantry","x":18,"y":10,"health":100,"capabilities":["march"]}
         ]);
         run(actions, units, json!([]), |t| {
-            let out = requests(t, &Investment::default());
+            let out = requests(
+                t,
+                &Investment::default(),
+                crate::combat::Activity::default().gathering(t),
+            );
             assert!(out.contains(&(214, "NALASR".to_owned())), "{out:?}");
             assert!(out.contains(&(213, "SHK".to_owned())), "{out:?}");
         });
