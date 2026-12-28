@@ -42,6 +42,8 @@ pub struct Seats {
 #[derive(Default)]
 pub struct Known {
     pub starts: Vec<Cell>,
+    /// The start that public duels put against the own one.
+    pub rival: Option<Cell>,
     /// Water parts them, so soldiers seen on an island live there.
     pub sea: bool,
 }
@@ -79,7 +81,11 @@ impl Seats {
                 let listed = SeatBelief::listed(&starts, home);
                 self.listed = listed.is_some();
                 self.home = Some(w.home);
-                self.belief = Some(listed.unwrap_or_else(|| SeatBelief::new(extent, home)));
+                let mut belief = listed.unwrap_or_else(|| SeatBelief::new(extent, home));
+                if let Some(p) = known.rival {
+                    belief.favor((p.0, p.1));
+                }
+                self.belief = Some(belief);
             }
             return;
         };
@@ -321,6 +327,7 @@ mod tests {
         );
         let known = Known {
             starts: starts.to_vec(),
+            rival: None,
             sea,
         };
         let (mut s, mut g) = (Seats::default(), Geography::default());

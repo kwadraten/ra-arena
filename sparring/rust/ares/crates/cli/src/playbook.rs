@@ -15,6 +15,9 @@ pub struct Page {
     pub sea: bool,
     /// Every starting cell of the map.
     starts: &'static [(i32, i32)],
+    /// Starts that public duels put against each other. The published fixtures
+    /// name them, so they are the first guess and nothing more than that.
+    duels: &'static [Drive],
     /// Where the construction vehicle of each starting place unfolds, if a
     /// short drive beats the starting cell itself.
     camps: &'static [Drive],
@@ -55,6 +58,7 @@ const PAGES: &[Page] = &[
         name: "XTSUNAMI",
         sea: true,
         starts: &[(56, 99), (100, 58), (134, 98), (106, 141)],
+        duels: &[((56, 99), (134, 98)), ((100, 58), (106, 141))],
         camps: &[
             ((56, 99), (57, 106)),
             ((100, 58), (106, 55)),
@@ -88,6 +92,7 @@ const PAGES: &[Page] = &[
         name: "XMP21S2",
         sea: true,
         starts: &[(67, 81), (135, 102)],
+        duels: &[],
         camps: &[((67, 81), (74, 79)), ((135, 102), (142, 110))],
         heart: None,
         wells: &[],
@@ -114,6 +119,7 @@ const PAGES: &[Page] = &[
         name: "XMP10S4",
         sea: true,
         starts: &[(125, 81), (84, 40), (44, 87), (80, 124)],
+        duels: &[((125, 81), (44, 87)), ((84, 40), (80, 124))],
         camps: &[
             ((84, 40), (88, 42)),
             ((44, 87), (44, 83)),
@@ -141,6 +147,7 @@ const PAGES: &[Page] = &[
         name: "XMP23T4",
         sea: false,
         starts: &[(103, 46), (33, 101), (96, 140), (153, 84)],
+        duels: &[],
         camps: &[],
         heart: None,
         wells: &[],
@@ -162,6 +169,7 @@ const PAGES: &[Page] = &[
             (146, 76),
             (120, 83),
         ],
+        duels: &[((39, 82), (146, 76)), ((88, 34), (87, 157))],
         camps: &[],
         heart: Some(Heart {
             ore: (93, 89),
@@ -181,11 +189,25 @@ const PAGES: &[Page] = &[
         tech: &[],
         lodes: &[],
     },
+    // Neither a derrick nor any other neutral building stands here.
+    Page {
+        name: "TOUROFEGYPT",
+        sea: false,
+        starts: &[(22, 72), (41, 91), (62, 111), (72, 22), (91, 41), (111, 61)],
+        duels: &[((41, 91), (91, 41))],
+        camps: &[],
+        heart: None,
+        wells: &[],
+        islets: &[],
+        tech: &[],
+        lodes: &[],
+    },
     // Two derricks lie behind each base, out of sight and off every road.
     Page {
         name: "XHAILMARY",
         sea: false,
         starts: &[(79, 109), (89, 61)],
+        duels: &[],
         camps: &[],
         heart: None,
         wells: &[
@@ -203,6 +225,7 @@ const PAGES: &[Page] = &[
         name: "PCOFDUNE",
         sea: false,
         starts: &[(56, 81), (82, 54)],
+        duels: &[],
         camps: &[],
         heart: None,
         wells: &[
@@ -277,6 +300,13 @@ impl Playbook {
         } else {
             vec![]
         }
+    }
+
+    /// The start that public duels put against this one.
+    pub fn rival(&self, at: Cell) -> Option<Cell> {
+        let duels = self.page?.duels;
+        let back: Vec<Drive> = duels.iter().map(|&(a, b)| (b, a)).collect();
+        of_start(duels, at).or_else(|| of_start(&back, at))
     }
 
     /// Where to unfold when the vehicle still stands at its starting place.
@@ -418,10 +448,24 @@ mod tests {
         // A later message without the map keeps the page.
         book.announce(&json!({"revision":2}));
         assert!(book.sea());
-        for name in ["TOUROFEGYPT.MAP", "XTSUNAMI2.MAP", "", "MY-XTSUNAMI.MAP"] {
+        for name in ["TOUROFEGYPT2.MAP", "XTSUNAMI2.MAP", "", "MY-XTSUNAMI.MAP"] {
             book.announce(&json!({"map":{"name":name}}));
             assert_eq!(book.page, None, "{name}");
             assert_eq!(book.camp(Cell(56, 99)), None);
+        }
+    }
+
+    #[test]
+    fn a_published_pairing_works_from_both_ends_and_only_on_its_starts() {
+        let mut book = Playbook::default();
+        assert_eq!(book.rival(Cell(39, 82)), None, "no page is open");
+        book.announce(&json!({"map":{"name":"XMP32S8.MAP"}}));
+        assert_eq!(book.rival(Cell(39, 82)), Some(Cell(146, 76)));
+        assert_eq!(book.rival(Cell(146, 76)), Some(Cell(39, 82)));
+        assert_eq!(book.rival(Cell(120, 83)), None, "nobody starts here");
+        for page in PAGES {
+            let known = |p| page.starts.contains(p);
+            assert!(page.duels.iter().all(|(a, b)| known(a) && known(b)));
         }
     }
 

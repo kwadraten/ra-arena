@@ -76,6 +76,8 @@ pub struct Activity {
     pub forward: Option<Cell>,
     pub assault_sites: BTreeSet<Cell>,
     pub occupied: BTreeSet<Actor>,
+    /// Units on a raid. They go into his guns on purpose.
+    pub daring: BTreeSet<Actor>,
     pub deploying: Vec<Cell>,
     pub riders: BTreeMap<Actor, String>,
     pub positions: BTreeMap<Cell, Stats>,

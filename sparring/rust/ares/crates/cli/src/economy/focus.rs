@@ -70,6 +70,7 @@ pub(super) fn weight(t: &Turn, m: &Investment, code: &str, category: &str, press
     let (hot, calm) = match t.book.kind(code) {
         Kind::Power if t.w.surplus.is_some_and(|v| v < 0) => (9, 9),
         Kind::Refinery if count_kind(t.w, t.book, Kind::Refinery) == 0 => (9, 9),
+        _ if crate::raiders::urgent(t, code) || crate::swarm::urgent(t, code) => (8, 8),
         Kind::Refinery
             if !t.map.atlas.oil_only
                 && match count_kind(t.w, t.book, Kind::Refinery) {

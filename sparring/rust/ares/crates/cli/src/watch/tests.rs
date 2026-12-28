@@ -456,3 +456,39 @@ fn confirmed_guard_lost_then_replaced() {
     assert_eq!(p, Some(222));
 }
 mod rear;
+
+#[test]
+fn only_a_man_on_a_raid_walks_into_a_place_that_kills() {
+    let v = view(0, Some(12), 150);
+    let w = World::read(&v).unwrap();
+    let mut scene = Scene::new();
+    scene.map.update(&w);
+    let ids = scene.reg.advance(&w, &scene.book);
+    let mut intel = Intel::read(&w, &scene.book, Default::default());
+    intel.knowledge.hazards.push(crate::memory::Hazard {
+        center: Cell(20, 10),
+        reach: 4,
+        age: 0,
+        visible: false,
+    });
+    let turn = Turn {
+        w: &w,
+        map: &scene.map,
+        book: &scene.book,
+        intel: &intel,
+        ids: &ids,
+        policy: Default::default(),
+    };
+    let dog = w.units[0];
+    let left = |tasks: &mut Activity, to: Cell| {
+        let mut plan: Plan = vec![(231, Intent::Route(dog, to, false))];
+        screen(&turn, tasks, &mut plan);
+        plan.len()
+    };
+    let mut tasks = Activity::default();
+    assert_eq!(left(&mut tasks, Cell(20, 10)), 0);
+    assert_eq!(tasks.events, ["ambush_approach_blocked"]);
+    assert_eq!(left(&mut tasks, Cell(8, 10)), 1, "the other way is free");
+    tasks.daring.insert(ids.id(dog));
+    assert_eq!(left(&mut tasks, Cell(20, 10)), 1);
+}

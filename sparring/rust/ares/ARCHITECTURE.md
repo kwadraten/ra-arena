@@ -19,6 +19,7 @@ Ares 是 RA Arena 的独立主办方陪练。长期目标是十国均可用，�
 
 - `seats` 把 `ares_strategy::seat` 的出生点后验写入 `atlas.opposite` 与 `atlas.leads`。只使用公开的地图尺寸、己方起点和侦察结果。位置未定时，依赖方向的模块按后验质量降权。
 - `ares_strategy::style` 维护步兵突袭、装甲、航空和经济等风格的后验。`headcount` 记录对方步兵的见到与阵亡数，失视后只缓慢衰减。二者供 `economy::specialist`、`economy::muster` 与 `outpost::fortify` 决定提前投入的程度。
+- `swarm`（步枪突击）和 `raiders`（工程师奇袭）只针对内置电脑玩家，两者按出生点距离分工，不会同时启用。路线由 `trek` 提供：它每六十四帧用 `navigation::corridors::Slope` 从目标向外重算一次，走不动的地方记为堵点。执行这两种任务的单位登记在 `Activity::daring`，`watch::screen` 不再因为埋伏风险取消它们的命令。
 - `fronts::wave`、`fronts::mass`、`fronts::flank` 和 `operations::riposte` 共用按平方律计算的战力。首波步兵、集中防守、分线进攻和反攻都先比较双方战力再行动。对方有人驻守的碉堡由 `strategic::garrisoned` 按满员计入。
 - `fronts::flank` 按机动性排序，对留守和出击两组分别推演。小部队逐个检查切分位置，大部队二分搜索并在不满足条件时有限补查。每个兵种按模拟战后的剩余生命比例折算拆除火力。警报、目标消失或打击能力丧失时释放队员。进攻线从 `navigation::corridors` 预算的路线中选择离敌军主力最远的一条。
 - `playbook` 是唯一按地图名称取值的模块。它只把展开位置、中央矿区和油井写入 `atlas` 的 `camp`、`heart`、`wells`、`islets`，其余模块不读取地图名称。没有对应条目时这些字段为空，流程与通用开局相同。

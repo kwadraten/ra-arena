@@ -4,6 +4,7 @@ pub mod belief;
 pub mod campaign;
 pub mod director;
 pub mod expansion;
+pub mod garrison;
 pub mod lanchester;
 pub mod outlook;
 pub mod pomcp;

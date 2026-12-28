@@ -2,7 +2,9 @@
 //! topography. The tactical router checks changing obstacles at execution.
 use super::*;
 mod entrances;
+mod slope;
 pub use entrances::Perimeter;
+pub use slope::Slope;
 // Operational escort, control and staging routes have a separate namespace.
 pub const TASK_ROUTE: usize = 1 << 16;
 

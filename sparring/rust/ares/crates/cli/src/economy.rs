@@ -24,7 +24,7 @@ mod lifeline;
 mod liquidate;
 mod muster;
 pub(crate) mod specialist;
-pub(crate) use engine::{Reply, response};
+pub(crate) use engine::{Reply, conscripts, mechanical, response};
 pub(crate) use muster::{gathering, wave_opposition};
 mod schedule;
 pub(crate) mod site;
@@ -656,7 +656,11 @@ pub fn plan<'a>(
             out.push((250, Offered(a)));
             continue;
         }
-        if cat == "defense" && tasks.reserve && !market.field_staging() {
+        if cat == "defense"
+            && tasks.reserve
+            && !market.field_staging()
+            && !crate::raiders::besieged(turn)
+        {
             continue;
         }
         if let Some(a) = w
@@ -770,6 +774,12 @@ pub fn plan<'a>(
     }
     // The seen crowd is the evidence that the procurement gate asks for.
     if let Some((priority, code)) = specialist::request(turn, production) {
+        requests.push(Request { priority, code });
+    }
+    for (priority, code) in crate::swarm::requests(turn) {
+        requests.push(Request { priority, code });
+    }
+    for (priority, code) in crate::raiders::requests(turn) {
         requests.push(Request { priority, code });
     }
     for (priority, code) in harbour::requests(turn, market) {
@@ -1659,7 +1669,9 @@ pub fn plan<'a>(
                 a["kind"] == "produce"
                     && a["type"] == r.code.as_str()
                     && (matches!(text(a, "category"), "vehicle" | "infantry")
-                        || spare && refinery.contains(&r.code.as_str()))
+                        || spare && refinery.contains(&r.code.as_str())
+                        || crate::raiders::urgent(turn, &r.code)
+                        || crate::swarm::active(turn))
             })
         });
     } else if let Some((priority, kind)) = district::order(turn, market) {
@@ -1698,6 +1710,8 @@ pub fn plan<'a>(
     if liquidate::over(turn, production) {
         requests.retain(|r| tasks.colony.wants(&r.code) || liquidate::keeps(turn, &r.code));
     }
+    requests.retain(|r| !crate::raiders::defers(turn, &r.code));
+    requests.retain(|r| !crate::swarm::defers(turn, &r.code));
     requests.retain(|r| !turn.policy.knobs.on("no-airstrike") || !calls_planes(book, &r.code));
     // A deeper queue lets different items overlap, but a need already covered
     // by the observed head or a submitted request must not be queued repeatedly.

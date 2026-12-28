@@ -1025,6 +1025,10 @@ pub fn screen(turn: &Turn, tasks: &mut Activity, orders: &mut Plan) {
         if stats.air || !k.avoid(u.pos, to) {
             return true;
         }
+        let daring = |id| turn.ids.get(id).is_some_and(|d| d.id == u.id);
+        if tasks.daring.iter().any(|&id| daring(id)) {
+            return true;
+        }
         if fire && point(u.pos).distance(point(to)) <= stats.primary.range {
             return true;
         }

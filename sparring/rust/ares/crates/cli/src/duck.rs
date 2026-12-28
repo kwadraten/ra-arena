@@ -27,7 +27,7 @@ pub struct Duck {
 }
 
 /// Cells between a house and a cell outside of it.
-fn gap(at: Cell, (w, h): (i32, i32), p: Cell) -> i32 {
+pub(crate) fn gap(at: Cell, (w, h): (i32, i32), p: Cell) -> i32 {
     let side = |from: i32, size: i32, x: i32| (from - x).max(x - (from + size.max(1) - 1)).max(0);
     side(at.0, w, p.0).max(side(at.1, h, p.1))
 }

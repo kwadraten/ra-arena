@@ -45,6 +45,7 @@ mod prelude;
 mod production;
 mod provenance;
 mod psychic;
+mod raiders;
 mod relay;
 mod room;
 mod rules;
@@ -56,12 +57,14 @@ mod skirmishes;
 mod special;
 mod strategic;
 mod support;
+mod swarm;
 mod tactics;
 mod takeover;
 mod tap;
 mod territory;
 mod tower;
 mod tracking;
+mod trek;
 mod valuation;
 mod watch;
 mod world;
@@ -97,6 +100,8 @@ struct Bot {
     memory: memory::Memory,
     production: production::Production,
     skills: skills::Manager,
+    swarm: swarm::Swarm,
+    raiders: raiders::Raiders,
     special: special::Special,
     spies: infiltration::CellTeam,
     investment: investment::Investment,
@@ -268,6 +273,9 @@ impl Bot {
             if knobs.on("seat-list") && knobs.on("map-book") {
                 known.starts = self.playbook.starts(w.home);
                 known.sea = self.playbook.sea();
+                if knobs.on("usual-duel") {
+                    known.rival = self.playbook.rival(w.home);
+                }
             }
             self.seats.observe(&w, &self.book, &mut self.map, &known);
         }
@@ -384,6 +392,8 @@ impl Bot {
             self.director.island = Some(true);
         }
         self.policy.sealed = self.policy.knobs.on("sea-land") && self.director.island == Some(true);
+        self.policy.crowded = self.raiders.crowded;
+        self.policy.breach = self.swarm.breach;
         mark("navigation");
         self.production.observe(&turn);
         let grid = if self.policy.knobs.on("security") {
@@ -456,6 +466,10 @@ impl Bot {
         tasks.bridgehead = self.investment.bridgehead();
         self.construction.plan(&turn, &mut tasks, &mut plan);
         mark("construction");
+        // Before anybody else sends an engineer away alone.
+        self.raiders
+            .plan(&turn, &self.fronts.network, &mut tasks, &mut plan);
+        self.swarm.plan(&turn, &mut tasks, &mut plan);
         self.acquired.plan(&turn, &mut tasks, &mut plan);
         if self.policy.knobs.on("specials") && self.policy.knobs.on("emergency") {
             self.emergency.plan(&turn, &mut tasks, &mut plan);

@@ -212,6 +212,8 @@ pub const MODULES: &[&str] = &[
     "air-siege",
     "yard-duck",
     "stand-fast",
+    "hollow-base",
+    "rifle-rush",
     "pack-patience",
     "guard-hunt",
     "trip-memory",
@@ -244,6 +246,7 @@ pub const MODULES: &[&str] = &[
     "map-edge",
     "deck-nerve",
     "seat-list",
+    "usual-duel",
     "dropped-attack",
     "sea-scout",
     "one-sale",
@@ -519,6 +522,10 @@ pub struct Policy {
     pub mode: MatchMode,
     /// Water parts the seats, whatever the mode is called.
     pub sealed: bool,
+    /// The engine's player keeps his conscripts at home.
+    pub crowded: bool,
+    /// Our riflemen stand before the walls in his base.
+    pub breach: bool,
     pub entry: Entry,
     pub focus: Focus,
     pub record_economy: bool,

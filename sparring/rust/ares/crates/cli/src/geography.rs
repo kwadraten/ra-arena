@@ -14,6 +14,8 @@ const LASTING: u32 = 0xff | 1 << 10 | 1 << 16;
 const PASSING: u32 = 1 << 11 | 1 << 17;
 /// The ground type takes houses.
 const SOIL: u32 = 1 << 8;
+/// An overlay that counts as a wall.
+const BARRIER: u32 = 1 << 21;
 /// Known cells on a straight line that make it a border rather than the end of
 /// what somebody happened to see.
 const STRAIGHT: u32 = 16;
@@ -215,6 +217,13 @@ impl Geography {
         };
         self.atlas
             .at_height(p, self.height[i], self.imported && self.flags[i] & 2 == 0)
+    }
+    /// Whether a wall stands on a cell that is in sight now.
+    pub fn wall(&self, p: Cell) -> bool {
+        idx(p).is_some_and(|i| {
+            let f = self.site[i];
+            self.site_at[i] == self.revision && f != NO_SITE && f & BARRIER != 0
+        })
     }
     pub fn has_terrain(&self) -> bool {
         self.imported

@@ -84,6 +84,9 @@ struct Guess {
     cleared: bool,
 }
 
+/// Weight of a published pairing against a start that nobody mentions.
+const FIXTURE: u64 = 12;
+
 #[derive(Clone, Debug, Default)]
 pub struct SeatBelief {
     guesses: Vec<Guess>,
@@ -150,6 +153,16 @@ impl SeatBelief {
         };
         belief.normalize();
         Some(belief)
+    }
+
+    /// Public fixtures usually put the rival on this start. It counts as much
+    /// as a dozen others, and one empty look at it takes all of that away.
+    pub fn favor(&mut self, at: Cell) {
+        let usual = |g: &&mut Guess| distance2(g.at, at) <= 5 * 5;
+        for g in self.guesses.iter_mut().filter(usual) {
+            g.mass *= FIXTURE;
+        }
+        self.normalize();
     }
 
     fn normalize(&mut self) {
@@ -338,6 +351,21 @@ mod tests {
         assert!(b.seats(5).iter().all(|(p, _)| *p != (106, 141)));
         assert!(b.search(|_| true), "nothing is left");
         assert!(SeatBelief::listed(&starts[..1], (57, 106)).is_none());
+    }
+
+    #[test]
+    fn a_published_pairing_is_the_first_guess_until_somebody_looks() {
+        let starts = [(39, 82), (88, 34), (151, 119), (146, 76)];
+        let mut b = SeatBelief::listed(&starts, HOME).unwrap();
+        b.favor((146, 76));
+        assert_eq!(b.seats(1)[0].0, (146, 76));
+        assert!(b.leads().len() == 3, "the others stay possible");
+        b.search(|p| p == (146, 76));
+        assert!(b.seats(3).iter().all(|(p, _)| *p != (146, 76)));
+        // A start that is not on the list changes nothing.
+        let before = b.leads();
+        b.favor((10, 10));
+        assert_eq!(b.leads(), before);
     }
 
     #[test]
