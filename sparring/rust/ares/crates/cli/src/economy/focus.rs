@@ -24,7 +24,7 @@ struct Line {
 const FLOOR: i32 = 500;
 /// Percentage from which an item is finished first. A hovercraft that lacked 36
 /// credits blocked the slip for 12,000 frames, with a dolphin behind it.
-const NEARLY: i32 = 80;
+pub(super) const NEARLY: i32 = 80;
 /// Money beyond the covered items that is worth starting another one with.
 /// It pays for the next tank of a line that is about to finish one. With less
 /// the seventh robot of the first crossing came 600 frames late.

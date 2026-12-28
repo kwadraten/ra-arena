@@ -72,6 +72,8 @@ struct Fleet {
     jets: usize,
     /// Too many guns over there for a landing.
     fort: bool,
+    /// Only a few houses are left over there, and robots are to take them.
+    last: bool,
     /// A landing was thrown back by an army that robots cannot beat.
     beaten: bool,
     /// Missile sites at home.
@@ -254,6 +256,11 @@ fn remnant(f: Fleet, out: &mut Vec<(u8, &'static str)>) {
 /// Wishes in falling priority. The purse is shared, so the order decides.
 fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
     let mut out = vec![];
+    // The last houses stand behind guns, and guns kill men.
+    if f.last {
+        out.push((245, if f.control { ROBOT } else { CONTROL }));
+        return out;
+    }
     // One of them stops a whole boat load, and it needs no lab.
     if f.commandos < usize::from(f.horde || f.boats) {
         out.push((244, COMMANDO));
@@ -596,6 +603,18 @@ pub(super) fn release<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &mut Activity, ou
         a.events.push("harbour_reorder");
         return;
     }
+    // The barracks and the factory serve their lists in the same way. Held
+    // jets kept the engineers waiting for most of one match, and a held car
+    // kept every robot from being built for twenty thousand frames.
+    if t.policy.knobs.on("lane-order")
+        && let Some(x) = ["infantry", "vehicle"]
+            .iter()
+            .find_map(|lane| held_up(t, m, lane))
+    {
+        out.push((251, Offered(x)));
+        a.events.push("lane_reorder");
+        return;
+    }
     // The yard builds one ship at a time. A carrier on the slip keeps five
     // dolphins waiting, and its price comes back in full.
     let f = fleet(t);
@@ -647,6 +666,26 @@ fn jam<'a>(t: &Turn<'_, 'a>, m: &Investment) -> Option<&'a Value> {
     if text(head, "state") != "paused"
         || !steps_aside(num(head, "progress").unwrap_or(100), weight(head), best)
     {
+        return None;
+    }
+    t.w.offers
+        .iter()
+        .copied()
+        .find(|x| x["kind"] == "cancel" && x["type"] == head["type"])
+}
+
+/// The same for the soldiers and the vehicles.
+fn held_up<'a>(t: &Turn<'_, 'a>, m: &Investment, lane: &str) -> Option<&'a Value> {
+    let line: Vec<&Value> = list(t.w.view, "production")
+        .iter()
+        .filter(|q| text(q, "category") == lane)
+        .collect();
+    let (&head, behind) = line.split_first()?;
+    let weight = |q: &Value| focus::weight(t, m, text(q, "type"), lane, false);
+    let best = behind.iter().map(|q| weight(q)).max()?;
+    let done = num(head, "progress").unwrap_or(100);
+    // From eighty percent on it is finished first.
+    if text(head, "state") != "paused" || done >= focus::NEARLY || best <= weight(head) {
         return None;
     }
     t.w.offers
@@ -751,6 +790,7 @@ fn fleet(t: &Turn) -> Fleet {
         },
         jets: n(JET),
         fort,
+        last: t.map.atlas.finale && t.policy.knobs.on("last-storm") && n(ROBOT) < WAVE,
         beaten: t.intel.repelled && t.policy.knobs.on("deck-first"),
         shells: fort && t.map.atlas.shells,
         sams: n(SAM),
@@ -1064,7 +1104,7 @@ fn rank(
 ) -> Option<i32> {
     let held = f.dolphins >= need(f);
     Some(match code {
-        ROBOT | CONTROL if f.robots < guard(f.hulls) => 9,
+        ROBOT | CONTROL if f.last || f.robots < guard(f.hulls) => 9,
         DOLPHIN if deep(f) > 0 && !held || f.dolphins < 2 => 9,
         DOLPHIN if !held => 5,
         CRUISER => 7,
@@ -1516,6 +1556,96 @@ mod tests {
         let ship = rank(DOLPHIN, Kind::Other, false, 2, true, fight).unwrap();
         assert!(miner(2, true) >= ship);
         assert!(miner(2, false) < ship && miner(3, true) < ship);
+    }
+
+    /// What is cancelled while this list stands at the barracks: code, state and
+    /// percentage of each item.
+    fn cancelled(lane: &[(&str, &str, i32)], switches: &[&str]) -> Option<String> {
+        let book = crate::rules::tests::compile(
+            "[InfantryTypes]\n1=GGI\n2=GHOST\n3=TANY\n[BuildingTypes]\n1=GACNST\n\
+             [GGI]\nStrength=100\nCost=400\n[GHOST]\nStrength=125\nCost=1000\n\
+             [TANY]\nStrength=125\nCost=1500\n\
+             [GACNST]\nStrength=1000\nFactory=BuildingType\nConstructionYard=yes\n",
+        );
+        let list: Vec<_> = lane
+            .iter()
+            .map(|(code, state, done)| {
+                serde_json::json!({"category":"infantry","type":code,"state":state,
+                    "progress":done})
+            })
+            .collect();
+        let cancels: Vec<_> = lane
+            .iter()
+            .enumerate()
+            .map(|(i, (code, ..))| {
+                serde_json::json!({"id":format!("no-{i}"),"kind":"cancel",
+                    "category":"infantry","type":code})
+            })
+            .collect();
+        let v = serde_json::json!({"tick":2500,"frame":40_000,"rally":[5,5],"units":[],
+            "actions":cancels,"neutralBuildings":[],"production":list,"enemies":[],
+            "terrain":[],"buildings":[{"id":"h","type":"GACNST","category":"building",
+                "x":5,"y":5,"health":100}]});
+        let w = crate::world::World::read(&v).unwrap();
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        let ids = crate::tracking::Registry::default().advance(&w, &book);
+        let mut intel = crate::strategic::Intel::read(&w, &book, Default::default());
+        intel.directive.opening = Opening::Island;
+        let mut policy = crate::options::Options::parse(switches.iter().map(|&x| x.into()))
+            .unwrap()
+            .policy;
+        policy.sealed = true;
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &book,
+            policy,
+        };
+        let mut out = vec![];
+        let m = Investment::default();
+        release(&t, &m, &mut Activity::default(), &mut out);
+        out.first().map(|(_, o)| match o {
+            Offered(x) => text(x, "type").to_owned(),
+            _ => "?".to_owned(),
+        })
+    }
+
+    #[test]
+    fn a_held_soldier_does_not_block_the_barracks() {
+        let held = [("GGI", "paused", 10), ("GHOST", "queued", 0)];
+        assert_eq!(cancelled(&held, &[]).as_deref(), Some("GGI"));
+        assert_eq!(cancelled(&held, &["--ablate", "lane-order"]), None);
+        let busy = [("GGI", "building", 10), ("GHOST", "queued", 0)];
+        assert_eq!(cancelled(&busy, &[]), None, "it is on its way");
+        let ready = [("GGI", "paused", 80), ("GHOST", "queued", 0)];
+        assert_eq!(cancelled(&ready, &[]), None, "almost there");
+        let equal = [("GHOST", "paused", 10), ("GHOST", "queued", 0)];
+        assert_eq!(cancelled(&equal, &[]), None, "nothing better waits");
+        assert_eq!(cancelled(&held[..1], &[]), None, "nobody waits");
+        assert_eq!(cancelled(&[], &[]), None);
+    }
+
+    #[test]
+    fn the_last_houses_call_for_robots_alone() {
+        let f = Fleet {
+            lab: true,
+            control: true,
+            last: true,
+            crowd: 60,
+            dolphins: 4,
+            ..Fleet::default()
+        };
+        assert_eq!(picks(f), [ROBOT]);
+        assert_eq!(rank(ROBOT, Kind::Other, false, 3, true, f), Some(9));
+        assert!(picks(Fleet { last: false, ..f }).len() > 1);
+        let blind = Fleet {
+            control: false,
+            ..f
+        };
+        assert_eq!(picks(blind), [CONTROL], "they need their centre");
     }
 
     #[test]
