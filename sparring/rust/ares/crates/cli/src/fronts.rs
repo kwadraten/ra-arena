@@ -27,6 +27,7 @@ mod line;
 mod mass;
 mod massing;
 mod origins;
+mod pasture;
 pub(crate) use origins::reinforcement_origin;
 mod rear;
 mod reinforcements;
@@ -200,6 +201,7 @@ struct Route {
 pub struct Commander {
     continuity: continuity::Continuity,
     custody: custody::Custody,
+    pasture: pasture::Pasture,
     retreat: withdraw::Retreat,
     roster: squads::Roster,
     routes: BTreeMap<Actor, Route>,
@@ -1052,6 +1054,7 @@ impl Commander {
             .take(32)
             .collect::<Vec<_>>();
         self.hold(t, a, &mut members);
+        self.guard_field(t, a, &mut members);
         let sheltered = self.shelter(t, a, &mut members);
 
         if let Some(def) = d.operation.rush_defense

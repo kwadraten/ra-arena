@@ -171,6 +171,11 @@ pub(crate) fn conscripts(t: &Turn) -> bool {
     mechanical(t) && drills(list(t.w.view, "players"))
 }
 
+/// Whether a living rival comes from a side that builds terror drones.
+pub(crate) fn soviets(t: &Turn) -> bool {
+    drills(list(t.w.view, "players"))
+}
+
 pub(super) fn drills(players: &[serde_json::Value]) -> bool {
     const SOVIET: [&str; 4] = ["Russians", "Confederation", "Africans", "Arabs"];
     players
