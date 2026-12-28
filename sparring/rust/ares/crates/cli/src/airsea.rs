@@ -617,6 +617,11 @@ impl AirSea {
         self.finale.since
     }
 
+    /// Derricks that no boat goes to at the moment.
+    pub fn barred(&self, now: u32) -> Vec<Cell> {
+        self.outing.barred(now)
+    }
+
     /// Whether dolphins have a house of the enemy within reach.
     pub(crate) fn shells(&self) -> bool {
         self.pack.shells()

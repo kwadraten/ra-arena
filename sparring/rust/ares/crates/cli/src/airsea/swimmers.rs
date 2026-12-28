@@ -35,7 +35,17 @@ pub(super) struct Swimmers {
     /// Somebody is out looking for the enemy, and how many never came back.
     out: bool,
     lost: usize,
+    /// The derrick whose guards two men shoot, how many of them have left, and
+    /// how many such pairs never came back.
+    patrol: Option<Cell>,
+    sent: usize,
+    fallen: usize,
 }
+
+/// Men who clear the way to a guarded derrick.
+pub(crate) const PAIR: usize = 2;
+/// Pairs that may be lost on that.
+const PAIRS: usize = 2;
 
 /// Men that may be spent on the search for the enemy base.
 const SCOUTS: usize = 2;
@@ -112,6 +122,34 @@ pub(super) fn open(t: &Turn) -> bool {
 }
 
 impl Swimmers {
+    /// Who clears the way to a derrick, and which one. They stay beside it and
+    /// keep it, until another one is guarded.
+    fn hunters(
+        &mut self,
+        t: &Turn,
+        team: &[(Actor, Object)],
+        waiting: usize,
+    ) -> Option<(Vec<Actor>, Cell)> {
+        let away = team.len() - waiting;
+        if self.sent > 0 && away == 0 {
+            self.fallen += 1;
+            self.sent = 0;
+            self.patrol = None;
+        }
+        let next = super::outing::guarded(t).filter(|_| self.fallen < PAIRS);
+        // One man always stays behind for the boats.
+        if self.patrol.is_some() || waiting > PAIR {
+            self.patrol = next.or(self.patrol);
+        }
+        let to = self.patrol?;
+        self.sent = away.min(PAIR);
+        let many = if self.sent > 0 { self.sent } else { PAIR };
+        let mut near: Vec<_> = team.iter().map(|(id, u)| (u.pos.d(to), *id)).collect();
+        near.sort_unstable();
+        near.truncate(many);
+        Some((near.into_iter().map(|x| x.1).collect(), to))
+    }
+
     pub(super) fn plan<'a>(
         &mut self,
         t: &Turn<'_, 'a>,
@@ -139,6 +177,13 @@ impl Swimmers {
         let away = team.len() > waiting;
         self.lost += usize::from(self.out && !away);
         self.out &= away;
+        let pair = if self.leaving || self.out || rally.is_some() {
+            self.patrol = None;
+            self.sent = 0;
+            None
+        } else {
+            self.hunters(t, &team, waiting)
+        };
         let search = (t.map.atlas.opposite)
             .filter(|_| t.map.atlas.unsettled && t.policy.knobs.on("sea-scout"))
             .filter(|_| self.lost < SCOUTS && (away || waiting > GUARD));
@@ -174,6 +219,16 @@ impl Swimmers {
                 tasks.events.push("swim_fire");
                 if let Blow::Give(order) = order {
                     out.push((217, order));
+                }
+                continue;
+            }
+            if let Some((men, to)) = &pair
+                && men.contains(&id)
+            {
+                tasks.occupied.insert(id);
+                if afar(u.pos, *to, 4) {
+                    tasks.events.push("swim_guard");
+                    out.push((207, Intent::Route(u, berth(t, *to, u.pos), false)));
                 }
                 continue;
             }
@@ -286,6 +341,100 @@ mod tests {
                 _ => None,
             })
             .collect()
+    }
+
+    /// Men sent to the derrick at (60, 5) over three steps, while this enemy
+    /// stands beside it, and how many stay behind.
+    fn cleared(men: i32, foe: Option<(&str, usize)>, switches: &[&str]) -> (usize, usize) {
+        let book = crate::rules::tests::compile(
+            "[InfantryTypes]\n1=GHOST\n2=E2\n[VehicleTypes]\n1=HTNK\n[BuildingTypes]\n1=GACNST\n\
+             2=NALASR\n3=CAOILD\n[GHOST]\nStrength=125\nCost=1000\nSpeed=5\n\
+             [E2]\nStrength=125\nPrimary=Gun\n[HTNK]\nStrength=400\nPrimary=Gun\n\
+             [NALASR]\nStrength=400\nPrimary=Gun\n[CAOILD]\nStrength=1000\n\
+             [Gun]\nDamage=20\nROF=20\nRange=5\nWarhead=AP\n[AP]\nVerses=100%,100%,100%,100%,\
+             100%,100%,100%,100%,100%,100%,100%\n\
+             [GACNST]\nConstructionYard=yes\nFactory=BuildingType\nStrength=1000\n",
+        );
+        let units: Vec<_> = (0..men)
+            .map(|i| {
+                serde_json::json!({"id":format!("g{i}"),"type":"GHOST","category":"infantry",
+                    "x":6 + i,"y":6,"health":100,"capabilities":["march"]})
+            })
+            .collect();
+        let v = serde_json::json!({"tick":900,"frame":14_400,"rally":[5,5],"units":units,
+            "actions":[],"terrain":[],"neutralBuildings":[],"production":[],"enemies":[{"id":"o",
+                "type":"CAOILD","category":"building","x":60,"y":5,"health":100}],
+            "buildings":[{"id":"h","type":"GACNST","category":"building","x":5,"y":5,"health":100}],
+            "exploredTerrain":(0..12).map(|y| serde_json::json!({"x":0,"y":y,
+                "cells":format!("{}{}{}", "0".repeat(12), "2".repeat(43), "0".repeat(15))}))
+                .collect::<Vec<_>>()});
+        let w = crate::world::World::read(&v).unwrap();
+        let mut map = crate::geography::Geography::default();
+        map.update(&w);
+        map.atlas.islets = vec![Cell(60, 5)];
+        let ids = crate::tracking::Registry::default().advance(&w, &book);
+        let mut intel = crate::strategic::Intel::read(&w, &book, Default::default());
+        intel.directive.opening = crate::campaign::Opening::Island;
+        if let Some((code, n)) = foe {
+            for _ in 0..n {
+                intel.knowledge.contacts.push(crate::memory::Contact {
+                    trail: Default::default(),
+                    owner: "foe".into(),
+                    code: code.into(),
+                    cell: Cell(62, 5),
+                    previous: None,
+                    seen: 14_000,
+                    first: 13_000,
+                    fixed: code == "NALASR",
+                    quality: 100,
+                    health: 100,
+                    value: 100,
+                    category: match code {
+                        "E2" => "infantry",
+                        "HTNK" => "vehicle",
+                        _ => "building",
+                    }
+                    .into(),
+                });
+            }
+        }
+        let policy = crate::options::Options::parse(switches.iter().map(|&x| x.into()))
+            .unwrap()
+            .policy;
+        let t = Turn {
+            w: &w,
+            ids: &ids,
+            intel: &intel,
+            map: &map,
+            book: &book,
+            policy: Policy {
+                sealed: true,
+                ..policy
+            },
+        };
+        let mut plan = Swimmers::default();
+        let mut sent = 0;
+        for _ in 0..3 {
+            let mut out = vec![];
+            plan.plan(&t, false, None, &mut Activity::default(), &mut out);
+            sent = (out.iter())
+                .filter(|(_, o)| matches!(o, Intent::Route(_, to, _) if to.0 > 40))
+                .count();
+        }
+        (sent, men as usize - sent)
+    }
+
+    #[test]
+    fn a_pair_clears_a_derrick_that_only_soldiers_guard() {
+        assert_eq!(cleared(4, Some(("E2", 3)), &[]), (2, 2));
+        assert_eq!(cleared(3, Some(("E2", 3)), &[]), (2, 1), "one stays");
+        assert_eq!(cleared(2, Some(("E2", 3)), &[]).0, 0, "nobody to spare");
+        assert_eq!(cleared(4, Some(("E2", 7)), &[]).0, 0, "too many");
+        assert_eq!(cleared(4, Some(("HTNK", 1)), &[]).0, 0);
+        assert_eq!(cleared(4, Some(("NALASR", 1)), &[]).0, 0);
+        assert_eq!(cleared(4, None, &[]).0, 0, "a boat can go there");
+        let off = ["--ablate", "guard-hunt"];
+        assert_eq!(cleared(4, Some(("E2", 3)), &off).0, 0);
     }
 
     #[test]

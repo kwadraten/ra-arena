@@ -104,6 +104,8 @@ struct Fleet {
     /// Riflemen that wait on the other shore.
     crowd: usize,
     tanya: bool,
+    /// Soldiers stand beside every derrick that is left.
+    guarded: bool,
 }
 
 /// Cells between the first yard and a dock that its neighbour rule still allows.
@@ -378,8 +380,17 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
             out.push((if f.robots < WAVE { 235 } else { 229 }, ROBOT));
         }
         let crowded = f.crowd >= crate::airsea::landing::CROWD;
-        let men = if raids(f) { squad(f.crowd) } else { GUARDS };
-        if (crowded || f.robots >= WAVE / 2) && f.commandos < men {
+        let pair = if f.guarded {
+            crate::airsea::swimmers::PAIR
+        } else {
+            0
+        };
+        let men = if raids(f) {
+            squad(f.crowd)
+        } else {
+            GUARDS + pair
+        };
+        if (crowded || f.guarded || f.robots >= WAVE / 2) && f.commandos < men {
             out.push((if crowded { 238 } else { 236 }, COMMANDO));
         }
         if crowded && !f.tanya && raids(f) {
@@ -925,6 +936,7 @@ fn fleet(t: &Turn) -> Fleet {
                     && t.w.frame.saturating_sub(c.seen) < 3600
             }),
         horde,
+        guarded: crate::airsea::outing::guarded(t).is_some(),
         eye: !t.policy.knobs.on("sea-eye") || n(EYE) > 0,
         sky: t
             .intel

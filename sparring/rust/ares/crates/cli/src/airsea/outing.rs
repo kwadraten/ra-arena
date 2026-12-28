@@ -10,7 +10,7 @@ use crate::{
     world::{Cell, Object, text},
 };
 use ares_tasks::Actor;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 /// Engineers that one boat takes along.
 const CREW: usize = 3;
@@ -62,12 +62,18 @@ pub(super) struct Outing {
     empty: bool,
     /// Places in which nobody could step out.
     bad: Vec<Cell>,
-    /// Derricks that no boat could reach.
-    lost: BTreeSet<Cell>,
+    /// Derricks that no boat could reach, and until when nobody tries again.
+    lost: BTreeMap<Cell, u32>,
 }
+
+/// Frames after which a place is tried again where a boat went down.
+const GRUDGE: u32 = 6_000;
 
 /// Frames for which a soldier near a derrick counts.
 const GUARD: u32 = 2_400;
+
+/// Soldiers beside a derrick that two commandos still take on.
+const SENTRIES: usize = 6;
 
 /// Whether a derrick of the enemy can be taken from him: nobody who shoots has
 /// been seen around it lately. That pays twice, because he loses what we win.
@@ -91,6 +97,8 @@ fn open(t: &Turn) -> Vec<Cell> {
         .iter()
         .copied()
         .filter(|&p| !t.w.bases.iter().any(|b| b.pos == p))
+        // The boat does not go there, so nobody is hired for it.
+        .filter(|p| !t.policy.knobs.on("trip-memory") || !t.map.atlas.barred.contains(p))
         // Not under the eyes of the enemy, wherever he lives or seems to live.
         .filter(|&p| t.map.atlas.opposite.is_none_or(|q| afar(p, q, SEAT)))
         .filter(|&p| !t.w.targets.values().any(|e| e.pos == p && t.w.enemy(e.id)) || loose(t, p))
@@ -108,6 +116,30 @@ fn open(t: &Turn) -> Vec<Cell> {
             })
         })
         .collect()
+}
+
+/// The nearest derrick on another islet that only soldiers keep from us. Two
+/// commandos swim there and shoot them, and then a boat can go. Without that
+/// boat and engineers waited at home from the moment on in which conscripts
+/// stood beside every derrick.
+pub(crate) fn guarded(t: &Turn) -> Option<Cell> {
+    if !t.policy.knobs.on("guard-hunt") || !open(t).is_empty() {
+        return None;
+    }
+    (t.map.atlas.islets.iter().copied())
+        .filter(|&p| !t.w.bases.iter().any(|b| b.pos == p))
+        .filter(|&p| t.map.atlas.opposite.is_none_or(|q| afar(p, q, SEAT)))
+        .filter(|&p| !t.map.visible(p) || t.w.targets.values().any(|e| e.pos == p))
+        .filter(|&p| {
+            let guns: Vec<bool> = (t.intel.knowledge.contacts.iter())
+                .filter(|c| c.fixed || t.w.frame.saturating_sub(c.seen) < GUARD)
+                .filter(|c| !afar(c.cell, p, GUNS))
+                .filter(|c| t.book.get(&c.code, &c.category, 0, None).primary.base > 0)
+                .map(|c| !c.fixed && c.category == "infantry")
+                .collect();
+            (1..=SENTRIES).contains(&guns.len()) && guns.iter().all(|&g| g)
+        })
+        .min_by_key(|&p| (p.d(t.w.home), p))
 }
 
 /// The derricks of the next trip. Three in one place are worth a longer way.
@@ -174,6 +206,24 @@ fn refuses(hail: Option<u32>, now: u32, beside: bool) -> bool {
 }
 
 impl Outing {
+    /// Leaves a derrick alone for so many frames.
+    fn shun(&mut self, t: &Turn, site: Cell, frames: u32) {
+        let frames = if t.policy.knobs.on("trip-memory") {
+            frames
+        } else {
+            u32::MAX
+        };
+        self.lost.insert(site, t.w.frame.saturating_add(frames));
+    }
+
+    /// Derricks for which nobody should be hired at the moment.
+    pub(super) fn barred(&self, now: u32) -> Vec<Cell> {
+        (self.lost.iter())
+            .filter(|x| *x.1 > now)
+            .map(|x| *x.0)
+            .collect()
+    }
+
     pub(super) fn plan<'a>(&mut self, t: &Turn<'_, 'a>, tasks: &mut Activity, out: &mut Plan<'a>) {
         if !t.policy.knobs.on("sea-oil")
             || t.map.atlas.islets.is_empty()
@@ -237,8 +287,10 @@ impl Outing {
             .min_by_key(|x| x.0);
         let Some((id, boat)) = boat else {
             // Something on the way to this place sinks boats.
-            if self.phase == Phase::Sail {
-                self.lost.extend(self.goal);
+            if self.phase == Phase::Sail
+                && let Some(goal) = self.goal
+            {
+                self.shun(t, goal, GRUDGE);
             }
             *self = Self {
                 lost: std::mem::take(&mut self.lost),
@@ -274,7 +326,7 @@ impl Outing {
         };
         let reach: Vec<Cell> = sites
             .into_iter()
-            .filter(|p| !self.lost.contains(p))
+            .filter(|p| self.lost.get(p).is_none_or(|&until| until <= now))
             .collect();
         // Whoever was told to board and is gone sits inside.
         let ids = &t.ids;
@@ -421,7 +473,7 @@ impl Outing {
                     out.push((240, Intent::Offered(a)));
                 } else if still >= STUCK {
                     tasks.events.push("outing_stuck");
-                    self.lost.insert(goal);
+                    self.shun(t, goal, GRUDGE);
                     self.goal = None;
                     self.step = Some((boat.pos, now));
                 } else {
@@ -440,7 +492,8 @@ impl Outing {
                     if let Some(g) = self.goal
                         && gives_up(&self.bad, g)
                     {
-                        self.lost.insert(g);
+                        // Nobody can step ashore there, today or tomorrow.
+                        self.shun(t, g, u32::MAX);
                     }
                     tasks.events.push("outing_blocked");
                 }
@@ -553,6 +606,18 @@ mod tests {
         man: (i32, i32),
         switches: &[&str],
     ) -> (usize, Option<Cell>, Option<Cell>) {
+        let (boards, to, way, _) = trip(boat, man, &[], switches);
+        (boards, to, way)
+    }
+
+    /// The same while these derricks are left alone, and how many engineers the
+    /// economy is asked for.
+    fn trip(
+        boat: (i32, i32),
+        man: (i32, i32),
+        barred: &[Cell],
+        switches: &[&str],
+    ) -> (usize, Option<Cell>, Option<Cell>, usize) {
         let book = crate::rules::tests::compile(
             "[InfantryTypes]\n1=ENGINEER\n[VehicleTypes]\n1=LCRF\n[BuildingTypes]\n1=GACNST\n\
              [ENGINEER]\nStrength=75\nCost=500\nEngineer=yes\n\
@@ -576,6 +641,7 @@ mod tests {
         let mut map = crate::geography::Geography::default();
         map.update(&w);
         map.atlas.islets = vec![Cell(60, 5)];
+        map.atlas.barred = barred.to_vec();
         let ids = crate::tracking::Registry::default().advance(&w, &book);
         let mut intel = crate::strategic::Intel::read(&w, &book, Default::default());
         intel.directive.opening = crate::campaign::Opening::Island;
@@ -601,7 +667,28 @@ mod tests {
             })
         };
         let boards = tasks.events.iter().filter(|&&e| e == "outing_board");
-        (boards.count(), way("b"), way("m"))
+        (boards.count(), way("b"), way("m"), crew(&t))
+    }
+
+    #[test]
+    fn nobody_is_hired_for_a_derrick_that_no_boat_goes_to() {
+        let at = |barred: &[Cell], switches: &[&str]| trip((11, 6), (11, 5), barred, switches);
+        let site = Cell(60, 5);
+        assert_eq!((at(&[], &[]).0, at(&[], &[]).3), (1, 1));
+        assert_eq!((at(&[site], &[]).0, at(&[site], &[]).3), (0, 0));
+        assert_eq!(at(&[Cell(70, 5)], &[]).3, 1, "that is another one");
+        assert_eq!(at(&[site], &["--ablate", "trip-memory"]).3, 1);
+    }
+
+    #[test]
+    fn a_place_where_a_boat_sank_is_tried_again_later() {
+        let sunk = Outing {
+            lost: BTreeMap::from([(Cell(60, 5), 9_000), (Cell(70, 5), u32::MAX)]),
+            ..Outing::default()
+        };
+        assert_eq!(sunk.barred(8_999).len(), 2);
+        assert_eq!(sunk.barred(9_000), vec![Cell(70, 5)], "a cliff stays one");
+        assert!(Outing::default().barred(0).is_empty());
     }
 
     #[test]

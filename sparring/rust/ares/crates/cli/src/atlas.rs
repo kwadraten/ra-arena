@@ -45,6 +45,8 @@ pub struct Atlas {
     pub(crate) shells: bool,
     /// Since when only a few houses of the enemy are left.
     pub(crate) finale: Option<u32>,
+    /// Derricks that our boats leave alone for the moment.
+    pub(crate) barred: Vec<Cell>,
     /// Bumped when a live survey replaces the fields. Zero for a snapshot.
     pub revision: u32,
 }

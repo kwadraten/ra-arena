@@ -202,6 +202,8 @@ pub const MODULES: &[&str] = &[
     "beach-watch",
     "yard-order",
     "pack-patience",
+    "guard-hunt",
+    "trip-memory",
     "shore-prior",
     "ore-prior",
     "ore-memory",
