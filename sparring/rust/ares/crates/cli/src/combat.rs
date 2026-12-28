@@ -40,6 +40,8 @@ pub struct Activity {
     pub transit: BTreeMap<Actor, Cell>,
     pub braced: BTreeSet<Actor>,
     pub race: Option<crate::investment::RaceOrders>,
+    /// One opening budget per observation, shared by every consumer.
+    pub wave: std::cell::OnceCell<Option<WaveGoal>>,
     /// Regroup coordinates requested by the local controller for current squads.
     pub breaks: BTreeMap<u32, Cell>,
     pub breaking: BTreeSet<Actor>,
@@ -84,6 +86,19 @@ pub struct Activity {
     pub interrupted: usize,
     pub verified: usize,
 }
+impl Activity {
+    /// Selection, departure and combat must agree on the weapon of a
+    /// confirmed gunner. Unknown passengers give no speculative bonus.
+    pub(crate) fn unit_profile(&self, t: &Turn, id: Actor, u: Object) -> Stats {
+        t.book.get(
+            u.code,
+            u.category,
+            num(u.raw, "veterancy").unwrap_or(0),
+            self.riders.get(&id).map(String::as_str),
+        )
+    }
+}
+
 #[derive(Default)]
 pub struct Report {
     pub forecast: tactical::Trace,
@@ -994,6 +1009,12 @@ impl Combat {
     ) -> Report {
         let mut report = Report::default();
         let w = turn.w;
+        // Disengagement is already a consumer of reload estimates.
+        self.last.retain(|&id, c| {
+            turn.ids.get(id).is_some()
+                && !turn.ids.slot_only(id)
+                && w.frame.saturating_sub(c.frame) < 512
+        });
         self.fire.observe(turn, tasks);
         self.cadence.observe(turn);
         disengage::plan(self, turn, tasks, &mut report, out);
@@ -1038,8 +1059,6 @@ impl Combat {
             tasks.occupied.insert(id);
             true
         });
-        self.last
-            .retain(|k, c| turn.ids.get(*k).is_some() && w.frame.saturating_sub(c.frame) < 512);
         let core =
             w.count(TANK) + w.count(crate::knowledge::code_set(crate::knowledge::CodeSet::Army));
         let threshold = match turn.policy.style {
@@ -1062,12 +1081,7 @@ impl Combat {
             {
                 continue;
             }
-            let s = turn.book.get(
-                u.code,
-                u.category,
-                num(u.raw, "veterancy").unwrap_or(0),
-                tasks.riders.get(&id).map(String::as_str),
-            );
+            let s = tasks.unit_profile(turn, id, u);
             if turn.policy.knobs.on("spawn-control")
                 && turn.book.spawn(u.code).is_some()
                 && s.primary.spawner

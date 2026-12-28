@@ -2,7 +2,9 @@
 //! the building and vehicle lanes, so soldiers only cost cash. The capital the
 //! opening still needs is set aside first, hence no structure or tank waits.
 use super::*;
-use crate::{investment::Investment, params::P, production::Production};
+use crate::{
+    investment::Investment, knowledge::BASIC_INFANTRY_CODES, params::P, production::Production,
+};
 
 const HORIZON: u32 = 384;
 
@@ -59,7 +61,12 @@ fn quota(cap: i32, enemy_foot: usize, rush: bool) -> usize {
     cap.max(enemy_foot.min(cap * 2))
 }
 
-pub(super) fn request(t: &Turn, m: &Investment, p: &Production) -> Option<(u8, String)> {
+pub(super) fn request(
+    t: &Turn,
+    m: &Investment,
+    p: &Production,
+    wave: usize,
+) -> Option<(u8, String)> {
     let knobs = &t.policy.knobs;
     if !knobs.on("muster") || m.selling || m.destination.is_some() {
         return None;
@@ -68,30 +75,23 @@ pub(super) fn request(t: &Turn, m: &Investment, p: &Production) -> Option<(u8, S
     let rush = knobs.on("muster-rush")
         && crate::campaign::rushing(t)
         && t.w.count(&kind_codes(t.book, Kind::Refinery)) > 0;
-    let wave = gathering(t);
-    let foot = crate::knowledge::BASIC_INFANTRY_CODES;
+    let mobile = t.w.count(BASIC_INFANTRY_CODES);
     let seen: usize = t.intel.knowledge.enemies.values().map(|p| p.crowd).sum();
     // Radiation wipes out a crowd of basic infantry at no loss.
     if t.intel
         .targets
         .iter()
         .any(|x| x.enemy && x.object.code == "DESO")
-        || t.w.count(foot) + crate::shelters::crew(t)
-            >= quota(knobs.get(P::EconomyMusterCap), seen, rush).max(wave)
+        // A garrison defends the yard, but it cannot march with the wave.
+        || mobile >= wave && mobile + crate::shelters::crew(t)
+            >= quota(knobs.get(P::EconomyMusterCap), seen, rush)
     {
         return None;
     }
-    let (price, code) = foot
-        .iter()
-        .filter(|c| {
-            t.w.offers
-                .iter()
-                .any(|a| a["kind"] == "produce" && text(a, "type") == **c)
-        })
-        .filter_map(|c| Some((p.quote(t, c, "infantry")?, *c)))
-        .min()?;
+    let code = recruit(t)?;
+    let price = p.quote(t, code, "infantry")?;
     let free = p.forecast(t, HORIZON).free.min(t.w.cash.unwrap_or(0));
-    let rush = rush || t.w.count(foot) < wave;
+    let rush = rush || mobile < wave;
     let spare = if rush {
         free
     } else {
@@ -217,39 +217,92 @@ pub(crate) fn wave_opposition(
     Some(seen.saturating_add(one.saturating_mul(arrivals as i64)))
 }
 
-/// Crowd size of the first wave while the opening gathers it. A rival who
-/// already shows guns or armor is not worth the attempt.
-pub(crate) fn gathering(t: &Turn) -> usize {
-    if !t.policy.knobs.on("first-wave")
-        || t.w.frame > 4_600
-        // Stop saving for a rush into layered defenses. The ordinary
-        // pickets, defense against a flood and launch odds are unchanged.
-        || engine::early_rival(t).is_some_and(|p| p.ground_guns > 1)
-        || response(t) == Reply::AntiArmor
-        || t.intel.knowledge.primary().is_some_and(|p| p.grounds > 3)
-    {
-        return 0;
-    }
-    crate::knowledge::BASIC_INFANTRY_CODES
+/// Prefer the same affordable type in the barracks and in the wave budget.
+/// Units of another type (e.g. captured barracks) may arrive in any order.
+fn recruit(t: &Turn) -> Option<&'static str> {
+    BASIC_INFANTRY_CODES
         .iter()
-        // A full queue withdraws the offer while the soldiers already stand.
-        .find(|c| {
-            t.w.count(&[**c]) > 0
-                || t.w
-                    .offers
-                    .iter()
-                    .any(|a| a["kind"] == "produce" && text(a, "type") == **c)
+        .copied()
+        .filter(|c| {
+            t.w.offers
+                .iter()
+                .any(|a| a["kind"] == "produce" && text(a, "type") == *c)
         })
-        .map_or(0, |c| {
-            let soldier = t.book.get(c, "infantry", 0, None);
-            let all = crate::fronts::wave::quota(soldier.price);
-            if guarded(t, soldier.speed, all) {
-                return 0;
-            }
-            // Half of it is a guard as well. The rest needs a goal.
-            let blind = t.policy.knobs.on("wave-reach") && t.map.atlas.unsettled;
-            if blind { all / 2 } else { all }
+        .filter_map(|c| {
+            let s = t.book.get(c, "infantry", 0, None);
+            s.cost_known.then_some((s.price, c))
         })
+        .min()
+        .map(|(_, c)| c)
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct WaveGoal {
+    /// Mobile troops worth funding now, zero when the economy has moved on.
+    pub(crate) train: usize,
+    /// Minimum available column. Sight, time and strength still gate departure.
+    pub(crate) launch: usize,
+    pub(crate) local: bool,
+}
+
+fn wave_size(price: i32) -> usize {
+    (4_200 / price.max(1)).min(42) as usize
+}
+
+const TRAIN_UNTIL: u32 = 4_600;
+
+/// A blind opening must fund at least a launchable group. Scouting can
+/// finish after the barracks has stopped receiving opening money.
+fn wave_goal(t: &Turn) -> Option<WaveGoal> {
+    if !t.policy.knobs.on("first-wave") {
+        return None;
+    }
+    // A full queue withdraws the offer while the soldiers already stand.
+    let code = recruit(t).or_else(|| {
+        BASIC_INFANTRY_CODES
+            .iter()
+            .copied()
+            .filter(|c| t.w.count(&[*c]) > 0)
+            .min_by_key(|c| crate::strategic::price(t.book.get(c, "infantry", 0, None)))
+    })?;
+    let soldier = t.book.get(code, "infantry", 0, None);
+    let all = wave_size(crate::strategic::price(soldier));
+    let local = t.w.multiple_rivals() && !t.policy.maritime();
+    let reply = response(t);
+    const MINIMUM: usize = 12;
+    let launch = match (local, reply) {
+        (true, _) => MINIMUM,
+        (_, Reply::Probe) => (all / 2).max(MINIMUM),
+        _ => (all * 2 / 3).max(MINIMUM),
+    };
+    let train = if t.w.frame > TRAIN_UNTIL
+        || all < launch
+        || engine::early_rival(t).is_some_and(|p| p.ground_guns > 1)
+        || reply == Reply::AntiArmor
+        || t.intel.knowledge.primary().is_some_and(|p| p.grounds > 3)
+        || guarded(t, soldier.speed, all)
+    {
+        0
+    } else if t.policy.knobs.on("wave-reach") && t.map.atlas.unsettled {
+        (all / 2).max(launch)
+    } else {
+        all
+    };
+    Some(WaveGoal {
+        train,
+        launch,
+        local,
+    })
+}
+
+impl crate::combat::Activity {
+    pub(crate) fn wave_goal(&self, t: &Turn) -> Option<WaveGoal> {
+        *self.wave.get_or_init(|| wave_goal(t))
+    }
+
+    pub(crate) fn gathering(&self, t: &Turn) -> usize {
+        self.wave_goal(t).map_or(0, |goal| goal.train)
+    }
 }
 
 /// A sentry holds against about four soldiers, by the square law on stock
@@ -265,10 +318,10 @@ fn outnumbered(seen: usize, own: usize, sentries: usize) -> bool {
 /// Delays the first war factory while an infantry rush outnumbers the home
 /// guard. Its price buys twenty soldiers now, and its first tank would leave
 /// the gate after the battle. The delay ends with a safe margin or with the rush.
-pub(super) fn thrift(t: &Turn) -> bool {
+pub(super) fn thrift(t: &Turn, gathering: usize) -> bool {
     // The wave leaves first. A crowd without armor still beats an armor
     // force that is not there yet.
-    if t.w.count(crate::knowledge::BASIC_INFANTRY_CODES) * 10 < gathering(t) * 9 {
+    if t.w.count(BASIC_INFANTRY_CODES) * 10 < gathering * 9 {
         return true;
     }
     if super::specialist::first(t) {
@@ -300,7 +353,7 @@ pub(super) fn thrift(t: &Turn) -> bool {
             .count();
     outnumbered(
         seen,
-        t.w.count(crate::knowledge::BASIC_INFANTRY_CODES) + crate::shelters::crew(t),
+        t.w.count(BASIC_INFANTRY_CODES) + crate::shelters::crew(t),
         sentries,
     )
 }
@@ -340,7 +393,7 @@ pub(super) fn restock(t: &Turn) -> bool {
         t.w.frame,
         count_kind(t.w, t.book, Kind::Refinery),
         t.intel.knowledge.enemies.values().map(|p| p.crowd).sum(),
-        t.w.count(crate::knowledge::BASIC_INFANTRY_CODES) + crate::shelters::crew(t),
+        t.w.count(BASIC_INFANTRY_CODES) + crate::shelters::crew(t),
         guns,
         near,
     )
@@ -349,6 +402,90 @@ pub(super) fn restock(t: &Turn) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dear_soldiers_come_in_smaller_numbers() {
+        assert_eq!(wave_size(100), 42);
+        assert_eq!(wave_size(200), 21);
+        assert_eq!(wave_size(0), 42);
+    }
+
+    #[test]
+    fn blind_opening_funds_a_mobile_wave_before_reveal() {
+        use crate::{
+            geography::Geography, options::Options, rules::tests::compile, strategic::Intel,
+            tracking::Registry,
+        };
+        use serde_json::json;
+
+        let book = compile(
+            "[InfantryTypes]\n1=E1\n2=E2\n3=INIT\n[E1]\nStrength=125\nPrimary=Gun\nCost=200\nSpeed=4\n[E2]\nStrength=125\nPrimary=Gun\nCost=100\nSpeed=4\n[INIT]\nStrength=125\nPrimary=Gun\nCost=200\nSpeed=4\n[BuildingTypes]\n1=NABNKR\n[NABNKR]\nCanBeOccupied=yes\nMaxNumberOccupants=10",
+        );
+        let policy = Options::parse(std::iter::empty()).unwrap().policy;
+        for (code, needed, full) in [("E2", 28, 42), ("E1", 14, 21), ("INIT", 14, 21)] {
+            let mut commander = crate::fronts::Commander::default();
+            for (frame, blind, count, target, phase) in [
+                (3184, true, full / 2, needed, "half"),
+                (3200, true, needed - 1, needed, "short"),
+                (3216, true, needed, needed, "blind"),
+                (3232, false, needed, full, "reserved"),
+                (4608, false, needed, 0, "reserved"),
+                (4624, false, needed, 0, "split"),
+                (4640, false, needed, 0, "ready"),
+            ] {
+                let occupied = phase == "reserved";
+                let units = (0..count).map(|i| {
+                    let x = if i == 0 && phase == "split" { 40 } else { 6 + i % 3 };
+                    json!({"id":format!("u{i}"),"type":code,
+                        "category":"infantry","x":x,"y":5+i/3,"health":100,"capabilities":["march"]})
+                    }).collect::<Vec<_>>();
+                let view = json!({"tick":frame/16,"frame":frame,"rally":[5,5],
+                    "units":units,"enemies":[],"neutralBuildings":[],"production":[],"terrain":[],"exploredTerrain":[],
+                    "buildings":[{"id":"b","type":"NABNKR","category":"building","x":5,"y":5,"occupants":3}],
+                    "actions":[{"id":"a","kind":"produce","category":"infantry","type":code}],
+                    "economy":{"credits":5000}});
+                let w = World::read(&view).unwrap();
+                let mut map = Geography::default();
+                map.atlas.opposite = Some(Cell(45, 5));
+                map.atlas.unsettled = blind;
+                let t = Turn {
+                    w: &w,
+                    book: &book,
+                    policy,
+                    map: &map,
+                    ids: &Registry::default().advance(&w, &book),
+                    intel: &Intel::read(&w, &book, policy),
+                };
+                assert_eq!(crate::shelters::crew(&t), 3);
+                let mut activity = crate::combat::Activity::default();
+                let goal = activity.gathering(&t);
+                assert_eq!(goal, target, "frame={frame} unit={code}");
+                let order = request(&t, &Investment::default(), &Production::default(), goal);
+                assert_eq!(
+                    order.is_some_and(|q| q == (236, code.to_owned())),
+                    count < target,
+                    "frame={frame} unit={code} count={count}"
+                );
+                let held = t.ids.id(w.units[0]);
+                if occupied {
+                    activity.occupied.insert(held);
+                }
+                commander.plan(&t, &mut activity);
+                assert_eq!(
+                    activity.events.contains(&"first_wave_departs"),
+                    phase == "ready",
+                    "phase={phase} frame={frame} unit={code} events={:?}",
+                    activity.events
+                );
+                if occupied {
+                    assert!(
+                        !activity.assignments.contains_key(&held),
+                        "reserved at {frame}"
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn forecasts_follow_speed_and_stop_at_the_horizon() {

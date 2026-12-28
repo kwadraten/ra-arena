@@ -37,7 +37,7 @@ mod targeting;
 #[cfg(test)]
 mod tests;
 pub(crate) mod trample;
-pub(crate) mod wave;
+mod wave;
 mod wings;
 mod withdraw;
 use ares_search::SCALE;
@@ -58,8 +58,49 @@ pub enum Role {
     Withdraw,
 }
 
+impl Activity {
+    /// Eligibility when bidding and assigning. Combat also sets occupied
+    /// later in the turn when a member fires on behalf of its own group.
+    pub(crate) fn free_for_front(&self, id: Actor) -> bool {
+        !self.occupied.contains(&id)
+            && !self.psychic.contains_key(&id)
+            && !self.breaking.contains(&id)
+            && !self.assignments.contains_key(&id)
+    }
+}
+
+/// Independent advances use the same movement controller, but are not
+/// evidence that the main army is engaging its objective.
+#[derive(Clone, Copy, Debug)]
+enum Detachment {
+    Wave,
+    Flank,
+}
+impl Detachment {
+    fn order(self, goal: Cell, i: usize) -> Assignment {
+        Assignment {
+            detachment: Some(self),
+            ..Assignment::new(Role::Advance, goal, i, 0)
+        }
+    }
+
+    fn advance(self, a: &mut Activity, body: &[Member], goal: Cell, heart: Cell, regroup: bool) {
+        let far = heart.d(goal).isqrt();
+        for (i, m) in body.iter().enumerate() {
+            let mut order = self.order(goal, i);
+            order.focus = Some(goal);
+            // The front rank waits for the slower half, never the reverse.
+            if regroup && far - m.u.pos.d(goal).isqrt() > 3 {
+                order.station = Some(m.u.pos);
+            }
+            a.assignments.entry(m.id).or_insert(order);
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Assignment {
+    detachment: Option<Detachment>,
     pub(crate) group: Option<u32>,
     gather: bool,
     pub role: Role,
@@ -407,16 +448,8 @@ fn send(
         orders.insert(
             id,
             Assignment {
-                group: None,
-                gather: false,
-                role,
-                goal,
                 focus: Some(enemy.center()),
-                hard_trade: false,
-                bypass: false,
-                column,
-                lane: 0,
-                station: None,
+                ..Assignment::new(role, goal, column, 0)
             },
         );
     }
@@ -554,7 +587,9 @@ impl Commander {
             let Some(u) = t.ids.get(id) else {
                 return false;
             };
-            if a.occupied.contains(&id) {
+            // The mission can survive an interchangeable group slot, but
+            // the old individual's command may not suppress today's march.
+            if a.occupied.contains(&id) || t.ids.slot_only(id) {
                 return false;
             }
             let d = u.pos.d(r.mission.goal);
@@ -962,8 +997,7 @@ impl Commander {
             .units
             .iter()
             .filter_map(|(&id, &u)| {
-                if a.occupied.contains(&id)
-                    || a.psychic.contains_key(&id)
+                if !a.free_for_front(id)
                     || !combatant(t.book, u.code)
                     || u.code == knowledge::DRONE_CODE && !t.policy.knobs.on("scouting")
                     || !u.can("march")
@@ -973,12 +1007,7 @@ impl Commander {
                 {
                     return None;
                 }
-                let s = t.book.get(
-                    u.code,
-                    u.category,
-                    num(u.raw, "veterancy").unwrap_or(0),
-                    a.riders.get(&id).map(String::as_str),
-                );
+                let s = a.unit_profile(t, id, u);
                 if s.speed <= 0
                     || s.aircraft
                     || s.air
@@ -999,15 +1028,9 @@ impl Commander {
             .units
             .iter()
             .filter_map(|(&id, &u)| {
-                let s = t.book.get(
-                    u.code,
-                    u.category,
-                    num(u.raw, "veterancy").unwrap_or(0),
-                    a.riders.get(&id).map(String::as_str),
-                );
+                let s = a.unit_profile(t, id, u);
                 if !(s.air || s.aircraft)
-                    || a.occupied.contains(&id)
-                    || a.psychic.contains_key(&id)
+                    || !a.free_for_front(id)
                     || !u.can("march")
                     || scouting::score(t, u.code, u.category).is_none()
                 {
@@ -1036,8 +1059,6 @@ impl Commander {
         }
         self.stats.seat = t.map.atlas.opposite.map(|p| (p, t.map.atlas.leads.len()));
         self.alarm(t, a, &mut members);
-        self.flank(t, a, &mut members);
-        self.wave(t, a, &mut members);
         // Soldiers who would march into a radiation field guard the yard.
         let (parked, rest) = members
             .into_iter()
@@ -1063,6 +1084,11 @@ impl Commander {
                 }
             });
         }
+        // One pool. Safety and retreats preempt, then committed escorts,
+        // before optional columns, scouts, patrols or the main expedition.
+        self.reserve_field(t, a, &mut members);
+        self.flank(t, a, &mut members);
+        self.wave(t, a, &mut members);
         self.survey(t);
         let hubs = response::districts(t, a);
         self.stats.hubs = hubs.iter().map(|h| (h.pos, h.value, h.support)).collect();
@@ -1116,35 +1142,6 @@ impl Commander {
         if d.operation.engaged && self.first_contact.is_none() {
             self.first_contact = Some((w.frame, self.stats.spread, self.stats.in_reach));
             self.first_contact_power = Some((self.stats.strength, self.stats.resistance));
-        }
-        if let Some(r) = a.race {
-            let guard = r.escort.and_then(|p| {
-                members
-                    .iter()
-                    .filter(|m| m.core())
-                    .min_by_key(|m| m.u.pos.d(p))
-                    .map(|m| (m.id, p))
-            });
-            if r.scout {
-                if let Some(m) = members
-                    .iter()
-                    .filter(|m| scouting::score(t, m.u.code, m.u.category).is_some())
-                    .min_by_key(|m| m.u.pos.d(r.goal).isqrt() * 256 / m.s.speed.max(1))
-                {
-                    a.assignments
-                        .insert(m.id, Assignment::new(Role::Scout, r.goal, 0, 0));
-                }
-            } else {
-                for (i, m) in members.iter().filter(|m| m.core()).enumerate() {
-                    let mut order = Assignment::new(Role::Advance, r.goal, i, 0);
-                    if let Some((_, p)) = guard.filter(|(id, _)| *id == m.id) {
-                        order = Assignment::new(Role::Cover, p, 0, 0);
-                    } else {
-                        order.focus = r.focus;
-                    }
-                    a.assignments.insert(m.id, order);
-                }
-            }
         }
         if t.policy.knobs.on("squads") {
             self.roster.plan(t, &members, a);
@@ -1599,6 +1596,7 @@ impl Commander {
 impl Assignment {
     pub(crate) fn new(role: Role, goal: Cell, column: usize, lane: usize) -> Self {
         Self {
+            detachment: None,
             group: None,
             gather: false,
             role,
@@ -1610,6 +1608,9 @@ impl Assignment {
             lane,
             station: None,
         }
+    }
+    pub(crate) fn main_advance(&self) -> bool {
+        self.role == Role::Advance && self.detachment.is_none()
     }
     pub(crate) fn escort(&self) -> bool {
         self.lane == expedition::ESCORT && self.role == Role::Patrol

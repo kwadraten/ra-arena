@@ -2,6 +2,7 @@
 //! visibility. Local combat owns the first evasive command. Subsequent
 //! turns are a regroup order, irrespective of the old squad's rally target.
 use super::*;
+use crate::operations::Seat;
 use std::collections::BTreeSet;
 const MAX_GROUPS: usize = 16;
 const MIN_REST: u32 = 80;
@@ -19,7 +20,7 @@ struct Flight {
     seen: u32,
     goal: Cell,
     at: Cell,
-    roster: BTreeMap<Actor, (String, Cell)>,
+    roster: BTreeMap<Actor, Seat>,
     interrupted: BTreeMap<Actor, u32>,
     initial: i32,
     active: u32,
@@ -180,7 +181,7 @@ impl Retreat {
             sum.1 += u.pos.1;
             strength +=
                 crate::valuation::strength(t.book.profile(u), u.hp.unwrap_or(100)).min(10000);
-            roster.insert(actor, (u.code.to_owned(), u.pos));
+            roster.insert(actor, Seat::new(u));
         }
         let n = roster.len() as i32;
         if n == 0 {
@@ -387,6 +388,10 @@ impl Retreat {
             self.flights.clear();
         }
         self.last = Some(now);
+        if self.flights.is_empty() {
+            return;
+        }
+        let available = members.iter().map(|m| m.id).collect::<BTreeSet<_>>();
         let returning = self
             .flights
             .iter()
@@ -400,12 +405,11 @@ impl Retreat {
             // action it reserved. A wounded member can rejoin this flight
             // immediately after the lease, without re-entering pursuit.
             let mut waiting = BTreeMap::new();
-            for (&id, (code, previous)) in &f.roster {
+            for (&id, seat) in &f.roster {
                 let Some(u) = t.ids.get(id) else { continue };
                 if !a.occupied.contains(&id)
                     || u.hp.is_none_or(|h| h >= 50)
-                    || code != u.code
-                    || previous.d(u.pos) > 64
+                    || !seat.matches(u, 8)
                     || !u.can("march")
                     || text(u.raw, "mode") == "repair"
                     || a.psychic.contains_key(&id)
@@ -417,61 +421,42 @@ impl Retreat {
                 }
                 let since = *f.interrupted.entry(id).or_insert(now);
                 if now.saturating_sub(since) < 64 {
-                    waiting.insert(id, (code.clone(), u.pos));
+                    waiting.insert(id, Seat::new(u));
                 }
             }
             let mut group = Vec::new();
-            let mut gaps = f
-                .roster
-                .iter()
-                .filter(|(id, _)| t.ids.get(**id).is_none() && !f.interrupted.contains_key(id))
-                .map(|(_, seat)| seat)
-                .collect::<Vec<_>>();
-            for m in members {
-                if self.leaving.contains(&m.id)
-                    || t.intel.directive.trade.active()
-                        && t.intel.directive.trade.force.contains(&m.id)
-                    || a.occupied.contains(&m.id)
-                    || hard_trade.contains(&m.id)
-                    || a.assignments.get(&m.id).is_some_and(|o| o.hard_trade)
-                {
+            let active = Seat::resolve(t, &f.roster, 12, |old, id, u| {
+                (old == id || (!f.interrupted.contains_key(&old) && u.pos.d(f.at) < 100))
+                    && !self.leaving.contains(&id)
+                    && !self.protecting.contains(&id)
+                    && !(t.intel.directive.trade.active()
+                        && t.intel.directive.trade.force.contains(&id))
+                    && !a.occupied.contains(&id)
+                    && !hard_trade.contains(&id)
+                    && !a.assignments.get(&id).is_some_and(|o| o.hard_trade)
+                    && available.contains(&id)
+            });
+            for m in members.iter().filter(|m| active.contains(&m.id)) {
+                let o = a.assignments.get(&m.id);
+                if let Some((post, target)) = protect(t, m) {
+                    if o.is_none_or(|job| job.role != Role::Intercept) {
+                        let mut job = Assignment::new(
+                            Role::Intercept,
+                            post,
+                            o.map_or(0, |job| job.column),
+                            0,
+                        );
+                        job.group = Some(f.id);
+                        job.focus = Some(target);
+                        a.assignments.insert(m.id, job);
+                    }
+                    self.protecting.insert(m.id);
+                    a.events.push("column_protect_site");
                     continue;
                 }
-                let o = a.assignments.get(&m.id);
-                let exact = f
-                    .roster
-                    .get(&m.id)
-                    .is_some_and(|(code, p)| code == m.u.code && m.u.pos.d(*p) <= 144);
-                let rebound = !t.ids.previous.contains_key(&m.id)
-                    && m.u.pos.d(f.at) < 100
-                    && gaps
-                        .iter()
-                        .position(|(code, p)| code == m.u.code && m.u.pos.d(*p) <= 16)
-                        .is_some_and(|i| {
-                            gaps.swap_remove(i);
-                            true
-                        });
-                if exact || rebound {
-                    if let Some((post, target)) = protect(t, m) {
-                        if o.is_none_or(|job| job.role != Role::Intercept) {
-                            let mut job = Assignment::new(
-                                Role::Intercept,
-                                post,
-                                o.map_or(0, |job| job.column),
-                                0,
-                            );
-                            job.group = Some(f.id);
-                            job.focus = Some(target);
-                            a.assignments.insert(m.id, job);
-                        }
-                        self.protecting.insert(m.id);
-                        a.events.push("column_protect_site");
-                        continue;
-                    }
-                    group.push(*m);
-                    if group.len() >= 64 {
-                        break;
-                    }
+                group.push(*m);
+                if group.len() >= 64 {
+                    break;
                 }
             }
             let returned = group.iter().any(|m| f.interrupted.contains_key(&m.id));
@@ -584,7 +569,7 @@ impl Retreat {
             }
             for (j, m) in group.iter().enumerate() {
                 self.leaving.insert(m.id);
-                f.roster.insert(m.id, (m.u.code.to_owned(), m.u.pos));
+                f.roster.insert(m.id, Seat::new(m.u));
                 let mut order = Assignment::new(Role::Withdraw, leg, j, 0);
                 order.group = Some(f.id);
                 a.assignments.insert(m.id, order);

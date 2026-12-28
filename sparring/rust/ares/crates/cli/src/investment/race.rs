@@ -27,7 +27,7 @@ pub(super) struct Race {
     reconcile_until: u32,
     hold: u32,
     target: Option<Cell>,
-    staging: bool,
+    pub(super) staging: bool,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -36,6 +36,14 @@ pub(crate) struct RaceOrders {
     pub focus: Option<Cell>,
     pub escort: Option<Cell>,
     pub scout: bool,
+    /// Minimum in reference-tank equivalents, including infantry fire.
+    pub demand: usize,
+}
+
+impl Activity {
+    pub(crate) fn field_escort(&self) -> Option<RaceOrders> {
+        self.race.filter(|r| !r.scout)
+    }
 }
 
 impl Race {
@@ -233,9 +241,6 @@ impl Investment {
             let Some(exit) = expansion::exit(t, yard, pad) else {
                 continue;
             };
-            if !t.intel.directive.operation.connected(exit, pad) {
-                continue;
-            }
             let car = Object {
                 code: vehicle,
                 category: "vehicle",
@@ -287,23 +292,37 @@ impl Investment {
         bids.into_iter().max_by_key(|b| b.0).map(|b| b.1)
     }
 
+    /// Test the proposed route against this turn's campaign survey
+    /// before committing any of its force budget.
+    pub(crate) fn field_reachable(
+        &self,
+        t: &Turn,
+        blocked: bool,
+        connected: impl Fn(Cell, Cell) -> bool,
+    ) -> bool {
+        if !self.race.staging {
+            return true;
+        }
+        !blocked
+            && self.race.site.is_some_and(|s| {
+                !t.map.has_terrain()
+                    || t.w.bases.iter().any(|&yard| {
+                        t.book.kind(yard.code) == Kind::ConYard
+                            && expansion::exit(t, yard, s.pad)
+                                .is_some_and(|exit| connected(exit, s.pad))
+                    })
+            })
+    }
     pub fn field_staging(&self) -> bool {
-        self.race.staging || self.race.moving
+        self.race.committed()
     }
     pub fn field_depot(&self) -> Option<Cell> {
         self.race.site.filter(|_| self.race.hold > 0).map(|s| s.ore)
     }
 
-    pub(super) fn plan_race<'a>(
-        &mut self,
-        t: &Turn<'_, 'a>,
-        a: &mut Activity,
-        _out: &mut Plan<'a>,
-        nav: &mut Navigation,
-    ) {
+    pub(super) fn plan_race(&mut self, t: &Turn, a: &mut Activity, nav: &mut Navigation) {
         let w = t.w;
         let now = w.frame;
-        self.race.staging = false;
         if !t.policy.knobs.on("field-race")
             || !t.policy.knobs.on("expansion")
             || !t.map.has_terrain() && t.map.atlas.heart.is_none()
@@ -332,7 +351,6 @@ impl Investment {
                 || w.count_codes(t.book.codes_of_role(Role::Mcv)) > 0
                 || now < self.cooldown
                 || t.intel.directive.trade.active()
-                || t.intel.directive.operation.cut_off()
                 || crate::campaign::rushing(t)
             {
                 return;
@@ -394,51 +412,24 @@ impl Investment {
             focus: self.race.target,
             escort: None,
             scout: false,
+            demand: s.escort,
         };
         if !self.race.moving && !self.race.done {
-            let Some(yard) = yard else {
-                return;
-            };
             let ready = w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0
                 && w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0
                 && self.active > 0;
             if !ready {
                 orders.scout = true;
-                orders.goal = s.ore;
                 a.race = Some(orders);
                 return;
             }
-            let idle = !list(w.view, "production")
-                .iter()
-                .any(|q| matches!(text(q, "category"), "building" | "defense"));
-            if t.policy.redeploy == Some(true) {
-                self.race.staging = true;
-                if idle
-                    && w.count(TANK) >= s.escort
-                    && w.actions(yard).any(|a| a["kind"] == "undeploy")
-                {
-                    self.race.moving = true;
-                    self.convoy.reset();
-                    self.transfer = Some(Journey {
-                        actor: None,
-                        vehicle: s.vehicle.to_owned(),
-                        yard: yard.pos,
-                        goal: s.pad,
-                        until: now + s.eta as u32 + 896,
-                        mobile: false,
-                        issued: None,
-                        coast: false,
-                        returning: false,
-                    });
-                    a.events.push(if post.is_some() {
-                        "field_contest"
-                    } else {
-                        "field_first_yard"
-                    });
-                }
-            } else {
+            if t.policy.redeploy != Some(true) || !t.policy.knobs.on("fronts") {
                 return;
             }
+            // Meet at the packing yard, then follow the actual vehicle.
+            // The requested sector remains the ore, not this rendezvous.
+            orders.escort = yard.map(|u| u.pos);
+            self.race.staging = true;
         }
         if self.race.moving {
             orders.escort = w
@@ -448,15 +439,86 @@ impl Investment {
                 .map(|u| u.pos)
                 .or_else(|| yard.map(|u| u.pos))
                 .filter(|p| p.d(s.pad) > 49);
-            if let Some(p) = post {
-                orders.goal = p;
-            }
-        } else if let Some(p) = post {
+        }
+        if let Some(p) = post {
             orders.goal = p;
         }
         if !self.imminent || self.race.moving {
             a.race = Some(orders);
         }
+    }
+
+    /// A bid reserves strength, never permission to pack a construction yard.
+    /// Check the exclusive, live roster after local alarms, repairs and retreats.
+    pub(crate) fn launch_race<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        a: &mut Activity,
+        out: &mut Plan<'a>,
+    ) {
+        if !self.race.staging
+            || self.transfer.is_some()
+            || a.race.is_none()
+            || a.rear_alarm.is_some()
+            || list(t.w.view, "production")
+                .iter()
+                .any(|q| matches!(text(q, "category"), "building" | "defense"))
+        {
+            return;
+        }
+        let Some(s) = self.race.site else { return };
+        let Some(yard) =
+            t.w.bases
+                .iter()
+                .copied()
+                .find(|u| t.book.kind(u.code) == Kind::ConYard)
+        else {
+            return;
+        };
+        if !t.w.actions(yard).any(|x| x["kind"] == "undeploy") {
+            return;
+        }
+        let op = &t.intel.directive.operation;
+        let Some(tank) = op.tank else { return };
+        let mut armor = false;
+        let mut strength = 0;
+        for (&id, job) in &a.assignments {
+            if !job.escort() || a.occupied.contains(&id) {
+                continue;
+            }
+            let Some((u, value)) = crate::operations::assigned_power(t, a, id, tank) else {
+                continue;
+            };
+            if u.pos.d(yard.pos) > crate::operations::ESCORT_RADIUS2 {
+                continue;
+            }
+            armor |= TANK.contains(&u.code);
+            strength += value;
+        }
+        if !armor || strength < tank.price * op.escort_count as i32 {
+            return;
+        }
+        self.race.staging = false;
+        self.race.moving = true;
+        self.convoy.reset();
+        self.transfer = Some(Journey {
+            actor: None,
+            vehicle: s.vehicle.to_owned(),
+            yard: yard.pos,
+            goal: s.pad,
+            until: t.w.frame.saturating_add(s.eta as u32 + 896),
+            mobile: false,
+            issued: None,
+            coast: false,
+            returning: false,
+        });
+        a.events
+            .push(if a.race.is_some_and(|r| r.focus == Some(r.goal)) {
+                "field_contest"
+            } else {
+                "field_first_yard"
+            });
+        self.stage(t, a, out);
     }
 }
 

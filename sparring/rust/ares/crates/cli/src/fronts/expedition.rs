@@ -169,16 +169,67 @@ struct Task {
 }
 
 impl Commander {
+    pub(super) fn reserve_field(&mut self, t: &Turn, a: &mut Activity, free: &mut Vec<Member>) {
+        let Some(r) = a.race else { return };
+        let op = &t.intel.directive.operation;
+        if op.recall
+            || op.rush_defense.is_some()
+            || a.rear_alarm.is_some()
+            || t.intel.directive.trade.active()
+        {
+            return;
+        }
+        if r.scout {
+            if let Some(m) = free
+                .iter()
+                .filter(|m| {
+                    a.free_for_front(m.id)
+                        && scouting::score(t, m.u.code, m.u.category).is_some()
+                        && suitable(t, m, r.goal)
+                })
+                .min_by_key(|m| (m.u.pos.d(r.goal).isqrt() * 256 / m.s.speed.max(1), m.id))
+            {
+                a.assignments
+                    .insert(m.id, Assignment::new(Role::Scout, r.goal, 0, 0));
+                free.retain(|m| !a.assignments.contains_key(&m.id));
+            }
+            return;
+        }
+        self.assign_escort(t, a, free);
+    }
+
+    fn assign_escort(&mut self, t: &Turn, a: &mut Activity, free: &mut Vec<Member>) {
+        let op = &t.intel.directive.operation;
+        if let Some(goal) = op.escort {
+            self.detach(
+                t,
+                a,
+                free,
+                Task {
+                    goal,
+                    lane: ESCORT,
+                    count: op.split.escort,
+                },
+            );
+        }
+    }
+
     fn detach(&mut self, t: &Turn, a: &mut Activity, free: &mut Vec<Member>, job: Task) {
         let Task { goal, lane, count } = job;
         if count == 0 || !t.map.atlas.inside(goal) {
             return;
         }
         let op = &t.intel.directive.operation;
+        let field = a.field_escort().filter(|_| lane == ESCORT);
         let mut seats = free
             .iter()
             .copied()
-            .filter(|m| weight(m, op) > 0 && suitable(t, m, goal))
+            .filter(|m| {
+                a.free_for_front(m.id)
+                    && weight(m, op) > 0
+                    && suitable(t, m, goal)
+                    && is_ours(t, m.u)
+            })
             .collect::<Vec<_>>();
         let price = op.unit_price();
         let steady = t.policy.knobs.on("steady-posts") && lane == CONTROL;
@@ -232,6 +283,18 @@ impl Commander {
         } else {
             None
         };
+        // A mixed opening column needs a real armoured lead. Infantry
+        // can pay the remaining strength, even if no third tank exists.
+        if field.is_some()
+            && let Some(i) = seats.iter().position(|m| TANK.contains(&m.u.code))
+        {
+            seats[..=i].rotate_right(1);
+        }
+        let limit_members = if field.is_some() {
+            crate::operations::ESCORT_LIMIT
+        } else {
+            count * 2 + 1
+        };
         let mut squad = Vec::new();
         let mut sent = 0;
         for m in seats {
@@ -244,7 +307,7 @@ impl Commander {
                 }
                 *budget -= value;
             }
-            if squad.len() > count * 2 {
+            if squad.len() >= limit_members {
                 break;
             }
             sent += value;
@@ -281,7 +344,8 @@ impl Commander {
         let meet = formation::center(&squad);
         let wide = squad.len() > 1 && squad.iter().any(|m| m.u.pos.d(meet) > 144);
         let escort = lane == ESCORT;
-        let direction = if escort && let Some(front) = a.expansion {
+        let direction = if escort && let Some(front) = a.expansion.or_else(|| field.map(|r| r.goal))
+        {
             Cell((front.0 - goal.0).signum(), (front.1 - goal.1).signum())
         } else {
             Cell(
@@ -304,10 +368,10 @@ impl Commander {
             } else {
                 screen
             };
-            a.assignments.insert(
-                m.id,
-                Assignment::new(if wait { Role::Rally } else { Role::Patrol }, dest, i, lane),
-            );
+            let mut order =
+                Assignment::new(if wait { Role::Rally } else { Role::Patrol }, dest, i, lane);
+            order.focus = field.and_then(|r| r.focus);
+            a.assignments.insert(m.id, order);
         }
         free.retain(|m| !a.assignments.contains_key(&m.id));
         a.events.push(if escort {
@@ -499,8 +563,13 @@ impl Commander {
         }) {
             return;
         }
+        let pending = if a.field_escort().is_some() {
+            0
+        } else {
+            op.split.escort
+        };
         let left = free.iter().map(|m| weight(m, op)).sum::<i32>()
-            - (op.split.escort + op.split.capture) as i32 * tank.price;
+            - (pending + op.split.capture) as i32 * tank.price;
         let Some((i, _)) = free
             .iter()
             .enumerate()
@@ -645,17 +714,8 @@ impl Commander {
                 .insert(m.id, Assignment::new(Role::Cover, pos, j, 0));
         }
         self.retain_yard_guard(t, a, &mut free);
-        if let Some(p) = op.escort {
-            self.detach(
-                t,
-                a,
-                &mut free,
-                Task {
-                    goal: p,
-                    lane: ESCORT,
-                    count: op.split.escort,
-                },
-            );
+        if a.field_escort().is_none() {
+            self.assign_escort(t, a, &mut free);
         }
         if !op.recall
             && let Some(p) = op.sector

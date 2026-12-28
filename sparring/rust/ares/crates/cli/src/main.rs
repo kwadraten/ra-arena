@@ -413,9 +413,15 @@ impl Bot {
             intel: &intel,
             policy: self.policy,
         };
-        intel.directive.operation = self
-            .operations
-            .plan(&turn, &self.investment, &tasks.outlook);
+        // Declare this turn's field demand before the campaign splits its force.
+        self.investment.prepare(
+            &turn,
+            &mut tasks,
+            &mut plan,
+            &self.production,
+            &mut self.navigation,
+        );
+        intel.directive.operation = self.operations.plan(&turn, &self.investment, &tasks);
         if self.policy.knobs.on("amphibious") && intel.directive.operation.cut_off() {
             self.director.island = Some(true);
             intel.directive.opening = campaign::Opening::Island;
@@ -538,6 +544,7 @@ impl Bot {
         let coordinated = self.policy.knobs.on("fronts");
         if coordinated {
             self.fronts.plan(&turn, &mut tasks);
+            self.investment.launch_race(&turn, &mut tasks, &mut plan);
         }
         mark("fronts");
         let mut r = self.combat.plan(&turn, &mut tasks, &mut plan);
@@ -637,6 +644,7 @@ impl Bot {
              "opportunities":tasks.opportunities,"interrupted":tasks.interrupted,"verified":tasks.verified});
             if self.policy.record_economy {
                 data["forecast"]["arrivals"] = serde_json::json!(self.production.arrivals());
+                data["deployment"] = fronts::Commander::deployment(&turn, &tasks, &dispatched);
                 data["continuity"] =
                     self.fronts
                         .journey_report(&turn, orders.len(), &dispatched, &paths);

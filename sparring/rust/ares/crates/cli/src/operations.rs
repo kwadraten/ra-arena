@@ -4,7 +4,6 @@ use crate::{
     economy::*,
     fronts::Role,
     investment::Investment,
-    macro_budget::Outlook,
     params::P,
     rules::{Kind, Role as UnitRole, Stats},
     strategic::{SUPER, building, point, price},
@@ -19,6 +18,7 @@ use std::{cmp::Reverse, rc::Rc};
 mod approach;
 pub(crate) mod balance;
 mod escort;
+pub(crate) use escort::{ESCORT_LIMIT, ESCORT_RADIUS2, Seat};
 mod forces;
 mod history;
 mod pressure;
@@ -456,6 +456,22 @@ fn latch(
     *hold
 }
 
+/// One definition of a live commitment, used for both departure and
+/// next-observation receipts. A specialist or a retreat preempts it.
+pub(crate) fn assigned_power<'a>(
+    t: &Turn<'_, 'a>,
+    a: &Activity,
+    id: ares_tasks::Actor,
+    tank: Stats,
+) -> Option<(Object<'a>, i32)> {
+    if a.breaking.contains(&id) || a.psychic.contains_key(&id) {
+        return None;
+    }
+    let u = t.ids.get(id).filter(|&u| is_ours(t, u))?;
+    let value = power(u, a.unit_profile(t, id, u), tank);
+    (value > 0).then_some((u, value))
+}
+
 impl Commander {
     pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &[String]) {
         self.cover = None;
@@ -474,29 +490,17 @@ impl Commander {
             .iter()
             .any(|e| matches!(*e, "campaign_launch" | "campaign_sustain"));
         for (&id, job) in &a.assignments {
-            if !job.escort() && job.role != Role::Advance {
+            if !job.escort() && !job.main_advance() {
                 continue;
             }
-            let Some(u) = t.ids.get(id) else {
+            let Some((u, k)) = assigned_power(t, a, id, tank) else {
                 continue;
             };
-            if !is_ours(t, u) {
-                continue;
-            }
-            let k = power(u, t.book.profile(u), tank);
-            if k <= 0 {
-                continue;
-            }
             if job.escort() {
-                if !a.breaking.contains(&id)
-                    && let Some(active) = &mut cover
-                {
+                if let Some(active) = &mut cover {
                     active.allocate(id, u);
                 }
-            } else if marching
-                && !a.breaking.contains(&id)
-                && d.goal.is_some_and(|p| job.goal.d(p) <= 324)
-            {
+            } else if marching && d.goal.is_some_and(|p| job.goal.d(p) <= 324) {
                 primary += k;
                 line.note(t, u, k, job.goal);
                 arrivals.push((job.goal.d(u.pos).isqrt(), k));
@@ -529,7 +533,8 @@ impl Commander {
         self.history
             .issued(t.w.frame, d, sent, primary, distance, line);
     }
-    pub fn plan(&mut self, t: &Turn, m: &Investment, b: &Outlook) -> Directive {
+    pub fn plan(&mut self, t: &Turn, m: &Investment, activity: &Activity) -> Directive {
+        let b = &activity.outlook;
         let d = &t.intel.directive;
         let w = t.w;
         let now = w.frame;
@@ -575,11 +580,16 @@ impl Commander {
         let unit = tank.price;
         let foes = forces::scan(t, tank);
         let survey = self.board.survey(t, &foes, tank);
-        let (escort, requested) = targets::escort_request(t, m);
+
         let mut army = 0;
         let mut positions = Vec::new();
-        for &u in w.units.iter().filter(|&&u| is_ours(t, u)).take(384) {
-            let value = power(u, t.book.profile(u), tank);
+        for &u in w
+            .units
+            .iter()
+            .filter(|&&u| is_ours(t, u) && activity.free_for_front(t.ids.id(u)))
+            .take(384)
+        {
+            let value = power(u, activity.unit_profile(t, t.ids.id(u), u), tank);
             if value == 0 {
                 continue;
             }
@@ -594,6 +604,16 @@ impl Commander {
             foes: &foes,
         }
         .choose(t, available, self.history.focus());
+        let race = activity.field_escort().filter(|_| {
+            m.field_reachable(t, blocked, |from, to| {
+                survey.as_ref().is_none_or(|s| s.view.connected(from, to))
+            })
+        });
+        // A blind start still has an escort to fund. No inferred enemy
+        // objective or permission to attack is created by this reference.
+        if race.is_some() && enemy.goal.is_none() {
+            enemy.input.reference = unit;
+        }
         self.history.stabilize(now, &mut enemy);
         let retry = self
             .history
@@ -606,6 +626,18 @@ impl Commander {
         else {
             return Directive::default();
         };
+        let emergency = d.local_pressure > d.field.max(1800) / 2;
+        let recall = emergency || retry.withdraw;
+        // A recalled field detail must not reappear as a regular convoy
+        // when investment releases its staging request later this turn.
+        let race = race.filter(|_| !recall);
+        let (escort, requested) = if let Some(r) = race {
+            (Some(r.escort.unwrap_or(r.goal)), Some(r.goal))
+        } else if activity.field_escort().is_some() {
+            (None, None)
+        } else {
+            targets::escort_request(t, m)
+        };
         let mut required = requirement.units;
         let risks = |p| survey.as_ref().map_or(0, |s| s.risk(p));
         let support = escort.map_or(0, |p| risks(p).max(requested.map_or(0, risks)));
@@ -613,6 +645,7 @@ impl Commander {
             (1 + (support / unit) as usize)
                 .clamp(1, 3)
                 .max(m.convoy_strength(t, at, unit))
+                .max(race.map_or(0, |r| r.demand))
         } else {
             0
         };
@@ -676,7 +709,6 @@ impl Commander {
             }
             .candidates(t)
         });
-        let emergency = d.local_pressure > d.field.max(1800) / 2;
         let recruits =
             if b.replacement > 0 && w.count_codes(t.book.codes_of_kind(Kind::Factory)) > 0 {
                 (960 / b.replacement).clamp(0, 16) as usize
@@ -891,11 +923,12 @@ impl Commander {
             .cover
             .as_ref()
             .zip(escort)
-            .map_or((0, 0), |(team, p)| team.present(t, p, tank));
+            .map_or((0, 0), |(team, p)| team.present(t, activity, p, tank));
         // Do not dissolve a paid-for assault when the *first* prospective
         // escort is requested for a still unfunded mine. Keep the request in
         // the next stage and recheck actual production and threat every tick.
-        let prospective = authorized
+        let prospective = race.is_none()
+            && authorized
             && retry.accepted
             && escort_need == 1
             && support == 0
@@ -1046,7 +1079,7 @@ impl Commander {
                 / 100)
                 .clamp(1, 200),
             pause: retry.pause,
-            recall: emergency || retry.withdraw,
+            recall,
             reserve: (guard + split.escort + split.capture) as i32 * unit,
             risk: sector.map_or(0, risks),
             blocked,

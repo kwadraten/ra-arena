@@ -25,7 +25,7 @@ mod liquidate;
 mod muster;
 pub(crate) mod specialist;
 pub(crate) use engine::{Reply, response};
-pub(crate) use muster::{gathering, wave_opposition};
+pub(crate) use muster::{WaveGoal, wave_opposition};
 mod schedule;
 pub(crate) mod site;
 
@@ -730,7 +730,8 @@ pub fn plan<'a>(
     for (priority, code) in crate::outpost::requests(turn, market) {
         requests.push(Request { priority, code });
     }
-    for (priority, code) in crate::outpost::fortify::requests(turn, market) {
+    let gathering = tasks.gathering(turn);
+    for (priority, code) in crate::outpost::fortify::requests(turn, gathering) {
         requests.push(Request { priority, code });
     }
     if turn.policy.knobs.on("security") {
@@ -1068,7 +1069,7 @@ pub fn plan<'a>(
         if muster::restock(turn) {
             want(241, &refinery);
         }
-        if factories == 0 && !muster::thrift(turn) {
+        if factories == 0 && !muster::thrift(turn, gathering) {
             want(240, &factory);
         }
         if island_mode && n(&radar) == 0 && cash >= 1000 {
@@ -1639,7 +1640,8 @@ pub fn plan<'a>(
                 &["E1", "E2", "INIT"][..]
             };
             want(if danger { 218 } else { 200 }, basic);
-        } else if let Some((priority, code)) = muster::request(turn, market, production) {
+        } else if let Some((priority, code)) = muster::request(turn, market, production, gathering)
+        {
             want(priority, &[code.as_str()]);
         }
     }

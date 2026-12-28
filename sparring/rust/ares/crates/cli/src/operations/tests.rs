@@ -86,6 +86,7 @@ struct Bench {
     fronts: fronts::Commander,
     market: Investment,
     opt: Vec<&'static str>,
+    preassigned: usize,
     reserved: usize,
     allow: bool,
     retreat: bool,
@@ -142,9 +143,6 @@ impl Bench {
             bridgehead: self.bridgehead,
             ..Default::default()
         };
-        for u in w.units.iter().take(self.reserved) {
-            a.occupied.insert(ids.id(*u));
-        }
         let t = Turn {
             w: &w,
             ids: &ids,
@@ -153,7 +151,16 @@ impl Bench {
             intel: &intel,
             policy,
         };
-        intel.directive.operation = self.planner.plan(&t, &self.market, &a.outlook);
+        for u in w.units.iter().take(self.preassigned) {
+            a.occupied.insert(ids.id(*u));
+        }
+        intel.directive.operation = self.planner.plan(&t, &self.market, &a);
+        // Simulate late tactical preemption between the campaign bid and
+        // live assignment. Earlier claims are tested separately.
+        for u in w.units.iter().take(self.reserved) {
+            a.occupied.insert(ids.id(*u));
+        }
+
         let t = Turn {
             w: &w,
             ids: &ids,
@@ -332,6 +339,16 @@ fn separate_island_cannot_be_assaulted_or_used_to_open_mine() {
 #[test]
 fn precommitted_and_distant_units_do_not_complete_a_wave() {
     let mut state = scenario(4, 2);
+    let early = Bench {
+        preassigned: 3,
+        allow: true,
+        ..Default::default()
+    }
+    .step(&mut board(false), &state);
+    assert_eq!(early.op.available, 1);
+    assert!(!early.op.assault);
+    assert_eq!(early.roles.len(), 1);
+    assert!(!early.roles.contains(&Role::Advance));
     for (x, reserved) in [(10, 3), (61, 0)] {
         let mut bench = Bench {
             allow: true,
@@ -2188,7 +2205,7 @@ fn operations_plan_assault_respects_director_reaction_and_pomcp_gates() {
         };
         intel.directive.development.pomcp = pomcp;
         let mut planner = Commander::default();
-        let outlook = Outlook::default();
+        let activity = Activity::default();
         let market = Investment::default();
         let t = Turn {
             w: &w,
@@ -2198,7 +2215,7 @@ fn operations_plan_assault_respects_director_reaction_and_pomcp_gates() {
             intel: &intel,
             policy,
         };
-        planner.plan(&t, &market, &outlook)
+        planner.plan(&t, &market, &activity)
     };
 
     // Baseline: 8 tanks (7 free after guard=1) vs 5 enemy tanks + GACNST -> required=7, assault=true.

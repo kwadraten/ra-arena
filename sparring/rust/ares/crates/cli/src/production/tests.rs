@@ -39,8 +39,12 @@ fn fixture() -> (Book, Value) {
 }
 
 fn at(book: &Book, v: &Value, f: impl FnOnce(&Turn)) {
+    step(&mut Registry::default(), book, v, f);
+}
+
+fn step(registry: &mut Registry, book: &Book, v: &Value, f: impl FnOnce(&Turn)) {
     let w = World::read(v).unwrap();
-    let ids = Registry::default().advance(&w, book);
+    let ids = registry.advance(&w, book);
     let map = Geography::default();
     let policy = Policy::default();
     let intel = Intel::read(&w, book, policy);
@@ -52,6 +56,47 @@ fn at(book: &Book, v: &Value, f: impl FnOnce(&Turn)) {
         intel: &intel,
         policy,
     });
+}
+
+#[test]
+fn packed_infantry_slots_do_not_count_as_new_recruits() {
+    for (case, spawn) in [("separate", 6), ("overlap", 18)] {
+        let (book, mut v) = fixture();
+        let mut p = Production::default();
+        let mut registry = Registry::default();
+        v["actions"] = json!([{"id":"buy","kind":"produce","category":"infantry","type":"E1"}]);
+        for frame in [0, 16, 32] {
+            v["frame"] = json!(frame);
+            v["tick"] = json!(frame / 16);
+            let rifle = |i, x| {
+                json!({
+                    "id":format!("g{frame}_{i}"), "type":"E1", "category":"infantry", "health":100, "x":x,"y":3
+                })
+            };
+            let x = 16 + frame / 16;
+            v["units"] = json!([rifle(0, x), rifle(1, x)]);
+            if frame == 16 {
+                v["production"] =
+                    json!([{"type":"E1","category":"infantry","state":"ready","progress":100}]);
+            } else if frame == 32 {
+                v["production"] = json!([]);
+                v["units"].as_array_mut().unwrap().push(rifle(2, spawn));
+            }
+            step(&mut registry, &book, &v, |t| {
+                p.observe(t);
+                if frame == 0 {
+                    p.submitted(t, &["buy".into()]);
+                } else if frame == 32 {
+                    assert_eq!(p.receipt("E1", 0), Some(true), "{case}");
+                    if case == "separate" {
+                        assert_eq!(p.deliveries, [t.ids.id(t.w.units[2])], "{case}");
+                    } else {
+                        assert!(p.deliveries.is_empty(), "{case}");
+                    }
+                }
+            });
+        }
+    }
 }
 
 #[test]

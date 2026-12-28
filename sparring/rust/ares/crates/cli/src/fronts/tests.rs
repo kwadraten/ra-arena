@@ -10,10 +10,10 @@ use crate::{
 use std::collections::BTreeSet;
 const HOME: Cell = Cell(5, 19);
 const TARGET: Cell = Cell(91, 19);
-fn unit(i: usize, code: &str, x: i32, y: i32) -> Value {
+pub(super) fn unit(i: usize, code: &str, x: i32, y: i32) -> Value {
     json!({"id":format!("u{i}"),"type":code,"category":if matches!(code,"DOG"|"E2"){"infantry"}else{"vehicle"},"x":x,"y":y,"health":100,"capabilities":["march","guard","attack_march"]})
 }
-fn base() -> Value {
+pub(super) fn base() -> Value {
     json!({"tick":300,"frame":4800,"rally":[50,19],"units":[],"buildings":[{"id":"yard","type":"NACNST","category":"building","x":5,"y":19,"health":100}],"actions":[],"production":[],"terrain":[],"enemies":[],"neutralBuildings":[],"maxOrdersPerStep":64,"exploredTerrain":[],"economy":{"credits":5000,"powerOutput":200,"powerDrain":30}})
 }
 fn troops(n: usize) -> Value {
@@ -28,7 +28,7 @@ fn troops(n: usize) -> Value {
 fn enemy(i: usize, x: i32, y: i32) -> Value {
     json!({"id":format!("e{i}"),"type":"APOC","category":"vehicle","x":x,"y":y,"owner":"P2","health":100})
 }
-fn with_map(v: &Value, options: &[&str], test: impl FnOnce(&Turn)) {
+pub(super) fn with_map(v: &Value, options: &[&str], test: impl FnOnce(&Turn)) {
     let book = compile(
         "[BuildingTypes]\n4=NACNST\n5=NAWEAP\n6=NAREFN\n7=NALASR\n8=NADEPT\n[NADEPT]\nCost=800\nStrength=500\nUnitRepair=yes\n[NACNST]\nArmor=none\nCost=3000\nStrength=1000\nConstructionYard=yes\n[NALASR]\nCost=500\nPrimary=Gun\nStrength=400\n[NAWEAP]\nCost=2000\nFactory=UnitType\n[NAREFN]\nCost=2000\nDockUnload=yes\nNumberOfDocks=1\n[APOC]\nSpeed=8\n[InfantryTypes]\n4=DOG\n5=E2\n[DOG]\nSpeed=10\nSight=9\nCost=200\n[E2]\nCost=100\nSpeed=4\nPrimary=Gun",
     );
@@ -1300,4 +1300,136 @@ fn opening_column_takes_the_exposed_neighbour_then_releases_on_lost_sight() {
             "{name}"
         );
     }
+}
+
+#[test]
+fn field_detail_shares_one_force_budget_with_the_main_front() {
+    let v = troops(8);
+    with_map(&v, &[], |t| {
+        let goal = Cell(42, 19);
+        let mut a = Activity {
+            race: Some(crate::investment::RaceOrders {
+                goal,
+                focus: None,
+                escort: None,
+                scout: false,
+                demand: 2,
+            }),
+            ..Default::default()
+        };
+        let reserved = t.ids.id(t.w.units[0]);
+        a.occupied.insert(reserved);
+        let mut intel = Intel::read(t.w, t.book, t.policy);
+        intel.directive = t.intel.directive.clone();
+        intel.directive.operation =
+            crate::operations::Commander::default().plan(t, &Default::default(), &a);
+        let t = Turn {
+            intel: &intel,
+            ..*t
+        };
+        let mut c = Commander::default();
+        c.plan(&t, &mut a);
+        let op = &intel.directive.operation;
+        assert_eq!(op.escort, Some(goal), "{:?}", a.events);
+        assert_eq!(op.available, 7);
+        assert!(!a.assignments.contains_key(&reserved));
+        let guards = a.assignments.values().filter(|o| o.escort()).count();
+        assert!(guards > 0 && guards < v["units"].as_array().unwrap().len());
+        assert_eq!(guards, op.split.escort);
+
+        // Firing suppresses another march, but the gun still protects the
+        // column. Actual disengagement ends that commitment.
+        let (&id, _) = a.assignments.iter().find(|(_, j)| j.escort()).unwrap();
+        let tank = op.tank.unwrap();
+        a.occupied.insert(id);
+        assert!(!a.free_for_front(id));
+        assert!(crate::operations::assigned_power(&t, &a, id, tank).is_some());
+        a.breaking.insert(id);
+        assert!(crate::operations::assigned_power(&t, &a, id, tank).is_none());
+    });
+}
+
+#[test]
+fn recall_releases_a_field_request_without_falling_back_to_a_convoy() {
+    with_map(&troops(8), &[], |t| {
+        let mut a = Activity {
+            race: Some(crate::investment::RaceOrders {
+                goal: Cell(42, 19),
+                focus: None,
+                escort: Some(HOME),
+                scout: false,
+                demand: 2,
+            }),
+            ..Default::default()
+        };
+        let mut intel = Intel::read(t.w, t.book, t.policy);
+        intel.directive = t.intel.directive.clone();
+        intel.directive.local_pressure = 12000;
+        let mut market = crate::investment::Investment::default();
+        market.destination = Some(Cell(42, 19));
+        intel.directive.operation = crate::operations::Commander::default().plan(
+            &Turn {
+                intel: &intel,
+                ..*t
+            },
+            &market,
+            &a,
+        );
+        let op = &intel.directive.operation;
+        assert!(op.recall && op.escort.is_none() && op.split.escort == 0);
+        a.race = None;
+        Commander::default().plan(
+            &Turn {
+                intel: &intel,
+                ..*t
+            },
+            &mut a,
+        );
+        assert!(a.assignments.values().all(|job| !job.escort()));
+    });
+}
+
+#[test]
+fn deployment_reports_actual_commands_separately_from_arrival() {
+    use crate::execute::{Dispatch, Issued};
+    with_map(&troops(3), &[], |t| {
+        let mut a = Activity::default();
+        let [one, two, three] = [0, 1, 2].map(|i| t.ids.id(t.w.units[i]));
+        a.assignments.insert(one, Detachment::Wave.order(TARGET, 0));
+        a.assignments.insert(two, Detachment::Wave.order(TARGET, 1));
+        a.assignments
+            .insert(three, Detachment::Flank.order(HOME, 0));
+        assert!(!a.assignments[&one].main_advance());
+        let sent = Dispatch::from([(one, Issued::March(TARGET, true)), (two, Issued::Other)]);
+        let report = Commander::deployment(t, &a, &sent);
+        let tasks = &report["tasks"];
+        assert_eq!(
+            tasks["wave"],
+            json!({"assigned":2,"moveOrders":1,"otherOrders":1,"within10":0})
+        );
+        assert_eq!(
+            tasks["flank"],
+            json!({"assigned":1,"moveOrders":0,"otherOrders":0,"within10":1})
+        );
+    });
+}
+
+#[test]
+fn escort_uses_the_confirmed_gunner_instead_of_the_empty_ifv() {
+    let mut v = base();
+    v["units"] = json!([unit(0, "FV", 8, 19)]);
+    with_map(&v, &[], |t| {
+        // Mode 1 has only an AA weapon. The empty turret can hit ground.
+        let book = compile("[FV]\nArmor=light\nStrength=200\nSpeed=8\nCost=600\nWeapon2=Flak");
+        let t = Turn { book: &book, ..*t };
+        let u = t.w.units[0];
+        let id = t.ids.id(u);
+        let tank = t.book.get("APOC", "vehicle", 0, None);
+        let mut a = Activity::default();
+        assert!(crate::operations::assigned_power(&t, &a, id, tank).is_some());
+        a.riders.insert(id, "I".into());
+        assert!(crate::operations::assigned_power(&t, &a, id, tank).is_none());
+        a.riders.remove(&id);
+        assert!(crate::operations::assigned_power(&t, &a, id, tank).is_some());
+    });
 }

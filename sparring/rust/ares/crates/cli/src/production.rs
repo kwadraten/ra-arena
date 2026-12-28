@@ -360,9 +360,11 @@ impl Production {
                         r.accepted && elapsed <= 32 && plausible && owned(turn, &r.code) > r.count;
                     if delivered {
                         delivered_count += 1;
-                        let mut fresh = turn.ids.units.iter().filter(|(id, o)| {
-                            o.code == r.code && !turn.ids.previous.contains_key(id)
-                        });
+                        let mut fresh = turn
+                            .ids
+                            .units
+                            .iter()
+                            .filter(|(id, o)| o.code == r.code && turn.ids.fresh(**id));
                         if let Some((&id, _)) = fresh.next()
                             && fresh.next().is_none()
                         {

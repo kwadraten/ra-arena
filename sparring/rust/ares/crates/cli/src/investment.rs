@@ -1203,6 +1203,12 @@ impl Investment {
             && j.issued.is_none_or(|f| w.frame - f >= 192)
             && let Some(a) = w.actions(b).find(|a| a["kind"] == "undeploy")
         {
+            if first && j.issued.is_some() {
+                // No observed pack after an accepted order. Any further
+                // attempt must pass a new, live escort check.
+                self.release_pack();
+                return;
+            }
             // The packed vehicle cannot deploy while infected. Keep this
             // journey pending until the exit clears or its deadline expires.
             let vehicle = turn.book.get(&j.vehicle, "vehicle", 0, None);
@@ -1225,6 +1231,11 @@ impl Investment {
                 self.destination = Some(j.goal);
             }
         }
+    }
+    fn release_pack(&mut self) {
+        self.race.moving = false;
+        self.transfer = None;
+        self.destination = None;
     }
     fn guard_rush(&mut self, turn: &Turn<'_, '_>, tasks: &mut Activity) {
         if !crate::campaign::rushing(turn) {
@@ -1288,7 +1299,7 @@ impl Investment {
         }
     }
 
-    pub fn plan<'a>(
+    pub fn prepare<'a>(
         &mut self,
         turn: &Turn<'_, 'a>,
         tasks: &mut Activity,
@@ -1299,8 +1310,26 @@ impl Investment {
         self.growth = Default::default();
         self.guard_rush(turn, tasks);
         self.recovery.plan(turn, tasks, out, production);
+        self.race.staging = false;
         if self.recovery.lock.is_none() {
-            self.plan_race(turn, tasks, out, nav);
+            self.plan_race(turn, tasks, nav);
+        }
+    }
+
+    pub fn plan<'a>(
+        &mut self,
+        turn: &Turn<'_, 'a>,
+        tasks: &mut Activity,
+        out: &mut Plan<'a>,
+        production: &crate::production::Production,
+        nav: &mut crate::navigation::Navigation,
+    ) {
+        if self.recovery.lock.is_none() {
+            let op = &turn.intel.directive.operation;
+            if self.race.staging && (op.escort.is_none() || op.recall) {
+                self.race.staging = false;
+                tasks.race = None;
+            }
             if self.race.committed() {
                 self.request = None;
                 self.release_fund();
@@ -1323,7 +1352,9 @@ impl Investment {
         self.redirect(turn, tasks, out, nav);
         self.distribute(turn, tasks, out);
         if self.recovery.lock.is_none() {
-            self.stage(turn, tasks, out);
+            if !self.race.staging {
+                self.stage(turn, tasks, out);
+            }
             if !self.race.committed() {
                 self.consider_sale(turn, tasks, out);
             }
@@ -1364,6 +1395,15 @@ impl Investment {
                     j.issued = Some(w.frame);
                 }
             }
+        }
+        if self.race.moving
+            && self
+                .transfer
+                .as_ref()
+                .is_some_and(|j| !j.mobile && j.issued.is_none())
+        {
+            // A parasite guard or the action limit can suppress undeploy.
+            self.release_pack();
         }
         for (&id, &u) in &turn.ids.units {
             if let Some(j) = &mut self.transfer

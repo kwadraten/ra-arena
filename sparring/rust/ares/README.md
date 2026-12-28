@@ -8,7 +8,7 @@ Ares 是独立 Cargo 工作区中的可信陪练。默认局部搜索使用非�
 
 对每个候选区比较基地车行程与对手从已知重工、基地或推测出生方向抵达的时间。按每个贝叶斯假设分别计算在此时间差内资金、产能共同允许的增援，再按概率求和，结合已发现的威胁估算护卫需求。关闭贝叶斯模块后使用普通经济估计。路径耗时、到场比例和筛选阈值均为待校准的启发式参数。
 
-首重工建成后，保留采矿能力，优先补护卫并等建筑队列完成。对方已在目标区展开时安排护送与施压。仅在观察到敌方基地车向目标区移动、截击仍有机会且卖出后可维持生产时考虑卖基地。进入抢矿或截击状态后，使用当步合法动作和原有战斗控制器执行。通过 `--record-economy` 和 `--diagnostics` 查看 `reserveFields.race`，其中 `eta` 与 `enemyEta` 以帧计，`shareBps` 以万分比计。事件 `field_first_yard`、`field_contest`、`field_sell_intercept` 表示发起尝试。检查后继观测的基地、矿场、矿车货量和比赛结果才能分别确认落地、采矿和胜负。
+首重工建成后，保留采矿能力，优先补护卫并等建筑队列完成。开局抢矿需要 `fronts` 和 `campaign-search`。准备阶段护卫集结于建造场周边。收车前只计 10 格内实际分配的有效战力，至少需要一辆可战斗的坦克，步兵可以补足剩余战力。对方已在目标区展开时安排护送与施压。观察到敌方基地车接近目标区时更新护航队的关注目标，单凭这一信号不会卖掉基地。进入抢矿或截击状态后，使用当步合法动作和原有战斗控制器执行。通过 `--record-economy` 和 `--diagnostics` 查看 `reserveFields.race`，其中 `eta` 与 `enemyEta` 以帧计，`shareBps` 以万分比计。事件 `field_first_yard` 和 `field_contest` 表示发起尝试。检查后继观测的基地、矿场、矿车货量和比赛结果才能分别确认落地、采矿和胜负。
 
 ### 迁移、产能和兵线
 
@@ -71,6 +71,20 @@ Ares 对局进程默认协商 `match-info-v1`，从首步观测缓存 `matchInfo
 | `no-airstrike` | 不购买鲍里斯等会呼叫空袭的单位。空袭飞机可能处于“满弹且装填中”的状态，裁判会因此判该局无效 |
 
 `economy.industry_miners` 与 `economy.industry_refineries` 给出增长目标，默认 8 辆矿车和 4 座矿场。实际增速仍受 `growth-parity` 约束，在野战兵力不足时不会提前达到。
+
+### 编队和出击诊断
+
+启用 `--record-economy` 与 `--diagnostics` 后，按决策帧核对 `deployment`。跨帧只比较同一席位。密集步兵的编号可能只代表可互换的编队位置。
+
+| 字段 | 含义 |
+| --- | --- |
+| `infantry.seen / retained / individual` | 当前基础步兵数、延续的编队位置数、其中具有上步个体观测的数量 |
+| `plan.train / launch` | 本步首波生产目标和出击下限。生产窗口关闭后仍可用已成军的部队出击 |
+| `plan.escortNeed / escortBudget / mainBudget` | 护航需求、分到的护航预算、主力预算，以参考坦克战力计 |
+| `tasks.*.assigned / moveOrders / otherOrders` | 各任务实分人数、仲裁后收到移动指令的人数、收到其他指令的人数。沿用旧路线可能没有本步新指令 |
+| `tasks.*.within10` | 当前观测中距本人任务目标 10 格以内的人数。集结点和途中路标都可能是目标，抵达路标不代表攻下敌家 |
+
+`tasks` 区分首波、侧翼、护航、普通推进、主力集结及其他任务。空组省略。对照 `fronts.units`、`continuity` 和 `second_line_reformed` 可区分继承任务、重新补位和实际下令。用 `--ablate motion-track` 单独关闭联合匹配，保留局部补位。
 
 ### 观察与消融
 

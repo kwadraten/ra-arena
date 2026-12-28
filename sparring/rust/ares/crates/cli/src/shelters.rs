@@ -319,8 +319,8 @@ impl Shelters {
                 .filter(|x| x.enemy && x.center().d(b.pos) < 169 && x.danger > 0)
                 .count();
             let engaged = visitors > 0;
-            let spared = t.policy.knobs.on("lean-garrison")
-                && spared(crate::economy::gathering(t) > 0, visitors);
+            let spared =
+                t.policy.knobs.on("lean-garrison") && spared(tasks.gathering(t) > 0, visitors);
             if neutral && !engaged && w.home.d(b.pos) > 169 {
                 continue;
             }
