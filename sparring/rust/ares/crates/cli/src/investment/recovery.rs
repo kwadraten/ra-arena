@@ -27,6 +27,8 @@ pub(super) struct Recovery {
     awaiting: Option<Attempt>,
     retries: usize,
     retry_after: u32,
+    /// The house that was sold last for a nearly finished refinery.
+    sold: Option<(u32, Cell)>,
     pub(super) lock: Option<&'static str>,
     pub(super) report: Option<Value>,
 }
@@ -56,11 +58,84 @@ fn control<'a>(w: &World<'a>, q: &Value, kind: &str) -> Option<&'a Value> {
 fn spare(s: &str) -> Option<&'static str> {
     FACTORY.iter().copied().find(|&c| c == s)
 }
+/// Houses that nobody needs before the first miner works again.
+const LUXURY: &[&str] = &["GAAIRC", "AMRADR", "NARADR", "GATECH", "NATECH"];
+/// Credits up to which a begun refinery comes before everything else, even
+/// before the guns.
+const MILE: i32 = 1_000;
+
 pub(super) fn on(t: &Turn) -> bool {
     t.policy.knobs.on("economy") && t.policy.knobs.on("recovery")
 }
 
 impl Recovery {
+    /// Finishes the refinery that is nearly paid while no other one stands. It
+    /// brings a miner along, so an empty field is no reason to wait. One lay at
+    /// ninety-four percent for a thousand frames, a hundred and twenty credits
+    /// short, beside a radar worth five hundred, until the yard was lost.
+    fn finish<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        a: &mut Activity,
+        out: &mut Plan<'a>,
+        p: &Production,
+        last: &'static str,
+    ) {
+        let w = t.w;
+        let queue = list(w.view, "production");
+        let begun = queue.iter().find(|q| buildings(q) && q["type"] == last);
+        if !t.policy.knobs.on("last-mile")
+            || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
+            || w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0
+            || begun.is_none_or(|q| num(q, "progress").unwrap_or(0) <= 0)
+        {
+            return;
+        }
+        let (Some(due), Some(cash)) = (p.balance_due("building", last), w.cash) else {
+            return;
+        };
+        if due <= 0 || due > MILE {
+            return;
+        }
+        self.lock = Some(last);
+        if cash >= due {
+            return;
+        }
+        for q in queue {
+            if q["category"] != "building"
+                && matches!(text(q, "state"), "building" | "paused")
+                && let Some(cmd) = control(w, q, "hold")
+            {
+                out.push((239, Intent::Offered(cmd)));
+            }
+        }
+        // One house at a time. The money of the last one is still on its way.
+        let coming = self.sold.is_some_and(|(at, pos)| {
+            let age = w.frame.saturating_sub(at);
+            age < 32 || age < 256 && w.bases.iter().any(|b| b.pos == pos)
+        });
+        if coming {
+            return;
+        }
+        let gap = due - cash;
+        let sale = (w.bases.iter())
+            .filter(|b| LUXURY.contains(&b.code) && !a.retiring.contains(&b.pos))
+            .filter_map(|&b| {
+                let sell = w.actions(b).find(|o| o["kind"] == "sell")?;
+                let credit = t.book.refund(t.book.profile(b)).filter(|&n| n > 0)?;
+                // The cheapest one that suffices, or else the dearest.
+                let key = (credit < gap, if credit < gap { -credit } else { credit });
+                Some((key, b.pos, sell))
+            })
+            .min_by_key(|x| (x.0, x.1));
+        if let Some((_, pos, sell)) = sale {
+            out.push((252, Intent::Offered(sell)));
+            a.retiring.insert(pos);
+            self.sold = Some((w.frame, pos));
+            a.events.push("recovery_last_mile");
+        }
+    }
+
     fn stop(&mut self) {
         self.window = None;
         self.loads.clear();
@@ -234,6 +309,24 @@ impl Recovery {
     }
 
     pub(super) fn plan<'a>(
+        &mut self,
+        t: &Turn<'_, 'a>,
+        a: &mut Activity,
+        out: &mut Plan<'a>,
+        p: &Production,
+    ) {
+        self.restore(t, a, out, p);
+        if on(t)
+            && self.lock.is_none()
+            && self.awaiting.is_none()
+            && let Some(last) = self.depot
+        {
+            self.finish(t, a, out, p, last);
+        }
+    }
+
+    /// The rule for a loaded miner that has nowhere to unload.
+    fn restore<'a>(
         &mut self,
         t: &Turn<'_, 'a>,
         a: &mut Activity,

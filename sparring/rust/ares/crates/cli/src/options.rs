@@ -214,6 +214,8 @@ pub const MODULES: &[&str] = &[
     "sweep-lesson",
     "blockade-fire",
     "rich-decks",
+    "rush-wall",
+    "last-mile",
     "shore-prior",
     "ore-prior",
     "ore-memory",

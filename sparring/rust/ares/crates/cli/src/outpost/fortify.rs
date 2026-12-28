@@ -162,6 +162,23 @@ fn rush_target(rush: bool, usual: usize, seen: usize) -> usize {
     usual.max((1 + seen / 8).min(6))
 }
 
+/// Riflemen this close to the core strike within moments.
+const GATE: (i32, usize) = (24, 16);
+
+/// Whether a crowd gathers in front of the base. Thirty conscripts once stood
+/// there for two thousand frames, and grew to sixty. The purse held enough for
+/// four more towers. It went to a radar, two commandos and a second refinery,
+/// and three towers were not enough.
+pub(crate) fn gate(t: &Turn) -> bool {
+    let near = t.intel.targets.iter().filter(|e| {
+        e.enemy
+            && e.danger > 0
+            && crate::knowledge::BASIC_INFANTRY_CODES.contains(&e.object.code)
+            && e.center().d(t.w.home) <= GATE.0 * GATE.0
+    });
+    t.policy.knobs.on("rush-wall") && near.count() >= GATE.1
+}
+
 /// Request cheap ground defenses and then electric-assault infantry once a
 /// powered defense stands. Returns priorities and catalog codes only.
 pub(crate) fn requests(t: &Turn, _m: &Investment) -> Vec<(u8, String)> {
@@ -236,11 +253,15 @@ pub(crate) fn requests(t: &Turn, _m: &Investment) -> Vec<(u8, String)> {
             }
         }
         if let Some((_, code)) = best
-            && (home_defense_count(t) < 2 || !crate::economy::specialist::waits(t, 500))
+            && (home_defense_count(t) < 2
+                || rush && gate(t)
+                || !crate::economy::specialist::waits(t, 500))
         {
             let danger = w.frame >= frame + 2400;
             out.push((
-                if rush {
+                if rush && gate(t) {
+                    242
+                } else if rush {
                     236
                 } else if danger {
                     221
@@ -404,6 +425,16 @@ PrerequisiteTech=GATECH
 8=TESLA
 [InfantryTypes]
 10=SHK
+11=E2
+12=ENGINEER
+[E2]
+Cost=100
+Strength=125
+Primary=Vulcan
+[ENGINEER]
+Cost=500
+Strength=75
+Engineer=yes
 [VehicleTypes]
 10=HTNK
 [NACNST]
@@ -559,6 +590,26 @@ Primary=Vulcan
         assert_eq!(rush_target(true, 2, 200), 6);
         // A disabled fortification rule stays disabled.
         assert_eq!(rush_target(true, 0, 200), 0);
+    }
+
+    #[test]
+    fn a_crowd_at_the_gate_is_one_that_stands_close() {
+        let crowd = |n: i32, x: i32, code: &str| {
+            let all = (0..n).map(|i| {
+                json!({"id":format!("e{i}"),"type":code,"category":"infantry","x":x + i % 4,
+                    "y":8 + i % 5,"health":100})
+            });
+            Value::Array(all.collect())
+        };
+        let see = |foes: Value| {
+            let mut near = false;
+            run(json!([]), json!([]), foes, |t| near = gate(t));
+            near
+        };
+        assert!(see(crowd(16, 26, "E2")));
+        assert!(!see(crowd(15, 26, "E2")), "a patrol");
+        assert!(!see(crowd(40, 50, "E2")), "still on their way");
+        assert!(!see(crowd(40, 26, "ENGINEER")), "they carry no guns");
     }
 
     #[test]

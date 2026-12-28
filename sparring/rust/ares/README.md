@@ -56,6 +56,8 @@ Ares 对局进程默认协商 `match-info-v1`，从首步观测缓存 `matchInfo
 | `early-response` | 在 `adaptive-opponent` 下，用近期看到的编队和生产区补足慢速增兵估计。关闭时继续记录行为，停用快速决策 |
 | `engine-storm` | 侦察证据充分、守军薄弱时允许远征。用步兵净增速和行军时间估算抵达时的增援 |
 | `mass-defense` `firing-line` `rush-sentries` `rush-bunkers` | 受步兵海攻击时集中列队，哨戒炮与有人驻守的战斗碉堡交替建造 |
+| `rush-wall` | 敌方十六名以上步兵聚集在基地二十四格内时，炮塔先于雷达、特种兵和第二座矿厂建造，直到达到人数对应的数量 |
+| `last-mile` | 没有任何矿厂、而在建矿厂只差不到一千资金时，暂停其他生产，不够就卖掉雷达或作战实验室，先把矿厂建完 |
 | `hostile-bunkers` | 敌方战斗碉堡按满员估算火力，不再视为无害建筑 |
 | `crowd-specialist` `specialist-insurance` | 各国的反步兵单位。伊拉克用辐射工兵，盟军用海豹部队，古巴和利比亚用自爆单位，尤里用病毒狙击手。提前购买的程度由突袭概率决定 |
 | `commando-ride` `eruption` `rad-hunt` `harvester-crush` | 特种兵搭乘步兵战车、辐射工兵展开、追击步兵群、矿车碾压 |
