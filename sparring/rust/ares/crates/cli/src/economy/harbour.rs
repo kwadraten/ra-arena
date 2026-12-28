@@ -74,6 +74,10 @@ struct Fleet {
     fort: bool,
     /// Only a few houses are left over there, and robots are to take them.
     last: bool,
+    /// Commandos are kept for the moments in which they pay.
+    thrifty: bool,
+    /// A lost control centre comes back before anything else.
+    wakes: bool,
     /// A landing was thrown back by an army that robots cannot beat.
     beaten: bool,
     /// Missile sites at home.
@@ -209,6 +213,26 @@ fn squad(crowd: usize) -> usize {
     SWIMMERS + (crowd.saturating_sub(4) / 4).min(4)
 }
 const TANYA: &str = "TANY";
+/// Commandos who guard the beach at home. Two of them empty a boat.
+const GUARDS: usize = 2;
+
+/// Robots that stand still are worth waking from this number on.
+const SLEEPERS: usize = 3;
+
+/// Whether a group of robots stands still because their centre is gone. Nine of
+/// them once lay on the water for two thousand frames beside the ship that was
+/// burning the base down, while the centre waited for money that went into jets.
+fn asleep(f: Fleet) -> bool {
+    f.wakes && !f.control && f.robots >= SLEEPERS
+}
+
+/// Whether more commandos than the guards are of use. In one match forty-two of
+/// them, the price of twenty-one carriers, went in small groups to an island
+/// with ninety riflemen. They are worth their price in front of a full group
+/// of robots, and not on a shore that has thrown such a group back.
+fn raids(f: Fleet) -> bool {
+    !f.thrifty || f.robots >= WAVE / 2 && !f.beaten
+}
 
 /// How urgent the only refinery is. Nothing else may touch the purse.
 const LIFELINE: i32 = 99;
@@ -256,6 +280,9 @@ fn remnant(f: Fleet, out: &mut Vec<(u8, &'static str)>) {
 /// Wishes in falling priority. The purse is shared, so the order decides.
 fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
     let mut out = vec![];
+    if asleep(f) {
+        out.push((250, CONTROL));
+    }
     // The last houses stand behind guns, and guns kill men.
     if f.last {
         out.push((245, if f.control { ROBOT } else { CONTROL }));
@@ -336,10 +363,11 @@ fn wishes(f: Fleet) -> Vec<(u8, &'static str)> {
             out.push((if f.robots < WAVE { 235 } else { 229 }, ROBOT));
         }
         let crowded = f.crowd >= crate::airsea::landing::CROWD;
-        if (crowded || f.robots >= WAVE / 2) && f.commandos < squad(f.crowd) {
+        let men = if raids(f) { squad(f.crowd) } else { GUARDS };
+        if (crowded || f.robots >= WAVE / 2) && f.commandos < men {
             out.push((if crowded { 238 } else { 236 }, COMMANDO));
         }
-        if crowded && !f.tanya {
+        if crowded && !f.tanya && raids(f) {
             out.push((237, TANYA));
         }
         if f.blind && !f.eye {
@@ -609,6 +637,7 @@ pub(super) fn release<'a>(t: &Turn<'_, 'a>, m: &Investment, a: &mut Activity, ou
     if t.policy.knobs.on("lane-order")
         && let Some(x) = ["infantry", "vehicle"]
             .iter()
+            .chain(asleep(fleet(t)).then_some(&"building"))
             .find_map(|lane| held_up(t, m, lane))
     {
         out.push((251, Offered(x)));
@@ -791,6 +820,8 @@ fn fleet(t: &Turn) -> Fleet {
         jets: n(JET),
         fort,
         last: t.map.atlas.finale.is_some() && t.policy.knobs.on("last-storm") && n(ROBOT) < WAVE,
+        thrifty: t.policy.knobs.on("few-seals"),
+        wakes: t.policy.knobs.on("wake-robots"),
         beaten: t.intel.repelled && t.policy.knobs.on("deck-first"),
         shells: fort && t.map.atlas.shells,
         sams: n(SAM),
@@ -1104,6 +1135,7 @@ fn rank(
 ) -> Option<i32> {
     let held = f.dolphins >= need(f);
     Some(match code {
+        CONTROL if asleep(f) => LIFELINE,
         ROBOT | CONTROL if f.last || f.robots < guard(f.hulls) => 9,
         DOLPHIN if deep(f) > 0 && !held || f.dolphins < 2 => 9,
         DOLPHIN if !held => 5,
@@ -1111,7 +1143,11 @@ fn rank(
         PILLBOX if f.boxes < boxes(f) => 9,
         COMMANDO if (f.horde || f.boats) && f.commandos == 0 => 9,
         // They clear the way for the robots, so they come first.
-        COMMANDO | TANYA if f.crowd >= crate::airsea::landing::CROWD => 9,
+        COMMANDO | TANYA
+            if f.crowd >= crate::airsea::landing::CROWD && (raids(f) || f.commandos < GUARDS) =>
+        {
+            9
+        }
         COMMANDO => 5,
         EYE if f.blind => 9,
         JET if f.siege > 0 => 9,
@@ -1626,6 +1662,66 @@ mod tests {
         assert_eq!(cancelled(&equal, &[]), None, "nothing better waits");
         assert_eq!(cancelled(&held[..1], &[]), None, "nobody waits");
         assert_eq!(cancelled(&[], &[]), None);
+    }
+
+    #[test]
+    fn a_lost_control_centre_comes_back_first() {
+        let f = Fleet {
+            lab: true,
+            wakes: true,
+            robots: 9,
+            siege: 1,
+            dolphins: 3,
+            ..Fleet::default()
+        };
+        assert_eq!(picks(f)[0], CONTROL);
+        let price = |code, f| rank(code, Kind::Other, false, 3, true, f);
+        assert_eq!(price(CONTROL, f), Some(LIFELINE));
+        assert!(
+            price(CONTROL, f) > price(JET, f),
+            "jets waited for it before"
+        );
+        // It stands, there is hardly anybody to wake, or the rule is off.
+        for g in [
+            Fleet { control: true, ..f },
+            Fleet { robots: 2, ..f },
+            Fleet { wakes: false, ..f },
+        ] {
+            assert!(!asleep(g) && price(CONTROL, g) < Some(LIFELINE));
+        }
+    }
+
+    #[test]
+    fn commandos_come_with_the_robots_and_not_alone() {
+        let f = Fleet {
+            lab: true,
+            control: true,
+            thrifty: true,
+            crowd: 60,
+            dolphins: 24,
+            commandos: 1,
+            robots: 3,
+            ..Fleet::default()
+        };
+        assert!(picks(f).contains(&COMMANDO), "two guard the beach");
+        let f = Fleet { commandos: 2, ..f };
+        assert!(!picks(f).contains(&COMMANDO) && !picks(f).contains(&TANYA));
+        assert_eq!(rank(COMMANDO, Kind::Other, false, 3, true, f), Some(5));
+        let wave = Fleet {
+            robots: WAVE / 2,
+            ..f
+        };
+        assert!(picks(wave).contains(&COMMANDO), "they lead the group");
+        let beaten = Fleet {
+            beaten: true,
+            ..wave
+        };
+        assert!(!picks(beaten).contains(&COMMANDO), "decks come first");
+        let old = Fleet {
+            thrifty: false,
+            ..f
+        };
+        assert!(picks(old).contains(&COMMANDO));
     }
 
     #[test]
