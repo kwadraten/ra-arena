@@ -30,6 +30,16 @@ const SETTLE: u32 = 960;
 const NEAR: i32 = 7 * 7;
 /// How long danger on the road may stretch the journey.
 const DELAY: u32 = 1_200;
+/// An order to unpack is under way for so long. The vehicle first turns on its
+/// place. In sixteen journeys the yard stood 16 to 96 frames after the first
+/// order. Another order before that starts the turn again.
+const TURNING: u32 = 96;
+/// The last part of the way, on which the money for a gun is put aside.
+const SAVING: i32 = 640;
+/// Whoever was seen this close to the new place may come for it.
+const REACH: i32 = 45;
+/// Older sightings say nothing about where he is now.
+const FRESH: u32 = 1_600;
 
 #[derive(Default)]
 pub(super) struct Log {
@@ -40,6 +50,10 @@ pub(super) struct Log {
     /// Where the vehicle has been, the latest place last.
     trail: Vec<Cell>,
     delayed: u32,
+    /// Last order to unpack.
+    pub(super) asked: Option<u32>,
+    /// The gun for the new place, and what it costs.
+    gun: Option<(&'static str, i32)>,
 }
 
 impl Log {
@@ -94,6 +108,27 @@ impl Log {
         self.now = next;
         next
     }
+
+    /// Whether the vehicle is still at the last order to unpack.
+    fn turning(&self, now: u32) -> bool {
+        self.asked.is_some_and(|f| now.saturating_sub(f) < TURNING)
+    }
+}
+
+/// The cheapest gun of each side that stops soldiers.
+fn sentry(yard: &str) -> Option<&'static str> {
+    match yard {
+        "GACNST" => Some("GAPILL"),
+        "NACNST" => Some("NALASR"),
+        "YACNST" => Some("YAGGUN"),
+        _ => None,
+    }
+}
+
+/// Whether the purse is kept for the first gun. `way` is the rest of the
+/// journey in frames.
+fn saves(leg: Leg, way: i32, expected: bool) -> bool {
+    expected && (leg != Leg::Travel || way <= SAVING)
 }
 
 /// What the vehicle can do when an enemy comes that its guards cannot stop.
@@ -153,6 +188,61 @@ impl Investment {
             journey.map(|j| j.goal),
             safe,
         );
+        self.haul.gun = self.landing(t, a.haul, car);
+    }
+
+    /// The gun that the new place needs before anything else. The guards leave
+    /// it one day, and a yard that arrived with an empty purse stood without a
+    /// gun for sixteen hundred frames and more in every one of sixteen games.
+    /// Ten of fifty-seven were visited in that time.
+    fn landing(
+        &self,
+        t: &Turn,
+        haul: Option<Haul>,
+        car: Option<Object>,
+    ) -> Option<(&'static str, i32)> {
+        // The first harvester is worth more than any gun.
+        let h = haul.filter(|_| t.policy.knobs.on("haul-purse") && self.active > 0)?;
+        let way = car.map_or(0, |u| travel(u.pos, h.goal, t.book.profile(u).speed));
+        let expected = self.imminent
+            || crate::economy::mechanical(t)
+            || t.intel.knowledge.contacts.iter().any(|c| {
+                let s = t.book.get(&c.code, &c.category, 0, None);
+                !c.fixed
+                    && t.w.frame.saturating_sub(c.seen) <= FRESH
+                    && c.cell.d(h.goal) <= REACH * REACH
+                    && s.primary.base > 0
+                    && s.primary.ground
+                    && !s.air
+            });
+        if !saves(h.leg, way, expected) {
+            return None;
+        }
+        let yard = match car {
+            Some(u) => t.book.yard_for(u.code),
+            None => (t.w.bases.iter())
+                .map(|b| b.code)
+                .find(|c| t.book.kind(c) == Kind::ConYard),
+        };
+        let gun = sentry(yard?)?;
+        // Without a barracks nobody can build it, and nothing waits for it.
+        let known = |x: &&serde_json::Value| x["type"] == gun;
+        let possible = h.leg != Leg::Settle
+            || list(t.w.view, "production").iter().any(|q| known(&q))
+            || (t.w.offers.iter()).any(|x| x["kind"] == "produce" && known(x));
+        let s = t.book.get(gun, "building", 0, None);
+        (possible && s.cost_known && s.price > 0).then_some((gun, s.price))
+    }
+
+    /// The first gun of the new place once the yard stands there.
+    pub(crate) fn landing_gun(&self) -> Option<&'static str> {
+        let standing = self.haul.now.is_some_and(|h| h.leg == Leg::Settle);
+        self.haul.gun.filter(|_| standing).map(|g| g.0)
+    }
+
+    /// Credits that nothing but that gun may take.
+    pub(crate) fn landing_purse(&self) -> i32 {
+        self.haul.gun.map_or(0, |g| g.1)
     }
 
     /// Called once the guards are told. `a.peril` is the time until the first
@@ -172,7 +262,9 @@ impl Investment {
         let Some(u) = j.actor.and_then(|id| t.ids.get(id)) else {
             return;
         };
-        if self.haul.delayed >= DELAY {
+        if self.haul.delayed >= DELAY
+            || t.policy.knobs.on("haul-purse") && self.haul.turning(t.w.frame)
+        {
             return;
         }
         let speed = t.book.profile(u).speed;
@@ -202,6 +294,7 @@ impl Investment {
                 if let Some(x) = deploy {
                     a.deploying.push(u.pos);
                     out.push((255, Intent::Offered(x)));
+                    self.haul.asked = Some(t.w.frame);
                 }
                 a.events.push("haul_unpacks_early");
             }

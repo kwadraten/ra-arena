@@ -1139,6 +1139,7 @@ impl Investment {
                 tasks.deploying.push(u.pos);
                 if let Some(a) = w.actions(u).find(|a| a["kind"] == "deploy") {
                     out.push((255, Intent::Offered(a)));
+                    self.haul.asked = Some(w.frame);
                 } else if let Some(yard) = turn.book.yard_for(u.code)
                     && crate::construction::clearing(
                         turn,

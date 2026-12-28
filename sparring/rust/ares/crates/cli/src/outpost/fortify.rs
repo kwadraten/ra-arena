@@ -256,6 +256,11 @@ pub(crate) fn requests(t: &Turn, m: &Investment, gathering: usize) -> Vec<(u8, S
         return out;
     }
     out.extend(bulwark(t, m));
+    if let Some(code) = m.landing_gun()
+        && !(list(w.view, "production").iter()).any(|q| text(q, "type") == code)
+    {
+        out.push((240, code.to_owned()));
+    }
     let seen: usize = t.intel.knowledge.enemies.values().map(|p| p.crowd).sum();
     let rush = battery(t);
     let frame = if rush {

@@ -34,7 +34,7 @@ fn scenario_without(
     let options = off.iter().flat_map(|name| ["--ablate", name]);
     let options = crate::options::Options::parse(options.map(std::ffi::OsString::from)).unwrap();
     let book = crate::rules::tests::compile_art(
-        "[General]\nBaseUnit=SMCV\n[VehicleTypes]\n5=HTNK\n6=SMCV\n[BuildingTypes]\n3=NAWEAP\n4=NAREFN\n5=NACNST\n6=NAPOWR\n7=NAHAND\n[NACNST]\nConstructionYard=yes\nCost=3000\nUndeploysInto=SMCV\n[NAWEAP]\nFactory=UnitType\nCost=2000\n[NAPOWR]\nPower=150\n[NAHAND]\nFactory=InfantryType\n[NAREFN]\nDockUnload=yes\nNumberOfDocks=1\nCost=2000\nFreeUnit=HARV\n[HARV]\nSpeed=4\nCost=1400\nStorage=40\nHarvester=yes\nDock=NAREFN\n[InfantryTypes]\n4=E2\n[E2]\nArmor=none\nStrength=100\nSpeed=4\nCost=100\nPrimary=Gun\n[HTNK]\nStrength=400\nArmor=heavy\nSpeed=6\nCost=900\nPrimary=Gun\n[SMCV]\nCost=3000\nSpeed=4\nDeploysInto=NACNST",
+        "[General]\nBaseUnit=SMCV\n[VehicleTypes]\n5=HTNK\n6=SMCV\n[BuildingTypes]\n3=NAWEAP\n4=NAREFN\n5=NACNST\n6=NAPOWR\n7=NAHAND\n8=NALASR\n[NALASR]\nCost=500\nStrength=400\nIsBaseDefense=yes\nPrimary=Gun\n[NACNST]\nConstructionYard=yes\nCost=3000\nUndeploysInto=SMCV\n[NAWEAP]\nFactory=UnitType\nCost=2000\n[NAPOWR]\nPower=150\n[NAHAND]\nFactory=InfantryType\n[NAREFN]\nDockUnload=yes\nNumberOfDocks=1\nCost=2000\nFreeUnit=HARV\n[HARV]\nSpeed=4\nCost=1400\nStorage=40\nHarvester=yes\nDock=NAREFN\n[InfantryTypes]\n4=E2\n[E2]\nArmor=none\nStrength=100\nSpeed=4\nCost=100\nPrimary=Gun\n[HTNK]\nStrength=400\nArmor=heavy\nSpeed=6\nCost=900\nPrimary=Gun\n[SMCV]\nCost=3000\nSpeed=4\nDeploysInto=NACNST",
         "[NACNST]\nFoundation=4x4",
     );
     let mut map = Geography::default();

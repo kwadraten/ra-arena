@@ -72,6 +72,7 @@ pub(super) fn weight(t: &Turn, m: &Investment, code: &str, category: &str, press
         Kind::Refinery if count_kind(t.w, t.book, Kind::Refinery) == 0 => (9, 9),
         _ if crate::raiders::urgent(t, code) || crate::swarm::urgent(t, code) => (8, 8),
         _ if armor::urgent(t, code) => (8, 8),
+        _ if m.landing_gun() == Some(code) => (9, 9),
         Kind::Refinery
             if !t.map.atlas.oil_only
                 && match count_kind(t.w, t.book, Kind::Refinery) {
@@ -102,6 +103,19 @@ pub(super) fn weight(t: &Turn, m: &Investment, code: &str, category: &str, press
     if pressed { hot } else { calm }
 }
 
+/// Whether a line may take money while a purse is set aside. `cash` is what is
+/// left beyond the purse. The gun it is meant for always may.
+fn spends(purse: i32, cash: i32, gun: bool) -> bool {
+    purse == 0 || cash > 0 || gun
+}
+
+/// Whether the queue works on this item.
+fn line_has(t: &Turn, category: &str, code: &str) -> bool {
+    list(t.w.view, "production")
+        .iter()
+        .any(|q| text(q, "category") == category && text(q, "type") == code)
+}
+
 /// Holds and releases queues. Returns the categories that may run, or nothing
 /// if the usual rules apply.
 pub(super) fn plan<'a>(
@@ -113,7 +127,8 @@ pub(super) fn plan<'a>(
     if !t.policy.knobs.on("queue-focus") || m.recovering().is_some() || m.selling {
         return None;
     }
-    let cash = t.w.cash?;
+    let purse = m.landing_purse();
+    let cash = t.w.cash? - purse;
     // The label of the opening outlives the rush. Growth asks for workers as
     // soon as the odds at home are even, and then they must not wait here.
     let pressed = (m.imminent || industry::pressed(t)) && !industry::lull(t);
@@ -145,7 +160,8 @@ pub(super) fn plan<'a>(
     );
     let mut free = Vec::new();
     for ((category, _), run) in open.into_iter().zip(runs) {
-        if run {
+        let gun = m.landing_gun().is_some_and(|c| line_has(t, category, c));
+        if run && spends(purse, cash, gun) {
             free.push(category);
             continue;
         }
@@ -191,6 +207,13 @@ mod tests {
             ..line(400, 1)
         };
         assert_eq!(choose(&[line(600, 4), coil], 20, true), [true, false]);
+    }
+
+    #[test]
+    fn only_the_gun_takes_from_the_purse_of_the_new_yard() {
+        assert!(spends(0, 0, false), "the usual rules");
+        assert!(!spends(500, 0, false) && !spends(500, -400, false));
+        assert!(spends(500, 100, false) && spends(500, -400, true));
     }
 
     #[test]

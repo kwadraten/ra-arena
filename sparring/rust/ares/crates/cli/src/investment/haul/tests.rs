@@ -1,6 +1,6 @@
 use super::super::race::tests::{board, scenario};
 use super::*;
-use serde_json::json;
+use serde_json::{Value, json};
 
 const OLD: Cell = Cell(10, 10);
 const NEW: Cell = Cell(60, 10);
@@ -128,6 +128,69 @@ fn an_undefended_vehicle_unpacks_or_falls_back_and_a_safe_one_drives_on() {
         step.len() == 1 && step[0].contains(":march:mcv:26:24"),
         "{step:?}"
     );
+    // It is turning to unpack. A move would only start the turn again.
+    let asked = |ago: u32| move |i: &mut Investment| i.haul.asked = Some(3_200 - ago);
+    assert!(trip(Some(20), true, asked(48)).is_empty());
+    assert_eq!(trip(Some(20), true, asked(TURNING)).len(), 1, "it failed");
     // Danger cannot hold the vehicle on the road for the rest of the match.
     assert!(trip(Some(20), true, |i| i.haul.delayed = DELAY).is_empty());
+}
+
+/// The gun and the purse for a journey of `way` cells that ends at (48, 24).
+fn landing(way: i32, leg: Leg, foe: Option<i32>, prepare: impl Fn(&mut Value)) -> (i32, bool) {
+    let mut v = board();
+    let place = 48 - way;
+    v["units"] =
+        json!([{"id":"mcv","type":"SMCV","category":"vehicle","x":place,"y":24,"health":100}]);
+    if leg == Leg::Settle {
+        v["units"] = json!([]);
+        v["buildings"] =
+            json!([{"id":"y","type":"NACNST","category":"building","x":48,"y":24,"health":100}]);
+    } else {
+        v["buildings"] = json!([]);
+    }
+    v["actions"] = json!([{"id":"g","kind":"produce","type":"NALASR","category":"defense"}]);
+    v["enemies"] = match foe {
+        Some(x) => {
+            json!([{"id":"e","type":"HTNK","category":"vehicle","owner":"P2","x":x,"y":24,"health":100}])
+        }
+        None => json!([]),
+    };
+    prepare(&mut v);
+    let mut result = (0, false);
+    scenario(&v, 100, true, None, |t, i, _, _| {
+        i.active = 2;
+        i.imminent = false;
+        let h = Haul {
+            at: Cell(place, 24),
+            goal: Cell(48, 24),
+            leg,
+        };
+        i.haul.now = Some(h);
+        i.haul.gun = i.landing(t, Some(h), t.w.units.first().copied());
+        result = (i.landing_purse(), i.landing_gun() == Some("NALASR"));
+    });
+    result
+}
+
+#[test]
+fn the_yard_arrives_with_the_money_for_a_gun_when_somebody_may_come() {
+    let same = |_: &mut Value| {};
+    assert_eq!(landing(6, Leg::Unpack, Some(70), same), (500, false));
+    assert_eq!(landing(0, Leg::Settle, Some(70), same), (500, true));
+    // Nobody is known, or the way is still long.
+    assert_eq!(landing(6, Leg::Unpack, None, same), (0, false));
+    assert_eq!(landing(40, Leg::Travel, Some(70), same), (0, false));
+    // Nobody can build it: the money goes back to work.
+    let bare = |v: &mut Value| v["actions"] = json!([]);
+    assert_eq!(landing(0, Leg::Settle, Some(70), bare), (0, false));
+}
+
+#[test]
+fn the_purse_is_only_kept_on_the_last_part_of_the_way() {
+    assert!(saves(Leg::Travel, SAVING, true) && !saves(Leg::Travel, SAVING + 1, true));
+    assert!(saves(Leg::Unpack, 9_999, true) && saves(Leg::Settle, 0, true));
+    assert!(!saves(Leg::Settle, 0, false));
+    assert_eq!(sentry("GACNST"), Some("GAPILL"));
+    assert_eq!(sentry("GAPOWR"), None);
 }
