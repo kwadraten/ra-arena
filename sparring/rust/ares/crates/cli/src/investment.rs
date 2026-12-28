@@ -2,6 +2,7 @@
 mod coast;
 mod districts;
 mod race;
+pub(crate) mod raids;
 mod transit;
 pub(crate) use race::RaceOrders;
 mod convoy;
@@ -200,6 +201,8 @@ pub struct Investment {
     pub stretch: Option<Cell>,
     pub destination: Option<Cell>,
     pub imminent: bool,
+    /// Bodies of enemies that have come to the base so far.
+    pub raids: raids::Raids,
     pub selling: bool,
     pub desired: usize,
     growth: growth::Budget,
@@ -318,6 +321,7 @@ impl Investment {
                         .iter()
                         .any(|o| !TECH.contains(&o.code) && o.pos.d(t.center()) <= 81))
         }) || crate::campaign::rushing(turn);
+        self.raids.observe(turn);
         self.mines.observe(turn, tasks);
         self.active = if self.mines.enabled {
             w.bases

@@ -290,6 +290,18 @@ impl Investment {
     pub fn field_staging(&self) -> bool {
         self.race.staging || self.race.moving
     }
+
+    /// Whether the yard has time for one more building before it leaves. The
+    /// escort needs a tank after the other from one factory, and two of them
+    /// take as long as a refinery.
+    pub fn idle_yard(&self, w: &World) -> bool {
+        self.race.staging
+            && !self.race.moving
+            && self
+                .race
+                .site
+                .is_some_and(|s| w.count(TANK) + LEISURE <= s.escort)
+    }
     pub fn field_depot(&self) -> Option<Cell> {
         self.race.site.filter(|_| self.race.hold > 0).map(|s| s.ore)
     }
@@ -460,6 +472,13 @@ impl Investment {
     }
 }
 
+/// Tanks that the book march waits for. The third came a thousand frames
+/// later, and by then the first column of the rival stood on the road.
+const BRISK: usize = 2;
+
+/// Tanks whose building time covers a refinery.
+const LEISURE: usize = 2;
+
 /// Later than this the middle belongs to somebody.
 const MARCH: u32 = 9_600;
 
@@ -473,7 +492,12 @@ fn march(t: &Turn, yard: Object, ore: Cell, pad: Cell) -> Option<Site> {
     }
     let eta = travel(yard.pos, pad, speed) * 3 / 2 + 2 * t.book.builds;
     let (enemy, enemy_eta, _) = opposition(t, ore, eta, speed);
-    let escort = t.policy.knobs.get(P::FieldRaceMaxEscort).clamp(1, 3) as usize;
+    let most = t.policy.knobs.get(P::FieldRaceMaxEscort).clamp(1, 3) as usize;
+    let escort = if t.policy.knobs.on("brisk-march") {
+        most.min(BRISK)
+    } else {
+        most
+    };
     (enemy < 3000).then_some(Site {
         ore,
         pad,

@@ -40,6 +40,7 @@ pub(crate) fn preserve_unload(t: &Turn, plan: &mut Plan) {
 pub struct Construction {
     pending: BTreeMap<Actor, Attempt>,
     stepped: BTreeMap<Actor, u32>,
+    duck: crate::duck::Duck,
 }
 
 struct Attempt {
@@ -121,6 +122,7 @@ impl Construction {
         });
         self.stepped
             .retain(|&actor, f| turn.ids.get(actor).is_some() && w.frame.saturating_sub(*f) < 96);
+        self.duck.plan(turn, tasks, orders);
         let first = w.count_codes(turn.book.codes_of_kind(Kind::ConYard)) == 0;
         for (&actor, &u) in &turn.ids.units {
             let Some(yard) = turn.book.yard_for(u.code) else {
@@ -153,6 +155,10 @@ impl Construction {
                 tasks.events.push("yard_perimeter");
             }
             if waiting {
+                continue;
+            }
+            if self.duck.waits(turn, u) {
+                tasks.events.push("yard_hides");
                 continue;
             }
             let unsafe_site = !first

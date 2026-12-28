@@ -179,15 +179,83 @@ pub(crate) fn gate(t: &Turn) -> bool {
     t.policy.knobs.on("rush-wall") && near.count() >= GATE.1
 }
 
+/// Guns that a tank cannot simply drive past, in the order they are put up.
+const RAMPART: [&str; 4] = ["ATESLA", "GTGCAN", "TESLA", "YAPSYT"];
+
+/// Workers that pay for a gun without taking the money of the tanks. Two of
+/// them once bought a prism tower and a cannon instead of the first factory.
+const PAYERS: usize = 4;
+
+/// One gun for every body that has come so far. They stand where the next one
+/// arrives, while the tanks may be anywhere.
+fn stronghold(raids: u32, factories: usize, workers: usize) -> usize {
+    if factories == 0 || workers < PAYERS {
+        0
+    } else {
+        (raids as usize).min(RAMPART.len())
+    }
+}
+
+/// Whether this is one of the guns that repeated attacks call for.
+pub(crate) fn rampart(t: &Turn, m: &Investment, code: &str) -> bool {
+    t.policy.knobs.on("bulwark") && m.raids.count > 0 && RAMPART.contains(&code)
+}
+
+/// The next gun of the stronghold, or the plant that feeds it.
+fn bulwark(t: &Turn, m: &Investment) -> Option<(u8, String)> {
+    if !t.policy.knobs.on("bulwark") || battery(t) {
+        return None;
+    }
+    let near = |code: &str| {
+        t.w.bases
+            .iter()
+            .filter(|b| b.code == code && b.pos.d(t.w.home) <= 28 * 28)
+            .count()
+    };
+    let queued = |code: &str| {
+        list(t.w.view, "production")
+            .iter()
+            .any(|q| text(q, "type") == code)
+    };
+    let factories = t.w.count_codes(t.book.codes_of_kind(Kind::Factory));
+    if RAMPART.iter().map(|c| near(c)).sum::<usize>()
+        >= stronghold(m.raids.count, factories, m.active)
+        || RAMPART.iter().any(|c| queued(c))
+    {
+        return None;
+    }
+    let offered = |code: &str| {
+        t.w.offers
+            .iter()
+            .any(|a| a["kind"] == "produce" && text(a, "type") == code)
+    };
+    let (code, stats) = RAMPART
+        .iter()
+        .filter(|c| offered(c))
+        .map(|c| (*c, t.book.get(c, "building", 0, None)))
+        .filter(|(_, s)| s.cost_known && t.w.cash.unwrap_or(0) >= s.price / 2)
+        .min_by_key(|(c, _)| near(c))?;
+    if t.w.surplus.is_none_or(|v| v + stats.power >= 0) {
+        return Some((236, code.to_owned()));
+    }
+    let plant = t
+        .book
+        .codes_of_kind(Kind::Power)
+        .iter()
+        .find(|c| offered(c) && !queued(c))?;
+    Some((236, (*plant).to_owned()))
+}
+
 /// Request cheap ground defenses and then electric-assault infantry once a
 /// powered defense stands. Returns priorities and catalog codes only.
-pub(crate) fn requests(t: &Turn, _m: &Investment) -> Vec<(u8, String)> {
+pub(crate) fn requests(t: &Turn, m: &Investment) -> Vec<(u8, String)> {
     let w = t.w;
     let knobs = &t.policy.knobs;
     let mut out = Vec::new();
     if !knobs.on("economy") || !knobs.on("specials") || t.intel.directive.trade.active() {
         return out;
     }
+    out.extend(bulwark(t, m));
     let seen: usize = t.intel.knowledge.enemies.values().map(|p| p.crowd).sum();
     let rush = battery(t);
     let frame = if rush {
@@ -531,6 +599,15 @@ Primary=Vulcan
             policy,
         };
         test(&t);
+    }
+
+    #[test]
+    fn guns_for_a_siege_wait_for_the_factory_and_its_workers() {
+        assert_eq!(stronghold(3, 0, 6), 0, "the factory comes first");
+        assert_eq!(stronghold(3, 1, 2), 0, "two workers feed nothing else");
+        assert_eq!(stronghold(0, 1, 6), 0, "nobody has come yet");
+        assert_eq!(stronghold(2, 1, 4), 2);
+        assert_eq!(stronghold(40, 3, 9), RAMPART.len());
     }
 
     #[test]

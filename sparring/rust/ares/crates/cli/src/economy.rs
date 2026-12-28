@@ -1645,11 +1645,21 @@ pub fn plan<'a>(
     }
     if market.field_staging() {
         want(250, &["HTNK", "MTNK", "LTNK"]);
+        // The yard waits for its escort. A refinery that starts now stands
+        // before it leaves, and the next one belongs to the field ahead.
+        let spare = turn.policy.knobs.on("yard-busy")
+            && refs == 1
+            && !map.atlas.oil_only
+            && market.idle_yard(w);
+        if spare {
+            want(249, &refinery);
+        }
         requests.retain(|r| {
             w.offers.iter().any(|a| {
                 a["kind"] == "produce"
                     && a["type"] == r.code.as_str()
-                    && matches!(text(a, "category"), "vehicle" | "infantry")
+                    && (matches!(text(a, "category"), "vehicle" | "infantry")
+                        || spare && refinery.contains(&r.code.as_str()))
             })
         });
     } else if let Some((priority, kind)) = district::order(turn, market) {

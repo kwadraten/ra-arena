@@ -7,7 +7,7 @@ use crate::params::P;
 
 pub(super) const ESCORT: usize = crate::navigation::corridors::TASK_ROUTE;
 const CONTROL: usize = ESCORT + 1;
-const MAIN: usize = ESCORT + 2;
+pub(super) const MAIN: usize = ESCORT + 2;
 const PRESSURE: usize = ESCORT + 3;
 const ARRIVAL_WINDOW: i32 = 144;
 impl Assignment {
@@ -73,7 +73,7 @@ fn rendezvous(
         })
         .min_by_key(|&p| (Some(p) != previous, p.d(middle), p))
 }
-fn weight(m: &Member, op: &Directive) -> i32 {
+pub(super) fn weight(m: &Member, op: &Directive) -> i32 {
     op.tank.map_or(0, |x| power(m.u, m.s, x))
 }
 fn ground(t: &Turn, m: &Member, p: Cell) -> bool {
@@ -679,11 +679,38 @@ impl Commander {
         if free.is_empty() {
             return;
         }
-        let reach = free
+        let mut reach = free
             .iter()
             .filter(|m| suitable(t, m, objective))
             .copied()
             .collect::<Vec<_>>();
+        // A road that somebody has to avoid still leads to the camp.
+        let marchers = free
+            .iter()
+            .filter(|m| ground(t, m, objective))
+            .copied()
+            .collect::<Vec<_>>();
+        let siege = self
+            .massing
+            .plan(t, &self.network, &marchers, objective, costs);
+        if let Some(order) = &siege {
+            massing::gather(a, &marchers, order, objective);
+            a.events.push(if order.storm.is_empty() {
+                "siege_gather"
+            } else {
+                "siege_storm"
+            });
+            if order.storm.is_empty() {
+                self.stats.wings.push(wings::assess(
+                    &reach,
+                    objective,
+                    t.policy.knobs.on("formation"),
+                ));
+                return;
+            }
+            reach.retain(|m| order.storm.contains(&m.id));
+        }
+        let reach = reach;
         let (joint, cohort) = coordinated(&reach, objective, op, t.policy.knobs.on("formation"));
         let fit = formation::fit(&free, objective);
         self.stats.mustering = cohort.len();
@@ -822,7 +849,9 @@ impl Commander {
         let overwhelming = ((!op.advancing && active_power >= 6000) || costs >= 10_000)
             && active_power >= costs.saturating_mul(5) / 4
             && joint * 2 >= costs;
-        let launch_ok = if op.advancing {
+        let launch_ok = if siege.is_some() {
+            true
+        } else if op.advancing {
             joint >= costs || supported || active_power >= sustain || overwhelming
         } else {
             launch_frame_ok(t.w.frame, launch_frame, window_due || op.riposte)
@@ -870,7 +899,7 @@ impl Commander {
             self.camp = join.map(|site| (site, objective, now));
             a.events.push("campaign_assemble");
         }
-        let goal = join.unwrap_or(goal);
+        let goal = siege.map_or(join.unwrap_or(goal), |s| s.camp);
         if can {
             for _ in committed {
                 a.events.push("campaign_follow_through");

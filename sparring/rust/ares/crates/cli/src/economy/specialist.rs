@@ -177,6 +177,12 @@ fn need(t: &Turn) -> Option<Need> {
     })
 }
 
+/// Whether the radar is a step to a specialist that is needed now. Paused
+/// behind a stream of tanks it blocks the yard, and no refinery can start.
+pub(super) fn blind(t: &Turn) -> bool {
+    need(t).is_some_and(|n| n.radar)
+}
+
 /// Commandos inside an infantry fighting vehicle are not listed as soldiers.
 fn riding(t: &Turn, unit: &str) -> usize {
     if !crate::knowledge::contains_code(crate::knowledge::CodeSet::Marksman, unit) {

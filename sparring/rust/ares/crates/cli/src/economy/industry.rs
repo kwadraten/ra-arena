@@ -49,6 +49,11 @@ const WAVE: usize = 6;
 /// Workers that pay for themselves between two waves of any rush.
 const FLOOR: usize = 4;
 
+/// Workers beyond the floor that a long game pays for.
+fn seasons(frame: u32) -> i32 {
+    (frame.saturating_sub(6_000) / 3_000).min(4) as i32
+}
+
 /// A larger economy while scouting shows little military investment.
 const CREW: i32 = 6;
 
@@ -142,8 +147,18 @@ pub(super) fn requests(t: &Turn, m: &Investment, p: &Production) -> Vec<(u8, Str
         goal = covered(army(t), goal.0, goal.1);
     }
     if danger {
-        // Only the floor, and no third refinery.
-        goal = (goal.0.min(FLOOR as i32), goal.1.min(2));
+        // Only the floor, and no third refinery. Both rise with the hours: a
+        // rival with the larger income never lets the odds become even, and
+        // four workers would then have to do for the whole game.
+        let late = if knobs.on("long-floor") {
+            seasons(t.w.frame)
+        } else {
+            0
+        };
+        goal = (
+            goal.0.min(FLOOR as i32 + late),
+            goal.1.min(2 + (late + 1) / 2),
+        );
     } else if lull(t) {
         goal.0 = goal.0.max(FLOOR as i32);
     }
@@ -236,6 +251,14 @@ mod tests {
         ] {
             assert_eq!(shortage(p, 4, 3, 1400), (false, false), "{p:?}");
         }
+    }
+
+    #[test]
+    fn a_long_siege_still_raises_the_floor() {
+        assert_eq!(seasons(5_000), 0, "the first crowds decide the opening");
+        assert_eq!(seasons(9_000), 1);
+        assert_eq!(seasons(18_000), 4);
+        assert_eq!(seasons(90_000), 4);
     }
 
     #[test]

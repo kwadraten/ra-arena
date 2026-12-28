@@ -24,6 +24,9 @@ Ares 是 RA Arena 的独立主办方陪练。长期目标是十国均可用，�
 - `playbook` 是唯一按地图名称取值的模块。它只把展开位置、中央矿区和油井写入 `atlas` 的 `camp`、`heart`、`wells`、`islets`，其余模块不读取地图名称。没有对应条目时这些字段为空，流程与通用开局相同。
 - `economy::harbour` 决定岛屿局的科技顺序和舰队构成，`airsea::pack` 把舰队当作一个整体移动，`airsea::landing` 安排渡海、集合、登陆和搜索残敌。三者用同一套平方律战力，登陆队出发时舰队随之开路。`airsea::blockade` 管理封锁敌方船厂的海豚，这些海豚不参与本岛防守。`airsea::decks` 为航空母舰选择目标和射击阵位，`airsea::basin` 判定舰船实际可达的相连水面。`airsea::swimmers` 只管海豹部队，`airsea::outing` 用一艘登陆艇运工程师占领小岛油井，何时购买由 `harbour` 决定。
 - `airsea::fuse` 把核电站的倒塌当作一次交换：用爆炸对每个占地格的伤害估算敌方会损失多少建筑、我方会损失多少单位，供登陆、海豹、海豚、航母和飞机共用。`airsea::wing` 等飞机攒够一次炸毁目标的数量再同时起飞。
+- `airsea::blackout` 把“让炮塔断电”折算成电厂的附加价值，与 `fuse` 的爆炸收益一起交给 `airsea::wing` 选目标。
+- `investment::raids` 统计基地遭到的大规模进攻次数，供 `outpost::fortify` 决定是否补建重型炮塔。`duck` 在敌方工程师贴近时收起基地。
+- `fronts::massing` 把攻坚分为集结与总攻两个阶段，只改变部队何时进入射程，路线仍由 `fronts::expedition` 给出。
 - `economy::engine` 通过 `memory::tempo` 的分玩家观测、风格后验与已见兵种决定首波距离、扩张和登陆。仅在关闭 `adaptive-opponent` 时使用旧的身份判断。独立的经济推断仍保留对引擎收入和生产机制的建模。
 - `zones` 记录每个油井区域的持有时间、来访次数和失守次数。`ares_strategy::zone` 以伽马分布估计来访频率、以贝塔分布估计每次来访的失守概率，先验取自既往对局，再算出预期损失和一座炮塔能挽回的金额。`economy` 只读取它给出的建炮请求和选址分数。
 - `rules::catalog` 将已部署且规则确认有采矿工人的矿场也归入 `Kind::Refinery`，用于首矿和工业前置判断。普通采矿车能否卸矿仍由 `Book::deposits_at` 单独判定，移动矿车保持工人分类。

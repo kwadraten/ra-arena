@@ -268,6 +268,29 @@ fn ordinary_crush_window_differs_by_posture() {
 }
 
 #[test]
+fn riflemen_at_home_lie_down_before_the_tanks_are_on_them() {
+    for (house, x, should) in [
+        (Some(4), 14, true),
+        (Some(4), 13, true),
+        (Some(4), 12, false), // it would run him over
+        (None, 14, false),    // in the open he keeps his legs
+        (Some(60), 14, false),
+    ] {
+        let mut obs = v("E1", 0, true);
+        obs["enemies"] = json!([enemy("APOC", "vehicle", x)]);
+        if let Some(at) = house {
+            obs["buildings"] = json!([{"id":"h","type":"HOUSE","x":at,"y":10,
+                "category":"building","health":100}]);
+        }
+        assert_eq!(
+            !Test::default().play(obs).is_empty(),
+            should,
+            "{house:?} {x}"
+        );
+    }
+}
+
+#[test]
 fn crowd_and_field_counterexamples() {
     for k in [
         "friend", "ally", "ore", "base", "neutral", "few", "missing", "no-rad",

@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 mod basin;
 mod beach;
+mod blackout;
 mod blockade;
 mod blow;
 mod cover;
@@ -33,6 +34,7 @@ pub(crate) mod swimmers;
 #[cfg(test)]
 mod tests;
 mod wing;
+pub(crate) use wing::urgent;
 
 const DECK: &[&str] = crate::knowledge::DECK_CODES;
 const PORT: &[&str] = crate::knowledge::PORT_CODES;
@@ -332,18 +334,26 @@ pub fn needs(t: &Turn) -> Vec<(u8, &'static str)> {
                     if korea { &["BEAG"] } else { &["ORCA"] },
                 );
             }
-            if korea
-                && count(TANK) >= EARLY
-                && w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 1
-            {
-                eagles = wing::shopping(t, count(PLANES), docks);
-            }
         }
         if (island_air || siege || t.intel.directive.change)
             && count(AIR_RAID) < if siege { 3 } else { 2 }
         {
             ask(if siege { 228 } else { 218 }, AIR_RAID);
         }
+    }
+    // The way of the wing is checked gun by gun, so a crowd of rockets on the
+    // other side of the base does not ground it.
+    if airport > 0
+        && (defended < max_aa || !korea)
+        && count(TANK) >= EARLY
+        && w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 1
+    {
+        let pads = (w.bases.iter())
+            .filter(|o| DECK.contains(&o.code))
+            .map(|b| t.book.profile(*b).docks.clamp(0, 32) as usize)
+            .sum::<usize>()
+            .min(8);
+        eagles = wing::shopping(t, korea, count(PLANES), pads);
     }
     let neutral_oil = w
         .targets

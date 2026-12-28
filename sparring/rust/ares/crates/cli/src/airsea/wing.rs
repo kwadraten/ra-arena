@@ -12,6 +12,9 @@ use crate::{
 };
 
 const EAGLE: &str = "BEAG";
+const HARRIER: &str = "ORCA";
+/// Credits of prism towers or coils for which the others collect a wing too.
+const SIEGE: i64 = 3_000;
 /// Planes that Korea collects, two airfields full of them.
 const WING: usize = 8;
 /// Credits that a pass must be worth.
@@ -83,7 +86,9 @@ pub(super) fn trophy(t: &Turn, plane: &Stats, from: Cell, most: usize) -> Option
             }
             let guns = flak(t, from, c.cell);
             let planes = usize::try_from((left + bomb - 1) / bomb).ok()?.max(1) + guns;
-            let worth = i64::from(house.price.max(0)) + super::fuse::prize(t, &c.code, c.cell);
+            let worth = i64::from(house.price.max(0))
+                + super::fuse::prize(t, &c.code, c.cell)
+                + super::blackout::prize(t, &c.code, c.cell);
             (worth >= TROPHY && guns <= FLAK && planes <= most)
                 .then_some((worth / planes as i64, Trophy { at: c.cell, planes }))
         })
@@ -91,16 +96,34 @@ pub(super) fn trophy(t: &Turn, plane: &Stats, from: Cell, most: usize) -> Option
         .map(|x| x.1)
 }
 
-/// The next thing that Korea buys for a full wing: a plane for every pad, and
-/// a second airfield once the first one is full.
-pub(super) fn shopping(t: &Turn, planes: usize, docks: usize) -> Option<&'static str> {
-    let eagle = t.book.get(EAGLE, "aircraft", 0, None);
+/// Whether the rival lives behind electric guns.
+fn besieged(t: &Turn) -> bool {
+    t.policy.knobs.on("air-siege") && super::blackout::guns(t, None) >= SIEGE
+}
+
+/// Whether this belongs to the wing that puts out his lights. Every new tank
+/// came before it, and the eighth plane never stood on its pad.
+pub(crate) fn urgent(t: &Turn, code: &str) -> bool {
+    let planes = t.w.count(PLANES);
+    (code == HARRIER && planes < WING || DECK.contains(&code) && t.w.count(DECK) == 1)
+        && besieged(t)
+}
+
+/// The next thing that is bought for a full wing: a plane for every pad, and
+/// a second airfield once the first one is full. Korea always wants one, the
+/// other Allies only against a base that lives behind electric guns.
+pub(super) fn shopping(t: &Turn, korea: bool, planes: usize, docks: usize) -> Option<&'static str> {
+    if !korea && !besieged(t) {
+        return None;
+    }
+    let code = if korea { EAGLE } else { HARRIER };
+    let eagle = t.book.get(code, "aircraft", 0, None);
     let from = (t.w.bases.iter())
         .find(|b| DECK.contains(&b.code))
         .map_or(t.w.home, |b| b.pos);
     trophy(t, &eagle, from, WING)?;
     if planes < docks.min(WING) {
-        Some(EAGLE)
+        Some(code)
     } else if docks < WING {
         (DECK.iter().copied()).find(|c| t.w.count(&[c]) > 0)
     } else {
@@ -173,7 +196,12 @@ impl Wing {
         let alarm = (t.intel.targets.iter())
             .any(|e| e.enemy && e.danger > 0 && !e.stats.building && e.center().d(t.w.home) <= 144);
         let from = pad(t, first).unwrap_or(t.w.home);
-        let most = all.len() + SPARE;
+        // Nobody waits for planes that no pad can hold.
+        let pads = (t.w.bases.iter())
+            .filter(|b| DECK.contains(&b.code))
+            .map(|b| t.book.profile(*b).docks.clamp(0, 32) as usize)
+            .sum::<usize>();
+        let most = all.len() + SPARE.min(pads.saturating_sub(all.len()));
         let Some(goal) = trophy(t, &t.book.profile(first), from, most).filter(|_| !alarm) else {
             return;
         };
@@ -210,8 +238,13 @@ mod tests {
     use super::*;
     use crate::options::Options;
 
-    const RULES: &str = "[AircraftTypes]\n1=BEAG\n[BuildingTypes]\n1=GACNST\n2=NANRCT\n\
-        3=NAHAND\n4=NAFLAK\n5=GAAIRC\n\
+    const RULES: &str = "[AircraftTypes]\n1=BEAG\n2=ORCA\n[BuildingTypes]\n1=GACNST\n2=NANRCT\n\
+        3=NAHAND\n4=NAFLAK\n5=GAAIRC\n6=NATECH\n7=TESLA\n\
+        [NATECH]\nStrength=1100\nCost=2000\nArmor=wood\n\
+        [TESLA]\nStrength=600\nCost=1500\nArmor=steel\nPower=-75\nPowered=yes\n\
+        IsBaseDefense=yes\nPrimary=Coil\n\
+        [Coil]\nDamage=200\nROF=120\nRange=6\nWarhead=ORCAAP\nProjectile=Shell\n\
+        [ORCA]\nStrength=150\nCost=1200\nAmmo=1\nPrimary=Bomb\nSpeed=14\n\
         [BEAG]\nStrength=200\nCost=1200\nAmmo=1\nPrimary=Bomb\nSpeed=14\n\
         [Bomb]\nDamage=200\nROF=10\nRange=6\nWarhead=ORCAAP\nProjectile=Shell\n[Shell]\nAG=yes\n\
         [ORCAAP]\nVerses=100%,100%,100%,100%,100%,100%,100%,100%,75%,100%,100%\n\
@@ -260,11 +293,21 @@ mod tests {
                     "x":x,"y":5,"health":100})
             })
             .collect();
+        // A second airfield once the first one is full.
+        let mut bases = vec![
+            serde_json::json!({"id":"h","type":"GACNST","category":"building",
+                "x":5,"y":5,"health":100}),
+        ];
+        for i in 0..bombs.len().max(1).div_ceil(4) {
+            bases.push(
+                serde_json::json!({"id":format!("d{i}"),"type":"GAAIRC","category":"building",
+                "x":8,"y":5,"health":100}),
+            );
+        }
         let v = serde_json::json!({"tick":frame / 16,"frame":frame,"rally":[5,5],"units":units,
             "actions":[],"terrain":[],"neutralBuildings":[],"production":[],
             "enemies":if lit { foes } else { vec![] },
-            "buildings":[{"id":"h","type":"GACNST","category":"building","x":5,"y":5,"health":100},
-                {"id":"d","type":"GAAIRC","category":"building","x":8,"y":5,"health":100}]});
+            "buildings":bases});
         let w = crate::world::World::read(&v).unwrap();
         let mut map = crate::geography::Geography::default();
         map.update(&w);
@@ -301,6 +344,31 @@ mod tests {
         // Whoever has dropped his bomb flies home, and the pass is over.
         let home = step(&mut wing, 1_900, &[0; 7], &reactor, DARK);
         assert_eq!(home, (vec![], 0, 0));
+    }
+
+    #[test]
+    fn nobody_waits_for_a_plane_without_a_pad() {
+        // Two planes are missing for the yard, and all four pads are taken.
+        let mut wing = Wing::default();
+        let hut = [("NATECH", 60)];
+        let four = step(&mut wing, 1_600, &[1; 4], &hut, DARK);
+        assert_eq!(four, (vec![], 0, 0), "they stay free for other work");
+        let five = step(&mut wing, 1_616, &[1; 5], &hut, DARK);
+        assert_eq!(five.0, ["wing_waits"], "with a second airfield");
+    }
+
+    #[test]
+    fn harriers_gather_only_against_electric_guns() {
+        let shop = |houses: &[(&str, i32)], switches: &[&str]| {
+            let mut wing = Wing::default();
+            look(&mut wing, 1_600, &[], houses, (false, switches), |t, _| {
+                shopping(t, false, 2, 4)
+            })
+        };
+        let base = [("NATECH", 60), ("TESLA", 58), ("TESLA", 62)];
+        assert_eq!(shop(&base, &[]), Some("ORCA"));
+        assert_eq!(shop(&base[..2], &[]), None, "one coil");
+        assert_eq!(shop(&base, &["--ablate", "air-siege"]), None);
     }
 
     #[test]
@@ -344,7 +412,7 @@ mod tests {
         let shop = |planes: usize, houses: &[(&str, i32)], switches: &[&str]| {
             let mut wing = Wing::default();
             look(&mut wing, 1_600, &[], houses, (false, switches), |t, _| {
-                shopping(t, planes, 4)
+                shopping(t, true, planes, 4)
             })
         };
         let yard = [("NANRCT", 60)];

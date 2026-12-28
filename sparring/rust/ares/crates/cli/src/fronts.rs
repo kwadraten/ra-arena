@@ -24,6 +24,7 @@ mod flank;
 mod formation;
 mod line;
 mod mass;
+mod massing;
 mod origins;
 pub(crate) use origins::reinforcement_origin;
 mod rear;
@@ -196,6 +197,7 @@ pub struct Commander {
     patrol: BTreeMap<usize, (Cell, u32)>,
     shortfall: Option<(Cell, u32)>,
     camp: Option<(Cell, Cell, u32)>,
+    massing: massing::Massing,
     launched: BTreeMap<Actor, (Cell, u32)>,
     paced: BTreeMap<Actor, u32>,
     targeting: targeting::Targeting,

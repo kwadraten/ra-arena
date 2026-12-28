@@ -30,6 +30,10 @@ pub(super) const NEARLY: i32 = 80;
 /// the seventh robot of the first crossing came 600 frames late.
 const SPARE: i32 = 800;
 
+/// The second refinery beats any single tank. With the usual weight every new
+/// tank of an endless line came first, and it stood paused for 6,000 frames.
+const DOCK: i32 = 12;
+
 /// Which lines keep running. The first one always does: every credit that
 /// arrives has a destination. With `margin` the money left over by the lines
 /// that are covered starts the next one, even if it cannot be finished yet.
@@ -66,7 +70,19 @@ pub(super) fn weight(t: &Turn, m: &Investment, code: &str, category: &str, press
     let (hot, calm) = match t.book.kind(code) {
         Kind::Power if t.w.surplus.is_some_and(|v| v < 0) => (9, 9),
         Kind::Refinery if count_kind(t.w, t.book, Kind::Refinery) == 0 => (9, 9),
+        Kind::Refinery
+            if !t.map.atlas.oil_only
+                && match count_kind(t.w, t.book, Kind::Refinery) {
+                    1 => t.policy.knobs.on("dock-turn"),
+                    2 | 3 => t.policy.knobs.on("long-floor"),
+                    _ => false,
+                } =>
+        {
+            (2, DOCK)
+        }
         Kind::Refinery => (2, 4),
+        Kind::Radar if t.policy.knobs.on("radar-claim") && specialist::blind(t) => (6, 6),
+        Kind::Radar if crate::airsea::urgent(t, code) => (4, 6),
         Kind::Factory => (3, 4),
         Kind::Radar => (4, 1),
         Kind::Barracks => (4, 3),
@@ -74,6 +90,8 @@ pub(super) fn weight(t: &Turn, m: &Investment, code: &str, category: &str, press
         _ if t.book.has_role(code, Role::Miner) && m.active == 0 => (9, 9),
         _ if t.book.has_role(code, Role::Miner) => (1, 4),
         _ if specialist::is_choice(t, code) => (6, 2),
+        _ if crate::outpost::fortify::rampart(t, m, code) => (8, 8),
+        _ if crate::airsea::urgent(t, code) => (3, 7),
         _ if category == "vehicle" && s.primary.base > 0 => (3, 3),
         _ if category == "infantry" => (2, 1),
         _ if s.primary.base > 0 => (3, 1),

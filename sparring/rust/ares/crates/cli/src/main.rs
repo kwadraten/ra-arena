@@ -11,6 +11,7 @@ mod colony;
 mod combat;
 mod construction;
 mod disruption;
+mod duck;
 mod economy;
 mod emergency;
 mod evasion;

@@ -100,6 +100,18 @@ fn clear_zone(t: &Turn, u: Object, s: Stats, field: bool, evacuate: bool) -> boo
         && !w.ores.iter().any(|(p, _)| affected(*p))
 }
 
+/// Squared cells at which a tank that could run over a deployed soldier keeps
+/// him on his feet. At home he shoots three times as well lying down, and the
+/// tanks stop at their own range to fire, so only those almost on him count.
+const CRUSH: i32 = 16;
+const CRUSH_HOME: i32 = 4;
+/// Squared cells around an own house that count as home.
+const HOME: i32 = 100;
+
+fn crush_reach(home: bool) -> i32 {
+    if home { CRUSH_HOME } else { CRUSH }
+}
+
 fn wants(t: &Turn, u: Object, s: Stats, evacuate: bool) -> bool {
     let slot = s.deployed;
     if !s.deployer
@@ -127,6 +139,11 @@ fn wants(t: &Turn, u: Object, s: Stats, evacuate: bool) -> bool {
     {
         return false;
     }
+    let reach = crush_reach(
+        !area
+            && t.policy.knobs.on("stand-fast")
+            && t.w.bases.iter().any(|b| b.pos.d(u.pos) <= HOME),
+    );
     let mut count = 0;
     let mut exposure = 0i64;
     let mut infantry = 0;
@@ -134,7 +151,7 @@ fn wants(t: &Turn, u: Object, s: Stats, evacuate: bool) -> bool {
     for e in t.intel.targets.iter().filter(|e| e.enemy) {
         let d = u.pos.d(e.object.pos);
         if !e.stats.air
-            && d <= 16
+            && d <= reach.max(4)
             && (e.stats.crushes(&s, true) || d <= 4 && e.stats.crushes(&s, false))
         {
             return false;
