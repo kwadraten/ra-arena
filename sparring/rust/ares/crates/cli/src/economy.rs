@@ -24,7 +24,7 @@ mod lifeline;
 mod liquidate;
 mod muster;
 pub(crate) mod specialist;
-pub(crate) use engine::{Reply, conscripts, mechanical, response, soviets};
+pub(crate) use engine::{Reply, conscripts, mechanical, response, soviet, soviets};
 pub(crate) use muster::{WaveGoal, wave_opposition};
 mod schedule;
 pub(crate) mod site;

@@ -74,6 +74,15 @@ fn unseen(hidden: i64, crowd: usize, tanks: bool) -> i64 {
 fn look(t: &Turn) -> (bool, usize, bool) {
     let (mut foe, near) = rival(t);
     if t.policy.knobs.on("armor-forecast")
+        && t.policy.knobs.on("armor-prior")
+        && !t.policy.maritime()
+    {
+        let doubts = t.intel.knowledge.doubts.values();
+        foe += doubts
+            .map(|d| unseen(d.hidden, d.crowd, foe > 0 || d.armored))
+            .max()
+            .unwrap_or(0);
+    } else if t.policy.knobs.on("armor-forecast")
         && let Some(p) = t.intel.knowledge.primary()
     {
         foe += unseen(

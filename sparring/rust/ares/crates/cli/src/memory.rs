@@ -13,9 +13,11 @@ use std::collections::{BTreeMap, BTreeSet};
 mod association;
 mod behavior;
 mod deployment;
+mod doubt;
 mod tempo;
 use association::Trail;
 pub use behavior::Behavior;
+pub use doubt::Doubt;
 const LIMIT: usize = 512;
 
 #[derive(Clone, Debug)]
@@ -181,6 +183,8 @@ pub struct Knowledge {
     pub ambiguous: usize,
     pub contacts: Vec<Contact>,
     pub enemies: BTreeMap<String, Estimate>,
+    /// Every living rival, met or not.
+    pub doubts: BTreeMap<String, Doubt>,
     pub suspicious: Vec<Cell>,
     pub hazards: Vec<Hazard>,
     /// Recently hidden detectors. Only operatives treat these as route exclusions.
@@ -316,6 +320,7 @@ pub struct Memory {
     tempos: BTreeMap<String, tempo::Tempo>,
     watches: BTreeMap<String, behavior::Watch>,
     crowds: BTreeMap<String, crate::headcount::Headcount>,
+    doubts: doubt::Doubts,
     last_frame: u32,
 }
 
@@ -500,6 +505,10 @@ impl Memory {
                 self.update_beliefs(w, g, &mut k, &destroyed_by_owner, b, policy);
             }
             k.predict_tech(now, b);
+            if policy.knobs.on("armor-prior") {
+                let config = belief_config(&policy.knobs);
+                k.doubts = self.doubts.update(w, g, &k, b, &destroyed_by_owner, config);
+            }
         }
         self.last_frame = now;
         self.last = k.contacts.clone();

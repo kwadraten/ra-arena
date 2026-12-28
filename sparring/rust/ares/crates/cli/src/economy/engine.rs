@@ -177,10 +177,13 @@ pub(crate) fn soviets(t: &Turn) -> bool {
 }
 
 pub(super) fn drills(players: &[serde_json::Value]) -> bool {
-    const SOVIET: [&str; 4] = ["Russians", "Confederation", "Africans", "Arabs"];
     players
         .iter()
-        .any(|p| p["own"] == false && p["defeated"] != true && SOVIET.contains(&text(p, "country")))
+        .any(|p| p["own"] == false && p["defeated"] != true && soviet(text(p, "country")))
+}
+
+pub(crate) fn soviet(country: &str) -> bool {
+    ["Russians", "Confederation", "Africans", "Arabs"].contains(&country)
 }
 
 #[cfg(test)]
