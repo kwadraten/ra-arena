@@ -25,6 +25,7 @@
 - **自选出生点**：正式 1v1 评测中，双方出生点总在地图同一条对角线的两端，换边局交换两端。自测可任选两个不同的有效点位，也可固定点位重复试验。用 `ra-arena-vera map-info --name 地图文件名 --ra2-dir 游戏目录` 查看 `starts`，选两个不同的编号（从 0 起）。在 `lineup` 两席分别设置 `waypoint`，多局也能固定。内置 AI 的 1v1 简写可设 `waypoints` 并用 `repeats: 1` 跑单局。赛后核对 `results.jsonl` 中的 `waypoints`。
 - **赛后复盘**：与内置 AI、Ares、Vanguard 等公开陪练非排名自测时，可在 `RaArena run` 加 `--review`。赛后用 `RaArena review --run 输出目录 --round 1 --stats` 查统计，换成 `--charts` 查经济曲线，`--time 02:00` 查两分钟时的全图。开发者可在赛后查看黑幕外的全图快照、双方经济、生产和击毁事件。`--orders --from 00:00 --to 02:00` 可查前两分钟外部 bot 已接纳的指令，内置 AI 的自主行为可通过连续快照分析。对局中的 bot 仍只能依据本席合法观测决策。用 `python3 examples/cpp-sdk/review.py --run 输出目录 --player p2` 可直接查看第二席的生产时间线，内置 AI 也适用。详见 `docs/agent-review.md`。
 - 陪练回放学习与经济优势说明：**开发与自测阶段允许自由查看自测生成的回放与轨迹文件（如 `runs/` 下的回放、`--trace own` 与公开视角），从中学习 VERA 内置 AI、Ares 和 Vanguard 等陪练程序的开局、运营与战术打法**；但务必注意：**VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 三个 native AI 均有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%），其产兵节奏与爆兵成本无法直接照搬套用到无加成的正式对局中（也不要因长期打不过而怀疑自身）**；主办方 Ares 与 Vanguard 没有经济加成，与选手采用相同经济规则。
+- **按需看图**：有观战器和 Pillow 时，可在自测结束后自行选帧和镜头，例如 `python tools/render-frames.py --replay runs/a/replays/round-1.json --frame 317 450 --cell 39 82 --zoom 1.2 --out runs/a/base`。按实际事件替换帧号和中心格，打开输出的 PNG 对比变化。图中含观察者信息，判断当时能否看到目标需核对本席观测。详见 `docs/agent-review.md`。
 - 自测配置将 `maxFrames` 设为 `60000`，以与正式复测的 60,000 帧上限对齐。
 - 本地开发调试时，也可自行使用 VERA 内置 AI（native-easy 等）或 native-vera 做自适应对练和一对多战术训练；逐步轨迹只记录本席，发布前确认无弃权。本地自测结果供调试参考，性能与排名最终以正式 Linux x64 复测为准。
 

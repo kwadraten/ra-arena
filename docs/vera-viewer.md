@@ -10,6 +10,8 @@ cargo +1.98.0 build --manifest-path third_party/vera20k/Cargo.toml --locked --pr
 
 以上设置统一了产物目录。未设置 `CARGO_TARGET_DIR` 时，主机在 `target/release`，观战器在 `third_party/vera20k/target/fast`。以下示例假设各终端已将 `$env:RA2_DIR` 设为零售安装目录。
 
+需要给模型看图时，可用[赛后按需抽帧工具](agent-review.md#按需查看带标注的游戏画面)直接从回放导出带对象标注的 PNG。
+
 ## 实时观战
 
 先在一个终端启动主机，输出文件须不存在：
@@ -91,7 +93,8 @@ Get-Content -Encoding UTF8 director.jsonl |
 | `overlay` | `info:bool` 控制状态消息和计时器；`sidebar:bool` 控制侧栏/命令栏，隐藏后战场填满画面。可一起或单独设置，默认两项都开。 |
 | `render` | `format:"png"` 写一个 PNG，`path` 不给时用 `arena-frame-<6位帧号>.png`；`format:"raw"` 必须给 `path`，写紧凑 BGRA8（自左向右、自上而下，无头或行填充）到独立文件或已有的二进制管道。回执含 `path`、`frame`、`width`、`height`、`bytes`、`sha256` 和 `elapsed_ms`；`hash:false` 省略 SHA-256。不推进 sim。 |
 | `video_meta` | 只读：地图、席位（含名字、开局格 `start`、终局 `score`）、有记录时的赢家席号。锁定时抑制对手开局格和双方分数。 |
-| `video_probe` | 仅未锁定的观察者可用：按稳定 ID 排序的在场活实体摘要 `[[id,x,y,hp], ...]`，用于自动导演。 |
+| `video_probe` | 仅未锁定的观察者可用：按稳定 ID 排序的在场活实体摘要 `[[id,x,y,hp,seat], ...]`，用于自动导演。 |
+| `video_project` | 仅未锁定的观察者可用。传入 `units` 实体 ID 数组，返回当前镜头的 `viewport` 和各对象的 `type`、`screen`、`visible`、`mobile` 等投影信息。`visible` 表示锚点在视窗内，不代表某席已侦察到。 |
 | `play` | `fps`（整数 1–240）、`until_frame`（不含）、`out`。路径中含 `{index}` 时，写 PNG 序列（从 `000000` 起）；否则写连续 BGRA8 到一个新文件或已有二进制管道。按回放 `tick_hz` 取样 `start + floor(index × tick_hz / fps)`；可复用或跳过画面，但所有经过的 sim 帧照常推进与校验。最后停在 `until_frame`，返回 `frames_written` 和末态。不是按墙钟播放；I/O 失败时可能留下部分输出。 |
 | `status` | 返回是否打开、当前/最后帧、哈希、视角、尺寸及 `presentation_ms` 等。不改变状态。 |
 | `quit` | 回执后退出，不要求对端先关闭 stdin 或命名管道；输入关闭也会结束。 |
