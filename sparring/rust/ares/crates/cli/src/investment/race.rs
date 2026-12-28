@@ -516,7 +516,14 @@ impl Investment {
             armor |= TANK.contains(&u.code);
             strength += value;
         }
-        if !armor || strength < tank.price * op.escort_count as i32 {
+        // With fewer riflemen the second tank came 2,700 frames later, and the
+        // yard stood idle for it. A dog has looked, or nobody can be here yet.
+        let count = if crate::economy::calm(t) {
+            1
+        } else {
+            op.escort_count as i32
+        };
+        if !armor || strength < tank.price * count {
             return;
         }
         self.race.staging = false;

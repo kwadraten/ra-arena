@@ -327,6 +327,8 @@ pub const MODULES: &[&str] = &[
     "armor-lane",
     "camera-plane",
     "armor-early",
+    "first-look",
+    "early-miner",
     "siege-first",
     "spare-control",
     "sea-blockade",

@@ -18,6 +18,7 @@ mod district;
 mod engine;
 pub(crate) mod flak;
 mod focus;
+mod frugal;
 mod grid;
 pub(crate) mod harbour;
 mod industry;
@@ -26,6 +27,7 @@ mod liquidate;
 mod muster;
 pub(crate) mod specialist;
 pub(crate) use engine::{Reply, conscripts, mechanical, response, soviet, soviets};
+pub(crate) use frugal::calm;
 pub(crate) use muster::{WaveGoal, wave_opposition};
 mod schedule;
 pub(crate) mod site;
@@ -1667,6 +1669,9 @@ pub fn plan<'a>(
             want(priority, &[code.as_str()]);
         }
     }
+    if frugal::worker(turn, market, production) {
+        want(251, &miner);
+    }
     if market.field_staging() {
         want(250, &["HTNK", "MTNK", "LTNK"]);
         // The yard waits for its escort. A refinery that starts now stands
@@ -1718,6 +1723,7 @@ pub fn plan<'a>(
         });
     }
     requests.retain(|r| !armor::premature(turn, &r.code));
+    requests.retain(|r| !frugal::defers(turn, market, &r.code));
     if harbour::active(turn) {
         requests.retain(|r| tasks.colony.wants(&r.code) || harbour::keeps(turn, market, &r.code));
     }

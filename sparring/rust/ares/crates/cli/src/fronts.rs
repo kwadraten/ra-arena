@@ -23,6 +23,7 @@ mod expedition;
 mod firing;
 mod flank;
 mod formation;
+mod glance;
 mod line;
 mod mass;
 mod massing;
@@ -217,6 +218,7 @@ pub struct Commander {
     peak: i32,
     waves: Vec<wings::Wave>,
     wave: wave::Wave,
+    glance: glance::Glance,
     neighbour: Option<Cell>,
     second: flank::Flank,
     storm: storm::Storm,
@@ -1101,6 +1103,7 @@ impl Commander {
         }
         // One pool. Safety and retreats preempt, then committed escorts,
         // before optional columns, scouts, patrols or the main expedition.
+        self.glance(t, a, &mut members);
         self.reserve_field(t, a, &mut members);
         self.flank(t, a, &mut members);
         self.wave(t, a, &mut members);
@@ -1356,6 +1359,18 @@ impl Commander {
                 continue;
             }
             let Some(u) = t.ids.get(id) else { continue };
+            if self.glance.duty(id) && o.role == Role::Scout {
+                if self.glance.due(w.frame, u.pos) {
+                    todo.push((
+                        priority_of_role(o.role),
+                        0,
+                        id,
+                        Intent::Route(u, o.goal, false),
+                        o,
+                    ));
+                }
+                continue;
+            }
             let target = slot(t, o);
             let distance = u.pos.d(target);
             let hold = matches!(
