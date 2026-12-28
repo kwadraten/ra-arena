@@ -1042,10 +1042,16 @@ pub struct ExplorationMap(Vec<(u16, u16, u8)>);
 
 impl ExplorationMap {
     pub fn capture(sim: &vera20k_core::sim::world::Simulation) -> Self {
-        let mut cells = sim.resolved_terrain().into_iter().flat_map(|grid| grid.iter())
-            .filter(|c| c.base_land_type <= 11 && in_wire_bounds(c.rx.into(), c.ry.into()) &&
-                sim.playfield_bounds().is_some_and(|bounds|
-                    bounds.contains_geometry_packed(c.rx.into(), c.ry.into())))
+        let (Some(grid), Some(bounds)) = (sim.resolved_terrain(), sim.playfield_bounds()) else {
+            return Self(Vec::new());
+        };
+        let mut cells = grid.iter()
+            .filter(|c| {
+                let (x, y) = (c.rx.into(), c.ry.into());
+                // Match Checks::playfield using the cell already resolved by the grid.
+                c.base_land_type <= 11 && in_wire_bounds(x, y)
+                    && bounds.contains_height_aware_packed(x, y, c.level as i8, c.slope_type)
+            })
             .map(|c| (c.ry, c.rx, c.base_land_type)).collect::<Vec<_>>();
         cells.sort_unstable();
         Self(cells)
@@ -1330,6 +1336,31 @@ mod tests {
         rules::{ini_parser::IniFile, ruleset::RuleSet},
         sim::world::Simulation,
     };
+
+    #[test]
+    #[ignore = "requires retail YR assets (RA2_DIR)"]
+    fn exploration_matches_terrain_at_playfield_edges() {
+        use crate::config::{MatchConfig, game_dir};
+        let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../examples/vera-match.json");
+        let mut cfg = MatchConfig::load(&path).unwrap();
+        cfg.stock_mode = Some(1);
+        let game = crate::launch::launch(&game_dir(None).unwrap(), &cfg).unwrap();
+        let sim = game.scene.sim();
+        let checks = Checks {
+            sim,
+            rules: &game.scene.runtime.resources.rules,
+            owner: game.owners[0],
+        };
+        let map = ExplorationMap::capture(sim);
+        for c in sim.resolved_terrain().unwrap().iter().filter(|c| c.base_land_type <= 11) {
+            let captured = map.0.binary_search(&(c.ry, c.rx, c.base_land_type)).is_ok();
+            assert_eq!(
+                captured, checks.playfield(c.rx.into(), c.ry.into()),
+                "({}, {})", c.rx, c.ry
+            );
+        }
+    }
 
     #[test]
     fn each_order_requires_a_live_projected_actor_or_world_offer() {
