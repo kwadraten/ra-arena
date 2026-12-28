@@ -41,8 +41,8 @@ pub struct Atlas {
     pub(crate) lodes: Vec<(Cell, i64)>,
     /// Dolphins have found an enemy house near the water.
     pub(crate) shells: bool,
-    /// Only a few houses of the enemy are left.
-    pub(crate) finale: bool,
+    /// Since when only a few houses of the enemy are left.
+    pub(crate) finale: Option<u32>,
     /// Bumped when a live survey replaces the fields. Zero for a snapshot.
     pub revision: u32,
 }

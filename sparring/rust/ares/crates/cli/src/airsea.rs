@@ -609,9 +609,9 @@ impl AirSea {
         self.landing.repelled()
     }
 
-    /// Whether only a few houses of the enemy are left.
-    pub(crate) fn finale(&self) -> bool {
-        self.landing.last
+    /// Since when only a few houses of the enemy are left.
+    pub(crate) fn finale(&self) -> Option<u32> {
+        self.finale.since
     }
 
     /// Whether dolphins have a house of the enemy within reach.

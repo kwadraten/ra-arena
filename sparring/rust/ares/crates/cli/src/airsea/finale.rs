@@ -15,6 +15,8 @@ const LAST: usize = 6;
 pub(super) struct Finale {
     /// The most enemy houses that were known at one time.
     peak: usize,
+    /// Since when only the last houses are left.
+    pub(super) since: Option<u32>,
 }
 
 /// Whether what is left of the enemy can only be mopped up: a few houses of a
@@ -26,6 +28,7 @@ fn ends(peak: usize, left: usize, makers: usize) -> bool {
 impl Finale {
     pub(super) fn update(&mut self, t: &Turn) -> bool {
         if !t.policy.knobs.on("finale") || !crate::economy::harbour::active(t) {
+            self.since = None;
             return false;
         }
         let houses = || t.intel.knowledge.contacts.iter().filter(|c| c.fixed);
@@ -39,7 +42,9 @@ impl Finale {
                 )
             })
             .count();
-        ends(self.peak, left, makers)
+        let last = ends(self.peak, left, makers);
+        self.since = last.then(|| self.since.unwrap_or(t.w.frame));
+        last
     }
 }
 

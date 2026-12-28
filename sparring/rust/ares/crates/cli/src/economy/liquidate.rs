@@ -7,6 +7,30 @@ use crate::{combat::Activity, production::Production};
 /// A purse that buys the next tank needs no sale.
 const PURSE: i32 = 900;
 
+/// Frames that the last houses may hold out before houses of ours are sold.
+const SWEEP: u32 = 3_000;
+
+/// Whether what is left of the enemy has held out for too long. One power plant
+/// behind eight soldiers once cost twenty thousand frames, because two derricks
+/// pay for a robot only now and then, and each came alone. The lab and the
+/// second refinery buy a whole group at once.
+pub(super) fn clearing(t: &Turn) -> bool {
+    t.policy.knobs.on("last-sale")
+        && harbour::active(t)
+        && storms(
+            t.map.atlas.finale,
+            t.w.frame,
+            t.w.count(&["ROBO"]),
+            t.w.count(&["GAROBO"]) > 0,
+        )
+}
+
+fn storms(since: Option<u32>, now: u32, robots: usize, control: bool) -> bool {
+    control
+        && robots < crate::airsea::landing::CREW
+        && since.is_some_and(|at| now.saturating_sub(at) >= SWEEP)
+}
+
 /// The order of sale, or nothing for what the base still needs. `left` is the
 /// number of buildings of that kind.
 fn rank(kind: Kind, left: usize) -> Option<u8> {
@@ -31,7 +55,7 @@ fn wanted(kind: Kind, miner: bool, short: bool) -> bool {
 /// Whether the house lives on its last credits.
 pub(super) fn over(t: &Turn, p: &Production) -> bool {
     // Without a refinery nobody earns anything, whatever lies in the field.
-    t.policy.knobs.on("liquidate") && p.dry(t.w.frame) && !lifeline::cut(t)
+    t.policy.knobs.on("liquidate") && (p.dry(t.w.frame) || clearing(t)) && !lifeline::cut(t)
 }
 
 pub(super) fn keeps(t: &Turn, code: &str) -> bool {
@@ -79,7 +103,8 @@ pub(super) fn plan<'a>(
             .filter(|b| !a.retiring.contains(&b.pos) && !a.colony.holds(b.pos))
             .filter_map(|&b| {
                 let kind = t.book.kind(b.code);
-                if harbour::vital(t, kind) {
+                // Without their centre the robots stand still.
+                if harbour::vital(t, kind) || b.code == "GAROBO" {
                     return None;
                 }
                 let rank = rank(kind, count_kind(t.w, t.book, kind))?;
@@ -111,6 +136,16 @@ mod tests {
             rank(Kind::Lab, 1) < rank(Kind::Radar, 1),
             "a lab needs a radar"
         );
+    }
+
+    #[test]
+    fn houses_go_for_the_last_storm_only_when_it_takes_too_long() {
+        let at = Some(30_000);
+        assert!(storms(at, 30_000 + SWEEP, 4, true));
+        assert!(!storms(at, 29_999 + SWEEP, 4, true), "robots try it first");
+        assert!(!storms(None, 90_000, 4, true), "the enemy still builds");
+        assert!(!storms(at, 90_000, 14, true), "a full group is enough");
+        assert!(!storms(at, 90_000, 4, false), "nothing to buy for it");
     }
 
     #[test]

@@ -218,6 +218,7 @@ pub const MODULES: &[&str] = &[
     "deck-cull",
     "finale",
     "last-storm",
+    "last-sale",
     "dead-wells",
     "oil-raid",
     "counter-battery",

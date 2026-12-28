@@ -790,7 +790,7 @@ fn fleet(t: &Turn) -> Fleet {
         },
         jets: n(JET),
         fort,
-        last: t.map.atlas.finale && t.policy.knobs.on("last-storm") && n(ROBOT) < WAVE,
+        last: t.map.atlas.finale.is_some() && t.policy.knobs.on("last-storm") && n(ROBOT) < WAVE,
         beaten: t.intel.repelled && t.policy.knobs.on("deck-first"),
         shells: fort && t.map.atlas.shells,
         sams: n(SAM),
@@ -1139,7 +1139,7 @@ fn rank(
 
 /// What the fleet cannot do without, even when the ore is gone.
 pub(super) fn vital(t: &Turn, kind: Kind) -> bool {
-    active(t) && matches!(kind, Kind::Radar | Kind::Lab | Kind::Dock)
+    active(t) && !liquidate::clearing(t) && matches!(kind, Kind::Radar | Kind::Lab | Kind::Dock)
 }
 
 /// Whether the island can afford this now. An enemy ashore lifts the rule.
