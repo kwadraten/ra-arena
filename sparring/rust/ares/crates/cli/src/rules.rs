@@ -348,6 +348,10 @@ impl Slot {
             effect,
         }
     }
+    /// Whether it hurts anything at all. The camera of a spy plane does not.
+    pub fn harms(self) -> bool {
+        self.base > 0 && self.verses.iter().any(|&v| v > 0)
+    }
     pub fn damage(self, d: &Stats) -> i32 {
         if self.flags & d.immune != 0 {
             return 0;

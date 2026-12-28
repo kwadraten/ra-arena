@@ -959,7 +959,9 @@ fn fleet(t: &Turn) -> Fleet {
             .targets
             .iter()
             // The plane of a destroyer is the only thing that hits a dolphin.
-            .any(|e| e.enemy && (e.stats.air || e.stats.aircraft) && e.stats.primary.base > 0)
+            .any(|e| {
+                e.enemy && e.stats.primary.base > 0 && flak::raider(&e.stats, flak::strict(t))
+            })
             || besieged
             || t.policy.knobs.on("fort-siege")
                 && wings(t)

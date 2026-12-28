@@ -16,6 +16,7 @@ mod clinic;
 mod counter;
 mod district;
 mod engine;
+pub(crate) mod flak;
 mod focus;
 mod grid;
 pub(crate) mod harbour;
@@ -945,7 +946,7 @@ pub fn plan<'a>(
         || turn.intel.targets.iter().any(|t| {
             t.enemy
                 && t.stats.air
-                && (t.stats.primary.base > 0 || t.stats.seats > 0)
+                && flak::raider(&t.stats, flak::strict(turn))
                 && !crate::knowledge::transient(t.object.code)
         });
     let yuri_links = crate::knowledge::yard_links_for(crate::knowledge::Faction::Yuri);
@@ -1325,9 +1326,18 @@ pub fn plan<'a>(
             let air_frame = turn.policy.knobs.get(P::EconomyAirDefenseFrame).max(0) as u32;
             let air_early = air || air_frame > 0 && w.frame >= air_frame;
             let air_cash = turn.policy.knobs.get(P::EconomyAirDefenseCash).max(0);
-            let static_aa_cap = if air { 3 } else { 2 };
+            let static_aa_cap = match air {
+                true if flak::strict(turn) => flak::wanted(turn),
+                true => 3,
+                false => 2,
+            };
             if air_early && cash >= air_cash && n(&["NASAM", "NAFLAK", "YAGGUN"]) < static_aa_cap {
-                want(215, &["NASAM", "NAFLAK", "YAGGUN"]);
+                // Without current it does not shoot.
+                if flak::strict(turn) && slack < 50 {
+                    want(215, &power);
+                } else {
+                    want(215, &["NASAM", "NAFLAK", "YAGGUN"]);
+                }
             }
         }
     }

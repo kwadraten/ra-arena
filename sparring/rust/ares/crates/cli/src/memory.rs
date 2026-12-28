@@ -478,7 +478,7 @@ impl Memory {
             .max_by_key(|c| c.value * c.quality)
             .map(|c| c.cell);
         if policy.knobs.on("opponent") {
-            k.infer(w, g, b);
+            k.infer(w, g, b, policy.knobs.on("camera-plane"));
             self.tempos.retain(|name, _| k.enemies.contains_key(name));
             self.watches.retain(|name, _| k.enemies.contains_key(name));
             for (owner, est) in &mut k.enemies {
@@ -673,7 +673,7 @@ fn belief_config(knobs: &crate::options::Overrides) -> ares_strategy::belief::Be
     }
 }
 impl Knowledge {
-    fn infer(&mut self, w: &World, g: &Geography, b: &Book) {
+    fn infer(&mut self, w: &World, g: &Geography, b: &Book, strict: bool) {
         let mut industry: BTreeMap<(&str, &str), Vec<&Contact>> = BTreeMap::new();
         let mut supers = BTreeSet::new();
         let contested = w.multiple_rivals();
@@ -755,7 +755,7 @@ impl Knowledge {
                     p.guardians += 1;
                 }
                 if s.air {
-                    p.air += 1;
+                    p.air += usize::from(!strict || crate::economy::flak::raider(&s, true));
                 } else if TANK.contains(&name) {
                     p.grounds += 1;
                 } else if c.category == "infantry" {
@@ -894,7 +894,7 @@ mod tests {
             ],
             ..Default::default()
         };
-        k.infer(&w, &g, &b);
+        k.infer(&w, &g, &b, true);
         let e = &k.enemies["foe"];
         assert_eq!(e.assets, 1_750 + 2_000);
         assert_eq!(e.hidden, 1_750 + 2_000);
@@ -924,7 +924,7 @@ mod tests {
         let g = Geography::default();
         let fallback = Book::default();
         let mut k = Knowledge::default();
-        k.infer(&w, &g, &fallback);
+        k.infer(&w, &g, &fallback, true);
         assert_eq!(k.enemies["alpha"].strategy, Strategy::Superweapon);
         assert!(!k.enemies.contains_key("beta"));
 
@@ -932,14 +932,14 @@ mod tests {
             "[BuildingTypes]\n3=SUPERX\n[SUPERX]\nSuperWeapon=NukeSpecial\n",
         );
         let mut k = Knowledge::default();
-        k.infer(&w, &g, &b);
+        k.infer(&w, &g, &b, true);
         assert_eq!(k.enemies["alpha"].strategy, Strategy::Superweapon);
         assert!(!k.enemies.contains_key("beta"));
 
         v["enemySuperweaponTimers"][0]["type"] = json!("OtherSpecial");
         let w = World::read(&v).unwrap();
         let mut k = Knowledge::default();
-        k.infer(&w, &g, &b);
+        k.infer(&w, &g, &b, true);
         assert!(k.enemies.is_empty());
     }
 

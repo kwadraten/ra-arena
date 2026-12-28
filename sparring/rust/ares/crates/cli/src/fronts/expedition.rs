@@ -437,10 +437,12 @@ impl Commander {
         }
         let air = a.rear_alarm.is_some()
             || t.intel.knowledge.enemies.values().any(|e| e.air > 0)
-            || t.intel
-                .targets
-                .iter()
-                .any(|g| g.enemy && (g.stats.air || g.stats.aircraft));
+            || t.intel.targets.iter().any(|g| {
+                let strict = crate::economy::flak::strict(t);
+                g.enemy
+                    && (g.stats.air || g.stats.aircraft)
+                    && (!strict || crate::economy::flak::raider(&g.stats, true))
+            });
         let mut count = free
             .iter()
             .filter(|m| air_range(m.s) > 0 && is_ours(t, m.u))

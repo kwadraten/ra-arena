@@ -172,7 +172,12 @@ pub(super) fn clear_lane<'a>(t: &Turn<'_, 'a>, a: &mut Activity, out: &mut Plan<
 fn raided(t: &Turn) -> bool {
     t.intel.knowledge.contacts.iter().any(|c| {
         let s = t.book.get(&c.code, &c.category, 0, None);
-        s.air && s.primary.base > 0
+        let armed = if flak::strict(t) {
+            flak::raider(&s, true)
+        } else {
+            s.primary.base > 0
+        };
+        s.air && armed
     })
 }
 
