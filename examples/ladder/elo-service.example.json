@@ -1,0 +1,55 @@
+{
+  "dataDir": "elo-data-ladder",
+  "botKind": "cpp",
+  "botsDir": "runtime/cpp-bots",
+  "mode": "1v1",
+  "seatsPerMatch": 2,
+  "maps": [
+    "XMP32S8.MAP",
+    "TOUROFEGYPT.MAP",
+    "XTsunami.MAP",
+    "XMP10S4.MAP",
+    "/srv/ra-arena/private/battle-1.yrm",
+    "/srv/ra-arena/private/battle-2.yrm",
+    "/srv/ra-arena/private/navalwar-1.yrm",
+    "/srv/ra-arena/private/navalwar-2.yrm"
+  ],
+  "rules": "full",
+  "shortGame": true,
+  "mcvRedeploy": true,
+  "fogOfWar": false,
+  "buildOffAlly": true,
+  "superweaponsPool": [
+    true
+  ],
+  "unitCountPool": [
+    0
+  ],
+  "startingCreditsPool": [
+    10000
+  ],
+  "intervalFrames": 16,
+  "botMs": 600,
+  "botWallMs": 4000,
+  "workerMemoryMb": 256,
+  "rayonThreads": 2,
+  "initialElo": 1500.0,
+  "kFactor": 32.0,
+  "snapshotIntervalMinutes": 60,
+  "snapshotEveryMatches": 10,
+  "httpPrefix": "http://localhost:8090/",
+  "longTermLadder": true,
+  "mapModes": {
+    "XMP32S8.MAP": "yr:battle",
+    "TOUROFEGYPT.MAP": "yr:battle",
+    "XTsunami.MAP": "yr:navalwar",
+    "XMP10S4.MAP": "yr:navalwar",
+    "/srv/ra-arena/private/battle-1.yrm": "yr:battle",
+    "/srv/ra-arena/private/battle-2.yrm": "yr:battle",
+    "/srv/ra-arena/private/navalwar-1.yrm": "yr:navalwar",
+    "/srv/ra-arena/private/navalwar-2.yrm": "yr:navalwar"
+  },
+  "gameModePool": [],
+  "crates": false,
+  "maxFrames": 60000
+}

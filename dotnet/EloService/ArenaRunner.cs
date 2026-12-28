@@ -11,13 +11,7 @@ public sealed class ArenaRunner
     {
         if (seats != 2 || Path.GetFileName(map).ToLowerInvariant() is not ("ice" or "xmp32s8.map"))
             return null;
-        return new Random(seed).Next(4) switch
-        {
-            0 => [0, 6],
-            1 => [6, 0],
-            2 => [1, 3],
-            _ => [3, 1],
-        };
+        return LadderMaps.Starts("XMP32S8.MAP", seed);
     }
 
     internal static void CheckStarts(JsonElement result, int[] expected)
@@ -26,7 +20,7 @@ public sealed class ArenaRunner
             points.EnumerateObject().Count() != 2 ||
             !points.TryGetProperty("p1", out var first) || first.GetInt32() != expected[0] ||
             !points.TryGetProperty("p2", out var second) || second.GetInt32() != expected[1])
-            throw new InvalidDataException($"Expected ice waypoints [{expected[0]}, {expected[1]}]");
+            throw new InvalidDataException($"Expected waypoints [{expected[0]}, {expected[1]}]");
     }
 
     private readonly EloConfig _config;
@@ -36,6 +30,7 @@ public sealed class ArenaRunner
 
     public ArenaRunner(EloConfig config, string workRoot)
     {
+        if (config.LongTermLadder) LadderMaps.Validate(config);
         _config = config;
         _workRoot = Path.GetFullPath(workRoot);
     }
@@ -226,11 +221,12 @@ public sealed class ArenaRunner
             foreach (var (name, dir) in lineup)
                 botsMap[name] = new { kind = "cpp", path = dir };
 
-            var lineupEntries = lineup.Select(seat =>
+            var starts = _config.LongTermLadder ? LadderMaps.Starts(selectedMap, seed) : IceStarts(selectedMap, lineup.Count, seed);
+            var lineupEntries = lineup.Select((seat, index) =>
             {
                 int[] sides = CppStaging.ReadSides(seat.Dir);
                 int pickedSide = sides[_rng.Next(sides.Length)];
-                return new { bot = seat.Name, side = pickedSide };
+                return new { bot = seat.Name, side = pickedSide, waypoint = starts?[index] };
             }).ToArray();
 
             string? gameMode = _config.MapModes.TryGetValue(selectedMap, out var boundMode)
@@ -260,7 +256,6 @@ public sealed class ArenaRunner
                 ["intervalFrames"] = _config.IntervalFrames,
                 ["maxGameMinutes"] = _config.MaxGameMinutes,
             };
-            var starts = IceStarts(selectedMap, lineup.Count, seed);
             if (starts is not null)
                 matchCfg["waypoints"] = starts;
             if (gameMode is not null)

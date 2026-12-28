@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Season 2 practice. Example: python scrimmage.py battle native-brutal --waypoints 0 6 --swap"""
+"""Practice by Season 2 mode or public ladder map. Example: python tools/scrimmage.py egypt native-brutal --swap"""
 import argparse
 import json
 import os
@@ -33,15 +33,19 @@ def main():
     os.chdir(root)
     package = (root / "bin/arena/RaArena").is_file()
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", nargs="?", choices=MAPS)
+    pool = root / "examples/ladder/maps.json"
+    ladder = json.loads(pool.read_bytes()) if pool.is_file() else {}
+    parser.add_argument("mode", nargs="?", choices=[*MAPS, *ladder],
+                        help="Season 2 mode or ladder map (diagonal starts only)")
     parser.add_argument("opponent", nargs="?", choices=(*NATIVE, "ares", "vanguard"))
     parser.add_argument("--opponent-exe", type=Path, help="trusted local v2 executable instead of a named opponent")
     parser.add_argument("--prepare", action="store_true", help="extract maps for Vanguard")
-    parser.add_argument("--game", default=os.environ.get("RA_ARENA_GAME_DIR", "/srv/ra-arena/yr" if package else "runtime/yr"))
+    parser.add_argument("--game", default=os.getenv("RA_ARENA_GAME_DIR") or os.getenv("RA2_DIR"))
+    parser.add_argument("--allow-unsandboxed-cpp", action="store_true", help="trusted Linux practice only")
     parser.add_argument("--bot", type=Path, default=Path("runtime/cpp-bots/contestant"))
     parser.add_argument("--side", choices=range(10), type=int, default=0)
     parser.add_argument("--enemy", choices=range(10), type=int, default=6)
-    parser.add_argument("--frames", type=int, default=108000)
+    parser.add_argument("--frames", type=int, help="default 60000 for ladder, 108000 for Season 2")
     parser.add_argument("--waypoints", nargs=2, type=int, metavar=("OWN", "ENEMY"))
     parser.add_argument("--swap", action="store_true", help="exchange the two selected waypoints")
     parser.add_argument("--seed", type=int, default=42)
@@ -49,7 +53,10 @@ def main():
     parser.add_argument("--review", action=argparse.BooleanOptionalAction, default=True)
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
-    game = Path(args.game).resolve()
+    game = args.game
+    if not game and not package and not Path("runtime/yr").is_dir() and Path("arena.local.json").is_file():
+        game = json.loads(Path("arena.local.json").read_bytes()).get("gameDir")
+    game = Path(game or ("/srv/ra-arena/yr" if package else "runtime/yr")).resolve()
     arena = "bin/arena/RaArena" if package else "dotnet/Arena/bin/Release/net8.0/RaArena"
     host = "bin/ra-arena-vera" if package else "target/release/ra-arena-vera"
     if args.opponent == "native-vera" and not args.prepare:
@@ -69,9 +76,20 @@ def main():
                     path.replace(dest)
             print(name, dest.stat().st_size, "bytes")
         return 0
+    entry = ladder.get(args.mode)
+    if args.frames is None:
+        args.frames = 60000 if entry else 108000
     if not args.mode or bool(args.opponent) == bool(args.opponent_exe) or args.frames <= 0:
         parser.error("choose a mode, one opponent and a positive frame limit")
-    name, default = MAPS[args.mode]
+    if entry:
+        name, mode, default = entry["file"], entry["mode"], entry["diagonals"][0]
+        if args.waypoints and not any(set(args.waypoints) == set(pair) for pair in entry["diagonals"]):
+            parser.error(f"ladder requires diagonal waypoints from {entry['diagonals']} or their reverses")
+        if 9 in (args.side, args.enemy) or args.frames > 60000:
+            parser.error("ladder requires countries 0..8 and at most 60000 frames")
+    else:
+        name, default = MAPS[args.mode]
+        mode = "yr:" + args.mode
     info = subprocess.check_output([host, "map-info", "--name", name, "--ra2-dir", game])
     try:
         own, enemy = choose_starts(json.loads(info)["starts"], args.waypoints or default, args.swap)
@@ -93,7 +111,7 @@ def main():
         if not path.is_file():
             parser.error(f"missing executable {path}")
         bots[rival] = {"kind": "exe", "path": str(path.resolve()), "args": extra}
-    cfg = dict(rules="full", map=name, gameMode="yr:" + args.mode, unitCount=0, startingCredits=10000,
+    cfg = dict(rules="full", map=name, gameMode=mode, unitCount=0, startingCredits=10000,
                crates=False, mcvRedeploy=True, shortGame=True, superweapons=True, shroud=True,
                intervalFrames=16, maxFrames=args.frames, botMs=600, scenarioSeed=args.seed, repeats=1,
                trace="own" if args.trace else "none", traceBot="contestant", bots=bots,
@@ -105,7 +123,7 @@ def main():
     with config.open("x", encoding="utf-8") as f:
         json.dump(cfg, f, indent=2)
     cmd = [arena, "run", "--game", game, "--config", config, "--out", out, "--vera-host", host]
-    if package:
+    if package or args.allow_unsandboxed_cpp:
         cmd.append("--allow-unsandboxed-cpp")
     if rival not in NATIVE:
         cmd.append("--allow-exe-bots")

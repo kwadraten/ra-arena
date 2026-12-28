@@ -219,7 +219,7 @@ public sealed class EloStorage
                 TotalMatchCount = state.TotalMatches,
                 Mode = config.Mode,
                 Map = config.MapSummary(),
-                Maps = [.. config.ResolveMaps()],
+                Maps = [.. config.PublicMaps()],
                 Rankings = entries,
             };
 

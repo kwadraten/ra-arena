@@ -7,7 +7,7 @@
 
 ## 1. 比赛规则
 - 赛制：长期开放的 **1v1 Elo 循环榜**，考察 bot 在不同地图、地形、资源条件和游戏模式下的泛化能力。开发与自测、正式评测均固定使用 VERA20K 0.5.0。
-- 地图池（8 张，含 4 张隐藏地图）：正式评测使用固定的 8 张 1v1 地图池，其中 **4 张为标准对战（`yr:battle`）**、**4 张为海战模式（`yr:navalwar`）**。开发与自测阶段，**所有选手固定拿到其中 2 张标准对战地图与 2 张海战地图（共 4 张），另外 4 张（2 标准 + 2 海战）为不提前公开的隐藏地图，因此 AI 必须具备跨地图泛化能力**。严禁针对固定地图名称、坐标或特定对手名称编写硬编码逻辑，决策应完全依靠实时观测、侦察和通用地形/规则接口。
+- 地图池固定 8 张。公开自测使用标准对战的冰天雪地、埃及之旅和海战的海啸、深水炸弹。另有 2 张标准图和 2 张海战图仅供隐藏评测。严禁针对固定地图名称、坐标或特定对手名称编写硬编码逻辑，决策应完全依靠实时观测、侦察和通用地形/规则接口。
 - 模式与人数：**取消多人混战，全部为 1v1 对局**；模式限定为 **标准对战（`yr:battle`）** 与 **海战模式（`yr:navalwar`）** 两种，双方 Elo 均随对局结果更新。
 - 国家要求（原版红警模式，无尤里）：采用 VERA20K 0.5.0 原版红警模式（禁用 `9` 尤里），**选手只能提交一个国家**，从 `0..8` 中任选其一开发并在 `bot.json` 中声明（0 美国、1 韩国、2 法国、3 德国、4 英国、5 利比亚、6 伊拉克、7 古巴、8 俄国）。
 - 对局参数：**固定无初始部队（`unitCount: 0`）、初始资金 10,000（`startingCredits: 10000`）、超级武器全部开启（`superweapons: true`）、无箱子（`crates: false`）、允许重新部署基地车（`mcvRedeploy: true`）**，以最大限度控制条件，让所有选手在相同的条件下做出抉择。默认 `fogOfWar: false`，已探索区域不重新起雾，未探索区域保留黑幕；隐形、伪装和敌方裂缝覆盖仍按侦测规则处理。
@@ -21,10 +21,11 @@
 - Bot 使用 v2 stdin/stdout JSON Lines，只能根据裁判提供的本席观测决策。
 - 从 examples/ladder/minimal-cpp-bot/ 起步，使用 examples/cpp-sdk/ 的标准库 SDK；可自行实现同一协议。stdout 只写协议。
 - 对局显式指定 `gameMode` 且协商 `match-info-v1` 后，可通过 `matchInfo` 读取当前地图名称（`map.name`）、地图尺寸/theater 与模式（`mode.id`）等公开信息；决策应基于本步公开候选和规则查询，不要假设固定地图、固定模式或固定国家。
-- 陪练基准为 VERA20K 0.5.0 内置 medium AI（`native-medium`）、brutal AI（`native-brutal`）、Vera AI（`native-vera`，或以 `nativeAiDifficulty: "vera"` 启动），以及主办方提供的 Ares、Vanguard 陪练。可参考 examples/cpp-vs-brutal.json、examples/cpp-vs-vera.json，Ares 见 sparring/rust/ares/README.md，Vanguard 见 sparring/rust/vanguard/README.md；在发给你的 **2 张标准对战地图 + 2 张海战地图** 中逐图覆盖 **1v1 标准对战（`yr:battle`）与海战模式（`yr:navalwar`）**，固定无初始部队（`unitCount: 0`）、初始资金 `10000`、开启超武（`superweapons: true`）、无箱子（`crates: false`）、允许移动基地车（`mcvRedeploy: true`）。
-- **自选出生点**：正式 1v1 评测中，双方出生点总在地图同一条对角线的两端，换边局交换两端。自测可任选两个不同的有效点位，也可固定点位重复试验。用 `ra-arena-vera map-info --name 地图文件名 --ra2-dir 游戏目录` 查看 `starts`，选两个不同的编号（从 0 起）。在 `lineup` 两席分别设置 `waypoint`，多局也能固定。内置 AI 的 1v1 简写可设 `waypoints` 并用 `repeats: 1` 跑单局。赛后核对 `results.jsonl` 中的 `waypoints`。
+- 陪练基准为 VERA20K 0.5.0 内置 medium AI（`native-medium`）、brutal AI（`native-brutal`）、Vera AI（`native-vera`，或以 `nativeAiDifficulty: "vera"` 启动），以及主办方提供的 Ares、Vanguard 陪练。Ares 见 sparring/rust/ares/README.md，Vanguard 见 sparring/rust/vanguard/README.md；在发给你的 **2 张标准对战地图 + 2 张海战地图** 中逐图覆盖 **1v1 标准对战（`yr:battle`）与海战模式（`yr:navalwar`）**，固定无初始部队（`unitCount: 0`）、初始资金 `10000`、开启超武（`superweapons: true`）、无箱子（`crates: false`）、允许移动基地车（`mcvRedeploy: true`）。
+- **对角出生**：天梯自测和正式比赛都必须使用同一条对角线的两端。冰天雪地 `0↔6` 或 `1↔3`，埃及之旅 `1↔4`，海啸和深水炸弹均为 `0↔2` 或 `1↔3`。换边只交换两端。仓库中运行 `python tools/scrimmage.py ice native-brutal --waypoints 0 6 --side 8`，按所选国家调整 `--side`，换边加 `--swap`。其余三图使用 `egypt`、`tsunami`、`depth`，省略点位时采用各图第一组。自配时按 `examples/ladder/maps.json` 设置地图文件、模式和 `lineup[].waypoint`。赛后核对 `results.jsonl` 的 `waypoints`。
 - **赛后复盘**：与内置 AI、Ares、Vanguard 等公开陪练非排名自测时，可在 `RaArena run` 加 `--review`。赛后用 `RaArena review --run 输出目录 --round 1 --stats` 查统计，换成 `--charts` 查经济曲线，`--time 02:00` 查两分钟时的全图。开发者可在赛后查看黑幕外的全图快照、双方经济、生产和击毁事件。`--orders --from 00:00 --to 02:00` 可查前两分钟外部 bot 已接纳的指令，内置 AI 的自主行为可通过连续快照分析。对局中的 bot 仍只能依据本席合法观测决策。用 `python3 examples/cpp-sdk/review.py --run 输出目录 --player p2` 可直接查看第二席的生产时间线，内置 AI 也适用。详见 `docs/agent-review.md`。
 - 陪练回放学习与经济优势说明：**开发与自测阶段允许自由查看自测生成的回放与轨迹文件（如 `runs/` 下的回放、`--trace own` 与公开视角），从中学习 VERA 内置 AI、Ares 和 Vanguard 等陪练程序的开局、运营与战术打法**；但务必注意：**VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 三个 native AI 均有 1.25 倍采矿收入（1 个虚拟矿石精炼器，+25%），其产兵节奏与爆兵成本无法直接照搬套用到无加成的正式对局中（也不要因长期打不过而怀疑自身）**；主办方 Ares 与 Vanguard 没有经济加成，与选手采用相同经济规则。
+- **按需看图**：有观战器和 Pillow 时，可在自测结束后自行选帧和镜头，例如 `python tools/render-frames.py --replay runs/a/replays/round-1.json --frame 317 450 --cell 39 82 --zoom 1.2 --out runs/a/base`。按实际事件替换帧号和中心格，打开输出的 PNG 对比变化。图中含观察者信息，判断当时能否看到目标需核对本席观测。详见 `docs/agent-review.md`。
 - 自测配置将 `maxFrames` 设为 `60000`，以与正式复测的 60,000 帧上限对齐。
 - 本地开发调试时，也可自行使用 VERA 内置 AI（native-easy 等）或 native-vera 做自适应对练和一对多战术训练；逐步轨迹只记录本席，发布前确认无弃权。本地自测结果供调试参考，性能与排名最终以正式 Linux x64 复测为准。
 

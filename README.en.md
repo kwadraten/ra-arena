@@ -10,13 +10,13 @@ Submit **only C++20 source files**, required headers and `bot.json`. Start with 
 
 ### 1v1 round robin (ongoing ladder)
 
-- **Modes and maps** — The ladder uses Battle (`yr:battle`) and Naval War (`yr:navalwar`) on eight fixed, well-known 1v1 tournament maps, four per mode. Two maps per mode are available for development and testing. The other four are reserved for hidden evaluation.
+- **Modes and maps** — Eight maps use opposite spawns in both practice and ranked play. The four public maps are Ice and Tour of Egypt for Battle (`yr:battle`), and Tsunami and Depth Charge for Naval War (`yr:navalwar`). Two more maps per mode are reserved for hidden evaluation.
 - **Countries** — Choose one country (`0..8`) per entry. Yuri (`9`) is disabled.
 - **Match settings** — Each match lasts up to **60,000 frames**. Players start with **10,000 credits** and no starting troops (`unitCount: 0`). All superweapons are enabled (`superweapons: true`), crates are disabled (`crates: false`) and players can redeploy their MCVs (`mcvRedeploy: true`).
 - **Scoring** — Official matches use a single Elo system that treats 1v1 as normalized multiplayer Elo with $N=2$. Alongside the overall standings, the ladder tracks Battle, Naval War, kill score and end-of-match survival separately. Cumulative kill score and final survival score carry equal weight (50% each). VERA20K’s built-in AIs compete as individual entries on the same ladder. Other seasons follow their own scoring rules.
 - **Practice opponents** — The 1v1 benchmarks are VERA20K 0.5.0’s built-in Medium AI, Brutal AI and Vera AI, plus Ares from the organizers. For local practice, you can also play against other built-in AIs and study the replays. Native AIs earn 1.25× the usual mining income.
 
-[Evaluation and testing guide](docs/evaluation.md) · [Contestant prompt](examples/ladder/AGENT_PROMPT.md) · [1v1 test configuration](examples/cpp-vs-brutal.json)
+[Evaluation and testing guide](docs/evaluation.md) · [Contestant prompt](examples/ladder/AGENT_PROMPT.md) · [1v1 test configuration](examples/ladder/maps.json)
 
 **Official reruns** take place exclusively on **Linux x64** hosts that have passed the [isolation checks](docs/cpp-linux-deployment.md). They use VERA in headless lockstep mode with lightweight cgroup isolation. Development tests and local Windows compatibility matches are unranked. See [AGENTS.md](AGENTS.md) for directory and submission boundaries.
 
@@ -35,7 +35,7 @@ export CARGO_TARGET_DIR="$PWD/target"
 cargo build --release --locked -p ra-arena-vera
 dotnet run --project dotnet/Arena -c Release -- self-test
 python3 tools/build-cpp-bot.py --bot examples/ladder/minimal-cpp-bot --out runtime/cpp-bots/contestant
-dotnet run --project dotnet/Arena -c Release -- run --config examples/cpp-vs-brutal.json --out runs/cpp-vs-brutal
+python3 tools/scrimmage.py ice native-brutal --side 8 --out runs/ladder-ice
 ```
 
 This development skirmish pits the template bot using the public rules against the built-in Brutal AI. The template does not need to win. A non-win may return exit code `2`. Linux enables cgroup isolation for each player by default. If your local container lacks write access to cgroups v2, you can explicitly pass `--allow-unsandboxed-cpp` for unranked functional tests with trusted code only. The [match guide](docs/matches.md) covers test maps, tactical tests, teams, timing and how to interpret `results.jsonl` and `botWorkers`.

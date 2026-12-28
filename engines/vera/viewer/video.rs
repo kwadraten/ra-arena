@@ -183,6 +183,7 @@ impl Projection {
                 let visible = bounds[0] <= x && x < bounds[2] && bounds[1] <= y && y < bounds[3];
                 Some(json!({
                     "id": id,
+                    "type": sim.interner().resolve(entity.type_ref()),
                     "leptons": camera::entity_lepton_coord(sim, entity, entities.status(id).is_some_and(|s| s.on_bridge())),
                     "screen": screen,
                     "visible": visible,

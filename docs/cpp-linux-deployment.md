@@ -70,3 +70,9 @@ g++ -std=c++20 -O2 -Wall -Wextra tests/linux-cpp-sandbox-probe.cpp -o runtime/cp
 ## 6. 公开陪练
 
 公开 1v1 陪练基准为 VERA20K 0.5.0 内置 medium AI、brutal AI、Vera AI 和主办方提供的 Ares、Vanguard。内置 AI 席位按引擎内置处理（三个 native AI 有 1.25 倍采矿收入）；Ares 与 Vanguard 是可信 Rust 陪练，与选手同规则，无经济加成，仅用于不排名的本地自测。构建、配置与四图自测说明见 [陪练部署指南](sparring-deployment.md)。
+
+## 长期天梯的地图配置
+
+使用[天梯 Elo 配置模板](../examples/ladder/elo-service.example.json)，保留 `longTermLadder: true`。第一赛季的 `examples/elo-service.example.json` 仍沿用历史赛制。先把模板复制到维护侧，替换 `maps` 与 `mapModes` 中四个示例绝对路径，分别绑定两张标准图和两张海战图。不要将实际路径、文件或名单写入公开材料。
+
+公开图使用[地图表](../examples/ladder/maps.json)中的原始文件名。EloService 在构建时嵌入该表，更新后需重新构建。上线前使用配套主机的 `map-info --name FILE --ra2-dir DIR` 检查公开图包含指定点位，隐藏图必须只有相对的 0、1 两个点。启动时校验 8 张图与绑定模式，调度时随机选合法对角线和方向，计分前核对回执的两席点位。对外只展示四张公开图和隐藏图数量，原始对局和回放限维护侧访问。
