@@ -28,6 +28,80 @@ pub(super) fn cut(t: &Turn) -> bool {
         )
 }
 
+/// Whether every worker is dead, and the purse does not pay for a new one
+/// although one could be built. A house stood like that for 10,000 frames with
+/// 24 credits and two refineries.
+fn stranded(now: u32, workers: usize, docks: usize, factories: usize, passive: bool) -> bool {
+    now >= OPENING && workers == 0 && docks > 0 && factories > 0 && !passive
+}
+
+/// Sells a house for the first worker. One refinery stays for him.
+pub(super) fn worker<'a>(
+    t: &Turn<'_, 'a>,
+    m: &Investment,
+    p: &Production,
+    a: &mut Activity,
+    out: &mut Plan<'a>,
+) {
+    let count = |k| count_kind(t.w, t.book, k);
+    let workers = t.w.count_codes(t.book.codes_of_role(Role::Miner));
+    let (docks, factories) = (count(Kind::Refinery), count(Kind::Factory));
+    if !t.policy.knobs.on("last-miner")
+        || harbour::active(t)
+        || t.map.atlas.oil_only
+        || !stranded(
+            t.w.frame,
+            workers,
+            docks,
+            factories,
+            m.recovering().is_some(),
+        )
+        || m.selling
+        || !p.settled(t.w.frame)
+    {
+        return;
+    }
+    let Some(cash) = t.w.cash else {
+        return;
+    };
+    let rest = |c: &str, done| {
+        let s = t.book.get(c, "vehicle", 0, None);
+        s.cost_known.then(|| specialist::rest(s.price, done))
+    };
+    let miner = |c: &str| t.book.has_role(c, Role::Miner);
+    let begun = (list(t.w.view, "production").iter())
+        .filter(|q| miner(text(q, "type")))
+        .filter_map(|q| rest(text(q, "type"), num(q, "progress")))
+        .min();
+    let price = (t.w.offers.iter())
+        .filter(|o| o["kind"] == "produce" && miner(text(o, "type")))
+        .filter_map(|o| rest(text(o, "type"), Some(0)))
+        .min();
+    let Some(gap) = begun.or(price).map(|n| n - cash).filter(|&n| n > 0) else {
+        return;
+    };
+    let houses: Vec<_> = (t.w.bases.iter())
+        .filter(|b| !a.retiring.contains(&b.pos) && !a.colony.holds(b.pos))
+        .filter_map(|&b| {
+            let rank = match t.book.kind(b.code) {
+                Kind::Refinery if docks > 1 => 0,
+                Kind::Radar | Kind::Lab | Kind::Repair => 1,
+                Kind::Barracks if count(Kind::Barracks) > 1 => 1,
+                Kind::Defense => 2,
+                _ => return None,
+            };
+            let refund = t.book.refund(t.book.profile(b)).filter(|&n| n > 0)?;
+            let order = t.w.actions(b).find(|x| x["kind"] == "sell")?;
+            Some(((rank, refund), order))
+        })
+        .collect();
+    let costs: Vec<_> = houses.iter().map(|h| h.0).collect();
+    if let Some(i) = pick(gap, &costs) {
+        out.push((251, Offered(houses[i].1)));
+        a.events.push("last_miner_sale");
+    }
+}
+
 /// What may still be ordered: the refinery and the current that it needs.
 pub(super) fn keeps(t: &Turn, code: &str) -> bool {
     match t.book.kind(code) {
@@ -125,6 +199,16 @@ mod tests {
         assert!(!first(25_000, 0, 0, 20_000), "nobody can build it");
         assert!(!first(25_000, 0, 1, FIELD - 1), "nothing left to dig");
         assert!(!first(OPENING - 1, 0, 1, 20_000), "the opening knows best");
+    }
+
+    #[test]
+    fn a_house_without_workers_gives_a_refinery_up() {
+        assert!(stranded(9_984, 0, 2, 1, false));
+        assert!(!stranded(9_984, 1, 2, 1, false), "one still drives");
+        assert!(!stranded(9_984, 0, 0, 1, false), "nowhere to unload");
+        assert!(!stranded(9_984, 0, 2, 0, false), "nobody can build him");
+        assert!(!stranded(9_984, 0, 2, 1, true), "the yard comes first");
+        assert!(!stranded(OPENING - 1, 0, 2, 1, false));
     }
 
     #[test]

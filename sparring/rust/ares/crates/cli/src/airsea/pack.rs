@@ -283,6 +283,14 @@ fn dares(own: i64, foe: i64) -> bool {
     own > 0 && own * 10 >= foe * 3
 }
 
+/// Whether a dolphin stays in a fight in front of the own yard, although the
+/// others are not there yet. A torpedo flies one cell farther than its beam.
+/// Whoever turns around within that distance is shot at and shoots nobody, and
+/// five of them sank like that beside six submarines that lost no ship.
+fn stands(home: bool, away: i32) -> bool {
+    home && away <= FIRING * FIRING
+}
+
 /// Whether too few are at the fight for the square law to be on our side.
 fn ahead(there: usize, pack: usize) -> bool {
     there * 3 < pack * 2
@@ -653,6 +661,7 @@ impl Pack {
                     && e.danger > 0
                     && !TRANSPORT.contains(&e.object.code)
                     && ahead(there, ships.len())
+                    && !(t.policy.knobs.on("dock-stand") && stands(home(at), u.pos.d(at)))
                     && afar(u.pos, center, 3)
                 {
                     // It swims twice as fast as anything that dives.
@@ -764,6 +773,13 @@ mod tests {
     fn nobody_starts_the_fight_alone() {
         assert!(ahead(1, 4) && ahead(2, 4));
         assert!(!ahead(3, 4) && !ahead(1, 1));
+    }
+
+    #[test]
+    fn nobody_turns_around_under_fire_in_front_of_the_own_yard() {
+        assert!(stands(true, 49) && stands(true, FIRING * FIRING));
+        assert!(!stands(true, FIRING * FIRING + 1), "time to gather");
+        assert!(!stands(false, 49), "at sea the pack keeps together");
     }
 
     #[test]

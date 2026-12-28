@@ -9,18 +9,25 @@ use crate::{operations::balance::fights, production::Production};
 const TANK: i64 = 900;
 /// Soldiers that answer one tank, at most this many in total.
 const MOST: usize = 6;
+/// The same while his tanks are close or the purse is full. Dug in, a man with
+/// missiles outranges a tank, no tank runs over him, and four hundred credits
+/// buy as much fire and four times as much life as in a tank. A house lost with
+/// 13,000 credits because its barracks had stopped at six of them.
+const LINE: usize = 14;
+/// Credits that nothing else needs any more.
+const RICH: i32 = 3_000;
 /// Tanks this close to the yard leave no time for a factory.
 const NEAR: i32 = 40;
 
 /// Whether growth waits, and how many anti-armor soldiers are wanted.
-fn verdict(foe: i64, own: i64, crew: usize, near: bool) -> (bool, usize) {
+fn verdict(foe: i64, own: i64, crew: usize, near: bool, most: usize) -> (bool, usize) {
     let gap = foe - own;
     if foe < 2 * TANK && !(near && foe >= TANK) || gap < TANK {
         return (false, 0);
     }
     // Two of them cost as much as one tank and beat it.
     let wanted = (gap / TANK) as usize + usize::from(near);
-    (true, wanted.min(MOST).saturating_sub(crew))
+    (true, wanted.min(most).saturating_sub(crew))
 }
 
 fn heavy(t: &Turn, code: &str, category: &str) -> bool {
@@ -75,8 +82,30 @@ fn look(t: &Turn) -> (bool, usize, bool) {
             foe > 0 || p.factories > 0,
         );
     }
-    let (behind, wanted) = verdict(foe, own(t), t.w.count(CREW), near);
+    let most = if near && line(t) { LINE } else { MOST };
+    let (behind, wanted) = verdict(foe, own(t), t.w.count(CREW), near, most);
     (behind, wanted, near)
+}
+
+fn line(t: &Turn) -> bool {
+    t.policy.knobs.on("missile-line") && !t.policy.maritime()
+}
+
+/// Men that a full purse still pays for, whoever is ahead in tanks.
+fn spare(foe: i64, crew: usize, cash: i32) -> usize {
+    if foe < TANK || cash < RICH {
+        return 0;
+    }
+    LINE.saturating_sub(crew)
+}
+
+/// Whether the next of these men comes before every other purchase.
+pub(super) fn urgent(t: &Turn, code: &str) -> bool {
+    if !CREW.contains(&code) || !line(t) {
+        return false;
+    }
+    let (_, wanted, near) = look(t);
+    near && wanted > 0
 }
 
 /// Rival aircraft that shoot. A spy plane is no reason for flak.
@@ -126,6 +155,10 @@ pub(super) fn request(t: &Turn, p: &Production) -> Option<(u8, String)> {
         return None;
     }
     let (_, wanted, near) = look(t);
+    let rich = line(t) && spare(rival(t).0, t.w.count(CREW), t.w.cash.unwrap_or(0)) > 0;
+    if rich && wanted == 0 {
+        return next(t, p).map(|c| (206, c));
+    }
     // A radiation field kills them on the way. At the gates there is no choice.
     if wanted == 0 || !near && !crate::fronts::eruption::threats(t).is_empty() {
         return None;
@@ -151,6 +184,11 @@ pub(super) fn request(t: &Turn, p: &Production) -> Option<(u8, String)> {
     {
         return None;
     }
+    next(t, p).map(|c| (if near { 241 } else { 233 }, c))
+}
+
+/// The man that this side can train now, unless he is ordered already.
+fn next(t: &Turn, p: &Production) -> Option<String> {
     CREW.iter()
         .find(|c| {
             t.w.offers
@@ -158,7 +196,7 @@ pub(super) fn request(t: &Turn, p: &Production) -> Option<(u8, String)> {
                 .any(|a| a["kind"] == "produce" && text(a, "type") == **c)
                 && !p.requested(c)
         })
-        .map(|c| (if near { 241 } else { 233 }, (*c).to_owned()))
+        .map(|c| (*c).to_owned())
 }
 
 #[cfg(test)]
@@ -233,9 +271,13 @@ mod tests {
 
     #[test]
     fn an_even_tank_race_changes_nothing() {
-        assert_eq!(verdict(0, 0, 0, false), (false, 0));
-        assert_eq!(verdict(900, 0, 0, false), (false, 0), "a single scout");
-        assert_eq!(verdict(3_600, 3_600, 0, true), (false, 0));
+        assert_eq!(verdict(0, 0, 0, false, MOST), (false, 0));
+        assert_eq!(
+            verdict(900, 0, 0, false, MOST),
+            (false, 0),
+            "a single scout"
+        );
+        assert_eq!(verdict(3_600, 3_600, 0, true, MOST), (false, 0));
     }
 
     #[test]
@@ -247,9 +289,23 @@ mod tests {
 
     #[test]
     fn a_gap_stops_growth_and_calls_for_soldiers() {
-        assert_eq!(verdict(6_300, 1_800, 0, false), (true, 5));
-        assert_eq!(verdict(6_300, 1_800, 4, false), (true, 1));
-        assert_eq!(verdict(900, 0, 0, true), (true, 2), "it is at the gates");
-        assert_eq!(verdict(30_000, 0, 0, true).1, MOST);
+        assert_eq!(verdict(6_300, 1_800, 0, false, MOST), (true, 5));
+        assert_eq!(verdict(6_300, 1_800, 4, false, MOST), (true, 1));
+        assert_eq!(
+            verdict(900, 0, 0, true, MOST),
+            (true, 2),
+            "it is at the gates"
+        );
+        assert_eq!(verdict(30_000, 0, 0, true, MOST).1, MOST);
+    }
+
+    #[test]
+    fn a_column_at_the_gates_and_a_full_purse_call_for_a_whole_line() {
+        assert_eq!(verdict(8_100, 1_400, 4, true, LINE), (true, 4));
+        assert_eq!(verdict(30_000, 0, 0, true, LINE).1, LINE);
+        assert_eq!(spare(1_800, 2, RICH), LINE - 2);
+        assert_eq!(spare(1_800, LINE, 13_000), 0, "enough of them");
+        assert_eq!(spare(1_800, 2, RICH - 1), 0, "tanks need the money");
+        assert_eq!(spare(0, 0, 13_000), 0, "he has no tanks");
     }
 }

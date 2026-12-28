@@ -1115,6 +1115,7 @@ impl Commander {
         // Unleased drones and air scouts never count as line armor.
         members.truncate(regular);
         self.mission(t, a, &members, objective, &hubs);
+        self.divide(t, a, &members, &hubs);
         if d.operation.engaged && self.first_contact.is_none() {
             self.first_contact = Some((w.frame, self.stats.spread, self.stats.in_reach));
             self.first_contact_power = Some((self.stats.strength, self.stats.resistance));
