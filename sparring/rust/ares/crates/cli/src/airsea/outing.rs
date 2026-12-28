@@ -136,12 +136,18 @@ pub(crate) fn crew(t: &Turn) -> usize {
     if !t.policy.knobs.on("sea-oil") {
         return 0;
     }
-    open(t).len().min(CREW)
+    let sites = open(t);
+    if crate::economy::harbour::early(t) {
+        // One short trip to the next islet, and nobody for a second one.
+        return next(&sites, t.w.home, |_| 0).len();
+    }
+    sites.len().min(CREW)
 }
 
-/// Whether the boat may leave.
-fn full(aboard: usize, want: usize, waited: u32) -> bool {
-    aboard > 0 && (aboard >= want || waited >= PATIENCE)
+/// Whether the boat may leave. It gives a man who is on his way more time.
+fn full(aboard: usize, want: usize, waited: u32, coming: bool) -> bool {
+    let patience = if coming { 2 * PATIENCE } else { PATIENCE };
+    aboard > 0 && (aboard >= want || waited >= patience)
 }
 
 /// Whether the boat drives to the man. A wall of houses or a cliff can lie
@@ -167,6 +173,9 @@ impl Outing {
         let now = t.w.frame;
         let sites = open(t);
         let home = t.w.home;
+        // The first boat of all goes to the next islet. Farther ones may lie at
+        // the feet of an enemy whom nobody has seen yet.
+        let early = crate::economy::harbour::early(t);
         let men: Vec<(Actor, Object<'a>)> = t
             .ids
             .units
@@ -225,6 +234,17 @@ impl Outing {
                 since: now,
                 ..Self::default()
             };
+            // The way to the beach takes them longer than the boat needs to be
+            // built, and whoever comes first keeps the derricks.
+            if early && let Some(shore) = ferry::find_home_shore(t, home) {
+                for (id, r) in waiting {
+                    tasks.occupied.insert(id);
+                    if afar(r.pos, shore, 2) {
+                        tasks.events.push("outing_ahead");
+                        out.push((221, Intent::Route(r, berth(t, shore, r.pos, &[]), false)));
+                    }
+                }
+            }
             return;
         };
         tasks.occupied.insert(id);
@@ -233,7 +253,7 @@ impl Outing {
         }
         let still = self.step.map_or(0, |s| now.saturating_sub(s.1));
         let lode = |p: Cell| {
-            if t.policy.knobs.on("ore-colony") {
+            if t.policy.knobs.on("ore-colony") && !early {
                 crate::colony::ore_beside(t, p)
             } else {
                 0
@@ -314,8 +334,14 @@ impl Outing {
                 if trip.is_empty() {
                     return;
                 }
-                let want = reach.len().min(CREW);
-                if full(self.aboard, want, now.saturating_sub(self.since))
+                let want = if early {
+                    trip.len()
+                } else {
+                    reach.len().min(CREW)
+                };
+                let coming = t.policy.knobs.on("first-ferry")
+                    && waiting.iter().any(|(_, r)| !afar(r.pos, boat.pos, GROUP));
+                if full(self.aboard, want, now.saturating_sub(self.since), coming)
                     && crate::economy::harbour::calm(t)
                 {
                     self.phase = Phase::Sail;
@@ -344,11 +370,11 @@ impl Outing {
                 }
             }
             Phase::Sail => {
-                let Some(goal) = self
-                    .goal
-                    .filter(|g| reach.contains(g))
-                    .or_else(|| next(&reach, boat.pos, lode).first().copied())
-                else {
+                let Some(goal) = self.goal.filter(|g| reach.contains(g)).or_else(|| {
+                    next(&reach, if early { home } else { boat.pos }, lode)
+                        .first()
+                        .copied()
+                }) else {
                     // Whoever is still on board waits at home for a new place.
                     self.phase = Phase::Load;
                     self.since = now;
@@ -664,9 +690,12 @@ mod tests {
 
     #[test]
     fn the_boat_leaves_full_or_after_a_while_but_never_empty() {
-        assert!(full(3, 3, 0));
-        assert!(!full(2, 3, PATIENCE - 1));
-        assert!(full(2, 3, PATIENCE));
-        assert!(!full(0, 1, 10 * PATIENCE));
+        assert!(full(3, 3, 0, false));
+        assert!(!full(2, 3, PATIENCE - 1, false));
+        assert!(full(2, 3, PATIENCE, false));
+        assert!(!full(0, 1, 10 * PATIENCE, false));
+        // Two men stood one step from the boat when it left with the third.
+        assert!(!full(1, 3, PATIENCE, true));
+        assert!(full(1, 3, 2 * PATIENCE, true), "but not for ever");
     }
 }

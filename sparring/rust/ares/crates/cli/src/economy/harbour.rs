@@ -123,6 +123,9 @@ const RAID: [Kind; 5] = [
 const LULL: (u32, u32) = (10_000, 900);
 /// Frame in which a home island runs out of ore.
 const SPENT: u32 = 26_000;
+/// Frames up to which the first trip may be ordered, and may still leave. The
+/// first submarines come at about ten thousand.
+const DAWN: (u32, u32) = (7_000, 9_000);
 /// Last frame in which a new derrick still pays for its boat.
 const FETCH: u32 = 45_000;
 
@@ -1008,6 +1011,13 @@ fn crew(stock: i64) -> usize {
 /// but rivals bring destroyers at five thousand frames. A boat without a pack
 /// is lost, and the lab comes two minutes later.
 fn fetches(t: &Turn) -> usize {
+    if t.policy.knobs.on("first-ferry")
+        && !rush(t)
+        && t.w.count(crate::knowledge::PORT_CODES) > 0
+        && dawn(t.w.frame, last_ship(t), DAWN.0)
+    {
+        return crate::airsea::outing::crew(t);
+    }
     if rush(t)
         || !pays(t.w.frame, !t.map.atlas.wells.is_empty()) && !crate::colony::calls(t, stock(t))
         || t.w.count(crate::knowledge::PORT_CODES) == 0
@@ -1036,16 +1046,32 @@ fn escorted(f: Fleet, dry: bool) -> bool {
 /// Whether a boat gets across alone. Nobody has seen an enemy ship for a while,
 /// and the time of the first submarines is over.
 pub(crate) fn calm(t: &Turn) -> bool {
-    let last = t
-        .intel
+    let last = last_ship(t);
+    quiet(t.w.frame, last) || early(t)
+}
+
+/// Whether the first boat of all may still leave.
+pub(crate) fn early(t: &Turn) -> bool {
+    t.policy.knobs.on("first-ferry") && dawn(t.w.frame, last_ship(t), DAWN.1)
+}
+
+/// When a fighting ship of the enemy was last seen.
+fn last_ship(t: &Turn) -> Option<u32> {
+    t.intel
         .knowledge
         .contacts
         .iter()
         .filter(|c| !c.fixed && !crate::airsea::TRANSPORT.contains(&c.code.as_str()))
         .filter(|c| t.book.get(&c.code, &c.category, 0, None).naval)
         .map(|c| c.seen)
-        .max();
-    quiet(t.w.frame, last)
+        .max()
+}
+
+/// Whether the sea is still empty. The slip lies idle for three thousand frames
+/// before the lab stands, and three derricks pay for the boat and its men on
+/// the spot. One rival held all six of them before our first boat was ready.
+fn dawn(now: u32, last: Option<u32>, end: u32) -> bool {
+    now <= end && last.is_none()
 }
 
 /// Whether the storm may take all the income of ten thousand frames. As long as
@@ -1662,6 +1688,15 @@ mod tests {
         assert_eq!(cancelled(&equal, &[]), None, "nothing better waits");
         assert_eq!(cancelled(&held[..1], &[]), None, "nobody waits");
         assert_eq!(cancelled(&[], &[]), None);
+    }
+
+    #[test]
+    fn the_first_boat_leaves_before_the_first_submarine() {
+        assert!(dawn(4_400, None, DAWN.0) && dawn(8_500, None, DAWN.1));
+        assert!(!dawn(7_001, None, DAWN.0), "too late to pay before the lab");
+        assert!(!dawn(4_400, Some(4_000), DAWN.0), "somebody is out there");
+        assert!(!quiet(8_500, None), "the old rule waits for them");
+        assert!(!dawn(12_000, None, DAWN.1) && quiet(12_000, None));
     }
 
     #[test]

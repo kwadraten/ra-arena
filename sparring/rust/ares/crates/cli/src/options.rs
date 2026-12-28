@@ -192,6 +192,7 @@ pub const MODULES: &[&str] = &[
     "lane-order",
     "few-seals",
     "wake-robots",
+    "first-ferry",
     "shore-prior",
     "ore-prior",
     "ore-memory",
