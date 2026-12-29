@@ -4,6 +4,7 @@
 //! use this scene's indices as hypotheses. Only semantic hints may cross frames.
 //! The original `search` function remains available for baseline comparisons.
 use crate::{Act, Algorithm, Battle, Budget, Decision, Point, search};
+mod cohesion;
 mod engine;
 mod evidence;
 mod formation;
@@ -15,6 +16,13 @@ mod score;
 mod simulation;
 #[cfg(test)]
 mod tests;
+
+/// Optional permissions from this observation's existing front assignments.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Orders {
+    pub post: Option<Point>,
+    pub mutual_fire: bool,
+}
 
 /// No protocol aliases. Own IDs are the caller's conservative session tracks.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -230,6 +238,8 @@ pub struct Context {
     pub doctrine: bool,
     /// Caller-owned squad identity for this observation. Zero means unknown.
     pub squads: Vec<u64>,
+    pub orders: Vec<Orders>,
+    pub fire_cycles: bool,
     /// Units which may leave danger but should never be used as a shield.
     pub protected: Vec<usize>,
     pub formation: bool,
@@ -280,6 +290,8 @@ impl Default for Context {
             objectives: vec![],
             doctrine: true,
             squads: vec![],
+            orders: vec![],
+            fire_cycles: true,
             protected: vec![],
             formation: true,
             crush_crowd_min: 4,
@@ -344,6 +356,8 @@ pub struct Stats {
     /// whose relief survived a projected volley that hit the exposed unit
     /// under the same opponent response in the scripted counterfactual.
     pub rotations: usize,
+    pub unsupported_fire_cost: i64,
+    pub cohesion: [[usize; 2]; 2],
     pub rotated: usize,
     pub screened: usize,
     /// Best fully evaluated path proposed by the dedicated formation pass.

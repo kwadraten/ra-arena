@@ -321,6 +321,7 @@ pub(super) fn evidence(combat: &Combat, b: &Battle, input: &Inputs) -> p::Contex
     let links = &t.intel.knowledge.links;
     let mut c = p::Context {
         frame: t.w.frame,
+        fire_cycles: flags.on("fire-cycles") && flags.on("formation"),
         weights: weights(t, &input.objects[b.friendly..]),
         crush_crowd_min: t.policy.knobs.get(P::CrushCrowdMin),
         crush_overload_pct: t.policy.knobs.get(P::CrushOverloadPct),
@@ -361,6 +362,32 @@ pub(super) fn evidence(combat: &Combat, b: &Battle, input: &Inputs) -> p::Contex
             .and_then(|a| a.group)
             .map_or(0, u64::from);
         c.squads.push(group);
+        if let Some(f) = input.slots.get(i) {
+            let mut order = p::Orders::default();
+            if group != 0
+                && flags.on("squads")
+                && flags.on("formation")
+                && !s.air
+                && !s.naval
+                && s.primary.effect == Effect::Damage
+                && !s.primary.suicide
+                && !input.tasks.braced.contains(&f.id)
+                && let Some(job) = input.tasks.assignments.get(&f.id)
+                && !matches!(
+                    job.role,
+                    crate::fronts::Role::Withdraw | crate::fronts::Role::Scout
+                )
+            {
+                order.mutual_fire = flags.on("mutual-fire");
+                if flags.on("squad-position") && !job.hard_trade && !job.bypass {
+                    order.post = job
+                        .combat_post()
+                        .filter(|&p| t.map.atlas.inside(p))
+                        .map(point);
+                }
+            }
+            c.orders.push(order);
+        }
         if !active {
             continue;
         }

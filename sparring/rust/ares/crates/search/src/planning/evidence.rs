@@ -77,6 +77,7 @@ pub(super) struct Evidence<'a> {
     pub assets: u64,
     pub protected: u64,
     pub squads: [u64; MAX_ACTORS],
+    pub supporting: u64,
     pub objectives: [Option<ObjectiveKind>; MAX_ACTORS],
     pub cohort: [u64; MAX_ACTORS],
     pub clocks: Vec<Option<Clock>>,
@@ -101,6 +102,11 @@ impl<'a> Evidence<'a> {
         let n = b.actors.len();
         if (!c.tracks.is_empty() && c.tracks.len() != n)
             || (!c.squads.is_empty() && c.squads.len() != n)
+            || (!c.orders.is_empty() && c.orders.len() != b.menus.len())
+            || c.orders
+                .iter()
+                .filter_map(|o| o.post)
+                .any(|Point(x, y)| !(0..512 * SCALE).contains(&x) || !(0..512 * SCALE).contains(&y))
             || c.protected.len() > n
             || c.previous.len() > MAX_FRIENDS * 16
             || c.objectives.len() > n
@@ -163,6 +169,7 @@ impl<'a> Evidence<'a> {
             assets: 0,
             protected: 0,
             squads: [0; MAX_ACTORS],
+            supporting: 0,
             upper: 0,
             objectives: [None; MAX_ACTORS],
             cohort: [0; MAX_ACTORS],
@@ -470,6 +477,7 @@ impl<'a> Evidence<'a> {
             }
         }
         this.models()?;
+        this.supporting = cohesion::supporting(&this);
         Ok(this)
     }
 

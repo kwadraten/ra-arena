@@ -1615,6 +1615,14 @@ impl Assignment {
     pub(crate) fn escort(&self) -> bool {
         self.lane == expedition::ESCORT && self.role == Role::Patrol
     }
+    pub(crate) fn combat_post(&self) -> Option<Cell> {
+        // A rally slot ceases to be the objective once an intercept is released.
+        if self.intercept() && self.focus.is_some() && !self.gather {
+            None
+        } else {
+            self.station
+        }
+    }
     pub fn intercept(&self) -> bool {
         matches!(self.role, Role::Intercept | Role::Raid)
     }

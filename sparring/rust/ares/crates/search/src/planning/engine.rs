@@ -640,6 +640,10 @@ pub(super) fn run(e: &Evidence, cfg: Budget) -> Result<Forecast, &'static str> {
     let first = cap - reserve;
     engine.limit = first;
     engine.seeds();
+    let joint = super::cohesion::proposals(e, &book);
+    for root in joint.iter().flatten() {
+        engine.root(*root, Stage::Joint);
+    }
     engine.limit = (first / 3).max(engine.result.nodes);
     engine.scripts(true);
     engine.limit = (first / 2).max(engine.result.nodes);
@@ -681,6 +685,16 @@ pub(super) fn run(e: &Evidence, cfg: Budget) -> Result<Forecast, &'static str> {
         engine.pairs();
     }
     let p = engine.best;
+    for (stat, root) in engine.stats.cohesion.iter_mut().zip(joint.into_iter()) {
+        if let Some(root) = root {
+            for i in 0..e.b.menus.len() {
+                if root[i] != book.scripts[0][i] {
+                    stat[0] += 1;
+                    stat[1] += usize::from(root[i] == p.root[i]);
+                }
+            }
+        }
+    }
     engine.stats.sustained_eligible = engine.book.active.count_ones() as usize;
     engine.stats.sustained_chosen = engine.book.retained(p) as usize;
     if engine.stats.reused != 0 {

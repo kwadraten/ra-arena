@@ -373,6 +373,9 @@ pub(super) fn solve(
         "releases":stat.releases,"effects":stat.effects,"delayed":stat.delayed,"incoming":stat.incoming,"mean":stat.mean,"worst":stat.worst,
         "doctrine":[stat.quarry,stat.regroups,stat.reliefs,stat.retreats],
         "rotations":stat.rotations,"rotated":stat.rotated,"screened":stat.screened});
+    diag["unsupportedFireCost"] = json!(stat.unsupported_fire_cost);
+    diag["squadPosition"] = json!(stat.cohesion[0]);
+    diag["mutualFire"] = json!(stat.cohesion[1]);
     if stat.sustained_eligible > 0 {
         diag["sustainedEligible"] = json!(stat.sustained_eligible);
         diag["sustainedChosen"] = json!(stat.sustained_chosen);
