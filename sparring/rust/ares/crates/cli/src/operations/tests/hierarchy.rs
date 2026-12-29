@@ -86,20 +86,50 @@ fn last_force_cannot_override_water_but_may_finish_on_land() {
         }
     }
 }
+fn reinforced_column(delta: u32, replacements: usize) -> Value {
+    let mut v = state(10, 18000 + delta);
+    for i in 0..10 {
+        if delta < 64 || i < 10 - replacements {
+            v["units"][i]["x"] = json!(71 + i % 3);
+        } else {
+            v["units"][i]["id"] = json!(format!("rear{i}"));
+        }
+    }
+    v["enemies"].as_array_mut().unwrap().push(json!({"id":"extractor","owner":"red","type":"NAREFN","category":"building","x":87,"y":24,"health":100}));
+    v
+}
+
+#[test]
+fn a_partial_column_loss_replans_once_before_the_repulse_threshold() {
+    for (replacements, major) in [(4, false), (6, true)] {
+        let mut c = Bench::live();
+        let mut g = board(false);
+        for delta in [0, 16, 32, 48, 64, 80, 96] {
+            let r = c.step(&mut g, &reinforced_column(delta, replacements));
+            if delta == 0 {
+                assert!(r.events.contains(&"campaign_launch"));
+            }
+            if delta == 64 {
+                assert_eq!(r.op.impact.peak, 8100);
+                assert_eq!(r.op.impact.lost, if major { 4500 } else { 2700 });
+                assert!(!r.op.repulsed() && !r.op.pause);
+            }
+            assert_eq!(
+                r.strategy.pomcp.trigger == Some(EventTrigger::MajorBattleLoss),
+                major && delta == 64,
+                "replacements={replacements} delta={delta} {:?}",
+                r.op.impact
+            );
+        }
+    }
+}
+
 #[test]
 fn reinforcements_do_not_hide_a_failed_column_from_strategy() {
     let mut c = Bench::live();
     let mut g = board(false);
     for delta in [0, 16, 32, 48, 64, 80, 96] {
-        let mut v = state(10, 18000 + delta);
-        for i in 0..10 {
-            if delta < 64 {
-                v["units"][i]["x"] = json!(71 + i % 3);
-            } else {
-                v["units"][i]["id"] = json!(format!("rear{i}"));
-            }
-        }
-        v["enemies"].as_array_mut().unwrap().push(json!({"id":"extractor","owner":"red","type":"NAREFN","category":"building","x":87,"y":24,"health":100}));
+        let v = reinforced_column(delta, 10);
         let r = c.step(&mut g, &v);
         if delta == 0 {
             assert!(

@@ -191,6 +191,11 @@ impl Directive {
     pub(crate) fn consolidating(&self) -> bool {
         self.event == Some("consolidate")
     }
+    /// A majority loss warrants review even below the configurable
+    /// repulse threshold. Only history can order a forced withdrawal.
+    pub(crate) fn heavy_losses(&self) -> bool {
+        self.impact.peak > 0 && self.impact.lost > self.impact.peak / 2
+    }
     pub(crate) fn halted(&self) -> bool {
         self.blocked || self.pause || self.recall || self.rush_defense.is_some()
     }

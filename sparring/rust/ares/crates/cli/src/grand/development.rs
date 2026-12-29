@@ -767,8 +767,9 @@ impl Planner {
         };
         let stalled = self.stalled(t, goal);
         let losing = d.losses > d.field.max(1000) / 2;
-        a.stalled = stalled || budget.stalled > 0 || losing || operation.repulsed();
         let trigger = self.changes.observe(t, operation, &a, stalled, losing);
+        a.stalled =
+            stalled || budget.stalled > 0 || losing || trigger == EventTrigger::MajorBattleLoss;
         a.prior = if trigger == EventTrigger::None {
             self.active
         } else {

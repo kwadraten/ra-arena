@@ -11,6 +11,7 @@ pub(super) struct Changes {
     options: (bool, bool),
     danger: bool,
     loss: bool,
+    loss_wave: Option<u32>,
     stalled: bool,
     window: bool,
     labs: BTreeMap<String, usize>,
@@ -47,7 +48,15 @@ impl Changes {
                 self.labs.remove(owner);
             }
         }
-        let event = if op.repulsed() || loss && !self.loss {
+        // The deployed column and the whole army have different
+        // denominators. Reinforcements elsewhere cannot replace its losses.
+        let wave_lost = op.heavy_losses() && self.loss_wave != Some(op.waves);
+        if wave_lost {
+            self.loss_wave = Some(op.waves);
+        }
+        let event = if op.consolidating() {
+            EventTrigger::EnemyCapacityLost
+        } else if op.repulsed() || wave_lost || loss && !self.loss {
             EventTrigger::MajorBattleLoss
         } else if danger && !self.danger {
             EventTrigger::BaseUnderAttack
@@ -55,8 +64,6 @@ impl Changes {
             EventTrigger::NewEnemyTech
         } else if self.frame.is_some() && self.blocked != op.blocked {
             EventTrigger::RouteChanged
-        } else if op.consolidating() {
-            EventTrigger::EnemyCapacityLost
         } else if self.frame.is_some()
             && match (self.target, target) {
                 (Some(a), Some(b)) => a.d(b) > 64,
