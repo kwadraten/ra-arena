@@ -357,7 +357,7 @@ pub(super) fn solve(
     b: &Battle,
     budget: Budget,
     input: &Inputs,
-    bindings: &[Bindings],
+    bindings: &mut [Bindings],
     out: &mut Trace,
 ) -> Result<Decision, &'static str> {
     if !input.turn.policy.knobs.on("planning") || budget.algorithm != Algorithm::Asymmetric {
@@ -365,6 +365,19 @@ pub(super) fn solve(
     }
     let cx = evidence(combat, b, input);
     let f = p::plan(b, budget, &cx)?;
+    // AreaGuard can chase. Bind a one-step brake before recording the
+    // arbitration key so the simulation and the command describe one hold.
+    for &i in &f.brakes {
+        let Some((_, Intent::Stance(u, kind))) =
+            bindings[i].iter_mut().find(|(act, _)| *act == Act::Guard)
+        else {
+            return Err("unbound brake");
+        };
+        if !u.can("stop") {
+            return Err("illegal brake");
+        }
+        *kind = "stop";
+    }
     let stat = &f.stats;
     let mut diag = json!({"requested":budget.nodes,"nodes":f.decision.nodes,"free":f.decision.free.len(),"cap":stat.cap,"branches":stat.branches,"depth":stat.depth,"followups":stat.followups,
         "joint":stat.joint,"cache":stat.cache_hits,"duplicates":stat.duplicates,"conflicts":stat.conflicts,
@@ -373,6 +386,13 @@ pub(super) fn solve(
         "releases":stat.releases,"effects":stat.effects,"delayed":stat.delayed,"incoming":stat.incoming,"mean":stat.mean,"worst":stat.worst,
         "doctrine":[stat.quarry,stat.regroups,stat.reliefs,stat.retreats],
         "rotations":stat.rotations,"rotated":stat.rotated,"screened":stat.screened});
+    diag["march"] = json!(stat.march);
+    if !f.brakes.is_empty() {
+        diag["brakes"] = json!(f.brakes);
+    }
+    diag["unsupportedFireCost"] = json!(stat.unsupported_fire_cost);
+    diag["squadPosition"] = json!(stat.cohesion[0]);
+    diag["mutualFire"] = json!(stat.cohesion[1]);
     if stat.sustained_eligible > 0 {
         diag["sustainedEligible"] = json!(stat.sustained_eligible);
         diag["sustainedChosen"] = json!(stat.sustained_chosen);

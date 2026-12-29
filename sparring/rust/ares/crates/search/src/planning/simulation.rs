@@ -10,6 +10,7 @@ use crate::{
 mod behavior;
 mod choices;
 mod drive;
+mod fire;
 mod motion;
 mod projectiles;
 use projectiles::Volley;
@@ -20,6 +21,7 @@ mod tests;
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Events {
     pub kites: usize,
+    pub unsupported: i64,
     pub clocks: usize,
     pub delayed: usize,
     pub incoming: usize,
@@ -79,6 +81,7 @@ pub(super) struct Sim {
     crossed: u64,
     grid: [i32; 2],
     pending: Vec<Impact>,
+    fire: fire::Cover,
     calibrated: [Option<(usize, i32)>; MAX_ACTORS],
     /// Direct fire resolved during the previous interval, by victim.
     attackers: [u64; MAX_ACTORS],
@@ -143,6 +146,7 @@ impl Sim {
             hidden: 0,
             crossed: 0,
             pending: Vec::new(),
+            fire: fire::Cover::default(),
             calibrated: [None; MAX_ACTORS],
             net: 0,
             attackers: [0; MAX_ACTORS],
@@ -686,6 +690,9 @@ impl Sim {
         }
         self.release(e);
         self.exchange.survivors = self.alive & !self.hostile;
+        if tick == 2 && e.supporting != 0 && !e.c.fire_cycles {
+            self.events.unsupported = self.unsupported(e);
+        }
         if tick == 0 {
             self.opening(e, frozen, &kites);
         }
@@ -798,6 +805,7 @@ impl Sim {
             let damage = i64::from(prev - p.hp) * i64::from(b.value) * 100 / i64::from(b.full);
             let kill = if p.hp == 0 {
                 self.alive &= !bit(i);
+                self.fire.lost(i, (tick as i32 + 1) * STEP - 1);
                 destruction_bonus(b)
             } else {
                 0
@@ -809,7 +817,7 @@ impl Sim {
     }
 
     pub fn value(&self, e: &Evidence) -> i64 {
-        let mut net = self.net - self.brink(e);
+        let mut net = self.net - self.brink(e) - self.events.unsupported;
         for (i, a) in e.b.actors.iter().copied().enumerate() {
             let p = self.pieces[i];
             let side = self.side(i);

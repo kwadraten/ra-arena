@@ -387,6 +387,10 @@ pub const MODULES: &[&str] = &[
     "oil-page",
     "adaptive-opponent",
     "early-response",
+    "squad-position",
+    "mutual-fire",
+    "fire-cycles",
+    "squad-march",
 ];
 /// One bit per module.
 pub type ModuleMask = [u64; MODULES.len().div_ceil(64)];

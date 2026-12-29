@@ -1468,3 +1468,64 @@ fn escort_uses_the_confirmed_gunner_instead_of_the_empty_ifv() {
         assert!(crate::operations::assigned_power(&t, &a, id, tank).is_some());
     });
 }
+
+#[test]
+fn firing_line_paces_the_point_vehicle_without_swapping_flanks() {
+    use ares_search::planning::Orders;
+    for dx in [-1, 1] {
+        let mut v = base();
+        v["units"] = json!([
+            unit(0, "APOC", 20, 18),
+            unit(1, "APOC", 20 + 3 * dx, 19),
+            unit(2, "APOC", 20, 20)
+        ]);
+        with_map(&v, &[], |t| {
+            let make = |aim| {
+                t.w.units
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &u)| (i, t.ids.id(u), u, t.book.profile(u), aim))
+                    .collect::<Vec<_>>()
+            };
+            let mut orders = [Orders::default(); 3];
+            firing_line(&make(Cell(20, 19)), &mut orders);
+            assert!(orders.iter().all(|o| o.line.is_none()));
+            let mut slots = make(Cell(20 + 12 * dx, 19));
+            slots.reverse();
+            firing_line(&slots, &mut orders);
+            let [top, tip, bottom] = orders.map(|o| o.line.unwrap());
+            assert!(tip.lead && !top.lead && !bottom.lead);
+            assert_eq!(tip.step, point(Cell(20 + 3 * dx, 19)));
+            assert!(top.spread.1 < 18 * SCALE && bottom.spread.1 > 20 * SCALE);
+            assert!((top.step.0 - 20 * SCALE) * dx > 0 && top.step.0 == bottom.step.0);
+        });
+    }
+}
+
+#[test]
+fn no_advance_script_can_take_a_withdrawal_escort_or_hard_trade() {
+    for role in [
+        Role::Withdraw,
+        Role::Scout,
+        Role::Patrol,
+        Role::Rally,
+        Role::Cover,
+        Role::Raid,
+        Role::Blockade,
+    ] {
+        assert!(!Assignment::new(role, TARGET, 0, 0).advancing());
+    }
+    let mut job = Assignment::new(Role::Intercept, TARGET, 0, 0);
+    job.focus = Some(TARGET);
+    job.station = Some(HOME);
+    assert!(job.advancing());
+    assert_eq!(job.combat_post(), None);
+    job.gather = true;
+    assert_eq!(job.combat_post(), Some(HOME));
+    assert!(!job.advancing());
+    job.gather = false;
+    job.hard_trade = true;
+    assert!(!job.advancing());
+    job.hard_trade = false;
+    assert!(job.advancing());
+}

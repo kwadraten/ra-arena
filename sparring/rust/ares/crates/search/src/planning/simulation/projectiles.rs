@@ -126,6 +126,7 @@ impl Sim {
         if rounds == 0 {
             return;
         }
+        self.direct_hit(e, i, j, due, rounds * h.damage, loss[j]);
         loss[j] += rounds * h.damage;
         if !e.receivers.is_empty() {
             self.receive(e, i, j, due, loss);
@@ -254,6 +255,12 @@ impl Sim {
     /// Include arrivals strictly inside the final interval. No new orders,
     /// movement, or fresh fire after the last 16-frame decision.
     pub(in crate::planning) fn finish(&mut self, e: &Evidence) {
+        self.last_arrivals(e);
+        if e.c.fire_cycles && e.supporting != 0 {
+            self.events.unsupported = self.fire.cost(e);
+        }
+    }
+    fn last_arrivals(&mut self, e: &Evidence) {
         let end = CYCLES as i32 * STEP;
         if self.pending.iter().all(|p| p.due >= end) {
             return;
@@ -299,6 +306,7 @@ impl Sim {
                 let j = p.target;
                 if self.alive & !(self.warped | self.aloft | self.hidden) & bit(j) != 0 {
                     hit = true;
+                    self.direct_hit(e, i, j, p.due, p.damage, loss[j]);
                     loss[j] += p.damage;
                     if !e.receivers.is_empty() {
                         self.receive(e, i, j, p.due, loss);
