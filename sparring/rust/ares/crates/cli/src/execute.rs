@@ -198,53 +198,95 @@ pub fn resolve(w: &World, mut plan: Plan) -> Vec<String> {
 pub enum Issued {
     Move(Cell),
     March(Cell, bool),
+    Guard,
+    Stop,
+    Fire(Option<Cell>),
     Other,
 }
 pub type Dispatch = std::collections::BTreeMap<ares_tasks::Actor, Issued>;
+impl Issued {
+    /// A command issued by a different controller can be evasive. Only
+    /// count it toward this column if its first leg really closes distance.
+    pub(crate) fn advances(self, from: Cell, goal: Cell, foreign: bool) -> bool {
+        match self {
+            Self::March(step, _) => !foreign || step.d(goal) < from.d(goal),
+            Self::Fire(Some(p)) => p.d(goal) <= 22 * 22,
+            _ => false,
+        }
+    }
+}
+
 pub fn dispatched(t: &crate::combat::Turn, orders: &[String]) -> Dispatch {
+    receipts(
+        t.w,
+        orders,
+        t.ids.units.iter().map(|(&id, &unit)| (id, unit)),
+    )
+}
+
+/// Decode the final command (including any path expansion) once for each
+/// recipient. Ignore old ticks even if the engine has reused an alias.
+pub(crate) fn receipts<'a>(
+    w: &World,
+    orders: &[String],
+    units: impl IntoIterator<Item = (ares_tasks::Actor, Object<'a>)>,
+) -> Dispatch {
     use std::collections::BTreeMap;
+    let hostile = |id: &str| w.targets.get(id).filter(|o| w.enemy(o.id)).map(|o| o.pos);
     let mut dynamic = BTreeMap::new();
     let mut candidates = BTreeSet::new();
     for token in orders {
-        if !token.starts_with("r:") {
+        let Some(request) = token.strip_prefix("r:") else {
             candidates.insert(token.as_str());
             continue;
+        };
+        let mut fields = request.split(':');
+        if fields.next().and_then(|s| s.parse::<u32>().ok()) != Some(w.tick) {
+            continue;
         }
-        let mut fields = token.split(':').skip(2);
         let (Some(kind), Some(alias)) = (fields.next(), fields.next()) else {
             continue;
         };
-        if kind == "superweapon" {
-            continue;
-        }
-        let mut sent = Issued::Other;
-        if matches!(
-            kind,
-            "march" | "attack_march" | "march_path" | "attack_march_path"
-        ) && let (Some(x), Some(y)) = (fields.next(), fields.next())
-            && let (Ok(x), Ok(y)) = (x.parse(), y.parse())
-        {
-            sent = Issued::March(
-                Cell(x, y),
-                matches!(kind, "attack_march" | "attack_march_path"),
-            );
-        }
-        dynamic.insert(alias, sent);
+        let cmd = match kind {
+            "superweapon" => continue,
+            "march" | "attack_march" | "march_path" | "attack_march_path" => {
+                let mut coord = || {
+                    fields
+                        .next()
+                        .and_then(|s| s.parse::<i32>().ok())
+                        .filter(|v| (0..512).contains(v))
+                };
+                let (Some(x), Some(y)) = (coord(), coord()) else {
+                    continue;
+                };
+                Issued::March(Cell(x, y), kind.starts_with("attack_"))
+            }
+            "guard" => Issued::Guard,
+            "stop" => Issued::Stop,
+            "attack_move_target" => Issued::Fire(fields.next().and_then(hostile)),
+            _ => Issued::Other,
+        };
+        dynamic.insert(alias, cmd);
     }
     let mut result = Dispatch::new();
     if dynamic.is_empty() && candidates.is_empty() {
         return result;
     }
-    for (&id, &u) in &t.ids.units {
+    for (id, u) in units {
         if let Some(&cmd) = dynamic.get(u.id) {
             result.insert(id, cmd);
         } else if !candidates.is_empty()
-            && let Some(a) = t.w.actions(u).find(|a| candidates.contains(text(a, "id")))
+            && let Some(action) = w.actions(u).find(|a| candidates.contains(text(a, "id")))
         {
-            let cmd = if a["kind"] == "move" {
-                Cell::at(a).map_or(Issued::Other, Issued::Move)
-            } else {
-                Issued::Other
+            let cmd = match text(action, "kind") {
+                "move" => Cell::at(action).map_or(Issued::Other, Issued::Move),
+                "attack" => Issued::Fire(hostile(text(action, "target"))),
+                "force_attack" => {
+                    Issued::Fire(hostile(text(action, "target")).or_else(|| Cell::at(action)))
+                }
+                "guard" => Issued::Guard,
+                "stop" => Issued::Stop,
+                _ => Issued::Other,
             };
             result.insert(id, cmd);
         }

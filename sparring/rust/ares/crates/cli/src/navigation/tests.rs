@@ -454,7 +454,7 @@ fn a_dangerous_only_way_out_is_not_a_wall_or_an_excuse_to_cut_a_corner() {
         nav.history.mark(Cell(4, 5), 0, 2);
         let u = t.w.units[0];
         assert_eq!(nav.route(t, u, to, RouteKind::Retreat), Some(to));
-        nav.cells[index(Cell(3, 5)).unwrap()].obstruction = true;
+        nav.mark(Cell(3, 5)).unwrap().obstruction = true;
         assert_eq!(nav.exit_step(t, u, to), None);
     });
 }
@@ -721,4 +721,60 @@ fn runtime_island_detection_and_connected_land_counterexample() {
             "connected starts must never trigger island"
         );
     }
+}
+
+#[test]
+fn deployment_reads_the_live_navigation_grid_and_releases_old_pressure() {
+    let p = Cell(11, 7);
+    let mut nav = Navigation::default();
+    let mut v = view();
+    let mut map = Geography::default();
+    assert_eq!(nav.influence().ground(p), Some(0));
+    with(&mut map, &v, |t| nav.update(t));
+    nav.field(p, 4, true, false, false);
+    nav.mark(Cell(12, 7)).unwrap().obstruction = true;
+    let old = nav.influence();
+    assert!(Rc::ptr_eq(&old.0, &nav.cells));
+    assert_eq!(old.ground(p), Some(24));
+    assert_eq!(old.ground(Cell(12, 7)), None);
+    assert_eq!(old.ground(Cell(-1, 7)), None);
+    v["frame"] = json!(16);
+    with(&mut map, &v, |t| nav.update(t));
+    assert_eq!(nav.influence().ground(p), Some(0));
+    assert_eq!(nav.influence().ground(Cell(12, 7)), Some(0));
+    assert_eq!(old.ground(p), Some(24));
+}
+
+#[test]
+fn defensive_post_steps_out_of_the_same_fire_seen_by_routes() {
+    let mut map = grid(
+        json!((0..48).map(|y| [y, 0, 64, 67, 0]).collect::<Vec<_>>()),
+        Cell(50, 20),
+    );
+    let mut v = view();
+    v["buildings"] = json!([{"id":"yard","type":"NACNST","category":"building","x":16,"y":20}]);
+    v["rally"] = json!([16, 20]);
+    with(&mut map, &v, |t| {
+        let enemy = Cell(50, 20);
+        let ideal = crate::fronts::defense_line(t, enemy);
+        let mut nav = Navigation::default();
+        nav.update(t);
+        for _ in 0..6 {
+            nav.field(ideal, 1, true, false, false);
+        }
+        let mut intel = Intel::read(t.w, t.book, t.policy);
+        intel.influence = nav.influence();
+        let guarded = crate::fronts::defense_line(
+            &Turn {
+                intel: &intel,
+                ..*t
+            },
+            enemy,
+        );
+        assert!(
+            ideal.d(guarded) > 1 && ideal.d(guarded) <= 36,
+            "{ideal:?} {guarded:?}"
+        );
+        assert_eq!(intel.ground_cost(guarded), Some(0));
+    });
 }

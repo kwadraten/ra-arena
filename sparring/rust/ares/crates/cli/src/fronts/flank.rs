@@ -194,7 +194,9 @@ impl Commander {
     /// Takes the soldiers of the second line out of `members`.
     pub(super) fn flank(&mut self, t: &Turn, a: &mut Activity, members: &mut Vec<Member>) {
         let now = t.w.frame;
-        if !t.policy.knobs.on("two-lines")
+        let limit = t.intel.directive.raid_limit();
+        if limit == 0
+            || !t.policy.knobs.on("two-lines")
             || now <= wave::LATE
             || self.wave == wave::Wave::March
             || self.rung.is_some_and(|f| now.saturating_sub(f) <= 160)
@@ -212,7 +214,7 @@ impl Commander {
             .network
             .refresh(t.map, t.w.home, seat, now, Perimeter::observe(t, seat));
         if let Some(strike) = &self.second.strike {
-            if strike.seat != seat {
+            if strike.seat != seat || strike.team.len() > limit {
                 self.second.cancel(a);
                 return;
             }
@@ -267,6 +269,9 @@ impl Commander {
             home.guards_ground() && (army.len() == 0 || holds(home.against(&army).0))
         };
         let attacks = |size| {
+            if size > limit {
+                return (0, 0);
+            }
             let team = &body[body.len() - size..];
             let (odds, left, damage) =
                 add(Force::default(), team).assault(&guard, |s| demolition(s.hit(&site)));
@@ -276,7 +281,11 @@ impl Commander {
                 (0, 0)
             }
         };
-        let Some((hold, odds, left)) = split(body.len(), defends, attacks) else {
+        let Some((hold, odds, left)) = split(
+            body.len(),
+            |n| n >= body.len().saturating_sub(limit) && defends(n),
+            attacks,
+        ) else {
             return;
         };
         let team = &body[hold..];
@@ -575,6 +584,8 @@ mod continuity {
                 let ids = registry.advance(t.w, &book);
                 let mut intel = Intel::read(t.w, &book, t.policy);
                 Memory::default().observe(t.w, t.map, &book, &mut intel, t.policy);
+                // This identity/formation test explicitly funds the eight-member flank.
+                intel.directive.raids = 8;
                 let observed = Turn {
                     ids: &ids,
                     intel: &intel,

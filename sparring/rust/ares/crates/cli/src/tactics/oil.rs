@@ -168,6 +168,23 @@ fn prospect(t: &Turn, site: Cell, engineer: Stats, grant: bool) -> Option<Lot> {
     })
 }
 
+// 地图只提供侦察目的地。招聘还需要本步可见的中立油井和陆路入口。
+fn hire_site(
+    w: &crate::world::World,
+    book: &crate::rules::Book,
+    site: Cell,
+    reachable: bool,
+) -> bool {
+    reachable
+        && w.targets.values().any(|e| {
+            if e.pos != site || e.hp == Some(0) || w.enemy(e.id) || book.kind(e.code) != Kind::Oil {
+                return false;
+            }
+            let s = book.get(e.code, "building", 0, None);
+            s.capturable && s.frequency > 0 && s.income > 0
+        })
+}
+
 impl Claims {
     pub(super) fn resting(&self, p: Cell) -> bool {
         self.rest.contains_key(&p) || self.running.values().any(|r| r.site == p)
@@ -235,6 +252,7 @@ impl Claims {
             return 0;
         }
         let local = home_oil_opening(t);
+        let wealth = t.policy.megawealth();
         let mut sites: Vec<Cell> = t
             .map
             .atlas
@@ -267,7 +285,7 @@ impl Claims {
                 }
             }
         } else if t.policy.maritime() {
-            if t.map.has_observed_terrain(w.home) {
+            if wealth || t.map.has_observed_terrain(w.home) {
                 for e in w.targets.values() {
                     if !w.enemy(e.id) && t.book.kind(e.code) == Kind::Oil {
                         sites.push(e.pos);
@@ -276,13 +294,13 @@ impl Claims {
             }
             sites.sort_unstable();
             sites.dedup();
-            if sites.is_empty() {
+            if sites.is_empty() && !wealth {
                 return 0;
             }
         }
         let captured = self.advance(t, a);
         if sites.is_empty()
-            || w.frame > 28000 && self.running.is_empty()
+            || !wealth && w.frame > 28000 && self.running.is_empty()
             || w.units.len() > 512
             || w.bases.len() > 256
             || t.intel.directive.trade.active()
@@ -302,9 +320,21 @@ impl Claims {
                         .then(|| t.book.get(code, "infantry", 0, None))
                 })
             });
+        // 兵营忙碌时仍可评估已见机会，实际招聘必须另有本步报价。
+        let engineer = engineer.or_else(|| {
+            if !wealth {
+                return None;
+            }
+            t.book
+                .codes_of_role(UnitRole::Engineer)
+                .iter()
+                .map(|code| t.book.get(code, "infantry", 0, None))
+                .find(|s| s.engineer && s.price > 0 && s.speed > 0)
+        });
         let Some(stats) = engineer else {
             return captured;
         };
+        let mut hireable = BTreeSet::new();
         let mut lots = Vec::new();
         for site in sites.into_iter().take(32) {
             if w.bases
@@ -323,7 +353,25 @@ impl Claims {
                 continue;
             }
             if let Some(lot) = prospect(t, site, stats, !self.spent.contains(&site)) {
-                lots.push(lot);
+                let live = wealth
+                    && !self.confirmed.contains_key(&site)
+                    && hire_site(
+                        w,
+                        t.book,
+                        site,
+                        t.map.has_terrain() && t.map.land_reachable(lot.door),
+                    );
+                if live {
+                    hireable.insert(site);
+                }
+                // 后期允许重新建立收入，但不重启漫无目标的地图巡查。
+                if !wealth
+                    || w.frame <= 28000
+                    || live
+                    || self.running.values().any(|j| j.site == site)
+                {
+                    lots.push(lot);
+                }
             }
         }
         self.running
@@ -341,14 +389,14 @@ impl Claims {
         let has_local_lot = !island || lots.iter().any(|l| t.map.land_reachable(l.site));
         let econ_ready =
             w.count_codes(t.book.codes_of_kind(Kind::Refinery)) > 0 || t.policy.megawealth();
-        if w.frame <= 28000
+        if (wealth || w.frame <= 28000)
             && a.forward.is_none()
             && w.count_codes(t.book.codes_of_kind(Kind::ConYard)) > 0
             && econ_ready
-            && (has_local_lot || has_ferry)
+            && (has_local_lot || has_ferry || !hireable.is_empty())
             && a.rear_alarm.is_none()
         {
-            a.oil_jobs = lots.len().min(LIMIT);
+            a.oil_jobs = (if wealth { hireable.len() } else { lots.len() }).min(LIMIT);
         }
         for (&id, &u) in &t.ids.units {
             if !t.book.has_role(u.code, UnitRole::Engineer)
@@ -363,7 +411,7 @@ impl Claims {
             if !self.running.contains_key(&id)
                 && (local && u.pos.d(w.home) > 12 * 12
                     || self.running.len() >= LIMIT
-                    || w.frame > 28000
+                    || !wealth && w.frame > 28000
                     || w.actions(u).any(|q| {
                         q["kind"] == "capture"
                             && w.targets.get(text(q, "target")).is_some_and(|e| {
@@ -403,6 +451,7 @@ impl Claims {
                 .min_by_key(|l| {
                     (
                         self.running.get(&id).is_none_or(|j| j.site != l.site),
+                        wealth && !hireable.contains(&l.site),
                         -l.net + 5 * i64::from(l.site.d(u.pos).isqrt()),
                         l.site,
                     )

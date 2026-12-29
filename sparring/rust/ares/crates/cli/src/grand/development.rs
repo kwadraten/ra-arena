@@ -1,5 +1,6 @@
 //! Price strategic projects from this seat's actual queues. Long-run
 //! scenarios remain priors; only an offered root can request production.
+use crate::operations::Directive as Operation;
 use crate::{
     combat::Turn,
     economy::*,
@@ -13,7 +14,9 @@ use crate::{
     world::*,
 };
 use ares_strategy::outlook::{self, Goal, Input, PERIOD, Plan, Project};
+use ares_strategy::pomcp::EventTrigger;
 use serde_json::{Value, json};
+mod changes;
 
 #[derive(Debug, Clone)]
 pub struct Decision {
@@ -76,6 +79,7 @@ impl Decision {
           "evpi":self.reaction.evpi,
           "pomcpRoot":format!("{:?}",self.pomcp.best_root),
           "pomcpSims":self.pomcp.simulations,
+          "trigger":self.pomcp.trigger.map(|e|format!("{e:?}")),
           "candidates":plan.roots.iter().map(|r|json!([format!("{:?}",r.path[0]),r.value,r.low,r.outcomes,format!("{:?}",r.maneuvers[0])])).collect::<Vec<_>>()}),
         )
     }
@@ -87,6 +91,7 @@ struct Request {
 }
 #[derive(Default)]
 pub struct Planner {
+    changes: changes::Changes,
     active: Option<Goal>,
     since: u32,
     focus: Option<Cell>,
@@ -256,7 +261,7 @@ struct Projects {
     capacity: i32,
 }
 impl Projects {
-    fn from(t: &Turn, m: &Investment, b: &Outlook, p: &Production) -> Self {
+    fn from(t: &Turn, m: &Investment, b: &Outlook, p: &Production, operation: &Operation) -> Self {
         let mut x = Self::default();
         let w = t.w;
         let Some(family) = YARD.iter().position(|&y| w.count(&[y]) > 0) else {
@@ -349,7 +354,7 @@ impl Projects {
         }
         let counter = t.intel.directive.counter;
         let siege = t.policy.knobs.on("siege-shift")
-            && (t.intel.directive.operation.siege_pressure()
+            && (operation.siege_pressure()
                 || t.intel
                     .targets
                     .iter()
@@ -502,6 +507,7 @@ impl Planner {
         &self.last_reaction
     }
 
+    #[cfg(test)]
     pub fn last_pomcp(&self) -> &ares_strategy::pomcp::PomcpPlan {
         &self.last_pomcp
     }
@@ -569,10 +575,17 @@ impl Planner {
         market: &Investment,
         b: &Outlook,
         production: &Production,
+        operation: &Operation,
     ) -> Decision {
         let d = &t.intel.directive;
         let w = t.w;
         let flags = t.policy.knobs;
+        if self.changes.discontinuous(w.frame) {
+            self.changes = Default::default();
+            self.focus = None;
+            self.active = None;
+            self.pomcp = Default::default();
+        }
         let (tracked, admission, completed, failed) = self.reconcile(w.frame, production);
         let feedback = Decision {
             tracked,
@@ -590,6 +603,9 @@ impl Planner {
             || market.selling
         {
             self.active = None;
+            self.changes = Default::default();
+            self.pomcp = Default::default();
+            self.focus = None;
             self.last_allocation = Default::default();
             self.last_reaction = Default::default();
             self.last_pomcp = Default::default();
@@ -600,7 +616,7 @@ impl Planner {
             // allocation or reaction state; resume when the trade ends.
             return feedback;
         }
-        let mut projects = Projects::from(t, market, b, production);
+        let mut projects = Projects::from(t, market, b, production, operation);
         for (i, code) in projects.codes.iter().enumerate() {
             if self.request.is_some()
                 || self
@@ -611,7 +627,9 @@ impl Planner {
             }
         }
         let contacts = &t.intel.knowledge;
-        let owner = d.objective.and_then(|q| {
+        // Price the same ground objective that the campaign evaluated.
+        let goal = operation.goal.or(d.objective);
+        let owner = goal.and_then(|q| {
             t.intel
                 .targets
                 .iter()
@@ -654,8 +672,6 @@ impl Planner {
             .sum::<i64>()
             .saturating_sub(i64::from(a.enemy_field))
             / 5);
-        let goal = d.objective;
-        let operation = &d.operation;
         let fronts = operation
             .sector
             .or(b.frontier)
@@ -698,7 +714,8 @@ impl Planner {
                 .unwrap_or(1600)
                 .min(3600);
             a.relief = (a.enemy_capacity * a.travel.min(PERIOD) / PERIOD).min(100000);
-            a.can_attack = (operation.required == 0 || operation.ready || operation.assault)
+            a.can_attack = operation.attack_feasible()
+                && !d.phase.holding()
                 && visible
                 && a.target_value > 0
                 && d.core >= 2
@@ -724,7 +741,9 @@ impl Planner {
             });
             cap(d.position.control(q, i64::from(supply.min(8000)))).min(11000)
         });
-        a.can_contain = a.contest > 0
+        a.can_contain = !d.phase.holding()
+            && !operation.halted()
+            && a.contest > 0
             && d.core >= 3
             && flags.on("fronts")
             && flags.on("containment")
@@ -741,13 +760,20 @@ impl Planner {
             .map(|s| i64::from(crate::valuation::strength(s, 100)))
             .sum());
         a.projects = projects.items;
-        a.prior = self.active;
         a.switch_cost = if w.frame.saturating_sub(self.since) < 320 {
             220
         } else {
             40
         };
-        a.stalled = self.stalled(t, goal) || budget.stalled > 0 || d.losses > d.field.max(1000) / 2;
+        let stalled = self.stalled(t, goal);
+        let losing = d.losses > d.field.max(1000) / 2;
+        a.stalled = stalled || budget.stalled > 0 || losing || operation.repulsed();
+        let trigger = self.changes.observe(t, operation, &a, stalled, losing);
+        a.prior = if trigger == EventTrigger::None {
+            self.active
+        } else {
+            None
+        };
         a.weights = if flags.on("bayesian-intel")
             && let Some(p) = pro
             && !p.belief.hypotheses.is_empty()
@@ -768,10 +794,10 @@ impl Planner {
         if market.imminent {
             a.weights[1] = 10;
         }
-        if flags.on("timing-windows") && d.operation.timing.urgency_bps > 0 {
+        if flags.on("timing-windows") && operation.timing.urgency_bps > 0 {
             a.urgency = a
                 .urgency
-                .max((i64::from(d.operation.timing.urgency_bps) / 3).min(4000) as i32);
+                .max((i64::from(operation.timing.urgency_bps) / 3).min(4000) as i32);
         }
         let Some(report) = outlook::plan(&a) else {
             self.last_allocation = Default::default();
@@ -789,18 +815,7 @@ impl Planner {
             (Default::default(), 1.0, Default::default());
         let reaction = Default::default();
         let pomcp = if flags.on("strategic-pomcp") {
-            use ares_strategy::pomcp::{EventTrigger, SearchInput};
-            let trigger = if a.pressure > 0 {
-                EventTrigger::BaseUnderAttack
-            } else if a.stalled {
-                EventTrigger::MajorBattleLoss
-            } else if operation.timing.urgency_bps >= 7_000 {
-                EventTrigger::WindowOpened
-            } else if pro.is_some_and(|p| p.observed_labs > 0) {
-                EventTrigger::NewEnemyTech
-            } else {
-                EventTrigger::None
-            };
+            use ares_strategy::pomcp::SearchInput;
             let belief = pro.map(|p| &p.belief).cloned().unwrap_or_default();
             self.pomcp.search(
                 &SearchInput {

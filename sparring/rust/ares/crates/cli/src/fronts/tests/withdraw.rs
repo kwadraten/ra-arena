@@ -348,7 +348,8 @@ fn accepted_neighboring_retreat_is_protected_through_the_strike_window() {
             } else {
                 vec![]
             };
-            c.retreat.submitted(t, &a, &orders);
+            c.retreat
+                .submitted(t, &a, &crate::execute::dispatched(t, &orders));
         });
         v["frame"] = json!(4816);
         with_map(&v, &[], |t| {
@@ -418,7 +419,8 @@ fn partial_map_short_legs_and_another_retreating_tank_do_not_count_as_relief() {
                         .insert(id, Assignment::new(Role::Withdraw, Cell(10, 18), i, 5));
                     orders.push(format!("r:300:march:{}:{}:20", u.id, u.pos.0 - 1));
                 }
-                c.retreat.submitted(&t, &a, &orders);
+                c.retreat
+                    .submitted(&t, &a, &crate::execute::dispatched(&t, &orders));
                 return;
             }
             apply(&mut c, &t, &mut a);
@@ -511,7 +513,10 @@ fn only_the_actual_covering_shooter_must_restart_the_march_next_tick() {
         c.submitted(
             t,
             &a,
-            &["shot-a".into(), "elsewhere".into(), "other-duty".into()],
+            &crate::execute::dispatched(
+                t,
+                &["shot-a".into(), "elsewhere".into(), "other-duty".into()],
+            ),
         );
         assert_eq!(c.routes.len(), 3);
         assert!(!c.routes.contains_key(&t.ids.id(t.w.units[0])));

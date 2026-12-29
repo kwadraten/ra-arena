@@ -1515,6 +1515,10 @@ impl Book {
             None,
         )
     }
+    pub fn uses_price_priors(&self) -> bool {
+        self.entries.is_empty() && !self.live.values().any(|q| q.price.is_some())
+    }
+
     pub fn get(&self, code: &str, category: &str, rank: i32, rider: Option<&str>) -> Stats {
         let mut s = self.raw(code, category, rank, rider);
         if let Some(q) = self.live.get(code) {

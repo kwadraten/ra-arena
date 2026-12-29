@@ -66,6 +66,10 @@ pub(super) struct Retry {
     pub wave_failures: u32,
 }
 impl Record {
+    pub(super) fn cancel(&mut self) {
+        self.attempt = None;
+    }
+
     pub fn focus(&self) -> Option<Focus<'_>> {
         self.attempt.as_ref().map(|v| Focus {
             pos: v.pos,
@@ -236,7 +240,7 @@ impl Record {
             }
             return;
         }
-        if !d.assault || orders == 0 || power == 0 {
+        if !d.allocation.now.assault || orders == 0 || power == 0 {
             return;
         }
         let Some(pos) = d.goal else {

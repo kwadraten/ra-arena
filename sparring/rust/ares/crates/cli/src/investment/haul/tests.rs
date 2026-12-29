@@ -187,6 +187,79 @@ fn the_yard_arrives_with_the_money_for_a_gun_when_somebody_may_come() {
 }
 
 #[test]
+fn a_place_from_the_map_book_gets_its_gun_before_anybody_is_seen() {
+    let page = Some((Cell(92, 125), Cell(79, 122)));
+    assert!(booked(page, Cell(79, 122)) && booked(page, Cell(82, 126)));
+    assert!(!booked(page, Cell(92, 140)), "another place");
+    assert!(!booked(None, Cell(79, 122)), "no page for this map");
+}
+
+#[test]
+fn the_first_gun_stands_before_the_new_yard_and_not_at_the_old_houses() {
+    let (yard, foe) = (Cell(79, 122), Cell(88, 34));
+    let front = guard_post(yard, Some(foe), Cell(79, 117));
+    assert!(front < guard_post(yard, Some(foe), Cell(79, 127)), "behind");
+    let old = guard_post(yard, Some(foe), Cell(85, 157));
+    assert!(old >= 9_000 && front < 300, "{front} {old}");
+    assert_eq!(guard_post(yard, None, yard), 0, "nobody is known");
+
+    let v = {
+        let mut v = board();
+        v["buildings"] =
+            json!([{"id":"y","type":"NACNST","category":"building","x":48,"y":24,"health":100}]);
+        v
+    };
+    scenario(&v, 100, true, None, |t, i, _, _| {
+        let (near, far) = (Cell(50, 24), Cell(14, 24));
+        assert_eq!(i.landing_site(t, "NALASR", far), 0, "no yard has landed");
+        i.haul.post = Some((Cell(48, 24), t.w.frame));
+        assert!(i.landing_site(t, "NALASR", near) + 3_000 < i.landing_site(t, "NALASR", far));
+        assert_eq!(i.landing_site(t, "NAPOWR", far), 0, "only the gun");
+    });
+}
+
+#[test]
+fn a_late_gun_keeps_its_place_until_it_stands_or_nobody_builds_it() {
+    let mut v = board();
+    let yard = json!({"id":"y","type":"NACNST","category":"building","x":48,"y":24,"health":100});
+    let gun = json!({"id":"g","type":"NALASR","category":"building","x":50,"y":26,"health":100});
+    v["buildings"] = json!([yard]);
+    let waits = |v: &Value, age: u32| {
+        let mut left = false;
+        scenario(v, 100, true, None, |t, i, a, _| {
+            i.haul.post = Some((Cell(48, 24), t.w.frame - age));
+            i.track_haul(t, a);
+            left = i.haul.post.is_some();
+        });
+        left
+    };
+    assert!(waits(&v, LATE - 16), "it is still on the way");
+    assert!(!waits(&v, LATE), "nobody built it");
+    v["buildings"] = json!([yard, gun]);
+    assert!(!waits(&v, 16), "it stands");
+}
+
+#[test]
+fn a_finished_gun_waits_for_an_enemy_but_not_where_a_yard_has_just_landed() {
+    let mut v = board();
+    v["buildings"] =
+        json!([{"id":"y","type":"NACNST","category":"building","x":48,"y":24,"health":100}]);
+    v["production"] = json!([{"type":"NALASR","category":"defense","state":"ready"}]);
+    v["enemies"] = json!([]);
+    let kept = |landing: Option<Cell>| {
+        let mut kept = false;
+        scenario(&v, 100, true, None, |t, _, a, _| {
+            a.landing = landing;
+            crate::takeover::Manager::default().plan(t, a, &mut Vec::new());
+            kept = a.reserve;
+        });
+        kept
+    };
+    assert!(kept(None));
+    assert!(!kept(Some(Cell(48, 24))));
+}
+
+#[test]
 fn the_purse_is_only_kept_on_the_last_part_of_the_way() {
     assert!(saves(Leg::Travel, SAVING, true) && !saves(Leg::Travel, SAVING + 1, true));
     assert!(saves(Leg::Unpack, 9_999, true) && saves(Leg::Settle, 0, true));

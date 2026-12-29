@@ -67,6 +67,7 @@ pub(super) fn with_map(v: &Value, options: &[&str], test: impl FnOnce(&Turn)) {
 /// Exercise the observation, battle model, route choice and strike together.
 #[derive(Default)]
 struct RaidFixture {
+    budget: Option<usize>,
     commander: Commander,
     alarm: bool,
     memory: crate::memory::Memory,
@@ -95,6 +96,7 @@ impl RaidFixture {
         with_map(&v, options, |t| {
             let mut intel = Intel::read(t.w, t.book, t.policy);
             intel.directive = t.intel.directive.clone();
+            intel.directive.raids = self.budget.unwrap_or(9);
             self.memory
                 .observe(t.w, t.map, t.book, &mut intel, t.policy);
             let ids = self.registry.advance(t.w, t.book);
@@ -266,7 +268,7 @@ fn cleared_seat_pursues_a_visible_survivor_even_without_shroud() {
             op.required = 4;
             op.goal = Some(TARGET);
             op.tank = Some(initial.book.profile(initial.w.units[0]));
-            op.assault = true;
+            op.allocation.now.assault = true;
             op.advancing = true;
             let t = Turn {
                 intel: &intel,
@@ -337,7 +339,7 @@ fn cleared_seat_sweeps_only_after_losing_building_contact() {
             op.required = 4;
             op.goal = Some(TARGET);
             op.tank = Some(initial.book.profile(initial.w.units[0]));
-            op.assault = true;
+            op.allocation.now.assault = true;
             op.advancing = true;
             let t = Turn {
                 intel: &intel,
@@ -402,7 +404,7 @@ fn several_ready_columns_advance_on_distinct_legs_and_exclude_reserved_actors() 
         let mut out = vec![];
         c.march(t, &a, &mut out);
         let orders = resolve(t.w, out);
-        c.submitted(t, &a, &orders);
+        c.submitted(t, &a, &crate::execute::dispatched(t, &orders));
         let destinations = orders
             .iter()
             .filter(|o| o.contains("attack_march"))
@@ -1367,7 +1369,7 @@ fn field_detail_shares_one_force_budget_with_the_main_front() {
         assert!(!a.assignments.contains_key(&reserved));
         let guards = a.assignments.values().filter(|o| o.escort()).count();
         assert!(guards > 0 && guards < v["units"].as_array().unwrap().len());
-        assert_eq!(guards, op.split.escort);
+        assert_eq!(guards, op.allocation.now.escort);
 
         // Firing suppresses another march, but the gun still protects the
         // column. Actual disengagement ends that commitment.
@@ -1409,7 +1411,7 @@ fn recall_releases_a_field_request_without_falling_back_to_a_convoy() {
             &a,
         );
         let op = &intel.directive.operation;
-        assert!(op.recall && op.escort.is_none() && op.split.escort == 0);
+        assert!(op.recall && op.escort.is_none() && op.allocation.now.escort == 0);
         a.race = None;
         Commander::default().plan(
             &Turn {
@@ -1528,4 +1530,183 @@ fn no_advance_script_can_take_a_withdrawal_escort_or_hard_trade() {
     assert!(!job.advancing());
     job.hard_trade = false;
     assert!(job.advancing());
+}
+
+#[test]
+fn one_response_owns_each_free_unit_and_releases_it_after_the_alarm() {
+    let mut roster = super::squads::Roster::default();
+    let mut v = troops(5);
+    for (frame, active) in [(4800, true), (4816, true), (5088, false)] {
+        v["frame"] = json!(frame);
+        v["tick"] = json!(frame / 16);
+        v["enemies"] = if active {
+            json!([enemy(1, 9, 19), enemy(2, 10, 19)])
+        } else {
+            json!([])
+        };
+        with_map(&v, &[], |t| {
+            let members = t
+                .ids
+                .units
+                .iter()
+                .map(|(&id, &u)| Member {
+                    id,
+                    u,
+                    s: t.book.profile(u),
+                })
+                .collect::<Vec<_>>();
+            let locked = members[0].id;
+            let mut a = Activity::default();
+            a.assignments
+                .insert(locked, Assignment::new(Role::Scout, TARGET, 0, 0));
+            let call = active.then_some(crate::operations::RushDefense {
+                anchor: Cell(8, 19),
+                toward: Cell(9, 19),
+                focus: Some(Cell(9, 19)),
+            });
+            assert_eq!(
+                roster.reserve(t, &members, &mut a, call),
+                usize::from(active),
+                "frame={frame}"
+            );
+            assert_eq!(a.assignments[&locked].goal, TARGET);
+            assert_eq!(a.assignments[&locked].role, Role::Scout);
+            let orders = a
+                .assignments
+                .values()
+                .filter(|o| o.role == Role::Intercept)
+                .collect::<Vec<_>>();
+            assert_eq!(orders.len(), if active { 4 } else { 0 }, "frame={frame}");
+            if active {
+                assert!(
+                    orders
+                        .iter()
+                        .all(|o| o.group.is_some() && o.group == orders[0].group)
+                );
+                assert_eq!(
+                    orders.iter().map(|o| o.column).collect::<BTreeSet<_>>(),
+                    BTreeSet::from([0, 1, 2, 3])
+                );
+            }
+        });
+    }
+}
+
+#[test]
+fn changing_deployment_recovers_only_within_the_legal_terrain() {
+    with_map(&base(), &[], |t| {
+        let here = Cell(24, 20);
+        let choose = |here, selector| {
+            let mut policy = t.policy;
+            policy.algorithms.deployment = selector;
+            defensive_post(&Turn { policy, ..*t }, here, TARGET, 2)
+        };
+        assert_eq!(
+            choose(here, |sites| sites.iter().position(|s| s.at == (25, 20))),
+            Cell(25, 20)
+        );
+        assert_eq!(choose(here, |_| Some(usize::MAX)), Cell(24, 18));
+        assert_eq!(choose(here, t.policy.algorithms.deployment), here);
+        // HOME is inside the construction yard and cannot be chosen again
+        // simply because a replacement returned an invalid index.
+        let safe = choose(HOME, |_| None);
+        assert_ne!(safe, HOME);
+        assert!(safe.d(HOME) <= 4);
+        assert_eq!(choose(HOME, |_| Some(usize::MAX)), safe);
+        assert!(!inside_base(t, safe));
+    });
+}
+
+#[test]
+fn hierarchy_raid_budget_caps_departure_and_releases_existing_teams() {
+    let mut f = RaidFixture::default();
+    for (frame, cap) in [(8000, 0), (8608, 1), (9216, 2), (9232, 0)] {
+        f.budget = Some(cap);
+        let a = f.step(frame, Some(25), &[]);
+        assert_eq!(
+            a.events.contains(&"second_line_departs"),
+            cap == 2,
+            "frame={frame}"
+        );
+        if frame == 9232 {
+            assert!(a.events.contains(&"second_line_released"));
+        }
+    }
+}
+
+#[test]
+fn hierarchy_only_the_winning_route_can_confirm_a_column() {
+    with_map(&troops(1), &[], |t| {
+        for guard in [false, true] {
+            let mut c = Commander::default();
+            let mut a = Activity::default();
+            let mut intel = Intel::read(t.w, t.book, t.policy);
+            intel.directive = t.intel.directive.clone();
+            intel.directive.operation.goal = Some(TARGET);
+            intel.directive.operation.allocation.now.assault = true;
+            let t = &Turn {
+                intel: &intel,
+                ..*t
+            };
+            let u = t.w.units[0];
+            let id = t.ids.id(u);
+            let role = Assignment::new(Role::Advance, TARGET, 0, 0);
+            a.assignments.insert(id, role);
+            let mut q = vec![];
+            c.march(t, &a, &mut q);
+            assert!(c.next.contains_key(&id));
+            if guard {
+                q.push((255, crate::execute::Intent::Stance(u, "guard")));
+            }
+            let orders = resolve(t.w, q);
+            if guard {
+                assert_eq!(orders, ["r:300:guard:u0"]);
+            }
+            c.submitted(t, &a, &crate::execute::dispatched(t, &orders));
+            assert_eq!(c.routes.contains_key(&id), !guard, "{orders:?}");
+            assert_eq!(c.launched.contains_key(&id), !guard, "{orders:?}");
+        }
+    });
+}
+
+#[test]
+fn hierarchy_pacing_stop_revokes_the_previously_accepted_march() {
+    let mut v = troops(2);
+    v["units"][0]["x"] = json!(48);
+    v["units"][0]["capabilities"] = json!(["march", "attack_march", "stop"]);
+    v["units"][1]["x"] = json!(35);
+    with_map(&v, &[], |t| {
+        let mut c = Commander::default();
+        let mut a = Activity::default();
+        let mut intel = Intel::read(t.w, t.book, t.policy);
+        intel.directive = t.intel.directive.clone();
+        let op = &mut intel.directive.operation;
+        op.goal = Some(TARGET);
+        op.allocation.now.assault = true;
+        op.advancing = true;
+        let t = &Turn {
+            intel: &intel,
+            ..*t
+        };
+        for (i, &u) in t.w.units.iter().enumerate() {
+            a.assignments
+                .insert(t.ids.id(u), Assignment::new(Role::Advance, TARGET, i, 0));
+        }
+        let id = t.ids.id(t.w.units[0]);
+        let mut first = vec![];
+        c.march(t, &a, &mut first);
+        let commands = resolve(t.w, first);
+        c.submitted(t, &a, &crate::execute::dispatched(t, &commands));
+        assert!(c.launched.contains_key(&id), "{commands:?}");
+        c.routes.get_mut(&id).unwrap().sent = t.w.frame - 112;
+        let mut pace = vec![];
+        c.march(t, &a, &mut pace);
+        let commands = resolve(t.w, pace);
+        assert!(
+            commands.iter().any(|s| s == "r:300:stop:u0"),
+            "{commands:?}"
+        );
+        c.submitted(t, &a, &crate::execute::dispatched(t, &commands));
+        assert!(!c.routes.contains_key(&id) && !c.launched.contains_key(&id));
+    });
 }

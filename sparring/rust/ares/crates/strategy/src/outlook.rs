@@ -395,6 +395,9 @@ struct Path {
     state: [State; WORLDS],
     alt: Alternative,
     depth: usize,
+    // A rolling planner executes only the first step. Equal terminal returns
+    // must not defer the same payoff on every subsequent observation.
+    cumulative: i64,
 }
 impl Path {
     fn extend(&self, order: Goal, goal: Goal, p: &Input) -> Option<Self> {
@@ -421,11 +424,17 @@ impl Path {
         next.depth += 1;
         next.alt.low = low;
         next.alt.value = (mean / weight * 3 + low) / 4;
+        next.cumulative += next.alt.value;
         Some(next)
     }
 }
-fn rank(x: &Path) -> (Reverse<i64>, Reverse<i64>, [Goal; DEPTH]) {
-    (Reverse(x.alt.value), Reverse(x.alt.low), x.alt.path)
+fn rank(x: &Path) -> impl Ord + use<> {
+    (
+        Reverse(x.alt.value),
+        Reverse(x.alt.low),
+        Reverse(x.cumulative),
+        x.alt.path,
+    )
 }
 /// Each legal root gets an independent beam and a complete three-period
 /// evaluation. The same path is tested in every world (no hindsight choices).
@@ -437,8 +446,10 @@ pub fn plan(p: &Input) -> Option<Plan> {
         state: std::array::from_fn(|i| State::start(p, i)),
         alt: Default::default(),
         depth: 0,
+        cumulative: 0,
     };
     let mut result = Plan::default();
+    let mut finalists = Vec::with_capacity(Goal::ALL.len());
     for root in Goal::ALL {
         let mut beam = Vec::with_capacity(WIDTH);
         for (order, task) in STEPS {
@@ -471,11 +482,10 @@ pub fn plan(p: &Input) -> Option<Plan> {
             children.truncate(WIDTH);
             beam = children;
         }
-        result.roots.push(beam.into_iter().next()?.alt);
+        finalists.push(beam.into_iter().next()?);
     }
-    result
-        .roots
-        .sort_by_key(|v| (Reverse(v.value), Reverse(v.low), v.path));
+    finalists.sort_by_key(rank);
+    result.roots = finalists.into_iter().map(|p| p.alt).collect();
     result.best = result.roots.first()?.clone();
     Some(result)
 }

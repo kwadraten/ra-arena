@@ -40,7 +40,7 @@ fn only_the_winning_route_can_spend_one_actor_slot() {
         assert_eq!(submitted[&id], [Cell(12, 17), Cell(17, 22)]);
         let actual = dispatched(t, &selected);
         assert_eq!(actual[&id], Issued::March(Cell(12, 17), true));
-        assert_eq!(actual[&t.ids.id(t.w.units[0])], Issued::Other);
+        assert_eq!(actual[&t.ids.id(t.w.units[0])], Issued::Stop);
         assert!(!actual.contains_key(&t.ids.id(t.w.units[2])));
     });
 }

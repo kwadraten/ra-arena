@@ -368,6 +368,9 @@ impl Commander {
         let d = &t.intel.directive;
         let now = w.frame;
         let long = self.origins.main.unwrap_or(w.home).d(objective) > 2500;
+        let attack_allowed = d.attack()
+            && !d.trade.active()
+            && (d.operation.required == 0 || d.operation.allocation.now.assault);
         let exhausted = d.phase == Phase::Finish
             || w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 0
                 && w.frame > 128
@@ -440,7 +443,14 @@ impl Commander {
         } else if refill || emergency {
             0
         } else {
-            d.raids.min(core.saturating_sub(4))
+            let assigned = a
+                .assignments
+                .values()
+                .filter(|o| matches!(o.detachment, Some(Detachment::Flank)))
+                .count();
+            d.raid_limit()
+                .saturating_sub(assigned)
+                .min(core.saturating_sub(4))
         };
         if raiders > 0
             && let Some(e) = swipe(t, objective, cleanup)
@@ -573,19 +583,9 @@ impl Commander {
             });
             let enough = weight >= gate || (siege && unit.shots >= 1 && weight >= risk * 4 / 5);
             use ares_strategy::outlook::Goal;
-            let holding = matches!(
-                d.development.goal,
-                Some(
-                    Goal::Secure | Goal::Expand | Goal::Technology | Goal::Industry | Goal::Contain
-                )
-            ) && !search_map
-                && d.phase != Phase::Finish
-                && !d.trade.active();
-            let moving = d.attack() || !holding && (core > target || strength >= 9000);
             let close = center.d(objective) < 1156;
             let clear = near && risk < 1200 && joined >= 3;
-            let launch = (moving || clear && close)
-                && unit.ready
+            let launch = unit.ready
                 && enough
                 && safe
                 && (ready_count >= target || strength >= 10500 || clear)
@@ -606,10 +606,11 @@ impl Commander {
                 && unit.value >= wave.strength / 2
                 && (now.saturating_sub(wave.since) < 512
                     || near && close && weight >= risk * 4 / 5);
-            unit.attack = exhausted
-                || !recall
-                    && now >= wave.rest
-                    && (launch && (lane == 0 || flank || clear) || sustain);
+            unit.attack = attack_allowed
+                && (exhausted
+                    || !recall
+                        && now >= wave.rest
+                        && (launch && (lane == 0 || flank || clear) || sustain));
             if unit.attack && !was {
                 wave.target = Some(objective);
                 wave.strength = unit.value;
@@ -620,10 +621,13 @@ impl Commander {
             }
             self.stats.advance |= unit.attack;
             let pressure = t.policy.knobs.on("containment")
+                && d.phase.permits_pressure(d.development.goal)
+                && !d.operation.halted()
+                && !d.trade.active()
                 && (known <= 0 || i64::from(strength) * 2 >= i64::from(known) * 3)
                 && !emergency
                 && !refill
-                && (moving
+                && (attack_allowed
                     || d.development.goal == Some(Goal::Contain)
                     || near && strength >= 3000 && d.phase != Phase::Establish
                     || close)

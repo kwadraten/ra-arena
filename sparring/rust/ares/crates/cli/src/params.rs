@@ -171,8 +171,6 @@ registry! {
     (OperationsAssaultWindowFrame, "operations.assault_window_frame", None, 16000, 0, 100000, "frames", "frame after which the late assault requirement applies");
     (OperationsLateRequirementPct, "operations.late_requirement_pct", None, 100, 25, 200, "pct", "scaling of the siege unit requirement after the assault window");
     (OperationsMinimumUnits, "operations.minimum_units", None, 0, 0, 128, "count", "minimum field force before an assault can launch");
-    (OperationsStickyAssaultUnits, "operations.sticky_assault_units", None, 6, 0, 64, "count", "available force that authorizes assault even when the defensive estimate rises");
-    (OperationsStickyAcceptedMin, "operations.sticky_accepted_min", None, 0, 0, 64, "count", "available force needed to keep an accepted assault authorized");
     (OperationsRepulseLossPct, "operations.repulse_loss_pct", None, 90, 25, 100, "pct", "share of the committed column lost before declaring a repulse");
     (OperationsHomeReservePct, "operations.home_reserve_pct", None, 0, 0, 100, "pct", "share of the field army held as a home reserve against counterattacks");
     (FrontsTargetSwitchFrames, "fronts.target_switch_frames", Some("fronts"), 384, 0, 5000, "frames", "minimum age of an advancing formation target before a better one may replace it");
@@ -186,7 +184,6 @@ registry! {
     (FrontsDefenseBypassPct, "fronts.defense_bypass_pct", Some("fronts"), 80, 0, 200, "pct", "defense coverage share of formation power that counts as bypassable");
     (FrontsDefenseChargePct, "fronts.defense_charge_pct", Some("fronts"), 140, 0, 300, "pct", "formation power share of defense coverage required to charge");
     (FrontsHardTradePct, "fronts.hard_trade_pct", Some("fronts"), 100, 0, 200, "pct", "target value share of formation value that disables retreat");
-    (FrontsAssaultHomeGuards, "fronts.assault_home_guards", Some("fronts"), 0, 0, 64, "count", "home hub guards retained while the main assault is active");
     (FrontsAssaultIntercepts, "fronts.assault_intercepts", Some("fronts"), 0, 0, 1, "flag", "allow distant local intercepts to peel units from the main assault");
     (FrontsChokeRadius, "fronts.choke_radius", Some("fronts"), 22, 8, 64, "cells", "distance from the enemy objective for fixed blocking chokepoints");
     (FrontsChokeMax, "fronts.choke_max", Some("fronts"), 2, 1, 8, "count", "maximum fixed blocking chokepoints in front of the enemy objective");

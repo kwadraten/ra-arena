@@ -162,18 +162,19 @@ pub(super) fn place(
         {
             // Otherwise a large idle home guard can consume all 128
             // searched cells before the field army gets even one station.
-            let tier =
-                if t.policy.knobs.on("campaign-muster") && t.intel.directive.operation.assault {
-                    if o.role == Role::Intercept {
-                        0
-                    } else if o.awaiting_main() {
-                        1
-                    } else {
-                        2
-                    }
-                } else {
+            let tier = if t.policy.knobs.on("campaign-muster")
+                && t.intel.directive.operation.allocation.now.assault
+            {
+                if o.role == Role::Intercept {
                     0
-                };
+                } else if o.awaiting_main() {
+                    1
+                } else {
+                    2
+                }
+            } else {
+                0
+            };
             groups
                 .entry(if o.lane == super::line::LINE {
                     (0, Role::Cover, o.goal, o.lane as u64)

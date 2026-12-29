@@ -111,6 +111,62 @@ pub struct Distribution {
     pub ranked: Vec<Merit>,
 }
 
+pub type Allocator = fn(Resources, &[District]) -> Option<Distribution>;
+
+impl Resources {
+    fn valid(self, districts: &[District]) -> bool {
+        (100..=50000).contains(&self.reference)
+            && self.force <= 512
+            && (1..=128).contains(&self.required)
+            && self.guard <= 32
+            && self.escort <= 16
+            && self.recruits <= 32
+            && (0..=1_000_000).contains(&self.target)
+            && districts.len() <= 256
+    }
+
+    fn can_delay_escort(self) -> bool {
+        self.prospective
+            && self.fighting
+            && self.permit
+            && self.escort == 1
+            && self.guard.checked_add(self.required) == Some(self.force)
+    }
+
+    /// Enforce actual commitments at the boundary, independent of how a
+    /// solver scores its options. The projection never receives orders.
+    pub fn assign(self, solver: Allocator, districts: &[District]) -> Option<Distribution> {
+        if !self.valid(districts) {
+            return None;
+        }
+        let mut report = solver(self, districts)?;
+        let x = report.now;
+        let home = self.guard.min(self.force);
+        let escort = self.escort.min(self.force - home);
+        let deferred = self.can_delay_escort() && x.assault && x.escort == 0;
+        let free = self.force.checked_sub(x.home)?.checked_sub(x.escort)?;
+        if x.home < home
+            || (x.escort < escort && !deferred)
+            || free.checked_sub(x.capture)? != x.primary
+            || x.assault && (!self.permit || x.primary < self.required)
+        {
+            return None;
+        }
+        match x.sector {
+            None if x.capture != 0 => return None,
+            Some(i) => {
+                let d = districts.get(i)?;
+                if !d.accessible || d.exposed || x.capture == 0 && !(d.escort && x.escort > 0) {
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        report.escort_option = self.can_delay_escort();
+        Some(report)
+    }
+}
+
 const MAX_SITES: usize = 16;
 fn options(
     force: usize,
@@ -177,15 +233,7 @@ fn options(
 }
 
 pub fn allocate(s: Resources, districts: &[District]) -> Option<Distribution> {
-    if !(100..=50000).contains(&s.reference)
-        || s.force > 512
-        || !(1..=128).contains(&s.required)
-        || s.guard > 32
-        || s.escort > 16
-        || s.recruits > 32
-        || !(0..=1_000_000).contains(&s.target)
-        || districts.len() > 256
-    {
+    if !s.valid(districts) {
         return None;
     }
     let mut ranked: Vec<_> = districts
@@ -226,8 +274,7 @@ pub fn allocate(s: Resources, districts: &[District]) -> Option<Distribution> {
     // intact, then charges the escort to the next force budget. Delaying
     // the mine costs a reference unit's worth of tempo. The ordinary
     // branch may still win if immediately securing that site is better.
-    let escort_option =
-        s.prospective && s.fighting && s.permit && s.escort == 1 && s.force == s.guard + s.required;
+    let escort_option = s.can_delay_escort();
     if escort_option {
         consider(
             Split {
@@ -453,5 +500,76 @@ mod tests {
         ] {
             assert!(allocate(s, &[]).is_none(), "{s:?}");
         }
+    }
+
+    #[test]
+    fn replacement_cannot_spend_other_units_or_bypass_commitments() {
+        let resources = resources();
+        let good = Split {
+            home: 1,
+            escort: 2,
+            primary: 7,
+            assault: true,
+            ..Default::default()
+        };
+        let solver: Allocator = |r, d| {
+            let now = Split {
+                home: 1,
+                escort: 2,
+                primary: 7,
+                assault: true,
+                ..Default::default()
+            };
+            let now = match d.len() {
+                0 => now,
+                1 => Split {
+                    home: 0,
+                    primary: 8,
+                    ..now
+                },
+                2 => Split {
+                    escort: 1,
+                    primary: 8,
+                    ..now
+                },
+                3 => Split {
+                    primary: usize::MAX,
+                    ..now
+                },
+                4 => Split {
+                    sector: Some(4),
+                    capture: 1,
+                    primary: 6,
+                    ..now
+                },
+                5 => Split {
+                    sector: Some(0),
+                    capture: 1,
+                    primary: 6,
+                    ..now
+                },
+                _ => panic!("oversize input reached the solver: {}", r.force),
+            };
+            Some(Distribution {
+                now,
+                ..Default::default()
+            })
+        };
+        for count in [1, 2, 3, 4, 5, 257] {
+            assert!(
+                resources
+                    .assign(solver, &vec![District::default(); count])
+                    .is_none()
+            );
+        }
+        assert!(
+            Resources {
+                permit: false,
+                ..resources
+            }
+            .assign(solver, &[])
+            .is_none()
+        );
+        assert_eq!(resources.assign(solver, &[]).unwrap().now, good);
     }
 }

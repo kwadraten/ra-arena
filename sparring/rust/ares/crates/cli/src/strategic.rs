@@ -134,6 +134,7 @@ impl Grid {
 pub struct Intel<'a> {
     pub directive: crate::campaign::Directive,
     pub knowledge: crate::memory::Knowledge,
+    pub influence: crate::navigation::Influence,
     /// Quantized, unlabelled points. Nearby points influence search order only.
     pub projectiles: Vec<Cell>,
     pub lurker: crate::lurker::Advice,
@@ -152,6 +153,13 @@ pub struct Intel<'a> {
     pub objective: Option<Cell>,
 }
 impl<'a> Intel<'a> {
+    pub fn ground_cost(&self, p: Cell) -> Option<i32> {
+        if self.knowledge.hazards.iter().any(|h| h.contains(p)) {
+            return None;
+        }
+        self.influence.ground(p)
+    }
+
     pub fn pressure(&self, p: Cell) -> i32 {
         self.projectiles
             .iter()
@@ -368,6 +376,7 @@ impl<'a> Intel<'a> {
             targets,
             index,
             grids,
+            influence: Default::default(),
             objective,
             knowledge: Default::default(),
             directive: Default::default(),

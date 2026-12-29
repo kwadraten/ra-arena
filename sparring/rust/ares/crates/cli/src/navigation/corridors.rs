@@ -1,6 +1,7 @@
 //! Distinct strategic ground approaches, using the organizer's static
 //! topography. The tactical router checks changing obstacles at execution.
 use super::*;
+use std::cell::OnceCell;
 mod entrances;
 mod slope;
 pub use entrances::Perimeter;
@@ -197,11 +198,16 @@ fn separate(prev: &Lane, other: &Lane, spread: i32) -> bool {
     count >= other.cells.len().div_ceil(5).max(6)
 }
 
+type TerrainCache = Vec<OnceCell<Vec<OnceCell<Option<(u8, i8, u32)>>>>>;
+
 struct Solver<'a> {
     map: &'a Geography,
     costs: Vec<u32>,
     via: Vec<u8>,
     bias: Vec<u8>,
+    penalty: Vec<u8>,
+    changed: Vec<usize>,
+    terrain: TerrainCache,
     expanded: usize,
 }
 impl<'a> Solver<'a> {
@@ -211,10 +217,19 @@ impl<'a> Solver<'a> {
             costs: vec![u32::MAX; N],
             via: vec![0; N],
             bias: vec![0; N],
+            penalty: Vec::new(),
+            changed: Vec::new(),
+            terrain: vec![OnceCell::new(); SIDE],
             expanded: 0,
         }
     }
     fn open(&self, p: Cell) -> Option<(u8, i8, u32)> {
+        // 同一次求解共享不可变地形，按需分配访问过的行，同时缓存不可通行格。
+        let i = index(p)?;
+        let row = self.terrain[i / SIDE].get_or_init(|| vec![OnceCell::new(); SIDE]);
+        *row[i % SIDE].get_or_init(|| self.read_open(p))
+    }
+    fn read_open(&self, p: Cell) -> Option<(u8, i8, u32)> {
         if !self.map.atlas.inside(p) {
             return None;
         }
@@ -240,7 +255,7 @@ impl<'a> Solver<'a> {
             .min_by_key(|p| (a.d(*p), *p))
     }
     fn penalize(&mut self, lane: &Lane, radius: i32) {
-        let mut this = vec![0; N];
+        self.penalty.resize(N, 0);
         let end = (lane.cells.len() / 8).clamp(3, 10);
         for &p in lane
             .cells
@@ -256,12 +271,19 @@ impl<'a> Solver<'a> {
                     };
                     let v =
                         ((radius * radius - x * x - y * y).max(0) * 28 / (radius * radius)) as u8;
-                    this[i] = this[i].max(v);
+                    if v > self.penalty[i] {
+                        if self.penalty[i] == 0 {
+                            self.changed.push(i);
+                        }
+                        self.penalty[i] = v;
+                    }
                 }
             }
         }
-        for (old, w) in self.bias.iter_mut().zip(this) {
-            *old = old.saturating_add(w)
+        // 单条路线内取最大值，跨路线饱和相加，只清理本次写过的格。
+        for i in self.changed.drain(..) {
+            self.bias[i] = self.bias[i].saturating_add(self.penalty[i]);
+            self.penalty[i] = 0;
         }
     }
 
@@ -414,6 +436,33 @@ mod tests {
         let value = json!({"schema":1,"source":map.atlas.map_hash,"rules":map.atlas.rules_hash,"theater":"TEST","rows":rows});
         map.import(&value).unwrap();
         map
+    }
+    #[test]
+    fn sparse_penalty_matches_dense_accumulation() {
+        let map = board(vec![[16, 5, 58, 65, 0]]);
+        let mut solver = Solver::new(&map);
+        let mut expected = vec![0u8; N];
+        for x in [0, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 503] {
+            let lane = Lane {
+                entry: None,
+                cells: (x..x + 9).map(|i| Cell(i, 16)).collect(),
+                length: 80,
+                bridges: 0,
+            };
+            solver.penalize(&lane, 5);
+            for y in 11..=21 {
+                for px in (x - 2).max(0)..=(x + 10).min(511) {
+                    let p = Cell(px, y);
+                    let d = p.d(lane.cells[3]).min(p.d(lane.cells[5]));
+                    let v = ((25 - d).max(0) * 28 / 25) as u8;
+                    let i = index(p).unwrap();
+                    expected[i] = expected[i].saturating_add(v);
+                }
+            }
+            assert!(solver.changed.is_empty());
+            assert!(solver.bias == expected);
+        }
+        assert!(solver.penalty.iter().all(|&v| v == 0));
     }
     #[test]
     fn single_corridor_has_no_parallel_lane() {

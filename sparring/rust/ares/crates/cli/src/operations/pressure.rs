@@ -41,7 +41,7 @@ struct Duty {
 }
 
 impl Memory {
-    pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &[String]) {
+    pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &crate::execute::Dispatch) {
         let d = &t.intel.directive.operation;
         let (Some(post), Some(tank)) = (d.pressure, d.tank) else {
             self.duty = None;
@@ -80,7 +80,9 @@ impl Memory {
                 continue;
             }
             body += k;
-            sent |= advance_order(t.w, u, post.step, orders, foreign(t, a, id));
+            sent |= orders
+                .get(&id)
+                .is_some_and(|cmd| cmd.advances(u.pos, post.step, foreign(t, a, id)));
             if u.pos.d(post.step) <= 64 {
                 around += 1;
                 present += k;

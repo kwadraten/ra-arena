@@ -2,6 +2,7 @@
 //! Actor is a conservative correspondence from Registry. Ambiguous actors can
 //! join the nearest coherent group as new members, never inherit a command.
 use super::*;
+use ares_strategy::response::{Alarm, Responder};
 mod partition;
 
 #[derive(Default)]
@@ -88,7 +89,13 @@ fn nearby_site(t: &Turn, p: Cell) -> Option<Cell> {
 }
 
 impl Roster {
-    fn incidents(&mut self, t: &Turn, members: &[Member]) {
+    fn incidents(
+        &mut self,
+        t: &Turn,
+        members: &[Member],
+        rear: Option<Cell>,
+        defense: Option<crate::operations::RushDefense>,
+    ) {
         let now = t.w.frame;
         let mut damage = Vec::new();
         let mut structures = BTreeMap::new();
@@ -120,6 +127,18 @@ impl Roster {
             g.hurt = false;
             g.threat = None;
         }
+        if let Some(def) = defense {
+            self.alarms.retain(|g| g.anchor.d(def.anchor) <= 100);
+            self.alarms.truncate(1);
+            if let Some(g) = self.merge(t, def.anchor, None, true) {
+                g.anchor = def.anchor;
+                g.rally = def.anchor;
+                g.threat = def.focus;
+                g.count = members.len();
+            }
+            return;
+        }
+        let important = assets(t);
         let mut hits = Vec::new();
         for &e in t
             .intel
@@ -139,8 +158,18 @@ impl Roster {
                 .copied()
                 .filter(|q| p.d(*q) <= (reach + 5).pow(2))
                 .min_by_key(|q| p.d(*q));
-            let site = nearby_site(t, p)
-                .filter(|q| q.d(p) <= (reach + if special { 7 } else { 4 }).clamp(7, 15).pow(2));
+            let future = lead(t, e);
+            let site = important
+                .iter()
+                .copied()
+                .min_by_key(|&q| (q.d(p), q))
+                .filter(|&q| {
+                    let approaching = future.d(q) < p.d(q);
+                    let warning =
+                        (reach + if approaching || special { 15 } else { 9 }).clamp(10, 32);
+                    p.d(q) <= warning * warning
+                })
+                .or_else(|| rear.filter(|&q| p.d(q) <= 400));
             let Some(anchor) = site.or(harmed) else {
                 continue;
             };
@@ -229,26 +258,149 @@ impl Roster {
             let step = (len - 4).clamp(0, 5);
             let q = Cell(anchor.0 + dx * step / len, anchor.1 + dy * step / len);
             if g.rally.d(q) > 4 && t.map.walk(q) {
-                g.rally = q;
+                g.rally = defensive_post(t, q, p, 2);
             }
             g.threat = Some(p);
         }
         Some(g)
     }
 
-    /// Select only nearby capable responders. Prefer pulling a coherent
-    /// existing task group instead of peeling one unit from several squads.
-    fn rally(&self, t: &Turn, members: &[Member], a: &Activity) -> BTreeMap<Actor, Incident> {
-        let mut local = BTreeMap::new();
-        let mut teams: BTreeMap<u32, Vec<&Member>> = BTreeMap::new();
-        for m in members {
-            if let Some(seat) = self.seats.get(&m.id)
-                && seat.temporary.is_none()
-            {
-                teams.entry(seat.home).or_default().push(m);
-            }
+    /// Resolve legal targets and travel times while the observation is live.
+    fn responder(
+        &self,
+        t: &Turn,
+        m: &Member,
+        g: &Incident,
+        nearby: &[&Target],
+        mobilize: bool,
+    ) -> Option<Responder> {
+        let p = m.u.pos;
+        let seat = self.seats.get(&m.id);
+        let retained = seat.and_then(|s| s.temporary) == Some(g.id);
+        let distance = p.d(g.rally).isqrt();
+        let offer = |eta, firepower| Responder {
+            team: seat.filter(|s| s.temporary.is_none()).map(|s| s.home),
+            retained,
+            strength: m.strength(),
+            distance,
+            eta,
+            firepower,
+        };
+        let op = &t.intel.directive.operation;
+        if mobilize {
+            let eta = point(p).distance(point(g.threat.unwrap_or(g.rally))) / m.s.speed.max(1);
+            return (op.rush_defense.is_some()
+                || eta <= alarm::ARRIVAL
+                    && (nearby.is_empty() || nearby.iter().any(|e| m.s.hit(&e.stats).damage > 0)))
+            .then(|| offer(eta, 0));
         }
+        if op.advancing
+            && crate::valuation::anti_air(m.s).0 > 0
+            && !nearby.iter().any(|e| e.stats.air)
+            && op
+                .tank
+                .is_some_and(|s| crate::operations::power(m.u, m.s, s) == 0)
+        {
+            return None;
+        }
+        let limit = if retained {
+            28
+        } else if g.hurt || g.count >= 3 {
+            24
+        } else {
+            19
+        };
+        if distance > limit
+            || distance > 3 && t.intel.knowledge.avoid(p, g.rally)
+            || m.u.hp.is_some_and(|hp| hp < 25) && !retained && distance > 5
+            || self.alarms.iter().any(|h| {
+                h.id != g.id && h.observed == t.w.frame && h.anchor.d(p) + 16 < g.anchor.d(p)
+            })
+        {
+            return None;
+        }
+        if nearby.is_empty() {
+            return ((retained || g.hurt) && m.s.primary.base > 0).then(|| offer(i32::MAX, 0));
+        }
+        let mut eta = i32::MAX;
+        let mut power = 0;
+        for e in nearby {
+            let hit = m.s.hit(&e.stats);
+            if hit.damage <= 0 && !m.s.can_control(&e.stats) {
+                continue;
+            }
+            let reach = hit.range.max(m.s.primary.range).max(m.s.secondary.range);
+            let gap = (point(p).distance(point(e.center())) - reach).max(0);
+            eta = eta.min(gap / m.s.speed.max(1));
+            let rate = if hit.damage > 0 {
+                crate::valuation::output(m.s, &e.stats) / 10
+            } else {
+                250
+            };
+            power = power.max(rate.clamp(0, 500) as i32);
+        }
+        (eta != i32::MAX).then(|| offer(eta, power))
+    }
+
+    fn rally(
+        &self,
+        t: &Turn,
+        members: &[Member],
+        a: &mut Activity,
+        mobilize: bool,
+    ) -> BTreeMap<Actor, Incident> {
+        let mut local = BTreeMap::new();
+        if self.alarms.is_empty() {
+            return local;
+        }
+        let op = &t.intel.directive.operation;
+        let goal = op
+            .goal
+            .filter(|_| !mobilize && op.advancing && op.tank.is_some());
+        let in_column = |id: &Actor| {
+            goal.is_some_and(|p| {
+                self.seats.get(id).is_some_and(|seat| {
+                    seat.job.role == Role::Advance
+                        && seat.job.goal.d(p) <= 64
+                        && t.w.frame.saturating_sub(seat.seen) <= 32
+                })
+            })
+        };
+        let mut contact = false;
+        let mut front = None;
+        let mut replacement = |m: &Member| {
+            !self.seats.contains_key(&m.id)
+                && front
+                    .get_or_insert_with(|| {
+                        members
+                            .iter()
+                            .filter(|v| in_column(&v.id))
+                            .map(|v| v.u.pos)
+                            .collect::<Vec<_>>()
+                    })
+                    .iter()
+                    .filter(|p| p.d(m.u.pos) <= 49)
+                    .take(2)
+                    .count()
+                    == 2
+        };
+        let mut ids = Vec::new();
+        let mut candidates = Vec::new();
         for g in &self.alarms {
+            // A distant home alarm cannot recall the attacking column. On
+            // approach, its contact stays with the assault unless a nearby
+            // base, convoy or worker needs a separate local response.
+            let home = goal.is_some_and(|p| g.anchor.d(p) > 32 * 32);
+            let approach = goal.is_some()
+                && !home
+                && nearby_site(t, g.anchor).is_none()
+                && g.threat.is_none_or(|q| nearby_site(t, q).is_none())
+                && op.escort.is_none_or(|p| p.d(g.anchor) > 225)
+                && !t.w.units.iter().any(|v| {
+                    v.pos.d(g.anchor) <= 121
+                        && (t.book.yard_for(v.code).is_some()
+                            || t.book.has_role(v.code, UnitRole::Miner))
+                });
             let nearby = g
                 .threat
                 .map(|p| {
@@ -260,159 +412,58 @@ impl Roster {
                         .collect::<Vec<_>>()
                 })
                 .unwrap_or_default();
-            let retained =
-                |m: &Member| self.seats.get(&m.id).and_then(|x| x.temporary) == Some(g.id);
-            let candidate = |m: &Member, limit: i32| -> Option<(i32, i32)> {
-                let p = m.u.pos;
-                if t.intel.directive.operation.advancing
-                    && crate::valuation::anti_air(m.s).0 > 0
-                    && !nearby.iter().any(|e| e.stats.air)
-                    && t.intel
-                        .directive
-                        .operation
-                        .tank
-                        .is_some_and(|s| crate::operations::power(m.u, m.s, s) == 0)
+            let alarm = Alarm {
+                enemies: g.count,
+                strength: g.weight,
+                hurt: g.hurt,
+                current: g.observed == t.w.frame,
+                mobilize,
+            };
+            ids.clear();
+            candidates.clear();
+            for m in members {
+                if !a.assignments.contains_key(&m.id)
+                    && !local.contains_key(&m.id)
+                    && let Some(r) = self.responder(t, m, g, &nearby, mobilize)
                 {
-                    return None;
-                }
-                let kept = retained(m);
-                let dist = p.d(g.rally).isqrt();
-                if dist > limit
-                    || t.intel.knowledge.avoid(p, g.rally) && dist > 3
-                    || a.assignments
-                        .get(&m.id)
-                        .is_some_and(|o| o.role == Role::Scout && dist > 7)
-                    || m.u.hp.is_some_and(|hp| hp < 25) && !kept && dist > 5
-                    || self.alarms.iter().any(|h| {
-                        h.id != g.id
-                            && h.observed == t.w.frame
-                            && h.anchor.d(p) + 16 < g.anchor.d(p)
-                    })
-                {
-                    return None;
-                }
-                let mut eta = i32::MAX;
-                let mut max_rate = 0;
-                for e in &nearby {
-                    let hit = m.s.hit(&e.stats);
-                    if hit.damage <= 0 && !m.s.can_control(&e.stats) {
+                    // Filter before selection so other eligible units can fill
+                    // every slot. A replacement ID inherits no previous order.
+                    if (home || approach)
+                        && (in_column(&m.id) || approach && replacement(m))
+                        && crate::operations::is_ours(t, m.u)
+                        && op.tank.is_some_and(|s| {
+                            crate::operations::power(m.u, t.book.profile(m.u), s) > 0
+                        })
+                    {
+                        contact = true;
                         continue;
                     }
-                    let reach = hit.range.max(m.s.primary.range).max(m.s.secondary.range);
-                    let gap = (point(p).distance(point(e.center())) - reach).max(0);
-                    let time = gap / m.s.speed.max(1);
-                    eta = eta.min(time);
-                    let rate = if hit.damage > 0 {
-                        crate::valuation::output(m.s, &e.stats) / 10
-                    } else {
-                        250
-                    };
-                    max_rate = max_rate.max(rate.clamp(0, 500) as i32);
-                }
-                if !nearby.is_empty() && eta == i32::MAX {
-                    return None;
-                }
-                if nearby.is_empty() && !kept && !g.hurt {
-                    return None;
-                }
-                if nearby.is_empty() && m.s.primary.base <= 0 {
-                    return None;
-                }
-                let defended = a.assignments.get(&m.id).is_some_and(|o| {
-                    o.role == Role::Intercept && o.focus.is_some_and(|q| q.d(g.rally) <= 196)
-                });
-                let cost = eta.min(240) + dist * 3
-                    - max_rate / 10
-                    - 80 * i32::from(kept)
-                    - 36 * i32::from(defended);
-                Some((cost, m.strength()))
-            };
-            let minimum = if g.count >= 3 {
-                (g.count + 3).min(12)
-            } else if g.hurt || g.count == 2 {
-                4
-            } else {
-                2
-            };
-            let maximum = if g.count <= 1 && !g.hurt {
-                3
-            } else {
-                (2 * g.count + 5).min(24)
-            };
-            let mut total = 0;
-            let mut selected = 0;
-            let mut squads = Vec::new();
-            for (&team, ms) in &teams {
-                let mut group = Vec::new();
-                let mut score = 0;
-                for &m in ms {
-                    if local.contains_key(&m.id) {
-                        continue;
-                    }
-                    let limit = if retained(m) {
-                        28
-                    } else if g.hurt || g.count >= 3 {
-                        24
-                    } else {
-                        19
-                    };
-                    if let Some((cost, strength)) = candidate(m, limit) {
-                        score += cost;
-                        group.push((m, strength));
-                    }
-                }
-                if group.len() >= 2 {
-                    squads.push((score / group.len() as i32, team, group));
+                    ids.push(m.id);
+                    candidates.push(r);
                 }
             }
-            squads.sort_by_key(|x| (x.0, x.1));
-            for (_, _, group) in squads {
-                if selected >= maximum {
-                    break;
-                }
-                if selected >= minimum && total >= g.weight * 13 / 10 && g.observed == t.w.frame {
-                    break;
-                }
-                for (m, strength) in group.into_iter().take(maximum - selected) {
-                    local.insert(m.id, *g);
-                    total += strength;
-                    selected += 1;
+            // A replacement selector only has authority over this incident's
+            // candidates. Duplicate indices cannot acquire another member.
+            let selected = (t.policy.algorithms.response)(alarm, &candidates);
+            for i in selected.into_iter().take(alarm.limit(ids.len())) {
+                if let Some(&id) = ids.get(i) {
+                    local.insert(id, *g);
                 }
             }
-            let mut pool = members
-                .iter()
-                .filter_map(|m| {
-                    if local.contains_key(&m.id) {
-                        return None;
-                    }
-                    let limit = if retained(m) {
-                        22
-                    } else if g.hurt || g.count >= 3 {
-                        18
-                    } else {
-                        13
-                    };
-                    let (cost, strength) = candidate(m, limit)?;
-                    Some((cost, m.id, strength))
-                })
-                .collect::<Vec<_>>();
-            pool.sort_unstable();
-            for (_, id, value) in pool {
-                if selected >= maximum {
-                    break;
-                }
-                if selected >= minimum && total >= g.weight * 13 / 10 && g.observed == t.w.frame {
-                    break;
-                }
-                total += value;
-                selected += 1;
-                local.insert(id, *g);
-            }
+        }
+        if contact {
+            a.events.push("campaign_front_contact");
         }
         local
     }
 
-    pub(super) fn reserve(&mut self, t: &Turn, members: &[Member], a: &mut Activity) {
+    pub(super) fn reserve(
+        &mut self,
+        t: &Turn,
+        members: &[Member],
+        a: &mut Activity,
+        defense: Option<crate::operations::RushDefense>,
+    ) -> usize {
         let now = t.w.frame;
         if self.now.is_some_and(|f| now <= f || now - f > 96) {
             *self = Self::default();
@@ -423,102 +474,45 @@ impl Roster {
         self.switches = 0;
         self.seats
             .retain(|&id, s| t.ids.get(id).is_some() && now.saturating_sub(s.seen) <= 256);
-        self.incidents(t, members);
-        self.local = self.rally(t, members, a);
+        self.incidents(t, members, a.rear_alarm, defense);
         let op = &t.intel.directive.operation;
-        if (t
-            .policy
-            .knobs
-            .get(crate::params::P::SquadsClearAlarmsAdvancing)
-            != 0
-            && op.advancing)
-            || (t
-                .policy
-                .knobs
-                .get(crate::params::P::SquadsClearAssaultAlarms)
-                != 0
-                && op.assault
-                && !op.recall)
-        {
-            self.local.clear();
-        }
-        if op.advancing
-            && let Some(goal) = op.goal
-            && !self.local.is_empty()
-        {
-            // A loss on the approach is precisely what an offensive column
-            // is meant to respond to. Reserving the same members as a new
-            // local alarm removed their weight and sent the other half home.
-            // Keep the squad together through the real strength recheck,
-            // including an ordered withdrawal if it no longer passes.
-            let in_column = |id: &Actor| {
-                self.seats.get(id).is_some_and(|seat| {
-                    seat.job.role == Role::Advance
-                        && seat.job.goal.d(goal) <= 64
-                        && now.saturating_sub(seat.seen) <= 32
-                })
-            };
-            let front = members
+        let settings = &t.policy.knobs;
+        let nearby = a.rear_alarm.is_some()
+            || t.intel
+                .targets
                 .iter()
-                .filter(|m| in_column(&m.id))
-                .map(|m| m.u.pos)
-                .collect::<Vec<_>>();
-            let count = self.local.len();
-            self.local.retain(|id, g| {
-                let Some(u) = t.ids.get(*id) else { return true };
-                let committed = in_column(id)
-                    && crate::operations::is_ours(t, u)
-                    && op
-                        .tank
-                        .is_some_and(|s| crate::operations::power(u, t.book.profile(u), s) > 0);
-                let home_alarm = g.anchor.d(goal) > 32 * 32;
-                if committed && home_alarm {
-                    return false;
-                }
-                if g.anchor.d(goal) > 32 * 32
-                    || nearby_site(t, g.anchor).is_some()
-                    || g.threat.is_some_and(|q| nearby_site(t, q).is_some())
-                    || op.escort.is_some_and(|p| p.d(g.anchor) <= 225)
-                    || a.assignments.contains_key(id)
-                    || t.w.units.iter().any(|v| {
-                        v.pos.d(g.anchor) <= 121
-                            && (t.book.yard_for(v.code).is_some()
-                                || t.book.has_role(v.code, UnitRole::Miner))
-                    })
-                {
-                    return true;
-                }
-                // A replacement id in the middle of the column may be
-                // evaluated afresh. Never pass along an old order or actor.
-                let attached = in_column(id)
-                    || !self.seats.contains_key(id)
-                        && front.iter().filter(|p| p.d(u.pos) <= 49).take(2).count() == 2;
-                !(attached
-                    && crate::operations::is_ours(t, u)
-                    && op
-                        .tank
-                        .is_some_and(|s| crate::operations::power(u, t.book.profile(u), s) > 0))
-            });
-            if count > self.local.len() {
-                a.events.push("campaign_front_contact");
-            }
+                .any(|e| e.enemy && !e.stats.building && e.center().d(t.w.home) <= 225);
+        let committed = op.advancing
+            && settings.get(crate::params::P::SquadsClearAlarmsAdvancing) != 0
+            || op.allocation.now.assault
+                && !op.recall
+                && (settings.get(crate::params::P::SquadsClearAssaultAlarms) != 0
+                    || settings.get(crate::params::P::FrontsAssaultIntercepts) == 0);
+        if committed && defense.is_none() && !nearby {
+            self.local.clear();
+            return 0;
         }
+        self.local = self.rally(t, members, a, defense.is_some());
         // Reserve an actual local response before requesting reinforcements.
+        let mut tally = BTreeMap::new();
         for (&id, g) in &self.local {
+            let column = tally.entry(g.id).or_insert(0usize);
             let mut o = Assignment::new(
-                if g.threat.is_some() {
+                if g.threat.is_some() || op.rush_defense.is_some() {
                     Role::Intercept
                 } else {
                     Role::Cover
                 },
                 g.rally,
-                0,
+                *column,
                 0,
             );
+            *column += 1;
             o.focus = g.threat;
             o.group = Some(g.id);
             a.assignments.insert(id, o);
         }
+        self.alarms.iter().filter(|g| g.observed == now).count()
     }
 
     pub(super) fn plan(&mut self, t: &Turn, members: &[Member], a: &mut Activity) {
@@ -528,10 +522,13 @@ impl Roster {
         let mut ordered = members.to_vec();
         ordered.sort_by_key(|m| (!self.seats.contains_key(&m.id), !m.core(), m.id));
         let mut groups: BTreeMap<u32, Vec<Member>> = BTreeMap::new();
-        let mut tally = BTreeMap::new();
         for m in ordered {
             let prev = self.seats.get(&m.id).copied();
-            let threat = self.local.get(&m.id).copied();
+            let threat = self.local.get(&m.id).copied().filter(|g| {
+                a.assignments
+                    .get(&m.id)
+                    .is_some_and(|o| o.group == Some(g.id))
+            });
             let Some(mut proposed) = a
                 .assignments
                 .get(&m.id)
@@ -634,19 +631,7 @@ impl Roster {
                 },
             );
             let (mut order, id, mode) = if let Some(g) = threat {
-                let index = tally.entry(g.id).or_insert(0usize);
-                let mut o = Assignment::new(
-                    if g.threat.is_some() {
-                        Role::Intercept
-                    } else {
-                        Role::Cover
-                    },
-                    g.rally,
-                    *index,
-                    job.lane,
-                );
-                o.focus = g.threat;
-                *index += 1;
+                let o = a.assignments[&m.id];
                 if prev.is_none_or(|v| v.temporary != Some(g.id)) {
                     a.events.push("squad_local_join");
                 }
@@ -659,8 +644,10 @@ impl Roster {
             } else {
                 (job, team, "mission")
             };
-            order.group = Some(id);
-            a.assignments.insert(m.id, order);
+            if threat.is_none() {
+                order.group = Some(id);
+                a.assignments.insert(m.id, order);
+            }
             groups.entry(id).or_default().push(m);
             if t.policy.record_economy && self.rows.len() < 192 {
                 self.rows.push(json!([
@@ -766,4 +753,114 @@ fn regulate(t: &Turn, order: Assignment, group: &[Member], a: &mut Activity) {
             }
         }
     }
+}
+
+#[test]
+fn committed_column_does_not_consume_the_responder_budget() {
+    use super::tests::{base, unit, with_map};
+    let mut v = base();
+    v["units"] = json!(
+        (0..4)
+            .map(|i| unit(i, "APOC", 8 + i as i32, 19))
+            .collect::<Vec<_>>()
+    );
+    v["enemies"] = json!([{"id":"enemy","type":"APOC","category":"vehicle","x":9,"y":20,"owner":"P2","health":100}]);
+    with_map(&v, &[], |t| {
+        let members = t
+            .ids
+            .units
+            .iter()
+            .map(|(&id, &u)| Member {
+                id,
+                u,
+                s: t.book.profile(u),
+            })
+            .collect::<Vec<_>>();
+        let mut policy = t.policy;
+        policy.algorithms.response = |_, _| vec![0, 1];
+        let mut intel = crate::strategic::Intel::read(t.w, t.book, policy);
+        let goal = Cell(91, 19);
+        let op = &mut intel.directive.operation;
+        op.advancing = true;
+        op.goal = Some(goal);
+        op.tank = Some(members[0].s);
+        let turn = Turn {
+            intel: &intel,
+            policy,
+            ..*t
+        };
+        for age in [32, 33] {
+            let mut roster = Roster::default();
+            for m in &members[..2] {
+                roster.seats.insert(
+                    m.id,
+                    Seat {
+                        home: 17,
+                        job: Assignment::new(Role::Advance, goal, 0, 0),
+                        since: 0,
+                        seen: t.w.frame - age,
+                        temporary: None,
+                        returning: None,
+                    },
+                );
+            }
+            let mut activity = Activity::default();
+            roster.reserve(&turn, &members, &mut activity, None);
+            let picked = activity.assignments.keys().copied().collect::<Vec<_>>();
+            let pair = if age == 32 {
+                &members[2..]
+            } else {
+                &members[..2]
+            };
+            assert_eq!(picked, [pair[0].id, pair[1].id], "age={age}");
+            assert_eq!(
+                activity.events.contains(&"campaign_front_contact"),
+                age == 32
+            );
+        }
+    });
+}
+
+#[test]
+fn a_replacement_selector_can_only_claim_current_free_members() {
+    use super::tests::{base, unit, with_map};
+    let mut v = base();
+    v["units"] = json!(
+        (0..5)
+            .map(|i| unit(i, "APOC", 8 + i as i32, 19))
+            .collect::<Vec<_>>()
+    );
+    with_map(&v, &[], |t| {
+        let members = t
+            .ids
+            .units
+            .iter()
+            .map(|(&id, &u)| Member {
+                id,
+                u,
+                s: t.book.profile(u),
+            })
+            .collect::<Vec<_>>();
+        let mut roster = Roster::default();
+        let mut a = Activity::default();
+        a.assignments
+            .insert(members[0].id, Assignment::new(Role::Scout, t.w.home, 0, 0));
+        let defense = Some(crate::operations::RushDefense {
+            anchor: Cell(9, 19),
+            focus: None,
+            toward: Cell(12, 19),
+        });
+        let mut policy = t.policy;
+        policy.algorithms.response = |_, pool| {
+            assert_eq!(pool.len(), 4);
+            vec![usize::MAX, 3, 3]
+        };
+        roster.reserve(&Turn { policy, ..*t }, &members, &mut a, defense);
+        assert_eq!(a.assignments.len(), 2);
+        assert_eq!(a.assignments[&members[0].id].role, Role::Scout);
+        assert_eq!(a.assignments[&members[4].id].role, Role::Cover);
+        a.assignments.remove(&members[4].id);
+        roster.reserve(t, &members, &mut a, defense);
+        assert_eq!(a.assignments.len(), 5);
+    });
 }

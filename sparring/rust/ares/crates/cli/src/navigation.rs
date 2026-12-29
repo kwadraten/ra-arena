@@ -5,6 +5,7 @@ use crate::{
     world::{Cell, Object, list, text},
 };
 use ares_search::SCALE;
+use std::rc::Rc;
 use std::{
     cmp::Reverse,
     collections::{BinaryHeap, VecDeque},
@@ -102,7 +103,7 @@ pub struct Navigation {
     history: safety::History,
     potential: Vec<u16>,
     frame: Option<u32>,
-    cells: Vec<Cover>,
+    cells: Rc<Vec<Cover>>,
     changed: Vec<usize>,
     cost: Vec<u32>,
     via: Vec<u8>,
@@ -111,10 +112,35 @@ pub struct Navigation {
     open: BinaryHeap<Reverse<(u32, u32, Cell, u32)>>,
 }
 
+/// A shared, read-only view of this frame's navigation tiles.
+/// The normal tick drops Intel before the next update, so the grid is reused.
+#[derive(Default)]
+pub(crate) struct Influence(Rc<Vec<Cover>>);
+impl Influence {
+    pub(crate) fn ground(&self, p: Cell) -> Option<i32> {
+        let i = index(p)?;
+        let Some(c) = self.0.get(i) else {
+            return Some(0);
+        };
+        if c.obstruction {
+            return None;
+        }
+        Some(
+            i32::from(c.ground) * 2
+                + i32::from(c.fringe)
+                + i32::from(c.post)
+                + i32::from(c.crowd.min(6)) * 3,
+        )
+    }
+}
 impl Navigation {
+    pub(crate) fn influence(&self) -> Influence {
+        Influence(Rc::clone(&self.cells))
+    }
+
     fn mark(&mut self, p: Cell) -> Option<&mut Cover> {
         let n = index(p)?;
-        let c = &mut self.cells[n];
+        let c = &mut Rc::make_mut(&mut self.cells)[n];
         if !c.obstruction
             && c.crowd == 0
             && c.ground == 0
@@ -157,7 +183,7 @@ impl Navigation {
         let reset = self.frame.is_none_or(|t| t > w.frame);
         self.history.observe(turn, reset);
         if reset {
-            self.cells.resize(N, Cover::default());
+            Rc::make_mut(&mut self.cells).resize(N, Cover::default());
             self.cost.resize(N, u32::MAX);
             self.via.resize(N, 0);
             self.initial = topology(turn.map, w.home);
@@ -177,8 +203,9 @@ impl Navigation {
         self.frame = Some(w.frame);
         self.report = self.initial;
         self.last = RouteStatus::Unknown;
+        let cells = Rc::make_mut(&mut self.cells);
         for i in self.changed.drain(..) {
-            self.cells[i] = Cover::default();
+            cells[i] = Cover::default();
         }
         for u in w.units.iter().take(1024) {
             if let Some(c) = self.mark(u.pos) {

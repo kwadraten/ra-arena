@@ -117,9 +117,9 @@ impl Convoy {
         // The actual local group is dominant. A campaign promise by itself
         // will not make distant armor materialize beside an unguarded MCV.
         let reserved = if d.required > 0 {
-            (d.split.home
-                + if d.assault || d.advancing {
-                    d.split.primary
+            (d.allocation.now.home
+                + if d.allocation.now.assault || d.advancing {
+                    d.allocation.now.primary
                 } else {
                     0
                 })

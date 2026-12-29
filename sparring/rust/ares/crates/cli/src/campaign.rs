@@ -11,6 +11,7 @@ use crate::{
     strategic::{Intel, threat},
     world::*,
 };
+use ares_strategy::outlook::Goal;
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 
@@ -37,6 +38,28 @@ pub enum Phase {
     Rebuild,
     Finish,
 }
+impl Phase {
+    pub(crate) fn holding(self) -> bool {
+        matches!(
+            self,
+            Self::Contain | Self::Recover | Self::Rebuild | Self::Regroup
+        )
+    }
+
+    pub(crate) fn permits_pressure(self, maneuver: Option<Goal>) -> bool {
+        !self.holding() && matches!(maneuver, None | Some(Goal::Attack | Goal::Contain))
+    }
+
+    /// A development project is independent of the maneuver it accompanies.
+    /// Only the latter can authorize the field army to leave.
+    pub(crate) fn permits_assault(self, maneuver: Option<Goal>) -> bool {
+        !self.holding()
+            && maneuver.map_or(matches!(self, Self::Advance | Self::Finish), |g| {
+                g == Goal::Attack
+            })
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Country {
     America,
@@ -121,10 +144,23 @@ impl Directive {
     }
     pub fn attack(&self) -> bool {
         self.trade.active()
-            || self.development.goal.map_or_else(
-                || matches!(self.phase, Phase::Advance | Phase::Finish),
-                |g| g == ares_strategy::outlook::Goal::Attack,
-            )
+            || (self.phase.permits_assault(self.development.goal) && !self.operation.halted())
+    }
+
+    /// Only independent, optional raids consume the raid budget. The
+    /// opening infantry wave has its own roster, subject to the same veto.
+    pub(crate) fn permits_detachments(&self) -> bool {
+        !self.trade.active()
+            && !self.operation.halted()
+            && !self.phase.holding()
+            && self.development.goal.is_none_or(|g| g == Goal::Attack)
+    }
+    pub(crate) fn raid_limit(&self) -> usize {
+        if self.permits_detachments() {
+            self.raids
+        } else {
+            0
+        }
     }
     pub fn early_entry(&self, frame: u32) -> bool {
         self.opening == Opening::Infiltration && frame < 3000
@@ -243,6 +279,33 @@ fn choose_scout(w: &World, g: &Geography, i: &Intel, home: Cell, kind: Opening) 
         .map(|x| x.0)
 }
 impl Director {
+    /// A lost column remains lost even when reserves arrive at the same instant.
+    /// Keep the normal phase hysteresis and never displace a home emergency.
+    pub(crate) fn commit(
+        &mut self,
+        now: u32,
+        d: &mut Directive,
+        operation: crate::operations::Directive,
+        development: crate::grand::development::Decision,
+    ) {
+        if operation.repulsed()
+            && !d.phase.holding()
+            && d.phase != Phase::Finish
+            && !d.trade.active()
+        {
+            self.phase = Phase::Regroup;
+            self.changed = now;
+            self.why = "column repulsed";
+            d.phase = self.phase;
+            d.change = true;
+            d.reason = self.why;
+            d.age = 0;
+        }
+        d.operation = operation;
+        d.development = development;
+        d.raids = d.raid_limit();
+    }
+
     pub fn decide(
         &mut self,
         w: &World,
@@ -251,6 +314,9 @@ impl Director {
         i: &Intel,
         policy: Policy,
     ) -> Directive {
+        if self.recent.back().is_some_and(|&(at, _)| w.frame < at) {
+            *self = Self::default();
+        }
         let home = *self.initial.get_or_insert(w.home);
         let country = Country::read(w);
         let choice = *self
@@ -411,11 +477,7 @@ impl Director {
         } else {
             P::CampaignRaidSharePct
         }) as usize;
-        let raids = if matches!(
-            self.phase,
-            Phase::Contain | Phase::Regroup | Phase::Recover | Phase::Rebuild
-        ) || core < 4
-        {
+        let raids = if self.phase.holding() || core < 4 {
             0
         } else {
             (core * share / 100).min(5).min(core.saturating_sub(3))

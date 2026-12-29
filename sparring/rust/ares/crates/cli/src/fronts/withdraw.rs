@@ -255,7 +255,7 @@ impl Retreat {
             self.begin(t, id, goal, members, false);
         }
     }
-    pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &[String]) {
+    pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &crate::execute::Dispatch) {
         self.observe(t, a);
         if !t.policy.knobs.on("disengage") {
             return;
@@ -278,7 +278,7 @@ impl Retreat {
         let isolated = !contact
             && op.required > op.available
             && !op.ready
-            && !op.assault
+            && !op.allocation.now.assault
             && !t.intel.directive.trade.active();
         if !contact && !isolated {
             return;
@@ -287,25 +287,13 @@ impl Retreat {
         // from fronts on the strike tick and be excluded from the volley.
         // Do not infer its membership solely from a reused group number.
         let mut groups = Vec::<(u32, Cell, Cell, Vec<Actor>)>::new();
-        for s in orders {
-            let mut parts = s.split(':');
-            if parts.next() != Some("r")
-                || parts.next().and_then(|x| x.parse::<u32>().ok()) != Some(t.w.tick)
-                || !matches!(parts.next(), Some("march" | "march_path"))
-            {
-                continue;
-            }
-            let Some(name) = parts.next() else {
+        for (&id, &cmd) in orders {
+            let crate::execute::Issued::March(step, false) = cmd else {
                 continue;
             };
-            let Some(&u) =
-                t.w.units
-                    .iter()
-                    .find(|u| u.id == name && u.category == "vehicle")
-            else {
+            let Some(u) = t.ids.get(id).filter(|u| u.category == "vehicle") else {
                 continue;
             };
-            let id = t.ids.id(u);
             let Some(o) = a.assignments.get(&id) else {
                 continue;
             };
@@ -320,15 +308,8 @@ impl Retreat {
                 continue;
             }
             let profile = t.book.profile(u);
-            if isolated {
-                let Some(x) = parts.next().and_then(|s| s.parse::<i32>().ok()) else {
-                    continue;
-                };
-                let Some(y) = parts.next().and_then(|s| s.parse::<i32>().ok()) else {
-                    continue;
-                };
-                let step = Cell(x, y);
-                if op.goal.is_none_or(|p| p.d(u.pos) > 24 * 24)
+            if isolated
+                && (op.goal.is_none_or(|p| p.d(u.pos) > 24 * 24)
                     || op.escort.is_some_and(|p| p.d(u.pos) <= 225)
                     || o.goal.d(u.pos) <= 81
                     || step == u.pos
@@ -339,10 +320,9 @@ impl Retreat {
                     || t.w
                         .units
                         .iter()
-                        .any(|v| v.pos.d(u.pos) <= 144 && t.book.yard_for(v.code).is_some())
-                {
-                    continue;
-                }
+                        .any(|v| v.pos.d(u.pos) <= 144 && t.book.yard_for(v.code).is_some()))
+            {
+                continue;
             }
             if t.intel
                 .targets

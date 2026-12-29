@@ -59,7 +59,7 @@ fn frame(
     let mut out = vec![];
     c.march(&t, &a, &mut out);
     let orders = resolve(&w, out);
-    c.submitted(&t, &a, &orders);
+    c.submitted(&t, &a, &crate::execute::dispatched(&t, &orders));
     (a, c.groups())
 }
 fn local(s: &Value) -> Vec<&Value> {

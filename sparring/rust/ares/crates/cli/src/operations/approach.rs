@@ -143,18 +143,29 @@ impl Approach<'_> {
             && prior.matches(target)
         {
             if target.pos == center {
-                return main;
+                if !main.2 {
+                    return main;
+                }
+            } else {
+                let mut active = self.assess(t, Some(target));
+                if !active.2 {
+                    active.0.capital = Some(center);
+                    active.0.capital_requirement = main_need;
+                    return active;
+                }
             }
-            let mut active = self.assess(t, Some(target));
-            active.0.capital = Some(center);
-            active.0.capital_requirement = main_need;
-            return active;
         }
         let Some(map) = self.survey else { return main };
         let spare = available.saturating_sub(usize::from(available >= 6));
         let Some(cap) = capital else { return main };
-        let main_score = Self::score(t, self.foes, &main.0, cap, spare).unwrap_or(0);
-        let capital_margin = if main.0.open && main_need <= spare && main_score > 0 {
+        // A disconnected capital is still a strategic reference, but
+        // cannot win a valuation contest against a reachable objective.
+        let main_score = if main.2 || !main.0.open {
+            0
+        } else {
+            Self::score(t, self.foes, &main.0, cap, spare).unwrap_or(0)
+        };
+        let capital_margin = if main_score > 0 {
             i64::from(
                 t.policy
                     .knobs
@@ -253,10 +264,10 @@ mod tests {
         for (owner, expected) in [("red", "green"), ("blue", "blue"), ("", "blue")] {
             let mut history = history::Record::default();
             let mut order = Directive {
-                assault: true,
                 goal: Some(Cell(42, 20)),
                 ..Default::default()
             };
+            order.allocation.now.assault = true;
             order.enemy.owner = owner.to_owned();
             history.issued(4800, &order, 1, 3600, 22, Default::default());
             let (enemy, _, _) = approach.choose(&t, 4, history.focus());

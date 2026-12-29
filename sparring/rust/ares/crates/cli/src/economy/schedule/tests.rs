@@ -77,7 +77,14 @@ fn select(
         })
         .collect::<Vec<_>>();
     let mut out = vec![];
-    let x = suggest(t, &market, p, &Activity::default(), &mut requests, &mut out);
+    let x = Offers::read(t.w, EconomyPolicy::read(&t.policy.knobs), p).suggest(
+        t,
+        &market,
+        &Activity::default(),
+        &crate::relay::Requests::default(),
+        &mut requests,
+        &mut out,
+    );
     let types = out
         .into_iter()
         .map(|(_, i)| {
@@ -133,10 +140,14 @@ fn tactical_shortage_can_draw_on_expansion_savings_but_not_on_future_cash() {
                 ..*t
             };
             let get = |priority: u8, code: &str, lane: usize| {
-                price(
+                Offers::read(
+                    t.w,
+                    EconomyPolicy::read(&t.policy.knobs),
+                    &Production::default(),
+                )
+                .price(
                     &turn,
                     &m,
-                    &Production::default(),
                     &Activity::default(),
                     &Request {
                         priority,
@@ -149,6 +160,7 @@ fn tactical_shortage_can_draw_on_expansion_savings_but_not_on_future_cash() {
             let items = [get(220, "HTNK", 1), get(200, "E2", 2)];
             let plan = production::schedule(
                 Ledger {
+                    terms: Terms::Forecast,
                     cash: [cash; 8],
                     reserve,
                 },
@@ -203,6 +215,157 @@ fn outage_recovery_and_denied_or_busy_channels_do_not_compete() {
         assert!(select(t, &Production::default(), 0, &offers).0.is_none())
     });
 }
+fn wealth_input(engineer: &str, guard: &str, tank: &str, barracks: &str) -> (Book, Value) {
+    let mut book = crate::rules::tests::compile(&format!(
+        "[InfantryTypes]\n1={engineer}\n2={guard}\n[VehicleTypes]\n1={tank}\n\
+         [BuildingTypes]\n1=CAOILD\n2={barracks}\n3=GAOREP\n\
+         [{engineer}]\nEngineer=yes\nCost=500\nSpeed=4\nStrength=75\n\
+         [{guard}]\nCost=100\nSpeed=4\nStrength=100\n\
+         [{tank}]\nCost=900\nSpeed=6\nStrength=300\n\
+         [{barracks}]\nFactory=InfantryType\nCost=500\nStrength=500\n\
+         [GAOREP]\nCost=100\nStrength=500\n\
+         [CAOILD]\nCapturable=yes\nProduceCashStartup=1000\nProduceCashDelay=100\nProduceCashAmount=20\nStrength=500\n"
+    ));
+    book.build_speed = 700;
+    book.multi = 800;
+    let (_, mut v) = input(500);
+    v["units"] = json!([]);
+    v["buildings"] =
+        json!([{"id":"b","type":barracks,"category":"building","x":5,"y":5,"health":100}]);
+    v["actions"] = json!([
+        {"id":"tank","kind":"produce","category":"vehicle","type":tank},
+        {"id":"hire","kind":"produce","category":"infantry","type":engineer},
+        {"id":"guard","kind":"produce","category":"infantry","type":guard},
+        {"id":"ore","kind":"produce","category":"building","type":"GAOREP"}
+    ]);
+    (book, v)
+}
+
+fn wealth_orders(t: &Turn, p: &Production, jobs: usize, danger: bool) -> Vec<String> {
+    let mut market = Investment::default();
+    market.imminent = danger;
+    let mut requests =
+        t.w.offers
+            .iter()
+            .map(|a| Request {
+                priority: match text(a, "id") {
+                    "ore" => 252,
+                    "tank" => 235,
+                    "hire" => 231,
+                    _ if danger => 248,
+                    _ => 200,
+                },
+                code: text(a, "type").to_owned(),
+            })
+            .collect::<Vec<_>>();
+    let mut out = vec![];
+    let tasks = Activity {
+        oil_jobs: jobs,
+        ..Default::default()
+    };
+    Offers::read(t.w, EconomyPolicy::read(&t.policy.knobs), p).suggest(
+        t,
+        &market,
+        &tasks,
+        &crate::relay::Requests::default(),
+        &mut requests,
+        &mut out,
+    );
+    out.sort_by_key(|row| Reverse(row.0));
+    out.into_iter()
+        .map(|(_, order)| {
+            let Offered(q) = order else { panic!() };
+            text(q, "type").to_owned()
+        })
+        .collect()
+}
+
+#[test]
+fn wealth_reserve_prices_the_three_houses_and_releases_after_loss() {
+    for (engineer, guard, tank, barracks) in [
+        ("ENGINEER", "E1", "MTNK", "GAPILE"),
+        ("SENGINEER", "E2", "HTNK", "NAHAND"),
+        ("YENGINEER", "INIT", "LTNK", "YABRCK"),
+    ] {
+        let (book, base) = wealth_input(engineer, guard, tank, barracks);
+        for (case, cash, jobs, income, danger, expected) in [
+            ("empty", 0, 1, false, false, vec![]),
+            ("short", 499, 1, false, false, vec![guard]),
+            ("first", 500, 1, false, false, vec![engineer]),
+            ("race", 1400, 2, false, false, vec![engineer, tank]),
+            ("fog", 500, 0, false, false, vec![guard]),
+            ("defend", 500, 1, false, true, vec![guard]),
+            ("save", 500, 0, true, false, vec![]),
+            ("resume", 900, 0, true, false, vec![tank]),
+            ("lost", 500, 0, false, false, vec![guard]),
+            ("reclaim", 500, 1, false, false, vec![engineer]),
+        ] {
+            let mut v = base.clone();
+            v["economy"]["credits"] = json!(cash);
+            if income {
+                v["buildings"].as_array_mut().unwrap().push(json!({"id":"oil","type":"CAOILD","category":"building","x":8,"y":5,"health":100}));
+            }
+            at(&book, &v, false, |t| {
+                let t = Turn {
+                    policy: Policy {
+                        mode: crate::options::MatchMode::Megawealth,
+                        ..t.policy
+                    },
+                    ..*t
+                };
+                assert_eq!(
+                    wealth_orders(&t, &Production::default(), jobs, danger),
+                    expected,
+                    "{case} {engineer} cash={cash} jobs={jobs} income={income} danger={danger}"
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn wealth_reserve_does_not_repeat_staff_or_spend_pending_cash() {
+    let (book, base) = wealth_input("SENGINEER", "E2", "HTNK", "NAHAND");
+    for case in ["staff", "queue", "pending", "committed", "missing_offer"] {
+        let mut v = base.clone();
+        match case {
+            "staff" => {
+                v["units"] = json!([{"id":"u","type":"SENGINEER","category":"infantry","x":6,"y":5,"health":100}])
+            }
+            "queue" => {
+                v["production"] = json!([{"type":"SENGINEER","category":"infantry","state":"paused","progress":30}])
+            }
+            "missing_offer" => {
+                v["actions"].as_array_mut().unwrap().remove(1);
+            }
+            _ => {}
+        }
+        at(&book, &v, false, |t| {
+            let t = Turn {
+                policy: Policy {
+                    mode: crate::options::MatchMode::Megawealth,
+                    ..t.policy
+                },
+                ..*t
+            };
+            let mut p = Production::default();
+            if case == "pending" {
+                p.submitted(&t, &["hire".to_owned()]);
+            } else if case == "committed" {
+                p.submitted(&t, &["tank".to_owned()]);
+            }
+            let orders = wealth_orders(&t, &p, 1, false);
+            assert!(
+                !orders.iter().any(|c| c == "SENGINEER"),
+                "{case} {orders:?}"
+            );
+            if matches!(case, "committed" | "pending" | "queue") {
+                assert!(orders.is_empty(), "{case} {orders:?}");
+            }
+        });
+    }
+}
+
 #[test]
 fn shortfall_recovers_only_after_cash_and_an_offer_reappear() {
     let (b, mut v) = input(0);
@@ -219,4 +382,112 @@ fn shortfall_recovers_only_after_cash_and_an_offer_reappear() {
             assert_eq!(orders.len(), usize::from(expect));
         });
     }
+}
+#[test]
+fn shore_policy_releases_armor_without_a_crossing_offer() {
+    let (b, mut v) = input(5000);
+    for (phase, offer, expected) in [
+        ("stranded", false, true),
+        ("yard available", true, false),
+        ("lost yard", false, true),
+    ] {
+        v["actions"].as_array_mut().unwrap().truncate(4);
+        if offer {
+            v["actions"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"id":"dock","category":"building","kind":"produce","type":"NAYARD"}));
+        }
+        at(&b, &v, false, |t| {
+            let policy = Policy {
+                sealed: true,
+                ..t.policy
+            };
+            let mut intel = Intel::read(t.w, t.book, policy);
+            intel.directive.opening = crate::campaign::Opening::Island;
+            let t = Turn {
+                policy,
+                intel: &intel,
+                ..*t
+            };
+            assert!(harbour::active(&t));
+            assert_eq!(
+                harbour::keeps(&t, &Investment::default(), "HTNK"),
+                expected,
+                "{phase}"
+            );
+        });
+    }
+}
+
+#[test]
+fn unpriced_offer_respects_the_configured_urgency_threshold() {
+    let (mut b, v) = input(5000);
+    b.live.remove("HARV");
+    at(&b, &v, false, |t| {
+        let mut policy =
+            Options::parse(["--tune", "economy.allocate_urgent_priority=240"].map(Into::into))
+                .unwrap()
+                .policy;
+        policy.record_economy = true;
+        let t = Turn { policy, ..*t };
+        for (priority, expected) in [(235, vec!["HTNK"]), (240, vec![]), (239, vec!["HTNK"])] {
+            let (_, orders) = select(
+                &t,
+                &Production::default(),
+                2,
+                &[(priority, "HARV"), (220, "HTNK")],
+            );
+            assert_eq!(orders, expected, "priority={priority}");
+        }
+    });
+}
+
+#[test]
+fn changing_the_scheduler_only_submits_valid_current_offers() {
+    let (b, v) = input(5000);
+    at(&b, &v, false, |t| {
+        let req = [(212, "HTNK"), (211, "E2")];
+        let solve = |scheduler| {
+            let mut policy = t.policy;
+            policy.algorithms.production = scheduler;
+            select(&Turn { policy, ..*t }, &Production::default(), 2, &req).1
+        };
+        assert_eq!(
+            solve(|p| {
+                assert_eq!(p.items.len(), 2);
+                Some(production::Plan {
+                    actions: vec![
+                        production::Pick {
+                            number: 1,
+                            start: 0,
+                        },
+                        production::Pick {
+                            number: 0,
+                            start: 384,
+                        },
+                    ],
+                    ..Default::default()
+                })
+            }),
+            ["E2"]
+        );
+        assert!(
+            solve(|_| Some(production::Plan {
+                actions: vec![
+                    production::Pick {
+                        number: 0,
+                        start: 0
+                    },
+                    production::Pick {
+                        number: 999,
+                        start: 0
+                    }
+                ],
+                ..Default::default()
+            }))
+            .is_empty()
+        );
+        assert_eq!(solve(t.policy.algorithms.production), ["HTNK", "E2"]);
+    });
 }

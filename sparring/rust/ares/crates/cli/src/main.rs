@@ -188,6 +188,7 @@ impl Bot {
             if self.policy.knobs.on("map-book") && w.frame < 96 {
                 self.map.atlas.camp = self.playbook.camp(w.home);
                 self.playbook.brief = self.policy.knobs.on("short-haul");
+                self.playbook.halfway = self.policy.knobs.on("half-way");
                 self.map.atlas.heart = self.playbook.heart(w.home);
                 self.map.atlas.islets = self
                     .playbook
@@ -370,7 +371,9 @@ impl Bot {
         if !self.policy.knobs.on("projectiles") {
             intel.projectiles.clear();
         }
-        intel.lurker = self.lurker.observe(&w, &self.book, &intel);
+        intel.lurker =
+            self.lurker
+                .observe(&w, &self.book, &intel, self.policy.knobs.on("known-graves"));
         intel.repelled = self.policy.knobs.on("landing-memory") && self.airsea.repelled();
         intel.shore = self.airsea.shore();
         intel.becalmed = self.airsea.becalmed();
@@ -414,13 +417,7 @@ impl Bot {
                 .estimate(&turn, &self.investment, &self.production);
         }
         mark("outlook");
-        intel.directive.development.allocation = Default::default();
-        intel.directive.development.reaction = Default::default();
-        if self.policy.knobs.on("strategic-pomcp") {
-            intel.directive.development.pomcp = self.strategist.last_pomcp().clone();
-        } else {
-            intel.directive.development.pomcp = Default::default();
-        }
+        intel.influence = self.navigation.influence();
         let turn = combat::Turn {
             w: &w,
             map: &self.map,
@@ -438,7 +435,15 @@ impl Bot {
             &mut self.navigation,
         );
         ledger.note(&plan, "investment");
-        intel.directive.operation = self.operations.plan(&turn, &self.investment, &tasks);
+        let (operation, development) = self.operations.coordinate(
+            &turn,
+            &self.investment,
+            &tasks,
+            &mut self.strategist,
+            &self.production,
+        );
+        self.director
+            .commit(w.frame, &mut intel.directive, operation, development);
         if self.policy.knobs.on("amphibious") && intel.directive.operation.cut_off() {
             self.director.island = Some(true);
             intel.directive.opening = campaign::Opening::Island;
@@ -463,18 +468,6 @@ impl Bot {
         );
         ledger.note(&plan, "investment");
         mark("investment");
-        intel.directive.development =
-            self.strategist
-                .choose(&turn, &self.investment, &tasks.outlook, &self.production);
-        let turn = combat::Turn {
-            w: &w,
-            map: &self.map,
-            book: &self.book,
-            ids: &tracks,
-            intel: &intel,
-            policy: self.policy,
-        };
-        mark("development");
         tasks.expansion = self.investment.destination.or(self.investment.next_field);
         tasks.bridgehead = self.investment.bridgehead();
         self.construction.plan(&turn, &mut tasks, &mut plan);
@@ -649,10 +642,10 @@ impl Bot {
         mark("resolve");
         self.intercept.submitted(&turn, &orders);
         if coordinated {
-            self.fronts.submitted(&turn, &tasks, &orders);
+            self.fronts.submitted(&turn, &tasks, &dispatched);
             self.fronts
                 .remember(&turn, &tasks, &dispatched, &paths, &self.navigation);
-            self.operations.submitted(&turn, &tasks, &orders);
+            self.operations.submitted(&turn, &tasks, &dispatched);
         }
         self.blackout.submitted(&turn, &orders);
         self.relay
@@ -727,7 +720,7 @@ impl Bot {
             }
             if (w.frame % 128 == 0
                 || self.policy.record_economy
-                || intel.directive.operation.assault)
+                || intel.directive.operation.allocation.now.assault)
                 && let Some(detail) = intel.directive.operation.diagnostic()
             {
                 data["operation"] = detail;
@@ -737,6 +730,7 @@ impl Bot {
             }
             let development = &intel.directive.development;
             if (w.frame % 128 == 0
+                || development.pomcp.trigger.is_some()
                 || development.changed
                 || development.order.is_some()
                 || development.admission
@@ -915,7 +909,9 @@ impl Bot {
                 );
                 data["power"] = w.surplus.into();
                 data["expansion"] = self.investment.extension_gain.into();
-                data["reserveFields"] = self.investment.diagnostic();
+                if !self.policy.record_economy {
+                    data["reserveFields"] = self.investment.diagnostic();
+                }
                 data["mapBudget"] = tasks.outlook.diagnostic();
                 data["miners"] = self.investment.desired.into();
             }
@@ -933,7 +929,7 @@ impl Bot {
             );
             mark("diagnostics");
             data["phaseUs"] = serde_json::json!(timings);
-            writeln!(file, "{data}")?;
+            write_diagnostic(file, &data)?;
         }
         if let Some(file) = &mut self.metrics {
             let keys = |objs: &[Object]| objs.iter().map(|o| o.code).collect::<Vec<_>>().join(" ");
@@ -976,6 +972,21 @@ impl Bot {
         Ok(orders)
     }
 }
+fn write_diagnostic(file: &mut impl Write, data: &Value) -> io::Result<()> {
+    let mut line = serde_json::to_vec(data)?;
+    line.push(b'\n');
+    file.write_all(&line)
+}
+
+#[test]
+fn diagnostic_preserves_json_lines() {
+    let data = serde_json::json!({"frame": 2048, "events": ["换行\n引号\"", null, 7]});
+    let mut output = Vec::new();
+    write_diagnostic(&mut output, &data).unwrap();
+    write_diagnostic(&mut output, &Value::Null).unwrap();
+    assert_eq!(output, format!("{data}\nnull\n").as_bytes());
+}
+
 fn main() -> io::Result<()> {
     let args = std::env::args_os().skip(1).collect::<Vec<_>>();
     if matches!(args.as_slice(),[flag] if flag=="--wait") {

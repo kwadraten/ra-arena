@@ -6,7 +6,7 @@ use crate::operations::{Directive, is_ours, power};
 use crate::params::P;
 
 pub(super) const ESCORT: usize = crate::navigation::corridors::TASK_ROUTE;
-const CONTROL: usize = ESCORT + 1;
+pub(super) const CONTROL: usize = ESCORT + 1;
 pub(super) const MAIN: usize = ESCORT + 2;
 const PRESSURE: usize = ESCORT + 3;
 const ARRIVAL_WINDOW: i32 = 144;
@@ -33,7 +33,7 @@ fn rendezvous(
     let op = &t.intel.directive.operation;
     if (!op.advancing && !t.policy.knobs.on("campaign-muster"))
         || op.recall
-        || !op.assault
+        || !op.allocation.now.assault
         || team.len() < 2
     {
         return None;
@@ -225,7 +225,7 @@ impl Commander {
                 Task {
                     goal,
                     lane: ESCORT,
-                    count: op.split.escort,
+                    count: op.allocation.now.escort,
                 },
             );
         }
@@ -306,7 +306,7 @@ impl Commander {
         // The numerical split is computed before tactical reservations.
         // A nearby patrol may otherwise pick the very vehicle that makes a
         // cohesive attack viable and leave a distant substitute behind.
-        let mut protected = if lane == CONTROL && op.assault {
+        let mut protected = if lane == CONTROL && op.allocation.now.assault {
             op.goal.map(|goal| {
                 let ready = free
                     .iter()
@@ -431,7 +431,7 @@ impl Commander {
         hubs: &[response::Hub],
     ) -> usize {
         let op = &t.intel.directive.operation;
-        let mut guards = op.split.home;
+        let mut guards = op.allocation.now.home;
         if guards == 0 {
             return 0;
         }
@@ -450,7 +450,7 @@ impl Commander {
         let mut duties = 0;
         for h in hubs.iter().filter(|h| h.value >= 2400).take(guards.min(2)) {
             let site = h.pos;
-            if count == 0 || !air && count == 1 && op.assault {
+            if count == 0 || !air && count == 1 && op.allocation.now.assault {
                 break;
             }
             if t.w.bases.iter().filter(|b| b.pos.d(site) <= 400).any(|&b| {
@@ -562,10 +562,10 @@ impl Commander {
         let Some(p) = a.bridgehead else { return };
         if !t.policy.knobs.on("steady-posts")
             || op.recall
-            || op.assault
+            || op.allocation.now.assault
             || op.advancing
             || op.pressure.is_some()
-            || op.split.primary == 0
+            || op.allocation.now.primary == 0
             || op.escort.is_some_and(|q| q.d(p) <= 144)
             || op.sector.is_some_and(|q| q.d(p) <= 144)
             || !t
@@ -604,10 +604,10 @@ impl Commander {
         let pending = if a.field_escort().is_some() {
             0
         } else {
-            op.split.escort
+            op.allocation.now.escort
         };
         let left = free.iter().map(|m| weight(m, op)).sum::<i32>()
-            - (pending + op.split.capture) as i32 * tank.price;
+            - (pending + op.allocation.now.capture) as i32 * tank.price;
         let Some((i, _)) = free
             .iter()
             .enumerate()
@@ -703,13 +703,8 @@ impl Commander {
             self.district_cover(t, a, &support_guard, hubs, home);
             a.events.push("district_cover");
         }
-        let home_guards =
-            if op.assault && !op.recall && t.policy.knobs.get(P::FrontsAssaultHomeGuards) == 0 {
-                0
-            } else {
-                guards
-            };
-        for j in 0..home_guards {
+        // The allocator already funded the assault from the remaining force.
+        for j in 0..guards {
             let site = hubs.get(j % hubs.len().max(1)).map_or(home, |h| h.pos);
             let pos = near_yard(t, site, objective);
             // A response over a distant ore field cannot stand in for a
@@ -765,7 +760,7 @@ impl Commander {
                 Task {
                     goal: p,
                     lane: CONTROL,
-                    count: op.split.capture,
+                    count: op.allocation.now.capture,
                 },
             );
         }
@@ -821,10 +816,10 @@ impl Commander {
             .collect();
         let active_power = reach.iter().map(|m| weight(m, op)).sum::<i32>();
         let muster = t.policy.knobs.on("campaign-muster")
-            && op.assault
+            && op.allocation.now.assault
             && !op.recall
             && active_power >= costs;
-        let follow = op.assault
+        let follow = op.allocation.now.assault
             && !op.recall
             && op.ready
             && t.policy.knobs.on("campaign-pressure")
@@ -943,7 +938,6 @@ impl Commander {
                 })
                 .collect();
         }
-        let hard = raw_targets.iter().flatten().any(|c| c.hard_trade);
         let overwhelming = ((!op.advancing && active_power >= 6000) || costs >= 10_000)
             && active_power >= costs.saturating_mul(5) / 4
             && joint * 2 >= costs;
@@ -963,7 +957,7 @@ impl Commander {
                 .targets
                 .iter()
                 .any(|e| e.enemy && t.map.visible(e.center()));
-        let can = op.assault && !blind_early && if op.recall { hard } else { launch_ok };
+        let can = op.allocation.now.assault && !op.halted() && !blind_early && launch_ok;
         if supported {
             a.events.push("campaign_close_rear");
         }
@@ -1010,13 +1004,10 @@ impl Commander {
                 }
                 let target = raw_targets[j];
                 let power = group.iter().map(|m| weight(m, op)).sum::<i32>();
-                if let Some(choice) = target {
-                    let need_power = choice.required > power && !choice.hard_trade && !op.engaged;
-                    if need_power || op.recall && !choice.hard_trade {
-                        massing |= need_power;
-                        continue;
-                    }
-                } else if op.recall {
+                if target.is_some_and(|choice| {
+                    choice.required > power && !choice.hard_trade && !op.engaged
+                }) {
+                    massing = true;
                     continue;
                 }
                 let mut wave = wings::assess(group, objective, t.policy.knobs.on("formation"));
@@ -1062,7 +1053,7 @@ impl Commander {
                 "campaign_regroup"
             } else if join.is_some() {
                 "campaign_join"
-            } else if op.assault {
+            } else if op.allocation.now.assault {
                 "campaign_muster"
             } else {
                 "campaign_build"

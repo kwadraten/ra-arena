@@ -251,7 +251,7 @@ fn actor<'a>(t: &Turn<'_, 'a>, a: &Activity, site: Site) -> Option<(Work, &'a Va
                     .operation
                     .escort
                     .is_some_and(|p| p.d(u.pos) <= 100)
-                || t.intel.directive.operation.assault
+                || t.intel.directive.operation.allocation.now.assault
                 || t.intel.directive.operation.recall
                 || t.intel.directive.operation.advancing
             {

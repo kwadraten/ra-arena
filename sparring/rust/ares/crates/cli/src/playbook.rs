@@ -43,6 +43,9 @@ pub struct Page {
 pub struct Heart {
     ore: (i32, i32),
     pads: &'static [Drive],
+    /// Start and pad half way to the middle, and the field there, for whoever is
+    /// too far from the middle to be there in time.
+    halts: &'static [(Drive, (i32, i32))],
 }
 
 /// A construction vehicle this close to a listed start belongs to it.
@@ -188,6 +191,15 @@ const PAGES: &[Page] = &[
                 ((146, 76), (100, 82)),
                 ((120, 83), (100, 82)),
             ],
+            // From the south it is eighty cells to the middle. At home the next
+            // field lies twenty-four cells away, and five of eight matches were
+            // lost there against none from the other starts. The largest field
+            // of the south has a flat terrace beside it.
+            halts: &[
+                (((87, 157), (79, 122)), (92, 125)),
+                (((119, 152), (148, 140)), (139, 136)),
+                (((151, 119), (148, 140)), (139, 136)),
+            ],
         }),
         wells: &[],
         islets: &[],
@@ -254,6 +266,8 @@ pub struct Playbook {
     pub escorted: bool,
     /// Whether a lone yard only drives as far as its men can follow.
     pub brief: bool,
+    /// Whether it goes half way instead of staying at home then.
+    pub halfway: bool,
 }
 
 fn find(name: &str) -> Option<&'static Page> {
@@ -331,7 +345,12 @@ impl Playbook {
         let heart = self.page?.heart.as_ref()?;
         let pad = of_start(heart.pads, at)?;
         let far = self.brief && !self.escorted && at.d(pad) > HAUL * HAUL;
-        (!far).then_some((Cell(heart.ore.0, heart.ore.1), pad))
+        if !far {
+            return Some((Cell(heart.ore.0, heart.ore.1), pad));
+        }
+        let mut halts = heart.halts.iter().filter(|_| self.halfway);
+        let &((_, pad), ore) = halts.find(|((s, _), _)| Cell(s.0, s.1).d(at) <= NEAR * NEAR)?;
+        Some((Cell(ore.0, ore.1), Cell(pad.0, pad.1)))
     }
 
     /// Derricks within a walk of this start.
@@ -509,6 +528,18 @@ mod tests {
         book.brief = true;
         assert_eq!(book.heart(far), None);
         assert!(book.heart(near).is_some());
+        // Half way there is a field of its own.
+        book.halfway = true;
+        assert_eq!(book.heart(far), Some((Cell(92, 125), Cell(79, 122))));
+        assert_eq!(book.heart(near), Some((Cell(93, 89), Cell(90, 78))));
+        assert_eq!(book.heart(Cell(70, 70)), None, "not a listed start");
+        for p in PAGES.iter().filter_map(|p| p.heart.as_ref()) {
+            for &(((x, y), (c, d)), (a, b)) in p.halts {
+                let (start, ore, pad) = (Cell(x, y), Cell(a, b), Cell(c, d));
+                assert!(ore.d(pad) <= 16 * 16, "beside the field");
+                assert!((18 * 18..HAUL * HAUL).contains(&start.d(pad)), "{x} {y}");
+            }
+        }
         // Tanks from the start ride along.
         book.announce(&json!({"map":{"name":"XMP32S8.MAP"},"initialOptions":{"unitCount":10}}));
         assert!(book.heart(far).is_some());

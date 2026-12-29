@@ -1,5 +1,6 @@
 use super::*;
 mod factory;
+mod hierarchy;
 use crate::{
     atlas::Field, campaign::Phase, execute::resolve, fronts, geography::Geography,
     options::Options, rules::tests::compile, strategic::Intel, tracking::Registry,
@@ -21,11 +22,8 @@ fn with_legacy_gates(opt: &[&str]) -> Vec<std::ffi::OsString> {
         ("fronts.sustain_units", "64"),
         ("fronts.pace_cells", "0"),
         ("fronts.chokepoint", "0"),
-        ("fronts.assault_home_guards", "64"),
         ("fronts.assault_intercepts", "1"),
         ("squads.clear_assault_alarms", "0"),
-        ("operations.sticky_assault_units", "64"),
-        ("operations.sticky_accepted_min", "64"),
         ("operations.repulse_loss_pct", "33"),
         ("squads.clear_alarms_advancing", "0"),
         ("timing.gate_discount_cap_pct", "28"),
@@ -81,6 +79,13 @@ fn scenario(ours: usize, theirs: usize) -> Value {
 }
 #[derive(Default)]
 struct Bench {
+    chain: Option<(
+        crate::campaign::Director,
+        crate::grand::development::Planner,
+    )>,
+    maneuver: Option<ares_strategy::outlook::Goal>,
+    labs: usize,
+    algorithms: ares_strategy::Algorithms,
     planner: Commander,
     registry: Registry,
     fronts: fronts::Commander,
@@ -96,6 +101,8 @@ struct Bench {
     rush: bool,
 }
 struct ResultRow {
+    phase: Phase,
+    strategy: crate::grand::development::Decision,
     op: Directive,
     roles: Vec<Role>,
     goals: Vec<Cell>,
@@ -104,6 +111,13 @@ struct ResultRow {
     events: Vec<&'static str>,
 }
 impl Bench {
+    fn live() -> Self {
+        Self {
+            chain: Some(Default::default()),
+            allow: true,
+            ..Self::default()
+        }
+    }
     fn step(&mut self, g: &mut Geography, v: &Value) -> ResultRow {
         let w = World::read(v).unwrap();
         let mut b = compile(
@@ -111,7 +125,13 @@ impl Bench {
         );
         b.ore = 25;
         let ids = self.registry.advance(&w, &b);
-        let policy = Options::parse(with_legacy_gates(&self.opt)).unwrap().policy;
+        let mut policy = Options::parse(with_legacy_gates(&self.opt)).unwrap().policy;
+        if self.chain.is_some() {
+            policy = Options::parse(self.opt.iter().map(std::ffi::OsString::from))
+                .unwrap()
+                .policy;
+        }
+        policy.algorithms = self.algorithms;
         g.update(&w);
         let mut intel = Intel::read(&w, &b, policy);
         if self.enemy_output > 0 {
@@ -136,6 +156,20 @@ impl Bench {
             field: 10000,
             ..Default::default()
         };
+        if let Some((director, _)) = &mut self.chain {
+            if self.labs > 0 {
+                intel.knowledge.enemies.insert(
+                    "red".into(),
+                    crate::memory::Estimate {
+                        observed_labs: self.labs,
+                        belief: ares_strategy::belief::BeliefFilter::new(true).summarize(),
+                        ..Default::default()
+                    },
+                );
+            }
+            intel.directive = director.decide(&w, g, &b, &intel, policy);
+        }
+        intel.directive.development.goal = self.maneuver;
         if self.rush {
             intel.directive.counter = crate::memory::Strategy::Rush;
         }
@@ -154,7 +188,16 @@ impl Bench {
         for u in w.units.iter().take(self.preassigned) {
             a.occupied.insert(ids.id(*u));
         }
-        intel.directive.operation = self.planner.plan(&t, &self.market, &a);
+        if let Some((director, strategist)) = &mut self.chain {
+            let mut production = crate::production::Production::default();
+            production.observe(&t);
+            let (operation, development) =
+                self.planner
+                    .coordinate(&t, &self.market, &a, strategist, &production);
+            director.commit(w.frame, &mut intel.directive, operation, development);
+        } else {
+            intel.directive.operation = self.planner.plan(&t, &self.market, &a);
+        }
         // Simulate late tactical preemption between the campaign bid and
         // live assignment. Earlier claims are tested separately.
         for u in w.units.iter().take(self.reserved) {
@@ -184,9 +227,12 @@ impl Bench {
             a.breaks.insert(171, Cell(59, 20));
             self.retreat = false;
         }
-        self.fronts.submitted(&t, &a, &orders);
-        self.planner.submitted(&t, &a, &orders);
+        let submitted = crate::execute::dispatched(&t, &orders);
+        self.fronts.submitted(&t, &a, &submitted);
+        self.planner.submitted(&t, &a, &submitted);
         ResultRow {
+            phase: intel.directive.phase,
+            strategy: intel.directive.development,
             op: intel.directive.operation,
             orders,
             events: a.events,
@@ -210,7 +256,7 @@ fn predicted_rush_near_home_concentrates_free_units_on_one_defense_post() {
         ..Default::default()
     }
     .step(&mut g, &state);
-    assert!(!row.op.assault);
+    assert!(!row.op.allocation.now.assault);
     assert!(row.events.contains(&"rush_defense"), "{:?}", row.events);
     assert_eq!(row.roles.len(), 8);
     assert!(
@@ -250,7 +296,7 @@ fn rush_prediction_alone_does_not_pull_an_army_off_far_enemy_positions() {
     .step(&mut board(false), &scenario(8, 3));
     assert!(!row.events.contains(&"rush_defense"));
     assert!(
-        row.op.assault || row.roles.contains(&Role::Advance),
+        row.op.allocation.now.assault || row.roles.contains(&Role::Advance),
         "{:?} {:?}",
         row.roles,
         row.op.diagnostic()
@@ -330,12 +376,32 @@ fn separate_island_cannot_be_assaulted_or_used_to_open_mine() {
     field(&mut g, SITE, 75);
     let row = Bench::default().step(&mut g, &scenario(9, 0));
     assert!(row.op.blocked);
-    assert!(!row.op.assault);
+    assert!(!row.op.allocation.now.assault);
     assert_eq!(row.op.sector, Some(SITE));
     assert!(!row.op.connected(HOME, OBJECTIVE));
     let log = row.op.diagnostic().unwrap();
     assert!(log["districts"]["sea"][1].as_i64().unwrap() > 0);
 }
+#[test]
+fn a_mass_of_tanks_cannot_override_a_cut_route() {
+    for (island, count) in [(true, 6), (true, 20), (true, 59), (false, 20)] {
+        let mut b = Bench {
+            allow: true,
+            ..Default::default()
+        };
+        let row = b.step(&mut board(island), &scenario(count, 0));
+        assert_eq!(row.op.blocked, island);
+        assert_eq!(
+            row.op.allocation.now.assault, !island,
+            "island={island}, count={count}"
+        );
+        assert_eq!(row.op.diagnostic().unwrap()["assault"], !island);
+        if island {
+            assert!(!row.roles.contains(&Role::Advance), "count={count}");
+        }
+    }
+}
+
 #[test]
 fn precommitted_and_distant_units_do_not_complete_a_wave() {
     let mut state = scenario(4, 2);
@@ -346,7 +412,7 @@ fn precommitted_and_distant_units_do_not_complete_a_wave() {
     }
     .step(&mut board(false), &state);
     assert_eq!(early.op.available, 1);
-    assert!(!early.op.assault);
+    assert!(!early.op.allocation.now.assault);
     assert_eq!(early.roles.len(), 1);
     assert!(!early.roles.contains(&Role::Advance));
     for (x, reserved) in [(10, 3), (61, 0)] {
@@ -359,7 +425,7 @@ fn precommitted_and_distant_units_do_not_complete_a_wave() {
             state["units"][j]["x"] = json!(x + j);
         }
         let row = bench.step(&mut board(false), &state);
-        assert!(row.op.assault, "{:?}", row.op.diagnostic());
+        assert!(row.op.allocation.now.assault, "{:?}", row.op.diagnostic());
         assert!(!row.roles.contains(&Role::Advance), "{x} {reserved}");
         assert_eq!(row.roles.len(), 4 - reserved);
     }
@@ -377,7 +443,7 @@ fn a_separate_group_can_escort_during_an_assault_and_only_real_orders_commit() {
         let mut v = scenario(10, 0);
         let row = c.step(&mut g, &v);
         assert!(
-            row.op.assault && row.escorts > 0 && row.roles.contains(&Role::Advance),
+            row.op.allocation.now.assault && row.escorts > 0 && row.roles.contains(&Role::Advance),
             "{:?} {:?}",
             row.roles,
             row.op.diagnostic()
@@ -455,16 +521,16 @@ fn losing_sight_is_not_a_favorable_exchange_and_fresh_coverage_can_relax() {
     v["enemies"].as_array_mut().unwrap().truncate(1);
     v["frame"] = json!(4816);
     let b = bench.step(&mut g, &v);
-    assert!(!a.op.assault && !b.op.assault);
+    assert!(!a.op.allocation.now.assault && !b.op.allocation.now.assault);
     assert!(b.op.enemy.persistence >= 5000);
     for i in 2..16 {
         v["frame"] = json!(4800 + 16 * i);
-        assert!(!bench.step(&mut g, &v).op.assault);
+        assert!(!bench.step(&mut g, &v).op.allocation.now.assault);
     }
     v = scenario(4, 0);
     v["frame"] = json!(5072);
     let clear = bench.step(&mut g, &v);
-    assert!(clear.op.assault);
+    assert!(clear.op.allocation.now.assault);
     assert_eq!(clear.op.enemy.persistence, 0);
 }
 
@@ -477,7 +543,7 @@ fn speculative_start_is_neither_an_empty_capital_nor_a_forward_camp() {
     let mut g = board(false);
     field(&mut g, Cell(59, 27), 160);
     let d = Bench::default().step(&mut g, &v).op;
-    assert!(!d.assault);
+    assert!(!d.allocation.now.assault);
     assert_ne!(d.sector, Some(Cell(59, 27)));
     assert!(
         d.staging.is_some_and(|p| p.d(HOME) < 32 * 32),
@@ -725,7 +791,7 @@ fn priority_changes_only_for_a_reachable_unsupported_outpost() {
             a.op.diagnostic()
         );
         if chosen {
-            assert!(a.op.assault && a.roles.contains(&Role::Advance));
+            assert!(a.op.allocation.now.assault && a.roles.contains(&Role::Advance));
             assert!(a.op.enemy.capital_requirement > a.op.required);
             v["frame"] = json!(4816);
             v["enemies"]
@@ -733,13 +799,22 @@ fn priority_changes_only_for_a_reachable_unsupported_outpost() {
                 .unwrap()
                 .retain(|e| e["id"] != "site");
             let after = c.step(&mut g, &v);
-            assert!(!after.op.assault && after.op.goal.is_some_and(|p| p.d(OBJECTIVE) <= 9));
+            assert!(
+                !after.op.allocation.now.assault
+                    && after.op.goal.is_some_and(|p| p.d(OBJECTIVE) <= 9)
+            );
         }
     }
 }
 
 #[test]
 fn advance_intent_requires_a_submitted_current_order_on_the_assigned_front() {
+    fn advance_order(w: &World, u: Object, goal: Cell, orders: &[String], foreign: bool) -> bool {
+        let id = ares_tasks::Actor(1);
+        crate::execute::receipts(w, orders, [(id, u)])
+            .get(&id)
+            .is_some_and(|cmd| cmd.advances(u.pos, goal, foreign))
+    }
     let mut v = scenario(2, 0);
     v["enemies"]
         .as_array_mut()
@@ -810,16 +885,21 @@ fn nearby_outpost_takes_spare_firepower_then_releases_it_for_the_mine() {
     };
     let first = c.step(&mut g, &v);
     assert!(
-        first.op.assault && first.op.goal.unwrap().d(Cell(20, 17)) <= 9,
+        first.op.allocation.now.assault && first.op.goal.unwrap().d(Cell(20, 17)) <= 9,
         "{:?}",
         first.op.diagnostic()
     );
-    assert_eq!(first.op.split.home, 1);
-    assert_eq!(first.op.split.primary, 5, "{:?}", first.op.diagnostic());
+    assert_eq!(first.op.allocation.now.home, 1);
+    assert_eq!(
+        first.op.allocation.now.primary,
+        5,
+        "{:?}",
+        first.op.diagnostic()
+    );
     v["frame"] = json!(4816);
     v["enemies"].as_array_mut().unwrap().truncate(11);
     let after = c.step(&mut g, &v);
-    assert!(!after.op.assault);
+    assert!(!after.op.allocation.now.assault);
     assert_eq!(
         after.op.sector,
         Some(deposit),
@@ -842,7 +922,7 @@ fn opposed_flanks_with_the_same_eta_need_a_physical_rendezvous() {
     }
     let separate = b.step(&mut g, &v);
     assert!(
-        separate.op.assault && !separate.roles.contains(&Role::Advance),
+        separate.op.allocation.now.assault && !separate.roles.contains(&Role::Advance),
         "{:?}",
         separate.op.diagnostic()
     );
@@ -863,7 +943,7 @@ fn an_unready_camp_keeps_supply_and_moves_when_the_position_becomes_unsafe() {
     let first = b.step(&mut g, &v);
     let post = first.op.staging.unwrap();
     assert!(
-        !first.op.assault && post.d(HOME) <= 23 * 23,
+        !first.op.allocation.now.assault && post.d(HOME) <= 23 * 23,
         "{:?}",
         first.op.diagnostic()
     );
@@ -878,12 +958,16 @@ fn an_unready_camp_keeps_supply_and_moves_when_the_position_becomes_unsafe() {
     v["frame"] = json!(4848);
     v["enemies"] = json!([v["enemies"][0]]);
     // The uncertainty reserve must decay after several fresh observations.
-    assert!(!b.step(&mut g, &v).op.assault);
+    assert!(!b.step(&mut g, &v).op.allocation.now.assault);
     for dt in (64..=288).step_by(16) {
         v["frame"] = json!(4800 + dt);
         let recovered = b.step(&mut g, &v);
         if dt == 288 {
-            assert!(recovered.op.assault, "{:?}", recovered.op.diagnostic());
+            assert!(
+                recovered.op.allocation.now.assault,
+                "{:?}",
+                recovered.op.diagnostic()
+            );
         }
     }
 }
@@ -1175,7 +1259,7 @@ fn a_shortfall_preserves_a_safe_forward_camp_only_for_the_same_goal_and_time_win
                 "{change} {dt} {:?}",
                 step.op.diagnostic()
             );
-            assert!(!step.op.assault);
+            assert!(!step.op.allocation.now.assault);
             if dt == 0 && change != "time" {
                 break;
             }
@@ -1319,7 +1403,7 @@ fn the_previous_withdrawal_cannot_pay_for_a_new_assault() {
     assert!(first.events.contains(&"campaign_launch"));
     v["frame"] = json!(4816);
     let second = b.step(&mut g, &v);
-    assert!(second.op.assault);
+    assert!(second.op.allocation.now.assault);
     assert_eq!(
         second
             .roles
@@ -1482,7 +1566,7 @@ fn funded_wave_recalls_the_pressure_line_until_a_real_muster() {
     let first = b.step(&mut g, &v);
     assert!(first.events.contains(&"campaign_assemble"));
     assert!(
-        first.op.assault && !first.roles.contains(&Role::Advance),
+        first.op.allocation.now.assault && !first.roles.contains(&Role::Advance),
         "{:?} {:?} {:?}",
         first.events,
         first.roles,
@@ -1528,7 +1612,7 @@ fn pressure_is_a_separate_bounded_task_and_never_waives_the_siege_gate() {
             c.opt = vec!["--ablate", "campaign-pressure"];
         }
         let r = c.step(&mut g, &frontier_force());
-        assert!(!r.op.assault && !r.roles.contains(&Role::Advance));
+        assert!(!r.op.allocation.now.assault && !r.roles.contains(&Role::Advance));
         let expected = !disabled && reserved == 0 && !blocked;
         assert_eq!(
             r.roles.contains(&Role::Blockade),
@@ -1638,7 +1722,7 @@ fn try_a_safe_detour_before_holding_the_last_supported_post() {
                     .unwrap_or_else(|| panic!("{f} {guards} {:?}", r.op.diagnostic()));
             if guards == 8 && f == 80 {
                 assert!(p.step.0 > initial.step.0 && p.step.1 + 5 < initial.step.1);
-                assert!(p.minimum <= r.op.split.primary as i32 * r.op.unit_price());
+                assert!(p.minimum <= r.op.allocation.now.primary as i32 * r.op.unit_price());
                 continue;
             }
             assert_eq!(p.step, initial.step, "{f} {:?}", r.op.diagnostic());
@@ -1669,7 +1753,7 @@ fn confirmed_capacity_loss_changes_reassessment_but_not_the_stop_loss() {
         }
         v["enemies"].as_array_mut().unwrap().push(json!({"id":"extractor","owner":"red","type":"NAREFN","category":"building","x":87,"y":24,"health":100}));
         let start = c.step(&mut g, &v);
-        assert!(start.op.assault);
+        assert!(start.op.allocation.now.assault);
         for f in [16, 32, 48, 64] {
             v["frame"] = json!(4800 + f);
             v["tick"] = json!(300 + f / 16);
@@ -1703,7 +1787,7 @@ fn confirmed_capacity_loss_changes_reassessment_but_not_the_stop_loss() {
                     "{case} {:?}",
                     r.op.diagnostic()
                 );
-                assert!(r.op.pause && r.op.recall && !r.op.assault);
+                assert!(r.op.pause && r.op.recall && !r.op.allocation.now.assault);
                 assert_eq!(r.op.losses, usize::from(!progress));
                 assert_eq!(r.op.gains.major, usize::from(progress));
                 break;
@@ -1769,7 +1853,7 @@ fn hypothetical_mine_cannot_steal_the_last_vehicle_from_an_active_column() {
         let diag = step.op.diagnostic().unwrap();
         assert!(step.op.advancing, "{case} {diag}");
         assert_eq!(diag["escortDelayed"], hold, "{case} {diag}");
-        assert_eq!(step.op.split.escort == 0, hold, "{case} {diag}");
+        assert_eq!(step.op.allocation.now.escort == 0, hold, "{case} {diag}");
         assert_eq!(
             step.roles.contains(&Role::Advance),
             hold || case == "extra",
@@ -1786,7 +1870,7 @@ fn hypothetical_mine_cannot_steal_the_last_vehicle_from_an_active_column() {
             v["tick"] = json!(302);
             reinforce(&mut v);
             let arrived = c.step(&mut g, &v);
-            assert!(arrived.op.assault && arrived.escorts == 1);
+            assert!(arrived.op.allocation.now.assault && arrived.escorts == 1);
             assert_eq!(arrived.op.diagnostic().unwrap()["escortDelayed"], false);
 
             // Losing a fraction of our mobile strength may break the
@@ -1799,7 +1883,7 @@ fn hypothetical_mine_cannot_steal_the_last_vehicle_from_an_active_column() {
             }
             let staffed = c.step(&mut g, &v);
             assert_eq!(staffed.op.available, 4);
-            assert!(staffed.op.split.escort > 0 && !staffed.op.assault);
+            assert!(staffed.op.allocation.now.escort > 0 && !staffed.op.allocation.now.assault);
             assert_eq!(staffed.op.diagnostic().unwrap()["escortDelayed"], false);
         }
     }
@@ -2162,7 +2246,13 @@ fn scale_muster_gate_applies_and_gates_director_reaction_and_pomcp() {
             ids: &ids,
             policy,
         };
-        let got = scale_muster_gate(c.need, &t, &timing, &prediction);
+        let got = scale_muster_gate(
+            c.need,
+            &t,
+            &timing,
+            &prediction,
+            &t.intel.directive.development.pomcp,
+        );
         assert_eq!(got, c.expected, "case {}", c.id);
     }
 }
@@ -2231,7 +2321,11 @@ fn operations_plan_assault_respects_director_reaction_and_pomcp_gates() {
 
     // Baseline: 8 tanks (7 free after guard=1) vs 5 enemy tanks + GACNST -> required=7, assault=true.
     let baseline = run(&[], 10_000, 0, PomcpPlan::default());
-    assert!(baseline.assault, "{:?}", baseline.diagnostic());
+    assert!(
+        baseline.allocation.now.assault,
+        "{:?}",
+        baseline.diagnostic()
+    );
 
     // POMCP Defend under BaseUnderAttack raises gate and blocks assault unless ablated.
     let pomcp_defend = PomcpPlan {
@@ -2241,9 +2335,17 @@ fn operations_plan_assault_respects_director_reaction_and_pomcp_gates() {
         trigger: Some(EventTrigger::BaseUnderAttack),
     };
     let cautious_pomcp = run(&[], 10_000, 0, pomcp_defend.clone());
-    assert!(!cautious_pomcp.assault, "{:?}", cautious_pomcp.diagnostic());
+    assert!(
+        !cautious_pomcp.allocation.now.assault,
+        "{:?}",
+        cautious_pomcp.diagnostic()
+    );
     let ablated_pomcp = run(&["--ablate", "strategic-pomcp"], 10_000, 0, pomcp_defend);
-    assert!(ablated_pomcp.assault, "{:?}", ablated_pomcp.diagnostic());
+    assert!(
+        ablated_pomcp.allocation.now.assault,
+        "{:?}",
+        ablated_pomcp.diagnostic()
+    );
 }
 
 #[test]
@@ -2527,4 +2629,67 @@ fn a_one_round_aircraft_cannot_repeat_a_strike_at_launcher_rof() {
     ] {
         assert_eq!(force(g, unit, 10), expect, "{label}");
     }
+}
+
+#[test]
+fn assault_respects_the_allocated_home_reserve() {
+    for (force, expected) in [(6, 1), (16, 2)] {
+        let mut b = Bench {
+            allow: true,
+            ..Default::default()
+        };
+        let r = b.step(&mut board(false), &scenario(force, 0));
+        assert!(r.op.allocation.now.assault, "force={force}");
+        assert_eq!(r.op.allocation.now.home, expected);
+        assert_eq!(
+            r.roles.iter().filter(|&&r| r == Role::Cover).count(),
+            expected,
+            "force={force}, roles={:?}",
+            r.roles
+        );
+    }
+}
+
+#[test]
+fn replacing_the_allocator_cannot_dispatch_more_units_or_cross_water() {
+    let run = |campaign, island| {
+        let mut b = Bench {
+            allow: true,
+            ..Default::default()
+        };
+        b.algorithms.campaign = campaign;
+        b.step(&mut board(island), &scenario(10, 0))
+    };
+    let guard_all: ares_strategy::campaign::Allocator = |s, _| {
+        Some(Distribution {
+            now: Split {
+                home: s.force,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+    };
+    let held = run(guard_all, false);
+    assert_eq!(held.op.allocation.now.home, 10);
+    assert!(!held.roles.contains(&Role::Advance));
+    for island in [false, true] {
+        let bad = run(
+            |s, _| {
+                Some(Distribution {
+                    now: Split {
+                        home: s.guard,
+                        primary: if s.permit { s.force } else { s.force - s.guard },
+                        assault: true,
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                })
+            },
+            island,
+        );
+        assert_eq!(bad.op.event, Some("allocation_rejected"));
+        assert!(!bad.roles.contains(&Role::Advance));
+    }
+    let recovered = run(ares_strategy::Algorithms::default().campaign, false);
+    assert!(recovered.op.allocation.now.assault);
 }

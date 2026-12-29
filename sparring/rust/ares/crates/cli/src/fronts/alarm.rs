@@ -8,7 +8,7 @@ use super::*;
 use crate::operations::balance::Force;
 
 /// Frames within which a unit has to reach the raiders to be of use.
-const ARRIVAL: i32 = 560;
+pub(super) const ARRIVAL: i32 = 560;
 /// Cells beyond the weapon range at which a raider counts.
 const WARNING: i32 = 3;
 /// The same while the alarm rings, so that it does not flicker.
@@ -65,10 +65,15 @@ fn ground(e: &Target) -> bool {
 }
 
 impl Commander {
-    /// Takes everybody who answers the alarm out of `members`.
-    pub(super) fn alarm(&mut self, t: &Turn, a: &mut Activity, members: &mut Vec<Member>) {
+    /// Escalate one concentrated threat. Only the roster owns responders.
+    pub(super) fn alarm(
+        &mut self,
+        t: &Turn,
+        a: &mut Activity,
+        members: &[Member],
+    ) -> Option<crate::operations::RushDefense> {
         if !t.policy.knobs.on("home-call") {
-            return;
+            return None;
         }
         let ringing = self
             .rung
@@ -105,17 +110,15 @@ impl Commander {
             .filter(|e| ground(e))
             .filter_map(|e| gap(e).filter(|g| g.0 <= extra).map(|g| (g, e.center())))
             .min();
-        let Some(((lead, site), first)) = head else {
-            return;
-        };
+        let ((lead, site), first) = head?;
         // Two bodies at two places are a matter for two squads, not for one
         // crowd that leaves either place open.
         if t.intel.targets.iter().any(|e| {
             ground(e) && e.center().d(first) > BODY * BODY && gap(e).is_some_and(|g| g.0 <= WARNING)
         }) {
-            return;
+            return None;
         }
-        let mut raiders = t
+        let raiders = t
             .intel
             .targets
             .iter()
@@ -137,7 +140,7 @@ impl Commander {
         };
         let crew = members.iter().filter(able).copied().collect::<Vec<_>>();
         if crew.is_empty() {
-            return;
+            return None;
         }
         let odds = |near: bool| {
             let mut own = Force::default();
@@ -160,61 +163,24 @@ impl Commander {
                 .unwrap_or(100);
         let call = verdict(value, odds(false), local, lead <= 1);
         if call == Call::None || trusted(local, worst, ringing) {
-            return;
+            return None;
         }
         self.rung = Some(t.w.frame);
-        if call == Call::Gather {
-            let post = Cell(
-                site.0 + 3 * (first.0 - site.0).signum(),
-                site.1 + 3 * (first.1 - site.1).signum(),
-            );
-            for (i, m) in crew.iter().enumerate() {
-                a.assignments
-                    .insert(m.id, Assignment::new(Role::Cover, post, i, 0));
-            }
-            a.events.push("home_call_gathers");
+        let gather = call == Call::Gather;
+        a.events.push(if gather {
+            "home_call_gathers"
         } else {
-            // Long guns on thin armor first, then whatever is worth most per
-            // hit point.
-            raiders.sort_by_key(|e| {
-                let hp = e.stats.hp(e.object).max(1);
-                let long = reach(&e.stats) >= 8;
-                (
-                    Reverse(e.stats.price.max(1) * 1_000 / hp * if long { 3 } else { 1 }),
-                    e.center(),
-                )
-            });
-            let total = value.max(1) as usize;
-            let mut orders = BTreeMap::new();
-            for e in &raiders {
-                let part = crew.len() * e.stats.price.max(0) as usize;
-                let n = part.div_ceil(total).max(1);
-                send(
-                    t,
-                    &crew,
-                    &mut orders,
-                    Sortie::Intercept,
-                    *e,
-                    n,
-                    &self.routes,
-                );
-            }
-            for e in &raiders {
-                send(
-                    t,
-                    &crew,
-                    &mut orders,
-                    Sortie::Intercept,
-                    *e,
-                    crew.len(),
-                    &self.routes,
-                );
-            }
-            a.assignments.extend(orders);
-            a.events.push("home_call_strikes");
-        }
-        self.stats.threats = raiders.len();
-        members.retain(|m| !a.assignments.contains_key(&m.id));
+            "home_call_strikes"
+        });
+        let post = Cell(
+            site.0 + 3 * (first.0 - site.0).signum(),
+            site.1 + 3 * (first.1 - site.1).signum(),
+        );
+        Some(crate::operations::RushDefense {
+            anchor: defensive_post(t, post, first, 3),
+            focus: (!gather).then_some(first),
+            toward: first,
+        })
     }
 }
 

@@ -205,7 +205,7 @@ impl Combat {
         let op = &t.intel.directive.operation;
         if !t.policy.knobs.on("opportunity")
             || t.policy.focus != crate::options::Focus::Adaptive
-            || op.assault
+            || op.allocation.now.assault
             || op.recall
             || op.pause
             || t.intel.directive.trade.active()

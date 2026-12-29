@@ -660,7 +660,10 @@ impl CellTeam {
             return;
         }
         for (&id, cmd) in dispatch {
-            if !matches!(cmd, crate::execute::Issued::Other) {
+            if !matches!(
+                cmd,
+                crate::execute::Issued::Other | crate::execute::Issued::Fire(_)
+            ) {
                 continue;
             }
             let Some(u) = t.ids.get(id) else { continue };

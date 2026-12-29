@@ -43,7 +43,13 @@ fn project_uses_funded_actual_queue_and_ablation() {
         let mut result = Decision::default();
         fixture(j, p, |t| {
             prod.observe(t);
-            result = plan.choose(t, &Investment::default(), &Outlook::default(), &prod);
+            result = plan.choose(
+                t,
+                &Investment::default(),
+                &Outlook::default(),
+                &prod,
+                &t.intel.directive.operation,
+            );
         });
         result
     };
@@ -215,7 +221,13 @@ fn radar_project(age: u32, offer: bool, power: i32, ablate: bool) -> Option<Proj
     };
     let mut p = Production::default();
     p.observe(&t);
-    let x = Projects::from(&t, &Investment::default(), &Outlook::default(), &p);
+    let x = Projects::from(
+        &t,
+        &Investment::default(),
+        &Outlook::default(),
+        &p,
+        &t.intel.directive.operation,
+    );
     if x.items[2].is_some() {
         assert_eq!(x.codes[2], Some("NARADR"));
     }
@@ -270,7 +282,13 @@ fn planner_persists_last_strategy_outputs_and_resets_when_ablated() {
         };
         let mut prod = Production::default();
         prod.observe(&t);
-        plan.choose(&t, &Investment::default(), &Outlook::default(), &prod)
+        plan.choose(
+            &t,
+            &Investment::default(),
+            &Outlook::default(),
+            &prod,
+            &t.intel.directive.operation,
+        )
     };
 
     let mut plan = Planner::default();

@@ -26,6 +26,11 @@ pub(crate) struct Haul {
 const BLINK: u32 = 128;
 /// Without a gun the guards stay for as long as two pillboxes take.
 const SETTLE: u32 = 960;
+/// A gun that was ordered in that time still belongs to the new place when it
+/// is finished later.
+const LATE: u32 = 2_400;
+/// Cells between the yard and its first gun.
+const AHEAD: i32 = 5;
 /// From here on the vehicle looks for its place.
 const NEAR: i32 = 7 * 7;
 /// How long danger on the road may stretch the journey.
@@ -54,6 +59,8 @@ pub(super) struct Log {
     pub(super) asked: Option<u32>,
     /// The gun for the new place, and what it costs.
     gun: Option<(&'static str, i32)>,
+    /// The yard that waits for its first gun, and when the gun was last asked for.
+    post: Option<(Cell, u32)>,
 }
 
 impl Log {
@@ -125,10 +132,29 @@ fn sentry(yard: &str) -> Option<&'static str> {
     }
 }
 
+/// Whether the map book names this place. It lies on the way of every column,
+/// and the first one comes unseen. In three of eight matches ten tanks found
+/// the camp without a single gun, up to 5,600 frames after the yard landed.
+fn booked(heart: Option<(Cell, Cell)>, goal: Cell) -> bool {
+    heart.is_some_and(|(_, pad)| pad.d(goal) <= 100)
+}
+
 /// Whether the purse is kept for the first gun. `way` is the rest of the
 /// journey in frames.
 fn saves(leg: Leg, way: i32, expected: bool) -> bool {
     expected && (leg != Leg::Travel || way <= SAVING)
+}
+
+/// How far a site is from the place in front of the yard.
+fn guard_post(yard: Cell, foe: Option<Cell>, at: Cell) -> i32 {
+    let post = foe.map_or(yard, |f| {
+        let len = yard.d(f).isqrt().max(1);
+        Cell(
+            yard.0 + (f.0 - yard.0) * AHEAD / len,
+            yard.1 + (f.1 - yard.1) * AHEAD / len,
+        )
+    });
+    (at.d(post).isqrt() * 240).min(9_600)
 }
 
 /// What the vehicle can do when an enemy comes that its guards cannot stop.
@@ -169,17 +195,22 @@ impl Investment {
                 let mut units = t.w.units.iter().copied();
                 units.find(|u| known && t.book.yard_for(u.code).is_some())
             });
-        let from = self.haul.now.map(|h| h.at);
+        let waiting = self.haul.post.map(|p| p.0);
+        let from = self.haul.now.map(|h| h.at).or(waiting);
         let yard =
             t.w.bases
                 .iter()
                 .filter(|b| t.book.kind(b.code) == Kind::ConYard)
                 .map(|b| b.pos)
                 .min_by_key(|p| from.map_or(0, |q| q.d(*p)));
-        let safe = yard.is_some_and(|p| {
+        let covered = |p: Cell| {
             t.w.bases
                 .iter()
                 .any(|b| b.pos.d(p) <= 100 && crate::shelters::armed(t, *b).is_some())
+        };
+        let safe = yard.is_some_and(covered);
+        let post = self.haul.post.filter(|&(p, since)| {
+            !covered(p) && t.w.frame.saturating_sub(since) < LATE && yard == Some(p)
         });
         a.haul = self.haul.observe(
             t.w.frame,
@@ -189,6 +220,12 @@ impl Investment {
             safe,
         );
         self.haul.gun = self.landing(t, a.haul, car);
+        self.haul.post = match (self.landing_gun(), yard) {
+            (Some(_), Some(p)) => Some((p, t.w.frame)),
+            _ => post,
+        };
+        let posted = self.haul.post.filter(|_| t.policy.knobs.on("gun-site"));
+        a.landing = posted.map(|p| p.0);
     }
 
     /// The gun that the new place needs before anything else. The guards leave
@@ -205,6 +242,7 @@ impl Investment {
         let h = haul.filter(|_| t.policy.knobs.on("haul-purse") && self.active > 0)?;
         let way = car.map_or(0, |u| travel(u.pos, h.goal, t.book.profile(u).speed));
         let expected = self.imminent
+            || t.policy.knobs.on("camp-gun") && booked(t.map.atlas.heart, h.goal)
             || crate::economy::mechanical(t)
             || t.intel.knowledge.contacts.iter().any(|c| {
                 let s = t.book.get(&c.code, &c.category, 0, None);
@@ -238,6 +276,23 @@ impl Investment {
     pub(crate) fn landing_gun(&self) -> Option<&'static str> {
         let standing = self.haul.now.is_some_and(|h| h.leg == Leg::Settle);
         self.haul.gun.filter(|_| standing).map(|g| g.0)
+    }
+
+    /// The first gun covers the yard that has just landed, on the side of the
+    /// rival. Lower is better. It used to end up beside the old houses, thirty
+    /// cells and more behind the yard that had asked for it.
+    pub(crate) fn landing_site(&self, t: &Turn, code: &str, at: Cell) -> i32 {
+        let Some((yard, _)) = self.haul.post.filter(|_| t.policy.knobs.on("gun-site")) else {
+            return 0;
+        };
+        if !crate::knowledge::YARD_CODES
+            .iter()
+            .any(|y| sentry(y) == Some(code))
+        {
+            return 0;
+        }
+        let rival = t.intel.knowledge.primary().and_then(|p| p.capital);
+        guard_post(yard, rival.or(t.map.atlas.opposite), at)
     }
 
     /// Credits that nothing but that gun may take.

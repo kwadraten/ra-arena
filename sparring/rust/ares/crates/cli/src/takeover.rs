@@ -538,7 +538,10 @@ impl Manager {
         self.track(t, a);
         let w = t.w;
         let mut at = None;
+        // The first gun of a new place waits for nobody: it was kept back for
+        // 370 frames, and then stood beside the old houses.
         if t.policy.knobs.on("reserve-defense")
+            && a.landing.is_none()
             && let Some(code) = ready(t)
         {
             if self.reserve_ready.as_ref().is_none_or(|(k, _)| k != code) {

@@ -110,6 +110,8 @@ struct Fleet {
     guarded: bool,
     /// Robots are missing for a raid on a shore that has not beaten one yet.
     raid: bool,
+    /// Fewer workers than the field feeds, and the lab stands.
+    thin: bool,
 }
 
 /// Cells between the first yard and a dock that its neighbour rule still allows.
@@ -257,12 +259,21 @@ fn raids(f: Fleet) -> bool {
 
 /// How urgent the only refinery is. Nothing else may touch the purse.
 const LIFELINE: i32 = 99;
+/// The next refinery brings a worker along. It costs less than two robots per
+/// credit of weight, and more than the dolphins and guns that are missing.
+const DOCK: i32 = 15;
 /// A site that stops missiles. Without it every house falls within 200 frames.
 const ROOF: i32 = 10;
 
 /// Dolphins that screen a larger fleet, and how many carriers it may have.
 const SCREEN: usize = 8;
 const FLOTILLA: usize = 10;
+
+/// Credits from which a second war factory is worth its price here.
+const WORKS: i32 = 4_000;
+
+/// Riflemen that beat a full group of robots.
+const TIDE: usize = 20;
 
 /// Credits that no line of production is waiting for.
 const IDLE: i32 = 2_200;
@@ -860,6 +871,18 @@ fn outbid(t: &Turn, m: &Investment, code: &str, lane: &str) -> Option<&'static s
     (next.0 >= 9 && next.0 > own && next.1 != code).then_some(next.1)
 }
 
+/// Whether so many riflemen on the shore are more than robots can take. By the
+/// square law a full group of fourteen beats sixteen of them and loses to
+/// twenty. After a defeat a smaller crowd is enough to try something else.
+fn swamps(crowd: usize, repelled: bool) -> bool {
+    crowd
+        >= if repelled {
+            crate::airsea::landing::CROWD
+        } else {
+            TIDE
+        }
+}
+
 /// Whether a held ship at this percentage makes room for a better one. Its
 /// price comes back, so only the time is lost.
 fn steps_aside(percent: i32, weight: i32, best: i32) -> bool {
@@ -885,7 +908,10 @@ fn fleet(t: &Turn) -> Fleet {
                 && crate::airsea::BESIEGERS.contains(&c.code.as_str())
         })
         || flak::sieges(t) > 0;
-    let fort = fort(t);
+    // Robots shoot eight times at one rifleman. Four waves of eight were spent
+    // on sixty of them while the first carrier waited at one percent.
+    let tide = t.policy.knobs.on("crowd-decks") && swamps(t.intel.crowd, t.intel.repelled);
+    let fort = fort(t) || tide;
     let horde = if engine::adaptive(t) {
         t.intel.knowledge.enemies.values().any(engine::flood)
             || t.policy.knobs.on("shore-prior")
@@ -1008,6 +1034,10 @@ fn fleet(t: &Turn) -> Fleet {
             }),
         horde,
         guarded: crate::airsea::outing::guarded(t).is_some(),
+        thin: t.policy.knobs.on("sea-dock")
+            && count_kind(t.w, t.book, Kind::Lab) > 0
+            && count_kind(t.w, t.book, Kind::Refinery) > 0
+            && t.w.count_codes(t.book.codes_of_role(Role::Miner)) < crew(stock(t)),
         raid: t.policy.knobs.on("small-raid")
             && !t.intel.repelled
             && n(ROBOT) < crate::airsea::landing::RAID,
@@ -1425,6 +1455,11 @@ fn rank(
         CARRIER if saves(f) => 7,
         CARRIER => 5,
         ROBOT => 4,
+        // One worker brings a thousand credits in 2,500 frames. In a lost match
+        // the second refinery stood paused for 25,000 frames behind an endless
+        // line of robots, and four workers paid for the war against seven.
+        _ if f.thin && kind == Kind::Refinery => DOCK,
+        _ if f.thin && miner && workers >= 3 => 10,
         _ if miner => match workers {
             0..=2 if greedy => 9,
             0..=2 => 8,
@@ -1444,9 +1479,35 @@ pub(super) fn vital(t: &Turn, kind: Kind) -> bool {
     active(t) && !liquidate::clearing(t) && matches!(kind, Kind::Radar | Kind::Lab | Kind::Dock)
 }
 
+fn crossing_available(t: &Turn) -> bool {
+    let crossing = |code: &str| {
+        crate::knowledge::PORT_CODES.contains(&code)
+            || crate::airsea::TRANSPORT.contains(&code)
+            || code == "SHAD"
+    };
+    let naval = |q: &serde_json::Value| q["category"] == "naval" || crossing(text(q, "type"));
+    t.w.bases.iter().chain(&t.w.units).any(|u| crossing(u.code))
+        || list(t.w.view, "production").iter().any(naval)
+        || t.w
+            .offers
+            .iter()
+            .any(|a| matches!(text(a, "kind"), "produce" | "place") && naval(a))
+}
+
 /// Whether the island can afford this now. An enemy ashore lifts the rule.
 pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
     if !active(t) {
+        return true;
+    }
+    // Landlocked Yard. A water barrier alone does not grant a naval build
+    // chain. Do not veto legal armor for a dock that cannot be ordered.
+    if t.policy.mode == crate::options::MatchMode::Standard
+        && t.policy.sealed
+        && TANK.contains(&code)
+        && t.w.cash.is_some_and(|c| c >= 4500)
+        && count_kind(t.w, t.book, Kind::Factory) > 0
+        && !crossing_available(t)
+    {
         return true;
     }
     if lifeline::cut(t) {
@@ -1516,7 +1577,14 @@ pub(super) fn keeps(t: &Turn, m: &Investment, code: &str) -> bool {
                 let have = count_kind(t.w, t.book, kind);
                 have == 0 || !early && have < docks(stock(t))
             }
-            Kind::Factory => !early || count_kind(t.w, t.book, kind) == 0,
+            // Four of them stood on an island whose two workers could not feed one.
+            Kind::Factory => match count_kind(t.w, t.book, kind) {
+                0 => true,
+                n if t.policy.knobs.on("one-works") => {
+                    !early && n < 2 && t.w.cash.is_some_and(|c| c >= WORKS)
+                }
+                _ => !early,
+            },
             Kind::Barracks | Kind::Radar | Kind::Lab => count_kind(t.w, t.book, kind) == 0,
             // Nobody walks up to a bunker here. Idle money may still build one.
             Kind::Defense if code == PILLBOX => {
@@ -1716,6 +1784,33 @@ mod tests {
         let raided = Fleet { foes: 2, ..guarded };
         assert!(r(DOLPHIN, false, 1, raided) > r("CMIN", true, 1, raided));
         assert_eq!(rank("E1", Kind::Other, false, 3, false, calm), None);
+    }
+
+    #[test]
+    fn the_next_refinery_does_not_wait_behind_an_endless_line_of_robots() {
+        // How soon an item gets its money, as the purse sorts them.
+        let turn = |code, kind, miner, workers, price: i32, f| {
+            price / rank(code, kind, miner, workers, true, f).unwrap()
+        };
+        let few = Fleet {
+            lab: true,
+            dolphins: 8,
+            thin: true,
+            ..Default::default()
+        };
+        let dock = |f| turn("GAREFN", Kind::Refinery, false, 4, 2_000, f);
+        let robot = |f| turn(ROBOT, Kind::Other, false, 4, 600, f);
+        let worker = |n, f| turn("CMIN", Kind::Other, true, n, 1_400, f);
+        assert!(dock(few) < robot(few) && worker(4, few) < robot(few));
+        assert!(dock(few) < worker(4, few), "it brings a worker along");
+        // The guns and the pack that are missing still come first.
+        let boxes = Fleet { boats: true, ..few };
+        assert!(turn(PILLBOX, Kind::Defense, false, 4, 500, boxes) < dock(boxes));
+        let bare = Fleet { dolphins: 1, ..few };
+        assert!(turn(DOLPHIN, Kind::Other, false, 4, 500, bare) < dock(bare));
+        // With enough workers it is a building like any other.
+        let full = Fleet { thin: false, ..few };
+        assert!(dock(full) > robot(full) && worker(4, full) > robot(full));
     }
 
     #[test]
@@ -2260,6 +2355,12 @@ mod tests {
             ..f
         };
         assert_eq!(picks(blind), [CONTROL], "they need their centre");
+    }
+
+    #[test]
+    fn a_crowd_that_beats_a_full_group_is_shelled_first() {
+        assert!(!swamps(0, false) && !swamps(16, false) && swamps(20, false));
+        assert!(!swamps(4, true) && swamps(8, true), "they won once");
     }
 
     #[test]

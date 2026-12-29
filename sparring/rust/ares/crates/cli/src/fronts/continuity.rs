@@ -144,7 +144,7 @@ impl Commander {
             && !a.riders.contains_key(&id)
             && !a.psychic.contains_key(&id)
             && !a.site_defense.contains_key(&id)
-            && self.next.get(&id).is_some_and(|job| {
+            && self.next.get(&id).is_some_and(|(job, _)| {
                 priority_of_role(job.role) == priority
                     && !matches!(job.role, Role::Withdraw | Role::Intercept)
                     && !job.escort()
@@ -203,10 +203,11 @@ impl Commander {
             let Issued::March(first, attack) = command else {
                 continue;
             };
-            let (Some(&job), Some(u)) = (self.next.get(&id), t.ids.get(id)) else {
+            let (Some(&(job, expected)), Some(u)) = (self.next.get(&id), t.ids.get(id)) else {
                 continue;
             };
-            if !self.path_candidate(a, id, priority_of_role(job.role))
+            if command != expected
+                || !self.path_candidate(a, id, priority_of_role(job.role))
                 || !paths.contains_key(&id)
                     && (!retain
                         || first.d(u.pos) <= 1
@@ -266,7 +267,7 @@ impl Commander {
             row[0] += 1;
             match issued.get(&id) {
                 Some(Issued::Move(_) | Issued::March(..)) => row[1] += 1,
-                Some(Issued::Other) => row[2] += 1,
+                Some(_) => row[2] += 1,
                 None => {}
             }
             if u.pos.d(o.goal) <= crate::operations::ESCORT_RADIUS2 {
@@ -283,7 +284,7 @@ impl Commander {
         json!({
             "infantry":{"seen":infantry[0],"retained":infantry[1],"individual":infantry[2]},
             "plan":{"train":goal.map(|g|g.train),"launch":goal.map(|g|g.launch),
-                "escortNeed":op.escort_count,"escortBudget":op.split.escort,"mainBudget":op.split.primary},
+                "escortNeed":op.escort_count,"escortBudget":op.allocation.now.escort,"mainBudget":op.allocation.now.primary},
             "tasks":by_task
         })
     }

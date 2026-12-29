@@ -30,7 +30,7 @@ mod muster;
 pub(crate) mod specialist;
 pub(crate) use armor::{believed, stops_tanks};
 pub(crate) use engine::{Reply, conscripts, mechanical, response, soviet, soviets};
-pub(crate) use frugal::calm;
+pub(crate) use frugal::{calm, remote};
 pub(crate) use muster::{WaveGoal, wave_opposition};
 mod schedule;
 pub(crate) mod site;
@@ -419,30 +419,29 @@ fn national_tank(
     (!measured || best_line == Some(code)).then_some(code)
 }
 
-fn choose_tank<'a>(turn: &Turn<'_, 'a>, codes: &[&'static str]) -> Option<&'static str> {
-    let w = turn.w;
-    let econ = EconomyPolicy::read(&turn.policy.knobs);
-    let offered: Vec<&'static str> = codes
-        .iter()
-        .copied()
-        .filter(|&code| {
-            w.offers
-                .iter()
-                .any(|a| a["kind"] == "produce" && a["type"] == code)
-        })
-        .collect();
-    if offered.is_empty() {
-        return None;
+fn matchup(unit: crate::rules::Stats, targets: &[&crate::strategic::Target]) -> Option<i64> {
+    let mut damage = 0;
+    let mut weight = 0;
+    for target in targets {
+        let importance = i64::from(target.danger.clamp(1, 400));
+        damage += crate::valuation::output(unit, &target.stats) * importance;
+        weight += importance;
     }
-    let known: Vec<&'static str> = offered
-        .iter()
-        .copied()
-        .filter(|code| {
-            let s = turn.book.get(code, "vehicle", 0, None);
-            s.cost_known && s.body_known && s.price > 0
-        })
-        .collect();
-    let pool = if known.is_empty() { offered } else { known };
+    damage.checked_div(weight)
+}
+
+fn choose_tank(
+    turn: &Turn,
+    offers: &schedule::Offers,
+    targets: &[&crate::strategic::Target],
+) -> Option<&'static str> {
+    let econ = offers.policy;
+    let factories = count_kind(turn.w, turn.book, Kind::Factory);
+    let mut pool = ["HTNK", "MTNK", "LTNK", "TTNK", "TNKD", "APOC"]
+        .into_iter()
+        .filter(|code| offers.get(code).is_some())
+        .peekable();
+    pool.peek()?;
     let reference = turn.book.get("HTNK", "vehicle", 0, None);
     let enemy_entries: Vec<ares_strategy::lanchester::ForceEntry> =
         if turn.policy.knobs.on("lanchester-power") {
@@ -462,34 +461,12 @@ fn choose_tank<'a>(turn: &Turn<'_, 'a>, codes: &[&'static str]) -> Option<&'stat
         } else {
             Vec::new()
         };
-    let targets: Vec<_> = turn
-        .intel
-        .targets
-        .iter()
-        .filter(|t| t.enemy && t.danger > 0)
-        .take(16)
-        .collect();
-    pool.into_iter().max_by_key(|&code| {
+    pool.max_by_key(|&code| {
         let s = turn.book.get(code, "vehicle", 0, None);
-        let time = turn
-            .book
-            .duration(s, count_kind(w, turn.book, Kind::Factory))
-            .unwrap_or(600)
-            .max(1);
+        let time = turn.book.duration(s, factories).unwrap_or(600).max(1);
         let price = crate::strategic::price(s).max(1);
         let base = crate::valuation::output(s, &reference).max(0);
-        let mut weighted = 0i64;
-        let mut weights = 0i64;
-        for t in &targets {
-            let wt = i64::from(t.danger.clamp(1, 400));
-            weighted += crate::valuation::output(s, &t.stats) * wt;
-            weights += wt;
-        }
-        let offense = if weights > 0 {
-            (weighted / weights + base) / 2
-        } else {
-            base
-        };
+        let offense = (matchup(s, targets).unwrap_or(base) + base) / 2;
         // Lanchester square-law utility: sqrt(output * durability).
         let utility = if offense > 0 {
             ((offense as f64 * s.full.max(1) as f64).sqrt()
@@ -503,13 +480,14 @@ fn choose_tank<'a>(turn: &Turn<'_, 'a>, codes: &[&'static str]) -> Option<&'stat
         };
         let factor = i64::from((s.speed + econ.tank_speed_offset).clamp(8, 40));
         let base_score = utility * factor * 10_000 / (i64::from(price) * i64::from(time));
-        if turn.policy.knobs.on("lanchester-power") && !enemy_entries.is_empty() {
+        let score = if !enemy_entries.is_empty() {
             let cand = s.lanchester_profile(0);
             let counter = ares_strategy::lanchester::marginal_counter_score(&cand, &enemy_entries);
             base_score + counter / econ.tank_counter_divisor
         } else {
             base_score
-        }
+        };
+        (s.cost_known && s.body_known && s.price > 0, score)
     })
 }
 #[derive(Clone)]
@@ -517,55 +495,12 @@ struct Request {
     priority: u8,
     code: String,
 }
-fn allocate<'a>(
-    turn: &Turn<'_, 'a>,
-    production: &crate::production::Production,
-    mut requests: Vec<Request>,
-    out: &mut Plan<'a>,
-) {
-    let w = turn.w;
-    let econ = EconomyPolicy::read(&turn.policy.knobs);
-    let mut channels = std::collections::BTreeSet::new();
-    let enabled = turn.policy.knobs.on("economy");
-    let window = econ.allocate_window;
-    let forecast = production.forecast(turn, window);
-    let mut cash = if enabled {
-        forecast.free
-    } else {
-        w.cash.unwrap_or(0)
-    }
-    .clamp(0, 10000000);
-    let debt = production.reserve(turn, "", "", window);
-    if enabled {
-        let repair_reserve = schedule::repair_reserve(turn);
-        cash = (cash - repair_reserve).max(0);
-    }
-    requests.sort_by_key(|r| std::cmp::Reverse(r.priority));
-    for r in requests {
-        let Some(&a) = w
-            .offers
-            .iter()
-            .find(|a| a["kind"] == "produce" && a["type"] == r.code.as_str())
-        else {
-            continue;
-        };
-        let cat = text(a, "category");
-        if channels.contains(cat) || !production.can_request(cat) {
-            continue;
+impl Request {
+    fn from_pair((priority, code): (u8, impl Into<String>)) -> Self {
+        Self {
+            priority,
+            code: code.into(),
         }
-        let installment = if enabled {
-            (production.reserve(turn, &r.code, cat, window) - debt).max(0)
-        } else {
-            turn.book.get(&r.code, cat, 0, None).price / 2
-        };
-        let urgent = i32::from(r.priority) >= econ.urgent_priority
-            || cat == "vehicle" && i32::from(r.priority) >= econ.urgent_vehicle_priority;
-        if !urgent && cash < installment {
-            continue;
-        }
-        channels.insert(cat);
-        cash -= installment;
-        out.push((r.priority, Offered(a)));
     }
 }
 
@@ -680,6 +615,7 @@ pub fn plan<'a>(
                 let code = text(a, "type");
                 placement(turn, market, layout.as_ref(), shore, code, p)
                     + district::bias(turn, market, code, p)
+                    + market.landing_site(turn, code, p)
                     + tasks.screen.bias(turn, code, p)
                     + crate::outpost::bias(turn, market, code, p)
                     + tasks.extension.bias(code, p)
@@ -723,160 +659,87 @@ pub fn plan<'a>(
     if turn.policy.record_economy {
         tasks.procurement = prices.diagnostic();
     }
-    let mut requests = vec![];
-    requests.extend(plant.map(|code| Request {
-        priority: 246,
-        code,
-    }));
-    if let Some((priority, code)) = battery.order {
+    let offers = schedule::Offers::read(w, econ, production);
+    let targets: Vec<_> = turn
+        .intel
+        .targets
+        .iter()
+        .filter(|t| t.enemy && t.danger > 0)
+        .take(16)
+        .collect();
+    // Keep nomination order stable. All sources pass through the same admission and pricing.
+    fn nominate<C: Into<String>>(out: &mut Vec<Request>, rows: impl IntoIterator<Item = (u8, C)>) {
+        out.extend(rows.into_iter().map(Request::from_pair));
+    }
+    let mut requests = Vec::new();
+    nominate(&mut requests, plant.map(|code| (246, code)));
+    if battery.order.is_some() {
         tasks.events.push("outpost_lane_request");
-        requests.push(Request {
-            priority,
-            code: code.to_owned(),
-        });
     }
-    for (priority, code) in &tasks.screen.needs {
-        requests.push(Request {
-            priority: *priority,
-            code: code.clone(),
-        });
-    }
-    for (priority, code) in crate::outpost::requests(turn, market) {
-        requests.push(Request { priority, code });
-    }
+    nominate(&mut requests, battery.order);
+    nominate(&mut requests, tasks.screen.needs.iter().cloned());
+    nominate(&mut requests, crate::outpost::requests(turn, market));
     let gathering = tasks.gathering(turn);
-    for (priority, code) in crate::outpost::fortify::requests(turn, market, gathering) {
-        requests.push(Request { priority, code });
-    }
+    nominate(
+        &mut requests,
+        crate::outpost::fortify::requests(turn, market, gathering),
+    );
     if turn.policy.knobs.on("security") {
-        for (priority, code) in crate::watch::rear_needs(turn) {
-            requests.push(Request {
-                priority,
-                code: code.to_owned(),
-            });
-        }
+        nominate(&mut requests, crate::watch::rear_needs(turn));
     }
     if turn.policy.knobs.on("specials") {
         if turn.policy.knobs.on("emergency") && !market.selling && market.destination.is_none() {
-            for (priority, code) in crate::emergency::needs(turn) {
-                requests.push(Request {
-                    priority,
-                    code: code.to_owned(),
-                });
-            }
+            nominate(&mut requests, crate::emergency::needs(turn));
         }
-        let island_airsea = turn.policy.maritime();
-        for (priority, code) in crate::airsea::needs(turn) {
-            if prices.permit(code) || island_airsea {
-                requests.push(Request {
-                    priority,
-                    code: code.to_owned(),
-                });
-            }
-        }
+        nominate(
+            &mut requests,
+            crate::airsea::needs(turn)
+                .into_iter()
+                .filter(|(_, code)| prices.permit(code) || turn.policy.maritime()),
+        );
         if turn.policy.knobs.on("infiltration") && !tasks.raid_rest {
-            for (priority, code) in crate::infiltration::needs(turn) {
-                requests.push(Request {
-                    priority,
-                    code: code.to_owned(),
-                });
-            }
+            nominate(&mut requests, crate::infiltration::needs(turn));
         }
     }
-    // The seen crowd is the evidence that the procurement gate asks for.
-    if let Some((priority, code)) = specialist::request(turn, production) {
-        requests.push(Request { priority, code });
-    }
-    for (priority, code) in crate::swarm::requests(turn) {
-        requests.push(Request { priority, code });
-    }
-    for (priority, code) in crate::raiders::requests(turn) {
-        requests.push(Request { priority, code });
-    }
-    for (priority, code) in harbour::requests(turn, market) {
-        requests.push(Request { priority, code });
-    }
-    if let Some((priority, code)) = clinic::request(turn, market, production) {
-        requests.push(Request { priority, code });
-    }
-    if let Some((priority, code)) = insurance::request(turn, production) {
-        requests.push(Request { priority, code });
-    }
-    for (priority, code) in flak::requests(turn, production) {
-        requests.push(Request { priority, code });
-    }
-    if let Some(code) = kennel::wanted(turn).filter(|c| !production.requested(c)) {
-        let code = code.to_owned();
-        requests.push(Request {
-            priority: 246,
-            code,
-        });
-    }
-    if let Some((priority, code)) = armor::request(turn, production) {
-        requests.push(Request { priority, code });
-    }
+    nominate(&mut requests, specialist::request(turn, production));
+    nominate(&mut requests, crate::swarm::requests(turn));
+    nominate(&mut requests, crate::raiders::requests(turn));
+    nominate(&mut requests, harbour::requests(turn, market));
+    nominate(&mut requests, clinic::request(turn, market, production));
+    nominate(&mut requests, insurance::request(turn, production));
+    nominate(&mut requests, flak::requests(turn, production));
+    nominate(
+        &mut requests,
+        kennel::wanted(turn)
+            .filter(|c| !production.requested(c))
+            .map(|code| (246, code)),
+    );
+    nominate(&mut requests, armor::request(turn, production));
     let mut want = |priority, codes: &[&str]| {
-        let mut choices: Vec<(&str, &str)> = Vec::new();
-        for &code in codes {
-            if !prices.permit(code) {
-                continue;
-            }
-            if let Some(a) = w
-                .offers
-                .iter()
-                .find(|a| a["kind"] == "produce" && a["type"] == code)
-                && !choices.iter().any(|(c, _)| *c == code)
-            {
-                choices.push((code, text(a, "category")));
-            }
-        }
-        if choices.is_empty() {
-            return;
-        }
-        let chosen = if choices.len() == 1
-            || !choices
-                .iter()
-                .any(|&(code, cat)| turn.book.get(code, cat, 0, None).body_known)
+        let mut choices = codes
+            .iter()
+            .copied()
+            .filter(|code| prices.permit(code))
+            .filter_map(|code| Some((code, text(offers.get(code)?, "category"))));
+        let Some(first) = choices.next() else { return };
+        // Unknown products and equal scores retain the caller's preference order.
+        let candidates = std::iter::once(first).chain(choices.clone());
+        let stats = |(code, cat)| book.get(code, cat, 0, None);
+        let chosen = if choices.next().is_some() && candidates.clone().any(|c| stats(c).body_known)
         {
-            choices[0].0
+            candidates
+                .min_by_key(|&c| {
+                    let s = stats(c);
+                    let value =
+                        matchup(s, &targets).unwrap_or_else(|| crate::valuation::intrinsic(s));
+                    let price = i64::from(crate::strategic::price(s).max(1));
+                    std::cmp::Reverse((value * 1000 / price).clamp(0, 1_000_000))
+                })
+                .unwrap_or(first)
         } else {
-            let targets: Vec<_> = turn
-                .intel
-                .targets
-                .iter()
-                .filter(|t| t.enemy && t.danger > 0)
-                .take(16)
-                .collect();
-            let mut best = choices[0].0;
-            let mut best_key = (i64::MIN, i64::MIN);
-            for (idx, &(code, cat)) in choices.iter().enumerate() {
-                let s = turn.book.get(code, cat, 0, None);
-                let price = crate::strategic::price(s).max(1);
-                let mut weighted = 0i64;
-                let mut weights = 0i64;
-                for t in &targets {
-                    let wt = i64::from(t.danger.clamp(1, 400));
-                    weighted += crate::valuation::output(s, &t.stats) * wt;
-                    weights += wt;
-                }
-                let value = if weights > 0 {
-                    weighted / weights
-                } else {
-                    crate::valuation::intrinsic(s)
-                };
-                let score = (value * 1000 / i64::from(price)).clamp(0, 1_000_000);
-                let key = (score, (choices.len() - idx) as i64);
-                if key > best_key {
-                    best_key = key;
-                    best = code;
-                }
-            }
-            best
+            first
         };
-        requests.push(Request {
-            priority,
-            code: chosen.to_owned(),
-        });
+        requests.push(Request::from_pair((priority, chosen.0)));
     };
     let refs = market
         .procurement_sites(turn)
@@ -925,7 +788,7 @@ pub fn plan<'a>(
         want(243, &engineer);
     }
     if tasks.oil_jobs > n(&engineer)
-        && cash >= if n(&engineer) == 0 { 1000 } else { 2000 }
+        && (turn.policy.megawealth() || cash >= if n(&engineer) == 0 { 1000 } else { 2000 })
         && !danger
         && !relay.staging
         && !market.selling
@@ -1010,8 +873,7 @@ pub fn plan<'a>(
     });
 
     let best_line = prices.best_line();
-    let primary =
-        best_line.or_else(|| choose_tank(turn, &["HTNK", "MTNK", "LTNK", "TTNK", "TNKD", "APOC"]));
+    let primary = best_line.or_else(|| choose_tank(turn, &offers, &targets));
     let mut advice = if turn.policy.knobs.on("economy") && !market.selling {
         crate::capacity::assess(turn, production, primary, reserve)
     } else {
@@ -1058,11 +920,7 @@ pub fn plan<'a>(
         };
         let forecast_need = power_target
             .iter()
-            .filter(|&&c| {
-                w.offers
-                    .iter()
-                    .any(|a| a["kind"] == "produce" && a["type"] == c)
-            })
+            .filter(|&&c| offers.get(c).is_some())
             .map(|c| (-turn.book.get(c, "building", 0, None).power).max(0))
             .next()
             .unwrap_or(0);
@@ -1497,7 +1355,7 @@ pub fn plan<'a>(
         if !danger && cash > 2500 && tanks >= 5 && n(&["DTRUCK"]) == 0 {
             want(224, &["DTRUCK"]);
         }
-        let ground_cap_reached = (island_mode || (mw && n(&oil) == 0))
+        let ground_cap_reached = island_mode
             && !danger
             && (tanks + n(&["FV", "HTK", "YTNK"]))
                 >= if mw && n(&oil) == 0 {
@@ -1524,6 +1382,14 @@ pub fn plan<'a>(
         .targets
         .iter()
         .any(|t| t.enemy && t.object.category == "infantry");
+    if mw
+        && cash > 0
+        && !market.selling
+        && n(&barracks) > 0
+        && n(&["E1", "E2", "INIT", "GGI", "FLAKT"]) < if danger { 3 } else { 1 }
+    {
+        want(if danger { 248 } else { 221 }, &["E1", "E2", "INIT"]);
+    }
     if cash > 140 {
         if turn.policy.knobs.on("fronts")
             && let Some((priority, code)) = crate::fronts::request(turn)
@@ -1703,13 +1569,11 @@ pub fn plan<'a>(
             want(249, &refinery);
         }
         requests.retain(|r| {
-            w.offers.iter().any(|a| {
-                a["kind"] == "produce"
-                    && a["type"] == r.code.as_str()
-                    && (matches!(text(a, "category"), "vehicle" | "infantry")
-                        || spare && refinery.contains(&r.code.as_str())
-                        || crate::raiders::urgent(turn, &r.code)
-                        || crate::swarm::active(turn))
+            offers.get(&r.code).is_some_and(|a| {
+                matches!(text(a, "category"), "vehicle" | "infantry")
+                    || spare && refinery.contains(&r.code.as_str())
+                    || crate::raiders::urgent(turn, &r.code)
+                    || crate::swarm::active(turn)
             })
         });
     } else if let Some((priority, kind)) = district::order(turn, market) {
@@ -1741,26 +1605,7 @@ pub fn plan<'a>(
             code: code.to_owned(),
         });
     }
-    requests.retain(|r| !armor::premature(turn, &r.code));
-    requests.retain(|r| !kennel::premature(turn, &r.code));
-    requests.retain(|r| !frugal::defers(turn, market, &r.code));
-    if harbour::active(turn) {
-        requests.retain(|r| tasks.colony.wants(&r.code) || harbour::keeps(turn, market, &r.code));
-    }
-    if liquidate::over(turn, production) {
-        requests.retain(|r| tasks.colony.wants(&r.code) || liquidate::keeps(turn, &r.code));
-    }
-    requests.retain(|r| !crate::raiders::defers(turn, &r.code));
-    requests.retain(|r| !crate::swarm::defers(turn, &r.code));
-    requests.retain(|r| !turn.policy.knobs.on("no-airstrike") || !calls_planes(book, &r.code));
-    // A deeper queue lets different items overlap, but a need already covered
-    // by the observed head or a submitted request must not be queued repeatedly.
-    requests.retain(|r| !production.requested(&r.code));
-    if let Some(choice) = schedule::suggest(turn, market, production, tasks, &mut requests, out) {
-        advice.schedule = Some(choice);
-    } else {
-        allocate(turn, production, requests, out);
-    }
+    advice.schedule = offers.suggest(turn, market, tasks, relay, &mut requests, out);
     advice
 }
 

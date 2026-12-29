@@ -19,6 +19,12 @@ pub enum EventTrigger {
     BaseUnderAttack,
     MajorBattleLoss,
     WindowOpened,
+    EnemyPostureChanged,
+    ObjectiveChanged,
+    RouteChanged,
+    ManeuversChanged,
+    AdvanceStalled,
+    EnemyCapacityLost,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -223,11 +229,18 @@ fn best_contingent_value(obs: ObsToken, input: &SearchInput, hidden_army: i64) -
 
 impl RollingPlanner {
     pub fn search(&mut self, input: &SearchInput, belief: &BeliefSummary) -> PomcpPlan {
-        let posture_changed = self
+        let trigger = if input.trigger != EventTrigger::None {
+            Some(input.trigger)
+        } else if self
             .last_dominant_posture
-            .is_some_and(|p| p != belief.dominant_posture);
-        let event_replan = input.trigger != EventTrigger::None
-            || posture_changed
+            .is_some_and(|p| p != belief.dominant_posture)
+        {
+            Some(EventTrigger::EnemyPostureChanged)
+        } else {
+            None
+        };
+        let event_replan = trigger.is_some()
+            || input.frame <= self.last_frame
             || input.frame.saturating_sub(self.last_frame) >= 256;
 
         let mut values = [0_i64; 6];
@@ -286,7 +299,7 @@ impl RollingPlanner {
             best_root,
             root_value: values[best_idx],
             simulations: sims,
-            trigger: (input.trigger != EventTrigger::None).then_some(input.trigger),
+            trigger,
         }
     }
 }

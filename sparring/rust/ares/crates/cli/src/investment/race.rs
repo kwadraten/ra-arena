@@ -177,6 +177,7 @@ fn opposition(t: &Turn, ore: Cell, eta: i32, speed: i32) -> (i64, i32, i64) {
 fn open(t: &Turn, pad: Cell) -> bool {
     let z = t.map.surface(pad).map(|v| v.1);
     let mut plots = 0;
+    let mut rejected = 0;
     for x in [-6, 0, 6] {
         for y in [-6, 0, 6] {
             if x == 0 && y == 0 {
@@ -185,10 +186,18 @@ fn open(t: &Turn, pad: Cell) -> bool {
             let p = Cell(pad.0 + x - 1, pad.1 + y - 1);
             if t.map.surface(p).map(|v| v.1) == z && t.map.buildable(t.w, p, (4, 4)) {
                 plots += 1;
+                if plots == 3 {
+                    return true;
+                }
+            } else {
+                rejected += 1;
+                if rejected == 6 {
+                    return false;
+                }
             }
         }
     }
-    plots >= 3
+    false
 }
 
 impl Investment {
@@ -518,7 +527,7 @@ impl Investment {
         }
         // With fewer riflemen the second tank came 2,700 frames later, and the
         // yard stood idle for it. A dog has looked, or nobody can be here yet.
-        let count = if crate::economy::calm(t) {
+        let count = if crate::economy::calm(t) || crate::economy::remote(t) {
             1
         } else {
             op.escort_count as i32

@@ -41,6 +41,7 @@ fn tile(g: &Geography, p: Cell) -> Tile {
 #[derive(Default)]
 pub(super) struct Board {
     graph: Option<Rc<Graph>>,
+    surface: Vec<Tile>,
     bridges: Vec<(Cell, bool)>,
     rebuilt: Option<u32>,
     history: Vec<History>,
@@ -145,18 +146,28 @@ impl Board {
         }
         self.rebuilt = Some(now);
         self.bridges.clear();
-        let mut surface = vec![Tile::default(); SIDE * SIDE];
-        for (i, s) in surface.iter_mut().enumerate() {
+        let mut changed = self.surface.is_empty();
+        if changed {
+            self.surface.resize(SIDE * SIDE, Tile::default());
+        }
+        for (i, s) in self.surface.iter_mut().enumerate() {
             let p = Cell((i % SIDE) as i32, (i / SIDE) as i32);
-            *s = tile(g, p);
+            let next = tile(g, p);
+            changed = changed
+                || s.domain != next.domain
+                || s.elevation != next.elevation
+                || s.bridge != next.bridge;
+            *s = next;
             if s.bridge && self.bridges.len() < 4096 {
                 self.bridges.push((p, s.domain.is_some()));
             }
         }
-        let previous = self.graph.take();
-        self.graph = Graph::build(SIDE, SIDE, &surface)
-            .filter(|x| !x.regions.is_empty())
-            .map(Rc::new);
+        let previous = self.graph.clone();
+        if changed {
+            self.graph = Graph::build(SIDE, SIDE, &self.surface)
+                .filter(|x| !x.regions.is_empty())
+                .map(Rc::new);
+        }
         // A newly discovered shore or collapsed bridge can renumber every
         // district. Preserve only unchanged geometry, then recheck all
         // claims against this turn's evidence before exposing ownership.
@@ -399,7 +410,11 @@ impl Survey {
         let straight = self
             .roots
             .iter()
-            .filter(|&&q| self.view.connected(q, p))
+            .filter(|&&q| {
+                self.view
+                    .id(q)
+                    .is_some_and(|i| self.view.graph.regions[i].component == r.component)
+            })
             .map(|q| q.d(p).isqrt())
             .min()?;
         let path = (route.distance.min(32768) as i32).max(straight);

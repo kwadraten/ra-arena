@@ -2,6 +2,7 @@
 //! stock remaining and positional utility. Keeping an expedition covered is
 //! independent from the opportunity to commit a separate attack column.
 use super::*;
+use ares_strategy::deployment::{self, Site as CampSite, Task};
 use std::collections::BTreeMap;
 
 pub(super) fn escort_request(t: &Turn, m: &Investment) -> (Option<Cell>, Option<Cell>) {
@@ -159,16 +160,39 @@ impl Context<'_> {
         out
     }
 }
-fn fallback(t: &Turn, p: Cell) -> Cell {
+fn ground(t: &Turn, survey: Option<&Survey>, p: Cell) -> Option<i32> {
+    if !t.map.atlas.inside(p)
+        || !t.map.walk(p)
+        || t.map.has_terrain() && survey.is_some_and(|s| !s.reachable(p))
+        || t.map.surface(p).is_some_and(|(f, _, _)| f & 8 != 0)
+    {
+        return None;
+    }
+    t.intel.ground_cost(p)
+}
+fn fallback(t: &Turn, survey: Option<&Survey>, p: Cell) -> Cell {
     let near = |m| {
         Cell(
             t.w.home.0 + (p.0 - t.w.home.0).signum() * m,
             t.w.home.1 + (p.1 - t.w.home.1).signum() * m,
         )
     };
-    [near(7), near(5), near(3), t.w.home]
-        .into_iter()
-        .find(|&q| t.map.walk(q) && t.map.atlas.inside(q))
+    let mut sites = Vec::with_capacity(4);
+    for q in [near(7), near(5), near(3), t.w.home] {
+        if let Some(exposure) = ground(t, survey, q)
+            && !crate::fronts::inside_base(t, q)
+        {
+            sites.push(CampSite {
+                at: (q.0, q.1),
+                exposure,
+                task: Task::Fallback {
+                    goal: q.d(p).isqrt(),
+                },
+            });
+        }
+    }
+    deployment::choose(t.policy.algorithms.deployment, &sites)
+        .map(|(x, y)| Cell(x, y))
         .unwrap_or(t.w.home)
 }
 pub(super) fn stage(
@@ -180,38 +204,47 @@ pub(super) fn stage(
     old: Option<Cell>,
     hold: bool,
 ) -> Cell {
-    let make = || fallback(t, goal);
+    let make = || fallback(t, s, goal);
     let Some(s) = s else {
         return make();
     };
     // A small change of route risk can flip the shortest path to the
     // opposite side of a map. Consider the existing camp independently of
     // today's cheapest path. Require real supply and a safe open footprint.
-    let support = |p: Cell| {
-        s.roots
+    let candidate = |p: Cell, forward: bool| {
+        let exposure = ground(t, Some(s), p)?;
+        let supply = s
+            .roots
             .iter()
             .map(|&q| q.d(p))
             .min()
             .unwrap_or_else(|| t.w.home.d(p))
-            .isqrt()
+            .isqrt();
+        let distance = p.d(goal);
+        if !(6..=if forward { 44 } else { 22 }).contains(&supply)
+            || distance < if forward { 26 * 26 } else { 32 * 32 }
+            || s.risk(p) > 350
+            || local_risk(foes, p) >= 200
+            || t.w.bases.iter().any(|b| b.pos.d(p) <= 12)
+        {
+            return None;
+        }
+        Some(CampSite {
+            at: (p.0, p.1),
+            exposure,
+            task: Task::Camp {
+                goal: distance.isqrt(),
+                supply,
+                home: p.d(t.w.home).isqrt(),
+                shift: old.map_or(0, |c| c.d(p).isqrt()),
+                prepared,
+            },
+        })
     };
-    let valid = |p: Cell, forward: bool| {
-        let range = support(p);
-        (6..=if forward { 44 } else { 22 }).contains(&range)
-            && t.map.atlas.inside(p)
-            && t.map.walk(p)
-            && (!t.map.has_terrain() || s.reachable(p))
-            && !t.map.surface(p).is_some_and(|(f, _, _)| f & 8 != 0)
-            && !t.intel.knowledge.hazards.iter().any(|h| h.contains(p))
-            && s.risk(p) <= 350
-            && local_risk(foes, p) < 200
-            && p.d(goal) >= if forward { 26 * 26 } else { 32 * 32 }
-            && t.w.bases.iter().all(|b| b.pos.d(p) > 12)
-    };
-    if hold && let Some(anchor) = old.filter(|&p| valid(p, true)) {
-        return anchor;
+    let safe_old = old.and_then(|p| candidate(p, prepared || hold));
+    if hold && let Some(site) = safe_old {
+        return Cell(site.at.0, site.at.1);
     }
-    let safe_old = old.filter(|&p| valid(p, prepared));
     let neighbors = |p: Cell, span: i32| {
         [
             (-1, -1),
@@ -225,35 +258,79 @@ pub(super) fn stage(
         ]
         .map(|(x, y)| Cell(p.0 + span * x, p.1 + span * y))
     };
-    let roots = s.roots.iter().take(12).flat_map(|&p| neighbors(p, 10));
-    // Look on the present side of the map before dispersing to another
-    // route. These alternatives still have to pass every threat check.
+    // Sample supply rings independently of the shortest route. The survey
+    // rejects disconnected sites. Live fire, travel and stability rank them.
+    let rings: &[i32] = if prepared {
+        &[10, 20, 30, 40]
+    } else {
+        &[10, 20]
+    };
+    let mut sites = Vec::with_capacity(s.roots.len().min(12) * rings.len() * 8 + 16);
+    let roots = s
+        .roots
+        .iter()
+        .take(12)
+        .flat_map(|&p| rings.iter().flat_map(move |&r| neighbors(p, r)));
     let offsets = old
         .filter(|_| safe_old.is_none())
         .into_iter()
         .flat_map(|p| neighbors(p, 6).into_iter().chain(neighbors(p, 12)));
-    s.route(goal)
-        .take(128)
-        .chain(roots)
-        .chain(safe_old)
-        .chain(offsets)
-        .filter(|&p| valid(p, prepared))
-        .min_by_key(|&p| {
-            let moving = old.map_or(0, |c| {
-                if c == p {
-                    0
-                } else {
-                    7 + c.d(p).isqrt() * 2 / 3
-                }
-            });
-            // Keep an unready reserve in reinforcement range even when a
-            // remote expansion offers the shortest route to the opponent.
-            let rear = if prepared {
-                support(p) / 3
-            } else {
-                p.d(t.w.home).isqrt() * 3 / 2
-            };
-            (p.d(goal).isqrt() + rear + moving, p)
-        })
+    sites.extend(
+        roots
+            .chain(offsets)
+            .filter(|&p| Some(p) != old)
+            .filter_map(|p| candidate(p, prepared)),
+    );
+    sites.extend(safe_old);
+    deployment::choose(t.policy.algorithms.deployment, &sites)
+        .map(|(x, y)| Cell(x, y))
         .unwrap_or_else(make)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{geography::Geography, rules::Book, strategic::Intel, tracking::Registry};
+
+    #[test]
+    fn failed_selector_cannot_fall_back_inside_the_yard_or_across_water() {
+        let v = json!({"tick":0,"frame":0,"rally":[8,20],"units":[],"actions":[],"terrain":[],
+            "buildings":[{"id":"yard","type":"NACNST","category":"building","x":8,"y":20}],
+            "production":[],"enemies":[],"neutralBuildings":[]});
+        let w = World::read(&v).unwrap();
+        let mut map = Geography::default();
+        map.atlas.map_hash = "a".repeat(64);
+        map.atlas.rules_hash = "b".repeat(64);
+        let rows = (1..48)
+            .flat_map(|y| [[y, 1, 11, 65, 0], [y, 12, 3, 4, 0], [y, 15, 60, 65, 0]])
+            .collect::<Vec<_>>();
+        map.import(
+            &json!({"schema":1,"theater":"SYN","source":map.atlas.map_hash,
+            "rules":map.atlas.rules_hash,"rows":rows}),
+        )
+        .unwrap();
+        map.update(&w);
+        let book = Book::default();
+        let ids = Registry::default().advance(&w, &book);
+        let intel = Intel::read(&w, &book, Default::default());
+        let mut t = Turn {
+            w: &w,
+            map: &map,
+            book: &book,
+            ids: &ids,
+            intel: &intel,
+            policy: Default::default(),
+        };
+        let survey = Board::default()
+            .survey(&t, &[], book.get("HTNK", "vehicle", 0, None))
+            .unwrap();
+        let goal = Cell(50, 20);
+        assert!(!survey.reachable(Cell(15, 20)));
+        assert!(survey.reachable(Cell(11, 20)));
+        t.policy.algorithms.deployment = |_| Some(usize::MAX);
+        assert_eq!(fallback(&t, Some(&survey), goal), Cell(11, 20));
+        t.policy.algorithms.deployment = |_| None;
+        assert_eq!(fallback(&t, Some(&survey), goal), Cell(11, 20));
+        assert_eq!(fallback(&t, None, goal), Cell(15, 20));
+    }
 }

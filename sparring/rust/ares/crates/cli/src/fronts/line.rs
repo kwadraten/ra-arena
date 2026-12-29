@@ -175,6 +175,7 @@ pub(super) fn assign(
                 && !t.intel.directive.trade.force.contains(&m.id)
                 && !a.assignments.get(&m.id).is_some_and(|o| {
                     o.escort()
+                        || o.lane == expedition::CONTROL
                         || matches!(o.role, Role::Withdraw | Role::Scout | Role::Raid)
                         || o.role == Role::Intercept
                             && o.focus

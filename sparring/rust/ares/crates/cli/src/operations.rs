@@ -1,4 +1,5 @@
 //! Persistent campaign estimates. See research/verification/CAMPAIGN.md.
+use crate::grand::development::{Decision, Planner};
 use crate::{
     combat::{Activity, Turn},
     economy::*,
@@ -10,9 +11,7 @@ use crate::{
     world::*,
 };
 use ares_search::SCALE;
-use ares_strategy::campaign::{
-    Distribution, District, Requirement, Resources, Split, Stronghold, allocate,
-};
+use ares_strategy::campaign::{Distribution, District, Requirement, Resources, Split, Stronghold};
 use serde_json::{Value, json};
 use std::{cmp::Reverse, rc::Rc};
 mod approach;
@@ -122,11 +121,11 @@ pub struct Directive {
     pub required: usize,
     pub available: usize,
     pub ready: bool,
+    stageable: bool,
     pub clear: bool,
     pub staging: Option<Cell>,
     pub(crate) pressure: Option<pressure::Post>,
     pub losses: usize,
-    pub assault: bool,
     pub committed: usize,
     pub nearby: usize,
     pub escort_value: i32,
@@ -137,7 +136,7 @@ pub struct Directive {
     gains: history::Gains,
     pub screened: bool,
     pub tank: Option<Stats>,
-    pub split: Split,
+    pub allocation: Distribution,
     gate_pct: i32,
     pub pause: bool,
     pub recall: bool,
@@ -152,7 +151,6 @@ pub struct Directive {
     pub timing: ares_strategy::timing::TimingReport,
     requirement: Requirement,
     board: Option<Rc<View>>,
-    report: Option<Distribution>,
     points: Vec<Cell>,
     event: Option<&'static str>,
     pub guard_count: usize,
@@ -167,7 +165,46 @@ pub struct Directive {
     pub waves: u32,
     pub wave_failures: u32,
 }
+/// The operational picture precedes the strategic choice. No force has
+/// been allocated and no tactical order can be issued from this snapshot.
+#[derive(Default)]
+struct Assessment<'a> {
+    facts: Directive,
+    front: Option<Front<'a>>,
+}
+struct Front<'a> {
+    foes: Vec<Sighting<'a>>,
+    positions: Vec<Cell>,
+    survey: Option<Survey>,
+    fields: Option<targets::Districts>,
+    recruits: usize,
+    need: usize,
+    launched: usize,
+    rapid: bool,
+    prospective: bool,
+}
+
 impl Directive {
+    pub(crate) fn repulsed(&self) -> bool {
+        self.event == Some("repulsed")
+    }
+    pub(crate) fn consolidating(&self) -> bool {
+        self.event == Some("consolidate")
+    }
+    pub(crate) fn halted(&self) -> bool {
+        self.blocked || self.pause || self.recall || self.rush_defense.is_some()
+    }
+    pub(crate) fn attack_feasible(&self) -> bool {
+        !self.halted()
+            && (self.required == 0
+                || self.stageable
+                    && (self.ready
+                        || self
+                            .available
+                            .saturating_sub(self.guard_count + self.escort_count)
+                            >= self.required))
+    }
+
     /// Public owner of the stronghold used to size the current assault.
     pub(crate) fn target_owner(&self) -> Option<&str> {
         (!self.enemy.owner.is_empty()).then_some(self.enemy.owner.as_str())
@@ -241,10 +278,11 @@ impl Directive {
             || self.blocked
     }
     pub fn diagnostic(&self) -> Option<Value> {
-        let Some(plan) = self.report.as_ref() else {
+        let plan = &self.allocation;
+        if self.tank.is_none() {
             let def = self.rush_defense?;
             return Some(json!({
-                "assault":self.assault,
+                "assault":plan.now.assault,
                 "active":self.advancing,
                 "required":self.required,
                 "available":self.available,
@@ -290,7 +328,7 @@ impl Directive {
             .collect::<Vec<_>>();
         let mut out = json!({
             "objective":site(self.goal),"sector":site(self.sector),"staging":site(self.staging),"escort":site(self.escort),
-            "ready":self.ready,"assault":self.assault,"active":self.advancing,"pause":self.pause,
+            "ready":self.ready,"assault":plan.now.assault,"active":self.advancing,"pause":self.pause,
             "blocked":self.blocked,"clear":self.clear,"retreat":self.recall,"failures":self.losses,
             "event":self.event,"required":self.required,"available":self.available,"reference":self.unit_price(),
             "power":self.army,"reserve":self.reserve,"nearest":self.nearest,"nearby":self.nearby,"escortValue":self.escort_value,"committed":self.committed,
@@ -350,51 +388,6 @@ pub struct Commander {
     launches: u32,
 }
 
-// The resolver returns opaque IDs for offered attacks, request strings for
-// routes. Only count current, submitted orders belonging to this column.
-// `foreign` marks a command that the column did not ask for itself. Such a
-// march may dodge a shell or fall back, so it has to lead towards the goal.
-fn advance_order(w: &World, u: Object, goal: Cell, orders: &[String], foreign: bool) -> bool {
-    let near = |id: &str| {
-        w.targets
-            .get(id)
-            .is_some_and(|o| w.enemy(o.id) && o.pos.d(goal) <= 22 * 22)
-    };
-    if orders.iter().any(|s| {
-        let mut p = s.split(':');
-        if p.next() != Some("r") || p.next().and_then(|v| v.parse::<u32>().ok()) != Some(w.tick) {
-            return false;
-        }
-        let kind = p.next();
-        if p.next() != Some(u.id) {
-            return false;
-        }
-        match kind {
-            Some("march" | "attack_march" | "march_path" | "attack_march_path") => {
-                !foreign || {
-                    let mut axis = || p.next().and_then(|v| v.parse::<i32>().ok());
-                    axis()
-                        .zip(axis())
-                        .is_some_and(|(x, y)| Cell(x, y).d(goal) < u.pos.d(goal))
-                }
-            }
-            Some("attack_move_target") => p.next().is_some_and(near),
-            _ => false,
-        }
-    }) {
-        return true;
-    }
-    w.actions(u).any(|o| {
-        let ok = match text(o, "kind") {
-            "attack" => near(text(o, "target")),
-            "force_attack" => {
-                near(text(o, "target")) || Cell::at(o).is_some_and(|p| p.d(goal) <= 22 * 22)
-            }
-            _ => false,
-        };
-        ok && orders.iter().any(|s| s == text(o, "id"))
-    })
-}
 fn departure_pct(
     policy: &crate::options::Policy,
     timing: &ares_strategy::timing::TimingReport,
@@ -487,7 +480,7 @@ fn foreign(t: &Turn, a: &Activity, id: ares_tasks::Actor) -> bool {
 }
 
 impl Commander {
-    pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &[String]) {
+    pub fn submitted(&mut self, t: &Turn, a: &Activity, orders: &crate::execute::Dispatch) {
         self.cover = None;
         self.pressure.submitted(t, a, orders);
         let d = &t.intel.directive.operation;
@@ -515,12 +508,16 @@ impl Commander {
                     active.allocate(id, u);
                 }
             } else if marching && d.goal.is_some_and(|p| job.goal.d(p) <= 324) {
+                // A preempting command cannot contribute an imaginary hull
+                // to the first wave. Silence may continue an existing march.
+                match orders.get(&id) {
+                    Some(cmd) if cmd.advances(u.pos, job.goal, foreign(t, a, id)) => sent += 1,
+                    None if d.advancing => {}
+                    _ => continue,
+                }
                 primary += k;
                 line.note(t, u, k, job.goal);
                 arrivals.push((job.goal.d(u.pos).isqrt(), k));
-                if advance_order(t.w, u, job.goal, orders, foreign(t, a, id)) {
-                    sent += 1;
-                }
             }
         }
         self.cover = cover;
@@ -547,7 +544,30 @@ impl Commander {
         self.history
             .issued(t.w.frame, d, sent, primary, distance, line);
     }
+    /// One observation, one strategic choice, one allocation. Both the
+    /// production decision and the campaign consume the current observation.
+    pub(crate) fn coordinate(
+        &mut self,
+        t: &Turn,
+        m: &Investment,
+        activity: &Activity,
+        strategy: &mut Planner,
+        production: &crate::production::Production,
+    ) -> (Directive, Decision) {
+        let assessment = self.assess(t, m, activity);
+        let mut decision = strategy.choose(t, m, &activity.outlook, production, &assessment.facts);
+        let operation = self.allocate(t, assessment, &decision);
+        decision.post = operation.sector.or(decision.post);
+        (operation, decision)
+    }
+
+    #[cfg(test)]
     pub fn plan(&mut self, t: &Turn, m: &Investment, activity: &Activity) -> Directive {
+        let assessment = self.assess(t, m, activity);
+        self.allocate(t, assessment, &t.intel.directive.development)
+    }
+
+    fn assess<'a>(&mut self, t: &'a Turn, m: &Investment, activity: &Activity) -> Assessment<'a> {
         let b = &activity.outlook;
         let d = &t.intel.directive;
         let w = t.w;
@@ -557,10 +577,10 @@ impl Commander {
         }
         self.last = Some(now);
         if !t.policy.knobs.on("campaign-search") || !t.policy.knobs.on("fronts") {
-            return Directive::default();
+            return Assessment::default();
         }
         let Some(tank) = forces::reference(t) else {
-            return Directive::default();
+            return Assessment::default();
         };
         let rushing = crate::campaign::rushing(t);
         self.balance = None;
@@ -574,22 +594,25 @@ impl Commander {
             && t.policy.knobs.get(crate::params::P::FrontsRushDefense) != 0
             && let Some((anchor, focus, toward)) = rush_defense(t)
         {
-            return Directive {
-                rush_defense: Some(RushDefense {
-                    anchor,
-                    focus,
-                    toward,
-                }),
-                tank: Some(tank),
-                event: Some("rush_defense"),
-                balance: self.balance,
-                ..Default::default()
+            return Assessment {
+                front: None,
+                facts: Directive {
+                    rush_defense: Some(RushDefense {
+                        anchor,
+                        focus,
+                        toward,
+                    }),
+                    tank: Some(tank),
+                    event: Some("rush_defense"),
+                    balance: self.balance,
+                    ..Default::default()
+                },
             };
         }
         if d.trade.active() {
             // Keep the campaign target history, pressure memory and cover
             // detail intact across a temporary base-trade commitment.
-            return Directive::default();
+            return Assessment::default();
         }
         let unit = tank.price;
         let foes = forces::scan(t, tank);
@@ -638,7 +661,7 @@ impl Commander {
             .input
             .with_caution(t.policy.knobs.get(P::OperationsCautionPct))
         else {
-            return Directive::default();
+            return Assessment::default();
         };
         let emergency = d.local_pressure > d.field.max(1800) / 2;
         let recall = emergency || retry.withdraw;
@@ -729,9 +752,6 @@ impl Commander {
             } else {
                 0
             };
-        let mut stageable =
-            enemy.open && !blocked && requirement.sufficient && !retry.withdraw && !emergency;
-        let mut authorized = stageable && !retry.pause;
         let mut need = if retry.entered {
             (required * 2 / 3).max(2)
         } else {
@@ -741,7 +761,6 @@ impl Commander {
         // defenders arrive. Reserve enough *spare* vehicles to try reducing
         // it within 16 decisions. Never postpone an otherwise viable attack
         // to wait for this extra force or displace the home / MCV guard.
-        let free = available.saturating_sub(guard + escort_need);
         let timing = if t.policy.knobs.on("timing-windows") {
             let pro = t
                 .intel
@@ -827,14 +846,16 @@ impl Commander {
             .filter(|w| now >= w.latest_departure_frame)
             .max_by_key(|w| w.urgency_bps);
         let departure_pct = departure_pct(&t.policy, &timing, now);
-        if deadline.is_some() && !retry.accepted {
+        let urgent_window = deadline.is_some() && !retry.accepted;
+        if urgent_window {
             required = (required * departure_pct as usize / 100).max(2);
             need = (need * departure_pct as usize / 100).max(2);
-            if enemy.open && !blocked && !retry.withdraw && !emergency {
-                stageable = true;
-            }
-            authorized = stageable && !retry.pause;
         }
+        // Timing can reduce a muster. Only the allocator can launch it,
+        // after connectivity, recall and pause have all been checked.
+        let stageable =
+            enemy.open && !blocked && !recall && (requirement.sufficient || urgent_window);
+        let authorized = stageable && !retry.pause;
         let rapid = authorized && nearest <= 20 && enemy.goal != enemy.capital;
         if !timing.windows.is_empty() && !retry.accepted {
             self.window_open.get_or_insert(now);
@@ -863,6 +884,128 @@ impl Commander {
             &mut self.ready_latched,
             &mut self.ready_streak,
         );
+        let (escort_power, near) = self
+            .cover
+            .as_ref()
+            .zip(escort)
+            .map_or((0, 0), |(team, p)| team.present(t, activity, p, tank));
+        // Do not dissolve a paid-for assault when the *first* prospective
+        // escort is requested for a still unfunded mine. Keep the request in
+        // the next stage and recheck actual production and threat every tick.
+        let prospective = race.is_none()
+            && authorized
+            && retry.accepted
+            && escort_need == 1
+            && support == 0
+            && escort_power == 0
+            && d.local_pressure == 0
+            && t.policy.knobs.on("campaign-pressure")
+            && t.policy.knobs.on("campaign-follow")
+            && w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 1
+            && escort.is_some_and(|p| {
+                m.funding_only(now) == Some(p) && w.bases.iter().all(|v| v.pos.d(p) > 144)
+            })
+            && !w.units.iter().any(|u| t.book.yard_for(u.code).is_some())
+            && !list(w.view, "production")
+                .iter()
+                .any(|q| t.book.yard_for(text(q, "type")).is_some());
+        let facts = Directive {
+            riposte: self.riposte,
+            balance: self.balance,
+            escort,
+            required,
+            available,
+            ready,
+            stageable,
+            losses: retry.failures,
+            committed: (escort_power / unit) as usize,
+            nearby: (near / unit) as usize,
+            escort_value: near,
+            goal: enemy.goal,
+            advancing: retry.accepted,
+            engaged: retry.entered,
+            impact: retry.impact,
+            gains: retry.gains,
+            tank: Some(tank),
+            gate_pct: (t.policy.knobs.get(P::FrontsWaveGatePct).clamp(1, 200) * departure_pct
+                / 100)
+                .clamp(1, 200),
+            pause: retry.pause,
+            recall,
+            blocked,
+            nearest,
+            army,
+            prediction: enemy.prediction,
+            enemy,
+            timing,
+            requirement,
+            event: self.history.event,
+            guard_count: guard,
+            guard_changes: self.guard_changes,
+            escort_count: escort_need,
+            ready_streak: self.ready_streak,
+            departure_pct,
+            window_open_at: self.window_open,
+            launch_delay: self.launch_delay,
+            launches: self.launches,
+            waves: retry.waves,
+            wave_failures: retry.wave_failures,
+            ..Default::default()
+        };
+        Assessment {
+            facts,
+            front: Some(Front {
+                foes,
+                positions,
+                survey,
+                fields,
+                recruits,
+                need,
+                launched: retry.launched,
+                rapid,
+                prospective,
+            }),
+        }
+    }
+
+    fn allocate(&mut self, t: &Turn, assessment: Assessment<'_>, decision: &Decision) -> Directive {
+        let Assessment {
+            facts: mut op,
+            front,
+        } = assessment;
+        let Some(Front {
+            foes,
+            positions,
+            survey,
+            fields,
+            recruits,
+            need,
+            launched,
+            rapid,
+            prospective,
+        }) = front
+        else {
+            return op;
+        };
+        let w = t.w;
+        let now = w.frame;
+        let tank = op.tank.expect("assessed front has a reference unit");
+        let unit = tank.price;
+        let enemy = &op.enemy;
+        let available = op.available;
+        let guard = op.guard_count;
+        let escort_need = op.escort_count;
+        let escort = op.escort;
+        let free = available.saturating_sub(guard + escort_need);
+        let phase = t.intel.directive.phase;
+        let allowed = phase.permits_assault(decision.goal);
+        if op.advancing && (!allowed || op.blocked) {
+            self.history.cancel();
+            op.recall = true;
+            op.advancing = false;
+            op.engaged = false;
+        }
+        let authorized = allowed && op.stageable && !op.halted();
         let preferred = {
             let base = if rapid {
                 let work = (enemy.input.work as usize).div_ceil(16 * 16);
@@ -870,9 +1013,9 @@ impl Commander {
                 // detachment until the producer actually falls or the effort
                 // is preempted; otherwise a half-dead refinery frees two
                 // patrol slots just as its repairs start to matter.
-                need.max(work.max(retry.launched).min(free).min(128))
+                need.max(work.max(launched).min(free).min(128))
             } else {
-                scale_muster_gate(need, t, &timing, &enemy.prediction)
+                scale_muster_gate(need, t, &op.timing, &op.prediction, &decision.pomcp)
             };
             let pct = {
                 let base = t
@@ -933,64 +1076,37 @@ impl Commander {
                 t.policy.knobs.get(P::OperationsGateMax).clamp(1, 512) as usize,
             )
         };
-        let (escort_power, near) = self
-            .cover
-            .as_ref()
-            .zip(escort)
-            .map_or((0, 0), |(team, p)| team.present(t, activity, p, tank));
-        // Do not dissolve a paid-for assault when the *first* prospective
-        // escort is requested for a still unfunded mine. Keep the request in
-        // the next stage and recheck actual production and threat every tick.
-        let prospective = race.is_none()
-            && authorized
-            && retry.accepted
-            && escort_need == 1
-            && support == 0
-            && escort_power == 0
-            && available == guard + preferred
-            && d.local_pressure == 0
-            && t.policy.knobs.on("campaign-pressure")
-            && t.policy.knobs.on("campaign-follow")
-            && w.count_codes(t.book.codes_of_kind(Kind::ConYard)) == 1
-            && escort.is_some_and(|p| {
-                m.funding_only(now) == Some(p) && w.bases.iter().all(|v| v.pos.d(p) > 144)
-            })
-            && !w.units.iter().any(|u| t.book.yard_for(u.code).is_some())
-            && !list(w.view, "production")
-                .iter()
-                .any(|q| t.book.yard_for(text(q, "type")).is_some());
+        op.gate_final = preferred;
         let params = Resources {
             force: available.min(512),
             reference: unit,
             required: preferred,
             guard,
             escort: escort_need,
-            prospective,
+            prospective: prospective && authorized && available == guard + preferred,
             recruits,
             target: enemy.value.min(12000),
             permit: authorized,
-            fighting: retry.accepted,
+            fighting: op.advancing,
         };
-        let Some(report) = allocate(params, fields.as_ref().map_or(&[], |s| s.data.as_slice()))
-        else {
-            return Directive::default();
+        let Some(report) = params.assign(
+            t.policy.algorithms.campaign,
+            fields.as_ref().map_or(&[], |s| s.data.as_slice()),
+        ) else {
+            // A rejected allocation must not reopen the legacy free-column path.
+            op.required = op.required.max(1);
+            op.pause = true;
+            op.event = Some("allocation_rejected");
+            return op;
         };
         let split = report.now;
-        let sticky = !retry.pause
-            && !retry.withdraw
-            && !emergency
-            && (retry.accepted
-                && available >= t.policy.knobs.get(P::OperationsStickyAcceptedMin).max(0) as usize
-                || available
-                    >= t.policy.knobs.get(P::OperationsStickyAssaultUnits).max(0) as usize);
         // An underfunded siege can still keep an assembled column on a
         // separate economic front. Tactical reservations are checked again
         // before a single vehicle can receive this task.
         let pressure = if t.policy.knobs.on("campaign-pressure")
-            && !retry.accepted
-            && !retry.pause
-            && !retry.withdraw
-            && !emergency
+            && !op.advancing
+            && !op.halted()
+            && phase.permits_pressure(decision.goal)
             && available >= 7
             && split.primary >= 4
             && let (Some(goal), Some(survey), Some(fields)) =
@@ -1026,7 +1142,8 @@ impl Commander {
                 .and_then(|b| b.ownership(p))
                 .is_some_and(|(q, _)| q)
         });
-        let prepared = split.assault || (stageable && retry.pause && split.primary >= required);
+        let prepared =
+            split.assault || (allowed && op.stageable && op.pause && split.primary >= op.required);
         let previous = self.stage.filter(|_| {
             self.stage_goal
                 .zip(enemy.goal)
@@ -1035,8 +1152,9 @@ impl Commander {
         // Preserve an established camp through a short funding interruption.
         // This exception changes only the rally point, never the gate.
         let hold = !prepared
-            && stageable
-            && split.primary * 3 >= required * 2
+            && allowed
+            && op.stageable
+            && split.primary * 3 >= op.required * 2
             && previous.is_some()
             && self
                 .stage_ready
@@ -1062,64 +1180,18 @@ impl Commander {
         self.stage_goal = enemy.goal;
         self.stage = staging;
         self.previous = sector;
-        let committed = (escort_power / unit) as usize;
-        let enemy_prediction = enemy.prediction;
-        Directive {
-            rush_defense: None,
-            riposte: self.riposte,
-            balance: self.balance,
-            sector,
-            escort,
-            required,
-            available,
-            ready,
-            clear,
-            staging,
-            pressure,
-            losses: retry.failures,
-            assault: split.assault || sticky,
-            committed,
-            nearby: (near / unit) as usize,
-            escort_value: near,
-            goal: enemy.goal,
-            advancing: retry.accepted,
-            engaged: retry.entered,
-            impact: retry.impact,
-            gains: retry.gains,
-            screened: split.escort > 0 && near >= unit * split.escort as i32,
-            tank: Some(tank),
-            split,
-            gate_pct: (t.policy.knobs.get(P::FrontsWaveGatePct).clamp(1, 200) * departure_pct
-                / 100)
-                .clamp(1, 200),
-            pause: retry.pause,
-            recall,
-            reserve: (guard + split.escort + split.capture) as i32 * unit,
-            risk: sector.map_or(0, risks),
-            blocked,
-            nearest,
-            army,
-            enemy,
-            prediction: enemy_prediction,
-            timing,
-            requirement,
-            board,
-            roads,
-            report: Some(report),
-            points,
-            event: self.history.event,
-            guard_count: guard,
-            guard_changes: self.guard_changes,
-            escort_count: escort_need,
-            ready_streak: self.ready_streak,
-            gate_final: preferred,
-            departure_pct,
-            window_open_at: self.window_open,
-            launch_delay: self.launch_delay,
-            launches: self.launches,
-            waves: retry.waves,
-            wave_failures: retry.wave_failures,
-        }
+        op.clear = clear;
+        op.staging = staging;
+        op.sector = sector;
+        op.screened = split.escort > 0 && op.escort_value >= unit * split.escort as i32;
+        op.reserve = (split.home + split.escort + split.capture) as i32 * unit;
+        op.risk = sector.map_or(0, |p| survey.as_ref().map_or(0, |s| s.risk(p)));
+        op.pressure = pressure;
+        op.allocation = report;
+        op.board = board;
+        op.roads = roads;
+        op.points = points;
+        op
     }
 }
 
@@ -1142,8 +1214,8 @@ fn scale_muster_gate(
     t: &Turn,
     timing: &ares_strategy::timing::TimingReport,
     prediction: &ares_strategy::lanchester::BattlePrediction,
+    pomcp: &ares_strategy::pomcp::PomcpPlan,
 ) -> usize {
-    let d = &t.intel.directive;
     let mut gated = need;
     let disc = gate_discount_bps(&t.policy, timing);
     if disc > 0 {
@@ -1158,14 +1230,12 @@ fn scale_muster_gate(
         }
     }
     if t.policy.knobs.on("strategic-pomcp")
-        && d.development.pomcp.simulations > 0
-        && let Some(trigger) = d.development.pomcp.trigger
+        && pomcp.simulations > 0
+        && let Some(trigger) = pomcp.trigger
     {
         use ares_strategy::{director::StrategicPosture, pomcp::EventTrigger};
-        match d.development.pomcp.best_root {
-            StrategicPosture::Attack
-                if trigger != EventTrigger::None && d.development.pomcp.root_value > 0 =>
-            {
+        match pomcp.best_root {
+            StrategicPosture::Attack if trigger != EventTrigger::None && pomcp.root_value > 0 => {
                 gated = (gated * 90 / 100).clamp(2, 128);
             }
             StrategicPosture::Defend | StrategicPosture::Wait

@@ -215,9 +215,9 @@ fn a_live_convoy_can_ask_the_sector_for_the_second_tank() {
     scenario(&v, &extra, |t, _, a| {
         let op = crate::operations::Commander::default().plan(t, &market, a);
         assert_eq!(op.unit_price(), 900);
-        assert_eq!(op.split.escort, 2, "{:?}", op.diagnostic());
+        assert_eq!(op.allocation.now.escort, 2, "{:?}", op.diagnostic());
         assert!(!op.screened);
-        assert!(op.split.home >= 1);
+        assert!(op.allocation.now.home >= 1);
         assert_eq!(market.convoy_strength(t, Cell(20, 24), 950), 1);
         assert_eq!(market.convoy_strength(t, Cell(20, 24), 300), 3);
         assert_eq!(market.convoy_strength(t, Cell(20, 24), 0), 0);
@@ -231,7 +231,7 @@ fn a_live_convoy_can_ask_the_sector_for_the_second_tank() {
             ..*t
         };
         let control = crate::operations::Commander::default().plan(&disabled, &market, a);
-        assert_eq!(control.split.escort, 1);
+        assert_eq!(control.allocation.now.escort, 1);
     });
     for (key, time) in [
         ("stale", 6480),

@@ -1,10 +1,10 @@
 //! A small deterministic beam over simultaneous queue starts. Only actions
 //! due now can be sent; all future starts are hypotheses repriced next tick.
-use std::cmp::Reverse;
+mod beam;
+pub use beam::beam;
 pub const DATES: [u32; 8] = [16, 64, 192, 384, 768, 1152, 1536, 2304];
 pub const LANES: usize = 6;
-const WIDTH: usize = 12;
-const PER_LANE: usize = 4;
+pub const PER_LANE: usize = 4;
 const START: [u32; 3] = [0, 384, 768];
 
 /// Incremental payments use the native 53 charged stages plus a delivery
@@ -26,8 +26,18 @@ pub struct Item {
     pub required: bool,
     pub floor: i32, // safety reserve on the strongest credible response
 }
+/// One queue solver. Funding rules determine the legal starts, not a second allocator.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Terms {
+    #[default]
+    Forecast,
+    Immediate,
+    Cash,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Ledger {
+    pub terms: Terms,
     /// Pre-existing queues and repair commitments are already included.
     pub cash: [i32; DATES.len()],
     pub reserve: i32,
@@ -86,6 +96,13 @@ impl State {
         let mut penalty = 0;
         for (i, date) in DATES.iter().enumerate() {
             let t = date.saturating_sub(k.start);
+            if l.terms == Terms::Cash {
+                next.balance[i] -= i64::from(x.cost);
+                if next.balance[i] < next.reserve {
+                    return None;
+                }
+                continue;
+            }
             next.deposits[i] = self.deposits[i].max(x.earned(t));
             next.balance[i] += next.deposits[i] - self.deposits[i] - x.paid(t);
             let before = i64::from(l.cash[i]).min(0);
@@ -109,75 +126,113 @@ impl State {
         Some(next)
     }
 }
-fn rank(s: &State) -> (Reverse<i64>, Reverse<i64>, [Option<Pick>; LANES]) {
-    (Reverse(s.score), Reverse(s.balance[3]), s.action)
+/// The policy ranks offers. Only the host owns action IDs and commits orders.
+pub type Scheduler = fn(&Problem<'_>) -> Option<Plan>;
+
+#[non_exhaustive]
+pub struct Problem<'a> {
+    pub ledger: Ledger,
+    pub items: &'a [Item],
+    pub lanes: [Vec<usize>; LANES],
+    pub order: Vec<usize>,
 }
-/// Input order within a queue is a deterministic admission ranking. Preserve
-/// one urgent choice, otherwise compare up to four distinct products per lane.
-pub fn schedule(ledger: Ledger, items: &[Item]) -> Option<Plan> {
-    if items.is_empty()
-        || items.len() > LANES * PER_LANE
-        || !(0..=1_000_000).contains(&ledger.reserve)
-        || items.iter().any(|q| !q.valid())
-    {
-        return None;
+
+impl Ledger {
+    pub fn solve(self, scheduler: Scheduler, items: &[Item]) -> Option<Plan> {
+        let ledger = self;
+        if items.is_empty()
+            || items.len() > LANES * PER_LANE
+            || !(0..=1_000_000).contains(&ledger.reserve)
+            || items.iter().any(|q| !q.valid())
+        {
+            return None;
+        }
+        let mut lanes: [Vec<usize>; LANES] = Default::default();
+        for (i, q) in items.iter().enumerate() {
+            lanes[q.lane].push(i);
+        }
+        if lanes.iter().any(|q| q.len() > PER_LANE) {
+            return None;
+        }
+        let mut order = (0..LANES)
+            .filter(|&l| !lanes[l].is_empty())
+            .collect::<Vec<_>>();
+        order.sort_by_key(|&l| (!lanes[l].iter().any(|&i| items[i].required), l));
+        let problem = Problem {
+            ledger,
+            items,
+            lanes,
+            order,
+        };
+        let mut plan = scheduler(&problem)?;
+        plan.net = problem.evaluate(&plan.actions)?;
+        Some(plan)
     }
-    let mut lanes: [Vec<usize>; LANES] = Default::default();
-    for (i, q) in items.iter().enumerate() {
-        lanes[q.lane].push(i);
-    }
-    if lanes.iter().any(|q| q.len() > PER_LANE) {
-        return None;
-    }
-    let mut order = (0..LANES)
-        .filter(|&l| !lanes[l].is_empty())
-        .collect::<Vec<_>>();
-    order.sort_by_key(|&l| (!lanes[l].iter().any(|&i| items[i].required), l));
-    let root = State {
-        balance: ledger.cash.map(i64::from),
-        deposits: [0; DATES.len()],
-        action: [None; LANES],
-        reserve: i64::from(ledger.reserve),
-        floor: 0,
-        gain: 0,
-        score: 0,
-    };
-    let mut beam = vec![root];
-    let mut out = Plan::default();
-    for lane in order {
-        let mut children = Vec::with_capacity(beam.len() * (1 + lanes[lane].len() * START.len()));
-        let forced = lanes[lane].iter().copied().find(|&i| items[i].required);
-        for s in &beam {
-            if forced.is_none() {
-                children.push(*s);
-            }
-            for &number in &lanes[lane] {
-                if forced.is_some_and(|i| i != number) {
-                    continue;
-                }
-                for start in START {
-                    if forced.is_some() && start != 0 {
-                        continue;
-                    }
-                    out.evaluations += 1;
-                    if let Some(child) = s.add(ledger, Pick { number, start }, items[number]) {
-                        children.push(child);
-                    } else {
-                        out.pruned += 1;
-                    }
-                }
+}
+
+impl Problem<'_> {
+    /// Price a complete proposal in canonical lane order. Search algorithms can
+    /// reuse settlement without knowing the beam's ranking or keeping a ledger.
+    pub fn evaluate(&self, picks: &[Pick]) -> Option<[i64; DATES.len()]> {
+        if picks.len() > LANES {
+            return None;
+        }
+        let mut selected = [None; LANES];
+        for &pick in picks {
+            let lane = self.items.get(pick.number)?.lane;
+            if selected[lane].replace(pick).is_some() {
+                return None;
             }
         }
-        children.sort_by_key(rank);
-        out.pruned += children.len().saturating_sub(WIDTH);
-        children.truncate(WIDTH);
-        beam = children;
+        let mut state = self.initial();
+        for &lane in &self.order {
+            let forced = self.forced(lane);
+            if let Some(pick) = selected[lane] {
+                if forced.is_some_and(|n| n != pick.number)
+                    || !self.starts(forced).contains(&pick.start)
+                {
+                    return None;
+                }
+                state = state.add(self.ledger, pick, self.items[pick.number])?;
+            } else if forced.is_some() && self.ledger.terms != Terms::Cash {
+                return None;
+            }
+        }
+        Some(state.balance)
     }
-    let best = beam.first()?;
-    out.actions = best.action.iter().flatten().copied().collect();
-    out.value = best.score;
-    out.net = best.balance;
-    Some(out)
+
+    pub fn forced(&self, lane: usize) -> Option<usize> {
+        self.lanes
+            .get(lane)?
+            .iter()
+            .copied()
+            .find(|&n| self.items[n].required)
+    }
+    pub fn starts(&self, forced: Option<usize>) -> &'static [u32] {
+        if forced.is_none() && self.ledger.terms == Terms::Forecast {
+            &START
+        } else {
+            &START[..1]
+        }
+    }
+    fn initial(&self) -> State {
+        let ledger = self.ledger;
+        State {
+            balance: ledger.cash.map(i64::from),
+            deposits: [0; DATES.len()],
+            action: [None; LANES],
+            reserve: i64::from(ledger.reserve),
+            floor: 0,
+            gain: 0,
+            score: 0,
+        }
+    }
 }
+
+/// Convenience entry for testing the stock solver with domain fixtures.
+pub fn schedule(ledger: Ledger, items: &[Item]) -> Option<Plan> {
+    ledger.solve(beam, items)
+}
+
 #[cfg(test)]
 mod tests;

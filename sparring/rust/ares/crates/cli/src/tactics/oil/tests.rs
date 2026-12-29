@@ -84,6 +84,36 @@ impl Scene {
     }
 }
 #[test]
+fn wealth_hiring_needs_current_ownership_and_a_land_approach() {
+    let book = compile(RULES);
+    let site = Cell(18, 10);
+    for (case, owner, reachable, expected) in [
+        ("deep_water", "neutral", false, false),
+        ("sandstorm_fog", "unknown", true, false),
+        ("sandstorm_seen", "neutral", true, true),
+        ("arctic_lost", "enemy", true, false),
+        ("arctic_gone", "unknown", true, false),
+        ("arctic_reopened", "neutral", true, true),
+    ] {
+        let mut v = view(80, 0);
+        let well =
+            json!({"id":"well","type":"CAOILD","category":"building","x":18,"y":10,"health":100});
+        if owner == "neutral" {
+            v["neutralBuildings"] = json!([well]);
+        } else if owner == "enemy" {
+            v["enemies"] = json!([well]);
+            v["enemies"][0]["owner"] = json!("p2");
+        }
+        let w = World::read(&v).unwrap();
+        assert_eq!(
+            hire_site(&w, &book, site, reachable),
+            expected,
+            "{case} {owner} {reachable}"
+        );
+    }
+}
+
+#[test]
 fn oil_only_opening_uses_a_visible_local_well_without_a_page() {
     for (case, expected) in [
         ("local", true),

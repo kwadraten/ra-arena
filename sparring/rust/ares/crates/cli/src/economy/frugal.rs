@@ -15,6 +15,8 @@ const UNTIL: u32 = 7_000;
 const HANDFUL: usize = 8;
 /// On a shorter way a crowd arrives before the answer to it.
 const FAR: i32 = 60;
+/// On this one no crowd arrives while the yard is on its way.
+const LONG: i32 = 90;
 /// Workers that come before the second tank.
 const HANDS: usize = 4;
 /// Workers in the end, and the frame until which one of them still pays before
@@ -67,8 +69,23 @@ fn look(t: &Turn) -> Look {
 /// Whether nothing speaks for an early attack. Houses of the engine are known
 /// to send one, and at sea other rules hold.
 pub(crate) fn calm(t: &Turn) -> bool {
-    t.policy.knobs.on("first-look")
-        && !t.policy.maritime()
+    t.policy.knobs.on("first-look") && usual(t) && quiet(look(t))
+}
+
+/// Whether the yard may leave with a single tank although no dog came through.
+/// In four matches an enemy dog stopped the scout, and the yard waited 2,500
+/// frames for a second tank. Three of them were lost. The four that left at
+/// once were won.
+pub(crate) fn remote(t: &Turn) -> bool {
+    t.policy.knobs.on("lone-march") && usual(t) && unreachable(look(t))
+}
+
+fn unreachable(l: Look) -> bool {
+    l.frame < UNTIL && l.way.is_some_and(|d| d >= LONG) && l.crowd < HANDFUL && l.near < 3
+}
+
+fn usual(t: &Turn) -> bool {
+    !t.policy.maritime()
         && !t.w.multiple_rivals()
         && !engine::mechanical(t)
         && !crate::campaign::rushing(t)
@@ -76,7 +93,6 @@ pub(crate) fn calm(t: &Turn) -> bool {
             engine::response(t),
             engine::Reply::Hold { .. } | engine::Reply::AntiFoot | engine::Reply::AntiArmor
         )
-        && quiet(look(t))
 }
 
 /// Purchases that wait for the news.
@@ -155,6 +171,38 @@ mod tests {
             seen: true,
             ..FAR_AWAY
         }));
+    }
+
+    #[test]
+    fn on_a_long_way_the_yard_needs_no_news_to_leave() {
+        // The dog did not come through, and its time is over.
+        let silent = Look {
+            frame: NEWS + 1_000,
+            way: Some(LONG),
+            ..FAR_AWAY
+        };
+        assert!(unreachable(silent) && !quiet(silent));
+        for l in [
+            Look {
+                frame: UNTIL,
+                ..silent
+            },
+            Look {
+                way: Some(LONG - 1),
+                ..silent
+            },
+            Look {
+                way: None,
+                ..silent
+            },
+            Look {
+                crowd: HANDFUL,
+                ..silent
+            },
+            Look { near: 3, ..silent },
+        ] {
+            assert!(!unreachable(l), "{l:?}");
+        }
     }
 
     #[test]

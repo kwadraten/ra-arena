@@ -192,3 +192,19 @@ fn switching_from_an_outpost_to_a_far_base_does_not_teleport_the_army() {
     s.advance(&p, Goal::Attack, Goal::Attack, 2, 0);
     assert!(s.damage > 0 && s.damage < 1500);
 }
+
+#[test]
+fn equal_terminal_payoffs_cannot_defer_the_same_open_attack_forever() {
+    let mut p = Input {
+        can_attack: true,
+        field: 10000,
+        target_value: 2800,
+        travel: 160,
+        weights: [3, 4, 3],
+        ..Default::default()
+    };
+    let r = plan(&p).unwrap();
+    assert_eq!(r.best.maneuvers[0], Goal::Attack, "{r:?}");
+    p.can_attack = false;
+    assert_eq!(plan(&p).unwrap().best.maneuvers, [Goal::Secure; 3]);
+}

@@ -97,7 +97,7 @@ impl Massing {
     ) -> Option<Order> {
         let op = &t.intel.directive.operation;
         if !t.policy.knobs.on("siege-mass")
-            || !op.assault
+            || !op.allocation.now.assault
             || op.recall
             || members.len() < 4
             || walls(t, goal) < FORTRESS
